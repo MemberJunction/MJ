@@ -16,8 +16,10 @@ import type {
   AfterDiagramNodeAddEventArgs,
   AfterDiagramNodeMoveEventArgs,
   AfterDiagramSelectionChangeEventArgs,
+  BeforeDiagramDocumentMutationEventArgs,
   DiagramDocument,
   DiagramElementActivatedEventArgs,
+  DiagramPoint,
 } from '@memberjunction/diagram-core';
 import type { DiagramCanvasEventMap, DiagramStencilDefinition, MJDiagramCanvasController } from '@memberjunction/diagram-core/dom';
 import { AddDraftStep, ConnectDraft, DraftConnections, DraftNodes, MoveDraftNodes } from './draft-canvas';
@@ -25,6 +27,7 @@ import {
   AddDecorativeElementToDraft,
   ApplyCanvasGroupMovesToDraft,
   ApplyCanvasNodeMovesToDraft,
+  ApplyCanvasPasteToDraft,
   BuildReadOnlyEntityCanvasDocument,
   BuildWorkflowCanvasDocument,
   BuildWorkflowCanvasStencils,
@@ -170,21 +173,39 @@ export class FlowAgentEditorComponent extends BaseAngularComponent implements On
   @Output() RoutingStyleChanged = new EventEmitter<FlowRoutingStyle>();
   @Output() MinimapChanged = new EventEmitter<boolean>();
 
+  private static readonly MAX_DRAFT_HISTORY_ENTRIES = 100; // Matches diagram-core history depth bound
+
   private draft: WorkflowDraftDocument | null = null;
+  private draftSessionKey: string | null = null;
+  private draftUndoStack: WorkflowDraftDocument[] = [];
+  private draftRedoStack: WorkflowDraftDocument[] = [];
+  private isApplyingHistoryTransition = false;
+  private pendingMixedNodePositions: Map<string, DiagramPoint> | null = null;
   private presence: string | null = null;
   private statuses: Record<string, string> | null = null;
   private studioMode: 'simple' | 'pro' = 'simple';
   @Input() public set DraftDocument(doc: WorkflowDraftDocument | null) {
     if (doc === this.draft) return;
+    const nextSessionKey = doc ? (doc.Base.AgentID ?? '__new_workflow_draft__') : null;
+    if (nextSessionKey !== this.draftSessionKey) {
+      this.draftUndoStack = [];
+      this.draftRedoStack = [];
+      this.draftSessionKey = nextSessionKey;
+    } else if (this.draft && doc && !this.isApplyingHistoryTransition) {
+      this.recordDraftUndoSnapshot(this.draft, doc);
+    }
     this.draft = doc;
     if (doc) this.drawDraft();
     else {
       this.nodes = [];
       this.connections = [];
+      this.diagramDocument = null;
       if (this.isInitialized && this.AgentID) void this.loadAll();
     }
   }
   public get DraftDocument(): WorkflowDraftDocument | null { return this.draft; }
+  public get CanUndoDraft(): boolean { return this.draftUndoStack.length > 0; }
+  public get CanRedoDraft(): boolean { return this.draftRedoStack.length > 0; }
   @Input() public set StudioMode(value: 'simple' | 'pro') { this.studioMode = value; this.drawDraft(); }
   public get StudioMode(): 'simple' | 'pro' { return this.studioMode; }
   @Input() public set ActivePresenceStepID(id: string | null) { this.presence = id; this.drawDraft(); }
@@ -349,8 +370,41 @@ export class FlowAgentEditorComponent extends BaseAngularComponent implements On
     this.AnnotationSelected.emit(args.AnnotationID);
   }
 
+  /** Undoes the last draft mutation (visual or executable) in controlled mode (F-5). */
+  public UndoDraft(): boolean {
+    if (!this.draft || !this.IsEditingActive || this.draftUndoStack.length === 0) return false;
+    const previous = this.draftUndoStack.pop()!;
+    this.draftRedoStack.push(structuredClone(this.draft));
+    const restored = structuredClone(previous);
+    restored.Revision = this.draft.Revision + 1;
+    this.emitDraft(restored, 'undo');
+    return true;
+  }
+
+  /** Redoes the last undone draft mutation in controlled mode (F-5). */
+  public RedoDraft(): boolean {
+    if (!this.draft || !this.IsEditingActive || this.draftRedoStack.length === 0) return false;
+    const next = this.draftRedoStack.pop()!;
+    this.draftUndoStack.push(structuredClone(this.draft));
+    const restored = structuredClone(next);
+    restored.Revision = this.draft.Revision + 1;
+    this.emitDraft(restored, 'redo');
+    return true;
+  }
+
   protected onDiagramNodeMoved(args: AfterDiagramNodeMoveEventArgs<MJDiagramCanvasController>): void {
     if (!this.draft || !this.IsEditingActive) return;
+    if (this.pendingMixedNodePositions) {
+      const mixed = this.pendingMixedNodePositions;
+      this.pendingMixedNodePositions = null;
+      const alreadyApplied =
+        args.Moves.length > 0 &&
+        args.Moves.every((m) => {
+          const applied = mixed.get(m.NodeID);
+          return applied !== undefined && applied.X === Math.round(m.To.X) && applied.Y === Math.round(m.To.Y);
+        });
+      if (alreadyApplied) return;
+    }
     const next = ApplyCanvasNodeMovesToDraft(this.draft, args.Moves);
     this.emitDraft(next);
   }
@@ -407,8 +461,88 @@ export class FlowAgentEditorComponent extends BaseAngularComponent implements On
 
   protected onDiagramOperationsRequested(args: DiagramCanvasEventMap['OperationsRequested']): void {
     if (!this.draft || !this.IsEditingActive) return;
+    let movedNodesMap: Map<string, DiagramPoint> | null = null;
+    for (const op of args.Operations) {
+      if (op.Type === 'move_elements' && op.NodePositions && Object.keys(op.NodePositions).length > 0) {
+        movedNodesMap ??= new Map();
+        for (const [nodeId, pos] of Object.entries(op.NodePositions)) {
+          movedNodesMap.set(nodeId, { X: Math.round(pos.X), Y: Math.round(pos.Y) });
+        }
+      }
+    }
+    this.pendingMixedNodePositions = movedNodesMap;
+    if (movedNodesMap) {
+      queueMicrotask(() => {
+        if (this.pendingMixedNodePositions === movedNodesMap) {
+          this.pendingMixedNodePositions = null;
+        }
+      });
+    }
     const next = TranslateDiagramOperationsToWorkflowDraft(this.draft, args.Operations);
     this.emitDraft(next);
+  }
+
+  protected onDiagramBeforeDocumentMutation(
+    args: BeforeDiagramDocumentMutationEventArgs<MJDiagramCanvasController>,
+  ): void {
+    if (!this.draft || !this.IsEditingActive) return;
+    switch (args.Reason) {
+      case 'undo': {
+        if (!this.UndoDraft()) {
+          args.Cancel = true;
+        }
+        break;
+      }
+      case 'redo': {
+        if (!this.RedoDraft()) {
+          args.Cancel = true;
+        }
+        break;
+      }
+      case 'auto-layout': {
+        const currentDir = ResolveWorkflowDirection(this.draft);
+        const proposedDir = args.ProposedDocument.Direction
+          ? LayoutDirectionToWorkflowDirection(args.ProposedDocument.Direction)
+          : currentDir;
+        const updated =
+          proposedDir !== currentDir
+            ? ApplyWorkflowVisualOperation(this.draft, {
+                ExpectedRevision: this.draft.Revision,
+                Type: 'set_visual_direction',
+                Direction: proposedDir,
+                Relayout: true,
+              })
+            : ApplyWorkflowVisualOperation(this.draft, {
+                ExpectedRevision: this.draft.Revision,
+                Type: 'layout_workflow',
+                Direction: currentDir,
+              });
+        this.emitDraft(updated);
+        break;
+      }
+      case 'paste': {
+        const pasted = ApplyCanvasPasteToDraft(this.draft, args.ProposedDocument, args.ProposedSelection);
+        if (pasted.Draft === this.draft) {
+          args.Cancel = true;
+          return;
+        }
+        this.emitDraft(pasted.Draft);
+        this.diagramCanvas?.Select(pasted.Selection);
+        break;
+      }
+      default:
+        // align-* and distribute-* flow through AfterNodeMove; OperationsRequested handles single ops.
+        break;
+    }
+  }
+
+  private recordDraftUndoSnapshot(previous: WorkflowDraftDocument, next: WorkflowDraftDocument): void {
+    if (previous === next || previous.Revision === next.Revision) return;
+    this.draftUndoStack.push(structuredClone(previous));
+    if (this.draftUndoStack.length > FlowAgentEditorComponent.MAX_DRAFT_HISTORY_ENTRIES) {
+      this.draftUndoStack.shift();
+    }
+    this.draftRedoStack = [];
   }
 
   protected get effectiveShowPalette(): boolean {
@@ -425,10 +559,24 @@ export class FlowAgentEditorComponent extends BaseAngularComponent implements On
     return this.RoutingStyleOverride ?? this.prefRoutingStyle;
   }
 
-  private emitDraft(doc: WorkflowDraftDocument): void {
+  private emitDraft(doc: WorkflowDraftDocument, historyAction: 'record' | 'undo' | 'redo' = 'record'): void {
     if (!this.EditMode || doc === this.draft) return;
-    this.DraftDocument = doc;
+    if (historyAction === 'record' && this.draft) {
+      this.recordDraftUndoSnapshot(this.draft, doc);
+    }
+    this.isApplyingHistoryTransition = historyAction !== 'record';
+    try {
+      this.draft = doc;
+      this.drawDraft();
+      if (this.diagramDocument && this.diagramCanvas) {
+        this.diagramCanvas.LayoutDirection = this.EffectiveLayoutDirection;
+        this.diagramCanvas.ApplyControlledDocument(this.diagramDocument, historyAction);
+      }
+    } finally {
+      this.isApplyingHistoryTransition = false;
+    }
     this.DraftDocumentChange.emit(doc);
+    this.cdr.markForCheck();
   }
 
   private addDraftNode(type: string, name: string, position: FlowNode['Position'], from?: string): void {

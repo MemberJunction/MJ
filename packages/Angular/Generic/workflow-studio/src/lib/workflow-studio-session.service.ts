@@ -6,7 +6,12 @@ import type {
     MJUserConnectedAccountTypeEntity, MJUserConnectedAccountEntity,
 } from '@memberjunction/core-entities';
 import { SafeJSONParse, UUIDsEqual } from '@memberjunction/global';
-import { DocumentCollaborationService, type DocumentCollaborationSession } from '@memberjunction/ng-artifacts';
+import {
+    DocumentCollaborationService,
+    type DocumentCollaborationSession,
+    type ReviewArtifactSuggestionOptions,
+    type ReviewArtifactSuggestionResult,
+} from '@memberjunction/ng-artifacts';
 import type {
     WorkflowRebaseDraftInput, WorkflowRebaseDraftOutput,
     WorkflowOpenDraftInput, WorkflowOpenDraftOutput, WorkflowPreparePublishInput, WorkflowPreparePublishOutput,
@@ -19,7 +24,7 @@ type Action = Pick<MJActionEntity, 'ID' | 'Name'>;
 type Param = Pick<MJActionParamEntity, 'Name' | 'Type' | 'ValueType' | 'IsArray' | 'IsRequired' | 'ValueSchema' | 'Description'>;
 type AccountType = Pick<MJUserConnectedAccountTypeEntity, 'ID' | 'Name' | 'Code' | 'OAuthConfigJSON'>;
 type Account = Pick<MJUserConnectedAccountEntity, 'ID' | 'TypeID' | 'Status' | 'GrantedScopes'>;
-type Version = Pick<MJArtifactVersionEntity, 'ID' | 'VersionNumber' | 'Content'>;
+type Version = Pick<MJArtifactVersionEntity, 'ID' | 'VersionNumber' | 'Content' | 'Configuration'>;
 type Receipt = Pick<MJRecordArtifactEntity, 'RecordID' | 'PinnedArtifactVersionID'>;
 
 export interface StudioVersion {
@@ -28,6 +33,7 @@ export interface StudioVersion {
     Number: number;
     Published: boolean;
     AgentID: string | null;
+    Configuration?: string | null;
 }
 
 export function ParseWorkflow(content: string | null): WorkflowDraftDocument {
@@ -84,7 +90,7 @@ export class WorkflowStudioSessionService {
     public async Latest(id: string): Promise<StudioVersion> {
         const [versions, links] = await RunView.FromMetadataProvider(this.ProviderToUse).RunViews<Version | Receipt>([
             { EntityName: 'MJ: Artifact Versions', ExtraFilter: 'ArtifactID=@id', Parameters: {id},
-                ResultType: 'simple', Fields: ['ID','Content','VersionNumber'], MaxRows: 1, OrderBy: 'VersionNumber DESC', BypassCache: true },
+                ResultType: 'simple', Fields: ['ID','Content','VersionNumber','Configuration'], MaxRows: 1, OrderBy: 'VersionNumber DESC', BypassCache: true },
             { EntityName: 'MJ: Record Artifacts', ExtraFilter: "ArtifactID=@id AND Role='Workflow Draft'", Parameters: {id},
                 ResultType: 'simple', Fields: ['RecordID','PinnedArtifactVersionID'], BypassCache: true }
         ]);
@@ -92,8 +98,34 @@ export class WorkflowStudioSessionService {
         if (!versions.Success || !row) throw new Error(versions.ErrorMessage || 'Draft unavailable.');
         if (!links.Success) throw new Error(links.ErrorMessage || 'Cannot verify publication.');
         const link = links.Results[0] as Receipt | undefined;
-        return { Draft: ParseWorkflow(row.Content), VersionID: row.ID, Number: row.VersionNumber,
-            AgentID: link?.RecordID ?? null, Published: !!link && UUIDsEqual(link.PinnedArtifactVersionID, row.ID) };
+        return {
+            Draft: ParseWorkflow(row.Content),
+            VersionID: row.ID,
+            Number: row.VersionNumber,
+            AgentID: link?.RecordID ?? null,
+            Published: !!link && UUIDsEqual(link.PinnedArtifactVersionID, row.ID),
+            Configuration: row.Configuration ?? null,
+        };
+    }
+
+    /** Persists a visual suggestion accept/reject through the server-authoritative `ReviewArtifactSuggestion` mutation (F-6). */
+    public async ReviewSuggestion(
+        artifactId: string,
+        suggestionId: string,
+        decision: 'accept' | 'reject',
+        options?: Omit<ReviewArtifactSuggestionOptions, 'ProviderOverride'>,
+    ): Promise<ReviewArtifactSuggestionResult> {
+        if (typeof this.collaboration.ReviewArtifactSuggestion !== 'function') {
+            return {
+                HandledByServer: false,
+                Success: false,
+                ErrorMessage: 'Suggestion review collaboration service is unavailable.',
+            };
+        }
+        return this.collaboration.ReviewArtifactSuggestion(artifactId, suggestionId, decision, {
+            ...options,
+            ProviderOverride: this.ProviderToUse,
+        });
     }
 
     public async Save(id: string, draft: WorkflowDraftDocument, expected: string): Promise<StudioVersion> {

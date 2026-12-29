@@ -12,13 +12,16 @@ import {
     ContainsExecutableWorkflowOperation,
     ExecuteWorkflowVisualTool,
     WORKFLOW_VISUAL_TOOL_NAMES,
-    type WorkflowDraftWithVisuals,
-    type WorkflowVisualAnnotationRow,
-    type WorkflowVisualEdgeRow,
-    type WorkflowVisualGroupRow,
-    type WorkflowVisualNodeRow,
 } from './workflow-visual-tools';
-import type { WorkflowDraftPath, WorkflowDraftStep } from '@memberjunction/workflow-studio-core';
+import type {
+    WorkflowDraftDocument,
+    WorkflowDraftPath,
+    WorkflowDraftStep,
+    WorkflowVisualAnnotationRow,
+    WorkflowVisualEdgeRow,
+    WorkflowVisualGroupRow,
+    WorkflowVisualNodeRow,
+} from '@memberjunction/workflow-studio-core';
 
 const DEFAULT_STEP_WIDTH = 240; // Fallback Workflow step card width for slice matching when unpositioned
 const DEFAULT_STEP_HEIGHT = 88; // Fallback Workflow step card height for slice matching when unpositioned
@@ -121,7 +124,7 @@ function parseWorkflowVisualCommandsFromReplacement(proposedReplacement: string)
 }
 
 function resolveAnchoredWorkflowElement(
-    draft: WorkflowDraftWithVisuals,
+    draft: WorkflowDraftDocument,
     elementKind: string | undefined,
     elementId: string | undefined,
 ): { Ok: true; Resolved: ResolvedWorkflowElement } | { Ok: false; ErrorMessage: string } {
@@ -204,7 +207,7 @@ function matchesWorkflowElementSlice(
 }
 
 function validateVisualCommandTargets(
-    draft: WorkflowDraftWithVisuals,
+    draft: WorkflowDraftDocument,
     commands: readonly ParsedWorkflowVisualCommand[],
 ): string | null {
     const createdGroups = new Set<string>();
@@ -265,7 +268,7 @@ function validateVisualCommandTargets(
 }
 
 function collectWorkflowCommandTargetSlice(
-    draft: WorkflowDraftWithVisuals,
+    draft: WorkflowDraftDocument,
     commands: readonly ParsedWorkflowVisualCommand[],
     anchorKind: WorkflowElementKind | 'canvas' | '',
     anchorId: string,
@@ -339,7 +342,7 @@ function collectWorkflowCommandTargetSlice(
 
 /** Computes a deterministic target hash for a Workflow suggestion over all touched visual/anchored elements (§2.6, §4.3). */
 export function ComputeWorkflowSuggestionTargetHash(params: {
-    Draft: WorkflowDraftWithVisuals;
+    Draft: WorkflowDraftDocument;
     ProposedReplacement: string;
     AnchorElementKind?: string;
     AnchorElementId?: string;
@@ -353,7 +356,7 @@ export function ComputeWorkflowSuggestionTargetHash(params: {
 
 /** Validates a Workflow suggestion's anchor, target existence, and `originalSlice`, returning its expected target hash (§2.6, §4.3). */
 export function ValidateWorkflowSuggestionTarget(params: {
-    Draft: WorkflowDraftWithVisuals;
+    Draft: WorkflowDraftDocument;
     Anchor: ArtifactSuggestionAnchor;
     OriginalSlice: string;
     ProposedReplacement: string;
@@ -471,7 +474,7 @@ export function ValidateWorkflowSuggestionTarget(params: {
  * stale, non-visual, or unapplicable suggestions with an explicit error so the suggestion stays `Pending` (§2.6, §4.3).
  */
 export async function ApplyWorkflowVisualSuggestion(params: {
-    Draft: WorkflowDraftWithVisuals;
+    Draft: WorkflowDraftDocument;
     ProposedReplacement: string;
     OriginalSlice: string;
     ExpectedTargetHash?: string;
@@ -479,7 +482,7 @@ export async function ApplyWorkflowVisualSuggestion(params: {
     AnchorElementId?: string;
     Context?: ArtifactToolExecutionContext;
 }): Promise<
-    | { Ok: true; UpdatedDraft: WorkflowDraftWithVisuals; UpdatedContent: string }
+    | { Ok: true; UpdatedDraft: WorkflowDraftDocument; UpdatedContent: string }
     | { Ok: false; Code?: string; ErrorMessage: string }
 > {
     if (ContainsExecutableWorkflowOperation(params.ProposedReplacement)) {
@@ -527,7 +530,7 @@ export async function ApplyWorkflowVisualSuggestion(params: {
                 };
             }
             updatedContent = res.data.updatedContent;
-            workingDraft = JSON.parse(updatedContent) as WorkflowDraftWithVisuals;
+            workingDraft = JSON.parse(updatedContent) as WorkflowDraftDocument;
         }
         return { Ok: true, UpdatedDraft: workingDraft, UpdatedContent: updatedContent };
     }
@@ -567,7 +570,7 @@ export async function ApplyWorkflowVisualSuggestion(params: {
         }
         return {
             Ok: true,
-            UpdatedDraft: JSON.parse(res.data.updatedContent) as WorkflowDraftWithVisuals,
+            UpdatedDraft: JSON.parse(res.data.updatedContent) as WorkflowDraftDocument,
             UpdatedContent: res.data.updatedContent,
         };
     }
@@ -592,6 +595,8 @@ export async function ApplyWorkflowVisualSuggestion(params: {
                     Position: { X: existingAnn.Position.X, Y: existingAnn.Position.Y },
                     Size: { Width: existingAnn.Size.Width, Height: existingAnn.Size.Height },
                     ...(existingAnn.Anchor ? { Anchor: JSON.parse(JSON.stringify(existingAnn.Anchor)) as ArtifactToolArgs } : {}),
+                    ...(existingAnn.Tone ? { Tone: existingAnn.Tone } : {}),
+                    ...(existingAnn.AccentToken ? { AccentToken: existingAnn.AccentToken } : {}),
                 },
             },
             params.Draft,
@@ -602,7 +607,7 @@ export async function ApplyWorkflowVisualSuggestion(params: {
         }
         return {
             Ok: true,
-            UpdatedDraft: JSON.parse(res.data.updatedContent) as WorkflowDraftWithVisuals,
+            UpdatedDraft: JSON.parse(res.data.updatedContent) as WorkflowDraftDocument,
             UpdatedContent: res.data.updatedContent,
         };
     }

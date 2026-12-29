@@ -12,8 +12,10 @@ import {
     WorkflowStudioComponent,
     type WorkflowExportFormat,
     type WorkflowOpenInAppEvent,
+    type WorkflowVisualSuggestionItem,
 } from './workflow-studio.component';
 import { ParseWorkflow } from './workflow-studio-session.service';
+import { ParseWorkflowVisualSuggestions } from './workflow-visual-suggestions.util';
 
 const WORKFLOW_EXPORT_OPTIONS: ReadonlyArray<ArtifactExportOption> = [
     { Key: 'png', Label: 'PNG Image (@2x)', Icon: 'fa-solid fa-image', Group: 'Visual' },
@@ -32,10 +34,14 @@ const WORKFLOW_EXPORT_OPTIONS: ReadonlyArray<ArtifactExportOption> = [
         @if (Draft) {
             @for (session of [{Key:SessionKey}]; track session.Key) {
                 <mj-workflow-studio [Provider]="Provider" [ArtifactID]="artifactVersion.ArtifactID"
-                    [ArtifactVersionID]="artifactVersion.ID" [DraftDocument]="Draft" [ShowAgentManagerToggle]="false"
+                    [ArtifactVersionID]="artifactVersion.ID" [DraftDocument]="Draft"
+                    [VersionConfiguration]="VersionConfiguration"
+                    [PendingSuggestions]="PendingSuggestions"
+                    [ShowAgentManagerToggle]="false"
                     [EmbeddedArtifact]="true"
                     [ReadOnly]="ViewOnly"
                     (OpenInWorkflowsRequested)="OnOpenInWorkflows($event)"
+                    (VisualSuggestionReviewed)="OnVisualSuggestionReviewed($event)"
                     (DraftSaved)="Committed($event)" />
             }
         } @else { <p role="alert">This version does not contain a valid workflow.</p> }
@@ -46,6 +52,8 @@ export class WorkflowArtifactViewerComponent extends BaseArtifactViewerPluginCom
     @Output() public override navigationRequest = new EventEmitter<NavigationRequest>();
 
     public Draft: WorkflowDraftDocument | null = null;
+    public VersionConfiguration: string | null = null;
+    public PendingSuggestions: WorkflowVisualSuggestionItem[] = [];
     @ViewChild(WorkflowStudioComponent) private studio?: WorkflowStudioComponent;
     private sessionVersion = '';
     public get ViewOnly(): boolean { return this.readonly || this.IsHistoricalVersion || this.isGuestSnapshotMode; }
@@ -68,8 +76,27 @@ export class WorkflowArtifactViewerComponent extends BaseArtifactViewerPluginCom
 
     protected override onArtifactVersionChanged(_before: MJArtifactVersionEntity | undefined, version: MJArtifactVersionEntity): void {
         if (!UUIDsEqual(this.studio?.Version?.VersionID, version.ID)) this.sessionVersion = version.ID;
-        try { this.Draft = ParseWorkflow(version.Content); }
-        catch { this.Draft = null; }
+        this.VersionConfiguration = version.Configuration ?? null;
+        try {
+            this.Draft = ParseWorkflow(version.Content);
+            this.PendingSuggestions = ParseWorkflowVisualSuggestions({
+                Draft: this.Draft,
+                Configuration: this.VersionConfiguration,
+            });
+        } catch {
+            this.Draft = null;
+            this.PendingSuggestions = [];
+        }
+    }
+    public OnVisualSuggestionReviewed(event: { SuggestionID: string; Decision: 'accept' | 'reject' }): void {
+        this.PendingSuggestions = this.PendingSuggestions.map((s) =>
+            s.SuggestionID === event.SuggestionID
+                ? { ...s, Status: event.Decision === 'accept' ? 'Accepted' : 'Rejected' }
+                : s,
+        );
+        if (event.Decision === 'accept' && this.studio?.Document && !this.ViewOnly) {
+            this.Draft = this.studio.Document;
+        }
     }
     public OnOpenInWorkflows(event: WorkflowOpenInAppEvent): void {
         const agentId = event.AgentID ?? this.Draft?.Base?.AgentID ?? null;

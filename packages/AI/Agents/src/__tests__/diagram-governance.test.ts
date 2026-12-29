@@ -8,11 +8,11 @@ import {
     ConversationEngine,
     type MJArtifactTypeEntity,
 } from '@memberjunction/core-entities';
-import { CreateWorkflowDraft } from '@memberjunction/workflow-studio-core';
+import { CreateWorkflowDraft, type WorkflowDraftDocument } from '@memberjunction/workflow-studio-core';
 import { ParseWorkflowDraftContent } from '@memberjunction/ai-core-plus';
 import { GovernedArtifactService } from '../GovernedArtifactService';
 import { ArtifactToolManager } from '../ArtifactToolManager';
-import { AGENT_MANAGER_METADATA_ID, type WorkflowDraftWithVisuals } from '../artifact-tools/workflow-visual-tools';
+import { AGENT_MANAGER_METADATA_ID } from '../artifact-tools/workflow-visual-tools';
 import { ClearStoredArtifactSuggestions } from '../artifact-tools/artifact-comment-suggestion-helper';
 import { DiagramToolLibrary } from '../artifact-tools/DiagramToolLibrary';
 import { WorkflowToolLibrary } from '../artifact-tools/WorkflowToolLibrary';
@@ -343,7 +343,7 @@ describe('Atomic Opt-In Parent Inheritance & Metadata Switch (§4.3, PR1-S38)', 
             agentRunId: managerRunId,
         });
         expect(trustedRun.success, trustedRun.errorMessage).toBe(true);
-        const savedDraft = JSON.parse(savedContent) as WorkflowDraftWithVisuals;
+        const savedDraft = JSON.parse(savedContent) as WorkflowDraftDocument;
         expect(savedDraft.VisualNodesByID?.qualify?.Position).toEqual({ X: 160, Y: 120 });
     });
 

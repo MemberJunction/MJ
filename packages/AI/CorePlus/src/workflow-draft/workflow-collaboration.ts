@@ -1,6 +1,7 @@
 import {
     CanonicalWorkflowJSON,
     HasWorkflowDraftSchema,
+    ReconcileLegacyWorkflowGeometry,
     WORKFLOW_VISUAL_ROOT_KEYS,
     type WorkflowDraftDocument,
     type WorkflowObject,
@@ -125,14 +126,22 @@ export function SeedWorkflowVisualRoots(root: SharedMap, createMap: () => Shared
 
 /** Apply only changed fields, inside the host's existing Yjs transaction. Never fall back to text for an established workflow. */
 export function WriteWorkflowDraftMap(root: SharedMap, content: string, createMap: () => SharedMap): boolean {
-    const draft = ParseWorkflowDraftContent(content);
-    if (!draft) {
+    const parsed = ParseWorkflowDraftContent(content);
+    if (!parsed) {
         if (root.size) throw new Error('Invalid Workflow draft content.');
         return false;
     }
     const isInitialSeed = root.size === 0;
-    const fields: WorkflowObject = draft;
-    fields.Revision = { [draft.Revision]: draft.Revision };
+    let effectiveDraft: WorkflowDraftDocument = parsed;
+    if (!isInitialSeed) {
+        const existingContent = ReadWorkflowDraftMap(root);
+        const existingBaseline = existingContent ? ParseWorkflowDraftContent(existingContent) : null;
+        if (existingBaseline) {
+            effectiveDraft = ReconcileLegacyWorkflowGeometry(existingBaseline, parsed);
+        }
+    }
+    const fields: WorkflowObject = effectiveDraft as WorkflowDraftDocument & WorkflowObject;
+    fields.Revision = { [effectiveDraft.Revision]: effectiveDraft.Revision };
     updateMap(root, fields, createMap, undefined, true);
     if (isInitialSeed) {
         SeedWorkflowVisualRoots(root, createMap);

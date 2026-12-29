@@ -29,6 +29,7 @@ export interface WorkflowFlowchartImportDiagnostic {
         | 'UnsupportedCycle'
         | 'MultiPageSelected'
         | 'LiveCardStripped'
+        | 'ParallelEdgeDropped'
         | 'UnboundStep'
         | 'EdgeLabelAsDescription';
     Severity: 'error' | 'warning';
@@ -445,7 +446,18 @@ export function ConvertDiagramToWorkflowCandidate(
         const toId = stepIdByOrigKey.get(CanonicalDiagramKey(edge.TargetNodeID));
         if (!fromId || !toId) continue;
         const pairKey = `${fromId}->${toId}`;
-        if (seenPairs.has(pairKey)) continue;
+        if (seenPairs.has(pairKey)) {
+            const droppedLabel = edge.Label?.trim();
+            losses.push({
+                Code: 'ParallelEdgeDropped',
+                Severity: 'warning',
+                ElementID: edge.ID,
+                Message: droppedLabel
+                    ? `Parallel connector "${droppedLabel}" (${edge.ID}) between "${fromId}" and "${toId}" was dropped; combine or model distinct branch conditions explicitly.`
+                    : `Parallel connector (${edge.ID}) between "${fromId}" and "${toId}" was dropped.`,
+            });
+            continue;
+        }
         seenPairs.add(pairKey);
 
         const tempPathId = allocId('path', edge.ID, i);

@@ -1,6 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import type { DiagramDocument } from '@memberjunction/diagram-core';
-import { CreateWorkflowDraft, type WorkflowDraftDocument } from '../index.js';
+import {
+    BuildDiagramScene,
+    ComputeDiagramRoutes,
+    type DiagramDocument,
+    type DiagramRect,
+} from '@memberjunction/diagram-core';
+import { ApplyWorkflowEdgeGeometry, ApplyWorkflowNodeGeometry, CreateWorkflowDraft, type WorkflowDraftDocument } from '../index.js';
 import {
     ApplyWorkflowVisualOperation,
     ApplyWorkflowVisualOperations,
@@ -241,5 +246,298 @@ describe('Workflow diagram projection, TB layout, visual ops, and flowchart conv
         const cycRes = ConvertDiagramToWorkflowCandidate(cyclic, { TargetDraft: target });
         expect(cycRes.Success).toBe(false);
         expect(cycRes.Errors.some((e) => e.Code === 'UnsupportedCycle')).toBe(true);
+
+        // Parallel edges with distinct labels must emit ParallelEdgeDropped in Losses (F-8).
+        const parallelDoc: DiagramDocument = {
+            SchemaVersion: 2,
+            ID: 'parallel-edges',
+            Nodes: [
+                { ID: 's', Kind: 'start-end', Label: 'Start', Position: { X: 0, Y: 0 }, Size: { Width: 160, Height: 64 }, Ports: [] },
+                { ID: 't', Kind: 'process', Label: 'Target', Position: { X: 0, Y: 180 }, Size: { Width: 160, Height: 64 }, Ports: [] },
+            ],
+            Edges: [
+                { ID: 'e1', SourceNodeID: 's', TargetNodeID: 't', Label: 'Approved' },
+                { ID: 'e2', SourceNodeID: 's', TargetNodeID: 't', Label: 'Escalated' },
+            ],
+            Groups: [],
+        };
+        const parRes = ConvertDiagramToWorkflowCandidate(parallelDoc, { TargetDraft: target });
+        expect(parRes.Success).toBe(true);
+        expect(parRes.Losses.some((l) => l.Code === 'ParallelEdgeDropped' && l.Message.includes('Escalated'))).toBe(true);
+    });
+
+    it('recomputes member group bounds and clears stale waypoints across TB -> LR -> TB while respecting locks (F-3)', () => {
+        let draft = CreateWorkflowDraft({ Name: 'ICF Phase Relay' });
+        draft.StepsByID = {
+            s1: { Name: 'Intake', StepType: 'Human', StartingStep: true },
+            s2: { Name: 'Classify', StepType: 'Decision', StartingStep: false },
+            s3: { Name: 'Archive', StepType: 'Action', StartingStep: false },
+            sLocked: { Name: 'Audit Lock', StepType: 'Action', StartingStep: false },
+        };
+        draft.PathsByID = {
+            p1: { OriginStepID: 's1', DestinationStepID: 's2', Priority: 0, Sequence: 0 },
+            p2: { OriginStepID: 's2', DestinationStepID: 's3', Priority: 0, Sequence: 0 },
+            pLocked: { OriginStepID: 'sLocked', DestinationStepID: 'sLocked', Priority: 0, Sequence: 0 },
+        };
+
+        // Place s1, s2, s3 vertically inside a narrow TB phase box and add an empty decorative box + locked group.
+        draft = ApplyWorkflowVisualOperations(
+            draft,
+            [
+                {
+                    ExpectedRevision: draft.Revision,
+                    Type: 'upsert_visual_group',
+                    GroupID: 'phase',
+                    Group: { Kind: 'group', Label: 'Core Phase', Position: { X: 16, Y: 16 }, Size: { Width: 304, Height: 640 } },
+                },
+                {
+                    ExpectedRevision: draft.Revision,
+                    Type: 'upsert_visual_group',
+                    GroupID: 'empty-zone',
+                    Group: { Kind: 'group', Label: 'Notes Zone', Position: { X: 900, Y: 40 }, Size: { Width: 200, Height: 140 } },
+                },
+                {
+                    ExpectedRevision: draft.Revision,
+                    Type: 'upsert_visual_group',
+                    GroupID: 'locked-zone',
+                    Group: { Kind: 'group', Label: 'Locked Zone', Position: { X: 700, Y: 400 }, Size: { Width: 280, Height: 160 } },
+                },
+                {
+                    ExpectedRevision: draft.Revision,
+                    Type: 'set_visual_geometry',
+                    StepID: 's1',
+                    Geometry: { Position: { X: 48, Y: 64 }, Size: { Width: 240, Height: 96 }, GroupID: 'phase' },
+                },
+                {
+                    ExpectedRevision: draft.Revision,
+                    Type: 'set_visual_geometry',
+                    StepID: 's2',
+                    Geometry: { Position: { X: 48, Y: 256 }, Size: { Width: 240, Height: 96 }, GroupID: 'phase' },
+                },
+                {
+                    ExpectedRevision: draft.Revision,
+                    Type: 'set_visual_geometry',
+                    StepID: 's3',
+                    Geometry: { Position: { X: 48, Y: 448 }, Size: { Width: 240, Height: 96 }, GroupID: 'phase' },
+                },
+                {
+                    ExpectedRevision: draft.Revision,
+                    Type: 'set_visual_geometry',
+                    StepID: 'sLocked',
+                    Geometry: { Position: { X: 720, Y: 440 }, Size: { Width: 240, Height: 96 }, GroupID: 'locked-zone' },
+                },
+                {
+                    ExpectedRevision: draft.Revision,
+                    Type: 'upsert_visual_annotation',
+                    AnnotationID: 'note-corridor',
+                    Annotation: { Kind: 'sticky', Text: 'Review checklist', Position: { X: 460, Y: 60 }, Size: { Width: 180, Height: 90 } },
+                },
+            ],
+            { AtomicBatch: true },
+        );
+        draft = ApplyWorkflowEdgeGeometry(draft, 'p1', { Waypoints: [{ X: 500, Y: 300 }] });
+        draft = ApplyWorkflowEdgeGeometry(draft, 'pLocked', { Waypoints: [{ X: 840, Y: 560 }] });
+
+        const revBeforeLR = draft.Revision;
+        const lrDraft = ApplyWorkflowVisualOperation(draft, {
+            ExpectedRevision: draft.Revision,
+            Type: 'set_visual_direction',
+            Direction: 'LR',
+            Relayout: true,
+            LockedStepIDs: ['sLocked'],
+        });
+
+        // Single revision increment for layout + group resize + waypoint clear.
+        expect(lrDraft.Revision).toBe(revBeforeLR + 1);
+        expect(lrDraft.VisualSettings?.Direction).toBe('LR');
+
+        const phaseLR = lrDraft.VisualGroupsByID!.phase!;
+        for (const id of ['s1', 's2', 's3']) {
+            const node = lrDraft.VisualNodesByID![id]!;
+            const pos = node.Position!;
+            const size = node.Size!;
+            expect(pos.X).toBeGreaterThanOrEqual(phaseLR.Position.X);
+            expect(pos.X + size.Width).toBeLessThanOrEqual(phaseLR.Position.X + phaseLR.Size.Width);
+            expect(pos.Y).toBeGreaterThanOrEqual(phaseLR.Position.Y);
+            expect(pos.Y + size.Height).toBeLessThanOrEqual(phaseLR.Position.Y + phaseLR.Size.Height);
+        }
+        expect(phaseLR.Size.Width).toBeGreaterThan(phaseLR.Size.Height);
+
+        // Stale waypoints and legacy PathPoints on moved edge are cleared; locked step, its group, empty zone, and locked edge stay intact.
+        expect(lrDraft.VisualEdgesByID?.p1?.Waypoints).toBeUndefined();
+        expect(lrDraft.PathsByID.p1.PathPoints).toBeUndefined();
+        expect(lrDraft.VisualNodesByID?.sLocked?.Position).toEqual({ X: 720, Y: 440 });
+        expect(lrDraft.VisualGroupsByID?.['locked-zone']?.Position).toEqual({ X: 700, Y: 400 });
+        expect(lrDraft.VisualGroupsByID?.['empty-zone']?.Position).toEqual({ X: 900, Y: 40 });
+        // Sticky note parked in the TB right margin relocates cleanly clear of LR steps/groups.
+        const movedNote = lrDraft.VisualAnnotationsByID!['note-corridor']!;
+        for (const id of ['s1', 's2', 's3']) {
+            const node = lrDraft.VisualNodesByID![id]!;
+            const overlapsNode =
+                movedNote.Position.X < node.Position!.X + node.Size!.Width &&
+                movedNote.Position.X + movedNote.Size.Width > node.Position!.X &&
+                movedNote.Position.Y < node.Position!.Y + node.Size!.Height &&
+                movedNote.Position.Y + movedNote.Size.Height > node.Position!.Y;
+            expect(overlapsNode).toBe(false);
+        }
+        expect(lrDraft.VisualEdgesByID?.pLocked?.Waypoints).toEqual([{ X: 840, Y: 560 }]);
+
+        // Toggle back LR -> TB and verify phase box adapts vertically around all three members again.
+        const tbDraft = ApplyWorkflowVisualOperation(lrDraft, {
+            ExpectedRevision: lrDraft.Revision,
+            Type: 'set_visual_direction',
+            Direction: 'TB',
+            Relayout: true,
+            LockedStepIDs: ['sLocked'],
+        });
+        expect(tbDraft.Revision).toBe(lrDraft.Revision + 1);
+        const phaseTB = tbDraft.VisualGroupsByID!.phase!;
+        for (const id of ['s1', 's2', 's3']) {
+            const node = tbDraft.VisualNodesByID![id]!;
+            const pos = node.Position!;
+            const size = node.Size!;
+            expect(pos.X).toBeGreaterThanOrEqual(phaseTB.Position.X);
+            expect(pos.X + size.Width).toBeLessThanOrEqual(phaseTB.Position.X + phaseTB.Size.Width);
+            expect(pos.Y).toBeGreaterThanOrEqual(phaseTB.Position.Y);
+            expect(pos.Y + size.Height).toBeLessThanOrEqual(phaseTB.Position.Y + phaseTB.Size.Height);
+        }
+        expect(phaseTB.Size.Height).toBeGreaterThan(phaseTB.Size.Width);
+    });
+
+    it('avoids pairwise connector pill overlap for fan-out and fan-in in both TB and LR and honors LabelPlacement (F-4)', () => {
+        const rectsOverlap = (a: DiagramRect, b: DiagramRect): boolean =>
+            a.X < b.X + b.Width && a.X + a.Width > b.X && a.Y < b.Y + b.Height && a.Y + a.Height > b.Y;
+
+        let draft = CreateWorkflowDraft({ Name: 'ICF Diamond Convergence' });
+        draft.StepsByID = {
+            intake: { Name: 'Intake Motion', StepType: 'Human', StartingStep: true },
+            triage: { Name: 'Triage Decision', StepType: 'Decision', StartingStep: false },
+            fast: { Name: 'Fast Track', StepType: 'Action', StartingStep: false },
+            jury: { Name: 'Jury Panel', StepType: 'Human', StartingStep: false },
+            publish: { Name: 'Publish Ruling', StepType: 'Action', StartingStep: false },
+        };
+        draft.PathsByID = {
+            pStart: { OriginStepID: 'intake', DestinationStepID: 'triage', Priority: 0, Sequence: 0, Condition: 'true', Description: 'Start Triage' },
+            pFast: { OriginStepID: 'triage', DestinationStepID: 'fast', Priority: 1, Sequence: 0, Condition: 'fastTrack', Description: 'Fast Route' },
+            pJury: { OriginStepID: 'triage', DestinationStepID: 'jury', Priority: 2, Sequence: 1, Condition: 'needsJury', Description: 'Jury Review' },
+            pApprove: { OriginStepID: 'fast', DestinationStepID: 'publish', Priority: 1, Sequence: 0, Condition: 'ok', Description: 'Approved' },
+            pVerdict: { OriginStepID: 'jury', DestinationStepID: 'publish', Priority: 2, Sequence: 0, Condition: 'verdict', Description: 'Jury Verdict' },
+        };
+
+        for (const direction of ['TB', 'LR'] as const) {
+            const laidOut = ApplyWorkflowVisualOperation(draft, {
+                ExpectedRevision: draft.Revision,
+                Type: 'layout_workflow',
+                Direction: direction,
+            });
+            const doc = ProjectWorkflowToDiagram(laidOut, { SafeLabelsOnly: false });
+            const routes = ComputeDiagramRoutes(doc);
+            const scene = BuildDiagramScene(doc);
+
+            const routeBounds = Array.from(routes.Values())
+                .map((r) => r.LabelRect)
+                .filter((b): b is DiagramRect => Boolean(b));
+            expect(routeBounds.length).toBeGreaterThanOrEqual(4);
+            for (let i = 0; i < routeBounds.length; i++) {
+                for (let j = i + 1; j < routeBounds.length; j++) {
+                    expect(rectsOverlap(routeBounds[i]!, routeBounds[j]!)).toBe(false);
+                }
+            }
+
+            const sceneBounds = scene.Edges.map((e) => e.LabelBounds).filter((b): b is DiagramRect => Boolean(b));
+            expect(sceneBounds.length).toBeGreaterThanOrEqual(4);
+            for (let i = 0; i < sceneBounds.length; i++) {
+                for (let j = i + 1; j < sceneBounds.length; j++) {
+                    expect(rectsOverlap(sceneBounds[i]!, sceneBounds[j]!)).toBe(false);
+                }
+            }
+
+            // Specifically confirm converging 'Approved' and 'Jury Verdict' labels do not overlap.
+            const approvedEdge = scene.Edges.find((e) => e.ID === 'pApprove');
+            const verdictEdge = scene.Edges.find((e) => e.ID === 'pVerdict');
+            expect(approvedEdge?.LabelBounds).toBeDefined();
+            expect(verdictEdge?.LabelBounds).toBeDefined();
+            expect(rectsOverlap(approvedEdge!.LabelBounds!, verdictEdge!.LabelBounds!)).toBe(false);
+        }
+
+        // Persisted LabelPlacement ('start' vs 'end') must project to DiagramEdge.LabelAnchor and shift pill position.
+        const lr = ApplyWorkflowVisualOperation(draft, {
+            ExpectedRevision: draft.Revision,
+            Type: 'layout_workflow',
+            Direction: 'LR',
+        });
+        const startPlaced = ApplyWorkflowEdgeGeometry(lr, 'pApprove', { LabelPlacement: 'start' });
+        const endPlaced = ApplyWorkflowEdgeGeometry(lr, 'pApprove', { LabelPlacement: 'end' });
+        const docStart = ProjectWorkflowToDiagram(startPlaced, { SafeLabelsOnly: false });
+        const docEnd = ProjectWorkflowToDiagram(endPlaced, { SafeLabelsOnly: false });
+        expect(docStart.Edges.find((e) => e.ID === 'pApprove')?.LabelAnchor).toBe('start');
+        expect(docEnd.Edges.find((e) => e.ID === 'pApprove')?.LabelAnchor).toBe('end');
+        const sceneStart = BuildDiagramScene(docStart).Edges.find((e) => e.ID === 'pApprove')!.LabelBounds!;
+        const sceneEnd = BuildDiagramScene(docEnd).Edges.find((e) => e.ID === 'pApprove')!.LabelBounds!;
+        const dist = Math.hypot(
+            sceneEnd.X + sceneEnd.Width / 2 - (sceneStart.X + sceneStart.Width / 2),
+            sceneEnd.Y + sceneEnd.Height / 2 - (sceneStart.Y + sceneStart.Height / 2),
+        );
+        expect(dist).toBeGreaterThan(20);
+    });
+
+    it('projects AccentToken onto DiagramAnnotation.AccentColor and tints rendered scene annotations (F-7)', () => {
+        let draft = createIcfWorkflow();
+        draft = ApplyWorkflowVisualOperations(
+            draft,
+            [
+                {
+                    ExpectedRevision: draft.Revision,
+                    Type: 'upsert_visual_annotation',
+                    AnnotationID: 'sticky-error',
+                    Annotation: {
+                        Kind: 'sticky',
+                        Text: 'Urgent Claire review',
+                        Position: { X: 480, Y: 40 },
+                        Size: { Width: 200, Height: 100 },
+                        AccentToken: 'var(--mj-status-error)',
+                    },
+                },
+                {
+                    ExpectedRevision: draft.Revision,
+                    Type: 'upsert_visual_annotation',
+                    AnnotationID: 'sticky-plain',
+                    Annotation: {
+                        Kind: 'sticky',
+                        Text: 'Plain note',
+                        Position: { X: 480, Y: 180 },
+                        Size: { Width: 200, Height: 100 },
+                    },
+                },
+                {
+                    ExpectedRevision: draft.Revision,
+                    Type: 'upsert_visual_annotation',
+                    AnnotationID: 'callout-success',
+                    Annotation: {
+                        Kind: 'callout',
+                        Text: 'Verified by ICF',
+                        Position: { X: 480, Y: 320 },
+                        Size: { Width: 200, Height: 90 },
+                        AccentToken: 'var(--mj-status-success)',
+                    },
+                },
+            ],
+            { AtomicBatch: true },
+        );
+
+        const projected = ProjectWorkflowToDiagram(draft, { SafeLabelsOnly: false });
+        const errorAnn = projected.Annotations?.find((a) => a.ID === 'sticky-error');
+        const calloutAnn = projected.Annotations?.find((a) => a.ID === 'callout-success');
+        expect(errorAnn?.AccentColor).toBe('var(--mj-status-error)');
+        expect(calloutAnn?.AccentColor).toBe('var(--mj-status-success)');
+
+        const scene = BuildDiagramScene(projected);
+        const sceneError = scene.Annotations.find((a) => a.ID === 'sticky-error')!;
+        const scenePlain = scene.Annotations.find((a) => a.ID === 'sticky-plain')!;
+        const sceneCallout = scene.Annotations.find((a) => a.ID === 'callout-success')!;
+        expect(sceneError.AccentColor).toBe('#dc2626');
+        expect(sceneError.Paths[0]?.Fill).not.toBe(scenePlain.Paths[0]?.Fill);
+        expect(sceneError.Paths[0]?.Stroke).not.toBe(scenePlain.Paths[0]?.Stroke);
+        expect(sceneCallout.AccentColor).toBe('#15803d');
     });
 });

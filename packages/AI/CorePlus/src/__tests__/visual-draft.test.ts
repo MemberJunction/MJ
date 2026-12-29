@@ -154,6 +154,21 @@ describe('Workflow visual overlay adapter, strict publish, Yjs map codec, and co
         expect(afterLegacy.Agent.Name).toBe('ICF Yjs Visual Draft Renamed');
         expect(afterLegacy.VisualGroupsByID?.['phase-1']?.Label).toBe('Phase 1');
         expect(afterLegacy.VisualNodesByID?.s1?.Position).toEqual({ X: 120, Y: 80 });
+
+        // Legacy client edits only StepsByID.s1 PositionX/PositionY/Width/Height while overlay already exists (F-10).
+        const legacyGeometryWrite = structuredClone(afterLegacy);
+        legacyGeometryWrite.StepsByID.s1.PositionX = 340;
+        legacyGeometryWrite.StepsByID.s1.PositionY = 220;
+        legacyGeometryWrite.StepsByID.s1.Width = 280;
+        legacyGeometryWrite.StepsByID.s1.Height = 112;
+        legacyGeometryWrite.Revision = afterLegacy.Revision + 1;
+        expect(WriteWorkflowDraftMap(root, JSON.stringify(legacyGeometryWrite), createFakeSharedMap)).toBe(true);
+
+        const afterLegacyGeom = JSON.parse(ReadWorkflowDraftMap(root)!) as typeof draft;
+        expect(afterLegacyGeom.VisualNodesByID?.s1?.Position).toEqual({ X: 340, Y: 220 });
+        expect(afterLegacyGeom.VisualNodesByID?.s1?.Size).toEqual({ Width: 280, Height: 112 });
+        expect(afterLegacyGeom.StepsByID.s1.PositionX).toBe(340);
+        expect(afterLegacyGeom.StepsByID.s1.Width).toBe(280);
     });
 
     it('guarantees zero execution drift in CompileFlowToTaskGraph after adding decorative groups, annotations, and layout changes', () => {

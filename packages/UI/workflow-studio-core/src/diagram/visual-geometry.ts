@@ -451,10 +451,12 @@ export function SyncWorkflowVisualMirrorsInPlace(draft: WorkflowDraftDocument): 
 }
 
 /**
- * Reconciles a legacy-only geometry move against a prior mirrored baseline (§2.5.2):
- * - If legacy `PositionX`/`PositionY`/`Width`/`Height` changed while `VisualNodesByID[key]` did not,
- *   translates the legacy move into `VisualNodesByID[key]`.
- * - If BOTH legacy and visual changed to contradictory coordinates, throws an error.
+ * Reconciles a legacy-only geometry move or resize against a prior mirrored baseline (§2.5.2):
+ * - If legacy `PositionX`/`PositionY` changed while `VisualNodesByID[key].Position` did not,
+ *   translates the legacy move into `VisualNodesByID[key].Position`.
+ * - If legacy `Width`/`Height` changed while `VisualNodesByID[key].Size` did not,
+ *   translates the legacy resize into `VisualNodesByID[key].Size`.
+ * - If BOTH legacy and visual position or size changed to contradictory values, throws an error.
  */
 export function ReconcileLegacyWorkflowGeometry(
     baseline: WorkflowDraftDocument,
@@ -462,32 +464,66 @@ export function ReconcileLegacyWorkflowGeometry(
 ): WorkflowDraftDocument {
     const out: WorkflowDraftDocument = CloneDiagramValue(candidate);
     for (const [stepKey, step] of Object.entries(out.StepsByID)) {
-        const baseStep = baseline.StepsByID[stepKey];
-        const baseVisual = baseline.VisualNodesByID?.[stepKey];
-        const nextVisual = out.VisualNodesByID?.[stepKey];
-        if (!baseStep || !baseVisual) continue;
+        const baseStepKey = ResolveWorkflowVisualKey(baseline.StepsByID, stepKey);
+        const baseStep = baseStepKey ? baseline.StepsByID[baseStepKey] : undefined;
+        if (!baseStep) continue;
 
-        const visualPosChanged = !pointsEqual(baseVisual.Position, nextVisual?.Position);
+        const baseVisualKey = ResolveWorkflowVisualKey(baseline.VisualNodesByID, stepKey);
+        const baseVisual = baseVisualKey ? baseline.VisualNodesByID?.[baseVisualKey] : undefined;
+        const nextVisualKey = ResolveWorkflowVisualKey(out.VisualNodesByID, stepKey);
+        const nextVisual = nextVisualKey ? out.VisualNodesByID?.[nextVisualKey] : undefined;
+        if (!baseVisual && !nextVisual) continue;
+
+        const visualPosChanged = !pointsEqual(baseVisual?.Position, nextVisual?.Position);
         const legacyPosChanged =
             step.PositionX !== baseStep.PositionX || step.PositionY !== baseStep.PositionY;
 
         if (legacyPosChanged && !visualPosChanged) {
-            if (
-                typeof step.PositionX === 'number' &&
-                Number.isFinite(step.PositionX) &&
-                typeof step.PositionY === 'number' &&
-                Number.isFinite(step.PositionY)
-            ) {
+            const nextX = step.PositionX ?? baseVisual?.Position?.X ?? baseStep.PositionX;
+            const nextY = step.PositionY ?? baseVisual?.Position?.Y ?? baseStep.PositionY;
+            if (typeof nextX === 'number' && Number.isFinite(nextX) && typeof nextY === 'number' && Number.isFinite(nextY)) {
                 out.VisualNodesByID ??= {};
-                out.VisualNodesByID[stepKey] = {
-                    ...(nextVisual ?? {}),
-                    Position: NormalizeWorkflowPoint({ X: step.PositionX, Y: step.PositionY }),
+                const targetKey = nextVisualKey ?? stepKey;
+                out.VisualNodesByID[targetKey] = {
+                    ...(out.VisualNodesByID[targetKey] ?? {}),
+                    Position: NormalizeWorkflowPoint({ X: nextX, Y: nextY }),
                 };
             }
         } else if (legacyPosChanged && visualPosChanged && nextVisual?.Position) {
             if (step.PositionX !== nextVisual.Position.X || step.PositionY !== nextVisual.Position.Y) {
                 throw new Error(
                     `Contradictory dual geometry edit on step "${stepKey}": legacy (${String(step.PositionX)}, ${String(step.PositionY)}) disagrees with visual overlay (${nextVisual.Position.X}, ${nextVisual.Position.Y}).`,
+                );
+            }
+        }
+
+        const currentVisualAfterPos = out.VisualNodesByID?.[nextVisualKey ?? stepKey];
+        const visualSizeChanged = !sizesEqual(baseVisual?.Size, nextVisual?.Size);
+        const legacySizeChanged =
+            step.Width !== baseStep.Width || step.Height !== baseStep.Height;
+
+        if (legacySizeChanged && !visualSizeChanged) {
+            const nextW = step.Width ?? baseVisual?.Size?.Width ?? baseStep.Width;
+            const nextH = step.Height ?? baseVisual?.Size?.Height ?? baseStep.Height;
+            if (
+                typeof nextW === 'number' &&
+                Number.isFinite(nextW) &&
+                nextW >= MIN_WORKFLOW_ELEMENT_SIZE_PX &&
+                typeof nextH === 'number' &&
+                Number.isFinite(nextH) &&
+                nextH >= MIN_WORKFLOW_ELEMENT_SIZE_PX
+            ) {
+                out.VisualNodesByID ??= {};
+                const targetKey = nextVisualKey ?? stepKey;
+                out.VisualNodesByID[targetKey] = {
+                    ...(currentVisualAfterPos ?? {}),
+                    Size: NormalizeWorkflowSize({ Width: nextW, Height: nextH }),
+                };
+            }
+        } else if (legacySizeChanged && visualSizeChanged && nextVisual?.Size) {
+            if (step.Width !== nextVisual.Size.Width || step.Height !== nextVisual.Size.Height) {
+                throw new Error(
+                    `Contradictory dual size edit on step "${stepKey}": legacy (${String(step.Width)}x${String(step.Height)}) disagrees with visual overlay (${nextVisual.Size.Width}x${nextVisual.Size.Height}).`,
                 );
             }
         }

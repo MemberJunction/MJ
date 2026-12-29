@@ -126,6 +126,8 @@ export interface DiagramAnnotation extends DiagramPlacement {
     Size: DiagramSize;
     Anchor?: DiagramAnchor;
     Tone?: DiagramBadgeTone;
+    /** Optional semantic token or CSS color tint (e.g. `var(--mj-status-error)`). */
+    AccentColor?: string;
     Locked?: boolean;
     Card?: DiagramCard;
 }
@@ -248,6 +250,8 @@ export interface DiagramEdge extends Partial<DiagramPlacement> {
     TargetSide?: DiagramSide;
     Label?: string;
     LabelDetail?: string;
+    /** Optional preferred anchor position along the routed connector (`'start' | 'center' | 'end'`). */
+    LabelAnchor?: 'start' | 'center' | 'end';
     Routing?: DiagramEdgeRouting;
     LineStyle?: DiagramEdgeLineStyle;
     Color?: string;

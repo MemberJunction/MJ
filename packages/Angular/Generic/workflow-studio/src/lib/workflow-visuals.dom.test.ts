@@ -2,7 +2,9 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { Subject } from 'rxjs';
 import { TestBed } from '@angular/core/testing';
 import { CreateFakeProvider } from '@memberjunction/ng-test-utils';
+import { BuildDiagramScene } from '@memberjunction/diagram-core';
 import { CreateWorkflowDraft, type WorkflowDraftDocument } from '@memberjunction/workflow-studio-core';
+import { ProjectWorkflowToDiagram } from '@memberjunction/workflow-studio-core/diagram';
 import { WorkflowStudioComponent, type WorkflowExportCompletedEvent, type WorkflowVisualSuggestionItem } from './workflow-studio.component';
 import { WorkflowStudioModule } from './workflow-studio.module';
 import { WorkflowStudioSessionService } from './workflow-studio-session.service';
@@ -11,8 +13,14 @@ afterEach(() => {
     vi.restoreAllMocks();
 });
 
-function setupVisualStudio() {
+function setupVisualStudio(options?: {
+    configuration?: string | null;
+    roomSuggestions?: Map<string, string>;
+    reviewSuggestion?: ReturnType<typeof vi.fn>;
+}) {
     const remote = new Subject<string>();
+    const suggestionsChanged = new Subject<void>();
+    const roomSuggestions = options?.roomSuggestions ?? new Map<string, string>();
     const peers = new Subject<Array<{ IsAgent: boolean; AgentPhase?: string; AgentLocation?: { Domain: string; StepID?: string; ElementID?: string } }>>();
     const room = {
         Connect: vi.fn().mockResolvedValue(undefined),
@@ -20,8 +28,10 @@ function setupVisualStudio() {
         SetActiveBlock: vi.fn(),
         Destroy: vi.fn(),
         AdoptOutOfBandCommittedContent: vi.fn(),
+        GetSharedSuggestionsRaw: vi.fn(() => roomSuggestions),
         CollaboratorsChanged$: peers,
         RemoteContent$: remote,
+        SuggestionsChanged$: suggestionsChanged,
         VersionSaved$: new Subject(),
         MergeConflict$: new Subject(),
     };
@@ -33,12 +43,24 @@ function setupVisualStudio() {
     draft.PathsByID = {
         route: { OriginStepID: 'intake', DestinationStepID: 'review', Sequence: 0, Priority: 0 },
     };
-    const version = { VersionID: 'v1', Number: 1, Draft: draft, Published: false, AgentID: null };
+    const version = {
+        VersionID: 'v1',
+        Number: 1,
+        Draft: draft,
+        Published: false,
+        AgentID: null,
+        Configuration: options?.configuration ?? null,
+    };
+    const reviewSuggestion = options?.reviewSuggestion ?? vi.fn().mockResolvedValue({
+        HandledByServer: false,
+        Success: false,
+    });
     const session = {
         Prompts: vi.fn().mockResolvedValue([]),
         Actions: vi.fn().mockResolvedValue([]),
         Room: vi.fn().mockReturnValue(room),
         Latest: vi.fn().mockResolvedValue(version),
+        ReviewSuggestion: reviewSuggestion,
         RebaseDraft: vi.fn(),
         PreparePublish: vi.fn().mockResolvedValue({
             ArtifactID: 'icf-cert',
@@ -57,6 +79,7 @@ function setupVisualStudio() {
             Draft: savedDraft,
             Published: false,
             AgentID: null,
+            Configuration: version.Configuration,
         })),
         Preview: vi.fn(),
     };
@@ -69,7 +92,18 @@ function setupVisualStudio() {
     fixture.componentRef.setInput('Provider', CreateFakeProvider());
     fixture.componentRef.setInput('ArtifactID', 'icf-cert');
     fixture.detectChanges();
-    return { fixture, component: fixture.componentInstance, root: fixture.nativeElement as HTMLElement, session, room, peers, remote };
+    return {
+        fixture,
+        component: fixture.componentInstance,
+        root: fixture.nativeElement as HTMLElement,
+        session,
+        room,
+        peers,
+        remote,
+        suggestionsChanged,
+        roomSuggestions,
+        reviewSuggestion,
+    };
 }
 
 describe('Workflow Studio specialized visual authoring, review, diff, and one-click export (PR1-S46)', () => {
@@ -108,6 +142,18 @@ describe('Workflow Studio specialized visual authoring, review, diff, and one-cl
 
         expect(component.SelectedAnnotation?.Text).toBe('Claire checks anonymized certificates');
         expect(component.SelectedAnnotation?.Anchor).toEqual({ Kind: 'step', ElementID: 'review' });
+
+        // F-7 verification: clicking the Error tint swatch persists AccentToken, projects AccentColor, and tints rendered scene.
+        const errorSwatch = root.querySelector<HTMLButtonElement>('.ws-decor-inspector button[aria-label="Tint Error"]')!;
+        expect(errorSwatch).not.toBeNull();
+        errorSwatch.click();
+        fixture.detectChanges();
+        expect(component.SelectedAnnotation?.AccentToken).toBe('var(--mj-status-error)');
+        const projectedAfterTint = ProjectWorkflowToDiagram(component.Document!, { SafeLabelsOnly: false });
+        const projectedAnn = projectedAfterTint.Annotations?.find((a) => a.ID === component.AnnotationID);
+        expect(projectedAnn?.AccentColor).toBe('var(--mj-status-error)');
+        const sceneAnn = BuildDiagramScene(projectedAfterTint).Annotations.find((a) => a.ID === component.AnnotationID);
+        expect(sceneAnn?.AccentColor).toBe('#dc2626');
 
         // Toggle TB -> LR direction.
         component.SetWorkflowDirection('LR', true);
@@ -165,16 +211,151 @@ describe('Workflow Studio specialized visual authoring, review, diff, and one-cl
         fixture.detectChanges();
 
         // Stale suggestion cannot be accepted.
-        component.ReviewVisualSuggestion('sug-stale', 'accept');
+        await component.ReviewVisualSuggestion('sug-stale', 'accept');
         expect(component.Error).toContain('stale');
         expect(component.PendingSuggestions.find((s) => s.SuggestionID === 'sug-stale')?.Status).toBe('Pending');
 
+        // Suggestion with mismatched ExpectedRevision WITHOUT IsStale:true must STILL be rejected (F-6).
+        component.Error = '';
+        component.PendingSuggestions = [
+            ...component.PendingSuggestions,
+            {
+                SuggestionID: 'sug-rev-mismatch',
+                Title: 'Outdated Revision Move',
+                AuthorName: 'Agent Manager',
+                Status: 'Pending',
+                Operation: {
+                    ExpectedRevision: component.Document!.Revision + 5,
+                    Type: 'set_visual_direction',
+                    Direction: 'LR',
+                },
+            },
+        ];
+        fixture.detectChanges();
+        await component.ReviewVisualSuggestion('sug-rev-mismatch', 'accept');
+        expect(component.Error.toLowerCase()).toContain('stale');
+        expect(component.EffectiveSuggestions.find((s) => s.SuggestionID === 'sug-rev-mismatch')?.Status).toBe('Pending');
+
         // Fresh visual suggestion applies cleanly and marks Accepted.
         component.Error = '';
-        component.ReviewVisualSuggestion('sug-1', 'accept');
+        await component.ReviewVisualSuggestion('sug-1', 'accept');
         expect(component.Document?.VisualGroupsByID?.governance?.Label).toBe('Governance Review');
-        expect(component.PendingSuggestions.find((s) => s.SuggestionID === 'sug-1')?.Status).toBe('Accepted');
+        expect(component.EffectiveSuggestions.find((s) => s.SuggestionID === 'sug-1')?.Status).toBe('Accepted');
         expect(component.Dirty).toBe(true);
+    });
+
+    it('hydrates persisted Configuration.suggestions and live room suggestions, persists accept/reject via server review, and fails closed on server rejection (F-6)', async () => {
+        const persistedConfig = JSON.stringify({
+            suggestions: [
+                {
+                    SuggestionID: 'sugg-persisted-1',
+                    Domain: 'workflow',
+                    Anchor: { domain: 'workflow', pageId: 'flow', elementKind: 'step', elementId: 'intake' },
+                    OriginalSlice: '{"X":0,"Y":0}',
+                    ProposedReplacement: JSON.stringify({
+                        tool: 'upsert_visual_group',
+                        input: {
+                            GroupID: 'phase-audit',
+                            Group: {
+                                Kind: 'group',
+                                Label: 'ICF Audit Phase',
+                                Position: { X: 40, Y: 40 },
+                                Size: { Width: 360, Height: 220 },
+                            },
+                        },
+                    }),
+                    Rationale: 'Group intake into ICF Audit Phase',
+                    AuthorName: 'Agent Manager',
+                    Status: 'Pending',
+                },
+            ],
+        });
+
+        const reviewSpy = vi.fn().mockResolvedValueOnce({
+            HandledByServer: true,
+            Success: false,
+            ErrorCode: 'STALE_REVISION',
+            ErrorMessage: 'Server detected stale workflow revision.',
+        }).mockResolvedValueOnce({
+            HandledByServer: true,
+            Success: true,
+            Status: 'Accepted',
+            VersionSaved: true,
+            VersionID: 'v2',
+            VersionNumber: 2,
+        });
+
+        const { fixture, component, root, roomSuggestions, suggestionsChanged } = setupVisualStudio({
+            configuration: persistedConfig,
+            reviewSuggestion: reviewSpy,
+        });
+        await vi.waitFor(() => expect(component.Busy).toBe(''));
+        fixture.detectChanges();
+
+        // Persisted suggestion hydrates automatically WITHOUT setting @Input() PendingSuggestions!
+        expect(component.PendingVisualSuggestionsCount).toBe(1);
+        expect(root.querySelector('[data-ws-suggest-btn]')?.textContent).toContain('Suggest (1)');
+        component.SwitchDrawerPanel('Visual Review');
+        fixture.detectChanges();
+        expect(root.querySelector('.ws-visual-review')?.textContent).toContain('Group intake into ICF Audit Phase');
+
+        // Live room suggestion arrival also hydrates immediately.
+        roomSuggestions.set(
+            'sugg-room-2',
+            JSON.stringify({
+                SuggestionID: 'sugg-room-2',
+                Domain: 'workflow',
+                Anchor: { domain: 'workflow', pageId: 'flow', elementKind: 'step', elementId: 'review' },
+                OriginalSlice: 'Claire Dubois Panel Review',
+                ProposedReplacement: JSON.stringify({
+                    tool: 'upsert_visual_annotation',
+                    input: {
+                        AnnotationID: 'note-room',
+                        Annotation: {
+                            Kind: 'sticky',
+                            Text: 'Live room sticky',
+                            Position: { X: 420, Y: 120 },
+                            Size: { Width: 180, Height: 90 },
+                        },
+                    },
+                }),
+                Rationale: 'Add live room note',
+                AuthorName: 'Agent Manager',
+                Status: 'Pending',
+            }),
+        );
+        suggestionsChanged.next();
+        fixture.detectChanges();
+        expect(component.PendingVisualSuggestionsCount).toBe(2);
+
+        const reviewedEvents: Array<{ SuggestionID: string; Decision: 'accept' | 'reject' }> = [];
+        component.VisualSuggestionReviewed.subscribe((e) => reviewedEvents.push(e));
+
+        // 1. Server rejection fails closed: draft unchanged, suggestion remains Pending.
+        await component.ReviewVisualSuggestion('sugg-persisted-1', 'accept');
+        expect(reviewSpy).toHaveBeenCalledTimes(1);
+        expect(component.Error).toContain('Server detected stale workflow revision');
+        expect(component.Document?.VisualGroupsByID?.['phase-audit']).toBeUndefined();
+        expect(component.EffectiveSuggestions.find((s) => s.SuggestionID === 'sugg-persisted-1')?.Status).toBe('Pending');
+        expect(reviewedEvents).toHaveLength(0);
+
+        // 2. Server acceptance applies draft, adopts saved version, marks Accepted, and emits VisualSuggestionReviewed.
+        component.Error = '';
+        await component.ReviewVisualSuggestion('sugg-persisted-1', 'accept');
+        expect(reviewSpy).toHaveBeenCalledTimes(2);
+        expect(component.Document?.VisualGroupsByID?.['phase-audit']?.Label).toBe('ICF Audit Phase');
+        expect(component.Version?.VersionID).toBe('v2');
+        expect(component.Dirty).toBe(false);
+        expect(component.EffectiveSuggestions.find((s) => s.SuggestionID === 'sugg-persisted-1')?.Status).toBe('Accepted');
+        // Only the live room suggestion (`sugg-room-2`) remains Pending.
+        expect(component.PendingVisualSuggestionsCount).toBe(1);
+        expect(reviewedEvents).toEqual([{ SuggestionID: 'sugg-persisted-1', Decision: 'accept' }]);
+
+        // 3. Subsequent visual edits MUST NOT resurrect the accepted suggestion from cached Version.Configuration.
+        component.SetWorkflowDirection('LR');
+        fixture.detectChanges();
+        expect(component.PendingVisualSuggestionsCount).toBe(1);
+        expect(component.EffectiveSuggestions.find((s) => s.SuggestionID === 'sugg-persisted-1')?.Status).toBe('Accepted');
     });
 
     it('exports safe freeform visual copies in one click across .vsdx, .lucid, .drawio, Mermaid, and SVG', async () => {

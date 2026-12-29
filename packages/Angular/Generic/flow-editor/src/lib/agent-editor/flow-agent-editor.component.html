@@ -219,6 +219,7 @@
                 (AfterDelete)="onDiagramDeleted($event)"
                 (ElementActivated)="onDiagramElementActivated($event)"
                 (AnnotationActivated)="onDiagramAnnotationActivated($event)"
+                (BeforeDocumentMutation)="onDiagramBeforeDocumentMutation($event)"
                 (OperationsRequested)="onDiagramOperationsRequested($event)">
               </mj-diagram-canvas>
             </div>

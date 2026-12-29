@@ -134,4 +134,32 @@ describe('RebaseWorkflowDraft visual roots & restored row identifier remap (PR1-
         expect(staleRebased.Draft.VisualNodesByID?.[restoredStepKey]?.Position).toEqual({ X: 160, Y: 280 });
         expect(staleRebased.Draft.VisualEdgesByID?.[restoredPathKey]?.Routing).toBe('curved');
     });
+
+    it('reconciles legacy-only move and resize edits on draft and live during RebaseWorkflowDraft (F-10)', () => {
+        const baseline = ApplyWorkflowNodeGeometry(createBaseLiveDraft(), STEP_A, {
+            Position: { X: 100, Y: 80 },
+            Size: { Width: 240, Height: 96 },
+        });
+        const draft = structuredClone(baseline);
+        draft.StepsByID[STEP_A]!.PositionX = 260;
+        draft.StepsByID[STEP_A]!.PositionY = 140;
+        draft.StepsByID[STEP_A]!.Width = 290;
+        draft.StepsByID[STEP_A]!.Height = 110;
+
+        const live = ApplyWorkflowDraftOperation(baseline, {
+            ExpectedRevision: baseline.Revision,
+            Type: 'update_step',
+            StepID: STEP_B,
+            Changes: { Name: 'Claire Rebased Review' },
+        });
+        live.Base = { ...live.Base, LiveFingerprint: 'fp-2' };
+
+        const rebased = RebaseWorkflowDraft(baseline, draft, live);
+        expect(rebased.Conflicts).toEqual([]);
+        expect(rebased.Draft.VisualNodesByID?.[STEP_A]?.Position).toEqual({ X: 260, Y: 140 });
+        expect(rebased.Draft.VisualNodesByID?.[STEP_A]?.Size).toEqual({ Width: 290, Height: 110 });
+        expect(rebased.Draft.StepsByID[STEP_A]?.PositionX).toBe(260);
+        expect(rebased.Draft.StepsByID[STEP_A]?.Width).toBe(290);
+        expect(rebased.Draft.StepsByID[STEP_B]?.Name).toBe('Claire Rebased Review');
+    });
 });

@@ -58,6 +58,9 @@ export interface DiagramObstacleRect extends DiagramRect {
 /** Label positioning strategy relative to its connector path. */
 export type DiagramLabelPlacement = 'on-line' | 'above-line';
 
+/** Preferred longitudinal anchor along a connector path for its label pill. */
+export type DiagramEdgeLabelAnchor = 'start' | 'center' | 'end';
+
 /** Input parameters for routing a single diagram edge. */
 export interface DiagramRouteRequest {
     Source: DiagramPoint;
@@ -75,6 +78,8 @@ export interface DiagramRouteRequest {
     LabelHeight?: number;
     /** Optional label placement mode (`'above-line'` keeps sequence message lines & markers unobstructed). */
     LabelPlacement?: DiagramLabelPlacement;
+    /** Optional preferred longitudinal anchor along the connector (`'start' | 'center' | 'end'`). */
+    LabelAnchor?: DiagramEdgeLabelAnchor;
     /** Optional vertical clearance (px) between a horizontal connector line and an `'above-line'` label pill. */
     AboveLineGap?: number;
     /** Optional already-placed label bounding boxes so sibling edge pills avoid stacking on top of each other. */
@@ -991,6 +996,98 @@ function polylineIntersectsLabelRect(points: readonly DiagramPoint[], rect: Diag
     return false;
 }
 
+function resolveLabelCollisionTier(
+    hitsLabel: boolean,
+    hitsObstacle: boolean,
+    hitsOwnWire: boolean,
+    segBlocked: boolean,
+): number {
+    if (!hitsLabel && !hitsObstacle && !hitsOwnWire && !segBlocked) return 0;
+    if (!hitsLabel && !hitsObstacle && !hitsOwnWire) return 1;
+    if (!hitsLabel && !hitsOwnWire) return 2;
+    if (!hitsLabel) return 3;
+    if (!hitsObstacle && !hitsOwnWire) return 4;
+    return 5;
+}
+
+function computeLabelAnchorMultiplier(
+    pathPos: number,
+    segIndex: number,
+    segCount: number,
+    labelAnchor?: DiagramEdgeLabelAnchor,
+): number {
+    if (labelAnchor === 'start') {
+        const proximity = Math.max(0, 1 - Math.abs(pathPos - 0.22) / 0.48);
+        const segBonus = segIndex === 0 ? 1.2 : segIndex === 1 && segCount > 2 ? 0.7 : 0;
+        return 1 + proximity * 4 + segBonus;
+    }
+    if (labelAnchor === 'end') {
+        const proximity = Math.max(0, 1 - Math.abs(pathPos - 0.78) / 0.48);
+        const segBonus = segIndex === segCount - 1 ? 1.2 : segIndex === segCount - 2 && segCount > 2 ? 0.7 : 0;
+        return 1 + proximity * 4 + segBonus;
+    }
+    if (labelAnchor === 'center') {
+        return 1 + Math.max(0, 1 - Math.abs(pathPos - 0.5) * 2) * 0.5;
+    }
+    return 1;
+}
+
+function nudgeLabelOutOfCollision(
+    basePoint: DiagramPoint,
+    segA: DiagramPoint,
+    segB: DiagramPoint,
+    halfW: number,
+    halfH: number,
+    obstacleBoxes: readonly DiagramInflatedBox[],
+    occupiedBoxes: readonly DiagramInflatedBox[],
+    labelPlacement: DiagramLabelPlacement,
+    points: readonly DiagramPoint[],
+): { Point: DiagramPoint; Rect: DiagramRect; Overlaps: boolean } | null {
+    const makeRect = (pt: DiagramPoint): DiagramRect => ({
+        X: round2(pt.X - halfW),
+        Y: round2(pt.Y - halfH),
+        Width: round2(halfW * 2),
+        Height: round2(halfH * 2),
+    });
+    const isVertSeg = Math.abs(segA.X - segB.X) < 1 && Math.abs(segA.Y - segB.Y) >= 1;
+    const stepY = Math.ceil(halfH * 2 + 8);
+    const stepX = Math.ceil(halfW * 2 + 8);
+    let bestNoObstacle: { Point: DiagramPoint; Rect: DiagramRect; Overlaps: boolean } | null = null;
+    let bestAnyCleanLabel: { Point: DiagramPoint; Rect: DiagramRect; Overlaps: boolean } | null = null;
+
+    for (let ring = 1; ring <= 6; ring++) {
+        const offsets: DiagramPoint[] = isVertSeg
+            ? [
+                  { X: stepX * ring, Y: 0 },
+                  { X: -stepX * ring, Y: 0 },
+                  { X: 0, Y: -stepY * ring },
+                  { X: 0, Y: stepY * ring },
+              ]
+            : [
+                  { X: 0, Y: -stepY * ring },
+                  { X: 0, Y: stepY * ring },
+                  { X: stepX * ring, Y: 0 },
+                  { X: -stepX * ring, Y: 0 },
+              ];
+        for (const off of offsets) {
+            const pt: DiagramPoint = { X: round2(basePoint.X + off.X), Y: round2(basePoint.Y + off.Y) };
+            const rect = makeRect(pt);
+            if (occupiedBoxes.some((b) => rectsOverlap(rect, b))) continue;
+            const hitsObs = obstacleBoxes.some((b) => rectsOverlap(rect, b));
+            const hitsWire = labelPlacement === 'above-line' && polylineIntersectsLabelRect(points, rect);
+            if (!hitsObs && !hitsWire) {
+                return { Point: pt, Rect: rect, Overlaps: false };
+            }
+            if (!hitsObs && !bestNoObstacle) {
+                bestNoObstacle = { Point: pt, Rect: rect, Overlaps: hitsWire };
+            } else if (!bestAnyCleanLabel) {
+                bestAnyCleanLabel = { Point: pt, Rect: rect, Overlaps: hitsObs || hitsWire };
+            }
+        }
+    }
+    return bestNoObstacle ?? bestAnyCleanLabel;
+}
+
 /**
  * Selects the clearest unobstructed segment anchor for an edge label pill,
  * checking both node obstacle boxes and previously placed sibling label rects.
@@ -1004,6 +1101,7 @@ export function SelectDiagramLabelAnchor(
     realObstacleBoxes?: readonly DiagramInflatedBox[],
     labelPlacement: DiagramLabelPlacement = 'on-line',
     aboveLineGap: number = DEFAULT_ABOVE_LINE_LABEL_GAP_PX,
+    labelAnchor?: DiagramEdgeLabelAnchor,
 ): { Position: number; Point: DiagramPoint; Rect: DiagramRect; Overlaps: boolean } {
     const halfW = Math.max(DEFAULT_MIN_HALF_LABEL_WIDTH_PX, labelWidth / 2);
     const halfH = Math.max(10, labelHeight / 2);
@@ -1036,8 +1134,9 @@ export function SelectDiagramLabelAnchor(
 
     const occupiedBoxes = occupiedLabels.map((r) => rectToBox(r, 4));
     const segmentCheckBoxes = realObstacleBoxes ?? obstacleBoxes;
-    const baseSampleFractions = [0.5, 0.35, 0.65, 0.22, 0.78, 0.14, 0.86];
+    const baseSampleFractions = [0.5, 0.35, 0.65, 0.24, 0.76, 0.16, 0.84, 0.1, 0.9];
 
+    let bestTier = Number.POSITIVE_INFINITY;
     let bestScore = -1;
     let bestPos = 0.5;
     let bestPoint: DiagramPoint = {
@@ -1045,6 +1144,8 @@ export function SelectDiagramLabelAnchor(
         Y: (points[0]!.Y + points[points.length - 1]!.Y) / 2,
     };
     let bestOverlaps = false;
+    let bestHitsLabel = false;
+    let bestSegIdx = 0;
 
     let acc = 0;
     for (let i = 0; i < segLens.length; i++) {
@@ -1076,25 +1177,44 @@ export function SelectDiagramLabelAnchor(
             const hitsObstacle = obstacleBoxes.some((box) => rectsOverlap(pillRect, box));
             const hitsLabel = occupiedBoxes.some((box) => rectsOverlap(pillRect, box));
             const hitsOwnWire = labelPlacement === 'above-line' && polylineIntersectsLabelRect(points, pillRect);
+            const tier = resolveLabelCollisionTier(hitsLabel, hitsObstacle, hitsOwnWire, segBlocked);
+            const pathPos = (acc + len * frac) / totalLen;
 
             let score = len;
             if (isHoriz) score *= 1.8;
             if (isInterior) score *= 1.1;
             if (labelWidth > 0 && isHoriz && len >= labelWidth + 16) score *= 1.5;
-            if (Math.abs(frac - 0.5) < 0.01) score *= 1.08;
-            if (hitsLabel) score *= 0.15;
-            if (hitsObstacle) score *= 0.2;
-            if (hitsOwnWire) score *= 0.05;
-            if (segBlocked) score *= 0.08;
+            if (!labelAnchor && Math.abs(frac - 0.5) < 0.01) score *= 1.08;
+            score *= computeLabelAnchorMultiplier(pathPos, i, segLens.length, labelAnchor);
 
-            if (score > bestScore) {
+            if (tier < bestTier || (tier === bestTier && score > bestScore)) {
+                bestTier = tier;
                 bestScore = score;
-                bestPos = Math.max(0.14, Math.min(0.86, (acc + len * frac) / totalLen));
+                bestPos = Math.max(0.1, Math.min(0.9, pathPos));
                 bestPoint = pt;
                 bestOverlaps = hitsObstacle || hitsLabel || hitsOwnWire;
+                bestHitsLabel = hitsLabel;
+                bestSegIdx = i;
             }
         }
         acc += len;
+    }
+
+    if (bestHitsLabel && occupiedBoxes.length > 0) {
+        const nudged = nudgeLabelOutOfCollision(
+            bestPoint,
+            points[bestSegIdx]!,
+            points[bestSegIdx + 1]!,
+            halfW,
+            halfH,
+            obstacleBoxes,
+            occupiedBoxes,
+            labelPlacement,
+            points,
+        );
+        if (nudged) {
+            return { Position: round2(bestPos), Point: nudged.Point, Rect: nudged.Rect, Overlaps: nudged.Overlaps };
+        }
     }
 
     return { Position: round2(bestPos), Point: bestPoint, Rect: makeRect(bestPoint), Overlaps: bestOverlaps };
@@ -1236,6 +1356,7 @@ export function ComputeOrthogonalRoute(request: DiagramRouteRequest): DiagramRou
         allRealBoxes,
         request.LabelPlacement,
         request.AboveLineGap,
+        request.LabelAnchor,
     );
 
     const degraded = countRealObstacleCollisions(points, allRealBoxes) > 0;
@@ -1313,6 +1434,7 @@ function selectCurvedLabelAnchor(
     occupiedLabels: readonly DiagramRect[],
     labelPlacement: DiagramLabelPlacement = 'on-line',
     aboveLineGap: number = DEFAULT_ABOVE_LINE_LABEL_GAP_PX,
+    labelAnchor?: DiagramEdgeLabelAnchor,
 ): { Position: number; Point: DiagramPoint; Rect: DiagramRect; Overlaps: boolean } {
     const halfW = Math.max(DEFAULT_MIN_HALF_LABEL_WIDTH_PX, labelWidth / 2);
     const halfH = Math.max(10, labelHeight / 2);
@@ -1326,12 +1448,14 @@ function selectCurvedLabelAnchor(
     const placePoint = (raw: DiagramPoint): DiagramPoint =>
         labelPlacement === 'above-line' ? { X: raw.X, Y: round2(raw.Y - halfH - gap) } : raw;
     const occupiedBoxes = occupiedLabels.map((r) => rectToBox(r, 4));
-    const sampleTs = [0.5, 0.35, 0.65, 0.25, 0.75, 0.18, 0.82];
+    const sampleTs = [0.5, 0.35, 0.65, 0.25, 0.75, 0.18, 0.82, 0.12, 0.88];
 
+    let bestTier = Number.POSITIVE_INFINITY;
     let bestT = 0.5;
     let bestPt = placePoint(evalCurve(0.5));
     let bestRect = makeRect(bestPt);
     let bestOverlaps = true;
+    let bestHitsLabel = false;
     let bestScore = -1;
 
     for (const t of sampleTs) {
@@ -1339,16 +1463,35 @@ function selectCurvedLabelAnchor(
         const rect = makeRect(pt);
         const hitsObstacle = obstacleBoxes.some((b) => rectsOverlap(rect, b));
         const hitsLabel = occupiedBoxes.some((b) => rectsOverlap(rect, b));
+        const tier = resolveLabelCollisionTier(hitsLabel, hitsObstacle, false, false);
         const centerBias = 1 - Math.abs(t - 0.5);
-        let score = 100 + centerBias * 10;
-        if (hitsLabel) score *= 0.15;
-        if (hitsObstacle) score *= 0.2;
-        if (score > bestScore) {
+        const score = (100 + centerBias * 10) * computeLabelAnchorMultiplier(t, 0, 1, labelAnchor);
+        if (tier < bestTier || (tier === bestTier && score > bestScore)) {
+            bestTier = tier;
             bestScore = score;
             bestT = t;
             bestPt = pt;
             bestRect = rect;
             bestOverlaps = hitsObstacle || hitsLabel;
+            bestHitsLabel = hitsLabel;
+        }
+    }
+    if (bestHitsLabel && occupiedBoxes.length > 0) {
+        const pPrev = evalCurve(Math.max(0, bestT - 0.05));
+        const pNext = evalCurve(Math.min(1, bestT + 0.05));
+        const nudged = nudgeLabelOutOfCollision(
+            bestPt,
+            pPrev,
+            pNext,
+            halfW,
+            halfH,
+            obstacleBoxes,
+            occupiedBoxes,
+            labelPlacement,
+            [pPrev, bestPt, pNext],
+        );
+        if (nudged) {
+            return { Position: round2(bestT), Point: nudged.Point, Rect: nudged.Rect, Overlaps: nudged.Overlaps };
         }
     }
     return { Position: round2(bestT), Point: bestPt, Rect: bestRect, Overlaps: bestOverlaps };
@@ -1388,6 +1531,7 @@ export function ComputeCurvedRoute(request: DiagramRouteRequest): DiagramRouteRe
         request.OccupiedLabelRects ?? [],
         request.LabelPlacement,
         request.AboveLineGap,
+        request.LabelAnchor,
     );
 
     const xExt = computeCubicBezierExtrema1D(request.Source.X, c1.X, c2.X, request.Target.X);
@@ -1436,6 +1580,7 @@ export function ComputeStraightRoute(request: DiagramRouteRequest): DiagramRoute
         undefined,
         request.LabelPlacement,
         request.AboveLineGap,
+        request.LabelAnchor,
     );
 
     return {
@@ -1837,6 +1982,15 @@ export function ComputeDiagramRoutes(
     const defaultRouting = options?.DefaultRouting ?? doc.DefaultRouting ?? 'orthogonal';
     const occupiedLabels: DiagramRect[] = [];
 
+    const inDegreeByNode = new Map<string, number>();
+    const outDegreeByNode = new Map<string, number>();
+    for (const e of doc.Edges) {
+        const sk = CanonicalDiagramKey(e.SourceNodeID);
+        const tk = CanonicalDiagramKey(e.TargetNodeID);
+        outDegreeByNode.set(sk, (outDegreeByNode.get(sk) ?? 0) + 1);
+        inDegreeByNode.set(tk, (inDegreeByNode.get(tk) ?? 0) + 1);
+    }
+
     for (const edge of doc.Edges) {
         const srcNode = nodeByID.Get(edge.SourceNodeID);
         const tgtNode = nodeByID.Get(edge.TargetNodeID);
@@ -1865,6 +2019,11 @@ export function ComputeDiagramRoutes(
             edge.Label,
             edge.StrokeWidth,
         );
+        const srcOutDeg = outDegreeByNode.get(CanonicalDiagramKey(edge.SourceNodeID)) ?? 0;
+        const tgtInDeg = inDegreeByNode.get(CanonicalDiagramKey(edge.TargetNodeID)) ?? 0;
+        // Converging fan-in edges naturally place pills on their source-unique segment unless overridden (§5.3, F-4).
+        const effectiveLabelAnchor: DiagramEdgeLabelAnchor | undefined =
+            edge.LabelAnchor ?? (edge.Label && tgtInDeg > 1 && srcOutDeg <= 1 ? 'start' : undefined);
 
         const req: Omit<DiagramRouteRequest, 'Obstacles'> = {
             Source: src.Point,
@@ -1878,6 +2037,7 @@ export function ComputeDiagramRoutes(
             LabelWidth: labelSize.Width,
             LabelHeight: labelSize.Height || DEFAULT_LABEL_PILL_HEIGHT_PX,
             LabelPlacement: labelStyle.LabelPlacement,
+            LabelAnchor: effectiveLabelAnchor,
             AboveLineGap: labelStyle.AboveLineGap,
             OccupiedLabelRects: occupiedLabels,
             Waypoints: edge.Waypoints,
@@ -2052,6 +2212,7 @@ export class DiagramRouteCache {
                 request.OccupiedLabelRects ?? [],
                 request.LabelPlacement,
                 request.AboveLineGap,
+                request.LabelAnchor,
             )
             : SelectDiagramLabelAnchor(
                 entry.WireResult.Points,
@@ -2062,6 +2223,7 @@ export class DiagramRouteCache {
                 this.realObstacleBoxes,
                 request.LabelPlacement,
                 request.AboveLineGap,
+                request.LabelAnchor,
             );
 
         const minX = round2(Math.min(entry.WireBounds.MinX, label.Rect.X));

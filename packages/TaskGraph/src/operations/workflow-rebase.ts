@@ -4,6 +4,7 @@ import {
     ApplyWorkflowDraftChange,
     ComputeWorkflowDraftDiff,
     DetectWorkflowDraftConflicts,
+    ReconcileLegacyWorkflowGeometry,
     RemapWorkflowDiagramIdentifiers,
     SyncWorkflowVisualMirrorsInPlace,
     type WorkflowDraftDocument,
@@ -81,15 +82,16 @@ export function RebaseWorkflowDraft(
     draft = { ...draft, ...shared };
     // Fixture references live only in the artifact. A database import cannot express
     // removal of a sample, only removal of the step it belongs to.
-    const liveForMerge = {
+    const reconciledDraft = ReconcileLegacyWorkflowGeometry(baseline, draft);
+    const liveForMerge = ReconcileLegacyWorkflowGeometry(baseline, {
         ...live,
         FixtureRefsByStepID: Object.fromEntries(
             Object.entries(baseline.FixtureRefsByStepID).filter(([key]) => Object.hasOwn(live.StepsByID, key)),
         ),
-    };
-    const conflicts = DetectWorkflowDraftConflicts(baseline, draft, liveForMerge);
+    });
+    const conflicts = DetectWorkflowDraftConflicts(baseline, reconciledDraft, liveForMerge);
     const labels = stale
-        ? ComputeWorkflowDraftDiff(live, draft).map(location)
+        ? ComputeWorkflowDraftDiff(live, reconciledDraft).map(location)
         : conflicts.flatMap(({ Local, Remote }) => [location(Local), location(Remote)]);
     const rejected = new Set(conflicts.map((pair) => location(resolution === 'keep-draft' ? pair.Remote : pair.Local)));
     const liveDiff = ComputeWorkflowDraftDiff(baseline, liveForMerge);
@@ -127,14 +129,14 @@ export function RebaseWorkflowDraft(
     for (const change of liveDiff) {
         if (resolution !== 'keep-draft' || !rejected.has(location(change))) ApplyWorkflowDraftChange(result, change);
     }
-    for (const change of ComputeWorkflowDraftDiff(baseline, draft)) {
+    for (const change of ComputeWorkflowDraftDiff(baseline, reconciledDraft)) {
         if (resolution === 'keep-draft' || !rejected.has(location(change))) ApplyWorkflowDraftChange(result, change);
     }
     let merged: WorkflowDraftDocument = stale
-        ? structuredClone(resolution === 'keep-draft' ? draft : live)
+        ? structuredClone(resolution === 'keep-draft' ? reconciledDraft : live)
         : (JSON.parse(JSON.stringify(result)) as WorkflowDraftDocument);
     merged.Base = { ...live.Base };
-    merged.Revision = Math.max(draft.Revision, live.Revision, baseline.Revision) + 1;
+    merged.Revision = Math.max(reconciledDraft.Revision, live.Revision, baseline.Revision) + 1;
     merged = remapRestoredRows(merged, live);
     SyncWorkflowVisualMirrorsInPlace(merged);
     return { Draft: merged, Conflicts: [...new Set(labels)].sort() };

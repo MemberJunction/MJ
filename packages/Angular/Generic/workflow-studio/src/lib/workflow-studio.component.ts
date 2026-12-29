@@ -34,6 +34,7 @@ import {
 } from '@memberjunction/workflow-studio-core';
 import {
     ApplyWorkflowVisualOperation,
+    ApplyWorkflowVisualOperations,
     ProjectWorkflowToDiagram,
     ResolveWorkflowDirection,
 } from '@memberjunction/workflow-studio-core/diagram';
@@ -56,6 +57,15 @@ import {
     ClampStudioDrawerWidth, LoadWorkflowStudioPrefs, SaveWorkflowStudioPrefs,
     type WorkflowStudioMode, type WorkflowStudioViewPrefs
 } from './workflow-studio-prefs.util';
+import {
+    ComputeWorkflowDraftRevisionHash,
+    EvaluateWorkflowSuggestionStaleness,
+    MergeWorkflowSuggestions,
+    ParseWorkflowVisualSuggestions,
+    type WorkflowVisualSuggestionItem,
+} from './workflow-visual-suggestions.util';
+
+export type { WorkflowVisualSuggestionItem } from './workflow-visual-suggestions.util';
 
 type Mode = WorkflowStudioMode;
 type Panel = 'Inspector' | 'Test Run' | 'Visual Review' | 'Governance' | 'Diagnostics' | 'Raw Draft JSON' | 'Version Diff';
@@ -64,17 +74,6 @@ type VisualEdit<T> = T extends WorkflowVisualOperation ? Omit<T, 'ExpectedRevisi
 
 /** Supported one-click visual export formats for a Workflow Studio draft (§5.3). */
 export type WorkflowExportFormat = 'vsdx' | 'lucid' | 'drawio' | 'mermaid' | 'svg' | 'png';
-
-/** Pending presentation-only visual suggestion reviewed inside Workflow Studio (§4.3, §5.3). */
-export interface WorkflowVisualSuggestionItem {
-    SuggestionID: string;
-    Title: string;
-    Rationale?: string;
-    AuthorName: string;
-    Status: 'Pending' | 'Accepted' | 'Rejected';
-    IsStale?: boolean;
-    Operation: WorkflowVisualOperation;
-}
 
 /** Result emitted when a one-click Workflow export finishes. */
 export interface WorkflowExportCompletedEvent {
@@ -130,7 +129,26 @@ export class WorkflowStudioComponent extends BaseAngularComponent implements OnI
     @Input() public InitialName = '';
     @Input() public InitialBrief = '';
     @Input() public InitialGraph: TaskGraphSpec | null = null;
-    @Input() public PendingSuggestions: WorkflowVisualSuggestionItem[] = [];
+    private versionConfiguration: string | null = null;
+    @Input()
+    public set VersionConfiguration(value: string | null | undefined) {
+        const next = value ?? null;
+        if (next === this.versionConfiguration) return;
+        this.versionConfiguration = next;
+        this.hydratePersistedSuggestions();
+    }
+    public get VersionConfiguration(): string | null {
+        return this.versionConfiguration;
+    }
+    private pendingSuggestionsInput: WorkflowVisualSuggestionItem[] = [];
+    @Input()
+    public set PendingSuggestions(value: WorkflowVisualSuggestionItem[] | null | undefined) {
+        this.pendingSuggestionsInput = Array.isArray(value) ? value : [];
+        this.cdr.markForCheck();
+    }
+    public get PendingSuggestions(): WorkflowVisualSuggestionItem[] {
+        return this.pendingSuggestionsInput;
+    }
 
     public readonly InvocationTypes = WORKFLOW_TRIGGER_INVOCATION_TYPES;
     public readonly Entries = Object.entries;
@@ -218,6 +236,9 @@ export class WorkflowStudioComponent extends BaseAngularComponent implements OnI
     private pendingRefresh = false;
     private autoFitTimer: ReturnType<typeof setTimeout> | null = null;
     private loadedPrefs: WorkflowStudioViewPrefs = {};
+    private loadedSuggestions: WorkflowVisualSuggestionItem[] = [];
+    private currentRevisionHash: string | undefined = undefined;
+    private revisionHashToken = 0;
 
     @ViewChild(FlowAgentEditorComponent) private flowEditor?: FlowAgentEditorComponent;
 
@@ -247,8 +268,16 @@ export class WorkflowStudioComponent extends BaseAngularComponent implements OnI
     public get CurrentThemeAppearance(): DiagramThemeBinding['Appearance'] {
         return this.Document?.VisualSettings?.Theme?.Appearance ?? 'system';
     }
+    public get EffectiveSuggestions(): WorkflowVisualSuggestionItem[] {
+        return MergeWorkflowSuggestions(
+            this.loadedSuggestions,
+            this.pendingSuggestionsInput,
+            this.Document,
+            this.currentRevisionHash,
+        );
+    }
     public get PendingVisualSuggestionsCount(): number {
-        return this.PendingSuggestions.filter((s) => s.Status === 'Pending').length;
+        return this.EffectiveSuggestions.filter((s) => s.Status === 'Pending').length;
     }
     public get IsCleanEmbeddedView(): boolean { return this.EmbeddedArtifact && !this.ShowControls; }
     public get EffectiveShowPalette(): boolean | null { return this.IsCleanEmbeddedView ? false : null; }
@@ -516,38 +545,166 @@ export class WorkflowStudioComponent extends BaseAngularComponent implements OnI
     }
 
     /**
-     * Reviews a pending visual-only suggestion (Accept applies via guarded `ApplyWorkflowVisualOperation`
-     * after verifying non-stale status and strictly visual operation type; Reject marks status only, §4.3, §5.3).
+     * Reviews a pending visual-only suggestion (Accept validates revision/hash/target staleness without
+     * overwriting `ExpectedRevision`, applies via guarded `ApplyWorkflowVisualOperation(s)`, and persists
+     * accept/reject through the server `ReviewArtifactSuggestion` mutation when bound to an artifact, F-6).
      */
-    public ReviewVisualSuggestion(suggestionId: string, decision: 'accept' | 'reject'): void {
+    public async ReviewVisualSuggestion(suggestionId: string, decision: 'accept' | 'reject'): Promise<void> {
         if (!this.CanWrite || !this.Document) return;
-        const item = this.PendingSuggestions.find((s) => s.SuggestionID === suggestionId);
+        const item = this.EffectiveSuggestions.find((s) => s.SuggestionID === suggestionId);
         if (!item || item.Status !== 'Pending') return;
+
+        let candidateDraft: WorkflowDraftDocument | null = null;
         if (decision === 'accept') {
-            if (item.IsStale) {
-                this.fail('This visual suggestion is stale. Refresh the draft before accepting.');
+            const staleness = EvaluateWorkflowSuggestionStaleness(item, this.Document, this.currentRevisionHash);
+            if (staleness.IsStale) {
+                this.fail(staleness.Reason ? `This visual suggestion is stale (${staleness.Reason}). Refresh the draft before accepting.` : 'This visual suggestion is stale. Refresh the draft before accepting.');
                 return;
             }
-            if (!VALID_VISUAL_OP_TYPES.has(item.Operation.Type)) {
-                this.fail('Visual suggestions cannot execute structural workflow operations.');
-                return;
+            const ops = item.Operations && item.Operations.length > 0 ? item.Operations : [item.Operation];
+            for (const op of ops) {
+                if (!VALID_VISUAL_OP_TYPES.has(op.Type)) {
+                    this.fail('Visual suggestions cannot execute structural workflow operations.');
+                    return;
+                }
             }
             try {
-                const next = ApplyWorkflowVisualOperation(this.Document, {
-                    ...item.Operation,
-                    ExpectedRevision: this.Document.Revision,
-                });
-                this.Change(next);
+                // For persisted/room records whose target slice & hash were just verified fresh above,
+                // stamp the batch at current revision; for explicit caller operations, preserve their
+                // exact ExpectedRevision so stale revisions fail closed instead of bypassing the check (F-6).
+                const opsToApply: WorkflowVisualOperation[] =
+                    item.Source === 'persisted' || item.Source === 'room'
+                        ? ops.map((op) => ({ ...op, ExpectedRevision: this.Document!.Revision }))
+                        : ops;
+                candidateDraft =
+                    opsToApply.length === 1
+                        ? ApplyWorkflowVisualOperation(this.Document, opsToApply[0]!)
+                        : ApplyWorkflowVisualOperations(this.Document, opsToApply, { AtomicBatch: true });
             } catch (e) {
                 this.fail(e instanceof Error ? e : String(e));
                 return;
             }
         }
-        this.PendingSuggestions = this.PendingSuggestions.map((s) =>
-            s.SuggestionID === suggestionId ? { ...s, Status: decision === 'accept' ? 'Accepted' : 'Rejected' } : s,
+
+        // Persist accept/reject through the server-authoritative review path when an artifact & session handler exist (F-6).
+        let finalStatus: 'Accepted' | 'Rejected' = decision === 'accept' ? 'Accepted' : 'Rejected';
+        let persistedOnServer = false;
+        if (this.ArtifactID && typeof this.session.ReviewSuggestion === 'function') {
+            const revHash = this.currentRevisionHash ?? (await ComputeWorkflowDraftRevisionHash(this.Document));
+            const res = await this.session.ReviewSuggestion(this.ArtifactID, suggestionId, decision, {
+                ExpectedRevisionHash: revHash,
+                ProposedContent: candidateDraft ? JSON.stringify(candidateDraft) : undefined,
+            });
+            if (this.destroyed) return;
+            if (res.HandledByServer) {
+                if (!res.Success) {
+                    this.fail(res.ErrorMessage || 'Server rejected visual suggestion review.');
+                    return;
+                }
+                persistedOnServer = true;
+                if (res.Status === 'Accepted' || res.Status === 'Rejected') {
+                    finalStatus = res.Status;
+                }
+                this.updateCachedSuggestionConfiguration(suggestionId, finalStatus);
+                if (res.VersionSaved && res.VersionID && res.VersionNumber && candidateDraft) {
+                    this.Version = {
+                        ...(this.Version ?? { Published: false, AgentID: this.AgentID }),
+                        Draft: candidateDraft,
+                        VersionID: res.VersionID,
+                        Number: res.VersionNumber,
+                        Configuration: this.Version?.Configuration ?? this.versionConfiguration,
+                    };
+                    this.saved = candidateDraft;
+                    this.remoteBase = candidateDraft;
+                }
+            }
+        }
+
+        if (!persistedOnServer) {
+            this.updateCachedSuggestionConfiguration(suggestionId, finalStatus);
+        }
+
+        if (decision === 'accept' && candidateDraft) {
+            if (persistedOnServer && this.saved === candidateDraft) {
+                this.replace(candidateDraft);
+                this.room?.AdoptOutOfBandCommittedContent(JSON.stringify(candidateDraft));
+                this.DraftSaved.emit(candidateDraft);
+            } else {
+                this.Change(candidateDraft);
+            }
+        }
+
+        this.loadedSuggestions = this.loadedSuggestions.map((s) =>
+            s.SuggestionID === suggestionId ? { ...s, Status: finalStatus } : s,
+        );
+        this.pendingSuggestionsInput = this.pendingSuggestionsInput.map((s) =>
+            s.SuggestionID === suggestionId ? { ...s, Status: finalStatus } : s,
         );
         this.VisualSuggestionReviewed.emit({ SuggestionID: suggestionId, Decision: decision });
         this.cdr.markForCheck();
+    }
+
+    /** Keeps cached `Configuration.suggestions` in sync after accept/reject so later edits never resurrect a reviewed item as Pending. */
+    private updateCachedSuggestionConfiguration(suggestionId: string, status: 'Accepted' | 'Rejected'): void {
+        const patchConfig = (raw: string | null | undefined): string | null | undefined => {
+            if (!raw || !raw.trim().startsWith('{')) return raw;
+            const parsed = SafeJSONParse<Record<string, unknown>>(raw);
+            if (!parsed || !Array.isArray(parsed['suggestions'])) return raw;
+            let changed = false;
+            const updated = parsed['suggestions'].map((entry) => {
+                if (typeof entry === 'object' && entry !== null && (entry as Record<string, unknown>)['SuggestionID'] === suggestionId) {
+                    changed = true;
+                    return { ...(entry as Record<string, unknown>), Status: status };
+                }
+                return entry;
+            });
+            return changed ? JSON.stringify({ ...parsed, suggestions: updated }) : raw;
+        };
+
+        if (this.Version?.Configuration) {
+            const next = patchConfig(this.Version.Configuration);
+            if (next !== this.Version.Configuration) {
+                this.Version = { ...this.Version, Configuration: next };
+            }
+        }
+        if (this.versionConfiguration) {
+            const next = patchConfig(this.versionConfiguration);
+            if (next !== this.versionConfiguration) {
+                this.versionConfiguration = next ?? null;
+            }
+        }
+    }
+
+    private hydratePersistedSuggestions(): void {
+        if (!this.Document) {
+            this.loadedSuggestions = [];
+            return;
+        }
+        const config = this.Version?.Configuration ?? this.versionConfiguration;
+        const roomRaw =
+            this.room && typeof this.room.GetSharedSuggestionsRaw === 'function'
+                ? this.room.GetSharedSuggestionsRaw()
+                : null;
+        this.loadedSuggestions = ParseWorkflowVisualSuggestions({
+            Draft: this.Document,
+            Configuration: config,
+            RoomSuggestionsRaw: roomRaw,
+        });
+        this.cdr.markForCheck();
+    }
+
+    private refreshRevisionHash(): void {
+        const doc = this.Document;
+        const token = ++this.revisionHashToken;
+        if (!doc) {
+            this.currentRevisionHash = undefined;
+            return;
+        }
+        void ComputeWorkflowDraftRevisionHash(doc).then((hash) => {
+            if (this.destroyed || token !== this.revisionHashToken) return;
+            this.currentRevisionHash = hash;
+            this.cdr.markForCheck();
+        });
     }
 
     /**
@@ -636,6 +793,8 @@ export class WorkflowStudioComponent extends BaseAngularComponent implements OnI
         await this.work('Opening draft', async () => {
             if (this.DraftDocument) {
                 this.initial = this.saved = this.Document = this.DraftDocument;
+                this.hydratePersistedSuggestions();
+                this.refreshRevisionHash();
                 if (!this.ArtifactID || this.ReadOnly) return;
             }
             if (!this.ArtifactID) {
@@ -685,15 +844,24 @@ export class WorkflowStudioComponent extends BaseAngularComponent implements OnI
             try { this.reconcile(ParseWorkflow(text)); } catch (e) { this.fail(e instanceof Error ? e : String(e)); }
         }));
         this.subscriptions.add(room.VersionSaved$.subscribe(() => void this.Refresh()));
+        if (room.SuggestionsChanged$) {
+            this.subscriptions.add(room.SuggestionsChanged$.subscribe(() => this.hydratePersistedSuggestions()));
+        }
         this.subscriptions.add(room.MergeConflict$.subscribe(() => this.fail(new Error('Conflicting edits. Refresh and review before publishing.'))));
         void room.Connect(null, this.ProviderToUse).catch(e => this.fail(e instanceof Error ? e : String(e)));
+        this.hydratePersistedSuggestions();
     }
 
     private adopt(version: StudioVersion, announce = true): void {
         this.Version = version;
+        if (version.Configuration !== undefined) {
+            this.versionConfiguration = version.Configuration ?? null;
+        }
         this.Document = this.saved = this.remoteBase = version.Draft;
         this.Dirty = false;
         this.Conflict = null;
+        this.hydratePersistedSuggestions();
+        this.refreshRevisionHash();
         if (announce) this.ContextChanged.emit(this.Context);
     }
 
@@ -702,7 +870,16 @@ export class WorkflowStudioComponent extends BaseAngularComponent implements OnI
         if (this.Busy) { this.pendingRefresh = true; return; }
         await this.work('Refreshing', async () => {
             const version = await this.session.Latest(this.ArtifactID!);
-            if (!this.destroyed && !UUIDsEqual(this.Version?.VersionID, version.VersionID)) this.reconcile(version.Draft, version);
+            if (this.destroyed) return;
+            if (!UUIDsEqual(this.Version?.VersionID, version.VersionID)) {
+                this.reconcile(version.Draft, version);
+            } else if (version.Configuration !== undefined && version.Configuration !== this.Version?.Configuration) {
+                if (this.Version) {
+                    this.Version = { ...this.Version, Configuration: version.Configuration };
+                }
+                this.versionConfiguration = version.Configuration ?? null;
+                this.hydratePersistedSuggestions();
+            }
         });
     }
 
@@ -715,11 +892,15 @@ export class WorkflowStudioComponent extends BaseAngularComponent implements OnI
         this.remoteBase = remote;
         if (version) {
             this.Version = version;
+            if (version.Configuration !== undefined) {
+                this.versionConfiguration = version.Configuration ?? null;
+            }
             this.saved = remote;
             this.ContextChanged.emit(this.Context);
         }
         if (!merged) { this.Conflict = remote; this.Error = 'Both authors changed the same fields. Choose which draft to keep.'; }
         else { this.replace(merged); this.mount(); }
+        this.hydratePersistedSuggestions();
         this.cdr.markForCheck();
     }
 
@@ -803,6 +984,8 @@ export class WorkflowStudioComponent extends BaseAngularComponent implements OnI
         if (this.PathID && !doc.PathsByID[this.PathID]) this.SelectPath(null);
         if (this.GroupID && !doc.VisualGroupsByID?.[this.GroupID]) this.SelectGroup(null);
         if (this.AnnotationID && !doc.VisualAnnotationsByID?.[this.AnnotationID]) this.SelectAnnotation(null);
+        this.hydratePersistedSuggestions();
+        this.refreshRevisionHash();
         this.DraftChanged.emit(doc);
         this.cdr.markForCheck();
     }

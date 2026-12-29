@@ -1734,6 +1734,9 @@ export class AgentSpecSync {
 
             // Record both the pre-save correlation ID (e.g. 'wf-node-1') and the step Name
             // so saveStepPaths can resolve OriginStepID and DestinationStepID to the persisted UUID.
+            // _stepExactIdMap intentionally records ONLY originalStepId -> stepEntity.ID so a new
+            // step ('step_new' -> '<uuid>') does not collide with an extra self-mapping (<uuid> -> <uuid>)
+            // inside RemapWorkflowDiagramIdentifiers while still catching genuine many-to-one collisions (F-1).
             if (originalStepId) {
                 this._stepIdMap.set(originalStepId, stepEntity.ID);
                 this._stepExactIdMap.set(originalStepId, stepEntity.ID);
@@ -1742,7 +1745,6 @@ export class AgentSpecSync {
                 if (!this._stepIdMap.has(stepSpec.Name)) this._stepIdMap.set(stepSpec.Name, stepEntity.ID);
             }
             this._stepIdMap.set(stepEntity.ID, stepEntity.ID);
-            this._stepExactIdMap.set(stepEntity.ID, stepEntity.ID);
 
             // Update the spec with the saved ID so paths can reference it
             stepSpec.ID = stepEntity.ID;

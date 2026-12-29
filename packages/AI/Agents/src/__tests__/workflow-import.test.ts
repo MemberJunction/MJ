@@ -4,7 +4,14 @@ import {
     ParseWorkflowDraftContent,
     type ArtifactToolExecutionContext,
 } from '@memberjunction/ai-core-plus';
-import { CreateWorkflowDraft, type WorkflowDraftDocument } from '@memberjunction/workflow-studio-core';
+import {
+    ApplyWorkflowDraftOperation,
+    CreateWorkflowDraft,
+    type WorkflowDraftDocument,
+    type WorkflowDraftOperation,
+    type WorkflowVisualOperation,
+} from '@memberjunction/workflow-studio-core';
+import { ApplyWorkflowVisualOperation } from '@memberjunction/workflow-studio-core/diagram';
 import {
     RegisterWorkflowToolRuntimeHost,
     WorkflowToolLibrary,
@@ -188,5 +195,70 @@ describe('Agent Manager unbound flowchart import (PR1-S48)', () => {
             { ...agentManagerContext(true), agentName: 'Sage' },
         );
         expect(foreignAgentRes.success).toBe(false);
+    });
+
+    it('restamps returned StepOperations, PathOperations, and VisualOperations from post-import revision so verbatim replay preserves phase membership and shapes (F-8)', async () => {
+        const library = new WorkflowToolLibrary();
+        const ctx = agentManagerContext(true);
+        const initialDraft = CreateWorkflowDraft({ Name: 'ICF Verbatim Replay Import' });
+
+        const mermaidSource = [
+            'flowchart TD',
+            '  subgraph Governance',
+            '    start([Intake Flight]) --> triage{Quorum Met?}',
+            '    triage -->|Approved| brief[Prepare ICF Briefing]',
+            '    triage -->|Escalated| brief',
+            '  end',
+        ].join('\n');
+
+        const importRes = await library.InvokeTool(
+            'import_flowchart',
+            { ExpectedRevision: initialDraft.Revision, Format: 'mermaid', Source: mermaidSource, FileName: 'icf-replay.mmd' },
+            JSON.stringify(initialDraft),
+            ctx,
+        );
+        expect(importRes.success, importRes.errorMessage).toBe(true);
+        const data = importRes.data as {
+            updatedContent: string;
+            Revision: number;
+            ImportedGroupIDs: string[];
+            StepOperations: WorkflowDraftOperation[];
+            PathOperations: WorkflowDraftOperation[];
+            VisualOperations: WorkflowVisualOperation[];
+            Losses: Array<{ Code: string; Message: string }>;
+        };
+
+        // Parallel edges with distinct labels must be explicitly reported as Losses.
+        expect(data.Losses.some((l) => l.Code === 'ParallelEdgeDropped')).toBe(true);
+        expect(data.ImportedGroupIDs.length).toBeGreaterThanOrEqual(1);
+        expect(data.VisualOperations.length).toBe(3);
+
+        // Replay StepOperations -> PathOperations -> VisualOperations VERBATIM onto updatedContent
+        // WITHOUT rewriting ExpectedRevision (proves zero stale-revision drift!).
+        let replayed = ParseWorkflowDraftContent(data.updatedContent)!;
+        expect(replayed.Revision).toBe(data.Revision);
+        for (const stepOp of data.StepOperations) {
+            replayed = ApplyWorkflowDraftOperation(replayed, stepOp);
+        }
+        for (const pathOp of data.PathOperations) {
+            replayed = ApplyWorkflowDraftOperation(replayed, pathOp);
+        }
+        for (const visOp of data.VisualOperations) {
+            replayed = ApplyWorkflowVisualOperation(replayed, visOp);
+        }
+
+        // Verify imported phases now contain their member steps AND source shapes are preserved.
+        const govGroupId = data.ImportedGroupIDs[0]!;
+        const stepIds = Object.keys(replayed.StepsByID);
+        expect(stepIds).toHaveLength(3);
+        const shapes = new Set<string>();
+        for (const stepId of stepIds) {
+            const visual = replayed.VisualNodesByID?.[stepId];
+            expect(visual?.GroupID).toBe(govGroupId);
+            if (visual?.Shape) shapes.add(visual.Shape);
+        }
+        expect(shapes.has('start-end')).toBe(true);
+        expect(shapes.has('decision')).toBe(true);
+        expect(shapes.has('process')).toBe(true);
     });
 });

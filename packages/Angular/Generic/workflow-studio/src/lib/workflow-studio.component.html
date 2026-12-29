@@ -390,13 +390,14 @@
                 }
                 @case ('Visual Review') {
                   <section class="ws-visual-review" aria-label="Visual review suggestions">
-                    @for (sug of PendingSuggestions; track sug.SuggestionID) {
+                    @for (sug of EffectiveSuggestions; track sug.SuggestionID) {
                       <article class="ws-suggestion-card">
                         <div class="ws-row">
                           <strong>{{ sug.Title }}</strong>
-                          <span class="ws-chip" [class.ws-good]="sug.Status === 'Accepted'">{{ sug.Status }}</span>
+                          <span class="ws-chip" [class.ws-good]="sug.Status === 'Accepted'">{{ sug.IsStale && sug.Status === 'Pending' ? 'Stale' : sug.Status }}</span>
                         </div>
                         @if (sug.Rationale) { <p class="ws-decor-hint">{{ sug.Rationale }}</p> }
+                        @if (sug.IsStale && sug.StaleReason && sug.Status === 'Pending') { <p class="ws-decor-hint">{{ sug.StaleReason }}</p> }
                         <p class="ws-decor-hint">Suggested by {{ sug.AuthorName }}</p>
                         @if (sug.Status === 'Pending') {
                           <div class="ws-row">

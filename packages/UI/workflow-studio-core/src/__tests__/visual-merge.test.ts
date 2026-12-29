@@ -157,4 +157,31 @@ describe('Workflow visual roots wire contract, diff, merge, and delete paths (PR
         expect(HasWorkflowDraftSchema(corrupt)).toBe(false);
         expect(ValidateWorkflowDraftStructure(corrupt).some((i) => i.Code === 'VisualSchema')).toBe(true);
     });
+
+    it('reconciles legacy-only move and resize edits during MergeWorkflowDrafts without reverting them (F-10)', () => {
+        const base = ApplyWorkflowNodeGeometry(createBaseDraft(), 'intake', {
+            Position: { X: 100, Y: 80 },
+            Size: { Width: 240, Height: 96 },
+        });
+        const legacyEdited = structuredClone(base);
+        legacyEdited.StepsByID.intake.PositionX = 320;
+        legacyEdited.StepsByID.intake.PositionY = 200;
+        legacyEdited.StepsByID.intake.Width = 300;
+        legacyEdited.StepsByID.intake.Height = 120;
+
+        const remoteRenamed = ApplyWorkflowDraftOperation(base, {
+            ExpectedRevision: base.Revision,
+            Type: 'update_step',
+            StepID: 'jury',
+            Changes: { Name: 'ICF Jury Panel' },
+        });
+
+        const merged = MergeWorkflowDrafts(base, legacyEdited, remoteRenamed);
+        expect(merged).not.toBeNull();
+        expect(merged!.VisualNodesByID?.intake?.Position).toEqual({ X: 320, Y: 200 });
+        expect(merged!.VisualNodesByID?.intake?.Size).toEqual({ Width: 300, Height: 120 });
+        expect(merged!.StepsByID.intake.PositionX).toBe(320);
+        expect(merged!.StepsByID.intake.Width).toBe(300);
+        expect(merged!.StepsByID.jury.Name).toBe('ICF Jury Panel');
+    });
 });

@@ -116,18 +116,34 @@ describe('Workflow visual row, geometry, prune, and identity helpers (PR1-S18)',
         expect(updated.PathsByID['to-review'].PathPoints).toBe('[{"X":140,"Y":161},{"X":220,"Y":160}]');
     });
 
-    it('reconciles legacy-only moves and rejects contradictory dual geometry edits', () => {
-        const base = ApplyWorkflowNodeGeometry(createIcfDraft(), 'intake', { Position: { X: 100, Y: 100 } });
-        const legacyOnly = structuredClone(base);
-        legacyOnly.StepsByID.intake.PositionX = 240;
-        legacyOnly.StepsByID.intake.PositionY = 180;
-        const reconciled = ReconcileLegacyWorkflowGeometry(base, legacyOnly);
-        expect(reconciled.VisualNodesByID?.intake?.Position).toEqual({ X: 240, Y: 180 });
+    it('reconciles legacy-only moves and resizes and rejects contradictory dual geometry edits', () => {
+        const base = ApplyWorkflowNodeGeometry(createIcfDraft(), 'intake', {
+            Position: { X: 100, Y: 100 },
+            Size: { Width: 240, Height: 96 },
+        });
+        const legacyMove = structuredClone(base);
+        legacyMove.StepsByID.intake.PositionX = 240;
+        legacyMove.StepsByID.intake.PositionY = 180;
+        const reconciledMove = ReconcileLegacyWorkflowGeometry(base, legacyMove);
+        expect(reconciledMove.VisualNodesByID?.intake?.Position).toEqual({ X: 240, Y: 180 });
+        expect(reconciledMove.VisualNodesByID?.intake?.Size).toEqual({ Width: 240, Height: 96 });
 
-        const dual = structuredClone(base);
-        dual.StepsByID.intake.PositionX = 240;
-        dual.VisualNodesByID!.intake!.Position = { X: 300, Y: 100 };
-        expect(() => ReconcileLegacyWorkflowGeometry(base, dual)).toThrow(/contradictory/i);
+        const legacyResize = structuredClone(base);
+        legacyResize.StepsByID.intake.Width = 320;
+        legacyResize.StepsByID.intake.Height = 128;
+        const reconciledResize = ReconcileLegacyWorkflowGeometry(base, legacyResize);
+        expect(reconciledResize.VisualNodesByID?.intake?.Size).toEqual({ Width: 320, Height: 128 });
+        expect(reconciledResize.VisualNodesByID?.intake?.Position).toEqual({ X: 100, Y: 100 });
+
+        const dualPos = structuredClone(base);
+        dualPos.StepsByID.intake.PositionX = 240;
+        dualPos.VisualNodesByID!.intake!.Position = { X: 300, Y: 100 };
+        expect(() => ReconcileLegacyWorkflowGeometry(base, dualPos)).toThrow(/contradictory/i);
+
+        const dualSize = structuredClone(base);
+        dualSize.StepsByID.intake.Width = 320;
+        dualSize.VisualNodesByID!.intake!.Size = { Width: 360, Height: 96 };
+        expect(() => ReconcileLegacyWorkflowGeometry(base, dualSize)).toThrow(/contradictory/i);
     });
 
     it('remaps zero-path overlays, normalizes uppercase UUID keys, preserves free text, and rejects many-to-one', () => {

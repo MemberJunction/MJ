@@ -112,7 +112,11 @@ export class DiagramCanvasComponent implements AfterViewInit, OnDestroy {
   }
   public set Document(value: DiagramDocument | null | undefined) {
     const next = value ?? EMPTY_DIAGRAM_DOCUMENT;
-    if (this.controller && !this.controller.IsDestroyed && (next === this.controller.Document || next === this.lastEmittedDocument)) {
+    if (
+      this.controller &&
+      !this.controller.IsDestroyed &&
+      (next === this._document || next === this.controller.Document || next === this.lastEmittedDocument)
+    ) {
       this._document = next;
       return;
     }
@@ -124,6 +128,28 @@ export class DiagramCanvasComponent implements AfterViewInit, OnDestroy {
         PreserveHistory: this._controlled && sameDocument,
         AutoFit: this._autoFitOnDocumentChange,
       });
+    }
+  }
+
+  /**
+   * Synchronously commits a controlled document update with an explicit history transition
+   * (`'record' | 'undo' | 'redo' | 'none'`) so toolbar `CanUndo`/`CanRedo` stay in lockstep
+   * with host-owned draft history (F-5).
+   */
+  public ApplyControlledDocument(
+    document: DiagramDocument,
+    historyAction: 'record' | 'undo' | 'redo' | 'none',
+  ): void {
+    this._document = document;
+    this.lastEmittedDocument = document;
+    if (this.controller && !this.controller.IsDestroyed) {
+      const sameDocument = DiagramIdsEqual(this.controller.Document.ID, document.ID);
+      this.controller.SetDocument(document, {
+        PreserveHistory: this._controlled && sameDocument,
+        AutoFit: this._autoFitOnDocumentChange,
+        HistoryAction: historyAction,
+      });
+      this.cdr.markForCheck();
     }
   }
 

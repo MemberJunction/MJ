@@ -352,6 +352,7 @@ export function ProjectWorkflowToDiagram(
             TargetPortID: `${toId}:in`,
             ...(formatted.Label ? { Label: formatted.Label } : {}),
             ...(formatted.LabelDetail ? { LabelDetail: formatted.LabelDetail } : {}),
+            ...(visual?.LabelPlacement ? { LabelAnchor: visual.LabelPlacement } : {}),
             Routing: visual?.Routing ?? 'orthogonal',
             LineStyle: hasCondition ? 'dashed' : 'solid',
             ...(waypoints && waypoints.length > 0 ? { Waypoints: waypoints.map((p) => ({ X: p.X, Y: p.Y })) } : {}),
@@ -403,32 +404,36 @@ export function ProjectWorkflowToDiagram(
         ? []
         : Object.values(visualAnnotations)
               .sort((a, b) => a.ID.localeCompare(b.ID))
-              .map((a) => ({
-                  ID: a.ID,
-                  Kind: a.Kind,
-                  Text: a.Text,
-                  Position: { X: a.Position.X, Y: a.Position.Y },
-                  Size: { Width: a.Size.Width, Height: a.Size.Height },
-                  ...(a.Tone ? { Tone: a.Tone } : {}),
-                  ...(a.Anchor
-                      ? a.Anchor.Kind === 'canvas'
-                          ? { Anchor: { Kind: 'canvas' as const, PageID: WORKFLOW_LOGICAL_PAGE_ID, Point: { X: a.Anchor.Point.X, Y: a.Anchor.Point.Y } } }
-                          : {
-                                Anchor: {
-                                    Kind:
-                                        a.Anchor.Kind === 'step'
-                                            ? ('node' as const)
-                                            : a.Anchor.Kind === 'path'
-                                              ? ('edge' as const)
-                                              : a.Anchor.Kind,
-                                    PageID: WORKFLOW_LOGICAL_PAGE_ID,
-                                    ElementID: a.Anchor.ElementID,
-                                },
-                            }
-                      : {}),
-                  PageID: WORKFLOW_LOGICAL_PAGE_ID,
-                  LayerID: WORKFLOW_LOGICAL_LAYER_ID,
-              }));
+              .map((a) => {
+                  const accentColor = resolveAccent(a.AccentToken, `VisualAnnotationsByID.${a.ID}.AccentToken`);
+                  return {
+                      ID: a.ID,
+                      Kind: a.Kind,
+                      Text: a.Text,
+                      Position: { X: a.Position.X, Y: a.Position.Y },
+                      Size: { Width: a.Size.Width, Height: a.Size.Height },
+                      ...(a.Tone ? { Tone: a.Tone } : {}),
+                      ...(accentColor ? { AccentColor: accentColor } : {}),
+                      ...(a.Anchor
+                          ? a.Anchor.Kind === 'canvas'
+                              ? { Anchor: { Kind: 'canvas' as const, PageID: WORKFLOW_LOGICAL_PAGE_ID, Point: { X: a.Anchor.Point.X, Y: a.Anchor.Point.Y } } }
+                              : {
+                                    Anchor: {
+                                        Kind:
+                                            a.Anchor.Kind === 'step'
+                                                ? ('node' as const)
+                                                : a.Anchor.Kind === 'path'
+                                                  ? ('edge' as const)
+                                                  : a.Anchor.Kind,
+                                        PageID: WORKFLOW_LOGICAL_PAGE_ID,
+                                        ElementID: a.Anchor.ElementID,
+                                    },
+                                }
+                          : {}),
+                      PageID: WORKFLOW_LOGICAL_PAGE_ID,
+                      LayerID: WORKFLOW_LOGICAL_LAYER_ID,
+                  };
+              });
 
     const rawDoc: DiagramDocument = {
         SchemaVersion: DIAGRAM_SCHEMA_VERSION,

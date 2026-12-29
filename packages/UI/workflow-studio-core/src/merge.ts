@@ -1,6 +1,6 @@
 import { CloneDiagramValue } from '@memberjunction/diagram-core';
 import { CanonicalWorkflowJSON, ComputeWorkflowDraftDiff } from './diff.js';
-import { SyncWorkflowVisualMirrorsInPlace } from './diagram/visual-geometry.js';
+import { ReconcileLegacyWorkflowGeometry, SyncWorkflowVisualMirrorsInPlace } from './diagram/visual-geometry.js';
 import { NormalizeWorkflowVisualContainers } from './diagram/visual-schema.js';
 import { DetectWorkflowDraftConflicts } from './operations.js';
 import { HasWorkflowDraftSchema } from './validate.js';
@@ -101,26 +101,28 @@ export function MergeWorkflowDrafts(
     local: WorkflowDraftDocument,
     remote: WorkflowDraftDocument,
 ): WorkflowDraftDocument | null {
+    const reconciledLocal = ReconcileLegacyWorkflowGeometry(base, local);
+    const reconciledRemote = ReconcileLegacyWorkflowGeometry(base, remote);
     const equal = (a: object, b: object) => CanonicalWorkflowJSON(a) === CanonicalWorkflowJSON(b);
     const normBase = normalizeDraftForComparison(base);
-    const normLocal = normalizeDraftForComparison(local);
-    const normRemote = normalizeDraftForComparison(remote);
+    const normLocal = normalizeDraftForComparison(reconciledLocal);
+    const normRemote = normalizeDraftForComparison(reconciledRemote);
 
-    if (equal(normBase, normLocal) || equal(normLocal, normRemote)) return remote;
-    if (equal(normBase, normRemote)) return local;
-    if (!equal(base.Base, remote.Base) || DetectWorkflowDraftConflicts(base, local, remote).length) return null;
+    if (equal(normBase, normLocal) || equal(normLocal, normRemote)) return reconciledRemote;
+    if (equal(normBase, normRemote)) return reconciledLocal;
+    if (!equal(base.Base, reconciledRemote.Base) || DetectWorkflowDraftConflicts(base, reconciledLocal, reconciledRemote).length) return null;
 
     const target: WorkflowObject = JSON.parse(JSON.stringify(base));
-    for (const change of ComputeWorkflowDraftDiff(base, remote)) {
+    for (const change of ComputeWorkflowDraftDiff(base, reconciledRemote)) {
         ApplyWorkflowDraftChange(target, change);
     }
-    for (const change of ComputeWorkflowDraftDiff(base, local)) {
+    for (const change of ComputeWorkflowDraftDiff(base, reconciledLocal)) {
         ApplyWorkflowDraftChange(target, change);
     }
 
     const merged: WorkflowDraftDocument = JSON.parse(JSON.stringify(target)) as WorkflowDraftDocument;
     SyncWorkflowVisualMirrorsInPlace(merged);
-    merged.Revision = Math.max(local.Revision, remote.Revision) + 1;
+    merged.Revision = Math.max(reconciledLocal.Revision, reconciledRemote.Revision) + 1;
     if (!HasWorkflowDraftSchema(merged)) return null;
     return merged;
 }

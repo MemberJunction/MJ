@@ -244,4 +244,203 @@ describe('FlowAgentEditor unified geometry, TB preference isolation, and decorat
     expect(setSettingSpy).not.toHaveBeenCalled();
     expect(emitted.length).toBeGreaterThanOrEqual(6);
   });
+
+  it('persists annotation drags and mixed node+annotation drags through move_elements in ONE revision without double-apply (F-2)', () => {
+    vi.spyOn(UserInfoEngine.Instance, 'GetSetting').mockReturnValue(undefined);
+
+    TestBed.configureTestingModule({
+      imports: [
+        CommonModule,
+        DiagramCanvasComponent,
+        StubLoadingComponent,
+        StubAlertComponent,
+        StubStepListComponent,
+        StubFlowEditorComponent,
+        StubAgentPropertiesPanelComponent,
+      ],
+      declarations: [FlowAgentEditorComponent],
+    });
+
+    const fixture = TestBed.createComponent(FlowAgentEditorComponent);
+    const comp = fixture.componentInstance;
+    const draft = createDraftFixture();
+    draft.VisualNodesByID = {
+      intake: { Position: { X: 104, Y: 80 }, Size: { Width: 240, Height: 96 } },
+      decision: { Position: { X: 104, Y: 280 }, Size: { Width: 240, Height: 96 } },
+    };
+    draft.StepsByID.intake.PositionX = 104;
+    draft.StepsByID.intake.PositionY = 80;
+    draft.StepsByID.decision.PositionX = 104;
+    draft.StepsByID.decision.PositionY = 280;
+    draft.VisualAnnotationsByID = {
+      'sticky-claire': {
+        ID: 'sticky-claire',
+        Kind: 'sticky',
+        Text: 'Claire review reminder',
+        Position: { X: 424, Y: 104 },
+        Size: { Width: 188, Height: 116 },
+        Tone: 'warning',
+        AccentToken: 'var(--mj-status-error)',
+      },
+    };
+
+    const emitted: WorkflowDraftDocument[] = [];
+    comp.DraftDocumentChange.subscribe((next) => emitted.push(next));
+    fixture.componentRef.setInput('DraftDocument', draft);
+    fixture.componentRef.setInput('EditMode', true);
+    fixture.detectChanges();
+
+    const root: HTMLElement = fixture.nativeElement;
+    const stageEl = root.querySelector<HTMLElement>('.mj-diagram-stage')!;
+    const annEl = root.querySelector<HTMLElement>('.mj-diagram-annotation[data-annotation-id="sticky-claire"]')!;
+    expect(stageEl).not.toBeNull();
+    expect(annEl).not.toBeNull();
+    // F-7 DOM check: AccentToken renders the tinted annotation class & CSS custom property.
+    expect(annEl.classList.contains('mj-diagram-annotation--tinted')).toBe(true);
+    expect(annEl.style.getPropertyValue('--mj-diagram-annotation-accent')).toBe('var(--mj-status-error)');
+
+    // Stub non-zero bounding rect and reset viewport scale=1 so pointer delta === world delta.
+    vi.spyOn(stageEl, 'getBoundingClientRect').mockReturnValue({
+      x: 0, y: 0, left: 0, top: 0, width: 1200, height: 800, right: 1200, bottom: 800, toJSON: () => ({}),
+    });
+    const canvasComp = comp['diagramCanvas']!;
+    canvasComp.ResetViewport();
+    const revBefore = comp.DraftDocument!.Revision;
+
+    // 1. Real pointer drag on the mounted .mj-diagram-annotation element (+80, +64).
+    const makePointer = (type: string, clientX: number, clientY: number) => {
+      const evt = new MouseEvent(type, { bubbles: true, cancelable: true, button: 0, clientX, clientY });
+      Object.defineProperty(evt, 'pointerId', { value: 1 });
+      return evt;
+    };
+    annEl.dispatchEvent(makePointer('pointerdown', 460, 140));
+    window.dispatchEvent(makePointer('pointermove', 540, 204));
+    window.dispatchEvent(makePointer('pointerup', 540, 204));
+    fixture.detectChanges();
+
+    expect(comp.DraftDocument!.Revision).toBe(revBefore + 1);
+    expect(comp.DraftDocument!.VisualAnnotationsByID?.['sticky-claire']?.Position).toEqual({ X: 504, Y: 168 });
+    expect(comp.DraftDocument!.VisualAnnotationsByID?.['sticky-claire']?.AccentToken).toBe('var(--mj-status-error)');
+
+    // 2. Mixed node + annotation drag (+64, +48) must move BOTH in ONE single revision with ZERO double-apply.
+    const revBeforeMixed = comp.DraftDocument!.Revision;
+    emitted.length = 0;
+    canvasComp.Select({ NodeIDs: ['intake'], AnnotationIDs: ['sticky-claire'] });
+    const nodeEl = root.querySelector<HTMLElement>('.mj-diagram-node[data-node-id="intake"]')!;
+    expect(nodeEl).not.toBeNull();
+    nodeEl.dispatchEvent(makePointer('pointerdown', 150, 120));
+    window.dispatchEvent(makePointer('pointermove', 214, 168));
+    window.dispatchEvent(makePointer('pointerup', 214, 168));
+    fixture.detectChanges();
+
+    expect(emitted).toHaveLength(1);
+    expect(comp.DraftDocument!.Revision).toBe(revBeforeMixed + 1);
+    expect(comp.DraftDocument!.VisualNodesByID?.intake?.Position).toEqual({ X: 168, Y: 128 });
+    expect(comp.DraftDocument!.StepsByID.intake.PositionX).toBe(168);
+    expect(comp.DraftDocument!.VisualAnnotationsByID?.['sticky-claire']?.Position).toEqual({ X: 568, Y: 216 });
+  });
+
+  it('wires real toolbar Undo, Redo, Arrange, Direction, and Paste/Duplicate for workflow drafts including executable deletes (F-5)', () => {
+    vi.spyOn(UserInfoEngine.Instance, 'GetSetting').mockReturnValue(undefined);
+
+    TestBed.configureTestingModule({
+      imports: [
+        CommonModule,
+        DiagramCanvasComponent,
+        StubLoadingComponent,
+        StubAlertComponent,
+        StubStepListComponent,
+        StubFlowEditorComponent,
+        StubAgentPropertiesPanelComponent,
+      ],
+      declarations: [FlowAgentEditorComponent],
+    });
+
+    const fixture = TestBed.createComponent(FlowAgentEditorComponent);
+    const comp = fixture.componentInstance;
+    const draft = createDraftFixture();
+    draft.VisualGroupsByID = {
+      'phase-main': {
+        ID: 'phase-main',
+        Kind: 'group',
+        Label: 'Main Phase',
+        Position: { X: 40, Y: 20 },
+        Size: { Width: 300, Height: 420 },
+      },
+    };
+    draft.VisualNodesByID = {
+      intake: { Position: { X: 80, Y: 60 }, Size: { Width: 240, Height: 96 }, GroupID: 'phase-main' },
+      decision: { Position: { X: 80, Y: 280 }, Size: { Width: 240, Height: 96 }, GroupID: 'phase-main' },
+    };
+    draft.StepsByID.intake.PositionX = 80;
+    draft.StepsByID.intake.PositionY = 60;
+    draft.StepsByID.decision.PositionX = 80;
+    draft.StepsByID.decision.PositionY = 280;
+
+    fixture.componentRef.setInput('DraftDocument', draft);
+    fixture.componentRef.setInput('EditMode', true);
+    fixture.detectChanges();
+
+    const root: HTMLElement = fixture.nativeElement;
+    const canvasComp = comp['diagramCanvas']!;
+    const undoBtn = () => root.querySelector<HTMLButtonElement>('[data-tool-id="undo"]')!;
+    const redoBtn = () => root.querySelector<HTMLButtonElement>('[data-tool-id="redo"]')!;
+    const arrangeBtn = () => root.querySelector<HTMLButtonElement>('[data-tool-id="arrange"]')!;
+    const directionBtn = () => root.querySelector<HTMLButtonElement>('[data-tool-id="direction"]')!;
+
+    expect(undoBtn().disabled).toBe(true);
+    expect(redoBtn().disabled).toBe(true);
+
+    // 1. Delete an executable step ('decision') via canvas DeleteSelected -> then click real toolbar Undo & Redo!
+    canvasComp.Select({ NodeIDs: ['decision'] });
+    expect(canvasComp.DeleteSelected()).toBe(true);
+    fixture.detectChanges();
+    expect(comp.DraftDocument!.StepsByID.decision).toBeUndefined();
+    expect(comp.DraftDocument!.PathsByID.p1).toBeUndefined();
+    expect(undoBtn().disabled).toBe(false);
+
+    undoBtn().click();
+    fixture.detectChanges();
+    expect(comp.DraftDocument!.StepsByID.decision?.Name).toBe('Check Engagement');
+    expect(comp.DraftDocument!.PathsByID.p1?.DestinationStepID).toBe('decision');
+    expect(redoBtn().disabled).toBe(false);
+
+    redoBtn().click();
+    fixture.detectChanges();
+    expect(comp.DraftDocument!.StepsByID.decision).toBeUndefined();
+    // Restore step again via Undo before testing Arrange / Direction / Duplicate.
+    undoBtn().click();
+    fixture.detectChanges();
+    expect(comp.DraftDocument!.StepsByID.decision).toBeDefined();
+
+    // 2. Real toolbar Direction button switches TB -> LR, resizing phase-main around moved steps.
+    directionBtn().click();
+    fixture.detectChanges();
+    expect(comp.DraftDocument!.VisualSettings?.Direction).toBe('LR');
+    expect(comp.EffectiveLayoutDirection).toBe('horizontal');
+    const phaseLR = comp.DraftDocument!.VisualGroupsByID!['phase-main']!;
+    expect(phaseLR.Size.Width).toBeGreaterThan(phaseLR.Size.Height);
+
+    // 3. Real toolbar Arrange button runs layout_workflow cleanly.
+    const revBeforeArrange = comp.DraftDocument!.Revision;
+    arrangeBtn().click();
+    fixture.detectChanges();
+    expect(comp.DraftDocument!.Revision).toBeGreaterThanOrEqual(revBeforeArrange);
+
+    // 4. Keyboard Duplicate (Ctrl+D) pastes a real step into DraftDocument, and Undo removes it.
+    const stepCountBeforeDup = Object.keys(comp.DraftDocument!.StepsByID).length;
+    canvasComp.Select({ NodeIDs: ['intake'] });
+    const canvasRoot = root.querySelector<HTMLElement>('.mj-diagram-root')!;
+    canvasRoot.dispatchEvent(new KeyboardEvent('keydown', { key: 'd', ctrlKey: true, bubbles: true, cancelable: true }));
+    fixture.detectChanges();
+    expect(Object.keys(comp.DraftDocument!.StepsByID).length).toBe(stepCountBeforeDup + 1);
+    const clonedStep = Object.entries(comp.DraftDocument!.StepsByID).find(([id]) => id !== 'intake' && id !== 'decision')?.[1];
+    expect(clonedStep?.Name).toBe('Intake Renewal');
+    expect(clonedStep?.StartingStep).toBe(false);
+
+    // Undo restores exact step count before duplicate.
+    undoBtn().click();
+    fixture.detectChanges();
+    expect(Object.keys(comp.DraftDocument!.StepsByID).length).toBe(stepCountBeforeDup);
+  });
 });

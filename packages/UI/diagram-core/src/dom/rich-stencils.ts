@@ -396,10 +396,12 @@ function updateAnnotationElement(
     const selected = options.SelectedAnnotationIDs.Has(ann.ID);
     const locked = Boolean(ann.Locked || options.LockedLayerIDs?.Has(ann.LayerID));
     const tone = ann.Tone ?? (ann.Kind === 'sticky' ? 'warning' : 'neutral');
+    const tinted = Boolean(ann.AccentColor?.trim());
     el.className = [
         'mj-diagram-annotation',
         `mj-diagram-annotation--${ann.Kind}`,
         `mj-diagram-annotation--tone-${tone}`,
+        tinted ? 'mj-diagram-annotation--tinted' : '',
         selected ? 'mj-diagram-annotation--selected' : '',
         locked ? 'mj-diagram-annotation--locked' : '',
     ]
@@ -417,6 +419,8 @@ function updateAnnotationElement(
     el.style.height = `${ann.Size.Height}px`;
     if (paintZIndex !== undefined) el.style.zIndex = String(paintZIndex);
     else el.style.removeProperty('z-index');
+    if (tinted) el.style.setProperty('--mj-diagram-annotation-accent', ann.AccentColor!.trim());
+    else el.style.removeProperty('--mj-diagram-annotation-accent');
 
     const sig = JSON.stringify([
         ann.Kind,
@@ -424,6 +428,7 @@ function updateAnnotationElement(
         ann.Size.Width,
         ann.Size.Height,
         tone,
+        ann.AccentColor ?? '',
         ComputeDiagramCardSignature(ann.Card, options.RenderCardSlot),
     ]);
     if (annotationRenderSignatures.get(el) !== sig || el.childElementCount === 0) {
@@ -440,11 +445,21 @@ function buildAnnotationBody(
 ): HTMLElement {
     const wrap = CreateHtmlElement(doc, 'div', `mj-diagram-annotation-body mj-diagram-annotation-body--${ann.Kind}`);
     if (ann.Kind === 'sticky' || ann.Kind === 'callout') {
-        const fillToken = ann.Kind === 'sticky' ? 'var(--mj-status-warning-bg)' : 'var(--mj-bg-surface-card)';
-        const accentToken = ann.Kind === 'sticky' ? 'var(--mj-status-warning-border)' : 'var(--mj-border-strong)';
+        const hasAccent = Boolean(ann.AccentColor?.trim());
+        const fillToken = hasAccent
+            ? 'color-mix(in srgb, var(--mj-diagram-annotation-accent) 14%, var(--mj-bg-surface))'
+            : ann.Kind === 'sticky'
+              ? 'var(--mj-status-warning-bg)'
+              : 'var(--mj-bg-surface-card)';
+        const accentToken = hasAccent
+            ? 'var(--mj-diagram-annotation-accent)'
+            : ann.Kind === 'sticky'
+              ? 'var(--mj-status-warning-border)'
+              : 'var(--mj-border-strong)';
         wrap.appendChild(
             CreateSceneBackedSvg(doc, ann.Kind, ann.Size.Width, ann.Size.Height, {
                 FillToken: fillToken,
+                BorderToken: accentToken,
                 AccentToken: accentToken,
             }),
         );

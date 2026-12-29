@@ -1,4 +1,8 @@
-import { WorkflowStudioComponent, type WorkflowStudioContext } from '@memberjunction/ng-workflow-studio';
+import {
+    WorkflowStudioComponent,
+    type WorkflowStudioContext,
+    type WorkflowVisualSuggestionItem,
+} from '@memberjunction/ng-workflow-studio';
 import type { WorkflowPublishOutput } from '@memberjunction/ai-core-plus';
 import type { WorkflowAccountBinding } from '@memberjunction/workflow-studio-core/dom';
 import type { PendingAttachment } from '@memberjunction/ng-composer';
@@ -187,6 +191,7 @@ export class WorkflowsDashboardComponent extends BaseDashboard implements AfterV
     public ChatAttachments: PendingAttachment[] | null = null;
     public ChatContext: Record<string,string | null> = {};
     public Context: WorkflowStudioContext | null = null;
+    public WorkflowSuggestions: WorkflowVisualSuggestionItem[] = [];
     public get EnvironmentID(): string {
         return this.Data?.Configuration?.['environmentId'] || MJEnvironmentEntityExtended.DefaultEnvironmentID;
     }
@@ -739,6 +744,9 @@ export class WorkflowsDashboardComponent extends BaseDashboard implements AfterV
     public OnContext(context:WorkflowStudioContext): void {
         this.Context = context;
         this.ChatContext = { ...context, Surface:'Workflow Studio', Brief:this.NewDraft?.Description ?? null };
+        if (this.studio) {
+            this.WorkflowSuggestions = this.studio.EffectiveSuggestions;
+        }
         if (context.ArtifactID && !this.ActiveStudioWorkflow?.ID) {
             this.UpdateQueryParams({draft:context.ArtifactID,workflow:null,tab:'canvas'});
         }
@@ -772,7 +780,22 @@ export class WorkflowsDashboardComponent extends BaseDashboard implements AfterV
         this.cdr.markForCheck();
     }
     public ClearPending(): void { this.ChatPendingMessage = null; this.ChatAttachments = null; }
-    public RefreshDraft(): void { void this.studio?.Refresh(); }
+    public RefreshDraft(): void {
+        void this.studio?.Refresh().then(() => {
+            if (this.studio) {
+                this.WorkflowSuggestions = this.studio.EffectiveSuggestions;
+                this.cdr.markForCheck();
+            }
+        });
+    }
+    public OnVisualSuggestionReviewed(event: { SuggestionID: string; Decision: 'accept' | 'reject' }): void {
+        this.WorkflowSuggestions = this.WorkflowSuggestions.map((s) =>
+            s.SuggestionID === event.SuggestionID
+                ? { ...s, Status: event.Decision === 'accept' ? 'Accepted' : 'Rejected' }
+                : s,
+        );
+        this.cdr.markForCheck();
+    }
     public ConnectAccount(account:WorkflowAccountBinding): void {
         const app = this.navigationService.AppManager.GetAppByName('My Connected Accounts');
         if (app) void this.navigationService.SwitchToApp(app.ID,'Connected Accounts',{typeID:account.TypeID});
@@ -812,6 +835,7 @@ export class WorkflowsDashboardComponent extends BaseDashboard implements AfterV
 
     public OnBackToCatalog(): void {
         this.resetStudio();
+        this.WorkflowSuggestions = [];
         this.SaveWarning = null;
         this.ActiveStudioWorkflow = null;
         this.StudioRuns = [];

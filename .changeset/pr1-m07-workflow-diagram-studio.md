@@ -1,12 +1,15 @@
 ---
 "@memberjunction/core": minor
+"@memberjunction/diagram-core": minor
 "@memberjunction/workflow-studio-core": minor
 "@memberjunction/ai-core-plus": minor
 "@memberjunction/ai-agent-manager": minor
 "@memberjunction/ai-agents": minor
 "@memberjunction/task-graph": minor
+"@memberjunction/server": minor
 "@memberjunction/ng-flow-editor": minor
 "@memberjunction/ng-workflow-studio": minor
+"@memberjunction/ng-dashboards": minor
 "@memberjunction/ng-core-entity-forms": minor
 "@memberjunction/integration-test-suite": minor
 ---

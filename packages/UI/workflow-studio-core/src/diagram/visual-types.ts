@@ -193,7 +193,7 @@ export type WorkflowVisualOperation = { ExpectedRevision: number } & (
     | { Type: 'remove_visual_group'; GroupID: string }
     | { Type: 'upsert_visual_annotation'; AnnotationID: string; Annotation: Omit<WorkflowVisualAnnotationRow, 'ID'> }
     | { Type: 'remove_visual_annotation'; AnnotationID: string }
-    | { Type: 'set_visual_direction'; Direction: WorkflowVisualDirection; Relayout?: boolean }
+    | { Type: 'set_visual_direction'; Direction: WorkflowVisualDirection; Relayout?: boolean; LockedStepIDs?: readonly string[] }
     | { Type: 'layout_workflow'; Direction?: WorkflowVisualDirection; LockedStepIDs?: readonly string[] }
     | { Type: 'apply_workflow_theme'; Theme: DiagramThemeBinding | null }
 );

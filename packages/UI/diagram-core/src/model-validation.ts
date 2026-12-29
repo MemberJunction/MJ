@@ -364,6 +364,7 @@ const edge = shape(
         TargetSide: side,
         Label: text,
         LabelDetail: text,
+        LabelAnchor: one('start', 'center', 'end'),
         Routing: routing,
         LineStyle: one('solid', 'dashed', 'dotted'),
         StrokeWidth: positive,
@@ -394,7 +395,7 @@ const anchor: Check = (v, p, context) =>
         : shape({ Kind: one('node', 'edge', 'group', 'annotation'), PageID: id, ElementID: id })(v, p);
 const annotation = shape(
     { ...box, PageID: id, LayerID: id, Kind: one('sticky', 'callout', 'label'), Text: text },
-    { ZIndex: finite, Tone: tone, Locked: bool, Anchor: anchor, Card: card },
+    { ZIndex: finite, Tone: tone, AccentColor: CheckDiagramColor, Locked: bool, Anchor: anchor, Card: card },
 );
 const event: Check = (v, p) => {
     if (record(v) && (v.Kind === 'call' || v.Kind === 'return')) shape({ Kind: text, EdgeID: id })(v, p);

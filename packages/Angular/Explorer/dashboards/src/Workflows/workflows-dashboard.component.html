@@ -22,9 +22,11 @@
                   [ArtifactID]="DraftArtifactID" [InitialName]="NewDraft?.Name || ''"
                   [InitialBrief]="NewDraft?.Description || ''" [InitialGraph]="NewDraft?.Draft || null"
                   [AgentManagerOpen]="AgentManagerOpen" [StartPreview]="StartPreview"
+                  [PendingSuggestions]="WorkflowSuggestions"
                   (ContextChanged)="OnContext($event)" (AskAgentManagerRequested)="ToggleManager()"
                   (RecordOpenRequested)="OnOpenInvocationRecord($event)" (RunLiveRequested)="RunPublished($event)"
                   (ConnectAccountRequested)="ConnectAccount($event)" (DraftPublished)="OnPublished($event)"
+                  (VisualSuggestionReviewed)="OnVisualSuggestionReviewed($event)"
                   (CloseRequested)="OnBackToCatalog()" />
               }
             </as-split-area>

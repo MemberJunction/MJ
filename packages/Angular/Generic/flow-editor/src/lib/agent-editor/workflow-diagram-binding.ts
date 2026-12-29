@@ -14,10 +14,14 @@ import {
   CreateWorkflowDraft,
   IsWorkflowDiagramOverlay,
   NormalizeWorkflowVisualKey,
+  ReadWorkflowNodeGeometry,
+  ResolveWorkflowVisualKey,
   type WorkflowDiagramOverlay,
   type WorkflowDraftDocument,
+  type WorkflowVisualAnnotationAnchor,
   type WorkflowVisualAnnotationKind,
   type WorkflowVisualGroupKind,
+  type WorkflowVisualNodeShape,
   type WorkflowVisualOperation,
 } from '@memberjunction/workflow-studio-core';
 import {
@@ -175,7 +179,7 @@ export function BuildWorkflowCanvasDocument(
     if (nt.Icon) iconsByType[nt.Type] = nt.Icon;
     subtitlesByType[nt.Type] = nt.Label;
   }
-  return ProjectWorkflowToDiagram(draft, {
+  const doc = ProjectWorkflowToDiagram(draft, {
     SafeLabelsOnly: false,
     StudioMode: options.StudioMode,
     ActivePresenceStepID: options.ActivePresenceStepID,
@@ -183,6 +187,13 @@ export function BuildWorkflowCanvasDocument(
     StepIconsByType: iconsByType,
     StepSubtitlesByType: subtitlesByType,
   });
+  for (const node of doc.Nodes) {
+    node.Data = { ...(node.Data ?? {}), WorkflowStepID: node.ID };
+  }
+  for (const edge of doc.Edges) {
+    edge.Data = { ...(edge.Data ?? {}), WorkflowPathID: edge.ID };
+  }
+  return doc;
 }
 
 /**
@@ -375,6 +386,7 @@ export function TranslateDiagramOperationsToWorkflowDraft(
         const changes = op.Changes;
         const existing = current.VisualAnnotationsByID?.[op.AnnotationID];
         if (!changes || !existing) break;
+        const nextAccent = changes.AccentColor ?? existing.AccentToken;
         visualBatch.push({
           Type: 'upsert_visual_annotation',
           AnnotationID: op.AnnotationID,
@@ -385,7 +397,7 @@ export function TranslateDiagramOperationsToWorkflowDraft(
             Size: changes.Size ?? existing.Size,
             ...(existing.Anchor ? { Anchor: existing.Anchor } : {}),
             ...(changes.Tone ?? existing.Tone ? { Tone: changes.Tone ?? existing.Tone } : {}),
-            ...(existing.AccentToken ? { AccentToken: existing.AccentToken } : {}),
+            ...(nextAccent ? { AccentToken: nextAccent } : {}),
           },
           ExpectedRevision: current.Revision,
         });
@@ -398,8 +410,126 @@ export function TranslateDiagramOperationsToWorkflowDraft(
         const patch: Parameters<typeof ApplyWorkflowEdgeGeometry>[2] = {};
         if (changes.Routing) patch.Routing = changes.Routing;
         if (changes.Waypoints !== undefined) patch.Waypoints = changes.Waypoints;
+        if (changes.LabelAnchor !== undefined) patch.LabelPlacement = changes.LabelAnchor;
         if (Object.keys(patch).length > 0) {
           visualBatch.push({ Type: 'set_visual_edge', PathID: op.EdgeID, Geometry: patch, ExpectedRevision: current.Revision });
+        }
+        break;
+      }
+
+      case 'move_elements': {
+        const snap = (p: DiagramPoint): DiagramPoint => {
+          if (op.SnapToGrid && Number.isFinite(op.SnapToGrid) && op.SnapToGrid > 0) {
+            return {
+              X: Math.round(p.X / op.SnapToGrid) * op.SnapToGrid,
+              Y: Math.round(p.Y / op.SnapToGrid) * op.SnapToGrid,
+            };
+          }
+          return { X: Math.round(p.X), Y: Math.round(p.Y) };
+        };
+
+        const movedNodes = new Set<string>();
+        if (op.NodePositions) {
+          for (const [nodeId, rawPos] of Object.entries(op.NodePositions)) {
+            const stepKey = ResolveWorkflowVisualKey(current.StepsByID, nodeId);
+            if (!stepKey) continue;
+            movedNodes.add(stepKey);
+            visualBatch.push({
+              Type: 'set_visual_geometry',
+              StepID: stepKey,
+              Geometry: { Position: snap(rawPos) },
+              ExpectedRevision: current.Revision,
+            });
+          }
+        }
+
+        const groupDeltas = new Map<string, DiagramPoint>();
+        if (op.GroupPositions && current.VisualGroupsByID) {
+          for (const [groupId, rawPos] of Object.entries(op.GroupPositions)) {
+            const groupKey = ResolveWorkflowVisualKey(current.VisualGroupsByID, groupId);
+            const existing = groupKey ? current.VisualGroupsByID[groupKey] : undefined;
+            if (!groupKey || !existing) continue;
+            const nextPos = snap(rawPos);
+            groupDeltas.set(groupKey, { X: nextPos.X - existing.Position.X, Y: nextPos.Y - existing.Position.Y });
+            visualBatch.push({
+              Type: 'upsert_visual_group',
+              GroupID: groupKey,
+              Group: {
+                Kind: existing.Kind,
+                Label: existing.Label,
+                Position: nextPos,
+                Size: existing.Size,
+                ...(existing.ParentGroupID !== undefined ? { ParentGroupID: existing.ParentGroupID } : {}),
+                ...(existing.Orientation ? { Orientation: existing.Orientation } : {}),
+                ...(existing.AccentToken ? { AccentToken: existing.AccentToken } : {}),
+                ...(existing.Collapsed !== undefined ? { Collapsed: existing.Collapsed } : {}),
+              },
+              ExpectedRevision: current.Revision,
+            });
+          }
+        }
+
+        if (op.IncludeGroupMembers && groupDeltas.size > 0 && current.VisualNodesByID) {
+          const resolveGroupDelta = (groupId: string | null | undefined): DiagramPoint | null => {
+            let cur = groupId ?? null;
+            const seen = new Set<string>();
+            while (cur && !seen.has(cur)) {
+              seen.add(cur);
+              const found = groupDeltas.get(cur);
+              if (found) return found;
+              cur = current.VisualGroupsByID?.[cur]?.ParentGroupID ?? null;
+            }
+            return null;
+          };
+          for (const [stepKey, visual] of Object.entries(current.VisualNodesByID)) {
+            if (movedNodes.has(stepKey) || !current.StepsByID[stepKey]) continue;
+            const delta = resolveGroupDelta(visual.GroupID);
+            if (!delta || (delta.X === 0 && delta.Y === 0)) continue;
+            const geom = ReadWorkflowNodeGeometry(current, stepKey);
+            if (!geom) continue;
+            movedNodes.add(stepKey);
+            visualBatch.push({
+              Type: 'set_visual_geometry',
+              StepID: stepKey,
+              Geometry: { Position: { X: geom.Position.X + delta.X, Y: geom.Position.Y + delta.Y } },
+              ExpectedRevision: current.Revision,
+            });
+          }
+        }
+
+        if (op.AnnotationPositions && current.VisualAnnotationsByID) {
+          for (const [annId, rawPos] of Object.entries(op.AnnotationPositions)) {
+            const annKey = ResolveWorkflowVisualKey(current.VisualAnnotationsByID, annId);
+            const existing = annKey ? current.VisualAnnotationsByID[annKey] : undefined;
+            if (!annKey || !existing) continue;
+            visualBatch.push({
+              Type: 'upsert_visual_annotation',
+              AnnotationID: annKey,
+              Annotation: {
+                Kind: existing.Kind,
+                Text: existing.Text,
+                Position: snap(rawPos),
+                Size: existing.Size,
+                ...(existing.Anchor ? { Anchor: existing.Anchor } : {}),
+                ...(existing.Tone ? { Tone: existing.Tone } : {}),
+                ...(existing.AccentToken ? { AccentToken: existing.AccentToken } : {}),
+              },
+              ExpectedRevision: current.Revision,
+            });
+          }
+        }
+
+        if (op.EdgeWaypoints) {
+          for (const [edgeId, waypoints] of Object.entries(op.EdgeWaypoints)) {
+            const pathKey = ResolveWorkflowVisualKey(current.PathsByID, edgeId);
+            if (!pathKey) continue;
+            visualBatch.push({
+              Type: 'set_visual_edge',
+              PathID: pathKey,
+              Geometry: { Waypoints: waypoints.length > 0 ? waypoints.map(snap) : null },
+              ExpectedRevision: current.Revision,
+            });
+          }
         }
         break;
       }
@@ -575,4 +705,235 @@ export function ApplyCanvasGroupMovesToDraft(
   }
   if (ops.length === 0) return draft;
   return ApplyWorkflowVisualOperations(draft, ops, { AtomicBatch: true });
+}
+
+/**
+ * Applies a controlled `<mj-diagram-canvas>` paste/duplicate preview (`BeforeDocumentMutation`
+ * with `Reason === 'paste'`) onto a `WorkflowDraftDocument`, cloning executable steps/paths
+ * and decorative groups/annotations with fresh IDs and returning the new draft selection (F-5).
+ */
+export function ApplyCanvasPasteToDraft(
+  draft: WorkflowDraftDocument,
+  proposedDocument: DiagramDocument,
+  proposedSelection: DiagramSelection,
+): { Draft: WorkflowDraftDocument; Selection: DiagramSelection } {
+  const pastedGroupIds = new Set(proposedSelection.GroupIDs);
+  const pastedNodeIds = new Set(proposedSelection.NodeIDs);
+  const pastedEdgeIds = new Set(proposedSelection.EdgeIDs);
+  const pastedAnnIds = new Set(proposedSelection.AnnotationIDs ?? []);
+
+  if (pastedGroupIds.size === 0 && pastedNodeIds.size === 0 && pastedEdgeIds.size === 0 && pastedAnnIds.size === 0) {
+    return { Draft: draft, Selection: { NodeIDs: [], EdgeIDs: [], GroupIDs: [], AnnotationIDs: [] } };
+  }
+
+  let current = draft;
+  const groupIdMap = new Map<string, string>();
+  const nodeIdMap = new Map<string, string>();
+  const edgeIdMap = new Map<string, string>();
+  const annIdMap = new Map<string, string>();
+
+  // 1. Paste decorative groups/swimlanes first so pasted steps can attach to remapped GroupIDs.
+  const groupOps: WorkflowVisualOperation[] = [];
+  const pastedGroups = proposedDocument.Groups.filter((g) => pastedGroupIds.has(g.ID));
+  const reservedGroupIds = new Set([
+    ...Object.keys(current.VisualGroupsByID ?? {}),
+    ...Object.keys(current.VisualAnnotationsByID ?? {}),
+  ]);
+  for (const g of pastedGroups) {
+    const prefix = g.Kind === 'swimlane' ? 'lane' : 'zone';
+    let n = 1;
+    while (reservedGroupIds.has(`${prefix}-${n}`)) n++;
+    const nextId = `${prefix}-${n}`;
+    reservedGroupIds.add(nextId);
+    groupIdMap.set(g.ID, nextId);
+  }
+  for (const g of pastedGroups) {
+    const nextId = groupIdMap.get(g.ID)!;
+    const mappedParent = g.ParentGroupID
+      ? groupIdMap.get(g.ParentGroupID) ??
+        (current.VisualGroupsByID?.[g.ParentGroupID] ? g.ParentGroupID : undefined)
+      : undefined;
+    groupOps.push({
+      ExpectedRevision: current.Revision,
+      Type: 'upsert_visual_group',
+      GroupID: nextId,
+      Group: {
+        Kind: g.Kind,
+        Label: g.Label || (g.Kind === 'swimlane' ? 'Team Swimlane' : 'Phase Section'),
+        Position: { X: Math.round(g.Position.X), Y: Math.round(g.Position.Y) },
+        Size: { Width: Math.round(g.Size.Width), Height: Math.round(g.Size.Height) },
+        ...(mappedParent ? { ParentGroupID: mappedParent } : {}),
+        ...(g.Orientation ? { Orientation: g.Orientation } : {}),
+        ...(g.AccentColor ? { AccentToken: g.AccentColor } : {}),
+        ...(g.Collapsed !== undefined ? { Collapsed: g.Collapsed } : {}),
+      },
+    });
+  }
+  if (groupOps.length > 0) {
+    current = ApplyWorkflowVisualOperations(current, groupOps, { AtomicBatch: true });
+  }
+
+  // 2. Paste executable steps, preserving source step config (with StartingStep: false) & visual overlay.
+  const stepVisualOps: WorkflowVisualOperation[] = [];
+  for (const node of proposedDocument.Nodes) {
+    if (!pastedNodeIds.has(node.ID)) continue;
+    const sourceStepId = typeof node.Data?.['WorkflowStepID'] === 'string' ? node.Data['WorkflowStepID'] : undefined;
+    const sourceStep = sourceStepId ? draft.StepsByID[sourceStepId] : undefined;
+    const sourceVisual = sourceStepId ? draft.VisualNodesByID?.[sourceStepId] : undefined;
+    const stepType = sourceStep?.StepType ?? node.Type ?? (node.Kind === 'decision' ? 'Decision' : node.Kind === 'manual-operation' ? 'Human' : 'Action');
+    const added = AddDraftStep(current, stepType, node.Label || sourceStep?.Name || stepType, node.Position);
+    current = added.Document;
+    const newStepId = added.StepID;
+    nodeIdMap.set(node.ID, newStepId);
+
+    if (sourceStep) {
+      const clonedFields: Partial<WorkflowDraftDocument['StepsByID'][string]> = {
+        StartingStep: false,
+        ...(sourceStep.Description !== undefined ? { Description: sourceStep.Description } : {}),
+        ...(sourceStep.ActionID !== undefined ? { ActionID: sourceStep.ActionID } : {}),
+        ...(sourceStep.PromptID !== undefined ? { PromptID: sourceStep.PromptID } : {}),
+        ...(sourceStep.PromptText !== undefined ? { PromptText: sourceStep.PromptText } : {}),
+        ...(sourceStep.SubAgentID !== undefined ? { SubAgentID: sourceStep.SubAgentID } : {}),
+        ...(sourceStep.LoopBodyType !== undefined ? { LoopBodyType: sourceStep.LoopBodyType } : {}),
+        ...(sourceStep.Configuration !== undefined ? { Configuration: structuredClone(sourceStep.Configuration) } : {}),
+        ...(sourceStep.ActionInputMapping !== undefined ? { ActionInputMapping: structuredClone(sourceStep.ActionInputMapping) } : {}),
+        ...(sourceStep.ActionOutputMapping !== undefined ? { ActionOutputMapping: structuredClone(sourceStep.ActionOutputMapping) } : {}),
+        ...(sourceStep.TimeoutSeconds !== undefined ? { TimeoutSeconds: sourceStep.TimeoutSeconds } : {}),
+        ...(sourceStep.RetryCount !== undefined ? { RetryCount: sourceStep.RetryCount } : {}),
+        ...(sourceStep.OnErrorBehavior !== undefined ? { OnErrorBehavior: sourceStep.OnErrorBehavior } : {}),
+        ...(sourceStep.Status !== undefined ? { Status: sourceStep.Status } : {}),
+      };
+      current = ApplyWorkflowDraftOperation(current, {
+        ExpectedRevision: current.Revision,
+        Type: 'update_step',
+        StepID: newStepId,
+        Changes: clonedFields,
+      });
+    }
+
+    const mappedGroup = node.GroupID
+      ? groupIdMap.get(node.GroupID) ??
+        (current.VisualGroupsByID?.[node.GroupID] ? node.GroupID : null)
+      : null;
+    const shapeCandidate =
+      sourceVisual?.Shape ??
+      (node.Kind !== 'card' && node.Kind !== 'page-reference' ? (node.Kind as WorkflowVisualNodeShape) : undefined);
+    stepVisualOps.push({
+      ExpectedRevision: current.Revision,
+      Type: 'set_visual_geometry',
+      StepID: newStepId,
+      Geometry: {
+        Position: { X: Math.round(node.Position.X), Y: Math.round(node.Position.Y) },
+        Size: { Width: Math.round(node.Size.Width), Height: Math.round(node.Size.Height) },
+        ...(mappedGroup ? { GroupID: mappedGroup } : {}),
+        ...(shapeCandidate ? { Shape: shapeCandidate } : {}),
+        ...(sourceVisual?.AccentToken ? { AccentToken: sourceVisual.AccentToken } : {}),
+      },
+    });
+  }
+
+  // 3. Paste paths between pasted/existing steps.
+  const edgeVisualOps: WorkflowVisualOperation[] = [];
+  for (const edge of proposedDocument.Edges) {
+    if (!pastedEdgeIds.has(edge.ID)) continue;
+    const originId = nodeIdMap.get(edge.SourceNodeID) ?? (current.StepsByID[edge.SourceNodeID] ? edge.SourceNodeID : null);
+    const destId = nodeIdMap.get(edge.TargetNodeID) ?? (current.StepsByID[edge.TargetNodeID] ? edge.TargetNodeID : null);
+    if (!originId || !destId) continue;
+    const beforePathKeys = new Set(Object.keys(current.PathsByID));
+    current = ConnectDraft(current, originId, destId);
+    const newPathId = Object.keys(current.PathsByID).find((k) => !beforePathKeys.has(k));
+    if (!newPathId) continue;
+    edgeIdMap.set(edge.ID, newPathId);
+
+    const sourcePathId = typeof edge.Data?.['WorkflowPathID'] === 'string' ? edge.Data['WorkflowPathID'] : undefined;
+    const sourcePath = sourcePathId ? draft.PathsByID[sourcePathId] : undefined;
+    const sourceEdgeVisual = sourcePathId ? draft.VisualEdgesByID?.[sourcePathId] : undefined;
+    if (sourcePath && (sourcePath.Condition !== undefined || sourcePath.Description !== undefined || sourcePath.Priority !== 0)) {
+      current = ApplyWorkflowDraftOperation(current, {
+        ExpectedRevision: current.Revision,
+        Type: 'update_path',
+        PathID: newPathId,
+        Changes: {
+          ...(sourcePath.Condition !== undefined ? { Condition: sourcePath.Condition } : {}),
+          ...(sourcePath.Description !== undefined ? { Description: sourcePath.Description } : {}),
+          Priority: sourcePath.Priority,
+        },
+      });
+    }
+    if (sourceEdgeVisual || edge.Routing || edge.LabelAnchor) {
+      edgeVisualOps.push({
+        ExpectedRevision: current.Revision,
+        Type: 'set_visual_edge',
+        PathID: newPathId,
+        Geometry: {
+          ...(sourceEdgeVisual?.Routing ?? edge.Routing ? { Routing: sourceEdgeVisual?.Routing ?? edge.Routing } : {}),
+          ...(sourceEdgeVisual?.LabelPlacement ?? edge.LabelAnchor
+            ? { LabelPlacement: sourceEdgeVisual?.LabelPlacement ?? edge.LabelAnchor }
+            : {}),
+        },
+      });
+    }
+  }
+
+  // 4. Paste decorative annotations (sticky notes, callouts, floating labels) with remapped anchors.
+  const annOps: WorkflowVisualOperation[] = [];
+  for (const ann of proposedDocument.Annotations ?? []) {
+    if (!pastedAnnIds.has(ann.ID)) continue;
+    let n = 1;
+    while (reservedGroupIds.has(`${ann.Kind}-${n}`)) n++;
+    const nextAnnId = `${ann.Kind}-${n}`;
+    reservedGroupIds.add(nextAnnId);
+    annIdMap.set(ann.ID, nextAnnId);
+
+    let anchor: WorkflowVisualAnnotationAnchor | undefined;
+    if (ann.Anchor) {
+      if (ann.Anchor.Kind === 'canvas') {
+        anchor = { Kind: 'canvas', Point: { X: Math.round(ann.Anchor.Point.X), Y: Math.round(ann.Anchor.Point.Y) } };
+      } else if (ann.Anchor.Kind === 'node') {
+        const mapped = nodeIdMap.get(ann.Anchor.ElementID);
+        if (mapped) anchor = { Kind: 'step', ElementID: mapped };
+      } else if (ann.Anchor.Kind === 'edge') {
+        const mapped = edgeIdMap.get(ann.Anchor.ElementID);
+        if (mapped) anchor = { Kind: 'path', ElementID: mapped };
+      } else if (ann.Anchor.Kind === 'group') {
+        const mapped = groupIdMap.get(ann.Anchor.ElementID);
+        if (mapped) anchor = { Kind: 'group', ElementID: mapped };
+      }
+    }
+
+    annOps.push({
+      ExpectedRevision: current.Revision,
+      Type: 'upsert_visual_annotation',
+      AnnotationID: nextAnnId,
+      Annotation: {
+        Kind: ann.Kind,
+        Text: ann.Text,
+        Position: { X: Math.round(ann.Position.X), Y: Math.round(ann.Position.Y) },
+        Size: { Width: Math.round(ann.Size.Width), Height: Math.round(ann.Size.Height) },
+        ...(anchor ? { Anchor: anchor } : {}),
+        ...(ann.Tone ? { Tone: ann.Tone } : {}),
+        ...(ann.AccentColor ? { AccentToken: ann.AccentColor } : {}),
+      },
+    });
+  }
+
+  const finalVisualOps = [...stepVisualOps, ...edgeVisualOps, ...annOps];
+  if (finalVisualOps.length > 0) {
+    const rev = current.Revision;
+    current = ApplyWorkflowVisualOperations(
+      current,
+      finalVisualOps.map((op) => ({ ...op, ExpectedRevision: rev })),
+      { AtomicBatch: true },
+    );
+  }
+
+  return {
+    Draft: current,
+    Selection: {
+      NodeIDs: Array.from(nodeIdMap.values()),
+      EdgeIDs: Array.from(edgeIdMap.values()),
+      GroupIDs: Array.from(groupIdMap.values()),
+      AnnotationIDs: Array.from(annIdMap.values()),
+    },
+  };
 }
