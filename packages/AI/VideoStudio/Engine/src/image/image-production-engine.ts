@@ -1352,7 +1352,7 @@ export class ImageProductionEngine extends BaseSingleton<ImageProductionEngine> 
                     Description: `AI-generated ${actualFormat.toUpperCase()} image variant (${runResult.ModelName ?? runResult.ModelID ?? 'model'}); PromptRun ${runResult.PromptRunID ?? 'none'}`,
                     ContextUser: request.ContextUser,
                     StorageAccountID: request.StorageAccountID,
-                    // H5: link file to artifact only after MJ: Artifact Renditions guard approves
+                    DeferArtifactLink: true,
                     AgentRunID: request.AgentRunID,
                     Provider: provider,
                 });

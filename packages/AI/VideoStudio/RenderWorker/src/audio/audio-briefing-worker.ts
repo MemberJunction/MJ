@@ -16,13 +16,15 @@ async function run(): Promise<void> {
     if (!parentPort) {
         throw new Error('audio-briefing-worker must be executed inside a worker_threads Worker.');
     }
+    const port = parentPort;
     const data = workerData as AudioBriefingWorkerData;
     const controller = new AbortController();
-    parentPort.on('message', (msg: unknown) => {
+    const onMessage = (msg: unknown): void => {
         if (msg && typeof msg === 'object' && (msg as { type?: string }).type === 'abort') {
             controller.abort();
         }
-    });
+    };
+    port.on('message', onMessage);
     try {
         const result = await RenderStandaloneAudioBriefing(
             {
@@ -34,12 +36,16 @@ async function run(): Promise<void> {
             },
             controller.signal,
         );
-        parentPort.postMessage({ ok: true, result });
+        port.postMessage({ ok: true, result });
     } catch (err) {
-        parentPort.postMessage({
+        port.postMessage({
             ok: false,
             error: err instanceof Error ? err.message : String(err),
         });
+    } finally {
+        // Pass2-H3: remove listener and close port so the worker thread exits immediately.
+        port.off('message', onMessage);
+        port.close();
     }
 }
 

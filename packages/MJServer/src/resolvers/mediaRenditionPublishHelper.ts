@@ -6,6 +6,7 @@ import {
     MJArtifactRenditionEntity,
     MJArtifactVersionEntity,
     MJEnvironmentEntityExtended,
+    MJFileEntity,
     MJRecordLinkEntity,
     ParseRenditionDataPolicy,
     type RenditionDataPolicy,
@@ -69,8 +70,45 @@ function sanitizeFileName(title: string, format: string): string {
     return `${base}.${ext}`;
 }
 
-function mergePolicyJson(existingJson: string | null | undefined, incomingJson: string | null | undefined, isRestricted: boolean): string | null {
+function unionRestrictedFields(
+    a: RenditionDataPolicy['RestrictedFields'],
+    b: RenditionDataPolicy['RestrictedFields'],
+): RenditionDataPolicy['RestrictedFields'] {
+    const byEntity = new Map<string, { EntityName: string; Fields?: Set<string> }>();
+    for (const req of [...(a ?? []), ...(b ?? [])]) {
+        const key = req.EntityName.trim().toLowerCase();
+        if (!key) continue;
+        const cur = byEntity.get(key);
+        if (!cur) {
+            byEntity.set(key, {
+                EntityName: req.EntityName.trim(),
+                Fields: req.Fields && req.Fields.length > 0 ? new Set(req.Fields) : undefined,
+            });
+        } else if (cur.Fields && req.Fields && req.Fields.length > 0) {
+            for (const f of req.Fields) cur.Fields.add(f);
+        } else {
+            // Whole-entity restriction dominates field-subset restriction
+            cur.Fields = undefined;
+        }
+    }
+    const result = Array.from(byEntity.values()).map((e) => ({
+        EntityName: e.EntityName,
+        ...(e.Fields ? { Fields: Array.from(e.Fields).sort() } : {}),
+    }));
+    return result.length > 0 ? result : undefined;
+}
+
+function mergePolicyJson(
+    existingJson: string | null | undefined,
+    incomingJson: string | null | undefined,
+    isRestricted: boolean,
+    existingWasRestricted: boolean,
+): string | null {
     if (!isRestricted) {
+        return null;
+    }
+    // Pass2-M5: Never let caller-supplied JSON weaken an existing fail-closed null policy!
+    if (existingWasRestricted && (!existingJson || !existingJson.trim())) {
         return null;
     }
     const existing = existingJson ? ParseRenditionDataPolicy(existingJson) : null;
@@ -89,9 +127,13 @@ function mergePolicyJson(existingJson: string | null | undefined, incomingJson: 
         return JSON.stringify(merged);
     }
     if (existing && incoming) {
-        const forbid = existing.PublisherPolicy?.AllowWidening === false || incoming.PublisherPolicy?.AllowWidening === false;
+        const forbid =
+            existing.PublisherPolicy?.AllowWidening === false ||
+            incoming.PublisherPolicy?.AllowWidening === false;
+        const mergedFields = unionRestrictedFields(existing.RestrictedFields, incoming.RestrictedFields);
         const merged: RenditionDataPolicy = {
             ...existing,
+            ...(mergedFields ? { RestrictedFields: mergedFields } : {}),
             PublisherPolicy: {
                 ...(existing.PublisherPolicy ?? {}),
                 ...(incoming.PublisherPolicy ?? {}),
@@ -101,13 +143,7 @@ function mergePolicyJson(existingJson: string | null | undefined, incomingJson: 
         };
         return JSON.stringify(merged);
     }
-    // Fail closed with strict no-widening policy when restricted without structured policy
-    return JSON.stringify({
-        PublisherPolicy: {
-            AllowWidening: false,
-            RequireGranteeEntitlement: true,
-        },
-    });
+    return null;
 }
 
 /**
@@ -182,6 +218,46 @@ export async function ExecuteServerPublishMediaRendition(
 
     const rv = RunView.FromMetadataProvider(provider);
 
+    // 1b. Pass2-H1: Verify SourceArtifactVersionID belongs to SourceArtifactID!
+    const srcVerRes = await rv.RunView<{ ID: string; ArtifactID: string }>(
+        {
+            EntityName: 'MJ: Artifact Versions',
+            ExtraFilter: `ID = '${EscapeSQLString(input.SourceArtifactVersionID)}'`,
+            Fields: ['ID', 'ArtifactID'],
+            MaxRows: 1,
+            ResultType: 'simple',
+        },
+        systemUser,
+    );
+    if (!srcVerRes.Success || !srcVerRes.Results?.[0]) {
+        return {
+            Success: false,
+            ErrorMessage: `SourceArtifactVersionID '${input.SourceArtifactVersionID}' was not found.`,
+            TargetKind: targetKind,
+            Title: cleanTitle,
+        };
+    }
+    if (!UUIDsEqual(srcVerRes.Results[0].ArtifactID, input.SourceArtifactID)) {
+        return {
+            Success: false,
+            ErrorMessage: 'Access denied: SourceArtifactVersionID does not belong to SourceArtifactID.',
+            TargetKind: targetKind,
+            Title: cleanTitle,
+        };
+    }
+
+    // 1c. Pass2-H1: Verify caller has read access to SourceFileID!
+    const callerFile = await provider.GetEntityObject<MJFileEntity>('MJ: Files', caller);
+    const canReadFile = await callerFile.Load(input.SourceFileID);
+    if (!canReadFile) {
+        return {
+            Success: false,
+            ErrorMessage: 'Access denied: caller cannot read the specified SourceFileID.',
+            TargetKind: targetKind,
+            Title: cleanTitle,
+        };
+    }
+
     // 2. Resolve EnvironmentID from input or source artifact (M13)
     let resolvedEnvId = input.EnvironmentID?.trim() || '';
     if (!resolvedEnvId) {
@@ -207,6 +283,8 @@ export async function ExecuteServerPublishMediaRendition(
         : `SourceArtifactVersionID = '${EscapeSQLString(input.SourceArtifactVersionID)}' AND RecipeKey = '${EscapeSQLString(recipeKey)}'`;
     const existingRendRes = await rv.RunView<{
         ID: string;
+        SourceArtifactVersionID?: string | null;
+        FileID?: string | null;
         OutputArtifactVersionID?: string | null;
         ContainsRestrictedData?: boolean;
         DataPolicyJSON?: string | null;
@@ -214,7 +292,7 @@ export async function ExecuteServerPublishMediaRendition(
         {
             EntityName: 'MJ: Artifact Renditions',
             ExtraFilter: rendFilter,
-            Fields: ['ID', 'OutputArtifactVersionID', 'ContainsRestrictedData', 'DataPolicyJSON'],
+            Fields: ['ID', 'SourceArtifactVersionID', 'FileID', 'OutputArtifactVersionID', 'ContainsRestrictedData', 'DataPolicyJSON'],
             MaxRows: 5,
             ResultType: 'simple',
         },
@@ -230,6 +308,37 @@ export async function ExecuteServerPublishMediaRendition(
     }
     const existingRendRows = existingRendRes.Results ?? [];
     const existingRend = existingRendRows[0] ?? null;
+    // Pass2-H1: If caller supplied an explicit RenditionID, verify it exists, belongs to
+    // SourceArtifactVersionID, and (if already bound to a FileID) matches SourceFileID!
+    if (input.RenditionID && IsValidUUID(input.RenditionID)) {
+        if (!existingRend) {
+            return {
+                Success: false,
+                ErrorMessage: `RenditionID '${input.RenditionID}' was not found.`,
+                TargetKind: targetKind,
+                Title: cleanTitle,
+            };
+        }
+        if (
+            !existingRend.SourceArtifactVersionID ||
+            !UUIDsEqual(existingRend.SourceArtifactVersionID, input.SourceArtifactVersionID)
+        ) {
+            return {
+                Success: false,
+                ErrorMessage: 'Access denied: RenditionID does not belong to SourceArtifactVersionID.',
+                TargetKind: targetKind,
+                Title: cleanTitle,
+            };
+        }
+        if (existingRend.FileID && !UUIDsEqual(existingRend.FileID, input.SourceFileID)) {
+            return {
+                Success: false,
+                ErrorMessage: 'Access denied: SourceFileID does not match the persisted FileID on RenditionID.',
+                TargetKind: targetKind,
+                Title: cleanTitle,
+            };
+        }
+    }
     const existingRestricted = existingRendRows.some((r) => Boolean(r.ContainsRestrictedData));
 
     // Check if an existing published child artifact exists via existing rendition or Record Links
@@ -410,7 +519,7 @@ export async function ExecuteServerPublishMediaRendition(
         if (input.SizeBytes != null) rend.SizeBytes = input.SizeBytes;
         if (input.EstimatedCost != null) rend.EstimatedCost = input.EstimatedCost;
         rend.ContainsRestrictedData = effectiveRestricted;
-        rend.DataPolicyJSON = mergePolicyJson(rend.DataPolicyJSON, input.DataPolicyJSON, effectiveRestricted);
+        rend.DataPolicyJSON = mergePolicyJson(rend.DataPolicyJSON, input.DataPolicyJSON, effectiveRestricted, existingRestricted || Boolean(rend.ContainsRestrictedData));
         if (input.EvidenceJSON) {
             rend.EvidenceJSON = input.EvidenceJSON;
         }

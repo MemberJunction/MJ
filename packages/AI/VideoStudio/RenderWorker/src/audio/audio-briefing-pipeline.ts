@@ -550,28 +550,40 @@ export async function RenderStandaloneAudioBriefingInWorker(
     signal?: AbortSignal,
 ): Promise<StandaloneAudioBriefingResult> {
     await acquireAudioBriefingSlot(signal);
+    let worker: Worker | null = null;
     try {
         const workerUrl = new URL('./audio-briefing-worker.js', import.meta.url);
         const workerPath = fileURLToPath(workerUrl);
         return await new Promise<StandaloneAudioBriefingResult>((resolve, reject) => {
             const { FfmpegPath, FfmpegTimeoutMs, ...rest } = params;
-            const worker = new Worker(workerPath, {
+            const spawned = new Worker(workerPath, {
                 workerData: {
                     FfmpegPath,
                     FfmpegTimeoutMs,
                     Params: rest,
                 },
             });
+            worker = spawned;
             let settled = false;
+            let abortForceTimer: ReturnType<typeof setTimeout> | null = null;
             const cleanup = (): void => {
                 signal?.removeEventListener('abort', onAbort);
+                if (abortForceTimer) {
+                    clearTimeout(abortForceTimer);
+                    abortForceTimer = null;
+                }
             };
             const onAbort = (): void => {
                 if (settled) return;
                 settled = true;
                 cleanup();
-                worker.postMessage({ type: 'abort' });
-                void worker.terminate();
+                // Pass2-M2: Give the worker a short grace window to kill FFmpeg cleanly via AbortSignal
+                // before force-terminating the worker thread.
+                spawned.postMessage({ type: 'abort' });
+                abortForceTimer = setTimeout(() => {
+                    void spawned.terminate().catch(() => {});
+                }, 2500);
+                abortForceTimer.unref?.();
                 reject(new Error('Audio Briefing worker render cancelled.'));
             };
             if (signal?.aborted) {
@@ -579,12 +591,11 @@ export async function RenderStandaloneAudioBriefingInWorker(
                 return;
             }
             signal?.addEventListener('abort', onAbort, { once: true });
-            worker.on('message', (msg: { ok?: boolean; result?: StandaloneAudioBriefingResult; error?: string }) => {
+            spawned.on('message', (msg: { ok?: boolean; result?: StandaloneAudioBriefingResult; error?: string }) => {
                 if (settled) return;
                 settled = true;
                 cleanup();
                 if (msg?.ok && msg.result) {
-                    // Rehydrate Buffer after structured clone across worker boundary
                     const res = msg.result;
                     if (!(res.AudioBytes instanceof Buffer)) {
                         res.AudioBytes = Buffer.from(res.AudioBytes);
@@ -594,13 +605,17 @@ export async function RenderStandaloneAudioBriefingInWorker(
                     reject(new Error(msg?.error || 'Audio Briefing worker failed without error message.'));
                 }
             });
-            worker.on('error', (err) => {
+            spawned.on('error', (err) => {
                 if (settled) return;
                 settled = true;
                 cleanup();
                 reject(err);
             });
-            worker.on('exit', (code) => {
+            spawned.on('exit', (code) => {
+                if (abortForceTimer) {
+                    clearTimeout(abortForceTimer);
+                    abortForceTimer = null;
+                }
                 if (settled) return;
                 settled = true;
                 cleanup();
@@ -608,6 +623,10 @@ export async function RenderStandaloneAudioBriefingInWorker(
             });
         });
     } finally {
+        // Pass2-H3: Guarantee worker thread never leaks after promise settles (if not already exited).
+        if (worker && !signal?.aborted) {
+            await (worker as Worker).terminate().catch(() => {});
+        }
         releaseAudioBriefingSlot();
     }
 }

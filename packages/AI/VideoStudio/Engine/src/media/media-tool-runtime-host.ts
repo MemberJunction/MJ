@@ -911,7 +911,7 @@ export class ServerMediaToolRuntimeHost implements IMediaToolRuntimeHost {
                 MimeType: rendered.MimeType,
                 Description: `Standalone FFmpeg Audio Briefing (${requestedFormat.toUpperCase()}, ${rendered.DurationSeconds}s, zero Chromium)`,
                 ContextUser: request.ContextUser,
-                // H5: link to artifact only after rendition guard approves
+                DeferArtifactLink: true,
                 AgentRunID: request.AgentRunID,
                 Provider: request.Provider,
             });
@@ -931,7 +931,7 @@ export class ServerMediaToolRuntimeHost implements IMediaToolRuntimeHost {
                     MimeType: 'application/json',
                     Description: `Waveform peaks JSON for Audio Briefing (${recipeKey})`,
                     ContextUser: request.ContextUser,
-                // H5: link to artifact only after rendition guard approves
+                DeferArtifactLink: true,
                     AgentRunID: request.AgentRunID,
                     Provider: request.Provider,
                 });
@@ -944,7 +944,7 @@ export class ServerMediaToolRuntimeHost implements IMediaToolRuntimeHost {
                     MimeType: 'text/vtt',
                     Description: `WebVTT captions for Audio Briefing (${recipeKey})`,
                     ContextUser: request.ContextUser,
-                // H5: link to artifact only after rendition guard approves
+                DeferArtifactLink: true,
                     AgentRunID: request.AgentRunID,
                     Provider: request.Provider,
                 });
@@ -1559,6 +1559,34 @@ export class ServerMediaToolRuntimeHost implements IMediaToolRuntimeHost {
             return { Format: fmt, RecipeKey: recipeKey, InputDigest: inputDigest };
         });
 
+        // Pass2-H4: Evaluate data restrictions & existing artifact audience BEFORE Video Studio rendering.
+        const preVideoRestriction = await ResolveMediaRenditionDataRestriction({
+            Spec: effectiveSpec,
+            Provider: request.Provider,
+            ContextUser: request.ContextUser,
+        });
+        const preVideoSysUser = await WellKnownUserSource.Instance?.GetSystemUser?.(request.Provider).catch(() => null);
+        if (
+            preVideoRestriction.ContainsRestrictedData &&
+            sourceVersionId &&
+            (request.Provider.ProviderType === 'Database' || preVideoSysUser)
+        ) {
+            const vidAudienceCheck = await CheckRestrictedRenditionAgainstExistingArtifactReaders(
+                request.Provider,
+                sourceVersionId,
+                null,
+                preVideoRestriction.DataPolicyJSON ?? null,
+                request.ContextUser,
+            );
+            if (!vidAudienceCheck.Allowed) {
+                return {
+                    Queued: false,
+                    Status: 'Failed',
+                    Message: vidAudienceCheck.Reason || 'Restricted-data audience guard refused video render before spending.',
+                };
+            }
+        }
+
         // Pre-render cache lookup: reuse matching Ready/Published renditions before spending or rendering.
         if (sourceVersionId && formatPlans.length > 0) {
             const reused = await this.tryReuseExistingVideoRenditions(
@@ -1684,7 +1712,7 @@ export class ServerMediaToolRuntimeHost implements IMediaToolRuntimeHost {
                 MimeType: 'application/json',
                 Description: 'Archived Video Studio composition source bundle for zero-LLM slotted re-renders',
                 ContextUser: request.ContextUser,
-                ArtifactID: request.ArtifactID,
+                DeferArtifactLink: true,
                 AgentRunID: request.AgentRunID,
                 Provider: request.Provider,
             });
@@ -1791,15 +1819,31 @@ export class ServerMediaToolRuntimeHost implements IMediaToolRuntimeHost {
                 finalFileId = upserted.FileID;
                 finalStatus = upserted.Status;
 
+                const vidLinkSysUser = await WellKnownUserSource.Instance?.GetSystemUser?.(request.Provider).catch(() => null);
+                const vidLinkActor = vidLinkSysUser ?? request.ContextUser;
                 if (!upserted.PreservedPublished) {
                     for (const sidecarId of sidecarIds) {
                         await LinkFileToEntityRecord({
                             FileID: sidecarId,
                             EntityName: 'MJ: Artifact Renditions',
                             RecordID: renditionId,
-                            ContextUser: request.ContextUser,
+                            ContextUser: vidLinkActor,
+                            ActingUser: request.ContextUser,
                             Provider: request.Provider,
                         });
+                    }
+                    if (request.ArtifactID && IsValidUUID(request.ArtifactID)) {
+                        const artifactLinkIds = new Set<string>([finalFileId, ...sidecarIds]);
+                        for (const fid of artifactLinkIds) {
+                            await LinkFileToEntityRecord({
+                                FileID: fid,
+                                EntityName: 'MJ: Artifacts',
+                                RecordID: request.ArtifactID,
+                                ContextUser: vidLinkActor,
+                                ActingUser: request.ContextUser,
+                                Provider: request.Provider,
+                            });
+                        }
                     }
                 }
 

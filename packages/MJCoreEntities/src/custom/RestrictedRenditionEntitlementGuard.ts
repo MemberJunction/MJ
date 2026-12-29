@@ -758,7 +758,52 @@ export async function CheckRestrictedFileIdReuseForEntityRecordLink(
     }
 
     if (normalizedEntityName === 'mj: artifacts') {
-        return evaluateRestrictedFileMatchesForArtifacts(provider, loaded.Matches, [targetUuid], input.Actor, {
+        // Pass2-H2: Linking a newly-saved rendition's primary or sidecar file back to its OWN
+        // owning source artifact is not cross-artifact widening (the rendition save already
+        // verified existing readers on that source artifact). Cross-artifact reuse on ANY other
+        // artifact remains strictly guarded.
+        const versionIdsToCheck = Array.from(
+            new Set(
+                loaded.Matches
+                    .map((m) => (typeof m.SourceArtifactVersionID === 'string' ? m.SourceArtifactVersionID.trim() : ''))
+                    .filter((id) => IsValidUUID(id)),
+            ),
+        );
+        const ownerArtifactByVersionId = new Map<string, string>();
+        if (versionIdsToCheck.length > 0) {
+            const rvOwn = RunView.FromMetadataProvider(provider);
+            const inList = versionIdsToCheck.map((id) => `'${EscapeSQLString(id)}'`).join(',');
+            const ownParams: RunViewParams = {
+                EntityName: 'MJ: Artifact Versions',
+                ExtraFilter: `ID IN (${inList})`,
+                Fields: ['ID', 'ArtifactID'],
+                SkipTotalRowCount: true,
+                ResultType: 'simple',
+            };
+            ArtifactPermissionEngine.MarkPermissionResolutionRecursionGuard(ownParams);
+            const ownRes = await rvOwn.RunView<{ ID: string; ArtifactID: string }>(ownParams, systemUser);
+            if (!ownRes.Success) {
+                return {
+                    Allowed: false,
+                    Reason: `Cannot verify owning artifact for restricted FileID '${rawFileId}' link; save refused.`,
+                };
+            }
+            for (const row of ownRes.Results ?? []) {
+                if (row?.ID && row?.ArtifactID) {
+                    ownerArtifactByVersionId.set(row.ID.trim().toLowerCase(), row.ArtifactID.trim());
+                }
+            }
+        }
+
+        const crossArtifactMatches = loaded.Matches.filter((m) => {
+            const srcVerId = typeof m.SourceArtifactVersionID === 'string' ? m.SourceArtifactVersionID.trim().toLowerCase() : '';
+            const ownerArtifactId = srcVerId ? ownerArtifactByVersionId.get(srcVerId) : undefined;
+            return !ownerArtifactId || !UUIDsEqual(ownerArtifactId, targetUuid);
+        });
+        if (crossArtifactMatches.length === 0) {
+            return { Allowed: true };
+        }
+        return evaluateRestrictedFileMatchesForArtifacts(provider, crossArtifactMatches, [targetUuid], input.Actor, {
             ContextLabel: input.ContextLabel ?? `artifact '${targetUuid}' file link`
         });
     }

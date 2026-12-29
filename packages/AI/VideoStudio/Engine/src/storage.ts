@@ -149,6 +149,8 @@ export function GetEphemeralFileMetadata(
  * Input parameters for {@link StoreFile}.
  */
 export interface StoreFileInput {
+    /** When true, caller will link the file to MJ: Artifact Renditions / MJ: Artifacts immediately after rendition approval (H5/M4). */
+    DeferArtifactLink?: boolean;
     /** Raw file bytes to upload. */
     Content: Buffer;
     /** Target file name (e.g., `narration-line-1.mp3` or `captions.vtt`). */
@@ -522,7 +524,7 @@ function resolveGovernedUploadActor(
     const callerCanCreateFiles = filesEntity
         ? filesEntity.GetUserPermisions(input.ContextUser).CanCreate
         : false;
-    const needsLink = Boolean(input.ArtifactID?.trim() || input.AgentRunID?.trim());
+    const needsLink = Boolean(input.ArtifactID?.trim() || input.AgentRunID?.trim() || input.DeferArtifactLink);
     const callerCanCreateLinks = linksEntity
         ? linksEntity.GetUserPermisions(input.ContextUser).CanCreate
         : false;
@@ -952,6 +954,7 @@ async function syncArtifactFileLinksLocked(
                 EntityName: 'MJ: Artifacts',
                 RecordID: input.ArtifactID,
                 ContextUser: linkActor,
+                ActingUser: input.ContextUser,
                 Provider: md,
             });
             if (created) {

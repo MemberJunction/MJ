@@ -1324,6 +1324,8 @@ export class VideoStudioProductionsResourceComponent
         this.StudioSaveError = errMsg;
         this.StudioSaveConflictVersionNumber = null;
         this.cdr.markForCheck();
+      } else {
+        MJNotificationService.Instance.CreateSimpleNotification(`"${item.Production.Name}": ${errMsg}`, 'error', 7000);
       }
     }
   }

@@ -21,6 +21,7 @@ import {
 import {
     MJArtifactRenditionEntity,
     MJFileEntity,
+    MJFileEntityRecordLinkEntity,
     type ResolvedBrandKit,
 } from '@memberjunction/core-entities';
 import { EscapeSQLString, IsValidUUID, UUIDsEqual } from '@memberjunction/global';
@@ -658,6 +659,34 @@ export async function DeleteOrphanedStoredFile(
     try {
         const systemUser = await WellKnownUserSource.Instance?.GetSystemUser?.(provider).catch(() => null);
         const actor = systemUser ?? contextUser;
+        // Pass2-M3: Remove any MJ: File Entity Record Links (e.g. AgentRunID link) before deleting MJ: Files.
+        try {
+            const rv = RunView.FromMetadataProvider(provider);
+            const linksRes = await rv.RunView<{ ID: string }>(
+                {
+                    EntityName: 'MJ: File Entity Record Links',
+                    ExtraFilter: `FileID = '${EscapeSQLString(trimmed)}'`,
+                    Fields: ['ID'],
+                    ResultType: 'simple',
+                },
+                actor,
+            );
+            if (linksRes.Success && Array.isArray(linksRes.Results)) {
+                for (const row of linksRes.Results) {
+                    if (!row?.ID) continue;
+                    const linkEntity = await provider.GetEntityObject<MJFileEntityRecordLinkEntity>(
+                        'MJ: File Entity Record Links',
+                        actor,
+                    );
+                    if (await linkEntity.Load(row.ID)) {
+                        await linkEntity.Delete();
+                    }
+                }
+            }
+        } catch {
+            // Best-effort link cleanup before file deletion
+        }
+
         const fileEntity = await provider.GetEntityObject<MJFileEntity>('MJ: Files', actor);
         const loaded = await fileEntity.Load(trimmed);
         if (loaded) {
