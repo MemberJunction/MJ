@@ -3350,7 +3350,8 @@ export class MJInboxThreadDetailController {
         if (this.isDestroyed || this.cidFetchGeneration !== generation) return;
         const batch = pendingCids.slice(i, i + concurrency);
         const settled = await Promise.all(batch.map((cid) => fetchOne(cid)));
-        if (settled.some(Boolean)) {
+        const hasMatchedFailure = batch.some((cid, idx) => !settled[idx] && attachmentsByCid.has(cid));
+        if (settled.some(Boolean) || hasMatchedFailure) {
           this.scheduleCoalescedCidRender(generation, threadID);
         }
       }

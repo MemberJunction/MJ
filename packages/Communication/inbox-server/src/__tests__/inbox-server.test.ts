@@ -15666,11 +15666,25 @@ describe('Cycle 19 MasterReviewer Fixes (F-1 Case-Sensitive Provider IDs & F-2 O
     expect(svgRes.Success).toBe(false);
     expect(svgRes.ErrorMessage).toContain('safe raster image');
 
-    // ReDoS probe with 120k spaces and unclosed url(cid:...) finishes cleanly in linear time
+    // ReDoS probe with 120k spaces, repeated cid:cid:..., and repeated src=cid:a finishes cleanly in strict O(n) linear time
+    const msgQuadraticId = '80000000-0000-4000-8000-00000000c1d4';
+    attTables['MJ: Inbox Messages'].push({
+      ID: msgQuadraticId,
+      ThreadID: thrId,
+      AccountID: acctId,
+      OwnerUserID: USER_ALICE_ID,
+      ProviderMessageID: 'graph-msg-quad-cid',
+      Subject: 'Quadratic CID DoS guard',
+      BodyHTML: 'cid:'.repeat(150_000) + ' ' + 'src=cid:target_a '.repeat(40_000),
+      AttachmentsJSON: '[]',
+      Save: async () => true,
+    });
     const t0 = Date.now();
     const redosRes = await svc.GetAttachmentContent(provider, alice, msgAdversarialId, 'cid:does-not-exist');
+    const quadRes = await svc.GetAttachmentContent(provider, alice, msgQuadraticId, 'cid:target_a');
     expect(redosRes.Success).toBe(false);
-    expect(Date.now() - t0).toBeLessThan(200);
+    expect(quadRes.Success).toBe(false);
+    expect(Date.now() - t0).toBeLessThan(250);
   });
 });
 

@@ -519,8 +519,8 @@ function isLocalSafeEmailResourceUrl(rawUrl: string): boolean {
       cleaned += decoded[i]!;
     }
   }
-  if (!cleaned) return true;
-  return /^(?:data:|cid:|#)/i.test(cleaned);
+  if (!cleaned) return false;
+  return /^(?:data:|cid:)/i.test(cleaned);
 }
 
 function srcsetHasRemoteResource(rawSrcset: string): boolean {
@@ -547,31 +547,33 @@ export function BlockExternalEmailImages(html: string): ExternalImageBlockResult
   }
   let blockedCount = 0;
 
-  // 1. Rewrite <img ...> src & srcset carrying non-local URLs (attribute-boundary safe).
+  // 1. Rewrite <img ...> src & srcset carrying non-local URLs (handles whitespace, `/`, and quote separators).
   let out = html.replace(/<img\b([^>]*)>/gi, (fullTag, attrs: string) => {
     let tagBlocked = false;
 
     let nextAttrs = attrs.replace(
-      /(^|\s)src\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>"']+))/gi,
-      (attrMatch, leadWs: string, dq: string | undefined, sq: string | undefined, bare: string | undefined) => {
+      /(^|[\s/"'])src\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>"']+))/gi,
+      (attrMatch, leadSep: string, dq: string | undefined, sq: string | undefined, bare: string | undefined) => {
         const value = (dq ?? sq ?? bare ?? '').trim();
-        if (isLocalSafeEmailResourceUrl(value)) {
+        if (!value || isLocalSafeEmailResourceUrl(value)) {
           return attrMatch;
         }
         tagBlocked = true;
-        return `${leadWs}data-mj-blocked-src="${escapeAttrValue(value)}"`;
+        const prefix = leadSep === '/' ? ' ' : leadSep === '"' || leadSep === "'" ? `${leadSep} ` : leadSep;
+        return `${prefix}data-mj-blocked-src="${escapeAttrValue(value)}"`;
       },
     );
 
     nextAttrs = nextAttrs.replace(
-      /(^|\s)srcset\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>"']+))/gi,
-      (attrMatch, leadWs: string, dq: string | undefined, sq: string | undefined, bare: string | undefined) => {
+      /(^|[\s/"'])srcset\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>"']+))/gi,
+      (attrMatch, leadSep: string, dq: string | undefined, sq: string | undefined, bare: string | undefined) => {
         const value = (dq ?? sq ?? bare ?? '').trim();
         if (!srcsetHasRemoteResource(value)) {
           return attrMatch;
         }
         tagBlocked = true;
-        return `${leadWs}data-mj-blocked-srcset="${escapeAttrValue(value)}"`;
+        const prefix = leadSep === '/' ? ' ' : leadSep === '"' || leadSep === "'" ? `${leadSep} ` : leadSep;
+        return `${prefix}data-mj-blocked-srcset="${escapeAttrValue(value)}"`;
       },
     );
 
@@ -587,10 +589,10 @@ export function BlockExternalEmailImages(html: string): ExternalImageBlockResult
   out = out.replace(/<(source|input|video|audio|track)\b([^>]*)>/gi, (fullTag, tagName: string, attrs: string) => {
     let changed = false;
     const nextAttrs = attrs.replace(
-      /(^|\s)(src|srcset|poster)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>"']+))/gi,
+      /(^|[\s/"'])(src|srcset|poster)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>"']+))/gi,
       (
         attrMatch,
-        leadWs: string,
+        leadSep: string,
         attrName: string,
         dq: string | undefined,
         sq: string | undefined,
@@ -600,12 +602,13 @@ export function BlockExternalEmailImages(html: string): ExternalImageBlockResult
         const isRemote =
           attrName.toLowerCase() === 'srcset'
             ? srcsetHasRemoteResource(value)
-            : !isLocalSafeEmailResourceUrl(value);
+            : Boolean(value) && !isLocalSafeEmailResourceUrl(value);
         if (!isRemote) {
           return attrMatch;
         }
         changed = true;
-        return `${leadWs}data-mj-blocked-${attrName.toLowerCase()}="${escapeAttrValue(value)}"`;
+        const prefix = leadSep === '/' ? ' ' : leadSep === '"' || leadSep === "'" ? `${leadSep} ` : leadSep;
+        return `${prefix}data-mj-blocked-${attrName.toLowerCase()}="${escapeAttrValue(value)}"`;
       },
     );
     if (!changed) {
@@ -617,14 +620,15 @@ export function BlockExternalEmailImages(html: string): ExternalImageBlockResult
 
   // 3. Rewrite legacy HTML `background="..."` attributes on tables/cells/body.
   out = out.replace(
-    /(^|\s)background\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>"']+))/gi,
-    (attrMatch, leadWs: string, dq: string | undefined, sq: string | undefined, bare: string | undefined) => {
+    /(^|[\s/"'])background\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>"']+))/gi,
+    (attrMatch, leadSep: string, dq: string | undefined, sq: string | undefined, bare: string | undefined) => {
       const value = (dq ?? sq ?? bare ?? '').trim();
-      if (isLocalSafeEmailResourceUrl(value)) {
+      if (!value || isLocalSafeEmailResourceUrl(value)) {
         return attrMatch;
       }
       blockedCount++;
-      return `${leadWs}data-mj-blocked-bg="${escapeAttrValue(value)}"`;
+      const prefix = leadSep === '/' ? ' ' : leadSep === '"' || leadSep === "'" ? `${leadSep} ` : leadSep;
+      return `${prefix}data-mj-blocked-bg="${escapeAttrValue(value)}"`;
     },
   );
 
@@ -635,7 +639,8 @@ export function BlockExternalEmailImages(html: string): ExternalImageBlockResult
     return '/* blocked-import */';
   });
 
-  out = out.replace(/(?:-webkit-)?image-set\((?:[^()]*|\([^()]*\))*\)/gi, (full) => {
+  // Linear-time disjoint alternation (single-char `[^()]` prevents `(a*)*` catastrophic backtracking).
+  out = out.replace(/(?:-webkit-)?image-set\((?:[^()]|\([^()]*\))*\)/gi, (full) => {
     if (/data:|cid:/i.test(full) && !/(?:https?:|\/\/|\\\\)/i.test(full)) {
       return full;
     }
@@ -1069,7 +1074,6 @@ function decodeBasicHtmlEntities(value: string): string {
     .replace(/&quot;/gi, '"')
     .replace(/&apos;|&#0*39;|&#x0*27;/gi, "'")
     .replace(/&#0*34;|&#x0*22;/gi, '"')
-    .replace(/&amp;/gi, '&')
     .replace(/&#(\d+);/g, (_m, dec: string) => {
       const code = parseInt(dec, 10);
       return Number.isFinite(code) && code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : '';
@@ -1077,7 +1081,8 @@ function decodeBasicHtmlEntities(value: string): string {
     .replace(/&#x([0-9a-f]+);/gi, (_m, hex: string) => {
       const code = parseInt(hex, 16);
       return Number.isFinite(code) && code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : '';
-    });
+    })
+    .replace(/&amp;/gi, '&');
 }
 
 function escapeAttrValue(value: string): string {

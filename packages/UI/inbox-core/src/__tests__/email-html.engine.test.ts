@@ -300,6 +300,16 @@ describe('L0 Email HTML Engine — Embedded Quoted History Splitting & Snooze Pr
     );
     expect(replaced.ResolvedCount).toBe(1);
     expect(replaced.Html).toContain(`style="background:url(data:image/png;base64,${TINY_PNG_BASE64})"`);
+
+    // Slash/quote attribute separators and unclosed image-set(...) ReDoS regression (<50ms)
+    const slashQuote = BlockExternalEmailImages('<img/src="https://evil.test/s1.gif"><img alt="x"src="https://evil.test/s2.gif">');
+    expect(slashQuote.BlockedCount).toBe(2);
+    expect(slashQuote.Html).not.toMatch(/(?:^|[\s/"'])src="https:/i);
+
+    const t0 = Date.now();
+    const unclosedImageSet = BlockExternalEmailImages(`<p>image-set(${'a'.repeat(120)}</p>`);
+    expect(Date.now() - t0).toBeLessThan(100);
+    expect(unclosedImageSet.BlockedCount).toBe(0);
   });
 
   it('keeps near-black slates neutral (#111827/#1f2937/#0f172a), darkens mid-light backgrounds (#eeeeee/#e3f2fd/#ffc107), and hardens forwarded/itinerary splitting + trusted sender validation', () => {

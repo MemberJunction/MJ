@@ -4055,7 +4055,22 @@
   .mj-inbox-trusted-senders-row {
     flex-direction: column;
     align-items: stretch;
+    justify-content: flex-start;
     gap: 10px;
+    min-width: 0;
+  }
+
+  .mj-inbox-trusted-senders-row .mj-inbox-pref-info {
+    flex: 0 0 auto;
+    width: 100%;
+    min-width: 0;
+  }
+
+  .mj-inbox-trusted-senders-row .mj-inbox-rail-item-sub {
+    white-space: normal;
+    overflow: visible;
+    text-overflow: clip;
+    line-height: 1.4;
   }
 
   .mj-inbox-trusted-senders-list {
@@ -4082,10 +4097,12 @@
     display: flex;
     align-items: center;
     gap: 8px;
+    width: 100%;
+    min-width: 0;
   }
 
   .mj-inbox-trusted-sender-input {
-    flex: 1;
+    flex: 1 1 0;
     min-width: 0;
   }
 

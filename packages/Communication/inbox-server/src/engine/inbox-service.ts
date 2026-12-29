@@ -1276,7 +1276,7 @@ export class InboxService {
         this.buildChannelContext(provider, user, channelType, account, resolvedPolicy.EffectivePolicy.InternalDomains),
         { ProviderMessageID: msg.ProviderMessageID, AttachmentID: matched.AttachmentKey },
       );
-      if (isCidLookup && fetched.Success && !isSafeInlineCidImageMime(fetched.ContentType)) {
+      if (isCidLookup && fetched.Success && !isSafeInlineCidImageMime(fetched.ContentType || matched.ContentType)) {
         return { Success: false, ErrorMessage: 'Inline cid: attachment content type is not a safe raster image.' };
       }
       return fetched;
@@ -17992,6 +17992,8 @@ const SAFE_INLINE_CID_IMAGE_MIMES: ReadonlySet<string> = new Set([
 ]);
 
 const CID_HTML_SCAN_WINDOW_BYTES = 2 * 1024 * 1024; // 2 MB bounded scan window for untrusted email HTML
+const CID_TOKEN_CHAR_BOUND = 998; // RFC 5322 max line/Content-ID length bound
+const CID_TAG_LOOKBACK_CHARS = 4096; // bounded backward tag scan window so malformed HTML never causes O(n^2) scans
 
 function isSafeInlineCidImageMime(contentType: string | null | undefined): boolean {
   if (!contentType) return false;
@@ -18012,7 +18014,7 @@ function normalizeMessageContentId(raw: string | null | undefined): string {
 }
 
 /**
- * Linear-time (ReDoS-free) verifier confirming `normalizedCid` is referenced inside `bodyHtml`
+ * Strictly O(n) linear-time (ReDoS-free) verifier confirming `normalizedCid` is referenced inside `bodyHtml`
  * via an `<img ... src="cid:...">` attribute or CSS `url(cid:...)` token.
  * Explicitly excludes `<iframe src>`, `<script src>`, `<embed src>`, and `<object data>`.
  */
@@ -18029,10 +18031,10 @@ function messageBodyReferencesCid(bodyHtml: string | null | undefined, normalize
   while (searchPos < lower.length) {
     const idx = lower.indexOf('cid:', searchPos);
     if (idx === -1) return false;
-    searchPos = idx + 4;
+    const tokenStart = idx + 4;
 
     // Read the bounded CID token following `cid:` until a quote, HTML entity, delimiter, or whitespace.
-    let end = searchPos;
+    let end = tokenStart;
     while (end < lower.length) {
       const ch = lower.charCodeAt(end);
       if (
@@ -18051,7 +18053,13 @@ function messageBodyReferencesCid(bodyHtml: string | null | undefined, normalize
       }
       end++;
     }
-    const foundCid = normalizeMessageContentId(bounded.slice(searchPos, end));
+    // Always advance past the entire scanned token so `cid:cid:cid:...` runs in strict O(n) time.
+    searchPos = Math.max(end, tokenStart);
+    if (end - tokenStart === 0 || end - tokenStart > CID_TOKEN_CHAR_BOUND) {
+      continue;
+    }
+
+    const foundCid = normalizeMessageContentId(lower.slice(tokenStart, end));
     if (foundCid !== normalizedCid) {
       continue;
     }
@@ -18062,10 +18070,12 @@ function messageBodyReferencesCid(bodyHtml: string | null | undefined, normalize
     if (/url\(\s*["']?$/.test(immediatePrefix)) {
       return true;
     }
-    if (/(?:^|[\s<])src\s*=\s*["']?$/.test(immediatePrefix)) {
-      const openTagIdx = lower.lastIndexOf('<', idx);
-      const closeTagIdx = lower.lastIndexOf('>', idx);
-      if (openTagIdx > closeTagIdx && /^<\s*img(?:\s|$)/.test(lower.slice(openTagIdx, openTagIdx + 12))) {
+    if (/(?:^|[\s<"'/])src\s*=\s*["']?$/.test(immediatePrefix)) {
+      const lookbackStart = Math.max(0, idx - CID_TAG_LOOKBACK_CHARS);
+      const tagWindow = lower.slice(lookbackStart, idx);
+      const openRel = tagWindow.lastIndexOf('<');
+      const closeRel = tagWindow.lastIndexOf('>');
+      if (openRel > closeRel && /^<\s*img(?:[\s/]|$)/.test(tagWindow.slice(openRel, openRel + 12))) {
         return true;
       }
     }

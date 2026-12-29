@@ -4380,7 +4380,6 @@ function decodeCommonHtmlEntities(text: string): string {
   if (!text.includes('&')) return text;
   return text
     .replace(/&nbsp;/gi, ' ')
-    .replace(/&amp;/gi, '&')
     .replace(/&lt;/gi, '<')
     .replace(/&gt;/gi, '>')
     .replace(/&quot;/gi, '"')
@@ -4392,7 +4391,8 @@ function decodeCommonHtmlEntities(text: string): string {
     .replace(/&#x([0-9a-f]+);/gi, (_m, hex: string) => {
       const code = parseInt(hex, 16);
       return Number.isFinite(code) && code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : '';
-    });
+    })
+    .replace(/&amp;/gi, '&');
 }
 
 function extractPlainCopyText(message: InboxMessageModel): string {
