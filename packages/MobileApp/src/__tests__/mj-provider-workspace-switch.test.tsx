@@ -656,6 +656,13 @@ describe('MJProviderRoot Tier 1 workspace & user switching with real SetupGraphQ
     });
 
     afterEach(async () => {
+        // Metadata is saved to the local cache a moment after each boot. Drop that save here: landing after the next
+        // test clears the cache, it would let that test boot from cache instead of calling GetAllMetadata.
+        const provider = Metadata.Provider;
+        if (provider instanceof GraphQLDataProvider) {
+            provider.CancelPendingMetadataStorageSave();
+            await provider.FlushPendingMetadataStorageSave();
+        }
         getAllMetadataSpy?.mockRestore();
         getCurrentUserSpy?.mockRestore();
         datasetStatusSpy?.mockRestore();
