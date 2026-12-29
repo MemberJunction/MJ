@@ -39,9 +39,34 @@ export * from './diagnostics/inbox-deployment-preflight.js';
 export * from './operations/inbox-remote-operations.js';
 export * from './actions/inbox-actions.js';
 export * from './actions/triage-workflow-actions.js';
+export * from './graph/inbox-graph-contributor.js';
+export * from './registries/semantic-span-types.js';
+export * from './registries/semantic-span-entity-resolver.js';
+export * from './registries/semantic-mention-recall.js';
+export * from './ai/semantic-span-extraction.js';
+export * from './ai/semantic-span-decision.js';
+export * from './engine/inbox-semantic-link-service.js';
+
+import { SemanticSpanEntityResolver } from './registries/semantic-span-entity-resolver.js';
+import { InboxGetViewCountsServerOperation } from './operations/inbox-remote-operations.js';
 
 import { RegisterInboxZeroBypassRlsGuard } from '@memberjunction/core-entities-server';
 import { RegisterInboxAgentBindingEntityGuard } from './entities/inbox-agent-binding-entity-guard.js';
+import { InboxGraphContributor, RegisterInboxGraphContributor } from './graph/inbox-graph-contributor.js';
+import {
+  ApplyInboxTriagePlanAction,
+  AttachInboxMessageToRecordAction,
+  CategorizeAndTagInboxThreadAction,
+  DraftInboxReplyAction,
+  ExecuteInboxProviderActionAction,
+  ExplainInboxThreadTriageAction,
+  GetInboxThreadAction,
+  RollbackInboxTriagePlanAction,
+  SearchInboxMessagesAction,
+  SendInboxMessageAction,
+  SimulateInboxTriagePlanAction,
+  SnoozeOrArchiveInboxThreadAction,
+} from './actions/inbox-actions.js';
 import {
   InboxAIClassifyThreadAction,
   InboxApplyTriageOutcomesAction,
@@ -56,11 +81,28 @@ import {
 // enforce per-user bindings and strict owner isolation unconditionally on every server runtime.
 RegisterInboxAgentBindingEntityGuard();
 RegisterInboxZeroBypassRlsGuard();
+RegisterInboxGraphContributor();
 
 /** Tree-shaking anchor called by ServerBootstrap / manifests to register all Inbox classes. */
 export function LoadInboxServer(): void {
   RegisterInboxAgentBindingEntityGuard();
   RegisterInboxZeroBypassRlsGuard();
+  RegisterInboxGraphContributor();
+  void InboxGraphContributor;
+  void SemanticSpanEntityResolver;
+  void InboxGetViewCountsServerOperation;
+  void SearchInboxMessagesAction;
+  void GetInboxThreadAction;
+  void DraftInboxReplyAction;
+  void SendInboxMessageAction;
+  void CategorizeAndTagInboxThreadAction;
+  void AttachInboxMessageToRecordAction;
+  void SnoozeOrArchiveInboxThreadAction;
+  void SimulateInboxTriagePlanAction;
+  void ApplyInboxTriagePlanAction;
+  void RollbackInboxTriagePlanAction;
+  void ExplainInboxThreadTriageAction;
+  void ExecuteInboxProviderActionAction;
   void InboxLoadTriageContextAction;
   void InboxEvaluateDeterministicRulesAction;
   void InboxFastDecisionTriageAction;

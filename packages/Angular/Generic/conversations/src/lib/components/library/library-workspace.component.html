@@ -27,6 +27,7 @@
         (SaveToCollectionRequested)="OpenSaveToCollectionModal($event)"
         (OpenEntityRecord)="OnViewerOpenEntityRecord($event)"
         (NavigateToLink)="OnViewerNavigateToLink($event)"
+        (navigationRequest)="OnViewerNavigationRequest($event)"
         (VersionSaved)="OnViewerVersionSaved($event)"
         (ConnectedDriveSyncRequested)="OnConnectedDriveSyncRequested($event)"
       >
@@ -508,6 +509,7 @@
                     (SaveToCollectionRequested)="OpenSaveToCollectionModal($event)"
                     (OpenEntityRecord)="OnViewerOpenEntityRecord($event)"
                     (NavigateToLink)="OnViewerNavigateToLink($event)"
+                    (navigationRequest)="OnViewerNavigationRequest($event)"
                     (VersionSaved)="OnViewerVersionSaved($event)"
                     (ConnectedDriveSyncRequested)="OnConnectedDriveSyncRequested($event)"
                   ></mj-artifact-viewer-panel>
@@ -588,6 +590,51 @@
                       <div class="starter-meta">
                         <div class="starter-name">Data Query</div>
                         <div class="starter-desc">Versioned SQL with visual Git diff</div>
+                      </div>
+                    </button>
+
+                    <button
+                      type="button"
+                      class="starter-card"
+                      (click)="OpenCreateBlankDialog('image_production')"
+                      data-testid="hub-starter-image-production"
+                    >
+                      <div class="starter-glyph tone-media">
+                        <i class="fa-solid fa-wand-magic-sparkles"></i>
+                      </div>
+                      <div class="starter-meta">
+                        <div class="starter-name">Image Production</div>
+                        <div class="starter-desc">Variants, brand kits &amp; region reviews</div>
+                      </div>
+                    </button>
+
+                    <button
+                      type="button"
+                      class="starter-card"
+                      (click)="OpenCreateBlankDialog('video_production')"
+                      data-testid="hub-starter-video-production"
+                    >
+                      <div class="starter-glyph tone-media">
+                        <i class="fa-solid fa-clapperboard"></i>
+                      </div>
+                      <div class="starter-meta">
+                        <div class="starter-name">Video Production</div>
+                        <div class="starter-desc">Beats, zero-LLM slots &amp; governed cuts</div>
+                      </div>
+                    </button>
+
+                    <button
+                      type="button"
+                      class="starter-card"
+                      (click)="OpenCreateBlankDialog('audio_production')"
+                      data-testid="hub-starter-audio-production"
+                    >
+                      <div class="starter-glyph tone-media">
+                        <i class="fa-solid fa-microphone-lines"></i>
+                      </div>
+                      <div class="starter-meta">
+                        <div class="starter-name">Audio Production</div>
+                        <div class="starter-desc">Briefings, waveform &amp; WebVTT transcript</div>
                       </div>
                     </button>
 
@@ -1425,6 +1472,7 @@
 <!-- MODALS                                                                    -->
 <!-- ========================================================================= -->
 <mj-library-create-dialog
+  [Provider]="Provider"
   [IsOpen]="IsCreateDialogOpen"
   [InitialTab]="CreateDialogTab"
   [InitialStarterKind]="CreateDialogStarter"

@@ -14,6 +14,7 @@ const mockNavigationService = {
   SetAgentContext: vi.fn(),
   SetAgentClientTools: vi.fn(),
   UpdateTabQueryParams: vi.fn(),
+  OpenArtifact: vi.fn(),
   OpenEntityRecord: vi.fn<(...args: unknown[]) => Promise<boolean>>(async () => true),
   SwitchToApp: vi.fn(async () => true),
   QueryParamChanged$: { pipe: () => ({ subscribe: () => ({ unsubscribe: vi.fn() }) }) },
@@ -85,10 +86,10 @@ describe('InboxDashboardResourceComponent (L4A routing, NotifyLoadComplete & que
 
     const mockProvider = {
       EntityByName: (name: string) =>
-        name === 'MJ: Companies'
+        ['MJ: Companies', 'MJ: Artifacts', 'MJ: Files', 'MJ: Graph Concepts'].includes(name)
           ? {
               ID: 'ent-companies',
-              Name: 'MJ: Companies',
+              Name: name,
               FirstPrimaryKey: { Name: 'ID' },
               PrimaryKeys: [{ Name: 'ID' }],
             }
@@ -167,6 +168,15 @@ describe('InboxDashboardResourceComponent (L4A routing, NotifyLoadComplete & que
       '8FE5E5AC-46AD-4101-BE62-CF48F0C639B1',
       'Connected Accounts',
     );
+  });
+
+  it('uses the artifact viewer and preserves file and Canon record navigation when a pane is unavailable', async () => {
+    await comp.OnRecordOpenRequested(new RecordOpenRequestedEventArgs('MJ: Artifacts', 'manual', null, true));
+    expect(mockNavigationService.OpenArtifact).toHaveBeenCalledWith('manual', undefined, { forceNewTab: true });
+    for (const entity of ['MJ: Files', 'MJ: Graph Concepts']) {
+      await comp.OnRecordOpenRequested(new RecordOpenRequestedEventArgs(entity, 'record'));
+      expect(mockNavigationService.OpenEntityRecord).toHaveBeenLastCalledWith(entity, expect.anything(), undefined);
+    }
   });
 
   it('publishes read-only agent context and registers only safe navigational client tools', async () => {

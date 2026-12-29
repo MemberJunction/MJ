@@ -15,6 +15,7 @@ import {
   type RecordPreviewFooterAction,
   type RecordPreviewCardOptions,
 } from '@memberjunction/record-preview-core/dom';
+import { ResolveInboxMentionDecoration } from '../engines/semantic-mention-decoration.engine.js';
 import { InboxRecordKey } from '../engines/connected-records.engine.js';
 import { NormalizeInboxRecordKey } from '../engines/inbox-ids.js';
 import {
@@ -51,6 +52,7 @@ interface MountedRecordCard {
   Link: InboxEntityLinkModel;
   SecondaryLinks: InboxEntityLinkModel[];
   Controller: MJRecordPreviewCardController;
+  Row: HTMLElement;
   Summary: RecordPreviewData;
   IsLoading: boolean;
   IsAllowed: boolean;
@@ -162,7 +164,10 @@ export class InboxConnectedRecords {
     secondaryLinks: ReadonlyArray<InboxEntityLinkModel> = [],
   ): HTMLElement {
     const key = InboxRecordKey(link);
-    const slot = CreateEl(doc, 'div', 'mj-inbox-record-card-slot');
+    const slot = CreateEl(doc, 'details', 'mj-inbox-record-card-slot');
+    const row = CreateEl(doc, 'summary', 'mj-inbox-rail-row');
+    const cardHost = CreateEl(doc, 'div');
+    slot.append(row, cardHost);
     slot.dataset['testid'] = `inbox-record-${link.ID}`;
 
     const normalizedKeyLower = key.toLowerCase();
@@ -183,7 +188,8 @@ export class InboxConnectedRecords {
       Key: key,
       Link: link,
       SecondaryLinks: [...secondaryLinks],
-      Controller: new MJRecordPreviewCardController(slot, {
+      Row: row,
+      Controller: new MJRecordPreviewCardController(cardHost, {
         Summary: initialSummary,
         IsLoading: !cached,
       }),
@@ -212,7 +218,7 @@ export class InboxConnectedRecords {
   /** Synchronize a newly resolved or quick-edited summary from the inline hover popover into the docked card. */
   public ShowSummary(link: InboxEntityLinkModel, summary: RecordPreviewData, allowed: boolean): void {
     const key = InboxRecordKey(link);
-    this.previewCache.set(key, { Summary: summary, Allowed: allowed, ErrorMessage: null });
+    this.cacheTarget(key, { Summary: summary, Allowed: allowed, ErrorMessage: null });
     const entry = this.mounted.get(key);
     if (!entry) return;
     entry.Summary = summary;
@@ -235,7 +241,7 @@ export class InboxConnectedRecords {
       entry.IsAllowed = resolved.Allowed;
       entry.ErrorMessage = resolved.ErrorMessage;
       entry.IsLoading = false;
-      this.previewCache.set(entry.Key, {
+      this.cacheTarget(entry.Key, {
         Summary: resolved.Summary,
         Allowed: resolved.Allowed,
         ErrorMessage: resolved.ErrorMessage,
@@ -295,7 +301,7 @@ export class InboxConnectedRecords {
             ),
           }
         : ApplyQuickEditUpdatesToPreview(entry.Summary, updatedFields);
-      this.previewCache.set(entry.Key, {
+      this.cacheTarget(entry.Key, {
         Summary: entry.Summary,
         Allowed: true,
         ErrorMessage: null,
@@ -348,7 +354,7 @@ export class InboxConnectedRecords {
       const dataUrl = await resolver(accountId, candidateEmail);
       if (!dataUrl || !this.isEntryCurrent(entry, reqSeq, threadId)) return;
       entry.Summary = { ...entry.Summary, ImageURL: dataUrl };
-      this.previewCache.set(entry.Key, {
+      this.cacheTarget(entry.Key, {
         Summary: entry.Summary,
         Allowed: entry.IsAllowed,
         ErrorMessage: entry.ErrorMessage,
@@ -400,12 +406,40 @@ export class InboxConnectedRecords {
     return actions;
   }
 
+  private cacheTarget(key: string, preview: CachedResolvedPreview): void {
+    // Only authorized record data is shared across occurrences.
+    const summary = { ...preview.Summary };
+    delete summary.VerificationLabel;
+    delete summary.VerificationState;
+    delete summary.RationaleText;
+    delete summary.RationaleSourceLabel;
+    this.previewCache.set(key, { ...preview, Summary: summary });
+  }
+
+  private syncRow(entry: MountedRecordCard, summary: RecordPreviewData): void {
+    const doc = entry.Row.ownerDocument;
+    const text = CreateEl(doc, 'span');
+    const subtitle = [summary.EntityDisplayName, summary.VerificationState === 'confirmed'
+      ? summary.VerificationLabel : summary.StatusValue].filter(Boolean).join(' · ');
+    text.append(CreateEl(doc, 'strong', undefined, summary.Title), CreateEl(doc, 'small', undefined, subtitle));
+    entry.Row.replaceChildren(CreateEl(doc, 'i', summary.EntityIcon), text, CreateEl(doc, 'i', 'fa-solid fa-chevron-right'));
+  }
+
   private syncCard(entry: MountedRecordCard): void {
+    const summary = { ...entry.Summary };
+    if (entry.IsAllowed && (entry.Link.SourceOrigin || entry.Link.IsAIMatched)) {
+      const decoration = ResolveInboxMentionDecoration(entry.Link);
+      summary.VerificationLabel = decoration.VerificationLabel;
+      summary.VerificationState = entry.Link.State === 'Confirmed' ? 'confirmed' : decoration.Verification;
+      summary.RationaleText = entry.Link.Rationale;
+      summary.RationaleSourceLabel = entry.Link.SourceOrigin === 'SemanticSpan' ? 'AI Match' : 'Verified T0';
+    }
+    this.syncRow(entry, summary);
     const canQuickEdit = Boolean(
       entry.IsAllowed && Boolean(this.callbacks?.GetSavePreview()) && entry.Summary.CanEditRecord,
     );
     const options: RecordPreviewCardOptions = {
-      Summary: entry.Summary,
+      Summary: summary,
       IsLoading: entry.IsLoading,
       AllowQuickEdit: canQuickEdit,
       IsEditing: entry.IsEditing,

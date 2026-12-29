@@ -1660,6 +1660,7 @@ describe('@memberjunction/ng-inbox-workspace (L3A Strict Entity & Server Contrac
 
     // 1. Send a reply via UI composer -> MUST force-rehydrate and appear immediately in the reader DOM!
     const el = fixture.nativeElement as HTMLElement;
+    el.querySelector<HTMLButtonElement>('[data-testid="inbox-composer-collapsed-reply"]')?.click();
     const area = el.querySelector<HTMLTextAreaElement>('[data-testid="inbox-composer-textarea"]')!;
     area.value = 'Approved Q1 budget numbers!';
     area.dispatchEvent(new Event('input'));
@@ -1886,6 +1887,7 @@ describe('@memberjunction/ng-inbox-workspace (L3A Strict Entity & Server Contrac
     hangOutboundRefreshes = true;
 
     const el = fixture.nativeElement as HTMLElement;
+    el.querySelector<HTMLButtonElement>('[data-testid="inbox-composer-collapsed-reply"]')?.click();
     const area = el.querySelector<HTMLTextAreaElement>('[data-testid="inbox-composer-textarea"]')!;
     area.value = 'Urgent reply needing immediate Undo!';
     area.dispatchEvent(new Event('input'));
@@ -2142,6 +2144,7 @@ describe('@memberjunction/ng-inbox-workspace (L3A Strict Entity & Server Contrac
     // Defer post-reply ListThreads AND t-2 hydration so t-1 forced rehydration overlaps t-2's in-flight hydration!
     deferPostReplyList = true;
     deferT2Hydration = true;
+    el.querySelector<HTMLButtonElement>('[data-testid="inbox-composer-collapsed-reply"]')?.click();
     const area = el.querySelector<HTMLTextAreaElement>('[data-testid="inbox-composer-textarea"]')!;
     area.value = 'Reply sent to thread 1';
     area.dispatchEvent(new Event('input'));
@@ -2389,6 +2392,7 @@ describe('@memberjunction/ng-inbox-workspace (L3A Strict Entity & Server Contrac
       await flushMicrotasks();
       fixture.detectChanges();
 
+      el.querySelector<HTMLButtonElement>('[data-testid="inbox-composer-collapsed-reply"]')?.click();
       const t2Area = el.querySelector<HTMLTextAreaElement>('[data-testid="inbox-composer-textarea"]')!;
       t2Area.value = 'my own reply to Bob';
       t2Area.dispatchEvent(new Event('input'));
@@ -3875,6 +3879,11 @@ describe('@memberjunction/ng-inbox-workspace (L3A Strict Entity & Server Contrac
       ).toBeNull();
 
       // Queue a reply -> click Undo -> draft text restored AND undone server row stays hidden after refresh!
+      (
+        fixture.nativeElement.querySelector(
+          '[data-testid="inbox-composer-collapsed-reply"]',
+        ) as HTMLButtonElement | null
+      )?.click();
       const area = fixture.nativeElement.querySelector(
         '[data-testid="inbox-composer-textarea"]',
       ) as HTMLTextAreaElement;
@@ -4361,6 +4370,11 @@ describe('@memberjunction/ng-inbox-workspace (L3A Strict Entity & Server Contrac
       await flushMicrotasks();
       fixture.detectChanges();
 
+      (
+        fixture.nativeElement.querySelector(
+          '[data-testid="inbox-composer-collapsed-reply"]',
+        ) as HTMLButtonElement | null
+      )?.click();
       const ta = fixture.nativeElement.querySelector(
         '[data-testid="inbox-composer-textarea"]',
       ) as HTMLTextAreaElement;
@@ -4997,6 +5011,11 @@ describe('@memberjunction/ng-inbox-workspace (L3A Strict Entity & Server Contrac
       expect(toastText).not.toContain('Please try again');
 
       // 2. Reply -> Undo (triggers refreshAfterOutboundMutation returning undoneMsgId last) -> Attach -> uses realMsgId!
+      (
+        fixture.nativeElement.querySelector(
+          '[data-testid="inbox-composer-collapsed-reply"]',
+        ) as HTMLButtonElement | null
+      )?.click();
       const area = fixture.nativeElement.querySelector(
         '[data-testid="inbox-composer-textarea"]',
       ) as HTMLTextAreaElement;
@@ -5296,6 +5315,7 @@ describe('@memberjunction/ng-inbox-workspace (L3A Strict Entity & Server Contrac
       const el = fixture.nativeElement as HTMLElement;
 
       // 1. Send confidential reply (enters 1.5s undo window)
+      el.querySelector<HTMLButtonElement>('[data-testid="inbox-composer-collapsed-reply"]')?.click();
       const area = el.querySelector<HTMLTextAreaElement>('[data-testid="inbox-composer-textarea"]')!;
       area.value = 'INTERNAL: strictly confidential - our walk-away price is 40k.';
       area.dispatchEvent(new Event('input'));
@@ -7146,9 +7166,11 @@ describe('Connected Inbox layout preferences', () => {
       expect(row.querySelector('[data-testid="inbox-thread-snippet-speaker"]')?.textContent).toBe('You: ');
       expect(row.querySelector('.mj-inbox-thread-snippet')?.textContent).toBe("You: Let's run both in parallel");
 
-      // 2. Thread-header attachment card renders the SharePoint PDF as a rich Teams-style doc card button
-      //    that opens the slide-in side-by-side preview pane with a safe target="_blank" rel="noopener noreferrer" link!
-      const pdfCard = el.querySelector<HTMLButtonElement>('[data-testid="inbox-thread-attachment-att-sp-pdf"]')!;
+      // 2. Inline message attachment card renders the SharePoint PDF as a rich Teams-style doc card button
+      //    AND compact header 📎 popover lists it too; clicking opens the slide-in side-by-side preview pane!
+      const headerAttBtn = el.querySelector<HTMLButtonElement>('[data-testid="inbox-header-attachments-btn"]')!;
+      expect(headerAttBtn).not.toBeNull();
+      const pdfCard = el.querySelector<HTMLButtonElement>('[data-testid="inbox-msg-attachment-att-sp-pdf"]')!;
       expect(pdfCard).not.toBeNull();
       expect(pdfCard.tagName).toBe('BUTTON');
       expect(pdfCard.classList.contains('mj-inbox-att-doc-card')).toBe(true);
@@ -7165,7 +7187,7 @@ describe('Connected Inbox layout preferences', () => {
       expect(previewOpenLink.rel).toBe('noopener noreferrer');
 
       // 3. Malicious javascript: attachment is stripped by InboxRemoteDataAdapter (NEVER an <a> with javascript: href!)
-      const badAtt = el.querySelector<HTMLElement>('[data-testid="inbox-thread-attachment-att-js-bad"]')!;
+      const badAtt = el.querySelector<HTMLElement>('[data-testid="inbox-msg-attachment-att-js-bad"]')!;
       expect(badAtt).not.toBeNull();
       expect(badAtt.tagName).toBe('BUTTON');
       expect(badAtt.getAttribute('href')).toBeNull();

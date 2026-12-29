@@ -33,6 +33,7 @@ import type {
     StopContinuationMode,
 } from '@memberjunction/ai-core-plus';
 import { AIEngine } from '@memberjunction/aiengine';
+import { DEFAULT_ABSOLUTE_MAX_PAYLOAD_BYTES } from './payload-size-guard';
 import { AssertSameDatabaseForAgentExecution } from './learning/CanonProviderCatalogCache';
 import {
     AgentExecutionContext,
@@ -176,6 +177,12 @@ export class BaseAgent extends BaseAgentContextBase {
     protected static get DEFAULT_ABSOLUTE_MAX_ITERATIONS(): number {
         return LimitsConfigResolver.Resolve().Limits.AgentAbsoluteIterations;
     }
+
+    /**
+     * System-wide safety ceiling on agent payload size (16 MiB), overridable
+     * per run via `ExecuteAgentParams.maxPayloadBytes`.
+     */
+    protected static readonly DEFAULT_ABSOLUTE_MAX_PAYLOAD_BYTES = DEFAULT_ABSOLUTE_MAX_PAYLOAD_BYTES;
 
     /** Registers (or clears with `null`) the continuation dispatcher invoked when a paused run resumes. */
     public static RegisterResumeContinuationDispatcher(dispatcher: ResumeContinuationDispatcher | null): void {
@@ -581,9 +588,15 @@ export class BaseAgent extends BaseAgentContextBase {
     /** Checks whether run or tree-level execution guardrails have been exceeded. */
     protected override hasExceededAgentRunGuardrails(
         params: ExecuteAgentParams,
-        agentRun: MJAIAgentRunEntityExtended
+        agentRun: MJAIAgentRunEntityExtended,
+        currentPayload?: unknown
     ): Promise<GuardrailVerdict> {
-        return this.getLimitsHelper().HasExceededAgentRunGuardrails(this.getRunContext(), params, agentRun);
+        return this.getLimitsHelper().HasExceededAgentRunGuardrails(
+            this.getRunContext(),
+            params,
+            agentRun,
+            currentPayload
+        );
     }
 
     /** Bumps the per-item execution counter checked against min/max guardrails. */

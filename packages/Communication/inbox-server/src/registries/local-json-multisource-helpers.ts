@@ -127,6 +127,13 @@ export function BuildLocalJsonSourceCapabilities(source: LocalJsonVirtualSourceK
     case 'Slack':
       return {
         Shape: 'Conversation',
+        ConversationModel: 'channel-threaded',
+        SupportedReplyModes: ['reply'],
+        SupportsRecipientEditing: false,
+        SupportsSubjectEditing: false,
+        SupportsReactions: true,
+        ReactionPalette: ['👍', '❤️', '😂', '🎉', '👀', '🙏'],
+        SupportsQuoteReply: true,
         SupportsRichHtml: false,
         SupportsThreads: true,
         ReadState: { Granularity: 'Cursor', Bidirectional: true, CanRewind: true },
@@ -145,6 +152,13 @@ export function BuildLocalJsonSourceCapabilities(source: LocalJsonVirtualSourceK
     case 'Teams':
       return {
         Shape: 'Conversation',
+        ConversationModel: 'chat-stream',
+        SupportedReplyModes: ['reply'],
+        SupportsRecipientEditing: false,
+        SupportsSubjectEditing: false,
+        SupportsReactions: true,
+        ReactionPalette: ['👍', '❤️', '😂', '😮', '😢', '😡'],
+        SupportsQuoteReply: true,
         SupportsRichHtml: true,
         SupportsThreads: true,
         ReadState: { Granularity: 'Chat', ToSource: 'Supported', FromSource: 'Poll' },
@@ -163,6 +177,13 @@ export function BuildLocalJsonSourceCapabilities(source: LocalJsonVirtualSourceK
     case 'Calendar':
       return {
         Shape: 'Mail',
+        ConversationModel: 'email-threaded',
+        SupportedReplyModes: ['reply', 'reply-all', 'forward'],
+        SupportsRecipientEditing: true,
+        SupportsSubjectEditing: true,
+        SupportsReactions: false,
+        ReactionPalette: [],
+        SupportsQuoteReply: true,
         SupportsRichHtml: false,
         SupportsThreads: false,
         ReadState: { Granularity: 'Message', Bidirectional: true },
@@ -182,6 +203,13 @@ export function BuildLocalJsonSourceCapabilities(source: LocalJsonVirtualSourceK
     default:
       return {
         Shape: 'Mail',
+        ConversationModel: 'email-threaded',
+        SupportedReplyModes: ['reply', 'reply-all', 'forward'],
+        SupportsRecipientEditing: true,
+        SupportsSubjectEditing: true,
+        SupportsReactions: false,
+        ReactionPalette: [],
+        SupportsQuoteReply: true,
         SupportsRichHtml: true,
         SupportsThreads: true,
         ReadState: { Granularity: 'Message', Bidirectional: true },

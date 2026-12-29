@@ -43,6 +43,7 @@ import { OpeningRequestText } from '../../catalog-narrowing';
 import { IsOpeningTurn } from '../../decision-discovery';
 import { DEFAULT_AGENT_HELPER_KEY } from '../AgentHelperResolver';
 import type { AgentRunContext } from '../AgentRunContext';
+import { EvaluateContextPayloadGuardrail } from '../limits/PayloadGuardrailHelper';
 import { AgentLivenessWatchdog } from '../limits/AgentLivenessWatchdog';
 import { AgentRunFinalizationHelper } from './AgentRunFinalizationHelper';
 import { AgentRunInitializationHelper } from './AgentRunInitializationHelper';
@@ -243,7 +244,11 @@ export class AgentRunSetupHelper extends BaseAgentRunSetupHelper {
                 ? Math.min(baseOuterCeilingMs, Math.max(1, workflowRemainingMs))
                 : baseOuterCeilingMs;
         const upstreamToken = params.cancellationToken;
-        const budgetAbortSignal = ctx.Hooks.HasExplicitWorkflowBudgetCaps(params)
+        const initGuard = EvaluateContextPayloadGuardrail(ctx, params, params.payload);
+        if (initGuard.Exceeded) {
+            return ctx.Hooks.CreateFailureResult(initGuard.Reason ?? 'Maximum payload size limit exceeded', params.contextUser) as Promise<ExecuteAgentResult<R>>;
+        }
+        const budgetAbortSignal = (ctx.Hooks.HasExplicitWorkflowBudgetCaps(params) || treeBudget.maxTreePayloadBytes !== undefined)
             ? treeBudget.abortController?.signal
             : undefined;
         const timeoutController = new AbortController();

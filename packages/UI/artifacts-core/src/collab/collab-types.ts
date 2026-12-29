@@ -50,9 +50,16 @@ export interface CollaborationMergeConflictEvent {
 }
 
 /**
- * Structural coordinate for live agent presence across Docs, Slides, Sheets, and Whiteboards.
+ * Structural coordinate for live agent presence across Docs, Slides, Sheets, Media, and Whiteboards.
  */
-export type ArtifactPresenceDomain = 'spreadsheet' | 'document' | 'slides' | 'whiteboard' | 'workflow' | 'generic';
+export type ArtifactPresenceDomain =
+  | 'spreadsheet'
+  | 'document'
+  | 'slides'
+  | 'whiteboard'
+  | 'workflow'
+  | 'media'
+  | 'generic';
 
 export interface CollaboratorAgentLocation {
   Domain: ArtifactPresenceDomain;
@@ -69,6 +76,10 @@ export interface CollaboratorAgentLocation {
   BlockID?: string;
   StartLine?: number;
   EndLine?: number;
+  BeatID?: string;
+  LineID?: string;
+  IterationID?: string;
+  VariantID?: string;
 }
 
 /**

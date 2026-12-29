@@ -10,6 +10,8 @@ import {
 } from '@angular/core';
 import { CompositeKey } from '@memberjunction/core';
 import type { ResourceData } from '@memberjunction/core-entities';
+import { GraphQLDataProvider, GraphQLFileStorageClient } from '@memberjunction/graphql-dataprovider';
+import { ArtifactFileService } from '@memberjunction/ng-artifacts';
 import { RegisterClass } from '@memberjunction/global';
 import {
   InboxViewStateChangedEventArgs,
@@ -21,6 +23,7 @@ import {
 } from '@memberjunction/inbox-core';
 import {
   MJInboxConnectedWorkspaceComponent,
+  type InboxDocumentUrlProvider,
   type InboxWorkspaceNotificationEvent,
 } from '@memberjunction/ng-inbox-workspace';
 import { MJNotificationService } from '@memberjunction/ng-notifications';
@@ -58,6 +61,7 @@ const MY_CONNECTED_ACCOUNTS_APP_ID = '8FE5E5AC-46AD-4101-BE62-CF48F0C639B1';
     <mj-inbox-connected-workspace
       #workspace
       [Provider]="ProviderToUse"
+      [DocumentUrls]="DocumentUrls"
       [InitialView]="ActiveView"
       [InitialChannelID]="ActiveChannelID"
       [InitialThreadID]="SelectedThreadID"
@@ -75,6 +79,17 @@ export class InboxDashboardResourceComponent
   implements OnInit, AfterViewInit, OnDestroy
 {
   private readonly cdr = inject(ChangeDetectorRef);
+
+  private readonly artifactFiles = inject(ArtifactFileService);
+
+  public readonly DocumentUrls: InboxDocumentUrlProvider = {
+    Artifact: versionID => this.artifactFiles.GetDownloadUrl(versionID, true, this.ProviderToUse),
+    Storage: async (accountID, path) => {
+      const provider = this.ProviderToUse;
+      if (!(provider instanceof GraphQLDataProvider)) return '';
+      return new GraphQLFileStorageClient(provider).CreatePreAuthDownloadUrl(accountID, path);
+    },
+  };
 
   @ViewChild('workspace') private workspace?: MJInboxConnectedWorkspaceComponent;
 
@@ -145,11 +160,17 @@ export class InboxDashboardResourceComponent
     if (!this.navigationService) return;
     const entityInfo = this.ProviderToUse.EntityByName(args.EntityName);
     if (!entityInfo) return;
+    const options = args.OpenInNewTab ? { forceNewTab: true } : undefined;
+    if (entityInfo.Name === 'MJ: Artifacts') {
+      this.navigationService.OpenArtifact(args.RecordID, undefined, options);
+      return;
+    }
+    // Tracked files, Canon concepts and ordinary rows use their registered entity forms.
     const key = CompositeKey.FromURLSegment(entityInfo, args.RecordID);
     await this.navigationService.OpenEntityRecord(
       args.EntityName,
       key,
-      args.OpenInNewTab ? { forceNewTab: true } : undefined,
+      options,
     );
   }
 

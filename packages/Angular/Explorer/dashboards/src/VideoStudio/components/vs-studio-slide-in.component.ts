@@ -173,6 +173,14 @@ export class VSStudioSlideInComponent
     return this.SlideInState.PendingArtifactVersionNumber;
   }
 
+  public get PendingGenerationMessage(): string | null {
+    return this.SlideInState.ConversationId ? this.SlideInState.PendingGenerationPrompt : null;
+  }
+
+  public get PendingGenerationDraft(): string | null {
+    return !this.SlideInState.ConversationId ? this.SlideInState.PendingGenerationPrompt : null;
+  }
+
   public get EffectiveCurrentUser(): UserInfo | null {
     return this.CurrentUser ?? this.ProviderToUse?.CurrentUser ?? null;
   }
@@ -233,6 +241,11 @@ export class VSStudioSlideInComponent
     this.cdr.markForCheck();
   }
 
+  public OnPendingGenerationPromptConsumed(): void {
+    this.SlideInState.ClearPendingGenerationPrompt();
+    this.cdr.markForCheck();
+  }
+
   public OnBriefStateChange(snapshot: VSProductionBriefStateSnapshot): void {
     this.SlideInState.ApplyBriefSnapshot(snapshot);
     this.BriefStateChange.emit(snapshot);
@@ -246,6 +259,31 @@ export class VSStudioSlideInComponent
 
   public OnNavigationRequest(event: NavigationRequest): void {
     this.NavigationRequest.emit(event);
+  }
+
+  /**
+   * Hands a structured media generation prompt to the active `<vs-copilot-panel>` conversation
+   * via {@link VSStudioSlideInStateService} so it survives opening from a closed slide-in and
+   * binds cleanly to `PendingMessage` (existing conversation) or `ComposerDraft` (new conversation).
+   */
+  public DispatchGenerationPrompt(prompt: string): boolean {
+    const trimmed = (prompt ?? '').trim();
+    if (!trimmed) {
+      return false;
+    }
+    if (!this.SlideInState.QueueGenerationPrompt(trimmed)) {
+      return false;
+    }
+    const panel = this.CopilotPanel;
+    if (panel) {
+      if (this.SlideInState.ConversationId) {
+        panel.PendingMessage = trimmed;
+      } else {
+        panel.ComposerDraft = trimmed;
+      }
+    }
+    this.cdr.markForCheck();
+    return true;
   }
 
   private rebuildEffectiveAppContext(): void {

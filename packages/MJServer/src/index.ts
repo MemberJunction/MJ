@@ -3514,6 +3514,8 @@ export {
 };
 export * from './visitors/index.js';
 export * from './clientVersionPolicy/index.js';
+export * from './operations/GraphRelatedContextService.js';
+export * from './operations/GraphRelatedContextServerOperations.js';
 export {
   MEETING_RECORDING_STORAGE_PROVIDER_ENV,
   ResolveMeetingRecordingStorage,

@@ -292,17 +292,42 @@ export function NormalizeReactionCapabilities(raw: unknown): InboxReactionCapabi
 
 /**
  * Resolve the effective {@link InboxReactionCapabilities} for a thread without guessing by
- * channel name: honors explicit `thread.ReactionCapabilities` first, falls back only to legacy
- * `thread.SupportsReactions === true` for backward-compatible fixtures, and defaults fail-closed.
+ * channel name: honors explicit `thread.ReactionCapabilities` or `thread.Capabilities` first,
+ * falls back only to legacy `thread.SupportsReactions === true` for backward-compatible fixtures,
+ * and defaults fail-closed.
  */
 export function ResolveEffectiveReactionCapabilities(
-  thread: Pick<InboxThreadModel, 'ReactionCapabilities' | 'SupportsReactions'> | null | undefined,
+  thread:
+    | Pick<InboxThreadModel, 'ReactionCapabilities' | 'SupportsReactions' | 'Capabilities'>
+    | null
+    | undefined,
 ): InboxReactionCapabilities {
   if (!thread) {
     return UNSUPPORTED_REACTION_CAPABILITIES;
   }
   if (thread.ReactionCapabilities) {
     return NormalizeReactionCapabilities(thread.ReactionCapabilities) ?? UNSUPPORTED_REACTION_CAPABILITIES;
+  }
+  if (thread.Capabilities?.ReactionCapabilities) {
+    return (
+      NormalizeReactionCapabilities(thread.Capabilities.ReactionCapabilities) ??
+      UNSUPPORTED_REACTION_CAPABILITIES
+    );
+  }
+  if (typeof thread.Capabilities?.SupportsReactions === 'boolean') {
+    if (!thread.Capabilities.SupportsReactions) {
+      return UNSUPPORTED_REACTION_CAPABILITIES;
+    }
+    const palette = Array.isArray(thread.Capabilities.ReactionPalette)
+      ? thread.Capabilities.ReactionPalette.filter(
+          (e): e is string => typeof e === 'string' && e.trim().length > 0,
+        )
+      : [];
+    return {
+      Supported: true,
+      AllowedEmojis: palette.length > 0 ? palette : null,
+      SupportsRemove: true,
+    };
   }
   if (thread.SupportsReactions === true) {
     return { Supported: true, AllowedEmojis: null, SupportsRemove: true };

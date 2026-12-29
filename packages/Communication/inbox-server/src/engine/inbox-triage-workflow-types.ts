@@ -574,6 +574,8 @@ export interface InboxTriageWorkflowRunInput {
 
 /** Structured outcome returned by {@link InboxTriageWorkflowRunner.Execute}. */
 export interface InboxTriageWorkflowRunResult {
+  /** Computed only from trusted workflow scope, never from model payloads. */
+  SemanticAIAllowed?: boolean;
   Success: boolean;
   ExecutedViaWorkflow: boolean;
   WorkflowAgentID?: string;

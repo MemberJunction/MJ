@@ -191,7 +191,7 @@ export class UserScopedGraphService extends BaseSingleton<UserScopedGraphService
     ): Promise<{ Graph: MJGraphEntity | null; ErrorMessage?: string }> {
         const existing = await this.ResolveUserGraphForUser(provider, user);
         if (existing) {
-            const attached = await this.EnsureEdgeProvidersReady(provider, user, existing.ID);
+            const attached = await this.EnsureEdgeProvidersReady(provider, user, existing.ID, true);
             if (!attached.Ok) {
                 return {
                     Graph: null,
@@ -205,7 +205,7 @@ export class UserScopedGraphService extends BaseSingleton<UserScopedGraphService
         if (!created.Graph) {
             return created;
         }
-        const attached = await this.EnsureEdgeProvidersReady(provider, user, created.Graph.ID);
+        const attached = await this.EnsureEdgeProvidersReady(provider, user, created.Graph.ID, true);
         if (!attached.Ok) {
             return {
                 Graph: null,
@@ -226,10 +226,24 @@ export class UserScopedGraphService extends BaseSingleton<UserScopedGraphService
         provider: IMetadataProvider,
         user: UserInfo,
         graphId: string,
+        verifiedPersonalGraphOwner = false,
     ): Promise<{ Ok: boolean; Changed: boolean; ErrorMessage?: string }> {
         const specs = GraphContributorRegistry.Instance.GetDerivedEdgeProviderSpecs();
         let anyChanged = false;
         const requiredReadyDrivers: string[] = [];
+
+        // `MJ: Graph Edge Providers` is admin-managed metadata (the UI role intentionally has
+        // CanCreate/CanUpdate = false so regular users cannot attach arbitrary providers to shared
+        // graphs). Only after verifying `graphId` is `user`'s own active personal graph may we
+        // attach the server-registered contributor specs using the verified System user.
+        let canUseSystemWriter = verifiedPersonalGraphOwner;
+        if (!canUseSystemWriter) {
+            const ownGraph = await this.ResolveUserGraphForUser(provider, user);
+            canUseSystemWriter = Boolean(ownGraph && UUIDsEqual(ownGraph.ID, graphId));
+        }
+        const edgeProviderWriter = canUseSystemWriter
+            ? await this.resolveSystemUser(provider, user)
+            : user;
 
         for (const spec of specs) {
             const driverCheck = this.verifyEdgeProviderDriverRegistered(spec);
@@ -243,7 +257,7 @@ export class UserScopedGraphService extends BaseSingleton<UserScopedGraphService
                 }
                 continue;
             }
-            const attachRes = await this.ensureSingleEdgeProviderRow(provider, user, graphId, spec);
+            const attachRes = await this.ensureSingleEdgeProviderRow(provider, edgeProviderWriter, graphId, spec);
             if (!attachRes.Ok) {
                 if (spec.Required) {
                     return {

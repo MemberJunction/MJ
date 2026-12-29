@@ -33,7 +33,7 @@ vi.mock('../generated/generated.js', () => ({
 vi.mock('@memberjunction/ai-agents', () => ({ readRealtimeRecordingFile: vi.fn() }));
 vi.mock('@memberjunction/graphql-dataprovider', () => ({ FieldMapper: class { MapFields(o: object) { return o; } } }));
 vi.mock('../config.js', () => ({ configInfo: {} }));
-vi.mock('../rest/MediaAccessKeys.js', () => ({ MediaAccessKeyManager: { Instance: {} } }));
+vi.mock('../rest/MediaAccessKeys.js', () => ({ MediaAccessKeyManager: { Instance: {} }, ExtractMediaAccessSessionContext: () => undefined }));
 vi.mock('../rest/UploadTokenManager.js', () => ({ UploadTokenManager: { Instance: { Consume: vi.fn() } } }));
 vi.mock('@memberjunction/storage', async () => {
     const actual = await vi.importActual<typeof import('@memberjunction/storage')>('@memberjunction/storage');

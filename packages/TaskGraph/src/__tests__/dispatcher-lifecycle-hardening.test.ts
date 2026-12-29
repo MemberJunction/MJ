@@ -618,7 +618,7 @@ describe('TaskGraphDispatcher & WorkflowEnrollmentTaskGraphObserver hardening (M
     expect(ssFilters[0]).toContain('ClaimExpiresAt < GETUTCDATE()');
   });
 
-  it('skips execution when a delayed TryClaim resolves after Stop() (Astra Round 3 M4)', async () => {
+  it('skips execution and gives the claim back when a delayed TryClaim resolves after Stop() (Astra Round 3 M4)', async () => {
     let releaseTryClaim!: () => void;
     let tryClaimEntered!: () => void;
     const tryClaimEnteredP = new Promise<void>((r) => { tryClaimEntered = r; });
@@ -654,6 +654,7 @@ describe('TaskGraphDispatcher & WorkflowEnrollmentTaskGraphObserver hardening (M
       }>;
       claims: {
         TryClaim: () => Promise<boolean>;
+        ReleaseUnstartedClaim: (provider: IMetadataProvider, taskID: string) => Promise<boolean>;
       };
       executeClaimed: (taskId: string) => Promise<void>;
       pollOnce: () => Promise<void>;
@@ -676,6 +677,12 @@ describe('TaskGraphDispatcher & WorkflowEnrollmentTaskGraphObserver hardening (M
     internal.executeClaimed = async (taskId) => {
       executed.push(taskId);
     };
+    const released: string[] = [];
+    internal.claims.ReleaseUnstartedClaim = async (_provider, taskID) => {
+      await new Promise((r) => setTimeout(r, 40));
+      released.push(taskID);
+      return true;
+    };
 
     internal.running = true;
     const pollPromise = internal.pollOnce();
@@ -683,7 +690,10 @@ describe('TaskGraphDispatcher & WorkflowEnrollmentTaskGraphObserver hardening (M
     const stopPromise = dispatcher.Stop();
     // TryClaim resolves AFTER Stop() has transitioned running=false and incremented stopSeq
     releaseTryClaim();
-    await Promise.all([pollPromise, stopPromise]);
+    await stopPromise;
+    // Stop() waited for the release, so nothing of this instance is left on the task.
+    expect(released).toEqual(['bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb']);
+    await pollPromise;
     expect(executed).toEqual([]);
   });
 

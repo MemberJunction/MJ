@@ -487,7 +487,7 @@ function normalizeDecisionPriority(raw: string | undefined): MJInboxThreadEntity
   }
 }
 
-async function resolveActiveDecisionPrompt(
+export async function ResolveActiveDecisionPrompt(
   provider: IMetadataProvider,
   user: UserInfo,
   promptName: string,
@@ -574,7 +574,7 @@ export async function ExecuteInboxFastDecision(params: {
   }
 
   const promptName = Input.DecisionPromptName?.trim() || DEFAULT_INBOX_DECISION_PROMPT_NAME;
-  const prompt = await resolveActiveDecisionPrompt(Provider, User, promptName);
+  const prompt = await ResolveActiveDecisionPrompt(Provider, User, promptName);
   if (!prompt) {
     const escalation = EvaluateInboxFastDecisionEscalation({
       Succeeded: false,

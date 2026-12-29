@@ -384,6 +384,7 @@ describe('L1 Vanilla DOM Inbox Controllers (All 8)', () => {
       Thread: data.Threads[0]!,
       Governance: data.Governance,
       CurrentUserAddress: 'claire@cheese-federation.org',
+      AlwaysShowEmailComposer: true,
       OnPreviewAudience: previewSpy,
       OnSendReply: sendSpy,
       OnDraftReply: async () => ({ Success: true, BodyPlainText: 'Drafted by AI for human review.' }),
@@ -712,6 +713,7 @@ describe('L1 Vanilla DOM Inbox Controllers (All 8)', () => {
 
     const activeCtrl = new MJInboxWorkspaceController({
       Data: createFixtureData(),
+      LayoutPrefs: { AlwaysShowEmailComposer: true },
       Callbacks: {
         OnBeforeThreadAction: (e) => {
           if (vetoNextAction) e.Cancel = true;
@@ -986,6 +988,7 @@ describe('L1 Vanilla DOM Inbox Controllers (All 8)', () => {
     const ctrl = new MJInboxWorkspaceController({
       Data: data,
       CurrentUserAddress: 'jane@acme.com',
+      LayoutPrefs: { AlwaysShowEmailComposer: true },
       Callbacks: { OnSendReply: sendReplySpy },
     });
     ctrl.Mount(host);
@@ -1153,6 +1156,7 @@ describe('L1 Vanilla DOM Inbox Controllers (All 8)', () => {
       Thread: thread1,
       Governance: data.Governance,
       CurrentUserAddress: 'claire@cheese-federation.org',
+      AlwaysShowEmailComposer: true,
       OnDraftReply: draftSpy,
     });
     ctrl.Mount(host);
@@ -1255,6 +1259,7 @@ describe('L1 Vanilla DOM Inbox Controllers (All 8)', () => {
       Thread: thread1,
       Governance: data.Governance,
       CurrentUserAddress: 'claire@cheese-federation.org',
+      AlwaysShowEmailComposer: true,
       OnSendReply: sendSpy,
       OnPreviewAudience: previewSpy,
     });
@@ -1426,6 +1431,7 @@ describe('L1 Vanilla DOM Inbox Controllers (All 8)', () => {
 
     const ctrl = new MJInboxWorkspaceController({
       Data: data,
+      LayoutPrefs: { AlwaysShowEmailComposer: true },
       Callbacks: { OnSendReply: sendReplySpy },
     });
     ctrl.Mount(host);
@@ -1601,6 +1607,7 @@ describe('L1 Vanilla DOM Inbox Controllers (All 8)', () => {
     const ctrl = new MJInboxWorkspaceController({
       Data: data,
       CurrentUserAddress: 'claire@cheese-federation.org',
+      LayoutPrefs: { AlwaysShowEmailComposer: true },
     });
     ctrl.Mount(host);
 
@@ -1630,6 +1637,7 @@ describe('L1 Vanilla DOM Inbox Controllers (All 8)', () => {
         Thread: data.Threads[1]!,
         Governance: data.Governance,
         CurrentUserAddress: 'claire@cheese-federation.org',
+        AlwaysShowEmailComposer: true,
       });
       const composerHost = document.createElement('div');
       composerCtrl.Mount(composerHost);
@@ -1921,6 +1929,7 @@ describe('L1 Vanilla DOM Inbox Controllers (All 8)', () => {
       Thread: data.Threads[0]!,
       Governance: data.Governance,
       CurrentUserAddress: 'claire@cheese-federation.org',
+      AlwaysShowEmailComposer: true,
       OnPreviewAudience: previewSpy,
     });
     ctrl.Mount(host);
@@ -2091,6 +2100,7 @@ describe('L1 Vanilla DOM Inbox Controllers (All 8)', () => {
     const wsCtrl = new MJInboxWorkspaceController({
       Data: { ...base, Threads: [threadAlice, base.Threads[1]!] },
       CurrentUserAddress: 'claire@cheese-federation.org',
+      LayoutPrefs: { AlwaysShowEmailComposer: true },
       Callbacks: { OnSendReply: wsSendSpy },
     });
     wsCtrl.Mount(wsHost);
@@ -2147,6 +2157,7 @@ describe('L1 Vanilla DOM Inbox Controllers (All 8)', () => {
       Governance: base.Governance,
       CurrentUserAddress: 'claire@cheese-federation.org',
       AccountAddress: 'claire@cheese-federation.org',
+      AlwaysShowEmailComposer: true,
       OnPreviewAudience: raPreviewSpy,
       OnSendReply: raSendSpy,
     });
@@ -2221,6 +2232,7 @@ describe('L1 Vanilla DOM Inbox Controllers (All 8)', () => {
       Governance: base.Governance,
       CurrentUserAddress: 'claire@cheese-federation.org',
       AccountAddress: 'claire@cheese-federation.org',
+      AlwaysShowEmailComposer: true,
       OnSendReply: typedSendSpy,
     });
     typedCtrl.Mount(typedHost);
@@ -3006,6 +3018,7 @@ describe('L1 Vanilla DOM Inbox Controllers (All 8)', () => {
     const ctrl = new MJInboxWorkspaceController({
       Data: data,
       CurrentUserAddress: 'claire@cheese-federation.org',
+      LayoutPrefs: { AlwaysShowEmailComposer: true },
       Callbacks: {
         OnSendReply: sendReplySpy,
         OnCancelUndoOutbox: cancelSpy,
@@ -3246,6 +3259,7 @@ describe('L1 Vanilla DOM Inbox Controllers (All 8)', () => {
 
     const ctrl = new MJInboxWorkspaceController({
       Data: data,
+      LayoutPrefs: { AlwaysShowEmailComposer: true },
       Callbacks: {
         OnSendReply: sendReplySpy,
         OnSendMessage: sendMsgSpy,
@@ -3694,6 +3708,7 @@ describe('L1 Vanilla DOM Inbox Controllers (All 8)', () => {
 
     const ws = new MJInboxWorkspaceController({
       Data: createFixtureData({ InitialThreadID: 'thread-2' }),
+      LayoutPrefs: { AlwaysShowEmailComposer: true },
       OutboxSettlementRetryDelayMs: 15,
       Callbacks: {
         OnSendReply: async () => ({
@@ -3843,6 +3858,7 @@ describe('L1 Vanilla DOM Inbox Controllers (All 8)', () => {
           t.ID === 'thread-2' ? { ...t, Messages: [...t.Messages, cancelledMsg] } : t,
         ),
       },
+      LayoutPrefs: { AlwaysShowEmailComposer: true },
       Callbacks: {
         OnSendReply: async () => ({
           Success: true,
@@ -4337,6 +4353,7 @@ describe('L1 Vanilla DOM Inbox Controllers (All 8)', () => {
 
     const ws = new MJInboxWorkspaceController({
       Data: wsData,
+      LayoutPrefs: { AlwaysShowEmailComposer: true },
       Callbacks: {
         OnSendReply: async () => ({
           Success: true,
@@ -4556,6 +4573,7 @@ describe('L1 Vanilla DOM Inbox Controllers (All 8)', () => {
             InitialThreadID: 'thread-c13-a',
             Threads: [initialThread],
           },
+          LayoutPrefs: { AlwaysShowEmailComposer: true },
           OutboxSettlementRetryDelayMs: 50,
           Callbacks: {
             OnSendReply: async (payload) => {
@@ -4696,6 +4714,7 @@ describe('L1 Vanilla DOM Inbox Controllers (All 8)', () => {
             InitialThreadID: 'thread-c13-b',
             Threads: [makeThread('thread-c13-b', [recvWithSsn])],
           },
+          LayoutPrefs: { AlwaysShowEmailComposer: true },
           OutboxSettlementRetryDelayMs: 50,
           Callbacks: {
             OnSendReply: async (payload) => {
@@ -5343,25 +5362,30 @@ describe('L1 Vanilla DOM Inbox Controllers (All 8)', () => {
       expect(feedbackSpy).toHaveBeenCalledWith('link-1', 'Dismiss');
       expect(host.querySelector('[data-mj-ui-name="MJRecordPreviewPopoverController"]')).toBeNull();
 
+      // Dismiss unwraps the trigger. Reload the active fixture before testing navigation.
+      expect(pill.isConnected).toBe(false);
+      ctrl.Update({ Thread: threadWithActiveLink });
+      const activePill = host.querySelector<HTMLButtonElement>('[data-testid="inbox-inline-link-link-1"]')!;
+
       // F-7: Title click -> OpenInNewTab=false; New-tab button, Ctrl+click, middle-click -> OpenInNewTab=true
-      pill.click();
+      activePill.click();
       await flushMicrotasks();
       host.querySelector<HTMLButtonElement>('.mj-record-preview-title-link')!.click();
       expect(openSpy).toHaveBeenLastCalledWith(expect.objectContaining({ OpenInNewTab: false }));
 
-      pill.click();
+      activePill.click();
       await flushMicrotasks();
       host.querySelector<HTMLButtonElement>('.mj-record-preview-new-tab-btn')!.click();
       expect(openSpy).toHaveBeenLastCalledWith(expect.objectContaining({ OpenInNewTab: true }));
 
-      pill.click();
+      activePill.click();
       await flushMicrotasks();
       host
         .querySelector<HTMLButtonElement>('.mj-record-preview-title-link')!
         .dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, ctrlKey: true }));
       expect(openSpy).toHaveBeenLastCalledWith(expect.objectContaining({ OpenInNewTab: true }));
 
-      pill.click();
+      activePill.click();
       await flushMicrotasks();
       host
         .querySelector<HTMLButtonElement>('.mj-record-preview-title-link')!
@@ -5370,7 +5394,7 @@ describe('L1 Vanilla DOM Inbox Controllers (All 8)', () => {
 
       // F-10: Nested Preview RecordID mismatch exits Loading cleanly with 'Preview unavailable.'
       resolveMode = 'mismatch';
-      pill.click();
+      activePill.click();
       await flushMicrotasks();
       const mismatchPop = host.querySelector<HTMLElement>('[data-mj-ui-name="MJRecordPreviewPopoverController"]')!;
       expect(mismatchPop.querySelector('.mj-record-preview-loading')).toBeNull();
@@ -5807,7 +5831,11 @@ describe('Canvas workspace layout and connected records', () => {
     thread.Messages = ['early-a', 'early-b', 'previous'].map(ID => ({ ...message, ID, BodyHTML: null }));
     thread.Messages.push(message);
     const changed = vi.fn();
-    const ctrl = new MJInboxWorkspaceController({ Data: data, Callbacks: { OnLayoutChange: changed } });
+    const ctrl = new MJInboxWorkspaceController({
+      Data: data,
+      LayoutPrefs: { AlwaysShowEmailComposer: true },
+      Callbacks: { OnLayoutChange: changed },
+    });
     ctrl.Mount(host);
     try {
       const draft = host.querySelector<HTMLTextAreaElement>('.mj-inbox-reply-dock [data-testid="inbox-composer-textarea"]')!;
@@ -5948,6 +5976,7 @@ describe('Canvas workspace layout and connected records', () => {
 
     const ctrl = new MJInboxWorkspaceController({
       Data: data,
+      LayoutPrefs: { AlwaysShowEmailComposer: true },
       Callbacks: {
         OnGetAttachmentContent: getAttachmentSpy,
         OnSyncAccount: syncSpy,
@@ -6121,10 +6150,9 @@ describe('Inbox Pass 2 L1 DOM upgrades (chat-native Teams composer, participant 
       expect(host.querySelector('[data-testid="inbox-channel-ch-teams"]')!.textContent).toContain('Teams');
       expect(host.querySelector('[data-testid="inbox-channel-ch-teams"] svg[data-vendor="teams"]')).toBeTruthy();
 
-      // 2. Chat-native composer header (no email tabs, no raw To bar, no bogus external banner!)
-      const chatHeader = host.querySelector('[data-testid="inbox-chat-composer-header"]');
-      expect(chatHeader).toBeTruthy();
-      expect(chatHeader!.textContent).toContain('Reply in ICF Leadership · 4 participants');
+      // 2. Compact chat-native composer (NO redundant participant banner, NO email tabs/To bar, NO bogus external banner, inline expand!)
+      expect(host.querySelector('[data-testid="inbox-chat-composer-header"]')).toBeNull();
+      expect(host.querySelector('[data-testid="inbox-composer-expand-btn"]')).not.toBeNull();
       expect(host.querySelector('[data-testid="inbox-composer-mode-replyAll"]')).toBeNull();
       expect(host.querySelector('[data-testid="inbox-composer-to-input"]')).toBeNull();
       expect(host.querySelector('[data-testid="inbox-composer-external-guardrail"]')).toBeNull();
@@ -6219,6 +6247,11 @@ describe('Live smoke-test 8-fix suite (attachments, scroll preservation, default
     });
     ctrl.Mount(host);
     try {
+      // Compact thread header attachments icon pill (📎 1) opens popover listing all thread attachments
+      const headerAttBtn = host.querySelector<HTMLButtonElement>('[data-testid="inbox-header-attachments-btn"]')!;
+      expect(headerAttBtn).not.toBeNull();
+      expect(headerAttBtn.textContent).toContain('1');
+      headerAttBtn.click();
       const headerChip = host.querySelector<HTMLButtonElement>('[data-testid="inbox-thread-attachment-att-docx-1"]')!;
       expect(headerChip).not.toBeNull();
       expect(headerChip.textContent).toContain('ICF Q1 Standards Review.docx');
@@ -6344,6 +6377,7 @@ describe('Live smoke-test 8-fix suite (attachments, scroll preservation, default
 
     const ctrl = new MJInboxWorkspaceController({
       Data: data,
+      LayoutPrefs: { AlwaysShowEmailComposer: true },
       Callbacks: {
         OnSendReply: sendReplySpy,
         OnSaveGovernance: saveGovSpy,
@@ -6936,7 +6970,7 @@ describe('Overnight Track A1 — L1 Inline Attachment Preview Modal & Fix 4 Auto
       expect(host.querySelector('svg')).toBeNull();
       expect(host.querySelector('script')).toBeNull();
 
-      // 3. PDF preview via Blob URL inside strict <iframe sandbox=""> + Download CTA + Blob cleanup on Close
+      // 3. PDF preview via verified %PDF- Blob URL inside UNSANDBOXED iframe (no Chromium sad-face) + Download CTA + Blob cleanup on Close
       modal.OpenPreview({
         FileName: 'contract.pdf',
         ContentType: 'application/pdf',
@@ -6946,7 +6980,7 @@ describe('Overnight Track A1 — L1 Inline Attachment Preview Modal & Fix 4 Auto
       await flushMicrotasks();
       const pdfFrame = host.querySelector<HTMLIFrameElement>('[data-testid="inbox-att-preview-pdf"]')!;
       expect(pdfFrame).not.toBeNull();
-      expect(pdfFrame.getAttribute('sandbox')).toBe('');
+      expect(pdfFrame.hasAttribute('sandbox')).toBe(false);
       expect(pdfFrame.src).toBe('blob:mock-1');
       expect(host.querySelector('[data-testid="inbox-att-preview-pdf-fallback-download"]')).not.toBeNull();
 
@@ -7269,6 +7303,7 @@ describe('Overnight Track A1 — L1 Inline Attachment Preview Modal & Fix 4 Auto
       Thread: data.Threads[0]!,
       Governance: data.Governance,
       CurrentUserAddress: 'claire@cheese-federation.org',
+      AlwaysShowEmailComposer: true,
       OnSendReply: sendSpy,
     });
     composer.Mount(host);
@@ -7403,8 +7438,8 @@ describe('Overnight Track A1 — L1 Inline Attachment Preview Modal & Fix 4 Auto
     });
     composer.Mount(host);
 
-    // Chat reply renders chat-native header and no To: editor
-    expect(host.querySelector('[data-testid="inbox-chat-composer-header"]')).not.toBeNull();
+    // Compact chat reply omits redundant header banner and To: editor
+    expect(host.querySelector('[data-testid="inbox-chat-composer-header"]')).toBeNull();
     expect(host.querySelector('[data-testid="inbox-composer-to-input"]')).toBeNull();
     expect(host.querySelector('[data-testid="inbox-external-ack-checkbox"]')).toBeNull();
 
@@ -7691,9 +7726,9 @@ describe('Overnight Track A1 — L1 Inline Attachment Preview Modal & Fix 4 Auto
     chatComposer.SetDraftBody('First attempt');
     chatHost.querySelector<HTMLButtonElement>('[data-testid="inbox-composer-send-btn"]')!.click();
     await flushMicrotasks();
-    // M10: Header MUST display refreshed participant Sue!
+    // M10: Audience notice roster MUST display refreshed participant Sue!
     expect(chatPreviewSpy).toHaveBeenCalledTimes(1);
-    expect(chatHost.querySelector('[data-testid="inbox-chat-composer-header"]')?.textContent).toContain('Sue');
+    expect(chatHost.querySelector('[data-testid="inbox-chat-roster-list"]')?.textContent).toContain('Sue');
 
     // Trigger second refusal whose refresh stays pending while retry pre-fetches fresh hash and succeeds
     chatHost.querySelector<HTMLButtonElement>('[data-testid="inbox-composer-send-btn"]')!.click();
@@ -7706,12 +7741,12 @@ describe('Overnight Track A1 — L1 Inline Attachment Preview Modal & Fix 4 Auto
     expect(chatSendSpy.mock.calls[2]?.[0]?.ExpectedAudienceHash).toBe('hmac-sam-sue-retry');
     expect(chatHost.querySelector('[data-testid="inbox-composer-status"]')?.textContent).toContain('Reply sent.');
     // R2-M6: Successful retry retains refreshed chat participants & hash until newer hydration supersedes!
-    expect(chatHost.querySelector('[data-testid="inbox-chat-composer-header"]')?.textContent).toContain('Sue');
+    expect(chatComposer.GetDraftSnapshot()?.To.map((p) => p.Name)).toContain('Sue');
     expect(chatComposer.GetDraftSnapshot()?.ServerAudienceHash).toBe('hmac-sam-sue-retry');
     resolveLateRefresh();
     await flushMicrotasks();
     expect(chatHost.querySelector('[data-testid="inbox-composer-status"]')?.textContent).toContain('Reply sent.');
-    expect(chatHost.querySelector('[data-testid="inbox-chat-composer-header"]')?.textContent).toContain('Sue');
+    expect(chatComposer.GetDraftSnapshot()?.To.map((p) => p.Name)).toContain('Sue');
     expect(chatComposer.GetDraftSnapshot()?.ServerAudienceHash).toBe('hmac-sam-sue-retry');
 
     // M11: Swapping a UUID-only participant for a DIFFERENT UUID-only participant while typing triggers stale-recipients notice
@@ -7923,10 +7958,9 @@ describe('Overnight Track A1 — L1 Inline Attachment Preview Modal & Fix 4 Auto
     h5ChangeHost.querySelector<HTMLButtonElement>('[data-testid="inbox-composer-send-btn"]')!.click();
     await flushMicrotasks();
     expect(h5ChangeSend).not.toHaveBeenCalled();
-    // R3-L2: 2 refreshed peers + self = 3 participants even when stale thread.Participants omitted self!
-    expect(h5ChangeHost.querySelector('[data-testid="inbox-chat-composer-header"]')?.textContent).toContain(
-      '3 participants (Sam Patel, Nora Lin)',
-    );
+    // R3-L2: Both refreshed peers are shown in the audience-change notice roster even when stale thread.Participants omitted self!
+    expect(h5ChangeHost.querySelector('[data-testid="inbox-chat-roster-list"]')?.textContent).toContain('Sam Patel');
+    expect(h5ChangeHost.querySelector('[data-testid="inbox-chat-roster-list"]')?.textContent).toContain('Nora Lin');
     h5ChangeComposer.Destroy();
 
     // R2-H2 + R3-L5: Restored legacy same-domain email draft normalizes IsExternal=false identically across Preview & SendDraft
@@ -8089,11 +8123,8 @@ describe('Overnight Track A1 — L1 Inline Attachment Preview Modal & Fix 4 Auto
     });
     await flushMicrotasks();
     expect(crossComposer.GetDraftSnapshot()?.ServerAudienceHash).toBe('hmac-b-new');
-    // R2-L7 + R5-M12: Group chat shrinking from 2 others to 1 other renders 'Reply to Sam Patel' cleanly
-    // while also exposing the disambiguated roster details for single-peer verification!
-    expect(crossHost.querySelector('.mj-inbox-chat-composer-title')?.textContent).toBe(
-      'Reply to Sam Patel',
-    );
+    // R2-L7 + R5-M12: Group chat shrinking from 2 others to 1 other preserves exact disambiguated peer in draft & audience notice!
+    expect(crossComposer.GetDraftSnapshot()?.To.map((p) => p.Name)).toEqual(['Sam Patel']);
     expect(crossHost.querySelector('[data-testid="inbox-chat-roster-list"]')?.textContent).toContain(
       'Sam Patel <sam@cheese-federation.org>',
     );
@@ -8115,7 +8146,7 @@ describe('Overnight Track A1 — L1 Inline Attachment Preview Modal & Fix 4 Auto
     crossComposer.Update({ Thread: threadC });
     await flushMicrotasks();
     expect(crossPreviewSpy).toHaveBeenCalledTimes(2);
-    expect(crossHost.querySelector('[data-testid="inbox-chat-composer-header"]')?.textContent).toContain('Sue Guest');
+    expect(crossHost.querySelector('[data-testid="inbox-chat-roster-list"]')?.textContent).toContain('Sue Guest');
     expect(crossComposer.GetDraftSnapshot()?.ServerAudienceHash).toBe('hmac-c-refreshed');
     expect(crossHost.querySelector('[data-testid="inbox-external-ack-checkbox"]')).not.toBeNull();
     crossComposer.Destroy();
@@ -8233,7 +8264,7 @@ describe('Overnight Track A1 — L1 Inline Attachment Preview Modal & Fix 4 Auto
     await flushMicrotasks();
     expect(m45ChatPreview).toHaveBeenCalledTimes(2);
     expect(m45ChatComposer.GetDraftSnapshot()?.ServerAudienceHash).toBe('hmac-m4-recovered');
-    expect(m45ChatHost.querySelector('[data-testid="inbox-chat-composer-header"]')?.textContent).toContain('Sue Guest');
+    expect(m45ChatHost.querySelector('[data-testid="inbox-chat-roster-list"]')?.textContent).toContain('Sue Guest');
 
     // Now retry send on threadC, switch away to threadB BEFORE send completes, then complete send (R3-M5)!
     m45ChatHost.querySelector<HTMLButtonElement>('[data-testid="inbox-composer-send-btn"]')!.click();
@@ -8250,7 +8281,7 @@ describe('Overnight Track A1 — L1 Inline Attachment Preview Modal & Fix 4 Auto
     // Returning to threadC before newer hydration MUST retain Sue Guest & hmac-m4-recovered!
     m45ChatComposer.Update({ Thread: threadC });
     expect(m45ChatComposer.GetDraftSnapshot()?.ServerAudienceHash).toBe('hmac-m4-recovered');
-    expect(m45ChatHost.querySelector('[data-testid="inbox-chat-composer-header"]')?.textContent).toContain('Sue Guest');
+    expect(m45ChatComposer.GetDraftSnapshot()?.To.map((p) => p.Name)).toContain('Sue Guest');
     m45ChatComposer.Destroy();
 
     // R2-M8 + R3-M7: Modal SendDraft preserves IsExternal=true on cloned recipients AND blocks duplicate concurrent sends!
@@ -8528,8 +8559,8 @@ describe('Overnight Track A1 — L1 Inline Attachment Preview Modal & Fix 4 Auto
       OnDraftReply: draftAiSpy,
     });
     chatCtrlR4.Mount(chatHostR4);
-    // Expand toggle visible for >3 peers (R4-M9)
-    expect(chatHostR4.querySelector('[data-testid="inbox-chat-roster-toggle"]')).toBeTruthy();
+    // Compact chat composer omits redundant roster banner by default
+    expect(chatHostR4.querySelector('[data-testid="inbox-chat-composer-header"]')).toBeNull();
 
     // Seed an initial hash so first Send hits server refusal and starts slow refusal refresh (preview call #1)
     chatCtrlR4.RestoreDraft(
@@ -8691,17 +8722,10 @@ describe('Overnight Track A1 — L1 Inline Attachment Preview Modal & Fix 4 Auto
     await flushMicrotasks();
     expect(noPreviewSendSpy).toHaveBeenCalledTimes(1); // Hashless retry blocked!
 
-    // R5-L1 + R5-M12: Small chat roster shows toggle & details, auto-expanded on audience notice,
-    // and clicking Hide all ACTUALLY collapses it even while the audience notice remains visible!
-    const rosterToggle = noPreviewHost.querySelector<HTMLButtonElement>('[data-testid="inbox-chat-roster-toggle"]')!;
-    expect(rosterToggle).toBeTruthy();
-    expect(rosterToggle.textContent).toBe('Hide all');
+    // R5-M12: Audience notice exposes the verified roster details inline when a chat refusal occurs!
     expect(noPreviewHost.querySelector('[data-testid="inbox-chat-roster-list"]')?.textContent).toContain(
       'Sam Patel <sam@cheese-federation.org>',
     );
-    rosterToggle.click();
-    expect(noPreviewHost.querySelector('[data-testid="inbox-chat-roster-list"]')).toBeNull();
-    expect(noPreviewHost.querySelector('[data-testid="inbox-chat-roster-toggle"]')?.textContent).toContain('Show recipients');
     noPreviewCtrl.Destroy();
 
     // 2) R5-M5: Preview returning Role: 'From' or string IsExternal: "false" MUST fail closed!

@@ -52,12 +52,25 @@
 
     @if (SkillInvocations.length > 0) {
       <div class="timeline-skills">
-        @for (inv of SkillInvocations; track inv.SkillID) {
-          <span class="skill-chip" [attr.data-activation]="inv.ActivationType" [title]="GetSkillChipTooltip(inv)">
-            <i class="fas fa-wand-magic-sparkles"></i>
-            {{ inv.SkillName }}
+        @for (inv of SkillInvocations; track inv.SkillID || $index) {
+          <button
+            type="button"
+            class="skill-chip"
+            [attr.data-activation]="inv.ActivationType"
+            [attr.aria-label]="'Open AI Skill ' + inv.SkillName"
+            mjRecordLink
+            [EntityName]="'MJ: AI Skills'"
+            [RecordID]="inv.SkillID"
+            [DisplayName]="inv.SkillName"
+            [Provider]="Provider"
+            [HandleClick]="false"
+            (click)="OnSkillChipClick($event, inv)"
+            (Navigate)="OnSkillPopoverNavigate($event, inv)">
+            <i class="fas fa-wand-magic-sparkles" aria-hidden="true"></i>
+            <span class="skill-chip-name">{{ inv.SkillName }}</span>
             <span class="skill-chip-mode">{{ inv.ActivationType === 'requested' ? 'user' : 'auto' }}</span>
-          </span>
+            <i class="fas fa-arrow-up-right-from-square skill-chip-open" aria-hidden="true"></i>
+          </button>
         }
       </div>
     }

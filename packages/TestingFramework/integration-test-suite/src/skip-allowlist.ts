@@ -154,6 +154,11 @@ export const SKIP_ALLOWLIST: readonly AllowedSkip[] = [
         Reason: 'Connects a UI reader over the wire: needs MJ_API_KEY for a running MJAPI.'
     },
     {
+        CheckId: 'inbox-semantic-mentions.SM2',
+        Gate: 'credentials',
+        Reason: 'Memory storage accounts require a fixture credential and an encryption key when none is seeded.'
+    },
+    {
         CheckId: 'storage.ST8',
         Gate: 'credentials',
         Reason: 'Creates a fixture storage account whose MJ: Credentials row is field-encrypted: needs a field-encryption key, which the deterministic lane does not configure.'

@@ -37,7 +37,8 @@ export class MJFileFormComponent extends BaseFormComponent {
             { sectionKey: 'mJNotetakerSessions', sectionName: 'Notetaker Sessions', isExpanded: false },
             { sectionKey: 'mJMeetings', sectionName: 'Meetings', isExpanded: false },
             { sectionKey: 'mJPageVersions', sectionName: 'Page Versions', isExpanded: false },
-            { sectionKey: 'mJMeetingRecordingSegments', sectionName: 'Meeting Recording Segments', isExpanded: false }
+            { sectionKey: 'mJMeetingRecordingSegments', sectionName: 'Meeting Recording Segments', isExpanded: false },
+            { sectionKey: 'mJArtifactRenditions', sectionName: 'Artifact Renditions', isExpanded: false }
         ]);
     }
 }
