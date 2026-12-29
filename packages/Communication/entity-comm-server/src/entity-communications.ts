@@ -1,6 +1,6 @@
 import { CommunicationEngine, ProcessedMessageServer } from "@memberjunction/communication-engine";
 import { MJCommunicationProviderEntityExtended, Message, MessageRecipient, RenderAndSendParams, SendingEnvelope, CommunicationSendResult } from "@memberjunction/communication-types";
-import { EntityInfo, IMetadataProvider, IRunViewProvider, LogStatus, Metadata, RunView, RunViewParams, RunViewResult, UserInfo } from "@memberjunction/core";
+import { EntityInfo, FieldSecurityError, IMetadataProvider, IRunViewProvider, IsClientSafeRefusal, LogError, LogStatus, Metadata, RunView, RunViewParams, RunViewResult, UserInfo } from "@memberjunction/core";
 import { UUIDsEqual } from "@memberjunction/global";
 import { MJListDetailEntityType, MJListEntityType, MJTemplateEntityExtended, MJTemplateParamEntity } from "@memberjunction/core-entities";
 import { MJEntityCommunicationMessageTypeEntityExtended, EntityCommunicationParams, EntityCommunicationResult, EntityCommunicationResultItem, EntityCommunicationsEngineBase } from "@memberjunction/entity-communications-base";
@@ -182,9 +182,18 @@ export class EntityCommunicationsEngine extends EntityCommunicationsEngineBase {
             Fields: entityInfo.Fields.map(f => f.Name),
             ResultType: 'simple'
         };
-        const result = await this.RunViewFor(provider).RunView<EntityCommunicationRecord>(rvParams, contextUser);
-        if (!result || !result.Success)
-            throw new Error(`Failed to run view ${runViewParams.ViewName ?? runViewParams.ViewID ?? entityInfo.Name}: ${result?.ErrorMessage}`);
+        const viewLabel = runViewParams.ViewName ?? runViewParams.ViewID ?? entityInfo.Name;
+        const result = await this.RunViewFor(provider).RunView<EntityCommunicationRecord>(rvParams, contextUser).catch((e: unknown) => {
+            if (e instanceof Error && e.name === FieldSecurityError.ErrorName) throw e;
+            LogError(`Failed to run view ${viewLabel}: ${e instanceof Error ? e.message : String(e)}`);
+            return null;
+        });
+        if (!result || !result.Success) {
+            // The provider's message stays in the server log: this result goes back to the caller.
+            if (result && IsClientSafeRefusal(result)) throw new Error(result.ErrorMessage);
+            if (result) LogError(`Failed to run view ${viewLabel}: ${result.ErrorMessage}`);
+            throw new Error(`Failed to run view ${viewLabel}. Details are in the server log.`);
+        }
         return this.StripDeniedReadFields(entityInfo, result.Results, contextUser);
     }
 

@@ -455,6 +455,7 @@ export class ArtifactPermissionEngine extends BaseSingleton<ArtifactPermissionEn
         Map<string, Promise<ResolvedArtifactPermissions>>
     >();
     private readonly _activeRequestMemoClearHooks = new Set<() => void>();
+    private _permissionMemoGeneration = 0;
 
     /**
      * Registers a host-provided request-scoped memo getter (e.g. `MJServer`'s `AsyncLocalStorage`
@@ -465,6 +466,7 @@ export class ArtifactPermissionEngine extends BaseSingleton<ArtifactPermissionEn
         provider: ArtifactPermissionRequestMemoProvider | null,
         clearActiveMemo?: () => void
     ): void {
+        this._permissionMemoGeneration++;
         this._requestMemoProvider = provider;
         this._activeRequestMemoClearHooks.clear();
         if (clearActiveMemo) {
@@ -592,7 +594,8 @@ export class ArtifactPermissionEngine extends BaseSingleton<ArtifactPermissionEn
         TargetUserID?: string;
         ChangedByUserID?: string;
     }): Promise<void> {
-        // Immediately invalidate all in-flight and active request-scoped memoized permissions so revocations/downgrades take effect synchronously.
+        // Increment generation and clear active memos synchronously so in-flight resolutions do not repopulate cleared caches.
+        this._permissionMemoGeneration++;
         this._inFlightPermissionMemo = new WeakMap();
         for (const clearHook of this._activeRequestMemoClearHooks) {
             try {
@@ -727,6 +730,7 @@ export class ArtifactPermissionEngine extends BaseSingleton<ArtifactPermissionEn
             return fillAllDenied('Metadata provider is not available.');
         }
 
+        const memoGeneration = this._permissionMemoGeneration;
         const visited = new Set<string>(visitedArtifactIds ?? []);
         const normUserId = NormalizeUUID(user.ID ?? '');
         const activeMemo = memo ?? new Map<string, Promise<ResolvedArtifactPermissions>>();
@@ -800,6 +804,7 @@ export class ArtifactPermissionEngine extends BaseSingleton<ArtifactPermissionEn
                 activeMemo,
                 strictThrowOnQueryError
             );
+            const registeredInFlight: Array<{ key: string; promise: Promise<ResolvedArtifactPermissions> }> = [];
             if (userCacheKey && targetInFlight) {
                 for (const item of toFetch) {
                     const scopedKey = `${userCacheKey}::${item.normId}`;
@@ -809,15 +814,18 @@ export class ArtifactPermissionEngine extends BaseSingleton<ArtifactPermissionEn
                             this.buildDenied(item.id, `Artifact '${item.id}' was not found.`),
                     );
                     targetInFlight.set(scopedKey, itemPromise);
+                    registeredInFlight.push({ key: scopedKey, promise: itemPromise });
                 }
             }
             let resolvedByNorm: Map<string, ResolvedArtifactPermissions>;
             try {
                 resolvedByNorm = await batchPromise;
             } finally {
-                if (userCacheKey && targetInFlight) {
-                    for (const item of toFetch) {
-                        targetInFlight.delete(`${userCacheKey}::${item.normId}`);
+                if (targetInFlight) {
+                    for (const entry of registeredInFlight) {
+                        if (targetInFlight.get(entry.key) === entry.promise) {
+                            targetInFlight.delete(entry.key);
+                        }
                     }
                 }
             }
@@ -828,7 +836,7 @@ export class ArtifactPermissionEngine extends BaseSingleton<ArtifactPermissionEn
                 for (const rawKey of item.rawKeys) {
                     results.set(rawKey, resolved);
                 }
-                if (!strictThrowOnQueryError) {
+                if (!strictThrowOnQueryError && memoGeneration === this._permissionMemoGeneration) {
                     activeMemo.set(`${item.normId}::${normUserId}`, Promise.resolve(resolved));
                     if (userCacheKey && requestMemo) {
                         requestMemo.set(`${userCacheKey}::${item.normId}`, resolved);

@@ -1,5 +1,15 @@
 {
   "taskComplete": true,
-  "message": "I added \"Revenue by Month\" to the right of the Regions map. The dashboard is not saved yet. Say \"save it\" and I will ask you to confirm.",
-  "reasoning": "The user asked for a revenue query next to the map. I read the state, found the query with SearchSources, and added it to the right of the map panel."
+  "message": "I created the \"Q4 Executive Overview\" dashboard (Card Grid layout) with \"Q4 Revenue Infographic\" and \"Top Accounts Query\". Click the button below to open it.",
+  "reasoning": "The user asked for a Q4 dashboard from chat. I discovered existing sources, created the dashboard with Create Dashboard, and included its OpenResourceCommand button.",
+  "actionableCommands": [
+    {
+      "type": "open:resource",
+      "label": "Open \"Q4 Executive Overview\" Dashboard",
+      "icon": "fa-solid fa-table-cells-large",
+      "resourceType": "Dashboard",
+      "resourceId": "33333333-3333-4333-8333-333333333331",
+      "mode": "view"
+    }
+  ]
 }

@@ -125,6 +125,7 @@ describe('ArtifactResource anchor query-param round-trip', () => {
     const nav = {
       AppContextSnapshot$: new BehaviorSubject(null),
       QueryParamChanged$: new Subject<unknown>(),
+      ResourceReattached$: new Subject<unknown>(),
       ObserveTabQueryParams: () => tabParams$.asObservable(),
       NotifyLoadComplete: vi.fn(),
     };

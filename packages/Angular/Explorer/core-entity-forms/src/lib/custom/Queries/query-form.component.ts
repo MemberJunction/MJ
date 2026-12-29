@@ -1,15 +1,18 @@
-import { Component, OnInit, OnDestroy, ViewChild, ChangeDetectorRef, AfterViewInit, inject } from '@angular/core';
-import { MJQueryEntityExtended, MJQueryParameterEntity, MJQueryCategoryEntity, MJQueryFieldEntity, MJQueryEntityEntity, MJQueryPermissionEntity, MJQueryDependencyEntity, QueryEngine, ParseQueryDiagnostics } from '@memberjunction/core-entities';
+import { Component, OnInit, OnDestroy, ChangeDetectorRef, AfterViewInit, inject } from '@angular/core';
+import { MJQueryEntityExtended, MJQueryParameterEntity, MJQueryCategoryEntity, MJQueryFieldEntity, MJQueryEntityEntity, MJQueryPermissionEntity, MJQueryDependencyEntity, QueryEngine, ParseQueryDiagnostics, UserCanApproveQueries } from '@memberjunction/core-entities';
 import type { QueryDiagnosticLine, QueryRefreshExtractionOutput } from '@memberjunction/core-entities';
-import { RegisterClass , UUIDsEqual } from '@memberjunction/global';
-import { BaseFormComponent, FormToolbarConfig, CUSTOM_LAYOUT_TOOLBAR_CONFIG, MJFormPresenterService } from '@memberjunction/ng-base-forms';
+import { RegisterClass, RegisterClassEx, UUIDsEqual } from '@memberjunction/global';
+import { BaseFormComponent, BaseFormPolicy, type FormChromeContext, type FormChromeSpec, MJFormPresenterService } from '@memberjunction/ng-base-forms';
 import { MJQueryFormComponent } from '../../generated/Entities/MJQuery/mjquery.form.component';
-import { RUN_QUERY_SQL_FILTERS, CompositeKey, BaseEntity } from '@memberjunction/core';
+import { RUN_QUERY_SQL_FILTERS, CompositeKey, BaseEntity, EntityPermissionType } from '@memberjunction/core';
 import { TreeBranchConfig } from '@memberjunction/ng-trees';
 import { MJNotificationService } from '@memberjunction/ng-notifications';
 import { CodeEditorComponent, CompositionTokenClickEvent } from '@memberjunction/ng-code-editor';
 import { EditorMarkersFor, ExtractionSeverityOf, HideUnreadableFieldRows, SaveRefusalOf } from './query-form-logic';
-import { ResolveQueryByCompositionPath, type QueryRefreshScope } from '@memberjunction/ng-query-viewer';
+import { CanUserEditQuery, ResolveQueryByCompositionPath, SerializeQueryDisplayState, StripTransientUniversalSettings, type QueryRefreshScope } from '@memberjunction/ng-query-viewer';
+import type { IDisplayConfiguration } from '@memberjunction/display-core';
+import { ResolveViewTypeNameFromKey } from '@memberjunction/ng-data-viewer';
+import { ViewTypeRegistryCore } from '@memberjunction/viewing-core';
 import { NavigationService } from '@memberjunction/ng-shared';
 import { MJConfirmService } from '@memberjunction/ng-ui-components';
 import { Subject } from 'rxjs';
@@ -26,8 +29,7 @@ interface CategoryTreeNode {
 @Component({
   standalone: false,
     selector: 'mj-query-form',
-    templateUrl: './query-form.component.html',
-    styleUrls: ['../../../shared/form-styles.css', './query-form.component.css', '../../shared/phone-hero.css']
+    templateUrl: '../../generated/Entities/MJQuery/mjquery.form.component.html'
 })
 export class MJQueryFormComponentExtended extends MJQueryFormComponent implements OnInit, OnDestroy, AfterViewInit {
 
@@ -333,18 +335,215 @@ export class MJQueryFormComponentExtended extends MJQueryFormComponent implement
       this.StatusOptions = value;
     }
 
-    // Toolbar config: custom layout — hides the right-hand section-controls
-    // group, keeps all left-side action buttons (delete/favorite/history/list)
-    // since they're now wired through `<mj-record-form-container>`.
-    public readonly ToolbarConfig: FormToolbarConfig = CUSTOM_LAYOUT_TOOLBAR_CONFIG;
+    /** Cross-panel reactive signals coordinating Hero Strip, Preview Studio, and SQL Studio. */
+    public readonly StudioStateChanged$ = new Subject<void>();
+    public readonly RunPreviewRequested$ = new Subject<void>();
+    public readonly OpenDisplayStudioRequested$ = new Subject<'display' | 'drilldowns'>();
+    private initialLoadedStatus: MJQueryEntityExtended['Status'] | null = null;
 
-    /** Custom-layout Query form looks best full-width on first open. */
+    /** Modern left-nav Query Studio form looks best full-width on first open. */
     public override getDefaultFormWidthMode(): 'centered' | 'full-width' { return 'full-width'; }
 
-    /** Custom-layout form owns its entire body; suppress auto-filled relationship sections. */
-    public override get OwnsEntireFormBody(): boolean { return true; }
+    /** Whether the current user holds the `Queries: Approve` authorization. */
+    public get CanApproveQueries(): boolean {
+        return UserCanApproveQueries(this.ProviderToUse.CurrentUser, this.ProviderToUse);
+    }
 
-    @ViewChild('sqlEditor') SqlEditor: CodeEditorComponent | null = null;
+    /** Whether the current user may create new `MJ: Queries` records (for Duplicate action). */
+    public get CanCreateQuery(): boolean {
+        const entity = this.ProviderToUse.EntityByName('MJ: Queries');
+        const user = this.ProviderToUse.CurrentUser;
+        if (!entity || !user) return false;
+        return entity.GetUserPermisions(user).CanCreate;
+    }
+
+    /** Registers or unregisters the mounted `QuerySqlStudioPanel`'s `CodeEditorComponent` so CancelEdit and diagnostic markers reach it. */
+    public RegisterSqlStudioEditor(editor: CodeEditorComponent | null): void {
+        this.SqlEditor = editor;
+        if (editor) {
+            this.applyEditorMarkers();
+        }
+    }
+
+    /** Whether the current user may update this specific `MJ: Queries` record (entity + RLS + BaseEntity check). */
+    public get CanEditQueryRecord(): boolean {
+        return CanUserEditQuery(this.record, this.ProviderToUse.CurrentUser, this.ProviderToUse);
+    }
+
+    /** Status options allowed for this user (`Approved` gated on `UserCanApproveQueries`). */
+    public get AllowedStatusOptions(): ReadonlyArray<MJQueryEntityExtended['Status']> {
+        const all: Array<MJQueryEntityExtended['Status']> = ['Pending', 'Approved', 'Rejected', 'Expired'];
+        if (this.CanApproveQueries || this.initialLoadedStatus === 'Approved' || this.record?.Status === 'Approved') {
+            return all;
+        }
+        return all.filter((s) => s !== 'Approved');
+    }
+
+    /** Canonical active ViewType display label for the Hero badge. */
+    public ActiveViewTypeName(): string {
+        let viewTypes: readonly { ID: string; Name: string; DriverClass: string }[] = [];
+        try {
+            viewTypes = ViewTypeRegistryCore.Instance.ViewTypes ?? [];
+        } catch {
+            viewTypes = [];
+        }
+        return ResolveViewTypeNameFromKey(this.record?.ViewTypeID, viewTypes) || 'Grid';
+    }
+
+    /** Triggers live preview execution inside `QueryPreviewStudioPanel`. */
+    public RequestRunPreview(): void {
+        this.RunPreviewRequested$.next();
+    }
+
+    /** Opens the docked Display & Drill-Downs studio pane to `tab`. */
+    public RequestOpenDisplayStudio(tab: 'display' | 'drilldowns' = 'display'): void {
+        this.OpenDisplayStudioRequested$.next(tab);
+    }
+
+    /**
+     * Syncs live Display Studio changes (`ViewTypeID` & canonical `DisplayState`) directly onto
+     * `this.record` so Edit Mode dirty tracking stays accurate and Save persists atomically.
+     */
+    public ApplyStudioDisplayChange(
+        viewTypeId: string | null,
+        displayConfig: IDisplayConfiguration | null,
+    ): void {
+        if (!this.record) return;
+        if (viewTypeId) {
+            this.record.ViewTypeID = viewTypeId;
+        }
+        const durable = StripTransientUniversalSettings(displayConfig);
+        this.record.DisplayState = SerializeQueryDisplayState(durable);
+        this.StudioStateChanged$.next();
+    }
+
+    /**
+     * Persists ONLY `ViewTypeID` and canonical `DisplayState` to `MJ: Queries` via a fresh entity load
+     * so view-mode display adjustments never accidentally save unrelated dirty form edits.
+     */
+    public async SaveDisplayOnlyToRecord(
+        viewTypeId: string | null,
+        displayConfig: IDisplayConfiguration | null,
+    ): Promise<boolean> {
+        if (!this.record?.IsSaved || !this.CanEditQueryRecord) {
+            return false;
+        }
+        const md = this.ProviderToUse;
+        const fresh = await md.GetEntityObject<MJQueryEntityExtended>('MJ: Queries', md.CurrentUser);
+        if (!(await fresh.Load(this.record.ID))) {
+            MJNotificationService.Instance?.CreateSimpleNotification('Failed to reload query before saving display.', 'error', 4500);
+            return false;
+        }
+        if (!fresh.CheckPermissions(EntityPermissionType.Update, false)) {
+            MJNotificationService.Instance?.CreateSimpleNotification('You do not have permission to update this query.', 'error', 4500);
+            return false;
+        }
+        const durable = StripTransientUniversalSettings(displayConfig);
+        const serialized = SerializeQueryDisplayState(durable);
+        if (viewTypeId) {
+            fresh.ViewTypeID = viewTypeId;
+        }
+        fresh.DisplayState = serialized;
+        const saved = await fresh.Save();
+        if (saved) {
+            // Sync clean values into the loaded record without dirtying unrelated fields
+            if (!this.EditMode) {
+                await this.record.LoadFromData(fresh.GetAll());
+            } else {
+                if (viewTypeId) this.record.ViewTypeID = viewTypeId;
+                this.record.DisplayState = serialized;
+            }
+            MJNotificationService.Instance?.CreateSimpleNotification('Query display configuration saved.', 'success', 2500);
+            this.StudioStateChanged$.next();
+        } else {
+            MJNotificationService.Instance?.CreateSimpleNotification(
+                fresh.LatestResult?.CompleteMessage || 'Failed to save display configuration.',
+                'error',
+                4500,
+            );
+        }
+        return saved;
+    }
+
+    /** Duplicates the current query (including scalar config and declared parameters/fields/entities) into a new Pending copy. */
+    public async DuplicateQuery(): Promise<void> {
+        if (!this.record || !this.CanCreateQuery) return;
+        const md = this.ProviderToUse;
+        const copy = await md.GetEntityObject<MJQueryEntityExtended>('MJ: Queries', md.CurrentUser);
+        this.copyQueryScalars(this.record, copy);
+        await this.copyDeclaredChildren(this.record, copy);
+        const saved = await copy.Save();
+        if (saved) {
+            MJNotificationService.Instance?.CreateSimpleNotification(`Created "${copy.Name}".`, 'success', 3000);
+            this.navigationService.OpenEntityRecord('MJ: Queries', CompositeKey.FromID(copy.ID));
+        } else {
+            MJNotificationService.Instance?.CreateSimpleNotification(
+                copy.LatestResult?.CompleteMessage || 'Failed to duplicate query.',
+                'error',
+                4500,
+            );
+        }
+    }
+
+    private copyQueryScalars(source: MJQueryEntityExtended, target: MJQueryEntityExtended): void {
+        target.Name = `${source.Name || 'Query'} (Copy)`;
+        target.Description = source.Description;
+        target.UserQuestion = source.UserQuestion;
+        target.TechnicalDescription = source.TechnicalDescription;
+        target.CategoryID = source.CategoryID;
+        target.SQL = source.SQL;
+        target.OriginalSQL = source.OriginalSQL;
+        target.SQLDialectID = source.SQLDialectID;
+        target.ExternalDataSourceID = source.ExternalDataSourceID;
+        target.UsesTemplate = source.UsesTemplate;
+        target.Status = 'Pending';
+        target.Reusable = source.Reusable;
+        target.CacheEnabled = source.CacheEnabled;
+        target.CacheTTLMinutes = source.CacheTTLMinutes;
+        target.CacheMaxSize = source.CacheMaxSize;
+        target.CacheValidationSQL = source.CacheValidationSQL;
+        target.AuditQueryRuns = source.AuditQueryRuns;
+        target.Configuration = source.Configuration;
+        target.ViewTypeID = source.ViewTypeID;
+        target.DisplayState = source.DisplayState;
+    }
+
+    private async copyDeclaredChildren(source: MJQueryEntityExtended, target: MJQueryEntityExtended): Promise<void> {
+        for (const p of this.QueryParameters) {
+            const pCopy = await target.DeclaredParameters.Create();
+            pCopy.Name = p.Name;
+            pCopy.Description = p.Description;
+            pCopy.Type = p.Type;
+            pCopy.IsRequired = p.IsRequired;
+            pCopy.DefaultValue = p.DefaultValue;
+            pCopy.SampleValue = p.SampleValue;
+            pCopy.ValidationFilters = p.ValidationFilters;
+            pCopy.DetectionMethod = p.DetectionMethod;
+        }
+        for (const f of this.QueryFields) {
+            const fCopy = await target.DeclaredFields.Create();
+            fCopy.Name = f.Name;
+            fCopy.Description = f.Description;
+            fCopy.Sequence = f.Sequence;
+            fCopy.SQLBaseType = f.SQLBaseType;
+            fCopy.SQLFullType = f.SQLFullType;
+            fCopy.SourceEntityID = f.SourceEntityID;
+            fCopy.SourceFieldName = f.SourceFieldName;
+            fCopy.IsComputed = f.IsComputed;
+            fCopy.ComputationDescription = f.ComputationDescription;
+            fCopy.IsSummary = f.IsSummary;
+            fCopy.SummaryDescription = f.SummaryDescription;
+            fCopy.DetectionMethod = f.DetectionMethod;
+        }
+        for (const e of this.QueryEntities) {
+            const eCopy = await target.DeclaredEntities.Create();
+            eCopy.EntityID = e.EntityID;
+            eCopy.DetectionMethod = e.DetectionMethod;
+        }
+    }
+
+    /** Registered by `QuerySqlStudioPanel` when mounted; plain field so Angular does not clear it. */
+    public SqlEditor: CodeEditorComponent | null = null;
 
     /** @deprecated Use {@link SqlEditor}. */
     get sqlEditor(): CodeEditorComponent | null {
@@ -382,6 +581,7 @@ export class MJQueryFormComponentExtended extends MJQueryFormComponent implement
     private isInitialLoad = true;
 
     async ngOnInit() {
+        this.initialLoadedStatus = this.record?.Status ?? null;
         await super.ngOnInit();
 
         // During init, suppress per-method detectChanges to avoid NG0100.
@@ -406,6 +606,9 @@ export class MJQueryFormComponentExtended extends MJQueryFormComponent implement
     ngOnDestroy() {
         super.ngOnDestroy();
         this.Phone.Stop();
+        this.StudioStateChanged$.complete();
+        this.RunPreviewRequested$.complete();
+        this.OpenDisplayStudioRequested$.complete();
         this.destroy$.next();
         this.destroy$.complete();
     }
@@ -427,6 +630,7 @@ export class MJQueryFormComponentExtended extends MJQueryFormComponent implement
     override StartEditMode(): void {
         super.StartEditMode();
         this.SqlEditor?.setEditable(true);
+        this.StudioStateChanged$.next();
         
         // Force change detection after a brief delay to ensure form controls are initialized
         setTimeout(() => {
@@ -442,6 +646,7 @@ export class MJQueryFormComponentExtended extends MJQueryFormComponent implement
         // Discard added, removed and edited child rows: reload them as stored.
         void this.loadDeclaredChildren(true).then(() => this.updateUnsavedChangesFlag());
         this.updateUnsavedChangesFlag(); // Reset unsaved changes flag
+        this.StudioStateChanged$.next();
     }
 
     private updateEditorValue() {
@@ -540,7 +745,7 @@ export class MJQueryFormComponentExtended extends MJQueryFormComponent implement
             ]);
         } catch (error) {
             console.error('Error loading the query\'s parameters, fields and entities:', error);
-            MJNotificationService.Instance.CreateSimpleNotification(
+            MJNotificationService.Instance?.CreateSimpleNotification(
                 'Could not load this query\'s parameters, fields and entities for editing; showing the cached copy.', 'warning', 5000);
         } finally {
             this.IsLoadingParameters = this.IsLoadingFields = this.IsLoadingEntities = false;
@@ -554,6 +759,7 @@ export class MJQueryFormComponentExtended extends MJQueryFormComponent implement
         this.LoadQueryFields();
         this.LoadQueryEntities();
         this.updateUnsavedChangesFlag();
+        this.StudioStateChanged$.next();
         this.cdr.detectChanges();
     }
 
@@ -676,7 +882,7 @@ export class MJQueryFormComponentExtended extends MJQueryFormComponent implement
                 if (existingCategory) {
                     // Use the existing category instead
                     this.record.CategoryID = existingCategory.value;
-                    MJNotificationService.Instance.CreateSimpleNotification(
+                    MJNotificationService.Instance?.CreateSimpleNotification(
                         `Category "${existingCategory.text}" already exists. Using existing category.`, 
                         'warning',
                         3000
@@ -699,13 +905,13 @@ export class MJQueryFormComponentExtended extends MJQueryFormComponent implement
                         value: newCategory.ID
                     });
                     this.record.CategoryID = newCategory.ID;
-                    MJNotificationService.Instance.CreateSimpleNotification(
+                    MJNotificationService.Instance?.CreateSimpleNotification(
                         `New category "${newCategory.Name}" created successfully.`, 
                         'success',
                         3000
                     );
                 } else {
-                    MJNotificationService.Instance.CreateSimpleNotification(
+                    MJNotificationService.Instance?.CreateSimpleNotification(
                         `Failed to create new category. ${newCategory.LatestResult?.Message || ''}`, 
                         'error',
                         3000
@@ -713,7 +919,7 @@ export class MJQueryFormComponentExtended extends MJQueryFormComponent implement
                 }
             } catch (error) {
                 console.error('Error creating new category:', error);
-                MJNotificationService.Instance.CreateSimpleNotification(
+                MJNotificationService.Instance?.CreateSimpleNotification(
                     'Error creating new category. Please try again.', 
                     'error',
                     3000
@@ -761,7 +967,7 @@ export class MJQueryFormComponentExtended extends MJQueryFormComponent implement
      */
     async RunQuery() {
         if (!this.record?.IsSaved) {
-            MJNotificationService.Instance.CreateSimpleNotification(
+            MJNotificationService.Instance?.CreateSimpleNotification(
                 'Please save the query before running it.', 
                 'warning',
                 3000
@@ -773,7 +979,7 @@ export class MJQueryFormComponentExtended extends MJQueryFormComponent implement
         if (this.HasUnsavedChanges) {
             const saveResult = await this.SaveRecord(false); // Don't exit edit mode
             if (!saveResult) {
-                MJNotificationService.Instance.CreateSimpleNotification(
+                MJNotificationService.Instance?.CreateSimpleNotification(
                     'Failed to save query changes.', 
                     'error',
                     3000
@@ -826,7 +1032,7 @@ export class MJQueryFormComponentExtended extends MJQueryFormComponent implement
             this.refreshChildLists();
         } catch (error) {
             console.error('Error adding parameter:', error);
-            MJNotificationService.Instance.CreateSimpleNotification('Error adding parameter', 'error', 3000);
+            MJNotificationService.Instance?.CreateSimpleNotification('Error adding parameter', 'error', 3000);
         }
     }
 
@@ -869,7 +1075,7 @@ export class MJQueryFormComponentExtended extends MJQueryFormComponent implement
      */
     private removeChildRow<T>(items: readonly T[], remove: (row: T) => void, row: T): void {
         if (!items.includes(row)) {
-            MJNotificationService.Instance.CreateSimpleNotification('This row cannot be removed here; reload the query and try again.', 'warning', 4000);
+            MJNotificationService.Instance?.CreateSimpleNotification('This row cannot be removed here; reload the query and try again.', 'warning', 4000);
             return;
         }
         remove(row);
@@ -975,7 +1181,7 @@ export class MJQueryFormComponentExtended extends MJQueryFormComponent implement
                 );
                 if (existingCategory) {
                     this.record.CategoryID = existingCategory.value;
-                    MJNotificationService.Instance.CreateSimpleNotification(
+                    MJNotificationService.Instance?.CreateSimpleNotification(
                         `Category "${existingCategory.text}" already exists. Using existing category.`, 
                         'warning',
                         3000
@@ -996,7 +1202,7 @@ export class MJQueryFormComponentExtended extends MJQueryFormComponent implement
                         this.record.CategoryID = newCategory.ID;
                     } else {
                         console.error('Failed to create new category');
-                        MJNotificationService.Instance.CreateSimpleNotification(
+                        MJNotificationService.Instance?.CreateSimpleNotification(
                             `Failed to create new category. ${newCategory.LatestResult?.Message || ''}`, 
                             'error'
                         );
@@ -1004,7 +1210,7 @@ export class MJQueryFormComponentExtended extends MJQueryFormComponent implement
                     }
                 } catch (error) {
                     console.error('Error creating new category during save:', error);
-                    MJNotificationService.Instance.CreateSimpleNotification(
+                    MJNotificationService.Instance?.CreateSimpleNotification(
                         'Error creating new category during save. Please try again.', 
                         'error'
                     );
@@ -1047,7 +1253,20 @@ export class MJQueryFormComponentExtended extends MJQueryFormComponent implement
      */
     protected override async InternalSaveRecord(): Promise<boolean> {
         if (!this.record) return false;
+        if (
+            this.record.Status === 'Approved' &&
+            this.initialLoadedStatus !== 'Approved' &&
+            !this.CanApproveQueries
+        ) {
+            MJNotificationService.Instance?.CreateSimpleNotification(
+                'You do not have permission to approve queries.',
+                'error',
+                4500,
+            );
+            return false;
+        }
         if (!(await this.record.Save())) return false;
+        this.initialLoadedStatus = this.record.Status ?? null;
         return this.savePendingRows();
     }
 
@@ -1232,7 +1451,7 @@ export class MJQueryFormComponentExtended extends MJQueryFormComponent implement
         if (targetQuery) {
             this.navigationService.OpenEntityRecord('MJ: Queries', CompositeKey.FromID(targetQuery.ID));
         } else {
-            MJNotificationService.Instance.CreateSimpleNotification(
+            MJNotificationService.Instance?.CreateSimpleNotification(
                 `Referenced query "${event.FullPath}" not found.`,
                 'warning',
                 3000
@@ -1292,7 +1511,7 @@ export class MJQueryFormComponentExtended extends MJQueryFormComponent implement
             this.refreshChildLists();
         } catch (error) {
             console.error('Error adding field:', error);
-            MJNotificationService.Instance.CreateSimpleNotification('Failed to add field', 'error', 3000);
+            MJNotificationService.Instance?.CreateSimpleNotification('Failed to add field', 'error', 3000);
         }
     }
 
@@ -1327,7 +1546,7 @@ export class MJQueryFormComponentExtended extends MJQueryFormComponent implement
             this.refreshChildLists();
         } catch (error) {
             console.error('Error adding entity:', error);
-            MJNotificationService.Instance.CreateSimpleNotification('Failed to add entity', 'error', 3000);
+            MJNotificationService.Instance?.CreateSimpleNotification('Failed to add entity', 'error', 3000);
         }
     }
 
@@ -1373,4 +1592,21 @@ export class MJQueryFormComponentExtended extends MJQueryFormComponent implement
         return this.EditMode ? "Queue" : "None";
     }
 
+}
+
+
+/**
+ * Form chrome policy for `MJ: Queries`.
+ * Always uses the modern MJ Forms left-nav rail regardless of section count.
+ */
+@RegisterClassEx(BaseFormPolicy, { key: 'MJ: Queries', metadata: { entity: 'MJ: Queries' } })
+export class MJQueryFormPolicy extends BaseFormPolicy {
+    public override DecorateChrome(spec: FormChromeSpec, _ctx: FormChromeContext): FormChromeSpec {
+        return { ...spec, Layout: 'left-nav' };
+    }
+}
+
+/** Tree-shake guard — keeps the extended query form and left-nav chrome policy registered. */
+export function LoadMJQueryFormComponentExtended(): void {
+    /* no-op marker */
 }

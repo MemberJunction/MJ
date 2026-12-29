@@ -129,7 +129,7 @@ export class EntityEventBatchSet {
      * floor under it.
      */
     private readonly abandoned = typeof FinalizationRegistry === 'function'
-        ? new FinalizationRegistry<EntityEventBatch>((batch) => this.releasePending(batch))
+        ? new FinalizationRegistry<EntityEventBatch>((batch) => this.ReleasePending(batch))
         : null;
 
     /** Opens a batch for `owner`, or enters the one already open. */
@@ -167,6 +167,7 @@ export class EntityEventBatchSet {
 
     /**
      * Leaves one level of `owner`'s batch.
+     * Callers that receive a closed batch must call {@link ReleasePending} once its cache work settles.
      * @returns The batch when this closed it (the caller applies it), otherwise null.
      */
     public Close(owner: object, succeeded: boolean): EntityEventBatch | null {
@@ -176,19 +177,12 @@ export class EntityEventBatchSet {
         }
         this.batches.delete(owner);
         this.abandoned?.unregister(owner);
-        this.releasePending(batch);
         return batch;
     }
 
     /**
-     * Drops `owner`'s batch whatever its depth, releasing the entities it held pending.
-     *
-     * For an owner that is going away with a batch still open — an independent provider instance
-     * being released, a transaction handle being reset after a failure. Without this the batch is
-     * unreachable (the batch map is weak, so it disappears with the owner) while `pendingEntities`
-     * is a strong map that keeps counting it: `HasPendingChanges` then answers true for those
-     * entities for the life of the process, and every cached read of them misses while every fill
-     * is skipped.
+     * Drops `owner`'s batch whatever its depth.
+     * Callers that receive an abandoned batch must call {@link ReleasePending} once invalidation settles.
      *
      * @returns The dropped batch, so the caller can invalidate what it touched, or null.
      */
@@ -199,12 +193,11 @@ export class EntityEventBatchSet {
         }
         this.batches.delete(owner);
         this.abandoned?.unregister(owner);
-        this.releasePending(batch);
         return batch;
     }
 
-    /** Drops a closed batch's hold on the entities it touched. Idempotent per batch. */
-    private releasePending(batch: EntityEventBatch): void {
+    /** Drops a closed or abandoned batch's hold on the entities it touched. Idempotent per batch. */
+    public ReleasePending(batch: EntityEventBatch): void {
         if (batch.Released) {
             return;
         }

@@ -3,44 +3,67 @@
   "AppBuildHash": "",
   "AppVersion": "",
   "GoalHash": "d6915fca",
-  "RecordedAt": "2026-11-23T18:45:37.825Z",
+  "RecordedAt": "2026-12-26T23:47:38.110Z",
   "Viewport": {
     "Width": 1280,
     "Height": 720
   },
-  "Variables": [
-    "authUsername",
-    "authPassword"
-  ],
+  "Variables": [],
   "Steps": [
     {
-      "Instruction": "Click on the 'AccountRevenueByType' component card to load its editor in the center workspace.",
-      "UrlBefore": "http://localhost:4200/app/component-studio",
+      "Instruction": "A Welcome to MemberJunction tour modal is blocking the page. I will click 'Not now' to dismiss it so I can select a component card.",
+      "UrlBefore": "http://localhost:4200/app/component-studio/Components",
       "Action": {
         "Method": "click",
         "Button": "left",
         "ClickCount": 1,
         "Target": {
-          "Role": "div",
-          "Name": "AccountRevenueByType\nv1.0.0\nPUBLISHED\nCRM / Analytics",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-component-studio-resource[1]/div[1]/mj-component-studio-dashboard[1]/div[1]/div[2]/div[1]/mj-component-browser[1]/div[1]/div[3]/div[1]/div[1]",
+          "Role": "button",
+          "Name": "Not now",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/mj-tour-host[1]/mj-tour-overlay-presenter[1]/div[2]/div[1]/mj-tour-modal-step[1]/div[1]/div[2]/div[2]/button[2]",
+          "Scope": "dialog:Welcome to MemberJunction",
           "BoundingBox": {
-            "XMin": 11,
-            "YMin": 264,
-            "XMax": 328,
-            "YMax": 340
+            "XMin": 604,
+            "YMin": 461,
+            "XMax": 692,
+            "YMax": 505
           }
         }
       },
       "Precondition": {
         "WaitForTarget": true,
         "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/app/component-studio"
+        "UrlPattern": "http://localhost:4200/app/component-studio/Components"
       }
     },
     {
-      "Instruction": "Clicking the card expanded it to show details and a 'Run' button. To open the editor in the center workspace, let's click 'Run' or double click the card header.",
-      "UrlBefore": "http://localhost:4200/app/component-studio",
+      "Instruction": "The welcome modal is dismissed and the component browser is visible on the left. I will click the first component card (AccountingPeriodHealthWidget) to load its editor in the center workspace.",
+      "UrlBefore": "http://localhost:4200/app/component-studio/Components",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "mj-card",
+          "Name": "AccountingPeriodHealthWidget\nv1.0.0\nPUBLISHED\nAccounting / Widgets",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-component-studio-resource[1]/div[1]/mj-component-studio-dashboard[1]/div[1]/div[2]/div[1]/mj-component-browser[1]/div[1]/div[3]/mj-card[1]",
+          "BoundingBox": {
+            "XMin": 10,
+            "YMin": 315,
+            "XMax": 329,
+            "YMax": 420
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/component-studio/Components"
+      }
+    },
+    {
+      "Instruction": "Clicking the AccountingPeriodHealthWidget card expanded it and revealed a 'Run' button. I will click 'Run' to load the component in the center workspace.",
+      "UrlBefore": "http://localhost:4200/app/component-studio/Components",
       "Action": {
         "Method": "click",
         "Button": "left",
@@ -48,24 +71,49 @@
         "Target": {
           "Role": "button",
           "Name": "Run",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-component-studio-resource[1]/div[1]/mj-component-studio-dashboard[1]/div[1]/div[2]/div[1]/mj-component-browser[1]/div[1]/div[3]/div[1]/div[2]/div[3]/button[1]",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-component-studio-resource[1]/div[1]/mj-component-studio-dashboard[1]/div[1]/div[2]/div[1]/mj-component-browser[1]/div[1]/div[3]/mj-card[1]/div[2]/div[3]/button[1]",
           "BoundingBox": {
-            "XMin": 23,
-            "YMin": 505,
-            "XMax": 112,
-            "YMax": 549
+            "XMin": 35,
+            "YMin": 580,
+            "XMax": 127,
+            "YMax": 624
           }
         }
       },
       "Precondition": {
         "WaitForTarget": true,
         "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/app/component-studio"
+        "UrlPattern": "http://localhost:4200/app/component-studio/Components"
       }
     },
     {
-      "Instruction": "The component editor has loaded in the center workspace. Multiple editor tabs are visible on the right side of the editor pane (Spec, Code, Requirements). I need to click the 'Code' tab ([40]).",
-      "UrlBefore": "http://localhost:4200/app/component-studio",
+      "Instruction": "The center workspace is loaded with AccountingPeriodHealthWidget and the editor tabs (Spec, Code, Requirements, Design, Data) are present in the DOM. I will hide the AI Assistant panel so all five tab",
+      "UrlBefore": "http://localhost:4200/app/component-studio/Components?componentId={uuid}",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Hide AI Assistant",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-component-studio-resource[1]/div[1]/mj-component-studio-dashboard[1]/div[1]/div[1]/div[3]/button[3]",
+          "BoundingBox": {
+            "XMin": 1175,
+            "YMin": 69,
+            "XMax": 1206,
+            "YMax": 93
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/component-studio/Components?componentId={uuid}"
+      }
+    },
+    {
+      "Instruction": "The center workspace is loaded with AccountingPeriodHealthWidget and the editor tabs (Spec, Code, Requirements, Design, Data) are present in the DOM. I will hide the AI Assistant panel so all five tab",
+      "UrlBefore": "http://localhost:4200/app/component-studio/Components?componentId={uuid}",
       "Action": {
         "Method": "click",
         "Button": "left",
@@ -75,24 +123,395 @@
           "Name": "Code",
           "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-component-studio-resource[1]/div[1]/mj-component-studio-dashboard[1]/div[1]/div[2]/div[3]/div[3]/mj-editor-tabs[1]/div[1]/div[1]/button[2]",
           "BoundingBox": {
-            "XMin": 700,
+            "XMin": 701,
             "YMin": 108,
-            "XMax": 773,
+            "XMax": 776,
             "YMax": 133
           }
         }
       },
       "Precondition": {
         "WaitForTarget": true,
+        "ReadyBeacon": false
+      }
+    },
+    {
+      "Instruction": "The judge asked me to dismiss the 'Working with a Record' guided tour modal and select a different component that has actual source code. I will click 'Not now' to dismiss the modal, then click the Ac",
+      "UrlBefore": "http://localhost:4200/app/component-studio/Components?componentId={uuid}",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Not now",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/mj-tour-host[1]/aside[1]/div[2]/button[2]",
+          "Scope": "region:Suggested guided tour",
+          "BoundingBox": {
+            "XMin": 572,
+            "YMin": 648,
+            "XMax": 656,
+            "YMax": 681
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
         "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/app/component-studio"
+        "UrlPattern": "http://localhost:4200/app/component-studio/Components?componentId={uuid}"
+      }
+    },
+    {
+      "Instruction": "The judge asked me to dismiss the 'Working with a Record' guided tour modal and select a different component that has actual source code. I will click 'Not now' to dismiss the modal, then click the Ac",
+      "UrlBefore": "http://localhost:4200/app/component-studio/Components?componentId={uuid}",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "mj-card",
+          "Name": "AccountRevenueByType\nv1.0.0\nPUBLISHED\nCRM / Analytics",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-component-studio-resource[1]/div[1]/mj-component-studio-dashboard[1]/div[1]/div[2]/div[1]/mj-component-browser[1]/div[1]/div[3]/mj-card[2]",
+          "BoundingBox": {
+            "XMin": 10,
+            "YMin": 657,
+            "XMax": 329,
+            "YMax": 762
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false
+      }
+    },
+    {
+      "Instruction": "The toast notification has already disappeared and all five editor tabs (Spec, Code, Requirements, Design, Data) are clearly visible. I will click 'Switch To This' on the expanded AccountRevenueByType",
+      "UrlBefore": "http://localhost:4200/app/component-studio/Components?componentId={uuid}",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Stop current component and run this one",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-component-studio-resource[1]/div[1]/mj-component-studio-dashboard[1]/div[1]/div[2]/div[1]/mj-component-browser[1]/div[1]/div[3]/mj-card[2]/div[2]/div[3]/button[1]",
+          "BoundingBox": {
+            "XMin": 35,
+            "YMin": 624,
+            "XMax": 204,
+            "YMax": 668
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/component-studio/Components?componentId={uuid}"
+      },
+      "Postcondition": {
+        "UrlPattern": "http://localhost:4200/app/component-studio/Components"
+      }
+    },
+    {
+      "Instruction": "The Preview pane is showing an error message because of a missing query ('Demo/Account Revenue by Type'). Per the judge's feedback, I will click the 'Stop component' button in the Preview sub-header t",
+      "UrlBefore": "http://localhost:4200/app/component-studio/Components?componentId={uuid}&tab=1",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Stop component",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-component-studio-resource[1]/div[1]/mj-component-studio-dashboard[1]/div[1]/div[2]/div[3]/div[1]/div[2]/mj-component-preview[1]/div[1]/div[1]/div[1]/button[1]",
+          "BoundingBox": {
+            "XMin": 357,
+            "YMin": 146,
+            "XMax": 417,
+            "YMax": 170
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/component-studio/Components?componentId={uuid}&tab=1"
+      },
+      "Postcondition": {
+        "UrlPattern": "http://localhost:4200/app/component-studio/Components"
+      }
+    },
+    {
+      "Instruction": "Stopping the component closed the center workspace and returned to 'Ready to Build'. Following the feedback, I will click the blue 'Run' button (index 21) on the expanded AccountRevenueByType card to ",
+      "UrlBefore": "http://localhost:4200/app/component-studio/Components",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Run",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-component-studio-resource[1]/div[1]/mj-component-studio-dashboard[1]/div[1]/div[2]/div[1]/mj-component-browser[1]/div[1]/div[3]/mj-card[2]/div[2]/div[3]/button[1]",
+          "BoundingBox": {
+            "XMin": 35,
+            "YMin": 628,
+            "XMax": 127,
+            "YMax": 672
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/component-studio/Components"
+      }
+    },
+    {
+      "Instruction": "The previous feedback asks me to scroll through the component list in the left sidebar and select a different component card that loads without errors in the Preview pane while also displaying its sou",
+      "UrlBefore": "http://localhost:4200/app/component-studio/Components?componentId={uuid}&tab=1",
+      "Action": {
+        "Method": "scroll",
+        "DeltaX": 0,
+        "DeltaY": 288,
+        "PointX": 166,
+        "PointY": 432
+      },
+      "Precondition": {
+        "WaitForTarget": false,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/component-studio/Components?componentId={uuid}&tab=1"
+      }
+    },
+    {
+      "Instruction": "Scrolling revealed AccountsByIndustry (CRM / Analytics), ActionsSummaryWidget (MJ / Actions), and AdaptiveSpotlight (Tasks / Widgets). I'll click ActionsSummaryWidget (a core MJ widget) to expand it a",
+      "UrlBefore": "http://localhost:4200/app/component-studio/Components?componentId={uuid}&tab=1",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "mj-card",
+          "Name": "ActionsSummaryWidget\nv1.0.0\nPUBLISHED\nMJ / Actions",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-component-studio-resource[1]/div[1]/mj-component-studio-dashboard[1]/div[1]/div[2]/div[1]/mj-component-browser[1]/div[1]/div[3]/mj-card[4]",
+          "BoundingBox": {
+            "XMin": 10,
+            "YMin": 526,
+            "XMax": 329,
+            "YMax": 631
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/component-studio/Components?componentId={uuid}&tab=1"
+      }
+    },
+    {
+      "Instruction": "The ActionsSummaryWidget card is expanded and shows the 'Switch To This' button (index 26). I will click it to load ActionsSummaryWidget into the center workspace.",
+      "UrlBefore": "http://localhost:4200/app/component-studio/Components?componentId={uuid}&tab=1",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Stop current component and run this one",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-component-studio-resource[1]/div[1]/mj-component-studio-dashboard[1]/div[1]/div[2]/div[1]/mj-component-browser[1]/div[1]/div[3]/mj-card[4]/div[2]/div[3]/button[1]",
+          "BoundingBox": {
+            "XMin": 35,
+            "YMin": 558,
+            "XMax": 204,
+            "YMax": 602
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/component-studio/Components?componentId={uuid}&tab=1"
+      },
+      "Postcondition": {
+        "UrlPattern": "http://localhost:4200/app/component-studio/Components"
+      }
+    },
+    {
+      "Instruction": "ActionsSummaryWidget has no source code and fails with an initialization error. I will click the AdaptiveSpotlight card in the left sidebar (index 59) to try a different component.",
+      "UrlBefore": "http://localhost:4200/app/component-studio/Components?componentId={uuid}&tab=1",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "mj-card",
+          "Name": "AdaptiveSpotlight\nv1.0.0\nPUBLISHED\nTasks / Widgets",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-component-studio-resource[1]/div[1]/mj-component-studio-dashboard[1]/div[1]/div[2]/div[1]/mj-component-browser[1]/div[1]/div[3]/mj-card[5]",
+          "BoundingBox": {
+            "XMin": 10,
+            "YMin": 637,
+            "XMax": 329,
+            "YMax": 742
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/component-studio/Components?componentId={uuid}&tab=1"
+      }
+    },
+    {
+      "Instruction": "The AdaptiveSpotlight card is expanded and shows the 'Switch To This' button (index 27). I will click it to load AdaptiveSpotlight into the center workspace.",
+      "UrlBefore": "http://localhost:4200/app/component-studio/Components?componentId={uuid}&tab=1",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Stop current component and run this one",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-component-studio-resource[1]/div[1]/mj-component-studio-dashboard[1]/div[1]/div[2]/div[1]/mj-component-browser[1]/div[1]/div[3]/mj-card[5]/div[2]/div[3]/button[1]",
+          "BoundingBox": {
+            "XMin": 35,
+            "YMin": 604,
+            "XMax": 204,
+            "YMax": 648
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/component-studio/Components?componentId={uuid}&tab=1"
+      },
+      "Postcondition": {
+        "UrlPattern": "http://localhost:4200/app/component-studio/Components"
+      }
+    },
+    {
+      "Instruction": "AdaptiveSpotlight also has no source code and fails to initialize. I will scroll down in the left sidebar component list to find a component with valid source code.",
+      "UrlBefore": "http://localhost:4200/app/component-studio/Components?componentId={uuid}&tab=1",
+      "Action": {
+        "Method": "scroll",
+        "DeltaX": 0,
+        "DeltaY": 360,
+        "PointX": 166,
+        "PointY": 432
+      },
+      "Precondition": {
+        "WaitForTarget": false,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/component-studio/Components?componentId={uuid}&tab=1"
+      }
+    },
+    {
+      "Instruction": "I have scrolled past AdaptiveSpotlight and now see AdminMemberAdoptionWidget in the left sidebar. I will click it to expand the card and switch to it.",
+      "UrlBefore": "http://localhost:4200/app/component-studio/Components?componentId={uuid}&tab=1",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "mj-card",
+          "Name": "AdminMemberAdoptionWidget\nv1.0.0\nPUBLISHED\nMJ / Admin",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-component-studio-resource[1]/div[1]/mj-component-studio-dashboard[1]/div[1]/div[2]/div[1]/mj-component-browser[1]/div[1]/div[3]/mj-card[6]",
+          "BoundingBox": {
+            "XMin": 10,
+            "YMin": 323,
+            "XMax": 329,
+            "YMax": 428
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/component-studio/Components?componentId={uuid}&tab=1"
+      }
+    },
+    {
+      "Instruction": "The AdminMemberAdoptionWidget card is expanded and shows the 'Switch To This' button (index 28). I will click it to load AdminMemberAdoptionWidget into the center workspace.",
+      "UrlBefore": "http://localhost:4200/app/component-studio/Components?componentId={uuid}&tab=1",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Stop current component and run this one",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-component-studio-resource[1]/div[1]/mj-component-studio-dashboard[1]/div[1]/div[2]/div[1]/mj-component-browser[1]/div[1]/div[3]/mj-card[6]/div[2]/div[3]/button[1]",
+          "BoundingBox": {
+            "XMin": 35,
+            "YMin": 377,
+            "XMax": 204,
+            "YMax": 421
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/component-studio/Components?componentId={uuid}&tab=1"
+      },
+      "Postcondition": {
+        "UrlPattern": "http://localhost:4200/app/component-studio/Components"
+      }
+    },
+    {
+      "Instruction": "The previous evaluation asks me to select a different component that has actual source code and loads cleanly without an initialization error. I will click the AIModelAnalyticsDashboard card (index 68",
+      "UrlBefore": "http://localhost:4200/app/component-studio/Components?componentId={uuid}&tab=1",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "mj-card",
+          "Name": "AIModelAnalyticsDashboard\nv1.0.0\nPUBLISHED\nAI / Analytics",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-component-studio-resource[1]/div[1]/mj-component-studio-dashboard[1]/div[1]/div[2]/div[1]/mj-component-browser[1]/div[1]/div[3]/mj-card[11]",
+          "BoundingBox": {
+            "XMin": 10,
+            "YMin": 898,
+            "XMax": 329,
+            "YMax": 1003
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/component-studio/Components?componentId={uuid}&tab=1"
+      }
+    },
+    {
+      "Instruction": "AIModelAnalyticsDashboard is expanded in the left sidebar and has the 'Stop current component and run this one' button (index 33). I will click it to load AIModelAnalyticsDashboard into the center wor",
+      "UrlBefore": "http://localhost:4200/app/component-studio/Components?componentId={uuid}&tab=1",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Stop current component and run this one",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-component-studio-resource[1]/div[1]/mj-component-studio-dashboard[1]/div[1]/div[2]/div[1]/mj-component-browser[1]/div[1]/div[3]/mj-card[11]/div[2]/div[3]/button[1]",
+          "BoundingBox": {
+            "XMin": 35,
+            "YMin": 850,
+            "XMax": 204,
+            "YMax": 894
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/component-studio/Components?componentId={uuid}&tab=1"
       }
     }
   ],
   "GoalPostconditions": [
     {
       "Kind": "url",
-      "UrlPattern": "http://localhost:4200/app/component-studio",
+      "UrlPattern": "http://localhost:4200/app/component-studio/Components?componentId={uuid}&tab=1",
       "Description": "final URL of the passing run"
     }
   ]

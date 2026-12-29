@@ -548,6 +548,7 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
   private urlBasedNavigation = false; // Track if we're loading from a URL
   /** Newest workspace configuration emission — see the staleness guard in the Configuration subscription */
   private latestSyncedConfig: WorkspaceConfiguration | null = null;
+  private urlSyncGeneration = 0;
   private initialNavigationComplete = false; // Track if initial navigation has completed
 
   /** Emitted synchronously when the header logo button is clicked; set `Cancel = true` to suppress default home navigation. */
@@ -1646,6 +1647,8 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
   public LauncherLearningPaths: ExplorerLearningPathSummary[] = [];
   public ExpandedLearningPathIds = new Set<string>();
   public TourPrefs: TourPreferences = { ...DEFAULT_TOUR_PREFERENCES };
+  public TourPrefsLoaded = false;
+  private tourPrefsUserId = '';
   public readonly TourGuideModeOptions: TourSessionGuideMode[] = ['Visual', 'Chat', 'Voice'];
   public TourVoiceGuideAvailable = false;
   public TourVoiceGuideActive = false;
@@ -1844,9 +1847,13 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
 
     if (this.tourHost) {
       this.tourHost.SetProvider(md);
-      this.TourPrefs = this.tourHost.GetPreferences();
+      this.syncShellTourPrefsState(this.tourHost.GetPreferences());
       this.TourVoiceGuideAvailable = this.tourHost.IsVoiceGuideAvailable;
       this.subscriptions.push(
+        this.tourHost.Preferences$.pipe(takeUntil(this.destroy$)).subscribe((prefs) => {
+          this.syncShellTourPrefsState(prefs);
+          this.cdr.markForCheck();
+        }),
         this.tourHost.ActiveSessionView$.pipe(takeUntil(this.destroy$)).subscribe((view) => {
           this.ActiveTourView = view;
           this.TourVoiceGuideAvailable = this.tourHost?.IsVoiceGuideAvailable ?? false;
@@ -1871,6 +1878,10 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
           }
         }),
       );
+      void this.tourHost.EnsurePreferencesLoaded().then(() => {
+        this.syncShellTourPrefsState(this.tourHost?.GetPreferences() ?? this.TourPrefs);
+        this.cdr.markForCheck();
+      });
     }
 
     // Check the current URL to determine if we're loading from a URL-based navigation
@@ -2432,6 +2443,10 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
       return;
     }
 
+    if (this.latestSyncedConfig != null && this.latestSyncedConfig !== config) {
+      return;
+    }
+
     if (!config.activeTabId) {
       return;
     }
@@ -2442,8 +2457,20 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
       return;
     }
 
+    const syncedConfigAtStart = this.latestSyncedConfig;
+    const syncGeneration = (this.urlSyncGeneration ?? 0) + 1;
+    this.urlSyncGeneration = syncGeneration;
+
     // Build resource URL from tab configuration
     const resourceUrl = await this.buildResourceUrl(activeTab);
+    if (
+      this.urlBasedNavigation ||
+      syncGeneration !== this.urlSyncGeneration ||
+      this.latestSyncedConfig !== syncedConfigAtStart ||
+      (this.latestSyncedConfig != null && this.latestSyncedConfig !== config)
+    ) {
+      return;
+    }
     if (resourceUrl) {
       // Compare full URLs including query params to detect changes
       const currentUrl = this.router.url;
@@ -5863,10 +5890,15 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
     }
     this.ToursLoading = true;
     this.TourVoiceGuideAvailable = this.tourHost.IsVoiceGuideAvailable;
-    this.TourPrefs = this.tourHost.GetPreferences();
+    this.syncShellTourPrefsState(this.tourHost.GetPreferences());
     this.cdr.markForCheck();
     try {
-      const [suggested, allGroups, paths] = await Promise.all([
+      const prefsPromise = this.tourHost.EnsurePreferencesLoaded().then(() => {
+        this.syncShellTourPrefsState(this.tourHost?.GetPreferences() ?? this.TourPrefs);
+        this.cdr.markForCheck();
+      });
+      const [, suggested, allGroups, paths] = await Promise.all([
+        prefsPromise,
         this.tourHost.GetEligibleTours(true),
         this.tourHost.GetAllToursByApplication(),
         this.tourHost.GetLearningPathSummaries(),
@@ -5954,21 +5986,70 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
     void this.tourHost?.StopActiveTour('User stopped from Tours & Help menu');
   }
 
+  private getCurrentTourPrefsUserId(): string {
+    return (this.ProviderToUse?.CurrentUser?.ID ?? '').trim().toLowerCase();
+  }
+
+  private syncShellTourPrefsState(prefs: TourPreferences): void {
+    this.TourPrefs = prefs;
+    this.TourPrefsLoaded = this.tourHost?.IsPreferencesLoaded() ?? false;
+    this.tourPrefsUserId = this.getCurrentTourPrefsUserId();
+  }
+
+  private isTourPrefsActionStale(): boolean {
+    if (!this.tourHost) {
+      return false;
+    }
+    const activeUserId = this.getCurrentTourPrefsUserId();
+    if (this.tourPrefsUserId !== activeUserId || !this.TourPrefsLoaded) {
+      this.syncShellTourPrefsState(this.tourHost.GetPreferences());
+      this.cdr.markForCheck();
+      return true;
+    }
+    return false;
+  }
+
   public ToggleTourOffersPref(): void {
-    this.TourPrefs = { ...this.TourPrefs, OffersEnabled: !this.TourPrefs.OffersEnabled };
+    if (this.isTourPrefsActionStale()) {
+      return;
+    }
+    const current = this.tourHost?.GetPreferences() ?? this.TourPrefs;
+    this.TourPrefs = { ...current, OffersEnabled: !current.OffersEnabled };
     this.tourHost?.SavePreferences(this.TourPrefs);
     this.cdr.markForCheck();
   }
 
   public ToggleTourBeaconsPref(): void {
-    this.TourPrefs = { ...this.TourPrefs, ShowBeacons: !this.TourPrefs.ShowBeacons };
+    if (this.isTourPrefsActionStale()) {
+      return;
+    }
+    const current = this.tourHost?.GetPreferences() ?? this.TourPrefs;
+    this.TourPrefs = { ...current, ShowBeacons: !current.ShowBeacons };
     this.tourHost?.SavePreferences(this.TourPrefs);
     this.cdr.markForCheck();
   }
 
   public SetPreferredGuideMode(mode: TourSessionGuideMode): void {
-    this.TourPrefs = { ...this.TourPrefs, PreferredGuideMode: mode };
+    if (this.isTourPrefsActionStale()) {
+      return;
+    }
+    const current = this.tourHost?.GetPreferences() ?? this.TourPrefs;
+    this.TourPrefs = { ...current, PreferredGuideMode: mode };
     this.tourHost?.SavePreferences(this.TourPrefs);
+    this.cdr.markForCheck();
+  }
+
+  public ResetDismissedTours(): void {
+    if (this.isTourPrefsActionStale()) {
+      return;
+    }
+    this.tourHost?.ResetDismissedOffers();
+    this.syncShellTourPrefsState(
+      this.tourHost?.GetPreferences() ?? {
+        ...this.TourPrefs,
+        DismissedTourKeys: undefined,
+      },
+    );
     this.cdr.markForCheck();
   }
 
@@ -5993,6 +6074,12 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
   }
 
   public OnTourOfferDismissed(tourKey: string): void {
+    if (
+      !this.PendingTourOffer ||
+      this.PendingTourOffer.TourKey.trim().toLowerCase() !== tourKey.trim().toLowerCase()
+    ) {
+      return;
+    }
     this.tourHost?.DismissPendingOffer(tourKey);
   }
 

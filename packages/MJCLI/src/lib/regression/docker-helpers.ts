@@ -210,6 +210,178 @@ export function DockerComposeArgs(
   return args.concat(extra);
 }
 
+/** Injectable process runner for {@link RunComposeWaitFor} (mocked in unit tests). */
+export interface ComposeWaitForRunner {
+  Run: (command: string, args: string[], options: SpawnOptions) => Promise<number>;
+  Capture: (command: string, args: string[], options: SpawnOptions) => Promise<{ code: number; stdout: string }>;
+  StartLogs: (command: string, args: string[], options: SpawnOptions) => { Stop: () => void };
+}
+
+/** Signal and exit hooks for {@link RunComposeWaitFor} (defaults to `process`). */
+export interface ComposeWaitForLifecycleHooks {
+  On: (signal: 'SIGINT' | 'SIGTERM', listener: () => void) => void;
+  Off: (signal: 'SIGINT' | 'SIGTERM', listener: () => void) => void;
+  Exit: (code: number) => void;
+}
+
+const COMPOSE_SIGNAL_EXIT_CODES: Readonly<Record<'SIGINT' | 'SIGTERM', number>> = {
+  SIGINT: 130, // POSIX 128 + SIGINT(2)
+  SIGTERM: 143, // POSIX 128 + SIGTERM(15)
+};
+
+function createDefaultComposeWaitForHooks(): ComposeWaitForLifecycleHooks {
+  return {
+    On: (signal, listener) => {
+      process.on(signal, listener);
+    },
+    Off: (signal, listener) => {
+      process.off(signal, listener);
+    },
+    Exit: (code) => {
+      process.exit(code);
+    },
+  };
+}
+
+function createDefaultComposeWaitForRunner(): ComposeWaitForRunner {
+  return {
+    Run: (command, args, options) => SpawnInherit(command, args, options),
+    Capture: (command, args, options) => SpawnCapture(command, args, options),
+    StartLogs: (command, args, options) => {
+      const child = spawn(command, args, { stdio: 'inherit', ...options });
+      child.on('error', (err) => {
+        process.stderr.write(`⚠ failed to stream logs (${command}): ${err.message}\n`);
+      });
+      return {
+        Stop: () => {
+          try {
+            if (!child.killed) {
+              child.kill('SIGTERM');
+            }
+          } catch {
+            // Process may already have exited.
+          }
+        },
+      };
+    },
+  };
+}
+
+async function dumpComposeLogs(
+  runner: ComposeWaitForRunner,
+  baseComposeArgs: readonly string[],
+  env: NodeJS.ProcessEnv,
+): Promise<void> {
+  const logsCode = await runner.Run('docker', [...baseComposeArgs, 'logs', '--no-color'], { env });
+  if (logsCode !== 0) {
+    process.stderr.write(`⚠ docker compose logs --no-color exited with code ${logsCode}\n`);
+  }
+}
+
+function registerComposeSignalHandlers(
+  hooks: ComposeWaitForLifecycleHooks,
+  onInterrupt: (signal: 'SIGINT' | 'SIGTERM') => void,
+): () => void {
+  const signals: readonly ('SIGINT' | 'SIGTERM')[] = ['SIGINT', 'SIGTERM'];
+  const listeners = new Map<'SIGINT' | 'SIGTERM', () => void>();
+  const cleanup = (): void => {
+    for (const [sig, listener] of listeners) {
+      hooks.Off(sig, listener);
+    }
+    listeners.clear();
+  };
+  for (const sig of signals) {
+    const listener = (): void => {
+      cleanup();
+      onInterrupt(sig);
+    };
+    listeners.set(sig, listener);
+    hooks.On(sig, listener);
+  }
+  return cleanup;
+}
+
+/**
+ * Run a compose stack using the `down -v` → `up -d` → `logs -f` → `wait <service>` → `down -v`
+ * pattern recommended by `docker/regression/LIMITATIONS.md §5.1` so one-shot init containers
+ * (`db-setup`) never abort the stack before `<service>` runs.
+ */
+export async function RunComposeWaitFor(
+  baseComposeArgs: readonly string[],
+  service: string,
+  env: NodeJS.ProcessEnv,
+  runner: ComposeWaitForRunner = createDefaultComposeWaitForRunner(),
+  hooks: ComposeWaitForLifecycleHooks = createDefaultComposeWaitForHooks(),
+): Promise<number> {
+  const preDownCode = await runner.Run('docker', [...baseComposeArgs, 'down', '-v'], { env });
+  if (preDownCode !== 0) {
+    return preDownCode;
+  }
+
+  let exitCode = 1;
+  let interrupted = false;
+  let logsHandle: { Stop: () => void } | undefined;
+  let teardownPromise: Promise<void> | undefined;
+
+  const runTeardown = (): Promise<void> => {
+    if (!teardownPromise) {
+      logsHandle?.Stop();
+      teardownPromise = runner.Run('docker', [...baseComposeArgs, 'down', '-v'], { env }).then((downCode) => {
+        if (downCode !== 0) {
+          process.stderr.write(`⚠ docker compose down -v exited with code ${downCode}\n`);
+        }
+      });
+    }
+    return teardownPromise;
+  };
+
+  const cleanupSignals = registerComposeSignalHandlers(hooks, (signal) => {
+    interrupted = true;
+    void runTeardown().finally(() => {
+      hooks.Exit(COMPOSE_SIGNAL_EXIT_CODES[signal]);
+    });
+  });
+
+  try {
+    const upCode = await runner.Run('docker', [...baseComposeArgs, 'up', '-d'], { env });
+    if (interrupted) {
+      return exitCode;
+    }
+    if (upCode !== 0) {
+      await dumpComposeLogs(runner, baseComposeArgs, env);
+      exitCode = upCode;
+      return exitCode;
+    }
+
+    const psResult = await runner.Capture(
+      'docker',
+      [...baseComposeArgs, 'ps', '-a', '-q', service],
+      { env },
+    );
+    if (interrupted) {
+      return exitCode;
+    }
+    if (psResult.code !== 0 || psResult.stdout.trim().length === 0) {
+      process.stderr.write(`✗ Service '${service}' was never created or started.\n`);
+      await dumpComposeLogs(runner, baseComposeArgs, env);
+      exitCode = 1;
+      return exitCode;
+    }
+
+    logsHandle = runner.StartLogs(
+      'docker',
+      [...baseComposeArgs, 'logs', '-f', '--no-color'],
+      { env },
+    );
+
+    exitCode = await runner.Run('docker', [...baseComposeArgs, 'wait', service], { env });
+    return exitCode;
+  } finally {
+    cleanupSignals();
+    await runTeardown();
+  }
+}
+
 /** @deprecated Use {@link DockerComposeArgs}. */
 export function dockerComposeArgs(
   profile?: string,

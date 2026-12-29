@@ -48,11 +48,9 @@ on:
       - 'scripts/check-pg-migration-content.mjs'
       - 'scripts/sync-pg-metadata-support-objects.mjs'
       - 'scripts/pg-migrate-only-invariants.sql'
-  # Nightly: beyond migration parity, run the FUNCTIONAL PG lane (metadata seed + a curated
-  # server-transport subset of the deterministic integration tier against the migrated PG DB).
-  # PostgreSQL previously shipped on migration-apply + object-count evidence alone — and this
-  # seam has real escape history (the empty v5.45 PG metadata migration, #3471's missing
-  # counterparts, asymmetric ms→s fixes across engines).
+  # At 06:15 UTC validate PG 17 migrations, metadata sync and a curated server smoke subset.
+  # integration.yml's integration-postgres runs the full deterministic suite with mutations
+  # on PG 16 at 06:00 UTC (0 6 * * *).
   schedule:
     - cron: '15 6 * * *'
 
@@ -471,7 +469,7 @@ jobs:
       # (including virtual fields), and active/deprecated EntityAlternateBaseView columns.
       # Note: on VirtualEntity = FALSE entities, Step 5's R__RefreshMetadata runs
       # spDeleteUnneededEntityFields before Step 6b and prunes any EntityField whose column
-      # is absent from BaseView (those omissions are caught on nightly Step 8 mj sync push);
+      # is absent from BaseView (Step 8 reports metadata references to those missing fields);
       # the EntityField branch here catches VirtualEntity = TRUE entities, unprotected fields,
       # and any post-Step-5 view mutation (such as an un-isolated Step 5b re-run).
       - name: Verify PG base-view column parity
@@ -670,20 +668,37 @@ jobs:
             exit 1
           fi
 
-      # ─── Step 8 (NIGHTLY): Functional PG lane — metadata seed + integration subset ──
-      # The steps below are REPORT-FIRST (continue-on-error): the PG functional path has
-      # never run in CI, so first runs surface the real seams (does `mj sync push` speak
-      # PG? do the curated bundles pass?) as loud warnings + step-summary entries instead
-      # of a permanently-red nightly. Flip continue-on-error to false once green — that
-      # is the ratchet, and leaving it report-only forever defeats the lane's purpose.
+      # ─── Step 8 (nightly and manual): PG 17 metadata sync and smoke tests ──
+      # Eight server bundles exercise the fresh PostgreSQL 17 install without a second MJAPI
+      # deployment. The full five-shard deterministic tier, including client and mutation checks,
+      # runs on PostgreSQL 16 in integration.yml (integration-postgres, 0 6 * * *).
       - name: (Nightly) Build integration graph
         if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
         run: npx turbo build --filter=@memberjunction/testing-integration --filter=@memberjunction/integration-test-suite --filter=@memberjunction/open-app-engine --filter=@memberjunction/postgresql-dataprovider
 
+      # Metadata can land before the corresponding PostgreSQL migration. On schedule, prune
+      # only affected records in this checkout and give the checker the measured gap. A manual
+      # release check requires parity before either push, as in integration-postgres.
+      - name: (Nightly) Find a parity gap and prune metadata if needed
+        id: pg_parity_gap
+        if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+        env:
+          PGHOST: localhost
+          PGPORT: 5432
+          PGUSER: postgres
+          PGPASSWORD: testpass
+          PGDATABASE: mj_pg_ci
+          PARITY_MODE: ${{ github.event_name == 'schedule' && 'regressions' || 'gate' }}
+        run: |
+          psql -v ON_ERROR_STOP=1 -tA -c 'SELECT "Name" FROM __mj."Entity"' > /tmp/pg17-entities.txt
+          psql -v ON_ERROR_STOP=1 -tA -F $'\t' -c 'SELECT e."Name", f."Name" FROM __mj."EntityField" f JOIN __mj."Entity" e ON e."ID" = f."EntityID"' > /tmp/pg17-entity-fields.txt
+          node .github/scripts/prune-pg-parity-gap.mjs --mode="$PARITY_MODE" --in-place \
+            --present=/tmp/pg17-entities.txt --present-fields=/tmp/pg17-entity-fields.txt --gap-out=/tmp/pg17-parity-gap.txt \
+            metadata metadata-optional/integration-test
+
       - name: (Nightly) Sync push metadata to PG
         id: pg_sync
-        if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
-        continue-on-error: true
+        if: (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && steps.pg_parity_gap.outcome == 'success'
         env:
           DB_PLATFORM: postgresql
           DB_HOST: localhost
@@ -698,13 +713,9 @@ jobs:
           node packages/MJCLI/bin/run.js sync push --dir=metadata --ci
           node packages/MJCLI/bin/run.js sync push --dir=metadata-optional/integration-test --ci
 
-      # Curated server-transport subset. Chosen for engine-level coverage with the least
-      # provider-specific SQL probing; extend the list as members prove green on PG.
-      # CI-FIRST-RUN: none of these have ever executed against PostgreSQL in CI.
       - name: (Nightly) Run integration subset against PostgreSQL
         id: pg_subset
         if: (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && steps.pg_sync.outcome == 'success'
-        continue-on-error: true
         env:
           DB_PLATFORM: postgresql
           DB_HOST: localhost
@@ -716,12 +727,12 @@ jobs:
           CODEGEN_DB_PASSWORD: testpass
           MJ_INTEGRATION_TEST: '1'
           RUN_AGENT_TESTS: '0'
-        # Every test runs even when an earlier one fails, so one regression cannot hide the rest;
-        # the step fails at the end if any did. The query bundles (IT02, IT35, IT102) cover query
-        # rendering, paging and counts on PostgreSQL. The client-transport query bundles (IT33,
-        # IT34, IT103) need a running MJAPI, which this lane does not start.
+        # mj test run writes an object or a RepeatCount array before exiting nonzero on a
+        # failure or a rejected skip. Collect all eight results and let the shared checker
+        # distinguish regressions, known failures, parity gaps and unexplained CLI failures.
         run: |
-          FAILED=""
+          idx=0
+          failed_runs=()
           for TEST in \
             "IT38 - Template Engine Rendering" \
             "IT39 - Actions Pipeline" \
@@ -731,41 +742,49 @@ jobs:
             "IT02 - RunQuery Cache Integrity" \
             "IT35 - RunQuery Feature Surface" \
             "IT102 - RunQuery Rendering Matrix"; do
-            echo "=== $TEST (PostgreSQL) ==="
-            node packages/MJCLI/bin/run.js test run --name "$TEST" || FAILED="$FAILED\n  $TEST"
+            idx=$((idx + 1))
+            result="/tmp/pg17-subset-${idx}.json"
+            echo "=== $TEST (PostgreSQL 17, $result) ==="
+            # Keep the file in the glob even if the CLI crashes before writing JSON.
+            : > "$result"
+            node packages/MJCLI/bin/run.js test run --name "$TEST" --format=json --output "$result" \
+              || failed_runs+=(--failed-run="$result")
           done
-          if [ -n "$FAILED" ]; then
-            printf "Failed on PostgreSQL:$FAILED\n"
-            exit 1
-          fi
+          node .github/scripts/check-integration-known-failures.mjs --parity-gap=/tmp/pg17-parity-gap.txt \
+            --summary="$GITHUB_STEP_SUMMARY" --title="PostgreSQL 17 functional smoke subset" "${failed_runs[@]}" \
+            .github/integration-known-failures/postgresql.json /tmp/pg17-subset-*.json
 
-      - name: (Nightly) Functional lane verdict
-        if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+      - name: (Nightly) PostgreSQL 17 smoke verdict
+        if: ${{ !cancelled() && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') }}
+        env:
+          PARITY: ${{ steps.pg_parity_gap.outcome }}
+          PARITY_GAP: ${{ steps.pg_parity_gap.outputs.gap }}
+          SYNC: ${{ steps.pg_sync.outcome }}
+          SUBSET: ${{ steps.pg_subset.outcome }}
         run: |
           {
-            echo "## PG functional lane (report-first)"
+            echo "## PostgreSQL 17 — Metadata sync and smoke tests"
+            echo
             echo "| Step | Outcome |"
             echo "|---|---|"
-            echo "| metadata sync push | ${{ steps.pg_sync.outcome }} |"
-            echo "| integration subset | ${{ steps.pg_subset.outcome }} |"
-          } >> "$GITHUB_STEP_SUMMARY"
-          # A failed `mj sync push` fails the job: without metadata the subset never runs, so a
-          # warning here left the whole functional lane silently dark. The subset stays report-only
-          # (warning) while PostgreSQL parity is in progress.
-          if [ "${{ steps.pg_sync.outcome }}" = "failure" ]; then
-            echo "::error::PG functional lane: mj sync push failed against PostgreSQL, so the integration subset did not run. See the '(Nightly) Sync push metadata to PG' step log."
+            echo "| Parity check | $PARITY |"
+            echo "| Parity gap | ${PARITY_GAP:-unknown} |"
+            echo "| Metadata sync | $SYNC |"
+            echo "| Smoke subset | $SUBSET |"
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+          if [ "$PARITY" = "failure" ]; then
+            echo "::error::PostgreSQL 17 parity check failed. See the parity probe log."
             exit 1
-          fi
-          if [ "${{ steps.pg_subset.outcome }}" != "success" ]; then
-            echo "::warning::PG functional lane is NOT green — PostgreSQL still ships on migration-parity evidence alone. See the step logs; flip continue-on-error to false once the seams are fixed."
+          elif [ "$SYNC" = "failure" ]; then
+            echo "::error::PostgreSQL 17 metadata sync failed. Smoke tests could not run."
+            exit 1
+          elif [ "$SUBSET" = "failure" ]; then
+            echo "::error::PostgreSQL 17 smoke subset failed. See the functional smoke summary."
+            exit 1
+          elif [ "$SUBSET" = "skipped" ]; then
+            echo "::notice::PostgreSQL 17 smoke tests were skipped. See the earlier workflow steps."
           fi
 
-  # Backstop alarm: this workflow's push run on `next` gates nothing, so a red one used to be
-  # visible only to whoever opened the Actions tab. Red opens (or comments on) one rolling issue
-  # for THIS workflow; green closes it. Logic and tests: .github/scripts/backstop-alarm.mjs.
-  # Push to `next` only: line branches (lts/**) and the scheduled lanes are not what the alarm's
-  # title describes. `cancelled` counts as red, as in test.yml: a push run here is never cancelled
-  # by concurrency, so a cancel means a timeout or a manual stop.
   # ─── Managed-host lane ─────────────────────────────────────────────────────────
   # What a managed PostgreSQL (RDS, Azure Flexible Server, HorizonDB) looks like to MJ:
   # the server accepts TLS only, its certificate is signed by a CA Node does not trust,
@@ -901,15 +920,19 @@ jobs:
         if: always()
         run: docker rm -f pg-managed || true
 
+  # Push runs skip Step 8. Keep their rolling issue separate so only a successful
+  # nightly can close a nightly alarm (see .github/scripts/backstop-alarm.mjs).
   backstop-alarm:
     name: Backstop alarm
-    needs: [pg-parity]
-    if: always() && github.event_name == 'push' && github.ref_name == 'next'
+    needs: [pg-parity, managed-host]
+    if: always() && (github.event_name == 'push' || github.event_name == 'schedule') && github.ref_name == 'next'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
       contents: read
       issues: write
+    env:
+      ALARM_WORKFLOW: ${{ github.event_name == 'schedule' && 'PG Migration Validation (Nightly)' || 'PostgreSQL migration validation' }}
     steps:
       - name: Checkout repo
         uses: actions/checkout@v7
@@ -923,7 +946,7 @@ jobs:
         if: contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')
         env:
           GITHUB_TOKEN: ${{ github.token }}
-        run: node .github/scripts/backstop-alarm.mjs red --workflow "PostgreSQL migration validation"
+        run: node .github/scripts/backstop-alarm.mjs red --workflow "$ALARM_WORKFLOW"
 
       # A cleanup failure must never turn a green run red (that would file an alarm about the
       # alarm), so this step alone is continue-on-error; the script still logs ::error::.
@@ -932,4 +955,4 @@ jobs:
         continue-on-error: true
         env:
           GITHUB_TOKEN: ${{ github.token }}
-        run: node .github/scripts/backstop-alarm.mjs green --workflow "PostgreSQL migration validation"
+        run: node .github/scripts/backstop-alarm.mjs green --workflow "$ALARM_WORKFLOW"

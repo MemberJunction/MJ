@@ -3,31 +3,54 @@
   "AppBuildHash": "",
   "AppVersion": "",
   "GoalHash": "0b3c852b",
-  "RecordedAt": "2026-11-22T20:51:54.138Z",
+  "RecordedAt": "2026-12-26T23:02:03.429Z",
   "Viewport": {
     "Width": 1280,
     "Height": 720
   },
-  "Variables": [
-    "authUsername",
-    "authPassword"
-  ],
+  "Variables": [],
   "Steps": [
     {
-      "Instruction": "I need to open the AI application using the application switcher dropdown next to the logo (element [1]), then navigate to the Agents section.",
-      "UrlBefore": "http://localhost:4200/",
+      "Instruction": "A welcome tour modal is blocking the page. I'll dismiss it by clicking 'Not now' so I can access the application switcher dropdown.",
+      "UrlBefore": "http://localhost:4200/app/home/Home",
       "Action": {
         "Method": "click",
         "Button": "left",
         "ClickCount": 1,
         "Target": {
           "Role": "button",
-          "Name": "Switch application \u2014 current: Home",
+          "Name": "Not now",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/mj-tour-host[1]/mj-tour-overlay-presenter[1]/div[2]/div[1]/mj-tour-modal-step[1]/div[1]/div[2]/div[2]/button[2]",
+          "Scope": "dialog:Welcome to MemberJunction",
+          "BoundingBox": {
+            "XMin": 604,
+            "YMin": 461,
+            "XMax": 692,
+            "YMax": 505
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/home/Home"
+      }
+    },
+    {
+      "Instruction": "The welcome modal is dismissed. Now I will click the application switcher dropdown next to the logo to switch to the AI application.",
+      "UrlBefore": "http://localhost:4200/app/home/Home",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Switch application — current: Home",
           "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-switcher[1]/div[1]/div[1]",
           "BoundingBox": {
             "XMin": 62,
             "YMin": 12,
-            "XMax": 168,
+            "XMax": 172,
             "YMax": 48
           }
         }
@@ -35,14 +58,11 @@
       "Precondition": {
         "WaitForTarget": true,
         "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/"
-      },
-      "Postcondition": {
         "UrlPattern": "http://localhost:4200/app/home/Home"
       }
     },
     {
-      "Instruction": "The application switcher dialog is open. AI app is listed as element [30] (or button [87]). I will click the AI link in the switcher modal.",
+      "Instruction": "The application switcher modal is open and shows the AI link at index 34. I will click it to open the AI application.",
       "UrlBefore": "http://localhost:4200/app/home/Home",
       "Action": {
         "Method": "click",
@@ -51,13 +71,13 @@
         "Target": {
           "Role": "link",
           "Name": "AI",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-switcher[1]/div[1]/dialog[1]/div[2]/div[2]/div[26]",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-switcher[1]/div[1]/dialog[1]/div[2]/div[2]/div[29]",
           "Scope": "group:All applications",
           "BoundingBox": {
             "XMin": 502,
-            "YMin": 881,
+            "YMin": 1002,
             "XMax": 778,
-            "YMax": 959
+            "YMax": 1081
           }
         }
       },
@@ -71,7 +91,7 @@
       }
     },
     {
-      "Instruction": "We are now in the AI application. Next step is to open the Agents section by clicking 'Agents' link in the top bar or 'Agents' card on the page.",
+      "Instruction": "The AI application is loaded and we are on the Overview page. I will click the 'Agents' tab in the top navigation bar (index 5) to open the Agents section.",
       "UrlBefore": "http://localhost:4200/app/ai/Overview",
       "Action": {
         "Method": "click",
@@ -82,10 +102,10 @@
           "Name": "Agents",
           "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-nav[1]/nav[1]/div[2]",
           "BoundingBox": {
-            "XMin": 322,
+            "XMin": 327,
             "YMin": 13,
-            "XMax": 430,
-            "YMax": 46
+            "XMax": 439,
+            "YMax": 47
           }
         }
       },
@@ -99,7 +119,7 @@
       }
     },
     {
-      "Instruction": "We are now on the Agents page. The next checkpoint is 'agents-tree-view': click the Category Tree View button (index [16]) in the toolbar to toggle to the category tree.",
+      "Instruction": "The Agents page is loaded with 71 of 71 agents shown in the card grid. I will click the Category Tree View button (index 18) in the toolbar to switch to the hierarchical category tree view.",
       "UrlBefore": "http://localhost:4200/app/ai/Agents",
       "Action": {
         "Method": "click",
@@ -121,11 +141,14 @@
         "WaitForTarget": true,
         "ReadyBeacon": false,
         "UrlPattern": "http://localhost:4200/app/ai/Agents"
+      },
+      "Postcondition": {
+        "UrlPattern": "http://localhost:4200/app/ai/Agents?view=tree"
       }
     },
     {
-      "Instruction": "We clicked 'Category Tree View' in the previous step, and the screenshot clearly shows the Category Tree rendering (expandable folder categories like Data Management, MJ, Assistant, etc.). I will reco",
-      "UrlBefore": "http://localhost:4200/app/ai/Agents",
+      "Instruction": "The Agents page has now rendered as a hierarchical category tree (Data Management, MJ with Assistant, Content Creation, Demo, etc.), confirming the agents-tree-view checkpoint. Next, I will click the ",
+      "UrlBefore": "http://localhost:4200/app/ai/Agents?view=tree",
       "Action": {
         "Method": "click",
         "Button": "left",
@@ -135,7 +158,7 @@
           "Name": "Filters",
           "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/app-agent-configuration[1]/mj-page-layout[1]/mj-page-header[1]/header[1]/div[2]/div[1]/mj-filter-popover[1]/button[1]",
           "BoundingBox": {
-            "XMin": 1049,
+            "XMin": 1046,
             "YMin": 166,
             "XMax": 1148,
             "YMax": 200
@@ -145,15 +168,15 @@
       "Precondition": {
         "WaitForTarget": true,
         "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/app/ai/Agents"
+        "UrlPattern": "http://localhost:4200/app/ai/Agents?view=tree"
       },
       "CheckpointsSeen": [
         "agents-tree-view"
       ]
     },
     {
-      "Instruction": "The Filters panel is open. I need to click the 'All Categories' combobox dropdown (element index 25) to pick a category value.",
-      "UrlBefore": "http://localhost:4200/app/ai/Agents",
+      "Instruction": "The Filters popover is open and shows the Category combobox 'All Categories' at index 51. I will click it to open the tree-style category dropdown and pick a value.",
+      "UrlBefore": "http://localhost:4200/app/ai/Agents?view=tree",
       "Action": {
         "Method": "click",
         "Button": "left",
@@ -161,7 +184,7 @@
         "Target": {
           "Role": "combobox",
           "Name": "All Categories",
-          "Selector": "xpath=/html/body[1]/div[2]/div[1]/div[2]/div[1]/div[2]/mj-filter-panel[1]/div[1]/div[1]/mj-filter-field[6]/label[1]/mj-tree-dropdown[1]/div[1]/div[1]",
+          "Selector": "xpath=/html/body[1]/div[4]/div[1]/div[2]/div[1]/div[2]/mj-filter-panel[1]/div[1]/div[1]/mj-filter-field[6]/label[1]/mj-tree-dropdown[1]/div[1]/div[1]",
           "Scope": "dialog:Filters",
           "BoundingBox": {
             "XMin": 845,
@@ -174,12 +197,12 @@
       "Precondition": {
         "WaitForTarget": true,
         "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/app/ai/Agents"
+        "UrlPattern": "http://localhost:4200/app/ai/Agents?view=tree"
       }
     },
     {
-      "Instruction": "The Category tree dropdown inside the Filters popover is now open, showing category options such as Data Management, MJ, Assistant, etc. I will select 'Data Management' (element index 42) to filter by",
-      "UrlBefore": "http://localhost:4200/app/ai/Agents",
+      "Instruction": "The Category tree dropdown is open and displays the category tree (Data Management, MJ, Assistant, Content Creation, Demo, etc.). I will click 'Data Management' (index 54) to apply the category filter",
+      "UrlBefore": "http://localhost:4200/app/ai/Agents?view=tree",
       "Action": {
         "Method": "click",
         "Button": "left",
@@ -187,27 +210,30 @@
         "Target": {
           "Role": "treeitem",
           "Name": "Data Management",
-          "Selector": "xpath=/html/body[1]/div[2]/div[1]/div[2]/div[1]/div[2]/mj-filter-panel[1]/div[1]/div[1]/mj-filter-field[6]/label[1]/mj-tree-dropdown[1]/div[1]/div[2]/div[2]/mj-tree[1]/div[1]/div[1]/div[1]",
-          "Scope": "dialog:Filters",
+          "Selector": "xpath=/html/body[1]/div[4]/div[1]/div[2]/div[1]/div[2]/mj-filter-panel[1]/div[1]/div[1]/mj-filter-field[6]/label[1]/mj-tree-dropdown[1]/div[1]/div[2]/div[2]/mj-tree[1]/div[1]/div[1]/mj-tree-view[1]/div[1]/div[1]/div[1]/div[1]/ul[1]/li[1]",
+          "Scope": "region:MJ: AI Agent Categories tree",
           "BoundingBox": {
             "XMin": 846,
-            "YMin": 381,
+            "YMin": 387,
             "XMax": 1130,
-            "YMax": 413
+            "YMax": 429
           }
         }
       },
       "Precondition": {
         "WaitForTarget": true,
         "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/app/ai/Agents"
+        "UrlPattern": "http://localhost:4200/app/ai/Agents?view=tree"
+      },
+      "Postcondition": {
+        "UrlPattern": "http://localhost:4200/app/ai/Agents?category={uuid}&view=tree"
       }
     }
   ],
   "GoalPostconditions": [
     {
       "Kind": "url",
-      "UrlPattern": "http://localhost:4200/app/ai/Agents",
+      "UrlPattern": "http://localhost:4200/app/ai/Agents?category={uuid}&view=tree",
       "Description": "final URL of the passing run"
     }
   ],

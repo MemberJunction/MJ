@@ -87,8 +87,8 @@ describe('DocumentToolLibrary — batch, design presets, export preflight & host
         };
         expect(data.passed).toBe(false);
         expect(data.strictFailed).toBe(true);
-        expect(data.errorCount).toBe(2);
-        expect(data.warningCount).toBeGreaterThanOrEqual(2);
+        expect(data.errorCount).toBe(3);
+        expect(data.warningCount).toBe(1);
         expect(data.recommendedOrientation).toBe('landscape');
         const codes = data.issues.map((i) => i.code);
         expect(codes).toContain('untrusted_or_relative_image_url');

@@ -726,17 +726,17 @@ Run these tests IN ORDER:
 Navigate to http://localhost:4200. Take a snapshot. Verify the page loads (login page or app shell).
 
 ### Test BROWSER_LOGIN: Authentication works (MANDATORY — DO NOT SKIP)
-Auth0 login credentials:
-- Email: da-robot-tester@bluecypress.io
-- Password: !!SoDamnSecureItHurt$
+Auth0 login credentials (read from environment variables):
+- Email: `<MJ_TEST_USER_EMAIL>`
+- Password: `<MJ_TEST_USER_PASSWORD>`
 
 Auth0 Universal Login is a STANDARD HTML FORM. Playwright CAN and MUST fill it:
 1. Open http://localhost:4200 — you'll see MJExplorer's login page
 2. Click the "Log In" button to initiate Auth0 redirect
 3. Auth0 Universal Login page loads — take a snapshot to see the form fields
 4. Auth0 login flow (may be single-page or multi-step):
-   a. Find the email input field (name="email" or similar). Fill it with: da-robot-tester@bluecypress.io
-   b. Find the password input (name="password" or similar). Fill it with: !!SoDamnSecureItHurt$
+   a. Find the email input field (name="email" or similar). Fill it with: `<MJ_TEST_USER_EMAIL>`
+   b. Find the password input (name="password" or similar). Fill it with: `<MJ_TEST_USER_PASSWORD>`
    c. NOTE: Auth0 may show email first, then password after clicking Continue
    d. Click the submit/continue/login button
 5. Wait for redirect back to http://localhost:4200
@@ -871,8 +871,8 @@ If either is down, start them:
 - Wait for both to be ready before proceeding.
 
 ## Auth0 Credentials
-- Email: da-robot-tester@bluecypress.io
-- Password: !!SoDamnSecureItHurt$
+- Email: `<MJ_TEST_USER_EMAIL>`
+- Password: `<MJ_TEST_USER_PASSWORD>`
 
 ## Database
 - PostgreSQL: host=postgres-claude, port=5432, user=mj_admin, password=Claude2Pg99, database={{PG_DB_NAME}}

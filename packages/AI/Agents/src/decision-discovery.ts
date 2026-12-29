@@ -45,6 +45,7 @@ import { AIEngine } from '@memberjunction/aiengine';
 import type { EntitySearchResult, IRunViewProvider, UserInfo } from '@memberjunction/core';
 import type { MJAIAgentEntity } from '@memberjunction/core-entities';
 import { IsPlainObject, NormalizeUUID, UUIDsEqual } from '@memberjunction/global';
+import { DEFAULT_DECISION_DISCOVERY_TIMEOUT_MS, MAX_DECISION_DISCOVERY_TIMEOUT_MS } from './agent-types/loop-agent-prompt-params';
 
 /**
  * The most options the Choice ever offers. It always applies: the limit is this, or the decision
@@ -140,8 +141,34 @@ function findDiscoveryCalibration(answeredBy: DecisionAnsweringModel): { Confide
 /**
  * The longest decision discovery may delay the run's first prompt. Past it the run moves on, the
  * decision call is aborted, and nothing is injected.
+ *
+ * Raised from 1500ms after live evals showed `Calibrated Decision` (especially when falling back
+ * to `LLM Decision`) routinely takes several seconds and was being cancelled mid-flight.
+ * Override per agent via `decisionDiscoveryTimeoutMS` in agent-type prompt params.
  */
-export const DECISION_DISCOVERY_TIMEOUT_MS = 1500;
+export const DECISION_DISCOVERY_TIMEOUT_MS = DEFAULT_DECISION_DISCOVERY_TIMEOUT_MS; // Alias for DEFAULT_DECISION_DISCOVERY_TIMEOUT_MS in loop-agent-prompt-params.ts
+
+export { MAX_DECISION_DISCOVERY_TIMEOUT_MS };
+
+/**
+ * Clamps a candidate decision discovery timeout to `[1, MAX_DECISION_DISCOVERY_TIMEOUT_MS]`
+ * (so fractional overrides like `0.5` never floor to `0` and huge values never trigger Node.js
+ * `TimeoutOverflowWarning` or multi-minute stalls), falling back to
+ * {@link DECISION_DISCOVERY_TIMEOUT_MS} when invalid or non-positive.
+ */
+export function ClampDecisionDiscoveryTimeoutMS(raw: unknown): number {
+    return typeof raw === 'number' && Number.isFinite(raw) && raw > 0
+        ? Math.min(MAX_DECISION_DISCOVERY_TIMEOUT_MS, Math.max(1, Math.floor(raw)))
+        : DECISION_DISCOVERY_TIMEOUT_MS;
+}
+
+/**
+ * Resolves the effective decision discovery timeout from agent-type prompt params, falling back
+ * to {@link DECISION_DISCOVERY_TIMEOUT_MS} when unset or not a positive finite number.
+ */
+export function ResolveDecisionDiscoveryTimeoutMS(promptParams?: Record<string, unknown>): number {
+    return ClampDecisionDiscoveryTimeoutMS(promptParams?.decisionDiscoveryTimeoutMS);
+}
 
 /**
  * The fewest options discovery asks about. Below it nothing is asked and nothing is suggested.

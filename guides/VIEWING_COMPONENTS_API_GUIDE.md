@@ -517,6 +517,8 @@ Registered in [`metadata/actions/.user-views-actions.json`](../metadata/actions/
 
 ## Related Guides & Package References
 
+- **[Queries, Query Builder & Bidirectional View ↔ Query Display Guide](QUERIES_AND_DISPLAY_GUIDE.md)** — Saved Query display modalities, Query Builder, Four-Grain Row Analyzer, and Bidirectional View ↔ Query drill-downs
+
 - [Data Explorer Guide](DATA_EXPLORER_GUIDE.md) — End-user Data Explorer experience built on these viewing components
 - [User Views and Data Explorer Guide](USER_VIEWS_AND_DATA_EXPLORER_GUIDE.md) — Saved view persistence, sharing, and view switching
 - [Filter Builder and Evaluation](FILTER_BUILDER_AND_EVALUATION.md) — Filter AST and server evaluation backing `<mj-ai-filter-bar>`

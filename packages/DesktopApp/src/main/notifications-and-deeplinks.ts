@@ -47,7 +47,16 @@ function resolveAllowedSchemes(allowedSchemes?: readonly string[]): readonly str
 }
 
 /** Supported `mj://` deep-link route targets. */
-export type MjDeepLinkKind = 'chat' | 'dashboard' | 'record' | 'app' | 'approval' | 'notetaker' | 'auth' | 'open';
+export type MjDeepLinkKind =
+    | 'chat'
+    | 'dashboard'
+    | 'record'
+    | 'app'
+    | 'approval'
+    | 'notetaker'
+    | 'inbox'
+    | 'auth'
+    | 'open';
 
 /** Parsed `mj://chat/:id` route. */
 export interface MjChatDeepLink {
@@ -93,6 +102,13 @@ export interface MjNotetakerDeepLink {
     readonly SessionId: string;
 }
 
+/** Parsed `<scheme>://inbox` or `<scheme>://inbox/:threadKey` Unified Inbox handoff route. */
+export interface MjInboxDeepLink {
+    readonly Kind: 'inbox';
+    readonly RawUrl: string;
+    readonly ThreadKey?: string;
+}
+
 /** Parsed `mj://auth/callback?code=...&state=...` OAuth 2.0 PKCE callback route (main-process only). */
 export interface MjAuthCallbackDeepLink {
     readonly Kind: 'auth';
@@ -118,6 +134,7 @@ export type ParsedMjDeepLink =
     | MjAppDeepLink
     | MjApprovalDeepLink
     | MjNotetakerDeepLink
+    | MjInboxDeepLink
     | MjAuthCallbackDeepLink
     | MjOpenPathDeepLink;
 
@@ -358,6 +375,15 @@ export function ParseMjDeepLink(rawUrl: string, allowedSchemes?: readonly string
                 Kind: 'notetaker',
                 RawUrl: trimmed,
                 SessionId: rawSegments[0],
+            };
+        case 'inbox':
+            if (rawSegments.length > 1) {
+                return null;
+            }
+            return {
+                Kind: 'inbox',
+                RawUrl: trimmed,
+                ...(rawSegments.length === 1 ? { ThreadKey: rawSegments[0] } : {}),
             };
         case 'auth':
             return parseAuthCallbackDeepLink(trimmed, rawSegments, parsed.searchParams);

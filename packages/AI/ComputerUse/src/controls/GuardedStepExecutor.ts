@@ -70,6 +70,7 @@ export interface GuardedStepResult<TObservation extends GuardedObservation> {
 export class GuardedStepExecutor<TAction, TObservation extends GuardedObservation> {
     private readonly options: GuardedStepExecutorOptions<TAction, TObservation>;
     private seq = 0;
+    private reserveChain: Promise<void> = Promise.resolve();
 
     public constructor(options: GuardedStepExecutorOptions<TAction, TObservation>) {
         this.options = options;
@@ -89,17 +90,17 @@ export class GuardedStepExecutor<TAction, TObservation extends GuardedObservatio
 
         const isMutating = proposal.Mutating !== false;
         const generation = observation.Stamp.Generation;
-        const existingResult = await this.reserveEffectIfMutating(observation, proposal, isMutating, generation, startTick);
+        const existingResult = await this.reserveEffectIfMutating(observation, proposal, isMutating, generation, startTick, signal);
         if (existingResult) {
             return existingResult;
         }
 
-        if (signal.aborted || this.options.GetActiveGeneration() !== generation) {
-            const reason: DispatchRefusalReason = signal.aborted ? 'cancelled' : 'stale';
+        const gateFailure = this.checkLiveGate(observation, signal);
+        if (gateFailure) {
             if (isMutating) {
                 await this.options.EffectStore.Transition(proposal.EffectID, generation, 'refused');
             }
-            return this.buildRefusalResult(proposal, observation, reason, startTick);
+            return this.buildRefusalResult(proposal, observation, gateFailure, startTick);
         }
 
         const receipt = await this.dispatchOnController(proposal, isMutating, signal);
@@ -162,8 +163,9 @@ export class GuardedStepExecutor<TAction, TObservation extends GuardedObservatio
             if (!bindingCheck.Valid) {
                 return bindingCheck.Reason ?? 'stale';
             }
-            if (signal.aborted || this.options.GetActiveGeneration() !== observation.Stamp.Generation) {
-                return signal.aborted ? 'cancelled' : 'stale';
+            const gateFailure = this.checkLiveGate(observation, signal);
+            if (gateFailure) {
+                return gateFailure;
             }
         }
 
@@ -172,8 +174,9 @@ export class GuardedStepExecutor<TAction, TObservation extends GuardedObservatio
             if (!approval.Allowed) {
                 return approval.Reason ?? 'approval_required';
             }
-            if (signal.aborted || this.options.GetActiveGeneration() !== observation.Stamp.Generation) {
-                return signal.aborted ? 'cancelled' : 'stale';
+            const gateFailure = this.checkLiveGate(observation, signal);
+            if (gateFailure) {
+                return gateFailure;
             }
         }
         return null;
@@ -196,8 +199,18 @@ export class GuardedStepExecutor<TAction, TObservation extends GuardedObservatio
         } catch {
             return 'audit_failed';
         }
-        if (signal.aborted || this.options.GetActiveGeneration() !== observation.Stamp.Generation) {
-            return signal.aborted ? 'cancelled' : 'stale';
+        return this.checkLiveGate(observation, signal);
+    }
+
+    private checkLiveGate(observation: TObservation, signal: AbortSignal): DispatchRefusalReason | null {
+        if (signal.aborted) {
+            return 'cancelled';
+        }
+        if (this.options.GetActiveGeneration() !== observation.Stamp.Generation) {
+            return 'stale';
+        }
+        if (this.options.Clock() >= observation.Stamp.ExpiresAtTick) {
+            return 'stale';
         }
         return null;
     }
@@ -238,12 +251,22 @@ export class GuardedStepExecutor<TAction, TObservation extends GuardedObservatio
         );
     }
 
+    private withReserveLock<T>(fn: () => Promise<T>): Promise<T> {
+        const prev = this.reserveChain;
+        let release!: () => void;
+        this.reserveChain = new Promise<void>((resolve) => {
+            release = resolve;
+        });
+        return prev.then(fn).finally(release);
+    }
+
     private async reserveEffectIfMutating(
         observation: TObservation,
         proposal: ProposedEffect<TAction>,
         isMutating: boolean,
         generation: number,
-        startTick: number
+        startTick: number,
+        signal: AbortSignal
     ): Promise<GuardedStepResult<TObservation> | null> {
         if (!isMutating) {
             this.notifyAdmission(proposal.EffectID, observation.Stamp.ObservationID, true);
@@ -251,50 +274,62 @@ export class GuardedStepExecutor<TAction, TObservation extends GuardedObservatio
             return null;
         }
 
-        const fingerprint = this.options.ComputeOperationFingerprint
-            ? this.options.ComputeOperationFingerprint(proposal)
-            : `${proposal.EffectID}:${proposal.TargetHandle}`;
-        const ttlMs = this.options.EffectReservationTtlMs ?? DEFAULT_EFFECT_RESERVATION_TTL_MS;
-        const reservation = await this.options.EffectStore.Reserve({
-            EffectID: proposal.EffectID,
-            AttemptID: proposal.AttemptID,
-            BindingID: this.options.BindingID,
-            OperationFingerprint: fingerprint,
-            State: 'issuing',
-            Generation: generation,
-            UpdatedAtTick: startTick,
-            ExpiresAtTick: startTick + ttlMs,
+        return this.withReserveLock(async () => {
+            const gateFailure = this.checkLiveGate(observation, signal);
+            if (gateFailure) {
+                return this.buildRefusalResult(proposal, observation, gateFailure, startTick);
+            }
+
+            const unresolved = await this.options.EffectStore.HasUnresolvedMutatingEffect(this.options.BindingID);
+            if (unresolved && unresolved.EffectID !== proposal.EffectID) {
+                return this.buildRefusalResult(proposal, observation, 'unresolved_effect', startTick);
+            }
+
+            const fingerprint = this.options.ComputeOperationFingerprint
+                ? this.options.ComputeOperationFingerprint(proposal)
+                : `${proposal.EffectID}:${proposal.TargetHandle}`;
+            const ttlMs = this.options.EffectReservationTtlMs ?? DEFAULT_EFFECT_RESERVATION_TTL_MS;
+            const reservation = await this.options.EffectStore.Reserve({
+                EffectID: proposal.EffectID,
+                AttemptID: proposal.AttemptID,
+                BindingID: this.options.BindingID,
+                OperationFingerprint: fingerprint,
+                State: 'issuing',
+                Generation: generation,
+                UpdatedAtTick: startTick,
+                ExpiresAtTick: startTick + ttlMs,
+            });
+
+            if (reservation.Reserved) {
+                this.notifyAdmission(proposal.EffectID, observation.Stamp.ObservationID, true);
+                this.emitEvent('preflight', observation.Stamp, proposal.EffectID, 'reserved', startTick);
+                return null;
+            }
+
+            if (reservation.Conflict) {
+                return this.buildRefusalResult(proposal, observation, 'duplicate_effect', startTick);
+            }
+
+            if (reservation.Existing?.EffectID === proposal.EffectID && reservation.Existing?.State === 'confirmed') {
+                const completion: CompletionEvidence = {
+                    GoalID: this.options.GoalID,
+                    Status: 'verified_done',
+                    Success: true,
+                    EffectState: 'confirmed',
+                    Outcome: 'changed',
+                    EvidenceIDs: reservation.Existing.EvidenceIDs ?? [],
+                    Summary: 'Effect was already confirmed in an earlier attempt.',
+                };
+                this.safeNotify(() => this.options.Observer?.OnAssess?.({ Completion: completion }));
+                return {
+                    Receipt: { Kind: 'issued', EffectID: proposal.EffectID, ReceiptID: reservation.Existing.ReceiptID },
+                    Completion: completion,
+                    MutatingActionIssued: false,
+                };
+            }
+
+            return this.buildRefusalResult(proposal, observation, 'unresolved_effect', startTick);
         });
-
-        if (reservation.Reserved) {
-            this.notifyAdmission(proposal.EffectID, observation.Stamp.ObservationID, true);
-            this.emitEvent('preflight', observation.Stamp, proposal.EffectID, 'reserved', startTick);
-            return null;
-        }
-
-        if (reservation.Conflict) {
-            return this.buildRefusalResult(proposal, observation, 'duplicate_effect', startTick);
-        }
-
-        if (reservation.Existing?.State === 'confirmed') {
-            const completion: CompletionEvidence = {
-                GoalID: this.options.GoalID,
-                Status: 'verified_done',
-                Success: true,
-                EffectState: 'confirmed',
-                Outcome: 'changed',
-                EvidenceIDs: reservation.Existing.EvidenceIDs ?? [],
-                Summary: 'Effect was already confirmed in an earlier attempt.',
-            };
-            this.safeNotify(() => this.options.Observer?.OnAssess?.({ Completion: completion }));
-            return {
-                Receipt: { Kind: 'issued', EffectID: proposal.EffectID, ReceiptID: reservation.Existing.ReceiptID },
-                Completion: completion,
-                MutatingActionIssued: false,
-            };
-        }
-
-        return this.buildRefusalResult(proposal, observation, 'unresolved_effect', startTick);
     }
 
     private async dispatchOnController(

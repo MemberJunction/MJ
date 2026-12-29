@@ -166,6 +166,7 @@ describe('Bundled Companion Surfaces & Quick Summon / Tray / Mini-Bar Lifecycle'
         const controller = new DesktopRealtimeMiniBarController({
             WindowFactory: windowFactory,
             ScreenHost: screenHost,
+            DesktopControlEnabled: true,
             OnStateChanged: (s) => states.push(s),
             OnAction: (a) => {
                 actions.push(a);

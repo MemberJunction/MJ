@@ -5,9 +5,22 @@
     [Icon]="SectionIcon"
     [Form]="FormComponent"
     [FormContext]="FormContext"
+    [Indicators]="SectionIndicators"
     [Order]="SectionOrder"
     [DefaultExpanded]="true"
     (Navigate)="OnNavigate($event)">
+
+    @if (MissingRequiredSubtype) {
+      <div class="mj-folded-subtype-required" [attr.data-subtype-required]="true">
+        <mj-alert
+          [Variant]="EditMode ? 'error' : 'warning'"
+          Size="sm"
+          Icon="fa-solid fa-circle-exclamation"
+          [Role]="EditMode ? 'alert' : 'status'">
+          {{ RequiredSubtypeMessage }}
+        </mj-alert>
+      </div>
+    }
 
     @if (RefusalWarningMessage) {
       <div class="mj-folded-subtype-warning">

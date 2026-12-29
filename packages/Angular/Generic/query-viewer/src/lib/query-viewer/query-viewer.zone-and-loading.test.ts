@@ -193,4 +193,48 @@ describe('QueryViewerComponent NgZone change detection & non-blocking saveParame
         expect(cdr.detectChanges).not.toHaveBeenCalled();
         expect(cdr.markForCheck).not.toHaveBeenCalled();
     });
+
+    it('discards stale out-of-order RunQuery responses via runSeq generation guard', async () => {
+        vi.spyOn(UserInfoEngine, 'Instance', 'get').mockReturnValue({
+            GetSetting: vi.fn(() => undefined),
+            SetSetting: vi.fn(async () => true),
+        } as unknown as UserInfoEngine);
+
+        const resolvers: Array<(r: RunQueryResult) => void> = [];
+        const runQueryMock = vi.fn(
+            () => new Promise<RunQueryResult>((resolve) => { resolvers.push(resolve); })
+        );
+
+        const viewer = new QueryViewerComponent(cdr as unknown as ChangeDetectorRef, ngZone);
+        viewer.Provider = {
+            CurrentUser: { ID: 'user-1' },
+            RunQuery: runQueryMock,
+        } as unknown as IMetadataProvider;
+        viewer.QueryInfo = createQueryInfo(false);
+        (viewer as unknown as { _queryId: string })._queryId = 'query-race-1';
+
+        const p1 = viewer.RunQuery({ region: 'Slow' });
+        const p2 = viewer.RunQuery({ region: 'Fast' });
+
+        // Second (newer) query resolves first
+        resolvers[1]({
+            Success: true,
+            Results: [{ ID: 'newer' }],
+            TotalRowCount: 1,
+            PageNumber: 1,
+        } as unknown as RunQueryResult);
+        await p2;
+        expect(viewer.QueryData).toEqual([{ ID: 'newer' }]);
+
+        // First (stale) query resolves later and must NOT clobber newer data
+        resolvers[0]({
+            Success: true,
+            Results: [{ ID: 'stale' }],
+            TotalRowCount: 1,
+            PageNumber: 1,
+        } as unknown as RunQueryResult);
+        await p1;
+        expect(viewer.QueryData).toEqual([{ ID: 'newer' }]);
+        expect(viewer.IsLoading).toBe(false);
+    });
 });

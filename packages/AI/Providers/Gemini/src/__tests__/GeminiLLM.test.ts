@@ -889,6 +889,15 @@ describe('GeminiLLM — generation config by model version', () => {
     warn.mockRestore();
   });
 
+  it('passes a preview output budget through to both generation paths even with higher format defaults', async () => {
+    const params = { model: 'gemini-4-pro', responseFormat: 'JSON', maxOutputTokens: 37,
+      modelSpecificResponseFormat: { maxOutputTokens: 4096 } };
+    await run(params);
+    await runStreaming(params);
+    expect(requestConfig().maxOutputTokens).toBe(37);
+    expect(sendMessageStream.mock.calls[0][0].config.maxOutputTokens).toBe(37);
+  });
+
   describe('models before Gemini 3.6 — sampling unchanged', () => {
     it.each(['gemini-2.5-flash', 'gemini-3-pro-preview', 'gemini-3.1-pro-preview', 'gemini-3.5-flash'])(
       '%s keeps the 0.5 default temperature', async (model) => {

@@ -159,6 +159,38 @@ describe('DocumentToolLibrary (@RegisterClass BaseArtifactToolLibrary)', () => {
     expect(afterDelete).not.toContain('# Updated Q4 Executive Report');
   });
 
+  it.each(['Bogus', 'toString', 'Artifact', 'SavedQuery', 'EntityView', 'DashboardPart', 'InteractiveComponent'])(
+    'rejects unsupported or incomplete %s descriptors before insertion', async kind => {
+      const result = await lib.InvokeTool('insert_live_block', { kind, dashboardId: 'board', queryName: ' ' }, SAMPLE_DOC);
+      expect(result.success).toBe(false);
+      expect(result.data).toBeNull();
+    },
+  );
+
+  it.each([
+    { kind: 'DashboardPart', dashboardId: 'board', dashboardPartId: 'profit' },
+    { kind: 'InteractiveComponent', componentName: 'Calendar' },
+    { kind: 'SavedQuery', queryName: 'Revenue' },
+    { kind: 'EntityView', viewName: 'Open accounts' },
+  ])('preserves named and dashboard sources for $kind', async input => {
+    const result = await lib.InvokeTool('insert_live_block', input, SAMPLE_DOC);
+    expect(result.success).toBe(true);
+    const content = (result.data as { updatedContent: string }).updatedContent;
+    for (const value of Object.values(input)) expect(content).toContain(value);
+    if (input.kind === 'DashboardPart') expect(content).toContain('"DashboardPartID": "profit"');
+  });
+
+  it.each([{ displayMode: 'timeline' }, { chartType: 'doughnut' }])(
+    'rejects unsupported live block options %o before mutating Markdown',
+    async options => {
+      const result = await lib.InvokeTool('insert_live_block', {
+        kind: 'EntityView', entityName: 'MJ: Projects', ...options,
+      }, SAMPLE_DOC);
+      expect(result.success).toBe(false);
+      expect(result.errorMessage).toContain(Object.keys(options)[0]);
+    },
+  );
+
   it('upsert_table, insert_live_block, and embed_artifact_block work end-to-end', async () => {
     const tableRes = await lib.InvokeTool(
       'upsert_table',

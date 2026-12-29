@@ -1,6 +1,7 @@
 import { NgModule, Type } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
+import { MJChartsModule } from '@memberjunction/ng-charts';
 import { MarkdownModule } from '@memberjunction/ng-markdown';
 import { AgGridModule } from 'ag-grid-angular';
 
@@ -24,10 +25,12 @@ import { MJEmptyStateComponent, MJAlertComponent, MJButtonDirective, MJMenuCompo
 import { JsonArtifactViewerComponent } from './components/plugins/json-artifact-viewer.component';
 import { CodeArtifactViewerComponent } from './components/plugins/code-artifact-viewer.component';
 import { MarkdownArtifactViewerComponent } from './components/plugins/markdown-artifact-viewer.component';
+import { SlideMiniatureModule } from './components/slides/slide-miniature.component';
 import { SlideDeckArtifactViewerComponent } from './components/plugins/slide-deck-artifact-viewer.component';
 import { SpreadsheetArtifactViewerComponent } from './components/plugins/spreadsheet-artifact-viewer.component';
 import { HtmlArtifactViewerComponent } from './components/plugins/html-artifact-viewer.component';
 import { SvgArtifactViewerComponent } from './components/plugins/svg-artifact-viewer.component';
+import { EChartsArtifactViewerComponent } from './components/plugins/echarts-artifact-viewer.component';
 import { ComponentArtifactViewerComponent } from './components/plugins/component-artifact-viewer.component';
 import { DataArtifactViewerComponent } from './components/plugins/data-artifact-viewer.component';
 import { MLExperimentResultsViewerComponent } from './components/plugins/ml-experiment-results-viewer.component';
@@ -121,6 +124,7 @@ import { QueryVersionDiffComponent } from './components/version-diff/query-versi
     SpreadsheetArtifactViewerComponent,
     HtmlArtifactViewerComponent,
     SvgArtifactViewerComponent,
+    EChartsArtifactViewerComponent,
     ComponentArtifactViewerComponent,
     DataArtifactViewerComponent,
     MLExperimentResultsViewerComponent,
@@ -155,6 +159,7 @@ import { QueryVersionDiffComponent } from './components/version-diff/query-versi
     ArtifactTransferDialogComponent,
     CommonModule,
     FormsModule,
+    MJChartsModule,
     MarkdownModule,
     CodeEditorModule,
     ComposerModule,
@@ -182,6 +187,7 @@ import { QueryVersionDiffComponent } from './components/version-diff/query-versi
     ArtifactVersionCompareComponent,
     GitDiffLinesViewComponent,
     DocsVersionDiffComponent,
+    SlideMiniatureModule,
     SlidesVersionDiffComponent,
     SpreadsheetVersionDiffComponent,
     ComponentVersionDiffComponent,
@@ -226,6 +232,7 @@ import { QueryVersionDiffComponent } from './components/version-diff/query-versi
     SpreadsheetArtifactViewerComponent,
     HtmlArtifactViewerComponent,
     SvgArtifactViewerComponent,
+    EChartsArtifactViewerComponent,
     ComponentArtifactViewerComponent,
     DataArtifactViewerComponent,
     MLExperimentResultsViewerComponent,

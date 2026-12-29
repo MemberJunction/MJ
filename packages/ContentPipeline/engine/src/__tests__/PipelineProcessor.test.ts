@@ -703,3 +703,287 @@ describe('PipelineProcessor — true per-run scope token across multiple records
         }
     });
 });
+
+@RegisterClass(BasePipelineStage, 'ProcTestSegmentStage')
+class ProcTestSegmentStage extends BasePipelineStage {
+    public readonly Name = 'ProcTestSegmentStage';
+    public readonly Entity: WorkingRecordEntity = 'Content Item';
+    public readonly StatusField = 'SegmentationStatus';
+    public async Run(record: WorkingRecord, context: StageContext): Promise<StageOutcome> {
+        return behaviour(record, context);
+    }
+}
+
+describe('PipelineProcessor — lease loss and concurrent owner fencing in persistChildren and sweepOrphans', () => {
+    it('prevents a lost-lease worker from sweeping a new owner live chunks after lease reassignment mid-commit', async () => {
+        const chunks = new Map<string, { ID: string; DeleteStatus: string | null; __mj_CreatedAt?: Date }>();
+        const parentSaves: Array<{ worker: string; status: string | null }> = [];
+        let activeWorker = 'w1';
+        let w1ChunksCommitted = 0;
+
+        const w1Controller = new AbortController();
+        const w2Controller = new AbortController();
+        let releaseW1BeforeSweep!: () => void;
+        const w1PauseBeforeSweep = new Promise<void>((resolve) => {
+            releaseW1BeforeSweep = resolve;
+        });
+
+        let w2ReadyToCommitSecond!: () => void;
+        const w2PauseAfterFirstChunk = new Promise<void>((resolve) => {
+            w2ReadyToCommitSecond = resolve;
+        });
+
+        let w1ReachedPause!: () => void;
+        const w1Paused = new Promise<void>((resolve) => {
+            w1ReachedPause = resolve;
+        });
+
+        let w2CommittedFirst!: () => void;
+        const w2FirstDone = new Promise<void>((resolve) => {
+            w2CommittedFirst = resolve;
+        });
+
+        const makeChunk = (id: string) => new WorkingRecord(new WorkingRecordIdentity('Content Item Chunk', `https://x.test/item#${id}`));
+
+        behaviour = async (rec, ctx) => {
+            const tag = ctx.Configuration.WorkerTag as string;
+            rec.AddChild(makeChunk(`${tag}-a`));
+            rec.AddChild(makeChunk(`${tag}-b`));
+            return Outcome.Complete();
+        };
+
+        let chunkTick = 1_000;
+        const makeStorageFor = (workerTag: string) => ({
+            Hydrator: () =>
+                ({
+                    Hydrate: async () => new WorkingRecord(new WorkingRecordIdentity('Content Item', 'https://x.test/item', 'ITEM-1')),
+                }) as unknown as WorkingRecordHydrator,
+            Committer: () =>
+                ({
+                    Commit: async (_rec: WorkingRecord, _field: string | null, status: string | null) => {
+                        parentSaves.push({ worker: workerTag, status });
+                        return { RecordID: 'ITEM-1', ColumnsWritten: ['SegmentationStatus'], Created: false };
+                    },
+                    CommitChild: async (child: WorkingRecord) => {
+                        const id = child.Identity.EphemeralID.split('#')[1];
+                        child.Identity.RecordID = id;
+                        chunks.set(id, { ID: id, DeleteStatus: null, __mj_CreatedAt: new Date(chunkTick++) });
+                        if (workerTag === 'w1') {
+                            w1ChunksCommitted++;
+                            if (w1ChunksCommitted === 2) {
+                                w1ReachedPause();
+                                await w1PauseBeforeSweep;
+                            }
+                        } else if (workerTag === 'w2' && id === 'w2-a') {
+                            w2CommittedFirst();
+                            await w2PauseAfterFirstChunk;
+                        }
+                        return { RecordID: id, ColumnsWritten: ['Text'], Created: true };
+                    },
+                }) as unknown as WorkingRecordCommitter,
+        });
+
+        const provider = {
+            EntityByName: () => ({ ID: 'E-CHUNK' }),
+            RunView: async (params: { EntityName: string }) => {
+                if (params.EntityName === 'MJ: Content Item Chunks') {
+                    return {
+                        Success: true,
+                        Results: [...chunks.values()].filter((c) => c.DeleteStatus === null).map((c) => ({ ...c })),
+                    };
+                }
+                return { Success: true, Results: [] };
+            },
+            GetEntityObject: async () => {
+                let loadedId = '';
+                const obj = {
+                    DeleteStatus: null as string | null,
+                    InnerLoad: async (ck: { KeyValuePairs: { Value: string }[] }) => {
+                        loadedId = ck.KeyValuePairs[0].Value;
+                        return chunks.has(loadedId);
+                    },
+                    Save: async () => {
+                        const row = chunks.get(loadedId);
+                        if (row) {
+                            row.DeleteStatus = obj.DeleteStatus;
+                        }
+                        return true;
+                    },
+                };
+                return obj;
+            },
+        };
+
+        const procW1 = new PipelineProcessor({ Stages: ['ProcTestSegmentStage'], IsTest: false, Configuration: { WorkerTag: 'w1' } }, makeStorageFor('w1'));
+        const procW2 = new PipelineProcessor({ Stages: ['ProcTestSegmentStage'], IsTest: false, Configuration: { WorkerTag: 'w2' } }, makeStorageFor('w2'));
+
+        // W1 starts and commits both c1a and c1b, then pauses right before sweepOrphans.
+        const w1Promise = procW1.ProcessRecord(
+            { EntityID: 'E1', RecordID: 'ITEM-1', DeliveryID: 'del-w1' },
+            { Provider: provider as never, ContextUser: {} as never, DeliveryID: 'del-w1', Signal: w1Controller.signal },
+        );
+        await w1Paused;
+
+        // Lease reassigned to W2 -> W1's signal aborts; W2 commits its first chunk c2a.
+        activeWorker = 'w2';
+        w1Controller.abort('LeaseLost');
+        const w2Promise = procW2.ProcessRecord(
+            { EntityID: 'E1', RecordID: 'ITEM-1', DeliveryID: 'del-w2' },
+            { Provider: provider as never, ContextUser: {} as never, DeliveryID: 'del-w2', Signal: w2Controller.signal },
+        );
+        await w2FirstDone;
+
+        // Resume W1 while W2 holds c2a live: W1 must NOT sweep c2a or commit parent.
+        releaseW1BeforeSweep();
+        const w1Result = await w1Promise;
+        expect(w1Result.Status).toBe('Failed');
+        expect(chunks.get('w2-a')?.DeleteStatus).toBeNull();
+
+        // Resume W2 to commit c2b, sweep W1's superseded chunks, and complete the parent item.
+        w2ReadyToCommitSecond();
+        const w2Result = await w2Promise;
+        expect(w2Result.Status).toBe('Succeeded');
+        expect(activeWorker).toBe('w2');
+
+        // Completed item must retain W2's complete live chunk set (both w2-a and w2-b live).
+        expect(chunks.get('w2-a')?.DeleteStatus).toBeNull();
+        expect(chunks.get('w2-b')?.DeleteStatus).toBeNull();
+        expect(chunks.get('w1-a')?.DeleteStatus).toBe('Pending');
+        expect(chunks.get('w1-b')?.DeleteStatus).toBe('Pending');
+        expect(parentSaves).toEqual([{ worker: 'w2', status: 'Complete' }]);
+    });
+
+    it('halts remaining child commits and Sync orphan deletion when lease is lost mid-persistChildren', async () => {
+        const controller = new AbortController();
+        const committedChildren: string[] = [];
+        const markedForDelete: string[] = [];
+
+        behaviour = async (r) => {
+            r.SetExtension('Discover', 'walkStartedAt', new Date('2026-10-15T12:00:00Z'));
+            r.SetExtension('Discover', 'removed', ['https://x.test/removed']);
+            r.AddChild(new WorkingRecord(new WorkingRecordIdentity('Content Item', 'https://x.test/a')));
+            r.AddChild(new WorkingRecord(new WorkingRecordIdentity('Content Item', 'https://x.test/b')));
+            r.AddChild(new WorkingRecord(new WorkingRecordIdentity('Content Item', 'https://x.test/c')));
+            return Outcome.Complete();
+        };
+
+        const midAbortStorage = {
+            Hydrator: () =>
+                ({
+                    Hydrate: async () => new WorkingRecord(new WorkingRecordIdentity('Content Source', 'https://x.test', 'SRC-1')),
+                }) as unknown as WorkingRecordHydrator,
+            Committer: () =>
+                ({
+                    Commit: commit,
+                    CommitChild: async (child: WorkingRecord) => {
+                        committedChildren.push(child.Identity.EphemeralID);
+                        if (committedChildren.length === 1) {
+                            controller.abort('LeaseLost');
+                        }
+                        return { RecordID: `ID-${committedChildren.length}`, ColumnsWritten: ['URL'], Created: true };
+                    },
+                }) as unknown as WorkingRecordCommitter,
+        };
+
+        const provider = {
+            EntityByName: () => ({ ID: 'E-ITEM' }),
+            RunView: async () => ({
+                Success: true,
+                Results: [
+                    { ID: 'I1', URL: 'https://x.test/a', __mj_CreatedAt: new Date('2026-10-15T10:00:00Z') },
+                    { ID: 'I2', URL: 'https://x.test/b', __mj_CreatedAt: new Date('2026-10-15T10:00:00Z') },
+                    { ID: 'I3', URL: 'https://x.test/c', __mj_CreatedAt: new Date('2026-10-15T10:00:00Z') },
+                    { ID: 'I4', URL: 'https://x.test/orphan', __mj_CreatedAt: new Date('2026-10-15T10:00:00Z') },
+                ],
+            }),
+            GetEntityObject: async () => ({
+                InnerLoad: async (ck: { KeyValuePairs: { Value: string }[] }) => {
+                    markedForDelete.push(ck.KeyValuePairs[0].Value);
+                    return true;
+                },
+                Save: async () => true,
+            }),
+        };
+
+        const proc = new PipelineProcessor(
+            { Stages: ['ProcTestSourceStage'], IsTest: false, Configuration: { Mode: 'Sync' } },
+            midAbortStorage,
+        );
+        const result = await proc.ProcessRecord(
+            { EntityID: 'E1', RecordID: 'SRC-1', DeliveryID: 'del-sync' },
+            { Provider: provider as never, ContextUser: {} as never, DeliveryID: 'del-sync', Signal: controller.signal },
+        );
+
+        expect(result.Status).toBe('Failed');
+        expect(committedChildren).toEqual(['https://x.test/a']);
+        expect(markedForDelete).toEqual([]);
+        expect(commit).not.toHaveBeenCalled();
+    });
+
+    it('fences supersededChunks against concurrent newer chunks, whatever the parent row version', async () => {
+        const marked: string[] = [];
+        const liveChunks = [
+            { ID: 'OLD-1', __mj_CreatedAt: new Date('2026-10-15T10:00:00.000Z') },
+            { ID: 'W1-1', __mj_CreatedAt: new Date('2026-10-15T12:00:00.000Z') },
+            { ID: 'W2-NEWER', __mj_CreatedAt: new Date('2026-10-15T12:00:01.000Z') },
+        ];
+        let parentUpdatedAt = new Date('2026-10-15T11:00:00.000Z');
+
+        behaviour = async (rec) => {
+            rec.AddChild(new WorkingRecord(new WorkingRecordIdentity('Content Item Chunk', 'https://x.test/item#0')));
+            return Outcome.Complete();
+        };
+
+        const makeEnv = (hydratedUpdatedAt: Date) => ({
+            storage: {
+                Hydrator: () =>
+                    ({
+                        Hydrate: async () => {
+                            const rec = new WorkingRecord(new WorkingRecordIdentity('Content Item', 'https://x.test/item', 'ITEM-FENCE'));
+                            rec.SetExtension('Pipeline', 'hydratedUpdatedAt', hydratedUpdatedAt.getTime());
+                            return rec;
+                        },
+                    }) as unknown as WorkingRecordHydrator,
+                Committer: () =>
+                    ({
+                        Commit: async () => ({ RecordID: 'ITEM-FENCE', ColumnsWritten: ['SegmentationStatus'], Created: false }),
+                        CommitChild: async (child: WorkingRecord) => {
+                            child.Identity.RecordID = 'W1-1';
+                            return { RecordID: 'W1-1', ColumnsWritten: ['Text'], Created: true };
+                        },
+                    }) as unknown as WorkingRecordCommitter,
+            },
+            provider: {
+                EntityByName: () => ({ ID: 'E-CHUNK' }),
+                RunView: async (params: { EntityName: string }) => {
+                    if (params.EntityName === 'MJ: Content Items') {
+                        return { Success: true, Results: [{ ID: 'ITEM-FENCE', __mj_UpdatedAt: parentUpdatedAt }] };
+                    }
+                    return { Success: true, Results: liveChunks };
+                },
+                GetEntityObject: async () => ({
+                    DeleteStatus: null as string | null,
+                    InnerLoad: async (ck: { KeyValuePairs: { Value: string }[] }) => {
+                        marked.push(ck.KeyValuePairs[0].Value);
+                        return true;
+                    },
+                    Save: async () => true,
+                }),
+            },
+        });
+
+        // 1. Parent row still matches hydratedUpdatedAt: OLD-1 is swept, W2-NEWER is spared by timestamp fence.
+        const env1 = makeEnv(new Date('2026-10-15T11:00:00.000Z'));
+        const proc1 = new PipelineProcessor({ Stages: ['ProcTestSegmentStage'], IsTest: false, Configuration: {} }, env1.storage);
+        await proc1.ProcessRecord(ref(), { Provider: env1.provider as never, ContextUser: {} as never });
+        expect(marked).toEqual(['OLD-1']);
+
+        // 2. The parent row was updated since hydration: the replaced chunk is still swept, the newer one still spared.
+        marked.length = 0;
+        parentUpdatedAt = new Date('2026-10-15T12:05:00.000Z');
+        const env2 = makeEnv(new Date('2026-10-15T11:00:00.000Z'));
+        const proc2 = new PipelineProcessor({ Stages: ['ProcTestSegmentStage'], IsTest: false, Configuration: {} }, env2.storage);
+        await proc2.ProcessRecord(ref(), { Provider: env2.provider as never, ContextUser: {} as never });
+        expect(marked).toEqual(['OLD-1']);
+    });
+});

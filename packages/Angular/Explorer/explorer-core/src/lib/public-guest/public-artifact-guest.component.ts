@@ -1,6 +1,6 @@
 import { ChangeDetectionStrategy, ChangeDetectorRef, Component, Input, OnDestroy, OnInit, inject } from '@angular/core';
 import { ActivatedRoute } from '@angular/router';
-import { GuestFrozenProvenanceItem, MJArtifactVersionEntity } from '@memberjunction/core-entities';
+import { MapGuestSnapshotDecisions, GuestFrozenProvenanceItem, MJArtifactVersionEntity } from '@memberjunction/core-entities';
 import { GraphQLDataProvider } from '@memberjunction/graphql-dataprovider';
 import { BaseAngularComponent } from '@memberjunction/ng-base-types';
 import { Subscription } from 'rxjs';
@@ -18,47 +18,7 @@ export interface PreVerifiedFrozenSnapshotEntry {
 export function BuildPreVerifiedFrozenSnapshotsMap(
   items?: ReadonlyArray<GuestFrozenProvenanceItem> | null,
 ): Record<string, PreVerifiedFrozenSnapshotEntry> | null {
-  if (!items || items.length === 0) {
-    return null;
-  }
-  const map: Record<string, PreVerifiedFrozenSnapshotEntry> = {};
-  for (const item of items) {
-    const entry: PreVerifiedFrozenSnapshotEntry = {
-      Verified: Boolean(item.SnapshotVerified),
-      FrozenByUserName: item.FrozenByUserName || undefined,
-      FrozenAt: item.FrozenAt || undefined,
-    };
-    const exactKeys = [
-      item.TargetID,
-      item.BlockID,
-      item.LiveTableID,
-      item.RegionID,
-      item.SlideID && item.RegionID ? `${item.SlideID}:${item.RegionID}` : undefined,
-    ];
-    for (const rawKey of exactKeys) {
-      const key = typeof rawKey === 'string' ? rawKey.trim() : '';
-      if (key) {
-        const existing = map[key];
-        map[key] = existing
-          ? {
-              ...entry,
-              Verified: existing.Verified && entry.Verified,
-            }
-          : entry;
-      }
-    }
-    const slideKey = typeof item.SlideID === 'string' ? item.SlideID.trim() : '';
-    if (slideKey) {
-      const existingSlide = map[slideKey];
-      map[slideKey] = existingSlide
-        ? {
-            ...entry,
-            Verified: existingSlide.Verified && entry.Verified,
-          }
-        : entry;
-    }
-  }
-  return Object.keys(map).length > 0 ? map : null;
+  return MapGuestSnapshotDecisions(items);
 }
 
 /**

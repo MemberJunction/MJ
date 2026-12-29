@@ -277,6 +277,26 @@ export function BuildDataMarkdown(spec: VideoGenerationSpec): string {
   const snapshot = spec?.DataSnapshot;
   const lines: string[] = [];
 
+  const hasInlineValues = Boolean(
+    snapshot?.Inline &&
+      typeof snapshot.Inline === 'object' &&
+      Object.keys(snapshot.Inline).length > 0,
+  );
+  const hasFileSnapshot = Boolean(typeof snapshot?.FileID === 'string' && snapshot.FileID.trim().length > 0);
+  const hasCapturedData = Boolean(
+    hasInlineValues || hasFileSnapshot || (Array.isArray(snapshot?.Sources) && snapshot.Sources.length > 0),
+  );
+
+  // Place sharing notice BEFORE captured values so authors see it before reading or sharing (L2).
+  if (hasCapturedData) {
+    lines.push(
+      hasInlineValues
+        ? '> **Sharing notice:** This production embeds author-captured data values in the rendered video and Data tab. Anyone this artifact is shared with will see these captured values regardless of their own database or query permissions.'
+        : '> **Sharing notice:** This production references an author-captured data snapshot (file-backed) used to render the video. Anyone this artifact is shared with will see the captured data regardless of their own database or query permissions.',
+    );
+    lines.push('');
+  }
+
   lines.push('## Data Bindings');
   lines.push('');
   if (bindings.length > 0) {

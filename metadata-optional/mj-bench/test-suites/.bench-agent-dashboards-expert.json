@@ -1,0 +1,96 @@
+{
+  "fields": {
+    "Name": "MJ Bench — Dashboards Expert",
+    "Description": "Canonical MJ Bench v1.0 suite for Dashboards Expert (Platform and Builder Agents, targetId: agent-dashboards-expert).",
+    "Status": "Active",
+    "RubricID": "@lookup:MJ: Rubrics.Name=MJ Bench Technical Output",
+    "Configuration": {
+      "schemaVersion": 1,
+      "mjBenchTargetId": "agent-dashboards-expert",
+      "mjBenchVersion": "1.0.0",
+      "execution": {
+        "defaultTrials": 2,
+        "maxConcurrency": 2,
+        "failFast": false,
+        "budgetCapUSD": 1.5
+      },
+      "gate": {
+        "minPassRate": 0.75,
+        "minPassAtK": {
+          "1": 0.5,
+          "2": 0.75
+        },
+        "maxMeanLatencyMS": 75000,
+        "maxCostPerRunUSD": 0.35,
+        "requireZeroGateFailures": true
+      },
+      "evalArchitect": {
+        "enabled": true,
+        "cadence": "manual",
+        "sourceRetentionDays": 30,
+        "targetCoverage": {
+          "goldenRatio": 0.5,
+          "regressionRatio": 0.3,
+          "adversarialRatio": 0.2
+        }
+      }
+    }
+  },
+  "primaryKey": {
+    "ID": "5713753C-21C5-4E0D-9F6E-F3A8F085F19A"
+  },
+  "relatedEntities": {
+    "MJ: Test Suite Tests": [
+      {
+        "fields": {
+          "SuiteID": "@parent:ID",
+          "TestID": "@lookup:MJ: Tests.Name=MJ Bench — Dashboards Expert — 01 KPI Spec and Tokens",
+          "Sequence": 1,
+          "Status": "Active",
+          "Configuration": {
+            "schemaVersion": 1,
+            "weight": 1,
+            "isGate": true,
+            "isAdvisory": false,
+            "cohort": "Active",
+            "tags": [
+              "mj-bench",
+              "mj-bench:agent-dashboards-expert",
+              "pillar-2",
+              "dashboards-expert",
+              "architecture"
+            ]
+          }
+        },
+        "primaryKey": {
+          "ID": "1C5D83E0-35A9-49E9-9804-A4F19A1EAA66"
+        }
+      },
+      {
+        "fields": {
+          "SuiteID": "@parent:ID",
+          "TestID": "@lookup:MJ: Tests.Name=MJ Bench — Dashboards Expert — 02 Drill-Down Filter Design",
+          "Sequence": 2,
+          "Status": "Active",
+          "Configuration": {
+            "schemaVersion": 1,
+            "weight": 1,
+            "isGate": true,
+            "isAdvisory": false,
+            "cohort": "Active",
+            "tags": [
+              "mj-bench",
+              "mj-bench:agent-dashboards-expert",
+              "pillar-2",
+              "dashboards-expert",
+              "ux"
+            ]
+          }
+        },
+        "primaryKey": {
+          "ID": "A473D742-2F4A-458D-88E2-5DEBF162E954"
+        }
+      }
+    ]
+  }
+}

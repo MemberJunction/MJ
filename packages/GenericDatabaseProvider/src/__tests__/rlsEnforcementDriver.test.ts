@@ -392,7 +392,7 @@ describe('Generic RLS Enforcement Orchestrator', () => {
                 EntityByName: (n: string) => EntityInfo | undefined;
                 ValidateUserProvidedSQLClause: () => boolean;
                 RunViewCore: (params: { EntityName: string }, contextUser?: UserInfo) => Promise<{ Success: boolean; ErrorMessage?: string }>;
-                readPermissionError: (entityInfo: EntityInfo, user: UserInfo) => string | null;
+                readPermissionError: (entityInfo: EntityInfo, user: UserInfo) => Error | null;
                 resolveDatasetItemScope: (
                     datasetName: string,
                     item: Record<string, unknown>,
@@ -426,7 +426,7 @@ describe('Generic RLS Enforcement Orchestrator', () => {
                 );
                 expect(sysRefusal.Refusal).toBeNull();
 
-                expect(mockProv.readPermissionError(indexEntity, ownerUser)).toMatch(/internal server-only entity/i);
+                expect(mockProv.readPermissionError(indexEntity, ownerUser)?.message).toMatch(/internal server-only entity/i);
                 expect(mockProv.readPermissionError(indexEntity, sysUser)).toBeNull();
 
                 const runViewResult = await mockProv.RunViewCore({ EntityName: indexEntity.Name }, ownerUser);

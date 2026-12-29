@@ -61,8 +61,12 @@ export class ArtifactPermissionService {
     /**
      * Load all explicit permissions for an artifact
      */
-    async LoadPermissions(artifactId: string, currentUser: UserInfo): Promise<ArtifactPermission[]> {
-        const rv = RunView.FromMetadataProvider(this.Provider);
+    async LoadPermissions(
+        artifactId: string,
+        currentUser: UserInfo,
+        provider?: IMetadataProvider
+    ): Promise<ArtifactPermission[]> {
+        const rv = RunView.FromMetadataProvider(provider ?? this.Provider);
         const result = await rv.RunView<MJArtifactPermissionEntity>({
             EntityName: 'MJ: Artifact Permissions',
             ExtraFilter: `ArtifactID='${artifactId}'`,
@@ -77,8 +81,12 @@ export class ArtifactPermissionService {
     }
 
     /** @deprecated Use {@link LoadPermissions}. */
-    async loadPermissions(artifactId: string, currentUser: UserInfo): Promise<ArtifactPermission[]> {
-        return this.LoadPermissions(artifactId, currentUser);
+    async loadPermissions(
+        artifactId: string,
+        currentUser: UserInfo,
+        provider?: IMetadataProvider
+    ): Promise<ArtifactPermission[]> {
+        return this.LoadPermissions(artifactId, currentUser, provider);
     }
 
     /**
@@ -89,27 +97,29 @@ export class ArtifactPermissionService {
         artifactId: string,
         userId: string,
         permission: 'read' | 'edit' | 'share',
-        currentUser: UserInfo
+        currentUser: UserInfo,
+        provider?: IMetadataProvider
     ): Promise<boolean> {
         // 1. Check ownership - owner has all permissions
-        const artifact = await this.getArtifact(artifactId, currentUser);
+        const artifact = await this.getArtifact(artifactId, currentUser, provider);
         if (artifact && UUIDsEqual(artifact.UserID, userId)) {
             return true;
         }
 
         // 2. Check explicit artifact permission
-        const explicit = await this.GetExplicitPermission(artifactId, userId, currentUser);
+        const explicit = await this.GetExplicitPermission(artifactId, userId, currentUser, provider);
         if (explicit) {
             return this.hasPermission(explicit, permission);
         }
 
         // 3. Check collection permission inheritance
-        const collections = await this.getArtifactCollections(artifactId, currentUser);
+        const collections = await this.getArtifactCollections(artifactId, currentUser, provider);
         for (const collection of collections) {
             const collectionPermission = await this.collectionPermissionService.checkPermission(
                 collection.CollectionID,
                 userId,
-                currentUser
+                currentUser,
+                provider
             );
 
             if (collectionPermission && this.hasCollectionPermission(collectionPermission, permission)) {
@@ -126,9 +136,10 @@ export class ArtifactPermissionService {
         artifactId: string,
         userId: string,
         permission: 'read' | 'edit' | 'share',
-        currentUser: UserInfo
+        currentUser: UserInfo,
+        provider?: IMetadataProvider
     ): Promise<boolean> {
-        return this.CheckPermission(artifactId, userId, permission, currentUser);
+        return this.CheckPermission(artifactId, userId, permission, currentUser, provider);
     }
 
     /**
@@ -137,9 +148,10 @@ export class ArtifactPermissionService {
     async GetExplicitPermission(
         artifactId: string,
         userId: string,
-        currentUser: UserInfo
+        currentUser: UserInfo,
+        provider?: IMetadataProvider
     ): Promise<ArtifactPermission | null> {
-        const rv = RunView.FromMetadataProvider(this.Provider);
+        const rv = RunView.FromMetadataProvider(provider ?? this.Provider);
         const result = await rv.RunView<MJArtifactPermissionEntity>({
             EntityName: 'MJ: Artifact Permissions',
             ExtraFilter: `ArtifactID='${artifactId}' AND UserID='${userId}'`,
@@ -158,9 +170,10 @@ export class ArtifactPermissionService {
     async getExplicitPermission(
         artifactId: string,
         userId: string,
-        currentUser: UserInfo
+        currentUser: UserInfo,
+        provider?: IMetadataProvider
     ): Promise<ArtifactPermission | null> {
-        return this.GetExplicitPermission(artifactId, userId, currentUser);
+        return this.GetExplicitPermission(artifactId, userId, currentUser, provider);
     }
 
     /**
@@ -246,13 +259,20 @@ export class ArtifactPermissionService {
         userId: string,
         permissions: ArtifactPermissionSet,
         sharedByUserId: string,
-        currentUser: UserInfo
-    ): Promise<MJArtifactPermissionEntity> {
-        const md = this.Provider;
+        currentUser: UserInfo,
+        provider?: IMetadataProvider,
+        shouldContinue?: () => boolean
+    ): Promise<MJArtifactPermissionEntity | null> {
+        const md = provider ?? this.Provider;
         const permission = await md.GetEntityObject<MJArtifactPermissionEntity>(
             'MJ: Artifact Permissions',
             currentUser
         );
+        // R11-M15: Re-verify caller context right before Save() so cancelled/closed/switched
+        // modals cannot persist a permission after awaiting GetEntityObject().
+        if (shouldContinue && !shouldContinue()) {
+            return null;
+        }
 
         permission.ArtifactID = artifactId;
         permission.UserID = userId;
@@ -275,9 +295,11 @@ export class ArtifactPermissionService {
         userId: string,
         permissions: ArtifactPermissionSet,
         sharedByUserId: string,
-        currentUser: UserInfo
-    ): Promise<MJArtifactPermissionEntity> {
-        return this.GrantPermission(artifactId, userId, permissions, sharedByUserId, currentUser);
+        currentUser: UserInfo,
+        provider?: IMetadataProvider,
+        shouldContinue?: () => boolean
+    ): Promise<MJArtifactPermissionEntity | null> {
+        return this.GrantPermission(artifactId, userId, permissions, sharedByUserId, currentUser, provider, shouldContinue);
     }
 
     /**
@@ -286,15 +308,30 @@ export class ArtifactPermissionService {
     async UpdatePermission(
         permissionId: string,
         permissions: ArtifactPermissionSet,
-        currentUser: UserInfo
+        currentUser: UserInfo,
+        provider?: IMetadataProvider,
+        expectedArtifactId?: string,
+        shouldContinue?: () => boolean
     ): Promise<boolean> {
-        const md = this.Provider;
+        const md = provider ?? this.Provider;
         const permission = await md.GetEntityObject<MJArtifactPermissionEntity>(
             'MJ: Artifact Permissions',
             currentUser
         );
+        if (shouldContinue && !shouldContinue()) {
+            return false;
+        }
 
-        await permission.Load(permissionId);
+        const loaded = await permission.Load(permissionId);
+        if (!loaded) {
+            return false;
+        }
+        if (shouldContinue && !shouldContinue()) {
+            return false;
+        }
+        if (expectedArtifactId && !UUIDsEqual(permission.ArtifactID, expectedArtifactId)) {
+            return false;
+        }
         permission.CanRead = permissions.canRead;
         permission.CanEdit = permissions.canEdit;
         permission.CanShare = permissions.canShare;
@@ -306,28 +343,55 @@ export class ArtifactPermissionService {
     async updatePermission(
         permissionId: string,
         permissions: ArtifactPermissionSet,
-        currentUser: UserInfo
+        currentUser: UserInfo,
+        provider?: IMetadataProvider,
+        expectedArtifactId?: string,
+        shouldContinue?: () => boolean
     ): Promise<boolean> {
-        return this.UpdatePermission(permissionId, permissions, currentUser);
+        return this.UpdatePermission(permissionId, permissions, currentUser, provider, expectedArtifactId, shouldContinue);
     }
 
     /**
      * Revoke explicit permission
      */
-    async RevokePermission(permissionId: string, currentUser: UserInfo): Promise<boolean> {
-        const md = this.Provider;
+    async RevokePermission(
+        permissionId: string,
+        currentUser: UserInfo,
+        provider?: IMetadataProvider,
+        expectedArtifactId?: string,
+        shouldContinue?: () => boolean
+    ): Promise<boolean> {
+        const md = provider ?? this.Provider;
         const permission = await md.GetEntityObject<MJArtifactPermissionEntity>(
             'MJ: Artifact Permissions',
             currentUser
         );
+        if (shouldContinue && !shouldContinue()) {
+            return false;
+        }
 
-        await permission.Load(permissionId);
+        const loaded = await permission.Load(permissionId);
+        if (!loaded) {
+            return false;
+        }
+        if (shouldContinue && !shouldContinue()) {
+            return false;
+        }
+        if (expectedArtifactId && !UUIDsEqual(permission.ArtifactID, expectedArtifactId)) {
+            return false;
+        }
         return await permission.Delete();
     }
 
     /** @deprecated Use {@link RevokePermission}. */
-    async revokePermission(permissionId: string, currentUser: UserInfo): Promise<boolean> {
-        return this.RevokePermission(permissionId, currentUser);
+    async revokePermission(
+        permissionId: string,
+        currentUser: UserInfo,
+        provider?: IMetadataProvider,
+        expectedArtifactId?: string,
+        shouldContinue?: () => boolean
+    ): Promise<boolean> {
+        return this.RevokePermission(permissionId, currentUser, provider, expectedArtifactId, shouldContinue);
     }
 
     /**
@@ -379,14 +443,24 @@ export class ArtifactPermissionService {
     /**
      * Check if user is owner of artifact
      */
-    async IsOwner(artifactId: string, userId: string, currentUser: UserInfo): Promise<boolean> {
-        const artifact = await this.getArtifact(artifactId, currentUser);
+    async IsOwner(
+        artifactId: string,
+        userId: string,
+        currentUser: UserInfo,
+        provider?: IMetadataProvider
+    ): Promise<boolean> {
+        const artifact = await this.getArtifact(artifactId, currentUser, provider);
         return artifact ? UUIDsEqual(artifact.UserID, userId) : false;
     }
 
     /** @deprecated Use {@link IsOwner}. */
-    async isOwner(artifactId: string, userId: string, currentUser: UserInfo): Promise<boolean> {
-        return this.IsOwner(artifactId, userId, currentUser);
+    async isOwner(
+        artifactId: string,
+        userId: string,
+        currentUser: UserInfo,
+        provider?: IMetadataProvider
+    ): Promise<boolean> {
+        return this.IsOwner(artifactId, userId, currentUser, provider);
     }
 
     /**
@@ -510,8 +584,12 @@ export class ArtifactPermissionService {
     /**
      * Helper: Get artifact record
      */
-    private async getArtifact(artifactId: string, currentUser: UserInfo): Promise<MJArtifactEntity | null> {
-        const rv = RunView.FromMetadataProvider(this.Provider);
+    private async getArtifact(
+        artifactId: string,
+        currentUser: UserInfo,
+        provider?: IMetadataProvider
+    ): Promise<MJArtifactEntity | null> {
+        const rv = RunView.FromMetadataProvider(provider ?? this.Provider);
         const result = await rv.RunView<MJArtifactEntity>({
             EntityName: 'MJ: Artifacts',
             ExtraFilter: `ID='${artifactId}'`,
@@ -531,9 +609,10 @@ export class ArtifactPermissionService {
      */
     private async getArtifactCollections(
         artifactId: string,
-        currentUser: UserInfo
+        currentUser: UserInfo,
+        provider?: IMetadataProvider
     ): Promise<MJCollectionArtifactEntity[]> {
-        const rv = RunView.FromMetadataProvider(this.Provider);
+        const rv = RunView.FromMetadataProvider(provider ?? this.Provider);
         const versionsRes = await rv.RunView<{ ID?: string | null }>({
             EntityName: 'MJ: Artifact Versions',
             ExtraFilter: `ArtifactID='${artifactId}'`,

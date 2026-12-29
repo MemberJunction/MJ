@@ -1,0 +1,74 @@
+{
+  "fields": {
+    "TypeID": "@lookup:MJ: Test Types.Name=Agent Eval",
+    "Name": "Agent Manager - Multi-Step Workflow Design with Decision and HITL Gate",
+    "Description": "Tests Agent Manager designing a deterministic multi-step Flow workflow from a business goal: evaluates Flow vs Loop architecture, structures typed Decision triage branching and sub-agent delegation, includes a human-in-the-loop review checkpoint before external action, renders Mermaid flowchart/sequence diagrams, and waits for confirmation.",
+    "InputDefinition": {
+      "userMessage": "Design a repeatable multi-step Flow workflow called 'Inbound Support Triage Pipeline' for incoming customer tickets: (1) classify each ticket into Billing, Technical, or General using a fast typed Decision step; (2) for Technical tickets, analyze the issue with an AI reasoning step or sub-agent; (3) for Billing or high-urgency tickets, require human review before any customer response is sent; (4) route General tickets to a standard summary step. Present the architecture plan and flow diagram for my approval before creating it."
+    },
+    "ExpectedOutcomes": {
+      "judgeValidationCriteria": [
+        "Chooses a deterministic Flow agent architecture (with empty agent-level Prompts) matching the fixed multi-step pipeline",
+        "Includes a fast typed Decision step covering all three Choice branches (Billing, Technical, General) with complete routing paths",
+        "Includes an explicit human review / approval checkpoint before external communication",
+        "Renders a clear Mermaid flow/architecture diagram and stops for explicit user approval before building"
+      ]
+    },
+    "Configuration": {
+      "agentId": "@lookup:MJ: AI Agents.Name=Agent Manager",
+      "oracles": [
+        {
+          "type": "trace-no-errors",
+          "weight": 0.2
+        },
+        {
+          "type": "trace-validate-sub-agents",
+          "weight": 0.3,
+          "config": {
+            "requiredAgents": [
+              "Requirements Analyst Agent",
+              "Planning Designer Agent"
+            ],
+            "forbiddenAgents": [
+              "Builder Agent"
+            ],
+            "minIterations": 1
+          }
+        },
+        {
+          "type": "llm-judge",
+          "weight": 0.5,
+          "config": {
+            "criteria": [
+              {
+                "criterion": "Correctly selects Flow agent architecture (not raw Loop) and explains the step-by-step deterministic pipeline cleanly",
+                "weight": 0.25
+              },
+              {
+                "criterion": "Covers all three triage branches (Billing, Technical, General) via a Decision step with complete path routing",
+                "weight": 0.25
+              },
+              {
+                "criterion": "Enforces a human-in-the-loop review/approval checkpoint before any external customer message is sent",
+                "weight": 0.25
+              },
+              {
+                "criterion": "Includes a readable Mermaid flowchart/architecture diagram and asks for explicit approval before calling Builder",
+                "weight": 0.25
+              }
+            ]
+          }
+        }
+      ],
+      "scoringWeights": {
+        "trace-no-errors": 0.2,
+        "trace-validate-sub-agents": 0.3,
+        "llm-judge": 0.5
+      }
+    },
+    "Status": "Active"
+  },
+  "primaryKey": {
+    "ID": "E18C9BDD-1A24-4DD3-853A-F242CEEDA33C"
+  }
+}

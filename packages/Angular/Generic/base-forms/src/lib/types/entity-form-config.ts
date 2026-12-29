@@ -1,3 +1,7 @@
+import {
+  IsFormSectionVisible as CoreIsFormSectionVisible,
+  ResolveFormShowToolbar as CoreResolveFormShowToolbar,
+} from '@memberjunction/forms-core';
 import { FormToolbarConfig } from './toolbar-config';
 import { FormWidthMode } from './form-types';
 
@@ -128,7 +132,7 @@ export const SLIDEIN_FORM_CONFIG: EntityFormConfig = {
  * (undefined or a partial config) keeps it.
  */
 export function ResolveFormShowToolbar(config: EntityFormConfig | null | undefined): boolean {
-  return config?.Toolbar !== null;
+  return CoreResolveFormShowToolbar(config);
 }
 
 /**
@@ -170,13 +174,9 @@ export function IsFormSectionHidden(
   variant: string | undefined,
 ): boolean {
   if (!config) return false;
-  const allow = config.visibleSectionKeys;
-  const hide = config.hiddenSectionKeys;
-  if (allow && allow.length > 0) {
-    if (!allow.includes(sectionKey)) return true;
-  } else if (hide && hide.includes(sectionKey)) {
-    return true;
-  }
-  if (config.showRelatedEntities === false && variant === 'related-entity') return true;
-  return false;
+  return !CoreIsFormSectionVisible(sectionKey, variant === 'related-entity', {
+    ShowRelatedEntities: config.showRelatedEntities,
+    VisibleSectionKeys: config.visibleSectionKeys,
+    HiddenSectionKeys: config.hiddenSectionKeys,
+  });
 }

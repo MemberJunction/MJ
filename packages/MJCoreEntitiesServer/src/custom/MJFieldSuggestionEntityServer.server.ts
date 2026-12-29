@@ -571,7 +571,7 @@ export class MJFieldSuggestionEntityServer extends MJFieldSuggestionEntity {
             return false;
         }
         const isSystemOrOwner =
-            WellKnownUserSource.Instance.IsSystemUser(contextUser) || contextUser?.Type === 'Owner';
+            WellKnownUserSource.Instance.IsSystemUser(contextUser) || Boolean(contextUser?.IsOwner);
         const isAuthor = Boolean(contextUser && this.UserID && UUIDsEqual(contextUser.ID, this.UserID));
         if (!isSystemOrOwner && !isAuthor) {
             this.recordDeleteDenied('Only the author or a system administrator may delete a field suggestion.');

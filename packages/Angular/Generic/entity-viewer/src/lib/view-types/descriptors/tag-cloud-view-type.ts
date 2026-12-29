@@ -2,7 +2,7 @@ import { Type } from '@angular/core';
 import { EntityFieldTSType, EntityInfo, IMetadataProvider } from '@memberjunction/core';
 import { RegisterClass } from '@memberjunction/global';
 import { BaseViewTypeDescriptor } from '../view-type.contracts';
-import { TagCloudViewRendererComponent } from '../renderers/tag-cloud-view-renderer.component';
+import { TagCloudDataRendererComponent } from '@memberjunction/ng-data-viewer';
 import { TagCloudViewPropSheetComponent } from '../renderers/tag-cloud-view-prop-sheet.component';
 
 /**
@@ -17,7 +17,7 @@ export class TagCloudViewType extends BaseViewTypeDescriptor {
   readonly Name = 'TagCloudViewType';
   readonly DisplayName = 'Tag Cloud';
   readonly Icon = 'fa-solid fa-tags';
-  readonly RendererComponent: Type<unknown> = TagCloudViewRendererComponent;
+  readonly RendererComponent: Type<unknown> = TagCloudDataRendererComponent;
   override readonly PropSheetComponent: Type<unknown> = TagCloudViewPropSheetComponent;
   override readonly RequiresAllRecords: boolean = true;
 

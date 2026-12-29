@@ -46,6 +46,7 @@ COPY docker/regression/scripts/open-apps.cjs ./docker/regression/scripts/open-ap
 COPY docker/regression/scripts/lib/open-apps-status.cjs ./docker/regression/scripts/lib/open-apps-status.cjs
 COPY docker/regression/scripts/lib/client-imports.cjs ./docker/regression/scripts/lib/client-imports.cjs
 COPY docker/regression/scripts/lib/app-package-pins.cjs ./docker/regression/scripts/lib/app-package-pins.cjs
+COPY docker/regression/scripts/lib/world-vars.mjs ./docker/regression/scripts/lib/world-vars.mjs
 COPY .github/scripts/lib/open-app-gaps.mjs ./.github/scripts/lib/open-app-gaps.mjs
 COPY metadata/entities/JSONType-interfaces/ ./metadata/entities/JSONType-interfaces/
 COPY metadata/prompts/templates/computer-use/_includes/ ./metadata/prompts/templates/computer-use/_includes/

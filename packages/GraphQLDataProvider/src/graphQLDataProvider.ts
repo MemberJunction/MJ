@@ -20,7 +20,7 @@ import { BaseEntity, BaseEntityEvent, IEntityDataProvider, IMetadataProvider, IR
          SearchEntityParams, EntitySearchResult, ScoredCandidate, RemoteOpInvokeOptions, RemoteOpResult, RemoteOpProgress,
          GetLocalTimeZone, TIME_ZONE_HEADER, ViewPropertyValues, ResolveMJAPIURL,
          GetEffectiveAlternateBaseViewName, TelemetryManager, GetDiagnosticContext, IsDiagnosticCaptureSuppressed,
-         CompositeFilter, ReadConstraintViolation, CoalescedCaller, SettleCoalescedBatch,
+         CompositeFilter, ReadConstraintViolation, CoalescedCaller, SettleCoalescedBatch, type ISAChildDiscoveryResult,
          DEFAULT_DATABASE_PLATFORM, ResolvePlatformKey, type DatabasePlatform } from "@memberjunction/core";
 import { MJGlobal, MJEventType, UUIDsEqual, NormalizeUUID, GetGlobalObjectStore, DeserializeValidationErrors } from "@memberjunction/global";
 import { MJQueryEntityExtended, MJUserViewEntityExtended, QueryEngine, ViewInfo } from '@memberjunction/core-entities'
@@ -6900,13 +6900,14 @@ export class GraphQLDataProvider extends ProviderBase implements IEntityDataProv
         entityInfo: EntityInfo,
         recordPKValue: string,
         contextUser?: UserInfo
-    ): Promise<{ ChildEntityName: string } | null> {
+    ): Promise<ISAChildDiscoveryResult | null> {
         if (!entityInfo.IsParentType) return null;
 
         const gql = `query FindISAChildEntity($EntityName: String!, $RecordID: String!) {
             FindISAChildEntity(EntityName: $EntityName, RecordID: $RecordID) {
                 Success
                 ChildEntityName
+                ChildAccessDenied
                 ErrorMessage
             }
         }`;
@@ -6917,6 +6918,9 @@ export class GraphQLDataProvider extends ProviderBase implements IEntityDataProv
                 RecordID: recordPKValue
             });
 
+            if (result?.FindISAChildEntity?.ChildAccessDenied) {
+                return { ChildEntityName: '', ChildAccessDenied: true };
+            }
             if (result?.FindISAChildEntity?.Success && result.FindISAChildEntity.ChildEntityName) {
                 return { ChildEntityName: result.FindISAChildEntity.ChildEntityName };
             }
@@ -6934,7 +6938,7 @@ export class GraphQLDataProvider extends ProviderBase implements IEntityDataProv
      * Calls the server-side FindISAChildEntities resolver via GraphQL.
      *
      * @param entityInfo The parent entity to check children for
-     * @param recordPKValue The primary key value to search for in child tables
+     * @param recordPKValue The primary key value to search for in child views
      * @param contextUser Optional context user (unused on client, present for interface parity)
      * @returns Array of child entity names found (empty if none)
      */
@@ -6942,13 +6946,14 @@ export class GraphQLDataProvider extends ProviderBase implements IEntityDataProv
         entityInfo: EntityInfo,
         recordPKValue: string,
         contextUser?: UserInfo
-    ): Promise<{ ChildEntityName: string }[]> {
+    ): Promise<ISAChildDiscoveryResult[]> {
         if (!entityInfo.IsParentType) return [];
 
         const gql = `query FindISAChildEntities($EntityName: String!, $RecordID: String!) {
             FindISAChildEntities(EntityName: $EntityName, RecordID: $RecordID) {
                 Success
                 ChildEntityNames
+                ChildAccessDenied
                 ErrorMessage
             }
         }`;
@@ -6959,10 +6964,21 @@ export class GraphQLDataProvider extends ProviderBase implements IEntityDataProv
                 RecordID: recordPKValue
             });
 
-            if (result?.FindISAChildEntities?.Success && result.FindISAChildEntities.ChildEntityNames) {
-                return result.FindISAChildEntities.ChildEntityNames.map(
-                    (name: string) => ({ ChildEntityName: name })
-                );
+            const payload = result?.FindISAChildEntities;
+            if (!payload) return [];
+
+            const entries: ISAChildDiscoveryResult[] = Array.isArray(payload.ChildEntityNames)
+                ? payload.ChildEntityNames
+                    .filter((name: unknown): name is string => typeof name === 'string' && name.length > 0)
+                    .map((name: string) => ({ ChildEntityName: name }))
+                : [];
+
+            if (payload.ChildAccessDenied) {
+                entries.push({ ChildEntityName: '', ChildAccessDenied: true });
+                return entries;
+            }
+            if (payload.Success) {
+                return entries;
             }
             return [];
         }

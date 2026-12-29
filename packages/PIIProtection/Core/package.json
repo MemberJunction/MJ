@@ -1,0 +1,34 @@
+{
+  "name": "@memberjunction/pii-protection",
+  "version": "6.3.0-edge.7",
+  "type": "module",
+  "description": "Standalone, zero-dependency, isomorphic TypeScript PII detection, redaction, reversible coreference-preserving pseudonymization, bounded-holdback streaming re-hydration, and structured payload scrubbing engine.",
+  "main": "dist/index.js",
+  "types": "dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "files": [
+    "/dist",
+    "README.md"
+  ],
+  "scripts": {
+    "build": "tsc",
+    "watch": "tsc --watch",
+    "test": "vitest run",
+    "test:watch": "vitest"
+  },
+  "author": "MemberJunction.com",
+  "license": "BUSL-1.1",
+  "devDependencies": {
+    "typescript": "^5.9.3",
+    "vitest": "^4.0.18"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/MemberJunction/MJ"
+  }
+}

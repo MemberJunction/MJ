@@ -1,3 +1,4 @@
+import { CreateWorkflowDraft } from '@memberjunction/workflow-studio-core';
 /**
  * Class-level specs for FlowAgentEditorComponent: what a step dropped from the palette starts as, and
  * the Decision model type the prompt picker filters on.
@@ -36,6 +37,10 @@ class TestFlowAgentEditor extends FlowAgentEditorComponent {
   public AddNode(event: FlowNodeAddedEvent): Promise<void> {
     return this.onNodeAdded(event);
   }
+
+  public Move(nodes: FlowNode[]): void { this.onNodesChanged(nodes); }
+  public Remove(node: FlowNode): void { this.onNodeRemoved(node); }
+  public AddAfter(node: FlowNode): Promise<void> { return this.onNodeQuickAddClicked(node); }
 
   public get Steps(): MJAIAgentStepEntity[] {
     return this.steps;
@@ -141,5 +146,43 @@ describe('FlowAgentEditorComponent — loading the Decision model type', () => {
     const modelTypes = requested.find(p => p.EntityName === 'MJ: AI Model Types');
     expect(modelTypes?.ExtraFilter).toBe("Name='Decision'");
     expect(requested.find(p => p.EntityName === 'MJ: AI Prompts')?.Fields).toEqual(['ID', 'Name', 'AIModelType', 'AIModelTypeID']);
+  });
+});
+
+describe('Draft-backed editor', () => {
+  it('adds, connects, moves and deletes draft nodes without obtaining entities or changing the supplied draft', async () => {
+    const editor = makeEditor();
+    const draft = CreateWorkflowDraft({ Name: 'ICF' });
+    editor.DraftDocument = draft;
+    const changed = vi.fn();
+    editor.DraftDocumentChange.subscribe(changed);
+    await editor.AddNode(dropped('Prompt'));
+    const first = editor.Nodes[0];
+    await editor.AddAfter(first);
+    expect(Object.keys(editor.DraftDocument.PathsByID)).toHaveLength(1);
+    editor.Move([{ ...first, Position: { X: 42, Y: 22 } }]);
+    expect(editor.DraftDocument.StepsByID[first.ID].PositionX).toBe(42);
+    editor.Remove(first);
+    expect(editor.DraftDocument.PathsByID).toEqual({});
+    expect(draft.StepsByID).toEqual({});
+    expect(editor.Steps).toEqual([]);
+    expect(changed).toHaveBeenCalledTimes(4);
+    await editor.Save();
+  });
+
+  it('updates presence and preview badges independently of draft changes', async () => {
+    const editor = makeEditor();
+    editor.DraftDocument = CreateWorkflowDraft({ Name: 'ICF' });
+    await editor.AddNode(dropped('Human'));
+    const id = editor.Nodes[0].ID;
+    editor.ActivePresenceStepID = id;
+    editor.PreviewStepStatuses = { [id]: 'pinned' };
+    expect(editor.Nodes[0].AgentPresent).toBe(true);
+    expect(editor.Nodes[0].Badges?.map(b => b.Value)).toEqual(['Agent Manager', 'pinned']);
+    editor.ActivePresenceStepID = null;
+    expect(editor.Nodes[0].AgentPresent).toBe(false);
+    editor.EditMode = false;
+    editor.Remove(editor.Nodes[0]);
+    expect(editor.Nodes).toHaveLength(1);
   });
 });

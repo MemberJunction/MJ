@@ -78,6 +78,7 @@ async function render(counts: KeyCounts) {
             provide: NavigationService,
             useValue: {
                 QueryParamChanged$: EMPTY,
+                ResourceReattached$: EMPTY,
                 ObserveTabQueryParams: () => EMPTY,
                 IsTabShowingResource: vi.fn(() => true),
                 UpdateTabQueryParams: vi.fn(),

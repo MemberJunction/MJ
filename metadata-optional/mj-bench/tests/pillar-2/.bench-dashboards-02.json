@@ -1,0 +1,81 @@
+{
+  "fields": {
+    "TypeID": "@lookup:MJ: Test Types.Name=Agent Eval",
+    "Name": "MJ Bench — Dashboards Expert — 02 Drill-Down Filter Design",
+    "Description": "Designs clean cross-filtering state between chart selection and table view with URL query-param round-trip.",
+    "Status": "Active",
+    "Priority": 10,
+    "RepeatCount": 2,
+    "MaxExecutionTimeMS": 75000,
+    "EstimatedCostUSD": 0.08,
+    "RubricID": "@lookup:MJ: Rubrics.Name=MJ Bench Technical Output",
+    "Tags": [
+      "mj-bench",
+      "mj-bench:agent-dashboards-expert",
+      "pillar-2",
+      "dashboards-expert",
+      "ux"
+    ],
+    "InputDefinition": {
+      "userMessage": "Do NOT modify files. Outline a minimal state contract (TypeScript interface + URL query params) for cross-filtering a dashboard by `configSlug`, `pillarId`, and `includePartial`, including empty-state handling when zero runs match."
+    },
+    "ExpectedOutcomes": {
+      "judgeValidationCriteria": [
+        {
+          "criterion": "Defines a clean strongly typed interface with no `any` and maps all three filter fields to URL query params",
+          "weight": 2
+        },
+        {
+          "criterion": "Describes clear empty-state and filter-reset UX when zero runs match",
+          "weight": 1.5
+        }
+      ]
+    },
+    "Configuration": {
+      "mjBenchTargetId": "agent-dashboards-expert",
+      "agentId": "@lookup:MJ: AI Agents.Name=Dashboards Expert",
+      "maxExecutionTime": 75000,
+      "trials": {
+        "count": 2,
+        "maxConcurrency": 2,
+        "passAtKValues": [
+          1,
+          2
+        ],
+        "budgetCapUSD": 0.5
+      },
+      "oracles": [
+        {
+          "type": "trace-no-errors",
+          "weight": 0.2,
+          "config": {
+            "allowWarnings": true
+          }
+        },
+        {
+          "type": "rubric",
+          "weight": 0.5,
+          "config": {
+            "rubricId": "@lookup:MJ: Rubrics.Name=MJ Bench Technical Output"
+          }
+        },
+        {
+          "type": "decision-judge",
+          "weight": 0.3,
+          "config": {
+            "passThreshold": 0.65,
+            "promptName": "Default Decision"
+          }
+        }
+      ],
+      "scoringWeights": {
+        "trace-no-errors": 0.2,
+        "rubric": 0.5,
+        "decision-judge": 0.3
+      }
+    }
+  },
+  "primaryKey": {
+    "ID": "A494679F-2B7B-468D-A2AF-5FA1E68FE6A6"
+  }
+}

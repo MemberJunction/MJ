@@ -1,3 +1,4 @@
+// @world-module core-mj/egress-recording-registration
 /**
  * Deterministic multi-entity domain seed fixtures for LiveKit Egress Audio/Track
  * Primitives (`LiveKitEgressService`) and Canonical MJStorage Recording Registration

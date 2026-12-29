@@ -573,3 +573,36 @@
     max-width: 400px;
   }
 }
+
+.vs-config-btn {
+  position: relative;
+}
+
+.vs-discovery-dot {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  background: var(--mj-brand-primary);
+  box-shadow: 0 0 0 2px var(--mj-bg-surface-card);
+  animation: vs-discovery-pulse 2s ease-in-out infinite;
+}
+
+@keyframes vs-discovery-pulse {
+  0%, 100% {
+    transform: scale(1);
+    opacity: 1;
+  }
+  50% {
+    transform: scale(1.25);
+    opacity: 0.72;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .vs-discovery-dot {
+    animation: none;
+  }
+}

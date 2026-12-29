@@ -113,10 +113,25 @@ export class MediaAccessKeyManager extends BaseSingleton<MediaAccessKeyManager> 
 
   /**
    * Mints a signed upload staging token for a user, expiring after `ttlMinutes` (default 10 minutes).
+   * When `maxBytes` is provided, the upload-stage route enforces that ceiling before and during body read.
    */
-  public SignUpload(userId: string, ttlMinutes: number = 10): { Token: string; ExpiresAt: Date } {
+  public SignUpload(
+    userId: string,
+    ttlMinutes: number = 10,
+    maxBytes?: number,
+  ): { Token: string; ExpiresAt: Date } {
     this.ensureSecret();
-    const claims = { fileId: '*', userId, typ: MEDIA_UPLOAD_ACCESS_TOKEN_TYPE };
+    const claims: { fileId: string; userId: string; typ: typeof MEDIA_UPLOAD_ACCESS_TOKEN_TYPE; maxBytes?: number } = {
+      fileId: '*',
+      userId,
+      typ: MEDIA_UPLOAD_ACCESS_TOKEN_TYPE,
+    };
+    if (maxBytes !== undefined) {
+      if (!Number.isFinite(maxBytes) || maxBytes <= 0) {
+        throw new Error('maxBytes must be a positive finite number');
+      }
+      claims.maxBytes = Math.floor(maxBytes);
+    }
     const expiresInSeconds = Math.floor(ttlMinutes * 60);
     const token = jwt.sign(claims, this.secret, { algorithm: 'HS256', expiresIn: expiresInSeconds });
     const expiresAt = new Date(Date.now() + expiresInSeconds * 1000);
@@ -124,9 +139,9 @@ export class MediaAccessKeyManager extends BaseSingleton<MediaAccessKeyManager> 
   }
 
   /**
-   * Verifies an upload staging token.
+   * Verifies an upload staging token, returning its bound `MaxBytes` cap when present.
    */
-  public VerifyUpload(token: string): { Valid: boolean; UserId?: string; Error?: string } {
+  public VerifyUpload(token: string): { Valid: boolean; UserId?: string; MaxBytes?: number; Error?: string } {
     this.ensureSecret();
     try {
       const decoded = jwt.verify(token, this.secret, { algorithms: ['HS256'] });
@@ -135,6 +150,17 @@ export class MediaAccessKeyManager extends BaseSingleton<MediaAccessKeyManager> 
         (decoded as { typ?: unknown }).typ === MEDIA_UPLOAD_ACCESS_TOKEN_TYPE &&
         typeof (decoded as { userId?: unknown }).userId === 'string'
       ) {
+        const rawMaxBytes = (decoded as { maxBytes?: unknown }).maxBytes;
+        if (rawMaxBytes !== undefined) {
+          if (typeof rawMaxBytes !== 'number' || !Number.isFinite(rawMaxBytes) || rawMaxBytes <= 0) {
+            return { Valid: false, Error: 'Invalid maxBytes claim in upload token' };
+          }
+          return {
+            Valid: true,
+            UserId: (decoded as { userId: string }).userId,
+            MaxBytes: Math.floor(rawMaxBytes),
+          };
+        }
         return { Valid: true, UserId: (decoded as { userId: string }).userId };
       }
       return { Valid: false, Error: 'Invalid token payload format or claim mismatch' };
