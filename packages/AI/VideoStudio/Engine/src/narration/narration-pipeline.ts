@@ -376,7 +376,17 @@ async function synthesizeAndStoreLine(
     options: NarrationOptions,
     clips: NarrationClip[],
     issues: NarrationIssue[],
-): Promise<{ TerminalStorageFailure: boolean; CachedStem?: CachedNarrationStem }> {
+): Promise<{ TerminalStorageFailure: boolean; Cancelled?: boolean; CachedStem?: CachedNarrationStem }> {
+    if (options.CancellationToken?.aborted) {
+        issues.push({
+            Code: 'Cancelled',
+            Severity: 'Error',
+            LineKey: line.Key,
+            BeatKey: line.BeatKey,
+            Message: `Narration synthesis cancelled before line "${line.Key}".`,
+        });
+        return { TerminalStorageFailure: false, Cancelled: true };
+    }
     const requestedSpeed =
         typeof options.Speed === 'number' && Number.isFinite(options.Speed) && options.Speed > 0
             ? options.Speed
@@ -397,14 +407,19 @@ async function synthesizeAndStoreLine(
     });
 
     if (!runResult.Success || !runResult.SpeechResult) {
+        const isCancelled = Boolean(options.CancellationToken?.aborted);
         issues.push({
-            Code: 'SynthesisFailed',
+            Code: isCancelled ? 'Cancelled' : 'SynthesisFailed',
             Severity: 'Error',
             LineKey: line.Key,
             BeatKey: line.BeatKey,
-            Message: runResult.ErrorMessage ?? `TTS synthesis failed for narration line "${line.Key}".`,
+            Message:
+                runResult.ErrorMessage ??
+                (isCancelled
+                    ? `TTS synthesis was cancelled for narration line "${line.Key}".`
+                    : `TTS synthesis failed for narration line "${line.Key}".`),
         });
-        return { TerminalStorageFailure: false };
+        return { TerminalStorageFailure: false, Cancelled: isCancelled };
     }
 
     const speechResult = runResult.SpeechResult;
@@ -633,6 +648,21 @@ export async function RunNarrationPipeline(
     let cacheHits = 0;
     let synthesizedCount = 0;
 
+    if (options.CancellationToken?.aborted) {
+        issues.push({
+            Code: 'Cancelled',
+            Severity: 'Error',
+            Message: 'Narration pipeline was cancelled before starting.',
+        });
+        return {
+            Spec: specCopy,
+            Clips: clips,
+            Issues: issues,
+            CacheHits: cacheHits,
+            SynthesizedCount: synthesizedCount,
+        };
+    }
+
     if (options.RequireDurableStorage) {
         const storageStatus = await VerifyDurableStorageAvailable({
             StorageAccountID: options.StorageAccountID,
@@ -675,6 +705,22 @@ export async function RunNarrationPipeline(
     let anyNeedsSynthesis = false;
 
     for (const line of narration.Script) {
+        if (options.CancellationToken?.aborted) {
+            issues.push({
+                Code: 'Cancelled',
+                Severity: 'Error',
+                LineKey: line.Key,
+                BeatKey: line.BeatKey,
+                Message: `Narration pipeline cancelled while preparing line "${line.Key}".`,
+            });
+            return {
+                Spec: specCopy,
+                Clips: clips,
+                Issues: issues,
+                CacheHits: cacheHits,
+                SynthesizedCount: synthesizedCount,
+            };
+        }
         const { spokenText, unresolvedKeys } = resolveSpokenText(line.Text, options.BindingText);
         if (unresolvedKeys.length > 0 || spokenText === undefined) {
             preparedEntries.push({ Line: line, UnresolvedKeys: unresolvedKeys });
@@ -730,7 +776,19 @@ export async function RunNarrationPipeline(
     }
 
     // ponytail: one line at a time; run a small pool if narration time matters
+    let cancelledMidRun = false;
     for (const entry of preparedEntries) {
+        if (options.CancellationToken?.aborted) {
+            cancelledMidRun = true;
+            issues.push({
+                Code: 'Cancelled',
+                Severity: 'Error',
+                LineKey: entry.Line.Key,
+                BeatKey: entry.Line.BeatKey,
+                Message: `Narration pipeline cancelled before line "${entry.Line.Key}".`,
+            });
+            break;
+        }
         if (entry.UnresolvedKeys.length > 0 || !entry.Normalized || !entry.Digest) {
             issues.push({
                 Code: 'UnresolvedPlaceholder',
@@ -760,6 +818,17 @@ export async function RunNarrationPipeline(
             if (cachedOutcome.TerminalStorageFailure) {
                 break;
             }
+            if (options.CancellationToken?.aborted) {
+                cancelledMidRun = true;
+                issues.push({
+                    Code: 'Cancelled',
+                    Severity: 'Error',
+                    LineKey: entry.Line.Key,
+                    BeatKey: entry.Line.BeatKey,
+                    Message: `Narration pipeline cancelled after cached line "${entry.Line.Key}".`,
+                });
+                break;
+            }
             continue;
         }
 
@@ -780,6 +849,19 @@ export async function RunNarrationPipeline(
             if (options.StemCache) {
                 await options.StemCache.Set(entry.Digest, synthOutcome.CachedStem);
             }
+        }
+        if (synthOutcome.Cancelled || options.CancellationToken?.aborted) {
+            cancelledMidRun = true;
+            if (!synthOutcome.Cancelled) {
+                issues.push({
+                    Code: 'Cancelled',
+                    Severity: 'Error',
+                    LineKey: entry.Line.Key,
+                    BeatKey: entry.Line.BeatKey,
+                    Message: `Narration pipeline cancelled after synthesizing line "${entry.Line.Key}".`,
+                });
+            }
+            break;
         }
         if (synthOutcome.TerminalStorageFailure) {
             // Stop paid TTS synthesis for subsequent lines after a definitive storage denial (R9-M8).
@@ -806,7 +888,7 @@ export async function RunNarrationPipeline(
 
     let captionsVtt: string | undefined;
     let captionsFileId: string | undefined;
-    if (specCopy.Audio.Captions !== 'None') {
+    if (!cancelledMidRun && !options.CancellationToken?.aborted && specCopy.Audio.Captions !== 'None') {
         captionsVtt = BuildWebVtt(
             fitResult.Lines.map((l) => ({ ...l, Text: spokenByLineKey.get(l.Key) ?? l.Text })),
         );

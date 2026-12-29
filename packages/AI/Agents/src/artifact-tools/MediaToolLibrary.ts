@@ -81,6 +81,8 @@ export interface MediaRenditionToolRequest {
     Provider: IMetadataProvider;
     AgentRunID?: string;
     AgentName?: string;
+    /** Optional cancellation signal propagated from the owning agent run or host caller. */
+    CancellationToken?: AbortSignal;
 }
 
 /** Structured receipt returned by {@link IMediaToolRuntimeHost.RequestRendition}. */
@@ -866,6 +868,14 @@ export class MediaToolLibrary extends BaseArtifactToolLibrary {
             };
         }
 
+        if (context.cancellationToken?.aborted) {
+            return {
+                success: false,
+                data: { Queued: false, Status: 'Cancelled', Message: 'Media rendition request was cancelled before starting.' },
+                errorMessage: 'Media rendition request was cancelled before starting.',
+            };
+        }
+
         // Enforce Brand Kit selection policy BEFORE spending when host supplies Brand Kit lookup
         if (host.ResolveBrandKits) {
             const companyId = spec.MediaKind === 'video' ? spec.Video.CompanyID?.trim() || undefined : undefined;
@@ -876,6 +886,13 @@ export class MediaToolLibrary extends BaseArtifactToolLibrary {
                 ContextUser: context.contextUser,
                 Provider: context.provider,
             });
+            if (context.cancellationToken?.aborted) {
+                return {
+                    success: false,
+                    data: { Queued: false, Status: 'Cancelled', Message: 'Media rendition request was cancelled before dispatching.' },
+                    errorMessage: 'Media rendition request was cancelled before dispatching.',
+                };
+            }
             const policy = ResolveMediaBrandKitPolicy(activeKits, spec.BrandKitID ?? null);
             if (policy.Mode === 'selection-required') {
                 return {
@@ -905,6 +922,7 @@ export class MediaToolLibrary extends BaseArtifactToolLibrary {
             Provider: context.provider,
             AgentRunID: context.agentRunId,
             AgentName: context.agentName,
+            ...(context.cancellationToken ? { CancellationToken: context.cancellationToken } : {}),
         });
 
         const { UpdatedSpec, ...receipt } = outcome;

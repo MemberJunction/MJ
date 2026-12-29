@@ -205,6 +205,7 @@ export * from './generation/generation-policy.js';
 export * from './generation/generation-screen.js';
 export * from './generation/generate-assets.js';
 export * from './image/image-production-engine.js';
+export * from './media/media-restricted-data.js';
 export * from './media/media-tool-runtime-host.js';
 
 export {

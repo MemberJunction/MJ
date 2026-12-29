@@ -76,6 +76,10 @@ import {
     ReadStoredFileWithType,
     StoreFile,
 } from '../storage.js';
+import {
+    ResolveMediaRenditionDataRestriction,
+    type MediaDataRestrictionAssessment,
+} from '../media/media-restricted-data.js';
 
 /** Maximum number of image variants generated in a single turn. */
 export const MAX_IMAGE_VARIANTS_PER_TURN = 4; // Caps single-turn fan-out spend while supporting multi-variant galleries
@@ -230,6 +234,8 @@ export interface ImageProductionRequest {
     ContainsRestrictedData?: boolean;
     /** Optional serialized entitlement policy stored in `MJ: Artifact Renditions.DataPolicyJSON`. */
     DataPolicyJSON?: string;
+    /** Optional precomputed data-restriction provenance assessment recorded in `EvidenceJSON`. */
+    DataRestrictionAssessment?: MediaDataRestrictionAssessment;
     /** Bypass idempotent rendition reuse and force a fresh model call. */
     ForceRegenerate?: boolean;
     /** Optional custom runner override (defaults to `new AIImageGenerationRunner()`). */
@@ -242,6 +248,8 @@ export interface ImageProductionRequest {
 export interface ProducedImageVariantSummary {
     Variant: ImageVariantSpec;
     RenditionID?: string;
+    /** Actual persisted or preserved `MJ: Artifact Renditions.Status` for this variant. */
+    RenditionStatus?: MJArtifactRenditionEntity['Status'];
     FileID: string;
     RecipeKey: string;
     InputDigest: string;
@@ -295,6 +303,17 @@ interface ExistingRenditionProjection {
     SizeBytes?: number | null;
     ActualCost?: number | null;
     EvidenceJSON?: string | null;
+}
+
+interface UpsertImageRenditionOutcome {
+    RenditionID: string;
+    FileID: string;
+    Status: MJArtifactRenditionEntity['Status'];
+    Format: ImageOutputFormat;
+    Width: number;
+    Height: number;
+    SizeBytes: number;
+    PreservedPublished: boolean;
 }
 
 type BrandKitLoadOutcome = {
@@ -1108,20 +1127,17 @@ export class ImageProductionEngine extends BaseSingleton<ImageProductionEngine> 
             return { Index: index, RecipeKey: recipeKey, InputDigest: inputDigest };
         });
 
+        const cachedBySlotIndex = new Map<number, ExistingRenditionProjection & { FileID: string }>();
         if (request.SourceArtifactVersionID && !request.ForceRegenerate) {
             try {
-                const cachedResult = await this.tryReuseCachedRenditions({
-                    request,
-                    specCopy,
+                const lookedUp = await this.lookupCachedRenditionSlots({
+                    versionId: request.SourceArtifactVersionID,
                     slotSpecs,
-                    policy,
-                    resolvedBrandKitId,
-                    resolvedBrandKitVersionId,
-                    editMode,
+                    contextUser: request.ContextUser,
                     provider,
                 });
-                if (cachedResult) {
-                    return cachedResult;
+                for (const [idx, row] of lookedUp.entries()) {
+                    cachedBySlotIndex.set(idx, row);
                 }
             } catch (err) {
                 return {
@@ -1135,7 +1151,28 @@ export class ImageProductionEngine extends BaseSingleton<ImageProductionEngine> 
             }
         }
 
-        // 4. Execute frontier image generation or edit via AIImageGenerationRunner
+        const missingSlots = slotSpecs.filter((slot) => !cachedBySlotIndex.has(slot.Index));
+        if (missingSlots.length === 0) {
+            return this.buildAllCachedResult({
+                request,
+                specCopy,
+                slotSpecs,
+                cachedBySlotIndex,
+                policy,
+                resolvedBrandKitId,
+                resolvedBrandKitVersionId,
+                editMode,
+            });
+        }
+
+        // 4. Execute frontier image generation or edit ONLY for missing slots via AIImageGenerationRunner
+        if (request.CancellationToken?.aborted) {
+            return {
+                ...this.buildFailure(specCopy, 'Image production was cancelled before calling image runner.'),
+                Cancelled: true,
+                BrandKitPolicy: policy,
+            };
+        }
         const startedAt = new Date();
         let runResult: AIImageRunResult;
         try {
@@ -1143,7 +1180,7 @@ export class ImageProductionEngine extends BaseSingleton<ImageProductionEngine> 
                 request,
                 specCopy,
                 editMode,
-                variantCount,
+                variantCount: missingSlots.length,
                 enriched,
                 sourceImage: effectiveSourceImage,
                 maskImage: effectiveMaskImage,
@@ -1189,27 +1226,49 @@ export class ImageProductionEngine extends BaseSingleton<ImageProductionEngine> 
         const completedAt = new Date();
         const nowIso = completedAt.toISOString();
         const iterationId = `iter-${randomUUID()}`;
-        const producedVariants: ProducedImageVariantSummary[] = [];
+        const reusedBySlotIndex = new Map<number, ProducedImageVariantSummary>();
+        for (const slot of slotSpecs) {
+            const cachedRow = cachedBySlotIndex.get(slot.Index);
+            if (cachedRow) {
+                reusedBySlotIndex.set(
+                    slot.Index,
+                    this.buildCachedVariantSummary(slot, cachedRow, specCopy, iterationId, nowIso),
+                );
+            }
+        }
+        const freshBySlotIndex = new Map<number, ProducedImageVariantSummary>();
+
+        const collectOrderedVariants = (): ProducedImageVariantSummary[] => {
+            const ordered: ProducedImageVariantSummary[] = [];
+            for (const slot of slotSpecs) {
+                const summary = reusedBySlotIndex.get(slot.Index) ?? freshBySlotIndex.get(slot.Index);
+                if (summary) {
+                    ordered.push(summary);
+                }
+            }
+            return ordered;
+        };
 
         const buildPostRunFailure = (message: string): ImageProductionResult => {
-            const partialIteration =
-                producedVariants.length > 0
-                    ? this.appendIterationAndVariants(specCopy, {
-                          IterationID: iterationId,
-                          ParentIterationID: request.ParentIterationID ?? null,
-                          Prompt: trimmedPrompt,
-                          RevisedPrompt: runResult.ImageResult?.revisedPrompt,
-                          EditMode: editMode,
-                          SourceVariantID: request.SourceVariantID,
-                          MaskFileID: request.MaskFileID,
-                          ModelName: runResult.ModelName,
-                          RequestedModelName: request.RequestedModelName,
-                          CreatedAt: nowIso,
-                          BrandKitID: resolvedBrandKitId,
-                          BrandKitVersionID: resolvedBrandKitVersionId,
-                          ProducedVariants: producedVariants,
-                      })
-                    : undefined;
+            const hasFreshPersisted = freshBySlotIndex.size > 0;
+            const persistedVariants = hasFreshPersisted ? collectOrderedVariants() : [];
+            const partialIteration = hasFreshPersisted
+                ? this.appendIterationAndVariants(specCopy, {
+                      IterationID: iterationId,
+                      ParentIterationID: request.ParentIterationID ?? null,
+                      Prompt: trimmedPrompt,
+                      RevisedPrompt: runResult.ImageResult?.revisedPrompt,
+                      EditMode: editMode,
+                      SourceVariantID: request.SourceVariantID,
+                      MaskFileID: request.MaskFileID,
+                      ModelName: runResult.ModelName,
+                      RequestedModelName: request.RequestedModelName,
+                      CreatedAt: nowIso,
+                      BrandKitID: resolvedBrandKitId,
+                      BrandKitVersionID: resolvedBrandKitVersionId,
+                      ProducedVariants: persistedVariants,
+                  })
+                : undefined;
             return {
                 Success: false,
                 ErrorMessage: message,
@@ -1218,13 +1277,13 @@ export class ImageProductionEngine extends BaseSingleton<ImageProductionEngine> 
                 ...(policy.Mode === 'neutral-fallback' ? { BrandKitNotice: policy.Notice } : {}),
                 Spec: specCopy,
                 ...(partialIteration ? { Iteration: partialIteration } : {}),
-                Variants: producedVariants,
+                Variants: persistedVariants,
                 PromptRunID: runResult.PromptRunID,
                 ModelID: runResult.ModelID,
                 ModelName: runResult.ModelName,
                 DriverClass: runResult.DriverClass,
                 ActualCost: actualCost,
-                CacheHits: 0,
+                CacheHits: hasFreshPersisted ? reusedBySlotIndex.size : 0,
             };
         };
 
@@ -1237,13 +1296,15 @@ export class ImageProductionEngine extends BaseSingleton<ImageProductionEngine> 
             );
         }
 
-        const images = runResult.ImageResult.images.slice(0, variantCount);
+        const dataRestriction = await this.resolveEffectiveDataRestriction(request, specCopy, sidecarFileIds, provider);
+
+        const images = runResult.ImageResult.images.slice(0, missingSlots.length);
         for (let i = 0; i < images.length; i++) {
             if (request.CancellationToken?.aborted) {
                 return buildPostRunFailure(`Image production was cancelled while persisting variant ${i + 1} of ${images.length}.`);
             }
             const generated = images[i];
-            const slot = slotSpecs[i] ?? slotSpecs[0];
+            const slot = missingSlots[i];
             try {
                 const rawBytes = await extractImageBuffer(generated, request.CancellationToken);
                 const normalized = await normalizeImageBytesToRequestedFormat(
@@ -1277,8 +1338,16 @@ export class ImageProductionEngine extends BaseSingleton<ImageProductionEngine> 
                 }
 
                 let renditionId: string | undefined;
+                let finalFileId = fileId;
+                let finalStatus: MJArtifactRenditionEntity['Status'] = 'Ready';
+                let finalFormat: ImageOutputFormat = actualFormat;
+                let finalWidth = dims.Width;
+                let finalHeight = dims.Height;
+                let finalSizeBytes = bytes.byteLength;
+                let preservedPublished = false;
+
                 if (request.SourceArtifactVersionID) {
-                    renditionId = await this.upsertImageRendition({
+                    const upserted = await this.upsertImageRendition({
                         SourceArtifactVersionID: request.SourceArtifactVersionID,
                         RecipeKey: slot.RecipeKey,
                         InputDigest: slot.InputDigest,
@@ -1290,8 +1359,8 @@ export class ImageProductionEngine extends BaseSingleton<ImageProductionEngine> 
                         ContextUser: request.ContextUser,
                         Provider: provider,
                         ActualCost: actualCost !== undefined ? actualCost / images.length : undefined,
-                        ContainsRestrictedData: request.ContainsRestrictedData,
-                        DataPolicyJSON: request.DataPolicyJSON,
+                        ContainsRestrictedData: dataRestriction.ContainsRestrictedData,
+                        DataPolicyJSON: dataRestriction.DataPolicyJSON,
                         EvidenceJSON: JSON.stringify({
                             PromptRunID: runResult.PromptRunID ?? null,
                             ModelID: runResult.ModelID ?? null,
@@ -1301,19 +1370,34 @@ export class ImageProductionEngine extends BaseSingleton<ImageProductionEngine> 
                             VariantID: variantId,
                             RevisedPrompt: runResult.ImageResult.revisedPrompt ?? null,
                             SidecarFileIDs: sidecarFileIds,
+                            DataRestriction: {
+                                Status: dataRestriction.Status,
+                                ContainsRestrictedData: dataRestriction.ContainsRestrictedData,
+                                Reasons: dataRestriction.Reasons,
+                            },
                         }),
                         StartedAt: startedAt,
                         CompletedAt: completedAt,
                     });
+                    renditionId = upserted.RenditionID;
+                    finalFileId = upserted.FileID;
+                    finalStatus = upserted.Status;
+                    finalFormat = upserted.Format;
+                    finalWidth = upserted.Width;
+                    finalHeight = upserted.Height;
+                    finalSizeBytes = upserted.SizeBytes;
+                    preservedPublished = upserted.PreservedPublished;
 
-                    for (const sidecarFileId of sidecarFileIds) {
-                        await LinkFileToEntityRecord({
-                            FileID: sidecarFileId,
-                            EntityName: 'MJ: Artifact Renditions',
-                            RecordID: renditionId,
-                            ContextUser: request.ContextUser,
-                            Provider: provider,
-                        });
+                    if (!preservedPublished) {
+                        for (const sidecarFileId of sidecarFileIds) {
+                            await LinkFileToEntityRecord({
+                                FileID: sidecarFileId,
+                                EntityName: 'MJ: Artifact Renditions',
+                                RecordID: renditionId,
+                                ContextUser: request.ContextUser,
+                                Provider: provider,
+                            });
+                        }
                     }
                 }
 
@@ -1321,13 +1405,13 @@ export class ImageProductionEngine extends BaseSingleton<ImageProductionEngine> 
                     VariantID: variantId,
                     IterationID: iterationId,
                     ...(renditionId ? { RenditionID: renditionId } : {}),
-                    FileID: fileId,
-                    Width: dims.Width,
-                    Height: dims.Height,
-                    Format: actualFormat,
+                    FileID: finalFileId,
+                    Width: finalWidth,
+                    Height: finalHeight,
+                    Format: finalFormat,
                     IsSelected: false,
-                    IsPublished: false,
-                    Label: `Variant ${i + 1}`,
+                    IsPublished: finalStatus === 'Published',
+                    Label: `Variant ${slot.Index + 1}`,
                     Provenance: {
                         ...(runResult.PromptRunID ? { PromptRunID: runResult.PromptRunID } : {}),
                         ...(runResult.ModelID ? { ModelID: runResult.ModelID } : {}),
@@ -1338,15 +1422,16 @@ export class ImageProductionEngine extends BaseSingleton<ImageProductionEngine> 
                     CreatedAt: nowIso,
                 };
 
-                producedVariants.push({
+                freshBySlotIndex.set(slot.Index, {
                     Variant: variantSpec,
                     RenditionID: renditionId,
-                    FileID: fileId,
+                    RenditionStatus: finalStatus,
+                    FileID: finalFileId,
                     RecipeKey: slot.RecipeKey,
                     InputDigest: slot.InputDigest,
-                    SizeBytes: bytes.byteLength,
+                    SizeBytes: finalSizeBytes,
                     CacheHit: false,
-                    SidecarFileIDs: sidecarFileIds,
+                    SidecarFileIDs: preservedPublished ? [] : sidecarFileIds,
                 });
             } catch (err) {
                 return buildPostRunFailure(
@@ -1356,6 +1441,8 @@ export class ImageProductionEngine extends BaseSingleton<ImageProductionEngine> 
                 );
             }
         }
+
+        const producedVariants = collectOrderedVariants();
 
         // 6. Commit Brand Kit metadata, Iteration, Variants, and Rendition refs onto specCopy
         const iteration = this.appendIterationAndVariants(specCopy, {
@@ -1388,7 +1475,7 @@ export class ImageProductionEngine extends BaseSingleton<ImageProductionEngine> 
                 ModelName: runResult.ModelName,
                 DriverClass: runResult.DriverClass,
                 ActualCost: actualCost,
-                CacheHits: 0,
+                CacheHits: reusedBySlotIndex.size,
             };
         }
 
@@ -1404,7 +1491,7 @@ export class ImageProductionEngine extends BaseSingleton<ImageProductionEngine> 
             ModelName: runResult.ModelName,
             DriverClass: runResult.DriverClass,
             ActualCost: actualCost,
-            CacheHits: 0,
+            CacheHits: reusedBySlotIndex.size,
         };
     }
 
@@ -1671,63 +1758,79 @@ export class ImageProductionEngine extends BaseSingleton<ImageProductionEngine> 
         return res.Results[0];
     }
 
-    private async tryReuseCachedRenditions(params: {
+    private async lookupCachedRenditionSlots(params: {
+        versionId: string;
+        slotSpecs: ReadonlyArray<{ Index: number; RecipeKey: string; InputDigest: string }>;
+        contextUser: UserInfo;
+        provider: IMetadataProvider;
+    }): Promise<Map<number, ExistingRenditionProjection & { FileID: string }>> {
+        const matched = new Map<number, ExistingRenditionProjection & { FileID: string }>();
+        for (const slot of params.slotSpecs) {
+            const row = await this.findExistingRendition(
+                params.versionId,
+                slot.RecipeKey,
+                slot.InputDigest,
+                params.contextUser,
+                params.provider,
+            );
+            if (row && (row.Status === 'Ready' || row.Status === 'Published') && row.FileID?.trim()) {
+                matched.set(slot.Index, row as ExistingRenditionProjection & { FileID: string });
+            }
+        }
+        return matched;
+    }
+
+    private buildCachedVariantSummary(
+        slot: { Index: number; RecipeKey: string; InputDigest: string },
+        row: ExistingRenditionProjection & { FileID: string },
+        specCopy: ImageMediaProjectSpec,
+        iterationId: string,
+        nowIso: string,
+    ): ProducedImageVariantSummary {
+        const fmt = normalizePersistedFormat(specCopy.Image.CreativeBrief.OutputFormat, row.Format ?? undefined);
+        const fallbackDims = DEFAULT_FALLBACK_DIMENSIONS[specCopy.Image.CreativeBrief.AspectRatio];
+        const variantId = `var-${randomUUID()}`;
+        return {
+            Variant: {
+                VariantID: variantId,
+                IterationID: iterationId,
+                RenditionID: row.ID,
+                FileID: row.FileID,
+                Width: row.Width ?? fallbackDims.Width,
+                Height: row.Height ?? fallbackDims.Height,
+                Format: fmt,
+                IsSelected: false,
+                IsPublished: row.Status === 'Published',
+                Label: `Variant ${slot.Index + 1} (cached)`,
+                CreatedAt: nowIso,
+            },
+            RenditionID: row.ID,
+            RenditionStatus: row.Status,
+            FileID: row.FileID,
+            RecipeKey: slot.RecipeKey,
+            InputDigest: slot.InputDigest,
+            SizeBytes: row.SizeBytes ?? 0,
+            CacheHit: true,
+            SidecarFileIDs: [],
+        };
+    }
+
+    private buildAllCachedResult(params: {
         request: ImageProductionRequest;
         specCopy: ImageMediaProjectSpec;
         slotSpecs: ReadonlyArray<{ Index: number; RecipeKey: string; InputDigest: string }>;
+        cachedBySlotIndex: Map<number, ExistingRenditionProjection & { FileID: string }>;
         policy: MediaBrandKitPolicyResult;
         resolvedBrandKitId?: string;
         resolvedBrandKitVersionId?: string;
         editMode: ImageEditMode;
-        provider: IMetadataProvider;
-    }): Promise<ImageProductionResult | null> {
-        const { request, specCopy, slotSpecs, policy, resolvedBrandKitId, resolvedBrandKitVersionId, editMode, provider } = params;
-        const versionId = request.SourceArtifactVersionID!;
-        const matches: Array<{ Slot: { Index: number; RecipeKey: string; InputDigest: string }; Row: ExistingRenditionProjection }> = [];
-
-        for (const slot of slotSpecs) {
-            const row = await this.findExistingRendition(
-                versionId,
-                slot.RecipeKey,
-                slot.InputDigest,
-                request.ContextUser,
-                provider,
-            );
-            if (!row || (row.Status !== 'Ready' && row.Status !== 'Published') || !row.FileID?.trim()) {
-                return null;
-            }
-            matches.push({ Slot: slot, Row: row });
-        }
-
+    }): ImageProductionResult {
+        const { request, specCopy, slotSpecs, cachedBySlotIndex, policy, resolvedBrandKitId, resolvedBrandKitVersionId, editMode } = params;
         const nowIso = new Date().toISOString();
         const iterationId = `iter-${randomUUID()}`;
-        const producedVariants: ProducedImageVariantSummary[] = matches.map(({ Slot, Row }, idx) => {
-            const fmt = normalizePersistedFormat(specCopy.Image.CreativeBrief.OutputFormat, Row.Format ?? undefined);
-            const fallbackDims = DEFAULT_FALLBACK_DIMENSIONS[specCopy.Image.CreativeBrief.AspectRatio];
-            const variantId = `var-${randomUUID()}`;
-            return {
-                Variant: {
-                    VariantID: variantId,
-                    IterationID: iterationId,
-                    RenditionID: Row.ID,
-                    FileID: Row.FileID!,
-                    Width: Row.Width ?? fallbackDims.Width,
-                    Height: Row.Height ?? fallbackDims.Height,
-                    Format: fmt,
-                    IsSelected: false,
-                    IsPublished: Row.Status === 'Published',
-                    Label: `Variant ${idx + 1} (cached)`,
-                    CreatedAt: nowIso,
-                },
-                RenditionID: Row.ID,
-                FileID: Row.FileID!,
-                RecipeKey: Slot.RecipeKey,
-                InputDigest: Slot.InputDigest,
-                SizeBytes: Row.SizeBytes ?? 0,
-                CacheHit: true,
-                SidecarFileIDs: [],
-            };
-        });
+        const producedVariants: ProducedImageVariantSummary[] = slotSpecs.map((slot) =>
+            this.buildCachedVariantSummary(slot, cachedBySlotIndex.get(slot.Index)!, specCopy, iterationId, nowIso),
+        );
 
         const iteration = this.appendIterationAndVariants(specCopy, {
             IterationID: iterationId,
@@ -1754,6 +1857,33 @@ export class ImageProductionEngine extends BaseSingleton<ImageProductionEngine> 
         };
     }
 
+    private async resolveEffectiveDataRestriction(
+        request: ImageProductionRequest,
+        specCopy: ImageMediaProjectSpec,
+        sidecarFileIds: readonly string[],
+        provider: IMetadataProvider,
+    ): Promise<MediaDataRestrictionAssessment> {
+        if (request.DataRestrictionAssessment) {
+            return request.DataRestrictionAssessment;
+        }
+        if (request.ContainsRestrictedData !== undefined) {
+            return {
+                Status: request.ContainsRestrictedData ? 'restricted' : 'unrestricted',
+                ContainsRestrictedData: request.ContainsRestrictedData,
+                ...(request.DataPolicyJSON !== undefined ? { DataPolicyJSON: request.DataPolicyJSON } : {}),
+                Reasons: [],
+            };
+        }
+        return ResolveMediaRenditionDataRestriction({
+            Spec: specCopy,
+            ContextUser: request.ContextUser,
+            Provider: provider,
+            SourceVariantID: request.SourceVariantID,
+            MaskFileID: request.MaskFileID,
+            AdditionalFileIDs: sidecarFileIds,
+        });
+    }
+
     private async upsertImageRendition(params: {
         SourceArtifactVersionID: string;
         RecipeKey: string;
@@ -1771,7 +1901,7 @@ export class ImageProductionEngine extends BaseSingleton<ImageProductionEngine> 
         EvidenceJSON: string;
         StartedAt: Date;
         CompletedAt: Date;
-    }): Promise<string> {
+    }): Promise<UpsertImageRenditionOutcome> {
         const existing = await this.findExistingRendition(
             params.SourceArtifactVersionID,
             params.RecipeKey,
@@ -1789,9 +1919,18 @@ export class ImageProductionEngine extends BaseSingleton<ImageProductionEngine> 
             if (!loaded) {
                 throw new Error(`Failed loading existing MJ: Artifact Renditions row "${existing.ID}".`);
             }
-            if (entity.Status === 'Published') {
-                // Never overwrite or downgrade an immutable Published rendition row.
-                return entity.ID;
+            if (entity.Status === 'Published' || existing.Status === 'Published') {
+                // Never overwrite or downgrade an immutable Published rendition row; return its real state.
+                return {
+                    RenditionID: entity.ID || existing.ID,
+                    FileID: entity.FileID?.trim() || existing.FileID?.trim() || params.FileID,
+                    Status: 'Published',
+                    Format: normalizePersistedFormat(params.Format, entity.Format ?? existing.Format ?? undefined),
+                    Width: entity.Width ?? existing.Width ?? params.Width,
+                    Height: entity.Height ?? existing.Height ?? params.Height,
+                    SizeBytes: entity.SizeBytes ?? existing.SizeBytes ?? params.SizeBytes,
+                    PreservedPublished: true,
+                };
             }
         } else {
             entity.NewRecord();
@@ -1812,9 +1951,7 @@ export class ImageProductionEngine extends BaseSingleton<ImageProductionEngine> 
         if (params.ActualCost !== undefined && Number.isFinite(params.ActualCost)) {
             entity.ActualCost = params.ActualCost;
         }
-        if (params.DataPolicyJSON !== undefined) {
-            entity.DataPolicyJSON = params.DataPolicyJSON;
-        }
+        entity.DataPolicyJSON = params.DataPolicyJSON ?? null;
         entity.EvidenceJSON = params.EvidenceJSON;
         entity.ErrorMessage = null;
         entity.StartedAt = params.StartedAt;
@@ -1822,7 +1959,16 @@ export class ImageProductionEngine extends BaseSingleton<ImageProductionEngine> 
 
         const saved = await entity.Save();
         if (saved) {
-            return entity.ID;
+            return {
+                RenditionID: entity.ID,
+                FileID: params.FileID,
+                Status: 'Ready',
+                Format: params.Format,
+                Width: params.Width,
+                Height: params.Height,
+                SizeBytes: params.SizeBytes,
+                PreservedPublished: false,
+            };
         }
 
         // Handle concurrent unique-constraint race idempotently
@@ -1834,7 +1980,16 @@ export class ImageProductionEngine extends BaseSingleton<ImageProductionEngine> 
             params.Provider,
         );
         if (raceWinner?.ID) {
-            return raceWinner.ID;
+            return {
+                RenditionID: raceWinner.ID,
+                FileID: raceWinner.FileID?.trim() || params.FileID,
+                Status: raceWinner.Status,
+                Format: normalizePersistedFormat(params.Format, raceWinner.Format ?? undefined),
+                Width: raceWinner.Width ?? params.Width,
+                Height: raceWinner.Height ?? params.Height,
+                SizeBytes: raceWinner.SizeBytes ?? params.SizeBytes,
+                PreservedPublished: raceWinner.Status === 'Published',
+            };
         }
 
         throw new Error(
@@ -1940,7 +2095,7 @@ export class ImageProductionEngine extends BaseSingleton<ImageProductionEngine> 
                     Width: variant.Width,
                     Height: variant.Height,
                     SizeBytes: produced.SizeBytes,
-                    Status: variant.IsPublished ? 'Published' : 'Ready',
+                    Status: produced.RenditionStatus ?? (variant.IsPublished ? 'Published' : 'Ready'),
                     CreatedAt: input.CreatedAt,
                 };
                 specCopy.RenditionsById![produced.RenditionID] = renditionRef;

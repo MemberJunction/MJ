@@ -96,6 +96,8 @@ export interface ArtifactToolManagerOptions {
   getRunTaint?: () => ActiveRunTaint | undefined;
   /** Out-of-band server flag confirming the human user acknowledged the RLS/FLS snapshot freeze warning (`B7`). */
   allowFreezeFromUserConfirmation?: boolean;
+  /** Optional cancellation signal propagated from the owning agent run to long-running artifact tools. */
+  cancellationToken?: AbortSignal;
 }
 
 /**
@@ -217,6 +219,7 @@ export class ArtifactToolManager {
   private agentName?: string;
   private workspaceEnabled = false;
   private allowFreezeFromUserConfirmation = false;
+  private cancellationToken?: AbortSignal;
   private touchedArtifacts: Map<string, GovernedRunArtifactSummary> = new Map();
   private enteredPresenceArtifactIds: Set<string> = new Set();
 
@@ -253,6 +256,7 @@ export class ArtifactToolManager {
     this.agentName = options?.agentName;
     this.workspaceEnabled = options?.workspaceEnabled ?? Boolean(options?.contextUser || inputArtifacts.length > 0);
     this.allowFreezeFromUserConfirmation = options?.allowFreezeFromUserConfirmation === true;
+    this.cancellationToken = options?.cancellationToken;
     for (const artifact of inputArtifacts) {
       this.RegisterArtifact(artifact);
     }
@@ -362,11 +366,9 @@ export class ArtifactToolManager {
     this.contextUser = undefined;
     this.provider = undefined;
     this.getAgentRun = undefined;
-    this.agentRunId = undefined;
-    this.agentName = undefined;
+    this.agentRunId = undefined; this.agentName = undefined; this.cancellationToken = undefined;
     this.workspaceEnabled = false;
-    this.touchedArtifacts.clear();
-    this.enteredPresenceArtifactIds.clear();
+    this.touchedArtifacts.clear(); this.enteredPresenceArtifactIds.clear();
   }
 
   /** Whether any artifacts are attached/registered in the session */
@@ -1111,6 +1113,7 @@ export class ArtifactToolManager {
         agentName: activeAgentNameForCall,
         resolveArtifactId: (idOrAlpha: string) => this.ResolveArtifactUuid(idOrAlpha),
         resolveVersionId: (idOrAlpha: string) => this.ResolveArtifactVersionUuid(idOrAlpha),
+        cancellationToken: this.cancellationToken,
         ResolveChartRefs: (id, version) => this.resolveSlideChartRefs(id, version),
       };
       let result: ArtifactToolResult;
@@ -2905,7 +2908,7 @@ export class ArtifactToolManager {
           op.tool,
           op.input ?? {},
           workingContent,
-          { artifactId: alphaId },
+          { artifactId: alphaId, cancellationToken: this.cancellationToken },
         );
         if (!opRes.success) {
           this.artifacts.delete(alphaId);

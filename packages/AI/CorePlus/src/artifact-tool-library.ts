@@ -61,6 +61,8 @@ export interface ArtifactToolExecutionContext {
     resolveArtifactId?: (idOrAlpha: string) => string | undefined;
     /** Resolves a session-scoped alpha short-ID (e.g. `"E"`) or UUID string to its real `MJ: Artifact Versions` UUID. */
     resolveVersionId?: (idOrAlpha: string) => string | undefined;
+    /** Optional cancellation signal propagated from the owning agent run or host request. */
+    cancellationToken?: AbortSignal;
 }
 
 export interface ArtifactToolDefinition {

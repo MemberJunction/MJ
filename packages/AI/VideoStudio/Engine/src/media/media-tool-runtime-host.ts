@@ -74,6 +74,7 @@ import {
     type AudioSynthKind,
     type RenderAudioMixPlan,
     type RenderAudioNarrationTrack,
+    type RenderAudioReport,
     type RenderAudioSfxTrack,
     type RenderMusicGainEvent,
     type SynthesizedMusicMood,
@@ -127,6 +128,8 @@ import {
     type ArchivedVideoSourceBundle,
     type ExistingMediaRenditionRow,
 } from './media-tool-runtime-helpers.js';
+import { ResolveMediaRenditionDataRestriction } from './media-restricted-data.js';
+import { CreateAbortError } from '../render/video-render-driver-base.js';
 
 /** Default integrated loudness target for standalone Audio Productions in LUFS. */
 const DEFAULT_AUDIO_BRIEFING_LUFS = -16; // Standard podcast/web stereo loudness target
@@ -143,17 +146,20 @@ const DEFAULT_AUDIO_SFX_GAIN_DB = -8; // Balanced transition accent without clip
 /** Minimal render-worker audio briefing contract loaded dynamically from optional dependency. */
 export interface StandaloneAudioBriefingWorkerModule {
     CreateFfmpegRunner: (ffmpegPath: string) => unknown;
-    RenderStandaloneAudioBriefing: (params: {
-        Ffmpeg: unknown;
-        RootDir: string;
-        WorkDir?: string;
-        Plan: RenderAudioMixPlan;
-        OutputFormat?: 'mp3' | 'wav';
-        OutputFileStem?: string;
-        MaxDurationSeconds?: number;
-        IncludeCaptions?: boolean;
-        IncludeWaveformPeaks?: boolean;
-    }) => Promise<{
+    RenderStandaloneAudioBriefing: (
+        params: {
+            Ffmpeg: unknown;
+            RootDir: string;
+            WorkDir?: string;
+            Plan: RenderAudioMixPlan;
+            OutputFormat?: 'mp3' | 'wav';
+            OutputFileStem?: string;
+            MaxDurationSeconds?: number;
+            IncludeCaptions?: boolean;
+            IncludeWaveformPeaks?: boolean;
+        },
+        signal?: AbortSignal,
+    ) => Promise<{
         OutputPath: string;
         Format: 'mp3' | 'wav';
         MimeType: 'audio/mpeg' | 'audio/wav';
@@ -162,6 +168,7 @@ export interface StandaloneAudioBriefingWorkerModule {
         DurationSeconds: number;
         WaveformPeaksJson?: string;
         CaptionsVtt?: string;
+        Report?: RenderAudioReport;
         UsedChromium: false;
     }>;
 }
@@ -172,6 +179,7 @@ export interface VideoPipelineExecutionOutcome {
     Spec?: Partial<VideoGenerationSpec>;
     ErrorMessage?: string;
     Unsupported?: boolean;
+    Cancelled?: boolean;
 }
 
 /** Injectable dependencies for testing {@link ServerMediaToolRuntimeHost}. */
@@ -184,6 +192,7 @@ export interface ServerMediaToolRuntimeHostDependencies {
         ArtifactID: string;
         ContextUser: UserInfo;
         Provider: IMetadataProvider;
+        CancellationToken?: AbortSignal;
     }) => Promise<VideoPipelineExecutionOutcome>;
     /** Optional direct render override used on zero-LLM slot-only video re-renders. */
     RenderVideoDirect?: (params: {
@@ -191,6 +200,7 @@ export interface ServerMediaToolRuntimeHostDependencies {
         ArtifactID: string;
         ContextUser: UserInfo;
         Provider: IMetadataProvider;
+        CancellationToken?: AbortSignal;
     }) => Promise<VideoPipelineExecutionOutcome>;
 }
 
@@ -338,6 +348,45 @@ function isReusableRenditionRow(row: ExistingMediaRenditionRow | null): row is E
     return Boolean(row && (row.Status === 'Ready' || row.Status === 'Published') && row.FileID?.trim());
 }
 
+const FATAL_AUDIO_REPORT_CODES: ReadonlySet<string> = new Set([
+    'MJ_AUDIO_SOURCE_MISSING',
+    'MJ_AUDIO_MISSING',
+]);
+
+function isAbortError(err: unknown): boolean {
+    return err instanceof Error && err.name === 'AbortError';
+}
+
+function buildCancelledReceipt(message: string, recipeKey?: string): MediaRenditionToolResult {
+    return {
+        Queued: false,
+        Status: 'Cancelled',
+        ...(recipeKey ? { RecipeKey: recipeKey } : {}),
+        Message: message,
+    };
+}
+
+function formatAudioReportMessageSuffix(report: RenderAudioReport | undefined): string {
+    if (!report) {
+        return '';
+    }
+    const parts: string[] = [];
+    const m = report.Measurements;
+    if (typeof m?.IntegratedLufs === 'number' && Number.isFinite(m.IntegratedLufs)) {
+        parts.push(`${m.IntegratedLufs.toFixed(1)} LUFS`);
+    }
+    if (typeof m?.TruePeakDb === 'number' && Number.isFinite(m.TruePeakDb)) {
+        parts.push(`peak ${m.TruePeakDb.toFixed(1)} dBTP`);
+    }
+    const measureText = parts.length > 0 ? ` [${parts.join(', ')}]` : '';
+    const issues = Array.isArray(report.Issues) ? report.Issues : [];
+    const issueText =
+        issues.length > 0
+            ? ` Audio check issues (${issues.length}): ${issues.map((i) => `[${i.Code}] ${i.Message}`).join('; ')}.`
+            : '';
+    return `${measureText}${issueText}`;
+}
+
 /**
  * Production server-side {@link IMediaToolRuntimeHost} wiring `MediaToolLibrary` to
  * `BrandKitEngine`, `ImageProductionEngine`, standalone FFmpeg `AudioBriefingRenderer`,
@@ -417,11 +466,17 @@ export class ServerMediaToolRuntimeHost implements IMediaToolRuntimeHost {
      * returning structured receipts or structured `Unsupported` / `Failed` results.
      */
     public async RequestRendition(request: MediaRenditionToolRequest): Promise<MediaRenditionToolResult> {
+        if (request.CancellationToken?.aborted) {
+            return buildCancelledReceipt('Media rendition was cancelled before starting.', request.RecipeKey);
+        }
         const sourceVersionId = await resolveLatestArtifactVersionId(
             request.ArtifactID,
             request.ContextUser,
             request.Provider,
         );
+        if (request.CancellationToken?.aborted) {
+            return buildCancelledReceipt('Media rendition was cancelled before dispatching.', request.RecipeKey);
+        }
 
         switch (request.Spec.MediaKind) {
             case 'image':
@@ -516,6 +571,17 @@ export class ServerMediaToolRuntimeHost implements IMediaToolRuntimeHost {
             };
         }
 
+        const dataRestriction = await ResolveMediaRenditionDataRestriction({
+            Spec: specCopy,
+            ContextUser: request.ContextUser,
+            Provider: request.Provider,
+            SourceVariantID: requestedIteration?.SourceVariantID,
+            MaskFileID: requestedIteration?.MaskFileID,
+        });
+        if (request.CancellationToken?.aborted) {
+            return buildCancelledReceipt('Image rendition was cancelled before generation.', request.RecipeKey);
+        }
+
         const engineRequest: ImageProductionRequest = {
             Spec: specCopy,
             ContextUser: request.ContextUser,
@@ -533,6 +599,10 @@ export class ServerMediaToolRuntimeHost implements IMediaToolRuntimeHost {
             ArtifactID: request.ArtifactID,
             ...(sourceVersionId ? { SourceArtifactVersionID: sourceVersionId } : {}),
             ...(request.AgentRunID ? { AgentRunID: request.AgentRunID } : {}),
+            ...(request.CancellationToken ? { CancellationToken: request.CancellationToken } : {}),
+            ContainsRestrictedData: dataRestriction.ContainsRestrictedData,
+            ...(dataRestriction.DataPolicyJSON !== undefined ? { DataPolicyJSON: dataRestriction.DataPolicyJSON } : {}),
+            DataRestrictionAssessment: dataRestriction,
         };
 
         const result: ImageProductionResult = await this.imageEngine.GenerateOrEdit(engineRequest);
@@ -608,6 +678,9 @@ export class ServerMediaToolRuntimeHost implements IMediaToolRuntimeHost {
         }
 
         const policy = ResolveMediaBrandKitPolicy(activeKits, specCopy.BrandKitID ?? null);
+        if (request.CancellationToken?.aborted) {
+            return buildCancelledReceipt('Audio Briefing rendition was cancelled before starting.', request.RecipeKey);
+        }
         if (policy.Mode === 'selection-required') {
             return buildBrandKitSelectionReceipt(policy);
         }
@@ -632,9 +705,18 @@ export class ServerMediaToolRuntimeHost implements IMediaToolRuntimeHost {
         const startedAt = new Date();
         const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'mj-audio-briefing-host-'));
         try {
-            const synthError = await this.ensureAudioBriefingNarrationSynthesized(specCopy, request, policy);
-            if (synthError) {
-                return { Queued: false, Status: 'Failed', Message: synthError };
+            if (request.CancellationToken?.aborted) {
+                return buildCancelledReceipt('Audio Briefing rendition was cancelled before narration synthesis.');
+            }
+            const synthOutcome = await this.ensureAudioBriefingNarrationSynthesized(specCopy, request, policy);
+            if (synthOutcome) {
+                if (synthOutcome.Cancelled) {
+                    return buildCancelledReceipt(synthOutcome.ErrorMessage);
+                }
+                return { Queued: false, Status: 'Failed', Message: synthOutcome.ErrorMessage };
+            }
+            if (request.CancellationToken?.aborted) {
+                return buildCancelledReceipt('Audio Briefing rendition was cancelled after narration synthesis.');
             }
 
             const timeline = ComputeMediaMasterTimeline(specCopy);
@@ -661,6 +743,9 @@ export class ServerMediaToolRuntimeHost implements IMediaToolRuntimeHost {
 
             const { MixPlan: mixPlan, SourceContentHashes: sourceContentHashes } =
                 await this.stageAudioBriefingMixPlan(specCopy, timeline, tmpDir, request);
+            if (request.CancellationToken?.aborted) {
+                return buildCancelledReceipt('Audio Briefing rendition was cancelled while staging audio tracks.');
+            }
 
             const recipeKey = request.RecipeKey?.trim() || `audio-${requestedFormat}-briefing`;
             const inputDigest = createHash('sha256')
@@ -715,17 +800,46 @@ export class ServerMediaToolRuntimeHost implements IMediaToolRuntimeHost {
                 }
             }
 
-            const rendered = await worker.RenderStandaloneAudioBriefing({
-                Ffmpeg: worker.CreateFfmpegRunner(ffmpegPath),
-                RootDir: tmpDir,
-                WorkDir: path.join(tmpDir, 'out'),
-                Plan: mixPlan,
-                OutputFormat: requestedFormat,
-                OutputFileStem: SanitizeStageKey(specCopy.Title || 'audio-briefing'),
-                MaxDurationSeconds: hardCap,
-                IncludeCaptions: specCopy.Audio.IncludeCaptions !== false,
-                IncludeWaveformPeaks: specCopy.Audio.IncludeWaveformPeaks !== false,
+            const dataRestriction = await ResolveMediaRenditionDataRestriction({
+                Spec: specCopy,
+                ContextUser: request.ContextUser,
+                Provider: request.Provider,
             });
+            if (request.CancellationToken?.aborted) {
+                return buildCancelledReceipt('Audio Briefing rendition was cancelled before FFmpeg mixing.', recipeKey);
+            }
+
+            const rendered = await worker.RenderStandaloneAudioBriefing(
+                {
+                    Ffmpeg: worker.CreateFfmpegRunner(ffmpegPath),
+                    RootDir: tmpDir,
+                    WorkDir: path.join(tmpDir, 'out'),
+                    Plan: mixPlan,
+                    OutputFormat: requestedFormat,
+                    OutputFileStem: SanitizeStageKey(specCopy.Title || 'audio-briefing'),
+                    MaxDurationSeconds: hardCap,
+                    IncludeCaptions: specCopy.Audio.IncludeCaptions !== false,
+                    IncludeWaveformPeaks: specCopy.Audio.IncludeWaveformPeaks !== false,
+                },
+                request.CancellationToken,
+            );
+            if (request.CancellationToken?.aborted) {
+                return buildCancelledReceipt('Audio Briefing rendition was cancelled before storing output.', recipeKey);
+            }
+
+            const reportIssues = rendered.Report?.Issues ?? [];
+            const fatalAudioIssues = reportIssues.filter(
+                (issue) => issue.Severity === 'Error' && FATAL_AUDIO_REPORT_CODES.has(issue.Code),
+            );
+            if (fatalAudioIssues.length > 0) {
+                const detailText = fatalAudioIssues.map((issue) => `[${issue.Code}] ${issue.Message}`).join('; ');
+                return {
+                    Queued: false,
+                    Status: 'Failed',
+                    RecipeKey: recipeKey,
+                    Message: `Audio Briefing render failed audio integrity check (no Ready rendition persisted): ${detailText}`,
+                };
+            }
 
             const primaryFileId = await StoreFile({
                 Content: rendered.AudioBytes,
@@ -789,10 +903,29 @@ export class ServerMediaToolRuntimeHost implements IMediaToolRuntimeHost {
                     SizeBytes: rendered.SizeBytes,
                     ContextUser: request.ContextUser,
                     Provider: request.Provider,
+                    ContainsRestrictedData: dataRestriction.ContainsRestrictedData,
+                    DataPolicyJSON: dataRestriction.DataPolicyJSON ?? null,
                     EvidenceJSON: JSON.stringify({
                         UsedChromium: rendered.UsedChromium,
                         SidecarFileIDs: sidecarFileIds,
                         DurationSeconds: rendered.DurationSeconds,
+                        DataRestriction: {
+                            Status: dataRestriction.Status,
+                            ContainsRestrictedData: dataRestriction.ContainsRestrictedData,
+                            Reasons: dataRestriction.Reasons,
+                        },
+                        ...(rendered.Report
+                            ? {
+                                  AudioReport: {
+                                      Normalized: rendered.Report.Normalized,
+                                      Measurements: rendered.Report.Measurements,
+                                      Issues: reportIssues,
+                                      ...(rendered.Report.LoudnessRecovery
+                                          ? { LoudnessRecovery: rendered.Report.LoudnessRecovery }
+                                          : {}),
+                                  },
+                              }
+                            : {}),
                     }),
                     StartedAt: startedAt,
                     CompletedAt: completedAt,
@@ -828,16 +961,23 @@ export class ServerMediaToolRuntimeHost implements IMediaToolRuntimeHost {
             }
             specCopy.UpdatedAt = completedAt.toISOString();
 
+            const reportSuffix = formatAudioReportMessageSuffix(rendered.Report);
             return {
                 Queued: false,
                 Status: finalStatus,
                 ...(renditionId ? { RenditionID: renditionId } : {}),
                 FileID: finalFileId,
                 RecipeKey: recipeKey,
-                Message: `Rendered standalone ${requestedFormat.toUpperCase()} Audio Briefing (${rendered.DurationSeconds}s) with zero Chromium processes.`,
+                Message: `Rendered standalone ${requestedFormat.toUpperCase()} Audio Briefing (${rendered.DurationSeconds}s) with zero Chromium processes.${reportSuffix}`,
                 UpdatedSpec: specCopy,
             };
         } catch (err) {
+            if (request.CancellationToken?.aborted || isAbortError(err)) {
+                return buildCancelledReceipt(
+                    err instanceof Error && err.message ? err.message : 'Audio Briefing rendition was cancelled.',
+                    request.RecipeKey,
+                );
+            }
             const msg = err instanceof Error ? err.message : String(err);
             LogError(`ServerMediaToolRuntimeHost Audio Briefing rendition failed: ${msg}`);
             return { Queued: false, Status: 'Failed', Message: msg };
@@ -850,7 +990,7 @@ export class ServerMediaToolRuntimeHost implements IMediaToolRuntimeHost {
         spec: AudioMediaProjectSpec,
         request: MediaRenditionToolRequest,
         policy: MediaBrandKitPolicyResult,
-    ): Promise<string | null> {
+    ): Promise<{ ErrorMessage: string; Cancelled?: boolean } | null> {
         const activeMetas = SortByOrderKey(
             Object.values(spec.Audio.LineMetaById).filter((m) => m && !m.DeletedAt),
             (a, b) => CompareOrderKeys(a.LineID, b.LineID),
@@ -881,7 +1021,10 @@ export class ServerMediaToolRuntimeHost implements IMediaToolRuntimeHost {
             if (allHaveStoredAudio) {
                 return null;
             }
-            return 'Audio narration lines require a speaker with Provider and VoiceID (configure via set_speaker, Brand Kit TTS Voice, or an active TTS model) before rendering.';
+            return {
+                ErrorMessage:
+                    'Audio narration lines require a speaker with Provider and VoiceID (configure via set_speaker, Brand Kit TTS Voice, or an active TTS model) before rendering.',
+            };
         }
 
         const stemCache = new StoredFileNarrationStemCache({
@@ -896,12 +1039,17 @@ export class ServerMediaToolRuntimeHost implements IMediaToolRuntimeHost {
             Speaker: MediaSpeakerSpec;
             EffectiveSpeechText: string;
             ExpectedDigest: string;
-            HadExplicitSpokenText: boolean;
         }
 
         const toSynthesizeBySpeaker = new Map<string, PendingLineSynthesis[]>();
 
         for (const meta of linesWithText) {
+            if (request.CancellationToken?.aborted) {
+                return {
+                    Cancelled: true,
+                    ErrorMessage: `Audio briefing narration cancelled before preparing line "${meta.LineID}".`,
+                };
+            }
             const explicitSpeaker =
                 meta.SpeakerID && spec.Audio.SpeakersById[meta.SpeakerID] && !spec.Audio.SpeakersById[meta.SpeakerID].DeletedAt
                     ? spec.Audio.SpeakersById[meta.SpeakerID]
@@ -911,8 +1059,45 @@ export class ServerMediaToolRuntimeHost implements IMediaToolRuntimeHost {
                     ? explicitSpeaker
                     : defaultSpeaker;
 
-            const explicitSpokenText = meta.SpokenText?.trim() || undefined;
             const displayText = spec.Audio.NarrationLinesById[meta.LineID]?.trim() ?? '';
+            const stagedDigest = ExtractStemDigestFromFileName(meta.StagedPath);
+            let explicitSpokenText = meta.SpokenText?.trim() || undefined;
+
+            // Detect and strip legacy auto-derived SpokenText persisted by earlier versions so it is
+            // never misread as a user override (which would change the stem digest and re-bill TTS or
+            // speak stale text after a direct NarrationLinesById edit).
+            if (explicitSpokenText && displayText) {
+                const displayNormalized = NormalizeNarrationText(displayText, pronunciationRules);
+                if (displayNormalized.Changed && explicitSpokenText === displayNormalized.SpokenText) {
+                    explicitSpokenText = undefined;
+                    delete meta.SpokenText;
+                } else if (stagedDigest !== null && meta.AudioFileID?.trim()) {
+                    const spokenNormalized = NormalizeNarrationText(explicitSpokenText, pronunciationRules);
+                    const spokenDigest = ComputeNarrationStemDigest({
+                        Text: explicitSpokenText,
+                        VoiceID: speaker.VoiceID,
+                        Provider: speaker.Provider,
+                        Pronunciation: `${(pronunciationNotes ?? '').trim()}|${spokenNormalized.SpokenText}`,
+                        Speed: speaker.SpeakingRate,
+                        OutputFormat: NARRATION_OUTPUT_FORMAT,
+                    });
+                    if (spokenDigest !== stagedDigest) {
+                        const priorStemRow = await inspectStoredAudioFile(
+                            meta.AudioFileID,
+                            request.ContextUser,
+                            request.Provider,
+                        );
+                        const priorStemMeta = priorStemRow
+                            ? ParseNarrationStemDescription(priorStemRow.Description, stagedDigest)
+                            : null;
+                        if (priorStemMeta?.SpokenText === explicitSpokenText) {
+                            explicitSpokenText = undefined;
+                            delete meta.SpokenText;
+                        }
+                    }
+                }
+            }
+
             const effectiveSpeechText = explicitSpokenText ?? displayText;
             const normalized = NormalizeNarrationText(effectiveSpeechText, pronunciationRules);
             const pronunciationSig = `${(pronunciationNotes ?? '').trim()}|${normalized.SpokenText}`;
@@ -927,7 +1112,6 @@ export class ServerMediaToolRuntimeHost implements IMediaToolRuntimeHost {
             const canonicalStagedPath = `audio/${FormatNarrationStemFileName(expectedDigest)}`;
 
             // 1. Reuse immediately when StagedPath proves AudioFileID matches the current stem digest.
-            const stagedDigest = ExtractStemDigestFromFileName(meta.StagedPath);
             if (meta.AudioFileID?.trim() && stagedDigest === expectedDigest) {
                 continue;
             }
@@ -981,7 +1165,6 @@ export class ServerMediaToolRuntimeHost implements IMediaToolRuntimeHost {
                 Speaker: speaker,
                 EffectiveSpeechText: effectiveSpeechText,
                 ExpectedDigest: expectedDigest,
-                HadExplicitSpokenText: Boolean(explicitSpokenText),
             });
             toSynthesizeBySpeaker.set(speaker.SpeakerID, pendingList);
         }
@@ -991,6 +1174,12 @@ export class ServerMediaToolRuntimeHost implements IMediaToolRuntimeHost {
         }
 
         for (const [, pendingItems] of toSynthesizeBySpeaker.entries()) {
+            if (request.CancellationToken?.aborted) {
+                return {
+                    Cancelled: true,
+                    ErrorMessage: 'Audio briefing narration synthesis was cancelled before TTS execution.',
+                };
+            }
             const speaker = pendingItems[0].Speaker;
             const pendingByLineId = new Map(pendingItems.map((item) => [item.Meta.LineID, item]));
             const tempSpec: VideoGenerationSpec = {
@@ -1054,6 +1243,7 @@ export class ServerMediaToolRuntimeHost implements IMediaToolRuntimeHost {
                 Provider: request.Provider,
                 ArtifactID: request.ArtifactID,
                 AgentRunID: request.AgentRunID,
+                ...(request.CancellationToken ? { CancellationToken: request.CancellationToken } : {}),
                 ...(pronunciationNotes ? { PronunciationNotes: pronunciationNotes } : {}),
                 ...(typeof speaker.SpeakingRate === 'number' && speaker.SpeakingRate > 0
                     ? { Speed: speaker.SpeakingRate }
@@ -1061,9 +1251,16 @@ export class ServerMediaToolRuntimeHost implements IMediaToolRuntimeHost {
                 StemCache: stemCache,
                 RequireDurableStorage: true,
             });
+            const cancelledIssue = narResult.Issues.find((issue) => issue.Code === 'Cancelled');
+            if (cancelledIssue || request.CancellationToken?.aborted) {
+                return {
+                    Cancelled: true,
+                    ErrorMessage: cancelledIssue?.Message ?? 'Audio briefing narration synthesis was cancelled.',
+                };
+            }
             const firstError = narResult.Issues.find((issue) => issue.Severity === 'Error');
             if (firstError) {
-                return `Audio briefing narration synthesis failed: ${firstError.Message}`;
+                return { ErrorMessage: `Audio briefing narration synthesis failed: ${firstError.Message}` };
             }
 
             for (const synthesized of narResult.Spec.Audio.Narration?.Script ?? []) {
@@ -1077,9 +1274,8 @@ export class ServerMediaToolRuntimeHost implements IMediaToolRuntimeHost {
                     targetMeta.DurationTicks = Math.round(synthesized.DurationSeconds * MEDIA_TICKS_PER_SECOND);
                 }
                 targetMeta.StagedPath = `audio/${FormatNarrationStemFileName(pending.ExpectedDigest)}`;
-                if (!pending.HadExplicitSpokenText && synthesized.SpokenText) {
-                    targetMeta.SpokenText = synthesized.SpokenText;
-                }
+                // Never persist auto-derived pronunciation rewrites into LineMeta.SpokenText:
+                // SpokenText is reserved strictly for explicit user overrides.
             }
         }
         return null;
@@ -1096,6 +1292,9 @@ export class ServerMediaToolRuntimeHost implements IMediaToolRuntimeHost {
         const sourceContentHashes: Record<string, string> = {};
 
         for (const line of timeline.Lines) {
+            if (request.CancellationToken?.aborted) {
+                throw CreateAbortError(request.CancellationToken, 'Audio Briefing staging cancelled.');
+            }
             const meta = spec.Audio.LineMetaById[line.LineID];
             const audioFileId = meta?.AudioFileID?.trim();
             if (!audioFileId) {
@@ -1120,6 +1319,9 @@ export class ServerMediaToolRuntimeHost implements IMediaToolRuntimeHost {
         const musicEvents: RenderMusicGainEvent[] = [];
 
         for (const trackEntry of timeline.Tracks) {
+            if (request.CancellationToken?.aborted) {
+                throw CreateAbortError(request.CancellationToken, 'Audio Briefing track staging cancelled.');
+            }
             const rawTrack = spec.Audio.AudioTracksById[trackEntry.TrackID];
             if (!rawTrack || rawTrack.DeletedAt) {
                 continue;
@@ -1212,6 +1414,15 @@ export class ServerMediaToolRuntimeHost implements IMediaToolRuntimeHost {
         spec: VideoMediaProjectSpec,
         sourceVersionId: string | undefined,
     ): Promise<MediaRenditionToolResult> {
+        const requestedFormat = request.Format?.trim().toLowerCase();
+        if (requestedFormat && requestedFormat !== 'mp4') {
+            return {
+                Queued: false,
+                Status: 'Failed',
+                Message: `Unsupported Video output format "${request.Format}". Expected mp4 (or omit format).`,
+            };
+        }
+
         let activeKits: MediaBrandKitCandidate[];
         try {
             activeKits = await this.ResolveBrandKits({
@@ -1227,6 +1438,9 @@ export class ServerMediaToolRuntimeHost implements IMediaToolRuntimeHost {
                 Status: 'Failed',
                 Message: `Failed resolving Brand Kits before Video rendition: ${err instanceof Error ? err.message : String(err)}`,
             };
+        }
+        if (request.CancellationToken?.aborted) {
+            return buildCancelledReceipt('Video rendition was cancelled before starting.', request.RecipeKey);
         }
 
         const policy = ResolveMediaBrandKitPolicy(activeKits, spec.BrandKitID ?? null);
@@ -1293,6 +1507,10 @@ export class ServerMediaToolRuntimeHost implements IMediaToolRuntimeHost {
         let usedZeroLlmSlotFastPath = false;
         let baseVideoSpecForMerge: VideoGenerationSpec = videoSpec;
 
+        if (request.CancellationToken?.aborted) {
+            return buildCancelledReceipt('Video rendition was cancelled before rendering.', request.RecipeKey);
+        }
+
         if (isSlotOnlyFastPath && existingSourceArchiveFileId) {
             usedZeroLlmSlotFastPath = true;
             runOutcome = await this.runSlottedEditFastPath(videoSpec, existingSourceArchiveFileId, request);
@@ -1302,6 +1520,12 @@ export class ServerMediaToolRuntimeHost implements IMediaToolRuntimeHost {
             runOutcome = await this.invokeVideoStudioPipeline(specForAgent, request);
         }
 
+        if (runOutcome.Cancelled || request.CancellationToken?.aborted) {
+            return buildCancelledReceipt(
+                runOutcome.ErrorMessage ?? 'Video Studio rendition was cancelled.',
+                request.RecipeKey,
+            );
+        }
         if (runOutcome.Unsupported) {
             return {
                 Queued: false,
@@ -1431,6 +1655,12 @@ export class ServerMediaToolRuntimeHost implements IMediaToolRuntimeHost {
             archivedSourceFileId,
         ].filter((id): id is string => Boolean(id && IsValidUUID(id)));
 
+        const dataRestriction = await ResolveMediaRenditionDataRestriction({
+            Spec: mergedMediaSpec,
+            ContextUser: request.ContextUser,
+            Provider: request.Provider,
+        });
+
         for (const [fmt, videoOut] of formatEntries) {
             const plan = planByFormat.get(fmt);
             const recipeKey = plan?.RecipeKey ?? (request.RecipeKey?.trim() || `video-${fmt.replace(':', 'x')}-final`);
@@ -1454,11 +1684,18 @@ export class ServerMediaToolRuntimeHost implements IMediaToolRuntimeHost {
                     SizeBytes: videoOut.FileSizeBytes,
                     ContextUser: request.ContextUser,
                     Provider: request.Provider,
+                    ContainsRestrictedData: dataRestriction.ContainsRestrictedData,
+                    DataPolicyJSON: dataRestriction.DataPolicyJSON ?? null,
                     EvidenceJSON: JSON.stringify({
                         Format: fmt,
                         SidecarFileIDs: sidecarIds,
                         SlotOnlyZeroLlmFastPath: usedZeroLlmSlotFastPath,
                         SourceArchiveFileID: archivedSourceFileId ?? null,
+                        DataRestriction: {
+                            Status: dataRestriction.Status,
+                            ContainsRestrictedData: dataRestriction.ContainsRestrictedData,
+                            Reasons: dataRestriction.Reasons,
+                        },
                     }),
                     StartedAt: startedAt,
                     CompletedAt: completedAt,
@@ -1631,12 +1868,16 @@ export class ServerMediaToolRuntimeHost implements IMediaToolRuntimeHost {
         hydratedSpec: VideoGenerationSpec,
         request: MediaRenditionToolRequest,
     ): Promise<VideoPipelineExecutionOutcome> {
+        if (request.CancellationToken?.aborted) {
+            return { Success: false, Cancelled: true, ErrorMessage: 'Direct slotted video render was cancelled.' };
+        }
         if (this.renderVideoDirect) {
             return this.renderVideoDirect({
                 Spec: hydratedSpec,
                 ArtifactID: request.ArtifactID,
                 ContextUser: request.ContextUser,
                 Provider: request.Provider,
+                ...(request.CancellationToken ? { CancellationToken: request.CancellationToken } : {}),
             });
         }
 
@@ -1666,21 +1907,31 @@ export class ServerMediaToolRuntimeHost implements IMediaToolRuntimeHost {
 
             let lastRendererVersion = workingSpec.Render.RendererVersion || '';
             for (const fmt of formats) {
+                if (request.CancellationToken?.aborted) {
+                    return { Success: false, Cancelled: true, ErrorMessage: `Direct slotted video render cancelled before format "${fmt}".` };
+                }
                 const { Width, Height } = FrameSizeFor(fmt, quality);
                 const bundle = await BuildRenderBundle(workingSpec, fmt, {
                     ContextUser: request.ContextUser,
                     Provider: request.Provider,
                 });
-                const renderResult = await driver.Render({
-                    Bundle: bundle,
-                    Width,
-                    Height,
-                    Fps: fps,
-                    DurationSeconds: durationSeconds,
-                    Quality: quality,
-                    ...(renderSettings.Workers !== undefined ? { Workers: renderSettings.Workers } : {}),
-                    AudioMix: BuildRenderAudioMix(workingSpec, durationSeconds, renderSettings.Audio),
-                });
+                const renderResult = await driver.Render(
+                    {
+                        Bundle: bundle,
+                        Width,
+                        Height,
+                        Fps: fps,
+                        DurationSeconds: durationSeconds,
+                        Quality: quality,
+                        ...(renderSettings.Workers !== undefined ? { Workers: renderSettings.Workers } : {}),
+                        AudioMix: BuildRenderAudioMix(workingSpec, durationSeconds, renderSettings.Audio),
+                    },
+                    undefined,
+                    request.CancellationToken,
+                );
+                if (request.CancellationToken?.aborted) {
+                    return { Success: false, Cancelled: true, ErrorMessage: `Direct slotted video render cancelled after format "${fmt}".` };
+                }
                 if (renderResult.RendererVersion) {
                     lastRendererVersion = renderResult.RendererVersion;
                 }
@@ -1718,6 +1969,13 @@ export class ServerMediaToolRuntimeHost implements IMediaToolRuntimeHost {
             workingSpec.Output.RenderMetadata.RenderedAt = new Date().toISOString();
             return { Success: true, Spec: workingSpec };
         } catch (err) {
+            if (request.CancellationToken?.aborted || isAbortError(err)) {
+                return {
+                    Success: false,
+                    Cancelled: true,
+                    ErrorMessage: err instanceof Error ? err.message : 'Direct slotted video render was cancelled.',
+                };
+            }
             return {
                 Success: false,
                 ErrorMessage: err instanceof Error ? err.message : String(err),
@@ -1729,12 +1987,16 @@ export class ServerMediaToolRuntimeHost implements IMediaToolRuntimeHost {
         videoSpec: VideoGenerationSpec,
         request: MediaRenditionToolRequest,
     ): Promise<VideoPipelineExecutionOutcome> {
+        if (request.CancellationToken?.aborted) {
+            return { Success: false, Cancelled: true, ErrorMessage: 'Video Studio pipeline was cancelled before starting.' };
+        }
         if (this.runVideoAgent) {
             return this.runVideoAgent({
                 Spec: videoSpec,
                 ArtifactID: request.ArtifactID,
                 ContextUser: request.ContextUser,
                 Provider: request.Provider,
+                ...(request.CancellationToken ? { CancellationToken: request.CancellationToken } : {}),
             });
         }
 
@@ -1756,6 +2018,9 @@ export class ServerMediaToolRuntimeHost implements IMediaToolRuntimeHost {
                     ErrorMessage: "Caller does not have 'run' permission on the 'Video Studio' agent.",
                 };
             }
+            if (request.CancellationToken?.aborted) {
+                return { Success: false, Cancelled: true, ErrorMessage: 'Video Studio pipeline was cancelled before running agent.' };
+            }
             const runner = new AgentRunner(request.Provider);
             const runResult = await runner.RunAgent<VideoGenerationSpec>({
                 agent,
@@ -1763,13 +2028,26 @@ export class ServerMediaToolRuntimeHost implements IMediaToolRuntimeHost {
                 payload: videoSpec,
                 contextUser: request.ContextUser,
                 provider: request.Provider,
+                ...(request.CancellationToken ? { cancellationToken: request.CancellationToken } : {}),
             });
+            const isCancelled = Boolean(
+                request.CancellationToken?.aborted ||
+                runResult.agentRun?.Status === 'Cancelled',
+            );
             return {
-                Success: runResult.success,
+                Success: runResult.success && !isCancelled,
+                ...(isCancelled ? { Cancelled: true } : {}),
                 Spec: runResult.payload as Partial<VideoGenerationSpec> | undefined,
                 ErrorMessage: runResult.agentRun?.ErrorMessage ?? runResult.errorMessage,
             };
         } catch (err) {
+            if (request.CancellationToken?.aborted || isAbortError(err)) {
+                return {
+                    Success: false,
+                    Cancelled: true,
+                    ErrorMessage: err instanceof Error ? err.message : 'Video Studio pipeline was cancelled.',
+                };
+            }
             return {
                 Success: false,
                 ErrorMessage: err instanceof Error ? err.message : String(err),

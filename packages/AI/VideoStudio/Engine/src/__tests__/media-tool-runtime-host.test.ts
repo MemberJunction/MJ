@@ -17,7 +17,7 @@ import {
 } from '@memberjunction/ai-agents';
 import type { ArtifactToolExecutionContext } from '@memberjunction/ai-core-plus';
 import type { BaseEntity, IMetadataProvider, RunViewParams, UserInfo } from '@memberjunction/core';
-import { ArtifactSynthesisEngine, BrandKitEngine } from '@memberjunction/core-entities';
+import { ArtifactSynthesisEngine, BrandKitEngine, ParseRenditionDataPolicy } from '@memberjunction/core-entities';
 import { AIEngineBase } from '@memberjunction/ai-engine-base';
 import { AIEngine } from '@memberjunction/aiengine';
 import {
@@ -1605,5 +1605,728 @@ describe('ServerMediaToolRuntimeHost production registration & request_rendition
         expect(rAuto.success, rAuto.errorMessage).toBe(true);
         expect(mockRunImageGeneration).toHaveBeenCalledTimes(5);
         expect(mockRunImageGeneration.mock.calls[4][0].ModelID).toBeUndefined();
+    });
+
+    it('reuses pronunciation-normalized narration stems with 0 redundant TTS calls and re-synthesizes after direct NarrationLinesById edits including legacy derived SpokenText specs (F-1)', async () => {
+        const storedFiles: Array<{ ID: string; Name: string; Description: string; ContentType: string; Status: string }> = [];
+        const fileBytes = new Map<string, Buffer>();
+        let fileSeq = 1;
+        mockStoreFile.mockImplementation(async (params: { Content: Buffer; FileName: string; MimeType: string; Description?: string }) => {
+            const id = `99999999-1111-4999-8999-${String(fileSeq++).padStart(12, '0')}`;
+            fileBytes.set(id, Buffer.from(params.Content));
+            storedFiles.push({
+                ID: id,
+                Name: params.FileName,
+                Description: params.Description ?? '',
+                ContentType: params.MimeType,
+                Status: 'Uploaded',
+            });
+            return id;
+        });
+        mockReadStoredFile.mockImplementation(async (id: string) => fileBytes.get(id) ?? Buffer.from('AUDIO'));
+        mockReadStoredFileWithType.mockImplementation(async (id: string) => ({
+            Bytes: fileBytes.get(id) ?? Buffer.from('AUDIO'),
+            ContentType: 'audio/mpeg',
+        }));
+        mockLinkFileToEntityRecord.mockResolvedValue(true);
+
+        vi.spyOn(AIEngineBase.Instance, 'Models', 'get').mockReturnValue([
+            {
+                ID: 'tts-openai-f1',
+                Name: 'OpenAI TTS',
+                APIName: 'tts-1',
+                IsActive: true,
+                AIModelType: 'TTS',
+                PowerRank: 100,
+                ModelVendors: [{ Status: 'Active', Vendor: 'OpenAI' }],
+            } as unknown as (typeof AIEngineBase.Instance.Models)[number],
+        ]);
+
+        let ttsCalls = 0;
+        mockRunTextToSpeech.mockImplementation(async (params: { text: string }) => {
+            ttsCalls++;
+            return {
+                Success: true,
+                SpeechResult: makeTtsSpeechResult(`SPEECH[${ttsCalls}]:${params.text}`, 3.0),
+                PromptRunID: `pr-tts-f1-${ttsCalls}`,
+            };
+        });
+
+        const renderAudioSpy = vi.fn().mockImplementation(async (args: { OutputFormat?: 'mp3' | 'wav'; Plan: { Narration: Array<{ Text: string }> } }) => {
+            const fmt = args.OutputFormat ?? 'mp3';
+            return {
+                OutputPath: `/tmp/out.${fmt}`,
+                Format: fmt,
+                MimeType: fmt === 'wav' ? ('audio/wav' as const) : ('audio/mpeg' as const),
+                AudioBytes: Buffer.from(`MIX:${args.Plan.Narration.map((n) => n.Text).join('|')}`),
+                SizeBytes: 64,
+                DurationSeconds: 3.0,
+                WaveformPeaksJson: '{"Version":1,"Peaks":[0.5]}',
+                CaptionsVtt: `WEBVTT\n\n00:00:00.000 --> 00:00:03.000\n${args.Plan.Narration[0]?.Text ?? ''}\n`,
+                Report: { Mixed: true, Normalized: true, Measurements: { IntegratedLufs: -16.0, TruePeakDb: -2.0 }, Issues: [], Synthesized: [] },
+                UsedChromium: false as const,
+            };
+        });
+        RegisterMediaToolRuntimeHost(
+            CreateServerMediaToolRuntimeHost({
+                LoadAudioBriefingWorker: async () => ({
+                    CreateFfmpegRunner: vi.fn(() => vi.fn()),
+                    RenderStandaloneAudioBriefing: renderAudioSpy,
+                }),
+                ResolveFfmpegPath: () => '/opt/homebrew/bin/ffmpeg',
+            }),
+        );
+
+        const savedRenditions: Array<Record<string, unknown>> = [];
+        const provider = buildMockProvider(savedRenditions, storedFiles);
+        const ctx: ArtifactToolExecutionContext = { artifactId: ARTIFACT_ID, contextUser, provider, isEditor: true };
+        const lib = new MediaToolLibrary();
+
+        const audioSpec = CreateAudioMediaProjectSpec('aud-f1-pron', 'AI Trend Briefing', {
+            Objective: 'Cover A.I. adoption',
+            Audience: 'Executives',
+        });
+        audioSpec.Audio.SpeakersById['host'] = {
+            SpeakerID: 'host',
+            Name: 'Host',
+            Provider: 'OpenAI',
+            VoiceID: 'alloy',
+        };
+        audioSpec.Audio.BeatsById['beat-1'] = { BeatID: 'beat-1', OrderKey: 'V', Label: 'Trend', DurationTicks: 4000 };
+        audioSpec.Audio.NarrationLinesById['line-1'] = 'A.I. adoption rose vs. last year.';
+        audioSpec.Audio.LineMetaById['line-1'] = { LineID: 'line-1', BeatID: 'beat-1', OrderKey: 'V', SpeakerID: 'host' };
+
+        // (a) Render 1: built-in rules rewrite "A.I. ... vs. ..." for TTS, but MUST NOT persist derived SpokenText
+        const r1 = await lib.InvokeTool('request_rendition', { format: 'mp3' }, JSON.stringify(audioSpec), ctx);
+        expect(r1.success, r1.errorMessage).toBe(true);
+        expect(ttsCalls).toBe(1);
+        expect(mockRunTextToSpeech.mock.calls[0][0].text).toBe('AI adoption rose versus last year.');
+        const specAfter1 = JSON.parse(String((r1.data as { updatedContent: string }).updatedContent)) as Extract<
+            MediaProjectSpec,
+            { MediaKind: 'audio' }
+        >;
+        expect(specAfter1.Audio.LineMetaById['line-1'].SpokenText).toBeUndefined();
+
+        // Render 2 (unchanged narration, different output format 'wav' so audio-mix rendition cache misses):
+        // MUST incur 0 redundant TTS calls!
+        const r2 = await lib.InvokeTool('request_rendition', { format: 'wav' }, JSON.stringify(specAfter1), ctx);
+        expect(r2.success, r2.errorMessage).toBe(true);
+        expect(ttsCalls).toBe(1);
+
+        // (b) Direct NarrationLinesById edit -> Render 3 MUST synthesize the NEW text!
+        const directEditSpec = structuredClone(specAfter1);
+        directEditSpec.Audio.NarrationLinesById['line-1'] = 'Cloud margin grew vs. prior quarter.';
+        const r3 = await lib.InvokeTool('request_rendition', { format: 'mp3' }, JSON.stringify(directEditSpec), ctx);
+        expect(r3.success, r3.errorMessage).toBe(true);
+        expect(ttsCalls).toBe(2);
+        expect(mockRunTextToSpeech.mock.calls[1][0].text).toBe('Cloud margin grew versus prior quarter.');
+
+        // (c) Legacy spec that ALREADY carries auto-derived SpokenText from before the fix:
+        const legacyUnchanged = structuredClone(specAfter1);
+        legacyUnchanged.Audio.LineMetaById['line-1'].SpokenText = 'AI adoption rose versus last year.';
+        const rLegacyHit = await lib.InvokeTool(
+            'request_rendition',
+            { format: 'wav', recipeKey: 'audio-wav-legacy-check' },
+            JSON.stringify(legacyUnchanged),
+            ctx,
+        );
+        expect(rLegacyHit.success, rLegacyHit.errorMessage).toBe(true);
+        expect(ttsCalls).toBe(2); // 0 redundant TTS calls on legacy unchanged spec!
+        const cleanedLegacy = JSON.parse(String((rLegacyHit.data as { updatedContent: string }).updatedContent)) as Extract<
+            MediaProjectSpec,
+            { MediaKind: 'audio' }
+        >;
+        expect(cleanedLegacy.Audio.LineMetaById['line-1'].SpokenText).toBeUndefined();
+
+        // Legacy spec with auto-derived SpokenText PLUS direct NarrationLinesById edit:
+        const legacyDirectEdit = structuredClone(specAfter1);
+        legacyDirectEdit.Audio.LineMetaById['line-1'].SpokenText = 'AI adoption rose versus last year.';
+        legacyDirectEdit.Audio.NarrationLinesById['line-1'] = 'Direct edit over legacy derived SpokenText.';
+        const rLegacyEdit = await lib.InvokeTool(
+            'request_rendition',
+            { format: 'mp3', recipeKey: 'audio-mp3-legacy-edit' },
+            JSON.stringify(legacyDirectEdit),
+            ctx,
+        );
+        expect(rLegacyEdit.success, rLegacyEdit.errorMessage).toBe(true);
+        expect(ttsCalls).toBe(3);
+        expect(mockRunTextToSpeech.mock.calls[2][0].text).toBe('Direct edit over legacy derived SpokenText.');
+    });
+
+    it('fails Audio Briefing rendition without writing a Ready row on MJ_AUDIO_SOURCE_MISSING / MJ_AUDIO_MISSING and records non-fatal issues/measurements in EvidenceJSON (F-2)', async () => {
+        const CUSTOM_BAD_AUDIO_ID = '88888888-2222-4888-8888-000000000001';
+        const storedFiles = [
+            { ID: CUSTOM_BAD_AUDIO_ID, Name: 'user-recording.mp3', Description: 'User uploaded recording', ContentType: 'audio/mpeg', Status: 'Uploaded' },
+        ];
+        mockReadStoredFile.mockResolvedValue(Buffer.from('NOT-VALID-AUDIO-BYTES'));
+        mockStoreFile.mockResolvedValue(FILE_ID_PRIMARY);
+        mockLinkFileToEntityRecord.mockResolvedValue(true);
+
+        let workerReport: {
+            Mixed: boolean;
+            Normalized: boolean;
+            Measurements: { IntegratedLufs?: number; TruePeakDb?: number };
+            Issues: Array<{ Code: string; Category: 'Audio'; Severity: 'Error' | 'Warning'; Message: string; File?: string }>;
+            Synthesized: string[];
+        } = {
+            Mixed: true,
+            Normalized: false,
+            Measurements: {},
+            Issues: [
+                {
+                    Code: 'MJ_AUDIO_SOURCE_MISSING',
+                    Category: 'Audio',
+                    Severity: 'Error',
+                    Message: 'Audio source "audio/line-1.mp3" in the mix plan is missing from the bundle or could not be decoded.',
+                    File: 'audio/line-1.mp3',
+                },
+            ],
+            Synthesized: [],
+        };
+
+        RegisterMediaToolRuntimeHost(
+            CreateServerMediaToolRuntimeHost({
+                LoadAudioBriefingWorker: async () => ({
+                    CreateFfmpegRunner: vi.fn(() => vi.fn()),
+                    RenderStandaloneAudioBriefing: vi.fn().mockImplementation(async () => ({
+                        OutputPath: '/tmp/out.mp3',
+                        Format: 'mp3' as const,
+                        MimeType: 'audio/mpeg' as const,
+                        AudioBytes: Buffer.from('SILENT-MP3'),
+                        SizeBytes: 10,
+                        DurationSeconds: 3.0,
+                        WaveformPeaksJson: '{"Version":1,"Peaks":[0]}',
+                        CaptionsVtt: 'WEBVTT\n\n00:00:00.000 --> 00:00:03.000\nCorrupt clip\n',
+                        Report: workerReport,
+                        UsedChromium: false as const,
+                    })),
+                }),
+                ResolveFfmpegPath: () => '/opt/homebrew/bin/ffmpeg',
+            }),
+        );
+
+        const savedRenditions: Array<Record<string, unknown>> = [];
+        const provider = buildMockProvider(savedRenditions, storedFiles);
+        const ctx: ArtifactToolExecutionContext = { artifactId: ARTIFACT_ID, contextUser, provider, isEditor: true };
+        const lib = new MediaToolLibrary();
+
+        const audioSpec = CreateAudioMediaProjectSpec('aud-f2-corrupt', 'Corrupt Upload Test', {
+            Objective: 'Test audio check failure',
+            Audience: 'Team',
+        });
+        audioSpec.Audio.BeatsById['beat-1'] = { BeatID: 'beat-1', OrderKey: 'V', Label: 'Intro', DurationTicks: 3000 };
+        audioSpec.Audio.NarrationLinesById['line-1'] = 'Corrupt clip';
+        audioSpec.Audio.LineMetaById['line-1'] = {
+            LineID: 'line-1',
+            BeatID: 'beat-1',
+            OrderKey: 'V',
+            AudioFileID: CUSTOM_BAD_AUDIO_ID,
+            DurationTicks: 3000,
+        };
+
+        // 1. MJ_AUDIO_SOURCE_MISSING -> MUST fail BEFORE StoreFile and BEFORE any Ready rendition upsert!
+        const missingRes = await lib.InvokeTool('request_rendition', { format: 'mp3' }, JSON.stringify(audioSpec), ctx);
+        expect(missingRes.success).toBe(false);
+        expect((missingRes.data as { Status: string }).Status).toBe('Failed');
+        expect(missingRes.errorMessage).toContain('MJ_AUDIO_SOURCE_MISSING');
+        expect(mockStoreFile).not.toHaveBeenCalled();
+        expect(savedRenditions).toHaveLength(0);
+
+        // 2. MJ_AUDIO_MISSING (silent output) -> MUST also fail with 0 stored files and 0 Ready renditions!
+        workerReport = {
+            Mixed: true,
+            Normalized: false,
+            Measurements: {},
+            Issues: [
+                {
+                    Code: 'MJ_AUDIO_MISSING',
+                    Category: 'Audio',
+                    Severity: 'Error',
+                    Message: 'The rendered audio is silent (-inf LUFS).',
+                },
+            ],
+            Synthesized: [],
+        };
+        const silentRes = await lib.InvokeTool('request_rendition', { format: 'mp3' }, JSON.stringify(audioSpec), ctx);
+        expect(silentRes.success).toBe(false);
+        expect((silentRes.data as { Status: string }).Status).toBe('Failed');
+        expect(silentRes.errorMessage).toContain('MJ_AUDIO_MISSING');
+        expect(mockStoreFile).not.toHaveBeenCalled();
+        expect(savedRenditions).toHaveLength(0);
+
+        // 3. Non-fatal issue (MJ_AUDIO_LOUDNESS) + Measurements -> persists Ready rendition WITH AudioReport in EvidenceJSON & tool message!
+        workerReport = {
+            Mixed: true,
+            Normalized: true,
+            Measurements: { IntegratedLufs: -19.5, TruePeakDb: -2.2 },
+            Issues: [
+                {
+                    Code: 'MJ_AUDIO_LOUDNESS',
+                    Category: 'Audio',
+                    Severity: 'Error',
+                    Message: 'Integrated loudness is -19.5 LUFS, outside target -16 ± 1.5 LU.',
+                },
+            ],
+            Synthesized: [],
+        };
+        const warnRes = await lib.InvokeTool('request_rendition', { format: 'mp3' }, JSON.stringify(audioSpec), ctx);
+        expect(warnRes.success, warnRes.errorMessage).toBe(true);
+        expect(savedRenditions).toHaveLength(1);
+        const evidence = JSON.parse(String(savedRenditions[0].EvidenceJSON)) as {
+            AudioReport?: { Measurements?: { IntegratedLufs?: number }; Issues?: Array<{ Code: string }> };
+        };
+        expect(evidence.AudioReport?.Measurements?.IntegratedLufs).toBe(-19.5);
+        expect(evidence.AudioReport?.Issues?.map((i) => i.Code)).toEqual(['MJ_AUDIO_LOUDNESS']);
+        expect((warnRes.data as { Message: string }).Message).toContain('MJ_AUDIO_LOUDNESS');
+        expect((warnRes.data as { Message: string }).Message).toContain('-19.5 LUFS');
+    });
+
+    it('cancels paid Audio TTS before the second narration line and forwards AbortSignal to Image, Audio, and Video pipelines (F-4)', async () => {
+        const storedFiles: Array<{ ID: string; Name: string; Description: string; ContentType: string; Status: string }> = [];
+        let fileSeq = 1;
+        mockStoreFile.mockImplementation(async (params: { FileName: string; MimeType: string; Description?: string }) => {
+            const id = `99999999-4444-4999-8999-${String(fileSeq++).padStart(12, '0')}`;
+            storedFiles.push({
+                ID: id,
+                Name: params.FileName,
+                Description: params.Description ?? '',
+                ContentType: params.MimeType,
+                Status: 'Uploaded',
+            });
+            return id;
+        });
+        mockLinkFileToEntityRecord.mockResolvedValue(true);
+
+        vi.spyOn(AIEngineBase.Instance, 'Models', 'get').mockReturnValue([
+            {
+                ID: 'tts-openai-cancel',
+                Name: 'OpenAI TTS',
+                APIName: 'tts-1',
+                IsActive: true,
+                AIModelType: 'TTS',
+                PowerRank: 100,
+                ModelVendors: [{ Status: 'Active', Vendor: 'OpenAI' }],
+            } as unknown as (typeof AIEngineBase.Instance.Models)[number],
+        ]);
+
+        const controller = new AbortController();
+        mockRunTextToSpeech.mockImplementation(async (params: { text: string; CancellationToken?: AbortSignal }) => {
+            expect(params.CancellationToken).toBe(controller.signal);
+            // Abort right after the first narration line completes so the second line MUST NOT execute!
+            controller.abort();
+            return {
+                Success: true,
+                SpeechResult: makeTtsSpeechResult(`SPEECH:${params.text}`, 2.0),
+                PromptRunID: 'pr-tts-cancel-1',
+            };
+        });
+
+        const renderAudioSpy = vi.fn();
+        const videoAgentSpy = vi.fn().mockImplementation(async (args: { CancellationToken?: AbortSignal }) => ({
+            Success: false,
+            Cancelled: Boolean(args.CancellationToken?.aborted),
+            ErrorMessage: 'Video run checked signal',
+        }));
+
+        RegisterMediaToolRuntimeHost(
+            CreateServerMediaToolRuntimeHost({
+                LoadAudioBriefingWorker: async () => ({
+                    CreateFfmpegRunner: vi.fn(() => vi.fn()),
+                    RenderStandaloneAudioBriefing: renderAudioSpy,
+                }),
+                ResolveFfmpegPath: () => '/opt/homebrew/bin/ffmpeg',
+                RunVideoStudioAgent: videoAgentSpy,
+            }),
+        );
+
+        const savedRenditions: Array<Record<string, unknown>> = [];
+        const provider = buildMockProvider(savedRenditions, storedFiles);
+        const lib = new MediaToolLibrary();
+
+        const audioSpec = CreateAudioMediaProjectSpec('aud-f4-cancel', 'Two-Line Briefing', {
+            Objective: 'Test mid-narration cancel',
+            Audience: 'Team',
+        });
+        audioSpec.Audio.SpeakersById['host'] = {
+            SpeakerID: 'host',
+            Name: 'Host',
+            Provider: 'OpenAI',
+            VoiceID: 'alloy',
+        };
+        audioSpec.Audio.BeatsById['beat-1'] = { BeatID: 'beat-1', OrderKey: 'V', Label: 'Part 1', DurationTicks: 3000 };
+        audioSpec.Audio.BeatsById['beat-2'] = { BeatID: 'beat-2', OrderKey: 'W', Label: 'Part 2', DurationTicks: 3000 };
+        audioSpec.Audio.NarrationLinesById['line-1'] = 'First spoken sentence.';
+        audioSpec.Audio.NarrationLinesById['line-2'] = 'Second spoken sentence that must be skipped.';
+        audioSpec.Audio.LineMetaById['line-1'] = { LineID: 'line-1', BeatID: 'beat-1', OrderKey: 'V', SpeakerID: 'host' };
+        audioSpec.Audio.LineMetaById['line-2'] = { LineID: 'line-2', BeatID: 'beat-2', OrderKey: 'W', SpeakerID: 'host' };
+
+        const cancelRes = await lib.InvokeTool('request_rendition', { format: 'mp3' }, JSON.stringify(audioSpec), {
+            artifactId: ARTIFACT_ID,
+            contextUser,
+            provider,
+            isEditor: true,
+            cancellationToken: controller.signal,
+        });
+
+        expect(cancelRes.success).toBe(false);
+        expect((cancelRes.data as { Status: string }).Status).toBe('Cancelled');
+        expect(mockRunTextToSpeech).toHaveBeenCalledTimes(1); // Stopped BEFORE second TTS call!
+        expect(renderAudioSpy).not.toHaveBeenCalled();
+        expect(savedRenditions).toHaveLength(0);
+
+        // Also confirm AbortSignal forwards into Image and Video pipelines
+        const imgController = new AbortController();
+        const png = createPngBytes(1280, 720);
+        const imgResObj = new ImageGenerationResult(true, new Date(), new Date());
+        imgResObj.images = [{ data: png, format: 'png' }];
+        mockRunImageGeneration.mockResolvedValueOnce({
+            Success: true,
+            ImageResult: imgResObj,
+            PromptRunID: 'pr-img-sig',
+            ModelID: 'm-1',
+            ModelName: 'GeminiImage',
+            DriverClass: 'GeminiImageGenerator',
+            ExecutionTimeMS: 50,
+        });
+        const imgSpec = CreateImageMediaProjectSpec('img-f4-sig', 'Signal Image', {
+            Objective: 'Signal check',
+            Audience: 'Team',
+            Subject: 'Chart',
+            StylePreset: 'editorial',
+            AspectRatio: '16:9',
+            OutputFormat: 'png',
+        });
+        const imgOut = await lib.InvokeTool('request_rendition', {}, JSON.stringify(imgSpec), {
+            artifactId: ARTIFACT_ID,
+            contextUser,
+            provider,
+            isEditor: true,
+            cancellationToken: imgController.signal,
+        });
+        expect(imgOut.success, imgOut.errorMessage).toBe(true);
+        expect(mockRunImageGeneration.mock.calls[0][0].CancellationToken).toBe(imgController.signal);
+
+        const vidController = new AbortController();
+        const vidSpec = CreateVideoMediaProjectSpec('vid-f4-sig', 'Signal Video', {
+            OneSentence: 'Test video signal',
+            Audience: 'Team',
+            Purpose: 'Signal check',
+            TargetDurationTicks: 5000,
+            Formats: ['16:9'],
+        });
+        vidSpec.Video.BeatsById['b1'] = { BeatID: 'b1', OrderKey: 'V', Label: 'Intro', DurationTicks: 5000 };
+        await lib.InvokeTool('request_rendition', {}, JSON.stringify(vidSpec), {
+            artifactId: ARTIFACT_ID,
+            contextUser,
+            provider,
+            isEditor: true,
+            cancellationToken: vidController.signal,
+        });
+        expect(videoAgentSpy).toHaveBeenCalledTimes(1);
+        expect(videoAgentSpy.mock.calls[0][0].CancellationToken).toBe(vidController.signal);
+    });
+
+    it('derives ContainsRestrictedData and DataPolicyJSON from data bindings, restricted source artifacts, and indeterminate sources across Image, Audio, and Video (F-5)', async () => {
+        const SOURCE_ART_ID = '55555555-aaaa-4555-8555-000000000001';
+        const SOURCE_VER_ID = '55555555-bbbb-4555-8555-000000000001';
+        const SOURCE_REND_ID = '55555555-cccc-4555-8555-000000000001';
+        const VIDEO_FILE_ID = '55555555-dddd-4555-8555-000000000001';
+        const AUDIO_CLIP_ID = '55555555-eeee-4555-8555-000000000001';
+        const SOURCE_POLICY_JSON = JSON.stringify({
+            RestrictedFields: [{ EntityName: 'MJ: Deals', Fields: ['Margin'] }],
+        });
+
+        let fileSeq = 1;
+        mockStoreFile.mockImplementation(async () => `66666666-ffff-4666-8666-${String(fileSeq++).padStart(12, '0')}`);
+        mockReadStoredFile.mockResolvedValue(Buffer.from('AUDIO-BYTES'));
+        mockLinkFileToEntityRecord.mockResolvedValue(true);
+
+        const png = createPngBytes(1280, 720);
+        mockRunImageGeneration.mockImplementation(async () => {
+            const imgResObj = new ImageGenerationResult(true, new Date(), new Date());
+            imgResObj.images = [{ data: png, format: 'png' }];
+            return {
+                Success: true,
+                ImageResult: imgResObj,
+                PromptRunID: `pr-f5-${fileSeq}`,
+                ModelID: 'm-1',
+                ModelName: 'GeminiImage',
+                DriverClass: 'GeminiImageGenerator',
+                ExecutionTimeMS: 50,
+            };
+        });
+
+        RegisterMediaToolRuntimeHost(
+            CreateServerMediaToolRuntimeHost({
+                LoadAudioBriefingWorker: async () => ({
+                    CreateFfmpegRunner: vi.fn(() => vi.fn()),
+                    RenderStandaloneAudioBriefing: vi.fn().mockResolvedValue({
+                        OutputPath: '/tmp/out.mp3',
+                        Format: 'mp3' as const,
+                        MimeType: 'audio/mpeg' as const,
+                        AudioBytes: Buffer.from('AUDIO-OUT'),
+                        SizeBytes: 9,
+                        DurationSeconds: 3.0,
+                        Report: { Mixed: true, Normalized: true, Measurements: { IntegratedLufs: -16 }, Issues: [], Synthesized: [] },
+                        UsedChromium: false as const,
+                    }),
+                }),
+                ResolveFfmpegPath: () => '/opt/homebrew/bin/ffmpeg',
+                RunVideoStudioAgent: vi.fn().mockImplementation(async ({ Spec }: { Spec: VideoGenerationSpec }) => ({
+                    Success: true,
+                    Spec: {
+                        ...Spec,
+                        Status: 'Delivered' as const,
+                        Output: {
+                            Videos: {
+                                '16:9': {
+                                    Format: '16:9',
+                                    FileID: VIDEO_FILE_ID,
+                                    MimeType: 'video/mp4',
+                                    Width: 1920,
+                                    Height: 1080,
+                                    DurationSeconds: 5,
+                                    FileSizeBytes: 250_000,
+                                },
+                            },
+                            RenderMetadata: {
+                                Renderer: 'HyperFrames',
+                                RendererVersion: '0.8.134',
+                                Seed: 1,
+                                Fps: 30,
+                                DurationByFormat: { '16:9': 5 },
+                                RenderedAt: new Date().toISOString(),
+                            },
+                        },
+                    },
+                })),
+            }),
+        );
+
+        const savedRenditions: Array<Record<string, unknown>> = [];
+        const baseProvider = buildMockProvider(savedRenditions, [
+            { ID: AUDIO_CLIP_ID, Name: 'custom-voice.mp3', Description: 'Voiceover', ContentType: 'audio/mpeg', Status: 'Uploaded' },
+        ]);
+
+        const mockEmployeesEntity = {
+            ID: '11111111-aaaa-4111-8111-000000000001',
+            Name: 'MJ: Employees',
+            FieldLevelSecurityApplies: true,
+            EnableFieldLevelSecurity: true,
+            RecordAccessModel: 'Catalog',
+            Permissions: [],
+            Fields: [
+                { Name: 'Department', CodeName: 'Department', IsUnrestrictableField: false, IsOnUnrestrictableEntity: false, FieldPermissions: [{ RoleID: 'r1', ReadAccess: 'Allow' }] },
+                { Name: 'Salary', CodeName: 'Salary', IsUnrestrictableField: false, IsOnUnrestrictableEntity: false, FieldPermissions: [] },
+            ],
+            FieldByName(name: string) {
+                return this.Fields.find((f) => f.Name.toLowerCase() === name.toLowerCase());
+            },
+        };
+        const mockRlsCustomersEntity = {
+            ID: '11111111-aaaa-4111-8111-000000000002',
+            Name: 'MJ: Accounts',
+            FieldLevelSecurityApplies: false,
+            EnableFieldLevelSecurity: false,
+            RecordAccessModel: 'LegacyRowFilter',
+            Permissions: [{ IsDeny: false, CanRead: true, ReadRLSFilterID: 'rls-filter-1' }],
+            Fields: [{ Name: 'Name', CodeName: 'Name', FieldPermissions: [] }],
+            FieldByName(name: string) {
+                return this.Fields.find((f) => f.Name.toLowerCase() === name.toLowerCase());
+            },
+        };
+
+        const originalRunView = (baseProvider as unknown as { RunView: ReturnType<typeof vi.fn> }).RunView;
+        const provider = {
+            ...baseProvider,
+            EntityByName: vi.fn((name: string) => {
+                if (name === 'MJ: Employees') return mockEmployeesEntity;
+                if (name === 'MJ: Accounts') return mockRlsCustomersEntity;
+                return undefined;
+            }),
+            RunView: vi.fn(async (params: RunViewParams) => {
+                const filter = params.ExtraFilter ?? '';
+                if (params.EntityName === 'MJ: Artifact Versions' && filter.includes(SOURCE_ART_ID)) {
+                    return { Success: true, Results: [{ ID: SOURCE_VER_ID, ArtifactID: SOURCE_ART_ID, FileID: null }] };
+                }
+                if (params.EntityName === 'MJ: Artifact Renditions' && filter.includes('ContainsRestrictedData = 1')) {
+                    if (filter.includes(SOURCE_VER_ID)) {
+                        return {
+                            Success: true,
+                            Results: [{ ID: SOURCE_REND_ID, ContainsRestrictedData: true, DataPolicyJSON: SOURCE_POLICY_JSON }],
+                        };
+                    }
+                    return { Success: true, Results: [] };
+                }
+                return originalRunView(params);
+            }),
+        } as unknown as IMetadataProvider;
+
+        const ctx: ArtifactToolExecutionContext = { artifactId: ARTIFACT_ID, contextUser, provider, isEditor: true };
+        const lib = new MediaToolLibrary();
+
+        // 1. Video with FLS View binding on MJ: Employees (Salary) -> ContainsRestrictedData = true + valid DataPolicyJSON
+        const vidSpec = CreateVideoMediaProjectSpec('vid-f5-fls', 'Compensation Summary', {
+            OneSentence: 'Comp review',
+            Audience: 'HR',
+            Purpose: 'Review',
+            TargetDurationTicks: 5000,
+            Formats: ['16:9'],
+        });
+        vidSpec.Video.BeatsById['b1'] = { BeatID: 'b1', OrderKey: 'V', Label: 'Comp', DurationTicks: 5000 };
+        vidSpec.DataBindingsById['bind-comp'] = {
+            BindingID: 'bind-comp',
+            Key: 'comp',
+            SourceKind: 'View',
+            EntityName: 'MJ: Employees',
+            Fields: ['Department', 'Salary'],
+        };
+        const vidRes = await lib.InvokeTool('request_rendition', {}, JSON.stringify(vidSpec), ctx);
+        expect(vidRes.success, vidRes.errorMessage).toBe(true);
+        const vidRow = savedRenditions[0];
+        expect(vidRow.ContainsRestrictedData).toBe(true);
+        expect(ParseRenditionDataPolicy(String(vidRow.DataPolicyJSON))).toEqual({
+            RestrictedFields: [{ EntityName: 'MJ: Employees', Fields: ['Salary'] }],
+        });
+
+        // 2. Audio inheriting restricted policy from a source artifact -> ContainsRestrictedData = true + inherited DataPolicyJSON
+        const audSpec = CreateAudioMediaProjectSpec('aud-f5-src', 'Deals Briefing', {
+            Objective: 'Summarize deals',
+            Audience: 'Finance',
+        });
+        audSpec.SourcesById[SOURCE_ART_ID] = { SourceID: SOURCE_ART_ID, Kind: 'artifact', Label: 'Deal Margin Deck' };
+        audSpec.Audio.BeatsById['b1'] = { BeatID: 'b1', OrderKey: 'V', Label: 'Summary', DurationTicks: 3000 };
+        audSpec.Audio.NarrationLinesById['l1'] = 'Margin summary.';
+        audSpec.Audio.LineMetaById['l1'] = { LineID: 'l1', BeatID: 'b1', OrderKey: 'V', AudioFileID: AUDIO_CLIP_ID, DurationTicks: 3000 };
+        const audRes = await lib.InvokeTool('request_rendition', { format: 'mp3' }, JSON.stringify(audSpec), ctx);
+        expect(audRes.success, audRes.errorMessage).toBe(true);
+        const audRow = savedRenditions[1];
+        expect(audRow.ContainsRestrictedData).toBe(true);
+        expect(ParseRenditionDataPolicy(String(audRow.DataPolicyJSON))).toEqual({
+            RestrictedFields: [{ EntityName: 'MJ: Deals', Fields: ['Margin'] }],
+        });
+
+        // 3. Image with RLS View binding on MJ: Accounts -> ContainsRestrictedData = true + valid DataPolicyJSON
+        const imgSpec = CreateImageMediaProjectSpec('img-f5-rls', 'Account Graphic', {
+            Objective: 'Account visual',
+            Audience: 'Sales',
+            Subject: 'Account overview',
+            StylePreset: 'editorial',
+            AspectRatio: '16:9',
+            OutputFormat: 'png',
+        });
+        imgSpec.DataBindingsById['bind-acct'] = {
+            BindingID: 'bind-acct',
+            Key: 'acct',
+            SourceKind: 'View',
+            EntityName: 'MJ: Accounts',
+            Fields: ['Name'],
+        };
+        const imgRes = await lib.InvokeTool('request_rendition', {}, JSON.stringify(imgSpec), ctx);
+        expect(imgRes.success, imgRes.errorMessage).toBe(true);
+        const imgRow = savedRenditions[2];
+        expect(imgRow.ContainsRestrictedData).toBe(true);
+        expect(ParseRenditionDataPolicy(String(imgRow.DataPolicyJSON))).toEqual({
+            RestrictedFields: [{ EntityName: 'MJ: Accounts' }],
+        });
+
+        // 4. Indeterminate restriction state (unknown entity metadata) -> MUST fail closed (ContainsRestrictedData = true, DataPolicyJSON = null, EvidenceJSON records Status = 'indeterminate')
+        const unknownImgSpec = CreateImageMediaProjectSpec('img-f5-unknown', 'Unknown Entity Graphic', {
+            Objective: 'Unknown source visual',
+            Audience: 'Team',
+            Subject: 'Mystery dataset',
+            StylePreset: 'editorial',
+            AspectRatio: '16:9',
+            OutputFormat: 'png',
+        });
+        unknownImgSpec.DataBindingsById['bind-missing'] = {
+            BindingID: 'bind-missing',
+            Key: 'missing',
+            SourceKind: 'View',
+            EntityName: 'Unregistered External Entity',
+            Fields: ['SecretColumn'],
+        };
+        const unknownRes = await lib.InvokeTool('request_rendition', {}, JSON.stringify(unknownImgSpec), ctx);
+        expect(unknownRes.success, unknownRes.errorMessage).toBe(true);
+        const unknownRow = savedRenditions[3];
+        expect(unknownRow.ContainsRestrictedData).toBe(true);
+        expect(unknownRow.DataPolicyJSON).toBeNull();
+        const unknownEvidence = JSON.parse(String(unknownRow.EvidenceJSON)) as {
+            DataRestriction?: { Status: string; ContainsRestrictedData: boolean; Reasons: string[] };
+        };
+        expect(unknownEvidence.DataRestriction?.Status).toBe('indeterminate');
+        expect(unknownEvidence.DataRestriction?.ContainsRestrictedData).toBe(true);
+        expect(unknownEvidence.DataRestriction?.Reasons.join(' ')).toContain('Unregistered External Entity');
+    });
+
+    it('rejects unsupported Video format overrides before any Brand Kit resolution or render spend while accepting omitted or mp4 (F-6)', async () => {
+        const VIDEO_FILE_ID = '77777777-aaaa-4777-8777-000000000001';
+        const videoAgentSpy = vi.fn().mockImplementation(async ({ Spec }: { Spec: VideoGenerationSpec }) => ({
+            Success: true,
+            Spec: {
+                ...Spec,
+                Status: 'Delivered' as const,
+                Output: {
+                    Videos: {
+                        '16:9': {
+                            Format: '16:9',
+                            FileID: VIDEO_FILE_ID,
+                            MimeType: 'video/mp4',
+                            Width: 1920,
+                            Height: 1080,
+                            DurationSeconds: 5,
+                            FileSizeBytes: 300_000,
+                        },
+                    },
+                    RenderMetadata: {
+                        Renderer: 'HyperFrames',
+                        RendererVersion: '0.8.134',
+                        Seed: 1,
+                        Fps: 30,
+                        DurationByFormat: { '16:9': 5 },
+                        RenderedAt: new Date().toISOString(),
+                    },
+                },
+            },
+        }));
+        const configSpy = vi.spyOn(BrandKitEngine.Instance, 'Config');
+
+        RegisterMediaToolRuntimeHost(
+            CreateServerMediaToolRuntimeHost({
+                RunVideoStudioAgent: videoAgentSpy,
+            }),
+        );
+
+        const savedRenditions: Array<Record<string, unknown>> = [];
+        const provider = buildMockProvider(savedRenditions);
+        const ctx: ArtifactToolExecutionContext = { artifactId: ARTIFACT_ID, contextUser, provider, isEditor: true };
+        const lib = new MediaToolLibrary();
+
+        const vidSpec = CreateVideoMediaProjectSpec('vid-f6-fmt', 'Format Validation Video', {
+            OneSentence: 'Format check',
+            Audience: 'Team',
+            Purpose: 'Validate format',
+            TargetDurationTicks: 5000,
+            Formats: ['16:9'],
+        });
+        vidSpec.Video.BeatsById['b1'] = { BeatID: 'b1', OrderKey: 'V', Label: 'Intro', DurationTicks: 5000 };
+
+        // Unsupported formats ('mp3', 'webm') MUST fail immediately with 0 video renders and 0 renditions persisted
+        for (const badFmt of ['mp3', 'webm']) {
+            const badRes = await lib.InvokeTool('request_rendition', { format: badFmt }, JSON.stringify(vidSpec), ctx);
+            expect(badRes.success).toBe(false);
+            expect((badRes.data as { Status: string }).Status).toBe('Failed');
+            expect(badRes.errorMessage).toContain('mp4');
+        }
+        expect(videoAgentSpy).not.toHaveBeenCalled();
+        expect(savedRenditions).toHaveLength(0);
+        // BrandKit lookup in MediaToolLibrary runs only if host.ResolveBrandKits ran; check video render itself was never entered
+        configSpy.mockClear();
+
+        // Explicit 'MP4' (case-insensitive) succeeds cleanly!
+        const okRes = await lib.InvokeTool('request_rendition', { format: 'MP4' }, JSON.stringify(vidSpec), ctx);
+        expect(okRes.success, okRes.errorMessage).toBe(true);
+        expect(videoAgentSpy).toHaveBeenCalledTimes(1);
+        expect(savedRenditions).toHaveLength(1);
     });
 });

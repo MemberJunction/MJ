@@ -262,6 +262,7 @@ export interface InspectGovernedArtifactParams {
   input?: ArtifactToolArgs;
   agentRunId?: string;
   agentName?: string;
+  cancellationToken?: AbortSignal;
 }
 
 export interface InspectGovernedArtifactOutcome {
@@ -292,6 +293,7 @@ export interface MutateGovernedArtifactParams {
   operations?: ArtifactMutationOperation[];
   agentRunId?: string;
   agentName?: string;
+  cancellationToken?: AbortSignal;
 }
 
 export interface MutateGovernedArtifactOutcome {
@@ -1260,14 +1262,9 @@ export class GovernedArtifactService extends BaseSingleton<GovernedArtifactServi
       if (requestedTool) {
         const lib = this.ResolveLibrary(state.typeName, state.toolLibraryClass);
         const toolContext: ArtifactToolExecutionContext = {
-          contextUser: params.contextUser,
-          actorUserId: params.contextUser.ID,
-          ownerUserId: state.ownerUserId,
-          isEditor: state.permissions.CanEdit,
-          provider: params.provider,
-          artifactId: state.artifactId,
-          agentRunId: params.agentRunId,
-          agentName: params.agentName,
+          contextUser: params.contextUser, actorUserId: params.contextUser.ID, ownerUserId: state.ownerUserId,
+          isEditor: state.permissions.CanEdit, provider: params.provider, artifactId: state.artifactId,
+          agentRunId: params.agentRunId, agentName: params.agentName, cancellationToken: params.cancellationToken,
         };
         const res = await lib.InvokeTool(requestedTool, toolInput, state.content, toolContext);
         if (!res.success) {
@@ -1585,14 +1582,9 @@ export class GovernedArtifactService extends BaseSingleton<GovernedArtifactServi
 
     const lib = this.ResolveLibrary(state.typeName, state.toolLibraryClass);
     const toolContext: ArtifactToolExecutionContext = {
-      contextUser: params.contextUser,
-      actorUserId: params.contextUser.ID,
-      ownerUserId: state.ownerUserId,
-      isEditor: state.permissions.CanEdit,
-      provider: params.provider,
-      artifactId: state.artifactId,
-      agentRunId: params.agentRunId,
-      agentName: params.agentName,
+      contextUser: params.contextUser, actorUserId: params.contextUser.ID, ownerUserId: state.ownerUserId,
+      isEditor: state.permissions.CanEdit, provider: params.provider, artifactId: state.artifactId,
+      agentRunId: params.agentRunId, agentName: params.agentName, cancellationToken: params.cancellationToken,
     };
 
     const previousContentStr = Buffer.isBuffer(state.content) ? undefined : String(state.content ?? '');

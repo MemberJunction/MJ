@@ -1316,4 +1316,210 @@ describe('ImageProductionEngine', () => {
         expect(webpRes.Variants[0].Variant.Height).toBe(90);
         expect(DetectImageFormatFromBytes(mockStoreFile.mock.calls[0][0].Content)).toBe('webp');
     });
+
+    it('reuses cached slot 0 and generates only missing slot 1 when raising variantCount from 1 to 2 on the same SourceArtifactVersionID (F-3)', async () => {
+        const renditions: MockRenditionRow[] = [];
+        const provider = buildMockProvider(renditions);
+        const pngA = createPngWithDimensions(1280, 720);
+        const pngB = createPngWithDimensions(1280, 720);
+
+        mockStoreFile
+            .mockResolvedValueOnce(FILE_ID_1)
+            .mockResolvedValueOnce(FILE_ID_2);
+
+        const runGenSpy = vi
+            .fn()
+            .mockImplementationOnce(async (params: { n?: number }) => {
+                expect(params.n).toBe(1);
+                const imgRes = new ImageGenerationResult(true, new Date(), new Date());
+                imgRes.images = [{ data: pngA, format: 'png' }];
+                return {
+                    Success: true,
+                    ImageResult: imgRes,
+                    PromptRunID: 'pr-slot0',
+                    ModelID: 'm-1',
+                    ModelName: 'GeminiImage',
+                    DriverClass: 'GeminiImageGenerator',
+                    ExecutionTimeMS: 100,
+                };
+            })
+            .mockImplementationOnce(async (params: { n?: number }) => {
+                expect(params.n).toBe(1);
+                const imgRes = new ImageGenerationResult(true, new Date(), new Date());
+                imgRes.images = [{ data: pngB, format: 'png' }];
+                return {
+                    Success: true,
+                    ImageResult: imgRes,
+                    PromptRunID: 'pr-slot1',
+                    ModelID: 'm-1',
+                    ModelName: 'GeminiImage',
+                    DriverClass: 'GeminiImageGenerator',
+                    ExecutionTimeMS: 100,
+                };
+            });
+
+        const spec = CreateImageMediaProjectSpec('img-f3-expand', 'Expandable Gallery', {
+            Objective: 'Test partial cache reuse',
+            Audience: 'Buyers',
+            Subject: 'Clean platform diagram',
+            StylePreset: 'editorial',
+            AspectRatio: '16:9',
+            OutputFormat: 'png',
+        });
+
+        // Request 1: variantCount = 1 -> generates slot 0
+        const res1 = await ImageProductionEngine.Instance.GenerateOrEdit({
+            Spec: spec,
+            ContextUser: contextUser,
+            Provider: provider,
+            ArtifactID: ARTIFACT_ID,
+            SourceArtifactVersionID: VERSION_ID,
+            Prompt: 'Clean platform diagram hero',
+            VariantCount: 1,
+            ActiveBrandKits: [],
+            ImageRunner: { RunImageGeneration: runGenSpy, RunImageEdit: vi.fn() },
+        });
+        expect(res1.Success, res1.ErrorMessage).toBe(true);
+        expect(res1.CacheHits).toBe(0);
+        expect(res1.Variants).toHaveLength(1);
+        expect(res1.Variants[0].FileID).toBe(FILE_ID_1);
+        const slot0RenditionId = res1.Variants[0].RenditionID!;
+        expect(renditions).toHaveLength(1);
+        expect(renditions[0].FileID).toBe(FILE_ID_1);
+
+        // Request 2: same prompt & SourceArtifactVersionID, raised to variantCount = 2!
+        // MUST reuse slot 0 (0 spend, 0 StoreFile, 0 overwrite of rend-0) and request n=1 for slot 1 ONLY!
+        const res2 = await ImageProductionEngine.Instance.GenerateOrEdit({
+            Spec: res1.Spec,
+            ContextUser: contextUser,
+            Provider: provider,
+            ArtifactID: ARTIFACT_ID,
+            SourceArtifactVersionID: VERSION_ID,
+            Prompt: 'Clean platform diagram hero',
+            VariantCount: 2,
+            ActiveBrandKits: [],
+            ImageRunner: { RunImageGeneration: runGenSpy, RunImageEdit: vi.fn() },
+        });
+        expect(res2.Success, res2.ErrorMessage).toBe(true);
+        expect(runGenSpy).toHaveBeenCalledTimes(2);
+        expect(runGenSpy.mock.calls[1][0].n).toBe(1);
+        expect(mockStoreFile).toHaveBeenCalledTimes(2); // 1 for slot 0 in req 1 + 1 for slot 1 in req 2!
+        expect(res2.CacheHits).toBe(1);
+        expect(res2.Variants).toHaveLength(2);
+        expect(res2.Variants[0].CacheHit).toBe(true);
+        expect(res2.Variants[0].RenditionID).toBe(slot0RenditionId);
+        expect(res2.Variants[0].FileID).toBe(FILE_ID_1);
+        expect(res2.Variants[1].CacheHit).toBe(false);
+        expect(res2.Variants[1].FileID).toBe(FILE_ID_2);
+        expect(res2.Variants[1].RenditionID).not.toBe(slot0RenditionId);
+
+        // Slot 0 rendition row in DB MUST still point to FILE_ID_1, and RenditionsById MUST match both rows!
+        expect(renditions).toHaveLength(2);
+        expect(renditions[0].ID).toBe(slot0RenditionId);
+        expect(renditions[0].FileID).toBe(FILE_ID_1);
+        expect(res2.Spec.RenditionsById?.[slot0RenditionId]?.FileID).toBe(FILE_ID_1);
+        expect(res2.Spec.RenditionsById?.[res2.Variants[1].RenditionID!]?.FileID).toBe(FILE_ID_2);
+    });
+
+    it('preserves a Published image rendition row FileID and Status on both 1-to-2 expansion and ForceRegenerate (F-3)', async () => {
+        const PUBLISHED_FILE_ID = 'eeeeeeee-0000-4000-8000-000000000001';
+        const DISCARDED_UPLOAD_ID = 'eeeeeeee-0000-4000-8000-000000000002';
+        const SLOT1_FILE_ID = 'eeeeeeee-0000-4000-8000-000000000003';
+        const SIDECAR_FILE_ID = 'eeeeeeee-0000-4000-8000-000000000004';
+        const renditions: MockRenditionRow[] = [];
+        const provider = buildMockProvider(renditions);
+        const png = createPngWithDimensions(1024, 1024);
+
+        const spec = CreateImageMediaProjectSpec('img-f3-pub', 'Published Hero', {
+            Objective: 'Preserve published rendition',
+            Audience: 'Public',
+            Subject: 'Published cover',
+            StylePreset: 'editorial',
+            AspectRatio: '1:1',
+            OutputFormat: 'png',
+        });
+
+        // 1. Create initial slot 0 rendition and mark it Published in DB
+        mockStoreFile.mockResolvedValueOnce(PUBLISHED_FILE_ID);
+        const makeRunRes = () => {
+            const imgRes = new ImageGenerationResult(true, new Date(), new Date());
+            imgRes.images = [{ data: png, format: 'png' }];
+            return {
+                Success: true,
+                ImageResult: imgRes,
+                PromptRunID: 'pr-pub',
+                ModelID: 'm-1',
+                ModelName: 'GeminiImage',
+                DriverClass: 'GeminiImageGenerator',
+                ExecutionTimeMS: 80,
+            };
+        };
+        const runGenSpy = vi.fn().mockImplementation(async () => makeRunRes());
+
+        const initRes = await ImageProductionEngine.Instance.GenerateOrEdit({
+            Spec: spec,
+            ContextUser: contextUser,
+            Provider: provider,
+            ArtifactID: ARTIFACT_ID,
+            SourceArtifactVersionID: VERSION_ID,
+            Prompt: 'Immutable published artwork',
+            VariantCount: 1,
+            ActiveBrandKits: [],
+            ImageRunner: { RunImageGeneration: runGenSpy, RunImageEdit: vi.fn() },
+        });
+        expect(initRes.Success, initRes.ErrorMessage).toBe(true);
+        const publishedRenditionId = initRes.Variants[0].RenditionID!;
+        renditions[0].Status = 'Published';
+
+        // 2. Raise variantCount to 2: slot 0 reused as Published with PUBLISHED_FILE_ID, slot 1 generated as Ready
+        mockStoreFile.mockResolvedValueOnce(SLOT1_FILE_ID);
+        const expandRes = await ImageProductionEngine.Instance.GenerateOrEdit({
+            Spec: initRes.Spec,
+            ContextUser: contextUser,
+            Provider: provider,
+            ArtifactID: ARTIFACT_ID,
+            SourceArtifactVersionID: VERSION_ID,
+            Prompt: 'Immutable published artwork',
+            VariantCount: 2,
+            ActiveBrandKits: [],
+            ImageRunner: { RunImageGeneration: runGenSpy, RunImageEdit: vi.fn() },
+        });
+        expect(expandRes.Success, expandRes.ErrorMessage).toBe(true);
+        expect(runGenSpy).toHaveBeenCalledTimes(2);
+        expect(runGenSpy.mock.calls[1][0].n).toBe(1);
+        expect(expandRes.CacheHits).toBe(1);
+        expect(expandRes.Variants[0].FileID).toBe(PUBLISHED_FILE_ID);
+        expect(expandRes.Variants[0].Variant.IsPublished).toBe(true);
+        expect(expandRes.Spec.RenditionsById?.[publishedRenditionId]?.Status).toBe('Published');
+        expect(expandRes.Spec.RenditionsById?.[publishedRenditionId]?.FileID).toBe(PUBLISHED_FILE_ID);
+        expect(expandRes.Variants[1].FileID).toBe(SLOT1_FILE_ID);
+        expect(expandRes.Variants[1].Variant.IsPublished).toBe(false);
+
+        // 3. ForceRegenerate on slot 0 while DB row is Published: MUST preserve Published row AND build Variant + RenditionsById from Published FileID & Status!
+        mockStoreFile.mockResolvedValueOnce(DISCARDED_UPLOAD_ID);
+        mockLinkFileToEntityRecord.mockClear();
+        const forcedRes = await ImageProductionEngine.Instance.GenerateOrEdit({
+            Spec: expandRes.Spec,
+            ContextUser: contextUser,
+            Provider: provider,
+            ArtifactID: ARTIFACT_ID,
+            SourceArtifactVersionID: VERSION_ID,
+            Prompt: 'Immutable published artwork',
+            VariantCount: 1,
+            ForceRegenerate: true,
+            Sidecars: [{ FileID: SIDECAR_FILE_ID }],
+            ActiveBrandKits: [],
+            ImageRunner: { RunImageGeneration: runGenSpy, RunImageEdit: vi.fn() },
+        });
+        expect(forcedRes.Success, forcedRes.ErrorMessage).toBe(true);
+        expect(renditions[0].Status).toBe('Published');
+        expect(renditions[0].FileID).toBe(PUBLISHED_FILE_ID);
+        expect(forcedRes.Variants[0].RenditionID).toBe(publishedRenditionId);
+        expect(forcedRes.Variants[0].FileID).toBe(PUBLISHED_FILE_ID);
+        expect(forcedRes.Variants[0].Variant.FileID).toBe(PUBLISHED_FILE_ID);
+        expect(forcedRes.Variants[0].Variant.IsPublished).toBe(true);
+        expect(forcedRes.Spec.RenditionsById?.[publishedRenditionId]?.FileID).toBe(PUBLISHED_FILE_ID);
+        expect(forcedRes.Spec.RenditionsById?.[publishedRenditionId]?.Status).toBe('Published');
+        expect(mockLinkFileToEntityRecord).not.toHaveBeenCalled();
+    });
 });

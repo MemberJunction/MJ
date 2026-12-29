@@ -321,6 +321,8 @@ export async function UpsertMediaRenditionRow(params: {
     SizeBytes: number;
     ContextUser: UserInfo;
     Provider: IMetadataProvider;
+    ContainsRestrictedData: boolean;
+    DataPolicyJSON?: string | null;
     EvidenceJSON: string;
     StartedAt: Date;
     CompletedAt: Date;
@@ -368,7 +370,8 @@ export async function UpsertMediaRenditionRow(params: {
     }
     entity.SizeBytes = params.SizeBytes;
     entity.RequestedByUserID = params.ContextUser.ID;
-    entity.ContainsRestrictedData = false;
+    entity.ContainsRestrictedData = params.ContainsRestrictedData;
+    entity.DataPolicyJSON = params.DataPolicyJSON ?? null;
     entity.EvidenceJSON = params.EvidenceJSON;
     entity.ErrorMessage = null;
     entity.StartedAt = params.StartedAt;

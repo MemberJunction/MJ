@@ -1009,4 +1009,98 @@ describe('MediaToolLibrary, inheritance override, realtime workspace & AI Skill'
         expect(parsedWithout.Image.IterationsById['iter-auto'].ModelName).toBeUndefined();
         expect(parsedWithout.Image.IterationsById['iter-auto'].Parameters).toBeUndefined();
     });
+
+    it('propagates cancellationToken through MediaToolLibrary, ArtifactToolManager, and GovernedArtifactService and short-circuits pre-aborted signals before spending (F-4)', async () => {
+        const lib = new MediaToolLibrary();
+        const imgSpec = CreateImageMediaProjectSpec('img-f4-cancel', 'Cancel Propagation', {
+            Objective: 'Test cancellation',
+            Audience: 'Team',
+            Subject: 'Editorial visual',
+            StylePreset: 'editorial',
+            AspectRatio: '16:9',
+            OutputFormat: 'png',
+        });
+
+        // 1. Live signal is forwarded through MediaToolLibrary -> IMediaToolRuntimeHost.RequestRendition
+        const liveController = new AbortController();
+        const requestRenditionSpy = vi.fn().mockResolvedValue({
+            Queued: false,
+            Status: 'Ready',
+            RenditionID: '90000000-0000-4000-8000-000000000099',
+            FileID: '91000000-0000-4000-8000-000000000099',
+            Message: 'Done',
+        });
+        const resolveBrandKitsSpy = vi.fn().mockResolvedValue([]);
+        RegisterMediaToolRuntimeHost({
+            RequestRendition: requestRenditionSpy,
+            ResolveBrandKits: resolveBrandKitsSpy,
+        });
+
+        const okRes = await lib.InvokeTool(
+            'request_rendition',
+            {},
+            JSON.stringify(imgSpec),
+            makeContext({ cancellationToken: liveController.signal }),
+        );
+        expect(okRes.success, okRes.errorMessage).toBe(true);
+        expect(requestRenditionSpy).toHaveBeenCalledTimes(1);
+        expect(requestRenditionSpy.mock.calls[0][0].CancellationToken).toBe(liveController.signal);
+
+        // 2. Pre-aborted signal short-circuits BEFORE ResolveBrandKits and RequestRendition (0 spend)
+        const abortedController = new AbortController();
+        abortedController.abort();
+        const preAborted = await lib.InvokeTool(
+            'request_rendition',
+            {},
+            JSON.stringify(imgSpec),
+            makeContext({ cancellationToken: abortedController.signal }),
+        );
+        expect(preAborted.success).toBe(false);
+        expect((preAborted.data as { Status: string }).Status).toBe('Cancelled');
+        expect(resolveBrandKitsSpy).toHaveBeenCalledTimes(1);
+        expect(requestRenditionSpy).toHaveBeenCalledTimes(1);
+
+        // 3. ArtifactToolManager propagates cancellationToken from Initialize() to MediaToolLibrary
+        const ARTIFACT_ID = '77777777-0000-4000-8000-000000000044';
+        const mockUser = { ID: '11111111-1111-4111-8111-111111111111', Name: 'Editor', Email: 'editor@example.com' } as UserInfo;
+        vi.spyOn(ArtifactPermissionEngine.Instance, 'ResolvePermissions').mockResolvedValue({
+            ArtifactID: ARTIFACT_ID,
+            UserID: mockUser.ID,
+            IsOwner: true,
+            CanRead: true,
+            CanEdit: true,
+            CanDelete: true,
+            CanShare: true,
+            HasDirectPermissions: true,
+            GrantedBy: 'owner',
+        });
+        const managerSignalController = new AbortController();
+        const manager = new ArtifactToolManager();
+        manager.Initialize(
+            [
+                {
+                    name: 'Cancel Test Media',
+                    typeName: 'Image Production',
+                    toolLibraryClass: 'MediaToolLibrary',
+                    artifactId: ARTIFACT_ID,
+                    versionId: '88888888-0000-4000-8000-000000000044',
+                    versionNumber: 1,
+                    content: JSON.stringify(imgSpec),
+                },
+            ],
+            {
+                contextUser: mockUser,
+                provider: {} as IMetadataProvider,
+                cancellationToken: managerSignalController.signal,
+            },
+        );
+        const mgrRes = await manager.ExecuteSingleToolCall({
+            artifactId: 'A',
+            tool: 'request_rendition',
+            input: {},
+        });
+        expect(mgrRes.result.success, mgrRes.result.errorMessage).toBe(true);
+        expect(requestRenditionSpy).toHaveBeenCalledTimes(2);
+        expect(requestRenditionSpy.mock.calls[1][0].CancellationToken).toBe(managerSignalController.signal);
+    });
 });
