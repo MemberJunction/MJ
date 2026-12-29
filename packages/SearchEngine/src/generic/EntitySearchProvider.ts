@@ -646,12 +646,28 @@ export class EntitySearchProvider extends BaseSearchProvider {
         );
     }
 
+    /** Trim outer delimiter punctuation without regex backtracking (CodeQL ReDoS-safe). */
+    private trimOuterDelimiters(token: string): string {
+        let start = 0;
+        let end = token.length;
+        while (start < end && EntitySearchProvider.OUTER_DELIMITERS.has(token[start])) {
+            start++;
+        }
+        while (end > start && EntitySearchProvider.OUTER_DELIMITERS.has(token[end - 1])) {
+            end--;
+        }
+        return token.slice(start, end);
+    }
+
+    /** Outer delimiter characters stripped from multi-word search tokens. */
+    private static readonly OUTER_DELIMITERS: ReadonlySet<string> = new Set([',', ';', ':', '(', ')']);
+
     /** Split an unquoted query into clean tokens, trimming outer delimiter punctuation. */
     private tokenizeQuery(query: string): string[] {
         const rawTokens = query
             .trim()
             .split(/\s+/)
-            .map(t => t.replace(/^[,;:()]+|[,;:()]+$/g, ''))
+            .map(t => this.trimOuterDelimiters(t))
             .filter(t => t.length >= EntitySearchProvider.MIN_TERM_LENGTH);
         const unique: string[] = [];
         const seen = new Set<string>();

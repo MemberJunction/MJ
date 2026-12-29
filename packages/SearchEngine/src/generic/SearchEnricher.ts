@@ -412,6 +412,13 @@ export class SearchEnricher {
         if (!entity || !Array.isArray(entity.Fields) || entity.Fields.length === 0) {
             return;
         }
+        // Only hydrate fallback columns for entities that declare NO IsNameField / NameField at all
+        // (e.g. Inbox Threads/Messages, Space Items). If an entity DOES declare a name field and
+        // GetEntityRecordNames returned empty, Field-Level Security may have withheld the name —
+        // never substitute another column in its place (FLS24).
+        if (entity.NameField || entity.Fields.some(f => f.IsNameField)) {
+            return;
+        }
         const pkFields = entity.PrimaryKeys ?? [];
         if (pkFields.length === 0) {
             return;

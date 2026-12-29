@@ -190,4 +190,38 @@ describe('SearchEnricher — nameless entity title & snippet fallback hydration'
         expect(results[0].RecordName).toBe('Inbox Threads Record');
         expect(results[0].Snippet).toBe('');
     });
+
+    it('never substitutes fallback columns when an entity declares an IsNameField and GetEntityRecordNames withholds the name (FLS24)', async () => {
+        enricher.Provider = {
+            EntityByName: (name: string) => ({
+                ID: 'ent-employees',
+                Name: name,
+                DisplayName: 'Employees',
+                Icon: 'fa-solid fa-user',
+                PrimaryKeys: [{ Name: 'ID' }],
+                FirstPrimaryKey: { Name: 'ID' },
+                NameField: { Name: 'Name' },
+                Fields: [
+                    { Name: 'ID', IsNameField: false },
+                    { Name: 'Name', IsNameField: true },
+                    { Name: 'Title', IsNameField: false },
+                ],
+            }),
+            GetEntityRecordNames: getEntityRecordNamesSpy,
+        } as unknown as IMetadataProvider;
+
+        const results = [
+            makePlaceholderResult({
+                EntityName: 'Employees',
+                RecordID: 'emp-1',
+                RecordName: undefined,
+            }),
+        ];
+        results[0].RecordName = undefined;
+
+        await enricher.Enrich(results, USER_B);
+
+        expect(mockRunViewFn).not.toHaveBeenCalled();
+        expect(results[0].RecordName).toBeUndefined();
+    });
 });
