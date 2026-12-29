@@ -451,13 +451,29 @@ export function BuildInboxViewStarterDraft(starterID: string): InboxViewStarterD
   }
 }
 
+function stripDuplicateCopySuffix(trimmed: string): string {
+  if (!trimmed.endsWith(')')) return trimmed;
+  const openIdx = trimmed.lastIndexOf('(');
+  if (openIdx <= 0) return trimmed;
+  const inside = trimmed.slice(openIdx + 1, -1);
+  if (inside.slice(0, 4).toLowerCase() !== 'copy') return trimmed;
+  const suffixPart = inside.slice(4);
+  if (suffixPart.length > 0) {
+    const numStr = suffixPart.trimStart();
+    if (numStr.length === suffixPart.length || !/^\d+$/.test(numStr)) return trimmed;
+  }
+  const beforeParen = trimmed.slice(0, openIdx);
+  const stripped = beforeParen.trimEnd();
+  return stripped.length < beforeParen.length && stripped.length > 0 ? stripped : trimmed;
+}
+
 /** Generate a non-colliding duplicate view name (`Name (Copy)`, `Name (Copy 2)`, ...). */
 export function BuildDuplicateInboxViewName(
   sourceName: string,
   existingNames: ReadonlyArray<string>,
 ): string {
   const trimmed = sourceName.trim() || 'Custom View';
-  const base = trimmed.replace(/\s+\(Copy(?:\s+\d+)?\)$/i, '');
+  const base = stripDuplicateCopySuffix(trimmed);
   const taken = new Set(existingNames.map((n) => n.trim().toLowerCase()));
   const firstCandidate = `${base} (Copy)`;
   if (!taken.has(firstCandidate.toLowerCase())) {
@@ -912,13 +928,19 @@ function validateAndFlattenSmartTokens(
 }
 
 function formatSmartPreviewSummary(tokens: ReadonlyArray<InboxSmartFilterPreviewToken>): string {
-  return tokens
-    .map((tok) =>
+  let result = '';
+  for (let i = 0; i < tokens.length; i++) {
+    const tok = tokens[i]!;
+    const text =
       tok.Kind === 'operator'
         ? tok.Text
-        : `${tok.FieldLabel} ${tok.OperatorLabel} ${tok.ValueLabel}`,
-    )
-    .join(' ')
-    .replace(/\(\s+/g, '(')
-    .replace(/\s+\)/g, ')');
+        : `${tok.FieldLabel} ${tok.OperatorLabel} ${tok.ValueLabel}`;
+    const prev = i > 0 ? tokens[i - 1]! : null;
+    const needSpace =
+      i > 0 &&
+      text !== ')' &&
+      !(prev?.Kind === 'operator' && prev.Text === '(');
+    result += needSpace ? ` ${text}` : text;
+  }
+  return result;
 }

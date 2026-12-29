@@ -242,7 +242,7 @@ describe('user-view-smart-filter.engine', () => {
       ).toMatchObject({ BadgeKind: 'legacy', BadgeLabel: 'Custom SQL' });
     });
 
-    it('avoids colliding duplicate names cleanly', () => {
+    it('avoids colliding duplicate names cleanly in linear time', () => {
       expect(BuildDuplicateInboxViewName('Urgent External', ['Urgent External'])).toBe(
         'Urgent External (Copy)',
       );
@@ -252,6 +252,19 @@ describe('user-view-smart-filter.engine', () => {
           'Urgent External (Copy)',
         ]),
       ).toBe('Urgent External (Copy 2)');
+      expect(
+        BuildDuplicateInboxViewName('Urgent External (Copy 2)', [
+          'Urgent External',
+          'Urgent External (Copy)',
+          'Urgent External (Copy 2)',
+        ]),
+      ).toBe('Urgent External (Copy 3)');
+      expect(BuildDuplicateInboxViewName('Board (Notes)', ['Board (Notes)'])).toBe(
+        'Board (Notes) (Copy)',
+      );
+      // Whitespace-heavy input must resolve immediately without ReDoS backtracking
+      const tabHeavy = `View${'\t'.repeat(5000)}End`;
+      expect(BuildDuplicateInboxViewName(tabHeavy, [])).toBe(`${tabHeavy} (Copy)`);
     });
   });
 });
