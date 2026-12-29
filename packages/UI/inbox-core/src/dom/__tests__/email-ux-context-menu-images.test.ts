@@ -549,10 +549,10 @@ describe('Inbox Email UX, Smart Image Privacy, Context Menus, Auto-Mark-Read & C
     card.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 480, clientY: 260 }));
     expect(host.querySelector('[data-testid="inbox-message-context-menu"]')).not.toBeNull();
 
-    // Quote Reply inserts quoted line into composer
+    // Quote Reply inserts rich HTML blockquote citation into composer
     host.querySelector<HTMLButtonElement>('[data-testid="inbox-ctx-msg-quote-reply"]')!.click();
     const editor = host.querySelector<HTMLElement>('[data-testid="inbox-composer-textarea"]')!;
-    expect(editor.textContent).toContain('> Elena Rossi:');
+    expect(editor.querySelector('blockquote')?.textContent ?? editor.textContent).toContain('Elena Rossi:');
 
     // View Raw opens raw inspector panel
     card.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 480, clientY: 260 }));

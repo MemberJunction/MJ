@@ -449,30 +449,6 @@ export class MJInboxComposerController {
     surface?.focus();
   }
 
-  /** Insert a quoted-reply citation into the active composer and focus the editor cleanly, preserving rich HTML drafts. */
-  public InsertQuotedMessage(senderName: string, snippet: string): void {
-    if (!this.draft) return;
-    const cleanSnippet = snippet.replace(/\s+/g, ' ').trim();
-    if (!cleanSnippet) {
-      this.FocusEditor();
-      return;
-    }
-    const cleanSender = senderName.trim();
-    const quoteLine = cleanSender ? `> ${cleanSender}: ${cleanSnippet}` : `> ${cleanSnippet}`;
-    const existingPlain = this.draft.BodyPlainText.trim();
-    const nextPlain = existingPlain ? `${quoteLine}\n\n${existingPlain}` : `${quoteLine}\n\n`;
-    const existingHtml = this.draft.BodyHTML?.trim() || null;
-    if (existingHtml) {
-      const escapedLabel = cleanSender ? `<strong>${escapeHtmlText(cleanSender)}:</strong> ` : '';
-      const escapedSnippet = escapeHtmlText(cleanSnippet);
-      const nextHtml = `<blockquote>${escapedLabel}${escapedSnippet}</blockquote><p><br></p>${existingHtml}`;
-      this.SetDraftBody(nextPlain, nextHtml);
-    } else {
-      this.SetDraftBody(nextPlain, null);
-    }
-    this.FocusEditor();
-  }
-
   /** Clear any tracked source draft reference after that draft row was explicitly discarded. */
   public ClearSourceDraftReference(messageID: string): void {
     const targetLower = messageID.trim().toLowerCase();
@@ -3429,15 +3405,6 @@ export class MJInboxComposerController {
       }
     }
   }
-}
-
-function escapeHtmlText(text: string): string {
-  return text
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&#39;');
 }
 
 function cloneComposerDraft(draft: InboxComposerDraftState): InboxComposerDraftState {
