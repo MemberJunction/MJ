@@ -7302,7 +7302,7 @@ describe('Connected Inbox layout preferences', () => {
 
       // 3. Load older history triggers Inbox.SyncAccount with ForceFullSync: true
       const olderRes = await fixture.componentInstance.WorkspaceCallbacks.OnLoadOlderHistory!('acct-icf-mail');
-      expect(olderRes.Success).toBe(true);
+      expect(olderRes && 'Success' in olderRes ? olderRes.Success : false).toBe(true);
       expect(ops.find((o) => o.Key === 'Inbox.SyncAccount')?.Input).toEqual({
         AccountID: 'acct-icf-mail',
         ForceFullSync: true,

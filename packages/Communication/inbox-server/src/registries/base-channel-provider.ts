@@ -4962,7 +4962,10 @@ async function fetchOutlookAttachmentMetadataWithStatus(
 ): Promise<{ Ok: true; Items: PersistedInboxAttachmentMetadata[] } | { Ok: false }> {
   const delegatedToken = extractDelegatedAccessToken(credentials);
   if (delegatedToken) {
-    const cleanBase = messagesBaseUrl.replace(/\/+$/, '');
+    let cleanBase = messagesBaseUrl;
+    while (cleanBase.endsWith('/')) {
+      cleanBase = cleanBase.slice(0, -1);
+    }
     const baseUrl = `${cleanBase}/${encodeURIComponent(providerMessageId)}/attachments`;
     const headers: Record<string, string> = {
       Authorization: `Bearer ${delegatedToken}`,
@@ -6667,11 +6670,7 @@ function isMicrosoftDownloadRedirectHost(safeHttpsUrl: string): boolean {
 }
 
 function encodeGraphShareUrlId(safeHttpsUrl: string): string {
-  const b64url = Buffer.from(safeHttpsUrl, 'utf8')
-    .toString('base64')
-    .replace(/\+/g, '-')
-    .replace(/\//g, '_')
-    .replace(/=+$/, '');
+  const b64url = Buffer.from(safeHttpsUrl, 'utf8').toString('base64url');
   return `u!${b64url}`;
 }
 

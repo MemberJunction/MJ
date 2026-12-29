@@ -788,19 +788,55 @@ function escapeAttrValue(value: string): string {
 }
 
 const TRAILING_SPACER_BLOCK_TAGS: ReadonlySet<string> = new Set(['p', 'div', 'span', 'o:p']);
+const BLANK_SPACER_ALLOWED_TAGS: ReadonlySet<string> = new Set([
+  'br',
+  'o:p',
+  'span',
+  'font',
+  'b',
+  'strong',
+  'i',
+  'em',
+  'u',
+  'p',
+  'div',
+]);
 const TRAILING_SINGLE_BR_RE = /^<br\b[^<>]*\/?>$/i;
 
 function isBlankSpacerContent(innerHtml: string): boolean {
   if (!innerHtml) return true;
-  if (/<\s*(?:img|hr|svg|table|input|iframe|video|audio|canvas)\b/i.test(innerHtml)) {
-    return false;
+  // Single-pass linear scanner: returns true ONLY when every tag is in the benign empty-formatting
+  // allowlist and every text segment contains only whitespace or non-breaking/zero-width spaces.
+  let pos = 0;
+  while (pos < innerHtml.length) {
+    const lt = innerHtml.indexOf('<', pos);
+    const textEnd = lt === -1 ? innerHtml.length : lt;
+    if (textEnd > pos) {
+      const textSegment = innerHtml
+        .slice(pos, textEnd)
+        .replace(/&nbsp;|&#160;|&#xa0;|\u00a0|\u200b|\ufeff/gi, '')
+        .trim();
+      if (textSegment.length > 0) {
+        return false;
+      }
+    }
+    if (lt === -1) {
+      break;
+    }
+    const gt = innerHtml.indexOf('>', lt + 1);
+    if (gt === -1) {
+      return false;
+    }
+    const rawTag = innerHtml.slice(lt + 1, gt).trim();
+    const withoutSlash = rawTag.startsWith('/') ? rawTag.slice(1).trimStart() : rawTag;
+    const nameMatch = /^([a-z][a-z0-9:-]*)/i.exec(withoutSlash);
+    const tagName = nameMatch ? nameMatch[1]!.toLowerCase() : '';
+    if (!BLANK_SPACER_ALLOWED_TAGS.has(tagName)) {
+      return false;
+    }
+    pos = gt + 1;
   }
-  const stripped = innerHtml
-    .replace(/<br\b[^<>]*\/?>/gi, '')
-    .replace(/<\/?(?:o:p|span|font|b|strong|i|em|u|p|div)\b[^<>]*>/gi, '')
-    .replace(/&nbsp;|&#160;|&#xa0;|\u00a0|\u200b|\ufeff/gi, '')
-    .trim();
-  return stripped.length === 0;
+  return true;
 }
 
 /**

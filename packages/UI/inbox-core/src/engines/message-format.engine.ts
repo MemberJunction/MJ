@@ -20,7 +20,7 @@ const INLINE_CODE_RE = /`([^`\n]+)`/g;
 const BARE_URL_RE = /(^|[\s([{])(https?:\/\/[^\s<>'"]+)/gi;
 const TRAILING_PUNCT_RE = /[.,;:!?]+$/;
 const RICH_FORMATTING_SIGNAL_RE =
-  /[\r\n]|^[ \t]*(?:[-*]|\d+[.)]|>|```)[ \t]*|\*\*[^*\n]+\*\*|~~[^~\n]+~~|```[^`]+```|`[^`\n]+`|\[[^\]]+\]\([^)]+\)|https?:\/\/[^\s<>'"]+|(^|[^\w*])\*[^\s*](?:[^*\n]*?[^\s*])?\*(?!\w)|(^|[^\w])_[^\s_](?:[^_\n]*?[^\s_])?_(?=$|[^\w])/m;
+  /[\r\n]|^[ \t]*(?:[-*]|\d+[.)]|>|```)|\*\*[^*\n]+\*\*|~~[^~\n]+~~|```[^`]+```|`[^`\n]+`|\[[^\]\[]+\]\([^()\n]+\)|https?:\/\/[^\s<>'"]+|(^|[^\w*])\*[^\s*](?:[^*\n]*?[^\s*])?\*(?!\w)|(^|[^\w])_[^\s_](?:[^_\n]*?[^\s_])?_(?=$|[^\w])/m;
 
 /** Escape all HTML-significant characters so untrusted text can never inject markup. */
 export function EscapeInboxHtml(raw: string): string {
@@ -1048,11 +1048,7 @@ function collapseParagraphFencedCodeBlocks(html: string): string {
         }
       } else if (openBlock && openBlock.Tag === tag) {
         const inner = html.slice(openBlock.InnerStart, lt);
-        const plain = inner
-          .replace(/<br\b[^<>]*\/?>/gi, '\n')
-          .replace(/<[^<>]+>/g, '')
-          .replace(/&nbsp;/gi, ' ')
-          .trim();
+        const plain = extractLinearPlainTextFromHtmlFragment(inner).replace(/&nbsp;/gi, ' ').trim();
         blocks.push({
           Start: openBlock.Start,
           End: gt + 1,
@@ -1110,7 +1106,7 @@ function collapseParagraphFencedCodeBlocks(html: string): string {
     out.push(html.slice(cursor, blk.Start));
     const codeLines = blocks
       .slice(bIdx + 1, closeIdx)
-      .map((item) => item.Inner.replace(/<br\b[^<>]*\/?>/gi, '\n').replace(/<[^<>]+>/g, ''));
+      .map((item) => EscapeInboxHtml(decodeBasicEntities(extractLinearPlainTextFromHtmlFragment(item.Inner))));
     out.push(`<pre><code>${codeLines.join('\n')}</code></pre>`);
     cursor = blocks[closeIdx]!.End;
     bIdx = closeIdx + 1;
@@ -1121,6 +1117,38 @@ function collapseParagraphFencedCodeBlocks(html: string): string {
   }
   out.push(html.slice(cursor));
   return out.join('');
+}
+
+/**
+ * Extract plain text from a small WYSIWYG HTML fragment in a single strictly linear `O(n)` pass,
+ * turning `<br>` into `\n` and discarding all markup tokens without regex tag stripping.
+ */
+function extractLinearPlainTextFromHtmlFragment(fragment: string): string {
+  if (!fragment.includes('<')) {
+    return fragment;
+  }
+  const parts: string[] = [];
+  let pos = 0;
+  while (pos < fragment.length) {
+    const lt = fragment.indexOf('<', pos);
+    if (lt === -1) {
+      parts.push(fragment.slice(pos));
+      break;
+    }
+    if (lt > pos) {
+      parts.push(fragment.slice(pos, lt));
+    }
+    const gt = fragment.indexOf('>', lt + 1);
+    if (gt === -1) {
+      break;
+    }
+    const parsed = parseHtmlTagName(fragment.slice(lt + 1, gt));
+    if (parsed.TagName === 'br') {
+      parts.push('\n');
+    }
+    pos = gt + 1;
+  }
+  return parts.join('');
 }
 
 function convertTextNodeCodeMarkdown(textNodeHtml: string): string {
