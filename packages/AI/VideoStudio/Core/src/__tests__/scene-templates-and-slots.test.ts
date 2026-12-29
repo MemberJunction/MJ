@@ -393,4 +393,153 @@ describe('CompileScene deterministic fast-path template compiler', () => {
       }),
     ).toThrow(/raw HTML/i);
   });
+
+  it('hydrates KpiChart kpiDeltaDirection and chartType slots dynamically in OnFrame(t) (F-11)', () => {
+    const compiled = CompileScene({
+      Kind: 'KpiChart',
+      BeatKey: 'beat-kpi',
+      StartSeconds: 0,
+      EndSeconds: 6,
+      Title: 'Net Retention',
+      KpiLabel: 'NRR',
+      KpiValue: '124%',
+      KpiDelta: '+8% YoY',
+      KpiDeltaDirection: 'positive',
+      ChartType: 'bar',
+      Series: [
+        { Label: 'Q1', Value: 112 },
+        { Label: 'Q2', Value: 118 },
+        { Label: 'Q3', Value: 124 },
+      ],
+    });
+
+    interface MiniEl {
+      tagName: string;
+      id?: string;
+      className: string;
+      textContent: string;
+      innerHTML: string;
+      attrs: Record<string, string>;
+      style: {
+        display: string;
+        opacity: string;
+        transform: string;
+        props: Record<string, string>;
+        setProperty: (k: string, v: string) => void;
+      };
+      getAttribute: (k: string) => string | null;
+      setAttribute: (k: string, v: string) => void;
+      querySelectorAll: (sel: string) => MiniEl[];
+      querySelector: (sel: string) => MiniEl | null;
+    }
+
+    const makeEl = (tagName: string, attrs: Record<string, string> = {}, className = ''): MiniEl => {
+      const styleObj = {
+        display: '',
+        opacity: '',
+        transform: '',
+        props: {} as Record<string, string>,
+        setProperty(k: string, v: string) {
+          styleObj.props[k] = v;
+        },
+      };
+      return {
+        tagName,
+        id: attrs['id'],
+        className,
+        textContent: '',
+        innerHTML: '',
+        attrs: { ...attrs },
+        style: styleObj,
+        getAttribute(k: string) {
+          return Object.prototype.hasOwnProperty.call(this.attrs, k) ? this.attrs[k] : null;
+        },
+        setAttribute(k: string, v: string) {
+          this.attrs[k] = v;
+        },
+        querySelectorAll: () => [],
+        querySelector: () => null,
+      };
+    };
+
+    const runSceneFrame = (slotsJs: string, beatJs: string, timeSeconds: number) => {
+      const titleEl = makeEl('H2', { 'data-mj-slot': 'title' });
+      const labelEl = makeEl('DIV', { 'data-mj-slot': 'kpiLabel' });
+      const valueEl = makeEl('DIV', { 'data-mj-slot': 'kpiValue' });
+      const deltaEl = makeEl('DIV', { 'data-mj-slot': 'kpiDelta' }, 'mj-delta mj-delta-pos');
+      const sourceEl = makeEl('DIV', { 'data-mj-slot': 'sourceNote' });
+      const slotNodes = [titleEl, labelEl, valueEl, deltaEl, sourceEl];
+      const chartHost = makeEl('DIV', { id: 'chart-beat-kpi' });
+      const sceneEl = makeEl('SECTION', { id: 'scene-beat-kpi' });
+      sceneEl.querySelectorAll = (sel: string) => (sel === '[data-mj-slot]' ? slotNodes : []);
+      sceneEl.querySelector = (sel: string) => (sel.includes('kpiDelta') ? deltaEl : null);
+
+      let registeredOnFrame: ((t: number) => void) | null = null;
+      const sandboxWindow: Record<string, unknown> = {
+        document: {
+          getElementById: (id: string) =>
+            id === 'scene-beat-kpi' ? sceneEl : id === 'chart-beat-kpi' ? chartHost : null,
+          createElement: (tag: string) => makeEl(tag.toUpperCase()),
+        },
+        MJVideo: {
+          OnFrame: (fn: (t: number) => void) => {
+            registeredOnFrame = fn;
+          },
+        },
+      };
+
+      const execInWindow = new Function('window', 'globalThis', `${slotsJs}\n${beatJs}`);
+      execInWindow(sandboxWindow, sandboxWindow);
+      expect(registeredOnFrame).not.toBeNull();
+      registeredOnFrame!(timeSeconds);
+      return { valueEl, deltaEl, chartHost };
+    };
+
+    // Before edit: positive bar chart
+    const before = runSceneFrame(
+      compiled.Files[MJ_BEAT_SLOTS_SCRIPT_PATH],
+      compiled.Files[compiled.ModuleFile],
+      3.0,
+    );
+    expect(before.valueEl.textContent).toBe('124%');
+    expect(before.deltaEl.className).toContain('mj-delta-pos');
+    expect(before.deltaEl.className).not.toContain('mj-delta-neg');
+    expect(before.deltaEl.getAttribute('data-mj-delta-direction')).toBe('positive');
+    expect(before.chartHost.innerHTML).toContain('data-chart-type="bar"');
+    expect(before.chartHost.innerHTML).toContain('<rect ');
+    expect(before.chartHost.innerHTML).not.toContain('<polyline');
+
+    // Hydrate changed kpiDeltaDirection -> 'negative' and chartType -> 'line' via ApplyBeatSlotEdits
+    const spec = createBaseVideoSpec(
+      { [compiled.SlottedModule.ModuleID]: compiled.SlottedModule },
+      { ...compiled.Files },
+    );
+    const edited = ApplyBeatSlotEdits(spec, [
+      {
+        BeatKey: 'beat-kpi',
+        SlotValues: {
+          kpiValue: '96%',
+          kpiDelta: '-12% YoY',
+          kpiDeltaDirection: 'negative',
+          chartType: 'line',
+        },
+      },
+    ]);
+    expect(edited.Valid).toBe(true);
+
+    const after = runSceneFrame(
+      edited.Spec.Output!.Source!['16:9']!.Files[MJ_BEAT_SLOTS_SCRIPT_PATH],
+      edited.Spec.Output!.Source!['16:9']!.Files[compiled.ModuleFile],
+      3.0,
+    );
+    expect(after.valueEl.textContent).toBe('96%');
+    expect(after.deltaEl.textContent).toBe('-12% YoY');
+    expect(after.deltaEl.className).toContain('mj-delta-neg');
+    expect(after.deltaEl.className).not.toContain('mj-delta-pos');
+    expect(after.deltaEl.getAttribute('data-mj-delta-direction')).toBe('negative');
+    expect(after.chartHost.innerHTML).toContain('data-chart-type="line"');
+    expect(after.chartHost.innerHTML).toContain('<polyline ');
+    expect(after.chartHost.innerHTML).toContain('<circle ');
+    expect(after.chartHost.innerHTML).not.toContain('<rect ');
+  });
 });

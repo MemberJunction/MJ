@@ -373,5 +373,252 @@ describe('MediaToolLibrary, inheritance override, realtime workspace & AI Skill'
         expect(templateText).toContain('AudioBriefingRenderer');
         expect(templateText).toContain('CompileScene');
         expect(templateText).toContain('Brand Kit');
+        expect(templateText).toContain('set_speaker');
+        expect(templateText).not.toContain('PNG/WebP/SVG');
+    });
+
+    it('clears stale AudioFileID, StagedPath, and DurationTicks when set_narration_line or set_speaker changes speech inputs (F-1, F-4)', async () => {
+        const lib = new MediaToolLibrary();
+        const audioSpec = CreateAudioMediaProjectSpec('aud-f1', 'Q4 Update', {
+            Objective: 'Update',
+            Audience: 'Execs',
+        });
+        audioSpec.Audio.BeatsById['beat-1'] = { BeatID: 'beat-1', OrderKey: 'V', Label: 'Intro', DurationTicks: 4000 };
+        audioSpec.Audio.SpeakersById['spk-1'] = {
+            SpeakerID: 'spk-1',
+            Name: 'Host',
+            Provider: 'OpenAI',
+            VoiceID: 'alloy',
+        };
+        audioSpec.Audio.NarrationLinesById['line-1'] = 'Revenue hit $10M.';
+        audioSpec.Audio.LineMetaById['line-1'] = {
+            LineID: 'line-1',
+            BeatID: 'beat-1',
+            OrderKey: 'V',
+            SpeakerID: 'spk-1',
+            AudioFileID: '55555555-5555-4555-8555-555555555555',
+            StagedPath: 'audio/narration-stem-old.mp3',
+            SpokenText: 'Revenue hit ten million dollars.',
+            DurationTicks: 2400,
+        };
+
+        const ctx = makeContext();
+        const edited = await lib.InvokeTool(
+            'set_narration_line',
+            { lineId: 'line-1', beatId: 'beat-1', text: 'Revenue hit $12M.' },
+            JSON.stringify(audioSpec),
+            ctx,
+        );
+        expect(edited.success, edited.errorMessage).toBe(true);
+        const afterTextEdit = JSON.parse(
+            String((edited.data as { updatedContent: string }).updatedContent),
+        ) as Extract<MediaProjectSpec, { MediaKind: 'audio' }>;
+        expect(afterTextEdit.Audio.NarrationLinesById['line-1']).toBe('Revenue hit $12M.');
+        expect(afterTextEdit.Audio.LineMetaById['line-1'].AudioFileID).toBeUndefined();
+        expect(afterTextEdit.Audio.LineMetaById['line-1'].StagedPath).toBeUndefined();
+        expect(afterTextEdit.Audio.LineMetaById['line-1'].DurationTicks).toBeUndefined();
+        expect(afterTextEdit.Audio.LineMetaById['line-1'].SpokenText).toBeUndefined();
+
+        // Also test set_speaker updating voiceId clears AudioFileID on assigned lines
+        afterTextEdit.Audio.LineMetaById['line-1'].AudioFileID = '66666666-6666-4666-8666-666666666666';
+        afterTextEdit.Audio.LineMetaById['line-1'].DurationTicks = 2600;
+        const speakerEdited = await lib.InvokeTool(
+            'set_speaker',
+            { speakerId: 'spk-1', provider: 'OpenAI', voiceId: 'nova' },
+            JSON.stringify(afterTextEdit),
+            ctx,
+        );
+        expect(speakerEdited.success, speakerEdited.errorMessage).toBe(true);
+        const afterVoiceEdit = JSON.parse(
+            String((speakerEdited.data as { updatedContent: string }).updatedContent),
+        ) as Extract<MediaProjectSpec, { MediaKind: 'audio' }>;
+        expect(afterVoiceEdit.Audio.SpeakersById['spk-1'].VoiceID).toBe('nova');
+        expect(afterVoiceEdit.Audio.LineMetaById['line-1'].AudioFileID).toBeUndefined();
+        expect(afterVoiceEdit.Audio.LineMetaById['line-1'].DurationTicks).toBeUndefined();
+    });
+
+    it('clears stale BrandConstraints when set_brand_kit switches kits or clears the kit (F-2)', async () => {
+        const lib = new MediaToolLibrary();
+        const imgSpec = CreateImageMediaProjectSpec('img-f2', 'Banner', {
+            Objective: 'Launch',
+            Audience: 'Buyers',
+            Subject: 'Product',
+            StylePreset: 'editorial',
+            AspectRatio: '16:9',
+            OutputFormat: 'png',
+            BrandKitID: KIT_A_ID,
+            BrandConstraints: {
+                NeverInvent: ['KitA logo'],
+                ProhibitedVisualMotifs: ['KitA-only-subject'],
+            },
+        });
+        imgSpec.BrandKitID = KIT_A_ID;
+
+        const switched = await lib.InvokeTool(
+            'set_brand_kit',
+            { brandKitId: KIT_B_ID },
+            JSON.stringify(imgSpec),
+            makeContext(),
+        );
+        expect(switched.success, switched.errorMessage).toBe(true);
+        const parsedSwitched = JSON.parse(
+            String((switched.data as { updatedContent: string }).updatedContent),
+        ) as Extract<MediaProjectSpec, { MediaKind: 'image' }>;
+        expect(parsedSwitched.BrandKitID).toBe(KIT_B_ID);
+        expect(parsedSwitched.Image.CreativeBrief.BrandConstraints).toBeUndefined();
+    });
+
+    it('BuildInitialContentIsolated generates valid default MediaProjectSpec JSON for Image, Video, and Audio Production and allows immediate set_brief (F-5)', async () => {
+        const lib = new MediaToolLibrary();
+        const ctx = makeContext();
+        const cases: Array<{ typeName: string; expectedMime: string; expectedKind: string }> = [
+            { typeName: 'Image Production', expectedMime: 'application/vnd.mj.image-production+json', expectedKind: 'image' },
+            { typeName: 'Video Production', expectedMime: 'application/vnd.mj.video-production+json', expectedKind: 'video' },
+            { typeName: 'Audio Production', expectedMime: 'application/vnd.mj.audio-production+json', expectedKind: 'audio' },
+        ];
+
+        for (const item of cases) {
+            const built = await GovernedArtifactService.Instance.BuildInitialContentIsolated(
+                item.typeName,
+                `My ${item.typeName}`,
+            );
+            expect(built.mimeType).toBe(item.expectedMime);
+            const parsed = JSON.parse(built.content) as MediaProjectSpec;
+            expect(parsed.MediaKind).toBe(item.expectedKind);
+            expect(ValidateMediaProjectSpec(parsed).Valid).toBe(true);
+
+            const briefRes = await lib.InvokeTool(
+                'set_brief',
+                { title: `Updated ${item.typeName}` },
+                built.content,
+                ctx,
+            );
+            expect(briefRes.success, briefRes.errorMessage).toBe(true);
+            const updated = JSON.parse(
+                String((briefRes.data as { updatedContent: string }).updatedContent),
+            ) as MediaProjectSpec;
+            expect(updated.Title).toBe(`Updated ${item.typeName}`);
+        }
+
+        // Invalid or mismatched supplied content must be rejected
+        await expect(
+            GovernedArtifactService.Instance.BuildInitialContentIsolated('Image Production', 'Bad', '# Not JSON'),
+        ).rejects.toThrow(/Invalid Media artifact JSON/);
+
+        const audioJson = (
+            await GovernedArtifactService.Instance.BuildInitialContentIsolated('Audio Production', 'Audio Only')
+        ).content;
+        await expect(
+            GovernedArtifactService.Instance.BuildInitialContentIsolated('Image Production', 'Wrong Kind', audioJson),
+        ).rejects.toThrow(/expected MediaKind "image"/);
+    });
+
+    it('rejects svg outputFormat in set_brief and omits svg from request_rendition schema (F-6)', async () => {
+        const lib = new MediaToolLibrary();
+        const imgSpec = CreateImageMediaProjectSpec('img-f6', 'Hero', {
+            Objective: 'Launch',
+            Audience: 'Buyers',
+            Subject: 'Studio',
+            StylePreset: 'editorial',
+            AspectRatio: '16:9',
+            OutputFormat: 'png',
+        });
+        const svgRes = await lib.InvokeTool(
+            'set_brief',
+            { brief: { OutputFormat: 'svg' } },
+            JSON.stringify(imgSpec),
+            makeContext(),
+        );
+        expect(svgRes.success).toBe(false);
+        expect(svgRes.errorMessage).toContain('OutputFormat');
+
+        const reqDef = lib.GetToolList().find((t) => t.name === 'request_rendition');
+        const fmtDesc = String((reqDef?.inputSchema?.properties as Record<string, { description?: string }>)?.format?.description ?? '');
+        expect(fmtDesc).not.toContain('svg');
+    });
+
+    it('returns success: false for Failed, Unsupported, Cancelled renditions and invalid UpdatedSpec (F-9)', async () => {
+        const lib = new MediaToolLibrary();
+        const imgSpec = CreateImageMediaProjectSpec('img-f9', 'Hero', {
+            Objective: 'Launch',
+            Audience: 'Buyers',
+            Subject: 'Studio',
+            StylePreset: 'editorial',
+            AspectRatio: '16:9',
+            OutputFormat: 'png',
+        });
+        const content = JSON.stringify(imgSpec);
+        const ctx = makeContext();
+
+        for (const status of ['Failed', 'Unsupported', 'Cancelled'] as const) {
+            RegisterMediaToolRuntimeHost({
+                RequestRendition: vi.fn().mockResolvedValue({
+                    Queued: false,
+                    Status: status,
+                    Message: `Render ${status.toLowerCase()} reason.`,
+                }),
+            });
+            const res = await lib.InvokeTool('request_rendition', {}, content, ctx);
+            expect(res.success).toBe(false);
+            expect(res.errorMessage).toContain(status.toLowerCase());
+            expect((res.data as { Status: string }).Status).toBe(status);
+        }
+
+        // Invalid UpdatedSpec from host MUST return an error instead of being silently dropped
+        const corruptedSpec = structuredClone(imgSpec);
+        corruptedSpec.Image.CreativeBrief.Subject = 'data:image/png;base64,iVBORw0KGgo=';
+        RegisterMediaToolRuntimeHost({
+            RequestRendition: vi.fn().mockResolvedValue({
+                Queued: false,
+                Status: 'Ready',
+                Message: 'Done',
+                UpdatedSpec: corruptedSpec,
+            }),
+        });
+        const invalidSpecRes = await lib.InvokeTool('request_rendition', {}, content, ctx);
+        expect(invalidSpecRes.success).toBe(false);
+        expect(invalidSpecRes.errorMessage).toContain('invalid UpdatedSpec');
+    });
+
+    it('passes Video CompanyID into Brand Kit pre-check so single-kit companies auto-apply without blocking (F-10)', async () => {
+        const COMPANY_A_ID = '77777777-7777-4777-8777-777777777777';
+        const lib = new MediaToolLibrary();
+        const requestRenditionSpy = vi.fn().mockResolvedValue({
+            Queued: false,
+            Status: 'Ready',
+            RenditionID: 'rend-co-a',
+            FileID: '88888888-8888-4888-8888-888888888888',
+            Message: 'Rendered.',
+        });
+        const resolveBrandKitsSpy = vi.fn().mockImplementation(async (req: { CompanyID?: string }) => {
+            if (req.CompanyID === COMPANY_A_ID) {
+                return [makeBrandKit(KIT_A_ID, 'Company A Kit')];
+            }
+            return [makeBrandKit(KIT_A_ID, 'Company A Kit'), makeBrandKit(KIT_B_ID, 'Company B Kit')];
+        });
+        RegisterMediaToolRuntimeHost({
+            RequestRendition: requestRenditionSpy,
+            ResolveBrandKits: resolveBrandKitsSpy,
+        });
+
+        const videoSpec = CreateVideoMediaProjectSpec(
+            'vid-co-a',
+            'Company A Film',
+            {
+                OneSentence: 'Update for Company A',
+                Audience: 'Team',
+                Purpose: 'Inform',
+                TargetDurationTicks: 10000,
+                Formats: ['16:9'],
+            },
+            { CompanyID: COMPANY_A_ID },
+        );
+
+        const res = await lib.InvokeTool('request_rendition', {}, JSON.stringify(videoSpec), makeContext());
+        expect(res.success, res.errorMessage).toBe(true);
+        expect(resolveBrandKitsSpy).toHaveBeenCalledWith(
+            expect.objectContaining({ CompanyID: COMPANY_A_ID }),
+        );
+        expect(requestRenditionSpy).toHaveBeenCalledOnce();
     });
 });

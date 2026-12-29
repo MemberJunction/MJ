@@ -68,7 +68,7 @@ import { DocumentToolLibrary } from './artifact-tools/DocumentToolLibrary';
 import { DocxToolLibrary } from './artifact-tools/DocxToolLibrary';
 import { JSONToolLibrary } from './artifact-tools/JSONToolLibrary';
 import { MediaToolLibrary } from './artifact-tools/MediaToolLibrary';
-import { ResolveMediaArtifactToolLibraryFallback, ResolveMediaCanonicalArtifactTypeName } from './artifact-tools/media-tool-helpers';
+import { BuildInitialMediaContent, ResolveMediaArtifactToolLibraryFallback, ResolveMediaCanonicalArtifactTypeName } from './artifact-tools/media-tool-helpers';
 import { PDFToolLibrary } from './artifact-tools/PDFToolLibrary';
 import { SearchResultSetToolLibrary } from './artifact-tools/SearchResultSetToolLibrary';
 import { SlideDeckToolLibrary } from './artifact-tools/SlideDeckToolLibrary';
@@ -953,6 +953,8 @@ export class GovernedArtifactService extends BaseSingleton<GovernedArtifactServi
       const deck = SlideDeckEngine.Instance.CreateDefaultDeck(title);
       return { content: JSON.stringify(deck, null, 2), mimeType: PRESENTATION_MIME_TYPE };
     }
+    const mediaBuilt = BuildInitialMediaContent(normalizedTypeName, title, providedContent);
+    if (mediaBuilt) return mediaBuilt;
 
     const mdContent =
       typeof providedContent === 'string' && providedContent.trim().length > 0

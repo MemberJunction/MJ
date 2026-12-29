@@ -222,7 +222,6 @@ const VALID_IMAGE_ASPECT_RATIOS: ReadonlySet<ImageAspectRatio> = new Set<ImageAs
 const VALID_IMAGE_OUTPUT_FORMATS: ReadonlySet<ImageOutputFormat> = new Set<ImageOutputFormat>([
     'png',
     'webp',
-    'svg',
 ]);
 const DEFAULT_SYNTHESIZED_BEAT_DURATION_SECONDS = 8; // Standard 8s fallback beat duration when synthesis output omits explicit timing
 const MIN_SYNTHESIZED_BEAT_DURATION_SECONDS = 1; // Floor preventing zero-length beats in synthesized Video/Audio specs
@@ -447,7 +446,7 @@ export class ArtifactSynthesisEngine extends BaseSingleton<ArtifactSynthesisEngi
         if (targetKind === 'image') {
             return [
                 'Produce a structured Image Production brief JSON (never inline base64 data URIs or raw HTML).',
-                'Include objective, audience, subject, stylePreset (photorealistic|editorial|illustration|isometric|product-hero|diagram-visual|custom), aspectRatio (16:9|1:1|4:5|9:16|3:2|21:9), outputFormat (png|webp|svg), optional negativePrompt, and an initialPrompt grounded in verified source facts.',
+                'Include objective, audience, subject, stylePreset (photorealistic|editorial|illustration|isometric|product-hero|diagram-visual|custom), aspectRatio (16:9|1:1|4:5|9:16|3:2|21:9), outputFormat (png|webp), optional negativePrompt, and an initialPrompt grounded in verified source facts.',
             ].join('\n');
         }
         if (targetKind === 'video') {

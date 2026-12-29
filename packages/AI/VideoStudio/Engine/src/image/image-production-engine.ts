@@ -10,8 +10,8 @@
  * - Brand Kit palette, typography, logo, `NeverInvent`, `AvoidSubjects`, and `AllowSyntheticPeople`
  *   guardrails in both negative AND positive prompt instructions across generate and edit modes
  * - Magic-byte format detection, real pixel dimension parsing (PNG, JPEG, WebP VP8/VP8L/VP8X,
- *   GIF, SVG), and faithful transcoding to the requested output format (or explicit failure)
- * - Direct upload of rendered PNG/WebP/SVG bytes to `MJ: Files` via `FileStorageEngine` / `StoreFile`
+ *   GIF), and faithful transcoding to the requested raster output format (`png` or `webp`)
+ * - Direct upload of rendered PNG/WebP bytes to `MJ: Files` via `FileStorageEngine` / `StoreFile`
  *   (strictly ZERO base64 blobs in SQL or `MediaProjectSpec`)
  * - Deterministic SHA-256 `InputDigest` (including source/mask/reference hashes and `PromptID`)
  *   and idempotent upsert of `MJ: Artifact Renditions`
@@ -983,6 +983,13 @@ export class ImageProductionEngine extends BaseSingleton<ImageProductionEngine> 
         if (!trimmedPrompt) {
             return this.buildFailure(specCopy, 'Image prompt text is required.');
         }
+        const requestedFormat = specCopy.Image.CreativeBrief.OutputFormat;
+        if (requestedFormat !== 'png' && requestedFormat !== 'webp') {
+            return this.buildFailure(
+                specCopy,
+                `Unsupported Image OutputFormat "${String(requestedFormat)}": AI image generation providers support raster "png" and "webp" outputs only.`,
+            );
+        }
 
         const provider = request.Provider ?? Metadata.Provider;
         const editMode: ImageEditMode = request.EditMode ?? 'generate';
@@ -990,6 +997,13 @@ export class ImageProductionEngine extends BaseSingleton<ImageProductionEngine> 
 
         // 1. Resolve Brand Kit Policy BEFORE any paid call (Blueprint D4, fail-closed on load/version errors)
         const { PinnedBrandKitID, PinnedBrandKitVersionID } = resolvePinnedBrandKitRefs(request, specCopy);
+        const brandKitSwitched =
+            request.BrandKitID !== undefined &&
+            Boolean(specCopy.BrandKitID?.trim()) &&
+            (!PinnedBrandKitID || !UUIDsEqual(PinnedBrandKitID, specCopy.BrandKitID));
+        if (brandKitSwitched) {
+            delete specCopy.Image.CreativeBrief.BrandConstraints;
+        }
         const brandKitLoad = await this.loadActiveBrandKitCandidates(
             request,
             PinnedBrandKitID,
@@ -1063,7 +1077,6 @@ export class ImageProductionEngine extends BaseSingleton<ImageProductionEngine> 
         }
 
         const aspectRatio = specCopy.Image.CreativeBrief.AspectRatio;
-        const requestedFormat = specCopy.Image.CreativeBrief.OutputFormat;
         const sourceImageHash = effectiveSourceImage ? hashBufferSha256(effectiveSourceImage) : undefined;
         const maskImageHash = effectiveMaskImage ? hashBufferSha256(effectiveMaskImage) : undefined;
         const referenceImageHashes = hashReferenceInputs(request.ReferenceImages);
@@ -1100,7 +1113,6 @@ export class ImageProductionEngine extends BaseSingleton<ImageProductionEngine> 
                     specCopy,
                     slotSpecs,
                     policy,
-                    enriched,
                     resolvedBrandKitId,
                     resolvedBrandKitVersionId,
                     editMode,
@@ -1192,7 +1204,6 @@ export class ImageProductionEngine extends BaseSingleton<ImageProductionEngine> 
                           CreatedAt: nowIso,
                           BrandKitID: resolvedBrandKitId,
                           BrandKitVersionID: resolvedBrandKitVersionId,
-                          BrandConstraints: enriched.AppliedBrandConstraints,
                           ProducedVariants: producedVariants,
                       })
                     : undefined;
@@ -1356,7 +1367,6 @@ export class ImageProductionEngine extends BaseSingleton<ImageProductionEngine> 
             CreatedAt: nowIso,
             BrandKitID: resolvedBrandKitId,
             BrandKitVersionID: resolvedBrandKitVersionId,
-            BrandConstraints: enriched.AppliedBrandConstraints,
             ProducedVariants: producedVariants,
         });
 
@@ -1662,13 +1672,12 @@ export class ImageProductionEngine extends BaseSingleton<ImageProductionEngine> 
         specCopy: ImageMediaProjectSpec;
         slotSpecs: ReadonlyArray<{ Index: number; RecipeKey: string; InputDigest: string }>;
         policy: MediaBrandKitPolicyResult;
-        enriched: BrandEnrichedImagePromptResult;
         resolvedBrandKitId?: string;
         resolvedBrandKitVersionId?: string;
         editMode: ImageEditMode;
         provider: IMetadataProvider;
     }): Promise<ImageProductionResult | null> {
-        const { request, specCopy, slotSpecs, policy, enriched, resolvedBrandKitId, resolvedBrandKitVersionId, editMode, provider } = params;
+        const { request, specCopy, slotSpecs, policy, resolvedBrandKitId, resolvedBrandKitVersionId, editMode, provider } = params;
         const versionId = request.SourceArtifactVersionID!;
         const matches: Array<{ Slot: { Index: number; RecipeKey: string; InputDigest: string }; Row: ExistingRenditionProjection }> = [];
 
@@ -1726,7 +1735,6 @@ export class ImageProductionEngine extends BaseSingleton<ImageProductionEngine> 
             CreatedAt: nowIso,
             BrandKitID: resolvedBrandKitId,
             BrandKitVersionID: resolvedBrandKitVersionId,
-            BrandConstraints: enriched.AppliedBrandConstraints,
             ProducedVariants: producedVariants,
         });
 
@@ -1775,6 +1783,10 @@ export class ImageProductionEngine extends BaseSingleton<ImageProductionEngine> 
             const loaded = await entity.Load(existing.ID);
             if (!loaded) {
                 throw new Error(`Failed loading existing MJ: Artifact Renditions row "${existing.ID}".`);
+            }
+            if (entity.Status === 'Published') {
+                // Never overwrite or downgrade an immutable Published rendition row.
+                return entity.ID;
             }
         } else {
             entity.NewRecord();
@@ -1873,7 +1885,6 @@ export class ImageProductionEngine extends BaseSingleton<ImageProductionEngine> 
             CreatedAt: string;
             BrandKitID?: string;
             BrandKitVersionID?: string;
-            BrandConstraints: MediaBrandConstraints;
             ProducedVariants: ReadonlyArray<ProducedImageVariantSummary>;
         },
     ): ImageIterationSpec {
@@ -1937,7 +1948,8 @@ export class ImageProductionEngine extends BaseSingleton<ImageProductionEngine> 
         } else if (input.BrandKitID) {
             delete specCopy.BrandKitVersionID;
         }
-        specCopy.Image.CreativeBrief.BrandConstraints = input.BrandConstraints;
+        // Do not persist kit-derived constraints into CreativeBrief.BrandConstraints so switching Brand Kits
+        // never leaks prior kit palette/NeverInvent/AvoidSubjects terms into subsequent prompts.
         specCopy.UpdatedAt = input.CreatedAt;
 
         return iteration;

@@ -6,16 +6,18 @@
  */
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { ImageGenerationResult, ModelUsage } from '@memberjunction/ai';
+import { ImageGenerationResult, ModelUsage, SpeechAlignment, SpeechResult } from '@memberjunction/ai';
 import {
     GetMediaToolRuntimeHost,
+    GovernedArtifactService,
     LoadMediaToolLibrary,
     MediaToolLibrary,
     RegisterMediaToolRuntimeHost,
 } from '@memberjunction/ai-agents';
 import type { ArtifactToolExecutionContext } from '@memberjunction/ai-core-plus';
 import type { BaseEntity, IMetadataProvider, RunViewParams, UserInfo } from '@memberjunction/core';
-import { BrandKitEngine } from '@memberjunction/core-entities';
+import { ArtifactSynthesisEngine, BrandKitEngine } from '@memberjunction/core-entities';
+import { AIEngineBase } from '@memberjunction/ai-engine-base';
 import { AIEngine } from '@memberjunction/aiengine';
 import {
     CreateAudioMediaProjectSpec,
@@ -23,6 +25,12 @@ import {
     CreateVideoMediaProjectSpec,
     type MediaProjectSpec,
 } from '@memberjunction/artifacts-core';
+import {
+    CompileSceneSequence,
+    MJ_BEAT_SLOTS_SCRIPT_PATH,
+    VIDEO_STUDIO_SPEC_VERSION,
+    type VideoGenerationSpec,
+} from '@memberjunction/video-studio-core';
 
 const {
     mockStoreFile,
@@ -30,12 +38,14 @@ const {
     mockReadStoredFile,
     mockReadStoredFileWithType,
     mockRunImageGeneration,
+    mockRunTextToSpeech,
 } = vi.hoisted(() => ({
     mockStoreFile: vi.fn(),
     mockLinkFileToEntityRecord: vi.fn(),
     mockReadStoredFile: vi.fn(),
     mockReadStoredFileWithType: vi.fn(),
     mockRunImageGeneration: vi.fn(),
+    mockRunTextToSpeech: vi.fn(),
 }));
 
 vi.mock('../storage.js', () => ({
@@ -57,6 +67,10 @@ vi.mock('@memberjunction/ai-prompts', async (importOriginal) => {
             public Provider?: IMetadataProvider;
             public RunImageGeneration = mockRunImageGeneration;
             public RunImageEdit = vi.fn();
+        },
+        AITextToSpeechRunner: class {
+            public Provider?: IMetadataProvider;
+            public RunTextToSpeech = mockRunTextToSpeech;
         },
     };
 });
@@ -89,15 +103,42 @@ function createPngBytes(width: number, height: number): Buffer {
     return buf;
 }
 
-function buildMockProvider(savedRenditions: Array<Record<string, unknown>>): IMetadataProvider {
+function buildMockProvider(
+    savedRenditions: Array<Record<string, unknown>>,
+    storedFiles: Array<{ ID: string; Name: string; Description: string; ContentType: string; Status: string }> = [],
+): IMetadataProvider {
     let seq = 1;
+    const findExistingRow = (extraFilter: string) => {
+        const verMatch = /SourceArtifactVersionID='([^']+)'/.exec(extraFilter);
+        const recipeMatch = /RecipeKey='([^']+)'/.exec(extraFilter);
+        const digestMatch = /InputDigest='([^']+)'/.exec(extraFilter);
+        if (!verMatch || !recipeMatch || !digestMatch) return undefined;
+        return savedRenditions.find(
+            (r) =>
+                r.SourceArtifactVersionID === verMatch[1] &&
+                r.RecipeKey === recipeMatch[1] &&
+                r.InputDigest === digestMatch[1],
+        );
+    };
+
     return {
         RunView: vi.fn(async (params: RunViewParams) => {
             if (params.EntityName === 'MJ: Artifact Versions') {
                 return { Success: true, Results: [{ ID: VERSION_ID }] };
             }
             if (params.EntityName === 'MJ: Artifact Renditions') {
-                return { Success: true, Results: [] };
+                const hit = findExistingRow(params.ExtraFilter ?? '');
+                return { Success: true, Results: hit ? [hit] : [] };
+            }
+            if (params.EntityName === 'MJ: Files') {
+                const nameMatch = /Name\s*=\s*'([^']+)'/.exec(params.ExtraFilter ?? '');
+                const idMatch = /ID\s*=\s*'([^']+)'/.exec(params.ExtraFilter ?? '');
+                const filtered = storedFiles.filter((f) => {
+                    if (nameMatch && f.Name !== nameMatch[1]) return false;
+                    if (idMatch && f.ID !== idMatch[1]) return false;
+                    return true;
+                });
+                return { Success: true, Results: filtered };
             }
             if (params.EntityName === 'MJ: AI Prompt Runs') {
                 return { Success: true, Results: [{ ID: 'pr-img-1', Cost: 0.05 }] };
@@ -109,15 +150,33 @@ function buildMockProvider(savedRenditions: Array<Record<string, unknown>>): IMe
                 throw new Error(`Unexpected entity ${entityName}`);
             }
             const id = seq === 1 ? RENDITION_ID : `77777777-7777-4777-8777-77777777777${seq}`;
+            let loadedRow: Record<string, unknown> | undefined;
             const state: Record<string, unknown> = {
                 ID: id,
                 LatestResult: { Success: true, CompleteMessage: '' },
                 NewRecord: vi.fn(() => {
                     seq++;
+                    loadedRow = undefined;
                 }),
-                Load: vi.fn(async () => true),
+                Load: vi.fn(async (loadId: string) => {
+                    loadedRow = savedRenditions.find((r) => r.ID === loadId);
+                    if (loadedRow) {
+                        Object.assign(state, loadedRow);
+                        return true;
+                    }
+                    return false;
+                }),
                 Save: vi.fn(async () => {
-                    savedRenditions.push({ ...state });
+                    const snapshot = { ...state };
+                    delete snapshot.NewRecord;
+                    delete snapshot.Load;
+                    delete snapshot.Save;
+                    delete snapshot.LatestResult;
+                    if (loadedRow) {
+                        Object.assign(loadedRow, snapshot);
+                    } else {
+                        savedRenditions.push(snapshot);
+                    }
                     return true;
                 }),
             };
@@ -134,6 +193,19 @@ function buildMockProvider(savedRenditions: Array<Record<string, unknown>>): IMe
     } as unknown as IMetadataProvider;
 }
 
+function makeTtsSpeechResult(bytesLabel: string, durationSec: number): SpeechResult {
+    const res = new SpeechResult(true, new Date(), new Date());
+    res.data = Buffer.from(bytesLabel, 'utf8');
+    res.usage = { unitKind: 'Seconds', inputUnits: 0, outputUnits: durationSec } as SpeechResult['usage'];
+    const align: SpeechAlignment = {
+        Characters: ['O', 'k'],
+        StartSeconds: [0, durationSec / 2],
+        EndSeconds: [durationSec / 2, durationSec],
+    };
+    res.Alignment = align;
+    return res;
+}
+
 describe('ServerMediaToolRuntimeHost production registration & request_rendition dispatch (F-6)', () => {
     const contextUser = { ID: USER_ID, Name: 'Media Producer' } as UserInfo;
 
@@ -142,6 +214,9 @@ describe('ServerMediaToolRuntimeHost production registration & request_rendition
         vi.spyOn(BrandKitEngine.Instance, 'Config').mockResolvedValue(undefined);
         vi.spyOn(BrandKitEngine.Instance, 'BrandKits', 'get').mockReturnValue([]);
         vi.spyOn(BrandKitEngine.Instance, 'GetKitsForCompany').mockReturnValue([]);
+        vi.spyOn(AIEngineBase.Instance, 'Config').mockResolvedValue(undefined);
+        vi.spyOn(AIEngineBase.Instance, 'Models', 'get').mockReturnValue([]);
+        vi.spyOn(AIEngineBase.Instance, 'IsInferenceProvider').mockReturnValue(true);
     });
 
     afterEach(() => {
@@ -342,7 +417,8 @@ describe('ServerMediaToolRuntimeHost production registration & request_rendition
             provider,
             isEditor: true,
         });
-        expect(videoRes.success).toBe(true);
+        expect(videoRes.success).toBe(false);
+        expect(videoRes.errorMessage).toContain('Video Studio agent is not registered');
         expect(videoRes.data).toMatchObject({
             Queued: false,
             Status: 'Unsupported',
@@ -361,5 +437,684 @@ describe('ServerMediaToolRuntimeHost production registration & request_rendition
             Status: 'Unsupported',
         });
         expect(unknownOutcome.Message).toContain('hologram');
+    });
+
+    it('re-synthesizes edited narration lines via set_narration_line and direct edits, reuses unchanged stems by digest, and honors SpokenText (F-1)', async () => {
+        const storedFiles: Array<{ ID: string; Name: string; Description: string; ContentType: string; Status: string }> = [];
+        const fileBytes = new Map<string, Buffer>();
+        let fileSeq = 1;
+        mockStoreFile.mockImplementation(async (params: { Content: Buffer; FileName: string; MimeType: string; Description?: string }) => {
+            const id = `99999999-9999-4999-8999-${String(fileSeq++).padStart(12, '0')}`;
+            fileBytes.set(id, Buffer.from(params.Content));
+            storedFiles.push({
+                ID: id,
+                Name: params.FileName,
+                Description: params.Description ?? '',
+                ContentType: params.MimeType,
+                Status: 'Uploaded',
+            });
+            return id;
+        });
+        mockReadStoredFile.mockImplementation(async (id: string) => fileBytes.get(id) ?? Buffer.from('AUDIO'));
+        mockReadStoredFileWithType.mockImplementation(async (id: string) => ({
+            Bytes: fileBytes.get(id) ?? Buffer.from('AUDIO'),
+            ContentType: 'audio/mpeg',
+        }));
+        mockLinkFileToEntityRecord.mockResolvedValue(true);
+
+        vi.spyOn(AIEngineBase.Instance, 'Models', 'get').mockReturnValue([
+            {
+                ID: 'tts-openai-1',
+                Name: 'OpenAI TTS',
+                APIName: 'tts-1',
+                IsActive: true,
+                AIModelType: 'TTS',
+                PowerRank: 100,
+                ModelVendors: [{ Status: 'Active', Vendor: 'OpenAI' }],
+            } as unknown as (typeof AIEngineBase.Instance.Models)[number],
+        ]);
+
+        let ttsCallCount = 0;
+        mockRunTextToSpeech.mockImplementation(async (params: { text: string }) => {
+            ttsCallCount++;
+            return {
+                Success: true,
+                SpeechResult: makeTtsSpeechResult(`SPEECH[${ttsCallCount}]:${params.text}`, 2.5 + ttsCallCount * 0.2),
+                PromptRunID: `pr-tts-${ttsCallCount}`,
+            };
+        });
+
+        const renderAudioSpy = vi.fn().mockImplementation(async (args: { Plan: { Narration: Array<{ Text: string }> } }) => ({
+            OutputPath: '/tmp/out.mp3',
+            Format: 'mp3' as const,
+            MimeType: 'audio/mpeg' as const,
+            AudioBytes: Buffer.from(`MIX:${args.Plan.Narration.map((n) => n.Text).join('|')}`),
+            SizeBytes: 32,
+            DurationSeconds: 3.0,
+            WaveformPeaksJson: '{"Version":1,"Peaks":[0.5]}',
+            CaptionsVtt: `WEBVTT\n\n00:00:00.000 --> 00:00:03.000\n${args.Plan.Narration[0]?.Text ?? ''}\n`,
+            UsedChromium: false as const,
+        }));
+        RegisterMediaToolRuntimeHost(
+            CreateServerMediaToolRuntimeHost({
+                LoadAudioBriefingWorker: async () => ({
+                    CreateFfmpegRunner: vi.fn(() => vi.fn()),
+                    RenderStandaloneAudioBriefing: renderAudioSpy,
+                }),
+                ResolveFfmpegPath: () => '/opt/homebrew/bin/ffmpeg',
+            }),
+        );
+
+        const savedRenditions: Array<Record<string, unknown>> = [];
+        const provider = buildMockProvider(savedRenditions, storedFiles);
+        const ctx: ArtifactToolExecutionContext = { artifactId: ARTIFACT_ID, contextUser, provider, isEditor: true };
+        const lib = new MediaToolLibrary();
+
+        const audioSpec = CreateAudioMediaProjectSpec('aud-f1-rerender', 'ARR Update', {
+            Objective: 'Report ARR',
+            Audience: 'Leadership',
+        });
+        audioSpec.Audio.SpeakersById['host'] = {
+            SpeakerID: 'host',
+            Name: 'Host',
+            Provider: 'OpenAI',
+            VoiceID: 'alloy',
+        };
+        audioSpec.Audio.BeatsById['beat-1'] = { BeatID: 'beat-1', OrderKey: 'V', Label: 'ARR', DurationTicks: 4000 };
+        audioSpec.Audio.NarrationLinesById['line-1'] = 'Revenue reached $10M.';
+        audioSpec.Audio.LineMetaById['line-1'] = { LineID: 'line-1', BeatID: 'beat-1', OrderKey: 'V', SpeakerID: 'host' };
+
+        // Render 1: synthesizes "$10M"
+        const r1 = await lib.InvokeTool('request_rendition', { format: 'mp3' }, JSON.stringify(audioSpec), ctx);
+        expect(r1.success, r1.errorMessage).toBe(true);
+        expect(ttsCallCount).toBe(1);
+        const specAfter1 = JSON.parse(String((r1.data as { updatedContent: string }).updatedContent)) as Extract<
+            MediaProjectSpec,
+            { MediaKind: 'audio' }
+        >;
+        const audioFile1 = specAfter1.Audio.LineMetaById['line-1'].AudioFileID;
+        expect(audioFile1).toBeTruthy();
+
+        // Edit via set_narration_line: $10M -> $12M (must invalidate AudioFileID & trigger new synthesis!)
+        const editRes = await lib.InvokeTool(
+            'set_narration_line',
+            { lineId: 'line-1', beatId: 'beat-1', text: 'Revenue reached $12M.' },
+            JSON.stringify(specAfter1),
+            ctx,
+        );
+        expect(editRes.success, editRes.errorMessage).toBe(true);
+        const r2 = await lib.InvokeTool(
+            'request_rendition',
+            { format: 'mp3' },
+            String((editRes.data as { updatedContent: string }).updatedContent),
+            ctx,
+        );
+        expect(r2.success, r2.errorMessage).toBe(true);
+        expect(ttsCallCount).toBe(2);
+        expect(mockRunTextToSpeech.mock.calls[1][0].text).toBe('Revenue reached $12M.');
+        const specAfter2 = JSON.parse(String((r2.data as { updatedContent: string }).updatedContent)) as Extract<
+            MediaProjectSpec,
+            { MediaKind: 'audio' }
+        >;
+        const audioFile2 = specAfter2.Audio.LineMetaById['line-1'].AudioFileID;
+        expect(audioFile2).toBeTruthy();
+        expect(audioFile2).not.toBe(audioFile1);
+
+        // Direct text edit WITHOUT clearing AudioFileID: host detects stem digest mismatch and re-synthesizes!
+        const directlyEdited = structuredClone(specAfter2);
+        directlyEdited.Audio.NarrationLinesById['line-1'] = 'Revenue reached $15M.';
+        const r3 = await lib.InvokeTool('request_rendition', { format: 'mp3' }, JSON.stringify(directlyEdited), ctx);
+        expect(r3.success, r3.errorMessage).toBe(true);
+        expect(ttsCallCount).toBe(3);
+        expect(mockRunTextToSpeech.mock.calls[2][0].text).toBe('Revenue reached $15M.');
+        const specAfter3 = JSON.parse(String((r3.data as { updatedContent: string }).updatedContent)) as Extract<
+            MediaProjectSpec,
+            { MediaKind: 'audio' }
+        >;
+        expect(specAfter3.Audio.LineMetaById['line-1'].AudioFileID).not.toBe(audioFile2);
+
+        // SpokenText override: TTS speaks SpokenText while captions preserve display text "$15M"!
+        const spokenEdit = await lib.InvokeTool(
+            'set_narration_line',
+            {
+                lineId: 'line-1',
+                beatId: 'beat-1',
+                text: 'Revenue reached $15M.',
+                spokenText: 'Revenue reached fifteen million dollars.',
+            },
+            JSON.stringify(specAfter3),
+            ctx,
+        );
+        expect(spokenEdit.success, spokenEdit.errorMessage).toBe(true);
+        const r4 = await lib.InvokeTool(
+            'request_rendition',
+            { format: 'mp3' },
+            String((spokenEdit.data as { updatedContent: string }).updatedContent),
+            ctx,
+        );
+        expect(r4.success, r4.errorMessage).toBe(true);
+        expect(ttsCallCount).toBe(4);
+        expect(mockRunTextToSpeech.mock.calls[3][0].text).toBe('Revenue reached fifteen million dollars.');
+        const lastRenderPlan = renderAudioSpy.mock.calls[renderAudioSpy.mock.calls.length - 1][0].Plan;
+        expect(lastRenderPlan.Narration[0].Text).toBe('Revenue reached $15M.');
+    });
+
+    it('merges Video Studio slotted modules and routes slot-only edits through ApplySlottedBeatEditsWithoutLlm + direct render with 0 LLM calls (F-3)', async () => {
+        const storedBytes = new Map<string, Buffer>();
+        let fileSeq = 1;
+        mockStoreFile.mockImplementation(async (params: { Content: Buffer }) => {
+            const id = `aaaaaaaa-aaaa-4aaa-8aaa-${String(fileSeq++).padStart(12, '0')}`;
+            storedBytes.set(id, Buffer.from(params.Content));
+            return id;
+        });
+        mockReadStoredFile.mockImplementation(async (id: string) => {
+            const found = storedBytes.get(id);
+            if (!found) throw new Error(`Missing stored file ${id}`);
+            return found;
+        });
+        mockLinkFileToEntityRecord.mockResolvedValue(true);
+
+        const seq = CompileSceneSequence([
+            { Kind: 'Title', BeatKey: 'beat-1', StartSeconds: 0, EndSeconds: 5, Headline: 'Q4 Executive Review' },
+            {
+                Kind: 'KpiChart',
+                BeatKey: 'beat-2',
+                StartSeconds: 5,
+                EndSeconds: 10,
+                Title: 'ARR Growth',
+                KpiLabel: 'ARR',
+                KpiValue: '$10M',
+                KpiDelta: '+25%',
+                KpiDeltaDirection: 'positive',
+            },
+        ]);
+        const originalBeat1Js = seq.Files['beats/beat-1.js'];
+
+        const videoAgentSpy = vi.fn().mockImplementation(async ({ Spec }: { Spec: VideoGenerationSpec }) => ({
+            Success: true,
+            Spec: {
+                ...Spec,
+                Beats: [
+                    {
+                        Key: 'beat-1',
+                        Label: 'Title',
+                        StartSeconds: 0,
+                        EndSeconds: 5,
+                        EntryState: 'intro',
+                        ExitState: 'title',
+                        Purpose: 'Open',
+                        OnScreenText: ['Q4 Executive Review'],
+                        DataRefs: [],
+                        AssetRefs: [],
+                        LayoutNotes: { '16:9': 'Title' },
+                    },
+                    {
+                        Key: 'beat-2',
+                        Label: 'KPI',
+                        StartSeconds: 5,
+                        EndSeconds: 10,
+                        EntryState: 'title',
+                        ExitState: 'kpi',
+                        Purpose: 'KPI',
+                        OnScreenText: ['ARR Growth'],
+                        DataRefs: [],
+                        AssetRefs: [],
+                        LayoutNotes: { '16:9': 'KPI' },
+                    },
+                ],
+                MediaExtensions: {
+                    SlottedModulesById: seq.SlottedModulesById,
+                },
+                Output: {
+                    Videos: {
+                        '16:9': {
+                            Format: '16:9',
+                            FileID: 'bbbbbbbb-bbbb-4bbb-8bbb-000000000001',
+                            MimeType: 'video/mp4',
+                            Width: 1920,
+                            Height: 1080,
+                            DurationSeconds: 10,
+                            FileSizeBytes: 500_000,
+                        },
+                    },
+                    Source: {
+                        '16:9': {
+                            Format: '16:9',
+                            EntryFile: 'index.html',
+                            Files: { ...seq.Files },
+                            AssetKeys: [],
+                        },
+                    },
+                    RenderMetadata: {
+                        Renderer: 'HyperFrames',
+                        RendererVersion: '0.8.134',
+                        Seed: 1,
+                        Fps: 30,
+                        DurationByFormat: { '16:9': 10 },
+                        RenderedAt: new Date().toISOString(),
+                    },
+                },
+            },
+        }));
+
+        const directRenderSpy = vi.fn().mockImplementation(async ({ Spec }: { Spec: VideoGenerationSpec }) => ({
+            Success: true,
+            Spec: {
+                ...Spec,
+                Output: {
+                    ...(Spec.Output ?? {}),
+                    Videos: {
+                        '16:9': {
+                            Format: '16:9',
+                            FileID: 'bbbbbbbb-bbbb-4bbb-8bbb-000000000002',
+                            MimeType: 'video/mp4',
+                            Width: 1920,
+                            Height: 1080,
+                            DurationSeconds: 10,
+                            FileSizeBytes: 512_000,
+                        },
+                    },
+                    RenderMetadata: {
+                        Renderer: 'HyperFrames',
+                        RendererVersion: '0.8.134',
+                        Seed: 1,
+                        Fps: 30,
+                        DurationByFormat: { '16:9': 10 },
+                        RenderedAt: new Date().toISOString(),
+                    },
+                },
+            },
+        }));
+
+        RegisterMediaToolRuntimeHost(
+            CreateServerMediaToolRuntimeHost({
+                RunVideoStudioAgent: videoAgentSpy,
+                RenderVideoDirect: directRenderSpy,
+            }),
+        );
+
+        const savedRenditions: Array<Record<string, unknown>> = [];
+        const provider = buildMockProvider(savedRenditions);
+        const ctx: ArtifactToolExecutionContext = { artifactId: ARTIFACT_ID, contextUser, provider, isEditor: true };
+        const lib = new MediaToolLibrary();
+
+        const initialVideoSpec = CreateVideoMediaProjectSpec('vid-f3', 'Q4 Film', {
+            OneSentence: 'Q4 review film',
+            Audience: 'Board',
+            Purpose: 'Present ARR',
+            TargetDurationTicks: 10000,
+            Formats: ['16:9'],
+        });
+
+        // Render 1: initial run invokes Video Studio agent & merges SlottedModulesById + SourceArchiveFileID
+        const r1 = await lib.InvokeTool('request_rendition', {}, JSON.stringify(initialVideoSpec), ctx);
+        expect(r1.success, r1.errorMessage).toBe(true);
+        expect(videoAgentSpy).toHaveBeenCalledTimes(1);
+        expect(directRenderSpy).not.toHaveBeenCalled();
+
+        const specAfter1 = JSON.parse(String((r1.data as { updatedContent: string }).updatedContent)) as Extract<
+            MediaProjectSpec,
+            { MediaKind: 'video' }
+        >;
+        expect(Object.keys(specAfter1.Video.SlottedModulesById ?? {})).toHaveLength(2);
+        expect((specAfter1.Video.OutputManifest as { SourceArchiveFileID?: string })?.SourceArchiveFileID).toBeTruthy();
+
+        // Slot-only edit via update_beat_slots MUST succeed on the merged spec!
+        const slotEdit = await lib.InvokeTool(
+            'update_beat_slots',
+            { beatId: 'beat-2', slotValues: { kpiValue: '$18.5M', kpiDelta: '+48%' } },
+            JSON.stringify(specAfter1),
+            ctx,
+        );
+        expect(slotEdit.success, slotEdit.errorMessage).toBe(true);
+        expect((slotEdit.data as { requiresLlmRecompose: boolean }).requiresLlmRecompose).toBe(false);
+
+        // Render 2: slot-only edit MUST route through ApplySlottedBeatEditsWithoutLlm + direct render with 0 agent calls!
+        const r2 = await lib.InvokeTool(
+            'request_rendition',
+            {},
+            String((slotEdit.data as { updatedContent: string }).updatedContent),
+            ctx,
+        );
+        expect(r2.success, r2.errorMessage).toBe(true);
+        expect(videoAgentSpy).toHaveBeenCalledTimes(1); // ZERO additional LLM/agent calls!
+        expect(directRenderSpy).toHaveBeenCalledTimes(1);
+        expect((r2.data as { FileID: string }).FileID).toBe('bbbbbbbb-bbbb-4bbb-8bbb-000000000002');
+
+        const hydratedSpecArg = directRenderSpy.mock.calls[0][0].Spec as VideoGenerationSpec;
+        // Untouched beat-1 module MUST remain byte-for-byte identical!
+        expect(hydratedSpecArg.Output?.Source?.['16:9']?.Files['beats/beat-1.js']).toBe(originalBeat1Js);
+        // Touched beat-2 module & mj/beat-slots.js reflect the new slot values
+        expect(hydratedSpecArg.Output?.Source?.['16:9']?.Files['beats/beat-2.js']).toContain('$18.5M');
+        expect(hydratedSpecArg.Output?.Source?.['16:9']?.Files[MJ_BEAT_SLOTS_SCRIPT_PATH]).toContain('$18.5M');
+
+        // F-8 Video check: mark Render 2's rendition Published and re-request unchanged spec -> 0 agent & 0 direct render calls, Published preserved!
+        const latestVideoRendition = savedRenditions[savedRenditions.length - 1];
+        latestVideoRendition.Status = 'Published';
+        const r3Cached = await lib.InvokeTool(
+            'request_rendition',
+            {},
+            String((r2.data as { updatedContent: string }).updatedContent),
+            ctx,
+        );
+        expect(r3Cached.success, r3Cached.errorMessage).toBe(true);
+        expect(videoAgentSpy).toHaveBeenCalledTimes(1);
+        expect(directRenderSpy).toHaveBeenCalledTimes(1);
+        expect((r3Cached.data as { Status: string; FileID: string }).Status).toBe('Published');
+        expect((r3Cached.data as { Status: string; FileID: string }).FileID).toBe('bbbbbbbb-bbbb-4bbb-8bbb-000000000002');
+        expect(latestVideoRendition.Status).toBe('Published');
+    });
+
+    it('renders synthesized Audio Productions and set_narration_line specs using resolved default speakers (F-4)', async () => {
+        const storedBytes = new Map<string, Buffer>();
+        let fileSeq = 1;
+        mockStoreFile.mockImplementation(async (params: { Content: Buffer }) => {
+            const id = `cccccccc-cccc-4ccc-8ccc-${String(fileSeq++).padStart(12, '0')}`;
+            storedBytes.set(id, Buffer.from(params.Content));
+            return id;
+        });
+        mockReadStoredFile.mockImplementation(async (id: string) => storedBytes.get(id) ?? Buffer.from('AUDIO'));
+        mockLinkFileToEntityRecord.mockResolvedValue(true);
+
+        vi.spyOn(AIEngineBase.Instance, 'Models', 'get').mockReturnValue([
+            {
+                ID: 'tts-openai-default',
+                Name: 'OpenAI TTS',
+                APIName: 'tts-1',
+                IsActive: true,
+                AIModelType: 'TTS',
+                PowerRank: 90,
+                ModelVendors: [{ Status: 'Active', Vendor: 'OpenAI' }],
+            } as unknown as (typeof AIEngineBase.Instance.Models)[number],
+        ]);
+        mockRunTextToSpeech.mockResolvedValue({
+            Success: true,
+            SpeechResult: makeTtsSpeechResult('SYNTH-AUDIO-BYTES', 2.2),
+            PromptRunID: 'pr-f4-tts',
+        });
+
+        const renderAudioSpy = vi.fn().mockResolvedValue({
+            OutputPath: '/tmp/f4.mp3',
+            Format: 'mp3' as const,
+            MimeType: 'audio/mpeg' as const,
+            AudioBytes: Buffer.from('FINAL-MP3'),
+            SizeBytes: 9,
+            DurationSeconds: 2.2,
+            WaveformPeaksJson: '{"Version":1,"Peaks":[0.4]}',
+            CaptionsVtt: 'WEBVTT\n\n00:00:00.000 --> 00:00:02.200\nSummary\n',
+            UsedChromium: false as const,
+        });
+        RegisterMediaToolRuntimeHost(
+            CreateServerMediaToolRuntimeHost({
+                LoadAudioBriefingWorker: async () => ({
+                    CreateFfmpegRunner: vi.fn(() => vi.fn()),
+                    RenderStandaloneAudioBriefing: renderAudioSpy,
+                }),
+                ResolveFfmpegPath: () => '/opt/homebrew/bin/ffmpeg',
+            }),
+        );
+
+        const savedRenditions: Array<Record<string, unknown>> = [];
+        const provider = buildMockProvider(savedRenditions);
+        const ctx: ArtifactToolExecutionContext = { artifactId: ARTIFACT_ID, contextUser, provider, isEditor: true };
+        const lib = new MediaToolLibrary();
+
+        // Path 1: Synthesis-to-render (SpeakersById starts empty)
+        const synthesized = ArtifactSynthesisEngine.Instance.BuildDeterministicFallbackSynthesis(
+            [
+                {
+                    ArtifactID: '12121212-1212-4121-8121-121212121212',
+                    Name: 'Q4 Highlights',
+                    ArtifactType: 'Markdown Document',
+                    SummaryText: 'Net retention increased to 124 percent in Q4.',
+                    Sections: ['Summary'],
+                    EmbeddedCharts: [],
+                    CharCount: 44,
+                },
+            ],
+            'audio',
+            'Q4 Executive Audio',
+            'Summarize Q4 metrics',
+        );
+        const synthRender = await lib.InvokeTool('request_rendition', { format: 'mp3' }, synthesized.Content, ctx);
+        expect(synthRender.success, synthRender.errorMessage).toBe(true);
+        expect(renderAudioSpy).toHaveBeenCalledTimes(1);
+
+        // Path 2: Create empty Audio Production -> upsert_beat -> set_narration_line -> request_rendition
+        const initial = await GovernedArtifactService.Instance.BuildInitialContentIsolated(
+            'Audio Production',
+            'Daily Briefing',
+        );
+        const beatRes = await lib.InvokeTool(
+            'upsert_beat',
+            { beatId: 'ch-1', label: 'Opening', durationTicks: 3000 },
+            initial.content,
+            ctx,
+        );
+        expect(beatRes.success, beatRes.errorMessage).toBe(true);
+        const lineRes = await lib.InvokeTool(
+            'set_narration_line',
+            { lineId: 'l-1', beatId: 'ch-1', text: 'Good morning team, pipeline velocity rose twenty percent.' },
+            String((beatRes.data as { updatedContent: string }).updatedContent),
+            ctx,
+        );
+        expect(lineRes.success, lineRes.errorMessage).toBe(true);
+        const toolRender = await lib.InvokeTool(
+            'request_rendition',
+            { format: 'mp3' },
+            String((lineRes.data as { updatedContent: string }).updatedContent),
+            ctx,
+        );
+        expect(toolRender.success, toolRender.errorMessage).toBe(true);
+        expect(renderAudioSpy).toHaveBeenCalledTimes(2);
+    });
+
+    it('rejects svg format, unknown/deleted iterationId, and unknown modelName before any spend, while honoring valid modelName (F-6, F-7)', async () => {
+        const savedRenditions: Array<Record<string, unknown>> = [];
+        const provider = buildMockProvider(savedRenditions);
+        const ctx: ArtifactToolExecutionContext = { artifactId: ARTIFACT_ID, contextUser, provider, isEditor: true };
+        const lib = new MediaToolLibrary();
+
+        const FLUX_MODEL_ID = 'dddddddd-dddd-4ddd-8ddd-111111111111';
+        vi.spyOn(AIEngineBase.Instance, 'Models', 'get').mockReturnValue([
+            {
+                ID: FLUX_MODEL_ID,
+                Name: 'FLUX.1 Pro',
+                APIName: 'flux-pro-1.1',
+                IsActive: true,
+                AIModelType: 'Image Generation',
+            } as unknown as (typeof AIEngineBase.Instance.Models)[number],
+        ]);
+
+        const spec = CreateImageMediaProjectSpec('img-f7', 'Iteration Guard', {
+            Objective: 'Launch graphic',
+            Audience: 'Buyers',
+            Subject: 'Fallback brief subject',
+            StylePreset: 'editorial',
+            AspectRatio: '16:9',
+            OutputFormat: 'png',
+        });
+        spec.Image.IterationsById['iter-deleted'] = {
+            IterationID: 'iter-deleted',
+            OrderKey: 'V',
+            ParentIterationID: null,
+            Prompt: 'Deleted prompt',
+            EditMode: 'generate',
+            DeletedAt: '2026-12-28T00:00:00.000Z',
+            CreatedAt: '2026-12-28T00:00:00.000Z',
+        };
+        spec.Image.IterationsById['iter-bad-model'] = {
+            IterationID: 'iter-bad-model',
+            OrderKey: 'W',
+            ParentIterationID: null,
+            Prompt: 'Use nonexistent model',
+            EditMode: 'generate',
+            ModelName: 'NoSuchImageModel-404',
+            CreatedAt: '2026-12-28T00:00:00.000Z',
+        };
+        spec.Image.IterationsById['iter-flux'] = {
+            IterationID: 'iter-flux',
+            OrderKey: 'X',
+            ParentIterationID: null,
+            Prompt: 'Crisp studio hardware shot',
+            EditMode: 'generate',
+            ModelName: 'FLUX.1 Pro',
+            CreatedAt: '2026-12-28T00:00:00.000Z',
+        };
+
+        // SVG format rejected before spend (F-6)
+        const svgRes = await lib.InvokeTool('request_rendition', { format: 'svg' }, JSON.stringify(spec), ctx);
+        expect(svgRes.success).toBe(false);
+        expect(mockRunImageGeneration).not.toHaveBeenCalled();
+
+        // Unknown iterationId fails before spend (F-7)
+        const missingIter = await lib.InvokeTool(
+            'request_rendition',
+            { iterationId: 'iter-missing' },
+            JSON.stringify(spec),
+            ctx,
+        );
+        expect(missingIter.success).toBe(false);
+        expect(missingIter.errorMessage).toContain('iter-missing');
+        expect(mockRunImageGeneration).not.toHaveBeenCalled();
+
+        // Soft-deleted iterationId fails before spend (F-7)
+        const deletedIter = await lib.InvokeTool(
+            'request_rendition',
+            { iterationId: 'iter-deleted' },
+            JSON.stringify(spec),
+            ctx,
+        );
+        expect(deletedIter.success).toBe(false);
+        expect(deletedIter.errorMessage).toContain('iter-deleted');
+        expect(mockRunImageGeneration).not.toHaveBeenCalled();
+
+        // Unknown modelName fails before spend (F-7)
+        const badModel = await lib.InvokeTool(
+            'request_rendition',
+            { iterationId: 'iter-bad-model' },
+            JSON.stringify(spec),
+            ctx,
+        );
+        expect(badModel.success).toBe(false);
+        expect(badModel.errorMessage).toContain('NoSuchImageModel-404');
+        expect(mockRunImageGeneration).not.toHaveBeenCalled();
+
+        // Valid modelName resolves ModelID and passes it to AIImageGenerationRunner!
+        mockStoreFile.mockResolvedValue(FILE_ID_PRIMARY);
+        mockLinkFileToEntityRecord.mockResolvedValue(true);
+        const imgRes = new ImageGenerationResult(true, new Date(), new Date());
+        imgRes.images = [{ data: createPngBytes(1024, 576), format: 'png' }];
+        mockRunImageGeneration.mockResolvedValue({
+            Success: true,
+            ImageResult: imgRes,
+            PromptRunID: 'pr-flux-1',
+            ModelID: FLUX_MODEL_ID,
+            ModelName: 'FLUX.1 Pro',
+            DriverClass: 'FLUXImageGenerator',
+            ExecutionTimeMS: 100,
+        });
+
+        const okModel = await lib.InvokeTool(
+            'request_rendition',
+            { iterationId: 'iter-flux' },
+            JSON.stringify(spec),
+            ctx,
+        );
+        expect(okModel.success, okModel.errorMessage).toBe(true);
+        expect(mockRunImageGeneration).toHaveBeenCalledWith(
+            expect.objectContaining({ ModelID: FLUX_MODEL_ID }),
+        );
+    });
+
+    it('hashes actual audio content in InputDigest, reuses Published renditions without re-rendering, and never downgrades Published rows (F-8)', async () => {
+        const storedBytes = new Map<string, Buffer>([
+            ['88888888-8888-4888-8888-888888888881', Buffer.from('VOICE-BYTES-ORIG')],
+            ['88888888-8888-4888-8888-888888888882', Buffer.from('MUSIC-BYTES-ORIG')],
+            ['88888888-8888-4888-8888-888888888883', Buffer.from('MUSIC-BYTES-ALT-DIFFERENT')],
+        ]);
+        mockReadStoredFile.mockImplementation(async (id: string) => storedBytes.get(id) ?? Buffer.from('FALLBACK'));
+        let outSeq = 1;
+        mockStoreFile.mockImplementation(async () => `eeeeeeee-eeee-4eee-8eee-${String(outSeq++).padStart(12, '0')}`);
+        mockLinkFileToEntityRecord.mockResolvedValue(true);
+
+        const renderAudioSpy = vi.fn().mockResolvedValue({
+            OutputPath: '/tmp/f8.mp3',
+            Format: 'mp3' as const,
+            MimeType: 'audio/mpeg' as const,
+            AudioBytes: Buffer.from('MP3-OUT'),
+            SizeBytes: 7,
+            DurationSeconds: 4.0,
+            UsedChromium: false as const,
+        });
+        RegisterMediaToolRuntimeHost(
+            CreateServerMediaToolRuntimeHost({
+                LoadAudioBriefingWorker: async () => ({
+                    CreateFfmpegRunner: vi.fn(() => vi.fn()),
+                    RenderStandaloneAudioBriefing: renderAudioSpy,
+                }),
+                ResolveFfmpegPath: () => '/opt/homebrew/bin/ffmpeg',
+            }),
+        );
+
+        const savedRenditions: Array<Record<string, unknown>> = [];
+        const provider = buildMockProvider(savedRenditions);
+        const ctx: ArtifactToolExecutionContext = { artifactId: ARTIFACT_ID, contextUser, provider, isEditor: true };
+        const lib = new MediaToolLibrary();
+
+        const audioSpec = CreateAudioMediaProjectSpec('aud-f8', 'Digest Check', {
+            Objective: 'Check content hashing',
+            Audience: 'Team',
+        });
+        audioSpec.Audio.IncludeCaptions = false;
+        audioSpec.Audio.IncludeWaveformPeaks = false;
+        audioSpec.Audio.BeatsById['beat-1'] = { BeatID: 'beat-1', OrderKey: 'V', Label: 'Main', DurationTicks: 4000 };
+        audioSpec.Audio.NarrationLinesById['line-1'] = 'Opening voice.';
+        audioSpec.Audio.LineMetaById['line-1'] = {
+            LineID: 'line-1',
+            BeatID: 'beat-1',
+            OrderKey: 'V',
+            AudioFileID: '88888888-8888-4888-8888-888888888881',
+            DurationTicks: 4000,
+        };
+        audioSpec.Audio.AudioTracksById['music-1'] = {
+            TrackID: 'music-1',
+            OrderKey: 'V',
+            Kind: 'music',
+            FileID: '88888888-8888-4888-8888-888888888882',
+            StartTicks: 0,
+        };
+
+        // Render 1 -> creates Ready rendition row with digest D1
+        const r1 = await lib.InvokeTool('request_rendition', { format: 'mp3' }, JSON.stringify(audioSpec), ctx);
+        expect(r1.success, r1.errorMessage).toBe(true);
+        expect(renderAudioSpy).toHaveBeenCalledTimes(1);
+        expect(savedRenditions).toHaveLength(1);
+        const digest1 = savedRenditions[0].InputDigest;
+        const publishedFileId = savedRenditions[0].FileID;
+
+        // Mark row 1 as Published
+        savedRenditions[0].Status = 'Published';
+
+        // Render 2 with IDENTICAL inputs -> MUST reuse Published row with 0 FFmpeg calls and NEVER downgrade!
+        const r2 = await lib.InvokeTool('request_rendition', { format: 'mp3' }, JSON.stringify(audioSpec), ctx);
+        expect(r2.success, r2.errorMessage).toBe(true);
+        expect(renderAudioSpy).toHaveBeenCalledTimes(1); // 0 additional FFmpeg calls!
+        expect((r2.data as { Status: string; FileID: string }).Status).toBe('Published');
+        expect((r2.data as { Status: string; FileID: string }).FileID).toBe(publishedFileId);
+        expect(savedRenditions[0].Status).toBe('Published');
+        expect(savedRenditions[0].FileID).toBe(publishedFileId);
+
+        // Replace music file -> MUST produce a DIFFERENT InputDigest and a NEW rendition row (leaving Published row intact!)
+        const updatedMusicSpec = structuredClone(audioSpec);
+        updatedMusicSpec.Audio.AudioTracksById['music-1'].FileID = '88888888-8888-4888-8888-888888888883';
+        const r3 = await lib.InvokeTool('request_rendition', { format: 'mp3' }, JSON.stringify(updatedMusicSpec), ctx);
+        expect(r3.success, r3.errorMessage).toBe(true);
+        expect(renderAudioSpy).toHaveBeenCalledTimes(2);
+        expect(savedRenditions).toHaveLength(2);
+        expect(savedRenditions[1].InputDigest).not.toBe(digest1);
+        // Published row 1 stayed completely untouched!
+        expect(savedRenditions[0].Status).toBe('Published');
+        expect(savedRenditions[0].FileID).toBe(publishedFileId);
     });
 });

@@ -6,7 +6,7 @@
  * to keep each module focused and well within the repository file-size standard.
  */
 
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { MJGlobal } from '@memberjunction/global';
 import {
     BaseArtifactToolLibrary,
@@ -24,13 +24,18 @@ import {
     CompareOrderKeys,
     ContainsProhibitedMediaDataUri,
     ContainsProhibitedRawHtmlBlob,
+    CreateAudioMediaProjectSpec,
+    CreateImageMediaProjectSpec,
+    CreateVideoMediaProjectSpec,
     GenerateOrderKeyBetween,
     IsMediaArtifactTypeName,
     SortByOrderKey,
     ValidateMediaProjectSpec,
     type MediaBeatSlotDefinition,
     type MediaBeatSlotValue,
+    type MediaKind,
     type MediaProjectSpec,
+    type MediaSpeakerSpec,
 } from '@memberjunction/artifacts-core';
 
 const CONTENT_HASH_HEX_LENGTH = 16; // 64-bit SHA-256 prefix matching other ArtifactToolLibrary revision hashes
@@ -116,6 +121,25 @@ export const MEDIA_TOOL_DEFINITIONS: readonly ArtifactToolDefinition[] = [
         },
     },
     {
+        name: 'set_speaker',
+        description:
+            'Creates, updates, or soft-deletes a voice speaker (Provider, VoiceID, optional SpeakingRate) on a Video or Audio production. Never invokes paid TTS.',
+        inputSchema: {
+            type: 'object',
+            properties: {
+                speakerId: { type: 'string', description: 'Stable SpeakerID (generated when omitted).' },
+                name: { type: 'string', description: 'Human-readable speaker name (e.g. "Host", "Narrator").' },
+                role: { type: 'string' },
+                provider: { type: 'string', description: 'TTS provider name (e.g. "ElevenLabs", "OpenAI").' },
+                voiceId: { type: 'string', description: 'Provider-specific voice identifier.' },
+                language: { type: 'string' },
+                speakingRate: { type: 'number', exclusiveMinimum: 0 },
+                deletedAt: { type: ['string', 'null'] },
+                expectedRevisionHash: { type: 'string' },
+            },
+        },
+    },
+    {
         name: 'propose_image_iteration',
         description:
             'Records a planned image generation or edit prompt iteration in Image.IterationsById without executing paid image generation. Call request_rendition explicitly to render.',
@@ -192,7 +216,7 @@ export const MEDIA_TOOL_DEFINITIONS: readonly ArtifactToolDefinition[] = [
             type: 'object',
             properties: {
                 recipeKey: { type: 'string', description: 'Optional target recipe key (e.g. image-16x9-png, video-16x9-final, audio-mp3-briefing).' },
-                format: { type: 'string', description: 'Optional output format override (png, webp, svg, mp4, mp3, wav).' },
+                format: { type: 'string', description: 'Optional output format override (png, webp, mp4, mp3, wav).' },
                 variantCount: { type: 'integer', minimum: 1, maximum: 4 },
                 iterationId: { type: 'string' },
             },
@@ -420,4 +444,153 @@ export function NormalizeSynthesisTargetKindSafe(rawTargetKind: unknown): Synthe
             ErrorMessage: err instanceof Error ? err.message : 'Unsupported targetKind for synthesis.',
         };
     }
+}
+
+const MEDIA_MIME_TYPE_BY_ARTIFACT_TYPE: Readonly<Record<string, { MimeType: string; ExpectedKind?: MediaKind }>> = {
+    'Image Production': { MimeType: 'application/vnd.mj.image-production+json', ExpectedKind: 'image' },
+    'Video Production': { MimeType: 'application/vnd.mj.video-production+json', ExpectedKind: 'video' },
+    'Audio Production': { MimeType: 'application/vnd.mj.audio-production+json', ExpectedKind: 'audio' },
+    Media: { MimeType: 'application/vnd.mj.media+json' },
+};
+
+const DEFAULT_INITIAL_VIDEO_DURATION_TICKS = 30_000; // Standard 30-second initial Video Production target duration
+
+/**
+ * Builds and validates initial `MediaProjectSpec` JSON + canonical MIME type for Media-family
+ * artifacts (`Image Production`, `Video Production`, `Audio Production`, `Media`).
+ * Returns `null` when `normalizedTypeName` is not a Media artifact type.
+ */
+export function BuildInitialMediaContent(
+    normalizedTypeName: string,
+    title: string,
+    providedContent?: string | ArtifactToolArgs,
+): { content: string; mimeType: string } | null {
+    const entry = MEDIA_MIME_TYPE_BY_ARTIFACT_TYPE[normalizedTypeName];
+    if (!entry) {
+        return null;
+    }
+
+    const hasStringContent = typeof providedContent === 'string' && providedContent.trim().length > 0;
+    const hasObjectContent = Boolean(providedContent && typeof providedContent === 'object');
+    if (hasStringContent || hasObjectContent) {
+        const rawJson = hasStringContent ? (providedContent as string) : JSON.stringify(providedContent);
+        const parsed = ParseMediaProjectSpecContent(rawJson);
+        if (entry.ExpectedKind && parsed.MediaKind !== entry.ExpectedKind) {
+            throw new Error(
+                `Invalid ${normalizedTypeName} content: expected MediaKind "${entry.ExpectedKind}" but received "${parsed.MediaKind}".`,
+            );
+        }
+        const validation = ValidateMediaProjectSpec(parsed);
+        if (!validation.Valid) {
+            throw new Error(
+                `Invalid ${normalizedTypeName} content: ${validation.Errors.map((e) => `${e.Path}: ${e.Message}`).join('; ')}`,
+            );
+        }
+        return { content: JSON.stringify(parsed, null, 2), mimeType: entry.MimeType };
+    }
+
+    const cleanTitle = title.trim() || `Untitled ${normalizedTypeName}`;
+    const targetKind: MediaKind = entry.ExpectedKind ?? 'image';
+    const projectId = `media-${targetKind}-${randomUUID().slice(0, 8)}`;
+    let spec: MediaProjectSpec;
+    if (targetKind === 'video') {
+        spec = CreateVideoMediaProjectSpec(projectId, cleanTitle, {
+            OneSentence: cleanTitle,
+            Audience: 'General',
+            Purpose: cleanTitle,
+            TargetDurationTicks: DEFAULT_INITIAL_VIDEO_DURATION_TICKS,
+            Formats: ['16:9'],
+        });
+    } else if (targetKind === 'audio') {
+        spec = CreateAudioMediaProjectSpec(projectId, cleanTitle, {
+            Title: cleanTitle,
+            Objective: cleanTitle,
+            Audience: 'General',
+            FormatStyle: 'briefing',
+        });
+    } else {
+        spec = CreateImageMediaProjectSpec(projectId, cleanTitle, {
+            Objective: cleanTitle,
+            Audience: 'General',
+            Subject: cleanTitle,
+            StylePreset: 'editorial',
+            AspectRatio: '16:9',
+            OutputFormat: 'png',
+        });
+    }
+    return { content: JSON.stringify(spec, null, 2), mimeType: entry.MimeType };
+}
+
+/** Applies the `set_speaker` tool mutation on Video or Audio productions and invalidates stale line audio when voice settings change. */
+export function ApplySetSpeakerMutation(
+    spec: MediaProjectSpec,
+    input: ArtifactToolArgs,
+): ArtifactToolResult {
+    if (spec.MediaKind === 'image') {
+        return { success: false, data: null, errorMessage: 'set_speaker is only valid for Video or Audio productions.' };
+    }
+    const speakersById = spec.MediaKind === 'video' ? spec.Video.SpeakersById : spec.Audio.SpeakersById;
+    const lineMetaById = spec.MediaKind === 'video' ? spec.Video.LineMetaById : spec.Audio.LineMetaById;
+
+    const speakerId = ReadMediaToolString(input.speakerId) ?? `speaker-${randomUUID().slice(0, 8)}`;
+    const existing = speakersById[speakerId];
+    const name = ReadMediaToolString(input.name) ?? existing?.Name ?? speakerId;
+    const provider = ReadMediaToolString(input.provider) ?? existing?.Provider;
+    const voiceId = ReadMediaToolString(input.voiceId) ?? existing?.VoiceID;
+
+    if (!provider || !voiceId) {
+        return {
+            success: false,
+            data: null,
+            errorMessage: 'set_speaker requires non-empty provider and voiceId.',
+        };
+    }
+
+    const speakingRate = ReadMediaToolNumber(input.speakingRate);
+    if (input.speakingRate !== undefined && (speakingRate === undefined || speakingRate <= 0)) {
+        return {
+            success: false,
+            data: null,
+            errorMessage: 'set_speaker speakingRate must be a finite positive number.',
+        };
+    }
+
+    const voiceChanged =
+        Boolean(existing) &&
+        (existing.Provider !== provider ||
+            existing.VoiceID !== voiceId ||
+            (speakingRate !== undefined && speakingRate !== existing.SpeakingRate));
+
+    const nextSpeaker: MediaSpeakerSpec = {
+        ...(existing ?? {}),
+        SpeakerID: speakerId,
+        Name: name,
+        Provider: provider,
+        VoiceID: voiceId,
+        ...(ReadMediaToolString(input.role) !== undefined ? { Role: ReadMediaToolString(input.role) } : {}),
+        ...(ReadMediaToolString(input.language) !== undefined ? { Language: ReadMediaToolString(input.language) } : {}),
+        ...(speakingRate !== undefined ? { SpeakingRate: speakingRate } : {}),
+        ...(input.deletedAt !== undefined
+            ? { DeletedAt: typeof input.deletedAt === 'string' ? input.deletedAt : null }
+            : {}),
+    };
+    speakersById[speakerId] = nextSpeaker;
+
+    if (voiceChanged) {
+        const activeSpeakers = Object.values(speakersById).filter((s) => s && !s.DeletedAt);
+        const isSoleDefaultSpeaker = activeSpeakers.length === 1 && activeSpeakers[0]?.SpeakerID === speakerId;
+        for (const meta of Object.values(lineMetaById)) {
+            if (!meta || meta.DeletedAt) continue;
+            if (meta.SpeakerID === speakerId || (!meta.SpeakerID && isSoleDefaultSpeaker)) {
+                delete meta.AudioFileID;
+                delete meta.StagedPath;
+                delete meta.DurationTicks;
+            }
+        }
+    }
+
+    return FinalizeValidatedMediaMutation(spec, {
+        speaker: nextSpeaker,
+        ttsInvoked: false,
+    });
 }

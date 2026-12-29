@@ -5,11 +5,12 @@
  * pipelines without creating circular package dependencies:
  * - **Image Production**: {@link ImageProductionEngine} (`AIImageGenerationRunner` failover +
  *   Brand Kit policy + `MJ: Files` + `MJ: Artifact Renditions` + sidecar links)
- * - **Audio Production**: {@link RunNarrationPipeline} with durable {@link StoredFileNarrationStemCache}
- *   + standalone FFmpeg `RenderStandaloneAudioBriefing` (MP3/WAV + `peaks.json` + WebVTT, ZERO Chromium)
+ * - **Audio Production**: {@link RunNarrationPipeline} with stem-digest reuse via
+ *   {@link StoredFileNarrationStemCache} + standalone FFmpeg `RenderStandaloneAudioBriefing`
+ *   (MP3/WAV + `peaks.json` + WebVTT, ZERO Chromium)
  * - **Video Production**: Brand Kit policy + `Video Studio` agent orchestration (`AgentRunner`)
- *   persisting rendered MP4 renditions, or a structured `Unsupported` result when the agent is
- *   unavailable or unpermitted
+ *   merging slotted modules via `VideoGenerationSpecToMediaProjectSpec`, plus deterministic
+ *   zero-LLM slot-only re-renders via `ApplySlottedBeatEditsWithoutLlm` + direct render driver
  * - **Brand Kit resolution**: fail-closed `BrandKitEngine` lookup honoring pinned `BrandKitVersionID`
  *
  * Registered automatically when `@memberjunction/video-studio` loads during server bootstrap
@@ -42,7 +43,6 @@ import {
 } from '@memberjunction/core';
 import {
     BrandKitEngine,
-    MJArtifactRenditionEntity,
     type ResolvedBrandKit,
 } from '@memberjunction/core-entities';
 import { EscapeSQLString, IsValidUUID, UUIDsEqual } from '@memberjunction/global';
@@ -59,7 +59,9 @@ import {
     type ImageOutputFormat,
     type MediaBrandKitCandidate,
     type MediaBrandKitPolicyResult,
+    type MediaNarrationLineMeta,
     type MediaRenditionRef,
+    type MediaSpeakerSpec,
     type VideoMediaProjectSpec,
 } from '@memberjunction/artifacts-core';
 import {
@@ -68,6 +70,7 @@ import {
     DEFAULT_LOUDNESS_TARGET,
     MediaProjectSpecToVideoGenerationSpec,
     VIDEO_STUDIO_SPEC_VERSION,
+    VideoGenerationSpecToMediaProjectSpec,
     type AudioSynthKind,
     type RenderAudioMixPlan,
     type RenderAudioNarrationTrack,
@@ -77,19 +80,51 @@ import {
     type VideoFormat,
     type VideoGenerationSpec,
 } from '@memberjunction/video-studio-core';
+import { ApplySlottedBeatEditsWithoutLlm } from '../agents/motion-engineer-agent.js';
 import {
     ImageProductionEngine,
     type ImageProductionRequest,
     type ImageProductionResult,
 } from '../image/image-production-engine.js';
-import { RunNarrationPipeline } from '../narration/narration-pipeline.js';
-import { StoredFileNarrationStemCache } from '../narration/narration-stem-cache.js';
-import { SanitizeStageKey } from '../render/bundle.js';
+import {
+    ComputeNarrationStemDigest,
+    NARRATION_OUTPUT_FORMAT,
+    RunNarrationPipeline,
+} from '../narration/narration-pipeline.js';
+import {
+    FormatNarrationStemFileName,
+    ParseNarrationStemDescription,
+    StoredFileNarrationStemCache,
+} from '../narration/narration-stem-cache.js';
+import { NormalizeNarrationText, ParsePronunciationNotes } from '../narration/pronunciation.js';
+import {
+    BuildRenderAudioMix,
+    BuildRenderBundle,
+    FrameSizeFor,
+    ResolveDeliverableFormats,
+    ResolveRenderParameters,
+    SanitizeStageKey,
+} from '../render/bundle.js';
+import { VideoRenderEngine } from '../render/video-render-engine.js';
 import {
     LinkFileToEntityRecord,
     ReadStoredFile,
     StoreFile,
 } from '../storage.js';
+import {
+    CollectChangedBeatSlotEdits,
+    ComputeBufferSha256,
+    ComputeVideoRenditionInputDigest,
+    ComputeVideoStructuralFingerprint,
+    ExtractStemDigestFromFileName,
+    FindExistingMediaRendition,
+    ResolveDefaultAudioSpeaker,
+    ResolveImageModelIdByName,
+    SnapshotSlotValuesByModuleId,
+    UpsertMediaRenditionRow,
+    type ArchivedVideoSourceBundle,
+    type ExistingMediaRenditionRow,
+} from './media-tool-runtime-helpers.js';
 
 /** Default integrated loudness target for standalone Audio Productions in LUFS. */
 const DEFAULT_AUDIO_BRIEFING_LUFS = -16; // Standard podcast/web stereo loudness target
@@ -129,6 +164,14 @@ export interface StandaloneAudioBriefingWorkerModule {
     }>;
 }
 
+/** Result contract shared by full Video Studio agent runs and zero-LLM slotted direct renders. */
+export interface VideoPipelineExecutionOutcome {
+    Success: boolean;
+    Spec?: Partial<VideoGenerationSpec>;
+    ErrorMessage?: string;
+    Unsupported?: boolean;
+}
+
 /** Injectable dependencies for testing {@link ServerMediaToolRuntimeHost}. */
 export interface ServerMediaToolRuntimeHostDependencies {
     ImageEngine?: Pick<ImageProductionEngine, 'GenerateOrEdit'>;
@@ -139,15 +182,29 @@ export interface ServerMediaToolRuntimeHostDependencies {
         ArtifactID: string;
         ContextUser: UserInfo;
         Provider: IMetadataProvider;
-    }) => Promise<{ Success: boolean; Spec?: Partial<VideoGenerationSpec>; ErrorMessage?: string; Unsupported?: boolean }>;
+    }) => Promise<VideoPipelineExecutionOutcome>;
+    /** Optional direct render override used on zero-LLM slot-only video re-renders. */
+    RenderVideoDirect?: (params: {
+        Spec: VideoGenerationSpec;
+        ArtifactID: string;
+        ContextUser: UserInfo;
+        Provider: IMetadataProvider;
+    }) => Promise<VideoPipelineExecutionOutcome>;
 }
 
 interface ArtifactVersionIdRow {
     ID: string;
 }
 
-interface ExistingRenditionIdRow {
+interface StoredFileInspectionRow {
     ID: string;
+    Name?: string | null;
+    Description?: string | null;
+}
+
+interface VideoOutputManifestMetadata extends Record<string, unknown> {
+    SourceArchiveFileID?: string;
+    StructuralFingerprint?: string;
 }
 
 let cachedAudioWorkerPromise: Promise<StandaloneAudioBriefingWorkerModule | null> | null = null;
@@ -215,96 +272,31 @@ async function resolveLatestArtifactVersionId(
     }
 }
 
-async function upsertMediaRenditionRow(params: {
-    SourceArtifactVersionID: string;
-    RecipeKey: string;
-    InputDigest: string;
-    FileID: string;
-    MediaKind: MJArtifactRenditionEntity['MediaKind'];
-    Format: string;
-    DurationSeconds?: number;
-    Width?: number;
-    Height?: number;
-    SizeBytes: number;
-    ContextUser: UserInfo;
-    Provider: IMetadataProvider;
-    EvidenceJSON: string;
-    StartedAt: Date;
-    CompletedAt: Date;
-}): Promise<string> {
-    const rv = new RunView(params.Provider as unknown as IRunViewProvider);
-    const filter =
-        `SourceArtifactVersionID='${EscapeSQLString(params.SourceArtifactVersionID)}' ` +
-        `AND RecipeKey='${EscapeSQLString(params.RecipeKey)}' ` +
-        `AND InputDigest='${EscapeSQLString(params.InputDigest)}'`;
-    const existingRes = await rv.RunView<ExistingRenditionIdRow>(
-        {
-            EntityName: 'MJ: Artifact Renditions',
-            ExtraFilter: filter,
-            Fields: ['ID'],
-            MaxRows: 1,
-            SkipTotalRowCount: true,
-            ResultType: 'simple',
-        },
-        params.ContextUser,
-    );
-    const existingId = existingRes.Success && existingRes.Results?.length ? existingRes.Results[0].ID : undefined;
-
-    const entity = await params.Provider.GetEntityObject<MJArtifactRenditionEntity>(
-        'MJ: Artifact Renditions',
-        params.ContextUser,
-    );
-    if (existingId) {
-        const loaded = await entity.Load(existingId);
-        if (!loaded) {
-            throw new Error(`Failed loading existing MJ: Artifact Renditions row "${existingId}".`);
-        }
-    } else {
-        entity.NewRecord();
-        entity.SourceArtifactVersionID = params.SourceArtifactVersionID;
-        entity.RecipeKey = params.RecipeKey;
-        entity.InputDigest = params.InputDigest;
+async function inspectStoredAudioFile(
+    fileId: string,
+    contextUser: UserInfo,
+    provider: IMetadataProvider,
+): Promise<StoredFileInspectionRow | null> {
+    if (!fileId.trim() || !IsValidUUID(fileId)) {
+        return null;
     }
-
-    entity.FileID = params.FileID;
-    entity.Status = 'Ready';
-    entity.MediaKind = params.MediaKind;
-    entity.Format = params.Format;
-    if (params.Width !== undefined) entity.Width = params.Width;
-    if (params.Height !== undefined) entity.Height = params.Height;
-    if (params.DurationSeconds !== undefined && Number.isFinite(params.DurationSeconds)) {
-        entity.DurationSeconds = Number(params.DurationSeconds.toFixed(3));
+    try {
+        const rv = new RunView(provider as unknown as IRunViewProvider);
+        const res = await rv.RunView<StoredFileInspectionRow>(
+            {
+                EntityName: 'MJ: Files',
+                ExtraFilter: `ID='${EscapeSQLString(fileId)}'`,
+                Fields: ['ID', 'Name', 'Description'],
+                MaxRows: 1,
+                SkipTotalRowCount: true,
+                ResultType: 'simple',
+            },
+            contextUser,
+        );
+        return res.Success && res.Results?.length ? res.Results[0] : null;
+    } catch {
+        return null;
     }
-    entity.SizeBytes = params.SizeBytes;
-    entity.RequestedByUserID = params.ContextUser.ID;
-    entity.ContainsRestrictedData = false;
-    entity.EvidenceJSON = params.EvidenceJSON;
-    entity.ErrorMessage = null;
-    entity.StartedAt = params.StartedAt;
-    entity.CompletedAt = params.CompletedAt;
-
-    const saved = await entity.Save();
-    if (saved) {
-        return entity.ID;
-    }
-
-    const raceRes = await rv.RunView<ExistingRenditionIdRow>(
-        {
-            EntityName: 'MJ: Artifact Renditions',
-            ExtraFilter: filter,
-            Fields: ['ID'],
-            MaxRows: 1,
-            SkipTotalRowCount: true,
-            ResultType: 'simple',
-        },
-        params.ContextUser,
-    );
-    if (raceRes.Success && raceRes.Results?.length) {
-        return raceRes.Results[0].ID;
-    }
-    throw new Error(
-        `Failed saving MJ: Artifact Renditions row: ${entity.LatestResult?.CompleteMessage ?? 'unknown error'}`,
-    );
 }
 
 function buildBrandKitSelectionReceipt(
@@ -322,8 +314,8 @@ function buildBrandKitSelectionReceipt(
     };
 }
 
-function isValidImageOutputFormat(fmt: string): fmt is ImageOutputFormat {
-    return fmt === 'png' || fmt === 'webp' || fmt === 'svg';
+function isValidImageOutputFormat(fmt: string): fmt is Extract<ImageOutputFormat, 'png' | 'webp'> {
+    return fmt === 'png' || fmt === 'webp';
 }
 
 function isValidAudioOutputFormat(fmt: string): fmt is 'mp3' | 'wav' {
@@ -340,22 +332,28 @@ function normalizeAudioSynthKind(raw: string | undefined): AudioSynthKind | unde
     return raw && valid.has(raw) ? (raw as AudioSynthKind) : undefined;
 }
 
+function isReusableRenditionRow(row: ExistingMediaRenditionRow | null): row is ExistingMediaRenditionRow & { FileID: string } {
+    return Boolean(row && (row.Status === 'Ready' || row.Status === 'Published') && row.FileID?.trim());
+}
+
 /**
  * Production server-side {@link IMediaToolRuntimeHost} wiring `MediaToolLibrary` to
- * `BrandKitEngine`, `ImageProductionEngine`, standalone FFmpeg `AudioBriefingRenderer`, and
- * the `Video Studio` orchestration agent.
+ * `BrandKitEngine`, `ImageProductionEngine`, standalone FFmpeg `AudioBriefingRenderer`,
+ * zero-LLM slotted Video re-rendering, and the `Video Studio` orchestration agent.
  */
 export class ServerMediaToolRuntimeHost implements IMediaToolRuntimeHost {
     private readonly imageEngine: Pick<ImageProductionEngine, 'GenerateOrEdit'>;
     private readonly loadAudioWorker: () => Promise<StandaloneAudioBriefingWorkerModule | null>;
     private readonly resolveFfmpeg: () => string | null;
     private readonly runVideoAgent?: ServerMediaToolRuntimeHostDependencies['RunVideoStudioAgent'];
+    private readonly renderVideoDirect?: ServerMediaToolRuntimeHostDependencies['RenderVideoDirect'];
 
     public constructor(deps: ServerMediaToolRuntimeHostDependencies = {}) {
         this.imageEngine = deps.ImageEngine ?? ImageProductionEngine.Instance;
         this.loadAudioWorker = deps.LoadAudioBriefingWorker ?? loadOptionalAudioBriefingWorker;
         this.resolveFfmpeg = deps.ResolveFfmpegPath ?? resolveDefaultFfmpegPath;
         this.runVideoAgent = deps.RunVideoStudioAgent;
+        this.renderVideoDirect = deps.RenderVideoDirect;
     }
 
     /**
@@ -453,19 +451,54 @@ export class ServerMediaToolRuntimeHost implements IMediaToolRuntimeHost {
                 return {
                     Queued: false,
                     Status: 'Failed',
-                    Message: `Unsupported Image output format "${request.Format}". Expected png, webp, or svg.`,
+                    Message: `Unsupported Image output format "${request.Format}". Expected png or webp.`,
                 };
             }
             specCopy.Image.CreativeBrief.OutputFormat = normalizedFmt;
+        }
+        if (!isValidImageOutputFormat(specCopy.Image.CreativeBrief.OutputFormat)) {
+            return {
+                Queued: false,
+                Status: 'Failed',
+                Message: `Unsupported Image output format "${specCopy.Image.CreativeBrief.OutputFormat}". Expected png or webp.`,
+            };
         }
 
         const iterations = SortByOrderKey(
             Object.values(specCopy.Image.IterationsById).filter((i) => i && !i.DeletedAt),
             (a, b) => CompareOrderKeys(a.IterationID, b.IterationID),
         );
-        const requestedIteration = request.IterationID?.trim()
-            ? specCopy.Image.IterationsById[request.IterationID.trim()]
-            : iterations[iterations.length - 1];
+
+        let requestedIteration = iterations[iterations.length - 1];
+        const explicitIterationId = request.IterationID?.trim();
+        if (explicitIterationId) {
+            const matchedIteration = specCopy.Image.IterationsById[explicitIterationId];
+            if (!matchedIteration || matchedIteration.DeletedAt) {
+                return {
+                    Queued: false,
+                    Status: 'Failed',
+                    Message: `Requested iterationId "${explicitIterationId}" does not exist or is soft-deleted.`,
+                };
+            }
+            requestedIteration = matchedIteration;
+        }
+
+        let resolvedModelId: string | undefined;
+        if (requestedIteration?.ModelName?.trim()) {
+            const modelResolution = await ResolveImageModelIdByName(
+                requestedIteration.ModelName,
+                request.ContextUser,
+                request.Provider,
+            );
+            if (modelResolution.ErrorMessage) {
+                return {
+                    Queued: false,
+                    Status: 'Failed',
+                    Message: modelResolution.ErrorMessage,
+                };
+            }
+            resolvedModelId = modelResolution.ModelID;
+        }
 
         const prompt =
             requestedIteration?.Prompt?.trim() ||
@@ -489,6 +522,7 @@ export class ServerMediaToolRuntimeHost implements IMediaToolRuntimeHost {
             ParentIterationID: requestedIteration?.ParentIterationID ?? requestedIteration?.IterationID ?? null,
             ...(requestedIteration?.SourceVariantID ? { SourceVariantID: requestedIteration.SourceVariantID } : {}),
             ...(requestedIteration?.MaskFileID ? { MaskFileID: requestedIteration.MaskFileID } : {}),
+            ...(resolvedModelId ? { ModelID: resolvedModelId } : {}),
             ...(specCopy.BrandKitID ? { BrandKitID: specCopy.BrandKitID } : {}),
             ...(specCopy.BrandKitVersionID ? { BrandKitVersionID: specCopy.BrandKitVersionID } : {}),
             ...(request.VariantCount !== undefined ? { VariantCount: request.VariantCount } : {}),
@@ -519,7 +553,7 @@ export class ServerMediaToolRuntimeHost implements IMediaToolRuntimeHost {
         const primary = result.Variants[0];
         return {
             Queued: false,
-            Status: 'Ready',
+            Status: primary?.Variant.IsPublished ? 'Published' : 'Ready',
             ...(primary?.RenditionID ? { RenditionID: primary.RenditionID } : {}),
             ...(primary?.FileID ? { FileID: primary.FileID } : {}),
             RecipeKey: request.RecipeKey ?? primary?.RecipeKey,
@@ -537,7 +571,7 @@ export class ServerMediaToolRuntimeHost implements IMediaToolRuntimeHost {
         sourceVersionId: string | undefined,
     ): Promise<MediaRenditionToolResult> {
         const specCopy = structuredClone(spec);
-        const requestedFormat = (request.Format?.trim().toLowerCase() || specCopy.Audio.OutputFormat || 'mp3');
+        const requestedFormat = request.Format?.trim().toLowerCase() || specCopy.Audio.OutputFormat || 'mp3';
         if (!isValidAudioOutputFormat(requestedFormat)) {
             return {
                 Queued: false,
@@ -587,15 +621,7 @@ export class ServerMediaToolRuntimeHost implements IMediaToolRuntimeHost {
         const startedAt = new Date();
         const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'mj-audio-briefing-host-'));
         try {
-            const pronunciationNotes =
-                policy.Mode === 'pinned' || policy.Mode === 'auto-applied'
-                    ? (policy.BrandKit as Partial<ResolvedBrandKit>).Voice?.PronunciationNotes?.trim() || undefined
-                    : undefined;
-            const synthError = await this.ensureAudioBriefingNarrationSynthesized(
-                specCopy,
-                request,
-                pronunciationNotes,
-            );
+            const synthError = await this.ensureAudioBriefingNarrationSynthesized(specCopy, request, policy);
             if (synthError) {
                 return { Queued: false, Status: 'Failed', Message: synthError };
             }
@@ -622,7 +648,62 @@ export class ServerMediaToolRuntimeHost implements IMediaToolRuntimeHost {
                 };
             }
 
-            const mixPlan = await this.stageAudioBriefingMixPlan(specCopy, timeline, tmpDir, request);
+            const { MixPlan: mixPlan, SourceContentHashes: sourceContentHashes } =
+                await this.stageAudioBriefingMixPlan(specCopy, timeline, tmpDir, request);
+
+            const recipeKey = request.RecipeKey?.trim() || `audio-${requestedFormat}-briefing`;
+            const inputDigest = createHash('sha256')
+                .update(
+                    JSON.stringify([
+                        recipeKey,
+                        requestedFormat,
+                        specCopy.BrandKitID ?? null,
+                        specCopy.BrandKitVersionID ?? null,
+                        specCopy.Audio.IncludeCaptions !== false,
+                        specCopy.Audio.IncludeWaveformPeaks !== false,
+                        mixPlan,
+                        sourceContentHashes,
+                    ]),
+                    'utf8',
+                )
+                .digest('hex');
+
+            if (sourceVersionId) {
+                const existing = await FindExistingMediaRendition(
+                    sourceVersionId,
+                    recipeKey,
+                    inputDigest,
+                    request.ContextUser,
+                    request.Provider,
+                );
+                if (isReusableRenditionRow(existing)) {
+                    const nowIso = new Date().toISOString();
+                    specCopy.RenditionsById = specCopy.RenditionsById ?? {};
+                    specCopy.RenditionsById[existing.ID] = {
+                        RenditionID: existing.ID,
+                        FileID: existing.FileID,
+                        RecipeKey: recipeKey,
+                        Format: existing.Format ?? requestedFormat,
+                        ...(typeof existing.DurationSeconds === 'number'
+                            ? { DurationTicks: Math.round(existing.DurationSeconds * MEDIA_TICKS_PER_SECOND) }
+                            : {}),
+                        ...(typeof existing.SizeBytes === 'number' ? { SizeBytes: existing.SizeBytes } : {}),
+                        Status: existing.Status,
+                        CreatedAt: nowIso,
+                    };
+                    specCopy.UpdatedAt = nowIso;
+                    return {
+                        Queued: false,
+                        Status: existing.Status,
+                        RenditionID: existing.ID,
+                        FileID: existing.FileID,
+                        RecipeKey: recipeKey,
+                        Message: `Reused existing ${existing.Status} Audio Briefing rendition.`,
+                        UpdatedSpec: specCopy,
+                    };
+                }
+            }
+
             const rendered = await worker.RenderStandaloneAudioBriefing({
                 Ffmpeg: worker.CreateFfmpegRunner(ffmpegPath),
                 RootDir: tmpDir,
@@ -634,20 +715,6 @@ export class ServerMediaToolRuntimeHost implements IMediaToolRuntimeHost {
                 IncludeCaptions: specCopy.Audio.IncludeCaptions !== false,
                 IncludeWaveformPeaks: specCopy.Audio.IncludeWaveformPeaks !== false,
             });
-
-            const recipeKey = request.RecipeKey?.trim() || `audio-${requestedFormat}-briefing`;
-            const inputDigest = createHash('sha256')
-                .update(
-                    JSON.stringify([
-                        recipeKey,
-                        requestedFormat,
-                        specCopy.BrandKitID ?? null,
-                        specCopy.BrandKitVersionID ?? null,
-                        mixPlan,
-                    ]),
-                    'utf8',
-                )
-                .digest('hex');
 
             const primaryFileId = await StoreFile({
                 Content: rendered.AudioBytes,
@@ -697,8 +764,10 @@ export class ServerMediaToolRuntimeHost implements IMediaToolRuntimeHost {
 
             const completedAt = new Date();
             let renditionId: string | undefined;
+            let finalFileId = primaryFileId;
+            let finalStatus: string = 'Ready';
             if (sourceVersionId) {
-                renditionId = await upsertMediaRenditionRow({
+                const upserted = await UpsertMediaRenditionRow({
                     SourceArtifactVersionID: sourceVersionId,
                     RecipeKey: recipeKey,
                     InputDigest: inputDigest,
@@ -717,26 +786,31 @@ export class ServerMediaToolRuntimeHost implements IMediaToolRuntimeHost {
                     StartedAt: startedAt,
                     CompletedAt: completedAt,
                 });
+                renditionId = upserted.RenditionID;
+                finalFileId = upserted.FileID;
+                finalStatus = upserted.Status;
 
-                for (const sidecarId of sidecarFileIds) {
-                    await LinkFileToEntityRecord({
-                        FileID: sidecarId,
-                        EntityName: 'MJ: Artifact Renditions',
-                        RecordID: renditionId,
-                        ContextUser: request.ContextUser,
-                        Provider: request.Provider,
-                    });
+                if (!upserted.PreservedPublished) {
+                    for (const sidecarId of sidecarFileIds) {
+                        await LinkFileToEntityRecord({
+                            FileID: sidecarId,
+                            EntityName: 'MJ: Artifact Renditions',
+                            RecordID: renditionId,
+                            ContextUser: request.ContextUser,
+                            Provider: request.Provider,
+                        });
+                    }
                 }
 
                 specCopy.RenditionsById = specCopy.RenditionsById ?? {};
                 const ref: MediaRenditionRef = {
                     RenditionID: renditionId,
-                    FileID: primaryFileId,
+                    FileID: finalFileId,
                     RecipeKey: recipeKey,
                     Format: requestedFormat,
                     DurationTicks: Math.round(rendered.DurationSeconds * MEDIA_TICKS_PER_SECOND),
                     SizeBytes: rendered.SizeBytes,
-                    Status: 'Ready',
+                    Status: finalStatus,
                     CreatedAt: completedAt.toISOString(),
                 };
                 specCopy.RenditionsById[renditionId] = ref;
@@ -745,9 +819,9 @@ export class ServerMediaToolRuntimeHost implements IMediaToolRuntimeHost {
 
             return {
                 Queued: false,
-                Status: 'Ready',
+                Status: finalStatus,
                 ...(renditionId ? { RenditionID: renditionId } : {}),
-                FileID: primaryFileId,
+                FileID: finalFileId,
                 RecipeKey: recipeKey,
                 Message: `Rendered standalone ${requestedFormat.toUpperCase()} Audio Briefing (${rendered.DurationSeconds}s) with zero Chromium processes.`,
                 UpdatedSpec: specCopy,
@@ -764,23 +838,39 @@ export class ServerMediaToolRuntimeHost implements IMediaToolRuntimeHost {
     private async ensureAudioBriefingNarrationSynthesized(
         spec: AudioMediaProjectSpec,
         request: MediaRenditionToolRequest,
-        pronunciationNotes?: string,
+        policy: MediaBrandKitPolicyResult,
     ): Promise<string | null> {
         const activeMetas = SortByOrderKey(
             Object.values(spec.Audio.LineMetaById).filter((m) => m && !m.DeletedAt),
             (a, b) => CompareOrderKeys(a.LineID, b.LineID),
         );
-        const missingLines = activeMetas.filter(
-            (m) => !m.AudioFileID?.trim() && Boolean(spec.Audio.NarrationLinesById[m.LineID]?.trim()),
+        const linesWithText = activeMetas.filter((m) =>
+            Boolean(m.SpokenText?.trim() || spec.Audio.NarrationLinesById[m.LineID]?.trim()),
         );
-        if (missingLines.length === 0) {
+        if (linesWithText.length === 0) {
             return null;
         }
 
-        const speakers = Object.values(spec.Audio.SpeakersById).filter((s) => s && !s.DeletedAt);
-        const defaultSpeaker = speakers[0];
-        if (!defaultSpeaker?.Provider?.trim() || !defaultSpeaker?.VoiceID?.trim()) {
-            return 'Audio narration lines require a speaker with Provider and VoiceID (or pre-stored AudioFileIDs) before rendering.';
+        const pronunciationNotes =
+            policy.Mode === 'pinned' || policy.Mode === 'auto-applied'
+                ? (policy.BrandKit as Partial<ResolvedBrandKit>).Voice?.PronunciationNotes?.trim() || undefined
+                : undefined;
+        const pronunciationRules = ParsePronunciationNotes(pronunciationNotes).Rules;
+
+        const defaultSpeakerOutcome = await ResolveDefaultAudioSpeaker(
+            spec,
+            policy,
+            request.ContextUser,
+            request.Provider,
+        );
+        const defaultSpeaker = defaultSpeakerOutcome?.Speaker;
+
+        if (!defaultSpeaker) {
+            const allHaveStoredAudio = linesWithText.every((m) => Boolean(m.AudioFileID?.trim()));
+            if (allHaveStoredAudio) {
+                return null;
+            }
+            return 'Audio narration lines require a speaker with Provider and VoiceID (configure via set_speaker, Brand Kit TTS Voice, or an active TTS model) before rendering.';
         }
 
         const stemCache = new StoredFileNarrationStemCache({
@@ -790,19 +880,108 @@ export class ServerMediaToolRuntimeHost implements IMediaToolRuntimeHost {
             AgentRunID: request.AgentRunID,
         });
 
-        // Group unsynthesized lines by speaker so each speaker's voice, provider, and SpeakingRate apply faithfully.
-        const bySpeaker = new Map<string, typeof missingLines>();
-        for (const meta of missingLines) {
-            const speakerKey = meta.SpeakerID && spec.Audio.SpeakersById[meta.SpeakerID]
-                ? meta.SpeakerID
-                : defaultSpeaker.SpeakerID;
-            const list = bySpeaker.get(speakerKey) ?? [];
-            list.push(meta);
-            bySpeaker.set(speakerKey, list);
+        interface PendingLineSynthesis {
+            Meta: MediaNarrationLineMeta;
+            Speaker: MediaSpeakerSpec;
+            EffectiveSpeechText: string;
+            ExpectedDigest: string;
+            HadExplicitSpokenText: boolean;
         }
 
-        for (const [speakerKey, metas] of bySpeaker.entries()) {
-            const speaker = spec.Audio.SpeakersById[speakerKey] ?? defaultSpeaker;
+        const toSynthesizeBySpeaker = new Map<string, PendingLineSynthesis[]>();
+
+        for (const meta of linesWithText) {
+            const explicitSpeaker =
+                meta.SpeakerID && spec.Audio.SpeakersById[meta.SpeakerID] && !spec.Audio.SpeakersById[meta.SpeakerID].DeletedAt
+                    ? spec.Audio.SpeakersById[meta.SpeakerID]
+                    : undefined;
+            const speaker =
+                explicitSpeaker && explicitSpeaker.Provider?.trim() && explicitSpeaker.VoiceID?.trim()
+                    ? explicitSpeaker
+                    : defaultSpeaker;
+
+            const explicitSpokenText = meta.SpokenText?.trim() || undefined;
+            const displayText = spec.Audio.NarrationLinesById[meta.LineID]?.trim() ?? '';
+            const effectiveSpeechText = explicitSpokenText ?? displayText;
+            const normalized = NormalizeNarrationText(effectiveSpeechText, pronunciationRules);
+            const pronunciationSig = `${(pronunciationNotes ?? '').trim()}|${normalized.SpokenText}`;
+            const expectedDigest = ComputeNarrationStemDigest({
+                Text: effectiveSpeechText,
+                VoiceID: speaker.VoiceID,
+                Provider: speaker.Provider,
+                Pronunciation: pronunciationSig,
+                Speed: speaker.SpeakingRate,
+                OutputFormat: NARRATION_OUTPUT_FORMAT,
+            });
+            const canonicalStagedPath = `audio/${FormatNarrationStemFileName(expectedDigest)}`;
+
+            // 1. Reuse immediately when StagedPath proves AudioFileID matches the current stem digest.
+            const stagedDigest = ExtractStemDigestFromFileName(meta.StagedPath);
+            if (meta.AudioFileID?.trim() && stagedDigest === expectedDigest) {
+                continue;
+            }
+
+            // 2. Check durable stem cache by digest (0 TTS calls on exact cache hit).
+            const cachedStem = await stemCache.Get(expectedDigest);
+            if (cachedStem?.FileID?.trim()) {
+                meta.AudioFileID = cachedStem.FileID;
+                meta.StagedPath = canonicalStagedPath;
+                if (cachedStem.DurationSeconds > 0) {
+                    meta.DurationTicks = Math.round(cachedStem.DurationSeconds * MEDIA_TICKS_PER_SECOND);
+                }
+                continue;
+            }
+
+            // 3. When AudioFileID is present without a mismatched stem path, inspect MJ: Files to
+            //    distinguish a matching stem or custom user recording from a stale stem.
+            if (meta.AudioFileID?.trim() && stagedDigest === null) {
+                const storedRow = await inspectStoredAudioFile(
+                    meta.AudioFileID,
+                    request.ContextUser,
+                    request.Provider,
+                );
+                if (storedRow) {
+                    const fileNameDigest = ExtractStemDigestFromFileName(storedRow.Name);
+                    const metaDigest = ParseNarrationStemDescription(storedRow.Description, expectedDigest);
+                    if (fileNameDigest === expectedDigest || metaDigest !== null) {
+                        meta.StagedPath = canonicalStagedPath;
+                        continue;
+                    }
+                    const isLegacyStemFile =
+                        fileNameDigest !== null ||
+                        Boolean(storedRow.Description?.includes('MJ_NARRATION_STEM_V1:'));
+                    if (!isLegacyStemFile) {
+                        // Custom uploaded non-stem audio clip — keep as-is.
+                        continue;
+                    }
+                }
+            }
+
+            if (defaultSpeakerOutcome?.FromFallback && speaker.SpeakerID === defaultSpeaker.SpeakerID) {
+                spec.Audio.SpeakersById[defaultSpeaker.SpeakerID] = { ...defaultSpeaker };
+                if (!meta.SpeakerID) {
+                    meta.SpeakerID = defaultSpeaker.SpeakerID;
+                }
+            }
+
+            const pendingList = toSynthesizeBySpeaker.get(speaker.SpeakerID) ?? [];
+            pendingList.push({
+                Meta: meta,
+                Speaker: speaker,
+                EffectiveSpeechText: effectiveSpeechText,
+                ExpectedDigest: expectedDigest,
+                HadExplicitSpokenText: Boolean(explicitSpokenText),
+            });
+            toSynthesizeBySpeaker.set(speaker.SpeakerID, pendingList);
+        }
+
+        if (toSynthesizeBySpeaker.size === 0) {
+            return null;
+        }
+
+        for (const [, pendingItems] of toSynthesizeBySpeaker.entries()) {
+            const speaker = pendingItems[0].Speaker;
+            const pendingByLineId = new Map(pendingItems.map((item) => [item.Meta.LineID, item]));
             const tempSpec: VideoGenerationSpec = {
                 SpecVersion: VIDEO_STUDIO_SPEC_VERSION,
                 Status: 'Approved',
@@ -811,7 +990,7 @@ export class ServerMediaToolRuntimeHost implements IMediaToolRuntimeHost {
                     OneSentence: spec.Audio.Brief.Objective || spec.Title,
                     Audience: spec.Audio.Brief.Audience || 'General',
                     Purpose: spec.Audio.Brief.Objective || spec.Title,
-                    DurationSeconds: Math.max(1, metas.length * DEFAULT_AUDIO_LINE_FALLBACK_SECONDS),
+                    DurationSeconds: Math.max(1, pendingItems.length * DEFAULT_AUDIO_LINE_FALLBACK_SECONDS),
                     Formats: ['16:9'],
                 },
                 Assets: { Approved: [], Required: [], NeverInvent: [] },
@@ -825,9 +1004,9 @@ export class ServerMediaToolRuntimeHost implements IMediaToolRuntimeHost {
                     Avoid: [],
                     References: [],
                 },
-                Beats: metas.map((m, idx) => ({
-                    Key: m.BeatID,
-                    Label: spec.Audio.BeatsById[m.BeatID]?.Label || m.BeatID,
+                Beats: pendingItems.map((item, idx) => ({
+                    Key: item.Meta.BeatID,
+                    Label: spec.Audio.BeatsById[item.Meta.BeatID]?.Label || item.Meta.BeatID,
                     StartSeconds: idx * DEFAULT_AUDIO_LINE_FALLBACK_SECONDS,
                     EndSeconds: (idx + 1) * DEFAULT_AUDIO_LINE_FALLBACK_SECONDS,
                     EntryState: 'audio',
@@ -844,10 +1023,10 @@ export class ServerMediaToolRuntimeHost implements IMediaToolRuntimeHost {
                         Enabled: true,
                         Provider: speaker.Provider,
                         VoiceID: speaker.VoiceID,
-                        Script: metas.map((m) => ({
-                            Key: m.LineID,
-                            BeatKey: m.BeatID,
-                            Text: spec.Audio.NarrationLinesById[m.LineID] ?? '',
+                        Script: pendingItems.map((item) => ({
+                            Key: item.Meta.LineID,
+                            BeatKey: item.Meta.BeatID,
+                            Text: item.EffectiveSpeechText,
                         })),
                     },
                     Cues: [],
@@ -878,14 +1057,16 @@ export class ServerMediaToolRuntimeHost implements IMediaToolRuntimeHost {
 
             for (const synthesized of narResult.Spec.Audio.Narration?.Script ?? []) {
                 const targetMeta = spec.Audio.LineMetaById[synthesized.Key];
-                if (!targetMeta) continue;
+                const pending = pendingByLineId.get(synthesized.Key);
+                if (!targetMeta || !pending) continue;
                 if (synthesized.AudioFileID) {
                     targetMeta.AudioFileID = synthesized.AudioFileID;
                 }
                 if (typeof synthesized.DurationSeconds === 'number' && synthesized.DurationSeconds > 0) {
                     targetMeta.DurationTicks = Math.round(synthesized.DurationSeconds * MEDIA_TICKS_PER_SECOND);
                 }
-                if (synthesized.SpokenText) {
+                targetMeta.StagedPath = `audio/${FormatNarrationStemFileName(pending.ExpectedDigest)}`;
+                if (!pending.HadExplicitSpokenText && synthesized.SpokenText) {
                     targetMeta.SpokenText = synthesized.SpokenText;
                 }
             }
@@ -898,9 +1079,10 @@ export class ServerMediaToolRuntimeHost implements IMediaToolRuntimeHost {
         timeline: ReturnType<typeof ComputeMediaMasterTimeline>,
         rootDir: string,
         request: MediaRenditionToolRequest,
-    ): Promise<RenderAudioMixPlan> {
+    ): Promise<{ MixPlan: RenderAudioMixPlan; SourceContentHashes: Record<string, string> }> {
         await fs.mkdir(path.join(rootDir, 'audio'), { recursive: true });
         const narrationTracks: RenderAudioNarrationTrack[] = [];
+        const sourceContentHashes: Record<string, string> = {};
 
         for (const line of timeline.Lines) {
             const meta = spec.Audio.LineMetaById[line.LineID];
@@ -910,6 +1092,7 @@ export class ServerMediaToolRuntimeHost implements IMediaToolRuntimeHost {
             }
             const relSrc = `audio/${SanitizeStageKey(line.LineID)}.mp3`;
             const bytes = await ReadStoredFile(audioFileId, request.ContextUser, request.Provider);
+            sourceContentHashes[`narration:${line.LineID}`] = `${audioFileId}:${ComputeBufferSha256(bytes)}`;
             await fs.writeFile(path.join(rootDir, relSrc), bytes);
             narrationTracks.push({
                 Key: line.LineID,
@@ -934,12 +1117,14 @@ export class ServerMediaToolRuntimeHost implements IMediaToolRuntimeHost {
                 if (rawTrack.FileID?.trim()) {
                     const relSrc = `audio/music-${SanitizeStageKey(rawTrack.TrackID)}.mp3`;
                     const bytes = await ReadStoredFile(rawTrack.FileID.trim(), request.ContextUser, request.Provider);
+                    sourceContentHashes[`music:${rawTrack.TrackID}`] = `${rawTrack.FileID.trim()}:${ComputeBufferSha256(bytes)}`;
                     await fs.writeFile(path.join(rootDir, relSrc), bytes);
                     musicTrack = {
                         Src: relSrc,
                         GainDb: rawTrack.GainDb ?? DEFAULT_AUDIO_MUSIC_GAIN_DB,
                     };
                 } else if (rawTrack.SynthesizedMusic) {
+                    sourceContentHashes[`music-synth:${rawTrack.TrackID}`] = JSON.stringify(rawTrack.SynthesizedMusic);
                     musicTrack = {
                         Synthesized: {
                             Mood: normalizeSynthMood(rawTrack.SynthesizedMusic.Mood),
@@ -964,6 +1149,7 @@ export class ServerMediaToolRuntimeHost implements IMediaToolRuntimeHost {
                 if (rawTrack.FileID?.trim()) {
                     const relSrc = `audio/sfx-${SanitizeStageKey(rawTrack.TrackID)}.mp3`;
                     const bytes = await ReadStoredFile(rawTrack.FileID.trim(), request.ContextUser, request.Provider);
+                    sourceContentHashes[`sfx:${rawTrack.TrackID}`] = `${rawTrack.FileID.trim()}:${ComputeBufferSha256(bytes)}`;
                     await fs.writeFile(path.join(rootDir, relSrc), bytes);
                     sfxTracks.push({
                         Key: rawTrack.TrackID,
@@ -975,6 +1161,7 @@ export class ServerMediaToolRuntimeHost implements IMediaToolRuntimeHost {
                 } else {
                     const synth = normalizeAudioSynthKind(rawTrack.SynthKind);
                     if (synth) {
+                        sourceContentHashes[`sfx-synth:${rawTrack.TrackID}`] = synth;
                         sfxTracks.push({
                             Key: rawTrack.TrackID,
                             Synth: synth,
@@ -991,18 +1178,21 @@ export class ServerMediaToolRuntimeHost implements IMediaToolRuntimeHost {
             ComputeAudioEffectiveDurationTicks(timeline) / timeline.TicksPerSecond;
 
         return {
-            DurationSeconds: totalDurationSeconds,
-            Seed: 1,
-            Narration: narrationTracks,
-            ...(musicTrack ? { Music: musicTrack } : {}),
-            Sfx: sfxTracks,
-            MusicEvents: musicEvents,
-            Ducking: { ...DEFAULT_DUCKING_SETTINGS },
-            Loudness: {
-                ...DEFAULT_LOUDNESS_TARGET,
-                IntegratedLufs: spec.Audio.TargetLoudnessLufs ?? DEFAULT_AUDIO_BRIEFING_LUFS,
+            SourceContentHashes: sourceContentHashes,
+            MixPlan: {
+                DurationSeconds: totalDurationSeconds,
+                Seed: 1,
+                Narration: narrationTracks,
+                ...(musicTrack ? { Music: musicTrack } : {}),
+                Sfx: sfxTracks,
+                MusicEvents: musicEvents,
+                Ducking: { ...DEFAULT_DUCKING_SETTINGS },
+                Loudness: {
+                    ...DEFAULT_LOUDNESS_TARGET,
+                    IntegratedLufs: spec.Audio.TargetLoudnessLufs ?? DEFAULT_AUDIO_BRIEFING_LUFS,
+                },
+                Checks: { ...DEFAULT_AUDIO_CHECK_THRESHOLDS },
             },
-            Checks: { ...DEFAULT_AUDIO_CHECK_THRESHOLDS },
         };
     }
 
@@ -1033,13 +1223,63 @@ export class ServerMediaToolRuntimeHost implements IMediaToolRuntimeHost {
             return buildBrandKitSelectionReceipt(policy);
         }
 
-        const videoSpec = MediaProjectSpecToVideoGenerationSpec(spec);
-        if (policy.Mode === 'auto-applied' && !videoSpec.BrandKitID) {
-            videoSpec.BrandKitID = policy.BrandKit.BrandKit.ID;
+        const effectiveSpec = structuredClone(spec);
+        if (policy.Mode === 'auto-applied' && !effectiveSpec.BrandKitID) {
+            effectiveSpec.BrandKitID = policy.BrandKit.BrandKit.ID;
+        }
+        const videoSpec = MediaProjectSpecToVideoGenerationSpec(effectiveSpec);
+
+        const existingManifest = effectiveSpec.Video.OutputManifest as VideoOutputManifestMetadata | undefined;
+        const existingSourceArchiveFileId =
+            typeof existingManifest?.SourceArchiveFileID === 'string' && existingManifest.SourceArchiveFileID.trim()
+                ? existingManifest.SourceArchiveFileID.trim()
+                : undefined;
+        const savedStructuralFingerprint =
+            typeof existingManifest?.StructuralFingerprint === 'string'
+                ? existingManifest.StructuralFingerprint
+                : undefined;
+        const currentStructuralFingerprint = ComputeVideoStructuralFingerprint(effectiveSpec);
+
+        const targetFormats = ResolveDeliverableFormats(videoSpec);
+        const formatPlans = targetFormats.map((fmt) => {
+            const recipeKey = request.RecipeKey?.trim() || `video-${fmt.replace(':', 'x')}-final`;
+            const inputDigest = ComputeVideoRenditionInputDigest(effectiveSpec, fmt, recipeKey);
+            return { Format: fmt, RecipeKey: recipeKey, InputDigest: inputDigest };
+        });
+
+        // Pre-render cache lookup: reuse matching Ready/Published renditions before spending or rendering.
+        if (sourceVersionId && formatPlans.length > 0) {
+            const reused = await this.tryReuseExistingVideoRenditions(
+                effectiveSpec,
+                sourceVersionId,
+                formatPlans,
+                request,
+            );
+            if (reused) {
+                return reused;
+            }
         }
 
+        const hasSlottedModules = Boolean(
+            effectiveSpec.Video.SlottedModulesById &&
+                Object.keys(effectiveSpec.Video.SlottedModulesById).length > 0,
+        );
+        const isSlotOnlyFastPath =
+            hasSlottedModules &&
+            Boolean(existingSourceArchiveFileId) &&
+            (!savedStructuralFingerprint || savedStructuralFingerprint === currentStructuralFingerprint);
+
         const startedAt = new Date();
-        const runOutcome = await this.invokeVideoStudioPipeline(videoSpec, request);
+        let runOutcome: VideoPipelineExecutionOutcome;
+        let usedZeroLlmSlotFastPath = false;
+
+        if (isSlotOnlyFastPath && existingSourceArchiveFileId) {
+            usedZeroLlmSlotFastPath = true;
+            runOutcome = await this.runSlottedEditFastPath(videoSpec, existingSourceArchiveFileId, request);
+        } else {
+            runOutcome = await this.invokeVideoStudioPipeline(videoSpec, request);
+        }
+
         if (runOutcome.Unsupported) {
             return {
                 Queued: false,
@@ -1055,7 +1295,25 @@ export class ServerMediaToolRuntimeHost implements IMediaToolRuntimeHost {
             };
         }
 
-        const videos = runOutcome.Spec.Output.Videos;
+        const mergedVideoSpec: VideoGenerationSpec = {
+            ...videoSpec,
+            ...runOutcome.Spec,
+            Film: { ...videoSpec.Film, ...(runOutcome.Spec.Film ?? {}) },
+            Assets: runOutcome.Spec.Assets ?? videoSpec.Assets,
+            Style: runOutcome.Spec.Style ?? videoSpec.Style,
+            Beats: runOutcome.Spec.Beats ?? videoSpec.Beats,
+            Audio: runOutcome.Spec.Audio ?? videoSpec.Audio,
+            Render: { ...videoSpec.Render, ...(runOutcome.Spec.Render ?? {}) },
+            Deliverables: { ...videoSpec.Deliverables, ...(runOutcome.Spec.Deliverables ?? {}) },
+            Review: runOutcome.Spec.Review ?? videoSpec.Review,
+            Output: runOutcome.Spec.Output,
+            MediaExtensions: {
+                ...(videoSpec.MediaExtensions ?? {}),
+                ...(runOutcome.Spec.MediaExtensions ?? {}),
+            },
+        };
+
+        const videos = mergedVideoSpec.Output!.Videos;
         const formatEntries = Object.entries(videos).filter(
             (entry): entry is [VideoFormat, NonNullable<VideoGenerationSpec['Output']>['Videos'][VideoFormat] & { FileID: string }] =>
                 Boolean(entry[1]?.FileID?.trim()),
@@ -1068,27 +1326,89 @@ export class ServerMediaToolRuntimeHost implements IMediaToolRuntimeHost {
             };
         }
 
-        const specCopy = structuredClone(spec);
-        specCopy.RenditionsById = specCopy.RenditionsById ?? {};
+        let archivedSourceFileId = existingSourceArchiveFileId;
+        if (mergedVideoSpec.Output?.Source && Object.keys(mergedVideoSpec.Output.Source).length > 0) {
+            const archivePayload: ArchivedVideoSourceBundle = {
+                Source: mergedVideoSpec.Output.Source,
+                LastRenderedSlotValuesByModuleId: SnapshotSlotValuesByModuleId(
+                    mergedVideoSpec.MediaExtensions?.SlottedModulesById,
+                ),
+            };
+            const storedArchiveId = await StoreFile({
+                Content: Buffer.from(JSON.stringify(archivePayload), 'utf8'),
+                FileName: `video-source-bundle-${SanitizeStageKey(effectiveSpec.Title || 'video')}.json`,
+                MimeType: 'application/json',
+                Description: 'Archived Video Studio composition source bundle for zero-LLM slotted re-renders',
+                ContextUser: request.ContextUser,
+                ArtifactID: request.ArtifactID,
+                AgentRunID: request.AgentRunID,
+                Provider: request.Provider,
+            });
+            if (storedArchiveId) {
+                archivedSourceFileId = storedArchiveId;
+            }
+        }
+
         const completedAt = new Date();
+        const completedIso = completedAt.toISOString();
+        const mergedMediaSpec = VideoGenerationSpecToMediaProjectSpec(mergedVideoSpec, {
+            ProjectID: effectiveSpec.ProjectID,
+            Title: effectiveSpec.Title,
+            Timestamp: completedIso,
+        });
+        mergedMediaSpec.CreatedAt = effectiveSpec.CreatedAt ?? completedIso;
+        mergedMediaSpec.UpdatedAt = completedIso;
+        if (effectiveSpec.BrandKitID && !mergedMediaSpec.BrandKitID) {
+            mergedMediaSpec.BrandKitID = effectiveSpec.BrandKitID;
+        }
+        if (effectiveSpec.BrandKitVersionID && !mergedMediaSpec.BrandKitVersionID) {
+            mergedMediaSpec.BrandKitVersionID = effectiveSpec.BrandKitVersionID;
+        }
+        mergedMediaSpec.RenditionsById = {
+            ...(effectiveSpec.RenditionsById ?? {}),
+            ...(mergedMediaSpec.RenditionsById ?? {}),
+        };
+        for (const [moduleId, mod] of Object.entries(mergedMediaSpec.Video.SlottedModulesById ?? {})) {
+            if (!mod) continue;
+            const owningBeat = mergedMediaSpec.Video.BeatsById[mod.BeatKey];
+            if (owningBeat) {
+                if (!owningBeat.SlotModuleID) owningBeat.SlotModuleID = moduleId;
+                if (owningBeat.SlotValues === undefined) {
+                    owningBeat.SlotValues = structuredClone(mod.SlotValues) as Record<string, unknown>;
+                }
+            }
+        }
+
+        const nextManifest: VideoOutputManifestMetadata = {
+            ...((mergedMediaSpec.Video.OutputManifest as VideoOutputManifestMetadata | undefined) ?? {}),
+            ...(archivedSourceFileId ? { SourceArchiveFileID: archivedSourceFileId } : {}),
+            StructuralFingerprint: ComputeVideoStructuralFingerprint(mergedMediaSpec),
+        };
+        mergedMediaSpec.Video.OutputManifest = nextManifest;
+
+        const planByFormat = new Map(formatPlans.map((p) => [p.Format, p]));
         let primaryRenditionId: string | undefined;
         let primaryFileId: string | undefined;
         let primaryRecipeKey: string | undefined;
+        let primaryStatus: string = 'Ready';
 
         const sidecarIds = [
-            runOutcome.Spec.Output.PosterFileID,
-            runOutcome.Spec.Output.CaptionsFileID,
+            mergedVideoSpec.Output?.PosterFileID,
+            mergedVideoSpec.Output?.CaptionsFileID,
+            archivedSourceFileId,
         ].filter((id): id is string => Boolean(id && IsValidUUID(id)));
 
         for (const [fmt, videoOut] of formatEntries) {
-            const recipeKey = request.RecipeKey?.trim() || `video-${fmt.replace(':', 'x')}-final`;
-            const inputDigest = createHash('sha256')
-                .update(JSON.stringify([recipeKey, fmt, videoOut.FileID, specCopy.BrandKitID ?? null, specCopy.BrandKitVersionID ?? null]), 'utf8')
-                .digest('hex');
+            const plan = planByFormat.get(fmt);
+            const recipeKey = plan?.RecipeKey ?? (request.RecipeKey?.trim() || `video-${fmt.replace(':', 'x')}-final`);
+            const inputDigest =
+                plan?.InputDigest ?? ComputeVideoRenditionInputDigest(effectiveSpec, fmt, recipeKey);
 
             let renditionId: string | undefined;
+            let finalFileId = videoOut.FileID;
+            let finalStatus: string = 'Ready';
             if (sourceVersionId) {
-                renditionId = await upsertMediaRenditionRow({
+                const upserted = await UpsertMediaRenditionRow({
                     SourceArtifactVersionID: sourceVersionId,
                     RecipeKey: recipeKey,
                     InputDigest: inputDigest,
@@ -1104,58 +1424,278 @@ export class ServerMediaToolRuntimeHost implements IMediaToolRuntimeHost {
                     EvidenceJSON: JSON.stringify({
                         Format: fmt,
                         SidecarFileIDs: sidecarIds,
+                        SlotOnlyZeroLlmFastPath: usedZeroLlmSlotFastPath,
+                        SourceArchiveFileID: archivedSourceFileId ?? null,
                     }),
                     StartedAt: startedAt,
                     CompletedAt: completedAt,
                 });
+                renditionId = upserted.RenditionID;
+                finalFileId = upserted.FileID;
+                finalStatus = upserted.Status;
 
-                for (const sidecarId of sidecarIds) {
-                    await LinkFileToEntityRecord({
-                        FileID: sidecarId,
-                        EntityName: 'MJ: Artifact Renditions',
-                        RecordID: renditionId,
-                        ContextUser: request.ContextUser,
-                        Provider: request.Provider,
-                    });
+                if (!upserted.PreservedPublished) {
+                    for (const sidecarId of sidecarIds) {
+                        await LinkFileToEntityRecord({
+                            FileID: sidecarId,
+                            EntityName: 'MJ: Artifact Renditions',
+                            RecordID: renditionId,
+                            ContextUser: request.ContextUser,
+                            Provider: request.Provider,
+                        });
+                    }
                 }
 
-                specCopy.RenditionsById[renditionId] = {
+                mergedMediaSpec.RenditionsById[renditionId] = {
                     RenditionID: renditionId,
-                    FileID: videoOut.FileID,
+                    FileID: finalFileId,
                     RecipeKey: recipeKey,
                     Format: 'mp4',
                     Width: videoOut.Width,
                     Height: videoOut.Height,
                     DurationTicks: Math.round(videoOut.DurationSeconds * MEDIA_TICKS_PER_SECOND),
                     SizeBytes: videoOut.FileSizeBytes,
-                    Status: 'Ready',
-                    CreatedAt: completedAt.toISOString(),
+                    Status: finalStatus,
+                    CreatedAt: completedIso,
                 };
             }
 
             if (!primaryFileId) {
-                primaryFileId = videoOut.FileID;
+                primaryFileId = finalFileId;
                 primaryRenditionId = renditionId;
                 primaryRecipeKey = recipeKey;
+                primaryStatus = finalStatus;
             }
         }
-        specCopy.UpdatedAt = completedAt.toISOString();
 
         return {
             Queued: false,
-            Status: 'Ready',
+            Status: primaryStatus,
             ...(primaryRenditionId ? { RenditionID: primaryRenditionId } : {}),
             ...(primaryFileId ? { FileID: primaryFileId } : {}),
             RecipeKey: primaryRecipeKey,
-            Message: `Rendered ${formatEntries.length} Video Production deliverable(s).`,
-            UpdatedSpec: specCopy,
+            Message: usedZeroLlmSlotFastPath
+                ? `Re-rendered ${formatEntries.length} slotted Video Production deliverable(s) deterministically with 0 LLM calls.`
+                : `Rendered ${formatEntries.length} Video Production deliverable(s).`,
+            UpdatedSpec: mergedMediaSpec,
         };
+    }
+
+    private async tryReuseExistingVideoRenditions(
+        spec: VideoMediaProjectSpec,
+        sourceVersionId: string,
+        formatPlans: ReadonlyArray<{ Format: VideoFormat; RecipeKey: string; InputDigest: string }>,
+        request: MediaRenditionToolRequest,
+    ): Promise<MediaRenditionToolResult | null> {
+        const matched: Array<{
+            Plan: { Format: VideoFormat; RecipeKey: string; InputDigest: string };
+            Row: ExistingMediaRenditionRow & { FileID: string };
+        }> = [];
+        for (const plan of formatPlans) {
+            const row = await FindExistingMediaRendition(
+                sourceVersionId,
+                plan.RecipeKey,
+                plan.InputDigest,
+                request.ContextUser,
+                request.Provider,
+            );
+            if (!isReusableRenditionRow(row)) {
+                return null;
+            }
+            matched.push({ Plan: plan, Row: row });
+        }
+
+        const nowIso = new Date().toISOString();
+        const updatedSpec = structuredClone(spec);
+        updatedSpec.RenditionsById = updatedSpec.RenditionsById ?? {};
+        for (const { Plan, Row } of matched) {
+            updatedSpec.RenditionsById[Row.ID] = {
+                RenditionID: Row.ID,
+                FileID: Row.FileID,
+                RecipeKey: Plan.RecipeKey,
+                Format: Row.Format ?? 'mp4',
+                ...(typeof Row.Width === 'number' ? { Width: Row.Width } : {}),
+                ...(typeof Row.Height === 'number' ? { Height: Row.Height } : {}),
+                ...(typeof Row.DurationSeconds === 'number'
+                    ? { DurationTicks: Math.round(Row.DurationSeconds * MEDIA_TICKS_PER_SECOND) }
+                    : {}),
+                ...(typeof Row.SizeBytes === 'number' ? { SizeBytes: Row.SizeBytes } : {}),
+                Status: Row.Status,
+                CreatedAt: nowIso,
+            };
+        }
+        updatedSpec.UpdatedAt = nowIso;
+
+        const first = matched[0];
+        return {
+            Queued: false,
+            Status: first.Row.Status,
+            RenditionID: first.Row.ID,
+            FileID: first.Row.FileID,
+            RecipeKey: first.Plan.RecipeKey,
+            Message: `Reused ${matched.length} existing ${first.Row.Status} Video Production rendition(s).`,
+            UpdatedSpec: updatedSpec,
+        };
+    }
+
+    private async runSlottedEditFastPath(
+        videoSpec: VideoGenerationSpec,
+        sourceArchiveFileId: string,
+        request: MediaRenditionToolRequest,
+    ): Promise<VideoPipelineExecutionOutcome> {
+        let archived: ArchivedVideoSourceBundle;
+        try {
+            const archiveBytes = await ReadStoredFile(sourceArchiveFileId, request.ContextUser, request.Provider);
+            archived = JSON.parse(archiveBytes.toString('utf8')) as ArchivedVideoSourceBundle;
+            if (!archived?.Source || Object.keys(archived.Source).length === 0) {
+                return {
+                    Success: false,
+                    ErrorMessage: `Archived Video Studio source bundle "${sourceArchiveFileId}" has no Source entries.`,
+                };
+            }
+        } catch (err) {
+            return {
+                Success: false,
+                ErrorMessage: `Failed loading archived Video Studio source bundle "${sourceArchiveFileId}": ${
+                    err instanceof Error ? err.message : String(err)
+                }`,
+            };
+        }
+
+        const specWithSource: VideoGenerationSpec = {
+            ...structuredClone(videoSpec),
+            Output: {
+                Videos: {},
+                RenderMetadata: videoSpec.Output?.RenderMetadata ?? {
+                    Renderer: 'HyperFrames',
+                    RendererVersion: videoSpec.Render.RendererVersion || '0.8.134',
+                    Seed: videoSpec.Render.Seed ?? 1,
+                    Fps: videoSpec.Render.Fps ?? 30,
+                    DurationByFormat: {},
+                    RenderedAt: '',
+                },
+                ...(videoSpec.Output ?? {}),
+                Source: archived.Source,
+            },
+        };
+
+        const changedEdits = CollectChangedBeatSlotEdits(
+            specWithSource.MediaExtensions?.SlottedModulesById,
+            archived.LastRenderedSlotValuesByModuleId,
+        );
+        const slottedOutcome = ApplySlottedBeatEditsWithoutLlm(specWithSource, changedEdits);
+        if (!slottedOutcome.EditResult.Valid) {
+            return {
+                Success: false,
+                ErrorMessage: `Slotted beat edit hydration failed: ${slottedOutcome.EditResult.Errors.join('; ')}`,
+            };
+        }
+
+        return this.invokeDirectVideoRender(slottedOutcome.Spec, request);
+    }
+
+    private async invokeDirectVideoRender(
+        hydratedSpec: VideoGenerationSpec,
+        request: MediaRenditionToolRequest,
+    ): Promise<VideoPipelineExecutionOutcome> {
+        if (this.renderVideoDirect) {
+            return this.renderVideoDirect({
+                Spec: hydratedSpec,
+                ArtifactID: request.ArtifactID,
+                ContextUser: request.ContextUser,
+                Provider: request.Provider,
+            });
+        }
+
+        try {
+            const driver = VideoRenderEngine.Instance.Driver;
+            const renderSettings = VideoRenderEngine.Instance.Settings;
+            const formats = ResolveDeliverableFormats(hydratedSpec);
+            const { Quality: quality, Fps: fps, DurationSeconds: resolvedDuration } = ResolveRenderParameters(hydratedSpec);
+            const durationSeconds = resolvedDuration ?? hydratedSpec.Film.DurationSeconds;
+            if (!(durationSeconds > 0)) {
+                return { Success: false, ErrorMessage: 'Slotted video render requires positive film duration.' };
+            }
+
+            const workingSpec = structuredClone(hydratedSpec);
+            workingSpec.Output = {
+                ...(workingSpec.Output ?? {}),
+                Videos: {},
+                RenderMetadata: {
+                    Renderer: 'HyperFrames',
+                    RendererVersion: workingSpec.Render.RendererVersion || '',
+                    Seed: workingSpec.Render.Seed ?? 1,
+                    Fps: fps,
+                    DurationByFormat: {},
+                    RenderedAt: '',
+                },
+            };
+
+            let lastRendererVersion = workingSpec.Render.RendererVersion || '';
+            for (const fmt of formats) {
+                const { Width, Height } = FrameSizeFor(fmt, quality);
+                const bundle = await BuildRenderBundle(workingSpec, fmt, {
+                    ContextUser: request.ContextUser,
+                    Provider: request.Provider,
+                });
+                const renderResult = await driver.Render({
+                    Bundle: bundle,
+                    Width,
+                    Height,
+                    Fps: fps,
+                    DurationSeconds: durationSeconds,
+                    Quality: quality,
+                    ...(renderSettings.Workers !== undefined ? { Workers: renderSettings.Workers } : {}),
+                    AudioMix: BuildRenderAudioMix(workingSpec, durationSeconds, renderSettings.Audio),
+                });
+                if (renderResult.RendererVersion) {
+                    lastRendererVersion = renderResult.RendererVersion;
+                }
+                const videoBytes = Buffer.from(renderResult.Video);
+                const fmtSlug = fmt.replace(':', 'x');
+                const fileId = await StoreFile({
+                    Content: videoBytes,
+                    FileName: `video-${fmtSlug}-slotted.mp4`,
+                    MimeType: renderResult.MimeType || 'video/mp4',
+                    Description: `Zero-LLM slotted Video Studio render (${fmt})`,
+                    ContextUser: request.ContextUser,
+                    ArtifactID: request.ArtifactID,
+                    AgentRunID: request.AgentRunID,
+                    Provider: request.Provider,
+                });
+                if (!fileId) {
+                    return {
+                        Success: false,
+                        ErrorMessage: 'No active MJ File Storage account resolved for direct slotted video render.',
+                    };
+                }
+                workingSpec.Output.Videos[fmt] = {
+                    Format: fmt,
+                    FileID: fileId,
+                    MimeType: renderResult.MimeType || 'video/mp4',
+                    Width: renderResult.Width,
+                    Height: renderResult.Height,
+                    DurationSeconds: renderResult.DurationSeconds,
+                    FileSizeBytes: videoBytes.byteLength,
+                };
+                workingSpec.Output.RenderMetadata.DurationByFormat[fmt] = renderResult.DurationSeconds;
+            }
+
+            workingSpec.Output.RenderMetadata.RendererVersion = lastRendererVersion;
+            workingSpec.Output.RenderMetadata.RenderedAt = new Date().toISOString();
+            return { Success: true, Spec: workingSpec };
+        } catch (err) {
+            return {
+                Success: false,
+                ErrorMessage: err instanceof Error ? err.message : String(err),
+            };
+        }
     }
 
     private async invokeVideoStudioPipeline(
         videoSpec: VideoGenerationSpec,
         request: MediaRenditionToolRequest,
-    ): Promise<{ Success: boolean; Spec?: Partial<VideoGenerationSpec>; ErrorMessage?: string; Unsupported?: boolean }> {
+    ): Promise<VideoPipelineExecutionOutcome> {
         if (this.runVideoAgent) {
             return this.runVideoAgent({
                 Spec: videoSpec,
@@ -1172,7 +1712,7 @@ export class ServerMediaToolRuntimeHost implements IMediaToolRuntimeHost {
                 return {
                     Success: false,
                     Unsupported: true,
-                    ErrorMessage: "Video Studio agent is not registered in AI metadata on this server.",
+                    ErrorMessage: 'Video Studio agent is not registered in AI metadata on this server.',
                 };
             }
             const canRun = await AIAgentPermissionHelper.HasPermission(agent.ID, request.ContextUser, 'run');

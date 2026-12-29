@@ -885,8 +885,9 @@ describe('ImageProductionEngine', () => {
         expect(DetectImageFormatFromBytes(mockStoreFile.mock.calls[0][0].Content)).toBe('webp');
         expect(mockStoreFile.mock.calls[0][0].MimeType).toBe('image/webp');
 
-        // Case 3: Provider returns raster PNG when SVG requested -> explicit unsupported-format error & 0 uploads!
+        // Case 3: SVG OutputFormat is rejected BEFORE invoking paid image runner (0 runner calls, 0 uploads) (F-6)
         mockStoreFile.mockClear();
+        const svgRunGenSpy = vi.fn();
         const svgSpec = CreateImageMediaProjectSpec('img-f5-svg', 'Vector SVG', {
             Objective: 'Test',
             Audience: 'Team',
@@ -895,57 +896,122 @@ describe('ImageProductionEngine', () => {
             AspectRatio: '16:9',
             OutputFormat: 'svg',
         });
-        const rasterForSvg = await ImageProductionEngine.Instance.GenerateOrEdit({
+        const svgRejected = await ImageProductionEngine.Instance.GenerateOrEdit({
             Spec: svgSpec,
             ContextUser: contextUser,
             Provider: provider,
             Prompt: 'Vector icon',
             ActiveBrandKits: [],
             ImageRunner: {
-                RunImageGeneration: vi.fn().mockResolvedValue({
-                    Success: true,
-                    ImageResult: pngImgRes,
-                    PromptRunID: 'pr-svg-fail',
-                    ModelID: 'm-openai',
-                    ModelName: 'OpenAIImage',
-                    DriverClass: 'OpenAIImageGenerator',
-                    ExecutionTimeMS: 90,
-                }),
+                RunImageGeneration: svgRunGenSpy,
                 RunImageEdit: vi.fn(),
             },
         });
-        expect(rasterForSvg.Success).toBe(false);
-        expect(rasterForSvg.ErrorMessage).toContain('OutputFormat "svg"');
-        expect(rasterForSvg.PromptRunID).toBe('pr-svg-fail');
+        expect(svgRejected.Success).toBe(false);
+        expect(svgRejected.ErrorMessage).toContain('OutputFormat "svg"');
+        expect(svgRunGenSpy).not.toHaveBeenCalled();
         expect(mockStoreFile).not.toHaveBeenCalled();
+    });
 
-        // Case 4: Provider returns real SVG bytes when SVG requested -> succeeds with parsed viewBox dimensions
-        const svgImgRes = new ImageGenerationResult(true, new Date(), new Date());
-        svgImgRes.images = [{ data: svg720x405, format: 'png' }]; // even if driver misreports format, magic bytes win!
-        const realSvgRes = await ImageProductionEngine.Instance.GenerateOrEdit({
-            Spec: svgSpec,
+    it('switching from Brand Kit A to Brand Kit B leaves zero Kit A constraints in the paid prompt (F-2)', async () => {
+        const renditions: MockRenditionRow[] = [];
+        const provider = buildMockProvider(renditions);
+        const pngBytes = createPngWithDimensions(1024, 1024);
+        const imgRes = new ImageGenerationResult(true, new Date(), new Date());
+        imgRes.images = [{ data: pngBytes, format: 'png' }];
+
+        const kitA = {
+            BrandKit: { ID: KIT_A_ID, Name: 'Brand Kit A', IsDefault: false },
+            Style: {
+                Colors: { Primary: '#112233', Accent: '#445566', Background: '#FFFFFF', Surface: '#F8FAFC', Text: '#0F172A' },
+                Typography: { HeadingFont: 'KitA Sans', BodyFont: 'KitA Body' },
+            },
+            NeverInvent: ['KitA logo'],
+            GenerationPolicy: {
+                AllowGeneratedImages: true,
+                AllowSyntheticPeople: false,
+                AvoidSubjects: ['KitA-only-subject'],
+                StylePrompt: 'KitA minimalist aesthetic',
+            },
+        } as unknown as MediaBrandKitCandidate;
+
+        const kitB = {
+            BrandKit: { ID: KIT_B_ID, Name: 'Brand Kit B', IsDefault: false },
+            Style: {
+                Colors: { Primary: '#AA1122', Accent: '#BB3344', Background: '#FFFDF8', Surface: '#F3EFE6', Text: '#1F1B18' },
+                Typography: { HeadingFont: 'KitB Serif', BodyFont: 'KitB Sans' },
+            },
+            NeverInvent: ['KitB logo'],
+            GenerationPolicy: {
+                AllowGeneratedImages: true,
+                AllowSyntheticPeople: true,
+                AvoidSubjects: ['KitB-only-subject'],
+                StylePrompt: 'KitB warm editorial aesthetic',
+            },
+        } as unknown as MediaBrandKitCandidate;
+
+        const runGenSpy = vi.fn().mockResolvedValue({
+            Success: true,
+            ImageResult: imgRes,
+            PromptRunID: 'pr-kit-switch',
+            ModelID: 'm-1',
+            ModelName: 'GeminiImage',
+            DriverClass: 'GeminiImageGenerator',
+            ExecutionTimeMS: 100,
+        });
+
+        const baseSpec = CreateImageMediaProjectSpec('img-f2-switch', 'Kit Switch Hero', {
+            Objective: 'Launch banner',
+            Audience: 'Buyers',
+            Subject: 'Studio product render',
+            StylePreset: 'editorial',
+            AspectRatio: '16:9',
+            OutputFormat: 'png',
+        });
+
+        // Turn 1: generate with KitA
+        const resA = await ImageProductionEngine.Instance.GenerateOrEdit({
+            Spec: baseSpec,
             ContextUser: contextUser,
             Provider: provider,
-            Prompt: 'Vector icon',
-            ActiveBrandKits: [],
-            ImageRunner: {
-                RunImageGeneration: vi.fn().mockResolvedValue({
-                    Success: true,
-                    ImageResult: svgImgRes,
-                    PromptRunID: 'pr-svg-ok',
-                    ModelID: 'm-svg',
-                    ModelName: 'SvgModel',
-                    DriverClass: 'SvgDriver',
-                    ExecutionTimeMS: 50,
-                }),
-                RunImageEdit: vi.fn(),
-            },
+            ArtifactID: ARTIFACT_ID,
+            SourceArtifactVersionID: VERSION_ID,
+            Prompt: 'Hero visual',
+            BrandKitID: KIT_A_ID,
+            ActiveBrandKits: [kitA, kitB],
+            ImageRunner: { RunImageGeneration: runGenSpy, RunImageEdit: vi.fn() },
         });
-        expect(realSvgRes.Success, realSvgRes.ErrorMessage).toBe(true);
-        expect(realSvgRes.Variants[0].Variant.Format).toBe('svg');
-        expect(realSvgRes.Variants[0].Variant.Width).toBe(720);
-        expect(realSvgRes.Variants[0].Variant.Height).toBe(405);
-        expect(mockStoreFile.mock.calls[0][0].MimeType).toBe('image/svg+xml');
+        expect(resA.Success, resA.ErrorMessage).toBe(true);
+        const promptA = String(runGenSpy.mock.calls[0][0].prompt);
+        const negA = String(runGenSpy.mock.calls[0][0].negativePrompt ?? '');
+        expect(promptA).toContain('KitA logo');
+        expect(promptA).toContain('KitA-only-subject');
+        expect(negA).toContain('KitA-only-subject');
+        // Kit-derived constraints MUST NOT be persisted back into CreativeBrief.BrandConstraints
+        expect(resA.Spec.Image.CreativeBrief.BrandConstraints).toBeUndefined();
+
+        // Turn 2: switch to KitB on the Spec returned from Turn 1
+        const resB = await ImageProductionEngine.Instance.GenerateOrEdit({
+            Spec: resA.Spec,
+            ContextUser: contextUser,
+            Provider: provider,
+            ArtifactID: ARTIFACT_ID,
+            SourceArtifactVersionID: VERSION_ID,
+            Prompt: 'Hero visual',
+            BrandKitID: KIT_B_ID,
+            ActiveBrandKits: [kitA, kitB],
+            ImageRunner: { RunImageGeneration: runGenSpy, RunImageEdit: vi.fn() },
+        });
+        expect(resB.Success, resB.ErrorMessage).toBe(true);
+        const promptB = String(runGenSpy.mock.calls[1][0].prompt);
+        const negB = String(runGenSpy.mock.calls[1][0].negativePrompt ?? '');
+        expect(promptB).toContain('KitB logo');
+        expect(promptB).toContain('KitB-only-subject');
+        expect(negB).toContain('KitB-only-subject');
+        // Strictly ZERO KitA leakage in prompt or negative prompt!
+        expect(promptB).not.toContain('KitA');
+        expect(promptB).not.toContain('#112233');
+        expect(negB).not.toContain('KitA');
     });
 
     it('resolves pinned BrandKitVersionID on request or spec and fails explicitly when pinned version does not exist (F-9)', async () => {

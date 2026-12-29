@@ -51,6 +51,7 @@ import {
     type MediaVideoFormat,
 } from '@memberjunction/artifacts-core';
 import {
+    ApplySetSpeakerMutation,
     CheckMediaOptimisticRevision,
     ComputeMediaContentHash,
     EnsureMediaEditAuthorized,
@@ -159,9 +160,10 @@ const VALID_IMAGE_STYLE_PRESETS = new Set<ImageStylePreset>([
     'custom',
 ]);
 const VALID_IMAGE_ASPECT_RATIOS = new Set<ImageAspectRatio>(['16:9', '1:1', '4:5', '9:16', '3:2', '21:9']);
-const VALID_IMAGE_OUTPUT_FORMATS = new Set<ImageOutputFormat>(['png', 'webp', 'svg']);
+const VALID_IMAGE_OUTPUT_FORMATS = new Set<ImageOutputFormat>(['png', 'webp']);
 const VALID_IMAGE_EDIT_MODES = new Set<ImageEditMode>(['generate', 'variation', 'inpaint', 'restyle']);
 const VALID_VIDEO_FORMATS = new Set<MediaVideoFormat>(['16:9', '9:16', '1:1']);
+const NON_SUCCESS_RENDITION_STATUSES = new Set<string>(['Failed', 'Unsupported', 'Cancelled']);
 
 const readString = ReadMediaToolString;
 const readNumber = ReadMediaToolNumber;
@@ -234,6 +236,8 @@ export class MediaToolLibrary extends BaseArtifactToolLibrary {
                     return this.handleUpdateBeatSlots(spec, input);
                 case 'set_narration_line':
                     return this.handleSetNarrationLine(spec, input);
+                case 'set_speaker':
+                    return ApplySetSpeakerMutation(spec, input);
                 case 'propose_image_iteration':
                     return this.handleProposeImageIteration(spec, input);
                 case 'select_image_variant':
@@ -349,7 +353,7 @@ export class MediaToolLibrary extends BaseArtifactToolLibrary {
         }
         if (fmt) {
             if (!VALID_IMAGE_OUTPUT_FORMATS.has(fmt as ImageOutputFormat)) {
-                throw new Error(`Invalid Image OutputFormat "${fmt}".`);
+                throw new Error(`Invalid Image OutputFormat "${fmt}". Supported formats are "png" and "webp".`);
             }
             brief.OutputFormat = fmt as ImageOutputFormat;
         }
@@ -538,6 +542,7 @@ export class MediaToolLibrary extends BaseArtifactToolLibrary {
 
         const lineId = readString(input.lineId) ?? `line-${randomUUID().slice(0, 8)}`;
         const existingMeta = lineMetaById[lineId];
+        const previousText = linesById[lineId];
         const orderKey = resolveOrderKeyBetweenIds(
             lineMetaById,
             (m) => m.LineID,
@@ -546,20 +551,53 @@ export class MediaToolLibrary extends BaseArtifactToolLibrary {
             existingMeta?.OrderKey,
         );
 
+        const incomingSpeakerId = readString(input.speakerId);
+        const incomingDurationTicks = readInteger(input.durationTicks);
+        const hasSpokenTextInput = typeof input.spokenText === 'string' || input.spokenText === null;
+        const normalizedSpokenText =
+            typeof input.spokenText === 'string' && input.spokenText.trim().length > 0
+                ? input.spokenText
+                : undefined;
+
+        const textChanged = existingMeta !== undefined && previousText !== text;
+        const speakerChanged =
+            existingMeta !== undefined &&
+            incomingSpeakerId !== undefined &&
+            incomingSpeakerId !== existingMeta.SpeakerID;
+        const spokenTextChanged =
+            existingMeta !== undefined &&
+            hasSpokenTextInput &&
+            normalizedSpokenText !== existingMeta.SpokenText;
+        const speechInvalidated = textChanged || speakerChanged || spokenTextChanged;
+
         const nextMeta: MediaNarrationLineMeta = {
             ...(existingMeta ?? {}),
             LineID: lineId,
             BeatID: beatId,
             OrderKey: orderKey,
-            ...(readString(input.speakerId) !== undefined ? { SpeakerID: readString(input.speakerId) } : {}),
-            ...(typeof input.spokenText === 'string' ? { SpokenText: input.spokenText } : {}),
-            ...(readInteger(input.durationTicks) !== undefined ? { DurationTicks: readInteger(input.durationTicks) } : {}),
+            ...(incomingSpeakerId !== undefined ? { SpeakerID: incomingSpeakerId } : {}),
+            ...(hasSpokenTextInput && normalizedSpokenText !== undefined ? { SpokenText: normalizedSpokenText } : {}),
+            ...(incomingDurationTicks !== undefined ? { DurationTicks: incomingDurationTicks } : {}),
             ...(readInteger(input.pauseBeforeTicks) !== undefined ? { PauseBeforeTicks: readInteger(input.pauseBeforeTicks) } : {}),
             ...(readInteger(input.pauseAfterTicks) !== undefined ? { PauseAfterTicks: readInteger(input.pauseAfterTicks) } : {}),
             ...(input.deletedAt !== undefined
                 ? { DeletedAt: typeof input.deletedAt === 'string' ? input.deletedAt : null }
                 : {}),
         };
+
+        if (hasSpokenTextInput && normalizedSpokenText === undefined) {
+            delete nextMeta.SpokenText;
+        }
+        if (speechInvalidated) {
+            delete nextMeta.AudioFileID;
+            delete nextMeta.StagedPath;
+            if (incomingDurationTicks === undefined) {
+                delete nextMeta.DurationTicks;
+            }
+            if (textChanged && !hasSpokenTextInput) {
+                delete nextMeta.SpokenText;
+            }
+        }
 
         linesById[lineId] = text;
         lineMetaById[lineId] = nextMeta;
@@ -663,11 +701,23 @@ export class MediaToolLibrary extends BaseArtifactToolLibrary {
         context?: ArtifactToolExecutionContext,
     ): Promise<ArtifactToolResult> {
         const rawKitId = input.brandKitId;
+        const constraints = readPlainRecord(input.brandConstraints) as MediaBrandConstraints | undefined;
         if (rawKitId === null) {
             delete spec.BrandKitID;
             delete spec.BrandKitVersionID;
-            if (spec.MediaKind === 'image') delete spec.Image.CreativeBrief.BrandKitID;
-            if (spec.MediaKind === 'audio') delete spec.Audio.Brief.BrandKitID;
+            if (spec.MediaKind === 'image') {
+                delete spec.Image.CreativeBrief.BrandKitID;
+                if (constraints) spec.Image.CreativeBrief.BrandConstraints = constraints;
+                else delete spec.Image.CreativeBrief.BrandConstraints;
+            } else if (spec.MediaKind === 'audio') {
+                delete spec.Audio.Brief.BrandKitID;
+                if (constraints) spec.Audio.Brief.BrandConstraints = constraints;
+                else delete spec.Audio.Brief.BrandConstraints;
+            } else if (constraints) {
+                spec.Video.Brief.BrandConstraints = constraints;
+            } else {
+                delete spec.Video.Brief.BrandConstraints;
+            }
             return finalizeValidatedMutation(spec, { brandKitId: null });
         }
 
@@ -676,10 +726,12 @@ export class MediaToolLibrary extends BaseArtifactToolLibrary {
             return { success: false, data: null, errorMessage: 'set_brand_kit requires a valid BrandKitID UUID or null.' };
         }
 
+        const companyId = spec.MediaKind === 'video' ? spec.Video.CompanyID?.trim() || undefined : undefined;
         const host = GetMediaToolRuntimeHost();
         if (host?.ResolveBrandKits && context?.contextUser && context?.provider) {
             const kits = await host.ResolveBrandKits({
                 BrandKitID: brandKitId,
+                ...(companyId ? { CompanyID: companyId } : {}),
                 ContextUser: context.contextUser,
                 Provider: context.provider,
             });
@@ -702,15 +754,17 @@ export class MediaToolLibrary extends BaseArtifactToolLibrary {
             delete spec.BrandKitVersionID;
         }
 
-        const constraints = readPlainRecord(input.brandConstraints) as MediaBrandConstraints | undefined;
         if (spec.MediaKind === 'image') {
             spec.Image.CreativeBrief.BrandKitID = brandKitId;
             if (constraints) spec.Image.CreativeBrief.BrandConstraints = constraints;
+            else if (kitChanged) delete spec.Image.CreativeBrief.BrandConstraints;
         } else if (spec.MediaKind === 'audio') {
             spec.Audio.Brief.BrandKitID = brandKitId;
             if (constraints) spec.Audio.Brief.BrandConstraints = constraints;
-        } else if (constraints) {
-            spec.Video.Brief.BrandConstraints = constraints;
+            else if (kitChanged) delete spec.Audio.Brief.BrandConstraints;
+        } else {
+            if (constraints) spec.Video.Brief.BrandConstraints = constraints;
+            else if (kitChanged) delete spec.Video.Brief.BrandConstraints;
         }
 
         return finalizeValidatedMutation(spec, {
@@ -807,9 +861,11 @@ export class MediaToolLibrary extends BaseArtifactToolLibrary {
 
         // Enforce Brand Kit selection policy BEFORE spending when host supplies Brand Kit lookup
         if (host.ResolveBrandKits) {
+            const companyId = spec.MediaKind === 'video' ? spec.Video.CompanyID?.trim() || undefined : undefined;
             const activeKits = await host.ResolveBrandKits({
                 BrandKitID: spec.BrandKitID,
                 ...(spec.BrandKitVersionID ? { BrandKitVersionID: spec.BrandKitVersionID } : {}),
+                ...(companyId ? { CompanyID: companyId } : {}),
                 ContextUser: context.contextUser,
                 Provider: context.provider,
             });
@@ -845,24 +901,39 @@ export class MediaToolLibrary extends BaseArtifactToolLibrary {
         });
 
         const { UpdatedSpec, ...receipt } = outcome;
+        const isFailureStatus = NON_SUCCESS_RENDITION_STATUSES.has(outcome.Status);
+        const failureMessage = isFailureStatus
+            ? outcome.Message?.trim() || `Media rendition ended with status "${outcome.Status}".`
+            : undefined;
+
         if (UpdatedSpec) {
             const updatedValidation = ValidateMediaProjectSpec(UpdatedSpec);
-            if (updatedValidation.Valid) {
-                const updatedContent = JSON.stringify(UpdatedSpec, null, 2);
+            if (!updatedValidation.Valid) {
                 return {
-                    success: true,
+                    success: false,
                     data: {
                         ...receipt,
-                        updatedContent,
-                        revisionHash: computeContentHash(updatedContent),
+                        validationErrors: updatedValidation.Errors,
                     },
+                    errorMessage: `Media runtime host returned an invalid UpdatedSpec: ${updatedValidation.Errors.map((e) => `${e.Path}: ${e.Message}`).join('; ')}`,
                 };
             }
+            const updatedContent = JSON.stringify(UpdatedSpec, null, 2);
+            return {
+                success: !isFailureStatus,
+                data: {
+                    ...receipt,
+                    updatedContent,
+                    revisionHash: computeContentHash(updatedContent),
+                },
+                ...(failureMessage ? { errorMessage: failureMessage } : {}),
+            };
         }
 
         return {
-            success: true,
+            success: !isFailureStatus,
             data: receipt,
+            ...(failureMessage ? { errorMessage: failureMessage } : {}),
         };
     }
 }
