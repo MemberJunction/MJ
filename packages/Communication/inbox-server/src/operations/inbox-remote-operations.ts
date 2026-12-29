@@ -210,8 +210,9 @@ export class InboxSyncAccountServerOperation extends InboxSyncAccountOperation {
   }
 }
 
-/** Extended input for `Inbox.ListThreads` allowing atomic view-count piggybacking in one round-trip. */
+/** Extended input for `Inbox.ListThreads` allowing attachment filtering & atomic view-count piggybacking in one round-trip. */
 export interface InboxListThreadsInputWithCounts extends InboxListThreadsInput {
+  HasAttachmentsOnly?: boolean;
   IncludeViewCounts?: boolean;
 }
 

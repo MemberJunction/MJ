@@ -5,7 +5,7 @@ import type { RecordPreviewData } from '@memberjunction/record-preview-core';
  */
 
 /** Built-in Inbox navigation views. */
-export type InboxViewKey = 'inbox' | 'needsReply' | 'starred' | 'snoozed' | 'archive' | 'sent';
+export type InboxViewKey = 'inbox' | 'needsReply' | 'starred' | 'snoozed' | 'archive' | 'sent' | 'attachments';
 
 /** Stream list row density. */
 export type InboxDensity = 'comfortable' | 'compact';
@@ -1408,6 +1408,8 @@ export interface InboxThreadModel extends InboxRecordSources {
   NeedsReply: boolean;
   IsExternalAudience: boolean;
   HasSentMessage: boolean;
+  /** Total count of non-inline attachments across committed messages in this thread. */
+  AttachmentCount?: number;
   MessageCount: number;
   MessagesPerHour: number;
   MentionsCurrentUser: boolean;
@@ -1552,6 +1554,7 @@ export interface InboxUserViewModel {
   IsShared: boolean;
   IsDefault: boolean;
   HasSentOnly: boolean;
+  HasAttachmentsOnly?: boolean;
   SmartFilterEnabled: boolean;
   SmartFilterPrompt: string | null;
   FilterStateJSON: string | null;
@@ -1999,6 +2002,7 @@ export interface InboxWorkspaceViewCounts {
   Snoozed: number;
   Archive: number;
   Sent: number;
+  Attachments: number;
   /** Optional per-custom-view counts keyed by lowercase `MJ: User Views.ID`. */
   CustomViews?: Record<string, number>;
 }
@@ -2035,5 +2039,7 @@ export interface InboxWorkspaceData {
   InitialChannelID?: string | null;
   InitialThreadID?: string | null;
   IsLoading?: boolean;
+  /** Thread ID currently fetching full messages over the network (never set for cached hits). */
+  LoadingThreadID?: string | null;
   LoadError?: string | null;
 }
