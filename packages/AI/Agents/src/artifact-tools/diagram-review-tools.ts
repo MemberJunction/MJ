@@ -553,6 +553,10 @@ async function resolveAndSanitizeDiagramOpThemes(
     for (const op of ops) {
         if (op.Type === 'apply_brand_kit') {
             const rawTheme = op.Theme;
+            if (!rawTheme) {
+                out.push(op);
+                continue;
+            }
             const resolvedTheme = await ResolveGovernedBrandKitTheme({
                 Appearance: rawTheme.Appearance ?? 'system',
                 BrandKitID: rawTheme.BrandKitID,

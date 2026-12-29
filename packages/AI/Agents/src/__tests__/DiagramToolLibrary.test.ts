@@ -897,4 +897,84 @@ describe('DiagramToolLibrary registration, formats, reviews, and guards (§4.2, 
         expect(res.success).toBe(false);
         expect((res.data as { code?: string }).code).toBe('invalid-brand-kit');
     });
+
+    it('handles mixed-case UUID collisions on append-page and allows apply_brand_kit Theme: null suggestions (C5-1, C5-2)', async () => {
+        const lib = new DiagramToolLibrary();
+        const uuidLower = 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee';
+        const uuidUpper = uuidLower.toUpperCase();
+        const baseDoc = NormalizeDiagramDocument({
+            SchemaVersion: DIAGRAM_SCHEMA_VERSION,
+            ID: 'icf-uuid-base',
+            Title: 'UUID Case Base',
+            Direction: 'vertical',
+            DefaultRouting: 'orthogonal',
+            Pages: [{ ID: 'page-1', Name: 'Main', Order: 0 }],
+            Layers: [{ ID: 'layer-1', PageID: 'page-1', Name: 'Default', Order: 0, Visible: true, Locked: false }],
+            Groups: [],
+            Nodes: [{ ID: uuidLower, Kind: 'process', Label: 'Base Node', PageID: 'page-1', LayerID: 'layer-1', Position: { X: 40, Y: 40 }, Size: { Width: 160, Height: 60 } }],
+            Edges: [],
+            Annotations: [],
+        });
+        const incomingDoc = NormalizeDiagramDocument({
+            SchemaVersion: DIAGRAM_SCHEMA_VERSION,
+            ID: 'icf-uuid-incoming',
+            Title: 'UUID Case Incoming',
+            Direction: 'vertical',
+            DefaultRouting: 'orthogonal',
+            Pages: [{ ID: 'page-1', Name: 'Incoming', Order: 0 }],
+            Layers: [{ ID: 'layer-1', PageID: 'page-1', Name: 'Default', Order: 0, Visible: true, Locked: false }],
+            Groups: [],
+            Nodes: [{ ID: uuidUpper, Kind: 'process', Label: 'Incoming Node', PageID: 'page-1', LayerID: 'layer-1', Position: { X: 40, Y: 40 }, Size: { Width: 160, Height: 60 } }],
+            Edges: [],
+            Annotations: [
+                {
+                    ID: 'ann-1',
+                    Kind: 'callout',
+                    Text: 'Note on upper UUID',
+                    PageID: 'page-1',
+                    LayerID: 'layer-1',
+                    Position: { X: 240, Y: 40 },
+                    Size: { Width: 160, Height: 60 },
+                    Anchor: { Kind: 'node', PageID: 'page-1', ElementID: uuidUpper },
+                },
+            ],
+        });
+        const baseJson = SerializeDiagramJson(baseDoc, false);
+        const rev = ComputeDiagramRevision(baseDoc);
+        const appended = await lib.InvokeTool(
+            'import_diagram',
+            { expectedRevisionHash: rev, source: SerializeDiagramJson(incomingDoc, false), format: 'json', mode: 'append-page' },
+            baseJson,
+            editorCtx,
+        );
+        expect(appended.success, appended.errorMessage).toBe(true);
+        const mergedDoc = ParseDiagramJson((appended.data as { updatedContent: string }).updatedContent);
+        expect(mergedDoc.Nodes).toHaveLength(2);
+        const remappedNode = mergedDoc.Nodes.find((n) => n.Label === 'Incoming Node')!;
+        expect(mergedDoc.Annotations?.[0]?.Anchor?.ElementID).toBe(remappedNode.ID);
+
+        // C5-2: propose + accept clear-theme suggestion (Theme: null)
+        const rev2 = ComputeDiagramRevision(mergedDoc);
+        const clearProp = await lib.InvokeTool(
+            'propose_suggestion',
+            {
+                anchor: { domain: 'diagram', pageId: 'page-1', elementKind: 'canvas' },
+                originalSlice: '',
+                proposedReplacement: JSON.stringify([{ Type: 'apply_brand_kit', Theme: null }]),
+                rationale: 'Clear theme binding',
+                expectedRevisionHash: rev2,
+            },
+            (appended.data as { updatedContent: string }).updatedContent,
+            editorCtx,
+        );
+        expect(clearProp.success, clearProp.errorMessage).toBe(true);
+        const suggestionId = (clearProp.data as { suggestionId: string }).suggestionId;
+        const clearAccept = await lib.InvokeTool(
+            'review_suggestion',
+            { suggestionId, decision: 'accept', expectedRevisionHash: rev2 },
+            (appended.data as { updatedContent: string }).updatedContent,
+            editorCtx,
+        );
+        expect(clearAccept.success, clearAccept.errorMessage).toBe(true);
+    });
 });
