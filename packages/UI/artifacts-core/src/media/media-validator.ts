@@ -24,7 +24,7 @@ import {
   type MediaProjectSpec,
   type VideoProductionSpec,
 } from './media-project-spec.js';
-import { ComputeMediaMasterTimeline } from './media-timeline.js';
+import { ComputeAudioEffectiveDurationTicks, ComputeMediaMasterTimeline } from './media-timeline.js';
 
 /** Machine-readable validation error code emitted by {@link ValidateMediaProjectSpec}. */
 export type MediaValidationCode =
@@ -1294,13 +1294,34 @@ function validateAudioSpec(spec: MediaProjectSpec, errors: MediaValidationIssue[
     typed.MaxDurationSeconds > 0
   ) {
     const timeline = ComputeMediaMasterTimeline(spec);
-    if (timeline.TotalDurationSeconds > typed.MaxDurationSeconds) {
+    const effectiveDurationTicks = ComputeAudioEffectiveDurationTicks(timeline);
+    const effectiveDurationSeconds = effectiveDurationTicks / timeline.TicksPerSecond;
+    if (effectiveDurationSeconds > typed.MaxDurationSeconds) {
+      const exceededByTrack = effectiveDurationTicks > timeline.TotalDurationTicks;
       errors.push({
         Code: 'DURATION_EXCEEDS_CAP',
-        Path: 'Audio.BeatsById',
-        Message: `Derived audio duration (${timeline.TotalDurationSeconds.toFixed(2)}s) exceeds MaxDurationSeconds (${typed.MaxDurationSeconds}s).`,
+        Path: exceededByTrack ? 'Audio.AudioTracksById' : 'Audio.BeatsById',
+        Message: `Derived audio duration (${effectiveDurationSeconds.toFixed(2)}s) exceeds MaxDurationSeconds (${typed.MaxDurationSeconds}s).`,
       });
     }
+  }
+}
+
+function validateOptionalNonNegativeFiniteNumber(
+  value: unknown,
+  path: string,
+  label: string,
+  errors: MediaValidationIssue[],
+): void {
+  if (value === undefined) {
+    return;
+  }
+  if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) {
+    errors.push({
+      Code: 'INVALID_FIELD',
+      Path: path,
+      Message: `${label} must be a non-negative finite number.`,
+    });
   }
 }
 
@@ -1334,7 +1355,14 @@ function validateImportedTimingSnapshot(importedTiming: unknown, errors: MediaVa
       Message: 'ImportedTiming.FilmDurationTicks must be a non-negative integer.',
     });
   }
+  validateOptionalNonNegativeFiniteNumber(
+    importedTiming.FilmDurationSeconds,
+    'Video.ImportedTiming.FilmDurationSeconds',
+    'ImportedTiming.FilmDurationSeconds',
+    errors,
+  );
   validateImportedTimingMaps(importedTiming, errors);
+  validateImportedTimingPrecisionMaps(importedTiming, errors);
 }
 
 function validateImportedTimingMaps(importedTiming: Record<string, unknown>, errors: MediaValidationIssue[]): void {
@@ -1352,7 +1380,20 @@ function validateImportedTimingMaps(importedTiming: Record<string, unknown>, err
           Path: `Video.ImportedTiming.BeatSpansById.${beatId}`,
           Message: 'Imported beat span StartTicks and EndTicks must be integers.',
         });
+        continue;
       }
+      validateOptionalNonNegativeFiniteNumber(
+        span.StartSeconds,
+        `Video.ImportedTiming.BeatSpansById.${beatId}.StartSeconds`,
+        'Imported beat span StartSeconds',
+        errors,
+      );
+      validateOptionalNonNegativeFiniteNumber(
+        span.EndSeconds,
+        `Video.ImportedTiming.BeatSpansById.${beatId}.EndSeconds`,
+        'Imported beat span EndSeconds',
+        errors,
+      );
     }
   }
   if (!isPlainObject(importedTiming.LineStartTicksById)) {
@@ -1391,6 +1432,78 @@ function validateImportedTimingMaps(importedTiming: Record<string, unknown>, err
             Code: 'INVALID_TICKS',
             Path: `Video.ImportedTiming.CueTimestampsByTrackId.${trackId}`,
             Message: 'Imported cue timestamp must include integer TimestampTicks and string InputFingerprint.',
+          });
+          continue;
+        }
+        validateOptionalNonNegativeFiniteNumber(
+          entry.TimestampSeconds,
+          `Video.ImportedTiming.CueTimestampsByTrackId.${trackId}.TimestampSeconds`,
+          'Imported cue TimestampSeconds',
+          errors,
+        );
+        validateOptionalNonNegativeFiniteNumber(
+          entry.DurationSeconds,
+          `Video.ImportedTiming.CueTimestampsByTrackId.${trackId}.DurationSeconds`,
+          'Imported cue DurationSeconds',
+          errors,
+        );
+        validateOptionalNonNegativeInt(
+          entry.DurationTicks,
+          `Video.ImportedTiming.CueTimestampsByTrackId.${trackId}.DurationTicks`,
+          'Imported cue DurationTicks',
+          'INVALID_TICKS',
+          errors,
+        );
+      }
+    }
+  }
+}
+
+function validateImportedTimingPrecisionMaps(
+  importedTiming: Record<string, unknown>,
+  errors: MediaValidationIssue[],
+): void {
+  if (importedTiming.LineTimingById !== undefined) {
+    if (!isPlainObject(importedTiming.LineTimingById)) {
+      errors.push({
+        Code: 'INVALID_FIELD',
+        Path: 'Video.ImportedTiming.LineTimingById',
+        Message: 'ImportedTiming.LineTimingById must be an object map when provided.',
+      });
+    } else {
+      for (const [lineId, entry] of Object.entries(importedTiming.LineTimingById)) {
+        const base = `Video.ImportedTiming.LineTimingById.${lineId}`;
+        if (!isPlainObject(entry)) {
+          errors.push({ Code: 'INVALID_FIELD', Path: base, Message: 'Imported line timing must be an object.' });
+          continue;
+        }
+        for (const field of ['StartSeconds', 'DurationSeconds', 'PauseBeforeSeconds', 'PauseAfterSeconds'] as const) {
+          validateOptionalNonNegativeFiniteNumber(entry[field], `${base}.${field}`, `Imported line ${field}`, errors);
+        }
+      }
+    }
+  }
+
+  if (importedTiming.MusicBeatGridByTrackId !== undefined) {
+    if (!isPlainObject(importedTiming.MusicBeatGridByTrackId)) {
+      errors.push({
+        Code: 'INVALID_FIELD',
+        Path: 'Video.ImportedTiming.MusicBeatGridByTrackId',
+        Message: 'ImportedTiming.MusicBeatGridByTrackId must be an object map when provided.',
+      });
+    } else {
+      for (const [trackId, entry] of Object.entries(importedTiming.MusicBeatGridByTrackId)) {
+        const base = `Video.ImportedTiming.MusicBeatGridByTrackId.${trackId}`;
+        if (
+          !isPlainObject(entry) ||
+          typeof entry.InputFingerprint !== 'string' ||
+          !Array.isArray(entry.BeatGridSeconds) ||
+          !entry.BeatGridSeconds.every((n) => typeof n === 'number' && Number.isFinite(n) && n >= 0)
+        ) {
+          errors.push({
+            Code: 'INVALID_FIELD',
+            Path: base,
+            Message: 'Imported music beat grid must include BeatGridSeconds (non-negative finite numbers) and string InputFingerprint.',
           });
         }
       }

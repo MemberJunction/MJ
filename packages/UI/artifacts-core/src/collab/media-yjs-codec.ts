@@ -47,7 +47,7 @@ import {
   type VideoProductionBrief,
   type VideoProductionSpec,
 } from '../media/media-project-spec.js';
-import { ComputeMediaMasterTimeline } from '../media/media-timeline.js';
+import { ComputeAudioEffectiveDurationTicks, ComputeMediaMasterTimeline } from '../media/media-timeline.js';
 import {
   ContainsProhibitedMediaDataUri,
   ContainsProhibitedRawBase64Blob,
@@ -1147,9 +1147,9 @@ function computeAudioDurationExcessTicks(spec: MediaProjectSpec | null): number 
     Number.isInteger(spec.TimebaseTicksPerSecond) && spec.TimebaseTicksPerSecond > 0
       ? spec.TimebaseTicksPerSecond
       : MEDIA_TICKS_PER_SECOND;
-  const capTicks = Math.round(maxSec * ticksPerSec);
+  const capTicks = Math.floor(maxSec * ticksPerSec);
   const timeline = ComputeMediaMasterTimeline(spec);
-  return Math.max(0, timeline.TotalDurationTicks - capTicks);
+  return Math.max(0, ComputeAudioEffectiveDurationTicks(timeline) - capTicks);
 }
 
 function measureMediaYDocViolations(doc: Y.Doc): MediaYDocViolationMetrics {

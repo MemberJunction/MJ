@@ -901,4 +901,71 @@ describe('Timecode-Anchored (TimelineRange) & Region-Pinned (ImageRegion) Commen
     expect(overRes.Errors.map((e) => e.Code)).toEqual(['PAYLOAD_TOO_LARGE']);
     expect(performance.now() - overStart).toBeLessThan(500);
   });
+
+  it('enforces the 15-minute audio cap across music, SFX, and ambience track EndTicks even without beats (F-4)', () => {
+    // 1. Reproduced case: no beats + 2-hour (7,200,000 ticks) music track MUST fail validation under 900s cap
+    const musicOnlySpec = CreateAudioMediaProjectSpec(
+      'icf-music-cap-test',
+      'ICF Ambient Bed Test',
+      {
+        Objective: 'Verify audio track duration cap enforcement',
+        Audience: 'ICF Audio Producers',
+      },
+      { CreatedAt: '2026-10-02T14:00:00.000Z' },
+    );
+    musicOnlySpec.Audio.AudioTracksById['track-2h-music'] = {
+      TrackID: 'track-2h-music',
+      OrderKey: GenerateOrderKeyBetween(),
+      Kind: 'music',
+      Label: 'Two Hour Bed',
+      StartTicks: 0,
+      DurationTicks: 7_200_000,
+    };
+    const musicRes = ValidateMediaProjectSpec(musicOnlySpec);
+    expect(musicRes.Valid).toBe(false);
+    expect(musicRes.Errors).toContainEqual(
+      expect.objectContaining({
+        Code: 'DURATION_EXCEEDS_CAP',
+        Path: 'Audio.AudioTracksById',
+      }),
+    );
+
+    // 2. Short beats + SFX / ambience track whose StartTicks + DurationTicks exceeds 900s fails validation
+    const ambienceSpec = createIcfAudioBriefingSpec();
+    ambienceSpec.Audio.AudioTracksById['track-ambience'] = {
+      TrackID: 'track-ambience',
+      OrderKey: GenerateOrderKeyBetween(ambienceSpec.Audio.AudioTracksById['track-bed'].OrderKey, null),
+      Kind: 'ambience',
+      Label: 'Long Hall Ambience',
+      StartTicks: 850_000,
+      DurationTicks: 100_000, // EndTicks = 950_000 (950s > 900s)
+    };
+    const ambRes = ValidateMediaProjectSpec(ambienceSpec);
+    expect(ambRes.Valid).toBe(false);
+    expect(ambRes.Errors).toContainEqual(
+      expect.objectContaining({
+        Code: 'DURATION_EXCEEDS_CAP',
+        Path: 'Audio.AudioTracksById',
+      }),
+    );
+
+    // 3. Soft-deleting the over-cap track restores validity
+    ambienceSpec.Audio.AudioTracksById['track-ambience'].DeletedAt = '2026-10-02T15:00:00.000Z';
+    expect(ValidateMediaProjectSpec(ambienceSpec).Valid).toBe(true);
+
+    // 4. Music/SFX track right at the 900s boundary (900,000 ticks) passes validation
+    musicOnlySpec.Audio.AudioTracksById['track-2h-music'].DurationTicks = 900_000;
+    expect(ValidateMediaProjectSpec(musicOnlySpec).Valid).toBe(true);
+
+    // 5. Unanchored SFX cue starting past 900s with omitted DurationTicks also fails validation
+    musicOnlySpec.Audio.AudioTracksById['track-late-sfx'] = {
+      TrackID: 'track-late-sfx',
+      OrderKey: GenerateOrderKeyBetween(musicOnlySpec.Audio.AudioTracksById['track-2h-music'].OrderKey, null),
+      Kind: 'sfx',
+      StartTicks: 901_000,
+    };
+    const lateSfxRes = ValidateMediaProjectSpec(musicOnlySpec);
+    expect(lateSfxRes.Valid).toBe(false);
+    expect(lateSfxRes.Errors.some((e) => e.Code === 'DURATION_EXCEEDS_CAP')).toBe(true);
+  });
 });

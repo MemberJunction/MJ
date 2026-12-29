@@ -3,8 +3,19 @@ import * as Y from 'yjs';
 import * as decoding from 'lib0/decoding';
 import WebSocket from 'ws';
 import * as mjCore from '@memberjunction/core';
-import { UserInfo, type IMetadataProvider, type IRunViewProvider, type RunViewParams } from '@memberjunction/core';
+import {
+  EntityInfo,
+  UserInfo,
+  WellKnownUserSource,
+  type IMetadataProvider,
+  type IRunViewProvider,
+  type RunViewParams,
+} from '@memberjunction/core';
 import { ArtifactMetadataEngine, ArtifactPermissionEngine } from '@memberjunction/core-entities';
+import {
+  PrepareVideoProductionVersionSaveConfig,
+  ReconcileVideoProductionArtifactFileLinks,
+} from '@memberjunction/core-entities-server';
 import {
   CreateAudioMediaProjectSpec,
   CreateImageMediaProjectSpec,
@@ -163,19 +174,27 @@ interface RoomStorageOptions {
   WorkingUpdatedAt?: string;
   VersionNumber?: number;
   VersionID?: string;
+  Configuration?: string | null;
 }
 
 function createRoomStorage(
   artifactType: string,
-  initialContent: string,
+  initialContent: string | null,
   workingState?: string,
   storageOpts?: RoomStorageOptions,
 ) {
-  const versions: Array<{ ID: string; VersionNumber: number; Content: string; __mj_CreatedAt?: string }> = [
+  const versions: Array<{
+    ID: string;
+    VersionNumber: number;
+    Content: string | null;
+    Configuration?: string | null;
+    __mj_CreatedAt?: string;
+  }> = [
     {
       ID: storageOpts?.VersionID ?? 'v1',
       VersionNumber: storageOpts?.VersionNumber ?? 1,
       Content: initialContent,
+      ...(storageOpts?.Configuration !== undefined ? { Configuration: storageOpts.Configuration } : {}),
       ...(storageOpts?.VersionCreatedAt ? { __mj_CreatedAt: storageOpts.VersionCreatedAt } : {}),
     },
   ];
@@ -202,6 +221,7 @@ function createRoomStorage(
       ID: `v${versions.length + 1}`,
       VersionNumber: 0,
       Content: '',
+      Configuration: null as string | null,
       YjsState: '',
       NewRecord() {},
       async LoadFromData() {
@@ -210,7 +230,12 @@ function createRoomStorage(
       async Save() {
         save(name);
         if (name === 'MJ: Artifact Versions') {
-          versions.push({ ID: this.ID, Content: this.Content, VersionNumber: this.VersionNumber });
+          versions.push({
+            ID: this.ID,
+            Content: this.Content,
+            Configuration: this.Configuration,
+            VersionNumber: this.VersionNumber,
+          });
         } else {
           workingState = this.YjsState;
         }
@@ -256,7 +281,7 @@ describe('ArtifactCollaborationServer native Media rooms', () => {
 
   async function openRoom(
     artifactType: string,
-    initialContent: string,
+    initialContent: string | null,
     workingState?: string,
     storageOpts?: RoomStorageOptions,
   ) {
@@ -1104,5 +1129,324 @@ describe('ArtifactCollaborationServer native Media rooms', () => {
       await nodeA.Shutdown();
       await nodeB.Shutdown();
     }
+  });
+
+  it.each(['Media', 'Image Production', 'Audio Production', 'Video Production'])(
+    'hydrates empty-Content %s version with non-empty preview/poster/suggestions Configuration cleanly without throwing (F-5)',
+    async (artifactType) => {
+      const logErrorSpy = vi.spyOn(mjCore, 'LogError').mockImplementation(() => {});
+      const configWithMetaAndSuggestions = JSON.stringify({
+        posterFileId: '44444444-4444-4444-8444-444444444444',
+        preview: { status: 'rendered', kind: 'poster' },
+        suggestions: [
+          {
+            SuggestionID: 'sug-icf-1',
+            BlockID: 'beat-1',
+            Status: 'pending',
+            AuthorID: CLAIRE.ID,
+            ProposedValue: 'Tighten Q3 civic transit opener',
+          },
+        ],
+      });
+
+      const { room } = await openRoom(artifactType, null, undefined, {
+        Configuration: configWithMetaAndSuggestions,
+      });
+      expect(room.IsMedia).toBe(true);
+      expect(HasStructuredMediaProject(room.Doc)).toBe(false);
+      expect(room.BaseVersionText).toBe('');
+      expect(room.BaseConfiguration).toBe(configWithMetaAndSuggestions);
+      expect(room.Doc.getMap(MEDIA_YJS_MAP_NAMES.Suggestions).size).toBe(1);
+      expect(logErrorSpy).not.toHaveBeenCalled();
+
+      // Empty client SyncStep2 is allowed on this empty-Content room
+      const emptyClient = new Y.Doc();
+      const emptyUpdate = Y.encodeStateAsUpdate(emptyClient);
+      emptyClient.destroy();
+      expect(server.CheckIncomingUpdate(room, CLAIRE, emptyUpdate).Allowed).toBe(true);
+
+      // First valid MediaProjectSpec write initializes the room while preserving restored suggestions
+      const initialSpec = artifactType === 'Image Production' ? buildImageBase() : buildAudioBase();
+      const initDelta = buildClientDelta(room, (doc) => {
+        expect(WriteMediaProjectToYDoc(doc, initialSpec)).toBe(true);
+      });
+      expect(server.CheckIncomingUpdate(room, CLAIRE, initDelta).Allowed).toBe(true);
+      Y.applyUpdate(room.Doc, initDelta, 'human');
+      expect(ReadMediaProjectFromYDoc(room.Doc)).toEqual(initialSpec);
+      expect(room.Doc.getMap(MEDIA_YJS_MAP_NAMES.Suggestions).size).toBe(1);
+
+      // Compaction seeing a newer file-backed version with Content=null and non-empty Configuration ignores Configuration as spec text
+      const { versions } = createRoomStorage(artifactType, null, undefined, {
+        VersionID: 'ver-file-backed',
+        VersionNumber: 2,
+        Configuration: JSON.stringify({ posterFileId: '44444444-4444-4444-8444-444444444444' }),
+      });
+      await server.ReconcileOobVersion(room, versions[0]);
+      // Existing structured Media state remains valid and intact (never corrupted by Configuration JSON)
+      expect(ReadMediaProjectFromYDoc(room.Doc)).toEqual(initialSpec);
+    },
+  );
+
+  it('upgrades a Video Production room to MediaProjectSpec, compacts with real file-link reconciliation & poster stamping, and rejects unreadable FileIDs (F-2)', async () => {
+    const ARTIFACTS_ENTITY_ID = 'F48D2341-8667-40BB-BCA8-87D7F80E16CD';
+    const MP4_ID = '22222222-2222-4222-8222-222222222222';
+    const POSTER_ID = '44444444-4444-4444-8444-444444444444';
+    const CAPTIONS_ID = '55555555-5555-4555-8555-555555555555';
+    const SHEET_ID = '66666666-6666-4666-8666-666666666666';
+    const ROUND_SHEET_ID = '67676767-6767-4676-8676-676767676767';
+    const STEM_ID = '77777777-7777-4777-8777-777777777777';
+    const SNAPSHOT_ID = '88888888-8888-4888-8888-888888888888';
+    const GEN_ASSET_ID = '99999999-9999-4999-8999-999999999999';
+    const BRAND_ASSET_ID = 'AAAAAAAA-AAAA-4AAA-8AAA-AAAAAAAAAAAA';
+    const TRACK_FILE_ID = '10101010-1010-4010-8010-101010101010';
+    const RENDITION_FILE_ID = '20202020-2020-4020-8020-202020202020';
+    const UNREADABLE_SECRET_ID = 'BBBBBBBB-BBBB-4BBB-8BBB-BBBBBBBBBBBB';
+
+    const SYSTEM_USER = Object.assign(new UserInfo(), { ID: 'system-user-1', Name: 'System', IsActive: true });
+    vi.spyOn(WellKnownUserSource.Instance, 'GetSystemUser').mockResolvedValue(SYSTEM_USER);
+
+    const readableByClaire = new Set<string>([
+      MP4_ID,
+      POSTER_ID,
+      CAPTIONS_ID,
+      SHEET_ID,
+      ROUND_SHEET_ID,
+      STEM_ID,
+      SNAPSHOT_ID,
+      GEN_ASSET_ID,
+      TRACK_FILE_ID,
+      RENDITION_FILE_ID,
+    ]);
+    const linkedFiles: Array<{ FileID: string; EntityID: string; RecordID: string }> = [];
+    const versions: Array<{ ID: string; VersionNumber: number; Content: string; Configuration: string | null }> = [
+      {
+        ID: '11111111-1111-4111-8111-111111111111',
+        VersionNumber: 1,
+        Content: buildLegacyVideoJson('ICF Q3 corridor briefing'),
+        Configuration: null,
+      },
+    ];
+    let workingState: string | undefined;
+    const artifactsEntity = new EntityInfo({ ID: ARTIFACTS_ENTITY_ID, Name: 'MJ: Artifacts' });
+
+    const runView = async (request: RunViewParams, contextUser?: UserInfo) => {
+      if (request.EntityName === 'MJ: Artifacts') {
+        return { Success: true, Results: [{ ID: ARTIFACT_ID, Type: 'Video Production' }] };
+      }
+      if (request.EntityName === 'MJ: Artifact Versions') {
+        return { Success: true, Results: versions.slice(-1) };
+      }
+      if (request.EntityName === 'MJ: Artifact Working States') {
+        return {
+          Success: true,
+          Results: workingState ? [{ ID: 'ws-1', ArtifactID: ARTIFACT_ID, YjsState: workingState }] : [],
+        };
+      }
+      if (request.EntityName === 'MJ: File Entity Record Links') {
+        return { Success: true, Results: [...linkedFiles] };
+      }
+      if (request.EntityName === 'MJ: Files') {
+        const filter = typeof request.ExtraFilter === 'string' ? request.ExtraFilter : '';
+        const matches = Array.from(filter.matchAll(/'([0-9a-fA-F-]{36})'/g)).map((m) => m[1]);
+        const allowed =
+          contextUser?.ID === SYSTEM_USER.ID
+            ? matches
+            : matches.filter((id) => readableByClaire.has(id.toUpperCase()));
+        return { Success: true, Results: allowed.map((ID) => ({ ID })) };
+      }
+      return { Success: true, Results: [] };
+    };
+
+    const provider: Partial<IMetadataProvider & IRunViewProvider> = {
+      EntityByName: (name: string) =>
+        name.toLowerCase() === 'mj: artifacts' ? artifactsEntity : undefined,
+      RunView: runView as IRunViewProvider['RunView'],
+      RunViews: (async (requests: RunViewParams[], contextUser?: UserInfo) =>
+        Promise.all(requests.map((r) => runView(r, contextUser)))) as IRunViewProvider['RunViews'],
+      GetEntityObject: (async (name: string, contextUser?: UserInfo) => {
+        if (name === 'MJ: File Entity Record Links') {
+          const linkRecord = {
+            FileID: '',
+            EntityID: '',
+            RecordID: '',
+            NewRecord() {},
+            LatestResult: { CompleteMessage: '' },
+            async Save() {
+              linkedFiles.push({ FileID: this.FileID, EntityID: this.EntityID, RecordID: this.RecordID });
+              return true;
+            },
+          };
+          return linkRecord;
+        }
+        return {
+          ID: `00000000-0000-4000-8000-00000000000${versions.length + 1}`,
+          ArtifactID: ARTIFACT_ID,
+          VersionNumber: 0,
+          Content: '',
+          Configuration: null as string | null,
+          YjsState: '',
+          LatestResult: { CompleteMessage: '' },
+          NewRecord() {},
+          async LoadFromData() {
+            return true;
+          },
+          async Save() {
+            if (name === 'MJ: Artifact Versions') {
+              const prevVersion = versions[versions.length - 1];
+              const prep = await PrepareVideoProductionVersionSaveConfig({
+                ArtifactID: ARTIFACT_ID,
+                RawConfiguration: this.Configuration,
+                PreviousConfiguration: prevVersion?.Configuration ?? null,
+                Content: this.Content,
+                Provider: provider as IMetadataProvider,
+                Actor: contextUser ?? CLAIRE,
+                IsSystemActor: false,
+              });
+              if (!prep.Success) {
+                this.LatestResult = { CompleteMessage: prep.ErrorMessage ?? 'Permission denied' };
+                return false;
+              }
+              this.Configuration = prep.Configuration;
+              const rec = await ReconcileVideoProductionArtifactFileLinks({
+                ArtifactID: ARTIFACT_ID,
+                CurrentContent: this.Content,
+                PreviousContent: prevVersion?.Content ?? null,
+                CurrentConfiguration: this.Configuration,
+                PreviousConfiguration: prevVersion?.Configuration ?? null,
+                Provider: provider as IMetadataProvider,
+                Actor: contextUser ?? CLAIRE,
+                IsSystemActor: false,
+                PreVerifiedAuthorizedFileIDs: prep.DesiredFileIDs,
+              });
+              if (!rec.Success) {
+                this.LatestResult = { CompleteMessage: rec.ErrorMessage ?? 'Reconcile failed' };
+                return false;
+              }
+              versions.push({
+                ID: this.ID,
+                VersionNumber: this.VersionNumber,
+                Content: this.Content,
+                Configuration: this.Configuration,
+              });
+              return true;
+            }
+            workingState = this.YjsState;
+            return true;
+          },
+        };
+      }) as IMetadataProvider['GetEntityObject'],
+    };
+
+    server.SetMetadataProviderOverride(provider as IMetadataProvider);
+    const room = await server.GetOrCreateRoom(ARTIFACT_ID, CLAIRE);
+    expect(room).not.toBeNull();
+    expect(room!.IsMedia).toBe(false);
+
+    // 1. Client upgrades the Video Production room to MediaProjectSpec referencing files across all fields
+    const upgraded = buildVideoBase();
+    upgraded.SourcesById = {
+      'gen-bg': {
+        SourceID: 'gen-bg',
+        Kind: 'file',
+        Label: 'Generated plaza backdrop',
+        FileID: GEN_ASSET_ID,
+        Provenance: 'Generated',
+      },
+      'brand-logo': {
+        SourceID: 'brand-logo',
+        Kind: 'brand-asset',
+        Label: 'ICF Logo',
+        FileID: BRAND_ASSET_ID,
+        Provenance: 'BrandKit',
+      },
+    };
+    upgraded.RenditionsById = {
+      'ren-16x9': {
+        RenditionID: 'ren-16x9',
+        FileID: RENDITION_FILE_ID,
+        Format: 'mp4',
+      },
+    };
+    upgraded.Video.LineMetaById['line-1'].AudioFileID = STEM_ID;
+    upgraded.Video.AudioTracksById['track-sfx'] = {
+      TrackID: 'track-sfx',
+      OrderKey: GenerateOrderKeyBetween(),
+      Kind: 'sfx',
+      StartTicks: 1000,
+      FileID: TRACK_FILE_ID,
+    };
+    upgraded.Video.DataSnapshot = {
+      FileID: SNAPSHOT_ID,
+      AsOf: '2026-10-01T00:00:00.000Z',
+      Sources: ['ICF Audit'],
+    };
+    upgraded.Video.Review = {
+      Gates: [],
+      Rounds: [{ RoundNumber: 1, ContactSheetFileIDs: { '16:9': [ROUND_SHEET_ID] } }],
+    };
+    upgraded.Video.OutputManifest = {
+      Videos: { '16:9': { Format: '16:9', FileID: MP4_ID } },
+      PosterFileID: POSTER_ID,
+      CaptionsFileID: CAPTIONS_ID,
+      ContactSheetFileIDs: { '16:9': [SHEET_ID] },
+      RenderMetadata: { Renderer: 'HyperFrames', RendererVersion: '1.0.0', Seed: 1, Fps: 30, DurationByFormat: {} },
+    };
+
+    const upgradeDelta = buildClientDelta(room!, (doc) => {
+      expect(WriteMediaProjectToYDoc(doc, upgraded)).toBe(true);
+    });
+    const upgradeCheck = server.CheckIncomingUpdate(room!, CLAIRE, upgradeDelta);
+    expect(upgradeCheck.Allowed).toBe(true);
+    expect(upgradeCheck.UpgradedToMedia).toBe(true);
+    room!.IsMedia = true;
+    Y.applyUpdate(room!.Doc, upgradeDelta, 'human');
+
+    const compactRes = await server.CompactRoomToArtifactVersion(ARTIFACT_ID, CLAIRE);
+    expect(compactRes.Saved).toBe(true);
+    expect(versions).toHaveLength(2);
+
+    const expectedLinked = [
+      GEN_ASSET_ID,
+      RENDITION_FILE_ID,
+      MP4_ID,
+      POSTER_ID,
+      CAPTIONS_ID,
+      SHEET_ID,
+      ROUND_SHEET_ID,
+      SNAPSHOT_ID,
+      STEM_ID,
+      TRACK_FILE_ID,
+    ];
+    expect(linkedFiles.map((l) => l.FileID)).toEqual(expect.arrayContaining(expectedLinked));
+    expect(linkedFiles.map((l) => l.FileID)).not.toContain(BRAND_ASSET_ID);
+
+    const savedCfg = JSON.parse(versions[1].Configuration ?? '{}') as {
+      posterFileId?: string;
+      managedVideoFileIds?: string[];
+    };
+    expect(savedCfg.posterFileId).toBe(POSTER_ID);
+    expect(savedCfg.managedVideoFileIds).toEqual(expect.arrayContaining(expectedLinked));
+
+    // 2. Client injects an unreadable FileID into the upgraded Media room -> compaction rejects fail-closed
+    const secretDelta = buildClientDelta(room!, (doc) => {
+      doc.getMap<string>(MEDIA_YJS_MAP_NAMES.AudioTracksById).set(
+        'track-secret',
+        JSON.stringify({
+          TrackID: 'track-secret',
+          OrderKey: GenerateOrderKeyBetween(upgraded.Video.AudioTracksById['track-sfx'].OrderKey, null),
+          Kind: 'music',
+          StartTicks: 0,
+          FileID: UNREADABLE_SECRET_ID,
+        }),
+      );
+    });
+    const secretCheck = server.CheckIncomingUpdate(room!, CLAIRE, secretDelta);
+    expect(secretCheck).toEqual({ Allowed: true });
+    Y.applyUpdate(room!.Doc, secretDelta, 'human');
+
+    const rejectedCompact = await server.CompactRoomToArtifactVersion(ARTIFACT_ID, CLAIRE);
+    expect(rejectedCompact.Saved).toBe(false);
+    expect(versions).toHaveLength(2);
+    expect(linkedFiles.map((l) => l.FileID)).not.toContain(UNREADABLE_SECRET_ID);
   });
 });

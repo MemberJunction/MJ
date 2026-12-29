@@ -462,31 +462,61 @@ export interface MediaDataSnapshotRef {
   Sources: string[];
 }
 
-/** Exact imported start/end span (in integer ticks) for a single legacy `VideoBeat`. */
+/** Exact imported start/end span (in integer ticks, plus optional sub-ms seconds) for a legacy `VideoBeat`. */
 export interface VideoImportedBeatSpan {
   StartTicks: number;
   EndTicks: number;
+  /** Exact imported `StartSeconds` when sub-millisecond precision differs from integer ticks. */
+  StartSeconds?: number;
+  /** Exact imported `EndSeconds` when sub-millisecond precision differs from integer ticks. */
+  EndSeconds?: number;
 }
 
-/** Exact imported cue timestamp (in integer ticks) paired with its cue-level input signature. */
+/** Exact imported sub-millisecond seconds for a single legacy `NarrationLine` while unedited. */
+export interface VideoImportedLineTiming {
+  StartSeconds?: number;
+  DurationSeconds?: number;
+  PauseBeforeSeconds?: number;
+  PauseAfterSeconds?: number;
+}
+
+/** Exact imported cue timing paired with its cue-level input signature. */
 export interface VideoImportedCueTimestamp {
   TimestampTicks: number;
+  /** Exact imported `TimestampSeconds` when sub-millisecond precision differs from integer ticks. */
+  TimestampSeconds?: number;
+  /** Exact imported `DurationSeconds` when sub-millisecond precision differs from integer ticks. */
+  DurationSeconds?: number;
+  /** Integer tick duration paired with `DurationSeconds` to detect duration edits. */
+  DurationTicks?: number;
+  InputFingerprint: string;
+}
+
+/** Exact imported sub-millisecond music `BeatGrid` timestamps paired with their tick fingerprint. */
+export interface VideoImportedBeatGrid {
+  BeatGridSeconds: number[];
   InputFingerprint: string;
 }
 
 /**
  * Preserved timing snapshot captured when importing a `VideoGenerationSpec` 1.0 document.
  * While `TimelineFingerprint` matches the current active beat/line timing inputs, exporting
- * back to `VideoGenerationSpec` 1.0 emits these exact timestamps verbatim without drift; any
- * real timeline edit invalidates the fingerprint and triggers recomputation via
- * `ComputeMediaMasterTimeline`.
+ * back to `VideoGenerationSpec` 1.0 emits these exact timestamps verbatim (including sub-ms
+ * precision) without drift; any real timeline edit invalidates the fingerprint and triggers
+ * recomputation via `ComputeMediaMasterTimeline`.
  */
 export interface VideoImportedTimingSnapshot {
   TimelineFingerprint: string;
   FilmDurationTicks: number;
+  /** Exact imported `Film.DurationSeconds` when sub-millisecond precision differs from integer ticks. */
+  FilmDurationSeconds?: number;
   BeatSpansById: Record<string, VideoImportedBeatSpan>;
   LineStartTicksById: Record<string, number>;
+  /** Exact imported narration line timings when sub-millisecond precision differs from integer ticks. */
+  LineTimingById?: Record<string, VideoImportedLineTiming>;
   CueTimestampsByTrackId?: Record<string, VideoImportedCueTimestamp>;
+  /** Exact imported music `BeatGrid` arrays when sub-millisecond entries differ from integer ticks. */
+  MusicBeatGridByTrackId?: Record<string, VideoImportedBeatGrid>;
 }
 
 /** Structured Video Production payload stored inside `MediaProjectSpec` when `MediaKind === 'video'`. */

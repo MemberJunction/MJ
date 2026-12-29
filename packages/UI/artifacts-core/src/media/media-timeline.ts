@@ -252,6 +252,14 @@ export function ComputeCueTimingFingerprint(
 }
 
 /**
+ * Computes a deterministic fingerprint for a music track's `BeatGridTicks` array so untouched
+ * imported sub-millisecond beat grids export verbatim while edited beat grids recompute cleanly.
+ */
+export function ComputeBeatGridFingerprint(beatGridTicks: ReadonlyArray<number> | undefined): string {
+  return hashCanonicalString(JSON.stringify(beatGridTicks ?? null));
+}
+
+/**
  * Returns the active `VideoImportedTimingSnapshot` for `spec` when `spec.MediaKind === "video"`
  * and its beat/line timing fingerprint still matches the snapshot; otherwise returns `undefined`.
  */
@@ -503,6 +511,21 @@ export function ComputeMediaMasterTimeline(spec: MediaProjectSpec): MediaMasterT
     LinesById: linesById,
     TracksById: tracksById,
   };
+}
+
+/**
+ * Returns the maximum duration in integer ticks across active beats (`timeline.TotalDurationTicks`)
+ * and all active audio tracks (`track.EndTicks`) — including music, SFX, ambience, and voice-bed
+ * tracks — so Audio Production duration-cap checks cannot be bypassed by long tracks.
+ */
+export function ComputeAudioEffectiveDurationTicks(timeline: MediaMasterTimeline): number {
+  let maxTicks = timeline.TotalDurationTicks;
+  for (const track of timeline.Tracks) {
+    if (track.EndTicks > maxTicks) {
+      maxTicks = track.EndTicks;
+    }
+  }
+  return maxTicks;
 }
 
 /** Options controlling how {@link ReorderMediaBeat} updates beat order and gap/override fields. */

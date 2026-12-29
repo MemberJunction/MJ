@@ -5,6 +5,7 @@
 
 import {
   CompareOrderKeys,
+  ComputeBeatGridFingerprint,
   ComputeCueTimingFingerprint,
   ComputeMediaMasterTimeline,
   ComputeVideoTimelineFingerprint,
@@ -28,8 +29,10 @@ import {
   type MediaSlottedBeatModuleSpec,
   type MediaSourceRef,
   type MediaSpeakerSpec,
+  type VideoImportedBeatGrid,
   type VideoImportedBeatSpan,
   type VideoImportedCueTimestamp,
+  type VideoImportedLineTiming,
   type VideoImportedTimingSnapshot,
   type VideoMediaProjectSpec,
   type VideoProductionSpec,
@@ -116,6 +119,10 @@ function secondsToTicks(seconds: number): number {
 
 function ticksToSeconds(ticks: number, ticksPerSecond: number): number {
   return ticks / ticksPerSecond;
+}
+
+function needsExactSecondsPreservation(seconds: number, ticks: number): boolean {
+  return Number.isFinite(seconds) && ticksToSeconds(ticks, MEDIA_TICKS_PER_SECOND) !== seconds;
 }
 
 function allocateUniqueRecordId(
@@ -310,7 +317,12 @@ function convertVideoBeats(
     const gapBeforeTicks = i > 0 && startTicks > cursorTicks ? startTicks - cursorTicks : 0;
     const slotBinding = beatSlotsByKey?.[beatId] ?? (!Collided ? beatSlotsByKey?.[beat.Key] : undefined);
 
-    beatSpansById[beatId] = { StartTicks: startTicks, EndTicks: endTicks };
+    beatSpansById[beatId] = {
+      StartTicks: startTicks,
+      EndTicks: endTicks,
+      ...(needsExactSecondsPreservation(beat.StartSeconds, startTicks) ? { StartSeconds: beat.StartSeconds } : {}),
+      ...(needsExactSecondsPreservation(beat.EndSeconds, endTicks) ? { EndSeconds: beat.EndSeconds } : {}),
+    };
     if (!firstBeatSpanByKey.has(beat.Key)) {
       firstBeatSpanByKey.set(beat.Key, { BeatID: beatId, StartTicks: startTicks, EndTicks: endTicks });
     }
@@ -340,6 +352,46 @@ function convertVideoBeats(
   return { BeatsById: beatsById, BeatSpansById: beatSpansById, FirstBeatSpanByKey: firstBeatSpanByKey };
 }
 
+function buildExactImportedLineTiming(
+  line: NarrationLine,
+  startTicks: number | undefined,
+  durationTicks: number | undefined,
+  pauseBeforeTicks: number | undefined,
+  pauseAfterTicks: number | undefined,
+): VideoImportedLineTiming | undefined {
+  const exact: VideoImportedLineTiming = {};
+  let hasAny = false;
+  if (line.StartSeconds !== undefined && startTicks !== undefined && needsExactSecondsPreservation(line.StartSeconds, startTicks)) {
+    exact.StartSeconds = line.StartSeconds;
+    hasAny = true;
+  }
+  if (
+    line.DurationSeconds !== undefined &&
+    durationTicks !== undefined &&
+    needsExactSecondsPreservation(line.DurationSeconds, durationTicks)
+  ) {
+    exact.DurationSeconds = line.DurationSeconds;
+    hasAny = true;
+  }
+  if (
+    line.PauseBeforeSeconds !== undefined &&
+    pauseBeforeTicks !== undefined &&
+    needsExactSecondsPreservation(line.PauseBeforeSeconds, pauseBeforeTicks)
+  ) {
+    exact.PauseBeforeSeconds = line.PauseBeforeSeconds;
+    hasAny = true;
+  }
+  if (
+    line.PauseAfterSeconds !== undefined &&
+    pauseAfterTicks !== undefined &&
+    needsExactSecondsPreservation(line.PauseAfterSeconds, pauseAfterTicks)
+  ) {
+    exact.PauseAfterSeconds = line.PauseAfterSeconds;
+    hasAny = true;
+  }
+  return hasAny ? exact : undefined;
+}
+
 function convertVideoAudio(
   audio: VideoAudioSpec,
   firstBeatSpanByKey: ReadonlyMap<string, ConvertedBeatSpan>,
@@ -351,7 +403,9 @@ function convertVideoAudio(
   LineMetaById: Record<string, MediaNarrationLineMeta>;
   AudioTracksById: Record<string, MediaAudioTrackSpec>;
   LineStartTicksById: Record<string, number>;
+  LineTimingById: Record<string, VideoImportedLineTiming>;
   CueTimestampsByTrackId: Record<string, VideoImportedCueTimestamp>;
+  MusicBeatGridByTrackId: Record<string, VideoImportedBeatGrid>;
   NarrationEnabled?: boolean;
 } {
   const speakersById: Record<string, MediaSpeakerSpec> = {};
@@ -359,7 +413,9 @@ function convertVideoAudio(
   const lineMetaById: Record<string, MediaNarrationLineMeta> = {};
   const audioTracksById: Record<string, MediaAudioTrackSpec> = {};
   const lineStartTicksById: Record<string, number> = {};
+  const lineTimingById: Record<string, VideoImportedLineTiming> = {};
   const cueTimestampsByTrackId: Record<string, VideoImportedCueTimestamp> = {};
+  const musicBeatGridByTrackId: Record<string, VideoImportedBeatGrid> = {};
 
   if (audio.Narration) {
     speakersById[PRIMARY_NARRATOR_SPEAKER_ID] = {
@@ -388,8 +444,16 @@ function convertVideoAudio(
       }
       const targetBeatSpan = firstBeatSpanByKey.get(line.BeatKey);
       const timingFields = computeConvertedLineTimingFields(line, firstBeatSpanByKey);
-      if (line.StartSeconds !== undefined) {
-        lineStartTicksById[lineId] = secondsToTicks(line.StartSeconds);
+      const startTicks = line.StartSeconds !== undefined ? secondsToTicks(line.StartSeconds) : undefined;
+      const durationTicks = line.DurationSeconds !== undefined ? secondsToTicks(line.DurationSeconds) : undefined;
+      const pauseBeforeTicks = line.PauseBeforeSeconds !== undefined ? secondsToTicks(line.PauseBeforeSeconds) : undefined;
+      const pauseAfterTicks = line.PauseAfterSeconds !== undefined ? secondsToTicks(line.PauseAfterSeconds) : undefined;
+      if (startTicks !== undefined) {
+        lineStartTicksById[lineId] = startTicks;
+      }
+      const exactLineTiming = buildExactImportedLineTiming(line, startTicks, durationTicks, pauseBeforeTicks, pauseAfterTicks);
+      if (exactLineTiming) {
+        lineTimingById[lineId] = exactLineTiming;
       }
       narrationLinesById[lineId] = line.Text;
       lineMetaById[lineId] = {
@@ -402,9 +466,9 @@ function convertVideoAudio(
         ...(line.StagedPath !== undefined ? { StagedPath: line.StagedPath } : {}),
         ...(line.SpokenText !== undefined ? { SpokenText: line.SpokenText } : {}),
         ...timingFields,
-        ...(line.DurationSeconds !== undefined ? { DurationTicks: secondsToTicks(line.DurationSeconds) } : {}),
-        ...(line.PauseBeforeSeconds !== undefined ? { PauseBeforeTicks: secondsToTicks(line.PauseBeforeSeconds) } : {}),
-        ...(line.PauseAfterSeconds !== undefined ? { PauseAfterTicks: secondsToTicks(line.PauseAfterSeconds) } : {}),
+        ...(durationTicks !== undefined ? { DurationTicks: durationTicks } : {}),
+        ...(pauseBeforeTicks !== undefined ? { PauseBeforeTicks: pauseBeforeTicks } : {}),
+        ...(pauseAfterTicks !== undefined ? { PauseAfterTicks: pauseAfterTicks } : {}),
       };
     }
   }
@@ -416,13 +480,24 @@ function convertVideoAudio(
 
   if (audio.Music) {
     usedTrackIds.add(MUSIC_BED_TRACK_ID);
+    const beatGridTicks = audio.Music.BeatGrid !== undefined ? audio.Music.BeatGrid.map(secondsToTicks) : undefined;
+    if (
+      audio.Music.BeatGrid !== undefined &&
+      beatGridTicks !== undefined &&
+      audio.Music.BeatGrid.some((sec, idx) => needsExactSecondsPreservation(sec, beatGridTicks[idx]))
+    ) {
+      musicBeatGridByTrackId[MUSIC_BED_TRACK_ID] = {
+        BeatGridSeconds: [...audio.Music.BeatGrid],
+        InputFingerprint: ComputeBeatGridFingerprint(beatGridTicks),
+      };
+    }
     audioTracksById[MUSIC_BED_TRACK_ID] = {
       TrackID: MUSIC_BED_TRACK_ID,
       OrderKey: trackOrderKeys[trackIdx++],
       Kind: 'music',
       ...(audio.Music.AssetKey !== undefined ? { AssetKey: audio.Music.AssetKey } : {}),
       ...(audio.Music.Synthesized !== undefined ? { SynthesizedMusic: structuredClone(audio.Music.Synthesized) } : {}),
-      ...(audio.Music.BeatGrid !== undefined ? { BeatGridTicks: audio.Music.BeatGrid.map(secondsToTicks) } : {}),
+      ...(beatGridTicks !== undefined ? { BeatGridTicks: beatGridTicks } : {}),
       ...(audio.Music.GainDb !== undefined ? { GainDb: audio.Music.GainDb } : {}),
       StartTicks: 0,
     };
@@ -442,6 +517,8 @@ function convertVideoAudio(
     }
     const targetBeatSpan = cue.BeatKey !== undefined ? firstBeatSpanByKey.get(cue.BeatKey) : undefined;
     const cueTimingFields = computeConvertedCueTimingFields(cue, firstBeatSpanByKey);
+    const cueTimestampTicks = secondsToTicks(cue.TimestampSeconds);
+    const cueDurationTicks = cue.DurationSeconds !== undefined ? secondsToTicks(cue.DurationSeconds) : undefined;
     const trackRecord: MediaAudioTrackSpec = {
       TrackID: trackId,
       OrderKey: trackOrderKeys[trackIdx++],
@@ -451,14 +528,22 @@ function convertVideoAudio(
       ...cueTimingFields,
       ...(cue.AssetKey !== undefined ? { AssetKey: cue.AssetKey } : {}),
       ...(cue.Synth !== undefined ? { SynthKind: cue.Synth } : {}),
-      ...(cue.DurationSeconds !== undefined ? { DurationTicks: secondsToTicks(cue.DurationSeconds) } : {}),
+      ...(cueDurationTicks !== undefined ? { DurationTicks: cueDurationTicks } : {}),
       ...(cue.GainDb !== undefined ? { GainDb: cue.GainDb } : {}),
       ...(cue.BeatKey !== undefined ? { BeatID: targetBeatSpan?.BeatID ?? cue.BeatKey } : {}),
       ...(cue.Notes !== undefined ? { Notes: cue.Notes } : {}),
     };
     audioTracksById[trackId] = trackRecord;
     cueTimestampsByTrackId[trackId] = {
-      TimestampTicks: secondsToTicks(cue.TimestampSeconds),
+      TimestampTicks: cueTimestampTicks,
+      ...(needsExactSecondsPreservation(cue.TimestampSeconds, cueTimestampTicks)
+        ? { TimestampSeconds: cue.TimestampSeconds }
+        : {}),
+      ...(cue.DurationSeconds !== undefined &&
+      cueDurationTicks !== undefined &&
+      needsExactSecondsPreservation(cue.DurationSeconds, cueDurationTicks)
+        ? { DurationSeconds: cue.DurationSeconds, DurationTicks: cueDurationTicks }
+        : {}),
       InputFingerprint: ComputeCueTimingFingerprint(trackRecord),
     };
   }
@@ -469,7 +554,9 @@ function convertVideoAudio(
     LineMetaById: lineMetaById,
     AudioTracksById: audioTracksById,
     LineStartTicksById: lineStartTicksById,
+    LineTimingById: lineTimingById,
     CueTimestampsByTrackId: cueTimestampsByTrackId,
+    MusicBeatGridByTrackId: musicBeatGridByTrackId,
     ...(audio.Narration?.Enabled !== undefined ? { NarrationEnabled: audio.Narration.Enabled } : {}),
   };
 }
@@ -544,10 +631,19 @@ export function VideoGenerationSpecToMediaProjectSpec(
   const importedTiming: VideoImportedTimingSnapshot = {
     TimelineFingerprint: timelineFingerprint,
     FilmDurationTicks: targetDurationTicks,
+    ...(needsExactSecondsPreservation(spec.Film.DurationSeconds, targetDurationTicks)
+      ? { FilmDurationSeconds: spec.Film.DurationSeconds }
+      : {}),
     BeatSpansById: beatSpansById,
     LineStartTicksById: audioConverted.LineStartTicksById,
+    ...(Object.keys(audioConverted.LineTimingById).length > 0
+      ? { LineTimingById: audioConverted.LineTimingById }
+      : {}),
     ...(Object.keys(audioConverted.CueTimestampsByTrackId).length > 0
       ? { CueTimestampsByTrackId: audioConverted.CueTimestampsByTrackId }
+      : {}),
+    ...(Object.keys(audioConverted.MusicBeatGridByTrackId).length > 0
+      ? { MusicBeatGridByTrackId: audioConverted.MusicBeatGridByTrackId }
       : {}),
   };
 
@@ -834,8 +930,12 @@ function reconstructVideoBeats(
   return timeline.Beats.map((entry) => {
     const beat = mediaSpec.Video.BeatsById[entry.BeatID];
     const preservedSpan = preservedTiming?.BeatSpansById[entry.BeatID];
-    const startSeconds = preservedSpan ? ticksToSeconds(preservedSpan.StartTicks, ticksPerSecond) : entry.StartSeconds;
-    const endSeconds = preservedSpan ? ticksToSeconds(preservedSpan.EndTicks, ticksPerSecond) : entry.EndSeconds;
+    const startSeconds = preservedSpan
+      ? (preservedSpan.StartSeconds ?? ticksToSeconds(preservedSpan.StartTicks, ticksPerSecond))
+      : entry.StartSeconds;
+    const endSeconds = preservedSpan
+      ? (preservedSpan.EndSeconds ?? ticksToSeconds(preservedSpan.EndTicks, ticksPerSecond))
+      : entry.EndSeconds;
 
     let narrationKey = beat?.NarrationKey;
     if (narrationKey !== undefined && knownLineKeys.has(narrationKey) && !includedLineKeys.has(narrationKey)) {
@@ -998,7 +1098,14 @@ function buildVideoMusicSpec(
   track: MediaAudioTrackSpec,
   ticksPerSecond: number,
   stripAssetKey: boolean = false,
+  savedBeatGrid?: VideoImportedBeatGrid,
 ): VideoMusicSpec {
+  const beatGrid =
+    track.BeatGridTicks !== undefined
+      ? savedBeatGrid && savedBeatGrid.InputFingerprint === ComputeBeatGridFingerprint(track.BeatGridTicks)
+        ? [...savedBeatGrid.BeatGridSeconds]
+        : track.BeatGridTicks.map((t) => ticksToSeconds(t, ticksPerSecond))
+      : undefined;
   return {
     ...(!stripAssetKey && track.AssetKey !== undefined ? { AssetKey: track.AssetKey } : {}),
     ...(track.SynthesizedMusic !== undefined
@@ -1010,9 +1117,7 @@ function buildVideoMusicSpec(
           },
         }
       : {}),
-    ...(track.BeatGridTicks !== undefined
-      ? { BeatGrid: track.BeatGridTicks.map((t) => ticksToSeconds(t, ticksPerSecond)) }
-      : {}),
+    ...(beatGrid !== undefined ? { BeatGrid: beatGrid } : {}),
     ...(track.GainDb !== undefined ? { GainDb: track.GainDb } : {}),
   };
 }
@@ -1023,6 +1128,7 @@ function mapTrackToAudioCue(
   startSeconds: number,
   ticksPerSecond: number,
   stripAssetKey: boolean = false,
+  savedCue?: VideoImportedCueTimestamp,
 ): AudioCue {
   const cueKey =
     track.Label ??
@@ -1031,13 +1137,19 @@ function mapTrackToAudioCue(
     track.BeatID !== undefined
       ? (mediaSpec.Video.BeatsById[track.BeatID]?.BeatKey ?? track.BeatID)
       : undefined;
+  const durationSeconds =
+    track.DurationTicks !== undefined
+      ? savedCue?.DurationSeconds !== undefined && savedCue.DurationTicks === track.DurationTicks
+        ? savedCue.DurationSeconds
+        : ticksToSeconds(track.DurationTicks, ticksPerSecond)
+      : undefined;
   return {
     Key: cueKey,
     TimestampSeconds: startSeconds,
     Kind: track.CueKind ?? 'Sfx',
     ...(!stripAssetKey && track.AssetKey !== undefined ? { AssetKey: track.AssetKey } : {}),
     ...(track.SynthKind !== undefined ? { Synth: track.SynthKind as AudioSynthKind } : {}),
-    ...(track.DurationTicks !== undefined ? { DurationSeconds: ticksToSeconds(track.DurationTicks, ticksPerSecond) } : {}),
+    ...(durationSeconds !== undefined ? { DurationSeconds: durationSeconds } : {}),
     ...(track.GainDb !== undefined ? { GainDb: track.GainDb } : {}),
     ...(resolvedBeatKey !== undefined ? { BeatKey: resolvedBeatKey } : {}),
     ...(track.Notes !== undefined ? { Notes: track.Notes } : {}),
@@ -1049,6 +1161,7 @@ function reconstructMusicAndCues(
   timeline: MediaMasterTimeline,
   ticksPerSecond: number,
   omittedSourceKeys: ReadonlySet<string>,
+  preservedTiming: VideoImportedTimingSnapshot | undefined,
   onDroppedField?: (path: string, reason: string) => void,
 ): { Music?: VideoMusicSpec; Cues: AudioCue[] } {
   const activeTracks = SortByOrderKey(
@@ -1100,7 +1213,8 @@ function reconstructMusicAndCues(
             `Cleared music AssetKey "${track.AssetKey}" because the referenced source was soft-deleted; falling back to SynthesizedMusic.`,
           );
         }
-        music = buildVideoMusicSpec(track, ticksPerSecond, hasDeletedAssetKey);
+        const savedBeatGrid = mediaSpec.Video.ImportedTiming?.MusicBeatGridByTrackId?.[track.TrackID];
+        music = buildVideoMusicSpec(track, ticksPerSecond, hasDeletedAssetKey, savedBeatGrid);
         continue;
       }
 
@@ -1137,9 +1251,18 @@ function reconstructMusicAndCues(
       );
     }
 
-    const cueStartSeconds = derivedTrack.StartSeconds;
+    const savedCue = preservedTiming?.CueTimestampsByTrackId?.[track.TrackID];
+    const savedCueDuration = mediaSpec.Video.ImportedTiming?.CueTimestampsByTrackId?.[track.TrackID];
+    const cueStartSeconds =
+      savedCue &&
+      savedCue.TimestampSeconds !== undefined &&
+      savedCue.InputFingerprint === ComputeCueTimingFingerprint(track)
+        ? savedCue.TimestampSeconds
+        : derivedTrack.StartSeconds;
 
-    cues.push(mapTrackToAudioCue(mediaSpec, track, cueStartSeconds, ticksPerSecond, hasDeletedAssetKey));
+    cues.push(
+      mapTrackToAudioCue(mediaSpec, track, cueStartSeconds, ticksPerSecond, hasDeletedAssetKey, savedCueDuration),
+    );
   }
 
   return {
@@ -1163,10 +1286,13 @@ function reconstructVideoAudio(
   if (speaker || activeLineMetas.length > 0) {
     const script: NarrationLine[] = activeLineMetas.map((meta) => {
       const preservedStartTicks = preservedTiming?.LineStartTicksById[meta.LineID];
+      const preservedLineTiming = preservedTiming?.LineTimingById?.[meta.LineID];
       let startSeconds: number | undefined;
       if (preservedTiming !== undefined) {
         startSeconds =
-          preservedStartTicks !== undefined ? ticksToSeconds(preservedStartTicks, ticksPerSecond) : undefined;
+          preservedStartTicks !== undefined
+            ? (preservedLineTiming?.StartSeconds ?? ticksToSeconds(preservedStartTicks, ticksPerSecond))
+            : undefined;
       } else {
         const hasExplicitStart = meta.OffsetInBeatTicks !== undefined || meta.StartTicks !== undefined;
         const derivedLine = timeline.LinesById[meta.LineID];
@@ -1178,6 +1304,18 @@ function reconstructVideoAudio(
               : undefined
           : undefined;
       }
+      const durationSeconds =
+        meta.DurationTicks !== undefined
+          ? (preservedLineTiming?.DurationSeconds ?? ticksToSeconds(meta.DurationTicks, ticksPerSecond))
+          : undefined;
+      const pauseBeforeSeconds =
+        meta.PauseBeforeTicks !== undefined
+          ? (preservedLineTiming?.PauseBeforeSeconds ?? ticksToSeconds(meta.PauseBeforeTicks, ticksPerSecond))
+          : undefined;
+      const pauseAfterSeconds =
+        meta.PauseAfterTicks !== undefined
+          ? (preservedLineTiming?.PauseAfterSeconds ?? ticksToSeconds(meta.PauseAfterTicks, ticksPerSecond))
+          : undefined;
       const resolvedBeatKey = mediaSpec.Video.BeatsById[meta.BeatID]?.BeatKey ?? meta.BeatID;
       return {
         Key: meta.LineKey ?? meta.LineID,
@@ -1186,10 +1324,10 @@ function reconstructVideoAudio(
         ...(meta.AudioFileID !== undefined ? { AudioFileID: meta.AudioFileID } : {}),
         ...(meta.StagedPath !== undefined ? { StagedPath: meta.StagedPath } : {}),
         ...(startSeconds !== undefined ? { StartSeconds: startSeconds } : {}),
-        ...(meta.DurationTicks !== undefined ? { DurationSeconds: ticksToSeconds(meta.DurationTicks, ticksPerSecond) } : {}),
+        ...(durationSeconds !== undefined ? { DurationSeconds: durationSeconds } : {}),
         ...(meta.SpokenText !== undefined ? { SpokenText: meta.SpokenText } : {}),
-        ...(meta.PauseBeforeTicks !== undefined ? { PauseBeforeSeconds: ticksToSeconds(meta.PauseBeforeTicks, ticksPerSecond) } : {}),
-        ...(meta.PauseAfterTicks !== undefined ? { PauseAfterSeconds: ticksToSeconds(meta.PauseAfterTicks, ticksPerSecond) } : {}),
+        ...(pauseBeforeSeconds !== undefined ? { PauseBeforeSeconds: pauseBeforeSeconds } : {}),
+        ...(pauseAfterSeconds !== undefined ? { PauseAfterSeconds: pauseAfterSeconds } : {}),
       };
     });
 
@@ -1206,6 +1344,7 @@ function reconstructVideoAudio(
     timeline,
     ticksPerSecond,
     omittedSourceKeys,
+    preservedTiming,
     onDroppedField,
   );
 
@@ -1369,7 +1508,7 @@ export function MediaProjectSpecToVideoGenerationSpec(
   const targetDurationSeconds = ticksToSeconds(video.Brief.TargetDurationTicks, ticksPerSecond);
   const effectiveDurationSeconds =
     preservedTiming !== undefined
-      ? ticksToSeconds(preservedTiming.FilmDurationTicks, ticksPerSecond)
+      ? (preservedTiming.FilmDurationSeconds ?? ticksToSeconds(preservedTiming.FilmDurationTicks, ticksPerSecond))
       : timeline.Beats.length > 0
         ? timeline.TotalDurationSeconds
         : targetDurationSeconds;

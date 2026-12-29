@@ -131,6 +131,25 @@ function isDocEmptyForMedia(doc: Y.Doc): boolean {
     return !HasStructuredMediaProject(doc) && doc.getText('content').length === 0;
 }
 
+/**
+ * Reads the persisted document body for a room. Media-family rooms (`Media`, `Image Production`,
+ * `Video Production`, `Audio Production`) strictly read `Content` and never fall back to
+ * `Configuration`, because Media `Configuration` holds preview/poster/suggestion JSON rather than
+ * a `MediaProjectSpec` (file-backed versions may have empty `Content` with non-empty `Configuration`).
+ */
+function readVersionTextForRoom(
+    room: Pick<CollaborationRoom, 'IsMediaArtifactType' | 'IsMedia'>,
+    row: { Content?: string | null; Configuration?: string | null } | null | undefined
+): string {
+    if (!row) {
+        return '';
+    }
+    if (room.IsMediaArtifactType === true || room.IsMedia === true) {
+        return row.Content ?? '';
+    }
+    return row.Content || row.Configuration || '';
+}
+
 function bytesEqual(left: Uint8Array, right: Uint8Array): boolean {
     if (left.byteLength !== right.byteLength) return false;
     for (let i = 0; i < left.byteLength; i++) {
@@ -1885,7 +1904,9 @@ export class ArtifactCollaborationServer extends BaseSingleton<ArtifactCollabora
             try {
                 if (room.IsWorkflow && !validWorkflowState(room, room.Doc, readWorkflow(room.Doc) ?? '')) return false;
                 if (room.IsMedia) {
-                    const mediaCheck = validMediaState(room, room.Doc, readMedia(room.Doc) ?? '');
+                    const mediaCheck = validMediaState(room, room.Doc, readMedia(room.Doc) ?? '', {
+                        AllowUnchangedEmpty: isDocEmptyForMedia(room.Doc)
+                    });
                     if (!mediaCheck.Valid) {
                         LogError(
                             `ArtifactCollaborationServer.FlushWorkingState skipped for '${artifactId}': ${
@@ -2176,7 +2197,7 @@ export class ArtifactCollaborationServer extends BaseSingleton<ArtifactCollabora
                     (room.RejectedOobVersionNumber ?? 0) >= latest.VersionNumber
                 )
             ) {
-                const latestText = latest.Content || latest.Configuration || '';
+                const latestText = readVersionTextForRoom(room, latest);
                 const latestHash = latest.ContentHash || this.computeSha256Hex(latestText);
                 const tracked = this.lookupVerifiedCompactedStateVector(
                     room.ArtifactID,
@@ -5078,7 +5099,7 @@ export class ArtifactCollaborationServer extends BaseSingleton<ArtifactCollabora
                     );
                     for (const room of matchingRooms) {
                         if (!UUIDsEqual(room.BaseVersionID, eventVersionId) || payload.IsRestore === true) {
-                            const eventContent = payload.Content || payload.Configuration || '';
+                            const eventContent = readVersionTextForRoom(room, payload);
                             const expectedHash = payload.SavedContentHash ?? this.computeSha256Hex(eventContent);
                             const tracked = this.lookupVerifiedCompactedStateVector(
                                 payload.ArtifactID,
@@ -5116,7 +5137,7 @@ export class ArtifactCollaborationServer extends BaseSingleton<ArtifactCollabora
                                 );
                             });
                         } else if (UUIDsEqual(room.BaseVersionID, eventVersionId)) {
-                            const eventContent = payload.Content || payload.Configuration || '';
+                            const eventContent = readVersionTextForRoom(room, payload);
                             if (!sameRoomContent(room, eventContent, room.BaseVersionText)) {
                                 room.BaseVersionText = eventContent;
                                 room.LastReconciledOobVersionID = null;
@@ -5202,7 +5223,7 @@ export class ArtifactCollaborationServer extends BaseSingleton<ArtifactCollabora
         if (shouldSkipForCurrentRoom(isRestore)) {
             return;
         }
-        const targetText = version.Content || version.Configuration || '';
+        const targetText = readVersionTextForRoom(room, version);
         const targetContentHash = this.computeSha256Hex(targetText);
         const liveText = this.extractRoomSerializedContent(room.Doc);
         const baselineText = options?.previousContent ?? room.BaseVersionText;
@@ -6890,7 +6911,7 @@ export class ArtifactCollaborationServer extends BaseSingleton<ArtifactCollabora
 
             const workingRow = workingRes.Results?.[0] as WorkingStateProjection | undefined;
             const versionRow = versionRes.Results?.[0] as VersionRowProjection | undefined;
-            const versionTargetText = versionRow?.Content || versionRow?.Configuration || '';
+            const versionTargetText = readVersionTextForRoom(room, versionRow);
             room.IsWorkflow ??= ParseWorkflowDraftContent(versionTargetText) !== null;
             if (room.IsMediaArtifactType === undefined) {
                 room.IsMediaArtifactType = ParseMediaProjectContent(versionTargetText) !== null;
@@ -7041,10 +7062,12 @@ export class ArtifactCollaborationServer extends BaseSingleton<ArtifactCollabora
             let seededOrUpdatedWorkingState = sanitizedLegacyMeta;
 
             if (!appliedWorkingState && yText.length === 0 && (versionTargetText || versionSuggestions.length > 0)) {
-                const preparedHydrateSeedWb = await this.preparePreparsedWorkbookIfXlsxIsolated(
-                    versionRow?.Content ?? '',
-                    versionRow?.Configuration ?? null
-                );
+                const preparedHydrateSeedWb = room.IsMedia
+                    ? { workbook: undefined, xlsxHandled: false }
+                    : await this.preparePreparsedWorkbookIfXlsxIsolated(
+                          versionRow?.Content ?? '',
+                          versionRow?.Configuration ?? null
+                      );
                 // Seed inside a deterministic-clientID Y.Doc derived from versionRow.ID (or room.ArtifactID)
                 // so multi-instance cold opens produce identical Yjs CRDT item IDs (clientID, clock)
                 // and merge without duplicating text (Blocker 2, Path 2).
@@ -7066,16 +7089,18 @@ export class ArtifactCollaborationServer extends BaseSingleton<ArtifactCollabora
                         } else if (versionTargetText) {
                             seedDoc.getText('content').insert(0, versionTargetText);
                         }
-                        this.syncSlideDeckStructuresIfPresent(seedDoc, versionTargetText);
-                        this.syncSpreadsheetStructuresIfPresent(
-                            seedDoc,
-                            versionRow?.Content ?? '',
-                            versionRow?.Configuration ?? null,
-                            {
-                                preparsedWorkbook: preparedHydrateSeedWb.workbook,
-                                xlsxHandled: preparedHydrateSeedWb.xlsxHandled
-                            }
-                        );
+                        if (!room.IsMedia) {
+                            this.syncSlideDeckStructuresIfPresent(seedDoc, versionTargetText);
+                            this.syncSpreadsheetStructuresIfPresent(
+                                seedDoc,
+                                versionRow?.Content ?? '',
+                                versionRow?.Configuration ?? null,
+                                {
+                                    preparsedWorkbook: preparedHydrateSeedWb.workbook,
+                                    xlsxHandled: preparedHydrateSeedWb.xlsxHandled
+                                }
+                            );
+                        }
                         if (versionSuggestions.length > 0) {
                             this.syncSuggestionsIntoDoc(
                                 seedDoc,
@@ -7186,7 +7211,7 @@ export class ArtifactCollaborationServer extends BaseSingleton<ArtifactCollabora
                         ((workingVersionId !== undefined && UUIDsEqual(baseRow.ID, workingVersionId)) ||
                             (typeof workingVersionNum === 'number' && baseRow.VersionNumber === workingVersionNum))
                     ) {
-                        baseVersionText = baseRow.Content || baseRow.Configuration || '';
+                        baseVersionText = readVersionTextForRoom(room, baseRow);
                     }
                 }
 
@@ -7655,8 +7680,15 @@ export class ArtifactCollaborationServer extends BaseSingleton<ArtifactCollabora
             return { Allowed: true };
         }
 
+        const canonicalMetaJson = (doc: Y.Doc): string => {
+            const raw = doc.getMap('meta').toJSON();
+            return JSON.stringify(
+                Object.keys(raw)
+                    .sort()
+                    .map((k) => [k, raw[k]])
+            );
+        };
         const currentContent = this.extractRoomSerializedContent(room.Doc);
-        const beforeMetaJson = JSON.stringify(room.Doc.getMap('meta').toJSON());
         const probeDoc = new Y.Doc();
         try {
             const decodedUpdate = Y.decodeUpdate(incomingUpdateBytes);
@@ -7721,6 +7753,7 @@ export class ArtifactCollaborationServer extends BaseSingleton<ArtifactCollabora
 
             const beforeRoomStateBytes = Y.encodeStateAsUpdate(room.Doc);
             Y.applyUpdate(probeDoc, beforeRoomStateBytes);
+            const beforeMetaJson = canonicalMetaJson(probeDoc);
             const probeStore = probeDoc.store as {
                 pendingStructs: { missing: Map<number, number>; update: Uint8Array } | null;
                 pendingDs: Uint8Array | null;
@@ -7755,7 +7788,7 @@ export class ArtifactCollaborationServer extends BaseSingleton<ArtifactCollabora
                     Reason: 'Write rejected: incomplete out-of-order Yjs update cannot be lock-verified.'
                 };
             }
-            const afterMetaJson = JSON.stringify(probeDoc.getMap('meta').toJSON());
+            const afterMetaJson = canonicalMetaJson(probeDoc);
             if (afterMetaJson !== beforeMetaJson) {
                 return {
                     Allowed: false,

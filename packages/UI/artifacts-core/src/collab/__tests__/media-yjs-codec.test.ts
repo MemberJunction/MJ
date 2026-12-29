@@ -556,4 +556,54 @@ describe('media-yjs-codec (Pure L0 Yjs CRDT)', () => {
       overDoc.destroy();
     }
   });
+
+  it('tracks audio track EndTicks in AudioDurationExcessTicks so trimming an over-cap music/SFX track is recognized as recovery (F-4)', () => {
+    const base = makeAudioFixture();
+    base.Audio.BeatsById = {};
+    base.Audio.NarrationLinesById = {};
+    base.Audio.LineMetaById = {};
+    base.Audio.AudioTracksById = {
+      'track-music': {
+        TrackID: 'track-music',
+        OrderKey: GenerateOrderKeyBetween(),
+        Kind: 'music',
+        Label: 'ICF Ambient Bed',
+        StartTicks: 0,
+        DurationTicks: 600_000,
+      },
+    };
+
+    const overDoc = new Y.Doc();
+    try {
+      expect(WriteMediaProjectToYDoc(overDoc, base)).toBe(true);
+      // Simulate merged state where track duration exceeds the 900s cap (7,200,000 ticks = 2h)
+      overDoc.getMap<string>(MEDIA_YJS_MAP_NAMES.AudioTracksById).set(
+        'track-music',
+        JSON.stringify({ ...base.Audio.AudioTracksById['track-music'], DurationTicks: 7_200_000 }),
+      );
+      expect(ValidateMediaYDocState(overDoc).Valid).toBe(false);
+
+      // Trimming the music track from 7200s to 1200s reduces AudioDurationExcessTicks -> valid recovery step
+      const partialTrimDoc = new Y.Doc();
+      Y.applyUpdate(partialTrimDoc, Y.encodeStateAsUpdate(overDoc));
+      partialTrimDoc.getMap<string>(MEDIA_YJS_MAP_NAMES.AudioTracksById).set(
+        'track-music',
+        JSON.stringify({ ...base.Audio.AudioTracksById['track-music'], DurationTicks: 1_200_000 }),
+      );
+      expect(EvaluateMediaYDocRecovery(overDoc, partialTrimDoc).IsRecovery).toBe(true);
+      partialTrimDoc.destroy();
+
+      // Renaming the over-cap track without reducing duration is NOT recovery
+      const renameDoc = new Y.Doc();
+      Y.applyUpdate(renameDoc, Y.encodeStateAsUpdate(overDoc));
+      renameDoc.getMap<string>(MEDIA_YJS_MAP_NAMES.AudioTracksById).set(
+        'track-music',
+        JSON.stringify({ ...base.Audio.AudioTracksById['track-music'], Label: 'Renamed', DurationTicks: 7_200_000 }),
+      );
+      expect(EvaluateMediaYDocRecovery(overDoc, renameDoc).IsRecovery).toBe(false);
+      renameDoc.destroy();
+    } finally {
+      overDoc.destroy();
+    }
+  });
 });

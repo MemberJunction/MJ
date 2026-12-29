@@ -1482,4 +1482,124 @@ describe('Per-beat SlottedBeatModuleSpec and Video Studio Brand Kit Policy', () 
     expect(reorderedReimport.Video.BeatsById['b1#2'].SlotValues).toEqual({ headline: 'First Headline' });
     expect(reorderedReimport.Video.BeatsById['b1#2'].Notes).toBe('Note on first b1');
   });
+
+  it('preserves exact sub-millisecond timing across unedited VideoGenerationSpec 1.0 round-trip and recomputes on edit (F-6)', () => {
+    const base = createIcfVideoGenerationSpec();
+    const fractionalSpec: VideoGenerationSpec = {
+      ...base,
+      Status: 'Storyboarded',
+      Output: undefined,
+      Film: {
+        ...base.Film,
+        DurationSeconds: 10.0004,
+      },
+      Beats: [
+        {
+          ...base.Beats[0],
+          Key: 'b1',
+          Label: 'Opening Third',
+          StartSeconds: 0,
+          EndSeconds: 3.33333,
+          NarrationKey: 'l1',
+        },
+        {
+          ...base.Beats[1],
+          Key: 'b2',
+          Label: 'Middle Third',
+          StartSeconds: 3.33333,
+          EndSeconds: 6.66667,
+          NarrationKey: 'l2',
+        },
+        {
+          ...base.Beats[2],
+          Key: 'b3',
+          Label: 'Closing Third',
+          StartSeconds: 6.66667,
+          EndSeconds: 10.0004,
+          NarrationKey: undefined,
+        },
+      ],
+      Audio: {
+        ...base.Audio,
+        Narration: {
+          Enabled: true,
+          VoiceID: 'voice-icf-claire',
+          Provider: 'ElevenLabs',
+          Script: [
+            {
+              Key: 'l1',
+              BeatKey: 'b1',
+              Text: 'ICF Q3 fractional timing check.',
+              StartSeconds: 0.12345,
+              DurationSeconds: 2.98765,
+              PauseBeforeSeconds: 0.12345,
+              PauseAfterSeconds: 0.11111,
+            },
+            {
+              Key: 'l2',
+              BeatKey: 'b2',
+              Text: 'Second beat narration by Claire Dubois.',
+              StartSeconds: 3.45678,
+              DurationSeconds: 3.12345,
+            },
+          ],
+        },
+        Music: {
+          Synthesized: { Mood: 'Calm', Bpm: 118, Key: 'C' },
+          BeatGrid: [0, 0.508474576, 1.016949153, 1.525423729, 2.033898305],
+          GainDb: -16,
+        },
+        Cues: [
+          {
+            Key: 'cue-subms',
+            Kind: 'Sfx',
+            Synth: 'Tick',
+            BeatKey: 'b2',
+            TimestampSeconds: 4.56789,
+            DurationSeconds: 0.87654,
+            GainDb: -8,
+          },
+        ],
+        Captions: 'Sidecar',
+      },
+      Review: { Gates: [], Rounds: [] },
+    };
+
+    expect(ValidateVideoGenerationSpec(fractionalSpec).Errors).toEqual([]);
+
+    // 1. Unedited round-trip through MediaProjectSpec AND Yjs preserves every sub-ms value verbatim
+    const mediaSpec = VideoGenerationSpecToMediaProjectSpec(fractionalSpec);
+    expect(ValidateMediaProjectSpec(mediaSpec).Valid).toBe(true);
+    const yjsRoundTrip = ValidateMediaProjectYjsRoundTrip(mediaSpec);
+    expect(yjsRoundTrip.Written).toBe(true);
+
+    const exported = MediaProjectSpecToVideoGenerationSpec(yjsRoundTrip.RoundTrippedSpec as VideoMediaProjectSpec);
+    expect(exported).toEqual(fractionalSpec);
+    expect(exported.Film.DurationSeconds).toBe(10.0004);
+    expect(exported.Beats[0].EndSeconds).toBe(3.33333);
+    expect(exported.Audio.Narration?.Script[0].DurationSeconds).toBe(2.98765);
+    expect(exported.Audio.Music?.BeatGrid).toEqual([0, 0.508474576, 1.016949153, 1.525423729, 2.033898305]);
+    expect(exported.Audio.Cues[0].TimestampSeconds).toBe(4.56789);
+    expect(exported.Audio.Cues[0].DurationSeconds).toBe(0.87654);
+
+    // 2. Editing BeatGridTicks invalidates preserved BeatGrid and exports recomputed ticks
+    const editedMusic = structuredClone(mediaSpec);
+    editedMusic.Video.AudioTracksById['music-bed'].BeatGridTicks = [0, 500, 1000];
+    const exportedMusicEdit = MediaProjectSpecToVideoGenerationSpec(editedMusic);
+    expect(exportedMusicEdit.Audio.Music?.BeatGrid).toEqual([0, 0.5, 1]);
+
+    // 3. Editing Cue DurationTicks invalidates preserved Cue DurationSeconds
+    const editedCue = structuredClone(mediaSpec);
+    editedCue.Video.AudioTracksById['cue:cue-subms'].DurationTicks = 1200;
+    const exportedCueEdit = MediaProjectSpecToVideoGenerationSpec(editedCue);
+    expect(exportedCueEdit.Audio.Cues[0].DurationSeconds).toBe(1.2);
+    expect(exportedCueEdit.Audio.Cues[0].TimestampSeconds).toBe(4.56789);
+
+    // 4. Editing a beat duration invalidates TimelineFingerprint and recomputes from ticks
+    const editedBeat = structuredClone(mediaSpec);
+    editedBeat.Video.BeatsById['b1'].DurationTicks = 4_000;
+    const exportedBeatEdit = MediaProjectSpecToVideoGenerationSpec(editedBeat);
+    expect(exportedBeatEdit.Beats[0].EndSeconds).toBe(4);
+    expect(exportedBeatEdit.Audio.Narration?.Script[0].DurationSeconds).toBe(2.988);
+  });
 });
