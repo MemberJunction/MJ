@@ -249,6 +249,8 @@ describe('ERD Diagram-Core Adapter & Layout Routing (PR2-S03)', () => {
                 id: MEMBER_ID_UPPER,
                 name: 'ICF Members',
                 schemaName: 'icf',
+                // Simulate nullable SQL Entity.Description returning null at runtime
+                description: null as unknown as string,
                 fields: [
                     { id: '11111111-1111-4111-8111-111111111111', name: 'ID', type: 'uniqueidentifier', isPrimaryKey: true, allowsNull: false },
                     { id: '11111111-1111-4111-8111-111111111112', name: 'CredentialLevel', type: 'nvarchar(100)', isPrimaryKey: false, allowsNull: false },
