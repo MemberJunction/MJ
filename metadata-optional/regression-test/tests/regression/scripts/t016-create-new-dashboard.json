@@ -3,31 +3,54 @@
   "AppBuildHash": "",
   "AppVersion": "",
   "GoalHash": "43c2f29b",
-  "RecordedAt": "2026-11-23T00:42:16.002Z",
+  "RecordedAt": "2026-12-26T22:48:39.002Z",
   "Viewport": {
     "Width": 1280,
     "Height": 720
   },
-  "Variables": [
-    "authUsername",
-    "authPassword"
-  ],
+  "Variables": [],
   "Steps": [
     {
-      "Instruction": "The goal instructions state: 'Open the application switcher dropdown next to the logo (NOT the Ctrl+K search box) and choose the 'Dashboards' application'. Element [1] is 'Switch application \u2014 current",
-      "UrlBefore": "http://localhost:4200/",
+      "Instruction": "Dismiss the 'Welcome to MemberJunction' tour modal by clicking 'Not now'.",
+      "UrlBefore": "http://localhost:4200/app/home/Home",
       "Action": {
         "Method": "click",
         "Button": "left",
         "ClickCount": 1,
         "Target": {
           "Role": "button",
-          "Name": "Switch application \u2014 current: Home",
+          "Name": "Not now",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/mj-tour-host[1]/mj-tour-overlay-presenter[1]/div[2]/div[1]/mj-tour-modal-step[1]/div[1]/div[2]/div[2]/button[2]",
+          "Scope": "dialog:Welcome to MemberJunction",
+          "BoundingBox": {
+            "XMin": 604,
+            "YMin": 461,
+            "XMax": 692,
+            "YMax": 505
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/home/Home"
+      }
+    },
+    {
+      "Instruction": "The welcome modal is dismissed. I will now click the application switcher dropdown button next to the logo to find and open the 'Dashboards' application.",
+      "UrlBefore": "http://localhost:4200/app/home/Home",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Switch application — current: Home",
           "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-switcher[1]/div[1]/div[1]",
           "BoundingBox": {
             "XMin": 62,
             "YMin": 12,
-            "XMax": 168,
+            "XMax": 172,
             "YMax": 48
           }
         }
@@ -35,14 +58,11 @@
       "Precondition": {
         "WaitForTarget": true,
         "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/"
-      },
-      "Postcondition": {
         "UrlPattern": "http://localhost:4200/app/home/Home"
       }
     },
     {
-      "Instruction": "The application switcher dialog is open. I need to select the 'Dashboards' application.",
+      "Instruction": "The application launcher modal is open, and 'Dashboards' is visible as link [13]. I will click it to open the Dashboards application.",
       "UrlBefore": "http://localhost:4200/app/home/Home",
       "Action": {
         "Method": "click",
@@ -51,13 +71,13 @@
         "Target": {
           "Role": "link",
           "Name": "Dashboards",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-switcher[1]/div[1]/dialog[1]/div[2]/div[2]/div[4]",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-switcher[1]/div[1]/dialog[1]/div[2]/div[2]/div[8]",
           "Scope": "group:All applications",
           "BoundingBox": {
-            "XMin": 217,
-            "YMin": 289,
-            "XMax": 492,
-            "YMax": 367
+            "XMin": 502,
+            "YMin": 379,
+            "XMax": 778,
+            "YMax": 458
           }
         }
       },
@@ -71,7 +91,7 @@
       }
     },
     {
-      "Instruction": "I am in the Dashboards app Library page. Now I need to click the '+ New' button and select 'Dashboard'. Element [19] is '+ New'.",
+      "Instruction": "The Dashboards Library page has loaded. I will click the '+ New' button ([23]) to open the menu and choose 'Dashboard'.",
       "UrlBefore": "http://localhost:4200/app/dashboards/Library",
       "Action": {
         "Method": "click",
@@ -96,7 +116,7 @@
       }
     },
     {
-      "Instruction": "The '+ New' dropdown is open. I will click 'Dashboard' (element index 20).",
+      "Instruction": "The '+ New' dropdown menu is open, showing 'Dashboard' as [24]. I will click it to open the 'New dashboard' dialog.",
       "UrlBefore": "http://localhost:4200/app/dashboards/Library",
       "Action": {
         "Method": "click",
@@ -121,7 +141,7 @@
       }
     },
     {
-      "Instruction": "The 'New dashboard' dialog is open. I will type 'Regression Test Dashboard' into the name field (element [23]) and then click the 'Create' button (element index inside dialog, or click via text/box).",
+      "Instruction": "The 'New dashboard' dialog is open and the 'Name this dashboard' textbox ([34]) is focused. I will type 'Regression Test Dashboard' into it.",
       "UrlBefore": "http://localhost:4200/app/dashboards/Library",
       "Action": {
         "Method": "type",
@@ -133,10 +153,10 @@
           "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-dashboard-browser-resource[1]/mj-dashboard-name-dialog[1]/mj-dialog[1]/div[1]/div[1]/div[2]/label[1]/input[1]",
           "Scope": "dialog:New dashboard",
           "BoundingBox": {
-            "XMin": 462,
-            "YMin": 347,
-            "XMax": 818,
-            "YMax": 386
+            "XMin": 460,
+            "YMin": 348,
+            "XMax": 820,
+            "YMax": 387
           }
         }
       },
@@ -147,19 +167,54 @@
       }
     },
     {
-      "Instruction": "The 'New dashboard' dialog is open. I will type 'Regression Test Dashboard' into the name field (element [23]) and then click the 'Create' button (element index inside dialog, or click via text/box).",
+      "Instruction": "The dashboard name 'Regression Test Dashboard' is entered and the 'Create' button ([35]) is enabled. I will click 'Create' to save the dashboard.",
       "UrlBefore": "http://localhost:4200/app/dashboards/Library",
       "Action": {
         "Method": "click",
         "Button": "left",
         "ClickCount": 1,
         "Target": {
-          "Selector": "button:has-text(\"Create\")"
+          "Role": "button",
+          "Name": "Create",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-dashboard-browser-resource[1]/mj-dashboard-name-dialog[1]/mj-dialog[1]/div[1]/div[1]/mj-dialog-actions[1]/div[1]/button[1]",
+          "Scope": "dialog:New dashboard",
+          "BoundingBox": {
+            "XMin": 460,
+            "YMin": 424,
+            "XMax": 551,
+            "YMax": 468
+          }
         }
       },
       "Precondition": {
         "WaitForTarget": true,
-        "ReadyBeacon": false
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/dashboards/Library"
+      }
+    },
+    {
+      "Instruction": "The 'Regression Test Dashboard' has been created and opened in edit mode. I will click 'Cancel' ([18]) in its header to return to view mode.",
+      "UrlBefore": "http://localhost:4200/app/dashboards/dashboard/{uuid}",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Cancel",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-dashboard-resource[1]/div[1]/as-split[1]/as-split-area[1]/mj-dashboard-editor[1]/header[1]/div[2]/button[6]",
+          "BoundingBox": {
+            "XMin": 1176,
+            "YMin": 90,
+            "XMax": 1248,
+            "YMax": 124
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/dashboards/dashboard/{uuid}"
       }
     }
   ],

@@ -20,6 +20,14 @@ function asSpec(r: ReturnType<typeof UnitEdits.ApplyUnitEdits>, version: number)
 }
 
 describe('unit editing', () => {
+  it('preserves a quantile grid through a unit edit and refuses a duplicate level', () => {
+    const quantileForm: UnitEditForm = { ...form, TaskKind: 'quantile', Quantiles: [0.1, 0.9] };
+    const v1 = asSpec(UnitEdits.ApplyUnitEdits(null, quantileForm), 1);
+    const keep = UnitEdits.ApplyUnitEdits(v1, UnitEdits.UnitEditFormFrom(v1));
+    expect(keep.Ok && keep.Draft.TaskType).toEqual({ kind: 'quantile', quantiles: [0.1, 0.9] });
+    expect(UnitEdits.ApplyUnitEdits(v1, { ...quantileForm, Quantiles: [0.1, 0.1] }).Ok).toBe(false);
+  });
+
   it('builds version 1 with label version 1 and the adverse class as an index into the class order', () => {
     const r = UnitEdits.ApplyUnitEdits(null, form);
     if (!r.Ok) throw new Error(r.Error);

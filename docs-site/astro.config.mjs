@@ -1,10 +1,11 @@
 // @ts-check
-import { existsSync } from 'node:fs';
+import { existsSync, readdirSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { defineConfig } from 'astro/config';
 import starlight from '@astrojs/starlight';
 import { remarkMermaidToHtml } from './scripts/lib/remark-mermaid.mjs';
+import { labelFromSlug } from './scripts/lib/site-map.mjs';
 
 /**
  * Deploy-time knobs (set by .github/workflows/docs.yml):
@@ -51,6 +52,52 @@ const cliRefItems = existsSync(path.join(CONTENT_DIR, 'packages/MJCLI/index.md')
 const cosShowcaseItems = existsSync(path.join(REPO_ROOT, 'guides/CHIEF_OF_STAFF_GUIDE.md'))
   ? [{ label: 'Chief of Staff Showcase ↗', link: '/chief-of-staff/' }]
   : [];
+const capabilityItems = [
+  { label: 'Docs, Sheets & Slides', slug: 'capabilities/docs-sheets-slides', src: 'guides/DOCS_SLIDES_SHEETS_ARCHITECTURE.md' },
+  { label: 'Workflow Studio & Agent Manager', slug: 'capabilities/workflows-and-agent-manager', src: 'guides/WORKFLOWS_FOR_BUSINESS_USERS.md' },
+  { label: 'Diagramming Core', slug: 'capabilities/diagram-core', src: 'guides/DIAGRAM_CORE_GUIDE.md' },
+  { label: 'Unified Inbox & Connected Accounts', slug: 'capabilities/unified-inbox', src: 'guides/UNIFIED_INBOX_GUIDE.md' },
+]
+  .filter((doc) => existsSync(path.join(REPO_ROOT, doc.src)))
+  .map(({ label, slug }) => ({ label, slug }));
+
+/**
+ * Build the Guides sidebar entry so nested guide folders (e.g.
+ * `guides/testing-framework/`) appear as cleanly labeled collapsible groups
+ * without duplicating entries that Starlight's recursive autogenerate would
+ * otherwise emit twice.
+ */
+function buildGuideSidebar() {
+  const guidesRoot = path.join(CONTENT_DIR, 'guides');
+  if (!existsSync(guidesRoot)) {
+    return { label: 'Guides', collapsed: true, autogenerate: { directory: 'guides', collapsed: true } };
+  }
+  const entries = readdirSync(guidesRoot, { withFileTypes: true }).filter((entry) => !entry.name.startsWith('.'));
+  const nestedDirs = entries
+    .filter((entry) => entry.isDirectory())
+    .map((entry) => entry.name)
+    .sort((a, b) => a.localeCompare(b));
+  if (nestedDirs.length === 0) {
+    return { label: 'Guides', collapsed: true, autogenerate: { directory: 'guides', collapsed: true } };
+  }
+  const nestedGroups = nestedDirs.map((dir) => ({
+    label: labelFromSlug(dir),
+    collapsed: true,
+    autogenerate: { directory: `guides/${dir}`, collapsed: true },
+  }));
+  const topLevelSlugs = entries
+    .filter((entry) => entry.isFile() && /\.(md|mdx)$/i.test(entry.name) && entry.name !== 'bizapps.mdx' && entry.name !== 'bizapps.md')
+    .map((entry) => entry.name.replace(/\.(md|mdx)$/i, ''))
+    .sort((a, b) => (a === 'index' ? -1 : b === 'index' ? 1 : a.localeCompare(b)))
+    .map((stem) => ({
+      slug: stem === 'index' ? 'guides' : `guides/${stem}`,
+    }));
+  return {
+    label: 'Guides',
+    collapsed: true,
+    items: [...nestedGroups, ...topLevelSlugs],
+  };
+}
 
 export default defineConfig({
   site,
@@ -108,7 +155,8 @@ export default defineConfig({
         { label: 'Architecture', slug: 'architecture' },
         { label: 'Building Apps on MJ', slug: 'custom-apps' },
         ...bizAppsItems,
-        { label: 'Guides', collapsed: true, autogenerate: { directory: 'guides', collapsed: true } },
+        ...(capabilityItems.length > 0 ? [{ label: 'Platform Capabilities', items: capabilityItems }] : []),
+        buildGuideSidebar(),
         {
           label: 'AI & Agents',
           items: [

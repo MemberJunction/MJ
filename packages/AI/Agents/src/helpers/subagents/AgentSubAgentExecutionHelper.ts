@@ -24,7 +24,8 @@ import { AIEngine } from '@memberjunction/aiengine';
 import { IsVerboseLoggingEnabled, LogError, LogStatus } from '@memberjunction/core';
 import { UUIDsEqual } from '@memberjunction/global';
 import _ from 'lodash';
-import { AgentRunner } from '../../AgentRunner';
+import { AgentRunner } from '../../AgentRunner.js';
+import { DelegatedPIIScope } from '../AgentPIIScope.js';
 import type { PayloadChangeResultSummary } from '../../PayloadManager';
 import type { SubAgentConsultRecord } from '../../sub-agent-consult';
 import { FindActiveAgentRelationship } from '../../agent-relationship-lookup';
@@ -32,6 +33,10 @@ import { SafeResolveEffectiveAgentProperties } from '../AgentHelperResolver';
 import { AnswerNativeStepToolCall } from '../actions/NativeStepToolAnswer';
 import type { AgentRunContext } from '../AgentRunContext';
 import type { BaseAgentSubAgentHelper } from './BaseAgentSubAgentHelper';
+import {
+    IsPriorSubAgentContextMessage,
+    PrepareContextMessageForSubAgent,
+} from './SubAgentContextMessageHelper';
 import { ComputeSubAgentUpstreamDownstreamPaths } from './SubAgentPayloadPathHelper';
 
 /**
@@ -99,6 +104,7 @@ export class AgentSubAgentExecutionHelper {
 
         const history = params.conversationMessages
             .filter((m) => (m as AgentChatMessage).metadata?.volatileState !== true)
+            .filter((m) => !contextMessage || !IsPriorSubAgentContextMessage(m, contextMessage, subAgent.ID))
             .map((m) => this.CloneMessageForSubAgent(m));
 
         switch (messageMode) {
@@ -141,7 +147,9 @@ export class AgentSubAgentExecutionHelper {
         }
 
         if (contextMessage) {
-            messages.push(contextMessage);
+            messages.push(
+                PrepareContextMessageForSubAgent(contextMessage, subAgent.ID, (m) => this.CloneMessageForSubAgent(m))
+            );
         }
 
         if (consultQuestion) {
@@ -295,6 +303,8 @@ export class AgentSubAgentExecutionHelper {
             try {
                 result = await runner.RunAgent<SC, SR>({
                     agent: subAgent,
+                    ...DelegatedPIIScope(params, subAgent, resolvedConfig.configurationId, ctx.AgentRun?.ID, ctx.AgentConfig),
+                    provider: params.provider ?? ctx.ActiveProvider,
                     conversationMessages: subAgentMessages,
                     contextUser: params.contextUser,
                     cancellationToken: params.cancellationToken,
@@ -322,6 +332,7 @@ export class AgentSubAgentExecutionHelper {
                         ...templateParameters,
                     },
                     TrustReservedRunData: params.TrustReservedRunData,
+                    ...(params.clientToolOwnerUser ? { clientToolOwnerUser: params.clientToolOwnerUser } : {}),
                     context: subAgentContext,
                     verbose: params.verbose,
                     treeBudget: ctx.Hooks.EnsureTreeBudget(params),

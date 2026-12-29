@@ -1,0 +1,26 @@
+{
+  "primaryKey": {
+    "ID": "AD776974-8C0A-4304-9400-0E4571C44607"
+  },
+  "fields": {
+    "Name": "Queries Search"
+  },
+  "relatedEntities": {
+    "MJ: Template Params": [
+      {
+        "primaryKey": {
+          "ID": "150BF84F-24BF-409F-8DD1-8F8AB393D61C"
+        },
+        "fields": {
+          "TemplateID": "@parent:ID",
+          "Name": "QueryFields",
+          "Description": "Query fields belonging to this query, used to index field names and descriptions for search.",
+          "Type": "Entity",
+          "IsRequired": false,
+          "EntityID": "@lookup:MJ: Entities.Name=MJ: Query Fields",
+          "LinkedParameterField": "QueryID"
+        }
+      }
+    ]
+  }
+}

@@ -93,7 +93,8 @@ export class MJArtifactSlideoverComponent extends BaseAngularComponent implement
   /** Closes the active slideover when the user presses `Escape`. */
   @HostListener('document:keydown.escape', ['$event'])
   public OnEscapeKey(event: Event): void {
-    if (!this.State.IsOpen) {
+    // Escape belongs to an open menu or nested dialog before it belongs to the drawer.
+    if (!this.State.IsOpen || event.defaultPrevented || (event.target instanceof Element && event.target.closest('.cdk-overlay-container'))) {
       return;
     }
     event.preventDefault();

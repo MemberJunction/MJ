@@ -10,6 +10,7 @@ import {
     ViewContainerRef,
     QueryList,
     ElementRef,
+    Optional,
     ChangeDetectorRef,
     ApplicationRef,
     Injector,
@@ -21,10 +22,19 @@ import {
 } from '@angular/core';
 import { Subject } from 'rxjs';
 import { takeUntil } from 'rxjs/operators';
-import { GetLocalTimeZone, Metadata, PropertyResolutionContext, PropertyValue, RunView } from '@memberjunction/core';
-import { MJGlobal, UUIDsEqual, EscapeHTML } from '@memberjunction/global';
+import { CompositeKey, EntityInfo, GetLocalTimeZone, Metadata, PropertyResolutionContext, PropertyValue, RunView } from '@memberjunction/core';
+import { MJGlobal, UUIDsEqual, UUIDSet, EscapeHTML } from '@memberjunction/global';
 import { BaseAngularComponent } from '@memberjunction/ng-base-types';
 import { DashboardEngine, MJDashboardEntity, MJDashboardPartTypeEntity, MJDashboardCategoryEntity } from '@memberjunction/core-entities';
+import { MJAnnouncerService } from '@memberjunction/ng-ui-components';
+import {
+    BuildBoundRecordPropertyValues,
+    GetDashboardBoundEntityName,
+    IsEntityBoundDashboard,
+    ResolveBoundCompositeKey,
+    ValidateDashboardConfig,
+} from '@memberjunction/dashboards-core';
+import { MJ_VISITED_DASHBOARD_IDS } from '@memberjunction/ng-data-viewer';
 import type { WidgetSurface } from '@memberjunction/interactive-component-types';
 import { BreadcrumbNavigateEvent } from '../breadcrumb/dashboard-breadcrumb.component';
 import { ResolvedLayoutConfig } from 'golden-layout';
@@ -37,6 +47,7 @@ import {
     LayoutChangedEvent,
     DashboardNavRequestEvent,
     CreateDefaultDashboardConfig,
+    DEFAULT_DASHBOARD_SETTINGS,
     GeneratePanelId,
     ExtractPanelsFromLayout,
     FindPanelInLayout,
@@ -165,7 +176,19 @@ const LAYOUT_CONTAINER_SIZE_TIMEOUT_MS = 10_000;
 /** Time a layout build waits after its parts are created, before its final size update. */
 const LAYOUT_SETTLE_DELAY_MS = 100;
 /** Viewport width threshold (px) below which Card Grid switches to single-column touch-friendly mode. */
-const CARD_GRID_MOBILE_BREAKPOINT_PX = 768;
+const CARD_GRID_MOBILE_BREAKPOINT_PX = 768; // Viewport width threshold for full-page mobile stacking
+const COMPACT_CARD_GRID_MOBILE_BREAKPOINT_PX = 560; // Container width threshold below which CompactEmbedded Card Grid stacks to 1 column
+const BOUND_PICKER_DEBOUNCE_MS = 220; // Debounce delay before issuing RunView autocomplete queries in the Entity Record Picker
+const BOUND_PICKER_MAX_RESULTS = 25; // Maximum autocomplete candidates returned per Entity Record Picker lookup
+
+/** Lightweight autocomplete option displayed inside the generic Entity Record Picker bar. */
+export interface BoundRecordPickerOption {
+    readonly Key: CompositeKey;
+    readonly KeySegment: string;
+    readonly Label: string;
+    readonly Subtitle: string;
+    readonly RawRecord: Record<string, unknown>;
+}
 
 /**
  * Main dashboard viewer component.
@@ -182,6 +205,9 @@ const CARD_GRID_MOBILE_BREAKPOINT_PX = 768;
     encapsulation: ViewEncapsulation.None
 })
 export class DashboardViewerComponent extends BaseAngularComponent implements OnDestroy {
+    /** Reorder announcements share one key, so a newer one replaces an older one still waiting to be read. */
+    private static readonly CARD_GRID_REORDER_ANNOUNCEMENT_KEY = 'card-grid-reorder';
+
     // ========================================
     // Inputs
     // ========================================
@@ -252,7 +278,11 @@ export class DashboardViewerComponent extends BaseAngularComponent implements On
                 this.CancelActiveCardGridResize();
                 this.clearCatalogDragState();
             }
-            if (this._glService) {
+            if (value && this.layoutDeferredForBoundPick && this.config) {
+                this.layoutDeferredForBoundPick = false;
+                const nextGen = ++this._layoutInitGeneration;
+                void this.initializeLayout(nextGen, false);
+            } else if (this._glService) {
                 this.updatePanelEditModes();
             } else {
                 this.updateCardGridChildEditModes();
@@ -437,13 +467,124 @@ export class DashboardViewerComponent extends BaseAngularComponent implements On
     @Input()
     set Properties(value: Record<string, PropertyValue> | null) {
         this._hostProperties = value;
-        this.propertyResolver?.SetHostValues(value);
+        this.propertyResolver?.SetHostValues(this.computeEffectiveHostPropertyValues());
         this.pushPropertyContexts();
     }
     get Properties(): Record<string, PropertyValue> | null {
         return this._hostProperties;
     }
     private _hostProperties: Record<string, PropertyValue> | null = null;
+
+    /**
+     * Primary key (`CompositeKey` or compact URL key segment) supplied by an embedded host
+     * (such as Grid Row Expansion or an Entity Form) for an entity-bound Record Dashboard.
+     * When supplied, the generic Entity Record Picker bar is hidden and bound property values
+     * are pushed to every part immediately.
+     */
+    @Input()
+    set BoundRecordKey(value: CompositeKey | string | null) {
+        const prevSig = this.boundKeySignature(this._boundRecordKey);
+        const nextSig = this.boundKeySignature(value);
+        if (prevSig === nextSig) {
+            return;
+        }
+        this._boundRecordKey = value ?? null;
+        if (!nextSig) {
+            this._boundRecord = null;
+        } else if (this._boundRecord !== null) {
+            const recordCameFromPick = this._boundRecord === this.PickedBoundRecord;
+            if (recordCameFromPick) {
+                if (nextSig.toLowerCase() !== this.boundKeySignature(this.PickedBoundRecordKey).toLowerCase()) {
+                    this._boundRecord = null;
+                }
+            } else if (this.BoundEntityInfo) {
+                const recordKey = ResolveBoundCompositeKey(this.BoundEntityInfo, this._boundRecord);
+                const recordSig = this.boundKeySignature(recordKey);
+                if (recordSig && recordSig.toLowerCase() !== nextSig.toLowerCase()) {
+                    this._boundRecord = null;
+                }
+            }
+        }
+        this.onBoundRecordInputChanged();
+    }
+    get BoundRecordKey(): CompositeKey | string | null {
+        return this._boundRecordKey;
+    }
+    private _boundRecordKey: CompositeKey | string | null = null;
+
+    /**
+     * Optional pre-loaded record object supplied by an embedded host alongside (or instead of)
+     * `BoundRecordKey`. Populates PK fields plus `@record.<Field>` values with zero extra roundtrip.
+     */
+    @Input()
+    set BoundRecord(value: Record<string, unknown> | null) {
+        if (value === this._boundRecord) return;
+        this._boundRecord = value ?? null;
+        this.onBoundRecordInputChanged();
+    }
+    get BoundRecord(): Record<string, unknown> | null {
+        return this._boundRecord;
+    }
+    private _boundRecord: Record<string, unknown> | null = null;
+
+    /**
+     * Enables compact embedded chrome (hides breadcrumb/toolbar, removes full-height scroll lock
+     * on Card Grid so side-by-side Bento panels flow cleanly inside Grid Row Expansion panels, and
+     * gives Golden Layout an explicit embedded height).
+     */
+    /**
+     * When `true` (default on full-page tabs), an entity-bound dashboard keeps the generic Entity
+     * Record Picker visible even when an initial `BoundRecordKey` arrives from the URL so the user
+     * can switch records freely. Embedded hosts (such as Grid Row Expansion) set this to `false`.
+     */
+    @Input() AllowRecordPicker = true;
+
+    @Input()
+    set CompactEmbedded(value: boolean) {
+        const next = Boolean(value);
+        if (next === this._compactEmbedded) return;
+        this._compactEmbedded = next;
+        this.syncCompactResizeObserver();
+        this.updateMobileCardGridState();
+        this.cdr.markForCheck();
+    }
+    get CompactEmbedded(): boolean {
+        return this._compactEmbedded;
+    }
+    private _compactEmbedded = false;
+
+    /** Active ancestor dashboard IDs propagated to nested parts to guard against recursive dashboard cycles. */
+    @Input() VisitedDashboardIds: readonly string[] = [];
+
+    /** Emitted when the user selects or clears a record in the generic Entity Record Picker bar. */
+    @Output() BoundRecordKeyChange = new EventEmitter<string | null>();
+
+    // Generic Entity Record Picker state (used when an entity-bound dashboard is opened directly without host binding)
+    public PickerSearchText = '';
+    public PickerDropdownOpen = false;
+    public PickerLoading = false;
+    public PickerError: string | null = null;
+    public PickerOptions: BoundRecordPickerOption[] = [];
+    public PickerActiveIndex = -1;
+    public PickedBoundRecordKey: CompositeKey | null = null;
+    public PickedBoundRecord: Record<string, unknown> | null = null;
+    public PickedBoundRecordLabel = '';
+
+    private static nextPickerInstanceId = 0;
+    public readonly PickerInstanceId = ++DashboardViewerComponent.nextPickerInstanceId;
+    public get PickerListboxId(): string {
+        return `bound-record-picker-listbox-${this.PickerInstanceId}`;
+    }
+    public PickerOptionId(index: number): string {
+        return `bound-record-opt-${this.PickerInstanceId}-${index}`;
+    }
+
+    private pickerDebounceTimer: ReturnType<typeof setTimeout> | null = null;
+    private compactResizeObserver: ResizeObserver | null = null;
+    private documentClickListener: ((event: MouseEvent) => void) | null = null;
+    private pickerSearchGeneration = 0;
+    private boundLabelGeneration = 0;
+    private layoutDeferredForBoundPick = false;
 
     /** Works out the dashboard's property values: host, then wired events, then defaults. */
     private propertyResolver: DashboardPropertyResolver | null = null;
@@ -456,11 +597,93 @@ export class DashboardViewerComponent extends BaseAngularComponent implements On
      * Auto-hides when showToolbar=false OR when all toolbar elements are disabled
      */
     public get ShouldShowToolbar(): boolean {
-        if (!this._showToolbar) {
+        if (this._compactEmbedded || !this._showToolbar) {
             return false;
         }
         // If all elements are hidden, hide the toolbar entirely
         return this.ShowBreadcrumb || this.ShowOpenInTabButton || this.ShowEditButton;
+    }
+
+    /** Trimmed `BoundEntityName` declared on the active dashboard config, or `null` when standalone. */
+    public get BoundEntityName(): string | null {
+        return GetDashboardBoundEntityName(this.config);
+    }
+
+    /** Resolved `EntityInfo` for `BoundEntityName` via `this.ProviderToUse`, or `null`. */
+    public get BoundEntityInfo(): EntityInfo | null {
+        const entityName = this.BoundEntityName;
+        if (!entityName) return null;
+        return this.ProviderToUse?.EntityByName?.(entityName) ?? null;
+    }
+
+    /** Display name for the bound entity shown in the Record Picker bar and empty state. */
+    public get BoundEntityDisplayName(): string {
+        return this.BoundEntityInfo?.DisplayNameOrName || this.BoundEntityName || 'Record';
+    }
+
+    /** Font Awesome icon class for the bound entity. */
+    public get BoundEntityIcon(): string {
+        const raw = this.BoundEntityInfo?.Icon?.trim();
+        if (!raw) return 'fa-solid fa-database';
+        return /fa-(solid|regular|brands|light|thin|duotone)/.test(raw) ? raw : `fa-solid ${raw}`;
+    }
+
+    /** True when the active dashboard config declares a non-empty `BoundEntityName`. */
+    public get IsEntityBound(): boolean {
+        return IsEntityBoundDashboard(this.config);
+    }
+
+    /** True when an embedded host supplied either `BoundRecordKey` or `BoundRecord`. */
+    public get HasHostBoundRecord(): boolean {
+        if (this._boundRecord !== null) return true;
+        if (this._boundRecordKey === null) return false;
+        if (typeof this._boundRecordKey === 'string') {
+            return this._boundRecordKey.trim().length > 0;
+        }
+        return (this._boundRecordKey.KeyValuePairs?.length ?? 0) > 0;
+    }
+
+    /**
+     * True when the generic Entity Record Picker bar should be shown: the dashboard is entity-bound,
+     * opened directly (neither `BoundRecordKey` nor `BoundRecord` was supplied by a host), and not
+     * running in `CompactEmbedded` mode.
+     */
+    public get ShowBoundRecordPicker(): boolean {
+        return this.IsEntityBound && !this._compactEmbedded && this.AllowRecordPicker;
+    }
+
+    /** True when a bound record context is currently available (from host OR user picker selection). */
+    public get HasEffectiveBoundRecord(): boolean {
+        return this.HasHostBoundRecord || this.PickedBoundRecordKey !== null || this.PickedBoundRecord !== null;
+    }
+
+    /**
+     * True when an entity-bound dashboard is opened directly in view mode without a selected record yet:
+     * renders a clean empty-state prompt instead of unparameterized/broken parts.
+     */
+    public get ShowAwaitingBoundRecordState(): boolean {
+        return this.IsEntityBound && !this.HasEffectiveBoundRecord && !this.IsEditing;
+    }
+
+    /** Effective ancestor dashboard IDs including this dashboard's own ID for nested cycle protection. */
+    public get EffectiveVisitedDashboardIds(): string[] {
+        const parentVisited = typeof this.injector?.get === 'function'
+            ? (this.injector.get(MJ_VISITED_DASHBOARD_IDS, null, { optional: true }) ?? [])
+            : [];
+        const seen = new UUIDSet();
+        const merged: string[] = [];
+        const candidates = [...parentVisited, ...(this.VisitedDashboardIds ?? [])];
+        if (this._dashboard?.ID) {
+            candidates.push(this._dashboard.ID);
+        }
+        for (const id of candidates) {
+            const trimmed = id?.trim();
+            if (trimmed && !seen.Has(trimmed)) {
+                seen.Add(trimmed);
+                merged.push(trimmed);
+            }
+        }
+        return merged;
     }
 
     /** @deprecated Use {@link ShouldShowToolbar}. */
@@ -730,7 +953,9 @@ export class DashboardViewerComponent extends BaseAngularComponent implements On
         private readonly cdr: ChangeDetectorRef,
         private readonly appRef: ApplicationRef,
         private readonly injector: Injector,
-        private readonly environmentInjector: EnvironmentInjector
+        private readonly environmentInjector: EnvironmentInjector,
+        @Optional() private readonly announcer?: MJAnnouncerService,
+        @Optional() private readonly elementRef?: ElementRef<HTMLElement>
     ) {
         super();
         // Store the promise so layout initialization can wait for it
@@ -743,10 +968,19 @@ export class DashboardViewerComponent extends BaseAngularComponent implements On
     // ========================================
 
     ngOnDestroy(): void {
+        if (this.pickerDebounceTimer) {
+            clearTimeout(this.pickerDebounceTimer);
+            this.pickerDebounceTimer = null;
+        }
+        this.detachPickerDocumentClickListener();
+        this.teardownCompactResizeObserver();
+        this.pickerSearchGeneration++;
+        this.boundLabelGeneration++;
         this.pendingCardMoveFocus = null;
         this.CancelActiveCardGridDrag();
         this.CancelActiveCardGridResize();
         this.clearCatalogDragState();
+        this.detachActiveInteractionListeners();
         this._destroy$.next();
         this._destroy$.complete();
         const generation = this._layoutInitGeneration;
@@ -1021,15 +1255,52 @@ export class DashboardViewerComponent extends BaseAngularComponent implements On
      * parts so they take the new properties, marks the dashboard changed and emits a `settings` change.
      * The save checks the mappings and wires against them.
      */
-    public async SetPropertiesAndWires(properties: DashboardProperty[], wires: DashboardWire[]): Promise<void> {
+    /** Returns the trimmed `BoundEntityName` on the active dashboard config, or `null`. */
+    public GetBoundEntityName(): string | null {
+        return GetDashboardBoundEntityName(this.config);
+    }
+
+    public async SetPropertiesAndWires(
+        properties: DashboardProperty[],
+        wires: DashboardWire[],
+        boundEntityName?: string | null,
+    ): Promise<void> {
         if (!this.config) return;
         const layout = this._glService?.getLayoutConfig();
         if (layout) this.config.layout = layout;
         setOrRemoveList(this.config, 'Properties', properties);
         setOrRemoveList(this.config, 'Wires', wires);
+        let boundEntityChanged = false;
+        if (boundEntityName !== undefined) {
+            const prevBound = (GetDashboardBoundEntityName(this.config) ?? '').toLowerCase();
+            const trimmed = (boundEntityName ?? '').trim();
+            const nextBound = trimmed.toLowerCase();
+            boundEntityChanged = prevBound !== nextBound;
+            if (trimmed.length > 0) {
+                this.config.BoundEntityName = trimmed;
+            } else {
+                delete this.config.BoundEntityName;
+            }
+            if ('boundEntityName' in (this.config as unknown as Record<string, unknown>)) {
+                delete (this.config as unknown as Record<string, unknown>)['boundEntityName'];
+            }
+            if (boundEntityChanged) {
+                const hadSelection = this.HasHostBoundRecord || this.PickedBoundRecordKey !== null || this.PickedBoundRecord !== null;
+                this._boundRecordKey = null;
+                this._boundRecord = null;
+                this.boundLabelGeneration++;
+                this.resetPickedBoundRecord(false);
+                if (hadSelection) {
+                    this.BoundRecordKeyChange.emit(null);
+                }
+            }
+        }
         this.propertyResolver = this.createPropertyResolver();
         try {
-            if (this.IsCardGridMode) {
+            if (boundEntityChanged && this.ShowAwaitingBoundRecordState) {
+                this.destroyLayout();
+                this.layoutDeferredForBoundPick = true;
+            } else if (this.IsCardGridMode) {
                 this.syncCardGridPropertyBindings();
             } else if (this._glService) {
                 await this.initializeLayout();
@@ -1283,6 +1554,11 @@ export class DashboardViewerComponent extends BaseAngularComponent implements On
             // Parse or create config
             this.config = this.parseOrCreateConfig();
             this._loadedConfigDetails = this._dashboard.UIConfigDetails ?? null;
+            this.resetPickedBoundRecord(false);
+            if (this.HasHostBoundRecord && this.ShowBoundRecordPicker) {
+                this.syncHostBoundPickerLabel();
+            }
+            this.layoutDeferredForBoundPick = false;
             this.propertyResolver = this.createPropertyResolver();
 
             // Wait for part types to be loaded before initializing layout
@@ -1293,6 +1569,17 @@ export class DashboardViewerComponent extends BaseAngularComponent implements On
             }
 
             if (generation !== this._layoutInitGeneration) {
+                return;
+            }
+
+            if (this.ShowAwaitingBoundRecordState) {
+                // Defer mounting parts until the user picks a record in the generic Entity Record Picker
+                this.destroyLayout();
+                this.layoutDeferredForBoundPick = true;
+                this.emitLayoutLifecycle('ready');
+                this.LayoutReady.emit();
+                this.resolveLayoutReady(generation);
+                this.cdr.markForCheck();
                 return;
             }
 
@@ -1314,10 +1601,21 @@ export class DashboardViewerComponent extends BaseAngularComponent implements On
         try {
             const parsed = JSON.parse(this._dashboard.UIConfigDetails);
 
-            // Validate it has the expected structure (layout or card-grid mode + settings)
-            if ((parsed.layout !== undefined || parsed.layoutMode === 'card-grid') && parsed.settings) {
+            // Validate it has the expected structure (layout or card-grid mode; default settings if omitted)
+            if (parsed && typeof parsed === 'object' && (parsed.layout !== undefined || parsed.layoutMode === 'card-grid' || parsed.cardGrid !== undefined)) {
                 if (parsed.layout === undefined) {
                     parsed.layout = null;
+                }
+                if (!parsed.settings) {
+                    parsed.settings = { ...DEFAULT_DASHBOARD_SETTINGS };
+                }
+                if (typeof parsed.BoundEntityName === 'string') {
+                    const trimmed = parsed.BoundEntityName.trim();
+                    if (trimmed.length > 0) {
+                        parsed.BoundEntityName = trimmed;
+                    } else {
+                        delete parsed.BoundEntityName;
+                    }
                 }
                 return parsed as DashboardConfig;
             }
@@ -1675,8 +1973,6 @@ export class DashboardViewerComponent extends BaseAngularComponent implements On
     public PreviewColSpanOverrides: Readonly<Record<string, number>> | null = null;
     /** True on narrow mobile viewports (<= 768px) or coarse touch pointers: disables drag/resize so scroll is never hijacked and enlarges move touch targets. */
     public IsMobileCardGrid = false;
-    /** Polite live-region status message announced after Card Grid reorder actions. */
-    public CardGridLiveAnnouncement = '';
     public DropTargetPlacementId: string | null = null;
     public DropTargetPosition: 'before' | 'after' | null = null;
     public DropTargetIndex: number | null = null;
@@ -1724,6 +2020,54 @@ export class DashboardViewerComponent extends BaseAngularComponent implements On
     private lastHandledPointerEvent: Event | null = null;
     /** Pending move-button focus target restored after DOM reordering completes. */
     private pendingCardMoveFocus: { placementId: string; direction: -1 | 1 } | null = null;
+    /** Whether global window/document listeners are currently attached for an in-flight Card Grid drag or resize. */
+    private interactionListenersAttached = false;
+    private readonly boundWindowPointerMove = (event: PointerEvent): void => this.OnWindowPointerMove(event);
+    private readonly boundWindowPointerUp = (event: PointerEvent): void => this.OnWindowPointerUp(event);
+    private readonly boundWindowPointerCancel = (event: PointerEvent): void => this.OnWindowPointerCancel(event);
+    private readonly boundWindowBlur = (): void => this.OnWindowBlur();
+    private readonly boundDocumentKeydown = (event: KeyboardEvent): void => this.OnDocumentKeydown(event);
+
+    /**
+     * Attaches global pointer/keyboard listeners only while a Card Grid drag, resize, or catalog drag is
+     * in flight, preventing Zone.js from running full change detection on every idle mouse move or keystroke.
+     */
+    private syncActiveInteractionListeners(): void {
+        const needsListeners =
+            this.pendingDragPointerId !== null
+            || this.DraggingPlacementId !== null
+            || this.ResizingPlacementId !== null
+            || this.CanvasWidgetDragOver;
+        if (needsListeners) {
+            this.attachActiveInteractionListeners();
+        } else {
+            this.detachActiveInteractionListeners();
+        }
+    }
+
+    private attachActiveInteractionListeners(): void {
+        if (this.interactionListenersAttached || typeof window === 'undefined' || typeof document === 'undefined') {
+            return;
+        }
+        window.addEventListener('pointermove', this.boundWindowPointerMove);
+        window.addEventListener('pointerup', this.boundWindowPointerUp);
+        window.addEventListener('pointercancel', this.boundWindowPointerCancel);
+        window.addEventListener('blur', this.boundWindowBlur);
+        document.addEventListener('keydown', this.boundDocumentKeydown);
+        this.interactionListenersAttached = true;
+    }
+
+    private detachActiveInteractionListeners(): void {
+        if (!this.interactionListenersAttached || typeof window === 'undefined' || typeof document === 'undefined') {
+            return;
+        }
+        window.removeEventListener('pointermove', this.boundWindowPointerMove);
+        window.removeEventListener('pointerup', this.boundWindowPointerUp);
+        window.removeEventListener('pointercancel', this.boundWindowPointerCancel);
+        window.removeEventListener('blur', this.boundWindowBlur);
+        document.removeEventListener('keydown', this.boundDocumentKeydown);
+        this.interactionListenersAttached = false;
+    }
 
     public get EffectiveHasCardGridOverrides(): boolean {
         if (this.CardGridHasOverrides !== null) {
@@ -1932,9 +2276,65 @@ export class DashboardViewerComponent extends BaseAngularComponent implements On
         this.updateMobileCardGridState();
     }
 
+    private attachPickerDocumentClickListener(): void {
+        if (this.documentClickListener || typeof document === 'undefined') return;
+        this.documentClickListener = (event: MouseEvent) => {
+            if (!this.PickerDropdownOpen) return;
+            const target = event.target as HTMLElement | null;
+            const hostEl = this.elementRef?.nativeElement;
+            if (target && hostEl) {
+                const controlEl = hostEl.querySelector('.bound-record-picker-bar__control');
+                if (controlEl && controlEl.contains(target)) {
+                    return;
+                }
+            }
+            this.CloseBoundPickerDropdown();
+        };
+        document.addEventListener('click', this.documentClickListener);
+    }
+
+    private detachPickerDocumentClickListener(): void {
+        if (this.documentClickListener && typeof document !== 'undefined') {
+            document.removeEventListener('click', this.documentClickListener);
+        }
+        this.documentClickListener = null;
+    }
+
+    private setPickerDropdownOpen(open: boolean): void {
+        this.PickerDropdownOpen = open;
+        if (open) {
+            this.attachPickerDocumentClickListener();
+        } else {
+            this.detachPickerDocumentClickListener();
+        }
+    }
+
+    private syncCompactResizeObserver(): void {
+        this.teardownCompactResizeObserver();
+        const el = this.elementRef?.nativeElement;
+        if (!this._compactEmbedded || !el || typeof ResizeObserver === 'undefined') {
+            return;
+        }
+        this.compactResizeObserver = new ResizeObserver(() => {
+            this.updateMobileCardGridState();
+        });
+        this.compactResizeObserver.observe(el);
+    }
+
+    private teardownCompactResizeObserver(): void {
+        if (this.compactResizeObserver) {
+            this.compactResizeObserver.disconnect();
+            this.compactResizeObserver = null;
+        }
+    }
+
     private updateMobileCardGridState(): void {
-        const narrowViewport = typeof window !== 'undefined' && window.innerWidth <= CARD_GRID_MOBILE_BREAKPOINT_PX;
-        const coarsePointer = typeof window !== 'undefined'
+        const hostWidth = this.elementRef?.nativeElement?.clientWidth ?? 0;
+        const narrowViewport = this._compactEmbedded && hostWidth > 0
+            ? hostWidth <= COMPACT_CARD_GRID_MOBILE_BREAKPOINT_PX
+            : (typeof window !== 'undefined' && window.innerWidth <= CARD_GRID_MOBILE_BREAKPOINT_PX);
+        const coarsePointer = !this._compactEmbedded
+            && typeof window !== 'undefined'
             && typeof window.matchMedia === 'function'
             && window.matchMedia('(pointer: coarse)').matches;
         const next = narrowViewport || coarsePointer;
@@ -1967,7 +2367,6 @@ export class DashboardViewerComponent extends BaseAngularComponent implements On
         this.cdr.markForCheck();
     }
 
-    @HostListener('window:pointermove', ['$event'])
     public OnWindowPointerMove(event: PointerEvent): void {
         if (this.pendingDragPointerId !== null || this.DraggingPlacementId !== null) {
             this.OnCardDragPointerMove(event);
@@ -1977,7 +2376,6 @@ export class DashboardViewerComponent extends BaseAngularComponent implements On
         }
     }
 
-    @HostListener('window:pointerup', ['$event'])
     public OnWindowPointerUp(event: PointerEvent): void {
         if (this.pendingDragPointerId !== null || this.DraggingPlacementId !== null) {
             this.OnCardDragPointerUp(event);
@@ -1987,7 +2385,6 @@ export class DashboardViewerComponent extends BaseAngularComponent implements On
         }
     }
 
-    @HostListener('window:pointercancel', ['$event'])
     public OnWindowPointerCancel(event: PointerEvent): void {
         if (this.pendingDragPointerId !== null || this.DraggingPlacementId !== null) {
             this.OnCardDragPointerCancel(event);
@@ -1997,7 +2394,6 @@ export class DashboardViewerComponent extends BaseAngularComponent implements On
         }
     }
 
-    @HostListener('window:blur')
     public OnWindowBlur(): void {
         let handled = false;
         if (this.pendingDragPointerId !== null || this.DraggingPlacementId !== null) {
@@ -2017,7 +2413,6 @@ export class DashboardViewerComponent extends BaseAngularComponent implements On
         }
     }
 
-    @HostListener('document:keydown', ['$event'])
     public OnDocumentKeydown(event: KeyboardEvent): void {
         if (event.key !== 'Escape') return;
         let handled = false;
@@ -2066,6 +2461,7 @@ export class DashboardViewerComponent extends BaseAngularComponent implements On
         if (!this.CanvasWidgetDragOver) {
             this.LandingZoneRenderIndex = null;
         }
+        this.syncActiveInteractionListeners();
     }
 
     public CancelActiveCardGridResize(): void {
@@ -2085,6 +2481,7 @@ export class DashboardViewerComponent extends BaseAngularComponent implements On
         this.ResizingPreviewColSpan = null;
         this.ResizingPreviewRowSpan = null;
         this.ResizingPreviewHeightPx = null;
+        this.syncActiveInteractionListeners();
     }
 
     public OnCardDragPointerDown(event: PointerEvent, placement: ResolvedCardGridPlacement): void {
@@ -2109,6 +2506,7 @@ export class DashboardViewerComponent extends BaseAngularComponent implements On
         this.pendingDragStartY = event.clientY;
         this.activeDragCaptureEl = event.currentTarget as HTMLElement | null;
         this.dragSawNonZeroButtons = typeof event.buttons === 'number' && event.buttons > 0;
+        this.syncActiveInteractionListeners();
     }
 
     private activatePendingCardDrag(event: PointerEvent): boolean {
@@ -2430,6 +2828,7 @@ export class DashboardViewerComponent extends BaseAngularComponent implements On
         } catch {
             // Window-level listeners guarantee resize moves & mouse-up always register
         }
+        this.syncActiveInteractionListeners();
         this.cdr.markForCheck();
     }
 
@@ -2621,6 +3020,7 @@ export class DashboardViewerComponent extends BaseAngularComponent implements On
             this.LandingZoneRenderIndex = renderIndex;
             this.LandingZoneColSpan = DEFAULT_CARD_GRID_COL_SPAN;
             this.LandingZoneRowSpan = DEFAULT_CARD_GRID_ROW_SPAN;
+            this.syncActiveInteractionListeners();
 
             if (changed) {
                 this.cdr.markForCheck();
@@ -2659,6 +3059,7 @@ export class DashboardViewerComponent extends BaseAngularComponent implements On
         if (!this.DraggingPlacementId) {
             this.LandingZoneRenderIndex = null;
         }
+        this.syncActiveInteractionListeners();
     }
 
     private buildCurrentStartNewRowMap(): Record<string, boolean> {
@@ -2884,7 +3285,7 @@ export class DashboardViewerComponent extends BaseAngularComponent implements On
         this.restorePendingCardMoveFocus();
     }
 
-    /** Updates the polite live-region announcement text for a Card Grid reorder. */
+    /** Announces a Card Grid reorder to assistive technology through the shared announcer service. */
     private announceCardGridReorder(
         movedPlacement: ResolvedCardGridPlacement | null,
         placementId: string,
@@ -2897,11 +3298,11 @@ export class DashboardViewerComponent extends BaseAngularComponent implements On
             ?? null;
         const label = resolvedPlacement ? this.GetCardGridPlacementTitle(resolvedPlacement) : placementId;
         const position = Math.min(Math.max(targetIndex + 1, 1), totalCount);
-        const message = `Moved ${label} to position ${position} of ${totalCount}`;
-        // Toggle a trailing NBSP on identical consecutive messages so the DOM text node mutates and re-announces.
-        this.CardGridLiveAnnouncement = this.CardGridLiveAnnouncement === message
-            ? `${message}\u00A0`
-            : message;
+        // Latest wins: a held move key ends with where the card landed, not a replay of every step.
+        void this.announcer?.AnnounceLatest(
+            DashboardViewerComponent.CARD_GRID_REORDER_ANNOUNCEMENT_KEY,
+            `Moved ${label} to position ${position} of ${totalCount}`,
+        );
     }
 
     /** Restores keyboard focus to the active move button (or its opposite at a boundary) after DOM reorder. */
@@ -3098,9 +3499,10 @@ export class DashboardViewerComponent extends BaseAngularComponent implements On
         partType: MJDashboardPartTypeEntity | null,
         totalColumns: number,
     ): void {
+        const partInjector = this.createPartInjector();
         const ref = slot.createComponent(rendererClass, {
             environmentInjector: this.environmentInjector,
-            injector: this.injector,
+            injector: partInjector,
         });
         const instance = ref.instance;
         instance.PartType = partType;
@@ -3354,7 +3756,7 @@ export class DashboardViewerComponent extends BaseAngularComponent implements On
             // Create the component dynamically inside Angular's injection context
             const componentRef = createComponent(componentClass, {
                 environmentInjector: this.environmentInjector,
-                elementInjector: this.injector
+                elementInjector: this.createPartInjector()
             });
 
             // Set inputs on the component. The property context goes first, so the part's first load uses it.
@@ -3580,8 +3982,43 @@ export class DashboardViewerComponent extends BaseAngularComponent implements On
 
     private createPropertyResolver(): DashboardPropertyResolver {
         const resolver = new DashboardPropertyResolver(this.config?.Properties ?? [], () => this.resolutionContext());
-        resolver.SetHostValues(this._hostProperties);
+        resolver.SetAllowBoundRecordKeys(this.IsEntityBound);
+        resolver.SetHostValues(this.computeEffectiveHostPropertyValues());
         return resolver;
+    }
+
+    private computeEffectiveHostPropertyValues(): Record<string, PropertyValue> {
+        const merged: Record<string, PropertyValue> = {};
+        if (this.IsEntityBound) {
+            const source = this._boundRecord ?? this._boundRecordKey ?? this.PickedBoundRecord ?? this.PickedBoundRecordKey;
+            if (source !== null && source !== undefined) {
+                const boundValues = BuildBoundRecordPropertyValues(
+                    this.BoundEntityInfo,
+                    source,
+                    this.config?.Properties ?? null,
+                );
+                Object.assign(merged, boundValues);
+            }
+        }
+        if (this._hostProperties) {
+            for (const [k, v] of Object.entries(this._hostProperties)) {
+                if (v !== undefined) {
+                    merged[k] = v;
+                }
+            }
+        }
+        return merged;
+    }
+
+    private createPartInjector(): Injector {
+        const visited = this.EffectiveVisitedDashboardIds;
+        if (visited.length === 0 || typeof this.injector?.get !== 'function') {
+            return this.injector;
+        }
+        return Injector.create({
+            providers: [{ provide: MJ_VISITED_DASHBOARD_IDS, useValue: visited }],
+            parent: this.injector,
+        });
     }
 
     /** Token defaults are worked out in the browser, for the provider's user, in the browser's zone. */
@@ -3592,7 +4029,320 @@ export class DashboardViewerComponent extends BaseAngularComponent implements On
 
     /** True when the part takes a property context: the dashboard has properties, or the part has mappings. */
     private takesPropertyContext(panel: DashboardPanel | null): boolean {
-        return !!panel && ((this.config?.Properties?.length ?? 0) > 0 || GetInputMappings(panel.config).length > 0);
+        return !!panel && (this.IsEntityBound || (this.config?.Properties?.length ?? 0) > 0 || GetInputMappings(panel.config).length > 0);
+    }
+
+    // ========================================
+    // Entity-Bound Record Picker Methods
+    // ========================================
+
+    public OnBoundPickerFocus(): void {
+        if (!this.ShowBoundRecordPicker) return;
+        this.setPickerDropdownOpen(true);
+        if (this.PickerOptions.length === 0 && !this.PickerLoading) {
+            void this.runBoundRecordSearch(this.PickerSearchText);
+        }
+        this.cdr.markForCheck();
+    }
+
+    public OnBoundPickerInput(query: string): void {
+        this.PickerSearchText = query;
+        this.setPickerDropdownOpen(true);
+        this.PickerActiveIndex = -1;
+        if (this.pickerDebounceTimer) {
+            clearTimeout(this.pickerDebounceTimer);
+        }
+        this.pickerDebounceTimer = setTimeout(() => {
+            this.pickerDebounceTimer = null;
+            void this.runBoundRecordSearch(this.PickerSearchText);
+        }, BOUND_PICKER_DEBOUNCE_MS);
+    }
+
+    public OnBoundPickerKeydown(event: KeyboardEvent): void {
+        if (!this.PickerDropdownOpen && (event.key === 'ArrowDown' || event.key === 'Enter')) {
+            this.OnBoundPickerFocus();
+            return;
+        }
+        if (event.key === 'Escape') {
+            this.setPickerDropdownOpen(false);
+            this.cdr.markForCheck();
+            return;
+        }
+        if (this.PickerOptions.length === 0) return;
+        if (event.key === 'ArrowDown') {
+            event.preventDefault();
+            this.PickerActiveIndex = (this.PickerActiveIndex + 1) % this.PickerOptions.length;
+            this.cdr.markForCheck();
+        } else if (event.key === 'ArrowUp') {
+            event.preventDefault();
+            this.PickerActiveIndex = (this.PickerActiveIndex - 1 + this.PickerOptions.length) % this.PickerOptions.length;
+            this.cdr.markForCheck();
+        } else if (event.key === 'Enter' && this.PickerActiveIndex >= 0 && this.PickerActiveIndex < this.PickerOptions.length) {
+            event.preventDefault();
+            this.SelectBoundRecordOption(this.PickerOptions[this.PickerActiveIndex]);
+        }
+    }
+
+    public SelectBoundRecordOption(option: BoundRecordPickerOption): void {
+        if (this.pickerDebounceTimer) {
+            clearTimeout(this.pickerDebounceTimer);
+            this.pickerDebounceTimer = null;
+        }
+        this.boundLabelGeneration++;
+        // Make the user's pick the authoritative bound record immediately so parts reload with the new record
+        // and any host echo of the same key is a no-op that preserves the record's label and @record.* fields.
+        this._boundRecordKey = option.Key;
+        this._boundRecord = option.RawRecord;
+        this.PickedBoundRecordKey = option.Key;
+        this.PickedBoundRecord = option.RawRecord;
+        this.PickedBoundRecordLabel = option.Label;
+        this.PickerSearchText = option.Label;
+        this.setPickerDropdownOpen(false);
+        this.PickerActiveIndex = -1;
+        this.applyBoundRecordUpdate();
+        this.BoundRecordKeyChange.emit(option.KeySegment);
+    }
+
+    public ClearPickedBoundRecord(): void {
+        const hadSelection = this.HasHostBoundRecord || this.PickedBoundRecordKey !== null || this.PickedBoundRecord !== null;
+        this._boundRecordKey = null;
+        this._boundRecord = null;
+        this.boundLabelGeneration++;
+        this.resetPickedBoundRecord(false);
+        if (hadSelection) {
+            this.BoundRecordKeyChange.emit(null);
+        }
+        if (this.ShowAwaitingBoundRecordState) {
+            this.destroyLayout();
+            this.layoutDeferredForBoundPick = true;
+        } else {
+            this.applyBoundRecordUpdate();
+        }
+        this.cdr.markForCheck();
+    }
+
+    public CloseBoundPickerDropdown(): void {
+        this.setPickerDropdownOpen(false);
+        this.cdr.markForCheck();
+    }
+
+    private resetPickedBoundRecord(emitClear: boolean): void {
+        const hadPick = this.PickedBoundRecordKey !== null || this.PickedBoundRecord !== null;
+        this.PickedBoundRecordKey = null;
+        this.PickedBoundRecord = null;
+        this.PickedBoundRecordLabel = '';
+        this.PickerSearchText = '';
+        this.setPickerDropdownOpen(false);
+        this.PickerOptions = [];
+        this.PickerError = null;
+        this.PickerActiveIndex = -1;
+        if (emitClear && hadPick) {
+            this.BoundRecordKeyChange.emit(null);
+        }
+    }
+
+    private boundKeySignature(value: CompositeKey | string | null | undefined): string {
+        if (value === null || value === undefined) return '';
+        if (typeof value === 'string') return value.trim();
+        return value.ToCompactURLSegment?.() ?? '';
+    }
+
+    private onBoundRecordInputChanged(): void {
+        if (!this.HasHostBoundRecord) {
+            this.boundLabelGeneration++;
+            this.resetPickedBoundRecord(false);
+        } else if (this.ShowBoundRecordPicker) {
+            this.syncHostBoundPickerLabel();
+        }
+        if (!this.config) return;
+        if (this.ShowAwaitingBoundRecordState) {
+            this.destroyLayout();
+            this.layoutDeferredForBoundPick = true;
+            this.cdr.markForCheck();
+            return;
+        }
+        this.applyBoundRecordUpdate();
+    }
+
+    private syncHostBoundPickerLabel(): void {
+        const hostSig = this.boundKeySignature(this._boundRecordKey);
+        const pickedSig = this.boundKeySignature(this.PickedBoundRecordKey);
+        // Preserve an already-resolved human label when the host key matches the current pick
+        if (hostSig && hostSig === pickedSig && this.PickedBoundRecordLabel) {
+            return;
+        }
+        const fallback = this.resolveHostRecordLabel();
+        if (fallback) {
+            this.PickedBoundRecordLabel = fallback;
+            this.PickerSearchText = fallback;
+        }
+        if (!this._boundRecord && this._boundRecordKey !== null) {
+            void this.resolveBoundRecordDisplayLabel(this._boundRecordKey);
+        }
+    }
+
+    private async resolveBoundRecordDisplayLabel(key: CompositeKey | string): Promise<void> {
+        const entityInfo = this.BoundEntityInfo;
+        const provider = this.ProviderToUse;
+        const nameField = entityInfo?.NameField?.Name;
+        if (!entityInfo || !provider || !nameField) return;
+        const compositeKey = ResolveBoundCompositeKey(entityInfo, key);
+        if (!compositeKey || compositeKey.KeyValuePairs.length === 0) return;
+        const whereClause = typeof compositeKey.ToWhereClause === 'function' ? compositeKey.ToWhereClause() : '';
+        if (!whereClause) return;
+
+        const generation = ++this.boundLabelGeneration;
+        const expectedSig = this.boundKeySignature(key);
+        try {
+            const rv = RunView.FromMetadataProvider(provider);
+            const result = await rv.RunView<Record<string, unknown>>({
+                EntityName: entityInfo.Name,
+                ExtraFilter: whereClause,
+                Fields: [...new Set([...entityInfo.PrimaryKeys.map(pk => pk.Name), nameField])],
+                MaxRows: 1,
+                ResultType: 'simple',
+            });
+            if (generation !== this.boundLabelGeneration) return;
+            if (this.boundKeySignature(this._boundRecordKey) !== expectedSig) return;
+            const row = result.Success && Array.isArray(result.Results) ? result.Results[0] : null;
+            const rawName = row ? row[nameField] : undefined;
+            if (rawName !== null && rawName !== undefined && String(rawName).trim().length > 0) {
+                const label = String(rawName).trim();
+                this.PickedBoundRecordLabel = label;
+                this.PickerSearchText = label;
+                this.cdr.markForCheck();
+            }
+        } catch {
+            // Best-effort label hydration; fallback key remains visible
+        }
+    }
+
+    private resolveHostRecordLabel(): string {
+        if (this._boundRecord) {
+            const entity = this.BoundEntityInfo;
+            const nameField = entity?.NameField?.Name;
+            if (nameField && typeof this._boundRecord[nameField] === 'string' && String(this._boundRecord[nameField]).trim()) {
+                return String(this._boundRecord[nameField]).trim();
+            }
+            if (typeof this._boundRecord['Name'] === 'string' && String(this._boundRecord['Name']).trim()) {
+                return String(this._boundRecord['Name']).trim();
+            }
+        }
+        return this.boundKeySignature(this._boundRecordKey);
+    }
+
+    private applyBoundRecordUpdate(): void {
+        if (!this.propertyResolver) {
+            this.propertyResolver = this.createPropertyResolver();
+        } else {
+            this.propertyResolver.SetAllowBoundRecordKeys(this.IsEntityBound);
+            this.propertyResolver.SetHostValues(this.computeEffectiveHostPropertyValues());
+        }
+        if (this.layoutDeferredForBoundPick && !this.ShowAwaitingBoundRecordState) {
+            this.layoutDeferredForBoundPick = false;
+            const nextGen = ++this._layoutInitGeneration;
+            void this.initializeLayout(nextGen, false);
+            this.cdr.markForCheck();
+            return;
+        }
+        this.pushPropertyContexts();
+        this.cdr.markForCheck();
+    }
+
+    private async runBoundRecordSearch(rawQuery: string): Promise<void> {
+        const entityName = this.BoundEntityName;
+        const provider = this.ProviderToUse;
+        if (!entityName || !provider) return;
+
+        const entityInfo = this.BoundEntityInfo;
+        const generation = ++this.pickerSearchGeneration;
+        this.PickerLoading = true;
+        this.PickerError = null;
+        this.cdr.markForCheck();
+
+        try {
+            const fields = this.selectBoundPickerFields(entityInfo);
+            const rv = RunView.FromMetadataProvider(provider);
+            const trimmed = rawQuery.trim();
+            const result = await rv.RunView<Record<string, unknown>>({
+                EntityName: entityName,
+                ...(fields.length > 0 ? { Fields: fields } : {}),
+                ...(trimmed ? { UserSearchString: trimmed } : {}),
+                ...(entityInfo?.NameField ? { OrderBy: `${entityInfo.NameField.Name} ASC` } : {}),
+                MaxRows: BOUND_PICKER_MAX_RESULTS,
+                ResultType: 'simple',
+            }, provider.CurrentUser);
+
+            if (generation !== this.pickerSearchGeneration) return;
+            if (!result.Success) {
+                this.PickerError = `Unable to search ${this.BoundEntityDisplayName} records. Please try again.`;
+                this.PickerOptions = [];
+            } else {
+                const rows = Array.isArray(result.Results) ? result.Results : [];
+                this.PickerOptions = rows.map(row => this.buildBoundPickerOption(row, entityInfo));
+            }
+        } catch (err) {
+            if (generation !== this.pickerSearchGeneration) return;
+            this.PickerError = `Unable to search ${this.BoundEntityDisplayName} records. Please try again.`;
+            this.PickerOptions = [];
+        } finally {
+            if (generation === this.pickerSearchGeneration) {
+                this.PickerLoading = false;
+                this.cdr.markForCheck();
+            }
+        }
+    }
+
+    private selectBoundPickerFields(entityInfo: EntityInfo | null): string[] {
+        if (!entityInfo) return [];
+        const selected = new Set<string>();
+        for (const pk of entityInfo.PrimaryKeys ?? []) {
+            selected.add(pk.Name);
+        }
+        if (entityInfo.NameField?.Name) {
+            selected.add(entityInfo.NameField.Name);
+        }
+        const secondaryCandidates = (entityInfo.Fields ?? []).filter(
+            f => !f.IsPrimaryKey && !f.IsBinaryFieldType && f.DefaultInView && !f.Name.startsWith('__mj_'),
+        );
+        for (const f of secondaryCandidates.slice(0, 2)) {
+            selected.add(f.Name);
+        }
+        return [...selected];
+    }
+
+    private buildBoundPickerOption(row: Record<string, unknown>, entityInfo: EntityInfo | null): BoundRecordPickerOption {
+        const key = entityInfo && entityInfo.PrimaryKeys.length > 0
+            ? CompositeKey.FromEntityRecord(entityInfo, row)
+            : new CompositeKey();
+        const keySegment = key.KeyValuePairs.length > 0 ? key.ToCompactURLSegment() : '';
+        const nameField = entityInfo?.NameField?.Name;
+        const rawLabel = nameField ? row[nameField] : undefined;
+        const label = rawLabel !== null && rawLabel !== undefined && String(rawLabel).trim().length > 0
+            ? String(rawLabel).trim()
+            : (keySegment || 'Record');
+
+        const subtitleParts: string[] = [];
+        const secondaryFields = (entityInfo?.Fields ?? []).filter(
+            f => !f.IsPrimaryKey && f.Name !== nameField && !f.IsBinaryFieldType && f.DefaultInView && !f.Name.startsWith('__mj_'),
+        ).slice(0, 2);
+        for (const f of secondaryFields) {
+            const val = row[f.Name];
+            if (val !== null && val !== undefined && String(val).trim().length > 0) {
+                subtitleParts.push(String(val).trim());
+            }
+        }
+        if (subtitleParts.length === 0 && keySegment && keySegment !== label) {
+            subtitleParts.push(keySegment);
+        }
+
+        return {
+            Key: key,
+            KeySegment: keySegment,
+            Label: label,
+            Subtitle: subtitleParts.join(' · '),
+            RawRecord: row,
+        };
     }
 
     /** The properties and their values as one panel sees them (without its own events' values). */
@@ -3695,6 +4445,12 @@ export class DashboardViewerComponent extends BaseAngularComponent implements On
     private async validateBindings(): Promise<string[]> {
         if (!this.config) return [];
         const errors: string[] = [];
+        errors.push(...ValidateDashboardConfig(this.config));
+        const boundEntityName = GetDashboardBoundEntityName(this.config);
+        const availableEntities = this.ProviderToUse?.Entities;
+        if (boundEntityName && Array.isArray(availableEntities) && availableEntities.length > 0 && !this.ProviderToUse.EntityByName(boundEntityName)) {
+            errors.push(`BoundEntityName "${boundEntityName}" was not found in entity metadata.`);
+        }
         if (this.IsCardGridMode && this.CardGridWidgetResolver) {
             const g11 = ValidateCardGridLayout(this.config.cardGrid, {
                 ResolveWidget: this.CardGridWidgetResolver,

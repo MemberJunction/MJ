@@ -3,18 +3,41 @@
   "AppBuildHash": "",
   "AppVersion": "",
   "GoalHash": "811f87de",
-  "RecordedAt": "2026-12-03T16:53:58.960Z",
+  "RecordedAt": "2026-12-26T23:17:37.201Z",
   "Viewport": {
     "Width": 1280,
     "Height": 720
   },
-  "Variables": [
-    "authUsername",
-    "authPassword"
-  ],
+  "Variables": [],
   "Steps": [
     {
-      "Instruction": "Click the application switcher dropdown next to the logo to switch to the 'Actions' application.",
+      "Instruction": "A welcome tour modal is currently blocking the page. I will click 'Not now' to dismiss it so I can access the application switcher dropdown.",
+      "UrlBefore": "http://localhost:4200/app/home/Home",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Not now",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/mj-tour-host[1]/mj-tour-overlay-presenter[1]/div[2]/div[1]/mj-tour-modal-step[1]/div[1]/div[2]/div[2]/button[2]",
+          "Scope": "dialog:Welcome to MemberJunction",
+          "BoundingBox": {
+            "XMin": 604,
+            "YMin": 461,
+            "XMax": 692,
+            "YMax": 505
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/home/Home"
+      }
+    },
+    {
+      "Instruction": "The welcome modal is dismissed. I will now click the application switcher dropdown next to the logo to find and switch to the 'Actions' application.",
       "UrlBefore": "http://localhost:4200/app/home/Home",
       "Action": {
         "Method": "click",
@@ -39,7 +62,7 @@
       }
     },
     {
-      "Instruction": "The application switcher modal is open and 'Actions' is listed as element [27]. Clicking it will switch to the Actions application.",
+      "Instruction": "The application switcher modal is open and 'Actions' is listed as interactive element [35]. I will click it to switch to the Actions application.",
       "UrlBefore": "http://localhost:4200/app/home/Home",
       "Action": {
         "Method": "click",
@@ -48,13 +71,13 @@
         "Target": {
           "Role": "link",
           "Name": "Actions",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-switcher[1]/div[1]/dialog[1]/div[2]/div[2]/div[23]",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-switcher[1]/div[1]/dialog[1]/div[2]/div[2]/div[30]",
           "Scope": "group:All applications",
           "BoundingBox": {
-            "XMin": 502,
-            "YMin": 811,
-            "XMax": 778,
-            "YMax": 890
+            "XMin": 788,
+            "YMin": 1002,
+            "XMax": 1063,
+            "YMax": 1081
           }
         }
       },
@@ -68,7 +91,7 @@
       }
     },
     {
-      "Instruction": "We are in the Actions application on the Overview tab. Next, I will click the 'Explorer' nav item [4] in the top bar.",
+      "Instruction": "We are now in the Actions application Overview page. I will click the 'Explorer' nav item [5] in the top bar to browse actions.",
       "UrlBefore": "http://localhost:4200/app/actions/Overview",
       "Action": {
         "Method": "click",
@@ -96,13 +119,39 @@
       }
     },
     {
-      "Instruction": "We are on the Action Explorer page and see Active action cards, such as [64] 'Activate Form Contribution Version'. The Run/play button is not currently visible, so I will hover over [64] to reveal its",
+      "Instruction": "We are now on the Action Explorer page. There is a 'Working with a Record' guided tour modal blocking part of the view. I will dismiss it by clicking 'Not now' [44], and hover over the first Active ac",
+      "UrlBefore": "http://localhost:4200/app/actions/Explorer",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Not now",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/mj-tour-host[1]/aside[1]/div[2]/button[2]",
+          "Scope": "region:Suggested guided tour",
+          "BoundingBox": {
+            "XMin": 572,
+            "YMin": 648,
+            "XMax": 656,
+            "YMax": 681
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/actions/Explorer"
+      }
+    },
+    {
+      "Instruction": "We are now on the Action Explorer page. There is a 'Working with a Record' guided tour modal blocking part of the view. I will dismiss it by clicking 'Not now' [44], and hover over the first Active ac",
       "UrlBefore": "http://localhost:4200/app/actions/Explorer",
       "Action": {
         "Method": "hover",
         "Target": {
           "Role": "div",
-          "Name": "Activate Form Contribution Version\nActive\n\nPromotes one of the caller's Pending form contributions to Active and demotes",
+          "Name": "Accept Field Suggestion\nActive\n\nAccepts a pending MJ: Field Suggestions record as the calling user, applying SuggestedVa",
           "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-action-explorer[1]/mj-page-layout[1]/mj-page-body[1]/div[1]/div[1]/div[1]/div[1]/mj-action-card[1]/div[1]",
           "BoundingBox": {
             "XMin": 300,
@@ -114,12 +163,11 @@
       },
       "Precondition": {
         "WaitForTarget": true,
-        "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/app/actions/Explorer"
+        "ReadyBeacon": false
       }
     },
     {
-      "Instruction": "Hovering over the Active action card revealed the 'Run Action' play button [29]. I will click [29] to open the Test Harness dialog.",
+      "Instruction": "The 'Working with a Record' tour modal is dismissed and hovering over 'Accept Field Suggestion' revealed the Run Action button [30]. I will click [30] to open the Test Harness dialog.",
       "UrlBefore": "http://localhost:4200/app/actions/Explorer",
       "Action": {
         "Method": "click",
@@ -144,7 +192,7 @@
       }
     },
     {
-      "Instruction": "The Action Test Harness dialog for 'Activate Form Contribution Version' has rendered with the Input Parameters section ('ContributionID *' input) and the 'Execute Action' button. Per instructions, I w",
+      "Instruction": "The Action Test Harness dialog opened successfully and displays the title 'Action Test Harness - Accept Field Suggestion', the 'Input Parameters (1)' section with the 'SuggestionID *' input field, and",
       "UrlBefore": "http://localhost:4200/app/actions/Explorer",
       "Action": {
         "Method": "click",
@@ -154,7 +202,7 @@
           "Role": "button",
           "Name": "Close dialog",
           "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-action-explorer[1]/mj-page-layout[1]/mj-page-body[1]/div[1]/mj-action-test-harness-dialog[1]/mj-dialog[1]/div[1]/div[1]/div[1]/button[1]",
-          "Scope": "dialog:Action Test Harness - Activate Form Contribution Version",
+          "Scope": "dialog:Action Test Harness - Accept Field Suggestion",
           "BoundingBox": {
             "XMin": 938,
             "YMin": 96,

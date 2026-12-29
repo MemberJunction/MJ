@@ -206,13 +206,26 @@ export class ProduceVideoAction extends BaseAction {
             };
         }
 
+        let artifactErrorMessage: string | null = null;
         const artifactInfo = await runner.ProcessAgentArtifacts(
             runResult,
             undefined,
             undefined,
             params.ContextUser,
             params.Provider,
+            (errMsg) => {
+                artifactErrorMessage = errMsg;
+            },
         );
+        if (artifactErrorMessage) {
+            this.populateSuccessOutputs(params, runResult, artifactInfo);
+            return {
+                Success: false,
+                ResultCode: 'ARTIFACT_SAVE_FAILED',
+                Message: `Video production finished but failed to publish artifact: ${artifactErrorMessage}`,
+                Params: params.Params,
+            };
+        }
         this.populateSuccessOutputs(params, runResult, artifactInfo);
 
         return {

@@ -81,6 +81,7 @@
     "@memberjunction/sqlserver-dataprovider": "6.3.0-edge.7",
     "@memberjunction/standards": "6.3.0-edge.7",
     "@memberjunction/testing-cli": "6.3.0-edge.7",
+    "@memberjunction/testing-engine": "6.3.0-edge.7",
     "@memberjunction/work-queue-core": "6.3.0-edge.7",
     "@memberjunction/work-queue-engine": "6.3.0-edge.7",
     "@oclif/core": "^3.27.0",

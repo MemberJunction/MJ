@@ -3,6 +3,7 @@
  */
 
 export * from './types.js';
+export * from './pii-security-advisor/index.js';
 export { BaseAutoDocPlugin } from './BaseAutoDocPlugin.js';
 export { PluginManager, LoadedAutoDocPlugin, AutoDocPluginRunContext } from './PluginManager.js';
 export { BUILT_IN_PLUGINS, BuiltInAutoDocPlugin } from './builtins.js';

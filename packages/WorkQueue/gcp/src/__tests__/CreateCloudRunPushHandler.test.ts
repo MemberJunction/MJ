@@ -1,6 +1,8 @@
+import { EventEmitter } from 'node:events';
+import type { IncomingMessage, ServerResponse } from 'node:http';
 import { describe, it, expect, beforeEach } from 'vitest';
 import { Outcome, type SubscriptionBinding, type WorkHandler, type WorkMessage, type WorkOutcome } from '@memberjunction/work-queue-core';
-import { CreateCloudRunPushHandler, type CloudRunPushHandlerOptions } from '../cloudrun/CreateCloudRunPushHandler';
+import { CreateCloudRunPushHandler, HandleNodeHttpPushRequest, type CloudRunPushHandlerOptions } from '../cloudrun/CreateCloudRunPushHandler';
 import { FakePubSubGateway } from '../testing/fakes';
 import { TestGcpResources, TestGcpSubscriptionBinding, TestMessage } from '../testing/fixtures';
 
@@ -123,5 +125,117 @@ describe('CreateCloudRunPushHandler', () => {
             EmitMetrics: () => undefined,
         });
         expect((await fromEnv(makePushRequest(TestMessage(6)))).StatusCode).toBe(200);
+    });
+
+    it('does not silently ACK and drop dead-lettered messages when ProjectId is unset and no Gateway is provided', async () => {
+        const r = TestGcpResources(false);
+        const noProjectBinding = TestGcpSubscriptionBinding(false, {
+            Config: {
+                TopicName: r.TopicName,
+                SubscriptionName: r.SubscriptionName,
+                DeadLetterTopicName: r.DeadLetterTopicName,
+                EnableMessageOrdering: false,
+                AckDeadlineSeconds: 60,
+            },
+        });
+        const handler = CreateCloudRunPushHandler(() => new ScriptedHandler(), {
+            Binding: noProjectBinding,
+            Env: {},
+            EmitMetrics: () => undefined,
+        });
+
+        // Poison envelope rejected in Adopt must NACK (5xx), never silently return 200 DeadLettered
+        const poisonRes = await handler(makePushRequest('not-valid-json', { messageId: 'poison-no-proj' }));
+        expect(poisonRes.StatusCode).toBeGreaterThanOrEqual(500);
+        expect(poisonRes.Body.Status).not.toBe('DeadLettered');
+
+        // Explicit Outcome.DeadLetter must also NACK (5xx) rather than silently ACKing
+        const msg = TestMessage(40);
+        script.set(msg.MessageID, Outcome.DeadLetter('bad payload'));
+        const dlqRes = await handler(makePushRequest(msg));
+        expect(dlqRes.StatusCode).toBeGreaterThanOrEqual(500);
+        expect(dlqRes.Body.Status).not.toBe('DeadLettered');
+    });
+
+    it('does not execute handler when signal is pre-aborted or aborted during auth/timeout, and aborts on response close in HandleNodeHttpPushRequest', async () => {
+        // 1. Pre-aborted signal before handler invocation
+        const preAborted = new AbortController();
+        preAborted.abort();
+        const resPre = await createHandler()({ ...makePushRequest(TestMessage(50)), Signal: preAborted.signal });
+        expect(resPre.StatusCode).toBe(503);
+        expect(calls).toEqual([]);
+
+        // 2. Signal aborted during async VerifyAuth
+        const authAbort = new AbortController();
+        const authHandler = createHandler({
+            VerifyAuth: async () => {
+                authAbort.abort();
+                return true;
+            },
+        });
+        const resAuthAbort = await authHandler({ ...makePushRequest(TestMessage(51)), Signal: authAbort.signal });
+        expect(resAuthAbort.StatusCode).toBe(503);
+        expect(calls).toEqual([]);
+
+        // 3. Timeout budget already exceeded before Adopt/ProcessBatch
+        const expiredBudgetHandler = createHandler({
+            DefaultInvocationTimeoutMs: 5_000,
+            TimeoutSafetyMs: 10_000,
+        });
+        const resBudget = await expiredBudgetHandler(makePushRequest(TestMessage(52)));
+        expect(resBudget.StatusCode).toBe(503);
+        expect(calls).toEqual([]);
+
+        // 4. HandleNodeHttpPushRequest aborts signal when client closes response before writableFinished
+        const bodyBuf = Buffer.from(JSON.stringify(makePushRequest(TestMessage(53)).Body), 'utf8');
+        const reqEmitter = new EventEmitter();
+        const mockReq = Object.assign(reqEmitter, {
+            headers: { 'content-type': 'application/json' },
+            async *[Symbol.asyncIterator]() {
+                yield bodyBuf;
+                reqEmitter.emit('close');
+            },
+        }) as unknown as IncomingMessage;
+
+        const resEmitter = new EventEmitter();
+        const mockRes = Object.assign(resEmitter, {
+            statusCode: 0,
+            writableFinished: false,
+            setHeader: () => undefined,
+            end: () => {
+                mockRes.writableFinished = true;
+            },
+        }) as unknown as ServerResponse;
+
+        let signalSeenAborted = false;
+        let releaseHandler!: () => void;
+        const handlerStarted = new Promise<void>((resolve) => {
+            releaseHandler = resolve;
+        });
+        const nodeResultPromise = HandleNodeHttpPushRequest(
+            async (pushReq) => {
+                releaseHandler();
+                await new Promise<void>((resolve) => {
+                    if (pushReq.Signal?.aborted) {
+                        signalSeenAborted = true;
+                        resolve();
+                        return;
+                    }
+                    const fallback = setTimeout(resolve, 100);
+                    pushReq.Signal?.addEventListener('abort', () => {
+                        clearTimeout(fallback);
+                        signalSeenAborted = true;
+                        resolve();
+                    }, { once: true });
+                });
+                return { StatusCode: 503, Headers: {}, Body: { Status: 'Retry', DurationMs: 0 } };
+            },
+            mockReq,
+            mockRes,
+        );
+        await handlerStarted;
+        resEmitter.emit('close');
+        await nodeResultPromise;
+        expect(signalSeenAborted).toBe(true);
     });
 });

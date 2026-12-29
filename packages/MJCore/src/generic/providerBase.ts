@@ -5,7 +5,7 @@ import { FrozenViewNormalization, type NativeViewBudget } from './frozenViewNorm
 import { MetadataSnapshotTimes } from './metadataSnapshotTimes';
 import { IsTransportError } from './transportError';
 import { PickPreferredEntityDocument, type EntityDocumentCandidate } from "./entityDocumentSelection";
-import { EntityDependency, EntityDocumentTypeInfo, EntityFieldTSType, EntityIndexInfo, EntityInfo, EntityPermissionType, FieldSecurityDenialMessage, FieldSecurityError, RecordDependency, RecordMergeRequest, RecordMergeResult } from "./entityInfo";
+import { EntityDependency, EntityDocumentTypeInfo, EntityFieldTSType, EntityIndexInfo, EntityInfo, EntityPermissionType, FieldSecurityDenialMessage, FieldSecurityError, MarkClientSafeRefusal, RecordDependency, RecordMergeRequest, RecordMergeResult } from "./entityInfo";
 import { GetEffectiveAlternateBaseViewName, IsExplicitBaseViewOverride } from "./alternateBaseViews";
 import { IEntityDataProvider, IMetadataProvider, MetadataSweepResult, ProviderConfigDataBase, MetadataInfo, ILocalStorageProvider, IFileSystemProvider, DatasetResultType, DatasetItemResultType, DatasetStatusResultType, DatasetItemFilterType, EntityRecordNameInput, EntityRecordNameResult, ProviderType, PotentialDuplicateRequest, PotentialDuplicateResponse, EntityMergeOptions, GetEntityObjectOptions, GetRecordDependenciesOptions, AllMetadata, IRunViewProvider, RunViewResult, IRunQueryProvider, RunQueryResult, RunViewWithCacheCheckParams, RunViewsWithCacheCheckResponse, RunViewCacheStatus, RunViewWithCacheCheckResult, FullTextSearchParams, FullTextSearchResult, FullTextSearchResultItem, SearchEntityParams, SearchEntitiesOptions, EntitySearchResult, IRemoteOperationProvider, RemoteOpInvokeOptions, RemoteOpResult } from "./interfaces";
 import { RecordChangeEntityIDField, RecordChangeFieldSecurityProjector, RecordChangePayloadFields } from "./recordChangeFieldSecurity";
@@ -39,6 +39,7 @@ import { CompositeFilterSQLCompiler } from "./filters/compositeFilterSQL";
 import { RequiresRuntimeFilterCompilation, UserViewRequiresRuntimeFilterCompilation, type RuntimeFilterUserViewLike } from "./filters/filter.types";
 import { WellKnownUserSource } from "./wellKnownUserSource";
 import { ComputeRunQueryRLSScopeKey, RLSSessionContext } from "./rlsSessionIdentity";
+import { AgentExecutionContext } from "./agentExecutionContext";
 
 
 
@@ -451,6 +452,8 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
     private _metadataReloadInFlight: Promise<void> | null = null;
     /** Set when a refresh request arrives while a reload is in flight; the reload loop reruns once. */
     private _metadataReloadQueued = false;
+    /** Set when a caller joining an in-flight reload wants a full adoption to mark `_configLoadedFromServer`. */
+    private _metadataMarkConfigLoaded = false;
 
     // ── Metadata Refresh Check Debounce ────────────────────────────────
     /**
@@ -771,7 +774,7 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
             this._invalidationTargetRef = null;
         }
         this._lingerInvalidationWired = false;
-        this._entityMutationVersions.clear();
+        this._entityMutationVersions?.clear();
     }
 
     protected ensureInflightViewInvalidation(): void {
@@ -3021,8 +3024,14 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
      * this (calling `super`) to fold in additional per-call scope such as async-local tenant state.
      */
     protected ComputeRunViewDedupContextScope(contextUser?: UserInfo): string | null {
-        if (!contextUser) return '';
         const segments: string[] = [];
+
+        const activeAgent = AgentExecutionContext.Instance.GetCurrent();
+        if (activeAgent?.AgentID) {
+            segments.push(`agent:${ProviderBase.normalizeDedupScalarString(activeAgent.AgentID)}`);
+        }
+
+        if (!contextUser) return segments.join('|');
 
         if (contextUser.TenantContext) {
             const scalarEntries: string[] = [];
@@ -5074,7 +5083,7 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
         if (!(error instanceof Error) || (!(error instanceof FieldSecurityError) && error.name !== FieldSecurityError.ErrorName)) {
             throw error;
         }
-        return { Success: false, Results: [], RowCount: 0, TotalRowCount: 0, ExecutionTime: 0, UserViewRunID: '', ErrorMessage: error.message };
+        return MarkClientSafeRefusal<RunViewResult<T>>({ Success: false, Results: [], RowCount: 0, TotalRowCount: 0, ExecutionTime: 0, UserViewRunID: '', ErrorMessage: error.message });
     }
 
     /**
@@ -6910,7 +6919,13 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
      * @param stampsFresh - the caller read the remote timestamps just before this call. The first
      * hard pass then uses them instead of reading them again; a queued follow-up pass still reads.
      */
-    protected async ReloadMetadata(hardRefresh: boolean, providerToUse?: IMetadataProvider, scopedFirst: boolean = !hardRefresh, stampsFresh: boolean = false): Promise<boolean> {
+    protected async ReloadMetadata(
+        hardRefresh: boolean,
+        providerToUse?: IMetadataProvider,
+        scopedFirst: boolean = !hardRefresh,
+        stampsFresh: boolean = false,
+        markConfigLoadedFromServer: boolean = true
+    ): Promise<boolean> {
         // first, make sure we reset the flag to false so that if another call to this function happens
         // while we are waiting for the async call to finish, we dont do it again
         this._refresh = false;
@@ -6928,6 +6943,9 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
                 // An explicit Refresh() promises a full reload; the follow-up pass keeps that promise.
                 this._metadataFullReloadRequested = true;
             }
+            if (markConfigLoadedFromServer) {
+                this._metadataMarkConfigLoaded = true;
+            }
             if (this._metadataReadsJoinTransaction) {
                 // Caller owns an open database transaction (RefreshWithinTransaction) and is
                 // waiting for this reload before it can COMMIT or ROLLBACK. An in-flight pool
@@ -6940,7 +6958,9 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
                 const res = await this.GetAllMetadata(providerToUse, true);
                 if (res) {
                     await this.adoptServerMetadata(res);
-                    this._configLoadedFromServer = true;
+                    if (markConfigLoadedFromServer) {
+                        this._configLoadedFromServer = true;
+                    }
                 }
                 return true;
             }
@@ -6953,6 +6973,7 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
             let effectiveHardRefresh = hardRefresh;
             let tryScoped = scopedFirst;
             let timestampsFresh = initialStampsFresh;
+            let markConfigLoaded = markConfigLoadedFromServer;
             do {
                 this._metadataReloadQueued = false;
 
@@ -6981,6 +7002,8 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
                 this._metadataFullReloadRequested = false;
                 const writeEvent = this._metadataWriteEventPending;
                 this._metadataWriteEventPending = false;
+                const shouldMarkConfigLoaded = markConfigLoaded || this._metadataMarkConfigLoaded;
+                this._metadataMarkConfigLoaded = false;
                 let scope: MetadataRefreshScopeResult | null = (!tryScoped || fullRequested)
                     ? { Kind: 'full', Reason: 'a full reload was requested' }
                     : (timestampsRead || !this.holdsMetadata) ? this.MetadataRefreshScope() : null;
@@ -6990,7 +7013,7 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
                 if (!scope) {
                     this.scheduleMetadataRefreshRetry('the metadata timestamps could not be read');
                 }
-                else if (await this.applyMetadataRefreshScope(scope, providerToUse, effectiveHardRefresh)) {
+                else if (await this.applyMetadataRefreshScope(scope, providerToUse, effectiveHardRefresh) && shouldMarkConfigLoaded) {
                     this._configLoadedFromServer = true;
                 }
                 // A queued follow-up exists only because another refresh request arrived
@@ -7000,6 +7023,7 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
                 // saved-query family — and a scoped read never trusts a cache layer either.
                 tryScoped = true;
                 timestampsFresh = false;
+                markConfigLoaded = false;
             } while (this._metadataReloadQueued);
         })();
         try {
@@ -7463,21 +7487,15 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
     }
 
     /**
-     * Brings cached metadata that a staleness check just found stale up to date, reloading only
-     * what changed (see {@link MetadataRefreshScope}). The full reload replaces the snapshot
-     * wholesale and fetches the current user with it; it is not {@link Config}'s load, so it does
-     * not claim the cold-boot pre-validation skip. A scoped reload merges into the current
-     * snapshot, so it runs inside {@link ReloadMetadata}'s single flight, where no other reload can
-     * swap the snapshot out from under it; it fetches no user, so `refreshCurrentUser` asks for one.
+     * Reloads cached metadata that a staleness check found stale, running through
+     * {@link ReloadMetadata}'s single-flight coordinator without claiming the cold-boot
+     * pre-validation skip. Refreshes the current user separately when requested and the reload
+     * scope is not full.
      */
     private async reloadStaleCachedMetadata(providerToUse: IMetadataProvider | undefined, refreshCurrentUser: boolean): Promise<void> {
-        const scope = this.MetadataRefreshScope();
-        if (scope.Kind === 'full') {
-            await this.reloadAllMetadata(providerToUse, false, scope.Reason);
-            return;
-        }
-        await this.ReloadMetadata(false, providerToUse, true);
-        if (refreshCurrentUser) {
+        const isFullReload = this.MetadataRefreshScope().Kind === 'full';
+        await this.ReloadMetadata(false, providerToUse, true, false, false);
+        if (refreshCurrentUser && !isFullReload) {
             await this.RefreshCurrentUser();
         }
     }
@@ -7868,6 +7886,25 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
     
 
     /**
+     * Subscribes to authentication and current-user change notifications (`LoggedIn`, `LoggedOut`,
+     * and `RefreshCurrentUser` `CurrentUserChanged` events) and returns an unsubscribe function.
+     * Allows `OnPush` UI components to immediately invalidate principal-scoped state without
+     * polling or importing `@memberjunction/global` / `rxjs` directly (R12-H5).
+     */
+    public static OnCurrentUserChanged(callback: () => void): () => void {
+        const sub = MJGlobal.Instance.GetEventListener(false).subscribe((event: MJEvent) => {
+            if (
+                event.event === MJEventType.LoggedIn ||
+                event.event === MJEventType.LoggedOut ||
+                (event.event === MJEventType.ComponentEvent && event.eventCode === 'CurrentUserChanged')
+            ) {
+                callback();
+            }
+        });
+        return () => sub.unsubscribe();
+    }
+
+    /**
      * Refreshes the CurrentUser from the server and updates local metadata in place.
      * Useful on warm boot or when user roles/permissions change dynamically without
      * entity schema changes.
@@ -7885,6 +7922,12 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
                 // SaveLocalMetadataToStorage avoids a multi-MB JSON.stringify + gzip + IDB
                 // write pass on the main thread during startup.
                 if (previousUserJson !== JSON.stringify(user)) {
+                    MJGlobal.Instance.RaiseEvent({
+                        component: this,
+                        event: MJEventType.ComponentEvent,
+                        eventCode: 'CurrentUserChanged',
+                        args: user,
+                    });
                     if (Object.prototype.hasOwnProperty.call(this, 'SaveLocalMetadataToStorage')) {
                         void this.SaveLocalMetadataToStorage();
                     } else {

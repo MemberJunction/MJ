@@ -343,6 +343,7 @@ class LoopHarness {
         return {
             Config: async (): Promise<void> => undefined,
             Agents: [],
+            GetConfigurationChain: () => [{ DefaultRedactionModeID: null }],
             AgentRelationships: [],
             AgentCategories: [],
             ResolveAgentStorageAccountID: () => null,

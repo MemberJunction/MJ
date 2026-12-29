@@ -48,3 +48,7 @@ export * from './WorkflowEnrollmentGraphStarter';
 export * from './WorkflowEnrollmentService';
 export * from './WorkflowEnrollmentTaskGraphObserver';
 export * from './ListDeltaEnrollmentWatcher';
+export * from './preview/WorkflowPreviewInterpreter';
+export * from './preview/preview-dispatcher-helpers';
+export * from './operations/WorkflowDraftOperations';
+export * from './preview/WorkflowPreviewServerOperation';

@@ -1,0 +1,365 @@
+/* L1 TreeView Widget Stylesheet — Strictly --mj-* semantic design tokens, zero hardcoded colors. */
+
+.mj-tree-shell {
+  --mj-tree-transition: var(--mj-display-transition-ms, 150ms) ease-out;
+  --mj-tree-indent-step: 20px;
+
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+  background: var(--mj-display-bg, var(--mj-bg-surface));
+  color: var(--mj-text-primary);
+  border-radius: var(--mj-radius-md, 8px);
+  overflow: hidden;
+}
+
+/* ── Toolbar & Inline Search Bar ──────────────────────────────────────────── */
+
+.mj-tree-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 12px;
+  background: var(--mj-bg-surface-card, var(--mj-bg-surface-elevated));
+  border-bottom: 1px solid var(--mj-border-default);
+  flex-shrink: 0;
+}
+
+.mj-tree-search-wrap {
+  position: relative;
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 8px;
+  background: var(--mj-bg-surface);
+  border: 1px solid var(--mj-border-default);
+  border-radius: var(--mj-radius-sm, 6px);
+  transition: border-color var(--mj-tree-transition), box-shadow var(--mj-tree-transition);
+}
+
+.mj-tree-search-wrap:focus-within {
+  border-color: var(--mj-brand-primary);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--mj-brand-primary) 18%, transparent);
+}
+
+.mj-tree-search-icon {
+  font-size: 12px;
+  color: var(--mj-text-muted);
+  flex-shrink: 0;
+}
+
+.mj-tree-search-input {
+  flex: 1 1 auto;
+  min-width: 0;
+  border: none;
+  outline: none;
+  background: transparent;
+  color: var(--mj-text-primary);
+  font-family: inherit;
+  font-size: var(--mj-text-xs, 12.5px);
+}
+
+.mj-tree-search-input::placeholder {
+  color: var(--mj-text-muted);
+}
+
+.mj-tree-search-count {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--mj-brand-primary);
+  background: color-mix(in srgb, var(--mj-brand-primary) 12%, var(--mj-bg-surface));
+  padding: 1px 7px;
+  border-radius: var(--mj-radius-full, 999px);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.mj-tree-search-clear {
+  width: 20px;
+  height: 20px;
+  border: none;
+  border-radius: var(--mj-radius-sm, 4px);
+  background: transparent;
+  color: var(--mj-text-muted);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.mj-tree-search-clear:hover {
+  background: var(--mj-bg-surface-sunken);
+  color: var(--mj-text-primary);
+}
+
+.mj-tree-toolbar-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.mj-tree-tool-btn {
+  width: 28px;
+  height: 28px;
+  border: 1px solid var(--mj-border-default);
+  border-radius: var(--mj-radius-sm, 6px);
+  background: var(--mj-bg-surface);
+  color: var(--mj-text-secondary);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  font-size: 12px;
+  transition: border-color var(--mj-tree-transition), color var(--mj-tree-transition), background var(--mj-tree-transition);
+}
+
+.mj-tree-tool-btn:hover {
+  border-color: var(--mj-brand-primary);
+  color: var(--mj-brand-primary);
+  background: color-mix(in srgb, var(--mj-brand-primary) 8%, var(--mj-bg-surface));
+}
+
+.mj-tree-tool-btn:focus-visible,
+.mj-tree-search-clear:focus-visible,
+.mj-tree-toggle:focus-visible {
+  outline: 2px solid var(--mj-border-focus, var(--mj-brand-primary));
+  outline-offset: 1px;
+}
+
+/* ── Tree List & Node Rows ────────────────────────────────────────────────── */
+
+.mj-tree-list {
+  list-style: none;
+  margin: 0;
+  padding: 6px 0;
+  flex: 1 1 auto;
+  overflow-y: auto;
+  overflow-x: hidden;
+  min-width: 0;
+  min-height: 0;
+}
+
+.mj-tree-item {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 36px;
+  padding: 5px 12px;
+  border-left: 3px solid transparent;
+  cursor: pointer;
+  user-select: none;
+  outline: none;
+  transition: background var(--mj-tree-transition), border-color var(--mj-tree-transition);
+}
+
+.mj-tree-item:hover {
+  background: var(--mj-bg-surface-sunken);
+}
+
+.mj-tree-item--selected {
+  background: color-mix(in srgb, var(--mj-brand-primary) 10%, var(--mj-bg-surface));
+  border-left-color: var(--mj-brand-primary);
+}
+
+.mj-tree-item--selected:hover {
+  background: color-mix(in srgb, var(--mj-brand-primary) 14%, var(--mj-bg-surface));
+}
+
+.mj-tree-item:focus-visible {
+  outline: 2px solid var(--mj-border-focus, var(--mj-brand-primary));
+  outline-offset: -2px;
+}
+
+.mj-tree-item.is-dragging {
+  opacity: 0.45;
+}
+
+.mj-tree-item.is-drop-target {
+  background: color-mix(in srgb, var(--mj-brand-primary) 14%, var(--mj-bg-surface));
+  outline: 1.5px dashed var(--mj-brand-primary);
+  outline-offset: -2px;
+}
+
+/* ── Vertical Indentation Guide Lines ─────────────────────────────────────── */
+
+.mj-tree-guides {
+  display: inline-flex;
+  align-items: stretch;
+  align-self: stretch;
+  flex-shrink: 0;
+}
+
+.mj-tree-guide {
+  position: relative;
+  width: var(--mj-tree-indent-step);
+  flex-shrink: 0;
+}
+
+.mj-tree-guide::before {
+  content: '';
+  position: absolute;
+  left: 9px;
+  top: -5px;
+  bottom: -5px;
+  width: 1px;
+  background: var(--mj-border-default);
+  opacity: 0.65;
+}
+
+/* ── Chevron Toggle ───────────────────────────────────────────────────────── */
+
+.mj-tree-toggle {
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: none;
+  border-radius: var(--mj-radius-sm, 4px);
+  background: transparent;
+  color: var(--mj-text-muted);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background var(--mj-tree-transition), color var(--mj-tree-transition);
+}
+
+.mj-tree-toggle:hover {
+  background: color-mix(in srgb, var(--mj-text-primary) 8%, transparent);
+  color: var(--mj-text-primary);
+}
+
+.mj-tree-chevron {
+  font-size: 11px;
+  transition: transform var(--mj-tree-transition);
+}
+
+.mj-tree-item--expanded .mj-tree-chevron {
+  transform: rotate(90deg);
+  color: var(--mj-brand-primary);
+}
+
+.mj-tree-toggle-spacer {
+  width: 20px;
+  flex-shrink: 0;
+}
+
+/* ── Checkbox ─────────────────────────────────────────────────────────────── */
+
+.mj-tree-checkbox {
+  width: 15px;
+  height: 15px;
+  margin: 0;
+  accent-color: var(--mj-brand-primary);
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+/* ── Node Icon, Content, Highlight & Badge ────────────────────────────────── */
+
+.mj-tree-icon {
+  width: 18px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 14px;
+  color: var(--mj-brand-primary);
+  flex-shrink: 0;
+}
+
+.mj-tree-item--leaf .mj-tree-icon {
+  color: var(--mj-text-muted);
+}
+
+.mj-tree-content {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.mj-tree-node-slot {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.mj-tree-label {
+  font-size: var(--mj-text-sm, 13.5px);
+  font-weight: 500;
+  color: var(--mj-text-primary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.mj-tree-item--leaf .mj-tree-label {
+  font-weight: 400;
+}
+
+.mj-tree-subtitle {
+  font-size: var(--mj-text-xs, 11.5px);
+  color: var(--mj-text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.mj-tree-match {
+  background: var(--mj-status-warning-bg, color-mix(in srgb, var(--mj-status-warning) 26%, transparent));
+  color: var(--mj-text-primary);
+  padding: 0 2px;
+  border-radius: 2px;
+  font-weight: 600;
+}
+
+.mj-tree-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 20px;
+  height: 20px;
+  padding: 0 7px;
+  border-radius: var(--mj-radius-full, 999px);
+  background: var(--mj-bg-surface-sunken);
+  border: 1px solid var(--mj-border-default);
+  color: var(--mj-text-secondary);
+  font-size: 11px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  flex-shrink: 0;
+}
+
+.mj-tree-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+  opacity: 0.75;
+  transition: opacity var(--mj-tree-transition);
+}
+
+.mj-tree-item:hover .mj-tree-actions,
+.mj-tree-item:focus-within .mj-tree-actions {
+  opacity: 1;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .mj-tree-item,
+  .mj-tree-chevron,
+  .mj-tree-toggle,
+  .mj-tree-tool-btn,
+  .mj-tree-search-wrap,
+  .mj-tree-actions {
+    transition: none;
+  }
+}

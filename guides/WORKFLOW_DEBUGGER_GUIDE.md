@@ -1,5 +1,14 @@
 # Workflow Debugger
 
+> **Which run are you looking at?** In [Workflow Artifact Studio](WORKFLOWS_FOR_BUSINESS_USERS.md),
+> **Preview / Test Run** verifies a draft in memory. The draft toolbar’s **Step through** advances
+> that simulation. No workflow messages go out and no production tasks are created. Approved
+> AI calls and data reads may still contact external services and incur costs.
+>
+> **Step through / Live Trace** on a published run uses real tasks. Continuing or retrying a step
+> can send messages or change records. This guide covers that live console, including controls
+> still labeled **Debug** on the agent form.
+
 **Read this when a run is stuck, took the wrong branch, or you need to step through a live graph.** Companion to the [Workflows and Task Graphs Guide](WORKFLOW_AND_TASK_GRAPH_GUIDE.md) (what a workflow *is*) and [`packages/TaskGraph/README.md`](../packages/TaskGraph/README.md) (how the engine runs it).
 
 The typical path is **Agent form → Run → Debug**. That starts the Flow agent *paused* — `$.debug.paused` is written on the parent row at Submit, so the dispatcher cannot claim the first step before you arrive. **Workflows → Runs** is the review console for a graph that is already going (or already finished). You cannot re-run a Flow agent from Runs; open the agent and Debug again.

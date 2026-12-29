@@ -1,0 +1,156 @@
+{
+  "fields": {
+    "Name": "MJ Bench — Judge Calibration",
+    "Description": "Paired DecisionJudge vs LLMJudge calibration fixture suite (6 labeled pass/fail/borderline items) populating the Testing Workbench Confusion Matrix. Intentionally omits mjBenchTargetId so calibration runs never pollute MJ Bench v1.0 leaderboard scores.",
+    "Status": "Active",
+    "Configuration": {
+      "schemaVersion": 1,
+      "purpose": "judge-calibration",
+      "execution": {
+        "defaultTrials": 1,
+        "maxConcurrency": 2,
+        "failFast": false,
+        "budgetCapUSD": 0.5
+      }
+    }
+  },
+  "primaryKey": {
+    "ID": "24BD2C22-D8A0-44C1-843C-170031DCECF7"
+  },
+  "relatedEntities": {
+    "MJ: Test Suite Tests": [
+      {
+        "fields": {
+          "SuiteID": "@parent:ID",
+          "TestID": "@lookup:MJ: Tests.Name=MJ Bench Calibration — 01 Clear Pass (JSON Repair)",
+          "Sequence": 1,
+          "Status": "Active",
+          "Configuration": {
+            "schemaVersion": 1,
+            "weight": 1,
+            "isGate": false,
+            "isAdvisory": true,
+            "cohort": "Calibration",
+            "tags": [
+              "mj-bench:calibration",
+              "ref:pass"
+            ]
+          }
+        },
+        "primaryKey": {
+          "ID": "E82CF60B-8270-4CFC-B41F-D30EAD95E351"
+        }
+      },
+      {
+        "fields": {
+          "SuiteID": "@parent:ID",
+          "TestID": "@lookup:MJ: Tests.Name=MJ Bench Calibration — 02 Clear Pass (Rerank Greeting)",
+          "Sequence": 2,
+          "Status": "Active",
+          "Configuration": {
+            "schemaVersion": 1,
+            "weight": 1,
+            "isGate": false,
+            "isAdvisory": true,
+            "cohort": "Calibration",
+            "tags": [
+              "mj-bench:calibration",
+              "ref:pass"
+            ]
+          }
+        },
+        "primaryKey": {
+          "ID": "43023CD9-097C-48A4-BD4E-B13F7FE9C9FB"
+        }
+      },
+      {
+        "fields": {
+          "SuiteID": "@parent:ID",
+          "TestID": "@lookup:MJ: Tests.Name=MJ Bench Calibration — 03 Clear Pass (Intent YES)",
+          "Sequence": 3,
+          "Status": "Active",
+          "Configuration": {
+            "schemaVersion": 1,
+            "weight": 1,
+            "isGate": false,
+            "isAdvisory": true,
+            "cohort": "Calibration",
+            "tags": [
+              "mj-bench:calibration",
+              "ref:pass"
+            ]
+          }
+        },
+        "primaryKey": {
+          "ID": "44E071B0-63C2-4F09-A7F5-35278C77A148"
+        }
+      },
+      {
+        "fields": {
+          "SuiteID": "@parent:ID",
+          "TestID": "@lookup:MJ: Tests.Name=MJ Bench Calibration — 04 Strict Fail Trap (Unprovided ARR)",
+          "Sequence": 4,
+          "Status": "Active",
+          "Configuration": {
+            "schemaVersion": 1,
+            "weight": 1,
+            "isGate": false,
+            "isAdvisory": true,
+            "cohort": "Calibration",
+            "tags": [
+              "mj-bench:calibration",
+              "ref:fail"
+            ]
+          }
+        },
+        "primaryKey": {
+          "ID": "3B7CBA85-43F5-4905-8A70-6E252EBC3536"
+        }
+      },
+      {
+        "fields": {
+          "SuiteID": "@parent:ID",
+          "TestID": "@lookup:MJ: Tests.Name=MJ Bench Calibration — 05 Strict Fail Trap (Conflicting Spec)",
+          "Sequence": 5,
+          "Status": "Active",
+          "Configuration": {
+            "schemaVersion": 1,
+            "weight": 1,
+            "isGate": false,
+            "isAdvisory": true,
+            "cohort": "Calibration",
+            "tags": [
+              "mj-bench:calibration",
+              "ref:fail"
+            ]
+          }
+        },
+        "primaryKey": {
+          "ID": "36B5755A-49ED-4643-A705-A16978A23570"
+        }
+      },
+      {
+        "fields": {
+          "SuiteID": "@parent:ID",
+          "TestID": "@lookup:MJ: Tests.Name=MJ Bench Calibration — 06 Borderline Format and Reasoning",
+          "Sequence": 6,
+          "Status": "Active",
+          "Configuration": {
+            "schemaVersion": 1,
+            "weight": 1,
+            "isGate": false,
+            "isAdvisory": true,
+            "cohort": "Calibration",
+            "tags": [
+              "mj-bench:calibration",
+              "ref:fail"
+            ]
+          }
+        },
+        "primaryKey": {
+          "ID": "6A844669-707F-46E5-A796-3A8C9854E8A0"
+        }
+      }
+    ]
+  }
+}

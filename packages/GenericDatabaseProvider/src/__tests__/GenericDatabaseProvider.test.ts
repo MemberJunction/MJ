@@ -2373,15 +2373,15 @@ describe('SqlLoggingSessionImpl', () => {
         // the PostgreSQL output). This guards against future regressions
         // where someone hard-codes SQL Server syntax in the shared session
         // implementation.
-        it('uses PostgreSQL-specific concat (||) and no NVARCHAR(MAX) cast when the dialect is PostgreSQL', () => {
+        it('uses PostgreSQL single escape-string literal (E\'...\\x24{...\') and no NVARCHAR(MAX) cast when the dialect is PostgreSQL', () => {
             const result = escapeFlyway(
                 "INSERT INTO t VALUES ('${someVar}')",
                 new PostgreSQLDialect()
             );
 
-            // PostgreSQL TEXT concat has no length cap — the split uses ||
-            // and no cast is needed.
-            expect(result).toContain("$'||'{someVar}");
+            // PostgreSQL escape-string literal keeps the expression as a single Sconst
+            // (preserving DO '...' / JSONB / contextual typing) while defeating Flyway's `${`.
+            expect(result).toContain("E'\\x24{someVar}'");
 
             // No SQL Server-only constructs should appear in PG output.
             expect(result).not.toContain("CAST(N'' AS NVARCHAR(MAX))");

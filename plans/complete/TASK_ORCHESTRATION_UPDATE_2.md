@@ -40,7 +40,7 @@
 }
 ```
 
-**File**: [`/metadata/prompts/templates/conversations/conversation-manager-agent.template.md`](command:_github.copilot.openRelativePath?%5B%7B%22scheme%22%3A%22file%22%2C%22authority%22%3A%22%22%2C%22path%22%3A%22%2FUsers%2Famith%2FDropbox%2Fdevelop%2FMac%2FMJ%2Fmetadata%2Fprompts%2Ftemplates%2Fconversations%2Fconversation-manager-agent.template.md%22%2C%22query%22%3A%22%22%2C%22fragment%22%3A%22%22%7D%5D "/Users/amith/Dropbox/develop/Mac/MJ/metadata/prompts/templates/conversations/conversation-manager-agent.template.md")
+**File**: [`/metadata/prompts/templates/conversations/conversation-manager-agent.template.md`](../../metadata/prompts/templates/conversations/conversation-manager-agent.template.md)
 
 **Benefits**:
 - Cleaner, more predictable LLM output
@@ -84,11 +84,11 @@ Task (parent - links to ConversationDetailID)
 - Parent task status updates as children complete
 
 **Files**:
-- [`TaskOrchestrator.ts`](command:_github.copilot.openRelativePath?%5B%7B%22scheme%22%3A%22file%22%2C%22authority%22%3A%22%22%2C%22path%22%3A%22%2FUsers%2Famith%2FDropbox%2Fdevelop%2FMac%2FMJ%2Fpackages%2FMJServer%2Fsrc%2Fservices%2FTaskOrchestrator.ts%22%2C%22query%22%3A%22%22%2C%22fragment%22%3A%22%22%7D%5D "/Users/amith/Dropbox/develop/Mac/MJ/packages/MJServer/src/services/TaskOrchestrator.ts"): Updated `createTasksFromGraph()`
-- [`TaskOrchestrator.ts`](command:_github.copilot.openRelativePath?%5B%7B%22scheme%22%3A%22file%22%2C%22authority%22%3A%22%22%2C%22path%22%3A%22%2FUsers%2Famith%2FDropbox%2Fdevelop%2FMac%2FMJ%2Fpackages%2FMJServer%2Fsrc%2Fservices%2FTaskOrchestrator.ts%22%2C%22query%22%3A%22%22%2C%22fragment%22%3A%22%22%7D%5D "/Users/amith/Dropbox/develop/Mac/MJ/packages/MJServer/src/services/TaskOrchestrator.ts"): Renamed `executeTasksForConversation()` → `executeTasksForParent()`
-- [`TaskOrchestrator.ts`](command:_github.copilot.openRelativePath?%5B%7B%22scheme%22%3A%22file%22%2C%22authority%22%3A%22%22%2C%22path%22%3A%22%2FUsers%2Famith%2FDropbox%2Fdevelop%2FMac%2FMJ%2Fpackages%2FMJServer%2Fsrc%2Fservices%2FTaskOrchestrator.ts%22%2C%22query%22%3A%22%22%2C%22fragment%22%3A%22%22%7D%5D "/Users/amith/Dropbox/develop/Mac/MJ/packages/MJServer/src/services/TaskOrchestrator.ts"): Added `updateParentTaskProgress()`
-- [`TaskOrchestrator.ts`](command:_github.copilot.openRelativePath?%5B%7B%22scheme%22%3A%22file%22%2C%22authority%22%3A%22%22%2C%22path%22%3A%22%2FUsers%2Famith%2FDropbox%2Fdevelop%2FMac%2FMJ%2Fpackages%2FMJServer%2Fsrc%2Fservices%2FTaskOrchestrator.ts%22%2C%22query%22%3A%22%22%2C%22fragment%22%3A%22%22%7D%5D "/Users/amith/Dropbox/develop/Mac/MJ/packages/MJServer/src/services/TaskOrchestrator.ts"): Added `completeParentTask()`
-- [`TaskResolver.ts`](command:_github.copilot.openRelativePath?%5B%7B%22scheme%22%3A%22file%22%2C%22authority%22%3A%22%22%2C%22path%22%3A%22%2FUsers%2Famith%2FDropbox%2Fdevelop%2FMac%2FMJ%2Fpackages%2FMJServer%2Fsrc%2Fresolvers%2FTaskResolver.ts%22%2C%22query%22%3A%22%22%2C%22fragment%22%3A%22%22%7D%5D "/Users/amith/Dropbox/develop/Mac/MJ/packages/MJServer/src/resolvers/TaskResolver.ts"): Updated to handle new return type
+- [`TaskOrchestrator.ts`](../../packages/MJServer/src/services/TaskOrchestrator.ts): Updated `createTasksFromGraph()`
+- [`TaskOrchestrator.ts`](../../packages/MJServer/src/services/TaskOrchestrator.ts): Renamed `executeTasksForConversation()` → `executeTasksForParent()`
+- [`TaskOrchestrator.ts`](../../packages/MJServer/src/services/TaskOrchestrator.ts): Added `updateParentTaskProgress()`
+- [`TaskOrchestrator.ts`](../../packages/MJServer/src/services/TaskOrchestrator.ts): Added `completeParentTask()`
+- [`TaskResolver.ts`](../../packages/MJServer/src/resolvers/TaskResolver.ts): Updated to handle new return type
 
 **Benefits**:
 - Clean separation: parent = workflow, children = individual agent tasks
@@ -112,10 +112,10 @@ Task (parent - links to ConversationDetailID)
 **Changed**: All user-facing text updated.
 
 **Files**:
-- Navigation tab: [`conversation-navigation.component.ts`](command:_github.copilot.openRelativePath?%5B%7B%22scheme%22%3A%22file%22%2C%22authority%22%3A%22%22%2C%22path%22%3A%22%2FUsers%2Famith%2FDropbox%2Fdevelop%2FMac%2FMJ%2Fpackages%2FAngular%2FGeneric%2Fconversations%2Fsrc%2Flib%2Fcomponents%2Fnavigation%2Fconversation-navigation.component.ts%22%2C%22query%22%3A%22%22%2C%22fragment%22%3A%22%22%7D%5D "/Users/amith/Dropbox/develop/Mac/MJ/packages/Angular/Generic/conversations/src/lib/components/navigation/conversation-navigation.component.ts")
+- Navigation tab: [`conversation-navigation.component.ts`](../../packages/Angular/Generic/conversations/src/lib/components/navigation/conversation-navigation.component.ts)
   - "Libraries" → "Collections"
 
-- Artifact actions: [`artifact-viewer-panel.component.html`](command:_github.copilot.openRelativePath?%5B%7B%22scheme%22%3A%22file%22%2C%22authority%22%3A%22%22%2C%22path%22%3A%22%2FUsers%2Famith%2FDropbox%2Fdevelop%2FMac%2FMJ%2Fpackages%2FAngular%2FGeneric%2Fconversations%2Fsrc%2Flib%2Fcomponents%2Fartifact%2Fartifact-viewer-panel.component.html%22%2C%22query%22%3A%22%22%2C%22fragment%22%3A%22%22%7D%5D "/Users/amith/Dropbox/develop/Mac/MJ/packages/Angular/Generic/conversations/src/lib/components/artifact/artifact-viewer-panel.component.html")
+- Artifact actions: [`artifact-viewer-panel.component.html`](../../packages/Angular/Generic/conversations/src/lib/components/artifact/artifact-viewer-panel.component.html)
   - Button: "Save to Library" → "Save to Collection"
   - Title: "Save to Library" → "Save to Collection"
   - Dialog header: "Save to Library" → "Save to Collection"

@@ -110,4 +110,29 @@ describe('AIEngine — MJ: Credentials resolution & OpenAICompatibleLLM wiring',
         const resolvedWithSubQ = await AIEngine.Instance.ResolveModelAPIKey(subqModel, contextUser, undefined, 'SubQ');
         expect(resolvedWithSubQ).toBe('env-subq-key');
     });
+
+    it('fails fast in PrepareLLMInstance when the requested driver is not registered (Fatal if zero, Retriable if others exist)', async () => {
+        const factory = MJGlobal.Instance.ClassFactory;
+        const origCreate = factory.CreateInstance.bind(factory);
+        vi.spyOn(factory, 'CreateInstance').mockImplementation((base, key, ...args) => {
+            if (base === BaseLLM) {
+                return Object.create(BaseLLM.prototype) as BaseLLM;
+            }
+            return origCreate(base, key, ...args);
+        });
+
+        vi.spyOn(factory, 'GetAllRegistrations').mockReturnValue([]);
+        await expect(AIEngine.Instance.PrepareLLMInstance(contextUser, subqModel)).rejects.toMatchObject({
+            message: expect.stringContaining('No BaseLLM providers are registered in this process'),
+            errorInfo: { errorType: 'InvalidRequest', severity: 'Fatal', canFailover: false },
+        });
+
+        vi.spyOn(factory, 'GetAllRegistrations').mockReturnValue([
+            { BaseClass: BaseLLM, SubClass: class DummyLLM {}, Key: 'OpenAILLM' } as never,
+        ]);
+        await expect(AIEngine.Instance.PrepareLLMInstance(contextUser, subqModel)).rejects.toMatchObject({
+            message: expect.stringContaining("Missing LLM provider registration for driver class 'OpenAICompatibleLLM'"),
+            errorInfo: { errorType: 'ModelError', severity: 'Retriable', canFailover: true },
+        });
+    });
 });

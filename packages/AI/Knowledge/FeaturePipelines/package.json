@@ -20,6 +20,7 @@
     "@memberjunction/core": "6.3.0-edge.7",
     "@memberjunction/core-entities": "6.3.0-edge.7",
     "@memberjunction/global": "6.3.0-edge.7",
+    "@memberjunction/pii-protection": "6.3.0-edge.7",
     "@memberjunction/record-set-processor-base": "6.3.0-edge.7"
   },
   "devDependencies": {

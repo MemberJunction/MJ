@@ -35,6 +35,17 @@ export {
   ResolveNestedRelatedOptions
 } from './lib/types/filter.types';
 
+// Events
+export {
+  BeforeFilterChangeEventArgs,
+  AfterFilterChangeEventArgs,
+  BeforeFilterApplyEventArgs,
+  AfterFilterApplyEventArgs,
+  BeforeFilterClearEventArgs,
+  AfterFilterClearEventArgs,
+  FilterBuilderViewState
+} from './lib/types/filter-events';
+
 // Operators
 export {
   OperatorInfo,

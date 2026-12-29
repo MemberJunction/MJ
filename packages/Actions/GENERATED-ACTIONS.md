@@ -292,8 +292,8 @@ export class Create_Conversation_Record_Action extends Create_Record_Action {
 ```
 
 **See Real Generated Code:**
-- [CoreActions/src/generated/action_subclasses.ts:98-215](file:///Users/amith/Dropbox/develop/Mac/MJ/packages/Actions/CoreActions/src/generated/action_subclasses.ts#L98-L215) - Create Conversation Record (child action)
-- [CoreActions/src/generated/action_subclasses.ts:218-317](file:///Users/amith/Dropbox/develop/Mac/MJ/packages/Actions/CoreActions/src/generated/action_subclasses.ts#L218-L317) - Get AI Model Cost (child action)
+- [CoreActions/src/generated/action_subclasses.ts:98-215](CoreActions/src/generated/action_subclasses.ts#L98-L215) - Create Conversation Record (child action)
+- [CoreActions/src/generated/action_subclasses.ts:218-317](CoreActions/src/generated/action_subclasses.ts#L218-L317) - Get AI Model Cost (child action)
 
 **Why Composition Over Inheritance?**
 

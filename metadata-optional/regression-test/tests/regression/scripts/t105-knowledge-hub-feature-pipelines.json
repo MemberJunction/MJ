@@ -3,7 +3,7 @@
   "AppBuildHash": "",
   "AppVersion": "",
   "GoalHash": "a169edec",
-  "RecordedAt": "2026-12-02T08:38:55.457Z",
+  "RecordedAt": "2026-12-28T10:00:35.169Z",
   "Viewport": {
     "Width": 1280,
     "Height": 720
@@ -14,8 +14,34 @@
   ],
   "Steps": [
     {
-      "Instruction": "We are already in Knowledge Hub. 'Feature Pipelines' is not visible in the top nav bar (Classify, Tags, Visualize) or the left nav of Classify. Let's click 'More navigation items' (Index 6) to find 'F",
-      "UrlBefore": "http://localhost:4200/app/knowledge-hub",
+      "Instruction": "We're already in the Knowledge Hub app (Classify page). A welcome tour modal is blocking the view. I'll dismiss it with 'Not now' so I can reach the 'Feature Pipelines' nav item.",
+      "UrlBefore": "http://localhost:4200/app/knowledge-hub/Classify",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Not now",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/mj-tour-host[1]/mj-tour-overlay-presenter[1]/div[2]/div[1]/mj-tour-modal-step[1]/div[1]/div[2]/div[2]/button[2]",
+          "Scope": "dialog:Welcome to MemberJunction",
+          "BoundingBox": {
+            "XMin": 604,
+            "YMin": 461,
+            "XMax": 692,
+            "YMax": 505
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/knowledge-hub/Classify"
+      }
+    },
+    {
+      "Instruction": "The welcome tour modal is dismissed. 'Feature Pipelines' is under the 'More 5' navigation menu in the top bar. I will click 'More navigation items' (index 7) to reveal it.",
+      "UrlBefore": "http://localhost:4200/app/knowledge-hub/Classify",
       "Action": {
         "Method": "click",
         "Button": "left",
@@ -25,9 +51,9 @@
           "Name": "More navigation items",
           "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-nav[1]/nav[1]/div[4]",
           "BoundingBox": {
-            "XMin": 649,
+            "XMin": 637,
             "YMin": 13,
-            "XMax": 766,
+            "XMax": 754,
             "YMax": 47
           }
         }
@@ -35,12 +61,12 @@
       "Precondition": {
         "WaitForTarget": true,
         "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/app/knowledge-hub"
+        "UrlPattern": "http://localhost:4200/app/knowledge-hub/Classify"
       }
     },
     {
-      "Instruction": "The More navigation items menu is open and 'Feature Pipelines' is visible at Index 8. Clicking it to navigate to Feature Pipelines.",
-      "UrlBefore": "http://localhost:4200/app/knowledge-hub",
+      "Instruction": "The More navigation menu is open and 'Feature Pipelines' is visible at index 9. Clicking it to navigate to Feature Pipelines.",
+      "UrlBefore": "http://localhost:4200/app/knowledge-hub/Classify",
       "Action": {
         "Method": "click",
         "Button": "left",
@@ -50,9 +76,9 @@
           "Name": "Feature Pipelines",
           "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-nav[1]/div[1]/div[2]",
           "BoundingBox": {
-            "XMin": 581,
+            "XMin": 613,
             "YMin": 98,
-            "XMax": 779,
+            "XMax": 811,
             "YMax": 136
           }
         }
@@ -60,14 +86,14 @@
       "Precondition": {
         "WaitForTarget": true,
         "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/app/knowledge-hub"
+        "UrlPattern": "http://localhost:4200/app/knowledge-hub/Classify"
       },
       "Postcondition": {
         "UrlPattern": "http://localhost:4200/app/knowledge-hub/Feature%20Pipelines"
       }
     },
     {
-      "Instruction": "The Feature Pipelines page has loaded, showing 3 pipeline cards with target entity, output attribute, last-run status, and Run/View buttons. Setting checkpointReached to 'pipelines-list-search' and ty",
+      "Instruction": "Feature Pipelines has finished loading and displays 3 pipeline cards with target entity, output attribute (Writes), last-run status, and Run/View buttons. We have reached the 'pipelines-list-search' c",
       "UrlBefore": "http://localhost:4200/app/knowledge-hub/Feature%20Pipelines",
       "Action": {
         "Method": "type",
@@ -89,11 +115,17 @@
         "WaitForTarget": true,
         "ReadyBeacon": false,
         "UrlPattern": "http://localhost:4200/app/knowledge-hub/Feature%20Pipelines"
-      }
+      },
+      "Postcondition": {
+        "UrlPattern": "http://localhost:4200/app/knowledge-hub/Feature%20Pipelines?q=Sentiment"
+      },
+      "CheckpointsSeen": [
+        "pipelines-list-search"
+      ]
     },
     {
-      "Instruction": "The search box 'Sentiment' successfully narrowed the card grid to '1 of 3 pipelines'. Now clicking '+ New Pipeline' (Index 13) to open the pipeline editor dialog.",
-      "UrlBefore": "http://localhost:4200/app/knowledge-hub/Feature%20Pipelines",
+      "Instruction": "The search box narrowed the grid from 3 of 3 pipelines to 1 of 3 pipelines ('Activity Tagging and Senti...'), confirming the search works. Now moving to checkpoint (2) pipeline-editor-dialog: I will c",
+      "UrlBefore": "http://localhost:4200/app/knowledge-hub/Feature%20Pipelines?q=Sentiment",
       "Action": {
         "Method": "click",
         "Button": "left",
@@ -113,14 +145,14 @@
       "Precondition": {
         "WaitForTarget": true,
         "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/app/knowledge-hub/Feature%20Pipelines"
+        "UrlPattern": "http://localhost:4200/app/knowledge-hub/Feature%20Pipelines?q=Sentiment"
       },
       "Postcondition": {
         "UrlPattern": "http://localhost:4200/app/knowledge-hub/record/MJ:%20Record%20Processes/new"
       }
     },
     {
-      "Instruction": "The Record Processes entity record form has opened for the new pipeline ('New Record Processes Record', 'Untitled Process'). Setting checkpointReached to 'pipeline-editor-dialog' and clicking 'Back to",
+      "Instruction": "The Record Processes entity record form ('Editing: New Record Process', 'Untitled Process') is open, confirming the 'pipeline-editor-dialog' checkpoint. I will now click the 'Back to where you opened ",
       "UrlBefore": "http://localhost:4200/app/knowledge-hub/record/MJ:%20Record%20Processes/new",
       "Action": {
         "Method": "click",
@@ -144,19 +176,44 @@
         "UrlPattern": "http://localhost:4200/app/knowledge-hub/record/MJ:%20Record%20Processes/new"
       },
       "Postcondition": {
-        "UrlPattern": "http://localhost:4200/app/knowledge-hub/Feature%20Pipelines"
+        "UrlPattern": "http://localhost:4200/app/knowledge-hub/Feature%20Pipelines?q=Sentiment"
+      }
+    },
+    {
+      "Instruction": "The Record Processes tab appears to have been closed already; the Feature Pipelines list is showing with the Sentiment filter. The guided tour modal is still open, so I'll dismiss it with 'Not now' as",
+      "UrlBefore": "http://localhost:4200/app/knowledge-hub/Feature%20Pipelines?q=Sentiment",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Not now",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/mj-tour-host[1]/aside[1]/div[2]/button[2]",
+          "Scope": "region:Suggested guided tour",
+          "BoundingBox": {
+            "XMin": 572,
+            "YMin": 648,
+            "XMax": 656,
+            "YMax": 681
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/knowledge-hub/Feature%20Pipelines?q=Sentiment"
       }
     }
   ],
   "GoalPostconditions": [
     {
       "Kind": "url",
-      "UrlPattern": "http://localhost:4200/app/knowledge-hub/Feature%20Pipelines",
+      "UrlPattern": "http://localhost:4200/app/knowledge-hub/Feature%20Pipelines?q=Sentiment",
       "Description": "final URL of the passing run"
     }
   ],
   "EndCheckpoints": [
-    "pipelines-list-search",
     "pipeline-editor-dialog"
   ]
 }

@@ -230,10 +230,11 @@ function startMockExplorerServer(untrustedOrigin) {
     });
 }
 
-function createSilentLauncher(mainEntry, userDataDir) {
+function createSilentLauncher(mainEntry, userDataDir, brandConfigPath = undefined) {
     const launcherDir = mkdtempSync(join(tmpdir(), 'mj-unified-e2e-launcher-'));
     const launcherPath = join(launcherDir, 'silent-unified-main.mjs');
     const mainEntryUrl = pathToFileURL(mainEntry).href;
+    const brandConfigLine = brandConfigPath ? `    BrandConfigPath: ${JSON.stringify(brandConfigPath)},\n` : '';
     const launcherSource = `import { createRequire } from 'node:module';
 import { StartDesktopElectronApp } from ${JSON.stringify(mainEntryUrl)};
 
@@ -330,7 +331,7 @@ StartDesktopElectronApp({
     Argv: process.argv.slice(1),
     ElectronModule: silentElectronModule,
     UserDataDir: ${JSON.stringify(userDataDir)},
-})
+${brandConfigLine}})
     .then((bootstrap) => {
         globalThis.__mjUnifiedE2ETelemetry.bootstrap = bootstrap;
     })
@@ -352,12 +353,12 @@ StartDesktopElectronApp({
     };
 }
 
-async function launchElectronSession({ executablePath, mainEntry, launchArgs, run }) {
+async function launchElectronSession({ executablePath, mainEntry, launchArgs, brandConfigPath, run }) {
     const { _electron: electron } = require('@playwright/test');
     const stderrChunks = [];
     const windowDiagnostics = [];
     const userDataDir = mkdtempSync(join(tmpdir(), 'mj-unified-e2e-userdata-'));
-    const launcher = createSilentLauncher(mainEntry, userDataDir);
+    const launcher = createSilentLauncher(mainEntry, userDataDir, brandConfigPath);
 
     const electronApp = await electron.launch({
         executablePath,
@@ -663,6 +664,7 @@ async function runSuite() {
                     // Dispatch real macOS/Electron open-url events through app host -> DesktopDeepLinkRouter
                     const recordUrl = 'mj://record/MJ%3A%20Accounts/ACCT-901';
                     const openUrl = 'mj://open/app/Sales/Orders?tab=active';
+                    const inboxUrl = 'mj://inbox/thread-42';
                     const authCallbackUrl = 'mj://auth/callback?code=SECRET_PKCE_CODE_999&state=CSRF_STATE_999';
                     const traversalOpenUrl = 'mj://open/../../etc/passwd';
 
@@ -672,7 +674,7 @@ async function runSuite() {
                                 app.emit('open-url', { preventDefault() {} }, url);
                             }
                         },
-                        [recordUrl, openUrl, authCallbackUrl, traversalOpenUrl]
+                        [recordUrl, openUrl, inboxUrl, authCallbackUrl, traversalOpenUrl]
                     );
 
                     await page.waitForTimeout(500);
@@ -687,8 +689,16 @@ async function runSuite() {
                     const hasOpenNav = received.navigateEvents.some(
                         (e) => e.Route === 'explorer' && e.WebPath === '/app/Sales/Orders?tab=active'
                     );
+                    const hasInboxNav = received.navigateEvents.some(
+                        (e) =>
+                            e.Route === 'explorer' &&
+                            e.AppSlug === 'inbox' &&
+                            e.WebPath === '/app/inbox/thread-42' &&
+                            e.InboxThreadKey === 'thread-42'
+                    );
                     assert(hasRecordNav, `Expected record navigation intent, got ${JSON.stringify(received.navigateEvents)}`);
                     assert(hasOpenNav, `Expected open WebPath navigation intent, got ${JSON.stringify(received.navigateEvents)}`);
+                    assert(hasInboxNav, `Expected inbox deep-link navigation intent, got ${JSON.stringify(received.navigateEvents)}`);
                     assert(
                         received.deepLinkEvents.length === 0,
                         `Expected zero duplicate DeepLinks.Subscribe events when connected to remote Explorer (H4 fix), got ${JSON.stringify(received.deepLinkEvents)}`
@@ -902,48 +912,28 @@ async function runSuite() {
                     };
                 });
 
-                // Invariant 7: Standalone local security overlays stay on `app://mj-shell`
-                await recordTest('INV-7', 'Standalone security overlays (control-consent.html & screen-picker.html) stay on app://mj-shell', async () => {
-                    // 7a: Request a Desktop Control lease from connected Explorer -> must open standalone app://mj-shell/control-consent.html
-                    const consentWinPromise = electronApp.waitForEvent('window', { timeout: LAUNCH_TIMEOUT_MS });
-                    await page.evaluate(() =>
-                        window.mjDesktopBridge.Control.RequestLease({
-                            RequestId: 'unified-ctrl-consent-1',
-                            SessionId: 'unified-session-1',
-                            RequesterName: 'Revenue Copilot',
-                            RequesterKind: 'agent',
-                            RequestedLevel: 'ActWithApproval',
-                            RequestedDurationMs: 5 * 60 * 1000,
-                            Reason: 'Verify standalone control consent renders exclusively on app://mj-shell.',
-                        })
-                    );
-                    const consentPage = await consentWinPromise;
-                    attachDiagnostics(consentPage, 'standalone-control-consent');
-                    await consentPage.waitForLoadState('load', { timeout: LAUNCH_TIMEOUT_MS });
-                    await consentPage.waitForSelector('[data-testid="desktop-control-consent-modal"]', {
-                        timeout: LAUNCH_TIMEOUT_MS,
+                // Invariant 7: Decision D1 default-OFF gate + standalone screen-picker.html stays on app://mj-shell
+                await recordTest('INV-7', 'Decision D1 default-OFF gate & standalone screen-picker.html stays on app://mj-shell', async () => {
+                    // 7a: Default launch strictly refuses Desktop Control lease requests (Decision D1)
+                    const d1Rejected = await page.evaluate(async () => {
+                        try {
+                            await window.mjDesktopBridge.Control.RequestLease({
+                                RequestId: 'unified-d1-default-off',
+                                SessionId: 'unified-session-d1',
+                                RequesterName: 'Revenue Copilot',
+                                RequesterKind: 'agent',
+                                RequestedLevel: 'ActWithApproval',
+                                RequestedDurationMs: 5 * 60 * 1000,
+                                Reason: 'Verify D1 default-OFF fails closed.',
+                            });
+                            return { rejected: false };
+                        } catch (err) {
+                            return { rejected: true, error: String(err) };
+                        }
                     });
-
-                    const consentUrl = consentPage.url();
                     assert(
-                        consentUrl.startsWith('app://mj-shell/control-consent.html'),
-                        `Expected standalone consent on app://mj-shell/control-consent.html, got "${consentUrl}"`
-                    );
-                    const consentOrigin = await consentPage.evaluate(() => window.location.origin);
-                    assert(consentOrigin === 'app://mj-shell', `Expected consent origin app://mj-shell, got "${consentOrigin}"`);
-                    const requesterText = await consentPage.textContent('[data-testid="control-consent-requester"]');
-                    assert(
-                        requesterText && requesterText.includes('Revenue Copilot'),
-                        `Expected consent modal requester to include "Revenue Copilot", got "${requesterText}"`
-                    );
-
-                    // Deny lease via standalone button -> must settle PendingLease & close cleanly
-                    await consentPage.click('[data-testid="control-consent-deny-btn"]');
-                    await page.waitForTimeout(300);
-                    const postDenyControlState = await page.evaluate(() => window.mjDesktopBridge.Control.GetState());
-                    assert(
-                        postDenyControlState?.PendingLease === null && postDenyControlState?.ActiveLease === null,
-                        `Expected control lease denied cleanly, got ${JSON.stringify(postDenyControlState)}`
+                        d1Rejected.rejected === true && String(d1Rejected.error).includes('desktopControlEnabled is false'),
+                        `Expected Control.RequestLease to fail closed under Decision D1, got ${JSON.stringify(d1Rejected)}`
                     );
 
                     // 7b: Standalone screen-picker.html loads cleanly on app://mj-shell with narrow screen-picker-preload.cjs
@@ -993,13 +983,85 @@ async function runSuite() {
                     await pickerPage.close();
 
                     return {
-                        controlConsentUrl: consentUrl,
+                        d1DefaultOffVerified: true,
                         screenPickerUrl: pickerProbe.url,
                         narrowPickerIsolated: !pickerProbe.hasFullDesktopBridge,
                     };
                 });
             },
         });
+
+        // Session C: Opt-In Desktop Control brand config -> standalone control-consent.html stays on app://mj-shell
+        const optInBrandDir = mkdtempSync(join(tmpdir(), 'mj-unified-optin-control-'));
+        const optInBrandPath = join(optInBrandDir, 'brand-optin.json');
+        writeFileSync(
+            optInBrandPath,
+            JSON.stringify({
+                schemaVersion: '1.0',
+                slug: 'memberjunction',
+                displayName: 'MemberJunction Desktop',
+                capabilities: {
+                    tabs: ['home', 'chats', 'apps', 'you'],
+                    desktopControlEnabled: true,
+                    realtimeVoiceEnabled: true,
+                },
+            }),
+            'utf8'
+        );
+        try {
+            await recordTest('INV-7C', 'Opt-in desktop control standalone control-consent.html stays on app://mj-shell', async () => {
+                return launchElectronSession({
+                    executablePath,
+                    mainEntry,
+                    launchArgs: [`--url=${explorerServer.url}`],
+                    brandConfigPath: optInBrandPath,
+                    run: async (electronApp, page, { attachDiagnostics }) => {
+                        const consentWinPromise = electronApp.waitForEvent('window', { timeout: LAUNCH_TIMEOUT_MS });
+                        await page.evaluate(() =>
+                            window.mjDesktopBridge.Control.RequestLease({
+                                RequestId: 'unified-ctrl-consent-1',
+                                SessionId: 'unified-session-1',
+                                RequesterName: 'Revenue Copilot',
+                                RequesterKind: 'agent',
+                                RequestedLevel: 'ActWithApproval',
+                                RequestedDurationMs: 5 * 60 * 1000,
+                                Reason: 'Verify standalone control consent renders exclusively on app://mj-shell.',
+                            })
+                        );
+                        const consentPage = await consentWinPromise;
+                        attachDiagnostics(consentPage, 'standalone-control-consent');
+                        await consentPage.waitForLoadState('load', { timeout: LAUNCH_TIMEOUT_MS });
+                        await consentPage.waitForSelector('[data-testid="desktop-control-consent-modal"]', {
+                            timeout: LAUNCH_TIMEOUT_MS,
+                        });
+
+                        const consentUrl = consentPage.url();
+                        assert(
+                            consentUrl.startsWith('app://mj-shell/control-consent.html'),
+                            `Expected standalone consent on app://mj-shell/control-consent.html, got "${consentUrl}"`
+                        );
+                        const consentOrigin = await consentPage.evaluate(() => window.location.origin);
+                        assert(consentOrigin === 'app://mj-shell', `Expected consent origin app://mj-shell, got "${consentOrigin}"`);
+                        const requesterText = await consentPage.textContent('[data-testid="control-consent-requester"]');
+                        assert(
+                            requesterText && requesterText.includes('Revenue Copilot'),
+                            `Expected consent modal requester to include "Revenue Copilot", got "${requesterText}"`
+                        );
+
+                        await consentPage.click('[data-testid="control-consent-deny-btn"]');
+                        await page.waitForTimeout(300);
+                        const postDenyControlState = await page.evaluate(() => window.mjDesktopBridge.Control.GetState());
+                        assert(
+                            postDenyControlState?.PendingLease === null && postDenyControlState?.ActiveLease === null,
+                            `Expected control lease denied cleanly, got ${JSON.stringify(postDenyControlState)}`
+                        );
+                        return { controlConsentUrl: consentUrl };
+                    },
+                });
+            });
+        } finally {
+            rmSync(optInBrandDir, { recursive: true, force: true });
+        }
 
         // Session B: Legacy Explorer that NEVER calls Shell.Handshake() -> Invariant 3 (Fallback titlebar)
         await recordTest('INV-3', 'Handshake timeout fallback titlebar for older Explorers (~1.5s-2.5s)', async () => {

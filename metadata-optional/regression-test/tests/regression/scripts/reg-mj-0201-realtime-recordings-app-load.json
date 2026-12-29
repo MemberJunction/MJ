@@ -1,0 +1,75 @@
+{
+  "TestId": "906C239D-9B8A-458B-8F1F-7C718C960B27",
+  "AppBuildHash": "",
+  "AppVersion": "",
+  "GoalHash": "2afdf546",
+  "RecordedAt": "2026-12-27T00:04:36.436Z",
+  "Viewport": {
+    "Width": 1280,
+    "Height": 720
+  },
+  "Variables": [],
+  "Steps": [
+    {
+      "Instruction": "We are already on Notetaker, but a 'Welcome to MemberJunction' tour modal is open and blocking interaction. I will click 'Not now' to dismiss it, then open the 'Recordings' tab.",
+      "UrlBefore": "http://localhost:4200/app/notetaker/Studio",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Not now",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/mj-tour-host[1]/mj-tour-overlay-presenter[1]/div[2]/div[1]/mj-tour-modal-step[1]/div[1]/div[2]/div[2]/button[2]",
+          "Scope": "dialog:Welcome to MemberJunction",
+          "BoundingBox": {
+            "XMin": 604,
+            "YMin": 461,
+            "XMax": 692,
+            "YMax": 505
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/notetaker/Studio"
+      }
+    },
+    {
+      "Instruction": "The welcome modal is dismissed and we are on Notetaker Studio. Next, click the 'Recordings' navigation tab (index 5).",
+      "UrlBefore": "http://localhost:4200/app/notetaker/Studio",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "link",
+          "Name": "Recordings",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-nav[1]/nav[1]/div[2]",
+          "BoundingBox": {
+            "XMin": 377,
+            "YMin": 13,
+            "XMax": 516,
+            "YMax": 47
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/notetaker/Studio"
+      },
+      "Postcondition": {
+        "UrlPattern": "http://localhost:4200/app/notetaker/Recordings"
+      }
+    }
+  ],
+  "GoalPostconditions": [
+    {
+      "Kind": "url",
+      "UrlPattern": "http://localhost:4200/app/notetaker/Recordings",
+      "Description": "final URL of the passing run"
+    }
+  ]
+}

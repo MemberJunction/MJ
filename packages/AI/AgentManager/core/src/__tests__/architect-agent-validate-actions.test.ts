@@ -4,7 +4,7 @@
  */
 
 import { describe, it, expect, vi, afterEach } from 'vitest';
-import { RunView, type RunViewParams, type RunViewResult } from '@memberjunction/core';
+import { RunView, UserInfo, type RunViewParams, type RunViewResult } from '@memberjunction/core';
 import type { AgentSpec, ExecuteAgentParams } from '@memberjunction/ai-core-plus';
 import { AgentArchitectAgent } from '../agents/architect-agent';
 
@@ -14,7 +14,7 @@ const NOT_A_UUID = `${VALID_ID}${MARKER}`;
 
 class TestArchitectAgent extends AgentArchitectAgent {
     public async TestValidateActions(actions: AgentSpec['Actions']): Promise<{ errors: string[] }> {
-        return this.validateActions(actions, {} as ExecuteAgentParams);
+        return this.validateActions(actions, { contextUser: new UserInfo() } as ExecuteAgentParams);
     }
 }
 

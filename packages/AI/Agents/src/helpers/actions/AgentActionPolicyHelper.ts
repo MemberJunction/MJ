@@ -52,7 +52,8 @@ import {
 import { CoerceActionArguments } from '../../native-tools/action-tool-builder';
 import type { PromptComponentScope } from '../../prompt-component-resolver';
 import { DEFAULT_AGENT_HELPER_KEY } from '../AgentHelperResolver';
-import type { AgentRunContext } from '../AgentRunContext';
+import type { AgentRunContext } from '../AgentRunContext.js';
+import { AgentPromptExecutionScope } from '../AgentPIIScope.js';
 import {
     POLICY_APPROVAL_REQUIRED_RESULT_CODE,
     POLICY_DEFERRED_RESULT_CODE,
@@ -670,11 +671,8 @@ export class AgentActionPolicyHelper extends BaseAgentActionPolicyHelper {
 
     public override RunPromptExecutionScope(ctx: AgentRunContext, params: ExecuteAgentParams): AIPromptExecutionScope {
         return {
-            contextUser: params.contextUser,
-            provider: params.provider || ctx.ActiveProvider,
-            configurationId: params.configurationId,
-            apiKeys: params.apiKeys,
-            CredentialScope: params.CredentialScope,
+            ...AgentPromptExecutionScope(params, ctx.AgentRun?.ID, ctx.AgentConfig),
+            provider: params.provider ?? ctx.ActiveProvider,
         };
     }
 

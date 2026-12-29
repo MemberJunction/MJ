@@ -179,6 +179,27 @@ export class InteractiveComponentChannel extends BaseRealtimeChannelClient<Realt
     }
 
     /**
+     * Whether a verb addressed on this channel (optionally on a specific instance) is purely read-only.
+     * Standard inspection verbs (`get_data_state`, `validate`, `is_dirty`) return `true` so reading
+     * component state via `ContextTool` does not pop open the surface panel or spend auto-reveal.
+     */
+    public override IsReadOnlyVerb(verbName: string, instanceId?: string): boolean {
+        const wanted = verbName.trim().toLowerCase();
+        if (wanted === BUILTIN_VERBS.ShowVersion || wanted === BUILTIN_VERBS.Close) {
+            return false;
+        }
+        const resolved = this.resolveInstance(wanted, instanceId);
+        if (!('Success' in resolved)) {
+            const match = resolved.Contract.Verbs.find((derived) => derived.Verb.Name.toLowerCase() === wanted);
+            return match?.ReadsOnly === true;
+        }
+        const matching = this.Engine.Instances.flatMap((record) =>
+            record.Contract.Verbs.filter((derived) => derived.Verb.Name.toLowerCase() === wanted)
+        );
+        return matching.length > 0 && matching.every((derived) => derived.ReadsOnly === true);
+    }
+
+    /**
      * Replaces where artifacts are loaded from (a host with its own store, or a test). Without it the channel loads
      * through the session's provider and the signed-in user's access.
      */

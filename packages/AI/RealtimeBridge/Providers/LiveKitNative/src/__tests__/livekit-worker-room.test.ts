@@ -844,6 +844,97 @@ describe('LiveKitWorkerRoomClient', () => {
             await vi.advanceTimersByTimeAsync(10_000);
             expect(workers).toHaveLength(1);
         });
+
+        it('does not activate in-process fallback when disconnect() is called while connect() is in-flight', async () => {
+            const fallback = new FakeRoomClient();
+            const fallbackFactory = vi.fn(() => fallback);
+            const client = newClient(workers, { fallbackFactory });
+            const connectP = client.connect(ARGS);
+            const disconnectP = client.disconnect();
+            workers[0].emitMessage({ type: 'commandSuccess', id: workers[0].commandsOf('disconnect')[0].id });
+            await disconnectP;
+            await expect(connectP).rejects.toThrow();
+            expect(fallbackFactory).not.toHaveBeenCalled();
+            expect(fallback.connectArgs).toBeNull();
+        });
+
+        it('does not activate in-process fallback when worker exits before join and disconnect() runs before catch completes', async () => {
+            const fallback = new FakeRoomClient();
+            const fallbackFactory = vi.fn(() => fallback);
+            const client = newClient(workers, { fallbackFactory });
+            const connectP = client.connect(ARGS);
+            workers[0].emitExit(1);
+            const disconnectP = client.disconnect();
+            await disconnectP;
+            await expect(connectP).rejects.toThrow();
+            expect(fallbackFactory).not.toHaveBeenCalled();
+            expect(fallback.connectArgs).toBeNull();
+        });
+
+        it('disconnects fallback and rejects connect() if disconnect() is called while fallback.connect() is in-flight', async () => {
+            let resolveFallbackConnect!: (res: NativeConnectResult) => void;
+            const fallback = new FakeRoomClient();
+            fallback.connect = (args: NativeConnectArgs) => {
+                fallback.connectArgs = args;
+                return new Promise<NativeConnectResult>((resolve) => {
+                    resolveFallbackConnect = resolve;
+                });
+            };
+            const client = new LiveKitWorkerRoomClient({
+                workerFactory: () => {
+                    throw new Error('worker unavailable');
+                },
+                fallbackFactory: () => fallback,
+                telemetryPollMs: 0,
+            });
+            const connectP = client.connect(ARGS);
+            await Promise.resolve();
+            const disconnectP = client.disconnect();
+            resolveFallbackConnect(RESULT);
+            await disconnectP;
+            await expect(connectP).rejects.toThrow();
+            expect(fallback.disconnectCount).toBeGreaterThanOrEqual(1);
+        });
+
+        it('does not restart worker or leak timers when worker exits after server-initiated room disconnect', async () => {
+            const client = newClient(workers, {
+                telemetryPollMs: 1000,
+                healthyResetMs: 60_000,
+                restartBackoffBaseMs: 100,
+            });
+            const onDisconnected = vi.fn();
+            client.onDisconnected(onDisconnected);
+            await connected(client, workers);
+
+            workers[0].emitMessage({ type: 'disconnected', reason: 'ROOM_DELETED' });
+            expect(onDisconnected).toHaveBeenCalledTimes(1);
+            expect(vi.getTimerCount()).toBe(0);
+
+            workers[0].emitExit(1);
+            await vi.advanceTimersByTimeAsync(60_000);
+            expect(workers).toHaveLength(1);
+            expect(onDisconnected).toHaveBeenCalledTimes(1);
+            expect(vi.getTimerCount()).toBe(0);
+        });
+
+        it('ignores late connected message arriving during disconnect() without flipping isConnected or leaking timers', async () => {
+            const client = newClient(workers, {
+                telemetryPollMs: 1000,
+                healthyResetMs: 60_000,
+                disconnectTimeoutMs: 5000,
+            });
+            const connectP = client.connect(ARGS);
+            const connectCmd = workers[0].commandsOf('connect')[0];
+            const disconnectP = client.disconnect();
+            const disconnectCmd = workers[0].commandsOf('disconnect')[0];
+
+            workers[0].emitMessage({ type: 'connected', id: connectCmd.id, result: RESULT });
+            workers[0].emitMessage({ type: 'commandSuccess', id: disconnectCmd.id });
+            await disconnectP;
+            await expect(connectP).rejects.toThrow();
+            expect(vi.getTimerCount()).toBe(0);
+            await expect(client.performRpc('peer', 'ping', '{}')).rejects.toThrow('not connected');
+        });
     });
 
     describe('roster', () => {
@@ -1136,5 +1227,27 @@ describe('MediaWorkerSession', () => {
         await s.HandleCommand({ type: 'connect', id: 'c9', args: ARGS, options: OPTS });
         const err = events.find((e) => e.message.type === 'commandError')?.message;
         expect(err).toEqual({ type: 'commandError', id: 'c9', error: 'join rejected' });
+    });
+
+    it('does not post rosterSnapshot or connected when handleDisconnect() clears the session during handleConnect()', async () => {
+        let resolveConnect!: (res: NativeConnectResult) => void;
+        const slow = new FakeRoomClient(nowMs);
+        slow.connect = () =>
+            new Promise<NativeConnectResult>((resolve) => {
+                resolveConnect = resolve;
+            });
+        const port: MediaWorkerPort = { postMessage: (m) => { events.push({ message: m }); }, on() {} };
+        const s = new MediaWorkerSession(port, { clientFactory: () => slow, now: nowMs });
+
+        const connectP = s.HandleCommand({ type: 'connect', id: 'c1', args: ARGS, options: OPTS });
+        await s.HandleCommand({ type: 'disconnect', id: 'd1' });
+        resolveConnect(RESULT);
+        await connectP;
+
+        const types = events.map((e) => e.message.type);
+        expect(types).toContain('commandSuccess');
+        expect(types).not.toContain('rosterSnapshot');
+        expect(types).not.toContain('connected');
+        expect(slow.disconnectCount).toBeGreaterThanOrEqual(2);
     });
 });

@@ -7,6 +7,7 @@ vi.mock('../config.js', () => ({
 }));
 
 import { RegisterClass } from '@memberjunction/global';
+import { WorkflowPreviewServerOperation } from '@memberjunction/task-graph';
 import {
     BaseRemotableOperation,
     RemoteOperationError,
@@ -146,6 +147,23 @@ describe('ExecuteRemoteOperationResolver', () => {
         };
         return { ctx, capturedOptions };
     }
+
+    it('blocks a workflow:read-only API key from enabling paid workflow previews before dispatch', async () => {
+        class ReadOnlyResolver extends ExecuteRemoteOperationResolver {
+            protected override async CheckAPIKeyScopeAuthorization(scope: string): Promise<void> {
+                if (scope !== 'workflow:read') throw new Error('Missing scope ' + scope);
+            }
+        }
+        const { ctx, capturedOptions } = buildContext();
+        const result = await new ReadOnlyResolver().ExecuteRemoteOperation({
+            operationKey: new WorkflowPreviewServerOperation().OperationKey,
+            inputJSON: JSON.stringify({ ArtifactID: 'artifact', AllowAIExecution: true, MaxBudgetUSD: 0.25 }),
+            invokeMode: 'attached',
+        }, ctx, pubSub);
+        expect(result.success).toBe(false);
+        expect(result.errorMessage).toContain('Missing scope workflow:write');
+        expect(capturedOptions).toEqual([]);
+    });
 
     it('forwards RequestOrigin, ClientIp, sessionId, and apiKeyHash into RouteOperation and Authorize/InternalExecute', async () => {
         const resolver = new ExecuteRemoteOperationResolver();

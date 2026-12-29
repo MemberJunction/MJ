@@ -358,6 +358,31 @@
         }
     </mj-collapsible-panel>
 
+    <!-- Inbox Messages Section -->
+    <mj-collapsible-panel
+        SectionKey="mJInboxMessages"
+        SectionName="Inbox Messages"
+        Icon="fa-solid fa-table"
+        Variant="related-entity"
+        [Form]="this"
+        [FormContext]="formContext"
+        [BadgeCount]="GetSectionRowCount('mJInboxMessages')"
+        [DefaultExpanded]="false">
+        @if (record.IsSaved) {
+        <div>
+            <mj-explorer-entity-data-grid
+                [Params]="BuildRelationshipViewParamsByEntityName('MJ: Inbox Messages','ApprovalRequestID')"
+                [NewRecordValues]="NewRecordValues('MJ: Inbox Messages','ApprovalRequestID')"
+                [AllowLoad]="IsSectionExpanded('mJInboxMessages')"
+                [ShowToolbar]="true"
+                (Navigate)="OnFormNavigate($event)"
+                (AfterDataLoad)="SetSectionRowCount('mJInboxMessages', $event.totalRowCount)"
+                >
+            </mj-explorer-entity-data-grid>
+        </div>
+        }
+    </mj-collapsible-panel>
+
     <mj-form-panel-slot Entity="{{record.EntityInfo.Name}}" Slot="after-related" [Record]="record" [FormComponent]="this" [FormContext]="formContext"></mj-form-panel-slot>
 </mj-record-form-container>
         

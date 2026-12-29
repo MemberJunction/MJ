@@ -28,6 +28,7 @@ import {
     type AgentSubAgentRequest,
 } from '@memberjunction/ai-core-plus';
 import type { ChatMessage, IMetadataProvider, UserInfo } from '@memberjunction/core';
+import { UUIDsEqual } from '@memberjunction/global';
 
 // ============================================================================
 // Module mocks (boundaries only — matching sub-agent-chat-consult.test.ts)
@@ -470,6 +471,18 @@ class HarnessAgent extends BaseAgent {
         _contextMessage?: ChatMessage,
         _stepCount: number = 0
     ): Promise<ExecuteAgentResult<SR>> {
+        const requestedResumeRunId = subAgentRequest.resumeRunId?.trim();
+        if (requestedResumeRunId) {
+            for (const [key, consult] of this._openSubAgentConsults.entries()) {
+                if (
+                    UUIDsEqual(consult.childRunId, requestedResumeRunId) &&
+                    UUIDsEqual(consult.subAgentId, subAgent.ID)
+                ) {
+                    this._openSubAgentConsults.delete(key);
+                    break;
+                }
+            }
+        }
         const res = await harness.executeSubAgentHandler(subAgentRequest, subAgent);
         if (stepEntity && res.agentRun?.ID) {
             stepEntity.TargetLogID = res.agentRun.ID;
@@ -653,7 +666,7 @@ describe('VS-CON-4: Propagated child Chat request creation and open consult relo
         vi.clearAllMocks();
     });
 
-    it('propagated child Chat at root under a Consult pairing (bound exceeded) raises one request; with no Consult (null / Success / Failed) none; at depth 1 none; under an audience none', async () => {
+    it('propagated child Chat at root raises one request under Consult (bound exceeded) and under null (default propagate); with Success/Failed remapping none; at depth 1 none; under an audience none', async () => {
         const makeTwoTurnSubAgentScript = () => [
             (_p: AIPromptParams, idx: number) =>
                 llmEnvelope({
@@ -697,22 +710,45 @@ describe('VS-CON-4: Propagated child Chat request creation and open consult relo
         expect(harness.requests[0].Request).toBe('Which target platform: YouTube or TikTok?');
         expect(harness.requests[0].OriginatingAgentRunID).toBe(rootResult.agentRun.ID);
 
-        // 2. With no Consult (null / 'Success' / 'Failed') at root: raises 0 requests
-        for (const nonConsultOption of [null, 'Success', 'Failed'] as const) {
+        // 2a. Root agent (_depth === 0) with ChatHandlingOption = null (default propagate): raises 1 request (#6710)
+        harness = new EscalationLoopHarness();
+        harness.agent.ChatHandlingOption = null;
+        const propagateChild = registerChildSubAgent();
+        harness.executeSubAgentHandler = async () =>
+            makeSubAgentChatResult({
+                runId: 'bbbbbbbb-2222-4000-8000-000000000010',
+                agentId: propagateChild.ID,
+                agentName: propagateChild.Name,
+                message: 'Default-propagate child question?',
+            });
+
+        const { agent: propagateAgent, flushSteps: flushPropagate } = makeAgent(makeTwoTurnSubAgentScript());
+        const propagateResult = await propagateAgent.Execute(makeParams());
+        await flushPropagate();
+        expect(propagateResult.success).toBe(true);
+        expect(propagateResult.agentRun.FinalStep).toBe('Chat');
+        expect(propagateResult.agentRun.Status).toBe('AwaitingFeedback');
+        expect(harness.requests).toHaveLength(1);
+        expect(harness.requests[0].IsSaved).toBe(true);
+        expect(harness.requests[0].Request).toBe('Default-propagate child question?');
+        expect(harness.requests[0].OriginatingAgentRunID).toBe(propagateResult.agentRun.ID);
+
+        // 2b. With 'Success' / 'Failed' remapping at root (validatedStep.step !== 'Chat'): raises 0 requests
+        for (const remapOption of ['Success', 'Failed'] as const) {
             harness = new EscalationLoopHarness();
-            harness.agent.ChatHandlingOption = nonConsultOption;
-            const nonConsultChild = registerChildSubAgent();
+            harness.agent.ChatHandlingOption = remapOption;
+            const remapChild = registerChildSubAgent();
             harness.executeSubAgentHandler = async () =>
                 makeSubAgentChatResult({
-                    runId: 'bbbbbbbb-2222-4000-8000-000000000010',
-                    agentId: nonConsultChild.ID,
-                    agentName: nonConsultChild.Name,
-                    message: 'Non-consult child question?',
+                    runId: 'bbbbbbbb-2222-4000-8000-000000000011',
+                    agentId: remapChild.ID,
+                    agentName: remapChild.Name,
+                    message: 'Remapped child question?',
                 });
 
-            const { agent: nonConsultAgent, flushSteps: flushNonConsult } = makeAgent(makeTwoTurnSubAgentScript());
-            await nonConsultAgent.Execute(makeParams());
-            await flushNonConsult();
+            const { agent: remapAgent, flushSteps: flushRemap } = makeAgent(makeTwoTurnSubAgentScript());
+            await remapAgent.Execute(makeParams());
+            await flushRemap();
             expect(harness.requests).toHaveLength(0);
         }
 
@@ -1482,5 +1518,234 @@ describe('VS-CON-8: LoadOpenSubAgentConsults and CanAgentOwnSubAgentConsults', (
         expect(CanAgentOwnSubAgentConsults(AGENT_ID.toUpperCase())).toBe(true);
         expect(CanAgentOwnSubAgentConsults({ ID: AGENT_ID.toUpperCase(), ChatHandlingOption: null })).toBe(true);
     });
+});
+
+// ============================================================================
+// Issue #6712: Relationship-level Consult escalation when parent has Failed/Retry/Success
+// ============================================================================
+
+describe('Issue #6712: Relationship-level ChatHandlingOption=Consult escalates when parent has Failed/Retry/Success', () => {
+    beforeEach(() => {
+        harness = new EscalationLoopHarness();
+        vi.clearAllMocks();
+    });
+
+    function registerConsultRelatedSubAgent(): MJAIAgentEntityExtended {
+        const subAgent = {
+            ...makeAgentRow(),
+            ID: SECOND_SUB_AGENT_ID,
+            Name: 'VoiceCastingAgent',
+            Description: 'Casts voices for characters',
+            ParentID: null,
+            ExecutionOrder: 1,
+            ExecutionMode: 'Sequential',
+            ChatHandlingOption: null,
+        } as unknown as MJAIAgentEntityExtended;
+        harness.subAgents.push(subAgent as unknown as Record<string, unknown>);
+        harness.relationships.push({
+            ID: 'cccccccc-0000-4000-8000-000000006712',
+            AgentID: AGENT_ID,
+            SubAgentID: SECOND_SUB_AGENT_ID,
+            SubAgent: subAgent.Name,
+            Status: 'Active',
+            SubAgentOutputMapping: JSON.stringify({ '*': '*' }),
+            SubAgentInputMapping: JSON.stringify({ '*': '*' }),
+            SubAgentContextPaths: null,
+            ChatHandlingOption: 'Consult',
+            ConfigurationPresetID: null,
+        });
+        return subAgent;
+    }
+
+    it.each(['Failed', 'Retry', 'Success'] as const)(
+        'allows parent with ChatHandlingOption="%s" to escalate an open relationship Consult via Chat and raises root feedback request',
+        async (parentOption) => {
+            harness.agent.ChatHandlingOption = parentOption;
+            const relatedSub = registerConsultRelatedSubAgent();
+            const openChildRunId = 'bbbbbbbb-2222-4000-8000-000000006712';
+
+            harness.executeSubAgentHandler = async () =>
+                makeSubAgentChatResult({
+                    runId: openChildRunId,
+                    agentId: relatedSub.ID,
+                    agentName: relatedSub.Name,
+                    message: 'Should the narrator voice be warm or authoritative?',
+                });
+
+            const { agent, runner, flushSteps } = makeAgent([
+                () =>
+                    llmEnvelope({
+                        taskComplete: false,
+                        message: 'Delegating voice casting',
+                        nextStep: {
+                            type: 'Sub-Agent',
+                            subAgent: {
+                                name: 'VoiceCastingAgent',
+                                message: 'Cast narrator voice',
+                                terminateAfter: false,
+                            },
+                        },
+                    }),
+                () =>
+                    llmEnvelope({
+                        taskComplete: false,
+                        message: 'Escalating to caller: should the narrator voice be warm or authoritative?',
+                        nextStep: { type: 'Chat' },
+                    }),
+            ]);
+
+            const result = await agent.Execute(makeParams());
+            await flushSteps();
+
+            expect(runner.Calls).toHaveLength(2);
+            expect(result.success).toBe(true);
+            expect(result.agentRun.FinalStep).toBe('Chat');
+            expect(result.agentRun.Status).toBe('AwaitingFeedback');
+            expect(result.agentRun.Message).toBe(
+                'Escalating to caller: should the narrator voice be warm or authoritative?'
+            );
+            expect(harness.requests).toHaveLength(1);
+            expect(harness.requests[0].IsSaved).toBe(true);
+            expect(harness.requests[0].Request).toBe(
+                'Escalating to caller: should the narrator voice be warm or authoritative?'
+            );
+            expect(harness.requests[0].OriginatingAgentRunID).toBe(result.agentRun.ID);
+        }
+    );
+
+    it.each(['Failed', 'Retry', 'Success'] as const)(
+        'still remaps parent Chat according to parent ChatHandlingOption="%s" when OpenSubAgentConsults is empty (including after a consult is answered)',
+        async (parentOption) => {
+            harness.agent.ChatHandlingOption = parentOption;
+            const relatedSub = registerConsultRelatedSubAgent();
+            const openChildRunId = 'bbbbbbbb-2222-4000-8000-000000006713';
+
+            let subCalls = 0;
+            harness.executeSubAgentHandler = async () => {
+                subCalls += 1;
+                if (subCalls === 1) {
+                    return makeSubAgentChatResult({
+                        runId: openChildRunId,
+                        agentId: relatedSub.ID,
+                        agentName: relatedSub.Name,
+                        message: 'Warm or authoritative?',
+                    });
+                }
+                return makeSubAgentSuccessResult({
+                    runId: 'bbbbbbbb-2222-4000-8000-000000006714',
+                    agentId: relatedSub.ID,
+                    agentName: relatedSub.Name,
+                    message: 'Voice selected',
+                });
+            };
+
+            const script = [
+                () =>
+                    llmEnvelope({
+                        taskComplete: false,
+                        message: 'Calling VoiceCastingAgent',
+                        nextStep: {
+                            type: 'Sub-Agent',
+                            subAgent: {
+                                name: 'VoiceCastingAgent',
+                                message: 'Cast narrator voice',
+                                terminateAfter: false,
+                            },
+                        },
+                    }),
+                () =>
+                    llmEnvelope({
+                        taskComplete: false,
+                        message: 'Answering VoiceCastingAgent directly',
+                        nextStep: {
+                            type: 'Sub-Agent',
+                            subAgent: {
+                                name: 'VoiceCastingAgent',
+                                message: 'Use warm voice',
+                                resumeRunId: openChildRunId,
+                                terminateAfter: false,
+                            },
+                        },
+                    }),
+                () =>
+                    llmEnvelope({
+                        taskComplete: false,
+                        message: 'Unrelated parent question after consult closed',
+                        nextStep: { type: 'Chat' },
+                    }),
+                () =>
+                    llmEnvelope({
+                        taskComplete: true,
+                        message: 'Completed after Retry remap',
+                    }),
+            ];
+
+            const { agent, runner, flushSteps } = makeAgent(script);
+            const result = await agent.Execute(makeParams());
+            await flushSteps();
+
+            // Consult was answered and removed from OpenSubAgentConsults before turn 3's Chat step,
+            // so parentOption must apply identically to normal non-consult runs.
+            if (parentOption === 'Failed') {
+                expect(runner.Calls).toHaveLength(3);
+                expect(result.success).toBe(false);
+                expect(result.agentRun.FinalStep).toBe('Failed');
+                expect(harness.requests).toHaveLength(0);
+            } else if (parentOption === 'Success') {
+                expect(runner.Calls).toHaveLength(3);
+                expect(result.success).toBe(true);
+                expect(result.agentRun.FinalStep).toBe('Success');
+                expect(harness.requests).toHaveLength(0);
+            } else {
+                // Retry remaps turn 3 Chat -> Retry, so turn 4 runs and succeeds
+                expect(runner.Calls).toHaveLength(4);
+                expect(result.success).toBe(true);
+                expect(result.agentRun.FinalStep).toBe('Success');
+                expect(harness.requests).toHaveLength(0);
+            }
+        }
+    );
+
+    it.each(['Failed', 'Retry', 'Success'] as const)(
+        'remaps parent own Chat according to parent ChatHandlingOption="%s" when no consult was ever opened despite having a Consult relationship',
+        async (parentOption) => {
+            harness.agent.ChatHandlingOption = parentOption;
+            registerConsultRelatedSubAgent();
+
+            const { agent, runner, flushSteps } = makeAgent([
+                () =>
+                    llmEnvelope({
+                        taskComplete: false,
+                        message: 'Parent asking caller directly with no open consult',
+                        nextStep: { type: 'Chat' },
+                    }),
+                () =>
+                    llmEnvelope({
+                        taskComplete: true,
+                        message: 'Recovered after Retry remap',
+                    }),
+            ]);
+
+            const result = await agent.Execute(makeParams());
+            await flushSteps();
+
+            if (parentOption === 'Failed') {
+                expect(runner.Calls).toHaveLength(1);
+                expect(result.success).toBe(false);
+                expect(result.agentRun.FinalStep).toBe('Failed');
+                expect(harness.requests).toHaveLength(0);
+            } else if (parentOption === 'Success') {
+                expect(runner.Calls).toHaveLength(1);
+                expect(result.success).toBe(true);
+                expect(result.agentRun.FinalStep).toBe('Success');
+                expect(harness.requests).toHaveLength(0);
+            } else {
+                expect(runner.Calls).toHaveLength(2);
+                expect(result.success).toBe(true);
+                expect(result.agentRun.FinalStep).toBe('Success');
+                expect(harness.requests).toHaveLength(0);
+            }
+        }
+    );
 });
 

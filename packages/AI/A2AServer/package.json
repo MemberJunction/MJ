@@ -47,6 +47,7 @@
     "@memberjunction/core-entities": "6.3.0-edge.7",
     "@memberjunction/encryption": "6.3.0-edge.7",
     "@memberjunction/global": "6.3.0-edge.7",
+    "@memberjunction/pii-protection": "6.3.0-edge.7",
     "@memberjunction/server": "6.3.0-edge.7",
     "@memberjunction/server-bootstrap-lite": "6.3.0-edge.7",
     "@memberjunction/generic-database-provider": "6.3.0-edge.7",

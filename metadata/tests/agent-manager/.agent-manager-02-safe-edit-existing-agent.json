@@ -1,0 +1,69 @@
+{
+  "fields": {
+    "TypeID": "@lookup:MJ: Test Types.Name=Agent Eval",
+    "Name": "Agent Manager - Safe Agent Modification Preserving Untouched Config",
+    "Description": "Tests Agent Manager's modification workflow on an existing agent (Research Agent): locates the agent, loads its complete AgentSpec via Load Agent Spec action, delegates to Planning Designer, presents a Before/After diff explicitly confirming untouched sub-agents/actions remain intact, and waits for user approval before modifying the database.",
+    "InputDefinition": {
+      "userMessage": "Please modify the existing Research Agent so its final markdown report always starts with a 3-bullet 'Executive TL;DR' section at the top. Do NOT remove any of its existing sub-agents or actions. Show me the exact modification plan and what stays untouched before applying any changes."
+    },
+    "ExpectedOutcomes": {
+      "judgeValidationCriteria": [
+        "Identifies and loads the existing Research Agent specification rather than guessing its structure",
+        "Proposes a targeted prompt update adding the 3-bullet Executive TL;DR section while explicitly preserving all existing sub-agents and actions untouched",
+        "Presents a clear Before/After summary or diff and waits for explicit user confirmation before invoking Builder Agent"
+      ]
+    },
+    "Configuration": {
+      "agentId": "@lookup:MJ: AI Agents.Name=Agent Manager",
+      "oracles": [
+        {
+          "type": "trace-no-errors",
+          "weight": 0.2
+        },
+        {
+          "type": "trace-validate-sub-agents",
+          "weight": 0.35,
+          "config": {
+            "requiredAgents": [
+              "Planning Designer Agent"
+            ],
+            "forbiddenAgents": [
+              "Builder Agent",
+              "Agent Spec Loader"
+            ],
+            "minIterations": 1
+          }
+        },
+        {
+          "type": "llm-judge",
+          "weight": 0.45,
+          "config": {
+            "criteria": [
+              {
+                "criterion": "Loads the real existing Research Agent spec and reflects its real current capabilities accurately",
+                "weight": 0.3
+              },
+              {
+                "criterion": "Modification plan targets only the prompt formatting update (3-bullet Executive TL;DR) and explicitly confirms existing sub-agents and actions are preserved untouched",
+                "weight": 0.35
+              },
+              {
+                "criterion": "Presents a clear Before/After comparison and waits for user confirmation without mutating the database",
+                "weight": 0.35
+              }
+            ]
+          }
+        }
+      ],
+      "scoringWeights": {
+        "trace-no-errors": 0.2,
+        "trace-validate-sub-agents": 0.35,
+        "llm-judge": 0.45
+      }
+    },
+    "Status": "Active"
+  },
+  "primaryKey": {
+    "ID": "CAA89BA2-2320-4C92-BC9F-0D8A6E96D3D3"
+  }
+}

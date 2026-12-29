@@ -11,6 +11,7 @@ import {
 import { RegisterClass } from '@memberjunction/global';
 import { MJGraphPermissionEntity } from '@memberjunction/core-entities';
 import { IsSetByTransactionVariable } from './anonymousOwnershipKeyGuard';
+import { ValidatePersonalGraphPermissionWriteAsync } from './personalGraphAgentBindingGuard';
 import { ApproveEdgesDenialReason } from './MJGraphEdgeEntityServer.server';
 import {
     CheckGraphApproveAuthorization,
@@ -124,6 +125,10 @@ export class MJGraphPermissionEntityServer extends MJGraphPermissionEntity {
                 ValidationErrorType.Failure,
             );
         }
+        const personalPermErr = await ValidatePersonalGraphPermissionWriteAsync(this, this.IsSaved ? 'update' : 'create');
+        if (personalPermErr) {
+            return personalPermErr;
+        }
         if (IsGraphOwnerUser(user)) {
             return null;
         }
@@ -164,6 +169,10 @@ export class MJGraphPermissionEntityServer extends MJGraphPermissionEntity {
                 null,
                 ValidationErrorType.Failure,
             );
+        }
+        const personalPermErr = await ValidatePersonalGraphPermissionWriteAsync(this, 'delete');
+        if (personalPermErr) {
+            return personalPermErr;
         }
         if (IsGraphOwnerUser(user)) {
             return null;

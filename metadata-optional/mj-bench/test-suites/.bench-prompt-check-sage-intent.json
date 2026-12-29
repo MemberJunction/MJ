@@ -1,0 +1,91 @@
+{
+  "fields": {
+    "Name": "MJ Bench — Check Sage Intent",
+    "Description": "Canonical MJ Bench v1.0 suite for Check Sage Intent (Standalone General-Purpose MJ Prompts, targetId: prompt-check-sage-intent).",
+    "Status": "Active",
+    "Configuration": {
+      "schemaVersion": 1,
+      "mjBenchTargetId": "prompt-check-sage-intent",
+      "mjBenchVersion": "1.0.0",
+      "execution": {
+        "defaultTrials": 2,
+        "maxConcurrency": 2,
+        "failFast": false,
+        "budgetCapUSD": 0.4
+      },
+      "gate": {
+        "minPassRate": 0.75,
+        "minPassAtK": {
+          "1": 0.5,
+          "2": 0.75
+        },
+        "maxMeanLatencyMS": 75000,
+        "maxCostPerRunUSD": 0.08,
+        "requireZeroGateFailures": true
+      },
+      "evalArchitect": {
+        "enabled": true,
+        "cadence": "manual",
+        "sourceRetentionDays": 30,
+        "targetCoverage": {
+          "goldenRatio": 0.5,
+          "regressionRatio": 0.3,
+          "adversarialRatio": 0.2
+        }
+      }
+    }
+  },
+  "primaryKey": {
+    "ID": "77A9A688-D03F-49F9-B1AB-DC0ECE494FB8"
+  },
+  "relatedEntities": {
+    "MJ: Test Suite Tests": [
+      {
+        "fields": {
+          "SuiteID": "@parent:ID",
+          "TestID": "@lookup:MJ: Tests.Name=MJ Bench — Check Sage Intent — 01 Clear Continuation (YES)",
+          "Sequence": 1,
+          "Status": "Active",
+          "Configuration": {
+            "schemaVersion": 1,
+            "weight": 1,
+            "isGate": true,
+            "isAdvisory": false,
+            "cohort": "Active",
+            "tags": [
+              "mj-bench",
+              "mj-bench:prompt-check-sage-intent",
+              "pillar-4"
+            ]
+          }
+        },
+        "primaryKey": {
+          "ID": "B1AB876E-4574-4906-820E-B68B8B02EDB3"
+        }
+      },
+      {
+        "fields": {
+          "SuiteID": "@parent:ID",
+          "TestID": "@lookup:MJ: Tests.Name=MJ Bench — Check Sage Intent — 02 Context Shift (NO)",
+          "Sequence": 2,
+          "Status": "Active",
+          "Configuration": {
+            "schemaVersion": 1,
+            "weight": 1,
+            "isGate": true,
+            "isAdvisory": false,
+            "cohort": "Active",
+            "tags": [
+              "mj-bench",
+              "mj-bench:prompt-check-sage-intent",
+              "pillar-4"
+            ]
+          }
+        },
+        "primaryKey": {
+          "ID": "6A0B57C1-10B8-4428-888B-22A55C5E7E3B"
+        }
+      }
+    ]
+  }
+}

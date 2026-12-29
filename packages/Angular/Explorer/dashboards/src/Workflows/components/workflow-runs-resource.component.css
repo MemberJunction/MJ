@@ -4,6 +4,30 @@
   min-height: 0;
 }
 
+.wfr-select-filters {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: var(--mj-space-2);
+  align-items: center;
+}
+
+.wfr-select {
+  height: 30px;
+  padding: 0 8px;
+  border-radius: var(--mj-radius-md);
+  border: 1px solid var(--mj-border-default);
+  background: var(--mj-bg-surface);
+  color: var(--mj-text-primary);
+  font-size: var(--mj-text-xs);
+  font-weight: var(--mj-font-medium);
+  cursor: pointer;
+}
+.wfr-select:focus-visible {
+  outline: none;
+  border-color: var(--mj-focus-ring-color);
+  box-shadow: var(--mj-focus-ring);
+}
+
 .wfr-status-filters {
   display: flex;
   flex-wrap: wrap;
@@ -95,9 +119,48 @@
   align-items: center;
   gap: 6px;
   font-weight: 600;
+  min-width: 0;
+}
+
+.wfr-row-name-text {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.wfr-trigger-badge {
+  flex: 0 0 auto;
+  padding: 1px 6px;
+  border-radius: var(--mj-radius-pill);
+  border: 1px solid var(--mj-border-subtle);
+  background: var(--mj-bg-surface-sunken);
+  color: var(--mj-text-muted);
+  font-size: 10px;
+  font-weight: var(--mj-font-medium);
+  white-space: nowrap;
+}
+.wfr-trigger-badge[data-trigger='schedule'] {
+  color: var(--mj-brand-primary);
+  background: var(--mj-status-info-bg);
+  border-color: var(--mj-status-info-border);
+}
+.wfr-trigger-badge[data-trigger='event'] {
+  color: var(--mj-status-warning);
+  background: var(--mj-status-warning-bg);
+  border-color: var(--mj-status-warning-border);
+}
+
+.wfr-truncated-note {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 12px;
+  margin-bottom: var(--mj-space-2);
+  border-radius: var(--mj-radius-md);
+  border: 1px solid var(--mj-status-info-border);
+  background: var(--mj-status-info-bg);
+  color: var(--mj-status-info-text);
+  font-size: var(--mj-text-xs);
 }
 
 .wfr-person-dot {
@@ -703,3 +766,10 @@
 }
 .wfr-editor-error { color: var(--mj-status-error); font-size: var(--mj-text-xs); }
 .wfr-insp-failure { border-color: var(--mj-status-error); color: var(--mj-status-error); }
+
+.wfr-empty-with-action {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--mj-space-3);
+}

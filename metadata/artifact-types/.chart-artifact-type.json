@@ -1,0 +1,22 @@
+[
+  {
+    "fields": {
+      "Name": "Chart",
+      "Description": "Interactive Apache ECharts specification rendered natively in the browser with hover tooltips, responsive resizing, and automatic light/dark theme adaptation.",
+      "ParentID": "@lookup:MJ: Artifact Types.Name=JSON",
+      "ContentType": "application/vnd.mj.echarts+json",
+      "DriverClass": "EChartsArtifactViewerPlugin",
+      "IsEnabled": true,
+      "Icon": "fa-solid fa-chart-column",
+      "Configuration": {
+        "Thumbnail": {
+          "Enabled": false,
+          "Mode": "Icon"
+        }
+      }
+    },
+    "primaryKey": {
+      "ID": "17719C80-C816-4641-A729-F8A31915A3F5"
+    }
+  }
+]

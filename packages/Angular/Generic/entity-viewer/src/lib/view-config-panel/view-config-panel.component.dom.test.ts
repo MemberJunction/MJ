@@ -336,6 +336,7 @@ describe('ViewConfigPanelComponent (DOM)', () => {
     expect(railTabs).toEqual([
       'rail-tab-view-type',
       'rail-tab-columns',
+      'rail-tab-type-settings',
       'rail-tab-filters',
       'rail-tab-sorting',
       'rail-tab-aggregates',

@@ -1,0 +1,75 @@
+{
+  "fields": {
+    "TypeID": "@lookup:MJ: Test Types.Name=Prompt Eval",
+    "Name": "MJ Bench — Graph Concept Resolution — 02 Distinct Concept",
+    "Description": "Classifies a semantically different metric as `distinct` with `matchedConceptId: null`.",
+    "Status": "Active",
+    "Priority": 10,
+    "RepeatCount": 2,
+    "MaxExecutionTimeMS": 60000,
+    "EstimatedCostUSD": 0.02,
+    "Tags": [
+      "mj-bench",
+      "mj-bench:prompt-graph-concept-resolution",
+      "pillar-4"
+    ],
+    "InputDefinition": {
+      "templateData": {
+        "CandidateConceptJson": "{\"name\":\"Token Cost Per Run (USD)\",\"conceptType\":\"Metric\",\"description\":\"Total dollar expenditure on LLM input and output tokens during a run.\"}",
+        "ExistingCandidatesJson": "[{\"id\":\"22222222-2222-4222-8222-222222222222\",\"name\":\"Latency p95 (ms)\",\"conceptType\":\"Metric\",\"synonyms\":[\"p95 response time\"],\"description\":\"95th percentile execution duration in milliseconds.\",\"status\":\"Approved\",\"score\":0.62}]",
+        "SectionContext": "Cost and latency are tracked independently on the Pareto frontier."
+      }
+    },
+    "ExpectedOutcomes": {
+      "judgeValidationCriteria": [
+        {
+          "criterion": "Returns decision \"distinct\" with matchedConceptId null and valid JSON schema",
+          "weight": 2.5
+        }
+      ],
+      "responsePatterns": [
+        "\"distinct\"",
+        "null"
+      ]
+    },
+    "Configuration": {
+      "mjBenchTargetId": "prompt-graph-concept-resolution",
+      "promptId": "@lookup:MJ: AI Prompts.Name=Graph Concept Resolution",
+      "maxExecutionTime": 60000,
+      "trials": {
+        "count": 2,
+        "maxConcurrency": 2,
+        "passAtKValues": [
+          1,
+          2
+        ],
+        "budgetCapUSD": 0.2
+      },
+      "oracles": [
+        {
+          "type": "exact-match",
+          "weight": 0.45,
+          "config": {
+            "mode": "regex",
+            "caseSensitive": false
+          }
+        },
+        {
+          "type": "decision-judge",
+          "weight": 0.55,
+          "config": {
+            "passThreshold": 0.65,
+            "promptName": "Default Decision"
+          }
+        }
+      ],
+      "scoringWeights": {
+        "exact-match": 0.45,
+        "decision-judge": 0.55
+      }
+    }
+  },
+  "primaryKey": {
+    "ID": "B9400F30-61AF-4E02-84F8-83C2116FC307"
+  }
+}

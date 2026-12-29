@@ -595,14 +595,19 @@ IntegrationCheckRegistry.Instance.RegisterLifecycle('cloudflare-clef', {
         respondAs = answerWithEnvelope;
         restoreEnvironment = ClearEnvironment([CloudflareDecision.ACCOUNT_ID_ENV_VAR, CloudflareDecision.BASE_URL_ENV_VAR]);
     },
+    ResourceTeardown: async (ctx: IntegrationCheckContext): Promise<void> => {
+        sentRequests.length = 0;
+        respondAs = answerWithEnvelope;
+        restoreEnvironment?.();
+        restoreEnvironment = undefined;
+        if (ctx.PreserveData) {
+            createdPromptRunIDs.length = 0;
+        }
+    },
     Teardown: async (ctx: IntegrationCheckContext): Promise<void> => {
         await DecisionFixtures.CleanupAll();
         for (const id of createdPromptRunIDs.splice(0)) {
             await DeleteById('MJ: AI Prompt Runs', id, ctx.Provider, ctx.User);
         }
-        sentRequests.length = 0;
-        respondAs = answerWithEnvelope;
-        restoreEnvironment?.();
-        restoreEnvironment = undefined;
     },
 });

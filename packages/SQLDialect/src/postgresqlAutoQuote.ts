@@ -114,8 +114,10 @@ export const PostgreSQLQuotingKeywords: ReadonlySet<string> = new Set([
     'TABLE_SCHEMA', 'TABLE_NAME', 'TABLE_CATALOG', 'COLUMN_NAME', 'DATA_TYPE',
     'IS_NULLABLE', 'COLUMN_DEFAULT', 'CHARACTER_MAXIMUM_LENGTH', 'NUMERIC_PRECISION',
     'NUMERIC_SCALE', 'ORDINAL_POSITION', 'COLUMN_COMMENT',
+    'ROUTINE_SCHEMA', 'ROUTINE_NAME', 'ROUTINE_TYPE',
+    'PARAMETER_NAME', 'PARAMETER_MODE', 'SPECIFIC_SCHEMA', 'SPECIFIC_NAME',
     // MJ SQL constructs
-    'INFORMATION_SCHEMA', 'COLUMNS', 'TABLES', 'ROUTINES',
+    'INFORMATION_SCHEMA', 'COLUMNS', 'TABLES', 'ROUTINES', 'PARAMETERS',
     // PostgreSQL reserved words the shipped baseline emits that were absent from this set.
     // None is an MJ column name, so adding them costs nothing and closes the gap the reverse
     // guard below measures. `SYSTEM` is the `TABLESAMPLE SYSTEM` sampling method; `VALID` and
@@ -655,11 +657,11 @@ function isBareWord(word: string, sql: string, start: number, end: number): bool
     //
     //    This tier runs BEFORE the dot rule below, and the ordering is load-bearing in one
     //    direction only. Some entries in the keyword set exist *specifically* for their
-    //    dot-qualified form — `INFORMATION_SCHEMA.COLUMNS`, `.TABLES`, `.ROUTINES` — and the
-    //    catalog's real relation names are lower case, so quoting the right-hand half emits
-    //    `INFORMATION_SCHEMA."COLUMNS"`, which does not resolve. CodeGen executes that exact
-    //    SQL through `qsql()` on every PostgreSQL run (`manage-metadata.ts`, three call sites,
-    //    two of them unconditional), so quoting it turns a working run into a hard failure.
+    //    dot-qualified form — `INFORMATION_SCHEMA.COLUMNS`, `.TABLES`, `.ROUTINES`,
+    //    `.PARAMETERS` — and the catalog's real relation names are lower case, so quoting the
+    //    right-hand half emits `INFORMATION_SCHEMA."COLUMNS"`, which does not resolve. CodeGen
+    //    executes that exact SQL through `qsql()` on every PostgreSQL run (`manage-metadata.ts`),
+    //    so quoting it turns a working run into a hard failure.
     //    Because this tier is case-SENSITIVE it cannot swallow a mixed-case column: `Case` is
     //    not `CASE`, so `e.Case` still reaches the dot rule and quotes.
     if (word === word.toUpperCase() && PostgreSQLQuotingKeywords.has(word)) {

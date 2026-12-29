@@ -26,13 +26,13 @@ All 3 remaining GraphQL requests are **background/non-blocking** — the app she
 ## Environment Setup
 
 ### Working Directory
-`/Users/amith/g-drive/develop/MJ_M5Max` — a full git clone of MemberJunction, separate from the main MJ directory to avoid Google Drive sync conflicts.
+`<workspace>/MJ` — a full git clone of MemberJunction, separate from the main MJ directory to avoid cloud-drive sync conflicts.
 
 ### Auth0 Configuration (Headless Automation)
 Both server (.env) and client (environment.ts) are configured for the headless Auth0 tenant:
-- **Auth0 Domain:** `bluecypress-dev.us.auth0.com`
-- **Client ID:** `uRNpH3B0sFKVc2yrfBGBalfiUphUK5JI`
-- **Test User:** `da-robot-tester@bluecypress.io` / `!!SoDamnSecureItHurt$`
+- **Auth0 Domain:** `<AUTH0_DOMAIN>` (configured via `.env`)
+- **Client ID:** `<AUTH0_CLIENT_ID>` (configured via `.env`)
+- **Test User:** `$MJ_TEST_USER_EMAIL` / `<MJ_TEST_USER_PASSWORD>` (configured via `.env`)
 - **MJAPI .env:** Symlinked from `packages/MJAPI/.env` -> `../../.env`
 - **MJExplorer environments:** `packages/MJExplorer/src/environments/environment.ts` and `environment.development.ts` with `AUTH_TYPE: 'auth0'`
 

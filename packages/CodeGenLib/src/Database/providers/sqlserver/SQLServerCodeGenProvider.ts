@@ -19,6 +19,7 @@ import { logError, logStatus, LogWarning, StartSpinner, SucceedSpinner } from '.
 import { SQLServerDataProvider, SQLServerProviderConfigData, setupSQLServerClient } from '@memberjunction/sqlserver-dataprovider';
 import { UserCache, GetServerPrincipal } from '@memberjunction/generic-database-provider';
 import { SQLServerCodeGenConnection } from './SQLServerCodeGenConnection';
+import { BuildExcludeSchemasSQLPredicate } from '../../schema-filters';
 import { ClassifySQLServerDefaultValue } from './sqlServerDefaultValues';
 import { DescribeSQLBatchObject, NormalizeSQLServerRoutineDefinition, SplitSQLServerBatches } from './sqlServerScriptText';
 import * as fs from 'fs';
@@ -216,15 +217,14 @@ WHERE (${tableFilter})
         const entity = context.entity;
         const viewName = entity.GeneratedViewName;
         const alias = entity.BaseTableCodeName.charAt(0).toLowerCase();
-        const whereClause = entity.DeleteType === 'Soft'
-            ? `WHERE\n    ${alias}.[${EntityInfo.DeletedAtFieldName}] IS NULL\n`
-            : '';
+        const whereClause = this.buildSoftDeleteWhereClause(entity, alias, Boolean(context.parentJoins));
         // `alias.*` unless this entity has a configured base-view column exclusion, in which case the
         // base-table columns are enumerated instead. See baseTableSelectList / ExcludedBaseViewFieldNames.
         const baseTableSelect = this.baseTableSelectList(
             entity,
             alias,
-            ExcludedBaseViewFieldNames(entity.Name, configInfo?.baseViewExcludedFields ?? [])
+            ExcludedBaseViewFieldNames(entity.Name, configInfo?.baseViewExcludedFields ?? []),
+            context.extraBaseTableColumns
         );
 
         return `
@@ -623,7 +623,12 @@ ${updatedAtTrigger}
         ${entity.PrimaryKeys.map(k => `[${k.Name}] = @${k.CodeName}`).join(' AND ')}
 `;
         if (entity.DeleteType === 'Hard') {
-            deleteCode = `    DELETE FROM
+            const softISADescendants = this.getSoftISADescendantsBottomUp(entity);
+            const softDescendantPurgeSQL = softISADescendants.map(desc => {
+                const descWhere = entity.PrimaryKeys.map(k => `[${k.Name}] = @${k.CodeName}`).join(' AND ');
+                return `    -- Mixed IS-A family (Hard parent -> Soft child): purge soft-deleted child row so Hard parent delete wins (#6805)\n    DELETE FROM\n        [${desc.SchemaName}].[${desc.BaseTable}]\n    WHERE\n        ${descWhere}\n        AND [${EntityInfo.DeletedAtFieldName}] IS NOT NULL;\n\n`;
+            }).join('');
+            deleteCode = `${softDescendantPurgeSQL}    DELETE FROM
         [${entity.SchemaName}].[${entity.BaseTable}]
 ${deleteCode}`;
         } else {
@@ -1459,14 +1464,33 @@ GO
         targetSchemaName: string,
         targetViewName: string,
     ): string {
-        let sOutput = '';
+        const deniedRoles = new Set<string>();
+        for (const ep of entity.Permissions) {
+            if (ep.RoleSQLName && ep.RoleSQLName.length > 0 && ep.IsDeny && ep.CanRead === true) {
+                deniedRoles.add(ep.RoleSQLName.toLowerCase());
+            }
+        }
+
+        const grantedRoles: string[] = [];
+        const seenRoles = new Set<string>();
         for (const ep of entity.Permissions) {
             if (ep.RoleSQLName && ep.RoleSQLName.length > 0) {
-                sOutput += (sOutput === '' ? `GRANT SELECT ON [${targetSchemaName}].[${targetViewName}] TO ` : ', ') + `[${ep.RoleSQLName}]`;
+                if (ep.IsDeny || ep.CanRead === false) {
+                    continue;
+                }
+                const key = ep.RoleSQLName.toLowerCase();
+                if (!deniedRoles.has(key) && !seenRoles.has(key)) {
+                    seenRoles.add(key);
+                    grantedRoles.push(`[${ep.RoleSQLName}]`);
+                }
             } else {
                 this.logAppTierOnlyRoleSkip(ep.Role);
             }
         }
+
+        const sOutput = grantedRoles.length > 0
+            ? `GRANT SELECT ON [${targetSchemaName}].[${targetViewName}] TO ${grantedRoles.join(', ')}`
+            : '';
         // Order matters: wipe (REVOKE within the managed scope) → assert grants → assert
         // field-security DENYs. The whole body executes every run via applyPermissions.
         const revokes = this.generateManagedPermissionRevokes(targetSchemaName, targetViewName);
@@ -1509,21 +1533,36 @@ GO
      * preceded by the managed-scope reconciliation REVOKEs (see generateManagedPermissionRevokes).
      */
     generateCRUDPermissions(entity: EntityInfo, routineName: string, type: CRUDType): string {
-        let sOutput = '';
+        const matchesCrud = (ep: EntityInfo['Permissions'][number]): boolean =>
+            (type === 'Create' && ep.CanCreate) ||
+            (type === 'Update' && ep.CanUpdate) ||
+            (type === 'Delete' && ep.CanDelete);
+
+        const deniedRoles = new Set<string>();
+        for (const ep of entity.Permissions) {
+            if (ep.RoleSQLName && ep.RoleSQLName.length > 0 && ep.IsDeny && matchesCrud(ep)) {
+                deniedRoles.add(ep.RoleSQLName.toLowerCase());
+            }
+        }
+
+        const grantedRoles: string[] = [];
+        const seenRoles = new Set<string>();
         for (const ep of entity.Permissions) {
             if (ep.RoleSQLName && ep.RoleSQLName.length > 0) {
-                const hasPermission =
-                    (type === 'Create' && ep.CanCreate) ||
-                    (type === 'Update' && ep.CanUpdate) ||
-                    (type === 'Delete' && ep.CanDelete);
-
-                if (hasPermission) {
-                    sOutput += (sOutput === '' ? `GRANT EXECUTE ON [${entity.SchemaName}].[${routineName}] TO ` : ', ') + `[${ep.RoleSQLName}]`;
+                if (!ep.IsDeny && matchesCrud(ep)) {
+                    const key = ep.RoleSQLName.toLowerCase();
+                    if (!deniedRoles.has(key) && !seenRoles.has(key)) {
+                        seenRoles.add(key);
+                        grantedRoles.push(`[${ep.RoleSQLName}]`);
+                    }
                 }
             } else {
                 this.logAppTierOnlyRoleSkip(ep.Role);
             }
         }
+        const sOutput = grantedRoles.length > 0
+            ? `GRANT EXECUTE ON [${entity.SchemaName}].[${routineName}] TO ${grantedRoles.join(', ')}`
+            : '';
         const revokes = this.generateManagedPermissionRevokes(entity.SchemaName, routineName);
         return revokes + (sOutput === '' ? '' : '\n') + sOutput;
     }
@@ -2375,9 +2414,9 @@ WHERE EXISTS (
         // includeSchemas is compiled into excludeSchemas before this query runs. Without this
         // filter, Pass 1 (unscoped entityIDs) inserts pending fields for EVERY schema in the
         // database — e.g. a Forms CodeGen run emitted Common Activity Files EntityField rows.
-        const schemaFilter = excludeSchemas && excludeSchemas.length > 0
-            ? `AND e.SchemaName NOT IN (${excludeSchemas.map(s => `'${s.replace(/'/g, "''")}'`).join(',')})`
-            : '';
+        // M9: Use the shared dialect-aware predicate so wildcard patterns (e.g. `APP_%`) and
+        // literal `_` / `[` escaping match every other CodeGen phase.
+        const schemaFilter = BuildExcludeSchemasSQLPredicate('e.SchemaName', excludeSchemas, false).trimStart();
         return `WITH MaxSequences AS (
    SELECT
       EntityID,
@@ -2466,11 +2505,11 @@ DROP TABLE #__mj__CodeGen__vwTableUniqueKeys;
 
     /** @inheritdoc */
     getCheckConstraintsSchemaFilter(excludeSchemas: string[]): string {
-        if (!excludeSchemas || excludeSchemas.length === 0) {
+        const predicate = BuildExcludeSchemasSQLPredicate('SchemaName', excludeSchemas, false);
+        if (!predicate) {
             return '';
         }
-        const quotedSchemas = excludeSchemas.map(s => `'${s}'`).join(',');
-        return ` WHERE SchemaName NOT IN (${quotedSchemas})`;
+        return ` WHERE ${predicate.replace(/^\s*AND\s+/i, '')}`;
     }
 
     /** @inheritdoc */

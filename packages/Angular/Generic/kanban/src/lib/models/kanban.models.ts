@@ -1,4 +1,5 @@
-import { UUIDSet, UUIDsEqual } from '@memberjunction/global';
+import { MJCancellableEventArgs, MJEventArgs } from '@memberjunction/display-core';
+import { KanbanIdSet, KanbanIdsEqual } from '../utils/kanban-id.util';
 
 /**
  * Aggregated numeric summary displayed in a Kanban column or swimlane header.
@@ -104,40 +105,46 @@ export interface KanbanSwimlaneDefinition {
 
 /**
  * Base class for cancelable Kanban widget events.
+ * Extends L0 `MJCancellableEventArgs` so `instanceof MJCancellableEventArgs` holds across L0 → L3.
  * Listeners set `Cancel = true` synchronously to veto the action; the paired `After*` event will not fire.
  */
-export class CancellableKanbanEventArgs {
-    public Cancel = false;
-    public CancelReason?: string;
+export class CancellableKanbanEventArgs<TSource = unknown> extends MJCancellableEventArgs<TSource | null> {
+    constructor(source: TSource | null = null) {
+        super(source);
+    }
 }
 
 /**
  * Cancelable event emitted BEFORE a card move completes (via drag-drop or keyboard navigation).
  * Set `Cancel = true` to veto the move.
  */
-export class KanbanBeforeCardMoveEvent<T = Record<string, unknown>> extends CancellableKanbanEventArgs {
+export class KanbanBeforeCardMoveEvent<T = Record<string, unknown>, TSource = unknown> extends CancellableKanbanEventArgs<TSource> {
     constructor(
         public readonly Card: KanbanCardData<T>,
         public readonly FromColumn: string,
         public readonly ToColumn: string,
         public readonly FromSwimlane?: string,
         public readonly ToSwimlane?: string,
+        source: TSource | null = null,
     ) {
-        super();
+        super(source);
     }
 }
 
 /**
  * Event emitted AFTER a non-canceled card move completes across columns and/or swimlanes.
  */
-export class KanbanAfterCardMoveEvent<T = Record<string, unknown>> {
+export class KanbanAfterCardMoveEvent<T = Record<string, unknown>, TSource = unknown> extends MJEventArgs<TSource | null> {
     constructor(
         public readonly Card: KanbanCardData<T>,
         public readonly FromColumn: string,
         public readonly ToColumn: string,
         public readonly FromSwimlane?: string,
         public readonly ToSwimlane?: string,
-    ) {}
+        source: TSource | null = null,
+    ) {
+        super(source);
+    }
 }
 
 /**
@@ -159,14 +166,50 @@ export interface KanbanCardMovedEvent<T = Record<string, unknown>> {
 /**
  * Cancelable event emitted BEFORE an inline quick-add submission completes.
  */
-export class KanbanBeforeQuickAddEvent extends CancellableKanbanEventArgs {
+export class KanbanBeforeQuickAddEvent<TSource = unknown> extends CancellableKanbanEventArgs<TSource> {
     constructor(
         public readonly ColumnKey: string,
         public readonly Title: string,
         public readonly SwimlaneKey?: string,
+        source: TSource | null = null,
     ) {
-        super();
+        super(source);
     }
+}
+
+/**
+ * Cancelable event emitted BEFORE a column collapses or expands.
+ */
+export class KanbanBeforeColumnCollapseEvent<TSource = unknown> extends CancellableKanbanEventArgs<TSource> {
+    constructor(
+        public readonly ColumnKey: string,
+        public readonly NextCollapsed: boolean,
+        source: TSource | null = null,
+    ) {
+        super(source);
+    }
+}
+
+/**
+ * Cancelable event emitted BEFORE a swimlane collapses or expands.
+ */
+export class KanbanBeforeSwimlaneCollapseEvent<TSource = unknown> extends CancellableKanbanEventArgs<TSource> {
+    constructor(
+        public readonly SwimlaneKey: string,
+        public readonly NextCollapsed: boolean,
+        source: TSource | null = null,
+    ) {
+        super(source);
+    }
+}
+
+/**
+ * Serializable snapshot of Kanban view state for `GetState()` / `ApplyState()`.
+ */
+export interface KanbanBoardViewState {
+    SelectedIDs: string[];
+    CollapsedColumns: string[];
+    CollapsedSwimlanes: string[];
 }
 
 /**
@@ -275,13 +318,13 @@ export function ComputeKanbanSelection(
     options: { ShiftKey?: boolean; Toggle?: boolean } = {},
 ): { SelectedIDs: string[]; NextAnchorID: string } {
     if (options.ShiftKey && anchorCardID) {
-        const anchorIdx = orderedCardIDs.findIndex((id) => UUIDsEqual(id, anchorCardID));
-        const targetIdx = orderedCardIDs.findIndex((id) => UUIDsEqual(id, targetCardID));
+        const anchorIdx = orderedCardIDs.findIndex((id) => KanbanIdsEqual(id, anchorCardID));
+        const targetIdx = orderedCardIDs.findIndex((id) => KanbanIdsEqual(id, targetCardID));
         if (anchorIdx >= 0 && targetIdx >= 0) {
             const start = Math.min(anchorIdx, targetIdx);
             const end = Math.max(anchorIdx, targetIdx);
             const merged = [...currentSelectedIDs];
-            const seen = new UUIDSet(merged);
+            const seen = new KanbanIdSet(merged);
             for (let i = start; i <= end; i++) {
                 const candidate = orderedCardIDs[i];
                 if (!seen.Has(candidate)) {
@@ -294,9 +337,9 @@ export function ComputeKanbanSelection(
     }
 
     if (options.Toggle) {
-        const exists = currentSelectedIDs.some((id) => UUIDsEqual(id, targetCardID));
+        const exists = currentSelectedIDs.some((id) => KanbanIdsEqual(id, targetCardID));
         const next = exists
-            ? currentSelectedIDs.filter((id) => !UUIDsEqual(id, targetCardID))
+            ? currentSelectedIDs.filter((id) => !KanbanIdsEqual(id, targetCardID))
             : [...currentSelectedIDs, targetCardID];
         return { SelectedIDs: next, NextAnchorID: targetCardID };
     }

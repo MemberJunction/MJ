@@ -19,3 +19,4 @@ export * from './widget-discovery-types.js';
 export * from './card-grid-geometry.js';
 export * from './card-grid-layout.js';
 export * from './dashboard-config-codec.js';
+export * from './entity-bound-dashboard.js';

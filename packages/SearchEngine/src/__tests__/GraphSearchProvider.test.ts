@@ -242,7 +242,7 @@ describe('GraphSearchProvider over CanonGraphEngine', () => {
         Confidence: null,
     });
     const rows: Record<string, Array<Record<string, unknown>>> = {
-        'MJ: Graphs': [{ ID: graphId, Name: 'MJ Canon', GraphTypeID: 'gt', LoadMode: 'Preload', Status: 'Active' }],
+        'MJ: Graphs': [{ ID: graphId, Name: 'MJ Canon', GraphTypeID: 'gt', LoadMode: 'Preload', Status: 'Active', ScopeEntityID: null, ScopeRecordID: null }],
         'MJ: Graph Types': [{ ID: 'gt', Name: 'Canon', IsCanon: true }],
         'MJ: Graph Edge Types': [{ ID: 'et-related', Name: 'Related To', IsDirected: false, DefaultWeight: 0.5 }],
         'MJ: Graph Concepts': [{ ID: conceptId, GraphID: graphId, Name: 'Open AR', Synonyms: null, Status: 'Approved' }],
