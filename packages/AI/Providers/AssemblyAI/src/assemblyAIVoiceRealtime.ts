@@ -178,6 +178,13 @@ export const ASSEMBLYAI_VOICE_PROFILE: OpenAIRealtimeProfile = {
     supportsMcpTools: false,
     // The voice is fixed when the pipeline opens.
     supportsVoiceOutput: false,
+    audioControlsPlacement: 'audioBlock',
+    // The in-process pipeline manages STT/LLM/TTS directly; none of these protocol-level knobs apply.
+    supportsIdleTimeout: false,
+    voiceSpeedRange: null,
+    supportsTranscriptionLanguageHint: false,
+    transcriptionKeyterms: null,
+    providerToolReservedNames: {},
     supportsLiveReconfigure: true,
     supportsDynamicToolSet: true,
     responseInstructionsAddToPrompt: true,

@@ -23,6 +23,7 @@ import {
 } from '@memberjunction/ai-agents';
 import type { ExecuteAgentParams, MJAIAgentEntityExtended } from '@memberjunction/ai-core-plus';
 import {
+  ResolveAuthoritativeTriageSkipPolicy,
   INBOX_TRIAGE_ACTION_NAMES,
   UNSEEDED_INBOX_TRIAGE_SCOPE_ID,
 } from '../actions/triage-workflow-actions.js';
@@ -513,6 +514,7 @@ export class DefaultInboxTriageWorkflowRunner implements InboxTriageWorkflowRunn
       ResolutionSource: source,
       Payload: finalPayload,
       AppliedOutcome: appliedOutcome,
+      SemanticAIAllowed: IsSemanticWorkflowAllowed(state),
       EscalationOutcome: escalationOutcome,
       ...(retryablePendingReason ? { RetryablePendingReason: retryablePendingReason } : {}),
       ...(appliedOutcome.PendingReleaseAutomationKeys && appliedOutcome.PendingReleaseAutomationKeys.length > 0
@@ -622,6 +624,7 @@ export class DefaultInboxTriageWorkflowRunner implements InboxTriageWorkflowRunn
       ExecutedViaWorkflow: false,
       Payload: payload,
       AppliedOutcome: state.AppliedOutcome,
+      SemanticAIAllowed: IsSemanticWorkflowAllowed(state),
       EscalationOutcome: state.EscalationOutcome,
       ...(retryablePendingReason ? { RetryablePendingReason: retryablePendingReason } : {}),
       ...(state.AppliedOutcome.PendingReleaseAutomationKeys && state.AppliedOutcome.PendingReleaseAutomationKeys.length > 0
@@ -836,4 +839,10 @@ export class DefaultInboxTriageWorkflowRunner implements InboxTriageWorkflowRunn
       Errors: errors,
     };
   }
+}
+
+export function IsSemanticWorkflowAllowed(state: InboxTriageWorkflowRuntimeState): boolean {
+  const { LoadedContext, EvaluatedRuleOutcome } = state;
+  return !!LoadedContext && !!EvaluatedRuleOutcome &&
+    !ResolveAuthoritativeTriageSkipPolicy('Ingestion', LoadedContext, EvaluatedRuleOutcome).SkipAI;
 }

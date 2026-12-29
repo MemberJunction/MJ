@@ -9,9 +9,13 @@ import {
   RecomputeTimelineAnchorSeconds,
   SortByOrderKey,
   type AudioMediaProjectSpec,
+  type AudioProductionBrief,
+  type ImageAspectRatio,
   type ImageEditMode,
   type ImageIterationSpec,
   type ImageMediaProjectSpec,
+  type ImageOutputFormat,
+  type ImageStylePreset,
   type ImageVariantSpec,
   type MediaBeatSpec,
   type MediaCommentAnchor,
@@ -114,12 +118,44 @@ export interface MediaStudioPublishResult {
   Title: string;
 }
 
-/** Host callback payload emitted when the user clicks "Open in Video Studio" inside `<mj-media-studio>`. */
+/** Host callback payload emitted when the user clicks "Open in Video Studio" or "Produce / Iterate in Video Studio" inside `<mj-media-studio>`. */
 export interface MediaStudioOpenInStudioEvent {
   ArtifactID: string;
   ArtifactVersionID?: string;
   MediaKind: MediaKind;
   Title: string;
+  /** When true, instructs Video Studio to open its AI copilot slide-in ready to produce or iterate using the brief. */
+  OpenCopilot?: boolean;
+}
+
+/** Optional creative brief parameters used to seed a newly created Media Production in Library or Studio. */
+export interface StarterMediaBriefOptions {
+  /** Primary creative prompt / story / objective describing what the user wants produced. */
+  Prompt?: string;
+  /** Target audience for the production. */
+  Audience?: string;
+  /** Optional secondary purpose / key message (Video Productions). */
+  Purpose?: string;
+  /** Optional pinned Brand Kit ID. */
+  BrandKitID?: string;
+  /** Optional Video Production archetype ID. */
+  ArchetypeID?: string;
+  /** Optional Video Production archetype display name. */
+  ArchetypeName?: string;
+  /** Optional default Video Production aspect ratio (`16:9` | `9:16` | `1:1`). */
+  VideoFormat?: MediaVideoFormat;
+  /** Optional target Video Production duration in seconds. */
+  VideoDurationSeconds?: number;
+  /** Optional Audio Production format style. */
+  AudioFormatStyle?: AudioProductionBrief['FormatStyle'];
+  /** Optional Audio Production output format (`mp3` | `wav`). */
+  AudioOutputFormat?: 'mp3' | 'wav';
+  /** Optional Image Production style preset. */
+  ImageStylePreset?: ImageStylePreset;
+  /** Optional Image Production aspect ratio. */
+  ImageAspectRatio?: ImageAspectRatio;
+  /** Optional Image Production output format. */
+  ImageOutputFormat?: ImageOutputFormat;
 }
 
 /** Event emitted when the user triggers frontier Image generation/editing from the Image Production composer. */
@@ -400,39 +436,84 @@ export function SerializeMediaStudioSpec(
   return JSON.stringify(stamped, null, 2);
 }
 
-/** Creates an empty starter `MediaProjectSpec` for a given modality. */
+const DEFAULT_VIDEO_DURATION_SECONDS = 30; // Default target video length (30s) when creating a blank production
+const MIN_VIDEO_DURATION_SECONDS = 5; // Minimum allowed target video duration in seconds
+const MAX_VIDEO_DURATION_SECONDS = 300; // Maximum allowed target video duration in seconds for starter briefs
+
+/** Creates a starter `MediaProjectSpec` for a given modality, seeded with optional brief parameters. */
 export function CreateStarterMediaProjectSpec(
   kind: MediaKind,
   projectId: string,
   title: string,
+  brief?: StarterMediaBriefOptions,
 ): MediaProjectSpec {
+  const prompt = brief?.Prompt?.trim() || '';
+  const audience = brief?.Audience?.trim() || '';
+  const brandKitId = brief?.BrandKitID?.trim() || undefined;
+
   if (kind === 'image') {
-    return CreateImageMediaProjectSpec(projectId, title, {
-      Objective: 'Create a brand-aligned hero visual.',
-      Audience: 'Executive & Product Stakeholders',
-      Subject: title,
-      StylePreset: 'editorial',
-      AspectRatio: '16:9',
-      OutputFormat: 'png',
-    });
+    return CreateImageMediaProjectSpec(
+      projectId,
+      title,
+      {
+        Objective: prompt || 'Create a brand-aligned hero visual.',
+        Audience: audience || 'Executive & Product Stakeholders',
+        Subject: prompt || title,
+        StylePreset: brief?.ImageStylePreset ?? 'editorial',
+        AspectRatio: brief?.ImageAspectRatio ?? '16:9',
+        OutputFormat: brief?.ImageOutputFormat ?? 'png',
+        ...(brandKitId ? { BrandKitID: brandKitId } : {}),
+      },
+      brandKitId ? { BrandKitID: brandKitId } : undefined,
+    );
   }
   if (kind === 'audio') {
-    return CreateAudioMediaProjectSpec(projectId, title, {
-      Title: title,
-      Objective: 'Deliver a clear, concise executive audio briefing.',
-      Audience: 'Leadership Team',
-      FormatStyle: 'briefing',
-      Language: 'en-US',
-    });
+    const spec = CreateAudioMediaProjectSpec(
+      projectId,
+      title,
+      {
+        Title: title,
+        Objective: prompt || 'Deliver a clear, concise executive audio briefing.',
+        Audience: audience || 'Leadership Team',
+        FormatStyle: brief?.AudioFormatStyle ?? 'briefing',
+        Language: 'en-US',
+        ...(brandKitId ? { BrandKitID: brandKitId } : {}),
+      },
+      brandKitId ? { BrandKitID: brandKitId } : undefined,
+    );
+    if (brief?.AudioOutputFormat) {
+      spec.Audio.OutputFormat = brief.AudioOutputFormat;
+    }
+    return spec;
   }
-  return CreateVideoMediaProjectSpec(projectId, title, {
-    OneSentence: title,
-    Audience: 'Leadership Team',
-    Purpose: 'Structured visual narrative briefing.',
-    TargetDurationTicks: 30 * MEDIA_TICKS_PER_SECOND,
-    Formats: ['16:9'],
-    Language: 'en-US',
-  });
+
+  const rawDuration = brief?.VideoDurationSeconds;
+  const durationSeconds =
+    typeof rawDuration === 'number' && Number.isFinite(rawDuration)
+      ? Math.max(MIN_VIDEO_DURATION_SECONDS, Math.min(MAX_VIDEO_DURATION_SECONDS, Math.round(rawDuration)))
+      : DEFAULT_VIDEO_DURATION_SECONDS;
+  const videoFormat: MediaVideoFormat = brief?.VideoFormat ?? '16:9';
+
+  const videoSpec = CreateVideoMediaProjectSpec(
+    projectId,
+    title,
+    {
+      OneSentence: prompt || title,
+      Audience: audience || 'Leadership Team',
+      Purpose: brief?.Purpose?.trim() || prompt || 'Structured visual narrative briefing.',
+      TargetDurationTicks: durationSeconds * MEDIA_TICKS_PER_SECOND,
+      Formats: [videoFormat],
+      Language: 'en-US',
+    },
+    brandKitId ? { BrandKitID: brandKitId } : undefined,
+  );
+  if (brief?.ArchetypeName?.trim()) {
+    videoSpec.Video.Archetype = {
+      ...(brief.ArchetypeID?.trim() ? { ArchetypeID: brief.ArchetypeID.trim() } : {}),
+      Name: brief.ArchetypeName.trim(),
+    };
+  }
+  return videoSpec;
 }
 
 /** Returns active beats sorted by fractional `OrderKey` for Video or Audio specs. */

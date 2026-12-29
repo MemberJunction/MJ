@@ -389,14 +389,15 @@ describe('TaskGraphService.MaterializeQueuedGraph — cancellation safety & conc
         // so Cancel runs against the empty queued parent in between.
         let enteredActions = false;
         const actionsEntered = new Promise<void>((resolve) => {
-            const origRunView = RunView.prototype.RunView;
+            // The store already mocked RunView, and spying again returns that same mock, so take its implementation.
+            const storeRunView = vi.mocked(RunView.prototype.RunView).getMockImplementation()!;
             vi.spyOn(RunView.prototype, 'RunView').mockImplementation(async function (this: RunView, params: RunViewParams, user?: UserInfo) {
                 if (params.EntityName === 'MJ: Actions' && !enteredActions) {
                     enteredActions = true;
                     resolve();
                     await cancelFinished;
                 }
-                return origRunView.call(this, params, user);
+                return storeRunView.call(this, params, user);
             });
         });
 

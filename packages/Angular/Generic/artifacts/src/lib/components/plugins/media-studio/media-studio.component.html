@@ -426,6 +426,50 @@
               </h3>
             </div>
 
+            <div class="ms-composer-stack">
+              <label class="ms-field">
+                <span class="ms-field__label">Creative Brief / Objective</span>
+                <textarea
+                  class="ms-textarea"
+                  rows="2"
+                  [(ngModel)]="imgSpec.Image.CreativeBrief.Objective"
+                  [disabled]="Readonly"
+                  placeholder="What is the goal and key visual message of this image?"
+                  data-testid="image-brief-objective-input"
+                  (ngModelChange)="OnImageBriefFieldDraftChange()"
+                  (blur)="FlushPendingSpecCommit()"
+                ></textarea>
+              </label>
+              <div class="ms-brief-inline-row">
+                <label class="ms-field">
+                  <span class="ms-field__label">Subject</span>
+                  <input
+                    type="text"
+                    class="ms-input"
+                    [(ngModel)]="imgSpec.Image.CreativeBrief.Subject"
+                    [disabled]="Readonly"
+                    placeholder="Primary subject or scene..."
+                    data-testid="image-brief-subject-input"
+                    (ngModelChange)="OnImageBriefFieldDraftChange()"
+                    (blur)="FlushPendingSpecCommit()"
+                  />
+                </label>
+                <label class="ms-field">
+                  <span class="ms-field__label">Target Audience</span>
+                  <input
+                    type="text"
+                    class="ms-input"
+                    [(ngModel)]="imgSpec.Image.CreativeBrief.Audience"
+                    [disabled]="Readonly"
+                    placeholder="e.g., Executive Leadership, Customers..."
+                    data-testid="image-brief-audience-input"
+                    (ngModelChange)="OnImageBriefFieldDraftChange()"
+                    (blur)="FlushPendingSpecCommit()"
+                  />
+                </label>
+              </div>
+            </div>
+
             <div class="ms-brief-grid">
               <label class="ms-field">
                 <span class="ms-field__label">Style Preset</span>
@@ -513,11 +557,24 @@
                   </mj-alert>
                 }
                 <div class="ms-composer-actions">
+                  @if (!IsGenerationAvailable && ShowOpenInStudioButton) {
+                    <button
+                      type="button"
+                      mjButton
+                      size="sm"
+                      variant="primary"
+                      data-testid="image-brief-produce-in-studio-btn"
+                      (click)="RequestOpenInVideoStudio(true)"
+                    >
+                      <i class="fa-solid fa-clapperboard" aria-hidden="true"></i>
+                      <span>Produce / Iterate in Video Studio</span>
+                    </button>
+                  }
                   <button
                     type="button"
                     mjButton
                     size="sm"
-                    variant="primary"
+                    [variant]="!IsGenerationAvailable && ShowOpenInStudioButton ? 'outline' : 'primary'"
                     [disabled]="!IsGenerationAvailable"
                     data-testid="image-prompt-submit-btn"
                     (click)="SubmitImagePrompt()"
@@ -613,6 +670,119 @@
                     <mj-video-format-glyph [Format]="fmt" Size="sm"></mj-video-format-glyph>
                   </button>
                 }
+              </div>
+            }
+          </section>
+
+          <!-- Editable Video Production Brief -->
+          <section class="ms-card" data-testid="video-brief-card" aria-label="Video production brief">
+            <div class="ms-card__header">
+              <h3 class="ms-card__title">
+                <i class="fa-solid fa-file-lines" aria-hidden="true"></i>
+                <span>Production Brief</span>
+              </h3>
+              @if (vidSpec.Video.Archetype?.Name; as archetypeName) {
+                <span class="ms-pill" data-testid="video-brief-archetype-pill">{{ archetypeName }}</span>
+              }
+            </div>
+
+            <div class="ms-composer-stack">
+              <label class="ms-field">
+                <span class="ms-field__label">Creative Brief / What should this video cover?</span>
+                <textarea
+                  class="ms-textarea"
+                  rows="3"
+                  [(ngModel)]="vidSpec.Video.Brief.OneSentence"
+                  [disabled]="Readonly"
+                  placeholder="Describe the story, key message, visuals, or metrics you want the Video Studio agent to produce..."
+                  data-testid="video-brief-prompt-input"
+                  (ngModelChange)="OnVideoBriefFieldDraftChange()"
+                  (blur)="FlushPendingSpecCommit()"
+                ></textarea>
+              </label>
+
+              <div class="ms-brief-inline-row">
+                <label class="ms-field">
+                  <span class="ms-field__label">Target Audience</span>
+                  <input
+                    type="text"
+                    class="ms-input"
+                    [(ngModel)]="vidSpec.Video.Brief.Audience"
+                    [disabled]="Readonly"
+                    placeholder="e.g., Board &amp; Executive Leadership"
+                    data-testid="video-brief-audience-input"
+                    (ngModelChange)="OnVideoBriefFieldDraftChange()"
+                    (blur)="FlushPendingSpecCommit()"
+                  />
+                </label>
+                <label class="ms-field">
+                  <span class="ms-field__label">Target Duration (seconds)</span>
+                  <input
+                    type="number"
+                    class="ms-input"
+                    min="5"
+                    max="300"
+                    [ngModel]="VideoBriefDurationSeconds"
+                    [disabled]="Readonly"
+                    data-testid="video-brief-duration-input"
+                    (ngModelChange)="OnVideoBriefDurationChange($event)"
+                    (blur)="FlushPendingSpecCommit()"
+                  />
+                </label>
+              </div>
+
+              <label class="ms-field">
+                <span class="ms-field__label">Purpose &amp; Key Takeaway</span>
+                <input
+                  type="text"
+                  class="ms-input"
+                  [(ngModel)]="vidSpec.Video.Brief.Purpose"
+                  [disabled]="Readonly"
+                  placeholder="What should viewers understand or do after watching?"
+                  data-testid="video-brief-purpose-input"
+                  (ngModelChange)="OnVideoBriefFieldDraftChange()"
+                  (blur)="FlushPendingSpecCommit()"
+                />
+              </label>
+
+              <div class="ms-field">
+                <span class="ms-field__label">Target Aspect Ratios</span>
+                <div class="ms-brief-format-pills" role="group" aria-label="Target aspect ratios">
+                  @for (fmt of VideoBriefFormats; track fmt) {
+                    <button
+                      type="button"
+                      mjButton
+                      size="sm"
+                      variant="outline"
+                      [Toggleable]="true"
+                      [Selected]="IsVideoBriefFormatSelected(fmt)"
+                      [disabled]="Readonly"
+                      [attr.data-testid]="'video-brief-format-' + fmt"
+                      (click)="ToggleVideoBriefFormat(fmt)"
+                    >
+                      <mj-video-format-glyph [Format]="fmt" Size="sm"></mj-video-format-glyph>
+                    </button>
+                  }
+                </div>
+              </div>
+            </div>
+
+            @if (ShowOpenInStudioButton && !Readonly) {
+              <div class="ms-brief-actions">
+                <button
+                  type="button"
+                  mjButton
+                  size="sm"
+                  variant="primary"
+                  data-testid="video-brief-produce-in-studio-btn"
+                  (click)="RequestOpenInVideoStudio(true)"
+                >
+                  <i class="fa-solid fa-wand-magic-sparkles" aria-hidden="true"></i>
+                  <span>Produce / Iterate in Video Studio</span>
+                </button>
+                <span class="ms-muted-text">
+                  Opens this production in Video Studio with your brief ready for the AI producer.
+                </span>
               </div>
             }
           </section>
@@ -795,6 +965,94 @@
                   [ShowLabels]="true"
                   (BeatPicked)="OnBeatSelected($event)"
                 ></mj-video-beat-strip>
+              </div>
+            }
+          </section>
+
+          <!-- Editable Audio Production Brief -->
+          <section class="ms-card" data-testid="audio-brief-card" aria-label="Audio production brief">
+            <div class="ms-card__header">
+              <h3 class="ms-card__title">
+                <i class="fa-solid fa-file-lines" aria-hidden="true"></i>
+                <span>Audio Brief</span>
+              </h3>
+            </div>
+
+            <div class="ms-composer-stack">
+              <label class="ms-field">
+                <span class="ms-field__label">Briefing Objective / Prompt</span>
+                <textarea
+                  class="ms-textarea"
+                  rows="3"
+                  [(ngModel)]="audSpec.Audio.Brief.Objective"
+                  [disabled]="Readonly"
+                  placeholder="Describe the topics, tone, and key talking points for this audio briefing..."
+                  data-testid="audio-brief-objective-input"
+                  (ngModelChange)="OnAudioBriefFieldDraftChange()"
+                  (blur)="FlushPendingSpecCommit()"
+                ></textarea>
+              </label>
+
+              <div class="ms-brief-grid">
+                <label class="ms-field">
+                  <span class="ms-field__label">Target Audience</span>
+                  <input
+                    type="text"
+                    class="ms-input"
+                    [(ngModel)]="audSpec.Audio.Brief.Audience"
+                    [disabled]="Readonly"
+                    placeholder="e.g., Executive Leadership"
+                    data-testid="audio-brief-audience-input"
+                    (ngModelChange)="OnAudioBriefFieldDraftChange()"
+                    (blur)="FlushPendingSpecCommit()"
+                  />
+                </label>
+
+                <label class="ms-field">
+                  <span class="ms-field__label">Format Style</span>
+                  <select
+                    class="ms-select"
+                    [(ngModel)]="audSpec.Audio.Brief.FormatStyle"
+                    [disabled]="Readonly"
+                    data-testid="audio-brief-style-select"
+                    (ngModelChange)="CommitAudioBriefChange()"
+                  >
+                    @for (styleOpt of AudioFormatStyles; track styleOpt.Value) {
+                      <option [value]="styleOpt.Value">{{ styleOpt.Label }}</option>
+                    }
+                  </select>
+                </label>
+
+                <label class="ms-field">
+                  <span class="ms-field__label">Output Format</span>
+                  <select
+                    class="ms-select"
+                    [(ngModel)]="audSpec.Audio.OutputFormat"
+                    [disabled]="Readonly"
+                    data-testid="audio-brief-format-select"
+                    (ngModelChange)="CommitAudioBriefChange()"
+                  >
+                    @for (fmt of AudioOutputFormats; track fmt) {
+                      <option [value]="fmt">{{ fmt.toUpperCase() }}</option>
+                    }
+                  </select>
+                </label>
+              </div>
+            </div>
+
+            @if (ShowOpenInStudioButton && !Readonly) {
+              <div class="ms-brief-actions">
+                <button
+                  type="button"
+                  mjButton
+                  size="sm"
+                  variant="primary"
+                  data-testid="audio-brief-produce-in-studio-btn"
+                  (click)="RequestOpenInVideoStudio(true)"
+                >
+                  <i class="fa-solid fa-wand-magic-sparkles" aria-hidden="true"></i>
+                  <span>Produce / Iterate in Video Studio</span>
+                </button>
               </div>
             }
           </section>

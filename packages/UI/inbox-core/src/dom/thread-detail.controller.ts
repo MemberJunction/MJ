@@ -6,6 +6,11 @@
  * {@link InboxRecordPreviewHost}.
  */
 
+import { ResolveInboxMentionDecoration } from '../engines/semantic-mention-decoration.engine.js';
+import { ResolveInboxMentionRanges } from '../engines/semantic-mention-ranges.engine.js';
+import { ApplyInboxTargetFeedback, BeginInboxMentionFeedback, IsInboxFeedbackSibling, type InboxMentionFeedback } from '../engines/semantic-mention-feedback.engine.js';
+import { CreateSemanticMentionTrigger, PatchInboxMentionTriggers } from './semantic-mention-trigger.js';
+import { SendSemanticFrameFeedback } from './semantic-email-frame-bridge.js';
 import {
   ClassifyAttachmentForPreview,
   InferAttachmentSourceLabel,
@@ -16,6 +21,8 @@ import { HasVisibleHtmlContent } from '../engines/message-format.engine.js';
 import {
   CoalesceInboxConnectedRecords,
   CollectInboxRecordLinks,
+  InboxRecordKey,
+  SelectInboxRelatedMentions,
   type InboxCoalescedConnectedRecord,
 } from '../engines/connected-records.engine.js';
 import {
@@ -194,6 +201,7 @@ export interface InboxThreadDetailControllerOptions {
     thread: InboxThreadModel,
     message: InboxMessageModel,
   ) => Promise<boolean> | boolean;
+  OnOpenSemanticDocumentPreview?: (link: InboxEntityLinkModel, hovercard?: InboxHovercardModel | null) => Promise<boolean> | boolean;
   OnResolveHovercard?: (link: InboxEntityLinkModel) => Promise<InboxHovercardModel>;
   /** Optional host handler persisting inline Quick Edit changes made in the universal record preview card. */
   OnSaveRecordPreview?: (
@@ -399,7 +407,8 @@ export class MJInboxThreadDetailController {
     this.previewHost = new InboxRecordPreviewHost({
       OnSummary: (link, summary, allowed) => this.records.ShowSummary(link, summary, allowed),
       GetActiveThreadID: () => this.options.Thread?.ID ?? null,
-      GetActiveLinks: () => this.options.Thread?.EntityLinks ?? [],
+      GetActiveLinks: () => this.links,
+      OnOpenSemanticDocumentPreview: (link, card) => this.options.OnOpenSemanticDocumentPreview?.(link, card) ?? false,
       GetHoverDelayMs: () => this.options.PreviewHoverDelayMs,
       GetCloseDelayMs: () => this.options.PreviewCloseDelayMs,
       ResolvePreview: resolvePreview,
@@ -426,6 +435,16 @@ export class MJInboxThreadDetailController {
     const nextId = next.Thread !== undefined ? (next.Thread?.ID ?? null) : prevId;
     const sameThread = prevId === null && nextId === null ? true : InboxIdsEqual(prevId, nextId);
     this.options = { ...this.options, ...next };
+    if (sameThread && next.Thread && this.feedbackOverlay.size) {
+      const active = CollectInboxRecordLinks(next.Thread);
+      for (const [key, change] of this.feedbackOverlay) {
+        if (change.Pending) continue;
+        const siblings = active.filter(link => IsInboxFeedbackSibling(change.Link, link));
+        const acknowledged = change.Feedback === 'Confirm'
+          ? siblings.every(link => link.State === 'Confirmed') : !siblings.length;
+        if (change.Link.SourceOrigin !== 'SemanticSpan' || acknowledged) this.feedbackOverlay.delete(key);
+      }
+    }
     let clearedExplainCache = false;
     if (sameThread && next.Thread !== undefined && next.Thread?.TriageProvenance === null) {
       // R2-H10: Explicit provenance clearing on the active thread invalidates any cached explanation immediately
@@ -436,6 +455,7 @@ export class MJInboxThreadDetailController {
       this.provenanceLoading = false;
     }
     if (!sameThread) {
+      this.feedbackOverlay.clear();
       // Trap 5 defense: switching or reopening a thread must NEVER serve stale cached record previews across permission revocations.
       this.explainRevocationEpoch++;
       this.records.ClearPreviewCache();
@@ -504,7 +524,7 @@ export class MJInboxThreadDetailController {
     const isDarkTheme = this.container ? IsDocumentDarkTheme(this.container.ownerDocument) : false;
     const localDayKey = new Date().toDateString();
     return JSON.stringify([
-      ComputeInboxThreadDetailFingerprint(this.options.Thread),
+      ComputeInboxThreadDetailFingerprint(this.projectedThread()),
       localDayKey,
       this.options.CurrentUserAddress ?? '',
       this.options.AccountAddress ?? '',
@@ -665,26 +685,96 @@ export class MJInboxThreadDetailController {
     return res.Success;
   }
 
+  /** Scoped to the current thread. The host may send a stale snapshot during or after a write. */
+  private readonly feedbackOverlay = new Map<string, {
+    Link: InboxEntityLinkModel; Feedback: InboxMentionFeedback; Pending: boolean;
+  }>();
+  private renderGeneration = 0;
+
+  private projectedThread(): InboxThreadModel | null {
+    let thread = this.options.Thread;
+    if (!thread) return null;
+    for (const { Link, Feedback } of this.feedbackOverlay.values()) {
+      thread = ApplyInboxTargetFeedback(thread, Link, Feedback);
+    }
+    return thread;
+  }
+
+  private patchFeedback(root: HTMLElement, link: InboxEntityLinkModel, feedback: InboxMentionFeedback): () => void {
+    const undo: Array<() => void> = [];
+    const visited = new Set<string>();
+    for (const sibling of this.links) {
+      if (!IsInboxFeedbackSibling(link, sibling) || visited.has(sibling.ID.toLowerCase())) continue;
+      visited.add(sibling.ID.toLowerCase());
+      undo.push(PatchInboxMentionTriggers(root, BeginInboxMentionFeedback(sibling, feedback).Next));
+      SendSemanticFrameFeedback(root, sibling.ID, feedback);
+      undo.push(() => SendSemanticFrameFeedback(root, sibling.ID, 'Restore'));
+      if (InboxIdsEqual(this.previewHost?.GetActiveLinkID(), sibling.ID) &&
+          (feedback === 'Dismiss' || !InboxIdsEqual(sibling.ID, link.ID))) this.CloseHovercard();
+    }
+    return () => undo.forEach(restore => restore());
+  }
+
   private async executeLinkFeedback(
     linkID: string,
     feedback: InboxLinkFeedbackKind,
   ): Promise<InboxLinkFeedbackExecutionResult> {
+    const link = this.links.find(item => InboxIdsEqual(item.ID, linkID));
+    const key = link?.SourceOrigin === 'SemanticSpan' ? InboxRecordKey(link) : linkID.toLowerCase();
+    const prior = this.feedbackOverlay.get(key);
+    if (prior?.Pending) return { Cancelled: true, Success: false };
     const before = new BeforeLinkFeedbackEventArgs(linkID, feedback);
     this.options.OnBeforeLinkFeedback?.(before);
-    if (before.Cancel) {
-      return { Cancelled: true, Success: false };
-    }
+    if (before.Cancel) return { Cancelled: true, Success: false };
 
+    const root = this.contentHostEl;
+    const generation = this.renderGeneration;
+    const after = this.options.OnAfterLinkFeedback;
+    const overlay = link && feedback !== 'Correct' ? { Link: link, Feedback: feedback, Pending: true } : null;
+    let restore: (() => void) | undefined;
+    if (overlay && root) {
+      this.feedbackOverlay.set(key, overlay);
+      restore = this.patchFeedback(root, overlay.Link, overlay.Feedback);
+    }
     let ok = false;
     try {
-      ok = this.options.OnSubmitLinkFeedback
-        ? await this.options.OnSubmitLinkFeedback(linkID, feedback)
-        : true;
+      ok = this.options.OnSubmitLinkFeedback ? await this.options.OnSubmitLinkFeedback(linkID, feedback) : true;
     } catch {
       ok = false;
     }
-    this.options.OnAfterLinkFeedback?.(new AfterLinkFeedbackEventArgs(linkID, feedback, ok));
+    if (!this.isDestroyed && root === this.contentHostEl) {
+      if (overlay && this.feedbackOverlay.get(key) === overlay) {
+        if (ok) {
+          overlay.Pending = false;
+          this.commitMentionFeedback();
+        } else {
+          if (prior) this.feedbackOverlay.set(key, prior);
+          else this.feedbackOverlay.delete(key);
+          if (generation === this.renderGeneration) restore?.();
+          else this.Render();
+        }
+      }
+      after?.(new AfterLinkFeedbackEventArgs(linkID, feedback, ok));
+    }
     return { Cancelled: false, Success: ok };
+  }
+
+  /** Reconcile the inspector separately so the next identical host update preserves the message DOM. */
+  private commitMentionFeedback(): void {
+    const thread = this.projectedThread();
+    if (!thread) return;
+    this.renderGeneration++;
+    this.links = CollectInboxRecordLinks(thread);
+    this.lastDetailRenderFingerprint = this.computeDetailRenderFingerprint();
+    const host = this.options.InspectorHost ?? this.contentHostEl;
+    if (!host) return;
+    this.records.Clear();
+    host.querySelector('.mj-inbox-records')?.remove();
+    host.querySelector('.mj-inbox-related-mentions')?.remove();
+    const records = CoalesceInboxConnectedRecords(this.links);
+    const count = this.contentHostEl?.querySelector('.mj-inbox-record-toggle .mj-inbox-pill');
+    if (count) count.textContent = String(records.length);
+    this.renderInspector(host.ownerDocument, thread, records);
   }
 
   private getScrollContainer(): HTMLElement | null {
@@ -718,7 +808,8 @@ export class MJInboxThreadDetailController {
     ClearEl(this.contentHostEl);
 
     const doc = this.container.ownerDocument;
-    const thread = this.options.Thread;
+    this.renderGeneration++;
+    const thread = this.projectedThread();
     this.links = thread ? CollectInboxRecordLinks(thread) : [];
     const records = CoalesceInboxConnectedRecords(this.links);
     if (this.options.InspectorHost) this.renderInspector(doc, thread, records);
@@ -889,6 +980,7 @@ export class MJInboxThreadDetailController {
 
   public Destroy(): void {
     this.isDestroyed = true;
+    this.feedbackOverlay.clear();
     this.records.Destroy();
     this.options.InspectorHost?.replaceChildren();
     this.previewHost?.Destroy();
@@ -1038,6 +1130,31 @@ export class MJInboxThreadDetailController {
       section.appendChild(this.buildSuggestedActionsSection(doc, offers));
     }
     host.appendChild(section);
+    if (!this.options.InspectorCollapsed) this.renderRelatedMentions(doc, host);
+  }
+
+  /** These rows share the inline popover and occurrence feedback path, including document previews. */
+  private renderRelatedMentions(doc: Document, host: HTMLElement): void {
+    const suggestions = SelectInboxRelatedMentions(this.links);
+    if (!suggestions.length) return;
+    const section = CreateEl(doc, 'section', 'mj-inbox-related-mentions');
+    section.dataset['testid'] = 'inbox-related-mentions';
+    const head = CreateEl(doc, 'header', 'mj-inbox-records-heading');
+    head.append(CreateEl(doc, 'h3', undefined, 'Related Context'), CreateEl(doc, 'span', 'mj-inbox-pill', String(suggestions.length)));
+    section.append(head);
+    for (const link of suggestions) {
+      const style = ResolveInboxMentionDecoration(link);
+      const row = CreateBtn(doc, 'mj-inbox-rail-row', '', `inbox-related-mention-${link.ID}`);
+      row.dataset['category'] = style.Category;
+      row.title = link.DisplayName || link.MatchedText;
+      const text = CreateEl(doc, 'span');
+      text.append(CreateEl(doc, 'strong', undefined, link.DisplayName || link.MatchedText),
+        CreateEl(doc, 'small', undefined, [style.TargetTypeLabel, style.VerificationLabel].join(' · ')));
+      row.append(CreateEl(doc, 'i', style.IconClass), text, CreateEl(doc, 'i', 'fa-solid fa-chevron-right'));
+      this.previewHost?.BindTrigger(row, link, 'preview', this.listeners);
+      section.append(row);
+    }
+    host.append(section);
   }
 
   private buildSuggestedActionsSection(
@@ -3244,7 +3361,7 @@ export class MJInboxThreadDetailController {
       (l) =>
         l.State !== 'Dismissed' &&
         l.State !== 'Retracted' &&
-        (!l.MessageID || InboxIdsEqual(l.MessageID, message.ID)),
+        ((!l.MessageID && l.SourceOrigin !== 'SemanticSpan') || InboxIdsEqual(l.MessageID, message.ID)),
     );
 
     // Render rich sanitized HTML by default when BodyHTML has visible content, or clean typography +
@@ -3285,6 +3402,16 @@ export class MJInboxThreadDetailController {
         htmlSplit.MainHtml,
         `Message from ${message.SenderName}`,
         {
+          Mentions: {
+            Text: message.BodyPlainText ?? '',
+            Links: activeLinks,
+            Listeners: this.listeners,
+            OnIntent: (link, rect, intent, restoreFocus) => {
+              if (intent === 'Escape') this.CloseHovercard();
+              else if (intent === 'PointerLeave' || intent === 'Blur') this.previewHost?.LeaveVirtualAnchor(link);
+              else this.previewHost?.OpenVirtualAnchor(link, rect, intent !== 'PointerEnter', restoreFocus, intent === 'Activate');
+            },
+          },
           IsDarkTheme: isDarkTheme,
           ForceLightCanvas: forceLightCanvas,
           AllowExternalImages: imagePolicy.AllowExternalImages,
@@ -3356,7 +3483,7 @@ export class MJInboxThreadDetailController {
         card.appendChild(quoteWrap);
       }
     } else {
-      const segments = SplitPlainTextBodySegments(message.BodyPlainText || '');
+      const segments = SplitPlainTextBodySegments((message.BodyPlainText || '').replace(/\r\n/g, '\n'));
       inlineQuotedText = segments.QuotedText;
 
       const hasVisibleAttachments = (message.Attachments ?? []).some((a) => a.IsInline !== true);
@@ -3368,7 +3495,8 @@ export class MJInboxThreadDetailController {
 
       if (segments.Signature) {
         const sigEl = CreateEl(doc, 'div', 'mj-inbox-msg-signature');
-        this.appendBodyWithEntityLinks(doc, sigEl, segments.Signature, activeLinks, segments.SignatureStartOffset);
+        this.appendBodyWithEntityLinks(doc, sigEl, segments.Signature,
+          activeLinks.filter(link => link.SourceOrigin !== 'SemanticSpan' && !link.IsAIMatched), segments.SignatureStartOffset);
         card.appendChild(sigEl);
       }
     }
@@ -4411,34 +4539,7 @@ export class MJInboxThreadDetailController {
     links: ReadonlyArray<InboxEntityLinkModel>,
     segmentBaseOffset = 0,
   ): void {
-    const ranges = links
-      .map((link) => {
-        if (
-          typeof link.StartOffset === 'number' &&
-          typeof link.EndOffset === 'number' &&
-          link.StartOffset >= segmentBaseOffset &&
-          link.EndOffset > link.StartOffset &&
-          link.EndOffset <= segmentBaseOffset + text.length
-        ) {
-          return {
-            Start: link.StartOffset - segmentBaseOffset,
-            End: link.EndOffset - segmentBaseOffset,
-            Link: link,
-          };
-        }
-        const matched = link.MatchedText.trim();
-        if (!matched) {
-          return null;
-        }
-        const idx = text.indexOf(link.MatchedText);
-        if (idx < 0) return null;
-        const end = idx + link.MatchedText.length;
-        if (end <= idx || end > text.length) return null;
-        return { Start: idx, End: end, Link: link };
-      })
-      .filter((r): r is { Start: number; End: number; Link: InboxEntityLinkModel } => r !== null)
-      .sort((a, b) => a.Start - b.Start);
-
+    const ranges = ResolveInboxMentionRanges(text, links, segmentBaseOffset);
     let cursor = 0;
     for (const range of ranges) {
       if (range.Start < cursor || range.End <= range.Start || range.End > text.length) continue;
@@ -4447,15 +4548,7 @@ export class MJInboxThreadDetailController {
       if (range.Start > cursor) {
         this.appendLinkifiedPlainText(doc, container, text.slice(cursor, range.Start));
       }
-      const btn = CreateBtn(
-        doc,
-        'mj-inbox-inline-entity-btn',
-        snippet,
-        `inbox-inline-link-${range.Link.ID}`,
-      );
-      const icon = CreateEl(doc, 'i', 'fa-solid fa-link');
-      icon.setAttribute('aria-hidden', 'true');
-      btn.prepend(icon);
+      const btn = CreateSemanticMentionTrigger(doc, snippet, range.Link);
       this.previewHost?.BindTrigger(btn, range.Link, 'inline', this.listeners);
       container.appendChild(btn);
       cursor = range.End;

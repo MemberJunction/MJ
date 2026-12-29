@@ -822,7 +822,7 @@ describe('VideoStudioProductionsResourceComponent DOM', () => {
     vi.restoreAllMocks();
   });
 
-  it('disables Iterate with tooltip when production was made outside a conversation', async () => {
+  it('enables Produce with AI button for productions made outside a conversation and opens copilot slide-in with brief', async () => {
     const navStub = createNavigationServiceStub();
     const customProvider = createGraphQLProviderStub('user-1');
     const permStub = {
@@ -897,13 +897,15 @@ describe('VideoStudioProductionsResourceComponent DOM', () => {
 
     const iterateBtn = query(fixture, '[data-testid="production-iterate-button"]');
     expect(iterateBtn).not.toBeNull();
-    expect(iterateBtn!.hasAttribute('disabled')).toBe(true);
-    expect(iterateBtn!.getAttribute('title')).toBe('Made outside a conversation. Start a new production in Video Studio.');
+    expect(iterateBtn!.hasAttribute('disabled')).toBe(false);
+    expect(iterateBtn!.textContent).toContain('Produce with AI');
+    expect(iterateBtn!.getAttribute('title')).toBe('Open Video Studio AI copilot with this production brief');
 
     iterateBtn!.dispatchEvent(new MouseEvent('click', { bubbles: true }));
     fixture.detectChanges();
-    expect(instance.IsCopilotSlideInOpen).toBe(false);
-    expect(query(fixture, '[data-testid="production-iterate-copilot"]')).toBeNull();
+    expect(instance.IsCopilotSlideInOpen).toBe(true);
+    expect(instance.SlideInState.ConversationId).toBeNull();
+    expect(instance.SlideInState.PendingGenerationPrompt).toContain(instance.SelectedProduction!.ID);
 
     fixture.destroy();
     vi.restoreAllMocks();
@@ -2172,6 +2174,171 @@ describe('VideoStudioProductionsResourceComponent DOM', () => {
     };
     expect(savedSpecParsed.Image?.VariantsById?.['var-1']?.IsPublished).toBe(true);
     expect(instance.SelectedProduction?.VersionNumber).toBe(2);
+
+    fixture.destroy();
+    vi.restoreAllMocks();
+  });
+
+  it('refreshes and opens a newly created Library production on OnQueryParamsChanged(?production=<id>&produce=1) and pre-populates the copilot brief', async () => {
+    const navStub = createNavigationServiceStub();
+    const newProdId = '99999999-9999-4999-8999-999999999901';
+    const newVerId = '99999999-9999-4999-8999-999999999902';
+    const kitId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+    let loadCount = 0;
+
+    const newVideoSpec = JSON.stringify({
+      SpecVersion: '1.0',
+      ProjectID: newProdId,
+      Title: 'ICF Member Growth Reel',
+      MediaKind: 'video',
+      TimebaseTicksPerSecond: 1000,
+      BrandKitID: kitId,
+      SourcesById: {},
+      DataBindingsById: {},
+      Video: {
+        Status: 'Briefing',
+        Brief: {
+          OneSentence: 'Highlight 18% membership growth across global chapters in 45 seconds',
+          Audience: 'Executive Leadership',
+          Purpose: 'Drive chapter summit registrations',
+          TargetDurationTicks: 45_000,
+          Formats: ['16:9', '9:16'],
+          Language: 'en-US',
+        },
+        SpeakersById: {},
+        BeatsById: {},
+        NarrationLinesById: {},
+        LineMetaById: {},
+        AudioTracksById: {},
+        CaptionsMode: 'Sidecar',
+      },
+    });
+
+    const customProvider = createGraphQLProviderStub('user-1');
+    (customProvider as unknown as { GetEntityObject: ReturnType<typeof vi.fn> }).GetEntityObject = vi
+      .fn()
+      .mockImplementation(async (entityName: string) => {
+        if (entityName === 'MJ: Artifact Versions') {
+          return {
+            ID: newVerId,
+            ArtifactID: newProdId,
+            VersionNumber: 1,
+            Name: 'ICF Member Growth Reel',
+            Content: newVideoSpec,
+            Configuration: null,
+            Load: vi.fn().mockResolvedValue(true),
+          };
+        }
+        return { Load: vi.fn().mockResolvedValue(true) };
+      });
+
+    const permStub = {
+      Provider: null,
+      GetReadableArtifactsFilter: vi.fn().mockResolvedValue("UserID = 'user-1'"),
+      GetUserPermissions: vi.fn().mockResolvedValue({
+        canRead: true,
+        canEdit: true,
+        canShare: true,
+      }),
+    };
+
+    vi.spyOn(BrandKitEngine, 'GetProviderInstance').mockReturnValue({
+      Config: vi.fn().mockResolvedValue(undefined),
+      BrandKits: [
+        {
+          ID: kitId,
+          Name: 'ICF Brand Kit',
+          Status: 'Active',
+          CompanyID: null,
+          Company: null,
+          Description: '',
+          IsDefault: true,
+        },
+      ],
+    } as unknown as BrandKitEngine);
+
+    vi.spyOn(RunView, 'FromMetadataProvider').mockReturnValue({
+      RunView: vi.fn().mockImplementation(async (params: { EntityName: string }) => {
+        if (params.EntityName === 'MJ: Artifacts') {
+          loadCount++;
+          // First load (cached tab): does NOT yet contain the brand-new Library production
+          if (loadCount === 1) {
+            return { Success: true, Results: [] };
+          }
+          // Second load (triggered by OnQueryParamsChanged cache miss): returns the new production
+          return {
+            Success: true,
+            Results: [
+              {
+                ID: newProdId,
+                Name: 'ICF Member Growth Reel',
+                Description: 'Highlight 18% membership growth',
+                TypeID: VIDEO_PRODUCTION_ARTIFACT_TYPE_ID,
+                Type: 'Video Production',
+                __mj_UpdatedAt: new Date('2026-12-29T12:00:00Z'),
+              },
+            ],
+          };
+        }
+        if (params.EntityName === 'MJ: Artifact Versions') {
+          return {
+            Success: true,
+            Results: [{ ID: newVerId, ArtifactID: newProdId, VersionNumber: 1 }],
+          };
+        }
+        return { Success: true, Results: [] };
+      }),
+      RunViews: vi.fn().mockResolvedValue([
+        {
+          Success: true,
+          Results: [
+            { ArtifactVersionID: newVerId, Name: 'status', Value: 'Briefing' },
+            { ArtifactVersionID: newVerId, Name: 'brandKitID', Value: kitId },
+          ],
+        },
+        { Success: true, Results: [] },
+      ]),
+    } as unknown as RunView);
+
+    const fixture = renderComponentFixture(VideoStudioProductionsResourceComponent, {
+      inputs: { Provider: customProvider },
+      providers: [
+        { provide: NavigationService, useValue: navStub },
+        { provide: ArtifactPermissionService, useValue: permStub },
+      ],
+    });
+
+    await flushAsync();
+    fixture.detectChanges();
+
+    const instance = fixture.componentInstance;
+    expect(instance.AllProductions).toHaveLength(0);
+
+    // Simulate navigating from Library "Produce / Iterate in Video Studio" onto a cached Video Studio tab
+    (instance as unknown as {
+      OnQueryParamsChanged: (p: Record<string, string>, s: 'popstate' | 'deeplink') => void;
+    }).OnQueryParamsChanged({ production: newProdId, produce: '1' }, 'deeplink');
+
+    await flushAsync();
+    fixture.detectChanges();
+
+    expect(loadCount).toBe(2);
+    expect(instance.SelectedProduction?.ID).toBe(newProdId);
+    expect(instance.SlideInState.IsOpen).toBe(true);
+    expect(instance.SlideInState.BriefTopic).toBe(
+      'Highlight 18% membership growth across global chapters in 45 seconds',
+    );
+    expect(instance.SlideInState.BriefDurationSeconds).toBe(45);
+    expect(instance.SlideInState.BriefSelectedFormats).toEqual(['16:9', '9:16']);
+    expect(instance.SlideInState.BriefSelectedBrandKit?.Name).toBe('ICF Brand Kit');
+    expect(instance.SlideInState.PendingGenerationPrompt).toContain(newProdId);
+    expect(instance.SlideInState.PendingGenerationPrompt).toContain('18% membership growth');
+
+    // Verify Produce with AI button is enabled even without a prior conversation
+    const produceBtn = query(fixture, '[data-testid="production-iterate-button"]') as HTMLButtonElement;
+    expect(produceBtn).not.toBeNull();
+    expect(produceBtn.disabled).toBe(false);
+    expect(produceBtn.textContent).toContain('Produce with AI');
 
     fixture.destroy();
     vi.restoreAllMocks();

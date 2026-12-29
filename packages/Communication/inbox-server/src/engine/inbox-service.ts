@@ -1,3 +1,10 @@
+import type { InboxSimpleActionOutput, InboxSubmitLinkFeedbackInput } from '@memberjunction/core-entities';
+import { ParseSemanticSpanConfiguration, SEMANTIC_SPAN_RESOLVER_ID } from '../registries/semantic-span-types.js';
+import { AuthorizeSemanticTarget, DocumentPreviewMetadata, IsSemanticPrincipal, IsSemanticTargetRejected } from '../registries/semantic-mention-recall.js';
+import {
+  ApplySemanticFeedback, IsSemanticLink, ParseInboxTextQuoteAnchor, PersistSemanticLinks, SemanticPresentation,
+  type InboxMentionPresentation,
+} from './inbox-semantic-link-service.js';
 import { GraphEngine } from '@memberjunction/core-entities';
 import { RetractUserGraphProvenance } from '@memberjunction/core-entities-server';
 import { createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
@@ -5,6 +12,7 @@ import {
   EscapeSQLString,
   GetGlobalObjectStore,
   GroupByUUID,
+  IsValidUUID,
   MJEventType,
   MJGlobal,
   UUIDMap,
@@ -85,7 +93,7 @@ import {
   VerifyAudienceHash,
   type InboxRecipient,
   type ReanchorResult,
-  type TextQuoteAnchor,
+  VerifyTextQuoteAnchor,
 } from '../crypto/inbox-crypto.js';
 import {
   CONSUMER_EMAIL_DOMAINS,
@@ -171,6 +179,7 @@ import {
   ParseResolverTargets,
   type DeterministicT0BatchCache,
   type InboxResolverSender,
+  type InlineEntityLinkDraft,
 } from '../registries/base-entity-resolver.js';
 import { InboxPromotionSinkRegistry } from '../registries/inbox-promotion-sink-registry.js';
 import { InboxAgentExtensionRegistry } from '../registries/inbox-agent-extension-registry.js';
@@ -902,7 +911,7 @@ export interface InboxSendOutcome {
  * Live re-anchored offset metadata returned alongside persisted `MJ: Inbox Entity Links`
  * in {@link InboxService.GetThread} (F-12).
  */
-export interface ReanchoredInboxLink {
+export interface ReanchoredInboxLink extends InboxMentionPresentation {
   LinkID: string;
   MessageID: string | null;
   TargetEntityID: string;
@@ -8701,13 +8710,15 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
       canReadLinkDisplayName,
       sharedVerifyResolver,
       sharedVerifyCache,
+      canExposeAnchorQuote && !['targetentityid', 'targetrecordid', 'resolverid', 'state', 'messageid', 'confidence']
+        .some(field => deniedLinkFields.has(field)) ? rawMessagesById : undefined,
     );
 
-    const reanchoredLinks = verifiedLinks.map(({ Link: link, VerifiedDisplayName }): ReanchoredInboxLink => {
+    const reanchoredLinks = verifiedLinks.map(({ Link: link, VerifiedDisplayName, Mention }): ReanchoredInboxLink => {
       let anchorResult: ReanchorResult | null = null;
       const parsedAnchor =
         canExposeAnchorQuote && link.TextQuoteAnchorJSON
-          ? parseTextQuoteAnchor(link.TextQuoteAnchorJSON)
+          ? ParseInboxTextQuoteAnchor(link.TextQuoteAnchorJSON)
           : null;
       if (canExposeAnchorQuote && parsedAnchor && link.MessageID) {
         const msg = rawMessagesById.get(link.MessageID.toLowerCase());
@@ -8716,6 +8727,8 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
         }
       }
       return {
+        ...(Mention ?? (link.LinkKind === 'Inline T0' ? { SourceOrigin: 'DeterministicT0', VisualCategory: 'EntityRecord',
+          IsConfirmed: link.State === 'Confirmed', IsAIMatched: false } : {})),
         LinkID: link.ID,
         MessageID: link.MessageID ?? null,
         TargetEntityID: link.TargetEntityID,
@@ -13725,6 +13738,74 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
     };
   }
 
+  public async SubmitEntityLinkFeedback(
+    provider: IMetadataProvider, user: UserInfo, input: InboxSubmitLinkFeedbackInput,
+  ): Promise<InboxSimpleActionOutput> {
+    if (!['Confirm', 'Dismiss', 'Correct'].includes(input.Feedback)) {
+      return { Success: false, ErrorMessage: 'Unsupported feedback.' };
+    }
+    const rv = RunView.FromMetadataProvider(provider);
+    const res = await rv.RunView<MJInboxEntityLinkEntity>(
+      {
+        EntityName: 'MJ: Inbox Entity Links',
+        ExtraFilter: `ID = '${EscapeSQLString(input.LinkID)}' AND ResolvedForUserID = '${EscapeSQLString(user.ID)}'`,
+        MaxRows: 1,
+        ResultType: 'entity_object',
+      },
+      user,
+    );
+    if (!res.Success || res.Results.length === 0) return { Success: false, ErrorMessage: 'Link not found.' };
+    const link = res.Results[0];
+    if (!UUIDsEqual(link.ResolvedForUserID, user.ID) || !UUIDsEqual(link.ID, input.LinkID)) {
+      return { Success: false, ErrorMessage: 'Link not found.' };
+    }
+    if (IsSemanticLink(link)) {
+      if ((input.Feedback !== 'Confirm' && input.Feedback !== 'Dismiss') ||
+          !this.canReadEntity(provider, user, 'MJ: Inbox Messages') ||
+          this.getDeniedReadFields(provider, user, 'MJ: Inbox Messages').has('bodyplaintext') ||
+          this.getDeniedReadFields(provider, user, 'MJ: Inbox Entity Links').has('textquoteanchorjson') ||
+          !(await this.LoadAccessibleThread(provider, user, link.ThreadID))?.Thread) {
+        return { Success: false, ErrorMessage: 'Semantic feedback unavailable.' };
+      }
+      return ApplySemanticFeedback(provider, user, link, input.Feedback, this.hmacSecret);
+    }
+    if (input.Feedback === 'Confirm') {
+      link.State = 'Confirmed';
+    } else if (input.Feedback === 'Dismiss') {
+      link.State = 'Dismissed';
+    } else {
+      const targetEntityId = input.CorrectedEntityID ?? link.TargetEntityID;
+      const targetRecordId = input.CorrectedRecordID ?? link.TargetRecordID;
+      // Enforce live RLS/FLS check before retargeting any link.
+      const access = await this.ResolveEntityHovercard(
+        provider,
+        user,
+        targetEntityId,
+        targetRecordId,
+      );
+      if (!access.Allowed) {
+        return {
+          Success: false,
+          ErrorMessage: access.Reason || 'Caller lacks live read access to corrected target record.',
+        };
+      }
+      link.State = 'Corrected';
+      link.TargetEntityID = targetEntityId;
+      link.TargetRecordID = targetRecordId;
+      link.TargetDisplayName = access.ResolvedName
+        ? TruncateToEntityFieldMaxLength(
+            provider,
+            'MJ: Inbox Entity Links',
+            'TargetDisplayName',
+            access.ResolvedName,
+            DEFAULT_LINK_DISPLAY_NAME_MAX_LENGTH,
+          )
+        : null;
+    }
+    const saved = await RunInInboxServerWriteScope(user.ID, ['MJ: Inbox Entity Links'], () => link.Save());
+    return saved ? { Success: true } : { Success: false, ErrorMessage: link.LatestResult?.CompleteMessage };
+  }
+
   /**
    * Resolve a live RLS/FLS-checked hovercard for a target MJ record.
    */
@@ -13733,6 +13814,7 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
     user: UserInfo,
     targetEntityId: string,
     targetRecordId: string,
+    linkId?: string,
   ): Promise<{
     Allowed: boolean;
     EntityName?: string;
@@ -13742,9 +13824,79 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
     Fields?: Record<string, unknown>;
     Reason?: string;
   }> {
-    const resolver = new DeterministicT0Resolver();
-    const res = await resolver.VerifyLiveRecordAccess(provider, CreatePrincipalContext(user), targetEntityId, targetRecordId);
-    return { ...res, RecordID: targetRecordId };
+    const principal = CreatePrincipalContext(user);
+    const name = (provider.EntityByID?.(targetEntityId) ?? provider.Entities?.find(e => UUIDsEqual(e.ID, targetEntityId)))?.Name;
+    const specialized = name === 'MJ: Files' || name === 'MJ: Graph Concepts' || name === 'MJ: Artifacts';
+    const denied = { Allowed: false, Reason: 'Target unavailable.' };
+    try {
+      if (linkId !== undefined || specialized) {
+        const occurrence = linkId !== undefined
+          ? await this.resolveSemanticOccurrence(provider, user, targetEntityId, targetRecordId, linkId)
+          : null;
+        if (linkId !== undefined && !occurrence) return denied;
+        const live = occurrence?.Target ?? await AuthorizeSemanticTarget(provider, principal, targetEntityId, targetRecordId);
+        if (!live) return denied;
+        const fields: Record<string, unknown> = specialized ? { ...await DocumentPreviewMetadata(provider, user, live) } : {};
+        if (occurrence) {
+          const mention = occurrence.Mention;
+          if (live.TargetKind === 'ExternalStorageFile' && typeof fields.Provider === 'string') {
+            mention.TargetTypeLabel = fields.Provider;
+          }
+          fields.Mention = { ...mention, LinkID: linkId };
+        }
+        return { Allowed: true, RecordID: targetRecordId, EntityName: live.EntityName,
+          DisplayName: live.Title, ResolvedName: live.Title, Fields: fields };
+      }
+      const res = await new DeterministicT0Resolver().VerifyLiveRecordAccess(provider, principal, targetEntityId, targetRecordId);
+      return { ...res, RecordID: targetRecordId };
+    } catch {
+      return denied;
+    }
+  }
+
+  private async resolveSemanticOccurrence(
+    provider: IMetadataProvider, user: UserInfo, entityId: string, recordId: string, linkId: string,
+  ) {
+    if (!linkId.trim() || !IsSemanticPrincipal(CreatePrincipalContext(user)) ||
+        !this.canReadEntity(provider, user, 'MJ: Inbox Entity Links') ||
+        !this.canReadEntity(provider, user, 'MJ: Inbox Messages') ||
+        this.getDeniedReadFields(provider, user, 'MJ: Inbox Messages').has('bodyplaintext')) return null;
+    const denied = this.getDeniedReadFields(provider, user, 'MJ: Inbox Entity Links');
+    if (['targetentityid', 'targetrecordid', 'resolverid', 'state', 'messageid', 'confidence', 'textquoteanchorjson']
+      .some(field => denied.has(field))) return null;
+    const rv = RunView.FromMetadataProvider(provider);
+    const result = await rv.RunView<MJInboxEntityLinkEntity>({
+      EntityName: 'MJ: Inbox Entity Links', ResultType: 'entity_object', MaxRows: 1, BypassCache: true,
+      ExtraFilter: `ID = '${EscapeSQLString(linkId)}' AND ResolvedForUserID = '${EscapeSQLString(user.ID)}'`,
+    }, user);
+    const row = result.Success && result.Results[0];
+    if (!row || !UUIDsEqual(row.ID, linkId) || !row.MessageID || !IsSemanticLink(row) ||
+        !UUIDsEqual(row.ResolvedForUserID, user.ID) || !UUIDsEqual(row.TargetEntityID, entityId) ||
+        !(IsValidUUID(recordId) ? UUIDsEqual(row.TargetRecordID, recordId) : row.TargetRecordID === recordId) ||
+        !(await this.LoadAccessibleThread(provider, user, row.ThreadID, true))?.Thread) return null;
+    const message = await rv.RunView<Pick<MJInboxMessageEntity, 'BodyPlainText'>>({
+      EntityName: 'MJ: Inbox Messages', ResultType: 'simple', Fields: ['BodyPlainText'], MaxRows: 1, BypassCache: true,
+      ExtraFilter: `ID = '${EscapeSQLString(row.MessageID)}' AND ThreadID = '${EscapeSQLString(row.ThreadID)}' AND IsDraft = 0`,
+    }, user);
+    const body = message.Success && message.Results[0]?.BodyPlainText;
+    return body ? this.verifySingleSemanticOccurrence(provider, user, row, NormalizeCanonicalText(body)) : null;
+  }
+
+  private async verifySingleSemanticOccurrence(
+    provider: IMetadataProvider, user: UserInfo, link: MJInboxEntityLinkEntity, body?: string | null,
+  ) {
+    const anchor = ParseInboxTextQuoteAnchor(link.TextQuoteAnchorJSON);
+    if (!body || link.LinkKind !== 'Inline T0' || (link.State !== 'Active' && link.State !== 'Confirmed') ||
+        !anchor?.SemanticSpan || !VerifyTextQuoteAnchor(anchor, body, this.hmacSecret)) return null;
+    try {
+      const principal = CreatePrincipalContext(user);
+      const target = await AuthorizeSemanticTarget(provider, principal, link.TargetEntityID, link.TargetRecordID, anchor.SemanticSpan.TargetKind);
+      if (!target || await IsSemanticTargetRejected(provider, principal, link.TargetEntityID, link.TargetRecordID, link.ThreadID)) return null;
+      return { Allowed: true, ResolvedName: target.Title, Target: target,
+        Mention: SemanticPresentation(anchor.SemanticSpan, target, link.State) };
+    } catch {
+      return null;
+    }
   }
 
   /**
@@ -14775,6 +14927,34 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
     }
   }
 
+  private async resolveSemanticMentions(
+    provider: IMetadataProvider, user: UserInfo, resolvers: readonly MJInboxEntityResolverEntity[],
+    thread: MJInboxThreadEntity, message: MJInboxMessageEntity, existing: readonly InlineEntityLinkDraft[], shared: boolean,
+  ): Promise<void> {
+    const resolver = resolvers.find(row => row.DriverClass === 'SemanticSpan' && row.IsEnabled &&
+      UUIDsEqual(row.ID, SEMANTIC_SPAN_RESOLVER_ID));
+    const configuration = ParseSemanticSpanConfiguration(resolver?.ConfigurationJSON);
+    if (!resolver || !configuration || !message.BodyPlainText?.trim() ||
+        !this.canReadEntity(provider, user, 'MJ: Inbox Messages') ||
+        !this.canReadEntity(provider, user, 'MJ: Inbox Entity Links') ||
+        this.getDeniedReadFields(provider, user, 'MJ: Inbox Messages').has('bodyplaintext') ||
+        this.getDeniedReadFields(provider, user, 'MJ: Inbox Entity Links').has('textquoteanchorjson')) return;
+    if (shared && !(await LoadAndResolveEffectiveInboxPolicy(provider, user)).EffectivePolicy.EnableAITriage) return;
+    const history = await this.loadThreadMessagesWithStatus(provider, user, thread.ID, false, true);
+    if (!history.Success || !history.Messages.some(row => UUIDsEqual(row.ID, message.ID))) return;
+    const context = {
+      ThreadID: thread.ID, MessageID: message.ID, ResolverID: resolver.ID,
+      ExistingLinks: existing, SemanticAIAllowed: true, Configuration: configuration,
+      ThreadHistory: history.Messages.filter(row => !row.IsDraft && !UUIDsEqual(row.ID, message.ID))
+        .map(row => row.BodyPlainText ?? '').filter(Boolean),
+    };
+    const body = NormalizeCanonicalText(message.BodyPlainText);
+    const drafts = await this.ResolverRegistry.ResolveDriver(resolver.DriverClass).ResolveCandidates(
+      provider, CreatePrincipalContext(user), body, this.hmacSecret, [], [], undefined, undefined, context,
+    );
+    await PersistSemanticLinks(provider, user, context, body, this.hmacSecret, drafts);
+  }
+
   /**
    * Ingestion pipeline executed for newly synced messages (and chronological triage-only retries):
    * Rules -> T0 Entity Linking (persisting `TextQuoteAnchorJSON`) -> Optional AI Triage -> Extension Events.
@@ -14941,6 +15121,7 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
         );
       }
 
+      const deterministicLinks: InlineEntityLinkDraft[] = [];
       // 1. Enabled Entity Resolvers (T0 with persisted TextQuoteAnchorJSON + sender disambiguation) — skipped on triage-only retry.
       if (!isTriageOnlyRetry) {
       const bodyText = msg.BodyPlainText ?? '';
@@ -14965,6 +15146,8 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
         try {
           const targets = ParseResolverTargets(resolverMeta.ConfigurationJSON);
           const resolverDriver = this.ResolverRegistry.ResolveDriver(resolverMeta.DriverClass);
+          // AI drivers must wait for the authoritative deterministic rule outcome.
+          if (resolverDriver.RequiresAI) continue;
           let candidatesToPersist;
           if (resolverDriver instanceof DeterministicT0Resolver) {
             const outcome = await resolverDriver.ResolveCandidatesWithDisambiguation(
@@ -14999,7 +15182,6 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
               }
             }
           } else {
-            if (targets.length === 0) continue;
             candidatesToPersist = await resolverDriver.ResolveCandidates(
               provider,
               principal,
@@ -15011,6 +15193,7 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
               resolverSender,
             );
           }
+          deterministicLinks.push(...candidatesToPersist);
           for (const candidate of candidatesToPersist) {
             const link = await provider.GetEntityObject<MJInboxEntityLinkEntity>('MJ: Inbox Entity Links', user);
             link.ThreadID = thread.ID;
@@ -15346,6 +15529,16 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
               );
             }
           } else {
+            if (workflowRes.SemanticAIAllowed && !workflowRes.DisabledBySetting && !workflowRes.RetryablePendingReason &&
+                !isTriageOnlyRetry && resolvedPolicy.EffectivePolicy.EnableAITriage && !msg.IsDraft &&
+                thread.DeletionState === 'Active' && thread.Status !== 'Trash' && IsSemanticPrincipal(principal)) {
+              try {
+                await this.resolveSemanticMentions(provider, user, resolvers, thread, msg, deterministicLinks, isOrgShared);
+              } catch {
+                // The triage transaction has committed. Never retry triage or log message prose for an optional overlay.
+                recordFailure('semantic mention resolution failed', 'Unable to resolve authorized spans.');
+              }
+            }
             if (workflowRes.Errors.length > 0) {
               for (const workflowErr of workflowRes.Errors) {
                 recordFailure(`message '${msg.ID}' thread '${thread.ID}'`, workflowErr);
@@ -16824,11 +17017,14 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
     canReadLinkDisplayName: boolean,
     resolver?: DeterministicT0Resolver,
     sharedVerifyCache: InboxFrontDoorVerifyCache = new Map(),
+    messages?: ReadonlyMap<string, MJInboxMessageEntity>,
   ): Promise<
-    Array<{ Link: MJInboxEntityLinkEntity; VerifiedDisplayName: string | null; Allowed: boolean }>
+    Array<{ Link: MJInboxEntityLinkEntity; VerifiedDisplayName: string | null; Allowed: boolean; Mention?: InboxMentionPresentation }>
   > {
     const principal = CreatePrincipalContext(user);
     const eligibleLinks = links.filter((link) => {
+      if (IsSemanticLink(link)) return !!messages && !!link.MessageID && UUIDsEqual(link.ResolvedForUserID, user.ID) &&
+        link.LinkKind === 'Inline T0' && (link.State === 'Active' || link.State === 'Confirmed');
       const isSnapshot = link.LinkKind === 'Shared Snapshot';
       return isSnapshot || UUIDsEqual(link.ResolvedForUserID, user.ID);
     });
@@ -16844,16 +17040,21 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
       return pending;
     };
     const resolvedAccess = await Promise.all(
-      eligibleLinks.map((link) => getVerified(link.TargetEntityID, link.TargetRecordID)),
+      eligibleLinks.map(async link => {
+        if (!IsSemanticLink(link)) return getVerified(link.TargetEntityID, link.TargetRecordID);
+        return this.verifySingleSemanticOccurrence(provider, user, link, messages?.get(link.MessageID!.toLowerCase())?.BodyPlainText);
+      }),
     );
     const out: Array<{
       Link: MJInboxEntityLinkEntity;
       VerifiedDisplayName: string | null;
       Allowed: boolean;
+      Mention?: InboxMentionPresentation;
     }> = [];
     for (let i = 0; i < eligibleLinks.length; i++) {
       const link = eligibleLinks[i]!;
-      const access = resolvedAccess[i]!;
+      const access = resolvedAccess[i];
+      if (!access) continue;
       const isSnapshot = link.LinkKind === 'Shared Snapshot';
       if (isSnapshot && !access.Allowed) {
         continue;
@@ -16869,7 +17070,8 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
               DEFAULT_LINK_DISPLAY_NAME_MAX_LENGTH,
             )
           : null;
-      out.push({ Link: link, VerifiedDisplayName: verifiedDisplayName, Allowed: access.Allowed });
+      out.push({ Link: link, VerifiedDisplayName: verifiedDisplayName, Allowed: access.Allowed,
+        Mention: 'Mention' in access ? access.Mention : undefined });
     }
     return out;
   }
@@ -20129,7 +20331,7 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
   private async loadDefaultResolver(provider: IMetadataProvider, user: UserInfo): Promise<MJInboxEntityResolverEntity | null> {
     const rv = RunView.FromMetadataProvider(provider);
     const res = await rv.RunView<MJInboxEntityResolverEntity>(
-      { EntityName: 'MJ: Inbox Entity Resolvers', ExtraFilter: 'IsEnabled = 1', OrderBy: 'Priority ASC', MaxRows: 1, ResultType: 'entity_object' },
+      { EntityName: 'MJ: Inbox Entity Resolvers', ExtraFilter: "IsEnabled = 1 AND DriverClass <> 'SemanticSpan'", OrderBy: 'Priority ASC', MaxRows: 1, ResultType: 'entity_object' },
       user,
     );
     return res.Success && res.Results.length > 0 ? res.Results[0] : null;
@@ -20188,35 +20390,6 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
 
 function isInboxAdmin(user: UserInfo): boolean {
   return user.IsOwner;
-}
-
-function parseTextQuoteAnchor(raw: string | null | undefined): TextQuoteAnchor | null {
-  if (!raw || !raw.trim()) return null;
-  try {
-    const parsed: unknown = JSON.parse(raw);
-    if (!parsed || typeof parsed !== 'object') return null;
-    const obj = parsed as Record<string, unknown>;
-    if (
-      typeof obj.Exact === 'string' &&
-      typeof obj.Prefix === 'string' &&
-      typeof obj.Suffix === 'string' &&
-      typeof obj.StartOffset === 'number' &&
-      typeof obj.EndOffset === 'number' &&
-      typeof obj.CanonicalDigest === 'string'
-    ) {
-      return {
-        Exact: obj.Exact,
-        Prefix: obj.Prefix,
-        Suffix: obj.Suffix,
-        StartOffset: obj.StartOffset,
-        EndOffset: obj.EndOffset,
-        CanonicalDigest: obj.CanonicalDigest,
-      };
-    }
-    return null;
-  } catch {
-    return null;
-  }
 }
 
 function getStoredDispatchFailureKind(msg: Pick<MJInboxMessageEntity, 'GovernanceDecisionJSON' | 'OutboxError'>): InboxDispatchFailureKind {

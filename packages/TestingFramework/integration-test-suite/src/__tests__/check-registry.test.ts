@@ -194,6 +194,8 @@ import { GraphQLWireAuthWsPenItChecks } from '../checks/graphql-wire-auth-ws-pen
 import { GraphQLFlsSqliXssPenItChecks } from '../checks/graphql-fls-sqli-xss-pen-it.checks';
 import { MJCoreWorkflowsDogfoodChecks } from '../checks/mj-core-workflows-dogfood.checks';
 import { InboxManagementSkillChecks } from '../checks/inbox-management-skill.checks';
+import { InboxSemanticMentionChecks } from '../checks/inbox-semantic-mentions.checks.js';
+import { InboxSemanticMentionLiveChecks } from '../checks/inbox-semantic-mentions-live.checks.js';
 import { CosInboxSkillLiveChecks } from '../checks/cos-inbox-skill-live.checks';
 
 const makeCheck = (id: string): NamedCheck => ({ Id: id, Name: id, Fn: async () => { /* pass */ } });
@@ -452,6 +454,8 @@ describe('migrated bundles (coverage-loss guard)', () => {
         ['graphql-fls-sqli-xss-pen-it', GraphQLFlsSqliXssPenItChecks, 5], // FS1-FS5 FLS Exfiltration, SQLi Escape & Stored-XSS Pen-IT (IT-MJ-0353)
         ['mj-core-workflows-dogfood', MJCoreWorkflowsDogfoodChecks, 6], // WF1-WF6 MJ Core Workflows Dogfood (C1 Inbox Triage + C2 Agent Learning Canon Cycle, Memory Manager coordination, Smart-ON $0 no-op guards, security, LogValue:false redaction & live Inbox Flow contract) (IT251)
         ['inbox-management-skill', InboxManagementSkillChecks, 8], // IMS1-IMS8 Governed Unified Inbox Management Skill & all 12 actions end-to-end, cross-user RLS isolation, and fail-closed OAuth AGENT_NOT_BOUND gate (IT252)
+        ['inbox-semantic-mentions', InboxSemanticMentionChecks, 2],
+        ['inbox-semantic-mentions-live', InboxSemanticMentionLiveChecks, 1],
         ['cos-inbox-skill-live', CosInboxSkillLiveChecks, 3], // COSIB1-COSIB3 Live-model derived Chief of Staff using Inbox Management skill across Email + Teams with zero direct OAuth bound (IT253)
     ];
 
@@ -647,6 +651,8 @@ describe('ALL-bundle coverage-loss guard (auto-derived from the registry)', () =
         'guided-tours': 6,
         'ai-canary-scoring': 4,
         'harbor-substrate-driver': 6,
+        'inbox-semantic-mentions': 2,
+        'inbox-semantic-mentions-live': 1,
         'inbox-management-skill': 8,
         'integration-schema-pipeline': 5,
         'isa-soft-delete': 4,
@@ -900,7 +906,7 @@ describe('ALL-bundle coverage-loss guard (auto-derived from the registry)', () =
     });
 
     it('the pinned catalog covers exactly the bundles the IT metadata selects (sibling-parity owns name matching; this pins the COUNT of bundles)', () => {
-        expect(Object.keys(EXPECTED_BUNDLE_COUNTS)).toHaveLength(369);
+        expect(Object.keys(EXPECTED_BUNDLE_COUNTS)).toHaveLength(371);
     });
 });
 
@@ -1635,6 +1641,7 @@ describe('gated-skip snapshot (a check must not start self-skipping silently)', 
         'cos-inbox-skill-live.COSIB3',
         'document-structure.DS8',
         'fp-live-jobtitle.L1',
+        'inbox-semantic-mentions-live.SML1',
         'native-tool-calling-live.NTC1',
         'native-tool-calling-live.NTC2',
         'native-tool-calling-live.NTC3',

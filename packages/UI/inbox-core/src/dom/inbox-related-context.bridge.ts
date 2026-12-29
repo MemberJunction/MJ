@@ -28,6 +28,7 @@ import {
   MJRecordPreviewPopoverController,
   MJRelatedContextPanelController,
 } from '@memberjunction/record-preview-core/dom';
+import { ExcludeInboxRailDuplicates, SelectInboxRelatedMentions, InboxTargetAliases } from '../engines/connected-records.engine.js';
 import { RecordOpenRequestedEventArgs } from '../events/inbox-events.js';
 import type { InboxEntityLinkModel, InboxHovercardModel } from '../types/inbox-models.js';
 import { CreateEl, InboxDomListenerBag, InboxIdsEqual } from './dom-helpers.js';
@@ -55,6 +56,7 @@ export interface InboxRelatedContextBridgeCallbacks {
     threadID: string,
     request: RelatedContextDismissRequest,
   ) => Promise<RelatedContextDismissResult>;
+  OnSubmitMentionFeedback?: (linkID: string, feedback: 'Confirm' | 'Dismiss') => Promise<boolean>;
   OnResolveHovercard?: (link: InboxEntityLinkModel) => Promise<InboxHovercardModel>;
   OnRecordOpenRequested?: (args: RecordOpenRequestedEventArgs) => void;
 }
@@ -69,6 +71,9 @@ export class InboxRelatedContextBridge {
   private panelCtrl: MJRelatedContextPanelController | null = null;
   private popoverCtrl: MJRecordPreviewPopoverController | null = null;
   private callbacks: InboxRelatedContextBridgeCallbacks = {};
+  private railLinks: readonly InboxEntityLinkModel[] = [];
+  private railSignature = '';
+  private hasSuggestions = false;
   private activeThreadId: string | null = null;
   private loadedThreadId: string | null = null;
   private attemptedThreadId: string | null = null;
@@ -153,7 +158,18 @@ export class InboxRelatedContextBridge {
     this.syncVisibility();
   }
 
-  public Sync(threadId: string | null, inspectorCollapsed: boolean): void {
+  public Sync(threadId: string | null, inspectorCollapsed: boolean, links: readonly InboxEntityLinkModel[] = []): void {
+    // The semantic row owns the target (and its storage alias) even if the graph loaded first.
+    const signature = JSON.stringify(links.map(link => [link.State, link.SourceOrigin, ...InboxTargetAliases(link)]));
+    if (signature !== this.railSignature) {
+      this.railSignature = signature;
+      this.railLinks = links;
+      this.hasSuggestions = SelectInboxRelatedMentions(links).length > 0;
+      this.panelCtrl?.Update({
+        Heading: this.hasSuggestions ? 'More Related Context' : 'Related Context',
+        Items: ExcludeInboxRailDuplicates(this.panelCtrl.GetItems(), links),
+      });
+    }
     this.collapsed = inspectorCollapsed;
     const threadChanged = !InboxIdsEqual(this.activeThreadId, threadId);
     this.activeThreadId = threadId;
@@ -269,6 +285,9 @@ export class InboxRelatedContextBridge {
     this.pendingBypassCache = false;
     this.revocationEpoch = 0;
     this.fetchedEpochByThread.clear();
+    this.railLinks = [];
+    this.railSignature = '';
+    this.hasSuggestions = false;
     this.loadedThreadId = null;
     this.attemptedThreadId = null;
     this.inFlightThreadId = null;
@@ -289,7 +308,7 @@ export class InboxRelatedContextBridge {
       !this.collapsed &&
       Boolean(this.activeThreadId) &&
       Boolean(this.callbacks.OnLoadRelatedContext);
-    this.slotEl.hidden = !shouldShow;
+    this.slotEl.hidden = !shouldShow || (this.hasSuggestions && !this.panelCtrl?.GetItems().length);
   }
 
   private async loadForThread(threadId: string, bypassCache: boolean): Promise<void> {
@@ -317,7 +336,7 @@ export class InboxRelatedContextBridge {
         this.dirty = false;
         this.panelCtrl?.Update({
           IsLoading: false,
-          Items: res.Items ?? [],
+          Items: ExcludeInboxRailDuplicates(res.Items ?? [], this.railLinks),
           ErrorMessage: res.ErrorMessage || 'Could not load related context.',
           ClassifierModelUsed: res.ClassifierModelUsed ?? null,
           FilteredNoiseCount: res.FilteredNoiseCount ?? 0,
@@ -329,7 +348,7 @@ export class InboxRelatedContextBridge {
       this.dirty = false;
       this.panelCtrl?.Update({
         IsLoading: false,
-        Items: res.Items,
+        Items: ExcludeInboxRailDuplicates(res.Items, this.railLinks),
         ErrorMessage: null,
         ClassifierModelUsed: res.ClassifierModelUsed ?? null,
         FilteredNoiseCount: res.FilteredNoiseCount ?? 0,
@@ -347,10 +366,26 @@ export class InboxRelatedContextBridge {
         Items: [],
         ErrorMessage: err instanceof Error ? err.message : 'Failed loading related context.',
       });
+    } finally {
+      this.syncVisibility();
     }
   }
 
+  /** A graph action may already be queued when thread hydration supplies the exact occurrence. */
+  private routeMention(item: RelatedContextPanelItem, feedback: 'Confirm' | 'Dismiss'): Promise<RelatedContextDismissResult> | null {
+    const aliases = new Set(InboxTargetAliases(item));
+    const link = this.railLinks.find(candidate =>
+      candidate.SourceOrigin === 'SemanticSpan' && candidate.State === 'Active' &&
+      InboxTargetAliases(candidate).some(alias => aliases.has(alias)));
+    if (!link) return null;
+    const submit = this.callbacks.OnSubmitMentionFeedback;
+    if (!submit) return Promise.resolve({ Success: false, ErrorMessage: 'Link feedback is unavailable.' });
+    return submit(link.ID, feedback).then(Success => ({ Success }));
+  }
+
   private async handleConfirm(request: RelatedContextConfirmRequest): Promise<RelatedContextConfirmResult> {
+    const mention = this.routeMention(request.Item, 'Confirm');
+    if (mention) return mention;
     if (!this.activeThreadId || !this.callbacks.OnConfirmRelatedContext) {
       return { Success: false, ErrorMessage: 'No active thread selected.' };
     }
@@ -358,6 +393,8 @@ export class InboxRelatedContextBridge {
   }
 
   private async handleDismiss(request: RelatedContextDismissRequest): Promise<RelatedContextDismissResult> {
+    const mention = this.routeMention(request.Item, 'Dismiss');
+    if (mention) return mention;
     if (!this.activeThreadId || !this.callbacks.OnDismissRelatedContext) {
       return { Success: false, ErrorMessage: 'No active thread selected.' };
     }
