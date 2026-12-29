@@ -1,3 +1,11 @@
+/**
+ * Pure L0 keyed Y.Map Diagram CRDT codec, deterministic read-time repair materializer,
+ * atomic operation applicator, lock validator, and selective-undo row guard (§2.4.1–2.4.2).
+ *
+ * Shared single source of truth imported by both `@memberjunction/server` and
+ * `@memberjunction/ng-artifacts`. Zero Angular, zero DOM, zero MJ runtime dependencies.
+ */
+
 import * as Y from 'yjs';
 import {
     CanonicalDiagramKey,
@@ -44,6 +52,15 @@ export const DIAGRAM_CONTENT_ROOT_NAMES = [
 
 export type DiagramContentRootName = (typeof DIAGRAM_CONTENT_ROOT_NAMES)[number];
 
+const DIAGRAM_COLLECTION_ROOT_NAMES = [
+    DIAGRAM_PAGES_MAP,
+    DIAGRAM_LAYERS_MAP,
+    DIAGRAM_NODES_MAP,
+    DIAGRAM_EDGES_MAP,
+    DIAGRAM_GROUPS_MAP,
+    DIAGRAM_ANNOTATIONS_MAP,
+] as const;
+
 const MAX_DIAGRAM_CRDT_ELEMENTS = 10_000; // Matches diagram-core native element budget before routing/layout
 const DEFAULT_REPAIRED_NODE_WIDTH = 180; // Deterministic fallback width for incomplete Yjs undo node rows
 const DEFAULT_REPAIRED_NODE_HEIGHT = 60; // Deterministic fallback height for incomplete Yjs undo node rows
@@ -51,6 +68,8 @@ const DEFAULT_REPAIRED_GROUP_WIDTH = 240; // Deterministic fallback width for in
 const DEFAULT_REPAIRED_GROUP_HEIGHT = 160; // Deterministic fallback height for incomplete Yjs undo group rows
 const DEFAULT_REPAIRED_ANNOTATION_WIDTH = 180; // Deterministic fallback width for incomplete Yjs undo annotation rows
 const DEFAULT_REPAIRED_ANNOTATION_HEIGHT = 80; // Deterministic fallback height for incomplete Yjs undo annotation rows
+const UNDO_DELETED_ROWS_META_KEY = 'mjDiagramDeletedRows';
+const DIAGRAM_UNDO_REPAIR_ORIGIN = 'diagram-undo-repair';
 const UNSAFE_KEYS = new Set<string>(['__proto__', 'constructor', 'prototype']);
 const ALLOWED_SET_META_KEYS = new Set<string>([
     'Title', 'Description', 'Direction', 'DefaultRouting', 'GridSize', 'Theme', 'Preset', 'SemanticModel', 'Metadata',
@@ -105,6 +124,12 @@ export interface DiagramContentChangeSummary {
     HasChanges: boolean;
 }
 
+export interface PopulateDiagramCrdtOptions {
+    Origin?: string;
+    BaselineDocument?: DiagramDocument | string | null;
+    PreserveConcurrentAdditions?: boolean;
+}
+
 export type DiagramCrdtOperation =
     | { Kind: 'set-meta'; Changes: Partial<Pick<DiagramDocument, 'Title' | 'Description' | 'Direction' | 'DefaultRouting' | 'GridSize' | 'Theme' | 'Preset' | 'SemanticModel' | 'Metadata'>> }
     | { Kind: 'upsert-page'; Page: DiagramPage }
@@ -144,7 +169,8 @@ function getExistingSharedMap(doc: Y.Doc, name: string): Y.Map<unknown> | null {
     return existing._map.size > 0 ? doc.getMap<unknown>(name) : null;
 }
 
-function hasPopulatedAbstractType(shared: Y.AbstractType<unknown>): boolean {
+function hasPopulatedAbstractType(shared: ReturnType<Y.Doc['share']['get']>): boolean {
+    if (!shared) return false;
     if (shared instanceof Y.Text || shared instanceof Y.Array) return shared.length > 0;
     if (shared instanceof Y.Map) return shared.size > 0;
     for (const item of shared._map.values()) {
@@ -162,6 +188,22 @@ export function HasDiagramCrdtContent(doc: Y.Doc): boolean {
         const shared = doc.share.get(rootName);
         return Boolean(shared && hasPopulatedAbstractType(shared));
     });
+}
+
+/** Returns `true` when `raw` parses as a valid native Diagram JSON payload (schema 1 or 2). */
+export function IsDiagramJsonPayload(raw: string | null | undefined): boolean {
+    const trimmed = typeof raw === 'string' ? raw.trim() : '';
+    if (!trimmed.startsWith('{')) return false;
+    try {
+        const parsed = JSON.parse(trimmed) as Record<string, unknown>;
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return false;
+        if ('StepsByID' in parsed || 'Slides' in parsed || 'Worksheets' in parsed) return false;
+        if (!Array.isArray(parsed['Nodes']) || !Array.isArray(parsed['Edges']) || !Array.isArray(parsed['Groups'])) return false;
+        ImportDiagramFromJson(trimmed);
+        return true;
+    } catch {
+        return false;
+    }
 }
 
 /** Deterministic key-sorted JSON serializer for canonical value comparison. */
@@ -271,16 +313,21 @@ function parseDiagramInput(input: DiagramDocument | string): DiagramDocument | n
     }
 }
 
-/** Populates or reconciles the seven keyed Diagram `Y.Map` roots in `doc` without touching `Y.Text('content')`. */
+/**
+ * Populates or reconciles the seven keyed Diagram `Y.Map` roots in `doc` without touching
+ * `Y.Text('content')`. When `BaselineDocument` is supplied and `PreserveConcurrentAdditions !== false`,
+ * writes ONLY baseline-to-next differences so concurrent remote edits and materialization-suppressed
+ * raw rows (such as retained orphan edges) are preserved (§2.4.1–2.4.2).
+ */
 export function PopulateDiagramCrdt(
     doc: Y.Doc,
     documentOrJson: DiagramDocument | string,
-    options?: { preserveConcurrentAdditions?: boolean; baselineDocument?: DiagramDocument | string | null; origin?: string }
+    options?: PopulateDiagramCrdtOptions
 ): boolean {
     const parsed = parseDiagramInput(documentOrJson);
     if (!parsed) return false;
-    const baseline = options?.baselineDocument != null ? parseDiagramInput(options.baselineDocument) : null;
-    const preserve = options?.preserveConcurrentAdditions === true && baseline !== null;
+    const baseline = options?.BaselineDocument != null ? parseDiagramInput(options.BaselineDocument) : null;
+    const preserve = baseline !== null && options?.PreserveConcurrentAdditions !== false;
     const apply = (): void => {
         syncRecordIntoYMap(doc.getMap<unknown>(DIAGRAM_META_MAP), extractDiagramMetaRecord(parsed), baseline ? extractDiagramMetaRecord(baseline) : null, preserve);
         syncCollectionMap(doc, DIAGRAM_PAGES_MAP, parsed.Pages ?? [], baseline ? (baseline.Pages ?? []) : null, preserve);
@@ -290,7 +337,7 @@ export function PopulateDiagramCrdt(
         syncCollectionMap(doc, DIAGRAM_GROUPS_MAP, parsed.Groups, baseline ? baseline.Groups : null, preserve);
         syncCollectionMap(doc, DIAGRAM_ANNOTATIONS_MAP, parsed.Annotations ?? [], baseline ? (baseline.Annotations ?? []) : null, preserve);
     };
-    if (options?.origin !== undefined) doc.transact(apply, options.origin);
+    if (options?.Origin !== undefined) doc.transact(apply, options.Origin);
     else apply();
     return true;
 }
@@ -402,7 +449,7 @@ function breakGroupCyclesDeterministically(groups: DiagramGroup[], diagnostics: 
                 }
                 seen.set(cursor, path.length);
                 path.push(cursor);
-                const parentId = byKey.get(cursor)?.ParentGroupID;
+                const parentId: string | null | undefined = byKey.get(cursor)?.ParentGroupID;
                 cursor = parentId ? CanonicalDiagramKey(parentId) : null;
             }
             if (foundCycle) break;
@@ -730,7 +777,7 @@ function validateAllowedOpKeys(rec: Record<string, unknown>, allowed: readonly s
     return null;
 }
 
-/** Validates both `Kind` and structural payload shape of a {@link DiagramCrdtOperation} (F-5). */
+/** Validates both `Kind` and structural payload shape of a {@link DiagramCrdtOperation}. */
 export function ValidateDiagramCrdtOperationShape(value: unknown): { Valid: boolean; Error?: string } {
     if (!isPlainRecord(value)) return { Valid: false, Error: 'Diagram operation must be a JSON object.' };
     const kind = value['Kind'];
@@ -883,7 +930,7 @@ export function ApplyDiagramOperationsToCrdt(
         const validated = ImportDiagramFromJson(ExportDiagramToJson(candidate, false));
         const changes = ComputeDiagramContentChanges(current.Document, validated);
         if (!changes.HasChanges) return { Applied: true, ChangedIDs: [], RemovedIDs: [] };
-        PopulateDiagramCrdt(doc, validated, { origin });
+        PopulateDiagramCrdt(doc, validated, { Origin: origin });
         return { Applied: true, ChangedIDs: changes.ChangedIDs, RemovedIDs: changes.RemovedIDs };
     } catch (err) {
         return { Applied: false, ErrorMessage: err instanceof Error ? err.message : String(err), ChangedIDs: [], RemovedIDs: [] };
@@ -964,4 +1011,119 @@ export function ValidateDiagramMutationAgainstLocks(
         if (!check.Allowed) return check;
     }
     return { Allowed: true };
+}
+
+interface CapturedDeletedDiagramRow {
+    RootName: (typeof DIAGRAM_COLLECTION_ROOT_NAMES)[number];
+    Key: string;
+    Snapshot: Record<string, unknown>;
+}
+
+function captureSafeRowSnapshot(child: unknown): Record<string, unknown> | null {
+    if (!(child instanceof Y.Map)) return null;
+    const errors: string[] = [];
+    const record = readPlainRecordFromYMap(child, 'undo-snapshot', errors);
+    return errors.length === 0 ? record : null;
+}
+
+/**
+ * Guards Diagram selective undo against Yjs concurrent-edit-vs-delete field loss:
+ * captures pre-delete plain snapshots of locally deleted rows and replays any missing required
+ * fields onto restored child `Y.Map`s during undo without polluting the undo/redo stack.
+ */
+export function AttachDiagramUndoRowGuard(doc: Y.Doc, undoManager: Y.UndoManager): () => void {
+    const liveSnapshots = new Map<string, Map<string, Record<string, unknown>>>();
+    const pendingDeleted: CapturedDeletedDiagramRow[] = [];
+    const observers: Array<{ root: Y.Map<unknown>; fn: (events: Y.YEvent<Y.AbstractType<unknown>>[], tr: Y.Transaction) => void }> = [];
+
+    for (const rootName of DIAGRAM_COLLECTION_ROOT_NAMES) {
+        const root = doc.getMap<unknown>(rootName);
+        const rootCache = new Map<string, Record<string, unknown>>();
+        root.forEach((child, key) => {
+            const snap = captureSafeRowSnapshot(child);
+            if (snap) rootCache.set(key, snap);
+        });
+        liveSnapshots.set(rootName, rootCache);
+
+        const observer = (events: Y.YEvent<Y.AbstractType<unknown>>[], tr: Y.Transaction): void => {
+            for (const ev of events) {
+                if (ev.target === root && ev instanceof Y.YMapEvent) {
+                    ev.changes.keys.forEach((change, key) => {
+                        if (change.action === 'delete') {
+                            const prevSnap = rootCache.get(key);
+                            if (tr.origin === 'local' && prevSnap) {
+                                pendingDeleted.push({ RootName: rootName, Key: key, Snapshot: CloneDiagramValue(prevSnap) });
+                            }
+                            rootCache.delete(key);
+                        } else {
+                            const nextSnap = captureSafeRowSnapshot(root.get(key));
+                            if (nextSnap) rootCache.set(key, nextSnap);
+                            else rootCache.delete(key);
+                        }
+                    });
+                } else if (ev.path.length >= 1 && typeof ev.path[0] === 'string') {
+                    const key = ev.path[0];
+                    const nextSnap = captureSafeRowSnapshot(root.get(key));
+                    if (nextSnap) rootCache.set(key, nextSnap);
+                }
+            }
+        };
+        root.observeDeep(observer);
+        observers.push({ root, fn: observer });
+    }
+
+    const onStackItemCaptured = (event: { stackItem: { meta: Map<unknown, unknown> }; type: 'undo' | 'redo' }): void => {
+        if (event.type !== 'undo' || pendingDeleted.length === 0) return;
+        const existing = (event.stackItem.meta.get(UNDO_DELETED_ROWS_META_KEY) as CapturedDeletedDiagramRow[] | undefined) ?? [];
+        const mergedByTarget = new Map<string, CapturedDeletedDiagramRow>();
+        for (const item of existing) mergedByTarget.set(`${item.RootName}:${item.Key}`, item);
+        for (const item of pendingDeleted) mergedByTarget.set(`${item.RootName}:${item.Key}`, item);
+        event.stackItem.meta.set(UNDO_DELETED_ROWS_META_KEY, Array.from(mergedByTarget.values()));
+        pendingDeleted.length = 0;
+    };
+
+    const onStackCleared = (): void => {
+        pendingDeleted.length = 0;
+    };
+
+    const onStackItemPopped = (event: { stackItem: { meta: Map<unknown, unknown> }; type: 'undo' | 'redo' }): void => {
+        if (event.type !== 'undo') return;
+        const savedRows = event.stackItem.meta.get(UNDO_DELETED_ROWS_META_KEY) as CapturedDeletedDiagramRow[] | undefined;
+        if (!savedRows || savedRows.length === 0) return;
+
+        const missingFieldsToReplay: Array<{ map: Y.Map<unknown>; field: string; value: unknown }> = [];
+        for (const entry of savedRows) {
+            const restored = doc.getMap<unknown>(entry.RootName).get(entry.Key);
+            if (!(restored instanceof Y.Map)) continue;
+            for (const [field, value] of Object.entries(entry.Snapshot)) {
+                if (!UNSAFE_KEYS.has(field) && value !== undefined && !restored.has(field)) {
+                    missingFieldsToReplay.push({ map: restored, field, value });
+                }
+            }
+        }
+        if (missingFieldsToReplay.length > 0) {
+            doc.transact(() => {
+                for (const item of missingFieldsToReplay) {
+                    if (!item.map.has(item.field)) {
+                        item.map.set(item.field, cloneAtomic(item.value));
+                    }
+                }
+            }, DIAGRAM_UNDO_REPAIR_ORIGIN);
+        }
+    };
+
+    undoManager.on('stack-item-added', onStackItemCaptured);
+    undoManager.on('stack-item-updated', onStackItemCaptured);
+    undoManager.on('stack-cleared', onStackCleared);
+    undoManager.on('stack-item-popped', onStackItemPopped);
+
+    return () => {
+        undoManager.off('stack-item-added', onStackItemCaptured);
+        undoManager.off('stack-item-updated', onStackItemCaptured);
+        undoManager.off('stack-cleared', onStackCleared);
+        undoManager.off('stack-item-popped', onStackItemPopped);
+        for (const { root, fn } of observers) root.unobserveDeep(fn);
+        liveSnapshots.clear();
+        pendingDeleted.length = 0;
+    };
 }

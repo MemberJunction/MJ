@@ -350,6 +350,7 @@ describe('GraphQL schema-level tests for ReviewArtifactSuggestion (F-3), Workflo
             VisualNodesByID: { 'step-1': { Position: { X: 260, Y: 120 }, Size: { Width: 220, Height: 72 } } },
         });
         const wfTargetHash = ComputeSuggestionTargetHash('workflow', wfDraft, { ProposedReplacement: visualPatch });
+        const wfExecTargetHash = ComputeSuggestionTargetHash('workflow', wfDraft, { ProposedReplacement: JSON.stringify(execMutatedWf) });
         const wfDb = buildInMemoryProvider({
             artifacts: {
                 [WORKFLOW_VISUAL_ID]: {
@@ -357,7 +358,7 @@ describe('GraphQL schema-level tests for ReviewArtifactSuggestion (F-3), Workflo
                     Content: wfDraft,
                     Configuration: JSON.stringify({
                         suggestions: [
-                            { SuggestionID: 'wf-exec-sugg', Domain: 'workflow', ArtifactID: WORKFLOW_VISUAL_ID, Status: 'Pending', ProposedReplacement: JSON.stringify(execMutatedWf) },
+                            { SuggestionID: 'wf-exec-sugg', Domain: 'workflow', ArtifactID: WORKFLOW_VISUAL_ID, Status: 'Pending', ExpectedRevisionHash: wfExecTargetHash, ProposedReplacement: JSON.stringify(execMutatedWf) },
                             { SuggestionID: 'wf-vis-sugg', Domain: 'workflow', ArtifactID: WORKFLOW_VISUAL_ID, Status: 'Pending', ExpectedRevisionHash: wfTargetHash, ProposedReplacement: visualPatch },
                         ],
                     }),

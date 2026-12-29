@@ -7,7 +7,8 @@ import * as syncProtocol from 'y-protocols/sync';
 import * as encoding from 'lib0/encoding';
 import * as decoding from 'lib0/decoding';
 import { UserInfo, type IMetadataProvider, type IRunViewProvider, type RunViewParams } from '@memberjunction/core';
-import { ArtifactMetadataEngine, ArtifactPermissionEngine } from '@memberjunction/core-entities';
+import { ArtifactMetadataEngine, ArtifactPermissionEngine, SlideDeckEngine } from '@memberjunction/core-entities';
+import { GetArtifactLiveMutationHook } from '@memberjunction/ai-agents';
 import { WORKFLOW_DRAFT_MAP, type WorkflowMapValue } from '@memberjunction/ai-core-plus';
 import { ExportDiagramToJson, ImportDiagramFromJson, type DiagramDocument } from '@memberjunction/diagram-core';
 import { BytesToBase64 } from '@memberjunction/global';
@@ -19,14 +20,26 @@ import {
     YJS_MESSAGE_SYNC,
     type CollaborationControlFrame,
 } from '../collaboration/ArtifactCollaborationServer.js';
-import { BuildRoomCapabilities, COLLAB_SUGGESTIONS_ROOT, type ArtifactRoomKind } from '../collaboration/artifact-room-kind.js';
+import {
+    BuildRoomCapabilities,
+    COLLAB_SUGGESTIONS_ROOT,
+    ValidateIncomingRoomUpdate,
+    type ArtifactRoomKind,
+} from '../collaboration/artifact-room-kind.js';
 import {
     ComputeCanonicalRevisionHash,
     ComputeSuggestionTargetHash,
     DeriveStoredWorkflowCandidate,
+    ExecuteServerReviewTransactionOnDoc,
     SERVER_REPAIR_ORIGIN,
 } from '../collaboration/diagram-room-compaction.js';
-import { DIAGRAM_EDGES_MAP, DIAGRAM_GROUPS_MAP, DIAGRAM_NODES_MAP, ReconstructDiagramJsonFromCrdt } from '../collaboration/diagram-room-state.js';
+import {
+    DIAGRAM_EDGES_MAP,
+    DIAGRAM_GROUPS_MAP,
+    DIAGRAM_NODES_MAP,
+    PopulateDiagramCrdt,
+    ReconstructDiagramJsonFromCrdt,
+} from '@memberjunction/artifacts-core';
 
 vi.mock('../config.js', () => ({ configInfo: { apiBasePath: '/', cors: { allowedOrigins: ['*'] } } }));
 vi.mock('../context.js', () => ({ getUserPayload: vi.fn(async () => null) }));
@@ -423,9 +436,11 @@ describe('PR1-S26: Diagram room lifecycle, ticket capabilities, cold mutation, c
         const execMutatedWf = JSON.parse(baseWf) as Record<string, unknown>;
         (execMutatedWf['StepsByID'] as Record<string, { Name: string }>)['step-1'].Name = 'Hacked Executable Step';
         const visualPatch = JSON.stringify({ VisualNodesByID: { 'step-1': { Position: { X: 320, Y: 140 }, Size: { Width: 200, Height: 64 } } } });
+        const wfExecHash = ComputeSuggestionTargetHash('workflow', baseWf, { ProposedReplacement: JSON.stringify(execMutatedWf) });
+        const wfVisHash = ComputeSuggestionTargetHash('workflow', baseWf, { ProposedReplacement: visualPatch });
         const wfSuggestions = [
-            { SuggestionID: 'wf-bad-exec', Domain: 'workflow', ArtifactID: wfArtifactId, Status: 'Pending', ProposedReplacement: JSON.stringify(execMutatedWf) },
-            { SuggestionID: 'wf-good-vis', Domain: 'workflow', ArtifactID: wfArtifactId, Status: 'Pending', ProposedReplacement: visualPatch },
+            { SuggestionID: 'wf-bad-exec', Domain: 'workflow', ArtifactID: wfArtifactId, Status: 'Pending', ExpectedRevisionHash: wfExecHash, ProposedReplacement: JSON.stringify(execMutatedWf) },
+            { SuggestionID: 'wf-good-vis', Domain: 'workflow', ArtifactID: wfArtifactId, Status: 'Pending', ExpectedRevisionHash: wfVisHash, ProposedReplacement: visualPatch },
         ];
         const wfDb = createInMemoryStorage(baseWf, undefined, JSON.stringify({ suggestions: wfSuggestions }), { artifactId: wfArtifactId, artifactType: 'Workflow' });
         server.SetMetadataProviderOverride(wfDb.provider);
@@ -450,6 +465,10 @@ describe('PR1-S26: Diagram room lifecycle, ticket capabilities, cold mutation, c
             Domain: 'diagram',
             ArtifactID: DIAGRAM_ARTIFACT_ID,
             Status: 'Pending',
+            ExpectedRevisionHash: ComputeSuggestionTargetHash('diagram', baseJson, {
+                OriginalSlice: 'Committee Review',
+                ProposedReplacement: 'Grand Jury Review',
+            }),
             OriginalSlice: 'Committee Review',
             ProposedReplacement: 'Grand Jury Review',
         };
@@ -1426,5 +1445,419 @@ describe('PR1-S26: Diagram room lifecycle, ticket capabilities, cold mutation, c
             DeriveStoredWorkflowCandidate(wfJson, { ProposedReplacement: JSON.stringify(badFullDraft) }).DraftJson
         ).toBeUndefined();
         expect(db.versions[0]!.Configuration).toBeNull();
+    });
+
+    it('keeps trusted text rooms editable and saveable for deck-shaped and workbook-shaped JSON payloads and clears legacy roots on hydration (Cycle 2 Repair F-1)', async () => {
+        const deckShapedJson = JSON.stringify({
+            SchemaVersion: '1.0',
+            DeckID: 'icf-json-deck-sample',
+            Title: 'ICF Deck Schema Sample',
+            AspectRatio: '16:9',
+            Theme: SlideDeckEngine.Instance.CreateDefaultDeck().Theme,
+            Master: SlideDeckEngine.Instance.CreateDefaultDeck().Master,
+            Slides: [
+                { SlideID: 'slide-1', SlideNumber: 1, Layout: 'Title', Title: 'ICF Overview', Regions: [] },
+            ],
+        });
+        const workbookShapedJson = JSON.stringify({
+            WorkbookID: 'icf-json-wb-sample',
+            Title: 'ICF Sheet Schema Sample',
+            ActiveSheetID: 'sheet-1',
+            Worksheets: [
+                {
+                    SheetID: 'sheet-1',
+                    Name: 'Judges',
+                    Rows: [{ RowID: 'r1', Index: 0 }],
+                    Columns: [{ ColumnID: 'c1', Index: 0 }],
+                    Cells: { A1: { Address: 'A1', RowID: 'r1', ColumnID: 'c1', RawValue: 'Claire Dubois' } },
+                    LiveTables: [],
+                },
+            ],
+            NamedRanges: [],
+        });
+
+        const assertClientEditFlushAndSaveSucceed = async (
+            artifactId: string,
+            roomDoc: Y.Doc,
+            provider: IMetadataProvider,
+            versions: Array<{ Content: string }>,
+            marker: string
+        ) => {
+            const clientDoc = new Y.Doc();
+            Y.applyUpdate(clientDoc, Y.encodeStateAsUpdate(roomDoc));
+            clientDoc.transact(() => {
+                const yt = clientDoc.getText('content');
+                yt.insert(yt.length, `\n/* ${marker} */`);
+            }, 'local');
+            const delta = Y.encodeStateAsUpdate(clientDoc, Y.encodeStateVector(roomDoc));
+            const check = ValidateIncomingRoomUpdate({
+                RoomKind: 'text',
+                RoomDoc: roomDoc,
+                HasActiveLocks: false,
+                CurrentContent: roomDoc.getText('content').toString(),
+                IncomingUpdateBytes: delta,
+                ActorUserID: ownerUser.ID,
+                IsOwner: true,
+                ExtractContent: (d) => d.getText('content').toString(),
+            });
+            expect(check.Allowed, `Client keystroke in '${artifactId}' must succeed: ${check.Reason ?? ''}`).toBe(true);
+            Y.applyUpdate(roomDoc, delta, 'remote');
+            clientDoc.destroy();
+
+            expect(await server.FlushWorkingState(artifactId, ownerUser, { provider })).toBe(true);
+            const versionsBefore = versions.length;
+            const compacted = await server.CompactRoomToArtifactVersion(artifactId, ownerUser, { Provider: provider });
+            expect(compacted.Saved).toBe(true);
+            expect(versions.length).toBe(versionsBefore + 1);
+            expect(versions[versions.length - 1]!.Content).toContain(marker);
+        };
+
+        // (a) Type 'JSON' with deck-shaped {Theme, Slides:[...]} + ApplyServerContentMutation(saveVersion=true)
+        const jsonDeckId = 'bb210000-0000-4000-8000-000000000021';
+        const dbDeckJson = createInMemoryStorage('{"initial":true}', undefined, null, { artifactId: jsonDeckId, artifactType: 'JSON' });
+        server.SetMetadataProviderOverride(dbDeckJson.provider);
+        const dryDeckRes = await server.ApplyServerContentMutation(jsonDeckId, deckShapedJson, ownerUser, false, '{"initial":true}', {
+            dryRun: true,
+            provider: dbDeckJson.provider,
+        });
+        expect(dryDeckRes.Success).toBe(true);
+        const mutDeckRes = await server.ApplyServerContentMutation(jsonDeckId, deckShapedJson, ownerUser, true, '{"initial":true}', {
+            provider: dbDeckJson.provider,
+        });
+        expect(mutDeckRes.Success, `Expected saveVersion=true to succeed: ${mutDeckRes.ErrorMessage ?? ''}`).toBe(true);
+        const roomDeckJson = await server.GetOrCreateRoom(jsonDeckId, ownerUser, dbDeckJson.provider);
+        expect(roomDeckJson!.RoomKind).toBe('text');
+        expect(roomDeckJson!.Doc.getMap('deckMeta').size).toBe(0);
+        expect(roomDeckJson!.Doc.getMap('slidesById').size).toBe(0);
+        expect(roomDeckJson!.Doc.getArray('slideOrder').length).toBe(0);
+        await assertClientEditFlushAndSaveSucceed(jsonDeckId, roomDeckJson!.Doc, dbDeckJson.provider, dbDeckJson.versions, 'deck-json-edit');
+
+        // (b) Types 'JSON' and 'Data Snapshot' with Worksheets payload
+        for (const [idx, artType] of (['JSON', 'Data Snapshot'] as const).entries()) {
+            const artId = `bb220000-0000-4000-8000-00000000002${idx + 2}`;
+            const dbWb = createInMemoryStorage('{"rows":[]}', undefined, null, { artifactId: artId, artifactType: artType });
+            server.SetMetadataProviderOverride(dbWb.provider);
+            const mutRes = await server.ApplyServerContentMutation(artId, workbookShapedJson, ownerUser, true, '{"rows":[]}', {
+                provider: dbWb.provider,
+            });
+            expect(mutRes.Success, `Type '${artType}' workbook-shaped JSON save failed: ${mutRes.ErrorMessage ?? ''}`).toBe(true);
+            const roomWb = await server.GetOrCreateRoom(artId, ownerUser, dbWb.provider);
+            expect(roomWb!.RoomKind).toBe('text');
+            expect(roomWb!.Doc.getMap('worksheetsById').size).toBe(0);
+            expect(roomWb!.Doc.getMap('workbookMeta').size).toBe(0);
+            await assertClientEditFlushAndSaveSucceed(artId, roomWb!.Doc, dbWb.provider, dbWb.versions, `wb-json-edit-${idx}`);
+        }
+
+        // (c) Upgrade case: JSON artifact whose persisted working state already holds legacy deck roots from base code
+        const upgradeId = 'bb230000-0000-4000-8000-000000000025';
+        const legacyDoc = new Y.Doc();
+        legacyDoc.transact(() => {
+            legacyDoc.getText('content').insert(0, deckShapedJson);
+            legacyDoc.getMap<string>('deckMeta').set('DeckID', 'icf-json-deck-sample');
+            legacyDoc.getMap<string>('deckMeta').set('StructuredInitialized', 'true');
+            legacyDoc.getMap<string>('slidesById').set('slide-1', JSON.stringify({ SlideID: 'slide-1', Title: 'ICF Overview', Regions: [] }));
+            legacyDoc.getArray<string>('slideOrder').insert(0, ['slide-1']);
+        }, 'seed');
+        const legacyWorkingB64 = BytesToBase64(Y.encodeStateAsUpdate(legacyDoc));
+        legacyDoc.destroy();
+
+        const dbUpgrade = createInMemoryStorage(deckShapedJson, legacyWorkingB64, null, { artifactId: upgradeId, artifactType: 'JSON' });
+        server.SetMetadataProviderOverride(dbUpgrade.provider);
+        const upgradedRoom = await server.GetOrCreateRoom(upgradeId, ownerUser, dbUpgrade.provider);
+        expect(upgradedRoom!.RoomKind).toBe('text');
+        expect(upgradedRoom!.Doc.getMap('deckMeta').size).toBe(0);
+        expect(upgradedRoom!.Doc.getMap('slidesById').size).toBe(0);
+        expect(upgradedRoom!.Doc.getArray('slideOrder').length).toBe(0);
+        expect(upgradedRoom!.Doc.getText('content').toString()).toBe(deckShapedJson);
+        await assertClientEditFlushAndSaveSucceed(upgradeId, upgradedRoom!.Doc, dbUpgrade.provider, dbUpgrade.versions, 'upgrade-json-edit');
+
+        // (d) Compaction returns an explicit ErrorMessage when room state validation refuses the doc
+        const invalidId = 'bb240000-0000-4000-8000-000000000026';
+        const dbInvalid = createInMemoryStorage('Plain text body', undefined, null, { artifactId: invalidId, artifactType: 'JSON' });
+        server.SetMetadataProviderOverride(dbInvalid.provider);
+        const invalidRoom = await server.GetOrCreateRoom(invalidId, ownerUser, dbInvalid.provider);
+        invalidRoom!.Doc.transact(() => {
+            invalidRoom!.Doc.getMap('deckMeta').set('DeckID', 'corrupt-foreign-root');
+        }, 'test-corrupt');
+        const refusedCompact = await server.CompactRoomToArtifactVersion(invalidId, ownerUser, { Provider: dbInvalid.provider });
+        expect(refusedCompact.Saved).toBe(false);
+        expect(refusedCompact.ErrorMessage).toMatch(/deckMeta.*forbidden/i);
+    });
+
+    it('applies only the changed text range when accepting a text suggestion, preserving concurrent typing and co-editor undo (Cycle 2 Repair F-2)', () => {
+        const initialText = 'Intro para.\nBody para.\nClosing para.';
+
+        // 1. Concurrent insert outside the anchor must remain in place (NOT shifted to index 0)
+        const serverDoc = new Y.Doc();
+        serverDoc.transact(() => {
+            serverDoc.getText('content').insert(0, initialText);
+            serverDoc.getMap<string>(COLLAB_SUGGESTIONS_ROOT).set(
+                'sugg-text-closing',
+                JSON.stringify({
+                    SuggestionID: 'sugg-text-closing',
+                    Status: 'Pending',
+                    OriginalSlice: 'Closing para.',
+                    ProposedReplacement: 'Closing summary.',
+                })
+            );
+        }, 'seed');
+
+        const peerDoc = new Y.Doc();
+        Y.applyUpdate(peerDoc, Y.encodeStateAsUpdate(serverDoc));
+
+        // Co-editor concurrently inserts 'CLAIRE ' after 'Intro ' while server accepts closing-paragraph suggestion
+        peerDoc.transact(() => {
+            peerDoc.getText('content').insert('Intro '.length, 'CLAIRE ');
+        }, 'local');
+        const peerDelta = Y.encodeStateAsUpdate(peerDoc, Y.encodeStateVector(serverDoc));
+
+        const reviewRes = ExecuteServerReviewTransactionOnDoc(serverDoc, {
+            RoomKind: 'text',
+            SuggestionID: 'sugg-text-closing',
+            Decision: 'accept',
+            ReviewerUserID: ownerUser.ID,
+            IsOwner: true,
+            CurrentContent: serverDoc.getText('content').toString(),
+        });
+        expect(reviewRes.Success).toBe(true);
+        expect(serverDoc.getText('content').toString()).toBe('Intro para.\nBody para.\nClosing summary.');
+
+        const serverDelta = Y.encodeStateAsUpdate(serverDoc, Y.encodeStateVector(peerDoc));
+        Y.applyUpdate(serverDoc, peerDelta, 'remote');
+        Y.applyUpdate(peerDoc, serverDelta, 'remote');
+        expect(serverDoc.getText('content').toString()).toBe('Intro CLAIRE para.\nBody para.\nClosing summary.');
+        expect(peerDoc.getText('content').toString()).toBe('Intro CLAIRE para.\nBody para.\nClosing summary.');
+
+        serverDoc.destroy();
+        peerDoc.destroy();
+
+        // 2. Co-editor's undo of their own earlier insertion still works cleanly AFTER text suggestion accept
+        const docServer2 = new Y.Doc();
+        docServer2.transact(() => {
+            docServer2.getText('content').insert(0, initialText);
+            docServer2.getMap<string>(COLLAB_SUGGESTIONS_ROOT).set(
+                'sugg-text-undo',
+                JSON.stringify({
+                    SuggestionID: 'sugg-text-undo',
+                    Status: 'Pending',
+                    OriginalSlice: 'Closing para.',
+                    ProposedReplacement: 'Closing summary.',
+                })
+            );
+        }, 'seed');
+
+        const docEditor = new Y.Doc();
+        Y.applyUpdate(docEditor, Y.encodeStateAsUpdate(docServer2));
+        const undoManager = new Y.UndoManager(docEditor.getText('content'), {
+            trackedOrigins: new Set(['local']),
+            captureTimeout: 0,
+        });
+
+        // Co-editor types 'CLAIRE ' after 'Intro ' and syncs to server BEFORE accept
+        docEditor.transact(() => {
+            docEditor.getText('content').insert('Intro '.length, 'CLAIRE ');
+        }, 'local');
+        Y.applyUpdate(docServer2, Y.encodeStateAsUpdate(docEditor, Y.encodeStateVector(docServer2)), 'remote');
+        expect(docServer2.getText('content').toString()).toBe('Intro CLAIRE para.\nBody para.\nClosing para.');
+
+        // Server accepts suggestion on closing paragraph and syncs to co-editor
+        const accept2 = ExecuteServerReviewTransactionOnDoc(docServer2, {
+            RoomKind: 'text',
+            SuggestionID: 'sugg-text-undo',
+            Decision: 'accept',
+            ReviewerUserID: ownerUser.ID,
+            IsOwner: true,
+            CurrentContent: docServer2.getText('content').toString(),
+        });
+        expect(accept2.Success).toBe(true);
+        Y.applyUpdate(docEditor, Y.encodeStateAsUpdate(docServer2, Y.encodeStateVector(docEditor)), 'remote');
+        expect(docEditor.getText('content').toString()).toBe('Intro CLAIRE para.\nBody para.\nClosing summary.');
+
+        // Co-editor undoes their own insertion — ONLY 'CLAIRE ' is reverted; accepted suggestion stays intact!
+        undoManager.undo();
+        expect(docEditor.getText('content').toString()).toBe('Intro para.\nBody para.\nClosing summary.');
+
+        undoManager.destroy();
+        docEditor.destroy();
+        docServer2.destroy();
+    });
+
+    it('refuses accepting unhashed Diagram/Workflow FallbackSuggestions while still allowing reject, and validates+stamps hashes on the live propose_suggestion hook (Cycle 2 Repair F-3)', async () => {
+        // Source 1a: Diagram FallbackSuggestion in version Configuration with full-document replacement and NO stored hash
+        const diagArtId = 'bb310000-0000-4000-8000-000000000031';
+        const baseDoc = makeBaseDiagram();
+        const baseJson = ExportDiagramToJson(baseDoc, false);
+        const proposedDoc = makeBaseDiagram();
+        proposedDoc.Title = 'ICF Full-Doc Proposed Title';
+        const proposedFullJson = ExportDiagramToJson(proposedDoc, false);
+
+        const unhashedFallbackSuggestion = {
+            SuggestionID: 'sugg-unhashed-fallback-diag',
+            Domain: 'diagram',
+            ArtifactID: diagArtId,
+            Status: 'Pending',
+            ProposedReplacement: proposedFullJson,
+        };
+        const dbDiag = createInMemoryStorage(baseJson, undefined, JSON.stringify({ suggestions: [unhashedFallbackSuggestion] }), {
+            artifactId: diagArtId,
+            artifactType: 'Diagram',
+        });
+        server.SetMetadataProviderOverride(dbDiag.provider);
+        const roomDiag = await server.GetOrCreateRoom(diagArtId, ownerUser, dbDiag.provider);
+        // Simulate newer work (node n-added) added after the unhashed suggestion was written to Configuration
+        const withAdded = makeBaseDiagram();
+        withAdded.Nodes.push({
+            ID: 'n-added',
+            Kind: 'process',
+            Label: 'New Concurrent Node',
+            Position: { X: 360, Y: 120 },
+            Size: { Width: 180, Height: 60 },
+            Ports: [],
+            PageID: 'page-1',
+            LayerID: 'layer-1',
+        });
+        PopulateDiagramCrdt(roomDiag!.Doc, withAdded, { Origin: 'remote' });
+        // Remove from live map so FallbackSuggestions path is exercised directly
+        roomDiag!.Doc.transact(() => {
+            roomDiag!.Doc.getMap<string>(COLLAB_SUGGESTIONS_ROOT).delete('sugg-unhashed-fallback-diag');
+        }, 'test-setup');
+
+        const acceptUnhashedDiag = await server.ApplyServerReviewTransaction({
+            ArtifactID: diagArtId,
+            SuggestionID: 'sugg-unhashed-fallback-diag',
+            Decision: 'accept',
+            User: ownerUser,
+            Provider: dbDiag.provider,
+        });
+        expect(acceptUnhashedDiag.Success).toBe(false);
+        expect(acceptUnhashedDiag.ErrorCode).toBe('STALE_REVISION');
+        expect(ImportDiagramFromJson(ReconstructDiagramJsonFromCrdt(roomDiag!.Doc)!).Nodes.some((n) => n.ID === 'n-added')).toBe(true);
+
+        // Reject MUST STILL BE ALLOWED on unhashed Diagram suggestion
+        const rejectUnhashedDiag = await server.ApplyServerReviewTransaction({
+            ArtifactID: diagArtId,
+            SuggestionID: 'sugg-unhashed-fallback-diag',
+            Decision: 'reject',
+            User: ownerUser,
+            Provider: dbDiag.provider,
+        });
+        expect(rejectUnhashedDiag.Success).toBe(true);
+        expect(rejectUnhashedDiag.Status).toBe('Rejected');
+
+        // Source 1b: Workflow FallbackSuggestion without stored hash is also refused on accept and allowed on reject
+        const wfArtId = 'bb320000-0000-4000-8000-000000000032';
+        const baseWf = makeBaseWorkflowJson(true);
+        const wfPatch = JSON.stringify({ VisualNodesByID: { 'step-1': { Position: { X: 250, Y: 120 }, Size: { Width: 200, Height: 64 } } } });
+        const dbWf = createInMemoryStorage(
+            baseWf,
+            undefined,
+            JSON.stringify({
+                suggestions: [
+                    { SuggestionID: 'sugg-unhashed-wf', Domain: 'workflow', ArtifactID: wfArtId, Status: 'Pending', ProposedReplacement: wfPatch },
+                ],
+            }),
+            { artifactId: wfArtId, artifactType: 'Workflow' }
+        );
+        server.SetMetadataProviderOverride(dbWf.provider);
+        const acceptUnhashedWf = await server.ApplyServerReviewTransaction({
+            ArtifactID: wfArtId,
+            SuggestionID: 'sugg-unhashed-wf',
+            Decision: 'accept',
+            User: ownerUser,
+            Provider: dbWf.provider,
+        });
+        expect(acceptUnhashedWf.Success).toBe(false);
+        expect(acceptUnhashedWf.ErrorCode).toBe('STALE_REVISION');
+        const rejectUnhashedWf = await server.ApplyServerReviewTransaction({
+            ArtifactID: wfArtId,
+            SuggestionID: 'sugg-unhashed-wf',
+            Decision: 'reject',
+            User: ownerUser,
+            Provider: dbWf.provider,
+        });
+        expect(rejectUnhashedWf.Success).toBe(true);
+        expect(rejectUnhashedWf.Status).toBe('Rejected');
+
+        // Source 2: Live 'propose_suggestion' hook MUST validate candidates AND stamp ExpectedRevisionHash!
+        const hookArtId = 'bb330000-0000-4000-8000-000000000033';
+        const hookBaseJson = ExportDiagramToJson(makeBaseDiagram(), false);
+        const dbHook = createInMemoryStorage(hookBaseJson, undefined, null, { artifactId: hookArtId, artifactType: 'Diagram' });
+        server.SetMetadataProviderOverride(dbHook.provider);
+        const hookRoom = await server.GetOrCreateRoom(hookArtId, ownerUser, dbHook.provider);
+        const liveHook = GetArtifactLiveMutationHook();
+        expect(liveHook).toBeTypeOf('function');
+
+        // 2a. Invalid Diagram suggestion via live hook (bare {Kind:'upsert-node'}) MUST be rejected and NOT stored
+        const invalidHookRes = await liveHook!({
+            artifactId: hookArtId,
+            previousContent: hookBaseJson,
+            updatedContent: hookBaseJson,
+            tool: 'propose_suggestion',
+            contextUser: ownerUser,
+            configurationPatch: {
+                suggestions: [
+                    {
+                        SuggestionID: 'sugg-live-hook-invalid',
+                        Domain: 'diagram',
+                        ArtifactID: hookArtId,
+                        Status: 'Pending',
+                        ProposedReplacement: JSON.stringify({ Kind: 'upsert-node' }),
+                    },
+                ],
+            },
+        });
+        expect(invalidHookRes).toBeUndefined();
+        expect(hookRoom!.Doc.getMap<string>(COLLAB_SUGGESTIONS_ROOT).has('sugg-live-hook-invalid')).toBe(false);
+
+        // 2b. Valid full-document Diagram suggestion emitted WITHOUT hash via live hook gets hash-stamped automatically;
+        //     then adding node n-later makes accept fail with STALE_REVISION instead of deleting n-later!
+        const validHookRes = await liveHook!({
+            artifactId: hookArtId,
+            previousContent: hookBaseJson,
+            updatedContent: hookBaseJson,
+            tool: 'propose_suggestion',
+            contextUser: ownerUser,
+            configurationPatch: {
+                suggestions: [
+                    {
+                        SuggestionID: 'sugg-live-hook-valid',
+                        Domain: 'diagram',
+                        ArtifactID: hookArtId,
+                        Status: 'Pending',
+                        ProposedReplacement: proposedFullJson,
+                    },
+                ],
+            },
+        });
+        expect(validHookRes).toBeDefined();
+        const storedFromHook = JSON.parse(
+            hookRoom!.Doc.getMap<string>(COLLAB_SUGGESTIONS_ROOT).get('sugg-live-hook-valid')!
+        ) as { ExpectedRevisionHash?: string };
+        expect(typeof storedFromHook.ExpectedRevisionHash).toBe('string');
+        expect(storedFromHook.ExpectedRevisionHash!.length).toBe(64);
+
+        // Add node n-later concurrently -> accepting the hook-stamped suggestion MUST return STALE_REVISION and preserve n-later!
+        const withLater = makeBaseDiagram();
+        withLater.Nodes.push({
+            ID: 'n-later',
+            Kind: 'process',
+            Label: 'Later Addition',
+            Position: { X: 400, Y: 100 },
+            Size: { Width: 180, Height: 60 },
+            Ports: [],
+            PageID: 'page-1',
+            LayerID: 'layer-1',
+        });
+        PopulateDiagramCrdt(hookRoom!.Doc, withLater, { Origin: 'remote' });
+        const staleAfterHook = await server.ApplyServerReviewTransaction({
+            ArtifactID: hookArtId,
+            SuggestionID: 'sugg-live-hook-valid',
+            Decision: 'accept',
+            User: ownerUser,
+            Provider: dbHook.provider,
+        });
+        expect(staleAfterHook.Success).toBe(false);
+        expect(staleAfterHook.ErrorCode).toBe('STALE_REVISION');
+        expect(ImportDiagramFromJson(ReconstructDiagramJsonFromCrdt(hookRoom!.Doc)!).Nodes.some((n) => n.ID === 'n-later')).toBe(true);
     });
 });

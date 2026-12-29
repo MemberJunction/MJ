@@ -32,7 +32,7 @@ import {
     ReadRawDiagramFromCrdt,
     ReconstructDiagramJsonFromCrdt,
     ValidateDiagramCrdt,
-} from '../collaboration/diagram-room-state.js';
+} from '@memberjunction/artifacts-core';
 
 function createIcfDiagram(): DiagramDocument {
     return {
@@ -112,7 +112,7 @@ describe('PR1-S25: Leaf RoomKind resolution and protected Yjs root validation', 
 
     it('distinguishes empty host getter handles from populated foreign roots and blocks mixed schemas across kinds', () => {
         const doc = new Y.Doc();
-        PopulateDiagramCrdt(doc, createIcfDiagram(), { origin: 'seed' });
+        PopulateDiagramCrdt(doc, createIcfDiagram(), { Origin: 'seed' });
         doc.getText('content');
         doc.getMap('slidesById');
         doc.getMap('worksheetsById');
@@ -130,7 +130,7 @@ describe('PR1-S25: Leaf RoomKind resolution and protected Yjs root validation', 
 
     it('rejects foreign root inserts (even deleted in same packet), protected server signal mutations, non-atomic labels, and locked edits', () => {
         const roomDoc = new Y.Doc();
-        PopulateDiagramCrdt(roomDoc, createIcfDiagram(), { origin: 'seed' });
+        PopulateDiagramCrdt(roomDoc, createIcfDiagram(), { Origin: 'seed' });
         roomDoc.transact(() => {
             roomDoc.getMap(COLLAB_META_ROOT).set('versionNumber', 1);
             roomDoc.getMap<string>(COLLAB_COMMENTS_ROOT).set('thread-1', 'rev-1');
@@ -194,7 +194,7 @@ describe('PR1-S25: Leaf RoomKind resolution and protected Yjs root validation', 
             { ID: 'grp-alpha', Kind: 'group', Label: 'Alpha', Position: { X: 0, Y: 0 }, Size: { Width: 100, Height: 100 }, PageID: 'page-main', LayerID: 'layer-open', ParentGroupID: 'grp-zeta' },
             { ID: 'grp-zeta', Kind: 'group', Label: 'Zeta', Position: { X: 10, Y: 10 }, Size: { Width: 100, Height: 100 }, PageID: 'page-main', LayerID: 'layer-open', ParentGroupID: null }
         );
-        PopulateDiagramCrdt(doc, base, { origin: 'seed' });
+        PopulateDiagramCrdt(doc, base, { Origin: 'seed' });
         doc.transact(() => {
             doc.getMap<Y.Map<unknown>>('groups').get('grp-zeta')!.set('ParentGroupID', 'grp-alpha');
             doc.getMap<Y.Map<unknown>>('nodes').delete('node-intake');
@@ -212,7 +212,7 @@ describe('PR1-S25: Leaf RoomKind resolution and protected Yjs root validation', 
         expect(Y.encodeStateVector(doc)).toEqual(svBefore);
 
         const secondDoc = new Y.Doc();
-        PopulateDiagramCrdt(secondDoc, first.Document, { origin: 'seed' });
+        PopulateDiagramCrdt(secondDoc, first.Document, { Origin: 'seed' });
         const second = MaterializeDiagram(ReadRawDiagramFromCrdt(secondDoc).Raw!);
         expect(second.Diagnostics).toEqual([]);
         expect(second.NeedsCompactionCleanup).toBe(false);
@@ -446,7 +446,7 @@ describe('PR1-S25: Leaf RoomKind resolution and protected Yjs root validation', 
             LayerID: 'layer-open',
         });
         const diagramRoom = new Y.Doc();
-        PopulateDiagramCrdt(diagramRoom, diagramBase, { origin: 'seed' });
+        PopulateDiagramCrdt(diagramRoom, diagramBase, { Origin: 'seed' });
         const diagA = new Y.Doc();
         const diagB = new Y.Doc();
         Y.applyUpdate(diagA, Y.encodeStateAsUpdate(diagramRoom));
@@ -872,7 +872,7 @@ describe('PR1-S25: Leaf RoomKind resolution and protected Yjs root validation', 
 
         for (const tc of cases) {
             const roomDoc = new Y.Doc();
-            PopulateDiagramCrdt(roomDoc, createIcfDiagram(), { origin: 'seed' });
+            PopulateDiagramCrdt(roomDoc, createIcfDiagram(), { Origin: 'seed' });
 
             const clientA = new Y.Doc();
             const clientB = new Y.Doc();
@@ -956,7 +956,7 @@ describe('PR1-S25: Leaf RoomKind resolution and protected Yjs root validation', 
 
         // Negative check: genuinely wrong-typed fields (Position: 'nowhere', Size: {Width: -5}, Label: 42) are STILL rejected!
         const strictDoc = new Y.Doc();
-        PopulateDiagramCrdt(strictDoc, createIcfDiagram(), { origin: 'seed' });
+        PopulateDiagramCrdt(strictDoc, createIcfDiagram(), { Origin: 'seed' });
         const currentJson = ReconstructDiagramJsonFromCrdt(strictDoc)!;
         for (const badMutate of [
             (c: Y.Doc) => c.getMap<Y.Map<unknown>>(DIAGRAM_NODES_MAP).get('node-intake')!.set('Position', 'nowhere'),

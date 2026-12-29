@@ -5,7 +5,7 @@ import { ArtifactMetadataEngine, ArtifactPermissionEngine } from '@memberjunctio
 import { ExportDiagramToJson, ImportDiagramFromJson, type DiagramDocument } from '@memberjunction/diagram-core';
 import { ArtifactCollaborationServer } from '../collaboration/ArtifactCollaborationServer.js';
 import { InMemoryYjsRelayBus, InMemoryYjsRoomRelay, type YjsRelayMessage } from '../collaboration/YjsRoomRelay.js';
-import { DIAGRAM_NODES_MAP, PopulateDiagramCrdt, ReconstructDiagramJsonFromCrdt } from '../collaboration/diagram-room-state.js';
+import { DIAGRAM_NODES_MAP, PopulateDiagramCrdt, ReconstructDiagramJsonFromCrdt } from '@memberjunction/artifacts-core';
 
 vi.mock('../config.js', () => ({ configInfo: { apiBasePath: '/', cors: { allowedOrigins: ['*'] } } }));
 vi.mock('../context.js', () => ({ getUserPayload: vi.fn(async () => null) }));
@@ -131,7 +131,7 @@ describe('PR1-S26: Two-server Diagram relay, 262,144-byte hydration threshold, p
         vi.spyOn(bus, 'Publish').mockImplementation(async (msg) => { publishedMessages.push(msg); return origPublish(msg); });
 
         const roomA = await podA.GetOrCreateRoom(SHARED_DIAGRAM_ID, userA, sharedProvider);
-        PopulateDiagramCrdt(roomA!.Doc, bigDiagram, { origin: 'server-agent' });
+        PopulateDiagramCrdt(roomA!.Doc, bigDiagram, { Origin: 'server-agent' });
         roomA!.DirtyWorkingState = true;
         roomA!.DirtyVersion = true;
         expect((await podA.CompactRoomToArtifactVersion(SHARED_DIAGRAM_ID, userA, { Provider: sharedProvider })).Saved).toBe(true);

@@ -73,6 +73,7 @@ import {
     COLLAB_PROTOCOL_VERSION,
     COLLAB_SUGGESTIONS_ROOT,
     HasWorkflowVisualRoots,
+    IsSharedRootPopulated,
     ResolveArtifactRoomKind,
     ValidateIncomingRoomUpdate,
     ValidateRoomDocStateForKind,
@@ -87,19 +88,14 @@ import {
     ReconstructDiagramJsonFromCrdt,
     ValidateDiagramMutationAgainstLocks,
     type DiagramCrdtOperation,
-} from './diagram-room-state.js';
+} from '@memberjunction/artifacts-core';
 import {
     ApplyDiagramCompactionCleanup,
-    ComputeSuggestionTargetHash,
-    DeriveStoredDiagramCandidate,
-    DeriveStoredWorkflowCandidate,
     ExecuteServerReviewTransactionOnDoc,
-    ExtractStoredDiagramOperations,
-    ExtractSuggestionTargetAnchor,
     HydrateDiagramWorkingState,
-    InspectStoredDiagramOperations,
     SeedDiagramDoc,
     SERVER_REVIEW_ORIGIN,
+    ValidateAndStampSuggestionForRoom,
     WriteServerCommentInvalidation,
     type ServerReviewTransactionResult,
 } from './diagram-room-compaction.js';
@@ -2030,7 +2026,7 @@ export class ArtifactCollaborationServer extends BaseSingleton<ArtifactCollabora
         artifactId: string,
         contextUser: UserInfo,
         options?: { CapturedThumbnailDataUrl?: string | null; Provider?: IMetadataProvider | null }
-    ): Promise<{ Saved: boolean; VersionID?: string; VersionNumber?: number }> {
+    ): Promise<{ Saved: boolean; VersionID?: string; VersionNumber?: number; ErrorMessage?: string }> {
         this.ensureShutdownRegistered();
         const resolvedProvider = options?.Provider ?? this.activeProvider();
         if (!resolvedProvider || !contextUser) {
@@ -2050,7 +2046,12 @@ export class ArtifactCollaborationServer extends BaseSingleton<ArtifactCollabora
             return { Saved: false };
         }
 
-        const runCompaction = async (): Promise<{ Saved: boolean; VersionID?: string; VersionNumber?: number }> => {
+        const runCompaction = async (): Promise<{
+            Saved: boolean;
+            VersionID?: string;
+            VersionNumber?: number;
+            ErrorMessage?: string;
+        }> => {
             const provider = room.Provider ?? resolvedProvider;
             const relayKey = this.relayKeyForRoom(room.ArtifactID, room.ProviderKey);
             let leaseHeld = false;
@@ -2159,11 +2160,21 @@ export class ArtifactCollaborationServer extends BaseSingleton<ArtifactCollabora
                     room.DirtyWorkingState = true;
                 }
             }
-            const slidesPresent = SlideDeckEngine.Instance.HasStructuredDeck(room.Doc);
+            const slidesPresent = room.RoomKind === 'deck' && SlideDeckEngine.Instance.HasStructuredDeck(room.Doc);
             const currentContent = slidesPresent
                 ? this.extractRoomSerializedContent(room.Doc)
                 : await this.extractRoomSerializedContentIsolated(room.Doc);
-            if (!validRoomState(room, room.Doc, currentContent)) return { Saved: false };
+            const roomStateValidation = ValidateRoomDocStateForKind(room.RoomKind, room.Doc, currentContent, {
+                AllowLegacyContentMirror: room.RoomKind === 'deck' || room.RoomKind === 'workbook',
+            });
+            if (!roomStateValidation.Valid) {
+                return {
+                    Saved: false,
+                    ErrorMessage:
+                        roomStateValidation.Reason ??
+                        `Room state failed schema validation for '${room.RoomKind}' artifact.`,
+                };
+            }
             if (slidesPresent) {
                 const mirror = room.Doc.getText('content');
                 const previous = mirror.toString();
@@ -2570,9 +2581,12 @@ export class ArtifactCollaborationServer extends BaseSingleton<ArtifactCollabora
                 let mutationMergeResult: ConcurrentDocumentMergeResult | null = null;
                 let isStructuredSlideOrSheet = false;
 
-                const preparedMutationWb = await this.preparePreparsedWorkbookIfXlsxIsolated(newContent, null);
+                const preparedMutationWb =
+                    dryRunKind === 'workbook'
+                        ? await this.preparePreparsedWorkbookIfXlsxIsolated(newContent, null)
+                        : { xlsxHandled: false };
                 const preparedMutationBaseline =
-                    options?.isRestore !== true && previousContent
+                    dryRunKind === 'workbook' && options?.isRestore !== true && previousContent
                         ? await this.preparePreparsedWorkbookIfXlsxIsolated(previousContent, null)
                         : undefined;
 
@@ -2582,8 +2596,8 @@ export class ArtifactCollaborationServer extends BaseSingleton<ArtifactCollabora
                             tempYText.delete(0, tempYText.length);
                         }
                         PopulateDiagramCrdt(tempDoc, newContent, {
-                            preserveConcurrentAdditions: options?.isRestore !== true,
-                            baselineDocument: previousContent ?? liveRoom?.BaseVersionText
+                            PreserveConcurrentAdditions: options?.isRestore !== true,
+                            BaselineDocument: previousContent ?? liveRoom?.BaseVersionText
                         });
                         isStructuredSlideOrSheet = true;
                     } else if (options?.isRestore === true) {
@@ -2593,11 +2607,14 @@ export class ArtifactCollaborationServer extends BaseSingleton<ArtifactCollabora
                         if (newContent.length > 0 && !(dryRunKind === 'workflow' && writeWorkflow(tempDoc, newContent))) {
                             tempYText.insert(0, newContent);
                         }
-                        this.syncSlideDeckStructuresIfPresent(tempDoc, newContent);
-                        this.syncSpreadsheetStructuresIfPresent(tempDoc, newContent, null, {
-                            preparsedWorkbook: preparedMutationWb.workbook,
-                            xlsxHandled: preparedMutationWb.xlsxHandled
-                        });
+                        if (dryRunKind === 'deck') {
+                            this.syncSlideDeckStructuresIfPresent(tempDoc, newContent);
+                        } else if (dryRunKind === 'workbook') {
+                            this.syncSpreadsheetStructuresIfPresent(tempDoc, newContent, null, {
+                                preparsedWorkbook: preparedMutationWb.workbook,
+                                xlsxHandled: preparedMutationWb.xlsxHandled
+                            });
+                        }
                     } else {
                         mutationMergeResult = this.applyMinimalTextDiff(
                             tempYText,
@@ -2605,21 +2622,24 @@ export class ArtifactCollaborationServer extends BaseSingleton<ArtifactCollabora
                             newContent,
                             previousContent ?? (dryRunKind === 'workflow' ? liveRoom?.BaseVersionText : undefined)
                         );
-                        this.syncSlideDeckStructuresIfPresent(tempDoc, newContent, {
-                            preserveConcurrentAdditions: true,
-                            baselineContent: previousContent
-                        });
-                        this.syncSpreadsheetStructuresIfPresent(tempDoc, newContent, null, {
-                            preserveConcurrentAdditions: true,
-                            baselineContent: previousContent,
-                            preparsedWorkbook: preparedMutationWb.workbook,
-                            xlsxHandled: preparedMutationWb.xlsxHandled,
-                            preparsedBaselineWorkbook: preparedMutationBaseline?.workbook,
-                            baselineXlsxHandled: preparedMutationBaseline?.xlsxHandled
-                        });
+                        if (dryRunKind === 'deck') {
+                            this.syncSlideDeckStructuresIfPresent(tempDoc, newContent, {
+                                preserveConcurrentAdditions: true,
+                                baselineContent: previousContent
+                            });
+                        } else if (dryRunKind === 'workbook') {
+                            this.syncSpreadsheetStructuresIfPresent(tempDoc, newContent, null, {
+                                preserveConcurrentAdditions: true,
+                                baselineContent: previousContent,
+                                preparsedWorkbook: preparedMutationWb.workbook,
+                                xlsxHandled: preparedMutationWb.xlsxHandled,
+                                preparsedBaselineWorkbook: preparedMutationBaseline?.workbook,
+                                baselineXlsxHandled: preparedMutationBaseline?.xlsxHandled
+                            });
+                        }
                         isStructuredSlideOrSheet =
-                            SlideDeckEngine.Instance.HasStructuredDeck(tempDoc) ||
-                            tempDoc.getMap('worksheetsById').size > 0;
+                            (dryRunKind === 'deck' && SlideDeckEngine.Instance.HasStructuredDeck(tempDoc)) ||
+                            (dryRunKind === 'workbook' && tempDoc.getMap('worksheetsById').size > 0);
                         if (isStructuredSlideOrSheet) {
                             const mergedSerialized = this.extractRoomSerializedContent(tempDoc);
                             this.applyMinimalTextDiff(tempYText, tempYText.toString(), mergedSerialized);
@@ -2670,9 +2690,12 @@ export class ArtifactCollaborationServer extends BaseSingleton<ArtifactCollabora
             }
         }
         const isRestore = options?.isRestore === true;
-        const preparedLiveMutationWb = await this.preparePreparsedWorkbookIfXlsxIsolated(newContent, null);
+        const preparedLiveMutationWb =
+            room.RoomKind === 'workbook'
+                ? await this.preparePreparsedWorkbookIfXlsxIsolated(newContent, null)
+                : { xlsxHandled: false };
         const preparedLiveBaselineWb =
-            !isRestore && previousContent
+            room.RoomKind === 'workbook' && !isRestore && previousContent
                 ? await this.preparePreparsedWorkbookIfXlsxIsolated(previousContent, null)
                 : undefined;
 
@@ -2767,9 +2790,12 @@ export class ArtifactCollaborationServer extends BaseSingleton<ArtifactCollabora
                         'server-restore',
                         room.RoomKind
                     );
-                    if (room.RoomKind !== 'diagram' && room.RoomKind !== 'workflow') {
+                    if (room.RoomKind === 'deck') {
                         room.Doc.transact(() => {
                             this.syncSlideDeckStructuresIfPresent(room.Doc, newContent);
+                        }, 'server-restore');
+                    } else if (room.RoomKind === 'workbook') {
+                        room.Doc.transact(() => {
                             this.syncSpreadsheetStructuresIfPresent(room.Doc, newContent, null, {
                                 preparsedWorkbook: preparedLiveMutationWb.workbook,
                                 xlsxHandled: preparedLiveMutationWb.xlsxHandled
@@ -2784,8 +2810,8 @@ export class ArtifactCollaborationServer extends BaseSingleton<ArtifactCollabora
                             yText.delete(0, yText.length);
                         }
                         PopulateDiagramCrdt(room.Doc, newContent, {
-                            preserveConcurrentAdditions: true,
-                            baselineDocument: previousContent ?? room.BaseVersionText
+                            PreserveConcurrentAdditions: true,
+                            BaselineDocument: previousContent ?? room.BaseVersionText
                         });
                     }, 'server-agent');
                     isStructuredSlideOrSheet = true;
@@ -2801,21 +2827,24 @@ export class ArtifactCollaborationServer extends BaseSingleton<ArtifactCollabora
                             // room edit may have landed since the browser took its save snapshot.
                             previousContent ?? (room.RoomKind === 'workflow' ? room.BaseVersionText : undefined)
                         );
-                        this.syncSlideDeckStructuresIfPresent(room.Doc, newContent, {
-                            preserveConcurrentAdditions: true,
-                            baselineContent: previousContent
-                        });
-                        this.syncSpreadsheetStructuresIfPresent(room.Doc, newContent, null, {
-                            preserveConcurrentAdditions: true,
-                            baselineContent: previousContent,
-                            preparsedWorkbook: preparedLiveMutationWb.workbook,
-                            xlsxHandled: preparedLiveMutationWb.xlsxHandled,
-                            preparsedBaselineWorkbook: preparedLiveBaselineWb?.workbook,
-                            baselineXlsxHandled: preparedLiveBaselineWb?.xlsxHandled
-                        });
+                        if (room.RoomKind === 'deck') {
+                            this.syncSlideDeckStructuresIfPresent(room.Doc, newContent, {
+                                preserveConcurrentAdditions: true,
+                                baselineContent: previousContent
+                            });
+                        } else if (room.RoomKind === 'workbook') {
+                            this.syncSpreadsheetStructuresIfPresent(room.Doc, newContent, null, {
+                                preserveConcurrentAdditions: true,
+                                baselineContent: previousContent,
+                                preparsedWorkbook: preparedLiveMutationWb.workbook,
+                                xlsxHandled: preparedLiveMutationWb.xlsxHandled,
+                                preparsedBaselineWorkbook: preparedLiveBaselineWb?.workbook,
+                                baselineXlsxHandled: preparedLiveBaselineWb?.xlsxHandled
+                            });
+                        }
                         isStructuredSlideOrSheet =
-                            SlideDeckEngine.Instance.HasStructuredDeck(room.Doc) ||
-                            room.Doc.getMap('worksheetsById').size > 0;
+                            (room.RoomKind === 'deck' && SlideDeckEngine.Instance.HasStructuredDeck(room.Doc)) ||
+                            (room.RoomKind === 'workbook' && room.Doc.getMap('worksheetsById').size > 0);
                         if (isStructuredSlideOrSheet) {
                             const mergedSerialized = this.extractRoomSerializedContent(room.Doc);
                             this.applyMinimalTextDiff(yText, yText.toString(), mergedSerialized);
@@ -2899,7 +2928,8 @@ export class ArtifactCollaborationServer extends BaseSingleton<ArtifactCollabora
                 VersionNumber: compacted.VersionNumber,
                 MergedContent: postCompactContent,
                 HadConflict: hadConflict,
-                RejectedAgentHunks: rejectedLineHunks
+                RejectedAgentHunks: rejectedLineHunks,
+                ...(compacted.ErrorMessage ? { ErrorMessage: compacted.ErrorMessage } : {})
             };
         }
 
@@ -3178,49 +3208,17 @@ export class ArtifactCollaborationServer extends BaseSingleton<ArtifactCollabora
 
         await this.enqueueRoomReconcile(room, async () => {
             liveContentSnapshot = this.extractRoomSerializedContent(room!.Doc);
-            const recordToStore: Record<string, ArtifactJsonValue> = { ...params.SuggestionRecord, SuggestionID: suggestionId };
-
-            if (room!.RoomKind === 'workflow') {
-                // F-5/F-6: Run the exact same candidate derivation that accept uses so proposals can never
-                // persist a replacement (e.g. plain text, bare {Position,Size}, or malformed overlay) that accept refuses.
-                const wfCandidate = DeriveStoredWorkflowCandidate(liveContentSnapshot, recordToStore);
-                if (!wfCandidate.DraftJson) {
-                    failureReason = wfCandidate.Error || 'Invalid Workflow visual suggestion replacement.';
-                    return;
-                }
+            const validated = ValidateAndStampSuggestionForRoom({
+                RoomKind: room!.RoomKind,
+                Doc: room!.Doc,
+                LiveContent: liveContentSnapshot,
+                SuggestionRecord: { ...params.SuggestionRecord, SuggestionID: suggestionId },
+            });
+            if (!validated.Ok || !validated.Record) {
+                failureReason = validated.ErrorMessage ?? 'Invalid suggestion record.';
+                return;
             }
-
-            if (room!.RoomKind === 'diagram') {
-                // F-5: Validate operation shape and run the exact same Diagram candidate derivation that
-                // accept uses so nonempty delete-page/delete-layer, unknown GroupID, unsupported properties,
-                // and malformed operations are rejected at proposal time instead of stored.
-                const opInspection = InspectStoredDiagramOperations(recordToStore);
-                if (opInspection.Error) {
-                    failureReason = opInspection.Error;
-                    return;
-                }
-                const diagCandidate = DeriveStoredDiagramCandidate(
-                    room!.Doc,
-                    liveContentSnapshot,
-                    recordToStore,
-                    ExtractSuggestionTargetAnchor(recordToStore['Anchor']),
-                    opInspection.Operations
-                );
-                if (!diagCandidate.Doc) {
-                    failureReason = diagCandidate.Error || 'Invalid Diagram suggestion replacement.';
-                    return;
-                }
-            }
-
-            if ((room!.RoomKind === 'diagram' || room!.RoomKind === 'workflow') && !recordToStore['ExpectedRevisionHash']) {
-                recordToStore['ExpectedRevisionHash'] = ComputeSuggestionTargetHash(room!.RoomKind, liveContentSnapshot, {
-                    Anchor: ExtractSuggestionTargetAnchor(recordToStore['Anchor']),
-                    Operations: room!.RoomKind === 'diagram' ? ExtractStoredDiagramOperations(recordToStore) : undefined,
-                    ProposedReplacement:
-                        typeof recordToStore['ProposedReplacement'] === 'string' ? recordToStore['ProposedReplacement'] : null,
-                    OriginalSlice: typeof recordToStore['OriginalSlice'] === 'string' ? recordToStore['OriginalSlice'] : null
-                });
-            }
+            const recordToStore = validated.Record;
 
             const suggestionsMap = room!.Doc.getMap<string>(COLLAB_SUGGESTIONS_ROOT);
             if (suggestionsMap.has(suggestionId)) {
@@ -4675,19 +4673,41 @@ export class ArtifactCollaborationServer extends BaseSingleton<ArtifactCollabora
                     const liveRoom = this.findRoomForArtifact(evt.artifactId, evtProvider, actor);
                     if (liveRoom) {
                         let appended = false;
+                        let rejectedCount = 0;
                         await this.enqueueRoomReconcile(liveRoom, async () => {
                             const map = liveRoom.Doc.getMap<string>(COLLAB_SUGGESTIONS_ROOT);
-                            liveRoom.Doc.transact(() => {
-                                for (const rawItem of incomingSuggestions) {
-                                    if (!rawItem || typeof rawItem !== 'object' || Array.isArray(rawItem)) continue;
-                                    const rec = rawItem as Record<string, ArtifactJsonValue>;
-                                    const sid = typeof rec['SuggestionID'] === 'string' ? rec['SuggestionID'].trim() : '';
-                                    if (sid && !map.has(sid)) {
-                                        map.set(sid, JSON.stringify(rec));
-                                        appended = true;
-                                    }
+                            const liveContent = this.extractRoomSerializedContent(liveRoom.Doc);
+                            const validatedNewEntries: Array<{ id: string; record: Record<string, ArtifactJsonValue> }> = [];
+                            for (const rawItem of incomingSuggestions) {
+                                if (!rawItem || typeof rawItem !== 'object' || Array.isArray(rawItem)) continue;
+                                const rec = rawItem as Record<string, ArtifactJsonValue>;
+                                const sid = typeof rec['SuggestionID'] === 'string' ? rec['SuggestionID'].trim() : '';
+                                if (!sid || map.has(sid)) continue;
+                                const validated = ValidateAndStampSuggestionForRoom({
+                                    RoomKind: liveRoom.RoomKind,
+                                    Doc: liveRoom.Doc,
+                                    LiveContent: liveContent,
+                                    SuggestionRecord: rec,
+                                });
+                                if (!validated.Ok || !validated.Record || !validated.SuggestionID) {
+                                    rejectedCount++;
+                                    LogError(
+                                        `ArtifactCollaborationServer live propose_suggestion rejected '${sid}' on '${liveRoom.RoomKind}' room '${liveRoom.ArtifactID}': ${validated.ErrorMessage ?? 'invalid suggestion'}`
+                                    );
+                                    continue;
                                 }
-                            }, SERVER_REVIEW_ORIGIN);
+                                validatedNewEntries.push({ id: validated.SuggestionID, record: validated.Record });
+                            }
+                            if (validatedNewEntries.length > 0) {
+                                liveRoom.Doc.transact(() => {
+                                    for (const entry of validatedNewEntries) {
+                                        if (!map.has(entry.id)) {
+                                            map.set(entry.id, JSON.stringify(entry.record));
+                                            appended = true;
+                                        }
+                                    }
+                                }, SERVER_REVIEW_ORIGIN);
+                            }
                             if (appended) {
                                 liveRoom.DirtyWorkingState = true;
                             }
@@ -4696,6 +4716,8 @@ export class ArtifactCollaborationServer extends BaseSingleton<ArtifactCollabora
                             await this.FlushWorkingState(liveRoom.ArtifactID, actor, {
                                 provider: liveRoom.Provider
                             });
+                        } else if (rejectedCount > 0) {
+                            return undefined;
                         }
                     }
                     return {
@@ -5829,8 +5851,9 @@ export class ArtifactCollaborationServer extends BaseSingleton<ArtifactCollabora
                 room.RoomKind
             );
             room.Doc.transact(() => {
-                if (room.RoomKind !== 'diagram' && room.RoomKind !== 'workflow') {
+                if (room.RoomKind === 'deck') {
                     this.syncSlideDeckStructuresIfPresent(room.Doc, targetText);
+                } else if (room.RoomKind === 'workbook') {
                     this.syncSpreadsheetStructuresIfPresent(room.Doc, targetText, version.Configuration ?? null, {
                         preparsedWorkbook: pre?.targetPre.workbook,
                         xlsxHandled: pre?.targetPre.xlsxHandled
@@ -5961,16 +5984,19 @@ export class ArtifactCollaborationServer extends BaseSingleton<ArtifactCollabora
                     PopulateDiagramCrdt(room.Doc, targetText);
                 } else {
                     this.applyMinimalTextDiff(yText, yText.toString(), targetText);
-                    this.syncSlideDeckStructuresIfPresent(room.Doc, targetText);
-                    this.syncSpreadsheetStructuresIfPresent(
-                        room.Doc,
-                        version.Content ?? '',
-                        version.Configuration ?? null,
-                        {
-                            preparsedWorkbook: pre?.contentTargetPre.workbook,
-                            xlsxHandled: pre?.contentTargetPre.xlsxHandled
-                        }
-                    );
+                    if (room.RoomKind === 'deck') {
+                        this.syncSlideDeckStructuresIfPresent(room.Doc, targetText);
+                    } else if (room.RoomKind === 'workbook') {
+                        this.syncSpreadsheetStructuresIfPresent(
+                            room.Doc,
+                            version.Content ?? '',
+                            version.Configuration ?? null,
+                            {
+                                preparsedWorkbook: pre?.contentTargetPre.workbook,
+                                xlsxHandled: pre?.contentTargetPre.xlsxHandled
+                            }
+                        );
+                    }
                 }
                 setBaseMeta();
             }, 'server-oob-version');
@@ -5981,8 +6007,8 @@ export class ArtifactCollaborationServer extends BaseSingleton<ArtifactCollabora
             room.Doc.transact(() => {
                 if (room.RoomKind === 'diagram') {
                     PopulateDiagramCrdt(room.Doc, targetText, {
-                        preserveConcurrentAdditions: true,
-                        baselineDocument: baselineText
+                        PreserveConcurrentAdditions: true,
+                        BaselineDocument: baselineText
                     });
                     isStructuredSlideOrSheet = true;
                 } else {
@@ -5992,23 +6018,26 @@ export class ArtifactCollaborationServer extends BaseSingleton<ArtifactCollabora
                         targetText,
                         baselineText
                     );
-                    this.syncSlideDeckStructuresIfPresent(room.Doc, targetText, {
-                        preserveConcurrentAdditions: true,
-                        baselineContent: baselineText
-                    });
-                    this.syncSpreadsheetStructuresIfPresent(
-                        room.Doc,
-                        version.Content ?? '',
-                        version.Configuration ?? null,
-                        {
+                    if (room.RoomKind === 'deck') {
+                        this.syncSlideDeckStructuresIfPresent(room.Doc, targetText, {
                             preserveConcurrentAdditions: true,
-                            baselineContent: baselineText,
-                            preparsedWorkbook: pre?.contentTargetPre.workbook,
-                            xlsxHandled: pre?.contentTargetPre.xlsxHandled,
-                            preparsedBaselineWorkbook: pre?.baselinePre?.workbook,
-                            baselineXlsxHandled: pre?.baselinePre?.xlsxHandled
-                        }
-                    );
+                            baselineContent: baselineText
+                        });
+                    } else if (room.RoomKind === 'workbook') {
+                        this.syncSpreadsheetStructuresIfPresent(
+                            room.Doc,
+                            version.Content ?? '',
+                            version.Configuration ?? null,
+                            {
+                                preserveConcurrentAdditions: true,
+                                baselineContent: baselineText,
+                                preparsedWorkbook: pre?.contentTargetPre.workbook,
+                                xlsxHandled: pre?.contentTargetPre.xlsxHandled,
+                                preparsedBaselineWorkbook: pre?.baselinePre?.workbook,
+                                baselineXlsxHandled: pre?.baselinePre?.xlsxHandled
+                            }
+                        );
+                    }
                 }
                 const oobSuggestions = this.readSuggestionsFromVersionConfiguration(version.Configuration);
                 if (oobSuggestions.length > 0) {
@@ -6016,8 +6045,8 @@ export class ArtifactCollaborationServer extends BaseSingleton<ArtifactCollabora
                 }
                 if (room.RoomKind !== 'diagram') {
                     isStructuredSlideOrSheet =
-                        SlideDeckEngine.Instance.HasStructuredDeck(room.Doc) ||
-                        room.Doc.getMap('worksheetsById').size > 0;
+                        (room.RoomKind === 'deck' && SlideDeckEngine.Instance.HasStructuredDeck(room.Doc)) ||
+                        (room.RoomKind === 'workbook' && room.Doc.getMap('worksheetsById').size > 0);
                     if (isStructuredSlideOrSheet) {
                         const mergedSerialized = this.extractRoomSerializedContent(room.Doc);
                         this.applyMinimalTextDiff(yText, yText.toString(), mergedSerialized);
@@ -6070,16 +6099,19 @@ export class ArtifactCollaborationServer extends BaseSingleton<ArtifactCollabora
                             PopulateDiagramCrdt(room.Doc, liveText);
                         } else {
                             this.applyMinimalTextDiff(yText, yText.toString(), liveText);
-                            this.syncSlideDeckStructuresIfPresent(room.Doc, liveText);
-                            this.syncSpreadsheetStructuresIfPresent(
-                                room.Doc,
-                                liveText,
-                                room.BaseConfiguration ?? null,
-                                {
-                                    preparsedWorkbook: pre?.rollbackPre.workbook,
-                                    xlsxHandled: pre?.rollbackPre.xlsxHandled
-                                }
-                            );
+                            if (room.RoomKind === 'deck') {
+                                this.syncSlideDeckStructuresIfPresent(room.Doc, liveText);
+                            } else if (room.RoomKind === 'workbook') {
+                                this.syncSpreadsheetStructuresIfPresent(
+                                    room.Doc,
+                                    liveText,
+                                    room.BaseConfiguration ?? null,
+                                    {
+                                        preparsedWorkbook: pre?.rollbackPre.workbook,
+                                        xlsxHandled: pre?.rollbackPre.xlsxHandled
+                                    }
+                                );
+                            }
                         }
                     }, 'server-oob-version');
                     room.DirtyVersion = true;
@@ -6875,6 +6907,55 @@ export class ArtifactCollaborationServer extends BaseSingleton<ArtifactCollabora
         }
     }
 
+    /**
+     * Clears legacy deck/workbook CRDT roots from a trusted `'text'` room's hydrated `Y.Doc`
+     * while keeping `Y.Text('content')` authoritative (recovering serialized text only when
+     * `Y.Text('content')` is empty). Returns `true` when any legacy root was cleared (F-1).
+     */
+    private clearLegacyStructuredRootsForTrustedTextRoom(doc: Y.Doc, fallbackText: string): boolean {
+        const legacyMapRoots = ['deckMeta', 'slidesById', 'workbookMeta', 'worksheetsById', 'sheetCellsByCoord'] as const;
+        const legacyArrayRoots = ['slideOrder', 'sheetOrder'] as const;
+        const hasPopulatedLegacy =
+            legacyMapRoots.some((name) => IsSharedRootPopulated(doc.share.get(name))) ||
+            legacyArrayRoots.some((name) => IsSharedRootPopulated(doc.share.get(name)));
+        if (!hasPopulatedLegacy) {
+            return false;
+        }
+        const yText = doc.getText('content');
+        if (yText.length === 0) {
+            let recovered = '';
+            try {
+                recovered = this.extractRoomSerializedContent(doc, { skipEvaluate: true });
+            } catch {
+                recovered = fallbackText;
+            }
+            if (!recovered && fallbackText) {
+                recovered = fallbackText;
+            }
+            if (recovered.length > 0) {
+                yText.insert(0, recovered);
+            }
+        }
+        let cleared = false;
+        for (const mapName of legacyMapRoots) {
+            if (!IsSharedRootPopulated(doc.share.get(mapName))) continue;
+            const m = doc.getMap(mapName);
+            for (const key of Array.from(m.keys())) {
+                m.delete(key);
+                cleared = true;
+            }
+        }
+        for (const arrName of legacyArrayRoots) {
+            if (!IsSharedRootPopulated(doc.share.get(arrName))) continue;
+            const arr = doc.getArray(arrName);
+            if (arr.length > 0) {
+                arr.delete(0, arr.length);
+                cleared = true;
+            }
+        }
+        return cleared;
+    }
+
     /** Upgrade a legacy text room on first open. Never hydrate a corrupt checkpoint over a valid saved version. */
     private hydrateWorkflowState(doc: Y.Doc, stateBytes: Uint8Array, seed: string): { applied: boolean; changed: boolean } {
         const probe = new Y.Doc();
@@ -7040,6 +7121,17 @@ export class ArtifactCollaborationServer extends BaseSingleton<ArtifactCollabora
                                     if (room.Doc.getMap('worksheetsById').size > 0) {
                                         sanitizedLegacyMeta = true;
                                     }
+                                }
+                            } else if (room.RoomKind === 'text' && hasTrustedTypeMetadata) {
+                                // F-1(2): Legacy working states for trusted text-backed types (e.g. JSON, Data Snapshot)
+                                // could carry deck/workbook roots seeded before leaf RoomKind enforcement. Clear those
+                                // legacy roots, keep Y.Text('content') authoritative, and mark working state dirty.
+                                sanitizedLegacyMeta = this.clearLegacyStructuredRootsForTrustedTextRoom(
+                                    room.Doc,
+                                    versionTargetText
+                                );
+                                if (sanitizedLegacyMeta) {
+                                    room.DirtyWorkingState = true;
                                 }
                             } else if (!hasTrustedTypeMetadata) {
                                 sanitizedLegacyMeta = SlideDeckEngine.Instance.InitializeCollaborativeDeck(room.Doc);
@@ -7290,8 +7382,9 @@ export class ArtifactCollaborationServer extends BaseSingleton<ArtifactCollabora
                         room.RoomKind
                     );
                     room.Doc.transact(() => {
-                        if (room.RoomKind !== 'diagram' && room.RoomKind !== 'workflow') {
+                        if (room.RoomKind === 'deck') {
                             this.syncSlideDeckStructuresIfPresent(room.Doc, versionTargetText);
+                        } else if (room.RoomKind === 'workbook') {
                             this.syncSpreadsheetStructuresIfPresent(
                                 room.Doc,
                                 versionTargetText,
@@ -7312,7 +7405,10 @@ export class ArtifactCollaborationServer extends BaseSingleton<ArtifactCollabora
                     }, 'hydrate');
                 } else {
                     const initialHydrateSerialized = this.extractRoomSerializedContent(room.Doc);
-                    const needsHydrateSheetSync = !alreadyContainsVersionOps && !sameRoomContent(room, initialHydrateSerialized, versionTargetText);
+                    const needsHydrateSheetSync =
+                        room.RoomKind === 'workbook' &&
+                        !alreadyContainsVersionOps &&
+                        !sameRoomContent(room, initialHydrateSerialized, versionTargetText);
                     const preparedHydrateMergeWb = needsHydrateSheetSync
                         ? await this.preparePreparsedWorkbookIfXlsxIsolated(
                               versionRow.Content ?? '',
@@ -7332,8 +7428,8 @@ export class ArtifactCollaborationServer extends BaseSingleton<ArtifactCollabora
                         if (!alreadyContainsVersionOps && !sameRoomContent(room, freshHydrateSerialized, versionTargetText)) {
                             if (room.RoomKind === 'diagram') {
                                 PopulateDiagramCrdt(room.Doc, versionTargetText, {
-                                    preserveConcurrentAdditions: baseVersionText !== undefined,
-                                    baselineDocument: baseVersionText
+                                    PreserveConcurrentAdditions: baseVersionText !== undefined,
+                                    BaselineDocument: baseVersionText
                                 });
                                 isStructuredSlideOrSheet = true;
                             } else {
@@ -7357,16 +7453,19 @@ export class ArtifactCollaborationServer extends BaseSingleton<ArtifactCollabora
                                               preparsedWorkbook: preparedHydrateMergeWb?.workbook,
                                               xlsxHandled: preparedHydrateMergeWb?.xlsxHandled
                                           };
-                                this.syncSlideDeckStructuresIfPresent(room.Doc, versionTargetText, mergeOpts);
-                                this.syncSpreadsheetStructuresIfPresent(
-                                    room.Doc,
-                                    versionRow.Content ?? '',
-                                    versionRow.Configuration ?? null,
-                                    mergeOpts
-                                );
+                                if (room.RoomKind === 'deck') {
+                                    this.syncSlideDeckStructuresIfPresent(room.Doc, versionTargetText, mergeOpts);
+                                } else if (room.RoomKind === 'workbook') {
+                                    this.syncSpreadsheetStructuresIfPresent(
+                                        room.Doc,
+                                        versionRow.Content ?? '',
+                                        versionRow.Configuration ?? null,
+                                        mergeOpts
+                                    );
+                                }
                                 isStructuredSlideOrSheet =
-                                    SlideDeckEngine.Instance.HasStructuredDeck(room.Doc) ||
-                                    room.Doc.getMap('worksheetsById').size > 0;
+                                    (room.RoomKind === 'deck' && SlideDeckEngine.Instance.HasStructuredDeck(room.Doc)) ||
+                                    (room.RoomKind === 'workbook' && room.Doc.getMap('worksheetsById').size > 0);
                                 if (baseVersionText !== undefined && isStructuredSlideOrSheet) {
                                     const mergedSerialized = this.extractRoomSerializedContent(room.Doc);
                                     this.applyMinimalTextDiff(yText, yText.toString(), mergedSerialized);

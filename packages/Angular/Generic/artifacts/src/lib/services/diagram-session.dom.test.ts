@@ -3,14 +3,16 @@ import * as Y from 'yjs';
 import type { IMetadataProvider } from '@memberjunction/core';
 import { CloneDiagramValue, ExportDiagramToJson, ImportDiagramFromJson, type DiagramDocument } from '@memberjunction/diagram-core';
 import { WORKFLOW_DRAFT_MAP, type WorkflowMapValue } from '@memberjunction/ai-core-plus';
+import {
+    DIAGRAM_CONTENT_ROOT_NAMES,
+    PopulateDiagramCrdt,
+    ReadDiagramFromCrdt,
+} from '@memberjunction/artifacts-core';
 import { COLLAB_BROWSER_PROTOCOL_VERSION, DocumentCollaborationService, REVIEW_ARTIFACT_SUGGESTION_MUTATION } from './document-collaboration.service';
 import {
     DIAGRAM_AWARENESS_MAX_BYTES,
-    DIAGRAM_BROWSER_ROOT_NAMES,
     DIAGRAM_COMMENTS_SIGNAL_ROOT,
     DiagramSessionController,
-    MaterializeDiagramFromYDoc,
-    PopulateDiagramRootsInYDoc,
 } from './diagram-session';
 
 function createIcfDiagram(title = 'ICF Cup Judging Flow'): DiagramDocument {
@@ -190,7 +192,7 @@ describe('PR1-S27: Diagram browser session, ticket negotiation, selective undo, 
         );
         const oldDoc = session.YDoc;
         const resetDoc = new Y.Doc();
-        PopulateDiagramRootsInYDoc(resetDoc, createIcfDiagram('ICF Cup Reset Baseline'), 'seed');
+        PopulateDiagramCrdt(resetDoc, createIcfDiagram('ICF Cup Reset Baseline'), { Origin: 'seed' });
         const bytes = Y.encodeStateAsUpdate(resetDoc);
         resetDoc.destroy();
         const b64 = btoa(Array.from(bytes, (b) => String.fromCharCode(b)).join(''));
@@ -207,11 +209,11 @@ describe('PR1-S27: Diagram browser session, ticket negotiation, selective undo, 
 
         session.YDoc.transact(() => { session.YDoc.getMap('nodes').delete('n-intake'); }, 'remote');
         const svBeforeRead = Y.encodeStateVector(session.YDoc);
-        const materialized = MaterializeDiagramFromYDoc(session.YDoc)!;
+        const materialized = ReadDiagramFromCrdt(session.YDoc)!;
         expect(materialized.Document.Edges).toHaveLength(0);
         expect(materialized.NeedsCompactionCleanup).toBe(true);
         expect(Y.encodeStateVector(session.YDoc)).toEqual(svBeforeRead);
-        expect(DIAGRAM_BROWSER_ROOT_NAMES).toEqual(['diagramMeta', 'pages', 'layers', 'nodes', 'edges', 'groups', 'annotations']);
+        expect(DIAGRAM_CONTENT_ROOT_NAMES).toEqual(['diagramMeta', 'pages', 'layers', 'nodes', 'edges', 'groups', 'annotations']);
         session.Destroy();
     });
 
@@ -313,7 +315,7 @@ describe('PR1-S27: Diagram browser session, ticket negotiation, selective undo, 
 
         // Sync back to B and assert convergence on both peers (including peer's newly added annotation)
         Y.applyUpdate(docB, Y.encodeStateAsUpdate(sessionA.YDoc, Y.encodeStateVector(docB)), 'remote');
-        for (const converged of [controllerA.ReadMaterialized()!.Document, MaterializeDiagramFromYDoc(docB)!.Document]) {
+        for (const converged of [controllerA.ReadMaterialized()!.Document, ReadDiagramFromCrdt(docB)!.Document]) {
             expect(converged.Nodes.find((n) => n.ID === 'n-intake')?.Position).toEqual({ X: 260, Y: 95 });
             expect(converged.Nodes.find((n) => n.ID === 'n-awards')?.Label).toBe('ICF Awards Ceremony');
             expect(converged.Nodes.find((n) => n.ID === 'n-jury')?.Label).toBe('Jury Review — Finalized by Peer');
@@ -434,7 +436,7 @@ describe('PR1-S27: Diagram browser session, ticket negotiation, selective undo, 
             expect(restoredMap.has('Position')).toBe(true);
             expect(restoredMap.has('Label')).toBe(true);
             expect(restoredMap.has('Size')).toBe(true);
-            const materialized = MaterializeDiagramFromYDoc(sessionA.YDoc)!;
+            const materialized = ReadDiagramFromCrdt(sessionA.YDoc)!;
             const restoredNode = materialized.Document.Nodes.find((n) => n.ID === 'n-intake')!;
             tc.verify(restoredNode);
 
@@ -477,7 +479,7 @@ describe('PR1-S27: Diagram browser session, ticket negotiation, selective undo, 
         const restoredJury = sessionMerged.YDoc.getMap<Y.Map<unknown>>('nodes').get('n-jury');
         expect(restoredIntake?.has('Position')).toBe(true);
         expect(restoredJury?.has('Label')).toBe(true);
-        const mergedMat = MaterializeDiagramFromYDoc(sessionMerged.YDoc)!;
+        const mergedMat = ReadDiagramFromCrdt(sessionMerged.YDoc)!;
         expect(mergedMat.Document.Nodes.find((n) => n.ID === 'n-intake')?.Position).toEqual({ X: 100, Y: 40 });
         expect(mergedMat.Document.Nodes.find((n) => n.ID === 'n-jury')?.Label).toBe('Jury Review');
 

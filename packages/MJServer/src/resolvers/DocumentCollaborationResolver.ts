@@ -70,7 +70,7 @@ import {
 } from '../collaboration/diagram-room-compaction.js';
 import {
     AreDiagramDocumentsCanonicallyEqual,
-} from '../collaboration/diagram-room-state.js';
+} from '@memberjunction/artifacts-core';
 import {
     AuthorizeVisualReviewAction,
     BuildSafeVisualMentionContext,

@@ -9,25 +9,20 @@ import {
   type DiagramDocument,
 } from '@memberjunction/diagram-core';
 import {
-  AttachDiagramUndoRowGuard,
-  DIAGRAM_BROWSER_ROOT_NAMES,
   DIAGRAM_COMMENTS_SIGNAL_ROOT,
-  HasDiagramRootsInYDoc,
-  IsDiagramJsonPayload,
-  MaterializeDiagramFromYDoc,
-  PopulateDiagramRootsInYDoc,
-  ReconstructDiagramJsonFromYDoc,
   type BrowserCollaborationCapabilities,
   type BrowserCollaborationRoomKind,
   type CommentThreadInvalidationSignal,
 } from './diagram-session';
 import {
   ApplyMinimalTextDiffToYText,
+  AttachDiagramUndoRowGuard,
   BatchUpdateSpreadsheetCellsInYDoc,
   COLLAB_SECRET_UNCONFIGURED_CODE as CoreCollabSecretUnconfiguredCode,
   ComputeDocumentLineDiff,
   ComputeDocumentWordDiff,
   ComputeDocumentWordStats,
+  DIAGRAM_CONTENT_ROOT_NAMES,
   DecodeCollaborationBinaryFrame,
   DeleteSharedSuggestionFromYDoc,
   DeleteSlideFromYDoc,
@@ -40,17 +35,22 @@ import {
   ExtractCollaboratorsFromAwareness,
   ExtractDocumentOutline,
   FilterDocumentSlashCommands,
+  HasDiagramCrdtContent,
   HasStructuredSlideDeck,
   HasYDocStructuredContent,
   HydrateYDocFromRoomResetPayload,
+  IsDiagramJsonPayload,
   MAX_RECONNECT_ATTEMPTS as CoreMaxReconnectAttempts,
   MERGE_CONFLICT_WARNING_MESSAGE as CoreMergeConflictWarningMessage,
   ParseDocumentSegments as CoreParseDocumentSegments,
   ParseMergeConflictEvent,
+  PopulateDiagramCrdt,
   PopulateSlideDeckCrdt,
   PopulateSpreadsheetCrdt,
+  ReadDiagramFromCrdt,
   ReadEffectiveContentFromYDoc,
   ReadSharedSuggestionsFromYDoc,
+  ReconstructDiagramJsonFromCrdt,
   ReorderSlidesInYDoc,
   SanitizeAwarenessColor as CoreSanitizeAwarenessColor,
   SanitizeSpreadsheetContent,
@@ -1393,8 +1393,8 @@ export class DocumentCollaborationSession {
    * (or the reconstructed JSON when the room hosts a workflow, deck or workbook).
    */
   public GetContent(): string {
-    if (HasDiagramRootsInYDoc(this.Doc)) {
-      const reconstructedDiagram = ReconstructDiagramJsonFromYDoc(this.Doc);
+    if (HasDiagramCrdtContent(this.Doc)) {
+      const reconstructedDiagram = ReconstructDiagramJsonFromCrdt(this.Doc);
       if (reconstructedDiagram !== null) {
         return reconstructedDiagram;
       }
@@ -1534,7 +1534,7 @@ export class DocumentCollaborationSession {
       }
       if (HasStructuredSlideDeck(doc)) SyncContentTextFromSlideCrdt(doc);
       if (origin === 'remote') {
-        const hasDiagram = HasDiagramRootsInYDoc(doc);
+        const hasDiagram = HasDiagramCrdtContent(doc);
         if (hasDiagram || HasYDocStructuredContent(doc)) {
           if (hasDiagram && this.roomKind !== 'diagram') {
             this.roomKind = 'diagram';
@@ -1613,7 +1613,7 @@ export class DocumentCollaborationSession {
   private resolveUndoScopesForKind(doc: Y.Doc): ConstructorParameters<typeof Y.UndoManager>[0] {
     switch (this.roomKind) {
       case 'diagram':
-        return DIAGRAM_BROWSER_ROOT_NAMES.map((rootName) => doc.getMap<unknown>(rootName));
+        return DIAGRAM_CONTENT_ROOT_NAMES.map((rootName) => doc.getMap<unknown>(rootName));
       case 'workflow':
         return [doc.getMap<WorkflowMapValue>(WORKFLOW_DRAFT_MAP)];
       case 'deck':
@@ -1717,12 +1717,12 @@ export class DocumentCollaborationSession {
     let seeded = false;
     if (this.roomKind === 'diagram') {
       const hydratedBinary = this.tryApplyBinaryUpdateToDoc(nextDoc, payload);
-      if (hydratedBinary && HasDiagramRootsInYDoc(nextDoc)) {
+      if (hydratedBinary && HasDiagramCrdtContent(nextDoc)) {
         seeded = true;
-      } else if (PopulateDiagramRootsInYDoc(nextDoc, payload, 'remote')) {
+      } else if (PopulateDiagramCrdt(nextDoc, payload, { Origin: 'remote' })) {
         seeded = true;
       }
-      if (!seeded || nextDoc.getText('content').length > 0 || ReconstructDiagramJsonFromYDoc(nextDoc) === null) {
+      if (!seeded || nextDoc.getText('content').length > 0 || ReconstructDiagramJsonFromCrdt(nextDoc) === null) {
         nextDoc.destroy();
         this.setLiveSyncUnavailable(true, 'Invalid Diagram room reset. Reconnect to resync the diagram.');
         return;
@@ -1730,7 +1730,7 @@ export class DocumentCollaborationSession {
     } else {
       const workflow = nextDoc.getMap<WorkflowMapValue>(WORKFLOW_DRAFT_MAP);
       const binaryApplied = this.tryApplyBinaryUpdateToDoc(nextDoc, payload);
-      if (binaryApplied && HasDiagramRootsInYDoc(nextDoc)) {
+      if (binaryApplied && HasDiagramCrdtContent(nextDoc)) {
         this.roomKind = 'diagram';
         seeded = true;
       } else if (binaryApplied && (HasYDocStructuredContent(nextDoc) || workflow.size > 0)) {
@@ -1738,7 +1738,7 @@ export class DocumentCollaborationSession {
       } else {
         seeded =
           WriteWorkflowDraftMap(workflow, payload, () => new Y.Map<WorkflowMapValue>()) ||
-          HydrateYDocFromRoomResetPayload(nextDoc, payload);
+          HydrateYDocFromRoomResetPayload(nextDoc, payload, this.roomKind);
       }
       if (this.roomKind === 'workflow' || workflow.size > 0) {
         if (nextDoc.getText('content').length || !ParseWorkflowDraftContent(ReadWorkflowDraftMap(workflow) ?? '')) {
@@ -2078,7 +2078,7 @@ export class DocumentCollaborationSession {
   private seedDocument(content: string): void {
     const safeContent = SanitizeSpreadsheetContent(content);
     if (this.roomKind === 'diagram') {
-      if (!PopulateDiagramRootsInYDoc(this.Doc, safeContent)) {
+      if (!PopulateDiagramCrdt(this.Doc, safeContent)) {
         throw new Error('Invalid Diagram document content.');
       }
       return;
@@ -2112,9 +2112,9 @@ export class DocumentCollaborationSession {
     const effectiveBaseline =
       baselineDoc !== undefined
         ? baselineDoc
-        : (MaterializeDiagramFromYDoc(this.Doc)?.Document ?? null);
+        : (ReadDiagramFromCrdt(this.Doc)?.Document ?? null);
     this.seededInDoc = true;
-    return PopulateDiagramRootsInYDoc(this.Doc, validatedJson, {
+    return PopulateDiagramCrdt(this.Doc, validatedJson, {
       Origin: 'local',
       BaselineDocument: effectiveBaseline,
       PreserveConcurrentAdditions: effectiveBaseline !== null,
@@ -2129,8 +2129,8 @@ export class DocumentCollaborationSession {
     newMarkdown = SanitizeSpreadsheetContent(newMarkdown);
     if (this.roomKind === 'diagram') {
       this.seededInDoc = true;
-      const currentBaseline = MaterializeDiagramFromYDoc(this.Doc)?.Document ?? null;
-      const applied = PopulateDiagramRootsInYDoc(this.Doc, newMarkdown, {
+      const currentBaseline = ReadDiagramFromCrdt(this.Doc)?.Document ?? null;
+      const applied = PopulateDiagramCrdt(this.Doc, newMarkdown, {
         Origin: 'local',
         BaselineDocument: currentBaseline,
         PreserveConcurrentAdditions: currentBaseline !== null,
@@ -2411,7 +2411,7 @@ export class DocumentCollaborationSession {
           this.Doc.transact(() => {
             this.seedDocument(this.initialSeedContent);
           }, 'local');
-        } else if (decoded.DocHasContent || HasDiagramRootsInYDoc(this.Doc)) {
+        } else if (decoded.DocHasContent || HasDiagramCrdtContent(this.Doc)) {
           this.seededInDoc = true;
         }
         this.lastSyncedRemoteContent = this.GetContent();
@@ -2420,7 +2420,7 @@ export class DocumentCollaborationSession {
         if (this.hasCompletedInitialSync) {
           this.reconnectAttempts = 0;
         }
-        if (decoded.DocHasContent || HasDiagramRootsInYDoc(this.Doc)) {
+        if (decoded.DocHasContent || HasDiagramCrdtContent(this.Doc)) {
           this.seededInDoc = true;
         }
         this.lastSyncedRemoteContent = this.GetContent();
@@ -2428,7 +2428,7 @@ export class DocumentCollaborationSession {
         if (this.hasCompletedInitialSync) {
           this.reconnectAttempts = 0;
         }
-        if (HasYDocStructuredContent(this.Doc) || HasDiagramRootsInYDoc(this.Doc)) {
+        if (HasYDocStructuredContent(this.Doc)) {
           this.seededInDoc = true;
         }
       }

@@ -193,7 +193,7 @@ describe('Workflow room reconciliation and checkpoints', () => {
             // A damaged relay/checkpoint must also fail closed without relying on WebSocket validation.
             Y.applyUpdate(room.Doc, update, 'relay');
             expect(await server.FlushWorkingState(artifactID, editor)).toBe(false);
-            expect(await server.CompactRoomToArtifactVersion(artifactID, editor)).toEqual({ Saved: false });
+            expect(await server.CompactRoomToArtifactVersion(artifactID, editor)).toMatchObject({ Saved: false, ErrorMessage: expect.any(String) });
             expect(save).not.toHaveBeenCalled();
             expect(versions).toHaveLength(1);
             expect(versions[0].Content).toBe(JSON.stringify(base));
@@ -208,7 +208,7 @@ describe('Workflow room reconciliation and checkpoints', () => {
         });
         expect(server.Accepts(room, editor, update)).toBe(false);
         Y.applyUpdate(room.Doc, update, 'relay');
-        expect(await server.CompactRoomToArtifactVersion(artifactID, editor)).toEqual({ Saved: false });
+        expect(await server.CompactRoomToArtifactVersion(artifactID, editor)).toMatchObject({ Saved: false, ErrorMessage: expect.any(String) });
         expect(await server.FlushWorkingState(artifactID, editor)).toBe(false);
         expect(save).not.toHaveBeenCalled();
         expect(versions).toHaveLength(1);

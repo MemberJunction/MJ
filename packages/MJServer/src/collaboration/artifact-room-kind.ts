@@ -20,7 +20,7 @@ import {
     DIAGRAM_CONTENT_ROOT_NAMES,
     ValidateDiagramCrdt,
     ValidateDiagramMutationAgainstLocks,
-} from './diagram-room-state.js';
+} from '@memberjunction/artifacts-core';
 
 /** Exhaustive leaf collaboration room kinds replacing legacy `IsWorkflow` boolean (§2.4.1). */
 export type ArtifactRoomKind = 'text' | 'deck' | 'workbook' | 'workflow' | 'diagram';

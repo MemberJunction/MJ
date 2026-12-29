@@ -26,8 +26,10 @@ import {
 } from './artifact-room-kind.js';
 import {
     ApplyDiagramOperationsToCrdt,
+    ApplyMinimalTextDiffToYText,
     AreDiagramDocumentsCanonicallyEqual,
     CanonicalDiagramJsonStringify,
+    ComputeBoundedSequenceDiff,
     HasDiagramCrdtContent,
     MaterializeDiagram,
     PopulateDiagramCrdt,
@@ -38,7 +40,7 @@ import {
     ValidateDiagramMutationAgainstLocks,
     type DiagramCrdtOperation,
     type DiagramRepairDiagnostic,
-} from './diagram-room-state.js';
+} from '@memberjunction/artifacts-core';
 
 export const SERVER_REPAIR_ORIGIN = 'server-repair';
 export const SERVER_REVIEW_ORIGIN = 'server-review';
@@ -295,7 +297,7 @@ export function ApplyDiagramCompactionCleanup(doc: Y.Doc, expectedStateVector?: 
     if (expectedStateVector && !uint8ArraysEqual(preWriteSv, expectedStateVector)) {
         return { Cleaned: false, StateVectorChanged: true, Diagnostics: [] };
     }
-    if (!PopulateDiagramCrdt(doc, materialized.Document, { origin: SERVER_REPAIR_ORIGIN })) {
+    if (!PopulateDiagramCrdt(doc, materialized.Document, { Origin: SERVER_REPAIR_ORIGIN })) {
         return { Cleaned: false, Diagnostics: materialized.Diagnostics };
     }
     return {
@@ -346,7 +348,7 @@ export function HydrateDiagramWorkingState(
 export function SeedDiagramDoc(doc: Y.Doc, content: string, origin = 'seed'): boolean {
     if (!content?.trim()) return false;
     try {
-        return PopulateDiagramCrdt(doc, ImportDiagramFromJson(content), { origin });
+        return PopulateDiagramCrdt(doc, ImportDiagramFromJson(content), { Origin: origin });
     } catch {
         return false;
     }
@@ -1389,10 +1391,166 @@ function writeReviewedSuggestionToMap(
     map.set(targetId, JSON.stringify(updatedTarget));
 }
 
+export interface ValidateAndStampSuggestionResult {
+    Ok: boolean;
+    SuggestionID?: string;
+    Record?: Record<string, ArtifactJsonValue>;
+    ErrorMessage?: string;
+}
+
+/**
+ * Shared proposal-time validation and target-hash stamping used by BOTH
+ * `ArtifactCollaborationServer.ApplyServerSuggestionProposal` and the live `'propose_suggestion'`
+ * mutation hook so Diagram and Workflow suggestions can never enter a live room unvalidated or
+ * without an `ExpectedRevisionHash` (F-3, F-5, F-6).
+ */
+export function ValidateAndStampSuggestionForRoom(params: {
+    RoomKind: ArtifactRoomKind;
+    Doc: Y.Doc;
+    LiveContent: string;
+    SuggestionRecord: Record<string, ArtifactJsonValue>;
+}): ValidateAndStampSuggestionResult {
+    const rawId = params.SuggestionRecord?.['SuggestionID'];
+    const suggestionId = typeof rawId === 'string' && rawId.trim().length > 0 ? rawId.trim() : '';
+    if (!suggestionId) {
+        return { Ok: false, ErrorMessage: 'SuggestionRecord must carry a non-empty SuggestionID.' };
+    }
+
+    const recordToStore: Record<string, ArtifactJsonValue> = {
+        ...params.SuggestionRecord,
+        SuggestionID: suggestionId,
+    };
+
+    if (params.RoomKind === 'workflow') {
+        const wfCandidate = DeriveStoredWorkflowCandidate(params.LiveContent, recordToStore);
+        if (!wfCandidate.DraftJson) {
+            return { Ok: false, ErrorMessage: wfCandidate.Error || 'Invalid Workflow visual suggestion replacement.' };
+        }
+    }
+
+    let diagramOps: DiagramCrdtOperation[] | null = null;
+    if (params.RoomKind === 'diagram') {
+        const opInspection = InspectStoredDiagramOperations(recordToStore);
+        if (opInspection.Error) {
+            return { Ok: false, ErrorMessage: opInspection.Error };
+        }
+        diagramOps = opInspection.Operations;
+        const diagCandidate = DeriveStoredDiagramCandidate(
+            params.Doc,
+            params.LiveContent,
+            recordToStore,
+            ExtractSuggestionTargetAnchor(recordToStore['Anchor']),
+            diagramOps
+        );
+        if (!diagCandidate.Doc) {
+            return { Ok: false, ErrorMessage: diagCandidate.Error || 'Invalid Diagram suggestion replacement.' };
+        }
+    }
+
+    if (params.RoomKind === 'diagram' || params.RoomKind === 'workflow') {
+        const hasExpectedRev =
+            typeof recordToStore['ExpectedRevisionHash'] === 'string' &&
+            recordToStore['ExpectedRevisionHash'].trim().length > 0;
+        const hasExpectedTarget =
+            typeof recordToStore['ExpectedTargetHash'] === 'string' &&
+            recordToStore['ExpectedTargetHash'].trim().length > 0;
+        if (!hasExpectedRev && !hasExpectedTarget) {
+            recordToStore['ExpectedRevisionHash'] = ComputeSuggestionTargetHash(params.RoomKind, params.LiveContent, {
+                Anchor: ExtractSuggestionTargetAnchor(recordToStore['Anchor']),
+                Operations: params.RoomKind === 'diagram' ? diagramOps : undefined,
+                ProposedReplacement:
+                    typeof recordToStore['ProposedReplacement'] === 'string' ? recordToStore['ProposedReplacement'] : null,
+                OriginalSlice: typeof recordToStore['OriginalSlice'] === 'string' ? recordToStore['OriginalSlice'] : null,
+            });
+        }
+    }
+
+    return { Ok: true, SuggestionID: suggestionId, Record: recordToStore };
+}
+
+interface TextMinimalSplice {
+    Start: number;
+    DeleteLength: number;
+    InsertText: string;
+}
+
+function refineCharSpliceRange(startOffset: number, oldSlice: string, newSlice: string): TextMinimalSplice {
+    let prefix = 0;
+    const minLen = Math.min(oldSlice.length, newSlice.length);
+    while (prefix < minLen && oldSlice[prefix] === newSlice[prefix]) prefix++;
+    let oldEnd = oldSlice.length;
+    let newEnd = newSlice.length;
+    while (oldEnd > prefix && newEnd > prefix && oldSlice[oldEnd - 1] === newSlice[newEnd - 1]) {
+        oldEnd--;
+        newEnd--;
+    }
+    return {
+        Start: startOffset + prefix,
+        DeleteLength: oldEnd - prefix,
+        InsertText: newSlice.slice(prefix, newEnd),
+    };
+}
+
+function splitLinesPreservingEol(text: string): string[] {
+    if (!text) return [];
+    return text.match(/[^\r\n]*(?:\r\n|\n|\r|$)/g)?.filter((s) => s.length > 0) ?? [text];
+}
+
+/**
+ * Transitions `yText` to `nextContent` using minimal line-hunk + character-level splices so
+ * untouched characters retain their Yjs item IDs across concurrent typing and selective undo (F-2).
+ */
+function applyMinimalHunkDiffToYText(yText: Y.Text, nextContent: string): void {
+    const currentText = yText.toString();
+    if (currentText === nextContent) return;
+    if (currentText.length === 0) {
+        yText.insert(0, nextContent);
+        return;
+    }
+    if (!currentText.includes('\n') && !nextContent.includes('\n')) {
+        ApplyMinimalTextDiffToYText(yText, nextContent);
+        return;
+    }
+    const oldLines = splitLinesPreservingEol(currentText);
+    const newLines = splitLinesPreservingEol(nextContent);
+    const diffOps = ComputeBoundedSequenceDiff(oldLines, newLines, (a, b) => a === b, (line) => line);
+    const oldOffsets: number[] = new Array<number>(oldLines.length + 1);
+    oldOffsets[0] = 0;
+    for (let i = 0; i < oldLines.length; i++) oldOffsets[i + 1] = oldOffsets[i]! + oldLines[i]!.length;
+
+    const hunks: Array<{ oldStart: number; oldEnd: number; newStart: number; newEnd: number }> = [];
+    let oldIdx = 0;
+    let newIdx = 0;
+    for (let i = 0; i < diffOps.length; ) {
+        if (diffOps[i]!.Kind === 'equal') {
+            oldIdx++;
+            newIdx++;
+            i++;
+            continue;
+        }
+        const oldStart = oldIdx;
+        const newStart = newIdx;
+        while (i < diffOps.length && diffOps[i]!.Kind !== 'equal') {
+            if (diffOps[i]!.Kind === 'delete') oldIdx++;
+            else newIdx++;
+            i++;
+        }
+        hunks.push({ oldStart, oldEnd: oldIdx, newStart, newEnd: newIdx });
+    }
+    for (let h = hunks.length - 1; h >= 0; h--) {
+        const hunk = hunks[h]!;
+        const oldSlice = oldLines.slice(hunk.oldStart, hunk.oldEnd).join('');
+        const newSlice = newLines.slice(hunk.newStart, hunk.newEnd).join('');
+        const splice = refineCharSpliceRange(oldOffsets[hunk.oldStart]!, oldSlice, newSlice);
+        if (splice.DeleteLength > 0) yText.delete(splice.Start, splice.DeleteLength);
+        if (splice.InsertText.length > 0) yText.insert(splice.Start, splice.InsertText);
+    }
+}
+
 function deriveStoredTextCandidate(
     liveContent: string,
     target: Record<string, ArtifactJsonValue>
-): { Content?: string; ErrorCode?: 'STALE_REVISION' | 'INVALID_CONTENT'; Error?: string } {
+): { Content?: string; Splice?: TextMinimalSplice; ErrorCode?: 'STALE_REVISION' | 'INVALID_CONTENT'; Error?: string } {
     const replacement =
         typeof target['ProposedReplacement'] === 'string'
             ? target['ProposedReplacement']
@@ -1411,7 +1569,10 @@ function deriveStoredTextCandidate(
     if (originalSlice) {
         const idx = liveContent.indexOf(originalSlice);
         if (idx < 0) return { ErrorCode: 'STALE_REVISION', Error: 'Stored suggestion OriginalSlice is no longer present in the document.' };
-        return { Content: liveContent.slice(0, idx) + replacement + liveContent.slice(idx + originalSlice.length) };
+        return {
+            Content: liveContent.slice(0, idx) + replacement + liveContent.slice(idx + originalSlice.length),
+            Splice: refineCharSpliceRange(idx, originalSlice, replacement),
+        };
     }
     return { Content: replacement };
 }
@@ -1444,7 +1605,9 @@ export function ExecuteServerReviewTransactionOnDoc(
             ? (ReconstructDiagramJsonFromCrdt(doc) ?? request.CurrentContent)
             : request.RoomKind === 'workflow'
               ? (ReadWorkflowDraftMap(doc.getMap<WorkflowMapValue>(WORKFLOW_DRAFT_MAP)) ?? request.CurrentContent)
-              : request.CurrentContent;
+              : doc.getText('content').length > 0
+                ? doc.getText('content').toString()
+                : request.CurrentContent;
 
     const reviewedAt = new Date().toISOString();
     const nextStatus: 'Accepted' | 'Rejected' = request.Decision === 'accept' ? 'Accepted' : 'Rejected';
@@ -1481,13 +1644,21 @@ export function ExecuteServerReviewTransactionOnDoc(
     const rawLiveHash = sha256Hex(liveContent);
     const isUntargeted = !parsedAnchor && (!storedOps || storedOps.length === 0);
 
-    // F-4(1): ALWAYS enforce the stored target hash on accept; caller's hash can NEVER bypass it.
+    // F-4(1) & F-3: ALWAYS require and enforce the stored target hash on accept for Diagram/Workflow rooms;
+    // unhashed suggestions (e.g. legacy FallbackSuggestions) cannot bypass staleness checks and clobber newer work.
     const storedExpectedHash =
         typeof target['ExpectedRevisionHash'] === 'string' && target['ExpectedRevisionHash'].trim()
             ? target['ExpectedRevisionHash'].trim()
             : typeof target['ExpectedTargetHash'] === 'string' && target['ExpectedTargetHash'].trim()
               ? target['ExpectedTargetHash'].trim()
               : '';
+    if ((request.RoomKind === 'diagram' || request.RoomKind === 'workflow') && !storedExpectedHash) {
+        return {
+            Success: false,
+            ErrorCode: 'STALE_REVISION',
+            ErrorMessage: `Cannot accept ${request.RoomKind} suggestion '${request.SuggestionID}' without a stored ExpectedRevisionHash; reload and re-propose or reject it.`,
+        };
+    }
     if (storedExpectedHash) {
         const storedMatches = storedExpectedHash === liveTargetHash || (isUntargeted && storedExpectedHash === rawLiveHash);
         if (!storedMatches) {
@@ -1580,8 +1751,16 @@ export function ExecuteServerReviewTransactionOnDoc(
     }
     doc.transact(() => {
         const yText = doc.getText('content');
-        if (yText.length > 0) yText.delete(0, yText.length);
-        if (textCandidate.Content!.length > 0) yText.insert(0, textCandidate.Content!);
+        if (textCandidate.Splice && yText.toString() === liveContent) {
+            if (textCandidate.Splice.DeleteLength > 0) {
+                yText.delete(textCandidate.Splice.Start, textCandidate.Splice.DeleteLength);
+            }
+            if (textCandidate.Splice.InsertText.length > 0) {
+                yText.insert(textCandidate.Splice.Start, textCandidate.Splice.InsertText);
+            }
+        } else {
+            applyMinimalHunkDiffToYText(yText, textCandidate.Content!);
+        }
         writeReviewedSuggestionToMap(doc, suggestions, request.SuggestionID, updatedTarget);
     }, SERVER_REVIEW_ORIGIN);
     return { Success: true, Status: 'Accepted', UpdatedContent: textCandidate.Content, UpdatedSuggestions: updatedSuggestions, ReviewedAt: reviewedAt };

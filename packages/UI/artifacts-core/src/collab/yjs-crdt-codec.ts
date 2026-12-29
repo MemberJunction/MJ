@@ -29,9 +29,17 @@ import {
   type SlideSpec,
 } from '../slides/slide-deck-engine.js';
 import { SanitizeAwarenessColor } from './collab-helpers.js';
+import {
+  HasDiagramCrdtContent,
+  IsDiagramJsonPayload,
+  PopulateDiagramCrdt,
+  ReconstructDiagramJsonFromCrdt,
+} from './diagram-crdt-codec.js';
 import type {
   CollaborationMergeConflictEvent,
+  CollaborationRoomKind,
   CollaboratorAgentLocation,
+  CollaboratorDiagramPreview,
   CollaboratorPresence,
 } from './collab-types.js';
 
@@ -151,9 +159,10 @@ export function EncodeControlSaveVersionFrame(thumbnailDataUrl?: string | null):
   return encoding.toUint8Array(encoder);
 }
 
-/** Returns `true` when `doc` carries text, workflow, slide-deck, or spreadsheet CRDT content. */
+/** Returns `true` when `doc` carries text, workflow, diagram, slide-deck, or spreadsheet CRDT content. */
 export function HasYDocStructuredContent(doc: Y.Doc): boolean {
   return (
+    HasDiagramCrdtContent(doc) ||
     doc.getText('content').length > 0 ||
     doc.getMap('workflowDraft').size > 0 ||
     HasStructuredSlideDeck(doc) ||
@@ -263,15 +272,81 @@ export function DeriveActiveBlockIdFromAgentLocation(
       return `Slide ${loc.SlideNumber}`;
     }
   }
+  if (loc.Domain === 'diagram') {
+    if (loc.PageID && loc.ElementID) {
+      return `${loc.PageID}:${loc.ElementID}`;
+    }
+    return loc.ElementID || loc.PageID || undefined;
+  }
   if (loc.Domain === 'document') {
     return loc.BlockID || loc.SectionHeading || undefined;
   }
   return loc.ElementID || loc.BlockID || undefined;
 }
 
+interface RawDiagramPreviewState {
+  PageID?: unknown;
+  SelectedIDs?: unknown;
+  Cursor?: { X?: unknown; Y?: unknown };
+  DragPreview?: unknown;
+  ActiveTool?: unknown;
+  TimestampMs?: unknown;
+}
+
+function sanitizeDiagramPreview(raw: unknown): CollaboratorDiagramPreview | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return undefined;
+  }
+  const rec = raw as RawDiagramPreviewState;
+  const pageId = typeof rec.PageID === 'string' && rec.PageID.trim().length > 0 ? rec.PageID.trim() : undefined;
+  const selectedIds = Array.isArray(rec.SelectedIDs)
+    ? rec.SelectedIDs.filter((id): id is string => typeof id === 'string' && id.trim().length > 0)
+    : undefined;
+  const cursor =
+    rec.Cursor &&
+    typeof rec.Cursor === 'object' &&
+    typeof rec.Cursor.X === 'number' &&
+    Number.isFinite(rec.Cursor.X) &&
+    typeof rec.Cursor.Y === 'number' &&
+    Number.isFinite(rec.Cursor.Y)
+      ? { X: rec.Cursor.X, Y: rec.Cursor.Y }
+      : undefined;
+  const dragPreview = Array.isArray(rec.DragPreview)
+    ? rec.DragPreview.flatMap((entry) => {
+        if (!entry || typeof entry !== 'object') return [];
+        const item = entry as { ID?: unknown; Position?: { X?: unknown; Y?: unknown } };
+        if (
+          typeof item.ID === 'string' &&
+          item.ID.trim().length > 0 &&
+          item.Position &&
+          typeof item.Position === 'object' &&
+          typeof item.Position.X === 'number' &&
+          Number.isFinite(item.Position.X) &&
+          typeof item.Position.Y === 'number' &&
+          Number.isFinite(item.Position.Y)
+        ) {
+          return [{ ID: item.ID, Position: { X: item.Position.X, Y: item.Position.Y } }];
+        }
+        return [];
+      })
+    : undefined;
+  const activeTool = typeof rec.ActiveTool === 'string' && rec.ActiveTool.trim().length > 0 ? rec.ActiveTool.trim() : undefined;
+  const timestampMs = typeof rec.TimestampMs === 'number' && Number.isFinite(rec.TimestampMs) ? rec.TimestampMs : undefined;
+  const sanitized: CollaboratorDiagramPreview = {
+    ...(pageId ? { PageID: pageId } : {}),
+    ...(selectedIds && selectedIds.length > 0 ? { SelectedIDs: selectedIds } : {}),
+    ...(cursor ? { Cursor: cursor } : {}),
+    ...(dragPreview && dragPreview.length > 0 ? { DragPreview: dragPreview } : {}),
+    ...(activeTool ? { ActiveTool: activeTool } : {}),
+    ...(timestampMs !== undefined ? { TimestampMs: timestampMs } : {}),
+  };
+  return Object.keys(sanitized).length > 0 ? sanitized : undefined;
+}
+
 interface RawAwarenessState {
   agentPhase?: CollaboratorPresence['AgentPhase'];
   agentLocation?: CollaboratorAgentLocation;
+  diagramPreview?: RawDiagramPreviewState | null;
   user?: {
     userId?: string | number;
     name?: string;
@@ -306,10 +381,13 @@ export function ExtractCollaboratorsFromAwareness(
     if (u && typeof u.name === 'string') {
       const isAgent = u.isAgent === true;
       const agentLocation = state.agentLocation ?? u.agentLocation;
+      const diagramPreview = sanitizeDiagramPreview(state.diagramPreview);
       const activeBlockId =
         typeof u.activeBlockId === 'string'
           ? u.activeBlockId
-          : DeriveActiveBlockIdFromAgentLocation(agentLocation);
+          : DeriveActiveBlockIdFromAgentLocation(agentLocation) ??
+            diagramPreview?.SelectedIDs?.[0] ??
+            diagramPreview?.PageID;
       result.push({
         ClientID: clientId,
         UserID: String(u.userId ?? clientId),
@@ -334,6 +412,7 @@ export function ExtractCollaboratorsFromAwareness(
         ActionSummary:
           isAgent && typeof u.actionSummary === 'string' ? u.actionSummary : undefined,
         AgentLocation: isAgent ? agentLocation : undefined,
+        ...(diagramPreview ? { DiagramPreview: diagramPreview } : {}),
         TimestampMs: isAgent && typeof u.timestampMs === 'number' ? u.timestampMs : undefined,
       });
     }
@@ -1049,13 +1128,19 @@ export function UpdateWorkbookMetadataInYDoc(
   }, 'local');
 }
 
-/** Reads the current effective document string from `doc` (reconstructing Slides/Sheets CRDTs when present). */
+/** Reads the current effective document string from `doc` (reconstructing Diagram/Slides/Sheets CRDTs when present). */
 export function ReadEffectiveContentFromYDoc(
   doc: Y.Doc,
   seededInDoc: boolean,
   seedFallback = '',
   spreadsheetEngine: SpreadsheetEngine = GetDefaultSpreadsheetEngine(),
 ): string {
+  if (HasDiagramCrdtContent(doc)) {
+    const reconstructedDiagram = ReconstructDiagramJsonFromCrdt(doc);
+    if (reconstructedDiagram) {
+      return reconstructedDiagram;
+    }
+  }
   const deck = ReconstructSlideDeckJsonFromCrdt(doc);
   if (deck) return deck;
   const worksheetsById = doc.getMap<string>('worksheetsById');
@@ -1072,26 +1157,53 @@ export function ReadEffectiveContentFromYDoc(
   return yText;
 }
 
-/** Hydrates a fresh `Y.Doc` from a `'room-reset'` binary base64 Yjs update or plain-text payload. */
-export function HydrateYDocFromRoomResetPayload(doc: Y.Doc, payload: string): boolean {
+/** Hydrates a fresh `Y.Doc` from a `'room-reset'` binary base64 Yjs update or serialized payload. */
+export function HydrateYDocFromRoomResetPayload(
+  doc: Y.Doc,
+  payload: string,
+  roomKind?: CollaborationRoomKind,
+): boolean {
   const binaryBytes = DecodeBase64ToUint8Array(payload);
   let appliedBinary = false;
   if (binaryBytes && binaryBytes.byteLength > 0) {
     try {
       Y.applyUpdate(doc, binaryBytes, 'remote');
-      appliedBinary = HasYDocStructuredContent(doc);
+      appliedBinary =
+        roomKind === 'diagram'
+          ? HasDiagramCrdtContent(doc) && doc.getText('content').length === 0
+          : HasYDocStructuredContent(doc);
     } catch {
       appliedBinary = false;
     }
   }
   if (!appliedBinary && payload.length > 0) {
-    doc.transact(() => {
-      PopulateSlideDeckCrdt(doc, payload);
-      doc.getText('content').insert(0, payload);
-      PopulateSpreadsheetCrdt(doc, payload);
-    }, 'remote');
+    if (roomKind === 'diagram') {
+      PopulateDiagramCrdt(doc, payload, { Origin: 'remote' });
+    } else if (roomKind === 'text') {
+      doc.transact(() => {
+        doc.getText('content').insert(0, payload);
+      }, 'remote');
+    } else if (roomKind === 'deck') {
+      doc.transact(() => {
+        PopulateSlideDeckCrdt(doc, payload);
+        doc.getText('content').insert(0, payload);
+      }, 'remote');
+    } else if (roomKind === 'workbook') {
+      doc.transact(() => {
+        doc.getText('content').insert(0, payload);
+        PopulateSpreadsheetCrdt(doc, payload);
+      }, 'remote');
+    } else if (IsDiagramJsonPayload(payload)) {
+      PopulateDiagramCrdt(doc, payload, { Origin: 'remote' });
+    } else {
+      doc.transact(() => {
+        PopulateSlideDeckCrdt(doc, payload);
+        doc.getText('content').insert(0, payload);
+        PopulateSpreadsheetCrdt(doc, payload);
+      }, 'remote');
+    }
   }
-  return HasYDocStructuredContent(doc);
+  return roomKind === 'diagram' ? HasDiagramCrdtContent(doc) : HasYDocStructuredContent(doc);
 }
 
 /** Reads all raw serialized suggestion entries from `Y.Map('suggestions')`. */
