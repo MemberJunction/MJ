@@ -7,6 +7,8 @@ import {
     EntitySaveOptions,
     type IMetadataProvider,
     LogError,
+    type PostCommitTask,
+    type PostCommitToken,
     ServerOperationScopeManager,
     SimpleEmbeddingResult,
     UserInfo,
@@ -16,6 +18,7 @@ import {
 } from "@memberjunction/core";
 import {
     AI_AGENT_NOTE_CANON_PROMOTION_OPERATION,
+    AI_AGENT_NOTE_PROPOSAL_LINK_OPERATION,
     IsInjectableNoteStatus,
     MJAIAgentNoteEntity,
 } from "@memberjunction/core-entities";
@@ -34,13 +37,39 @@ import {
 
 const AI_AGENT_NOTES_ENTITY_NAME = 'MJ: AI Agent Notes';
 
+/** Returns true only when global `AIEngine.Instance` targets the same database provider as `provider` (Astra R9-H5). */
+function isAIEngineBoundToProvider(provider: IMetadataProvider | undefined): boolean {
+    if (!provider) {
+        return true;
+    }
+    const aiInst = AIEngine.Instance as unknown as {
+        readonly ProviderToUse?: IMetadataProvider | null;
+        readonly Base?: { readonly ProviderToUse?: IMetadataProvider | null };
+    };
+    const bound = aiInst.ProviderToUse ?? aiInst.Base?.ProviderToUse ?? null;
+    if (!bound) {
+        return !provider.InstanceConnectionString?.trim();
+    }
+    if (bound === provider) {
+        return true;
+    }
+    const boundConn = bound.InstanceConnectionString?.trim();
+    const reqConn = provider.InstanceConnectionString?.trim();
+    return Boolean(boundConn && reqConn && boundConn === reqConn);
+}
+
 /**
  * Governed Canon authority columns on `MJ: AI Agent Notes` (D54).
  * Prior to Wave 5's promotion path, `IsCanonical` transitions are permitted ONLY inside
  * {@link AI_AGENT_NOTE_CANON_PROMOTION_OPERATION}, and `CanonApprovedByUserID` / `CanonApprovedAt`
  * are maintained exclusively by the server.
  */
-export const AGENT_NOTE_CANON_GOVERNED_FIELDS = ['IsCanonical', 'CanonApprovedByUserID', 'CanonApprovedAt'] as const;
+export const AGENT_NOTE_CANON_GOVERNED_FIELDS = [
+    'IsCanonical',
+    'CanonApprovedByUserID',
+    'CanonApprovedAt',
+    'OriginProposalID',
+] as const;
 export type AgentNoteCanonGovernedField = (typeof AGENT_NOTE_CANON_GOVERNED_FIELDS)[number];
 
 /**
@@ -84,6 +113,20 @@ function dateToMillis(value: unknown): number | null {
     return null;
 }
 
+interface PostCommitCapableProvider {
+    readonly TransactionDepth?: number;
+    CapturePostCommitToken?: () => PostCommitToken | undefined;
+    RunAfterCommit?: (task: PostCommitTask, description?: string, token?: PostCommitToken) => void;
+}
+
+function asPostCommitProvider(provider: unknown): PostCommitCapableProvider | null {
+    if (!provider || typeof provider !== 'object') {
+        return null;
+    }
+    const candidate = provider as PostCommitCapableProvider;
+    return typeof candidate.RunAfterCommit === 'function' ? candidate : null;
+}
+
 /**
  * True while the current async call chain is inside {@link AI_AGENT_NOTE_CANON_PROMOTION_OPERATION}
  * scoped to `'MJ: AI Agent Notes'` for `user`. Client CRUD boundaries mask every outer scope.
@@ -97,6 +140,34 @@ export function IsInAgentNoteCanonPromotionScope(user: UserInfo | undefined): bo
         AI_AGENT_NOTES_ENTITY_NAME,
         user,
     );
+}
+
+/**
+ * True while the current async call chain is inside {@link AI_AGENT_NOTE_PROPOSAL_LINK_OPERATION}
+ * (or {@link AI_AGENT_NOTE_CANON_PROMOTION_OPERATION}) scoped to `'MJ: AI Agent Notes'` for `user`
+ * and matching `noteId` when the frame specifies a `targetRecordId` (Astra R5-H1 / Opus R5-M6).
+ */
+export function IsInAgentNoteProposalLinkScope(
+    user: UserInfo | undefined,
+    noteId?: string | null,
+): boolean {
+    if (!user) {
+        return false;
+    }
+    const frame = ServerOperationScopeManager.Instance.GetActiveOperationFrame(
+        [AI_AGENT_NOTE_PROPOSAL_LINK_OPERATION, AI_AGENT_NOTE_CANON_PROMOTION_OPERATION],
+        AI_AGENT_NOTES_ENTITY_NAME,
+    );
+    if (!frame) {
+        return false;
+    }
+    if (frame.userId && !UUIDsEqual(frame.userId, user.ID)) {
+        return false;
+    }
+    if (frame.targetRecordId && noteId?.trim() && !UUIDsEqual(frame.targetRecordId, noteId)) {
+        return false;
+    }
+    return true;
 }
 
 /**
@@ -224,6 +295,15 @@ export class MJAIAgentNoteEntityServer extends MJAIAgentNoteEntity {
                     this.GetFieldByName('AgentID')?.Dirty === true ||
                     this.GetFieldByName('Type')?.Dirty === true);
 
+            // Capture post-commit transaction token BEFORE super.Save() so in-memory vector index
+            // mutations are deferred ONLY inside a live DB transaction (Epoch != null / TransactionDepth > 0)
+            // and discarded on rollback (Astra R6-H2 / Astra R7-M3 / Opus R7-L4).
+            const postCommitProvider = asPostCommitProvider(this.ProviderToUse);
+            const postCommitToken = postCommitProvider?.CapturePostCommitToken?.();
+            const deferVectorSync =
+                postCommitProvider !== null &&
+                (postCommitToken?.Epoch != null || (postCommitProvider.TransactionDepth ?? 0) > 0);
+
             // 2. Persist first — only touch the in-memory vector service on a successful save
             //    so a failed DB write doesn't leave the vector store out of sync.
             const saved = await super.Save(options);
@@ -260,36 +340,102 @@ export class MJAIAgentNoteEntityServer extends MJAIAgentNoteEntity {
             //    - Anything else (Revoked/Archived/Pending, or cleared embedding) → drop the vector
             //      entry. The original vector metadata still holds a reference to the stale
             //      entity instance, so leaving it would leak into future retrievals.
-            //
-            //    AIEngine is registered as deferred — if we're saving before its initial
-            //    background load completes, the underlying vector service is null and the
-            //    update would silently no-op. Configure with the saving user/provider if not yet loaded.
-            if (AIEngine.Instance.Loaded === false && typeof AIEngine.Instance.Config === 'function' && this.ContextCurrentUser) {
-                const mdProvider = IsMetadataProvider(this.ProviderToUse) ? this.ProviderToUse : undefined;
-                await AIEngine.Instance.Config(false, this.ContextCurrentUser, mdProvider);
-                if (typeof AIEngine.Instance.RefreshNoteEmbeddings === 'function') {
-                    await AIEngine.Instance.RefreshNoteEmbeddings(this.ContextCurrentUser);
+            //    - Inside an open DB transaction (e.g. Supersede Notes settlement), defer until
+            //      outermost commit via RunAfterCommit so a rolled-back transaction never leaves
+            //      uncommitted notes in AIEngine's singleton vector store (Astra R6-H2).
+            const savedId = this.ID;
+            const savedStatus = this.Status;
+            const hasSavedEmbedding = Boolean(this.EmbeddingVectorBinary || this.EmbeddingVector);
+            const savedUser = this.ContextCurrentUser;
+            const mdProvider = IsMetadataProvider(this.ProviderToUse) ? this.ProviderToUse : undefined;
+            // Astra R7-M3 / Opus R8-M5 / Astra R9-H6: Full detached snapshot carrying EntityInfo and
+            // all canonical/scope/author fields for non-reloading test stubs only; whenever the
+            // provider supports reloading, a failed or missing reload evicts instead of indexing fallback state.
+            const savedNoteSnapshot = Object.freeze({
+                EntityInfo: this.EntityInfo,
+                ID: this.ID,
+                AgentID: this.AgentID,
+                UserID: this.UserID,
+                CompanyID: this.CompanyID,
+                PrimaryScopeEntityID: this.PrimaryScopeEntityID,
+                PrimaryScopeRecordID: this.PrimaryScopeRecordID,
+                SecondaryScopes: this.SecondaryScopes,
+                OriginProposalID: this.OriginProposalID,
+                IsCanonical: this.IsCanonical,
+                CanonApprovedByUserID: this.CanonApprovedByUserID,
+                CanonApprovedAt: this.CanonApprovedAt,
+                Type: this.Type,
+                Note: this.Note,
+                Status: this.Status,
+                EmbeddingModelID: this.EmbeddingModelID,
+                EmbeddingVector: this.EmbeddingVector,
+                EmbeddingVectorBinary: this.EmbeddingVectorBinary,
+            }) as unknown as MJAIAgentNoteEntity;
+            const syncVectorIndex = async (): Promise<void> => {
+                // Astra R9-H5: Never mutate global AIEngine.Instance's vector index from a different DB provider.
+                if (mdProvider && !isAIEngineBoundToProvider(mdProvider)) {
+                    return;
                 }
-            } else {
-                await AIEngine.Instance.EnsureLoaded();
-            }
-            if (IsInjectableNoteStatus(this.Status) && (this.EmbeddingVectorBinary || this.EmbeddingVector)) {
-                try {
-                    AIEngine.Instance.AddOrUpdateSingleNoteEmbedding(this);
-                } catch (vecErr: unknown) {
-                    const msg = vecErr instanceof Error ? vecErr.message : String(vecErr);
-                    if (
-                        msg.includes('note vector service not initialized') &&
-                        typeof AIEngine.Instance.RefreshNoteEmbeddings === 'function'
-                    ) {
-                        await AIEngine.Instance.RefreshNoteEmbeddings(this.ContextCurrentUser);
-                        AIEngine.Instance.AddOrUpdateSingleNoteEmbedding(this);
-                    } else {
-                        throw vecErr;
+                if (AIEngine.Instance.Loaded === false && typeof AIEngine.Instance.Config === 'function' && savedUser) {
+                    await AIEngine.Instance.Config(false, savedUser, mdProvider);
+                    if (mdProvider && !isAIEngineBoundToProvider(mdProvider)) {
+                        return;
+                    }
+                    if (typeof AIEngine.Instance.RefreshNoteEmbeddings === 'function') {
+                        await AIEngine.Instance.RefreshNoteEmbeddings(savedUser);
+                    }
+                } else {
+                    await AIEngine.Instance.EnsureLoaded();
+                    if (mdProvider && !isAIEngineBoundToProvider(mdProvider)) {
+                        return;
                     }
                 }
+                let noteToIndex: MJAIAgentNoteEntity | null = deferVectorSync ? savedNoteSnapshot : this;
+                let effectiveStatus = savedStatus;
+                let effectiveHasEmbedding = hasSavedEmbedding;
+                if (deferVectorSync && mdProvider && typeof mdProvider.GetEntityObject === 'function' && savedId) {
+                    try {
+                        const committed = await mdProvider.GetEntityObject<MJAIAgentNoteEntity>(AI_AGENT_NOTES_ENTITY_NAME, savedUser);
+                        if (committed && (await committed.InnerLoad(CompositeKey.FromID(savedId)))) { // first-pk-ok: MJ: AI Agent Notes single PK ID
+                            noteToIndex = committed;
+                            effectiveStatus = committed.Status;
+                            effectiveHasEmbedding = Boolean(committed.EmbeddingVectorBinary || committed.EmbeddingVector);
+                        } else {
+                            // Astra R9-H6: Row was deleted concurrently or not visible after commit — evict rather than reintroducing stale data.
+                            noteToIndex = null;
+                        }
+                    } catch {
+                        // Astra R9-H6: Reload failed — evict rather than indexing a plain snapshot that could bypass EntityInfo field security.
+                        noteToIndex = null;
+                    }
+                }
+                if (noteToIndex && IsInjectableNoteStatus(effectiveStatus) && effectiveHasEmbedding) {
+                    try {
+                        AIEngine.Instance.AddOrUpdateSingleNoteEmbedding(noteToIndex);
+                    } catch (vecErr: unknown) {
+                        const msg = vecErr instanceof Error ? vecErr.message : String(vecErr);
+                        if (
+                            msg.includes('note vector service not initialized') &&
+                            typeof AIEngine.Instance.RefreshNoteEmbeddings === 'function'
+                        ) {
+                            await AIEngine.Instance.RefreshNoteEmbeddings(savedUser);
+                            AIEngine.Instance.AddOrUpdateSingleNoteEmbedding(noteToIndex);
+                        } else {
+                            throw vecErr;
+                        }
+                    }
+                } else {
+                    AIEngine.Instance.RemoveSingleNoteEmbedding(savedId);
+                }
+            };
+            if (deferVectorSync && postCommitProvider?.RunAfterCommit) {
+                postCommitProvider.RunAfterCommit(
+                    syncVectorIndex,
+                    `MJAIAgentNoteEntityServer.SyncNoteEmbedding(${savedId})`,
+                    postCommitToken,
+                );
             } else {
-                AIEngine.Instance.RemoveSingleNoteEmbedding(this.ID);
+                await syncVectorIndex();
             }
             return true;
         } catch (e) {
@@ -303,10 +449,32 @@ export class MJAIAgentNoteEntityServer extends MJAIAgentNoteEntity {
         if (!this.enforceDeleteOwnership()) {
             return false;
         }
+        const postCommitProvider = asPostCommitProvider(this.ProviderToUse);
+        const postCommitToken = postCommitProvider?.CapturePostCommitToken?.();
+        const deferVectorSync =
+            postCommitProvider !== null &&
+            (postCommitToken?.Epoch != null || (postCommitProvider.TransactionDepth ?? 0) > 0);
         const id = this.ID;
+        const mdProvider = IsMetadataProvider(this.ProviderToUse) ? this.ProviderToUse : undefined;
         const deleted = await super.Delete(options);
         if (deleted && id) {
-            AIEngine.Instance.RemoveSingleNoteEmbedding(id);
+            const removeFromVectorIndex = (): void => {
+                if (mdProvider && !isAIEngineBoundToProvider(mdProvider)) {
+                    return;
+                }
+                AIEngine.Instance.RemoveSingleNoteEmbedding(id);
+            };
+            if (deferVectorSync && postCommitProvider?.RunAfterCommit) {
+                postCommitProvider.RunAfterCommit(
+                    async () => {
+                        removeFromVectorIndex();
+                    },
+                    `MJAIAgentNoteEntityServer.RemoveNoteEmbedding(${id})`,
+                    postCommitToken,
+                );
+            } else {
+                removeFromVectorIndex();
+            }
         }
         return deleted;
     }
@@ -351,6 +519,26 @@ export class MJAIAgentNoteEntityServer extends MJAIAgentNoteEntity {
             }
             return true;
         }
+        // Astra R14-H7: Refuse direct deletion of unsettled proposal-owned Pending or Provisional notes
+        // outside an authorized server proposal settlement/withdrawal scope (even for Owners/Admins).
+        const originField = this.GetFieldByName('OriginProposalID');
+        const oldOrigin =
+            !originField?.NotLoaded && typeof originField?.OldValue === 'string' && originField.OldValue.trim().length > 0
+                ? originField.OldValue.trim()
+                : null;
+        const effectiveOrigin = oldOrigin ?? (this.OriginProposalID?.trim() || null);
+        const prevStatus = this.previousStatus() ?? this.Status;
+        const isUnsettledProposalNote =
+            Boolean(effectiveOrigin) && (prevStatus === 'Pending' || prevStatus === 'Provisional');
+        if (
+            (isUnsettledProposalNote || (originField?.NotLoaded && (prevStatus === 'Pending' || prevStatus === 'Provisional'))) &&
+            !IsInAgentNoteProposalLinkScope(user, this.ID)
+        ) {
+            return this.refuseOperation(
+                'delete',
+                'Proposal-owned Pending or Provisional MJ: AI Agent Notes cannot be deleted directly; settle or withdraw the owning learning-cycle proposal instead.',
+            );
+        }
         if (IsAIAgentNoteSecurityExemptUser(user)) {
             return true;
         }
@@ -368,10 +556,20 @@ export class MJAIAgentNoteEntityServer extends MJAIAgentNoteEntity {
         if (IsSetByTransactionVariable(this, [...AGENT_NOTE_CANON_GOVERNED_FIELDS])) {
             return new ValidationErrorInfo(
                 'IsCanonical',
-                'IsCanonical, CanonApprovedByUserID, and CanonApprovedAt are server-governed Canon fields and cannot be bound via transaction variables.',
+                'IsCanonical, CanonApprovedByUserID, CanonApprovedAt, and OriginProposalID are server-governed Canon fields and cannot be bound via transaction variables.',
                 this.IsCanonical,
                 ValidationErrorType.Failure,
             );
+        }
+
+        const originProposalErr = this.evaluateOriginProposalIdError();
+        if (originProposalErr) {
+            return originProposalErr;
+        }
+
+        const proposalDraftErr = this.evaluateProposalOwnedDraftMutationError();
+        if (proposalDraftErr) {
+            return proposalDraftErr;
         }
 
         const stampError = this.evaluateClientCanonStampError();
@@ -399,6 +597,140 @@ export class MJAIAgentNoteEntityServer extends MJAIAgentNoteEntity {
             }
         }
 
+        return null;
+    }
+
+    private evaluateOriginProposalIdError(): ValidationErrorInfo | null {
+        const nextOrigin = this.OriginProposalID?.trim() || null;
+        const field = this.GetFieldByName('OriginProposalID');
+        if (!this.IsSaved) {
+            if (nextOrigin !== null || (field?.Dirty && nextOrigin !== null)) {
+                if (!IsInAgentNoteProposalLinkScope(this.ContextCurrentUser, this.ID)) {
+                    return new ValidationErrorInfo(
+                        'OriginProposalID',
+                        '"OriginProposalID" on MJ: AI Agent Notes is a server-managed proposal ownership link and cannot be set directly by a client.',
+                        this.OriginProposalID,
+                        ValidationErrorType.Failure,
+                    );
+                }
+            }
+            return null;
+        }
+
+        if (field?.NotLoaded) {
+            if (nextOrigin !== null || field.Dirty) {
+                return new ValidationErrorInfo(
+                    'OriginProposalID',
+                    '"OriginProposalID" on MJ: AI Agent Notes cannot be modified when its stored value was not loaded.',
+                    this.OriginProposalID,
+                    ValidationErrorType.Failure,
+                );
+            }
+            return null;
+        }
+
+        const oldOrigin =
+            typeof field?.OldValue === 'string' && field.OldValue.trim().length > 0
+                ? field.OldValue.trim()
+                : null;
+        const changed =
+            (oldOrigin === null) !== (nextOrigin === null) ||
+            (oldOrigin !== null && nextOrigin !== null && !UUIDsEqual(oldOrigin, nextOrigin));
+        if (!changed) {
+            return null;
+        }
+        if (oldOrigin !== null) {
+            return new ValidationErrorInfo(
+                'OriginProposalID',
+                '"OriginProposalID" on MJ: AI Agent Notes is immutable once linked to a proposal and cannot be overwritten or cleared.',
+                this.OriginProposalID,
+                ValidationErrorType.Failure,
+            );
+        }
+        if (!IsInAgentNoteProposalLinkScope(this.ContextCurrentUser, this.ID)) {
+            return new ValidationErrorInfo(
+                'OriginProposalID',
+                '"OriginProposalID" on MJ: AI Agent Notes is a server-managed proposal ownership link and may only be stamped inside an authorized server proposal scope.',
+                this.OriginProposalID,
+                ValidationErrorType.Failure,
+            );
+        }
+        return null;
+    }
+
+    /**
+     * Guards proposal-owned `Pending` draft notes against unauthorized direct activation,
+     * status mutation, or content tampering outside an authorized server settlement /
+     * withdrawal scope (Astra R6-H1 / Opus R6-M5 / Astra R7-M2 / Opus R7-L12).
+     */
+    private evaluateProposalOwnedDraftMutationError(): ValidationErrorInfo | null {
+        if (!this.IsSaved) {
+            return null;
+        }
+        const originField = this.GetFieldByName('OriginProposalID');
+        const statusField = this.GetFieldByName('Status');
+        const oldOrigin =
+            !originField?.NotLoaded && typeof originField?.OldValue === 'string' && originField.OldValue.trim().length > 0
+                ? originField.OldValue.trim()
+                : null;
+        const effectiveOrigin = oldOrigin ?? (this.OriginProposalID?.trim() || null);
+        const prevStatus = this.previousStatus();
+        const statusChanged =
+            statusField?.Dirty === true ||
+            IsSetByTransactionVariable(this, ['Status']) ||
+            (prevStatus !== null && prevStatus !== this.Status);
+        const hasMaterialChanges = this.hasMaterialCanonFieldChanges();
+
+        // Astra R7-M2: Fail closed if OriginProposalID was not loaded while Status OR any material
+        // note field is changing (partial projections cannot bypass proposal-owned draft protection).
+        if (originField?.NotLoaded && (statusChanged || hasMaterialChanges)) {
+            if (!IsInAgentNoteProposalLinkScope(this.ContextCurrentUser, this.ID)) {
+                return new ValidationErrorInfo(
+                    statusChanged ? 'Status' : 'Note',
+                    'Cannot modify Status or material content on MJ: AI Agent Notes when OriginProposalID was not loaded outside an authorized server proposal scope.',
+                    statusChanged ? this.Status : this.Note,
+                    ValidationErrorType.Failure,
+                );
+            }
+            return null;
+        }
+
+        if (!effectiveOrigin) {
+            return null;
+        }
+
+        // Astra R7-M2 / R14-H7 / Opus R15-M11: Protect EVERY unsettled proposal-owned note (Pending
+        // OR Provisional) against direct activation/transition/material edits AND prevent direct
+        // resurrection of Archived/Revoked proposal-owned notes back to Active/Provisional outside
+        // an authorized server proposal settlement/withdrawal scope.
+        const unknownPriorStatus = statusField?.NotLoaded === true || prevStatus === null;
+        const wasUnsettledProposalNote = prevStatus === 'Pending' || prevStatus === 'Provisional';
+        const enteringUnsettledProposalNote =
+            (this.Status === 'Pending' || this.Status === 'Provisional') && prevStatus !== this.Status;
+        const resurrectingRetiredProposalNote =
+            (prevStatus === 'Archived' || prevStatus === 'Revoked') &&
+            (this.Status === 'Active' || this.Status === 'Provisional');
+        const mutatingUnsettledStatusOrContent =
+            wasUnsettledProposalNote && (statusChanged || hasMaterialChanges);
+        const unknownStatusMutation = unknownPriorStatus && (statusChanged || hasMaterialChanges);
+
+        if (
+            mutatingUnsettledStatusOrContent ||
+            enteringUnsettledProposalNote ||
+            resurrectingRetiredProposalNote ||
+            unknownStatusMutation
+        ) {
+            if (!IsInAgentNoteProposalLinkScope(this.ContextCurrentUser, this.ID)) {
+                return new ValidationErrorInfo(
+                    'Status',
+                    resurrectingRetiredProposalNote
+                        ? 'Archived or Revoked proposal-owned MJ: AI Agent Notes cannot be reactivated directly; settle a new learning-cycle proposal instead.'
+                        : 'Proposal-owned Pending or Provisional MJ: AI Agent Notes cannot be activated, transitioned, or edited directly; settle or withdraw the owning learning-cycle proposal instead.',
+                    this.Status,
+                    ValidationErrorType.Failure,
+                );
+            }
+        }
         return null;
     }
 

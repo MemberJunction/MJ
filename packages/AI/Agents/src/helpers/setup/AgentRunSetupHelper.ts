@@ -31,6 +31,7 @@ import { Metadata, type IMetadataProvider, type UserInfo } from '@memberjunction
 import { ConversationEngine } from '@memberjunction/core-entities';
 import { CleanAndParseJSON, RegisterClass } from '@memberjunction/global';
 import { ActiveRunGovernanceRegistry } from '../../ActiveRunGovernanceRegistry';
+import { AssertSameDatabaseForAgentExecution } from '../../learning/CanonProviderCatalogCache';
 import { InitializeMemoryToolManagerForRun } from '../../MemoryToolManager';
 import { AgentDataPreloader } from '../../AgentDataPreloader';
 import { AgentRunWatchdog } from '../../agent-run-watchdog';
@@ -42,6 +43,7 @@ import { OpeningRequestText } from '../../catalog-narrowing';
 import { IsOpeningTurn } from '../../decision-discovery';
 import { DEFAULT_AGENT_HELPER_KEY } from '../AgentHelperResolver';
 import type { AgentRunContext } from '../AgentRunContext';
+import { EvaluateContextPayloadGuardrail } from '../limits/PayloadGuardrailHelper';
 import { AgentLivenessWatchdog } from '../limits/AgentLivenessWatchdog';
 import { AgentRunFinalizationHelper } from './AgentRunFinalizationHelper';
 import { AgentRunInitializationHelper } from './AgentRunInitializationHelper';
@@ -242,7 +244,11 @@ export class AgentRunSetupHelper extends BaseAgentRunSetupHelper {
                 ? Math.min(baseOuterCeilingMs, Math.max(1, workflowRemainingMs))
                 : baseOuterCeilingMs;
         const upstreamToken = params.cancellationToken;
-        const budgetAbortSignal = ctx.Hooks.HasExplicitWorkflowBudgetCaps(params)
+        const initGuard = EvaluateContextPayloadGuardrail(ctx, params, params.payload);
+        if (initGuard.Exceeded) {
+            return ctx.Hooks.CreateFailureResult(initGuard.Reason ?? 'Maximum payload size limit exceeded', params.contextUser) as Promise<ExecuteAgentResult<R>>;
+        }
+        const budgetAbortSignal = (ctx.Hooks.HasExplicitWorkflowBudgetCaps(params) || treeBudget.maxTreePayloadBytes !== undefined)
             ? treeBudget.abortController?.signal
             : undefined;
         const timeoutController = new AbortController();
@@ -374,6 +380,8 @@ export class AgentRunSetupHelper extends BaseAgentRunSetupHelper {
                 },
             });
 
+            // Opus R15 / Astra R15: Refuse cross-database agent execution fail-closed before Phase 1 ACL/RAG/memory.
+            AssertSameDatabaseForAgentExecution(wrappedParams.provider ?? ctx.ProviderToUse ?? ctx.ActiveProvider, 'AgentRunSetupHelper');
             // PHASE 1 (parallel): Permission check + Engine init + AgentRun creation
             const [canRun] = await Promise.all([
                 AIAgentPermissionHelper.HasPermission(params.agent.ID, params.contextUser, 'run'),

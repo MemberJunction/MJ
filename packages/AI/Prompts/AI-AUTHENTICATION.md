@@ -164,46 +164,36 @@ For AWS Bedrock:
 
 ## How Credentials Flow to Providers
 
-When a credential is resolved, its `Values` field (a JSON object) is stringified and passed to the provider constructor:
+When a credential is resolved, its decrypted `Values` map is formatted via `FormatCredentialValuesForAIDriver()` before being passed to the provider constructor:
+- Single-field `API Key` credentials (`{"apiKey": "..."}`) unwrap to the raw API key string (unless the value itself starts with `'{'`), matching `AI_VENDOR_API_KEY__*` so standard SDK drivers (`OpenAILLM`, `AnthropicLLM`, `GeminiLLM`, `GeminiEmbedding`, `VertexLLM` / `GeminiEnterpriseRealtime` global API-key mode, etc.) work out of the box.
+- Multi-field credentials (e.g., `Google Cloud Platform` / Vertex AI service accounts, `AWS IAM`, `Azure Service Principal`, or `API Key with Endpoint` with a non-empty `endpoint`) stay JSON-encoded so multi-field drivers can parse every field.
 
 ```typescript
-// Resolution in AIPromptRunner
+// Resolution in PlatformCredentialResolver / BaseModelRunner / AIEngine
 const credentialValues = await CredentialEngine.Instance.getCredential(
-    credentialTypeName,
+    credential.Name,
     { credentialId, contextUser, subsystem: 'AIPromptRunner' }
 );
 
-// Passed as JSON string to constructor
-const apiKeyOrConfig = JSON.stringify(credentialValues.values);
+// Bare API key for single-field { apiKey }, JSON string for multi-field credentials
+const apiKeyOrConfig = FormatCredentialValuesForAIDriver(credentialValues.values);
 const llm = ClassFactory.CreateInstance<BaseLLM>(BaseLLM, driverClass, apiKeyOrConfig);
 ```
 
-Provider implementations handle parsing:
+Provider implementations:
 
 ```typescript
-// Simple provider (OpenAI, Anthropic)
+// Simple single-key provider (OpenAI, Anthropic, Gemini) — receives the raw API key string directly
 constructor(apiKey: string) {
     super(apiKey);
-    // Try to parse as JSON first, fall back to raw string
-    let key = apiKey;
-    try {
-        const config = JSON.parse(apiKey);
-        key = config.apiKey || apiKey;
-    } catch {
-        // Not JSON, use as-is (legacy format)
-    }
-    this._client = new OpenAI({ apiKey: key });
+    this._client = new OpenAI({ apiKey });
 }
 
-// Complex provider (Azure OpenAI)
+// Multi-field provider (Vertex AI, OpenAICompatibleLLM with endpoint, etc.) — parses JSON when needed
 constructor(apiKey: string) {
     super(apiKey);
     const config = JSON.parse(apiKey);
-    this._client = new AzureOpenAI({
-        apiKey: config.apiKey,
-        endpoint: config.endpoint,
-        deploymentName: config.deploymentId
-    });
+    // ...
 }
 ```
 

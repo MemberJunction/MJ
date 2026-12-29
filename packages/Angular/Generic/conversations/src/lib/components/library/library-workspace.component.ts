@@ -40,6 +40,7 @@ import {
   ArtifactIconService,
   ArtifactViewerPanelComponent,
   type ArtifactVersionSavedEvent,
+  type NavigationRequest,
 } from '@memberjunction/ng-artifacts';
 import { MintMediaAccessUrl } from '@memberjunction/ng-media-player';
 import { MJNotificationService } from '@memberjunction/ng-notifications';
@@ -1134,6 +1135,18 @@ export class LibraryWorkspaceComponent extends BaseAngularComponent implements O
 
   public async OnArtifactCreated(result: CreatedLibraryArtifactResult): Promise<void> {
     this.IsCreateDialogOpen = false;
+    if (result.OpenInVideoStudio) {
+      await this.ReloadWorkspaceData();
+      this.OnViewerNavigationRequest({
+        appName: 'Media Studio',
+        navItemName: 'Productions',
+        queryParams: {
+          production: result.Artifact.ID,
+          produce: '1',
+        },
+      });
+      return;
+    }
     this.OpenArtifactStudio(result.Artifact.ID, {
       fullCanvas: true,
     });
@@ -1627,6 +1640,13 @@ export class LibraryWorkspaceComponent extends BaseAngularComponent implements O
       ConversationId: event.id,
       ArtifactId: event.artifactId,
       VersionNumber: event.versionNumber,
+    });
+  }
+
+  public OnViewerNavigationRequest(event: NavigationRequest): void {
+    this.HostNavigate.emit({
+      Kind: 'navigation-request',
+      NavigationRequest: event,
     });
   }
 
@@ -2936,7 +2956,19 @@ export class LibraryWorkspaceComponent extends BaseAngularComponent implements O
     if (lowerName === 'sql' || driverClass === 'DataArtifactViewerPlugin') {
       return { Category: 'queries', Badge: lowerName === 'sql' ? 'SQL Query' : 'Data' };
     }
-    if (contentMode === 'File' || driverClass.includes('Pdf') || driverClass.includes('Docx') || driverClass.includes('Image') || driverClass.includes('Video') || driverClass.includes('Audio')) {
+    if (
+      contentMode === 'File' ||
+      driverClass === 'MediaStudioViewerPlugin' ||
+      driverClass.includes('Pdf') ||
+      driverClass.includes('Docx') ||
+      driverClass.includes('Image') ||
+      driverClass.includes('Video') ||
+      driverClass.includes('Audio') ||
+      lowerName === 'media' ||
+      lowerName === 'image production' ||
+      lowerName === 'video production' ||
+      lowerName === 'audio production'
+    ) {
       return { Category: 'files', Badge: typeName };
     }
     return { Category: 'documents', Badge: typeName };

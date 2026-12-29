@@ -62,7 +62,7 @@ export abstract class BaseAgentContextBase extends BaseAgentDeprecatedDelegates 
     public abstract PromoteMediaOutputs(mediaOutputs: MediaOutput[]): void;
     protected abstract filterAvailableSkills(skills: MJAISkillEntity[], purpose: SkillAvailabilityPurpose, agent: MJAIAgentEntityExtended, contextUser?: UserInfo): Promise<MJAISkillEntity[]>;
     protected abstract checkExecutionGuardrails<P>(params: ExecuteAgentParams, nextStep: BaseAgentNextStep<P>, currentPayload: P, agentRun: MJAIAgentRunEntityExtended, currentStep: MJAIAgentRunStepEntityExtended): Promise<BaseAgentNextStep<P>>;
-    protected abstract hasExceededAgentRunGuardrails(params: ExecuteAgentParams, agentRun: MJAIAgentRunEntityExtended): Promise<GuardrailVerdict>;
+    protected abstract hasExceededAgentRunGuardrails(params: ExecuteAgentParams, agentRun: MJAIAgentRunEntityExtended, currentPayload?: unknown): Promise<GuardrailVerdict>;
     protected abstract incrementExecutionCount(itemId: string): void;
     protected abstract mapWithConcurrency<T, R>(items: T[], limit: number, worker: (item: T, index: number) => Promise<R>): Promise<R[]>;
     protected abstract contentToString(content: ChatMessageContent): string;
@@ -204,7 +204,7 @@ export abstract class BaseAgentContextBase extends BaseAgentDeprecatedDelegates 
             NotifyDroppedSkillRequests: (droppedIds, params) => self.notifyDroppedSkillRequests(droppedIds, params),
             ActivateRequestedSkills: (newlyActivated, params) => self.activateRequestedSkills(newlyActivated, params),
             MergeSkillIDs: (explicit, persisted) => self.mergeSkillIDs(explicit, persisted),
-            HasExceededAgentRunGuardrails: (params, agentRun) => self.hasExceededAgentRunGuardrails(params, agentRun),
+            HasExceededAgentRunGuardrails: (params, agentRun, currentPayload) => self.hasExceededAgentRunGuardrails(params, agentRun, currentPayload),
             CheckTreeBudgetLimit: (params) => self.checkTreeBudgetLimit(params),
             GetActionExecutionCount: (agentRunId, actionId) => self.getActionExecutionCount(agentRunId, actionId),
             GetSubAgentExecutionCount: (agentRunId, subAgentId) => self.getSubAgentExecutionCount(agentRunId, subAgentId),

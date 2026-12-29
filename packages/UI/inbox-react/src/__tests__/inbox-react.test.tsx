@@ -228,4 +228,117 @@ describe('@memberjunction/inbox-react (L1R wrappers over @memberjunction/inbox-c
     expect(getByTestId('inbox-inspector').hidden).toBe(false);
     expect(change).toHaveBeenCalledTimes(2);
   });
+
+  it('supports Wave 3.5 L1R parity: full-width preview expand/Esc collapse, inline Queued Undo, and deep-link scrollIntoView', () => {
+    const scrollSpy = vi.fn();
+    HTMLElement.prototype.scrollIntoView = scrollSpy;
+    const cancelSpy = vi.fn(async () => true);
+
+    const data = makeData();
+    data.Threads[0]!.Messages[0]!.Attachments = [
+      {
+        ID: 'att-react-1',
+        FileName: 'icf-brief.txt',
+        ContentType: 'text/plain',
+        SizeBytes: 32,
+        ContentBase64: Buffer.from('ICF React parity preview content', 'utf8').toString('base64'),
+      },
+    ];
+    data.Threads[0]!.Messages.push({
+      ID: 'm-queued-react',
+      ThreadID: 't-1',
+      MessageKind: 'Reply',
+      Direction: 'Outbound',
+      SenderName: 'User',
+      SenderAddress: 'user@acme.internal',
+      Recipients: [{ Name: 'Maya Chen', Address: 'maya@acme.internal', Role: 'To', IsExternal: false }],
+      Subject: 'Re: Board Packet Review',
+      BodyPlainText: 'Queued reply in React L1R',
+      SentOrReceivedAt: '2026-12-25T09:05:00.000Z',
+      IsExternalAudience: false,
+      OutboxState: 'Queued',
+    });
+    data.InitialThreadID = 't-1';
+
+    const { container, getByTestId } = render(
+      <MJInboxWorkspace Data={data} Callbacks={{ OnCancelUndoOutbox: cancelSpy }} />,
+    );
+
+    // Deep-link initial thread auto-scrolled & highlighted
+    expect(scrollSpy).toHaveBeenCalledWith({ block: 'center', behavior: 'smooth' });
+
+    // Inline Queued [Undo] button cancels cleanly
+    const inlineUndo = getByTestId('inbox-queued-undo-m-queued-react');
+    fireEvent.click(inlineUndo);
+    expect(cancelSpy).toHaveBeenCalledWith('m-queued-react');
+
+    // Expand first message (older message in 2-message email thread) -> open attachment preview -> expand to full width -> Esc collapses back to split view
+    const collapsedBar = container.querySelector<HTMLButtonElement>('[data-testid="inbox-msg-collapsed-m-1"]');
+    if (collapsedBar) {
+      fireEvent.click(collapsedBar);
+    }
+    const attCard = container.querySelector<HTMLButtonElement>('.mj-inbox-att-doc-card');
+    expect(attCard).not.toBeNull();
+    fireEvent.click(attCard!);
+    const expandBtn = getByTestId('inbox-att-preview-expand');
+    fireEvent.click(expandBtn);
+    expect(container.querySelector<HTMLElement>('.mj-inbox-att-preview-host')?.dataset['expanded']).toBe('true');
+    expect(container.querySelector<HTMLElement>('.mj-inbox-reader-pane')?.hidden).toBe(true);
+
+    fireEvent.keyDown(document, { key: 'Escape' });
+    expect(container.querySelector<HTMLElement>('.mj-inbox-att-preview-host')?.dataset['expanded']).toBe('false');
+    expect(container.querySelector<HTMLElement>('.mj-inbox-reader-pane')?.hidden).toBe(false);
+  });
+
+  it('renders sleek paperclip badge strictly when AttachmentCount > 0 and supports built-in Attachments view in React L1R', () => {
+    const data = makeData();
+    const withAtt = {
+      ...data.Threads[0]!,
+      ID: 't-att-2',
+      Subject: 'ICF Grant Audit Pack',
+      AttachmentCount: 2,
+    };
+    const withoutAtt = {
+      ...data.Threads[0]!,
+      ID: 't-no-att',
+      Subject: 'ICF Quick Check-In',
+      AttachmentCount: 0,
+      Messages: [
+        {
+          ...data.Threads[0]!.Messages[0]!,
+          ID: 'm-no-att',
+          ThreadID: 't-no-att',
+          Attachments: [],
+        },
+      ],
+    };
+    data.Threads = [withAtt, withoutAtt];
+    data.ViewCounts = {
+      Inbox: 18,
+      NeedsReply: 4,
+      Starred: 2,
+      Snoozed: 1,
+      Archive: 9,
+      Sent: 6,
+      Attachments: 3,
+    };
+
+    const { container, getByTestId } = render(<MJInboxWorkspace Data={data} />);
+
+    // Paperclip badge present with exact count on thread with attachments, strictly hidden on 0-attachment thread
+    const badge = getByTestId('inbox-thread-attachment-badge-t-att-2');
+    expect(badge.textContent?.trim()).toBe('2');
+    expect(badge.querySelector('i.fa-paperclip')).not.toBeNull();
+    expect(container.querySelector('[data-testid="inbox-thread-attachment-badge-t-no-att"]')).toBeNull();
+
+    // Built-in Attachments view present in left rail with independent authoritative count
+    const attachmentsNav = getByTestId('inbox-view-attachments');
+    expect(attachmentsNav.querySelector('.mj-inbox-rail-count')?.textContent).toBe('3');
+
+    // Switching to Attachments filters to attachment threads and preserves Inbox count (18)
+    fireEvent.click(attachmentsNav);
+    expect(container.querySelector('[data-testid="inbox-thread-row-t-att-2"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="inbox-thread-row-t-no-att"]')).toBeNull();
+    expect(getByTestId('inbox-view-inbox').querySelector('.mj-inbox-rail-count')?.textContent).toBe('18');
+  });
 });

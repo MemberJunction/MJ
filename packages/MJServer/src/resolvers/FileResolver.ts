@@ -50,7 +50,7 @@ import { CreateMJFileInput, MJFileResolver as FileResolverBase, MJFile_, UpdateM
 import { FieldMapper } from '@memberjunction/graphql-dataprovider';
 import { GetReadOnlyProvider } from '../util.js';
 import { ProjectEntityObjectForCaller, ProjectableEntityObject } from '../generic/fieldSecurityTransport.js';
-import { MediaAccessKeyManager } from '../rest/MediaAccessKeys.js';
+import { ExtractMediaAccessSessionContext, MediaAccessKeyManager } from '../rest/MediaAccessKeys.js';
 import { UploadTokenManager } from '../rest/UploadTokenManager.js';
 import { DeriveSidecarPath, ParsePeaksSidecar } from './peaksSidecar.js';
 import { ApiRoute } from '../apiRoot.js';
@@ -466,6 +466,9 @@ export class FileResolver extends FileResolverBase {
       const provider = GetReadOnlyProvider(context.providers, { allowFallbackToReadWrite: true });
       const contextUser = this.GetUserFromPayload(context.userPayload);
 
+      if (contextUser.IsMagicLinkAnonymous && contextUser.MagicLinkScope?.ResourceType === 'Artifacts') {
+        return { Success: false, ErrorMessage: 'Use the guest share media grant.' };
+      }
       // Permission gate: load the file under the USER's context. A failed load means the file
       // does not exist OR the user lacks read access under MJ row-level security.
       const fileEntity = await provider.GetEntityObject<MJFileEntity>('MJ: Files', contextUser);
@@ -477,8 +480,11 @@ export class FileResolver extends FileResolverBase {
       // the account the row's provider resolves to and every row tracking the object (throws — caught below).
       const resolved = await this.assertFileObjectAccess(fileEntity, 'Read', contextUser, provider);
 
-      // Access authorized — mint the capability token.
-      const { Token, ExpiresAt } = MediaAccessKeyManager.Instance.Sign(fileId, contextUser.ID);
+      // Access authorized — mint the capability token, preserving any per-session principal context
+      // (synthesized anonymous guest roles, MagicLinkScope, widget/tenant/API-key scope) so
+      // GET /media/:fileId reconstructs the identical principal on initial and 60s re-checks.
+      const sessionContext = ExtractMediaAccessSessionContext(contextUser);
+      const { Token, ExpiresAt } = MediaAccessKeyManager.Instance.Sign(fileId, contextUser.ID, undefined, sessionContext);
       const fileNameSuffix = fileEntity.Name ? `/${encodeURIComponent(fileEntity.Name)}` : '';
       const url = ApiRoute(`/media/${encodeURIComponent(fileId)}${fileNameSuffix}?token=${encodeURIComponent(Token)}`, { absolute: true });
 

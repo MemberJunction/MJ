@@ -1,3 +1,4 @@
+import type { SemanticSpanConfiguration, SemanticSpanMetadataV1 } from './semantic-span-types.js';
 import { EscapeSQLString, MJGlobal, RegisterClass, RequiresSubclass, UUIDsEqual } from '@memberjunction/global';
 import {
   CompositeKey,
@@ -13,6 +14,7 @@ import type { InboxPrincipalContext } from './base-agent-extension.js';
  * Candidate inline entity link returned by a {@link BaseInboxEntityResolver}.
  */
 export interface InlineEntityLinkDraft {
+  SemanticSpan?: SemanticSpanMetadataV1;
   TargetEntityID: string;
   TargetEntityName: string;
   TargetRecordID: string;
@@ -376,6 +378,7 @@ export abstract class BaseInboxEntityResolver {
     targets?: ReadonlyArray<DeterministicEntityTarget>,
     batchCache?: DeterministicT0BatchCache,
     sender?: InboxResolverSender | null,
+    context?: InboxEntityResolutionContext,
   ): Promise<InlineEntityLinkDraft[]>;
 }
 
@@ -981,6 +984,7 @@ export class DeterministicT0Resolver extends BaseInboxEntityResolver {
         {
           EntityName: entityInfo.Name,
           ExtraFilter: whereClause,
+          BypassCache: true,
           MaxRows: 1,
           ResultType: 'simple',
         },
@@ -1602,4 +1606,15 @@ export function IsSharedRoleEmailAddress(email: string | null | undefined): bool
   const at = trimmed.indexOf('@');
   if (at <= 0) return false;
   return SHARED_ROLE_EMAIL_PREFIXES.has(trimmed.slice(0, at));
+}
+
+export interface InboxEntityResolutionContext {
+  readonly ThreadID: string;
+  readonly MessageID: string;
+  readonly SemanticAIAllowed: boolean;
+  readonly ResolverID: string;
+  readonly ExistingLinks: readonly InlineEntityLinkDraft[];
+  readonly CancellationToken?: AbortSignal;
+  readonly Configuration: SemanticSpanConfiguration;
+  readonly ThreadHistory?: readonly string[];
 }

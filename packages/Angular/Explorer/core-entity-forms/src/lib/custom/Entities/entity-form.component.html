@@ -647,6 +647,17 @@
                     }
                   </div>
                 </div>
+                <button
+                  type="button"
+                  mjButton
+                  variant="primary"
+                  size="sm"
+                  [disabled]="IsSavingEditableDiagram"
+                  (click)="OpenSaveEntityErdAsEditableDiagram()"
+                  title="Save this entity's relationship diagram as an independent Editable Diagram in Library">
+                  <i class="fa-solid fa-pen-to-square" aria-hidden="true"></i>
+                  Save as Editable Diagram
+                </button>
               }
             </div>
             <div class="section-content">
@@ -654,10 +665,13 @@
               @if (relationshipViewMode === 'diagram') {
                 <div class="relationships-graph">
                   <mj-erd-composite
+                    #entityErdComposite
                     [focusEntities]="entity ? [entity] : []"
                     [showFilterPanel]="false"
                     [showHeader]="false"
                     [depth]="erdDepth"
+                    [ShowSaveAsEditableDiagram]="true"
+                    (SaveAsEditableDiagramRequested)="OnSaveEntityErdAsEditableDiagram($event)"
                     (stateChange)="onERDStateChange($event)"
                     (openRecord)="onERDOpenRecord($event)">
                   </mj-erd-composite>

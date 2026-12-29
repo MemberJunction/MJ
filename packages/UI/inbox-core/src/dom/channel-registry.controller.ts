@@ -5,14 +5,16 @@
  */
 
 import { OpenConnectedAccountsRequestedEventArgs } from '../events/inbox-events.js';
-import type {
-  InboxAccountFolderModel,
-  InboxAccountFoldersResult,
-  InboxAccountModel,
-  InboxChannelTypeModel,
-  InboxSyncAccountResult,
-  InboxUpdateAccountSyncPolicyRequest,
-  InboxUpdateAccountSyncPolicyResult,
+import {
+  DEFAULT_INBOX_SYNC_LOOKBACK_DAYS,
+  INBOX_SYNC_LOOKBACK_PRESET_DAYS,
+  type InboxAccountFolderModel,
+  type InboxAccountFoldersResult,
+  type InboxAccountModel,
+  type InboxChannelTypeModel,
+  type InboxSyncAccountResult,
+  type InboxUpdateAccountSyncPolicyRequest,
+  type InboxUpdateAccountSyncPolicyResult,
 } from '../types/inbox-models.js';
 import {
   ClearEl,
@@ -29,6 +31,8 @@ export interface InboxChannelRegistryControllerOptions {
   Accounts: InboxAccountModel[];
   OnClose?: () => void;
   OnSyncAccount?: (accountID: string) => Promise<InboxSyncAccountResult | void> | void;
+  /** On-demand older history backfill bounded by the account's clamped `SyncLookbackDays` & org cap. */
+  OnLoadOlderHistory?: (accountID: string) => Promise<InboxSyncAccountResult | void> | void;
   OnListAccountFolders?: (accountID: string) => Promise<InboxAccountFoldersResult>;
   OnUpdateAccountSyncPolicy?: (
     request: InboxUpdateAccountSyncPolicyRequest,
@@ -59,6 +63,7 @@ export class MJInboxChannelRegistryController {
   private loadingFoldersAccountId: string | null = null;
   private savingAccountIds = new Set<string>();
   private syncingAccountIds = new Set<string>();
+  private backfillingAccountIds = new Set<string>();
   private foldersByAccountId = new Map<string, InboxAccountFolderModel[]>();
   private draftFoldersByAccountId = new Map<string, Set<string>>();
   private folderErrorByAccountId = new Map<string, string>();
@@ -281,6 +286,22 @@ export class MJInboxChannelRegistryController {
         }
 
         const isSyncing = this.syncingAccountIds.has(acctKey);
+        const isBackfilling = this.backfillingAccountIds.has(acctKey);
+        if (this.options.OnLoadOlderHistory && acct.DriverClass !== 'MJCollaboration') {
+          const backfillBtn = CreateBtn(
+            doc,
+            'mj-inbox-btn-subtle',
+            isBackfilling ? 'Loading history…' : 'Load older history',
+            `inbox-backfill-acct-${acct.ID}`,
+          );
+          backfillBtn.title = 'Fetch older messages within your configured sync lookback window';
+          backfillBtn.disabled = !acct.IsActive || isSaving || isSyncing || isBackfilling;
+          this.listeners.Add(backfillBtn, 'click', () => {
+            void this.handleBackfillAccount(acct.ID);
+          });
+          actions.appendChild(backfillBtn);
+        }
+
         const syncBtn = CreateBtn(doc, 'mj-inbox-btn-subtle', '', `inbox-sync-acct-${acct.ID}`);
         const syncIcon = CreateEl(
           doc,
@@ -289,13 +310,17 @@ export class MJInboxChannelRegistryController {
         );
         syncIcon.setAttribute('aria-hidden', 'true');
         syncBtn.append(syncIcon, doc.createTextNode(isSyncing ? 'Syncing…' : 'Sync'));
-        syncBtn.disabled = !acct.IsActive || isSaving || isSyncing;
+        syncBtn.disabled = !acct.IsActive || isSaving || isSyncing || isBackfilling;
         this.listeners.Add(syncBtn, 'click', () => {
           void this.handleSyncAccount(acct.ID);
         });
         actions.appendChild(syncBtn);
         row.append(info, actions);
         card.appendChild(row);
+
+        if (this.options.OnUpdateAccountSyncPolicy && acct.DriverClass !== 'MJCollaboration') {
+          card.appendChild(this.buildSyncLookbackRow(doc, acct, isSaving));
+        }
 
         if (this.openFoldersAccountId === acctKey) {
           card.appendChild(this.buildFolderPickerPanel(doc, acct, isSaving));
@@ -443,6 +468,96 @@ export class MJInboxChannelRegistryController {
     footerActions.append(saveBtn, cancelBtn);
     panel.appendChild(footerActions);
     return panel;
+  }
+
+  private buildSyncLookbackRow(
+    doc: Document,
+    acct: InboxAccountModel,
+    isSaving: boolean,
+  ): HTMLElement {
+    const row = CreateEl(doc, 'div', 'mj-inbox-lookback-row');
+    row.dataset['testid'] = `inbox-lookback-row-${acct.ID}`;
+
+    const maxDays =
+      typeof acct.MaxSyncLookbackDays === 'number' && acct.MaxSyncLookbackDays > 0
+        ? acct.MaxSyncLookbackDays
+        : 365;
+    const rawDays =
+      typeof acct.SyncLookbackDays === 'number' && acct.SyncLookbackDays > 0
+        ? acct.SyncLookbackDays
+        : DEFAULT_INBOX_SYNC_LOOKBACK_DAYS;
+    const effectiveDays = Math.min(rawDays, maxDays);
+
+    const labelWrap = CreateEl(doc, 'div', 'mj-inbox-lookback-label-wrap');
+    labelWrap.appendChild(CreateEl(doc, 'span', 'mj-inbox-lookback-label', 'Sync history window'));
+    if (maxDays < 365) {
+      const capPill = CreateEl(doc, 'span', 'mj-inbox-pill', `Org cap: ${maxDays}d`);
+      capPill.dataset['testid'] = `inbox-lookback-cap-${acct.ID}`;
+      labelWrap.appendChild(capPill);
+    }
+
+    const group = CreateEl(doc, 'div', 'mj-inbox-view-modes');
+    group.setAttribute('role', 'group');
+    group.setAttribute('aria-label', `Sync history window for ${acct.DisplayLabel}`);
+
+    for (const days of INBOX_SYNC_LOOKBACK_PRESET_DAYS) {
+      const exceedsCap = days > maxDays;
+      const btn = CreateBtn(
+        doc,
+        'mj-inbox-view-mode',
+        days === 365 ? '1 year' : `${days}d`,
+        `inbox-lookback-acct-${acct.ID}-${days}`,
+      );
+      btn.setAttribute('aria-pressed', String(!exceedsCap && effectiveDays === days));
+      btn.disabled = isSaving || exceedsCap || !acct.IsActive;
+      if (exceedsCap) {
+        btn.title = `Disabled by organization governance cap (max ${maxDays} days)`;
+      }
+      this.listeners.Add(btn, 'click', () => {
+        if (!exceedsCap && effectiveDays !== days) {
+          void this.handleUpdateLookbackDays(acct, days);
+        }
+      });
+      group.appendChild(btn);
+    }
+
+    row.append(labelWrap, group);
+    return row;
+  }
+
+  private async handleUpdateLookbackDays(acct: InboxAccountModel, days: number): Promise<void> {
+    if (!this.options.OnUpdateAccountSyncPolicy) return;
+    const acctKey = acct.ID.toLowerCase();
+    if (this.savingAccountIds.has(acctKey)) return;
+    this.savingAccountIds.add(acctKey);
+    this.Render();
+    try {
+      await this.options.OnUpdateAccountSyncPolicy({
+        AccountID: acct.ID,
+        SyncLookbackDays: days,
+      });
+    } finally {
+      this.savingAccountIds.delete(acctKey);
+      if (this.container) {
+        this.Render();
+      }
+    }
+  }
+
+  private async handleBackfillAccount(accountID: string): Promise<void> {
+    if (!this.options.OnLoadOlderHistory) return;
+    const acctKey = accountID.toLowerCase();
+    if (this.backfillingAccountIds.has(acctKey)) return;
+    this.backfillingAccountIds.add(acctKey);
+    this.Render();
+    try {
+      await this.options.OnLoadOlderHistory(accountID);
+    } finally {
+      this.backfillingAccountIds.delete(acctKey);
+      if (this.container) {
+        this.Render();
+      }
+    }
   }
 
   private async handleSyncAccount(accountID: string): Promise<void> {

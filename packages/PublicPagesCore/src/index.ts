@@ -6,6 +6,9 @@
  */
 
 export * from './types.js';
+export * from './artifact-policy.js';
+export * from './artifact-renderer.js';
+export * from './artifact-embed.js';
 export * from './json.js';
 export * from './escape.js';
 export * from './html-sanitizer.js';

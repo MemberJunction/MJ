@@ -3,6 +3,7 @@ import {
     OnInit,
     OnDestroy,
     ChangeDetectionStrategy,
+    ViewChild,
     inject
 } from '@angular/core';
 import { Subject } from 'rxjs';
@@ -24,10 +25,11 @@ import {
     type RelatedFormRoleCandidate,
 } from '@memberjunction/core';
 import { MJEntityEntity } from '@memberjunction/core-entities';
-import { ERDCompositeState } from '@memberjunction/ng-entity-relationship-diagram';
+import { ERDCompositeComponent, ERDCompositeState, type SaveAsEditableDiagramRequestEvent } from '@memberjunction/ng-entity-relationship-diagram';
+import { CreateEditableDiagramArtifactInLibrary } from '@memberjunction/ng-artifacts';
 import { IndexByUUID, RegisterClass, UUIDMap, UUIDsEqual } from '@memberjunction/global';
 import { BaseFormComponent } from '@memberjunction/ng-base-forms';
-import { SharedService } from '@memberjunction/ng-shared';
+import { NavigationService, SharedService } from '@memberjunction/ng-shared';
 import { RecordOpenedEvent } from '@memberjunction/ng-entity-viewer';
 import { MJEntityFormComponent } from '../../generated/Entities/MJEntity/mjentity.form.component';
 import { SectionPickerItem, IsPhoneViewport, WatchPhoneViewport } from '@memberjunction/ng-ui-components';
@@ -160,6 +162,9 @@ export interface OrganicKeyIncoming {
 })
 export class MJEntityFormComponentExtended extends MJEntityFormComponent implements OnInit, OnDestroy {
     private sharedService = inject(SharedService);
+    private navigationService = inject(NavigationService, { optional: true });
+    @ViewChild('entityErdComposite') public EntityErdComposite?: ERDCompositeComponent;
+    public IsSavingEditableDiagram = false;
 
     /** The Entity record being displayed */
     public record!: MJEntityEntity;
@@ -1422,6 +1427,34 @@ export class MJEntityFormComponentExtended extends MJEntityFormComponent impleme
     /**
      * Handle ERD composite state changes (for future persistence if needed).
      */
+    public OpenSaveEntityErdAsEditableDiagram(): void {
+        const defaultTitle = this.entity ? `${this.entity.Name} — Editable ERD` : undefined;
+        this.EntityErdComposite?.OpenSaveAsEditableDiagramModal(defaultTitle);
+    }
+
+    public async OnSaveEntityErdAsEditableDiagram(event: SaveAsEditableDiagramRequestEvent): Promise<void> {
+        if (this.IsSavingEditableDiagram) return;
+        this.IsSavingEditableDiagram = true;
+        try {
+            const created = await CreateEditableDiagramArtifactInLibrary({
+                Title: event.Title,
+                Document: event.Document,
+                Provider: this.ProviderToUse,
+                CurrentUser: this.ProviderToUse.CurrentUser,
+            });
+            if (this.navigationService) {
+                this.navigationService.OpenArtifact(created.ArtifactID, created.ArtifactName);
+            } else {
+                this.sharedService.OpenEntityRecord('MJ: Artifacts', CompositeKey.FromID(created.ArtifactID));
+            }
+        } catch (err) {
+            const msg = err instanceof Error ? err.message : 'Unable to save Editable Diagram.';
+            this.sharedService.CreateSimpleNotification(msg, 'error', 5000);
+        } finally {
+            this.IsSavingEditableDiagram = false;
+        }
+    }
+
     public OnERDStateChange(_state: ERDCompositeState): void {
         // ERD composite now handles all internal state management
         // This handler is kept for potential future state persistence needs

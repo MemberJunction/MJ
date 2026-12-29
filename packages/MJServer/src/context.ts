@@ -56,6 +56,7 @@ import { DataSourceInfo, ProviderInfo, UserPayload } from './types.js';
 import type { MagicLinkScopeEntry } from './auth/magicLink/types.js';
 import { ReadRequestOrigin } from './requestOrigin.js';
 import { FindReadOnlyDataSource, GetReadOnlyDataSource, GetReadWriteDataSource } from './util.js';
+import { ArtifactSnapshotSigner } from './artifactHosting/ArtifactSnapshotSigner.js';
 import { RunWithRequestSessionId, StampProviderOriginSessionId } from './requestSessionContext.js';
 import { v4 as uuidv4 } from 'uuid';
 import e from 'express';
@@ -1256,6 +1257,7 @@ function stampAndTrackMaterializedProvider(
   if (typeof StampProviderOriginSessionId === 'function') {
     StampProviderOriginSessionId(provider, sessionId);
   }
+  new ArtifactSnapshotSigner().Register(provider);
   materializedProviders.push(provider);
   return provider;
 }

@@ -9,6 +9,7 @@ This guide is the canonical architectural reference for MemberJunction's collabo
 - **MJ Slides (`Presentation`)** with a **fixed-coordinate logical slide canvas (`1280×720` 16:9 / `960×720` 4:3)** scaled uniformly via `ObserveStage` across Studio, 680px Explorer Slideover Drawer (auto-collapsed compact bottom miniature strip), Presenter View, Audience Popout, Offline HTML, Print/PDF, and 1:1 `9,525 EMU/px` `.pptx`; **16 editorial layouts**; **WCAG AA+ Brand Kit v2** tokens and surface-matched logos; **virtualized real miniature thumbnails**; **3-tier content fitting & overflow pagination**; per-slide Yjs CRDT co-editing; `O6` Presenter View freeze; **stage redlines & manual Suggest Edit composer**; anchored `SlideRegion` threads/suggestions (`NW-3`); and standards-compliant OpenXML `.pptx` export including native DrawingML charts (`ppt/charts/chartN.xml`) and external hyperlinks (`a:hlinkClick`)
 - **MJ Sheets (`Excel Spreadsheet`)** with stable `RowID`/`ColumnID` formula compilation (`@RANGE`), **100+ function headless evaluator** including 2D dynamic arrays (`FILTER`, `UNIQUE`, `SORT`, `SORTBY`, `SEQUENCE`, `LET`, `LAMBDA`) with `#SPILL!` collision detection, merged cells (`MergeRanges`), conditional formatting, data validation, named ranges (`NW-4`), **in-cell `<del>`/`<ins>` suggestions with numeric delta badges & formula bar hint**, viewer-scoped `=MJ.QUERY` / `=MJ.VIEW` & `=MJ.AI` AST evaluation, native `.xlsx` DrawingML charts (`xl/charts/chartN.xml`), and Microsoft Excel Add-In custom functions
 - **Git-Style Visual Version Compare (`<mj-artifact-version-compare>`)** across Documents, Spreadsheets, Presentations, Interactive `ComponentSpec` artifacts, SQL Queries, and structured JSON/text
+- **MJ Media (`Image Production`, `Video Production`, `Audio Production`)** — the 5th pillar of the MJ Docs Suite (`JSON -> Media -> { Image, Video, Audio Production }`), backed by generic **`MJ: Artifact Renditions`** (`FileID -> MJ: Files`, zero base64 in SQL), pure Yjs CRDT keyed `Y.Map` collaboration (`MediaProjectSpec`, integer tick timebase, fractional `OrderKey`, `<512 KiB`), Brand Kit `0/1/N/pinned` resolution policy, `ImageRegion` & `TimelineRange` `@Agent` comments + Suggesting View, `MediaToolLibrary` agent tools, standalone zero-Chromium FFmpeg `AudioBriefingRenderer`, `ImageProductionEngine`, reusable L2 `<mj-media-studio>`, and playable Docs/Slides inline embeds (see [MJ Media Studio Guide](MJ_MEDIA_STUDIO_GUIDE.md))
 - **Top-Level `Library` Application, Stateless Connected Cloud Drives, & Bidirectional `ArtifactWorkspace` (`NW-6`)** (`Hub` + `Power Navigator` + `Full-Canvas Studio`, 7 AI Agent Client Tools, zero-`MJ: Files` remote drive browsing, Linked Drive Push/Pull/ETag sync, Multi-Artifact Synthesis, `Chat -> Library` & `Agent Activity` scoping)
 
 ---
@@ -489,6 +490,20 @@ Library transfer supports Microsoft OpenXML (`.docx`, `.xlsx`, `.pptx`) and Open
 ![Library Export OpenXML / ODF Archive dialog showing folder scope, format pickers, Clean vs With Comments & Tracked Changes mode, and archive readiness summary](./images/office-transfer/library-export-archive-dialog.png)
 
 ![Single-artifact Lossless OpenXML / ODF Export dialog showing tailored Presentation format cards and byte-for-byte preservation summary](./images/office-transfer/artifact-roundtrip-export-dialog.png)
+
+---
+
+## 15. MJ Media — Unified Image, Video & Audio Production Suite
+
+MJ Media extends the collaborative office stack into a complete **5-pillar Docs Suite (`Docs · Sheets · Slides · Diagrams · Media`)** built on the exact same Yjs CRDT room, Library, permission, and `ArtifactWorkspace` foundation:
+
+- **Artifact Type Hierarchy**: `JSON -> Media -> { Image Production, Video Production, Audio Production }` (preserving `Video Production` UUID `2E23F219-E790-4A77-9C86-CB19C711B71E`).
+- **Generic `MJ: Artifact Renditions` Table**: Dual-platform SQL Server + PostgreSQL table linking `SourceArtifactVersionID` to rendered binaries in `MJ: Files` (zero base64 in SQL or Yjs), deduplicated by `(SourceArtifactVersionID, RecipeKey, InputDigest)`, with optional `OutputArtifactVersionID` for 1-click governed publishing and fail-closed Restricted-Data Entitlement Guards.
+- **Pure Yjs CRDT `MediaProjectSpec`**: Keyed `*ById` maps with fractional `OrderKey`, integer tick timebase (`1000 ticks/s`), `ComputeMediaMasterTimeline`, strict `512 KiB` payload hygiene, `ImageRegion` / `TimelineRange` `@Agent` comments, and Brand Kit `0/1/N/pinned` policy.
+- **Frontier Agents & Standalone Engines**: `MediaToolLibrary` (superseding `JSONToolLibrary` with spend-safe `request_rendition`), declarative `Media Producer` AI skill, per-beat slotted `MJVideo.OnFrame(t)` + deterministic `CompileScene` templates, zero-Chromium FFmpeg `AudioBriefingRenderer` (`-16 LUFS`, 900s cap), `ImageProductionEngine`, and `ArtifactSynthesisEngine` `'image' | 'video' | 'audio'` targets.
+- **L2 `<mj-media-studio>` & Docs/Slides Interop**: Unified Image/Video/Audio studio component converged with the Explorer **Media Studio** application (`/app/media-studio`), Library preview cards & creation starters, 1-click Render CTAs with truthful status badges, and playable inline Media embeds inside MJ Docs and MJ Slides.
+
+See the complete **[MJ Media Studio Guide](MJ_MEDIA_STUDIO_GUIDE.md)** for full architecture diagrams, schemas, security guarantees, and live screenshots.
 
 ---
 

@@ -9,6 +9,7 @@
  * @module @memberjunction/video-studio
  */
 
+import { createHash } from 'node:crypto';
 import { type AIAPIKey, type AICredentialScope, DeriveWordTimings, SpeechResult } from '@memberjunction/ai';
 import { AIEngineBase } from '@memberjunction/ai-engine-base';
 import { AITextToSpeechRunner } from '@memberjunction/ai-prompts';
@@ -19,6 +20,14 @@ import {
     VideoGenerationSpec,
 } from '@memberjunction/video-studio-core';
 import { IsTerminalStorageError, StoreFile, VerifyDurableStorageAvailable } from '../storage.js';
+import {
+    FormatNarrationStemDescription,
+    FormatNarrationStemFileName,
+    type CachedNarrationStem,
+    type NarrationStemCache,
+} from './narration-stem-cache.js';
+
+export type { CachedNarrationStem, NarrationStemCache };
 import { BuildWebVtt } from './captions.js';
 import {
     FilmDurationBounds,
@@ -41,6 +50,99 @@ const MP3_128_KBPS_BITS_PER_SECOND = 128_000;
 
 /** Regex matching `{BindingKey}` placeholders inside narration line text. */
 const NARRATION_PLACEHOLDER_REGEX = /\{([^{}]+)\}/g;
+
+/** Default speaking rate multiplier used when `NarrationOptions.Speed` is omitted. */
+export const DEFAULT_NARRATION_SPEED = 1; // Normal 1.0x speaking rate for stem digest calculation
+
+/**
+ * Canonical input tuple hashed by {@link ComputeNarrationStemDigest} for content-addressed speech stem reuse.
+ */
+export interface NarrationStemDigestInput {
+    /** Spoken or display text sent to TTS. */
+    Text: string;
+    /** Target TTS voice identifier (`Audio.Narration.VoiceID`). */
+    VoiceID: string;
+    /** Optional TTS provider identifier (e.g. `'ElevenLabs'`, `'OpenAI'`). */
+    Provider?: string;
+    /** Optional pronunciation rules/notes or rewritten spoken form affecting audio synthesis. */
+    Pronunciation?: string;
+    /** Optional speaking speed multiplier (defaults to `1`). */
+    Speed?: number;
+    /** Optional audio output format (defaults to {@link NARRATION_OUTPUT_FORMAT}). */
+    OutputFormat?: string;
+}
+
+/**
+ * Simple per-instance in-memory {@link NarrationStemCache} implementation backed by a `Map`.
+ */
+export class InMemoryNarrationStemCache implements NarrationStemCache {
+    private readonly entries = new Map<string, CachedNarrationStem>();
+
+    public Get(digest: string): CachedNarrationStem | undefined {
+        const hit = this.entries.get(digest);
+        if (!hit) {
+            return undefined;
+        }
+        return {
+            ...hit,
+            Data: Buffer.from(hit.Data),
+            ...(hit.WordTimings ? { WordTimings: structuredClone(hit.WordTimings) } : {}),
+        };
+    }
+
+    public Set(digest: string, stem: CachedNarrationStem): void {
+        this.entries.set(digest, {
+            ...stem,
+            Data: Buffer.from(stem.Data),
+            ...(stem.WordTimings ? { WordTimings: structuredClone(stem.WordTimings) } : {}),
+        });
+    }
+
+    public Has(digest: string): boolean {
+        return this.entries.has(digest);
+    }
+
+    public Delete(digest: string): boolean {
+        return this.entries.delete(digest);
+    }
+
+    public Clear(): void {
+        this.entries.clear();
+    }
+
+    public get Size(): number {
+        return this.entries.size;
+    }
+}
+
+/**
+ * Computes a deterministic 64-character SHA-256 hex digest over a narration line's speech synthesis
+ * inputs (`Text`, `VoiceID`, `Pronunciation`, `Speed`, plus optional `Provider` and `OutputFormat`).
+ * Any change to text, voice, pronunciation, or speed produces a distinct digest; identical inputs
+ * yield the exact same digest so cached stems reuse with 0 redundant TTS calls.
+ */
+export function ComputeNarrationStemDigest(input: NarrationStemDigestInput): string {
+    const normalizedText = (input.Text ?? '').trim();
+    const normalizedVoiceId = (input.VoiceID ?? '').trim();
+    const normalizedProvider = (input.Provider ?? '').trim().toLowerCase();
+    const normalizedPronunciation = (input.Pronunciation ?? '').trim();
+    const rawSpeed =
+        typeof input.Speed === 'number' && Number.isFinite(input.Speed) && input.Speed > 0
+            ? input.Speed
+            : DEFAULT_NARRATION_SPEED;
+    const normalizedSpeed = Math.round(rawSpeed * 10_000) / 10_000;
+    const normalizedFormat = (input.OutputFormat ?? NARRATION_OUTPUT_FORMAT).trim().toLowerCase();
+
+    const canonicalPayload = JSON.stringify([
+        normalizedText,
+        normalizedVoiceId,
+        normalizedPronunciation,
+        normalizedSpeed,
+        normalizedProvider,
+        normalizedFormat,
+    ]);
+    return createHash('sha256').update(canonicalPayload, 'utf8').digest('hex');
+}
 
 /**
  * Options for {@link RunNarrationPipeline}.
@@ -76,6 +178,15 @@ export interface NarrationOptions {
      */
     PronunciationNotes?: string;
     /**
+     * Optional speaking rate multiplier included in {@link ComputeNarrationStemDigest} (defaults to `1`).
+     */
+    Speed?: number;
+    /**
+     * Optional cross-run content-hash speech stem cache keyed by {@link ComputeNarrationStemDigest}.
+     * Unchanged narration lines reuse cached stems with 0 redundant TTS calls.
+     */
+    StemCache?: NarrationStemCache;
+    /**
      * When `true`, verifies an active caller-accessible MJ File Storage account before invoking
      * paid TTS synthesis and fails with `StorageUnavailable` if none is configured (R10-M8).
      */
@@ -96,6 +207,10 @@ export interface NarrationClip {
     FileID?: string;
     /** `AIPromptRun.ID` recorded by `AITextToSpeechRunner`, when available. */
     PromptRunID?: string;
+    /** Content-addressed SHA-256 digest computed by {@link ComputeNarrationStemDigest}. */
+    StemDigest?: string;
+    /** `true` when this clip was satisfied from the speech stem cache without calling TTS. */
+    CacheHit?: boolean;
 }
 
 /**
@@ -112,6 +227,10 @@ export interface NarrationResult {
     CaptionsFileID?: string;
     /** Structured errors and warnings collected during synthesis, storage, and timeline fitting. */
     Issues: NarrationIssue[];
+    /** Number of narration lines fulfilled from the speech stem cache (0 TTS calls). */
+    CacheHits?: number;
+    /** Number of narration lines synthesized via live TTS calls. */
+    SynthesizedCount?: number;
 }
 
 function normalizeVendorKey(name: string): string {
@@ -250,17 +369,33 @@ function resolveClipDurationSeconds(
 async function synthesizeAndStoreLine(
     line: NarrationLine,
     normalized: NormalizedNarrationText,
+    stemDigest: string,
     voiceId: string,
     modelId: string,
     runner: AITextToSpeechRunner,
     options: NarrationOptions,
     clips: NarrationClip[],
     issues: NarrationIssue[],
-): Promise<boolean> {
+): Promise<{ TerminalStorageFailure: boolean; Cancelled?: boolean; CachedStem?: CachedNarrationStem }> {
+    if (options.CancellationToken?.aborted) {
+        issues.push({
+            Code: 'Cancelled',
+            Severity: 'Error',
+            LineKey: line.Key,
+            BeatKey: line.BeatKey,
+            Message: `Narration synthesis cancelled before line "${line.Key}".`,
+        });
+        return { TerminalStorageFailure: false, Cancelled: true };
+    }
+    const requestedSpeed =
+        typeof options.Speed === 'number' && Number.isFinite(options.Speed) && options.Speed > 0
+            ? options.Speed
+            : undefined;
     const runResult = await runner.RunTextToSpeech({
         text: normalized.SpokenText,
         voice: voiceId,
         output_format: NARRATION_OUTPUT_FORMAT,
+        ...(requestedSpeed !== undefined ? { voice_settings: { speed: requestedSpeed } } : {}),
         IncludeTimestamps: true,
         ModelID: modelId,
         ContextUser: options.ContextUser,
@@ -272,14 +407,19 @@ async function synthesizeAndStoreLine(
     });
 
     if (!runResult.Success || !runResult.SpeechResult) {
+        const isCancelled = Boolean(options.CancellationToken?.aborted);
         issues.push({
-            Code: 'SynthesisFailed',
+            Code: isCancelled ? 'Cancelled' : 'SynthesisFailed',
             Severity: 'Error',
             LineKey: line.Key,
             BeatKey: line.BeatKey,
-            Message: runResult.ErrorMessage ?? `TTS synthesis failed for narration line "${line.Key}".`,
+            Message:
+                runResult.ErrorMessage ??
+                (isCancelled
+                    ? `TTS synthesis was cancelled for narration line "${line.Key}".`
+                    : `TTS synthesis failed for narration line "${line.Key}".`),
         });
-        return false;
+        return { TerminalStorageFailure: false, Cancelled: isCancelled };
     }
 
     const speechResult = runResult.SpeechResult;
@@ -301,13 +441,23 @@ async function synthesizeAndStoreLine(
     }
 
     const durationSeconds = resolveClipDurationSeconds(speechResult, wordTimings, audioBuffer);
+    const stemMetadataDescription = FormatNarrationStemDescription(
+        {
+            Digest: stemDigest,
+            DurationSeconds: durationSeconds,
+            PromptRunID: runResult.PromptRunID,
+            ...(normalized.Changed ? { SpokenText: normalized.SpokenText } : {}),
+            ...(wordTimings.length > 0 ? { WordTimings: wordTimings } : {}),
+        },
+        `AI-synthesized narration (${line.Key}), AI Prompt Run ${runResult.PromptRunID ?? 'unknown'}`,
+    );
     let fileId: string | undefined;
     try {
         fileId = await StoreFile({
             Content: audioBuffer,
-            FileName: `narration-${line.Key}.mp3`,
+            FileName: FormatNarrationStemFileName(stemDigest),
             MimeType: 'audio/mpeg',
-            Description: `AI-synthesized narration, AI Prompt Run ${runResult.PromptRunID ?? 'unknown'}`,
+            Description: stemMetadataDescription,
             ContextUser: options.ContextUser,
             StorageAccountID: options.StorageAccountID,
             ArtifactID: options.ArtifactID,
@@ -323,7 +473,7 @@ async function synthesizeAndStoreLine(
             BeatKey: line.BeatKey,
             Message: `Narration clip for line "${line.Key}" failed to upload to MJ Storage: ${message}`,
         });
-        return IsTerminalStorageError(message);
+        return { TerminalStorageFailure: IsTerminalStorageError(message) };
     }
 
     if (!fileId) {
@@ -335,7 +485,7 @@ async function synthesizeAndStoreLine(
                 BeatKey: line.BeatKey,
                 Message: `Narration clip for line "${line.Key}" could not be durably stored because no active MJ File Storage account resolved.`,
             });
-            return true;
+            return { TerminalStorageFailure: true };
         }
         issues.push({
             Code: 'ClipNotStored',
@@ -361,8 +511,88 @@ async function synthesizeAndStoreLine(
         Data: audioBuffer,
         FileID: fileId,
         PromptRunID: runResult.PromptRunID,
+        StemDigest: stemDigest,
+        CacheHit: false,
     });
-    return false;
+    return {
+        TerminalStorageFailure: false,
+        CachedStem: {
+            Digest: stemDigest,
+            MimeType: 'audio/mpeg',
+            Data: audioBuffer,
+            DurationSeconds: durationSeconds,
+            FileID: fileId,
+            PromptRunID: runResult.PromptRunID,
+            ...(normalized.Changed ? { SpokenText: normalized.SpokenText } : {}),
+            ...(wordTimings.length > 0 ? { WordTimings: structuredClone(wordTimings) } : {}),
+        },
+    };
+}
+
+async function applyCachedStemToLine(
+    line: NarrationLine,
+    normalized: NormalizedNarrationText,
+    cached: CachedNarrationStem,
+    options: NarrationOptions,
+    clips: NarrationClip[],
+    issues: NarrationIssue[],
+): Promise<{ TerminalStorageFailure: boolean; UpdatedStem: CachedNarrationStem }> {
+    let fileId = cached.FileID;
+    if (!fileId && options.RequireDurableStorage) {
+        try {
+            fileId = await StoreFile({
+                Content: cached.Data,
+                FileName: FormatNarrationStemFileName(cached.Digest),
+                MimeType: cached.MimeType || 'audio/mpeg',
+                Description: FormatNarrationStemDescription(
+                    cached,
+                    `Cached AI-synthesized narration stem (${line.Key}) ${cached.Digest.slice(0, 12)}`,
+                ),
+                ContextUser: options.ContextUser,
+                StorageAccountID: options.StorageAccountID,
+                ArtifactID: options.ArtifactID,
+                AgentRunID: options.AgentRunID,
+                Provider: options.Provider,
+            });
+        } catch (error) {
+            const message = error instanceof Error ? error.message : String(error);
+            issues.push({
+                Code: 'ClipStoreFailed',
+                Severity: 'Error',
+                LineKey: line.Key,
+                BeatKey: line.BeatKey,
+                Message: `Cached narration clip for line "${line.Key}" failed to upload to MJ Storage: ${message}`,
+            });
+            return { TerminalStorageFailure: IsTerminalStorageError(message), UpdatedStem: cached };
+        }
+    }
+
+    const clonedTimings =
+        cached.WordTimings && cached.WordTimings.length > 0
+            ? structuredClone(cached.WordTimings)
+            : undefined;
+    line.AudioFileID = fileId;
+    line.DurationSeconds = cached.DurationSeconds;
+    if (normalized.Changed) {
+        line.SpokenText = cached.SpokenText ?? normalized.SpokenText;
+    } else {
+        delete line.SpokenText;
+    }
+    line.WordTimings = clonedTimings;
+
+    clips.push({
+        LineKey: line.Key,
+        MimeType: cached.MimeType || 'audio/mpeg',
+        Data: Buffer.from(cached.Data),
+        FileID: fileId,
+        PromptRunID: cached.PromptRunID,
+        StemDigest: cached.Digest,
+        CacheHit: true,
+    });
+    return {
+        TerminalStorageFailure: false,
+        UpdatedStem: fileId && fileId !== cached.FileID ? { ...cached, FileID: fileId } : cached,
+    };
 }
 
 /**
@@ -408,11 +638,30 @@ export async function RunNarrationPipeline(
             Spec: specCopy,
             Clips: [],
             Issues: [],
+            CacheHits: 0,
+            SynthesizedCount: 0,
         };
     }
 
     const issues: NarrationIssue[] = [];
     const clips: NarrationClip[] = [];
+    let cacheHits = 0;
+    let synthesizedCount = 0;
+
+    if (options.CancellationToken?.aborted) {
+        issues.push({
+            Code: 'Cancelled',
+            Severity: 'Error',
+            Message: 'Narration pipeline was cancelled before starting.',
+        });
+        return {
+            Spec: specCopy,
+            Clips: clips,
+            Issues: issues,
+            CacheHits: cacheHits,
+            SynthesizedCount: synthesizedCount,
+        };
+    }
 
     if (options.RequireDurableStorage) {
         const storageStatus = await VerifyDurableStorageAvailable({
@@ -434,59 +683,187 @@ export async function RunNarrationPipeline(
                 Spec: specCopy,
                 Clips: clips,
                 Issues: issues,
+                CacheHits: cacheHits,
+                SynthesizedCount: synthesizedCount,
             };
         }
     }
 
-    const modelId = await resolvePinnedModelId(narration.Provider, options);
-    if (!modelId) {
-        issues.push({
-            Code: 'NarrationModelNotFound',
-            Severity: 'Error',
-            Message: `No active TTS model with an active inference vendor matching provider "${narration.Provider}" was found.`,
-        });
-        return {
-            Spec: specCopy,
-            Clips: clips,
-            Issues: issues,
-        };
-    }
-
-    const runner = new AITextToSpeechRunner();
-    if (options.Provider) {
-        runner.Provider = options.Provider;
-    }
-
     const spokenByLineKey = new Map<string, string>();
     const pronunciationRules: PronunciationRule[] = ParsePronunciationNotes(options.PronunciationNotes).Rules;
+    const runLocalCache = new InMemoryNarrationStemCache();
 
-    // ponytail: one line at a time; run a small pool if narration time matters
+    // Prepare digests and inspect stem caches before resolving TTS model so 100%-cached rerenders incur 0 model/TTS calls.
+    interface PreparedNarrationEntry {
+        Line: NarrationLine;
+        Normalized?: NormalizedNarrationText;
+        Digest?: string;
+        CachedStem?: CachedNarrationStem;
+        UnresolvedKeys: string[];
+    }
+    const preparedEntries: PreparedNarrationEntry[] = [];
+    let anyNeedsSynthesis = false;
+
     for (const line of narration.Script) {
-        const { spokenText, unresolvedKeys } = resolveSpokenText(line.Text, options.BindingText);
-        if (unresolvedKeys.length > 0 || spokenText === undefined) {
+        if (options.CancellationToken?.aborted) {
             issues.push({
-                Code: 'UnresolvedPlaceholder',
+                Code: 'Cancelled',
                 Severity: 'Error',
                 LineKey: line.Key,
                 BeatKey: line.BeatKey,
-                Message: `Narration line "${line.Key}" has unresolved placeholder(s): ${unresolvedKeys.join(', ')}.`,
+                Message: `Narration pipeline cancelled while preparing line "${line.Key}".`,
+            });
+            return {
+                Spec: specCopy,
+                Clips: clips,
+                Issues: issues,
+                CacheHits: cacheHits,
+                SynthesizedCount: synthesizedCount,
+            };
+        }
+        const { spokenText, unresolvedKeys } = resolveSpokenText(line.Text, options.BindingText);
+        if (unresolvedKeys.length > 0 || spokenText === undefined) {
+            preparedEntries.push({ Line: line, UnresolvedKeys: unresolvedKeys });
+            anyNeedsSynthesis = true;
+            continue;
+        }
+        spokenByLineKey.set(line.Key, spokenText);
+        const normalized = NormalizeNarrationText(spokenText, pronunciationRules);
+        const pronunciationSignature = `${(options.PronunciationNotes ?? '').trim()}|${normalized.SpokenText}`;
+        const digest = ComputeNarrationStemDigest({
+            Text: spokenText,
+            VoiceID: narration.VoiceID,
+            Provider: narration.Provider,
+            Pronunciation: pronunciationSignature,
+            Speed: options.Speed,
+            OutputFormat: NARRATION_OUTPUT_FORMAT,
+        });
+        const cached = options.StemCache ? await options.StemCache.Get(digest) : undefined;
+        if (!cached) {
+            anyNeedsSynthesis = true;
+        }
+        preparedEntries.push({
+            Line: line,
+            Normalized: normalized,
+            Digest: digest,
+            CachedStem: cached,
+            UnresolvedKeys: [],
+        });
+    }
+
+    let modelId: string | undefined;
+    let runner: AITextToSpeechRunner | undefined;
+    if (anyNeedsSynthesis) {
+        modelId = await resolvePinnedModelId(narration.Provider, options);
+        if (!modelId) {
+            issues.push({
+                Code: 'NarrationModelNotFound',
+                Severity: 'Error',
+                Message: `No active TTS model with an active inference vendor matching provider "${narration.Provider}" was found.`,
+            });
+            return {
+                Spec: specCopy,
+                Clips: clips,
+                Issues: issues,
+                CacheHits: cacheHits,
+                SynthesizedCount: synthesizedCount,
+            };
+        }
+        runner = new AITextToSpeechRunner();
+        if (options.Provider) {
+            runner.Provider = options.Provider;
+        }
+    }
+
+    // ponytail: one line at a time; run a small pool if narration time matters
+    let cancelledMidRun = false;
+    for (const entry of preparedEntries) {
+        if (options.CancellationToken?.aborted) {
+            cancelledMidRun = true;
+            issues.push({
+                Code: 'Cancelled',
+                Severity: 'Error',
+                LineKey: entry.Line.Key,
+                BeatKey: entry.Line.BeatKey,
+                Message: `Narration pipeline cancelled before line "${entry.Line.Key}".`,
+            });
+            break;
+        }
+        if (entry.UnresolvedKeys.length > 0 || !entry.Normalized || !entry.Digest) {
+            issues.push({
+                Code: 'UnresolvedPlaceholder',
+                Severity: 'Error',
+                LineKey: entry.Line.Key,
+                BeatKey: entry.Line.BeatKey,
+                Message: `Narration line "${entry.Line.Key}" has unresolved placeholder(s): ${entry.UnresolvedKeys.join(', ')}.`,
             });
             continue;
         }
 
-        spokenByLineKey.set(line.Key, spokenText);
+        const cachedStem = entry.CachedStem ?? runLocalCache.Get(entry.Digest);
+        if (cachedStem) {
+            const cachedOutcome = await applyCachedStemToLine(
+                entry.Line,
+                entry.Normalized,
+                cachedStem,
+                options,
+                clips,
+                issues,
+            );
+            cacheHits++;
+            runLocalCache.Set(entry.Digest, cachedOutcome.UpdatedStem);
+            if (options.StemCache) {
+                await options.StemCache.Set(entry.Digest, cachedOutcome.UpdatedStem);
+            }
+            if (cachedOutcome.TerminalStorageFailure) {
+                break;
+            }
+            if (options.CancellationToken?.aborted) {
+                cancelledMidRun = true;
+                issues.push({
+                    Code: 'Cancelled',
+                    Severity: 'Error',
+                    LineKey: entry.Line.Key,
+                    BeatKey: entry.Line.BeatKey,
+                    Message: `Narration pipeline cancelled after cached line "${entry.Line.Key}".`,
+                });
+                break;
+            }
+            continue;
+        }
 
-        const terminalStorageFailure = await synthesizeAndStoreLine(
-            line,
-            NormalizeNarrationText(spokenText, pronunciationRules),
+        const synthOutcome = await synthesizeAndStoreLine(
+            entry.Line,
+            entry.Normalized,
+            entry.Digest,
             narration.VoiceID,
-            modelId,
-            runner,
+            modelId!,
+            runner!,
             options,
             clips,
             issues,
         );
-        if (terminalStorageFailure) {
+        if (synthOutcome.CachedStem) {
+            synthesizedCount++;
+            runLocalCache.Set(entry.Digest, synthOutcome.CachedStem);
+            if (options.StemCache) {
+                await options.StemCache.Set(entry.Digest, synthOutcome.CachedStem);
+            }
+        }
+        if (synthOutcome.Cancelled || options.CancellationToken?.aborted) {
+            cancelledMidRun = true;
+            if (!synthOutcome.Cancelled) {
+                issues.push({
+                    Code: 'Cancelled',
+                    Severity: 'Error',
+                    LineKey: entry.Line.Key,
+                    BeatKey: entry.Line.BeatKey,
+                    Message: `Narration pipeline cancelled after synthesizing line "${entry.Line.Key}".`,
+                });
+            }
+            break;
+        }
+        if (synthOutcome.TerminalStorageFailure) {
             // Stop paid TTS synthesis for subsequent lines after a definitive storage denial (R9-M8).
             break;
         }
@@ -511,7 +888,7 @@ export async function RunNarrationPipeline(
 
     let captionsVtt: string | undefined;
     let captionsFileId: string | undefined;
-    if (specCopy.Audio.Captions !== 'None') {
+    if (!cancelledMidRun && !options.CancellationToken?.aborted && specCopy.Audio.Captions !== 'None') {
         captionsVtt = BuildWebVtt(
             fitResult.Lines.map((l) => ({ ...l, Text: spokenByLineKey.get(l.Key) ?? l.Text })),
         );
@@ -543,5 +920,7 @@ export async function RunNarrationPipeline(
         CaptionsVtt: captionsVtt,
         CaptionsFileID: captionsFileId,
         Issues: issues,
+        CacheHits: cacheHits,
+        SynthesizedCount: synthesizedCount,
     };
 }

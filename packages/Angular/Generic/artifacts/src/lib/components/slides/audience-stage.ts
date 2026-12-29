@@ -1,6 +1,10 @@
-import { RenderSlideSceneHtml, type SlideRenderPlan } from '@memberjunction/artifacts-core';
-import { ObserveStage } from '@memberjunction/artifacts-core/dom';
+import {
+  RenderSlideSceneHtml, type SlideRenderPlan, type PreparedMediaPlayback, type DocumentBlockSpec, type SlideRegionSpec,
+} from '@memberjunction/artifacts-core';
+import { MountPreparedMedia, ObserveStage, PauseAndDetachMediaElements } from '@memberjunction/artifacts-core/dom';
 import { EnsureSlideSceneStyles } from './slide-miniature.component';
+
+type MediaLookup = (region: SlideRegionSpec, block: DocumentBlockSpec) => PreparedMediaPlayback | null;
 
 interface AudienceProjection {
   presenting: boolean;
@@ -41,8 +45,13 @@ export class AudienceStage {
     doc.body.replaceChildren(this.clip, this.overlay);
   }
 
-  public Sync(plan: SlideRenderPlan, state: AudienceProjection): void {
+  public Sync(plan: SlideRenderPlan, state: AudienceProjection, media?: MediaLookup): void {
+    if (!state.presenting) {
+      this.Clear();
+      return;
+    }
     if (this.current !== plan) {
+      PauseAndDetachMediaElements(this.canvas);
       this.stop?.();
       this.current = plan;
       // The serializer only emits sanitized, viewer-projected artwork. No message HTML is accepted.
@@ -51,7 +60,10 @@ export class AudienceStage {
       this.stop = ObserveStage(this.doc.body, this.clip, this.canvas, plan.Geometry.Canvas);
     }
     this.canvas.querySelectorAll<HTMLElement>('.mj-region').forEach((el, i) => {
-      el.style.visibility = (plan.Slide.Regions[i]?.RevealStep ?? 0) > state.revealStep ? 'hidden' : 'visible';
+      const region = plan.Slide.Regions[i];
+      const revealed = (region?.RevealStep ?? 0) <= state.revealStep;
+      el.style.visibility = revealed ? 'visible' : 'hidden';
+      if (region && media) this.syncMedia(el, region, plan.Markdown[i], media, revealed && state.overlayMode === 'none');
     });
     this.laser.hidden = !state.laserActive;
     this.laser.style.left = `${state.laserX ?? 50}%`;
@@ -60,15 +72,43 @@ export class AudienceStage {
     this.overlay.style.filter = state.overlayMode === 'whiteout' ? 'brightness(0) invert(1)' : 'brightness(0)';
   }
 
+  /** Only a direct same-origin call can supply a player. Laser movement must not restart it. */
+  private syncMedia(
+    el: HTMLElement, region: SlideRegionSpec, nodes: SlideRenderPlan['Markdown'][number], media: MediaLookup, visible: boolean,
+  ): void {
+    const blocks = new Map(nodes.flatMap(node => node.Type === 'mj-block' && node.BlockSpec
+      ? [[node.BlockSpec.BlockID, node.BlockSpec] as const] : []));
+    for (const host of Array.from(el.querySelectorAll<HTMLElement>('.deck-block[data-block-id]'))) {
+      const block = blocks.get(host.dataset.blockId || '');
+      if (!block || host.dataset.blockStatus) continue;
+      const prepared = media(region, block);
+      if (host.dataset.player && (!visible || !prepared)) {
+        PauseAndDetachMediaElements(host);
+        host.replaceChildren();
+        delete host.dataset.player;
+      }
+      if (!prepared || !visible || host.dataset.player) continue;
+      host.dataset.player = 'mounted';
+      host.style.cssText = 'display:flex;flex-direction:column;width:100%;height:100%;padding:0;margin:0;border:0;background:transparent';
+      MountPreparedMedia(host, prepared);
+      if ((block.EmbedChrome ?? region.EmbedChrome ?? 'content-only') !== 'content-only') {
+        const title = this.doc.createElement('strong');
+        title.textContent = (prepared.Title || prepared.Kind) + ' · ' + prepared.Kind;
+        host.prepend(title);
+      }
+    }
+  }
+
   public Clear(): void {
+    this.Destroy();
     this.canvas.replaceChildren();
     this.laser.hidden = true;
     this.overlay.hidden = false;
     this.overlay.style.filter = 'brightness(0)';
-    this.Destroy();
   }
 
   public Destroy(): void {
+    PauseAndDetachMediaElements(this.canvas);
     this.stop?.();
     this.current = undefined;
     this.stop = undefined;

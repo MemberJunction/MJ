@@ -35,6 +35,8 @@ import { LogStatus, type UserInfo } from '@memberjunction/core';
 import type { MJActionParamEntity } from '@memberjunction/core-entities';
 import { IndexByUUID, RegisterClass, UUIDSet } from '@memberjunction/global';
 import { ActionLifecycleResolver } from '../../ActionLifecycleResolver';
+import { GetFlowStepActionsForProvider, GetFlowStepCatalogForProvider, ResolveScopedActionEntity } from '../../agent-types/flow-graph-adapters';
+import { IsEngineBoundToProvider } from '../../learning/CanonLearningPromptUtils';
 import { SanitizeToolName } from '../../native-tools/action-tool-builder';
 import type { AgentToolResult } from '../../native-tools/agent-tools';
 import { BuildToolResultTurn, CompactToolResultContent, type NativeToolResult } from '../../native-tools/tool-result-turns';
@@ -199,13 +201,16 @@ export class AgentActionsHelper extends BaseAgentActionsHelper {
         _currentStep: MJAIAgentRunStepEntityExtended
     ): Promise<BaseAgentNextStep<P>> {
         const effectiveActions = ctx.Hooks.GetEffectiveActionsForValidation(params.agent.ID);
+        const flowStepActions = this.GetFlowStepActions(ctx, params.agent.ID);
+        const resolveName = (n: string | null | undefined, pool: readonly MJActionEntityExtended[]) =>
+            ctx.Hooks.ResolveActionEntityForAgent(n, pool, params, true);
 
         const resolvedByAction = new Map<AgentAction, MJActionEntityExtended>();
         const missingActions = nextStep.actions?.filter((action) => {
             if (!action || typeof action.name !== 'string' || action.name.trim().length === 0) {
                 return true;
             }
-            const matched = ctx.Hooks.ResolveActionEntityForAgent(action.name, effectiveActions, params, true);
+            const matched = ResolveScopedActionEntity(action, flowStepActions, effectiveActions, resolveName);
             if (matched) {
                 resolvedByAction.set(action, matched);
                 return false;
@@ -327,16 +332,18 @@ export class AgentActionsHelper extends BaseAgentActionsHelper {
         }
         const agentActions = ctx.Hooks.GetEffectiveAgentActions(agentId);
         const allowedActionIds = new UUIDSet(agentActions.map((aa) => aa.ActionID));
-        const active = ActionEngineServer.Instance.Actions.filter((a) => allowedActionIds.Has(a.ID) && a.Status === 'Active');
+        const active = GetFlowStepActionsForProvider(ctx?.ProviderToUse, ctx?.ExecuteParams?.contextUser).filter(
+            (a) => allowedActionIds.Has(a.ID) && a.Status === 'Active',
+        );
         return ctx.ActiveToolPolicy === 'read-only' ? active.filter((a) => IsReadOnlyAction(a)) : active;
     }
 
-    public override GetFlowStepActions(_ctx: AgentRunContext, agentId: string): MJActionEntityExtended[] {
-        const allActions = ActionEngineServer.Instance?.Actions;
+    public override GetFlowStepActions(ctx: AgentRunContext, agentId: string): MJActionEntityExtended[] {
+        const allActions = GetFlowStepActionsForProvider(ctx?.ProviderToUse, ctx?.ExecuteParams?.contextUser);
         if (!Array.isArray(allActions) || allActions.length === 0 || !agentId) {
             return [];
         }
-        const agentSteps = AIEngine.Instance.GetAgentSteps?.(agentId) || [];
+        const agentSteps = GetFlowStepCatalogForProvider(ctx?.ProviderToUse, ctx?.ExecuteParams?.contextUser).GetAgentSteps?.(agentId) || [];
         if (agentSteps.length === 0) {
             return [];
         }
@@ -378,12 +385,13 @@ export class AgentActionsHelper extends BaseAgentActionsHelper {
         if (flowActions.length === 0) {
             return effective;
         }
-        const seen = new UUIDSet(effective.map((a) => a.ID));
-        const combined = [...effective];
-        for (const fa of flowActions) {
-            if (!seen.Has(fa.ID)) {
-                seen.Add(fa.ID);
-                combined.push(fa);
+        // Provider-scoped Flow step actions take precedence over effective actions on ID/name collision (Astra R9-H1).
+        const seen = new UUIDSet(flowActions.map((a) => a.ID));
+        const combined = [...flowActions];
+        for (const ea of effective) {
+            if (!seen.Has(ea.ID)) {
+                seen.Add(ea.ID);
+                combined.push(ea);
             }
         }
         return combined;
@@ -471,7 +479,7 @@ export class AgentActionsHelper extends BaseAgentActionsHelper {
     ): { actions: MJActionEntityExtended[]; dynamicLimits: Record<string, number> } {
         let actions = [...baseActions];
         const presentActionIds = new UUIDSet(actions.map((a) => a.ID));
-        const allActionsById = IndexByUUID(ActionEngineServer.Instance.Actions, (a) => a.ID);
+        const allActionsById = IndexByUUID(GetFlowStepActionsForProvider(ctx?.ProviderToUse, ctx?.ExecuteParams?.contextUser), (a) => a.ID);
         const dynamicLimits: Record<string, number> = {};
 
         for (const change of actionChanges) {
@@ -583,7 +591,13 @@ export class AgentActionsHelper extends BaseAgentActionsHelper {
         agent: MJAIAgentEntityExtended,
         data: Record<string, unknown> | undefined
     ): ClientToolMetadata[] {
-        return ctx.ContextAssembler.ResolveClientToolsForRun(agent, data);
+        const activeProvider = ctx?.ProviderToUse ?? ctx?.ActiveProvider;
+        return ctx.ContextAssembler.ResolveClientToolsForRun(
+            agent,
+            data,
+            activeProvider,
+            ctx?.ExecuteParams?.contextUser
+        );
     }
 
     public override BuildClientToolPromptSection(
@@ -591,7 +605,13 @@ export class AgentActionsHelper extends BaseAgentActionsHelper {
         agent: MJAIAgentEntityExtended,
         extraData?: Record<string, unknown>
     ): string {
-        return ctx.ContextAssembler.BuildClientToolPromptSection(agent, extraData);
+        const activeProvider = ctx?.ProviderToUse ?? ctx?.ActiveProvider;
+        return ctx.ContextAssembler.BuildClientToolPromptSection(
+            agent,
+            extraData,
+            activeProvider,
+            ctx?.ExecuteParams?.contextUser
+        );
     }
 
     public override FormatActionParameter(ctx: AgentRunContext, param: MJActionParamEntity): string {

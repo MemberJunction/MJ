@@ -4,6 +4,19 @@
  * and sandboxed HTML iframe builder.
  */
 
+import { MountSemanticEmailFrame, type SemanticEmailMentions } from './semantic-email-frame-bridge.js';
+import {
+  IsChatConversationModel,
+  ResolveThreadCapabilities,
+} from '../engines/channel-capabilities.engine.js';
+import { IsUuidIdentifier } from '../engines/compose-reply.engine.js';
+import { LiftDarkModeHtmlColors } from '../engines/email-dark-mode.engine.js';
+import {
+  AddNoReferrerToEmailImages,
+  BlockExternalEmailImages,
+  ReplaceCidImagesWithDataUrls,
+  TrimTrailingEmptyHtmlSpacers,
+} from '../engines/email-html.engine.js';
 import { InboxIdsEqual } from '../engines/inbox-ids.js';
 import {
   StripDisallowedHtmlLinear,
@@ -13,6 +26,7 @@ import {
 import type {
   InboxAccountModel,
   InboxChannelTypeModel,
+  InboxParticipantModel,
   InboxPromotionSinkModel,
   InboxProviderActionDescriptorModel,
   InboxSourceChannelKind,
@@ -123,16 +137,19 @@ export function ExtractInitials(name: string): string {
   return `${first}${last}`.toUpperCase();
 }
 
-const MIN_SANDBOX_FRAME_HEIGHT_PX = 44; // tight floor so 1-line HTML emails render without dead empty box space
+const MIN_SANDBOX_FRAME_HEIGHT_PX = 44; // tight floor for a 1-line 14px HTML email with 1.55 line-height + vertical padding so descenders never trigger scrollbars
 const MAX_SANDBOX_FRAME_HEIGHT_PX = 1600; // generous ceiling for HTML newsletters & rich cards while keeping page scroll usable
-const SANDBOX_LINE_HEIGHT_PX = 22; // matches 14px * 1.55 line-height inside sandboxed email body
-const SANDBOX_FRAME_VERTICAL_PADDING_PX = 28; // matches 10px top/bottom body padding + 8px vertical breathing room inside iframe
-const SANDBOX_CHARS_PER_LINE = 64; // conservative readable line width inside split-pane reader so wrapped text never clips
-const SANDBOX_IMAGE_HEIGHT_ESTIMATE_PX = 140; // approximate vertical space contributed by embedded inline images
-const SANDBOX_TABLE_ROW_HEIGHT_PX = 30; // approximate vertical space per HTML email layout table row
-const SANDBOX_PARAGRAPH_MARGIN_PX = 10; // accounts for vertical margins between adjacent HTML paragraphs/blocks
-const SANDBOX_HEADING_EXTRA_HEIGHT_PX = 16; // accounts for larger heading font-size and margins on h1-h6
-const SANDBOX_HR_HEIGHT_PX = 26; // accounts for horizontal rule border + top/bottom margin
+const SANDBOX_LINE_HEIGHT_PX = 21.7; // matches 14px * 1.55 line-height inside sandboxed email body
+const SANDBOX_FRAME_VERTICAL_PADDING_PX = 20; // matches 8px top/bottom body padding + 4px subpixel safety inside iframe
+const SANDBOX_CHARS_PER_LINE = 84; // matches readable 730px email column width at 14px sans-serif without bloating height
+const SANDBOX_IMAGE_HEIGHT_ESTIMATE_PX = 120; // approximate vertical space contributed by unsized visible embedded images
+const SANDBOX_MAX_ESTIMATED_IMAGE_HEIGHT_PX = 360; // caps a single explicit image attribute height estimate
+const SANDBOX_PARAGRAPH_MARGIN_PX = 8; // matches 8px bottom margin between adjacent HTML paragraphs/blocks
+const SANDBOX_HEADING_EXTRA_HEIGHT_PX = 14; // accounts for larger heading font-size and margins on h1-h6
+const SANDBOX_HR_HEIGHT_PX = 24; // accounts for horizontal rule border + top/bottom margin
+const SANDBOX_MAX_VISIBLE_IMAGES = 5; // bounds aggregate vertical image height estimate
+const SANDBOX_TRACKING_PIXEL_MAX_PX = 2; // 1x1 or 2x2 tracking pixels contribute zero visible vertical height
+const SANDBOX_TABLE_DATA_ROW_HEIGHT_PX = 28; // height per visible multi-column data table row
 
 /** Strip HTML comments in linear `O(n)` time so unclosed `<!--` sequences can never backtrack quadratically. */
 function stripHtmlCommentsLinear(html: string): string {
@@ -224,26 +241,118 @@ function collapseSourceWhitespaceOutsidePre(html: string): string {
   return out;
 }
 
+function estimateVisibleEmailImagesHeightPx(htmlWithoutMetadata: string): number {
+  const imgTagRe = /<\s*img\b([^<>]*)>/gi;
+  let totalHeight = 0;
+  let visibleCount = 0;
+  let match: RegExpExecArray | null = imgTagRe.exec(htmlWithoutMetadata);
+
+  while (match !== null && visibleCount < SANDBOX_MAX_VISIBLE_IMAGES) {
+    const attrs = match[1] ?? '';
+    // Blocked external images and pending inline CIDs render with `display: none !important;` -> 0px height.
+    if (/\bdata-mj-(?:blocked-img|pending-cid)\b/i.test(attrs)) {
+      match = imgTagRe.exec(htmlWithoutMetadata);
+      continue;
+    }
+    const heightAttr = /\bheight\s*=\s*(?:"(\d+)(?:px)?"|'(\d+)(?:px)?'|(\d+))/i.exec(attrs);
+    const widthAttr = /\bwidth\s*=\s*(?:"(\d+)(?:px)?"|'(\d+)(?:px)?'|(\d+))/i.exec(attrs);
+    const explicitH = heightAttr ? Number(heightAttr[1] ?? heightAttr[2] ?? heightAttr[3]) : null;
+    const explicitW = widthAttr ? Number(widthAttr[1] ?? widthAttr[2] ?? widthAttr[3]) : null;
+
+    if (
+      (explicitH !== null && explicitH <= SANDBOX_TRACKING_PIXEL_MAX_PX) ||
+      (explicitW !== null && explicitW <= SANDBOX_TRACKING_PIXEL_MAX_PX)
+    ) {
+      match = imgTagRe.exec(htmlWithoutMetadata);
+      continue;
+    }
+
+    visibleCount++;
+    if (explicitH !== null && Number.isFinite(explicitH) && explicitH > 0) {
+      totalHeight += Math.min(explicitH, SANDBOX_MAX_ESTIMATED_IMAGE_HEIGHT_PX);
+    } else {
+      totalHeight += SANDBOX_IMAGE_HEIGHT_ESTIMATE_PX;
+    }
+    match = imgTagRe.exec(htmlWithoutMetadata);
+  }
+  return totalHeight;
+}
+
+function countNonEmptyDataTableRows(htmlWithoutMetadata: string): number {
+  // Strictly linear O(n) forward scan — caches the next `</tr` position so even adversarial
+  // `'<tr>'.repeat(N) + '</tr>'` input scans the string at most once (zero O(n^2) rescans).
+  const lower = htmlWithoutMetadata.toLowerCase();
+  const maxDataRows = 24; // bounds height contribution of large tabular emails
+  let dataRows = 0;
+  let pos = 0;
+  let nextCloseTr = -2; // -2 = uncomputed, -1 = none remaining
+
+  while (pos < lower.length && dataRows < maxDataRows) {
+    const trStart = lower.indexOf('<tr', pos);
+    if (trStart < 0) break;
+    const afterName = lower[trStart + 3] ?? '';
+    if (afterName && !/[\s/>]/.test(afterName)) {
+      pos = trStart + 3;
+      continue;
+    }
+    const openEnd = lower.indexOf('>', trStart + 3);
+    if (openEnd < 0) break;
+
+    if (nextCloseTr < openEnd + 1 && nextCloseTr !== -1) {
+      nextCloseTr = lower.indexOf('</tr', openEnd + 1);
+    }
+    if (nextCloseTr < 0) {
+      // No closing </tr> anywhere in remainder -> stop immediately in O(n) time.
+      break;
+    }
+    const nextOpen = lower.indexOf('<tr', openEnd + 1);
+    if (nextOpen >= 0 && nextOpen < nextCloseTr) {
+      // Nested or unclosed inner <tr>: advance cleanly to the inner row while reusing nextCloseTr!
+      pos = nextOpen;
+      continue;
+    }
+    const inner = htmlWithoutMetadata.slice(openEnd + 1, nextCloseTr);
+    const cellCount = (inner.match(/<\s*t[dh]\b/gi) ?? []).length;
+    if (cellCount >= 2) {
+      const visibleText = inner
+        .replace(/<[^<>]+>/g, ' ')
+        .replace(/&nbsp;/gi, ' ')
+        .trim();
+      if (visibleText.length > 0) {
+        dataRows++;
+      }
+    }
+    const closeEnd = lower.indexOf('>', nextCloseTr + 4);
+    pos = closeEnd < 0 ? lower.length : closeEnd + 1;
+  }
+  return dataRows;
+}
+
 /**
  * Estimate a tight, non-clipping pixel height for a sandboxed HTML email iframe.
- * Strips `<head>`, `<style>`, `<script>`, and HTML comments in linear `O(n)` time, collapses
- * raw HTML source indentation before converting HTML line breaks (`<br>`, `</p>`, `</tr>`, `<hr>`, etc.),
+ * Strips `<head>`, `<style>`, `<script>`, HTML comments, and trailing empty Outlook spacers
+ * in linear `O(n)` time, ignores blocked/pending/1x1-tracking images and empty wrapper tables,
  * and preserves intentional internal blank lines, headings (`h1`-`h6`), and `<hr>` dividers.
  */
-export function EstimateSandboxedHtmlHeightPx(rawHtml: string): number {
-  let withoutMetadata = stripHtmlCommentsLinear(rawHtml);
+export function EstimateSandboxedHtmlHeightPx(
+  rawHtml: string,
+  containerWidthPx?: number,
+  options?: { AlreadyTrimmed?: boolean },
+): number {
+  const trimmedSource = options?.AlreadyTrimmed ? rawHtml : TrimTrailingEmptyHtmlSpacers(rawHtml);
+  let withoutMetadata = stripHtmlCommentsLinear(trimmedSource);
   withoutMetadata = stripTagSubtreeLinear(withoutMetadata, 'head');
   withoutMetadata = stripTagSubtreeLinear(withoutMetadata, 'style');
   withoutMetadata = stripTagSubtreeLinear(withoutMetadata, 'script');
 
-  const imgCount = (withoutMetadata.match(/<\s*img\b/gi) ?? []).length;
-  const trCount = (withoutMetadata.match(/<\s*tr\b/gi) ?? []).length;
+  const visibleImagesHeight = estimateVisibleEmailImagesHeightPx(withoutMetadata);
+  const dataTableRowCount = countNonEmptyDataTableRows(withoutMetadata);
   const headingCount = (withoutMetadata.match(/<\s*h[1-6]\b/gi) ?? []).length;
   const hrCount = (withoutMetadata.match(/<\s*hr\b/gi) ?? []).length;
   const normalizedSource = collapseSourceWhitespaceOutsidePre(withoutMetadata);
   const withBreaks = normalizedSource
     .replace(/<\s*br\b[^<>]*\/?>/gi, '\n')
-    .replace(/<\/\s*(?:p|div|li|tr|h[1-6]|blockquote|section|article)\s*>/gi, '\n')
+    .replace(/<\/\s*(?:p|div|li|tr|h[1-6]|blockquote|section|article|pre)\s*>/gi, '\n')
     .replace(/<\s*hr\b[^<>]*\/?>/gi, '\n')
     .replace(/<[^<>]+>/g, ' ')
     .replace(/&nbsp;/gi, ' ');
@@ -259,28 +368,32 @@ export function EstimateSandboxedHtmlHeightPx(rawHtml: string): number {
     lastNonEmpty--;
   }
 
+  const charsPerLine =
+    typeof containerWidthPx === 'number' && Number.isFinite(containerWidthPx) && containerWidthPx >= 240
+      ? Math.max(36, Math.floor((containerWidthPx - 28) / 7.8))
+      : SANDBOX_CHARS_PER_LINE;
+
   let visualLines = 0;
   let nonEmptyBlocks = 0;
   for (let i = firstNonEmpty; i <= lastNonEmpty; i++) {
     const trimmed = (rawLines[i] ?? '').replace(/\s+/g, ' ').trim();
     if (trimmed.length > 0) {
       nonEmptyBlocks++;
-      visualLines += Math.ceil(trimmed.length / SANDBOX_CHARS_PER_LINE);
+      visualLines += Math.ceil(trimmed.length / charsPerLine);
     } else {
       // Preserve intentional internal blank line height (e.g. `<br><br>` or `<p>&nbsp;</p>`).
       visualLines += 1;
     }
   }
-  const blockGaps = Math.max(0, Math.min(nonEmptyBlocks - 1, 40));
+  const blockGaps = Math.max(0, Math.min(nonEmptyBlocks - 1, 32));
   const textHeight =
-    visualLines * SANDBOX_LINE_HEIGHT_PX +
+    Math.ceil(visualLines * SANDBOX_LINE_HEIGHT_PX) +
     blockGaps * SANDBOX_PARAGRAPH_MARGIN_PX +
     Math.min(headingCount, 12) * SANDBOX_HEADING_EXTRA_HEIGHT_PX +
-    Math.min(hrCount, 8) * SANDBOX_HR_HEIGHT_PX;
-  const layoutHeight =
-    Math.min(trCount, 32) * SANDBOX_TABLE_ROW_HEIGHT_PX +
-    Math.min(imgCount, 5) * SANDBOX_IMAGE_HEIGHT_ESTIMATE_PX;
-  const estimated = Math.max(textHeight, layoutHeight) + SANDBOX_FRAME_VERTICAL_PADDING_PX;
+    Math.min(hrCount, 8) * SANDBOX_HR_HEIGHT_PX +
+    visibleImagesHeight;
+  const tableHeight = dataTableRowCount * SANDBOX_TABLE_DATA_ROW_HEIGHT_PX + visibleImagesHeight;
+  const estimated = Math.max(textHeight, tableHeight) + SANDBOX_FRAME_VERTICAL_PADDING_PX;
   return Math.max(MIN_SANDBOX_FRAME_HEIGHT_PX, Math.min(MAX_SANDBOX_FRAME_HEIGHT_PX, estimated));
 }
 
@@ -346,11 +459,27 @@ function readHostThemeToken(doc: Document, tokenName: string, fallback: string):
   }
 }
 
-/** Options controlling theme-aware rendering of {@link CreateSandboxedHtmlFrame}. */
+/** Options controlling theme-aware & privacy-aware rendering of {@link CreateSandboxedHtmlFrame}. */
 export interface SandboxedHtmlFrameOptions {
+  /** Only primary mail with verified, position-mapped ranges gets an interactive frame. */
+  Mentions?: SemanticEmailMentions;
   IsDarkTheme?: boolean;
   ForceLightCanvas?: boolean;
+  /** When true, permit external `https:` remote images in this iframe's CSP and keep their `src`. Default false. */
+  AllowExternalImages?: boolean;
+  /** Optional map of normalized `cid:` Content-ID -> safe raster `data:` URL for inline embedded attachments. */
+  CidDataUrlMap?: ReadonlyMap<string, string>;
 }
+
+/** Result of preparing sanitized HTML email markup for sandboxed iframe rendering. */
+export interface PreparedSandboxedEmailHtml {
+  Html: string;
+  BlockedExternalImageCount: number;
+  ResolvedCidCount: number;
+  UnresolvedCids: string[];
+}
+
+const EMPTY_CID_MAP: ReadonlyMap<string, string> = new Map();
 
 /** Format an attachment size in bytes into a concise human-readable label (e.g. `15.5 KB`, `248 KB`, `1.4 MB`). */
 export function FormatAttachmentSize(sizeBytes: number): string {
@@ -405,6 +534,35 @@ export function SanitizeEmailHtml(rawHtml: string): string {
   return cleaned;
 }
 
+/**
+ * Sanitize email HTML, substitute resolved inline `cid:` attachments with safe raster `data:` URLs,
+ * and either block external remote images (default) or stamp `referrerpolicy="no-referrer"` when allowed.
+ */
+export function PrepareSandboxedEmailHtml(
+  rawHtml: string,
+  options?: Pick<SandboxedHtmlFrameOptions, 'AllowExternalImages' | 'CidDataUrlMap'>,
+): PreparedSandboxedEmailHtml {
+  const sanitized = TrimTrailingEmptyHtmlSpacers(SanitizeEmailHtml(rawHtml));
+  const cidResult = ReplaceCidImagesWithDataUrls(sanitized, options?.CidDataUrlMap ?? EMPTY_CID_MAP);
+
+  if (options?.AllowExternalImages) {
+    return {
+      Html: AddNoReferrerToEmailImages(cidResult.Html),
+      BlockedExternalImageCount: 0,
+      ResolvedCidCount: cidResult.ResolvedCount,
+      UnresolvedCids: cidResult.UnresolvedCids,
+    };
+  }
+
+  const blockResult = BlockExternalEmailImages(cidResult.Html);
+  return {
+    Html: blockResult.Html,
+    BlockedExternalImageCount: blockResult.BlockedCount,
+    ResolvedCidCount: cidResult.ResolvedCount,
+    UnresolvedCids: cidResult.UnresolvedCids,
+  };
+}
+
 /** Build a strict sandboxed `<iframe sandbox="allow-popups allow-popups-to-escape-sandbox">` for rich HTML email bodies. */
 export function CreateSandboxedHtmlFrame(
   doc: Document,
@@ -417,59 +575,79 @@ export function CreateSandboxedHtmlFrame(
   frame.setAttribute('sandbox', 'allow-popups allow-popups-to-escape-sandbox');
   frame.setAttribute('referrerpolicy', 'no-referrer');
   frame.title = title;
-  const sanitized = SanitizeEmailHtml(rawHtml);
-  frame.style.height = `${EstimateSandboxedHtmlHeightPx(sanitized)}px`;
+  const allowExternalImages = options?.AllowExternalImages === true;
+  const prepared = PrepareSandboxedEmailHtml(rawHtml, {
+    AllowExternalImages: allowExternalImages,
+    CidDataUrlMap: options?.CidDataUrlMap,
+  });
+  frame.dataset['allowExternalImages'] = String(allowExternalImages);
+  frame.dataset['blockedExternalImages'] = String(prepared.BlockedExternalImageCount);
+  frame.style.height = `${EstimateSandboxedHtmlHeightPx(prepared.Html, undefined, { AlreadyTrimmed: true })}px`;
 
   const isDarkHost = options?.IsDarkTheme ?? IsDocumentDarkTheme(doc);
   const useDarkSurface = isDarkHost && !options?.ForceLightCanvas;
   frame.dataset['themeSurface'] = useDarkSurface ? 'dark' : 'light';
   frame.style.colorScheme = useDarkSurface ? 'dark' : 'light';
 
-  const cspMeta = `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:;">`;
+  if (options?.Mentions && MountSemanticEmailFrame(frame, prepared.Html, options.Mentions, useDarkSurface, allowExternalImages)) {
+    return frame;
+  }
+
+  const imgSrcDirective = allowExternalImages ? 'img-src data: blob: https:' : 'img-src data: blob:';
+  const cspMeta = `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; ${imgSrcDirective}; font-src data:;">`;
+  const referrerMeta = `<meta name="referrer" content="no-referrer">`;
   const baseTag = `<base target="_blank">`;
+  const hiddenImageCss = `img[data-mj-blocked-img='true'],img[data-mj-pending-cid]{display:none !important;}`;
 
   if (useDarkSurface) {
     const bg = readHostThemeToken(doc, '--mj-bg-surface', '#111827');
+    const codeBg = readHostThemeToken(doc, '--mj-bg-surface-sunken', '#1e293b');
     const text = readHostThemeToken(doc, '--mj-text-primary', '#e5e7eb');
     const muted = readHostThemeToken(doc, '--mj-text-muted', '#9ca3af');
-    const link = readHostThemeToken(doc, '--mj-text-link', '#60a5fa');
+    const link = readHostThemeToken(doc, '--mj-text-link', '#7cb3ff');
     const border = readHostThemeToken(doc, '--mj-border-default', '#334155');
+    const liftedHtml = LiftDarkModeHtmlColors(prepared.Html, text, bg);
     const darkStyle = `<style>
     html,body{margin:0;padding:0;background:${bg};color:${text};color-scheme:dark;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;font-size:14px;line-height:1.55;-webkit-font-smoothing:antialiased;}
-    body{padding:10px 14px;overflow-wrap:anywhere;word-break:break-word;}
+    body{padding:8px 12px;overflow-wrap:anywhere;word-break:break-word;}
     body>:first-child{margin-top:0;}
     body>:last-child{margin-bottom:0;}
     p{margin:0 0 8px;}
     p:last-child{margin-bottom:0;}
     a,a:visited,a *{color:${link} !important;text-decoration:underline;text-underline-offset:2px;}
     img{max-width:100%;height:auto;}
+    ${hiddenImageCss}
     table{max-width:100%;border-collapse:collapse;}
-    pre,code{white-space:pre-wrap;word-break:break-word;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12.5px;}
+    code{white-space:pre-wrap;word-break:break-word;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12.5px;background:${codeBg};border:1px solid ${border};border-radius:4px;padding:1px 5px;}
+    pre{white-space:pre-wrap;word-break:break-word;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12.5px;background:${codeBg};border:1px solid ${border};border-radius:6px;padding:8px 10px;margin:6px 0;overflow-x:auto;}
+    pre code{background:transparent;border:none;padding:0;border-radius:0;}
     blockquote{margin:8px 0;padding:4px 0 4px 12px;border-left:3px solid ${border};color:${muted};}
     hr{border:none;border-top:1px solid ${border};margin:12px 0;}
-    [style*="background:#fff" i],[style*="background: #fff" i],[style*="background:#ffffff" i],[style*="background: #ffffff" i],[style*="background:white" i],[style*="background: white" i],[style*="background-color:#fff" i],[style*="background-color: #fff" i],[style*="background-color:#ffffff" i],[style*="background-color: #ffffff" i],[style*="background-color:white" i],[style*="background-color: white" i],[bgcolor="#ffffff" i],[bgcolor="#fff" i],[bgcolor="white" i]{background:${bg} !important;background-color:${bg} !important;}
-    [style*="color:#000" i],[style*="color: #000" i],[style*="color:#000000" i],[style*="color: #000000" i],[style*="color:black" i],[style*="color: black" i],[style*="color:rgb(0,0,0)" i],[style*="color: rgb(0, 0, 0)" i],[style*="color:#111" i],[style*="color: #111" i],[style*="color:#222" i],[style*="color: #222" i],[style*="color:#333" i],[style*="color: #333" i],[style*="color:#212121" i],[style*="color: #212121" i],[style*="color:windowtext" i],[style*="color:#0f172a" i],[style*="color: #0f172a" i],[style*="color:#1e293b" i],[style*="color: #1e293b" i],[style*="color:#1f2937" i],[style*="color: #1f2937" i],[style*="color:#2d3748" i],[style*="color: #2d3748" i],[style*="color:#374151" i],[style*="color: #374151" i],[style*="color:#444" i],[style*="color: #444" i],[style*="color:#555" i],[style*="color: #555" i],[style*="color:#666" i],[style*="color: #666" i],[style*="color:#4b5563" i],[style*="color: #4b5563" i],[style*="color:#595959" i],[style*="color: #595959" i],[style*="color:#404040" i],[style*="color: #404040" i],[style*="color:rgb(31," i],[style*="color: rgb(31," i],[style*="color:rgb(34," i],[style*="color: rgb(34," i],[style*="color:rgb(51," i],[style*="color: rgb(51," i],[style*="color:rgb(64," i],[style*="color: rgb(64," i],[style*="color:rgb(68," i],[style*="color: rgb(68," i],[style*="color:rgb(85," i],[style*="color: rgb(85," i],[style*="color:rgb(89," i],[style*="color: rgb(89," i],[style*="color:rgb(102," i],[style*="color: rgb(102," i]{color:${text} !important;}
-    [style*="color:#0000ff" i],[style*="color: #0000ff" i],[style*="color:blue" i],[style*="color: blue" i],[style*="color:#0563c1" i],[style*="color: #0563c1" i],[style*="color:#1155cc" i],[style*="color: #1155cc" i]{color:${link} !important;}
   </style>`;
-    frame.srcdoc = `<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="color-scheme" content="dark">${baseTag}${cspMeta}${darkStyle}</head><body>${sanitized}</body></html>`;
+    frame.srcdoc = `<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="color-scheme" content="dark">${referrerMeta}${baseTag}${cspMeta}${darkStyle}</head><body>${liftedHtml}</body></html>`;
     return frame;
   }
 
+  const lightCodeBg = readHostThemeToken(doc, '--mj-bg-surface-sunken', '#f1f5f9');
+  const lightBorder = readHostThemeToken(doc, '--mj-border-default', '#e2e8f0');
   const resetStyle = `<style>
     html,body{margin:0;padding:0;background:#ffffff;color:#1e293b;color-scheme:light;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;font-size:14px;line-height:1.55;-webkit-font-smoothing:antialiased;}
-    body{padding:10px 14px;overflow-wrap:anywhere;word-break:break-word;}
+    body{padding:8px 12px;overflow-wrap:anywhere;word-break:break-word;}
     body>:first-child{margin-top:0;}
     body>:last-child{margin-bottom:0;}
     p{margin:0 0 8px;}
     p:last-child{margin-bottom:0;}
     a{color:#2563eb;text-decoration:underline;text-underline-offset:2px;}
     img{max-width:100%;height:auto;}
+    ${hiddenImageCss}
     table{max-width:100%;border-collapse:collapse;}
-    pre,code{white-space:pre-wrap;word-break:break-word;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12.5px;}
+    code{white-space:pre-wrap;word-break:break-word;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12.5px;background:${lightCodeBg};border:1px solid ${lightBorder};border-radius:4px;padding:1px 5px;}
+    pre{white-space:pre-wrap;word-break:break-word;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12.5px;background:${lightCodeBg};border:1px solid ${lightBorder};border-radius:6px;padding:8px 10px;margin:6px 0;overflow-x:auto;}
+    pre code{background:transparent;border:none;padding:0;border-radius:0;}
     blockquote{margin:8px 0;padding:4px 0 4px 12px;border-left:3px solid #cbd5e1;color:#475569;}
     hr{border:none;border-top:1px solid #e2e8f0;margin:12px 0;}
   </style>`;
-  frame.srcdoc = `<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="color-scheme" content="light">${baseTag}${cspMeta}${resetStyle}</head><body>${sanitized}</body></html>`;
+  frame.srcdoc = `<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="color-scheme" content="light">${referrerMeta}${baseTag}${cspMeta}${resetStyle}</head><body>${prepared.Html}</body></html>`;
   return frame;
 }
 
@@ -1064,6 +1242,171 @@ export function AttachLazyAvatarPhoto(
     .catch(() => {
       // Keep deterministic initials fallback silently.
     });
+}
+
+/**
+ * Extract deduplicated non-self participants from a thread (using `Participants`, `AudienceRecipients`,
+ * and committed messages) for 1:1 DM avatar photos and 2/3/4-quadrant composite group avatars.
+ */
+export function ResolveThreadNonSelfParticipants(
+  thread: Pick<
+    InboxThreadModel,
+    'Participants' | 'AudienceRecipients' | 'Messages' | 'SenderName' | 'SenderAddress'
+  >,
+  currentUserAddresses?: ReadonlyArray<string>,
+): InboxParticipantModel[] {
+  const selfSet = new Set<string>();
+  for (const addr of currentUserAddresses ?? []) {
+    const cleaned = addr.trim().toLowerCase();
+    if (cleaned) selfSet.add(cleaned);
+  }
+  for (const p of thread.Participants ?? []) {
+    if (p.IsSelf && p.Address?.trim()) selfSet.add(p.Address.trim().toLowerCase());
+  }
+
+  const out: InboxParticipantModel[] = [];
+  const seenKeys = new Set<string>();
+  const addCandidate = (p: InboxParticipantModel): void => {
+    if (p.IsSelf || p.Role === 'BCC') return;
+    const rawAddr = (p.Address ?? '').trim();
+    const isUuidAddr = IsUuidIdentifier(rawAddr);
+    const cleanAddr = rawAddr && !isUuidAddr ? rawAddr : '';
+    const cleanUid = (p.ExternalUserID ?? '').trim() || (isUuidAddr ? rawAddr : '');
+    const cleanName = (p.Name && !IsUuidIdentifier(p.Name) ? p.Name.trim() : '') || cleanAddr;
+    if (!cleanName && !cleanAddr && !cleanUid) return;
+    if (cleanAddr && selfSet.has(cleanAddr.toLowerCase())) return;
+    const key = (cleanAddr || cleanUid || cleanName).toLowerCase();
+    if (seenKeys.has(key)) return;
+    seenKeys.add(key);
+    out.push({
+      Name: cleanName || cleanAddr || 'Participant',
+      Address: cleanAddr,
+      ExternalUserID: cleanUid || null,
+      IsExternal: Boolean(p.IsExternal),
+    });
+  };
+
+  for (const p of thread.Participants ?? []) addCandidate(p);
+  for (const p of thread.AudienceRecipients ?? []) addCandidate(p);
+  for (const msg of thread.Messages ?? []) {
+    if (msg.Direction === 'Outbound' || msg.IsDraft) continue;
+    addCandidate({
+      Name: msg.SenderName,
+      Address: msg.SenderAddress,
+      ExternalUserID: msg.SenderExternalUserID ?? null,
+      IsExternal: Boolean(msg.IsExternalAudience),
+    });
+  }
+  return out;
+}
+
+/** Resolve the best lookup identifier (`email` or `ExternalUserID`) for fetching a participant's profile photo. */
+export function ResolveParticipantAvatarLookupId(
+  participant: Pick<InboxParticipantModel, 'Address' | 'ExternalUserID'>,
+): string | null {
+  const addr = (participant.Address ?? '').trim();
+  if (addr && !IsUuidIdentifier(addr) && addr.includes('@')) {
+    return addr;
+  }
+  const uid = (participant.ExternalUserID ?? '').trim();
+  return uid || null;
+}
+
+/**
+ * Build a rich thread avatar element for the thread list and chat header:
+ * - Explicit `ChannelIconUrl` when provided by the channel
+ * - 1:1 chat DMs: the other participant's actual avatar photo (with crisp initials fallback)
+ * - Multi-person chat groups (2, 3, or 4+ non-self peers): Teams-style 2-, 3-, or 4-quadrant composite avatar
+ * - Standard email threads: sender's avatar photo (with initials fallback)
+ */
+export function BuildThreadAvatarElement(
+  doc: Document,
+  thread: InboxThreadModel,
+  resolver?: (accountID: string, userIdentifier: string) => Promise<string | null>,
+  options?: {
+    CurrentUserAddresses?: ReadonlyArray<string>;
+    ChannelTypes?: ReadonlyArray<InboxChannelTypeModel>;
+    Size?: 'list' | 'header';
+  },
+): HTMLElement {
+  const size = options?.Size ?? 'list';
+  const rawIconUrl = (thread.ChannelIconUrl ?? '').trim();
+  if (
+    rawIconUrl &&
+    (/^https:\/\//i.test(rawIconUrl) || /^data:image\/(jpeg|jpg|png|gif|webp|avif);base64,/i.test(rawIconUrl))
+  ) {
+    const iconAvatar = CreateEl(doc, 'span', 'mj-inbox-avatar mj-inbox-channel-icon-avatar');
+    iconAvatar.dataset['hasPhoto'] = 'true';
+    iconAvatar.dataset['size'] = size;
+    iconAvatar.dataset['testid'] = 'inbox-thread-channel-icon-avatar';
+    iconAvatar.setAttribute('aria-hidden', 'true');
+    const img = doc.createElement('img');
+    img.className = 'mj-inbox-avatar-img';
+    img.src = rawIconUrl;
+    img.alt = thread.Subject || thread.SenderName;
+    img.decoding = 'async';
+    img.referrerPolicy = 'no-referrer';
+    iconAvatar.appendChild(img);
+    return iconAvatar;
+  }
+
+  const caps = ResolveThreadCapabilities(thread, options?.ChannelTypes);
+  const isChatLike = IsChatConversationModel(caps);
+
+  if (isChatLike) {
+    const peers = ResolveThreadNonSelfParticipants(thread, options?.CurrentUserAddresses);
+    if (peers.length >= 2) {
+      const shown = peers.slice(0, 4);
+      const count = shown.length;
+      const composite = CreateEl(doc, 'span', 'mj-inbox-composite-avatar');
+      composite.dataset['count'] = String(count);
+      composite.dataset['size'] = size;
+      composite.dataset['testid'] = 'inbox-composite-avatar';
+      composite.setAttribute('aria-hidden', 'true');
+      for (const peer of shown) {
+        const cell = CreateEl(
+          doc,
+          'span',
+          'mj-inbox-composite-avatar-cell',
+          ExtractInitials(peer.Name || peer.Address),
+        );
+        cell.dataset['tone'] = String(ResolveAvatarToneIndex(peer.Address || peer.ExternalUserID || peer.Name));
+        const lookupId = ResolveParticipantAvatarLookupId(peer);
+        AttachLazyAvatarPhoto(cell, thread.AccountID, lookupId, resolver, peer.Name);
+        composite.appendChild(cell);
+      }
+      return composite;
+    }
+
+    if (peers.length === 1) {
+      const peer = peers[0]!;
+      const dmAvatar = CreateEl(doc, 'span', 'mj-inbox-avatar', ExtractInitials(peer.Name || peer.Address));
+      dmAvatar.dataset['tone'] = String(ResolveAvatarToneIndex(peer.Address || peer.ExternalUserID || peer.Name));
+      dmAvatar.dataset['avatarMode'] = 'dm-photo';
+      dmAvatar.dataset['size'] = size;
+      dmAvatar.dataset['testid'] = 'inbox-dm-avatar';
+      dmAvatar.setAttribute('aria-hidden', 'true');
+      const lookupId = ResolveParticipantAvatarLookupId(peer);
+      AttachLazyAvatarPhoto(dmAvatar, thread.AccountID, lookupId, resolver, peer.Name);
+      return dmAvatar;
+    }
+  }
+
+  // Standard email or single-sender fallback
+  const fallbackSenderLabel = thread.SenderName || thread.SenderAddress || thread.Subject || '';
+  const avatar = CreateEl(doc, 'span', 'mj-inbox-avatar', ExtractInitials(fallbackSenderLabel));
+  avatar.dataset['tone'] = String(ResolveAvatarToneIndex(thread.SenderAddress || fallbackSenderLabel));
+  avatar.dataset['size'] = size;
+  avatar.setAttribute('aria-hidden', 'true');
+  const senderLookupId =
+    (thread.SenderAddress && !IsUuidIdentifier(thread.SenderAddress) && thread.SenderAddress.includes('@')
+      ? thread.SenderAddress
+      : null) ??
+    thread.Participants.find((pt) => pt.Name === thread.SenderName && (pt.Address || pt.ExternalUserID))?.Address ??
+    thread.Participants.find((pt) => pt.Name === thread.SenderName && pt.ExternalUserID)?.ExternalUserID ??
+    null;
+  AttachLazyAvatarPhoto(avatar, thread.AccountID, senderLookupId, resolver, fallbackSenderLabel);
+  return avatar;
 }
 
 /** Format a compact singular/plural label for cross-system discrepancy counts in the thread header pill. */

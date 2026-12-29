@@ -1,6 +1,6 @@
 import {
     BuildInitialEditDrafts, ComputePopoverPosition, FormatCompactRecordID, IsSafePreviewImageUrl, type RecordPreviewDrafts,
-    type RecordPreviewAnchorRect, type RecordPreviewData, type RecordPreviewFieldItemCore,
+    type RecordPreviewAnchorRect, type RecordPreviewData, type RecordPreviewPresentation, type RecordPreviewFieldItemCore,
     type RecordPreviewNavigateEvent
 } from '../index.js';
 
@@ -9,7 +9,7 @@ export interface RecordPreviewFooterAction {
     ID: string;
     Label: string;
     Icon?: string;
-    Variant?: 'primary' | 'secondary';
+    Variant?: 'primary' | 'secondary' | 'ghost';
     Disabled?: boolean;
     TestId?: string;
     Title?: string;
@@ -17,7 +17,9 @@ export interface RecordPreviewFooterAction {
 }
 
 /** Controlled state. Hosts pass updated drafts and save results back through Update. */
-export interface RecordPreviewPopoverOptions {
+export interface RecordPreviewPopoverOptions extends RecordPreviewPresentation {
+    /** Preserve the supplied order by default. Opt in for primary, secondary, then trailing ghost actions. */
+    PrimaryActionFirst?: boolean;
     Summary: RecordPreviewData | null;
     AnchorRect?: RecordPreviewAnchorRect | null;
     /** Presentation mode: 'popover' (default floating dialog anchored to AnchorRect) or 'inline' (docked card in normal flow). */
@@ -104,13 +106,14 @@ export class MJRecordPreviewPopoverController {
 
     public Update(options: RecordPreviewPopoverOptions): void {
         if (this.lifetime.signal.aborted) return;
-        const { Summary: summary, AnchorRect: rect } = options;
+        const { Summary: data, AnchorRect: rect } = options;
         const inline = options.Mode === 'inline';
         this.options = options;
-        if (!summary || (!inline && !rect) || options.Visible === false) {
+        if (!data || (!inline && !rect) || options.Visible === false) {
             if (this.layoutKey) this.clear();
             return;
         }
+        const summary = this.withPresentation(data);
         const key = JSON.stringify([summary.EntityName, summary.RecordID]);
         if (this.recordKey !== key) {
             this.resetCopy();
@@ -120,6 +123,8 @@ export class MJRecordPreviewPopoverController {
         // Compare only rendered data. Wrappers may pass fresh objects on each keystroke,
         // and raw values or framework-specific payloads may contain cyclic references.
         const layoutKey = JSON.stringify([
+            summary.BadgeLabel, summary.BadgeTone, summary.VerificationLabel, summary.VerificationState,
+            summary.RationaleText, summary.RationaleSourceLabel, summary.SubtitlePath, options.PrimaryActionFirst,
             key, inline, summary.Title, summary.EntityDisplayName, summary.EntityIcon, summary.ImageURL ?? null, summary.RowIconClass ?? null, summary.StatusValue,
             summary.CanEditRecord, summary.NameFieldName, summary.NameFieldEditable,
             summary.Fields.map(f => [f.FieldName, f.Label, f.Value, f.IsWide, f.IsEditable, f.InputType, f.PossibleValues]),
@@ -138,6 +143,16 @@ export class MJRecordPreviewPopoverController {
         }
     }
 
+    private withPresentation(data: RecordPreviewData): RecordPreviewData {
+        const result = { ...data };
+        const fields = ['BadgeLabel', 'BadgeTone', 'VerificationLabel', 'VerificationState',
+            'RationaleText', 'RationaleSourceLabel', 'SubtitlePath'] as const;
+        for (const field of fields) {
+            if (this.options[field] !== undefined) Object.assign(result, { [field]: this.options[field] });
+        }
+        return result;
+    }
+
     private render(summary: RecordPreviewData): void {
         const activeEl = this.document.activeElement as HTMLElement | null;
         const hadFocus = Boolean(activeEl && this.card.contains(activeEl));
@@ -151,6 +166,10 @@ export class MJRecordPreviewPopoverController {
         this.copyButton = undefined;
         this.card.classList.toggle(editClass, !!this.options.IsEditing);
         this.card.setAttribute('aria-label', summary.EntityDisplayName + ' preview: ' + summary.Title);
+        const rich = !!(summary.BadgeLabel || summary.VerificationLabel || summary.SubtitlePath || summary.RationaleText);
+        this.card.classList.toggle(prefix + 'rich', rich);
+        this.card.dataset['tone'] = summary.BadgeTone ?? 'neutral';
+        this.card.dataset['verification'] = summary.VerificationState ?? '';
         this.card.replaceChildren(this.header(summary), this.body(summary));
         if (this.options.IsEditing && !this.options.EditDrafts) {
             const initial = BuildInitialEditDrafts(summary);
@@ -214,7 +233,8 @@ export class MJRecordPreviewPopoverController {
         if (!rect || !win || !this.card.parentNode) return;
         this.anchor = rect;
         const apply = (height?: number) => {
-            const { Style } = ComputePopoverPosition(rect, win.innerWidth, win.innerHeight, height);
+            const { Style } = ComputePopoverPosition(rect, win.innerWidth, win.innerHeight, height,
+                this.card.classList.contains(prefix + 'rich') ? 454 : undefined);
             for (const [name, value] of Object.entries(Style)) this.card.style.setProperty(name, value);
         };
         apply();
@@ -271,9 +291,11 @@ export class MJRecordPreviewPopoverController {
             icon.append(this.icon(fallbackIconClass));
             row.append(icon);
         }
-        row.append(this.element('span', 'entity-badge', summary.EntityDisplayName));
+        const rich = this.card.classList.contains(prefix + 'rich');
+        if (rich) header.append(this.badgeRow(summary));
+        else row.append(this.element('span', 'entity-badge', summary.EntityDisplayName));
         if (summary.StatusValue) row.append(this.element('span', 'status-chip', summary.StatusValue));
-        row.append(this.actions(summary));
+        if (!rich) row.append(this.actions(summary));
         header.append(row);
         if (this.options.IsEditing && summary.NameFieldEditable && summary.NameFieldName) {
             header.append(this.editor(summary.NameFieldName, summary.EntityDisplayName + ' name', summary.Title));
@@ -289,9 +311,34 @@ export class MJRecordPreviewPopoverController {
                 this.openTitle(event);
             }, { signal: this.content.signal });
             link.append(this.element('span', 'title-text', summary.Title), this.icon('fa-solid fa-arrow-right ' + prefix + 'title-arrow'));
-            header.append(link);
+            if (rich) row.insertBefore(link, row.children[1] ?? null);
+            else header.append(link);
         }
         return header;
+    }
+
+    private badgeRow(summary: RecordPreviewData): HTMLElement {
+        const top = this.element('div', 'badges');
+        if (summary.BadgeLabel) {
+            const badge = this.element('span', 'badge');
+            badge.append(this.icon(summary.EntityIcon), this.element('span', undefined, summary.BadgeLabel));
+            top.append(badge);
+        }
+        if (summary.VerificationLabel) {
+            const verification = this.element('span', 'verification');
+            const suggested = summary.VerificationState === 'suggested';
+            verification.append(this.icon(suggested ? 'fa-solid fa-wand-magic-sparkles' : 'fa-solid fa-circle-check'),
+                this.element('span', undefined, summary.VerificationLabel));
+            top.append(verification);
+        }
+        const actions = this.actions(summary);
+        if (this.options.OnClose && !this.options.IsEditing) {
+            const close = this.button('icon-btn', () => this.options.OnClose?.(), 'Close preview');
+            close.append(this.icon('fa-solid fa-xmark'));
+            actions.append(close);
+        }
+        top.append(actions);
+        return top;
     }
 
     private openTitle(event: MouseEvent): void {
@@ -308,7 +355,7 @@ export class MJRecordPreviewPopoverController {
 
     private actions(summary: RecordPreviewData): HTMLElement {
         const actions = this.element('div', 'header-actions');
-        if (summary.RecordID) {
+        if (summary.RecordID && !this.card.classList.contains(prefix + 'rich')) {
             this.copyButton = this.button('copy-id', event => {
                 if (this.options.OnCopyRecordID) this.options.OnCopyRecordID(event);
                 else void this.CopyRecordID();
@@ -386,12 +433,28 @@ export class MJRecordPreviewPopoverController {
             const grid = this.element('div', 'grid');
             for (const item of summary.Fields) grid.append(this.field(item));
             body.append(grid);
-        } else {
+        } else if (!this.card.classList.contains(prefix + 'rich')) {
             const row = this.element('div', 'id-row');
             const value = this.element('span', 'field-value', summary.RecordID);
             value.classList.add(prefix + 'field-value--mono');
             row.append(this.element('span', 'field-label', 'Record ID'), value);
             body.append(row);
+        }
+        if (summary.SubtitlePath) {
+            const path = this.element('div', 'path');
+            path.append(this.icon('fa-regular fa-folder'), this.element('span', undefined, summary.SubtitlePath));
+            body.append(path);
+        }
+        if (summary.RationaleText) {
+            const reason = this.element('div', 'reason');
+            if (summary.RationaleSourceLabel) {
+                const source = this.element('span', 'source');
+                source.append(this.icon(summary.VerificationState === 'verified' ? 'fa-solid fa-shield' : 'fa-solid fa-wand-magic-sparkles'),
+                    this.element('span', undefined, summary.RationaleSourceLabel));
+                reason.append(source);
+            }
+            reason.append(this.element('span', 'explanation', summary.RationaleText));
+            body.append(reason);
         }
         if (this.options.EditErrorMessage) {
             const error = this.element('div', 'error');
@@ -462,9 +525,14 @@ export class MJRecordPreviewPopoverController {
     private customFooter(actions: ReadonlyArray<RecordPreviewFooterAction>): HTMLElement {
         const footer = this.element('div', 'footer');
         if (this.options.Mode === 'inline') footer.classList.add(prefix + 'footer--actions');
-        for (const action of actions) {
-            const btn = this.button('btn', event => action.OnClick(event));
-            btn.classList.add(prefix + (action.Variant === 'primary' ? 'btn--primary' : 'btn--secondary'));
+        const rank = (action: RecordPreviewFooterAction) => action.Variant === 'primary' ? 0 : action.Variant === 'ghost' ? 2 : 1;
+        // Keep the source index so a callback-only update can use the latest action without a DOM rebuild.
+        const ordered = actions.map((action, index) => ({ action, index }));
+        if (this.options.PrimaryActionFirst) ordered.sort((a, b) => rank(a.action) - rank(b.action));
+        if (this.options.PrimaryActionFirst) footer.classList.add(prefix + 'footer--primary-first');
+        for (const { action, index } of ordered) {
+            const btn = this.button('btn', event => this.options.FooterActions?.[index]?.OnClick(event));
+            btn.classList.add(prefix + 'btn--' + (action.Variant ?? 'secondary'));
             btn.dataset['mjPreviewFocusKey'] = 'action:' + action.ID;
             if (action.TestId) btn.dataset['testid'] = action.TestId;
             if (action.Title) btn.title = action.Title;

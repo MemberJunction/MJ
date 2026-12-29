@@ -41,7 +41,9 @@ if ! out=$(NO_COLOR=1 FORCE_COLOR=0 "$root/.github/scripts/check-guards.sh" 2>&1
 fi
 
 if [ -d "$root/packages/Standards/dist" ]; then
-  if ! out=$(cd "$root" && NO_COLOR=1 FORCE_COLOR=0 node packages/Standards/bin/run.js check 2>&1); then
+  # Same heap as `npm run check:standards` and ci-standards.yml. At Node's default (~4 GB) the check
+  # runs out of memory on this repo and the crash reads as a failed gate.
+  if ! out=$(cd "$root" && NO_COLOR=1 FORCE_COLOR=0 NODE_OPTIONS=--max-old-space-size=8192 node packages/Standards/bin/run.js check 2>&1); then
     failed=1
     report+=$'MJ standards check FAILED (node packages/Standards/bin/run.js check):\n'"$(printf '%s\n' "$out" | tail -40)"$'\n\n'
   fi
