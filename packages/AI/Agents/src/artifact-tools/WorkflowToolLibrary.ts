@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { GetGlobalObjectStore, IsValidUUID, RegisterClass } from '@memberjunction/global';
 import type { IMetadataProvider, UserInfo } from '@memberjunction/core';
 import {
@@ -6,7 +7,8 @@ import {
     type ArtifactToolDefinition,
     type ArtifactToolExecutionContext,
     type ArtifactToolResult,
-    type WorkflowOpenDraftInput, type WorkflowOpenDraftOutput,
+    type WorkflowOpenDraftInput,
+    type WorkflowOpenDraftOutput,
     type WorkflowPreviewOutput,
 } from '@memberjunction/ai-core-plus';
 import {
@@ -16,6 +18,21 @@ import {
     type WorkflowDraftOperation,
     type WorkflowDraftDiff,
 } from '@memberjunction/workflow-studio-core';
+import {
+    ExecuteArtifactCommentTool,
+    ExecuteListSuggestionsTool,
+    ExecuteProposeSuggestionTool,
+    ExecuteReviewSuggestionTool,
+    GetSharedCommentAndSuggestionToolDefinitions,
+} from './artifact-comment-suggestion-helper';
+import {
+    CheckWorkflowAgentManagerAuthority,
+    ContainsExecutableWorkflowOperation,
+    ExecuteWorkflowVisualTool,
+    GetWorkflowVisualToolDefinitions,
+    WORKFLOW_VISUAL_TOOL_NAMES,
+    type WorkflowDraftWithVisuals,
+} from './workflow-visual-tools';
 
 export interface WorkflowToolRequest {
     Draft: WorkflowDraftDocument;
@@ -86,49 +103,73 @@ const reads = {
     diff_workflow: 'Compare the draft to the live workflow.',
     preview_workflow: 'Simulate without sending changes or consenting to AI calls.',
 };
+const WORKFLOW_COMMENT_TOOLS = new Set(['list_comments', 'add_comment', 'reply_comment', 'resolve_comment']);
 
 @RegisterClass(BaseArtifactToolLibrary, 'WorkflowToolLibrary')
 export class WorkflowToolLibrary extends BaseArtifactToolLibrary {
     /** Workspace entry point shared by direct library invocation and the session manager.
      * The tool receives only name or target ID. It cannot choose the actor or bypass publication. */
     public static async OpenDraft(input: ArtifactToolArgs, context: ArtifactToolExecutionContext): Promise<WorkflowOpenDraftOutput> {
-        const { contextUser, provider, agentName } = context;
-        if (!contextUser?.ID || !provider || agentName !== 'Agent Manager')
+        const auth = CheckWorkflowAgentManagerAuthority(context, false);
+        if (!auth.Allowed || !context.provider || !context.contextUser) {
             throw new Error('Only an authenticated Agent Manager workspace can open workflow drafts.');
+        }
         const host = runtimeRegistry().WorkflowToolRuntimeHost;
         if (!host) throw new Error('Workflow runtime unavailable.');
         if (Object.keys(input).some(key => key !== 'Name' && key !== 'AgentID'))
             throw new Error('Supply a workflow Name or an existing AgentID.');
         if (input.AgentID !== undefined) {
             if (typeof input.AgentID !== 'string' || !IsValidUUID(input.AgentID)) throw new Error('Invalid workflow AgentID.');
-            return host.OpenDraft({ AgentID: input.AgentID }, contextUser, provider);
+            return host.OpenDraft({ AgentID: input.AgentID }, context.contextUser, context.provider);
         }
         if (typeof input.Name !== 'string' || !input.Name.trim()) throw new Error('A workflow Name is required.');
-        return host.OpenDraft({ Name: input.Name.trim() }, contextUser, provider);
+        return host.OpenDraft({ Name: input.Name.trim() }, context.contextUser, context.provider);
+    }
+
+    /** Leaf-owned revision hash over canonical Workflow draft JSON including Revision (§4.3). */
+    public ComputeRevisionHash(content: string): string {
+        try {
+            const parsed = JSON.parse(content) as WorkflowDraftDocument;
+            const canonical = JSON.stringify({
+                Kind: parsed.Kind,
+                SchemaVersion: parsed.SchemaVersion,
+                Revision: parsed.Revision,
+                Agent: parsed.Agent,
+                StepsByID: parsed.StepsByID,
+                PathsByID: parsed.PathsByID,
+            });
+            return `wf:${parsed.Revision}:${createHash('sha256').update(canonical).digest('hex').slice(0, 16)}`;
+        } catch {
+            return `wf:raw:${createHash('sha256').update(content).digest('hex').slice(0, 16)}`;
+        }
     }
 
     protected override getSubclassToolList(): ArtifactToolDefinition[] {
         const readTools: ArtifactToolDefinition[] = Object.entries(reads).map(([name, description]) => ({
             name,
             description,
-            inputSchema: { type: 'object', properties: {} },
+            inputSchema: { type: 'object', properties: {} }, Mutates: false, Permission: 'read' as const,
         }));
         readTools.push({
             name: 'create_workflow_draft',
             description: 'Create a visible draft with Name or open the shared draft for an existing Flow AgentID.',
-            inputSchema: { type: 'object', properties: { Name: { type: 'string' }, AgentID: { type: 'string' } }, additionalProperties: false },
+            inputSchema: { type: 'object', properties: { Name: { type: 'string' }, AgentID: { type: 'string' } }, additionalProperties: false }, Mutates: true, Permission: 'create-draft',
         });
-        return readTools.concat(
-            Object.entries(edits).map(([name, fields]) => {
-                const required = ['ExpectedRevision', ...fields];
-                const properties = Object.fromEntries(Object.entries(schema).filter(([k]) => required.includes(k)));
-                return {
-                    name,
-                    description: name.replaceAll('_', ' ') + ' in the attached draft at the current revision.',
-                    inputSchema: { type: 'object', properties, required, additionalProperties: false },
-                };
-            })
-        );
+        const editTools: ArtifactToolDefinition[] = Object.entries(edits).map(([name, fields]) => {
+            const required = ['ExpectedRevision', ...fields];
+            const properties = Object.fromEntries(Object.entries(schema).filter(([k]) => required.includes(k)));
+            return {
+                name,
+                description: name.replaceAll('_', ' ') + ' in the attached draft at the current revision.',
+                inputSchema: { type: 'object', properties, required, additionalProperties: false }, Mutates: true, Permission: 'edit' as const,
+            };
+        });
+        return [
+            ...readTools,
+            ...editTools,
+            ...GetWorkflowVisualToolDefinitions(),
+            ...GetSharedCommentAndSuggestionToolDefinitions('workflow'),
+        ];
     }
 
     protected override async invokeSubclassTool(
@@ -143,8 +184,81 @@ export class WorkflowToolLibrary extends BaseArtifactToolLibrary {
                 const opened = await WorkflowToolLibrary.OpenDraft(input, context);
                 return { success: true, data: opened };
             }
-            const draft: WorkflowDraftDocument = JSON.parse(content.toString());
+
+            if (WORKFLOW_COMMENT_TOOLS.has(name)) {
+                return ExecuteArtifactCommentTool({ toolName: name, domain: 'workflow', input, context });
+            }
+
+            const contentStr = content.toString();
+            const draft: WorkflowDraftWithVisuals = JSON.parse(contentStr) as WorkflowDraftWithVisuals;
             if (draft.Kind !== 'Flow' || draft.SchemaVersion !== 1) throw new Error('Expected a v1 Flow draft.');
+
+            if (name === 'list_suggestions') {
+                return ExecuteListSuggestionsTool({
+                    domain: 'workflow',
+                    artifactContent: contentStr,
+                    input,
+                    context,
+                });
+            }
+            if (name === 'propose_suggestion') {
+                const auth = CheckWorkflowAgentManagerAuthority(context, true);
+                if (!auth.Allowed) return { success: false, data: null, errorMessage: auth.ErrorMessage };
+                const proposed = typeof input.proposedReplacement === 'string' ? input.proposedReplacement : '';
+                if (ContainsExecutableWorkflowOperation(proposed)) {
+                    return {
+                        success: false,
+                        data: null,
+                        errorMessage: 'Workflow visual suggestions cannot encode executable draft operations.',
+                    };
+                }
+                const currentRev = this.ComputeRevisionHash(contentStr);
+                const expectedRev = typeof input.expectedRevisionHash === 'string' ? input.expectedRevisionHash.trim() : '';
+                if (expectedRev && expectedRev !== currentRev) {
+                    return {
+                        success: false,
+                        data: { revisionHash: currentRev },
+                        errorMessage: `Revision mismatch: expected "${expectedRev}", current revision is "${currentRev}".`,
+                    };
+                }
+                return ExecuteProposeSuggestionTool({
+                    domain: 'workflow',
+                    artifactContent: contentStr,
+                    input,
+                    context,
+                    validateTarget: (anchor) => ({ ok: true, resolvedAnchor: anchor }),
+                });
+            }
+            if (name === 'review_suggestion') {
+                const auth = CheckWorkflowAgentManagerAuthority(context, true);
+                if (!auth.Allowed) return { success: false, data: null, errorMessage: auth.ErrorMessage };
+                const currentRev = this.ComputeRevisionHash(contentStr);
+                const expectedRev = typeof input.expectedRevisionHash === 'string' ? input.expectedRevisionHash.trim() : '';
+                if (expectedRev && expectedRev !== currentRev) {
+                    return {
+                        success: false,
+                        data: { revisionHash: currentRev },
+                        errorMessage: `Revision mismatch: expected "${expectedRev}", current revision is "${currentRev}".`,
+                    };
+                }
+                return ExecuteReviewSuggestionTool({
+                    domain: 'workflow',
+                    artifactContent: contentStr,
+                    input,
+                    context,
+                    applyAcceptedSuggestion: async (record) => {
+                        if (ContainsExecutableWorkflowOperation(record.ProposedReplacement)) {
+                            return { ok: false, errorMessage: 'Cannot apply a suggestion encoding an executable workflow operation.' };
+                        }
+                        return {
+                            ok: true,
+                            updatedContent: contentStr,
+                            revisionHash: currentRev,
+                        };
+                    },
+                });
+            }
+
             if (name === 'get_workflow') return { success: true, data: draft };
             if (name === 'validate_workflow') return { success: true, data: ValidateWorkflowDraftStructure(draft) };
             if (name === 'preview_workflow' || name === 'diff_workflow') {
@@ -159,9 +273,14 @@ export class WorkflowToolLibrary extends BaseArtifactToolLibrary {
                 };
                 return { success: true, data: await (name === 'preview_workflow' ? host.Preview(request) : host.Diff(request)) };
             }
+
+            if (WORKFLOW_VISUAL_TOOL_NAMES.has(name)) {
+                return ExecuteWorkflowVisualTool(name, input, draft, context);
+            }
+
             if (!Object.hasOwn(edits, name)) throw new Error('Unsupported workflow tool.');
-            if (!context.isEditor || context.agentName !== 'Agent Manager')
-                throw new Error('Only Agent Manager with draft edit access may co-author.');
+            const auth = CheckWorkflowAgentManagerAuthority(context, true);
+            if (!auth.Allowed) throw new Error(auth.ErrorMessage);
             const fields = edits[name as WorkflowDraftOperation['Type']];
             if (!fields.every((field) => Object.hasOwn(input, field))) throw new Error('Missing required workflow operation fields.');
             const operation: WorkflowDraftOperation = JSON.parse(JSON.stringify({ ...input, Type: name }));

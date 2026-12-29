@@ -3,11 +3,13 @@ import { type IMetadataProvider, type UserInfo } from '@memberjunction/core';
 import { CreateWorkflowDraft } from '@memberjunction/workflow-studio-core';
 import { ArtifactToolManager } from '../ArtifactToolManager';
 import { RegisterWorkflowToolRuntimeHost, WorkflowToolLibrary } from '../artifact-tools/WorkflowToolLibrary';
-import { ExtractAgentTargetLocation, MUTATING_ARTIFACT_TOOL_NAMES } from '../artifact-presence-locator';
+import { AGENT_MANAGER_METADATA_ID } from '../artifact-tools/workflow-visual-tools';
+import { ExtractAgentTargetLocation } from '../artifact-presence-locator';
 
 const context = {
     contextUser: { ID: 'claire', Name: 'Claire Dubois' } as UserInfo,
     isEditor: true,
+    agentId: AGENT_MANAGER_METADATA_ID,
     agentName: 'Agent Manager',
     provider: {} as IMetadataProvider,
     artifactId: 'icf',
@@ -17,22 +19,93 @@ const add = { StepID: 'roast', ExpectedRevision: 0, Step: { Name: 'Roast', Start
 
 describe('WorkflowToolLibrary', () => {
     const library = new WorkflowToolLibrary();
-    it('registers every edit for presence and exposes no publishing or live execution tool', () => {
-        const names = library.GetToolList().map((t) => t.name);
-        expect(names.filter((n) => MUTATING_ARTIFACT_TOOL_NAMES.has(n))).toHaveLength(11);
+    it('classifies every tool with typed Mutates/Permission flags and exposes no publishing or live execution tool', () => {
+        const defs = library.GetToolList();
+        const names = defs.map((t) => t.name);
+        const executableEdits = [
+            'add_step', 'update_step', 'remove_step', 'connect_steps', 'update_path', 'remove_path',
+            'set_trigger', 'remove_trigger', 'set_mapping', 'set_fixture', 'set_agent_fields',
+        ];
+        for (const editName of executableEdits) {
+            const def = defs.find((d) => d.name === editName);
+            expect(def?.Mutates, `expected ${editName} Mutates=true`).toBe(true);
+            expect(def?.Permission, `expected ${editName} Permission=edit`).toBe('edit');
+        }
+        const visualEdits = [
+            'set_visual_geometry', 'set_visual_edge', 'upsert_visual_group', 'remove_visual_group',
+            'upsert_visual_annotation', 'remove_visual_annotation', 'layout_workflow', 'apply_workflow_theme', 'import_flowchart',
+        ];
+        for (const visualName of visualEdits) {
+            const def = defs.find((d) => d.name === visualName);
+            expect(def?.Mutates, `expected ${visualName} Mutates=true`).toBe(true);
+            expect(def?.Permission, `expected ${visualName} Permission=edit`).toBe('edit');
+        }
+        expect(defs.find((d) => d.name === 'create_workflow_draft')).toMatchObject({ Mutates: true, Permission: 'create-draft' });
+        expect(defs.find((d) => d.name === 'get_workflow')).toMatchObject({ Mutates: false, Permission: 'read' });
         expect(names.some((n) => /publish|live/.test(n))).toBe(false);
         expect(ExtractAgentTargetLocation('add_step', add, content, 'Workflow')).toMatchObject({
             Domain: 'workflow',
             StepID: 'roast',
         });
     });
-    it('applies one incremental edit, enforcing revision, identity and access', async () => {
+    it('applies one incremental edit, enforcing revision, identity, Agent Manager ID, and access', async () => {
         const first = await library.InvokeTool('add_step', add, content, context);
         expect(first.data).toMatchObject({ Revision: 1 });
-        for (const c of [{ ...context, isEditor: false }, { ...context, agentName: 'Builder' }, undefined]) {
+        for (const c of [
+            { ...context, isEditor: false },
+            { ...context, agentName: 'Builder' },
+            { ...context, agentId: '00000000-0000-4000-8000-000000000001' },
+            undefined,
+        ]) {
             expect((await library.InvokeTool('add_step', add, content, c)).success).toBe(false);
         }
         expect((await library.InvokeTool('add_step', { ...add, ExpectedRevision: 1 }, content, context)).success).toBe(false);
+    });
+    it('guards Workflow visual commands and denies non-Manager or read-only callers', async () => {
+        const added = await library.InvokeTool('add_step', add, content, context);
+        const draftAfterAdd = (added.data as { updatedContent: string }).updatedContent;
+
+        const moved = await library.InvokeTool(
+            'set_visual_geometry',
+            { ExpectedRevision: 1, StepID: 'roast', Position: { X: 160, Y: 120 }, Size: { Width: 260, Height: 96 } },
+            draftAfterAdd,
+            context,
+        );
+        expect(moved.success).toBe(true);
+        expect(moved.data).toMatchObject({ Revision: 2, StepID: 'roast' });
+
+        const deniedNonManager = await library.InvokeTool(
+            'set_visual_geometry',
+            { ExpectedRevision: 1, StepID: 'roast', Position: { X: 160, Y: 120 } },
+            draftAfterAdd,
+            { ...context, agentName: 'Sage' },
+        );
+        expect(deniedNonManager.success).toBe(false);
+
+        const deniedReadOnly = await library.InvokeTool(
+            'upsert_visual_group',
+            {
+                ExpectedRevision: 1,
+                GroupID: 'intake',
+                Group: { Kind: 'group', Label: 'Intake', Position: { X: 80, Y: 80 }, Size: { Width: 320, Height: 200 } },
+            },
+            draftAfterAdd,
+            { ...context, isEditor: false },
+        );
+        expect(deniedReadOnly.success).toBe(false);
+
+        const rejectedExecProposal = await library.InvokeTool(
+            'propose_suggestion',
+            {
+                anchor: { domain: 'workflow', pageId: 'flow', elementKind: 'step', elementId: 'roast' },
+                originalSlice: 'Roast',
+                proposedReplacement: JSON.stringify({ Type: 'add_step', StepID: 'sneaky' }),
+                rationale: 'Attempt executable op in suggestion',
+            },
+            draftAfterAdd,
+            context,
+        );
+        expect(rejectedExecProposal.success).toBe(false);
     });
     it('creates a visible draft without attachments and registers it for incremental edits in the same turn', async () => {
         const Draft = CreateWorkflowDraft({Name:'Review'});

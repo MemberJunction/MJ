@@ -24,6 +24,7 @@ import {
     type LibraryImportFolderOutput,
 } from '@memberjunction/core-entities';
 import { RegisterClass } from '@memberjunction/global';
+import { DiagramTransferEngine } from './diagram-transfer.js';
 import { LibraryTransferEngine } from './LibraryTransferEngine.js';
 import { OfficeArchiveRoundTripEngine } from './OfficeArchiveRoundTripEngine.js';
 
@@ -53,6 +54,9 @@ export class ArtifactImportDocumentServerOperation extends ArtifactImportDocumen
         provider: IMetadataProvider,
         user: UserInfo
     ): Promise<ArtifactImportDocumentOutput> {
+        if (DiagramTransferEngine.Instance.CanImportAsDiagram(input.FileName, input.Base64Bytes)) {
+            return DiagramTransferEngine.Instance.ImportSingleDiagramArtifact(input, provider, user);
+        }
         return OfficeArchiveRoundTripEngine.Instance.ImportSingleArtifact(
             {
                 FileName: input.FileName,

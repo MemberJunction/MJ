@@ -154,6 +154,8 @@ export class LibraryResource extends BaseResourceComponent implements OnInit, On
       artifactId: params['artifactId'] ?? null,
       version: params['version'] ?? params['versionNumber'] ?? null,
       canvas: params['canvas'] ?? null,
+      pageId: params['pageId'] ?? null,
+      elementId: params['elementId'] ?? null,
       q: params['q'] ?? '',
     };
 
@@ -208,6 +210,8 @@ export class LibraryResource extends BaseResourceComponent implements OnInit, On
       artifactId: pickStr('artifactId'),
       version: initialVersion,
       canvas: pickStr('canvas'),
+      pageId: pickStr('pageId'),
+      elementId: pickStr('elementId'),
       q: pickStr('q'),
     };
 
@@ -242,6 +246,8 @@ export class LibraryResource extends BaseResourceComponent implements OnInit, On
           ? String(state.ActiveVersionNumber)
           : null,
       canvas: state.ActiveArtifactId && state.IsFullCanvasOpen ? '1' : null,
+      pageId: state.ActiveArtifactId && state.ActivePageId ? state.ActivePageId : null,
+      elementId: state.ActiveArtifactId && state.ActiveElementId ? state.ActiveElementId : null,
       q: state.SearchQuery.trim() ? state.SearchQuery.trim() : null,
     };
 

@@ -98,6 +98,14 @@ const STARTER_TILES: ReadonlyArray<StarterTileOption> = [
     DefaultName: 'Untitled Presentation',
   },
   {
+    Kind: 'diagram',
+    Title: 'MJ Diagram',
+    Subtitle: 'Multi-page stencils, connectors, Brand Kits & live data cards',
+    Icon: 'fa-solid fa-shapes',
+    AccentClass: 'accent-diagram',
+    DefaultName: 'Untitled Diagram',
+  },
+  {
     Kind: 'query',
     Title: 'Data Query (SQL)',
     Subtitle: 'Versioned SQL script with side-by-side Git diff',
@@ -238,7 +246,7 @@ const STARTER_TILES: ReadonlyArray<StarterTileOption> = [
               } @else {
                 <div class="drop-primary">Drop a file here or click to browse</div>
                 <div class="drop-secondary">
-                  Supports .docx, .xlsx, .csv, .md, .pdf, images, audio/video, SQL, and JSON
+                  Supports .docx, .xlsx, .csv, .md, .vsdx, .drawio, .lucid, .mmd, .svg, .pdf, images, audio/video, SQL, and JSON
                 </div>
               }
             </label>
@@ -607,6 +615,11 @@ const STARTER_TILES: ReadonlyArray<StarterTileOption> = [
       .starter-icon.accent-slide {
         color: var(--mj-status-warning);
         background: color-mix(in srgb, var(--mj-status-warning) 14%, var(--mj-bg-surface));
+      }
+
+      .starter-icon.accent-diagram {
+        color: var(--mj-text-violet);
+        background: color-mix(in srgb, var(--mj-text-violet) 14%, var(--mj-bg-surface));
       }
 
       .starter-title {

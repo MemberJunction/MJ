@@ -28,9 +28,14 @@ import type {
     ArtifactToolExecutionContext,
     ArtifactToolResult,
 } from '@memberjunction/ai-core-plus';
+import {
+    BuildDiagramWorkflowCanonicalAnchorKey,
+    ExtractDiagramWorkflowElementId,
+    ParseAnchorCanvasPoint,
+} from './diagram-anchor-helper';
 import { GetArtifactLiveContentReaderHook } from '../artifact-presence-locator';
 
-export type ArtifactSuggestionDomain = 'document' | 'spreadsheet' | 'slides';
+export type ArtifactSuggestionDomain = 'document' | 'spreadsheet' | 'slides' | 'diagram' | 'workflow';
 
 export interface ArtifactSuggestionAnchor {
     Domain: ArtifactSuggestionDomain;
@@ -45,6 +50,9 @@ export interface ArtifactSuggestionAnchor {
     SlideNumber?: number;
     ElementId?: string;
     RegionId?: string;
+    PageId?: string;
+    ElementKind?: string;
+    Point?: { X: number; Y: number };
     [key: string]: ArtifactJsonValue | undefined;
 }
 
@@ -297,7 +305,11 @@ export function GetSharedCommentAndSuggestionToolDefinitions(
             ? '{ "domain": "spreadsheet", "sheet": "Summary", "range": "B2:D6" }'
             : domain === 'slides'
               ? '{ "domain": "slides", "slideId": "slide-1", "slideNumber": 1, "elementId": "region-body" }'
-              : '{ "domain": "document", "blockId": "blk-2", "heading": "Summary", "quote": "exact text" }';
+              : domain === 'diagram'
+                ? '{ "domain": "diagram", "pageId": "page-1", "elementKind": "node", "elementId": "node-1" }'
+                : domain === 'workflow'
+                  ? '{ "domain": "workflow", "pageId": "flow", "elementKind": "step", "elementId": "step-1" }'
+                  : '{ "domain": "document", "blockId": "blk-2", "heading": "Summary", "quote": "exact text" }';
 
     return [
         {
@@ -313,7 +325,7 @@ export function GetSharedCommentAndSuggestionToolDefinitions(
                     },
                     anchorFilter: {
                         type: 'object',
-                        description: 'Optional anchor filter (heading, blockId, sheet, range, slideNumber, slideId, elementId).',
+                        description: 'Optional anchor filter (heading, blockId, sheet, range, slideNumber, slideId, elementId, pageId, elementKind).',
                         properties: {
                             heading: { type: 'string' },
                             blockId: { type: 'string' },
@@ -322,11 +334,12 @@ export function GetSharedCommentAndSuggestionToolDefinitions(
                             slideNumber: { type: 'number' },
                             slideId: { type: 'string' },
                             elementId: { type: 'string' },
+                            pageId: { type: 'string' },
+                            elementKind: { type: 'string' },
                         },
                     },
                 },
-            },
-        },
+            }, Mutates: false, Permission: 'read'         },
         {
             name: 'add_comment',
             description: `Creates a new anchored comment thread on the artifact. Example anchor: ${anchorExample}.`,
@@ -340,8 +353,7 @@ export function GetSharedCommentAndSuggestionToolDefinitions(
                     body: { type: 'string', description: 'Opening comment text.' },
                 },
                 required: ['anchor', 'body'],
-            },
-        },
+            }, Mutates: true, Permission: 'comment'         },
         {
             name: 'reply_comment',
             description: 'Posts a reply message to an existing anchored comment thread on this artifact.',
@@ -352,8 +364,7 @@ export function GetSharedCommentAndSuggestionToolDefinitions(
                     body: { type: 'string', description: 'Reply body text.' },
                 },
                 required: ['threadId', 'body'],
-            },
-        },
+            }, Mutates: true, Permission: 'comment'         },
         {
             name: 'resolve_comment',
             description: 'Resolves (or re-opens) an anchored comment thread with an optional resolution note.',
@@ -365,12 +376,11 @@ export function GetSharedCommentAndSuggestionToolDefinitions(
                     resolutionNote: { type: 'string', description: 'Optional note posted to the thread.' },
                 },
                 required: ['threadId'],
-            },
-        },
+            }, Mutates: true, Permission: 'resolve-thread'         },
         {
             name: 'propose_suggestion',
             description:
-                'Creates a non-destructive Suggest-Mode edit proposal anchored to a block, cell range, or slide element without modifying canonical artifact content.',
+                'Creates a non-destructive Suggest-Mode edit proposal anchored to a block, cell range, slide element, or diagram element without modifying canonical artifact content.',
             inputSchema: {
                 type: 'object',
                 properties: {
@@ -384,8 +394,7 @@ export function GetSharedCommentAndSuggestionToolDefinitions(
                     expectedRevisionHash: { type: 'string', description: 'Optional optimistic concurrency revision hash.' },
                 },
                 required: ['anchor', 'originalSlice', 'proposedReplacement', 'rationale'],
-            },
-        },
+            }, Mutates: true, Permission: 'propose'         },
         {
             name: 'review_suggestion',
             description:
@@ -399,8 +408,7 @@ export function GetSharedCommentAndSuggestionToolDefinitions(
                     expectedRevisionHash: { type: 'string', description: 'Optional optimistic concurrency revision hash.' },
                 },
                 required: ['suggestionId', 'decision'],
-            },
-        },
+            }, Mutates: true, Permission: 'edit'         },
         {
             name: 'list_suggestions',
             description:
@@ -414,20 +422,14 @@ export function GetSharedCommentAndSuggestionToolDefinitions(
                         description: 'Optional status filter (defaults to All).',
                     },
                 },
-            },
-        },
+            }, Mutates: false, Permission: 'read'         },
     ];
 }
 
 function domainToAnchorType(domain: ArtifactSuggestionDomain): 'DocBlock' | 'SheetRange' | 'SlideRegion' {
-    switch (domain) {
-        case 'spreadsheet':
-            return 'SheetRange';
-        case 'slides':
-            return 'SlideRegion';
-        case 'document':
-            return 'DocBlock';
-    }
+    if (domain === 'spreadsheet') return 'SheetRange';
+    if (domain === 'slides') return 'SlideRegion';
+    return 'DocBlock';
 }
 
 export function ParseSuggestionAnchor(
@@ -442,16 +444,16 @@ export function ParseSuggestionAnchor(
     const rawDomainVal = obj.domain ?? obj.Domain;
     const rawDomain = typeof rawDomainVal === 'string' ? rawDomainVal.trim().toLowerCase() : '';
     const domain: ArtifactSuggestionDomain =
-        rawDomain === 'spreadsheet' || rawDomain === 'sheet'
-            ? 'spreadsheet'
-            : rawDomain === 'slides' || rawDomain === 'slide'
-              ? 'slides'
-              : rawDomain === 'document' || rawDomain === 'doc'
-                ? 'document'
-                : defaultDomain;
+        rawDomain === 'spreadsheet' || rawDomain === 'sheet' ? 'spreadsheet'
+        : rawDomain === 'slides' || rawDomain === 'slide' ? 'slides'
+        : rawDomain === 'diagram' ? 'diagram'
+        : rawDomain === 'workflow' ? 'workflow'
+        : rawDomain === 'document' || rawDomain === 'doc' ? 'document'
+        : defaultDomain;
 
     const str = (val: ArtifactJsonValue | undefined): string | undefined =>
         typeof val === 'string' && val.trim().length > 0 ? val.trim() : undefined;
+    const point = ParseAnchorCanvasPoint(obj.point ?? obj.Point);
 
     return {
         Domain: domain,
@@ -469,8 +471,11 @@ export function ParseSuggestionAnchor(
                 : typeof obj.SlideNumber === 'number' && Number.isFinite(obj.SlideNumber)
                   ? Math.trunc(obj.SlideNumber)
                   : undefined,
-        ElementId: str(obj.elementId ?? obj.ElementId ?? obj.regionId ?? obj.RegionId ?? obj.RegionID ?? obj.ElementID),
+        ElementId: ExtractDiagramWorkflowElementId(obj, str),
         RegionId: str(obj.regionId ?? obj.RegionId ?? obj.elementId ?? obj.ElementId ?? obj.RegionID ?? obj.ElementID),
+        PageId: str(obj.pageId ?? obj.PageId ?? obj.PageID),
+        ElementKind: str(obj.elementKind ?? obj.ElementKind ?? obj.kind ?? obj.Kind),
+        ...(point ? { Point: point } : {}),
     };
 }
 
@@ -488,6 +493,9 @@ function serializeSuggestionAnchorForRecord(anchor: ArtifactSuggestionAnchor): A
         ...(anchor.SlideNumber !== undefined ? { slideNumber: anchor.SlideNumber } : {}),
         ...(anchor.ElementId !== undefined ? { elementId: anchor.ElementId } : {}),
         ...(anchor.RegionId !== undefined ? { regionId: anchor.RegionId } : {}),
+        ...(anchor.PageId !== undefined ? { pageId: anchor.PageId } : {}),
+        ...(anchor.ElementKind !== undefined ? { elementKind: anchor.ElementKind } : {}),
+        ...(anchor.Point !== undefined ? { point: { X: anchor.Point.X, Y: anchor.Point.Y } } : {}),
     };
 }
 
@@ -496,6 +504,9 @@ function buildCanonicalAnchorKey(anchor: ArtifactSuggestionAnchor): {
     displayName: string;
     metadata: MJConversationEntity_IConversationAnchorMetadata;
 } {
+    if (anchor.Domain === 'diagram' || anchor.Domain === 'workflow') {
+        return BuildDiagramWorkflowCanonicalAnchorKey({ ...anchor, Domain: anchor.Domain });
+    }
     if (anchor.Domain === 'spreadsheet') {
         const sheet = anchor.Sheet ?? anchor.SheetId ?? 'Sheet1';
         const range = anchor.Range ?? anchor.CellAddress ?? 'A1';
@@ -561,7 +572,9 @@ function matchesAnchorFilter(
     if (!check(filter.sheet, meta?.sheetId)) return false;
     if (!check(filter.range, meta?.cellRange)) return false;
     if (!check(filter.slideId, meta?.slideId)) return false;
-    if (!check(filter.elementId, meta?.regionId)) return false;
+    if (!check(filter.elementId, meta?.regionId, meta?.blockId)) return false;
+    if (!check(filter.pageId, meta?.blockId)) return false;
+    if (!check(filter.elementKind, meta?.blockId, meta?.anchorDisplayName)) return false;
     if (typeof filter.slideNumber === 'number' && Number.isFinite(filter.slideNumber)) {
         const slideLabel = `slide ${Math.trunc(filter.slideNumber)}`;
         const slideKey = `slide-${Math.trunc(filter.slideNumber)}`;

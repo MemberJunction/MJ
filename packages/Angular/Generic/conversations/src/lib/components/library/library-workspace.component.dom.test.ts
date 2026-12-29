@@ -19,7 +19,8 @@ import { MJButtonDirective, MJConfirmService } from '@memberjunction/ng-ui-compo
 import { LibraryWorkspaceComponent } from './library-workspace.component';
 import { LibraryFullViewComponent } from './library-full-view.component';
 import { LibraryCreationService } from '../../services/library-creation.service';
-import type { LibraryItemSummary } from './library.models';
+import { ArtifactShareModalComponent } from '../artifact/artifact-share-modal.component';
+import type { LibraryItemSummary, LibraryWorkspaceState } from './library.models';
 
 @Component({
   standalone: false,
@@ -797,5 +798,86 @@ describe('LibraryWorkspaceComponent & LibraryFullViewComponent (DOM)', () => {
     expect(capturedFilters.some((f) => f.includes("col-leaf-''quoted''"))).toBe(true);
     // Leaf collection displays the readable artifact and excludes the unreadable one
     expect(fullView.Artifacts.map((a) => a.ID)).toEqual([readableArtId]);
+  });
+
+  it('surfaces Diagrams as the 4th pillar, categorizes Workflow under Diagrams with Workflow badge (excluding Whiteboard), round-trips page/element anchors, and refuses guest share links (PR1-S40)', () => {
+    // 1. Category classification checks on a standalone LibraryWorkspaceComponent instance
+    const workspace = Object.create(LibraryWorkspaceComponent.prototype) as LibraryWorkspaceComponent;
+    const classify = (
+      workspace as unknown as {
+        classifyArtifactCategory: (
+          driverClass: string,
+          typeName: string,
+          contentMode: 'Text' | 'File',
+        ) => { Category: string; Badge: string };
+      }
+    ).classifyArtifactCategory.bind(workspace);
+    expect(classify('DiagramArtifactViewerPlugin', 'Diagram', 'Text')).toEqual({
+      Category: 'diagrams',
+      Badge: 'MJ Diagram',
+    });
+    expect(classify('WorkflowArtifactViewerPlugin', 'Workflow', 'Text')).toEqual({
+      Category: 'diagrams',
+      Badge: 'Workflow',
+    });
+    // Whiteboard remains in interactive, NOT diagrams (§5.1)
+    expect(classify('WhiteboardArtifactViewerPlugin', 'Whiteboard', 'Text')).toEqual({
+      Category: 'interactive',
+      Badge: 'Whiteboard',
+    });
+
+    // 2. Query-param round-trip preserves artifactId, version, canvas, pageId, and elementId
+    const emitted: LibraryWorkspaceState[] = [];
+    workspace.IsLoading = false;
+    workspace.AllItems = [];
+    workspace.FlatCollections = [];
+    workspace.ConnectedDrives = [];
+    workspace.StateChange = new EventEmitter<LibraryWorkspaceState>();
+    workspace.StateChange.subscribe((s) => emitted.push(s));
+    const cdrMock = { detectChanges: vi.fn() };
+    (workspace as unknown as { cdr: typeof cdrMock }).cdr = cdrMock;
+    (workspace as unknown as { hydrateActiveArtifactIfMissing: (id: string) => Promise<void> }).hydrateActiveArtifactIfMissing = vi.fn().mockResolvedValue(undefined);
+
+    workspace.ApplyExternalRouteState({
+      mode: 'navigator',
+      artifactId: '09FC9968-3B68-4266-98C8-D55E79A62885',
+      version: '3',
+      canvas: '1',
+      pageId: 'page-2',
+      elementId: 'node-jury',
+    });
+    expect(workspace.ActiveArtifactId).toBe('09FC9968-3B68-4266-98C8-D55E79A62885');
+    expect(workspace.ActiveVersionNumber).toBe(3);
+    expect(workspace.ActivePageId).toBe('page-2');
+    expect(workspace.ActiveElementId).toBe('node-jury');
+    expect(emitted.at(-1)).toMatchObject({
+      ActiveArtifactId: '09FC9968-3B68-4266-98C8-D55E79A62885',
+      ActiveVersionNumber: 3,
+      ActivePageId: 'page-2',
+      ActiveElementId: 'node-jury',
+      IsFullCanvasOpen: true,
+    });
+
+    // 3. Guest share refusal for Diagram and Workflow in ArtifactShareModalComponent (§2.2, §5.1)
+    const engine = ArtifactMetadataEngine.Instance as unknown as { _artifactTypes: Array<{ ID: string; Name: string; DriverClass: string }> };
+    const prevTypes = engine._artifactTypes;
+    try {
+      engine._artifactTypes = [
+        { ID: '09FC9968-3B68-4266-98C8-D55E79A62885', Name: 'Diagram', DriverClass: 'DiagramArtifactViewerPlugin' },
+        { ID: 'F79C8599-A2F6-4AC4-B5CF-A58DB3FFD232', Name: 'Workflow', DriverClass: 'WorkflowArtifactViewerPlugin' },
+        { ID: '5E5883C2-0185-4E1E-8A1C-F514DBF52DB7', Name: 'Markdown Document', DriverClass: 'MarkdownArtifactViewerPlugin' },
+      ];
+      const shareModal = Object.create(ArtifactShareModalComponent.prototype) as ArtifactShareModalComponent;
+      shareModal.Artifact = { ID: 'a1', TypeID: '09FC9968-3B68-4266-98C8-D55E79A62885', Name: 'ICF Diagram' } as MJArtifactEntity;
+      expect(shareModal.IsGuestShareDisabled).toBe(true);
+
+      shareModal.Artifact = { ID: 'a2', TypeID: 'F79C8599-A2F6-4AC4-B5CF-A58DB3FFD232', Name: 'ICF Workflow' } as MJArtifactEntity;
+      expect(shareModal.IsGuestShareDisabled).toBe(true);
+
+      shareModal.Artifact = { ID: 'a3', TypeID: '5E5883C2-0185-4E1E-8A1C-F514DBF52DB7', Name: 'ICF Brief' } as MJArtifactEntity;
+      expect(shareModal.IsGuestShareDisabled).toBe(false);
+    } finally {
+      engine._artifactTypes = prevTypes;
+    }
   });
 });

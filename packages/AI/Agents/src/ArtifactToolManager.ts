@@ -39,10 +39,14 @@ import {
   FormatAgentActionSummary,
   GetArtifactLiveContentReaderHook,
   GetArtifactLiveMutationHook,
-  MUTATING_ARTIFACT_TOOL_NAMES,
   ResolvePresenceDomain,
   SetArtifactLiveMutationHook,
 } from './artifact-presence-locator';
+import {
+  PrevalidateGovernedToolInvocation,
+  ValidatePostExecutionToolMutation,
+} from './artifact-tools/governed-artifact-dispatch-helper';
+import { ResolveValidatedToolDefinition } from './artifact-tools/artifact-inheritance-policy';
 import { ExecuteOpenWorkflowDraftTool, MatchesArtifactId } from './artifact-tools/workflow-draft-tool-handler';
 import type { SlideDeckToolContext } from './artifact-tools/slide-deck-design-tools.helper';
 import { DecodeBinaryArtifactContent } from './artifact-tools/artifact-tool-helpers';
@@ -83,9 +87,11 @@ export interface ArtifactToolManagerOptions {
   /** Metadata/entity provider used to query and save `MJ: Artifact Versions`. */
   provider?: IMetadataProvider;
   /** Lazy accessor for the active agent run (resolved after Phase 1 initialization). */
-  getAgentRun?: () => { ID?: string; Agent?: string | null } | null | undefined;
+  getAgentRun?: () => { ID?: string; AgentID?: string | null; Agent?: string | null } | null | undefined;
   /** Explicit `MJ: AI Agent Runs` ID for D5 version attribution. */
   agentRunId?: string;
+  /** Explicit trusted `MJ: AI Agents` ID for Workflow Agent Manager attribution (§4.1). */
+  agentId?: string;
   /** Explicit agent display name for D5 version attribution (`"Edited by <agentName>"`). */
   agentName?: string;
   /** Whether always-on artifact workspace tools are exposed even when no artifacts are attached yet. */
@@ -209,16 +215,15 @@ export class ArtifactToolManager {
   private nextAlphaIndex = 0;
   private contextUser?: UserInfo;
   private provider?: IMetadataProvider;
-  private getAgentRun?: () => { ID?: string; Agent?: string | null } | null | undefined;
+  private getAgentRun?: () => { ID?: string; AgentID?: string | null; Agent?: string | null } | null | undefined;
   private getRunTaint?: () => ActiveRunTaint | undefined;
   private agentRunId?: string;
+  private agentId?: string;
   private agentName?: string;
   private workspaceEnabled = false;
   private allowFreezeFromUserConfirmation = false;
   private touchedArtifacts: Map<string, GovernedRunArtifactSummary> = new Map();
   private enteredPresenceArtifactIds: Set<string> = new Set();
-
-  private static readonly MUTATING_TOOL_NAMES: ReadonlySet<string> = MUTATING_ARTIFACT_TOOL_NAMES;
 
   private static readonly STRUCTURAL_SPREADSHEET_TOOLS: ReadonlySet<string> = STRUCTURAL_SPREADSHEET_TOOLS;
 
@@ -248,6 +253,7 @@ export class ArtifactToolManager {
       this.getRunTaint = options.getRunTaint;
     }
     this.agentRunId = options?.agentRunId;
+    this.agentId = options?.agentId;
     this.agentName = options?.agentName;
     this.workspaceEnabled = options?.workspaceEnabled ?? Boolean(options?.contextUser || inputArtifacts.length > 0);
     this.allowFreezeFromUserConfirmation = options?.allowFreezeFromUserConfirmation === true;
@@ -928,27 +934,39 @@ export class ArtifactToolManager {
     call: ArtifactToolCall,
     startedAt: number,
   ): Promise<StoredToolResult> {
-      const isMutatingTool = ArtifactToolManager.MUTATING_TOOL_NAMES.has(call.tool);
       const sanitizedInput = this.sanitizeToolInput(call.input);
-      const toolDef = targetEntry.library.GetToolList().find((def) => def.name === call.tool);
+
+      const makeDenied = (errorMessage: string): StoredToolResult => {
+        const stored: StoredToolResult = {
+          artifactId: call.artifactId,
+          tool: call.tool,
+          input: sanitizedInput,
+          result: { success: false, data: null, errorMessage },
+          timestamp: new Date(),
+          durationMs: Date.now() - startedAt,
+        };
+        this.toolResults.push(stored);
+        return stored;
+      };
+
+      if (targetEntry.artifactId && (!this.contextUser || !this.provider)) {
+        return makeDenied('Permission denied: authenticated contextUser and provider are required to access a persisted artifact.');
+      }
+
+      const isReloadTool = call.tool === 'reload_artifact';
+      const resolvedDef = isReloadTool ? undefined : ResolveValidatedToolDefinition(targetEntry.library, call.tool);
+      const toolDef = resolvedDef?.Definition;
+      if (!isReloadTool && !toolDef) {
+        return makeDenied(resolvedDef?.ErrorMessage ?? `Tool '${call.tool}' is not defined or has an invalid classification.`);
+      }
+      const isMutatingTool = toolDef ? toolDef.Mutates : false;
       if (toolDef?.inputSchema) {
-        const schemaErrors = ValidateJsonAgainstSchemaSubset(
-          sanitizedInput,
-          toolDef.inputSchema as JsonSchemaSubset,
-          '$'
-        );
+        const schemaErrors = ValidateJsonAgainstSchemaSubset(sanitizedInput, toolDef.inputSchema as JsonSchemaSubset, '$');
         if (schemaErrors.length > 0) {
           const validationStored: StoredToolResult = {
-            artifactId: call.artifactId,
-            tool: call.tool,
-            input: sanitizedInput,
-            result: {
-              success: false,
-              data: { validationErrors: schemaErrors },
-              errorMessage: `Invalid parameters for tool '${call.tool}': ${schemaErrors.join('; ')}`,
-            },
-            timestamp: new Date(),
-            durationMs: Date.now() - startedAt,
+            artifactId: call.artifactId, tool: call.tool, input: sanitizedInput,
+            result: { success: false, data: { validationErrors: schemaErrors }, errorMessage: `Invalid parameters for tool '${call.tool}': ${schemaErrors.join('; ')}` },
+            timestamp: new Date(), durationMs: Date.now() - startedAt,
           };
           this.toolResults.push(validationStored);
           return validationStored;
@@ -958,61 +976,41 @@ export class ArtifactToolManager {
         | Awaited<ReturnType<typeof ArtifactPermissionEngine.Instance.ResolvePermissions>>
         | undefined;
 
-      // 1. Permission check before any tool execution (Blocker 2, Lower #4 fail-closed on missing context)
+      const activeRunIdForAuth = this.agentRunId ?? this.getAgentRun?.()?.ID;
+      const activeAgentIdForAuth = this.agentId ?? this.getAgentRun?.()?.AgentID ?? undefined;
+      const activeAgentNameForAuth = this.agentName ?? this.getAgentRun?.()?.Agent ?? undefined;
+
+      // 1. Permission check before any tool execution (Blocker 2, Lower #4 fail-closed on missing context, §4.1/§4.3)
       if (targetEntry.artifactId) {
-        if (!this.contextUser || !this.provider) {
-          const missingCtxStored: StoredToolResult = {
-            artifactId: call.artifactId,
-            tool: call.tool,
-            input: sanitizedInput,
-            result: {
-              success: false,
-              data: null,
-              errorMessage: 'Permission denied: authenticated contextUser and provider are required to access a persisted artifact.',
-            },
-            timestamp: new Date(),
-            durationMs: Date.now() - startedAt,
-          };
-          this.toolResults.push(missingCtxStored);
-          return missingCtxStored;
-        }
         resolvedPerms = await ArtifactPermissionEngine.Instance.ResolvePermissions(
-          this.provider,
+          this.provider!,
           targetEntry.artifactId,
-          this.contextUser,
+          this.contextUser!,
         );
-        if (isMutatingTool && !resolvedPerms.CanEdit) {
-          const deniedStored: StoredToolResult = {
-            artifactId: call.artifactId,
-            tool: call.tool,
-            input: sanitizedInput,
-            result: {
-              success: false,
-              data: null,
-              errorMessage: 'Permission denied: user does not have edit access to this artifact',
-            },
-            timestamp: new Date(),
-            durationMs: Date.now() - startedAt,
-          };
-          this.toolResults.push(deniedStored);
-          return deniedStored;
+      }
+      if (isReloadTool) {
+        if (resolvedPerms && !resolvedPerms.CanRead) {
+          return makeDenied('Permission denied: user does not have read access to this artifact');
         }
-        if (!isMutatingTool && !resolvedPerms.CanRead) {
-          const deniedStored: StoredToolResult = {
-            artifactId: call.artifactId,
-            tool: call.tool,
-            input: sanitizedInput,
-            result: {
-              success: false,
-              data: null,
-              errorMessage: 'Permission denied: user does not have read access to this artifact',
-            },
-            timestamp: new Date(),
-            durationMs: Date.now() - startedAt,
-          };
-          this.toolResults.push(deniedStored);
-          return deniedStored;
-        }
+      } else if (toolDef) {
+        const auth = PrevalidateGovernedToolInvocation({
+          Library: targetEntry.library,
+          ToolName: call.tool,
+          LeafTypeName: targetEntry.typeName,
+          Permissions: resolvedPerms,
+          Context: {
+            contextUser: this.contextUser,
+            actorUserId: this.contextUser?.ID,
+            isEditor: resolvedPerms ? resolvedPerms.CanEdit : true,
+            provider: this.provider,
+            artifactId: targetEntry.artifactId,
+            agentRunId: activeRunIdForAuth,
+            agentId: activeAgentIdForAuth,
+            agentName: activeAgentNameForAuth,
+          },
+          Mode: 'session',
+        });
+        if (!auth.Allowed) return makeDenied(auth.ErrorMessage ?? 'Permission denied.');
       }
 
       // 1b. Handle universal reload_artifact recovery tool (Round 3 Item 9)
@@ -1102,10 +1100,11 @@ export class ArtifactToolManager {
         contextUser: this.contextUser,
         actorUserId: this.contextUser?.ID,
         ownerUserId,
-        isEditor: resolvedPerms?.CanEdit,
+        isEditor: resolvedPerms ? resolvedPerms.CanEdit : true,
         provider: this.provider,
         artifactId: targetEntry.artifactId,
         agentRunId: activeRunIdForCall,
+        agentId: activeAgentIdForAuth,
         agentName: activeAgentNameForCall,
         resolveArtifactId: (idOrAlpha: string) => this.ResolveArtifactUuid(idOrAlpha),
         resolveVersionId: (idOrAlpha: string) => this.ResolveArtifactVersionUuid(idOrAlpha),
@@ -1139,22 +1138,14 @@ export class ArtifactToolManager {
       const hasConfigPatchMutation = Boolean(rawConfigurationPatch);
 
       if (resultObj && (hasContentMutation || hasConfigPatchMutation)) {
-        if (resolvedPerms && !resolvedPerms.CanEdit) {
-          const deniedMutation: StoredToolResult = {
-            artifactId: call.artifactId,
-            tool: call.tool,
-            input: sanitizedInput,
-            result: {
-              success: false,
-              data: null,
-              errorMessage: 'Permission denied: user does not have edit access to this artifact',
-            },
-            timestamp: new Date(),
-            durationMs: Date.now() - startedAt,
-          };
-          this.toolResults.push(deniedMutation);
-          return deniedMutation;
-        }
+        const postMutationErr = ValidatePostExecutionToolMutation({
+          ToolName: call.tool,
+          Definition: toolDef,
+          HasContentMutation: hasContentMutation,
+          HasConfigPatchMutation: hasConfigPatchMutation,
+          Permissions: resolvedPerms,
+        });
+        if (postMutationErr) return makeDenied(postMutationErr);
         if (!isMutatingTool && targetEntry.artifactId && this.contextUser && this.provider) {
           const lateConflict = await this.checkConcurrentDatabaseModification(targetEntry);
           if (lateConflict) {
@@ -2899,12 +2890,19 @@ export class ArtifactToolManager {
     if (parsedInitOps.operations && registeredEntry) {
       let workingContent: string | Buffer = registeredEntry.content;
       for (const op of parsedInitOps.operations) {
-        const opRes = await registeredEntry.library.InvokeTool(
-          op.tool,
-          op.input ?? {},
-          workingContent,
-          { artifactId: alphaId },
-        );
+        const opDef = ResolveValidatedToolDefinition(registeredEntry.library, op.tool);
+        if (!opDef.Definition) {
+          this.artifacts.delete(alphaId);
+          return this.recordToolResult(call, startedAt, {
+            success: false,
+            data: null,
+            errorMessage: opDef.ErrorMessage ?? `Initial operation '${op.tool}' is not permitted.`,
+          });
+        }
+        const opRes = await registeredEntry.library.InvokeTool(op.tool, op.input ?? {}, workingContent, {
+          artifactId: alphaId, contextUser: this.contextUser, actorUserId: this.contextUser?.ID, isEditor: true,
+          provider: this.provider, agentRunId: activeRunId, agentId: this.agentId ?? this.getAgentRun?.()?.AgentID ?? undefined, agentName: activeAgentName,
+        });
         if (!opRes.success) {
           this.artifacts.delete(alphaId);
           return this.recordToolResult(call, startedAt, {

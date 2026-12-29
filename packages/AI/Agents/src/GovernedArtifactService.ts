@@ -50,6 +50,12 @@ import {
   GovernedRunArtifactSummary,
 } from '@memberjunction/ai-core-plus';
 import {
+  BuildInitialDiagramArtifactContent,
+  IsMutatingArtifactToolByDefinition,
+  PrevalidateGovernedToolInvocation,
+  ResolveGovernedArtifactLibrary,
+} from './artifact-tools/governed-artifact-dispatch-helper';
+import {
   ARTIFACT_LIVE_MUTATION_EVENT_CODE,
   ArtifactAgentPresencePhase,
   ArtifactAgentTargetLocation,
@@ -59,20 +65,8 @@ import {
   GetArtifactAgentPresenceHook,
   GetArtifactLiveContentReaderHook,
   GetArtifactLiveMutationHook,
-  MUTATING_ARTIFACT_TOOL_NAMES,
   ResolvePresenceDomain,
 } from './artifact-presence-locator';
-import { CSVToolLibrary } from './artifact-tools/CSVToolLibrary';
-import { DataSnapshotToolLibrary } from './artifact-tools/DataSnapshotToolLibrary';
-import { DocumentToolLibrary } from './artifact-tools/DocumentToolLibrary';
-import { DocxToolLibrary } from './artifact-tools/DocxToolLibrary';
-import { JSONToolLibrary } from './artifact-tools/JSONToolLibrary';
-import { PDFToolLibrary } from './artifact-tools/PDFToolLibrary';
-import { SearchResultSetToolLibrary } from './artifact-tools/SearchResultSetToolLibrary';
-import { SlideDeckToolLibrary } from './artifact-tools/SlideDeckToolLibrary';
-import { SpreadsheetToolLibrary } from './artifact-tools/SpreadsheetToolLibrary';
-import { TextToolLibrary } from './artifact-tools/TextToolLibrary';
-import { WhiteboardToolLibrary } from './artifact-tools/WhiteboardToolLibrary';
 
 const GOVERNED_ARTIFACT_LOCKS_STORE_KEY = '___MJ_GOVERNED_ARTIFACT_LOCKS___';
 
@@ -259,6 +253,7 @@ export interface InspectGovernedArtifactParams {
   tool?: string;
   input?: ArtifactToolArgs;
   agentRunId?: string;
+  agentId?: string;
   agentName?: string;
 }
 
@@ -289,6 +284,7 @@ export interface MutateGovernedArtifactParams {
   input?: ArtifactToolArgs;
   operations?: ArtifactMutationOperation[];
   agentRunId?: string;
+  agentId?: string;
   agentName?: string;
 }
 
@@ -459,13 +455,14 @@ export class GovernedArtifactService extends BaseSingleton<GovernedArtifactServi
     return super.getInstance<GovernedArtifactService>();
   }
 
-  public IsMutatingTool(toolName: string): boolean {
-    return MUTATING_ARTIFACT_TOOL_NAMES.has(toolName);
+  public IsMutatingTool(toolName: string, typeName?: string, toolLibraryClass?: string): boolean {
+    const resolvedLib = typeName ? this.ResolveLibrary(typeName, toolLibraryClass) : undefined;
+    return IsMutatingArtifactToolByDefinition(toolName, resolvedLib);
   }
 
   /**
    * Maps user/agent aliases (`'spreadsheet'`, `'sheets'`, `'document'`, `'markdown'`, `'slides'`,
-   * `'presentation'`, etc.) onto canonical `MJ: Artifact Types` names.
+   * `'presentation'`, `'diagram'`, `'workflow'`, etc.) onto canonical `MJ: Artifact Types` names.
    */
   public NormalizeArtifactTypeName(rawType: string | undefined): string {
     const cleaned = (rawType ?? '').trim();
@@ -498,6 +495,18 @@ export class GovernedArtifactService extends BaseSingleton<GovernedArtifactServi
       lower === 'slide deck'
     ) {
       return 'Presentation';
+    }
+    if (
+      lower === 'diagram' ||
+      lower === 'diagrams' ||
+      lower === 'mj diagram' ||
+      lower === 'mj diagrams' ||
+      lower === 'flowchart'
+    ) {
+      return 'Diagram';
+    }
+    if (lower === 'workflow' || lower === 'workflows') {
+      return 'Workflow';
     }
     return cleaned || 'Markdown Document';
   }
@@ -579,17 +588,12 @@ export class GovernedArtifactService extends BaseSingleton<GovernedArtifactServi
   }
 
   /**
-   * Resolves a tool library (single or inheritance chain) for an artifact type.
+   * Resolves an immutable opt-in filtered tool library for a trusted leaf artifact type (§4.3).
+   * Enforces immediate-parent opt-in policy only (no implicit grandparent propagation),
+   * leaf-only revision hashing, and fail-closed behavior for missing protected leaves or metadata cycles.
    */
   public ResolveLibrary(typeName: string, toolLibraryClass?: string): ArtifactToolLibraryWithRevisionHash {
-    const chain = this.resolveLibraryChain(typeName);
-    if (chain.length > 1) {
-      return new CompositeArtifactToolLibrary(chain);
-    }
-    if (chain.length === 1) {
-      return chain[0] as ArtifactToolLibraryWithRevisionHash;
-    }
-    return this.resolveLeafLibrary(typeName, toolLibraryClass);
+    return ResolveGovernedArtifactLibrary(typeName, this.NormalizeArtifactTypeName(typeName), toolLibraryClass);
   }
 
   public async ResolveArtifactType(
@@ -950,6 +954,13 @@ export class GovernedArtifactService extends BaseSingleton<GovernedArtifactServi
       return { content: JSON.stringify(deck, null, 2), mimeType: PRESENTATION_MIME_TYPE };
     }
 
+    if (normalizedTypeName === 'Diagram') {
+      return BuildInitialDiagramArtifactContent(title, providedContent);
+    }
+    if (normalizedTypeName === 'Workflow') {
+      throw new Error('Workflow drafts must be created via the authenticated Workflow create_workflow_draft route.');
+    }
+
     const mdContent =
       typeof providedContent === 'string' && providedContent.trim().length > 0
         ? providedContent
@@ -1225,11 +1236,31 @@ export class GovernedArtifactService extends BaseSingleton<GovernedArtifactServi
     }
     const state = loaded.state;
     const requestedTool = (params.tool ?? '').trim();
-    if (requestedTool && this.IsMutatingTool(requestedTool)) {
-      return {
-        success: false,
-        errorMessage: `InspectGovernedArtifact refuses mutating tool '${requestedTool}'. Use MutateGovernedArtifact instead.`,
-      };
+    const lib = this.ResolveLibrary(state.typeName, state.toolLibraryClass);
+    const toolContext: ArtifactToolExecutionContext = {
+      contextUser: params.contextUser,
+      actorUserId: params.contextUser.ID,
+      ownerUserId: state.ownerUserId,
+      isEditor: state.permissions.CanEdit,
+      provider: params.provider,
+      artifactId: state.artifactId,
+      agentRunId: params.agentRunId,
+      agentId: params.agentId,
+      agentName: params.agentName,
+    };
+
+    if (requestedTool) {
+      const check = PrevalidateGovernedToolInvocation({
+        Library: lib,
+        ToolName: requestedTool,
+        LeafTypeName: state.typeName,
+        Permissions: state.permissions,
+        Context: toolContext,
+        Mode: 'inspect',
+      });
+      if (!check.Allowed) {
+        return { success: false, artifactId: state.artifactId, errorMessage: check.ErrorMessage };
+      }
     }
 
     const toolInput = this.sanitizeToolInput(params.input);
@@ -1252,17 +1283,6 @@ export class GovernedArtifactService extends BaseSingleton<GovernedArtifactServi
 
       let data: ArtifactToolResult['data'];
       if (requestedTool) {
-        const lib = this.ResolveLibrary(state.typeName, state.toolLibraryClass);
-        const toolContext: ArtifactToolExecutionContext = {
-          contextUser: params.contextUser,
-          actorUserId: params.contextUser.ID,
-          ownerUserId: state.ownerUserId,
-          isEditor: state.permissions.CanEdit,
-          provider: params.provider,
-          artifactId: state.artifactId,
-          agentRunId: params.agentRunId,
-          agentName: params.agentName,
-        };
         const res = await lib.InvokeTool(requestedTool, toolInput, state.content, toolContext);
         if (!res.success) {
           return {
@@ -1273,7 +1293,11 @@ export class GovernedArtifactService extends BaseSingleton<GovernedArtifactServi
         }
         if (res.data !== null && typeof res.data === 'object' && !Array.isArray(res.data)) {
           const dataObj = res.data as ArtifactToolArgs;
-          if (dataObj.updatedContent !== undefined || dataObj.xlsxBase64 !== undefined) {
+          if (
+            dataObj.updatedContent !== undefined ||
+            dataObj.xlsxBase64 !== undefined ||
+            dataObj.configurationPatch !== undefined
+          ) {
             return {
               success: false,
               artifactId: state.artifactId,
@@ -1283,7 +1307,6 @@ export class GovernedArtifactService extends BaseSingleton<GovernedArtifactServi
         }
         data = res.data;
       } else {
-        const lib = this.ResolveLibrary(state.typeName, state.toolLibraryClass);
         const digest = ArtifactSynthesisEngine.Instance.ExtractSourceDigest(
           {
             ArtifactID: state.artifactId,
@@ -1586,8 +1609,23 @@ export class GovernedArtifactService extends BaseSingleton<GovernedArtifactServi
       provider: params.provider,
       artifactId: state.artifactId,
       agentRunId: params.agentRunId,
+      agentId: params.agentId,
       agentName: params.agentName,
     };
+
+    for (const op of ops) {
+      const check = PrevalidateGovernedToolInvocation({
+        Library: lib,
+        ToolName: (op.tool ?? '').trim(),
+        LeafTypeName: state.typeName,
+        Permissions: state.permissions,
+        Context: toolContext,
+        Mode: 'mutate',
+      });
+      if (!check.Allowed) {
+        return { success: false, artifactId: state.artifactId, errorMessage: check.ErrorMessage };
+      }
+    }
 
     const previousContentStr = Buffer.isBuffer(state.content) ? undefined : String(state.content ?? '');
     let workingXlsxBytes = state.originalXlsxBytes;
@@ -1784,6 +1822,19 @@ export class GovernedArtifactService extends BaseSingleton<GovernedArtifactServi
       if (!toolName) {
         await this.rollbackAppliedCommentOps(input.toolContext.provider!, input.toolContext.contextUser!, appliedComments);
         return { success: false, errorMessage: 'Each operation requires a non-empty tool name.' };
+      }
+      const check = PrevalidateGovernedToolInvocation({
+        Library: input.lib,
+        ToolName: toolName,
+        LeafTypeName: input.artifactTypeName,
+        Context: input.toolContext,
+        Mode: 'mutate',
+      });
+      if (!check.Allowed) {
+        if (input.toolContext.provider && input.toolContext.contextUser) {
+          await this.rollbackAppliedCommentOps(input.toolContext.provider, input.toolContext.contextUser, appliedComments);
+        }
+        return { success: false, errorMessage: check.ErrorMessage ?? `Tool '${toolName}' authorization failed.` };
       }
       const toolInput = this.sanitizeToolInput(op.input);
       lastToolName = toolName;
@@ -3303,95 +3354,5 @@ export class GovernedArtifactService extends BaseSingleton<GovernedArtifactServi
       LogError(`GovernedArtifactService.ListWorkspaceArtifacts error: ${errMsg}`);
       return { success: false, artifacts: [], errorMessage: errMsg };
     }
-  }
-
-  private resolveLibraryChain(typeName: string): BaseArtifactToolLibrary[] {
-    const engine = ArtifactMetadataEngine.Instance;
-    if (!engine.ArtifactTypes?.length) return [];
-
-    const typesById = IndexByUUID(engine.ArtifactTypes);
-    const chain: BaseArtifactToolLibrary[] = [];
-    const visited = new Set<string>();
-
-    let current = engine.FindArtifactType(typeName);
-    while (current && !visited.has(current.ID)) {
-      visited.add(current.ID);
-      const className = current.ToolLibraryClass;
-      if (className) {
-        const lib = MJGlobal.Instance.ClassFactory.CreateInstance<BaseArtifactToolLibrary>(BaseArtifactToolLibrary, className);
-        if (lib) chain.push(lib);
-      }
-      current = current.ParentID ? typesById.Get(current.ParentID) : undefined;
-    }
-    return chain;
-  }
-
-  private resolveLeafLibrary(typeName: string, toolLibraryClass?: string): ArtifactToolLibraryWithRevisionHash {
-    if (toolLibraryClass) {
-      const instance = MJGlobal.Instance.ClassFactory.CreateInstance<BaseArtifactToolLibrary>(
-        BaseArtifactToolLibrary,
-        toolLibraryClass,
-      );
-      if (instance) return instance;
-    }
-
-    const lower = (typeName ?? '').toLowerCase();
-    // Order specific extensions & domain types ahead of generic substrings ('data', 'document')
-    if (lower.includes('search')) {
-      return new SearchResultSetToolLibrary();
-    }
-    if (lower.includes('csv')) {
-      return new CSVToolLibrary();
-    }
-    if (lower.includes('pdf')) {
-      const lib = MJGlobal.Instance.ClassFactory.CreateInstance<BaseArtifactToolLibrary>(BaseArtifactToolLibrary, 'PDFToolLibrary');
-      return lib ?? new PDFToolLibrary();
-    }
-    if (lower.includes('word') || lower.includes('docx')) {
-      const lib = MJGlobal.Instance.ClassFactory.CreateInstance<BaseArtifactToolLibrary>(BaseArtifactToolLibrary, 'DocxToolLibrary');
-      return lib ?? new DocxToolLibrary();
-    }
-    if (lower.includes('excel') || lower.includes('xlsx') || lower.includes('spreadsheet') || lower.includes('sheet')) {
-      const sheetLib = MJGlobal.Instance.ClassFactory.CreateInstance<BaseArtifactToolLibrary>(
-        BaseArtifactToolLibrary,
-        'SpreadsheetToolLibrary',
-      );
-      return sheetLib ?? new SpreadsheetToolLibrary();
-    }
-    if (lower.includes('presentation') || lower.includes('slide') || lower.includes('deck')) {
-      const slideLib = MJGlobal.Instance.ClassFactory.CreateInstance<BaseArtifactToolLibrary>(
-        BaseArtifactToolLibrary,
-        'SlideDeckToolLibrary',
-      );
-      return slideLib ?? new SlideDeckToolLibrary();
-    }
-    if (lower.includes('whiteboard')) {
-      const wbLib = MJGlobal.Instance.ClassFactory.CreateInstance<BaseArtifactToolLibrary>(
-        BaseArtifactToolLibrary,
-        'WhiteboardToolLibrary',
-      );
-      return wbLib ?? new WhiteboardToolLibrary();
-    }
-    if (lower.includes('markdown')) {
-      const docLib = MJGlobal.Instance.ClassFactory.CreateInstance<BaseArtifactToolLibrary>(
-        BaseArtifactToolLibrary,
-        'DocumentToolLibrary',
-      );
-      return docLib ?? new DocumentToolLibrary();
-    }
-    if (lower.includes('json')) {
-      return new JSONToolLibrary();
-    }
-    if (lower.includes('data') || lower.includes('snapshot')) {
-      return new DataSnapshotToolLibrary();
-    }
-    if (lower.includes('document')) {
-      const docLib = MJGlobal.Instance.ClassFactory.CreateInstance<BaseArtifactToolLibrary>(
-        BaseArtifactToolLibrary,
-        'DocumentToolLibrary',
-      );
-      return docLib ?? new DocumentToolLibrary();
-    }
-    return new TextToolLibrary();
   }
 }

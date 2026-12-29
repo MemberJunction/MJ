@@ -25,12 +25,13 @@ import { EscapeSQLString, UUIDsEqual } from '@memberjunction/global';
 import { GraphQLDataProvider, GraphQLFileStorageClient } from '@memberjunction/graphql-dataprovider';
 import { ArtifactFileService, DocumentImportExportService, SlideDeckExportService } from '@memberjunction/ng-artifacts';
 import { CollectionPermissionService } from './collection-permission.service';
+import { DiagramTransferService, type DiagramDriveTransferFormat } from './diagram-transfer.service';
 import { GraphQLAttachmentBlobStore } from './graphql-attachment-blob-store';
 
 /**
  * First-class blank artifact starter templates surfaced in the Library Hub & Create dialog.
  */
-export type LibraryStarterKind = 'document' | 'spreadsheet' | 'presentation' | 'query';
+export type LibraryStarterKind = 'document' | 'spreadsheet' | 'presentation' | 'diagram' | 'query';
 
 /**
  * Export formats supported when publishing a native Library artifact version directly to an external Connected Drive.
@@ -42,6 +43,12 @@ export type LibraryDriveExportFormat =
   | 'xlsx'
   | 'csv'
   | 'pptx'
+  | 'vsdx'
+  | 'drawio'
+  | 'lucid'
+  | 'mmd'
+  | 'svg'
+  | 'pdf'
   | 'json'
   | 'sql'
   | 'txt';
@@ -249,7 +256,32 @@ export interface CreatedLibraryArtifactResult {
   CollectionLink: MJCollectionArtifactEntity | null;
 }
 
-const CONVERTIBLE_EXTENSIONS = new Set(['docx', 'md', 'markdown', 'txt', 'xlsx', 'csv', 'sql', 'json']);
+const CONVERTIBLE_EXTENSIONS = new Set([
+  'docx',
+  'md',
+  'markdown',
+  'txt',
+  'xlsx',
+  'csv',
+  'sql',
+  'json',
+  'vsdx',
+  'drawio',
+  'lucid',
+  'mmd',
+  'mermaid',
+  'svg',
+  'xml',
+]);
+
+const DIAGRAM_EXPORT_FORMATS: ReadonlySet<LibraryDriveExportFormat> = new Set([
+  'vsdx',
+  'drawio',
+  'lucid',
+  'mmd',
+  'svg',
+  'pdf',
+]);
 
 /**
  * Service encapsulating native Library artifact creation, local file upload/conversion,
@@ -268,6 +300,7 @@ export class LibraryCreationService {
   private readonly docImportExport = inject(DocumentImportExportService);
   private readonly slideExport = inject(SlideDeckExportService);
   private readonly collectionPermissions = inject(CollectionPermissionService);
+  private readonly diagramTransfer = inject(DiagramTransferService);
   private readonly artifactFileService = inject(ArtifactFileService, { optional: true });
 
   private blobStoreOverride: GraphQLAttachmentBlobStore | null = null;
@@ -341,6 +374,11 @@ export class LibraryCreationService {
           types.find((t) => t.DriverClass === 'SlideDeckArtifactViewerPlugin') ??
           types.find((t) => t.Name.toLowerCase() === 'presentation' || t.Name.toLowerCase() === 'slide deck')
         );
+      case 'diagram':
+        return (
+          types.find((t) => t.DriverClass === 'DiagramArtifactViewerPlugin') ??
+          types.find((t) => t.Name.toLowerCase() === 'diagram')
+        );
       case 'query':
         return (
           types.find((t) => t.Name.toLowerCase() === 'sql') ??
@@ -383,6 +421,9 @@ export class LibraryCreationService {
         );
         return JSON.stringify(deck, null, 2);
       }
+
+      case 'diagram':
+        return this.diagramTransfer.BuildStarterDiagramContent(cleanTitle);
 
       case 'query':
         return [
@@ -450,7 +491,13 @@ export class LibraryCreationService {
     }
 
     const cleanTitle = options.Title.trim() || 'Untitled Artifact';
-    const content = options.Content;
+    let content = options.Content;
+    const typeLower = matchedType.Name.trim().toLowerCase();
+    if (typeLower === 'diagram' || matchedType.DriverClass === 'DiagramArtifactViewerPlugin') {
+      content = this.diagramTransfer.ValidateAndNormalizeCustomDiagramContent(content);
+    } else if (typeLower === 'workflow' || matchedType.DriverClass === 'WorkflowArtifactViewerPlugin') {
+      throw new Error('Workflow drafts must be created through Workflow Studio, not raw custom text creation.');
+    }
 
     return this.persistArtifactAndVersion({
       Title: cleanTitle,
@@ -1088,6 +1135,17 @@ export class LibraryCreationService {
         { Format: 'json', Label: 'SlideDeck JSON (.json)' },
       ];
     }
+    if (dc === 'DiagramArtifactViewerPlugin' || tn === 'diagram') {
+      return [
+        { Format: 'vsdx', Label: 'Drawing Package (.vsdx)' },
+        { Format: 'drawio', Label: 'mxGraph XML (.drawio)' },
+        { Format: 'lucid', Label: 'Standard Import (.lucid)' },
+        { Format: 'mmd', Label: 'Mermaid (.mmd)' },
+        { Format: 'svg', Label: 'Vector SVG (.svg)' },
+        { Format: 'pdf', Label: 'Vector PDF (.pdf)' },
+        { Format: 'json', Label: 'Diagram JSON (.json)' },
+      ];
+    }
     if (tn === 'sql') {
       return [{ Format: 'sql', Label: 'SQL Script (.sql)' }];
     }
@@ -1261,7 +1319,62 @@ export class LibraryCreationService {
         }
         return { Content: decoder.decode(buffer), ArtifactType: sqlType };
       }
+      case 'vsdx':
+      case 'drawio':
+      case 'lucid':
+      case 'mmd':
+      case 'mermaid':
+      case 'svg': {
+        const diagramType = this.FindStarterArtifactType('diagram', types);
+        if (!diagramType) {
+          throw new Error('Diagram artifact type is not available.');
+        }
+        const converted = this.diagramTransfer.ConvertBytesToDiagramJson(
+          buffer,
+          `${title}.${extension}`,
+          title,
+        );
+        return { Content: converted.Content, ArtifactType: diagramType };
+      }
+      case 'xml': {
+        const bytes = new Uint8Array(buffer);
+        const sniffed = this.diagramTransfer.SniffDiagramFormat(bytes, `${title}.xml`);
+        if (sniffed) {
+          const diagramType = this.FindStarterArtifactType('diagram', types);
+          if (!diagramType) {
+            throw new Error('Diagram artifact type is not available.');
+          }
+          const converted = this.diagramTransfer.ConvertBytesToDiagramJson(
+            bytes,
+            `${title}.xml`,
+            title,
+            sniffed,
+          );
+          return { Content: converted.Content, ArtifactType: diagramType };
+        }
+        const xmlType =
+          types.find((t) => t.Name.toLowerCase() === 'xml') ??
+          this.FindStarterArtifactType('document', types);
+        if (!xmlType) {
+          throw new Error('XML artifact type is not available.');
+        }
+        return { Content: decoder.decode(buffer), ArtifactType: xmlType };
+      }
       case 'json': {
+        const bytes = new Uint8Array(buffer);
+        const sniffed = this.diagramTransfer.SniffDiagramFormat(bytes, `${title}.json`);
+        if (sniffed) {
+          const diagramType = this.FindStarterArtifactType('diagram', types);
+          if (diagramType) {
+            const converted = this.diagramTransfer.ConvertBytesToDiagramJson(
+              bytes,
+              `${title}.json`,
+              title,
+              sniffed,
+            );
+            return { Content: converted.Content, ArtifactType: diagramType };
+          }
+        }
         const jsonType =
           types.find((t) => t.Name.toLowerCase() === 'json') ??
           this.FindStarterArtifactType('document', types);
@@ -1326,6 +1439,30 @@ export class LibraryCreationService {
           bytes: pkg.Bytes,
           mimeType: 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
           extension: 'pptx',
+        };
+      }
+      case 'vsdx':
+      case 'drawio':
+      case 'lucid':
+      case 'mmd':
+      case 'svg':
+      case 'pdf': {
+        if (DIAGRAM_EXPORT_FORMATS.has(format)) {
+          const exported = this.diagramTransfer.ExportDiagramBytes(
+            content,
+            artifactName,
+            format as DiagramDriveTransferFormat,
+          );
+          return {
+            bytes: exported.Bytes,
+            mimeType: exported.MimeType,
+            extension: exported.Extension,
+          };
+        }
+        return {
+          bytes: encoder.encode(content),
+          mimeType: 'application/octet-stream',
+          extension: format,
         };
       }
       case 'json':
@@ -1498,6 +1635,8 @@ export class LibraryCreationService {
         return 'Untitled Spreadsheet';
       case 'presentation':
         return 'Untitled Presentation';
+      case 'diagram':
+        return 'Untitled Diagram';
       case 'query':
         return 'Untitled Data Query';
       default: {

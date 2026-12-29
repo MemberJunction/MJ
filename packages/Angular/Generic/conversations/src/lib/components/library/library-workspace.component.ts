@@ -138,6 +138,8 @@ export interface LibraryExternalRouteParams {
   artifactId?: string | null;
   version?: string | number | null;
   canvas?: string | boolean | null;
+  pageId?: string | null;
+  elementId?: string | null;
   q?: string | null;
 }
 
@@ -175,6 +177,8 @@ export class LibraryWorkspaceComponent extends BaseAngularComponent implements O
   public DriveFolderPrefix = '';
   public ActiveArtifactId: string | null = null;
   public ActiveVersionNumber: number | undefined = undefined;
+  public ActivePageId: string | null = null;
+  public ActiveElementId: string | null = null;
   public IsFullCanvasOpen = false;
   public FullCanvasOriginMode: LibrarySurfaceMode = 'hub';
 
@@ -263,6 +267,7 @@ export class LibraryWorkspaceComponent extends BaseAngularComponent implements O
         { text: 'Documents', value: 'documents', icon: 'fa-solid fa-file-lines' },
         { text: 'Spreadsheets', value: 'spreadsheets', icon: 'fa-solid fa-table-cells' },
         { text: 'Presentations', value: 'presentations', icon: 'fa-solid fa-person-chalkboard' },
+        { text: 'Diagrams', value: 'diagrams', icon: 'fa-solid fa-shapes' },
         { text: 'Interactive', value: 'interactive', icon: 'fa-solid fa-bolt' },
         { text: 'Queries', value: 'queries', icon: 'fa-solid fa-database' },
         { text: 'Files & Media', value: 'files', icon: 'fa-solid fa-file' },
@@ -2901,6 +2906,12 @@ export class LibraryWorkspaceComponent extends BaseAngularComponent implements O
     if (driverClass === 'SlideDeckArtifactViewerPlugin' || lowerName.includes('presentation')) {
       return { Category: 'presentations', Badge: 'MJ Slides' };
     }
+    if (driverClass === 'DiagramArtifactViewerPlugin' || lowerName === 'diagram') {
+      return { Category: 'diagrams', Badge: 'MJ Diagram' };
+    }
+    if (driverClass === 'WorkflowArtifactViewerPlugin' || lowerName === 'workflow') {
+      return { Category: 'diagrams', Badge: 'Workflow' };
+    }
     if (
       driverClass === 'ComponentArtifactViewerPlugin' ||
       driverClass === 'WhiteboardArtifactViewerPlugin' ||
@@ -3015,6 +3026,8 @@ export class LibraryWorkspaceComponent extends BaseAngularComponent implements O
         parsedVer !== undefined && Number.isFinite(parsedVer) && parsedVer > 0
           ? Math.floor(parsedVer)
           : undefined;
+      this.ActivePageId = params.pageId?.trim() || null;
+      this.ActiveElementId = params.elementId?.trim() || null;
       this.IsFullCanvasOpen =
         params.canvas === '1' || params.canvas === 'true' || params.canvas === true || this.SurfaceMode === 'hub';
       if (!this.AllItems.some((i) => UUIDsEqual(i.Id, params.artifactId!))) {
@@ -3023,6 +3036,8 @@ export class LibraryWorkspaceComponent extends BaseAngularComponent implements O
     } else {
       this.ActiveArtifactId = null;
       this.ActiveVersionNumber = undefined;
+      this.ActivePageId = null;
+      this.ActiveElementId = null;
       this.offPageActiveItem = null;
       this.IsFullCanvasOpen = false;
       const explicitHub = params.mode === 'hub';
@@ -3298,6 +3313,8 @@ export class LibraryWorkspaceComponent extends BaseAngularComponent implements O
       ActiveArtifactId: this.ActiveArtifactId,
       ActiveArtifactName: activeItem?.Name ?? null,
       ActiveVersionNumber: this.ActiveVersionNumber ?? activeItem?.LatestVersionNumber ?? null,
+      ActivePageId: this.ActiveArtifactId ? this.ActivePageId : null,
+      ActiveElementId: this.ActiveArtifactId ? this.ActiveElementId : null,
       IsFullCanvasOpen: this.IsFullCanvasOpen,
       SearchQuery: this.SearchQuery,
       CategoryFilter: this.CategoryFilter,

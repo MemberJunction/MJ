@@ -246,3 +246,5 @@ export { RegisterObjectiveProgressAgent, ResolveProgressAwareLimits, GetObjectiv
 export type { AgentRunLifecycleOutcome } from './helpers/base-agent-types';
 export * from './actionable-commands';
 export * from './artifact-tools/WorkflowToolLibrary';
+export * from './artifact-tools/DiagramToolLibrary';
+export * from './artifact-tools/workflow-visual-tools';
