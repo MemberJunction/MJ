@@ -12,6 +12,7 @@
 import {
   BuildDiagramScene,
   RenderDiagramSceneToSvg,
+  ResolveConcreteColor,
   ResolveDiagramExportTheme,
   type DiagramAppearance,
   type DiagramDocument,
@@ -21,6 +22,7 @@ import {
 import {
   ExportDiagramPng,
   type DiagramPngExportOptions,
+  type DiagramCanvasLike,
   type DiagramPngExportResult,
 } from '@memberjunction/diagram-core/dom';
 import {
@@ -199,11 +201,78 @@ export async function ExportHierarchyAsPng(
   options?: HierarchyExportOptions & DiagramPngExportOptions,
 ): Promise<HierarchyPngExportResult> {
   const { Scene, Document, Theme } = BuildHierarchyExportScene(layout, options);
+  const requestedScale = options?.Scale ?? 2;
+  const wrappedCreateCanvas = (width: number, height: number): DiagramCanvasLike => {
+    const baseCanvas: DiagramCanvasLike = options?.CreateCanvas
+      ? options.CreateCanvas(width, height)
+      : (() => {
+          if (typeof document === 'undefined') {
+            throw new Error('Hierarchy PNG export requires a browser canvas or CreateCanvas option.');
+          }
+          const el = document.createElement('canvas');
+          el.width = width;
+          el.height = height;
+          return el;
+        })();
+
+    let overlayPainted = false;
+    const paintOverlayOnce = (): void => {
+      if (overlayPainted || !Scene.Groups || Scene.Groups.length === 0) return;
+      overlayPainted = true;
+      const ctx = baseCanvas.getContext('2d');
+      if (!ctx) return;
+      const vb = Scene.ViewBox;
+      const effectiveScale = vb.Width > 0 ? width / vb.Width : requestedScale;
+      ctx.save();
+      ctx.scale(effectiveScale, effectiveScale);
+      ctx.translate(-vb.X, -vb.Y);
+      for (const g of Scene.Groups) {
+        const labelText = g.Subtitle ? `${g.Label} · ${g.Subtitle}` : g.Label;
+        if (!labelText) continue;
+        const pillX = Number((g.Bounds.X + 8).toFixed(1));
+        const pillY = Number((g.Bounds.Y + 6).toFixed(1));
+        const approxWidth = Math.min(Math.max(48, labelText.length * 7.2 + 16), Math.max(48, g.Bounds.Width - 16));
+        const pillH = 20;
+        const textX = Number((g.Bounds.X + 14).toFixed(1));
+        const textY = Number((g.Bounds.Y + 20).toFixed(1));
+        ctx.save();
+        ctx.globalAlpha = 0.94;
+        ctx.fillStyle = Theme.Surface;
+        ctx.fillRect(pillX, pillY, Number(approxWidth.toFixed(1)), pillH);
+        ctx.restore();
+        ctx.fillStyle = Theme.TextPrimary;
+        ctx.font = `600 12px ${Theme.BodyFont}`;
+        ctx.textAlign = 'left';
+        ctx.textBaseline = 'alphabetic';
+        ctx.fillText(labelText, textX, textY);
+      }
+      ctx.restore();
+    };
+
+    const origToBlob = typeof baseCanvas.toBlob === 'function' ? baseCanvas.toBlob.bind(baseCanvas) : undefined;
+    const origConvertToBlob =
+      typeof baseCanvas.convertToBlob === 'function' ? baseCanvas.convertToBlob.bind(baseCanvas) : undefined;
+
+    if (origToBlob) {
+      baseCanvas.toBlob = (callback, type) => {
+        paintOverlayOnce();
+        origToBlob(callback, type);
+      };
+    }
+    if (origConvertToBlob) {
+      baseCanvas.convertToBlob = (opts) => {
+        paintOverlayOnce();
+        return origConvertToBlob(opts);
+      };
+    }
+    return baseCanvas;
+  };
+
   const png = await ExportDiagramPng(Scene, {
     Scale: options?.Scale,
     TransparentBackground: options?.TransparentBackground,
     MaxPixels: options?.MaxPixels,
-    CreateCanvas: options?.CreateCanvas,
+    CreateCanvas: wrappedCreateCanvas,
     FontsReady: options?.FontsReady,
   });
   return {
@@ -237,9 +306,6 @@ function detectHierarchyAppearance(
   }
   return 'light';
 }
-
-const CSS_VAR_TOKEN_REGEX = /^var\(\s*(--[a-zA-Z0-9_-]+)\s*(?:,\s*(.+))?\)$/;
-const SAFE_LITERAL_COLOR_REGEX = /^(?:#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{4}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})|rgba?\(\s*[0-9.%\s,/+-]+\)|hsla?\(\s*[0-9.%\s,/a-zA-Z+-]+\))$/;
 
 function collectReferencedCssTokens(
   layout: HierarchyDiagramLayoutLike,
@@ -289,32 +355,17 @@ function readComputedDesignTokens(
 function resolveSingleExportColor(
   rawColor: string | undefined,
   theme: DiagramResolvedTheme,
-  computedTokens: Readonly<Record<string, string>>,
+  mergedTokens: Readonly<Record<string, string>>,
   fallbackColor: string,
-  depth = 0,
 ): string {
-  if (!rawColor || depth > 4) return fallbackColor;
+  if (!rawColor) return fallbackColor;
   const trimmed = rawColor.trim();
   if (!trimmed) return fallbackColor;
-  if (SAFE_LITERAL_COLOR_REGEX.test(trimmed)) {
-    return trimmed;
-  }
-  const varMatch = CSS_VAR_TOKEN_REGEX.exec(trimmed);
-  if (varMatch) {
-    const tokenName = varMatch[1]!;
-    const fallbackExpr = varMatch[2]?.trim();
-    const resolvedFromTheme =
-      computedTokens[tokenName] ??
-      theme.CssTokens[tokenName];
-    if (resolvedFromTheme && SAFE_LITERAL_COLOR_REGEX.test(resolvedFromTheme.trim())) {
-      return resolvedFromTheme.trim();
-    }
-    if (fallbackExpr) {
-      return resolveSingleExportColor(fallbackExpr, theme, computedTokens, fallbackColor, depth + 1);
-    }
+  try {
+    return ResolveConcreteColor(trimmed, theme.Appearance, mergedTokens, theme.Surface);
+  } catch {
     return fallbackColor;
   }
-  return fallbackColor;
 }
 
 function sanitizeHierarchyDocumentColors(
@@ -323,15 +374,19 @@ function sanitizeHierarchyDocumentColors(
   computedTokens: Readonly<Record<string, string>>,
 ): DiagramDocument {
   const defaultAccent = theme.Primary;
+  const mergedTokens: Record<string, string> = {
+    ...theme.CssTokens,
+    ...computedTokens,
+  };
   return {
     ...doc,
     Nodes: doc.Nodes.map((node) => ({
       ...node,
-      AccentColor: resolveSingleExportColor(node.AccentColor, theme, computedTokens, defaultAccent),
+      AccentColor: resolveSingleExportColor(node.AccentColor, theme, mergedTokens, defaultAccent),
     })),
     Groups: (doc.Groups ?? []).map((group) => ({
       ...group,
-      AccentColor: resolveSingleExportColor(group.AccentColor, theme, computedTokens, defaultAccent),
+      AccentColor: resolveSingleExportColor(group.AccentColor, theme, mergedTokens, defaultAccent),
     })),
   };
 }

@@ -742,4 +742,80 @@ describe('Hierarchy Diagram-Core Delegation (PR2-S05)', () => {
       host.remove();
     }
   });
+
+  it('preserves named, oklch, and color-mix colors while guarding malformed rgb()/hsl() without throwing (C4-2)', () => {
+    const layout = HierarchyLayoutEngine.BuildLayout(
+      [
+        { ID: 'n-red', ParentID: null, Name: 'Named Red', Color: 'red' },
+        { ID: 'n-oklch', ParentID: 'n-red', Name: 'OKLCH Teal', Color: 'oklch(0.7 0.1 200)' },
+        { ID: 'n-mix', ParentID: 'n-red', Name: 'Color Mix', Color: 'color-mix(in srgb, #ff0000 50%, #0000ff)' },
+        { ID: 'n-bad-rgb', ParentID: 'n-red', Name: 'Bad RGB', Color: 'rgb(999)' },
+        { ID: 'n-bad-hsl', ParentID: 'n-red', Name: 'Bad HSL', Color: 'hsl(foo)' },
+      ],
+      { Orientation: 'top-to-bottom' },
+    );
+
+    const exported = ExportHierarchyAsSvg(layout, { Appearance: 'light' });
+    const byId = new Map(exported.Document.Nodes.map((n) => [n.ID, n.AccentColor]));
+    expect(byId.get('n-red')).toBe('#ff0000');
+    expect(byId.get('n-oklch')).not.toBe(exported.Theme.Primary);
+    expect(byId.get('n-mix')).toBe('#800080');
+    expect(byId.get('n-bad-rgb')).toBe(exported.Theme.Primary);
+    expect(byId.get('n-bad-hsl')).toBe(exported.Theme.Primary);
+    expect(exported.Svg).not.toContain('var(--');
+  });
+
+  it('paints group header overlay pills and titles AFTER connector strokes in PNG export (C4-3)', async () => {
+    const layout = HierarchyLayoutEngine.BuildLayout(ICF_ORG_NODES, {
+      Orientation: 'top-to-bottom',
+      Groups: ICF_EXPLICIT_GROUPS,
+    });
+    const ops: string[] = [];
+    const fakeCtx = {
+      save: () => {},
+      restore: () => {},
+      scale: () => {},
+      translate: () => {},
+      beginPath: () => {},
+      closePath: () => {},
+      moveTo: () => {},
+      lineTo: () => {},
+      quadraticCurveTo: () => {}, bezierCurveTo: () => {}, arc: () => {}, ellipse: () => {}, strokeText: () => {},
+      arcTo: () => {},
+      rect: () => {},
+      clip: () => {},
+      fill: () => {},
+      stroke: () => { ops.push('stroke'); },
+      fillRect: () => { ops.push('fillRect'); },
+      strokeRect: () => {},
+      setLineDash: () => {},
+      measureText: (t: string) => ({ width: t.length * 7 }),
+      fillText: (t: string) => { ops.push(`fillText:${t}`); },
+      fillStyle: '',
+      strokeStyle: '',
+      lineWidth: 1,
+      lineCap: 'butt',
+      lineJoin: 'miter',
+      font: '',
+      textAlign: 'left',
+      textBaseline: 'alphabetic',
+      globalAlpha: 1,
+    };
+    const fakeCanvas = {
+      width: 100,
+      height: 100,
+      getContext: () => fakeCtx,
+      convertToBlob: async () => new Blob([new Uint8Array([0x89, 0x50, 0x4e, 0x47])], { type: 'image/png' }),
+    };
+
+    const png = await ExportHierarchyAsPng(layout, {
+      Appearance: 'light',
+      CreateCanvas: () => fakeCanvas as unknown as HTMLCanvasElement,
+    });
+    expect(png.Bytes.byteLength).toBeGreaterThan(0);
+    const lastStrokeIdx = ops.lastIndexOf('stroke');
+    const lastHeaderTextIdx = ops.findLastIndex((entry) => entry.includes('Judging Department'));
+    expect(lastStrokeIdx).toBeGreaterThan(-1);
+    expect(lastHeaderTextIdx).toBeGreaterThan(lastStrokeIdx);
+  });
 });

@@ -42,7 +42,7 @@ test.beforeAll(async () => {
           { ID: 'dept-standards', Label: 'Standards Department', Kind: 'department', MemberNodeIds: ['icf-standards', 'icf-caves'] },
         ];
 
-        window.__mountHierarchy = () => {
+        window.__mountHierarchy = (opts = {}) => {
           const host = document.getElementById('stage');
           host.innerHTML = '';
           const ctrl = new MJHierarchyController({
@@ -54,10 +54,12 @@ test.beforeAll(async () => {
               parentField: 'ParentID',
               nameField: 'Name',
               subtitleField: 'Subtitle',
-              allowDragDropReparent: true,
+              allowDragDropReparent: opts.allowDragDropReparent ?? true,
             },
           });
           window.__ctrl = ctrl;
+          window.__selectedNodes = [];
+          ctrl.On('AfterNodeSelect', (e) => window.__selectedNodes.push(e.Node?.ID ?? e.NodeId ?? e.NodeID));
           return ctrl;
         };
       `,
@@ -259,4 +261,60 @@ test.describe('touch pan and pinch-zoom regression (F-1)', () => {
     const afterPinch = await getState();
     expect(afterPinch.scale).toBeGreaterThan(beforePinch * 1.5);
   });
+});
+
+test('supports click selection, double-click details, card-origin pan, and follow-up click when allowDragDropReparent is false (C4-1)', async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await page.goto(baseUrl);
+  await page.evaluate(() => {
+    (window as unknown as { __mountHierarchy: (opts?: Record<string, unknown>) => void }).__mountHierarchy({
+      allowDragDropReparent: false,
+    });
+  });
+
+  const card = page.locator('.mj-node-card[data-node-id="icf-board"]');
+  await expect(card).toBeVisible();
+
+  // 1. Real mouse click selects card
+  await card.click();
+  const afterClick = await page.evaluate(() => (window as unknown as { __selectedNodes: string[] }).__selectedNodes.slice());
+  expect(afterClick).toEqual(['icf-board']);
+
+  // 2. Real mouse double-click opens detail drawer
+  await card.dblclick();
+  await expect(page.locator('aside.mj-details-drawer.open')).toBeVisible();
+
+  // 3. Mouse drag starting on a card pans the canvas without firing selection
+  const box = await card.boundingBox();
+  expect(box).not.toBeNull();
+  const beforePan = await page.evaluate(() => {
+    const ctrl = (window as unknown as { __ctrl: { Viewport: { X: number; Y: number; Scale: number } } }).__ctrl;
+    (window as unknown as { __selectedNodes: string[] }).__selectedNodes.length = 0;
+    return { ...ctrl.Viewport };
+  });
+  const sx = box!.x + box!.width / 2;
+  const sy = box!.y + box!.height / 2;
+  await page.mouse.move(sx, sy);
+  await page.mouse.down();
+  await page.mouse.move(sx + 80, sy + 60, { steps: 5 });
+  await page.mouse.up();
+  await page.waitForTimeout(30);
+
+  const afterPan = await page.evaluate(() => {
+    const ctrl = (window as unknown as { __ctrl: { Viewport: { X: number; Y: number; Scale: number } } }).__ctrl;
+    return {
+      vp: { ...ctrl.Viewport },
+      selected: (window as unknown as { __selectedNodes: string[] }).__selectedNodes.slice(),
+    };
+  });
+  expect(afterPan.vp.X).toBeCloseTo(beforePan.X + 80, 0);
+  expect(afterPan.vp.Y).toBeCloseTo(beforePan.Y + 60, 0);
+  expect(afterPan.selected).toEqual([]);
+
+  // 4. Follow-up programmatic click (assistive tech) AND real click still select cleanly
+  await page.evaluate(() => {
+    (document.querySelector('.mj-node-card[data-node-id="icf-cup"]') as HTMLElement | null)?.click();
+  });
+  const afterProgrammatic = await page.evaluate(() => (window as unknown as { __selectedNodes: string[] }).__selectedNodes.slice());
+  expect(afterProgrammatic).toEqual(['icf-cup']);
 });

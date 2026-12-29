@@ -1001,6 +1001,28 @@ export class MJHierarchyController extends BaseDisplayController<
     this.panPointerId = null;
     this.panMoved = false;
     this.panStartedOnCard = false;
+    this.suppressNextCardClick = false;
+    const capturedPointers = new Set<number>();
+
+    const capturePointer = (pointerId: number): void => {
+      if (capturedPointers.has(pointerId)) return;
+      try {
+        svg.setPointerCapture?.(pointerId);
+        capturedPointers.add(pointerId);
+      } catch {
+        // Ignore in jsdom or synthetic pointer events
+      }
+    };
+
+    const releasePointer = (pointerId: number): void => {
+      if (!capturedPointers.has(pointerId)) return;
+      capturedPointers.delete(pointerId);
+      try {
+        svg.releasePointerCapture?.(pointerId);
+      } catch {
+        // Ignore in jsdom
+      }
+    };
 
     const getMidpointInSvg = (
       p1: { ClientX: number; ClientY: number },
@@ -1020,6 +1042,8 @@ export class MJHierarchyController extends BaseDisplayController<
       if (entries.length < 2) return;
       const [id1, p1] = entries[0]!;
       const [id2, p2] = entries[1]!;
+      capturePointer(id1);
+      capturePointer(id2);
       const geom = getMidpointInSvg(p1, p2);
       this.panPointerId = null;
       this.panMoved = false;
@@ -1049,10 +1073,10 @@ export class MJHierarchyController extends BaseDisplayController<
       }
 
       this.activePointers.set(pe.pointerId, { ClientX: pe.clientX, ClientY: pe.clientY });
-      try {
-        svg.setPointerCapture?.(pe.pointerId);
-      } catch {
-        // Ignore in jsdom or synthetic pointer events
+      // For card-origin presses, defer setPointerCapture until movement exceeds CARD_PAN_THRESHOLD_PX
+      // so normal clicks and double-clicks still target the card in Chromium (C4-1).
+      if (!onCard) {
+        capturePointer(pe.pointerId);
       }
 
       if (this.activePointers.size === 1) {
@@ -1070,7 +1094,7 @@ export class MJHierarchyController extends BaseDisplayController<
       }
     });
 
-    this.Listen(svg, 'pointermove', (ev) => {
+    const handlePointerMove = (ev: Event): void => {
       const pe = ev as PointerEvent;
       if (!this.activePointers.has(pe.pointerId)) return;
       this.activePointers.set(pe.pointerId, { ClientX: pe.clientX, ClientY: pe.clientY });
@@ -1112,6 +1136,7 @@ export class MJHierarchyController extends BaseDisplayController<
         if (Math.hypot(dx, dy) < CARD_PAN_THRESHOLD_PX) {
           return;
         }
+        capturePointer(pe.pointerId);
         this.suppressNextCardClick = true;
       }
       if (dx !== 0 || dy !== 0) {
@@ -1124,17 +1149,14 @@ export class MJHierarchyController extends BaseDisplayController<
       };
       this.hasAppliedInitialFit = true;
       this.applyViewportTransformToDom();
-    });
+    };
+    this.Listen(svg, 'pointermove', handlePointerMove);
 
     const endPointer = (ev: Event): void => {
       const pe = ev as PointerEvent;
       if (!this.activePointers.has(pe.pointerId)) return;
       this.activePointers.delete(pe.pointerId);
-      try {
-        svg.releasePointerCapture?.(pe.pointerId);
-      } catch {
-        // Ignore in jsdom
-      }
+      releasePointer(pe.pointerId);
 
       if (this.pinchState) {
         const wasPinchMoved = this.pinchState.Moved;
@@ -1157,15 +1179,30 @@ export class MJHierarchyController extends BaseDisplayController<
 
       if (this.panPointerId === null || pe.pointerId !== this.panPointerId) return;
       const didMove = this.panMoved;
+      const wasOnCard = this.panStartedOnCard;
       this.panPointerId = null;
       this.panMoved = false;
       this.panStartedOnCard = false;
+      if (didMove && wasOnCard) {
+        // Clear suppression on next macrotask if the trailing click lands on <svg> or never fires (C4-1)
+        const win = svg.ownerDocument?.defaultView;
+        if (win && typeof win.setTimeout === 'function') {
+          win.setTimeout(() => {
+            this.suppressNextCardClick = false;
+          }, 0);
+        }
+      }
       if (didMove) {
         this.onViewportChange?.(this.Viewport, 'pan');
       }
     };
     this.Listen(svg, 'pointerup', endPointer);
     this.Listen(svg, 'pointercancel', endPointer);
+    this.Listen(svg, 'click', () => {
+      if (this.suppressNextCardClick) {
+        this.suppressNextCardClick = false;
+      }
+    });
 
     this.Listen(
       svg,
