@@ -1,0 +1,31 @@
+WEBVTT
+
+00:00:02.000 --> 00:00:18.000
+<v Alex Mercer>Welcome to our Day 21 Executive Check-In and Q2 Strategic Plan Review. We have reached the end of our three-week launch window, and we need an honest assessment of execution versus our stated Q2 priorities.
+
+00:00:19.000 --> 00:00:36.000
+<v Sarah Chen>On Priority one, Enterprise Self-Serve Onboarding missed the Day 18 launch date after slipping twice — first from Day 12 to Day 16, and then to Day 22. The billing webhook authentication blocker is finally entering final verification today, and we need three more days to reach production readiness.
+
+00:00:37.000 --> 00:00:54.000
+<v Marcus Vance>On Priority two, the Association Vertical Pricing Deck is complete and ready for Catherine's board review, and five US association pilots are verbally committed. However, none of the five pilots can begin self-serve trials until Priority one launches, putting our Day 21 vertical expansion milestone behind schedule.
+
+00:00:55.000 --> 00:01:12.000
+<v Priya Nair>On Priority three, cutting customer onboarding time-to-value by forty percent has stalled at fifteen percent progress because the backend validation hooks waited behind legacy custom-export tickets for two full weeks.
+
+00:01:13.000 --> 00:01:30.000
+<v David Morales>Looking at the full 21-day activity log, seventy-two percent of completed engineering and ops tickets went to unaligned legacy ad-hoc requests outside our three Q2 priorities. That structural drift directly caused the Priority one launch slip and stalled Priority three.
+
+00:01:31.000 --> 00:01:48.000
+<v Alex Mercer>This is exactly why we need continuous strategic alignment tracking. Decision: We are locking a dedicated two-week recovery sprint with zero unplanned legacy custom work. Priority one launches Day 24, Priority two association pilots activate Day 25, and Priority three backend validation ships Day 28.
+
+00:01:49.000 --> 00:02:04.000
+<v Sarah Chen>Committed. With the legacy freeze enforced, my team has full focus to clear the billing webhook blocker and complete Enterprise Self-Serve Onboarding launch verification.
+
+00:02:05.000 --> 00:02:20.000
+<v Marcus Vance>I will update the five association pilot sponsors today with the Day 25 onboarding window and include the US association market research citations in tomorrow's Board Chair memo.
+
+00:02:21.000 --> 00:02:35.000
+<v Priya Nair>I will pair with Sarah's team immediately after Priority one launch to ship the automated onboarding validation hooks and track time-to-value reduction weekly.
+
+00:02:36.000 --> 00:02:50.000
+<v Alex Mercer>Thank you team. Let us have Chief of Staff synthesize our 21-day strategic divergence summary and recovery actions for my Board Chair briefing.

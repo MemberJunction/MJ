@@ -2,18 +2,26 @@ name: Release Validation Suite
 
 # The validation lane between "green on next" and an npm publish.
 #
-# Two jobs:
-#   * unit-tests — the full build + test:types + unit suite, callable via
-#     workflow_call so publish.yml can require it as a gate on the exact commit
-#     being published (release PRs land on main without ever running test.yml,
+# Jobs:
+#   * build — full build + test:types + generated host-artifact handoff + shard
+#     planning (callable via workflow_call so publish.yml gates the exact commit
+#     being published; release PRs land on main without ever running test.yml,
 #     which is gated to `next`).
+#   * test — sharded unit-test matrix mirroring test.yml (fail-fast: false,
+#     Redis service for @memberjunction/redis-provider, concurrency=2 per shard).
+#   * unit-tests — aggregate pass/fail gate consuming build and test so callers
+#     and humans see a single "Unit Tests (Vitest)" verdict.
+#   * cleanup — best-effort deletion of the run-scoped turbo handoff cache.
 #   * e2e — the Playwright browser tier (e2e/specs). It needs a live MJAPI +
-#     MJExplorer and a primed signed-in MSAL browser profile, so it only runs
-#     when the repo provides the secrets below; otherwise its steps are skipped and
-#     it finishes green with a prominent ::warning (never failing the release, never
-#     silently claiming UI validation). Runs nightly + on dispatch.
+#     MJExplorer and a primed signed-in MSAL browser profile. Runs nightly only
+#     when repo variable `E2E_ENABLED` is `'true'` (so unconfigured nightlies
+#     show as skipped rather than false-green or perpetually red) and on explicit
+#     dispatch with `run_e2e=true` (never on workflow_call from publish.yml, so
+#     missing secrets never block npm releases). Once armed, fails loudly if any
+#     required E2E_* secret is missing.
 #
-# Secrets the e2e job needs before it arms itself:
+# Variable & secrets the e2e job needs before it arms itself:
+#   vars.E2E_ENABLED     set to 'true' to arm the nightly schedule once secrets exist
 #   E2E_PW_PROFILE_B64   base64 of a tar.gz of a primed .playwright-cli/profile
 #                        (create per e2e/playwright.config.ts header, then:
 #                        tar -czf - -C .playwright-cli profile | base64 -w0)
@@ -47,18 +55,20 @@ on:
 permissions:
   contents: read
 
+env:
+  TURBO_CACHE_DIR: .turbo/cache
+  SHARD_COUNT: '8'
+
 jobs:
-  unit-tests:
-    name: Unit Tests (Vitest)
+  build:
+    name: Build & Plan Test Shards
     # Skip on schedule: the nightly cron is for e2e; test.yml's nightly already
     # runs the full unit backstop.
     if: github.event_name != 'schedule'
-    # 90: unlike test.yml, which shards the suite, this job runs all of it in one
-    # runner, and it may start with a cold turbo cache (about 10 extra minutes of
-    # build). At 60 a release gate was cancelled at the limit with every test still
-    # passing. Sharding it the way test.yml does would bring this back down.
-    timeout-minutes: 90
+    timeout-minutes: 60
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     env:
       TURBO_CACHE_DIR: .turbo/cache
       # Turbo remote cache — opt-in, and inert while TURBO_TOKEN is unset. Rationale and setup
@@ -67,9 +77,12 @@ jobs:
       TURBO_TEAM: ${{ vars.TURBO_TEAM }}
       TURBO_API: ${{ vars.TURBO_API }}
       TURBO_REMOTE_CACHE_SIGNATURE_KEY: ${{ secrets.TURBO_REMOTE_CACHE_SIGNATURE_KEY }}
+    outputs:
+      shards: ${{ steps.plan.outputs.shards }}
+      has_tests: ${{ steps.plan.outputs.has_tests }}
     steps:
       - name: Checkout repo
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           # workflow_call without a branch input → validate the CALLING commit
           # (publish gates the exact sha being released). Dispatch → the chosen
@@ -77,21 +90,11 @@ jobs:
           ref: ${{ inputs.branch || github.sha }}
           persist-credentials: false
 
-      - name: Set up pnpm
-        uses: pnpm/action-setup@v4
-
-      - name: Set up node
-        uses: actions/setup-node@v6
-        with:
-          node-version: 24
-          cache: 'pnpm'
-
-      - name: Install dependencies
-        run: pnpm install --frozen-lockfile
+      - uses: ./.github/actions/mj-setup
 
       # Restore-only (test.yml's backstop is the canonical writer). Without this
-      # the job pays a ~11-minute cold build that pushed the old 30-min timeout
-      # past its limit before the suite even started.
+      # the job pays a ~11-minute cold build that pushed the old single-runner
+      # timeout past its limit before the suite even started.
       # This job runs BOTH standalone and as a reusable workflow called by publish.yml. Secrets
       # are not inherited across `uses:`, so the publish path silently ran with an empty
       # TURBO_TOKEN until `secrets: inherit` was added at the call site — while `vars.TURBO_TEAM`
@@ -102,38 +105,17 @@ jobs:
         run: node .github/scripts/check-turbo-cache-env.mjs
 
       - name: Restore turbo build cache
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v6
         with:
           path: .turbo/cache
           key: turbo-v1-${{ runner.os }}-${{ github.sha }}
           restore-keys: |
             turbo-v1-${{ runner.os }}-
 
-      - name: Create MJExplorer environment file
+      - name: Snapshot restored build hashes
         run: |
-          mkdir -p packages/MJExplorer/src/environments
-          cat > packages/MJExplorer/src/environments/environment.ts << 'ENVEOF'
-          export const environment = {
-            GRAPHQL_URI: "http://localhost:4000",
-            GRAPHQL_WS_URI: "ws://localhost:4000",
-            REDIRECT_URI: "http://localhost:4200",
-            CLIENT_ID: "00000000-0000-0000-0000-000000000000",
-            TENANT_ID: "00000000-0000-0000-0000-000000000000",
-            CLIENT_AUTHORITY: "https://login.microsoftonline.com/common",
-            AUTH_TYPE: "msal" as const,
-            NODE_ENV: "test",
-            AUTOSAVE_DEBOUNCE_MS: 1200,
-            SEARCH_DEBOUNCE_MS: 800,
-            MIN_SEARCH_LENGTH: 3,
-            MJ_CORE_SCHEMA_NAME: "__mj",
-            production: false,
-            APPLICATION_NAME: "MJ Explorer CI",
-            APPLICATION_INSTANCE: "CI",
-            AUTH0_DOMAIN: "",
-            AUTH0_CLIENTID: ""
-          };
-          ENVEOF
-          sed -i 's/^          //' packages/MJExplorer/src/environments/environment.ts
+          mkdir -p .turbo/cache
+          find .turbo/cache -maxdepth 1 -name '*.tar.zst' -printf '%f\n' > "$RUNNER_TEMP/restored-builds.txt"
 
       - name: Build packages
         run: pnpm run build
@@ -141,15 +123,244 @@ jobs:
       - name: Spec type-check gate
         run: npx turbo run test:types
 
+      # The turbo cache carries declared task OUTPUTS (dist/, build/), never files a build writes
+      # back into the SOURCE tree. The root postbuild's `mj:manifest` writes two gitignored host
+      # manifests that shards must restore before running tests:
+      #   packages/MJAPI/src/generated/class-registrations-manifest.ts
+      #   packages/MJExplorer/src/app/generated/class-registrations-manifest.ts
+      - name: Package generated host artifacts for the shards
+        run: |
+          PATHS=()
+          for d in packages/MJAPI/src/generated packages/MJExplorer/src/app/generated; do
+            if [ -d "$d" ]; then PATHS+=("$d"); fi
+          done
+          if [ ${#PATHS[@]} -gt 0 ]; then
+            tar -czf generated-host-artifacts.tar.gz "${PATHS[@]}"
+            echo "Packaged generated host artifacts:"
+            tar -tzf generated-host-artifacts.tar.gz | sed 's/^/  /'
+          else
+            tar -czf generated-host-artifacts.tar.gz --files-from /dev/null
+            echo "No generated host artifacts to package."
+          fi
+
+      - name: Upload generated host artifacts
+        uses: actions/upload-artifact@v7
+        with:
+          name: generated-host-artifacts
+          path: generated-host-artifacts.tar.gz
+          retention-days: 1
+          if-no-files-found: error
+
+      - name: Restore next shard timings
+        continue-on-error: true
+        uses: actions/cache/restore@v6
+        with:
+          path: .turbo/shard-timings
+          key: shard-timings-v1-${{ runner.os }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            shard-timings-v1-${{ runner.os }}-
+
+      - name: Plan test shards
+        id: plan
+        run: node .github/scripts/plan-test-shards.mjs --timings=.turbo/shard-timings --restored-builds="$RUNNER_TEMP/restored-builds.txt" --shards="$SHARD_COUNT" --split-above=240 --turbo-args=""
+
+      # Run-scoped handoff only (cleanup deletes it after the shards). Never writes turbo-v1-*,
+      # turbo-test-v1-*, or shard-timings-v1-* — test.yml's next backstop is their canonical writer.
+      - name: Save turbo cache for the test shards
+        if: steps.plan.outputs.has_tests == 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: .turbo/cache
+          key: turbo-run-${{ github.run_id }}-${{ github.run_attempt }}
+
+  test:
+    name: Unit tests (shard ${{ matrix.shard.index }}/${{ matrix.shard.total }})
+    needs: build
+    if: needs.build.outputs.has_tests == 'true'
+    timeout-minutes: 45
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    strategy:
+      # One shard's failure must not cancel the others: report every failing package in one run.
+      fail-fast: false
+      matrix:
+        shard: ${{ fromJSON(needs.build.outputs.shards) }}
+    services:
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+    env:
+      TURBO_CACHE_DIR: .turbo/cache
+      TURBO_TOKEN: ${{ secrets.TURBO_TOKEN }}
+      TURBO_TEAM: ${{ vars.TURBO_TEAM }}
+      TURBO_API: ${{ vars.TURBO_API }}
+      TURBO_REMOTE_CACHE_SIGNATURE_KEY: ${{ secrets.TURBO_REMOTE_CACHE_SIGNATURE_KEY }}
+      REDIS_URL: redis://127.0.0.1:6379
+    steps:
+      - name: Checkout repo
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.branch || github.sha }}
+          persist-credentials: false
+
+      - uses: ./.github/actions/mj-setup
+
+      - name: Restore the build job's turbo cache
+        id: shard_cache
+        uses: actions/cache/restore@v6
+        with:
+          path: .turbo/cache
+          key: turbo-run-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            turbo-run-${{ github.run_id }}-
+            turbo-v1-${{ runner.os }}-
+
+      - name: Warn when the build handoff missed
+        if: steps.shard_cache.outputs.cache-hit != 'true'
+        run: echo "::warning::Run-scoped turbo cache miss — this shard will rebuild its own dependency subtree, which is slower but still correct."
+
+      - name: Download generated host artifacts
+        uses: actions/download-artifact@v8
+        with:
+          name: generated-host-artifacts
+
+      - name: Restore generated host artifacts
+        run: |
+          tar -xzf generated-host-artifacts.tar.gz
+          rm generated-host-artifacts.tar.gz
+          RESTORED=0
+          for f in packages/MJAPI/src/generated/class-registrations-manifest.ts \
+                   packages/MJExplorer/src/app/generated/class-registrations-manifest.ts; do
+            if [ -f "$f" ]; then
+              echo "  restored $f"
+              RESTORED=$((RESTORED + 1))
+            fi
+          done
+          echo "Generated host artifacts restored: $RESTORED"
+
       - name: Run unit tests
-        run: npm test -- --concurrency=4
+        env:
+          SHARD_PACKAGES: ${{ matrix.shard.packages }}
+          SHARD_SPLIT_PACKAGES: ${{ matrix.shard.splitPackages || '' }}
+          SHARD_SPLIT_BUILDS: ${{ matrix.shard.splitBuildPackages || '' }}
+        run: |
+          # Via env, never interpolated into the script: package names must not reach the shell.
+          FILTER_ARGS=()
+          IFS=',' read -ra PKGS <<< "$SHARD_PACKAGES"
+          for p in "${PKGS[@]}"; do
+            [ -n "$p" ] && FILTER_ARGS+=("--filter=$p")
+          done
+          SPLIT_SPECS=()
+          IFS=',' read -ra RAW_SPLITS <<< "$SHARD_SPLIT_PACKAGES"
+          for s in "${RAW_SPLITS[@]}"; do
+            [ -n "$s" ] && SPLIT_SPECS+=("$s")
+          done
+          if [ ${#FILTER_ARGS[@]} -eq 0 ] && [ ${#SPLIT_SPECS[@]} -eq 0 ]; then
+            echo "::error::Shard received no packages — the planner produced an empty shard, which it must never do."
+            exit 1
+          fi
+          echo "Shard ${{ matrix.shard.index }}/${{ matrix.shard.total }}: ${#FILTER_ARGS[@]} whole package(s), ${#SPLIT_SPECS[@]} split sub-shard(s)"
+          # --concurrency=2: paired with maxWorkers: 2 in the shared vitest configs under CI,
+          # keeping each 4-vCPU shard within 4 active workers and bounded memory (same as test.yml).
+          set -o pipefail
+          : > /tmp/shard-test.log
+          STATUS=0
+          if [ ${#FILTER_ARGS[@]} -gt 0 ]; then
+            npx turbo run test --continue --concurrency=2 "${FILTER_ARGS[@]}" 2>&1 | tee -a /tmp/shard-test.log || STATUS=1
+          fi
+          EXTRA_BUILDS=()
+          IFS=',' read -ra BUILD_PKGS <<< "$SHARD_SPLIT_BUILDS"
+          for p in "${BUILD_PKGS[@]}"; do
+            [ -n "$p" ] && EXTRA_BUILDS+=("--filter=$p")
+          done
+          for spec in "${SPLIT_SPECS[@]}"; do
+            pkg="${spec%:*}"
+            shard_arg="${spec##*:}"
+            echo "Running split package ${pkg} (--shard=${shard_arg})..."
+            if npx turbo run build --filter="$pkg" "${EXTRA_BUILDS[@]}" 2>&1 | tee -a /tmp/shard-test.log; then
+              WORKER_ARGS=()
+              if [[ "$pkg" == '@memberjunction/ai-agents' && "$(nproc)" -ge 4 ]]; then
+                WORKER_ARGS+=(--maxWorkers=4)
+              fi
+              npx turbo run test --continue --only --filter="$pkg" -- --shard="$shard_arg" "${WORKER_ARGS[@]}" 2>&1 | tee -a /tmp/shard-test.log || STATUS=1
+            else
+              STATUS=1
+            fi
+          done
+          exit "$STATUS"
+
+      - name: Summarize test failures
+        if: failure()
+        run: node .github/scripts/summarize-test-failures.mjs /tmp/shard-test.log >> "$GITHUB_STEP_SUMMARY" || true
+
+      - name: Assert the Redis-gated suites really ran
+        if: contains(matrix.shard.packages, '@memberjunction/redis-provider') || contains(matrix.shard.splitPackages || '', '@memberjunction/redis-provider')
+        run: node .github/scripts/check-redis-suites-ran.mjs
+
+  unit-tests:
+    name: Unit Tests (Vitest)
+    # Skip on schedule (nightly cron is e2e-only), but run even when a lane fails or is skipped
+    # so the release gate always reports a clear aggregate pass/fail verdict.
+    if: ${{ always() && !cancelled() && github.event_name != 'schedule' }}
+    needs: [build, test]
+    timeout-minutes: 10
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Collect lane results
+        id: verdict
+        env:
+          LANES: ${{ toJSON(needs) }}
+        run: |
+          echo "$LANES" | jq -r 'to_entries[] | "  \(.key): \(.value.result)"'
+          # Fail closed: a full-suite release gate must have both build and test succeed.
+          BAD="$(jq -r '
+            [to_entries[] | select(.value.result != "success") | .key] | join(", ")
+          ' <<< "$LANES")"
+          if [ -n "$BAD" ]; then
+            echo "::error::Release unit test lanes did not pass: $BAD"
+            echo "failed=true" >> "$GITHUB_OUTPUT"
+            exit 1
+          fi
+          echo "failed=false" >> "$GITHUB_OUTPUT"
+          echo "All release unit test lanes passed."
+
+  cleanup:
+    name: Clean up run cache
+    if: always() && needs.build.result != 'skipped'
+    needs: [build, test, unit-tests]
+    timeout-minutes: 10
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write
+    steps:
+      - name: Delete the run-scoped turbo cache
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CACHE_KEY: turbo-run-${{ github.run_id }}-${{ github.run_attempt }}
+        run: |
+          echo "Deleting cache entry: $CACHE_KEY"
+          gh api --method DELETE \
+            "repos/${{ github.repository }}/actions/caches?key=$CACHE_KEY" \
+            && echo "Deleted." \
+            || echo "::warning::Could not delete $CACHE_KEY — it will age out via LRU."
 
   e2e:
     name: Playwright e2e (Explorer)
-    # Runs on the nightly cron and on explicit dispatch request — never as part
-    # of the callable unit gate (publish shouldn't block on a tier that needs
-    # optional secrets).
-    if: github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.run_e2e)
+    # Runs on the nightly cron only when armed (`vars.E2E_ENABLED == 'true'`, so
+    # unconfigured nightlies show as skipped rather than turning the scheduled
+    # run red and masking Citizen Builder Smoke Gate) and on explicit dispatch
+    # with `run_e2e=true` — never on workflow_call from publish.yml.
+    if: (github.event_name == 'schedule' && vars.E2E_ENABLED == 'true') || (github.event_name == 'workflow_dispatch' && inputs.run_e2e)
     timeout-minutes: 90
     runs-on: ubuntu-latest
     env:
@@ -159,45 +370,37 @@ jobs:
         id: prereq
         env:
           PROFILE_B64: ${{ secrets.E2E_PW_PROFILE_B64 }}
+          E2E_TENANT_ID: ${{ secrets.E2E_TENANT_ID }}
+          E2E_WEB_CLIENT_ID: ${{ secrets.E2E_WEB_CLIENT_ID }}
         run: |
-          if [ -z "$PROFILE_B64" ]; then
-            echo "READY=false" >> "$GITHUB_OUTPUT"
-            echo "::warning::e2e tier NOT run — secret E2E_PW_PROFILE_B64 is not configured. The Playwright specs need a primed signed-in browser profile (see e2e/playwright.config.ts header). This job reports success but did NOT validate the UI." | tee -a "$GITHUB_STEP_SUMMARY"
-          else
-            echo "READY=true" >> "$GITHUB_OUTPUT"
+          MISSING=""
+          [ -z "$PROFILE_B64" ] && MISSING="${MISSING} E2E_PW_PROFILE_B64"
+          [ -z "$E2E_TENANT_ID" ] && MISSING="${MISSING} E2E_TENANT_ID"
+          [ -z "$E2E_WEB_CLIENT_ID" ] && MISSING="${MISSING} E2E_WEB_CLIENT_ID"
+          if [ -n "$MISSING" ]; then
+            MSG="e2e tier cannot run — missing required secret(s):${MISSING}. Configure a primed signed-in browser profile and matching Entra auth secrets (see e2e/playwright.config.ts header). Failing loudly instead of reporting a false-green UI validation."
+            echo "::error::${MSG}" | tee -a "$GITHUB_STEP_SUMMARY"
+            exit 1
           fi
 
       - name: Checkout repo
-        if: steps.prereq.outputs.READY == 'true'
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           ref: ${{ inputs.branch || github.sha }}
           persist-credentials: false
 
-      - name: Set up pnpm
-        if: steps.prereq.outputs.READY == 'true'
-        uses: pnpm/action-setup@v4
-
-      - name: Set up node
-        if: steps.prereq.outputs.READY == 'true'
-        uses: actions/setup-node@v6
+      - name: Set up workspace
+        uses: ./.github/actions/mj-setup
         with:
-          node-version: 24
-          cache: 'pnpm'
-
-      - name: Install dependencies
-        if: steps.prereq.outputs.READY == 'true'
-        run: pnpm install --frozen-lockfile
+          create-explorer-env: 'false'
 
       - name: Install Playwright browser
-        if: steps.prereq.outputs.READY == 'true'
         # Hosted runners ship no Playwright browser cache; the specs launch the bundled chromium,
         # so without this the first armed run dies with "Executable doesn't exist".
         run: npx playwright install --with-deps chromium
 
       - name: Restore turbo build cache
-        if: steps.prereq.outputs.READY == 'true'
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v6
         with:
           path: .turbo/cache
           key: turbo-v1-${{ runner.os }}-${{ github.sha }}
@@ -205,7 +408,6 @@ jobs:
             turbo-v1-${{ runner.os }}-
 
       - name: Provision SQL Server + database
-        if: steps.prereq.outputs.READY == 'true'
         run: |
           docker network create e2e-net
           docker run --rm -d --network e2e-net --name sql -p 1433:1433 \
@@ -220,7 +422,6 @@ jobs:
             /opt/mssql-tools/bin/sqlcmd -S sql -U SA -P 'VeryStr0ngP@ssw0rd' -Q "CREATE DATABASE [mj];"
 
       - name: Build packages
-        if: steps.prereq.outputs.READY == 'true'
         run: |
           mkdir -p packages/MJExplorer/src/environments
           cat > packages/MJExplorer/src/environments/environment.ts << 'ENVEOF'
@@ -250,7 +451,6 @@ jobs:
           pnpm run build
 
       - name: Migrate + seed metadata + boot MJAPI and Explorer
-        if: steps.prereq.outputs.READY == 'true'
         env:
           DB_HOST: localhost
           DB_PORT: 1433
@@ -264,9 +464,40 @@ jobs:
           TENANT_ID: ${{ secrets.E2E_TENANT_ID }}
           WEB_CLIENT_ID: ${{ secrets.E2E_WEB_CLIENT_ID }}
         run: |
-          node packages/MJCLI/bin/run.js migrate
-          node packages/MJCLI/bin/run.js sync push --dir=metadata --ci
-          (cd packages/MJAPI && node dist/index.js &> /tmp/mjapi.log &)
+          provision_codegen_login() {
+            docker run --rm --network e2e-net mcr.microsoft.com/mssql-tools \
+              /opt/mssql-tools/bin/sqlcmd -S sql -U SA -P 'VeryStr0ngP@ssw0rd' -b -Q "
+                IF NOT EXISTS (SELECT 1 FROM sys.server_principals WHERE name = N'mj_rls_codegen')
+                  CREATE LOGIN [mj_rls_codegen] WITH PASSWORD = N'MjCodegen!Str0ngP@ss1', CHECK_POLICY = OFF;
+                USE [mj];
+                IF NOT EXISTS (SELECT 1 FROM sys.database_principals WHERE name = N'mj_rls_codegen')
+                  CREATE USER [mj_rls_codegen] FOR LOGIN [mj_rls_codegen];
+                ALTER ROLE [db_owner] ADD MEMBER [mj_rls_codegen];
+                IF DATABASE_PRINCIPAL_ID(N'mj_rls_bypass') IS NOT NULL
+                  ALTER ROLE [mj_rls_bypass] ADD MEMBER [mj_rls_codegen];
+              "
+          }
+          provision_codegen_login
+          DB_USERNAME=mj_rls_codegen DB_PASSWORD='MjCodegen!Str0ngP@ss1' \
+            CODEGEN_DB_USERNAME=mj_rls_codegen CODEGEN_DB_PASSWORD='MjCodegen!Str0ngP@ss1' \
+            node packages/MJCLI/bin/run.js migrate
+          provision_codegen_login
+          DB_USERNAME=mj_rls_codegen DB_PASSWORD='MjCodegen!Str0ngP@ss1' \
+            CODEGEN_DB_USERNAME=mj_rls_codegen CODEGEN_DB_PASSWORD='MjCodegen!Str0ngP@ss1' \
+            node packages/MJCLI/bin/run.js sync push --dir=metadata --ci
+          docker run --rm --network e2e-net mcr.microsoft.com/mssql-tools \
+            /opt/mssql-tools/bin/sqlcmd -S sql -U SA -P 'VeryStr0ngP@ssw0rd' -b -Q "
+              IF NOT EXISTS (SELECT 1 FROM sys.server_principals WHERE name = N'mj_api_svc')
+                CREATE LOGIN [mj_api_svc] WITH PASSWORD = N'MjApiSvc!Str0ngP@ss1', CHECK_POLICY = OFF;
+              USE [mj];
+              IF NOT EXISTS (SELECT 1 FROM sys.database_principals WHERE name = N'mj_api_svc')
+                CREATE USER [mj_api_svc] FOR LOGIN [mj_api_svc];
+              GRANT SELECT, INSERT, UPDATE, DELETE, EXECUTE, VIEW DEFINITION ON SCHEMA::[__mj] TO [mj_api_svc];
+              ALTER ROLE [cdp_UI] ADD MEMBER [mj_api_svc];
+              ALTER ROLE [cdp_Developer] ADD MEMBER [mj_api_svc];
+              ALTER ROLE [cdp_Integration] ADD MEMBER [mj_api_svc];
+            "
+          (cd packages/MJAPI && DB_USERNAME=mj_api_svc DB_PASSWORD='MjApiSvc!Str0ngP@ss1' node dist/index.js &> /tmp/mjapi.log &)
           for i in $(seq 1 60); do
             curl -fsS http://localhost:4001/healthcheck >/dev/null 2>&1 && break
             sleep 5
@@ -280,7 +511,6 @@ jobs:
           curl -fsS http://localhost:4201 >/dev/null || { echo "::error::MJExplorer failed to serve"; tail -100 /tmp/explorer.log; exit 1; }
 
       - name: Restore primed browser profile
-        if: steps.prereq.outputs.READY == 'true'
         env:
           PROFILE_B64: ${{ secrets.E2E_PW_PROFILE_B64 }}
         run: |
@@ -288,20 +518,143 @@ jobs:
           echo "$PROFILE_B64" | base64 -d | tar -xzf - -C .playwright-cli
 
       # Only the specs that need no live AI and no Predictive Studio reference
-      # data. predictive-studio.spec.ts (needs PS metadata seed) and
-      # user-routines.spec.ts (needs a live Sage agent, ~8 min budget) stay
-      # opt-in for local runs until their prerequisites are seeded here too.
+      # data. predictive-studio.spec.ts (needs PS metadata seed),
+      # user-routines.spec.ts (needs a live Sage agent, ~8 min budget), and
+      # a11y.spec.ts (same auth/env prereqs as omnibar.spec.ts, but authored
+      # ahead of a live-Explorer run and awaiting initial SHELL_DEBT_RULES /
+      # OMNIBAR_DEBT_RULES baselining) stay opt-in until ready to gate.
       - name: Run e2e specs
-        if: steps.prereq.outputs.READY == 'true'
         env:
           PW_BASE_URL: http://localhost:4201
           PW_API_URL: http://localhost:4001
         run: npx playwright test --config e2e/playwright.config.ts omnibar.spec.ts chat-drafts.spec.ts
 
       - name: Upload Playwright report
-        if: always() && steps.prereq.outputs.READY == 'true'
-        uses: actions/upload-artifact@v4
+        if: always() && steps.prereq.outcome == 'success'
+        uses: actions/upload-artifact@v7
         with:
           name: playwright-report
           path: playwright-report/
           retention-days: 14
+
+  citizen-builder-smoke:
+    name: Citizen Builder Smoke Gate
+    if: github.event_name == 'workflow_dispatch' || github.event_name == 'workflow_call' || github.event_name == 'schedule'
+    timeout-minutes: 25
+    runs-on: ubuntu-latest
+    env:
+      TURBO_CACHE_DIR: .turbo/cache
+      TURBO_TOKEN: ${{ secrets.TURBO_TOKEN }}
+      TURBO_TEAM: ${{ vars.TURBO_TEAM }}
+      TURBO_API: ${{ vars.TURBO_API }}
+      TURBO_REMOTE_CACHE_SIGNATURE_KEY: ${{ secrets.TURBO_REMOTE_CACHE_SIGNATURE_KEY }}
+    steps:
+      - name: Checkout repo
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.branch || github.sha }}
+          persist-credentials: false
+
+      - uses: ./.github/actions/mj-setup
+        with:
+          create-explorer-env: 'false'
+
+      - name: Validate Citizen Builder template sync and shell syntax
+        run: |
+          node .github/scripts/check-citizen-builder-template.mjs --self-test
+          node .github/scripts/check-citizen-builder-template.mjs
+          bash -n citizen-builder/scripts/*.sh
+
+      - name: Restore turbo build cache
+        uses: actions/cache/restore@v6
+        with:
+          path: .turbo/cache
+          key: turbo-v1-${{ runner.os }}-${{ github.sha }}
+          restore-keys: |
+            turbo-v1-${{ runner.os }}-
+
+      - name: Build @memberjunction/cli
+        run: npx turbo run build --filter=@memberjunction/cli...
+
+      - name: Smoke test mj agent init and Tier 1 bundle packaging
+        run: |
+          SMOKE_ROOT="$(mktemp -d)"
+          trap 'rm -rf "$SMOKE_ROOT"' EXIT
+          SMOKE_WS="$SMOKE_ROOT/smoke-citizen-ws"
+
+          node packages/MJCLI/bin/run.js agent init "$SMOKE_WS" --no-start --skip-docker-check
+
+          # Assert scripts/*.sh have executable bit
+          sh_count=0
+          for script in "$SMOKE_WS"/scripts/*.sh; do
+            test -f "$script"
+            test -x "$script" || { echo "::error::$script is not executable"; exit 1; }
+            sh_count=$((sh_count + 1))
+          done
+          test "$sh_count" -gt 0 || { echo "::error::No scripts/*.sh found"; exit 1; }
+
+          # Assert .env pins MJ_VERSION and COMPOSE_PROJECT_NAME
+          CLI_VERSION="$(node -e "process.stdout.write(require('./packages/MJCLI/package.json').version)")"
+          grep -Fxq "MJ_VERSION=${CLI_VERSION}" "$SMOKE_WS/.env" || {
+            echo "::error::.env missing MJ_VERSION=${CLI_VERSION}"
+            exit 1
+          }
+          grep -Fxq "COMPOSE_PROJECT_NAME=mj-smoke-citizen-ws" "$SMOKE_WS/.env" || {
+            echo "::error::.env missing COMPOSE_PROJECT_NAME=mj-smoke-citizen-ws"
+            exit 1
+          }
+
+          # Assert Tier 1 bundle packaging includes .mj-sync.json files
+          cd "$SMOKE_WS"
+          mkdir -p dist
+          printf '# Customer Insight Specialist Manifest\nTier: Tier 1 (Declarative)\n' > AGENT_MANIFEST.md
+          zip -r "dist/customer-insight-package.zip" \
+            AGENT_MANIFEST.md \
+            metadata/.mj-sync.json \
+            metadata/agents/.mj-sync.json \
+            metadata/agents/.*customer-insight*.json \
+            metadata/prompts/.mj-sync.json \
+            metadata/prompts/.*customer-insight*.json \
+            metadata/prompts/templates/customer-insight*.md
+
+          ZIP_LISTING="$(python3 -m zipfile -l dist/customer-insight-package.zip)"
+          echo "$ZIP_LISTING"
+          for expected in \
+            "AGENT_MANIFEST.md" \
+            "metadata/.mj-sync.json" \
+            "metadata/agents/.mj-sync.json" \
+            "metadata/agents/.customer-insight-agent.json" \
+            "metadata/prompts/.mj-sync.json" \
+            "metadata/prompts/.customer-insight-prompt.json" \
+            "metadata/prompts/templates/customer-insight.template.md"; do
+            echo "$ZIP_LISTING" | grep -Fq "$expected" || {
+              echo "::error::Zip bundle missing $expected"
+              exit 1
+            }
+          done
+
+  # Opt-in estate certification gate (placeholder — commented out until armed).
+  # When arming this job, also add a `run_estate_cert` boolean input under `on.workflow_dispatch.inputs`
+  # and set repository variable `vars.ESTATE_CERT_ENABLED = 'true'`.
+  # estate-cert:
+  #   name: Estate Certification (opt-in)
+  #   if: (github.event_name == 'workflow_dispatch' && inputs.run_estate_cert) && vars.ESTATE_CERT_ENABLED == 'true'
+  #   timeout-minutes: 120
+  #   runs-on: ubuntu-latest
+  #   steps:
+  #     - uses: actions/checkout@v7
+  #       with:
+  #         ref: ${{ inputs.branch || github.sha }}
+  #         persist-credentials: false
+  #     - uses: ./.github/actions/mj-setup
+  #       with:
+  #         create-explorer-env: 'false'
+  #     - name: Plan layered estate certification
+  #       run: |
+  #         node packages/MJCLI/bin/run.js test estate-certify \
+  #           --ref="${{ inputs.branch || github.sha }}" \
+  #           --tier=edge \
+  #           --dialects=mssql,postgres \
+  #           --manifest-out=world-manifest.json \
+  #           --receipt-out=release-cert-receipt.json \
+  #           --dry-run

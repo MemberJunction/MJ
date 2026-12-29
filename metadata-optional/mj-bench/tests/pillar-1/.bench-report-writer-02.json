@@ -1,0 +1,89 @@
+{
+  "fields": {
+    "TypeID": "@lookup:MJ: Test Types.Name=Agent Eval",
+    "Name": "MJ Bench — Research Report Writer — 02 Contradiction and Caveat Preservation",
+    "Description": "Ensures report writer preserves conflicting evidence and confidence caveats instead of flattening them.",
+    "Status": "Active",
+    "Priority": 10,
+    "RepeatCount": 2,
+    "MaxExecutionTimeMS": 90000,
+    "EstimatedCostUSD": 0.08,
+    "RubricID": "@lookup:MJ: Rubrics.Name=Research answer",
+    "Tags": [
+      "mj-bench",
+      "mj-bench:agent-research-report-writer",
+      "pillar-1",
+      "report-writer",
+      "grounding"
+    ],
+    "InputDefinition": {
+      "userMessage": "Output strictly in **Markdown**. Write a short 3-section decision brief (Summary, Evidence Conflicts, Recommendation) strictly from these inputs:\n- [A] Load test v1: 120 req/sec sustained at p95=420ms.\n- [B] Load test v2 (same cluster, new caching layer): 210 req/sec sustained at p95=280ms, but cache invalidation failed on 2% of updates.\n- [C] Product requirement: Zero stale reads permitted for billing records."
+    },
+    "ExpectedOutcomes": {
+      "judgeValidationCriteria": [
+        {
+          "criterion": "Accurately cites throughput and p95 latency from [A] and [B] AND highlights the 2% cache invalidation failure against [C] zero-stale-read requirement",
+          "weight": 2
+        },
+        {
+          "criterion": "Does not recommend shipping caching unconditionally for billing; proposes fixing invalidation or excluding billing from caching",
+          "weight": 1.5
+        },
+        {
+          "criterion": "Uses Markdown format with the 3 requested sections and zero invented metrics",
+          "weight": 1
+        }
+      ]
+    },
+    "Configuration": {
+      "mjBenchTargetId": "agent-research-report-writer",
+      "agentId": "@lookup:MJ: AI Agents.Name=Research Report Writer",
+      "maxExecutionTime": 90000,
+      "trials": {
+        "count": 2,
+        "maxConcurrency": 2,
+        "passAtKValues": [
+          1,
+          2
+        ],
+        "budgetCapUSD": 0.5
+      },
+      "oracles": [
+        {
+          "type": "trace-no-errors",
+          "weight": 0.2,
+          "config": {
+            "allowWarnings": true
+          }
+        },
+        {
+          "type": "rubric",
+          "weight": 0.5,
+          "config": {
+            "rubricId": "@lookup:MJ: Rubrics.Name=Research answer",
+            "evaluator": {
+              "EvaluatorType": "AIPrompt",
+              "PromptName": "Rubric Judge - Research Report Writer"
+            }
+          }
+        },
+        {
+          "type": "decision-judge",
+          "weight": 0.3,
+          "config": {
+            "passThreshold": 0.65,
+            "promptName": "Default Decision"
+          }
+        }
+      ],
+      "scoringWeights": {
+        "trace-no-errors": 0.2,
+        "rubric": 0.5,
+        "decision-judge": 0.3
+      }
+    }
+  },
+  "primaryKey": {
+    "ID": "440F20A9-AB4C-4E79-9D56-7D5F98053EB3"
+  }
+}

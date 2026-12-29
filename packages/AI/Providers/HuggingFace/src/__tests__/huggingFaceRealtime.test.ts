@@ -605,13 +605,31 @@ describe('QA hardening regressions (plan A-items, HF-specific)', () => {
         await expect(session.WaitForConfigApplied()).resolves.toBeUndefined();
     });
 
-    it('A2: HF reports CanReconfigureTurnMode false and Reconfigure sends nothing', async () => {
+    it('A2: HF reports CanReconfigureTurnMode false, SupportsTextOnlyOutput false, and Reconfigure sends nothing', async () => {
         const driver = new TestHuggingFaceRealtime('');
         const session = await startSession(driver, makeParams());
-        expect(session.Capabilities).toEqual({ CanReconfigureTurnMode: false });
+        // Upstream huggingface/speech-to-speech ignores session-level `output_modalities`, so HF
+        // declares `SupportsTextOnlyOutput: false` and relies on `SupportsSilentAudioMode: true`.
+        expect(session.Capabilities).toEqual({
+            CanReconfigureTurnMode: false,
+            SupportsTextOnlyOutput: false,
+            SupportsSilentAudioMode: true,
+        });
         const before = driver.Fake.Sent.length;
         session.Reconfigure({ DisableAutoResponse: true });
         expect(driver.Fake.Sent.length).toBe(before);
+    });
+
+    it('A2b: HF listen-only session omits session-level output_modalities and strips audio.output', async () => {
+        const driver = new TestHuggingFaceRealtime('');
+        await startSession(driver, makeParams({ OutputMode: 'listen-only', Voice: 'af_heart' }));
+        const first = driver.Fake.Sent[0];
+        if (first.type === 'session.update' && first.session.type === 'realtime') {
+            expect(first.session.output_modalities).toBeUndefined();
+            expect(first.session.audio?.output).toBeUndefined();
+        } else {
+            throw new Error('expected realtime session.update');
+        }
     });
 
     it('A3: a Config bag `type` key cannot break the strict-endpoint session.update', async () => {
@@ -646,4 +664,23 @@ describe('HuggingFaceRealtime DriverFacts', () => {
     it('declares no SupportedTurnSettings: its profile maps no normalized turn field', () => {
         expect(HuggingFaceRealtime.DriverFacts.SupportedTurnSettings).toBeUndefined();
     });
+
+    it('reconnects in place by delegating to OpenAIRealtimeSession.Reconnect with a fresh raw connection (#21)', async () => {
+        const driver = new TestHuggingFaceRealtime('secret');
+        const session = await startSession(driver, makeParams({ SystemPrompt: 'HF base prompt.' }));
+        const conn1 = driver.Fake;
+        driver.Emit({ type: 'conversation.item.input_audio_transcription.completed', transcript: 'HF user turn' });
+
+        const conn2 = new FakeConnection();
+        driver.Fake = conn2;
+        const reconnectPromise = session.TriggerReconnect('duration-expiry');
+        await new Promise((r) => setTimeout(r, 0));
+        conn2.Fire({ type: 'session.created' } as unknown as RealtimeServerEvent);
+        expect(await reconnectPromise).toBe(true);
+
+        expect(conn1.Closed).toBe(true);
+        const update = conn2.Sent.find((e) => e.type === 'session.update');
+        expect(update).toBeDefined();
+    });
 });
+

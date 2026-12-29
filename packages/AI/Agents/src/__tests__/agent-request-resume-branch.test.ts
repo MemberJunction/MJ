@@ -178,3 +178,64 @@ describe('MJAIAgentRequestEntityServer resume — the run takes the originating 
         expect(logErrorMock).toHaveBeenCalledWith(expect.stringContaining('reply-0'));
     });
 });
+
+describe('MJAIAgentRequestEntityServer — conversation inline wake guard and ConfirmedApprovalRequestID', () => {
+    it('does not spawn resumeAgent() when ResponseSource is Conversation, while Dashboard responses still resume', () => {
+        const resumeMock = vi.fn().mockResolvedValue(undefined);
+        const buildReq = (responseSource: 'Conversation' | 'Dashboard' | null) => {
+            const req = Object.create(MJAIAgentRequestEntityServer.prototype) as MJAIAgentRequestEntityServer & {
+                resumeAgent(): Promise<void>;
+                dispatchPostSaveAgentWake(w: boolean, r: boolean, n: boolean, md: undefined): void;
+            };
+            Object.defineProperty(req, 'ID', { value: 'req-wake-1', configurable: true });
+            Object.defineProperty(req, 'OriginatingAgentRunID', { value: 'run-orig-1', configurable: true });
+            Object.defineProperty(req, 'ResumingAgentRunID', { value: null, configurable: true });
+            Object.defineProperty(req, 'OriginatingTaskID', { value: null, configurable: true });
+            Object.defineProperty(req, 'ResponseSource', { value: responseSource, configurable: true });
+            Object.defineProperty(req, 'resumeAgent', { value: resumeMock, configurable: true });
+            return req;
+        };
+
+        const convoReq = buildReq('Conversation') as unknown as {
+            dispatchPostSaveAgentWake(w: boolean, r: boolean, n: boolean, md: undefined): void;
+        };
+        convoReq.dispatchPostSaveAgentWake(false, true, true, undefined);
+        expect(resumeMock).not.toHaveBeenCalled();
+
+        const dashboardReq = buildReq('Dashboard') as unknown as {
+            dispatchPostSaveAgentWake(w: boolean, r: boolean, n: boolean, md: undefined): void;
+        };
+        dashboardReq.dispatchPostSaveAgentWake(false, true, true, undefined);
+        expect(resumeMock).toHaveBeenCalledTimes(1);
+    });
+
+    it('composeUserMessage carries ConfirmedApprovalRequestID when Status is Approved (Dashboard or form resume)', () => {
+        const compose = (overrides: Record<string, unknown>): string => {
+            const req = Object.create(MJAIAgentRequestEntityServer.prototype) as MJAIAgentRequestEntityServer;
+            for (const [k, v] of Object.entries({
+                ID: 'req-approved-99',
+                Status: 'Approved',
+                Response: 'Approved',
+                ResponseData: null,
+                ResponseSchema: null,
+                ...overrides,
+            })) {
+                Object.defineProperty(req, k, { value: v, configurable: true });
+            }
+            return (req as unknown as { composeUserMessage(): string }).composeUserMessage();
+        };
+
+        expect(compose({})).toContain('ConfirmedApprovalRequestID: req-approved-99');
+
+        const withFormData = compose({
+            ResponseData: JSON.stringify({ decision: 'approve', comment: 'Ship it' }),
+            ResponseSchema: JSON.stringify({
+                variant: 'approval',
+                title: 'Send Email',
+                approval: { actionLabel: 'Send Email' },
+                questions: [],
+            }),
+        });
+        expect(withFormData).toContain('"ConfirmedApprovalRequestID":"req-approved-99"');
+    });
+});

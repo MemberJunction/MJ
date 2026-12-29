@@ -1,0 +1,105 @@
+{
+  "TestId": "E157A001-7230-4C05-9A01-000000000157",
+  "AppBuildHash": "",
+  "AppVersion": "",
+  "GoalHash": "64a2917c",
+  "RecordedAt": "2026-12-28T10:18:10.867Z",
+  "Viewport": {
+    "Width": 1280,
+    "Height": 720
+  },
+  "Variables": [
+    "authUsername",
+    "authPassword"
+  ],
+  "Steps": [
+    {
+      "Instruction": "The Welcome to MemberJunction tour modal is open. I will dismiss it by clicking 'Not now' (index 30) and then click the 'Agents' nav tab (index 5).",
+      "UrlBefore": "http://localhost:4200/app/my-agents/Overview",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Not now",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/mj-tour-host[1]/mj-tour-overlay-presenter[1]/div[2]/div[1]/mj-tour-modal-step[1]/div[1]/div[2]/div[2]/button[2]",
+          "Scope": "dialog:Welcome to MemberJunction",
+          "BoundingBox": {
+            "XMin": 604,
+            "YMin": 461,
+            "XMax": 692,
+            "YMax": 505
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/my-agents/Overview"
+      }
+    },
+    {
+      "Instruction": "The Welcome to MemberJunction tour modal is open. I will dismiss it by clicking 'Not now' (index 30) and then click the 'Agents' nav tab (index 5).",
+      "UrlBefore": "http://localhost:4200/app/my-agents/Overview",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "link",
+          "Name": "Agents",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-nav[1]/nav[1]/div[2]",
+          "BoundingBox": {
+            "XMin": 394,
+            "YMin": 13,
+            "XMax": 506,
+            "YMax": 47
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false
+      },
+      "Postcondition": {
+        "UrlPattern": "http://localhost:4200/app/my-agents/Agents"
+      }
+    },
+    {
+      "Instruction": "The Agents view has loaded cleanly with Chief of Staff selected and no error messages. Next, I will click the 'Agent Channels' nav tab (index 7) to inspect the coordination channels view.",
+      "UrlBefore": "http://localhost:4200/app/my-agents/Agents",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "link",
+          "Name": "Agent Channels",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-nav[1]/nav[1]/div[4]",
+          "BoundingBox": {
+            "XMin": 623,
+            "YMin": 13,
+            "XMax": 800,
+            "YMax": 47
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/my-agents/Agents"
+      },
+      "Postcondition": {
+        "UrlPattern": "http://localhost:4200/app/my-agents/Agent%20Channels"
+      }
+    }
+  ],
+  "GoalPostconditions": [
+    {
+      "Kind": "url",
+      "UrlPattern": "http://localhost:4200/app/my-agents/Agent%20Channels",
+      "Description": "final URL of the passing run"
+    }
+  ]
+}

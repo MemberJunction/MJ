@@ -1,0 +1,149 @@
+<div class="pdp-root">
+  <aside class="pdp-list" aria-label="Domains">
+    <div class="pdp-list-header">
+      <h3 class="pdp-title"><i class="fa-solid fa-globe" aria-hidden="true"></i> Domains</h3>
+      <button type="button" mjButton Variant="primary" Size="sm" data-testid="pdp-new-domain" (click)="StartNewDomain()">
+        <i class="fa-solid fa-plus" aria-hidden="true"></i> Add domain
+      </button>
+    </div>
+    @if (IsLoading) {
+      <mj-loading Text="Loading domains…" Size="small"></mj-loading>
+    } @else if (LoadError) {
+      <p class="pdp-error" role="alert" data-testid="pdp-load-error">{{ LoadError }}</p>
+    } @else if (Domains.length === 0) {
+      <p class="pdp-muted" data-testid="pdp-no-domains">No custom domains yet.</p>
+    }
+    <ul class="pdp-domain-list">
+      @for (domain of Domains; track domain.ID) {
+        <li>
+          <button type="button" mjButton Variant="flat" Size="sm" FullWidth class="pdp-domain-item"
+            [class.pdp-domain-item--selected]="IsSelected(domain)" data-testid="pdp-domain-item"
+            (click)="SelectDomain(domain)">
+            <span class="pdp-hostname">{{ domain.Hostname }}</span>
+            <span class="pdp-chip" [attr.data-status]="domain.Status">{{ domain.Status }}</span>
+          </button>
+        </li>
+      }
+    </ul>
+  </aside>
+
+  <section class="pdp-editor" aria-label="Domain settings">
+    @if (Draft; as draft) {
+      <div class="pdp-editor-header">
+        <h3 class="pdp-title">{{ IsNewDraft ? 'New domain' : draft.Hostname }}</h3>
+        @if (!IsNewDraft) {
+          <span class="pdp-chip" [attr.data-status]="draft.Status" data-testid="pdp-status">{{ draft.Status }}</span>
+          <button type="button" mjButton Variant="flat" Size="sm" data-testid="pdp-open-record" (click)="OpenDomainRecord()">
+            <i class="fa-solid fa-up-right-from-square" aria-hidden="true"></i> Open record
+          </button>
+        }
+      </div>
+
+      <div class="pdp-field">
+        <label class="pdp-label" for="pdp-hostname">Hostname</label>
+        <input id="pdp-hostname" type="text" class="mj-input" #host placeholder="events.example.org"
+          [value]="draft.Hostname" data-testid="pdp-hostname" (input)="OnHostnameInput(host.value)" />
+      </div>
+
+      <div class="pdp-verification" data-testid="pdp-verification">
+        <div class="pdp-label">DNS verification (TXT record)</div>
+        <dl class="pdp-dns">
+          <dt>Name</dt><dd><code data-testid="pdp-txt-name">{{ VerificationRecordName }}</code></dd>
+          <dt>Value</dt><dd><code data-testid="pdp-token">{{ draft.VerificationToken }}</code></dd>
+        </dl>
+        <button type="button" mjButton Variant="outline" Size="sm" data-testid="pdp-regenerate-token" (click)="RegenerateToken()">
+          <i class="fa-solid fa-rotate" aria-hidden="true"></i> Regenerate token
+        </button>
+      </div>
+
+      <div class="pdp-grid">
+        <div class="pdp-field">
+          <label class="pdp-label" for="pdp-ssl">SSL mode</label>
+          <select id="pdp-ssl" class="mj-input" #ssl data-testid="pdp-ssl" (change)="OnSSLModeChange(ssl.value)">
+            @for (mode of SSLModeOptions; track mode) {
+              <option [value]="mode" [selected]="mode === draft.SSLMode">{{ SSLModeLabels[mode] }}</option>
+            }
+          </select>
+        </div>
+        <div class="pdp-field">
+          <label class="pdp-label" for="pdp-default-page">Default page</label>
+          <select id="pdp-default-page" class="mj-input" #dp data-testid="pdp-default-page" (change)="OnDefaultPageChange(dp.value)">
+            <option value="" [selected]="!draft.DefaultPageID">(none)</option>
+            @for (page of PageOptions; track page.ID) {
+              <option [value]="page.ID" [selected]="IsDefaultPage(page)">{{ page.Name }} (/{{ page.Slug }})</option>
+            }
+          </select>
+        </div>
+      </div>
+
+      <div class="pdp-subsection" data-testid="pdp-redirects">
+        <div class="pdp-subsection-header">
+          <span class="pdp-label">Redirects</span>
+          <button type="button" mjButton Variant="outline" Size="sm" data-testid="pdp-add-redirect" (click)="AddRedirect()">
+            <i class="fa-solid fa-plus" aria-hidden="true"></i> Add redirect
+          </button>
+        </div>
+        @for (row of draft.Redirects; track $index; let i = $index) {
+          <div class="pdp-row" data-testid="pdp-redirect-row">
+            <input type="text" class="mj-input" #from placeholder="/old-path" aria-label="Redirect from path"
+              [value]="row.FromPath" (input)="OnRedirectInput(i, 'FromPath', from.value)" />
+            <input type="text" class="mj-input" #to placeholder="https://… or /new-path" aria-label="Redirect target"
+              [value]="row.ToURL" (input)="OnRedirectInput(i, 'ToURL', to.value)" />
+            <select class="mj-input pdp-status-select" #code aria-label="Redirect status code" (change)="OnRedirectStatusChange(i, code.value)">
+              @for (status of RedirectStatuses; track status) {
+                <option [value]="status" [selected]="status === row.StatusCode">{{ status }}</option>
+              }
+            </select>
+            <button type="button" mjButton Variant="icon" Size="sm" AriaLabel="Remove redirect" (click)="RemoveRedirect(i)">
+              <i class="fa-solid fa-xmark" aria-hidden="true"></i>
+            </button>
+          </div>
+        }
+      </div>
+
+      <div class="pdp-subsection" data-testid="pdp-headers">
+        <div class="pdp-subsection-header">
+          <span class="pdp-label">Response headers</span>
+          <button type="button" mjButton Variant="outline" Size="sm" data-testid="pdp-add-header" (click)="AddHeader()">
+            <i class="fa-solid fa-plus" aria-hidden="true"></i> Add header
+          </button>
+        </div>
+        @for (row of draft.Headers; track $index; let i = $index) {
+          <div class="pdp-row" data-testid="pdp-header-row">
+            <input type="text" class="mj-input" #hn placeholder="X-Header-Name" aria-label="Header name"
+              [value]="row.Name" (input)="OnHeaderInput(i, 'Name', hn.value)" />
+            <input type="text" class="mj-input" #hv placeholder="value" aria-label="Header value"
+              [value]="row.Value" (input)="OnHeaderInput(i, 'Value', hv.value)" />
+            <button type="button" mjButton Variant="icon" Size="sm" AriaLabel="Remove header" (click)="RemoveHeader(i)">
+              <i class="fa-solid fa-xmark" aria-hidden="true"></i>
+            </button>
+          </div>
+        }
+      </div>
+
+      @if (SaveError) {
+        <p class="pdp-error" role="alert" data-testid="pdp-save-error">{{ SaveError }}</p>
+      }
+      @if (StatusMessage) {
+        <p class="pdp-success" role="status" data-testid="pdp-status-message">{{ StatusMessage }}</p>
+      }
+
+      <div class="pdp-footer">
+        <button type="button" mjButton Variant="primary" Size="sm" [disabled]="IsSaving" data-testid="pdp-save" (click)="SaveDomain()">
+          <i class="fa-solid fa-floppy-disk" aria-hidden="true"></i> {{ IsSaving ? 'Saving…' : 'Save domain' }}
+        </button>
+        @for (action of StatusActions; track action.Target) {
+          <button type="button" mjButton Variant="secondary" Size="sm" [disabled]="IsSaving"
+            [attr.data-target-status]="action.Target" data-testid="pdp-status-action" (click)="ApplyStatus(action.Target)">
+            <i [class]="action.Icon" aria-hidden="true"></i> {{ action.Label }}
+          </button>
+        }
+        <button type="button" mjButton Variant="outline" Size="sm" data-testid="pdp-cancel" (click)="CancelEdit()">Cancel</button>
+      </div>
+    } @else {
+      <mj-empty-state Icon="fa-solid fa-globe" Title="Custom domains"
+        Message="Select a domain to edit it, or add one to publish pages on your own hostname."
+        ActionText="Add domain" ActionIcon="fa-solid fa-plus" (Action)="StartNewDomain()"></mj-empty-state>
+    }
+  </section>
+</div>

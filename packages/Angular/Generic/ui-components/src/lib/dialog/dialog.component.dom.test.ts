@@ -9,7 +9,7 @@ import { MJFilterPopoverComponent } from '../filter-popover/filter-popover.compo
 
 /**
  * DOM coverage for the mj-dialog family (dialog.component.ts) — the native-<dialog>-based modal that
- * replaced kendo-dialog (~54× across the app via its projected footer). Covers the main
+ * is used across the app via its projected footer. Covers the main
  * MJDialogComponent behavior (Visible gating, title, close button / backdrop / escape → Close, the
  * Closeable gate, the Role aria attribute, size→width resolution, focus entry / trap / return, and
  * AriaLabel when there is no Title) plus the two projection wrappers (mj-dialog-actions footer,
@@ -103,6 +103,26 @@ class NestedDialogHostComponent {}
   `,
 })
 class HiddenStopHostComponent {}
+
+/**
+ * Fields the browser cannot focus come before the real one: a display:none checkbox (a styled
+ * toggle's native input), a hidden file input, and a field inside an [inert] subtree (a collapsed
+ * accordion body). Initial focus and Tab both skip all three.
+ */
+@Component({
+  standalone: true,
+  imports: [MJDialogComponent],
+  template: `
+    <mj-dialog [Visible]="true" [Closeable]="false">
+      <input type="checkbox" class="styled-toggle" style="display: none">
+      <input type="file" class="file-picker" style="display: none">
+      <div inert><input type="text" class="collapsed-field"></div>
+      <input type="text" class="real-field">
+      <button type="button" class="last">Last</button>
+    </mj-dialog>
+  `,
+})
+class UnfocusableFieldsHostComponent {}
 
 /** A contenteditable region is a stop. contenteditable="false" is not. */
 @Component({
@@ -619,6 +639,23 @@ describe('MJDialogComponent tab stops (DOM)', () => {
     expect(document.activeElement).toBe(shown);
   });
 
+  it('opens on the first field the browser can focus, past hidden and inert ones', async () => {
+    const f = renderComponentFixture(UnfocusableFieldsHostComponent, { imports: [UnfocusableFieldsHostComponent] });
+    await flushMacrotask();
+    expect(document.activeElement).toBe(query(f, '.real-field'));
+  });
+
+  it('wraps Tab past a field inside an inert subtree', async () => {
+    const f = renderComponentFixture(UnfocusableFieldsHostComponent, { imports: [UnfocusableFieldsHostComponent] });
+    await flushMacrotask();
+    const real = query(f, '.real-field') as HTMLInputElement;
+    real.focus();
+    const back = press(real, 'Tab', { shiftKey: true });
+    // .real-field is the first stop, so Shift+Tab wraps to the last instead of landing in the inert block.
+    expect(back.defaultPrevented).toBe(true);
+    expect(document.activeElement).toBe(query(f, '.last'));
+  });
+
   it('treats contenteditable as a stop and skips contenteditable=false', async () => {
     const f = renderComponentFixture(EditableStopHostComponent, { imports: [EditableStopHostComponent] });
     await flushMacrotask();
@@ -629,6 +666,24 @@ describe('MJDialogComponent tab stops (DOM)', () => {
     expect(wrap.defaultPrevented).toBe(true);
     expect(document.activeElement).toBe(editor);
     expect(document.activeElement).not.toBe(query(f, '.frozen'));
+  });
+
+  it('omits aria-describedby by default when AriaDescribedBy is not set', async () => {
+    const f = await renderTemplate(
+      `<mj-dialog [Visible]="true" [Title]="'Plain'"><p>Body</p></mj-dialog>`,
+      { imports: [MJDialogComponent] },
+    );
+    expect(query(f, '.mj-dialog-container')?.getAttribute('aria-describedby')).toBeNull();
+  });
+
+  it('forwards AriaDescribedBy onto the dialog container when provided', async () => {
+    const f = await renderTemplate(
+      `<mj-dialog [Visible]="true" [Role]="'alertdialog'" [Title]="'Reset?'" [AriaDescribedBy]="'alert-desc'"><p id="alert-desc">Resets layout.</p></mj-dialog>`,
+      { imports: [MJDialogComponent] },
+    );
+    const container = query(f, '.mj-dialog-container');
+    expect(container?.getAttribute('role')).toBe('alertdialog');
+    expect(container?.getAttribute('aria-describedby')).toBe('alert-desc');
   });
 });
 

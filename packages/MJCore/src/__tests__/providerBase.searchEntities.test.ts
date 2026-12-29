@@ -18,6 +18,7 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { ProviderBase } from '../generic/providerBase';
 import { EntityInfo } from '../generic/entityInfo';
 import { ProviderType } from '../generic/interfaces';
+import { RunViewParams } from '../views/runView';
 import { ScoredCandidate } from '../generic/scoring/ReciprocalRankFusion';
 
 /** Minimal concrete `ProviderBase` for testing. Implements the abstract
@@ -157,6 +158,35 @@ describe('ProviderBase.SearchEntity / SearchEntities', () => {
             expect(r[0].matchType).toBe('hybrid');
             expect(r[0].components.lexical).toBeDefined();
             expect(r[0].components.semantic).toBeDefined();
+        });
+    });
+
+    describe('SearchEntity — which Entity Document backs the search', () => {
+        const SEARCH_DOC = { ID: 'doc-search', AIModelID: 'model-1', VectorIndexID: 'index-1', __mj_CreatedAt: new Date('2026-07-09T18:24:30Z') };
+        const NO_INDEX_DOC = { ID: 'doc-no-index', AIModelID: null, VectorIndexID: null, __mj_CreatedAt: new Date('2026-12-01T00:00:00Z') };
+
+        /** Runs a semantic search over the given Active Search rows; returns the document the semantic pass was handed. */
+        async function documentSearched(rows: Array<typeof SEARCH_DOC | typeof NO_INDEX_DOC>) {
+            proto.resolveSearchEntityDocument = originalResolve;
+            // Honors MaxRows, as the database does: a query that asks for one row sees only the first.
+            vi.spyOn(provider, 'RunView').mockImplementation(async (params: RunViewParams) => ({
+                Success: true, Results: rows.slice(0, params.MaxRows ?? rows.length), RowCount: rows.length,
+                TotalRowCount: rows.length, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '',
+            }) as never);
+            const semanticPass = vi.spyOn(provider as unknown as { searchEntitiesSemanticPass: (...args: unknown[]) => Promise<ScoredCandidate[]> }, 'searchEntitiesSemanticPass');
+            await provider.SearchEntity({ entityName: 'Test', searchText: 'foo', options: { mode: 'semantic', topK: 1 } });
+            return JSON.stringify(semanticPass.mock.calls[0]);
+        }
+
+        // One test per order: a second pass on the same provider can read the first pass's recorded call.
+        it.each([
+            ['first', [SEARCH_DOC, NO_INDEX_DOC]],
+            ['last', [NO_INDEX_DOC, SEARCH_DOC]],
+        ])('is the document with a vector index when the database returns it %s (#7923)', async (_position, rows) => {
+            const call = await documentSearched(rows);
+            expect(call).toContain('doc-search');
+            expect(call).toContain('model-1');
+            expect(call).not.toContain('doc-no-index');
         });
     });
 

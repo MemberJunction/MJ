@@ -19,12 +19,13 @@
  * check is gated on RequiresMutation.
  */
 import { RunQuery, RunView } from '@memberjunction/core';
-import type { DatabasePlatform, IMetadataProvider, QueryDependencySpec, RunQueryResult, UserInfo } from '@memberjunction/core';
+import type { DatabasePlatform, DatabaseProviderBase, IMetadataProvider, QueryDependencySpec, RunQueryResult, UserInfo } from '@memberjunction/core';
 import { Assert, AssertEqual } from '@memberjunction/testing-integration';
 import { QueryEngine } from '@memberjunction/core-entities';
 import type { MJQueryPermissionEntity } from '@memberjunction/core-entities';
-import { UUIDsEqual } from '@memberjunction/global';
+import { UUIDSet, UUIDsEqual } from '@memberjunction/global';
 import { IntegrationCheckRegistry } from '@memberjunction/testing-integration';
+import { QueryCompositionEngine } from '@memberjunction/generic-database-provider';
 import type { IntegrationCheckContext, NamedCheck } from '@memberjunction/testing-integration';
 import {
     BuildRenderItems,
@@ -36,7 +37,8 @@ import {
     RefreshRenderQueries,
     RenderCategoryPath,
     RenderPlatform,
-    RENDER_TABLE
+    RENDER_TABLE,
+    RequireDatabaseProvider
 } from './runquery-rendering-fixture';
 import type { RenderFixtures, RenderItem, RenderQueryDefinition } from './runquery-rendering-fixture';
 import { DescribeRowMismatch, FailOnMismatches, ProjectRows, RunCapAndPagingMatrix } from './runquery-rendering-matrix';
@@ -413,6 +415,11 @@ const PARAM_CASES: ParamCase[] = [
     { Label: 'sqlIn numbers', Parameters: { Ids: [3, 5, 7, 240] }, Matches: i => new Set([3, 5, 7, 240]).has(i.ID) },
     { Label: 'sqlDate', Parameters: { Since: '2026-02-15' }, Matches: i => i.CreatedOn >= '2026-02-15' },
     { Label: 'sqlBoolean', Parameters: { OnlyActive: true }, Matches: i => i.IsActive },
+    { Label: 'boolean from text 1', Parameters: { OnlyActive: '1' }, Matches: i => i.IsActive },
+    { Label: 'boolean from text TRUE, padded', Parameters: { OnlyActive: ' TRUE ' }, Matches: i => i.IsActive },
+    { Label: 'boolean from text 0', Parameters: { OnlyActive: '0' }, Matches: () => true },
+    { Label: 'boolean from text false', Parameters: { OnlyActive: 'false' }, Matches: () => true },
+    { Label: 'boolean blank text is not given', Parameters: { OnlyActive: '   ' }, Matches: () => true },
     { Label: 'apostrophes', Parameters: { Exact: "O'Brien's note" }, Matches: i => i.Notes === "O'Brien's note" },
     { Label: 'percent sign', Parameters: { Exact: '100% sure' }, Matches: i => i.Notes === '100% sure' },
     { Label: 'underscore', Parameters: { Exact: 'under_score' }, Matches: i => i.Notes === 'under_score' },
@@ -791,11 +798,14 @@ export const RunQueryRenderingChecks: NamedCheck[] = [
     },
     {
         Id: 'runquery-rendering.RR3',
-        Name: 'RR3: a required parameter that is missing fails the run; a template default applies when its parameter is omitted',
+        Name: 'RR3: a required parameter that is missing, or a boolean that is not true / false / 1 / 0, fails the run; a template default applies when its parameter is omitted',
         Fn: async (ctx): Promise<void> => {
             const items = BuildRenderItems();
             const missing = await new RunQuery().RunQuery({ QueryID: savedQueryID('RR Param Required') }, ctx.User);
             AssertEqual(missing.Success, false, 'a required parameter that is omitted must fail the run');
+            const unreadable = await new RunQuery().RunQuery({ QueryID: savedQueryID('RR Param Filters'), Parameters: { OnlyActive: 'yes' } }, ctx.User);
+            Assert(!unreadable.Success && /'OnlyActive' must be a boolean \(true, false, 1 or 0\)/.test(unreadable.ErrorMessage ?? ''),
+                `a boolean parameter given 'yes' must fail the run, not read as false; got ${unreadable.Success ? 'success' : unreadable.ErrorMessage}`);
             const supplied = await new RunQuery().RunQuery({ QueryID: savedQueryID('RR Param Required'), Parameters: { Category: 'Beta' } }, ctx.User);
             const failures = compareRows('required supplied', supplied, ids(items.filter(i => i.Category === 'Beta')), ['ID'], true);
             const defaulted = await new RunQuery().RunQuery({ QueryID: savedQueryID('RR Param Default') }, ctx.User);
@@ -863,7 +873,7 @@ export const RunQueryRenderingChecks: NamedCheck[] = [
     },
     {
         Id: 'runquery-rendering.RR8',
-        Name: 'RR8: the spec path (ExecuteFromSpec) applies MaxRows, parameters and inline dependencies',
+        Name: 'RR8: the spec path (ExecuteFromSpec) applies MaxRows, parameters (sqlBoolean reading their text) and inline dependencies',
         Fn: async (ctx): Promise<void> => {
             const items = BuildRenderItems();
             const rq = new RunQuery();
@@ -876,6 +886,19 @@ export const RunQueryRenderingChecks: NamedCheck[] = [
                 MaxRows: 1000
             }, ctx.User);
             failures.push(...compareRows('parameter', templated, ids(items.filter(i => i.Category === 'Gamma')), ['ID'], true));
+            for (const [text, active] of [['false', false], ['0', false], ['True', true], ['1', true]] as const) {
+                const flagged = await rq.ExecuteFromSpec({
+                    SQL: `SELECT ID FROM ${T} WHERE IsActive = {{ Active | sqlBoolean }} ORDER BY ID`,
+                    UsesTemplate: true,
+                    Parameters: { Active: text },
+                    MaxRows: 1000
+                }, ctx.User);
+                failures.push(...compareRows(`sqlBoolean text '${text}'`, flagged, ids(items.filter(i => i.IsActive === active)), ['ID'], true));
+            }
+            const unreadable = await rq.ExecuteFromSpec({ SQL: `SELECT ID FROM ${T} WHERE IsActive = {{ Active | sqlBoolean }}`, UsesTemplate: true, Parameters: { Active: 'yes' }, MaxRows: 10 }, ctx.User);
+            if (unreadable.Success || !/Invalid boolean/i.test(unreadable.ErrorMessage ?? '')) {
+                failures.push(`sqlBoolean text 'yes' must fail the run, got ${unreadable.Success ? 'success' : unreadable.ErrorMessage}`);
+            }
             const dependency: QueryDependencySpec = {
                 Name: 'Inline Dep', CategoryPath: '/Inline/', SQL: `SELECT ID, Category FROM ${T} WHERE ID <= 40`
             };
@@ -885,7 +908,7 @@ export const RunQueryRenderingChecks: NamedCheck[] = [
                 MaxRows: 1000
             }, ctx.User);
             failures.push(...compareRows('inline dependency', composed, ids(items.filter(i => i.ID <= 40 && i.Category === 'Delta')), ['ID'], true));
-            FailOnMismatches('RR8', failures, 3);
+            FailOnMismatches('RR8', failures, 8);
         }
     },
     {
@@ -905,12 +928,12 @@ export const RunQueryRenderingChecks: NamedCheck[] = [
 
             if (platform !== 'postgresql') return;
             const changed = await rq.ExecuteFromSpec({ SQL: "SELECT set_config('statement_timeout', '3s', false) AS Changed", MaxRows: 1 }, ctx.User);
-            Assert(changed.Success, `set_config call failed: ${changed.ErrorMessage}`);
+            Assert(!changed.Success, `caller SQL set_config must be refused on PostgreSQL, got success`);
             const failures: string[] = [];
             for (let i = 0; i < 10; i++) {
                 const read = await rq.ExecuteFromSpec({ SQL: "SELECT current_setting('statement_timeout') AS StatementTimeout", MaxRows: 1 }, ctx.User);
                 const value = read.Success ? String(ProjectRows(read.Results, ['StatementTimeout'])[0]?.StatementTimeout) : `error: ${read.ErrorMessage}`;
-                if (value === '3s') failures.push(`spec call ${i + 1} saw the 3s statement_timeout set by an earlier call`);
+                if (value === '3s') failures.push(`spec call ${i + 1} saw the 3s statement_timeout`);
             }
             FailOnMismatches('RR9 session isolation', failures, 10);
         }
@@ -985,8 +1008,47 @@ export const RunQueryRenderingChecks: NamedCheck[] = [
             failures.push(...compareRows('run with MaxId 9', result, ids(BuildRenderItems().filter(i => i.ID <= 9)), ['ID'], true));
             FailOnMismatches('RR13', failures, 1);
         }
+    },
+    {
+        Id: 'runquery-rendering.RR14',
+        Name: 'RR14: on PostgreSQL a dependency read twice is not materialized, so the outer filters reach its table, unless it caps its rows, when it is computed once; SQL Server SQL is unmarked',
+        Fn: async (ctx): Promise<void> => {
+            const provider = RequireDatabaseProvider(ctx.Provider);
+            const path = RenderCategoryPath(requireFixtures());
+            const inline = composeQuery(savedSQL('RR Comp Same Dependency Twice'), provider, ctx.User);
+            const capped = composeQuery(`SELECT a.ID FROM {{query:"${path}/RR Dep Own Cap"}} a WHERE a.ID IN (SELECT b.ID FROM {{query:"${path}/RR Dep Own Cap"}} b)`, provider, ctx.User);
+            if (provider.PlatformKey !== 'postgresql') {
+                for (const sql of [inline, capped]) Assert(!/MATERIALIZED/i.test(sql), `RR14: composed SQL Server SQL carries a materialization keyword:\n${sql}`);
+                return;
+            }
+            const inlinePlan = await planLines(inline, provider, ctx.User);
+            const inlineCTEs = inlinePlan.filter(line => /CTE Scan on "?__cte_|^\s*CTE "?__cte_/.test(line));
+            Assert(inlineCTEs.length === 0, `RR14: the dependency read twice is materialized (${inlineCTEs.length} CTE plan nodes). Plan:\n${inlinePlan.join('\n')}`);
+            const cappedPlan = await planLines(capped, provider, ctx.User);
+            const computed = cappedPlan.filter(line => /^\s*CTE "?__cte_RR_Dep_Own_Cap_/.test(line));
+            Assert(computed.length === 1, `RR14: the capped dependency read twice must be computed once (found ${computed.length} CTE nodes). Plan:\n${cappedPlan.join('\n')}`);
+        }
     }
 ];
+
+
+/** The SQL of a saved fixture query, as QueryEngine holds it. */
+function savedSQL(name: string): string {
+    const sql = QueryEngine.Instance.Queries.find(q => UUIDsEqual(q.ID, savedQueryID(name)))?.SQL;
+    if (!sql) throw new Error(`The saved query ${name} was not found in QueryEngine.`);
+    return sql;
+}
+
+/** `sql` with its compositions assembled for the provider's platform. */
+function composeQuery(sql: string, provider: DatabaseProviderBase, user: UserInfo): string {
+    return new QueryCompositionEngine().ResolveComposition(sql, provider.PlatformKey, user).ResolvedSQL;
+}
+
+/** The lines of PostgreSQL's plan for `sql`. */
+async function planLines(sql: string, provider: DatabaseProviderBase, user: UserInfo): Promise<string[]> {
+    const plan = await provider.ExecuteSQL<{ 'QUERY PLAN': string }>(`EXPLAIN ${sql}`, undefined, { description: 'runquery-rendering plan' }, user);
+    return plan.map(row => row['QUERY PLAN']);
+}
 
 /**
  * Restricts a dependency to a role the caller does not hold, then expects a query composing it to
@@ -1018,7 +1080,8 @@ async function roleNotHeldBy(user: UserInfo): Promise<{ ID: string; Name: string
     const roles = await new RunView().RunView<{ ID: string; Name: string }>({
         EntityName: 'MJ: Roles', Fields: ['ID', 'Name'], ResultType: 'simple'
     }, user);
-    return roles.Results.find(r => !user.UserRoles.some(ur => UUIDsEqual(ur.RoleID, r.ID)));
+    const held = new UUIDSet(user.UserRoles.map(ur => ur.RoleID));
+    return roles.Results.find(r => !held.Has(r.ID));
 }
 
 async function expectFailure(queryID: string, pattern: RegExp, label: string, user: UserInfo): Promise<void> {

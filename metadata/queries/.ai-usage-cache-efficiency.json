@@ -11,7 +11,49 @@
       "QualityRank": 9,
       "ExecutionCostRank": 3,
       "UsesTemplate": true,
-      "IsMaterialized": false
+      "IsMaterialized": false,
+      "ViewTypeID": "@lookup:MJ: View Types.Name=Pivot",
+      "DisplayState": {
+        "viewTypeConfigs": [
+          {
+            "viewTypeId": "@lookup:MJ: View Types.Name=Pivot",
+            "config": {
+              "rowFields": [
+                "ModelID"
+              ],
+              "columnFields": [
+                "CostCurrency"
+              ],
+              "values": [
+                {
+                  "field": "EstimatedSavings",
+                  "op": "sum",
+                  "label": "Est. Savings",
+                  "format": "currency",
+                  "currencyCode": "USD",
+                  "decimals": 2
+                },
+                {
+                  "field": "TokensCacheRead",
+                  "op": "sum",
+                  "label": "Cache Read Tokens",
+                  "format": "compact"
+                },
+                {
+                  "field": "CacheReadShare",
+                  "op": "avg",
+                  "label": "Cache Share",
+                  "format": "percent",
+                  "decimals": 1
+                }
+              ],
+              "showGrandTotals": true,
+              "showSubtotals": false,
+              "cellVisualization": "databars"
+            }
+          }
+        ]
+      }
     },
     "relatedEntities": {
       "MJ: Query SQLs": [

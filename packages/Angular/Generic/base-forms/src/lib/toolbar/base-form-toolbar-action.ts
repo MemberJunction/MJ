@@ -1,5 +1,6 @@
+import type { Injector } from '@angular/core';
 import { BaseEntity, EntityInfo, IMetadataProvider } from '@memberjunction/core';
-import { MJGlobal, RegisterClassEx } from '@memberjunction/global';
+import { MJGlobal, RegisterClassEx, StampClassName } from '@memberjunction/global';
 import type { BaseFormComponent } from '../base-form-component';
 import type { FormAgentLinksSummary } from '../chrome/form-composition-snapshot';
 import {
@@ -110,6 +111,8 @@ export interface FormToolbarActionLifecycleContext {
     readonly IsVisibleOnBar: boolean;
     /** Optional reference to the host `BaseFormComponent`. */
     readonly FormComponent: BaseFormComponent | null;
+    /** Injector of the host form container, for resolving Angular services such as dialogs. */
+    readonly Injector?: Injector;
 
     /** Update the badge count or text displayed on this toolbar button. */
     SetBadge(badge: string | number | null | undefined): void;
@@ -431,3 +434,7 @@ export function ResolveFormToolbarActionsForEntity(
 
     return instances.sort((a, b) => (a.Metadata.Order ?? 100) - (b.Metadata.Order ?? 100));
 }
+
+// The on-demand forms bundle is found by this class's name. A minified build shortens the runtime
+// name, so record the real one (see CORE_FORMS_WILDCARD_BASE_CLASSES in ng-explorer-modules).
+StampClassName(BaseFormToolbarAction, 'BaseFormToolbarAction');

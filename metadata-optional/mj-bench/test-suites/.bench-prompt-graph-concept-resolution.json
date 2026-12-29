@@ -1,0 +1,91 @@
+{
+  "fields": {
+    "Name": "MJ Bench — Graph Concept Resolution",
+    "Description": "Canonical MJ Bench v1.0 suite for Graph Concept Resolution (Standalone General-Purpose MJ Prompts, targetId: prompt-graph-concept-resolution).",
+    "Status": "Active",
+    "Configuration": {
+      "schemaVersion": 1,
+      "mjBenchTargetId": "prompt-graph-concept-resolution",
+      "mjBenchVersion": "1.0.0",
+      "execution": {
+        "defaultTrials": 2,
+        "maxConcurrency": 2,
+        "failFast": false,
+        "budgetCapUSD": 0.4
+      },
+      "gate": {
+        "minPassRate": 0.75,
+        "minPassAtK": {
+          "1": 0.5,
+          "2": 0.75
+        },
+        "maxMeanLatencyMS": 75000,
+        "maxCostPerRunUSD": 0.08,
+        "requireZeroGateFailures": true
+      },
+      "evalArchitect": {
+        "enabled": true,
+        "cadence": "manual",
+        "sourceRetentionDays": 30,
+        "targetCoverage": {
+          "goldenRatio": 0.5,
+          "regressionRatio": 0.3,
+          "adversarialRatio": 0.2
+        }
+      }
+    }
+  },
+  "primaryKey": {
+    "ID": "A2690915-71CB-4677-9B9D-EE897E80F33E"
+  },
+  "relatedEntities": {
+    "MJ: Test Suite Tests": [
+      {
+        "fields": {
+          "SuiteID": "@parent:ID",
+          "TestID": "@lookup:MJ: Tests.Name=MJ Bench — Graph Concept Resolution — 01 Same Synonym Match",
+          "Sequence": 1,
+          "Status": "Active",
+          "Configuration": {
+            "schemaVersion": 1,
+            "weight": 1,
+            "isGate": true,
+            "isAdvisory": false,
+            "cohort": "Active",
+            "tags": [
+              "mj-bench",
+              "mj-bench:prompt-graph-concept-resolution",
+              "pillar-4"
+            ]
+          }
+        },
+        "primaryKey": {
+          "ID": "F0463C7F-5BFF-4D23-9AC1-A011CEBFE46A"
+        }
+      },
+      {
+        "fields": {
+          "SuiteID": "@parent:ID",
+          "TestID": "@lookup:MJ: Tests.Name=MJ Bench — Graph Concept Resolution — 02 Distinct Concept",
+          "Sequence": 2,
+          "Status": "Active",
+          "Configuration": {
+            "schemaVersion": 1,
+            "weight": 1,
+            "isGate": true,
+            "isAdvisory": false,
+            "cohort": "Active",
+            "tags": [
+              "mj-bench",
+              "mj-bench:prompt-graph-concept-resolution",
+              "pillar-4"
+            ]
+          }
+        },
+        "primaryKey": {
+          "ID": "731224BB-3DE4-4B72-8569-BE9C58D2130F"
+        }
+      }
+    ]
+  }
+}

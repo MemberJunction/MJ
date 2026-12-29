@@ -278,4 +278,52 @@ describe('BaseEntitySaveQueue.InsertWhen (#6045)', () => {
 
         expect(order).toEqual(['parent-landed', 'child-insert']);
     });
+
+    it('chains Update(..., after) behind dependency pending saves before running applyMutation and Save()', async () => {
+        const order: string[] = [];
+        let releaseSource!: () => void;
+        const sourceGate = new Promise<void>((r) => { releaseSource = r; });
+        const source = {
+            ID: 'step-source', EntityInfo: { Name: 'MJ: AI Agent Run Steps' }, LatestResult: { CompleteMessage: '' },
+            IsSaved: false,
+            Save: vi.fn(async function (this: { IsSaved: boolean }) {
+                await sourceGate;
+                this.IsSaved = true;
+                order.push('source-saved');
+                return true;
+            }),
+        } as unknown as BaseEntity & { IsSaved: boolean };
+        const dependent = {
+            ID: 'step-dep', EntityInfo: { Name: 'MJ: AI Agent Run Steps' }, LatestResult: { CompleteMessage: '' },
+            PayloadAtEnd: null as string | null,
+            PayloadAtEndSourceStepID: null as string | null,
+            Save: vi.fn(async () => {
+                order.push('dependent-save');
+                return true;
+            }),
+        } as unknown as BaseEntity & { PayloadAtEnd: string | null; PayloadAtEndSourceStepID: string | null };
+
+        const queue = new BaseEntitySaveQueue();
+        queue.Insert(source);
+        queue.Insert(dependent);
+        queue.Update(
+            dependent,
+            (e) => {
+                const s = e as typeof dependent;
+                order.push(`mut-sees-saved:${source.IsSaved}`);
+                s.PayloadAtEndSourceStepID = source.IsSaved ? source.ID : null;
+            },
+            source
+        );
+
+        await new Promise((r) => setTimeout(r, 10));
+        expect(order).toContain('dependent-save'); // initial INSERT ran immediately; UPDATE waits for source
+        expect(order).not.toContain('mut-sees-saved:true');
+
+        releaseSource();
+        await queue.Flush();
+
+        expect(order.indexOf('source-saved')).toBeLessThan(order.indexOf('mut-sees-saved:true'));
+        expect(dependent.PayloadAtEndSourceStepID).toBe(source.ID);
+    });
 });

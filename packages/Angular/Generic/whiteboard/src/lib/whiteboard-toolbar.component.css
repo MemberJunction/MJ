@@ -7,6 +7,10 @@
   left: 14px;
   top: 14px;
   z-index: 10;
+  /* Reserved space: the toolbar never reaches into the bottom-left band that the page strip
+     (bottom 14px + ~34px chip row) occupies. The board wrap is the containing block, so the
+     percentage resolves against the visible board height at every desktop / Studio Board size. */
+  max-height: calc(100% - 14px - var(--wb-page-strip-clearance, 76px));
 }
 
 .board-toolbar {
@@ -17,7 +21,13 @@
   background: var(--mj-bg-surface-card);
   border: 1px solid var(--mj-border-default);
   border-radius: var(--mj-radius-lg, 12px);
-  box-shadow: var(--mj-shadow-xl, 0 20px 25px -5px rgba(0, 0, 0, 0.3));
+  box-shadow: var(--mj-shadow-xl, 0 20px 25px -5px color-mix(in srgb, black 30%, transparent));
+}
+
+.tool-item {
+  position: relative;
+  width: 36px;
+  height: 36px;
 }
 
 .tool {
@@ -39,9 +49,13 @@
   background: var(--mj-bg-surface-hover);
   color: var(--mj-text-primary);
 }
+.tool:focus-visible {
+  outline: 2px solid var(--mj-border-focus);
+  outline-offset: 2px;
+}
 .tool.active {
   background: var(--mj-brand-primary);
-  color: var(--mj-text-inverse, #fff);
+  color: var(--mj-text-inverse);
   box-shadow: var(--mj-shadow-brand, 0 4px 14px color-mix(in srgb, var(--mj-brand-primary) 35%, transparent));
 }
 .tool:disabled {
@@ -74,6 +88,7 @@
   left: calc(100% + 10px);
   top: 50%;
   transform: translateY(-50%);
+  z-index: 1;
   display: flex;
   align-items: center;
   gap: 9px;
@@ -81,7 +96,7 @@
   background: var(--mj-bg-surface-card);
   border: 1px solid var(--mj-border-default);
   border-radius: var(--mj-radius-full, 9999px);
-  box-shadow: var(--mj-shadow-xl, 0 20px 25px -5px rgba(0, 0, 0, 0.3));
+  box-shadow: var(--mj-shadow-xl, 0 20px 25px -5px color-mix(in srgb, black 30%, transparent));
   white-space: nowrap;
   cursor: default;
 }
@@ -98,36 +113,75 @@
   border-bottom: 1px solid var(--mj-border-default);
 }
 
+.pen-colors {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+}
+
 .pen-c {
   width: 17px;
   height: 17px;
+  padding: 0;
   border-radius: 50%;
   cursor: pointer;
   border: 2px solid transparent;
+  appearance: none;
+  flex-shrink: 0;
+}
+.pen-c:focus-visible {
+  outline: 2px solid var(--mj-border-focus);
+  outline-offset: 2px;
 }
 .pen-c.sel {
-  border-color: var(--mj-text-inverse, #fff);
+  border-color: var(--mj-text-inverse);
   box-shadow: 0 0 0 2px var(--mj-brand-primary);
 }
 
 .pen-w {
   display: flex;
   align-items: center;
-  gap: 7px;
+  gap: 4px;
   padding-left: 9px;
   border-left: 1px solid var(--mj-border-default);
 }
-.pen-w span {
+.pen-w-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--mj-radius-sm, 4px);
+  background: transparent;
+  cursor: pointer;
+  appearance: none;
+}
+.pen-w-btn:hover {
+  background: var(--mj-bg-surface-hover);
+}
+.pen-w-btn:focus-visible {
+  outline: 2px solid var(--mj-border-focus);
+  outline-offset: 2px;
+}
+.pen-w-bar {
+  display: block;
   border-radius: 99px;
   background: var(--mj-text-secondary);
-  cursor: pointer;
 }
-.pen-w .w1 { width: 14px; height: 2px; }
-.pen-w .w2 { width: 14px; height: 4px; }
-.pen-w .w3 { width: 14px; height: 7px; }
-.pen-w span.sel {
-  background: var(--mj-brand-accent, var(--mj-brand-primary));
+.pen-w-bar.w1 { width: 14px; height: 2px; }
+.pen-w-bar.w2 { width: 14px; height: 4px; }
+.pen-w-bar.w3 { width: 14px; height: 7px; }
+.pen-w-btn.sel {
   outline: 2px solid color-mix(in srgb, var(--mj-brand-primary) 35%, transparent);
+  outline-offset: 1px;
+}
+.pen-w-btn.sel .pen-w-bar {
+  background: var(--mj-brand-accent, var(--mj-brand-primary));
+}
+.pen-w-btn.sel:focus-visible {
+  outline: 2px solid var(--mj-border-focus);
   outline-offset: 2px;
 }
 
@@ -142,24 +196,42 @@
 }
 
 /* shape flyout reuses pen-flyout chrome */
+.shape-kinds {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+}
 .shape-c {
   width: 22px;
   height: 22px;
+  padding: 0;
+  border: 0;
+  background: transparent;
   border-radius: var(--mj-radius-md, 8px);
   display: grid;
   place-items: center;
   cursor: pointer;
   color: var(--mj-text-secondary);
   font-size: 12px;
+  font-family: inherit;
+  appearance: none;
 }
 .shape-c:hover {
   color: var(--mj-text-primary);
   background: var(--mj-bg-surface-hover);
 }
+.shape-c:focus-visible {
+  outline: 2px solid var(--mj-border-focus);
+  outline-offset: 2px;
+}
 .shape-c.sel {
   color: var(--mj-brand-accent, var(--mj-brand-primary));
   outline: 2px solid color-mix(in srgb, var(--mj-brand-primary) 35%, transparent);
   outline-offset: 1px;
+}
+.shape-c.sel:focus-visible {
+  outline: 2px solid var(--mj-border-focus);
+  outline-offset: 2px;
 }
 .shape-c i.wb-diamond {
   transform: rotate(45deg);
@@ -170,10 +242,17 @@
 .text-flyout {
   gap: 6px;
 }
+.txt-sizes {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
 .txt-s {
   min-width: 20px;
   height: 20px;
   padding: 0 3px;
+  border: 0;
+  background: transparent;
   border-radius: var(--mj-radius-md, 8px);
   display: grid;
   place-items: center;
@@ -181,15 +260,25 @@
   color: var(--mj-text-secondary);
   font-size: 10px;
   font-weight: 700;
+  font-family: inherit;
+  appearance: none;
 }
 .txt-s:hover {
   color: var(--mj-text-primary);
   background: var(--mj-bg-surface-hover);
 }
+.txt-s:focus-visible {
+  outline: 2px solid var(--mj-border-focus);
+  outline-offset: 2px;
+}
 .txt-s.sel {
   color: var(--mj-brand-accent, var(--mj-brand-primary));
   outline: 2px solid color-mix(in srgb, var(--mj-brand-primary) 35%, transparent);
   outline-offset: 1px;
+}
+.txt-s.sel:focus-visible {
+  outline: 2px solid var(--mj-border-focus);
+  outline-offset: 2px;
 }
 
 .txt-fams {
@@ -202,6 +291,9 @@
 .txt-f {
   width: 22px;
   height: 22px;
+  padding: 0;
+  border: 0;
+  background: transparent;
   border-radius: var(--mj-radius-md, 8px);
   display: grid;
   place-items: center;
@@ -209,15 +301,25 @@
   color: var(--mj-text-secondary);
   font-size: 11px;
   font-weight: 600;
+  font-family: inherit;
+  appearance: none;
 }
 .txt-f:hover {
   color: var(--mj-text-primary);
   background: var(--mj-bg-surface-hover);
 }
+.txt-f:focus-visible {
+  outline: 2px solid var(--mj-border-focus);
+  outline-offset: 2px;
+}
 .txt-f.sel {
   color: var(--mj-brand-accent, var(--mj-brand-primary));
   outline: 2px solid color-mix(in srgb, var(--mj-brand-primary) 35%, transparent);
   outline-offset: 1px;
+}
+.txt-f.sel:focus-visible {
+  outline: 2px solid var(--mj-border-focus);
+  outline-offset: 2px;
 }
 .txt-b {
   font-size: 10px;
@@ -229,4 +331,25 @@
   gap: 9px;
   padding-left: 9px;
   border-left: 1px solid var(--mj-border-default);
+}
+
+/* ---------- short boards: fold the column so it never collides with the page strip ----------
+   The board wrap is a size container (wb-board, see whiteboard-host.component.css). When it is too
+   short for the single column to clear the page-strip band, the tools re-flow into 2 (then 3)
+   columns instead of scrolling — scrolling would clip the tool flyouts. */
+@container wb-board (max-height: 600px) {
+  .board-toolbar {
+    display: grid;
+    grid-template-columns: repeat(2, 36px);
+    gap: 2px;
+  }
+  .tool-sep {
+    grid-column: 1 / -1;
+    justify-self: center;
+  }
+}
+@container wb-board (max-height: 400px) {
+  .board-toolbar {
+    grid-template-columns: repeat(3, 36px);
+  }
 }

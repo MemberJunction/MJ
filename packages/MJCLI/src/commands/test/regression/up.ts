@@ -8,6 +8,7 @@ import {
   DockerComposeArgs,
   IsInsideMonorepo,
   ResolveStandaloneCompose,
+  RunComposeWaitFor,
   SpawnInherit,
 } from '../../../lib/regression/docker-helpers.js';
 
@@ -20,18 +21,33 @@ export default class TestRegressionUp extends Command {
   static examples = [
     '<%= config.bin %> <%= command.id %>',
     '<%= config.bin %> <%= command.id %> --detach',
+    '<%= config.bin %> <%= command.id %> --test="T001 - Login Smoke" --test="T002 - Data Explorer Open Record"',
     '<%= config.bin %> <%= command.id %> --bacpac=./db.bacpac --suite="My Suite" --metadata=./my-suite-metadata',
     '<%= config.bin %> <%= command.id %> --bacpac=./db.bacpac --bacpac-no-upgrade',
   ];
 
   static flags = {
     detach: Flags.boolean({ char: 'd', description: 'Run containers in the background (docker compose up -d).', default: false }),
+    'abort-on-container-exit': Flags.boolean({
+      description: 'Stop all containers when any container exits (docker compose up --abort-on-container-exit). Cannot be combined with --detach.',
+      default: false,
+    }),
+    'exit-code-from': Flags.string({
+      description: 'Return the exit code of the named service container (docker compose up --exit-code-from <service>).',
+    }),
+    'wait-for': Flags.string({
+      description: 'Clean up (down -v), start detached (up -d), stream logs, wait for the named service container to exit, return its exit code, and tear down (down -v). Cannot be combined with --detach, --abort-on-container-exit, or --exit-code-from.',
+    }),
     bacpac: Flags.string({ description: 'Path to a .bacpac of a real MJ database to import and test against.' }),
     'bacpac-no-upgrade': Flags.boolean({
       description: 'Import the bacpac as-is — skip migrate/codegen. Only safe at the current MJ version. Requires --bacpac.',
       default: false,
     }),
     suite: Flags.string({ description: 'Test suite to run (TEST_SUITE_NAME). Use with --bacpac + --metadata.' }),
+    test: Flags.string({
+      description: 'Run only this suite test, by exact name (TEST_NAMES). Repeat the flag to run more than one. Monorepo stack only.',
+      multiple: true,
+    }),
     metadata: Flags.string({ description: 'Directory of your test + test-suite metadata (pushed before the run). Requires --bacpac.' }),
     image: Flags.string({ description: '(external) Published agentic-test-runner image. Default: ' + AGENTIC_TEST_RUNNER_IMAGE + '.' }),
     'explorer-image': Flags.string({ description: '(external bacpac) Published Explorer image (prerequisite). Default: memberjunction/explorer:latest.' }),
@@ -72,15 +88,37 @@ export default class TestRegressionUp extends Command {
       }
     }
     if (flags.suite) { childEnv.TEST_SUITE_NAME = flags.suite as string; this.log(`  Suite: ${flags.suite}`); }
+    const testNames = (flags.test as string[] | undefined) ?? [];
+    if (testNames.length > 0) {
+      childEnv.TEST_NAMES = JSON.stringify(testNames);
+      this.log(`  Tests: ${testNames.join(', ')}`);
+    }
 
+    if (flags.detach && flags['abort-on-container-exit']) {
+      this.error('--detach cannot be combined with --abort-on-container-exit.');
+    }
+    if (flags['wait-for']) {
+      if (flags.detach || flags['abort-on-container-exit'] || flags['exit-code-from']) {
+        this.error('--wait-for cannot be combined with --detach, --abort-on-container-exit, or --exit-code-from.');
+      }
+      const baseComposeArgs = DockerComposeArgs('full', [], overlays);
+      const code = await RunComposeWaitFor(baseComposeArgs, flags['wait-for'] as string, childEnv);
+      if (code !== 0) this.exit(code);
+      return;
+    }
     const composeArgs = DockerComposeArgs('full', ['up'], overlays);
     if (flags.detach) composeArgs.push('-d');
+    if (flags['abort-on-container-exit']) composeArgs.push('--abort-on-container-exit');
+    if (flags['exit-code-from']) composeArgs.push('--exit-code-from', flags['exit-code-from'] as string);
     const code = await SpawnInherit('docker', composeArgs, { env: childEnv });
     if (code !== 0) this.exit(code);
   }
 
   /** Outside the monorepo: only --bacpac is supported (published-image full stack). */
   private async runExternal(flags: Record<string, unknown>): Promise<void> {
+    if (flags.test) {
+      this.error('--test works only with the monorepo stack.');
+    }
     if (!flags.bacpac) {
       this.error(
         'Plain `up` boots the full self-contained MJ stack built from source — monorepo-only.\n' +
@@ -115,6 +153,14 @@ export default class TestRegressionUp extends Command {
       'that is a separate workstream). If it cannot be pulled, the explorer service will fail to start.',
     );
     this.log(`▶ docker compose (bacpac-standalone) — bacpac=${abs} upgrade=${childEnv.BACPAC_UPGRADE}`);
+    if (flags['wait-for']) {
+      if (flags.detach || flags['abort-on-container-exit'] || flags['exit-code-from']) {
+        this.error('--wait-for cannot be combined with --detach, --abort-on-container-exit, or --exit-code-from.');
+      }
+      const code = await RunComposeWaitFor(['compose', '-f', compose], flags['wait-for'] as string, childEnv);
+      if (code !== 0) this.exit(code);
+      return;
+    }
     const code = await SpawnInherit(
       'docker',
       ['compose', '-f', compose, 'up', '--abort-on-container-exit', '--exit-code-from', 'test-runner'],

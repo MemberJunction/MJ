@@ -1,0 +1,185 @@
+{
+  "TestId": "6C2C12D7-98C6-4FA4-BB73-9A796CD39CCC",
+  "AppBuildHash": "",
+  "AppVersion": "",
+  "GoalHash": "afc0f360",
+  "RecordedAt": "2026-12-26T23:34:55.418Z",
+  "Viewport": {
+    "Width": 1280,
+    "Height": 720
+  },
+  "Variables": [],
+  "Steps": [
+    {
+      "Instruction": "A 'Welcome to MemberJunction' tour modal is blocking the page. I am already in the Knowledge Hub app. I will click 'Not now' to dismiss the modal, then navigate to Visualize.",
+      "UrlBefore": "http://localhost:4200/app/knowledge-hub/Classify",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Not now",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/mj-tour-host[1]/mj-tour-overlay-presenter[1]/div[2]/div[1]/mj-tour-modal-step[1]/div[1]/div[2]/div[2]/button[2]",
+          "Scope": "dialog:Welcome to MemberJunction",
+          "BoundingBox": {
+            "XMin": 604,
+            "YMin": 461,
+            "XMax": 692,
+            "YMax": 505
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/knowledge-hub/Classify"
+      }
+    },
+    {
+      "Instruction": "The welcome modal is dismissed and we are already in the Knowledge Hub app. I will click 'Visualize' in the navigation bar (index 6).",
+      "UrlBefore": "http://localhost:4200/app/knowledge-hub/Classify",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "link",
+          "Name": "Visualize",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-nav[1]/nav[1]/div[3]",
+          "BoundingBox": {
+            "XMin": 527,
+            "YMin": 13,
+            "XMax": 645,
+            "YMax": 47
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/knowledge-hub/Classify"
+      },
+      "Postcondition": {
+        "UrlPattern": "http://localhost:4200/app/knowledge-hub/Visualize"
+      }
+    },
+    {
+      "Instruction": "We are on the Visualize page. The default mode 'Clusters' is active and displays the cluster analysis configuration and empty state. I will click the 'Tag Cloud' tab (index 14) to verify the mode togg",
+      "UrlBefore": "http://localhost:4200/app/knowledge-hub/Visualize",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "tab",
+          "Name": "Tag Cloud",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/app-visualize-resource[1]/mj-page-layout[1]/mj-page-header[1]/header[1]/div[2]/div[1]/div[1]/button[2]",
+          "BoundingBox": {
+            "XMin": 986,
+            "YMin": 158,
+            "XMax": 1098,
+            "YMax": 185
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/knowledge-hub/Visualize"
+      },
+      "Postcondition": {
+        "UrlPattern": "http://localhost:4200/app/knowledge-hub/Visualize?mode=tagcloud"
+      }
+    },
+    {
+      "Instruction": "The Tag Cloud mode is active and rendered (loading/building tag cloud), and a 'Working with a Record' guided tour card appeared at the bottom. I will click 'Not now' (index 22) to dismiss it, then cli",
+      "UrlBefore": "http://localhost:4200/app/knowledge-hub/Visualize?mode=tagcloud",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Not now",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/mj-tour-host[1]/aside[1]/div[2]/button[2]",
+          "Scope": "region:Suggested guided tour",
+          "BoundingBox": {
+            "XMin": 572,
+            "YMin": 648,
+            "XMax": 656,
+            "YMax": 681
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/knowledge-hub/Visualize?mode=tagcloud"
+      }
+    },
+    {
+      "Instruction": "The Tag Cloud mode is active and rendered (loading/building tag cloud), and a 'Working with a Record' guided tour card appeared at the bottom. I will click 'Not now' (index 22) to dismiss it, then cli",
+      "UrlBefore": "http://localhost:4200/app/knowledge-hub/Visualize?mode=tagcloud",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "tab",
+          "Name": "Clusters",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/app-visualize-resource[1]/mj-page-layout[1]/mj-page-header[1]/header[1]/div[2]/div[1]/div[1]/button[1]",
+          "BoundingBox": {
+            "XMin": 885,
+            "YMin": 158,
+            "XMax": 984,
+            "YMax": 185
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false
+      },
+      "Postcondition": {
+        "UrlPattern": "http://localhost:4200/app/knowledge-hub/Visualize"
+      }
+    },
+    {
+      "Instruction": "We are back in Clusters mode with the 'Saved Visualizations' sidebar visible on the left and the floating Configuration panel with 'MJ: AI Agents' selected. I will click 'Run Clustering' (index 28) to",
+      "UrlBefore": "http://localhost:4200/app/knowledge-hub/Visualize",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Run Clustering",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/app-visualize-resource[1]/mj-page-layout[1]/mj-page-body[1]/div[1]/div[1]/app-cluster-visualization-resource[1]/div[1]/div[2]/div[2]/mj-cluster-config-panel[1]/div[1]/div[7]/button[1]",
+          "BoundingBox": {
+            "XMin": 293,
+            "YMin": 703,
+            "XMax": 551,
+            "YMax": 738
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/knowledge-hub/Visualize"
+      }
+    }
+  ],
+  "GoalPostconditions": [
+    {
+      "Kind": "url",
+      "UrlPattern": "http://localhost:4200/app/knowledge-hub/Visualize",
+      "Description": "final URL of the passing run"
+    }
+  ],
+  "EndCheckpoints": [
+    "cluster-analysis",
+    "visualize-mode-toggle"
+  ]
+}

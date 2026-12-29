@@ -1,0 +1,22 @@
+---
+title: Workflow Studio & Agent Manager
+description: Build, co-edit, simulate, and govern multi-step AI and business workflows as first-class versioned Workflow Artifacts.
+---
+
+**Workflow Studio** turns multi-step automation into a first-class, versioned **`Workflow` Artifact** you can design visually, co-edit live with **Agent Manager**, simulate safely before touching external systems, and reopen directly inside **Chat** or the **Workflows** app.
+
+## Key Capabilities
+
+- **First-Class `Workflow` Artifact & Live Yjs Co-Editing** — Drafts live separately from the active published workflow, allowing human builders and **Agent Manager** to co-edit steps, conditions, and prompts collaboratively in real time without disrupting scheduled production runs.
+- **Basic ↔ Pro Mode** — Switch seamlessly between **Basic Mode** (clean business-friendly steps, inputs, outputs, and written Playbook view) and **Pro Mode** (retries, rollback policies, Diagnostics, Version Diff, and Governance ceilings) on the exact same draft.
+- **Obstacle-Avoiding Orthogonal Routing** — Powered by [`@memberjunction/diagram-core`](../diagram-core/), Workflow Studio routes connectors around cards with rounded elbows, collision-free condition badges, and persisted **Orthogonal** / **Curved** routing preferences.
+- **Docked `Agent Manager` Slide-In** — Ask Agent Manager in plain English to create, modify, diagnose, or add triggers to the active workflow while inspecting every graph diff live on the canvas.
+- **Safe Preview (`Test Run`)** — Simulate drafts in memory with pinned sample payloads, an explicit single-run AI cost budget, and zero real outbound messages or database writes before publishing or rebasing onto live changes.
+- **Organized Catalog & Filtered Runs** — Browse workflows through a resizable **Folders** + **Categories** (`MJ: AI Agent Categories`) splitter in **Blueprints** or **Ops Table** view, and inspect executions in **Runs** filtered by Status, Workflow, Trigger type, and Date range (persisted in `MJ: User Settings`).
+- **Clean Flow View in Chat** — Opening a `Workflow` Artifact beside Chat launches a clutter-free canvas with 1-click **Preview**, **Show Controls**, and **Open in Workflows** actions.
+
+## Deep-Dive Guides
+
+- **[Workflows for Business Users](../../guides/workflows-for-business-users/)** — Illustrated walkthrough of Workflow Studio, Basic/Pro modes, Agent Manager co-editing, Safe Preview, and Chat integration.
+- **[Workflow & Task Graph Technical Guide](../../guides/workflow-and-task-graph/)** — Engine internals, step types, triggers, payloads, and runtime execution.
+- **[Workflow Debugger Guide](../../guides/workflow-debugger/)** — Breakpoints, step inspection, held paths, and live run console debugging.

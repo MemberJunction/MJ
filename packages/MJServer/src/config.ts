@@ -1,11 +1,26 @@
 import { z } from 'zod';
+import { DEFAULT_BROADCAST_EXCLUDED_ENTITIES } from './broadcast/broadcastExclusionRegistry.js';
+export { DEFAULT_BROADCAST_EXCLUDED_ENTITIES } from './broadcast/broadcastExclusionRegistry.js';
 import { DEFAULT_WORK_QUEUE_CONFIG, WorkQueueSchema } from './services/workQueueConfig.js';
 import { cosmiconfigSync } from 'cosmiconfig';
-import { LogError, LogStatus, LogStatusEx } from '@memberjunction/core';
+import { LimitsConfigResolver, LogError, LogStatus, LogStatusEx } from '@memberjunction/core';
 import { mergeConfigs, parseBooleanEnv } from '@memberjunction/config';
 import { TelemetryEnabledDefault } from './telemetryConfigUnits.js';
 import { RealtimeEnabledDefault } from './realtimeConfigUnits.js';
+import { EngagementBeaconSchema } from './engagementBeaconConfigUnits.js';
+import { ClientVersionPolicyConfigSchema } from './clientVersionPolicyConfigUnits.js';
+import { ZodBooleanWithTransforms as zodBooleanWithTransforms } from './zodConfigBoolean.js';
+import { ArtifactGuestSharingEnabledDefault } from './magicLinkConfigUnits.js';
 import { ResolveServerRole, type ServerRole } from './serverRoleConfigUnits.js';
+import { NormalizeInviteOnlyUserHandling } from './auth/inviteOnlyPolicy.js';
+import { RegisterBulkEditPreviewTokenKeyMaterial } from './operations/bulkEditPreviewKeyMaterial.js';
+import { DEFAULT_ROUTE_RATE_LIMITS, type RouteRateLimitName } from './routeRateLimitConfigUnits.js';
+import {
+  RegisterServerUserImpersonationConfig,
+  UserImpersonationConfigSchema,
+  UserImpersonationDefaultsFromEnv,
+  type UserImpersonationConfig,
+} from './userImpersonationConfigUnits.js';
 import {
   AgentRunWatchdogDefaultsFromEnv,
   AgentRunWatchdogSchema,
@@ -13,6 +28,8 @@ import {
   AgentSessionsSchema,
   ConversationDetailReconcilerDefaultsFromEnv,
   ConversationDetailReconcilerSchema,
+  TaskGraphDispatcherDefaultsFromEnv,
+  TaskGraphDispatcherSchema,
 } from './backgroundSweepConfigUnits.js';
 
 const explorer = cosmiconfigSync('mj', { searchStrategy: 'global' });
@@ -60,6 +77,27 @@ const userHandlingInfoSchema = z.object({
       preset: z.string().optional().default('template'),
     })
     .optional(),
+  /**
+   * When true, enables **invite-only external authentication mode**:
+   * - Refuses uninvited sign-ins with an explicit authentication error (`autoCreateNewUsers` forced off).
+   * - Refuses unverified external email claims (`requireVerifiedEmail` forced on; fails closed unless
+   *   the provider is explicitly exempted in `verifiedEmailOptionalProviders` and never negated).
+   * - Never auto-grants `'UI'` or any `newUserRoles` (`newUserRoles` forced empty).
+   *
+   * Defaults to `false` to preserve existing open/domain-gated deployments.
+   */
+  inviteOnly: z.boolean().optional().default(false),
+  /**
+   * When true (or automatically implied by `inviteOnly: true`), external JWT sign-ins must carry
+   * a verified email assertion (`email_verified === true` or Entra ID `xms_edov === true`).
+   */
+  requireVerifiedEmail: z.boolean().optional().default(false),
+  /**
+   * Provider names (`'azure'`) or issuer URLs whose tokens may omit standard OIDC `email_verified`
+   * claims under `inviteOnly`/`requireVerifiedEmail` (e.g. Microsoft Entra ID tenants). An explicit
+   * `email_verified: false` or `xms_edov: false` claim is ALWAYS refused regardless of this list.
+   */
+  verifiedEmailOptionalProviders: z.array(z.string()).optional().default([]),
 });
 
 const databaseSettingsInfoSchema = z.object({
@@ -68,12 +106,62 @@ const databaseSettingsInfoSchema = z.object({
   metadataCacheRefreshInterval: z.number(),
   dbReadOnlyUsername: z.string().optional(),
   dbReadOnlyPassword: z.string().optional(),
+  concurrencyCheck: z.enum(['off', 'log', 'enforce']).optional().default('off'),
+  deltaUpdates: z.boolean().optional().default(true),
+  /**
+   * Load the saved-query metadata into the metadata object, for code that still reads the
+   * deprecated `Metadata.Queries`, `QueryFields`, … getters. Off by default: `QueryEngine` is the
+   * source of query metadata, and saving a query then refreshes no metadata. Removed in 7.0. Every
+   * server sharing a metadata cache should use the same setting.
+   */
+  loadQueryMetadata: z.boolean().optional().default(false),
+  typedQueryDrift: z.enum(['warn', 'throw']).optional().default('warn'),
   connectionPool: z.object({
     max: z.number().optional().default(50),
     min: z.number().optional().default(5),
+    readOnlyMax: z.number().optional(),
+    /**
+     * SQL Server dedicated read-only pool only. By default the driver executes a
+     * validation query on checkout. Opt into a local socket check on deployments
+     * that tolerate finding a half-open connection on the next real read.
+     */
+    readOnlyValidation: z.enum(['query', 'socket']).optional(),
     idleTimeoutMillis: z.number().optional().default(30000),
     acquireTimeoutMillis: z.number().optional().default(30000),
+    /**
+     * How many MJAPI instances share the database. Only used by the PostgreSQL startup check that
+     * warns when the pools of every instance together could exceed the server's `max_connections`.
+     */
+    expectedInstances: z.number().int().positive().optional(),
   }).optional().default({}),
+  /** PostgreSQL-only connection settings. Each has a `PG_*` environment variable that overrides it. */
+  postgres: z.object({
+    /** TLS for every PostgreSQL pool. See `BuildPgSslConfig` in `@memberjunction/postgresql-dataprovider`. */
+    ssl: z.object({
+      /** `disable` | `require` | `verify-ca` | `verify-full`. Default: `disable` for local hosts, else `verify-full`. Env: `PG_SSL_MODE`. */
+      mode: z.enum(['disable', 'require', 'verify-ca', 'verify-full']).optional(),
+      /** PEM bundle of trusted CAs. Env: `PG_SSL_CA_FILE`. */
+      caFile: z.string().optional(),
+      /** Name to check the server certificate against. Env: `PG_SSL_SERVERNAME`. */
+      serverName: z.string().optional(),
+    }).optional(),
+    /** `password` (default), or a token mode such as `azure-entra` or `aws-rds-iam`. Env: `PG_AUTH_MODE`. */
+    authMode: z.string().optional(),
+    /**
+     * A read replica (Aurora reader endpoint, Azure read replica, HorizonDB replica) for the
+     * read-only pools, which still log in with the read-only login. Replicas lag the primary, so by
+     * default only the ad-hoc pool (caller-supplied SQL, reports, agents) moves there; application
+     * RunView reads stay on the primary so a save is visible to the next read.
+     */
+    readReplica: z.object({
+      /** Env: `PG_READ_REPLICA_HOST`. */
+      host: z.string().optional(),
+      /** Env: `PG_READ_REPLICA_PORT`. Defaults to the primary's port. */
+      port: z.number().int().positive().optional(),
+      /** `adhoc` (default): only the ad-hoc pool. `all-read-only`: the application read-only pool too. Env: `PG_READ_REPLICA_POOLS`. */
+      pools: z.enum(['adhoc', 'all-read-only']).optional(),
+    }).optional(),
+  }).optional(),
 });
  
 const viewingSystemInfoSchema = z.object({
@@ -87,32 +175,6 @@ const restApiOptionsSchema = z.object({
   includeSchemas: z.array(z.string()).optional(),
   excludeSchemas: z.array(z.string()).optional(),
 });
-
-/**
- * Returns a new Zod object that accepts boolean, string, or number values and transforms them to boolean.
- * @returns 
- */
-const zodBooleanWithTransforms = () => {
-  return z
-      .union([z.boolean(), z.string(), z.number()])
-          .optional()
-          .default(false)
-          .transform((v) => {
-            if (typeof v === 'string') {
-              return v === '1' || v.toLowerCase() === 'true';
-            }
-            else if (typeof v === 'number') {
-              return v === 1;
-            }
-            else if (typeof v === 'boolean') {
-              return v;
-            }
-            else {
-              return false;
-            }
-          })
-}
-
 
 const sqlLoggingOptionsSchema = z.object({
   formatAsMigration: z.boolean().optional().default(false),
@@ -151,6 +213,12 @@ const authProviderSchema = z.object({
   clientSecret: z.string().optional(),
   tenantId: z.string().optional(),
   domain: z.string().optional(),
+  /**
+   * When true, sign-in needs the token's `email_verified` claim to be true, and only its `email`
+   * claim is used to find the user. Off by default because some providers (for example Microsoft
+   * Entra ID) do not send `email_verified`. A token with `email_verified: false` is refused either way.
+   */
+  requireVerifiedEmail: z.boolean().optional(),
 }).passthrough(); // Allow additional provider-specific fields
 
 const componentRegistrySchema = z.object({
@@ -168,12 +236,56 @@ const componentRegistrySchema = z.object({
   headers: z.record(z.string()).optional(),
 }).passthrough(); // Allow additional fields
 
+/**
+ * Unified notification delivery (#5983). Each names a configured Communication Provider; unset falls back to the
+ * NOTIFICATION_EMAIL_PROVIDER / NOTIFICATION_SMS_PROVIDER environment variables, then SendGrid / Twilio.
+ */
+const notificationsSchema = z.object({
+  emailProvider: z.string().optional(),
+  smsProvider: z.string().optional(),
+  pushProvider: z.string().optional(),
+}).passthrough();
+
 const scheduledJobsSchema = z.object({
   enabled: z.boolean().optional().default(false),
   systemUserEmail: z.string().optional().default('system@memberjunction.org'),
   maxConcurrentJobs: z.number().optional().default(5),
   defaultLockTimeout: z.number().optional().default(600000), // 10 minutes in ms
   staleLockCleanupInterval: z.number().optional().default(300000), // 5 minutes in ms
+  /**
+   * Longest the scheduler sleeps when nothing is due, and how often it re-reads the user routine
+   * index (#6217). Without Redis, a routine saved on another server reaches this one only through
+   * that re-read, and a scheduled job added or moved earlier without a cache event only at the next
+   * wake, so this bounds how late such a change applies. Minimum 1.
+   */
+  routineIndexRefreshMinutes: z.number().min(1).optional().default(60),
+  /**
+   * How long a due job whose driver class this server does not have is left alone before one failed
+   * run and one notification record it (#7922). Must outlast the gap between a deployment's database
+   * step and its new server code going live. Minimum 1.
+   */
+  missingDriverGraceMinutes: z.number().min(1).optional().default(360),
+  /**
+   * Shortest time in milliseconds between database checks for scheduled jobs written without a
+   * pub/sub notification (e.g. when Redis is unavailable or rows are modified via raw SQL). The
+   * check runs only when the scheduler wakes, so it can be later: up to `routineIndexRefreshMinutes`
+   * while no job is due, and not at all while there are no active jobs. Default 300000 (5 minutes);
+   * 0 disables the check. A failed pub/sub subscription is retried independently of it.
+   */
+  jobReconcileIntervalMs: z.number().min(0).optional().default(300000),
+});
+
+/**
+ * Event-loop stall monitor (MJ #5510). MJAPI serves HTTP, WebSockets, scheduled jobs and agent runs
+ * from one event loop, so a synchronous phase of background work stalls every interactive user.
+ * When a sampling window's worst event-loop delay reaches `warnThresholdMs`, one warning is logged
+ * with the lag, the heap and the agent runs / scheduled jobs in flight; `/healthcheck` reports the
+ * latest window's lag (not the heap: `/healthcheck` is unauthenticated).
+ */
+const eventLoopMonitorSchema = z.object({
+  enabled: z.boolean().optional().default(true),
+  warnThresholdMs: z.number().optional().default(1000),
+  sampleIntervalMs: z.number().optional().default(5000),
 });
 
 /**
@@ -251,7 +363,11 @@ export const ServerExtensionSchema = z.object({
   Settings: z.record(z.unknown()).default({})
 }).passthrough();
 
-const cacheSettingsSchema = z.object({
+export const CacheSettingsSchema = z.object({
+  /** Per-process allowance for repeated columnar and legacy row result bodies in MiB. Zero disables reuse. */
+  columnarMemoMB: z.number().finite().nonnegative().optional(),
+  /** Per-process allowance for retained `MJ_Metadata` dataset bodies in MiB. Zero disables retention. */
+  metadataDatasetMemoMB: z.number().finite().nonnegative().optional(),
   /** Maximum total estimated memory for all cached results in MB. Default: 150. Set to 0 to disable memory-based eviction. */
   maxMemoryMB: z.number().optional().default(150),
   /** Maximum percentage of total cache memory that any single entity can occupy. Default: 50. Set to 0 to disable. */
@@ -300,6 +416,13 @@ const cacheSettingsSchema = z.object({
    */
   sharedCacheTTLSeconds: z.number().int().nonnegative().optional(),
   /**
+   * Longest a read from the shared Redis cache waits, in milliseconds, before it is answered as a
+   * cache miss and the server reads the database instead. Writes and invalidations have no limit.
+   * The REDIS_READ_TIMEOUT_MS environment variable overrides it. 0 waits without a limit. When
+   * neither is set, 2000.
+   */
+  redisReadTimeoutMs: z.number().int().nonnegative().optional(),
+  /**
    * How often, in seconds, loaded engines compare their rows with the database and reload what
    * changed without an MJ event (direct SQL, other applications). With a shared cache one server
    * does it per interval. 0 = disabled. Default: 300 (5 minutes).
@@ -312,6 +435,23 @@ const cacheSettingsSchema = z.object({
    * 0 = disabled. Default: 300 (5 minutes).
    */
   userCacheCheckIntervalSeconds: z.number().int().nonnegative().optional().default(300),
+  /**
+   * How often, in seconds, the user cache reloads every user on one of its staleness checks. This
+   * bounds staleness from changes made outside MJ that no check can name — such as raw SQL committed
+   * beyond the check's lookback — to six hours by default. Each run costs one full read per replica
+   * (13–21 s at 341k users); replicas spread out by a random offset of up to one check interval. It
+   * runs only where the staleness check does (peers share the cache, or users may change without an
+   * event), so a single-process, trusted cache is never woken. 0 = disabled. Default: 21600 (6 hours).
+   */
+  userCacheReconcileIntervalSeconds: z.number().int().nonnegative().optional().default(21600),
+  /**
+   * Whether a user change this server announces to its peers by user ID is ALSO announced with the
+   * legacy reload notice (the user-cache stamp). Default: true, so servers running an earlier 6.2.x
+   * release — which understand only the stamp — still reload during a rolling upgrade; this release
+   * answers the stamp with a delta check rather than a full reload. Set it to false once every
+   * server runs this release: that removes the fleet-wide check per user change.
+   */
+  userCacheLegacyStampNotice: z.boolean().optional().default(true),
   /**
    * How often to compare this process's metadata with the database, in seconds (0 disables).
    * Costs nothing unless an entity the metadata is built from declares
@@ -334,7 +474,8 @@ const cacheSettingsSchema = z.object({
     .object({
       provider: z.string().optional().default('SequencedRoleBucket'),
       ringBufferSize: z.number().int().positive().optional().default(5000),
-      excludedEntities: z.array(z.string()).optional().default([]),
+      excludedEntities: z.array(z.string()).optional().default([...DEFAULT_BROADCAST_EXCLUDED_ENTITIES]),
+      additionalExcludedEntities: z.array(z.string()).optional().default([]),
       azureWebPubSub: z
         .object({
           endpoint: z.string().optional(),
@@ -411,6 +552,33 @@ const startupSchema = z.object({
   mode: z.enum(['full', 'task']).optional(),
 });
 
+/** One per-route limiter's settings; defaults come from {@link DEFAULT_ROUTE_RATE_LIMITS}. */
+function routeRateLimitSchema(name: RouteRateLimitName) {
+  const defaults = DEFAULT_ROUTE_RATE_LIMITS[name];
+  return z.object({
+    /** When false, the route has no per-route limiter. */
+    enabled: z.boolean().default(defaults.enabled),
+    /** Window length in milliseconds. */
+    windowMs: z.number().default(defaults.windowMs),
+    /** Requests allowed per IP per window. */
+    maxRequests: z.number().default(defaults.maxRequests),
+  }).default({});
+}
+
+/**
+ * A per-route limiter whose unset fields stay unset, so `CreateCommsWebhookHandler` can fall back
+ * field by field: route group → the shared `comms` entry → the route group's default. A schema
+ * with defaults would fill every field and the fallback could never apply.
+ */
+const optionalRouteRateLimitSchema = z.object({
+    /** When false, the route has no per-route limiter. */
+    enabled: z.boolean().optional(),
+    /** Window length in milliseconds. */
+    windowMs: z.number().optional(),
+    /** Requests allowed per IP per window. */
+    maxRequests: z.number().optional(),
+}).optional();
+
 const rateLimitSchema = z.object({
   /** Master switch — when false (default), no rate limiting is applied. */
   enabled: z.boolean().default(false),
@@ -434,6 +602,23 @@ const rateLimitSchema = z.object({
     /** Maximum GraphQL operations per window per IP. */
     maxRequests: z.number().default(100),
   }).default({}),
+  /**
+   * Per-route limiters on MJAPI's unauthenticated / capability-token routes. Independent of the
+   * `enabled` master switch above: these are ON by default with generous budgets (see
+   * `DEFAULT_ROUTE_RATE_LIMITS`). Set `<name>.enabled: false` when a gateway in front of MJAPI
+   * already limits the route.
+   */
+  routes: z.object({
+    oauthCallback: routeRateLimitSchema('oauthCallback'),
+    oauthAuthenticated: routeRateLimitSchema('oauthAuthenticated'),
+    mediaUpload: routeRateLimitSchema('mediaUpload'),
+    mediaRead: routeRateLimitSchema('mediaRead'),
+    /** Fallback for every `/comms` route group; a group's own entry overrides it field by field. */
+    comms: optionalRouteRateLimitSchema,
+    commsWebhooks: optionalRouteRateLimitSchema,
+    commsTracking: optionalRouteRateLimitSchema,
+    commsUnsubscribe: optionalRouteRateLimitSchema,
+  }).default({}),
 });
 
 const feedbackGithubSettingsSchema = z.object({
@@ -450,6 +635,46 @@ const feedbackSettingsSchema = z.object({
   enabled: z.boolean().optional().default(true),
   /** Optional GitHub-specific settings used by the feedback resolver. */
   github: feedbackGithubSettingsSchema.optional(),
+  /**
+   * How `ClassifyFeedback` picks a category and severity: `Prompt` (the chat-completion classifier
+   * only), `Shadow` (the classifier answers; a decision runs beside it and records whether they
+   * agreed) or `Decision` (two Choice questions answer; the classifier runs only when the decision
+   * cannot). Case-insensitive; anything else reads as the default, `Decision`. Choices pick the
+   * most likely option, so they need no calibration. Env: `MJ_FEEDBACK_DECISION_MODE`.
+   */
+  decisionMode: z.string().optional().default(process.env.MJ_FEEDBACK_DECISION_MODE || 'Decision'),
+});
+
+/**
+ * Modes for closed-set calls MJServer owns that a decision model can answer (see `RunDecisionUse` in
+ * `@memberjunction/ai-prompts`). Each is `Prompt`, `Shadow` or `Decision`, case-insensitive; anything
+ * else reads as that use's default. Feedback classification's mode lives in `feedbackSettings`.
+ */
+const decisionsSchema = z.object({
+  /**
+   * The semantic stage of the anchored-comment restricted-field check. Default `Shadow`: switch to
+   * `Decision` only once a calibration for `restricted-field-classifier` / `discusses` is fitted on the
+   * answering model. Env: `MJ_RESTRICTED_FIELD_CLASSIFIER_DECISION_MODE`.
+   */
+  restrictedFieldClassifier: z.string().optional().default(process.env.MJ_RESTRICTED_FIELD_CLASSIFIER_DECISION_MODE || 'Shadow'),
+  /**
+   * A tag keyword whose best match scores just under the match threshold (`TagEngine`'s suggestion
+   * band). Default `Shadow`: the keyword is queued for review as before and the decision's answer is
+   * recorded. `Decision` applies the tag at a calibrated 0.8 or above, once a `tag-match` / `same`
+   * calibration is fitted. Env: `MJ_TAG_MATCH_DECISION_MODE`.
+   */
+  tagMatch: z.string().optional().default(process.env.MJ_TAG_MATCH_DECISION_MODE || 'Shadow'),
+});
+
+/**
+ * Who answers human-in-the-loop asks: workflow Human steps that name no provider, and agents' feedback
+ * questions. By default the built-in inbox (`MJ: AI Agent Requests`). Set `defaultProvider` to the key a
+ * human-task provider registers under (for example `BizAppsTasks`) to send those asks there instead. The
+ * provider must declare `CanBeDefault` in its registration; one that does not, or is not loaded, is ignored
+ * with an error at startup and asks stay in the inbox. Env: `MJ_HUMAN_TASKS_DEFAULT_PROVIDER`.
+ */
+const humanTasksSchema = z.object({
+  defaultProvider: z.string().optional().default(process.env.MJ_HUMAN_TASKS_DEFAULT_PROVIDER || ''),
 });
 
 const magicLinkSchema = z.object({
@@ -521,6 +746,34 @@ const magicLinkSchema = z.object({
    * never expose an open redirect carrying session tokens.
    */
   allowedRedirectOrigins: z.array(z.string()).optional(),
+  /**
+   * Configuration for external anonymous `resource-share` Magic Links scoped to Frozen artifacts.
+   * Default-disabled (`enabled: false`) so public redemption & guest share minting stay off unless
+   * explicitly opted in.
+   */
+  artifactGuestSharing: z.object({
+    /** Explicit opt-in switch enabling external Frozen artifact guest share links. Default false unless MJ_ARTIFACT_GUEST_SHARING_ENABLED is set truthy. */
+    enabled: zodBooleanWithTransforms().default(() => ArtifactGuestSharingEnabledDefault(process.env.MJ_ARTIFACT_GUEST_SHARING_ENABLED)),
+    /** Maximum allowed expiration window in hours for newly issued guest share links. Default 720 (30 days). */
+    maxExpiresInHours: z.coerce.number().positive().optional().default(720),
+    /** Maximum redemption uses permitted per guest share link. Default 100. */
+    maxUses: z.coerce.number().int().positive().optional().default(100),
+    /** Optional MJ Authorization name checked before issuing an external guest share link. */
+    requiredAuthorizationName: z.string().optional(),
+    /** Explicit MJ Application name bound onto resource-share invites. Fails closed if not found. */
+    applicationName: z.string().optional().default('Chat'),
+    /** Explicit MJ Role name bound onto resource-share invites (defaults to magicLink.restrictedRoleName; fails closed if not found). */
+    roleName: z.string().optional(),
+    /** Explicit MJ Resource Type name bound onto resource-share invites. Fails closed if not found. */
+    resourceTypeName: z.string().optional().default('Artifacts'),
+  }).optional().default({}),
+  /**
+   * Configuration for external anonymous `resource-share` Magic Links scoped to `MJ: Meetings`.
+   */
+  meetingGuestSharing: z.object({
+    /** Enables Host/CoHost external meeting Magic Link invitations. Defaults to true. */
+    enabled: zodBooleanWithTransforms().optional().default(true),
+  }).optional().default({}),
 }).passthrough();
 
 /**
@@ -822,13 +1075,26 @@ const telephonySchema = z.object({
  * `communicationProvider` is configured. Policy set here is the BASE layer; the config cascade
  * (`channels.config.IdentityVerification`) snapshotted onto each session at mint overrides it per knob.
  */
-const identityVerificationSchema = z.object({
+export const IdentityVerificationConfigSchema = z.object({
   /** Master switch. When false the verify routes are not mounted and the GraphQL operations refuse. */
   enabled: zodBooleanWithTransforms().default(false),
-  /** CommunicationEngine provider that delivers the verification email (e.g. 'SendGrid', 'Microsoft Graph'). Required to send. */
+  /**
+   * CommunicationEngine provider that delivers verification email (e.g. 'SendGrid', 'Microsoft Graph').
+   * At least one of `communicationProvider` or `smsCommunicationProvider` must be configured when `enabled` is true;
+   * email operations fail closed with `verification_unavailable` when this is unset.
+   */
   communicationProvider: z.string().optional(),
   /** From address of the verification email. */
   fromAddress: z.string().optional(),
+  /**
+   * Optional CommunicationEngine provider that delivers verification SMS messages (e.g. 'Twilio').
+   * `SendSms` calls `CommunicationEngine.SendSingleMessage(smsCommunicationProvider, 'SMS', message)`,
+   * so the configured provider MUST have a message type named exactly `'SMS'`. Either this or
+   * `communicationProvider` enables verification; SMS operations fail closed when this is unset.
+   */
+  smsCommunicationProvider: z.string().optional(),
+  /** Optional sender phone number / messaging service ID for verification SMS messages. */
+  smsFromNumber: z.string().optional(),
   /**
    * Server-only secret the typed verification code is HMAC'd under before it is stored on the session
    * (at least 16 characters; 32+ random characters recommended). REQUIRED: without it verification is
@@ -844,8 +1110,10 @@ const identityVerificationSchema = z.object({
    */
   deliveryMode: z.enum(['send', 'dry-run']).optional().default('send'),
   /**
-   * Base URL the emailed link is built from (`<publicBaseUrl>/realtime/verify/<token>`). Defaults to the
+   * Base URL verification links are built from (`<publicBaseUrl>/realtime/verify/<token>`). Defaults to the
    * server's `publicUrl`, or `baseUrl:graphqlPort` when that is unset — the same derivation magic links use.
+   * Validated when `enabled: true` (must be `https:`, or `http:` for local loopback `localhost`/`127.0.0.1`/`[::1]`
+   * only); an invalid URL logs an error and treats verification as unavailable rather than aborting startup.
    */
   publicBaseUrl: z.string().optional(),
   /**
@@ -879,10 +1147,10 @@ const identityVerificationSchema = z.object({
     codeAttemptWindowMs: z.coerce.number().optional().default(600_000),
     /** Code submissions per session per window. Default 10. 0 disables. */
     perSessionCodeAttempts: z.coerce.number().optional().default(10),
-    /** Window (ms) of the public `/realtime/verify` route limiter. Default 60s. */
-    redeemWindowMs: z.coerce.number().optional().default(60_000),
-    /** `/realtime/verify` requests per IP per window. Default 30. */
-    redeemPerIp: z.coerce.number().optional().default(30),
+    /** Window (ms) of the public `/realtime/verify` route limiter. Positive integer up to 2,147,483,647 ms. Default 60s. */
+    redeemWindowMs: z.coerce.number().int().min(1).max(2_147_483_647).optional().default(60_000),
+    /** `/realtime/verify` requests per IP per window. Positive integer (cannot be disabled with 0). Default 30. */
+    redeemPerIp: z.coerce.number().int().min(1).optional().default(30),
   }).optional().default({}),
 }).passthrough();
 
@@ -928,7 +1196,7 @@ const realtimeSchema = z.object({
   /** Master switch. When false, the WebRTC SDP broker router is not mounted. Defaults to true. */
   enabled: zodBooleanWithTransforms().default(true),
   /** Mid-session identity verification (off by default). */
-  identityVerification: identityVerificationSchema.optional().default({}),
+  identityVerification: IdentityVerificationConfigSchema.optional().default({}),
   /**
    * Seconds a client-direct call's recording waits for missing shards after its terminal signal before it
    * is assembled anyway as `Partial` (gaps become silence). Defaults to 90.
@@ -945,13 +1213,204 @@ const devAuthSchema = z.object({
   defaultEmail: z.string().optional(),
 }).passthrough();
 
+const limitsScopeBudgetSchema = z.object({
+  maxCostUsd: z.number().nonnegative().nullable().optional(),
+  MaxCostUsd: z.number().nonnegative().nullable().optional(),
+  maxWallClockMs: z.number().int().positive().nullable().optional(),
+  MaxWallClockMs: z.number().int().positive().nullable().optional(),
+}).passthrough();
+
+const limitsRunScopeBudgetSchema = limitsScopeBudgetSchema.extend({
+  maxTokens: z.number().int().positive().nullable().optional(),
+  MaxTokens: z.number().int().positive().nullable().optional(),
+}).passthrough();
+
+const limitsUserDailyScopeBudgetSchema = limitsScopeBudgetSchema.extend({
+  dayBoundaryTimezone: z.string().min(1).optional(),
+  DayBoundaryTimezone: z.string().min(1).optional(),
+}).passthrough();
+
+const limitsBudgetsSchema = z.object({
+  perRun: limitsRunScopeBudgetSchema.optional(),
+  PerRun: limitsRunScopeBudgetSchema.optional(),
+  perRoutine: limitsScopeBudgetSchema.optional(),
+  PerRoutine: limitsScopeBudgetSchema.optional(),
+  perUserPerDay: limitsUserDailyScopeBudgetSchema.optional(),
+  PerUserPerDay: limitsUserDailyScopeBudgetSchema.optional(),
+  countPausedTimeTowardsWallClock: z.boolean().optional(),
+  CountPausedTimeTowardsWallClock: z.boolean().optional(),
+  allowedInFlightOvershootUsd: z.number().nonnegative().optional(),
+  AllowedInFlightOvershootUsd: z.number().nonnegative().optional(),
+  allowedInFlightOvershootMs: z.number().nonnegative().optional(),
+  AllowedInFlightOvershootMs: z.number().nonnegative().optional(),
+}).passthrough();
+
+const limitsProgressDetectorSchema = z.object({
+  enabled: z.boolean().optional(),
+  Enabled: z.boolean().optional(),
+  windowSize: z.number().int().positive().optional(),
+  WindowSize: z.number().int().positive().optional(),
+  minIterationsBeforeCheck: z.number().int().positive().optional(),
+  MinIterationsBeforeCheck: z.number().int().positive().optional(),
+  duplicateStepRatioThreshold: z.number().min(0).max(1).optional(),
+  DuplicateStepRatioThreshold: z.number().min(0).max(1).optional(),
+  noPayloadDeltaWindowCount: z.number().int().positive().optional(),
+  NoPayloadDeltaWindowCount: z.number().int().positive().optional(),
+  repeatingErrorWindowCount: z.number().int().positive().optional(),
+  RepeatingErrorWindowCount: z.number().int().positive().optional(),
+  ambiguityLowScoreThreshold: z.number().min(0).max(1).optional(),
+  AmbiguityLowScoreThreshold: z.number().min(0).max(1).optional(),
+  ambiguityHighScoreThreshold: z.number().min(0).max(1).optional(),
+  AmbiguityHighScoreThreshold: z.number().min(0).max(1).optional(),
+  fastJudgeEnabled: z.boolean().optional(),
+  FastJudgeEnabled: z.boolean().optional(),
+  fastJudgeTimeoutMs: z.number().int().positive().optional(),
+  FastJudgeTimeoutMs: z.number().int().positive().optional(),
+  fastJudgeMinIntervalIterations: z.number().int().positive().optional(),
+  FastJudgeMinIntervalIterations: z.number().int().positive().optional(),
+  fastJudgeMaxInputChars: z.number().int().positive().optional(),
+  FastJudgeMaxInputChars: z.number().int().positive().optional(),
+  fastJudgeFailureFallback: z.enum(['ContinueWithWarning', 'PauseForHuman']).optional(),
+  FastJudgeFailureFallback: z.enum(['ContinueWithWarning', 'PauseForHuman']).optional(),
+}).passthrough();
+
+const limitsResourceGuardsSchema = z.object({
+  maxValidationRetries: z.number().int().positive().optional(),
+  MaxValidationRetries: z.number().int().positive().optional(),
+  maxConsecutiveFailedSteps: z.number().int().positive().optional(),
+  MaxConsecutiveFailedSteps: z.number().int().positive().optional(),
+  maxConsecutiveUnproductiveRetries: z.number().int().positive().optional(),
+  MaxConsecutiveUnproductiveRetries: z.number().int().positive().optional(),
+  maxRepeatedFailingStep: z.number().int().positive().optional(),
+  MaxRepeatedFailingStep: z.number().int().positive().optional(),
+  maxConsecutiveReadToolPreemptions: z.number().int().positive().optional(),
+  MaxConsecutiveReadToolPreemptions: z.number().int().positive().optional(),
+  finalPayloadValidationMaxRetries: z.number().int().positive().optional(),
+  FinalPayloadValidationMaxRetries: z.number().int().positive().optional(),
+  maxRunChainLength: z.number().int().positive().optional(),
+  MaxRunChainLength: z.number().int().positive().optional(),
+  maxAgentRunTreeDepth: z.number().int().positive().optional(),
+  MaxAgentRunTreeDepth: z.number().int().positive().optional(),
+  maxHandoffHops: z.number().int().positive().optional(),
+  MaxHandoffHops: z.number().int().positive().optional(),
+  maxSubAgentConsultRounds: z.number().int().positive().optional(),
+  MaxSubAgentConsultRounds: z.number().int().positive().optional(),
+  maxDecisionRequestsPerTurn: z.number().int().positive().optional(),
+  MaxDecisionRequestsPerTurn: z.number().int().positive().optional(),
+  maxDecisionCallsPerTurn: z.number().int().positive().optional(),
+  MaxDecisionCallsPerTurn: z.number().int().positive().optional(),
+  maxConversationToolCallsPerTurn: z.number().int().positive().optional(),
+  MaxConversationToolCallsPerTurn: z.number().int().positive().optional(),
+  maxSettlementRetryPasses: z.number().int().positive().optional(),
+  MaxSettlementRetryPasses: z.number().int().positive().optional(),
+  maxReinvokeDepth: z.number().int().positive().optional(),
+  MaxReinvokeDepth: z.number().int().positive().optional(),
+  maxProviderRaiseAttempts: z.number().int().positive().optional(),
+  MaxProviderRaiseAttempts: z.number().int().positive().optional(),
+  maxHumanRequestRaiseAttempts: z.number().int().positive().optional(),
+  MaxHumanRequestRaiseAttempts: z.number().int().positive().optional(),
+  clientToolTimeoutMs: z.number().int().positive().optional(),
+  ClientToolTimeoutMs: z.number().int().positive().optional(),
+  pipelineDeadlineMs: z.number().int().positive().optional(),
+  PipelineDeadlineMs: z.number().int().positive().optional(),
+  maxPipelineStages: z.number().int().positive().optional(),
+  MaxPipelineStages: z.number().int().positive().optional(),
+  maxMapElements: z.number().int().positive().optional(),
+  MaxMapElements: z.number().int().positive().optional(),
+  maxLoopConcurrency: z.number().int().positive().optional(),
+  MaxLoopConcurrency: z.number().int().positive().optional(),
+  maxRealtimeConsecutiveAgentTurns: z.number().int().positive().optional(),
+  MaxRealtimeConsecutiveAgentTurns: z.number().int().positive().optional(),
+}).passthrough();
+
+const limitsTuningSchema = z.object({
+  maxPerAgentCacheEntries: z.number().int().positive().optional(),
+  MaxPerAgentCacheEntries: z.number().int().positive().optional(),
+  maxClientToolSessions: z.number().int().positive().optional(),
+  MaxClientToolSessions: z.number().int().positive().optional(),
+  maxToolsPerSession: z.number().int().positive().optional(),
+  MaxToolsPerSession: z.number().int().positive().optional(),
+  compactionDefaultContextTokens: z.number().int().positive().optional(),
+  CompactionDefaultContextTokens: z.number().int().positive().optional(),
+  compactionDefaultTriggerPercent: z.number().int().positive().optional(),
+  CompactionDefaultTriggerPercent: z.number().int().positive().optional(),
+  compactionDefaultTargetPercent: z.number().int().positive().optional(),
+  CompactionDefaultTargetPercent: z.number().int().positive().optional(),
+  compactionMinGainTokens: z.number().int().positive().optional(),
+  CompactionMinGainTokens: z.number().int().positive().optional(),
+  compactionMinMessages: z.number().int().positive().optional(),
+  CompactionMinMessages: z.number().int().positive().optional(),
+  compactionMaxDeltaMessageChars: z.number().int().positive().optional(),
+  CompactionMaxDeltaMessageChars: z.number().int().positive().optional(),
+  maxSkillDecisionCandidates: z.number().int().positive().optional(),
+  MaxSkillDecisionCandidates: z.number().int().positive().optional(),
+  maxHandoffCandidates: z.number().int().positive().optional(),
+  MaxHandoffCandidates: z.number().int().positive().optional(),
+  queryCacheDefaultMaxSize: z.number().int().positive().optional(),
+  QueryCacheDefaultMaxSize: z.number().int().positive().optional(),
+  queryCacheDefaultTtlMinutes: z.number().int().positive().optional(),
+  QueryCacheDefaultTtlMinutes: z.number().int().positive().optional(),
+  scratchpadMaxTasks: z.number().int().positive().optional(),
+  ScratchpadMaxTasks: z.number().int().positive().optional(),
+  decisionsMaxItems: z.number().int().positive().optional(),
+  DecisionsMaxItems: z.number().int().positive().optional(),
+  maxInitialArtifactOperations: z.number().int().positive().optional(),
+  MaxInitialArtifactOperations: z.number().int().positive().optional(),
+  maxDirectInIds: z.number().int().positive().optional(),
+  MaxDirectInIds: z.number().int().positive().optional(),
+  maxAgentsOfferedInDraft: z.number().int().positive().optional(),
+  MaxAgentsOfferedInDraft: z.number().int().positive().optional(),
+  maxStepsPerSignal: z.number().int().positive().optional(),
+  MaxStepsPerSignal: z.number().int().positive().optional(),
+  queryApprovalRecordingWaitMs: z.number().int().positive().optional(),
+  QueryApprovalRecordingWaitMs: z.number().int().positive().optional(),
+}).passthrough();
+
+/**
+ * Optional `limits` block in `mj.config.cjs` providing Tier 2 (`MjConfig`) overrides for
+ * `LimitsConfigResolver` (`@memberjunction/core`). When omitted, `LimitsConfigResolver` falls
+ * back to `DEFAULT_MJ_LIMITS_CONFIG` (`CODE_FALLBACK_LIMITS`).
+ */
+export const LimitsConfigSchema = z.object({
+  agentChannelConsecutiveTurns: z.number().int().positive().optional(),
+  AgentChannelConsecutiveTurns: z.number().int().positive().optional(),
+  agentChannelWakesPerHour: z.number().int().positive().optional(),
+  AgentChannelWakesPerHour: z.number().int().positive().optional(),
+  agentAbsoluteIterations: z.number().int().positive().optional(),
+  AgentAbsoluteIterations: z.number().int().positive().optional(),
+  maxTasksPerAgentGraph: z.number().int().positive().optional(),
+  MaxTasksPerAgentGraph: z.number().int().positive().optional(),
+  whileLoopMaxIterations: z.number().int().positive().optional(),
+  WhileLoopMaxIterations: z.number().int().positive().optional(),
+  forEachMaxIterations: z.number().int().positive().optional(),
+  ForEachMaxIterations: z.number().int().positive().optional(),
+  maxTasksPerGraph: z.number().int().positive().optional(),
+  MaxTasksPerGraph: z.number().int().positive().optional(),
+  briefingContributorTimeoutMs: z.number().int().positive().optional(),
+  BriefingContributorTimeoutMs: z.number().int().positive().optional(),
+  briefingMaxContributorChars: z.number().int().positive().optional(),
+  BriefingMaxContributorChars: z.number().int().positive().optional(),
+  budgets: limitsBudgetsSchema.optional(),
+  Budgets: limitsBudgetsSchema.optional(),
+  progressDetector: limitsProgressDetectorSchema.optional(),
+  ProgressDetector: limitsProgressDetectorSchema.optional(),
+  resourceGuards: limitsResourceGuardsSchema.optional(),
+  ResourceGuards: limitsResourceGuardsSchema.optional(),
+  tuning: limitsTuningSchema.optional(),
+  Tuning: limitsTuningSchema.optional(),
+}).passthrough();
+
 const configInfoSchema = z.object({
   userHandling: userHandlingInfoSchema,
+  userImpersonation: UserImpersonationConfigSchema.optional().default({}),
+  bulkEdit: z.object({ previewTokenSecret: z.string().optional().default(process.env.MJ_BULK_EDIT_PREVIEW_SECRET || '') }).optional().default({}),
   magicLink: magicLinkSchema.optional().default({}),
   devAuth: devAuthSchema.optional().default({}),
   widget: widgetSchema.optional().default({}),
   telephony: telephonySchema.optional().default({}),
   realtime: realtimeSchema.optional().default({}),
+  engagementBeacon: EngagementBeaconSchema.optional().default({}),
+  clientVersionPolicy: ClientVersionPolicyConfigSchema.optional().default({}),
   databaseSettings: databaseSettingsInfoSchema,
   viewingSystem: viewingSystemInfoSchema.optional(),
   restApiOptions: restApiOptionsSchema.optional().default({}),
@@ -959,22 +1418,47 @@ const configInfoSchema = z.object({
   authProviders: z.array(authProviderSchema).optional(),
   componentRegistries: z.array(componentRegistrySchema).optional(),
   scheduledJobs: scheduledJobsSchema.optional().default({}),
+  eventLoopMonitor: eventLoopMonitorSchema.optional().default({}),
+  notifications: notificationsSchema.optional().default({}),
   agentSessions: AgentSessionsSchema.optional().default({}),
   agentRunWatchdog: AgentRunWatchdogSchema.optional().default({}),
   conversationDetailReconciler: ConversationDetailReconcilerSchema.optional().default({}),
   integrationSyncWorker: integrationSyncWorkerSchema.optional().default({}),
+  taskGraphDispatcher: TaskGraphDispatcherSchema.optional().default({}),
   workQueue: WorkQueueSchema.optional().default({}),
   telemetry: telemetrySchema.optional().default({}),
   queryDialects: queryDialectSchema.optional().default({}),
   multiTenancy: multiTenancySchema.optional().default({}),
   serverExtensions: z.array(ServerExtensionSchema).optional().default([]),
-  cacheSettings: cacheSettingsSchema.optional().default({}),
+  cacheSettings: CacheSettingsSchema.optional().default({}),
   loggingSettings: loggingSettingsSchema.optional().default({}),
   aiPromptRuns: aiPromptRunsSchema.optional(),
   feedbackSettings: feedbackSettingsSchema.optional().default({}),
+  decisions: decisionsSchema.optional().default({}),
+  humanTasks: humanTasksSchema.optional().default({}),
   cors: corsSchema.optional().default({}),
   rateLimiting: rateLimitSchema.optional().default({}),
   startup: startupSchema.optional().default({}),
+  limits: LimitsConfigSchema.optional(),
+  rlsEnforcement: z.object({
+    mode: z.enum(['off', 'sensitive', 'all']).default('sensitive'),
+    entityOverrides: z.record(z.string(), z.enum(['on', 'off'])).optional(),
+    allowBootstrapEntities: z.boolean().default(false),
+    bypassRoleName: z.string().optional(),
+    classifyFilters: z.boolean().default(true),
+    /**
+     * When omitted, defaults to `true` whenever RLS enforcement is active (`mode !== 'off'` or
+     * any `entityOverrides` entry is `'on'`) and `false` when enforcement is completely off.
+     * Set explicitly to `false` to downgrade startup failures to warnings/healthcheck status.
+     * One exception to the `false` default: when enforcement is off and the login cannot read the
+     * policy catalog, MJAPI still refuses to start unless this is set to `false` explicitly.
+     */
+    strictStartupCheck: z.boolean().optional(),
+  }).default({
+    mode: 'sensitive',
+    allowBootstrapEntities: false,
+    classifyFilters: true,
+  }),
 
   apiKey: z.string().optional(),
   baseUrl: z.string().default('http://localhost'),
@@ -1019,17 +1503,25 @@ const configInfoSchema = z.object({
    *   `StartTaskGraphDispatcher`, `StartWorkQueueHost`, `SessionJanitor`, reconcilers).
    */
   serverRole: z.enum(['all', 'api', 'worker']).optional().default('all'),
+  /** Per-server async HTTP compression. Zero concurrency restores fully synchronous compression. */
+  responseCompression: z.object({
+    asyncMinBytes: z.number().int().positive().optional(),
+    maxConcurrent: z.number().int().nonnegative().optional(),
+    maxPendingBytes: z.number().int().nonnegative().optional(),
+  }).optional(),
 });
 
 export type { ServerRole };
 
 export type UserHandlingInfo = z.infer<typeof userHandlingInfoSchema>;
+export type { UserImpersonationConfig };
 export type MagicLinkConfig = z.infer<typeof magicLinkSchema>;
 export type WidgetConfig = z.infer<typeof widgetSchema>;
 export type TelephonyConfig = z.infer<typeof telephonySchema>;
 export type RealtimeConfig = z.infer<typeof realtimeSchema>;
+export type EngagementBeaconConfig = z.infer<typeof EngagementBeaconSchema>;
 export type ConversationBrowserConfig = z.infer<typeof conversationBrowserSchema>;
-export type IdentityVerificationConfig = z.infer<typeof identityVerificationSchema>;
+export type IdentityVerificationConfig = z.infer<typeof IdentityVerificationConfigSchema>;
 export type TwilioTelephonyConfig = z.infer<typeof twilioTelephonySchema>;
 export type VonageTelephonyConfig = z.infer<typeof vonageTelephonySchema>;
 export type RingCentralTelephonyConfig = z.infer<typeof ringcentralTelephonySchema>;
@@ -1043,20 +1535,23 @@ export type SqlLoggingInfo = z.infer<typeof sqlLoggingSchema>;
 export type AuthProviderConfig = z.infer<typeof authProviderSchema>;
 export type ComponentRegistryConfig = z.infer<typeof componentRegistrySchema>;
 export type ScheduledJobsConfig = z.infer<typeof scheduledJobsSchema>;
+export type EventLoopMonitorConfig = z.infer<typeof eventLoopMonitorSchema>;
 export type IntegrationSyncWorkerConfig = z.infer<typeof integrationSyncWorkerSchema>;
 export type { WorkQueueConfig } from './services/workQueueConfig.js';
 export type TelemetryConfig = z.infer<typeof telemetrySchema>;
 export type QueryDialectConfig = z.infer<typeof queryDialectSchema>;
 export type MultiTenancyConfig = z.infer<typeof multiTenancySchema>;
 export type ServerExtensionConfig = z.infer<typeof ServerExtensionSchema>;
-export type CacheSettingsConfig = z.infer<typeof cacheSettingsSchema>;
+export type CacheSettingsConfig = z.infer<typeof CacheSettingsSchema>;
 export type LoggingSettingsConfig = z.infer<typeof loggingSettingsSchema>;
 export type AIPromptRunsConfig = z.infer<typeof aiPromptRunsSchema>;
+export type DecisionsConfig = z.infer<typeof decisionsSchema>;
 export type FeedbackGithubSettingsConfig = z.infer<typeof feedbackGithubSettingsSchema>;
 export type FeedbackSettingsConfig = z.infer<typeof feedbackSettingsSchema>;
 export type CorsConfig = z.infer<typeof corsSchema>;
 export type RateLimitConfig = z.infer<typeof rateLimitSchema>;
 export type StartupConfig = z.infer<typeof startupSchema>;
+export type LimitsConfigInput = z.infer<typeof LimitsConfigSchema>;
 export type ConfigInfo = z.infer<typeof configInfoSchema>;
 
 /**
@@ -1118,8 +1613,15 @@ export const DEFAULT_SERVER_CONFIG: Partial<ConfigInfo> = {
     // is, rather than as an address nobody can receive mail at.
     contextUserForNewUserCreation: 'System',
     CreateUserApplicationRecords: true,
-    UserApplications: []
+    UserApplications: [],
+    inviteOnly: false,
+    requireVerifiedEmail: false,
+    verifiedEmailOptionalProviders: [],
   },
+
+  // User impersonation defaults — strictly OFF everywhere unless MJ_ENABLE_USER_IMPERSONATION='true'
+  // (or userImpersonation.enabled=true in mj.config.cjs) AND a role holds the User Impersonation authorization.
+  userImpersonation: UserImpersonationDefaultsFromEnv(process.env),
 
   // Database settings (with environment variable for cache refresh)
   databaseSettings: {
@@ -1128,6 +1630,10 @@ export const DEFAULT_SERVER_CONFIG: Partial<ConfigInfo> = {
     metadataCacheRefreshInterval: isFinite(Number(process.env.METADATA_CACHE_REFRESH_INTERVAL))
       ? Number(process.env.METADATA_CACHE_REFRESH_INTERVAL)
       : 180000,
+    concurrencyCheck: 'off',
+    deltaUpdates: true,
+    loadQueryMetadata: false,
+    typedQueryDrift: 'warn',
     connectionPool: {
       max: 50,
       min: 5,
@@ -1170,7 +1676,17 @@ export const DEFAULT_SERVER_CONFIG: Partial<ConfigInfo> = {
     systemUserEmail: 'not.set@nowhere.com',
     maxConcurrentJobs: 5,
     defaultLockTimeout: 600000,
-    staleLockCleanupInterval: 300000
+    staleLockCleanupInterval: 300000,
+    routineIndexRefreshMinutes: 60,
+    missingDriverGraceMinutes: 360,
+    jobReconcileIntervalMs: 300000
+  },
+
+  // Event-loop stall monitor defaults (MJ #5510) — on; warns on a >=1s stall, 5s sampling window
+  eventLoopMonitor: {
+    enabled: true,
+    warnThresholdMs: 1000,
+    sampleIntervalMs: 5000
   },
 
   // Background sweeps that query the database on a timer (session janitor, bridge and conversation-
@@ -1182,6 +1698,8 @@ export const DEFAULT_SERVER_CONFIG: Partial<ConfigInfo> = {
   agentSessions: AgentSessionsDefaultsFromEnv(process.env),
   conversationDetailReconciler: ConversationDetailReconcilerDefaultsFromEnv(process.env),
   agentRunWatchdog: AgentRunWatchdogDefaultsFromEnv(process.env),
+  // Task-graph dispatcher tuning (env MJ_TASK_GRAPH_IDLE_MAX_BACKOFF_SECONDS); empty keeps the dispatcher's defaults.
+  taskGraphDispatcher: TaskGraphDispatcherDefaultsFromEnv(process.env),
 
   // Integration sync worker defaults (off — syncs run inline unless a worker is enabled)
   integrationSyncWorker: {
@@ -1213,6 +1731,12 @@ export const DEFAULT_SERVER_CONFIG: Partial<ConfigInfo> = {
 
   // Cache settings defaults
   cacheSettings: {
+    // One large response's worth of storage, matching the compression cache's per-body allowance.
+    columnarMemoMB: 8,
+    // All four bodies (2 shapes x 2 formats) measured 180.82 MiB at the UTF-16 bound on a core MJ
+    // database of 553 entities; 256 leaves room for deployments with more entities. See
+    // MetadataDatasetMemo.DefaultBudgetMiB.
+    metadataDatasetMemoMB: 256,
     maxMemoryMB: 150,
     maxPercentOfCachePerEntity: 50,
     maxEntryPercentOfCache: 'auto',
@@ -1324,6 +1848,23 @@ export function LoadConfig() {
       '[SECURITY] Local dev auth (MJ_DEV_AUTH_ENABLED) is strictly forbidden when NODE_ENV=production. Refusing to start.'
     );
   }
+
+  // Enforce invite-only security invariants at config load so inherited defaults
+  // (autoCreateNewUsers: true, newUserRoles: ['UI']) can never silently bypass invite-only mode.
+  configParsing.data.userHandling = NormalizeInviteOnlyUserHandling(configParsing.data.userHandling);
+
+  // Register optional Tier 2 (`MjConfig`) execution limits with the process-wide resolver.
+  // When `limits` is omitted in mj.config.cjs, passing `null` clears any prior override so
+  // LimitsConfigResolver falls back to DEFAULT_MJ_LIMITS_CONFIG.
+  LimitsConfigResolver.Instance.RegisterMjConfigLimits(configParsing.data.limits ?? null);
+
+  // Register user impersonation configuration into the process-wide GlobalObjectStore slot so
+  // resolvers and auth guards can inspect it without pulling full DB config validation into unit tests.
+  RegisterServerUserImpersonationConfig(configParsing.data.userImpersonation);
+  RegisterBulkEditPreviewTokenKeyMaterial({
+    ConfiguredSecret: configParsing.data.bulkEdit?.previewTokenSecret,
+    FallbackKeyMaterial: configParsing.data.magicLink?.rsaPrivateKey || configParsing.data.apiKey || process.env.MJ_ENCRYPTION_KEY,
+  });
 
   return configParsing.data;
 }

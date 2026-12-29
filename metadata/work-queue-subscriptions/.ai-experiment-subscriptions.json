@@ -1,0 +1,21 @@
+[
+  {
+    "fields": {
+      "Name": "ai.experiment.score-worker",
+      "Description": "Executes async ClaimToken-fenced live AI canary observation scoring and EvaluatedDenominator snapshot rollup. Exclusive partitioning serializes deliveries per (ObservationID, SplitTestGoalID).",
+      "TopicID": "@lookup:MJ: Work Queue Topics.Name=ai.experiment.score",
+      "PartitionMode": "Exclusive",
+      "MaxAttempts": 5,
+      "BackoffBaseSeconds": 10,
+      "BackoffMaxSeconds": 600,
+      "LeaseSeconds": 300,
+      "HeartbeatMode": "Auto",
+      "HostType": "MJWorker",
+      "HandlerKey": "ai.experiment.score",
+      "Status": "Active"
+    },
+    "primaryKey": {
+      "ID": "DC1BE808-F1C2-4D88-9167-787EBB1D0CC0"
+    }
+  }
+]

@@ -12,6 +12,7 @@ export type StatementType =
   | 'CREATE_TABLE'
   | 'CREATE_VIEW'
   | 'CREATE_INDEX'
+  | 'DROP_INDEX'
   | 'CREATE_PROCEDURE'
   | 'CREATE_FUNCTION'
   | 'CREATE_TRIGGER'
@@ -37,6 +38,7 @@ export type StatementType =
   | 'SKIP_SQLSERVER'
   | 'SKIP_NOCHECK'
   | 'SKIP_PRINT'
+  | 'REFRESH_VIEW'
   | 'UNKNOWN';
 
 /**
@@ -134,6 +136,22 @@ export const GAP_MARKER_UNPARSED = '-- Could not parse';
 /** BatchConverter: a batch whose conversion threw; the error text stands in for the SQL. */
 export const GAP_MARKER_BATCH_ERROR = '-- ERROR converting batch';
 
+/** ExecBlockRule: a metadata save it could not convert; the block stands in as comments. */
+export const GAP_MARKER_EXEC_SKIPPED = '-- SKIPPED: EXEC block';
+
+/**
+ * ProcedureToFunctionRule / TriggerRule: a routine in an Open App schema that is not CodeGen
+ * output (a hand-written trigger or procedure). The whole source is written as comments under
+ * this marker so a person can author the PostgreSQL version (issue #5364 items 7 and 8).
+ */
+export const GAP_MARKER_NEEDS_HAND_AUTHORING = '-- NEEDS HAND AUTHORING';
+
+/**
+ * BatchConverter: the output holds fewer converted saves than the mj-sync log's `-- Save …`
+ * markers announce, so some saves vanished without a marker of their own (issue #6097).
+ */
+export const GAP_MARKER_MISSING_SAVES = '-- MISSING SAVES';
+
 /**
  * Marker comments the converter writes into its own output at the points where it
  * KNOWINGLY could not produce real SQL. Single source of truth: every emitter writes
@@ -146,6 +164,9 @@ export const GAP_MARKER_BATCH_ERROR = '-- ERROR converting batch';
 export const CONVERSION_GAP_MARKERS = [
   GAP_MARKER_UNPARSED,
   GAP_MARKER_BATCH_ERROR,
+  GAP_MARKER_NEEDS_HAND_AUTHORING,
+  GAP_MARKER_EXEC_SKIPPED,
+  GAP_MARKER_MISSING_SAVES,
 ] as const;
 
 /** Conversion statistics tracking */
@@ -184,6 +205,11 @@ export interface ConversionStats {
   ErrorBatches: string[];
   /** The marker lines themselves, so a caller can print WHICH statements were not converted. */
   GapBatches: string[];
+  /**
+   * Named, non-blocking warnings: work the converter cannot do that a person finishes by hand,
+   * which does not fail the run (today: one per `sp_refreshview`, issue #5649).
+   */
+  Warnings: string[];
 }
 
 /** Groups for ordering the output */
@@ -204,14 +230,20 @@ export interface OutputGroups {
 export function CreateConversionContext(
   sourceDialect: string,
   targetDialect: string,
-  schema: string = '__mj'
+  schema: string = '__mj',
+  seedCoreMetadataBooleans: boolean = true,
 ): ConversionContext {
   // Seed boolean column types for MJ's long-lived core metadata tables (Entity,
   // EntityField, EntityPermission, …). CodeGen emits metadata INSERTs into these
   // baseline tables from inside migrations that never re-create them, so without
   // this seed InsertRule can't know to rewrite BIT 0/1 literals to FALSE/TRUE.
+  // Callers that apply schema-scoped core metadata coercion downstream (e.g.
+  // convertSyncLogInline) pass `seedCoreMetadataBooleans = false` so non-core tables
+  // sharing a core table name (e.g. `app."Entity"`) are never coerced blindly.
   const tableColumns = new Map<string, Map<string, string>>();
-  SeedCoreMetadataBooleanColumns(tableColumns);
+  if (seedCoreMetadataBooleans) {
+    SeedCoreMetadataBooleanColumns(tableColumns);
+  }
 
   return {
     SourceDialect: sourceDialect,
@@ -256,6 +288,7 @@ export function CreateConversionStats(): ConversionStats {
     SkippedBatches: [],
     ErrorBatches: [],
     GapBatches: [],
+    Warnings: [],
   };
 }
 

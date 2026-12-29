@@ -10,13 +10,13 @@ export class ExtendedPropertyRule implements IConversionRule {
   BypassJustification = 'T-SQL EXEC sp_addextendedproperty calls have no direct PG equivalent — they map to PG COMMENT ON TABLE/COLUMN statements with different argument structure. Hand-parsing the @level0type/@level1type/@level2type pattern is far cleaner than attempting sqlglot conversion.';
 
   PostProcess(sql: string, _originalSQL: string, context: ConversionContext): string {
-    // Strip BEGIN TRY wrapper: extract just the EXEC sp_addextendedproperty call.
+    // Strip BEGIN TRY wrapper: extract just the EXEC sp_add/sp_updateextendedproperty call.
     // For single-line positional params, match to end of line (handles ; inside strings).
     // For multi-line named params (@name=, @value=), use a broader extraction.
     let execSQL = sql;
     if (/BEGIN\s+TRY/i.test(sql)) {
       // Try single-line extraction first (handles semicolons in quoted strings)
-      const singleLine = sql.match(/EXEC\s+sp_addextendedproperty\b(?:'(?:[^']|'')*'|[^'\n])*$/im);
+      const singleLine = sql.match(/EXEC\s+sp_(?:add|update)extendedproperty\b(?:'[^']*'|[^'\n])*$/im);
       if (singleLine) {
         execSQL = singleLine[0];
       }
@@ -74,10 +74,10 @@ export class ExtendedPropertyRule implements IConversionRule {
   }
 
   private parsePositionalParams(sql: string, schema: string): string | null {
-    // Match positional: sp_addextendedproperty N'MS_Description', N'value', 'SCHEMA', N'schema', 'TABLE', N'table'[, 'COLUMN', N'col']
+    // Match positional: sp_add/sp_updateextendedproperty N'MS_Description', N'value', 'SCHEMA', N'schema', 'TABLE', N'table'[, 'COLUMN', N'col']
     // Value group is greedy for the same escaped-apostrophe reason as parseNamedParams.
     const match = sql.match(
-      /sp_addextendedproperty\s+N?'MS_Description'\s*,\s*N?'((?:[^']|'')*)'\s*,\s*'SCHEMA'\s*,\s*N?'\w+'\s*,\s*'(\w+)'\s*,\s*N?'(\w+)'(?:\s*,\s*'(\w+)'\s*,\s*N?'(\w+)')?/i
+      /sp_(?:add|update)extendedproperty\s+N?'MS_Description'\s*,\s*N?'((?:[^']|'')*)'\s*,\s*'SCHEMA'\s*,\s*N?'\w+'\s*,\s*'(\w+)'\s*,\s*N?'(\w+)'(?:\s*,\s*'(\w+)'\s*,\s*N?'(\w+)')?/i
     );
 
     if (!match) return null;

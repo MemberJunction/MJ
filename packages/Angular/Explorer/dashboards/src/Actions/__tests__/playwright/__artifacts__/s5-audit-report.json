@@ -1,0 +1,40 @@
+{
+  "schemaVersion": "sf-browser-smoke/v1",
+  "pillar": "browserSmoke",
+  "passed": true,
+  "exitCode": 0,
+  "pageErrors": [],
+  "consoleErrors": [],
+  "httpErrors": [],
+  "diagnostics": {
+    "discoveredWidgets": [
+      "ActionsSummaryWidget",
+      "DataExplorerEntitiesWidget",
+      "SchedulingHealthWidget",
+      "HomeNotificationsSummaryWidget",
+      "HomePinnedShortcutsWidget",
+      "HomeQuickAccessWidget"
+    ],
+    "surfaces": 8,
+    "cards": 12,
+    "statTiles": 28,
+    "badges": 41,
+    "rows": 15,
+    "brokenImages": 0
+  },
+  "screenshots": [
+    {
+      "theme": "light",
+      "path": "packages/Angular/Explorer/dashboards/src/Actions/__tests__/playwright/__artifacts__/s5-core-ops-light.png",
+      "bytes": 561350,
+      "sha256": "2f8a793d6af7c5185724cfa9b38a477f935a2ce15b10c5b42a30c18bdda2351f"
+    },
+    {
+      "theme": "dark",
+      "path": "packages/Angular/Explorer/dashboards/src/Actions/__tests__/playwright/__artifacts__/s5-core-ops-dark.png",
+      "bytes": 562617,
+      "sha256": "212e43a4b7b3bdea60c4e1db2f17221b242709903f09596f8604507b1b25dbd4"
+    }
+  ],
+  "durationMs": 8931
+}

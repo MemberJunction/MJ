@@ -2,7 +2,9 @@
  * @fileoverview The Decision Eval driver with the runner and the engine faked: what it asks, how it
  * pins the model and turns failover off, what it records, and that it never throws.
  */
-import { describe, it, expect } from 'vitest';
+import { beforeEach, describe, it, expect, vi } from 'vitest';
+import { AIEngine } from '@memberjunction/aiengine';
+import { AIEngineBase } from '@memberjunction/ai-engine-base';
 import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -38,7 +40,7 @@ const PINNED_VENDOR = '0C000000-0000-4000-8000-000000000001';
 const OTHER_MODEL = '0B000000-0000-4000-8000-000000000002';
 const SAGE: RoutingAgent = { ID: 'A1000000-0000-4000-8000-0000000000FF', Name: 'Sage', Description: 'Routes each request.' };
 
-const PROMPT = { ID: 'prompt-1', Name: 'Default Decision' } satisfies Pick<MJAIPromptEntityExtended, 'ID' | 'Name'>;
+const PROMPT = { ID: 'prompt-1', Name: 'Calibrated Decision' } satisfies Pick<MJAIPromptEntityExtended, 'ID' | 'Name'>;
 const ENVIRONMENT: DecisionEvalEnvironment = {
     Prompt: PROMPT as MJAIPromptEntityExtended,
     Catalog: { FindAgent: () => undefined, ConversationManager: SAGE }
@@ -167,7 +169,22 @@ async function run(config: Partial<DecisionEvalConfig>, respond: () => Promise<A
     return { driver, result };
 }
 
+/**
+ * The conversation-routing calibrations shipped on the Jev and LLM Decision AI models
+ * (`ModelConfiguration.Decision.Calibrations`), served as `AIEngine.Instance` would serve them.
+ */
+const SHIPPED_ROUTING_CALIBRATIONS: Record<string, Array<{ Use: string; Question: string; ResolvedModel: string; A: number; B: number }>> = {
+    'Jev': [{ Use: 'conversation-routing', Question: 'continues', ResolvedModel: 'typesafe/jev-1.13-20260917', A: 1.7757, B: -0.8385 }],
+    'LLM Decision': [{ Use: 'conversation-routing', Question: 'continues', ResolvedModel: 'GPT-OSS-120B', A: 1.6508, B: -0.3989 }],
+};
+
 describe('DecisionEvalDriver', () => {
+    beforeEach(() => {
+        vi.spyOn(AIEngineBase.Instance, 'GetDecisionCalibrations').mockImplementation(
+            (modelName: string) => Object.hasOwn(SHIPPED_ROUTING_CALIBRATIONS, modelName) ? SHIPPED_ROUTING_CALIBRATIONS[modelName] : []
+        );
+    });
+
     describe('pinning and failover', () => {
         it('pins the cell\'s model and vendor through the runner\'s override, with failover off', async () => {
             const { driver, result } = await run({ modelId: PINNED_MODEL, vendorId: PINNED_VENDOR }, async () => decided(0.2));
@@ -240,7 +257,7 @@ describe('DecisionEvalDriver', () => {
             expect(actual.RoutingVerdict).toBe('KeptContinuity');
             expect(actual.Model).toMatchObject({ AnsweredModelName: 'Jev', ResolvedModel: 'jev-2026-09-01', DriverClass: 'JevDecision' });
             expect(actual.LatencyMs).toBeGreaterThanOrEqual(0);
-            expect(actual).toMatchObject({ PromptRunId: 'prun-1', CostUSD: 0.002, Error: null, StateLayout: 'production', PromptName: 'Default Decision' });
+            expect(actual).toMatchObject({ PromptRunId: 'prun-1', CostUSD: 0.002, Error: null, StateLayout: 'production', PromptName: 'Calibrated Decision' });
         });
 
         it('records production\'s verdict: a confident move away, answered by a calibrated model, is Routed', async () => {
@@ -249,7 +266,7 @@ describe('DecisionEvalDriver', () => {
             const { result } = await run({ modelId: PINNED_MODEL, vendorId: PINNED_VENDOR }, async () => movedAway('Jev', 'typesafe/jev-1.13-20260917'));
             const actual = actualOf(result);
             expect(actual.RoutingVerdict).toBe('Routed');
-            expect(actual.RoutingPolicy).toEqual({ MinConfidence: 0.7, TimeoutMs: 350, Calibration: { A: 1.7757, B: -3.3506 } });
+            expect(actual.RoutingPolicy).toEqual({ MinConfidence: 0.7, TimeoutMs: 350, Calibration: { A: 1.7757, B: -0.8385 } });
         });
 
         it('records the move away as kept, as production would, when the exact model has no calibration', async () => {
@@ -260,7 +277,7 @@ describe('DecisionEvalDriver', () => {
                 expect(actual.RoutingPolicy?.Calibration).toBeNull();
             }
             const { result } = await run({ modelId: PINNED_MODEL }, async () => movedAway('LLM Decision', 'GPT-OSS-120B'));
-            expect(actualOf(result)).toMatchObject({ RoutingVerdict: 'Routed', RoutingPolicy: { Calibration: { A: 1.6508, B: -2.911 } } });
+            expect(actualOf(result)).toMatchObject({ RoutingVerdict: 'Routed', RoutingPolicy: { Calibration: { A: 1.6508, B: -0.3989 } } });
         });
 
         it('links the prompt run as the target, so cost comes from it', async () => {

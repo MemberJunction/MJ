@@ -1,0 +1,21 @@
+---
+title: Unified Inbox & Connected Accounts
+description: Multi-channel communication workspace with deterministic Front Door context, Personal Context Graph, zero-prose semantic search, pluggable actions, and unbypassable agent binding guards.
+---
+
+MemberJunction **Unified Inbox** unifies **Microsoft 365 Outlook & Teams**, **Gmail**, **Slack**, and **MJ Collaboration Spaces** into a single zero-flash workspace governed by per-user OAuth custody, live entity permissions, and strict AI agent isolation.
+
+## Highlights
+
+- **Deterministic `$0`, `<150ms` Front Door Context** — Automatically matches senders across every readable entity declaring `ExtendedType = 'Email'` (zero hardcoded CRM coupling), displays a 1-line verified sender fact strip, docks universal `MJRecordPreviewCardController` cards in the right rail, resolves ambiguous senders inline once per user, and surfaces explicit cross-system discrepancy badges without silently smoothing conflicts.
+- **`MJ: User Views` Filtering & Custom Views** — Built-in views (`Inbox`, `Needs Reply`, `Starred`, `Snoozed`, `Archive`, `Sent`) and saved Advanced Custom Views compile safely against allowlisted structured filters and live caller FLS.
+- **Pluggable Downstream Actions (`BaseInboxMessageAction`)** — Downstream Open Apps (`bizapps-common`, `bizapps-sales`, `bizapps-orders`, or custom apps) contribute contextual 1-click and typed-input message actions gated by `TriggerEntityNames` with zero custom GraphQL resolvers or Angular UI code.
+- **User-Scoped Personal Context Graph & Zero-Prose Semantic Search** — Strict database User RLS plus a one-way outbound-only edge invariant prevent private correspondence from leaking into shared enterprise graphs. Semantic search pushes down `OwnerUserID`/`AccountID` pre-filters before `topK`, stores zero prose in shared vector metadata, enforces active PII redaction, and immediately retracts vectors and graph edges on `SpaceGrantRevoked`.
+- **Unbypassable Entity-Layer Agent Binding Guard** — Ambient `AgentExecutionContext` (`AsyncLocalStorage`) + `MJInbox*EntityServer` + `PreRunView`/`PostRunView` hooks ensure unbound AI agents cannot read a user's personal Inbox via generic `RunView`, `Get Record`, `Scoped Search`, or `MJ: Record Changes` — even when running as the signed-in user.
+- **WYSIWYG Rich Composer, Attachment Preview & Zero-Flash Diffing** — Mounts `@memberjunction/html-editor-core/dom` for native HTML/rich delivery across Outlook, Gmail, Teams, and Slack; previews images, PDFs, text/code, and DOCX safely inside a sandboxed native `<dialog>`; and reconciles live syncs without losing scroll position or drafts.
+
+## Deep-Dive Guides
+
+- **[Unified Inbox Guide](../../guides/unified-inbox/)** — Full architecture, Front Door, `MJ: User Views`, `BaseInboxMessageAction`, Personal Context Graph, semantic search, and security invariants.
+- **[Extensible Inbox Triage & Automation Guide](../../guides/inbox-extensible-triage/)** — Org safety ceilings, declarative provider write-back actions, compiled `MJ: Inbox Rules`, and Conversational Coach.
+- **[User Connected Accounts & OAuth Architecture](../../guides/user-connected-accounts/)** — PKCE OAuth 2.0 flows, polymorphic bindings, scope intersection, and enterprise admin configuration.

@@ -2,6 +2,16 @@ import { NormalizeUUID, ScanSQLForScreening, SQLScreeningDialect, SQLScreeningTo
 import { AutoQuoteLeavesWordBare, GetDialect, IdentifierMatches } from '@memberjunction/sql-dialect';
 import { CurrentFieldSecurityGeneration, EntityInfo, FieldSecurityError, FieldSecurityUserRolesKey } from './entityInfo';
 import { UserInfo } from './securityInfo';
+import { DeclaredQueryRelation, GetDeclaredQueryRelation } from './dataHooks';
+
+/** Options for {@link FieldSecuritySQLGate.RelationEntities}. */
+export interface RelationEntitiesOptions {
+    /**
+     * Also count the entities read by each schema-qualified view or table function the statement
+     * reads that is declared with `RegisterDeclaredQueryRelation`. For a saved query's SQL only.
+     */
+    IncludeDeclaredRelations?: boolean;
+}
 
 /** Why {@link FieldSecuritySQLGate} refuses a piece of SQL. */
 export type FieldSecurityViolationKind = 'DeniedField' | 'WholeRow' | 'Unresolvable' | 'UnknownRelation';
@@ -43,6 +53,13 @@ export interface FieldSecuritySQLContext {
      */
     RefuseUnknownRelations?: boolean;
     /**
+     * With {@link RefuseUnknownRelations}, for a saved query's SQL: a schema-qualified view or table
+     * function declared with `RegisterDeclaredQueryRelation` is not unknown, when the user is denied
+     * no field on any entity it reads. When the user is, it is refused all the same: the object can
+     * return a denied column under another name, so its output cannot be checked by name (#7624).
+     */
+    AllowDeclaredRelations?: boolean;
+    /**
      * For a saved query's rendered SQL: the character offsets of `*` tokens that a structural
      * reading of the whole statement has shown reach the caller only as output columns (a plain
      * `*` or `alias.*` select item of a block whose rows become the result unchanged in shape).
@@ -50,6 +67,13 @@ export interface FieldSecuritySQLContext {
      * columns it brings from the result. Every other star is judged as usual.
      */
     ProjectionStarOffsets?: ReadonlySet<number>;
+    /**
+     * For a parameterized `ExtraFilter`: the normalized (leading-`@`-stripped) parameter names
+     * supplied in `RunViewParams.Parameters`. On PostgreSQL, `@` is the unary absolute-value
+     * operator (`@salary` evaluates `abs(salary)`), so an `@`-prefixed word is treated as a
+     * bound parameter placeholder only when its name is in this set.
+     */
+    ParameterNames?: ReadonlySet<string>;
 }
 
 /** A catalog name, folded, mapped to the entities whose base view or base table carries it. */
@@ -217,7 +241,7 @@ export class FieldSecuritySQLGate {
         if (scan.Tokens.some((t) => t.Kind !== 'string' && INVISIBLE_CHARACTER.test(t.Text))) {
             return { Kind: 'Unresolvable', Reference: 'a name contains an invisible character', Entity: null };
         }
-        const unknownRelation = context.RefuseUnknownRelations ? FieldSecuritySQLGate.findUnknownRelation(scan.Tokens, context.Catalog) : null;
+        const unknownRelation = context.RefuseUnknownRelations ? FieldSecuritySQLGate.findUnknownRelation(scan.Tokens, context) : null;
         if (unknownRelation) {
             return { Kind: 'UnknownRelation', Reference: unknownRelation, Entity: null };
         }
@@ -313,8 +337,16 @@ export class FieldSecuritySQLGate {
      * shared by entities in several schemas yields each of them, so the set never misses a read.
      * A relation inside a parenthesized join and PostgreSQL's `FROM ONLY x` count too. Null when
      * the text cannot be read the way the database reads it.
+     *
+     * With `options.IncludeDeclaredRelations`, the entities each declared view or table function in
+     * the text reads count too; null when a declaration names an entity the catalog does not hold.
      */
-    public static RelationEntities(sql: string | null | undefined, catalog: readonly EntityInfo[], dialect: SQLScreeningDialect): EntityInfo[] | null {
+    public static RelationEntities(
+        sql: string | null | undefined,
+        catalog: readonly EntityInfo[],
+        dialect: SQLScreeningDialect,
+        options?: RelationEntitiesOptions,
+    ): EntityInfo[] | null {
         if (typeof sql !== 'string' || sql.trim().length === 0) {
             return [];
         }
@@ -328,6 +360,37 @@ export class FieldSecuritySQLGate {
             if (!FieldSecuritySQLGate.isName(token) || !FieldSecuritySQLGate.isRelationDeclaration(scan.Tokens, i)) return;
             index.get(FoldIdentifier(token.Text))?.forEach((entity) => found.add(entity));
         });
+        if (options?.IncludeDeclaredRelations) {
+            for (let i = 0; i < scan.Tokens.length; i++) {
+                const declared = FieldSecuritySQLGate.declaredRelationAt(scan.Tokens, i);
+                if (!declared) continue;
+                const entities = FieldSecuritySQLGate.declaredRelationEntities(declared, catalog);
+                if (!entities) return null;
+                entities.forEach((entity) => found.add(entity));
+            }
+        }
+        return [...found];
+    }
+
+    /**
+     * The declared views and table functions (`RegisterDeclaredQueryRelation`) `sql` reads, each
+     * once: a schema-qualified name in a relation position, declared under that schema. Null when
+     * the text cannot be read the way the database reads it. A caller that masks denied columns by
+     * name needs this, because such an object can return a column under another name.
+     */
+    public static DeclaredRelationsRead(sql: string | null | undefined, dialect: SQLScreeningDialect): DeclaredQueryRelation[] | null {
+        if (typeof sql !== 'string' || sql.trim().length === 0) {
+            return [];
+        }
+        const scan = ScanSQLForScreening(sql, dialect);
+        if (!scan.Classified) {
+            return null;
+        }
+        const found = new Set<DeclaredQueryRelation>();
+        for (let i = 0; i < scan.Tokens.length; i++) {
+            const declared = FieldSecuritySQLGate.declaredRelationAt(scan.Tokens, i);
+            if (declared) found.add(declared);
+        }
         return [...found];
     }
 
@@ -660,18 +723,66 @@ export class FieldSecuritySQLGate {
      * a schema no entity of that name lives in, or by a database, is unknown; so is a function in
      * a relation position (`FROM f(…)`).
      */
-    private static findUnknownRelation(tokens: SQLScreeningToken[], catalog: readonly EntityInfo[]): string | null {
+    private static findUnknownRelation(tokens: SQLScreeningToken[], context: FieldSecuritySQLContext): string | null {
         const procedure = tokens.find(
             (t, i) => t.Kind === 'word' && PROCEDURE_CALL_WORDS.has(t.Text.toLowerCase()) && !FieldSecuritySQLGate.isSymbol(tokens[i - 1], '.'),
         );
         if (procedure) return procedure.Text;
-        const index = FieldSecuritySQLGate.relationIndex(catalog);
+        const index = FieldSecuritySQLGate.relationIndex(context.Catalog);
         const cteNames = FieldSecuritySQLGate.cteNames(tokens);
         for (let i = 0; i < tokens.length; i++) {
             if (!FieldSecuritySQLGate.isRelationTarget(tokens, i)) continue;
-            if (!FieldSecuritySQLGate.isKnownRelation(tokens, i, index, cteNames)) return tokens[i].Text;
+            if (FieldSecuritySQLGate.isKnownRelation(tokens, i, index, cteNames)) continue;
+            if (context.AllowDeclaredRelations && FieldSecuritySQLGate.isSavedQueryOpenJson(tokens, i, context)) continue;
+            if (context.AllowDeclaredRelations && FieldSecuritySQLGate.isCheckableDeclaredRelation(tokens, i, context)) continue;
+            return tokens[i].Text;
         }
         return null;
+    }
+
+    /**
+     * SQL Server's OPENJSON expands the input value into rows. Recognize just the bare
+     * built-in in saved queries such as GetAgentRunTree. Keep scanning its argument
+     * tokens for denied fields, whole-row reads and nested relations.
+     */
+    private static isSavedQueryOpenJson(tokens: SQLScreeningToken[], i: number, context: FieldSecuritySQLContext): boolean {
+        return context.Dialect === 'sqlserver'
+            && FieldSecuritySQLGate.isWord(tokens[i], 'openjson')
+            && FieldSecuritySQLGate.isSymbol(tokens[i + 1], '(')
+            && !FieldSecuritySQLGate.isSymbol(tokens[i - 1], '.');
+    }
+
+    /**
+     * Whether the relation at `i` is a declared view or table function whose entities all exist and
+     * carry no field denial for the user. Only then is what it returns safe without reading its body.
+     */
+    private static isCheckableDeclaredRelation(tokens: SQLScreeningToken[], i: number, context: FieldSecuritySQLContext): boolean {
+        const declared = FieldSecuritySQLGate.declaredRelationAt(tokens, i);
+        if (!declared) return false;
+        const entities = FieldSecuritySQLGate.declaredRelationEntities(declared, context.Catalog);
+        return !!entities && !FieldSecuritySQLGate.UserCarriesDenials(entities, context.User);
+    }
+
+    /**
+     * The declaration of the relation whose last name part is at `i`, when it is a relation the
+     * statement reads, qualified by exactly one schema, and declared under that schema.
+     */
+    private static declaredRelationAt(tokens: SQLScreeningToken[], i: number): DeclaredQueryRelation | undefined {
+        if (!FieldSecuritySQLGate.isRelationTarget(tokens, i)) return undefined;
+        if ((i - FieldSecuritySQLGate.qualifierStart(tokens, i)) / 2 !== 1) return undefined;
+        return GetDeclaredQueryRelation(FoldIdentifier(tokens[i - 2].Text), FoldIdentifier(tokens[i].Text));
+    }
+
+    /** The catalog entities a declaration says it reads; null when one of them is not in the catalog. */
+    private static declaredRelationEntities(declared: DeclaredQueryRelation, catalog: readonly EntityInfo[]): EntityInfo[] | null {
+        const entities: EntityInfo[] = [];
+        for (const name of declared.ReadsEntities) {
+            const folded = name.trim().toLowerCase();
+            const entity = catalog.find((e) => e.Name.trim().toLowerCase() === folded);
+            if (!entity) return null;
+            entities.push(entity);
+        }
+        return entities;
     }
 
     /**
@@ -795,6 +906,7 @@ export class FieldSecuritySQLGate {
         for (let i = 0; i < analysis.Tokens.length; i++) {
             const token = analysis.Tokens[i];
             if (!FieldSecuritySQLGate.isName(token) || analysis.RelationDeclarations.has(i) || analysis.AliasDeclarations.has(i)) continue;
+            if (!FieldSecuritySQLGate.isSymbol(analysis.Tokens[i - 1], '.') && FieldSecuritySQLGate.isParameterToken(analysis, i)) continue;
             const candidates = FieldSecuritySQLGate.candidatesFor(analysis, i);
             const hit = candidates.find((d) => ReferenceMayNameField(token.Text, d.Name));
             if (hit) {
@@ -909,7 +1021,7 @@ export class FieldSecuritySQLGate {
      */
     private static relationValueConstruct(analysis: SQLReadAnalysis, i: number): string | null {
         const token = analysis.Tokens[i];
-        if (!FieldSecuritySQLGate.isName(token) || !analysis.RestrictedQualifiers.has(FoldIdentifier(token.Text))) {
+        if (!FieldSecuritySQLGate.isName(token) || FieldSecuritySQLGate.isParameterToken(analysis, i) || !analysis.RestrictedQualifiers.has(FoldIdentifier(token.Text))) {
             return null;
         }
         const next = analysis.Tokens[i + 1];
@@ -920,6 +1032,37 @@ export class FieldSecuritySQLGate {
             return null;
         }
         return `whole-row reference '${token.Text}'`;
+    }
+
+    /**
+     * True when the word token at `i` is a `@paramName` placeholder rather than a column or
+     * relation reference. On SQL Server `ScanSQLForScreening` lexes `@paramName` as a single word
+     * starting with `@` (always a T-SQL variable); on PostgreSQL `@` is the unary absolute-value
+     * operator (`@salary` evaluates `abs(salary)`), so an adjacent `'@'` symbol + word token is
+     * treated as a parameter placeholder only when `analysis.Context.ParameterNames` contains that
+     * parameter name, it is not bracketed as `[@name]`, and its surrounding characters match a
+     * standalone `@paramName` word token in `SqlTokens.Lex`.
+     */
+    private static isParameterToken(analysis: SQLReadAnalysis, i: number): boolean {
+        const tokens = analysis.Tokens;
+        const token = tokens[i];
+        if (!token || token.Kind !== 'word') return false;
+        if (token.Text.startsWith('@')) return true;
+        if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(token.Text)) return false;
+        if (!analysis.Context.ParameterNames?.has(token.Text)) return false;
+        const prev = tokens[i - 1];
+        const prev2 = tokens[i - 2];
+        const next = tokens[i + 1];
+        if (!FieldSecuritySQLGate.isSymbol(prev, '@') || prev.End !== token.Start) return false;
+        // BindExtraFilterParameters skips `[@name]`, so it never becomes a bound parameter.
+        const bracketed = FieldSecuritySQLGate.isSymbol(prev2, '[') && prev2.End === prev.Start
+            && FieldSecuritySQLGate.isSymbol(next, ']') && token.End === next.Start;
+        if (bracketed || (FieldSecuritySQLGate.isSymbol(prev2, '@') && prev2.End === prev.Start)) return false;
+        const charBeforeAt = prev.Start > 0 ? analysis.SQL[prev.Start - 1] : '';
+        if (/[A-Za-z0-9_$\u0080-\uffff@#]/.test(charBeforeAt)) return false;
+        const charAfterWord = token.End < analysis.SQL.length ? analysis.SQL[token.End] : '';
+        if (/[A-Za-z0-9_$\u0080-\uffff@#]/.test(charAfterWord)) return false;
+        return true;
     }
 
     /** Whether a token can end the left operand of a multiplication. */

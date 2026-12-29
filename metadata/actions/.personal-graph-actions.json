@@ -1,0 +1,646 @@
+[
+  {
+    "fields": {
+      "Name": "Query Personal Graph",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
+      "Description": "Queries the calling user's own Personal Context Graph (ScopeEntityID = MJ: Users, ScopeRecordID = UserID, LoadMode = OnDemand), including derived personal Inbox entity links. Enforces strict owner-only isolation and the unbypassable Entity-Layer Agent Binding Guard.",
+      "DriverClass": "Query Personal Graph",
+      "Type": "Custom",
+      "Status": "Active",
+      "IconClass": "fa-solid fa-user-lock",
+      "CategoryID": "@lookup:MJ: Action Categories.Name=Data"
+    },
+    "relatedEntities": {
+      "MJ: Action Params": [
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "Question",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "IsRequired": false,
+            "Description": "Optional natural-language query matched against the user's personal concepts."
+          },
+          "primaryKey": {
+            "ID": "395D8A9E-5B94-48F9-B41E-E65789CAB8A2"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "EntityName",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "IsRequired": false,
+            "Description": "Optional seed entity name."
+          },
+          "primaryKey": {
+            "ID": "E60E2997-4916-40E0-B312-0A6F312B76B0"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "RecordID",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "IsRequired": false,
+            "Description": "Optional seed record ID paired with EntityName."
+          },
+          "primaryKey": {
+            "ID": "4366F17F-F36A-4C59-843E-38666834811A"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "Seeds",
+            "Type": "Input",
+            "ValueType": "Simple Object",
+            "IsArray": true,
+            "IsRequired": false,
+            "Description": "Optional list of { EntityName, RecordID } seed nodes."
+          },
+          "primaryKey": {
+            "ID": "0322F686-7047-4508-A3F7-4013BADB8240"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "EdgeTypes",
+            "Type": "Input",
+            "ValueType": "Simple Object",
+            "IsArray": true,
+            "IsRequired": false,
+            "Description": "Optional list of edge type names to filter traversal."
+          },
+          "primaryKey": {
+            "ID": "077EDC55-E5C4-441F-BE52-C47635450818"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "Depth",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "IsRequired": false,
+            "DefaultValue": "2",
+            "Description": "Maximum hop depth (1 to 4)."
+          },
+          "primaryKey": {
+            "ID": "7CF3813A-CE31-41BF-80FF-0CCF4F237B7E"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "MaxNodes",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "IsRequired": false,
+            "DefaultValue": "40",
+            "Description": "Maximum nodes returned (1 to 150)."
+          },
+          "primaryKey": {
+            "ID": "56944C49-32DB-487C-AB14-5A54B65ED639"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "GraphID",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "IsRequired": false,
+            "Description": "ID of the user's Personal Context Graph."
+          },
+          "primaryKey": {
+            "ID": "830E3430-0973-4038-9FD4-508C2D68349D"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "Subgraph",
+            "Type": "Output",
+            "ValueType": "Simple Object",
+            "IsArray": false,
+            "IsRequired": false,
+            "Description": "Returned personal context subgraph."
+          },
+          "primaryKey": {
+            "ID": "76CB6C97-A53C-4512-9601-35A9E7E6E25D"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "PromptText",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "IsRequired": false,
+            "Description": "Compact Markdown summary of the personal context subgraph."
+          },
+          "primaryKey": {
+            "ID": "8F9738B2-9BF7-4102-884C-D287C5EE2D47"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "NodeCount",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "IsRequired": false,
+            "Description": "Number of visible nodes returned."
+          },
+          "primaryKey": {
+            "ID": "109B9996-2C84-4149-95CE-14833B0E64DF"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "EdgeCount",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "IsRequired": false,
+            "Description": "Number of visible edges returned."
+          },
+          "primaryKey": {
+            "ID": "94B61860-C506-428F-AE25-D2A5D9696395"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "5D733DFD-0D0C-4530-A951-75B45503017D"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Record Personal Context",
+      "Config": {
+        "sideEffectLevel": "write"
+      },
+      "Description": "Records a private personal concept and/or one-way outbound edge in the calling user's own Personal Context Graph pointing to a shared business record, org graph, or Canon concept. Never writes to shared or Canon graphs; requires explicit user write authorization when called by an AI agent.",
+      "DriverClass": "Record Personal Context",
+      "Type": "Custom",
+      "Status": "Active",
+      "IconClass": "fa-solid fa-diagram-next",
+      "CategoryID": "@lookup:MJ: Action Categories.Name=Data"
+    },
+    "relatedEntities": {
+      "MJ: Action Params": [
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "ConceptName",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "IsRequired": false,
+            "Description": "Optional personal concept or note title to create or update inside the user's Personal Graph."
+          },
+          "primaryKey": {
+            "ID": "57D4DB07-0C1A-496E-BD74-2A878AA990D7"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "ConceptDescription",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "IsRequired": false,
+            "Description": "Optional personal context description."
+          },
+          "primaryKey": {
+            "ID": "1A16897A-FE95-4343-B083-179E03A30320"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "TargetEntityName",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "IsRequired": false,
+            "Description": "Target business or Canon entity name for the outbound edge."
+          },
+          "primaryKey": {
+            "ID": "29C6645C-232E-4A6A-B4D9-E8F2597A0FB7"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "TargetRecordID",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "IsRequired": false,
+            "Description": "Target record ID for the outbound edge."
+          },
+          "primaryKey": {
+            "ID": "FD300DBE-DC18-4503-95D4-182A35D40ECD"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "EdgeTypeName",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "IsRequired": false,
+            "DefaultValue": "Mentions",
+            "Description": "Stored edge type name (defaults to Mentions)."
+          },
+          "primaryKey": {
+            "ID": "5B736A24-4EDD-4127-B249-F8420C5E036B"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "EdgeDescription",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "IsRequired": false,
+            "Description": "Optional description on the outbound personal edge."
+          },
+          "primaryKey": {
+            "ID": "CB12E168-958A-4747-B0F5-A25CBC8F0C0A"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "Weight",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "IsRequired": false,
+            "DefaultValue": "0.85",
+            "Description": "Edge weight between 0 and 1."
+          },
+          "primaryKey": {
+            "ID": "4DBEAA3A-BE44-44A0-8950-3CFB2B2BB61E"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "GraphID",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "IsRequired": false,
+            "Description": "ID of the user's Personal Context Graph."
+          },
+          "primaryKey": {
+            "ID": "4B4FC26F-6EFF-4FA9-B850-D0ADE5402209"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "ConceptID",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "IsRequired": false,
+            "Description": "Created or updated personal Graph Concept ID."
+          },
+          "primaryKey": {
+            "ID": "50711B23-FB58-43F7-8AB4-F4EDCE26506F"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "EdgeID",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "IsRequired": false,
+            "Description": "Created outbound Graph Edge ID."
+          },
+          "primaryKey": {
+            "ID": "A25D29CC-1378-43FC-ABD0-20C0B54E24D9"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "FD230474-EFE9-4BF7-9DFF-726A91D3E7D7"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Traverse User Context",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
+      "Description": "Traverses outbound from the calling user's Personal Context Graph (and derived personal Inbox links) to live RLS-verified business records and optionally joins authoritative Governed Canon definitions while strictly preserving epistemic separation.",
+      "DriverClass": "Traverse User Context",
+      "Type": "Custom",
+      "Status": "Active",
+      "IconClass": "fa-solid fa-route",
+      "CategoryID": "@lookup:MJ: Action Categories.Name=Data"
+    },
+    "relatedEntities": {
+      "MJ: Action Params": [
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "InboxThreadID",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "IsRequired": false,
+            "Description": "Optional MJ: Inbox Threads ID to seed the traversal."
+          },
+          "primaryKey": {
+            "ID": "4595BEF6-95D0-474D-9FF4-4DA22A8EB725"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "EntityName",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "IsRequired": false,
+            "Description": "Optional seed entity name."
+          },
+          "primaryKey": {
+            "ID": "35E083FE-6524-4C53-B8DC-D288D226D879"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "RecordID",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "IsRequired": false,
+            "Description": "Optional seed record ID."
+          },
+          "primaryKey": {
+            "ID": "28525ADB-6BD2-4D9A-9659-2C18695FF8CE"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "Seeds",
+            "Type": "Input",
+            "ValueType": "Simple Object",
+            "IsArray": true,
+            "IsRequired": false,
+            "Description": "Optional seed nodes array."
+          },
+          "primaryKey": {
+            "ID": "CF6BD52C-6543-43F4-A73F-344FB977F5E7"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "IncludeCanon",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "IsRequired": false,
+            "DefaultValue": "true",
+            "Description": "Whether to also join matching authoritative Governed Canon concepts."
+          },
+          "primaryKey": {
+            "ID": "F6DB362F-A2A8-4361-8710-74B3ED636AC0"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "AsOfDate",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "IsRequired": false,
+            "Description": "Optional effective date ISO timestamp for Canon resolution."
+          },
+          "primaryKey": {
+            "ID": "326B66F9-C5E4-48BB-BD5A-8573BE18858F"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "Depth",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "IsRequired": false,
+            "DefaultValue": "2",
+            "Description": "Maximum hop depth (1 to 4)."
+          },
+          "primaryKey": {
+            "ID": "868DCADD-2A95-4C80-8B9C-974FB1C7CB4B"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "MaxNodes",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "IsRequired": false,
+            "DefaultValue": "40",
+            "Description": "Maximum nodes returned."
+          },
+          "primaryKey": {
+            "ID": "DB9AF7D7-BBF1-45DC-A927-1E73E01EEEB8"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "GraphID",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "IsRequired": false,
+            "Description": "ID of the user's Personal Context Graph."
+          },
+          "primaryKey": {
+            "ID": "95902FF7-ADA1-41A0-B323-D49274ABC42E"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "PersonalSubgraph",
+            "Type": "Output",
+            "ValueType": "Simple Object",
+            "IsArray": false,
+            "IsRequired": false,
+            "Description": "Outbound Personal Context Graph subgraph."
+          },
+          "primaryKey": {
+            "ID": "F2AF1771-CA56-47BD-9164-95E65CC9CF5E"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "CanonSubgraphs",
+            "Type": "Output",
+            "ValueType": "Simple Object",
+            "IsArray": true,
+            "IsRequired": false,
+            "Description": "Authoritative Governed Canon subgraphs joined on discovered business entities."
+          },
+          "primaryKey": {
+            "ID": "45361A6A-807A-4118-951B-D7B42B74A1E7"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "PromptText",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "IsRequired": false,
+            "Description": "Epistemically separated Markdown context block."
+          },
+          "primaryKey": {
+            "ID": "894F09FE-0D1E-4C10-B598-19272E851402"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "NodeCount",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "IsRequired": false,
+            "Description": "Total visible nodes returned."
+          },
+          "primaryKey": {
+            "ID": "080F9494-A47B-452F-8033-E981801ABFFE"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "EdgeCount",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "IsRequired": false,
+            "Description": "Total visible edges returned."
+          },
+          "primaryKey": {
+            "ID": "F6206708-8179-41CF-8925-DBDE23EDEB0E"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "Question",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "IsRequired": false,
+            "Description": "Optional natural-language question used to seed Personal Context and evaluate governed Canon answerability."
+          },
+          "primaryKey": {
+            "ID": "A14C6C62-7A93-4F2B-9E88-7C1D0A5E2B11"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "AudienceReaders",
+            "Type": "Input",
+            "ValueType": "Simple Object",
+            "IsArray": true,
+            "IsRequired": false,
+            "Description": "Optional array of UserInfo audience principals whose visibility ceiling constrains traversal and Canon retrieval."
+          },
+          "primaryKey": {
+            "ID": "B25D7D73-8BA4-403C-AF99-8D2E1B6F3C22"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "CanonConflicts",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": true,
+            "IsRequired": false,
+            "Description": "Explicit list of governed Canon contradictions or supersessions discovered during traversal."
+          },
+          "primaryKey": {
+            "ID": "C36E8E84-9CB5-414D-B0AA-9E3F2C704D33"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "CanonGaps",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": true,
+            "IsRequired": false,
+            "Description": "Explicit list of Canon coverage gaps, unknown/ambiguous terms, or unavailability reasons."
+          },
+          "primaryKey": {
+            "ID": "D47F9F95-ADC6-425E-C1BB-AF403D815E44"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "CanonAnswerability",
+            "Type": "Output",
+            "ValueType": "Simple Object",
+            "IsArray": true,
+            "IsRequired": false,
+            "Description": "Per-graph governed CanonAnswerability telemetry returned by Get Graph Context."
+          },
+          "primaryKey": {
+            "ID": "E580A0A6-BED7-436F-D2CC-B0514E926F55"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "7611A8C2-C350-40CF-886E-E361F4EA24AE"
+    }
+  }
+]

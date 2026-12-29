@@ -219,6 +219,7 @@ The L3 building blocks:
 
 - **Forms as tabs.** Explorer opens any form from the forms architecture (L2, above) as a workspace tab, with record navigation and deep links. The form itself is not Explorer code.
 - **Resources and dashboards.** Extend `BaseResourceComponent` or `BaseDashboard`, register with `@RegisterClass`, and wire them into an Application's nav items through metadata. Call `NotifyLoadComplete()`, which `BaseDashboard` does for you. Round-trip URL state through `UpdateQueryParams` and `OnQueryParamsChanged`.
+- **Composable dashboard parts.** Build reusable cards and widgets as L2 `BaseDashboardPart` components (reading data via `ProviderToUse` and emitting `NavigationRequested` / `PartEvent` rather than routing) and register them in `MJ: Components` (`ExecutionMode = 'Compiled'`, `DriverClass = '...'`) under `metadata/applications/` `relatedEntities["MJ: Components"]`. They appear automatically under your app's pill in the Unified Part Gallery and run on both **Card Grid** (Home / executive Bento dashboards) and **Golden Layout** (tabbed analytical workspaces) inside `<mj-dashboard-viewer>`, with unified `<mj-dashboard-part-dialog>` configuration and `<mj-dashboard-properties-dialog>` event wiring.
 - **Page chrome.** Use `<mj-page-layout>`, `<mj-page-header>` and `<mj-page-body>`, and `mj-left-nav` inside an app. Don't roll bespoke headers.
 - **Agent-awareness.** Every dashboard tells the platform's agents what it is showing with `SetAgentContext` and `SetAgentClientTools`. That is how an MJ screen becomes something an AI assistant can see and act on, for free.
 
@@ -469,3 +470,18 @@ The rules above without the argument. Treat each one as a hard constraint.
 21. Search for an existing widget, panel slot or engine **before** generating a new one. Regenerating a one-off is the failure this framework exists to prevent.
 22. If Explorer or a shared widget falls short, propose an improvement to the shell or the library. Don't fork around it.
 23. Run `mj standards check` and `npm run check:ui` before declaring UI work done.
+
+---
+
+## Related Guides & Package References
+
+- [UI Layering Guide](UI_LAYERING_GUIDE.md) — L0 → L1 → L2 → L3 dependency boundaries for every MJ UI package
+- [App Color Architecture](APP_COLOR_ARCHITECTURE.md) — Semantic `--mj-*` design tokens and dark mode rules
+- [Agent-Aware UI Guide](AGENT_AWARE_UI_GUIDE.md) — Wiring client tools so AI agents can drive Explorer surfaces safely
+- [Optimistic UI Save Pattern](OPTIMISTIC_UI_SAVE_PATTERN.md) — Instant UI feedback for entity saves
+- [Angular Testing Guide](ANGULAR_TESTING_GUIDE.md) — DOM/unit testing standards and CI coverage gates
+- [Dashboard Best Practices](DASHBOARD_BEST_PRACTICES.md) — Building L3 Explorer dashboards and resource components
+- [Navigation and Routing Guide](NAVIGATION_AND_ROUTING_GUIDE.md) — `NavigationService` and query-param round-trips
+- [`packages/Angular/CLAUDE.md`](../packages/Angular/CLAUDE.md) — Angular monorepo conventions
+- [`packages/Angular/Generic/ui-components/README.md`](../packages/Angular/Generic/ui-components/README.md) — Shared widgets and button/panel primitives
+- [`packages/Angular/Generic/shared/THEMING.md`](../packages/Angular/Generic/shared/THEMING.md) — ThemeService and design tokens

@@ -26,9 +26,10 @@
  * .it-decisions-switch-agents.json), referenced read-only. Every agent run, step, prompt run and action
  * log the bundle creates is deleted in Teardown, children first.
  */
+import { CALIBRATED_DECISION_PROMPT_NAME } from '@memberjunction/ai-core-plus';
 import { randomUUID } from 'node:crypto';
 import { RunView, type IMetadataProvider, type UserInfo } from '@memberjunction/core';
-import { EscapeSQLString, UUIDsEqual } from '@memberjunction/global';
+import { EscapeSQLString, UUIDSet, UUIDsEqual } from '@memberjunction/global';
 import { AIEngine } from '@memberjunction/aiengine';
 import { MemoryManagerAgent, type FlowAgentExecuteParams } from '@memberjunction/ai-agents';
 import type {
@@ -56,6 +57,8 @@ const AGENT_NAMES = {
 } as const;
 
 const DEFAULT_DECISION_PROMPT = 'Default Decision';
+// Discovery and the memory note gate ask the calibrated prompt, so runs of either count.
+const DECISION_PROMPTS = [DEFAULT_DECISION_PROMPT, CALIBRATED_DECISION_PROMPT_NAME];
 
 /**
  * Every chat driver class a candidate for the seeded prompt's model could resolve to: the binding's
@@ -130,7 +133,7 @@ interface SwitchAgents {
 
 interface SwitchFixture {
     Agents: SwitchAgents;
-    DefaultDecisionPromptID: string;
+    DecisionPromptIDs: string[];
     Llm: TestLLM;
     Decider: ScriptedDecision;
     Restores: Array<() => void>;
@@ -218,12 +221,17 @@ async function firstPromptText(provider: IMetadataProvider, user: UserInfo, step
     return DecodeMessages(row.Messages).map(m => m.content).join('\n');
 }
 
-/** How many Default Decision prompt runs name this agent: the before/after count says whether a run asked. */
+/** A filter for the runs of either decision prompt. */
+function decisionPromptFilter(ids: string[]): string {
+    return `PromptID IN (${ids.map(id => `'${EscapeSQLString(id)}'`).join(', ')})`;
+}
+
+/** How many decision prompt runs name this agent: the before/after count says whether a run asked. */
 async function countDecisionPromptRuns(ctx: IntegrationCheckContext, agentId: string): Promise<number> {
     const f = requireFixture();
     const result = await RunView.FromMetadataProvider(ctx.Provider).RunView<{ ID: string }>({
         EntityName: 'MJ: AI Prompt Runs',
-        ExtraFilter: `PromptID='${EscapeSQLString(f.DefaultDecisionPromptID)}' AND AgentID='${EscapeSQLString(agentId)}'`,
+        ExtraFilter: `${decisionPromptFilter(f.DecisionPromptIDs)} AND AgentID='${EscapeSQLString(agentId)}'`,
         Fields: ['ID'],
         ResultType: 'simple',
         BypassCache: true,
@@ -380,11 +388,12 @@ async function assertAsked(
     AssertEqual(names.join(' | '), [...expected].sort().join(' | '), `${label}: Decision steps`);
     AssertEqual(obs.DecisionCalls, expected.length, `${label}: decision calls`);
     AssertEqual(obs.NewDecisionPromptRuns, expected.length, `${label}: new Default Decision prompt runs for the agent`);
+    const decisionPrompts = new UUIDSet(f.DecisionPromptIDs);
     for (const step of decisionSteps) {
         AssertEqual(step.Status, 'Completed', `${label}: status of the '${step.StepName}' step`);
         Assert(!!step.TargetLogID, `${label}: the '${step.StepName}' step links no prompt run`);
         const [run] = await readPromptRuns(ctx.Provider, ctx.User, `ID='${EscapeSQLString(step.TargetLogID!)}'`);
-        Assert(!!run && UUIDsEqual(run.PromptID, f.DefaultDecisionPromptID) && UUIDsEqual(run.AgentID ?? '', agent.ID),
+        Assert(!!run && decisionPrompts.Has(run.PromptID) && UUIDsEqual(run.AgentID ?? '', agent.ID),
             `${label}: the '${step.StepName}' step's prompt run is not a Default Decision run for ${agent.Name}`);
     }
 }
@@ -477,7 +486,7 @@ async function runMemoryGate(ctx: IntegrationCheckContext, data: Record<string, 
     const kept = await probe.RunGate(notes, [thread], ctx.User);
     await Settle(SETTLE_MS);
     const promptRuns = await readPromptRuns(ctx.Provider, ctx.User,
-        `PromptID='${EscapeSQLString(f.DefaultDecisionPromptID)}' AND Messages LIKE '%${EscapeSQLString(marker)}%'`);
+        `${decisionPromptFilter(f.DecisionPromptIDs)} AND Messages LIKE '%${EscapeSQLString(marker)}%'`);
     f.PromptRunIDs.push(...promptRuns.map(r => r.ID));
     return { GateFlag: probe.EnableDecisionGate, Kept: kept.map(n => n.content), DecisionCalls: f.Decider.Calls.length, PromptRuns: promptRuns };
 }
@@ -521,7 +530,7 @@ export const AgentDecisionsSwitchChecks: NamedCheck[] = [
             AssertEqual(entry.default, false, 'decisionsEnabled schema default');
 
             const { Agents } = requireFixture();
-            for (const agent of [Agents.Default, Agents.SubFlags, Agents.MemoryManager]) {
+            for (const agent of [Agents.Default, Agents.SubFlags]) {
                 Assert(!('decisionsEnabled' in agentParams(agent)), `${agent.Name} must not set decisionsEnabled: its checks test the default`);
             }
             const subFlags = agentParams(Agents.SubFlags);
@@ -531,7 +540,9 @@ export const AgentDecisionsSwitchChecks: NamedCheck[] = [
             const explicitFields = subFlags.includeResponseTypeDefinition;
             Assert(isRecord(explicitFields) && explicitFields.decisions === true && explicitFields.finishIf === true,
                 `${Agents.SubFlags.Name}: includeResponseTypeDefinition must set decisions and finishIf to true explicitly`);
-            AssertEqual(agentParams(Agents.Enabled).decisionsEnabled, true, `${Agents.Enabled.Name}: decisionsEnabled`);
+            for (const agent of [Agents.Enabled, Agents.MemoryManager]) {
+                AssertEqual(agentParams(agent).decisionsEnabled, true, `${agent.Name}: decisionsEnabled`);
+            }
         },
     },
     {
@@ -606,19 +617,19 @@ export const AgentDecisionsSwitchChecks: NamedCheck[] = [
     },
     {
         Id: 'agent-decisions-switch.DS8',
-        Name: "DS8: the Memory Manager's note gate asks nothing with enableDecisionGate on and the switch off, and asks once with the switch on for the run",
+        Name: "DS8: the Memory Manager's note gate asks once with its shipped decisionsEnabled true, and asks nothing when the per-run override turns the switch off",
         Fn: async (ctx: IntegrationCheckContext): Promise<void> => {
-            const off = await runMemoryGate(ctx, { enableDecisionGate: true });
+            const on = await runMemoryGate(ctx, { enableDecisionGate: true });
+            AssertEqual(on.GateFlag, true, 'DS8 on: the run kept the gate flag on');
+            AssertEqual(on.DecisionCalls, 1, 'DS8 on: decision calls');
+            AssertEqual(on.PromptRuns.length, 1, 'DS8 on: Default Decision prompt runs about the notes');
+            AssertEqual(on.PromptRuns[0].Success, true, 'DS8 on: the decision prompt run succeeded');
+
+            const off = await runMemoryGate(ctx, { enableDecisionGate: true, __agentTypePromptParams: { decisionsEnabled: false } });
             AssertEqual(off.GateFlag, true, 'DS8 off: the run turned the gate flag on');
             AssertEqual(off.DecisionCalls, 0, 'DS8 off: decision calls');
             AssertEqual(off.PromptRuns.length, 0, 'DS8 off: Default Decision prompt runs about the notes');
             AssertEqual(off.Kept.length, 1, 'DS8 off: the confidence filter keeps only the confident note');
-
-            const on = await runMemoryGate(ctx, { enableDecisionGate: true, __agentTypePromptParams: { decisionsEnabled: true } });
-            AssertEqual(on.GateFlag, true, 'DS8 on: the run turned the gate flag on');
-            AssertEqual(on.DecisionCalls, 1, 'DS8 on: decision calls');
-            AssertEqual(on.PromptRuns.length, 1, 'DS8 on: Default Decision prompt runs about the notes');
-            AssertEqual(on.PromptRuns[0].Success, true, 'DS8 on: the decision prompt run succeeded');
         },
     },
     {
@@ -663,16 +674,19 @@ for (const check of AgentDecisionsSwitchChecks) {
 IntegrationCheckRegistry.Instance.RegisterLifecycle('agent-decisions-switch', {
     Setup: async (ctx: IntegrationCheckContext): Promise<void> => {
         await AIEngine.Instance.Config(false, ctx.User);
-        const prompt = AIEngine.Instance.Prompts.find(p => p.Name === DEFAULT_DECISION_PROMPT);
-        if (!prompt) {
-            throw new Error(`The '${DEFAULT_DECISION_PROMPT}' prompt is not in this database: sync the metadata (mj sync push --dir=metadata)`);
-        }
+        const decisionPromptIDs = DECISION_PROMPTS.map(name => {
+            const prompt = AIEngine.Instance.Prompts.find(p => p.Name === name);
+            if (!prompt) {
+                throw new Error(`The '${name}' prompt is not in this database: sync the metadata (mj sync push --dir=metadata)`);
+            }
+            return prompt.ID;
+        });
         const llm = new TestLLM();
         const decider = new ScriptedDecision();
         decider.Arm();
         switchFixture = {
             Agents: loadAgents(),
-            DefaultDecisionPromptID: prompt.ID,
+            DecisionPromptIDs: decisionPromptIDs,
             Llm: llm,
             Decider: decider,
             Restores: [RegisterTestLLM(llm, [...CHAT_DRIVER_CLASSES]), RegisterScriptedDecision(decider, SCRIPTED_DECISION_DRIVER_CLASSES)],

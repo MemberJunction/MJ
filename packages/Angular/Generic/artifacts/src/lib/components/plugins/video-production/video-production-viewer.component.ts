@@ -1,22 +1,33 @@
-import { Component, Input, OnChanges, OnInit, SimpleChanges, Type } from '@angular/core';
+import { ChangeDetectorRef, Component, EventEmitter, Input, OnInit, Output, Type, inject } from '@angular/core';
 import { DataSnapshot, LogError } from '@memberjunction/core';
-import { BrandKitEngine } from '@memberjunction/core-entities';
+import { BrandKitEngine, MJArtifactVersionEntity } from '@memberjunction/core-entities';
 import { RegisterClass, UUIDsEqual } from '@memberjunction/global';
 import { MediaTrack } from '@memberjunction/ng-media-player';
 import {
   DescribeGeneratedAssets,
   FormatAsOfCardText,
+  MediaProjectSpecToVideoGenerationSpec,
   type VideoCompositionSource,
   type VideoFormat,
   type VideoGenerationSpec,
   type VideoRenderedFormatOutput,
 } from '@memberjunction/video-studio-core';
+import type { MediaProjectSpec, VideoMediaProjectSpec } from '@memberjunction/artifacts-core';
 import { IArtifactPreviewComponent } from '../../../interfaces/artifact-viewer-plugin.interface';
 import {
+  ArtifactNavigationAnchor,
+  ArtifactSelectionAnchor,
   ArtifactViewerTab,
+  ArtifactViewerViewMode,
   BaseArtifactViewerPluginComponent,
+  NavigationRequest,
 } from '../../base-artifact-viewer.component';
 import { VideoProductionArtifactPreviewComponent } from '../../previews/video-production-artifact-preview.component';
+import {
+  type MediaStudioGenerationRequestEvent,
+  type MediaStudioOpenInStudioEvent,
+  type MediaStudioPublishResult,
+} from '../media-studio/media-studio.types';
 import { type VideoBeatStripItem } from './video-beat-strip.component';
 import {
   BuildBriefMarkdown,
@@ -45,8 +56,10 @@ const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{
 @RegisterClass(BaseArtifactViewerPluginComponent, 'VideoProductionViewerPlugin')
 export class VideoProductionViewerComponent
   extends BaseArtifactViewerPluginComponent
-  implements OnInit, OnChanges
+  implements OnInit
 {
+  private readonly cdr = inject(ChangeDetectorRef);
+
   public static readonly PreviewComponentType: Type<IArtifactPreviewComponent> =
     VideoProductionArtifactPreviewComponent;
 
@@ -58,7 +71,16 @@ export class VideoProductionViewerComponent
    * Optional pre-resolved brand kit display name provided by a host surface.
    */
   @Input() BrandKitName: string | null = null;
+  @Input() ArtifactTypeName: string | null = 'Video Production';
+  @Input() ShowOpenInStudioButton = true;
+  @Input() CanRunGeneration: boolean | null = null;
 
+  @Output() Published = new EventEmitter<MediaStudioPublishResult>();
+  @Output() GenerationRequested = new EventEmitter<MediaStudioGenerationRequestEvent>();
+
+  public override navigationRequest = new EventEmitter<NavigationRequest>();
+
+  public IsUnifiedMediaSpec = false;
   public Spec: VideoGenerationSpec | null = null;
   public AvailableFormats: VideoFormat[] = [];
   public SelectedFormat: VideoFormat = '16:9';
@@ -68,6 +90,10 @@ export class VideoProductionViewerComponent
   private cachedAsOfInput: string | undefined = undefined;
   private cachedAsOfText = '';
 
+  public override get SupportsInlineEdit(): boolean {
+    return this.IsUnifiedMediaSpec;
+  }
+
   public override get hasDisplayContent(): boolean {
     return true;
   }
@@ -76,10 +102,35 @@ export class VideoProductionViewerComponent
     this.parseSpec();
   }
 
-  ngOnChanges(changes: SimpleChanges): void {
-    if (changes['artifactVersion'] && !changes['artifactVersion'].firstChange) {
+  protected override onArtifactVersionChanged(
+    _previous: MJArtifactVersionEntity | undefined,
+    _current: MJArtifactVersionEntity,
+    isFirstChange: boolean,
+  ): void {
+    if (!isFirstChange) {
       this.parseSpec();
+      this.cdr.markForCheck();
     }
+  }
+
+  protected override onViewerViewModeChanged(_mode: ArtifactViewerViewMode): void {
+    this.cdr.markForCheck();
+  }
+
+  protected override onNavigationAnchorChanged(_anchor: ArtifactNavigationAnchor): void {
+    this.cdr.markForCheck();
+  }
+
+  public OnStudioSelectionChanged(anchor: ArtifactSelectionAnchor): void {
+    this.SelectionChanged.emit(anchor);
+  }
+
+  public OnOpenInVideoStudio(event: MediaStudioOpenInStudioEvent): void {
+    this.navigationRequest.emit({
+      appName: 'Video Studio',
+      navItemName: 'Productions',
+      queryParams: { production: event.ArtifactID },
+    });
   }
 
   public get Title(): string {
@@ -206,6 +257,29 @@ export class VideoProductionViewerComponent
       return 'Sidecar captions';
     }
     return null;
+  }
+
+  public get CaptionsFileID(): string | null {
+    const rawCaptions = this.Spec?.Audio?.Captions;
+    const mode = typeof rawCaptions === 'string' ? rawCaptions.trim().toLowerCase() : undefined;
+    if (mode === 'none') {
+      return null;
+    }
+    const raw = this.cleanStatValue(this.Spec?.Output?.CaptionsFileID);
+    if (!raw || raw.toLowerCase().startsWith('inline:')) {
+      return null;
+    }
+    return raw;
+  }
+
+  public get CaptionsLang(): string {
+    return this.cleanStatValue(this.Spec?.Film?.Language) ?? 'en';
+  }
+
+  public get CaptionsDefault(): boolean {
+    const rawCaptions = this.Spec?.Audio?.Captions;
+    const mode = typeof rawCaptions === 'string' ? rawCaptions.trim().toLowerCase() : undefined;
+    return mode !== 'burned' && mode !== 'none';
   }
 
   public get SoundSummaryText(): string | null {
@@ -384,7 +458,7 @@ export class VideoProductionViewerComponent
     return snap;
   }
 
-  private cleanStatValue(value: unknown): string | null {
+  private cleanStatValue(value: string | number | boolean | object | null | undefined): string | null {
     if (typeof value !== 'string') {
       return null;
     }
@@ -425,6 +499,7 @@ export class VideoProductionViewerComponent
   }
 
   private parseSpec(): void {
+    this.IsUnifiedMediaSpec = false;
     this.Spec = null;
     this.AvailableFormats = [];
     this.InlineTracks = [];
@@ -436,15 +511,37 @@ export class VideoProductionViewerComponent
       return;
     }
 
-    const parsed = this.parseJsonContent<VideoGenerationSpec>();
+    const rawParsed = this.parseJsonContent<VideoGenerationSpec | MediaProjectSpec>();
+    if (!rawParsed || typeof rawParsed !== 'object' || Array.isArray(rawParsed)) {
+      return;
+    }
+
+    let parsed: VideoGenerationSpec | null = null;
     if (
-      !parsed ||
-      typeof parsed !== 'object' ||
-      Array.isArray(parsed) ||
-      !parsed.Film ||
-      typeof parsed.Film !== 'object' ||
-      !parsed.Status
+      'MediaKind' in rawParsed &&
+      (rawParsed.MediaKind === 'video' ||
+        rawParsed.MediaKind === 'image' ||
+        rawParsed.MediaKind === 'audio')
     ) {
+      this.IsUnifiedMediaSpec = true;
+      if (rawParsed.MediaKind === 'video' && 'Video' in rawParsed) {
+        try {
+          parsed = MediaProjectSpecToVideoGenerationSpec(rawParsed as VideoMediaProjectSpec);
+        } catch {
+          parsed = null;
+        }
+      }
+    } else if (
+      'Film' in rawParsed &&
+      rawParsed.Film &&
+      typeof rawParsed.Film === 'object' &&
+      'Status' in rawParsed &&
+      Boolean(rawParsed.Status)
+    ) {
+      parsed = rawParsed as VideoGenerationSpec;
+    }
+
+    if (!parsed) {
       return;
     }
 

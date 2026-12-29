@@ -1,7 +1,8 @@
 import { Component, Input, Output, EventEmitter, OnInit, OnDestroy, AfterViewInit, ChangeDetectorRef, ChangeDetectionStrategy, ElementRef, ViewChild, HostListener } from '@angular/core';
-import { BaseApplication, DynamicNavItem, NavItem, WorkspaceStateManager, WorkspaceConfiguration } from '@memberjunction/ng-base-application';
+import { BaseApplication, DynamicNavItem, NavItem, WorkspaceStateManager, WorkspaceConfiguration, WorkspaceTab } from '@memberjunction/ng-base-application';
 import { SharedService } from '@memberjunction/ng-shared';
 import { Subject, takeUntil } from 'rxjs';
+import { IsNavItemActiveForTab } from './nav-item-active';
 
 /**
  * Event emitted when a nav item is clicked
@@ -474,35 +475,8 @@ export class AppNavComponent implements OnInit, OnDestroy, AfterViewInit {
   /**
    * Compute if nav item is active based on active tab
    */
-  private computeIsActive(item: NavItem, activeTab: any): boolean {
-    // Check if nav item has a custom matching function (for dynamic items)
-    const dynamicItem = item as NavItem & { isActiveMatch?: (tab: unknown) => boolean };
-    if (dynamicItem.isActiveMatch && typeof dynamicItem.isActiveMatch === 'function') {
-      return dynamicItem.isActiveMatch(activeTab);
-    }
-
-    const config = activeTab.configuration || {};
-
-    // Match by DriverClass (most reliable for Custom resource types — always set correctly)
-    if (item.DriverClass && (config['driverClass'] === item.DriverClass || config['resourceTypeDriverClass'] === item.DriverClass)) {
-      return true;
-    }
-
-    // Match by navItemName from config (reliable — set when nav item opens)
-    if (config['navItemName'] && config['navItemName'] === item.Label) {
-      return true;
-    }
-
-    // Match by route (for route-based nav items)
-    if (item.Route && config['route'] === item.Route) {
-      return true;
-    }
-
-    // NOTE: We intentionally do NOT match by activeTab.title here.
-    // Tab titles can be stale (updated asynchronously by DisplayNameChangedEvent
-    // from cached components) and cause double-matches where two nav items
-    // both appear active. DriverClass and navItemName are sufficient.
-    return false;
+  private computeIsActive(item: NavItem, activeTab: WorkspaceTab): boolean {
+    return IsNavItemActiveForTab(item, activeTab);
   }
 
   /**

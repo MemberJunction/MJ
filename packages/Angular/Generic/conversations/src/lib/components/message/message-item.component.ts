@@ -10,13 +10,20 @@ import {
   OnChanges,
   SimpleChanges,
   DoCheck,
-  TemplateRef
+  Optional,
+  TemplateRef,
+  ViewChild,
+  ElementRef
 } from '@angular/core';
-import { MJConversationDetailEntity, MJConversationEntity, MJArtifactEntity, MJArtifactVersionEntity, MJTaskEntity, RatingJSON, UserInfoEngine } from '@memberjunction/core-entities';
+import { MJConversationDetailEntity, MJConversationEntity, MJArtifactEntity, MJArtifactVersionEntity, MJTaskEntity, MJAISkillEntity, RatingJSON, UserInfoEngine } from '@memberjunction/core-entities';
 import { UserInfo, RunView, CompositeKey, KeyValuePair } from '@memberjunction/core';
-import { BaseAngularComponent } from '@memberjunction/ng-base-types';
+import { BaseAngularComponent, HasActionableCommandRenderer } from '@memberjunction/ng-base-types';
+import type { BindingRequestCardModel } from '@memberjunction/connected-accounts-core';
+import type { ActionableCommandContinueEvent, ActionableCommandManageDrawerEvent } from './actionable-command-host.component';
 import { AIEngineBase } from '@memberjunction/ai-engine-base';
-import { AgentResponseForm, FormQuestion, ChoiceQuestionType, ActionableCommand, AutomaticCommand, ConversationUtility, MJAIAgentRunEntityExtended } from '@memberjunction/ai-core-plus';
+import { AgentResponseForm, FormQuestion, ChoiceQuestionType, ActionableCommand, AutomaticCommand, OpenResourceCommand, ConversationUtility, IsApprovalResponseForm, MJAIAgentRunEntityExtended, GetCachedMessageCitations, type FormResponseContent, type MessageCitation, type MentionContent } from '@memberjunction/ai-core-plus';
+import type { AgentApprovalCardResult } from './agent-approval-card.component';
+import type { IMJChatCitedSourcesContext, MJChatCitationTransform } from '../slots/slot-interfaces';
 import { FormResponseUtils } from '@memberjunction/ng-forms';
 import { MentionParserService } from '../../services/mention-parser.service';
 import { FormatAgentFailureForDisplay } from '../../utils/agent-failure-display';
@@ -25,23 +32,32 @@ import { PlanModePreference } from '../../utils/plan-mode-preference';
 import { MarkdownService, type ImageClickedEventArgs } from '@memberjunction/ng-markdown';
 import { MentionAutocompleteService } from '../../services/mention-autocomplete.service';
 import { UICommandHandlerService } from '../../services/ui-command-handler.service';
+import type { ActionableCommandExecutionState } from './actionable-commands.component';
 import { ConversationAgentService } from '../../services/conversation-agent.service';
 import {
   BeforeResponseFormSubmittedEventArgs,
   AfterResponseFormSubmittedEventArgs,
   BeforeStopClickedEventArgs,
 } from '../../events/chat-events';
-import { ExcludeByUUIDs, UUIDsEqual, UUIDSet } from '@memberjunction/global';
+import { ExcludeByUUIDs, IsValidUUID, UUIDsEqual, UUIDSet } from '@memberjunction/global';
 import { Subscription } from 'rxjs';
 import { ConversationsRuntime } from '@memberjunction/conversations-runtime';
+import { ResolveSkillChipColors } from '@memberjunction/ng-composer';
 import { BadgeTextForAttachment } from '../../util/attachment-badge';
 import { EMPTY_FORK_CHIPS, ForkChipAriaLabel, ForkChipIcon, ForkChipOpenRequestOf, type ForkChipOpenRequest, type MessageForkChip } from '../../utils/conversation-forks';
+import { ResolveMessageSourceBadge, type MessageSourceBadge } from '../../utils/home-thread-filters';
 import { MJNotificationService } from '@memberjunction/ng-notifications';
 import {
   AgentAccentVar,
   type MessageHandoffInfo,
   type MessageHandedOffFromInfo,
 } from './agent-handoff-card.component';
+import { AgentPreviewPopoverService } from '../agent/agent-preview-popover.service';
+import {
+  AGENT_PREVIEW_FOCUS_OPEN_DELAY_MS,
+  AGENT_PREVIEW_HOVER_OPEN_DELAY_MS,
+  type AgentPreviewActionEvent,
+} from '../agent/agent-preview-popover.model';
 
 /** How a saved edit of a message is applied: as a new fork, in place with a rerun of its turn, or in place only. */
 export type MessageEditMode = 'Fork' | 'Resend' | 'Save';
@@ -126,6 +142,74 @@ export interface MessagePendingArtifactRef {
   visibility: string;
 }
 
+const ARTIFACT_RESOURCE_TYPES = new Set(['artifact', 'file']);
+const FALLBACK_ARTIFACT_RESOURCE_TYPES = new Set(['report', 'dashboard']);
+
+function matchesAttachedArtifactTarget(
+  rawResourceId: string | undefined,
+  artifacts: readonly MessageArtifactRef[],
+  pendingArtifacts: readonly MessagePendingArtifactRef[],
+  suppressNonUuidPlaceholder: boolean
+): boolean {
+  const trimmed = rawResourceId?.trim();
+  if (!trimmed) {
+    return true;
+  }
+  const normalizedName = trimmed.toLowerCase();
+  for (const ref of artifacts) {
+    if (
+      UUIDsEqual(ref.artifact.ID, trimmed) ||
+      UUIDsEqual(ref.version.ID, trimmed) ||
+      ref.artifact.Name?.trim().toLowerCase() === normalizedName ||
+      ref.version.Name?.trim().toLowerCase() === normalizedName
+    ) {
+      return true;
+    }
+  }
+  for (const pending of pendingArtifacts) {
+    if (
+      UUIDsEqual(pending.artifactId, trimmed) ||
+      pending.artifactName?.trim().toLowerCase() === normalizedName
+    ) {
+      return true;
+    }
+  }
+  return suppressNonUuidPlaceholder && !IsValidUUID(trimmed);
+}
+
+/**
+ * Filters out redundant `open:resource` actionable commands when the message already displays
+ * inline artifact card(s), preventing duplicate "Open Document" buttons underneath artifact cards
+ * while keeping valid navigation links to real dashboards, queries, views, records, and external URLs.
+ */
+export function FilterRedundantArtifactCommands(
+  commands: readonly ActionableCommand[],
+  artifacts: readonly MessageArtifactRef[],
+  pendingArtifacts: readonly MessagePendingArtifactRef[] = []
+): ActionableCommand[] {
+  if (commands.length === 0) {
+    return [];
+  }
+  const hasAttachedArtifacts = artifacts.length > 0 || pendingArtifacts.length > 0;
+  if (!hasAttachedArtifacts) {
+    return commands.slice();
+  }
+  return commands.filter((cmd) => {
+    if (cmd.type !== 'open:resource') {
+      return true;
+    }
+    const resourceCmd = cmd as OpenResourceCommand;
+    const rt = (resourceCmd.resourceType ?? '').trim().toLowerCase();
+    if (ARTIFACT_RESOURCE_TYPES.has(rt)) {
+      return !matchesAttachedArtifactTarget(resourceCmd.resourceId, artifacts, pendingArtifacts, true);
+    }
+    if (FALLBACK_ARTIFACT_RESOURCE_TYPES.has(rt)) {
+      return !matchesAttachedArtifactTarget(resourceCmd.resourceId, artifacts, pendingArtifacts, false);
+    }
+    return true;
+  });
+}
+
 /** Shared empty result so the placeholder getter allocates nothing once loading has finished. */
 const NO_PENDING_ARTIFACTS: readonly MessagePendingArtifactRef[] = Object.freeze([]);
 
@@ -139,6 +223,7 @@ const NO_PENDING_ARTIFACTS: readonly MessagePendingArtifactRef[] = Object.freeze
   selector: 'mj-conversation-message-item',
   templateUrl: './message-item.component.html',
   styleUrls: [
+    './message-row.css',
     './message-item.component.css',
     '../../styles/custom-agent-icons.css'
   ]
@@ -416,6 +501,39 @@ export class MessageItemComponent extends BaseAngularComponent implements OnInit
   public get isLastMessage(): boolean {
     return this.IsLastMessage;
   } // Whether this is the last message in the conversation
+
+  /**
+   * True when this is the most recent message in the timeline (or standalone usage).
+   * Defaults to true so standalone usages never unexpectedly auto-collapse.
+   */
+  @Input() public IsLatestMessage: boolean = true;
+
+  /** Hysteresis threshold (px): only collapse when rendered .message-text exceeds this height. */
+  private static readonly COLLAPSE_TRIGGER_HEIGHT_PX = 220;
+
+  private _isLongMessage = false;
+  private _isTextExpanded = false;
+  private _lastMessageIdForCollapse: string | null = null;
+  private _lastMeasuredDisplayMessage: string | null = null;
+  private _lastMeasuredStatus: string | null = null;
+  private _messageTextElRef?: ElementRef<HTMLElement>;
+  private _messageTextResizeObserver: ResizeObserver | null = null;
+
+  @ViewChild('messageTextEl')
+  private set messageTextEl(ref: ElementRef<HTMLElement> | undefined) {
+    if (this._messageTextElRef === ref) {
+      return;
+    }
+    this._messageTextElRef = ref;
+    this.disconnectMessageTextResizeObserver();
+    if (ref?.nativeElement) {
+      this.measureMessageTextHeight();
+      this.observeMessageTextResize(ref.nativeElement);
+    }
+  }
+  private get messageTextEl(): ElementRef<HTMLElement> | undefined {
+    return this._messageTextElRef;
+  }
   @Input() public Attachments: MessageAttachment[] = [];
 
   /** @deprecated Use {@link Attachments}. */
@@ -495,6 +613,34 @@ export class MessageItemComponent extends BaseAngularComponent implements OnInit
   /** Show the per-message thumbs rating control on completed AI messages. */
   @Input() public ShowMessageRating: boolean = true;
 
+  /** Show the Cited Sources footer bar beneath AI messages that cite records. */
+  @Input() public ShowCitedSources: boolean = true;
+
+  /**
+   * Transform `[[Entity|ID|Label]]` and `@{type:"record",...}` citation tokens into
+   * inline clickable chips inside the message body. Set to `false` to keep inline prose
+   * clean while still optionally rendering the bottom Cited Sources bar.
+   */
+  @Input() public EnableInlineCitations: boolean = true;
+
+  /**
+   * Optional per-message hook to filter, reorder, relabel, or append custom/structured
+   * citations (records, artifacts, or external URLs) before rendering the Cited Sources bar.
+   */
+  @Input() public CitationTransform?: MJChatCitationTransform;
+
+  /**
+   * Optional custom template replacing the entire `<mj-cited-sources-bar>` footer
+   * (forwarded from `mjChatSlot="citedSources"`).
+   */
+  @Input() public CitedSourcesTemplate: TemplateRef<unknown> | null = null;
+
+  /**
+   * Optional custom template for each individual source pill inside `<mj-cited-sources-bar>`
+   * (forwarded from `mjChatSlot="citedSourcePill"`).
+   */
+  @Input() public CitedSourcePillTemplate: TemplateRef<unknown> | null = null;
+
   /** @deprecated Use {@link ShowMessageRating}. */
   @Input() public set showMessageRating(value: boolean) {
     this.ShowMessageRating = value;
@@ -553,6 +699,19 @@ export class MessageItemComponent extends BaseAngularComponent implements OnInit
    * say which one, and the composer stops them all.
    */
   @Input() public InFlightCount = 0;
+
+  /**
+   * Whether the viewer may stop this reply's run. The host decides from who started it: a user
+   * stops their own runs, the conversation's owner stops any. Default true.
+   */
+  @Input() public StopAllowed = true;
+
+  /**
+   * Whether inline markdown links in message text open in a new browser tab (`target="_blank"`).
+   * In-page fragment links (`#heading`) and `mailto:` / `tel:` / `sms:` links stay in the
+   * current tab. Default `true`.
+   */
+  @Input() public OpenLinksInNewTab: boolean = true;
   /** Host override for the AI message display name (white-label persona). Null = the agent record's name. */
   @Input() public AssistantDisplayName: string | null = null;
 
@@ -599,12 +758,33 @@ export class MessageItemComponent extends BaseAngularComponent implements OnInit
     this.AssistantAvatarFailed = value;
   }
 
-  /** The avatar image URL actually rendered: trimmed, and null after a load error
-   *  so a broken/whitespace URL degrades to the agent icon instead of a broken-image glyph. */
+  /** The avatar image URL actually rendered: host override -> agent LogoURL ->
+   *  default Persona PreviewImageURL, and null after a load error so a broken/whitespace
+   *  URL degrades cleanly to the agent icon instead of a broken-image glyph. */
   public get EffectiveAssistantAvatarUrl(): string | null {
     if (this.AssistantAvatarFailed) return null;
-    const url = this._assistantAvatarUrl?.trim();
-    return url ? url : null;
+    const hostUrl = this._assistantAvatarUrl?.trim();
+    if (hostUrl) return hostUrl;
+    if (!this.IsAIMessage) return null;
+    const agentID = this.message?.AgentID;
+    if (!agentID) return null;
+    let agent: ReturnType<AIEngineBase['ReadableAgents']['find']>;
+    try {
+      agent = AIEngineBase.Instance?.ReadableAgents?.find(a => UUIDsEqual(a.ID, agentID));
+    } catch {
+      // Permission-constrained users may lack AI Agents read access.
+    }
+    const logoUrl = agent?.LogoURL?.trim();
+    if (logoUrl) return logoUrl;
+    if (typeof AIEngineBase.Instance?.ResolveAgentPersona === 'function') {
+      try {
+        const personaUrl = AIEngineBase.Instance.ResolveAgentPersona(agentID)?.Persona?.PreviewImageURL?.trim();
+        if (personaUrl) return personaUrl;
+      } catch {
+        // Permission-constrained users (e.g. Space Participant) may lack persona/model permissions.
+      }
+    }
+    return null;
   }
 
   /** @deprecated Use {@link EffectiveAssistantAvatarUrl}. */
@@ -702,6 +882,11 @@ export class MessageItemComponent extends BaseAngularComponent implements OnInit
    * initialise in order, and the other way round this captures undefined.
    */
   @Output() public openEntityRecord = this.OpenEntityRecord;
+  /** Emitted when the user clicks "Configure Bindings" in an `@Agent` hover preview card. */
+  @Output() public ConfigureAgentBindings = new EventEmitter<AgentPreviewActionEvent>();
+
+  /** @deprecated Use {@link ConfigureAgentBindings}. */
+  @Output() public configureAgentBindings = this.ConfigureAgentBindings;
   @Output() public SuggestedResponseSelected = new EventEmitter<{text: string; customInput?: string}>();
 
   /**
@@ -839,6 +1024,8 @@ export class MessageItemComponent extends BaseAngularComponent implements OnInit
 
   private _loadTime: number = Date.now();
   private _elapsedTimeInterval: any = null;
+  /** Set in ngOnDestroy so async work that settles afterwards cannot re-arm the elapsed-time interval. */
+  private _isDestroyed = false;
   public ElapsedTimeFormatted: string = '0:00';
 
   /** @deprecated Use {@link ElapsedTimeFormatted}. */
@@ -940,16 +1127,31 @@ export class MessageItemComponent extends BaseAngularComponent implements OnInit
   /** The raw Message the cached display text was computed from. */
   private _cachedRawText: string = '';
   private _cachedHadHandoff: boolean = false;
+  private _cachedEnableInlineCitations: boolean = true;
+  /** Memoized deduplicated (and optionally transformed) citations for the current message. */
+  private _cachedCitationsRawText: string = '';
+  private _cachedCitationsMessage: MJConversationDetailEntity | null = null;
+  private _cachedCitationsTransform: MJChatCitationTransform | undefined = undefined;
+  private _cachedCitations: readonly MessageCitation[] = [];
+
+  /** Stable bound callback handed to projected `citedSources` templates so they can invoke default navigation. */
+  public readonly OpenCitationBound = (citation: MessageCitation): void => {
+    this.OnCitedSourceClicked(citation);
+  };
 
   // Shared AI mention/suggestion engine (BaseSingleton — same instance the composer plugins use)
   private mentionAutocomplete = MentionAutocompleteService.Instance;
+
+  private activeAgentPreviewSourceId: string | null = null;
+  private activeAgentPreviewTriggerEl: HTMLElement | null = null;
 
   constructor(
     private cdRef: ChangeDetectorRef,
     private mentionParser: MentionParserService,
     private uiCommandHandler: UICommandHandlerService,
     private agentService: ConversationAgentService,
-    private markdownService: MarkdownService
+    private markdownService: MarkdownService,
+    @Optional() private agentPreviewPopover?: AgentPreviewPopoverService
   ) {
     super();
   }
@@ -1052,6 +1254,23 @@ export class MessageItemComponent extends BaseAngularComponent implements OnInit
     this._messageClasses = this.buildMessageClasses();
     this._stableIsInProgressAIMessage = this.IsAIMessage && currentStatus === 'In-Progress';
     this._stableDisplayMessage = this.computeDisplayMessage();
+
+    const currentMessageId = this.message.ID ?? null;
+    if (currentMessageId !== this._lastMessageIdForCollapse) {
+      this._lastMessageIdForCollapse = currentMessageId;
+      this._isTextExpanded = false;
+      this._isLongMessage = false;
+      this._lastMeasuredDisplayMessage = null;
+      this._lastMeasuredStatus = null;
+    }
+
+    if (
+      this._messageTextElRef?.nativeElement &&
+      (this._lastMeasuredDisplayMessage !== this._stableDisplayMessage ||
+        this._lastMeasuredStatus !== (currentStatus ?? null))
+    ) {
+      this.measureMessageTextHeight();
+    }
 
     // Nothing in flight means nothing to watch — restart the clock so a run that begins later is
     // measured from when it began, not from when this component was created.
@@ -1192,15 +1411,84 @@ export class MessageItemComponent extends BaseAngularComponent implements OnInit
       this._loadTime = Date.now();
     }
     this.startElapsedTimeUpdater();
+    this.measureMessageTextHeight();
     this.cdRef.detectChanges();
   }
 
   ngOnDestroy() {
+    this._isDestroyed = true;
+    if (this.activeAgentPreviewSourceId) {
+      this.agentPreviewPopover?.CloseImmediately(this.activeAgentPreviewSourceId);
+      this.activeAgentPreviewSourceId = null;
+      this.activeAgentPreviewTriggerEl = null;
+    }
     this.stopElapsedTimeUpdater();
     this.clearStopRetryTimer();
+    this.disconnectMessageTextResizeObserver();
     if (this._taskGraphSub) {
       this._taskGraphSub.unsubscribe();
       this._taskGraphSub = null;
+    }
+  }
+
+  /** True when this settled, non-latest message exceeds the collapse height threshold. */
+  public get CanCollapseText(): boolean {
+    return !this.IsLatestMessage
+      && !this.IsStreaming
+      && this.MessageStatus !== 'In-Progress'
+      && !this.IsHandedOffTargetJoining
+      && !this.isEditing
+      && this._isLongMessage;
+  }
+
+  /** True when the message text is currently clipped to its collapsed max-height. */
+  public get IsTextCollapsed(): boolean {
+    return this.CanCollapseText && !this._isTextExpanded;
+  }
+
+  /** True when the Show more / Show less toggle button should be rendered. */
+  public get ShowCollapseToggle(): boolean {
+    return this.CanCollapseText;
+  }
+
+  /** Toggles between collapsed and expanded presentation for a long non-latest message. */
+  public ToggleTextExpanded(): void {
+    this._isTextExpanded = !this._isTextExpanded;
+    this.cdRef.detectChanges();
+  }
+
+  private measureMessageTextHeight(): boolean {
+    const el = this._messageTextElRef?.nativeElement;
+    if (!el) {
+      return false;
+    }
+    this._lastMeasuredDisplayMessage = this._stableDisplayMessage ?? this.displayMessage;
+    this._lastMeasuredStatus = this.message?.Status ?? null;
+    const nextIsLong = el.scrollHeight > MessageItemComponent.COLLAPSE_TRIGGER_HEIGHT_PX;
+    if (nextIsLong !== this._isLongMessage) {
+      this._isLongMessage = nextIsLong;
+      this.cdRef.markForCheck();
+      return true;
+    }
+    return false;
+  }
+
+  private observeMessageTextResize(el: HTMLElement): void {
+    if (typeof ResizeObserver === 'undefined') {
+      return;
+    }
+    this._messageTextResizeObserver = new ResizeObserver(() => {
+      if (this.measureMessageTextHeight()) {
+        this.cdRef.detectChanges();
+      }
+    });
+    this._messageTextResizeObserver.observe(el);
+  }
+
+  private disconnectMessageTextResizeObserver(): void {
+    if (this._messageTextResizeObserver) {
+      this._messageTextResizeObserver.disconnect();
+      this._messageTextResizeObserver = null;
     }
   }
 
@@ -1229,26 +1517,214 @@ export class MessageItemComponent extends BaseAngularComponent implements OnInit
     return this.OnMessageBubbleClick(event);
   }
 
+  /** Keyboard accessibility (Enter / Space) for focusable inline record citation chips. */
+  public OnMessageBubbleKeydown(event: KeyboardEvent): void {
+    if (event.key !== 'Enter' && event.key !== ' ') {
+      return;
+    }
+    const recordBadge = (event.target as HTMLElement | null)?.closest?.('.mention-badge.record') as HTMLElement | null;
+    if (!recordBadge) {
+      return;
+    }
+    event.preventDefault();
+    event.stopPropagation();
+    this.openRecordLinkBadge(recordBadge);
+  }
+
+  /** Agent ID backing the AI avatar/sender header preview trigger, or `null` for non-AI/unresolved messages. */
+  public get PreviewableAgentID(): string | null {
+    if (!this.IsAIMessage) {
+      return null;
+    }
+    const id = this.message?.AgentID || this.AgentRun?.AgentID || null;
+    return id && id.trim() ? id.trim() : null;
+  }
+
+  /** Delegated hover entry for inline `@Agent` mention chips inside rendered message markdown. */
+  public OnMessageBubbleMouseOver(event: MouseEvent): void {
+    const badge = this.findAgentMentionBadge(event.target);
+    if (!badge) {
+      return;
+    }
+    const related = event.relatedTarget as Node | null;
+    if (related && badge.contains(related)) {
+      return;
+    }
+    const agentId = badge.getAttribute('data-agent-id')?.trim();
+    if (!agentId) {
+      return;
+    }
+    const agentName = badge.getAttribute('data-agent-name')?.trim() || badge.textContent?.trim() || null;
+    this.openAgentPreviewForTrigger(badge, agentId, agentName, AGENT_PREVIEW_HOVER_OPEN_DELAY_MS);
+  }
+
+  /** Delegated hover exit for inline `@Agent` mention chips; starts the 250ms grace timer. */
+  public OnMessageBubbleMouseOut(event: MouseEvent): void {
+    const badge = this.findAgentMentionBadge(event.target);
+    if (!badge) {
+      return;
+    }
+    const related = event.relatedTarget as Node | null;
+    if (related && badge.contains(related)) {
+      return;
+    }
+    this.closeAgentPreviewForTrigger(badge);
+  }
+
+  /** Delegated keyboard focus entry for inline `@Agent` mention chips. */
+  public OnMessageBubbleFocusIn(event: FocusEvent): void {
+    const badge = this.findAgentMentionBadge(event.target);
+    if (!badge) {
+      return;
+    }
+    const agentId = badge.getAttribute('data-agent-id')?.trim();
+    if (!agentId) {
+      return;
+    }
+    const agentName = badge.getAttribute('data-agent-name')?.trim() || badge.textContent?.trim() || null;
+    this.openAgentPreviewForTrigger(badge, agentId, agentName, AGENT_PREVIEW_FOCUS_OPEN_DELAY_MS);
+  }
+
+  /** Delegated keyboard blur exit for inline `@Agent` mention chips. */
+  public OnMessageBubbleFocusOut(event: FocusEvent): void {
+    const badge = this.findAgentMentionBadge(event.target);
+    if (!badge) {
+      return;
+    }
+    const related = event.relatedTarget as Node | null;
+    if (related && badge.contains(related)) {
+      return;
+    }
+    this.closeAgentPreviewForTrigger(badge);
+  }
+
+  /** Hover/focus entry on the AI message avatar or sender name header. */
+  public OnAgentHeaderPreviewEnter(event: MouseEvent | FocusEvent, immediate: boolean = false): void {
+    const agentId = this.PreviewableAgentID;
+    const triggerEl = event.currentTarget as HTMLElement | null;
+    if (!agentId || !triggerEl) {
+      return;
+    }
+    const agentName = this.AiAgentInfo?.name || this.message?.Agent || null;
+    this.openAgentPreviewForTrigger(
+      triggerEl,
+      agentId,
+      agentName,
+      immediate ? AGENT_PREVIEW_FOCUS_OPEN_DELAY_MS : AGENT_PREVIEW_HOVER_OPEN_DELAY_MS
+    );
+  }
+
+  /** Hover/blur exit on the AI message avatar or sender name header. */
+  public OnAgentHeaderPreviewLeave(event: MouseEvent | FocusEvent): void {
+    const triggerEl = event.currentTarget as HTMLElement | null;
+    if (!triggerEl) {
+      return;
+    }
+    this.closeAgentPreviewForTrigger(triggerEl);
+  }
+
+  private findAgentMentionBadge(target: EventTarget | null): HTMLElement | null {
+    if (!target || !(target instanceof HTMLElement)) {
+      return null;
+    }
+    return target.closest('.mention-badge.agent[data-agent-id]') as HTMLElement | null;
+  }
+
+  private openAgentPreviewForTrigger(
+    triggerEl: HTMLElement,
+    agentId: string,
+    agentName: string | null,
+    hoverDelayMs: number
+  ): void {
+    if (!this.agentPreviewPopover) {
+      return;
+    }
+    const sourceId = `msg:${this.message?.ID ?? 'row'}:agent:${agentId}`;
+    this.activeAgentPreviewSourceId = sourceId;
+    this.activeAgentPreviewTriggerEl = triggerEl;
+    this.agentPreviewPopover.RequestOpen({
+      SourceID: sourceId,
+      AgentID: agentId,
+      AgentName: agentName,
+      AnchorElement: triggerEl,
+      CurrentUser: this.CurrentUser ?? null,
+      Provider: this.Provider,
+      HoverDelayMs: hoverDelayMs,
+      OnConfigureBindings: (actionEvent) => this.ConfigureAgentBindings.emit(actionEvent),
+      OnOpenAgent: (actionEvent) => {
+        const entityName = 'MJ: AI Agents';
+        const compositeKey = CompositeKey.FromID(actionEvent.AgentID);
+        this.OpenEntityRecord.emit({ entityName, compositeKey });
+      },
+    });
+  }
+
+  private closeAgentPreviewForTrigger(triggerEl: HTMLElement): void {
+    if (!this.agentPreviewPopover) {
+      return;
+    }
+    if (this.activeAgentPreviewTriggerEl && this.activeAgentPreviewTriggerEl !== triggerEl) {
+      return;
+    }
+    this.agentPreviewPopover.RequestClose(this.activeAgentPreviewSourceId ?? undefined);
+  }
+
+  /** Handles clicks on a pill inside the `<mj-cited-sources-bar>` footer or custom `citedSources` slot. */
+  public OnCitedSourceClicked(citation: MessageCitation): void {
+    if (citation.Kind === 'artifact') {
+      if (citation.ArtifactID) {
+        this.ArtifactClicked.emit({ artifactId: citation.ArtifactID });
+      }
+      return;
+    }
+    if (citation.Kind === 'url') {
+      const rawUrl = citation.Url?.trim();
+      if (rawUrl && /^https?:\/\//i.test(rawUrl) && typeof window !== 'undefined') {
+        window.open(
+          rawUrl,
+          this.OpenLinksInNewTab ? '_blank' : '_self',
+          this.OpenLinksInNewTab ? 'noopener,noreferrer' : undefined
+        );
+      }
+      return;
+    }
+    if (citation.Kind !== 'record' || !citation.EntityName) {
+      return;
+    }
+    const compositeKey = this.resolveCompositeKeyForRecord(
+      citation.EntityName,
+      citation.Keys ?? (citation.RecordID ? { ID: citation.RecordID } : {}),
+      citation.RecordID
+    );
+    if (!compositeKey) {
+      console.warn('Cited source: incomplete primary key', citation.EntityName, citation.RecordID);
+      return;
+    }
+    this.OpenEntityRecord.emit({ entityName: citation.EntityName, compositeKey });
+  }
+
+  /** Builds the strongly-typed context passed to a projected `mjChatSlot="citedSources"` template. */
+  public GetCitedSourcesTemplateContext(): IMJChatCitedSourcesContext {
+    const citations = this.CitedSources;
+    return {
+      $implicit: citations,
+      citations,
+      message: this.message,
+      openCitation: this.OpenCitationBound,
+    };
+  }
+
   private openRecordLinkBadge(el: HTMLElement): void {
     const entityName = el.getAttribute('data-record-entity');
     const keysJson = el.getAttribute('data-record-keys');
     if (!entityName) return;
-    let content: { type: 'record'; name: string; entityName: string; keys?: Record<string, string | number> };
+    let keys: Record<string, string | number> = {};
     try {
-      const keys = keysJson ? JSON.parse(keysJson) as Record<string, string | number> : {};
-      content = { type: 'record', name: el.textContent?.trim() || entityName, entityName, keys };
+      keys = keysJson ? (JSON.parse(keysJson) as Record<string, string | number>) : {};
     } catch {
       return;
     }
-    const entity = this.ProviderToUse.EntityByName(entityName);
-    if (!entity) {
-      console.warn('Record link: unknown entity', entityName);
-      return;
-    }
-    const compositeKey = ConversationUtility.CompositeKeyFromRecordLink(
-      content,
-      entity.PrimaryKeys.map(pk => pk.Name)
-    );
+    const compositeKey = this.resolveCompositeKeyForRecord(entityName, keys);
     if (!compositeKey) {
       console.warn('Record link: incomplete primary key', entityName, keysJson);
       return;
@@ -1256,11 +1732,45 @@ export class MessageItemComponent extends BaseAngularComponent implements OnInit
     this.OpenEntityRecord.emit({ entityName, compositeKey });
   }
 
+  private resolveCompositeKeyForRecord(
+    entityName: string,
+    keys: Record<string, string | number>,
+    fallbackRecordId?: string
+  ): CompositeKey | null {
+    const entity = this.ProviderToUse?.EntityByName?.(entityName);
+    if (!entity) {
+      console.warn('Record link: unknown entity', entityName);
+      return null;
+    }
+    const primaryKeyNames = entity.PrimaryKeys.map(pk => pk.Name);
+    const content: MentionContent = {
+      type: 'record',
+      name: entityName,
+      entityName,
+      keys,
+    };
+    const compositeKey = ConversationUtility.CompositeKeyFromRecordLink(content, primaryKeyNames);
+    if (compositeKey) {
+      return compositeKey;
+    }
+    // Single primary key whose column is not named `ID` (e.g. `[[Entity|42|Label]]`)
+    if (primaryKeyNames.length === 1) {
+      const singleValue = fallbackRecordId ?? (keys['ID'] != null ? String(keys['ID']) : undefined);
+      if (singleValue) {
+        return new CompositeKey([{ FieldName: primaryKeyNames[0], Value: singleValue }]);
+      }
+    }
+    return null;
+  }
+
   /**
    * Starts the elapsed time updater interval for temporary messages, active agent runs,
    * and active durable workflow task graphs.
    */
   private startElapsedTimeUpdater(): void {
+    if (this._isDestroyed) {
+      return;
+    }
     if (this.IsInProgressAIMessage || this.IsAgentRunActive || this.HasActiveWorkflowTasks) {
       // Initial update
       this.updateTimers();
@@ -1423,6 +1933,16 @@ export class MessageItemComponent extends BaseAngularComponent implements OnInit
     return this.AiAgentInfo;
   }
 
+  /** Normalized Font Awesome icon class for the assistant avatar fallback. */
+  public get EffectiveAssistantIconClass(): string {
+    return this.normalizeIconClass(this.AiAgentInfo?.iconClass || 'fa-robot');
+  }
+
+  /** @deprecated Use {@link EffectiveAssistantIconClass}. */
+  public get effectiveAssistantIconClass(): string {
+    return this.EffectiveAssistantIconClass;
+  }
+
   /** The engine-resolved agent identity — no host display overrides applied.
    *  Protected (not private) so the template's run-details header — which labels
    *  the REAL agent's diagnostics and record link — can read it directly. */
@@ -1434,7 +1954,12 @@ export class MessageItemComponent extends BaseAngularComponent implements OnInit
 
     // Look up agent from AIEngineBase cache
     if (agentID) {
-      const agent = AIEngineBase.Instance.ReadableAgents.find(a => UUIDsEqual(a.ID, agentID));
+      let agent: ReturnType<AIEngineBase['ReadableAgents']['find']>;
+      try {
+        agent = AIEngineBase.Instance?.ReadableAgents?.find(a => UUIDsEqual(a.ID, agentID));
+      } catch {
+        // Permission-constrained users may lack AI Agents read access.
+      }
       if (agent) {
         return {
           name: agent.Name || 'AI Assistant',
@@ -1442,6 +1967,14 @@ export class MessageItemComponent extends BaseAngularComponent implements OnInit
           role: agent.Description || 'AI Assistant'
         };
       } else {
+        // Fallback to denormalized message.Agent name when a brand-new instance hasn't refreshed cache yet
+        if (this.message.Agent) {
+          return {
+            name: this.message.Agent,
+            iconClass: 'fa-robot',
+            role: 'AI Assistant'
+          };
+        }
         // Only log if the message is complete (should have AgentID by then)
         if (this.message.Status === 'Complete') {
           console.warn('⚠️ Agent not found in cache for ID:', agentID);
@@ -1551,16 +2084,45 @@ export class MessageItemComponent extends BaseAngularComponent implements OnInit
   }
 
   /**
+   * Deduplicated (and optionally host-transformed) citations for the current message.
+   * Backed by `ConversationEngine`'s zero-`RunView` `WeakMap` + detail cache so repeated
+   * Angular CD passes and Overlay ↔ Full Chat Workspace switches hit O(1).
+   */
+  public get CitedSources(): readonly MessageCitation[] {
+    const raw = this.displaySourceText();
+    if (
+      raw !== this._cachedCitationsRawText ||
+      this.message !== this._cachedCitationsMessage ||
+      this.CitationTransform !== this._cachedCitationsTransform
+    ) {
+      const baseCitations = GetCachedMessageCitations(this.message, raw).Citations;
+      this._cachedCitationsRawText = raw;
+      this._cachedCitationsMessage = this.message;
+      this._cachedCitationsTransform = this.CitationTransform;
+      this._cachedCitations = this.CitationTransform
+        ? this.CitationTransform(baseCitations, this.message)
+        : baseCitations;
+    }
+    return this._cachedCitations;
+  }
+
+  /**
    * Computes the display message from the current message text. Called from
    * ngDoCheck to snapshot the value; templates read _stableDisplayMessage.
    */
   private computeDisplayMessage(): string {
     const raw = this.displaySourceText();
     const hadHandoff = Boolean(this.Handoff);
+    const enableInlineCitations = this.EnableInlineCitations !== false;
 
     // ngDoCheck calls this every pass; an unchanged Message is the same string object, so this
-    // compare is a pointer check and nothing below runs until the text changes.
-    if (raw === this._cachedRawText && hadHandoff === this._cachedHadHandoff && this._cachedDisplayMessage) {
+    // compare is a pointer check and nothing below runs until the text or inline-citation toggle changes.
+    if (
+      raw === this._cachedRawText &&
+      hadHandoff === this._cachedHadHandoff &&
+      enableInlineCitations === this._cachedEnableInlineCitations &&
+      this._cachedDisplayMessage
+    ) {
       return this._cachedDisplayMessage;
     }
 
@@ -1574,11 +2136,12 @@ export class MessageItemComponent extends BaseAngularComponent implements OnInit
       }
     }
 
-    // Transform @mentions to HTML pills
-    const transformed = this.transformMentionsToHTML(text);
+    // Transform @mentions (and inline citations when EnableInlineCitations is enabled) to HTML pills
+    const transformed = this.transformMentionsToHTML(text, enableInlineCitations);
 
     this._cachedRawText = raw;
     this._cachedHadHandoff = hadHandoff;
+    this._cachedEnableInlineCitations = enableInlineCitations;
     this._cachedDisplayMessage = transformed;
 
     return transformed;
@@ -1601,73 +2164,176 @@ export class MessageItemComponent extends BaseAngularComponent implements OnInit
    * Supports both JSON format (@{type:"agent",id:"uuid",...}) and legacy text format (@AgentName)
    * Uses inline HTML that markdown will preserve
    */
-  private transformMentionsToHTML(text: string): string {
+  private transformMentionsToHTML(text: string, enableInlineCitations: boolean = this.EnableInlineCitations !== false): string {
     if (!text) return '';
 
-    // Get available agents and users for name/icon lookup
-    const agents = this.mentionAutocomplete.getAvailableAgents();
-    const users = this.mentionAutocomplete.getAvailableUsers();
+    // Parse (or hit ConversationEngine O(1) cache for) inline citations
+    const parsedCitations = GetCachedMessageCitations(this.message, text);
 
     // Parse all @{...} tokens
     const tokens = ConversationUtility.ParseSpecialContent(text);
-    if (tokens.length === 0) return text; // No tokens found, return original text
+    const wikiOccurrences = enableInlineCitations
+      ? parsedCitations.Occurrences.filter((o) => o.Syntax === 'wiki')
+      : [];
+    if (tokens.length === 0 && wikiOccurrences.length === 0) {
+      return text;
+    }
 
-    // Replace tokens in reverse order to maintain indices
-    let result = text;
-    for (let i = tokens.length - 1; i >= 0; i--) {
-      const token = tokens[i];
+    const mentionCitationIndexByStart = new Map<number, number>();
+    if (enableInlineCitations) {
+      for (const occ of parsedCitations.Occurrences) {
+        if (occ.Syntax === 'mention') {
+          mentionCitationIndexByStart.set(occ.StartIndex, occ.Citation.Index);
+        }
+      }
+    }
+
+    // Get available agents and users for name/icon lookup (only when @{...} tokens exist)
+    const agents = tokens.length > 0 && this.mentionAutocomplete ? this.mentionAutocomplete.getAvailableAgents() : [];
+    const users = tokens.length > 0 && this.mentionAutocomplete ? this.mentionAutocomplete.getAvailableUsers() : [];
+
+    const replacements: Array<{ startIndex: number; endIndex: number; html: string }> = [];
+
+    for (const token of tokens) {
       let html = '';
-
       switch (token.mode) {
         case 'mention':
-          html = this.renderMentionHTML(token.content as any, agents, users);
+          html = this.renderMentionHTML(
+            token.content as Omit<MentionContent, 'type'> & {
+              type: MentionContent['type'] | 'skill';
+              configId?: string;
+              config?: string;
+            },
+            agents,
+            users,
+            mentionCitationIndexByStart.get(token.startIndex)
+          );
           break;
         case 'form':
-          html = this.renderFormHTML(token.content as any);
+          html = this.renderFormHTML(
+            token.content as FormResponseContent
+          );
           break;
         default:
-          // Unknown mode, leave original text as-is
           html = token.originalText;
       }
+      replacements.push({ startIndex: token.startIndex, endIndex: token.endIndex, html });
+    }
 
-      result = result.substring(0, token.startIndex) + html + result.substring(token.endIndex);
+    for (const occ of wikiOccurrences) {
+      replacements.push({
+        startIndex: occ.StartIndex,
+        endIndex: occ.EndIndex,
+        html: this.renderWikiCitationHTML(occ.Citation),
+      });
+    }
+
+    // Sort ascending, discard any overlap, then splice in reverse order to preserve indices
+    replacements.sort((a, b) => a.startIndex - b.startIndex || a.endIndex - b.endIndex);
+    const nonOverlapping: Array<{ startIndex: number; endIndex: number; html: string }> = [];
+    let lastEnd = -1;
+    for (const item of replacements) {
+      if (item.startIndex < lastEnd) continue;
+      lastEnd = item.endIndex;
+      nonOverlapping.push(item);
+    }
+
+    let result = text;
+    for (let i = nonOverlapping.length - 1; i >= 0; i--) {
+      const rep = nonOverlapping[i];
+      result = result.substring(0, rep.startIndex) + rep.html + result.substring(rep.endIndex);
     }
 
     return result;
   }
 
-  private renderMentionHTML(content: any, agents: any[], users: any[]): string {
+  private renderWikiCitationHTML(citation: MessageCitation): string {
+    const entityName = citation.EntityName ?? '';
+    const entity = entityName ? this.ProviderToUse?.EntityByName?.(entityName) : undefined;
+    const entityDisplayName = entity?.DisplayNameOrName?.trim() || entityName;
+    const iconClass = this.normalizeIconClass(entity?.Icon || 'fa-solid fa-up-right-from-square');
+    const keys = citation.Keys ?? (citation.RecordID ? { ID: citation.RecordID } : {});
+    const label =
+      entityName && citation.DisplayName.trim().toLowerCase() === entityName.trim().toLowerCase()
+        ? entityDisplayName
+        : citation.DisplayName;
+    const ariaLabel =
+      entityDisplayName && entityDisplayName.toLowerCase() !== label.trim().toLowerCase()
+        ? `Open ${label} (${entityDisplayName})`
+        : `Open ${label}`;
+    const indexBadge = `<span class="citation-index">[${citation.Index}]</span>`;
+
+    return (
+      `<span class="mention-badge record citation-chip" role="link" tabindex="0"` +
+      ` title="${this.escapeHtml(ariaLabel)}" aria-label="${this.escapeHtml(ariaLabel)}"` +
+      ` data-record-entity="${this.escapeHtml(entityName)}"` +
+      ` data-record-keys="${this.escapeHtml(JSON.stringify(keys))}"` +
+      ` data-citation-index="${citation.Index}">` +
+      `${indexBadge}<i class="${this.escapeHtml(iconClass)}" aria-hidden="true"></i>${this.escapeHtml(label)}</span>`
+    );
+  }
+
+  private renderMentionHTML(
+    content: Omit<MentionContent, 'type'> & {
+      type: MentionContent['type'] | 'skill';
+      configId?: string;
+      config?: string;
+    },
+    agents: Array<{ ID: string; Name?: string | null; IconClass?: string | null; LogoURL?: string | null }>,
+    users: Array<{ ID: string; Name?: string | null }>,
+    citationIndex?: number
+  ): string {
     let name = typeof content.name === 'string' ? content.name : '';
     let iconClass = '';
     let logoURL = '';
     let configPresetName = '';
     let inlineStyle = '';
 
+    let recordEntityDisplayName = '';
+
     // Look up actual name and icon if ID provided
-    if (content.type === 'agent' && agents) {
-      const agent = agents.find(a => UUIDsEqual(a.ID, content.id));
+    if (content.type === 'agent') {
+      let readableAgents: Array<{ ID: string; Name?: string | null; IconClass?: string | null; LogoURL?: string | null }> | undefined;
+      try {
+        readableAgents = AIEngineBase.Instance?.ReadableAgents;
+      } catch {
+        // Permission-constrained users may lack AI Agents read access.
+      }
+      const agent =
+        agents?.find(a => UUIDsEqual(a.ID, content.id)) ??
+        readableAgents?.find(a => UUIDsEqual(a.ID, content.id));
       if (agent) {
-        name = agent.Name;
-        iconClass = agent.IconClass || '';
-        logoURL = agent.LogoURL || '';
+        name = typeof agent.Name === 'string' && agent.Name ? agent.Name : name;
+        iconClass = typeof agent.IconClass === 'string' ? agent.IconClass : '';
+        logoURL = typeof agent.LogoURL === 'string' ? agent.LogoURL : '';
+      }
 
-        // Check for configuration preset (only show if non-default)
-        if (content.configId && AIEngineBase.Instance) {
-          const presets = AIEngineBase.Instance.GetAgentConfigurationPresets(content.id, true);
-          if (presets && presets.length > 0) {
-            const defaultPreset = presets.find(p => p.IsDefault) || presets[0];
-            const isNonDefault = content.configId !== defaultPreset?.ID;
-
-            // Only include preset name if it's not the default
-            if (isNonDefault && content.config) {
-              configPresetName = content.config;
+      const rawConfigName = typeof content.config === 'string' ? content.config.trim() : '';
+      if (rawConfigName) {
+        // Check for configuration preset (suppress only if it matches the agent's default preset)
+        if (content.configId && content.id && AIEngineBase.Instance) {
+          try {
+            const presets = AIEngineBase.Instance.GetAgentConfigurationPresets?.(content.id, true);
+            if (presets && presets.length > 0) {
+              const defaultPreset = presets.find(p => p.IsDefault) || presets[0];
+              const isNonDefault = !UUIDsEqual(content.configId, defaultPreset?.ID);
+              if (isNonDefault) {
+                configPresetName = rawConfigName;
+              }
+            } else {
+              configPresetName = rawConfigName;
             }
+          } catch {
+            // Permission-constrained users may lack AI Agent Configurations access; keep raw config name.
+            configPresetName = rawConfigName;
           }
+        } else {
+          configPresetName = rawConfigName;
         }
       }
     } else if (content.type === 'user' && users) {
       const user = users.find(u => UUIDsEqual(u.ID, content.id));
-      if (user) name = user.Name;
+      if (user?.Name) name = user.Name;
     } else if (content.type === 'entity') {
       const entity = this.mentionAutocomplete.getAvailableEntities().find(e => UUIDsEqual(e.ID, content.id));
       name = entity ? entity.DisplayNameOrName : name;
@@ -1677,45 +2343,113 @@ export class MessageItemComponent extends BaseAngularComponent implements OnInit
       if (query) name = query.Name;
       iconClass = this.normalizeIconClass(this.mentionAutocomplete.getQueriesEntityIcon());
     } else if (content.type === 'skill') {
-      const skill = AIEngineBase.Instance?.Skills?.find(s => UUIDsEqual(s.ID, content.id));
+      let skill: MJAISkillEntity | undefined;
+      try {
+        skill = AIEngineBase.Instance?.Skills?.find(s => UUIDsEqual(s.ID, content.id));
+      } catch {
+        // Permission-constrained users may lack AI Skills read access; fall back to token label.
+      }
       if (skill) name = skill.Name;
       iconClass = this.normalizeIconClass(skill?.IconClass || 'fa-solid fa-wand-magic-sparkles');
-      // Per-skill accent color (AISkill.Color) overrides the standard skill green — same
-      // logic as the composer chip (mention-editor's createMentionChip). Keep in sync.
+      // Per-skill accent color (AISkill.Color) overrides the standard skill fill. The label must
+      // follow that fill, so both come from the composer chip's ResolveSkillChipColors.
       if (skill?.Color) {
-        inlineStyle = ` style="background: ${this.escapeHtml(skill.Color)}; border-color: rgba(255, 255, 255, 0.35);"`;
+        const colors = ResolveSkillChipColors(skill.Color);
+        inlineStyle = ` style="background: ${this.escapeHtml(colors.Background)}; color: ${this.escapeHtml(colors.Label)}; border-color: rgba(255, 255, 255, 0.35);"`;
       }
     } else if (content.type === 'record') {
-      name = (content.name ?? '').trim();
-      iconClass = this.normalizeIconClass('fa-solid fa-up-right-from-square');
+      name = name.trim();
+      const entityName = typeof content.entityName === 'string' ? content.entityName.trim() : '';
+      const recordEntity = entityName
+        ? this.ProviderToUse?.EntityByName?.(entityName)
+        : undefined;
+      recordEntityDisplayName = recordEntity?.DisplayNameOrName?.trim() || entityName || 'record';
+      if (name && entityName && name.toLowerCase() === entityName.toLowerCase()) {
+        name = recordEntityDisplayName;
+      }
+      iconClass = this.normalizeIconClass(recordEntity?.Icon || 'fa-solid fa-up-right-from-square');
     }
 
     const iconOnly = content.type === 'record' && !name;
     const escapedName = name ? this.escapeHtml(name) : '';
+    const baseType =
+      content.type === 'agent' || content.type === 'entity' || content.type === 'query' || content.type === 'skill' || content.type === 'record'
+        ? content.type
+        : 'user';
     const typeClass =
-      (content.type === 'agent' || content.type === 'entity' || content.type === 'query' || content.type === 'skill' || content.type === 'record' ? content.type : 'user')
-      + (iconOnly ? ' icon-only' : '');
+      baseType +
+      (iconOnly ? ' icon-only' : '') +
+      (content.type === 'record' && citationIndex != null ? ' citation-chip' : '');
 
     // Build preset indicator HTML if present
     const presetIndicator = configPresetName
       ? `<span class="preset-indicator">${this.escapeHtml(configPresetName)}</span>`
       : '';
+    const citationIndexBadge =
+      content.type === 'record' && citationIndex != null
+        ? `<span class="citation-index">[${citationIndex}]</span>`
+        : '';
 
+    const recordEntityName = typeof content.entityName === 'string' ? content.entityName.trim() : '';
     const recordOpenLabel = content.type === 'record'
-      ? (name ? `Open ${name}` : `Open ${content.entityName || 'record'}`)
+      ? (name
+          ? (recordEntityDisplayName && recordEntityDisplayName.toLowerCase() !== name.toLowerCase()
+              ? `Open ${name} (${recordEntityDisplayName})`
+              : `Open ${name}`)
+          : `Open ${recordEntityDisplayName || 'record'}`)
       : '';
-    const recordAttrs = content.type === 'record' && content.entityName
-      ? ` role="link" title="${this.escapeHtml(recordOpenLabel)}" aria-label="${this.escapeHtml(recordOpenLabel)}" data-record-entity="${this.escapeHtml(content.entityName)}" data-record-keys="${this.escapeHtml(JSON.stringify(ConversationUtility.RecordLinkKeyMap(content)))}"`
+    const recordAttrs = content.type === 'record' && recordEntityName
+      ? ` role="link" tabindex="0" title="${this.escapeHtml(recordOpenLabel)}" aria-label="${this.escapeHtml(recordOpenLabel)}" data-record-entity="${this.escapeHtml(recordEntityName)}" data-record-keys="${this.escapeHtml(JSON.stringify(ConversationUtility.RecordLinkKeyMap(content as MentionContent)))}"${citationIndex != null ? ` data-citation-index="${citationIndex}"` : ''}`
       : '';
+    const agentId = content.type === 'agent' && typeof content.id === 'string' ? content.id.trim() : '';
+    const agentAttrs = agentId
+      ? ` tabindex="0" aria-haspopup="dialog" data-agent-id="${this.escapeHtml(agentId)}" data-agent-name="${this.escapeHtml(name)}"`
+      : '';
+    const extraAttrs = recordAttrs || agentAttrs;
+
+    const safeLogoURL = typeof logoURL === 'string' && this.isSafeImageUrl(logoURL) ? logoURL.trim() : '';
 
     // Generate HTML based on whether we have an icon
-    if (logoURL) {
-      return `<span class="mention-badge ${typeClass}"${inlineStyle}${recordAttrs}><img src="${this.escapeHtml(logoURL)}" alt="" role="presentation" />${escapedName}${presetIndicator}</span>`;
+    if (safeLogoURL) {
+      return `<span class="mention-badge ${typeClass}"${inlineStyle}${extraAttrs}>${citationIndexBadge}<img src="${this.escapeHtml(safeLogoURL)}" alt="" role="presentation" />${escapedName}${presetIndicator}</span>`;
     } else if (iconClass) {
-      return `<span class="mention-badge ${typeClass}"${inlineStyle}${recordAttrs}><i class="${this.escapeHtml(iconClass)}" aria-hidden="true"></i>${escapedName}${presetIndicator}</span>`;
+      return `<span class="mention-badge ${typeClass}"${inlineStyle}${extraAttrs}>${citationIndexBadge}<i class="${this.escapeHtml(iconClass)}" aria-hidden="true"></i>${escapedName}${presetIndicator}</span>`;
     } else {
-      return `<span class="mention-badge ${typeClass}"${inlineStyle}${recordAttrs}>${escapedName}${presetIndicator}</span>`;
+      return `<span class="mention-badge ${typeClass}"${inlineStyle}${extraAttrs}>${citationIndexBadge}${escapedName}${presetIndicator}</span>`;
     }
+  }
+
+  /**
+   * Validates that an image URL uses an allowed scheme (`https:`, `http:`, relative `/`, or
+   * `data:image/`) and contains no ASCII control characters before interpolating into `<img src=...>`.
+   */
+  private isSafeImageUrl(rawUrl: string): boolean {
+    const trimmed = rawUrl.trim();
+    if (!trimmed) {
+      return false;
+    }
+    for (let i = 0; i < trimmed.length; i++) {
+      const code = trimmed.charCodeAt(i);
+      if (code <= 0x1f || code === 0x7f) {
+        return false;
+      }
+    }
+    if (trimmed.startsWith('/') && !trimmed.startsWith('//')) {
+      return true;
+    }
+    const lower = trimmed.toLowerCase();
+    if (lower.startsWith('data:image/')) {
+      return true;
+    }
+    if (lower.startsWith('https://') || lower.startsWith('http://')) {
+      try {
+        const parsed = new URL(trimmed);
+        return parsed.protocol === 'https:' || parsed.protocol === 'http:';
+      } catch {
+        return false;
+      }
+    }
+    return false;
   }
 
   /**
@@ -1730,7 +2464,10 @@ export class MessageItemComponent extends BaseAngularComponent implements OnInit
     return iconClass;
   }
 
-  private renderFormHTML(content: { title?: string; fields?: Array<{ name?: string; value: unknown; label?: string; type?: string; displayValue?: string }> }): string {
+  private renderFormHTML(content: Partial<FormResponseContent>): string {
+    if (content.approval) {
+      return this.renderApprovalPillHTML(content);
+    }
     if (!content.fields || content.fields.length === 0) {
       return FormResponseUtils.EscapeHtml(JSON.stringify(content));
     }
@@ -1770,6 +2507,48 @@ export class MessageItemComponent extends BaseAngularComponent implements OnInit
         <div class="pill-fields">${fieldsHTML}</div>
       </div>`;
     }
+  }
+
+  private renderApprovalPillHTML(content: Partial<FormResponseContent>): string {
+    const approval = content.approval!;
+    const approved = approval.decision === 'approve';
+    const stateClass = approved ? 'approval-pill--approved' : 'approval-pill--rejected';
+    const iconClass = approved ? 'fa-solid fa-circle-check' : 'fa-solid fa-circle-xmark';
+    const statusLabel = approved ? 'Approved' : 'Rejected';
+    const summaryLabel = approval.actionLabel || content.title;
+    const extraFields = (content.fields ?? []).filter((f) => {
+      const val = f.value;
+      if (f.name === 'decision' || val == null || val === '') {
+        return false;
+      }
+      return !(Array.isArray(val) && val.length === 0);
+    });
+
+    if (extraFields.length === 0) {
+      const labelHtml = summaryLabel ? ` ${FormResponseUtils.EscapeHtml(summaryLabel)}` : '';
+      return `<span class="form-response-pill single-field approval-pill ${stateClass}"><i class="${iconClass}" aria-hidden="true"></i><strong>${statusLabel}</strong>${labelHtml}</span>`;
+    }
+
+    const headerLabel = summaryLabel
+      ? `${statusLabel}: ${FormResponseUtils.EscapeHtml(summaryLabel)}`
+      : statusLabel;
+    const fieldsHTML = extraFields
+      .map((f) => {
+        const label = FormResponseUtils.EscapeHtml(f.label || f.name || '');
+        const value = this.formatFieldValueHtml(f);
+        return `<div class="pill-field">
+          <div class="field-question">${label}</div>
+          <div class="field-answer">${value}</div>
+        </div>`;
+      })
+      .join('');
+    return `<div class="form-response-pill multi-field approval-pill ${stateClass}">
+      <div class="pill-header">
+        <i class="${iconClass}" aria-hidden="true"></i>
+        ${headerLabel}
+      </div>
+      <div class="pill-fields">${fieldsHTML}</div>
+    </div>`;
   }
 
   /**
@@ -1812,11 +2591,12 @@ export class MessageItemComponent extends BaseAngularComponent implements OnInit
 
   /**
    * Whether this message offers a Stop control: an AI reply still in progress, in a conversation
-   * the viewer may write to, while more than one reply is in flight (see {@link InFlightCount}).
+   * the viewer may write to, when the host lets the viewer stop this run ({@link StopAllowed}),
+   * while more than one reply is in flight (see {@link InFlightCount}).
    * The server's permission check is the real gate; this only decides whether the control is shown.
    */
   public get CanStopRun(): boolean {
-    return this.IsInProgressAIMessage && !this.ReadOnly && this.AllowStopRun && this.InFlightCount > 1;
+    return this.IsInProgressAIMessage && !this.ReadOnly && this.AllowStopRun && this.StopAllowed !== false && this.InFlightCount > 1;
   }
 
   /** Stop button handler: marks the message as stopping and hands the request to the host. */
@@ -2333,6 +3113,14 @@ export class MessageItemComponent extends BaseAngularComponent implements OnInit
   /** @deprecated Use {@link MessageClasses}. */
   public get messageClasses(): string {
     return this.MessageClasses;
+  }
+
+  /**
+   * Returns turn-origin provenance metadata (`Routine`, `Wake`, `Email`, `SMS`, `Phone`, etc.)
+   * when this message carries a non-null `SourceTypeID`, or `null` for direct user chat.
+   */
+  public get SourceProvenanceBadge(): MessageSourceBadge | null {
+    return this.message ? ResolveMessageSourceBadge(this.message) : null;
   }
 
   private buildMessageClasses(): string {
@@ -2874,6 +3662,9 @@ export class MessageItemComponent extends BaseAngularComponent implements OnInit
         this.CurrentUser
       );
 
+      if (this._isDestroyed) {
+        return;
+      }
       if (result.Success) {
         const allTasks = result.Results || [];
         if (safeParentId) {
@@ -2900,7 +3691,7 @@ export class MessageItemComponent extends BaseAngularComponent implements OnInit
       console.error('Failed to load tasks for conversation detail:', error);
     } finally {
       this._tasksLoadInFlight = false;
-      if (this._tasksReloadQueued) {
+      if (this._tasksReloadQueued && !this._isDestroyed) {
         this._tasksReloadQueued = false;
         void this.loadTasks();
       }
@@ -3547,6 +4338,11 @@ export class MessageItemComponent extends BaseAngularComponent implements OnInit
     return this.ResponseForm;
   }
 
+  /** True when {@link ResponseForm} should render as a distinct inline approval card. */
+  public get IsApprovalForm(): boolean {
+    return IsApprovalResponseForm(this.ResponseForm);
+  }
+
   /**
    * Get actionable commands from message
    * Uses ActionableCommands property from MJConversationDetailEntity
@@ -3554,18 +4350,30 @@ export class MessageItemComponent extends BaseAngularComponent implements OnInit
    * Cached against the raw JSON string (see {@link responseForm} for rationale).
    */
   private _actionableCommandsRaw: string | null | undefined = undefined;
+  private _actionableCommandsArtifactSig: string = '';
   private _actionableCommandsCache: ActionableCommand[] = [];
   public get ActionableCommands(): ActionableCommand[] {
-    const rawData = this.message.ActionableCommands ?? null;
-    if (rawData === this._actionableCommandsRaw) return this._actionableCommandsCache;
+    const rawData = this.message?.ActionableCommands ?? null;
+    const artifacts = this.DisplayArtifacts ?? [];
+    const pending = this.PendingArtifacts ?? NO_PENDING_ARTIFACTS;
+    const artifactSig =
+      artifacts.map((a) => `${a.artifact?.ID ?? ''}:${a.version?.ID ?? ''}`).join('|') +
+      '#' +
+      pending.map((p) => p.artifactId).join('|');
+    if (rawData === this._actionableCommandsRaw && artifactSig === this._actionableCommandsArtifactSig) {
+      return this._actionableCommandsCache;
+    }
     this._actionableCommandsRaw = rawData;
+    this._actionableCommandsArtifactSig = artifactSig;
     if (!rawData) {
       this._actionableCommandsCache = [];
       return this._actionableCommandsCache;
     }
     try {
       const commands = JSON.parse(rawData);
-      this._actionableCommandsCache = Array.isArray(commands) ? commands : [];
+      this._actionableCommandsCache = Array.isArray(commands)
+        ? FilterRedundantArtifactCommands(commands as ActionableCommand[], artifacts, pending)
+        : [];
     } catch (error) {
       console.error('Failed to parse actionable commands:', error);
       this._actionableCommandsCache = [];
@@ -3576,6 +4384,48 @@ export class MessageItemComponent extends BaseAngularComponent implements OnInit
   /** @deprecated Use {@link ActionableCommands}. */
   public get actionableCommands(): ActionableCommand[] {
     return this.ActionableCommands;
+  }
+
+  /**
+   * Actionable commands that have a registered `@RegisterClass(BaseActionableCommandRenderer, type)`
+   * inline card plugin (such as `request:binding` or OpenApp custom cards).
+   */
+  public get PluginCardCommands(): ActionableCommand[] {
+    return this.ActionableCommands.filter((cmd) => HasActionableCommandRenderer(cmd.type));
+  }
+
+  /**
+   * Actionable commands without a registered inline card plugin, rendered as standard buttons
+   * inside `<mj-actionable-commands>`.
+   */
+  public get StandardActionableCommands(): ActionableCommand[] {
+    return this.ActionableCommands.filter((cmd) => !HasActionableCommandRenderer(cmd.type));
+  }
+
+  /** Slide-in Access & Bindings drawer state opened from an inline binding request card. */
+  public BindingDrawerVisible = false;
+  public BindingDrawerAccountId: string | null = null;
+  public BindingDrawerRequestModel: BindingRequestCardModel | null = null;
+
+  /** Handles the 1-click "Continue with <Agent>" CTA from an inline actionable command plugin card. */
+  public OnPluginCardContinue(event: ActionableCommandContinueEvent): void {
+    if (event.Prompt && event.Prompt.trim().length > 0) {
+      this.SuggestedResponseSelected.emit({ text: event.Prompt.trim() });
+    }
+  }
+
+  /** Opens the L2 `<mj-binding-request-drawer>` when the user clicks "Manage all scopes & agents". */
+  public OnPluginCardManageDrawer(event: ActionableCommandManageDrawerEvent): void {
+    this.BindingDrawerAccountId = event.AccountId;
+    this.BindingDrawerRequestModel = (event.Model as BindingRequestCardModel | null) ?? null;
+    this.BindingDrawerVisible = true;
+    this.cdRef.markForCheck();
+  }
+
+  /** Closes the slide-in binding management drawer. */
+  public OnBindingDrawerClosed(): void {
+    this.BindingDrawerVisible = false;
+    this.cdRef.markForCheck();
   }
 
   /**
@@ -3649,6 +4499,62 @@ export class MessageItemComponent extends BaseAngularComponent implements OnInit
   }
 
   /**
+   * Handles a persisted decision from {@link AgentApprovalCardComponent}, firing Before/After
+   * cancelable events and emitting a structured `@{"_mode":"form",...}` response carrying
+   * `ConfirmedApprovalRequestID` back into the conversation.
+   */
+  public OnApprovalResolved(result: AgentApprovalCardResult): void {
+    const form = this.ResponseForm;
+    if (!form) {
+      console.error('No response form available for approval resolution');
+      return;
+    }
+
+    const beforeEvent = new BeforeResponseFormSubmittedEventArgs(this.message.ID, result.FormData);
+    this.BeforeResponseFormSubmitted.emit(beforeEvent);
+    if (beforeEvent.Cancel) {
+      return;
+    }
+
+    const fields = Object.entries(result.FormData).map(([questionId, value]) => {
+      const question = form.questions.find((q) => q.id === questionId);
+      const questionType = typeof question?.type === 'string' ? question.type : question?.type?.type;
+      const typedValue = value as string | number | boolean | string[];
+      const displayValue =
+        questionId === 'decision'
+          ? result.Status
+          : this.getChoiceDisplayValue(question, typedValue);
+
+      return {
+        name: questionId,
+        value,
+        label: question?.label || (questionId === 'comment' ? 'Note' : questionId === 'decision' ? 'Decision' : questionId),
+        type: questionType,
+        displayValue,
+      };
+    });
+
+    const title = form.title || form.approval?.actionLabel;
+    const formMessage = ConversationUtility.CreateFormResponse('formSubmit', fields, title, {
+      decision: result.Decision,
+      ...(result.ConfirmedApprovalRequestID
+        ? { ConfirmedApprovalRequestID: result.ConfirmedApprovalRequestID }
+        : {}),
+      ...(form.approval?.actionLabel ? { actionLabel: form.approval.actionLabel } : {}),
+      ...(form.approval?.targetSummary ? { targetSummary: form.approval.targetSummary } : {}),
+    });
+
+    this.SuggestedResponseSelected.emit({
+      text: formMessage,
+      customInput: undefined,
+    });
+
+    this.AfterResponseFormSubmitted.emit(
+      new AfterResponseFormSubmittedEventArgs(this.message.ID, result.FormData)
+    );
+  }
+
+  /**
    * Detects a plan-approval form submission (the Plan Mode HITL card — identified by its
    * 'plan' + 'decision' questions, see BaseAgent.buildPlanApprovalForm) and applies the
    * decision's conversation-level effect: APPROVE switches this conversation out of Plan
@@ -3667,18 +4573,74 @@ export class MessageItemComponent extends BaseAngularComponent implements OnInit
     }
   }
 
+  /** Per-command UI execution state map for inline `invoke:handler` actionable commands. */
+  public ActionableCommandStates: Record<string, ActionableCommandExecutionState> = {};
+
   /**
    * Handle actionable command execution
    */
   public async OnCommandExecuted(command: ActionableCommand): Promise<void> {
+    const commandIndex = this.ActionableCommands.indexOf(command);
+    const stateKey = commandIndex >= 0 ? `${command.type}_${commandIndex}` : `${command.type}_0`;
+    const isInvokeHandler = command.type === 'invoke:handler';
+    if (isInvokeHandler) {
+      this.ActionableCommandStates = {
+        ...this.ActionableCommandStates,
+        [stateKey]: { Status: 'running' },
+      };
+      this.cdRef.markForCheck();
+    }
     try {
-      await this.uiCommandHandler.ExecuteActionableCommand(command, {
+      const result = await this.uiCommandHandler.ExecuteActionableCommand(command, {
         conversationId: this.message.ConversationID,
-        conversationDetailId: this.message.ID
+        conversationDetailId: this.message.ID,
+        Provider: this.ProviderToUse,
       });
+      if (isInvokeHandler) {
+        if (result) {
+          if (result.Success) {
+            this.ActionableCommandStates = {
+              ...this.ActionableCommandStates,
+              [stateKey]: {
+                Status: 'completed',
+                CompletedLabel: result.CompletedLabel ?? 'Completed',
+              },
+            };
+            this.cdRef.markForCheck();
+            if (result.ShouldTriggerFollowUp && command.onSuccessPrompt) {
+              this.SuggestedResponseSelected.emit({ text: command.onSuccessPrompt });
+            }
+          } else {
+            this.ActionableCommandStates = {
+              ...this.ActionableCommandStates,
+              [stateKey]: {
+                Status: 'error',
+                ErrorMessage: result.Message ?? 'Action could not be completed.',
+              },
+            };
+            this.cdRef.markForCheck();
+          }
+        } else {
+          this.ActionableCommandStates = {
+            ...this.ActionableCommandStates,
+            [stateKey]: { Status: 'idle' },
+          };
+          this.cdRef.markForCheck();
+        }
+      }
     } catch (error) {
       // compose:email by TYPE ONLY: its body and recipients are the user's correspondence.
       console.error('Failed to execute command:', command.type === 'compose:email' ? command.type : command, error);
+      if (isInvokeHandler) {
+        this.ActionableCommandStates = {
+          ...this.ActionableCommandStates,
+          [stateKey]: {
+            Status: 'error',
+            ErrorMessage: error instanceof Error ? error.message : 'Action failed unexpectedly.',
+          },
+        };
+        this.cdRef.markForCheck();
+      }
     }
   }
 

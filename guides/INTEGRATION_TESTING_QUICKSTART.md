@@ -22,9 +22,12 @@ never proves the real cache fingerprint is correct; a browser never notices that
 payload came back with 2 columns instead of 5, and it can't count how many times the cache was
 read. This tier asserts exactly those things — against the live dev database, deterministically.
 
-**The rule for shipping:** no server-side feature is done until the deterministic integration
-tier passes headless (`npm run test:integration`), and new server capability comes with new
-integration coverage.
+**The rule for shipping:** while PR CI runs only the `$0` deterministic gate
+(`pnpm run test:integration`), **local developer and agent integration test runs MUST ALWAYS
+execute BOTH `"Integration Tests — Deterministic"` AND `"Integration Tests — Live Model"`** (with
+`MJAPI` running and `AI_VENDOR_API_KEY__*` loaded into both `.env` and `packages/MJAPI/.env` via
+script without reading/printing secret values), and new server capability comes with new integration
+coverage.
 
 ---
 
@@ -166,9 +169,11 @@ Two consequences:
    fast with an actionable `Error` result telling you to run via the CLI in a dedicated
    process. The Explorer Testing dashboard therefore **browses** integration runs and their
    per-check results, but execution belongs to the CLI / scripts.
-2. **Integration suites run strictly serially.** Bundles share process-global singletons
-   (`LocalCacheManager`, the instrumented counters, `UserCache`, `Metadata.Provider`), so the
-   CLI forces `parallel: false` whenever `MJ_INTEGRATION_TEST=1`, overriding any `--parallel`.
+2. **Within a single process, integration suites run strictly serially.** Bundles share
+   process-global singletons (`LocalCacheManager`, the instrumented counters, `UserCache`,
+   `Metadata.Provider`), so the CLI forces `parallel: false` whenever `MJ_INTEGRATION_TEST=1`,
+   overriding any `--parallel`. Across processes, CI shards the deterministic suite into 4
+   isolated OS workers against 4 database clones (`test_s1..3` + `test`; see §2.7 below).
 
 **PostgreSQL:** `DB_PLATFORM=postgresql` routes the same bootstrap (and the same downstream
 check code) through `@memberjunction/postgresql-dataprovider` (an optional dependency, loaded
@@ -326,15 +331,48 @@ JSON assertion DSL — a Test row picks which registered bundles run (and with w
 assertions live in the bundle code.
 
 **Suite mechanics:** suite membership rows (`MJ: Test Suite Tests`) carry a `Sequence` (tests
-run in order — integration suites are serial) and a `Status` — members marked `Skip` are
-excluded from suite runs (IT03, IT15, and IT23 ship as `Skip` in the deterministic suite; run
-them individually with MJAPI up).
+within a worker run in ascending `Sequence` order, tie-broken deterministically by `Name` and
+`ID`) and a `Status` — members marked `Skip` are excluded from suite runs.
 For suites, the engine also gives drivers **suite-scoped fixtures**: it builds one
 `SuiteFixtureContext` (`{ SuiteRunID, Data, CreatedRecords }`) per suite run, calls each
 distinct driver's `SetupSuite` once before the tests and `TeardownSuite` in a guaranteed
 `finally`, and threads the context into every `Execute` as `context.fixtures`. The
 IntegrationTestDriver uses this to discover the RLS two-user fixture once per suite run; on the
 no-suite `mj test run` path it lazily re-discovers.
+
+**CI parallel sharding & cross-test isolation invariants:** in `.github/workflows/integration.yml`,
+`Integration Tests — Deterministic` runs across **4 concurrent OS processes against 4 isolated
+SQL Server database clones**:
+- `server-1..3`: `--transport=server --shard=1/3..3/3` against `test_s1`, `test_s2`, and `test_s3`,
+  partitioned via Longest Processing Time (LPT) load balancing (`suite-sharding.ts`).
+- `client`: `--transport=client` against `test` (the database served by the live MJAPI on port 4000).
+
+Because of this architecture, every integration test author must follow three rules:
+1. **Never depend on another test's process or database state.** Tests in different shards run in
+   separate Node processes against separate database clones. Furthermore, because LPT assigns
+   tests by descending weight, adding even a single default-weight (`4s`) server test can shift
+   the majority of server tests into different shards. Any hidden dependency on rows or cache
+   state left behind by an earlier test will break on an unrelated PR when shard assignments
+   rebalance.
+2. **Declare MJAPI database affinity or cross-bundle handoffs explicitly.**
+   - A `server`-transport bundle that connects to the live MJAPI instance (port 4000) or seeds
+     database rows for a `client`-transport bundle must set `"requiresSharedServerDatabase": true`
+     in its Test `Configuration` (or be listed in `WIRE_COMPANION_SERVER_BUNDLES` in
+     [`suite-sharding.ts`](../packages/TestingFramework/Engine/src/utils/suite-sharding.ts)) so it
+     is routed to the `client` worker against MJAPI's `test` database and sequenced before the
+     client bundles.
+   - If two bundles hand off in-process or database fixture state (such as `realtime-session-guard`
+     → `realtime-session-verification`), declare `"coLocateWithBundles": ["<companion-bundle>"]` in
+     `Configuration` (or `CO_LOCATED_BUNDLE_PAIRS` in `suite-sharding.ts`) so LPT never splits them
+     across shards.
+3. **Reproducing a CI shard locally:**
+   ```bash
+   # Reproduce server shard k of 3 (k = 1, 2, or 3):
+   mj test suite "Integration Tests — Deterministic" --transport=server --shard=1/3
+
+   # Reproduce the client worker (including wire-companion server prerequisites):
+   mj test suite "Integration Tests — Deterministic" --transport=client
+   ```
 
 **Server registration:** `@memberjunction/testing-integration` is part of the
 [`ServerBootstrap`](../packages/ServerBootstrap/) class-registration manifest, so any process
@@ -405,16 +443,38 @@ package must therefore be **built** (`pnpm run build` covers it) — the path is
 time, so an unbuilt suite fails the same way a missing one does. If `mj test` reports an unknown
 bundle, check — in order — metadata seeded, suite package built, `checkModules` configured.
 
+**SQL Server fixture setup for IT217, IT218, IT219 and IT233.** These bundles create and
+remove temporary logins, which are scoped to the SQL Server instance. Use an isolated test
+instance and its designated fixture account for the CLI. Keep MJAPI on its separate service
+account. Check the CLI's effective `databaseSettings` if the preflight reports missing
+`ALTER ANY LOGIN` capability. A separate database on a shared instance does not isolate
+logins. The preflight fails before fixture writes and leaves the tests enabled.
+
+**Scripted agent responses in IT56–59 and IT61.** These fixtures request the JSON
+envelope explicitly with `PromptConfiguration.LLM.UseNativeToolCalling: false` in
+`metadata-optional/integration-test/ai-prompts/.it-agent-prompts.json`. Their scripts
+exercise fields such as `payloadChangeRequest`, `nextStep` and `memoryWrites`. A model
+that defaults to native tools can complete a call with an empty text result. If a
+scripted check reports repeated noncompliance, check the prompt run's `ToolCallingMode`
+and whether `Result` contains JSON before changing the prompt or increasing retries.
+Keep the native tool tests on their own configuration. After changing the optional
+fixtures, sync them once before running the suite.
+
 ### 3.2 The whole tier
 
 ```bash
-npm run test:integration                      # deterministic suite (gated checks report Skipped)
-RUN_MUTATION_TESTS=1 npm run test:integration # + mutation-gated checks inside the bundles
+pnpm run test:integration                                                                   # deterministic suite (PR CI gate, $0)
+RUN_MUTATION_TESTS=1 pnpm run test:integration                                              # + mutation-gated checks inside the bundles
+MJ_INTEGRATION_TEST=1 RUN_AGENT_TESTS=1 pnpm mj test suite "Integration Tests — Live Model" # live-model suite (ALWAYS required on local runs)
 ```
 
-`npm run test:integration` is exactly
+`pnpm run test:integration` is exactly
 `MJ_INTEGRATION_TEST=1 node packages/MJCLI/bin/run.js test suite "Integration Tests — Deterministic"` — the suite runs
-serially, one `MJ: Test Runs` row per test, one exit code for CI.
+serially, one `MJ: Test Runs` row per test, one exit code for CI. While PR CI runs only the `$0`
+deterministic gate, **local developer/agent integration runs MUST ALWAYS execute both
+`"Integration Tests — Deterministic"` AND `"Integration Tests — Live Model"`** with `MJAPI` up and
+`AI_VENDOR_API_KEY__*` extracted into both `.env` and `packages/MJAPI/.env` via script (never
+reading or printing secret values).
 
 ### 3.3 One test / one suite — `mj test`
 
@@ -512,6 +572,7 @@ cd packages/TestingFramework/integration-test-suite && npm run test
 | `DB_HOST` / `DB_PORT` / `DB_USERNAME` / `DB_PASSWORD` / `DB_DATABASE` | server bootstrap | SQL connection (`mj.config.cjs` `databaseSettings` takes precedence) |
 | `DB_PLATFORM` | server bootstrap | `sqlserver` (default) or `postgresql` |
 | `MJ_TEST_USER_EMAIL` | server bootstrap | Context-user override (default: Owner-type user, else first user) |
+| `MJ_TEST_REQUEST_TIMEOUT` | testing CLI, server bootstrap | How long one SQL Server statement may run, in milliseconds (default `120000`, `0` = no limit). A pool that a check opens itself does not use it |
 | `RUN_MUTATION_TESTS=1` | tier gate | Enables the mutation tier / `RequiresMutation` checks |
 | `RUN_AGENT_TESTS` | tier gate | Live-model tier / `RequiresLiveModel` checks. **Default-ON** — `IsTierEnabled` returns `RUN_AGENT_TESTS !== '0'`, so `=1` is a no-op kept for back-compat and only `=0` disables. Note `RUN_MUTATION_TESTS` is the opposite: strictly `=== '1'` |
 | `PS_INTEGRATION=1` | `ps-*` rigs | Enables the Predictive Studio flow rigs |
@@ -547,7 +608,13 @@ is default-ON per `tiers.ts`, so the pin is explicit — no token cost, no flaki
 members execute rather than skipping. Anything still gated (Predictive Studio; mutation checks
 outside the nightly lane) reports a real `Skipped` status in the summary. Scheduled lanes cover
 the rest: nightly `RUN_MUTATION_TESTS=1` + the cross-server Redis rig; weekly Live Model
-(gated on the `INTEGRATION_LIVE_MODEL_KEYS` secret).
+(gated on the `INTEGRATION_LIVE_MODEL_KEYS` secret). The cross-server rig, the only lane that runs
+MJAPI with `REDIS_URL`, also runs on pull requests that change the shared-cache stack or the server
+bootstrap (the `cachestack` filter in the workflow's `changes` job).
+
+The lanes in this workflow that boot MJAPI wait with `.github/scripts/wait-for-mjapi.sh`, which stops as soon as
+`/healthcheck` reports a failed start (including one that loaded no entity metadata) instead of
+polling until it times out, and prints that answer with the log tail.
 
 ---
 
@@ -818,7 +885,7 @@ coverage loss):
 | `scheduled-jobs` | SJ1–SJ2 (2) | server | Scheduled Job row | IT09 | Run lifecycle + distributed lease |
 | `field-rules-bulk-update` | FR1–FR3 (3) | server | 3 Action Categories | IT10 | FieldRules dry-run/apply/conditional gating |
 | `remote-operations` | RO1–RO7 (7) | server | Template + Record Process + categories | IT11 | The Remote Operations primitive, headless full-stack |
-| `ai-skills` | AS1–AS21 (21) | server | 4 skills + grants/junctions | IT12 | Skills gates, resolution, SKILL.md round-trip, activation governance — no LLM |
+| `ai-skills` | AS1–AS22 (22) | server | 4 skills + grants/junctions | IT12 | Skills gates, resolution, SKILL.md round-trip, activation governance — no LLM |
 | `api-keys` | AK1–AK3 (3) | server | key fixtures | IT13 | API Keys engine `Config` + end-to-end `Authorize` allow/deny |
 | `predictive-studio` | PS1–PS5 (5) | server | Pipeline → Model → Binding chain | IT14 | PS stack seams (entities, work-type registration, Actions) — no sidecar |
 | `feature-pipeline-core` | FP1–FP7 (7) | server | stub driver, pipeline, prompt | IT124 | Feature Value key, Dedup Cache, version gate, dry run and breaker on MJ core tables, no model calls |
@@ -829,7 +896,8 @@ coverage loss):
 | `agent-runner` | AR1 (1) | server | lifecycle | IT17 (live-model) | Real agent run, deep-verified (steps → prompt runs → action logs → sub-agents) |
 | `concurrent` | CC1–CC2 (2) | server | lifecycle | IT18 (live-model) | N concurrent prompt/agent runs persist independently |
 | `remote-op-ai-authoring` | RO4-1→RO4-3 (3) | server | AI-generated Remote Operation | IT19 (live-model) | The AI-authored operation loop (save → approve → emit) |
-| `lists` | LS1–LS3 (3) | server | List fixture | IT20 | Lists substrate + the ListSource keyset-pagination change |
+| `lists` | LS1–LS4 (4) | server | List fixture | IT20 | Lists substrate + the ListSource keyset-pagination change |
+| `lists-members-client` | LC1 (1) | client | two throwaway lists | IT193 | List member mutations over the API: add, move, remove |
 | `open-app-teardown` | OAT1–OAT2 (2) | server | seeded Open-App metadata | IT21 | Open-App metadata teardown seam |
 | `user-routines` | UR1–UR18 (18) | server | routine fixtures | IT22 | User Routines entity servers + dispatcher, end to end; UR17–UR18 the manual-run path (`RunRoutineNow`) keeps a one-shot's schedule |
 | `chief-of-staff` | COS1–COS8 (8) | server | own policy (skips COS6–COS8 if one exists) + routine fixtures | IT157 | Chief of Staff MJ-core layers, no Open App: policy and request ownership guards, Run User Routine Now, the policy cache following a save, email approval before transport |
@@ -840,6 +908,7 @@ coverage loss):
 | `permission-engine` | 14 | client | — | IT28 | Unified PermissionEngine + scope enforcement, live |
 | `cache-gauntlet` | 8 | server | — | IT29 | The subset-slot × mutation cell that shipped two production cache bugs |
 | `conversation-compaction` | CC1–CC12 (12) | server | — | IT30 | Compaction assembly layer (graduated from PR #2732) |
+| `document-structure` | DS1–DS6 (6, all mutation-gated) | server | CWRS handbook PDF content source (`canon-eval-demo`), torn down after | IT240 | Deterministic, no model calls (the section summarizer is stubbed). PDF pages and bookmarks kept through Extract and Segment, `Get Document Outline` / `Read Document Section`, per-source Document Structure graph `Contains` edges & isolation, the Section Summary record process, the CWRS question set and retrieval benchmark. Needs `RUN_MUTATION_TESTS=1` |
 | `self-test` | cache-warm (1) | server | — | smoke script | Proves the instrumented cache observes RunView traffic (lives in the framework package) |
 
 **Predictive Studio gate suite.** `Predictive Studio Gates — Feature Pipelines` holds the four Feature Pipeline gate
@@ -896,3 +965,12 @@ sidecar-dependent scripts (`cross-server-invalidation-tests.ts`, `agent-memory-t
   [`packages/TestingFramework/README.md`](../packages/TestingFramework/README.md) — the
   `TestType` / `Test` / `TestSuite` / `TestRun` model shared by every test type (agent evals,
   computer use, integration).
+- **Related CI, Release & Operations Guides:**
+  [Release Engineering Runbook](RELEASE_ENGINEERING_RUNBOOK.md) ·
+  [Open App CI/CD & GitHub Rulesets Guide](OPEN_APP_CI_CD_AND_RULESETS_GUIDE.md) ·
+  [Turbo Remote Cache Guide](TURBO_REMOTE_CACHE_GUIDE.md) ·
+  [Dependency Security Guide](DEPENDENCY_SECURITY_GUIDE.md).
+- **Related AI & Agent Guides:**
+  [Building AI Agents Guide](BUILDING_AI_AGENTS_GUIDE.md) ·
+  [Agent Authoring via MCP Guide](AGENT_AUTHORING_VIA_MCP_GUIDE.md) ·
+  [Predictive Studio Guide](PREDICTIVE_STUDIO_GUIDE.md).

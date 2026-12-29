@@ -1,7 +1,19 @@
 import { Injectable } from '@angular/core';
 import { BehaviorSubject, Observable, Subject } from 'rxjs';
 import { UserInfoEngine } from '@memberjunction/core-entities';
-import { derive, DerivedTheme, emitLogoOverlayCss, emitOverlayCss, ThemeLogos, ThemeSeeds } from '@memberjunction/theme-engine';
+import {
+    BrandKitResolvedSnapshot,
+    BrandKitResolver,
+    derive,
+    DerivedTheme,
+    emitLogoOverlayCss,
+    emitOverlayCss,
+    ResolvedThemeWithBrandKit,
+    ThemeBrandKitInput,
+    ThemeEngine,
+    ThemeLogos,
+    ThemeSeeds
+} from '@memberjunction/theme-engine';
 
 /**
  * Defines a theme available in the application.
@@ -47,6 +59,46 @@ export interface ThemeDefinition {
 }
 
 /**
+ * Input for registering a brand theme resolved with an optional linked `MJ: Brand Kits` snapshot
+ * via {@link ThemeEngine.ResolveThemeWithBrandKit}.
+ */
+export interface BrandThemeWithBrandKitInput {
+    /** Theme record ID (also used as the `data-theme-overlay` attribute value). */
+    Id: string;
+    /** Human-readable display name of the theme. */
+    Name: string;
+    /** ThemeSeeds object or serialized Seeds JSON string. */
+    Seeds: ThemeSeeds | string;
+    /** Optional description of the theme. */
+    Description?: string;
+    /** Base theme mode hint (defaults to `'light'`). */
+    BaseTheme?: 'light' | 'dark';
+    /** Optional logo variant URLs and header geometry. */
+    Logos?: ThemeLogos;
+    /** Optional per-token `--mj-*` overrides layered above Brand Kit defaults. */
+    Overrides?: Record<string, string> | string | null;
+    /** Optional raw CSS appended to the overlay and auto-scoped to this theme. */
+    CustomCss?: string | null;
+    /** Optional `MJ: Brand Kits` ID linked to this theme. */
+    BrandKitId?: string | null;
+    /** Optional pinned `MJ: Brand Kit Versions` ID when rendering a version-pinned surface. */
+    BrandKitVersionId?: string | null;
+    /** Optional explicit BrandKitResolver override (defaults to the registered ThemeEngine resolver). */
+    BrandKitResolver?: BrandKitResolver | null;
+}
+
+/**
+ * Dark-mode semantic re-points matching `[data-theme="dark"]` in `_tokens.scss`.
+ * Applied under `[data-theme-overlay="<id>"][data-theme="dark"]` when a Brand Kit sets
+ * mode-agnostic semantic brand overrides so dark mode stays WCAG-accessible.
+ */
+const BRAND_KIT_DARK_MODE_REPOINTS: ReadonlyArray<readonly [string, string]> = [
+    ['--mj-brand-primary', 'var(--mj-color-brand-400)'],
+    ['--mj-brand-accent', 'var(--mj-color-accent-300)'],
+    ['--mj-brand-tertiary', 'var(--mj-color-tertiary-400)'],
+];
+
+/**
  * Setting key for theme preference in MJ: User Settings entity
  */
 const THEME_SETTING_KEY = 'Explorer.Theme';
@@ -87,6 +139,30 @@ export const PRELOAD_OVERLAY_CSS_KEY = 'mj-theme-overlay-css';
 
 /** Attribute on the `<style>` that carries a restored overlay until bootstrap loads the real one. */
 export const PRELOAD_STYLE_ATTR = 'data-mj-brand-overlay-preload';
+
+/**
+ * localStorage key: the page background the applied theme resolved to, as JSON
+ * `{ bg, scheme, overlay }` ({@link PrePaintPageEntry}). A production build inlines only the
+ * critical CSS before the bundle's stylesheet loads, and that subset drops the
+ * `[data-theme="dark"]` override of `--mj-bg-page`, so the first frame painted the light page
+ * for dark-mode users. The head pre-paint script ({@link PAGE_BACKGROUND_PREPAINT_SCRIPT}) sets
+ * this value inline on `<html>` before first paint; the service removes it once the real
+ * stylesheet is in place.
+ */
+export const PRELOAD_PAGE_KEY = 'mj-theme-page';
+
+/** Attribute the pre-paint script sets on `<html>` while its inline page background is in place. */
+export const PREPAINT_PAGE_ATTR = 'data-mj-prepaint-page';
+
+/** What {@link PRELOAD_PAGE_KEY} holds. */
+export interface PrePaintPageEntry {
+    /** The resolved `--mj-bg-page` value. */
+    bg: string;  // case-violation-ok-legacy-back-compat: read by the dependency-free pre-paint script, which carries no types and cannot share a renamed member
+    /** The base theme it was resolved under. */
+    scheme: 'light' | 'dark';  // case-violation-ok-legacy-back-compat: read by the dependency-free pre-paint script, which carries no types and cannot share a renamed member
+    /** The brand overlay id it was resolved under, or null. */
+    overlay: string | null;  // case-violation-ok-legacy-back-compat: read by the dependency-free pre-paint script, which carries no types and cannot share a renamed member
+}
 
 /** User-settings key: JSON array of the user's starred (favorited) brand theme ids. */
 const STARRED_THEMES_KEY = 'Explorer.StarredThemes';
@@ -301,54 +377,242 @@ export class ThemeService {
         const css = emitOverlayCss(params.id, derived, { overrides, customCss: params.customCss })
             + (params.logos ? emitLogoOverlayCss(params.id, params.logos) : '');
 
+        this.registerBrandOverlayEntry(
+            params.id,
+            params.name,
+            params.baseTheme ?? 'light',
+            params.description,
+            derived,
+            css,
+        );
+
+        return derived;
+    }
+
+    /**
+     * Resolve and register a brand theme using {@link ThemeEngine.ResolveThemeWithBrandKit}.
+     *
+     * When `BrandKitId` is set and a Brand Kit resolver is registered (or supplied in `params`),
+     * Brand Kit palette, typography, shape, density, and logo overrides are merged deterministically
+     * beneath any explicit theme `Overrides` and logo URLs. When no `BrandKitId` is set — or if
+     * Brand Kit resolution fails — falls back cleanly to pure seed derivation without throwing.
+     *
+     * Preserves light/dark mode switching by re-pointing Brand Kit-sourced semantic brand colors
+     * (`--mj-brand-primary`, `--mj-brand-accent`, `--mj-brand-tertiary`) to their OKLCH dark-mode
+     * ramp primitives under `[data-theme-overlay="<id>"][data-theme="dark"]` unless the theme author
+     * explicitly overrode those tokens.
+     */
+    public async RegisterBrandThemeWithBrandKit(
+        params: BrandThemeWithBrandKitInput,
+    ): Promise<ResolvedThemeWithBrandKit> {
+        const themeInput: ThemeBrandKitInput = {
+            ID: params.Id,
+            Name: params.Name,
+            Seeds: params.Seeds,
+            Overrides: params.Overrides ?? null,
+            CustomCSS: params.CustomCss ?? null,
+            BrandKitID: params.BrandKitId ?? null,
+            LightMarkURL: params.Logos?.lightMarkURL ?? null,
+            DarkMarkURL: params.Logos?.darkMarkURL ?? null,
+            WordmarkURL: params.Logos?.wordmarkURL ?? null,
+            MonochromeURL: params.Logos?.monochromeURL ?? null,
+        };
+
+        const resolved = await this.resolveThemeWithBrandKitSafe(themeInput, params);
+        const explicitOverrides = this.parseOverrides(params.Overrides);
+        const css = resolved.overlayCss
+            + this.buildBrandKitLogoGeometryCss(params.Id, params.Logos)
+            + this.buildBrandKitDarkModePatchCss(params.Id, resolved.brandKitOverrides, explicitOverrides);
+
+        this.registerBrandOverlayEntry(
+            params.Id,
+            params.Name,
+            params.BaseTheme ?? 'light',
+            params.Description,
+            resolved.derived,
+            css,
+        );
+
+        return {
+            ...resolved,
+            overlayCss: css,
+        };
+    }
+
+    /**
+     * Runs `ThemeEngine.ResolveThemeWithBrandKit`, falling back to pure seed derivation when a
+     * Brand Kit resolver throws — or, in unpinned follow-latest mode, when the resolved Brand Kit
+     * or owning Brand is no longer `Active` — so deactivated kits never overwrite the workspace theme.
+     */
+    private async resolveThemeWithBrandKitSafe(
+        themeInput: ThemeBrandKitInput,
+        params: BrandThemeWithBrandKitInput,
+    ): Promise<ResolvedThemeWithBrandKit> {
+        const effectiveResolver = this.resolveEffectiveBrandKitResolver(params);
+        try {
+            return await ThemeEngine.ResolveThemeWithBrandKit(themeInput, {
+                brandKitResolver: effectiveResolver,
+                brandKitVersionId: params.BrandKitVersionId,
+                overlayId: params.Id,
+            });
+        } catch (error) {
+            console.warn(
+                `RegisterBrandThemeWithBrandKit: Brand Kit resolution failed for theme "${params.Id}", falling back to theme seeds:`,
+                error,
+            );
+            return ThemeEngine.ResolveThemeWithBrandKit(themeInput, {
+                brandKitResolver: null,
+                overlayId: params.Id,
+            });
+        }
+    }
+
+    /**
+     * Wraps the effective `BrandKitResolver` for unpinned (follow-latest) theme resolutions so any
+     * snapshot whose `BrandKit` or owning `Brand` has `Status !== 'Active'` resolves to `null`.
+     */
+    private resolveEffectiveBrandKitResolver(params: BrandThemeWithBrandKitInput): BrandKitResolver | null {
+        const baseResolver = params.BrandKitResolver === undefined
+            ? ThemeEngine.GetBrandKitResolver()
+            : params.BrandKitResolver;
+        if (!baseResolver) {
+            return null;
+        }
+        const pinnedVersionId = params.BrandKitVersionId?.trim() ?? '';
+        if (pinnedVersionId.length > 0) {
+            return baseResolver;
+        }
+        return {
+            ResolveBrandKit: async (opts) => {
+                const snapshot = await baseResolver.ResolveBrandKit(opts);
+                return ThemeService.isActiveBrandKitSnapshot(snapshot) ? snapshot : null;
+            },
+        };
+    }
+
+    private static isActiveBrandKitSnapshot(snapshot: BrandKitResolvedSnapshot | null): boolean {
+        if (!snapshot) {
+            return false;
+        }
+        const withStatus = snapshot as BrandKitResolvedSnapshot & {
+            BrandKit?: { Status?: string | null };
+            Brand?: { Status?: string | null } | null;
+        };
+        if (typeof withStatus.BrandKit?.Status === 'string' && withStatus.BrandKit.Status !== 'Active') {
+            return false;
+        }
+        if (typeof withStatus.Brand?.Status === 'string' && withStatus.Brand.Status !== 'Active') {
+            return false;
+        }
+        return true;
+    }
+
+    /** Emits optional `--mj-logo-width`/`--mj-logo-height` tokens not carried by `ThemeBrandKitInput`. */
+    private buildBrandKitLogoGeometryCss(overlayId: string, logos?: ThemeLogos): string {
+        if (!logos) {
+            return '';
+        }
+        const decls: string[] = [];
+        if (typeof logos.width === 'number' && Number.isFinite(logos.width) && logos.width > 0) {
+            decls.push(`  --mj-logo-width: ${Math.round(logos.width)}px;`);
+        }
+        if (typeof logos.height === 'number' && Number.isFinite(logos.height) && logos.height > 0) {
+            decls.push(`  --mj-logo-height: ${Math.round(logos.height)}px;`);
+        }
+        if (decls.length === 0) {
+            return '';
+        }
+        return `[data-theme-overlay="${overlayId}"] {\n${decls.join('\n')}\n}\n`;
+    }
+
+    /**
+     * Preserves dark-mode contrast when Brand Kit semantic color overrides are emitted on
+     * `[data-theme-overlay="<id>"]` (which otherwise ties and shadows `_tokens.scss`'s
+     * `[data-theme="dark"]` block). Explicit theme overrides still win in both modes.
+     */
+    private buildBrandKitDarkModePatchCss(
+        overlayId: string,
+        brandKitOverrides: Record<string, string>,
+        explicitOverrides?: Record<string, string>,
+    ): string {
+        const decls: string[] = [];
+        for (const [token, darkRef] of BRAND_KIT_DARK_MODE_REPOINTS) {
+            if (token in brandKitOverrides && !(explicitOverrides && token in explicitOverrides)) {
+                decls.push(`  ${token}: ${darkRef};`);
+            }
+        }
+        if (decls.length === 0) {
+            return '';
+        }
+        return `[data-theme-overlay="${overlayId}"][data-theme="dark"] {\n${decls.join('\n')}\n}\n`;
+    }
+
+    /** Replaces any prior Blob URL / cached `<link>` and stores the brand overlay in `brandRegistry`. */
+    private registerBrandOverlayEntry(
+        id: string,
+        name: string,
+        baseTheme: 'light' | 'dark',
+        description: string | undefined,
+        derived: DerivedTheme,
+        css: string,
+    ): void {
         // Replace any prior Blob URL + cached <link> for this id so a re-registration
         // (e.g. live preview) loads the new CSS instead of re-enabling stale bytes.
-        const priorUrl = this.brandBlobUrls.get(params.id);
+        const priorUrl = this.brandBlobUrls.get(id);
         if (priorUrl) {
             URL.revokeObjectURL(priorUrl);
         }
-        const cachedLink = this.loadedCssLinks.get(params.id);
+        const cachedLink = this.loadedCssLinks.get(id);
         if (cachedLink) {
             cachedLink.remove();
-            this.loadedCssLinks.delete(params.id);
+            this.loadedCssLinks.delete(id);
         }
 
         const url = URL.createObjectURL(new Blob([css], { type: 'text/css' }));
-        this.brandBlobUrls.set(params.id, url);
-        this.brandCss.set(params.id, css);
+        this.brandBlobUrls.set(id, url);
+        this.brandCss.set(id, css);
 
         // Register into the brand registry only — NOT themeRegistry — so the org brand
         // does not surface as a user-selectable option in the theme picker.
-        this.brandRegistry.set(params.id, {
-            Id: params.id,
-            Name: params.name,
-            BaseTheme: params.baseTheme ?? 'light',
+        this.brandRegistry.set(id, {
+            Id: id,
+            Name: name,
+            BaseTheme: baseTheme,
             CssUrl: url,
             Tokens: derived.overlayVars,
             IsBuiltIn: false,
-            Description: params.description,
+            Description: description,
             PreviewColors: [
                 derived.tokens.light['--mj-brand-primary'],
                 derived.tokens.light['--mj-brand-accent'],
                 derived.tokens.light['--mj-brand-tertiary'],
             ],
         });
-
-        return derived;
     }
 
-    /** Normalize the advanced overrides input (JSON string, object, or null) to a token map. */
+    /** Normalize the advanced overrides input (JSON string, object, or null) to a non-empty token map. */
     private parseOverrides(input?: Record<string, string> | string | null): Record<string, string> | undefined {
-        if (!input) return undefined;
+        if (!input) {
+            return undefined;
+        }
+        let raw: unknown = input;
         if (typeof input === 'string') {
             try {
-                const parsed = JSON.parse(input);
-                return parsed && typeof parsed === 'object' ? (parsed as Record<string, string>) : undefined;
+                raw = JSON.parse(input);
             } catch {
                 return undefined;
             }
         }
-        return input;
+        if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+            return undefined;
+        }
+        const clean: Record<string, string> = {};
+        for (const [key, val] of Object.entries(raw)) {
+            if (typeof val === 'string' && val.trim().length > 0) {
+                clean[key] = val.trim();
+            }
+        }
+        return Object.keys(clean).length > 0 ? clean : undefined;
     }
 
     /**
@@ -373,6 +637,12 @@ export class ThemeService {
     public async ApplyBrandOverlay(id: string, options?: { persist?: boolean }): Promise<void> {
         const def = this.brandRegistry.get(id);
         if (!def || !def.CssUrl) {
+            // A failed brand bootstrap leaves the persisted overlay restored but never registered.
+            // Re-applying that id (Theme Studio ending a workspace preview) restores it from
+            // localStorage instead of leaving whatever was painted since.
+            if (this.isPersistedOverlayId(id) && this.RestorePersistedBrandOverlay()) {
+                return;
+            }
             console.warn(`ApplyBrandOverlay: no registered brand theme "${id}" with CSS.`);
             return;
         }
@@ -395,6 +665,16 @@ export class ThemeService {
             }
         } catch (e) {
             // non-fatal: a brief brand flash on next reload at worst
+        }
+        await this.persistPrePaintPage();
+    }
+
+    /** True when `id` is the overlay id persisted for the pre-paint scripts. */
+    private isPersistedOverlayId(id: string): boolean {
+        try {
+            return window.localStorage.getItem(PRELOAD_OVERLAY_KEY) === id;
+        } catch (e) {
+            return false;
         }
     }
 
@@ -497,6 +777,69 @@ export class ThemeService {
         } catch (e) {
             // non-fatal
         }
+        void this.persistPrePaintPage();
+    }
+
+    // ========================================
+    // PRE-PAINT PAGE BACKGROUND
+    // ========================================
+
+    /**
+     * Records the page background the applied theme resolved to, for the head pre-paint script,
+     * and drops the script's inline copy now that the real stylesheet paints the page.
+     *
+     * Waits for a stylesheet that is still loading (a production build loads the full stylesheet
+     * after the critical subset): read before it applies, the computed value would be the critical
+     * subset's light one, the very value this record exists to avoid.
+     */
+    private async persistPrePaintPage(): Promise<void> {
+        if (typeof window === 'undefined' || typeof document === 'undefined') return;
+        await this.whenStylesheetsLoaded();
+        this.clearPrePaintPage();
+        const root = document.documentElement;
+        const bg = getComputedStyle(root).getPropertyValue('--mj-bg-page').trim();
+        if (!bg) return; // no stylesheet defines it (a host without MJ's tokens): nothing to record
+        const entry: PrePaintPageEntry = {
+            bg,
+            scheme: root.getAttribute('data-theme') === 'dark' ? 'dark' : 'light',
+            overlay: root.getAttribute('data-theme-overlay'),
+        };
+        try {
+            const value = JSON.stringify(entry);
+            if (window.localStorage.getItem(PRELOAD_PAGE_KEY) !== value) {
+                window.localStorage.setItem(PRELOAD_PAGE_KEY, value);
+            }
+        } catch (e) {
+            // non-fatal: the next cold load paints the critical CSS's background for a frame
+        }
+    }
+
+    /** Removes the inline page background the head pre-paint script set on `<html>`, if any. */
+    private clearPrePaintPage(): void {
+        const root = document.documentElement;
+        if (!root.hasAttribute(PREPAINT_PAGE_ATTR)) return;
+        root.style.removeProperty('--mj-bg-page');
+        root.style.removeProperty('background-color');
+        root.style.removeProperty('color-scheme');
+        root.removeAttribute(PREPAINT_PAGE_ATTR);
+    }
+
+    /**
+     * Resolves once no stylesheet link is still loading. A deferred stylesheet (critical-CSS
+     * inlining emits `media="print"` with an onload that switches it to `all`) counts as loading
+     * until that switch.
+     */
+    private whenStylesheetsLoaded(): Promise<void> {
+        const pending = Array.from(document.querySelectorAll<HTMLLinkElement>('link[rel="stylesheet"][media="print"][onload]'));
+        if (pending.length === 0) return Promise.resolve();
+        return Promise.all(pending.map((link) => new Promise<void>((resolve) => {
+            const done = (): void => resolve();
+            link.addEventListener('load', done, { once: true });
+            link.addEventListener('error', done, { once: true });
+            // A load that already fired switched media to `all`, which the selector excluded;
+            // a safety timeout covers a link that never reports.
+            setTimeout(done, 5000);
+        }))).then(() => undefined);
     }
 
     // ========================================
@@ -645,6 +988,7 @@ export class ThemeService {
         }
 
         this._appliedTheme$.next(themeId);
+        await this.persistPrePaintPage();
     }
 
     /**

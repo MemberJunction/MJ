@@ -6,7 +6,7 @@ import { ReadAwsSubscriptionConfig } from '../config';
 import { REPLAY_ATTRIBUTE } from '../consumer/deadLetter';
 import { MessageGroupIdFor } from '../envelope';
 import type { SqsGateway } from '../gateway/SqsGateway';
-import { DeadLetterIdOf, RestoreVisibility, ScanDeadLetters, ToDeadLetterRecord, type ScannedDeadLetter } from './deadLetterScan';
+import { DeadLetterIdOf, DistinctDeadLetters, RestoreVisibility, ScanDeadLetters, ToDeadLetterRecord, type ScannedDeadLetter } from './deadLetterScan';
 
 export const REPLAY_NOTE_ATTRIBUTE = 'mj_replay_note';
 export const REPLAYED_BY_ATTRIBUTE = 'mj_replayed_by';
@@ -45,7 +45,7 @@ export class AwsTransportOperator implements ITransportOperator {
         const config = ReadAwsSubscriptionConfig(subscription.Config);
         const { Items } = await ScanDeadLetters(this.sqs, config.DeadLetterQueueUrl, Math.max(1, pageSize));
         await RestoreVisibility(this.sqs, config.DeadLetterQueueUrl, Items);
-        return { Items: Items.map(ToDeadLetterRecord), NextCursor: null };
+        return { Items: DistinctDeadLetters(Items).map(ToDeadLetterRecord), NextCursor: null };
     }
 
     public async ListPartitions(_subscription: SubscriptionBinding, _condition: PartitionCondition | null, _cursor: string | null, _pageSize: number): Promise<Page<PartitionStateRecord> | null> {
@@ -70,9 +70,8 @@ export class AwsTransportOperator implements ITransportOperator {
                 },
                 ...(config.IsFifo ? { MessageGroupId: MessageGroupIdFor(Match.Envelope), MessageDeduplicationId: `${Match.Envelope.MessageID}:replay:${this.now()}` } : {}),
             });
-            await this.sqs.Delete(config.DeadLetterQueueUrl, Match.Raw.ReceiptHandle);
-            removed = true;
-            return { Supported: true, Changed: true };
+            removed = await this.sqs.Delete(config.DeadLetterQueueUrl, Match.Raw.ReceiptHandle);
+            return { Supported: true, Changed: true, ...(removed ? {} : { DeadLetterRemains: true }) };
         } finally {
             // A match that stayed on the queue (unreadable body, or the delete failed) must become visible again too.
             await RestoreVisibility(this.sqs, config.DeadLetterQueueUrl, Items, removed ? Match?.Raw.ReceiptHandle : undefined);
@@ -87,9 +86,9 @@ export class AwsTransportOperator implements ITransportOperator {
             if (Match === null) {
                 return { Supported: false };
             }
-            await this.sqs.Delete(config.DeadLetterQueueUrl, Match.Raw.ReceiptHandle);
-            removed = true;
-            return { Supported: true, Changed: true };
+            const deleted = await this.sqs.Delete(config.DeadLetterQueueUrl, Match.Raw.ReceiptHandle);
+            removed = deleted;
+            return { Supported: true, Changed: deleted };
         } finally {
             await RestoreVisibility(this.sqs, config.DeadLetterQueueUrl, Items, removed ? Match?.Raw.ReceiptHandle : undefined);
         }

@@ -1,12 +1,16 @@
-import { MJGlobal, UUIDsEqual } from '@memberjunction/global';
+import { EscapeSQLString, IsValidUUID, MJGlobal, UUIDsEqual } from '@memberjunction/global';
 import { IMetadataProvider, IRunViewProvider, RunViewResult } from '../generic/interfaces';
 import { UserInfo } from '../generic/securityInfo';
+import { MarkClientSafeRefusal } from '../generic/entityInfo';
 import { BaseEntity } from '../generic/baseEntity';
 import { PlatformSQL, IsPlatformSQL } from '../generic/platformSQL';
 import { CompositeKey } from '../generic/compositeKey';
 import type { CacheChangedEvent } from '../generic/localCacheManager';
 import { IsExplicitBaseViewOverride } from '../generic/alternateBaseViews';
 import { ViewPropertyValues, ViewPropertyValuesKey } from './viewProperties';
+import type { CompositeFilter } from '../generic/filters/compositeFilter';
+import type { CompositeFilterDescriptor } from '../generic/filters/filter.types';
+import { CanonicalCompositeFilterKey } from '../generic/filters/compositeFilterSQL';
 
 /**
  * Reason codes for {@link AfterKeyNotSupportedError}. Use these to make caller
@@ -37,6 +41,7 @@ export class AfterKeyNotSupportedError extends Error {
     ) {
         super(message);
         this.name = 'AfterKeyNotSupportedError';
+        MarkClientSafeRefusal(this);
     }
 }
 
@@ -68,9 +73,27 @@ export const KEYSET_PAGINATION_ORDERABLE_PK_TYPES: ReadonlyArray<string> = [
  */
 export function IsKeysetPaginationOrderableType(sqlTypeName: string | null | undefined): boolean {
     if (!sqlTypeName) return false;
-    // Strip parameterization like "nvarchar(255)" or "decimal(10, 2)"
-    const normalized = sqlTypeName.replace(/\s*\([^)]*\)\s*$/, '').trim().toLowerCase();
-    return KEYSET_PAGINATION_ORDERABLE_PK_TYPES.includes(normalized);
+    return KEYSET_PAGINATION_ORDERABLE_PK_TYPES.includes(SqlTypeBaseName(sqlTypeName));
+}
+
+/**
+ * A SQL type name without its trailing parameter list, trimmed and lower-cased:
+ * `NVARCHAR(255)` → `nvarchar`, `decimal(10, 2)` → `decimal`, `int` → `int`.
+ *
+ * Returns what `type.replace(/\s*\([^)]*\)\s*$/, '').trim().toLowerCase()` returned, but by index:
+ * that regex retries from every `(`, which is quadratic on a value holding many of them.
+ */
+export function SqlTypeBaseName(sqlTypeName: string): string {
+    const trimmed = sqlTypeName.trimEnd();
+    const close = trimmed.length - 1;
+    if (close >= 0 && trimmed[close] === ')') {
+        // The regex's `\(` matched the first `(` after the last earlier `)`.
+        const open = trimmed.indexOf('(', trimmed.lastIndexOf(')', close - 1) + 1);
+        if (open !== -1 && open < close) {
+            return trimmed.substring(0, open).trim().toLowerCase();
+        }
+    }
+    return trimmed.trim().toLowerCase();
 }
 
 /**
@@ -116,6 +139,172 @@ export interface RunViewTelemetryOptions {
 }
 
 /**
+ * Allowed scalar value types for a bound parameter in {@link RunViewParams.Parameters}.
+ */
+export type RunViewParameterScalar = string | number | boolean | Date | null;
+
+/**
+ * Allowed value for a bound parameter in {@link RunViewParams.Parameters}:
+ * a scalar value, or a non-empty array of scalars (expanded to comma-separated bound placeholders for `IN (@list)`).
+ */
+export type RunViewParameterValue = RunViewParameterScalar | readonly RunViewParameterScalar[];
+
+/**
+ * Map of named parameter values (`@paramName` in {@link RunViewParams.ExtraFilter}, keyed without the leading `@`).
+ */
+export type RunViewParameters = Record<string, RunViewParameterValue>;
+
+type CanonicalParameterScalar = string | number | boolean | null | { readonly $date: string };
+type CanonicalParameterValue = CanonicalParameterScalar | readonly CanonicalParameterScalar[];
+
+function normalizeParameterScalar(value: RunViewParameterScalar): CanonicalParameterScalar {
+    if (value instanceof Date) {
+        return { $date: value.toISOString() };
+    }
+    return value;
+}
+
+function normalizeParameterValue(value: RunViewParameterValue): CanonicalParameterValue {
+    if (Array.isArray(value)) {
+        return value.map((item: RunViewParameterScalar) => normalizeParameterScalar(item));
+    }
+    return normalizeParameterScalar(value as RunViewParameterScalar);
+}
+
+/**
+ * Validates and normalizes a {@link RunViewParameters} map, stripping any leading `@` from
+ * parameter keys and rejecting non-plain objects, prototype-pollution keys (`__proto__`,
+ * `constructor`, `prototype`), invalid parameter identifiers, duplicate keys after `@`-stripping
+ * (e.g. `{ status: 'A', '@status': 'B' }`), empty arrays, non-finite numbers, invalid Dates,
+ * and unsupported value types.
+ *
+ * Returns a `Map<string, RunViewParameterValue>` keyed by normalized parameter name (without `@`).
+ */
+export function NormalizeRunViewParameters(
+    parameters: RunViewParameters | undefined | null,
+): Map<string, RunViewParameterValue> {
+    const normalized = new Map<string, RunViewParameterValue>();
+    if (parameters === undefined || parameters === null) {
+        return normalized;
+    }
+    if (typeof parameters !== 'object' || Array.isArray(parameters)) {
+        throw new Error(
+            'Invalid RunViewParams.Parameters: expected a plain object mapping parameter names to scalar or scalar-array values.',
+        );
+    }
+    const proto = Object.getPrototypeOf(parameters);
+    if (proto !== null && proto !== Object.prototype) {
+        throw new Error('Invalid RunViewParams.Parameters: expected a plain object.');
+    }
+
+    const validateScalar = (paramName: string, value: RunViewParameterScalar): RunViewParameterScalar => {
+        if (value === null || typeof value === 'string' || typeof value === 'boolean') {
+            return value;
+        }
+        if (typeof value === 'number') {
+            if (!Number.isFinite(value)) {
+                throw new Error(`Invalid RunView parameter '@${paramName}': numeric parameter values must be finite numbers.`);
+            }
+            return value;
+        }
+        if (value instanceof Date) {
+            if (Number.isNaN(value.getTime())) {
+                throw new Error(`Invalid RunView parameter '@${paramName}': Date parameter value is invalid.`);
+            }
+            return value;
+        }
+        throw new Error(`Invalid RunView parameter '@${paramName}': unsupported value type '${typeof value}'.`);
+    };
+
+    const seenKeys = new Set<string>();
+    for (const rawKey of Object.getOwnPropertyNames(parameters)) {
+        if (rawKey === '__proto__' || rawKey === 'constructor' || rawKey === 'prototype') {
+            throw new Error(`Invalid RunView parameter name '${rawKey}'.`);
+        }
+        const cleanKey = rawKey.startsWith('@') ? rawKey.slice(1) : rawKey;
+        if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(cleanKey)) {
+            throw new Error(
+                `Invalid RunView parameter name '${rawKey}': parameter names must match @[A-Za-z_][A-Za-z0-9_]*.`,
+            );
+        }
+        if (cleanKey === '__proto__' || cleanKey === 'constructor' || cleanKey === 'prototype') {
+            throw new Error(`Invalid RunView parameter name '${rawKey}'.`);
+        }
+        if (seenKeys.has(cleanKey)) {
+            throw new Error(`Duplicate RunView parameter name '@${cleanKey}'.`);
+        }
+        seenKeys.add(cleanKey);
+
+        const rawVal = parameters[rawKey];
+        if (rawVal === undefined) {
+            continue;
+        }
+        if (Array.isArray(rawVal)) {
+            if (rawVal.length === 0) {
+                throw new Error(`RunView parameter '@${cleanKey}' cannot be an empty array.`);
+            }
+            normalized.set(
+                cleanKey,
+                rawVal.map((item: RunViewParameterScalar) => validateScalar(cleanKey, item)),
+            );
+        } else {
+            normalized.set(cleanKey, validateScalar(cleanKey, rawVal as RunViewParameterScalar));
+        }
+    }
+
+    return normalized;
+}
+
+/**
+ * Extracts the set of valid normalized parameter names (without leading `@`) from a
+ * {@link RunViewParameters} map without throwing on malformed entries. Used by
+ * {@link FieldSecuritySQLGate} when screening `ExtraFilter` before parameter binding runs.
+ */
+export function ExtractRunViewParameterNames(
+    parameters: RunViewParameters | undefined | null,
+): ReadonlySet<string> {
+    const names = new Set<string>();
+    if (!parameters || typeof parameters !== 'object' || Array.isArray(parameters)) {
+        return names;
+    }
+    for (const rawKey of Object.keys(parameters)) {
+        if (parameters[rawKey] === undefined) continue;
+        const cleanKey = rawKey.startsWith('@') ? rawKey.slice(1) : rawKey;
+        if (/^[A-Za-z_][A-Za-z0-9_]*$/.test(cleanKey)) {
+            names.add(cleanKey);
+        }
+    }
+    return names;
+}
+
+/**
+ * Produces a deterministic, pipe-safe canonical string for {@link RunViewParams.Parameters}
+ * suitable for cache fingerprinting and {@link RunViewParams.Equals}.
+ * Returns `''` when `parameters` is undefined, null, or contains no defined keys.
+ */
+export function RunViewParametersKey(parameters?: RunViewParameters | null): string {
+    if (!parameters || typeof parameters !== 'object' || Array.isArray(parameters)) {
+        return '';
+    }
+    const keys = Object.keys(parameters)
+        .filter((k) => parameters[k] !== undefined)
+        .sort((a, b) => {
+            const na = a.startsWith('@') ? a.slice(1) : a;
+            const nb = b.startsWith('@') ? b.slice(1) : b;
+            return na.localeCompare(nb);
+        });
+    if (keys.length === 0) {
+        return '';
+    }
+    const entries: [string, CanonicalParameterValue][] = keys.map((k) => {
+        const normalizedKey = k.startsWith('@') ? k.slice(1) : k;
+        return [normalizedKey, normalizeParameterValue(parameters[k])];
+    });
+    // Escape '|' as \u007c so parameter string values containing '|' never split pipe-delimited cache fingerprints.
+    return JSON.stringify(entries).replace(/\|/g, '\\u007c');
+}
+
+/**
  * `RunViewParams` fields only server code may set. A transport that builds run params from a
  * client's request body (the REST endpoint) removes these before running the view, so a client
  * cannot choose them. GraphQL run inputs never carry them in the first place.
@@ -124,6 +313,7 @@ export const SERVER_ONLY_RUN_VIEW_PARAMS: ReadonlyArray<keyof RunViewParams> = [
     'TimeZone',
     'ServerProperties',
     'PreserveRestrictedApiCiphertext',
+    'ReadOnlyColumnarResult',
 ];
 
 /** A copy of client-supplied run params without the {@link SERVER_ONLY_RUN_VIEW_PARAMS} fields. */
@@ -203,6 +393,22 @@ export class RunViewParams {
      * before the query is executed.
      */
     ExtraFilter?: string | PlatformSQL;
+    /**
+     * Structured filter, ANDed with {@link ExtraFilter} when both are set. Compiled to parameterized
+     * SQL by the provider; never interpolated. Field names are validated against the entity and its
+     * field-level security; an unknown or unreadable field is refused.
+     */
+    Filter?: CompositeFilterDescriptor | CompositeFilter;
+    /**
+     * Optional map of named bind parameters referenced as `@paramName` in {@link ExtraFilter}.
+     * Keys omit the leading `@` (an optional `@` prefix is normalized).
+     *
+     * Each parameter value may be a scalar (`string | number | boolean | Date | null`) or a non-empty
+     * array of scalars (expanded to comma-separated bound placeholders for `IN (@list)` predicates).
+     * Bound via dialect-native placeholders (`@p0` on SQL Server, `$1` on PostgreSQL) and included in
+     * result-cache fingerprints and {@link RunViewParams.Equals}.
+     */
+    Parameters?: RunViewParameters;
     /**
      * An optional SQL ORDER BY clause that you can use for dynamic views, as well as to OVERRIDE the stored view's sorting order.
      *
@@ -416,6 +622,11 @@ export class RunViewParams {
      *
      * Cost is `1 + K` queries for K named collections, regardless of row count.
      *
+     * Each collection's query reads **every** child of **every** parent in the result set, unpaged:
+     * the child entity's `UserViewMaxRows` cap does not apply, because a collection either holds all
+     * of its children or the load throws. When child sets are large, limit the number of parents
+     * (`MaxRows`, a narrower `ExtraFilter`, or keyset pages with `AfterKey`) rather than relying on a cap.
+     *
      * @remarks
      * Omitted by default. Nothing loads children unless you ask, which keeps grids and pickers —
      * the overwhelming majority of view usage — free of any child-loading cost.
@@ -535,6 +746,10 @@ export class RunViewParams {
      */
     PreserveRestrictedApiCiphertext?: boolean;
 
+    /** Server transport only. The columnar encoder accepts immutable results,
+     * including Date-normalized copies. Does not bypass projection or read hooks. */
+    ReadOnlyColumnarResult?: boolean;
+
     /**
      * Optional TTL (time-to-live) in milliseconds for cached results when CacheLocal is true.
      * After this time, cached results will be considered stale and fresh data will be fetched.
@@ -631,6 +846,7 @@ export class RunViewParams {
         if (a.ViewName !== b.ViewName) return false;
         if (a.EntityName !== b.EntityName) return false;
         if (!RunViewParams.platformSQLEqual(a.ExtraFilter, b.ExtraFilter)) return false;
+        if (CanonicalCompositeFilterKey(a.Filter) !== CanonicalCompositeFilterKey(b.Filter)) return false;
         if (!RunViewParams.platformSQLEqual(a.OrderBy, b.OrderBy)) return false;
         if (a.UserSearchString !== b.UserSearchString) return false;
         if (a.ExcludeUserViewRunID !== b.ExcludeUserViewRunID) return false;
@@ -652,6 +868,7 @@ export class RunViewParams {
         if ((a.IncludeBinaryFields === true) !== (b.IncludeBinaryFields === true)) return false;
         if (a.TimeZone !== b.TimeZone) return false;
         if (ViewPropertyValuesKey(a.Properties, a.ServerProperties) !== ViewPropertyValuesKey(b.Properties, b.ServerProperties)) return false;
+        if (RunViewParametersKey(a.Parameters) !== RunViewParametersKey(b.Parameters)) return false;
         // A Live↔Materialized DataSource toggle changes the result set and MUST trigger a reload. Compared via
         // IsMaterializedDataSource so undefined/'Live' are treated as equal (no spurious reload) while a switch to
         // (or from) 'Materialized' is not — matching the read-routing decision everywhere else.
@@ -671,13 +888,19 @@ export class RunViewParams {
         // Compare Aggregates array
         if (!RunViewParams.aggregatesEqual(a.Aggregates, b.Aggregates)) return false;
 
+        // Compare server-attached security predicates (Finding 427)
+        if (!RunViewParams.arraysEqual(
+            GetServerSecurityPredicates(a),
+            GetServerSecurityPredicates(b),
+        )) return false;
+
         return true;
     }
 
     /**
      * Helper method to compare two string arrays for equality
      */
-    private static arraysEqual(a: string[] | undefined, b: string[] | undefined): boolean {
+    private static arraysEqual(a: readonly string[] | undefined, b: readonly string[] | undefined): boolean {
         if (a === b) return true; // Same reference or both undefined
         if (!a || !b) return false; // One is undefined, the other isn't
         if (a.length !== b.length) return false;
@@ -868,10 +1091,13 @@ export class RunView  {
             //      cause. It now throws a descriptive error at the point of knowledge. (This is
             //      not a semantic change: the undefined already produced a throw downstream —
             //      just an unreadable one.)
+            if (params.ViewID && !IsValidUUID(params.ViewID)) {
+                throw new Error('RunView: ViewID must be a UUID');
+            }
             const rv = RunView.FromMetadataProvider(p);
             const result = await rv.RunView({
                 EntityName: "MJ: User Views",
-                ExtraFilter: params.ViewID ? `ID = '${params.ViewID}'` : `Name = '${params.ViewName}'`,
+                ExtraFilter: params.ViewID ? `ID = '${params.ViewID}'` : `Name = '${EscapeSQLString(params.ViewName)}'`,
                 ResultType: 'entity_object'
             }, contextUser);
             if (result && result.Success && result.Results.length > 0) {
@@ -887,4 +1113,181 @@ export class RunView  {
         else
             return null;
     }
+}
+
+const SERVER_SECURITY_PREDICATES_SYMBOL: symbol = Symbol.for('__MJ_RUNVIEW_SERVER_SECURITY_PREDICATES__');
+const SERVER_SECURITY_PREDICATE_ENTRIES_SYMBOL: symbol = Symbol.for('__MJ_RUNVIEW_SERVER_SECURITY_PREDICATE_ENTRIES__');
+
+/**
+ * Optional metadata attached alongside a server-authored SQL security predicate via
+ * {@link AttachServerSecurityPredicate}.
+ */
+export interface ServerSecurityPredicateOptions {
+    /**
+     * When `true`, declares that this server-authored predicate semantically subsumes the
+     * standard built-in role-level `ReadRLSFilter`(s) listed in {@link SubsumedRoleFilterIDs}.
+     * `GenericDatabaseProvider` ONLY skips the redundant app-layer role-RLS clause when this
+     * flag is set, positive startup/runtime DB RLS health proof holds for the entity, and every
+     * active role filter for the caller is covered by {@link SubsumedRoleFilterIDs}.
+     * Plain `AttachServerSecurityPredicate` calls leave this `false` and never skip the role filter.
+     */
+    readonly SubsumesRoleFilter?: boolean;
+    /**
+     * When `true`, declares that this trusted server-authored `PreRunView` predicate replaces
+     * the app-layer role-level `ReadRLSFilter`(s) listed in {@link SubsumedRoleFilterIDs} when
+     * native DB RLS is NOT enabled for the entity (e.g., a host multi-tenant/entitlement hook
+     * replacing stock `[__mj].[GraphPermission]` filters).
+     *
+     * Scope & invariants enforced by `GenericDatabaseProvider` (and NEVER skips API-key row
+     * filters or materialized-target filters):
+     * - **Applies to `RunView` and `RunViews` only:** single-record `Load`, related-row loads,
+     *   and `CheckRecordRLS` do not receive `RunViewParams` predicates and continue to evaluate
+     *   stock role RLS unless native DB RLS is verified active; hosts relying on a `PreRunView`
+     *   predicate for isolation also need their own guard on single-record reads.
+     * - **Anonymous magic-link protection:** unscoped anonymous magic-link callers
+     *   (`IsUnscopedAnonymousMagicLinkUser`) always fail closed and never skip the role layer.
+     * - **Placeholder guard:** rejects empty SQL and literal allow-all placeholders (`1 = 1`,
+     *   `0 = 0`, `true`, `1`, ignoring outer balanced parentheses and whitespace) to catch
+     *   accidental no-op placeholders; the host hook remains responsible for authoring a
+     *   semantically restrictive predicate.
+     * - **Allow-list coverage:** {@link SubsumedRoleFilterIDs} must be non-empty and cover every
+     *   active `ReadRLSFilter` on the caller's granting roles (custom role filters fail closed).
+     * - **Native DB RLS off:** native DB RLS must NOT be enabled on the entity (an app-layer
+     *   predicate cannot override a database `SECURITY POLICY`).
+     */
+    readonly ReplacesAppLayerRoleFilter?: boolean;
+    /**
+     * Allow-list of `MJ: Row Level Security Filters.ID` UUIDs subsumed or replaced by this predicate.
+     * Required whenever {@link SubsumesRoleFilter} or {@link ReplacesAppLayerRoleFilter} is `true`:
+     * if a caller holds any custom role whose `ReadRLSFilterID` is not in this list, the app-layer
+     * role filter is always kept.
+     */
+    readonly SubsumedRoleFilterIDs?: readonly string[];
+}
+
+/** Structured entry stored for each predicate attached via {@link AttachServerSecurityPredicate}. */
+export interface ServerSecurityPredicateEntry {
+    readonly SQL: string;
+    readonly SubsumesRoleFilter: boolean;
+    readonly ReplacesAppLayerRoleFilter: boolean;
+    readonly SubsumedRoleFilterIDs?: readonly string[];
+}
+
+type RunViewParamsWithServerPredicates = RunViewParams &
+    Record<symbol, readonly string[] | readonly ServerSecurityPredicateEntry[] | undefined>;
+
+/**
+ * Attaches a server-authored SQL security predicate to a shallow copy of `params` using an own
+ * enumerable Symbol property (Finding 427).
+ *
+ * Trust boundary & security invariants:
+ * - **Trusted server code only**: ONLY server-side `PreRunView` security hooks may call this
+ *   helper. `Symbol.for(...)` is unforgeable across the wire (JSON / GraphQL / REST transports
+ *   cannot construct or transmit Symbol-keyed properties), NOT against untrusted code running
+ *   inside the same Node.js process.
+ * - **Preserved across `{ ...params }` copies**: own enumerable Symbols survive object spread in
+ *   downstream `PreRunView` hooks while remaining invisible to `Object.keys` and `JSON.stringify`.
+ * - **Separates trusted hook SQL from untrusted caller SQL**: `GenericDatabaseProvider` keeps
+ *   `ValidateUserProvidedSQLClause` and field-security screening strictly enforced on caller-supplied
+ *   `params.ExtraFilter`, and ANDs these server predicates alongside Row-Level Security.
+ */
+export function AttachServerSecurityPredicate(
+    params: RunViewParams,
+    sqlPredicate: string,
+    options?: ServerSecurityPredicateOptions
+): RunViewParams {
+    const trimmed = sqlPredicate.trim();
+    if (!trimmed) {
+        return params;
+    }
+    const existing = GetServerSecurityPredicates(params);
+    const existingEntries = GetServerSecurityPredicateEntries(params);
+    const entry: ServerSecurityPredicateEntry = {
+        SQL: trimmed,
+        SubsumesRoleFilter: Boolean(options?.SubsumesRoleFilter),
+        ReplacesAppLayerRoleFilter: Boolean(options?.ReplacesAppLayerRoleFilter),
+        ...(options?.SubsumedRoleFilterIDs && options.SubsumedRoleFilterIDs.length > 0
+            ? { SubsumedRoleFilterIDs: [...options.SubsumedRoleFilterIDs] }
+            : {}),
+    };
+    const next: RunViewParamsWithServerPredicates = { ...params };
+    next[SERVER_SECURITY_PREDICATES_SYMBOL] = [...existing, trimmed];
+    next[SERVER_SECURITY_PREDICATE_ENTRIES_SYMBOL] = [...existingEntries, entry];
+    return next;
+}
+
+/**
+ * Reads any server-authored SQL security predicates attached via {@link AttachServerSecurityPredicate}.
+ */
+export function GetServerSecurityPredicates(params: RunViewParams | null | undefined): readonly string[] {
+    if (!params || typeof params !== 'object') {
+        return [];
+    }
+    const list = (params as RunViewParamsWithServerPredicates)[SERVER_SECURITY_PREDICATES_SYMBOL];
+    return Array.isArray(list) ? (list as readonly string[]) : [];
+}
+
+/**
+ * Reads structured predicate entries (including opt-in role-filter subsumption metadata)
+ * attached via {@link AttachServerSecurityPredicate}.
+ */
+export function GetServerSecurityPredicateEntries(
+    params: RunViewParams | null | undefined
+): readonly ServerSecurityPredicateEntry[] {
+    if (!params || typeof params !== 'object') {
+        return [];
+    }
+    const entries = (params as RunViewParamsWithServerPredicates)[SERVER_SECURITY_PREDICATE_ENTRIES_SYMBOL];
+    if (Array.isArray(entries)) {
+        return entries as readonly ServerSecurityPredicateEntry[];
+    }
+    const raw = GetServerSecurityPredicates(params);
+    return raw.map((SQL) => ({ SQL, SubsumesRoleFilter: false, ReplacesAppLayerRoleFilter: false }));
+}
+
+/**
+ * Narrow, single-statement DB RLS session scope (`mj.support_scope_user_id` /
+ * `mj.support_scope_conversation_id`) attached strictly by trusted server `PreRunView` security
+ * hooks for explicitly audited `Support & Compliance` reads (W3), completely separate from
+ * `MagicLinkScope` and `APIKeyActingContext`.
+ */
+export interface ServerSecuritySessionScope {
+    readonly SupportScopeUserID?: string;
+    readonly SupportScopeConversationID?: string;
+}
+
+const SERVER_SECURITY_SESSION_SCOPE_SYMBOL: symbol = Symbol.for('__MJ_RUNVIEW_SERVER_SECURITY_SESSION_SCOPE__');
+type RunViewParamsWithSessionScope = RunViewParams & Record<symbol, ServerSecuritySessionScope | undefined>;
+
+/**
+ * Attaches a single-statement RLS session scope to a shallow copy of `params` via an own enumerable
+ * Symbol property (unforgeable across JSON/GraphQL/REST transports).
+ */
+export function AttachServerSecuritySessionScope(
+    params: RunViewParams,
+    scope: ServerSecuritySessionScope
+): RunViewParams {
+    const supportScopeUserId = scope.SupportScopeUserID?.trim() || undefined;
+    const supportScopeConversationId = scope.SupportScopeConversationID?.trim() || undefined;
+    if (!supportScopeUserId && !supportScopeConversationId) {
+        return params;
+    }
+    const next: RunViewParamsWithSessionScope = { ...params };
+    next[SERVER_SECURITY_SESSION_SCOPE_SYMBOL] = {
+        ...(supportScopeUserId ? { SupportScopeUserID: supportScopeUserId } : {}),
+        ...(supportScopeConversationId ? { SupportScopeConversationID: supportScopeConversationId } : {}),
+    };
+    return next;
+}
+
+/**
+ * Reads any single-statement RLS session scope attached via {@link AttachServerSecuritySessionScope}.
+ */
+export function GetServerSecuritySessionScope(
+    params: RunViewParams | null | undefined
+): ServerSecuritySessionScope | undefined {
+    if (!params || typeof params !== 'object') {
+        return undefined;
+    }
+    return (params as RunViewParamsWithSessionScope)[SERVER_SECURITY_SESSION_SCOPE_SYMBOL];
 }

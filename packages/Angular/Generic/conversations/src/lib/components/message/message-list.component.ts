@@ -20,11 +20,15 @@ import {
   TemplateRef
 } from '@angular/core';
 import { MJConversationDetailEntity, MJConversationEntity, RatingJSON } from '@memberjunction/core-entities';
-import { Subscription } from 'rxjs';
-import { UserInfo, CompositeKey } from '@memberjunction/core';
-import { NormalizeUUID, UUIDsEqual } from '@memberjunction/global';
+import { Observable, Subscription, merge } from 'rxjs';
+import { debounceTime, filter, map, skip } from 'rxjs/operators';
+import { BaseEntity, BaseEntityEvent, UserInfo, CompositeKey } from '@memberjunction/core';
+import { MJEvent, MJEventType, MJGlobal, NormalizeUUID, UUIDMap, UUIDsEqual, UUIDSet } from '@memberjunction/global';
+import { AIEngineBase } from '@memberjunction/ai-engine-base';
 import { BaseAngularComponent } from '@memberjunction/ng-base-types';
 import { MessageItemComponent, MessageAttachment, MessageArtifactRef, MessagePendingArtifactRef } from './message-item.component';
+import type { AgentPreviewActionEvent } from '../agent/agent-preview-popover.model';
+import type { MJChatCitationTransform } from '../slots/slot-interfaces';
 import {
   BeforeResponseFormSubmittedEventArgs,
   AfterResponseFormSubmittedEventArgs,
@@ -32,7 +36,10 @@ import {
 } from '../../events/chat-events';
 import { RealtimeSessionTimelineCardComponent } from '../realtime/realtime-session-timeline-card.component';
 import { LazyArtifactInfo } from '../../models/lazy-artifact-info';
-import { SelectDistinctLatestArtifacts } from '../../utils/distinct-artifacts';
+import {
+  DeduplicateRepeatedArtifactVersionsAcrossMessages,
+  SelectDistinctLatestArtifacts,
+} from '../../utils/distinct-artifacts';
 import {
   BuildConversationTimeline,
   ConversationTimelineItem,
@@ -237,6 +244,76 @@ export class MessageListComponent extends BaseAngularComponent implements OnInit
   }
   @Input() public ShowMessageRating: boolean = true;
 
+  /** Show the Cited Sources footer bar beneath AI messages containing citations. */
+  @Input()
+  public set ShowCitedSources(value: boolean) {
+    if (value === this._showCitedSources) {
+      return;
+    }
+    this._showCitedSources = value;
+    this.restampAssistantIdentity();
+  }
+  public get ShowCitedSources(): boolean {
+    return this._showCitedSources;
+  }
+  private _showCitedSources = true;
+
+  /** Transform `[[Entity|ID|Label]]` tokens into inline clickable chips inside message text. */
+  @Input()
+  public set EnableInlineCitations(value: boolean) {
+    if (value === this._enableInlineCitations) {
+      return;
+    }
+    this._enableInlineCitations = value;
+    this.restampAssistantIdentity();
+  }
+  public get EnableInlineCitations(): boolean {
+    return this._enableInlineCitations;
+  }
+  private _enableInlineCitations = true;
+
+  /** Optional per-message hook to filter, reorder, relabel, or append custom citations. */
+  @Input()
+  public set CitationTransform(value: MJChatCitationTransform | undefined) {
+    if (value === this._citationTransform) {
+      return;
+    }
+    this._citationTransform = value;
+    this.restampAssistantIdentity();
+  }
+  public get CitationTransform(): MJChatCitationTransform | undefined {
+    return this._citationTransform;
+  }
+  private _citationTransform?: MJChatCitationTransform;
+
+  /** Optional slot template replacing `<mj-cited-sources-bar>` (forwarded from `mjChatSlot="citedSources"`). */
+  @Input()
+  public set CitedSourcesTemplate(value: TemplateRef<unknown> | null) {
+    if (value === this._citedSourcesTemplate) {
+      return;
+    }
+    this._citedSourcesTemplate = value;
+    this.restampAssistantIdentity();
+  }
+  public get CitedSourcesTemplate(): TemplateRef<unknown> | null {
+    return this._citedSourcesTemplate;
+  }
+  private _citedSourcesTemplate: TemplateRef<unknown> | null = null;
+
+  /** Optional slot template customizing individual source pills (forwarded from `mjChatSlot="citedSourcePill"`). */
+  @Input()
+  public set CitedSourcePillTemplate(value: TemplateRef<unknown> | null) {
+    if (value === this._citedSourcePillTemplate) {
+      return;
+    }
+    this._citedSourcePillTemplate = value;
+    this.restampAssistantIdentity();
+  }
+  public get CitedSourcePillTemplate(): TemplateRef<unknown> | null {
+    return this._citedSourcePillTemplate;
+  }
+  private _citedSourcePillTemplate: TemplateRef<unknown> | null = null;
+
   /** @deprecated Use {@link ShowMessageRating}. */
   @Input() public set showMessageRating(value: boolean) {
     this.ShowMessageRating = value;
@@ -311,6 +388,51 @@ export class MessageListComponent extends BaseAngularComponent implements OnInit
     return this._inFlightCount;
   }
   private _inFlightCount = 0;
+
+  /**
+   * The in-flight replies the viewer may stop (the host decides: its own runs, or every run when
+   * it owns the conversation). An in-flight reply outside this set shows no Stop. Changes as runs
+   * start and finish, so it is restamped onto rendered items.
+   */
+  @Input()
+  public set StoppableDetailIds(value: string[] | null | undefined) {
+    const next = value ? new UUIDSet(value) : null;
+    const prev = this._stoppableDetailIds;
+    const same = prev === next || (!!prev && !!next && prev.Size === next.Size && value!.every((id) => prev.Has(id)));
+    if (same) {
+      return;
+    }
+    this._stoppableDetailIds = next;
+    this.restampAssistantIdentity();
+  }
+  public get StoppableDetailIds(): string[] {
+    return this._stoppableDetailIds ? [...this._stoppableDetailIds] : [];
+  }
+  /** Null until the host binds the input: then every in-flight reply is stoppable, as before. */
+  private _stoppableDetailIds: UUIDSet | null = null;
+
+  /** Whether the host lets the viewer stop this reply's run. */
+  private stopAllowedFor(detailId: string): boolean {
+    return this._stoppableDetailIds?.Has(detailId) ?? true;
+  }
+
+  /**
+   * Whether inline markdown links in messages open in a new browser tab (`target="_blank"`).
+   * In-page fragment links (`#heading`) and `mailto:` / `tel:` / `sms:` links stay in the
+   * current tab. Default `true`.
+   */
+  @Input()
+  public set OpenLinksInNewTab(value: boolean) {
+    if (value === this._openLinksInNewTab) {
+      return;
+    }
+    this._openLinksInNewTab = value;
+    this.restampAssistantIdentity();
+  }
+  public get OpenLinksInNewTab(): boolean {
+    return this._openLinksInNewTab;
+  }
+  private _openLinksInNewTab = true;
 
   // ── Windowed-transcript paging state ────────────────────────────────────────
   // The list renders only the LOADED window, not the whole conversation. These two
@@ -644,6 +766,11 @@ export class MessageListComponent extends BaseAngularComponent implements OnInit
    * initialise in order, and the other way round this captures undefined.
    */
   @Output() public openEntityRecord = this.OpenEntityRecord;
+  /** Emitted when the user clicks "Configure Bindings" in an `@Agent` hover preview card. */
+  @Output() public ConfigureAgentBindings = new EventEmitter<AgentPreviewActionEvent>();
+
+  /** @deprecated Use {@link ConfigureAgentBindings}. */
+  @Output() public configureAgentBindings = this.ConfigureAgentBindings;
   @Output() public SuggestedResponseSelected = new EventEmitter<{text: string; customInput?: string}>();
 
   /**
@@ -1087,9 +1214,11 @@ export class MessageListComponent extends BaseAngularComponent implements OnInit
 
   // Track whether initial render has happened
   private _initialRenderComplete = false;
+  private _agentAvatarChangesSub: Subscription | null = null;
 
   ngOnInit() {
     // Initial render will happen in ngAfterViewInit when ViewContainerRef is available
+    this.subscribeToAgentAvatarChanges();
   }
 
   ngAfterViewInit() {
@@ -1119,7 +1248,7 @@ export class MessageListComponent extends BaseAngularComponent implements OnInit
     // While artifacts are pre-loaded during initial peripheral data load,
     // new artifacts can be created mid-conversation (e.g., by agent runs)
     // This ensures artifact cards appear in messages immediately without requiring a refresh
-    if (changes['artifactMap'] && this.messages && this.MessageContainerRef) {
+    if ((changes['ArtifactMap'] || changes['artifactMap']) && this.messages && this.MessageContainerRef) {
       this.updateMessages(this.messages);
     }
 
@@ -1290,6 +1419,52 @@ export class MessageListComponent extends BaseAngularComponent implements OnInit
         entry.ref.changeDetectorRef.markForCheck();
       }
     }
+  }
+
+  private subscribeToAgentAvatarChanges(): void {
+    const entityEvents$ = MJGlobal.Instance.GetEventListener(false).pipe(
+      filter((event: MJEvent) => {
+        if (
+          event.event !== MJEventType.ComponentEvent ||
+          event.eventCode !== BaseEntity.BaseEventCode ||
+          !event.args
+        ) {
+          return false;
+        }
+        const args = event.args as BaseEntityEvent;
+        const entityName =
+          args.type === 'remote-invalidate'
+            ? args.entityName
+            : args.baseEntity?.EntityInfo?.Name;
+        const norm = entityName?.trim().toLowerCase() ?? '';
+        return norm === 'mj: ai agents' || norm === 'mj: ai agent personas';
+      })
+    );
+
+    const engine = AIEngineBase.Instance;
+    const streams: Observable<void>[] = [entityEvents$.pipe(map(() => undefined))];
+    if (typeof engine?.ObserveProperty === 'function') {
+      streams.push(
+        engine.ObserveProperty('_agents').pipe(skip(1), map(() => undefined)),
+        engine.ObserveProperty('_agentPersonas').pipe(skip(1), map(() => undefined))
+      );
+    }
+
+    this._agentAvatarChangesSub = merge(...streams)
+      .pipe(debounceTime(40))
+      .subscribe(() => {
+        this.refreshRenderedAgentAvatars();
+      });
+  }
+
+  private refreshRenderedAgentAvatars(): void {
+    for (const entry of this._renderedMessages.values()) {
+      if (entry.kind === 'component') {
+        entry.ref.instance.AssistantAvatarFailed = false;
+        entry.ref.changeDetectorRef.markForCheck();
+      }
+    }
+    this.cdRef.markForCheck();
   }
 
   ngAfterViewChecked() {
@@ -1537,6 +1712,8 @@ export class MessageListComponent extends BaseAngularComponent implements OnInit
   }
 
   ngOnDestroy() {
+    this._agentAvatarChangesSub?.unsubscribe();
+    this._agentAvatarChangesSub = null;
     this.detachScrollListener();
     this._olderObserver?.disconnect();
     this._olderObserver = undefined;
@@ -1609,6 +1786,19 @@ export class MessageListComponent extends BaseAngularComponent implements OnInit
       // into ONE session block per session, leaving normal messages in place.
       // See `BuildConversationTimeline` in `utils/realtime-session-timeline`.
       const timeline = BuildConversationTimeline(messages);
+
+      // Build cross-message deduped artifact map ONLY across visible non-session messages so a
+      // collapsed realtime-session row can never suppress an artifact card on a later visible reply.
+      const orderedMessageIds: string[] = [];
+      for (const item of timeline) {
+        if (item.Kind !== 'session' && item.Detail.ID) {
+          orderedMessageIds.push(item.Detail.ID);
+        }
+      }
+      this.dedupedArtifactMap = DeduplicateRepeatedArtifactVersionsAcrossMessages(
+        orderedMessageIds,
+        this.ArtifactMap ?? new Map()
+      );
 
       // Remove rendered items (messages AND session blocks) that no longer exist
       const currentKeys = new Set(timeline.map(item => this.getTimelineKey(item)));
@@ -1719,7 +1909,7 @@ export class MessageListComponent extends BaseAngularComponent implements OnInit
 
     for (let i = 0; i < timeline.length; i++) {
       const node = this.nodeForKey(this.getTimelineKey(timeline[i]));
-      if (!node) {
+      if (!node || typeof node.getBoundingClientRect !== 'function') {
         continue;
       }
       const rect = node.getBoundingClientRect();
@@ -1742,15 +1932,31 @@ export class MessageListComponent extends BaseAngularComponent implements OnInit
     };
   }
 
+  /**
+   * Resolves the first real Element node in an embedded view's `rootNodes`, skipping
+   * Comment/Text anchors (such as `@if` blocks at the root of a consumer `messageRenderer`
+   * slot template) whose lack of `getBoundingClientRect` / `offsetHeight` would otherwise throw.
+   */
+  private firstElementNode(rootNodes: readonly unknown[]): HTMLElement | undefined {
+    for (const node of rootNodes) {
+      if (node && typeof node === 'object' && (node as Node).nodeType === 1) {
+        return node as HTMLElement;
+      }
+    }
+    return undefined;
+  }
+
+  /** Resolves the DOM element for any rendered entry kind. */
+  private elementForEntry(entry: RenderedMessageEntry): HTMLElement | undefined {
+    return entry.kind === 'embedded' || entry.kind === 'spacer'
+      ? this.firstElementNode(entry.ref.rootNodes)
+      : (entry.ref.location.nativeElement as HTMLElement | undefined);
+  }
+
   /** The rendered DOM node for a timeline key, whatever kind of entry backs it. */
   private nodeForKey(key: string): HTMLElement | undefined {
     const entry = this._renderedMessages.get(key);
-    if (!entry) {
-      return undefined;
-    }
-    return entry.kind === 'embedded' || entry.kind === 'spacer'
-      ? (entry.ref.rootNodes[0] as HTMLElement | undefined)
-      : (entry.ref.location.nativeElement as HTMLElement | undefined);
+    return entry ? this.elementForEntry(entry) : undefined;
   }
 
   /**
@@ -1778,9 +1984,7 @@ export class MessageListComponent extends BaseAngularComponent implements OnInit
    * to prevent.
    */
   private rememberHeight(key: string, entry: RenderedMessageEntry): void {
-    const node = entry.kind === 'embedded' || entry.kind === 'spacer'
-      ? (entry.ref.rootNodes[0] as HTMLElement | undefined)
-      : (entry.ref.location.nativeElement as HTMLElement | undefined);
+    const node = this.elementForEntry(entry);
     const height = node?.offsetHeight ?? 0;
     if (height > 0) {
       this._measuredHeights.set(key, height);
@@ -1809,9 +2013,7 @@ export class MessageListComponent extends BaseAngularComponent implements OnInit
       if (entry.kind === 'spacer') {
         return;
       }
-      const node = entry.kind === 'embedded'
-        ? (entry.ref.rootNodes[0] as HTMLElement | undefined)
-        : (entry.ref.location.nativeElement as HTMLElement | undefined);
+      const node = this.elementForEntry(entry);
       const height = node?.offsetHeight ?? 0;
       if (height > 0) {
         this._measuredHeights.set(key, height);
@@ -1881,11 +2083,38 @@ export class MessageListComponent extends BaseAngularComponent implements OnInit
       this._scrollFrame = requestAnimationFrame(() => {
         this._scrollFrame = null;
         if (this.messages?.length) {
-          this.updateMessages(this.messages);
+          this.syncMountedWindowOnScroll();
         }
       });
     };
     root.addEventListener('scroll', this._onScroll, { passive: true });
+  }
+
+  /**
+   * Re-evaluates the virtualized mount window after a scroll frame, skipping
+   * {@link updateMessages} completely when no timeline entry needs to mount or
+   * unmount. Without this guard, every scroll frame re-stamps and runs synchronous
+   * `detectChanges()` across every mounted bubble (including actively streaming
+   * replies with diagrams).
+   */
+  private syncMountedWindowOnScroll(): void {
+    if (!this.messages?.length || !this.MessageContainerRef) {
+      return;
+    }
+    const timeline = BuildConversationTimeline(this.messages);
+    const range = this.computeMountedRange(timeline);
+
+    for (let i = 0; i < timeline.length; i++) {
+      const item = timeline[i];
+      const key = this.getTimelineKey(item);
+      const shouldBeMounted = (i >= range.start && i <= range.end)
+        || this.mustStayMounted(item, i, timeline.length);
+      const existing = this._renderedMessages.get(key);
+      if (shouldBeMounted ? (!existing || existing.kind === 'spacer') : (existing && existing.kind !== 'spacer')) {
+        this.updateMessages(this.messages);
+        return;
+      }
+    }
   }
 
   private detachScrollListener(): void {
@@ -2063,7 +2292,10 @@ export class MessageListComponent extends BaseAngularComponent implements OnInit
       // Update existing embedded view from messageRenderer slot
       existing.ref.context.$implicit = message;
       existing.ref.context.message = message;
-      existing.ref.markForCheck();
+      if (!existing.ref.destroyed) {
+        existing.ref.markForCheck();
+        existing.ref.detectChanges();
+      }
       return;
     }
     if (existing && existing.kind === 'component' && !useCustomRenderer) {
@@ -2096,6 +2328,7 @@ export class MessageListComponent extends BaseAngularComponent implements OnInit
     const instance = ref.instance;
     const previousMessage = instance.message;
 
+    instance.Provider = this.Provider;
     instance.message = message;
     // Streaming ends with the message. It is deliberately NOT cleared on an in-progress full
     // render (an artifact landing mid-stream): that would snap the status cap back on for a frame.
@@ -2106,6 +2339,7 @@ export class MessageListComponent extends BaseAngularComponent implements OnInit
     instance.isProcessing = this.IsProcessing;
     instance.userAvatarMap = this.UserAvatarMap;
     instance.isLastMessage = (index === messages.length - 1);
+    instance.IsLatestMessage = (index === messages.length - 1);
     instance.messageExtraTemplate = this.MessageExtraTemplate;
     this.applyMessageItemFeatureFlags(instance);
 
@@ -2175,12 +2409,20 @@ export class MessageListComponent extends BaseAngularComponent implements OnInit
     instance.showAgentRunDetails = this.ShowAgentRunDetails;
     instance.showReactions = this.ShowReactions;
     instance.showMessageRating = this.ShowMessageRating;
+    instance.ShowCitedSources = this.ShowCitedSources;
+    instance.EnableInlineCitations = this.EnableInlineCitations;
+    instance.CitationTransform = this.CitationTransform;
+    instance.CitedSourcesTemplate = this.CitedSourcesTemplate;
+    instance.CitedSourcePillTemplate = this.CitedSourcePillTemplate;
     instance.allowPinning = this.AllowPinning;
     instance.allowMessageEdit = this.AllowMessageEdit;
     instance.allowMessageDelete = this.AllowMessageDelete;
     instance.ReadOnly = this.ReadOnly;
     instance.AllowStopRun = this.AllowStopRun;
     instance.InFlightCount = this.InFlightCount;
+    // `message` is set after the flags on the create path (and absent in prototype-built specs).
+    instance.StopAllowed = instance.message ? this.stopAllowedFor(instance.message.ID) : true;
+    instance.OpenLinksInNewTab = this.OpenLinksInNewTab;
     instance.CanFork = this.CanFork;
     instance.assistantDisplayName = this.AssistantDisplayName;
     instance.assistantAvatarUrl = this.AssistantAvatarUrl;
@@ -2213,12 +2455,18 @@ export class MessageListComponent extends BaseAngularComponent implements OnInit
       this._renderedMessages.set(key, { kind: 'embedded', ref: viewRef });
       // Stamp back-ref for parity with the component path.
       (message as unknown as { _viewRef?: EmbeddedViewRef<MessageRendererContext> })._viewRef = viewRef;
+      // Run an immediate check on the embedded view so templates declared in OnPush hosts
+      // paint synchronously on initial load, conversation switch, and newly sent messages.
+      if (!viewRef.destroyed) {
+        viewRef.detectChanges();
+      }
       return;
     }
 
     const componentRef = this.MessageContainerRef.createComponent(MessageItemComponent, { index: timelineIndex });
     const instance = componentRef.instance;
 
+    instance.Provider = this.Provider;
     instance.message = message;
     instance.conversation = this.Conversation;
     instance.currentUser = this.CurrentUser;
@@ -2226,6 +2474,7 @@ export class MessageListComponent extends BaseAngularComponent implements OnInit
     instance.isProcessing = this.IsProcessing;
     instance.userAvatarMap = this.UserAvatarMap;
     instance.isLastMessage = (index === messages.length - 1);
+    instance.IsLatestMessage = (index === messages.length - 1);
     instance.messageExtraTemplate = this.MessageExtraTemplate;
     this.applyMessageItemFeatureFlags(instance);
 
@@ -2257,6 +2506,7 @@ export class MessageListComponent extends BaseAngularComponent implements OnInit
       instance.artifactClicked.subscribe((data: {artifactId: string; versionId?: string}) => this.ArtifactClicked.emit(data)),
       instance.messageEdited.subscribe((msg: MJConversationDetailEntity) => this.MessageEdited.emit(msg)),
       instance.openEntityRecord.subscribe((data: {entityName: string; compositeKey: CompositeKey}) => this.OpenEntityRecord.emit(data)),
+      instance.ConfigureAgentBindings.subscribe((data: AgentPreviewActionEvent) => this.ConfigureAgentBindings.emit(data)),
       instance.suggestedResponseSelected.subscribe((data: {text: string; customInput?: string}) => this.SuggestedResponseSelected.emit(data)),
       instance.attachmentClicked.subscribe((attachment: MessageAttachment) => this.AttachmentClicked.emit(attachment)),
       instance.diagnosticRequested.subscribe((messageId: string) => this.DiagnosticRequested.emit(messageId)),
@@ -2404,11 +2654,19 @@ export class MessageListComponent extends BaseAngularComponent implements OnInit
   }
 
   /**
+   * Cross-message deduplicated artifact map rebuilt on every `updateMessages` pass.
+   * Suppresses legacy repeated links to an already-displayed artifact version on later turns.
+   */
+  private dedupedArtifactMap: UUIDMap<LazyArtifactInfo[]> | null = null;
+
+  /**
    * Groups a message's artifact list by artifactId, keeping the highest version of
-   * each. Multiple versions of the SAME artifact collapse to one card (latest wins),
-   * while genuinely distinct artifacts are all retained.
+   * each, while omitting unchanged artifact versions already rendered on an earlier message.
    */
   private resolveDistinctArtifacts(messageId: string): LazyArtifactInfo[] {
+    if (this.dedupedArtifactMap) {
+      return this.dedupedArtifactMap.Get(messageId) ?? [];
+    }
     const list = this.ArtifactMap.get(messageId);
     if (!list || list.length === 0) {
       return [];

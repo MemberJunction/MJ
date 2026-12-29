@@ -28,12 +28,13 @@ import { AIEngine } from '@memberjunction/aiengine';
 import {
     LogError,
     RunView,
+    WellKnownUserSource,
     type IMetadataProvider,
     type IRunViewProvider,
     type UserInfo,
 } from '@memberjunction/core';
 import { BrandKitEngine } from '@memberjunction/core-entities';
-import { EscapeSQLString, IndexByUUID, UUIDsEqual } from '@memberjunction/global';
+import { EscapeSQLString, IndexByUUID, NormalizeUUID, UUIDsEqual } from '@memberjunction/global';
 import { FileStorageEngine } from '@memberjunction/storage';
 import type {
     VideoAsset,
@@ -48,7 +49,12 @@ import {
     DEFAULT_VIDEO_STUDIO_SETTINGS,
     type VideoStudioSettings,
 } from '../settings.js';
-import { ReadStoredFileWithType, StoreFile } from '../storage.js';
+import {
+    IsTerminalStorageError,
+    ReadStoredFileWithType,
+    StoreFile,
+    VerifyDurableStorageAvailable,
+} from '../storage.js';
 import {
     ResolveGenerationPolicy,
     type ResolvedGenerationPolicy,
@@ -56,6 +62,7 @@ import {
 import {
     ComposeGenerationPrompt,
     EstimateLoadedGenerationCallCost,
+    ResolveEffectiveAssetGenerationCost,
     ResolveRequestedVideoSeconds,
     ScreenGenerationRequest,
     SumRecordedGenerationCost,
@@ -94,7 +101,8 @@ export interface GenerationIssue {
     Code:
         | GenerationBlockCode
         | 'InvalidReferenceSkipped'
-        | 'GenerationFailed';
+        | 'GenerationFailed'
+        | 'StorageFailed';
     Severity: 'Warning' | 'Error';
     Message: string;
 }
@@ -126,6 +134,7 @@ export interface GenerateRequestedAssetsContext {
     Policy?: ResolvedGenerationPolicy;
     AgentID?: string;
     AgentRunID?: string;
+    ArtifactID?: string;
     CompanyID?: string | null;
     CancellationToken?: AbortSignal;
     APIKeys?: AIAPIKey[];
@@ -147,6 +156,7 @@ export interface GenerateRequestedAssetsResult {
 
 interface ResolvedReferenceMedia {
     Key: string;
+    FileID: string;
     Data: Buffer;
     MimeType: string;
 }
@@ -187,19 +197,58 @@ function detectImageMimeType(bytes: Buffer, fallbackMime?: string | null): strin
     return 'image/png';
 }
 
+/**
+ * Bounded FIFO capacity for the in-process anchor-still fingerprint map (~50 KB memory ceiling
+ * across long-lived MJAPI processes; oldest entries evict when a single server generates more
+ * than 500 distinct Case-2 still anchors).
+ */
+const MAX_CACHED_ANCHOR_FINGERPRINTS = 500; // memory ceiling (~50 KB) for in-process anchor fingerprint FIFO cache
+
+interface GeneratedAnchorFingerprint {
+    AspectRatio: string;
+    ReferenceFileIDs: string[];
+}
+
+/**
+ * Bounded in-process registry recording exact generation inputs (`AspectRatio` and reference
+ * `FileID`s) for generated Case-2 still anchors so retry reuse never accepts an anchor whose
+ * reference binary or aspect ratio changed (R11-M6).
+ */
+const generatedAnchorFingerprints = new Map<string, GeneratedAnchorFingerprint>();
+
+function recordGeneratedAnchorFingerprint(
+    fileId: string,
+    aspectRatio: string,
+    references: ReadonlyArray<{ FileID: string }>,
+): void {
+    const key = NormalizeUUID(fileId);
+    if (generatedAnchorFingerprints.size >= MAX_CACHED_ANCHOR_FINGERPRINTS && !generatedAnchorFingerprints.has(key)) {
+        const oldestKey = generatedAnchorFingerprints.keys().next().value;
+        if (oldestKey !== undefined) {
+            generatedAnchorFingerprints.delete(oldestKey);
+        }
+    }
+    generatedAnchorFingerprints.set(key, {
+        AspectRatio: aspectRatio,
+        ReferenceFileIDs: references.map((r) => NormalizeUUID(r.FileID)),
+    });
+}
+
 async function resolveHasStorage(ctx: GenerateRequestedAssetsContext): Promise<boolean> {
     if (typeof ctx.HasStorage === 'boolean') {
         return ctx.HasStorage;
     }
-    if (ctx.StorageAccountID?.trim()) {
-        return true;
-    }
-    try {
-        await FileStorageEngine.Instance.Config(false, ctx.ContextUser, ctx.Provider);
-        return Boolean(FileStorageEngine.Instance.HasStorageAccounts);
-    } catch {
-        return Boolean(FileStorageEngine.Instance.HasStorageAccounts);
-    }
+    // R11-M7 + R12-M9: Verify durable storage availability AND the full upload authorization
+    // context (account Read/Write, Artifact Create/Edit, and AgentRun ownership) BEFORE any paid
+    // generation call begins.
+    const status = await VerifyDurableStorageAvailable({
+        StorageAccountID: ctx.StorageAccountID,
+        ContextUser: ctx.ContextUser,
+        Provider: ctx.Provider,
+        AgentRunID: ctx.AgentRunID,
+        ArtifactID: ctx.ArtifactID,
+    });
+    return status.Available;
 }
 
 async function resolvePromptRunCost(
@@ -531,6 +580,7 @@ async function resolveReferencesForRequest(
             const mimeType = detectImageMimeType(stored.Bytes, stored.ContentType);
             resolved.push({
                 Key: candidate.Key,
+                FileID: candidate.FileID,
                 Data: stored.Bytes,
                 MimeType: mimeType,
             });
@@ -711,10 +761,12 @@ function markMatchingRequirementsSatisfied(
 
 class RunnerInvocationError extends Error {
     public readonly ReportedCost?: number;
+    public readonly IsStorageError: boolean;
 
-    public constructor(message: string, reportedCost?: number) {
+    public constructor(message: string, reportedCost?: number, isStorageError = false) {
         super(message);
         this.ReportedCost = reportedCost;
+        this.IsStorageError = isStorageError;
     }
 }
 
@@ -780,21 +832,32 @@ async function runAndStoreImageAsset(params: {
         const modelId = runResult.ModelID?.trim() || 'unknown';
         const modelName = runResult.ModelName?.trim() || undefined;
 
-        const fileId = await StoreFile({
-            Content: extracted.Bytes,
-            FileName: `generated-${assetKey}.${ext}`,
-            MimeType: extracted.MimeType,
-            Description: buildStoreDescription({
-                modelName,
-                modelId,
-                promptRunId: promptRunId || undefined,
-            }),
-            ContextUser: ctx.ContextUser,
-            StorageAccountID: ctx.StorageAccountID,
-            Provider: ctx.Provider,
-        });
+        let fileId: string | undefined;
+        try {
+            fileId = await StoreFile({
+                Content: extracted.Bytes,
+                FileName: `generated-${assetKey}.${ext}`,
+                MimeType: extracted.MimeType,
+                Description: buildStoreDescription({
+                    modelName,
+                    modelId,
+                    promptRunId: promptRunId || undefined,
+                }),
+                ContextUser: ctx.ContextUser,
+                StorageAccountID: ctx.StorageAccountID,
+                AgentRunID: ctx.AgentRunID,
+                Provider: ctx.Provider,
+            });
+        } catch (storeErr) {
+            const storeMsg = storeErr instanceof Error ? storeErr.message : String(storeErr);
+            throw new RunnerInvocationError(storeMsg, cost, true);
+        }
         if (!fileId) {
-            throw new Error(`StoreFile returned undefined for generated-${assetKey}.${ext}.`);
+            throw new RunnerInvocationError(
+                `StoreFile returned undefined for generated-${assetKey}.${ext}.`,
+                cost,
+                true,
+            );
         }
 
         const generationMeta: VideoAssetGenerationMetadata = {
@@ -815,6 +878,7 @@ async function runAndStoreImageAsset(params: {
             MustUse: false,
             Generation: generationMeta,
         };
+        recordGeneratedAnchorFingerprint(fileId, aspectRatio, references);
 
         return {
             Asset: asset,
@@ -1019,6 +1083,29 @@ export async function GenerateRequestedAssets(
         }
     };
 
+    const blockRemainingWithTerminalStorageError = (startIndex: number, reason: string): void => {
+        for (let j = startIndex; j < requests.length; j += 1) {
+            const remaining = requests[j];
+            if (!remaining || !remaining.Key?.trim() || remaining.Status === 'Generated') {
+                continue;
+            }
+            remaining.Status = 'Blocked';
+            remaining.BlockedReason = reason;
+            issues.push({
+                RequestKey: remaining.Key,
+                Code: 'StorageFailed',
+                Severity: 'Error',
+                Message: reason,
+            });
+            requestSummaries.push({
+                Key: remaining.Key,
+                Kind: remaining.Kind,
+                Status: 'Blocked',
+                BlockedReason: reason,
+            });
+        }
+    };
+
     // Step 2: Execute each Pending request in spec order.
     for (let i = 0; i < requests.length; i += 1) {
         const request = requests[i];
@@ -1058,12 +1145,14 @@ export async function GenerateRequestedAssets(
                 estimatedImageCost = await EstimateGenerationCallCost('Image', 1, ctx);
             } catch (err) {
                 const errMsg = err instanceof Error ? err.message : String(err);
-                const failedReason = `GenerationFailed: ${errMsg}`;
+                const isStorageErr = err instanceof RunnerInvocationError && err.IsStorageError;
+                const issueCode: GenerationIssue['Code'] = isStorageErr ? 'StorageFailed' : 'GenerationFailed';
+                const failedReason = `${issueCode}: ${errMsg}`;
                 request.Status = 'Blocked';
                 request.BlockedReason = failedReason;
                 issues.push({
                     RequestKey: request.Key,
-                    Code: 'GenerationFailed',
+                    Code: issueCode,
                     Severity: 'Error',
                     Message: failedReason,
                 });
@@ -1136,12 +1225,14 @@ export async function GenerateRequestedAssets(
                 request.Cost = priorRequestCost + incurredCost;
 
                 const errMsg = err instanceof Error ? err.message : String(err);
-                const failedReason = `GenerationFailed: ${errMsg}`;
+                const isStorageErr = err instanceof RunnerInvocationError && err.IsStorageError;
+                const issueCode: GenerationIssue['Code'] = isStorageErr ? 'StorageFailed' : 'GenerationFailed';
+                const failedReason = `${issueCode}: ${errMsg}`;
                 request.Status = 'Blocked';
                 request.BlockedReason = failedReason;
                 issues.push({
                     RequestKey: request.Key,
-                    Code: 'GenerationFailed',
+                    Code: issueCode,
                     Severity: 'Error',
                     Message: failedReason,
                 });
@@ -1152,6 +1243,11 @@ export async function GenerateRequestedAssets(
                     BlockedReason: failedReason,
                     Cost: request.Cost,
                 });
+                if (isStorageErr && IsTerminalStorageError(errMsg)) {
+                    // Halt remaining paid generation on terminal storage authorization/config denial (R9-M8).
+                    blockRemainingWithTerminalStorageError(i + 1, failedReason);
+                    break;
+                }
             }
             continue;
         }
@@ -1179,12 +1275,14 @@ export async function GenerateRequestedAssets(
                 recordedReferenceKeys = resolvedKf.KeyframeKeys;
             } catch (err) {
                 const errMsg = err instanceof Error ? err.message : String(err);
-                const failedReason = `GenerationFailed: ${errMsg}`;
+                const isStorageErr = err instanceof RunnerInvocationError && err.IsStorageError;
+                const issueCode: GenerationIssue['Code'] = isStorageErr ? 'StorageFailed' : 'GenerationFailed';
+                const failedReason = `${issueCode}: ${errMsg}`;
                 request.Status = 'Blocked';
                 request.BlockedReason = failedReason;
                 issues.push({
                     RequestKey: request.Key,
-                    Code: 'GenerationFailed',
+                    Code: issueCode,
                     Severity: 'Error',
                     Message: failedReason,
                 });
@@ -1212,12 +1310,14 @@ export async function GenerateRequestedAssets(
                     estimatedVideoCost = await EstimateGenerationCallCost('Video', durationSeconds, ctx);
                 } catch (err) {
                     const errMsg = err instanceof Error ? err.message : String(err);
-                    const failedReason = `GenerationFailed: ${errMsg}`;
+                    const isStorageErr = err instanceof RunnerInvocationError && err.IsStorageError;
+                    const issueCode: GenerationIssue['Code'] = isStorageErr ? 'StorageFailed' : 'GenerationFailed';
+                    const failedReason = `${issueCode}: ${errMsg}`;
                     request.Status = 'Blocked';
                     request.BlockedReason = failedReason;
                     issues.push({
                         RequestKey: request.Key,
-                        Code: 'GenerationFailed',
+                        Code: issueCode,
                         Severity: 'Error',
                         Message: failedReason,
                     });
@@ -1230,78 +1330,218 @@ export async function GenerateRequestedAssets(
                     continue;
                 }
 
-                const combinedCase2EstimatedCost = estimatedStillCost + estimatedVideoCost;
-                if (wouldExceedSpendCap(combinedCase2EstimatedCost)) {
-                    blockRemainingWithSpendCap(i, combinedCase2EstimatedCost);
-                    break;
+                const expectedUsage = request.Purpose ?? '';
+                const expectedRefKeys = resolvedRefs.map((r) => r.Key);
+                const expectedRefFileIds = resolvedRefs.map((r) => NormalizeUUID(r.FileID));
+                const reservedGenerateKeys = new Set(
+                    requests
+                        .map((r) => r?.Key?.trim())
+                        .filter((k): k is string => Boolean(k)),
+                );
+                const isGeneratedStillOwnedByRequest = (asset: VideoAsset | undefined): boolean =>
+                    Boolean(
+                        asset &&
+                            asset.Kind === 'Image' &&
+                            asset.Provenance === 'Generated' &&
+                            !isKnownUnflaggedBrandKitAsset(workingSpec, policy, asset) &&
+                            (asset.Usage ?? '') === expectedUsage &&
+                            Boolean(asset.Generation) &&
+                            !reservedGenerateKeys.has(asset.Key),
+                    );
+                const isReusableGeneratedStillAnchor = (asset: VideoAsset | undefined): boolean => {
+                    if (!isGeneratedStillOwnedByRequest(asset) || !asset?.FileID?.trim()) {
+                        return false;
+                    }
+                    if (asset.Generation!.Prompt !== composedPrompt) {
+                        return false;
+                    }
+                    const recordedRefs = Array.isArray(asset.Generation!.ReferenceKeys)
+                        ? asset.Generation!.ReferenceKeys
+                        : [];
+                    if (recordedRefs.length !== expectedRefKeys.length) {
+                        return false;
+                    }
+                    if (!recordedRefs.every((refKey, idx) => refKey === expectedRefKeys[idx])) {
+                        return false;
+                    }
+                    // R11-M6: Verify recorded aspect ratio AND reference binary identity (FileIDs)
+                    // match so changing format (16:9 -> 9:16) or replacing a reference under the
+                    // same key generates a fresh anchor still.
+                    const fingerprint = generatedAnchorFingerprints.get(NormalizeUUID(asset.FileID));
+                    if (!fingerprint || fingerprint.AspectRatio !== aspectRatio) {
+                        return false;
+                    }
+                    if (fingerprint.ReferenceFileIDs.length !== expectedRefFileIds.length) {
+                        return false;
+                    }
+                    return fingerprint.ReferenceFileIDs.every((fid, idx) => fid === expectedRefFileIds[idx]);
+                };
+
+                // R10-H7 + R11-M5 + R11-M6: Pick a collision-free anchor key that never collides
+                // with unrelated BrandKit/Uploaded/other-request assets OR pending Generate keys,
+                // reusing only an exact-matching generated still anchor.
+                const baseStillKey = `${request.Key}-still`;
+                let stillKey = baseStillKey;
+                let existingStill: VideoAsset | undefined;
+                let replacedGeneratedStill: VideoAsset | undefined;
+                for (let suffix = 1; ; suffix++) {
+                    const candidateKey = suffix === 1 ? baseStillKey : `${baseStillKey}-${suffix}`;
+                    if (reservedGenerateKeys.has(candidateKey)) {
+                        continue;
+                    }
+                    const occupant = workingSpec.Assets.Approved.find((a) => a && a.Key === candidateKey);
+                    if (!occupant) {
+                        stillKey = candidateKey;
+                        break;
+                    }
+                    if (isReusableGeneratedStillAnchor(occupant)) {
+                        stillKey = candidateKey;
+                        existingStill = occupant;
+                        break;
+                    }
+                    if (isGeneratedStillOwnedByRequest(occupant)) {
+                        // Earlier generated still for this same request whose inputs changed:
+                        // replace in place while carrying forward its previously incurred cost (R11-H9).
+                        stillKey = candidateKey;
+                        replacedGeneratedStill = occupant;
+                        break;
+                    }
+                }
+                let reusedStillBytes: { Bytes: Buffer; MimeType: string } | null = null;
+                if (existingStill?.FileID) {
+                    try {
+                        const loadedStill = await ReadStoredFileWithType(
+                            existingStill.FileID,
+                            ctx.ContextUser,
+                            ctx.Provider,
+                        );
+                        if (loadedStill?.Bytes && loadedStill.Bytes.length > 0) {
+                            reusedStillBytes = {
+                                Bytes: loadedStill.Bytes,
+                                MimeType: loadedStill.ContentType || 'image/png',
+                            };
+                        } else {
+                            replacedGeneratedStill = existingStill;
+                        }
+                    } catch {
+                        // Fall through to generating a fresh reference still if prior bytes are unavailable.
+                        replacedGeneratedStill = existingStill;
+                    }
                 }
 
-                const stillKey = `${request.Key}-still`;
-                try {
-                    const stillOutcome = await runAndStoreImageAsset({
-                        assetKey: stillKey,
-                        prompt: composedPrompt,
-                        usage: request.Purpose ?? '',
-                        aspectRatio,
-                        references: resolvedRefs,
-                        ctx,
-                        imageRunner,
-                    });
-
-                    upsertApprovedAsset(workingSpec.Assets.Approved, stillOutcome.Asset);
-                    if (typeof stillOutcome.Cost === 'number') {
-                        spendSoFar += stillOutcome.Cost;
-                        passSpend += stillOutcome.Cost;
-                        stillCost = stillOutcome.Cost;
-                    } else {
-                        spendSoFar += estimatedStillCost;
+                if (reusedStillBytes) {
+                    // R9-M9: Reuse already-stored <key>-still anchor on retry without purchasing a duplicate image!
+                    if (wouldExceedSpendCap(estimatedVideoCost)) {
+                        blockRemainingWithSpendCap(i, estimatedVideoCost);
+                        break;
                     }
-                    generatedKeys.push(stillKey);
-
                     videoMode = 'ImageToVideo';
                     videoKeyframes = [
                         {
                             Seconds: 0,
                             Image: {
-                                Data: stillOutcome.Bytes,
-                                MimeType: stillOutcome.MimeType,
+                                Data: reusedStillBytes.Bytes,
+                                MimeType: reusedStillBytes.MimeType,
                             },
                         },
                     ];
                     recordedReferenceKeys = [stillKey];
-                } catch (err) {
-                    const reportedCost =
-                        err instanceof RunnerInvocationError ? err.ReportedCost : undefined;
-                    const incurredCost =
-                        typeof reportedCost === 'number' ? reportedCost : estimatedStillCost;
-                    spendSoFar += incurredCost;
-                    if (typeof reportedCost === 'number') {
-                        passSpend += reportedCost;
+                } else {
+                    const combinedCase2EstimatedCost = estimatedStillCost + estimatedVideoCost;
+                    if (wouldExceedSpendCap(combinedCase2EstimatedCost)) {
+                        blockRemainingWithSpendCap(i, combinedCase2EstimatedCost);
+                        break;
                     }
-                    const priorRequestCost =
-                        typeof request.Cost === 'number' && Number.isFinite(request.Cost)
-                            ? request.Cost
-                            : 0;
-                    request.Cost = priorRequestCost + incurredCost;
 
-                    const errMsg = err instanceof Error ? err.message : String(err);
-                    const failedReason = `GenerationFailed: ${errMsg}`;
-                    request.Status = 'Blocked';
-                    request.BlockedReason = failedReason;
-                    issues.push({
-                        RequestKey: request.Key,
-                        Code: 'GenerationFailed',
-                        Severity: 'Error',
-                        Message: failedReason,
-                    });
-                    requestSummaries.push({
-                        Key: request.Key,
-                        Kind: 'Video',
-                        Status: 'Blocked',
-                        BlockedReason: failedReason,
-                        Cost: request.Cost,
-                    });
-                    continue;
+                    try {
+                        const stillOutcome = await runAndStoreImageAsset({
+                            assetKey: stillKey,
+                            prompt: composedPrompt,
+                            usage: request.Purpose ?? '',
+                            aspectRatio,
+                            references: resolvedRefs,
+                            ctx,
+                            imageRunner,
+                        });
+
+                        // R11-H9 + R12-H4: Preserve previously incurred anchor spend (both explicit and
+                        // estimated for unpriced assets) when replacing an unreadable or superseded
+                        // generated still at `stillKey` so cumulative spend never undercounts or
+                        // bypasses MaxGenerationCostPerRun across retries.
+                        const replacedPriorStillCost = ResolveEffectiveAssetGenerationCost(replacedGeneratedStill);
+                        if (replacedPriorStillCost > 0 && stillOutcome.Asset.Generation) {
+                            const newStillEffectiveCost =
+                                typeof stillOutcome.Asset.Generation.Cost === 'number' &&
+                                Number.isFinite(stillOutcome.Asset.Generation.Cost) &&
+                                stillOutcome.Asset.Generation.Cost >= 0
+                                    ? stillOutcome.Asset.Generation.Cost
+                                    : estimatedStillCost;
+                            stillOutcome.Asset.Generation = {
+                                ...stillOutcome.Asset.Generation,
+                                Cost: newStillEffectiveCost + replacedPriorStillCost,
+                            };
+                        }
+                        upsertApprovedAsset(workingSpec.Assets.Approved, stillOutcome.Asset);
+                        if (typeof stillOutcome.Cost === 'number') {
+                            spendSoFar += stillOutcome.Cost;
+                            passSpend += stillOutcome.Cost;
+                            stillCost = stillOutcome.Cost;
+                        } else {
+                            spendSoFar += estimatedStillCost;
+                        }
+                        generatedKeys.push(stillKey);
+
+                        videoMode = 'ImageToVideo';
+                        videoKeyframes = [
+                            {
+                                Seconds: 0,
+                                Image: {
+                                    Data: stillOutcome.Bytes,
+                                    MimeType: stillOutcome.MimeType,
+                                },
+                            },
+                        ];
+                        recordedReferenceKeys = [stillKey];
+                    } catch (err) {
+                        const reportedCost =
+                            err instanceof RunnerInvocationError ? err.ReportedCost : undefined;
+                        const incurredCost =
+                            typeof reportedCost === 'number' ? reportedCost : estimatedStillCost;
+                        spendSoFar += incurredCost;
+                        if (typeof reportedCost === 'number') {
+                            passSpend += reportedCost;
+                        }
+                        const priorRequestCost =
+                            typeof request.Cost === 'number' && Number.isFinite(request.Cost)
+                                ? request.Cost
+                                : 0;
+                        request.Cost = priorRequestCost + incurredCost;
+
+                        const errMsg = err instanceof Error ? err.message : String(err);
+                        const isStorageErr = err instanceof RunnerInvocationError && err.IsStorageError;
+                        const issueCode: GenerationIssue['Code'] = isStorageErr ? 'StorageFailed' : 'GenerationFailed';
+                        const failedReason = `${issueCode}: ${errMsg}`;
+                        request.Status = 'Blocked';
+                        request.BlockedReason = failedReason;
+                        issues.push({
+                            RequestKey: request.Key,
+                            Code: issueCode,
+                            Severity: 'Error',
+                            Message: failedReason,
+                        });
+                        requestSummaries.push({
+                            Key: request.Key,
+                            Kind: 'Video',
+                            Status: 'Blocked',
+                            BlockedReason: failedReason,
+                            Cost: request.Cost,
+                        });
+                        if (isStorageErr && IsTerminalStorageError(errMsg)) {
+                            blockRemainingWithTerminalStorageError(i + 1, failedReason);
+                            break;
+                        }
+                        continue;
+                    }
                 }
             }
         }
@@ -1312,12 +1552,14 @@ export async function GenerateRequestedAssets(
                 estimatedVideoCost = await EstimateGenerationCallCost('Video', durationSeconds, ctx);
             } catch (err) {
                 const errMsg = err instanceof Error ? err.message : String(err);
-                const failedReason = `GenerationFailed: ${errMsg}`;
+                const isStorageErr = err instanceof RunnerInvocationError && err.IsStorageError;
+                const issueCode: GenerationIssue['Code'] = isStorageErr ? 'StorageFailed' : 'GenerationFailed';
+                const failedReason = `${issueCode}: ${errMsg}`;
                 request.Status = 'Blocked';
                 request.BlockedReason = failedReason;
                 issues.push({
                     RequestKey: request.Key,
-                    Code: 'GenerationFailed',
+                    Code: issueCode,
                     Severity: 'Error',
                     Message: failedReason,
                 });
@@ -1376,23 +1618,34 @@ export async function GenerateRequestedAssets(
             const modelId = videoResult.ModelID?.trim() || 'unknown';
             const modelName = videoResult.ModelName?.trim() || undefined;
 
-            const fileId = await StoreFile({
-                Content: videoResult.Video.Data,
-                FileName: `generated-${request.Key}.${ext}`,
-                MimeType: videoMime,
-                Description: buildStoreDescription({
-                    modelName,
-                    modelId,
-                    promptRunId: promptRunId || undefined,
-                    jobId: videoResult.JobID,
-                    c2pa: videoResult.C2PA,
-                }),
-                ContextUser: ctx.ContextUser,
-                StorageAccountID: ctx.StorageAccountID,
-                Provider: ctx.Provider,
-            });
+            let fileId: string | undefined;
+            try {
+                fileId = await StoreFile({
+                    Content: videoResult.Video.Data,
+                    FileName: `generated-${request.Key}.${ext}`,
+                    MimeType: videoMime,
+                    Description: buildStoreDescription({
+                        modelName,
+                        modelId,
+                        promptRunId: promptRunId || undefined,
+                        jobId: videoResult.JobID,
+                        c2pa: videoResult.C2PA,
+                    }),
+                    ContextUser: ctx.ContextUser,
+                    StorageAccountID: ctx.StorageAccountID,
+                    AgentRunID: ctx.AgentRunID,
+                    Provider: ctx.Provider,
+                });
+            } catch (storeErr) {
+                const storeMsg = storeErr instanceof Error ? storeErr.message : String(storeErr);
+                throw new RunnerInvocationError(storeMsg, reportedVideoCost, true);
+            }
             if (!fileId) {
-                throw new Error(`StoreFile returned undefined for generated-${request.Key}.${ext}.`);
+                throw new RunnerInvocationError(
+                    `StoreFile returned undefined for generated-${request.Key}.${ext}.`,
+                    reportedVideoCost,
+                    true,
+                );
             }
 
             const resolvedDuration =
@@ -1463,15 +1716,20 @@ export async function GenerateRequestedAssets(
                 typeof request.Cost === 'number' && Number.isFinite(request.Cost)
                     ? request.Cost
                     : 0;
+            // Preserve cumulative video-attempt cost across retries. Do NOT add stillCost here
+            // because stillOutcome.Asset.Generation.Cost is already recorded in Assets.Approved
+            // and summed by SumRecordedGenerationCost (R10-M5).
             request.Cost = priorRequestCost + incurredVideoCost;
 
             const errMsg = err instanceof Error ? err.message : String(err);
-            const failedReason = `GenerationFailed: ${errMsg}`;
+            const isStorageErr = err instanceof RunnerInvocationError && err.IsStorageError;
+            const issueCode: GenerationIssue['Code'] = isStorageErr ? 'StorageFailed' : 'GenerationFailed';
+            const failedReason = `${issueCode}: ${errMsg}`;
             request.Status = 'Blocked';
             request.BlockedReason = failedReason;
             issues.push({
                 RequestKey: request.Key,
-                Code: 'GenerationFailed',
+                Code: issueCode,
                 Severity: 'Error',
                 Message: failedReason,
             });
@@ -1480,8 +1738,13 @@ export async function GenerateRequestedAssets(
                 Kind: 'Video',
                 Status: 'Blocked',
                 BlockedReason: failedReason,
-                Cost: request.Cost + (stillCost ?? 0),
+                Cost: request.Cost,
             });
+            if (isStorageErr && IsTerminalStorageError(errMsg)) {
+                // Halt remaining paid generation on terminal storage authorization/config denial (R9-M8).
+                blockRemainingWithTerminalStorageError(i + 1, failedReason);
+                break;
+            }
         }
     }
 

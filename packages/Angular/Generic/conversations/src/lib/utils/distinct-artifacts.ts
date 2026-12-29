@@ -7,13 +7,18 @@
  * versions, and only the latest should render. This helper reconciles both.
  */
 
-import { NormalizeUUID } from '@memberjunction/global';
+import { NormalizeUUID, UUIDMap } from '@memberjunction/global';
 
 /** Minimal shape needed to dedupe and chronologically order artifacts — satisfied by `LazyArtifactInfo`. */
 export interface DistinctArtifactKey {
   artifactId: string;  // case-violation-ok-legacy-back-compat: the old name is also read off a value typed `any`, where a rename would compile and silently return undefined
   versionNumber: number;  // case-violation-ok-legacy-back-compat: the old name is also read off a value typed `any`, where a rename would compile and silently return undefined
   versionCreatedAt?: Date | string | null;
+}
+
+/** Extended shape including optional version ID for cross-message duplicate version suppression. */
+export interface DistinctArtifactVersionKey extends DistinctArtifactKey {
+  artifactVersionId?: string | null; // case-violation-ok-legacy-back-compat: matches LazyArtifactInfo property name
 }
 
 /**
@@ -64,4 +69,63 @@ export function SelectDistinctLatestArtifacts<T extends DistinctArtifactKey>(lis
 /** @deprecated Use {@link SelectDistinctLatestArtifacts}. */
 export function selectDistinctLatestArtifacts<T extends DistinctArtifactKey>(list: readonly T[]): T[] {
   return SelectDistinctLatestArtifacts(list);
+}
+
+/**
+ * Computes a stable key identifying one specific artifact version across messages.
+ * Prefers `artifactVersionId` when present, falling back to `versionNumber`.
+ */
+function artifactVersionIdentityKey(info: DistinctArtifactVersionKey): string {
+  const artKey = NormalizeUUID(info.artifactId);
+  const verKey = info.artifactVersionId?.trim()
+    ? NormalizeUUID(info.artifactVersionId)
+    : `v${info.versionNumber}`;
+  return `${artKey}::${verKey}`;
+}
+
+/**
+ * Deduplicates unchanged artifact versions across an ordered conversation timeline so that legacy
+ * `ConversationDetailArtifact` rows linking the exact same `(artifactId, versionId/versionNumber)`
+ * on subsequent turns are only rendered on the FIRST message that introduced that version.
+ *
+ * When a later message introduces a NEW version (e.g. `v2` after `v1`), its version identity key
+ * differs and it renders normally. Within each individual message, {@link SelectDistinctLatestArtifacts}
+ * still runs first so multiple versions of the same artifact on one turn collapse to its latest.
+ */
+export function DeduplicateRepeatedArtifactVersionsAcrossMessages<T extends DistinctArtifactVersionKey>(
+  orderedMessageIds: readonly string[],
+  artifactsByMessageId: ReadonlyMap<string, readonly T[]> | null | undefined
+): UUIDMap<T[]> {
+  const deduped = new UUIDMap<T[]>();
+  if (!artifactsByMessageId || !orderedMessageIds || orderedMessageIds.length === 0) {
+    return deduped;
+  }
+
+  const normalizedSource = new UUIDMap<readonly T[]>();
+  for (const [detailId, list] of artifactsByMessageId) {
+    normalizedSource.Set(detailId, list);
+  }
+
+  const seenVersionKeys = new Set<string>();
+
+  for (const messageId of orderedMessageIds) {
+    const rawList = normalizedSource.Get(messageId);
+    if (!rawList || rawList.length === 0) {
+      continue;
+    }
+    const perMessage = SelectDistinctLatestArtifacts(rawList);
+    const unseen = perMessage.filter((info) => {
+      const key = artifactVersionIdentityKey(info);
+      if (seenVersionKeys.has(key)) {
+        return false;
+      }
+      seenVersionKeys.add(key);
+      return true;
+    });
+    if (unseen.length > 0) {
+      deduped.Set(messageId, unseen);
+    }
+  }
+
+  return deduped;
 }

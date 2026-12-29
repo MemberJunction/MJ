@@ -117,6 +117,15 @@ describe('LocalCacheManager freeze-on-write', () => {
             mockStorage.clearAll();
         });
 
+        test('recognizes only result arrays that completed the cache freeze walk', async () => {
+            const rows = makeRows();
+            Object.freeze(rows);
+            expect(LocalCacheManager.IsFullyFrozenResultArray(rows)).toBe(false);
+            await cacheManager.SetRunViewResult(FINGERPRINT, PARAMS, rows, '2026-01-04T00:00:00.000Z');
+            expect(LocalCacheManager.IsFullyFrozenResultArray(rows)).toBe(true);
+            expect(LocalCacheManager.IsFullyFrozenResultArray(Object.freeze(rows.slice()))).toBe(false);
+        });
+
         test('freezes the rows AND the array handed back on a cache read', async () => {
             await cacheManager.SetRunViewResult(FINGERPRINT, PARAMS, makeRows(), '2026-01-04T00:00:00.000Z');
 
@@ -389,6 +398,7 @@ describe('LocalCacheManager freeze-on-write', () => {
             const callerRows = makeRows();
             await cacheManager.SetRunViewResult(FINGERPRINT, PARAMS, callerRows, '2026-01-04T00:00:00.000Z');
 
+            expect(LocalCacheManager.IsFullyFrozenResultArray(callerRows)).toBe(false);
             // The caller keeps ownership of its own array (client-side parity: browser
             // IndexedDB code that decorates rows must keep working).
             expect(Object.isFrozen(callerRows)).toBe(false);

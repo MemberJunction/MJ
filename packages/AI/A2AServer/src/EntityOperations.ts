@@ -5,6 +5,7 @@ import {
     EntityInfo,
     FieldSecurityError,
     IMetadataProvider,
+    LoadRecordPassingReadHooks,
     LogError,
     ProjectEntityValueRowsForUser,
     ProjectEntityValuesForUser,
@@ -12,7 +13,9 @@ import {
     UserInfo
 } from "@memberjunction/core";
 import { ClientClauseScreen, UserCache } from "@memberjunction/generic-database-provider";
+import { PIIScrubPolicy } from '@memberjunction/pii-protection';
 import { a2aServerSettings } from './config.js';
+import { RunViewForClient } from './viewQueryFailure.js';
 
 export interface OperationResult {
     success: boolean;  // case-violation-ok-legacy-back-compat: the A2A protocol wire shape — these field names ARE the protocol, serialized to every A2A client
@@ -103,6 +106,12 @@ export class EntityOperations {
      * @returns JSON representation of the entity
      */
     public async ConvertEntityObjectToJSON(record: BaseEntity): Promise<string> {
+        return this.serializeRecord(record, PIIScrubPolicy.FromSettings(a2aServerSettings?.piiScrubbing));
+    }
+
+    /** Apply the same policy validated before loading or saving the record, after field projection. */
+    private async serializeRecord(record: BaseEntity, policy: PIIScrubPolicy | undefined): Promise<string> {
+        if (!this.contextUser) throw new Error(this.noUserResult().errorMessage);
         // fls-guard: projected by ProjectEntityValuesForUser below
         const values: Record<string, unknown> = await record.GetDataObject({
             includeRelatedEntityData: false,
@@ -112,7 +121,8 @@ export class EntityOperations {
             excludeFields: [],
             relatedEntityList: [],
         });
-        return JSON.stringify(ProjectEntityValuesForUser(this.provider, record.EntityInfo, values, this.contextUser));
+        const projected = ProjectEntityValuesForUser(this.provider, record.EntityInfo, values, this.contextUser);
+        return JSON.stringify(policy ? await policy.Scrub(projected) : projected);
     }
 
     /**
@@ -173,6 +183,7 @@ export class EntityOperations {
             return this.noUserResult();
         }
         try {
+            const policy = PIIScrubPolicy.FromSettings(a2aServerSettings?.piiScrubbing);
             const entity = this.FindEntity(entityName);
             if (!entity) {
                 return { 
@@ -184,9 +195,9 @@ export class EntityOperations {
             const record = await this.provider.GetEntityObject(entity.Name, contextUser);
             const keyPairs = this.createKeyPairsForLoading(entity, parameters);
             
-            const loaded = await record.InnerLoad(new CompositeKey(keyPairs));
+            const loaded = await LoadRecordPassingReadHooks(record, new CompositeKey(keyPairs), contextUser);
             if (loaded) {
-                const result = await this.ConvertEntityObjectToJSON(record);
+                const result = await this.serializeRecord(record, policy);
                 return { success: true, result };
             } else {
                 return { success: false, errorMessage: "Record not found" };
@@ -216,6 +227,7 @@ export class EntityOperations {
             return this.noUserResult();
         }
         try {
+            const policy = PIIScrubPolicy.FromSettings(a2aServerSettings?.piiScrubbing);
             const entity = this.FindEntity(entityName);
             if (!entity) {
                 return { 
@@ -233,7 +245,7 @@ export class EntityOperations {
             
             const success = await record.Save();
             if (success) {
-                const result = await this.ConvertEntityObjectToJSON(record);
+                const result = await this.serializeRecord(record, policy);
                 return { success: true, result };
             } else {
                 return { success: false, errorMessage: "Failed to create record" };
@@ -263,6 +275,7 @@ export class EntityOperations {
             return this.noUserResult();
         }
         try {
+            const policy = PIIScrubPolicy.FromSettings(a2aServerSettings?.piiScrubbing);
             const entity = this.FindEntity(entityName);
             if (!entity) {
                 return { 
@@ -274,7 +287,7 @@ export class EntityOperations {
             const record = await this.provider.GetEntityObject(entity.Name, contextUser);
             const keyPairs = this.createKeyPairsForLoading(entity, parameters);
             
-            const loaded = await record.InnerLoad(new CompositeKey(keyPairs));
+            const loaded = await LoadRecordPassingReadHooks(record, new CompositeKey(keyPairs), contextUser);
             if (loaded) {
                 // Remove primary keys from update parameters
                 const updateParams = { ...parameters };
@@ -290,7 +303,7 @@ export class EntityOperations {
                 const success = await record.Save();
                 
                 if (success) {
-                    const result = await this.ConvertEntityObjectToJSON(record);
+                    const result = await this.serializeRecord(record, policy);
                     return { success: true, result };
                 } else {
                     return { success: false, errorMessage: "Failed to update record" };
@@ -323,6 +336,7 @@ export class EntityOperations {
             return this.noUserResult();
         }
         try {
+            PIIScrubPolicy.FromSettings(a2aServerSettings?.piiScrubbing);
             const entity = this.FindEntity(entityName);
             if (!entity) {
                 return { 
@@ -334,7 +348,7 @@ export class EntityOperations {
             const record = await this.provider.GetEntityObject(entity.Name, contextUser);
             const keyPairs = this.createKeyPairsForLoading(entity, parameters);
             
-            const loaded = await record.InnerLoad(new CompositeKey(keyPairs));
+            const loaded = await LoadRecordPassingReadHooks(record, new CompositeKey(keyPairs), contextUser);
             if (loaded) {
                 const success = await record.Delete();
                 
@@ -371,6 +385,7 @@ export class EntityOperations {
             return this.noUserResult();
         }
         try {
+            const policy = PIIScrubPolicy.FromSettings(a2aServerSettings?.piiScrubbing);
             const entity = this.FindEntity(entityName);
             if (!entity) {
                 return { 
@@ -389,16 +404,16 @@ export class EntityOperations {
             );
             const rv = new RunView();
             // Plain rows, never entity objects: what goes on the wire is the row, projected below.
-            const queryResult = await rv.RunView<Record<string, unknown>>({
+            const queryResult = await RunViewForClient(rv.RunView<Record<string, unknown>>({
                 EntityName: entity.Name,
                 ExtraFilter: parameters.extraFilter,
                 OrderBy: parameters.orderBy,
                 Fields: parameters.fields,
                 ResultType: 'simple',
-            }, contextUser);
+            }, contextUser), entity.Name);
             const rows = ProjectEntityValueRowsForUser(this.provider, entity, queryResult.Results, contextUser);
 
-            return { success: true, result: { ...queryResult, Results: rows } };
+            return { success: true, result: { ...queryResult, Results: policy ? await policy.Scrub(rows) : rows } };
         } catch (error) {
             return { 
                 success: false, 

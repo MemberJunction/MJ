@@ -1,0 +1,160 @@
+<mj-collapsible-panel
+  [SectionKey]="SectionKeys.PreviewStudio"
+  [Order]="DisplayOrder"
+  SectionName="Live Preview & Display"
+  Icon="fa-solid fa-chart-column"
+  [Form]="FormComponent"
+  [FormContext]="FormContext"
+  [DefaultExpanded]="true">
+
+  @if (Query) {
+    <div class="qps-studio" data-testid="query-preview-studio-panel">
+      <!-- Studio Action Bar -->
+      <div class="qps-toolbar">
+        <div class="qps-modality-pills" role="group" aria-label="Quick display modalities">
+          @for (mod of QuickModalities; track mod.Key) {
+            <button
+              type="button"
+              class="qps-modality-pill"
+              [class.qps-modality-pill--active]="ActiveViewType === mod.Key"
+              [attr.data-testid]="'qps-modality-' + mod.Key"
+              (click)="OnSelectModality(mod.Key)">
+              <i [class]="mod.Icon" aria-hidden="true"></i>
+              <span>{{ mod.Label }}</span>
+            </button>
+          }
+        </div>
+
+        <div class="qps-toolbar-actions">
+          @if (Query.IsSaved) {
+            <button
+              mjButton
+              type="button"
+              Variant="outline"
+              Size="sm"
+              data-testid="qps-run-btn"
+              (click)="RunPreview()"
+              title="Re-execute query preview">
+              <i class="fa-solid fa-play" aria-hidden="true"></i>
+              <span>Run</span>
+            </button>
+          }
+          @if (!EditMode && HasPendingDisplayEdits && CanSaveDisplay) {
+            <button
+              mjButton
+              type="button"
+              Variant="primary"
+              Size="sm"
+              data-testid="qps-save-display-btn"
+              [disabled]="IsSavingDisplay"
+              (click)="SaveDisplayToQuery()"
+              title="Persist ViewType and DisplayState to this query">
+              <i class="fa-solid" [class.fa-floppy-disk]="!IsSavingDisplay" [class.fa-spinner]="IsSavingDisplay" [class.fa-spin]="IsSavingDisplay" aria-hidden="true"></i>
+              <span>Save Display</span>
+            </button>
+          }
+          <button
+            mjButton
+            type="button"
+            [Variant]="ShowStudioInspector ? 'primary' : 'outline'"
+            Size="sm"
+            data-testid="qps-toggle-inspector-btn"
+            (click)="ToggleStudioInspector()"
+            [title]="ShowStudioInspector ? 'Hide Display & Drill-Downs inspector' : 'Show Display & Drill-Downs inspector'">
+            <i class="fa-solid fa-sliders" aria-hidden="true"></i>
+            <span>{{ ShowStudioInspector ? 'Hide Studio' : 'Display & Drill-Downs' }}</span>
+          </button>
+        </div>
+      </div>
+
+      <!-- Split Preview Canvas + Docked 2-Tab Property Sheet -->
+      <div class="qps-workspace" [class.qps-workspace--inspector-open]="ShowStudioInspector">
+        <div class="qps-canvas">
+          @if (Query.IsSaved) {
+            <mj-query-viewer
+              #embeddedQueryViewer
+              [Provider]="ProviderToUse"
+              [QueryId]="Query.ID"
+              [HideHeader]="true"
+              [AutoRun]="true"
+              [ShowToolbar]="true"
+              [ShowViewSwitcher]="false"
+              [ShowSearchBar]="true"
+              [AllowViewSwitch]="true"
+              [PersistState]="false"
+              [PersistQueryRecord]="false"
+              [ViewTypeID]="ActiveViewTypeId"
+              [DisplayConfiguration]="ActiveDisplayConfig"
+              (ViewTypeIDChange)="OnViewerViewTypeIdChange($event)"
+              (DisplayConfigurationChange)="OnViewerDisplayConfigChange($event)"
+              (EntityLinkClick)="OnEntityLinkClick($event)"
+              (QueryComplete)="OnViewerQueryComplete()">
+            </mj-query-viewer>
+          } @else {
+            <div class="qps-unsaved-state">
+              <mj-empty-state
+                Icon="fa-solid fa-chart-column"
+                Title="Save Query to Run Live Preview"
+                Message="Save this new query to execute it live here. You can still pre-configure its Display modality and options in the studio inspector." />
+            </div>
+          }
+        </div>
+
+        @if (ShowStudioInspector) {
+          <aside class="qps-inspector" aria-label="Query display and drill-downs inspector" data-testid="qps-inspector">
+            <div class="qps-inspector-tabs" role="tablist">
+              <button
+                type="button"
+                role="tab"
+                class="qps-inspector-tab"
+                [class.qps-inspector-tab--active]="StudioTab === 'display'"
+                [attr.aria-selected]="StudioTab === 'display'"
+                data-testid="qps-tab-display"
+                (click)="SelectStudioTab('display')">
+                <i class="fa-solid fa-sliders" aria-hidden="true"></i>
+                Display
+              </button>
+              <button
+                type="button"
+                role="tab"
+                class="qps-inspector-tab"
+                [class.qps-inspector-tab--active]="StudioTab === 'drilldowns'"
+                [attr.aria-selected]="StudioTab === 'drilldowns'"
+                data-testid="qps-tab-drilldowns"
+                (click)="SelectStudioTab('drilldowns')">
+                <i class="fa-solid fa-layer-group" aria-hidden="true"></i>
+                Drill-Downs
+              </button>
+            </div>
+
+            <div class="qps-inspector-body">
+              @if (StudioTab === 'display') {
+                <mj-display-config-prop-sheet
+                  [ViewType]="ActiveViewType"
+                  [Schema]="CachedSchema"
+                  [DisplayConfiguration]="ActiveDisplayConfig"
+                  [ViewTypes]="ViewTypes"
+                  [AllowViewTypeSwitch]="true"
+                  (ViewTypeChange)="OnSelectModality($event)"
+                  (DisplayConfigurationChange)="OnStudioDisplayConfigChange($event)">
+                </mj-display-config-prop-sheet>
+              } @else {
+                <mj-master-detail-prop-sheet
+                  [Provider]="ProviderToUse"
+                  [Schema]="CachedSchema"
+                  [SampleRows]="CachedSampleRows"
+                  [ParentQueryParameters]="CachedLastRunParams"
+                  [DrilldownTargetMode]="IsDrilldownTargetModalityActive"
+                  [Config]="ActiveGridMasterDetailConfig"
+                  [DrilldownTarget]="ActiveModalityDrilldownTarget"
+                  (ConfigChange)="OnStudioMasterDetailChange($event)"
+                  (DrilldownTargetChange)="OnStudioDrilldownTargetChange($event)">
+                </mj-master-detail-prop-sheet>
+              }
+            </div>
+          </aside>
+        }
+      </div>
+    </div>
+  }
+</mj-collapsible-panel>

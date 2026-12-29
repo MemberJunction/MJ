@@ -36,6 +36,14 @@ describe('MJConfirmDialogComponent (DOM)', () => {
     expect(text(f, '.mj-confirm__detail')).toBe('Cannot be undone.');
   });
 
+  it('keeps the line breaks of a multi-line message and detail', () => {
+    const f = render({ Message: 'First change\nSecond change', DetailMessage: 'One\nTwo' });
+    for (const selector of ['.mj-confirm__message', '.mj-confirm__detail']) {
+      const el = query(f, selector) as HTMLElement;
+      expect(getComputedStyle(el).whiteSpace).toBe('pre-line');
+    }
+  });
+
   it('omits the detail line when DetailMessage is empty', () => {
     expect(query(render(), '.mj-confirm__detail')).toBeNull();
   });
@@ -59,6 +67,27 @@ describe('MJConfirmDialogComponent (DOM)', () => {
     expect(confirmBtn(render({ Type: 'danger' })).classList.contains('mj-btn--danger')).toBe(true);
     expect(confirmBtn(render({ Type: 'default' })).classList.contains('mj-btn--primary')).toBe(true);
     expect(confirmBtn(render({ Type: 'warning' })).classList.contains('mj-btn--primary')).toBe(true);
+  });
+
+  describe('initial focus', () => {
+    /** mj-dialog moves focus in after the container renders. */
+    const opened = async (f: ComponentFixture<MJConfirmDialogComponent>) => {
+      await new Promise<void>((resolve) => setTimeout(resolve, 0));
+      return f;
+    };
+
+    it('opens a danger confirm on Cancel, so an accidental Enter does not delete or discard', async () => {
+      const f = await opened(render({ Type: 'danger', ConfirmText: 'Delete', CancelText: 'Cancel' }));
+      expect(document.activeElement).toBe(cancelBtn(f));
+    });
+
+    it('opens every other confirm on the confirm button', async () => {
+      for (const type of ['default', 'warning', 'info'] as const) {
+        const f = await opened(render({ Type: type }));
+        expect(document.activeElement).toBe(confirmBtn(f));
+        f.destroy();
+      }
+    });
   });
 
   it('places the confirm button to the LEFT of cancel (MJ convention)', () => {

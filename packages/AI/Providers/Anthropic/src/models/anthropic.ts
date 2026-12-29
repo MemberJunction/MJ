@@ -3,7 +3,7 @@ import { ContentBlock, MessageCreateParams, MessageParam, RedactedThinkingBlockP
 import { BaseLLM, ChatMessage, ChatMessageRole, ChatMessageContent, ChatMessageContentBlock, ChatParams, ChatResult, ClassifyParams, ClassifyResult,
     GetSystemPromptFromChatParams, GetUserMessageFromChatParams, SummarizeParams,
     SummarizeResult, ModelUsage, ErrorAnalyzer, parseBase64DataUrl, FileCapabilities,
-    ChatToolCall, ChatReasoningBlock, CHAT_FINISH_REASON_TOOL_CALLS } from "@memberjunction/ai";
+    ChatToolCall, ChatReasoningBlock, CHAT_FINISH_REASON_TOOL_CALLS, NormalizeFinishReason } from "@memberjunction/ai";
 import { RegisterClass, ToJSONSafe } from "@memberjunction/global";
 import { BuildAnthropicThinking, ResolveSamplingParams, UsesAdaptiveThinking, type AnthropicThinkingRequest } from "./thinking-config";
 
@@ -45,6 +45,27 @@ type CacheableBlock = { type: string; cache_control?: { type: string } | null };
 /** A tool declaration with the optional breakpoint Anthropic accepts on tools. */
 type CacheableTool = Tool & { cache_control?: { type: 'ephemeral' } };
 
+/**
+ * Narrow extension of Anthropic's `Usage` shape carrying `output_tokens_details.thinking_tokens`
+ * (returned by the Messages API on non-streaming responses, `message_start.message.usage`, and
+ * `message_delta.usage`, though not yet declared in `@anthropic-ai/sdk` 0.73.0).
+ */
+interface AnthropicUsageWithDetails {
+    input_tokens?: number;
+    output_tokens?: number;
+    cache_read_input_tokens?: number | null;
+    cache_creation_input_tokens?: number | null;
+    output_tokens_details?: {
+        thinking_tokens?: number | null;
+    } | null;
+}
+
+/** Reads `usage.output_tokens_details.thinking_tokens` when present and finite numeric. */
+function readAnthropicThinkingTokens(usage: AnthropicUsageWithDetails | null | undefined): number | undefined {
+    const raw = usage?.output_tokens_details?.thinking_tokens;
+    return typeof raw === 'number' && Number.isFinite(raw) ? raw : undefined;
+}
+
 @RegisterClass(BaseLLM, 'AnthropicLLM')
 export class AnthropicLLM extends BaseLLM {
     /**
@@ -68,6 +89,9 @@ export class AnthropicLLM extends BaseLLM {
         outputTokens: number;
         cacheReadTokens: number;
         cacheWriteTokens: number;
+        thinkingTokens: number | undefined;
+        /** The `stop_reason` from the stream's `message_delta` event, when one arrived. */
+        stopReason: string | null;
     } = {
         accumulatedThinking: '',
         inThinkingBlock: false,
@@ -76,12 +100,22 @@ export class AnthropicLLM extends BaseLLM {
         inputTokens: 0,
         outputTokens: 0,
         cacheReadTokens: 0,
-        cacheWriteTokens: 0
+        cacheWriteTokens: 0,
+        thinkingTokens: undefined,
+        stopReason: null
     };
 
     constructor(apiKey: string) {
         super(apiKey);
-        this._anthropic = new Anthropic({apiKey});
+        const customFetch = this.CustomFetch;
+        const anthropicFetch: NonNullable<ConstructorParameters<typeof Anthropic>[0]['fetch']> | undefined =
+            customFetch
+                ? (url, init) => customFetch(url, init)
+                : undefined;
+        this._anthropic = new Anthropic({
+            apiKey,
+            ...(anthropicFetch ? { fetch: anthropicFetch } : {}),
+        });
     }
 
     /**
@@ -769,6 +803,35 @@ export class AnthropicLLM extends BaseLLM {
         return calls.length > 0 ? calls : undefined;
     }
 
+    private static readonly DEFAULT_BUDGET_THINKING_TOKENS = 31000; // Default budget_tokens when effortLevel is set on budget-form Claude models without reasoningBudgetTokens
+    private static readonly BUDGET_MAX_TOKENS_BUFFER = 1000; // Buffer ensuring max_tokens strictly exceeds budget_tokens per Anthropic API contract
+    private static readonly MIN_BUDGET_THINKING_TOKENS = 1024; // Anthropic API minimum budget_tokens for extended thinking
+
+    /**
+     * Resolves `budget_tokens` and a valid `max_tokens` for budget-form (pre-4.6) Claude models.
+     * Shared by non-streaming and streaming so both paths enable thinking consistently and satisfy
+     * Anthropic's `budget_tokens >= 1024` and `max_tokens > budget_tokens` constraints.
+     */
+    private static resolveBudgetThinking(params: ChatParams, baseMaxTokens: number): { budgetTokens: number | undefined; maxTokens: number } {
+        if (UsesAdaptiveThinking(params.model) || !params.effortLevel) {
+            return { budgetTokens: undefined, maxTokens: baseMaxTokens };
+        }
+        let budgetTokens: number | undefined;
+        if (params.reasoningBudgetTokens === undefined || params.reasoningBudgetTokens === null) {
+            budgetTokens = AnthropicLLM.DEFAULT_BUDGET_THINKING_TOKENS;
+        } else if (params.reasoningBudgetTokens >= AnthropicLLM.MIN_BUDGET_THINKING_TOKENS) {
+            budgetTokens = params.reasoningBudgetTokens;
+        }
+        if (budgetTokens === undefined) {
+            return { budgetTokens: undefined, maxTokens: baseMaxTokens };
+        }
+        const minMaxTokens = budgetTokens + AnthropicLLM.BUDGET_MAX_TOKENS_BUFFER;
+        return {
+            budgetTokens,
+            maxTokens: baseMaxTokens <= budgetTokens ? minMaxTokens : baseMaxTokens,
+        };
+    }
+
     /**
      * Non-streaming implementation for Anthropic
      */
@@ -785,16 +848,7 @@ export class AnthropicLLM extends BaseLLM {
             // Adaptive-thinking models (Claude 4.6+, all of Claude 5) have no budget: they take
             // `thinking.type = 'adaptive'` + `output_config.effort` and reject the budget form with
             // HTTP 400 (observed on claude-sonnet-5) — see `UsesAdaptiveThinking`.
-            let maxTokens = params.maxOutputTokens || 32000;
-            let thinkingBudget: number | undefined = undefined;
-
-            if (!UsesAdaptiveThinking(params.model) && params.effortLevel && (params.reasoningBudgetTokens >= 1 || params.reasoningBudgetTokens === undefined || params.reasoningBudgetTokens === null)) {
-                thinkingBudget = params.reasoningBudgetTokens || 31000;
-                // Ensure max_tokens is greater than budget_tokens
-                if (maxTokens <= thinkingBudget) {
-                    maxTokens = thinkingBudget + 1000; // Add buffer to ensure max_tokens > budget_tokens
-                }
-            }
+            const { budgetTokens: thinkingBudget, maxTokens } = AnthropicLLM.resolveBudgetThinking(params, params.maxOutputTokens || 32000);
 
             // Thinking, in whichever form the model accepts, if an effort level is set. Resolved before
             // the messages are formatted: earlier turns' thinking blocks are replayed only when this
@@ -933,9 +987,15 @@ export class AnthropicLLM extends BaseLLM {
             // captured.)
             const cacheReadTokens = result.usage.cache_read_input_tokens ?? 0;
             const cacheWriteTokens = result.usage.cache_creation_input_tokens ?? 0;
-            const usage = new ModelUsage(result.usage.input_tokens, result.usage.output_tokens);
-            usage.cacheReadTokens = cacheReadTokens;
-            usage.cacheWriteTokens = cacheWriteTokens;
+            const thinkingOutputTokens = readAnthropicThinkingTokens(result.usage as AnthropicUsageWithDetails);
+            const usage = this.BuildNormalizedModelUsage({
+                rawPromptTokens: result.usage.input_tokens,
+                completionTokens: result.usage.output_tokens,
+                cacheReadTokens,
+                cacheWriteTokens,
+                thinkingTokens: thinkingOutputTokens,
+                promptTokensAlreadyExcludesCache: true,
+            });
 
             // Normalize any native tool calls the model made. A turn can carry BOTH text and tool
             // calls, so this never displaces `content`.
@@ -952,10 +1012,7 @@ export class AnthropicLLM extends BaseLLM {
                                 toolCalls: toolCalls,
                                 ...(reasoning ? { reasoning } : {})
                             },
-                            // Only the tool-call case gets a normalized reason; everything else keeps
-                            // this driver's long-standing "completed" so existing consumers are
-                            // untouched.
-                            finish_reason: toolCalls ? CHAT_FINISH_REASON_TOOL_CALLS : "completed",
+                            finish_reason: toolCalls ? CHAT_FINISH_REASON_TOOL_CALLS : NormalizeFinishReason(result.stop_reason),
                             index: 0
                         }
                     ],
@@ -989,7 +1046,7 @@ export class AnthropicLLM extends BaseLLM {
                 usage: {
                     cache_read_input_tokens: cacheReadTokens,
                     cache_creation_input_tokens: cacheWriteTokens,
-                    thinking_tokens: result.thinking_usage?.output_tokens,
+                    ...(thinkingOutputTokens !== undefined ? { thinking_tokens: thinkingOutputTokens } : {}),
                     thinking_budget_tokens: result.thinking_usage?.budget_tokens
                 },
                 // Full native Anthropic response (circular-safe) for review/audit.
@@ -1038,7 +1095,9 @@ export class AnthropicLLM extends BaseLLM {
             inputTokens: 0,
             outputTokens: 0,
             cacheReadTokens: 0,
-            cacheWriteTokens: 0
+            cacheWriteTokens: 0,
+            thinkingTokens: undefined,
+            stopReason: null
         };
     }
 
@@ -1052,10 +1111,13 @@ export class AnthropicLLM extends BaseLLM {
         const systemMsg = params.messages.find(m => m.role === "system");
         const nonSystemMsgs = params.messages.filter(m => m.role !== "system");
         
+        // Resolve budget-form thinking and ensure max_tokens > budget_tokens (matching non-streaming)
+        const { budgetTokens: streamingBudget, maxTokens } = AnthropicLLM.resolveBudgetThinking(params, params.maxOutputTokens || 32000);
+
         // Create the request parameters
         const createParams: any = {
             model: params.model,
-            max_tokens: params.maxOutputTokens || 32000,
+            max_tokens: maxTokens,
             stream: true as const
         };
 
@@ -1093,7 +1155,7 @@ export class AnthropicLLM extends BaseLLM {
         const streamingThinking = AnthropicLLM.thinkingForHistory(BuildAnthropicThinking({
             model: params.model,
             effortLevel: params.effortLevel,
-            budgetTokens: params.reasoningBudgetTokens >= 1024 ? params.reasoningBudgetTokens : undefined
+            budgetTokens: streamingBudget
         }), nonSystemMsgs, params.model);
 
         // Append assistant prefill message only when permitted.
@@ -1151,20 +1213,35 @@ export class AnthropicLLM extends BaseLLM {
         // chunk was last. (cache_read/cache_creation are disjoint from input_tokens, matching the
         // non-streaming path and the ModelUsage normalization contract.)
         if (chunk && chunk.type === 'message_start' && chunk.message?.usage) {
-            const u = chunk.message.usage;
+            const u = chunk.message.usage as AnthropicUsageWithDetails;
             this._streamingState.inputTokens = u.input_tokens ?? 0;
             this._streamingState.outputTokens = u.output_tokens ?? 0;
             this._streamingState.cacheReadTokens = u.cache_read_input_tokens ?? 0;
             this._streamingState.cacheWriteTokens = u.cache_creation_input_tokens ?? 0;
+            const startThinkingTokens = readAnthropicThinkingTokens(u);
+            if (startThinkingTokens !== undefined) {
+                this._streamingState.thinkingTokens = Math.max(0, startThinkingTokens);
+            }
         }
-        if (chunk && chunk.type === 'message_delta' && chunk.usage?.output_tokens != null) {
-            this._streamingState.outputTokens = chunk.usage.output_tokens;
+        if (chunk && chunk.type === 'message_delta' && chunk.usage) {
+            const deltaUsage = chunk.usage as AnthropicUsageWithDetails;
+            if (deltaUsage.output_tokens != null) {
+                this._streamingState.outputTokens = deltaUsage.output_tokens;
+            }
+            const deltaThinkingTokens = readAnthropicThinkingTokens(deltaUsage);
+            if (deltaThinkingTokens !== undefined) {
+                // `message_delta.usage` is cumulative — overwrite when numeric.
+                this._streamingState.thinkingTokens = Math.max(0, deltaThinkingTokens);
+            }
+        }
+        if (chunk && chunk.type === 'message_delta' && typeof chunk.delta?.stop_reason === 'string') {
+            this._streamingState.stopReason = chunk.delta.stop_reason;
         }
 
-        // Check for thinking_delta event (Anthropic specific)
-        if (chunk && chunk.type === 'thinking_delta' && chunk.delta && 'text' in chunk.delta) {
-            // Directly accumulate thinking content
-            this._streamingState.accumulatedThinking += chunk.delta.text || '';
+        // Check for thinking_delta event: @anthropic-ai/sdk emits `content_block_delta` events
+        // whose `delta` is `{ type: 'thinking_delta', thinking: string }`.
+        if (chunk && chunk.type === 'content_block_delta' && chunk.delta?.type === 'thinking_delta' && typeof chunk.delta.thinking === 'string') {
+            this._streamingState.accumulatedThinking += chunk.delta.thinking;
             // Don't emit any content for thinking deltas
             return {
                 content: '',
@@ -1295,6 +1372,7 @@ export class AnthropicLLM extends BaseLLM {
         const completionTokens = this._streamingState.outputTokens;
         const cacheReadTokens = this._streamingState.cacheReadTokens;
         const cacheWriteTokens = this._streamingState.cacheWriteTokens;
+        const thinkingTokens = this._streamingState.thinkingTokens;
 
         // Create dates (will be overridden by base class)
         const now = new Date();
@@ -1306,9 +1384,14 @@ export class AnthropicLLM extends BaseLLM {
         const thinkingContent = this._streamingState.accumulatedThinking.trim();
 
         // promptTokens stays "uncached input only"; cache buckets are disjoint (see ModelUsage).
-        const modelUsage = new ModelUsage(promptTokens, completionTokens);
-        modelUsage.cacheReadTokens = cacheReadTokens;
-        modelUsage.cacheWriteTokens = cacheWriteTokens;
+        const modelUsage = this.BuildNormalizedModelUsage({
+            rawPromptTokens: promptTokens,
+            completionTokens,
+            cacheReadTokens,
+            cacheWriteTokens,
+            thinkingTokens,
+            promptTokensAlreadyExcludesCache: true,
+        });
 
         // Set all properties
         result.data = {
@@ -1318,7 +1401,7 @@ export class AnthropicLLM extends BaseLLM {
                     content: content,
                     thinking: thinkingContent || undefined
                 },
-                finish_reason: 'stop',
+                finish_reason: NormalizeFinishReason(this._streamingState.stopReason),
                 index: 0
             }],
             usage: modelUsage
@@ -1333,6 +1416,17 @@ export class AnthropicLLM extends BaseLLM {
             cacheHit: cacheReadTokens > 0,
             cachedTokenCount: cacheReadTokens
         };
+        if (thinkingTokens !== undefined) {
+            result.modelSpecificResponseDetails = {
+                provider: 'anthropic',
+                streaming: true,
+                usage: {
+                    cache_read_input_tokens: cacheReadTokens,
+                    cache_creation_input_tokens: cacheWriteTokens,
+                    thinking_tokens: thinkingTokens,
+                },
+            };
+        }
         
         return result;
     }

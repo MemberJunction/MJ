@@ -17,6 +17,7 @@ export class MJFileEntityRecordLinkFormComponent extends BaseFormComponent {
         this.initSections([
             { sectionKey: 'technicalIdentifiers', sectionName: 'Technical Identifiers', isExpanded: true },
             { sectionKey: 'linkDetails', sectionName: 'Link Details', isExpanded: true },
+            { sectionKey: 'details', sectionName: 'Details', isExpanded: true },
             { sectionKey: 'systemMetadata', sectionName: 'System Metadata', isExpanded: false }
         ]);
     }

@@ -14,10 +14,13 @@ let throwOnQuery: Error | undefined;
 
 vi.mock('mssql', () => {
     class FakeRequest {
+        public parameters: Record<string, unknown> = {};
         private inputs: Record<string, unknown> = {};
         constructor(_tx: unknown) {}
-        input(name: string, value: unknown) {
+        input(name: string, typeOrValue: unknown, maybeValue?: unknown) {
+            const value = arguments.length >= 3 ? maybeValue : typeOrValue;
             this.inputs[name] = value;
+            this.parameters[name] = value;
         }
         async query(text: string) {
             queryCalls.push({ text, inputs: { ...this.inputs } });
@@ -31,7 +34,13 @@ vi.mock('mssql', () => {
         async commit() {}
         async rollback() {}
     }
-    return { default: { Request: FakeRequest, Transaction: FakeTransaction } };
+    return {
+        default: {
+            Request: FakeRequest,
+            Transaction: FakeTransaction,
+            NVarChar: (length: number) => ({ type: 'NVarChar', length }),
+        },
+    };
 });
 
 // GenericDatabaseProvider.LogSQLStatement is a static side-channel — capture it, because the
@@ -47,7 +56,7 @@ vi.mock('@memberjunction/generic-database-provider', () => ({
 }));
 
 import { SQLServerTransactionGroup } from '../SQLServerTransactionGroup.js';
-import type { TransactionItem, TransactionResult } from '@memberjunction/core';
+import { BuildRLSSessionStamp, RLS_SESSION_KEYS, UserInfo, type TransactionItem, type TransactionResult } from '@memberjunction/core';
 import sql from 'mssql';
 
 function makeItem(instruction: string, vars: unknown[] | null, entityName: string): TransactionItem {
@@ -260,5 +269,118 @@ describe('SQLServerTransactionGroup.scopeItemVariables', () => {
     it('is a no-op when the item declares nothing', () => {
         const src = "EXEC [__mj].[spDeleteTask] @ID='00000000-0000-0000-0000-000000000000';";
         expect(SQLServerTransactionGroup.scopeItemVariables(src, 0)).toBe(src);
+    });
+
+    it('renames @ID assignments after a semicolon-free EXEC without mistaking callee @Set params for statements', () => {
+        const src = `
+            DECLARE @ResultTable TABLE (ID UNIQUEIDENTIFIER)
+            INSERT INTO @ResultTable
+            EXEC [__mj].[spDeleteMJQueryParameter] @ID='p-1', @Set=1
+            DECLARE @ID UNIQUEIDENTIFIER
+            SELECT @ID=ID FROM @ResultTable
+            IF @ID IS NOT NULL
+            BEGIN
+                EXEC [__mj].[spCreateRecordChange_Internal] @EntityName=N'MJ: Query Parameters', @RecordID='p-1', @SuppressReturn=1
+            END
+            SELECT @ID AS [ID]`;
+        const out = SQLServerTransactionGroup.scopeItemVariables(src, 0);
+        expect(out).toContain("EXEC [__mj].[spDeleteMJQueryParameter] @ID='p-1', @Set=1");
+        expect(out).toContain('DECLARE @ID_mjb0 UNIQUEIDENTIFIER');
+        expect(out).toContain('SELECT @ID_mjb0=ID FROM @ResultTable_mjb0');
+        expect(out).toContain('IF @ID_mjb0 IS NOT NULL');
+        expect(out).toContain('SELECT @ID_mjb0 AS [ID]');
+    });
+
+    describe('Parameter-Limit Chunking (MaxBatchParameterCount = 1800)', () => {
+        it('exposes MaxBatchParameterCount as 1800 to maintain safe margin below SQL Server 2100 limit', () => {
+            expect(SQLServerTransactionGroup.MaxBatchParameterCount).toBe(1800);
+        });
+
+        it('splits items into multiple sequential query chunks when cumulative parameter count exceeds 1800', async () => {
+            queryCalls.length = 0;
+            throwOnQuery = undefined;
+            // 2 items, each with 1,000 parameters = 2,000 parameters total
+            // Since 1000 + 1000 = 2000 > 1800, this must chunk into 2 queries
+            const paramsA = new Array(1000).fill('valA');
+            const paramsB = new Array(1000).fill('valB');
+            const placeholdersA = paramsA.map(() => '?').join(', ');
+            const placeholdersB = paramsB.map(() => '?').join(', ');
+
+            scriptedRecordsets = [
+                [{ __mj_batch_item: 0 }],
+                [{ ID: 'item-0-result' }],
+            ];
+
+            const itemA = makeItem(`EXEC spCreateLargeA @args=${placeholdersA}`, paramsA, 'LargeA');
+            const itemB = makeItem(`EXEC spCreateLargeB @args=${placeholdersB}`, paramsB, 'LargeB');
+
+            const results: TransactionResult[] = [];
+            await run([itemA, itemB], results);
+
+            // Verified: 2 separate queries executed on the transaction rather than one crashing query
+            expect(queryCalls.length).toBe(2);
+            expect(Object.keys(queryCalls[0].inputs).length).toBe(1000);
+            expect(Object.keys(queryCalls[1].inputs).length).toBe(1000);
+            expect(results.length).toBe(2);
+        });
+
+        it('rolls back the group and marks all items failed when any chunk fails', async () => {
+            queryCalls.length = 0;
+            const paramsA = new Array(1000).fill('valA');
+            const paramsB = new Array(1000).fill('valB');
+            const itemA = makeItem(`EXEC spA @args=${paramsA.map(() => '?').join(',')}`, paramsA, 'A');
+            const itemB = makeItem(`EXEC spB @args=${paramsB.map(() => '?').join(',')}`, paramsB, 'B');
+
+            throwOnQuery = new Error('TDS protocol simulated error');
+
+            const results: TransactionResult[] = [];
+            await expect(run([itemA, itemB], results)).rejects.toThrow(/Transaction rolled back due to operation failure: TDS protocol simulated error/);
+
+            expect(results.length).toBe(2);
+            expect(results[0].Success).toBe(false);
+            expect(results[1].Success).toBe(false);
+        });
+
+        it('splits batched items sharing UserID when IsAnonymous differs and reserves all 11 RLS stamp parameters', async () => {
+            queryCalls.length = 0;
+            throwOnQuery = undefined;
+            scriptedRecordsets = [];
+
+            const regularSameId = new UserInfo(null, { ID: '273910DF-28F1-45C1-A8F8-6E9AD8E5F008', Email: 'guest@example.com' });
+            const widgetGuestSameId = new UserInfo(null, { ID: '273910DF-28F1-45C1-A8F8-6E9AD8E5F008', Email: 'guest@example.com' });
+            widgetGuestSameId.WidgetGuestContext = { WidgetID: 'w-1', PinnedAgentID: 'a-1' } as UserInfo['WidgetGuestContext'];
+
+            const item0 = makeItem('EXEC spCreateA @v=1', null, 'A');
+            item0.BaseEntity = { EntityInfo: { Name: 'A' }, ContextCurrentUser: regularSameId } as unknown as TransactionItem['BaseEntity'];
+            const item1 = makeItem('EXEC spCreateB @v=2', null, 'B');
+            item1.BaseEntity = { EntityInfo: { Name: 'B' }, ContextCurrentUser: widgetGuestSameId } as unknown as TransactionItem['BaseEntity'];
+
+            const g = new SQLServerTransactionGroup() as unknown as Runner;
+            const stampingProvider = {
+                EnableRLSSessionStamping: true,
+                ResolveRLSSessionStamp: (u: UserInfo | undefined) => BuildRLSSessionStamp(u),
+                ProcessEntityRows: async (rows: unknown[]) => rows,
+            };
+            const tx = new (sql as unknown as { Transaction: new (p: unknown) => unknown }).Transaction({});
+            await g.executeBatchedNoVars([item0, item1], tx, stampingProvider, []);
+
+            expect(queryCalls.length).toBe(2);
+            expect(queryCalls[0].inputs.__mj_rls_is_anonymous).toBe('0');
+            expect(queryCalls[1].inputs.__mj_rls_is_anonymous).toBe('1');
+
+            // Verify budget reserves all Object.keys(RLS_SESSION_KEYS).length (11) params (1800 - 11 = 1789):
+            queryCalls.length = 0;
+            const fitCount = SQLServerTransactionGroup.MaxBatchParameterCount - Object.keys(RLS_SESSION_KEYS).length;
+            const paramsFit = new Array(fitCount).fill('x');
+            const paramsExtra = ['overflow'];
+            const fitItem = makeItem(`EXEC spFit @args=${paramsFit.map(() => '?').join(',')}`, paramsFit, 'Fit');
+            fitItem.BaseEntity = { EntityInfo: { Name: 'Fit' }, ContextCurrentUser: regularSameId } as unknown as TransactionItem['BaseEntity'];
+            const extraItem = makeItem('EXEC spExtra @arg=?', paramsExtra, 'Extra');
+            extraItem.BaseEntity = { EntityInfo: { Name: 'Extra' }, ContextCurrentUser: regularSameId } as unknown as TransactionItem['BaseEntity'];
+
+            await g.executeBatchedNoVars([fitItem, extraItem], tx, stampingProvider, []);
+            expect(queryCalls.length).toBe(2);
+            expect(Object.keys(queryCalls[0].inputs).filter((k) => !k.startsWith('__mj_rls_'))).toHaveLength(fitCount);
+        });
     });
 });

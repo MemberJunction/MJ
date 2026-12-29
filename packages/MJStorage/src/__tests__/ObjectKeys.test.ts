@@ -118,4 +118,18 @@ describe('AWSFileStorage.NormalizeObjectKey — the key relative to the configur
         expect(s3.NormalizeObjectKey('/tenant1/hr/secret.pdf')).toBe('tenant1/hr/secret.pdf');
         s3.Dispose();
     });
+
+    // A media server writing a file this driver later reads must write it under this key (#7091): the prefix comes
+    // from wherever the driver took it, the environment included, not only from the account's credential.
+    it('GetStorageKey is the physical S3 key under the prefix, from the environment too', () => {
+        const byDefault = driverWithPrefix(undefined);
+        expect(byDefault.GetStorageKey('room-1/1.mp4')).toBe('/room-1/1.mp4');
+        byDefault.Dispose();
+
+        const tenant = driverWithPrefix('tenant1');
+        expect(tenant.GetStorageKey('room-1/1.mp4')).toBe('tenant1/room-1/1.mp4');
+        // A key already under the prefix is not prefixed again, so the key the media server reports back reads the same object.
+        expect(tenant.GetStorageKey(tenant.GetStorageKey('room-1/1.mp4'))).toBe('tenant1/room-1/1.mp4');
+        tenant.Dispose();
+    });
 });

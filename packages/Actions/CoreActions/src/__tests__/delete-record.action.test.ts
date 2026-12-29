@@ -10,9 +10,13 @@
 
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 
-vi.mock('@memberjunction/global', () => ({
-    RegisterClass: () => (target: unknown) => target,
-}));
+vi.mock('@memberjunction/global', async (importOriginal) => {
+    const actual = await importOriginal<typeof import('@memberjunction/global')>();
+    return {
+        ...actual,
+        RegisterClass: () => (target: unknown) => target,
+    };
+});
 
 vi.mock('@memberjunction/actions-base', () => ({}));
 
@@ -28,7 +32,8 @@ const { logErrorSpy, globalMetadataStub } = vi.hoisted(() => ({
     },
 }));
 
-vi.mock('@memberjunction/core', () => {
+vi.mock('@memberjunction/core', async (importOriginal) => {
+    const actual = await importOriginal<typeof import('@memberjunction/core')>();
     class CompositeKeyMock {
         public KeyValuePairs: Array<{ FieldName: string; Value: unknown }> = [];
         public static FromObject(obj: Record<string, unknown>): CompositeKeyMock {
@@ -38,13 +43,13 @@ vi.mock('@memberjunction/core', () => {
         }
     }
     return {
+        ...actual,
         LogError: logErrorSpy,
         Metadata: class Metadata {
             public EntityByName = globalMetadataStub.EntityByName;
             public GetEntityObject = globalMetadataStub.GetEntityObject;
         },
         CompositeKey: CompositeKeyMock,
-        BaseEntity: class BaseEntity {},
     };
 });
 
@@ -265,6 +270,27 @@ describe('DeleteRecordAction', () => {
             const r = await action.InternalRunAction(params);
 
             expect(r.Success).toBe(false);
+            expect(r.ResultCode).toBe('REFERENCE_CONSTRAINT');
+            expect(r.Message).toMatch(/referenced by other records/);
+        });
+
+        it('maps a delete the database refused on a reference to REFERENCE_CONSTRAINT from the typed violation, whatever the sentence names', async () => {
+            const entity = new FakeEntity(['Name'], { ID: '1' });
+            entity.deleteResult = false;
+            // The provider's sentence names the referencing entity, here one whose name contains "Permissions".
+            entity.latestCompleteMessage = "This Widget can't be deleted because other records still reference it (Entity Permissions via Widget).";
+            entity.latestConstraintViolation = { Kind: 'referenced', EntityName: 'Widgets', FieldNames: [], RelatedEntityName: 'Entity Permissions' };
+            const provider = makeProvider({ entityInfo: makeEntityInfo(['Name']), entity });
+            const params = makeParams(
+                [
+                    { Name: 'EntityName', Value: 'Widgets' },
+                    { Name: 'PrimaryKey', Value: { ID: '1' } },
+                ],
+                provider
+            );
+
+            const r = await action.InternalRunAction(params);
+
             expect(r.ResultCode).toBe('REFERENCE_CONSTRAINT');
             expect(r.Message).toMatch(/referenced by other records/);
         });

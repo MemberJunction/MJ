@@ -5,7 +5,8 @@ import fse from 'fs-extra';
 import * as path from 'path';
 import { minimatch } from 'minimatch';
 import fastGlob from 'fast-glob';
-import { RecordFieldNames } from '../lib/entity-field-names';
+import { IsEntityFieldCreateAllowedField, IsEntityFieldEntityName, RecordFieldNames } from '../lib/entity-field-names';
+import { RecordClaimKey } from '../lib/record-claim-key';
 import { RECORD_FILE_GLOB_OPTIONS } from '../lib/record-file-glob';
 import {
   ValidationResult,
@@ -322,7 +323,7 @@ export class ValidationService {
       '_comments',
     ];
     for (const key of Object.keys(entityData)) {
-      if (!knownTopLevelKeys.includes(key)) {
+      if (!knownTopLevelKeys.includes(key) && !this.isCommentKey(key)) {
         const suggestion = this.findClosestKey(key, knownTopLevelKeys);
         const didYouMean = suggestion ? ` Did you mean "${suggestion}"?` : '';
         this.addError({
@@ -331,7 +332,7 @@ export class ValidationService {
           entity: entityInfo.Name,
           file: filePath,
           message: `Unknown top-level property "${key}" in record.${didYouMean}`,
-          suggestion: `Allowed top-level properties are: ${knownTopLevelKeys.join(', ')}`,
+          suggestion: `Allowed top-level properties are: ${knownTopLevelKeys.join(', ')}. A key that starts with "_" is a comment, except keys that start with "__mj_" or prototype keys.`,
         });
       }
     }
@@ -525,8 +526,13 @@ export class ValidationService {
 
       const isSystemField = fieldInfo.Name.startsWith('__mj_');
 
-      // A read-only field that push ignores (such as a joined display field that pull writes) is a warning
-      if (fieldInfo.ReadOnly && !fieldInfo.IsPrimaryKey && !isSystemField) {
+      // A read-only field that push ignores (such as a joined display field that pull writes) is a warning.
+      // New MJ: Entity Fields rows may supply schema-reflected columns because push inserts them directly (#4769).
+      const allowedOnEntityFieldCreate =
+        !isExistingRecord &&
+        IsEntityFieldEntityName(entityInfo.Name) &&
+        IsEntityFieldCreateAllowedField(fieldInfo.Name);
+      if (fieldInfo.ReadOnly && !fieldInfo.IsPrimaryKey && !isSystemField && !allowedOnEntityFieldCreate) {
         const pullAdvice = fieldInfo.IsVirtual
           ? 'set pull.ignoreVirtualFields: true to stop pull writing it'
           : 'add it to pull.excludeFields to stop pull writing it';
@@ -542,7 +548,7 @@ export class ValidationService {
       }
 
       // A system field or the primary key cannot be set in fields
-      if (fieldInfo.ReadOnly || isSystemField) {
+      if ((fieldInfo.ReadOnly && !allowedOnEntityFieldCreate) || isSystemField) {
         this.addError({
           type: 'field',
           severity: 'error',
@@ -801,7 +807,7 @@ export class ValidationService {
       Line: this.recordStartLines.get(entityData),
       Fields: fields && typeof fields === 'object' && !Array.isArray(fields) ? fields : {},
     };
-    const claimKey = `${entityName}:${JSON.stringify(entityData.primaryKey)}`;
+    const claimKey = RecordClaimKey(entityName, entityData.primaryKey);
     const claims = this.claimedPrimaryKeys.get(claimKey) ?? [];
     for (const earlier of claims) {
       const conflictingFields = Object.keys(claim.Fields).filter(
@@ -2018,6 +2024,15 @@ export class ValidationService {
         });
       }
     }
+  }
+
+  /** True for a record key that starts with `_` and is not a reserved `__mj_` or prototype key. */
+  private isCommentKey(key: string): boolean {
+    const lower = key.toLowerCase();
+    if (lower === '__proto__' || lower === 'prototype' || lower === 'constructor') {
+      return false;
+    }
+    return key.startsWith('_') && !lower.startsWith('__mj_');
   }
 
   /**

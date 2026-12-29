@@ -23,7 +23,7 @@
  * @module @memberjunction/core
  */
 
-import { UUIDsEqual } from '@memberjunction/global';
+import { EscapeSQLString, NormalizeUUID } from '@memberjunction/global';
 import type { BaseEntity } from './baseEntity';
 import { BaseEngineRegistry } from './baseEngineRegistry';
 import { IsVerboseLoggingEnabled, LogStatus } from './logging';
@@ -31,10 +31,11 @@ import { CompositeKey, KeyValuePair } from './compositeKey';
 import { EntityCompanion, EntityCompanionDeserializeMode, EntityCompanionPayload } from './entityCompanion';
 import { EmbeddedRecord } from './embeddedRecord';
 import type { EntitySavePlan } from './entitySavePlan';
-import { ValidationErrorInfo, ValidationErrorType, ValidationResult } from './entityInfo';
+import { EntityFieldInfo, ValidationErrorInfo, ValidationErrorType, ValidationResult } from './entityInfo';
 import type { EntitySaveOptions, IEntityDataProvider, IMetadataProvider, IRunViewProvider } from './interfaces';
 import type { UserInfo } from './securityInfo';
 import { LogError } from './logging';
+import { ReadRelatedRecords } from './relatedRecordReader';
 import { AssertClientInputWritableForUser, OmitFieldsUnreadableByActiveUser } from './entityValueFieldSecurity';
 
 /**
@@ -221,6 +222,22 @@ export type RelatedRecordCollectionWire = {
  * ```
  */
 export class RelatedRecordCollection<T extends BaseEntity = BaseEntity> extends EntityCompanion<RelatedRecordCollectionWire> {
+    /**
+     * Lazy per-donor-array index keyed by join field then normalized parent key so repeated
+     * cached lookups (e.g. N parents sharing one cached entity engine array) are O(1) instead
+     * of O(M) full-array scans. Uses a WeakMap so stale engine arrays are GC'd automatically,
+     * and invalidates whenever array length or boundary elements change on in-place mutation.
+     */
+    private static readonly _donorJoinIndex = new WeakMap<
+        readonly BaseEntity[],
+        {
+            length: number;
+            first: BaseEntity | undefined;
+            last: BaseEntity | undefined;
+            byJoinField: Map<string, Map<string, BaseEntity[]>>;
+        }
+    >();
+
     private items: T[] = [];
     private removed: T[] = [];
     private loaded = false;
@@ -561,30 +578,7 @@ export class RelatedRecordCollection<T extends BaseEntity = BaseEntity> extends 
             throw new Error(`RelatedRecordCollection '${this.Name}': owner has no provider; cannot load.`);
         }
 
-        const parentKey = this.Owner.FirstPrimaryKey?.Value; // first-pk-ok: RelatedEntityJoinField is one FK column, so the parent key it holds is single-column by design
-        const result = await provider.RunView<T>(
-            {
-                EntityName: this.RelatedEntityName,
-                ExtraFilter: `${this.options.RelatedEntityJoinField} = '${String(parentKey).replace(/'/g, "''")}'`,
-                OrderBy: this.options.OrderBy,
-                ResultType: 'entity_object',
-            },
-            this.Owner.ContextCurrentUser,
-        );
-
-        if (!result.Success) {
-            throw new Error(
-                `RelatedRecordCollection '${this.Name}': failed to load ${this.RelatedEntityName} for ` +
-                `${this.Owner.EntityInfo?.Name} ${String(parentKey)}: ${result.ErrorMessage ?? 'unknown error'}`,
-            );
-        }
-
-        // A copy: a RunView served from a cache slot can hand back a frozen array, and the
-        // collection appends to and removes from its own list.
-        this.items = [...(result.Results ?? [])];
-        this.removed = [];
-        this.loaded = true;
-        this.sharesEngineInstances = false;
+        await ReadRelatedRecords([this], provider, this.Owner.ContextCurrentUser);
     }
 
     /** @inheritdoc */
@@ -597,8 +591,10 @@ export class RelatedRecordCollection<T extends BaseEntity = BaseEntity> extends 
     /**
      * Replaces the collection's contents with rows already fetched elsewhere.
      *
-     * Used by `RunView`'s batched child loading, which issues one `WHERE fk IN (...)` for an entire
-     * result set and distributes the rows — turning what would be N+1 queries into 1 + K.
+     * Used by the related-record reader (`relatedRecordReader.ts`), which serves `Load()`,
+     * `BaseEntity.LoadRelatedRecords()` and `RunView`'s batched child loading: it issues one
+     * `WHERE fk IN (...)` per collection and hands each parent its own rows — turning what would be
+     * N+1 queries into 1 + K.
      *
      * @param items - The children belonging to this parent.
      */
@@ -738,10 +734,10 @@ export class RelatedRecordCollection<T extends BaseEntity = BaseEntity> extends 
         }
         const joinField = this.RelatedEntityJoinField;
         const records = current as T[];
-        const mine = records.filter(r => UUIDsEqual(String(r.Get(joinField) ?? ''), String(parentKey)));
+        const mine = this.filterAndSortCachedRecords(records, joinField, String(parentKey));
         this.cacheDonor.array = records as unknown[];
         this.cacheDonor.length = records.length;
-        this.adoptEngineInstances(this.sortLikeOrderBy(mine));
+        this.adoptEngineInstances(mine);
     }
 
     /**
@@ -902,8 +898,52 @@ export class RelatedRecordCollection<T extends BaseEntity = BaseEntity> extends 
         }
 
         const joinField = this.RelatedEntityJoinField;
-        const mine = donor.records.filter(r => UUIDsEqual(String(r.Get(joinField) ?? ''), String(parentKey)));
-        return this.sortLikeOrderBy(mine);
+        return this.filterAndSortCachedRecords(donor.records as T[], joinField, String(parentKey));
+    }
+
+    /**
+     * Looks up cached donor rows matching `joinField === parentKey` in O(1) using the
+     * lazily built WeakMap index keyed by `(records array -> joinField -> NormalizeUUID(fk))`,
+     * then returns a sorted defensive copy via {@link sortLikeOrderBy}.
+     */
+    private filterAndSortCachedRecords(records: readonly T[], joinField: string, parentKey: string): T[] {
+        const recordCount = records.length;
+        let cacheEntry = RelatedRecordCollection._donorJoinIndex.get(records);
+        const first = recordCount > 0 ? records[0] : undefined;
+        const last = recordCount > 0 ? records[recordCount - 1] : undefined;
+        if (
+            !cacheEntry ||
+            cacheEntry.length !== recordCount ||
+            cacheEntry.first !== first ||
+            cacheEntry.last !== last
+        ) {
+            cacheEntry = {
+                length: recordCount,
+                first,
+                last,
+                byJoinField: new Map<string, Map<string, BaseEntity[]>>(),
+            };
+            RelatedRecordCollection._donorJoinIndex.set(records, cacheEntry);
+        }
+
+        let fieldBuckets = cacheEntry.byJoinField.get(joinField);
+        if (!fieldBuckets) {
+            fieldBuckets = new Map<string, BaseEntity[]>();
+            for (let i = 0; i < recordCount; i++) {
+                const record = records[i];
+                const normalizedKey = NormalizeUUID(String(record.Get(joinField) ?? ''));
+                let bucket = fieldBuckets.get(normalizedKey);
+                if (!bucket) {
+                    bucket = [];
+                    fieldBuckets.set(normalizedKey, bucket);
+                }
+                bucket.push(record);
+            }
+            cacheEntry.byJoinField.set(joinField, fieldBuckets);
+        }
+
+        const mine = fieldBuckets.get(NormalizeUUID(parentKey));
+        return this.sortLikeOrderBy(mine ? (mine.slice() as T[]) : []);
     }
 
     /**
@@ -1175,6 +1215,144 @@ export class RelatedRecordCollection<T extends BaseEntity = BaseEntity> extends 
     }
 
     /** @inheritdoc */
+    public override CapturePreRpcSnapshot(): unknown {
+        const items = new Map<T, { index: number; pkKey: string; fields: Map<string, unknown> }>();
+        this.items.forEach((item, index) => {
+            items.set(item, {
+                index,
+                pkKey: this.itemLookupKey(item),
+                fields: new Map(item.Fields.map(f => [f.Name, f.Value])),
+            });
+        });
+        return {
+            items,
+            removed: new Set<T>(this.removed),
+        };
+    }
+
+    /** @inheritdoc */
+    public override AcceptChangesAfterRpc(preRpcSnapshot?: unknown): void {
+        const snap = preRpcSnapshot as {
+            items: Map<T, { index: number; pkKey: string; fields: Map<string, unknown> }>;
+            removed: Set<T>;
+        } | undefined;
+        if (!snap) {
+            this.AcceptChanges();
+            return;
+        }
+        this.removed = this.removed.filter(r => !snap.removed.has(r));
+        if (this.options.ClearAfterSave) {
+            this.items = this.items.filter(i => !snap.items.has(i));
+            if (this.items.length === 0) {
+                this.loaded = false;
+            }
+        }
+    }
+
+    /** @inheritdoc */
+    public override async PrepareResultDeserialize(
+        data: RelatedRecordCollectionWire,
+        preRpcSnapshot?: unknown,
+    ): Promise<() => void> {
+        const provider = this.Owner.ProviderToUse as unknown as IMetadataProvider;
+        if (!provider) {
+            throw new Error(`RelatedRecordCollection '${this.Name}': owner has no provider; cannot deserialize.`);
+        }
+
+        const rehydrated = await this.rehydrateItems(provider, data?.Items ?? [], 'result');
+        return () => {
+            const snap = preRpcSnapshot as {
+                items: Map<T, { index: number; pkKey: string; fields: Map<string, unknown> }>;
+                removed: Set<T>;
+            } | undefined;
+
+            if (!snap) {
+                this.items = rehydrated;
+                this.removed = [];
+                this.loaded = true;
+                this.sharesEngineInstances = false;
+                return;
+            }
+
+            const currentSet = new Set<T>(this.items);
+            const addedDuringRpc = this.items.filter(i => !snap.items.has(i));
+            const removedDuringRpc = this.removed.filter(r => !snap.removed.has(r));
+
+            const removedKeys = new Set<string>();
+            const removedIndices = new Set<number>();
+            for (const [sentItem, meta] of snap.items.entries()) {
+                if (!currentSet.has(sentItem)) {
+                    if (meta.pkKey) {
+                        removedKeys.add(meta.pkKey);
+                    }
+                    removedIndices.add(meta.index);
+                }
+            }
+            for (const r of removedDuringRpc) {
+                const k = this.itemLookupKey(r);
+                if (k) {
+                    removedKeys.add(k);
+                }
+            }
+
+            const editsByKey = new Map<string, Array<{ name: string; value: unknown }>>();
+            const editsByIndex = new Map<number, Array<{ name: string; value: unknown }>>();
+            for (const item of this.items) {
+                const meta = snap.items.get(item);
+                if (!meta) {
+                    continue;
+                }
+                const edits: Array<{ name: string; value: unknown }> = [];
+                for (const f of item.Fields) {
+                    const prev = meta.fields.get(f.Name);
+                    if (!rrcFieldValuesEqual(f.Value, prev)) {
+                        edits.push({ name: f.Name, value: f.Value });
+                    }
+                }
+                if (edits.length > 0) {
+                    if (meta.pkKey) {
+                        editsByKey.set(meta.pkKey, edits);
+                    } else {
+                        editsByIndex.set(meta.index, edits);
+                    }
+                }
+            }
+
+            const merged: T[] = [];
+            rehydrated.forEach((item, index) => {
+                const key = this.itemLookupKey(item);
+                if ((key && removedKeys.has(key)) || (!key && removedIndices.has(index))) {
+                    return;
+                }
+                const edits = (key ? editsByKey.get(key) : undefined) ?? editsByIndex.get(index);
+                if (edits) {
+                    for (const edit of edits) {
+                        item.Set(edit.name, edit.value);
+                    }
+                }
+                merged.push(item);
+            });
+
+            this.items = [...merged, ...addedDuringRpc];
+            this.removed = removedDuringRpc;
+            this.loaded = true;
+            this.sharesEngineInstances = false;
+        };
+    }
+
+    private itemLookupKey(child: T): string {
+        const pks = child.EntityInfo?.PrimaryKeys ?? [];
+        if (pks.length === 0) {
+            return '';
+        }
+        const record: Record<string, unknown> = {};
+        for (const pk of pks) {
+            record[pk.Name] = child.Get(pk.Name);
+        }
+        return normalizePrimaryKeyLookup(pks, record);
+    }
+
+    /** @inheritdoc */
     public override async Serialize(mode: EntityCompanionDeserializeMode = 'request'): Promise<RelatedRecordCollectionWire | null> {
         // A read-only collection ships nothing, for the same reason it contributes no save work:
         // it is a projection over records this parent does not own. Serializing it put the donor
@@ -1248,11 +1426,39 @@ export class RelatedRecordCollection<T extends BaseEntity = BaseEntity> extends 
         rows: RelatedRecordCollectionWireItem[],
         mode: EntityCompanionDeserializeMode,
     ): Promise<T[]> {
-        const out: T[] = [];
+        if (rows.length === 0) {
+            return [];
+        }
+
+        interface PreparedItem {
+            row: RelatedRecordCollectionWireItem;
+            entityName: string;
+            child: T;
+            key: CompositeKey | null;
+        }
+
+        const prepared: PreparedItem[] = [];
+        const existingTargets: Array<{ child: T; entityName: string; key: CompositeKey; fieldsForKey: Record<string, unknown> }> = [];
+
         for (const row of rows) {
             const entityName = row.EntityName || this.RelatedEntityName;
             const child = await provider.GetEntityObject<T>(entityName, this.Owner.ContextCurrentUser);
 
+            if (mode === 'result' || row.IsNew) {
+                prepared.push({ row, entityName, child, key: null });
+            } else {
+                const key = new CompositeKey(
+                    child.EntityInfo.PrimaryKeys.map(pk => new KeyValuePair(pk.Name, row.Fields[pk.Name])),
+                );
+                prepared.push({ row, entityName, child, key });
+                existingTargets.push({ child, entityName, key, fieldsForKey: row.Fields });
+            }
+        }
+
+        const { prefetchedRows, batchedChildren } = await this.prefetchExistingRows(provider, existingTargets);
+
+        const out: T[] = [];
+        for (const { row, entityName, child, key } of prepared) {
             if (mode === 'result') {
                 // Authoritative post-save state: adopt it verbatim and land clean. No query — the
                 // sender just persisted these rows and is telling us what they now contain.
@@ -1272,25 +1478,24 @@ export class RelatedRecordCollection<T extends BaseEntity = BaseEntity> extends 
                 child.NewRecord();
                 child.SetMany(row.Fields, true);
             } else {
-                // AN EXISTING CHILD MUST BE LOADED BEFORE THE WIRE VALUES ARE APPLIED.
-                //
-                // The tempting shortcut — LoadFromData(row, replaceOldValues: true) — sets each
-                // field's OLD value to the value that arrived over the wire. The record then reports
-                // Dirty === false, its Save() takes the not-dirty early return, and the caller's edit
-                // is silently discarded while every layer reports success.
-                //
-                // Loading first gives genuine old values, so dirty tracking is accurate and the
-                // old-values concurrency check has something real to compare against. It costs one
-                // query per edited child; correctness first, and a batched variant can follow.
-                const key = new CompositeKey(
-                    child.EntityInfo.PrimaryKeys.map(pk => new KeyValuePair(pk.Name, row.Fields[pk.Name])),
-                );
-                const loaded = await child.InnerLoad(key);
-                if (!loaded) {
+                // AN EXISTING CHILD MUST BE LOADED BEFORE THE WIRE VALUES ARE APPLIED so dirty
+                // tracking and old-values concurrency checks have genuine DB values to compare against.
+                const prefetched = prefetchedRows.get(child);
+                if (prefetched) {
+                    await child.HydrateFromRow(prefetched, key!);
+                } else if (batchedChildren.has(child)) {
                     throw new Error(
                         `RelatedRecordCollection '${this.Name}': cannot load existing ${entityName} ` +
-                        `record ${key.ToString()} referenced by the incoming payload.`,
+                        `record ${key!.ToString()} referenced by the incoming payload.`,
                     );
+                } else {
+                    const loaded = await child.InnerLoad(key!);
+                    if (!loaded) {
+                        throw new Error(
+                            `RelatedRecordCollection '${this.Name}': cannot load existing ${entityName} ` +
+                            `record ${key!.ToString()} referenced by the incoming payload.`,
+                        );
+                    }
                 }
                 child.SetMany(row.Fields, true);
             }
@@ -1316,18 +1521,160 @@ export class RelatedRecordCollection<T extends BaseEntity = BaseEntity> extends 
      * @returns Loaded child entities to delete.
      */
     private async rehydrateRemovals(provider: IMetadataProvider, rows: Record<string, unknown>[]): Promise<T[]> {
-        const out: T[] = [];
+        if (rows.length === 0) {
+            return [];
+        }
+
+        const targets: Array<{ child: T; entityName: string; key: CompositeKey; fieldsForKey: Record<string, unknown> }> = [];
         for (const row of rows) {
             const entityName = (row['__entityName'] as string) || this.RelatedEntityName;
             const child = await provider.GetEntityObject<T>(entityName, this.Owner.ContextCurrentUser);
             const key = new CompositeKey(
                 child.EntityInfo.PrimaryKeys.map(pk => new KeyValuePair(pk.Name, row[pk.Name])),
             );
-            if (await child.InnerLoad(key)) {
-                out.push(child);
+            targets.push({ child, entityName, key, fieldsForKey: row });
+        }
+
+        const { prefetchedRows, batchedChildren } = await this.prefetchExistingRows(provider, targets);
+
+        const out: T[] = [];
+        for (const { child, key } of targets) {
+            const prefetched = prefetchedRows.get(child);
+            if (prefetched) {
+                if (await child.HydrateFromRow(prefetched, key)) {
+                    out.push(child);
+                }
+            } else if (!batchedChildren.has(child)) {
+                if (await child.InnerLoad(key)) {
+                    out.push(child);
+                }
             }
         }
         return out;
+    }
+
+    /**
+     * Batch-loads existing rows by primary key via chunked `RunView` queries so wire deserialization
+     * of N edited/removed children costs O(1) queries per entity type instead of N serial `InnerLoad` calls.
+     * Falls back per-entity whenever `RunView` is unavailable, a subclass overrides `InnerLoad`, or a
+     * group has fewer than 2 eligible rows.
+     */
+    private async prefetchExistingRows(
+        provider: IMetadataProvider,
+        targets: Array<{ child: T; entityName: string; key: CompositeKey; fieldsForKey: Record<string, unknown> }>,
+    ): Promise<{ prefetchedRows: Map<T, Record<string, unknown>>; batchedChildren: Set<T> }> {
+        const prefetchedRows = new Map<T, Record<string, unknown>>();
+        const batchedChildren = new Set<T>();
+        if (targets.length < 2) {
+            return { prefetchedRows, batchedChildren };
+        }
+
+        const rvProvider = provider as unknown as Partial<IRunViewProvider>;
+        if (typeof rvProvider.RunView !== 'function') {
+            return { prefetchedRows, batchedChildren };
+        }
+
+        const byEntity = new Map<string, typeof targets>();
+        for (const target of targets) {
+            let list = byEntity.get(target.entityName);
+            if (!list) {
+                list = [];
+                byEntity.set(target.entityName, list);
+            }
+            list.push(target);
+        }
+
+        for (const [entityName, group] of byEntity) {
+            if (group.length < 2) {
+                continue;
+            }
+            const pks = group[0].child.EntityInfo?.PrimaryKeys;
+            if (!pks || pks.length === 0) {
+                continue;
+            }
+            if (!group.every(t =>
+                typeof t.child.HydrateFromRow === 'function' &&
+                !hasCustomInnerLoadOverride(t.child) &&
+                t.key.Validate()?.IsValid === true
+            )) {
+                continue;
+            }
+
+            const predicates: string[] = [];
+            let allFormattable = true;
+            for (const target of group) {
+                if (pks.length === 1) {
+                    const lit = formatPrimaryKeySQLValue(pks[0], target.fieldsForKey[pks[0].Name]);
+                    if (lit === null) {
+                        allFormattable = false;
+                        break;
+                    }
+                    predicates.push(lit);
+                } else {
+                    const parts: string[] = [];
+                    for (const pk of pks) {
+                        const lit = formatPrimaryKeySQLValue(pk, target.fieldsForKey[pk.Name]);
+                        if (lit === null) {
+                            allFormattable = false;
+                            break;
+                        }
+                        parts.push(`[${pk.Name}]=${lit}`);
+                    }
+                    if (!allFormattable) {
+                        break;
+                    }
+                    predicates.push(`(${parts.join(' AND ')})`);
+                }
+            }
+            if (!allFormattable) {
+                continue;
+            }
+
+            const chunkSize = pks.length === 1 ? 200 : 100;
+            const rowByLookupKey = new Map<string, Record<string, unknown>>();
+            let batchSucceeded = true;
+
+            for (let start = 0; start < group.length; start += chunkSize) {
+                const slicePreds = predicates.slice(start, start + chunkSize);
+                const extraFilter = pks.length === 1
+                    ? `[${pks[0].Name}] IN (${slicePreds.join(',')})`
+                    : slicePreds.join(' OR ');
+
+                const res = await rvProvider.RunView<Record<string, unknown>>(
+                    {
+                        EntityName: entityName,
+                        ExtraFilter: extraFilter,
+                        ResultType: 'simple',
+                        BypassCache: true,
+                        SkipTotalRowCount: true,
+                        MaxRows: slicePreds.length,
+                        IgnoreMaxRows: true,
+                    },
+                    this.Owner.ContextCurrentUser,
+                );
+                if (!res?.Success) {
+                    batchSucceeded = false;
+                    break;
+                }
+                for (const row of res.Results ?? []) {
+                    rowByLookupKey.set(normalizePrimaryKeyLookup(pks, row), row);
+                }
+            }
+
+            if (!batchSucceeded) {
+                continue;
+            }
+
+            for (const target of group) {
+                batchedChildren.add(target.child);
+                const match = rowByLookupKey.get(normalizePrimaryKeyLookup(pks, target.fieldsForKey));
+                if (match) {
+                    prefetchedRows.set(target.child, match);
+                }
+            }
+        }
+
+        return { prefetchedRows, batchedChildren };
     }
 
     /**
@@ -1410,4 +1757,67 @@ export class RelatedRecordCollection<T extends BaseEntity = BaseEntity> extends 
             }
         }
     }
+}
+
+/** True when `entity` or a subclass above `BaseEntity` overrides `InnerLoad`. */
+function hasCustomInnerLoadOverride(entity: BaseEntity): boolean {
+    if (Object.prototype.hasOwnProperty.call(entity, 'InnerLoad')) {
+        return true;
+    }
+    let proto: object | null = Object.getPrototypeOf(entity);
+    while (proto && proto !== Object.prototype) {
+        const parent: object | null = Object.getPrototypeOf(proto);
+        if (
+            Object.prototype.hasOwnProperty.call(proto, 'InnerLoad') &&
+            parent !== null &&
+            'InnerLoad' in parent
+        ) {
+            return true;
+        }
+        proto = parent;
+    }
+    return false;
+}
+
+/** Formats a primary-key value safely for a SQL `ExtraFilter` predicate, or returns `null` to fall back to `InnerLoad`. */
+function formatPrimaryKeySQLValue(pkField: EntityFieldInfo, value: unknown): string | null {
+    if (value === null || value === undefined) {
+        return null;
+    }
+    if (!pkField.NeedsQuotes) {
+        const trimmed = String(value).trim();
+        return /^-?\d+(\.\d+)?$/.test(trimmed) ? trimmed : null;
+    }
+    return `'${EscapeSQLString(String(value))}'`;
+}
+
+const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/** Builds a case/format-normalized composite lookup key for matching wire PKs to `RunView` rows. */
+function normalizePrimaryKeyLookup(pks: EntityFieldInfo[], record: Record<string, unknown>): string {
+    if (pks.length === 1) {
+        const raw = record[pks[0].Name];
+        if (raw === null || raw === undefined) {
+            return '';
+        }
+        const str = String(raw);
+        return (pks[0].IsUniqueIdentifier || UUID_PATTERN.test(str)) ? NormalizeUUID(str) : str;
+    }
+    return pks
+        .map((pk) => {
+            const raw = record[pk.Name];
+            if (raw === null || raw === undefined) {
+                return '';
+            }
+            const str = String(raw);
+            return (pk.IsUniqueIdentifier || UUID_PATTERN.test(str)) ? NormalizeUUID(str) : str;
+        })
+        .join('\u0000');
+}
+
+function rrcFieldValuesEqual(a: unknown, b: unknown): boolean {
+    if (a === b) return true;
+    if (a instanceof Date && b instanceof Date) return a.getTime() === b.getTime();
+    if (a == null && b == null) return true;
+    return false;
 }

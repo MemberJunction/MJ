@@ -493,3 +493,71 @@ describe('ZoomBridge — the provider row metadata ships', () => {
         expect((await bridge.GetParticipants()).map((p) => p.ExternalId)).toContain('p-alice');
     });
 });
+
+describe('ZoomBridge — WaitForReady readiness lifecycle', () => {
+    it('becomes ready after Connect, resolves WaitForReady(0), and resets on Disconnect', async () => {
+        const sdk = new FakeZoomSdk();
+        const bridge = makeBridge(sdk);
+        expect(bridge.IsReady).toBe(false);
+
+        await bridge.Connect(ctx());
+        expect(bridge.IsReady).toBe(true);
+        await expect(bridge.WaitForReady(0)).resolves.toBeUndefined();
+
+        await bridge.Disconnect('Explicit');
+        expect(bridge.IsReady).toBe(false);
+        await expect(bridge.WaitForReady()).rejects.toThrow(/disconnected/i);
+    });
+
+    it('rejects WaitForReady after post-ready meeting ended', async () => {
+        const sdk = new FakeZoomSdk();
+        const bridge = makeBridge(sdk);
+        await bridge.Connect(ctx());
+        expect(bridge.IsReady).toBe(true);
+
+        sdk.DriveMeetingEnded();
+        expect(bridge.IsReady).toBe(false);
+        await expect(bridge.WaitForReady()).rejects.toThrow(/disconnected/i);
+    });
+
+    it('waits asynchronously while join is pending and rejects when Disconnect occurs pre-ready', async () => {
+        const sdk = new FakeZoomSdk();
+        let releaseJoin: ((res: ZoomJoinResult) => void) | null = null;
+        sdk.join = () =>
+            new Promise<ZoomJoinResult>((resolve) => {
+                releaseJoin = resolve;
+            });
+
+        const bridge = makeBridge(sdk);
+        const connectPromise = bridge.Connect(ctx());
+        const waitPromise = bridge.WaitForReady(5000);
+        expect(bridge.IsReady).toBe(false);
+
+        await bridge.Disconnect('Explicit');
+        await expect(waitPromise).rejects.toThrow(/disconnected before becoming ready/i);
+
+        releaseJoin?.({ BotParticipantId: 'bot-1', MeetingId: 'meeting-1' });
+        await expect(connectPromise).rejects.toThrow(/superseded by disconnect/i);
+        expect(bridge.IsReady).toBe(false);
+    });
+
+    it('rejects Connect as superseded when meeting ends before join completes', async () => {
+        const sdk = new FakeZoomSdk();
+        let releaseJoin: ((res: ZoomJoinResult) => void) | null = null;
+        sdk.join = () =>
+            new Promise<ZoomJoinResult>((resolve) => {
+                releaseJoin = resolve;
+            });
+
+        const bridge = makeBridge(sdk);
+        const connectPromise = bridge.Connect(ctx());
+        const waitPromise = bridge.WaitForReady(5000);
+
+        sdk.DriveMeetingEnded();
+        await expect(waitPromise).rejects.toThrow(/ended before becoming ready/i);
+
+        releaseJoin?.({ BotParticipantId: 'bot-1', MeetingId: 'meeting-1' });
+        await expect(connectPromise).rejects.toThrow(/superseded by disconnect/i);
+        expect(bridge.IsReady).toBe(false);
+    });
+});

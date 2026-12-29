@@ -13,6 +13,7 @@ import { createPrimaryKeyLookup, extractPrimaryKeyValues, PrimaryKeyValues } fro
 import { DescribeMissingEntitySubclass } from '../lib/entity-subclass-guard';
 import { ApplyPullOverrides, PullFieldOverrides } from '../lib/pull-option-overrides';
 import { ExistingRecordEntry, ExistingRecordIndex, UnsetPrimaryKeyVariableError } from '../lib/existing-record-index';
+import { MetadataOverridePullProtector } from '../lib/pull-metadata-overrides';
 
 /**
  * Resolves `pull.backupDirectory` against the directory of the file being backed up (default
@@ -51,6 +52,8 @@ export interface PullOptions extends Omit<PullFieldOverrides, 'UpdateExistingRec
   exclude?: string[]; // Skip these directories (blacklist, supports patterns)
   since?: string;       // ISO timestamp — only pull records updated after this time
   incremental?: boolean; // Use stored last-pull timestamp for this entity
+  /** When true, export effective overridden DB values instead of root MetadataOverride.StoredCoreValue. */
+  includeOverrides?: boolean;
 }
 
 export interface PullCallbacks {
@@ -116,6 +119,13 @@ export class PullService {
     this.createdBackupDirs.clear();
     this.backupSources.clear();
     this.recordProcessor.WarningSink = (message) => callbacks?.onWarn?.(`⚠️  ${message}`);
+    this.recordProcessor.MetadataOverrideProtector = options.includeOverrides
+      ? null
+      : new MetadataOverridePullProtector(
+          this.syncEngine,
+          this.contextUser,
+          (message) => callbacks?.onWarn?.(message),
+        );
 
     let targetDir: string;
     let entityConfig: EntityConfig | null;
@@ -1260,11 +1270,13 @@ export class PullService {
     }
 
     // Composition axes and relatedEntities before primaryKey and sync. A collection the pull did not
-    // produce (one the author declared but the pull config does not fetch) is kept from the file.
+    // produce (one the author declared but the pull config does not fetch) is kept from the file;
+    // embeds merge by name the same way.
     if (existing.collections || newData.collections) {
       result.collections = { ...existing.collections, ...newData.collections };
     }
-    this.copyCompositionAxes(result, { fields: {}, embeds: newData.embeds ?? existing.embeds, extension: newData.extension ?? existing.extension });
+    const embeds = existing.embeds || newData.embeds ? { ...existing.embeds, ...newData.embeds } : undefined;
+    this.copyCompositionAxes(result, { fields: {}, embeds, extension: newData.extension ?? existing.extension });
     if (existing.relatedEntities || newData.relatedEntities) {
       result.relatedEntities = {
         ...existing.relatedEntities,

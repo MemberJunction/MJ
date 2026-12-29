@@ -82,6 +82,30 @@ hierarchy: **a real transcript beats document structure, which beats uniform win
 | `PagedContent` | `PagedContentSegmenter` | none | PDFs and slide decks — one segment per page, with `PageNumber`. |
 | `FixedWindow` | `FixedWindowSegmenter` | none | Universal fallback — logs, machine text, untranscribed media. |
 
+### Page-aware text
+
+Extractors that know where pages end write a form feed (`PAGE_BREAK_CHAR`, `\f`) between pages; the
+content pipeline's PDF extractor does. That one character survives storage, cleaning and
+segmentation, so page numbers need no side channel:
+
+- **Every segmenter keeps pages.** Before normalizing, `BaseSegmenter` splits each raw segment at the
+  page breaks inside it (`SplitSegmentsAtPageBreaks`), so **no segment crosses a page**, and gives
+  each piece its `PageNumber`. A `StructuralText` split of a PDF therefore has exact page numbers
+  too. A section that runs over a page boundary becomes two sibling pieces with the same `Title`,
+  exactly like pieces split for the token ceiling. A segment that already has a `PageNumber`, or one
+  with no `StartOffset` to place it by, is left alone.
+- **Merging never crosses a page.** `MinSegmentTokens` merging refuses two segments with different
+  page numbers, since the merged segment could carry only one.
+- **Trimmed text keeps its numbering.** Cleaning trims leading whitespace, which drops the breaks of
+  blank first pages. Pass `FirstPageNumber` in `SegmentationParams` (`1 + CountLeadingPageBreaks(text)`
+  computed before cleaning) so numbers still match the source document.
+- **`PagedContent` can take its pages from the text.** It reads `SegmentationParams.Pages`;
+  `SplitTextIntoPages(text, firstPageNumber)` builds that list from page-aware text, dropping blank
+  pages but keeping every other page's true number.
+- **`DetectTextStructure(text)`** reports `HasMarkdownHeadings`, `HasHtmlHeadings` and
+  `HasPageBreaks` in three regex tests. The content pipeline uses it to pick a default when nothing is
+  configured: headings → `StructuralText`, page breaks only → `PagedContent`, neither → `FixedWindow`.
+
 ### Size chunks to your queries, not to your model
 
 The embedding model's context window is an **upper bound, not a target**. A chunk should be
@@ -144,7 +168,7 @@ const cleaned = cleaner.Clean({ Content: rawHtml, MimeType: mimeType, Options: c
 
 | Key | Best for |
 |---|---|
-| `Html` | Markup. CSS-selector-driven extraction with a sensible default exclusion list. |
+| `Html` | Markup. CSS-selector-driven extraction with a sensible default exclusion list. Set `HeadingsAsMarkdown: true` to keep `<h1>`–`<h6>` as Markdown heading lines (`#` per level), so a structure-aware segmenter still finds the sections after the markup is gone; the content pipeline sets it whenever it splits HTML by structure. |
 | `PlainText` | Everything else — whitespace normalization and optional truncation only. |
 
 **`IncludeSelectors` is the highest-leverage knob.** Naming the one element that holds the
@@ -156,6 +180,53 @@ template, not of MemberJunction.
 Two deliberate safety behaviours: an invalid selector is skipped rather than failing the
 whole clean, and if cleaning would remove *everything* the original content is returned with
 a warning — over-including beats silently dropping a document.
+
+**One source, several kinds of file.** The pipeline's Segment stage chooses the cleaner per
+item, by the file type Extract detected for it. A `Cleaners` map in the configuration JSON names
+the cleaner for a file type:
+
+```json
+{ "Cleaners": { "html": "Html", "md": "PlainText", "pdf": "MyPdfCleaner" } }
+```
+
+Keys are file types as the pipeline names them: a Content File Type's extension without the dot
+(`html`, `pdf`, `txt`), or its name when it has no extension. Case and a leading dot do not matter,
+and an item loaded from the database (which carries its Content File Type's *name*, even a custom
+one such as `Word Document`) is matched by the same key as one Extract just read (`docx`).
+Segment takes the first of:
+
+1. the run's entry for the file type, then the run's `CleanerKey` (an operator's override);
+2. the Content Source's entry for the file type (its `Configuration`, then its source-specific
+   settings);
+3. the Content Type's entry for the file type, then the Content Source Type's (the standard cleaner
+   for that kind of file);
+4. the Content Source's `CleanerKey` (the column, then its `Configuration`, then its settings): its
+   default for a file type nothing maps, or an item whose type was not detected;
+5. the Content Type's `CleanerKey` (the column, then its `Configuration`), then the Content Source
+   Type's;
+6. `Html` for markup, `PlainText` otherwise.
+
+So the content type says how each kind of file is normally cleaned, a source overrides that for
+one file type by naming it in its own map (`{ "Cleaners": { "pdf": "SpecialPdf" } }`), and a
+source's plain `CleanerKey` is its default, never an override of the content type's map. Wherever
+both name one, the Content Type comes before the Content Source Type.
+
+A cleaner key nothing registered (a typo, a plugin package that did not load) is skipped with one
+warning, and the next step applies; markup is never cleaned as plain text because a key was wrong.
+
+Things to know before adding a map:
+
+- **A map on a shared Content Type applies to every source of that type**, and it comes before
+  those sources' own `CleanerKey`. A source that set `CleanerKey` to clean its pages its own way
+  must name the file type in its own `Cleaners` map to keep doing so.
+- **Aliases are separate file types.** `HTML`, `HTM` and `XHTML` are separate Content File Types
+  (likewise `MD`/`MARKDOWN` and `TXT`/`TEXT`), so `{ "html": … }` does not cover `.htm`; list each
+  one you mean: `{ "html": "Html", "htm": "Html", "xhtml": "Html" }`.
+- **An item starts with its source's file type.** Discover gives every new item its source's
+  Content File Type, and Extract replaces it only with a type it detects and Content File Types
+  holds. An item Extract could not type keeps the source's: on a website source (`HTML`) it is
+  matched as `html`, not treated as undetected. A source that mixes kinds of file should use the
+  `Other` file type, so such an item falls to the source's default.
 
 Cleaning and segmentation are separate because they change for different reasons: a new CMS
 template needs new selectors, not a new chunking strategy. Splitting them also means the
@@ -322,7 +393,8 @@ export class SlideDeckSegmenter extends BaseSegmenter {
 |---|---|
 | Input validation | One place to decide what "segmentable" means |
 | Token ceiling | Subclasses emit oversized segments freely; the base splits via `TextChunker`, preserving `Title` and rebasing offsets |
-| Undersized merging | `MinSegmentTokens` prevents a spray of near-empty vectors |
+| Page placement | When the text carries page breaks, segments are split at them and numbered, so no strategy has to know about pages |
+| Undersized merging | `MinSegmentTokens` prevents a spray of near-empty vectors (never across a page) |
 | Sequence numbering | Assigned after splitting, so numbers are always contiguous |
 | `ParentIndex` → `ParentSequence` | Subclasses reference siblings by raw array index and never reason about post-split numbering |
 | Depth + cycle safety | A malformed parent chain can't hang ingestion |
@@ -387,10 +459,11 @@ contains the segment**. See `TextChunker.offsets.test.ts` for the regression pat
 
 ---
 
-## Related guides
-
+## Related Guides & Package References
 - **[Search Overview Guide](SEARCH_OVERVIEW_GUIDE.md)** — which search API to reach for; segmentation feeds all the semantic ones.
 - **[Search Scopes & RAG Guide](SEARCH_SCOPES_AND_RAG_GUIDE.md)** — how retrieved chunks reach an agent.
 - **[Content Autotagging Guide](CONTENT_AUTOTAGGING_GUIDE.md)** — the ingestion pipeline that consumes segmentation.
-- **[Duplicate Detection Guide](DUPLICATE_DETECTION_GUIDE.md)** — a second consumer of embeddings; changes to how content is embedded affect it.
+- **[Duplicate Management Guide](DUPLICATE_MANAGEMENT_GUIDE.md)** — a second consumer of embeddings; changes to how content is embedded affect it.
 - **[Text Processing Guide](../packages/AI/Vectors/Core/docs/TEXT_PROCESSING_GUIDE.md)** — `TextChunker`/`TextExtractor` primitives in detail.
+- [Content Pipeline Guide](CONTENT_PIPELINE_GUIDE.md) — End-to-end ingestion and training pipeline
+- [`packages/AI/Segmentation/README.md`](../packages/AI/Segmentation/README.md) — Segmentation package and chunker API

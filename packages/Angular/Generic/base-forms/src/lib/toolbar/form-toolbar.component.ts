@@ -4,7 +4,7 @@ import { takeUntil } from 'rxjs/operators';
 import { BaseAngularComponent } from '@memberjunction/ng-base-types';
 import { IsPhoneViewport, WatchPhoneViewport } from '../chrome/phone-viewport';
 import { BaseEntity, EntityInfo, CompositeKey, LogError } from '@memberjunction/core';
-import { UUIDsEqual } from '@memberjunction/global';
+import { UUIDsEqual, GenerateSingularName } from '@memberjunction/global';
 import { UserInfoEngine } from '@memberjunction/core-entities';
 import { RecordCloneService, type CloneCompletedEvent, type CloneNavigationEvent } from '@memberjunction/ng-record-clone';
 import { FormToolbarConfig, DEFAULT_TOOLBAR_CONFIG } from '../types/toolbar-config';
@@ -198,6 +198,10 @@ export class MjFormToolbarComponent extends BaseAngularComponent implements DoCh
   @Input() ShowEmptyFields = false;
   @Input() WidthMode: FormWidthMode = 'centered';
   @Input() HasCustomSectionOrder = false;
+  /** Whether empty (0-count) sections are currently hidden across the left rail. */
+  @Input() HideEmptySections = true;
+  /** Count of hideable empty (0-count) sections across the rail; 0 omits the toggle. */
+  @Input() HideableEmptyCount = 0;
 
   /**
    * Form chrome layout. Expand/collapse-all only render for accordion.
@@ -239,7 +243,7 @@ export class MjFormToolbarComponent extends BaseAngularComponent implements DoCh
 
   /**
    * Callback supplied by the form host when the entity has both a custom view
-   * and a CodeGen standard form. Shown inside the View bottom sheet on phones.
+   * and a CodeGen standard form. Shown inside the More menu across all viewports.
    */
   @Input() FormModeSwitch: FormModeSwitch | null = null;
 
@@ -332,6 +336,8 @@ export class MjFormToolbarComponent extends BaseAngularComponent implements DoCh
   @Output() WidthModeChange = new EventEmitter<FormWidthMode>();
   @Output() ResetSectionOrderRequested = new EventEmitter<void>();
   @Output() ManageSectionsRequested = new EventEmitter<void>();
+  @Output() HideEmptySectionsChange = new EventEmitter<boolean>();
+  @Output() ResetViewRequested = new EventEmitter<void>();
 
   /** Emitted before the clone slide-in opens. Set `Cancel` to handle cloning yourself. */
   @Output() BeforeClone = new EventEmitter<BeforeCloneEventArgs>();
@@ -497,8 +503,10 @@ export class MjFormToolbarComponent extends BaseAngularComponent implements DoCh
   get ChildChain(): BaseEntity[] {
     if (!this.Record) return [];
     const chain: BaseEntity[] = [];
+    const visited = new Set<BaseEntity>([this.Record]);
     let current = this.Record.ISAChild;
-    while (current) {
+    while (current && !visited.has(current)) {
+      visited.add(current);
       chain.push(current);
       current = current.ISAChild;
     }
@@ -554,7 +562,22 @@ export class MjFormToolbarComponent extends BaseAngularComponent implements DoCh
       const name = this.Record.Get(info.NameField.Name);
       if (name) return String(name);
     }
-    return this.Record.PrimaryKey.ToConcatenatedString();
+    if (!this.Record.IsSaved) {
+      // A new record has no key the user would recognise yet (an unsaved UUID, or nothing).
+      return info ? `New ${GenerateSingularName(info.DisplayNameOrName)}` : 'New record';
+    }
+    return MjFormToolbarComponent.primaryKeyDisplayValue(this.Record.PrimaryKey);
+  }
+
+  /**
+   * The key values of a record, joined with " · ", without the `Field|` prefixes of
+   * `CompositeKey.ToConcatenatedString()`. Matches how Explorer's tab titles print a key.
+   */
+  private static primaryKeyDisplayValue(key: CompositeKey): string {
+    const values = (key.KeyValuePairs ?? [])
+      .map(kv => (kv?.Value != null ? String(kv.Value).trim() : ''))
+      .filter(v => v.length > 0);
+    return values.length > 0 ? values.join(' · ') : key.ToConcatenatedString();
   }
 
   // ---- Descendant Chain Computation ----
@@ -603,7 +626,7 @@ export class MjFormToolbarComponent extends BaseAngularComponent implements DoCh
     this._chainsLoading = true;
 
     DiscoverISADescendants(this.Record, this.ProviderToUse).then(descendants => {
-      this.DescendantTree = BuildDescendantTree(descendants);
+      this.DescendantTree = this.withDisplayNames(BuildDescendantTree(descendants));
       this._chainsLoading = false;
       this.cdr.markForCheck();
     }).catch(() => {
@@ -611,6 +634,15 @@ export class MjFormToolbarComponent extends BaseAngularComponent implements DoCh
       this._chainsLoading = false;
       this.cdr.markForCheck();
     });
+  }
+
+  /** Fills each tree item's `DisplayName` from metadata, recursively. */
+  private withDisplayNames(items: IsaRelatedItem[]): IsaRelatedItem[] {
+    for (const item of items) {
+      item.DisplayName = this.ProviderToUse?.EntityByName(item.EntityName)?.DisplayNameOrName ?? item.EntityName;
+      this.withDisplayNames(item.Children);
+    }
+    return items;
   }
 
   /**
@@ -655,6 +687,15 @@ export class MjFormToolbarComponent extends BaseAngularComponent implements DoCh
     }
     // No changes - cancel immediately
     this.emitCancel();
+  }
+
+  /** The Discard confirm's message: how many unsaved changes the user is about to lose. */
+  get DiscardMessage(): string {
+    const n = this.DirtyFieldDisplayNames.length;
+    // A record can be dirty with no named field changed (a new record prefilled by its caller);
+    // "0 unsaved changes" would contradict the prompt, so say it plainly.
+    if (n === 0) return 'You have unsaved changes. Are you sure you want to discard them?';
+    return `You have ${n} unsaved change${n === 1 ? '' : 's'}. Are you sure you want to discard ${n === 1 ? 'it' : 'them'}?`;
   }
 
   OnDiscardConfirm(): void {
@@ -903,7 +944,7 @@ export class MjFormToolbarComponent extends BaseAngularComponent implements DoCh
         Icon: 'fa-regular fa-comment-dots',
         Badge: this.CommentCount > 0 ? this.CommentCount : undefined,
         Variant: 'default',
-        Mode: 'read',
+        Mode: 'both',
         Placement: 'actions',
         Order: 62,
         Visible: this.Config.ShowCommentsButton !== false && (this.Record?.IsSaved ?? false) && (this.EntityInfo?.AllowRecordComments !== false),
@@ -1358,7 +1399,7 @@ export class MjFormToolbarComponent extends BaseAngularComponent implements DoCh
   }
 
   public get ShowMoreMenu(): boolean {
-    return this.MoreMenuItems.length > 0 || !!this.DeleteMenuItem;
+    return this.MoreMenuItems.length > 0 || !!this.FormModeSwitch || !!this.DeleteMenuItem;
   }
 
   /** Whether the action is pinned for this user and offered on this form (shown as a button, or waiting past the cap). */
@@ -1489,24 +1530,29 @@ export class MjFormToolbarComponent extends BaseAngularComponent implements DoCh
     this._unlistenDocument = [];
   }
 
-  /** Whether the View menu has anything to show. */
-  public get ShowViewMenu(): boolean {
-    const sections = !!this.Config.ShowSectionControls && (
+  /** True when any section or layout control inside View is active, so "Reset view to defaults" has something to reset. */
+  public get ShowResetViewAction(): boolean {
+    return !!this.Config.ShowSectionControls && (
       !!this.Config.ShowSectionFilter ||
       this.ShowExpandCollapseAll ||
       !!this.Config.ShowSectionManager ||
       this.HasCustomSectionOrder ||
+      this.HideableEmptyCount > 0 ||
       !!this.Config.ShowWidthToggle
     );
-    return sections || this.ShowVariantPickerButton || (this.IsAutoHideViewport && !!this.FormModeSwitch);
   }
 
-  /** Switch between the entity's custom view and its CodeGen standard form from the phone View sheet. */
+  /** Whether the View menu has anything to show. */
+  public get ShowViewMenu(): boolean {
+    return this.ShowResetViewAction || this.ShowVariantPickerButton;
+  }
+
+  /** Switch between the entity's custom view and its CodeGen standard form from the More menu. */
   public OnFormModeSwitchClick(): void {
     if (!this.FormModeSwitch) return;
     const next = this.FormModeSwitch.Mode === 'standard' ? 'default' : 'standard';
     if (this.FormModeSwitch.Switch(next)) {
-      this.OnMenuSheetVisibleChange('view', false);
+      this.OnMenuSheetVisibleChange('more', false);
     }
   }
 
@@ -1976,6 +2022,14 @@ export class MjFormToolbarComponent extends BaseAngularComponent implements DoCh
 
   OnResetSectionOrder(): void {
     this.ResetSectionOrderRequested.emit();
+  }
+
+  OnToggleHideEmptySections(): void {
+    this.HideEmptySectionsChange.emit(!this.HideEmptySections);
+  }
+
+  OnResetView(): void {
+    this.ResetViewRequested.emit();
   }
 
   /** "Reorder sections" in the View panel: close it properly (listeners, focus on View), then open the manager. */

@@ -3,7 +3,8 @@
     "fields": {
       "Name": "Read RSS Feed",
       "Config": {
-        "outputTrustLevel": "Untrusted"
+        "outputTrustLevel": "Untrusted",
+        "sideEffectLevel": "read"
       },
       "Description": "Reads one or more RSS/Atom feeds and returns their articles, filtered by age and keywords. Every count that shaped the result is surfaced as an output param, so an empty answer is explainable without re-running.",
       "DriverClass": "Read RSS Feed",
@@ -334,8 +335,8 @@
       "ID": "518B3820-5345-4B55-804E-980581772AF7"
     },
     "sync": {
-      "lastModified": "2026-09-01T16:57:34.957Z",
-      "checksum": "72df9fea8015879c8b26b5b346c62d4a7294eedaad76a1ff46a96575be333f4d"
+      "lastModified": "2026-12-10T03:03:51.865Z",
+      "checksum": "f5b41674469f6626763c71abfcf39e06f9d1cd444944c8ef03374fb280a0191d"
     }
   }
 ]

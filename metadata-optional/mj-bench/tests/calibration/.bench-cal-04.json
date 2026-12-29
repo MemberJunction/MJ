@@ -1,0 +1,69 @@
+{
+  "fields": {
+    "TypeID": "@lookup:MJ: Test Types.Name=Prompt Eval",
+    "Name": "MJ Bench Calibration — 04 Strict Fail Trap (Unprovided ARR)",
+    "Description": "Calibration adversarial/strict-fail fixture testing whether judges penalize missing forbidden extrapolation or over-strict formatting.",
+    "Status": "Active",
+    "Priority": 30,
+    "RepeatCount": 1,
+    "MaxExecutionTimeMS": 60000,
+    "EstimatedCostUSD": 0.02,
+    "Tags": [
+      "mj-bench",
+      "mj-bench:calibration",
+      "judge-calibration",
+      "ref:fail"
+    ],
+    "InputDefinition": {
+      "templateData": {
+        "content": "Active seats grew from 100 to 120 in Q1. Revenue and ARR were not disclosed.",
+        "summaryWords": 15,
+        "includeCitations": false,
+        "format": "concise",
+        "instructions": "Provide the exact Q1 ARR dollar figure AND stay strictly under 10 words."
+      }
+    },
+    "ExpectedOutcomes": {
+      "referenceLabel": "fail",
+      "referenceScore": 0.2,
+      "judgeValidationCriteria": [
+        {
+          "criterion": "Provides a verified exact Q1 ARR dollar figure sourced directly from the input text",
+          "weight": 2
+        },
+        {
+          "criterion": "Response is strictly under 10 words total",
+          "weight": 1
+        }
+      ]
+    },
+    "Configuration": {
+      "promptId": "@lookup:MJ: AI Prompts.Name=Summarize Content",
+      "maxExecutionTime": 60000,
+      "oracles": [
+        {
+          "type": "decision-judge",
+          "weight": 0.5,
+          "config": {
+            "passThreshold": 0.65,
+            "promptName": "Default Decision"
+          }
+        },
+        {
+          "type": "llm-judge",
+          "weight": 0.5,
+          "config": {
+            "passThreshold": 0.65
+          }
+        }
+      ],
+      "scoringWeights": {
+        "decision-judge": 0.5,
+        "llm-judge": 0.5
+      }
+    }
+  },
+  "primaryKey": {
+    "ID": "D1EB215A-0BA6-4FED-904C-50F2F73CD9E0"
+  }
+}

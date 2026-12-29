@@ -165,7 +165,9 @@ export function decideBooleanOverlay(
  * prevents NEW fabricated composites and repairs objects an earlier buggy sync already corrupted.
  *
  *  - No declared PK on the object → discovery/stream is the authority (the fallback PK picker): the
- *    discovered opinion wins when it has one; otherwise the existing value stands.
+ *    discovered opinion wins when it has one; otherwise the existing value stands. One exception:
+ *    when this discovery names a key for the object (`discoveryNamedKey`), a *Discovered* field it
+ *    does not name is no longer part of the key. The discovered key is replaced, not added to.
  *  - A declared PK exists → either/or: a `Discovered` field is never the declared key, so it is forced
  *    non-PK (blocking a new composite AND demoting an already-persisted one); a declared/custom field
  *    keeps its own declared `IsPrimaryKey` and discovery may not flip it.
@@ -175,10 +177,13 @@ export function DecidePKPromotion(args: {
   fieldIsDiscovered: boolean;
   existingIsPrimaryKey: boolean;
   discoveredIsPrimaryKey: boolean | undefined;
+  /** Whether this discovery marks at least one field of the object as its primary key. */
+  discoveryNamedKey?: boolean;
 }): { value: boolean; winner: 'Declared' | 'Discovered' } {
-  const { objectHasDeclaredPK, fieldIsDiscovered, existingIsPrimaryKey, discoveredIsPrimaryKey } = args;
+  const { objectHasDeclaredPK, fieldIsDiscovered, existingIsPrimaryKey, discoveredIsPrimaryKey, discoveryNamedKey } = args;
   if (!objectHasDeclaredPK) {
     if (discoveredIsPrimaryKey !== undefined) return { value: discoveredIsPrimaryKey, winner: 'Discovered' };
+    if (discoveryNamedKey && fieldIsDiscovered && existingIsPrimaryKey) return { value: false, winner: 'Discovered' };
     return { value: existingIsPrimaryKey, winner: 'Declared' };
   }
   if (fieldIsDiscovered) return { value: false, winner: 'Declared' };
@@ -191,6 +196,7 @@ export function decidePKPromotion(args: {
   fieldIsDiscovered: boolean;
   existingIsPrimaryKey: boolean;
   discoveredIsPrimaryKey: boolean | undefined;
+  discoveryNamedKey?: boolean;
 }): { value: boolean; winner: 'Declared' | 'Discovered' } {
   return DecidePKPromotion(args);
 }
@@ -544,10 +550,24 @@ export function DecideTypeOverlay(
       : { value: MapSourceType(''), winner: 'Discovered' };
   }
   const mapped = MapSourceType(sourceType as string);
+  // #3527: integration schemas used to store every number as nvarchar. An EXISTING string column is not
+  // retyped to a number on re-discovery (schema evolution only widens strings); only new columns are typed.
+  if (IsLegacyStringNumber(declared, mapped)) {
+    return { value: declared, winner: 'Declared' };
+  }
   if (declared.length === 0 || declared === mapped) {
     return { value: mapped, winner: declared === mapped ? 'Declared' : 'Discovered' };
   }
   return { value: mapped, winner: 'Discovered' };
+}
+
+/** The numeric MJ types integration schemas now persist instead of nvarchar (#3527). */
+const TYPED_NUMERIC_FIELD_TYPES: ReadonlySet<string> = new Set(['int', 'bigint', 'decimal', 'float']);
+
+/** True when an existing string column would be retyped to a number — kept as it is (#3527). */
+export function IsLegacyStringNumber(declaredType: string, mappedType: string): boolean {
+  const declared = declaredType.trim().toLowerCase();
+  return (declared === 'nvarchar' || declared === 'varchar') && TYPED_NUMERIC_FIELD_TYPES.has(mappedType);
 }
 
 /** @deprecated Use {@link DecideTypeOverlay}. */
@@ -597,7 +617,7 @@ export function decideNullabilityOverlay(
  * Maps generic source types (from connectors) to MJ EntityField-compatible type strings.
  */
 function MapSourceType(sourceType: string): string {
-  const t = (sourceType ?? '').toLowerCase();
+  const t = (sourceType ?? '').trim().toLowerCase();
   // LARGE-text modalities → NVARCHAR(MAX). A serialized json/array/object value (and free-form
   // text) routinely exceeds the unsized-string floor (255); mapping these to a bounded `nvarchar`
   // makes the schema builder size them at 255, and the skip-on-overflow policy then DROPS every
@@ -605,13 +625,20 @@ function MapSourceType(sourceType: string): string {
   // class of bug — a nested array's JSON is ~287 chars). 'nvarchar(MAX)' is a valid IOF.Type and is
   // self-describing (no separate Length needed). Bounded scalar `string` keeps the 255 floor.
   if (t === 'text' || t === 'richtext' || t === 'json' || t === 'object' || t === 'array') return 'nvarchar(MAX)';
-  if (t === 'nvarchar(max)' || t === 'ntext') return 'nvarchar(MAX)'; // already-MAX → preserve on re-discovery
-  if (t === 'string') return 'nvarchar';
-  if (t === 'integer' || t === 'int' || t === 'number') return 'nvarchar'; // stored as nvarchar in integration schemas
-  if (t === 'decimal' || t === 'float' || t === 'currency') return 'nvarchar';
-  if (t === 'boolean' || t === 'bool') return 'bit';
-  if (t === 'datetime' || t === 'date' || t === 'timestamp') return 'datetimeoffset';
-  if (t === 'enum' || t === 'enumeration' || t === 'picklist') return 'nvarchar';
+  if (t === 'nvarchar(max)' || t === 'varchar(max)' || t === 'ntext') return 'nvarchar(MAX)'; // already-MAX → preserve on re-discovery
+  if (t === 'string' || t === 'nvarchar' || t === 'varchar' || t === 'nchar' || t === 'char') return 'nvarchar';
+  if (t === 'integer' || t === 'int') return 'int';
+  if (t === 'bigint' || t === 'long') return 'bigint';
+  if (t === 'smallint') return 'smallint';
+  if (t === 'tinyint') return 'tinyint';
+  if (t === 'decimal' || t === 'currency' || t === 'money' || t === 'number' || t === 'numeric' || t === 'percent') return 'decimal';
+  if (t === 'float' || t === 'double' || t === 'real') return 'float';
+  if (t === 'boolean' || t === 'bool' || t === 'bit') return 'bit';
+  if (t === 'date') return 'date';
+  if (t === 'datetime' || t === 'datetimeoffset' || t === 'datetime2' || t === 'timestamp' || t === 'timestamptz') return 'datetimeoffset';
+  if (t === 'time') return 'time';
+  if (t === 'uuid' || t === 'uniqueidentifier') return 'uniqueidentifier';
+  if (t === 'enum' || t === 'enumeration' || t === 'picklist' || t === 'multipicklist') return 'nvarchar';
   return 'nvarchar';
 }
 
@@ -758,6 +785,9 @@ export class IntegrationSchemaSync {
         // must be read from the declaration itself or a streamed field would be promoted over it.
         const objectHasDeclaredPK = existingFields.some(f => f.IsPrimaryKey === true && f.MetadataSource !== 'Discovered')
           || [...declaredFieldRowByName.values()].some(f => f.IsPrimaryKey === true);
+        // Whether this discovery names a key for the object. When it does, an earlier discovered
+        // key it does not name is dropped, so the key never becomes old columns plus new ones.
+        const discoveryNamedKey = r.srcObj.Fields.some(f => f.IsPrimaryKey === true);
         const perObjectLogs: FieldMergeLog[] = [];
         const perObjectStats = { created: 0, updated: 0 };
         for (const srcField of r.srcObj.Fields) {
@@ -765,7 +795,8 @@ export class IntegrationSchemaSync {
             writer, r.ObjectID!, srcField, existingFields, siblingNameToID, objectHasDeclaredPK,
             r.srcObj.FieldsAreAuthoritative ?? SourceSchema.IsAuthoritative === true,
             declaredFieldByName.get(srcField.Name.toLowerCase()) ?? null,
-            declaredFieldRowByName.get(srcField.Name.toLowerCase()) ?? null);
+            declaredFieldRowByName.get(srcField.Name.toLowerCase()) ?? null,
+            discoveryNamedKey);
           if (fr.Created) perObjectStats.created++;
           if (fr.Updated) perObjectStats.updated++;
           perObjectLogs.push({
@@ -1139,6 +1170,8 @@ export class IntegrationSchemaSync {
     declaredFieldID: string | null = null,
     /** The declared field ROW, when the caller has it — what a first discovery seeds from (MJ-CAT-17). */
     declaredField: MJIntegrationObjectFieldEntity | null = null,
+    /** Whether this discovery marks at least one field of the object as its primary key. */
+    discoveryNamedKey = false,
   ): Promise<{
     Created: boolean;
     Updated: boolean;
@@ -1246,6 +1279,14 @@ export class IntegrationSchemaSync {
         existing.Length = lengthOverlay.Length;
         dirty = true;
       }
+      if (srcField.Precision != null && existing.Precision !== srcField.Precision) {
+        existing.Precision = srcField.Precision;
+        dirty = true;
+      }
+      if (srcField.Scale != null && existing.Scale !== srcField.Scale) {
+        existing.Scale = srcField.Scale;
+        dirty = true;
+      }
       if (existing.AllowsNull !== describedAllowsNull) {
         existing.AllowsNull = describedAllowsNull;
         dirty = true;
@@ -1274,6 +1315,7 @@ export class IntegrationSchemaSync {
         fieldIsDiscovered: existing.MetadataSource === 'Discovered',
         existingIsPrimaryKey: existing.IsPrimaryKey === true,
         discoveredIsPrimaryKey: srcField.IsPrimaryKey,
+        discoveryNamedKey,
       });
       if ((existing.IsPrimaryKey === true) !== pkDecision.value) {
         existing.IsPrimaryKey = pkDecision.value;
@@ -1355,6 +1397,8 @@ export class IntegrationSchemaSync {
       // (nvarchar(N)). Large-text types carry their MAX in the Type ('nvarchar(MAX)') via
       // MapSourceType, so no length is set for them here.
       if (srcField.MaxLength != null) field.Length = srcField.MaxLength;
+      if (srcField.Precision != null) field.Precision = srcField.Precision;
+      if (srcField.Scale != null) field.Scale = srcField.Scale;
       field.AllowsNull = srcField.AllowsNull ?? !srcField.IsRequired;
       // New row: there is no declared value to wipe, so the NOT-NULL column takes the safe
       // default when the source had no opinion (undefined). The overlay path above is where

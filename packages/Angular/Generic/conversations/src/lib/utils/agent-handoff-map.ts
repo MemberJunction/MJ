@@ -275,7 +275,7 @@ export function BuildHandoffsByDetailId(params: {
 
     const sourceDetail = messagesById.Get(detailId);
     const sourceAgentId = sourceDetail?.AgentID || agentRun.AgentID || null;
-    const sourceFallbackName = sourceDetail?.Agent || agentRun.Agent || 'Sage';
+    const sourceFallbackName = sourceDetail?.Agent || agentRun.Agent || 'Assistant';
     const sourceParticipant = resolveParticipant(sourceAgentId, sourceFallbackName, agents);
 
     const targetAgentId =
@@ -314,9 +314,14 @@ export function BuildHandoffsByDetailId(params: {
         const matchedPreset = presetsById.Get(output.PresetID);
         presetName = matchedPreset?.DisplayName || matchedPreset?.Name || null;
       } else if (targetParticipant.ID) {
-        const defaultPreset =
-          defaultPresetsByAgentKey.get(NormalizeUUID(targetParticipant.ID)) ??
-          AIEngineBase.Instance.GetDefaultAgentConfigurationPreset(targetParticipant.ID);
+        let defaultPreset = defaultPresetsByAgentKey.get(NormalizeUUID(targetParticipant.ID));
+        if (!defaultPreset) {
+          try {
+            defaultPreset = AIEngineBase.Instance.GetDefaultAgentConfigurationPreset(targetParticipant.ID);
+          } catch {
+            // Permission-constrained users may lack AI Agent Configurations access.
+          }
+        }
         presetName = defaultPreset?.DisplayName || defaultPreset?.Name || null;
       }
     }

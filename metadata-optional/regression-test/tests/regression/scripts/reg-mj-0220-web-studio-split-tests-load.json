@@ -1,0 +1,75 @@
+{
+  "TestId": "D11416E1-97AF-4FE9-AC6E-A8B1F7E3B68D",
+  "AppBuildHash": "",
+  "AppVersion": "",
+  "GoalHash": "c8c33469",
+  "RecordedAt": "2026-12-27T00:06:47.533Z",
+  "Viewport": {
+    "Width": 1280,
+    "Height": 720
+  },
+  "Variables": [],
+  "Steps": [
+    {
+      "Instruction": "We are already in Web Studio, but a 'Welcome to MemberJunction' tour modal is blocking the page. I will dismiss it by clicking 'Not now' before clicking the 'Split Tests' tab.",
+      "UrlBefore": "http://localhost:4200/app/web-studio/Pages",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Not now",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/mj-tour-host[1]/mj-tour-overlay-presenter[1]/div[2]/div[1]/mj-tour-modal-step[1]/div[1]/div[2]/div[2]/button[2]",
+          "Scope": "dialog:Welcome to MemberJunction",
+          "BoundingBox": {
+            "XMin": 604,
+            "YMin": 461,
+            "XMax": 692,
+            "YMax": 505
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/web-studio/Pages"
+      }
+    },
+    {
+      "Instruction": "The welcome modal is dismissed and we are in Web Studio on the Pages tab. I will now click the 'Split Tests' link (index 6) in the top navigation bar.",
+      "UrlBefore": "http://localhost:4200/app/web-studio/Pages",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "link",
+          "Name": "Split Tests",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-nav[1]/nav[1]/div[3]",
+          "BoundingBox": {
+            "XMin": 521,
+            "YMin": 13,
+            "XMax": 648,
+            "YMax": 47
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/web-studio/Pages"
+      },
+      "Postcondition": {
+        "UrlPattern": "http://localhost:4200/app/web-studio/Split%20Tests"
+      }
+    }
+  ],
+  "GoalPostconditions": [
+    {
+      "Kind": "url",
+      "UrlPattern": "http://localhost:4200/app/web-studio/Split%20Tests",
+      "Description": "final URL of the passing run"
+    }
+  ]
+}

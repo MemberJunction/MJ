@@ -20,6 +20,7 @@ export class MJTestRunFormComponent extends BaseFormComponent {
             { sectionKey: 'runMetadata', sectionName: 'Run Metadata', isExpanded: false },
             { sectionKey: 'inputExpectedOutput', sectionName: 'Input & Expected Output', isExpanded: true },
             { sectionKey: 'resultAnalysis', sectionName: 'Result Analysis', isExpanded: true },
+            { sectionKey: 'details', sectionName: 'Details', isExpanded: true },
             { sectionKey: 'systemMetadata', sectionName: 'System Metadata', isExpanded: false },
             { sectionKey: 'mJTestRunOutputs', sectionName: 'Test Run Outputs', isExpanded: false },
             { sectionKey: 'mJTestRunFeedbacks', sectionName: 'Test Run Feedbacks', isExpanded: false },

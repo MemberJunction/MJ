@@ -262,6 +262,42 @@ describe('PostgreSQLDialect', () => {
             const sql = dialect.ProcedureCallSyntax('__mj', 'fn_create_user', ['$1', '$2']);
             expect(sql).toBe('SELECT * FROM __mj."fn_create_user"($1, $2)');
         });
+
+        it('should quote non-simple or reserved schema names in ProcedureCallSyntax (Astra L8)', () => {
+            expect(dialect.ProcedureCallSyntax('tenant-app', 'spTaskGraphClaimTask', ['$1'])).toBe(
+                'SELECT * FROM "tenant-app"."spTaskGraphClaimTask"($1)'
+            );
+            expect(dialect.ProcedureCallSyntax('order', 'spFoo', [])).toBe(
+                'SELECT * FROM "order"."spFoo"()'
+            );
+        });
+    });
+
+    describe('EscapeFlywayStringInterpolation', () => {
+        it('escapes ${...} in scalar dollar-quoted literals as single PG E-string literals (Astra M1/M15)', () => {
+            const out = dialect.EscapeFlywayStringInterpolation('SELECT $q$${abc}$q$');
+            expect(out).not.toContain('${abc}');
+            expect(out).not.toContain("$q$$'||'{abc}$q$");
+            expect(out).toBe("SELECT E'\\x24{abc}'");
+        });
+
+        it('recursively escapes single-quoted strings inside DO $$ bodies while preserving outer dollar-quotes', () => {
+            const out = dialect.EscapeFlywayStringInterpolation("DO $$ BEGIN PERFORM '${abc}'; END $$");
+            expect(out).not.toContain('${abc}');
+            expect(out).toBe("DO $$ BEGIN PERFORM E'\\x24{abc}'; END $$");
+        });
+
+        it('preserves single-literal unknown typing for ::cast, JSONB inserts, and DO single-quoted bodies (Astra Round 3 M15)', () => {
+            expect(dialect.EscapeFlywayStringInterpolation("SELECT '${key}'::jsonb")).toBe("SELECT E'\\x24{key}'::jsonb");
+            const doSingle = dialect.EscapeFlywayStringInterpolation("DO 'BEGIN RAISE NOTICE ''${test}''; END';");
+            expect(doSingle).not.toContain('${');
+            expect(doSingle).toBe("DO E'BEGIN RAISE NOTICE ''\\x24{test}''; END';");
+            const jsonInsert = dialect.EscapeFlywayStringInterpolation(`INSERT INTO t (j) VALUES ('{"a":"${'${x}'}"}');`);
+            expect(jsonInsert).toBe(`INSERT INTO t (j) VALUES (E'{"a":"\\x24{x}"}');`);
+            const alreadyEscaped = dialect.EscapeFlywayStringInterpolation("SELECT E'a\\\\${b}\\${c}\\n${d}'");
+            expect(alreadyEscaped).not.toContain('${');
+            expect(alreadyEscaped).toBe("SELECT E'a\\\\\\x24{b}\\x24{c}\\n\\x24{d}'");
+        });
     });
 
     describe('TriggerDDL', () => {
@@ -376,14 +412,42 @@ describe('PostgreSQLDialect', () => {
     });
 
     describe('CommentOnObject', () => {
-        it('should generate COMMENT ON statement', () => {
+        it('should generate COMMENT ON statement with quoted schema and table', () => {
             const sql = dialect.CommentOnObject('TABLE', '__mj', 'User', 'User accounts');
-            expect(sql).toBe("COMMENT ON TABLE __mj.\"User\" IS 'User accounts'");
+            expect(sql).toBe('COMMENT ON TABLE "__mj"."User" IS \'User accounts\'');
+        });
+
+        it('should preserve mixed-case schema names in COMMENT ON TABLE and COMMENT ON COLUMN', () => {
+            expect(dialect.CommentOnObject('TABLE', 'HubSpot', 'Contact', 'Contacts')).toBe(
+                'COMMENT ON TABLE "HubSpot"."Contact" IS \'Contacts\''
+            );
+            expect(dialect.CommentOnColumn('HubSpot', 'Contact', 'Email', 'Primary email')).toBe(
+                'COMMENT ON COLUMN "HubSpot"."Contact"."Email" IS \'Primary email\';'
+            );
         });
 
         it('should escape single quotes in comments', () => {
             const sql = dialect.CommentOnObject('TABLE', '__mj', 'User', "User's accounts");
             expect(sql).toContain("User''s accounts");
+        });
+
+        it('should leave long comments uncapped and strip NUL bytes', () => {
+            expect(dialect.MaxCommentLength).toBeNull();
+            const longDesc = 'Z'.repeat(5000);
+            expect(dialect.CommentOnColumn('__mj', 'User', 'Bio', longDesc)).toContain(`IS '${longDesc}';`);
+            expect(dialect.CommentOnObject('TABLE', '__mj', 'User', 'hello\0world')).toContain("IS 'helloworld'");
+            expect(dialect.CommentOnColumn('__mj', 'User', 'Bio', "hello\0world's")).toBe(
+                'COMMENT ON COLUMN "__mj"."User"."Bio" IS \'helloworld\'\'s\';'
+            );
+        });
+
+        it('should double embedded double-quotes in CommentOnColumn and CommentOnObject identifiers', () => {
+            expect(dialect.CommentOnColumn('My"S', 'T"', 'C"', 'd')).toBe(
+                'COMMENT ON COLUMN "My""S"."T"""."C""" IS \'d\';'
+            );
+            expect(dialect.CommentOnObject('TABLE', 'My"S', 'T"', 'd')).toBe(
+                'COMMENT ON TABLE "My""S"."T""" IS \'d\''
+            );
         });
     });
 
@@ -412,6 +476,18 @@ describe('PostgreSQLDialect', () => {
         it('should map NVARCHAR without length to TEXT', () => {
             const result = dialect.TypeMap.MapTypeToString('NVARCHAR');
             expect(result).toBe('TEXT');
+        });
+
+        it('should map a NVARCHAR / VARCHAR wider than PostgreSQL allows to TEXT', () => {
+            // PostgreSQL caps VARCHAR(n) at 10485760.
+            expect(dialect.TypeMap.MapTypeToString('NVARCHAR', 10485761)).toBe('TEXT');
+            expect(dialect.TypeMap.MapTypeToString('VARCHAR', 10485761)).toBe('TEXT');
+            expect(dialect.TypeMap.MapTypeToString('NVARCHAR', 2147483646)).toBe('TEXT');
+        });
+
+        it('should keep NVARCHAR / VARCHAR at the PostgreSQL ceiling bounded', () => {
+            expect(dialect.TypeMap.MapTypeToString('NVARCHAR', 10485760)).toBe('VARCHAR(10485760)');
+            expect(dialect.TypeMap.MapTypeToString('VARCHAR', 10485760)).toBe('VARCHAR(10485760)');
         });
 
         it('should map BIT to BOOLEAN', () => {
@@ -490,6 +566,29 @@ describe('PostgreSQLDialect', () => {
             expect(dialect.TypeMap.MapTypeToString('TIMESTAMPTZ')).toBe('TIMESTAMPTZ');
             expect(dialect.TypeMap.MapTypeToString('BYTEA')).toBe('BYTEA');
             expect(dialect.TypeMap.MapTypeToString('JSONB')).toBe('JSONB');
+        });
+    });
+
+    describe('ResolveAbstractType string widths', () => {
+        const str = (maxLength?: number) => dialect.ResolveAbstractType({ type: 'string', maxLength });
+
+        it('resolves a width past the VARCHAR ceiling to TEXT, as SQL Server falls back to NVARCHAR(MAX)', () => {
+            // PostgreSQL caps VARCHAR(n) at 10485760, and a width past 2^31-1 is not even an integer to the
+            // parser: VARCHAR(2147483946) failed a whole CREATE TABLE ("syntax error at or near 2147483946").
+            expect(str(10485761)).toBe('TEXT');
+            expect(str(2147483946)).toBe('TEXT');
+            expect(str(Number.MAX_SAFE_INTEGER)).toBe('TEXT');
+        });
+
+        it('keeps the ceiling itself, ordinary widths and no width bounded', () => {
+            expect(str(10485760)).toBe('VARCHAR(10485760)');
+            expect(str(555)).toBe('VARCHAR(555)');
+            expect(str(undefined)).toBe('VARCHAR(255)');
+        });
+
+        it('casts to TEXT when asked for a bounded string wider than the ceiling', () => {
+            expect(dialect.CastToBoundedString('x', 10485761)).toBe('CAST(x AS TEXT)');
+            expect(dialect.CastToBoundedString('x', 450)).toBe('CAST(x AS VARCHAR(450))');
         });
     });
 
@@ -585,6 +684,103 @@ describe('PostgreSQLDialect', () => {
 
         it('honours an explicit maxLength', () => {
             expect(dialect.CastToBoundedString('x', 100)).toBe('CAST(x AS VARCHAR(100))');
+        });
+    });
+
+    describe('EscapeFlywayStringInterpolation (Astra Round 2 M1 / Round 3 M15)', () => {
+        it('keeps single E-string literal syntax across newlines before ::cast and after JSON operators', () => {
+            const newlineCast = dialect.EscapeFlywayStringInterpolation("SELECT '{\"x\":\"${a}\"}\n'::jsonb");
+            expect(newlineCast).not.toContain('${');
+            expect(newlineCast).toBe("SELECT E'{\"x\":\"\\x24{a}\"}\n'::jsonb");
+
+            const multilineCast = dialect.EscapeFlywayStringInterpolation("SELECT '{\"x\":\"${a}\"}'\n::jsonb");
+            expect(multilineCast).not.toContain('${');
+            expect(multilineCast).toBe("SELECT E'{\"x\":\"\\x24{a}\"}\'\n::jsonb");
+
+            const jsonOp = dialect.EscapeFlywayStringInterpolation("SELECT payload->>'${key}' FROM t");
+            expect(jsonOp).not.toContain('${');
+            expect(jsonOp).toBe("SELECT payload->>E'\\x24{key}' FROM t");
+        });
+
+        it('preserves single-literal syntax via E-string hex escape for RAISE and COMMENT ON IS', () => {
+            const raiseStmt = dialect.EscapeFlywayStringInterpolation("DO $$ BEGIN RAISE NOTICE '${bar}'; END $$;");
+            expect(raiseStmt).not.toContain('${');
+            expect(raiseStmt).toContain("RAISE NOTICE E'\\x24{bar}'");
+
+            const commentStmt = dialect.EscapeFlywayStringInterpolation("COMMENT ON TABLE __mj.\"T\" IS 'Uses ${var} syntax';");
+            expect(commentStmt).not.toContain('${');
+            expect(commentStmt).toContain("IS E'Uses \\x24{var} syntax'");
+        });
+    });
+
+    describe('EscapeFlywayStringInterpolation (Astra Round 4 M17)', () => {
+        it('preserves lexical boundaries when upgrading adjacent single-quoted or scalar dollar-quoted literals to E-strings', () => {
+            expect(dialect.EscapeFlywayStringInterpolation("SELECT'${x}'")).toBe("SELECT E'\\x24{x}'");
+            expect(dialect.EscapeFlywayStringInterpolation("DO'BEGIN RAISE NOTICE ''${x}''; END'")).toBe(
+                "DO E'BEGIN RAISE NOTICE ''\\x24{x}''; END'"
+            );
+            // Digit immediately before scalar dollar-quote or single-quote also requires a boundary space before E'
+            expect(dialect.EscapeFlywayStringInterpolation("SELECT 1$q$${x}$q$")).toBe("SELECT 1 E'\\x24{x}'");
+            expect(dialect.EscapeFlywayStringInterpolation("SELECT 1'${x}'")).toBe("SELECT 1 E'\\x24{x}'");
+            // Operators and delimiters still need no extra space
+            expect(dialect.EscapeFlywayStringInterpolation("SELECT ('${x}')")).toBe("SELECT (E'\\x24{x}')");
+            expect(dialect.EscapeFlywayStringInterpolation("SELECT payload->>'${x}'")).toBe("SELECT payload->>E'\\x24{x}'");
+        });
+
+        it('combines PostgreSQL newline-continued string fragments into a valid single E-string literal', () => {
+            const plainContinued = dialect.EscapeFlywayStringInterpolation("SELECT 'foo'\n'${bar}'");
+            expect(plainContinued).not.toContain('${');
+            expect(plainContinued).toBe("SELECT E'foo\\x24{bar}'");
+
+            // Backslashes in BOTH earlier and later plain fragments must be doubled when upgrading to E'...'
+            const withBackslashes = dialect.EscapeFlywayStringInterpolation("SELECT 'C:\\dir'\n'${bar}'\n'\\end'");
+            expect(withBackslashes).toBe("SELECT E'C:\\\\dir\\x24{bar}\\\\end'");
+
+            // Tight lexical boundary + newline continuation
+            expect(dialect.EscapeFlywayStringInterpolation("SELECT'a'\r\n  '${b}'")).toBe("SELECT E'a\\x24{b}'");
+
+            // Split `$` and `{` across fragments merged because a later fragment contains `${`
+            const splitAcrossMerge = dialect.EscapeFlywayStringInterpolation("SELECT '$'\n'{a}'\n'${b}'");
+            expect(splitAcrossMerge).not.toContain('${');
+            expect(splitAcrossMerge).toBe("SELECT E'\\x24{a}\\x24{b}'");
+
+            // Already-escape E'...' continuation preserves octal/hex boundaries when combining
+            const octalBoundary = dialect.EscapeFlywayStringInterpolation("SELECT E'\\1'\n'0${x}'");
+            expect(octalBoundary).not.toContain('${');
+            expect(octalBoundary).toBe("SELECT E'\\0010\\x24{x}'");
+
+            const hexBoundary = dialect.EscapeFlywayStringInterpolation("SELECT E'\\x4'\n'1${x}'");
+            expect(hexBoundary).not.toContain('${');
+            expect(hexBoundary).toBe("SELECT E'\\x041\\x24{x}'");
+        });
+
+        it('handles U& Unicode escape literals without corrupting escapes or introducing U&E syntax', () => {
+            const defaultEsc = dialect.EscapeFlywayStringInterpolation("SELECT U&'${x} \\00E9'");
+            expect(defaultEsc).not.toContain('${');
+            expect(defaultEsc).not.toContain("U&E'");
+            expect(defaultEsc).toBe("SELECT U&'\\0024{x} \\00E9'");
+
+            const lowerPrefix = dialect.EscapeFlywayStringInterpolation("SELECT u&'d\\0061t\\+000061 \\\\ ${x}'");
+            expect(lowerPrefix).toBe("SELECT u&'d\\0061t\\+000061 \\\\ \\0024{x}'");
+
+            const customUescape = dialect.EscapeFlywayStringInterpolation("SELECT U&'${x} !00E9' UESCAPE '!'");
+            expect(customUescape).not.toContain('${');
+            expect(customUescape).toBe("SELECT U&'!0024{x} !00E9' UESCAPE '!'");
+
+            // Active UESCAPE character is '$' itself: '$$' followed by '{' encodes literal '$' via '$0024'
+            const dollarUescape = dialect.EscapeFlywayStringInterpolation("SELECT U&'$${x}' UESCAPE '$'");
+            expect(dollarUescape).not.toContain('${');
+            expect(dollarUescape).toBe("SELECT U&'$0024{x}' UESCAPE '$'");
+
+            // Active UESCAPE character is '{' itself
+            const braceUescape = dialect.EscapeFlywayStringInterpolation("SELECT U&'${{x}' UESCAPE '{'");
+            expect(braceUescape).not.toContain('${');
+            expect(braceUescape).toBe("SELECT U&'{0024{{x}' UESCAPE '{'");
+
+            // Newline-continued U& literal with UESCAPE
+            const continuedUnicode = dialect.EscapeFlywayStringInterpolation("SELECT U&'a !00E9 '\n'${b}' UESCAPE '!'");
+            expect(continuedUnicode).not.toContain('${');
+            expect(continuedUnicode).toBe("SELECT U&'a !00E9 !0024{b}' UESCAPE '!'");
         });
     });
 });

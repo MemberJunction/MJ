@@ -1,0 +1,31 @@
+{
+  "entity": "MJ: Meeting Providers",
+  "filePattern": "**/.*.json",
+  "defaults": {},
+  "pull": {
+    "createNewFileIfNotFound": true,
+    "newFileName": ".meeting-providers.json",
+    "appendRecordsToExistingFile": true,
+    "updateExistingRecords": true,
+    "preserveFields": [],
+    "excludeFields": [],
+    "mergeStrategy": "merge",
+    "backupBeforeUpdate": false,
+    "filter": "",
+    "externalizeFields": [],
+    "lookupFields": {
+      "UserCredentialTypeID": {
+        "entity": "MJ: Credential Types",
+        "field": "Name"
+      },
+      "OrgCredentialTypeID": {
+        "entity": "MJ: Credential Types",
+        "field": "Name"
+      },
+      "OrgCredentialID": {
+        "entity": "MJ: Credentials",
+        "field": "Name"
+      }
+    }
+  }
+}

@@ -24,6 +24,7 @@ vi.mock('@memberjunction/ai-agent-client', () => {
             SessionId: null,
             IsActive: false,
             RegisterTool: vi.fn(),
+            InvokeClientTool: vi.fn().mockResolvedValue({ Success: true }),
             UnregisterTool: vi.fn(),
             GetRegisteredTools: vi.fn().mockReturnValue([]),
             RegisterToolDecorator: vi.fn(),
@@ -98,6 +99,14 @@ describe('AgentClientService', () => {
     });
 
     describe('Tool registration', () => {
+        it('delegates local invocation with the selected registration and host policy', async () => {
+            const tool = { Name: 'Inspect', Description: 'Inspect', ParameterSchema: {}, Handler: vi.fn() };
+            const params = { Element: 'item' };
+            const context = { ReadOnly: true };
+            expect(await service.InvokeClientTool(tool, params, context)).toEqual({ Success: true });
+            expect(createdSession.InvokeClientTool).toHaveBeenCalledWith(tool, params, context);
+        });
+
         it('should delegate RegisterTool to the session', () => {
             const tool = { Name: 'TestTool', Handler: vi.fn() };
             service.RegisterTool(tool as never);

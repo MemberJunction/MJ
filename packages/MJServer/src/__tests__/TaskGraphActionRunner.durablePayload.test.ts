@@ -21,6 +21,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 
 vi.mock('@memberjunction/actions', () => ({
+    BaseAction: class BaseAction {},
     ActionEngineServer: {
         Instance: {
             Config: vi.fn(),
@@ -112,6 +113,13 @@ describe('TaskGraphActionRunner — durable payload round-trips by param name (#
 
         // The binding-suppressed parameter never reaches the action — absent, not present-with-undefined.
         expect(sentParams.some((p) => p.Name === 'InternalNotes')).toBe(false);
+    });
+
+    it('uses the dispatcher provider even when a payload names a different provider', async () => {
+        const params = baseRunParams({ Provider: 'not-a-provider', TaskID: 'forged' });
+        await new TaskGraphActionRunner().RunActionForTask(params);
+        const [call] = vi.mocked(ActionEngineServer.Instance.RunAction).mock.calls[0];
+        expect(call.Provider).toBe(params.Provider);
     });
 
     it('does not turn dependency outputs into params named by the upstream task ID', async () => {

@@ -6,7 +6,7 @@
       "Icon": "fa-solid fa-clapperboard",
       "DefaultForNewUser": false,
       "Color": "#7c3aed",
-      "DefaultSequence": 1030,
+      "DefaultSequence": 260,
       "DefaultNavItems": [
         {
           "Label": "Productions",
@@ -39,8 +39,8 @@
       "ID": "499C1083-C3EC-42D4-ABC4-EAE6F764BC56"
     },
     "sync": {
-      "lastModified": "2026-11-01T22:54:22.969Z",
-      "checksum": "ec5453c86a4d6b1311aea6055412246a703c69ab2b4ef745278a2101d71b87dd"
+      "lastModified": "2026-12-10T03:04:58.324Z",
+      "checksum": "d957903ec8429cbcef5751b4cbb62113c82529872fa1a4b2f96a530dbe7a217b"
     }
   }
 ]

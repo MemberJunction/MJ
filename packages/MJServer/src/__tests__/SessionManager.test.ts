@@ -14,6 +14,7 @@ const finalizeCoAgentRunMock = vi.fn(async () => undefined);
 const keepCoAgentRunAliveMock = vi.fn();
 const hostSessionStartedMock = vi.fn(async () => undefined);
 const hostSessionClosedMock = vi.fn(async () => undefined);
+const mintSnapshotDeleteMock = vi.fn();
 vi.mock('@memberjunction/ai-agents', () => ({
     RealtimeClientSessionService: class {
         FinalizeCoAgentRun = finalizeCoAgentRunMock;
@@ -24,6 +25,13 @@ vi.mock('@memberjunction/ai-agents', () => ({
             return {
                 OnSessionStarted: hostSessionStartedMock,
                 OnSessionClosed: hostSessionClosedMock,
+            };
+        },
+    },
+    RealtimeMintSnapshotRegistry: {
+        get Instance() {
+            return {
+                Delete: mintSnapshotDeleteMock,
             };
         },
     },
@@ -43,11 +51,13 @@ vi.mock('../realtimeSessions/RecordingAssemblyScheduler.js', () => ({
 //     while leaving the rest of @memberjunction/core intact. RunViews runs each view through runViewMock. ---
 const runViewMock = vi.fn();
 const logStatusMock = vi.fn();
+const logWarningMock = vi.fn();
 vi.mock('@memberjunction/core', async (importOriginal) => {
     const actual = await importOriginal<typeof import('@memberjunction/core')>();
     return {
         ...actual,
         LogStatus: (...args: unknown[]) => logStatusMock(...args),
+        LogWarning: (...args: unknown[]) => logWarningMock(...args),
         RunView: {
             FromMetadataProvider: () => ({
                 RunView: runViewMock,
@@ -142,6 +152,7 @@ function mockSessionRunRecords(runIDs: string[], promptRunID?: string): void {
 beforeEach(() => {
     hasPermissionMock.mockReset();
     finalizeCoAgentRunMock.mockClear();
+    mintSnapshotDeleteMock.mockClear();
     hostSessionStartedMock.mockReset();
     hostSessionStartedMock.mockResolvedValue(undefined);
     hostSessionClosedMock.mockReset();
@@ -149,6 +160,7 @@ beforeEach(() => {
     runViewMock.mockReset();
     runViewMock.mockResolvedValue({ Success: true, Results: [] });
     scheduleAssemblyMock.mockReset();
+    logWarningMock.mockReset();
     getSystemUserMock.mockReset();
     getSystemUserMock.mockReturnValue(undefined);
 });
@@ -533,6 +545,7 @@ describe('SessionManager.CloseSession', () => {
 
         expect(ok).toBe(true);
         expect(session.CloseReason).toBe('Explicit');
+        expect(mintSnapshotDeleteMock).toHaveBeenCalledWith('session-default');
     });
 
     it.each(['Janitor', 'Shutdown', 'Error', 'Explicit'] as const)(
@@ -629,6 +642,71 @@ describe('SessionManager.CloseSession', () => {
 
         const ok = await mgr.CloseSession('missing', makeUser(), provider);
         expect(ok).toBe(false);
+    });
+
+    // #6462 review #37: a page-close beacon can land while the End mutation's close of the same session is still in
+    // flight, through a DIFFERENT SessionManager instance (each resolver owns one). Both loads see `Active`, so before
+    // the fix both ran the full close work and the later save overwrote CloseReason/ClosedAt.
+    describe('overlapping closes of one session share a single close', () => {
+        function makeVoiceSession(): FakeEntity {
+            return makeSessionEntity({
+                ID: 'session-overlap',
+                Status: 'Active',
+                Config_: JSON.stringify({ targetAgentID: 't1', coAgentRunID: CO_RUN_ID, promptRunID: PROMPT_RUN_ID }),
+            });
+        }
+
+        it('runs the close work once and keeps the first close reason', async () => {
+            mockSessionRunRecords([CO_RUN_ID], PROMPT_RUN_ID);
+            // Each load hands out its own entity, as two requests reading the row do.
+            const { provider, handedOut } = makeProvider(() => makeVoiceSession());
+
+            const [first, second] = await Promise.all([
+                new SessionManager().CloseSession('session-overlap', makeUser(), provider, 'Janitor'),
+                new SessionManager().CloseSession('SESSION-OVERLAP', makeUser(), provider, 'Explicit'),
+            ]);
+
+            expect(first).toBe(true);
+            expect(second).toBe(true);
+            const saves = handedOut.filter((e) => (e.Save as ReturnType<typeof vi.fn>).mock.calls.length > 0);
+            expect(saves).toHaveLength(1);
+            expect(saves[0].CloseReason).toBe('Janitor');
+            expect(finalizeCoAgentRunMock).toHaveBeenCalledTimes(1);
+            expect(hostSessionClosedMock).toHaveBeenCalledTimes(1);
+            expect(hostSessionClosedMock).toHaveBeenCalledWith('session-overlap', 'Janitor');
+        });
+
+        it('shares one close across spellings of the session ID that differ in case or padding', async () => {
+            mockSessionRunRecords([CO_RUN_ID], PROMPT_RUN_ID);
+            const { provider, handedOut } = makeProvider(() => makeVoiceSession());
+
+            const results = await Promise.all([
+                new SessionManager().CloseSession('session-overlap', makeUser(), provider, 'Janitor'),
+                new SessionManager().CloseSession('  SESSION-OVERLAP ', makeUser(), provider, 'Explicit'),
+            ]);
+
+            expect(results).toEqual([true, true]);
+            expect(handedOut.filter((e) => (e.Save as ReturnType<typeof vi.fn>).mock.calls.length > 0)).toHaveLength(1);
+            expect(finalizeCoAgentRunMock).toHaveBeenCalledTimes(1);
+        });
+
+        it('a joined caller sees the shared close fail, and a later close runs afresh', async () => {
+            const failing = makeSessionEntity({ ID: 'session-overlap', Status: 'Active', Save: vi.fn(async () => false) });
+            const { provider: failingProvider } = makeProvider(() => failing);
+
+            const results = await Promise.all([
+                new SessionManager().CloseSession('session-overlap', makeUser(), failingProvider),
+                new SessionManager().CloseSession('session-overlap', makeUser(), failingProvider),
+            ]);
+            expect(results).toEqual([false, false]);
+            expect(failing.Save).toHaveBeenCalledTimes(1);
+
+            // The finished close leaves nothing behind: the next close loads and saves again.
+            const retry = makeSessionEntity({ ID: 'session-overlap', Status: 'Active' });
+            const { provider } = makeProvider(() => retry);
+            expect(await new SessionManager().CloseSession('session-overlap', makeUser(), provider)).toBe(true);
+            expect(retry.Save).toHaveBeenCalledTimes(1);
+        });
     });
 });
 
@@ -865,7 +943,7 @@ describe('SessionManager.MarkIdle', () => {
 });
 
 describe('SessionManager — server-side channel plugin lifecycle notifications', () => {
-    it('CreateSession notifies the channel-plugin host with the session context after the row persists', async () => {
+    it('CreateSession without CollectInitialContextNotes omits SendContextNote so plugins accurately see no sink and missing-sink diagnostics fire', async () => {
         hasPermissionMock.mockResolvedValue(true);
         const session = makeSessionEntity({ ID: 'session-new', AgentID: 'agent-1', UserID: 'user-1' });
         const { provider } = makeProvider(() => session);
@@ -887,8 +965,44 @@ describe('SessionManager — server-side channel plugin lifecycle notifications'
             // Verbatim per-session config blob handed to data-aware channels; null when unset.
             AgentSessionConfig: null,
         });
+        expect((ctx as { SendContextNote?: unknown }).SendContextNote).toBeUndefined();
         expect((user as { ID: string }).ID).toBe('user-1');
         expect(prov).toBe(provider);
+    });
+
+    it('CreateSession with CollectInitialContextNotes wires a startup-only SendContextNote sink that warns if invoked after startup finishes', async () => {
+        hasPermissionMock.mockResolvedValue(true);
+        const session = makeSessionEntity({ ID: 'session-media', AgentID: 'agent-media-1', UserID: 'user-1' });
+        const { provider } = makeProvider(() => session);
+        let capturedSink: ((text: string, options?: { StateKey?: string }) => void) | undefined;
+        hostSessionStartedMock.mockImplementationOnce(async (ctx: { SendContextNote?: (text: string, options?: { StateKey?: string }) => void }) => {
+            capturedSink = ctx.SendContextNote;
+            // Accepted cleanly while OnSessionStarted is running (collected by RealtimeChannelServerHost).
+            capturedSink?.('[media-library] 1. "Architecture Diagram" (image) fileId: file-123', { StateKey: 'agent-media-kit' });
+        });
+        const mgr = new SessionManager();
+
+        await mgr.CreateSession(
+            {
+                agentID: 'agent-media-1',
+                userID: 'user-1',
+                conversationID: 'conv-existing',
+                CollectInitialContextNotes: true,
+            },
+            makeUser(),
+            provider,
+        );
+
+        expect(capturedSink).toBeTypeOf('function');
+        expect(logWarningMock).not.toHaveBeenCalled();
+
+        // Any call AFTER OnSessionStarted returned must emit a clear diagnostic warning naming session + agent.
+        capturedSink?.('[late] mid-session update');
+        expect(logWarningMock).toHaveBeenCalledTimes(1);
+        const warningMessage = String(logWarningMock.mock.calls[0]?.[0] ?? '');
+        expect(warningMessage).toContain('session-media');
+        expect(warningMessage).toContain('agent-media-1');
+        expect(warningMessage).toContain('SendContextNote');
     });
 
     it('CreateSession does NOT notify the host when the session save fails (no half-open plugins)', async () => {

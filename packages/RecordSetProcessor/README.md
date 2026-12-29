@@ -51,3 +51,8 @@ The UI that authors and runs Record Processes lives in
 Operations studio) and [`@memberjunction/ng-entity-action-ux`](../Angular/Generic/entity-action-ux/README.md) (the
 in-grid runner); the typed API surface (`RecordProcess.RunNow` + control ops) is described in the
 [Remote Operations Guide](../../guides/REMOTE_OPERATIONS_GUIDE.md).
+
+## Related Guides
+
+- [Record Set Processing Guide](../../guides/RECORD_SET_PROCESSING_GUIDE.md)
+- [Duplicate Management Guide](../../guides/DUPLICATE_MANAGEMENT_GUIDE.md)

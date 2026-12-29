@@ -69,9 +69,10 @@ export class CollectionPermissionService {
     async CheckPermission(
         collectionId: string,
         userId: string,
-        currentUser: UserInfo
+        currentUser: UserInfo,
+        provider?: IMetadataProvider
     ): Promise<CollectionPermission | null> {
-        const rv = RunView.FromMetadataProvider(this.Provider);
+        const rv = RunView.FromMetadataProvider(provider ?? this.Provider);
         const result = await rv.RunView<MJCollectionPermissionEntity>({
             EntityName: 'MJ: Collection Permissions',
             ExtraFilter: `CollectionID='${collectionId}' AND UserID='${userId}'`,
@@ -90,9 +91,10 @@ export class CollectionPermissionService {
     async checkPermission(
         collectionId: string,
         userId: string,
-        currentUser: UserInfo
+        currentUser: UserInfo,
+        provider?: IMetadataProvider
     ): Promise<CollectionPermission | null> {
-        return this.CheckPermission(collectionId, userId, currentUser);
+        return this.CheckPermission(collectionId, userId, currentUser, provider);
     }
 
     /**

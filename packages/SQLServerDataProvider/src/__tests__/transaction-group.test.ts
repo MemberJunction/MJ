@@ -119,10 +119,10 @@ describe('SQLServerTransactionGroup.Submit', () => {
     const group = new SQLServerTransactionGroup();
     const { item } = makeItem(entity, 'Update', 'UPDATE Widget SET Name = ? WHERE ID = ?', pool, [
       'Renamed',
-      'w-0001',
+      'b0000000-0000-4000-8000-000000000001',
     ]);
     group.AddTransaction(item);
-    mssqlState.QueueResult({ rows: [{ ID: 'w-0001', Name: 'Renamed' }] });
+    mssqlState.QueueResult({ rows: [{ ID: 'b0000000-0000-4000-8000-000000000001', Name: 'Renamed' }] });
 
     const success = await group.Submit();
 
@@ -131,7 +131,7 @@ describe('SQLServerTransactionGroup.Submit', () => {
     expect(mssqlState.Queries[0].sql).toBe('UPDATE Widget SET Name = @p0 WHERE ID = @p1');
     expect(mssqlState.Queries[0].inputs).toEqual([
       { name: 'p0', value: 'Renamed' },
-      { name: 'p1', value: 'w-0001' },
+      { name: 'p1', value: 'b0000000-0000-4000-8000-000000000001' },
     ]);
     expect(mssqlState.EventKinds()).toEqual(['begin', 'query', 'commit']);
   });
@@ -163,7 +163,7 @@ describe('SQLServerTransactionGroup.Submit', () => {
     }
   });
 
-  it('treats an empty recordset as a failed item but still commits (no-exception path) and Submit returns false', async () => {
+  it('treats an empty recordset as a failed item, rolls back the atomic group, and passes success=false to all callbacks', async () => {
     const entityInfo = makeWidgetEntityInfo();
     const group = new SQLServerTransactionGroup();
     const a = makeItem(makeSavedWidgetEntity(entityInfo, TEST_USER), 'Update', 'STATEMENT 1', pool);
@@ -177,12 +177,10 @@ describe('SQLServerTransactionGroup.Submit', () => {
 
     expect(success).toBe(false);
     expect(group.Status).toBe('Failed');
-    // No exception was thrown, so the transaction still commits — only the group
-    // RESULT reflects the failed item. This is load-bearing current behavior.
-    expect(mssqlState.EventKinds()).toEqual(['begin', 'query', 'query', 'commit']);
-    expect(a.callback).toHaveBeenCalledWith({ ID: 'w-1' }, true);
-    // The empty-recordset item reports a falsy success flag to its callback
-    expect(b.callback.mock.calls[0][1]).toBeFalsy();
+    // Partial failure without an exception still rolls back the atomic group so Item 0 is never committed.
+    expect(mssqlState.EventKinds()).toEqual(['begin', 'query', 'query', 'rollback']);
+    expect(a.callback).toHaveBeenCalledWith({ ID: 'w-1' }, false);
+    expect(b.callback.mock.calls[0][1]).toBe(false);
   });
 
   it('variables: a Define result flows into a later Use item and its instruction is regenerated through the provider', async () => {
@@ -242,7 +240,7 @@ describe('SQLServerTransactionGroup.Submit', () => {
     const { item } = makeItem(entity, 'Update', 'STATEMENT 1', pool);
     group.AddTransaction(item);
     group.RegisterPreprocessing(entity);
-    mssqlState.QueueResult({ rows: [{ ID: 'w-0001' }] });
+    mssqlState.QueueResult({ rows: [{ ID: 'b0000000-0000-4000-8000-000000000001' }] });
 
     const submitPromise = group.Submit();
     // Give the event loop a chance — Submit must be parked on preprocessing
@@ -273,7 +271,7 @@ describe('SQLServerTransactionGroup.Submit', () => {
     const completed = new SQLServerTransactionGroup();
     const okItem = makeItem(makeSavedWidgetEntity(entityInfo, TEST_USER), 'Update', 'OK', pool);
     completed.AddTransaction(okItem.item);
-    mssqlState.QueueResult({ rows: [{ ID: 'w-0001' }] });
+    mssqlState.QueueResult({ rows: [{ ID: 'b0000000-0000-4000-8000-000000000001' }] });
     await completed.Submit();
     await expect(completed.Submit()).rejects.toThrow('TransactionGroup has already been completed');
 
@@ -291,7 +289,7 @@ describe('SQLServerTransactionGroup.Submit', () => {
     const group = new SQLServerTransactionGroup();
     const { item } = makeItem(entity, 'Update', 'STATEMENT 1', pool);
     group.AddTransaction(item);
-    mssqlState.QueueResult({ rows: [{ ID: 'w-0001' }] });
+    mssqlState.QueueResult({ rows: [{ ID: 'b0000000-0000-4000-8000-000000000001' }] });
 
     const notifications: Array<{ success: boolean; results?: TransactionResult[] }> = [];
     group.TransactionNotifications$.subscribe((n) => notifications.push(n));
@@ -328,6 +326,15 @@ describe('SQLServerTransactionGroup.scopeItemVariables', () => {
     expect(out).toContain('@Name=@Name_h_mjb3'); // argument VALUE renamed …
     expect(out).not.toMatch(/@Name_mjb3\s*=/); // … argument NAME untouched
     expect(out).not.toMatch(/@(ID|Name|Amount)_h(?!_mjb3)/); // no bare reference survives
+  });
+
+  it('continues a declaration list past a long indent in linear time', () => {
+    const sql = `DECLARE @a_h INT,\n${' \t'.repeat(50_000)}@b_h INT\nSET @b_h = 1`;
+    const started = performance.now();
+    const out = SQLServerTransactionGroup.scopeItemVariables(sql, 0);
+    expect(performance.now() - started).toBeLessThan(2500);
+    expect(out).toContain('DECLARE @a_h_mjb0 INT,');
+    expect(out).toContain('SET @b_h_mjb0 = 1');
   });
 
   it('ends a declaration list at the next statement and leaves table-variable column lists alone', () => {

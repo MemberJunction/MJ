@@ -78,4 +78,76 @@ describe('VertexLLM — the turns a native tool loop sends', () => {
         expect(contents[4].parts?.every((p) => !!p.functionResponse)).toBe(true);
         expect(contents[5].parts).toEqual([{ text: 'Turn 3 of 10.' }]);
     });
+
+    it('preserves thinkingTokens from thoughtsTokenCount in non-streaming and streaming responses', async () => {
+        const llm = new VertexLLM(JSON.stringify({ project: 'test-project', location: 'global' }));
+        const client = new GoogleGenAI({ vertexai: true, project: 'test-project', location: 'global' });
+        client.models.generateContent = async () => ({
+            candidates: [{ content: { role: 'model', parts: [{ text: 'Done.' }] }, finishReason: 'STOP' }],
+            usageMetadata: { promptTokenCount: 100, cachedContentTokenCount: 20, candidatesTokenCount: 15, thoughtsTokenCount: 85 },
+        }) as never;
+        (llm as unknown as { _gemini: GoogleGenAI })._gemini = client;
+
+        const params = new ChatParams();
+        params.model = 'gemini-3.8-flash';
+        params.messages = [{ role: 'user', content: 'Think carefully.' }];
+        const nonStreamResult = await llm.ChatCompletion(params);
+        expect(nonStreamResult.success).toBe(true);
+        expect(nonStreamResult.data.usage.promptTokens).toBe(80);
+        expect(nonStreamResult.data.usage.completionTokens).toBe(100);
+        expect(nonStreamResult.data.usage.thinkingTokens).toBe(85);
+        expect(nonStreamResult.data.usage.totalTokens).toBe(180);
+
+        // Streaming path via inherited GeminiLLM.processStreamingChunk / finalizeStreamingResponse
+        client.models.generateContentStream = async () => (async function* () {
+            yield {
+                candidates: [{ content: { role: 'model', parts: [{ text: 'Streamed.' }] }, finishReason: 'STOP' }],
+                usageMetadata: { promptTokenCount: 50, candidatesTokenCount: 10, thoughtsTokenCount: 40 },
+            };
+        })() as never;
+        const streamParams = new ChatParams();
+        streamParams.model = 'gemini-3.8-flash';
+        streamParams.messages = [{ role: 'user', content: 'Think in stream.' }];
+        streamParams.streaming = true;
+        streamParams.streamingCallbacks = { OnContent: () => {}, OnComplete: () => {} };
+        const streamResult = await llm.ChatCompletion(streamParams);
+        expect(streamResult.success).toBe(true);
+        expect(streamResult.data.usage.completionTokens).toBe(50);
+        expect(streamResult.data.usage.thinkingTokens).toBe(40);
+        expect(streamResult.data.usage.totalTokens).toBe(100);
+    });
+
+    it('merges trailing volatileState (tagged or untagged) into a preceding plain user turn without a synthetic OK turn', async () => {
+        const llm = new VertexLLM(JSON.stringify({ project: 'test-project', location: 'global' }));
+        const client = new GoogleGenAI({ vertexai: true, project: 'test-project', location: 'global' });
+        const sent: GenerateContentParameters[] = [];
+        client.models.generateContent = async (req: GenerateContentParameters) => {
+            sent.push(req);
+            return { candidates: [{ content: { role: 'model', parts: [{ text: '{}' }] }, finishReason: 'STOP' }], usageMetadata: { promptTokenCount: 1, candidatesTokenCount: 1 } } as never;
+        };
+        (llm as unknown as { _gemini: GoogleGenAI })._gemini = client;
+
+        for (const volatileMessage of [
+            { role: 'user' as const, content: '<mj-runtime-state>{"RetrievedContent":[]}</mj-runtime-state>', metadata: { volatileState: true } },
+            { role: 'user' as const, content: '<mj-runtime-state>{"RetrievedContent":[]}</mj-runtime-state>' },
+        ]) {
+            const params = new ChatParams();
+            params.model = 'gemini-3.5-flash-lite';
+            params.messages = [
+                { role: 'system', content: 'You are an investigation loop agent.' },
+                { role: 'user', content: 'can I show my horse in VRH ranch conformation?' },
+                volatileMessage,
+            ];
+            await llm.ChatCompletion(params);
+        }
+
+        expect(sent).toHaveLength(2);
+        for (const req of sent) {
+            const contents = req.contents as Content[];
+            expect(turnProblems(contents)).toEqual([]);
+            // Anchor user + anchor model + merged user turn (no extra model separator between question and volatile state)
+            expect(contents.map((c) => c.role)).toEqual(['user', 'model', 'user']);
+            expect(contents[2].parts).toHaveLength(2);
+        }
+    });
 });

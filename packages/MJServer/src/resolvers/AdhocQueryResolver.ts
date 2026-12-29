@@ -1,13 +1,14 @@
 import { Arg, Ctx, Query, Resolver, Field, Int, InputType } from 'type-graphql';
 import { LogError } from '@memberjunction/core';
 import type { DatabaseProviderBase, RunQueryResult, UserInfo } from '@memberjunction/core';
-import { RenderPipeline } from '@memberjunction/generic-database-provider';
+import { ClientClauseScreen, RenderPipeline } from '@memberjunction/generic-database-provider';
 import type { AdhocSQLAuthorizer } from '@memberjunction/actions';
 import { AppContext } from '../types.js';
 import { configInfo } from '../config.js';
 import { GetReadOnlyProvider } from '../util.js';
 import { ResolverBase } from '../generic/ResolverBase.js';
 import { IsScopeLimitedPrincipal } from '../auth/scopeLimitedPrincipal.js';
+import { GetImpersonationSession } from '../auth/impersonationGuard.js';
 import { RunQueryResultType } from './QueryResolver.js';
 import { ClampAdhocTimeoutSeconds } from './adhocTimeout.js';
 
@@ -69,7 +70,10 @@ export class AdhocQueryResolver extends ResolverBase {
         if (IsScopeLimitedPrincipal(context.userPayload?.userRecord)) {
             return this.buildErrorResult('Ad-hoc SQL execution is not permitted for scope-limited sessions.');
         }
-        const provider = GetReadOnlyProvider(context.providers, { allowFallbackToReadWrite: false });
+        if (GetImpersonationSession(context.userPayload) !== null) {
+            return this.buildErrorResult('Ad-hoc SQL execution is not permitted during user impersonation sessions.');
+        }
+        const provider = GetReadOnlyProvider(context.providers, { allowFallbackToReadWrite: false, purpose: 'adhoc' });
         if (!provider) {
             return this.buildErrorResult('No read-only data source available for ad-hoc query execution');
         }
@@ -111,7 +115,13 @@ export class AdhocQueryResolver extends ResolverBase {
      */
     public AuthorizeRenderedSQL(sqlText: string, provider: DatabaseProviderBase, contextUser: UserInfo | undefined): string | null {
         try {
-            const rendered = RenderPipeline.Run(sqlText, { Platform: provider.PlatformKey, ContextUser: contextUser, RequireReadStatement: true });
+            const rendered = RenderPipeline.Run(sqlText, {
+                Platform: provider.PlatformKey,
+                ContextUser: contextUser,
+                RequireReadStatement: true,
+                ProtectedBaseTables: ClientClauseScreen.ProtectedBaseTablesOf(provider),
+                Entities: provider.Entities,
+            });
             this.assertFullQueryUsesReadableEntityViews(rendered.Trace.AfterTemplates, provider, contextUser, 'ad-hoc SQL');
             return null;
         } catch (err) {

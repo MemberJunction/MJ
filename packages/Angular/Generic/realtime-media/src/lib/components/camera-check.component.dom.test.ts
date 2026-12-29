@@ -99,6 +99,22 @@ describe('CameraCheckComponent (DOM)', () => {
     expect(picked.mock.calls).toEqual([[{ Kind: 'microphone', DeviceID: 'mic-2' }], [{ Kind: 'camera', DeviceID: 'cam-1' }]]);
   });
 
+  it('shows the first device in each picker when none is selected, instead of a blank select', async () => {
+    const f = render();
+    await f.whenStable();
+    f.detectChanges();
+    expect(f.componentInstance.EffectiveMicrophoneID).toBe('mic-1');
+    expect(f.componentInstance.EffectiveCameraID).toBe('cam-1');
+    const [mics, cameras] = queryAll(f, 'select') as HTMLSelectElement[];
+    expect(mics.value).toBe('mic-1');
+    expect(cameras.value).toBe('cam-1');
+  });
+
+  it('keeps an explicit selection over the first-device fallback', () => {
+    const f = render({ SelectedMicrophoneID: 'mic-2' });
+    expect(f.componentInstance.EffectiveMicrophoneID).toBe('mic-2');
+  });
+
   it('leaves out the pickers when the host turns them off', () => {
     expect(queryAll(render({ ShowDeviceSelection: false }), 'select')).toHaveLength(0);
   });

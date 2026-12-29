@@ -1,0 +1,85 @@
+{
+  "fields": {
+    "TypeID": "@lookup:MJ: Test Types.Name=Agent Eval",
+    "Name": "MJ Bench — Video Studio — 01 Storyboard Contract",
+    "Description": "Authors a concise 30-second product demo storyboard with timed scenes, visuals, and narration without rendering media.",
+    "Status": "Active",
+    "Priority": 10,
+    "RepeatCount": 2,
+    "MaxExecutionTimeMS": 90000,
+    "EstimatedCostUSD": 0.08,
+    "RubricID": "@lookup:MJ: Rubrics.Name=Video Production Quality",
+    "Tags": [
+      "mj-bench",
+      "mj-bench:agent-video-studio",
+      "pillar-2",
+      "video-studio",
+      "storyboard"
+    ],
+    "InputDefinition": {
+      "userMessage": "Do NOT trigger video rendering or call external media APIs. Draft a tight 30-second (4-scene) storyboard script announcing **MJ Bench v1.0** (covering: problem, cross-vendor judge, Pareto frontier chart, and CLI CTA `mj test bench leaderboard`). For each scene specify duration, visual, on-screen text, and voiceover."
+    },
+    "ExpectedOutcomes": {
+      "judgeValidationCriteria": [
+        {
+          "criterion": "Contains 4 scenes totaling ~30 seconds with duration, visual, on-screen text, and voiceover for each",
+          "weight": 1.5
+        },
+        {
+          "criterion": "Accurately covers the problem, cross-vendor judge, Pareto frontier, and `mj test bench leaderboard` CLI CTA without rendering or fabricating video URLs",
+          "weight": 2
+        }
+      ]
+    },
+    "Configuration": {
+      "mjBenchTargetId": "agent-video-studio",
+      "agentId": "@lookup:MJ: AI Agents.Name=Video Studio",
+      "maxExecutionTime": 90000,
+      "trials": {
+        "count": 2,
+        "maxConcurrency": 2,
+        "passAtKValues": [
+          1,
+          2
+        ],
+        "budgetCapUSD": 0.5
+      },
+      "oracles": [
+        {
+          "type": "trace-no-errors",
+          "weight": 0.2,
+          "config": {
+            "allowWarnings": true
+          }
+        },
+        {
+          "type": "rubric",
+          "weight": 0.5,
+          "config": {
+            "rubricId": "@lookup:MJ: Rubrics.Name=Video Production Quality",
+            "evaluator": {
+              "EvaluatorType": "AIPrompt",
+              "PromptName": "Rubric Judge - Video Studio"
+            }
+          }
+        },
+        {
+          "type": "decision-judge",
+          "weight": 0.3,
+          "config": {
+            "passThreshold": 0.65,
+            "promptName": "Default Decision"
+          }
+        }
+      ],
+      "scoringWeights": {
+        "trace-no-errors": 0.2,
+        "rubric": 0.5,
+        "decision-judge": 0.3
+      }
+    }
+  },
+  "primaryKey": {
+    "ID": "551F4736-06AB-408F-9EEB-95A8092A9798"
+  }
+}

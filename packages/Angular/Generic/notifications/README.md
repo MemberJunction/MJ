@@ -1,6 +1,6 @@
 # @memberjunction/ng-notifications
 
-Angular singleton service for managing user notifications in MemberJunction applications. Provides both temporary UI notifications (Kendo toasts) and persistent database-backed notifications via the User Notifications entity.
+Angular singleton service for managing user notifications in MemberJunction applications. Provides both temporary UI notifications (MJ toasts) and persistent database-backed notifications via the User Notifications entity.
 
 ## Installation
 
@@ -25,7 +25,7 @@ flowchart TD
         F["Notification State"]
     end
     subgraph Outputs["Outputs"]
-        G["Kendo UI Toast"]
+        G["MJ Toast"]
         H["UserNotification Entity (DB)"]
         I["Notifications$ Observable"]
         J["UnreadCount$ Observable"]
@@ -92,7 +92,9 @@ MJNotificationService.Instance.CreateRichNotification({
 });
 ```
 
-Toasts sharing a `dedupeKey` collapse into one: a toast already on screen is kept (a repeat only extends it), and one still held back by `deferMs` is superseded by the later call. The server's Agent Completion notification arrives deferred; the client that ran the agent announces the same completion a moment later, and that wording is the one shown.
+Rich notifications use `dedupeKey` to combine repeated announcements. A new announcement can replace a deferred toast before it appears. Once visible, its wording stays fixed.
+
+For `agent-completion:${conversationId}`, supply the persisted **reply** ID as `context.messageId` on both the server push and the chat event. The service keeps separate replies clickable and remembers a displayed reply for the 10-second push window, even after dismissal. Legacy events without a reply ID use the conversation as a fallback. This affects only the toast. Server pushes still refresh the bell and unread count.
 
 Hosts that brand the assistant themselves set `CompletionImageUrlResolver` so the toast wears the same face as the chat bubbles:
 
@@ -166,10 +168,20 @@ The service automatically handles these MJGlobal events:
 - **`MJEventType.DisplaySimpleNotificationRequest`** -- Displays notifications from any part of the application
 - **`MJEventType.ComponentEvent`** (`UserNotificationsUpdated`) -- Refreshes the notification list
 
+## `Comment Mention` Notifications & Deep-Linking
+
+`@mention` notifications sent from anchored record comments, MJ Docs, MJ Sheets, MJ Slides, and conversations are persisted with the `Comment Mention` notification type and carry deep-link metadata (`ResourceRecordID`, `ResourceTypeName`, `conversationId`, `conversationDetailId`, `anchorType`, `anchorKey`, `suggestionId`) in `ResourceConfiguration`. Clicking a notification in MJ Explorer's notification popover routes through `@memberjunction/ng-explorer-core`'s notification action helpers to focus the exact record field, doc block, sheet range, or slide region.
+
+## Related Guides
+
+- [Anchored Conversations & Record Comments Guide](../../../../guides/ANCHORED_CONVERSATIONS_AND_RECORD_COMMENTS_GUIDE.md)
+- [MJ Docs, Comments & Notes Guide](../../../../guides/MJ_DOCS_COMMENTS_AND_NOTES_GUIDE.md)
+- [Communications Guide](../../../../guides/COMMUNICATIONS_GUIDE.md)
+- [Navigation & Routing Guide](../../../../guides/NAVIGATION_AND_ROUTING_GUIDE.md)
+
 ## Dependencies
 
 - [@memberjunction/core](../../../MJCore/readme.md) -- Metadata, UserInfo
 - [@memberjunction/core-entities](../../../MJCoreEntities/readme.md) -- UserNotificationEntity
 - [@memberjunction/global](../../../MJGlobal/README.md) -- MJGlobal event system
 - [@memberjunction/graphql-dataprovider](../../../GraphQLDataProvider/README.md) -- Push notification subscriptions
-- `@progress/kendo-angular-notification` -- Toast notification rendering

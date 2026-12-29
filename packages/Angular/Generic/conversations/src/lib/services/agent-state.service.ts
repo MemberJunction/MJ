@@ -29,6 +29,7 @@ export class AgentStateService implements OnDestroy {
   private pollScope: ConversationScope | null = null;
   private pollInterval: number = 30000; // Poll every 30 seconds (reduced from 3s to minimize DB load)
   private pollCycleCount = 0;
+  private pollGeneration = 0;
   /** Minimum poll cycles before allowing auto-stop. Prevents premature shutdown
    *  when fire-and-forget ACK returns before the server creates the agent run record. */
   private readonly minimumPollCycles = 3;
@@ -91,6 +92,7 @@ export class AgentStateService implements OnDestroy {
    * Stops polling for active agents
    */
   StopPolling(): void {
+    this.pollGeneration++;
     if (this.pollSubscription) {
       this.pollSubscription.unsubscribe();
       this.pollSubscription = undefined;
@@ -158,6 +160,7 @@ export class AgentStateService implements OnDestroy {
       return;
     }
 
+    const generation = ++this.pollGeneration;
     this.pollCycleCount++;
     const timestamp = new Date().toISOString();
     LogStatusEx({message: `[${timestamp}] 🤖 AgentStateService.loadActiveAgents - Polling for active agents (conversation: ${conversationId || 'ALL'}, cycle: ${this.pollCycleCount})`, verboseOnly: true});
@@ -173,8 +176,7 @@ export class AgentStateService implements OnDestroy {
       let filter = `Status IN ('Running', 'Paused')`;
 
       if (conversationId) {
-        const inScope = ConversationEngine.ScopeSubquery(scope ?? ConversationEngine.TrunkScope(conversationId));
-        filter += ` AND (${inScope} OR ([ConversationID]='${EscapeSQLString(conversationId)}' AND [ConversationDetailID] IS NULL))`;
+        filter += ` AND [ConversationID]='${EscapeSQLString(conversationId)}'`;
       }
 
       LogStatusEx({message: `[${timestamp}] 🤖 AgentStateService - Executing RunView for AI Agent Runs`, verboseOnly: true});
@@ -189,8 +191,32 @@ export class AgentStateService implements OnDestroy {
         this.currentUser
       );
 
+      if (generation !== this.pollGeneration) {
+        return;
+      }
+
       if (result.Success) {
-        const runs = result.Results || [];
+        let runs = result.Results || [];
+        if (conversationId && runs.length > 0) {
+          const candidateDetailIds = runs
+            .map(r => r.ConversationDetailID)
+            .filter((id): id is string => typeof id === 'string' && id.trim().length > 0);
+          if (candidateDetailIds.length > 0) {
+            const effectiveScope = scope ?? ConversationEngine.TrunkScope(conversationId);
+            const scopedDetailIds = await ConversationEngine.LoadScopedDetailIds(
+              effectiveScope,
+              this.Provider,
+              this.currentUser,
+              candidateDetailIds
+            );
+            if (generation !== this.pollGeneration) {
+              return;
+            }
+            runs = scopedDetailIds === null
+              ? runs.filter(r => !r.ConversationDetailID)
+              : runs.filter(r => !r.ConversationDetailID || scopedDetailIds.has(r.ConversationDetailID.trim().toLowerCase()));
+          }
+        }
         LogStatusEx({message: `[${timestamp}] 🤖 AgentStateService - Found ${runs.length} active agent(s)`, verboseOnly: true});
         const agentsWithStatus = runs.map(run => this.mapRunToAgentWithStatus(run));
         this._activeAgents$.next(agentsWithStatus);
@@ -315,7 +341,7 @@ export class AgentStateService implements OnDestroy {
         return false;
       }
 
-      await this.Refresh();
+      await this.Refresh(this.pollConversationId, this.pollScope);
       return true;
     } catch (error) {
       console.error('Failed to cancel agent:', error);

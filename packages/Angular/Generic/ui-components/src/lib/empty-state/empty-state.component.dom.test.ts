@@ -89,4 +89,17 @@ describe('MJEmptyStateComponent (DOM)', () => {
     expect(text(f, '.projected')).toBe('Custom body');
     expect(query(f, 'button.my-cta')).not.toBeNull();
   });
+
+  it('defaults to centered', () => {
+    const f = render({ Title: 'x' });
+    expect((f.nativeElement as HTMLElement).classList.contains('mj-empty-state--start')).toBe(false);
+  });
+
+  it.each(['inline', 'compact', 'default', 'large'] as const)(
+    'Align="start" adds the start modifier at Size="%s"',
+    (Size) => {
+      const f = render({ Title: 'x', Align: 'start', Size });
+      expect((f.nativeElement as HTMLElement).classList.contains('mj-empty-state--start')).toBe(true);
+    },
+  );
 });

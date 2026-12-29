@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import type { TaskGraphDispatcherConfig } from '@memberjunction/task-graph';
 
 /**
  * Settings for the in-process background sweeps that keep an idle MJAPI talking to its database:
@@ -112,12 +113,28 @@ export const AgentRunWatchdogSchema = z.object({
     staleThresholdMinutes: z.coerce.number().positive().optional().default(DEFAULT_AGENT_RUN_WATCHDOG_SETTINGS.staleThresholdMinutes),
 });
 
+/**
+ * `taskGraphDispatcher` (env `MJ_TASK_GRAPH_IDLE_MAX_BACKOFF_SECONDS`).
+ *
+ * `idleGraphMaxBackoffSeconds` is the longest the dispatcher's poll skips a workflow graph whose last
+ * two passes found nothing changed (the dispatcher's `IdleGraphMaxBackoffSeconds`; unset keeps its
+ * default of 60). It bounds how late a change made by another process is noticed. In an `api` /
+ * `worker` deployment that includes every person-driven action (answering a Human step, Cancel,
+ * Retry, Skip, debugger Pause/Resume/Step), because those run on an `api` replica that has no
+ * dispatcher to wake. Lower it there for snappier stepping, or set `0` to turn resting off and
+ * re-read every active graph on every poll.
+ */
+export const TaskGraphDispatcherSchema = z.object({
+    idleGraphMaxBackoffSeconds: z.coerce.number().nonnegative().optional(),
+});
+
 export type SessionJanitorSettings = z.infer<typeof SessionJanitorSchema>;
 export type BridgeReconcilerSettings = z.infer<typeof BridgeReconcilerSchema>;
 export type HandoffOfferSweepSettings = z.infer<typeof HandoffOfferSweepSchema>;
 export type AgentSessionsSettings = z.infer<typeof AgentSessionsSchema>;
 export type ConversationDetailReconcilerSettings = z.infer<typeof ConversationDetailReconcilerSchema>;
 export type AgentRunWatchdogSettings = z.infer<typeof AgentRunWatchdogSchema>;
+export type TaskGraphDispatcherSettings = z.infer<typeof TaskGraphDispatcherSchema>;
 
 const TRUE_VALUES: ReadonlySet<string> = new Set(['true', '1', 'yes', 'y', 'on', 't']);
 const FALSE_VALUES: ReadonlySet<string> = new Set(['false', '0', 'no', 'n', 'off', 'f']);
@@ -210,4 +227,26 @@ export function AgentRunWatchdogDefaultsFromEnv(env: SweepEnv): AgentRunWatchdog
         heartbeatIntervalMs: DEFAULT_AGENT_RUN_WATCHDOG_SETTINGS.heartbeatIntervalMs,
         staleThresholdMinutes: DEFAULT_AGENT_RUN_WATCHDOG_SETTINGS.staleThresholdMinutes,
     };
+}
+
+/** The `taskGraphDispatcher` block of `DEFAULT_SERVER_CONFIG`: empty unless the variable is set. */
+export function TaskGraphDispatcherDefaultsFromEnv(env: SweepEnv): TaskGraphDispatcherSettings {
+    const name = 'MJ_TASK_GRAPH_IDLE_MAX_BACKOFF_SECONDS';
+    const trimmed = env[name]?.trim();
+    if (!trimmed) {
+        return {};
+    }
+    const value = Number(trimmed);
+    if (!Number.isFinite(value) || value < 0) {
+        throw new Error(`Invalid ${name} "${env[name]}". Expected a number of seconds, 0 or greater.`);
+    }
+    return { idleGraphMaxBackoffSeconds: value };
+}
+
+/**
+ * The dispatcher config fields a host's `taskGraphDispatcher` settings override. A field left unset
+ * is left out, so the dispatcher's own default applies; only this package's defaults live here.
+ */
+export function TaskGraphDispatcherOverrides(settings: TaskGraphDispatcherSettings): Partial<Pick<TaskGraphDispatcherConfig, 'IdleGraphMaxBackoffSeconds'>> {
+    return settings.idleGraphMaxBackoffSeconds === undefined ? {} : { IdleGraphMaxBackoffSeconds: settings.idleGraphMaxBackoffSeconds };
 }

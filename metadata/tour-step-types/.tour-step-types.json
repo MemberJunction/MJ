@@ -1,0 +1,443 @@
+[
+  {
+    "fields": {
+      "Name": "Spotlight",
+      "Description": "Highlights one or more UI anchors through an SVG cutout mask and displays a floating guidance popover.",
+      "DriverClass": "Spotlight",
+      "RendererClass": "Spotlight",
+      "ComponentID": null,
+      "ConfigSchema": {
+        "type": "object",
+        "properties": {
+          "NextButtonText": {
+            "type": "string"
+          },
+          "BackButtonText": {
+            "type": "string"
+          },
+          "DismissButtonText": {
+            "type": "string"
+          },
+          "ShowProgress": {
+            "type": "boolean"
+          },
+          "PaddingPx": {
+            "type": "number"
+          },
+          "AllowTargetClick": {
+            "type": "boolean"
+          },
+          "ExtraAnchors": {
+            "type": "array"
+          },
+          "localizations": {
+            "type": "object"
+          }
+        }
+      },
+      "SupportedModes": "Show,Guide",
+      "IsAgentCapable": true,
+      "Icon": "fa-solid fa-bullseye",
+      "Status": "Active"
+    },
+    "primaryKey": {
+      "ID": "2D681D4C-9B67-4C24-8E90-B482CCB6E24A"
+    },
+    "sync": {
+      "lastModified": "2026-12-22T19:06:17.331Z",
+      "checksum": "cf3bc9f0df01d1effe546e7f6c2fba5eeb3a02f6e89d5f0edb941b513e023f30"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Action",
+      "Description": "Guides the user to interact with a target control, edit a field, or emit a completion signal; supports Guide and gated Do modes.",
+      "DriverClass": "Action",
+      "RendererClass": "Action",
+      "ComponentID": null,
+      "ConfigSchema": {
+        "type": "object",
+        "properties": {
+          "ShowWaitingIndicator": {
+            "type": "boolean"
+          },
+          "WaitingMessage": {
+            "type": "string"
+          },
+          "AllowManualSkip": {
+            "type": "boolean"
+          },
+          "SkipButtonText": {
+            "type": "string"
+          },
+          "localizations": {
+            "type": "object"
+          }
+        }
+      },
+      "SupportedModes": "Show,Guide,Do",
+      "IsAgentCapable": true,
+      "Icon": "fa-solid fa-hand-pointer",
+      "Status": "Active"
+    },
+    "primaryKey": {
+      "ID": "3E581301-E4EA-4703-A601-8493887CD522"
+    },
+    "sync": {
+      "lastModified": "2026-12-22T19:06:17.342Z",
+      "checksum": "4d7217f400f02bf9bedc9f8daf0fcf49c9cf6c8fe18955bffb453bfa58283dd2"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Beacon",
+      "Description": "Places a pulsing non-intrusive beacon indicator beside an anchor that expands into a tip card when clicked or hovered.",
+      "DriverClass": "Beacon",
+      "RendererClass": "Beacon",
+      "ComponentID": null,
+      "ConfigSchema": {
+        "type": "object",
+        "properties": {
+          "PulseDurationMs": {
+            "type": "number"
+          },
+          "DismissButtonText": {
+            "type": "string"
+          },
+          "OpenOnHover": {
+            "type": "boolean"
+          },
+          "localizations": {
+            "type": "object"
+          }
+        }
+      },
+      "SupportedModes": "Show,Guide",
+      "IsAgentCapable": true,
+      "Icon": "fa-solid fa-circle-dot",
+      "Status": "Active"
+    },
+    "primaryKey": {
+      "ID": "0FB1658A-CE6D-42CC-B6F7-7505FE9DBA04"
+    },
+    "sync": {
+      "lastModified": "2026-12-22T19:06:17.351Z",
+      "checksum": "e256643ca94098268b7f3664e7434a010700980d86545b4ea4ee5b55bed87744"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Modal",
+      "Description": "Displays a centered modal dialog for welcome cards, announcements, checkpoints, or tour summaries.",
+      "DriverClass": "Modal",
+      "RendererClass": "Modal",
+      "ComponentID": null,
+      "ConfigSchema": {
+        "type": "object",
+        "properties": {
+          "Variant": {
+            "type": "string"
+          },
+          "PrimaryButtonText": {
+            "type": "string"
+          },
+          "SecondaryButtonText": {
+            "type": "string"
+          },
+          "NextTourKey": {
+            "type": "string"
+          },
+          "LearningPathKey": {
+            "type": "string"
+          },
+          "ShowProgress": {
+            "type": "boolean"
+          },
+          "localizations": {
+            "type": "object"
+          }
+        }
+      },
+      "SupportedModes": "Show,Guide",
+      "IsAgentCapable": true,
+      "Icon": "fa-solid fa-window-maximize",
+      "Status": "Active"
+    },
+    "primaryKey": {
+      "ID": "E9BCFA4F-2DCF-4BBD-A6D0-D1D073A7110D"
+    },
+    "sync": {
+      "lastModified": "2026-12-22T19:06:17.361Z",
+      "checksum": "5f25e7eddaf6e6b449e1573cf901d9f7e223cf1293a0c8c8b4614444d88586b9"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Banner",
+      "Description": "Renders an inline or top-of-workspace notification banner with an optional call-to-action link or TourSignal trigger.",
+      "DriverClass": "Banner",
+      "RendererClass": "Banner",
+      "ComponentID": null,
+      "ConfigSchema": {
+        "type": "object",
+        "properties": {
+          "Tone": {
+            "type": "string"
+          },
+          "CtaText": {
+            "type": "string"
+          },
+          "CtaUrl": {
+            "type": "string"
+          },
+          "CtaSignalKey": {
+            "type": "string"
+          },
+          "Dismissible": {
+            "type": "boolean"
+          },
+          "localizations": {
+            "type": "object"
+          }
+        }
+      },
+      "SupportedModes": "Show,Guide",
+      "IsAgentCapable": true,
+      "Icon": "fa-solid fa-rectangle-ad",
+      "Status": "Active"
+    },
+    "primaryKey": {
+      "ID": "B8F60A2C-7ED1-4CE9-89E6-C60C30589B90"
+    },
+    "sync": {
+      "lastModified": "2026-12-22T19:06:17.372Z",
+      "checksum": "fd35ababe1c53133aa53e3cf21762028e3caf411746b224492b46dd2aa70a4fc"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Choice",
+      "Description": "Presents 2-4 structured options for branching pathways or knowledge checks with optional instant feedback.",
+      "DriverClass": "Choice",
+      "RendererClass": "Choice",
+      "ComponentID": null,
+      "ConfigSchema": {
+        "type": "object",
+        "required": [
+          "Options"
+        ],
+        "properties": {
+          "Question": {
+            "type": "string"
+          },
+          "Options": {
+            "type": "array"
+          },
+          "IsKnowledgeCheck": {
+            "type": "boolean"
+          },
+          "ShowFeedbackBeforeAdvance": {
+            "type": "boolean"
+          },
+          "localizations": {
+            "type": "object"
+          }
+        }
+      },
+      "SupportedModes": "Show,Guide",
+      "IsAgentCapable": true,
+      "Icon": "fa-solid fa-code-branch",
+      "Status": "Active"
+    },
+    "primaryKey": {
+      "ID": "2F9F306A-7A21-4741-B35A-C8738084D058"
+    },
+    "sync": {
+      "lastModified": "2026-12-22T19:06:17.382Z",
+      "checksum": "0b31236e8c093cbc4c78191e2cb12c45c1adee1fbaa7da33e4fca413b167f8da"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Media",
+      "Description": "Embeds an annotated video, diagram image, or animated GIF walkthrough inside a tour step.",
+      "DriverClass": "Media",
+      "RendererClass": "Media",
+      "ComponentID": null,
+      "ConfigSchema": {
+        "type": "object",
+        "required": [
+          "MediaType",
+          "SourceUrl",
+          "AltText"
+        ],
+        "properties": {
+          "MediaType": {
+            "type": "string"
+          },
+          "SourceUrl": {
+            "type": "string"
+          },
+          "CaptionsUrl": {
+            "type": "string"
+          },
+          "AltText": {
+            "type": "string"
+          },
+          "PosterUrl": {
+            "type": "string"
+          },
+          "AutoAdvanceOnEnd": {
+            "type": "boolean"
+          },
+          "NextButtonText": {
+            "type": "string"
+          },
+          "localizations": {
+            "type": "object"
+          }
+        }
+      },
+      "SupportedModes": "Show,Guide",
+      "IsAgentCapable": true,
+      "Icon": "fa-solid fa-photo-film",
+      "Status": "Active"
+    },
+    "primaryKey": {
+      "ID": "DCE9ABAA-DE79-4A72-9944-6D8D5BC08BB5"
+    },
+    "sync": {
+      "lastModified": "2026-12-22T19:06:17.391Z",
+      "checksum": "385dc48240eb3ced84f4828983630c506b5270b6ae357b1d6dde0a4d0a4ba95c"
+    }
+  },
+  {
+    "fields": {
+      "Name": "EmbeddedComponent",
+      "Description": "Renders an MJ ComponentSpec interactive React widget or component inline inside a step and advances on callbacks.OnEvent.",
+      "DriverClass": "EmbeddedComponent",
+      "RendererClass": "EmbeddedComponent",
+      "ComponentID": null,
+      "ConfigSchema": {
+        "type": "object",
+        "properties": {
+          "ComponentID": {
+            "type": "string"
+          },
+          "ComponentName": {
+            "type": "string"
+          },
+          "ComponentSpec": {
+            "type": "object"
+          },
+          "InputProps": {
+            "type": "object"
+          },
+          "CompletionEventName": {
+            "type": "string"
+          },
+          "AllowNextButtonFallback": {
+            "type": "boolean"
+          },
+          "localizations": {
+            "type": "object"
+          }
+        }
+      },
+      "SupportedModes": "Show,Guide",
+      "IsAgentCapable": true,
+      "Icon": "fa-solid fa-puzzle-piece",
+      "Status": "Active"
+    },
+    "primaryKey": {
+      "ID": "33888230-88FD-4176-A4EE-29D8518CD37F"
+    },
+    "sync": {
+      "lastModified": "2026-12-22T19:06:17.400Z",
+      "checksum": "7372874001ec489e5adc2833e3f181e737eb51814e5c1b9997b29b324ce27e85"
+    }
+  },
+  {
+    "fields": {
+      "Name": "AskAgent",
+      "Description": "Opens an AI Agent prompt with curated seed context for the active record, screen, or tour step.",
+      "DriverClass": "AskAgent",
+      "RendererClass": "AskAgent",
+      "ComponentID": null,
+      "ConfigSchema": {
+        "type": "object",
+        "required": [
+          "SeedPrompt"
+        ],
+        "properties": {
+          "SeedPrompt": {
+            "type": "string"
+          },
+          "AgentID": {
+            "type": "string"
+          },
+          "PreferVoice": {
+            "type": "boolean"
+          },
+          "AllowNextButtonFallback": {
+            "type": "boolean"
+          },
+          "NextButtonText": {
+            "type": "string"
+          },
+          "localizations": {
+            "type": "object"
+          }
+        }
+      },
+      "SupportedModes": "Show,Guide",
+      "IsAgentCapable": true,
+      "Icon": "fa-solid fa-sparkles",
+      "Status": "Active"
+    },
+    "primaryKey": {
+      "ID": "67E836ED-9382-42F2-80B4-7BC5BC508E3C"
+    },
+    "sync": {
+      "lastModified": "2026-12-22T19:06:17.409Z",
+      "checksum": "f2a57560029e211f54fdb8823e8b1254a8466a90cea7040ecea80b984d552b2a"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Interactive Readiness Check",
+      "Description": "Zero-deploy interactive step type backed by the Tour Interactive Readiness Check ComponentSpec for verifying tour publishing readiness.",
+      "DriverClass": "EmbeddedComponent",
+      "RendererClass": "EmbeddedComponent",
+      "ComponentID": "@lookup:MJ: Components.Name=Tour Interactive Readiness Check&Namespace=Tours/Interactive",
+      "ConfigSchema": {
+        "type": "object",
+        "properties": {
+          "InputProps": {
+            "type": "object"
+          },
+          "CompletionEventName": {
+            "type": "string"
+          },
+          "AllowNextButtonFallback": {
+            "type": "boolean"
+          },
+          "localizations": {
+            "type": "object"
+          }
+        }
+      },
+      "SupportedModes": "Guide",
+      "IsAgentCapable": true,
+      "Icon": "fa-solid fa-clipboard-check",
+      "Status": "Active"
+    },
+    "primaryKey": {
+      "ID": "295A9CC2-44A0-45A1-8E7F-D5D1BDB4D162"
+    },
+    "sync": {
+      "lastModified": "2026-12-22T19:06:17.436Z",
+      "checksum": "49a18994afc85dcce9bbf7778f2b4e61e020f899394e3e6856b6dca4c2beda41"
+    }
+  }
+]

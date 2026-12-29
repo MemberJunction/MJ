@@ -3,8 +3,9 @@
  * @module @memberjunction/testing-cli
  */
 
-import { TestEngine } from '@memberjunction/testing-engine';
+import { TestEngine, ParseShardSpec } from '@memberjunction/testing-engine';
 import { UserInfo } from '@memberjunction/core';
+import { UUIDSet, UUIDsEqual } from '@memberjunction/global';
 import { SuiteFlags } from '../types';
 import { OutputFormatter } from '../utils/output-formatter';
 import { CriterionSpreads } from './criterion-spread';
@@ -18,6 +19,7 @@ import { LoadCheckModules } from '../utils/check-module-loader';
 import { installInstrumentedCacheFirst, FormatSkipGateReport } from '@memberjunction/testing-integration';
 import { EvaluateSuiteSkipGate } from './suite-skip-gate';
 import { FlushAndExit } from '../utils/flush-and-exit';
+import { SelectSuiteTestsByName, FilterSuiteTestsByNames } from '../utils/select-suite-tests';
 
 /**
  * Suite command - Execute a test suite
@@ -34,6 +36,11 @@ export class SuiteCommand {
      */
     async Execute(suiteId: string | undefined, flags: SuiteFlags, contextUser?: UserInfo): Promise<void> {
         try {
+            const parsedShard = flags.shard ? ParseShardSpec(flags.shard) : undefined;
+            if (flags.transport && flags.transport !== 'server' && flags.transport !== 'client' && flags.transport !== 'all') {
+                throw new Error(`Invalid --transport value '${String(flags.transport)}': expected 'server', 'client', or 'all'.`);
+            }
+
             // Integration tests must install the instrumented cache as the FIRST caller
             // (before any provider setup) or its counters are a silent no-op. Opt-in via
             // MJ_INTEGRATION_TEST=1 so every other suite run is byte-for-byte unchanged.
@@ -143,6 +150,7 @@ export class SuiteCommand {
             // Parse variables from --var flags
             // Note: Suite variables apply to all tests - type conversion happens per-test
             const variables = ParseVariableFlags(flags.var);
+            const selectedTestIds = this.selectTests(engine, suite.ID, flags.test, flags.excludeTest);
 
             // Execute suite
             const flakyMsg = flags.flakyCheck && flags.flakyCheck > 1
@@ -166,6 +174,9 @@ export class SuiteCommand {
                 repeatCountOverride: flags.flakyCheck && flags.flakyCheck > 1 ? flags.flakyCheck : undefined,
                 rubricId: rubric?.rubricId,
                 rubricVersionId: rubric?.versionId,
+                transport: flags.transport,
+                shard: parsedShard,
+                selectedTestIds,
             }, contextUser);
 
             this.spinner.stop();
@@ -216,6 +227,25 @@ export class SuiteCommand {
 
             process.exit(1);
         }
+    }
+
+    /**
+     * The IDs of the suite tests selected after optional `--test` and `--exclude-test` filters,
+     * or `undefined` to run the whole suite. Throws when any named test is absent or nothing remains.
+     */
+    private selectTests(
+        engine: TestEngine,
+        suiteId: string,
+        includeNames?: string[],
+        excludeNames?: string[],
+    ): string[] | undefined {
+        const memberIds = new UUIDSet(engine.TestSuiteTests.filter(st => UUIDsEqual(st.SuiteID, suiteId)).map(st => st.TestID));
+        const members = (engine.Tests ?? []).filter(t => memberIds.Has(t.ID));
+        const filtered = FilterSuiteTestsByNames(members, includeNames, excludeNames);
+        if (filtered) {
+            console.log(`Running ${filtered.length} selected test(s)`);
+        }
+        return filtered;
     }
 
     /** @deprecated Use {@link Execute}. */

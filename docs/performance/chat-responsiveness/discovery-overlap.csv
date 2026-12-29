@@ -1,0 +1,13 @@
+arm,embedding_ms,index_ms,elapsed_ms,reads,embeddings
+serial,890,87,986.5,1,1
+overlap,890,87,897.42,1,1
+overlap,890,87,892.51,1,1
+serial,890,87,980.06,1,1
+serial,890,87,981.39,1,1
+overlap,890,87,892,1,1
+serial,656,121,782.18,1,1
+overlap,656,121,656.82,1,1
+overlap,656,121,662.16,1,1
+serial,656,121,779.47,1,1
+serial,656,121,781.72,1,1
+overlap,656,121,672.65,1,1

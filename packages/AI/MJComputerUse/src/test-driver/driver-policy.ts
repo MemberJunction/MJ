@@ -5,8 +5,10 @@
  * executes the outcome; this module only decides — which is what makes every
  * policy below unit-testable without standing up a driver, a browser, or a model.
  */
-import type { OracleResult } from '@memberjunction/testing-engine';
-import type { ComputerUseStatus, ComputerUseFailureReason, BrowserDiagnosticEvent, ReplayHealPolicy } from '@memberjunction/computer-use';
+import type { JudgeCriterionInput, OracleResult } from '@memberjunction/testing-engine';
+import { ReadJudgeCriteriaList } from '@memberjunction/testing-engine';
+import type { ComputerUseStatus, ComputerUseFailureReason, BrowserDiagnosticEvent, ReplayHealPolicy, ComputerUseTrace, ReplayTier } from '@memberjunction/computer-use';
+import type { LogprobHealProvider, MJRunComputerUseParams } from '../types/mj-params.js';
 import { ComputerUseTestConfig } from './types';
 
 // ─── Replay-script policy ──────────────────────────────────
@@ -52,6 +54,329 @@ export function RecordsReplayScript(config: ComputerUseTestConfig): boolean {
 /** @deprecated Use {@link RecordsReplayScript}. */
 export function recordsReplayScript(config: ComputerUseTestConfig): boolean {
     return RecordsReplayScript(config);
+}
+
+/** True when a step of the script types a password variable, so the script contains a login. */
+function scriptLogsIn(trace: ComputerUseTrace): boolean {
+    return trace.Steps.some(s => s.Action.Method === 'type' && /^%\w*password\w*%$/i.test(s.Action.Text ?? ''));
+}
+
+/**
+ * Picks the browser session strategy for a test. A strategy set on the test wins.
+ * A script that contains a login starts in a context with no saved session
+ * ('new-clean'), because its login steps need the logged-out page. All other
+ * tests use the default ('new').
+ */
+export function ResolveBrowserSession(config: ComputerUseTestConfig, trace: ComputerUseTrace | null | undefined): string {
+    if (config.browserSession) {
+        return config.browserSession;
+    }
+    return trace && scriptLogsIn(trace) ? 'new-clean' : 'new';
+}
+
+/** Run-level replay settings. A set value wins over the setting of each test. */
+export interface ReplayRunOverrides {
+    AllowLLMFallback?: boolean;
+    ReplayHeal?: ReplayHealPolicy;
+    RecordReplayScript?: boolean;
+    /** The tier every test of the run uses, as `forceTier` does for one test. */
+    ForceTier?: ReplayTier;
+}
+
+const REPLAY_HEAL_POLICIES: readonly ReplayHealPolicy[] = ['llm', 'deterministic', 'off'];
+const REPLAY_TIERS: readonly ReplayTier[] = ['replay', 'replay-with-heal', 'llm'];
+
+function readBooleanSwitch(raw: string | undefined): boolean | undefined {
+    const value = raw?.trim().toLowerCase();
+    if (value === 'true' || value === '1') {
+        return true;
+    }
+    if (value === 'false' || value === '0') {
+        return false;
+    }
+    return undefined;
+}
+
+/**
+ * Reads the run-level replay settings from environment variables:
+ * `CU_REPLAY_ALLOW_LLM_FALLBACK`, `CU_REPLAY_HEAL`, `CU_RECORD_REPLAY_SCRIPT` and `CU_FORCE_TIER`.
+ * A variable that is not set, or holds an unknown value, gives no override.
+ */
+export function ReadReplayRunOverrides(env: Record<string, string | undefined>): ReplayRunOverrides {
+    const overrides: ReplayRunOverrides = {};
+    const fallback = readBooleanSwitch(env.CU_REPLAY_ALLOW_LLM_FALLBACK);
+    if (fallback !== undefined) {
+        overrides.AllowLLMFallback = fallback;
+    }
+    const heal = REPLAY_HEAL_POLICIES.find(p => p === env.CU_REPLAY_HEAL?.trim().toLowerCase());
+    if (heal) {
+        overrides.ReplayHeal = heal;
+    }
+    const record = readBooleanSwitch(env.CU_RECORD_REPLAY_SCRIPT);
+    if (record !== undefined) {
+        overrides.RecordReplayScript = record;
+    }
+    const tier = REPLAY_TIERS.find(t => t === env.CU_FORCE_TIER?.trim().toLowerCase());
+    if (tier) {
+        overrides.ForceTier = tier;
+    }
+    return overrides;
+}
+
+type PromptModelOverrides = Pick<MJRunComputerUseParams,
+    'ControllerPromptModelOverride' | 'JudgePromptModelOverride' | 'HealPromptModelOverride' |
+    'ControllerGeneration' | 'JudgeGeneration'>;
+
+function readEffortLevel(raw?: string): number | string | undefined {
+    const value = raw?.trim();
+    if (!value) {
+        return undefined;
+    }
+    const numeric = Number(value);
+    return Number.isFinite(numeric) ? numeric : value.toLowerCase();
+}
+
+/** Read per-run stored prompt overrides. Empty Compose defaults leave the test configuration intact. */
+export function ReadPromptModelOverrides(env: Record<string, string | undefined>): PromptModelOverrides {
+    const overrides: PromptModelOverrides = {};
+    const vendor = env.CU_MODEL_VENDOR?.trim();
+    const hint = vendor ? { Vendor: vendor } : {};
+    const controller = env.CU_CONTROLLER_MODEL?.trim();
+    const judge = env.CU_JUDGE_MODEL?.trim();
+    const heal = env.CU_HEAL_MODEL?.trim();
+    if (controller) {
+        overrides.ControllerPromptModelOverride = { Model: controller, ...hint };
+    }
+    if (judge) {
+        overrides.JudgePromptModelOverride = { Model: judge, ...hint };
+    }
+    if (heal) {
+        overrides.HealPromptModelOverride = { Model: heal, ...hint };
+    }
+    const controllerEffort = readEffortLevel(env.CU_CONTROLLER_EFFORT_LEVEL);
+    const judgeEffort = readEffortLevel(env.CU_JUDGE_EFFORT_LEVEL);
+    if (controllerEffort !== undefined) {
+        overrides.ControllerGeneration = { effortLevel: controllerEffort };
+    }
+    if (judgeEffort !== undefined) {
+        overrides.JudgeGeneration = { effortLevel: judgeEffort };
+    }
+    return overrides;
+}
+
+// ─── Grounding, logprob self-heal & veto safety policy ───
+
+/** Effective grounding & safety settings resolved from defaults ← suite/test config ← `MJ_COMPUTER_USE_*` env vars. */
+export interface ResolvedGroundingPolicy {
+    /** Enable deterministic grounding enhancements (synonyms, row proximity, task-ranked serialization). Default: `true`. */
+    DeterministicGrounding: boolean;
+    /** Enable opt-in single-token logprob + shuffled-list self-heal. Default: `false`. */
+    LogprobHealEnabled: boolean;
+    /** Model identifier or configured MJ `AI Model` name. */
+    Model?: string;
+    /** Optional HTTP endpoint URL (e.g. `http://127.0.0.1:8080/v1` or `http://127.0.0.1:11434`). */
+    Endpoint?: string;
+    /** True when {@link Endpoint} originated from trusted operator env vars (not test JSON config). */
+    EndpointFromEnv?: boolean;
+    /** Optional explicit provider hint (`'llamacpp' | 'ollama' | 'openai' | 'mj-model'`). */
+    Provider?: LogprobHealProvider;
+    /** Optional calibrated softmax probability threshold in `(0, 1]`. */
+    MinConfidence?: number;
+    /** Optional top-1 vs top-2 margin threshold in `[0, 1]`. */
+    MinMargin?: number;
+    /** Whether to run the deterministic shuffled-list consistency pass (default `true`). */
+    VerifyOrderInvariance?: boolean;
+    /** Enable opt-in `VetoOnlySafetyGate` before browser actions execute. Default: `false`. */
+    VetoOnlySafetyEnabled: boolean;
+    /** Optional `log P(yes) - log P(no)` threshold for local safety model vetoes. */
+    VetoLogOddsThreshold?: number;
+    /** When true, `VetoOnlySafetyGate` vetoes actions if the configured safety LLM call errors or times out. Default: `false`. */
+    VetoFailClosedOnLLMError?: boolean;
+}
+
+const LOGPROB_HEAL_PROVIDERS: readonly LogprobHealProvider[] = ['llamacpp', 'ollama', 'openai', 'mj-model'];
+
+/** Minimum accepted log-odds threshold (`log P(yes) - log P(no)`) — beyond -50 nats is numerically saturated (~10^-22). */
+export const MIN_VETO_LOG_ODDS_THRESHOLD = -50; // Extreme safety-veto floor in nats
+
+/** Maximum accepted log-odds threshold (`log P(yes) - log P(no)`) — beyond +50 nats is numerically saturated. */
+export const MAX_VETO_LOG_ODDS_THRESHOLD = 50; // Extreme permissive ceiling in nats
+
+function readFiniteNumber(raw: string | undefined, min: number, max: number, exclusiveMin: boolean = false): number | undefined {
+    const trimmed = raw?.trim();
+    if (!trimmed) {
+        return undefined;
+    }
+    const parsed = Number(trimmed);
+    if (!Number.isFinite(parsed)) {
+        return undefined;
+    }
+    if (exclusiveMin ? parsed <= min : parsed < min) {
+        return undefined;
+    }
+    if (parsed > max) {
+        return undefined;
+    }
+    return parsed;
+}
+
+/**
+ * Reads run-level grounding, logprob self-heal, and veto-only safety overrides from environment variables:
+ * - `MJ_COMPUTER_USE_DETERMINISTIC_GROUNDING` (`1`/`true`/`0`/`false`)
+ * - `MJ_COMPUTER_USE_LOGPROB_HEAL` (`1`/`true`/`0`/`false`)
+ * - `MJ_COMPUTER_USE_LOGPROB_MODEL` (model ID or MJ `AI Model` name)
+ * - `MJ_COMPUTER_USE_LOGPROB_ENDPOINT` (`http(s)://...` endpoint URL)
+ * - `MJ_COMPUTER_USE_LOGPROB_PROVIDER` (`llamacpp` | `ollama` | `openai` | `mj-model`)
+ * - `MJ_COMPUTER_USE_LOGPROB_MIN_CONFIDENCE` (`(0, 1]`)
+ * - `MJ_COMPUTER_USE_LOGPROB_MIN_MARGIN` (`[0, 1]`)
+ * - `MJ_COMPUTER_USE_LOGPROB_VERIFY_ORDER` (`1`/`true`/`0`/`false`)
+ * - `MJ_COMPUTER_USE_VETO_SAFETY` (`1`/`true`/`0`/`false`)
+ * - `MJ_COMPUTER_USE_VETO_THRESHOLD` (finite log-odds threshold)
+ * - `MJ_COMPUTER_USE_VETO_FAIL_CLOSED` (`1`/`true`/`0`/`false`)
+ *
+ * Invalid or unset scalar values are ignored cleanly without throwing; endpoint allowlist
+ * validation is enforced fail-closed by `ResolveLogprobLLM` so a disallowed endpoint never
+ * silently falls back to a default cloud provider.
+ */
+export function ReadGroundingRunOverrides(env: Record<string, string | undefined>): Partial<ResolvedGroundingPolicy> {
+    const overrides: Partial<ResolvedGroundingPolicy> = {};
+
+    const deterministic = readBooleanSwitch(env.MJ_COMPUTER_USE_DETERMINISTIC_GROUNDING);
+    if (deterministic !== undefined) {
+        overrides.DeterministicGrounding = deterministic;
+    }
+
+    const logprobHeal = readBooleanSwitch(env.MJ_COMPUTER_USE_LOGPROB_HEAL);
+    if (logprobHeal !== undefined) {
+        overrides.LogprobHealEnabled = logprobHeal;
+    }
+
+    const model = env.MJ_COMPUTER_USE_LOGPROB_MODEL?.trim();
+    if (model) {
+        overrides.Model = model;
+    }
+
+    const endpoint = env.MJ_COMPUTER_USE_LOGPROB_ENDPOINT?.trim();
+    if (endpoint) {
+        overrides.Endpoint = endpoint;
+        overrides.EndpointFromEnv = true;
+    }
+
+    const providerRaw = env.MJ_COMPUTER_USE_LOGPROB_PROVIDER?.trim().toLowerCase();
+    const provider = LOGPROB_HEAL_PROVIDERS.find(p => p === providerRaw);
+    if (provider) {
+        overrides.Provider = provider;
+    }
+
+    const minConfidence = readFiniteNumber(env.MJ_COMPUTER_USE_LOGPROB_MIN_CONFIDENCE, 0, 1, true);
+    if (minConfidence !== undefined) {
+        overrides.MinConfidence = minConfidence;
+    }
+
+    const minMargin = readFiniteNumber(env.MJ_COMPUTER_USE_LOGPROB_MIN_MARGIN, 0, 1, false);
+    if (minMargin !== undefined) {
+        overrides.MinMargin = minMargin;
+    }
+
+    const verifyOrder = readBooleanSwitch(env.MJ_COMPUTER_USE_LOGPROB_VERIFY_ORDER);
+    if (verifyOrder !== undefined) {
+        overrides.VerifyOrderInvariance = verifyOrder;
+    }
+
+    const vetoSafety = readBooleanSwitch(env.MJ_COMPUTER_USE_VETO_SAFETY);
+    if (vetoSafety !== undefined) {
+        overrides.VetoOnlySafetyEnabled = vetoSafety;
+    }
+
+    const vetoThreshold = readFiniteNumber(
+        env.MJ_COMPUTER_USE_VETO_THRESHOLD,
+        MIN_VETO_LOG_ODDS_THRESHOLD,
+        MAX_VETO_LOG_ODDS_THRESHOLD,
+        false
+    );
+    if (vetoThreshold !== undefined) {
+        overrides.VetoLogOddsThreshold = vetoThreshold;
+    }
+
+    const vetoFailClosed = readBooleanSwitch(env.MJ_COMPUTER_USE_VETO_FAIL_CLOSED);
+    if (vetoFailClosed !== undefined) {
+        overrides.VetoFailClosedOnLLMError = vetoFailClosed;
+    }
+
+    return overrides;
+}
+
+function readConfigBoolean(val: unknown): boolean | undefined {
+    return typeof val === 'boolean' ? val : undefined;
+}
+
+function readConfigString(val: unknown): string | undefined {
+    if (typeof val !== 'string') {
+        return undefined;
+    }
+    const trimmed = val.trim();
+    return trimmed || undefined;
+}
+
+function readConfigNumber(val: unknown, min: number, max: number, exclusiveMin: boolean = false): number | undefined {
+    if (typeof val !== 'number' || !Number.isFinite(val)) {
+        return undefined;
+    }
+    if (exclusiveMin ? val <= min : val < min) {
+        return undefined;
+    }
+    if (val > max) {
+        return undefined;
+    }
+    return val;
+}
+
+function isPlainRecord(val: unknown): val is Record<string, unknown> {
+    return Boolean(val) && typeof val === 'object' && !Array.isArray(val);
+}
+
+function readConfigProvider(val: unknown): LogprobHealProvider | undefined {
+    if (typeof val !== 'string') {
+        return undefined;
+    }
+    const lower = val.trim().toLowerCase();
+    const matched = LOGPROB_HEAL_PROVIDERS.find(p => p === lower);
+    if (matched) {
+        return matched;
+    }
+    // Preserve non-empty unrecognized provider strings so ResolveLogprobLLM rejects them
+    // explicitly instead of silently falling back to provider inference (M11).
+    return lower ? (val.trim() as LogprobHealProvider) : undefined;
+}
+
+/**
+ * Resolve effective grounding, logprob self-heal, and veto-only safety settings for a test run.
+ * Precedence: `MJ_COMPUTER_USE_*` env vars > `config.grounding` > defaults
+ * (`DeterministicGrounding: true`, `LogprobHealEnabled: false`, `VetoOnlySafetyEnabled: false`).
+ */
+export function ResolveGroundingPolicy(
+    config: ComputerUseTestConfig,
+    env: Record<string, string | undefined> = process.env
+): ResolvedGroundingPolicy {
+    const cfg = isPlainRecord(config.grounding) ? config.grounding : undefined;
+    const overrides = ReadGroundingRunOverrides(env);
+    const configEndpoint = readConfigString(cfg?.endpoint);
+    const endpoint = overrides.Endpoint ?? configEndpoint;
+
+    return {
+        DeterministicGrounding: overrides.DeterministicGrounding ?? readConfigBoolean(cfg?.deterministicGrounding) ?? true,
+        LogprobHealEnabled: overrides.LogprobHealEnabled ?? readConfigBoolean(cfg?.logprobHeal) ?? false,
+        Model: overrides.Model ?? readConfigString(cfg?.model),
+        Endpoint: endpoint,
+        EndpointFromEnv: overrides.Endpoint !== undefined ? true : false,
+        Provider: overrides.Provider ?? readConfigProvider(cfg?.provider),
+        MinConfidence: overrides.MinConfidence ?? readConfigNumber(cfg?.minConfidence, 0, 1, true),
+        MinMargin: overrides.MinMargin ?? readConfigNumber(cfg?.minMargin, 0, 1, false),
+        VerifyOrderInvariance: overrides.VerifyOrderInvariance ?? readConfigBoolean(cfg?.verifyOrderInvariance),
+        VetoOnlySafetyEnabled: overrides.VetoOnlySafetyEnabled ?? readConfigBoolean(cfg?.vetoOnlySafety) ?? false,
+        VetoLogOddsThreshold: overrides.VetoLogOddsThreshold ?? readConfigNumber(cfg?.vetoLogOddsThreshold, MIN_VETO_LOG_ODDS_THRESHOLD, MAX_VETO_LOG_ODDS_THRESHOLD, false),
+        VetoFailClosedOnLLMError: overrides.VetoFailClosedOnLLMError ?? readConfigBoolean(cfg?.vetoFailClosed),
+    };
 }
 
 // ─── Oracle gating ─────────────────────────────────────────
@@ -386,7 +711,7 @@ export function isSevereBrowserFault(d: BrowserDiagnosticEvent): boolean {
  * flaky agent loops and timeouts into hard failures and cratered the pass rate.
  */
 export function ClassifyFailure(s: FailureSignals): ComputerUseFailureClass | null {
-    if (s.status === 'Completed') {
+    if (s.status === 'Completed' && !s.OraclesFailed) {
         return null;
     }
     // A crashed renderer or engine-level error is the authoritative root cause.
@@ -488,8 +813,20 @@ export function MergeComputerUseConfig(
     if (suite.generation || perTest.generation) {
         merged.generation = { ...suite.generation, ...perTest.generation };
     }
+    if (suite.judgeGeneration || perTest.judgeGeneration) {
+        merged.judgeGeneration = { ...suite.judgeGeneration, ...perTest.judgeGeneration };
+    }
     if (suite.appProfile || perTest.appProfile) {
         merged.appProfile = { ...suite.appProfile, ...perTest.appProfile };
+    }
+    if (suite.grounding !== undefined || perTest.grounding !== undefined) {
+        if (isPlainRecord(suite.grounding) && isPlainRecord(perTest.grounding)) {
+            merged.grounding = { ...suite.grounding, ...perTest.grounding };
+        } else if (perTest.grounding !== undefined) {
+            merged.grounding = perTest.grounding;
+        } else {
+            merged.grounding = suite.grounding;
+        }
     }
     return merged;
 }
@@ -500,4 +837,143 @@ export function mergeComputerUseConfig(
     perTest: ComputerUseTestConfig
 ): ComputerUseTestConfig {
     return MergeComputerUseConfig(suite, perTest);
+}
+
+// ─── Judge criteria ────────────────────────────────────────
+
+/**
+ * The criterion texts the in-run judge receives, from the test's `judgeValidationCriteria`.
+ *
+ * Each entry is a string or `{ criterion, weight }`, read with the same rules the judge oracles use,
+ * so a list they would reject fails here with their message. The in-run judge decides Done per
+ * criterion and takes no weights; the oracles apply them when they score the run. A weight-0
+ * criterion counts for nothing in the oracles' score, so it is left out here too: otherwise it
+ * could stop the run reaching Done while scoring nothing.
+ *
+ * @returns The texts of criteria weighted above 0, in order, or `undefined` when the test sets no criteria
+ * @throws Error with the oracles' message when an entry is malformed or every weight is 0
+ */
+export function ResolveRunValidationCriteria(criteria: readonly JudgeCriterionInput[] | undefined): string[] | undefined {
+    if (!criteria || criteria.length === 0) {
+        return undefined;
+    }
+    const read = ReadJudgeCriteriaList(criteria);
+    if (!read.Success) {
+        throw new Error(`ExpectedOutcomes.judgeValidationCriteria: ${read.ErrorMessage}`);
+    }
+    return read.Value.filter(c => c.Weight > 0).map(c => c.Criterion);
+}
+
+// ─── MJAPI healthcheck URL resolution ──────────────────────
+
+/** Tokens that explicitly disable the MJAPI pre-flight health probe (e.g. non-MJ external targets). */
+const HEALTHCHECK_DISABLED_VALUES = new Set(['off', 'none', 'disabled', 'false']);
+
+/** Options for {@link ResolveMjapiHealthcheckUrl}. */
+export interface ResolveMjapiHealthcheckUrlOptions {
+    /** Explicit per-test/suite override (`Configuration.healthcheckUrl`). */
+    ConfigHealthcheckUrl?: string;
+    /** Merged test variable values (`apiUrl`, etc.). */
+    VariableValues?: Record<string, unknown>;
+    /** Process environment (injectable for deterministic unit tests). */
+    Env?: NodeJS.ProcessEnv;
+    /** Whether the current process is running inside a Docker container. */
+    InDocker?: boolean;
+}
+
+/** Derive `<origin>/healthcheck` from a base/GraphQL URL, or return `null` if unparseable. */
+function toHealthcheckUrl(rawUrl: string): string | null {
+    const trimmed = rawUrl.trim();
+    if (!trimmed) {
+        return null;
+    }
+    try {
+        const parsed = new URL(trimmed);
+        if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+            return null;
+        }
+        if (/\/healthcheck\/?$/i.test(parsed.pathname)) {
+            return trimmed.replace(/\/+$/, '');
+        }
+        return `${parsed.origin}/healthcheck`;
+    } catch {
+        return null;
+    }
+}
+
+/** Validate that an explicit healthcheck URL uses http or https; return null otherwise. */
+function validateExplicitHealthcheckUrl(rawUrl: string): string | null {
+    const trimmed = rawUrl.trim();
+    if (!trimmed) {
+        return null;
+    }
+    try {
+        const parsed = new URL(trimmed);
+        if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+            return null;
+        }
+        return trimmed;
+    } catch {
+        return null;
+    }
+}
+
+/**
+ * Resolve the MJAPI healthcheck URL used by pre-flight diagnostics.
+ *
+ * Precedence (first valid non-empty value wins):
+ *   1. `ConfigHealthcheckUrl` (`Configuration.healthcheckUrl`)
+ *   2. `MJAPI_HEALTHCHECK_URL`
+ *   3. `VariableValues.apiUrl` (explicit CLI `--var apiUrl=...` / `MJ_TEST_VAR_apiUrl`, origin + `/healthcheck`)
+ *   4. `MJAPI_URL` (origin + `/healthcheck`)
+ *   5. `GRAPHQL_URL` (origin + `/healthcheck`)
+ *   6. `MJ_TEST_VAR_apiUrl` (origin + `/healthcheck`)
+ *   7. Fallback: `http://mjapi:4000/healthcheck` inside Docker, or
+ *      `http://localhost:${port}/healthcheck` for local non-Docker runs
+ *      (where `port = GRAPHQL_PORT || PORT || 4000`).
+ *
+ * Returns `null` when explicitly disabled (`'off'` / `'none'` / `'disabled'` / `'false'`).
+ */
+export function ResolveMjapiHealthcheckUrl(options: ResolveMjapiHealthcheckUrlOptions = {}): string | null {
+    const env = options.Env ?? process.env;
+
+    const explicitCandidates: Array<string | undefined> = [
+        options.ConfigHealthcheckUrl,
+        env.MJAPI_HEALTHCHECK_URL,
+    ];
+    for (const candidate of explicitCandidates) {
+        const trimmed = candidate?.trim();
+        if (!trimmed) {
+            continue;
+        }
+        if (HEALTHCHECK_DISABLED_VALUES.has(trimmed.toLowerCase())) {
+            return null;
+        }
+        const validated = validateExplicitHealthcheckUrl(trimmed);
+        if (validated) {
+            return validated;
+        }
+    }
+
+    const urlCandidates: Array<string | undefined> = [
+        typeof options.VariableValues?.apiUrl === 'string' ? options.VariableValues.apiUrl : undefined,
+        env.MJAPI_URL,
+        env.GRAPHQL_URL,
+        env.MJ_TEST_VAR_apiUrl,
+    ];
+    for (const candidate of urlCandidates) {
+        if (candidate) {
+            const derived = toHealthcheckUrl(candidate);
+            if (derived) {
+                return derived;
+            }
+        }
+    }
+
+    if (options.InDocker) {
+        return 'http://mjapi:4000/healthcheck';
+    }
+    const rawPort = env.GRAPHQL_PORT?.trim() || env.PORT?.trim() || '4000';
+    const port = /^\d+$/.test(rawPort) ? rawPort : '4000';
+    return `http://localhost:${port}/healthcheck`;
 }

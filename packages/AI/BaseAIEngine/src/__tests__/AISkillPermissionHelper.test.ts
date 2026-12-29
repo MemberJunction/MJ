@@ -9,18 +9,26 @@
 
 import { describe, it, expect, vi } from 'vitest';
 
-vi.mock('@memberjunction/core', () => ({
-    LogError: vi.fn(),
-    UserInfo: class {
-        ID: string = '';
-        UserRoles: Array<{ RoleID: string }> = [];
-    },
-}));
+vi.mock('@memberjunction/core', async (importOriginal) => {
+    const actual = await importOriginal<typeof import('@memberjunction/core')>();
+    return {
+        ...actual,
+        LogError: vi.fn(),
+        UserInfo: class {
+            ID: string = '';
+            UserRoles: Array<{ RoleID: string }> = [];
+        },
+    };
+});
 
-vi.mock('@memberjunction/core-entities', () => ({
-    MJAISkillEntity: class {},
-    MJAISkillPermissionEntity: class {},
-}));
+vi.mock('@memberjunction/core-entities', async (importOriginal) => {
+    const actual = await importOriginal<typeof import('@memberjunction/core-entities')>();
+    return {
+        ...actual,
+        MJAISkillEntity: class {},
+        MJAISkillPermissionEntity: class {},
+    };
+});
 
 // AISkillPermissionHelper imports AIEngineBase from './BaseAIEngine'; the pure static core never
 // touches it, but the module-level import must resolve, so provide a light stub.
@@ -35,7 +43,8 @@ vi.mock('../BaseAIEngine', () => ({
 }));
 
 import { AISkillPermissionHelper } from '../AISkillPermissionHelper';
-import type { MJAISkillEntity, MJAISkillPermissionEntity } from '@memberjunction/core-entities';
+import { EvaluateAISkillViewAccess, type MJAISkillEntity, type MJAISkillPermissionEntity } from '@memberjunction/core-entities';
+import { UUIDSet } from '@memberjunction/global';
 import type { UserInfo } from '@memberjunction/core';
 
 // UUIDs (mixed case to keep the UUIDsEqual case-insensitive path honest).
@@ -188,6 +197,30 @@ describe('AISkillPermissionHelper', () => {
             expect(perms.canEdit).toBe(false);
             expect(perms.canDelete).toBe(false);
             expect(perms.isOwner).toBe(false);
+        });
+
+        it('Finding 308: agrees with EvaluateAISkillViewAccess in @memberjunction/core-entities across owner, open, user/role grants, and denials', () => {
+            const skill = createSkill(SKILL_1, OWNER_ID);
+            const permSets = [
+                [],
+                [createPermission({ SkillID: SKILL_1, UserID: USER_2, CanRun: true })],
+                [createPermission({ SkillID: SKILL_1, RoleID: ROLE_ADMIN, CanEdit: true })],
+                [createPermission({ SkillID: SKILL_1, UserID: OTHER_USER, CanDelete: true })],
+            ];
+            const users = [
+                createUser(OWNER_ID),
+                createUser(USER_2),
+                createUser(USER_2, [ROLE_ADMIN]),
+                createUser(OTHER_USER),
+            ];
+            for (const perms of permSets) {
+                for (const u of users) {
+                    const roleSet = new UUIDSet((u.UserRoles ?? []).map(r => r.RoleID));
+                    const helperPerms = AISkillPermissionHelper.ComputeEffectivePermissions(skill, perms, u);
+                    const graphCanView = EvaluateAISkillViewAccess(skill, perms, u, roleSet);
+                    expect(graphCanView).toBe(helperPerms.canView);
+                }
+            }
         });
     });
 });

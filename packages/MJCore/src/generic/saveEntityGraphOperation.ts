@@ -50,6 +50,7 @@ import { CompositeKey, KeyValuePair } from './compositeKey';
 import { AssertClientInputWritableForUser } from './entityValueFieldSecurity';
 import type { EntityCompanionPayload } from './entityCompanion';
 import type { IMetadataProvider } from './interfaces';
+import type { WriteConstraintViolation } from './constraintViolationMessages';
 import { LogError } from './logging';
 import type { UserInfo } from './securityInfo';
 
@@ -91,6 +92,12 @@ export type SaveEntityGraphOutput = {
      */
     ValidationErrors?: SerializedValidationError[];
     /**
+     * The constraint the save broke, when `Success` is false because of a unique-key or
+     * foreign-key violation (`root.LatestResult.ConstraintViolation`), so the client's result
+     * carries it as a server-side save's does.
+     */
+    ConstraintViolation?: WriteConstraintViolation | null;
+    /**
      * The root record's field values **after** the save — server-assigned primary keys, computed
      * columns, sequence numbers, trigger-populated fields.
      */
@@ -125,6 +132,15 @@ export class SaveEntityGraphOperation extends BaseRemotableOperation<SaveEntityG
      * permissions are enforced inside each node's own `Save()`.
      */
     public override readonly RequiredScope = 'entity:update';
+
+    /**
+     * Generic client entity-graph CRUD MUST NOT grant `ServerOperationOnly` write authority —
+     * otherwise a client could bypass `WriteAuthority: 'ServerOperationOnly'` by sending direct
+     * entity mutations through `MJ.SaveEntityGraph`.
+     */
+    public override get GrantsServerWriteAuthority(): boolean {
+        return false;
+    }
 
     /**
      * Validates the shape of the incoming payload.
@@ -171,6 +187,7 @@ export class SaveEntityGraphOperation extends BaseRemotableOperation<SaveEntityG
                 Success: false,
                 ErrorMessage: detail,
                 ValidationErrors: SerializeValidationErrors(root.LatestResult?.Errors),
+                ConstraintViolation: root.LatestResult?.ConstraintViolation ?? null,
                 Fields: root.GetAll(),
                 Companions: await root.SerializeCompanions(),
             };

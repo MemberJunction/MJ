@@ -1,6 +1,9 @@
 /** Default for a user who has never touched the rail on this entity. */
 export const FORM_CHROME_RAIL_PINNED_DEFAULT = true;
 
+/** Default for hiding known 0-count sections across the left rail when unset. */
+export const FORM_CHROME_HIDE_EMPTY_DEFAULT = true;
+
 export const FORM_CHROME_RAIL_WIDTH_DEFAULT = 200;
 export const FORM_CHROME_RAIL_WIDTH_MIN = 160;
 export const FORM_CHROME_RAIL_WIDTH_MAX = 360;
@@ -89,4 +92,19 @@ export function ParseRailWidthSetting(raw: string | undefined | null): number {
 
 export function SerializeRailWidthSetting(px: number): string {
     return String(ClampRailWidth(px));
+}
+
+/** Missing / unknown values default to hiding empty sections for a cleaner rail. */
+export function ParseRailHideEmptySetting(raw: string | undefined | null): boolean {
+    if (raw === '0' || raw === 'false') {
+        return false;
+    }
+    if (raw === '1' || raw === 'true') {
+        return true;
+    }
+    return FORM_CHROME_HIDE_EMPTY_DEFAULT;
+}
+
+export function SerializeRailHideEmptySetting(hideEmpty: boolean): '1' | '0' {
+    return hideEmpty ? '1' : '0';
 }

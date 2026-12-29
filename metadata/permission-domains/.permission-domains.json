@@ -15,10 +15,6 @@
     },
     "primaryKey": {
       "ID": "99270FDD-9FAF-4242-A090-EEB0796E7BC8"
-    },
-    "sync": {
-      "lastModified": "2026-04-22T02:07:25.490Z",
-      "checksum": "7b6c9f292cb92564e7ed842d738fa0bd318f7a2bee6bdb07dd7e8e61ca7d0aac"
     }
   },
   {
@@ -37,10 +33,6 @@
     },
     "primaryKey": {
       "ID": "75F9927B-ABE7-4225-87B8-801097AAEE82"
-    },
-    "sync": {
-      "lastModified": "2026-04-22T02:07:25.505Z",
-      "checksum": "935832ba72fcf98a412e98cbc34459bf7dde4ab35636ef2ca20d05a39627d689"
     }
   },
   {
@@ -59,10 +51,6 @@
     },
     "primaryKey": {
       "ID": "CD3C4816-B6B3-4B3A-858B-DE2FB3BB181D"
-    },
-    "sync": {
-      "lastModified": "2026-04-22T02:07:25.519Z",
-      "checksum": "cd94894c06be7012c7cdc04fd9099801ac5823881cee7db6b538457a1bc53772"
     }
   },
   {
@@ -81,10 +69,6 @@
     },
     "primaryKey": {
       "ID": "7A709436-1879-41C8-96A3-D71F5D7DAFFF"
-    },
-    "sync": {
-      "lastModified": "2026-04-22T02:07:25.536Z",
-      "checksum": "b81ffa1f26a217ac16f5fa53080e39196447033dde0790e298a35f3e714207b1"
     }
   },
   {
@@ -103,10 +87,6 @@
     },
     "primaryKey": {
       "ID": "CCECE791-4926-476D-8049-D762A7CDEC36"
-    },
-    "sync": {
-      "lastModified": "2026-04-22T03:17:13.610Z",
-      "checksum": "9b3a9801f0ed6182e10add7db583e3205bcff7e9421598df07baa300a39bdeb7"
     }
   },
   {
@@ -125,10 +105,6 @@
     },
     "primaryKey": {
       "ID": "FC6AC335-6FBD-4ABE-9AEF-AEEAB6B28FC8"
-    },
-    "sync": {
-      "lastModified": "2026-04-22T03:17:13.625Z",
-      "checksum": "cb9219e42ac1e6f49792e5be2cf720b9109f74bfba4eeef067787d32388967d5"
     }
   },
   {
@@ -147,10 +123,6 @@
     },
     "primaryKey": {
       "ID": "85981CAB-60B0-4DE8-9921-3963FDE1F3E7"
-    },
-    "sync": {
-      "lastModified": "2026-04-22T03:17:13.640Z",
-      "checksum": "0ebb7da6c54e63fb9d14b64c290760cf3b9e85ab300bfbe6598c752c5fd29e83"
     }
   },
   {
@@ -169,10 +141,6 @@
     },
     "primaryKey": {
       "ID": "A426FB70-1254-4620-AAB1-130B10170EB4"
-    },
-    "sync": {
-      "lastModified": "2026-07-01T20:17:00.370Z",
-      "checksum": "cb32f84c6429b57fc6333bc70a76092156121fc822f7ab50bd6b6f6a7dffa984"
     }
   },
   {
@@ -191,10 +159,6 @@
     },
     "primaryKey": {
       "ID": "387E74E5-17DD-43F1-B972-C3E6231D9A98"
-    },
-    "sync": {
-      "lastModified": "2026-04-22T03:17:13.658Z",
-      "checksum": "5b58e6d743de21b4414a0eb62be3a6d97026d0e0c0709c2814ca4578b6b5b804"
     }
   },
   {
@@ -213,10 +177,28 @@
     },
     "primaryKey": {
       "ID": "960F0417-69E9-45D3-8B62-E961465CC43C"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Graph Permissions",
+      "Description": "User- or role-level permissions on semantic graphs (MJ: Graph Permissions). Hierarchical levels: None, Read (Read), Use (Read, Execute), and Approve (Read, Execute, Admin). Closed by default for new graphs until granted; MJ Canon ships with Read for the UI role.",
+      "ProviderClassName": "MJGraphPermissionProvider",
+      "SupportedGranteeTypes": "User,Role",
+      "SupportedActions": "Read,Execute,Admin",
+      "SupportsDeny": true,
+      "SupportsExpiration": false,
+      "SupportsHierarchyInheritance": false,
+      "IsActive": true,
+      "DisplayOrder": 85,
+      "Icon": "fa-solid fa-diagram-project"
+    },
+    "primaryKey": {
+      "ID": "96F66B7D-20FB-4C44-8FD5-FD5870F79E42"
     },
     "sync": {
-      "lastModified": "2026-04-22T03:17:13.672Z",
-      "checksum": "32f5b4a0e61369636016c14af7f2af13b568f7bde7a83f094b10860d942f1e77"
+      "lastModified": "2026-12-02T00:02:38.141Z",
+      "checksum": "ab839afc728ec4f25419baa307bebfb51019caa7683ab07ef813663903a99f3e"
     }
   }
 ]

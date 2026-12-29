@@ -346,6 +346,38 @@ describe('opted-in JSONType emission', () => {
         expect(out).toContain('export const TestEntityEntity_IBSchema =');
     });
 
+    it('delays each object shape until first use without changing Zod behavior or field types', () => {
+        const first = makeEntity([makePrimaryKeyField(), makeField({ Name: 'Name', CodeName: 'Name', AllowsNull: true })]);
+        const second = makeEntity([makePrimaryKeyField()], { ClassName: 'Other' });
+        const file = generator.AssembleSchemaFile([first, second] as Parameters<typeof generator.AssembleSchemaFile>[0]);
+        expect(file.match(/function deferredEntitySchema/g)).toHaveLength(1);
+        const typed = file + `
+const picked = TestEntitySchema.pick({ ID: true }).extend({ Active: z.boolean() });
+const ok: TestEntityEntityType = { ID: 'id', Name: null };
+// @ts-expect-error A numeric key is still rejected.
+const invalid: TestEntityEntityType = { ID: 1, Name: 'n' };
+`;
+        expect(typeCheck(typed)).toEqual([]);
+        const instrumented = 'let builds = 0;\n' + file.replaceAll('return z.object({', 'builds++; return z.object({');
+        const probe = instrumented + `
+export const before = builds;
+const id = TestEntitySchema.shape.ID;
+export const same = id === TestEntitySchema.shape.ID;
+export const description = id.description;
+export const accepts = TestEntitySchema.safeParse({ ID: 'id', Name: null }).success;
+export const rejects = TestEntitySchema.safeParse({ ID: 7, Name: 'n' }).success;
+export const after = builds;
+export const other = OtherSchema.pick({ ID: true }).safeParse({ ID: 'ok' }).success;
+export const end = builds;`;
+        expect(evaluate(probe)).toMatchObject({
+            before: 0, after: 1, end: 2, same: true, accepts: true, rejects: false, other: true,
+            description: expect.stringContaining('Field Name: ID'),
+        });
+        expect(evaluate(probe.replace('from "zod"', 'from "zod/v4"'))).toMatchObject({
+            before: 2, after: 2, end: 2, same: true, accepts: true, rejects: false, other: true,
+        });
+    });
+
     it('the emitted schema section and class compile against real zod (whole-file type check)', async () => {
         const entity = optedInEntity();
         const schema = schemaOf(entity);

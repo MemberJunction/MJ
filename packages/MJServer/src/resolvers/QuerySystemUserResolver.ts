@@ -1,7 +1,7 @@
 import { Arg, Ctx, Field, InputType, Mutation, ObjectType, registerEnumType, Resolver, PubSub, PubSubEngine } from 'type-graphql';
 import { AppContext } from '../types.js';
 import { AssertClientInputWritableForUser, LogError, UserInfo, CompositeKey, DatabaseProviderBase, LogStatus } from '@memberjunction/core';
-import { MJQueryCategoryEntity, MJQueryPermissionEntity, MJQueryFieldEntity, MJQueryParameterEntity, MJQueryEntityEntity, QueryEngine } from '@memberjunction/core-entities';
+import { MJQueryCategoryEntity, MJQueryPermissionEntity, MJQueryFieldEntity, MJQueryParameterEntity, MJQueryEntityEntity, QUERY_PERMISSIONS_REFUSAL } from '@memberjunction/core-entities';
 import { MJQueryResolver, MJQuery_, MJQueryField_, MJQueryParameter_, MJQueryEntity_, MJQueryPermission_ } from '../generated/generated.js';
 import { GetReadWriteProvider } from '../util.js';
 import { DeleteOptionsInput } from '../generic/DeleteOptionsInput.js';
@@ -382,14 +382,15 @@ export class MJQueryResolverExtended extends MJQueryResolver {
     /** After a successful create: the AfterCreate event, the permissions, and the result. */
     private async completeCreateAsync(provider: DatabaseProviderBase, input: CreateQuerySystemUserInput, record: MJQueryEntityServer, user: UserInfo): Promise<QueryMutationResultType> {
         await this.AfterCreate(provider, input); // fire event
+        let createdPermissions: MJQueryPermissionEntity[] | undefined;
         if (input.Permissions && input.Permissions.length > 0) {
             try {
-                await this.createPermissions(provider, input.Permissions, record.ID, user);
+                createdPermissions = await this.createPermissions(provider, input.Permissions, record.ID, user);
             } catch (e) {
                 return { Success: false, ErrorMessage: `Query '${record.Name}' (ID ${record.ID}) was created, but its permissions were not: ${e instanceof Error ? e.message : String(e)}` };
             }
         }
-        return this.buildSuccessResult(record, user, provider);
+        return this.buildSuccessResult(record, user, provider, undefined, createdPermissions);
     }
 
     /** The create-or-get result: the query another request created with this name. */
@@ -415,7 +416,14 @@ export class MJQueryResolverExtended extends MJQueryResolver {
      *
      * @param contextUser The caller the result is for. Field security projects the record for them.
      */
-    private async buildSuccessResult(entity: MJQueryEntityServer, contextUser: UserInfo, provider: DatabaseProviderBase, children?: StoredQueryChildren): Promise<QueryMutationResultType> {
+    private async buildSuccessResult(
+        entity: MJQueryEntityServer,
+        contextUser: UserInfo,
+        provider: DatabaseProviderBase,
+        children?: StoredQueryChildren,
+        createdPermissions?: MJQueryPermissionEntity[]
+    ): Promise<QueryMutationResultType> {
+        const permissionsToMap = children?.Permissions ?? createdPermissions ?? entity.QueryPermissions;
         return {
             Success: true,
             // Mapped for the caller, so the field-security projection applies: the record was just
@@ -425,7 +433,7 @@ export class MJQueryResolverExtended extends MJQueryResolver {
             Fields: this.mapFields(children?.Fields ?? entity.QueryFields),
             Parameters: this.mapParameters(children?.Parameters ?? entity.QueryParameters),
             Entities: this.mapEntities(children?.Entities ?? entity.QueryEntities),
-            Permissions: this.mapPermissions(children?.Permissions ?? entity.QueryPermissions),
+            Permissions: this.mapPermissions(permissionsToMap),
         };
     }
 
@@ -466,6 +474,7 @@ export class MJQueryResolverExtended extends MJQueryResolver {
             SourceEntityFieldID: f.SourceEntityFieldID,
             SourceEntityField: f.SourceEntityField,
             SourceObjectName: f.SourceObjectName,
+            InAllBranchVariants: f.InAllBranchVariants,
             IsNullable: f.IsNullable,
             IsComputed: f.IsComputed,
             ComputationDescription: f.ComputationDescription,
@@ -532,7 +541,8 @@ export class MJQueryResolverExtended extends MJQueryResolver {
      *
      * @throws Error naming the role and the save's own message when a row is not saved
      */
-    protected async createPermissions(p: DatabaseProviderBase, permissions: QueryPermissionInputType[], queryID: string, contextUser: UserInfo): Promise<void> {
+    protected async createPermissions(p: DatabaseProviderBase, permissions: QueryPermissionInputType[], queryID: string, contextUser: UserInfo): Promise<MJQueryPermissionEntity[]> {
+        const created: MJQueryPermissionEntity[] = [];
         for (const perm of permissions) {
             const permissionEntity = await p.GetEntityObject<MJQueryPermissionEntity>('MJ: Query Permissions', contextUser);
             if (permissionEntity) {
@@ -541,17 +551,41 @@ export class MJQueryResolverExtended extends MJQueryResolver {
                 if (!await permissionEntity.Save()) {
                     throw new Error(MJQueryResolverExtended.permissionWriteError('save', perm.RoleID, permissionEntity));
                 }
+                created.push(permissionEntity);
             }
         }
+        return created;
     }
 
     /**
-     * Deletes every `MJ: Query Permissions` row of the query.
-     *
-     * @throws Error naming the role and the delete's own message when a row is not deleted
+     * Whether this user may replace a query's role permissions: Create and Delete on
+     * `MJ: Query Permissions`. The replacement writes those rows, so it is authorized on them, never
+     * by the query's own save, which can succeed without writing anything (and so without the
+     * query's row filters being checked).
      */
-    protected async deletePermissions(queryID: string): Promise<void> {
-        for (const perm of QueryEngine.Instance.GetQueryPermissions(queryID)) {
+    protected static MayReplacePermissions(p: DatabaseProviderBase, user: UserInfo): boolean {
+        const permissions = p.EntityByName('MJ: Query Permissions')?.GetUserPermisions(user);
+        return permissions?.CanCreate === true && permissions?.CanDelete === true;
+    }
+
+    /**
+     * Deletes every `MJ: Query Permissions` row of the query, loaded and deleted as the caller so the
+     * caller's own permissions and row filters on that entity apply.
+     *
+     * @throws Error naming the role and the delete's own message when a row is not deleted, or the
+     *   load's message when the rows cannot be read
+     */
+    protected async deletePermissions(p: DatabaseProviderBase, queryID: string, contextUser: UserInfo): Promise<void> {
+        const stored = await p.RunView<MJQueryPermissionEntity>({
+            EntityName: 'MJ: Query Permissions',
+            ExtraFilter: `QueryID='${EscapeSQLString(queryID)}'`,
+            ResultType: 'entity_object',
+            BypassCache: true,
+        }, contextUser);
+        if (!stored.Success) {
+            throw new Error(`Failed to read the query's permissions: ${stored.ErrorMessage}`);
+        }
+        for (const perm of stored.Results) {
             if (!await perm.Delete()) {
                 throw new Error(MJQueryResolverExtended.permissionWriteError('delete', perm.RoleID, perm));
             }
@@ -588,6 +622,11 @@ export class MJQueryResolverExtended extends MJQueryResolver {
                     Success: false,
                     ErrorMessage: `Query with ID ${input.ID} not found`
                 };
+            }
+
+            // Refused before anything is written, so a refused replacement leaves the query unchanged
+            if (input.Permissions !== undefined && !MJQueryResolverExtended.MayReplacePermissions(provider, context.userPayload.userRecord)) {
+                return { Success: false, ErrorMessage: QUERY_PERMISSIONS_REFUSAL };
             }
 
             // Handle CategoryPath if provided
@@ -648,17 +687,18 @@ export class MJQueryResolverExtended extends MJQueryResolver {
             const queryID = queryEntity.ID;
 
             // Handle permissions update if provided
+            let createdPermissions: MJQueryPermissionEntity[] | undefined;
             if (input.Permissions !== undefined) {
-                // Replace the existing permissions (read from the QueryEngine cache); a failed write stops the update with its reason
+                // Replace the existing permissions as the caller; a failed write stops the update with its reason
                 try {
-                    await this.deletePermissions(queryID);
-                    await this.createPermissions(provider, input.Permissions, queryID, context.userPayload.userRecord);
+                    await this.deletePermissions(provider, queryID, context.userPayload.userRecord);
+                    createdPermissions = await this.createPermissions(provider, input.Permissions, queryID, context.userPayload.userRecord);
                 } catch (e) {
                     return { Success: false, ErrorMessage: `Failed to update query permissions: ${e instanceof Error ? e.message : String(e)}` };
                 }
             }
 
-            return await this.buildSuccessResult(queryEntity, context.userPayload.userRecord, provider);
+            return await this.buildSuccessResult(queryEntity, context.userPayload.userRecord, provider, undefined, createdPermissions);
 
         } catch (err) {
             LogError(err);

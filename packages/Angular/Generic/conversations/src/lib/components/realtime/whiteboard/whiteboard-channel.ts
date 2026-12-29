@@ -1,6 +1,6 @@
 import type { Type } from '@angular/core';
 import { Subscription } from 'rxjs';
-import { RealtimeToolDefinition, type JSONObject } from '@memberjunction/ai';
+import { RealtimeToolDefinition, type JSONObject, type JSONValue } from '@memberjunction/ai';
 import { CompareExposure, REALTIME_CHANNEL_CONTRACT_VERSION, type RealtimeChannelDescriptor } from '@memberjunction/ai-core-plus';
 import { ChannelInboundVideoBridge, IChannelFrameProvider, type MediaPlacement } from '@memberjunction/ai-realtime-client';
 import { BaseRealtimeChannelClient, BuildToolBackedVerbs, ChannelOnboardingDetails } from '@memberjunction/realtime-runtime';
@@ -26,8 +26,8 @@ import { DEFAULT_WHITEBOARD_CHANNEL_CONFIG, ParseWhiteboardChannelConfig, type W
  */
 function toolSucceeded(result: string): boolean {
   try {
-    const parsed: unknown = JSON.parse(result);
-    return parsed !== null && typeof parsed === 'object' && (parsed as { success?: unknown }).success === true;
+    const parsed = JSON.parse(result) as JSONValue;
+    return IsPlainObject(parsed) && parsed['success'] === true;
   } catch {
     // A non-JSON result cannot be confirmed as a mutation — the host returned something this
     // channel does not understand, so it does not get a "your change is on screen" note.
@@ -120,6 +120,14 @@ const WIDGET_TOOLS_RETURN_STATE: Readonly<Record<string, 'state'>> = Object.from
   WHITEBOARD_WIDGET_TOOL_NAMES.map(name => [name, 'state' as const]));
 
 /**
+ * Whiteboard tool definitions annotated with realtime channel metadata (`ReadsOnly: true` on
+ * purely read-only inspection tools so calling them does not auto-reveal the Whiteboard panel).
+ */
+export const WHITEBOARD_CHANNEL_TOOL_DEFINITIONS: RealtimeToolDefinition[] =
+  WHITEBOARD_TOOL_DEFINITIONS.map((tool) =>
+    tool.Name === WHITEBOARD_TOOL_NAMES.InspectWidget ? { ...tool, ReadsOnly: true } : tool);
+
+/**
  * Per-widget throttle window for "widget offers actions" perception notes (same leading +
  * trailing, latest-wins shape as the ambient interaction notes).
  */
@@ -165,7 +173,7 @@ function widgetToolFailure(errorCode: WidgetToolErrorCode, error: string): strin
 /** Parses tool arguments into a JSON object, or null when they are not one. */
 function parseToolArgs(argsJson: string): JSONObject | null {
   try {
-    const parsed: unknown = JSON.parse(argsJson);
+    const parsed = JSON.parse(argsJson) as JSONValue;
     // JSON.parse output is JSON by construction, so narrowing a plain object to JSONObject is not a type lie.
     return IsPlainObject(parsed) ? (parsed as JSONObject) : null;
   } catch {
@@ -290,7 +298,7 @@ export class RealtimeWhiteboardChannel extends BaseRealtimeChannelClient<Realtim
   /** Output subscriptions on the bound surface (SceneDelta / AgentUndo / FocusModeChange). */
   private surfaceSubs: Subscription[] = [];
   /** Board-mutation subscription driving the debounced state-of-record save. */
-  private stateChangedSub: Subscription | null = null;
+  private stateChangedSub: { unsubscribe(): void } | null = null;
   /** Per-widget ambient-interaction note throttles (ItemID → window state). */
   private interactionThrottles = new KeyedNoteThrottle<WhiteboardWidgetInteractionEvent>(
     WHITEBOARD_INTERACTION_NOTE_THROTTLE_MS, (interaction) => this.sendInteractionNote(interaction));
@@ -302,7 +310,7 @@ export class RealtimeWhiteboardChannel extends BaseRealtimeChannelClient<Realtim
   /** The parsed `ChannelConfig` (defaults until {@link OnInitialize}). */
   private config: WhiteboardChannelConfig = { ...DEFAULT_WHITEBOARD_CHANNEL_CONFIG };
   /** Widget-state subscription driving the throttled save. */
-  private widgetStateSub: Subscription | null = null;
+  private widgetStateSub: { unsubscribe(): void } | null = null;
   /** Trailing timer of the widget-state save throttle, or null when idle. */
   private widgetStateSaveTimer: ReturnType<typeof setTimeout> | null = null;
   /** When the widget-state path last requested a save (epoch ms). */
@@ -373,9 +381,9 @@ export class RealtimeWhiteboardChannel extends BaseRealtimeChannelClient<Realtim
   public GetToolDefinitions(): RealtimeToolDefinition[] {
     const max = this.MaxWidgetAccess;
     if (max === 'full') {
-      return WHITEBOARD_TOOL_DEFINITIONS;
+      return WHITEBOARD_CHANNEL_TOOL_DEFINITIONS;
     }
-    return WHITEBOARD_TOOL_DEFINITIONS.filter(tool => !IsWhiteboardWidgetToolName(tool.Name) || IsWhiteboardWidgetToolAllowed(max, tool.Name));
+    return WHITEBOARD_CHANNEL_TOOL_DEFINITIONS.filter(tool => !IsWhiteboardWidgetToolName(tool.Name) || IsWhiteboardWidgetToolAllowed(max, tool.Name));
   }
 
   // ────────────────────────────────────────────── widget access policy (extension points)

@@ -1,0 +1,31 @@
+:host {
+  display: block;
+  height: 100%;
+  background: var(--mj-bg-page);
+}
+
+/* KPIs, the variants table, charts and guardrails live in <mj-split-test-analytics>
+   (@memberjunction/ng-pages); only the header picker and target meta are styled here. */
+
+.st-picker {
+  min-width: 240px;
+}
+
+.st-target {
+  font-size: var(--mj-text-xs);
+  color: var(--mj-text-secondary);
+}
+
+.st-target code {
+  font-family: var(--mj-font-family-mono);
+  color: var(--mj-text-primary);
+}
+
+@media (max-width: 768px) {
+  .st-picker {
+    min-width: 0;
+    width: 100%;
+    max-width: 100%;
+    box-sizing: border-box;
+  }
+}

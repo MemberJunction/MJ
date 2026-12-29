@@ -160,7 +160,7 @@ async function totalCount(ctx: IntegrationCheckContext, entity: EntityInfo): Pro
         return { Count: memo };
     }
     try {
-        const r = await new RunView().RunView({ EntityName: entity.Name, ResultType: 'count_only' }, ctx.User);
+        const r = await new RunView().RunView({ EntityName: entity.Name, ResultType: 'count_only', BypassCache: true }, ctx.User);
         if (!r.Success) {
             return isPermissionError(r.ErrorMessage) ? { Denied: true } : { Error: r.ErrorMessage || 'Success=false, no message' };
         }
@@ -253,7 +253,7 @@ const RVM1: NamedCheck = {
                 continue;
             }
             try {
-                const r = await rv.RunView({ EntityName: entity.Name, ResultType: 'count_only' }, ctx.User);
+                const r = await rv.RunView({ EntityName: entity.Name, ResultType: 'count_only', BypassCache: true }, ctx.User);
                 if (!r.Success) {
                     if (isPermissionError(r.ErrorMessage)) {
                         t.Denied++;
@@ -285,7 +285,7 @@ const RVM1: NamedCheck = {
 
 /** One entity's full-width probe: column presence on a sample row + TotalRowCount parity. */
 async function probeFullWidth(ctx: IntegrationCheckContext, entity: EntityInfo, maxRows: number, t: SweepTally): Promise<void> {
-    const r = await new RunView().RunView({ EntityName: entity.Name, ResultType: 'simple', MaxRows: maxRows }, ctx.User);
+    const r = await new RunView().RunView({ EntityName: entity.Name, ResultType: 'simple', MaxRows: maxRows, BypassCache: true }, ctx.User);
     if (!r.Success) {
         if (isPermissionError(r.ErrorMessage)) {
             t.Denied++;

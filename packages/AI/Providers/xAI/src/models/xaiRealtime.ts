@@ -37,9 +37,10 @@ const XAI_INPUT_TRANSCRIPTION_MODEL = 'grok-transcribe';
 /** The cumulative user-transcription snapshot xAI streams before the final `.completed` (not in the OpenAI SDK union). */
 const XAI_TRANSCRIPTION_UPDATED_EVENT = 'conversation.item.input_audio_transcription.updated';
 
-/** The field of an xAI {@link XAI_TRANSCRIPTION_UPDATED_EVENT} frame the session reads: the caption so far. */
+/** The fields of an xAI {@link XAI_TRANSCRIPTION_UPDATED_EVENT} frame the session reads: the caption so far and optional item id. */
 interface XaiTranscriptionUpdatedFields {
     transcript?: string;
+    item_id?: string;
 }
 
 /**
@@ -154,6 +155,7 @@ export const XAI_REALTIME_PROFILE: OpenAIRealtimeProfile = {
     providerToolReservedNames: XAI_PROVIDER_TOOL_RESERVED_NAMES,
     supportsLiveReconfigure: true,
     supportsDynamicToolSet: true,
+    supportsNativeResumption: true,
     unexpectedCloseMessage: 'xAI Grok Voice realtime connection closed unexpectedly',
     // server_vad is the only turn mode xAI documents on Grok Voice (through Grok Voice 3.0). Grok is
     // NOT full-duplex in MJ's sense — it does not listen while it speaks or backchannel; it takes turns
@@ -253,6 +255,20 @@ export class xAIRealtime extends OpenAIRealtime {  // case-violation-ok-legacy-b
 
     public static override readonly SupportsDynamicToolSet = XAI_REALTIME_PROFILE.supportsDynamicToolSet;
 
+    public override get DefaultCallDurationSeconds(): number | undefined {
+        return 7200;
+    }
+
+    /**
+     * False by default: live probing against `wss://api.x.ai/v1/realtime` confirmed that resuming via
+     * `?conversation_id=<id>` drops all client-created `conversation.item.create` `message` items
+     * (`SendContextNote`, `SendText`, and any history seeded after a network drop), whereas `ConversationMemory`
+     * text seeding is lossless (~0.9 s). Explicit `Config.trustNativeResumption = true` still opts in.
+     */
+    public override get TrustsNativeResumption(): boolean {
+        return false;
+    }
+
     /**
      * @param apiKey The xAI API key used to authenticate the Grok Voice realtime socket.
      */
@@ -270,7 +286,7 @@ export class xAIRealtime extends OpenAIRealtime {  // case-violation-ok-legacy-b
 
     /** Returns the xAI-branded session subclass so instanceof checks and logs stay provider-true. */
     protected override createSessionInstance(connection: IOpenAIRealtimeConnection): OpenAIRealtimeSession {
-        return new xAIRealtimeSession(connection, RealtimeDriverFactsOf(this));
+        return new xAIRealtimeSession(connection, RealtimeDriverFactsOf(this), this);
     }
 
     /** Grok Voice's built-in voices ({@link XAI_REALTIME_VOICES}), replacing the OpenAI list this class would inherit. */
@@ -291,9 +307,22 @@ export class xAIRealtimeSession extends OpenAIRealtimeSession {  // case-violati
      * @param connection The injectable provider-connection seam (a real `OpenAIRealtimeWebSocket`
      * in production, a fake in tests).
      * @param driverFacts The creating driver's static facts; defaults to {@link xAIRealtime.DriverFacts} (xAI's own static) for direct construction.
+     * @param model Optional parent driver instance.
      */
-    constructor(connection: IxAIRealtimeConnection, driverFacts: Readonly<RealtimeDriverFacts> = xAIRealtime.DriverFacts) {
-        super(connection, XAI_REALTIME_PROFILE, driverFacts);
+    constructor(
+        connection: IxAIRealtimeConnection,
+        driverFacts: Readonly<RealtimeDriverFacts> = xAIRealtime.DriverFacts,
+        model?: BaseRealtimeModel,
+    ) {
+        super(connection, XAI_REALTIME_PROFILE, driverFacts, model);
+    }
+
+    protected override get DefaultCallDurationSeconds(): number | undefined {
+        return this.model?.DefaultCallDurationSeconds ?? 7200;
+    }
+
+    protected override get DefaultTrustsNativeResumption(): boolean {
+        return this.model?.TrustsNativeResumption ?? false;
     }
 
     /**
@@ -309,9 +338,9 @@ export class xAIRealtimeSession extends OpenAIRealtimeSession {  // case-violati
             super.dispatch(event);
             return;
         }
-        const transcript = (event as RealtimeServerEvent & XaiTranscriptionUpdatedFields).transcript;
-        if (typeof transcript === 'string' && transcript.trim().length > 0) {
-            this.handleUserTranscription(transcript);
+        const updated = event as RealtimeServerEvent & XaiTranscriptionUpdatedFields;
+        if (typeof updated.transcript === 'string' && updated.transcript.trim().length > 0) {
+            this.handleUserTranscription(updated.transcript, updated.item_id);
         }
     }
 }

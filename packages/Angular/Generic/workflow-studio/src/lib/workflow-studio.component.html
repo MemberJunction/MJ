@@ -1,0 +1,342 @@
+<div class="ws-frame" [class.ws-frame--embedded]="IsCleanEmbeddedView" [attr.aria-busy]="!!Busy">
+  @if (Document; as draft) {
+    @if (IsCleanEmbeddedView) {
+      <header class="ws-header ws-header--compact">
+        <div class="ws-compact-row">
+          <span class="ws-chip" [class.ws-good]="!Dirty && Version?.Published">{{ Dirty ? 'Unsaved' : Version?.Published ? 'Published' : 'Draft' }} @if (Version) { v{{ Version.Number }} }</span>
+          <span class="ws-compact-meta">{{ Values(draft.StepsByID).length }} steps</span>
+          <span class="ws-spacer"></span>
+          <div class="ws-compact-actions">
+            @if (!ReadOnly && Dirty) {
+              <button mjButton variant="primary" size="sm" aria-label="Save draft" title="Save draft" [disabled]="!CanWrite" (click)="Save()"><i class="fa-solid fa-floppy-disk"></i> <span class="ws-compact-btn-label">Save</span></button>
+            }
+            @if (!ReadOnly) {
+              <button mjButton variant="secondary" size="sm" aria-label="Preview workflow" title="Test Run" [disabled]="!CanWrite" (click)="Preview()"><i class="fa-solid fa-flask"></i> <span class="ws-compact-btn-label">Preview</span></button>
+            }
+            <button mjButton variant="flat" size="sm" aria-label="Show studio controls" title="Show Controls" [attr.aria-expanded]="ShowControls" (click)="ToggleShowControls()"><i class="fa-solid fa-sliders"></i> <span class="ws-compact-btn-label">Controls</span></button>
+            @if (OpenInWorkflowsRequested.observed) {
+              <button mjButton variant="outline" size="sm" aria-label="Open in Workflows app" title="Open in Workflows" [disabled]="!!Busy || !!Conflict" (click)="OpenInWorkflows()"><span class="ws-compact-btn-label">Open</span> <i class="fa-solid fa-arrow-up-right-from-square"></i></button>
+            }
+          </div>
+        </div>
+      </header>
+    } @else {
+      <header class="ws-header">
+        <div class="ws-row">
+          <input class="ws-title" aria-label="Workflow name" [value]="draft.Agent.Name" [readOnly]="!CanWrite" (change)="Rename($event.target.value)" />
+          @if (ReadOnly) {
+            <span class="ws-chip">Read-only</span>
+          } @else {
+            <span class="ws-chip" [class.ws-good]="!Dirty && Version?.Published">{{ Dirty ? 'Unsaved' : Version?.Published ? 'Published' : 'Draft' }} @if (Version) { v{{ Version.Number }} }</span>
+          }
+          @for (trigger of Values(draft.TriggersByID); track $index) {
+            <span class="ws-chip"><i class="fa-solid fa-bolt"></i> {{ TriggerLabel(trigger) }}</span>
+          } @empty { <span class="ws-chip">On Demand</span> }
+          <div class="ws-segment" aria-label="Editing mode">
+            <button type="button" [attr.aria-pressed]="Mode === 'simple'" (click)="SetMode('simple')">Basic Mode</button>
+            <button type="button" [attr.aria-pressed]="Mode === 'pro'" (click)="SetMode('pro')">Pro Mode</button>
+          </div>
+          @if (EmbeddedArtifact) {
+            <button mjButton variant="flat" size="sm" [attr.aria-expanded]="ShowControls" (click)="ToggleShowControls()">Hide Controls</button>
+            @if (OpenInWorkflowsRequested.observed) {
+              <button mjButton variant="outline" size="sm" [disabled]="!!Busy || !!Conflict" (click)="OpenInWorkflows()">Open in Workflows <i class="fa-solid fa-arrow-up-right-from-square"></i></button>
+            }
+          }
+          @if (CloseRequested.observed) {
+            <button mjButton variant="icon" aria-label="Close workflow" (click)="Dirty ? DiscardPrompt = true : CloseRequested.emit()"><i class="fa-solid fa-xmark"></i></button>
+          }
+        </div>
+        @if (!ReadOnly) {
+          <div class="ws-row">
+            <button mjButton variant="secondary" size="sm" title="Test Run" [disabled]="!CanWrite" (click)="Preview()"><i class="fa-solid fa-flask"></i> Preview</button>
+            <button mjButton variant="flat" size="sm" [disabled]="!CanWrite" (click)="Preview({StepThrough:true,ThroughStep:1})">Step through</button>
+            @if (StepID) { <button mjButton variant="flat" size="sm" [disabled]="!CanWrite" (click)="Preview({TestStepID:StepID})">Test this step</button> }
+            @if (CanRun && RunTargetAgentID) {
+              <button mjButton variant="outline" size="sm" [disabled]="!!Busy" title="Run the published version" (click)="RunLiveRequested.emit(RunTargetAgentID)">Run live</button>
+            }
+            @if (ShowAgentManagerToggle) {
+              <button mjButton variant="flat" size="sm" [disabled]="!CanWrite" [attr.aria-expanded]="AgentManagerOpen" (click)="Ask()"><i class="fa-solid fa-wand-magic-sparkles"></i> Ask Agent Manager</button>
+            }
+            <button mjButton variant="flat" size="sm" (click)="TriggerEditor = !TriggerEditor" [attr.aria-expanded]="TriggerEditor">Triggers</button>
+            <span class="ws-spacer"></span>
+            <button mjButton variant="icon" aria-label="Refresh draft" [disabled]="!!Busy" (click)="Refresh()"><i class="fa-solid fa-rotate"></i></button>
+            <button mjButton variant="outline" size="sm" [disabled]="!Dirty || !CanWrite" (click)="Save()">Save draft</button>
+            <button mjButton variant="primary" size="sm" [disabled]="!CanWrite" (click)="Prepare()">Publish</button>
+          </div>
+        } @else if (CanPreview || CanCloneReadOnly || CanRun || ReadOnlyReason) {
+          <div class="ws-row">
+            @if (CanPreview) {
+              <button mjButton variant="secondary" size="sm" title="Safe Preview (read-only)" [disabled]="!CanPreview" (click)="Preview()"><i class="fa-solid fa-flask"></i> Preview</button>
+              <button mjButton variant="flat" size="sm" [disabled]="!CanPreview" (click)="Preview({StepThrough:true,ThroughStep:1})">Step through</button>
+              @if (StepID) { <button mjButton variant="flat" size="sm" [disabled]="!CanPreview" (click)="Preview({TestStepID:StepID})">Test this step</button> }
+            }
+            @if (CanRun && RunTargetAgentID) {
+              <button mjButton variant="outline" size="sm" [disabled]="!!Busy" title="Run the published version" (click)="RunLiveRequested.emit(RunTargetAgentID)">Run live</button>
+            }
+            @if (ReadOnlyReason) {
+              <span class="ws-notice" role="status"><i class="fa-solid fa-lock" aria-hidden="true"></i> {{ ReadOnlyReason }}</span>
+            }
+            <span class="ws-spacer"></span>
+            @if (CanCloneReadOnly) {
+              <button mjButton variant="primary" size="sm" [disabled]="!!Busy" (click)="CloneToEdit()"><i class="fa-solid fa-clone" aria-hidden="true"></i> Clone to Edit</button>
+            }
+          </div>
+        }
+        @if (HasEventTrigger || (TriggerEditor && !ReadOnly)) {
+          <div class="ws-notice" role="status">
+            Event triggers are preview only. Replace them with a schedule or remove them for On-Demand runs before publishing.
+          </div>
+        }
+        @if (TriggerEditor && !ReadOnly) {
+          <fieldset class="ws-triggers" [disabled]="!CanWrite">
+            <legend>Workflow triggers</legend>
+            <label><input type="checkbox" [checked]="draft.Agent.Status === 'Active'" (change)="ToggleActive($event.target.checked)" /> Activate this workflow</label>
+            @for (entry of Entries(draft.TriggersByID); track entry[0]) {
+              <div>{{ TriggerLabel(entry[1]) }} <button mjButton variant="flat" size="sm" (click)="RemoveTrigger(entry[0])">Remove</button></div>
+            }
+            <div class="ws-row">
+              <label>Schedule (cron) <input #cron placeholder="0 8 * * 1-5" /></label>
+              <button mjButton variant="outline" size="sm" (click)="AddTrigger(cron.value)">Add schedule</button>
+              <label>Entity <input #entity placeholder="Grant Proposals" /></label>
+              <select #invocation aria-label="Event">@for (event of InvocationTypes; track event) { <option>{{ event }}</option> }</select>
+              <button mjButton variant="outline" size="sm" (click)="AddTrigger('',entity.value,invocation.value)">Add event</button>
+            </div>
+          </fieldset>
+        }
+        @if (Mode === 'pro') {
+          <div class="ws-row">
+            @for (tab of Tabs; track tab) { <button mjButton variant="flat" size="sm" [attr.aria-pressed]="Panel === tab" (click)="SwitchDrawerPanel(tab)">{{ tab }}</button> }
+          </div>
+        }
+      </header>
+    }
+  }
+  @if (Busy) { <div class="ws-notice" role="status"><i class="fa-solid fa-spinner fa-spin"></i> {{ Busy }}</div> }
+  @if (Error) { <div class="ws-notice ws-error" role="alert">{{ Error }}</div> }
+  @if (Conflict) {
+    <div class="ws-row ws-inline-bar">
+      <button mjButton variant="outline" (click)="Resolve(false)">Keep my draft</button>
+      <button mjButton variant="outline" (click)="Resolve(true)">Use incoming draft</button>
+    </div>
+  }
+  @if (DiscardPrompt) {
+    <div class="ws-row ws-inline-bar">
+      Unsaved changes will be lost.
+      <button mjButton variant="danger" (click)="CloseRequested.emit()">Leave without saving</button>
+      <button mjButton variant="flat" (click)="DiscardPrompt = false">Keep editing</button>
+    </div>
+  }
+  @if (Document; as draft) {
+    <div class="ws-body">
+      <as-split direction="horizontal" unit="percent" [gutterSize]="6" [gutterDblClickDuration]="300" [disabled]="!ShowDrawer" (dragEnd)="OnDrawerSplitDragEnd($event.sizes)" (gutterDblClick)="OnResetDrawerSplit()">
+        <as-split-area [size]="CanvasAreaSize" [minSize]="36">
+          <mj-flow-agent-editor [Provider]="Provider" [DraftDocument]="draft" [EditMode]="CanWrite"
+            [StudioMode]="Mode" [CanvasTitle]="null" [ActivePresenceStepID]="Presence" [PreviewStepStatuses]="Badges"
+            [CompactChrome]="IsCleanEmbeddedView"
+            [ShowPaletteOverride]="EffectiveShowPalette"
+            [ShowMinimapOverride]="EffectiveShowMinimap"
+            [RoutingStyleOverride]="RoutingStyle"
+            [ToolbarVisibility]="IsCleanEmbeddedView ? 'minimized' : 'shown'"
+            (RoutingStyleChanged)="OnRoutingStyleChanged($event)"
+            (MinimapChanged)="OnMinimapChanged($event)"
+            (StepSelected)="SelectStep($event)" (PathSelected)="SelectPath($event)" (DraftDocumentChange)="Change($event)" />
+        </as-split-area>
+        <as-split-area [size]="ShowDrawer ? DrawerWidthPct : 0" [visible]="ShowDrawer" [minSize]="24">
+          @if (ShowDrawer) {
+            <aside class="ws-inspector" [attr.aria-label]="Panel === 'Test Run' ? 'Test Run' : 'Workflow Inspector'">
+              <div class="ws-drawer-head">
+                <strong class="ws-drawer-title">
+                  @if (Panel === 'Test Run') {
+                    <i class="fa-solid fa-flask" aria-hidden="true"></i> Test Run
+                  } @else if (Panel === 'Inspector') {
+                    {{ StepID ? draft.StepsByID[StepID]?.Name : 'Path' }}
+                  } @else {
+                    {{ Panel }}
+                  }
+                </strong>
+                @if (PreviewOpen && (Panel !== 'Test Run' || !!StepID || !!PathID)) {
+                  <div class="ws-drawer-switch" role="tablist" aria-label="Right panel view">
+                    <button type="button" role="tab" [attr.aria-selected]="Panel === 'Test Run'" (click)="SwitchDrawerPanel('Test Run')">Test Run</button>
+                    @if (StepID || PathID) {
+                      <button type="button" role="tab" [attr.aria-selected]="Panel === 'Inspector'" (click)="SwitchDrawerPanel('Inspector')">{{ StepID ? 'Step' : 'Path' }}</button>
+                    }
+                  </div>
+                }
+                <span class="ws-spacer"></span>
+                <button mjButton variant="icon" [attr.aria-label]="Panel === 'Test Run' ? 'Close preview' : 'Close inspector'" (click)="CloseDrawer()"><i class="fa-solid fa-xmark"></i></button>
+              </div>
+              @switch (Panel) {
+                @case ('Test Run') {
+                  <section class="ws-preview-panel">
+                    <div class="ws-sim-bar">
+                      <span class="ws-sim-pill" role="status">
+                        <i class="fa-solid fa-shield-halved" aria-hidden="true"></i>
+                        {{ SimulatedStatusText }}
+                      </span>
+                      <button type="button" class="ws-sim-info-btn"
+                        aria-label="Simulation details"
+                        [attr.aria-expanded]="PreviewInfoOpen"
+                        title="Preview simulates changes and sends nothing outside MJ."
+                        (click)="TogglePreviewInfo()">
+                        <i class="fa-solid fa-circle-question" aria-hidden="true"></i>
+                      </button>
+                    </div>
+                    @if (PreviewInfoOpen) {
+                      <div class="ws-sim-popover" role="note">
+                        Preview simulates changes and sends nothing outside MJ. Approved data reads and AI calls may access external services and incur costs.
+                      </div>
+                    }
+                    <details class="ws-preview-input">
+                      <summary>Preview input</summary>
+                      <textarea aria-label="Preview input JSON" [(ngModel)]="Payload"></textarea>
+                      <button mjButton variant="secondary" size="sm" (click)="Preview()">Run Preview</button>
+                    </details>
+                    @if (PreviewResult; as result) {
+                      @if (result.Status === 'NeedsAIConsent') {
+                        <section class="ws-consent">
+                          @if (ReadOnly) {
+                            <p>AI steps require sample fixtures in read-only preview mode.</p>
+                          } @else if (result.EstimatedCostUSD == null) {
+                            <p>Unknown price — cannot auto-estimate. Use sample fixtures to continue.</p>
+                          } @else {
+                            <p>{{ result.UnpinnedAIStepIDs.length }} AI steps have no sample. Estimated cost ${{ result.EstimatedCostUSD.toFixed(4) }} using a conservative token count and the maximum output.</p>
+                            @if (result.BudgetCeilingUSD != null) { <p>Server limit per preview ${{ result.BudgetCeilingUSD }}.</p> }
+                          }
+                          <div class="ws-row">
+                            @if (!ReadOnly && result.EstimatedCostUSD != null) {
+                              <label>Budget (USD) <input type="number" min="0" [attr.max]="result.BudgetCeilingUSD" step="0.01" [(ngModel)]="Budget" /></label>
+                              <button mjButton variant="primary" size="sm" [disabled]="!(Budget > 0) || (result.BudgetCeilingUSD != null && Budget > result.BudgetCeilingUSD)" (click)="Consent()">Run with AI Budget</button>
+                            }
+                            <button mjButton variant="outline" size="sm" (click)="FixtureStep=result.UnpinnedAIStepIDs[0]">Use Sample Fixtures</button>
+                          </div>
+                          @if (FixtureStep) {
+                            <label>{{ draft.StepsByID[FixtureStep]?.Name || FixtureStep }} · Sample output JSON
+                              <textarea #sample [value]="'{}'"></textarea>
+                            </label>
+                            <button mjButton variant="secondary" size="sm" (click)="Sample(FixtureStep,sample.value)">Pin and continue</button>
+                          }
+                        </section>
+                      } @else if (result.Message) {
+                        <p class="ws-preview-summary">{{ result.Status }} · {{ result.Message }}</p>
+                      }
+                      @if (SelectedTraceNotReached) {
+                        <p class="ws-preview-summary" role="status">
+                          {{ draft.StepsByID[SelectedTraceStepID!]?.Name || SelectedTraceStepID }} was not reached in this preview.
+                        </p>
+                      }
+                      @if (result.Trace.length > 0) {
+                        <ol class="ws-trace">
+                          @for (trace of result.Trace; track $index) {
+                            <li class="ws-trace-item" [class.ws-trace-item--active]="SelectedTrace?.StepID === trace.StepID">
+                              <div class="ws-trace-row">
+                                <button type="button" class="ws-trace-step-btn" [disabled]="!draft.StepsByID[trace.StepID]" (click)="SelectTraceStep(trace.StepID)">
+                                  <span class="ws-trace-index">{{ $index + 1 }}</span>
+                                  <span class="ws-trace-name">{{ StepName(trace) }}</span>
+                                </button>
+                                <span class="ws-chip" [class.ws-good]="trace.Status === 'Completed'">{{ trace.Status }}</span>
+                                @if (trace.Result; as output) {
+                                  <button mjButton variant="outline" size="sm" (click)="Pin(trace.StepID,output)">{{ Badges[trace.StepID] === 'pinned' ? 'Pinned' : 'Pin Output' }}</button>
+                                }
+                              </div>
+                              @if (trace.Message) {
+                                <p class="ws-trace-msg">{{ trace.Message }}</p>
+                              }
+                              @if (SelectedTrace?.StepID === trace.StepID || result.Trace.length === 1) {
+                                @if (trace.ResolvedInputs; as inputs) {
+                                  <div class="ws-trace-detail">
+                                    <span class="ws-trace-detail-label">Would send to {{ StepName(trace) }} · Resolved inputs</span>
+                                    <pre>{{ JSON.stringify(inputs,null,2) }}</pre>
+                                  </div>
+                                }
+                                @if (trace.Result) {
+                                  <div class="ws-trace-detail">
+                                    <span class="ws-trace-detail-label">Simulated output</span>
+                                    <pre>{{ JSON.stringify(trace.Result,null,2) }}</pre>
+                                  </div>
+                                }
+                              }
+                              @if (trace.Kind === 'Human' && trace.Status === 'NeedsInput') {
+                                <div class="ws-trace-human">
+                                  <label>Simulated answer (JSON)<textarea #answer>{{ '{"approved":true}' }}</textarea></label>
+                                  <button mjButton variant="outline" size="sm" (click)="Sample(trace.StepID,answer.value,true)">Submit simulated answer</button>
+                                </div>
+                              }
+                            </li>
+                          }
+                        </ol>
+                      }
+                      @if (result.Status === 'Paused') {
+                        <div class="ws-preview-foot">
+                          <button mjButton variant="primary" size="sm" (click)="Next()">Next step</button>
+                        </div>
+                      }
+                    }
+                  </section>
+                }
+                @case ('Inspector') { <div #widget [attr.inert]="Busy || Conflict || Approval ? '' : null"></div> }
+                @case ('Governance') {
+                  <p>{{ Governance }}</p>
+                  <p>Isolation · {{ draft.Agent.Isolation || 'Default' }}</p>
+                  <p>Model selection · {{ draft.Agent.ModelSelectionMode || 'Agent Type' }}</p>
+                  <p>Run budget · {{ draft.Agent.MaxCostPerRun ?? 'Inherited' }}</p>
+                  @if (Version?.AgentID && RecordOpenRequested.observed) {
+                    <button mjButton variant="outline" (click)="RecordOpenRequested.emit({EntityName:'MJ: AI Agents',RecordID:Version!.AgentID!})">Open published workflow</button>
+                  }
+                }
+                @case ('Diagnostics') {
+                  @for (issue of Diagnostics; track $index) { <p>{{ issue.Severity }} · {{ issue.Message }}</p> }
+                  @empty { <p>No structural issues found.</p> }
+                }
+                @case ('Raw Draft JSON') { <pre>{{ JSON.stringify(draft,null,2) }}</pre> }
+                @case ('Version Diff') {
+                  @for (change of Diff; track $index) { <p>{{ DescribeChange(change,draft) }}</p> }
+                  @empty { <p>No changes since opening this version.</p> }
+                }
+              }
+            </aside>
+          }
+        </as-split-area>
+      </as-split>
+      @if (Approval; as review) {
+        <aside class="ws-review" role="dialog" aria-label="Review publication">
+          <h3>Review publication</h3>
+          <p>{{ draft.Agent.Name }} · {{ draft.Agent.Status === 'Active' ? 'Active after publishing' : 'Paused after publishing' }}</p>
+          @if (review.Drift.length) {
+            <p class="ws-error">The live workflow changed. Review these changes before publishing.</p>
+            @for (change of review.Drift; track $index) { <p>{{ DescribeChange(change,draft) }}</p> }
+          }
+          @for (issue of review.Diagnostics; track $index) { <p class="ws-notice" [class.ws-error]="issue.Severity === 'error'">{{ issue.Message }}</p> }
+          @for (warning of review.AgentDiff?.Warnings; track $index) { <p>{{ warning }}</p> }
+          <ul>
+            @for (change of review.Diff; track $index) { <li>{{ DescribeChange(change,draft) }}</li> }
+            @empty { <li>No workflow changes.</li> }
+          </ul>
+          @if (RebaseConflicts; as conflicts) {
+            @if (conflicts.length) {
+              <h4>Conflicting changes ({{ conflicts.length }})</h4>
+              <ul>@for (field of conflicts; track field) { <li>{{ DescribeConflict(field,review,draft) }}</li> }</ul>
+              <p>Choose which values to keep for these conflicts. Rebase saves a new draft. Review it before publishing.</p>
+            } @else {
+              <p>No conflicts. Save the merged changes as a new draft and review it before publishing.</p>
+            }
+          }
+          <div class="ws-row">
+            @if (NeedsRebase) {
+              @if (!RebaseConflicts) {
+                <button mjButton variant="primary" [disabled]="!!Busy" (click)="Rebase()">Rebase onto Live</button>
+              } @else if (RebaseConflicts.length) {
+                <button mjButton variant="primary" [disabled]="!!Busy" (click)="Rebase('keep-draft')">Rebase and keep draft values</button>
+                <button mjButton variant="secondary" [disabled]="!!Busy" (click)="Rebase('take-live')">Rebase and take live values</button>
+              } @else {
+                <button mjButton variant="primary" [disabled]="!!Busy" (click)="Rebase()">Confirm Rebase</button>
+              }
+            } @else {
+              <button mjButton variant="primary" [disabled]="!review.CanPublish || !!Busy" (click)="Publish()">Confirm Publish</button>
+            }
+            <button mjButton variant="flat" [disabled]="!!Busy" (click)="Approval = null">Cancel</button>
+          </div>
+        </aside>
+      }
+    </div>
+  }
+</div>

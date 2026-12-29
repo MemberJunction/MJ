@@ -3,6 +3,7 @@ import fs from 'fs-extra';
 import path from 'path';
 import chokidar, { type FSWatcher } from 'chokidar';
 import { BaseEntity, Metadata } from '@memberjunction/core';
+import { RunAsMetadataPush } from '@memberjunction/core-entities-server';
 import { SyncEngine, RecordData, SyncResolutionCollector } from '../lib/sync-engine';
 import { OptionalEnvMissingError, OptionalEnvSkipMessage } from '../lib/env-reference';
 import { EnvDisplayMask, MaskedError } from '../lib/env-display';
@@ -389,7 +390,8 @@ export class WatchService {
     const errorTextMask = EnvDisplayMask.ForVariables(this.syncEngine.ResolvedEnvVariables);
     let saved: boolean;
     try {
-      saved = await entity.Save();
+      // A watch-mode push is a metadata push too (seeded content under D55).
+      saved = await RunAsMetadataPush(() => entity.Save());
     } catch (saveError) {
       throw MaskedError(saveError, errorTextMask);
     }

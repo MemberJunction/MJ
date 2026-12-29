@@ -9,11 +9,12 @@
  * or Uncategorized shows the dashboards whose effective category it is.
  */
 import type { MJDashboardCategoryEntity, MJDashboardEntity } from '@memberjunction/core-entities';
+import { IsEntityBoundDashboard } from '@memberjunction/dashboards-core';
 import { FilterByUUIDs, IndexByUUID, NormalizeUUID, UUIDsEqual } from '@memberjunction/global';
 import type { MJLeftNavItem, MJLeftNavSection } from '@memberjunction/ng-ui-components';
 
 /** The Library filters, in rail order. */
-export const DASHBOARD_LIBRARY_FILTERS = ['all', 'mine', 'shared', 'favorites', 'recent'] as const;
+export const DASHBOARD_LIBRARY_FILTERS = ['all', 'mine', 'shared', 'favorites', 'recent', 'record'] as const;
 
 /** A Library filter in the Library rail. */
 export type DashboardLibraryFilter = (typeof DASHBOARD_LIBRARY_FILTERS)[number];
@@ -57,6 +58,7 @@ const LIBRARY_ITEMS: Array<[DashboardLibraryFilter, string, string]> = [
   ['shared', 'Shared with me', 'fa-solid fa-inbox'],
   ['favorites', 'Favorites', 'fa-solid fa-star'],
   ['recent', 'Recently opened', 'fa-solid fa-clock-rotate-left'],
+  ['record', 'Record dashboards', 'fa-solid fa-id-card-clip'],
 ];
 
 /** The dashboards a Library filter keeps, in the order given. `recent` follows the recents order. */
@@ -65,17 +67,21 @@ export function FilterDashboardsForLibrary(
   filter: DashboardLibraryFilter,
   ctx: LibraryFilterContext
 ): MJDashboardEntity[] {
+  if (filter === 'record') {
+    return dashboards.filter(d => IsEntityBoundDashboard(d));
+  }
+  const standalone = dashboards.filter(d => !IsEntityBoundDashboard(d));
   switch (filter) {
     case 'mine':
-      return dashboards.filter(d => UUIDsEqual(d.UserID, ctx.CurrentUserId));
+      return standalone.filter(d => UUIDsEqual(d.UserID, ctx.CurrentUserId));
     case 'shared':
-      return dashboards.filter(d => !UUIDsEqual(d.UserID, ctx.CurrentUserId));
+      return standalone.filter(d => !UUIDsEqual(d.UserID, ctx.CurrentUserId));
     case 'favorites':
-      return FilterByUUIDs(dashboards, ctx.FavoriteIds);
+      return FilterByUUIDs(standalone, ctx.FavoriteIds);
     case 'recent':
-      return pickInOrder(dashboards, ctx.RecentIds);
+      return pickInOrder(standalone, ctx.RecentIds);
     default:
-      return dashboards;
+      return standalone;
   }
 }
 
@@ -106,7 +112,7 @@ export function CountLibraryDashboards(
 ): Record<DashboardLibraryFilter, number> {
   const browsable = dashboards.filter(IsBrowsableDashboard);
   const count = (filter: DashboardLibraryFilter): number => FilterDashboardsForLibrary(browsable, filter, ctx).length;
-  return { all: count('all'), mine: count('mine'), shared: count('shared'), favorites: count('favorites'), recent: count('recent') };
+  return { all: count('all'), mine: count('mine'), shared: count('shared'), favorites: count('favorites'), recent: count('recent'), record: count('record') };
 }
 
 /**
@@ -195,7 +201,10 @@ export function VisibleLibraryDashboards(
 ): MJDashboardEntity[] {
   const ordered = OrderLibraryDashboards(dashboards, ctx);
   if (location.CategoryId === UNCATEGORIZED_CATEGORY_ID) {
-    return ordered.filter(d => !EffectiveCategoryId(d, effectiveCategoryMap));
+    return ordered.filter(d => !IsEntityBoundDashboard(d) && !EffectiveCategoryId(d, effectiveCategoryMap));
+  }
+  if (IsCategoryFolderLocation(location)) {
+    return ordered.filter(d => !IsEntityBoundDashboard(d));
   }
   return FilterDashboardsForLibrary(ordered, location.Filter, ctx);
 }
@@ -215,6 +224,7 @@ const LIBRARY_EMPTY_STATES: Record<DashboardLibraryFilter, LibraryEmptyStateText
   shared: { Icon: 'fa-solid fa-inbox', Title: 'Nothing shared with you yet', Message: 'Dashboards other people share with you appear here.', Welcome: false },
   favorites: { Icon: 'fa-solid fa-star', Title: 'No favorites yet', Message: 'Star a dashboard to keep it here.', Welcome: false },
   recent: { Icon: 'fa-solid fa-clock-rotate-left', Title: 'Nothing opened yet', Message: 'Open a dashboard and it appears here.', Welcome: false },
+  record: { Icon: 'fa-solid fa-id-card-clip', Title: 'No record dashboards yet', Message: 'Bind a dashboard to an entity in Properties to use it inside record rows and forms.', Welcome: false },
 };
 
 const UNCATEGORIZED_EMPTY_STATE: LibraryEmptyStateText = {
@@ -241,7 +251,7 @@ export function CountDashboardsByCategory(
   const byCategory = new Map<string, number>();
   const categoriesByID = IndexByUUID(categories);
   let uncategorized = 0;
-  for (const dashboard of dashboards.filter(IsBrowsableDashboard)) {
+  for (const dashboard of dashboards.filter(d => IsBrowsableDashboard(d) && !IsEntityBoundDashboard(d))) {
     const categoryId = EffectiveCategoryId(dashboard, effectiveCategoryMap);
     if (!categoryId) {
       uncategorized++;

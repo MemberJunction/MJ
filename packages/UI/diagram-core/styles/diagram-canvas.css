@@ -1,0 +1,777 @@
+/* ==========================================================================
+   MemberJunction Diagram Core — L1 Framework-Agnostic Lucidchart/Visio Canvas
+   100% Semantic MJ Design Tokens (zero hardcoded colors, light + dark native)
+   ========================================================================== */
+
+.mj-diagram-root {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    width: 100%;
+    height: 100%;
+    min-width: 0;
+    min-height: 360px;
+    background: var(--mj-bg-canvas);
+    color: var(--mj-text-primary);
+    border: 1px solid var(--mj-border-default);
+    border-radius: var(--mj-radius-md);
+    overflow: hidden;
+    font-family: var(--mj-font-family);
+    user-select: none;
+    box-sizing: border-box;
+}
+
+.mj-diagram-root *,
+.mj-diagram-root *::before,
+.mj-diagram-root *::after {
+    box-sizing: border-box;
+}
+
+.mj-diagram-root [hidden] {
+    display: none !important;
+}
+
+.mj-diagram-body {
+    position: relative;
+    display: flex;
+    flex: 1 1 auto;
+    min-width: 0;
+    min-height: 0;
+    overflow: hidden;
+}
+
+/* ── Stencil Palette Sidebar ──────────────────────────────────────────────── */
+
+.mj-diagram-palette {
+    width: 176px;
+    flex-shrink: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    padding: 10px 8px;
+    background: var(--mj-bg-surface);
+    border-right: 1px solid var(--mj-border-default);
+    overflow-y: auto;
+    z-index: 12;
+}
+
+.mj-diagram-palette-heading {
+    font-size: 11px;
+    font-weight: var(--mj-font-semibold);
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+    color: var(--mj-text-muted);
+    padding: 2px 6px 4px;
+}
+
+.mj-diagram-palette-item {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    width: 100%;
+    min-height: 36px;
+    padding: 6px 8px;
+    border: 1px solid var(--mj-border-subtle);
+    border-radius: var(--mj-radius-sm);
+    background: var(--mj-bg-surface-card);
+    color: var(--mj-text-primary);
+    font-size: 12px;
+    font-weight: var(--mj-font-medium);
+    cursor: grab;
+    text-align: left;
+    transition: background-color var(--mj-transition-fast), border-color var(--mj-transition-fast);
+}
+
+.mj-diagram-palette-item:hover {
+    background: var(--mj-bg-surface-hover);
+    border-color: var(--mj-border-strong);
+}
+
+.mj-diagram-palette-item:active {
+    cursor: grabbing;
+}
+
+.mj-diagram-palette-item:focus-visible {
+    outline: var(--mj-ring-width, 2px) solid var(--mj-focus-ring-color, var(--mj-brand-primary));
+    outline-offset: var(--mj-ring-offset, 2px);
+}
+
+.mj-diagram-palette-glyph {
+    width: 24px;
+    height: 18px;
+    flex-shrink: 0;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    color: var(--mj-brand-primary);
+}
+
+/* ── Floating Canvas Toolbar ──────────────────────────────────────────────── */
+
+.mj-diagram-toolbar {
+    position: absolute;
+    top: 12px;
+    left: 50%;
+    transform: translateX(-50%);
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 2px;
+    max-width: calc(100% - 24px);
+    padding: 4px 8px;
+    background: color-mix(in srgb, var(--mj-bg-surface-elevated) 94%, transparent);
+    backdrop-filter: blur(8px);
+    border: 1px solid var(--mj-border-default);
+    border-radius: var(--mj-radius-md);
+    box-shadow: var(--mj-shadow-md);
+    z-index: 20;
+}
+
+.mj-diagram-toolbar-group {
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+}
+
+.mj-diagram-toolbar-divider {
+    width: 1px;
+    height: 20px;
+    background: var(--mj-border-default);
+    margin: 0 4px;
+}
+
+.mj-diagram-tool-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 4px;
+    min-width: 30px;
+    min-height: 30px;
+    padding: 0 7px;
+    border: none;
+    border-radius: var(--mj-radius-sm);
+    background: transparent;
+    color: var(--mj-text-secondary);
+    font-size: 12px;
+    font-weight: var(--mj-font-medium);
+    cursor: pointer;
+    transition: background-color var(--mj-transition-fast), color var(--mj-transition-fast);
+}
+
+.mj-diagram-tool-btn:hover:not(:disabled) {
+    background: var(--mj-bg-surface-hover);
+    color: var(--mj-text-primary);
+}
+
+.mj-diagram-tool-btn:disabled {
+    opacity: 0.42;
+    cursor: not-allowed;
+}
+
+.mj-diagram-tool-btn--active {
+    background: color-mix(in srgb, var(--mj-brand-primary) 15%, transparent);
+    color: var(--mj-brand-primary);
+}
+
+.mj-diagram-tool-btn:focus-visible {
+    outline: var(--mj-ring-width, 2px) solid var(--mj-focus-ring-color, var(--mj-brand-primary));
+    outline-offset: var(--mj-ring-offset, 2px);
+}
+
+.mj-diagram-zoom-label {
+    min-width: 42px;
+    text-align: center;
+    font-family: var(--mj-font-family-mono);
+    font-size: 11px;
+    font-weight: var(--mj-font-medium);
+    color: var(--mj-text-muted);
+}
+
+/* ── Interactive Viewport Stage ───────────────────────────────────────────── */
+
+.mj-diagram-stage {
+    position: relative;
+    flex: 1 1 auto;
+    min-width: 0;
+    min-height: 0;
+    overflow: hidden;
+    background-color: var(--mj-bg-surface);
+    touch-action: none;
+    cursor: default;
+}
+
+.mj-diagram-stage:focus-visible {
+    outline: var(--mj-ring-width, 2px) solid var(--mj-focus-ring-color, var(--mj-brand-primary));
+    outline-offset: -2px;
+}
+
+.mj-diagram-stage--grid {
+    background-image: radial-gradient(circle, var(--mj-border-strong) 1.1px, transparent 1.1px);
+    background-size: var(--mj-diagram-grid-size, 20px) var(--mj-diagram-grid-size, 20px);
+    background-position: var(--mj-diagram-grid-x, 0px) var(--mj-diagram-grid-y, 0px);
+}
+
+.mj-diagram-stage--pan {
+    cursor: grab;
+}
+
+.mj-diagram-stage--panning {
+    cursor: grabbing;
+}
+
+.mj-diagram-stage--connecting {
+    cursor: crosshair;
+}
+
+.mj-diagram-world {
+    position: absolute;
+    top: 0;
+    left: 0;
+    transform-origin: 0 0;
+    will-change: transform;
+}
+
+/* ── Groups & Swimlanes ───────────────────────────────────────────────────── */
+
+.mj-diagram-groups-layer {
+    position: absolute;
+    top: 0;
+    left: 0;
+    pointer-events: none;
+}
+
+.mj-diagram-group {
+    position: absolute;
+    border-radius: var(--mj-radius-lg);
+    background: color-mix(in srgb, var(--mj-bg-surface-card) 82%, transparent);
+    border: 1.5px solid var(--mj-border-strong);
+    pointer-events: auto;
+    transition: border-color var(--mj-transition-fast), box-shadow var(--mj-transition-fast);
+}
+
+.mj-diagram-group--group {
+    border-style: dashed;
+}
+
+.mj-diagram-group--swimlane {
+    border-style: solid;
+    background: color-mix(in srgb, var(--mj-diagram-group-accent, var(--mj-brand-primary)) 4%, var(--mj-bg-surface-card));
+}
+
+.mj-diagram-group--selected {
+    border-color: var(--mj-brand-primary);
+    box-shadow: 0 0 0 2px color-mix(in srgb, var(--mj-brand-primary) 22%, transparent);
+}
+
+.mj-diagram-group-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 8px 14px;
+    border-bottom: 1px solid var(--mj-border-default);
+    border-radius: var(--mj-radius-lg) var(--mj-radius-lg) 0 0;
+    background: color-mix(in srgb, var(--mj-diagram-group-accent, var(--mj-brand-primary)) 10%, var(--mj-bg-surface-card));
+    cursor: move;
+}
+
+.mj-diagram-group-title {
+    font-size: 12px;
+    font-weight: var(--mj-font-semibold);
+    color: var(--mj-text-primary);
+    letter-spacing: 0.01em;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.mj-diagram-group-subtitle {
+    font-size: 11px;
+    color: var(--mj-text-muted);
+    white-space: nowrap;
+}
+
+/* ── SVG Edge & Snap Guide Layer ──────────────────────────────────────────── */
+
+.mj-diagram-edges-svg {
+    position: absolute;
+    top: 0;
+    left: 0;
+    overflow: visible;
+    pointer-events: none;
+    z-index: 4;
+}
+
+.mj-diagram-edge-hit {
+    fill: none;
+    stroke: transparent;
+    stroke-width: 14;
+    pointer-events: stroke;
+    cursor: pointer;
+}
+
+.mj-diagram-edge-path {
+    fill: none;
+    stroke: var(--mj-diagram-edge-color, var(--mj-text-muted));
+    stroke-width: var(--mj-diagram-edge-width, 2px);
+    stroke-linecap: round;
+    stroke-linejoin: round;
+    pointer-events: none;
+    transition: stroke var(--mj-transition-fast), stroke-width var(--mj-transition-fast);
+}
+
+.mj-diagram-edge-group:hover .mj-diagram-edge-path {
+    stroke: var(--mj-brand-primary);
+    stroke-width: calc(var(--mj-diagram-edge-width, 2px) + 1px);
+}
+
+.mj-diagram-edge-group--selected .mj-diagram-edge-path {
+    stroke: var(--mj-brand-primary);
+    stroke-width: max(3px, var(--mj-diagram-edge-width, 2px));
+}
+
+.mj-diagram-edge-path--dashed {
+    stroke-dasharray: 7 4;
+}
+
+.mj-diagram-edge-path--dotted {
+    stroke-dasharray: 2.5 3.5;
+}
+
+.mj-diagram-edge-path--animated {
+    stroke-dasharray: 12 8;
+    animation: mj-diagram-edge-flow 0.7s linear infinite;
+}
+
+@keyframes mj-diagram-edge-flow {
+    to {
+        stroke-dashoffset: -20;
+    }
+}
+
+.mj-diagram-edge-preview {
+    fill: none;
+    stroke: var(--mj-brand-primary);
+    stroke-width: 2;
+    stroke-dasharray: 6 4;
+    pointer-events: none;
+}
+
+.mj-diagram-snap-guide {
+    stroke: var(--mj-brand-primary);
+    stroke-width: 1;
+    stroke-dasharray: 4 3;
+    pointer-events: none;
+}
+
+/* ── Edge Label Pills ─────────────────────────────────────────────────────── */
+
+.mj-diagram-edge-labels {
+    position: absolute;
+    top: 0;
+    left: 0;
+    pointer-events: none;
+    z-index: 7;
+}
+
+.mj-diagram-edge-label {
+    position: absolute;
+    transform: translate(-50%, -50%);
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 4px 11px;
+    border-radius: var(--mj-radius-pill);
+    background: var(--mj-bg-surface);
+    border: 1.5px solid var(--mj-border-strong);
+    color: var(--mj-text-primary);
+    font-size: 11.5px;
+    font-weight: var(--mj-font-medium);
+    line-height: 1.25;
+    white-space: nowrap;
+    box-shadow: var(--mj-shadow-sm);
+    pointer-events: auto;
+    cursor: pointer;
+}
+
+.mj-diagram-edge-label--selected {
+    border-color: var(--mj-brand-primary);
+    background: color-mix(in srgb, var(--mj-brand-primary) 10%, var(--mj-bg-surface));
+    color: var(--mj-brand-primary);
+}
+
+/* ── Nodes & Stencil Shapes ───────────────────────────────────────────────── */
+
+.mj-diagram-nodes-layer {
+    position: absolute;
+    top: 0;
+    left: 0;
+    z-index: 6;
+}
+
+.mj-diagram-node {
+    position: absolute;
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    color: var(--mj-text-primary);
+    cursor: move;
+    outline: none;
+    transition: box-shadow var(--mj-transition-fast), border-color var(--mj-transition-fast);
+}
+
+.mj-diagram-node:focus-visible {
+    outline: var(--mj-ring-width, 2px) solid var(--mj-focus-ring-color, var(--mj-brand-primary));
+    outline-offset: 3px;
+    border-radius: var(--mj-radius-md);
+}
+
+.mj-diagram-node--locked {
+    cursor: default;
+}
+
+.mj-diagram-node--connect-source {
+    box-shadow: 0 0 0 3px color-mix(in srgb, var(--mj-status-info) 38%, transparent);
+    border-radius: var(--mj-radius-md);
+}
+
+/* Process card stencil */
+.mj-diagram-stencil-process {
+    width: 100%;
+    height: 100%;
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    gap: 4px;
+    padding: 12px 14px 12px 18px;
+    background: var(--mj-bg-surface);
+    border: 1.5px solid var(--mj-border-default);
+    border-left: 4px solid var(--mj-diagram-accent, var(--mj-brand-primary));
+    border-radius: var(--mj-radius-md);
+    box-shadow: var(--mj-shadow-sm);
+}
+
+.mj-diagram-node--selected .mj-diagram-stencil-process,
+.mj-diagram-node--selected .mj-diagram-stencil-start-end {
+    border-color: var(--mj-brand-primary);
+    box-shadow: 0 0 0 3px color-mix(in srgb, var(--mj-brand-primary) 20%, transparent), var(--mj-shadow-md);
+}
+
+/* Start/End terminal pill stencil */
+.mj-diagram-stencil-start-end {
+    width: 100%;
+    height: 100%;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 2px;
+    padding: 10px 22px;
+    background: color-mix(in srgb, var(--mj-diagram-accent, var(--mj-status-success)) 10%, var(--mj-bg-surface));
+    border: 2px solid var(--mj-diagram-accent, var(--mj-status-success));
+    border-radius: var(--mj-radius-pill);
+    box-shadow: var(--mj-shadow-sm);
+    text-align: center;
+}
+
+/* SVG-backed stencils: Decision Diamond, Database Cylinder, Note */
+.mj-diagram-stencil-svg-wrap {
+    position: relative;
+    width: 100%;
+    height: 100%;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+}
+
+.mj-diagram-stencil-bg {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    overflow: visible;
+    pointer-events: none;
+}
+
+.mj-diagram-stencil-shape-fill {
+    fill: var(--mj-bg-surface);
+    stroke: var(--mj-diagram-accent, var(--mj-border-strong));
+    stroke-width: 1.8;
+    filter: drop-shadow(0 1px 2px rgba(0, 0, 0, 0.06));
+}
+
+.mj-diagram-stencil-shape-fill--note {
+    fill: color-mix(in srgb, var(--mj-status-warning) 10%, var(--mj-bg-surface));
+    stroke: var(--mj-status-warning-border);
+}
+
+.mj-diagram-node--selected .mj-diagram-stencil-shape-fill {
+    stroke: var(--mj-brand-primary);
+    stroke-width: 2.5;
+}
+
+.mj-diagram-stencil-content {
+    position: relative;
+    z-index: 1;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    text-align: center;
+    padding: 10px 18px;
+    max-width: 100%;
+    pointer-events: none;
+}
+
+.mj-diagram-stencil-content--database {
+    padding-top: 22px;
+}
+
+.mj-diagram-stencil-content--note {
+    align-items: flex-start;
+    text-align: left;
+    width: 100%;
+    padding: 12px 22px 12px 14px;
+}
+
+.mj-diagram-node-header {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+}
+
+.mj-diagram-node-title {
+    font-size: 13px;
+    font-weight: var(--mj-font-semibold);
+    color: var(--mj-text-primary);
+    line-height: 1.25;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.mj-diagram-node-subtitle {
+    font-size: 11px;
+    color: var(--mj-text-secondary);
+    line-height: 1.3;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.mj-diagram-node-badges {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px;
+    margin-top: 4px;
+}
+
+.mj-diagram-badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    padding: 1px 7px;
+    border-radius: var(--mj-radius-pill);
+    font-size: 10px;
+    font-weight: var(--mj-font-medium);
+    background: var(--mj-bg-surface-sunken);
+    color: var(--mj-text-secondary);
+    border: 1px solid var(--mj-border-subtle);
+}
+
+.mj-diagram-badge--success {
+    background: var(--mj-status-success-bg);
+    color: var(--mj-status-success-text);
+    border-color: var(--mj-status-success-border);
+}
+
+.mj-diagram-badge--warning {
+    background: var(--mj-status-warning-bg);
+    color: var(--mj-status-warning-text);
+    border-color: var(--mj-status-warning-border);
+}
+
+.mj-diagram-badge--error {
+    background: var(--mj-status-error-bg);
+    color: var(--mj-status-error-text);
+    border-color: var(--mj-status-error-border);
+}
+
+.mj-diagram-badge--info {
+    background: var(--mj-status-info-bg);
+    color: var(--mj-status-info-text);
+    border-color: var(--mj-status-info-border);
+}
+
+.mj-diagram-badge--brand {
+    background: color-mix(in srgb, var(--mj-brand-primary) 12%, var(--mj-bg-surface));
+    color: var(--mj-brand-primary);
+    border-color: color-mix(in srgb, var(--mj-brand-primary) 35%, transparent);
+}
+
+/* Status accents on nodes */
+.mj-diagram-node--status-success .mj-diagram-stencil-process {
+    border-left-color: var(--mj-status-success);
+}
+
+.mj-diagram-node--status-warning .mj-diagram-stencil-process {
+    border-left-color: var(--mj-status-warning);
+}
+
+.mj-diagram-node--status-error .mj-diagram-stencil-process {
+    border-left-color: var(--mj-status-error);
+}
+
+.mj-diagram-node--status-running .mj-diagram-stencil-process {
+    border-color: var(--mj-status-info);
+    box-shadow: 0 0 0 3px color-mix(in srgb, var(--mj-status-info) 22%, transparent);
+}
+
+.mj-diagram-node--status-disabled {
+    opacity: 0.58;
+}
+
+/* ── Connection Ports ─────────────────────────────────────────────────────── */
+
+.mj-diagram-port {
+    position: absolute;
+    width: 12px;
+    height: 12px;
+    margin-left: -6px;
+    margin-top: -6px;
+    border-radius: var(--mj-radius-pill);
+    background: var(--mj-bg-surface);
+    border: 2px solid var(--mj-border-strong);
+    cursor: crosshair;
+    z-index: 9;
+    opacity: 0.72;
+    transition: transform var(--mj-transition-fast), border-color var(--mj-transition-fast), background-color var(--mj-transition-fast), opacity var(--mj-transition-fast);
+}
+
+.mj-diagram-node:hover .mj-diagram-port,
+.mj-diagram-node--selected .mj-diagram-port,
+.mj-diagram-stage--connecting .mj-diagram-port {
+    opacity: 1;
+}
+
+.mj-diagram-port:hover,
+.mj-diagram-port--active {
+    transform: scale(1.3);
+    border-color: var(--mj-brand-primary);
+    background: var(--mj-brand-primary);
+}
+
+.mj-diagram-port--disabled {
+    pointer-events: none;
+    opacity: 0.25;
+}
+
+/* ── Marquee Rubber-Band Selection ────────────────────────────────────────── */
+
+.mj-diagram-marquee {
+    position: absolute;
+    background: color-mix(in srgb, var(--mj-brand-primary) 10%, transparent);
+    border: 1.5px dashed var(--mj-brand-primary);
+    border-radius: 2px;
+    pointer-events: none;
+    z-index: 15;
+}
+
+/* ── Minimap ──────────────────────────────────────────────────────────────── */
+
+.mj-diagram-minimap {
+    position: absolute;
+    right: 12px;
+    bottom: 12px;
+    width: 172px;
+    height: 118px;
+    background: color-mix(in srgb, var(--mj-bg-surface) 94%, transparent);
+    border: 1px solid var(--mj-border-default);
+    border-radius: var(--mj-radius-md);
+    box-shadow: var(--mj-shadow-sm);
+    overflow: hidden;
+    z-index: 16;
+    cursor: pointer;
+}
+
+.mj-diagram-minimap-svg {
+    width: 100%;
+    height: 100%;
+    display: block;
+}
+
+.mj-diagram-minimap-group {
+    fill: color-mix(in srgb, var(--mj-border-strong) 32%, transparent);
+    stroke: var(--mj-border-strong);
+    stroke-width: 1;
+}
+
+.mj-diagram-minimap-node {
+    fill: var(--mj-border-strong);
+    stroke: var(--mj-text-muted);
+    stroke-width: 0.75;
+}
+
+.mj-diagram-minimap-node--selected {
+    fill: var(--mj-brand-primary);
+    stroke: var(--mj-brand-primary);
+}
+
+.mj-diagram-minimap-viewport {
+    fill: color-mix(in srgb, var(--mj-brand-primary) 10%, transparent);
+    stroke: var(--mj-brand-primary);
+    stroke-width: 1.5;
+}
+
+/* ── Status Bar ───────────────────────────────────────────────────────────── */
+
+.mj-diagram-statusbar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 5px 12px;
+    background: var(--mj-bg-surface);
+    border-top: 1px solid var(--mj-border-default);
+    font-size: 11px;
+    color: var(--mj-text-muted);
+    z-index: 12;
+}
+
+.mj-diagram-statusbar-group {
+    display: inline-flex;
+    align-items: center;
+    gap: 12px;
+}
+
+.mj-diagram-statusbar-hint {
+    color: var(--mj-brand-primary);
+    font-weight: var(--mj-font-medium);
+}
+
+/* ── Screen-reader live region utility ────────────────────────────────────── */
+
+.mj-diagram-sr-only {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    padding: 0;
+    margin: -1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+    border: 0;
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .mj-diagram-edge-path--animated {
+        animation: none;
+    }
+
+    .mj-diagram-node,
+    .mj-diagram-port,
+    .mj-diagram-tool-btn,
+    .mj-diagram-palette-item,
+    .mj-diagram-edge-path {
+        transition: none;
+    }
+}

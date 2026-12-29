@@ -59,7 +59,7 @@ Requires the Events schema from `/SQL Scripts/demo/`:
 ### 1. Install Database Schema
 
 ```bash
-cd /Users/amith/Dropbox/develop/Mac/MJ/SQL\ Scripts/demo
+cd <repo-root>/SQL\ Scripts/demo
 # Run these in order:
 sqlcmd -S your-server -d your-db -i "CRM Schema 1.sql"
 sqlcmd -S your-server -d your-db -i "Events Schema - Abstract Submission Management.sql"
@@ -70,7 +70,7 @@ Or use your preferred SQL client to execute the schema files.
 ### 2. Run CodeGen
 
 ```bash
-cd /Users/amith/Dropbox/develop/Mac/MJ
+cd <repo-root>
 npm run codegen
 ```
 
@@ -83,7 +83,7 @@ This generates strongly-typed entity classes for:
 ### 3. Sync Metadata to Database
 
 ```bash
-cd /Users/amith/Dropbox/develop/Mac/MJ/Demos/EventAbstractSubmission/metadata
+cd <repo-root>/Demos/EventAbstractSubmission/metadata
 npx mj-sync push
 ```
 

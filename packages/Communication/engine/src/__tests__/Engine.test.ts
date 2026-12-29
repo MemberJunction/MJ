@@ -19,6 +19,7 @@ const { mockProviderInstance, mockClassFactory } = vi.hoisted(() => {
 });
 
 vi.mock('@memberjunction/global', () => ({
+    UUIDSet: class UUIDSetMock extends Set<string> {},
     MJGlobal: {
         Instance: {
             ClassFactory: mockClassFactory,
@@ -190,6 +191,9 @@ vi.mock('@memberjunction/communication-types', () => {
     }
 
     return {
+        BaseCommunicationPrincipal: class {},
+        BaseCommunicationSender: class {},
+        BaseComplianceRule: class {},
         BaseCommunicationProvider: class {
             SendSingleMessage = vi.fn();
             CreateDraft = vi.fn();
@@ -210,6 +214,7 @@ vi.mock('@memberjunction/communication-types', () => {
 import { CommunicationEngine } from '../Engine';
 import { ProcessedMessageServer } from '../BaseProvider';
 import { TemplateEngineServer } from '@memberjunction/templates';
+import { LogError } from '@memberjunction/core';
 
 describe('CommunicationEngine', () => {
     let engine: CommunicationEngine;
@@ -375,7 +380,7 @@ describe('CommunicationEngine', () => {
             ).rejects.toThrow('Failed to start communication run');
         });
 
-        it('should throw when EndRun fails', async () => {
+        it('should log an error and preserve results when EndRun fails', async () => {
             const mockRun = { ID: 'run-1' };
             vi.spyOn((engine as unknown as { base: object }).base as never, 'StartRun' as never).mockResolvedValue(mockRun as never);
             vi.spyOn((engine as unknown as { base: object }).base as never, 'EndRun' as never).mockResolvedValue(false as never);
@@ -385,9 +390,11 @@ describe('CommunicationEngine', () => {
                 Message: {} as never,
             });
 
-            await expect(
-                engine.SendMessages('P', 'T', {} as never, [{ To: 'a@test.com', ContextData: null }] as never)
-            ).rejects.toThrow('Failed to end communication run');
+            const results = await engine.SendMessages('P', 'T', {} as never, [{ To: 'a@test.com', ContextData: null }] as never);
+
+            expect(results).toHaveLength(1);
+            expect(results[0].Success).toBe(true);
+            expect(LogError).toHaveBeenCalledWith(expect.stringContaining('Failed to end communication run run-1'));
         });
     });
 
@@ -446,7 +453,7 @@ describe('CommunicationEngine', () => {
             expect(mockProvider.SendSingleMessage).not.toHaveBeenCalled();
         });
 
-        it('should throw when message processing fails', async () => {
+        it('should return failure result when message processing fails', async () => {
             const mockProvider = { constructor: { name: 'TestProvider' } };
             vi.spyOn(engine, 'GetProvider').mockReturnValue(mockProvider as never);
 
@@ -466,9 +473,10 @@ describe('CommunicationEngine', () => {
                 Message: 'Template render error',
             });
 
-            await expect(
-                engine.SendSingleMessage('P', 'T', { MessageType: null } as never)
-            ).rejects.toThrow('Failed to process message');
+            const result = await engine.SendSingleMessage('P', 'T', { MessageType: null } as never);
+
+            expect(result.Success).toBe(false);
+            expect(result.Error).toContain('Failed to process message: Template render error');
         });
 
         it('should throw when provider message type not found', async () => {
@@ -506,6 +514,64 @@ describe('CommunicationEngine', () => {
             await expect(
                 engine.SendSingleMessage('P', 'T', { MessageType: null } as never)
             ).rejects.toThrow('Provider P not found');
+        });
+
+        it('should invoke CheckComplianceGateBatch and block send when MJ_COMMS_COMPLIANCE_GATE=true', async () => {
+            const prevEnv = process.env.MJ_COMMS_COMPLIANCE_GATE;
+            process.env.MJ_COMMS_COMPLIANCE_GATE = 'true';
+            try {
+                const mockProvider = {
+                    constructor: { name: 'TestProvider' },
+                    SendSingleMessage: vi.fn().mockResolvedValue({ Success: true, Error: '' }),
+                };
+                vi.spyOn(engine, 'GetProvider').mockReturnValue(mockProvider as never);
+                const gateSpy = vi.spyOn(engine, 'CheckComplianceGateBatch').mockResolvedValue({
+                    Allowed: false,
+                    Reason: 'Hard Bounce',
+                    Detail: 'Suppressed address',
+                });
+
+                const pmt = { ID: 'pmt-1', Name: 'T', CommunicationProviderID: 'prov-1', CommunicationBaseMessageTypeID: 'chan-email' };
+                ((engine as unknown as { base: Record<string, unknown> }).base)['_Metadata'] = {
+                    Providers: [{ ID: 'prov-1', Name: 'P', SupportsSending: true, MessageTypes: [pmt] }],
+                    ProviderMessageTypes: [pmt],
+                    BaseMessageTypes: [{ ID: 'chan-email', Name: 'Email' }],
+                    EntityCommunicationMessageTypes: [],
+                    EntityCommunicationFields: [],
+                };
+
+                const blockedLog = {
+                    ID: 'log-1',
+                    Status: 'Pending',
+                    ErrorMessage: null as string | null,
+                    ComplianceDecision: null as string | null,
+                    Save: vi.fn().mockResolvedValue(true),
+                };
+                ((engine as unknown as { base: Record<string, unknown> }).base)['StartLog'] = vi.fn().mockResolvedValue(blockedLog);
+
+                const result = await engine.SendSingleMessage(
+                    'P',
+                    'T',
+                    { To: 'bounced@example.com', Subject: 'Hi', Body: 'Test', MessageType: null, ContextData: {} } as never,
+                );
+
+                expect(gateSpy).toHaveBeenCalledWith('chan-email', ['bounced@example.com'], 'Transactional', expect.anything());
+                expect(mockProvider.SendSingleMessage).not.toHaveBeenCalled();
+                expect(result.Success).toBe(false);
+                expect(result.Error).toContain('Suppressed address');
+                // The log says the gate blocked it, so it is not counted as a provider failure.
+                expect(JSON.parse(blockedLog.ComplianceDecision ?? 'null')).toEqual({
+                    Decision: 'Blocked',
+                    Reason: 'Hard Bounce',
+                    Detail: 'Suppressed address',
+                });
+            } finally {
+                if (prevEnv === undefined) {
+                    delete process.env.MJ_COMMS_COMPLIANCE_GATE;
+                } else {
+                    process.env.MJ_COMMS_COMPLIANCE_GATE = prevEnv;
+                }
+            }
         });
     });
 

@@ -102,6 +102,12 @@ shell's own `package.json`, the way MJExplorer declares `@angular/service-worker
 **vite root** (the shell), so a copy in the library's own `node_modules` is never consulted — which
 is why this fails at page load with a completely green build.
 
+`mj dev workspace doctor` also verifies **workspace globs**: it checks that the parent
+`pnpm-workspace.yaml` effectively selects every included member's packages and nested globs (and
+carries its negations), failing if a stale parent is missing newly added nested globs or retains a
+stale exclusion that drops required member packages. Equivalent positive globs (such as
+`MJ/packages/**`) are accepted.
+
 `mj dev workspace doctor` fails when a **member's** declared client package is not linked at the
 parent. A package declared by a repo that is not a workspace member is ignored (it can never be
 linked — that is what excluding it means), and the check skips entirely until `pnpm install` has
@@ -114,6 +120,19 @@ loads it (a missing export, or "No form is registered for …"). For every membe
 the `exports` root; `dist/` when none is declared) does not exist, and WARNS when a `src/` file is
 newer than everything in the output folder. Test files do not count. Rebuild with
 `pnpm --filter <package> run build` at the parent.
+
+### Explorer's prebundle exclude
+
+Explorer's Vite dev server pre-bundles dependencies into a cache, so a linked package rebuilt by
+`pnpm run watch` is served stale unless its scope is in `serve.options.prebundle.exclude` in the
+shell's `angular.json`. MJ commits `@memberjunction/*` there. On join, `mj dev workspace` adds the
+npm scopes of the packages the other members link (`@mj-biz-apps/*`, ...) to every enumerated app
+shell that already has that list, and records the additions in `.mj-dev-workspace.json`. `status`
+and `doctor` list them (doctor warns if one went missing, e.g. after a `git checkout` of the file),
+a re-join drops the scopes of members that left, and `clean` removes exactly the recorded entries,
+leaving the file as it was. Do not commit the change: CI's guards job (and `npm run check:guards`)
+fails any committed `angular.json` whose exclude holds anything but `@memberjunction/*`. An
+`angular.json` with comments is not edited; the command names it so you can add the scope by hand.
 
 ## Recovery
 
@@ -131,8 +150,9 @@ node MJ/packages/MJCLI/bin/run.js dev workspace clean
 ```
 
 Removes only the generated parent files (sentinel-verified — it refuses to delete a workspace it
-didn't generate unless you `--force`). Member repos are untouched and stay git-clean throughout;
-the workspace never commits anything to any repo.
+didn't generate unless you `--force`) and takes the recorded prebundle-exclude entries back out of
+the shell's `angular.json`. That file is the one member file the workspace edits; everything else in
+the member repos is untouched. The workspace never commits anything to any repo.
 
 ## Gotchas
 
@@ -143,3 +163,12 @@ the workspace never commits anything to any repo.
 | Split singletons / two copies of `@angular/core` / weird type mismatches | A member has its own standalone install — see Recovery above. |
 | Peer-dependency warnings at install | Expected while app repos' `^5.x` MJ peers meet a `6.x` source checkout; era-based comparison is the planned fix. Warnings, not errors. |
 | Existing parent files in the way | The generator never overwrites without `--force`, and `--force` writes `.bak` copies first. |
+
+---
+
+## Related Guides & Package References
+
+- [Open App Workspace Linking Specification](OPEN_APP_WORKSPACE_LINKING_SPEC.md) — Normative spec for multi-repo Open App workspace linking
+- [Dynamic Package Loading Guide](DYNAMIC_PACKAGE_LOADING_GUIDE.md) — Loading linked and published packages at runtime
+- [`packages/OpenApp/README.md`](../packages/OpenApp/README.md) — Open App tooling and package structure
+- [`packages/MJCLI/README.md`](../packages/MJCLI/README.md) — `mj dev workspace` CLI commands

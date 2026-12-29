@@ -144,7 +144,7 @@
   border-color: var(--mj-border-strong);
 }
 .control-btn:focus {
-  outline: 2px solid rgba(33, 150, 243, 0.2);
+  outline: 2px solid color-mix(in srgb, var(--mj-brand-primary) 20%, transparent);
   outline-offset: 2px;
 }
 .control-btn:disabled {
@@ -183,7 +183,7 @@
   border-color: var(--mj-brand-primary);
 }
 .control-btn.control-btn-primary:focus {
-  outline: 2px solid rgba(33, 150, 243, 0.2);
+  outline: 2px solid color-mix(in srgb, var(--mj-brand-primary) 20%, transparent);
   outline-offset: 2px;
 }
 .control-btn.control-btn-primary:disabled {
@@ -197,7 +197,7 @@
 .control-btn.control-btn-primary:hover:not(:disabled) {
   background: var(--mj-brand-primary);
   border-color: var(--mj-brand-primary);
-  box-shadow: 0 2px 8px rgba(33, 150, 243, 0.2);
+  box-shadow: 0 2px 8px color-mix(in srgb, var(--mj-brand-primary) 20%, transparent);
   transform: translateY(-1px);
 }
 .control-btn.control-btn-primary:active {
@@ -225,7 +225,7 @@
   border-color: var(--mj-status-error);
 }
 .control-btn.control-btn-danger:focus {
-  outline: 2px solid rgba(33, 150, 243, 0.2);
+  outline: 2px solid color-mix(in srgb, var(--mj-brand-primary) 20%, transparent);
   outline-offset: 2px;
 }
 .control-btn.control-btn-danger:disabled {
@@ -239,7 +239,7 @@
 .control-btn.control-btn-danger:hover:not(:disabled) {
   background: var(--mj-status-error);
   border-color: var(--mj-status-error);
-  box-shadow: 0 2px 8px rgba(244, 67, 54, 0.3);
+  box-shadow: 0 2px 8px color-mix(in srgb, var(--mj-status-error) 30%, transparent);
   transform: translateY(-1px);
 }
 .control-btn.control-btn-ghost {
@@ -264,7 +264,7 @@
   border-color: transparent;
 }
 .control-btn.control-btn-ghost:focus {
-  outline: 2px solid rgba(33, 150, 243, 0.2);
+  outline: 2px solid color-mix(in srgb, var(--mj-brand-primary) 20%, transparent);
   outline-offset: 2px;
 }
 .control-btn.control-btn-ghost:disabled {
@@ -323,7 +323,7 @@
   padding: 0;
 }
 .action-btn:focus {
-  outline: 2px solid rgba(33, 150, 243, 0.2);
+  outline: 2px solid color-mix(in srgb, var(--mj-brand-primary) 20%, transparent);
   outline-offset: 2px;
 }
 .action-btn:disabled {
@@ -368,7 +368,7 @@
   padding: 0;
 }
 .action-btn.action-btn-primary:focus {
-  outline: 2px solid rgba(33, 150, 243, 0.2);
+  outline: 2px solid color-mix(in srgb, var(--mj-brand-primary) 20%, transparent);
   outline-offset: 2px;
 }
 .action-btn.action-btn-primary:disabled {
@@ -382,7 +382,7 @@
 .action-btn.action-btn-primary:hover:not(:disabled) {
   background: var(--mj-brand-primary);
   border-color: var(--mj-brand-primary);
-  box-shadow: 0 2px 8px rgba(33, 150, 243, 0.2);
+  box-shadow: 0 2px 8px color-mix(in srgb, var(--mj-brand-primary) 20%, transparent);
   transform: translateY(-1px);
 }
 .action-btn.action-btn-primary:active {
@@ -418,7 +418,7 @@
   padding: 0;
 }
 .action-btn.action-btn-danger:focus {
-  outline: 2px solid rgba(33, 150, 243, 0.2);
+  outline: 2px solid color-mix(in srgb, var(--mj-brand-primary) 20%, transparent);
   outline-offset: 2px;
 }
 .action-btn.action-btn-danger:disabled {
@@ -432,7 +432,7 @@
 .action-btn.action-btn-danger:hover:not(:disabled) {
   background: var(--mj-status-error);
   border-color: var(--mj-status-error);
-  box-shadow: 0 2px 8px rgba(244, 67, 54, 0.3);
+  box-shadow: 0 2px 8px color-mix(in srgb, var(--mj-status-error) 30%, transparent);
   transform: translateY(-1px);
 }
 .action-btn.action-btn-danger i {
@@ -452,7 +452,7 @@
   white-space: nowrap;
   background: color-mix(in srgb, var(--mj-brand-primary) 10%, var(--mj-bg-surface));
   color: var(--mj-brand-primary);
-  border: 1px solid rgba(33, 150, 243, 0.2);
+  border: 1px solid color-mix(in srgb, var(--mj-brand-primary) 20%, transparent);
 }
 
 .status-badge {
@@ -466,9 +466,9 @@
   font-weight: 500;
   line-height: 1;
   white-space: nowrap;
-  background: rgba(158, 158, 158, 0.1);
+  background: color-mix(in srgb, var(--mj-text-secondary) 10%, transparent);
   color: var(--mj-text-secondary);
-  border: 1px solid rgba(158, 158, 158, 0.2);
+  border: 1px solid color-mix(in srgb, var(--mj-text-secondary) 20%, transparent);
 }
 .status-badge.status-active {
   display: inline-flex;
@@ -483,7 +483,7 @@
   white-space: nowrap;
   background: color-mix(in srgb, var(--mj-status-success) 15%, var(--mj-bg-surface));
   color: var(--mj-status-success);
-  border: 1px solid rgba(76, 175, 80, 0.2);
+  border: 1px solid color-mix(in srgb, var(--mj-status-success) 20%, transparent);
 }
 .status-badge.status-migration {
   display: inline-flex;
@@ -498,7 +498,7 @@
   white-space: nowrap;
   background: color-mix(in srgb, var(--mj-brand-primary) 10%, var(--mj-bg-surface));
   color: var(--mj-brand-primary);
-  border: 1px solid rgba(33, 150, 243, 0.2);
+  border: 1px solid color-mix(in srgb, var(--mj-brand-primary) 20%, transparent);
 }
 .status-badge.status-warning {
   display: inline-flex;
@@ -513,7 +513,7 @@
   white-space: nowrap;
   background: color-mix(in srgb, var(--mj-status-warning) 15%, var(--mj-bg-surface));
   color: var(--mj-status-warning);
-  border: 1px solid rgba(255, 193, 7, 0.2);
+  border: 1px solid color-mix(in srgb, var(--mj-status-warning) 20%, transparent);
 }
 .status-badge.status-error {
   display: inline-flex;
@@ -528,7 +528,7 @@
   white-space: nowrap;
   background: color-mix(in srgb, var(--mj-status-error) 15%, var(--mj-bg-surface));
   color: var(--mj-status-error);
-  border: 1px solid rgba(244, 67, 54, 0.2);
+  border: 1px solid color-mix(in srgb, var(--mj-status-error) 20%, transparent);
 }
 
 .settings-nav {
@@ -627,7 +627,7 @@
 }
 .form-field input:focus, .form-field textarea:focus, .form-field select:focus {
   border-color: var(--mj-brand-primary);
-  box-shadow: 0 0 0 3px rgba(33, 150, 243, 0.2);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--mj-brand-primary) 20%, transparent);
 }
 .form-field input:disabled, .form-field textarea:disabled, .form-field select:disabled {
   background: var(--mj-bg-surface-card);

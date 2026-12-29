@@ -44,10 +44,14 @@ describe('a dependency ending in a semicolon', () => {
 
 describe('an outer query that starts with a semicolon', () => {
     it('composes into one statement: the WITH clause is not left in front of the semicolon', () => {
+        const expected = {
+            sqlserver: /^WITH .*AS \(\nSELECT a FROM t\n\)\nSELECT d\.a FROM /s,
+            postgresql: /^WITH .*AS NOT MATERIALIZED \(\nSELECT a FROM t\n\)\nSELECT d\.a FROM /s,
+        } as const;
         for (const platform of ['sqlserver', 'postgresql'] as const) {
             const out = resolve(';SELECT d.a FROM {{query:"Lib/Dep"}} d', [dep('Dep', 'SELECT a FROM t')], platform);
             expect(out).not.toContain(';');
-            expect(out).toMatch(/^WITH .*AS \(\nSELECT a FROM t\n\)\nSELECT d\.a FROM /s);
+            expect(out).toMatch(expected[platform]);
         }
     });
 

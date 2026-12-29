@@ -1,6 +1,7 @@
 import { Fragment } from 'react';
 import { StyleSheet, Text } from 'react-native';
-import { ChatColors, Colors, Type } from '@/theme/tokens';
+import { UseThemedStyles } from '@/theme/ThemeContext';
+import { Type, type MobileChatColorPalette, type MobileColorPalette } from '@/theme/tokens';
 import type { InsertedMention } from './trigger';
 
 /**
@@ -62,6 +63,7 @@ export function SplitMentionSegments(text: string, mentions: InsertedMention[]):
  * and still receives `onChangeText`, so this is presentation only.
  */
 export function ChipText({ Text: text, Mentions }: { Text: string; Mentions: InsertedMention[] }) {
+    const styles = UseThemedStyles(createStyles);
     const segments = SplitMentionSegments(text, Mentions);
     return (
         <>
@@ -78,7 +80,7 @@ export function ChipText({ Text: text, Mentions }: { Text: string; Mentions: Ins
     );
 }
 
-const styles = StyleSheet.create({
+const createStyles = (Colors: MobileColorPalette, ChatColors: MobileChatColorPalette) => StyleSheet.create({
     plain: { color: Colors.ink, fontSize: Type.body },
     // Brand-tinted, semibold, on the accent-subtle ground — the same treatment the web chip uses,
     // expressed with the properties a text span actually supports.

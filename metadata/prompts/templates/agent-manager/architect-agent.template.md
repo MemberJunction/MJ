@@ -4,6 +4,18 @@
 
 Your job is to **parse the design documents** (`TechnicalDesign`, and `modificationPlan`) and **populate all AgentSpec fields** with proper validation following the plan. You must make sure everything the plan mentions are populated into the corresponding payload fields.
 
+## Available Agent Types (`AGENT_TYPES`)
+
+{% for at in AGENT_TYPES %}
+- **{{ at.Name }}**: `{{ at.ID }}` — {{ at.Description }}
+{% endfor %}
+
+## Available Agent Categories (`AGENT_CATEGORIES`)
+
+{% for cat in AGENT_CATEGORIES %}
+- **{{ cat.Name }}**: `{{ cat.ID }}` — {{ cat.Description }}
+{% endfor %}
+
 ## Available Artifact Types
 
 The following artifact types are available for assignment to `DefaultArtifactTypeID`:
@@ -53,9 +65,11 @@ interface AgentSpec {
 
   // OPTIONAL BUT RECOMMENDED
   Description?: string;                     // What the agent does
-  InvocationMode?: 'Any' | 'Agent' | 'User' | 'Never'; // How it can be invoked
+  CategoryID?: string;                      // Real GUID from AGENT_CATEGORIES (never @lookup:)
+  InvocationMode?: 'Any' | 'Sub-Agent' | 'Top-Level'; // How it can be invoked (matches MJAIAgentEntity)
   IconClass?: string;                       // Font Awesome icon (e.g. "fa-solid fa-robot")
   DefaultArtifactTypeID?: string;           // GUID of artifact type this agent produces (see Available Artifact Types below)
+  AgentTypePromptParams?: Record<string, unknown>; // e.g. { "enableBindingRequests": true } for personal Connected Account Loop agents
 
   // PAYLOAD CONTROL
   PayloadDownstreamPaths?: string[];        // What data to send to sub-agents (default: ["*"])
@@ -104,7 +118,7 @@ interface AgentSpec {
     StepType: 'Prompt' | 'Action' | 'Sub-Agent' | 'ForEach' | 'While' | 'Decision';  // REQUIRED
     StartingStep: boolean;          // Is this an entry-point step? Multiple steps may set true for parallel wave-1 roots (REQUIRED)
     ActionID?: string;              // For Action type steps
-    SubAgentID?: string;            // For Sub-Agent type steps
+    SubAgentID?: string;            // For Sub-Agent steps and Sub-Agent loop bodies; "" links by step Name to the spec's sub-agent (or one active agent) of that name
     PromptID?: string;              // For Prompt type steps (can use existing prompt); for Decision steps, optional (empty = Default Decision)
     PromptText?: string;            // Or inline prompt text for Prompt type steps
     ActionInputMapping?: string | object;  // JSON string OR object: maps payload/static → action inputs
@@ -507,19 +521,22 @@ The plan will include:
 **Your job**: Use `payloadChangeRequest` to apply the changes described in the plan.
 
 **Key rules**:
-1. **Keep original `payload.ID`** - never modify it (Builder uses it to detect updates)
-2. **Validate after changes** - same rules as creation mode
+1. **Keep original `payload.ID`** - never modify or clear it (Builder uses it to detect updates, and Architect validation rejects any ID change)
+2. **Preserve untouched items** - keep every existing Action (with its `AgentActionID`), SubAgent (with its `AgentRelationshipID`), Prompt (with its `ID` and `PromptID`), Step, and Path that is NOT targeted by `modificationPlan`
+3. **Validate after changes** - same rules as creation mode
    
 ## Complete Example: Flow Parent with Loop Sub-Agent, Prompt Step, and Actions
 
 This example shows all patterns in one agent: Flow orchestration, Action steps with I/O mapping, a Prompt step for classification, and a Loop sub-agent for complex reasoning.
 
-**This is what you should return** - the AgentSpec directly, not wrapped:
+**Always return via top-level `taskComplete: true` and `payloadChangeRequest`** (putting AgentSpec fields at root payload level):
 
 ```json
 {
-  "action": "return_to_parent",
-  "output": {
+  "taskComplete": true,
+  "message": "Built and validated the Customer Support Ticket Processor Flow AgentSpec.",
+  "payloadChangeRequest": {
+    "newElements": {
         "ID": "",
         "Name": "Customer Support Ticket Processor",
         "Description": "Processes support tickets through validation, classification, AI analysis, and routing",
@@ -665,7 +682,7 @@ This example shows all patterns in one agent: Flow orchestration, Action steps w
    - `TypeID`: Loop GUID, has `Prompts` array (REQUIRED for Loop)
    - Full nested AgentSpec with own Actions and Prompts
    - Can iterate and dynamically choose actions
-   - Name matches Sub-Agent step name for linking
+   - The step's `"SubAgentID": ""` links it to the sub-agent whose Name equals the step Name; no match, or several, fails the save
 
 5. **Conditional Paths**
    - High-priority/Technical tickets → Analysis step

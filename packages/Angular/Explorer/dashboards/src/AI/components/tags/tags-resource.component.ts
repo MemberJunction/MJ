@@ -23,13 +23,15 @@ import { Subject } from 'rxjs';
 import { takeUntil } from 'rxjs/operators';
 import { BaseEntity, CompositeKey, Metadata, RunQuery, RunView } from '@memberjunction/core';
 import { TreeBranchConfig, TreeLeafConfig } from '@memberjunction/ng-trees';
-import { ResourceData, KnowledgeHubMetadataEngine, MJContentSourceEntity, MJContentSourceTypeEntity_IContentSourceTypeField, MJScheduledJobEntity, MJContentItemDuplicateEntity, UserInfoEngine, MJTagEntity, MJTagSynonymEntity, MJTagScopeEntity } from '@memberjunction/core-entities';
+import { ResourceData, KnowledgeHubMetadataEngine, MJContentSourceEntity, MJScheduledJobEntity, MJContentItemDuplicateEntity, UserInfoEngine, MJTagEntity, MJTagSynonymEntity, MJTagScopeEntity } from '@memberjunction/core-entities';
 import { BuildSingleStaticParamConfiguration, ResolveActionJobTypeID } from '../../../shared/action-scheduled-job';
 import { TagEngineBase } from '@memberjunction/tag-engine-base';
 import { IndexByUUID, RegisterClass, UUIDMap, UUIDsEqual, NormalizeUUID } from '@memberjunction/global';
 import { BaseResourceComponent, NavigationService, ActivityService } from '@memberjunction/ng-shared';
 import { MJLeftNavItem, MJLeftNavSection, TabConfig, MJConfirmService } from '@memberjunction/ng-ui-components';
-import { GraphQLDataProvider, GraphQLAIClient } from '@memberjunction/graphql-dataprovider';
+import { GraphQLDataProvider, GraphQLAIClient, type CanonSoleSourceWarningClientResult } from '@memberjunction/graphql-dataprovider';
+import { EvaluateContentSourceCanonDeleteWarning } from '../autotagging/tabs/canon-source-delete-warning.helper';
+import type { CanonSoleSourceConceptItem } from '../../../KnowledgeHub/components/visualize/semantic-graph/canon-review-queue.helpers';
 import { MJNotificationService } from '@memberjunction/ng-notifications';
 import { AIEngineBase } from '@memberjunction/ai-engine-base';
 import { WordCloudItem } from '@memberjunction/ng-word-cloud';
@@ -387,7 +389,7 @@ interface SourceDetailInfo {
 
 // ── Slide-in form mode ──
 
-type FormMode = 'none' | 'add-source' | 'edit-source' | 'add-type' | 'edit-type';
+type FormMode = 'none' | 'add-type' | 'edit-type';
 
 @RegisterClass(BaseResourceComponent, 'Tags')
 @Component({
@@ -406,6 +408,15 @@ export class TagsResourceComponent extends BaseResourceComponent implements Afte
 
     // ── Global state ──
     public IsLoading = true;
+    /** D43 interactive pre-delete warning state for Content Sources (Findings 599, 1011, 1012, 1017). */
+    public ShowCanonDeleteWarning = false;
+    public PendingDeleteSourceCard: SourceCard | null = null;
+    public PendingDeleteAffectedConcepts: CanonSoleSourceConceptItem[] = [];
+    public PendingDeleteUnreadableCount = 0;
+    public PendingDeleteCheckError: string | null = null;
+    protected CheckCanonSoleSourceHandler:
+        | ((entityName: string, recordId: string) => Promise<CanonSoleSourceWarningClientResult>)
+        | null = null;
 
     // ── Accurate total counts from TotalRowCount (not capped by MaxRows) ──
     private totalContentItemCount = 0;
@@ -689,15 +700,6 @@ export class TagsResourceComponent extends BaseResourceComponent implements Afte
     // ── Slide-in form ──
     public FormMode: FormMode = 'none';
     public FormSaving = false;
-    public ShowNoContentTypeWarning = false;
-
-    // Source form fields
-    public FormSourceName = '';
-    public FormSourceTypeID = '';
-    public FormContentTypeID = '';
-    public FormFileTypeID = '';
-    public FormSourceURL = '';
-    public EditingSourceID = '';
 
     // Content Type form fields
     public FormTypeName = '';
@@ -710,14 +712,6 @@ export class TagsResourceComponent extends BaseResourceComponent implements Afte
     // Embedding model + vector index form fields (Content Type)
     public FormTypeEmbeddingModelID = '';
     public FormTypeVectorIndexID = '';
-
-    // Entity source fields (shown when source type is "Entity")
-    public FormSourceEntityID = '';
-    public FormSourceEntityDocID = '';
-
-    // Embedding model + vector index form fields (Content Source overrides)
-    public FormSourceEmbeddingModelID = '';
-    public FormSourceVectorIndexID = '';
 
     // ── Schedule dialog ──
     /** Whether the schedule creation dialog is visible */
@@ -771,135 +765,6 @@ export class TagsResourceComponent extends BaseResourceComponent implements Afte
 
     /** Cached Scheduled Job entities, keyed by normalized ID */
     private scheduledJobsCache = new Map<string, MJScheduledJobEntity>();
-
-    /**
-     * Whether the currently selected source type is "Entity", which switches
-     * the URL field to Entity/EntityDocument pickers.
-     */
-    /** Whether the selected source type is the Entity type (name-based check) */
-    public get IsEntitySourceTypeSelected(): boolean {
-        if (!this.FormSourceTypeID) return false;
-        const sourceType = this.SourceTypeOptions.find(o => UUIDsEqual(o.ID, this.FormSourceTypeID));
-        return sourceType?.Name?.toLowerCase() === 'entity';
-    }
-
-    /** Whether the selected source type requires Content Type / File Type selection */
-    public get SelectedSourceTypeRequiresContentType(): boolean {
-        if (!this.FormSourceTypeID) return true;
-        try {
-            const engine = KnowledgeHubMetadataEngine.Instance;
-            const st = engine.ContentSourceTypes.find(t => UUIDsEqual(t.ID, this.FormSourceTypeID));
-            return st?.ConfigurationObject?.RequiresContentType !== false;
-        } catch {
-            return true;
-        }
-    }
-
-    /** Entities that have at least one EntityDocument configured */
-    public get EntitiesWithDocuments(): { ID: string; Name: string }[] {
-        try {
-            const engine = KnowledgeHubMetadataEngine.Instance;
-            const docs = engine.GetActiveEntityDocuments();
-            const entityMap = new Map<string, string>();
-            const md = this.ProviderToUse;
-            for (const doc of docs) {
-                const entityName = doc.Get('Entity') as string;
-                if (entityName) {
-                    const entityInfo = md.Entities.find(e => e.Name === entityName);
-                    if (entityInfo && !entityMap.has(entityInfo.ID)) {
-                        entityMap.set(entityInfo.ID, entityInfo.Name);
-                    }
-                }
-            }
-            return Array.from(entityMap.entries())
-                .map(([ID, Name]) => ({ ID, Name }))
-                .sort((a, b) => a.Name.localeCompare(b.Name));
-        } catch {
-            return [];
-        }
-    }
-
-    /** Entity documents for the selected entity */
-    public get EntityDocOptionsForSelectedEntity(): { ID: string; Name: string }[] {
-        if (!this.FormSourceEntityID) return [];
-        try {
-            const engine = KnowledgeHubMetadataEngine.Instance;
-            const md = this.ProviderToUse;
-            const entityInfo = md.Entities.find(e => UUIDsEqual(e.ID, this.FormSourceEntityID));
-            if (!entityInfo) return [];
-            return engine.GetActiveEntityDocuments()
-                .filter(d => (d.Get('Entity') as string) === entityInfo.Name)
-                .map(d => ({ ID: d.ID, Name: d.Name }));
-        } catch {
-            return [];
-        }
-    }
-
-    // ── Dynamic source-type fields (metadata-driven) ──
-
-    /** Stores source-type-specific config values keyed by RequiredFields[].Key */
-    public FormSourceSpecificConfig: Record<string, string> = {};
-
-    /** Available MJ Storage provider keys for the storage-provider-picker widget */
-    public StorageProviderOptions: string[] = ['Azure Blob Storage', 'AWS S3', 'Google Cloud Storage', 'SharePoint', 'Dropbox', 'Box'];
-
-    /**
-     * The RequiredFields array from the selected source type's ConfigurationObject.
-     * Drives dynamic form rendering — each field becomes a widget.
-     */
-    public get SelectedSourceTypeFields(): MJContentSourceTypeEntity_IContentSourceTypeField[] {
-        if (!this.FormSourceTypeID) return [];
-        try {
-            const engine = KnowledgeHubMetadataEngine.Instance;
-            const sourceType = engine.ContentSourceTypes.find(st => UUIDsEqual(st.ID, this.FormSourceTypeID));
-            if (!sourceType) return [];
-            const config = sourceType.ConfigurationObject;
-            return config?.RequiredFields ?? [];
-        } catch {
-            return [];
-        }
-    }
-
-    /**
-     * Get dependent options for a field (e.g., entity-doc-picker depends on entity-picker).
-     * Returns entity documents for the entity selected in the dependent field.
-     */
-    public GetDependentOptions(field: MJContentSourceTypeEntity_IContentSourceTypeField): { ID: string; Name: string }[] {
-        if (field.Type === 'entity-doc-picker' && field.DependsOnField) {
-            const entityID = this.FormSourceSpecificConfig[field.DependsOnField];
-            if (!entityID) return [];
-            try {
-                const engine = KnowledgeHubMetadataEngine.Instance;
-                const md = this.ProviderToUse;
-                const entityInfo = md.Entities.find(e => UUIDsEqual(e.ID, entityID));
-                if (!entityInfo) return [];
-                return engine.GetActiveEntityDocuments()
-                    .filter(d => (d.Get('Entity') as string) === entityInfo.Name)
-                    .map(d => ({ ID: d.ID, Name: d.Name }));
-            } catch {
-                return [];
-            }
-        }
-        return [];
-    }
-
-    /**
-     * Handle a source-specific field value change.
-     * For entity-picker: auto-select the first entity doc if only one exists.
-     */
-    public OnSourceFieldChanged(fieldKey: string): void {
-        // Find fields that depend on this field
-        for (const field of this.SelectedSourceTypeFields) {
-            if (field.DependsOnField === fieldKey) {
-                const options = this.GetDependentOptions(field);
-                if (options.length === 1) {
-                    this.FormSourceSpecificConfig[field.Key] = options[0].ID;
-                } else {
-                    this.FormSourceSpecificConfig[field.Key] = '';
-                }
-            }
-        }
-    }
 
     // ── Detail panels ──
     public SelectedFeedItem: ContentItemDetail | null = null;
@@ -1005,9 +870,6 @@ export class TagsResourceComponent extends BaseResourceComponent implements Afte
     }
 
     // Dropdown options for forms
-    public SourceTypeOptions: DropdownOption[] = [];
-    public ContentTypeOptions: DropdownOption[] = [];
-    public FileTypeOptions: DropdownOption[] = [];
     public AIModelOptions: DropdownOption[] = [];
     public EmbeddingModelOptions: DropdownOption[] = [];
     public VectorIndexOptions: DropdownOption[] = [];
@@ -1079,6 +941,7 @@ export class TagsResourceComponent extends BaseResourceComponent implements Afte
         ]);
         this.loadClassifyPreferences();
         this.applyIncomingConfiguration();
+        this.applyQueryParams(this.GetQueryParams());
         // Restoring a non-default saved tab here changes ActiveTab (and the derived
         // header subtitle) after the first render already checked the default 'tags'.
         // Flush it in its own pass so the bindings don't trip NG0100.
@@ -1383,10 +1246,32 @@ export class TagsResourceComponent extends BaseResourceComponent implements Afte
         return this.OnNavItemClicked(item);
     }
 
+    protected override OnQueryParamsChanged(params: Record<string, string>, _source: 'popstate' | 'deeplink'): void {
+        const tab = params['tab'] as TabName | undefined;
+        if (tab && IsValidTagsTab(tab) && tab !== this.ActiveTab) {
+            void this.SwitchTab(tab);
+        }
+        if (typeof params['q'] === 'string') {
+            this.TagSearchQuery = params['q'];
+            this.FilterTags();
+        }
+    }
+
+    private applyQueryParams(params: Record<string, string>): void {
+        const tab = params['tab'] as TabName | undefined;
+        if (tab && IsValidTagsTab(tab)) {
+            this.ActiveTab = tab;
+        }
+        if (typeof params['q'] === 'string') {
+            this.TagSearchQuery = params['q'];
+        }
+    }
+
     public async SwitchTab(tab: TabName): Promise<void> {
         if (tab === this.ActiveTab) return;
         this.ActiveTab = tab;
         this.persistClassifyPreferences();
+        this.UpdateQueryParams({ tab: tab !== 'tags' ? tab : null });
         this.emitAgentContext();
         this.cdr.detectChanges();
 
@@ -2034,176 +1919,58 @@ export class TagsResourceComponent extends BaseResourceComponent implements Afte
     }
 
     // ════════════════════════════════════════════
-    // SLIDE-IN FORM — Sources
+    // SOURCES — Delete
     // ════════════════════════════════════════════
 
-    public async OpenAddSourceForm(): Promise<void> {
-        await this.ensureFormDropdownsLoaded();
-        this.resetSourceForm();
-        this.FormMode = 'add-source';
-        this.cdr.detectChanges();
-    }
-
-    public async OpenEditSourceForm(card: SourceCard): Promise<void> {
-        await this.ensureFormDropdownsLoaded();
-        this.FormSourceName = card.Name;
-        this.FormSourceTypeID = card.ContentSourceTypeID;
-        this.FormContentTypeID = card.ContentTypeID;
-        this.FormFileTypeID = card.ContentFileTypeID;
-        this.FormSourceURL = card.URL;
-        this.FormSourceEntityID = card.EntityID ?? '';
-        this.FormSourceEntityDocID = card.EntityDocumentID ?? '';
-        this.FormSourceEmbeddingModelID = card.EmbeddingModelID ?? '';
-        this.FormSourceVectorIndexID = card.VectorIndexID ?? '';
-        this.EditingSourceID = card.ID;
-
-        // Populate FormSourceSpecificConfig from existing Configuration JSON
-        this.FormSourceSpecificConfig = {};
-        const rawSource = this.contentSourcesRaw.find(s => UUIDsEqual(s['ID'] as string, card.ID));
-        if (rawSource) {
-            const configStr = rawSource['Configuration'] as string | null;
-            if (configStr) {
-                try {
-                    const parsed = JSON.parse(configStr);
-                    const specific = parsed?.SourceSpecificConfiguration as Record<string, string> | undefined;
-                    if (specific) {
-                        this.FormSourceSpecificConfig = { ...specific };
-                    }
-                } catch {
-                    // Configuration not valid JSON, ignore
-                }
-            }
-        }
-
-        this.FormMode = 'edit-source';
-        this.cdr.detectChanges();
-    }
-
-    public async SaveSource(): Promise<void> {
-        if (this.FormSaving) return;
-
-        // Validate required fields before saving
-        if (!this.FormSourceName.trim()) {
-            MJNotificationService.Instance.CreateSimpleNotification('Please enter a source name.', 'warning', 3000);
-            return;
-        }
-        if (!this.FormSourceTypeID) {
-            MJNotificationService.Instance.CreateSimpleNotification('Please select a source type.', 'warning', 3000);
-            return;
-        }
-
-        // For non-Entity source types, ContentType is required
-        if (!this.IsEntitySourceTypeSelected && this.SelectedSourceTypeRequiresContentType) {
-            if (!this.FormContentTypeID) {
-                if (this.ContentTypeOptions.length === 0) {
-                    MJNotificationService.Instance.CreateSimpleNotification(
-                        'No content types are configured. Please create a content type first in the Content Types section.',
-                        'warning', 5000
-                    );
-                } else {
-                    MJNotificationService.Instance.CreateSimpleNotification(
-                        'Please select a content type.',
-                        'warning', 3000
-                    );
-                }
-                return;
-            }
-        }
-
-        this.FormSaving = true;
-        this.cdr.detectChanges();
-
-        try {
-            const md = this.ProviderToUse;
-            const entity = await md.GetEntityObject<MJContentSourceEntity>('MJ: Content Sources');
-
-            if (this.FormMode === 'edit-source' && this.EditingSourceID) {
-                await entity.InnerLoad(CompositeKey.FromID(this.EditingSourceID));
-            } else {
-                entity.NewRecord();
-            }
-
-            entity.Name = this.FormSourceName;
-            entity.ContentSourceTypeID = this.FormSourceTypeID;
-
-            // For Entity source type, ContentType and FileType are not relevant
-            // but the DB columns are NOT NULL, so default to the first available value
-            if (this.IsEntitySourceTypeSelected) {
-                const engine = KnowledgeHubMetadataEngine.Instance;
-                if (!entity.ContentTypeID) {
-                    if (engine.ContentTypes.length === 0) {
-                        this.FormSaving = false;
-                        this.cdr.detectChanges();
-                        this.ShowNoContentTypeWarning = true;
-                        return;
-                    }
-                    entity.ContentTypeID = engine.ContentTypes[0].ID;
-                }
-                if (!entity.ContentFileTypeID && engine.ContentFileTypes.length > 0) {
-                    entity.ContentFileTypeID = engine.ContentFileTypes[0].ID;
-                }
-            } else {
-                entity.ContentTypeID = this.FormContentTypeID;
-                entity.ContentFileTypeID = this.FormFileTypeID;
-            }
-
-            // Store source-type-specific values from the dynamic form
-            // For Entity type: EntityID and EntityDocumentID go on the entity directly
-            if (this.IsEntitySourceTypeSelected) {
-                entity.EntityID = this.FormSourceSpecificConfig['EntityID'] || null;
-                const entityDocID = this.FormSourceSpecificConfig['EntityDocumentID'];
-                if (entityDocID) {
-                    entity.EntityDocumentID = entityDocID;
-                } else {
-                    // Auto-select first doc if only one exists
-                    const docField = this.SelectedSourceTypeFields.find(f => f.Type === 'entity-doc-picker');
-                    const docs = docField ? this.GetDependentOptions(docField) : [];
-                    entity.EntityDocumentID = docs.length > 0 ? docs[0].ID : null;
-                }
-                entity.URL = '';
-            } else {
-                entity.EntityID = null;
-                entity.EntityDocumentID = null;
-                // URL comes from dynamic fields for RSS/Website, or empty for others
-                entity.URL = this.FormSourceSpecificConfig['URL'] || '';
-            }
-
-            // Store the full SourceSpecificConfiguration in the Configuration JSON
-            const currentConfig = entity.ConfigurationObject ?? {};
-            currentConfig.SourceSpecificConfiguration = { ...this.FormSourceSpecificConfig };
-            entity.ConfigurationObject = currentConfig;
-
-            entity.EmbeddingModelID = this.FormSourceEmbeddingModelID || null;
-            entity.VectorIndexID = this.FormSourceVectorIndexID || null;
-
-            const saved = await entity.Save();
-            if (saved) {
-                MJNotificationService.Instance.CreateSimpleNotification(
-                    this.FormMode === 'edit-source' ? 'Source updated' : 'Source created', 'success', 2500
-                );
-                this.CloseForm();
-                await this.refreshSourcesTab();
-            } else {
-                // CP-4: Show detailed error from LatestResult
-                const errorDetail = entity.LatestResult?.Message ?? 'Unknown error';
-                console.error('[Classify] Save source failed:', entity.LatestResult);
-                MJNotificationService.Instance.CreateSimpleNotification(
-                    `Failed to save source: ${errorDetail}`, 'error', 5000
-                );
-            }
-        } catch (error) {
-            const msg = error instanceof Error ? error.message : String(error);
-            console.error('[Classify] Save source exception:', error);
-            MJNotificationService.Instance.CreateSimpleNotification(`Error: ${msg}`, 'error', 5000);
-        } finally {
-            this.FormSaving = false;
-            this.cdr.detectChanges();
-        }
-    }
-
     public async DeleteSource(card: SourceCard): Promise<void> {
+        const evalRes = await EvaluateContentSourceCanonDeleteWarning({
+            SourceID: card.ID,
+            Provider: this.ProviderToUse,
+            CheckHandler: this.CheckCanonSoleSourceHandler,
+        });
+        if (evalRes.ShouldShowWarningDialog) {
+            this.PendingDeleteSourceCard = card;
+            this.PendingDeleteAffectedConcepts = evalRes.AffectedConcepts;
+            this.PendingDeleteUnreadableCount = evalRes.UnreadableAffectedConceptCount;
+            this.PendingDeleteCheckError = evalRes.CheckError;
+            this.ShowCanonDeleteWarning = true;
+            this.cdr.detectChanges();
+            return;
+        }
         if (!(await this.confirmService.ConfirmDelete({ title: 'Delete Source', message: `Delete source "${card.Name}"?`, detail: 'This action cannot be undone.' }))) return;
+        await this.executeDeleteSource(card);
+    }
 
+    /** Proceeds with Content Source deletion after acknowledging the D43 warning (never blocks deletion). */
+    public async ConfirmCanonWarningDelete(): Promise<void> {
+        const card = this.PendingDeleteSourceCard;
+        this.resetCanonDeleteWarningState();
+        if (card) {
+            await this.executeDeleteSource(card);
+        }
+    }
+
+    /** Cancels Content Source deletion from the D43 warning dialog. */
+    public CancelCanonWarningDelete(): void {
+        this.resetCanonDeleteWarningState();
+    }
+
+    public OnOpenCanonConcept(event: { EntityName: string; RecordID: string }): void {
+        if (this.navigationService && event.EntityName && event.RecordID) {
+            this.navigationService.OpenEntityRecord(event.EntityName, CompositeKey.FromID(event.RecordID)); // first-pk-ok: MJ: Graph Concepts single PK ID
+        }
+    }
+
+    private resetCanonDeleteWarningState(): void {
+        this.ShowCanonDeleteWarning = false;
+        this.PendingDeleteSourceCard = null;
+        this.PendingDeleteAffectedConcepts = [];
+        this.PendingDeleteUnreadableCount = 0;
+        this.PendingDeleteCheckError = null;
+        this.cdr.detectChanges();
+    }
+
+    private async executeDeleteSource(card: SourceCard): Promise<void> {
         try {
             const md = this.ProviderToUse;
             const entity = await md.GetEntityObject<BaseEntity>('MJ: Content Sources');
@@ -3015,15 +2782,9 @@ export class TagsResourceComponent extends BaseResourceComponent implements Afte
 
     private async ensureFormDropdownsLoaded(): Promise<void> {
         try {
-            // Use KnowledgeHubMetadataEngine for cached reference data — instant, no RunView needed
-            const engine = KnowledgeHubMetadataEngine.Instance;
-            await engine.Config(false); // no-op if already loaded
             // Vector indexes are cached by AIEngineBase (deferred at startup) — ensure it is loaded.
             await AIEngineBase.Instance.EnsureLoaded();
 
-            this.SourceTypeOptions = engine.ContentSourceTypes.map(t => ({ ID: t.ID, Name: t.Name }));
-            this.ContentTypeOptions = engine.ContentTypes.map(t => ({ ID: t.ID, Name: t.Name }));
-            this.FileTypeOptions = engine.ContentFileTypes.map(t => ({ ID: t.ID, Name: t.Name }));
             this.VectorIndexOptions = AIEngineBase.Instance.VectorIndexes.map(vi => ({ ID: vi.ID, Name: vi.Name }));
 
             // AI Models from AIEngineBase (already cached)
@@ -3038,20 +2799,6 @@ export class TagsResourceComponent extends BaseResourceComponent implements Afte
         } catch (error) {
             console.error('[Autotagging] Error loading form dropdowns:', error);
         }
-    }
-
-    private resetSourceForm(): void {
-        this.FormSourceName = '';
-        this.FormSourceTypeID = '';
-        this.FormContentTypeID = '';
-        this.FormFileTypeID = '';
-        this.FormSourceURL = '';
-        this.FormSourceEntityID = '';
-        this.FormSourceEntityDocID = '';
-        this.FormSourceEmbeddingModelID = '';
-        this.FormSourceVectorIndexID = '';
-        this.EditingSourceID = '';
-        this.FormSourceSpecificConfig = {};
     }
 
     private resetTypeForm(): void {
@@ -3382,15 +3129,6 @@ export class TagsResourceComponent extends BaseResourceComponent implements Afte
 
     public OpenRecordFromSource(source: SourceDetailInfo): void {
         this.navigationService.OpenEntityRecord('MJ: Content Sources', CompositeKey.FromID(source.ID));
-    }
-
-    public OpenEditSourceFromDetail(): void {
-        if (!this.SelectedSource) return;
-        const card = this.SourceCards.find(c => UUIDsEqual(c.ID, this.SelectedSource!.ID));
-        if (card) {
-            this.CloseSourceDetail();
-            this.OpenEditSourceForm(card);
-        }
     }
 
     public async RunSourceFromDetail(): Promise<void> {
@@ -4414,36 +4152,20 @@ export class TagsResourceComponent extends BaseResourceComponent implements Afte
 
     public async MergeTags(sourceTagId: string, targetTagId: string, sourceName: string, targetName: string): Promise<void> {
         if (this.IsMerging) return; // Prevent duplicate calls from button spam
+        const provider = this.ProviderToUse as GraphQLDataProvider;
+        if (!provider) return;
         this.IsMerging = true;
         this.cdr.detectChanges();
 
         try {
-            // Re-parent tagged items from source to target
-            const itemsToMove = this.taggedItemsRaw.filter(ti => (ti['TagID'] as string) === sourceTagId);
-            const md = this.ProviderToUse;
-            for (const ti of itemsToMove) {
-                const entity = await md.GetEntityObject<BaseEntity>('MJ: Tagged Items');
-                await entity.InnerLoad(CompositeKey.FromID(ti['ID'] as string));
-                entity.Set('TagID', targetTagId);
-                await entity.Save();
+            const aiClient = new GraphQLAIClient(provider);
+            const res = await aiClient.MergeTags({
+                sourceTagIDs: [sourceTagId],
+                survivingTagID: targetTagId,
+            });
+            if (!res.Success) {
+                throw new Error(res.ErrorMessage ?? 'Merge failed');
             }
-
-            // Re-parent children of source under target
-            const childTags = this.TagsRaw.filter(t => (t['ParentID'] as string) === sourceTagId);
-            for (const child of childTags) {
-                const entity = await md.GetEntityObject<BaseEntity>('MJ: Tags');
-                await entity.InnerLoad(CompositeKey.FromID(child['ID'] as string));
-                entity.Set('ParentID', targetTagId);
-                await entity.Save();
-            }
-
-            // Clean up co-occurrence records before delete (FK constraint)
-            await this.cleanupTagReferences(sourceTagId);
-
-            // Delete source tag (original behavior — hard delete)
-            const sourceEntity = await md.GetEntityObject<BaseEntity>('MJ: Tags');
-            await sourceEntity.InnerLoad(CompositeKey.FromID(sourceTagId));
-            await sourceEntity.Delete();
 
             this.addTaxAuditEntry('merged', `${sourceName} into ${targetName}`);
             MJNotificationService.Instance.CreateSimpleNotification(`Merged "${sourceName}" into "${targetName}"`, 'success', 3000);
@@ -4797,6 +4519,7 @@ export class TagsResourceComponent extends BaseResourceComponent implements Afte
                 let deletedCount = 0;
                 for (const orphan of this.TaxOrphans) {
                     try {
+                        await this.cleanupTagReferences(orphan.ID);
                         const entity = await md.GetEntityObject<BaseEntity>('MJ: Tags');
                         await entity.InnerLoad(CompositeKey.FromID(orphan.ID));
                         if (await entity.Delete()) {

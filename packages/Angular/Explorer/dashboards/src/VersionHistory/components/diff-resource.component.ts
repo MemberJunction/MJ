@@ -96,7 +96,28 @@ export class VersionHistoryDiffResourceComponent extends BaseResourceComponent i
     ngOnInit(): void {
         super.ngOnInit();
         this.loadUserPreferences();
+        this.applyQueryParams(this.GetQueryParams());
+        this.registerAgentClientTools();
+        this.publishAgentContext();
         this.LoadLabels();
+    }
+
+    protected override OnQueryParamsChanged(params: Record<string, string>, _source: 'popstate' | 'deeplink'): void {
+        this.applyQueryParams(params);
+        this.cdr.markForCheck();
+    }
+
+    private applyQueryParams(params: Record<string, string>): void {
+        const mode = params['mode'];
+        if (mode === 'label-to-label' || mode === 'label-to-current') {
+            this.DiffMode = mode;
+        }
+        if (params['from']) {
+            this.FromLabelId = params['from'];
+        }
+        if (params['to']) {
+            this.ToLabelId = params['to'];
+        }
     }
 
     ngOnDestroy(): void {
@@ -134,15 +155,64 @@ export class VersionHistoryDiffResourceComponent extends BaseResourceComponent i
             console.error('Error loading labels for diff:', error);
         } finally {
             this.IsLoading = false;
+            this.publishAgentContext();
             this.NotifyLoadComplete();
             this.cdr.markForCheck();
         }
+    }
+
+    private publishAgentContext(): void {
+        if (!this.navigationService?.SetAgentContext) {
+            return;
+        }
+        this.navigationService.SetAgentContext(this, {
+            ApplicationName: 'Version History',
+            Surface: 'Diff Viewer',
+            DiffMode: this.DiffMode,
+            FromLabelId: this.FromLabelId || null,
+            ToLabelId: this.ToLabelId || null,
+            HasDiffResult: this.HasDiffResult,
+            TotalAdded: this.TotalAdded,
+            TotalRemoved: this.TotalRemoved,
+            TotalModified: this.TotalModified,
+            AvailableLabelCount: this.AvailableLabels.length,
+        });
+    }
+
+    private registerAgentClientTools(): void {
+        if (!this.navigationService?.SetAgentClientTools) {
+            return;
+        }
+        this.navigationService.SetAgentClientTools(this, [
+            {
+                Name: 'set_version_diff_mode',
+                Description: 'Switch diff comparison mode between label-to-label and label-to-current.',
+                ParameterSchema: {
+                    type: 'object',
+                    properties: {
+                        mode: { type: 'string', enum: ['label-to-label', 'label-to-current'] },
+                    },
+                    required: ['mode'],
+                },
+                Handler: async (args) => {
+                    const m = args['mode'];
+                    if (m !== 'label-to-label' && m !== 'label-to-current') {
+                        return { Success: false, ErrorMessage: 'Invalid diff mode.' };
+                    }
+                    this.OnDiffModeChange(m);
+                    this.publishAgentContext();
+                    return { Success: true, Data: { DiffMode: this.DiffMode } };
+                },
+            },
+        ]);
     }
 
     public OnDiffModeChange(mode: 'label-to-label' | 'label-to-current'): void {
         this.DiffMode = mode;
         this.HasDiffResult = false;
         this.EntityGroups = [];
+        this.UpdateQueryParams({ mode: mode !== 'label-to-current' ? mode : null });
+        this.publishAgentContext();
         this.cdr.markForCheck();
         this.persistPreferences();
     }

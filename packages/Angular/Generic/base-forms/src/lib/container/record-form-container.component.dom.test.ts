@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import { Component, EventEmitter, Input, Output } from '@angular/core';
 import { By } from '@angular/platform-browser';
-import { CompositeKey, type BaseEntity, type EntityInfo } from '@memberjunction/core';
+import { CompositeKey, EntityInfo, type BaseEntity, type FormChromeRule } from '@memberjunction/core';
 import { renderComponentFixture, query, capture } from '@memberjunction/ng-test-utils';
 import { MjRecordFormContainerComponent } from './record-form-container.component';
 import {
@@ -15,6 +15,8 @@ import type { FormCompositionSnapshot } from '../chrome/form-composition-snapsho
 import { DETAILS_SECTION_KEY } from '../chrome/form-chrome';
 import type { FormChromeSpec } from '../chrome/form-chrome';
 import type { BaseFormComponent } from '../base-form-component';
+import type { FormPanelSlot } from '../panel-slot/base-form-panel';
+import type { FormContext } from '../types/form-types';
 import { UserInfoEngine, type MJRecordChangeEntity } from '@memberjunction/core-entities';
 import { Subject } from 'rxjs';
 import { FORM_PLACEMENT_PREVIEW, FormPlacementPreview, PLACEMENT_PREVIEW_KEY } from '../panel-slot/placement-preview';
@@ -46,6 +48,19 @@ vi.mock('../panel-slot/collect-form-contribution-registrations', async (importOr
   };
 });
 
+/** Lets a test hold the chrome-rule read open and answer it later; every other test gets the real loader. */
+const chromeRules = vi.hoisted(() => ({
+  answer: null as null | (() => Promise<FormChromeRule[]>),
+}));
+vi.mock('../chrome/load-form-chrome-rules', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../chrome/load-form-chrome-rules')>();
+  return {
+    ...actual,
+    LoadFormChromeRules: (...args: Parameters<typeof actual.LoadFormChromeRules>) =>
+      chromeRules.answer ? chromeRules.answer() : actual.LoadFormChromeRules(...args),
+  };
+});
+
 /**
  * DOM coverage for <mj-record-form-container> — the form host CodeGen wraps every entity form in
  * (~407×). The 8 heavy children (toolbar, section-manager, panel-slot, isa-panel, record-changes/tags,
@@ -64,6 +79,7 @@ class ToolbarStub {
   @Input() ListCount = 0; @Input() TagCount = 0; @Input() LinksOpen = false; @Input() LinkCount = 0; @Input() CommentsOpen = false; @Input() CommentCount = 0; @Input() ConflictCount = 0; @Input() AttachmentCount = 0; @Input() AttachmentsAvailable = false; @Input() IsAttachmentsPanelOpen = false; @Input() VersionCount = 0; @Input() EntityInfo: unknown; @Input() Config: unknown;
   @Input() IsSaving = false; @Input() IsRefreshing = false; @Input() VisibleSectionCount = 0; @Input() TotalSectionCount = 0; @Input() ExpandedSectionCount = 0;
   @Input() SearchFilter = ''; @Input() ShowEmptyFields = false; @Input() WidthMode = ''; @Input() HasCustomSectionOrder = false;
+  @Input() HideEmptySections = true; @Input() HideableEmptyCount = 0;
   @Input() Variants: unknown; @Input() CurrentVariantID: unknown; @Input() FormModeSwitch: unknown;
   @Input() RegisteredItems: unknown; @Input() ItemOverrides: unknown; @Input() FormComponent: unknown;
   @Input() ChromeLayout = 'accordion';
@@ -76,6 +92,8 @@ class ToolbarStub {
   @Output() CancelRequested = new EventEmitter<void>();
   @Output() DeleteRequested = new EventEmitter<void>();
   @Output() ToolbarItemClick = new EventEmitter<unknown>();
+  @Output() HideEmptySectionsChange = new EventEmitter<boolean>();
+  @Output() ResetViewRequested = new EventEmitter<void>();
 }
 @Component({ standalone: true, selector: 'mj-section-manager', template: '' })
 class SectionManagerStub {
@@ -101,7 +119,7 @@ class PanelManagerStub {
   @Output() FormChosen = new EventEmitter<string | null>();
 }
 @Component({ standalone: true, selector: 'mj-form-panel-slot', template: '' })
-class PanelSlotStub { @Input() Entity: unknown; @Input() Record: unknown; @Input() FormComponent: unknown; }
+class PanelSlotStub { @Input() Entity = ''; @Input() Slot: FormPanelSlot = 'after-fields'; @Input() Record: BaseEntity | null = null; @Input() FormComponent: BaseFormComponent | null = null; @Input() FormContext: FormContext | null | undefined; }
 @Component({ standalone: true, selector: 'mj-empty-state', template: '' })
 class EmptyStateStub { @Input() Message = ''; }
 @Component({ standalone: true, selector: 'mj-isa-related-panel', template: '' })
@@ -392,6 +410,8 @@ describe('MjRecordFormContainerComponent (DOM)', () => {
           ref.injector.get(FormChromeCoordinator).MoreExpanded = true;
         },
       });
+      f.componentInstance.OnHideEmptySectionsChange(false);
+      f.detectChanges();
       expect(railItem(f, 'Payments').querySelector('.mj-forms-chrome-rail-count')).toBeNull();
       expect(railItem(f, 'Details').querySelector('.mj-forms-chrome-rail-count')).toBeNull();
       const audit = railItems(f).find((el) => el.classList.contains('is-more-child'));
@@ -1297,6 +1317,39 @@ describe('MjRecordFormContainerComponent (DOM) — mobile rail', () => {
     expect(f.nativeElement.querySelectorAll('.mj-forms-chrome-rail-item').length).toBe(0);
   });
 
+  const stubIndicators = (f: ReturnType<typeof renderMobile>, key: string, counts: { DirtyCount?: number; ErrorCount?: number; WarningCount?: number }) => {
+    const original = f.componentInstance.ChromeGroupIndicators.bind(f.componentInstance);
+    vi.spyOn(f.componentInstance, 'ChromeGroupIndicators').mockImplementation((group) =>
+      group.Key === key ? { ...original(group), DirtyCount: 0, ErrorCount: 0, WarningCount: 0, ...counts } : original(group));
+    f.componentInstance['cdr'].markForCheck();
+    f.detectChanges();
+  };
+
+  it('the picker reports whether its sheet is open', () => {
+    const f = renderMobile({ mobile: true, activeGroup: 'details' });
+    expect(picker(f)?.getAttribute('aria-expanded')).toBe('false');
+    picker(f)!.click();
+    f.detectChanges();
+    expect(picker(f)?.getAttribute('aria-expanded')).toBe('true');
+  });
+
+  it('names the active section\'s status in the picker\'s accessible name, which replaces its content', () => {
+    const f = renderMobile({ mobile: true, activeGroup: 'payments' });
+    stubIndicators(f, 'payments', { DirtyCount: 1, ErrorCount: 2 });
+    expect(picker(f)?.getAttribute('aria-label')).toBe('Change section — Payments, 1 unsaved change, 2 errors');
+  });
+
+  it('orders a sheet row\'s indicators like the picker: unsaved dot, then error or warning', () => {
+    const f = renderMobile({ mobile: true, activeGroup: 'details' });
+    stubIndicators(f, 'payments', { DirtyCount: 1, WarningCount: 3 });
+    picker(f)!.click();
+    f.detectChanges();
+    const row = sheetRows(f)[1];
+    expect(Array.from(row.children).map((c) => c.className.split(' ')[0]).filter((c) => c.startsWith('mj-forms-chrome-rail-'))).toEqual([
+      'mj-forms-chrome-rail-dirty', 'mj-forms-chrome-rail-warning',
+    ]);
+  });
+
   it('picker click opens the sheet; sheet lists first-class groups then More children under a heading', () => {
     const f = renderMobile({ mobile: true, activeGroup: 'details' });
     expect(f.componentInstance.SectionSheetOpen).toBe(false);
@@ -1307,8 +1360,8 @@ describe('MjRecordFormContainerComponent (DOM) — mobile rail', () => {
     expect(rows.map((r) => r.querySelector('.mj-forms-section-sheet-label')?.textContent?.trim())).toEqual([
       'Details',
       'Payments',
-      'audit',
-      'logs',
+      'Audit',
+      'Logs',
     ]);
     const heading = f.nativeElement.querySelector('.mj-forms-section-sheet-heading') as HTMLElement | null;
     expect(heading?.textContent?.trim()).toBe('More');
@@ -1342,7 +1395,7 @@ describe('MjRecordFormContainerComponent (DOM) — mobile rail', () => {
     expect(f.componentInstance.ChromeActiveGroupKey).toBe('logs');
     expect(filters).toEqual(['log', '']);
     expect(f.componentInstance.SectionSheetOpen).toBe(false);
-    expect(picker(f)?.textContent).toContain('logs');
+    expect(picker(f)?.textContent).toContain('Logs');
   });
 
   it('search filters both first-class and More lists', () => {
@@ -1362,7 +1415,7 @@ describe('MjRecordFormContainerComponent (DOM) — mobile rail', () => {
     search.value = 'aud';
     search.dispatchEvent(new Event('input', { bubbles: true }));
     f.detectChanges();
-    expect(sheetRows(f).map((r) => r.querySelector('.mj-forms-section-sheet-label')?.textContent?.trim())).toEqual(['audit']);
+    expect(sheetRows(f).map((r) => r.querySelector('.mj-forms-section-sheet-label')?.textContent?.trim())).toEqual(['Audit']);
     expect(f.nativeElement.querySelector('.mj-forms-section-sheet-heading')?.textContent?.trim()).toBe('More');
   });
 
@@ -1401,5 +1454,89 @@ describe('MjRecordFormContainerComponent (DOM) — mobile rail', () => {
     expect(picker(f)).toBeNull();
     expect(f.nativeElement.querySelectorAll('.mj-forms-chrome-rail-item').length).toBeGreaterThan(0);
     expect(f.nativeElement.querySelectorAll('.mj-forms-chrome-rail-item.is-more-child').length).toBe(2);
+  });
+});
+
+/**
+ * A section ruled `None` by a Form Chrome Rule must not load (#5000). The container owns the
+ * coordinator, so it pushes the suppression state to the form, whose `IsSectionExpanded` every
+ * lazy loader asks: pending before the rules arrive, then the suppressed keys once applied —
+ * including when the rules arrive after the first chrome resolve.
+ */
+describe('MjRecordFormContainerComponent — chrome-rule suppression reaches the form', () => {
+  const PARENT_ID = '78787878-7878-7878-7878-787878787878';
+  const RELATED_ID = '89898989-8989-8989-8989-898989898989';
+  const ENTITY = new EntityInfo({
+    ID: PARENT_ID,
+    Name: 'Sample_Common: People',
+    SchemaName: 'Sample_Common',
+    RelatedEntities: [{
+      ID: '9a9a9a9a-9a9a-9a9a-9a9a-9a9a9a9a9a9a',
+      RelatedEntity: 'Sample_Orders: Order Headers',
+      RelatedEntityID: RELATED_ID,
+      RelatedEntityJoinField: 'PersonID',
+      DisplayInForm: true,
+      DisplayName: 'Orders',
+    }],
+  });
+  const PEOPLE_RECORD = { EntityInfo: ENTITY } as unknown as BaseEntity;
+  const PROVIDER = { EntityByID: () => undefined, EntityByName: () => undefined, Entities: [], CurrentUser: null, RunViews: async (params: unknown[]) => params.map(() => ({ Success: true, Results: [], TotalRowCount: 0 })) };
+
+  interface PushedState { RulesResolved: boolean; Keys: string[] }
+
+  function formWithSpy(pushed: PushedState[], record: BaseEntity = PEOPLE_RECORD): BaseFormComponent {
+    return {
+      record,
+      formContext: { showValidation: false, validationErrors: [] },
+      RecordReady: new Subject<void>(),
+      RecordRefreshed: new Subject<unknown>(),
+      CompositionChanged: new EventEmitter<unknown>(),
+      SetChromeSuppression: (state: { RulesResolved: boolean; SuppressedSectionKeys: ReadonlySet<string> } | null) => {
+        pushed.push({ RulesResolved: !!state?.RulesResolved, Keys: [...(state?.SuppressedSectionKeys ?? [])].sort() });
+      },
+    } as unknown as BaseFormComponent;
+  }
+
+  const flush = async () => {
+    for (let i = 0; i < 3; i++) await new Promise((r) => setTimeout(r, 0));
+  };
+
+  afterEach(() => { chromeRules.answer = null; });
+
+  it('pushes pending before the rules load, then the suppressed key once a late None rule applies', async () => {
+    let release!: (rules: FormChromeRule[]) => void;
+    chromeRules.answer = () => new Promise<FormChromeRule[]>((r) => { release = r; });
+    const pushed: PushedState[] = [];
+    const f = renderComponentFixture(MjRecordFormContainerComponent, {
+      imports: CHILD_STUBS,
+      declarations: [MjRecordFormContainerComponent],
+      inputs: { Record: PEOPLE_RECORD, EntityInfo: ENTITY, Provider: PROVIDER, FormComponent: formWithSpy(pushed) },
+    });
+    await flush();
+    f.detectChanges();
+    expect(pushed[0]).toEqual({ RulesResolved: false, Keys: [] });
+    expect(pushed.every((p) => !p.RulesResolved), 'nothing resolves while the rules are still loading').toBe(true);
+
+    release([{ EntityID: PARENT_ID, TargetKind: 'Relationship', RelatedEntityID: RELATED_ID, Inclusion: 'None' }]);
+    await flush();
+
+    const last = pushed[pushed.length - 1];
+    expect(last.RulesResolved).toBe(true);
+    expect(last.Keys).toHaveLength(1);
+    expect(f.debugElement.injector.get(FormChromeCoordinator).IsSuppressed(last.Keys[0])).toBe(true);
+  });
+
+  it('resolves with nothing suppressed when the entity has no rules (More, Primary and no rule are unchanged)', async () => {
+    chromeRules.answer = async () => [
+      { EntityID: PARENT_ID, TargetKind: 'Relationship', RelatedEntityID: RELATED_ID, Inclusion: 'More' },
+    ];
+    const pushed: PushedState[] = [];
+    renderComponentFixture(MjRecordFormContainerComponent, {
+      imports: CHILD_STUBS,
+      declarations: [MjRecordFormContainerComponent],
+      inputs: { Record: PEOPLE_RECORD, EntityInfo: ENTITY, Provider: PROVIDER, FormComponent: formWithSpy(pushed) },
+    });
+    await flush();
+    expect(pushed[pushed.length - 1]).toEqual({ RulesResolved: true, Keys: [] });
   });
 });

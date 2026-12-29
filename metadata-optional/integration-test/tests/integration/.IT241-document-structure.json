@@ -1,0 +1,24 @@
+{
+  "fields": {
+    "TypeID": "@lookup:MJ: Test Types.Name=Integration Test",
+    "Name": "IT241 - Document Structure: Pages, Outlines and Sections",
+    "Description": "Runs the CWRS Volunteer and Facility Handbook (an 11-page PDF with a bookmark outline), a deterministic Word (.docx) fixture, a prefix-match bookmark PDF, and Markdown vs non-Markdown files through the real content pipeline and checks that an agent can navigate them: pages and headings survive Extract and Segment (ON and OFF), PDF prefix bookmarks preserve body text, non-Markdown # comments are not split as headings, Get Document Outline numbers and nests sections, Read Document Section reads by section, page range, in parts, and caps oversized first chunks, SearchAction and ScopedSearchAction attach Q3 advisory outline hints via count_only aggregates and suppress them under Audience, per-content-source Document Structure graphs (including identical-name multi-tenant sources) walk item to sections to subsections, isolate other sources, and drop deleted chunks, the shipped Section Summary process writes coalesced multi-chunk summaries once via default or custom BaseSectionSummarizer drivers, settles continuation/short chunks to Skipped, and throws TransientStageError on config errors, all 12 CWRS document-structure questions match what was extracted and pass the retrieval benchmark, and DS8 (RequiresLiveModel) runs the live Content Section Summary prompt and a live Loop agent invoking Get Document Outline / Read Document Section from a Q3 hint.",
+    "InputDefinition": {},
+    "ExpectedOutcomes": {
+      "summary": "DS1-DS7 and DS9-DS10 deterministic checks pass on real DB rows (PDF + Word PreserveStructure ON/OFF, PDF prefix preservation, MIME heading gating, 16-section outline, section/page/continued/oversized-cap reads, SearchAction + ScopedSearchAction Q3 hints + Audience suppression, scoped & multi-tenant Contains edges with cross-source isolation, multi-chunk Section Summary coalescing + custom driver + Skipped settlement + TransientStageError, 12 world-model questions & retrieval benchmark), and DS8 passes when RUN_AGENT_TESTS=1 arms live-model checks."
+    },
+    "Configuration": {
+      "tier": "deterministic",
+      "transport": "server",
+      "checks": [
+        {
+          "type": "document-structure"
+        }
+      ]
+    },
+    "Status": "Active"
+  },
+  "primaryKey": {
+    "ID": "96DE35C1-4E32-4CBD-901D-EFDE0622DE2F"
+  }
+}

@@ -47,6 +47,7 @@ vi.mock('@memberjunction/ng-shared', () => ({
 const dashboardRow = { Name: 'Broken Admin Dashboard', Type: 'Code', DriverClass: 'BrokenAdminDashboard' };
 
 vi.mock('@memberjunction/core-entities', () => ({
+    ResourceData: class { constructor(init?: Record<string, unknown>) { Object.assign(this, init); } },
     DashboardEngine: {
         Instance: {
             Config: vi.fn(async () => undefined),
@@ -68,6 +69,10 @@ vi.mock('@memberjunction/global', () => ({
 vi.mock('@memberjunction/ng-ui-components', () => ({
     MJLeftNavItem: class {},
     MJLeftNavSection: class {},
+}));
+
+vi.mock('@memberjunction/ng-base-application', () => ({
+    UserHasNavItemAuthorization: () => true,
 }));
 
 describe('BaseAdminContainerComponent embedded-dashboard error surfacing', () => {

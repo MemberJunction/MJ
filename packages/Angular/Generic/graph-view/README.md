@@ -1,16 +1,17 @@
 # @memberjunction/ng-graph-view
 
-An interactive, high-performance network and relationship graph visualization component for MemberJunction and Angular applications.
+An interactive, high-performance, pure `L1A` network and relationship graph visualization component for Angular applications. Zero `@memberjunction/core` or `@memberjunction/global` runtime dependencies — powered by `@memberjunction/display-core`'s deterministic `GraphLayoutEngine` and canonical `MJCancellableEventArgs` / `MJEventArgs` hierarchy.
 
 ## ✨ Features
 
 - 🌐 **Force-Directed Physics Simulation**: Smooth Spring-Charge layout with repulsion, link elasticity, and velocity damping.
-- 📐 **Multiple Layout Modes**: Switch between `force` (organic cluster network) and `circular` topology.
-- 🏷️ **Categorized Entity Node Badges**: Native palette support for People, Organizations, Committees, Accounts, and Custom entities.
+- 📐 **Multiple Layout Modes**: Switch between `force` (organic cluster network), `hierarchy` (ranked authority/depth rows), `circular`, and `grid` topologies.
+- 🏛️ **Semantic Graph & Canon Support**: Native support for `Rank`-ordered concept categories (`GraphConceptType`), `Status` (`Active`, `Proposed`, `Superseded`, `Archived`), `AuthorityTier`, animated dashed `Contradicts` edges, directed SVG arrowheads, grounded MJ primitives, and provenance chunks.
+- 🏷️ **Interactive Category Filter Legend**: Click any category pill in the legend to isolate nodes by category or `GraphConceptType`.
 - 🔍 **Interactive Search & Degree Filter**: Node keyword filtering and hop-distance neighborhood expansion.
-- 🎯 **Cancelable Before/After Event System**: Full control over user interactions (`BeforeNodeSelect`, `BeforeEdgeSelect`, `BeforeHopExpand`, `BeforeLayoutChange`).
+- 🎯 **Cancelable Before/After Event System**: Full control over user interactions (`BeforeNodeSelect`, `BeforeEdgeSelect`, `BeforeHopExpand`, `BeforeLayoutChange`, `BeforeNodeAction`).
 - 🎨 **MemberJunction Design Tokens**: Seamless integration with MJ dark/light themes and typography.
-- 🔎 **Selected Node Inspector Pane**: Built-in side drawer. Navigation is an intent event (`NodeNavigated`) so the host opens the record.
+- 🔎 **Selected Node Inspector Pane**: Built-in side drawer displaying authority badges, specifications, authority conflicts, grounded MJ primitives, source provenance chunks, and governance actions (`NodeAction`). Navigation is an intent event (`NodeNavigated`) so the host opens the record.
 
 ---
 
@@ -49,7 +50,9 @@ export class MyFeatureComponent {
 | :--- | :--- | :--- | :--- |
 | `Nodes` | `GraphNode[]` | `[]` | Array of graph node entities to render. |
 | `Edges` | `GraphEdge[]` | `[]` | Array of relationship edges connecting nodes. |
-| `LayoutMode` | `'force' \| 'circular'` | `'force'` | Active layout algorithm. |
+| `Categories` | `GraphCategoryConfig[]` | `DEFAULT_GRAPH_CATEGORIES` | Category color/icon/rank configs (e.g., seeded or DB-loaded `GraphConceptType` rows). |
+| `LayoutMode` | `'force' \| 'circular' \| 'hierarchy' \| 'grid'` | `'force'` | Active layout algorithm. |
+| `ActiveCategoryFilter` | `string \| null` | `null` | Optional active category filter key to isolate nodes in a category. |
 | `MaxHopDistance`| `number` | `2` | Max hop depth for neighborhood traversals. |
 | `SelectedNodeId`| `string` | `undefined` | ID of the node to initially select/highlight. |
 | `ShowToolbar` | `boolean` | `true` | Show floating controls toolbar. |
@@ -74,6 +77,10 @@ export class MyFeatureComponent {
 | `LayoutChanged` | `LayoutChangedEventArgs` | ❌ No | Fired after layout algorithm recalculates. |
 | `BeforeNodeNavigate` | `BeforeNodeNavigateEventArgs` | ✅ Yes | Fired before opening full entity record form. |
 | `NodeNavigated` | `NodeNavigatedEventArgs` | ❌ No | Fired after the user asks to open a record. The host owns navigation. |
+| `BeforeNodeAction` | `BeforeNodeActionEventArgs` | ✅ Yes | Fired before a governance action (e.g. `'approve'`, `'reject'`, `'deprecate'`) executes on a node. |
+| `NodeAction` | `NodeActionEventArgs` | ❌ No | Fired when a user confirms a governance action in the inspector drawer. |
+| `BeforeCategoryFilter` | `BeforeCategoryFilterEventArgs` | ✅ Yes | Fired before toggling the active category filter in the legend. |
+| `CategoryFilterChanged` | `string \| null` | ❌ No | Fired when the user toggles a category filter pill in the interactive legend. |
 
 ---
 
@@ -83,8 +90,39 @@ Call these directly via `@ViewChild(GraphViewComponent)`:
 
 - `ZoomIn()` / `ZoomOut()`: Step viewport scale in or out.
 - `FitToView()`: Reset zoom and center the network graph.
+- `ResetViewport()`: Restore default scale and pan transform.
+- `Refresh()`: Re-apply filters and recompute layout.
 - `Rearrange()`: Re-seed positions and re-run physics relaxation.
-- `SetLayoutMode(mode)`: Change between `'force'` and `'circular'`.
+- `SetLayoutMode(mode)`: Change between `'force'`, `'hierarchy'`, `'circular'`, and `'grid'`.
+- `ToggleCategoryFilter(category)`: Toggle isolating nodes by a specific category or `GraphConceptType`.
 - `SelectNode(id)`: Select a node programmatically.
 - `ClearSelection()`: Deselect currently active node or edge.
 - `ExpandHops(nodeId, depth)`: Request incremental neighbor loading.
+- `FilterByNeighborhood(nodeId, maxHops)`: Isolate the N-hop subgraph around a node using `GraphLayoutEngine`.
+- `ClearNeighborhoodFilter()`: Restore the full graph after neighborhood focus.
+- `GetState()` / `ApplyState(state)`: Serialize or restore view state.
+- `Export('json' | 'csv')`: Export filtered nodes and edges as JSON or CSV (formula-neutralized).
+
+## ♿ Accessibility (WCAG 2.1 AA)
+
+- Keyboard navigation on every node (`Tab`, `Arrow` keys to traverse, `Enter`/`Space` to select, `E` to expand 1-hop, `F` to focus N-hop neighborhood, `O` to open record, `Escape` to clear focus/selection) and edge (`Enter`/`Space`).
+- Screen-reader data tables summarizing all visible nodes and edges plus an `aria-live="polite"` status announcer.
+- Full `@media (prefers-reduced-motion: reduce)` support disabling animations and simulation pre-tick jitter.
+
+<!-- WIDGET_KEYBOARD_MAP:START -->
+## Accessibility & Keyboard Navigation (WCAG 2.1 AA)
+
+- **ARIA Roles:** Root `region` · Collection `group` · Item `button`
+- **Tabular Alternative:** Ships with a generated `aria-describedby` summary (overridable via `Summary`) and a visible **View as table** toggle (suppressible via `HideTableToggle` when hosted alongside Grid).
+
+| Key / Control | Action |
+| --- | --- |
+| `ArrowUp / ArrowDown` | Cycle ordered neighbors and incident edges of the active node |
+| `Enter` | Travel along the highlighted edge to the target neighbor node |
+| `Backspace / Alt+ArrowLeft` | Return to the previously visited node in traversal history |
+| `E / ArrowRight` | Expand neighbors of the focused node |
+| `Home / End` | Jump to first or last node in deterministic node order |
+| `Pause / Resume layout button` | Stop or resume force-directed simulation (auto-stopped under prefers-reduced-motion) |
+| `Legend toggle buttons` | Filter node categories (aria-pressed) |
+| `View as table button` | Toggle plain semantic HTML table of nodes and edges |
+<!-- WIDGET_KEYBOARD_MAP:END -->

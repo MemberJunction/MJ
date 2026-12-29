@@ -333,7 +333,7 @@
 .mj-search .mj-search-input:focus {
   outline: none;
   border-color: var(--mj-brand-primary);
-  box-shadow: 0 0 0 3px rgba(0, 118, 182, 0.2);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--mj-brand-primary) 20%, transparent);
   background: var(--mj-bg-page);
 }
 
@@ -515,63 +515,64 @@
 }
 
 .modal-dialog {
-  background: var(--mj-bg-page);
-  border-radius: var(--mj-radius-2xl);
+  background: var(--mj-bg-surface);
+  border: 1px solid var(--mj-border-default);
+  border-radius: var(--mj-radius-xl, 12px);
   box-shadow: var(--mj-shadow-2xl);
-  max-width: 500px;
+  max-width: 480px;
   width: 100%;
   max-height: 90vh;
   overflow: hidden;
-  animation: slideUp 0.3s cubic-bezier(0, 0, 0.2, 1);
+  animation: slideUp 0.2s cubic-bezier(0, 0, 0.2, 1);
 }
 
 .modal-header {
   display: flex;
   justify-content: space-between;
   align-items: center;
-  padding: 1.5rem;
+  padding: 16px 20px;
   border-bottom: 1px solid var(--mj-border-default);
 }
 
 .modal-header .modal-title {
   display: flex;
   align-items: center;
-  gap: 0.75rem;
-  font-size: 1.375rem;
-  font-weight: 600;
+  gap: 10px;
+  font-size: 16px;
+  font-weight: var(--mj-font-semibold, 600);
   color: var(--mj-text-primary);
   margin: 0;
 }
 
 .modal-header .modal-close {
-  padding: 0.625rem;
+  padding: 0;
   border: none;
   background: transparent;
-  color: var(--mj-text-secondary);
-  font-size: 1.25rem;
+  color: var(--mj-text-muted);
+  font-size: 14px;
   cursor: pointer;
-  border-radius: var(--mj-radius-full);
-  transition: all 0.2s ease;
-  min-width: 44px;
-  min-height: 44px;
+  border-radius: var(--mj-radius-md, 6px);
+  transition: background 0.15s ease, color 0.15s ease;
+  width: 44px;
+  height: 44px;
   display: flex;
   align-items: center;
   justify-content: center;
 }
 
 .modal-header .modal-close:hover {
-  background: var(--mj-brand-primary);
-  color: var(--mj-brand-on-primary);
+  background: var(--mj-bg-surface-hover);
+  color: var(--mj-text-primary);
 }
 
 .modal-body {
-  padding: 1.5rem;
+  padding: 18px 20px;
 }
 
 .modal-body p {
-  font-size: 1rem;
+  font-size: var(--mj-text-sm, 0.875rem);
   color: var(--mj-text-primary);
-  margin: 0 0 1rem 0;
+  margin: 0 0 12px 0;
   line-height: 1.5;
 }
 
@@ -581,9 +582,9 @@
 
 .modal-footer {
   display: flex;
-  justify-content: flex-start;
-  gap: 0.75rem;
-  padding: 1.5rem;
+  justify-content: flex-end;
+  gap: 8px;
+  padding: 12px 20px;
   border-top: 1px solid var(--mj-border-default);
   background: var(--mj-bg-surface-sunken);
 }

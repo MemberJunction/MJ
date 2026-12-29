@@ -51,6 +51,7 @@ const startSessionMock = vi.fn<[], Promise<FakeSession>>(async () => deadSession
 const recoverDeadSessionMock = vi.fn<[], Promise<FakeSession | null>>(async () => null);
 const endSessionMock = vi.fn(async (_agentSessionID: string) => true);
 const restrictMock = vi.fn(async (_agentSessionID: string, _allowedHosts: string[]) => undefined);
+const getSessionMock = vi.fn<[], unknown>(() => undefined);
 vi.mock('@memberjunction/remote-browser-server', () => ({
   NormalizeInstanceKey: (key?: string) => key?.trim() || null,
   RemoteBrowserEngine: {
@@ -59,7 +60,7 @@ vi.mock('@memberjunction/remote-browser-server', () => ({
       RecoverDeadAgentSession: (...args: unknown[]) => recoverDeadSessionMock(...(args as [])),
       EndSessionForAgentSession: (agentSessionID: string) => endSessionMock(agentSessionID),
       RestrictPrivateNetworkForAgentSession: (agentSessionID: string, allowedHosts: string[]) => restrictMock(agentSessionID, allowedHosts),
-      GetSessionForAgentSession: () => undefined,
+      GetSessionForAgentSession: (...args: unknown[]) => getSessionMock(...(args as [])),
     },
   },
 }));
@@ -154,9 +155,9 @@ describe('RemoteBrowserActionResolver — dead-handle recovery on the action pat
     expect(opts.ProviderName).toBe('Self-Hosted Chrome');
   });
 
-  // A replacement is a FRESH browser on a blank page, so a selector-bound action legitimately fails on it.
-  // The agent has to be told why, or it re-tries the same click forever against a page it thinks it loaded.
-  it('says the browser was replaced when the retried action fails on the blank replacement', async () => {
+  // G14 (Phase 0B): mutating actions (click, type, fill, etc.) must NOT be auto-retried on a replacement
+  // browser after transport drop because the original submission may already have committed.
+  it('refuses to resubmit an uncertain mutating click on the replacement browser after dead-handle recovery', async () => {
     deadSession.ExecuteAction.mockRejectedValueOnce(DEAD);
     recoverDeadSessionMock.mockResolvedValue(replacementSession);
     replacementSession.ExecuteAction.mockResolvedValue({ Success: false, Detail: 'No element matching "#submit".' });
@@ -165,7 +166,8 @@ describe('RemoteBrowserActionResolver — dead-handle recovery on the action pat
 
     expect(result.Success).toBe(false);
     expect(result.Detail).toContain('replaced');
-    expect(result.Detail).toContain('No element matching');
+    expect(result.Detail).toContain('Refusing to resubmit');
+    expect(replacementSession.ExecuteAction).not.toHaveBeenCalled();
   });
 
   it('does not recurse when the replacement itself throws', async () => {
@@ -457,4 +459,31 @@ describe('RemoteBrowserActionResolver — conversation-scoped ownership & struct
     expect(clickRes.Success).toBe(true);
     expect(deadSession.ExecuteAction).toHaveBeenLastCalledWith({ Kind: 'click', Selector: undefined, Ref: 'a1', Text: 'Learn more', X: undefined, Y: undefined });
   });
+
+  it('ResizeRemoteBrowserViewport checks ownership, resizes the already-open browser session in place, and does not launch a new session when closed', async () => {
+    const resizeViewport = vi.fn(async (_w: number, _h: number) => undefined);
+    startSessionMock.mockReset();
+    getSessionMock.mockReset().mockReturnValue({ ...makeSession(), ResizeViewport: resizeViewport });
+    const resolver = conversationResolver(userID);
+
+    await expect(resolver.ResizeRemoteBrowserViewport(convID, 540, 760, ctx)).resolves.toBe(true);
+    expect(resizeViewport).toHaveBeenCalledWith(540, 760);
+    expect(startSessionMock).not.toHaveBeenCalled();
+
+    // No open browser session -> returns false without launching one
+    getSessionMock.mockReturnValue(undefined);
+    await expect(resolver.ResizeRemoteBrowserViewport(convID, 540, 760, ctx)).resolves.toBe(false);
+    expect(startSessionMock).not.toHaveBeenCalled();
+
+    // Non-positive dimensions -> returns false without touching the session
+    getSessionMock.mockReturnValue({ ...makeSession(), ResizeViewport: resizeViewport });
+    resizeViewport.mockClear();
+    await expect(resolver.ResizeRemoteBrowserViewport(convID, 0, 760, ctx)).resolves.toBe(false);
+    expect(resizeViewport).not.toHaveBeenCalled();
+
+    // Another user's conversation -> refused by ownership check
+    await expect(conversationResolver(otherUserID).ResizeRemoteBrowserViewport(convID, 540, 760, ctx)).rejects.toThrow('Not authorized');
+    expect(resizeViewport).not.toHaveBeenCalled();
+  });
 });
+

@@ -20,10 +20,14 @@
  *     PERFORM schema."spProcName"(p_Param1 := p_Name, p_Param2 := p_ID);
  *   END $$;
  */
-import type { IConversionRule, ConversionContext, StatementType } from './types.js';
+import { GAP_MARKER_EXEC_SKIPPED, type IConversionRule, type ConversionContext, type StatementType } from './types.js';
 import { ResolveType } from './TypeResolver.js';
-import { ConvertIdentifiers, RemoveNPrefix } from './ExpressionHelpers.js';
+import { AdvanceSqlScanState, ConvertIdentifiers, RemoveNPrefix, StripComments, TransformCodeOnly, type SqlScanState } from './ExpressionHelpers.js';
 import { POSTGRESQL_PROCEDURE_PARAM_LIMIT } from './ProcedureToFunctionRule.js';
+import { CrudCallPerformLines, type CrudCallArg } from './CrudCallEmitter.js';
+
+/** The opening of a create-or-update block's guard, for {@link ExecBlockRule.findOutsideStrings}. */
+const UPSERT_GUARD = /IF\s+NOT\s+EXISTS\s*\(/iy;
 
 interface DeclaredVar {
   name: string;
@@ -37,7 +41,7 @@ interface SetAssignment {
 
 interface ExecCall {
   procRef: string;
-  params: Array<{ paramName: string; valueExpr: string }>;
+  params: CrudCallArg[];
 }
 
 /**
@@ -84,35 +88,28 @@ export class ExecBlockRule implements IConversionRule {
     const lines = sql.split('\n');
     const blocks: string[] = [];
     let current: string[] = [];
-    let inString = false;
+    let state: SqlScanState = { InString: false, InBlockComment: false };
 
     for (const line of lines) {
       const trimmed = line.trim();
+      const inCode = !state.InString && !state.InBlockComment;
 
       // A second EXEC at line start begins a new statement. `findExecPosition`
       // scans the accumulated block (not just this line) so its own string-literal
-      // tracking decides whether the earlier EXEC was real code or prompt text.
+      // and comment tracking decides whether the earlier EXEC was real code.
       // An EXEC that opens an IF branch (`… END ELSE BEGIN` / `EXEC`) is the second half of a
       // create-or-update block, not a new statement — only a standalone call starts a block.
       const previousLine = [...current].reverse().find(l => l.trim() !== '')?.trim() ?? '';
       const startsNewExec =
-        !inString &&
+        inCode &&
         /^EXEC\s/i.test(trimmed) &&
         current.length > 0 &&
         !/^BEGIN$/i.test(previousLine) &&
         this.findExecPosition(current.join('\n')) >= 0;
 
-      if (!inString && (/^DECLARE\s+@/i.test(trimmed) || startsNewExec) && current.length > 0) {
+      if (inCode && (/^DECLARE\s+@/i.test(trimmed) || startsNewExec) && current.length > 0) {
         // Move trailing blank/comment lines from current block to new block
-        const trailingComments: string[] = [];
-        while (current.length > 0) {
-          const last = current[current.length - 1].trim();
-          if (last === '' || last.startsWith('--')) {
-            trailingComments.unshift(current.pop()!);
-          } else {
-            break;
-          }
-        }
+        const trailingComments = this.takeTrailingComments(current);
         const block = current.join('\n').trim();
         if (block) blocks.push(block);
         current = [...trailingComments, line];
@@ -120,29 +117,60 @@ export class ExecBlockRule implements IConversionRule {
         current.push(line);
       }
 
-      // Track single-quote string state
-      inString = this.updateStringState(line, inString);
+      // Track single-quote string and block-comment state (ignoring -- line comments)
+      state = AdvanceSqlScanState(line, state);
     }
 
-    if (current.length > 0) {
-      const block = current.join('\n').trim();
+    // With no next block to move them to, trailing comments (a session's closing footer) stand
+    // alone, so a block always ends at its own last statement.
+    const footer = state.InString || state.InBlockComment ? [] : this.takeTrailingComments(current);
+    for (const lines of [current, footer]) {
+      const block = lines.join('\n').trim();
       if (block) blocks.push(block);
     }
 
     return blocks.length > 0 ? blocks : [sql];
   }
 
+  /** Removes trailing blank lines, `--` comments, and standalone closed block comments from `lines`. */
+  private takeTrailingComments(lines: string[]): string[] {
+    const trailing: string[] = [];
+    while (lines.length > 0) {
+      const last = lines[lines.length - 1].trim();
+      if (last === '' || last.startsWith('--')) {
+        trailing.unshift(lines.pop()!);
+        continue;
+      }
+      if (!last.endsWith('*/')) break;
+      const startIdx = this.findBlockCommentStart(lines, lines.length - 1);
+      if (startIdx < 0) break;
+      trailing.unshift(...lines.splice(startIdx));
+    }
+    return trailing;
+  }
+
+  /** Find the line index containing the `/*` that opens a standalone block comment ending on `endIdx`. */
+  private findBlockCommentStart(lines: string[], endIdx: number): number {
+    for (let i = endIdx; i >= 0; i--) {
+      if (i < endIdx && lines[i].includes('*/')) return -1;
+      if (lines[i].trimStart().startsWith('/*')) return i;
+      if (lines[i].includes('/*')) return -1;
+    }
+    return -1;
+  }
+
   // ─── Single block conversion ──────────────────────────────────────
 
   /** Convert one DECLARE/SET/EXEC block to a DO $$ block */
   private convertOneBlock(block: string, context: ConversionContext): string {
+    if (this.isCommentOnly(block)) return block;
     const { comments, body } = this.extractLeadingComments(block);
     const declareVars = this.parseDeclare(body);
 
     // A create-or-update block carries TWO EXECs behind an IF NOT EXISTS guard. Detect it
     // first: the single-EXEC path below would cut at the first EXEC and fold the guard into
-    // the last SET value, emitting raw T-SQL. A block that looks like an upsert but does not
-    // parse cleanly returns null here and falls through to that path, which SKIPs it visibly.
+    // the last SET value, emitting raw T-SQL. A guarded block that does not convert as a whole
+    // must never reach that path, so it is skipped here, where a reader and the gap scan see it.
     const upsert = this.parseUpsert(body);
     if (upsert) {
       const declared = new Set(declareVars.map(v => v.name));
@@ -150,10 +178,13 @@ export class ExecBlockRule implements IConversionRule {
         upsert.assignments.some(a => !declared.has(a.varName)) ||
         upsert.call.guardVars.some(v => !declared.has(v)) ||
         [upsert.call.create, upsert.call.update].some(e =>
-          e.params.some(p => /^p_\w+$/.test(p.valueExpr.trim()) && !declared.has(p.valueExpr.trim())));
+          e.params.some(p => /^p_\w+$/.test(p.ValueExpr.trim()) && !declared.has(p.ValueExpr.trim())));
       if (!usesUndeclared) {
         return this.generateDoBlock(comments, declareVars, upsert.assignments, { kind: 'upsert', call: upsert.call }, context);
       }
+    }
+    if (this.findOutsideStrings(body.slice(this.findDeclareEnd(body)), UPSERT_GUARD) >= 0) {
+      return this.skippedBlock(block, 'unparseable upsert');
     }
 
     const { setSection, execSection } = this.findSetsAndExec(body);
@@ -181,14 +212,30 @@ export class ExecBlockRule implements IConversionRule {
     const usesUndeclaredVar =
       assignments.some(a => !declaredNames.has(a.varName)) ||
       (exec?.params.some(p => {
-        const v = p.valueExpr.trim();
+        const v = p.ValueExpr.trim();
         return /^p_\w+$/.test(v) && !declaredNames.has(v);
       }) ?? false);
     if (!exec || usesUndeclaredVar) {
-      return `-- SKIPPED: EXEC block (auto-conversion not supported)\n${block.split('\n').map(l => `-- ${l}`).join('\n')}\n`;
+      return this.skippedBlock(block, 'auto-conversion not supported');
     }
 
     return this.generateDoBlock(comments, declareVars, assignments, { kind: 'call', exec }, context);
+  }
+
+  /** True when `sql` holds only `--` and closed block comments, so there is nothing to convert. */
+  private isCommentOnly(sql: string): boolean {
+    let rest = sql.trimStart();
+    while (rest) {
+      const end = rest.startsWith('--') ? rest.indexOf('\n') : rest.startsWith('/*') ? rest.indexOf('*/') : -1;
+      if (end < 0) return rest.startsWith('--');
+      rest = rest.slice(end + (rest.startsWith('--') ? 1 : 2)).trimStart();
+    }
+    return true;
+  }
+
+  /** The gap marker and `block` as comments: what a block the rule cannot convert becomes. */
+  private skippedBlock(block: string, reason: string): string {
+    return `${GAP_MARKER_EXEC_SKIPPED} (${reason})\n${block.split('\n').map(l => `-- ${l}`).join('\n')}\n`;
   }
 
   // ─── Create-or-update (IF NOT EXISTS … ELSE …) ─────────────────────
@@ -200,7 +247,7 @@ export class ExecBlockRule implements IConversionRule {
    */
   private parseUpsert(body: string): { assignments: SetAssignment[]; call: UpsertCall } | null {
     const afterDeclare = body.slice(this.findDeclareEnd(body));
-    const ifPos = this.findOutsideStrings(afterDeclare, /IF\s+NOT\s+EXISTS\s*\(/iy);
+    const ifPos = this.findOutsideStrings(afterDeclare, UPSERT_GUARD);
     if (ifPos < 0) return null;
 
     const openParen = afterDeclare.indexOf('(', ifPos);
@@ -217,7 +264,9 @@ export class ExecBlockRule implements IConversionRule {
     if (elsePos < 0) return null;
     const elseMatch = branches.slice(elsePos).match(/^END\s+ELSE\s+BEGIN\s*/i)!;
     const updateAndEnd = branches.slice(elsePos + elseMatch[0].length);
-    const endMatch = updateAndEnd.match(/\bEND\s*;?\s*$/i);
+    // At most one comment: splitIntoBlocks already moved whole-line trailing comments out of the
+    // block, and repeating this group backtracks exponentially on a long run of dashes.
+    const endMatch = updateAndEnd.match(/\bEND\s*;?\s*(?:--[^\n]*\s*)?$/i);
     if (!endMatch || endMatch.index === undefined) return null;
 
     const create = this.parseExec(branches.slice(0, elsePos));
@@ -243,35 +292,58 @@ export class ExecBlockRule implements IConversionRule {
     };
   }
 
-  /** Offset of the first match of sticky `re` outside string literals, or -1. */
+  /** Index just past a `--` line comment or `/* ... *\/` block comment starting at `i`, or `i` if none. */
+  private skipComment(text: string, i: number): number {
+    if (text[i] === '-' && text[i + 1] === '-') {
+      const nl = text.indexOf('\n', i + 2);
+      return nl < 0 ? text.length : nl;
+    }
+    if (text[i] === '/' && text[i + 1] === '*') {
+      const close = text.indexOf('*/', i + 2);
+      return close < 0 ? text.length : close + 2;
+    }
+    return i;
+  }
+
+  /** Offset of the first match of sticky `re` outside string literals and comments, or -1. */
   private findOutsideStrings(text: string, re: RegExp): number {
     let inString = false;
     for (let i = 0; i < text.length; i++) {
-      if (text[i] === "'") {
-        if (inString && text[i + 1] === "'") { i++; continue; }
-        inString = !inString;
+      if (inString) {
+        if (text[i] === "'") {
+          if (text[i + 1] === "'") { i++; continue; }
+          inString = false;
+        }
         continue;
       }
-      if (inString || (i > 0 && /\w/.test(text[i - 1]))) continue;
+      const afterComment = this.skipComment(text, i);
+      if (afterComment !== i) { i = afterComment - 1; continue; }
+      if (text[i] === "'") { inString = true; continue; }
+      if (i > 0 && /\w/.test(text[i - 1])) continue;
       re.lastIndex = i;
       if (re.test(text)) return i;
     }
     return -1;
   }
 
-  /** Index of the `)` closing the `(` at `open`, respecting string literals; -1 if unbalanced. */
+  /** Index of the `)` closing the `(` at `open`, respecting string literals and comments; -1 if unbalanced. */
   private findMatchingParen(text: string, open: number): number {
     let depth = 0;
     let inString = false;
     for (let i = open; i < text.length; i++) {
-      const ch = text[i];
-      if (ch === "'") {
-        if (inString && text[i + 1] === "'") { i++; continue; }
-        inString = !inString;
-      } else if (!inString) {
-        if (ch === '(') depth++;
-        else if (ch === ')' && --depth === 0) return i;
+      if (inString) {
+        if (text[i] === "'") {
+          if (text[i + 1] === "'") { i++; continue; }
+          inString = false;
+        }
+        continue;
       }
+      const afterComment = this.skipComment(text, i);
+      if (afterComment !== i) { i = afterComment - 1; continue; }
+      const ch = text[i];
+      if (ch === "'") inString = true;
+      else if (ch === '(') depth++;
+      else if (ch === ')' && --depth === 0) return i;
     }
     return -1;
   }
@@ -282,15 +354,32 @@ export class ExecBlockRule implements IConversionRule {
     const lines = sql.split('\n');
     const commentLines: string[] = [];
     let i = 0;
+    let inBlockComment = false;
     while (i < lines.length) {
       const trimmed = lines[i].trim();
-      if (trimmed.startsWith('--') || trimmed === '') {
+      if (inBlockComment) {
         commentLines.push(lines[i]);
-        i++;
+        const closePos = lines[i].indexOf('*/');
+        if (closePos >= 0) {
+          if (lines[i].slice(closePos + 2).trim() !== '') {
+            commentLines.pop();
+            return { comments: commentLines.join('\n'), body: [lines[i].slice(closePos + 2), ...lines.slice(i + 1)].join('\n') };
+          }
+          inBlockComment = false;
+        }
+      } else if (trimmed.startsWith('--') || trimmed === '') {
+        commentLines.push(lines[i]);
+      } else if (trimmed.startsWith('/*')) {
+        const closePos = lines[i].indexOf('*/');
+        if (closePos >= 0 && lines[i].slice(closePos + 2).trim() !== '') break;
+        commentLines.push(lines[i]);
+        if (closePos < 0) inBlockComment = true;
       } else {
         break;
       }
+      i++;
     }
+    if (inBlockComment) return { comments: '', body: sql };
     return {
       comments: commentLines.join('\n'),
       body: lines.slice(i).join('\n'),
@@ -386,38 +475,12 @@ export class ExecBlockRule implements IConversionRule {
   }
 
   /**
-   * Find the character position of the EXEC keyword outside string literals.
+   * Find the character position of the EXEC keyword outside string literals and comments.
    * Returns the offset into `text`, or -1 if not found.
    * Handles EXEC mid-line (e.g., after a SET value on the same line).
    */
   private findExecPosition(text: string): number {
-    let inString = false;
-    for (let i = 0; i < text.length; i++) {
-      if (text[i] === "'") {
-        if (inString) {
-          if (i + 1 < text.length && text[i + 1] === "'") {
-            i++; // skip escaped quote
-            continue;
-          }
-          inString = false;
-        } else {
-          inString = true;
-        }
-        continue;
-      }
-      if (inString) continue;
-
-      // Check for EXEC as a standalone word (case-insensitive)
-      const ch = text[i];
-      if ((ch === 'E' || ch === 'e') && (i === 0 || !/\w/.test(text[i - 1]))) {
-        if (i + 4 <= text.length &&
-            /^EXEC$/i.test(text.substring(i, i + 4)) &&
-            (i + 4 >= text.length || !/\w/.test(text[i + 4]))) {
-          return i;
-        }
-      }
-    }
-    return -1;
+    return this.findOutsideStrings(text, /EXEC\b/iy);
   }
 
   // ─── SET parsing ──────────────────────────────────────────────────
@@ -433,12 +496,12 @@ export class ExecBlockRule implements IConversionRule {
     const lines = setSection.split('\n');
     const setBlocks: string[] = [];
     let current: string[] = [];
-    let inString = false;
+    let state: SqlScanState = { InString: false, InBlockComment: false };
 
     for (const line of lines) {
       const trimmed = line.trim();
 
-      if (!inString && /^SET\b/i.test(trimmed)) {
+      if (!state.InString && !state.InBlockComment && /^SET\b/i.test(trimmed)) {
         if (current.length > 0) {
           setBlocks.push(current.join('\n'));
         }
@@ -447,7 +510,7 @@ export class ExecBlockRule implements IConversionRule {
         current.push(line);
       }
 
-      inString = this.updateStringState(line, inString);
+      state = AdvanceSqlScanState(line, state);
     }
     if (current.length > 0) {
       setBlocks.push(current.join('\n'));
@@ -477,17 +540,15 @@ export class ExecBlockRule implements IConversionRule {
   private parseExec(execSection: string): ExecCall | null {
     if (!execSection.trim()) return null;
 
-    // Strip trailing comments (e.g., "-- End of SQL Logging Session" after the EXEC)
-    const execLines = execSection.split('\n');
+    // Strip line and block comments (preserving string literals) so trailing notes
+    // after `;` or between parameters never leak into the parsed argument list.
+    const execLines = StripComments(execSection).split('\n');
     const cleanLines: string[] = [];
-    let foundSemicolon = false;
     for (const line of execLines) {
-      if (foundSemicolon) break; // Stop after the semicolon-terminated EXEC
       const trimmed = line.trim();
-      if (trimmed.startsWith('--')) continue; // Skip comment-only lines within EXEC
+      if (!trimmed) continue;
       cleanLines.push(line);
-      // Check if this line ends the EXEC (has ; outside strings)
-      if (this.lineEndsSemicolon(trimmed)) foundSemicolon = true;
+      if (this.lineEndsSemicolon(trimmed)) break;
     }
 
     // Normalize the exec section: join into one line and remove trailing ;
@@ -523,21 +584,9 @@ export class ExecBlockRule implements IConversionRule {
     return `${schema}."${m[4]}"`;
   }
 
-  /**
-   * The text to place inside `n.nspname = '...'` for a schema reference as it will appear in
-   * the emitted SQL. PostgreSQL folds an unquoted schema to lower case, so the catalogue holds
-   * `__mj_bizappssales` for `__mj_BizAppsSales."spX"`; a quoted schema is stored exactly as
-   * written and must not be lower-cased.
-   */
-  private schemaCatalogueName(schemaRef: string): string {
-    const quoted = schemaRef.match(/^"(.*)"$/);
-    const name = quoted ? quoted[1].replace(/""/g, '"') : schemaRef.toLowerCase();
-    return name.replace(/'/g, "''");
-  }
-
   /** Parse @Param = @Var, @Param2 = @Var2 parameter list */
-  private parseExecParams(paramsStr: string): Array<{ paramName: string; valueExpr: string }> {
-    const params: Array<{ paramName: string; valueExpr: string }> = [];
+  private parseExecParams(paramsStr: string): CrudCallArg[] {
+    const params: CrudCallArg[] = [];
     // Split on comma, but respect parentheses and strings
     const parts = this.splitTopLevel(paramsStr, ',');
 
@@ -550,8 +599,8 @@ export class ExecBlockRule implements IConversionRule {
         // If value is a @variable reference, convert to p_ prefix
         const varMatch = valueExpr.match(/^@(\w+)$/);
         params.push({
-          paramName: `p_${m[1]}`,
-          valueExpr: varMatch ? `p_${varMatch[1]}` : this.convertValue(valueExpr),
+          ParamName: `p_${m[1]}`,
+          ValueExpr: varMatch ? `p_${varMatch[1]}` : this.convertValue(valueExpr),
         });
       }
     }
@@ -576,10 +625,14 @@ export class ExecBlockRule implements IConversionRule {
     // Remove N prefix from string literals
     result = RemoveNPrefix(result);
 
-    // Convert CAST types: CAST(x AS NVARCHAR(MAX)) → CAST(x AS TEXT)
-    result = result.replace(/\bAS\s+NVARCHAR\s*\(\s*MAX\s*\)/gi, 'AS TEXT');
-    result = result.replace(/\bAS\s+NVARCHAR\s*\(\s*(\d+)\s*\)/gi, 'AS VARCHAR($1)');
-    result = result.replace(/\bAS\s+UNIQUEIDENTIFIER\b/gi, 'AS UUID');
+    // Convert CAST types outside string literals: CAST(x AS NVARCHAR(MAX)) → CAST(x AS TEXT)
+    // Code-only so stored SQL / metadata literals mentioning SQL Server types stay untouched (#5567 item 3).
+    result = TransformCodeOnly(result, (code) => {
+      code = code.replace(/\bAS\s+NVARCHAR\s*\(\s*MAX\s*\)/gi, 'AS TEXT');
+      code = code.replace(/\bAS\s+NVARCHAR\s*\(\s*(\d+)\s*\)/gi, 'AS VARCHAR($1)');
+      code = code.replace(/\bAS\s+UNIQUEIDENTIFIER\b/gi, 'AS UUID');
+      return code;
+    });
 
     // Convert string concatenation: + → || (between string segments)
     result = this.convertStringConcatInValue(result);
@@ -644,73 +697,6 @@ export class ExecBlockRule implements IConversionRule {
   }
 
   // ─── DO $$ block generation ───────────────────────────────────────
-
-  /**
-   * Resolve the boolean columns relevant to a CRUD sproc call. The procRef looks
-   * like `__mj."spCreateAuditLogType"`; we derive the entity's base table name
-   * (strip the spCreate/spUpdate/spDelete prefix) and look it up in the accumulated
-   * column-type map (which includes the seeded baseline catalog plus any tables the
-   * current migration created). Returns an empty set when the table is unknown.
-   */
-  private boolColumnsForProc(
-    procRef: string,
-    tableColumns: Map<string, Map<string, string>>,
-  ): Set<string> {
-    const m = procRef.match(/"?sp(?:Create|Update|Delete)([A-Za-z0-9_]+)"?\s*$/i);
-    if (!m) return new Set();
-    const cols = tableColumns.get(m[1].toLowerCase());
-    if (!cols) return new Set();
-    const out = new Set<string>();
-    for (const [name, type] of cols) {
-      if (type.toUpperCase() === 'BOOLEAN') out.add(name);
-    }
-    return out;
-  }
-
-  /**
-   * Coerce a `1`/`0` named-argument literal to `TRUE`/`FALSE` when the parameter is
-   * boolean. A param is boolean if its column name is a known boolean column OR it is
-   * one of CodeGen's synthetic `<Col>_Clear` flags (always BIT/boolean). Non-boolean
-   * integer params (e.g. Priority) and non-literal values pass through unchanged.
-   */
-  private coerceBooleanArg(paramName: string, valueExpr: string, boolCols: Set<string>): string {
-    const v = valueExpr.trim();
-    if (v !== '0' && v !== '1') return valueExpr;
-    const colName = paramName.replace(/^p_/, '');
-    const isClearFlag = /_Clear$/i.test(colName);
-    const isBoolColumn = boolCols.has(colName.toLowerCase());
-    if (!isClearFlag && !isBoolColumn) return valueExpr;
-    return v === '1' ? 'TRUE' : 'FALSE';
-  }
-
-  /**
-   * Build the `jsonb_build_object('Col', value, ...)` argument for a wide-entity
-   * CRUD sproc call. Column names come from the parameter names (drop the `p_`
-   * prefix); the synthetic `<Col>_Clear` flags are omitted. Boolean values are
-   * coerced from 1/0 to TRUE/FALSE just like the individual-param path.
-   */
-  private buildJsonArg(params: ExecCall['params'], boolCols: Set<string>): string {
-    const pairs = params
-      .filter(p => !/_Clear$/i.test(p.paramName.replace(/^p_/, '')))
-      .map(p => {
-        const col = p.paramName.replace(/^p_/, '');
-        const val = this.coerceBooleanArg(p.paramName, p.valueExpr, boolCols);
-        return `'${col}', ${val}`;
-      });
-
-    // PostgreSQL caps any function call at 100 arguments, so a single
-    // jsonb_build_object() can hold at most 50 key/value pairs. Wide entities can
-    // exceed that, so chunk the pairs into multiple jsonb_build_object() calls and
-    // concatenate them with `||` (jsonb concat — later keys win, but keys are unique
-    // here so order is irrelevant).
-    const CHUNK = 50;
-    const chunks: string[] = [];
-    for (let i = 0; i < pairs.length; i += CHUNK) {
-      const slice = pairs.slice(i, i + CHUNK);
-      chunks.push(`jsonb_build_object(\n    ${slice.join(',\n    ')}\n  )`);
-    }
-    return chunks.join(' ||\n  ');
-  }
 
   private generateDoBlock(
     comments: string,
@@ -782,99 +768,37 @@ export class ExecBlockRule implements IConversionRule {
 
   /** The PERFORM for one EXEC, at `indent`. */
   private performLines(exec: ExecCall, context: ConversionContext, indent: string): string[] {
-    const out: string[] = [];
-    // Generate PERFORM call. CodeGen's wide CRUD sprocs take BIT/boolean params —
-    // both real boolean columns and the synthetic `<Col>_Clear` flags. A literal
-    // `1`/`0` passed positionally-by-name would make PG fail to resolve the function
-    // overload ("function ... does not exist"), so coerce those to TRUE/FALSE.
-    const boolCols = this.boolColumnsForProc(exec.procRef, context.TableColumns);
-
-    const paramList = exec.params
-      .map(p => `${p.paramName} := ${this.coerceBooleanArg(p.paramName, p.valueExpr, boolCols)}`)
-      .join(', ');
-
-    if (exec.params.length > POSTGRESQL_PROCEDURE_PARAM_LIMIT) {
-      // Definitely wide: this CALL alone exceeds the limit, so a typed-arg function with
-      // at least this many parameters cannot exist on PostgreSQL. Only the JSON-arg shape
-      // is possible, so emit it unconditionally.
-      out.push(`${indent}PERFORM ${exec.procRef}(p_data := ${this.buildJsonArg(exec.params, boolCols)});`);
-    } else {
-      // The call count does NOT settle the shape, so resolve it at APPLY time.
-      //
-      // The shape is a property of the FUNCTION, not of the call. A T-SQL EXEC may omit
-      // parameters that have defaults, so a call can be narrower than the procedure it
-      // targets — and CodeGen decides JSON-arg from the entity's projected parameter count,
-      // which includes `_Clear` companions no call has to pass.
-      //
-      // That gap is not hypothetical. On v6.1.0-edge.3, `Entity.Configuration` pushed
-      // `MJ: Entities` over the threshold: CodeGen projects 90 and emits
-      // spUpdateEntity(p_data JSONB) — dropping every typed-arg overload as it does so —
-      // while __mj.spUpdateEntity on SQL Server has 93 parameters and the single EXEC in
-      // that release's metadata sync passes 89. Deciding from 89 emitted a typed-arg call
-      // against a function that now only accepts JSONB, and `mj migrate` died on
-      // `function __mj.spUpdateEntity(...) does not exist` — with nothing in the converted
-      // output looking wrong.
-      //
-      // The converter cannot close that gap by counting: it has no procedure definition in
-      // a metadata-sync file (only EXECs), and ConversionContext carries neither procedure
-      // arities nor column nullability, so CodeGen's projection is not reproducible here.
-      // Any threshold we pick is a guess that drifts the next time an entity gains a column.
-      //
-      // So don't guess — ask the catalogue. Emitting both branches under a pg_proc lookup
-      // is correct against either shape and stays correct as entities widen. Only the taken
-      // branch is ever planned: PL/pgSQL plans a statement on first execution, not when the
-      // DO block is compiled, so the untaken branch's call need not resolve.
-      const procName = exec.procRef.replace(/^.*\./, '').replace(/"/g, '');
-      const schemaRef = this.schemaCatalogueName(
-        exec.procRef.includes('.') ? exec.procRef.replace(/\.[^.]*$/, '') : context.Schema,
-      );
-      out.push(`${indent}IF EXISTS (`);
-      out.push(`${indent}  SELECT 1 FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace`);
-      out.push(`${indent}   WHERE n.nspname = '${schemaRef}' AND p.proname = '${procName}'`);
-      out.push(`${indent}     AND p.pronargs = 1 AND p.proargtypes[0] = 'jsonb'::regtype`);
-      out.push(`${indent}) THEN`);
-      out.push(`${indent}  PERFORM ${exec.procRef}(p_data := ${this.buildJsonArg(exec.params, boolCols)});`);
-      out.push(`${indent}ELSE`);
-      out.push(`${indent}  PERFORM ${exec.procRef}(${paramList});`);
-      out.push(`${indent}END IF;`);
-    }
-
-    return out;
+    return CrudCallPerformLines(exec.procRef, exec.params, context, indent, {
+      ParamLimit: POSTGRESQL_PROCEDURE_PARAM_LIMIT,
+      NamedArgOperator: ':=',
+    });
   }
 
   // ─── Utility methods ──────────────────────────────────────────────
 
-  /** Check if a line ends with a semicolon outside of string literals */
+  /** Check if a line ends with a semicolon outside of string literals and comments */
   private lineEndsSemicolon(line: string): boolean {
     let inStr = false;
+    let inBlock = false;
     let lastNonSpace = '';
     for (let i = 0; i < line.length; i++) {
-      if (inStr) {
-        if (line[i] === "'" && i + 1 < line.length && line[i + 1] === "'") {
-          i++;
-          continue;
-        }
-        if (line[i] === "'") inStr = false;
-      } else {
-        if (line[i] === "'") inStr = true;
-        else if (line[i] !== ' ' && line[i] !== '\t') lastNonSpace = line[i];
+      if (inBlock) {
+        if (line[i] === '*' && line[i + 1] === '/') { inBlock = false; i++; }
+        continue;
       }
+      if (inStr) {
+        if (line[i] === "'") {
+          if (line[i + 1] === "'") { i++; continue; }
+          inStr = false;
+        }
+        continue;
+      }
+      if (line[i] === '-' && line[i + 1] === '-') break;
+      if (line[i] === '/' && line[i + 1] === '*') { inBlock = true; i++; continue; }
+      if (line[i] === "'") inStr = true;
+      else if (line[i] !== ' ' && line[i] !== '\t' && line[i] !== '\r') lastNonSpace = line[i];
     }
     return lastNonSpace === ';';
-  }
-
-  /** Track single-quote string literal state across a line */
-  private updateStringState(line: string, inString: boolean): boolean {
-    for (let i = 0; i < line.length; i++) {
-      if (line[i] === "'") {
-        if (i + 1 < line.length && line[i + 1] === "'") {
-          i++;
-          continue;
-        }
-        inString = !inString;
-      }
-    }
-    return inString;
   }
 
   /** Split string on delimiter at top level (respecting parens and strings) */

@@ -17,6 +17,7 @@ vi.mock('type-graphql', async (importOriginal) => {
 import type { DatabaseProviderBase, RunViewParams, RunViewResult, UserInfo } from '@memberjunction/core';
 import { ResolverBase } from '../generic/ResolverBase.js';
 import { RunViewResolver, type RunDynamicViewInput, type RunViewByIDInput, type RunViewByNameInput } from '../generic/RunViewResolver.js';
+import { VIEW_QUERY_FAILED_MESSAGE } from '../generic/viewQueryFailure.js';
 import type { AppContext, UserPayload } from '../types.js';
 
 /**
@@ -106,9 +107,54 @@ describe('GraphQL view resolvers and view properties', () => {
         expect(views[0].Properties).toBeUndefined();
     });
 
-    it('RunViewByID returns the provider refusal, naming the property', async () => {
+    it('RunViewByID returns the fixed message when the provider refuses a property', async () => {
         const { provider } = recordingProvider();
+        // ProviderBase.PreRunView throws this refusal before any query runs.
+        const answerView = provider.RunView.bind(provider);
+        (provider as { RunView: unknown }).RunView = async (params: RunViewParams) => {
+            if (params.Properties) throw new Error(REFUSAL);
+            return answerView(params);
+        };
         const result = await new RunViewResolver().RunViewByID(smuggled({ ViewID: VIEW_ID } as RunViewByIDInput), appContext(provider), undefined as never);
-        expect(result).toMatchObject({ Success: false, ErrorMessage: REFUSAL });
+        expect(result).toMatchObject({ Success: false, ErrorMessage: VIEW_QUERY_FAILED_MESSAGE });
+    });
+
+    it('sanitizes and forwards RunView Parameters and rejects invalid parameter names or empty arrays', async () => {
+        const { provider, views } = recordingProvider();
+        await new Probe().RunDynamicViewGeneric(
+            {
+                EntityName: ENTITY_NAME,
+                ExtraFilter: 'Status = @status AND ID IN (@ids)',
+                Parameters: { '@status': 'Active', ids: ['a', 'b'] },
+            } as RunDynamicViewInput,
+            provider,
+            payload(),
+            undefined as never,
+        );
+        expect(views[0].Parameters).toEqual({ status: 'Active', ids: ['a', 'b'] });
+
+        const badEmptyArray = await new RunViewResolver().RunDynamicView(
+            {
+                EntityName: ENTITY_NAME,
+                ExtraFilter: 'ID IN (@ids)',
+                Parameters: { ids: [] },
+            } as RunDynamicViewInput,
+            appContext(provider),
+            undefined as never,
+        );
+        expect(badEmptyArray.Success).toBe(false);
+        expect(badEmptyArray.ErrorMessage).toMatch(/parameter '@ids' cannot be an empty array/);
+
+        const badParamName = await new RunViewResolver().RunDynamicView(
+            {
+                EntityName: ENTITY_NAME,
+                ExtraFilter: 'Status = @s',
+                Parameters: { '123invalid': 'Active' },
+            } as RunDynamicViewInput,
+            appContext(provider),
+            undefined as never,
+        );
+        expect(badParamName.Success).toBe(false);
+        expect(badParamName.ErrorMessage).toMatch(/Invalid RunView parameter name '123invalid'/);
     });
 });

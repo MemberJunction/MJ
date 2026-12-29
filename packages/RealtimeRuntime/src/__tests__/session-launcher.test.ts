@@ -125,6 +125,12 @@ class MintProvider {
     public AvatarRejectionFirst = false;
     /** A server that predates the `showsAgentVideo` argument. */
     public RejectAgentVideo = false;
+    /** A server that predates the catalog timing fields: it rejects `ConnectionMaxSeconds` (the first one asked for). */
+    public RejectTiming = false;
+    /** A server that predates `DesktopControlNoteTemplate`. */
+    public RejectDesktopControlNote = false;
+    /** A server that predates `InitialContextNotes`. */
+    public RejectInitialContextNotes = false;
     /** What the mint returns, over the defaults. */
     public MintOverrides: Partial<StartRealtimeClientSessionResult> = {};
     public Entities: unknown[] = [{ Name: 'MJ: AI Agent Channels' }];
@@ -143,6 +149,15 @@ class MintProvider {
                     : null,
                 this.RejectAgentVideo && query.includes('showsAgentVideo')
                     ? 'Unknown argument "showsAgentVideo" on field "Mutation.StartRealtimeClientSession".'
+                    : null,
+                this.RejectTiming && query.includes('ConnectionMaxSeconds')
+                    ? 'Cannot query field "ConnectionMaxSeconds" on type "StartRealtimeClientSessionResult".'
+                    : null,
+                this.RejectDesktopControlNote && query.includes('DesktopControlNoteTemplate')
+                    ? 'Cannot query field "DesktopControlNoteTemplate" on type "StartRealtimeClientSessionResult".'
+                    : null,
+                this.RejectInitialContextNotes && query.includes('InitialContextNotes')
+                    ? 'Cannot query field "InitialContextNotes" on type "StartRealtimeClientSessionResult".'
                     : null,
             ].filter((message): message is string => message !== null);
             if (rejections.length > 0) {
@@ -487,6 +502,45 @@ describe('DefaultRealtimeSessionLauncher', () => {
     });
 });
 
+describe('DefaultRealtimeSessionLauncher: the catalog timing (F1)', () => {
+    beforeEach(() => vi.spyOn(console, 'warn').mockImplementation(() => undefined));
+    afterEach(() => vi.restoreAllMocks());
+    const launch = (provider: MintProvider, launcher = new DefaultRealtimeSessionLauncher()) =>
+        launcher.Launch(request(), { Provider: provider as unknown as IMetadataProvider });
+
+    it('asks for the four timing fields in every mint and returns them', async () => {
+        const provider = new MintProvider();
+        provider.MintOverrides = { ConnectionMaxSeconds: 45, SessionMaxSeconds: 1200, ReconnectBufferSeconds: 7, TrustNativeResumption: false };
+        const result = await launch(provider);
+        const [mint] = provider.mints();
+        for (const field of ['ConnectionMaxSeconds', 'SessionMaxSeconds', 'ReconnectBufferSeconds', 'TrustNativeResumption']) {
+            expect(mint.query).toMatch(new RegExp(`\\n\\s+${field}\\n`));
+        }
+        expect(result).toMatchObject({ ConnectionMaxSeconds: 45, SessionMaxSeconds: 1200, ReconnectBufferSeconds: 7, TrustNativeResumption: false });
+    });
+
+    it('drops only the timing fields for a server that predates them, keeping the other extensions, and remembers', async () => {
+        const provider = new MintProvider();
+        provider.RejectTiming = true;
+        const launcher = new DefaultRealtimeSessionLauncher();
+        const result = await launch(provider, launcher);
+        expect(result.EphemeralToken).toBe('t');
+        const [rejected, retried] = provider.mints();
+        expect(rejected.query).toContain('ConnectionMaxSeconds');
+        expect(retried.query).not.toContain('ConnectionMaxSeconds');
+        expect(retried.query).not.toContain('TrustNativeResumption');
+        expect(retried.query).toContain('AvatarStatusJson');
+        expect(retried.query).toContain('RelayUrl');
+        expect(vi.mocked(console.warn).mock.calls.map((call) => String(call[0]))).toContain(
+            '[RealtimeSession] The server does not report the session timing — minting without it; the client driver uses its own connection limits.'
+        );
+
+        await launch(provider, launcher);
+        expect(provider.mints()).toHaveLength(3);
+        expect(provider.mints()[2].query).not.toContain('ConnectionMaxSeconds');
+    });
+});
+
 describe('RealtimeSessionRuntime.Launcher', () => {
     beforeEach(() => {
         stubRegistry();
@@ -671,5 +725,59 @@ describe('RealtimeSessionRuntime.Launcher', () => {
         await start(runtime);
         expect(provider.mints()).toHaveLength(1);
         await runtime.EndRealtimeSession();
+    });
+
+    it('threads DesktopControlNoteTemplate onto the runtime and retries cleanly when an older server lacks it', async () => {
+        const { runtime, provider } = build();
+        provider.MintOverrides = { DesktopControlNoteTemplate: 'Metadata desktop control note.' };
+        await start(runtime);
+        expect(runtime.DesktopControlNoteTemplate).toBe('Metadata desktop control note.');
+        await runtime.EndRealtimeSession();
+        expect(runtime.DesktopControlNoteTemplate).toBeNull();
+
+        const legacy = build();
+        legacy.provider.RejectDesktopControlNote = true;
+        await start(legacy.runtime);
+        expect(legacy.provider.mints()).toHaveLength(2);
+        expect(legacy.provider.mints()[0].query).toContain('DesktopControlNoteTemplate');
+        expect(legacy.provider.mints()[1].query).not.toContain('DesktopControlNoteTemplate');
+        expect(legacy.runtime.DesktopControlNoteTemplate).toBeNull();
+        await legacy.runtime.EndRealtimeSession();
+    });
+
+    it('requests structured InitialContextNotes on the mint and retries cleanly when an older server lacks it', async () => {
+        const provider = new MintProvider();
+        const structuredNotes = [
+            {
+                ChannelName: 'Media',
+                Text: '[media-library] 1. "Overview" (pdf) fileId: f-1',
+                IsServerOnly: false,
+                StateKey: 'agent-media-kit',
+            },
+        ];
+        provider.MintOverrides = { InitialContextNotes: structuredNotes };
+        const launcher = new DefaultRealtimeSessionLauncher();
+        const result = await launcher.Launch(request(), { Provider: provider as unknown as IMetadataProvider });
+        const mintQuery = provider.mints()[0].query;
+        expect(mintQuery).toContain('InitialContextNotes {');
+        expect(mintQuery).toContain('ChannelName');
+        expect(mintQuery).toContain('IsServerOnly');
+        expect(mintQuery).toContain('StateKey');
+        expect(mintQuery).toContain('Ephemeral');
+        expect(mintQuery).toContain('MemoryText');
+        expect(result.InitialContextNotes).toEqual(structuredNotes);
+
+        const legacyProvider = new MintProvider();
+        legacyProvider.RejectInitialContextNotes = true;
+        const legacyLauncher = new DefaultRealtimeSessionLauncher();
+        const legacyResult = await legacyLauncher.Launch(request(), { Provider: legacyProvider as unknown as IMetadataProvider });
+        expect(legacyResult.EphemeralToken).toBe('t');
+        expect(legacyProvider.mints()).toHaveLength(2);
+        expect(legacyProvider.mints()[0].query).toContain('InitialContextNotes');
+        expect(legacyProvider.mints()[1].query).not.toContain('InitialContextNotes');
+        // Remembered on subsequent launches against the same older server.
+        await legacyLauncher.Launch(request(), { Provider: legacyProvider as unknown as IMetadataProvider });
+        expect(legacyProvider.mints()).toHaveLength(3);
+        expect(legacyProvider.mints()[2].query).not.toContain('InitialContextNotes');
     });
 });
