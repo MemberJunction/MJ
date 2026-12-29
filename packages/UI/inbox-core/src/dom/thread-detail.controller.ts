@@ -22,6 +22,10 @@ import {
 } from '../engines/chat-stream.engine.js';
 import { ComputeInboxThreadDetailFingerprint } from '../engines/fingerprint.engine.js';
 import { IsChatChannelThread, IsUuidIdentifier } from '../engines/compose-reply.engine.js';
+import {
+  ApplyOptimisticReactionToggle,
+  ResolveEffectiveReactionCapabilities,
+} from '../engines/reactions.engine.js';
 import { RenderChatStreamList } from './chat-stream-renderer.js';
 import { InboxConnectedRecords } from './connected-records.js';
 import {
@@ -96,6 +100,7 @@ import {
 } from './dom-helpers.js';
 import { MJInboxAttachmentPreviewModalController } from './attachment-preview-modal.controller.js';
 import { MJInboxMessageActionPopoverController } from './message-action-popover.controller.js';
+import { BuildMessageReactionsBar } from './reaction-bar.js';
 import { InboxRecordPreviewHost, type InboxLinkFeedbackExecutionResult } from './record-preview-host.js';
 
 /** Configuration passed into {@link MJInboxThreadDetailController}. */
@@ -242,6 +247,10 @@ export class MJInboxThreadDetailController {
   /** Optimistic local overrides for message reactions keyed by lowercase message ID. */
   private readonly optimisticReactionsByMsgId = new Map<string, InboxMessageReactionModel[]>();
   private readonly pendingReactionKeys = new Set<string>();
+  /** Inline rollback error notices keyed by lowercase message ID. */
+  private readonly reactionErrorByMsgId = new Map<string, string>();
+  /** Message ID whose unrestricted "+ more reactions" popover is currently open. */
+  private openMoreReactionsMsgId: string | null = null;
   private lastRenderedThreadId: string | null = null;
   private lastDetailRenderFingerprint: string | null = null;
   private lastInspectorHost: HTMLElement | null = null;
@@ -366,6 +375,8 @@ export class MJInboxThreadDetailController {
       this.clearPerMessageOffersCache();
       this.actionPopoverCtrl?.Close(true);
       this.optimisticReactionsByMsgId.clear();
+      this.reactionErrorByMsgId.clear();
+      this.openMoreReactionsMsgId = null;
     }
     const nextOffersCacheSig = this.computePerMessageOffersCacheSignature();
     if (nextOffersCacheSig !== this.messageOffersCacheSignature) {
@@ -442,6 +453,8 @@ export class MJInboxThreadDetailController {
         ]),
       ]),
       this.openMessageActionsMenuId ?? '',
+      this.openMoreReactionsMsgId ?? '',
+      [...this.reactionErrorByMsgId.entries()],
       this.loadingMessageOffersId ?? '',
       this.messageOffersByMsgId.size,
       isDarkTheme,
@@ -757,6 +770,10 @@ export class MJInboxThreadDetailController {
     this.actionPopoverHost?.remove();
     this.actionPopoverHost = null;
     this.openMessageActionsMenuId = null;
+    this.openMoreReactionsMsgId = null;
+    this.reactionErrorByMsgId.clear();
+    this.optimisticReactionsByMsgId.clear();
+    this.pendingReactionKeys.clear();
     this.railDiscrepanciesExpanded = false;
     this.clearPendingDiscrepancyFocus();
     this.clearPerMessageOffersCache();
@@ -2660,10 +2677,24 @@ export class MJInboxThreadDetailController {
       },
       BuildMessageActionsDropdown: (message) =>
         this.buildMessageActionsDropdown(doc, thread, message, offers),
-      IsReactionCapable: this.isReactionCapableThread(thread),
+      IsReactionCapable: ResolveEffectiveReactionCapabilities(thread).Supported,
+      ReactionCapabilities: ResolveEffectiveReactionCapabilities(thread),
+      OpenMoreReactionsMsgId: this.openMoreReactionsMsgId,
       GetEffectiveReactions: (message) => this.getEffectiveReactions(message),
+      GetReactionError: (messageID) => this.reactionErrorByMsgId.get(messageID.toLowerCase()) ?? null,
       OnToggleReaction: (message, reactionType, emoji, action) => {
         void this.handleToggleReaction(message, reactionType, emoji, action);
+      },
+      OnToggleMoreReactionsPicker: (messageID) => {
+        this.openMoreReactionsMsgId = InboxIdsEqual(this.openMoreReactionsMsgId, messageID)
+          ? null
+          : messageID;
+        this.Render();
+      },
+      OnDismissReactionError: (messageID) => {
+        if (this.reactionErrorByMsgId.delete(messageID.toLowerCase())) {
+          this.Render();
+        }
       },
       BindEntityTrigger: (btn, link) => {
         this.previewHost?.BindTrigger(btn, link, 'inline', this.listeners);
@@ -3089,17 +3120,6 @@ export class MJInboxThreadDetailController {
     return card;
   }
 
-  private isReactionCapableThread(thread: InboxThreadModel): boolean {
-    if (thread.SupportsReactions === true) return true;
-    return (
-      thread.SourceChannelKind === 'Teams' ||
-      thread.SourceChannelKind === 'Slack' ||
-      thread.SourceChannelKind === 'Collaboration' ||
-      thread.ChannelDriverClass === 'TeamsDelegatedChat' ||
-      thread.ChannelDriverClass === 'MJCollaboration'
-    );
-  }
-
   private getEffectiveReactions(message: InboxMessageModel): InboxMessageReactionModel[] {
     const override = this.optimisticReactionsByMsgId.get(message.ID.toLowerCase());
     if (override) return override;
@@ -3111,117 +3131,29 @@ export class MJInboxThreadDetailController {
     thread: InboxThreadModel,
     message: InboxMessageModel,
   ): HTMLElement | null {
-    const canReact = this.isReactionCapableThread(thread) && !message.IsDraft;
-    const reactions = this.getEffectiveReactions(message);
-    if (!canReact && reactions.length === 0) {
-      return null;
-    }
-
-    const bar = CreateEl(doc, 'div', 'mj-inbox-reactions-bar');
-    bar.dataset['testid'] = `inbox-msg-reactions-${message.ID}`;
-
-    for (const r of reactions) {
-      if (r.Count <= 0) continue;
-      const pill = doc.createElement('button');
-      pill.type = 'button';
-      pill.className = 'mj-inbox-reaction-pill';
-      pill.dataset['reacted'] = String(Boolean(r.ReactedByMe));
-      pill.dataset['reactionType'] = r.ReactionType;
-      pill.dataset['testid'] = `inbox-reaction-pill-${message.ID}-${r.ReactionType}`;
-      pill.setAttribute('aria-pressed', String(Boolean(r.ReactedByMe)));
-      const names = r.Users.map((u) => u.Name).filter(Boolean);
-      pill.title = names.length > 0 ? names.join(', ') : r.Emoji;
-      pill.append(
-        CreateEl(doc, 'span', 'mj-inbox-reaction-emoji', r.Emoji),
-        CreateEl(doc, 'span', 'mj-inbox-reaction-count', String(r.Count)),
-      );
-      if (canReact) {
-        this.listeners.Add(pill, 'click', () => {
-          void this.handleToggleReaction(message, r.ReactionType, r.Emoji, r.ReactedByMe ? 'remove' : 'add');
-        });
-      } else {
-        pill.disabled = true;
-      }
-      bar.appendChild(pill);
-    }
-
-    if (canReact) {
-      const quickOptions: ReadonlyArray<{ Emoji: string; ReactionType: string; Label: string }> = [
-        { Emoji: '👍', ReactionType: 'like', Label: 'Thumbs up' },
-        { Emoji: '❤️', ReactionType: 'heart', Label: 'Heart' },
-        { Emoji: '😂', ReactionType: 'laugh', Label: 'Laugh' },
-        { Emoji: '😮', ReactionType: 'surprised', Label: 'Surprised' },
-        { Emoji: '🎉', ReactionType: '🎉', Label: 'Celebrate' },
-      ];
-      const picker = CreateEl(doc, 'div', 'mj-inbox-quick-react-picker');
-      picker.dataset['testid'] = `inbox-msg-quick-react-${message.ID}`;
-      picker.setAttribute('role', 'group');
-      picker.setAttribute('aria-label', 'Quick reactions');
-
-      for (const opt of quickOptions) {
-        const existing = reactions.find(
-          (r) => r.ReactionType.toLowerCase() === opt.ReactionType.toLowerCase() || r.Emoji === opt.Emoji,
-        );
-        const btn = doc.createElement('button');
-        btn.type = 'button';
-        btn.className = 'mj-inbox-quick-react-btn';
-        btn.textContent = opt.Emoji;
-        btn.title = existing?.ReactedByMe ? `Remove ${opt.Label}` : `React with ${opt.Label}`;
-        btn.setAttribute('aria-label', btn.title);
-        btn.dataset['testid'] = `inbox-quick-react-${message.ID}-${opt.ReactionType}`;
-        this.listeners.Add(btn, 'click', () => {
-          void this.handleToggleReaction(
-            message,
-            opt.ReactionType,
-            opt.Emoji,
-            existing?.ReactedByMe ? 'remove' : 'add',
-          );
-        });
-        picker.appendChild(btn);
-      }
-      bar.appendChild(picker);
-    }
-
-    return bar;
-  }
-
-  private applyOptimisticReaction(
-    current: ReadonlyArray<InboxMessageReactionModel>,
-    reactionType: string,
-    emoji: string,
-    action: 'add' | 'remove',
-  ): InboxMessageReactionModel[] {
-    const typeLower = reactionType.trim().toLowerCase();
-    const out: InboxMessageReactionModel[] = [];
-    let matched = false;
-    for (const item of current) {
-      const isSame = item.ReactionType.trim().toLowerCase() === typeLower || item.Emoji === emoji;
-      if (!isSame) {
-        out.push({ ...item, Users: item.Users.map((u) => ({ ...u })) });
-        continue;
-      }
-      matched = true;
-      if (action === 'add') {
-        const alreadyMe = item.ReactedByMe;
-        const users = alreadyMe ? item.Users.map((u) => ({ ...u })) : [...item.Users.map((u) => ({ ...u })), { Name: 'You' }];
-        out.push({ ...item, Count: alreadyMe ? item.Count : item.Count + 1, Users: users, ReactedByMe: true });
-      } else {
-        const nextCount = Math.max(0, item.Count - (item.ReactedByMe ? 1 : 0));
-        if (nextCount > 0) {
-          out.push({ ...item, Count: nextCount, Users: item.Users.filter((u) => u.Name !== 'You'), ReactedByMe: false });
+    const caps = ResolveEffectiveReactionCapabilities(thread);
+    const msgKey = message.ID.toLowerCase();
+    return BuildMessageReactionsBar({
+      Document: doc,
+      Listeners: this.listeners,
+      Message: message,
+      Capabilities: caps,
+      Reactions: this.getEffectiveReactions(message),
+      IsMorePickerOpen: InboxIdsEqual(this.openMoreReactionsMsgId, message.ID),
+      InlineErrorMessage: this.reactionErrorByMsgId.get(msgKey) ?? null,
+      OnToggleReaction: (msg, reactionType, emoji, action) => {
+        void this.handleToggleReaction(msg, reactionType, emoji, action);
+      },
+      OnToggleMorePicker: (messageID) => {
+        this.openMoreReactionsMsgId = InboxIdsEqual(this.openMoreReactionsMsgId, messageID) ? null : messageID;
+        this.Render();
+      },
+      OnDismissError: (messageID) => {
+        if (this.reactionErrorByMsgId.delete(messageID.toLowerCase())) {
+          this.Render();
         }
-      }
-    }
-    if (!matched && action === 'add') {
-      out.push({
-        Emoji: emoji,
-        ReactionType: reactionType,
-        Count: 1,
-        Users: [{ Name: 'You' }],
-        ReactedByMe: true,
-      });
-    }
-    return out;
+      },
+    });
   }
 
   private async handleToggleReaction(
@@ -3230,18 +3162,26 @@ export class MJInboxThreadDetailController {
     emoji: string,
     action: 'add' | 'remove',
   ): Promise<void> {
+    const caps = ResolveEffectiveReactionCapabilities(this.options.Thread);
+    if (!caps.Supported || (action === 'remove' && caps.SupportsRemove === false)) {
+      return;
+    }
     const msgKey = message.ID.toLowerCase();
-    const pendingKey = `${msgKey}::${reactionType.toLowerCase()}`;
-    if (this.pendingReactionKeys.has(pendingKey)) return;
+    // Serialize per message (not per emoji) so rapid consecutive clicks cannot corrupt rollback snapshots (M2).
+    if (this.pendingReactionKeys.has(msgKey)) return;
 
     const prev = this.getEffectiveReactions(message);
-    const optimistic = this.applyOptimisticReaction(prev, reactionType, emoji, action);
+    const optimistic = ApplyOptimisticReactionToggle(prev, reactionType, emoji, action, {
+      MaxPerMessagePerUser: caps.MaxPerMessagePerUser,
+    });
     this.optimisticReactionsByMsgId.set(msgKey, optimistic);
-    this.pendingReactionKeys.add(pendingKey);
+    this.reactionErrorByMsgId.delete(msgKey);
+    this.openMoreReactionsMsgId = null;
+    this.pendingReactionKeys.add(msgKey);
     this.Render();
 
     if (!this.options.OnToggleMessageReaction) {
-      this.pendingReactionKeys.delete(pendingKey);
+      this.pendingReactionKeys.delete(msgKey);
       return;
     }
 
@@ -3253,21 +3193,25 @@ export class MJInboxThreadDetailController {
       });
       if (this.isDestroyed) return;
       if (res.Success) {
+        this.reactionErrorByMsgId.delete(msgKey);
         if (Array.isArray(res.Reactions)) {
           this.optimisticReactionsByMsgId.set(msgKey, res.Reactions);
         }
       } else {
-        // Rollback on failure & surface actionable error toast (e.g. missing ChatMessage.Send)
+        const errMessage = res.ErrorMessage || 'Unable to update reaction.';
         this.optimisticReactionsByMsgId.set(msgKey, [...prev]);
-        this.options.OnNotifyError?.(res.ErrorMessage || 'Unable to update reaction.');
+        this.reactionErrorByMsgId.set(msgKey, errMessage);
+        this.options.OnNotifyError?.(errMessage);
       }
     } catch (err) {
       if (!this.isDestroyed) {
+        const errMessage = err instanceof Error ? err.message : String(err);
         this.optimisticReactionsByMsgId.set(msgKey, [...prev]);
-        this.options.OnNotifyError?.(err instanceof Error ? err.message : String(err));
+        this.reactionErrorByMsgId.set(msgKey, errMessage);
+        this.options.OnNotifyError?.(errMessage);
       }
     } finally {
-      this.pendingReactionKeys.delete(pendingKey);
+      this.pendingReactionKeys.delete(msgKey);
       if (!this.isDestroyed && this.container) {
         this.Render();
       }

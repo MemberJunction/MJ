@@ -19,12 +19,17 @@ import type {
   InboxMessageActionOfferModel,
   InboxMessageModel,
   InboxMessageReactionModel,
+  InboxReactionCapabilities,
   InboxThreadModel,
 } from '../types/inbox-models.js';
 import {
   OverlayInlineEntityLinksOnDom,
   ParseAndSanitizeChatMessage,
 } from './chat-html-sanitizer.js';
+import {
+  AppendProviderQuickReactionButtons,
+  BuildMessageReactionsBar,
+} from './reaction-bar.js';
 import {
   AttachLazyAvatarPhoto,
   CreateBtn,
@@ -52,13 +57,18 @@ export interface ChatStreamRenderContext {
   CanShowMessageActions: (message: InboxMessageModel) => boolean;
   BuildMessageActionsDropdown: (message: InboxMessageModel) => HTMLElement;
   IsReactionCapable: boolean;
+  ReactionCapabilities: InboxReactionCapabilities;
+  OpenMoreReactionsMsgId: string | null;
   GetEffectiveReactions: (message: InboxMessageModel) => InboxMessageReactionModel[];
+  GetReactionError: (messageID: string) => string | null;
   OnToggleReaction: (
     message: InboxMessageModel,
     reactionType: string,
     emoji: string,
     action: 'add' | 'remove',
   ) => void;
+  OnToggleMoreReactionsPicker: (messageID: string) => void;
+  OnDismissReactionError: (messageID: string) => void;
   BindEntityTrigger: (btn: HTMLButtonElement, link: InboxEntityLinkModel) => void;
   ResolveParticipantAvatar?: (accountID: string, userIdentifier: string) => Promise<string | null>;
   BuildAttachmentsRow: (message: InboxMessageModel) => HTMLElement;
@@ -77,12 +87,6 @@ export interface ChatStreamRenderResult {
   Element: HTMLElement;
   Plan: InboxChatStreamPlanModel;
 }
-
-const CHAT_QUICK_REACT_OPTIONS: ReadonlyArray<{ Emoji: string; ReactionType: string; Label: string }> = [
-  { Emoji: '👍', ReactionType: 'like', Label: 'Thumbs up' },
-  { Emoji: '❤️', ReactionType: 'heart', Label: 'Heart' },
-  { Emoji: '🎉', ReactionType: '🎉', Label: 'Celebrate' },
-];
 
 /** Render the continuous chat-stream DOM container for a conversation thread. */
 export function RenderChatStreamList(ctx: ChatStreamRenderContext): ChatStreamRenderResult {
@@ -157,7 +161,8 @@ function buildChatRow(ctx: ChatStreamRenderContext, item: InboxChatStreamItemMod
   row.dataset['testid'] = `inbox-msg-${message.ID}`;
   row.dataset['self'] = String(item.IsSelf);
   row.dataset['grouped'] = String(item.IsGroupedWithPrevious);
-  if (isActionMenuOpen) {
+  const isMoreReactionsOpen = InboxIdsEqual(ctx.OpenMoreReactionsMsgId, message.ID);
+  if (isActionMenuOpen || isMoreReactionsOpen) {
     row.dataset['actionsOpen'] = 'true';
   }
   if (message.OutboxState && message.OutboxState !== 'None') {
@@ -435,24 +440,24 @@ function buildHoverActionPill(
   pill.setAttribute('aria-label', `Message actions for ${message.SenderName}`);
   pill.dataset['testid'] = `inbox-chat-actions-${message.ID}`;
 
-  if (ctx.IsReactionCapable && !message.IsDraft) {
+  if (ctx.IsReactionCapable && ctx.ReactionCapabilities.Supported && !message.IsDraft) {
     const reactions = ctx.GetEffectiveReactions(message);
-    for (const opt of CHAT_QUICK_REACT_OPTIONS) {
-      const existing = reactions.find(
-        (r) => r.ReactionType.toLowerCase() === opt.ReactionType.toLowerCase() || r.Emoji === opt.Emoji,
-      );
-      const btn = doc.createElement('button');
-      btn.type = 'button';
-      btn.className = 'mj-inbox-chat-hover-btn mj-inbox-chat-hover-emoji';
-      btn.textContent = opt.Emoji;
-      btn.title = existing?.ReactedByMe ? `Remove ${opt.Label}` : `React with ${opt.Label}`;
-      btn.setAttribute('aria-label', btn.title);
-      btn.dataset['testid'] = `inbox-quick-react-${message.ID}-${opt.ReactionType}`;
-      ctx.Listeners.Add(btn, 'click', () => {
-        ctx.OnToggleReaction(message, opt.ReactionType, opt.Emoji, existing?.ReactedByMe ? 'remove' : 'add');
-      });
-      pill.appendChild(btn);
-    }
+    const quickGroup = CreateEl(doc, 'span', 'mj-inbox-quick-react-picker mj-inbox-chat-hover-react-group');
+    quickGroup.dataset['testid'] = `inbox-msg-quick-react-${message.ID}`;
+    quickGroup.setAttribute('role', 'group');
+    quickGroup.setAttribute('aria-label', 'Quick reactions');
+    AppendProviderQuickReactionButtons(quickGroup, {
+      Document: doc,
+      Listeners: ctx.Listeners,
+      Message: message,
+      Capabilities: ctx.ReactionCapabilities,
+      Reactions: reactions,
+      IsMorePickerOpen: InboxIdsEqual(ctx.OpenMoreReactionsMsgId, message.ID),
+      ButtonClassName: 'mj-inbox-chat-hover-btn mj-inbox-chat-hover-emoji mj-inbox-quick-react-btn',
+      OnToggleReaction: ctx.OnToggleReaction,
+      OnToggleMorePicker: ctx.OnToggleMoreReactionsPicker,
+    });
+    pill.appendChild(quickGroup);
     pill.appendChild(CreateEl(doc, 'span', 'mj-inbox-chat-hover-sep'));
   }
 
@@ -533,37 +538,18 @@ function buildCompactReactionPills(
   ctx: ChatStreamRenderContext,
   message: InboxMessageModel,
 ): HTMLElement | null {
-  const reactions = ctx.GetEffectiveReactions(message).filter((r) => r.Count > 0);
-  if (reactions.length === 0) {
-    return null;
-  }
-  const { Document: doc } = ctx;
-  const canReact = ctx.IsReactionCapable && !message.IsDraft;
-  const bar = CreateEl(doc, 'div', 'mj-inbox-reactions-bar mj-inbox-chat-reactions');
-  bar.dataset['testid'] = `inbox-msg-reactions-${message.ID}`;
-
-  for (const r of reactions) {
-    const pill = doc.createElement('button');
-    pill.type = 'button';
-    pill.className = 'mj-inbox-reaction-pill';
-    pill.dataset['reacted'] = String(Boolean(r.ReactedByMe));
-    pill.dataset['reactionType'] = r.ReactionType;
-    pill.dataset['testid'] = `inbox-reaction-pill-${message.ID}-${r.ReactionType}`;
-    pill.setAttribute('aria-pressed', String(Boolean(r.ReactedByMe)));
-    const names = r.Users.map((u) => u.Name).filter(Boolean);
-    pill.title = names.length > 0 ? names.join(', ') : r.Emoji;
-    pill.append(
-      CreateEl(doc, 'span', 'mj-inbox-reaction-emoji', r.Emoji),
-      CreateEl(doc, 'span', 'mj-inbox-reaction-count', String(r.Count)),
-    );
-    if (canReact) {
-      ctx.Listeners.Add(pill, 'click', () => {
-        ctx.OnToggleReaction(message, r.ReactionType, r.Emoji, r.ReactedByMe ? 'remove' : 'add');
-      });
-    } else {
-      pill.disabled = true;
-    }
-    bar.appendChild(pill);
-  }
-  return bar;
+  return BuildMessageReactionsBar({
+    Document: ctx.Document,
+    Listeners: ctx.Listeners,
+    Message: message,
+    Capabilities: ctx.ReactionCapabilities,
+    Reactions: ctx.GetEffectiveReactions(message),
+    IsMorePickerOpen: InboxIdsEqual(ctx.OpenMoreReactionsMsgId, message.ID),
+    InlineErrorMessage: ctx.GetReactionError(message.ID),
+    BarClassName: 'mj-inbox-chat-reactions',
+    ShowQuickPicker: false,
+    OnToggleReaction: ctx.OnToggleReaction,
+    OnToggleMorePicker: ctx.OnToggleMoreReactionsPicker,
+    OnDismissError: ctx.OnDismissReactionError,
+  });
 }

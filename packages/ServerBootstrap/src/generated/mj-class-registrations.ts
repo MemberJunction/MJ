@@ -2496,7 +2496,7 @@ import {
     SweepCanonContradictionsAction,
 } from '@memberjunction/actions-content-autotag';
 
-// @memberjunction/inbox-server (81 classes)
+// @memberjunction/inbox-server (82 classes)
 import {
     ApplyInboxTriagePlanAction,
     AttachInboxMessageToRecordAction,
@@ -2577,6 +2577,7 @@ import {
     SendInboxMessageAction,
     SharedMailboxInboxProvider,
     SimulateInboxTriagePlanAction,
+    SlackInboxProvider,
     SnoozeOrArchiveInboxThreadAction,
     TeamsDelegatedChatInboxProvider,
 } from '@memberjunction/inbox-server';
@@ -4740,6 +4741,7 @@ const CLASS_REGISTRATIONS_10: any[] = [
     SendInboxMessageAction,
     SharedMailboxInboxProvider,
     SimulateInboxTriagePlanAction,
+    SlackInboxProvider,
     SnoozeOrArchiveInboxThreadAction,
     TeamsDelegatedChatInboxProvider,
     DatabaseTransportDriverFactory,
@@ -4845,7 +4847,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 2092;
+export const CLASS_REGISTRATIONS_COUNT = 2093;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [

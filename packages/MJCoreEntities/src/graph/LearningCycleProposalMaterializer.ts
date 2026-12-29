@@ -1383,17 +1383,17 @@ async function dispatchProposalTargetSettlement(
                     );
                 }
             } else if (proposal.ProposalType === 'Promote To Canon') {
-                // Astra R6-M1 / R15-H6: Refuse foreign unsettled Pending drafts with explicit origin detail,
-                // and require an authoritative Active note under held lock so Provisional/Archived/Revoked/Pending
-                // targets can never bypass their owning settlement or ratification lifecycle!
+                // Astra R6-M1 / R15-H6 / D54: Refuse foreign unsettled Pending drafts with explicit origin
+                // detail, allow Active or standalone (unowned) Pending notes (D54 promotes standalone Pending
+                // notes to Active + IsCanonical=true), and refuse Provisional/Archived/Deprecated/Revoked!
                 if (hasForeignOrigin && note.Status === 'Pending') {
                     throw new Error(
                         `Proposal '${proposal.ID}' (Promote To Canon) refused: note '${note.ID}' is an unsettled Pending draft owned by another proposal ('${note.OriginProposalID}').`,
                     );
                 }
-                if (note.Status !== 'Active') {
+                if (note.Status !== 'Active' && note.Status !== 'Pending') {
                     throw new Error(
-                        `Proposal '${proposal.ID}' (Promote To Canon) refused: note '${note.ID}' must be in 'Active' status (found '${note.Status ?? 'unknown'}'${hasForeignOrigin ? `, owned by proposal '${note.OriginProposalID}'` : ''}).`,
+                        `Proposal '${proposal.ID}' (Promote To Canon) refused: note '${note.ID}' must be in 'Active' or standalone 'Pending' status (found '${note.Status ?? 'unknown'}'${hasForeignOrigin ? `, owned by proposal '${note.OriginProposalID}'` : ''}).`,
                     );
                 }
             } else if (hasForeignOrigin && (note.Status === 'Pending' || note.Status === 'Provisional')) {

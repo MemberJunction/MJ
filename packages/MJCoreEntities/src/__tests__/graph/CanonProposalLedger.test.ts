@@ -4776,7 +4776,7 @@ describe('LearningCycleProposalMaterializer', () => {
         );
         await expect(
             asHuman(() => SettleCanonProposal(promoteProv.Proposal, 'Approved', OWNER_STEWARD, env.provider)),
-        ).rejects.toThrow(/must be in 'Active' status.*Provisional/i);
+        ).rejects.toThrow(/must be in 'Active' or standalone 'Pending' status.*Provisional/i);
         expect(env.notes.get(provisionalNoteId)?.Status).toBe('Provisional');
 
         const promoteArch = await RawRecordCanonProposal(
@@ -4800,7 +4800,7 @@ describe('LearningCycleProposalMaterializer', () => {
         );
         await expect(
             asHuman(() => SettleCanonProposal(promoteArch.Proposal, 'Approved', OWNER_STEWARD, env.provider)),
-        ).rejects.toThrow(/must be in 'Active' status.*Archived/i);
+        ).rejects.toThrow(/must be in 'Active' or standalone 'Pending' status.*Archived/i);
         expect(env.notes.get(archivedNoteId)?.Status).toBe('Archived');
 
         // 2. Opus R15-M12: Supersede Notes refuses superseding an unsettled proposal-owned Provisional note!

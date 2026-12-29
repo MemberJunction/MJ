@@ -75,6 +75,7 @@ import {
   type InboxAudiencePreviewRequest,
   type InboxAudiencePreviewResult,
   type InboxChannelCategory,
+  type InboxChannelType,
   type InboxChannelTypeModel,
   type InboxComposeSubmission,
   type InboxConfirmSenderCandidateRequest,
@@ -113,6 +114,9 @@ import {
   type InboxPromotionTargetModel,
   type InboxPromptOptionModel,
   type InboxProviderActionDescriptorModel,
+  type InboxReactionCapabilities,
+  NormalizeReactionCapabilities,
+  UNSUPPORTED_REACTION_CAPABILITIES,
   type InboxRecipientCandidate,
   type InboxRecordTimelineItem,
   type InboxReplySubmission,
@@ -256,6 +260,7 @@ export interface InboxThreadSummaryRow {
   ChannelCategory?: MJInboxChannelTypeEntity['Category'];
   ChannelShape?: 'Mail' | 'Conversation' | 'Ticket';
   SourceChannelKind?: MJInboxMessageEntity['SourceChannelKind'];
+  ReactionCapabilities?: InboxReactionCapabilities;
 }
 
 /** JSON-serialized shape of `MJ: Inbox Messages` returned by `Inbox.GetThread`. */
@@ -392,6 +397,8 @@ interface ParsedCapabilities {
   CachePolicy?: string;
   ExternalAudienceAware?: boolean;
   SupportsReactions?: boolean;
+  ReactionCapabilities?: unknown;
+  ReactionCapabilitiesByChannel?: Record<string, unknown>;
   SupportsSourceTags?: boolean;
   SupportsSourceCorrelationMetadata?: boolean;
   DeclaredActions?: InboxProviderActionDescriptorModel[];
@@ -3358,6 +3365,7 @@ export class InboxRemoteDataAdapter {
       ReanchoredLinksJSON?: string;
       TagsJSON?: string;
       AudienceHash?: string;
+      ReactionCapabilitiesJSON?: string;
       AudienceRecipientsJSON?: string;
     },
     accounts: ReadonlyArray<InboxAccountModel>,
@@ -3467,11 +3475,28 @@ export class InboxRemoteDataAdapter {
       thread.ChannelDriverClass,
       resolvedSourceKind,
     );
+    const hydratedReactionCaps =
+      typeof output.ReactionCapabilitiesJSON === 'string' && output.ReactionCapabilitiesJSON.trim()
+        ? NormalizeReactionCapabilities(
+            safeParseRecord<Record<string, unknown> | null>(output.ReactionCapabilitiesJSON, null),
+          )
+        : null;
+    const effectiveReactionCaps =
+      hydratedReactionCaps ??
+      (resolvedSourceKind ? account?.ReactionCapabilitiesByChannel?.[resolvedSourceKind] : undefined) ??
+      thread.ReactionCapabilities ??
+      account?.ReactionCapabilities;
 
     return {
       ...thread,
       ChannelDisplayName: resolvedChannelDisplayName,
       SourceChannelKind: resolvedSourceKind,
+      ...(effectiveReactionCaps
+        ? {
+            ReactionCapabilities: effectiveReactionCaps,
+            SupportsReactions: effectiveReactionCaps.Supported,
+          }
+        : {}),
       Subject: rawThread && 'Subject' in rawThread ? (rawThread.Subject ?? '') : thread.Subject,
       Snippet: rawThread && 'Snippet' in rawThread ? (rawThread.Snippet ?? '') : thread.Snippet,
       LastActivityAt: rawThread?.LastMessageAt
@@ -3870,6 +3895,27 @@ export class InboxRemoteDataAdapter {
       row.DriverClass === 'SharedMailbox' ||
       row.DriverClass === 'LocalJsonMultiSource';
 
+    const parsedReactionCaps = NormalizeReactionCapabilities(caps.ReactionCapabilities);
+    let parsedReactionCapsByChannel:
+      | Partial<Record<InboxChannelType, InboxReactionCapabilities>>
+      | undefined;
+    if (
+      caps.ReactionCapabilitiesByChannel &&
+      typeof caps.ReactionCapabilitiesByChannel === 'object' &&
+      !Array.isArray(caps.ReactionCapabilitiesByChannel)
+    ) {
+      const map: Partial<Record<InboxChannelType, InboxReactionCapabilities>> = {};
+      for (const [key, value] of Object.entries(caps.ReactionCapabilitiesByChannel)) {
+        const normalized = NormalizeReactionCapabilities(value);
+        if (normalized) {
+          map[key as InboxChannelType] = normalized;
+        }
+      }
+      if (Object.keys(map).length > 0) {
+        parsedReactionCapsByChannel = map;
+      }
+    }
+
     return {
       ID: row.ID,
       Name: row.Name,
@@ -3888,7 +3934,17 @@ export class InboxRemoteDataAdapter {
         ReadStateMode: readStateMode,
         CachePolicy: caps.CachePolicy === 'NoCache' ? 'NoCache' : 'EncryptedBodyCache',
         ExternalAudienceAware: caps.ExternalAudienceAware ?? true,
-        ...(typeof caps.SupportsReactions === 'boolean' ? { SupportsReactions: caps.SupportsReactions } : {}),
+        ...(parsedReactionCaps
+          ? {
+              SupportsReactions: parsedReactionCaps.Supported,
+              ReactionCapabilities: parsedReactionCaps,
+            }
+          : typeof caps.SupportsReactions === 'boolean'
+            ? { SupportsReactions: caps.SupportsReactions }
+            : {}),
+        ...(parsedReactionCapsByChannel
+          ? { ReactionCapabilitiesByChannel: parsedReactionCapsByChannel }
+          : {}),
         SupportsSourceTags:
           typeof caps.SupportsSourceTags === 'boolean' ? caps.SupportsSourceTags : defaultSourceSyncCapable,
         SupportsSourceCorrelationMetadata:
@@ -3971,6 +4027,12 @@ export class InboxRemoteDataAdapter {
       IsActive: Boolean(row.IsActive),
       SyncTagsToSource: syncTagsToSource,
       WriteCorrelationIdToSource: writeCorrelationIdToSource,
+      ...(ch?.Capabilities.ReactionCapabilities
+        ? { ReactionCapabilities: ch.Capabilities.ReactionCapabilities }
+        : {}),
+      ...(ch?.Capabilities.ReactionCapabilitiesByChannel
+        ? { ReactionCapabilitiesByChannel: ch.Capabilities.ReactionCapabilitiesByChannel }
+        : {}),
       ...(rawGroupLabel ? { GroupLabel: rawGroupLabel } : {}),
       ...(includedFolders && includedFolders.length > 0 ? { IncludedFolders: includedFolders } : {}),
     };
@@ -4041,13 +4103,19 @@ export class InboxRemoteDataAdapter {
       TriageCategoryName: row.TriageCategory ?? null,
       TriageSummary: row.TriageSummary ?? null,
       TriagePromptRunID: row.TriagePromptRunID ?? null,
-      SupportsReactions:
-        Boolean(ch?.Capabilities.SupportsReactions) ||
-        sourceChannelKind === 'Teams' ||
-        sourceChannelKind === 'Slack' ||
-        sourceChannelKind === 'Collaboration' ||
-        channelDriverClass === 'TeamsDelegatedChat' ||
-        channelDriverClass === 'MJCollaboration',
+      ...(() => {
+        const resolvedReactionCaps =
+          NormalizeReactionCapabilities(summary?.ReactionCapabilities) ??
+          (sourceChannelKind ? ch?.Capabilities.ReactionCapabilitiesByChannel?.[sourceChannelKind] : undefined) ??
+          ch?.Capabilities.ReactionCapabilities ??
+          (ch?.Capabilities.SupportsReactions === true
+            ? { Supported: true, AllowedEmojis: null, SupportsRemove: true }
+            : { ...UNSUPPORTED_REACTION_CAPABILITIES });
+        return {
+          ReactionCapabilities: resolvedReactionCaps,
+          SupportsReactions: resolvedReactionCaps.Supported,
+        };
+      })(),
       PromotionState: row.PromotionState ?? 'None',
       EntityLinks: [],
       Messages: [],

@@ -13,6 +13,7 @@ export * from './registries/inbox-promotion-sink-registry.js';
 export * from './registries/base-entity-resolver.js';
 export * from './registries/base-channel-provider.js';
 export * from './registries/gmail-channel-provider.js';
+export * from './registries/slack-channel-provider.js';
 export * from './registries/local-json-multisource-helpers.js';
 export * from './entities/inbox-server-scope.js';
 export * from './entities/inbox-agent-binding-entity-guard.js';

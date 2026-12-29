@@ -32,7 +32,16 @@ import {
   type IMetadataProvider,
 } from '@memberjunction/core';
 import { CompareSlackTs } from '@memberjunction/communication-engine';
-import { RenderInboxMarkdownToSafeHtml } from '@memberjunction/inbox-core';
+import {
+  DeriveCanonicalReactionType,
+  NormalizeReactionEmoji,
+  ReactionEmojisEqual,
+  RenderInboxMarkdownToSafeHtml,
+  UNSUPPORTED_REACTION_CAPABILITIES,
+  ValidateReactionAgainstCapabilities,
+  type InboxChannelType,
+  type InboxReactionCapabilities,
+} from '@memberjunction/inbox-core';
 import {
   BOUND_APPROVAL_REQUEST_CONSUME_OPERATION,
   BOUND_APPROVAL_REQUEST_CREATE_OPERATION,
@@ -101,6 +110,7 @@ import {
   ClassifyProviderFailureKind,
   ClassifyRecipientsServerSide,
   ComputeMergedSourceTags,
+  DeriveSourceChannelKind,
   InboxAudienceMismatchError,
   InboxChannelError,
   InboxChannelRegistry,
@@ -903,6 +913,7 @@ export interface InboxThreadSummary {
   ChannelCategory?: MJInboxChannelTypeEntity['Category'];
   ChannelShape?: 'Mail' | 'Conversation' | 'Ticket';
   SourceChannelKind?: MJInboxMessageEntity['SourceChannelKind'];
+  ReactionCapabilities?: InboxReactionCapabilities;
 }
 
 /**
@@ -1406,31 +1417,88 @@ export function ResolveEffectiveInternalDomains(
   return out;
 }
 
+/** Check whether a reaction user descriptor matches a given MJ viewer/actor. */
+function reactionUserMatchesActor(
+  userEntry: { ID?: string; Email?: string; Name: string; IsSelf?: boolean },
+  actor: { UserID?: string | null; Email?: string | null; Name?: string | null },
+  allowPersonalSelfMarker: boolean,
+): boolean {
+  const actorIdLower = (actor.UserID ?? '').trim().toLowerCase();
+  const actorEmailLower = (actor.Email ?? '').trim().toLowerCase();
+  const actorNameLower = (actor.Name ?? '').trim().toLowerCase();
+  if (actorIdLower.length > 0 && (userEntry.ID ?? '').trim().toLowerCase() === actorIdLower) {
+    return true;
+  }
+  if (actorEmailLower.length > 0 && (userEntry.Email ?? '').trim().toLowerCase() === actorEmailLower) {
+    return true;
+  }
+  if (actorNameLower.length > 0 && userEntry.Name.trim().toLowerCase() === actorNameLower) {
+    return true;
+  }
+  return allowPersonalSelfMarker && userEntry.IsSelf === true;
+}
+
+/**
+ * Project persisted message reactions for a specific viewing principal so `ReactedByMe`
+ * is always accurate per-caller on Org Shared mailboxes (H2) instead of leaking the last writer's state.
+ */
+export function ProjectReactionsForViewer(
+  reactions: ReadonlyArray<InboxMessageReaction>,
+  viewer: { UserID?: string | null; Email?: string | null; Name?: string | null },
+  options?: { IsOrgShared?: boolean },
+): InboxMessageReaction[] {
+  const allowPersonalSelfMarker = !options?.IsOrgShared;
+  return reactions.map((item) => {
+    const matched = item.Users.some((u) => reactionUserMatchesActor(u, viewer, allowPersonalSelfMarker));
+    return {
+      ...item,
+      Users: item.Users.map((u) => ({ ...u })),
+      ReactedByMe: matched || (allowPersonalSelfMarker && Boolean(item.ReactedByMe)),
+    };
+  });
+}
+
 /** Apply an immutable add/remove reaction toggle on a message's persisted reactions array. */
 export function ApplyMessageReactionToggle(
   existing: ReadonlyArray<InboxMessageReaction>,
   reactionTypeOrEmoji: string,
   action: 'add' | 'remove',
-  actor: { UserID?: string | null; Name: string },
+  actor: { UserID?: string | null; Email?: string | null; Name: string },
+  options?: { MaxPerMessagePerUser?: number; IsOrgShared?: boolean },
 ): InboxMessageReaction[] {
-  const normalizedType = NormalizeReactionTypeForTeams(reactionTypeOrEmoji);
-  const emoji = MapTeamsReactionTypeToEmoji(normalizedType);
-  const typeLower = normalizedType.toLowerCase();
-  const actorIdLower = (actor.UserID ?? '').trim().toLowerCase();
-  const actorNameLower = actor.Name.trim().toLowerCase();
+  const emoji = NormalizeReactionEmoji(reactionTypeOrEmoji) || MapTeamsReactionTypeToEmoji(reactionTypeOrEmoji);
+  const canonicalType = DeriveCanonicalReactionType(emoji) || NormalizeReactionTypeForTeams(reactionTypeOrEmoji);
+  const typeLower = canonicalType.toLowerCase();
+  const singlePerUser = options?.MaxPerMessagePerUser === 1;
+  const allowPersonalSelfMarker = !options?.IsOrgShared;
 
-  const matchesActor = (u: { ID?: string; Name: string }): boolean =>
-    (actorIdLower.length > 0 && (u.ID ?? '').trim().toLowerCase() === actorIdLower) ||
-    (actorNameLower.length > 0 && u.Name.trim().toLowerCase() === actorNameLower);
+  const matchesActor = (u: { ID?: string; Email?: string; Name: string; IsSelf?: boolean }): boolean =>
+    reactionUserMatchesActor(u, actor, allowPersonalSelfMarker);
 
   const next: InboxMessageReaction[] = [];
   let foundBucket = false;
 
   for (const item of existing) {
     const isTarget =
-      item.ReactionType.trim().toLowerCase() === typeLower || item.Emoji.trim() === emoji;
+      item.ReactionType.trim().toLowerCase() === typeLower || ReactionEmojisEqual(item.Emoji, emoji);
     if (!isTarget) {
-      next.push({ ...item, Users: item.Users.map((u) => ({ ...u })) });
+      if (action === 'add' && singlePerUser) {
+        // On Org Shared mailboxes with single-reaction-per-mailbox semantics (e.g. Outlook OwnerReactionType),
+        // replacing the mailbox reaction clears any prior MJ-recorded mailbox reaction cleanly.
+        const remainingUsers = options?.IsOrgShared
+          ? []
+          : item.Users.filter((u) => !matchesActor(u)).map((u) => ({ ...u }));
+        if (remainingUsers.length > 0) {
+          next.push({
+            ...item,
+            Count: remainingUsers.length,
+            Users: remainingUsers,
+            ReactedByMe: false,
+          });
+        }
+      } else {
+        next.push({ ...item, Users: item.Users.map((u) => ({ ...u })) });
+      }
       continue;
     }
     foundBucket = true;
@@ -1438,11 +1506,13 @@ export function ApplyMessageReactionToggle(
     if (action === 'add') {
       filteredUsers.push({
         ...(actor.UserID ? { ID: actor.UserID } : {}),
+        ...(actor.Email?.trim() ? { Email: actor.Email.trim() } : {}),
         Name: actor.Name || 'You',
+        ...(allowPersonalSelfMarker ? { IsSelf: true } : {}),
       });
       next.push({
         Emoji: item.Emoji || emoji,
-        ReactionType: item.ReactionType || normalizedType,
+        ReactionType: item.ReactionType || canonicalType,
         Count: filteredUsers.length,
         Users: filteredUsers,
         ReactedByMe: true,
@@ -1450,7 +1520,7 @@ export function ApplyMessageReactionToggle(
     } else if (filteredUsers.length > 0) {
       next.push({
         Emoji: item.Emoji || emoji,
-        ReactionType: item.ReactionType || normalizedType,
+        ReactionType: item.ReactionType || canonicalType,
         Count: filteredUsers.length,
         Users: filteredUsers,
         ReactedByMe: false,
@@ -1461,9 +1531,16 @@ export function ApplyMessageReactionToggle(
   if (!foundBucket && action === 'add') {
     next.push({
       Emoji: emoji,
-      ReactionType: normalizedType,
+      ReactionType: canonicalType,
       Count: 1,
-      Users: [{ ...(actor.UserID ? { ID: actor.UserID } : {}), Name: actor.Name || 'You' }],
+      Users: [
+        {
+          ...(actor.UserID ? { ID: actor.UserID } : {}),
+          ...(actor.Email?.trim() ? { Email: actor.Email.trim() } : {}),
+          Name: actor.Name || 'You',
+          ...(allowPersonalSelfMarker ? { IsSelf: true } : {}),
+        },
+      ],
       ReactedByMe: true,
     });
   }
@@ -1487,6 +1564,8 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
   private readonly hmacSecret: string;
   /** Per-(principal, thread) serialization queue preventing concurrent ConfirmSenderDisambiguation races (R2-H2). */
   private static readonly senderConfirmLocks = new Map<string, Promise<unknown>>();
+  /** Per-message serialization queue preventing overlapping reaction toggles from clobbering MetadataJSON (M2). */
+  private static readonly reactionLocks = new Map<string, Promise<unknown>>();
 
   constructor(options?: {
     HmacSecret?: string;
@@ -1845,9 +1924,57 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
   }
 
   /**
+   * Resolve live reaction capabilities for a channel driver and channel type from the registered
+   * {@link BaseInboxChannelProvider}, failing closed if the driver is unregistered.
+   */
+  public ResolveReactionCapabilitiesForDriver(
+    driverClass: string | null | undefined,
+    channelType: InboxChannelType,
+  ): InboxReactionCapabilities {
+    if (!driverClass?.trim()) {
+      return { ...UNSUPPORTED_REACTION_CAPABILITIES };
+    }
+    try {
+      const driver = this.ChannelRegistry.ResolveDriver(driverClass);
+      return driver.GetReactionCapabilities(channelType);
+    } catch {
+      return { ...UNSUPPORTED_REACTION_CAPABILITIES };
+    }
+  }
+
+  /**
+   * Resolve a per-channel reaction capabilities map for a channel type row so multi-source
+   * drivers expose accurate capabilities for every virtual channel without UI guessing.
+   */
+  public ResolveChannelTypeReactionCapabilities(
+    channelType: Pick<MJInboxChannelTypeEntity, 'DriverClass' | 'Name'>,
+  ): {
+    Default: InboxReactionCapabilities;
+    ByChannel: Partial<Record<InboxChannelType, InboxReactionCapabilities>>;
+  } {
+    const defaultChannel = DeriveSourceChannelKind(channelType);
+    const defaultCaps = this.ResolveReactionCapabilitiesForDriver(channelType.DriverClass, defaultChannel);
+    const probeChannels: ReadonlyArray<InboxChannelType> = [
+      'Email',
+      'Shared Mailbox',
+      'Teams',
+      'Slack',
+      'Collaboration',
+      'Calendar',
+    ];
+    const byChannel: Partial<Record<InboxChannelType, InboxReactionCapabilities>> = {};
+    for (const kind of probeChannels) {
+      byChannel[kind] = this.ResolveReactionCapabilitiesForDriver(channelType.DriverClass, kind);
+    }
+    return { Default: defaultCaps, ByChannel: byChannel };
+  }
+
+  /**
    * Add or remove an emoji reaction on a persisted Inbox message (principal-scoped).
-   * Propagates to Microsoft Teams via Graph `setReaction` / `unsetReaction` for Teams accounts,
-   * and updates `MJ: Inbox Messages.MetadataJSON` cleanly with zero DB migration.
+   * Enforces account/thread ownership, validates the emoji server-side against the channel
+   * provider's `GetReactionCapabilities(channelType)` (failing closed for unsupported providers
+   * or disallowed emojis), propagates via the channel provider, and persists cleanly on
+   * `MJ: Inbox Messages.MetadataJSON`.
    */
   public async ToggleMessageReaction(
     provider: IMetadataProvider,
@@ -1871,8 +1998,28 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
       };
     }
 
+    const lockKey = messageId.toLowerCase();
+    const previous = InboxService.reactionLocks.get(lockKey) ?? Promise.resolve();
+    const runTask = previous.then(() =>
+      this.executeSerializedToggleMessageReaction(provider, user, messageId, reactionType, action),
+    );
+    const tracked = runTask.catch(() => undefined);
+    InboxService.reactionLocks.set(lockKey, tracked);
+    try {
+      return await runTask;
+    } finally {
+      if (InboxService.reactionLocks.get(lockKey) === tracked) {
+        InboxService.reactionLocks.delete(lockKey);
+      }
+    }
+  }
+
+  private async loadMessageForReactionMutation(
+    provider: IMetadataProvider,
+    user: UserInfo,
+    messageId: string,
+  ): Promise<MJInboxMessageEntity | null> {
     const rv = RunView.FromMetadataProvider(provider);
-    let msg: MJInboxMessageEntity | null = null;
     const ownRes = await rv.RunView<MJInboxMessageEntity>(
       {
         EntityName: 'MJ: Inbox Messages',
@@ -1883,22 +2030,34 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
       user,
     );
     if (ownRes.Success && ownRes.Results[0]) {
-      msg = ownRes.Results[0];
-    } else {
-      const sysUser = await this.resolveSystemUser(provider, user);
-      const sysRes = await rv.RunView<MJInboxMessageEntity>(
-        {
-          EntityName: 'MJ: Inbox Messages',
-          ExtraFilter: `ID = '${EscapeSQLString(messageId)}'`,
-          MaxRows: 1,
-          ResultType: 'entity_object',
-        },
-        sysUser,
-      );
-      if (sysRes.Success && sysRes.Results[0]) {
-        msg = sysRes.Results[0];
-      }
+      return ownRes.Results[0];
     }
+    const sysUser = await this.resolveSystemUser(provider, user);
+    const sysRes = await rv.RunView<MJInboxMessageEntity>(
+      {
+        EntityName: 'MJ: Inbox Messages',
+        ExtraFilter: `ID = '${EscapeSQLString(messageId)}'`,
+        MaxRows: 1,
+        ResultType: 'entity_object',
+      },
+      sysUser,
+    );
+    return sysRes.Success && sysRes.Results[0] ? sysRes.Results[0] : null;
+  }
+
+  private async executeSerializedToggleMessageReaction(
+    provider: IMetadataProvider,
+    user: UserInfo,
+    messageId: string,
+    reactionType: string,
+    action: 'add' | 'remove',
+  ): Promise<{
+    Success: boolean;
+    MessageID: string;
+    Reactions: InboxMessageReaction[];
+    ErrorMessage?: string;
+  }> {
+    const msg = await this.loadMessageForReactionMutation(provider, user, messageId);
     if (!msg) {
       return { Success: false, MessageID: messageId, Reactions: [], ErrorMessage: 'Message not found.' };
     }
@@ -1912,11 +2071,36 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
         ErrorMessage: 'Message thread is not accessible to caller.',
       };
     }
-
+    if (!UUIDsEqual(msg.AccountID, access.Thread.AccountID)) {
+      return {
+        Success: false,
+        MessageID: messageId,
+        Reactions: [],
+        ErrorMessage: 'Message account mismatch with accessible thread.',
+      };
+    }
     const account = await this.loadAccount(provider, user, msg.AccountID);
     if (!account || !account.IsActive) {
       return { Success: false, MessageID: messageId, Reactions: [], ErrorMessage: 'Inbox account not found or inactive.' };
     }
+    const isOrgShared = account.AccountScope === 'Org Shared';
+    const viewerIdentity = {
+      UserID: user.ID,
+      Email: user.Email,
+      Name: (user.Name ?? user.Email ?? 'You').trim(),
+    };
+    const projectForCaller = (list: ReadonlyArray<InboxMessageReaction>): InboxMessageReaction[] =>
+      ProjectReactionsForViewer(list, viewerIdentity, { IsOrgShared: isOrgShared });
+
+    if (msg.IsDraft) {
+      return {
+        Success: false,
+        MessageID: msg.ID,
+        Reactions: projectForCaller(parseReactionsFromMetadataJson(msg.MetadataJSON)),
+        ErrorMessage: 'Cannot react to an unsent draft message.',
+      };
+    }
+
     const channelType = await this.loadChannelType(provider, user, account.ChannelTypeID);
     if (!channelType || !channelType.IsActive) {
       return { Success: false, MessageID: messageId, Reactions: [], ErrorMessage: 'Channel type not found or inactive.' };
@@ -1924,6 +2108,25 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
 
     const resolvedPolicy = await LoadAndResolveEffectiveInboxPolicy(provider, user);
     const driver = this.ChannelRegistry.ResolveDriver(channelType);
+    const resolvedChannelKind = ResolveSourceChannelKind({
+      MessageSourceChannelKind: msg.SourceChannelKind,
+      ThreadProviderID: access.Thread.ProviderThreadID,
+      ChannelType: channelType,
+    });
+
+    // Server-side fail-closed capability validation: reject unsupported providers, disallowed
+    // removals, and disallowed emojis BEFORE invoking the provider or mutating persisted metadata.
+    const reactionCaps = driver.GetReactionCapabilities(resolvedChannelKind);
+    const validation = ValidateReactionAgainstCapabilities(reactionCaps, reactionType, action);
+    if (validation.Valid === false) {
+      return {
+        Success: false,
+        MessageID: msg.ID,
+        Reactions: projectForCaller(parseReactionsFromMetadataJson(msg.MetadataJSON)),
+        ErrorMessage: validation.ErrorMessage,
+      };
+    }
+
     const channelCtx = this.buildChannelContext(
       provider,
       user,
@@ -1935,35 +2138,40 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
     const providerRes = await driver.ToggleReaction(channelCtx, {
       ThreadProviderID: access.Thread.ProviderThreadID,
       ProviderMessageID: msg.ProviderMessageID,
-      ReactionType: reactionType,
+      ReactionType: validation.CanonicalEmoji,
       Action: action,
+      ChannelType: resolvedChannelKind,
       MetadataJSON: msg.MetadataJSON,
     });
     if (!providerRes.Success) {
       return {
         Success: false,
         MessageID: msg.ID,
-        Reactions: parseReactionsFromMetadataJson(msg.MetadataJSON),
+        Reactions: projectForCaller(parseReactionsFromMetadataJson(msg.MetadataJSON)),
         ErrorMessage: providerRes.ErrorMessage || 'Failed to update message reaction.',
       };
     }
 
-    // Astra R6-M11 / Opus R6-L9: Merge reactions atomically under the per-message lock + optional
-    // SQL row-lock against fresh live MetadataJSON so concurrent triage markers or reservations
-    // are never clobbered by a stale snapshot taken before driver.ToggleReaction().
-    const currentReactions = parseReactionsFromMetadataJson(msg.MetadataJSON);
+    // Reload the latest message row AFTER the provider call and merge reactions atomically under
+    // the per-message lock + optional SQL row-lock so concurrent triage markers or syncs are never
+    // overwritten by a stale snapshot taken before driver.ToggleReaction() (M2 / Astra R6-M11).
+    const freshMsg = (await this.loadMessageForReactionMutation(provider, user, msg.ID)) ?? msg;
+    const currentReactions = parseReactionsFromMetadataJson(freshMsg.MetadataJSON);
     let updatedReactions = currentReactions;
     const isSharedNonOwner = isSharedNonOwnerThread(access.Thread, user.ID, access.IsSharedGrant);
     const saved = await this.persistMessageMetadataJsonTransform(
       provider,
       user,
-      msg,
+      freshMsg,
       (liveBase) => {
         const liveReactions = parseReactionsFromMetadataJson(liveBase);
-        updatedReactions = ApplyMessageReactionToggle(liveReactions, reactionType, action, {
-          UserID: user.ID,
-          Name: (user.Name ?? user.Email ?? 'You').trim(),
-        });
+        updatedReactions = ApplyMessageReactionToggle(
+          liveReactions,
+          validation.CanonicalEmoji,
+          action,
+          viewerIdentity,
+          { MaxPerMessagePerUser: reactionCaps.MaxPerMessagePerUser, IsOrgShared: isOrgShared },
+        );
         return { reactions: updatedReactions };
       },
       isSharedNonOwner,
@@ -1971,16 +2179,16 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
     if (!saved) {
       return {
         Success: false,
-        MessageID: msg.ID,
-        Reactions: currentReactions,
-        ErrorMessage: msg.LatestResult?.CompleteMessage || 'Failed to persist updated reactions.',
+        MessageID: freshMsg.ID,
+        Reactions: projectForCaller(currentReactions),
+        ErrorMessage: freshMsg.LatestResult?.CompleteMessage || 'Failed to persist updated reactions.',
       };
     }
 
     return {
       Success: true,
-      MessageID: msg.ID,
-      Reactions: updatedReactions,
+      MessageID: freshMsg.ID,
+      Reactions: projectForCaller(updatedReactions),
     };
   }
 
@@ -7811,6 +8019,7 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
     ReanchoredLinks: ReanchoredInboxLink[];
     Tags: string[];
     AudienceHash: string | null;
+    ReactionCapabilities?: InboxReactionCapabilities;
     AudienceRecipients?: InboxRecipient[] | null;
     FrontDoorContext?: InboxDeterministicFrontDoorContext | null;
     ErrorCode?: string;
@@ -8030,6 +8239,17 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
       if (metaChanged) {
         msg.MetadataJSON = JSON.stringify(nextMeta);
       }
+      // Project reactions per-viewer on Org Shared mailboxes so ReactedByMe never leaks across callers (H2).
+      if (account?.AccountScope === 'Org Shared' && Array.isArray(nextMeta['reactions'])) {
+        const parsedReactions = parseReactionsFromMetadataJson(msg.MetadataJSON);
+        const projected = ProjectReactionsForViewer(
+          parsedReactions,
+          { UserID: user.ID, Email: user.Email, Name: user.Name },
+          { IsOrgShared: true },
+        );
+        nextMeta['reactions'] = projected;
+        msg.MetadataJSON = JSON.stringify(nextMeta);
+      }
     }
 
     const frontDoorContext = options?.IncludeFrontDoorContext === false ? null : await BuildDeterministicFrontDoorContext(
@@ -8043,6 +8263,16 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
       preProjectionAnchoredLinkIds,
     );
 
+    const channelType = account ? await this.loadChannelType(provider, user, account.ChannelTypeID) : null;
+    const resolvedChannelKind = ResolveSourceChannelKind({
+      ThreadMessages: rawMessages,
+      ThreadProviderID: rawThread.ProviderThreadID,
+      ChannelType: channelType,
+    });
+    const reactionCapabilities = channelType
+      ? this.ResolveReactionCapabilitiesForDriver(channelType.DriverClass, resolvedChannelKind)
+      : { ...UNSUPPORTED_REACTION_CAPABILITIES };
+
     return {
       Thread: thread,
       Messages: messages,
@@ -8050,6 +8280,7 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
       ReanchoredLinks: reanchoredLinks,
       Tags: tags,
       AudienceHash: audienceHash,
+      ReactionCapabilities: reactionCapabilities,
       AudienceRecipients: audienceRecipients,
       FrontDoorContext: frontDoorContext,
     };
@@ -16964,6 +17195,9 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
             }
           : null,
       });
+      const reactionCapabilities = provenance
+        ? this.ResolveReactionCapabilitiesForDriver(provenance.ChannelDriverClass, sourceChannelKind)
+        : { ...UNSUPPORTED_REACTION_CAPABILITIES };
       return {
         ThreadID: thread.ID,
         SenderName: (primary?.SenderName ?? '').trim() || (primary?.SenderAddress ?? '').trim(),
@@ -16974,6 +17208,7 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
         MentionsCurrentUser: mentionsUser,
         Tags: tagsByThread.Get(thread.ID) ?? [],
         SourceChannelKind: sourceChannelKind,
+        ReactionCapabilities: reactionCapabilities,
         ...(provenance
           ? {
               ChannelTypeID: provenance.ChannelTypeID,
@@ -20244,7 +20479,9 @@ function parseReactionsFromMetadataJson(raw: string | null | undefined): InboxMe
       const users = Array.isArray(rec.Users)
         ? rec.Users.filter((u): u is Record<string, unknown> => Boolean(u && typeof u === 'object')).map((u) => ({
             ...(typeof u.ID === 'string' && u.ID.trim() ? { ID: u.ID.trim() } : {}),
+            ...(typeof u.Email === 'string' && u.Email.trim() ? { Email: u.Email.trim() } : {}),
             Name: typeof u.Name === 'string' && u.Name.trim() ? u.Name.trim() : 'Someone',
+            ...(u.IsSelf === true ? { IsSelf: true } : {}),
           }))
         : [];
       const count = typeof rec.Count === 'number' && rec.Count >= 0 ? rec.Count : users.length;

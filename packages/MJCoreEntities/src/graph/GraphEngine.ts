@@ -674,6 +674,8 @@ export class GraphEngine extends BaseEngine<GraphEngine> {
     private preloadedConcepts = new UUIDMap<MJGraphConceptEntity[]>();
     /** In-flight per-graph concept reads so concurrent requests share one read per graph. */
     private conceptLoadReads = new UUIDMap<Promise<MJGraphConceptEntity[]>>();
+    /** Provider most recently loaded by `GraphEngine.Load()` (tracks `Config(true, user, provider)` re-binds). */
+    private primaryConfiguredProvider: IMetadataProvider | null = null;
     /** Provider-isolated secondary concept caches (Astra R11-H4 / R13-M4: never alias across distinct DBs or survive eviction). */
     private secondaryPreloadedConceptsByConn = new Map<string, UUIDMap<MJGraphConceptEntity[]>>();
     private secondaryPreloadedConceptsByRef = new WeakMap<
@@ -1086,6 +1088,9 @@ export class GraphEngine extends BaseEngine<GraphEngine> {
         contextUser?: UserInfo,
     ): Promise<void> {
         if (forceRefresh || !this.Loaded) {
+            if (provider) {
+                this.primaryConfiguredProvider = provider;
+            }
             this.invalidatePreloadedConcepts(null);
             this.invalidatePreloadedEdges(null);
             this.invalidateActiveCanonGraphCache();
@@ -1338,7 +1343,8 @@ export class GraphEngine extends BaseEngine<GraphEngine> {
         if (!provider) {
             return false;
         }
-        const qeBound = (QueryEngine.Instance as unknown as { ProviderToUse?: IMetadataProvider | null }).ProviderToUse ?? null;
+        const qeEngine = QueryEngine.Instance as unknown as { Loaded?: boolean; ProviderToUse?: IMetadataProvider | null };
+        const qeBound = qeEngine.Loaded ? (qeEngine.ProviderToUse ?? null) : null;
         if (qeBound) {
             if (qeBound === provider) {
                 return false;
@@ -1371,6 +1377,13 @@ export class GraphEngine extends BaseEngine<GraphEngine> {
         const reqConn = provider.InstanceConnectionString?.trim();
         if (boundConn && reqConn) {
             return boundConn === reqConn;
+        }
+        // When neither provider carries a connection string (e.g., in-memory test harnesses that call
+        // GraphEngine.Instance.Config(true, user, freshMockProvider) across tests while BaseEngine's
+        // first-wins _provider stays pinned to test 1's mock), treat the most recently Load()-bound
+        // provider as primary so forced re-Config doesn't misclassify its own provider as secondary.
+        if (!boundConn && !reqConn && this.primaryConfiguredProvider === provider) {
+            return true;
         }
         return false;
     }
