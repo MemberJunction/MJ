@@ -177,6 +177,7 @@ describeIfPG('ManageMetadataBase.uuidLit() CAST guard against live PostgreSQL (#
                 "Name" varchar(255) NOT NULL,
                 "IsPrimaryKey" boolean NOT NULL DEFAULT false,
                 "IsUnique" boolean NOT NULL DEFAULT false,
+                "AllowsNull" boolean NOT NULL DEFAULT true,
                 "Type" varchar(100) NOT NULL,
                 "__mj_CreatedAt" timestamptz NOT NULL,
                 "__mj_UpdatedAt" timestamptz NOT NULL,

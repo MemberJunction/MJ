@@ -10,6 +10,8 @@ const {
     mockRunTextToSpeech,
     mockAiEngineState,
     mockStorageState,
+    mockStorageEvaluator,
+    mockWellKnownUserSource,
     mockLogError,
 } = vi.hoisted(() => ({
     mockRunTextToSpeech: vi.fn(),
@@ -21,9 +23,28 @@ const {
     mockStorageState: {
         Config: vi.fn().mockResolvedValue(undefined),
         HasStorageAccounts: true,
+        ResolveStorageAccount: vi.fn((accountId?: string) => ({
+            account: { ID: accountId ?? 'acc-default', Name: 'Default' },
+            provider: { ID: 'prov-1', Name: 'Local', IsActive: true },
+        })),
+        RefreshAfterMiss: vi.fn().mockResolvedValue(undefined),
         UploadFile: vi.fn(),
     },
+    mockStorageEvaluator: {
+        UserCanAccessAccount: vi.fn().mockResolvedValue(true),
+    },
+    mockWellKnownUserSource: {
+        GetSystemUser: vi.fn(),
+    },
     mockLogError: vi.fn(),
+}));
+
+vi.mock('@memberjunction/ai-agents', () => ({
+    ActiveAgentRunTreeRegistry: {
+        Instance: {
+            Find: () => undefined,
+        },
+    },
 }));
 
 vi.mock('@memberjunction/ai-prompts', () => {
@@ -50,13 +71,36 @@ vi.mock('@memberjunction/storage', () => ({
             return mockStorageState;
         },
     },
+    StorageAccessEvaluator: {
+        get Instance() {
+            return mockStorageEvaluator;
+        },
+    },
 }));
 
 vi.mock('@memberjunction/core', async (importOriginal) => {
     const actual = await importOriginal<typeof import('@memberjunction/core')>();
+    const artifactsEntity = {
+        ID: 'F48D2341-8667-40BB-BCA8-87D7F80E16CD',
+        Name: 'MJ: Artifacts',
+        GetUserPermisions: () => ({ CanRead: true, CanCreate: true, CanUpdate: true, CanDelete: true }),
+    };
     return {
         ...actual,
+        Metadata: {
+            ...actual.Metadata,
+            Provider: {
+                Entities: [artifactsEntity],
+                EntityByName: (name: string) =>
+                    name.trim().toLowerCase() === 'mj: artifacts' ? artifactsEntity : undefined,
+            },
+        },
         LogError: mockLogError,
+        WellKnownUserSource: {
+            get Instance() {
+                return mockWellKnownUserSource;
+            },
+        },
     };
 });
 
@@ -235,6 +279,16 @@ describe('RunNarrationPipeline and ResolveNarrationModelID', () => {
             },
         ];
         mockStorageState.HasStorageAccounts = true;
+        mockStorageState.ResolveStorageAccount.mockImplementation((accountId?: string) =>
+            mockStorageState.HasStorageAccounts
+                ? {
+                      account: { ID: accountId ?? 'acc-default', Name: 'Default' },
+                      provider: { ID: 'prov-1', Name: 'Local', IsActive: true },
+                  }
+                : null,
+        );
+        mockStorageEvaluator.UserCanAccessAccount.mockResolvedValue(true);
+        mockWellKnownUserSource.GetSystemUser.mockResolvedValue(fakeUser);
         let uploadCounter = 0;
         mockStorageState.UploadFile.mockImplementation(async () => {
             uploadCounter += 1;
@@ -508,15 +562,15 @@ describe('RunNarrationPipeline and ResolveNarrationModelID', () => {
 
         expect(result.Spec.Audio.Narration!.Script[0].AudioFileID).toBe('file-clip-1');
         expect(result.Spec.Audio.Narration!.Script[1].AudioFileID).toBeUndefined();
+        expect(result.Clips).toHaveLength(1);
         expect(result.Clips[0].FileID).toBe('file-clip-1');
-        expect(result.Clips[1].FileID).toBeUndefined();
-        expect(result.Clips[1].Data.toString()).toBe('bytes-2');
         expect(result.CaptionsFileID).toBe('file-captions-vtt');
         expect(result.Issues).toContainEqual(
             expect.objectContaining({
-                Code: 'ClipNotStored',
-                Severity: 'Warning',
+                Code: 'ClipStoreFailed',
+                Severity: 'Error',
                 LineKey: 'line-2',
+                Message: expect.stringContaining('S3 network error'),
             }),
         );
 
@@ -655,5 +709,28 @@ describe('RunNarrationPipeline and ResolveNarrationModelID', () => {
         expect(result.CaptionsVtt).toContain('A.I.');
         expect(result.CaptionsVtt).toContain('MemberJunction');
         expect(result.CaptionsVtt).not.toContain('Member Junction');
+    });
+
+    it('fails pre-flight with StorageUnavailable before invoking paid TTS when RequireDurableStorage is true and no storage account exists (Round 10 M8)', async () => {
+        mockStorageState.HasStorageAccounts = false;
+        mockStorageState.ResolveStorageAccount.mockReturnValue(null);
+        mockWellKnownUserSource.GetSystemUser.mockResolvedValue({ ID: 'sys-1', Name: 'System' });
+
+        const spec = makeBaseSpec();
+        const result = await RunNarrationPipeline(spec, {
+            ContextUser: fakeUser,
+            ModelID: 'model-eleven-v4',
+            BindingText: { 'kpi.revenue': '$10M' },
+            RequireDurableStorage: true,
+        });
+
+        expect(mockRunTextToSpeech).not.toHaveBeenCalled();
+        expect(result.Clips).toHaveLength(0);
+        expect(result.Issues).toContainEqual(
+            expect.objectContaining({
+                Code: 'StorageUnavailable',
+                Severity: 'Error',
+            }),
+        );
     });
 });

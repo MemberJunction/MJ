@@ -6,6 +6,7 @@ import {
   HasInboxRichFormattingOrLineBreaks,
   NormalizePlainTextBody,
   RenderInboxMarkdownToSafeHtml,
+  UNSUPPORTED_REACTION_CAPABILITIES,
 } from '@memberjunction/inbox-core';
 import type { MJInboxAccountEntity } from '@memberjunction/core-entities';
 import { type InboxRecipient } from '../crypto/inbox-crypto.js';
@@ -621,10 +622,10 @@ export function BuildGmailRfc2822Message(params: BuildGmailRfc2822MessageParams)
   const internetMessageId = `<mj-inbox.${seed}@${fromDomain}>`;
   const sendDate = params.Date ?? new Date();
 
-  const headers: string[] = [
-    `From: ${fromAddress}`,
-    `To: ${params.To.map((r) => formatRfc5322Recipient(r)).join(', ')}`,
-  ];
+  const headers: string[] = [`From: ${fromAddress}`];
+  if (params.To.length > 0) {
+    headers.push(`To: ${params.To.map((r) => formatRfc5322Recipient(r)).join(', ')}`);
+  }
   if (params.CC && params.CC.length > 0) {
     headers.push(`Cc: ${params.CC.map((r) => formatRfc5322Recipient(r)).join(', ')}`);
   }
@@ -933,6 +934,8 @@ export class GmailOAuthInboxProvider extends AudienceAwareChannelProviderBase {
     DeletionSemantics: 'ProbeConfirmed',
     ExternalAudienceAware: true,
     SupportsProviderSearch: true,
+    SupportsReactions: false,
+    ReactionCapabilities: { ...UNSUPPORTED_REACTION_CAPABILITIES },
     SupportsSourceTags: true,
     SupportsSourceCorrelationMetadata: false,
   };
@@ -1435,9 +1438,9 @@ export class GmailOAuthInboxProvider extends AudienceAwareChannelProviderBase {
 
     const { RawMessage, InternetMessageID } = BuildGmailRfc2822Message({
       From: Mailbox,
-      To: toRecipients.length > 0 ? toRecipients : [...ccRecipients, ...bccRecipients],
-      CC: toRecipients.length > 0 ? ccRecipients : [],
-      BCC: toRecipients.length > 0 ? bccRecipients : [],
+      To: toRecipients,
+      CC: ccRecipients,
+      BCC: bccRecipients,
       Subject: input.Subject,
       BodyPlainText: normalizedPlain,
       BodyHTML: resolvedBodyHtml,

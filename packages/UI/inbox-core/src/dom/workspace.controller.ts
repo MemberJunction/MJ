@@ -11,8 +11,12 @@
  * - Dedicated load-error UI with Retry distinct from 0-accounts onboarding CTA
  */
 
+import { IsChatStreamThread } from '../engines/chat-stream.engine.js';
 import {
   CreateThreadReplyDraft,
+  IsChatChannelThread,
+  IsUuidIdentifier,
+  NormalizeRecipientClassification,
   type InboxComposerDraftState,
 } from '../engines/compose-reply.engine.js';
 import { ResolveInboxKeyboardCommand } from '../engines/keyboard-shortcuts.engine.js';
@@ -469,6 +473,7 @@ export class MJInboxWorkspaceController {
   public UpdateCurrentUserAddress(address: string | null): void {
     this.currentUserAddress = address;
     this.composerCtrl?.Update({ CurrentUserAddress: address });
+    this.threadDetailCtrl?.Update({ CurrentUserAddress: address });
   }
 
   /** Apply persisted or updated multi-pane layout dimensions & collapsed states without firing `OnLayoutChange`. */
@@ -1091,8 +1096,14 @@ export class MJInboxWorkspaceController {
         ? this.messageActionOffers
         : [];
 
+    if (this.readerPaneEl) {
+      this.readerPaneEl.dataset['threadMode'] =
+        selectedThread && IsChatStreamThread(selectedThread) ? 'chat' : 'email';
+    }
+
     this.threadDetailCtrl?.Update({
       Thread: selectedThread,
+      CurrentUserAddress: this.currentUserAddress,
       AccountAddress: selectedAccountAddress,
       BusyChatCollapseThreshold: this.streamState.BusyChatCollapseThreshold,
       HiddenUndoneMessageIDs: [...this.restoredUndoneMessageIds],
@@ -1107,6 +1118,10 @@ export class MJInboxWorkspaceController {
       OnExecuteThreadAction: (threadID, action) => this.executeThreadAction(threadID, action),
       OnRetryHydrateThread: this.callbacks.OnRetryHydrateThread,
       OnOpenAttachModal: (thread) => this.attachModalCtrl?.Open(thread),
+      OnReplyToMessage: () => this.composerCtrl?.FocusEditor(),
+      OnQuoteMessage: (message, snippet) =>
+        this.composerCtrl?.InsertQuotedMessage(message.SenderName, snippet),
+      OnNotifyInfo: (msg) => this.pushToast(msg, 'info'),
       HtmlEmailCanvasMode: this.layoutPrefs.HtmlEmailCanvasMode ?? 'match-theme',
       OnGetAttachmentContent: this.callbacks.OnGetAttachmentContent,
       OnPreviewAttachment: (message, attachment) => {
@@ -1214,6 +1229,9 @@ export class MJInboxWorkspaceController {
       OnAfterDraftReply: this.callbacks.OnAfterDraftReply,
       OnDraftReply: this.callbacks.OnDraftReply,
     });
+
+    // Re-anchor chat stream scroll AFTER composer dock has finished sizing so final messages are never cut off.
+    this.threadDetailCtrl?.EnsureChatAnchoredAtBottom();
 
     if (this.rightRailSlotEl) {
       this.populateAgentSlot(doc, this.rightRailSlotEl, 'RightRailSlot');
@@ -3558,23 +3576,50 @@ export class MJInboxWorkspaceController {
     message: InboxMessageModel,
     mode: InboxComposerDraftState['Mode'],
   ): InboxComposerDraftState {
-    const to = message.Recipients.filter((r) => (r.Role ?? 'To') === 'To').map((r) => ({ ...r }));
-    const cc = message.Recipients.filter((r) => r.Role === 'CC').map((r) => ({ ...r }));
-    const bcc = message.Recipients.filter((r) => r.Role === 'BCC').map((r) => ({ ...r }));
     const acctAddr =
       this.data.Accounts.find((a) => InboxIdsEqual(a.ID, thread.AccountID))?.AddressOrHandle ?? null;
     const fallbackReply =
       mode === 'compose'
         ? null
         : CreateThreadReplyDraft(thread, mode, this.currentUserAddress, acctAddr);
+    const isChatReply = Boolean(fallbackReply?.IsChatReply && mode !== 'forward');
+    const resolvedAccountAddress = fallbackReply?.AccountAddress ?? acctAddr ?? this.currentUserAddress ?? null;
+    const internalDomains = this.data.Governance.EffectivePolicy.InternalDomains ?? [];
+    const sanitizeParticipant = (r: InboxMessageModel['Recipients'][number]) =>
+      isChatReply && IsUuidIdentifier(r.Address)
+        ? {
+            ...r,
+            ExternalUserID: r.ExternalUserID ?? r.Address,
+            Address: '',
+            IsExternal: Boolean(r.IsExternal),
+          }
+        : { ...r };
+    const to = NormalizeRecipientClassification(
+      message.Recipients.filter((r) => (r.Role ?? 'To') === 'To').map(sanitizeParticipant),
+      internalDomains,
+      resolvedAccountAddress,
+      isChatReply,
+    );
+    const cc = NormalizeRecipientClassification(
+      message.Recipients.filter((r) => r.Role === 'CC').map(sanitizeParticipant),
+      internalDomains,
+      resolvedAccountAddress,
+      isChatReply,
+    );
+    const bcc = NormalizeRecipientClassification(
+      message.Recipients.filter((r) => r.Role === 'BCC').map(sanitizeParticipant),
+      internalDomains,
+      resolvedAccountAddress,
+      isChatReply,
+    );
     const hasExplicitRecipients = to.length + cc.length + bcc.length > 0;
     return {
       Mode: mode,
       AccountID: thread.AccountID,
       ThreadID: mode === 'compose' ? null : thread.ID,
       To: hasExplicitRecipients ? to : (fallbackReply?.To ?? []),
-      CC: hasExplicitRecipients ? cc : (fallbackReply?.CC ?? []),
-      BCC: hasExplicitRecipients ? bcc : [],
+      CC: isChatReply ? [] : hasExplicitRecipients ? cc : (fallbackReply?.CC ?? []),
+      BCC: isChatReply ? [] : hasExplicitRecipients ? bcc : [],
       Subject: message.Subject || fallbackReply?.Subject || thread.Subject,
       BodyPlainText: message.BodyPlainText,
       Attachments: (message.Attachments ?? []).map((a) => ({
@@ -3584,6 +3629,8 @@ export class MJInboxWorkspaceController {
       ExternalAcknowledged: false,
       IsDraftingAI: false,
       ServerAudienceHash: null,
+      IsChatReply: isChatReply,
+      AccountAddress: resolvedAccountAddress,
       SourceDraftMessageID: message.ID,
       SourceDraftAccountID: thread.AccountID,
     };
@@ -3597,23 +3644,42 @@ export class MJInboxWorkspaceController {
         : payload.MessageKind === 'Forward'
           ? 'forward'
           : 'reply';
+    const accountId = thread?.AccountID ?? this.data.Accounts[0]?.ID ?? '';
+    const acctAddr =
+      this.data.Accounts.find((a) => InboxIdsEqual(a.ID, accountId))?.AddressOrHandle ?? null;
+    const isChatReply = Boolean(thread && IsChatChannelThread(thread) && mode !== 'forward');
+    const fallbackChatTo =
+      isChatReply && thread && payload.Recipients.length === 0
+        ? CreateThreadReplyDraft(thread, mode, this.currentUserAddress, acctAddr).To
+        : [];
     return {
       Mode: mode,
-      AccountID: thread?.AccountID ?? this.data.Accounts[0]?.ID ?? '',
+      AccountID: accountId,
       ThreadID: payload.ThreadID,
-      To: payload.Recipients.filter((r) => (r.Role ?? 'To') === 'To').map((r) => ({ ...r })),
-      CC: payload.Recipients.filter((r) => r.Role === 'CC').map((r) => ({ ...r })),
-      BCC: payload.Recipients.filter((r) => r.Role === 'BCC').map((r) => ({ ...r })),
+      To:
+        payload.Recipients.length > 0
+          ? payload.Recipients.filter((r) => (r.Role ?? 'To') === 'To').map((r) => ({ ...r }))
+          : fallbackChatTo,
+      CC: isChatReply
+        ? []
+        : payload.Recipients.filter((r) => r.Role === 'CC').map((r) => ({ ...r })),
+      BCC: isChatReply
+        ? []
+        : payload.Recipients.filter((r) => r.Role === 'BCC').map((r) => ({ ...r })),
       Subject: payload.Subject,
       BodyPlainText: payload.BodyPlainText,
       Attachments: (payload.Attachments ?? []).map((a) => ({ ...a })),
       ExternalAcknowledged: false,
       IsDraftingAI: false,
       ServerAudienceHash: payload.ExpectedAudienceHash ?? null,
+      IsChatReply: isChatReply,
+      AccountAddress: acctAddr ?? this.currentUserAddress ?? null,
     };
   }
 
   private buildComposeDraftFromSubmission(payload: InboxComposeSubmission): InboxComposerDraftState {
+    const acctAddr =
+      this.data.Accounts.find((a) => InboxIdsEqual(a.ID, payload.AccountID))?.AddressOrHandle ?? null;
     return {
       Mode: 'compose',
       AccountID: payload.AccountID,
@@ -3627,6 +3693,7 @@ export class MJInboxWorkspaceController {
       ExternalAcknowledged: false,
       IsDraftingAI: false,
       ServerAudienceHash: payload.ExpectedAudienceHash ?? null,
+      AccountAddress: acctAddr ?? this.currentUserAddress ?? null,
     };
   }
 
@@ -3760,12 +3827,21 @@ export class MJInboxWorkspaceController {
         this.composerCtrl?.FocusEditor();
         break;
       case 'ReplyAll':
-        this.composerCtrl?.SetMode('replyAll');
-        this.composerCtrl?.FocusEditor();
+        if (current && IsChatChannelThread(current)) {
+          this.composerCtrl?.SetMode('reply');
+          this.composerCtrl?.FocusEditor();
+        } else {
+          this.composerCtrl?.SetMode('replyAll');
+          this.composerCtrl?.FocusEditor();
+        }
         break;
       case 'Forward':
-        this.composerCtrl?.SetMode('forward');
-        this.composerCtrl?.FocusEditor();
+        if (current && IsChatChannelThread(current)) {
+          this.pushToast('Forwarding is not supported on chat threads.', 'info');
+        } else {
+          this.composerCtrl?.SetMode('forward');
+          this.composerCtrl?.FocusEditor();
+        }
         break;
       case 'AttachToRecord':
         if (current) {

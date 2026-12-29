@@ -3,15 +3,18 @@
   "AppBuildHash": "",
   "AppVersion": "",
   "GoalHash": "dad8db3a",
-  "RecordedAt": "2026-12-27T03:21:06.210Z",
+  "RecordedAt": "2026-12-28T10:28:05.273Z",
   "Viewport": {
     "Width": 1280,
     "Height": 720
   },
-  "Variables": [],
+  "Variables": [
+    "authUsername",
+    "authPassword"
+  ],
   "Steps": [
     {
-      "Instruction": "We are on the Admin application overview page, and a 'Welcome to MemberJunction' tour modal is blocking the view. I will dismiss it by clicking 'Not now' (index 41).",
+      "Instruction": "Dismiss the Welcome to MemberJunction tour modal by clicking 'Not now' so we can access the Admin navigation bar.",
       "UrlBefore": "http://localhost:4200/app/admin/Overview",
       "Action": {
         "Method": "click",
@@ -37,7 +40,7 @@
       }
     },
     {
-      "Instruction": "The welcome modal is dismissed. I will click the 'More navigation items' button (index 6) to find the 'System & Dev' section.",
+      "Instruction": "The welcome modal is dismissed and we are in the Admin Overview. To reach System & Dev -> GraphQL Console, let's click 'More navigation items' in the top bar.",
       "UrlBefore": "http://localhost:4200/app/admin/Overview",
       "Action": {
         "Method": "click",
@@ -48,9 +51,9 @@
           "Name": "More navigation items",
           "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-nav[1]/nav[1]/div[3]",
           "BoundingBox": {
-            "XMin": 560,
+            "XMin": 548,
             "YMin": 13,
-            "XMax": 677,
+            "XMax": 665,
             "YMax": 47
           }
         }
@@ -62,7 +65,7 @@
       }
     },
     {
-      "Instruction": "The 'More' dropdown menu is now open and shows 'System & Dev' at index 8. I will click it to navigate to the System & Dev section.",
+      "Instruction": "The 'More' dropdown is open and shows 'System & Dev' (index 8). Clicking it will navigate to the System & Dev section.",
       "UrlBefore": "http://localhost:4200/app/admin/Overview",
       "Action": {
         "Method": "click",
@@ -73,9 +76,9 @@
           "Name": "System & Dev",
           "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-nav[1]/div[1]/div[2]",
           "BoundingBox": {
-            "XMin": 561,
+            "XMin": 549,
             "YMin": 98,
-            "XMax": 759,
+            "XMax": 747,
             "YMax": 136
           }
         }
@@ -90,7 +93,7 @@
       }
     },
     {
-      "Instruction": "I am on the Admin -> System & Dev page. The 'GraphQL Console' button is in the interactive elements list at index 21 (under the left navigation rail). I will click it directly using ClickElement, whic",
+      "Instruction": "We are in System & Dev. The Interactive Elements list shows 'GraphQL Console' at index 22. Clicking it will navigate to the GraphQL Console.",
       "UrlBefore": "http://localhost:4200/app/admin/System%20&%20Dev?section=observatory",
       "Action": {
         "Method": "click",

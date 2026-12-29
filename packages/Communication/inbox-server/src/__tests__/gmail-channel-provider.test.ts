@@ -784,6 +784,24 @@ describe('GmailOAuthInboxProvider — DispatchMessage, Attachments, Folders, Tag
     expect(decodedRaw).toContain('X-MJ-Message-ID: mj-msg-888\r\n');
     expect(decodedRaw).toContain('filename="approval.txt"');
 
+    // R3-H8: BCC-only recipients MUST stay in Bcc: header and NEVER be promoted into visible To:!
+    capturedBody = null;
+    await driver.DispatchMessage(ctx, {
+      MessageKind: 'Original',
+      Recipients: [
+        { Address: 'first@example.org', Role: 'BCC', IsExternal: true },
+        { Address: 'second@example.org', Role: 'BCC', IsExternal: true },
+      ],
+      Subject: 'Confidential BCC Notice',
+      BodyPlainText: 'Hidden recipient distribution.',
+    });
+    expect(capturedBody).not.toBeNull();
+    const decodedBccOnly = DecodeGmailBase64UrlToUtf8(capturedBody!.raw!);
+    expect(decodedBccOnly).not.toMatch(/^To:.*first@example\.org/im);
+    expect(decodedBccOnly).not.toMatch(/^To:.*second@example\.org/im);
+    expect(decodedBccOnly).toMatch(/^Bcc:.*first@example\.org/im);
+    expect(decodedBccOnly).toMatch(/^Bcc:.*second@example\.org/im);
+
     // Empty recipients rejected pre-send as Definite
     await expect(
       driver.DispatchMessage(ctx, {

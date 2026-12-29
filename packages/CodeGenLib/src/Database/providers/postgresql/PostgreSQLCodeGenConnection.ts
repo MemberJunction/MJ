@@ -27,13 +27,19 @@ class PostgreSQLCodeGenTransaction implements CodeGenTransaction {
     }
 
     async commit(): Promise<void> {
-        await this._client.query('COMMIT');
-        this._client.release();
+        try {
+            await this._client.query('COMMIT');
+        } finally {
+            this._client.release();
+        }
     }
 
     async rollback(): Promise<void> {
-        await this._client.query('ROLLBACK');
-        this._client.release();
+        try {
+            await this._client.query('ROLLBACK');
+        } finally {
+            this._client.release();
+        }
     }
 }
 
@@ -111,7 +117,12 @@ export class PostgreSQLCodeGenConnection implements CodeGenConnection {
 
     async beginTransaction(): Promise<CodeGenTransaction> {
         const client = await this._pool.connect();
-        await client.query('BEGIN');
+        try {
+            await client.query('BEGIN');
+        } catch (err) {
+            client.release();
+            throw err;
+        }
         return new PostgreSQLCodeGenTransaction(client);
     }
 
