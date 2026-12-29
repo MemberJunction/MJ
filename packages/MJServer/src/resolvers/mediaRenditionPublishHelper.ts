@@ -60,12 +60,19 @@ const TARGET_TYPE_ID_BY_KIND: Record<ServerMediaPublishTargetKind, string> = {
 const ALLOWED_TARGET_KINDS = new Set<ServerMediaPublishTargetKind>(['Image', 'Video', 'Audio']);
 
 function sanitizeFileName(title: string, format: string): string {
-    const base = title
+    const raw = title
         .trim()
         .toLowerCase()
-        .replace(/[^a-z0-9]+/g, '-')
-        .replace(/^-+|-+$/g, '')
-        .slice(0, 64) || 'media-cut';
+        .replace(/[^a-z0-9]+/g, '-');
+    let start = 0;
+    while (start < raw.length && raw.charCodeAt(start) === 45) {
+        start++;
+    }
+    let end = raw.length;
+    while (end > start && raw.charCodeAt(end - 1) === 45) {
+        end--;
+    }
+    const base = raw.slice(start, end).slice(0, 64) || 'media-cut';
     const ext = format.trim().toLowerCase().replace(/[^a-z0-9]/g, '') || 'bin';
     return `${base}.${ext}`;
 }
@@ -111,7 +118,12 @@ function mergePolicyJson(
     if (existingWasRestricted && (!existingJson || !existingJson.trim())) {
         return null;
     }
-    const existing = existingJson ? ParseRenditionDataPolicy(existingJson) : null;
+    const existingRaw = existingJson?.trim() ?? '';
+    const existing = existingRaw ? ParseRenditionDataPolicy(existingRaw) : null;
+    // Pass3-M2: If an existing non-empty policy is malformed, fail closed instead of replacing it with caller input.
+    if (existingRaw && !existing) {
+        return null;
+    }
     const incoming = incomingJson ? ParseRenditionDataPolicy(incomingJson) : null;
     if (existing && !incoming) {
         return existingJson ?? null;
@@ -131,15 +143,17 @@ function mergePolicyJson(
             existing.PublisherPolicy?.AllowWidening === false ||
             incoming.PublisherPolicy?.AllowWidening === false;
         const mergedFields = unionRestrictedFields(existing.RestrictedFields, incoming.RestrictedFields);
+        // Pass3-M2: Existing PublisherPolicy is authoritative; caller input may only tighten (never loosen)
+        // AllowedRoleNames, AllowedUserIDs, or AllowWidening.
+        const mergedPublisherPolicy = {
+            ...(existing.PublisherPolicy ?? {}),
+            RequireGranteeEntitlement: true,
+            ...(forbid ? { AllowWidening: false } : {}),
+        };
         const merged: RenditionDataPolicy = {
             ...existing,
             ...(mergedFields ? { RestrictedFields: mergedFields } : {}),
-            PublisherPolicy: {
-                ...(existing.PublisherPolicy ?? {}),
-                ...(incoming.PublisherPolicy ?? {}),
-                RequireGranteeEntitlement: true,
-                ...(forbid ? { AllowWidening: false } : {}),
-            },
+            PublisherPolicy: mergedPublisherPolicy,
         };
         return JSON.stringify(merged);
     }
@@ -319,16 +333,37 @@ export async function ExecuteServerPublishMediaRendition(
                 Title: cleanTitle,
             };
         }
-        if (
-            !existingRend.SourceArtifactVersionID ||
-            !UUIDsEqual(existingRend.SourceArtifactVersionID, input.SourceArtifactVersionID)
-        ) {
+        if (!existingRend.SourceArtifactVersionID || !IsValidUUID(existingRend.SourceArtifactVersionID)) {
             return {
                 Success: false,
-                ErrorMessage: 'Access denied: RenditionID does not belong to SourceArtifactVersionID.',
+                ErrorMessage: 'Access denied: RenditionID has no valid owning SourceArtifactVersionID.',
                 TargetKind: targetKind,
                 Title: cleanTitle,
             };
+        }
+        if (!UUIDsEqual(existingRend.SourceArtifactVersionID, input.SourceArtifactVersionID)) {
+            // Pass3-H1: A rendition stays tied to the version it was rendered on (e.g. v1) even after
+            // subsequent Studio edits advance the artifact to v2+. Verify the rendition's version
+            // belongs to the SAME SourceArtifactID so cross-artifact hijacks remain strictly blocked.
+            const rendVerRes = await rv.RunView<{ ID: string; ArtifactID: string }>(
+                {
+                    EntityName: 'MJ: Artifact Versions',
+                    ExtraFilter: `ID = '${EscapeSQLString(existingRend.SourceArtifactVersionID)}'`,
+                    Fields: ['ID', 'ArtifactID'],
+                    MaxRows: 1,
+                    ResultType: 'simple',
+                },
+                systemUser,
+            );
+            const rendOwnerArtifactId = rendVerRes.Success ? rendVerRes.Results?.[0]?.ArtifactID : null;
+            if (!rendOwnerArtifactId || !UUIDsEqual(rendOwnerArtifactId, input.SourceArtifactID)) {
+                return {
+                    Success: false,
+                    ErrorMessage: 'Access denied: RenditionID does not belong to SourceArtifactID.',
+                    TargetKind: targetKind,
+                    Title: cleanTitle,
+                };
+            }
         }
         if (existingRend.FileID && !UUIDsEqual(existingRend.FileID, input.SourceFileID)) {
             return {
@@ -508,7 +543,8 @@ export async function ExecuteServerPublishMediaRendition(
             rend.Format = input.Format?.trim() || 'bin';
         }
 
-        const effectiveRestricted = existingRestricted || Boolean(rend.ContainsRestrictedData) || Boolean(input.ContainsRestrictedData);
+        const priorRenditionRestricted = existingRestricted || Boolean(rend.ContainsRestrictedData);
+        const effectiveRestricted = priorRenditionRestricted || Boolean(input.ContainsRestrictedData);
         rend.RequestedByUserID = caller.ID;
         rend.FileID = input.SourceFileID;
         rend.OutputArtifactVersionID = ver.ID;
@@ -519,7 +555,7 @@ export async function ExecuteServerPublishMediaRendition(
         if (input.SizeBytes != null) rend.SizeBytes = input.SizeBytes;
         if (input.EstimatedCost != null) rend.EstimatedCost = input.EstimatedCost;
         rend.ContainsRestrictedData = effectiveRestricted;
-        rend.DataPolicyJSON = mergePolicyJson(rend.DataPolicyJSON, input.DataPolicyJSON, effectiveRestricted, existingRestricted || Boolean(rend.ContainsRestrictedData));
+        rend.DataPolicyJSON = mergePolicyJson(rend.DataPolicyJSON, input.DataPolicyJSON, effectiveRestricted, priorRenditionRestricted);
         if (input.EvidenceJSON) {
             rend.EvidenceJSON = input.EvidenceJSON;
         }

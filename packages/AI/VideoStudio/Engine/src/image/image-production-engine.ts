@@ -22,12 +22,9 @@ import { DeleteOrphanedStoredFile } from '../media/media-tool-runtime-helpers';
  * @module @memberjunction/video-studio
  */
 
-import { execFile } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
-import * as fs from 'node:fs/promises';
-import * as os from 'node:os';
-import * as path from 'node:path';
 import type {
     AIAPIKey,
     AICredentialScope,
@@ -769,25 +766,93 @@ function resolveExecutablePath(envVar: string, candidates: readonly string[], fa
     return fallbackName;
 }
 
-function execBinary(
+function execBinaryWithPipe(
     binary: string,
     args: readonly string[],
+    inputBytes: Buffer,
     signal?: AbortSignal,
-): Promise<void> {
-    return new Promise<void>((resolve, reject) => {
-        execFile(
-            binary,
-            [...args],
-            { encoding: 'buffer', maxBuffer: TRANSCODE_MAX_BUFFER_BYTES, signal, windowsHide: true },
-            (error, _stdout, stderr) => {
-                if (error) {
-                    const tail = Buffer.isBuffer(stderr) ? stderr.toString('utf8').trim() : String(stderr ?? '').trim();
-                    reject(new Error(`${binary} failed: ${error.message}${tail ? ` (${tail.slice(-300)})` : ''}`));
-                    return;
+): Promise<Buffer> {
+    return new Promise<Buffer>((resolve, reject) => {
+        if (signal?.aborted) {
+            reject(new Error(`${binary} aborted before start`));
+            return;
+        }
+        const child = spawn(binary, [...args], {
+            stdio: ['pipe', 'pipe', 'pipe'],
+            windowsHide: true,
+        });
+        const stdoutChunks: Buffer[] = [];
+        const stderrChunks: Buffer[] = [];
+        let stdoutBytes = 0;
+        let stderrBytes = 0;
+        let settled = false;
+
+        const finish = (err: Error | null, output?: Buffer): void => {
+            if (settled) {
+                return;
+            }
+            settled = true;
+            if (signal) {
+                signal.removeEventListener('abort', onAbort);
+            }
+            if (err) {
+                reject(err);
+            } else {
+                resolve(output ?? Buffer.alloc(0));
+            }
+        };
+
+        const onAbort = (): void => {
+            try {
+                child.kill('SIGKILL');
+            } catch {
+                // ignore kill races
+            }
+            finish(new Error(`${binary} aborted`));
+        };
+        if (signal) {
+            signal.addEventListener('abort', onAbort, { once: true });
+        }
+
+        child.stdout.on('data', (chunk: Buffer) => {
+            stdoutBytes += chunk.length;
+            if (stdoutBytes > TRANSCODE_MAX_BUFFER_BYTES) {
+                try {
+                    child.kill('SIGKILL');
+                } catch {
+                    // ignore kill races
                 }
-                resolve();
-            },
-        );
+                finish(new Error(`${binary} output exceeded ${TRANSCODE_MAX_BUFFER_BYTES} bytes`));
+                return;
+            }
+            stdoutChunks.push(chunk);
+        });
+
+        child.stderr.on('data', (chunk: Buffer) => {
+            if (stderrBytes < 65536) {
+                stderrBytes += chunk.length;
+                stderrChunks.push(chunk);
+            }
+        });
+
+        child.on('error', (error) => {
+            finish(new Error(`${binary} failed: ${error.message}`));
+        });
+
+        child.on('close', (code, closeSignal) => {
+            if (code !== 0) {
+                const tail = Buffer.concat(stderrChunks).toString('utf8').trim();
+                const detail = closeSignal ? `signal ${closeSignal}` : `exit code ${String(code)}`;
+                finish(new Error(`${binary} failed (${detail})${tail ? `: ${tail.slice(-300)}` : ''}`));
+                return;
+            }
+            finish(null, Buffer.concat(stdoutChunks));
+        });
+
+        child.stdin.on('error', () => {
+            // Child exited before consuming full stdin; exit status is handled by close/error listeners.
+        });
+        child.stdin.end(inputBytes);
     });
 }
 
@@ -797,81 +862,75 @@ async function transcodeRasterWithCli(
     targetFormat: 'png' | 'webp',
     signal?: AbortSignal,
 ): Promise<Buffer> {
-    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'mj-image-transcode-'));
-    const srcExt = sourceFormat === 'jpeg' ? 'jpg' : sourceFormat;
-    const inputPath = path.join(tmpDir, `input.${srcExt}`);
-    const outputPath = path.join(tmpDir, `output.${targetFormat}`);
     const ffmpegBin = resolveExecutablePath(
         'FFMPEG_PATH',
         ['/opt/homebrew/bin/ffmpeg', '/usr/local/bin/ffmpeg', '/usr/bin/ffmpeg'],
         'ffmpeg',
     );
 
-    try {
-        await fs.writeFile(inputPath, bytes);
-        if (targetFormat === 'png') {
-            await execBinary(
-                ffmpegBin,
-                ['-hide_banner', '-nostdin', '-y', '-v', 'error', '-i', inputPath, '-frames:v', '1', '-c:v', 'png', outputPath],
-                signal,
-            );
-            return await fs.readFile(outputPath);
-        }
-
-        const cwebpBin = resolveExecutablePath(
-            'CWEBP_PATH',
-            ['/opt/homebrew/bin/cwebp', '/usr/local/bin/cwebp', '/usr/bin/cwebp'],
-            'cwebp',
+    if (targetFormat === 'png') {
+        return execBinaryWithPipe(
+            ffmpegBin,
+            ['-hide_banner', '-v', 'error', '-i', 'pipe:0', '-frames:v', '1', '-c:v', 'png', '-f', 'image2pipe', 'pipe:1'],
+            bytes,
+            signal,
         );
-        let cwebpErr: unknown;
-        try {
-            let cwebpInput = inputPath;
-            if (sourceFormat === 'gif') {
-                const intermediatePng = path.join(tmpDir, 'intermediate.png');
-                await execBinary(
-                    ffmpegBin,
-                    ['-hide_banner', '-nostdin', '-y', '-v', 'error', '-i', inputPath, '-frames:v', '1', '-c:v', 'png', intermediatePng],
-                    signal,
-                );
-                cwebpInput = intermediatePng;
-            }
-            await execBinary(cwebpBin, ['-quiet', '-q', String(DEFAULT_WEBP_QUALITY), cwebpInput, '-o', outputPath], signal);
-            return await fs.readFile(outputPath);
-        } catch (err) {
-            cwebpErr = err;
-        }
+    }
 
-        try {
-            await execBinary(
-                ffmpegBin,
-                [
-                    '-hide_banner',
-                    '-nostdin',
-                    '-y',
-                    '-v',
-                    'error',
-                    '-i',
-                    inputPath,
-                    '-frames:v',
-                    '1',
-                    '-c:v',
-                    'libwebp',
-                    '-quality',
-                    String(DEFAULT_WEBP_QUALITY),
-                    outputPath,
-                ],
-                signal,
-            );
-            return await fs.readFile(outputPath);
-        } catch (ffmpegErr) {
-            const cwebpMsg = cwebpErr instanceof Error ? cwebpErr.message : String(cwebpErr);
-            const ffmpegMsg = ffmpegErr instanceof Error ? ffmpegErr.message : String(ffmpegErr);
-            throw new Error(
-                `Unable to transcode "${sourceFormat}" image to requested "webp" format (cwebp: ${cwebpMsg}; ffmpeg: ${ffmpegMsg}).`,
-            );
-        }
-    } finally {
-        await fs.rm(tmpDir, { recursive: true, force: true });
+    const cwebpBin = resolveExecutablePath(
+        'CWEBP_PATH',
+        ['/opt/homebrew/bin/cwebp', '/usr/local/bin/cwebp', '/usr/bin/cwebp'],
+        'cwebp',
+    );
+    let cwebpErr: unknown;
+    try {
+        const cwebpInput =
+            sourceFormat === 'gif'
+                ? await execBinaryWithPipe(
+                      ffmpegBin,
+                      ['-hide_banner', '-v', 'error', '-i', 'pipe:0', '-frames:v', '1', '-c:v', 'png', '-f', 'image2pipe', 'pipe:1'],
+                      bytes,
+                      signal,
+                  )
+                : bytes;
+        return await execBinaryWithPipe(
+            cwebpBin,
+            ['-quiet', '-q', String(DEFAULT_WEBP_QUALITY), '-o', '-', '--', '-'],
+            cwebpInput,
+            signal,
+        );
+    } catch (err) {
+        cwebpErr = err;
+    }
+
+    try {
+        return await execBinaryWithPipe(
+            ffmpegBin,
+            [
+                '-hide_banner',
+                '-v',
+                'error',
+                '-i',
+                'pipe:0',
+                '-frames:v',
+                '1',
+                '-c:v',
+                'libwebp',
+                '-quality',
+                String(DEFAULT_WEBP_QUALITY),
+                '-f',
+                'image2pipe',
+                'pipe:1',
+            ],
+            bytes,
+            signal,
+        );
+    } catch (ffmpegErr) {
+        const cwebpMsg = cwebpErr instanceof Error ? cwebpErr.message : String(cwebpErr);
+        const ffmpegMsg = ffmpegErr instanceof Error ? ffmpegErr.message : String(ffmpegErr);
+        throw new Error(
+            `Unable to transcode "${sourceFormat}" image to requested "webp" format (cwebp: ${cwebpMsg}; ffmpeg: ${ffmpegMsg}).`,
+        );
     }
 }
 

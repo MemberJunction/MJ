@@ -1699,6 +1699,7 @@ export class ServerMediaToolRuntimeHost implements IMediaToolRuntimeHost {
         }
 
         let archivedSourceFileId = existingSourceArchiveFileId;
+        let newlyStoredArchiveFileId: string | undefined;
         if (mergedVideoSpec.Output?.Source && Object.keys(mergedVideoSpec.Output.Source).length > 0) {
             const archivePayload: ArchivedVideoSourceBundle = {
                 Source: mergedVideoSpec.Output.Source,
@@ -1718,6 +1719,7 @@ export class ServerMediaToolRuntimeHost implements IMediaToolRuntimeHost {
             });
             if (storedArchiveId) {
                 archivedSourceFileId = storedArchiveId;
+                newlyStoredArchiveFileId = storedArchiveId;
             }
         }
 
@@ -1786,7 +1788,9 @@ export class ServerMediaToolRuntimeHost implements IMediaToolRuntimeHost {
             let finalFileId = videoOut.FileID;
             let finalStatus: string = 'Ready';
             if (sourceVersionId) {
-                const upserted = await UpsertMediaRenditionRow({
+                let upserted;
+                try {
+                    upserted = await UpsertMediaRenditionRow({
                     SourceArtifactVersionID: sourceVersionId,
                     RecipeKey: recipeKey,
                     InputDigest: inputDigest,
@@ -1815,6 +1819,13 @@ export class ServerMediaToolRuntimeHost implements IMediaToolRuntimeHost {
                     StartedAt: startedAt,
                     CompletedAt: completedAt,
                 });
+                } catch (vidRendErr) {
+                    if (newlyStoredArchiveFileId) {
+                        await DeleteOrphanedStoredFile(newlyStoredArchiveFileId, request.Provider, request.ContextUser);
+                        newlyStoredArchiveFileId = undefined;
+                    }
+                    throw vidRendErr;
+                }
                 renditionId = upserted.RenditionID;
                 finalFileId = upserted.FileID;
                 finalStatus = upserted.Status;
@@ -1867,6 +1878,18 @@ export class ServerMediaToolRuntimeHost implements IMediaToolRuntimeHost {
                 primaryRecipeKey = recipeKey;
                 primaryStatus = finalStatus;
             }
+        }
+
+        if (!sourceVersionId && newlyStoredArchiveFileId && request.ArtifactID && IsValidUUID(request.ArtifactID)) {
+            const fallbackSysUser = await WellKnownUserSource.Instance?.GetSystemUser?.(request.Provider).catch(() => null);
+            await LinkFileToEntityRecord({
+                FileID: newlyStoredArchiveFileId,
+                EntityName: 'MJ: Artifacts',
+                RecordID: request.ArtifactID,
+                ContextUser: fallbackSysUser ?? request.ContextUser,
+                ActingUser: request.ContextUser,
+                Provider: request.Provider,
+            });
         }
 
         return {

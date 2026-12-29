@@ -6,7 +6,7 @@ import {
     UserInfo,
     WellKnownUserSource
 } from '@memberjunction/core';
-import { EscapeSQLString, GetGlobalObjectStore, IsValidUUID, UUIDsEqual } from '@memberjunction/global';
+import { EscapeSQLString, GetGlobalObjectStore, IsValidUUID, UUIDSet, UUIDsEqual } from '@memberjunction/global';
 import { ArtifactPermissionEngine } from './ArtifactPermissionDelegate';
 import {
     ExtractUuidFromFileRecordLinkKey,
@@ -420,7 +420,7 @@ async function resolveSystemUser(provider: IMetadataProvider): Promise<UserInfo 
     return (await WellKnownUserSource.Instance.GetSystemUser(provider)) ?? null;
 }
 
-async function loadRestrictedFileMatches(
+async function loadRestrictedRenditionRowes(
     provider: IMetadataProvider,
     fileId: string | null | undefined,
     excludeRenditionId?: string | null
@@ -454,7 +454,7 @@ async function loadRestrictedFileMatches(
     return { Ok: true, Matches: restrictedMatches };
 }
 
-async function evaluateRestrictedFileMatchesForArtifacts(
+async function evaluateRestrictedRenditionRowesForArtifacts(
     provider: IMetadataProvider,
     restrictedMatches: readonly RestrictedRenditionRow[],
     artifactIds: readonly string[],
@@ -529,11 +529,11 @@ export async function CheckRestrictedFileIdReuseForArtifacts(
     actor: UserInfo | null | undefined,
     options?: RestrictedFileIdReuseOptions
 ): Promise<RestrictedDataEntitlementResult> {
-    const loaded = await loadRestrictedFileMatches(provider, fileId, options?.ExcludeRenditionID);
+    const loaded = await loadRestrictedRenditionRowes(provider, fileId, options?.ExcludeRenditionID);
     if (!loaded.Ok) {
         return { Allowed: false, Reason: loaded.Reason };
     }
-    return evaluateRestrictedFileMatchesForArtifacts(provider, loaded.Matches, artifactIds, actor, options);
+    return evaluateRestrictedRenditionRowesForArtifacts(provider, loaded.Matches, artifactIds, actor, options);
 }
 
 /**
@@ -549,7 +549,7 @@ export async function CheckRestrictedFileIdReuseForVersions(
     actor: UserInfo | null | undefined,
     options?: RestrictedFileIdReuseOptions
 ): Promise<RestrictedDataEntitlementResult> {
-    const loaded = await loadRestrictedFileMatches(provider, fileId, options?.ExcludeRenditionID);
+    const loaded = await loadRestrictedRenditionRowes(provider, fileId, options?.ExcludeRenditionID);
     if (!loaded.Ok) {
         return { Allowed: false, Reason: loaded.Reason };
     }
@@ -591,7 +591,7 @@ export async function CheckRestrictedFileIdReuseForVersions(
         };
     }
 
-    return evaluateRestrictedFileMatchesForArtifacts(provider, loaded.Matches, artifactIds, actor, {
+    return evaluateRestrictedRenditionRowesForArtifacts(provider, loaded.Matches, artifactIds, actor, {
         ...options,
         ContextLabel: options?.ContextLabel ?? 'rendition artifact readers'
     });
@@ -699,6 +699,62 @@ async function resolveTargetRenditionLinkAudienceContext(
  * rendition targets). Fails closed when a restricted file is linked to any other entity type
  * whose reader audience cannot be resolved against `DataPolicyJSON`.
  */
+async function filterCrossArtifactFileMatches(
+    provider: IMetadataProvider,
+    matches: readonly RestrictedRenditionRow[],
+    allowedArtifactIds: readonly string[],
+    systemUser: UserInfo,
+    rawFileId: string,
+): Promise<{ Ok: boolean; Matches?: RestrictedRenditionRow[]; Reason?: string }> {
+    const versionIdsToCheck = Array.from(
+        new Set(
+            matches
+                .map((m) => (typeof m.SourceArtifactVersionID === 'string' ? m.SourceArtifactVersionID.trim() : ''))
+                .filter((id) => IsValidUUID(id)),
+        ),
+    );
+    const ownerArtifactByVersionId = new Map<string, string>();
+    if (versionIdsToCheck.length > 0) {
+        const rvOwn = RunView.FromMetadataProvider(provider);
+        const inList = versionIdsToCheck.map((id) => `'${EscapeSQLString(id)}'`).join(',');
+        const ownParams: RunViewParams = {
+            EntityName: 'MJ: Artifact Versions',
+            ExtraFilter: `ID IN (${inList})`,
+            Fields: ['ID', 'ArtifactID'],
+            SkipTotalRowCount: true,
+            ResultType: 'simple',
+        };
+        ArtifactPermissionEngine.MarkPermissionResolutionRecursionGuard(ownParams);
+        const ownRes = await rvOwn.RunView<{ ID: string; ArtifactID: string }>(ownParams, systemUser);
+        if (!ownRes.Success) {
+            return {
+                Ok: false,
+                Reason: `Cannot verify owning artifact for restricted FileID '${rawFileId}' link; save refused.`,
+            };
+        }
+        for (const row of ownRes.Results ?? []) {
+            if (row?.ID && row?.ArtifactID) {
+                ownerArtifactByVersionId.set(row.ID.trim().toLowerCase(), row.ArtifactID.trim());
+            }
+        }
+    }
+
+    const allowedSet = new UUIDSet(allowedArtifactIds);
+    const crossArtifactMatches = matches.filter((m) => {
+        const srcVerId =
+            typeof m.SourceArtifactVersionID === 'string' ? m.SourceArtifactVersionID.trim().toLowerCase() : '';
+        const ownerArtifactId = srcVerId ? ownerArtifactByVersionId.get(srcVerId) : undefined;
+        if (!ownerArtifactId) {
+            return true; // Fail closed when owning artifact cannot be verified
+        }
+        // Only exempt when EVERY target artifact equals this match's own source artifact
+        // (so linking to a rendition that also targets a DIFFERENT published output artifact stays guarded!).
+        return !(allowedSet.Size === 1 && allowedSet.Has(ownerArtifactId));
+    });
+
+    return { Ok: true, Matches: crossArtifactMatches };
+}
+
 export async function CheckRestrictedFileIdReuseForEntityRecordLink(
     provider: IMetadataProvider,
     input: RestrictedFileEntityRecordLinkCheckInput
@@ -727,7 +783,7 @@ export async function CheckRestrictedFileIdReuseForEntityRecordLink(
     const excludeRenditionId =
         normalizedEntityName === 'mj: artifact renditions' && targetUuid ? targetUuid : null;
 
-    const loaded = await loadRestrictedFileMatches(provider, rawFileId, excludeRenditionId);
+    const loaded = await loadRestrictedRenditionRowes(provider, rawFileId, excludeRenditionId);
     if (!loaded.Ok) {
         return { Allowed: false, Reason: loaded.Reason };
     }
@@ -758,52 +814,20 @@ export async function CheckRestrictedFileIdReuseForEntityRecordLink(
     }
 
     if (normalizedEntityName === 'mj: artifacts') {
-        // Pass2-H2: Linking a newly-saved rendition's primary or sidecar file back to its OWN
-        // owning source artifact is not cross-artifact widening (the rendition save already
-        // verified existing readers on that source artifact). Cross-artifact reuse on ANY other
-        // artifact remains strictly guarded.
-        const versionIdsToCheck = Array.from(
-            new Set(
-                loaded.Matches
-                    .map((m) => (typeof m.SourceArtifactVersionID === 'string' ? m.SourceArtifactVersionID.trim() : ''))
-                    .filter((id) => IsValidUUID(id)),
-            ),
+        const filtered = await filterCrossArtifactFileMatches(
+            provider,
+            loaded.Matches,
+            [targetUuid],
+            systemUser,
+            rawFileId,
         );
-        const ownerArtifactByVersionId = new Map<string, string>();
-        if (versionIdsToCheck.length > 0) {
-            const rvOwn = RunView.FromMetadataProvider(provider);
-            const inList = versionIdsToCheck.map((id) => `'${EscapeSQLString(id)}'`).join(',');
-            const ownParams: RunViewParams = {
-                EntityName: 'MJ: Artifact Versions',
-                ExtraFilter: `ID IN (${inList})`,
-                Fields: ['ID', 'ArtifactID'],
-                SkipTotalRowCount: true,
-                ResultType: 'simple',
-            };
-            ArtifactPermissionEngine.MarkPermissionResolutionRecursionGuard(ownParams);
-            const ownRes = await rvOwn.RunView<{ ID: string; ArtifactID: string }>(ownParams, systemUser);
-            if (!ownRes.Success) {
-                return {
-                    Allowed: false,
-                    Reason: `Cannot verify owning artifact for restricted FileID '${rawFileId}' link; save refused.`,
-                };
-            }
-            for (const row of ownRes.Results ?? []) {
-                if (row?.ID && row?.ArtifactID) {
-                    ownerArtifactByVersionId.set(row.ID.trim().toLowerCase(), row.ArtifactID.trim());
-                }
-            }
+        if (!filtered.Ok) {
+            return { Allowed: false, Reason: filtered.Reason };
         }
-
-        const crossArtifactMatches = loaded.Matches.filter((m) => {
-            const srcVerId = typeof m.SourceArtifactVersionID === 'string' ? m.SourceArtifactVersionID.trim().toLowerCase() : '';
-            const ownerArtifactId = srcVerId ? ownerArtifactByVersionId.get(srcVerId) : undefined;
-            return !ownerArtifactId || !UUIDsEqual(ownerArtifactId, targetUuid);
-        });
-        if (crossArtifactMatches.length === 0) {
+        if (!filtered.Matches || filtered.Matches.length === 0) {
             return { Allowed: true };
         }
-        return evaluateRestrictedFileMatchesForArtifacts(provider, crossArtifactMatches, [targetUuid], input.Actor, {
+        return evaluateRestrictedRenditionRowesForArtifacts(provider, filtered.Matches, [targetUuid], input.Actor, {
             ContextLabel: input.ContextLabel ?? `artifact '${targetUuid}' file link`
         });
     }
@@ -816,7 +840,7 @@ export async function CheckRestrictedFileIdReuseForEntityRecordLink(
                 Reason: `Cannot resolve owning artifact for target version '${targetUuid}' when linking restricted FileID '${rawFileId}'; save refused.`
             };
         }
-        return evaluateRestrictedFileMatchesForArtifacts(provider, loaded.Matches, artifactIds, input.Actor, {
+        return evaluateRestrictedRenditionRowesForArtifacts(provider, loaded.Matches, artifactIds, input.Actor, {
             ContextLabel: input.ContextLabel ?? `artifact version '${targetUuid}' file link`
         });
     }
@@ -836,9 +860,25 @@ export async function CheckRestrictedFileIdReuseForEntityRecordLink(
                     `Cannot resolve target rendition '${targetUuid}' when linking restricted FileID '${rawFileId}'.`
             };
         }
-        return evaluateRestrictedFileMatchesForArtifacts(
+        // Pass3-H2: Exempt sibling renditions belonging strictly to the SAME owning source artifact
+        // (e.g. multi-format video, shared poster/captions/archive, or image variants sharing a mask)
+        // while keeping cross-artifact reuse and widened published outputs strictly guarded.
+        const filtered = await filterCrossArtifactFileMatches(
             provider,
             loaded.Matches,
+            renditionTarget.ArtifactIDs,
+            systemUser,
+            rawFileId,
+        );
+        if (!filtered.Ok) {
+            return { Allowed: false, Reason: filtered.Reason };
+        }
+        if (!filtered.Matches || filtered.Matches.length === 0) {
+            return { Allowed: true };
+        }
+        return evaluateRestrictedRenditionRowesForArtifacts(
+            provider,
+            filtered.Matches,
             renditionTarget.ArtifactIDs,
             input.Actor,
             {

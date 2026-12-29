@@ -224,12 +224,19 @@ function escapeJsonScript(value: unknown): string {
 }
 
 function sanitizeKeySlug(key: string): string {
-  const cleaned = key
+  const raw = key
     .trim()
     .toLowerCase()
-    .replace(/[^a-z0-9_-]+/g, '-')
-    .replace(/^-+|-+$/g, '');
-  return cleaned || 'beat';
+    .replace(/[^a-z0-9_-]+/g, '-');
+  let start = 0;
+  while (start < raw.length && raw.charCodeAt(start) === 45) {
+    start++;
+  }
+  let end = raw.length;
+  while (end > start && raw.charCodeAt(end - 1) === 45) {
+    end--;
+  }
+  return raw.slice(start, end) || 'beat';
 }
 
 function allocateUniqueSlug(baseSlug: string, seenSlugs: Set<string>): string {

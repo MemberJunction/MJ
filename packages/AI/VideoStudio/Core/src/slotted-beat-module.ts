@@ -410,7 +410,8 @@ export function BuildBeatSlotsRuntimeScript(
 }
 
 function injectBeatSlotsScriptTag(html: string): string {
-  const scriptSrcRe = new RegExp(`<script\\b[^>]*\\bsrc\\s*=\\s*["']${MJ_BEAT_SLOTS_SCRIPT_PATH.replace(/\./g, '\\.')}["']`, 'i');
+  const escapedScriptPath = MJ_BEAT_SLOTS_SCRIPT_PATH.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const scriptSrcRe = new RegExp(`<script\\b[^>]*\\bsrc\\s*=\\s*["']${escapedScriptPath}["']`, 'i');
   if (scriptSrcRe.test(html)) {
     return html;
   }

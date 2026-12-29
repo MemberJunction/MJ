@@ -5,7 +5,7 @@
     "packages/MJServer/src/generic"
   ],
   "resolverFileCount": 85,
-  "operationCount": 386,
+  "operationCount": 387,
   "debtBaseline": {
     "description": "Transitional shrink-only baseline for legacy uncovered GraphQL operations. All new operations MUST ship with happy-path and auth-negative coverage; do not add operations or raise ceilings.",
     "maxMissingHappyPath": 375,
@@ -2511,6 +2511,19 @@
       "happyPathTestIds": [],
       "authNegativeCovered": false,
       "authNegativeTestIds": []
+    },
+    "PublishMediaRendition": {
+      "resolverFile": "ArtifactFileResolver.ts",
+      "sourceDir": "resolvers",
+      "kind": "Mutation",
+      "happyPathCovered": true,
+      "happyPathTestIds": [
+        "IT260"
+      ],
+      "authNegativeCovered": true,
+      "authNegativeTestIds": [
+        "IT260"
+      ]
     },
     "PublishPipelineProgress": {
       "resolverFile": "PipelineProgressResolver.ts",
