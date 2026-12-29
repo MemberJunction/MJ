@@ -862,7 +862,7 @@ describe('ALL-bundle coverage-loss guard (auto-derived from the registry)', () =
         'task-graph-security': 10,
         'task-graph-waiting-steps': 8,
         'task-graph-durable-retry': 3,
-        'templates': 8,
+        'templates': 9,
         'trailing-runtime-state': 6,
         'transaction-group-concurrency-client': 4,
         'transaction-groups': 6,

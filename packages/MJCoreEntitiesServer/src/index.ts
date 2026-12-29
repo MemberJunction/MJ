@@ -20,6 +20,7 @@ export * from './custom/query-refresh';
 export * from './custom/graph';
 export * from './custom/canon';
 export * from './custom/MJTemplateContentEntityServer.server';
+export * from './custom/MJTemplateEntityServer.server';
 export * from './custom/MJUserViewEntityServer.server';
 export * from './custom/smartFilterPreviewRegistry';
 export * from './custom/MJListEntityServer.server';

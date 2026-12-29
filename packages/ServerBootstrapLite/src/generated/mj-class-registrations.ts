@@ -1608,7 +1608,7 @@ import {
     WorkSurfacePollScheduledJob,
 } from '@memberjunction/scheduling-engine';
 
-// @memberjunction/core-entities-server (172 classes)
+// @memberjunction/core-entities-server (173 classes)
 import {
     AgentChannelConversationDriver,
     CanonFingerprintRecorderServer,
@@ -1763,6 +1763,7 @@ import {
     MJTelemetryOutboundQueueEntityServer,
     MJTelemetryWatermarkEntityServer,
     MJTemplateContentEntityServer,
+    MJTemplateEntityServer,
     MJTranscriptEntityServer,
     MJUserConnectedAccountBindingEntityServer,
     MJUserConnectedAccountEntityServer,
@@ -3731,6 +3732,7 @@ const CLASS_REGISTRATIONS_7: any[] = [
     MJTelemetryOutboundQueueEntityServer,
     MJTelemetryWatermarkEntityServer,
     MJTemplateContentEntityServer,
+    MJTemplateEntityServer,
     MJTranscriptEntityServer,
     MJUserConnectedAccountBindingEntityServer,
     MJUserConnectedAccountEntityServer,
@@ -4238,7 +4240,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 1889;
+export const CLASS_REGISTRATIONS_COUNT = 1890;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [
