@@ -576,4 +576,185 @@ describe('GraphQL schema-level tests for ReviewArtifactSuggestion (F-3), Workflo
         expect(failData.Success).toBe(false);
         expect(failData.ErrorMessage).toMatch(/Simulated version save failure/i);
     });
+
+    it('validates Workflow suggest-mode replacements with the same candidate derivation as accept, supplies Workflow-specific agent prompt guidance, and round-trips typed Diagram operations through GraphQL (FINAL F-3, F-5)', async () => {
+        vi.spyOn(AIEngineBase, 'GetProviderInstance').mockReturnValue({
+            Config: vi.fn().mockResolvedValue(undefined),
+            Agents: [{ ID: 'agent-icf-wf', Name: 'ICFWorkflowAdvisor', Status: 'Active' }],
+            CanUserRunAgent: vi.fn().mockResolvedValue(true),
+        } as unknown as AIEngineBase);
+
+        const MENTION_MUTATION = `
+            mutation MentionSuggest(
+                $artifactId: String!
+                $agentHandle: String!
+                $agentMode: String!
+                $commentBody: String!
+                $anchorQuote: String
+            ) {
+                ExecuteAnchoredCommentAgentMention(
+                    artifactId: $artifactId
+                    agentHandle: $agentHandle
+                    agentMode: $agentMode
+                    commentBody: $commentBody
+                    anchorQuote: $anchorQuote
+                ) {
+                    Success
+                    ReplyBody
+                    UpdatedContent
+                    ErrorMessage
+                }
+            }
+        `;
+        const REVIEW_MUTATION = `
+            mutation ReviewArtifactSuggestion($artifactId: String!, $suggestionId: String!, $decision: String!) {
+                ReviewArtifactSuggestion(artifactId: $artifactId, suggestionId: $suggestionId, decision: $decision) {
+                    Success
+                    Status
+                    ErrorCode
+                    ErrorMessage
+                }
+            }
+        `;
+
+        const wfDb = buildInMemoryProvider({
+            artifacts: { [WORKFLOW_VISUAL_ID]: { Type: 'Workflow', Content: makeWorkflowDraft(true) } },
+        });
+        ArtifactCollaborationServer.Instance.SetMetadataProviderOverride(wfDb.provider);
+
+        // 1. Plain-text Workflow replacement ('Renamed step') MUST be rejected at proposal time AND prompt must NOT ask for markdown!
+        const capturedPrompts: string[] = [];
+        const runAgentSpy = vi.spyOn(AgentRunner.prototype, 'RunAgent').mockImplementation(async (args) => {
+            const firstMsg = args.conversationMessages?.[0]?.content;
+            capturedPrompts.push(typeof firstMsg === 'string' ? firstMsg : JSON.stringify(firstMsg));
+            return {
+                success: true,
+                payload: { reply: 'Rename step.', replacement: 'Renamed step' },
+                agentRun: { ID: 'run-wf-plain', Status: 'Completed' },
+            } as never;
+        });
+
+        const plainRes = await graphql({
+            schema,
+            source: MENTION_MUTATION,
+            variableValues: {
+                artifactId: WORKFLOW_VISUAL_ID,
+                agentHandle: 'ICFWorkflowAdvisor',
+                agentMode: 'suggest',
+                commentBody: '@ICFWorkflowAdvisor adjust layout',
+                anchorQuote: 'Renewal Check',
+            },
+            contextValue: makeContext(icfCommenter, wfDb.provider),
+        });
+        expect(plainRes.errors).toBeUndefined();
+        const plainData = plainRes.data?.['ExecuteAnchoredCommentAgentMention'] as { Success: boolean; ErrorMessage?: string };
+        expect(plainData.Success).toBe(false);
+        expect(plainData.ErrorMessage).toMatch(/visual overlay/i);
+        expect(wfDb.versionsByArtifact.get(WORKFLOW_VISUAL_ID)![0]!.Configuration).toBeNull();
+        expect(capturedPrompts[0]).toContain('VisualNodesByID');
+        expect(capturedPrompts[0]).not.toContain('suggested replacement markdown');
+
+        // 2. Bare {Position, Size} Workflow replacement MUST also be rejected at proposal time!
+        runAgentSpy.mockResolvedValueOnce({
+            success: true,
+            payload: { reply: 'Move node.', replacement: JSON.stringify({ Position: { X: 220, Y: 100 }, Size: { Width: 220, Height: 72 } }) },
+            agentRun: { ID: 'run-wf-bare', Status: 'Completed' },
+        } as never);
+        const bareRes = await graphql({
+            schema,
+            source: MENTION_MUTATION,
+            variableValues: {
+                artifactId: WORKFLOW_VISUAL_ID,
+                agentHandle: 'ICFWorkflowAdvisor',
+                agentMode: 'suggest',
+                commentBody: '@ICFWorkflowAdvisor shift step right',
+                anchorQuote: 'Renewal Check',
+            },
+            contextValue: makeContext(icfCommenter, wfDb.provider),
+        });
+        expect((bareRes.data?.['ExecuteAnchoredCommentAgentMention'] as { Success: boolean; ErrorMessage?: string }).Success).toBe(false);
+        expect((bareRes.data?.['ExecuteAnchoredCommentAgentMention'] as { ErrorMessage?: string }).ErrorMessage).toMatch(/non-visual root 'Position'/i);
+        expect(wfDb.versionsByArtifact.get(WORKFLOW_VISUAL_ID)![0]!.Configuration).toBeNull();
+
+        // 3. Valid Workflow visual overlay JSON replacement succeeds at proposal time AND accepts cleanly via GraphQL ReviewArtifactSuggestion!
+        const validVisualPatch = { VisualNodesByID: { 'step-1': { Position: { X: 310, Y: 150 }, Size: { Width: 220, Height: 72 } } } };
+        runAgentSpy.mockResolvedValueOnce({
+            success: true,
+            payload: { reply: 'Align Renewal Check to grid.', replacement: validVisualPatch },
+            agentRun: { ID: 'run-wf-ok', Status: 'Completed' },
+        } as never);
+        const okWfRes = await graphql({
+            schema,
+            source: MENTION_MUTATION,
+            variableValues: {
+                artifactId: WORKFLOW_VISUAL_ID,
+                agentHandle: 'ICFWorkflowAdvisor',
+                agentMode: 'suggest',
+                commentBody: '@ICFWorkflowAdvisor align Renewal Check',
+                anchorQuote: 'Renewal Check',
+            },
+            contextValue: makeContext(icfCommenter, wfDb.provider),
+        });
+        expect((okWfRes.data?.['ExecuteAnchoredCommentAgentMention'] as { Success: boolean }).Success).toBe(true);
+        const storedWfSuggs = (JSON.parse(wfDb.versionsByArtifact.get(WORKFLOW_VISUAL_ID)![0]!.Configuration ?? '{}') as {
+            suggestions: Array<{ SuggestionID: string }>;
+        }).suggestions;
+        expect(storedWfSuggs).toHaveLength(1);
+
+        const acceptWfRes = await graphql({
+            schema,
+            source: REVIEW_MUTATION,
+            variableValues: { artifactId: WORKFLOW_VISUAL_ID, suggestionId: storedWfSuggs[0]!.SuggestionID, decision: 'accept' },
+            contextValue: makeContext(claireOwner, wfDb.provider),
+        });
+        expect((acceptWfRes.data?.['ReviewArtifactSuggestion'] as { Success: boolean; Status?: string }).Success).toBe(true);
+        expect((acceptWfRes.data?.['ReviewArtifactSuggestion'] as { Status?: string }).Status).toBe('Accepted');
+        const finalWf = JSON.parse(wfDb.versionsByArtifact.get(WORKFLOW_VISUAL_ID)!.slice(-1)[0]!.Content) as {
+            VisualNodesByID: Record<string, { Position: { X: number; Y: number } }>;
+        };
+        expect(finalWf.VisualNodesByID['step-1'].Position).toEqual({ X: 310, Y: 150 });
+
+        await ArtifactCollaborationServer.Instance.Shutdown();
+
+        // 4. GraphQL mention-propose -> ReviewArtifactSuggestion accept round-trip for typed Diagram operation payload (F-3)
+        const diagDb = buildInMemoryProvider({
+            artifacts: { [DIAGRAM_ID]: { Type: 'Diagram', Content: ExportDiagramToJson(makeDiagram(), false) } },
+        });
+        ArtifactCollaborationServer.Instance.SetMetadataProviderOverride(diagDb.provider);
+        runAgentSpy.mockResolvedValueOnce({
+            success: true,
+            payload: {
+                reply: 'Remove obsolete panel node.',
+                replacement: JSON.stringify({ Kind: 'delete-node', NodeID: 'n-panel', CascadeEdges: true }),
+            },
+            agentRun: { ID: 'run-diag-op', Status: 'Completed' },
+        } as never);
+        const diagOpPropose = await graphql({
+            schema,
+            source: MENTION_MUTATION,
+            variableValues: {
+                artifactId: DIAGRAM_ID,
+                agentHandle: 'ICFWorkflowAdvisor',
+                agentMode: 'suggest',
+                commentBody: '@ICFWorkflowAdvisor delete panel node',
+                anchorQuote: 'Panel Review',
+            },
+            contextValue: makeContext(icfCommenter, diagDb.provider),
+        });
+        expect((diagOpPropose.data?.['ExecuteAnchoredCommentAgentMention'] as { Success: boolean }).Success).toBe(true);
+        const diagSuggs = (JSON.parse(diagDb.versionsByArtifact.get(DIAGRAM_ID)![0]!.Configuration ?? '{}') as {
+            suggestions: Array<{ SuggestionID: string }>;
+        }).suggestions;
+        expect(diagSuggs).toHaveLength(1);
+
+        const diagOpAccept = await graphql({
+            schema,
+            source: REVIEW_MUTATION,
+            variableValues: { artifactId: DIAGRAM_ID, suggestionId: diagSuggs[0]!.SuggestionID, decision: 'accept' },
+            contextValue: makeContext(claireOwner, diagDb.provider),
+        });
+        expect((diagOpAccept.data?.['ReviewArtifactSuggestion'] as { Success: boolean; Status?: string }).Success).toBe(true);
+        expect((diagOpAccept.data?.['ReviewArtifactSuggestion'] as { Status?: string }).Status).toBe('Accepted');
+        expect(ImportDiagramFromJson(diagDb.versionsByArtifact.get(DIAGRAM_ID)!.slice(-1)[0]!.Content).Nodes.find((n) => n.ID === 'n-panel')).toBeUndefined();
+    });
 });

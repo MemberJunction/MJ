@@ -179,28 +179,34 @@ export function ExtractSuggestionTargetAnchor(rawAnchor: unknown): SuggestionTar
     return Object.keys(anchor).length > 0 ? anchor : null;
 }
 
-function extractStoredDiagramOperations(target: Record<string, ArtifactJsonValue>): DiagramCrdtOperation[] | null {
+function parseDiagramOperationsFromReplacement(raw: string | null | undefined): DiagramCrdtOperation[] | null {
+    const trimmed = typeof raw === 'string' ? raw.trim() : '';
+    if (!trimmed.startsWith('[') && !trimmed.startsWith('{')) return null;
+    try {
+        const parsed = JSON.parse(trimmed) as unknown;
+        if (Array.isArray(parsed) && parsed.length > 0 && parsed.every(isDiagramCrdtOp)) {
+            return parsed;
+        }
+        if (isDiagramCrdtOp(parsed)) {
+            return [parsed];
+        }
+    } catch {
+        // Not an operation JSON payload
+    }
+    return null;
+}
+
+/** Extracts validated typed Diagram CRDT operations from a suggestion record or its `ProposedReplacement` (F-3). */
+export function ExtractStoredDiagramOperations(target: Record<string, ArtifactJsonValue>): DiagramCrdtOperation[] | null {
     for (const key of ['DiagramOperations', 'ProposedOperations', 'Operations'] as const) {
         const candidate = target[key];
         if (Array.isArray(candidate) && candidate.length > 0 && candidate.every(isDiagramCrdtOp)) {
             return candidate as unknown as DiagramCrdtOperation[];
         }
     }
-    const rawReplacement = typeof target['ProposedReplacement'] === 'string' ? target['ProposedReplacement'].trim() : '';
-    if (rawReplacement.startsWith('[') || rawReplacement.startsWith('{')) {
-        try {
-            const parsed = JSON.parse(rawReplacement) as unknown;
-            if (Array.isArray(parsed) && parsed.length > 0 && parsed.every(isDiagramCrdtOp)) {
-                return parsed;
-            }
-            if (isDiagramCrdtOp(parsed)) {
-                return [parsed];
-            }
-        } catch {
-            // Not an operation JSON payload
-        }
-    }
-    return null;
+    return parseDiagramOperationsFromReplacement(
+        typeof target['ProposedReplacement'] === 'string' ? target['ProposedReplacement'] : null
+    );
 }
 
 /** Validates that a Workflow suggestion only modifies visual overlay properties, never executable fields (§2.6, §4.3). */
@@ -385,9 +391,73 @@ function collectDiagramOpsTargetSnapshot(
     return targets;
 }
 
+function parseWorkflowVisualPatch(
+    rawReplacement: string
+): { Patch?: Record<string, Record<string, unknown>>; Error?: string } {
+    const trimmed = rawReplacement.trim();
+    if (!trimmed.startsWith('{') || !trimmed.endsWith('}')) {
+        return { Error: 'Workflow visual suggestions must contain a validated visual overlay patch (e.g. {"VisualNodesByID":{...}}) or visual-only Workflow draft JSON.' };
+    }
+    try {
+        const parsed = JSON.parse(trimmed) as unknown;
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+            return { Error: 'Stored Workflow suggestion patch must be a JSON object.' };
+        }
+        const patchObj = parsed as Record<string, unknown>;
+        const patchKeys = Object.keys(patchObj);
+        if (patchKeys.length === 0) {
+            return { Error: 'Stored Workflow visual patch is empty.' };
+        }
+        const validated: Record<string, Record<string, unknown>> = {};
+        for (const k of patchKeys) {
+            if (!WORKFLOW_VISUAL_ROOT_KEYS.has(k)) {
+                return { Error: `Workflow visual suggestions cannot mutate non-visual root '${k}'.` };
+            }
+            const incoming = patchObj[k];
+            if (!incoming || typeof incoming !== 'object' || Array.isArray(incoming)) {
+                return { Error: `Workflow visual patch field '${k}' must be a JSON object.` };
+            }
+            const entries: Record<string, unknown> = {};
+            for (const [entryKey, entryVal] of Object.entries(incoming as Record<string, unknown>)) {
+                if (UNSAFE_PATCH_KEYS.has(entryKey)) {
+                    return { Error: `Unsafe key '${entryKey}' in Workflow visual patch.` };
+                }
+                entries[entryKey] = entryVal;
+            }
+            validated[k] = entries;
+        }
+        return { Patch: validated };
+    } catch (err) {
+        return { Error: err instanceof Error ? err.message : 'Malformed Workflow visual patch JSON.' };
+    }
+}
+
+function collectWorkflowAnchorSlice(
+    draft: Record<string, unknown>,
+    kind: 'node' | 'edge' | 'group' | 'annotation',
+    elementId: string
+): unknown {
+    if (kind === 'node') {
+        return {
+            Step: findEntryCaseInsensitive(draft['StepsByID'] as Record<string, unknown>, elementId),
+            Visual: findEntryCaseInsensitive(draft['VisualNodesByID'] as Record<string, unknown>, elementId),
+        };
+    }
+    if (kind === 'edge') {
+        return {
+            Path: findEntryCaseInsensitive(draft['PathsByID'] as Record<string, unknown>, elementId),
+            Visual: findEntryCaseInsensitive(draft['VisualEdgesByID'] as Record<string, unknown>, elementId),
+        };
+    }
+    if (kind === 'group') {
+        return findEntryCaseInsensitive(draft['VisualGroupsByID'] as Record<string, unknown>, elementId);
+    }
+    return findEntryCaseInsensitive(draft['VisualAnnotationsByID'] as Record<string, unknown>, elementId);
+}
+
 /**
  * Computes a deterministic SHA-256 hash scoped to the affected target element/operations rather
- * than the whole document so unrelated concurrent edits do not falsely invalidate a suggestion (F-4, §2.6).
+ * than the whole document so unrelated concurrent edits do not falsely invalidate a suggestion (F-3, F-4, §2.6).
  */
 export function ComputeSuggestionTargetHash(
     roomKind: ArtifactRoomKind,
@@ -401,10 +471,16 @@ export function ComputeSuggestionTargetHash(
         const doc = parseCanonicalDiagram(content);
         if (!doc) return sha256Hex(content);
 
-        if (ops && ops.length > 0) {
+        // F-3: Derive typed Diagram operations from ProposedReplacement when Operations wasn't passed explicitly
+        // so proposal and acceptance always share one canonical target-hash code path.
+        const effectiveOps =
+            ops && ops.length > 0
+                ? ops
+                : parseDiagramOperationsFromReplacement(options?.ProposedReplacement);
+        if (effectiveOps && effectiveOps.length > 0) {
             return sha256Hex(CanonicalDiagramJsonStringify({
                 Scope: 'diagram-ops',
-                Targets: collectDiagramOpsTargetSnapshot(doc, ops, anchor),
+                Targets: collectDiagramOpsTargetSnapshot(doc, effectiveOps, anchor),
             }));
         }
         // Full-document replacement suggestions target the whole document so unrelated edits are never silently clobbered.
@@ -444,28 +520,49 @@ export function ComputeSuggestionTargetHash(
     if (roomKind === 'workflow') {
         const draft = ParseWorkflowDraftContent(content) as unknown as Record<string, unknown> | null;
         if (!draft) return sha256Hex(content);
-        if (anchor?.Kind && anchor.Kind !== 'canvas' && anchor.ElementID && anchor.ElementID !== 'root') {
-            const id = anchor.ElementID;
-            let targetSlice: unknown = null;
-            if (anchor.Kind === 'node') {
-                targetSlice = {
-                    Step: findEntryCaseInsensitive(draft['StepsByID'] as Record<string, unknown>, id),
-                    Visual: findEntryCaseInsensitive(draft['VisualNodesByID'] as Record<string, unknown>, id),
-                };
-            } else if (anchor.Kind === 'edge') {
-                targetSlice = {
-                    Path: findEntryCaseInsensitive(draft['PathsByID'] as Record<string, unknown>, id),
-                    Visual: findEntryCaseInsensitive(draft['VisualEdgesByID'] as Record<string, unknown>, id),
-                };
-            } else if (anchor.Kind === 'group') {
-                targetSlice = findEntryCaseInsensitive(draft['VisualGroupsByID'] as Record<string, unknown>, id);
-            } else if (anchor.Kind === 'annotation') {
-                targetSlice = findEntryCaseInsensitive(draft['VisualAnnotationsByID'] as Record<string, unknown>, id);
+
+        const rawWfReplacement = typeof options?.ProposedReplacement === 'string' ? options.ProposedReplacement.trim() : '';
+
+        // F-4: Inspect replacement scope BEFORE the anchor-only branch so anchored Workflow suggestions
+        // covering a full draft or multiple rows can never silently revert concurrent visual edits to other rows.
+        if (rawWfReplacement && ParseWorkflowDraftContent(rawWfReplacement)) {
+            return ComputeCanonicalRevisionHash('workflow', content);
+        }
+        if (rawWfReplacement.startsWith('{') && rawWfReplacement.endsWith('}')) {
+            const parsedPatch = parseWorkflowVisualPatch(rawWfReplacement);
+            if (parsedPatch.Patch) {
+                const scopedTargets: Record<string, unknown> = {};
+                for (const [sectionKey, incoming] of Object.entries(parsedPatch.Patch)) {
+                    const currentSection = draft[sectionKey] as Record<string, unknown> | undefined;
+                    if (sectionKey === 'VisualSettings') {
+                        scopedTargets[sectionKey] = currentSection ?? null;
+                    } else {
+                        const entryTargets: Record<string, unknown> = {};
+                        for (const entryKey of Object.keys(incoming)) {
+                            entryTargets[CanonicalDiagramKey(entryKey)] = findEntryCaseInsensitive(currentSection, entryKey);
+                        }
+                        scopedTargets[sectionKey] = entryTargets;
+                    }
+                }
+                if (anchor?.Kind && anchor.Kind !== 'canvas' && anchor.ElementID && anchor.ElementID !== 'root') {
+                    scopedTargets['__anchor'] = {
+                        Kind: anchor.Kind,
+                        ElementID: CanonicalDiagramKey(anchor.ElementID),
+                        Target: collectWorkflowAnchorSlice(draft, anchor.Kind, anchor.ElementID),
+                    };
+                }
+                return sha256Hex(CanonicalDiagramJsonStringify({
+                    Scope: 'workflow-visual-patch',
+                    Targets: scopedTargets,
+                }));
             }
+        }
+
+        if (anchor?.Kind && anchor.Kind !== 'canvas' && anchor.ElementID && anchor.ElementID !== 'root') {
             return sha256Hex(CanonicalDiagramJsonStringify({
                 Scope: `workflow-${anchor.Kind}`,
-                ElementID: CanonicalDiagramKey(id),
-                Target: targetSlice,
+                ElementID: CanonicalDiagramKey(anchor.ElementID),
+                Target: collectWorkflowAnchorSlice(draft, anchor.Kind, anchor.ElementID),
             }));
         }
         if (anchor?.Kind === 'canvas') {
@@ -477,35 +574,6 @@ export function ComputeSuggestionTargetHash(
                 VisualAnnotationsByID: draft['VisualAnnotationsByID'] ?? null,
                 VisualSettings: draft['VisualSettings'] ?? null,
             }));
-        }
-        const rawWfReplacement = typeof options?.ProposedReplacement === 'string' ? options.ProposedReplacement.trim() : '';
-        if (rawWfReplacement.startsWith('{') && rawWfReplacement.endsWith('}') && !ParseWorkflowDraftContent(rawWfReplacement)) {
-            try {
-                const patch = JSON.parse(rawWfReplacement) as Record<string, unknown>;
-                const patchKeys = patch && typeof patch === 'object' && !Array.isArray(patch) ? Object.keys(patch) : [];
-                if (patchKeys.length > 0 && patchKeys.every((k) => WORKFLOW_VISUAL_ROOT_KEYS.has(k))) {
-                    const scopedTargets: Record<string, unknown> = {};
-                    for (const sectionKey of patchKeys) {
-                        const incoming = patch[sectionKey];
-                        const currentSection = draft[sectionKey] as Record<string, unknown> | undefined;
-                        if (sectionKey === 'VisualSettings') {
-                            scopedTargets[sectionKey] = currentSection ?? null;
-                        } else if (incoming && typeof incoming === 'object' && !Array.isArray(incoming)) {
-                            const entryTargets: Record<string, unknown> = {};
-                            for (const entryKey of Object.keys(incoming as Record<string, unknown>)) {
-                                entryTargets[CanonicalDiagramKey(entryKey)] = findEntryCaseInsensitive(currentSection, entryKey);
-                            }
-                            scopedTargets[sectionKey] = entryTargets;
-                        }
-                    }
-                    return sha256Hex(CanonicalDiagramJsonStringify({
-                        Scope: 'workflow-visual-patch',
-                        Targets: scopedTargets,
-                    }));
-                }
-            } catch {
-                // Fall through to canonical workflow hash
-            }
         }
         return ComputeCanonicalRevisionHash('workflow', content);
     }
@@ -703,10 +771,29 @@ function verifyCallerMatchesDiagramCandidate(
     return { Ok: true };
 }
 
-function deriveStoredWorkflowCandidate(
+export interface WorkflowCandidateDerivationResult {
+    DraftJson?: string;
+    VisualPatch?: Record<string, Record<string, unknown>>;
+    Error?: string;
+}
+
+function findMatchingObjectKey(obj: Record<string, unknown>, targetKey: string): string | null {
+    if (Object.hasOwn(obj, targetKey)) return targetKey;
+    for (const k of Object.keys(obj)) {
+        if (DiagramIdsEqual(k, targetKey)) return k;
+    }
+    return null;
+}
+
+/**
+ * Shared candidate derivation & validation for Workflow visual suggestions used at BOTH proposal
+ * time (`ApplyServerSuggestionProposal`) and acceptance time (`ExecuteServerReviewTransactionOnDoc`)
+ * so proposals never store a replacement that acceptance would refuse (F-4, F-5).
+ */
+export function DeriveStoredWorkflowCandidate(
     liveContent: string,
     target: Record<string, ArtifactJsonValue>
-): { DraftJson?: string; Error?: string } {
+): WorkflowCandidateDerivationResult {
     const storedReplacement = typeof target['ProposedReplacement'] === 'string' ? target['ProposedReplacement'].trim() : '';
     if (!storedReplacement) {
         return { Error: 'Stored Workflow suggestion has no ProposedReplacement to apply.' };
@@ -719,47 +806,150 @@ function deriveStoredWorkflowCandidate(
         return wfCheck.Valid ? { DraftJson: storedReplacement } : { Error: wfCheck.Reason };
     }
 
-    if (storedReplacement.startsWith('{') && storedReplacement.endsWith('}')) {
-        try {
-            const patch = JSON.parse(storedReplacement) as Record<string, unknown>;
-            if (!patch || typeof patch !== 'object' || Array.isArray(patch)) {
-                return { Error: 'Stored Workflow suggestion patch must be a JSON object.' };
+    const parsedPatch = parseWorkflowVisualPatch(storedReplacement);
+    if (!parsedPatch.Patch) {
+        return { Error: parsedPatch.Error ?? 'Workflow visual suggestions must contain a validated visual overlay or visual-only draft.' };
+    }
+
+    const merged = structuredClone(liveDraft) as unknown as Record<string, unknown>;
+    for (const [sectionKey, incoming] of Object.entries(parsedPatch.Patch)) {
+        const existingSection =
+            merged[sectionKey] && typeof merged[sectionKey] === 'object' && !Array.isArray(merged[sectionKey])
+                ? { ...(merged[sectionKey] as Record<string, unknown>) }
+                : {};
+        for (const [entryKey, entryVal] of Object.entries(incoming)) {
+            const actualKey = findMatchingObjectKey(existingSection, entryKey) ?? entryKey;
+            if (entryVal === null) delete existingSection[actualKey];
+            else existingSection[actualKey] = entryVal;
+        }
+        merged[sectionKey] = existingSection;
+    }
+    const candidateJson = JSON.stringify(merged);
+    if (!ParseWorkflowDraftContent(candidateJson)) {
+        return { Error: 'Derived Workflow visual patch failed draft validation.' };
+    }
+    const wfCheck = ValidateWorkflowVisualOnlyDraftMutation(liveContent, candidateJson);
+    return wfCheck.Valid ? { DraftJson: candidateJson, VisualPatch: parsedPatch.Patch } : { Error: wfCheck.Reason };
+}
+
+function findYMapKeyCaseInsensitive(map: Y.Map<WorkflowMapValue>, targetKey: string): string | null {
+    if (map.has(targetKey)) return targetKey;
+    for (const k of map.keys()) {
+        if (DiagramIdsEqual(k, targetKey)) return k;
+    }
+    return null;
+}
+
+function applyChangedVisualSectionToWorkflowRoot(
+    wfRoot: Y.Map<WorkflowMapValue>,
+    sectionKey: string,
+    changedEntries: Record<string, unknown>
+): void {
+    const entryPairs = Object.entries(changedEntries);
+    if (entryPairs.length === 0) return;
+
+    if (sectionKey === 'VisualSettings') {
+        const existing = wfRoot.get('VisualSettings');
+        if (existing instanceof Y.Map) {
+            for (const [k, v] of entryPairs) {
+                if (v === null || v === undefined) existing.delete(k);
+                else existing.set(k, v as WorkflowMapValue);
             }
-            const patchKeys = Object.keys(patch);
-            if (patchKeys.length === 0) return { Error: 'Stored Workflow visual patch is empty.' };
-            for (const k of patchKeys) {
-                if (!WORKFLOW_VISUAL_ROOT_KEYS.has(k)) {
-                    return { Error: `Workflow visual suggestions cannot mutate non-visual root '${k}'.` };
-                }
+            return;
+        }
+        const mergedSettings: Record<string, unknown> =
+            existing && typeof existing === 'object' && !Array.isArray(existing)
+                ? { ...(existing as Record<string, unknown>) }
+                : {};
+        for (const [k, v] of entryPairs) {
+            if (v === null || v === undefined) delete mergedSettings[k];
+            else mergedSettings[k] = v;
+        }
+        wfRoot.set('VisualSettings', mergedSettings as WorkflowMapValue);
+        return;
+    }
+
+    const existingSection = wfRoot.get(sectionKey);
+    let sectionMap: Y.Map<WorkflowMapValue>;
+    if (existingSection instanceof Y.Map) {
+        sectionMap = existingSection as Y.Map<WorkflowMapValue>;
+    } else {
+        sectionMap = new Y.Map<WorkflowMapValue>();
+        if (existingSection && typeof existingSection === 'object' && !Array.isArray(existingSection)) {
+            for (const [ek, ev] of Object.entries(existingSection as Record<string, unknown>)) {
+                if (ev !== undefined) sectionMap.set(ek, ev as WorkflowMapValue);
             }
-            const merged = structuredClone(liveDraft) as unknown as Record<string, unknown>;
-            for (const k of patchKeys) {
-                const incoming = patch[k];
-                if (!incoming || typeof incoming !== 'object' || Array.isArray(incoming)) {
-                    return { Error: `Workflow visual patch field '${k}' must be a JSON object.` };
-                }
-                const existingSection =
-                    merged[k] && typeof merged[k] === 'object' && !Array.isArray(merged[k])
-                        ? { ...(merged[k] as Record<string, unknown>) }
-                        : {};
-                for (const [entryKey, entryVal] of Object.entries(incoming as Record<string, unknown>)) {
-                    if (UNSAFE_PATCH_KEYS.has(entryKey)) return { Error: `Unsafe key '${entryKey}' in Workflow visual patch.` };
-                    if (entryVal === null) delete existingSection[entryKey];
-                    else existingSection[entryKey] = entryVal;
-                }
-                merged[k] = existingSection;
-            }
-            const candidateJson = JSON.stringify(merged);
-            if (!ParseWorkflowDraftContent(candidateJson)) {
-                return { Error: 'Derived Workflow visual patch failed draft validation.' };
-            }
-            const wfCheck = ValidateWorkflowVisualOnlyDraftMutation(liveContent, candidateJson);
-            return wfCheck.Valid ? { DraftJson: candidateJson } : { Error: wfCheck.Reason };
-        } catch (err) {
-            return { Error: err instanceof Error ? err.message : 'Malformed Workflow visual patch JSON.' };
+        }
+        wfRoot.set(sectionKey, sectionMap);
+    }
+
+    for (const [entryKey, entryVal] of entryPairs) {
+        const actualKey = findYMapKeyCaseInsensitive(sectionMap, entryKey) ?? entryKey;
+        if (entryVal === null || entryVal === undefined) {
+            sectionMap.delete(actualKey);
+        } else {
+            sectionMap.set(actualKey, entryVal as WorkflowMapValue);
         }
     }
-    return { Error: 'Workflow visual suggestions must contain a validated visual overlay or visual-only draft.' };
+}
+
+/**
+ * Writes ONLY the changed visual rows/settings into `Y.Map('workflowDraft')` so accepting a
+ * Workflow visual suggestion never churns executable fields or untouched sibling visual rows (F-4).
+ */
+function applyWorkflowVisualChangesToDoc(
+    wfRoot: Y.Map<WorkflowMapValue>,
+    liveContent: string,
+    candidate: WorkflowCandidateDerivationResult
+): boolean {
+    if (!candidate.DraftJson) return false;
+    if (wfRoot.size === 0) {
+        return WriteWorkflowDraftMap(wfRoot, candidate.DraftJson, () => new Y.Map<WorkflowMapValue>());
+    }
+    if (candidate.VisualPatch) {
+        for (const [sectionKey, entries] of Object.entries(candidate.VisualPatch)) {
+            applyChangedVisualSectionToWorkflowRoot(wfRoot, sectionKey, entries);
+        }
+        return true;
+    }
+    const liveDraft = ParseWorkflowDraftContent(liveContent) as unknown as Record<string, unknown> | null;
+    const nextDraft = ParseWorkflowDraftContent(candidate.DraftJson) as unknown as Record<string, unknown> | null;
+    if (!liveDraft || !nextDraft) return false;
+
+    for (const sectionKey of WORKFLOW_VISUAL_ROOT_KEYS) {
+        const prevRaw = liveDraft[sectionKey];
+        const nextRaw = nextDraft[sectionKey];
+        if (CanonicalDiagramJsonStringify(prevRaw ?? null) === CanonicalDiagramJsonStringify(nextRaw ?? null)) {
+            continue;
+        }
+        if (nextRaw === undefined || nextRaw === null) {
+            wfRoot.delete(sectionKey);
+            continue;
+        }
+        const prevObj =
+            prevRaw && typeof prevRaw === 'object' && !Array.isArray(prevRaw)
+                ? (prevRaw as Record<string, unknown>)
+                : {};
+        const nextObj =
+            nextRaw && typeof nextRaw === 'object' && !Array.isArray(nextRaw)
+                ? (nextRaw as Record<string, unknown>)
+                : {};
+        const changedEntries: Record<string, unknown> = {};
+        for (const [k, v] of Object.entries(nextObj)) {
+            const prevMatchKey = findMatchingObjectKey(prevObj, k);
+            const prevVal = prevMatchKey !== null ? prevObj[prevMatchKey] : undefined;
+            if (CanonicalDiagramJsonStringify(prevVal ?? null) !== CanonicalDiagramJsonStringify(v ?? null)) {
+                changedEntries[prevMatchKey ?? k] = v;
+            }
+        }
+        for (const k of Object.keys(prevObj)) {
+            if (findMatchingObjectKey(nextObj, k) === null) {
+                changedEntries[k] = null;
+            }
+        }
+        applyChangedVisualSectionToWorkflowRoot(wfRoot, sectionKey, changedEntries);
+    }
+    return true;
 }
 
 function canonicalWorkflowWithoutRevision(draftJson: string): string | null {
@@ -861,7 +1051,7 @@ export function ExecuteServerReviewTransactionOnDoc(
     }
 
     const parsedAnchor = ExtractSuggestionTargetAnchor(target['Anchor']);
-    const storedOps = request.RoomKind === 'diagram' ? extractStoredDiagramOperations(target) : null;
+    const storedOps = request.RoomKind === 'diagram' ? ExtractStoredDiagramOperations(target) : null;
     const storedReplacement = typeof target['ProposedReplacement'] === 'string' ? target['ProposedReplacement'] : null;
     const storedOriginalSlice = typeof target['OriginalSlice'] === 'string' ? target['OriginalSlice'] : null;
     const liveTargetHash = ComputeSuggestionTargetHash(request.RoomKind, liveContent, {
@@ -919,7 +1109,7 @@ export function ExecuteServerReviewTransactionOnDoc(
     }
 
     if (request.RoomKind === 'workflow') {
-        const wfCandidate = deriveStoredWorkflowCandidate(liveContent, target);
+        const wfCandidate = DeriveStoredWorkflowCandidate(liveContent, target);
         if (!wfCandidate.DraftJson) {
             return { Success: false, ErrorCode: 'INVALID_CONTENT', ErrorMessage: wfCandidate.Error };
         }
@@ -936,7 +1126,7 @@ export function ExecuteServerReviewTransactionOnDoc(
         }
         let written = false;
         doc.transact(() => {
-            written = WriteWorkflowDraftMap(doc.getMap<WorkflowMapValue>(WORKFLOW_DRAFT_MAP), wfCandidate.DraftJson!, () => new Y.Map<WorkflowMapValue>());
+            written = applyWorkflowVisualChangesToDoc(doc.getMap<WorkflowMapValue>(WORKFLOW_DRAFT_MAP), liveContent, wfCandidate);
             if (written) writeReviewedSuggestionToMap(doc, suggestions, request.SuggestionID, updatedTarget);
         }, SERVER_REVIEW_ORIGIN);
         if (!written) return { Success: false, ErrorCode: 'INVALID_CONTENT', ErrorMessage: 'Failed to apply Workflow suggestion into room CRDT.' };

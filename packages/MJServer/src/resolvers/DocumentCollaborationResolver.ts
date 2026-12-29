@@ -1080,7 +1080,7 @@ export class DocumentCollaborationResolver extends ResolverBase {
 
         type MentionExecutionPayload =
             | {
-                  replacement?: string;
+                  replacement?: ArtifactJsonValue;
                   updatedContent?: string;
                   updatedQuote?: string;
                   reply?: string;
@@ -1118,7 +1118,8 @@ export class DocumentCollaborationResolver extends ResolverBase {
                 normalizedMode,
                 mentionContentForAgent,
                 trimmedQuote,
-                trimmedInstruction || (commentBody ?? '').trim()
+                trimmedInstruction || (commentBody ?? '').trim(),
+                resolvedMentionDomain
             );
             agentResult = await agentRunner.RunAgent<MentionExecutionPayload>({
                 agent,
@@ -1348,7 +1349,13 @@ export class DocumentCollaborationResolver extends ResolverBase {
                 perms.CanEdit ||
                 resolvedMentionDomain === 'diagram' ||
                 resolvedMentionDomain === 'workflow';
-            if (proposedReplacement && trimmedQuote && allowServerProposal) {
+            const canPersistSuggestion =
+                Boolean(proposedReplacement) &&
+                allowServerProposal &&
+                (Boolean(trimmedQuote) ||
+                    resolvedMentionDomain === 'diagram' ||
+                    resolvedMentionDomain === 'workflow');
+            if (canPersistSuggestion && proposedReplacement) {
                 const proposalRes = await this.persistStructuredSuggestion(provider, user, {
                     artifactId: normalizedArtifactId,
                     currentContent,
@@ -1491,14 +1498,27 @@ export class DocumentCollaborationResolver extends ResolverBase {
         mode: 'comment' | 'suggest' | 'edit',
         documentContent: string,
         anchoredQuote: string,
-        instruction: string
+        instruction: string,
+        domain?: 'document' | 'spreadsheet' | 'slides' | 'diagram' | 'workflow'
     ): ChatMessage[] {
-        const modeGuidance =
-            mode === 'edit'
-                ? 'Respond with a JSON object {"reply": "<short explanation>", "replacement": "<exact replacement markdown for the anchored quote>"}. Only include the replacement text for the anchored quote itself in "replacement".'
-                : mode === 'suggest'
-                  ? 'Respond with a JSON object {"reply": "<rationale for suggestion>", "replacement": "<suggested replacement markdown for the anchored quote>"}.'
-                  : 'Respond directly and concisely to the user instruction regarding the anchored passage.';
+        let modeGuidance: string;
+        if (domain === 'workflow' && mode === 'suggest') {
+            modeGuidance =
+                'Respond with a JSON object {"reply": "<rationale for visual suggestion>", "replacement": "<JSON string containing ONLY a Workflow visual overlay patch using top-level keys from VisualNodesByID, VisualEdgesByID, VisualGroupsByID, VisualAnnotationsByID, or VisualSettings — for example {\\"VisualNodesByID\\":{\\"<stepId>\\":{\\"Position\\":{\\"X\\":260,\\"Y\\":120},\\"Size\\":{\\"Width\\":220,\\"Height\\":72}}}} — or a complete visual-only Workflow draft JSON. Never return plain text, markdown, a bare {Position,Size} object, or executable step/path changes in replacement>"}.';
+        } else if (domain === 'workflow' && mode === 'edit') {
+            modeGuidance =
+                'Workflow artifacts permit visual overlay changes only through this channel. Respond with a JSON object {"reply": "<short explanation>", "replacement": "<JSON string containing ONLY a Workflow visual overlay patch using top-level keys from VisualNodesByID, VisualEdgesByID, VisualGroupsByID, VisualAnnotationsByID, or VisualSettings, or a complete visual-only Workflow draft JSON>"}.';
+        } else if (domain === 'diagram' && mode === 'suggest') {
+            modeGuidance =
+                'Respond with a JSON object {"reply": "<rationale for suggestion>", "replacement": "<replacement label text for the anchored element, a JSON patch object for mutable element fields, a typed DiagramCrdtOperation or array of operations, or a canonical DiagramDocument JSON string>"}.';
+        } else {
+            modeGuidance =
+                mode === 'edit'
+                    ? 'Respond with a JSON object {"reply": "<short explanation>", "replacement": "<exact replacement markdown for the anchored quote>"}. Only include the replacement text for the anchored quote itself in "replacement".'
+                    : mode === 'suggest'
+                      ? 'Respond with a JSON object {"reply": "<rationale for suggestion>", "replacement": "<suggested replacement markdown for the anchored quote>"}.'
+                      : 'Respond directly and concisely to the user instruction regarding the anchored passage.';
+        }
 
         const userPromptParts: string[] = [
             `Mode: ${mode}`,
@@ -1599,7 +1619,7 @@ export class DocumentCollaborationResolver extends ResolverBase {
 
     private extractMentionAgentOutput(
         agentResult: ExecuteAgentResult<{
-            replacement?: string;
+            replacement?: ArtifactJsonValue;
             updatedContent?: string;
             updatedQuote?: string;
             reply?: string;
@@ -1608,7 +1628,7 @@ export class DocumentCollaborationResolver extends ResolverBase {
         _mode: 'comment' | 'suggest' | 'edit'
     ): { Reply?: string; Replacement?: string; UpdatedDocumentContent?: string } {
         type StructuredMentionPayload = {
-            replacement?: string;
+            replacement?: ArtifactJsonValue;
             updatedContent?: string;
             updatedQuote?: string;
             reply?: string;
@@ -1624,9 +1644,11 @@ export class DocumentCollaborationResolver extends ResolverBase {
                 const rep =
                     typeof raw.replacement === 'string'
                         ? raw.replacement
-                        : typeof raw.updatedQuote === 'string'
-                          ? raw.updatedQuote
-                          : undefined;
+                        : raw.replacement !== undefined && raw.replacement !== null && typeof raw.replacement === 'object'
+                          ? JSON.stringify(raw.replacement)
+                          : typeof raw.updatedQuote === 'string'
+                            ? raw.updatedQuote
+                            : undefined;
                 const fullDoc = typeof raw.updatedContent === 'string' ? raw.updatedContent : undefined;
                 const reply =
                     typeof raw.reply === 'string'

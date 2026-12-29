@@ -76,7 +76,6 @@ import {
     ResolveArtifactRoomKind,
     ValidateIncomingRoomUpdate,
     ValidateRoomDocStateForKind,
-    WORKFLOW_VISUAL_ROOT_KEYS,
     type ArtifactRoomKind,
     type CollaborationRoomCapabilities,
 } from './artifact-room-kind.js';
@@ -92,12 +91,13 @@ import {
 import {
     ApplyDiagramCompactionCleanup,
     ComputeSuggestionTargetHash,
+    DeriveStoredWorkflowCandidate,
     ExecuteServerReviewTransactionOnDoc,
+    ExtractStoredDiagramOperations,
     ExtractSuggestionTargetAnchor,
     HydrateDiagramWorkingState,
     SeedDiagramDoc,
     SERVER_REVIEW_ORIGIN,
-    ValidateWorkflowVisualOnlyDraftMutation,
     WriteServerCommentInvalidation,
     type ServerReviewTransactionResult,
 } from './diagram-room-compaction.js';
@@ -404,6 +404,10 @@ export interface CollaborationClientConnection {
     ArtifactID: string;
     /** Whether this connection is currently permitted to push Yjs write updates (`CanEdit`). */
     CanEdit: boolean;
+    /** Negotiated client collaboration protocol version declared at ticket mint / upgrade (defaults to `1`). */
+    ClientProtocolVersion?: number;
+    /** Negotiated server-enforced room capabilities bound to this connection (F-1). */
+    Capabilities?: CollaborationRoomCapabilities;
     /** Whether this connection's authenticated user is the authoritative owner of the artifact. */
     IsOwner?: boolean;
     /** Optional API key hash if this connection was established via a scoped API key. */
@@ -1761,6 +1765,19 @@ export class ArtifactCollaborationServer extends BaseSingleton<ArtifactCollabora
                             effectiveCanEdit = false;
                         }
                     }
+                    const downgradedByWorkflowVisuals = this.isDowngradedByWorkflowVisualGate(
+                        room,
+                        conn.ClientProtocolVersion,
+                        conn.Capabilities
+                    );
+                    if (downgradedByWorkflowVisuals) {
+                        effectiveCanEdit = false;
+                        conn.Capabilities = BuildRoomCapabilities('workflow', {
+                            ClientProtocolVersion: conn.ClientProtocolVersion ?? 1,
+                            HasWorkflowVisuals: true,
+                            WorkflowVisualsWritable: false
+                        });
+                    }
                     if (conn.CanEdit !== effectiveCanEdit) {
                         conn.CanEdit = effectiveCanEdit;
                         this.sendPermissionStatusFrame(conn.Socket, {
@@ -1768,7 +1785,9 @@ export class ArtifactCollaborationServer extends BaseSingleton<ArtifactCollabora
                             canEdit: effectiveCanEdit,
                             reason: effectiveCanEdit
                                 ? 'Edit permission granted.'
-                                : 'Edit permission revoked; session downgraded to read-only.'
+                                : downgradedByWorkflowVisuals
+                                  ? 'Workflow draft requires an updated client for visual edits; session downgraded to read-only.'
+                                  : 'Edit permission revoked; session downgraded to read-only.'
                         });
                     }
                 }
@@ -3164,36 +3183,19 @@ export class ArtifactCollaborationServer extends BaseSingleton<ArtifactCollabora
             const recordToStore: Record<string, ArtifactJsonValue> = { ...params.SuggestionRecord, SuggestionID: suggestionId };
 
             if (room!.RoomKind === 'workflow') {
-                const rawRep = typeof recordToStore['ProposedReplacement'] === 'string' ? recordToStore['ProposedReplacement'].trim() : '';
-                if (rawRep.startsWith('{')) {
-                    if (ParseWorkflowDraftContent(rawRep)) {
-                        const wfCheck = ValidateWorkflowVisualOnlyDraftMutation(liveContentSnapshot, rawRep);
-                        if (!wfCheck.Valid) {
-                            failureReason = wfCheck.Reason || 'Workflow visual suggestions cannot modify executable fields.';
-                            return;
-                        }
-                    } else {
-                        try {
-                            const parsedPatch = JSON.parse(rawRep) as Record<string, unknown>;
-                            if (parsedPatch && typeof parsedPatch === 'object' && !Array.isArray(parsedPatch)) {
-                                for (const key of Object.keys(parsedPatch)) {
-                                    if (!WORKFLOW_VISUAL_ROOT_KEYS.has(key)) {
-                                        failureReason = `Workflow visual suggestions cannot mutate non-visual root '${key}'.`;
-                                        return;
-                                    }
-                                }
-                            }
-                        } catch {
-                            failureReason = 'Malformed Workflow visual suggestion JSON.';
-                            return;
-                        }
-                    }
+                // F-5: Run the exact same candidate derivation that accept uses so proposals can never
+                // persist a replacement (e.g. plain text or bare {Position,Size}) that accept refuses.
+                const wfCandidate = DeriveStoredWorkflowCandidate(liveContentSnapshot, recordToStore);
+                if (!wfCandidate.DraftJson) {
+                    failureReason = wfCandidate.Error || 'Invalid Workflow visual suggestion replacement.';
+                    return;
                 }
             }
 
             if ((room!.RoomKind === 'diagram' || room!.RoomKind === 'workflow') && !recordToStore['ExpectedRevisionHash']) {
                 recordToStore['ExpectedRevisionHash'] = ComputeSuggestionTargetHash(room!.RoomKind, liveContentSnapshot, {
                     Anchor: ExtractSuggestionTargetAnchor(recordToStore['Anchor']),
+                    Operations: room!.RoomKind === 'diagram' ? ExtractStoredDiagramOperations(recordToStore) : undefined,
                     ProposedReplacement:
                         typeof recordToStore['ProposedReplacement'] === 'string' ? recordToStore['ProposedReplacement'] : null,
                     OriginalSlice: typeof recordToStore['OriginalSlice'] === 'string' ? recordToStore['OriginalSlice'] : null
@@ -6537,7 +6539,7 @@ export class ArtifactCollaborationServer extends BaseSingleton<ArtifactCollabora
                     return;
                 }
 
-                // Enforce ticket room-kind parity and workflow visual capability gating (§2.4.1, §2.4.3).
+                // Enforce ticket room-kind parity and workflow visual capability gating (§2.4.1, §2.4.3, F-1).
                 if (auth.RoomKind && auth.RoomKind !== room.RoomKind) {
                     this.rejectRawUpgrade(socket, 409, 'Conflict: collaboration ticket room kind does not match artifact');
                     return;
@@ -6546,14 +6548,25 @@ export class ArtifactCollaborationServer extends BaseSingleton<ArtifactCollabora
                     typeof auth.ClientProtocolVersion === 'number' && Number.isFinite(auth.ClientProtocolVersion)
                         ? auth.ClientProtocolVersion
                         : 1;
-                if (
-                    room.RoomKind === 'workflow' &&
-                    (auth.Capabilities?.WorkflowVisualsWritable === false ||
-                        (negotiatedClientProtocolVersion < COLLAB_PROTOCOL_VERSION &&
-                            HasWorkflowVisualRoots(room.Doc)))
-                ) {
+                const downgradedByWorkflowVisuals = this.isDowngradedByWorkflowVisualGate(
+                    room,
+                    negotiatedClientProtocolVersion,
+                    auth.Capabilities
+                );
+                if (downgradedByWorkflowVisuals) {
                     effectiveCanEdit = false;
                 }
+                const negotiatedCapabilities: CollaborationRoomCapabilities = downgradedByWorkflowVisuals
+                    ? BuildRoomCapabilities('workflow', {
+                          ClientProtocolVersion: negotiatedClientProtocolVersion,
+                          HasWorkflowVisuals: true,
+                          WorkflowVisualsWritable: false
+                      })
+                    : auth.Capabilities ??
+                      BuildRoomCapabilities(room.RoomKind, {
+                          ClientProtocolVersion: negotiatedClientProtocolVersion,
+                          HasWorkflowVisuals: room.RoomKind === 'workflow' && HasWorkflowVisualRoots(room.Doc)
+                      });
 
                 if (room.IdleDisposeTimer) {
                     clearTimeout(room.IdleDisposeTimer);
@@ -6568,7 +6581,9 @@ export class ArtifactCollaborationServer extends BaseSingleton<ArtifactCollabora
                         effectiveCanEdit,
                         auth.ApiKeyHash,
                         perms.Source === 'Owner',
-                        auth.TokenExpiresAtMs
+                        auth.TokenExpiresAtMs,
+                        negotiatedClientProtocolVersion,
+                        negotiatedCapabilities
                     );
                 });
             } finally {
@@ -7472,6 +7487,56 @@ export class ArtifactCollaborationServer extends BaseSingleton<ArtifactCollabora
         }
     }
 
+    /**
+     * Single shared Workflow visual-capability gate used at WebSocket upgrade, during every
+     * permission re-evaluation / 30s sweep, and whenever a Workflow room first gains visual roots (§2.4.3, F-1).
+     */
+    private isDowngradedByWorkflowVisualGate(
+        room: CollaborationRoom,
+        clientProtocolVersion: number | undefined,
+        capabilities: CollaborationRoomCapabilities | undefined
+    ): boolean {
+        if (room.RoomKind !== 'workflow') {
+            return false;
+        }
+        if (capabilities?.WorkflowVisualsWritable === false) {
+            return true;
+        }
+        const negotiatedVersion =
+            typeof clientProtocolVersion === 'number' && Number.isFinite(clientProtocolVersion)
+                ? clientProtocolVersion
+                : 1;
+        return negotiatedVersion < COLLAB_PROTOCOL_VERSION && HasWorkflowVisualRoots(room.Doc);
+    }
+
+    /**
+     * Immediately downgrades any connected pre-v2 clients on a Workflow room to read-only when
+     * the room first gains visual roots (`VisualNodesByID`, etc.) via a v2 client, server mutation,
+     * suggestion acceptance, restore, or cross-pod relay sync (§2.4.3, F-1).
+     */
+    private enforceWorkflowVisualGateOnRoomConnections(room: CollaborationRoom): void {
+        if (room.RoomKind !== 'workflow' || !HasWorkflowVisualRoots(room.Doc)) {
+            return;
+        }
+        for (const conn of room.Connections) {
+            if (this.isDowngradedByWorkflowVisualGate(room, conn.ClientProtocolVersion, conn.Capabilities)) {
+                conn.Capabilities = BuildRoomCapabilities('workflow', {
+                    ClientProtocolVersion: conn.ClientProtocolVersion ?? 1,
+                    HasWorkflowVisuals: true,
+                    WorkflowVisualsWritable: false
+                });
+                if (conn.CanEdit) {
+                    conn.CanEdit = false;
+                    this.sendPermissionStatusFrame(conn.Socket, {
+                        canRead: true,
+                        canEdit: false,
+                        reason: 'Workflow draft now contains visual layout data requiring an updated client; session downgraded to read-only. Please reload.'
+                    });
+                }
+            }
+        }
+    }
+
     private attachClientToRoom(
         room: CollaborationRoom,
         ws: WsClient,
@@ -7479,7 +7544,9 @@ export class ArtifactCollaborationServer extends BaseSingleton<ArtifactCollabora
         canEdit: boolean,
         apiKeyHash?: string,
         isOwner: boolean = false,
-        tokenExpiresAtMs?: number
+        tokenExpiresAtMs?: number,
+        clientProtocolVersion?: number,
+        capabilities?: CollaborationRoomCapabilities
     ): void {
         if (room.IdleDisposeTimer) {
             clearTimeout(room.IdleDisposeTimer);
@@ -7491,6 +7558,8 @@ export class ArtifactCollaborationServer extends BaseSingleton<ArtifactCollabora
             User: user,
             ArtifactID: room.ArtifactID,
             CanEdit: canEdit,
+            ClientProtocolVersion: clientProtocolVersion,
+            Capabilities: capabilities,
             IsOwner: isOwner,
             ApiKeyHash: apiKeyHash,
             TokenExpiresAtMs: tokenExpiresAtMs,
@@ -7971,6 +8040,9 @@ export class ArtifactCollaborationServer extends BaseSingleton<ArtifactCollabora
             return;
         }
         room.HasActiveLocks = this.computeContentHasActiveLocks(this.extractRoomSerializedContent(room.Doc));
+        if (room.RoomKind === 'workflow') {
+            this.enforceWorkflowVisualGateOnRoomConnections(room);
+        }
 
         const encoder = encoding.createEncoder();
         encoding.writeVarUint(encoder, YJS_MESSAGE_SYNC);

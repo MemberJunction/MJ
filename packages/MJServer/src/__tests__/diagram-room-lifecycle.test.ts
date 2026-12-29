@@ -15,6 +15,7 @@ import {
     ARTIFACT_COLLABORATION_WS_PATH,
     ArtifactCollaborationServer,
     YJS_MESSAGE_CONTROL,
+    YJS_MESSAGE_PERMISSION_STATUS,
     YJS_MESSAGE_SYNC,
     type CollaborationControlFrame,
 } from '../collaboration/ArtifactCollaborationServer.js';
@@ -185,10 +186,12 @@ async function connectTicketedYjsClient(
     ws: WsClient;
     doc: Y.Doc;
     controlFrames: CollaborationControlFrame[];
+    permissionFrames: Array<{ canRead: boolean; canEdit: boolean; reason?: string }>;
     close: () => Promise<void>;
 }> {
     const doc = existingDoc ?? new Y.Doc();
     const controlFrames: CollaborationControlFrame[] = [];
+    const permissionFrames: Array<{ canRead: boolean; canEdit: boolean; reason?: string }> = [];
     const ws = new WsClient(
         `ws://127.0.0.1:${port}${ARTIFACT_COLLABORATION_WS_PATH}?artifactId=${encodeURIComponent(artifactId)}&ticket=${encodeURIComponent(ticket)}`
     );
@@ -218,6 +221,10 @@ async function connectTicketedYjsClient(
                 }
             } else if (msgType === YJS_MESSAGE_CONTROL) {
                 controlFrames.push(JSON.parse(decoding.readVarString(dec)) as CollaborationControlFrame);
+            } else if (msgType === YJS_MESSAGE_PERMISSION_STATUS) {
+                permissionFrames.push(
+                    JSON.parse(decoding.readVarString(dec)) as { canRead: boolean; canEdit: boolean; reason?: string }
+                );
             }
         });
         ws.on('open', () => {
@@ -241,6 +248,7 @@ async function connectTicketedYjsClient(
         ws,
         doc,
         controlFrames,
+        permissionFrames,
         close: async () => {
             doc.off('update', onLocalUpdate);
             if (ws.readyState === WsClient.OPEN || ws.readyState === WsClient.CONNECTING) {
@@ -772,5 +780,397 @@ describe('PR1-S26: Diagram room lifecycle, ticket capabilities, cold mutation, c
         expect(newClient.controlFrames.filter((f) => f.action === 'readonly-rejected')).toHaveLength(0);
         await newClient.close();
         newClient.doc.destroy();
+    });
+
+    it('keeps downgraded pre-v2 Workflow clients read-only across periodic heartbeat permission sweeps and downgrades live legacy clients when a room first gains visual roots (FINAL F-1)', async () => {
+        httpServer = createServer();
+        httpServer.on('upgrade', (req, socket, head) => {
+            server.TryHandleUpgrade(req, socket, head);
+        });
+        await new Promise<void>((resolve) => httpServer!.listen(0, '127.0.0.1', () => resolve()));
+        const port = (httpServer.address() as AddressInfo).port;
+        const sweepableServer = server as unknown as { runHeartbeatAndPermissionSweep(): Promise<void> };
+
+        // Part A: Workflow room already has visuals; old client connects downgraded; sweep MUST NOT restore CanEdit=true
+        const wfVisualId = 'bb070000-0000-4000-8000-000000000007';
+        const dbVisual = createInMemoryStorage(makeBaseWorkflowJson(true), undefined, null, { artifactId: wfVisualId, artifactType: 'Workflow' });
+        server.SetMetadataProviderOverride(dbVisual.provider);
+        const visualRoom = await server.GetOrCreateRoom(wfVisualId, ownerUser, dbVisual.provider);
+
+        const oldTicket = server.IssueTicket({
+            ArtifactID: wfVisualId,
+            User: ownerUser,
+            Provider: dbVisual.provider,
+            RoomKind: 'workflow',
+            Capabilities: BuildRoomCapabilities('workflow', { ClientProtocolVersion: 1, HasWorkflowVisuals: true }),
+            ClientProtocolVersion: 1,
+        });
+        const oldClient = await connectTicketedYjsClient(port, wfVisualId, oldTicket.Ticket);
+        const oldConn = Array.from(visualRoom!.Connections)[0]!;
+        expect(oldConn.CanEdit).toBe(false);
+        expect(oldConn.ClientProtocolVersion).toBe(1);
+        expect(oldConn.Capabilities?.WorkflowVisualsWritable).toBe(false);
+
+        // Run heartbeat permission sweep (with ResolvePermissions returning CanEdit=true for ownerUser!)
+        oldConn.Alive = true;
+        await sweepableServer.runHeartbeatAndPermissionSweep();
+        oldConn.Alive = true;
+        await server.ReevaluateRoomPermissions(wfVisualId, ownerUser.ID, false, undefined, dbVisual.provider);
+        await new Promise((r) => setTimeout(r, 40));
+
+        expect(oldConn.CanEdit).toBe(false);
+        expect(oldClient.permissionFrames.some((f) => f.canEdit === true)).toBe(false);
+        oldClient.doc.transact(() => {
+            const agent = oldClient.doc.getMap<WorkflowMapValue>(WORKFLOW_DRAFT_MAP).get('Agent');
+            if (agent instanceof Y.Map) agent.set('Name', 'Post-Sweep Unauthorized Write');
+        }, 'local');
+        await vi.waitFor(() => {
+            expect(oldClient.controlFrames.some((f) => f.action === 'readonly-rejected')).toBe(true);
+        });
+        await oldClient.close();
+        oldClient.doc.destroy();
+
+        // Part B: Legacy Workflow room starts WITHOUT visual roots; old client starts editable, then v2 client adds visual roots -> old client immediately downgraded and stays downgraded after sweep!
+        const wfLegacyId = 'bb080000-0000-4000-8000-000000000008';
+        const dbLegacy = createInMemoryStorage(makeBaseWorkflowJson(false), undefined, null, { artifactId: wfLegacyId, artifactType: 'Workflow' });
+        server.SetMetadataProviderOverride(dbLegacy.provider);
+        const legacyRoom = await server.GetOrCreateRoom(wfLegacyId, ownerUser, dbLegacy.provider);
+
+        const legacyOldTicket = server.IssueTicket({
+            ArtifactID: wfLegacyId,
+            User: ownerUser,
+            Provider: dbLegacy.provider,
+            RoomKind: 'workflow',
+            Capabilities: BuildRoomCapabilities('workflow', { ClientProtocolVersion: 1, HasWorkflowVisuals: false }),
+            ClientProtocolVersion: 1,
+        });
+        const legacyV2Ticket = server.IssueTicket({
+            ArtifactID: wfLegacyId,
+            User: editorUser,
+            Provider: dbLegacy.provider,
+            RoomKind: 'workflow',
+            Capabilities: BuildRoomCapabilities('workflow', { ClientProtocolVersion: 2, HasWorkflowVisuals: false }),
+            ClientProtocolVersion: 2,
+        });
+        const legacyOldClient = await connectTicketedYjsClient(port, wfLegacyId, legacyOldTicket.Ticket);
+        const legacyV2Client = await connectTicketedYjsClient(port, wfLegacyId, legacyV2Ticket.Ticket);
+        const legacyOldConn = Array.from(legacyRoom!.Connections).find((c) => c.User.ID === ownerUser.ID)!;
+        const legacyV2Conn = Array.from(legacyRoom!.Connections).find((c) => c.User.ID === editorUser.ID)!;
+        expect(legacyOldConn.CanEdit).toBe(true);
+        expect(legacyV2Conn.CanEdit).toBe(true);
+
+        // v2 client adds visual roots for the first time
+        legacyV2Client.doc.transact(() => {
+            const wfRoot = legacyV2Client.doc.getMap<WorkflowMapValue>(WORKFLOW_DRAFT_MAP);
+            const visNodes = new Y.Map<WorkflowMapValue>();
+            visNodes.set('step-1', { Position: { X: 250, Y: 140 }, Size: { Width: 220, Height: 72 } });
+            wfRoot.set('VisualNodesByID', visNodes);
+        }, 'local');
+
+        await vi.waitFor(() => {
+            expect(legacyOldConn.CanEdit).toBe(false);
+            expect(legacyOldClient.permissionFrames.some((f) => f.canEdit === false)).toBe(true);
+        });
+        expect(legacyV2Conn.CanEdit).toBe(true);
+
+        // Sweep afterwards MUST keep legacyOldConn read-only and legacyV2Conn editable
+        legacyOldConn.Alive = true;
+        legacyV2Conn.Alive = true;
+        await sweepableServer.runHeartbeatAndPermissionSweep();
+        expect(legacyOldConn.CanEdit).toBe(false);
+        expect(legacyV2Conn.CanEdit).toBe(true);
+
+        // Old client's next write is rejected
+        legacyOldClient.doc.transact(() => {
+            const agent = legacyOldClient.doc.getMap<WorkflowMapValue>(WORKFLOW_DRAFT_MAP).get('Agent');
+            if (agent instanceof Y.Map) agent.set('Name', 'Old Client After Visual Upgrade');
+        }, 'local');
+        await vi.waitFor(() => {
+            expect(legacyOldClient.controlFrames.some((f) => f.action === 'readonly-rejected')).toBe(true);
+        });
+
+        await legacyOldClient.close();
+        await legacyV2Client.close();
+        legacyOldClient.doc.destroy();
+        legacyV2Client.doc.destroy();
+    });
+
+    it('round-trips typed Diagram operation suggestions (single object and array payloads) and rejects stale touched elements (FINAL F-3)', async () => {
+        const baseJson = ExportDiagramToJson(makeBaseDiagram(), false);
+        const opArtId = 'bb090000-0000-4000-8000-000000000009';
+        const db = createInMemoryStorage(baseJson, undefined, null, { artifactId: opArtId });
+        server.SetMetadataProviderOverride(db.provider);
+        const room = await server.GetOrCreateRoom(opArtId, ownerUser, db.provider);
+
+        // 1. Propose ARRAY of typed operations WITHOUT passing Operations explicitly (only ProposedReplacement!)
+        const arrayOpsPayload = JSON.stringify([
+            {
+                Kind: 'upsert-node',
+                Node: {
+                    ID: 'n-awards',
+                    Kind: 'process',
+                    Label: 'ICF Medal Ceremony',
+                    Position: { X: 360, Y: 200 },
+                    Size: { Width: 210, Height: 64 },
+                    Ports: [],
+                    PageID: 'page-1',
+                    LayerID: 'layer-1',
+                },
+            },
+            {
+                Kind: 'upsert-edge',
+                Edge: {
+                    ID: 'e-awards',
+                    SourceNodeID: 'n-committee',
+                    TargetNodeID: 'n-awards',
+                    Label: 'Award',
+                    PageID: 'page-1',
+                    LayerID: 'layer-1',
+                },
+            },
+        ]);
+        const arrayProposal = await server.ApplyServerSuggestionProposal({
+            ArtifactID: opArtId,
+            User: readOnlyUser,
+            Provider: db.provider,
+            SuggestionRecord: {
+                SuggestionID: 'sugg-op-array',
+                Domain: 'diagram',
+                ArtifactID: opArtId,
+                Anchor: { domain: 'diagram', pageId: 'page-1', kind: 'node', elementId: 'n-committee' },
+                Status: 'Pending',
+                OriginalSlice: 'Committee Review',
+                ProposedReplacement: arrayOpsPayload,
+            },
+        });
+        expect(arrayProposal.Success).toBe(true);
+
+        // Accept with no intervening edits -> MUST succeed (not STALE_REVISION!)
+        const acceptArrayRes = await server.ApplyServerReviewTransaction({
+            ArtifactID: opArtId,
+            SuggestionID: 'sugg-op-array',
+            Decision: 'accept',
+            User: ownerUser,
+            Provider: db.provider,
+        });
+        expect(acceptArrayRes.Success).toBe(true);
+        expect(acceptArrayRes.Status).toBe('Accepted');
+        const afterArrayDoc = ImportDiagramFromJson(ReconstructDiagramJsonFromCrdt(room!.Doc)!);
+        expect(afterArrayDoc.Nodes.find((n) => n.ID === 'n-awards')?.Label).toBe('ICF Medal Ceremony');
+        expect(afterArrayDoc.Edges.find((e) => e.ID === 'e-awards')).toBeDefined();
+
+        // 2. Propose SINGLE operation object (delete-node) and accept -> succeeds!
+        const singleOpPayload = JSON.stringify({ Kind: 'delete-node', NodeID: 'n-awards', CascadeEdges: true });
+        const singleProposal = await server.ApplyServerSuggestionProposal({
+            ArtifactID: opArtId,
+            User: readOnlyUser,
+            Provider: db.provider,
+            SuggestionRecord: {
+                SuggestionID: 'sugg-op-single',
+                Domain: 'diagram',
+                ArtifactID: opArtId,
+                Anchor: { domain: 'diagram', pageId: 'page-1', kind: 'node', elementId: 'n-awards' },
+                Status: 'Pending',
+                OriginalSlice: 'ICF Medal Ceremony',
+                ProposedReplacement: singleOpPayload,
+            },
+        });
+        expect(singleProposal.Success).toBe(true);
+        const acceptSingleRes = await server.ApplyServerReviewTransaction({
+            ArtifactID: opArtId,
+            SuggestionID: 'sugg-op-single',
+            Decision: 'accept',
+            User: ownerUser,
+            Provider: db.provider,
+        });
+        expect(acceptSingleRes.Success).toBe(true);
+        const afterSingleDoc = ImportDiagramFromJson(ReconstructDiagramJsonFromCrdt(room!.Doc)!);
+        expect(afterSingleDoc.Nodes.find((n) => n.ID === 'n-awards')).toBeUndefined();
+
+        // 3. Real concurrent edit to a touched element STILL returns STALE_REVISION!
+        const staleOpPayload = JSON.stringify([
+            {
+                Kind: 'upsert-node',
+                Node: {
+                    ID: 'n-evidence',
+                    Kind: 'start-end',
+                    Label: 'Evidence Register — Proposed',
+                    Position: { X: 80, Y: 40 },
+                    Size: { Width: 200, Height: 60 },
+                    Ports: [],
+                    PageID: 'page-1',
+                    LayerID: 'layer-1',
+                },
+            },
+        ]);
+        const staleProposal = await server.ApplyServerSuggestionProposal({
+            ArtifactID: opArtId,
+            User: readOnlyUser,
+            Provider: db.provider,
+            SuggestionRecord: {
+                SuggestionID: 'sugg-op-stale',
+                Domain: 'diagram',
+                ArtifactID: opArtId,
+                Anchor: { domain: 'diagram', pageId: 'page-1', kind: 'node', elementId: 'n-evidence' },
+                Status: 'Pending',
+                OriginalSlice: 'Evidence Register',
+                ProposedReplacement: staleOpPayload,
+            },
+        });
+        expect(staleProposal.Success).toBe(true);
+
+        // Concurrently mutate touched node 'n-evidence'
+        room!.Doc.transact(() => {
+            room!.Doc.getMap<Y.Map<unknown>>(DIAGRAM_NODES_MAP).get('n-evidence')!.set('Label', 'Evidence Register — Live Edit');
+        }, 'remote');
+
+        const staleAccept = await server.ApplyServerReviewTransaction({
+            ArtifactID: opArtId,
+            SuggestionID: 'sugg-op-stale',
+            Decision: 'accept',
+            User: ownerUser,
+            Provider: db.provider,
+        });
+        expect(staleAccept.Success).toBe(false);
+        expect(staleAccept.ErrorCode).toBe('STALE_REVISION');
+    });
+
+    it('prevents anchored Workflow suggestions (both full-draft and multi-row visual patches) from silently reverting concurrent edits to non-anchored rows, and writes only changed rows (FINAL F-4)', async () => {
+        const wfId = 'bb100000-0000-4000-8000-000000000010';
+        const initialDraft = {
+            SchemaVersion: 1,
+            Kind: 'Flow',
+            Revision: 1,
+            Agent: { Name: 'ICF Two-Step Judging', TypeConfiguration: null },
+            Base: {},
+            StepsByID: {
+                'step-1': { Name: 'Triage', StepType: 'Human', StartingStep: true },
+                'step-2': { Name: 'Final Judging', StepType: 'Human', StartingStep: false },
+            },
+            PathsByID: {},
+            TriggersByID: {},
+            ActionsByID: {},
+            PromptsByID: {},
+            SubAgentsByID: {},
+            Notifications: null,
+            FixtureRefsByStepID: {},
+            VisualNodesByID: {
+                'step-1': { Position: { X: 100, Y: 0 }, Size: { Width: 200, Height: 64 } },
+                'step-2': { Position: { X: 300, Y: 0 }, Size: { Width: 200, Height: 64 } },
+            },
+            VisualSettings: { Direction: 'TB' },
+        };
+        const db = createInMemoryStorage(JSON.stringify(initialDraft), undefined, null, { artifactId: wfId, artifactType: 'Workflow' });
+        server.SetMetadataProviderOverride(db.provider);
+        const room = await server.GetOrCreateRoom(wfId, ownerUser, db.provider);
+
+        const step1Anchor = { domain: 'workflow', pageId: 'flow', kind: 'node', elementId: 'step-1' };
+
+        // Shape 1: Full-draft replacement anchored to step-1 (keeps step-2 at (300, 0))
+        const fullDraftReplacement = structuredClone(initialDraft);
+        fullDraftReplacement.VisualNodesByID['step-1'].Position = { X: 150, Y: 50 };
+        const propFull = await server.ApplyServerSuggestionProposal({
+            ArtifactID: wfId,
+            User: readOnlyUser,
+            Provider: db.provider,
+            SuggestionRecord: {
+                SuggestionID: 'wf-anchored-full',
+                Domain: 'workflow',
+                ArtifactID: wfId,
+                Anchor: step1Anchor,
+                Status: 'Pending',
+                OriginalSlice: 'Triage',
+                ProposedReplacement: JSON.stringify(fullDraftReplacement),
+            },
+        });
+        expect(propFull.Success).toBe(true);
+
+        // Shape 2: Visual patch anchored to step-1 that ALSO lists step-2 at (10, 10)
+        const multiRowPatch = JSON.stringify({
+            VisualNodesByID: {
+                'step-1': { Position: { X: 160, Y: 60 }, Size: { Width: 200, Height: 64 } },
+                'step-2': { Position: { X: 10, Y: 10 }, Size: { Width: 200, Height: 64 } },
+            },
+        });
+        const propMulti = await server.ApplyServerSuggestionProposal({
+            ArtifactID: wfId,
+            User: readOnlyUser,
+            Provider: db.provider,
+            SuggestionRecord: {
+                SuggestionID: 'wf-anchored-multi-patch',
+                Domain: 'workflow',
+                ArtifactID: wfId,
+                Anchor: step1Anchor,
+                Status: 'Pending',
+                OriginalSlice: 'Triage',
+                ProposedReplacement: multiRowPatch,
+            },
+        });
+        expect(propMulti.Success).toBe(true);
+
+        // Shape 3: Single-row visual patch anchored to step-1 touching ONLY step-1
+        const singleRowPatch = JSON.stringify({
+            VisualNodesByID: {
+                'step-1': { Position: { X: 180, Y: 80 }, Size: { Width: 200, Height: 64 } },
+            },
+        });
+        const propSingle = await server.ApplyServerSuggestionProposal({
+            ArtifactID: wfId,
+            User: readOnlyUser,
+            Provider: db.provider,
+            SuggestionRecord: {
+                SuggestionID: 'wf-anchored-single-patch',
+                Domain: 'workflow',
+                ArtifactID: wfId,
+                Anchor: step1Anchor,
+                Status: 'Pending',
+                OriginalSlice: 'Triage',
+                ProposedReplacement: singleRowPatch,
+            },
+        });
+        expect(propSingle.Success).toBe(true);
+
+        // Concurrently move non-anchored step-2 to (999, 999) in the live room!
+        room!.Doc.transact(() => {
+            const visNodes = room!.Doc.getMap<WorkflowMapValue>(WORKFLOW_DRAFT_MAP).get('VisualNodesByID') as Y.Map<WorkflowMapValue>;
+            visNodes.set('step-2', { Position: { X: 999, Y: 999 }, Size: { Width: 200, Height: 64 } });
+        }, 'remote');
+
+        // Accepting Shape 1 (full-draft) MUST fail with STALE_REVISION and NOT revert step-2!
+        const resFull = await server.ApplyServerReviewTransaction({
+            ArtifactID: wfId,
+            SuggestionID: 'wf-anchored-full',
+            Decision: 'accept',
+            User: ownerUser,
+            Provider: db.provider,
+        });
+        expect(resFull.Success).toBe(false);
+        expect(resFull.ErrorCode).toBe('STALE_REVISION');
+
+        // Accepting Shape 2 (multi-row patch listing step-2) MUST fail with STALE_REVISION and NOT revert step-2!
+        const resMulti = await server.ApplyServerReviewTransaction({
+            ArtifactID: wfId,
+            SuggestionID: 'wf-anchored-multi-patch',
+            Decision: 'accept',
+            User: ownerUser,
+            Provider: db.provider,
+        });
+        expect(resMulti.Success).toBe(false);
+        expect(resMulti.ErrorCode).toBe('STALE_REVISION');
+
+        // Accepting Shape 3 (single-row patch touching ONLY step-1) SUCCEEDS and preserves step-2 at (999, 999)!
+        const resSingle = await server.ApplyServerReviewTransaction({
+            ArtifactID: wfId,
+            SuggestionID: 'wf-anchored-single-patch',
+            Decision: 'accept',
+            User: ownerUser,
+            Provider: db.provider,
+        });
+        expect(resSingle.Success).toBe(true);
+        const liveWf = JSON.parse(resSingle.UpdatedContent!) as {
+            VisualNodesByID: Record<string, { Position: { X: number; Y: number } }>;
+        };
+        expect(liveWf.VisualNodesByID['step-1'].Position).toEqual({ X: 180, Y: 80 });
+        expect(liveWf.VisualNodesByID['step-2'].Position).toEqual({ X: 999, Y: 999 });
     });
 });

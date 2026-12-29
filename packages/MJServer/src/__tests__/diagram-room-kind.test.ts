@@ -2,10 +2,11 @@ import { readdirSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import * as Y from 'yjs';
+import * as encoding from 'lib0/encoding';
 import type { IMetadataProvider, UserInfo } from '@memberjunction/core';
-import { ArtifactMetadataEngine } from '@memberjunction/core-entities';
-import { WORKFLOW_DRAFT_MAP, WriteWorkflowDraftMap, type WorkflowMapValue } from '@memberjunction/ai-core-plus';
-import { ExportDiagramToJson, type DiagramDocument } from '@memberjunction/diagram-core';
+import { ArtifactMetadataEngine, SlideDeckEngine } from '@memberjunction/core-entities';
+import { ReadWorkflowDraftMap, WORKFLOW_DRAFT_MAP, WriteWorkflowDraftMap, type WorkflowMapValue } from '@memberjunction/ai-core-plus';
+import { ExportDiagramToJson, ImportDiagramFromJson, type DiagramDocument } from '@memberjunction/diagram-core';
 import {
     BuildRoomCapabilities,
     COLLAB_COMMENTS_ROOT,
@@ -428,5 +429,420 @@ describe('PR1-S25: Leaf RoomKind resolution and protected Yjs root validation', 
         expect(BuildRoomCapabilities('workflow', { HasWorkflowVisuals: true, ClientProtocolVersion: 1 }).WorkflowVisualsWritable).toBe(false);
         expect(BuildRoomCapabilities('workflow', { HasWorkflowVisuals: true, ClientProtocolVersion: 2 }).WorkflowVisualsWritable).toBe(true);
         expect(BuildRoomCapabilities('workflow', { HasWorkflowVisuals: false, ClientProtocolVersion: null }).WorkflowVisualsWritable).toBe(true);
+    });
+
+    it('accepts concurrent edits to already-deleted parents across all four structured room kinds (in-flight and on reconnect with unrelated edits) while still rejecting forged, live-primitive, and protected-root parents (F-2)', () => {
+        // 1. DIAGRAM: user B deletes node 'a', user A edits 'a' (in-flight & reconnect with edit to live node 'c')
+        const diagramBase = createIcfDiagram();
+        diagramBase.Nodes.push({
+            ID: 'node-c',
+            Kind: 'process',
+            Label: 'Medal Tally',
+            Position: { X: 320, Y: 200 },
+            Size: { Width: 200, Height: 64 },
+            Ports: [],
+            PageID: 'page-main',
+            LayerID: 'layer-open',
+        });
+        const diagramRoom = new Y.Doc();
+        PopulateDiagramCrdt(diagramRoom, diagramBase, { origin: 'seed' });
+        const diagA = new Y.Doc();
+        const diagB = new Y.Doc();
+        Y.applyUpdate(diagA, Y.encodeStateAsUpdate(diagramRoom));
+        Y.applyUpdate(diagB, Y.encodeStateAsUpdate(diagramRoom));
+
+        // B deletes node-intake (allowed) and syncs to room (then reload room to simulate full GC)
+        diagB.transact(() => { diagB.getMap(DIAGRAM_NODES_MAP).delete('node-intake'); }, 'local');
+        const diagBDelta = Y.encodeStateAsUpdate(diagB, Y.encodeStateVector(diagramRoom));
+        expect(
+            ValidateIncomingRoomUpdate({
+                RoomKind: 'diagram',
+                RoomDoc: diagramRoom,
+                HasActiveLocks: true,
+                CurrentContent: ReconstructDiagramJsonFromCrdt(diagramRoom)!,
+                IncomingUpdateBytes: diagBDelta,
+                ActorUserID: 'claire-b',
+                IsOwner: false,
+                ExtractContent: (d) => ReconstructDiagramJsonFromCrdt(d) ?? '',
+            }).Allowed
+        ).toBe(true);
+        Y.applyUpdate(diagramRoom, diagBDelta, 'remote');
+        const diagReloaded = new Y.Doc();
+        Y.applyUpdate(diagReloaded, Y.encodeStateAsUpdate(diagramRoom));
+
+        // In-flight: A moves deleted node-intake (overwriting existing Position & Label, adding Subtitle)
+        const diagInFlightA = new Y.Doc();
+        Y.applyUpdate(diagInFlightA, Y.encodeStateAsUpdate(diagA));
+        diagInFlightA.transact(() => {
+            const nodeA = diagInFlightA.getMap<Y.Map<unknown>>(DIAGRAM_NODES_MAP).get('node-intake')!;
+            nodeA.set('Position', { X: 444, Y: 222 });
+            nodeA.set('Label', 'Flight Intake Moved In-Flight');
+            nodeA.set('Subtitle', 'New field on deleted node');
+        }, 'local');
+        const diagInFlightDelta = Y.encodeStateAsUpdate(diagInFlightA, Y.encodeStateVector(diagReloaded));
+        expect(
+            ValidateIncomingRoomUpdate({
+                RoomKind: 'diagram',
+                RoomDoc: diagReloaded,
+                HasActiveLocks: true,
+                CurrentContent: ReconstructDiagramJsonFromCrdt(diagReloaded)!,
+                IncomingUpdateBytes: diagInFlightDelta,
+                ActorUserID: 'claire-a',
+                IsOwner: false,
+                ExtractContent: (d) => ReconstructDiagramJsonFromCrdt(d) ?? '',
+            }).Allowed
+        ).toBe(true);
+
+        // Reconnect: A edits deleted node-intake AND edits unrelated live node-c in the same delta
+        diagA.transact(() => {
+            const nodeA = diagA.getMap<Y.Map<unknown>>(DIAGRAM_NODES_MAP).get('node-intake')!;
+            nodeA.set('Position', { X: 510, Y: 310 });
+            nodeA.set('Label', 'Offline edit on deleted node');
+            const nodeC = diagA.getMap<Y.Map<unknown>>(DIAGRAM_NODES_MAP).get('node-c')!;
+            nodeC.set('Label', 'Medal Tally — Offline Update');
+        }, 'local');
+        const diagReconnectDelta = Y.encodeStateAsUpdate(diagA, Y.encodeStateVector(diagReloaded));
+        expect(
+            ValidateIncomingRoomUpdate({
+                RoomKind: 'diagram',
+                RoomDoc: diagReloaded,
+                HasActiveLocks: true,
+                CurrentContent: ReconstructDiagramJsonFromCrdt(diagReloaded)!,
+                IncomingUpdateBytes: diagReconnectDelta,
+                ActorUserID: 'claire-a',
+                IsOwner: false,
+                ExtractContent: (d) => ReconstructDiagramJsonFromCrdt(d) ?? '',
+            }).Allowed
+        ).toBe(true);
+        Y.applyUpdate(diagReloaded, diagReconnectDelta, 'remote');
+        const convergedDiag = ImportDiagramFromJson(ReconstructDiagramJsonFromCrdt(diagReloaded)!);
+        expect(convergedDiag.Nodes.find((n) => n.ID === 'node-intake')).toBeUndefined();
+        expect(convergedDiag.Nodes.find((n) => n.ID === 'node-c')?.Label).toBe('Medal Tally — Offline Update');
+
+        // 2. WORKFLOW: user B deletes step 's1', user A edits 's1' in-flight & on reconnect with unrelated edit to 's2'
+        const wfDraft = JSON.stringify({
+            SchemaVersion: 1,
+            Kind: 'Flow',
+            Revision: 1,
+            Agent: { Name: 'ICF Judging Flow', TypeConfiguration: null },
+            Base: {},
+            StepsByID: {
+                s1: { Name: 'Intake Step', StepType: 'Human', StartingStep: true },
+                s2: { Name: 'Scoring Step', StepType: 'Human', StartingStep: false },
+            },
+            PathsByID: {},
+            TriggersByID: {},
+            ActionsByID: {},
+            PromptsByID: {},
+            SubAgentsByID: {},
+            Notifications: null,
+            FixtureRefsByStepID: {},
+        });
+        const wfRoom = new Y.Doc();
+        wfRoom.transact(() => {
+            WriteWorkflowDraftMap(wfRoom.getMap<WorkflowMapValue>(WORKFLOW_DRAFT_MAP), wfDraft, () => new Y.Map<WorkflowMapValue>());
+        }, 'seed');
+        const wfA = new Y.Doc();
+        const wfB = new Y.Doc();
+        Y.applyUpdate(wfA, Y.encodeStateAsUpdate(wfRoom));
+        Y.applyUpdate(wfB, Y.encodeStateAsUpdate(wfRoom));
+        wfB.transact(() => {
+            const steps = wfB.getMap<WorkflowMapValue>(WORKFLOW_DRAFT_MAP).get('StepsByID') as Y.Map<WorkflowMapValue>;
+            steps.delete('s1');
+        }, 'local');
+        Y.applyUpdate(wfRoom, Y.encodeStateAsUpdate(wfB, Y.encodeStateVector(wfRoom)), 'remote');
+        const wfReloaded = new Y.Doc();
+        Y.applyUpdate(wfReloaded, Y.encodeStateAsUpdate(wfRoom));
+        const extractWf = (d: Y.Doc) => ReadWorkflowDraftMap(d.getMap<WorkflowMapValue>(WORKFLOW_DRAFT_MAP)) ?? '';
+
+        // In-flight edit to deleted step s1
+        const wfInFlightA = new Y.Doc();
+        Y.applyUpdate(wfInFlightA, Y.encodeStateAsUpdate(wfA));
+        wfInFlightA.transact(() => {
+            const s1 = (wfInFlightA.getMap<WorkflowMapValue>(WORKFLOW_DRAFT_MAP).get('StepsByID') as Y.Map<Y.Map<WorkflowMapValue>>).get('s1')!;
+            s1.set('Name', 'Renamed Deleted Step');
+            s1.set('Description', 'New field on deleted step');
+        }, 'local');
+        expect(
+            ValidateIncomingRoomUpdate({
+                RoomKind: 'workflow',
+                RoomDoc: wfReloaded,
+                HasActiveLocks: false,
+                CurrentContent: extractWf(wfReloaded),
+                IncomingUpdateBytes: Y.encodeStateAsUpdate(wfInFlightA, Y.encodeStateVector(wfReloaded)),
+                ActorUserID: 'claire-a',
+                IsOwner: true,
+                ExtractContent: extractWf,
+            }).Allowed
+        ).toBe(true);
+
+        // Reconnect edit to deleted step s1 + live step s2
+        wfA.transact(() => {
+            const steps = wfA.getMap<WorkflowMapValue>(WORKFLOW_DRAFT_MAP).get('StepsByID') as Y.Map<Y.Map<WorkflowMapValue>>;
+            steps.get('s1')!.set('Name', 'Deleted Step Offline');
+            steps.get('s2')!.set('Name', 'Scoring Step — Offline Edit');
+        }, 'local');
+        const wfReconnectDelta = Y.encodeStateAsUpdate(wfA, Y.encodeStateVector(wfReloaded));
+        expect(
+            ValidateIncomingRoomUpdate({
+                RoomKind: 'workflow',
+                RoomDoc: wfReloaded,
+                HasActiveLocks: false,
+                CurrentContent: extractWf(wfReloaded),
+                IncomingUpdateBytes: wfReconnectDelta,
+                ActorUserID: 'claire-a',
+                IsOwner: true,
+                ExtractContent: extractWf,
+            }).Allowed
+        ).toBe(true);
+        Y.applyUpdate(wfReloaded, wfReconnectDelta, 'remote');
+        const parsedWfAfter = JSON.parse(extractWf(wfReloaded)) as { StepsByID: Record<string, { Name: string }> };
+        expect(parsedWfAfter.StepsByID['s1']).toBeUndefined();
+        expect(parsedWfAfter.StepsByID['s2']?.Name).toBe('Scoring Step — Offline Edit');
+
+        // 3. DECK: real SlideDeckEngine CRDT — user B deletes 'slide-1', user A concurrently edits 'slide-1' in-flight & on reconnect with 'slide-2'
+        const deckRoom = new Y.Doc();
+        const initialDeckJson = JSON.stringify({
+            SchemaVersion: '1.0',
+            DeckID: 'icf-deck-f2',
+            Title: 'ICF Annual Briefing',
+            AspectRatio: '16:9',
+            Slides: [
+                { SlideID: 'slide-1', SlideNumber: 1, Layout: 'Blank', Title: 'Opening', SpeakerNotes: '', Regions: [] },
+                { SlideID: 'slide-2', SlideNumber: 2, Layout: 'Blank', Title: 'Awards', SpeakerNotes: '', Regions: [] },
+            ],
+        });
+        const parsedDeck = SlideDeckEngine.Instance.ParseDeckSpec(initialDeckJson);
+        deckRoom.transact(() => {
+            SlideDeckEngine.Instance.InitializeCollaborativeDeck(deckRoom, parsedDeck);
+            const slidesById = deckRoom.getMap<string>('slidesById');
+            const slideOrder = deckRoom.getArray<string>('slideOrder');
+            for (const slide of parsedDeck.Slides) {
+                slidesById.set(slide.SlideID, JSON.stringify(slide));
+                slideOrder.push([slide.SlideID]);
+            }
+        }, 'seed');
+        const deckA = new Y.Doc();
+        const deckB = new Y.Doc();
+        Y.applyUpdate(deckA, Y.encodeStateAsUpdate(deckRoom));
+        Y.applyUpdate(deckB, Y.encodeStateAsUpdate(deckRoom));
+        deckB.transact(() => {
+            deckB.getMap('slidesById').delete('slide-1');
+            deckB.getArray('slideOrder').delete(0, 1);
+        }, 'local');
+        Y.applyUpdate(deckRoom, Y.encodeStateAsUpdate(deckB, Y.encodeStateVector(deckRoom)), 'remote');
+        const deckReloaded = new Y.Doc();
+        Y.applyUpdate(deckReloaded, Y.encodeStateAsUpdate(deckRoom));
+        const extractDeck = (d: Y.Doc) => SlideDeckEngine.Instance.SerializeCollaborativeDeck(d);
+
+        const deckInFlightA = new Y.Doc();
+        Y.applyUpdate(deckInFlightA, Y.encodeStateAsUpdate(deckA));
+        deckInFlightA.transact(() => {
+            deckInFlightA.getMap<string>('slidesById').set(
+                'slide-1',
+                JSON.stringify({ SlideID: 'slide-1', SlideNumber: 1, Layout: 'Blank', Title: 'Opening Updated', SpeakerNotes: '', Regions: [] })
+            );
+        }, 'local');
+        expect(
+            ValidateIncomingRoomUpdate({
+                RoomKind: 'deck',
+                RoomDoc: deckReloaded,
+                HasActiveLocks: false,
+                CurrentContent: extractDeck(deckReloaded),
+                IncomingUpdateBytes: Y.encodeStateAsUpdate(deckInFlightA, Y.encodeStateVector(deckReloaded)),
+                ActorUserID: 'claire-a',
+                IsOwner: true,
+                ExtractContent: extractDeck,
+            }).Allowed
+        ).toBe(true);
+
+        deckA.transact(() => {
+            deckA.getMap<string>('slidesById').set(
+                'slide-1',
+                JSON.stringify({ SlideID: 'slide-1', SlideNumber: 1, Layout: 'Blank', Title: 'Deleted Slide Offline', SpeakerNotes: '', Regions: [] })
+            );
+            deckA.getMap<string>('slidesById').set(
+                'slide-2',
+                JSON.stringify({ SlideID: 'slide-2', SlideNumber: 2, Layout: 'Blank', Title: 'Awards — Offline Edit', SpeakerNotes: '', Regions: [] })
+            );
+        }, 'local');
+        const deckReconnectDelta = Y.encodeStateAsUpdate(deckA, Y.encodeStateVector(deckReloaded));
+        expect(
+            ValidateIncomingRoomUpdate({
+                RoomKind: 'deck',
+                RoomDoc: deckReloaded,
+                HasActiveLocks: false,
+                CurrentContent: extractDeck(deckReloaded),
+                IncomingUpdateBytes: deckReconnectDelta,
+                ActorUserID: 'claire-a',
+                IsOwner: true,
+                ExtractContent: extractDeck,
+            }).Allowed
+        ).toBe(true);
+        Y.applyUpdate(deckReloaded, deckReconnectDelta, 'remote');
+        const deckAfter = JSON.parse(extractDeck(deckReloaded)) as { Slides: Array<{ SlideID: string; Title: string }> };
+        expect(deckAfter.Slides.find((s) => s.SlideID === 'slide-2')?.Title).toBe('Awards — Offline Edit');
+
+        // 4. WORKBOOK: user B deletes nested sheet map 'sheet-1', user A edits 'sheet-1' in-flight & on reconnect with 'sheet-2'
+        const wbRoom = new Y.Doc();
+        wbRoom.transact(() => {
+            wbRoom.getMap('workbookMeta').set('Title', 'ICF Tasting Scores');
+            const sh1 = new Y.Map<unknown>();
+            sh1.set('SheetID', 'sheet-1');
+            sh1.set('Name', 'Preliminaries');
+            const sh2 = new Y.Map<unknown>();
+            sh2.set('SheetID', 'sheet-2');
+            sh2.set('Name', 'Finals');
+            wbRoom.getMap<Y.Map<unknown>>('worksheetsById').set('sheet-1', sh1);
+            wbRoom.getMap<Y.Map<unknown>>('worksheetsById').set('sheet-2', sh2);
+            wbRoom.getArray<string>('sheetOrder').insert(0, ['sheet-1', 'sheet-2']);
+        }, 'seed');
+        const wbA = new Y.Doc();
+        const wbB = new Y.Doc();
+        Y.applyUpdate(wbA, Y.encodeStateAsUpdate(wbRoom));
+        Y.applyUpdate(wbB, Y.encodeStateAsUpdate(wbRoom));
+        wbB.transact(() => {
+            wbB.getMap('worksheetsById').delete('sheet-1');
+            wbB.getArray('sheetOrder').delete(0, 1);
+        }, 'local');
+        Y.applyUpdate(wbRoom, Y.encodeStateAsUpdate(wbB, Y.encodeStateVector(wbRoom)), 'remote');
+        const wbReloaded = new Y.Doc();
+        Y.applyUpdate(wbReloaded, Y.encodeStateAsUpdate(wbRoom));
+        const extractWb = (d: Y.Doc) =>
+            JSON.stringify({
+                Title: d.getMap('workbookMeta').get('Title'),
+                Worksheets: Array.from(d.getMap<Y.Map<unknown>>('worksheetsById').values()).map((m) => m.toJSON()),
+            });
+
+        const wbInFlightA = new Y.Doc();
+        Y.applyUpdate(wbInFlightA, Y.encodeStateAsUpdate(wbA));
+        wbInFlightA.transact(() => {
+            const sh1 = wbInFlightA.getMap<Y.Map<unknown>>('worksheetsById').get('sheet-1')!;
+            sh1.set('Name', 'Preliminaries Revised');
+            sh1.set('TabColor', 'gold');
+        }, 'local');
+        expect(
+            ValidateIncomingRoomUpdate({
+                RoomKind: 'workbook',
+                RoomDoc: wbReloaded,
+                HasActiveLocks: false,
+                CurrentContent: extractWb(wbReloaded),
+                IncomingUpdateBytes: Y.encodeStateAsUpdate(wbInFlightA, Y.encodeStateVector(wbReloaded)),
+                ActorUserID: 'claire-a',
+                IsOwner: true,
+                ExtractContent: extractWb,
+            }).Allowed
+        ).toBe(true);
+
+        wbA.transact(() => {
+            wbA.getMap<Y.Map<unknown>>('worksheetsById').get('sheet-1')!.set('Name', 'Deleted Sheet Offline');
+            wbA.getMap<Y.Map<unknown>>('worksheetsById').get('sheet-2')!.set('Name', 'Finals — Offline Edit');
+        }, 'local');
+        const wbReconnectDelta = Y.encodeStateAsUpdate(wbA, Y.encodeStateVector(wbReloaded));
+        expect(
+            ValidateIncomingRoomUpdate({
+                RoomKind: 'workbook',
+                RoomDoc: wbReloaded,
+                HasActiveLocks: false,
+                CurrentContent: extractWb(wbReloaded),
+                IncomingUpdateBytes: wbReconnectDelta,
+                ActorUserID: 'claire-a',
+                IsOwner: true,
+                ExtractContent: extractWb,
+            }).Allowed
+        ).toBe(true);
+        Y.applyUpdate(wbReloaded, wbReconnectDelta, 'remote');
+        expect(wbReloaded.getMap('worksheetsById').has('sheet-1')).toBe(false);
+        expect(wbReloaded.getMap<Y.Map<unknown>>('worksheetsById').get('sheet-2')!.get('Name')).toBe('Finals — Offline Edit');
+
+        // 5. NEGATIVE SECURITY CHECKS: forged unknown parents, fabricated raw Y.GC, live primitive parent, and deleted protected meta parent MUST ALL FAIL!
+        diagReloaded.transact(() => {
+            diagReloaded.getMap(COLLAB_META_ROOT).set('versionNumber', 1);
+        }, 'version-meta');
+        diagReloaded.transact(() => {
+            diagReloaded.getMap(COLLAB_META_ROOT).set('versionNumber', 2);
+        }, 'version-meta');
+        const currentDiagJson = ReconstructDiagramJsonFromCrdt(diagReloaded)!;
+        const validateDiagPacket = (bytes: Uint8Array) =>
+            ValidateIncomingRoomUpdate({
+                RoomKind: 'diagram',
+                RoomDoc: diagReloaded,
+                HasActiveLocks: false,
+                CurrentContent: currentDiagJson,
+                IncomingUpdateBytes: bytes,
+                ActorUserID: 'attacker',
+                IsOwner: true,
+                ExtractContent: (d) => ReconstructDiagramJsonFromCrdt(d) ?? '',
+            });
+
+        // 5a. Fabricated raw Y.GC in incoming packet + child Y.Item pointing to that fabricated GC
+        const craftedGcEnc = new Y.UpdateEncoderV1();
+        encoding.writeVarUint(craftedGcEnc.restEncoder, 1);
+        encoding.writeVarUint(craftedGcEnc.restEncoder, 2);
+        encoding.writeVarUint(craftedGcEnc.restEncoder, 777101);
+        encoding.writeVarUint(craftedGcEnc.restEncoder, 0);
+        encoding.writeUint8(craftedGcEnc.restEncoder, 0); // raw Y.GC
+        encoding.writeVarUint(craftedGcEnc.restEncoder, 1);
+        new Y.Item(
+            Y.createID(777101, 1),
+            null, null, null, null,
+            Y.createID(777101, 0),
+            'spoofed',
+            new Y.ContentAny(['payload'])
+        ).write(craftedGcEnc, 0);
+        encoding.writeVarUint(craftedGcEnc.restEncoder, 0);
+        expect(validateDiagPacket(craftedGcEnc.toUint8Array()).Allowed).toBe(false);
+
+        // 5b. Completely unknown parent Y.ID not in roomDoc
+        const unknownParentEnc = new Y.UpdateEncoderV1();
+        encoding.writeVarUint(unknownParentEnc.restEncoder, 1);
+        encoding.writeVarUint(unknownParentEnc.restEncoder, 1);
+        encoding.writeVarUint(unknownParentEnc.restEncoder, 777102);
+        encoding.writeVarUint(unknownParentEnc.restEncoder, 0);
+        new Y.Item(
+            Y.createID(777102, 0),
+            null, null, null, null,
+            Y.createID(999999, 42),
+            'ghost',
+            new Y.ContentAny(['payload'])
+        ).write(unknownParentEnc, 0);
+        encoding.writeVarUint(unknownParentEnc.restEncoder, 0);
+        expect(validateDiagPacket(unknownParentEnc.toUint8Array()).Allowed).toBe(false);
+
+        // 5c. Child Y.Item targeting a LIVE primitive item in 'meta' AND a DELETED item in 'meta'
+        const metaStructs = Array.from(diagReloaded.store.clients.values()).flat().filter(
+            (s): s is Y.Item => s instanceof Y.Item && s.parent === diagReloaded.share.get(COLLAB_META_ROOT)
+        );
+        const liveMetaItem = metaStructs.find((s) => !s.deleted)!;
+        const deletedMetaItem = metaStructs.find((s) => s.deleted)!;
+        expect(liveMetaItem).toBeDefined();
+        expect(deletedMetaItem).toBeDefined();
+
+        for (const [idx, targetMetaItem] of [liveMetaItem, deletedMetaItem].entries()) {
+            const metaAttackEnc = new Y.UpdateEncoderV1();
+            encoding.writeVarUint(metaAttackEnc.restEncoder, 1);
+            encoding.writeVarUint(metaAttackEnc.restEncoder, 1);
+            encoding.writeVarUint(metaAttackEnc.restEncoder, 777200 + idx);
+            encoding.writeVarUint(metaAttackEnc.restEncoder, 0);
+            new Y.Item(
+                Y.createID(777200 + idx, 0),
+                null, null, null, null,
+                targetMetaItem.id,
+                'sneakyChild',
+                new Y.ContentAny(['bad'])
+            ).write(metaAttackEnc, 0);
+            encoding.writeVarUint(metaAttackEnc.restEncoder, 0);
+            expect(validateDiagPacket(metaAttackEnc.toUint8Array()).Allowed).toBe(false);
+        }
+
+        // Cleanup docs
+        for (const d of [
+            diagramRoom, diagA, diagB, diagReloaded, diagInFlightA,
+            wfRoom, wfA, wfB, wfReloaded, wfInFlightA,
+            deckRoom, deckA, deckB, deckReloaded, deckInFlightA,
+            wbRoom, wbA, wbB, wbReloaded, wbInFlightA,
+        ]) {
+            d.destroy();
+        }
     });
 });

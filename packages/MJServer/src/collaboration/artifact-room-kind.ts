@@ -50,6 +50,7 @@ const ALL_KNOWN_CONTENT_ROOTS: ReadonlySet<string> = new Set<string>([
 ]);
 
 const MAX_TYPE_HIERARCHY_DEPTH = 16; // Bounds artifact type inheritance walks and catches cycles cleanly
+const MAX_PARENT_LINEAGE_DEPTH = 64; // Bounds recursive parent/origin walks over deleted/GC'd Yjs structs
 export const COLLAB_PROTOCOL_VERSION = 2; // Protocol revision 2 introduces leaf RoomKind and structured Diagram/Workflow capabilities
 
 const ARTIFACT_TYPE_NAME_TO_ROOM_KIND: ReadonlyMap<string, ArtifactRoomKind> = new Map<string, ArtifactRoomKind>([
@@ -426,7 +427,7 @@ function rangeOverlapsDeleteSet(ds: DecodedDeleteSet, client: number, startClock
     return Boolean(entries?.some((item) => item.clock < endClock && item.clock + item.len > startClock));
 }
 
-function findItemInDocStore(doc: Y.Doc, clientId: number, clock: number): Y.Item | null {
+function findStructInDocStore(doc: Y.Doc, clientId: number, clock: number): Y.AbstractStruct | null {
     const structs = doc.store.clients.get(clientId);
     if (!structs || structs.length === 0) return null;
     let lo = 0;
@@ -436,9 +437,124 @@ function findItemInDocStore(doc: Y.Doc, clientId: number, clock: number): Y.Item
         const s = structs[mid]!;
         if (clock < s.id.clock) hi = mid - 1;
         else if (clock >= s.id.clock + s.length) lo = mid + 1;
-        else return s instanceof Y.Item ? s : null;
+        else return s;
     }
     return null;
+}
+
+function findItemInDocStore(doc: Y.Doc, clientId: number, clock: number): Y.Item | null {
+    const s = findStructInDocStore(doc, clientId, clock);
+    return s instanceof Y.Item ? s : null;
+}
+
+function indexDecodedItemsByClient(structs: readonly Y.AbstractStruct[]): Map<number, Y.Item[]> {
+    const byClient = new Map<number, Y.Item[]>();
+    for (const s of structs) {
+        if (!(s instanceof Y.Item)) continue;
+        let list = byClient.get(s.id.client);
+        if (!list) {
+            list = [];
+            byClient.set(s.id.client, list);
+        }
+        list.push(s);
+    }
+    for (const list of byClient.values()) {
+        list.sort((a, b) => a.id.clock - b.id.clock);
+    }
+    return byClient;
+}
+
+function findDecodedItemCoveringId(
+    byClient: ReadonlyMap<number, readonly Y.Item[]>,
+    id: Y.ID
+): Y.Item | null {
+    const list = byClient.get(id.client);
+    if (!list || list.length === 0) return null;
+    let lo = 0;
+    let hi = list.length - 1;
+    while (lo <= hi) {
+        const mid = (lo + hi) >>> 1;
+        const s = list[mid]!;
+        if (id.clock < s.id.clock) hi = mid - 1;
+        else if (id.clock >= s.id.clock + s.length) lo = mid + 1;
+        else return s;
+    }
+    return null;
+}
+
+type DeletedStructLineageResult =
+    | { Kind: 'root'; RootName: string }
+    | { Kind: 'collected-in-before' }
+    | { Kind: 'unknown' };
+
+/**
+ * Traces a newly integrated struct that landed as `Y.GC` in `probeDoc` (which has `gc: false`)
+ * back to `beforeDoc` so legitimate concurrent edits against a parent/sibling already deleted or
+ * garbage-collected in the room are resolved cleanly, while forged unknown parents, raw fabricated
+ * `Y.GC` parents, live non-container targets, and protected/foreign roots are still caught (F-2).
+ */
+function resolveDeletedOrCollectedStructLineage(
+    current: Y.Item,
+    decodedItemsByClient: ReadonlyMap<number, readonly Y.Item[]>,
+    beforeDoc: Y.Doc,
+    visited: Set<string>
+): DeletedStructLineageResult {
+    const visitKey = `${current.id.client}:${current.id.clock}`;
+    if (visited.has(visitKey) || visited.size >= MAX_PARENT_LINEAGE_DEPTH) {
+        return { Kind: 'unknown' };
+    }
+    visited.add(visitKey);
+
+    if (typeof current.parent === 'string') {
+        return { Kind: 'root', RootName: current.parent };
+    }
+
+    const inspectRef = (refId: Y.ID): DeletedStructLineageResult => {
+        const beforeStruct = findStructInDocStore(beforeDoc, refId.client, refId.clock);
+        if (beforeStruct instanceof Y.GC) {
+            return { Kind: 'collected-in-before' };
+        }
+        if (beforeStruct instanceof Y.Item) {
+            if (!beforeStruct.deleted) {
+                return { Kind: 'unknown' };
+            }
+            const beforeRoot = resolveRootNameForType(beforeDoc, beforeStruct.parent);
+            return beforeRoot ? { Kind: 'root', RootName: beforeRoot } : { Kind: 'unknown' };
+        }
+        // Absent (or Y.Skip) in beforeDoc: may reference an earlier Y.Item in the same packet (e.g. grandchild map).
+        // Deliberately ignores raw Y.GC structs fabricated inside the incoming update.
+        const inPacket = findDecodedItemCoveringId(decodedItemsByClient, refId);
+        if (!inPacket) {
+            return { Kind: 'unknown' };
+        }
+        return resolveDeletedOrCollectedStructLineage(inPacket, decodedItemsByClient, beforeDoc, visited);
+    };
+
+    if (current.parent instanceof Y.ID) {
+        return inspectRef(current.parent);
+    }
+
+    // No explicit parent on the decoded Item: Yjs resolves parent from `origin` / `rightOrigin`.
+    const originId = current.origin;
+    const rightOriginId = current.rightOrigin;
+    if (!originId && !rightOriginId) {
+        return { Kind: 'unknown' };
+    }
+
+    const originRes = originId ? inspectRef(originId) : null;
+    const rightRes = rightOriginId ? inspectRef(rightOriginId) : null;
+    if (originRes?.Kind === 'unknown' || rightRes?.Kind === 'unknown') {
+        return { Kind: 'unknown' };
+    }
+    if (originRes?.Kind === 'root' && rightRes?.Kind === 'root') {
+        return originRes.RootName === rightRes.RootName ? originRes : { Kind: 'unknown' };
+    }
+    if (originRes?.Kind === 'root') return originRes;
+    if (rightRes?.Kind === 'root') return rightRes;
+    if (originRes?.Kind === 'collected-in-before' || rightRes?.Kind === 'collected-in-before') {
+        return { Kind: 'collected-in-before' };
+    }
+    return { Kind: 'unknown' };
 }
 
 function findFirstStructIndexAtOrAfter(structs: readonly Y.AbstractStruct[], startClock: number): number {
@@ -528,6 +644,7 @@ export function AuditDecodedUpdateRoots(
     const deletedRoots = new Set<string>();
     const deletedItemsInPacketRoots = new Set<string>();
     let hasUnknownParent = false;
+    let decodedItemsByClient: Map<number, Y.Item[]> | null = null;
 
     for (const struct of decodedUpdate.structs) {
         if (!(struct instanceof Y.Item)) continue;
@@ -547,7 +664,29 @@ export function AuditDecodedUpdateRoots(
                 deletedItemsInPacketRoots.add(rootName);
             }
         } else {
-            hasUnknownParent = true;
+            const probeStruct = findStructInDocStore(probeDoc, struct.id.client, newStartClock);
+            if (probeStruct instanceof Y.GC) {
+                decodedItemsByClient ??= indexDecodedItemsByClient(decodedUpdate.structs);
+                const lineage = resolveDeletedOrCollectedStructLineage(
+                    struct,
+                    decodedItemsByClient,
+                    beforeDoc,
+                    new Set<string>()
+                );
+                if (lineage.Kind === 'root') {
+                    insertedRoots.add(lineage.RootName);
+                    if (rangeOverlapsDeleteSet(decodedUpdate.ds, struct.id.client, newStartClock, structEnd)) {
+                        deletedItemsInPacketRoots.add(lineage.RootName);
+                    }
+                } else if (lineage.Kind === 'collected-in-before') {
+                    // Concurrent edit targeting an element whose container was already deleted and
+                    // garbage-collected in beforeDoc integrates as an inert Y.GC no-op (F-2).
+                } else {
+                    hasUnknownParent = true;
+                }
+            } else {
+                hasUnknownParent = true;
+            }
         }
     }
     for (const [clientId, ranges] of decodedUpdate.ds.clients.entries()) {
