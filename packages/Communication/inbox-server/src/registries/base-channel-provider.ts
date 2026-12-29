@@ -2347,6 +2347,7 @@ async function upsertSyncedMessage(
       const canReconcileReadState =
         providerReadTarget !== undefined &&
         data.HasExplicitReadState !== false &&
+        data.Direction !== 'Outbound' &&
         existingExact.Direction !== 'Outbound' &&
         !HasPendingLocalReadStatePush(existingExact.ThreadID) &&
         (!isTeamsChannel ||
