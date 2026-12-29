@@ -3,7 +3,7 @@
  * and linear-time sanitization helpers for `@memberjunction/diagram-core/formats`.
  */
 import type { DiagramSvgExportTheme } from '../export.js';
-import { CanonicalDiagramKey, DiagramIdSet, DiagramModelError } from '../ids.js';
+import { CanonicalDiagramKey, DIAGRAM_BASE_TOKENS, DIAGRAM_JSON_TOKENS, DiagramIdSet, DiagramModelError } from '../ids.js';
 import { CheckDiagramColor, NormalizeDiagramDocument } from '../model-validation.js';
 import type { DiagramAnnotation, DiagramDocument, DiagramEdge, DiagramGroup, DiagramNode, DiagramPage, DiagramPort } from '../types.js';
 import type { DiagramArchivePort } from './archive-port.js';
@@ -79,6 +79,12 @@ export interface DiagramExportOptions {
     CompressDrawio?: boolean;
     PrettyJson?: boolean;
     Theme?: Partial<DiagramSvgExportTheme>;
+    /**
+     * When true, export refuses with `STRICT_EXPORT_LOSS` if any fidelity `Losses` occur.
+     * Note: Mermaid is a declarative auto-layout format; automatic layout (positions, sizes,
+     * group bounds, and z-index stacking order) is reported via the `MERMAID_LAYOUT_NOT_PRESERVED`
+     * warning rather than as a `Strict`-blocking loss.
+     */
     Strict?: boolean;
 }
 
@@ -786,7 +792,7 @@ export function ResolveConcreteColorOrFallback(raw: string | undefined, fallback
 export function ParseBoundedJson(raw: string, maxBytes: number, maxDepth: number, maxTokens: number, file?: string): unknown {
     const byteLength = MeasureUtf8ByteLength(raw);
     if (byteLength > maxBytes) FailFormat('JSON_BYTE_LIMIT_EXCEEDED', `JSON input (${byteLength} bytes) exceeds limit (${maxBytes} bytes).`, undefined, file ? { File: file } : undefined);
-    preflightJsonTokens(raw, maxDepth, maxTokens, file);
+    preflightJsonTokens(raw, maxDepth, maxTokens, undefined, file);
     try {
         const parsed: unknown = JSON.parse(raw);
         verifyParsedJsonNumbers(parsed, file);
@@ -797,37 +803,204 @@ export function ParseBoundedJson(raw: string, maxBytes: number, maxDepth: number
     }
 }
 
-function preflightJsonTokens(raw: string, maxDepth: number, maxTokens: number, file?: string): void {
+/** Validates that a serialized JSON string fits within depth and token budgets, throwing a typed `DiagramFormatError`. */
+export function AssertBoundedJsonTokens(
+    raw: string,
+    maxDepth: number,
+    maxTokens: number,
+    format: DiagramFormatId,
+    file?: string,
+): number {
+    return preflightJsonTokens(raw, maxDepth, maxTokens, format, file);
+}
+
+export interface ProjectedImportTokenOptions {
+    PagesCount: number;
+    LayersCount: number;
+    Nodes: readonly DiagramNode[];
+    Groups: readonly DiagramGroup[];
+    Edges: readonly DiagramEdge[];
+    Annotations: readonly DiagramAnnotation[];
+    NodeAlwaysHasAccent: boolean;
+    GroupAlwaysHasAccent: boolean;
+    PreserveNodeGroupId: boolean;
+    PreserveNodeSubtitle: boolean;
+    PreserveNodeTargetPageId: boolean;
+    PreserveGroupParentId: boolean;
+    PreservePageSize: boolean;
+    AnnotationsBecomeNodes: boolean;
+    LabelAnnotationsStayAnnotations?: boolean;
+    EdgeAlwaysHasRouting: boolean;
+    EdgeAlwaysHasLineStyle: boolean;
+    EdgeAlwaysHasColor: boolean;
+    EdgeAlwaysHasStrokeWidth: boolean;
+    SwimlaneGroupAlwaysHasAccent?: boolean;
+}
+
+const DOC_ROOT_BASE_TOKENS = 27; // Compact root object wrapper + 5 scalar fields + 5 array keys/brackets
+const ANNOTATIONS_ARRAY_WRAPPER_TOKENS = 3; // "Annotations": [ ... ]
+const PAGE_BASE_TOKENS = 8; // { ID, Name, Order }
+const PAGE_SIZE_TOKENS = 7; // Size: { Width, Height }
+const LAYER_BASE_TOKENS = 14; // { ID, PageID, Name, Order, Visible, Locked }
+const NODE_BASE_TOKENS = 31; // { ID, PageID, LayerID, ZIndex, Kind, Label, Position:{X,Y}, Size:{Width,Height}, Ports:[] }
+const GROUP_BASE_TOKENS = 26; // { ID, PageID, LayerID, ZIndex, Kind, Label, Position:{X,Y}, Size:{Width,Height} }
+const EDGE_BASE_TOKENS = 18; // { ID, PageID, LayerID, ZIndex, SourceNodeID, TargetNodeID, StartMarker, EndMarker }
+const ANNOTATION_BASE_TOKENS = 26; // { ID, PageID, LayerID, ZIndex, Kind, Text, Position:{X,Y}, Size:{Width,Height} }
+const WAYPOINTS_ARRAY_WRAPPER_TOKENS = 3; // "Waypoints": [ ... ]
+const WAYPOINT_OBJECT_TOKENS = 6; // { "X": n, "Y": n }
+const SCALAR_FIELD_TOKENS = 2; // "Key": value
+const ANCHOR_OBJECT_TOKENS = 9; // "Anchor": { "Kind", "PageID", "ElementID" }
+
+/**
+ * Verifies that the native `DiagramDocument` reconstructed by re-importing an exported artifact
+ * will stay within `model-validation.ts`'s `DIAGRAM_BASE_TOKENS` and caller `JsonMaxTokens` ceilings.
+ */
+export function AssertProjectedImportNativeTokenBudget(
+    format: DiagramFormatId,
+    limits: Readonly<DiagramFormatLimits>,
+    opts: ProjectedImportTokenOptions,
+    file?: string,
+): void {
+    const baseCap = Math.min(limits.JsonMaxTokens, DIAGRAM_BASE_TOKENS);
+    const totalCap = DIAGRAM_JSON_TOKENS;
+    let baseTokens = DOC_ROOT_BASE_TOKENS;
+    let portTokens = 0;
+
+    baseTokens += opts.PagesCount * (PAGE_BASE_TOKENS + (opts.PreservePageSize ? PAGE_SIZE_TOKENS : 0));
+    baseTokens += opts.LayersCount * LAYER_BASE_TOKENS;
+
+    let projectedAnnotationCount = 0;
+    for (const n of opts.Nodes) {
+        let nt = NODE_BASE_TOKENS;
+        if (opts.NodeAlwaysHasAccent || n.AccentColor) nt += SCALAR_FIELD_TOKENS;
+        if (opts.PreserveNodeGroupId && n.GroupID) nt += SCALAR_FIELD_TOKENS;
+        if (opts.PreserveNodeSubtitle && n.Subtitle) nt += SCALAR_FIELD_TOKENS;
+        if (opts.PreserveNodeTargetPageId && n.Kind === 'page-reference' && n.TargetPageID) nt += SCALAR_FIELD_TOKENS;
+        baseTokens += nt;
+        for (const p of n.Ports) portTokens += 2 + 2 * Object.keys(p).length;
+    }
+
+    for (const g of opts.Groups) {
+        let gt = GROUP_BASE_TOKENS;
+        if (opts.PreserveGroupParentId && g.ParentGroupID) gt += SCALAR_FIELD_TOKENS;
+        if (opts.GroupAlwaysHasAccent || (opts.SwimlaneGroupAlwaysHasAccent && g.Kind === 'swimlane')) gt += SCALAR_FIELD_TOKENS;
+        if (opts.SwimlaneGroupAlwaysHasAccent && g.Kind === 'swimlane' && g.Orientation === 'vertical') gt += SCALAR_FIELD_TOKENS;
+        baseTokens += gt;
+    }
+
+    for (const e of opts.Edges) {
+        let et = EDGE_BASE_TOKENS;
+        if (opts.EdgeAlwaysHasRouting || e.Routing === 'straight') et += SCALAR_FIELD_TOKENS;
+        if (opts.EdgeAlwaysHasLineStyle || e.LineStyle) et += SCALAR_FIELD_TOKENS;
+        if (opts.EdgeAlwaysHasColor || e.Color) et += SCALAR_FIELD_TOKENS;
+        if (opts.EdgeAlwaysHasStrokeWidth || e.StrokeWidth !== undefined) et += SCALAR_FIELD_TOKENS;
+        if (e.Label?.trim()) et += SCALAR_FIELD_TOKENS;
+        if (e.SourcePortID) et += SCALAR_FIELD_TOKENS;
+        if (e.TargetPortID) et += SCALAR_FIELD_TOKENS;
+        if (e.SourceSide && e.SourceSide !== 'auto') et += SCALAR_FIELD_TOKENS;
+        if (e.TargetSide && e.TargetSide !== 'auto') et += SCALAR_FIELD_TOKENS;
+        if (e.SourceCardinality) et += SCALAR_FIELD_TOKENS;
+        if (e.TargetCardinality) et += SCALAR_FIELD_TOKENS;
+        if (e.Waypoints && e.Waypoints.length > 0) et += WAYPOINTS_ARRAY_WRAPPER_TOKENS + e.Waypoints.length * WAYPOINT_OBJECT_TOKENS;
+        baseTokens += et;
+    }
+
+    for (const a of opts.Annotations) {
+        const staysAnn = !opts.AnnotationsBecomeNodes || (opts.LabelAnnotationsStayAnnotations === true && a.Kind === 'label');
+        if (staysAnn) {
+            projectedAnnotationCount++;
+            baseTokens += ANNOTATION_BASE_TOKENS + (a.Anchor ? ANCHOR_OBJECT_TOKENS : 0);
+        } else {
+            baseTokens += NODE_BASE_TOKENS + (opts.NodeAlwaysHasAccent ? SCALAR_FIELD_TOKENS : 0);
+        }
+    }
+    if (projectedAnnotationCount > 0) baseTokens += ANNOTATIONS_ARRAY_WRAPPER_TOKENS;
+
+    if (baseTokens > baseCap || baseTokens + portTokens > totalCap) {
+        FailFormat(
+            'JSON_TOKEN_LIMIT_EXCEEDED',
+            `Exported ${format} diagram would require ~${baseTokens} re-imported native JSON tokens, exceeding budget (${baseCap}).`,
+            format,
+            file ? { File: file } : undefined,
+        );
+    }
+}
+
+/** Counts approximate XML streaming events (open, close, text) in a serialized XML document in O(n) time. */
+export function CountSerializedXmlEvents(xml: string): number {
+    let events = 0;
+    let i = 0;
+    let inText = false;
+    while (i < xml.length) {
+        if (xml.charCodeAt(i) === 60) { // '<'
+            if (inText) {
+                events++;
+                inText = false;
+            }
+            const next = xml.charCodeAt(i + 1);
+            if (next === 63 || next === 33) { // '<?xml ...?>' or '<!-- ... -->'
+                const close = xml.indexOf('>', i + 2);
+                i = close >= 0 ? close + 1 : xml.length;
+                continue;
+            }
+            const isClosing = next === 47; // '/'
+            let j = i + 1;
+            let quote = 0;
+            while (j < xml.length) {
+                const c = xml.charCodeAt(j);
+                if (quote !== 0) {
+                    if (c === quote) quote = 0;
+                } else if (c === 34 || c === 39) {
+                    quote = c;
+                } else if (c === 62) { // '>'
+                    break;
+                }
+                j++;
+            }
+            const isSelfClosing = !isClosing && j > i + 1 && xml.charCodeAt(j - 1) === 47;
+            events += isSelfClosing ? 2 : 1;
+            i = j < xml.length ? j + 1 : xml.length;
+        } else {
+            inText = true;
+            i++;
+        }
+    }
+    if (inText) events++;
+    return events;
+}
+
+function preflightJsonTokens(raw: string, maxDepth: number, maxTokens: number, format?: DiagramFormatId, file?: string): number {
     const stack: Set<string>[] = [];
     let tokens = 0;
     for (let i = 0; i < raw.length; i++) {
         const ch = raw[i]!;
         if (ch === ' ' || ch === '\t' || ch === '\n' || ch === '\r' || ch === ',' || ch === ':') continue;
-        if (++tokens > maxTokens) FailFormat('JSON_TOKEN_LIMIT_EXCEEDED', `JSON token limit (${maxTokens}) exceeded.`, undefined, { File: file, Offset: i });
+        if (++tokens > maxTokens) FailFormat('JSON_TOKEN_LIMIT_EXCEEDED', `JSON token limit (${maxTokens}) exceeded.`, format, { File: file, Offset: i });
         if (ch === '{' || ch === '[') {
-            if (stack.length >= maxDepth) FailFormat('JSON_DEPTH_LIMIT_EXCEEDED', `JSON depth limit (${maxDepth}) exceeded.`, undefined, { File: file, Offset: i });
+            if (stack.length >= maxDepth) FailFormat('JSON_DEPTH_LIMIT_EXCEEDED', `JSON depth limit (${maxDepth}) exceeded.`, format, { File: file, Offset: i });
             stack.push(new Set<string>());
         } else if (ch === '}' || ch === ']') {
             stack.pop();
         } else if (ch === '"') {
             const start = i;
             while (++i < raw.length && raw[i] !== '"') if (raw[i] === '\\') i++;
-            if (i >= raw.length) FailFormat('JSON_SYNTAX_ERROR', 'Unterminated JSON string.', undefined, { File: file, Offset: start });
+            if (i >= raw.length) FailFormat('JSON_SYNTAX_ERROR', 'Unterminated JSON string.', format, { File: file, Offset: start });
             let look = i + 1;
             while (look < raw.length && (raw[look] === ' ' || raw[look] === '\t' || raw[look] === '\n' || raw[look] === '\r')) look++;
             if (raw[look] === ':') {
                 let key: string;
                 try { key = JSON.parse(raw.slice(start, i + 1)) as string; }
-                catch { FailFormat('JSON_SYNTAX_ERROR', 'Malformed JSON object key.', undefined, { File: file, Offset: start }); }
-                if (FORBIDDEN_JSON_KEYS.has(key)) FailFormat('JSON_FORBIDDEN_KEY', `Forbidden JSON key '${key}'.`, undefined, { File: file, Offset: start });
+                catch { FailFormat('JSON_SYNTAX_ERROR', 'Malformed JSON object key.', format, { File: file, Offset: start }); }
+                if (FORBIDDEN_JSON_KEYS.has(key)) FailFormat('JSON_FORBIDDEN_KEY', `Forbidden JSON key '${key}'.`, format, { File: file, Offset: start });
                 const currentKeys = stack[stack.length - 1];
-                if (currentKeys?.has(key)) FailFormat('JSON_DUPLICATE_KEY', `Duplicate JSON key '${key}'.`, undefined, { File: file, Offset: start });
+                if (currentKeys?.has(key)) FailFormat('JSON_DUPLICATE_KEY', `Duplicate JSON key '${key}'.`, format, { File: file, Offset: start });
                 currentKeys?.add(key);
             }
         } else {
             while (i + 1 < raw.length && /[a-zA-Z0-9.+-]/.test(raw[i + 1]!)) i++;
         }
     }
+    return tokens;
 }
 
 function verifyParsedJsonNumbers(value: unknown, file?: string): void {

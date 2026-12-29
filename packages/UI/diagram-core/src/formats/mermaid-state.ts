@@ -20,6 +20,9 @@ type StateKind = 'state' | 'start' | 'end' | 'choice' | 'composite';
 const DEFAULT_STATE_W = 190; // Default width (px) for imported state nodes
 const DEFAULT_STATE_H = 64; // Default height (px) for imported state nodes
 const PSEUDO_STATE_SIZE = 44; // Default square size (px) for start/end/choice pseudostates
+const STATE_RESERVED_BARE_KEYWORDS: ReadonlySet<string> = new Set([
+    'end', 'state', 'direction', 'note', 'classdef', 'class', 'style', 'click', 'href', 'call',
+]);
 
 export function ImportMermaidStateDiagram(input: string | Uint8Array, options: DiagramImportOptions = {}): DiagramImportResult {
     const { Lines, Limits } = ScanMermaidLines(input, { FileName: options.FileName, Limits: options.Limits, Signal: options.Signal });
@@ -133,6 +136,18 @@ export function ParseMermaidStateLines(
             }
             continue;
         }
+        if (
+            lower.startsWith('classdef ') || lower.startsWith('classdef\t') ||
+            lower.startsWith('class ') || lower.startsWith('class\t') ||
+            lower.startsWith('style ') || lower.startsWith('style\t')
+        ) {
+            losses.push({
+                Code: 'MERMAID_STATE_STYLE_OMITTED',
+                Message: `State styling directive on line ${line.Line} cannot be stored in the state semantic model and was omitted.`,
+                Location: loc,
+            });
+            continue;
+        }
         if (lower.startsWith('state ')) {
             const rest = text.slice(6).trim();
             if (rest.endsWith('{')) {
@@ -141,6 +156,14 @@ export function ParseMermaidStateLines(
                 if (parsed.Stereotype) FailFormat('MERMAID_UNKNOWN_STATE_STEREOTYPE', `Composite state '${parsed.ID}' cannot carry stereotype '<<${parsed.Stereotype}>>'.`, 'mermaid', loc);
                 compositeStack.push(ensureState(parsed.ID, 'composite', parsed.Label, line));
                 continue;
+            }
+            if (!rest.startsWith('"')) {
+                const stateDescColon = findStateDescriptionColon(rest);
+                if (stateDescColon > 0) {
+                    const leftId = assertValidStateId(rest.slice(0, stateDescColon).trim(), loc);
+                    ensureState(leftId, 'state', UnescapeMermaidLabel(rest.slice(stateDescColon + 1).trim()), line);
+                    continue;
+                }
             }
             const parsed = parseStateDeclaration(rest, loc);
             if (parsed.Stereotype === 'choice') {
@@ -172,10 +195,15 @@ export function ParseMermaidStateLines(
             pendingTransitions.push({ Src: src, Tgt: tgt, Label: label });
             continue;
         }
-        const descColon = text.indexOf(':');
+        const descColon = findStateDescriptionColon(text);
         if (descColon > 0 && !text.slice(0, descColon).trim().includes(' ')) {
             const stateId = assertValidStateId(text.slice(0, descColon).trim(), loc);
             ensureState(stateId, 'state', UnescapeMermaidLabel(text.slice(descColon + 1).trim()), line);
+            continue;
+        }
+        const bare = parseBareStateLine(text, loc, losses);
+        if (bare) {
+            ensureState(bare, 'state', undefined, line);
             continue;
         }
         FailFormat('MERMAID_STATE_SYNTAX_ERROR', `Unrecognized stateDiagram statement on line ${line.Line}.`, 'mermaid', loc);
@@ -218,6 +246,42 @@ export function ParseMermaidStateLines(
         Nodes: nodeOrder, Edges: edges, Groups: [], SemanticModel: { Kind: 'state', States: semanticStates, Transitions: transitions },
     };
     return { Document: NormalizeImportedDocument(rawDoc, 'mermaid', fileName), Format: 'mermaid', Warnings: warnings, Losses: losses };
+}
+
+function findStateDescriptionColon(text: string): number {
+    for (let i = 0; i < text.length; i++) {
+        if (text[i] === ':') {
+            if (text.startsWith(':::', i)) { i += 2; continue; }
+            return i;
+        }
+    }
+    return -1;
+}
+
+function parseBareStateLine(
+    text: string,
+    loc: DiagramFormatLocation,
+    losses: DiagramFormatDiagnostic[],
+): string | null {
+    const trimmed = text.trim();
+    if (!trimmed || trimmed.startsWith('-') || trimmed.includes('-->')) return null;
+    const styleIdx = trimmed.indexOf(':::');
+    const idPart = styleIdx > 0 ? trimmed.slice(0, styleIdx) : trimmed;
+    if (!idPart || STATE_RESERVED_BARE_KEYWORDS.has(idPart.toLowerCase())) return null;
+    if (/[\s<>[\]{}":;\\/]/.test(idPart)) return null;
+    if (styleIdx > 0) {
+        const styleName = trimmed.slice(styleIdx + 3);
+        if (!styleName || /[\s<>[\]{}":;\\/]/.test(styleName)) return null;
+        const validId = assertValidStateId(idPart, loc);
+        losses.push({
+            Code: 'MERMAID_STATE_STYLE_OMITTED',
+            Message: `State class suffix ':::${styleName}' on '${validId}' cannot be stored in the state semantic model and was omitted.`,
+            ElementID: validId,
+            Location: loc,
+        });
+        return validId;
+    }
+    return assertValidStateId(idPart, loc);
 }
 
 function assertValidStateId(rawId: string, loc: DiagramFormatLocation): string {
@@ -464,7 +528,7 @@ export function ExportMermaidStateDiagram(doc: DiagramDocument, options: Diagram
     return EnforceStrictExport(
         {
             Format: 'mermaid', MimeType: 'text/vnd.mermaid', FileName: fileName,
-            Bytes: EncodeDiagramUtf8(lines.join('\n')), Warnings: [], Losses: losses,
+            Bytes: EncodeDiagramUtf8(lines.join('\n')), Warnings: scope.Warnings, Losses: losses,
         },
         options,
     );

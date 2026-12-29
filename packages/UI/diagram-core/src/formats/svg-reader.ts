@@ -31,6 +31,11 @@ const URI_OR_CSS_ATTRS: ReadonlySet<string> = new Set([
 const ENDPOINT_SNAP_TOLERANCE_PX = 28; // Snap distance (px) matching SVG connector endpoints to nearby shapes
 const AMBIGUOUS_ENDPOINT_DELTA_PX = 2; // Boundary distance tie window (px) flagging ambiguous SVG endpoint attachment
 const SVG_TRANSFORM_EPSILON = 1e-6; // Floating-point tolerance detecting rotation, skew, or reflection in SVG transforms
+const STENCIL_COORD_BOX_SIZE = 100; // Canonical 100x100 local coordinate space for MJ stencil paths
+const ACCENT_BAR_MAX_WIDTH_PX = 8; // Maximum width (px) identifying a left accent bar <rect> on process cards
+const ROUNDED_CORNER_PERP_TOLERANCE_PX = 0.75; // Max perpendicular offset (px) matching rounded orthogonal Q fillets
+const ROUNDED_CORNER_MIN_LEG_PX = 0.5; // Minimum corner leg length (px) matching BuildRoundedOrthogonalPath fillets
+const ROUNDED_CORNER_MIN_RADIUS_PX = 0.1; // Minimum fillet arm distance (px) from corner vertex to tangent point
 
 interface SvgMatrix { A: number; B: number; C: number; D: number; E: number; F: number; }
 const IDENTITY_MAT: Readonly<SvgMatrix> = Object.freeze({ A: 1, B: 0, C: 0, D: 1, E: 0, F: 0 });
@@ -258,8 +263,18 @@ function reconstructElement(el: StrictXmlElement, parentMat: Readonly<SvgMatrix>
             if (rawAttrId) AssertSafeFormatIdentifier(rawAttrId, 'svg', el.Location, 'SVG_FORBIDDEN_IDENTIFIER');
             const id = ctx.IdAlloc.Allocate(rawAttrId ?? 'svg-edge', 'svg-edge');
             const visual = extractSvgEdgeVisualProps(el, id, ctx);
+            const extracted = extractPathWaypoints(parsed);
+            if (extracted.DiscardedCurveBends) {
+                ctx.Warnings.push({
+                    Code: 'SVG_CURVE_BENDS_DISCARDED',
+                    Message: `SVG connector '${id}' contains curved path segments whose intermediate bends were discarded during import.`,
+                    PageID: ctx.PageID,
+                    ElementID: id,
+                    Location: el.Location,
+                });
+            }
             ctx.PendingEdges.push({
-                ID: id, ZIndex: ctx.NextZIndex++, Start: parsed.Start, End: parsed.End, Waypoints: extractPathWaypoints(parsed),
+                ID: id, ZIndex: ctx.NextZIndex++, Start: parsed.Start, End: parsed.End, Waypoints: extracted.Waypoints,
                 Routing: classifyPathRouting(parsed), ...visual,
             });
             return;
@@ -330,13 +345,20 @@ function reconstructNodeGroup(el: StrictXmlElement, rawId: string, mat: Readonly
     const stencilPrim = primitives.find((p) => p.Tag === 'path' && Boolean(classifyMjStencilPath(GetXmlAttribute(p.El, 'd') ?? '')));
 
     if (stencilPrim) {
-        bounds = stencilPrim.Geom.Rect;
+        bounds = stencilBoundsFromMatrix(stencilPrim.Mat);
         kind = stencilPrim.Geom.Kind;
         approximated = false;
         accent = SanitizeImportedColor(getSvgPresentationProp(stencilPrim.El, 'stroke'));
         nonAxisTransform ||= hasSvgNonAxisTransform(stencilPrim.Mat);
     } else if (arcPath && ellipsePrim) {
-        bounds = unionRects(arcPath.Geom.Rect, ellipsePrim.Geom.Rect);
+        const bottomArcRy = ellipsePrim.Geom.Rect.Height / 2;
+        const expandedArcRect: DiagramRect = {
+            X: arcPath.Geom.Rect.X,
+            Y: arcPath.Geom.Rect.Y,
+            Width: arcPath.Geom.Rect.Width,
+            Height: RoundFormatPx(arcPath.Geom.Rect.Height + bottomArcRy),
+        };
+        bounds = unionRects(expandedArcRect, ellipsePrim.Geom.Rect);
         kind = 'database';
         approximated = false;
         accent = SanitizeImportedColor(getSvgPresentationProp(arcPath.El, 'stroke')) ?? SanitizeImportedColor(getSvgPresentationProp(ellipsePrim.El, 'stroke'));
@@ -348,13 +370,22 @@ function reconstructNodeGroup(el: StrictXmlElement, rawId: string, mat: Readonly
         accent = SanitizeImportedColor(getSvgPresentationProp(closedFivePtPath.El, 'stroke'));
         nonAxisTransform ||= hasSvgNonAxisTransform(closedFivePtPath.Mat);
     } else {
-        for (const p of primitives) {
-            if (!bounds || p.Geom.Rect.Width * p.Geom.Rect.Height > bounds.Width * bounds.Height) {
-                bounds = p.Geom.Rect;
-                kind = p.Geom.Kind;
-                approximated = p.Geom.Approximated;
-                accent = SanitizeImportedColor(getSvgPresentationProp(p.El, 'stroke')) ?? accent;
-                nonAxisTransform ||= hasSvgNonAxisTransform(p.Mat);
+        const accentPair = findProcessAccentBarPair(primitives);
+        if (accentPair) {
+            bounds = accentPair.Main.Geom.Rect;
+            kind = 'process';
+            approximated = false;
+            accent = accentPair.AccentColor ?? SanitizeImportedColor(getSvgPresentationProp(accentPair.Main.El, 'stroke'));
+            nonAxisTransform ||= hasSvgNonAxisTransform(accentPair.Main.Mat) || hasSvgNonAxisTransform(accentPair.Bar.Mat);
+        } else {
+            for (const p of primitives) {
+                if (!bounds || p.Geom.Rect.Width * p.Geom.Rect.Height > bounds.Width * bounds.Height) {
+                    bounds = p.Geom.Rect;
+                    kind = p.Geom.Kind;
+                    approximated = p.Geom.Approximated;
+                    accent = SanitizeImportedColor(getSvgPresentationProp(p.El, 'stroke')) ?? accent;
+                    nonAxisTransform ||= hasSvgNonAxisTransform(p.Mat);
+                }
             }
         }
     }
@@ -431,6 +462,7 @@ function reconstructGroup(el: StrictXmlElement, rawId: string, mat: Readonly<Svg
 function reconstructEdgeGroup(el: StrictXmlElement, rawId: string, mat: Readonly<SvgMatrix>, ctx: SvgCtx): void {
     let start: DiagramPoint | undefined, end: DiagramPoint | undefined, label: string | undefined;
     let waypoints: DiagramPoint[] = [];
+    let discardedCurveBends = false;
     let routing: DiagramEdgeRouting | undefined;
     let visualEl: StrictXmlElement | undefined;
     for (const child of el.Children) {
@@ -439,13 +471,16 @@ function reconstructEdgeGroup(el: StrictXmlElement, rawId: string, mat: Readonly
         else if (tag === 'path') {
             const p = parseSvgPathBounds(GetXmlAttribute(child, 'd') ?? '', cm, ctx.Limits.MaxPathCommands);
             if (p) {
-                start = p.Start; end = p.End; waypoints = extractPathWaypoints(p);
+                const extracted = extractPathWaypoints(p);
+                start = p.Start; end = p.End; waypoints = extracted.Waypoints;
+                discardedCurveBends = extracted.DiscardedCurveBends;
                 routing = classifyPathRouting(p); visualEl = child;
             }
         } else if (tag === 'line' || tag === 'polyline') {
             const pts = extractLinePoints(child, cm);
             if (pts.length >= 2) {
                 start = pts[0]; end = pts[pts.length - 1]; waypoints = pts.slice(1, -1);
+                discardedCurveBends = false;
                 routing = pts.length === 2 ? 'straight' : 'orthogonal'; visualEl = child;
             }
         }
@@ -453,6 +488,15 @@ function reconstructEdgeGroup(el: StrictXmlElement, rawId: string, mat: Readonly
     if (start && end && visualEl) {
         BumpImportedElements(ctx.Counter, ctx.Limits, 'svg', el.Location);
         const edgeId = ctx.IdAlloc.Allocate(rawId, 'svg-edge');
+        if (discardedCurveBends) {
+            ctx.Warnings.push({
+                Code: 'SVG_CURVE_BENDS_DISCARDED',
+                Message: `SVG connector '${edgeId}' contains curved path segments whose intermediate bends were discarded during import.`,
+                PageID: ctx.PageID,
+                ElementID: edgeId,
+                Location: visualEl.Location,
+            });
+        }
         const visual = extractSvgEdgeVisualProps(visualEl, edgeId, ctx);
         ctx.PendingEdges.push({ ID: edgeId, ZIndex: ctx.NextZIndex++, Start: start, End: end, Waypoints: waypoints, Label: label, Routing: routing, ...visual });
     }
@@ -682,9 +726,97 @@ function classifyPathRouting(parsed: ParsedSvgPath): DiagramEdgeRouting {
     return 'straight';
 }
 
-function extractPathWaypoints(parsed: ParsedSvgPath): DiagramPoint[] {
-    if (parsed.HasQuadCurve || parsed.HasCubicCurve || parsed.AnchorPoints.length <= 2) return [];
-    return parsed.AnchorPoints.slice(1, -1);
+function stencilBoundsFromMatrix(mat: Readonly<SvgMatrix>): DiagramRect {
+    return rectFromPts([
+        applyMat(mat, 0, 0),
+        applyMat(mat, STENCIL_COORD_BOX_SIZE, 0),
+        applyMat(mat, STENCIL_COORD_BOX_SIZE, STENCIL_COORD_BOX_SIZE),
+        applyMat(mat, 0, STENCIL_COORD_BOX_SIZE),
+    ]);
+}
+
+function findProcessAccentBarPair<T extends { Tag: string; El: StrictXmlElement; Geom: PrimitiveBoundsResult; Mat: SvgMatrix }>(
+    primitives: readonly T[],
+): { Main: T; Bar: T; AccentColor?: string } | null {
+    const rects = primitives.filter((p) => p.Tag === 'rect');
+    if (rects.length < 2) return null;
+    for (const main of rects) {
+        const mainStroke = getSvgPresentationProp(main.El, 'stroke')?.trim().toLowerCase();
+        if (!mainStroke || mainStroke === 'none') continue;
+        for (const bar of rects) {
+            if (bar === main) continue;
+            const barStroke = getSvgPresentationProp(bar.El, 'stroke')?.trim().toLowerCase();
+            if (barStroke && barStroke !== 'none') continue;
+            const barFill = SanitizeImportedColor(getSvgPresentationProp(bar.El, 'fill'));
+            if (!barFill) continue;
+            const alignedLeft =
+                Math.abs(bar.Geom.Rect.X - main.Geom.Rect.X) <= 1 &&
+                Math.abs(bar.Geom.Rect.Y - main.Geom.Rect.Y) <= 1 &&
+                Math.abs(bar.Geom.Rect.Height - main.Geom.Rect.Height) <= 1;
+            const isNarrowBar = bar.Geom.Rect.Width <= ACCENT_BAR_MAX_WIDTH_PX && bar.Geom.Rect.Width <= Math.max(ACCENT_BAR_MAX_WIDTH_PX, main.Geom.Rect.Width);
+            if (alignedLeft && isNarrowBar) {
+                return { Main: main, Bar: bar, AccentColor: barFill };
+            }
+        }
+    }
+    return null;
+}
+
+function isPointOnForwardSegment(pt: DiagramPoint, from: DiagramPoint, to: DiagramPoint): boolean {
+    const dx = to.X - from.X;
+    const dy = to.Y - from.Y;
+    const len = Math.hypot(dx, dy);
+    if (len < ROUNDED_CORNER_MIN_LEG_PX) return false;
+    const t = ((pt.X - from.X) * dx + (pt.Y - from.Y) * dy) / (len * len);
+    if (t < -0.01 || t > 1.01) return false;
+    const perp = Math.abs((pt.X - from.X) * dy - (pt.Y - from.Y) * dx) / len;
+    return perp <= ROUNDED_CORNER_PERP_TOLERANCE_PX;
+}
+
+function extractPathWaypoints(parsed: ParsedSvgPath): { Waypoints: DiagramPoint[]; DiscardedCurveBends: boolean } {
+    if (parsed.HasCubicCurve || parsed.HasArc) {
+        return { Waypoints: [], DiscardedCurveBends: true };
+    }
+    if (!parsed.HasQuadCurve) {
+        return { Waypoints: parsed.AnchorPoints.length > 2 ? parsed.AnchorPoints.slice(1, -1) : [], DiscardedCurveBends: false };
+    }
+    const segs = parsed.Segments;
+    const corners: DiagramPoint[] = [];
+    for (let k = 0; k < segs.length; k++) {
+        const seg = segs[k]!;
+        if (seg.Kind !== 'Q') continue;
+        if (!seg.Ctrl || k === 0 || k + 1 >= segs.length) return { Waypoints: [], DiscardedCurveBends: true };
+        const prevSeg = segs[k - 1]!;
+        const nextSeg = segs[k + 1]!;
+        if (prevSeg.Kind !== 'L' || nextSeg.Kind !== 'L') return { Waypoints: [], DiscardedCurveBends: true };
+        const prevAnchor = k >= 2 && segs[k - 2]!.Kind === 'Q' && segs[k - 2]!.Ctrl ? segs[k - 2]!.Ctrl! : prevSeg.From;
+        const nextAnchor = k + 2 < segs.length && segs[k + 2]!.Kind === 'Q' && segs[k + 2]!.Ctrl ? segs[k + 2]!.Ctrl! : nextSeg.To;
+        const enterDist = Math.hypot(seg.Ctrl.X - seg.From.X, seg.Ctrl.Y - seg.From.Y);
+        const exitDist = Math.hypot(seg.To.X - seg.Ctrl.X, seg.To.Y - seg.Ctrl.Y);
+        if (
+            enterDist < ROUNDED_CORNER_MIN_RADIUS_PX ||
+            exitDist < ROUNDED_CORNER_MIN_RADIUS_PX ||
+            !isPointOnForwardSegment(seg.From, prevAnchor, seg.Ctrl) ||
+            !isPointOnForwardSegment(seg.To, seg.Ctrl, nextAnchor)
+        ) {
+            return { Waypoints: [], DiscardedCurveBends: true };
+        }
+    }
+    const pushCorner = (pt: DiagramPoint): void => {
+        const prev = corners[corners.length - 1];
+        if (!prev || prev.X !== pt.X || prev.Y !== pt.Y) corners.push(pt);
+    };
+    for (let k = 0; k < segs.length; k++) {
+        const seg = segs[k]!;
+        if (seg.Kind === 'Q' && seg.Ctrl) {
+            pushCorner(seg.Ctrl);
+        } else if (seg.Kind === 'L') {
+            const nextIsQ = k + 1 < segs.length && segs[k + 1]!.Kind === 'Q';
+            const isLast = k === segs.length - 1;
+            if (!nextIsQ && !isLast) pushCorner(seg.To);
+        }
+    }
+    return { Waypoints: corners, DiscardedCurveBends: false };
 }
 
 function unionRects(a: DiagramRect, b: DiagramRect): DiagramRect {
@@ -739,11 +871,13 @@ function findNearestNode(nodes: readonly DiagramNode[], pt: DiagramPoint): { Nod
 }
 
 interface PrimitiveBoundsResult { Rect: DiagramRect; Kind: DiagramShapeKind; Approximated: boolean; }
+interface SvgPathSegment { Kind: 'L' | 'Q' | 'C' | 'A'; From: DiagramPoint; To: DiagramPoint; Ctrl?: DiagramPoint; }
 interface ParsedSvgPath {
     Rect: DiagramRect;
     Start: DiagramPoint;
     End: DiagramPoint;
     AnchorPoints: DiagramPoint[];
+    Segments: SvgPathSegment[];
     Closed: boolean;
     HasCubicCurve: boolean;
     HasQuadCurve: boolean;
@@ -790,7 +924,7 @@ function extractPrimitiveBounds(el: StrictXmlElement, mat: Readonly<SvgMatrix>, 
         if (!p) return null;
         const stencil = classifyMjStencilPath(d);
         return stencil
-            ? { Rect: p.Rect, Kind: stencil, Approximated: false }
+            ? { Rect: stencilBoundsFromMatrix(mat), Kind: stencil, Approximated: false }
             : { Rect: p.Rect, Kind: 'process', Approximated: true };
     }
     return null;
@@ -814,9 +948,11 @@ function parseSvgPathBounds(d: string, mat: Readonly<SvgMatrix>, maxCmds: number
     const tokens = tokenizeSvgPath(d);
     const argCounts: Record<string, number> = { Z: 0, H: 1, V: 1, M: 2, L: 2, T: 2, Q: 4, S: 4, C: 6, A: 7 };
     let idx = 0, cmdCount = 0, cx = 0, cy = 0, sx = 0, sy = 0, cmd = '';
+    let lastQuadCtrlX: number | undefined, lastQuadCtrlY: number | undefined;
     let closed = false, hasCubicCurve = false, hasQuadCurve = false, hasArc = false;
     const pts: DiagramPoint[] = [];
     const anchorPoints: DiagramPoint[] = [];
+    const segments: SvgPathSegment[] = [];
     const pushAnchor = (pt: DiagramPoint): void => {
         const prev = anchorPoints[anchorPoints.length - 1];
         if (!prev || prev.X !== pt.X || prev.Y !== pt.Y) anchorPoints.push(pt);
@@ -831,13 +967,37 @@ function parseSvgPathBounds(d: string, mat: Readonly<SvgMatrix>, maxCmds: number
         const args = tokens.slice(idx, idx + count).map(Number);
         if (args.some((n) => !Number.isFinite(n))) break;
         idx += count;
-        if (upper === 'Z') { closed = true; cx = sx; cy = sy; cmd = ''; }
-        else if (upper === 'H') cx = rel ? cx + args[0]! : args[0]!;
-        else if (upper === 'V') cy = rel ? cy + args[0]! : args[0]!;
-        else if (upper === 'A') { hasArc = true; cx = rel ? cx + args[5]! : args[5]!; cy = rel ? cy + args[6]! : args[6]!; }
+        const fromPt = applyMat(mat, cx, cy);
+        let segKind: SvgPathSegment['Kind'] | undefined;
+        let segCtrl: DiagramPoint | undefined;
+        if (upper === 'Z') { closed = true; cx = sx; cy = sy; cmd = ''; lastQuadCtrlX = undefined; lastQuadCtrlY = undefined; }
+        else if (upper === 'H') { cx = rel ? cx + args[0]! : args[0]!; segKind = 'L'; lastQuadCtrlX = undefined; lastQuadCtrlY = undefined; }
+        else if (upper === 'V') { cy = rel ? cy + args[0]! : args[0]!; segKind = 'L'; lastQuadCtrlX = undefined; lastQuadCtrlY = undefined; }
+        else if (upper === 'A') { hasArc = true; cx = rel ? cx + args[5]! : args[5]!; cy = rel ? cy + args[6]! : args[6]!; segKind = 'A'; lastQuadCtrlX = undefined; lastQuadCtrlY = undefined; }
         else {
-            if (upper === 'C' || upper === 'S') hasCubicCurve = true;
-            else if (upper === 'Q' || upper === 'T') hasQuadCurve = true;
+            if (upper === 'C' || upper === 'S') { hasCubicCurve = true; segKind = 'C'; lastQuadCtrlX = undefined; lastQuadCtrlY = undefined; }
+            else if (upper === 'Q') {
+                hasQuadCurve = true;
+                segKind = 'Q';
+                const qx = rel ? cx + args[0]! : args[0]!;
+                const qy = rel ? cy + args[1]! : args[1]!;
+                lastQuadCtrlX = qx;
+                lastQuadCtrlY = qy;
+                segCtrl = applyMat(mat, qx, qy);
+            } else if (upper === 'T') {
+                hasQuadCurve = true;
+                segKind = 'Q';
+                const qx = lastQuadCtrlX !== undefined ? 2 * cx - lastQuadCtrlX : cx;
+                const qy = lastQuadCtrlY !== undefined ? 2 * cy - lastQuadCtrlY : cy;
+                lastQuadCtrlX = qx;
+                lastQuadCtrlY = qy;
+                segCtrl = applyMat(mat, qx, qy);
+                pts.push(segCtrl);
+            } else {
+                if (upper === 'L') segKind = 'L';
+                lastQuadCtrlX = undefined;
+                lastQuadCtrlY = undefined;
+            }
             for (let k = 0; k < count - 2; k += 2) pts.push(applyMat(mat, rel ? cx + args[k]! : args[k]!, rel ? cy + args[k + 1]! : args[k + 1]!));
             cx = rel ? cx + args[count - 2]! : args[count - 2]!;
             cy = rel ? cy + args[count - 1]! : args[count - 1]!;
@@ -846,11 +1006,14 @@ function parseSvgPathBounds(d: string, mat: Readonly<SvgMatrix>, maxCmds: number
         const pt = applyMat(mat, cx, cy);
         pts.push(pt);
         if (upper !== 'Z') pushAnchor(pt);
+        if (segKind) {
+            segments.push({ Kind: segKind, From: fromPt, To: pt, ...(segCtrl ? { Ctrl: segCtrl } : {}) });
+        }
     }
     if (pts.length === 0 || anchorPoints.length === 0) return null;
     return {
         Rect: rectFromPts(pts), Start: anchorPoints[0]!, End: anchorPoints[anchorPoints.length - 1]!,
-        AnchorPoints: anchorPoints, Closed: closed, HasCubicCurve: hasCubicCurve, HasQuadCurve: hasQuadCurve, HasArc: hasArc,
+        AnchorPoints: anchorPoints, Segments: segments, Closed: closed, HasCubicCurve: hasCubicCurve, HasQuadCurve: hasQuadCurve, HasArc: hasArc,
     };
 }
 

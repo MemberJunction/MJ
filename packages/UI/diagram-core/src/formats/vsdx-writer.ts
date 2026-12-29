@@ -8,10 +8,11 @@ import type {
     DiagramGroup, DiagramLayer, DiagramMarkerKind, DiagramNode, DiagramPage, DiagramPort, DiagramShapeKind,
 } from '../types.js';
 import {
-    CollectUnemittedAnnotationFieldLosses, CollectUnemittedDocumentAndPageFieldLosses,
-    CollectUnemittedEdgeFieldLosses, CollectUnemittedGroupFieldLosses, CollectUnemittedNodeFieldLosses,
-    CollectUnemittedPortFieldLosses, EnforceStrictExport, EscapeFormatXml, EscapeFormatXmlAttribute,
-    FailFormat, ResolveConcreteColorOrFallback, ResolveConcreteExportTheme, ResolveExportFileStem,
+    AssertProjectedImportNativeTokenBudget, CollectUnemittedAnnotationFieldLosses,
+    CollectUnemittedDocumentAndPageFieldLosses, CollectUnemittedEdgeFieldLosses,
+    CollectUnemittedGroupFieldLosses, CollectUnemittedNodeFieldLosses, CollectUnemittedPortFieldLosses,
+    EnforceStrictExport, EscapeFormatXml, EscapeFormatXmlAttribute, FailFormat,
+    ResolveConcreteColorOrFallback, ResolveConcreteExportTheme, ResolveExportFileStem,
     type DiagramExportOptions, type DiagramExportResult, type DiagramFormatDiagnostic,
 } from './contract.js';
 import { DEFAULT_DIAGRAM_FORMAT_LIMITS, ResolveDiagramFormatLimits } from './limits.js';
@@ -53,6 +54,7 @@ export function ExportVsdxDiagram(doc: DiagramDocument, options: DiagramExportOp
     const limits = ResolveDiagramFormatLimits(options.Limits, DEFAULT_DIAGRAM_FORMAT_LIMITS);
     const normalized = NormalizeDiagramDocument(doc, { wire: true });
     const totalElements =
+        (normalized.Pages?.length ?? 0) +
         (normalized.Layers?.length ?? 0) +
         normalized.Groups.length +
         normalized.Nodes.length +
@@ -61,6 +63,26 @@ export function ExportVsdxDiagram(doc: DiagramDocument, options: DiagramExportOp
     if (totalElements > limits.MaxImportedElements) {
         FailFormat('ELEMENT_LIMIT_EXCEEDED', `Diagram element count (${totalElements}) exceeds maximum limit (${limits.MaxImportedElements}).`, 'vsdx');
     }
+    AssertProjectedImportNativeTokenBudget('vsdx', limits, {
+        PagesCount: normalized.Pages?.length ?? 0,
+        LayersCount: normalized.Layers?.length ?? 0,
+        Nodes: normalized.Nodes,
+        Groups: normalized.Groups,
+        Edges: normalized.Edges,
+        Annotations: normalized.Annotations ?? [],
+        NodeAlwaysHasAccent: true,
+        GroupAlwaysHasAccent: true,
+        PreserveNodeGroupId: true,
+        PreserveNodeSubtitle: false,
+        PreserveNodeTargetPageId: false,
+        PreserveGroupParentId: true,
+        PreservePageSize: true,
+        AnnotationsBecomeNodes: true,
+        EdgeAlwaysHasRouting: false,
+        EdgeAlwaysHasLineStyle: true,
+        EdgeAlwaysHasColor: true,
+        EdgeAlwaysHasStrokeWidth: false,
+    });
     const theme = ResolveConcreteExportTheme(normalized.Theme?.Tokens, options.Theme);
     const losses: DiagramFormatDiagnostic[] = [];
     if (normalized.SemanticModel) losses.push({ Code: 'VSDX_SEMANTIC_MODEL_FLATTENED', Message: `Semantic model '${normalized.SemanticModel.Kind}' was exported as standard drawing geometry.` });

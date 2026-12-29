@@ -1006,4 +1006,42 @@ describe('PR1-S12: Compressed and plain mxGraph (.drawio) codec', () => {
         expect(zeroRe.Document.Nodes[0]?.Size).toEqual({ Width: 20, Height: 20 });
         expect(zeroRe.Warnings.some((w) => w.Code === 'DRAWIO_SIZE_ADJUSTED')).toBe(true);
     });
+
+    it('Cycle 10 F-5: enforces draw.io importer cell-count and re-import native token budgets during export', () => {
+        const makeBulkDrawioDoc = (count: number): DiagramDocument => ({
+            SchemaVersion: DIAGRAM_SCHEMA_VERSION,
+            ID: 'icf-drawio-budget',
+            Title: 'ICF Drawio Budget',
+            Pages: [{ ID: 'p1', Name: 'Page 1', Order: 0 }],
+            Layers: [{ ID: 'l1', PageID: 'p1', Name: 'Layer 1', Order: 0, Visible: true, Locked: false }],
+            Groups: [],
+            Nodes: Array.from({ length: count }, (_, i) => ({
+                ID: `n${i}`, PageID: 'p1', LayerID: 'l1', Kind: 'process' as const, Label: `N${i}`,
+                Position: { X: (i % 100) * 120, Y: Math.floor(i / 100) * 80 },
+                Size: { Width: 100, Height: 50 }, Ports: [],
+            })),
+            Edges: [],
+        });
+
+        // 9,695 minimal nodes fit within re-import native JSON token budget and round-trip cleanly
+        const okOut = ExportDrawioDiagram(makeBulkDrawioDoc(9_695), { Format: 'drawio', Strict: true });
+        expect(ImportDrawioDiagram(okOut.Bytes).Document.Nodes).toHaveLength(9_695);
+
+        // 9,696 minimal nodes exceed re-import native JSON token budget (320,000) and fail at export
+        let tokenErr: unknown;
+        try { ExportDrawioDiagram(makeBulkDrawioDoc(9_696), { Format: 'drawio', Strict: true }); } catch (e) { tokenErr = e; }
+        expect((tokenErr as { name?: string }).name).toBe('DiagramFormatError');
+        expect((tokenErr as { Code?: string }).Code).toBe('JSON_TOKEN_LIMIT_EXCEEDED');
+        expect((tokenErr as { Format?: string }).Format).toBe('drawio');
+
+        // 10,000 minimal nodes exceed MaxImportedElements once root + layer mxCells are counted
+        let elemErr: unknown;
+        try { ExportDrawioDiagram(makeBulkDrawioDoc(10_000), { Format: 'drawio' }); } catch (e) { elemErr = e; }
+        expect((elemErr as { name?: string }).name).toBe('DiagramFormatError');
+        expect((elemErr as { Code?: string }).Code).toBe('ELEMENT_LIMIT_EXCEEDED');
+        expect((elemErr as { Format?: string }).Format).toBe('drawio');
+
+        // Lowered MaxImportedElements also accounts for root + layer cells (10 nodes + 2 structural cells = 12 > 10)
+        expect(() => ExportDrawioDiagram(makeBulkDrawioDoc(10), { Format: 'drawio', Limits: { MaxImportedElements: 10 } })).toThrow(/ELEMENT_LIMIT_EXCEEDED/);
+    });
 });

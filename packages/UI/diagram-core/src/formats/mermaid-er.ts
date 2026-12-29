@@ -25,6 +25,14 @@ const CARD_TOKENS: Record<string, DiagramCardinality> = {
     '|o': 'zero-or-one', 'o|': 'zero-or-one', '||': 'one',
     '}o': 'zero-or-many', 'o{': 'zero-or-many', '}|': 'one-or-many', '|{': 'one-or-many',
 };
+const ER_WORD_CARD_TOKENS: Readonly<Record<string, DiagramCardinality>> = Object.freeze({
+    'zero or one': 'zero-or-one', 'one or zero': 'zero-or-one', '0 or 1': 'zero-or-one',
+    '1 or 0': 'zero-or-one', optional: 'zero-or-one', '0..1': 'zero-or-one',
+    'only one': 'one', one: 'one', '1': 'one',
+    'zero or more': 'zero-or-many', 'zero or many': 'zero-or-many', 'many(0)': 'zero-or-many',
+    '0+': 'zero-or-many', many: 'zero-or-many',
+    'one or more': 'one-or-many', 'one or many': 'one-or-many', 'many(1)': 'one-or-many', '1+': 'one-or-many',
+});
 const LEFT_CARD_OUT: Record<DiagramCardinality, string> = { 'zero-or-one': '|o', one: '||', 'zero-or-many': '}o', 'one-or-many': '}|' };
 const RIGHT_CARD_OUT: Record<DiagramCardinality, string> = { 'zero-or-one': 'o|', one: '||', 'zero-or-many': 'o{', 'one-or-many': '|{' };
 
@@ -132,18 +140,36 @@ export function ParseMermaidErLines(
     return { Document: NormalizeImportedDocument(rawDoc, 'mermaid', fileName), Format: 'mermaid', Warnings: warnings, Losses: losses };
 }
 
+function readErEntityToken(raw: string, start: number): { Name: string; NextIndex: number } | null {
+    let pos = start;
+    while (pos < raw.length && (raw[pos] === ' ' || raw[pos] === '\t')) pos++;
+    if (pos >= raw.length) return null;
+    if (raw[pos] === '"') {
+        const close = raw.indexOf('"', pos + 1);
+        if (close <= pos + 1) return null;
+        const name = UnescapeMermaidLabel(raw.slice(pos + 1, close));
+        return name ? { Name: name, NextIndex: close + 1 } : null;
+    }
+    let end = pos;
+    while (end < raw.length && !/[\s[\]"{}:]/.test(raw[end]!)) end++;
+    if (end === pos) return null;
+    return { Name: raw.slice(pos, end), NextIndex: end };
+}
+
 function parseErEntityHeader(raw: string): { ID: string; Label?: string } | null {
     const trimmed = raw.trim();
     if (!trimmed) return null;
-    const bIdx = trimmed.indexOf('[');
-    if (bIdx > 0 && trimmed.endsWith(']')) {
-        const id = trimmed.slice(0, bIdx).trim();
-        if (!id || /\s/.test(id)) return null;
-        let lbl = trimmed.slice(bIdx + 1, -1).trim();
+    const tok = readErEntityToken(trimmed, 0);
+    if (!tok) return null;
+    let pos = tok.NextIndex;
+    while (pos < trimmed.length && (trimmed[pos] === ' ' || trimmed[pos] === '\t')) pos++;
+    if (pos === trimmed.length) return { ID: tok.Name };
+    if (trimmed[pos] === '[' && trimmed.endsWith(']')) {
+        let lbl = trimmed.slice(pos + 1, -1).trim();
         if (lbl.startsWith('"') && lbl.endsWith('"') && lbl.length >= 2) lbl = lbl.slice(1, -1);
-        return { ID: id, Label: UnescapeMermaidLabel(lbl) };
+        return { ID: tok.Name, Label: UnescapeMermaidLabel(lbl) };
     }
-    return /\s/.test(trimmed) ? null : { ID: trimmed };
+    return null;
 }
 
 function parseErAttributeLine(
@@ -187,19 +213,82 @@ function parseErAttributeLine(
     return { Name: attrName, Type: attrType, ...(keys.includes('PK') ? { PK: true } : {}), ...(keys.includes('FK') ? { FK: true } : {}) };
 }
 
+function findUnquotedErColon(text: string): number {
+    let inQ = false;
+    for (let i = 0; i < text.length; i++) {
+        const ch = text[i]!;
+        if (ch === '"') { inQ = !inQ; continue; }
+        if (!inQ && ch === ':') return i;
+    }
+    return -1;
+}
+
+function parseExactErEntityName(raw: string): string | null {
+    const trimmed = raw.trim();
+    const tok = readErEntityToken(trimmed, 0);
+    return tok && tok.NextIndex === trimmed.length ? tok.Name : null;
+}
+
+function readTrailingErEntityToken(raw: string): { Name: string; StartIndex: number } | null {
+    let end = raw.length;
+    while (end > 0 && (raw[end - 1] === ' ' || raw[end - 1] === '\t')) end--;
+    if (end === 0) return null;
+    if (raw[end - 1] === '"') {
+        const open = raw.lastIndexOf('"', end - 2);
+        if (open < 0 || open + 1 >= end - 1) return null;
+        const name = UnescapeMermaidLabel(raw.slice(open + 1, end - 1));
+        return name ? { Name: name, StartIndex: open } : null;
+    }
+    let start = end;
+    while (start > 0 && !/[\s[\]"{}:]/.test(raw[start - 1]!)) start--;
+    return start < end ? { Name: raw.slice(start, end), StartIndex: start } : null;
+}
+
 function parseErRelationshipLine(text: string): { Left: string; Right: string; SourceCard: DiagramCardinality; TargetCard: DiagramCardinality; NonIdentifying: boolean; Label?: string } | null {
-    const colon = text.indexOf(':');
+    const colon = findUnquotedErColon(text);
     const head = (colon >= 0 ? text.slice(0, colon) : text).trim();
     let label = colon >= 0 ? text.slice(colon + 1).trim() : '';
     if (label.startsWith('"') && label.endsWith('"') && label.length >= 2) label = label.slice(1, -1);
-    const parts = head.split(/\s+/);
-    if (parts.length !== 3 || parts[1]!.length !== 6) return null;
-    const [left, conn, right] = parts as [string, string, string];
-    if (/[\[\]"{}]/.test(left) || /[\[\]"{}]/.test(right)) return null;
-    const lineTok = conn.slice(2, 4);
-    const srcCard = CARD_TOKENS[conn.slice(0, 2)], tgtCard = CARD_TOKENS[conn.slice(4, 6)];
-    if ((lineTok !== '--' && lineTok !== '..') || !srcCard || !tgtCard) return null;
-    return { Left: left, Right: right, SourceCard: srcCard, TargetCard: tgtCard, NonIdentifying: lineTok === '..', Label: UnescapeMermaidLabel(label) || undefined };
+    const parsedLabel = UnescapeMermaidLabel(label) || undefined;
+
+    // 1. Scan for symbolic 6-char ER operators (`||--o{`, `}o..||`, etc.) with or without surrounding spaces.
+    let inQ = false;
+    for (let mid = 0; mid <= head.length - 4; mid++) {
+        const ch = head[mid]!;
+        if (ch === '"') { inQ = !inQ; continue; }
+        if (inQ || mid < 2) continue;
+        const isSolid = ch === '-' && head[mid + 1] === '-';
+        const isDashed = ch === '.' && head[mid + 1] === '.';
+        if (!isSolid && !isDashed) continue;
+        const srcCard = CARD_TOKENS[head.slice(mid - 2, mid)];
+        const tgtCard = CARD_TOKENS[head.slice(mid + 2, mid + 4)];
+        if (!srcCard || !tgtCard) continue;
+        const leftName = parseExactErEntityName(head.slice(0, mid - 2));
+        const rightName = parseExactErEntityName(head.slice(mid + 4));
+        if (leftName && rightName) {
+            return { Left: leftName, Right: rightName, SourceCard: srcCard, TargetCard: tgtCard, NonIdentifying: isDashed, Label: parsedLabel };
+        }
+    }
+
+    // 2. Scan for Mermaid 11 word-based ER operators (`one to many`, `only one optionally to zero or more`, etc.).
+    const leftTok = readErEntityToken(head, 0);
+    const rightTok = readTrailingErEntityToken(head);
+    if (!leftTok || !rightTok || leftTok.NextIndex >= rightTok.StartIndex) return null;
+    if (!/\s/.test(head[leftTok.NextIndex] ?? '') || !/\s/.test(head[rightTok.StartIndex - 1] ?? '')) return null;
+    const midPhrase = head.slice(leftTok.NextIndex, rightTok.StartIndex).trim().toLowerCase().replace(/\s+/g, ' ');
+    let connIdx = midPhrase.indexOf(' optionally to ');
+    let connLen = ' optionally to '.length;
+    let nonIdentifying = true;
+    if (connIdx < 0) {
+        connIdx = midPhrase.indexOf(' to ');
+        connLen = ' to '.length;
+        nonIdentifying = false;
+    }
+    if (connIdx <= 0) return null;
+    const leftCard = ER_WORD_CARD_TOKENS[midPhrase.slice(0, connIdx).trim()];
+    const rightCard = ER_WORD_CARD_TOKENS[midPhrase.slice(connIdx + connLen).trim()];
+    if (!leftCard || !rightCard) return null;
+    return { Left: leftTok.Name, Right: rightTok.Name, SourceCard: leftCard, TargetCard: rightCard, NonIdentifying: nonIdentifying, Label: parsedLabel };
 }
 
 export function ExportMermaidErDiagram(doc: DiagramDocument, options: DiagramExportOptions): DiagramExportResult {
@@ -276,7 +365,7 @@ export function ExportMermaidErDiagram(doc: DiagramDocument, options: DiagramExp
     return EnforceStrictExport(
         {
             Format: 'mermaid', MimeType: 'text/vnd.mermaid', FileName: fileName,
-            Bytes: EncodeDiagramUtf8(lines.join('\n')), Warnings: [], Losses: losses,
+            Bytes: EncodeDiagramUtf8(lines.join('\n')), Warnings: scope.Warnings, Losses: losses,
         },
         options,
     );

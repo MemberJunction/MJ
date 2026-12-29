@@ -85,6 +85,7 @@ export function ParseMermaidClassLines(
     const counter = { Count: 0 };
     let direction: DiagramLayoutDirection = 'vertical';
     let currentClassId: string | null = null;
+    const namespaceStack: string[] = [];
 
     const ensureClass = (rawId: string, label: string | undefined, line: MermaidSourceLine): DiagramNode => {
         AssertSafeFormatIdentifier(rawId, 'mermaid', { File: fileName, Line: line.Line, Column: line.Column }, 'MERMAID_FORBIDDEN_IDENTIFIER');
@@ -111,8 +112,53 @@ export function ParseMermaidClassLines(
             applyClassBodyItem(currentClassId, text, loc, classes, losses);
             continue;
         }
-        if (text.toLowerCase().startsWith('direction ') || text.toLowerCase().startsWith('direction\t')) {
+        if (text === '}') {
+            if (namespaceStack.length === 0) FailFormat('MERMAID_UNMATCHED_CLOSE_BRACE', 'Unexpected "}" outside class or namespace block.', 'mermaid', loc);
+            namespaceStack.pop();
+            continue;
+        }
+        const lower = text.toLowerCase();
+        if (lower.startsWith('direction ') || lower.startsWith('direction\t')) {
             direction = ResolveMermaidDirectionToken(text.slice('direction'.length), 'Class diagram', loc, losses, 'vertical');
+            continue;
+        }
+        if (lower.startsWith('namespace ') || lower.startsWith('namespace\t')) {
+            const ns = parseClassNamespaceHeader(text.slice('namespace'.length).trim(), loc);
+            losses.push({
+                Code: 'MERMAID_CLASS_NAMESPACE_FLATTENED',
+                Message: `Class namespace '${ns.Name}' cannot be stored in the class semantic model and was flattened.`,
+                Location: loc,
+            });
+            if (ns.OpensBlock) {
+                if (namespaceStack.length >= limits.MermaidMaxNestingDepth) {
+                    FailFormat('MERMAID_NESTING_LIMIT_EXCEEDED', `Class namespace nesting exceeded limit (${limits.MermaidMaxNestingDepth}).`, 'mermaid', loc);
+                }
+                namespaceStack.push(ns.Name);
+            } else if (ns.InlineBody) {
+                for (const item of splitInlineClassBody(ns.InlineBody)) {
+                    if (item === 'class' || item.startsWith('class ') || item.startsWith('class\t')) {
+                        const parsed = parseClassHeader(item.slice(5).trim(), loc);
+                        const node = ensureClass(parsed.ID, parsed.Label, line);
+                        emitClassHeaderLosses(parsed, node.ID, loc, losses);
+                        if (parsed.InlineBody !== undefined) {
+                            for (const memberItem of splitInlineClassBody(parsed.InlineBody)) {
+                                applyClassBodyItem(node.ID, memberItem, loc, classes, losses);
+                            }
+                        }
+                    } else {
+                        FailFormat('MERMAID_CLASS_SYNTAX_ERROR', `Unsupported inline namespace item '${item}' on line ${line.Line}.`, 'mermaid', loc);
+                    }
+                }
+            }
+            continue;
+        }
+        if (lower.startsWith('note ') || lower.startsWith('note\t')) {
+            validateClassNoteStatement(text.slice(4).trim(), loc);
+            losses.push({
+                Code: 'MERMAID_CLASS_NOTE_OMITTED',
+                Message: `Class diagram note on line ${line.Line} cannot be represented in the class semantic model and was omitted.`,
+                Location: loc,
+            });
             continue;
         }
         if (text.startsWith('<<')) {
@@ -121,29 +167,34 @@ export function ParseMermaidClassLines(
                 const stereo = text.slice(0, close + 2);
                 const targetName = text.slice(close + 2).trim();
                 const validTarget = targetName ? readClassIdentifier(targetName, 0) : null;
-                if (validTarget && validTarget.NextIndex === targetName.length) {
-                    const node = ensureClass(validTarget.Value, undefined, line);
-                    losses.push({
-                        Code: 'MERMAID_CLASS_STEREOTYPE_OMITTED',
-                        Message: `Class stereotype '${stereo}' on '${node.ID}' cannot be stored in the class semantic model and was omitted.`,
-                        ElementID: node.ID,
-                        Location: loc,
-                    });
-                    continue;
+                if (validTarget) {
+                    const gen = readOptionalClassGeneric(targetName, validTarget.NextIndex);
+                    const afterPos = gen ? gen.NextIndex : validTarget.NextIndex;
+                    if (afterPos === targetName.length) {
+                        const node = ensureClass(validTarget.Value, undefined, line);
+                        if (gen) {
+                            losses.push({
+                                Code: 'MERMAID_CLASS_GENERIC_FLATTENED',
+                                Message: `Generic type parameter '${gen.Generic}' on class '${node.ID}' cannot be stored in the class semantic model and was omitted.`,
+                                ElementID: node.ID,
+                                Location: loc,
+                            });
+                        }
+                        losses.push({
+                            Code: 'MERMAID_CLASS_STEREOTYPE_OMITTED',
+                            Message: `Class stereotype '${stereo}' on '${node.ID}' cannot be stored in the class semantic model and was omitted.`,
+                            ElementID: node.ID,
+                            Location: loc,
+                        });
+                        continue;
+                    }
                 }
             }
         }
         if (text === 'class' || text.startsWith('class ') || text.startsWith('class\t')) {
             const parsed = parseClassHeader(text.slice(5).trim(), loc);
             const node = ensureClass(parsed.ID, parsed.Label, line);
-            for (const styleName of parsed.Styles) {
-                losses.push({
-                    Code: 'MERMAID_CLASS_STYLE_OMITTED',
-                    Message: `Class style suffix ':::${styleName}' on '${node.ID}' cannot be represented and was omitted.`,
-                    ElementID: node.ID,
-                    Location: loc,
-                });
-            }
+            emitClassHeaderLosses(parsed, node.ID, loc, losses);
             if (parsed.InlineBody !== undefined) {
                 for (const item of splitInlineClassBody(parsed.InlineBody)) {
                     applyClassBodyItem(node.ID, item, loc, classes, losses);
@@ -156,6 +207,22 @@ export function ParseMermaidClassLines(
         const rel = parseClassRelationship(text);
         if (rel) {
             const left = ensureClass(rel.Left, undefined, line), right = ensureClass(rel.Right, undefined, line);
+            if (rel.LeftGeneric) {
+                losses.push({
+                    Code: 'MERMAID_CLASS_GENERIC_FLATTENED',
+                    Message: `Generic type parameter '${rel.LeftGeneric}' on class '${left.ID}' cannot be stored in the class semantic model and was omitted.`,
+                    ElementID: left.ID,
+                    Location: loc,
+                });
+            }
+            if (rel.RightGeneric) {
+                losses.push({
+                    Code: 'MERMAID_CLASS_GENERIC_FLATTENED',
+                    Message: `Generic type parameter '${rel.RightGeneric}' on class '${right.ID}' cannot be stored in the class semantic model and was omitted.`,
+                    ElementID: right.ID,
+                    Location: loc,
+                });
+            }
             BumpImportedElements(counter, limits, 'mermaid', loc);
             const rawSrcMult = rel.Reversed ? rel.RightMultiplicity : rel.LeftMultiplicity;
             const rawTgtMult = rel.Reversed ? rel.LeftMultiplicity : rel.RightMultiplicity;
@@ -184,16 +251,29 @@ export function ParseMermaidClassLines(
         if (colon > 0 && text[colon + 1] !== ':') {
             const left = text.slice(0, colon).trim();
             const validId = readClassIdentifier(left, 0);
-            if (validId && validId.NextIndex === left.length) {
-                const node = ensureClass(validId.Value, undefined, line);
-                const m = parseClassMemberLine(text.slice(colon + 1).trim());
-                if (m) classes[node.ID]!.push(m);
-                continue;
+            if (validId) {
+                const gen = readOptionalClassGeneric(left, validId.NextIndex);
+                const afterPos = gen ? gen.NextIndex : validId.NextIndex;
+                if (afterPos === left.length) {
+                    const node = ensureClass(validId.Value, undefined, line);
+                    if (gen) {
+                        losses.push({
+                            Code: 'MERMAID_CLASS_GENERIC_FLATTENED',
+                            Message: `Generic type parameter '${gen.Generic}' on class '${node.ID}' cannot be stored in the class semantic model and was omitted.`,
+                            ElementID: node.ID,
+                            Location: loc,
+                        });
+                    }
+                    const m = parseClassMemberLine(text.slice(colon + 1).trim());
+                    if (m) classes[node.ID]!.push(m);
+                    continue;
+                }
             }
         }
         FailFormat('MERMAID_CLASS_SYNTAX_ERROR', `Unrecognized classDiagram statement on line ${line.Line}.`, 'mermaid', loc);
     }
     if (currentClassId) FailFormat('MERMAID_UNCLOSED_CLASS', `Unclosed class block '${currentClassId}'.`, 'mermaid', { File: fileName });
+    if (namespaceStack.length > 0) FailFormat('MERMAID_UNCLOSED_NAMESPACE', `Unclosed namespace block '${namespaceStack[namespaceStack.length - 1]}'.`, 'mermaid', { File: fileName });
 
     const idAlloc = new FormatIdAllocator();
     for (const n of nodes) idAlloc.Reserve(n.ID);
@@ -235,10 +315,85 @@ export function ParseMermaidClassLines(
 
 interface ParsedClassHeader {
     ID: string;
+    Generic?: string;
     Label?: string;
     Styles: string[];
     OpensBlock: boolean;
     InlineBody?: string;
+}
+
+function emitClassHeaderLosses(
+    parsed: ParsedClassHeader,
+    nodeId: string,
+    loc: DiagramFormatLocation,
+    losses: DiagramFormatDiagnostic[],
+): void {
+    if (parsed.Generic) {
+        losses.push({
+            Code: 'MERMAID_CLASS_GENERIC_FLATTENED',
+            Message: `Generic type parameter '${parsed.Generic}' on class '${nodeId}' cannot be stored in the class semantic model and was omitted.`,
+            ElementID: nodeId,
+            Location: loc,
+        });
+    }
+    for (const styleName of parsed.Styles) {
+        losses.push({
+            Code: 'MERMAID_CLASS_STYLE_OMITTED',
+            Message: `Class style suffix ':::${styleName}' on '${nodeId}' cannot be represented and was omitted.`,
+            ElementID: nodeId,
+            Location: loc,
+        });
+    }
+}
+
+function parseClassNamespaceHeader(
+    raw: string,
+    loc: DiagramFormatLocation,
+): { Name: string; OpensBlock: boolean; InlineBody?: string } {
+    const braceIdx = raw.indexOf('{');
+    if (braceIdx <= 0) {
+        FailFormat('MERMAID_CLASS_SYNTAX_ERROR', `Expected '{' in namespace declaration 'namespace ${raw}'.`, 'mermaid', loc);
+    }
+    const name = raw.slice(0, braceIdx).trim();
+    if (!name || !/^[\p{L}_][\p{L}\p{N}_.-]*$/u.test(name)) {
+        FailFormat('MERMAID_INVALID_CLASS_ID', `Invalid namespace identifier '${name}'.`, 'mermaid', loc);
+    }
+    const afterBrace = raw.slice(braceIdx + 1).trim();
+    if (!afterBrace) return { Name: name, OpensBlock: true };
+    if (afterBrace.endsWith('}')) {
+        return { Name: name, OpensBlock: false, InlineBody: afterBrace.slice(0, -1).trim() };
+    }
+    FailFormat('MERMAID_CLASS_SYNTAX_ERROR', `Unexpected trailing text after '{' in namespace '${name}'.`, 'mermaid', loc);
+}
+
+function validateClassNoteStatement(rest: string, loc: DiagramFormatLocation): void {
+    let cursor = 0;
+    if (rest.toLowerCase().startsWith('for ') || rest.toLowerCase().startsWith('for\t')) {
+        cursor = skipClassSpaces(rest, 3);
+        const target = readClassIdentifier(rest, cursor);
+        if (!target) FailFormat('MERMAID_CLASS_SYNTAX_ERROR', `Expected class identifier after 'note for' in 'note ${rest}'.`, 'mermaid', loc);
+        cursor = target.NextIndex;
+        const gen = readOptionalClassGeneric(rest, cursor);
+        if (gen) cursor = gen.NextIndex;
+        cursor = skipClassSpaces(rest, cursor);
+    }
+    if (rest[cursor] !== '"') {
+        FailFormat('MERMAID_CLASS_SYNTAX_ERROR', `Expected quoted text in class note 'note ${rest}'.`, 'mermaid', loc);
+    }
+    const quoted = readClassQuoted(rest, cursor);
+    if (!quoted) {
+        FailFormat('MERMAID_UNTERMINATED_STRING', 'Unterminated quoted class note text.', 'mermaid', loc);
+    }
+    if (skipClassSpaces(rest, quoted.NextIndex) !== rest.length) {
+        FailFormat('MERMAID_CLASS_SYNTAX_ERROR', `Unexpected trailing text after class note 'note ${rest}'.`, 'mermaid', loc);
+    }
+}
+
+function readOptionalClassGeneric(text: string, pos: number): { Generic: string; NextIndex: number } | null {
+    if (text[pos] !== '~') return null;
+    const close = text.indexOf('~', pos + 1);
+    if (close <= pos + 1) return null;
+    return { Generic: text.slice(pos, close + 1), NextIndex: close + 1 };
 }
 
 function applyClassBodyItem(
@@ -296,6 +451,9 @@ function parseClassHeader(raw: string, loc: DiagramFormatLocation): ParsedClassH
     }
     AssertSafeFormatIdentifier(idMatch.Value, 'mermaid', loc, 'MERMAID_FORBIDDEN_IDENTIFIER');
     let pos = idMatch.NextIndex;
+    const genericMatch = readOptionalClassGeneric(raw, pos);
+    const generic = genericMatch?.Generic;
+    if (genericMatch) pos = genericMatch.NextIndex;
     let label: string | undefined;
     const styles: string[] = [];
 
@@ -330,19 +488,38 @@ function parseClassHeader(raw: string, loc: DiagramFormatLocation): ParsedClassH
 
     pos = skipClassSpaces(raw, pos);
     if (pos === raw.length) {
-        return { ID: idMatch.Value, ...(label !== undefined ? { Label: label } : {}), Styles: styles, OpensBlock: false };
+        return {
+            ID: idMatch.Value,
+            ...(generic ? { Generic: generic } : {}),
+            ...(label !== undefined ? { Label: label } : {}),
+            Styles: styles,
+            OpensBlock: false,
+        };
     }
     if (raw[pos] === '{') {
         const afterBrace = skipClassSpaces(raw, pos + 1);
         if (afterBrace === raw.length) {
-            return { ID: idMatch.Value, ...(label !== undefined ? { Label: label } : {}), Styles: styles, OpensBlock: true };
+            return {
+                ID: idMatch.Value,
+                ...(generic ? { Generic: generic } : {}),
+                ...(label !== undefined ? { Label: label } : {}),
+                Styles: styles,
+                OpensBlock: true,
+            };
         }
         if (raw.endsWith('}')) {
             const inlineBody = raw.slice(afterBrace, -1).trim();
             if (inlineBody.includes('{') || inlineBody.includes('}')) {
                 FailFormat('MERMAID_CLASS_SYNTAX_ERROR', `Nested or stray braces inside single-line class body '${raw}'.`, 'mermaid', loc);
             }
-            return { ID: idMatch.Value, ...(label !== undefined ? { Label: label } : {}), Styles: styles, OpensBlock: false, InlineBody: inlineBody };
+            return {
+                ID: idMatch.Value,
+                ...(generic ? { Generic: generic } : {}),
+                ...(label !== undefined ? { Label: label } : {}),
+                Styles: styles,
+                OpensBlock: false,
+                InlineBody: inlineBody,
+            };
         }
         FailFormat('MERMAID_CLASS_SYNTAX_ERROR', `Unexpected trailing text after '{' in class header '${raw}'.`, 'mermaid', loc);
     }
@@ -388,7 +565,9 @@ function parseClassMemberLine(raw: string): DiagramClassMember | null {
 
 interface ParsedClassRelation {
     Left: string;
+    LeftGeneric?: string;
     Right: string;
+    RightGeneric?: string;
     Kind: ClassRelationKind;
     Reversed: boolean;
     Dashed: boolean;
@@ -406,8 +585,12 @@ function parseClassRelationship(text: string): ParsedClassRelation | null {
     const leftId = readClassIdentifier(head, 0);
     if (!leftId) return null;
 
-    let pos = skipClassSpaces(head, leftId.NextIndex);
-    let hadBoundaryBeforeOp = pos > leftId.NextIndex;
+    let pos = leftId.NextIndex;
+    const leftGen = readOptionalClassGeneric(head, pos);
+    if (leftGen) pos = leftGen.NextIndex;
+    const afterLeftPos = pos;
+    pos = skipClassSpaces(head, pos);
+    let hadBoundaryBeforeOp = pos > afterLeftPos || Boolean(leftGen);
     let leftMultiplicity: string | undefined;
     if (head[pos] === '"') {
         const q = readClassQuoted(head, pos);
@@ -441,12 +624,17 @@ function parseClassRelationship(text: string): ParsedClassRelation | null {
 
     const rightId = readClassIdentifier(head, pos);
     if (!rightId) return null;
-    pos = skipClassSpaces(head, rightId.NextIndex);
+    pos = rightId.NextIndex;
+    const rightGen = readOptionalClassGeneric(head, pos);
+    if (rightGen) pos = rightGen.NextIndex;
+    pos = skipClassSpaces(head, pos);
     if (pos !== head.length) return null;
 
     return {
         Left: leftId.Value,
+        ...(leftGen ? { LeftGeneric: leftGen.Generic } : {}),
         Right: rightId.Value,
+        ...(rightGen ? { RightGeneric: rightGen.Generic } : {}),
         Kind: matchedOp.Kind,
         Reversed: matchedOp.Reversed,
         Dashed: matchedOp.Dashed,
@@ -458,24 +646,29 @@ function parseClassRelationship(text: string): ParsedClassRelation | null {
     };
 }
 
+function classIdCharLen(text: string, idx: number, allowDigit: boolean): number {
+    const cp = text.codePointAt(idx);
+    if (cp === undefined) return 0;
+    if ((cp >= 65 && cp <= 90) || (cp >= 97 && cp <= 122) || cp === 95 || (allowDigit && cp >= 48 && cp <= 57)) return 1;
+    if (cp < 128) return 0;
+    const ch = String.fromCodePoint(cp);
+    return (allowDigit ? /^[\p{L}\p{N}]$/u : /^[\p{L}]$/u).test(ch) ? ch.length : 0;
+}
+
 function readClassIdentifier(text: string, start: number): { Value: string; NextIndex: number } | null {
     if (start >= text.length) return null;
-    const first = text.charCodeAt(start);
-    const isStart = (first >= 65 && first <= 90) || (first >= 97 && first <= 122) || first === 95;
-    if (!isStart) return null;
-    let end = start + 1;
+    const firstLen = classIdCharLen(text, start, false);
+    if (firstLen === 0) return null;
+    let end = start + firstLen;
     while (end < text.length) {
-        const c = text.charCodeAt(end);
-        if ((c >= 65 && c <= 90) || (c >= 97 && c <= 122) || (c >= 48 && c <= 57) || c === 95) {
-            end++;
+        const len = classIdCharLen(text, end, true);
+        if (len > 0) {
+            end += len;
             continue;
         }
-        if (c === 45 && end + 1 < text.length) {
-            const next = text.charCodeAt(end + 1);
-            if ((next >= 65 && next <= 90) || (next >= 97 && next <= 122) || (next >= 48 && next <= 57) || next === 95) {
-                end++;
-                continue;
-            }
+        if (text.charCodeAt(end) === 45 && end + 1 < text.length && classIdCharLen(text, end + 1, true) > 0) {
+            end++;
+            continue;
         }
         break;
     }
@@ -624,7 +817,7 @@ export function ExportMermaidClassDiagram(doc: DiagramDocument, options: Diagram
     return EnforceStrictExport(
         {
             Format: 'mermaid', MimeType: 'text/vnd.mermaid', FileName: fileName,
-            Bytes: EncodeDiagramUtf8(lines.join('\n')), Warnings: [], Losses: losses,
+            Bytes: EncodeDiagramUtf8(lines.join('\n')), Warnings: scope.Warnings, Losses: losses,
         },
         options,
     );

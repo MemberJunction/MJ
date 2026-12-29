@@ -27,9 +27,10 @@ const DEFAULT_NODE_H = 68; // Default height (px) for imported Mermaid flowchart
 const MAX_SUBGRAPH_EDGE_LOSSES = 250; // Cap per-import distinct subgraph-edge omission diagnostics to bound diagnostic memory
 
 interface ParsedEndpoint { ID: string; Label?: string; Kind?: DiagramShapeKind; }
-interface ParsedConnector { LineStyle: DiagramEdgeLineStyle; StartMarker: DiagramMarkerKind; EndMarker: DiagramMarkerKind; Label?: string; NextIndex: number; }
+interface ParsedConnector { LineStyle: DiagramEdgeLineStyle; StartMarker: DiagramMarkerKind; EndMarker: DiagramMarkerKind; Label?: string; Invisible?: boolean; NextIndex: number; }
 
 const SHAPE_DELIMS: ReadonlyArray<{ Open: string; Close: string; Kind: DiagramShapeKind }> = [
+    { Open: '(((', Close: ')))', Kind: 'start-end' },
     { Open: '([', Close: '])', Kind: 'start-end' }, { Open: '[(', Close: ')]', Kind: 'database' },
     { Open: '[[', Close: ']]', Kind: 'subprocess' }, { Open: '((', Close: '))', Kind: 'start-end' },
     { Open: '[/', Close: '/]', Kind: 'data' }, { Open: '[\\', Close: '\\]', Kind: 'manual-operation' },
@@ -199,6 +200,13 @@ export function ParseMermaidFlowchartLines(
                 }
                 return;
             }
+            if (conn.Invisible) {
+                losses.push({
+                    Code: 'MERMAID_INVISIBLE_LINK_FLATTENED',
+                    Message: `Invisible flowchart link '~~~' between '${src.ID}' and '${tgt.ID}' was flattened to an undirected dotted edge.`,
+                    Location: loc,
+                });
+            }
             pendingEdges.push({ SourceNodeID: src.ID, TargetNodeID: tgt.ID, Conn: conn });
         });
     }
@@ -300,14 +308,23 @@ function readNodeGroup(
     return { Endpoints: endpoints, NextIndex: cursor };
 }
 
+function flowIdCharLen(text: string, idx: number): number {
+    const cp = text.codePointAt(idx);
+    if (cp === undefined) return 0;
+    if ((cp >= 65 && cp <= 90) || (cp >= 97 && cp <= 122) || (cp >= 48 && cp <= 57) || cp === 95) return 1;
+    if (cp < 128) return 0;
+    const ch = String.fromCodePoint(cp);
+    return /^[\p{L}\p{N}]$/u.test(ch) ? ch.length : 0;
+}
+
 function readNodeSpec(text: string, start: number, stmt: MermaidSourceLine, fileName?: string): { Endpoint: ParsedEndpoint; NextIndex: number } | null {
     const i = skipSpaces(text, start);
     let end = i;
     while (end < text.length) {
-        const ch = text[end]!;
-        if (/[a-zA-Z0-9_]/.test(ch)) { end++; continue; }
+        const len = flowIdCharLen(text, end);
+        if (len > 0) { end += len; continue; }
         // Allow single '-' inside an identifier only when followed by an ID character (never starting a connector like '--' or '-.')
-        if (ch === '-' && end > i && end + 1 < text.length && /[a-zA-Z0-9_]/.test(text[end + 1]!)) {
+        if (text[end] === '-' && end > i && end + 1 < text.length && flowIdCharLen(text, end + 1) > 0) {
             end++;
             continue;
         }
@@ -318,7 +335,7 @@ function readNodeSpec(text: string, start: number, stmt: MermaidSourceLine, file
     let endpoint: ParsedEndpoint = { ID: id };
     let nextIdx = end;
     const nextCh = text[end];
-    if (nextCh && !' \t-=<.&:'.includes(nextCh)) {
+    if (nextCh && !' \t-=<.&:~'.includes(nextCh)) {
         for (const spec of SHAPE_DELIMS) {
             if (!text.startsWith(spec.Open, end)) continue;
             let p = end + spec.Open.length, inQ = false;
@@ -343,9 +360,9 @@ function readNodeSpec(text: string, start: number, stmt: MermaidSourceLine, file
     while (text.startsWith(':::', nextIdx)) {
         let clsEnd = nextIdx + 3;
         while (clsEnd < text.length) {
-            const ch = text[clsEnd]!;
-            if (/[a-zA-Z0-9_]/.test(ch)) { clsEnd++; continue; }
-            if (ch === '-' && clsEnd > nextIdx + 3 && clsEnd + 1 < text.length && /[a-zA-Z0-9_]/.test(text[clsEnd + 1]!)) {
+            const len = flowIdCharLen(text, clsEnd);
+            if (len > 0) { clsEnd += len; continue; }
+            if (text[clsEnd] === '-' && clsEnd > nextIdx + 3 && clsEnd + 1 < text.length && flowIdCharLen(text, clsEnd + 1) > 0) {
                 clsEnd++;
                 continue;
             }
@@ -371,6 +388,7 @@ function readFlowConnector(text: string, start: number, stmt: MermaidSourceLine,
             LineStyle: direct.LineStyle,
             StartMarker: direct.StartMarker,
             EndMarker: direct.EndMarker,
+            ...(direct.Invisible ? { Invisible: true } : {}),
             ...(pipeLabel.Label !== undefined ? { Label: pipeLabel.Label } : {}),
             NextIndex: pipeLabel.NextIndex,
         };
@@ -431,6 +449,9 @@ function scanDirectFlowConnector(text: string, start: number): Omit<ParsedConnec
         while (p < text.length && text[p] === '=') { eqs++; p++; }
         lineStyle = 'solid';
         plainAllowed = eqs >= 3 || startMarker !== 'none';
+    } else if (startMarker === 'none' && bodyCh === '~' && text[p + 1] === '~' && text[p + 2] === '~') {
+        while (p < text.length && text[p] === '~') p++;
+        return { LineStyle: 'dotted', StartMarker: 'none', EndMarker: 'none', Invisible: true, NextIndex: p };
     } else {
         return null;
     }
@@ -558,7 +579,7 @@ export function ExportMermaidFlowchart(doc: DiagramDocument, options: DiagramExp
     return EnforceStrictExport(
         {
             Format: 'mermaid', MimeType: 'text/vnd.mermaid', FileName: fileName,
-            Bytes: EncodeDiagramUtf8(lines.join('\n')), Warnings: [], Losses: losses,
+            Bytes: EncodeDiagramUtf8(lines.join('\n')), Warnings: scope.Warnings, Losses: losses,
         },
         options,
     );

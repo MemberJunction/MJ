@@ -1064,4 +1064,59 @@ describe('PR1-S14: ReDoS-safe Mermaid lexer, flowchart, and state dialects', () 
             expect(startEntry?.ParentID).toBe('a');
         }
     });
+
+    it('Cycle 10 F-4 & F-6: imports extended valid Mermaid 11 flowchart/state constructs verified against real parser and emits MERMAID_LAYOUT_NOT_PRESERVED warning on export', async () => {
+        const mermaid = await loadRealMermaidParser();
+
+        // F-4 Flowchart: '~~~' invisible link, '(((x)))' double-circle shape, and non-ASCII node IDs ('Étape', 'Café')
+        const flowSrc = `flowchart LR
+    Étape(((Double Circle))) ~~~ Fin[Done]
+    Étape --> Café["Café & Thé"]`;
+        await expect(mermaid.parse(flowSrc)).resolves.toBeTruthy();
+        const flowRes = ImportMermaidFlowchart(flowSrc, { FileName: 'flow-f4.mmd' });
+        expect(flowRes.Document.Nodes.find((n) => n.ID === 'Étape')).toMatchObject({ Kind: 'start-end', Label: 'Double Circle' });
+        expect(flowRes.Document.Nodes.find((n) => n.ID === 'Café')?.Label).toBe('Café & Thé');
+        expect(flowRes.Document.Edges).toHaveLength(2);
+        expect(flowRes.Losses.some((l) => l.Code === 'MERMAID_INVISIBLE_LINK_FLATTENED' && l.Location?.Line === 2)).toBe(true);
+
+        // F-4 State: bare state 'Still', composite listing bare state, 'state A : desc', and classDef/class lines
+        const stateSrc = `stateDiagram-v2
+    Still
+    state Active {
+        Running
+    }
+    state A : desc
+    classDef bad fill:#f00
+    class A bad`;
+        await expect(mermaid.parse(stateSrc)).resolves.toBeTruthy();
+        const stateRes = ImportMermaidStateDiagram(stateSrc, { FileName: 'state-f4.mmd' });
+        expect(stateRes.Document.Nodes.some((n) => n.ID === 'Still')).toBe(true);
+        expect(stateRes.Document.Nodes.find((n) => n.ID === 'A')?.Label).toBe('desc');
+        if (stateRes.Document.SemanticModel?.Kind === 'state') {
+            expect(stateRes.Document.SemanticModel.States['Running']?.ParentID).toBe('Active');
+        }
+        expect(stateRes.Losses.filter((l) => l.Code === 'MERMAID_STATE_STYLE_OMITTED' && typeof l.Location?.Line === 'number')).toHaveLength(2);
+
+        // F-6: Flowchart and State exports emit MERMAID_LAYOUT_NOT_PRESERVED warning while Strict:true allows Mermaid automatic layout
+        const customLayoutFlow: DiagramDocument = {
+            SchemaVersion: DIAGRAM_SCHEMA_VERSION,
+            ID: 'icf-f6-flow',
+            Title: 'ICF Layout Warning',
+            Pages: [{ ID: 'p1', Name: 'P1', Order: 0 }],
+            Layers: [{ ID: 'l1', PageID: 'p1', Name: 'L1', Order: 0, Visible: true, Locked: false }],
+            Groups: [],
+            Nodes: [
+                { ID: 'a', PageID: 'p1', LayerID: 'l1', ZIndex: 5, Kind: 'process', Label: 'A', Position: { X: 900, Y: 700 }, Size: { Width: 160, Height: 60 }, Ports: [] },
+                { ID: 'b', PageID: 'p1', LayerID: 'l1', ZIndex: 1, Kind: 'process', Label: 'B', Position: { X: 100, Y: 50 }, Size: { Width: 160, Height: 60 }, Ports: [] },
+            ],
+            Edges: [],
+        };
+        const flowOut = ExportMermaidFlowchart(customLayoutFlow, { Format: 'mermaid', Strict: true });
+        expect(flowOut.Losses).toHaveLength(0);
+        expect(flowOut.Warnings.filter((w) => w.Code === 'MERMAID_LAYOUT_NOT_PRESERVED')).toHaveLength(1);
+
+        const stateOut = ExportMermaidStateDiagram(customLayoutFlow, { Format: 'mermaid', Strict: true });
+        expect(stateOut.Losses).toHaveLength(0);
+        expect(stateOut.Warnings.filter((w) => w.Code === 'MERMAID_LAYOUT_NOT_PRESERVED')).toHaveLength(1);
+    });
 });

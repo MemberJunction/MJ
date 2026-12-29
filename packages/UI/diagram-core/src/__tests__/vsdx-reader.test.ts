@@ -1326,4 +1326,127 @@ describe('PR1-S10: OPC .vsdx drawing reader', () => {
         expect(e13.EndMarker).toBe('arrow');
         expect(res.Losses.some((l) => l.Code === 'VSDX_UNSUPPORTED_ARROW' && l.ElementID === e13.ID && l.Message.includes('EndArrow') && l.Message.includes('42'))).toBe(true);
     });
+
+    it('Cycle 10 F-2 & F-3: skips Del="1" master/top-level shapes before counting and reports VSDX_GROUP_MEMBER_LAYER_LOST with visibility changes in both directions', () => {
+        const archive = createTestArchivePort();
+        const NS = 'http://schemas.microsoft.com/office/visio/2012/main';
+        const R = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
+        const CT = 'http://schemas.openxmlformats.org/package/2006/content-types';
+        const RELS = 'http://schemas.openxmlformats.org/package/2006/relationships';
+
+        // F-2: Master group with two master children (6='Kept', 7='Removed'); instance marks MasterShape="7" with Del="1",
+        // plus a deleted top-level shape and a deleted top-level group containing children.
+        const delZip = archive.WriteZip([
+            { Name: '[Content_Types].xml', Data: EncodeDiagramUtf8(`<Types xmlns="${CT}"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/></Types>`) },
+            { Name: '_rels/.rels', Data: EncodeDiagramUtf8(`<Relationships xmlns="${RELS}"><Relationship Id="rId1" Type="http://schemas.microsoft.com/visio/2010/relationships/document" Target="visio/document.xml"/></Relationships>`) },
+            { Name: 'visio/document.xml', Data: EncodeDiagramUtf8(`<VisioDocument xmlns="${NS}"/>`) },
+            {
+                Name: 'visio/_rels/document.xml.rels',
+                Data: EncodeDiagramUtf8(`<Relationships xmlns="${RELS}">
+                    <Relationship Id="rId1" Type="http://schemas.microsoft.com/visio/2010/relationships/pages" Target="pages/pages.xml"/>
+                    <Relationship Id="rId2" Type="http://schemas.microsoft.com/visio/2010/relationships/masters" Target="masters/masters.xml"/>
+                </Relationships>`),
+            },
+            { Name: 'visio/masters/masters.xml', Data: EncodeDiagramUtf8(`<Masters xmlns="${NS}" xmlns:r="${R}"><Master ID="1" Name="Group" NameU="Group"><Rel r:id="rId1"/></Master></Masters>`) },
+            { Name: 'visio/masters/_rels/masters.xml.rels', Data: EncodeDiagramUtf8(`<Relationships xmlns="${RELS}"><Relationship Id="rId1" Type="http://schemas.microsoft.com/visio/2010/relationships/master" Target="master1.xml"/></Relationships>`) },
+            {
+                Name: 'visio/masters/master1.xml',
+                Data: EncodeDiagramUtf8(`<MasterContents xmlns="${NS}"><Shapes>
+                    <Shape ID="5" NameU="Group" Type="Group">
+                        <Cell N="Width" V="4"/><Cell N="Height" V="2"/>
+                        <Shapes>
+                            <Shape ID="6" NameU="Process" Type="Shape"><Cell N="PinX" V="1"/><Cell N="PinY" V="1"/><Cell N="Width" V="1.2"/><Cell N="Height" V="0.6"/><Text>Kept</Text></Shape>
+                            <Shape ID="7" NameU="Process" Type="Shape"><Cell N="PinX" V="3"/><Cell N="PinY" V="1"/><Cell N="Width" V="1.2"/><Cell N="Height" V="0.6"/><Text>Removed</Text></Shape>
+                        </Shapes>
+                    </Shape>
+                </Shapes></MasterContents>`),
+            },
+            { Name: 'visio/pages/pages.xml', Data: EncodeDiagramUtf8(`<Pages xmlns="${NS}" xmlns:r="${R}"><Page ID="0" Name="DelTest"><PageSheet><Cell N="PageWidth" V="10"/><Cell N="PageHeight" V="8"/></PageSheet><Rel r:id="rId1"/></Page></Pages>`) },
+            { Name: 'visio/pages/_rels/pages.xml.rels', Data: EncodeDiagramUtf8(`<Relationships xmlns="${RELS}"><Relationship Id="rId1" Type="http://schemas.microsoft.com/visio/2010/relationships/page" Target="page1.xml"/></Relationships>`) },
+            {
+                Name: 'visio/pages/page1.xml',
+                Data: EncodeDiagramUtf8(`<PageContents xmlns="${NS}"><Shapes>
+                    <Shape ID="1" NameU="Group" Type="Group" Master="1">
+                        <Cell N="PinX" V="4"/><Cell N="PinY" V="5"/><Cell N="Width" V="4"/><Cell N="Height" V="2"/><Text>ICF Zone</Text>
+                        <Shapes>
+                            <Shape ID="2" MasterShape="6" Type="Shape"/>
+                            <Shape ID="3" MasterShape="7" Del="1"/>
+                        </Shapes>
+                    </Shape>
+                    <Shape ID="4" NameU="Process" Type="Shape" Del="1"><Cell N="PinX" V="8"/><Cell N="PinY" V="5"/><Cell N="Width" V="1"/><Cell N="Height" V="1"/><Text>Deleted Top</Text></Shape>
+                    <Shape ID="5" NameU="Group" Type="Group" Del="1">
+                        <Cell N="PinX" V="8"/><Cell N="PinY" V="2"/><Cell N="Width" V="2"/><Cell N="Height" V="2"/><Text>Deleted Group</Text>
+                        <Shapes>
+                            <Shape ID="6" NameU="Process" Type="Shape"><Cell N="PinX" V="1"/><Cell N="PinY" V="1"/><Cell N="Width" V="1"/><Cell N="Height" V="1"/><Text>Deleted Group Child</Text></Shape>
+                        </Shapes>
+                    </Shape>
+                </Shapes></PageContents>`),
+            },
+        ]);
+
+        // Only 1 page + 1 group + 1 kept child = 3 counted elements (deleted shapes & children must not count toward limit=3)
+        const delRes = ImportVsdxDiagram(delZip, { Archive: archive, Limits: { MaxImportedElements: 3 } });
+        expect(delRes.Document.Groups.map((g) => g.Label)).toEqual(['ICF Zone']);
+        expect(delRes.Document.Nodes.map((n) => n.Label)).toEqual(['Kept']);
+        expect(delRes.Losses).toHaveLength(0);
+
+        // F-3: Group member layer mismatch in both directions (hidden child in visible group AND visible child in hidden group)
+        const layerZip = archive.WriteZip([
+            { Name: '[Content_Types].xml', Data: EncodeDiagramUtf8(`<Types xmlns="${CT}"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/></Types>`) },
+            { Name: '_rels/.rels', Data: EncodeDiagramUtf8(`<Relationships xmlns="${RELS}"><Relationship Id="rId1" Type="http://schemas.microsoft.com/visio/2010/relationships/document" Target="visio/document.xml"/></Relationships>`) },
+            { Name: 'visio/document.xml', Data: EncodeDiagramUtf8(`<VisioDocument xmlns="${NS}"/>`) },
+            { Name: 'visio/_rels/document.xml.rels', Data: EncodeDiagramUtf8(`<Relationships xmlns="${RELS}"><Relationship Id="rId1" Type="http://schemas.microsoft.com/visio/2010/relationships/pages" Target="pages/pages.xml"/></Relationships>`) },
+            {
+                Name: 'visio/pages/pages.xml',
+                Data: EncodeDiagramUtf8(`<Pages xmlns="${NS}" xmlns:r="${R}"><Page ID="0" Name="LayerMismatch"><PageSheet>
+                    <Cell N="PageWidth" V="10"/><Cell N="PageHeight" V="8"/>
+                    <Section N="Layer">
+                        <Row IX="0"><Cell N="Name" V="Public"/><Cell N="Visible" V="1"/><Cell N="Lock" V="0"/></Row>
+                        <Row IX="1"><Cell N="Name" V="Private"/><Cell N="Visible" V="0"/><Cell N="Lock" V="0"/></Row>
+                        <Row IX="2"><Cell N="Name" V="Review"/><Cell N="Visible" V="1"/><Cell N="Lock" V="0"/></Row>
+                    </Section>
+                </PageSheet><Rel r:id="rId1"/></Page></Pages>`),
+            },
+            { Name: 'visio/pages/_rels/pages.xml.rels', Data: EncodeDiagramUtf8(`<Relationships xmlns="${RELS}"><Relationship Id="rId1" Type="http://schemas.microsoft.com/visio/2010/relationships/page" Target="page1.xml"/></Relationships>`) },
+            {
+                Name: 'visio/pages/page1.xml',
+                Data: EncodeDiagramUtf8(`<PageContents xmlns="${NS}"><Shapes>
+                    <Shape ID="1" NameU="Group" Type="Group">
+                        <Cell N="PinX" V="3"/><Cell N="PinY" V="6"/><Cell N="Width" V="4"/><Cell N="Height" V="2"/><Text>Visible Group</Text>
+                        <Shapes>
+                            <Shape ID="2" NameU="Process" Type="Shape"><Cell N="PinX" V="1"/><Cell N="PinY" V="1"/><Cell N="Width" V="1"/><Cell N="Height" V="0.5"/><Cell N="LayerMember" V="1"/><Text>Internal notes</Text></Shape>
+                            <Shape ID="3" NameU="Process" Type="Shape"><Cell N="PinX" V="3"/><Cell N="PinY" V="1"/><Cell N="Width" V="1"/><Cell N="Height" V="0.5"/><Cell N="LayerMember" V="2"/><Text>Peer visible</Text></Shape>
+                        </Shapes>
+                    </Shape>
+                    <Shape ID="4" NameU="Group" Type="Group">
+                        <Cell N="PinX" V="3"/><Cell N="PinY" V="2.5"/><Cell N="Width" V="4"/><Cell N="Height" V="2"/><Cell N="LayerMember" V="1"/><Text>Hidden Group</Text>
+                        <Shapes>
+                            <Shape ID="5" NameU="Process" Type="Shape"><Cell N="PinX" V="1"/><Cell N="PinY" V="1"/><Cell N="Width" V="1"/><Cell N="Height" V="0.5"/><Cell N="LayerMember" V="0"/><Text>Exposed step</Text></Shape>
+                            <Shape ID="6" NameU="Process" Type="Shape"><Cell N="PinX" V="3"/><Cell N="PinY" V="1"/><Cell N="Width" V="1"/><Cell N="Height" V="0.5"/><Cell N="LayerMember" V="1"/><Text>Matching hidden</Text></Shape>
+                        </Shapes>
+                    </Shape>
+                </Shapes></PageContents>`),
+            },
+        ]);
+
+        const layerRes = ImportVsdxDiagram(layerZip, { Archive: archive });
+        const internalNotes = layerRes.Document.Nodes.find((n) => n.Label === 'Internal notes')!;
+        const peerVisible = layerRes.Document.Nodes.find((n) => n.Label === 'Peer visible')!;
+        const exposedStep = layerRes.Document.Nodes.find((n) => n.Label === 'Exposed step')!;
+        const matchingHidden = layerRes.Document.Nodes.find((n) => n.Label === 'Matching hidden')!;
+
+        const hiddenToVisibleLoss = layerRes.Losses.find((l) => l.Code === 'VSDX_GROUP_MEMBER_LAYER_LOST' && l.ElementID === internalNotes.ID);
+        expect(hiddenToVisibleLoss).toBeDefined();
+        expect(hiddenToVisibleLoss!.Message).toMatch(/hidden to visible/i);
+
+        const visibleToHiddenLoss = layerRes.Losses.find((l) => l.Code === 'VSDX_GROUP_MEMBER_LAYER_LOST' && l.ElementID === exposedStep.ID);
+        expect(visibleToHiddenLoss).toBeDefined();
+        expect(visibleToHiddenLoss!.Message).toMatch(/visible to hidden/i);
+
+        const sameVisLoss = layerRes.Losses.find((l) => l.Code === 'VSDX_GROUP_MEMBER_LAYER_LOST' && l.ElementID === peerVisible.ID);
+        expect(sameVisLoss).toBeDefined();
+        expect(sameVisLoss!.Message).not.toMatch(/Visibility changed/i);
+
+        expect(layerRes.Losses.some((l) => l.Code === 'VSDX_GROUP_MEMBER_LAYER_LOST' && l.ElementID === matchingHidden.ID)).toBe(false);
+    });
 });

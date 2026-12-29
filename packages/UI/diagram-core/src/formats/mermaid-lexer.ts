@@ -426,10 +426,17 @@ export interface MermaidExportScope {
     Edges: DiagramEdge[];
     Groups: DiagramGroup[];
     Annotations: DiagramAnnotation[];
+    Warnings: DiagramFormatDiagnostic[];
     Losses: DiagramFormatDiagnostic[];
 }
 
-/** Filters a document to one visible page for Mermaid export and records honest losses for omitted elements. */
+/**
+ * Filters a document to one visible page for Mermaid export and records honest losses for omitted
+ * semantic, structural, or style fields. Mermaid is a declarative auto-layout format that never
+ * serializes element positions, sizes, group bounds, or z-index stacking order; `Strict` mode
+ * permits automatic layout and surfaces it once per non-empty document via the
+ * `MERMAID_LAYOUT_NOT_PRESERVED` warning.
+ */
 export function CollectMermaidExportScope(
     normalized: DiagramDocument,
     options: DiagramExportOptions,
@@ -443,6 +450,7 @@ export function CollectMermaidExportScope(
     if (!selectedPage) {
         FailFormat('MERMAID_UNKNOWN_PAGE', `Requested page '${pageId}' does not exist in diagram.`, 'mermaid');
     }
+    const warnings: DiagramFormatDiagnostic[] = [];
     const losses: DiagramFormatDiagnostic[] = [];
     CollectUnemittedDocumentAndPageFieldLosses(normalized, [selectedPage], 'MERMAID', losses, {
         SupportsDirection: dialect !== 'sequence',
@@ -513,7 +521,14 @@ export function CollectMermaidExportScope(
             losses.push({ Code: 'MERMAID_ANNOTATION_OMITTED', Message: `Annotation '${a.ID}' was omitted in Mermaid '${dialect}' export.`, PageID: pageId, ElementID: a.ID });
         }
     }
-    return { PageID: pageId, Nodes: nodes, Edges: edges, Groups: groups, Annotations: annotations, Losses: losses };
+    if (nodes.length > 0 || groups.length > 0 || annotations.length > 0) {
+        warnings.push({
+            Code: 'MERMAID_LAYOUT_NOT_PRESERVED',
+            Message: `Mermaid '${dialect}' export uses automatic layout; authored element positions, sizes, group bounds, and z-index stacking order are not preserved.`,
+            PageID: pageId,
+        });
+    }
+    return { PageID: pageId, Nodes: nodes, Edges: edges, Groups: groups, Annotations: annotations, Warnings: warnings, Losses: losses };
 }
 
 export function SplitMermaidStatements(

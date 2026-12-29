@@ -8,14 +8,14 @@ import {
     type DiagramEdgeRouting, type DiagramGroup, type DiagramLayer, type DiagramNode, type DiagramPage, type DiagramPoint,
 } from '../types.js';
 import {
-    AssertFormatNotAborted, BumpImportedElements, CollectUnemittedAnnotationFieldLosses,
-    CollectUnemittedDocumentAndPageFieldLosses, CollectUnemittedEdgeFieldLosses,
-    CollectUnemittedGroupFieldLosses, CollectUnemittedNodeFieldLosses, CollectUnemittedPortFieldLosses,
-    DecodeDiagramBase64Strict, DecodeDiagramUtf8, EncodeDiagramBase64, EncodeDiagramUtf8,
-    EnforceStrictExport, EscapeFormatXmlAttribute, FailFormat, FormatIdAllocator, MeasureUtf8ByteLength,
-    NormalizeImportedDocument, ResolveConcreteColorOrFallback, ResolveConcreteExportTheme,
-    ResolveExportFileStem, RoundFormatPx, SanitizeExportFileStem, SanitizeFormatId, SanitizeLoneSurrogates,
-    StripHtmlToPlainText,
+    AssertFormatNotAborted, AssertProjectedImportNativeTokenBudget, BumpImportedElements,
+    CollectUnemittedAnnotationFieldLosses, CollectUnemittedDocumentAndPageFieldLosses,
+    CollectUnemittedEdgeFieldLosses, CollectUnemittedGroupFieldLosses, CollectUnemittedNodeFieldLosses,
+    CollectUnemittedPortFieldLosses, CountSerializedXmlEvents, DecodeDiagramBase64Strict, DecodeDiagramUtf8,
+    EncodeDiagramBase64, EncodeDiagramUtf8, EnforceStrictExport, EscapeFormatXmlAttribute, FailFormat,
+    FormatIdAllocator, MeasureUtf8ByteLength, NormalizeImportedDocument, ResolveConcreteColorOrFallback,
+    ResolveConcreteExportTheme, ResolveExportFileStem, RoundFormatPx, SanitizeExportFileStem, SanitizeFormatId,
+    SanitizeLoneSurrogates, StripHtmlToPlainText,
     type DiagramAbortSignalLike, type DiagramExportOptions, type DiagramExportResult,
     type DiagramFormatDiagnostic, type DiagramFormatLocation, type DiagramImportOptions, type DiagramImportResult,
 } from './contract.js';
@@ -564,15 +564,49 @@ function parseSingleMxCell(cellEl: StrictXmlElement, sourceOrder: number, overri
 }
 
 export function ExportDrawioDiagram(doc: DiagramDocument, options: DiagramExportOptions): DiagramExportResult {
+    const limits = ResolveDiagramFormatLimits(options.Limits, DEFAULT_DIAGRAM_FORMAT_LIMITS);
     const normalized = NormalizeDiagramDocument(doc, { wire: true });
+    const pages = normalized.Pages ?? [];
+    const totalCells =
+        pages.length +
+        (normalized.Layers?.length ?? 0) +
+        normalized.Groups.length +
+        normalized.Nodes.length +
+        (normalized.Annotations?.length ?? 0) +
+        normalized.Edges.length;
+    if (totalCells > limits.MaxImportedElements) {
+        FailFormat('ELEMENT_LIMIT_EXCEEDED', `Exported mxGraph cell count (${totalCells}) exceeds limit (${limits.MaxImportedElements}).`, 'drawio');
+    }
+    AssertProjectedImportNativeTokenBudget('drawio', limits, {
+        PagesCount: pages.length,
+        LayersCount: normalized.Layers?.length ?? 0,
+        Nodes: normalized.Nodes,
+        Groups: normalized.Groups,
+        Edges: normalized.Edges,
+        Annotations: normalized.Annotations ?? [],
+        NodeAlwaysHasAccent: true,
+        GroupAlwaysHasAccent: true,
+        PreserveNodeGroupId: true,
+        PreserveNodeSubtitle: false,
+        PreserveNodeTargetPageId: false,
+        PreserveGroupParentId: true,
+        PreservePageSize: false,
+        AnnotationsBecomeNodes: true,
+        LabelAnnotationsStayAnnotations: true,
+        EdgeAlwaysHasRouting: true,
+        EdgeAlwaysHasLineStyle: true,
+        EdgeAlwaysHasColor: true,
+        EdgeAlwaysHasStrokeWidth: false,
+    });
     const theme = ResolveConcreteExportTheme(normalized.Theme?.Tokens, options.Theme);
     const compress = options.CompressDrawio === true;
     if (compress && !options.Archive) FailFormat('ARCHIVE_PORT_REQUIRED', 'Compressed .drawio export requires a DiagramArchivePort instance.', 'drawio');
     const losses: DiagramFormatDiagnostic[] = [];
     if (normalized.SemanticModel) losses.push({ Code: 'DRAWIO_SEMANTIC_MODEL_FLATTENED', Message: `Semantic model '${normalized.SemanticModel.Kind}' was exported as mxGraph cells.` });
-    CollectUnemittedDocumentAndPageFieldLosses(normalized, normalized.Pages ?? [], 'DRAWIO', losses);
+    CollectUnemittedDocumentAndPageFieldLosses(normalized, pages, 'DRAWIO', losses);
 
-    const chunks = (normalized.Pages ?? []).map((page) => {
+    let aggregateCompressedBytes = 0;
+    const chunks = pages.map((page) => {
         const modelXml = renderMxGraphModelXml(
             page,
             (normalized.Layers ?? []).filter((l) => DiagramIdsEqual(l.PageID, page.ID)),
@@ -584,7 +618,21 @@ export function ExportDrawioDiagram(doc: DiagramDocument, options: DiagramExport
             theme, losses,
         );
         if (compress) {
-            const b64 = EncodeDiagramBase64(options.Archive!.DeflateRaw(EncodeDiagramUtf8(encodeURIComponent(SanitizeLoneSurrogates(modelXml)))));
+            const pageEvents = CountSerializedXmlEvents(modelXml);
+            if (pageEvents > limits.XmlMaxEvents) {
+                FailFormat('XML_EVENT_LIMIT_EXCEEDED', `Exported compressed mxGraph page '${page.Name}' XML event count (${pageEvents}) exceeds limit (${limits.XmlMaxEvents}).`, 'drawio');
+            }
+            const uriEncodedBytes = EncodeDiagramUtf8(encodeURIComponent(SanitizeLoneSurrogates(modelXml)));
+            const decodedBytes = MeasureUtf8ByteLength(modelXml);
+            const pageConsumed = Math.max(uriEncodedBytes.byteLength, decodedBytes);
+            if (pageConsumed > limits.CompressedPageMaxInflatedBytes) {
+                FailFormat('DRAWIO_PAGE_LIMIT_EXCEEDED', `Exported compressed page '${page.Name}' size (${pageConsumed} bytes) exceeds limit (${limits.CompressedPageMaxInflatedBytes} bytes).`, 'drawio');
+            }
+            aggregateCompressedBytes += pageConsumed;
+            if (aggregateCompressedBytes > limits.CompressedPageMaxAggregateBytes) {
+                FailFormat('DRAWIO_AGGREGATE_LIMIT_EXCEEDED', `Exported aggregate compressed page size (${aggregateCompressedBytes} bytes) exceeds limit (${limits.CompressedPageMaxAggregateBytes} bytes).`, 'drawio');
+            }
+            const b64 = EncodeDiagramBase64(options.Archive!.DeflateRaw(uriEncodedBytes));
             return `  <diagram id="${EscapeFormatXmlAttribute(page.ID)}" name="${EscapeFormatXmlAttribute(page.Name)}">${b64}</diagram>`;
         }
         return `  <diagram id="${EscapeFormatXmlAttribute(page.ID)}" name="${EscapeFormatXmlAttribute(page.Name)}">\n${modelXml}\n  </diagram>`;
@@ -592,10 +640,18 @@ export function ExportDrawioDiagram(doc: DiagramDocument, options: DiagramExport
 
     const titleAttr = normalized.Title?.trim() ? ` name="${EscapeFormatXmlAttribute(normalized.Title)}"` : '';
     const xml = `<?xml version="1.0" encoding="UTF-8"?>\n<mxfile host="MemberJunction"${titleAttr}>\n${chunks.join('\n')}\n</mxfile>`;
+    const xmlBytes = EncodeDiagramUtf8(xml);
+    if (xmlBytes.byteLength > limits.CompressedPageMaxAggregateBytes) {
+        FailFormat('BYTE_LIMIT_EXCEEDED', `Exported .drawio size (${xmlBytes.byteLength} bytes) exceeds limit (${limits.CompressedPageMaxAggregateBytes} bytes).`, 'drawio');
+    }
+    const totalEvents = CountSerializedXmlEvents(xml);
+    if (totalEvents > limits.XmlMaxEvents) {
+        FailFormat('XML_EVENT_LIMIT_EXCEEDED', `Exported .drawio XML event count (${totalEvents}) exceeds limit (${limits.XmlMaxEvents}).`, 'drawio');
+    }
     return EnforceStrictExport(
         {
             Format: 'drawio', MimeType: DRAWIO_MIME_TYPE, FileName: `${ResolveExportFileStem(options.FileName, normalized.Title, 'diagram')}.drawio`,
-            Bytes: EncodeDiagramUtf8(xml), Warnings: [], Losses: losses,
+            Bytes: xmlBytes, Warnings: [], Losses: losses,
         },
         options,
     );

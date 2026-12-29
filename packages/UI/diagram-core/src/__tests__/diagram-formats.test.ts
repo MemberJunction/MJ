@@ -950,4 +950,102 @@ describe('PR1-S16: Formats registry, safe SVG reconstruction, and Node vs browse
         expect(reJson.Edges[0]?.Data).toEqual({ Weight: 3 });
         expect(reJson.Groups[0]?.Data).toEqual({ Tier: 'Gold' });
     });
+
+    it('Cycle 10 F-1 & F-5: recovers SVG rounded waypoints, process accent bars, and actor bounds/connectors; reports unrepresentable SVG losses/warnings and enforces SVG export budgets', () => {
+        // F-1(1),(2),(3): orthogonal waypoints, process AccentColor '#ff0000', and 160x60 actor connector all round-trip under Strict:true
+        const roundTripDoc: DiagramDocument = {
+            SchemaVersion: DIAGRAM_SCHEMA_VERSION,
+            ID: 'icf-svg-f1',
+            Title: 'ICF SVG Fidelity — Claire Dubois',
+            Pages: [{ ID: 'p1', Name: 'P1', Order: 0 }],
+            Layers: [{ ID: 'l1', PageID: 'p1', Name: 'L1', Order: 0, Visible: true, Locked: false }],
+            Groups: [],
+            Nodes: [
+                {
+                    ID: 'n-proc', PageID: 'p1', LayerID: 'l1', Kind: 'process', Label: 'Review Intake',
+                    AccentColor: '#ff0000', Position: { X: 40, Y: 40 }, Size: { Width: 120, Height: 60 }, Ports: [],
+                },
+                {
+                    ID: 'n-actor', PageID: 'p1', LayerID: 'l1', Kind: 'actor', Label: 'Claire Dubois',
+                    AccentColor: '#0076b6', Position: { X: 420, Y: 180 }, Size: { Width: 160, Height: 60 }, Ports: [],
+                },
+            ],
+            Edges: [
+                {
+                    ID: 'e-orth', PageID: 'p1', LayerID: 'l1', SourceNodeID: 'n-proc', TargetNodeID: 'n-actor',
+                    Routing: 'orthogonal', Waypoints: [{ X: 200, Y: 100 }, { X: 300, Y: 150 }],
+                },
+            ],
+        };
+        const exported = ExportDiagram(roundTripDoc, { Format: 'svg', Strict: true });
+        expect(exported.Losses).toHaveLength(0);
+        const reimported = ImportSvgDiagram(exported.Bytes);
+        expect(reimported.Losses).toHaveLength(0);
+        expect(reimported.Warnings).toHaveLength(0);
+
+        const reProc = reimported.Document.Nodes.find((n) => n.ID === 'n-proc')!;
+        expect(reProc.AccentColor).toBe('#ff0000');
+
+        const reActor = reimported.Document.Nodes.find((n) => n.ID === 'n-actor')!;
+        expect(reActor.Kind).toBe('actor');
+        expect(reActor.Size).toEqual({ Width: 160, Height: 60 });
+
+        expect(reimported.Document.Edges).toHaveLength(1);
+        const reEdge = reimported.Document.Edges[0]!;
+        expect(reEdge.SourceNodeID).toBe('n-proc');
+        expect(reEdge.TargetNodeID).toBe('n-actor');
+        expect(reEdge.Waypoints).toEqual(expect.arrayContaining([{ X: 200, Y: 100 }, { X: 300, Y: 150 }]));
+
+        // Curved edge waypoints and note AccentColor cannot be preserved in SVG and must fail Strict:true
+        const curvedWpDoc: DiagramDocument = {
+            ...roundTripDoc,
+            Edges: [{ ...roundTripDoc.Edges[0]!, Routing: 'curved' }],
+        };
+        expect(ExportDiagram(curvedWpDoc, { Format: 'svg' }).Losses.some((l) => l.Code === 'SVG_EDGE_WAYPOINTS_LOST' && l.ElementID === 'e-orth')).toBe(true);
+        expect(() => ExportDiagram(curvedWpDoc, { Format: 'svg', Strict: true })).toThrow(/STRICT_EXPORT_LOSS/);
+
+        const noteAccentDoc: DiagramDocument = {
+            ...roundTripDoc,
+            Nodes: [{ ...roundTripDoc.Nodes[0]!, Kind: 'note' }],
+            Edges: [],
+        };
+        expect(ExportDiagram(noteAccentDoc, { Format: 'svg' }).Losses.some((l) => l.Code === 'SVG_NODE_ACCENT_LOST' && l.ElementID === 'n-proc')).toBe(true);
+        expect(() => ExportDiagram(noteAccentDoc, { Format: 'svg', Strict: true })).toThrow(/STRICT_EXPORT_LOSS/);
+
+        // Standalone SVG import warns when arbitrary Q or C curve bends are discarded
+        const curvedPathsSvg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 240">
+            <rect id="a" aria-label="A" x="10" y="40" width="80" height="40" fill="#fff" stroke="#0076b6"/>
+            <rect id="b" aria-label="B" x="280" y="40" width="80" height="40" fill="#fff" stroke="#0076b6"/>
+            <path id="c1" d="M 90 50 C 140 0 220 120 280 50" fill="none" stroke="#475569"/>
+            <path id="q1" d="M 90 70 Q 185 170 280 70" fill="none" stroke="#475569"/>
+        </svg>`;
+        const curvedRes = ImportSvgDiagram(curvedPathsSvg);
+        expect(curvedRes.Warnings.filter((w) => w.Code === 'SVG_CURVE_BENDS_DISCARDED')).toHaveLength(2);
+
+        // F-5 SVG export boundary: 9,695 minimal nodes succeed & re-import; 9,696 fail at export with typed JSON_TOKEN_LIMIT_EXCEEDED
+        const makeBulkSvgDoc = (count: number): DiagramDocument => ({
+            SchemaVersion: DIAGRAM_SCHEMA_VERSION,
+            ID: 'icf-svg-budget',
+            Title: 'ICF SVG Budget',
+            Pages: [{ ID: 'p1', Name: 'Page 1', Order: 0 }],
+            Layers: [{ ID: 'l1', PageID: 'p1', Name: 'Layer 1', Order: 0, Visible: true, Locked: false }],
+            Groups: [],
+            Nodes: Array.from({ length: count }, (_, i) => ({
+                ID: `n${i}`, PageID: 'p1', LayerID: 'l1', Kind: 'process' as const, Label: `N${i}`,
+                Position: { X: (i % 100) * 120, Y: Math.floor(i / 100) * 80 },
+                Size: { Width: 100, Height: 50 }, Ports: [],
+            })),
+            Edges: [],
+        });
+        const atBoundary = ExportDiagram(makeBulkSvgDoc(9_695), { Format: 'svg', Strict: true });
+        expect(ImportSvgDiagram(atBoundary.Bytes).Document.Nodes).toHaveLength(9_695);
+
+        let overTokenErr: unknown;
+        try { ExportDiagram(makeBulkSvgDoc(9_696), { Format: 'svg', Strict: true }); } catch (e) { overTokenErr = e; }
+        expect((overTokenErr as { name?: string }).name).toBe('DiagramFormatError');
+        expect((overTokenErr as { Code?: string }).Code).toBe('JSON_TOKEN_LIMIT_EXCEEDED');
+        expect((overTokenErr as { Format?: string }).Format).toBe('svg');
+
+        expect(() => ExportDiagram(makeBulkSvgDoc(25), { Format: 'svg', Limits: { MaxImportedElements: 20 } })).toThrow(/ELEMENT_LIMIT_EXCEEDED/);
+    });
 });

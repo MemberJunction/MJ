@@ -42,6 +42,7 @@ export function ImportMermaidSequenceDiagram(input: string | Uint8Array, options
 }
 
 type OpenFragmentKind = 'loop' | 'alt' | 'opt' | 'par' | 'phase';
+type SequenceFragmentFrame = OpenFragmentKind | 'critical' | 'break';
 type PendingSeqEvent =
     | { Kind: 'call' | 'return'; Edge: DiagramEdge }
     | { Kind: 'note'; Annotation: DiagramAnnotation }
@@ -58,9 +59,10 @@ export function ParseMermaidSequenceLines(
         FailFormat('MERMAID_INVALID_HEADER', "Expected 'sequenceDiagram' header.", 'mermaid', { File: fileName });
     }
     const participants: string[] = [], nodeById = new DiagramIdMap<DiagramNode>(), nodes: DiagramNode[] = [], edges: DiagramEdge[] = [], annotations: DiagramAnnotation[] = [];
-    const pendingEvents: PendingSeqEvent[] = [], fragmentStack: OpenFragmentKind[] = [];
+    const pendingEvents: PendingSeqEvent[] = [], fragmentStack: SequenceFragmentFrame[] = [];
     const warnings: DiagramFormatDiagnostic[] = [], losses: DiagramFormatDiagnostic[] = [];
     const counter = { Count: 0 };
+    let explicitTitle: string | undefined;
 
     const ensureParticipant = (rawId: string, label: string | undefined, isActor: boolean, line: MermaidSourceLine): DiagramNode => {
         const loc: DiagramFormatLocation = { File: fileName, Line: line.Line, Column: line.Column };
@@ -83,6 +85,11 @@ export function ParseMermaidSequenceLines(
         AssertFormatNotAborted(signal, 'mermaid');
         const line = lines[i]!, text = line.Text, lower = text.toLowerCase();
         const loc: DiagramFormatLocation = { File: fileName, Line: line.Line, Column: line.Column };
+        if (lower.startsWith('title:') || lower.startsWith('title ') || lower.startsWith('title\t')) {
+            const rawTitle = text.slice(5).replace(/^\s*:\s*/, '').trim();
+            if (rawTitle) explicitTitle = UnescapeMermaidLabel(rawTitle);
+            continue;
+        }
         if (lower.startsWith('participant ') || lower.startsWith('actor ')) {
             const isActor = lower.startsWith('actor '), rest = text.slice(isActor ? 6 : 12).trim();
             const parsedDecl = splitSequenceParticipantAlias(rest);
@@ -107,9 +114,27 @@ export function ParseMermaidSequenceLines(
                 if (fragmentStack[fragmentStack.length - 1] !== 'alt') {
                     FailFormat('MERMAID_INVALID_FRAGMENT_DIVIDER', `Sequence "else" divider is only valid inside "alt", not "${fragmentStack[fragmentStack.length - 1]}".`, 'mermaid', loc);
                 }
+            } else if (frag.Keyword === 'option') {
+                if (fragmentStack.length === 0) FailFormat('MERMAID_UNMATCHED_ELSE', 'Unexpected "option" outside "critical" control fragment.', 'mermaid', loc);
+                if (fragmentStack[fragmentStack.length - 1] !== 'critical') {
+                    FailFormat('MERMAID_INVALID_FRAGMENT_DIVIDER', `Sequence "option" divider is only valid inside "critical", not "${fragmentStack[fragmentStack.length - 1]}".`, 'mermaid', loc);
+                }
+                losses.push({
+                    Code: 'MERMAID_SEQUENCE_FRAGMENT_FLATTENED',
+                    Message: `Sequence 'option' branch on line ${line.Line} was flattened to 'else' inside 'alt'.`,
+                    Location: loc,
+                });
             } else {
                 if (fragmentStack.length >= limits.MermaidMaxNestingDepth) FailFormat('MERMAID_NESTING_LIMIT_EXCEEDED', `Control fragment nesting exceeded limit (${limits.MermaidMaxNestingDepth}).`, 'mermaid', loc);
-                fragmentStack.push(frag.Event.Kind as OpenFragmentKind);
+                const frame: SequenceFragmentFrame = frag.Keyword === 'critical' ? 'critical' : frag.Keyword === 'break' ? 'break' : (frag.Event.Kind as OpenFragmentKind);
+                fragmentStack.push(frame);
+                if (frag.Keyword === 'critical' || frag.Keyword === 'break') {
+                    losses.push({
+                        Code: 'MERMAID_SEQUENCE_FRAGMENT_FLATTENED',
+                        Message: `Sequence '${frag.Keyword}' fragment on line ${line.Line} was flattened to '${frag.Event.Kind}'.`,
+                        Location: loc,
+                    });
+                }
             }
             pendingEvents.push(frag.Event);
             continue;
@@ -156,10 +181,10 @@ export function ParseMermaidSequenceLines(
             });
             continue;
         }
-        if (lower === 'autonumber') {
+        if (lower === 'autonumber' || lower.startsWith('autonumber ') || lower.startsWith('autonumber\t')) {
             losses.push({
                 Code: 'MERMAID_SEQUENCE_AUTONUMBER_OMITTED',
-                Message: `Sequence 'autonumber' directive on line ${line.Line} cannot be represented and was omitted.`,
+                Message: `Sequence '${text}' directive on line ${line.Line} cannot be represented and was omitted.`,
                 Location: loc,
             });
             continue;
@@ -223,7 +248,7 @@ export function ParseMermaidSequenceLines(
 
     const rawDoc: DiagramDocument = {
         SchemaVersion: DIAGRAM_SCHEMA_VERSION, ID: `mermaid-seq-${SanitizeExportFileStem(fileName, 'sequence')}`,
-        Title: SanitizeExportFileStem(fileName, 'Mermaid Sequence Diagram'), Direction: 'horizontal', DefaultRouting: 'straight',
+        Title: explicitTitle ?? SanitizeExportFileStem(fileName, 'Mermaid Sequence Diagram'), Direction: 'horizontal', DefaultRouting: 'straight',
         Pages: [{ ID: pageId, Name: 'Page 1', Order: 0 }], Layers: [{ ID: layerId, PageID: pageId, Name: 'Layer 1', Order: 0, Visible: true, Locked: false }],
         Nodes: nodes, Edges: edges, Groups: [], ...(annotations.length ? { Annotations: annotations } : {}),
         SemanticModel: { Kind: 'sequence', Participants: participants, Events: events },
@@ -234,7 +259,7 @@ export function ParseMermaidSequenceLines(
 function isValidSequenceParticipantId(raw: string): boolean {
     const trimmed = raw.trim();
     if (!trimmed || trimmed.includes('--') || trimmed.endsWith('-')) return false;
-    return /^[a-zA-Z0-9_][a-zA-Z0-9_.-]*$/.test(trimmed);
+    return /^[\p{L}\p{N}_][\p{L}\p{N}_. -]*$/u.test(trimmed);
 }
 
 function assertValidSequenceParticipantId(raw: string, loc: DiagramFormatLocation): string {
@@ -247,7 +272,9 @@ function assertValidSequenceParticipantId(raw: string, loc: DiagramFormatLocatio
 
 function parseFragmentStart(text: string, lower: string): { Event: { Kind: OpenFragmentKind | 'else'; Label?: string }; Keyword: string } | null {
     const map: ReadonlyArray<[string, OpenFragmentKind | 'else']> = [
-        ['loop', 'loop'], ['alt', 'alt'], ['else', 'else'], ['opt', 'opt'], ['par', 'par'], ['and', 'else'], ['rect', 'phase'],
+        ['loop', 'loop'], ['alt', 'alt'], ['else', 'else'], ['opt', 'opt'],
+        ['par', 'par'], ['and', 'else'], ['rect', 'phase'],
+        ['critical', 'alt'], ['option', 'else'], ['break', 'opt'],
     ];
     for (const [prefix, kind] of map) {
         if (lower === prefix || lower.startsWith(`${prefix} `) || lower.startsWith(`${prefix}\t`)) {
@@ -291,12 +318,35 @@ function isAsciiSpaceCode(code: number): boolean {
     return code === 32 || code === 9 || code === 10 || code === 13 || code === 12 || code === 11;
 }
 
-function isParticipantStartCode(code: number): boolean {
-    return (code >= 65 && code <= 90) || (code >= 97 && code <= 122) || (code >= 48 && code <= 57) || code === 95;
+function isParticipantStartCharAt(text: string, idx: number): number {
+    const cp = text.codePointAt(idx);
+    if (cp === undefined) return 0;
+    if ((cp >= 65 && cp <= 90) || (cp >= 97 && cp <= 122) || (cp >= 48 && cp <= 57) || cp === 95) return 1;
+    if (cp < 128) return 0;
+    const ch = String.fromCodePoint(cp);
+    return /^[\p{L}\p{N}]$/u.test(ch) ? ch.length : 0;
 }
 
-function isParticipantBodyCode(code: number): boolean {
-    return isParticipantStartCode(code) || code === 46 || code === 45;
+function isParticipantBodyCharAt(text: string, idx: number): number {
+    const startLen = isParticipantStartCharAt(text, idx);
+    if (startLen > 0) return startLen;
+    const code = text.charCodeAt(idx);
+    return code === 46 || code === 45 || code === 32 || code === 9 ? 1 : 0;
+}
+
+function isParticipantBodyCharEndingAt(text: string, end: number): number {
+    const prevCode = text.charCodeAt(end - 1);
+    if (
+        (prevCode >= 65 && prevCode <= 90) || (prevCode >= 97 && prevCode <= 122) ||
+        (prevCode >= 48 && prevCode <= 57) || prevCode === 95 ||
+        prevCode === 46 || prevCode === 45 || prevCode === 32 || prevCode === 9
+    ) {
+        return 1;
+    }
+    if (prevCode < 128) return 0;
+    const start = prevCode >= 0xdc00 && prevCode <= 0xdfff && end >= 2 ? end - 2 : end - 1;
+    const ch = text.slice(start, end);
+    return /^[\p{L}\p{N}]$/u.test(ch) ? end - start : 0;
 }
 
 /** Splits `<id> as <label>` in a single O(n) pass without regex backtracking on long whitespace runs. */
@@ -336,43 +386,44 @@ function parseSequenceMessage(text: string, loc: DiagramFormatLocation): ParsedS
     const label = colon >= 0 ? UnescapeMermaidLabel(text.slice(colon + 1).trim()) : '';
     if (head.length < 3) return null;
 
-    // Single forward pass: maximal prefix of valid participant body chars without '--', plus trailing horizontal whitespace.
+    // Single forward pass: maximal prefix of valid participant body chars (including spaces) without '--'.
     let fromPrefixEnd = 0;
-    if (isParticipantStartCode(head.charCodeAt(0))) {
-        fromPrefixEnd = 1;
+    const startCharLen = isParticipantStartCharAt(head, 0);
+    if (startCharLen > 0) {
+        fromPrefixEnd = startCharLen;
         while (fromPrefixEnd < head.length) {
-            const code = head.charCodeAt(fromPrefixEnd);
-            if (!isParticipantBodyCode(code)) break;
-            if (code === 45 && head.charCodeAt(fromPrefixEnd - 1) === 45) {
+            const step = isParticipantBodyCharAt(head, fromPrefixEnd);
+            if (step === 0) break;
+            if (step === 1 && head.charCodeAt(fromPrefixEnd) === 45 && head.charCodeAt(fromPrefixEnd - 1) === 45) {
                 fromPrefixEnd--;
                 break;
             }
-            fromPrefixEnd++;
+            fromPrefixEnd += step;
         }
     }
-    let fromWsEnd = fromPrefixEnd;
-    while (fromWsEnd < head.length && isAsciiSpaceCode(head.charCodeAt(fromWsEnd))) fromWsEnd++;
 
     // Single backward pass: earliest index from which head.slice(toStart) has only valid participant chars and no '--'.
     let minValidToStart = head.length;
     if (head.charCodeAt(head.length - 1) !== 45) {
         while (minValidToStart > 0) {
-            const code = head.charCodeAt(minValidToStart - 1);
-            if (!isParticipantBodyCode(code)) break;
-            if (code === 45 && minValidToStart < head.length && head.charCodeAt(minValidToStart) === 45) break;
-            minValidToStart--;
+            const step = isParticipantBodyCharEndingAt(head, minValidToStart);
+            if (step === 0) break;
+            const prevIdx = minValidToStart - step;
+            if (step === 1 && head.charCodeAt(prevIdx) === 45 && minValidToStart < head.length && head.charCodeAt(minValidToStart) === 45) break;
+            minValidToStart = prevIdx;
         }
     }
 
     // Single forward scan over candidate operators with O(1) endpoint validation; stop at the first valid operator.
     let sawOperator = false;
-    const maxCandidateIdx = Math.min(fromWsEnd, head.length - 2);
+    const maxCandidateIdx = Math.min(fromPrefixEnd, head.length - 2);
     for (let idx = 1; idx <= maxCandidateIdx; idx++) {
         const op = matchSequenceMessageOp(head, idx);
         if (!op) continue;
         sawOperator = true;
-        const fromEnd = idx <= fromPrefixEnd ? idx : fromPrefixEnd;
-        const fromValid = fromEnd > 0 && isParticipantStartCode(head.charCodeAt(0)) && head.charCodeAt(fromEnd - 1) !== 45;
+        let fromEnd = idx;
+        while (fromEnd > 0 && isAsciiSpaceCode(head.charCodeAt(fromEnd - 1))) fromEnd--;
+        const fromValid = fromEnd > 0 && startCharLen > 0 && head.charCodeAt(fromEnd - 1) !== 45;
         if (!fromValid) continue;
 
         let afterOp = idx + op.Token.length;
@@ -386,7 +437,7 @@ function parseSequenceMessage(text: string, loc: DiagramFormatLocation): ParsedS
         const toValid =
             toStart >= minValidToStart &&
             toStart < head.length &&
-            isParticipantStartCode(head.charCodeAt(toStart)) &&
+            isParticipantStartCharAt(head, toStart) > 0 &&
             head.charCodeAt(head.length - 1) !== 45;
         if (toValid) {
             return {
@@ -574,7 +625,7 @@ export function ExportMermaidSequenceDiagram(doc: DiagramDocument, options: Diag
     return EnforceStrictExport(
         {
             Format: 'mermaid', MimeType: 'text/vnd.mermaid', FileName: fileName,
-            Bytes: EncodeDiagramUtf8(lines.join('\n')), Warnings: [], Losses: losses,
+            Bytes: EncodeDiagramUtf8(lines.join('\n')), Warnings: scope.Warnings, Losses: losses,
         },
         options,
     );

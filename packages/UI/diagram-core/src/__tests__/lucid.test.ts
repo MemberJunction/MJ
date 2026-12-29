@@ -1284,4 +1284,35 @@ describe('PR1-S13: Standard Import (.lucid) codec and budgets', () => {
         });
         expect(() => ImportLucidDiagram(dupPageRaw)).toThrow(/LUCID_DUPLICATE_PAGE_ID/);
     });
+
+    it('Cycle 10 F-5: enforces Lucid importer JSON token and element budgets during export so exported files never fail re-import', () => {
+        const makeBulkLucidDoc = (count: number): DiagramDocument => ({
+            SchemaVersion: DIAGRAM_SCHEMA_VERSION,
+            ID: 'icf-lucid-budget',
+            Title: 'ICF Lucid Budget',
+            Pages: [{ ID: 'p1', Name: 'Page 1', Order: 0 }],
+            Layers: [{ ID: 'l1', PageID: 'p1', Name: 'Layer 1', Order: 0, Visible: true, Locked: false }],
+            Groups: [],
+            Nodes: Array.from({ length: count }, (_, i) => ({
+                ID: `n${i}`, PageID: 'p1', LayerID: 'l1', Kind: 'process' as const, Label: `N${i}`,
+                Position: { X: (i % 100) * 120, Y: Math.floor(i / 100) * 80 },
+                Size: { Width: 100, Height: 50 }, Ports: [],
+            })),
+            Edges: [],
+        });
+
+        // At 8,647 nodes, document.json fits within 320,000 JSON tokens and re-imports cleanly
+        const okOut = ExportLucidDiagram(makeBulkLucidDoc(8_647), { Format: 'lucid', Strict: true });
+        expect(ImportLucidDiagram(okOut.Bytes).Document.Nodes).toHaveLength(8_647);
+
+        // At 8,648 nodes, document.json exceeds 320,000 JSON tokens and export refuses with typed DiagramFormatError
+        let tokenErr: unknown;
+        try { ExportLucidDiagram(makeBulkLucidDoc(8_648), { Format: 'lucid', Strict: true }); } catch (e) { tokenErr = e; }
+        expect(tokenErr).toBeInstanceOf(DiagramFormatError);
+        expect((tokenErr as DiagramFormatError).Code).toBe('JSON_TOKEN_LIMIT_EXCEEDED');
+        expect((tokenErr as DiagramFormatError).Format).toBe('lucid');
+
+        // Element budget accounts for pages + layers + shapes
+        expect(() => ExportLucidDiagram(makeBulkLucidDoc(10), { Format: 'lucid', Limits: { MaxImportedElements: 11 } })).toThrow(/ELEMENT_LIMIT_EXCEEDED/);
+    });
 });

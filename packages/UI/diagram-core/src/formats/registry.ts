@@ -8,13 +8,13 @@ import { NormalizeDiagramDocument } from '../model-validation.js';
 import type { DiagramDocument } from '../types.js';
 import { ToDiagramArchiveLimits, type DiagramArchivePort } from './archive-port.js';
 import {
-    AssertFormatNotAborted, CollectUnemittedAnnotationFieldLosses, CollectUnemittedDocumentAndPageFieldLosses,
-    CollectUnemittedEdgeFieldLosses, CollectUnemittedGroupFieldLosses, CollectUnemittedNodeFieldLosses,
-    DecodeDiagramUtf8, DetectUnsupportedBinaryFormat, EncodeDiagramUtf8, EnforceStrictExport,
-    EnsureDiagramFormatError, FailFormat, IsZipSignature, ResolveConcreteExportTheme, ResolveExportFileStem,
-    SliceUtf8Prefix, type DiagramExportOptions, type DiagramExportResult, type DiagramFormatCapability,
-    type DiagramFormatDiagnostic, type DiagramFormatId, type DiagramImportOptions,
-    type DiagramImportResult, type DiagramMermaidDialect,
+    AssertFormatNotAborted, AssertProjectedImportNativeTokenBudget, CollectUnemittedAnnotationFieldLosses,
+    CollectUnemittedDocumentAndPageFieldLosses, CollectUnemittedEdgeFieldLosses, CollectUnemittedGroupFieldLosses,
+    CollectUnemittedNodeFieldLosses, CountSerializedXmlEvents, DecodeDiagramUtf8, DetectUnsupportedBinaryFormat,
+    EncodeDiagramUtf8, EnforceStrictExport, EnsureDiagramFormatError, FailFormat, IsZipSignature,
+    ResolveConcreteExportTheme, ResolveExportFileStem, SliceUtf8Prefix, type DiagramExportOptions,
+    type DiagramExportResult, type DiagramFormatCapability, type DiagramFormatDiagnostic, type DiagramFormatId,
+    type DiagramImportOptions, type DiagramImportResult, type DiagramMermaidDialect,
 } from './contract.js';
 import { ExportDrawioDiagram, ImportDrawioDiagram } from './drawio.js';
 import { DEFAULT_DIAGRAM_FORMAT_LIMITS, ResolveDiagramFormatLimits, type DiagramFormatLimits } from './limits.js';
@@ -215,9 +215,10 @@ export function ExportDiagram(doc: DiagramDocument, options: DiagramExportOption
     if (options.Format === 'lucid') return ExportLucidDiagram(doc, options);
     if (options.Format === 'mermaid') return ExportMermaidDiagram(doc, options);
     if (options.Format === 'svg') {
+        const limits = ResolveDiagramFormatLimits(options.Limits, DEFAULT_DIAGRAM_FORMAT_LIMITS);
         const normalized = NormalizeDiagramDocument(doc, { wire: true });
         const pageId = options.PageID ?? normalized.Pages![0]!.ID;
-        const losses = collectSvgExportLosses(normalized, pageId);
+        const svgScope = collectSvgExportScopeAndLosses(normalized, pageId, limits);
         let svg: string;
         try {
             svg = ExportDiagramToSvg(normalized, { PageID: options.PageID, UseSemanticTokens: false, Theme: ResolveConcreteExportTheme(normalized.Theme?.Tokens, options.Theme) });
@@ -228,8 +229,16 @@ export function ExportDiagram(doc: DiagramDocument, options: DiagramExportOption
             throw EnsureDiagramFormatError(error, 'svg', options.FileName);
         }
         if (/\bvar\s*\(|\bcurrentcolor\b/i.test(svg)) FailFormat('UNRESOLVED_SVG_STYLE', 'Standalone SVG export contains unresolved CSS variables or currentColor.', 'svg');
+        const svgBytes = EncodeDiagramUtf8(svg);
+        if (svgBytes.byteLength > limits.SvgMaxInputBytes) {
+            FailFormat('SVG_BYTE_LIMIT_EXCEEDED', `Exported SVG size (${svgBytes.byteLength} bytes) exceeds limit (${limits.SvgMaxInputBytes} bytes).`, 'svg');
+        }
+        const xmlEvents = CountSerializedXmlEvents(svg);
+        if (xmlEvents > limits.XmlMaxEvents) {
+            FailFormat('XML_EVENT_LIMIT_EXCEEDED', `Exported SVG XML event count (${xmlEvents}) exceeds limit (${limits.XmlMaxEvents}).`, 'svg');
+        }
         return EnforceStrictExport(
-            { Format: 'svg', MimeType: DIAGRAM_FORMAT_CAPABILITIES.svg.MimeType, FileName: `${ResolveExportFileStem(options.FileName, normalized.Title, 'diagram')}.svg`, Bytes: EncodeDiagramUtf8(svg), Warnings: [], Losses: losses },
+            { Format: 'svg', MimeType: DIAGRAM_FORMAT_CAPABILITIES.svg.MimeType, FileName: `${ResolveExportFileStem(options.FileName, normalized.Title, 'diagram')}.svg`, Bytes: svgBytes, Warnings: [], Losses: svgScope.Losses },
             options,
         );
     }
@@ -246,7 +255,11 @@ const SVG_ROUNDTRIP_NODE_KINDS: ReadonlySet<string> = new Set([
     'document', 'actor', 'manual-operation', 'sticky', 'callout', 'lifeline', 'table',
 ]);
 
-function collectSvgExportLosses(doc: DiagramDocument, pageId: string): DiagramFormatDiagnostic[] {
+function collectSvgExportScopeAndLosses(
+    doc: DiagramDocument,
+    pageId: string,
+    limits: Readonly<DiagramFormatLimits>,
+): { Losses: DiagramFormatDiagnostic[] } {
     const losses: DiagramFormatDiagnostic[] = [];
     const selectedPage = (doc.Pages ?? []).find((p) => DiagramIdsEqual(p.ID, pageId));
     CollectUnemittedDocumentAndPageFieldLosses(doc, selectedPage ? [selectedPage] : [], 'SVG', losses);
@@ -264,22 +277,55 @@ function collectSvgExportLosses(doc: DiagramDocument, pageId: string): DiagramFo
             visibleLayers.Add(l.ID);
         }
     }
+    const visibleGroups = doc.Groups.filter((g) => DiagramIdsEqual(g.PageID, pageId) && visibleLayers.Has(g.LayerID));
+    const visibleNodes = doc.Nodes.filter((n) => DiagramIdsEqual(n.PageID, pageId) && visibleLayers.Has(n.LayerID));
+    const visibleNodeIds = new DiagramIdSet(visibleNodes.map((n) => n.ID));
+    const visibleEdges = doc.Edges.filter((e) => DiagramIdsEqual(e.PageID, pageId) && visibleLayers.Has(e.LayerID));
+    const emittedEdges = visibleEdges.filter((e) => visibleNodeIds.Has(e.SourceNodeID) && visibleNodeIds.Has(e.TargetNodeID));
+    const visibleAnnotations = (doc.Annotations ?? []).filter((a) => DiagramIdsEqual(a.PageID, pageId) && visibleLayers.Has(a.LayerID));
+
+    const totalSvgElements = visibleGroups.length + visibleNodes.length + emittedEdges.length + visibleAnnotations.length;
+    if (totalSvgElements > limits.MaxImportedElements) {
+        FailFormat('ELEMENT_LIMIT_EXCEEDED', `Exported SVG element count (${totalSvgElements}) exceeds limit (${limits.MaxImportedElements}).`, 'svg');
+    }
+    AssertProjectedImportNativeTokenBudget('svg', limits, {
+        PagesCount: 1,
+        LayersCount: 1,
+        Nodes: visibleNodes,
+        Groups: visibleGroups,
+        Edges: emittedEdges,
+        Annotations: visibleAnnotations,
+        NodeAlwaysHasAccent: true,
+        GroupAlwaysHasAccent: false,
+        PreserveNodeGroupId: false,
+        PreserveNodeSubtitle: true,
+        PreserveNodeTargetPageId: false,
+        PreserveGroupParentId: false,
+        PreservePageSize: false,
+        AnnotationsBecomeNodes: false,
+        EdgeAlwaysHasRouting: true,
+        EdgeAlwaysHasLineStyle: true,
+        EdgeAlwaysHasColor: true,
+        EdgeAlwaysHasStrokeWidth: true,
+    });
+
     if (doc.SemanticModel) {
         losses.push({ Code: 'SVG_SEMANTIC_MODEL_FLATTENED', Message: `Semantic model '${doc.SemanticModel.Kind}' was exported as static vector SVG artwork.`, PageID: pageId });
     }
-    for (const g of doc.Groups) {
-        if (!DiagramIdsEqual(g.PageID, pageId) || !visibleLayers.Has(g.LayerID)) continue;
+    for (const g of visibleGroups) {
         CollectUnemittedGroupFieldLosses(g, pageId, 'SVG', losses, { IncludeAccentColor: true });
         if (g.ParentGroupID) {
             losses.push({ Code: 'SVG_GROUP_MEMBERSHIP_LOST', Message: `Nested group membership ('${g.ID}' -> '${g.ParentGroupID}') cannot be preserved in standalone SVG export.`, PageID: pageId, ElementID: g.ID });
         }
     }
-    for (const n of doc.Nodes) {
-        if (!DiagramIdsEqual(n.PageID, pageId) || !visibleLayers.Has(n.LayerID)) continue;
+    for (const n of visibleNodes) {
         if (n.Card) {
             losses.push({ Code: 'SVG_CARD_FLATTENED', Message: `Data card on node '${n.ID}' was exported as static vector artwork.`, PageID: pageId, ElementID: n.ID });
         } else if (!SVG_ROUNDTRIP_NODE_KINDS.has(n.Kind)) {
             losses.push({ Code: 'SVG_NODE_KIND_LOST', Message: `Node '${n.ID}' kind '${n.Kind}' cannot be preserved in standalone SVG round trip and imports as 'process'.`, PageID: pageId, ElementID: n.ID });
+        }
+        if (n.Kind === 'note' && n.AccentColor?.trim()) {
+            losses.push({ Code: 'SVG_NODE_ACCENT_LOST', Message: `AccentColor '${n.AccentColor}' on note node '${n.ID}' is not rendered in standalone SVG export.`, PageID: pageId, ElementID: n.ID });
         }
         if (n.GroupID) {
             losses.push({ Code: 'SVG_GROUP_MEMBERSHIP_LOST', Message: `Group membership ('${n.ID}' -> '${n.GroupID}') cannot be preserved in standalone SVG export.`, PageID: pageId, ElementID: n.ID });
@@ -289,9 +335,16 @@ function collectSvgExportLosses(doc: DiagramDocument, pageId: string): DiagramFo
         }
         CollectUnemittedNodeFieldLosses(n, pageId, 'SVG', losses, { IncludeTargetPage: true, ExcludeSubtitle: true });
     }
-    for (const e of doc.Edges) {
-        if (!DiagramIdsEqual(e.PageID, pageId) || !visibleLayers.Has(e.LayerID)) continue;
+    for (const e of visibleEdges) {
+        if (!visibleNodeIds.Has(e.SourceNodeID) || !visibleNodeIds.Has(e.TargetNodeID)) {
+            losses.push({ Code: 'SVG_CONNECTOR_ATTACHMENT_LOST', Message: `Connector '${e.ID}' references a node on a hidden layer and is omitted from standalone SVG export.`, PageID: pageId, ElementID: e.ID });
+            continue;
+        }
         CollectUnemittedEdgeFieldLosses(e, pageId, 'SVG', losses);
+        const effectiveRouting = e.Routing ?? doc.DefaultRouting ?? 'orthogonal';
+        if (effectiveRouting === 'curved' && e.Waypoints && e.Waypoints.length > 0) {
+            losses.push({ Code: 'SVG_EDGE_WAYPOINTS_LOST', Message: `Waypoints on curved edge '${e.ID}' are not rendered by curved SVG routing and will be lost on re-import.`, PageID: pageId, ElementID: e.ID });
+        }
         if (e.SourcePortID || e.TargetPortID || (e.SourceSide && e.SourceSide !== 'auto') || (e.TargetSide && e.TargetSide !== 'auto')) {
             losses.push({ Code: 'SVG_PORT_ATTACHMENT_LOST', Message: `Port or side attachment on edge '${e.ID}' cannot be preserved in standalone SVG export.`, PageID: pageId, ElementID: e.ID });
         }
@@ -302,8 +355,7 @@ function collectSvgExportLosses(doc: DiagramDocument, pageId: string): DiagramFo
             losses.push({ Code: 'SVG_EDGE_MARKER_LOST', Message: `Target cardinality '${e.TargetCardinality}' on edge '${e.ID}' conflicts with EndMarker '${e.EndMarker}' in standalone SVG export.`, PageID: pageId, ElementID: e.ID });
         }
     }
-    for (const a of doc.Annotations ?? []) {
-        if (!DiagramIdsEqual(a.PageID, pageId) || !visibleLayers.Has(a.LayerID)) continue;
+    for (const a of visibleAnnotations) {
         if (a.Card) {
             losses.push({ Code: 'SVG_CARD_FLATTENED', Message: `Data card on annotation '${a.ID}' was exported as static vector artwork.`, PageID: pageId, ElementID: a.ID });
         }
@@ -312,5 +364,5 @@ function collectSvgExportLosses(doc: DiagramDocument, pageId: string): DiagramFo
         }
         CollectUnemittedAnnotationFieldLosses(a, pageId, 'SVG', losses);
     }
-    return losses;
+    return { Losses: losses };
 }

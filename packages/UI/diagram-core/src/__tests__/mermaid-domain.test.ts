@@ -972,11 +972,18 @@ describe('PR1-S15: Mermaid sequence, class, and ER dialects', () => {
     it('Cycle 7 F-1 & F-7: parses adversarial sequence spacing/operators in linear time and preserves parenthesized/colon class types and flags unparenthesized methods', async () => {
         const mermaid = await loadRealMermaidParser();
 
-        // F-1 exact repro 1: participant a + 160,000 spaces + b fails fast (no quadratic regex backtracking)
+        // F-1 exact repro 1: participant a + 160,000 spaces + b runs in linear time (no quadratic regex backtracking),
+        // accepting spaced participant names while still rejecting invalid chars with 160,000 spaces in linear time.
         const spacedParticipant = `sequenceDiagram\n    participant a${' '.repeat(160_000)}b`;
         const t1 = performance.now();
-        expect(() => ImportMermaidSequenceDiagram(spacedParticipant)).toThrow(/MERMAID_INVALID_PARTICIPANT_ID/);
+        const spacedRes = ImportMermaidSequenceDiagram(spacedParticipant);
         expect(performance.now() - t1).toBeLessThan(300);
+        expect(spacedRes.Document.Nodes).toHaveLength(1);
+
+        const invalidSpacedParticipant = `sequenceDiagram\n    participant a${' '.repeat(160_000)}@b`;
+        const t1Bad = performance.now();
+        expect(() => ImportMermaidSequenceDiagram(invalidSpacedParticipant)).toThrow(/MERMAID_INVALID_PARTICIPANT_ID/);
+        expect(performance.now() - t1Bad).toBeLessThan(300);
 
         // Long spacing with 'as' alias also completes in linear time
         const spacedAlias = `sequenceDiagram\n    participant a${' '.repeat(160_000)}as Claire Dubois`;
@@ -1188,5 +1195,86 @@ describe('PR1-S15: Mermaid sequence, class, and ER dialects', () => {
         if (reReturn.Document.SemanticModel?.Kind === 'sequence') {
             expect(reReturn.Document.SemanticModel.Events[0]).toMatchObject({ Kind: 'return' });
         }
+    });
+
+    it('Cycle 10 F-4 & F-6: imports extended valid Mermaid 11 ER/sequence/class statements verified against real parser and emits MERMAID_LAYOUT_NOT_PRESERVED warning on export', async () => {
+        const mermaid = await loadRealMermaidParser();
+
+        // F-4 ER: no spaces around operator, quoted entity names, and English word-based operators
+        const erSrc = `erDiagram
+    CUSTOMER||--o{ORDER : places
+    "Order Item" ||--o{ "Product Line" : contains
+    "Order Item" {
+        string id PK
+    }
+    A one to many B : x
+    C only one optionally to zero or more D : y`;
+        await expect(mermaid.parse(erSrc)).resolves.toBeTruthy();
+        const erRes = ImportMermaidErDiagram(erSrc, { FileName: 'er-f4.mmd' });
+        expect(erRes.Document.Nodes.map((n) => n.ID)).toEqual(expect.arrayContaining(['CUSTOMER', 'ORDER', 'Order Item', 'Product Line', 'A', 'B', 'C', 'D']));
+        expect(erRes.Document.Edges).toHaveLength(4);
+        const wordEdge = erRes.Document.Edges.find((e) => e.Label === 'x')!;
+        expect(wordEdge.SourceCardinality).toBe('one');
+        expect(wordEdge.TargetCardinality).toBe('zero-or-many');
+        expect(wordEdge.LineStyle).toBe('solid');
+        const optWordEdge = erRes.Document.Edges.find((e) => e.Label === 'y')!;
+        expect(optWordEdge.LineStyle).toBe('dashed');
+
+        // F-4 Sequence: title: Foo, autonumber 10 5, critical/option, break, and spaced participant names
+        const seqSrc = `sequenceDiagram
+    title: ICF Tasting Sequence
+    autonumber 10 5
+    participant Order Service
+    participant Billing Team as Billing
+    Order Service->>Billing Team: Send
+    Note right of Order Service: Verify
+    critical Establish connection
+        Order Service->>Billing Team: Connect
+    option Network timeout
+        Billing Team-->>Order Service: Retry
+    end
+    break When unavailable
+        Order Service-->>Billing Team: Abort
+    end`;
+        await expect(mermaid.parse(seqSrc)).resolves.toBeTruthy();
+        const seqRes = ImportMermaidSequenceDiagram(seqSrc, { FileName: 'seq-f4.mmd' });
+        expect(seqRes.Document.Title).toBe('ICF Tasting Sequence');
+        expect(seqRes.Document.Nodes.map((n) => n.ID)).toEqual(expect.arrayContaining(['Order Service', 'Billing Team']));
+        expect(seqRes.Document.Edges).toHaveLength(4);
+        expect(seqRes.Losses.some((l) => l.Code === 'MERMAID_SEQUENCE_AUTONUMBER_OMITTED' && l.Location?.Line === 3)).toBe(true);
+        expect(seqRes.Losses.filter((l) => l.Code === 'MERMAID_SEQUENCE_FRAGMENT_FLATTENED' && typeof l.Location?.Line === 'number')).toHaveLength(3);
+
+        // F-4 Class: namespace block, generic class B~T~, and note statements
+        const classSrc = `classDiagram
+    namespace N {
+        class B~T~ {
+            +T value
+        }
+    }
+    B~T~ <|-- C
+    note "hi"
+    note for B "for B"`;
+        await expect(mermaid.parse(classSrc)).resolves.toBeTruthy();
+        const classRes = ImportMermaidClassDiagram(classSrc, { FileName: 'class-f4.mmd' });
+        expect(classRes.Document.Nodes.map((n) => n.ID).sort()).toEqual(['B', 'C']);
+        expect(classRes.Document.Edges).toHaveLength(1);
+        expect(classRes.Losses.some((l) => l.Code === 'MERMAID_CLASS_NAMESPACE_FLATTENED' && l.Location?.Line === 2)).toBe(true);
+        expect(classRes.Losses.filter((l) => l.Code === 'MERMAID_CLASS_GENERIC_FLATTENED')).toHaveLength(2);
+        expect(classRes.Losses.filter((l) => l.Code === 'MERMAID_CLASS_NOTE_OMITTED')).toHaveLength(2);
+
+        // Inline empty namespace shorthand is also handled cleanly with a located loss
+        const inlineNsRes = ImportMermaidClassDiagram('classDiagram\n    namespace N { }\n    class A', { FileName: 'ns-inline.mmd' });
+        expect(inlineNsRes.Document.Nodes.map((n) => n.ID)).toEqual(['A']);
+        expect(inlineNsRes.Losses.some((l) => l.Code === 'MERMAID_CLASS_NAMESPACE_FLATTENED' && l.Location?.Line === 2)).toBe(true);
+
+        // F-6: sequence, class, and ER exports emit MERMAID_LAYOUT_NOT_PRESERVED warning while Strict:true succeeds
+        const seqOut = ExportMermaidSequenceDiagram(seqRes.Document, { Format: 'mermaid', Strict: true });
+        expect(seqOut.Warnings.filter((w) => w.Code === 'MERMAID_LAYOUT_NOT_PRESERVED')).toHaveLength(1);
+
+        const classOut = ExportMermaidClassDiagram(classRes.Document, { Format: 'mermaid', Strict: true });
+        expect(classOut.Warnings.filter((w) => w.Code === 'MERMAID_LAYOUT_NOT_PRESERVED')).toHaveLength(1);
+
+        const erOut = ExportMermaidErDiagram(erRes.Document, { Format: 'mermaid', Strict: true });
+        expect(erOut.Warnings.filter((w) => w.Code === 'MERMAID_LAYOUT_NOT_PRESERVED')).toHaveLength(1);
     });
 });

@@ -52,6 +52,7 @@ export interface ParsedDrawingShape {
     UnresolvedGeometryCount?: number;
     HasApproximatedGeometry: boolean;
     HasUnsupportedEffect: boolean;
+    Deleted?: boolean;
     HasText?: boolean;
     Text: string;
     Children: ParsedDrawingShape[];
@@ -84,6 +85,8 @@ export function ParseDrawingShapeElement(
     const nameU = GetXmlAttribute(element, 'NameU')?.trim() ?? '';
     const rawType = GetXmlAttribute(element, 'Type')?.trim() ?? 'Shape';
     const type: ParsedDrawingShape['Type'] = rawType === 'Group' || rawType === 'Foreign' || rawType === 'Guide' ? rawType : 'Shape';
+    const rawDel = GetXmlAttribute(element, 'Del')?.trim();
+    const deleted = rawDel === '1' ? true : rawDel === '0' ? false : undefined;
     const cells = new Map<string, string>();
     let hasUnsupportedEffect = false;
     for (const c of FindXmlChildren(element, 'Cell', DRAWING_XML_NAMESPACE)) {
@@ -180,6 +183,7 @@ export function ParseDrawingShapeElement(
         ...(deletedConnectionSection ? { DeletedConnectionSection: true } : {}),
         ...(deletedGeometrySections.length > 0 ? { DeletedGeometrySections: deletedGeometrySections } : {}),
         HasApproximatedGeometry: hasApproximatedGeometry, HasUnsupportedEffect: hasUnsupportedEffect,
+        ...(deleted !== undefined ? { Deleted: deleted } : {}),
         ...(textEl ? { HasText: true } : {}),
         Text: textEl ? CollectXmlText(textEl).replace(/\r\n?/g, '\n').trim() : '', Children: children,
     };
@@ -239,8 +243,10 @@ function mergeShapeLayers(
     const geomBySection = new Map<string, Map<string, DrawingGeometryRow>>();
     let totalGeomCount = 0;
     let mergedText = '', hasText = false, hasEffect = false;
+    let mergedDeleted: boolean | undefined;
 
     for (const layer of layers) {
+        if (layer.Deleted !== undefined) mergedDeleted = layer.Deleted;
         for (const [k, v] of layer.Cells.entries()) {
             if (budget && !mergedCells.has(k) && budget.ExpandedCells + mergedCells.size + 1 > budget.MaxExpandedCells) {
                 FailFormat('VSDX_EXPANSION_BUDGET_EXCEEDED', `Expanded shape cell count exceeded import budget (${budget.MaxExpandedCells}).`, 'vsdx');
@@ -359,6 +365,7 @@ function mergeShapeLayers(
         ...(unresolvedGeomCount > 0 ? { UnresolvedGeometryCount: unresolvedGeomCount } : {}),
         HasApproximatedGeometry: hasApprox,
         HasUnsupportedEffect: hasEffect,
+        ...(mergedDeleted !== undefined ? { Deleted: mergedDeleted } : {}),
         ...(hasText ? { HasText: true } : {}),
         Text: mergedText,
     };

@@ -1,7 +1,7 @@
 /**
  * OPC `.vsdx` drawing package reader (§3.2, PR1-S10).
  */
-import { DiagramIdsEqual } from '../ids.js';
+import { DiagramIdMap, DiagramIdsEqual } from '../ids.js';
 import {
     DIAGRAM_SCHEMA_VERSION,
     type DiagramCardinality,
@@ -62,11 +62,12 @@ const DEFAULT_PAGE_WIDTH_INCHES = 8.5; // US Letter default width in inches when
 const DEFAULT_PAGE_HEIGHT_INCHES = 11; // US Letter default height in inches when PageHeight is omitted
 
 interface ConnectRecord { FromSheet: string; FromCell: string; ToSheet: string; ToCell: string; }
+interface ShapeLayerOverride { OwnLayer: DiagramLayer; AssignedLayer?: DiagramLayer; }
 
 interface PageState {
-    PageID: string; PageHeightInches: number; LayerByIx: Map<string, DiagramLayer>; DefaultLayerID: string;
+    PageID: string; PageHeightInches: number; LayerByIx: Map<string, DiagramLayer>; LayerById: DiagramIdMap<DiagramLayer>; DefaultLayerID: string;
     NodeByShapeId: Map<string, DiagramNode>; IdAlloc: FormatIdAllocator;
-    Connectors: Array<{ Shape: ParsedDrawingShape; Transform: DrawingAffineTransform; LayerID: string; ZIndex: number; MultiLayerIndices: string[] }>;
+    Connectors: Array<{ Shape: ParsedDrawingShape; Transform: DrawingAffineTransform; LayerID: string; ZIndex: number; MultiLayerIndices: string[]; LayerOverride?: ShapeLayerOverride }>;
     Nodes: DiagramNode[]; Groups: DiagramGroup[]; Edges: DiagramEdge[];
     Warnings: DiagramFormatDiagnostic[]; Losses: DiagramFormatDiagnostic[];
     TotalElements: { Count: number }; ExpansionBudget: DrawingExpansionBudget;
@@ -136,7 +137,7 @@ export function ImportVsdxDiagram(bytes: Uint8Array, options: DiagramImportOptio
         seenPageParts.add(pagePartKey);
         const pageContentXml = pkg.ReadPartXml(pagePartPath, DRAWING_NS, false, 'skip');
         const state: PageState = {
-            PageID: pageId, PageHeightInches: pageH, LayerByIx: pageLayerRes.LayerByIx, DefaultLayerID: pageLayerRes.DefaultLayerID,
+            PageID: pageId, PageHeightInches: pageH, LayerByIx: pageLayerRes.LayerByIx, LayerById: pageLayerRes.LayerById, DefaultLayerID: pageLayerRes.DefaultLayerID,
             NodeByShapeId: new Map(), IdAlloc: idAlloc, Connectors: [], Nodes: [], Groups: [], Edges: [],
             Warnings: warnings, Losses: losses, TotalElements: totalElements, ExpansionBudget: expansionBudget,
             Masters: masters, Limits: limits, NextZIndex: 0, Signal: options.Signal,
@@ -224,8 +225,8 @@ function parsePageLayers(
     idAlloc: FormatIdAllocator,
     totalElements: { Count: number },
     limits: Readonly<DiagramFormatLimits>,
-): { Layers: DiagramLayer[]; LayerByIx: Map<string, DiagramLayer>; DefaultLayerID: string } {
-    const out: DiagramLayer[] = [], layerByIx = new Map<string, DiagramLayer>();
+): { Layers: DiagramLayer[]; LayerByIx: Map<string, DiagramLayer>; LayerById: DiagramIdMap<DiagramLayer>; DefaultLayerID: string } {
+    const out: DiagramLayer[] = [], layerByIx = new Map<string, DiagramLayer>(), layerById = new DiagramIdMap<DiagramLayer>();
     if (pageSheet) {
         for (const sec of FindXmlChildren(pageSheet, 'Section', DRAWING_XML_NAMESPACE)) {
             if (GetXmlAttribute(sec, 'N')?.trim() !== 'Layer') continue;
@@ -236,6 +237,7 @@ function parsePageLayers(
                 const layerId = idAlloc.Allocate(`${pageId}-layer-${ix}`, `${pageId}-layer`);
                 const layer: DiagramLayer = { ID: layerId, PageID: pageId, Name: rc.get('Name')?.trim() || `Layer ${out.length + 1}`, Order: out.length, Visible: rc.get('Visible') !== '0', Locked: rc.get('Lock') === '1' };
                 layerByIx.set(ix, layer);
+                layerById.Set(layerId, layer);
                 out.push(layer);
             }
         }
@@ -244,9 +246,10 @@ function parsePageLayers(
         const defaultId = idAlloc.Allocate(`${pageId}-layer-0`, `${pageId}-layer-0`);
         const defaultLayer: DiagramLayer = { ID: defaultId, PageID: pageId, Name: 'Layer 1', Order: 0, Visible: true, Locked: false };
         layerByIx.set('0', defaultLayer);
+        layerById.Set(defaultId, defaultLayer);
         out.push(defaultLayer);
     }
-    return { Layers: out, LayerByIx: layerByIx, DefaultLayerID: out[0]!.ID };
+    return { Layers: out, LayerByIx: layerByIx, LayerById: layerById, DefaultLayerID: out[0]!.ID };
 }
 
 function extractPageContents(pageXml: StrictXmlElement, state: PageState): void {
@@ -280,22 +283,27 @@ function processShape(
     parentLayerId: string | undefined, connectedFrom: ReadonlySet<string>, state: PageState, inheritedMasterId?: string,
 ): void {
     AssertFormatNotAborted(state.Signal, 'vsdx');
+    if (rawShape.Deleted === true) return;
     const { Resolved: shape, MasterName: masterName } = ResolveShapeWithMaster(
         rawShape, state.Masters, state.Limits.MaxMasterInheritanceDepth, inheritedMasterId, state.ExpansionBudget,
     );
+    if (shape.Deleted === true) return;
     if (shape.Type === 'Guide') return;
     if (shape.Type === 'Foreign') {
         state.Losses.push({ Code: 'VSDX_FOREIGN_OBJECT_OMITTED', Message: `Embedded foreign object shape '${shape.ID}' was omitted.`, PageID: state.PageID, ElementID: shape.ID });
         return;
     }
-    const { LayerID: layerId, MultiLayerIndices: multiLayerIndices } = resolveShapeLayerMembership(shape, parentLayerId, state);
+    const { LayerID: layerId, MultiLayerIndices: multiLayerIndices, LayerOverride: layerOverride } = resolveShapeLayerMembership(shape, parentLayerId, state);
     const classified = ClassifyDrawingShapeKind(shape, masterName);
     const classifiedKind = classified.Kind;
     const isGroupShape = shape.Type === 'Group' && (shape.Children.length > 0 || classifiedKind === 'group' || classifiedKind === 'swimlane');
     const isConn = !isGroupShape && (connectedFrom.has(shape.ID) || shape.Cells.get('ObjType') === '2' || (shape.Cells.has('BeginX') && shape.Cells.has('EndX')));
     BumpImportedElements(state.TotalElements, state.Limits, 'vsdx');
     if (isConn) {
-        state.Connectors.push({ Shape: shape, Transform: parentTransform, LayerID: layerId, ZIndex: state.NextZIndex++, MultiLayerIndices: multiLayerIndices });
+        state.Connectors.push({
+            Shape: shape, Transform: parentTransform, LayerID: layerId, ZIndex: state.NextZIndex++,
+            MultiLayerIndices: multiLayerIndices, ...(layerOverride ? { LayerOverride: layerOverride } : {}),
+        });
         return;
     }
     const localTransform = ComposeShapeLocalTransform(parentTransform, shape.Cells);
@@ -313,6 +321,7 @@ function processShape(
             ElementID: elementId,
         });
     }
+    reportGroupMemberLayerLoss(layerOverride, layerId, elementId, state);
 
     if (shape.HasApproximatedGeometry) state.Warnings.push({ Code: 'VSDX_APPROXIMATED_GEOMETRY', Message: `Shape '${elementId}' uses curved/NURBS geometry approximated to standard stencil bounds.`, PageID: state.PageID, ElementID: elementId });
     if (shape.HasUnsupportedEffect) state.Warnings.push({ Code: 'VSDX_UNSUPPORTED_EFFECT', Message: `Shape '${elementId}' shadow or gradient effect was omitted.`, PageID: state.PageID, ElementID: elementId });
@@ -381,7 +390,7 @@ function resolveShapeLayerMembership(
     shape: ParsedDrawingShape,
     parentLayerId: string | undefined,
     state: PageState,
-): { LayerID: string; MultiLayerIndices: string[] } {
+): { LayerID: string; MultiLayerIndices: string[]; LayerOverride?: ShapeLayerOverride } {
     const raw = shape.Cells.get('LayerMember')?.trim();
     const uniqueIndices: string[] = [];
     if (raw) {
@@ -394,9 +403,6 @@ function resolveShapeLayerMembership(
             }
         }
     }
-    if (parentLayerId) {
-        return { LayerID: parentLayerId, MultiLayerIndices: uniqueIndices };
-    }
     let firstResolved: DiagramLayer | undefined;
     let firstVisible: DiagramLayer | undefined;
     for (const ix of uniqueIndices) {
@@ -408,10 +414,43 @@ function resolveShapeLayerMembership(
             break;
         }
     }
+    const ownLayer = firstVisible ?? firstResolved ?? state.LayerById.Get(state.DefaultLayerID);
+    const ownLayerId = ownLayer?.ID ?? state.DefaultLayerID;
+    if (parentLayerId) {
+        const layerOverride = ownLayer && !DiagramIdsEqual(ownLayerId, parentLayerId)
+            ? { OwnLayer: ownLayer, AssignedLayer: state.LayerById.Get(parentLayerId) }
+            : undefined;
+        return {
+            LayerID: parentLayerId,
+            MultiLayerIndices: uniqueIndices,
+            ...(layerOverride ? { LayerOverride: layerOverride } : {}),
+        };
+    }
     return {
-        LayerID: firstVisible?.ID ?? firstResolved?.ID ?? state.DefaultLayerID,
+        LayerID: ownLayerId,
         MultiLayerIndices: uniqueIndices,
     };
+}
+
+function reportGroupMemberLayerLoss(
+    override: ShapeLayerOverride | undefined,
+    assignedLayerId: string,
+    elementId: string,
+    state: PageState,
+): void {
+    if (!override) return;
+    const ownVis = override.OwnLayer.Visible;
+    const assignedVis = override.AssignedLayer ? override.AssignedLayer.Visible : true;
+    const assignedName = override.AssignedLayer?.Name ?? assignedLayerId;
+    const visibilityNote = ownVis !== assignedVis
+        ? ` Visibility changed from ${ownVis ? 'visible' : 'hidden'} to ${assignedVis ? 'visible' : 'hidden'}.`
+        : '';
+    state.Losses.push({
+        Code: 'VSDX_GROUP_MEMBER_LAYER_LOST',
+        Message: `Group member '${elementId}' resolved to layer '${override.OwnLayer.Name}' (${override.OwnLayer.ID}) but was assigned to parent group's layer '${assignedName}' (${assignedLayerId}).${visibilityNote}`,
+        PageID: state.PageID,
+        ElementID: elementId,
+    });
 }
 
 function resolveDrawingShapeLabel(shape: ParsedDrawingShape, fallbackDefault: string, elementId: string, state: PageState): string {
@@ -453,6 +492,7 @@ function buildConnectors(connects: readonly ConnectRecord[], state: PageState): 
                 ElementID: edgeId,
             });
         }
+        reportGroupMemberLayerLoss(item.LayerOverride, item.LayerID, edgeId, state);
         if ((shape.UnresolvedGeometryCount ?? 0) > 0) {
             state.Losses.push({
                 Code: 'VSDX_UNRESOLVED_GEOMETRY_ROW',

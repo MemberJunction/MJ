@@ -9,8 +9,8 @@ import {
 } from '../types.js';
 import { ToDiagramArchiveLimits } from './archive-port.js';
 import {
-    AssertFormatNotAborted, BumpImportedElements, CollectUnemittedAnnotationFieldLosses,
-    CollectUnemittedDocumentAndPageFieldLosses, CollectUnemittedEdgeFieldLosses,
+    AssertBoundedJsonTokens, AssertFormatNotAborted, AssertProjectedImportNativeTokenBudget, BumpImportedElements,
+    CollectUnemittedAnnotationFieldLosses, CollectUnemittedDocumentAndPageFieldLosses, CollectUnemittedEdgeFieldLosses,
     CollectUnemittedGroupFieldLosses, CollectUnemittedNodeFieldLosses, CollectUnemittedPortFieldLosses,
     DecodeDiagramUtf8, EncodeDiagramUtf8, EnforceStrictExport, FailFormat, FormatIdAllocator,
     IsZipSignature, NormalizeImportedDocument, ParseBoundedJson, ResolveConcreteColorOrFallback,
@@ -838,6 +838,42 @@ function extractLineWaypoints(raw: unknown): DiagramPoint[] {
 export function ExportLucidDiagram(doc: DiagramDocument, options: DiagramExportOptions): DiagramExportResult {
     const limits = ResolveDiagramFormatLimits(options.Limits, DEFAULT_DIAGRAM_FORMAT_LIMITS);
     const normalized = NormalizeDiagramDocument(doc, { wire: true });
+    const exportTotalElements =
+        (normalized.Pages?.length ?? 0) +
+        (normalized.Layers?.length ?? 0) +
+        normalized.Nodes.length +
+        normalized.Groups.length +
+        normalized.Edges.length +
+        (normalized.Annotations?.length ?? 0);
+    if (exportTotalElements > limits.MaxImportedElements) {
+        FailFormat(
+            'ELEMENT_LIMIT_EXCEEDED',
+            `Exported Standard Import element count (${exportTotalElements}) exceeds limit (${limits.MaxImportedElements}).`,
+            'lucid',
+            { File: 'document.json' },
+        );
+    }
+    AssertProjectedImportNativeTokenBudget('lucid', limits, {
+        PagesCount: normalized.Pages?.length ?? 0,
+        LayersCount: normalized.Layers?.length ?? 0,
+        Nodes: normalized.Nodes,
+        Groups: normalized.Groups,
+        Edges: normalized.Edges,
+        Annotations: normalized.Annotations ?? [],
+        NodeAlwaysHasAccent: true,
+        GroupAlwaysHasAccent: false,
+        SwimlaneGroupAlwaysHasAccent: true,
+        PreserveNodeGroupId: true,
+        PreserveNodeSubtitle: false,
+        PreserveNodeTargetPageId: true,
+        PreserveGroupParentId: true,
+        PreservePageSize: false,
+        AnnotationsBecomeNodes: true,
+        EdgeAlwaysHasRouting: true,
+        EdgeAlwaysHasLineStyle: true,
+        EdgeAlwaysHasColor: true,
+        EdgeAlwaysHasStrokeWidth: true,
+    }, 'document.json');
     const theme = ResolveConcreteExportTheme(normalized.Theme?.Tokens, options.Theme);
     const losses: DiagramFormatDiagnostic[] = [];
     const idMap = new LucidIdMapper();
@@ -1022,7 +1058,22 @@ export function ExportLucidDiagram(doc: DiagramDocument, options: DiagramExportO
         return { id: mappedPageId, title: page.Name, shapes, lines, groups, layers };
     });
 
-    const jsonBytes = EncodeDiagramUtf8(JSON.stringify({ version: 1, title: normalized.Title ?? 'Diagram', pages }, null, options.PrettyJson ? 2 : undefined));
+    let totalMemberships = 0;
+    for (const p of pages) {
+        for (const l of p.layers) totalMemberships += l.items.length;
+        for (const g of p.groups) totalMemberships += g.items.length;
+    }
+    const maxMemberships = limits.MaxImportedElements * MEMBERSHIP_BUDGET_MULTIPLIER;
+    if (totalMemberships > maxMemberships) {
+        FailFormat(
+            'ELEMENT_LIMIT_EXCEEDED',
+            `Exported Standard Import membership count (${totalMemberships}) exceeds limit (${maxMemberships}).`,
+            'lucid',
+            { File: 'document.json' },
+        );
+    }
+    const jsonText = JSON.stringify({ version: 1, title: normalized.Title ?? 'Diagram', pages }, null, options.PrettyJson ? 2 : undefined);
+    const jsonBytes = EncodeDiagramUtf8(jsonText);
     const maxDocBytes = Math.min(limits.StandardImportMaxDocumentBytes, limits.StandardImportMaxTotalBytes);
     if (jsonBytes.byteLength > maxDocBytes) {
         FailFormat(
@@ -1032,6 +1083,7 @@ export function ExportLucidDiagram(doc: DiagramDocument, options: DiagramExportO
             { File: 'document.json' },
         );
     }
+    AssertBoundedJsonTokens(jsonText, limits.JsonMaxDepth, limits.JsonMaxTokens, 'lucid', 'document.json');
     const stem = ResolveExportFileStem(options.FileName, normalized.Title, 'diagram');
     const result: DiagramExportResult = options.Archive
         ? { Format: 'lucid', MimeType: 'application/zip', FileName: `${stem}.lucid`, Bytes: options.Archive.WriteZip([{ Name: 'document.json', Data: jsonBytes }]), Warnings: [], Losses: losses }
