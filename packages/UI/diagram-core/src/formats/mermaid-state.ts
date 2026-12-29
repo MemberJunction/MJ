@@ -2,16 +2,18 @@
  * ReDoS-safe Mermaid `stateDiagram` reader and writer (§3.2, PR1-S14).
  */
 import { CanonicalDiagramKey, DiagramIdMap, DiagramIdSet } from '../ids.js';
-import { ComputeHierarchicalLayout } from '../layout.js';
 import { NormalizeDiagramDocument } from '../model-validation.js';
 import { DIAGRAM_SCHEMA_VERSION, type DiagramDocument, type DiagramEdge, type DiagramLayoutDirection, type DiagramNode } from '../types.js';
 import {
-    BumpImportedElements, EncodeDiagramUtf8, EnforceStrictExport, FailFormat, FormatIdAllocator,
-    SanitizeExportFileStem, type DiagramExportOptions, type DiagramExportResult, type DiagramFormatDiagnostic,
-    type DiagramFormatLocation, type DiagramImportOptions, type DiagramImportResult,
+    AssertFormatNotAborted, BumpImportedElements, EncodeDiagramUtf8, EnforceStrictExport, FailFormat, FormatIdAllocator,
+    SanitizeExportFileStem, type DiagramAbortSignalLike, type DiagramExportOptions, type DiagramExportResult,
+    type DiagramFormatDiagnostic, type DiagramFormatLocation, type DiagramImportOptions, type DiagramImportResult,
 } from './contract.js';
 import type { DiagramFormatLimits } from './limits.js';
-import { CollectMermaidExportScope, EscapeMermaidLabel, MermaidSymbolTable, ScanMermaidLines, UnescapeMermaidLabel, type MermaidSourceLine } from './mermaid-lexer.js';
+import {
+    ApplyBoundedMermaidLayout, AssertGeneratedMermaidSafe, CollectMermaidExportScope, EscapeMermaidLabel,
+    MermaidSymbolTable, ScanMermaidLines, UnescapeMermaidLabel, type MermaidSourceLine,
+} from './mermaid-lexer.js';
 
 type StateKind = 'state' | 'start' | 'end' | 'choice' | 'composite';
 const DEFAULT_STATE_W = 190; // Default width (px) for imported state nodes
@@ -20,10 +22,16 @@ const PSEUDO_STATE_SIZE = 44; // Default square size (px) for start/end/choice p
 
 export function ImportMermaidStateDiagram(input: string | Uint8Array, options: DiagramImportOptions = {}): DiagramImportResult {
     const { Lines, Limits } = ScanMermaidLines(input, { FileName: options.FileName, Limits: options.Limits, Signal: options.Signal });
-    return ParseMermaidStateLines(Lines, Limits, options.FileName);
+    return ParseMermaidStateLines(Lines, Limits, options.FileName, options.Signal);
 }
 
-export function ParseMermaidStateLines(lines: readonly MermaidSourceLine[], limits: Readonly<DiagramFormatLimits>, fileName?: string): DiagramImportResult {
+export function ParseMermaidStateLines(
+    lines: readonly MermaidSourceLine[],
+    limits: Readonly<DiagramFormatLimits>,
+    fileName?: string,
+    signal?: DiagramAbortSignalLike,
+): DiagramImportResult {
+    AssertFormatNotAborted(signal, 'mermaid');
     if (lines.length === 0) FailFormat('MERMAID_EMPTY', 'Mermaid stateDiagram input is empty.', 'mermaid', { File: fileName });
     const header = lines[0]!.Text.split(/\s+/)[0] ?? '';
     if (header !== 'stateDiagram' && !(header.startsWith('stateDiagram-') && header.endsWith('2'))) {
@@ -80,6 +88,7 @@ export function ParseMermaidStateLines(lines: readonly MermaidSourceLine[], limi
     };
 
     for (let i = 1; i < lines.length; i++) {
+        AssertFormatNotAborted(signal, 'mermaid');
         const line = lines[i]!, text = line.Text, lower = text.toLowerCase();
         const loc = { File: fileName, Line: line.Line, Column: line.Column };
         if (text === '}') {
@@ -186,8 +195,7 @@ export function ParseMermaidStateLines(lines: readonly MermaidSourceLine[], limi
         };
     });
 
-    const layout = ComputeHierarchicalLayout(nodeOrder, edges, { Direction: direction });
-    for (const node of nodeOrder) { const p = layout.Positions.get(node.ID); if (p) node.Position = { X: p.X, Y: p.Y }; }
+    ApplyBoundedMermaidLayout(nodeOrder, edges, direction, limits, warnings, signal);
     const rawDoc: DiagramDocument = {
         SchemaVersion: DIAGRAM_SCHEMA_VERSION, ID: `mermaid-state-${SanitizeExportFileStem(fileName, 'state')}`,
         Title: SanitizeExportFileStem(fileName, 'Mermaid State Diagram'), Direction: direction, DefaultRouting: 'orthogonal',
@@ -205,7 +213,7 @@ function assertValidStateId(rawId: string, loc: DiagramFormatLocation): string {
     return trimmed;
 }
 
-function parseStateDeclaration(body: string, loc: DiagramFormatLocation): { ID: string; Label: string; Stereotype?: string } {
+function parseStateDeclaration(body: string, loc: DiagramFormatLocation): { ID: string; Label?: string; Stereotype?: string } {
     if (body.startsWith('"')) {
         const close = findClosingQuote(body, 1);
         if (close < 0) FailFormat('MERMAID_UNTERMINATED_STRING', 'Unterminated quoted state label.', 'mermaid', loc);
@@ -223,7 +231,7 @@ function parseStateDeclaration(body: string, loc: DiagramFormatLocation): { ID: 
     }
     const tail = splitStateStereotype(body, loc);
     const id = assertValidStateId(tail.IdPart, loc);
-    return { ID: id, Label: id, ...(tail.Stereotype ? { Stereotype: tail.Stereotype } : {}) };
+    return { ID: id, ...(tail.Stereotype ? { Stereotype: tail.Stereotype } : {}) };
 }
 
 function findClosingQuote(text: string, from: number): number {
@@ -352,9 +360,11 @@ export function ExportMermaidStateDiagram(doc: DiagramDocument, options: Diagram
     for (const e of pageEdges) {
         if (!emittedEdges.has(e.ID)) lines.push(`    ${ref(e.SourceNodeID)} --> ${ref(e.TargetNodeID)}${e.Label?.trim() ? ` : ${EscapeMermaidLabel(e.Label.trim())}` : ''}`);
     }
+    const fileName = `${SanitizeExportFileStem(options.FileName ?? normalized.Title, 'state')}.mmd`;
+    AssertGeneratedMermaidSafe(lines, fileName);
     return EnforceStrictExport(
         {
-            Format: 'mermaid', MimeType: 'text/vnd.mermaid', FileName: `${SanitizeExportFileStem(options.FileName ?? normalized.Title, 'state')}.mmd`,
+            Format: 'mermaid', MimeType: 'text/vnd.mermaid', FileName: fileName,
             Bytes: EncodeDiagramUtf8(lines.join('\n')), Warnings: [], Losses: losses,
         },
         options,

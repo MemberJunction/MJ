@@ -4,7 +4,7 @@
 import { DiagramIdMap, DiagramIdsEqual } from '../ids.js';
 import { NormalizeDiagramDocument } from '../model-validation.js';
 import type {
-    DiagramAnnotation, DiagramDocument, DiagramEdge, DiagramEdgeLineStyle, DiagramGroup,
+    DiagramAnnotation, DiagramCardinality, DiagramDocument, DiagramEdge, DiagramEdgeLineStyle, DiagramGroup,
     DiagramLayer, DiagramMarkerKind, DiagramNode, DiagramPage, DiagramPort, DiagramShapeKind,
 } from '../types.js';
 import {
@@ -210,6 +210,11 @@ function renderPageXml(
         const sRef = refs.Get(e.SourceNodeID), tRef = refs.Get(e.TargetNodeID), sNode = nodeById.Get(e.SourceNodeID), tNode = nodeById.Get(e.TargetNodeID);
         if (!sRef || !tRef || !sNode || !tNode) continue;
         CollectUnemittedEdgeFieldLosses(e, page.ID, 'VSDX', losses);
+        const sCell = e.SourcePortID ? sRef.PortCellByPortId.get(e.SourcePortID) : undefined;
+        const tCell = e.TargetPortID ? tRef.PortCellByPortId.get(e.TargetPortID) : undefined;
+        recordVsdxEdgeAttachmentLosses(e, sCell, tCell, page.ID, losses);
+        const beginArrow = resolveVsdxEndpointArrow(e.StartMarker, e.SourceCardinality, 'none', 'Source', e.ID, page.ID, losses);
+        const endArrow = resolveVsdxEndpointArrow(e.EndMarker, e.TargetCardinality, 'arrow', 'Target', e.ID, page.ID, losses);
         const sheetId = alloc();
         const bx = roundIn((sNode.Position.X + sNode.Size.Width / 2) / DRAWING_PX_PER_INCH), by = roundIn(pageHIn - (sNode.Position.Y + sNode.Size.Height / 2) / DRAWING_PX_PER_INCH);
         const ex = roundIn((tNode.Position.X + tNode.Size.Width / 2) / DRAWING_PX_PER_INCH), ey = roundIn(pageHIn - (tNode.Position.Y + tNode.Size.Height / 2) / DRAWING_PX_PER_INCH);
@@ -217,9 +222,9 @@ function renderPageXml(
         const cLocX = roundIn(cWidth / 2), cLocY = roundIn(cHeight / 2);
         const cPinX = roundIn(bx + cLocX), cPinY = roundIn(by + cLocY);
         const geomXml = renderConnectorGeometryXml(e, bx, by, ex, ey, pageHIn);
-        shapesXml.push(`<Shape ID="${sheetId}" Name="Dynamic Connector.${sheetId}" NameU="Dynamic Connector" Type="Shape"${connMaster ? ` Master="${connMaster.MasterId}"` : ''}><Cell N="ObjType" V="2"/><Cell N="PinX" V="${cPinX}"/><Cell N="PinY" V="${cPinY}"/><Cell N="Width" V="${cWidth}"/><Cell N="Height" V="${cHeight}"/><Cell N="LocPinX" V="${cLocX}"/><Cell N="LocPinY" V="${cLocY}"/><Cell N="BeginX" V="${bx}"/><Cell N="BeginY" V="${by}"/><Cell N="EndX" V="${ex}"/><Cell N="EndY" V="${ey}"/><Cell N="LayerMember" V="${layerIx.Get(e.LayerID) ?? '0'}"/><Cell N="LinePattern" V="${toDrawingLinePattern(e.LineStyle)}"/><Cell N="LineColor" V="${EscapeFormatXmlAttribute(ResolveConcreteColorOrFallback(e.Color, theme.EdgeStroke))}"/><Cell N="BeginArrow" V="${toDrawingArrow(e.StartMarker ?? 'none')}"/><Cell N="EndArrow" V="${toDrawingArrow(e.EndMarker ?? 'arrow')}"/>${geomXml}${e.Label ? `<Text>${EscapeFormatXml(e.Label)}</Text>` : ''}</Shape>`);
-        const sCell = e.SourcePortID ? sRef.PortCellByPortId.get(e.SourcePortID) : undefined;
-        const tCell = e.TargetPortID ? tRef.PortCellByPortId.get(e.TargetPortID) : undefined;
+        const lineWeightXml = e.StrokeWidth !== undefined ? `<Cell N="LineWeight" V="${roundIn(e.StrokeWidth / DRAWING_PX_PER_INCH)}"/>` : '';
+        const routeStyleXml = e.Routing === 'straight' ? '<Cell N="ShapeRouteStyle" V="16"/>' : '';
+        shapesXml.push(`<Shape ID="${sheetId}" Name="Dynamic Connector.${sheetId}" NameU="Dynamic Connector" Type="Shape"${connMaster ? ` Master="${connMaster.MasterId}"` : ''}><Cell N="ObjType" V="2"/><Cell N="PinX" V="${cPinX}"/><Cell N="PinY" V="${cPinY}"/><Cell N="Width" V="${cWidth}"/><Cell N="Height" V="${cHeight}"/><Cell N="LocPinX" V="${cLocX}"/><Cell N="LocPinY" V="${cLocY}"/><Cell N="BeginX" V="${bx}"/><Cell N="BeginY" V="${by}"/><Cell N="EndX" V="${ex}"/><Cell N="EndY" V="${ey}"/><Cell N="LayerMember" V="${layerIx.Get(e.LayerID) ?? '0'}"/><Cell N="LinePattern" V="${toDrawingLinePattern(e.LineStyle)}"/>${lineWeightXml}${routeStyleXml}<Cell N="LineColor" V="${EscapeFormatXmlAttribute(ResolveConcreteColorOrFallback(e.Color, theme.EdgeStroke))}"/><Cell N="BeginArrow" V="${beginArrow}"/><Cell N="EndArrow" V="${endArrow}"/>${geomXml}${e.Label ? `<Text>${EscapeFormatXml(e.Label)}</Text>` : ''}</Shape>`);
         connectsXml.push(`<Connect FromSheet="${sheetId}" FromCell="BeginX" ToSheet="${sRef.SheetId}" ToCell="${sCell ? `Connections.X${sCell}` : 'PinX'}"/><Connect FromSheet="${sheetId}" FromCell="EndX" ToSheet="${tRef.SheetId}" ToCell="${tCell ? `Connections.X${tCell}` : 'PinX'}"/>`);
     }
     return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<PageContents xmlns="${DRAWING_XML_NAMESPACE}"><Shapes>${shapesXml.join('')}</Shapes>${connectsXml.length ? `<Connects>${connectsXml.join('')}</Connects>` : ''}</PageContents>`;
@@ -263,9 +268,96 @@ function renderConnectorGeometryXml(edge: DiagramEdge, bx: number, by: number, e
     return `<Section N="Geometry" IX="0"><Cell N="NoFill" V="1"/><Cell N="NoLine" V="0"/>${rows.join('')}</Section>`;
 }
 
-function toDrawingLinePattern(style: DiagramEdgeLineStyle | undefined): string { return style === 'dashed' ? '2' : style === 'dotted' ? '3' : '1'; }
-function toDrawingArrow(m: DiagramMarkerKind): string {
-    const map: Partial<Record<DiagramMarkerKind, string>> = { none: '0', 'open-arrow': '3', circle: '10', diamond: '11', 'open-diamond': '22' };
-    return map[m] ?? '4';
+const VSDX_MARKER_TO_ARROW: Record<DiagramMarkerKind, string> = {
+    none: '0',
+    'open-arrow': '3',
+    arrow: '4',
+    triangle: '5',
+    circle: '10',
+    diamond: '11',
+    'open-triangle': '16',
+    'open-diamond': '22',
+    one: '24',
+    'zero-or-one': '25',
+    'crow-foot': '27',
+    'one-or-many': '28',
+    'zero-or-many': '29',
+};
+
+function recordVsdxEdgeAttachmentLosses(
+    edge: DiagramEdge,
+    sourcePortCell: string | undefined,
+    targetPortCell: string | undefined,
+    pageId: string,
+    losses: DiagramFormatDiagnostic[],
+): void {
+    if (edge.Routing === 'curved') {
+        losses.push({
+            Code: 'VSDX_EDGE_ROUTING_LOST',
+            Message: `Curved routing on edge '${edge.ID}' was flattened to polyline geometry in .vsdx export.`,
+            PageID: pageId,
+            ElementID: edge.ID,
+        });
+    }
+    if (edge.SourcePortID && !sourcePortCell) {
+        losses.push({
+            Code: 'VSDX_PORT_ATTACHMENT_LOST',
+            Message: `Source port '${edge.SourcePortID}' on edge '${edge.ID}' could not be glued to a connection row.`,
+            PageID: pageId,
+            ElementID: edge.ID,
+        });
+    } else if (!edge.SourcePortID && edge.SourceSide && edge.SourceSide !== 'auto') {
+        losses.push({
+            Code: 'VSDX_EDGE_SIDE_LOST',
+            Message: `Source side '${edge.SourceSide}' on edge '${edge.ID}' cannot be preserved without a glued port in .vsdx export.`,
+            PageID: pageId,
+            ElementID: edge.ID,
+        });
+    }
+    if (edge.TargetPortID && !targetPortCell) {
+        losses.push({
+            Code: 'VSDX_PORT_ATTACHMENT_LOST',
+            Message: `Target port '${edge.TargetPortID}' on edge '${edge.ID}' could not be glued to a connection row.`,
+            PageID: pageId,
+            ElementID: edge.ID,
+        });
+    } else if (!edge.TargetPortID && edge.TargetSide && edge.TargetSide !== 'auto') {
+        losses.push({
+            Code: 'VSDX_EDGE_SIDE_LOST',
+            Message: `Target side '${edge.TargetSide}' on edge '${edge.ID}' cannot be preserved without a glued port in .vsdx export.`,
+            PageID: pageId,
+            ElementID: edge.ID,
+        });
+    }
 }
+
+function resolveVsdxEndpointArrow(
+    marker: DiagramMarkerKind | undefined,
+    cardinality: DiagramCardinality | undefined,
+    defaultMarker: DiagramMarkerKind,
+    endpointLabel: 'Source' | 'Target',
+    edgeId: string,
+    pageId: string,
+    losses: DiagramFormatDiagnostic[],
+): string {
+    if (cardinality && marker && marker !== 'none' && marker !== 'arrow' && marker !== cardinality) {
+        losses.push({
+            Code: 'VSDX_EDGE_MARKER_LOST',
+            Message: `${endpointLabel} marker '${marker}' on edge '${edgeId}' was superseded by cardinality '${cardinality}' in .vsdx export.`,
+            PageID: pageId,
+            ElementID: edgeId,
+        });
+    }
+    const effective = cardinality ?? marker ?? defaultMarker;
+    if (Object.hasOwn(VSDX_MARKER_TO_ARROW, effective)) return VSDX_MARKER_TO_ARROW[effective];
+    losses.push({
+        Code: 'VSDX_EDGE_MARKER_LOST',
+        Message: `${endpointLabel} marker '${effective}' on edge '${edgeId}' is unsupported in .vsdx export.`,
+        PageID: pageId,
+        ElementID: edgeId,
+    });
+    return '4';
+}
+
+function toDrawingLinePattern(style: DiagramEdgeLineStyle | undefined): string { return style === 'dashed' ? '2' : style === 'dotted' ? '3' : '1'; }
 function roundIn(val: number): number { return Math.round(val * 10_000) / 10_000; }

@@ -172,11 +172,11 @@ function looksLikeMermaid(preview: string): boolean {
 export function ImportMermaidDiagram(input: string | Uint8Array, options: DiagramImportOptions = {}): DiagramImportResult {
     const { Lines, Limits } = ScanMermaidLines(input, { FileName: options.FileName, Limits: options.Limits, Signal: options.Signal });
     const dialect = DetectMermaidDialectFromLines(Lines);
-    if (dialect === 'flowchart') return ParseMermaidFlowchartLines(Lines, Limits, options.FileName);
-    if (dialect === 'state') return ParseMermaidStateLines(Lines, Limits, options.FileName);
-    if (dialect === 'sequence') return ParseMermaidSequenceLines(Lines, Limits, options.FileName);
-    if (dialect === 'class') return ParseMermaidClassLines(Lines, Limits, options.FileName);
-    if (dialect === 'er') return ParseMermaidErLines(Lines, Limits, options.FileName);
+    if (dialect === 'flowchart') return ParseMermaidFlowchartLines(Lines, Limits, options.FileName, options.Signal);
+    if (dialect === 'state') return ParseMermaidStateLines(Lines, Limits, options.FileName, options.Signal);
+    if (dialect === 'sequence') return ParseMermaidSequenceLines(Lines, Limits, options.FileName, options.Signal);
+    if (dialect === 'class') return ParseMermaidClassLines(Lines, Limits, options.FileName, options.Signal);
+    if (dialect === 'er') return ParseMermaidErLines(Lines, Limits, options.FileName, options.Signal);
     FailFormat('MERMAID_UNSUPPORTED_DIALECT', 'Unrecognized or unsupported Mermaid diagram header.', 'mermaid', Lines[0] ? { File: options.FileName, Line: Lines[0].Line, Column: Lines[0].Column } : { File: options.FileName });
 }
 

@@ -4,8 +4,9 @@
 import { DiagramIdsEqual } from '../ids.js';
 import { NormalizeDiagramDocument } from '../model-validation.js';
 import {
-    DIAGRAM_SCHEMA_VERSION, type DiagramAnnotation, type DiagramDocument, type DiagramEdge,
-    type DiagramGroup, type DiagramNode, type DiagramPoint, type DiagramRect, type DiagramShapeKind,
+    DIAGRAM_SCHEMA_VERSION, type DiagramAnnotation, type DiagramCardinality, type DiagramDocument,
+    type DiagramEdge, type DiagramEdgeLineStyle, type DiagramEdgeRouting, type DiagramGroup,
+    type DiagramMarkerKind, type DiagramNode, type DiagramPoint, type DiagramRect, type DiagramShapeKind,
 } from '../types.js';
 import {
     AssertFormatNotAborted, BumpImportedElements, DecodeDiagramUtf8, FailFormat, FormatIdAllocator,
@@ -31,7 +32,53 @@ const ENDPOINT_SNAP_TOLERANCE_PX = 28; // Snap distance (px) matching SVG connec
 
 interface SvgMatrix { A: number; B: number; C: number; D: number; E: number; F: number; }
 const IDENTITY_MAT: Readonly<SvgMatrix> = Object.freeze({ A: 1, B: 0, C: 0, D: 1, E: 0, F: 0 });
-interface PendingEdge { ID: string; Start: DiagramPoint; End: DiagramPoint; Label?: string; Color?: string; }
+const DOTTED_DASH_THRESHOLD_PX = 3.5; // Dash segment length <= 3.5px maps to 'dotted', larger maps to 'dashed'
+
+const MJ_STENCIL_PATHS: ReadonlyMap<string, DiagramShapeKind> = new Map([
+    ['M0 0H100V100H0Z M10 0V100 M90 0V100', 'subprocess'],
+    ['M15 0H100L85 100H0Z', 'data'],
+    ['M0 0H100V88C65 55 35 120 0 88Z', 'document'],
+    ['M50 0A6 10 0 1 1 50 20A6 10 0 1 1 50 0 M50 20V46L35 70 M50 46L65 70 M32 29H68', 'actor'],
+    ['M0 0H100L85 100H15Z', 'manual-operation'],
+    ['M0 0H100V75L80 100H0Z M80 100V75H100', 'sticky'],
+    ['M0 0H100V80H40L20 100V80H0Z', 'callout'],
+    ['M0 0H100V70L50 100L0 70Z', 'page-reference'],
+    ['M0 0H100V30H0Z M50 30V38 M50 44V52 M50 58V66 M50 72V80 M50 86V94', 'lifeline'],
+    ['M0 0H100V100H0Z M0 30H100 M0 65H100 M30 30V100', 'table'],
+    ['M0 0H100V100H0Z M0 16H100 M6 8H12 M16 8H22', 'card'],
+]);
+
+const MJ_EXP_MARKER_MAP: Readonly<Record<string, { Marker: DiagramMarkerKind; Cardinality?: DiagramCardinality }>> = {
+    arrow: { Marker: 'arrow' },
+    open: { Marker: 'open-arrow' },
+    'open-arrow': { Marker: 'open-arrow' },
+    diamond: { Marker: 'diamond' },
+    'open-diamond': { Marker: 'open-diamond' },
+    circle: { Marker: 'circle' },
+    triangle: { Marker: 'triangle' },
+    'open-triangle': { Marker: 'open-triangle' },
+    'crow-foot': { Marker: 'crow-foot' },
+    one: { Marker: 'one', Cardinality: 'one' },
+    'zero-or-one': { Marker: 'zero-or-one', Cardinality: 'zero-or-one' },
+    'one-or-many': { Marker: 'one-or-many', Cardinality: 'one-or-many' },
+    'zero-or-many': { Marker: 'zero-or-many', Cardinality: 'zero-or-many' },
+};
+
+interface PendingEdge {
+    ID: string;
+    Start: DiagramPoint;
+    End: DiagramPoint;
+    Waypoints: DiagramPoint[];
+    Label?: string;
+    Color?: string;
+    StrokeWidth?: number;
+    LineStyle?: DiagramEdgeLineStyle;
+    Routing?: DiagramEdgeRouting;
+    StartMarker: DiagramMarkerKind;
+    EndMarker: DiagramMarkerKind;
+    SourceCardinality?: DiagramCardinality;
+    TargetCardinality?: DiagramCardinality;
+}
 interface SvgCtx {
     PageID: string; LayerID: string; Limits: Readonly<DiagramFormatLimits>; Signal?: DiagramAbortSignalLike; ViewBox?: DiagramRect;
     Nodes: DiagramNode[]; Groups: DiagramGroup[]; Edges: DiagramEdge[]; Annotations: DiagramAnnotation[];
@@ -58,7 +105,8 @@ export function ImportSvgDiagram(input: string | Uint8Array, options: DiagramImp
         Nodes: [], Groups: [], Edges: [], Annotations: [], PendingEdges: [], PendingTexts: [],
         Warnings: [], Losses: [], IdAlloc: idAlloc, Counter: { Count: 0 },
     };
-    const title = root.Children.find((c) => c.LocalName === 'title')?.Text.trim() || GetXmlAttribute(root, 'aria-label')?.trim() || SanitizeExportFileStem(options.FileName, 'Imported SVG Diagram');
+    const titleEl = root.Children.find((c) => c.LocalName === 'title');
+    const title = (titleEl ? CollectXmlText(titleEl).trim() : '') || GetXmlAttribute(root, 'aria-label')?.trim() || SanitizeExportFileStem(options.FileName, 'Imported SVG Diagram');
     const rootMat = composeMat(IDENTITY_MAT, parseSvgTransform(GetXmlAttribute(root, 'transform')));
     for (const child of root.Children) reconstructElement(child, rootMat, ctx);
     attachPendingTexts(ctx);
@@ -130,9 +178,31 @@ function reconstructElement(el: StrictXmlElement, parentMat: Readonly<SvgMatrix>
         const pts = extractLinePoints(el, mat);
         if (pts.length >= 2) {
             BumpImportedElements(ctx.Counter, ctx.Limits, 'svg', el.Location);
-            ctx.PendingEdges.push({ ID: ctx.IdAlloc.Allocate(GetXmlAttribute(el, 'id') ?? 'svg-edge', 'svg-edge'), Start: pts[0]!, End: pts[pts.length - 1]!, Color: SanitizeImportedColor(GetXmlAttribute(el, 'stroke')) });
+            const id = ctx.IdAlloc.Allocate(GetXmlAttribute(el, 'id') ?? 'svg-edge', 'svg-edge');
+            const visual = extractSvgEdgeVisualProps(el, id, ctx);
+            ctx.PendingEdges.push({
+                ID: id, Start: pts[0]!, End: pts[pts.length - 1]!, Waypoints: pts.slice(1, -1),
+                Routing: pts.length === 2 ? 'straight' : 'orthogonal', ...visual,
+            });
         }
         return;
+    }
+    if (tag === 'path') {
+        const d = GetXmlAttribute(el, 'd') ?? '';
+        const parsed = parseSvgPathBounds(d, mat, ctx.Limits.MaxPathCommands);
+        if (!parsed) return;
+        const fillVal = (getSvgPresentationProp(el, 'fill') ?? '').trim().toLowerCase();
+        const isOpenUnfilled = !parsed.Closed && (fillVal === 'none' || fillVal === 'transparent') && parsed.AnchorPoints.length >= 2;
+        if (isOpenUnfilled && !classifyMjStencilPath(d)) {
+            BumpImportedElements(ctx.Counter, ctx.Limits, 'svg', el.Location);
+            const id = ctx.IdAlloc.Allocate(GetXmlAttribute(el, 'id') ?? 'svg-edge', 'svg-edge');
+            const visual = extractSvgEdgeVisualProps(el, id, ctx);
+            ctx.PendingEdges.push({
+                ID: id, Start: parsed.Start, End: parsed.End, Waypoints: extractPathWaypoints(parsed),
+                Routing: classifyPathRouting(parsed), ...visual,
+            });
+            return;
+        }
     }
     if (tag === 'rect' && !GetXmlAttribute(el, 'stroke') && !GetXmlAttribute(el, 'id') && ctx.ViewBox) {
         const x = parseNum(GetXmlAttribute(el, 'x'), 0), y = parseNum(GetXmlAttribute(el, 'y'), 0), w = parseNum(GetXmlAttribute(el, 'width'), 0), h = parseNum(GetXmlAttribute(el, 'height'), 0);
@@ -142,28 +212,69 @@ function reconstructElement(el: StrictXmlElement, parentMat: Readonly<SvgMatrix>
     if (!geom) return;
     BumpImportedElements(ctx.Counter, ctx.Limits, 'svg', el.Location);
     const id = ctx.IdAlloc.Allocate(GetXmlAttribute(el, 'id') ?? `svg-node-${ctx.Nodes.length + 1}`, 'svg-node');
-    const accent = SanitizeImportedColor(GetXmlAttribute(el, 'stroke')) ?? SanitizeImportedColor(GetXmlAttribute(el, 'fill'));
+    const finalKind = normalizeImportedSvgNodeKind(geom.Kind, geom.Approximated, id, ctx);
+    const accent = SanitizeImportedColor(getSvgPresentationProp(el, 'stroke')) ?? SanitizeImportedColor(getSvgPresentationProp(el, 'fill'));
     ctx.Nodes.push({
-        ID: id, PageID: ctx.PageID, LayerID: ctx.LayerID, Kind: geom.Kind, Label: GetXmlAttribute(el, 'aria-label')?.trim() || id,
+        ID: id, PageID: ctx.PageID, LayerID: ctx.LayerID, Kind: finalKind, Label: GetXmlAttribute(el, 'aria-label')?.trim() || id,
         Position: { X: geom.Rect.X, Y: geom.Rect.Y }, Size: { Width: geom.Rect.Width, Height: geom.Rect.Height }, Ports: [], ...(accent ? { AccentColor: accent } : {}),
     });
 }
 
 function reconstructNodeGroup(el: StrictXmlElement, rawId: string, mat: Readonly<SvgMatrix>, ctx: SvgCtx): void {
-    let bounds: DiagramRect | null = null, kind: DiagramShapeKind = 'process', accent: string | undefined;
     const labels: string[] = [];
+    const primitives: Array<{ Tag: string; El: StrictXmlElement; Geom: PrimitiveBoundsResult; ParsedPath?: ParsedSvgPath }> = [];
     for (const child of el.Children) {
+        const tag = child.LocalName.toLowerCase();
         const cm = composeMat(mat, parseSvgTransform(GetXmlAttribute(child, 'transform')));
-        if (child.LocalName.toLowerCase() === 'text') { const t = CollectXmlText(child).trim(); if (t) labels.push(t); continue; }
-        const geom = extractPrimitiveBounds(child, cm, ctx.Limits.MaxPathCommands);
-        if (geom && (!bounds || geom.Rect.Width * geom.Rect.Height > bounds.Width * bounds.Height)) {
-            bounds = geom.Rect; kind = geom.Kind; accent = SanitizeImportedColor(GetXmlAttribute(child, 'stroke')) ?? accent;
+        if (tag === 'text') { const t = CollectXmlText(child).trim(); if (t) labels.push(t); continue; }
+        const parsedPath = tag === 'path' ? parseSvgPathBounds(GetXmlAttribute(child, 'd') ?? '', cm, ctx.Limits.MaxPathCommands) ?? undefined : undefined;
+        const geom = extractPrimitiveBounds(child, cm, ctx.Limits.MaxPathCommands, parsedPath);
+        if (geom) primitives.push({ Tag: tag, El: child, Geom: geom, ParsedPath: parsedPath });
+    }
+    if (primitives.length === 0) return;
+
+    let bounds: DiagramRect | null = null;
+    let kind: DiagramShapeKind = 'process';
+    let approximated = false;
+    let accent: string | undefined;
+
+    const arcPath = primitives.find((p) => p.Tag === 'path' && p.ParsedPath?.HasArc && !classifyMjStencilPath(GetXmlAttribute(p.El, 'd') ?? ''));
+    const ellipsePrim = primitives.find((p) => p.Tag === 'ellipse');
+    const closedFivePtPath = primitives.find((p) => p.Tag === 'path' && p.ParsedPath?.Closed && p.ParsedPath.AnchorPoints.length >= 5 && !classifyMjStencilPath(GetXmlAttribute(p.El, 'd') ?? ''));
+    const openCornerPath = primitives.find((p) => p.Tag === 'path' && p.ParsedPath && !p.ParsedPath.Closed && p.ParsedPath.AnchorPoints.length === 3 && (getSvgPresentationProp(p.El, 'fill') ?? '').trim().toLowerCase() === 'none');
+    const stencilPrim = primitives.find((p) => p.Tag === 'path' && Boolean(classifyMjStencilPath(GetXmlAttribute(p.El, 'd') ?? '')));
+
+    if (stencilPrim) {
+        bounds = stencilPrim.Geom.Rect;
+        kind = stencilPrim.Geom.Kind;
+        approximated = false;
+        accent = SanitizeImportedColor(getSvgPresentationProp(stencilPrim.El, 'stroke'));
+    } else if (arcPath && ellipsePrim) {
+        bounds = unionRects(arcPath.Geom.Rect, ellipsePrim.Geom.Rect);
+        kind = 'database';
+        approximated = false;
+        accent = SanitizeImportedColor(getSvgPresentationProp(arcPath.El, 'stroke')) ?? SanitizeImportedColor(getSvgPresentationProp(ellipsePrim.El, 'stroke'));
+    } else if (closedFivePtPath && openCornerPath) {
+        bounds = closedFivePtPath.Geom.Rect;
+        kind = 'note';
+        approximated = false;
+        accent = SanitizeImportedColor(getSvgPresentationProp(closedFivePtPath.El, 'stroke'));
+    } else {
+        for (const p of primitives) {
+            if (!bounds || p.Geom.Rect.Width * p.Geom.Rect.Height > bounds.Width * bounds.Height) {
+                bounds = p.Geom.Rect;
+                kind = p.Geom.Kind;
+                approximated = p.Geom.Approximated;
+                accent = SanitizeImportedColor(getSvgPresentationProp(p.El, 'stroke')) ?? accent;
+            }
         }
     }
     if (!bounds) return;
     BumpImportedElements(ctx.Counter, ctx.Limits, 'svg', el.Location);
+    const id = ctx.IdAlloc.Allocate(rawId, 'svg-node');
+    const finalKind = normalizeImportedSvgNodeKind(kind, approximated, id, ctx);
     ctx.Nodes.push({
-        ID: ctx.IdAlloc.Allocate(rawId, 'svg-node'), PageID: ctx.PageID, LayerID: ctx.LayerID, Kind: kind, Label: labels[0] || rawId,
+        ID: id, PageID: ctx.PageID, LayerID: ctx.LayerID, Kind: finalKind, Label: labels[0] || rawId,
         ...(labels[1] ? { Subtitle: labels[1] } : {}), Position: { X: bounds.X, Y: bounds.Y }, Size: { Width: bounds.Width, Height: bounds.Height },
         Ports: [], ...(accent ? { AccentColor: accent } : {}),
     });
@@ -171,33 +282,50 @@ function reconstructNodeGroup(el: StrictXmlElement, rawId: string, mat: Readonly
 
 function reconstructGroup(el: StrictXmlElement, rawId: string, mat: Readonly<SvgMatrix>, ctx: SvgCtx): void {
     let bounds: DiagramRect | null = null, label = rawId;
+    let groupKind: 'group' | 'swimlane' = 'group';
     for (const child of el.Children) {
         const cm = composeMat(mat, parseSvgTransform(GetXmlAttribute(child, 'transform')));
         if (child.LocalName.toLowerCase() === 'text') { const t = CollectXmlText(child).trim(); if (t) label = t; continue; }
         const geom = extractPrimitiveBounds(child, cm, ctx.Limits.MaxPathCommands);
-        if (geom && (!bounds || geom.Rect.Width * geom.Rect.Height > bounds.Width * bounds.Height)) bounds = geom.Rect;
+        if (geom && (!bounds || geom.Rect.Width * geom.Rect.Height > bounds.Width * bounds.Height)) {
+            bounds = geom.Rect;
+            if (child.LocalName.toLowerCase() === 'rect' && !getSvgPresentationProp(child, 'stroke-dasharray') && getSvgPresentationProp(child, 'stroke')) {
+                groupKind = 'swimlane';
+            }
+        }
     }
     if (!bounds) return;
     BumpImportedElements(ctx.Counter, ctx.Limits, 'svg', el.Location);
-    ctx.Groups.push({ ID: ctx.IdAlloc.Allocate(rawId, 'svg-group'), PageID: ctx.PageID, LayerID: ctx.LayerID, Kind: 'group', Label: label, Position: { X: bounds.X, Y: bounds.Y }, Size: { Width: bounds.Width, Height: bounds.Height } });
+    ctx.Groups.push({ ID: ctx.IdAlloc.Allocate(rawId, 'svg-group'), PageID: ctx.PageID, LayerID: ctx.LayerID, Kind: groupKind, Label: label, Position: { X: bounds.X, Y: bounds.Y }, Size: { Width: bounds.Width, Height: bounds.Height } });
 }
 
 function reconstructEdgeGroup(el: StrictXmlElement, rawId: string, mat: Readonly<SvgMatrix>, ctx: SvgCtx): void {
-    let start: DiagramPoint | undefined, end: DiagramPoint | undefined, label: string | undefined, color: string | undefined;
+    let start: DiagramPoint | undefined, end: DiagramPoint | undefined, label: string | undefined;
+    let waypoints: DiagramPoint[] = [];
+    let routing: DiagramEdgeRouting | undefined;
+    let visualEl: StrictXmlElement | undefined;
     for (const child of el.Children) {
         const tag = child.LocalName.toLowerCase(), cm = composeMat(mat, parseSvgTransform(GetXmlAttribute(child, 'transform')));
         if (tag === 'text') { const t = CollectXmlText(child).trim(); if (t) label = t; }
         else if (tag === 'path') {
             const p = parseSvgPathBounds(GetXmlAttribute(child, 'd') ?? '', cm, ctx.Limits.MaxPathCommands);
-            if (p) { start = p.Start; end = p.End; color = SanitizeImportedColor(GetXmlAttribute(child, 'stroke')); }
+            if (p) {
+                start = p.Start; end = p.End; waypoints = extractPathWaypoints(p);
+                routing = classifyPathRouting(p); visualEl = child;
+            }
         } else if (tag === 'line' || tag === 'polyline') {
             const pts = extractLinePoints(child, cm);
-            if (pts.length >= 2) { start = pts[0]; end = pts[pts.length - 1]; color = SanitizeImportedColor(GetXmlAttribute(child, 'stroke')); }
+            if (pts.length >= 2) {
+                start = pts[0]; end = pts[pts.length - 1]; waypoints = pts.slice(1, -1);
+                routing = pts.length === 2 ? 'straight' : 'orthogonal'; visualEl = child;
+            }
         }
     }
-    if (start && end) {
+    if (start && end && visualEl) {
         BumpImportedElements(ctx.Counter, ctx.Limits, 'svg', el.Location);
-        ctx.PendingEdges.push({ ID: ctx.IdAlloc.Allocate(rawId, 'svg-edge'), Start: start, End: end, Label: label, Color: color });
+        const edgeId = ctx.IdAlloc.Allocate(rawId, 'svg-edge');
+        const visual = extractSvgEdgeVisualProps(visualEl, edgeId, ctx);
+        ctx.PendingEdges.push({ ID: edgeId, Start: start, End: end, Waypoints: waypoints, Label: label, Routing: routing, ...visual });
     }
 }
 
@@ -234,8 +362,138 @@ function resolvePendingEdges(ctx: SvgCtx): void {
             ctx.Losses.push({ Code: 'SVG_UNATTACHED_CONNECTOR', Message: `SVG connector '${p.ID}' did not match two shape endpoints and was omitted.`, PageID: ctx.PageID, ElementID: p.ID });
             continue;
         }
-        ctx.Edges.push({ ID: p.ID, PageID: ctx.PageID, LayerID: ctx.LayerID, SourceNodeID: src.ID, TargetNodeID: tgt.ID, ...(p.Label ? { Label: p.Label } : {}), ...(p.Color ? { Color: p.Color } : {}), EndMarker: 'arrow' });
+        ctx.Edges.push({
+            ID: p.ID, PageID: ctx.PageID, LayerID: ctx.LayerID, SourceNodeID: src.ID, TargetNodeID: tgt.ID,
+            ...(p.Label ? { Label: p.Label } : {}),
+            ...(p.Routing ? { Routing: p.Routing } : {}),
+            ...(p.LineStyle ? { LineStyle: p.LineStyle } : {}),
+            ...(p.Color ? { Color: p.Color } : {}),
+            ...(p.StrokeWidth ? { StrokeWidth: p.StrokeWidth } : {}),
+            StartMarker: p.StartMarker,
+            EndMarker: p.EndMarker,
+            ...(p.SourceCardinality ? { SourceCardinality: p.SourceCardinality } : {}),
+            ...(p.TargetCardinality ? { TargetCardinality: p.TargetCardinality } : {}),
+            ...(p.Waypoints.length > 0 ? { Waypoints: p.Waypoints } : {}),
+        });
     }
+}
+
+function normalizeImportedSvgNodeKind(kind: DiagramShapeKind, approximated: boolean, elementId: string, ctx: SvgCtx): DiagramShapeKind {
+    if (kind === 'page-reference') {
+        ctx.Losses.push({ Code: 'SVG_UNLINKED_PAGE_REFERENCE', Message: `Off-page shape '${elementId}' had no cross-page target in single-page SVG and was imported as 'process'.`, PageID: ctx.PageID, ElementID: elementId });
+        return 'process';
+    }
+    if (kind === 'card') {
+        ctx.Losses.push({ Code: 'SVG_CARD_SEMANTICS_LOST', Message: `Static card artwork on '${elementId}' cannot restore live card metadata and was imported as 'process'.`, PageID: ctx.PageID, ElementID: elementId });
+        return 'process';
+    }
+    if (approximated) {
+        ctx.Losses.push({ Code: 'SVG_SHAPE_APPROXIMATED', Message: `Arbitrary SVG vector shape '${elementId}' could not be matched to a built-in stencil and was approximated as '${kind}'.`, PageID: ctx.PageID, ElementID: elementId });
+    }
+    return kind;
+}
+
+function classifyMjStencilPath(d: string): DiagramShapeKind | undefined {
+    const normalized = d.trim().replace(/\s+/g, ' ');
+    return MJ_STENCIL_PATHS.get(normalized);
+}
+
+function getSvgPresentationProp(el: StrictXmlElement, propName: string): string | undefined {
+    const direct = GetXmlAttribute(el, propName);
+    if (direct !== undefined) return direct;
+    const style = GetXmlAttribute(el, 'style');
+    if (!style) return undefined;
+    const target = propName.toLowerCase();
+    for (const decl of style.split(';')) {
+        const colon = decl.indexOf(':');
+        if (colon <= 0) continue;
+        if (decl.slice(0, colon).trim().toLowerCase() === target) {
+            return decl.slice(colon + 1).trim();
+        }
+    }
+    return undefined;
+}
+
+function extractSvgEdgeVisualProps(
+    el: StrictXmlElement,
+    edgeId: string,
+    ctx: SvgCtx,
+): Pick<PendingEdge, 'Color' | 'StrokeWidth' | 'LineStyle' | 'StartMarker' | 'EndMarker' | 'SourceCardinality' | 'TargetCardinality'> {
+    const color = SanitizeImportedColor(getSvgPresentationProp(el, 'stroke'));
+    const rawWidth = parseNum(getSvgPresentationProp(el, 'stroke-width'), NaN);
+    const strokeWidth = Number.isFinite(rawWidth) && rawWidth > 0 ? RoundFormatPx(rawWidth) : undefined;
+    const lineStyle = parseSvgLineStyle(getSvgPresentationProp(el, 'stroke-dasharray'));
+    const start = parseSvgMarkerRef(getSvgPresentationProp(el, 'marker-start'), edgeId, 'start', ctx);
+    const end = parseSvgMarkerRef(getSvgPresentationProp(el, 'marker-end'), edgeId, 'end', ctx);
+    return {
+        ...(color ? { Color: color } : {}),
+        ...(strokeWidth ? { StrokeWidth: strokeWidth } : {}),
+        ...(lineStyle ? { LineStyle: lineStyle } : {}),
+        StartMarker: start.Marker,
+        EndMarker: end.Marker,
+        ...(start.Cardinality ? { SourceCardinality: start.Cardinality } : {}),
+        ...(end.Cardinality ? { TargetCardinality: end.Cardinality } : {}),
+    };
+}
+
+function parseSvgLineStyle(raw: string | undefined): DiagramEdgeLineStyle | undefined {
+    if (!raw) return undefined;
+    const trimmed = raw.trim().toLowerCase();
+    if (!trimmed || trimmed === 'none') return 'solid';
+    const nums = trimmed.split(/[\s,]+/).filter(Boolean).map(Number).filter((n) => Number.isFinite(n) && n > 0);
+    if (nums.length === 0) return 'solid';
+    return nums[0]! <= DOTTED_DASH_THRESHOLD_PX ? 'dotted' : 'dashed';
+}
+
+function parseSvgMarkerRef(
+    raw: string | undefined,
+    edgeId: string,
+    which: 'start' | 'end',
+    ctx: SvgCtx,
+): { Marker: DiagramMarkerKind; Cardinality?: DiagramCardinality } {
+    const trimmed = raw?.trim() ?? '';
+    if (!trimmed || trimmed.toLowerCase() === 'none') return { Marker: 'none' };
+    const m = /^url\(#([\w-]+)\)$/i.exec(trimmed);
+    const markerId = (m ? m[1]! : trimmed).toLowerCase();
+    const mjKey = markerId.startsWith('mj-exp-') ? markerId.slice('mj-exp-'.length) : markerId;
+    if (Object.hasOwn(MJ_EXP_MARKER_MAP, mjKey)) return MJ_EXP_MARKER_MAP[mjKey]!;
+    if (markerId.includes('zero-or-many')) return { Marker: 'zero-or-many', Cardinality: 'zero-or-many' };
+    if (markerId.includes('one-or-many')) return { Marker: 'one-or-many', Cardinality: 'one-or-many' };
+    if (markerId.includes('zero-or-one')) return { Marker: 'zero-or-one', Cardinality: 'zero-or-one' };
+    if (markerId.includes('open-diamond')) return { Marker: 'open-diamond' };
+    if (markerId.includes('open-triangle')) return { Marker: 'open-triangle' };
+    if (markerId.includes('open-arrow') || markerId.includes('open')) return { Marker: 'open-arrow' };
+    if (markerId.includes('diamond')) return { Marker: 'diamond' };
+    if (markerId.includes('triangle')) return { Marker: 'triangle' };
+    if (markerId.includes('crow')) return { Marker: 'crow-foot' };
+    if (markerId.includes('circle') || markerId.includes('dot')) return { Marker: 'circle' };
+    if (markerId.includes('arrow')) return { Marker: 'arrow' };
+    ctx.Losses.push({
+        Code: 'SVG_EDGE_MARKER_APPROXIMATED',
+        Message: `Unrecognized SVG marker-${which} '${trimmed}' on connector '${edgeId}' fell back to 'arrow'.`,
+        PageID: ctx.PageID,
+        ElementID: edgeId,
+    });
+    return { Marker: 'arrow' };
+}
+
+function classifyPathRouting(parsed: ParsedSvgPath): DiagramEdgeRouting {
+    if (parsed.HasCubicCurve) return 'curved';
+    if (parsed.HasQuadCurve || parsed.AnchorPoints.length > 2) return 'orthogonal';
+    return 'straight';
+}
+
+function extractPathWaypoints(parsed: ParsedSvgPath): DiagramPoint[] {
+    if (parsed.HasQuadCurve || parsed.HasCubicCurve || parsed.AnchorPoints.length <= 2) return [];
+    return parsed.AnchorPoints.slice(1, -1);
+}
+
+function unionRects(a: DiagramRect, b: DiagramRect): DiagramRect {
+    const minX = Math.min(a.X, b.X);
+    const minY = Math.min(a.Y, b.Y);
+    const maxX = Math.max(a.X + a.Width, b.X + b.Width);
+    const maxY = Math.max(a.Y + a.Height, b.Y + b.Height);
+    return { X: RoundFormatPx(minX), Y: RoundFormatPx(minY), Width: Math.max(1, RoundFormatPx(maxX - minX)), Height: Math.max(1, RoundFormatPx(maxY - minY)) };
 }
 
 function findNearestNode(nodes: readonly DiagramNode[], pt: DiagramPoint): DiagramNode | undefined {
@@ -247,26 +505,46 @@ function findNearestNode(nodes: readonly DiagramNode[], pt: DiagramPoint): Diagr
     return best;
 }
 
-function extractPrimitiveBounds(el: StrictXmlElement, mat: Readonly<SvgMatrix>, maxCmds: number): { Rect: DiagramRect; Kind: DiagramShapeKind } | null {
+interface PrimitiveBoundsResult { Rect: DiagramRect; Kind: DiagramShapeKind; Approximated: boolean; }
+interface ParsedSvgPath {
+    Rect: DiagramRect;
+    Start: DiagramPoint;
+    End: DiagramPoint;
+    AnchorPoints: DiagramPoint[];
+    Closed: boolean;
+    HasCubicCurve: boolean;
+    HasQuadCurve: boolean;
+    HasArc: boolean;
+}
+
+function extractPrimitiveBounds(el: StrictXmlElement, mat: Readonly<SvgMatrix>, maxCmds: number, preParsedPath?: ParsedSvgPath): PrimitiveBoundsResult | null {
     const tag = el.LocalName.toLowerCase();
     if (tag === 'rect') {
         const x = parseNum(GetXmlAttribute(el, 'x'), 0), y = parseNum(GetXmlAttribute(el, 'y'), 0), w = parseNum(GetXmlAttribute(el, 'width'), 0), h = parseNum(GetXmlAttribute(el, 'height'), 0);
         if (w <= 0 || h <= 0) return null;
         const rx = parseNum(GetXmlAttribute(el, 'rx'), 0);
-        return { Rect: rectFromPts([applyMat(mat, x, y), applyMat(mat, x + w, y), applyMat(mat, x + w, y + h), applyMat(mat, x, y + h)]), Kind: rx >= Math.min(w, h) * 0.4 ? 'start-end' : 'process' };
+        return { Rect: rectFromPts([applyMat(mat, x, y), applyMat(mat, x + w, y), applyMat(mat, x + w, y + h), applyMat(mat, x, y + h)]), Kind: rx >= Math.min(w, h) * 0.4 ? 'start-end' : 'process', Approximated: false };
     }
     if (tag === 'circle' || tag === 'ellipse') {
         const cx = parseNum(GetXmlAttribute(el, 'cx'), 0), cy = parseNum(GetXmlAttribute(el, 'cy'), 0);
         const rx = parseNum(GetXmlAttribute(el, tag === 'circle' ? 'r' : 'rx'), 0), ry = parseNum(GetXmlAttribute(el, tag === 'circle' ? 'r' : 'ry'), 0);
-        return rx > 0 && ry > 0 ? { Rect: rectFromPts([applyMat(mat, cx - rx, cy - ry), applyMat(mat, cx + rx, cy + ry)]), Kind: 'start-end' } : null;
+        return rx > 0 && ry > 0 ? { Rect: rectFromPts([applyMat(mat, cx - rx, cy - ry), applyMat(mat, cx + rx, cy + ry)]), Kind: 'start-end', Approximated: false } : null;
     }
     if (tag === 'polygon') {
         const pts = parsePointsAttr(GetXmlAttribute(el, 'points') ?? '', mat);
-        return pts.length >= 3 ? { Rect: rectFromPts(pts), Kind: pts.length === 4 ? 'decision' : 'custom' } : null;
+        if (pts.length < 3) return null;
+        return pts.length === 4
+            ? { Rect: rectFromPts(pts), Kind: 'decision', Approximated: false }
+            : { Rect: rectFromPts(pts), Kind: 'custom', Approximated: true };
     }
     if (tag === 'path') {
-        const p = parseSvgPathBounds(GetXmlAttribute(el, 'd') ?? '', mat, maxCmds);
-        return p ? { Rect: p.Rect, Kind: 'process' } : null;
+        const d = GetXmlAttribute(el, 'd') ?? '';
+        const p = preParsedPath ?? parseSvgPathBounds(d, mat, maxCmds);
+        if (!p) return null;
+        const stencil = classifyMjStencilPath(d);
+        return stencil
+            ? { Rect: p.Rect, Kind: stencil, Approximated: false }
+            : { Rect: p.Rect, Kind: 'process', Approximated: true };
     }
     return null;
 }
@@ -285,11 +563,17 @@ function parsePointsAttr(raw: string, mat: Readonly<SvgMatrix>): DiagramPoint[] 
     return out;
 }
 
-function parseSvgPathBounds(d: string, mat: Readonly<SvgMatrix>, maxCmds: number): { Rect: DiagramRect; Start: DiagramPoint; End: DiagramPoint } | null {
+function parseSvgPathBounds(d: string, mat: Readonly<SvgMatrix>, maxCmds: number): ParsedSvgPath | null {
     const tokens = tokenizeSvgPath(d);
     const argCounts: Record<string, number> = { Z: 0, H: 1, V: 1, M: 2, L: 2, T: 2, Q: 4, S: 4, C: 6, A: 7 };
     let idx = 0, cmdCount = 0, cx = 0, cy = 0, sx = 0, sy = 0, cmd = '';
+    let closed = false, hasCubicCurve = false, hasQuadCurve = false, hasArc = false;
     const pts: DiagramPoint[] = [];
+    const anchorPoints: DiagramPoint[] = [];
+    const pushAnchor = (pt: DiagramPoint): void => {
+        const prev = anchorPoints[anchorPoints.length - 1];
+        if (!prev || prev.X !== pt.X || prev.Y !== pt.Y) anchorPoints.push(pt);
+    };
     while (idx < tokens.length) {
         if (/^[a-zA-Z]$/.test(tokens[idx]!)) cmd = tokens[idx++]!;
         else if (!cmd) break;
@@ -300,19 +584,27 @@ function parseSvgPathBounds(d: string, mat: Readonly<SvgMatrix>, maxCmds: number
         const args = tokens.slice(idx, idx + count).map(Number);
         if (args.some((n) => !Number.isFinite(n))) break;
         idx += count;
-        if (upper === 'Z') { cx = sx; cy = sy; cmd = ''; }
+        if (upper === 'Z') { closed = true; cx = sx; cy = sy; cmd = ''; }
         else if (upper === 'H') cx = rel ? cx + args[0]! : args[0]!;
         else if (upper === 'V') cy = rel ? cy + args[0]! : args[0]!;
-        else if (upper === 'A') { cx = rel ? cx + args[5]! : args[5]!; cy = rel ? cy + args[6]! : args[6]!; }
+        else if (upper === 'A') { hasArc = true; cx = rel ? cx + args[5]! : args[5]!; cy = rel ? cy + args[6]! : args[6]!; }
         else {
+            if (upper === 'C' || upper === 'S') hasCubicCurve = true;
+            else if (upper === 'Q' || upper === 'T') hasQuadCurve = true;
             for (let k = 0; k < count - 2; k += 2) pts.push(applyMat(mat, rel ? cx + args[k]! : args[k]!, rel ? cy + args[k + 1]! : args[k + 1]!));
             cx = rel ? cx + args[count - 2]! : args[count - 2]!;
             cy = rel ? cy + args[count - 1]! : args[count - 1]!;
             if (upper === 'M') { sx = cx; sy = cy; cmd = rel ? 'l' : 'L'; }
         }
-        pts.push(applyMat(mat, cx, cy));
+        const pt = applyMat(mat, cx, cy);
+        pts.push(pt);
+        if (upper !== 'Z') pushAnchor(pt);
     }
-    return pts.length > 0 ? { Rect: rectFromPts(pts), Start: pts[0]!, End: pts[pts.length - 1]! } : null;
+    if (pts.length === 0 || anchorPoints.length === 0) return null;
+    return {
+        Rect: rectFromPts(pts), Start: anchorPoints[0]!, End: anchorPoints[anchorPoints.length - 1]!,
+        AnchorPoints: anchorPoints, Closed: closed, HasCubicCurve: hasCubicCurve, HasQuadCurve: hasQuadCurve, HasArc: hasArc,
+    };
 }
 
 function tokenizeSvgPath(d: string): string[] {

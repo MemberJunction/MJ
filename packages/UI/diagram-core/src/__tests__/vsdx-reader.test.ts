@@ -1,15 +1,20 @@
 import { deflateRawSync, inflateRawSync } from 'node:zlib';
 import { describe, expect, it } from 'vitest';
 import {
+    CreateDrawingExpansionBudget,
     DecodeDiagramBase64Strict,
     DecodeDiagramUtf8,
+    DiagramFormatError,
     EncodeDiagramBase64,
     EncodeDiagramUtf8,
     ImportVsdxDiagram,
     NormalizeDiagramArchivePath,
+    ResolveShapeWithMaster,
     type DiagramArchiveEntry,
     type DiagramArchiveLimits,
     type DiagramArchivePort,
+    type DrawingMasterDefinition,
+    type ParsedDrawingShape,
 } from '../formats/index.js';
 
 /** Minimal independent Node-only PKZIP helper for unit-testing `.vsdx` without importing `artifacts-core`. */
@@ -563,5 +568,103 @@ describe('PR1-S10: OPC .vsdx drawing reader', () => {
         // Plain shape stays right with no transform warning
         expect(plain.Ports[0]?.Side).toBe('right');
         expect(res.Warnings.filter((w) => w.Code === 'VSDX_SHAPE_TRANSFORM_APPROXIMATED').map((w) => w.ElementID).sort()).toEqual([flipped.ID, rotated.ID].sort());
+    });
+
+    it('Cycle 4 F-2: rejects VSDX master connection-point, cell, and geometry amplification bombs before heap exhaustion', () => {
+        const archive = createTestArchivePort();
+        const NS = 'http://schemas.microsoft.com/office/visio/2012/main';
+        const R = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
+        const CT = 'http://schemas.openxmlformats.org/package/2006/content-types';
+        const RELS = 'http://schemas.openxmlformats.org/package/2006/relationships';
+
+        const makeMasterBombZip = (masterShapeInner: string, instanceCount: number): Uint8Array =>
+            archive.WriteZip([
+                { Name: '[Content_Types].xml', Data: EncodeDiagramUtf8(`<Types xmlns="${CT}"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/></Types>`) },
+                { Name: '_rels/.rels', Data: EncodeDiagramUtf8(`<Relationships xmlns="${RELS}"><Relationship Id="rId1" Type="http://schemas.microsoft.com/visio/2010/relationships/document" Target="visio/document.xml"/></Relationships>`) },
+                { Name: 'visio/document.xml', Data: EncodeDiagramUtf8(`<VisioDocument xmlns="${NS}"/>`) },
+                { Name: 'visio/_rels/document.xml.rels', Data: EncodeDiagramUtf8(`<Relationships xmlns="${RELS}"><Relationship Id="rId1" Type="http://schemas.microsoft.com/visio/2010/relationships/masters" Target="masters/masters.xml"/><Relationship Id="rId2" Type="http://schemas.microsoft.com/visio/2010/relationships/pages" Target="pages/pages.xml"/></Relationships>`) },
+                { Name: 'visio/masters/masters.xml', Data: EncodeDiagramUtf8(`<Masters xmlns="${NS}" xmlns:r="${R}"><Master ID="1" Name="Process" NameU="Process"><Rel r:id="rId1"/></Master></Masters>`) },
+                { Name: 'visio/masters/_rels/masters.xml.rels', Data: EncodeDiagramUtf8(`<Relationships xmlns="${RELS}"><Relationship Id="rId1" Type="http://schemas.microsoft.com/visio/2010/relationships/master" Target="master1.xml"/></Relationships>`) },
+                { Name: 'visio/masters/master1.xml', Data: EncodeDiagramUtf8(`<MasterContents xmlns="${NS}"><Shapes><Shape ID="1" NameU="Process" Type="Shape">${masterShapeInner}</Shape></Shapes></MasterContents>`) },
+                { Name: 'visio/pages/pages.xml', Data: EncodeDiagramUtf8(`<Pages xmlns="${NS}" xmlns:r="${R}"><Page ID="0" Name="P1"><Rel r:id="rId1"/></Page></Pages>`) },
+                { Name: 'visio/pages/_rels/pages.xml.rels', Data: EncodeDiagramUtf8(`<Relationships xmlns="${RELS}"><Relationship Id="rId1" Type="http://schemas.microsoft.com/visio/2010/relationships/page" Target="page1.xml"/></Relationships>`) },
+                {
+                    Name: 'visio/pages/page1.xml',
+                    Data: EncodeDiagramUtf8(`<PageContents xmlns="${NS}"><Shapes>${Array.from({ length: instanceCount }, (_, i) => `<Shape ID="${i + 1}" Master="1"/>`).join('')}</Shapes></PageContents>`),
+                },
+            ]);
+
+        // 1. Single master with 20,000 Connection rows x 5,000 instances (exact F-2 repro) -> rejected by per-shape cap before expanding instances
+        const hugeConnRows = Array.from({ length: 20_000 }, (_, i) => `<Row IX="${i}"><Cell N="X" V="0"/><Cell N="Y" V="0"/></Row>`).join('');
+        const singleShapeBomb = makeMasterBombZip(`<Cell N="Width" V="2"/><Cell N="Height" V="1"/><Section N="Connection">${hugeConnRows}</Section>`, 5_000);
+        const t0 = performance.now();
+        let singleErr: unknown;
+        try { ImportVsdxDiagram(singleShapeBomb, { Archive: archive }); } catch (err) { singleErr = err; }
+        expect(singleErr).toBeInstanceOf(DiagramFormatError);
+        expect((singleErr as DiagramFormatError).Code).toBe('VSDX_CONNECTION_POINT_LIMIT_EXCEEDED');
+        expect(performance.now() - t0).toBeLessThan(5000);
+
+        // 2. Per-shape safe (200 connections <= 256) multiplied across 300 instances (60,000 > 24,000 MaxExpandedPorts)
+        const conn200 = Array.from({ length: 200 }, (_, i) => `<Row IX="${i}"><Cell N="X" V="0"/><Cell N="Y" V="0"/></Row>`).join('');
+        const aggregatePortBomb = makeMasterBombZip(`<Cell N="Width" V="2"/><Cell N="Height" V="1"/><Section N="Connection">${conn200}</Section>`, 300);
+        const t1 = performance.now();
+        expect(() => ImportVsdxDiagram(aggregatePortBomb, { Archive: archive })).toThrow(/VSDX_EXPANSION_BUDGET_EXCEEDED/);
+        expect(performance.now() - t1).toBeLessThan(2000);
+
+        // 3. Cell and geometry multiplication budgets reject master amplification cleanly
+        const cells80 = Array.from({ length: 80 }, (_, i) => `<Cell N="UserProp${i}" V="${i}"/>`).join('');
+        const cellBomb = makeMasterBombZip(`<Cell N="Width" V="2"/><Cell N="Height" V="1"/>${cells80}`, 100);
+        expect(() => ImportVsdxDiagram(cellBomb, { Archive: archive, Limits: { MaxExpandedCells: 2_000 } })).toThrow(/VSDX_EXPANSION_BUDGET_EXCEEDED/);
+
+        const geom50 = Array.from({ length: 50 }, (_, i) => `<Row T="${i === 0 ? 'MoveTo' : 'LineTo'}" IX="${i + 1}"><Cell N="X" V="${i}"/><Cell N="Y" V="0"/></Row>`).join('');
+        const geomBomb = makeMasterBombZip(`<Cell N="Width" V="2"/><Cell N="Height" V="1"/><Section N="Geometry" IX="0">${geom50}</Section>`, 100);
+        expect(() => ImportVsdxDiagram(geomBomb, { Archive: archive, Limits: { MaxExpandedGeometryRows: 1_000 } })).toThrow(/VSDX_EXPANSION_BUDGET_EXCEEDED/);
+
+        // 4. Direct master-inheritance merge enforces per-shape cap & aggregate budget before allocating
+        const makeShape = (id: string, startIx: number, count: number): ParsedDrawingShape => ({
+            ID: id, Name: id, NameU: 'Process', Type: 'Shape',
+            Cells: new Map([['Width', '2'], ['Height', '1']]),
+            ConnectionPoints: Array.from({ length: count }, (_, i) => ({ Ix: String(startIx + i), X: 0, Y: 0 })),
+            GeometryRows: [], HasApproximatedGeometry: false, HasUnsupportedEffect: false, Text: '', Children: [],
+        });
+        const baseShape = makeShape('1', 0, 150);
+        const childMasterShape = makeShape('1', 150, 150);
+        const masters = new Map<string, DrawingMasterDefinition>([
+            ['base', { ID: 'base', Name: 'Base', NameU: 'Process', RootShapes: [baseShape], ShapesByID: new Map([['1', baseShape]]) }],
+            ['sub', { ID: 'sub', Name: 'Sub', NameU: 'Process', BaseMasterID: 'base', RootShapes: [childMasterShape], ShapesByID: new Map([['1', childMasterShape]]) }],
+        ]);
+        const budget = CreateDrawingExpansionBudget();
+        const instance: ParsedDrawingShape = { ...makeShape('10', 0, 0), MasterID: 'sub' };
+        expect(() => ResolveShapeWithMaster(instance, masters, 16, undefined, budget)).toThrow(/VSDX_CONNECTION_POINT_LIMIT_EXCEEDED/);
+    });
+
+    it('Cycle 4 F-7: preserves document order for VSDX mixed-content <Text> with inline <fld> and <cp/> elements', () => {
+        const archive = createTestArchivePort();
+        const NS = 'http://schemas.microsoft.com/office/visio/2012/main';
+        const R = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
+        const CT = 'http://schemas.openxmlformats.org/package/2006/content-types';
+        const RELS = 'http://schemas.openxmlformats.org/package/2006/relationships';
+
+        const zip = archive.WriteZip([
+            { Name: '[Content_Types].xml', Data: EncodeDiagramUtf8(`<Types xmlns="${CT}"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/></Types>`) },
+            { Name: '_rels/.rels', Data: EncodeDiagramUtf8(`<Relationships xmlns="${RELS}"><Relationship Id="rId1" Type="http://schemas.microsoft.com/visio/2010/relationships/document" Target="visio/document.xml"/></Relationships>`) },
+            { Name: 'visio/document.xml', Data: EncodeDiagramUtf8(`<VisioDocument xmlns="${NS}"/>`) },
+            { Name: 'visio/_rels/document.xml.rels', Data: EncodeDiagramUtf8(`<Relationships xmlns="${RELS}"><Relationship Id="rId1" Type="http://schemas.microsoft.com/visio/2010/relationships/pages" Target="pages/pages.xml"/></Relationships>`) },
+            { Name: 'visio/pages/pages.xml', Data: EncodeDiagramUtf8(`<Pages xmlns="${NS}" xmlns:r="${R}"><Page ID="0" Name="Inline"><Rel r:id="rId1"/></Page></Pages>`) },
+            { Name: 'visio/pages/_rels/pages.xml.rels', Data: EncodeDiagramUtf8(`<Relationships xmlns="${RELS}"><Relationship Id="rId1" Type="http://schemas.microsoft.com/visio/2010/relationships/page" Target="page1.xml"/></Relationships>`) },
+            {
+                Name: 'visio/pages/page1.xml',
+                Data: EncodeDiagramUtf8(`<PageContents xmlns="${NS}"><Shapes>
+                    <Shape ID="1" NameU="Process" Type="Shape">
+                        <Cell N="PinX" V="3"/><Cell N="PinY" V="4"/><Cell N="Width" V="2"/><Cell N="Height" V="1"/>
+                        <Text>Case <fld IX="0">42</fld> for <cp IX="0"/>Claire</Text>
+                    </Shape>
+                </Shapes></PageContents>`),
+            },
+        ]);
+
+        const res = ImportVsdxDiagram(zip, { Archive: archive });
+        expect(res.Document.Nodes).toHaveLength(1);
+        expect(res.Document.Nodes[0]?.Label).toBe('Case 42 for Claire');
     });
 });

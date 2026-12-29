@@ -12,6 +12,7 @@ import {
 import { DEFAULT_DIAGRAM_FORMAT_LIMITS, ResolveDiagramFormatLimits, type DiagramFormatLimits } from './limits.js';
 
 export interface StrictXmlAttribute { LocalName: string; NamespaceUri: string; Value: string; }
+export type StrictXmlContentNode = string | StrictXmlElement;
 
 export interface StrictXmlElement {
     LocalName: string;
@@ -19,6 +20,7 @@ export interface StrictXmlElement {
     Attributes: ReadonlyArray<StrictXmlAttribute>;
     Text: string;
     Children: ReadonlyArray<StrictXmlElement>;
+    Content?: ReadonlyArray<StrictXmlContentNode>;
     Location: DiagramFormatLocation;
 }
 
@@ -102,18 +104,41 @@ export function StreamStrictXml(xml: string, handlers: StrictXmlHandlers, option
 }
 
 export function ParseStrictXmlTree(xml: string, options: StrictXmlOptions = {}): StrictXmlElement {
-    interface MutableNode { LocalName: string; NamespaceUri: string; Attributes: ReadonlyArray<StrictXmlAttribute>; TextParts: string[]; Children: StrictXmlElement[]; Location: DiagramFormatLocation; }
+    interface MutableNode {
+        LocalName: string;
+        NamespaceUri: string;
+        Attributes: ReadonlyArray<StrictXmlAttribute>;
+        TextParts: string[];
+        Children: StrictXmlElement[];
+        Content: StrictXmlContentNode[];
+        Location: DiagramFormatLocation;
+    }
     const stack: MutableNode[] = [];
     let root: StrictXmlElement | null = null;
     StreamStrictXml(xml, {
-        OnOpenTag(LocalName, NamespaceUri, Attributes, Location) { stack.push({ LocalName, NamespaceUri, Attributes, TextParts: [], Children: [], Location }); },
-        OnText(text) { stack[stack.length - 1]?.TextParts.push(text); },
+        OnOpenTag(LocalName, NamespaceUri, Attributes, Location) {
+            stack.push({ LocalName, NamespaceUri, Attributes, TextParts: [], Children: [], Content: [], Location });
+        },
+        OnText(text) {
+            const top = stack[stack.length - 1];
+            if (!top) return;
+            top.TextParts.push(text);
+            top.Content.push(text);
+        },
         OnCloseTag() {
             const p = stack.pop();
             if (!p) return;
-            const node: StrictXmlElement = { LocalName: p.LocalName, NamespaceUri: p.NamespaceUri, Attributes: p.Attributes, Text: p.TextParts.join(''), Children: p.Children, Location: p.Location };
+            const node: StrictXmlElement = {
+                LocalName: p.LocalName, NamespaceUri: p.NamespaceUri, Attributes: p.Attributes,
+                Text: p.TextParts.join(''), Children: p.Children, Content: p.Content, Location: p.Location,
+            };
             const parent = stack[stack.length - 1];
-            if (parent) parent.Children.push(node); else root = node;
+            if (parent) {
+                parent.Children.push(node);
+                parent.Content.push(node);
+            } else {
+                root = node;
+            }
         },
     }, options);
     if (!root) throw new DiagramFormatError('XML_EMPTY', 'XML input contained no root element.', { File: options.FileName });
@@ -134,12 +159,16 @@ export function FindXmlChildren(el: StrictXmlElement, localName: string, namespa
 
 export function CollectXmlText(element: StrictXmlElement): string {
     const parts: string[] = [];
-    const stack: Array<StrictXmlElement | string> = [element];
+    const stack: StrictXmlContentNode[] = [element];
     while (stack.length > 0) {
         const item = stack.pop()!;
         if (typeof item === 'string') { parts.push(item); continue; }
-        for (let i = item.Children.length - 1; i >= 0; i--) stack.push(item.Children[i]!);
-        if (item.Text) stack.push(item.Text);
+        if (item.Content) {
+            for (let i = item.Content.length - 1; i >= 0; i--) stack.push(item.Content[i]!);
+        } else {
+            for (let i = item.Children.length - 1; i >= 0; i--) stack.push(item.Children[i]!);
+            if (item.Text) stack.push(item.Text);
+        }
     }
     return parts.join('');
 }

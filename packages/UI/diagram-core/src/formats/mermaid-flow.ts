@@ -2,25 +2,28 @@
  * ReDoS-safe Mermaid `flowchart` / `graph` reader and writer (§3.2, PR1-S14).
  */
 import { CanonicalDiagramKey, DiagramIdMap, DiagramIdSet } from '../ids.js';
-import { AutoSizeDiagramGroups, ComputeHierarchicalLayout } from '../layout.js';
+import { AutoSizeDiagramGroups } from '../layout.js';
 import { NormalizeDiagramDocument } from '../model-validation.js';
 import {
     DIAGRAM_SCHEMA_VERSION, type DiagramDocument, type DiagramEdge, type DiagramEdgeLineStyle,
     type DiagramGroup, type DiagramLayoutDirection, type DiagramMarkerKind, type DiagramNode, type DiagramShapeKind,
 } from '../types.js';
 import {
-    BumpImportedElements, EncodeDiagramUtf8, EnforceStrictExport, FailFormat, FormatIdAllocator,
-    SanitizeExportFileStem, SanitizeFormatId, type DiagramExportOptions, type DiagramExportResult,
-    type DiagramFormatDiagnostic, type DiagramImportOptions, type DiagramImportResult,
+    AssertFormatNotAborted, BumpImportedElements, EncodeDiagramUtf8, EnforceStrictExport, FailFormat, FormatIdAllocator,
+    SanitizeExportFileStem, SanitizeFormatId, type DiagramAbortSignalLike, type DiagramExportOptions,
+    type DiagramExportResult, type DiagramFormatDiagnostic, type DiagramFormatLocation, type DiagramImportOptions,
+    type DiagramImportResult,
 } from './contract.js';
 import type { DiagramFormatLimits } from './limits.js';
 import {
-    CollectMermaidExportScope, EscapeMermaidLabel, GuardMermaidProgress, MermaidSymbolTable,
-    ScanMermaidLines, SplitMermaidStatements, UnescapeMermaidLabel, type MermaidSourceLine,
+    ApplyBoundedMermaidLayout, AssertGeneratedMermaidSafe, CollectMermaidExportScope, EscapeMermaidLabel,
+    GuardMermaidProgress, MermaidSymbolTable, ScanMermaidLines, SplitMermaidStatements, UnescapeMermaidLabel,
+    type MermaidSourceLine,
 } from './mermaid-lexer.js';
 
 const DEFAULT_NODE_W = 200; // Default width (px) for imported Mermaid flowchart nodes
 const DEFAULT_NODE_H = 68; // Default height (px) for imported Mermaid flowchart nodes
+const MAX_SUBGRAPH_EDGE_LOSSES = 250; // Cap per-import distinct subgraph-edge omission diagnostics to bound diagnostic memory
 
 interface ParsedEndpoint { ID: string; Label?: string; Kind?: DiagramShapeKind; }
 interface ParsedConnector { LineStyle: DiagramEdgeLineStyle; StartMarker: DiagramMarkerKind; EndMarker: DiagramMarkerKind; Label?: string; NextIndex: number; }
@@ -45,10 +48,16 @@ const FLOW_CONNECTORS: ReadonlyArray<{ Token: string; LineStyle: DiagramEdgeLine
 
 export function ImportMermaidFlowchart(input: string | Uint8Array, options: DiagramImportOptions = {}): DiagramImportResult {
     const { Lines, Limits } = ScanMermaidLines(input, { FileName: options.FileName, Limits: options.Limits, Signal: options.Signal });
-    return ParseMermaidFlowchartLines(Lines, Limits, options.FileName);
+    return ParseMermaidFlowchartLines(Lines, Limits, options.FileName, options.Signal);
 }
 
-export function ParseMermaidFlowchartLines(lines: readonly MermaidSourceLine[], limits: Readonly<DiagramFormatLimits>, fileName?: string): DiagramImportResult {
+export function ParseMermaidFlowchartLines(
+    lines: readonly MermaidSourceLine[],
+    limits: Readonly<DiagramFormatLimits>,
+    fileName?: string,
+    signal?: DiagramAbortSignalLike,
+): DiagramImportResult {
+    AssertFormatNotAborted(signal, 'mermaid');
     if (lines.length === 0) FailFormat('MERMAID_EMPTY', 'Mermaid flowchart input is empty.', 'mermaid', { File: fileName });
     const firstLineStmts = SplitMermaidStatements(lines[0]!);
     if (firstLineStmts.length === 0) FailFormat('MERMAID_EMPTY', 'Mermaid flowchart input is empty.', 'mermaid', { File: fileName });
@@ -63,15 +72,20 @@ export function ParseMermaidFlowchartLines(lines: readonly MermaidSourceLine[], 
     const pendingEdges: Array<{ SourceNodeID: string; TargetNodeID: string; Conn: ParsedConnector }> = [];
     const subgraphDirections: Record<string, 'TB' | 'TD' | 'LR'> = {};
     const groupStack: string[] = [], warnings: DiagramFormatDiagnostic[] = [], losses: DiagramFormatDiagnostic[] = [];
+    const seenSubgraphEdgeLosses = new Set<string>();
     const counter = { Count: 0 };
 
     const allStatements: MermaidSourceLine[] = [...firstLineStmts.slice(1)];
-    for (let li = 1; li < lines.length; li++) allStatements.push(...SplitMermaidStatements(lines[li]!));
+    for (let li = 1; li < lines.length; li++) {
+        AssertFormatNotAborted(signal, 'mermaid');
+        allStatements.push(...SplitMermaidStatements(lines[li]!));
+    }
 
     const subgraphAuthoredIds = new DiagramIdSet();
     const subgraphByStmtIdx = new Map<number, { ID: string; Label: string }>();
     let subgraphCount = 0;
     for (let idx = 0; idx < allStatements.length; idx++) {
+        AssertFormatNotAborted(signal, 'mermaid');
         const text = allStatements[idx]!.Text, lower = text.toLowerCase();
         if (lower.startsWith('subgraph ') || lower.startsWith('subgraph\t')) {
             subgraphCount++;
@@ -103,7 +117,14 @@ export function ParseMermaidFlowchartLines(lines: readonly MermaidSourceLine[], 
         return { IsSubgraph: false, ID: created.ID };
     };
 
+    const ensureEdgePairBudget = (pairCount: number, loc: DiagramFormatLocation): void => {
+        if (pairCount > limits.MaxImportedElements - counter.Count) {
+            FailFormat('ELEMENT_LIMIT_EXCEEDED', `Imported diagram exceeded maximum element limit (${limits.MaxImportedElements}).`, 'mermaid', loc);
+        }
+    };
+
     for (let idx = 0; idx < allStatements.length; idx++) {
+        AssertFormatNotAborted(signal, 'mermaid');
         const stmt = allStatements[idx]!;
         const text = stmt.Text, lower = text.toLowerCase();
         const loc = { File: fileName, Line: stmt.Line, Column: stmt.Column };
@@ -132,16 +153,20 @@ export function ParseMermaidFlowchartLines(lines: readonly MermaidSourceLine[], 
             warnings.push({ Code: 'MERMAID_STYLE_DIRECTIVE_SKIPPED', Message: `Styling statement on line ${stmt.Line} was skipped during structural import.`, Location: loc });
             continue;
         }
-        parseFlowStatement(stmt, fileName, resolveEndpoint, (src, tgt, conn) => {
+        parseFlowStatement(stmt, fileName, limits, signal, resolveEndpoint, ensureEdgePairBudget, (src, tgt, conn) => {
+            BumpImportedElements(counter, limits, 'mermaid', loc);
             if (src.IsSubgraph || tgt.IsSubgraph) {
-                losses.push({
-                    Code: 'MERMAID_SUBGRAPH_EDGE_OMITTED',
-                    Message: `Edge '${src.ID} -> ${tgt.ID}' targets subgraph '${src.IsSubgraph ? src.ID : tgt.ID}' and was omitted because edges must connect nodes.`,
-                    Location: loc,
-                });
+                const lossKey = `${CanonicalDiagramKey(src.ID)}->${CanonicalDiagramKey(tgt.ID)}`;
+                if (!seenSubgraphEdgeLosses.has(lossKey) && seenSubgraphEdgeLosses.size < MAX_SUBGRAPH_EDGE_LOSSES) {
+                    seenSubgraphEdgeLosses.add(lossKey);
+                    losses.push({
+                        Code: 'MERMAID_SUBGRAPH_EDGE_OMITTED',
+                        Message: `Edge '${src.ID} -> ${tgt.ID}' targets subgraph '${src.IsSubgraph ? src.ID : tgt.ID}' and was omitted because edges must connect nodes.`,
+                        Location: loc,
+                    });
+                }
                 return;
             }
-            BumpImportedElements(counter, limits, 'mermaid', loc);
             pendingEdges.push({ SourceNodeID: src.ID, TargetNodeID: tgt.ID, Conn: conn });
         });
     }
@@ -158,8 +183,8 @@ export function ParseMermaidFlowchartLines(lines: readonly MermaidSourceLine[], 
         LineStyle: pe.Conn.LineStyle, StartMarker: pe.Conn.StartMarker, EndMarker: pe.Conn.EndMarker,
     }));
 
-    const layout = ComputeHierarchicalLayout(nodeOrder, edges, { Direction: docDirection });
-    for (const node of nodeOrder) { const p = layout.Positions.get(node.ID); if (p) node.Position = { X: p.X, Y: p.Y }; }
+    ApplyBoundedMermaidLayout(nodeOrder, edges, docDirection, limits, warnings, signal);
+    AssertFormatNotAborted(signal, 'mermaid');
     const rawDoc: DiagramDocument = {
         SchemaVersion: DIAGRAM_SCHEMA_VERSION, ID: `mermaid-flow-${SanitizeExportFileStem(fileName, 'flowchart')}`,
         Title: SanitizeExportFileStem(fileName, 'Mermaid Flowchart'), Direction: docDirection, DefaultRouting: 'orthogonal',
@@ -183,22 +208,26 @@ function parseSubgraphHeader(rest: string, index: number): { ID: string; Label: 
 
 function parseFlowStatement(
     stmt: MermaidSourceLine, fileName: string | undefined,
+    limits: Readonly<DiagramFormatLimits>, signal: DiagramAbortSignalLike | undefined,
     resolveEndpoint: (ep: ParsedEndpoint, line: MermaidSourceLine) => { IsSubgraph: boolean; ID: string },
+    ensureEdgePairBudget: (pairCount: number, loc: DiagramFormatLocation) => void,
     addEdge: (src: { IsSubgraph: boolean; ID: string }, tgt: { IsSubgraph: boolean; ID: string }, conn: ParsedConnector) => void,
 ): void {
     const text = stmt.Text;
-    const first = readNodeGroup(text, 0, stmt, fileName);
+    const first = readNodeGroup(text, 0, stmt, limits, signal, fileName);
     if (!first) FailFormat('MERMAID_SYNTAX_ERROR', `Unable to parse flowchart statement: '${text.slice(0, 60)}'.`, 'mermaid', { File: fileName, Line: stmt.Line, Column: stmt.Column });
     let curEndpoints = first.Endpoints.map((ep) => resolveEndpoint(ep, stmt));
     let cursor = skipSpaces(text, first.NextIndex);
     while (cursor < text.length) {
+        AssertFormatNotAborted(signal, 'mermaid');
         const prev = cursor;
         const conn = readFlowConnector(text, cursor, stmt, fileName);
         if (!conn) FailFormat('MERMAID_UNEXPECTED_TOKEN', `Unexpected token at column ${stmt.Column + cursor} in flowchart statement.`, 'mermaid', { File: fileName, Line: stmt.Line, Column: stmt.Column + cursor, Offset: stmt.Offset + cursor });
         cursor = skipSpaces(text, conn.NextIndex);
-        const nextGroup = readNodeGroup(text, cursor, stmt, fileName);
+        const nextGroup = readNodeGroup(text, cursor, stmt, limits, signal, fileName);
         if (!nextGroup) FailFormat('MERMAID_MISSING_TARGET', 'Expected target node after flowchart connector.', 'mermaid', { File: fileName, Line: stmt.Line, Column: stmt.Column + cursor, Offset: stmt.Offset + cursor });
         const nextEndpoints = nextGroup.Endpoints.map((ep) => resolveEndpoint(ep, stmt));
+        ensureEdgePairBudget(curEndpoints.length * nextEndpoints.length, { File: fileName, Line: stmt.Line, Column: stmt.Column + cursor });
         for (const srcEp of curEndpoints) {
             for (const tgtEp of nextEndpoints) {
                 addEdge(srcEp, tgtEp, conn);
@@ -210,16 +239,27 @@ function parseFlowStatement(
     }
 }
 
-function readNodeGroup(text: string, start: number, stmt: MermaidSourceLine, fileName?: string): { Endpoints: ParsedEndpoint[]; NextIndex: number } | null {
+function readNodeGroup(
+    text: string,
+    start: number,
+    stmt: MermaidSourceLine,
+    limits: Readonly<DiagramFormatLimits>,
+    signal: DiagramAbortSignalLike | undefined,
+    fileName?: string,
+): { Endpoints: ParsedEndpoint[]; NextIndex: number } | null {
     const first = readNodeSpec(text, start, stmt, fileName);
     if (!first) return null;
     const endpoints: ParsedEndpoint[] = [first.Endpoint];
     let cursor = skipSpaces(text, first.NextIndex);
     while (cursor < text.length && text[cursor] === '&') {
+        AssertFormatNotAborted(signal, 'mermaid');
         const prev = cursor;
         cursor = skipSpaces(text, cursor + 1);
         const next = readNodeSpec(text, cursor, stmt, fileName);
         if (!next) FailFormat('MERMAID_MISSING_TARGET', 'Expected node after "&" combinator.', 'mermaid', { File: fileName, Line: stmt.Line, Column: stmt.Column + cursor });
+        if (endpoints.length >= limits.MaxImportedElements) {
+            FailFormat('ELEMENT_LIMIT_EXCEEDED', `Flowchart "&" combinator exceeded element limit (${limits.MaxImportedElements}).`, 'mermaid', { File: fileName, Line: stmt.Line, Column: stmt.Column + cursor });
+        }
         endpoints.push(next.Endpoint);
         cursor = skipSpaces(text, next.NextIndex);
         GuardMermaidProgress(prev, cursor, { File: fileName, Line: stmt.Line, Column: stmt.Column + cursor });
@@ -376,26 +416,38 @@ export function ExportMermaidFlowchart(doc: DiagramDocument, options: DiagramExp
     for (const e of pageEdges) {
         const src = symbols.Lookup(e.SourceNodeID), tgt = symbols.Lookup(e.TargetNodeID);
         if (!src || !tgt) continue;
-        if (hasFlowchartMarkerLoss(e)) {
-            losses.push({ Code: 'MERMAID_RELATION_FLATTENED', Message: `Edge '${e.ID}' markers or cardinalities were flattened in Mermaid flowchart export.`, PageID: scope.PageID, ElementID: e.ID });
+        const resolved = resolveFlowConnector(e);
+        if (resolved.HasLoss) {
+            losses.push({ Code: 'MERMAID_RELATION_FLATTENED', Message: `Edge '${e.ID}' markers, line style, or cardinalities were flattened in Mermaid flowchart export.`, PageID: scope.PageID, ElementID: e.ID });
         }
-        const conn = formatFlowConnector(e);
-        lines.push(e.Label?.trim() ? `    ${src} ${conn}|"${EscapeMermaidLabel(e.Label.trim())}"| ${tgt}` : `    ${src} ${conn} ${tgt}`);
+        const fromId = resolved.Reversed ? tgt : src;
+        const toId = resolved.Reversed ? src : tgt;
+        lines.push(e.Label?.trim() ? `    ${fromId} ${resolved.Connector}|"${EscapeMermaidLabel(e.Label.trim())}"| ${toId}` : `    ${fromId} ${resolved.Connector} ${toId}`);
     }
+    const fileName = `${SanitizeExportFileStem(options.FileName ?? normalized.Title, 'diagram')}.mmd`;
+    AssertGeneratedMermaidSafe(lines, fileName);
     return EnforceStrictExport(
         {
-            Format: 'mermaid', MimeType: 'text/vnd.mermaid', FileName: `${SanitizeExportFileStem(options.FileName ?? normalized.Title, 'diagram')}.mmd`,
+            Format: 'mermaid', MimeType: 'text/vnd.mermaid', FileName: fileName,
             Bytes: EncodeDiagramUtf8(lines.join('\n')), Warnings: [], Losses: losses,
         },
         options,
     );
 }
 
-function hasFlowchartMarkerLoss(edge: DiagramEdge): boolean {
-    if (edge.SourceCardinality || edge.TargetCardinality) return true;
-    if (edge.StartMarker && edge.StartMarker !== 'none' && edge.StartMarker !== 'arrow') return true;
-    if (edge.EndMarker && edge.EndMarker !== 'none' && edge.EndMarker !== 'arrow' && edge.EndMarker !== 'circle' && edge.EndMarker !== 'open-arrow') return true;
-    return false;
+function resolveFlowConnector(edge: DiagramEdge): { Connector: string; Reversed: boolean; HasLoss: boolean } {
+    const start: DiagramMarkerKind = edge.StartMarker ?? 'none';
+    const end: DiagramMarkerKind = edge.EndMarker ?? 'arrow';
+    const dashed = edge.LineStyle === 'dashed' || edge.LineStyle === 'dotted';
+    const baseLoss = Boolean(edge.SourceCardinality || edge.TargetCardinality) || edge.LineStyle === 'dotted';
+    if (start === 'none' && end === 'none') return { Connector: dashed ? '-.-' : '---', Reversed: false, HasLoss: baseLoss };
+    if (start === 'none' && end === 'arrow') return { Connector: dashed ? '-.->' : '-->', Reversed: false, HasLoss: baseLoss };
+    if (start === 'arrow' && end === 'none') return { Connector: dashed ? '-.->' : '-->', Reversed: true, HasLoss: baseLoss };
+    if (start === 'arrow' && end === 'arrow') return { Connector: dashed ? '<-.->' : '<-->', Reversed: false, HasLoss: baseLoss };
+    if (start === 'none' && end === 'circle') return { Connector: '--o', Reversed: false, HasLoss: dashed || baseLoss };
+    if (start === 'none' && end === 'open-arrow') return { Connector: '--x', Reversed: false, HasLoss: dashed || baseLoss };
+    const fallback = end === 'circle' ? '--o' : end === 'none' ? (dashed ? '-.-' : '---') : dashed ? '-.->' : '-->';
+    return { Connector: fallback, Reversed: false, HasLoss: true };
 }
 
 function formatFlowNode(id: string, node: DiagramNode): string {
@@ -405,13 +457,6 @@ function formatFlowNode(id: string, node: DiagramNode): string {
         subprocess: `${id}[["${l}"]]`, data: `${id}[/"${l}"/]`, 'manual-operation': `${id}[\\"${l}"\\]`, note: `${id}>"${l}"]`,
     };
     return map[node.Kind] ?? `${id}["${l}"]`;
-}
-
-function formatFlowConnector(edge: DiagramEdge): string {
-    const dashed = edge.LineStyle === 'dashed' || edge.LineStyle === 'dotted';
-    if (edge.StartMarker === 'arrow' && (edge.EndMarker ?? 'arrow') === 'arrow') return dashed ? '<-.->' : '<-->';
-    if (edge.EndMarker === 'none') return dashed ? '-.-' : '---';
-    return edge.EndMarker === 'circle' ? '--o' : dashed ? '-.->' : '-->';
 }
 
 function skipSpaces(text: string, i: number): number { while (i < text.length && (text[i] === ' ' || text[i] === '\t')) i++; return i; }

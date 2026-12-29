@@ -2,8 +2,9 @@
  * Single-pass, O(n), ReDoS-safe Mermaid lexer, directive/callback sanitizer,
  * non-advancing token guard, and reversible symbol table (§3.1–3.2, PR1-S14).
  */
-import { DiagramIdMap, DiagramIdSet, DiagramIdsEqual } from '../ids.js';
-import type { DiagramAnnotation, DiagramDocument, DiagramEdge, DiagramGroup, DiagramNode } from '../types.js';
+import { CanonicalDiagramKey, DiagramIdMap, DiagramIdSet, DiagramIdsEqual } from '../ids.js';
+import { ComputeHierarchicalLayout } from '../layout.js';
+import type { DiagramAnnotation, DiagramDocument, DiagramEdge, DiagramGroup, DiagramLayoutDirection, DiagramNode } from '../types.js';
 import {
     AssertFormatNotAborted, CollectUnemittedEdgeFieldLosses, CollectUnemittedGroupFieldLosses,
     CollectUnemittedNodeFieldLosses, DecodeDiagramUtf8, FailFormat, MeasureUtf8ByteLength,
@@ -24,6 +25,10 @@ export const MERMAID_RESERVED_WORDS: ReadonlySet<string> = new Set([
 
 const ACTIVE_SCHEMES = ['javascript:', 'vbscript:', 'data:text/html'] as const;
 const ACTIVE_TAGS = ['<script', '<iframe', '<foreignobject', '<object', '<embed'] as const;
+const MERMAID_FALLBACK_GRID_GAP_X = 64; // Horizontal gutter (px) in linear fallback grid placement
+const MERMAID_FALLBACK_GRID_GAP_Y = 56; // Vertical gutter (px) in linear fallback grid placement
+const MERMAID_FALLBACK_ORIGIN_PX = 40; // Outer canvas margin (px) for linear fallback grid placement
+const MERMAID_ABORT_CHECK_STEP = 4096; // Check abort signal every 4,096 graph steps during fallback layout
 
 export function GuardMermaidProgress(previousIndex: number, nextIndex: number, location?: DiagramFormatLocation): void {
     if (nextIndex <= previousIndex) FailFormat('MERMAID_NON_ADVANCING_TOKEN', 'Mermaid parser encountered a non-advancing token.', 'mermaid', location);
@@ -99,6 +104,127 @@ function hasInlineEventHandler(lower: string): boolean {
         }
     }
     return false;
+}
+
+/** Verifies every generated physical line in an exported Mermaid diagram satisfies safety policy. */
+export function AssertGeneratedMermaidSafe(lines: readonly string[], fileName?: string): void {
+    let lineNum = 0;
+    for (const entry of lines) {
+        const physicalLines = entry.split(/\r\n?|\n/);
+        for (const physical of physicalLines) {
+            lineNum++;
+            const trimmed = physical.trim();
+            if (trimmed.length > 0) {
+                ValidateMermaidLineSafety(trimmed, { File: fileName, Line: lineNum, Column: 1 });
+            }
+        }
+    }
+}
+
+/**
+ * Applies bounded hierarchical layout to an imported Mermaid graph, falling back to deterministic
+ * O(V + E) topological grid placement with a warning when complexity exceeds budget or Dagre fails.
+ */
+export function ApplyBoundedMermaidLayout(
+    nodes: DiagramNode[],
+    edges: readonly DiagramEdge[],
+    direction: DiagramLayoutDirection,
+    limits: Readonly<DiagramFormatLimits>,
+    warnings: DiagramFormatDiagnostic[],
+    signal?: DiagramAbortSignalLike,
+): void {
+    AssertFormatNotAborted(signal, 'mermaid');
+    if (nodes.length === 0) return;
+    const exceedsBudget =
+        nodes.length > limits.MermaidMaxHierarchicalLayoutNodes ||
+        edges.length > limits.MermaidMaxHierarchicalLayoutEdges ||
+        nodes.length * edges.length > limits.MermaidMaxHierarchicalLayoutComplexity;
+    if (!exceedsBudget) {
+        try {
+            const layout = ComputeHierarchicalLayout(nodes, edges, { Direction: direction });
+            for (const node of nodes) {
+                const pos = layout.Positions.get(node.ID);
+                if (pos) node.Position = { X: pos.X, Y: pos.Y };
+            }
+            return;
+        } catch {
+            // Fall back to linear placement so Dagre stack overflows or internal errors never leak untyped exceptions.
+        }
+    }
+    placeMermaidNodesLinearGrid(nodes, edges, direction, signal);
+    warnings.push({
+        Code: 'MERMAID_LAYOUT_SIMPLIFIED',
+        Message: `Mermaid graph (${nodes.length} nodes, ${edges.length} edges) exceeded hierarchical layout budget; deterministic linear grid placement was used.`,
+    });
+}
+
+function placeMermaidNodesLinearGrid(
+    nodes: DiagramNode[],
+    edges: readonly DiagramEdge[],
+    direction: DiagramLayoutDirection,
+    signal?: DiagramAbortSignalLike,
+): void {
+    const ordered = computeTopologicalNodeOrder(nodes, edges, signal);
+    let maxW = 160;
+    let maxH = 60;
+    for (const n of ordered) {
+        if (n.Size.Width > maxW) maxW = n.Size.Width;
+        if (n.Size.Height > maxH) maxH = n.Size.Height;
+    }
+    const cols = Math.max(1, Math.ceil(Math.sqrt(ordered.length)));
+    const stepX = maxW + MERMAID_FALLBACK_GRID_GAP_X;
+    const stepY = maxH + MERMAID_FALLBACK_GRID_GAP_Y;
+    for (let i = 0; i < ordered.length; i++) {
+        if ((i & (MERMAID_ABORT_CHECK_STEP - 1)) === 0) AssertFormatNotAborted(signal, 'mermaid');
+        const col = direction === 'horizontal' ? Math.floor(i / cols) : i % cols;
+        const row = direction === 'horizontal' ? i % cols : Math.floor(i / cols);
+        ordered[i]!.Position = {
+            X: MERMAID_FALLBACK_ORIGIN_PX + col * stepX,
+            Y: MERMAID_FALLBACK_ORIGIN_PX + row * stepY,
+        };
+    }
+}
+
+function computeTopologicalNodeOrder(
+    nodes: readonly DiagramNode[],
+    edges: readonly DiagramEdge[],
+    signal?: DiagramAbortSignalLike,
+): DiagramNode[] {
+    const indexByKey = new Map<string, number>();
+    const inDegree = new Int32Array(nodes.length);
+    const outgoing: number[][] = Array.from({ length: nodes.length }, () => []);
+    for (let i = 0; i < nodes.length; i++) indexByKey.set(CanonicalDiagramKey(nodes[i]!.ID), i);
+    for (let i = 0; i < edges.length; i++) {
+        if ((i & (MERMAID_ABORT_CHECK_STEP - 1)) === 0) AssertFormatNotAborted(signal, 'mermaid');
+        const src = indexByKey.get(CanonicalDiagramKey(edges[i]!.SourceNodeID));
+        const tgt = indexByKey.get(CanonicalDiagramKey(edges[i]!.TargetNodeID));
+        if (src === undefined || tgt === undefined || src === tgt) continue;
+        outgoing[src]!.push(tgt);
+        inDegree[tgt] = inDegree[tgt]! + 1;
+    }
+    const queue: number[] = [];
+    for (let i = 0; i < nodes.length; i++) {
+        if (inDegree[i] === 0) queue.push(i);
+    }
+    const visited = new Uint8Array(nodes.length);
+    const ordered: DiagramNode[] = [];
+    let head = 0;
+    while (head < queue.length) {
+        if ((head & (MERMAID_ABORT_CHECK_STEP - 1)) === 0) AssertFormatNotAborted(signal, 'mermaid');
+        const u = queue[head++]!;
+        if (visited[u]) continue;
+        visited[u] = 1;
+        ordered.push(nodes[u]!);
+        for (const v of outgoing[u]!) {
+            const nextDeg = inDegree[v]! - 1;
+            inDegree[v] = nextDeg;
+            if (nextDeg === 0) queue.push(v);
+        }
+    }
+    for (let i = 0; i < nodes.length; i++) {
+        if (!visited[i]) ordered.push(nodes[i]!);
+    }
+    return ordered;
 }
 
 export function DetectMermaidDialectFromLines(lines: readonly MermaidSourceLine[]): DiagramMermaidDialect | null {

@@ -4,6 +4,7 @@
  */
 import type { DiagramPoint, DiagramPort, DiagramShapeKind, DiagramSide } from '../types.js';
 import { FailFormat, RoundFormatPx, SanitizeImportedColor } from './contract.js';
+import { DEFAULT_DIAGRAM_FORMAT_LIMITS, type DiagramFormatLimits } from './limits.js';
 import { DRAWING_XML_NAMESPACE } from './opc-parts.js';
 import { CollectXmlText, FindXmlChild, FindXmlChildren, GetXmlAttribute, type StrictXmlElement } from './xml-reader.js';
 
@@ -12,6 +13,28 @@ export const DRAWING_PX_PER_INCH = 96; // §3.2 standard 96 CSS pixels per drawi
 export interface DrawingConnectionPoint { Ix: string; Name?: string; X: number; Y: number; DirX?: number; DirY?: number; }
 export interface DrawingGeometryRow { Type: string; X: number; Y: number; Relative: boolean; }
 export interface DrawingAffineTransform { A: number; B: number; C: number; D: number; E: number; F: number; }
+
+export interface DrawingExpansionBudget {
+    MaxConnectionPointsPerShape: number;
+    MaxExpandedPorts: number;
+    MaxExpandedCells: number;
+    MaxExpandedGeometryRows: number;
+    ExpandedPorts: number;
+    ExpandedCells: number;
+    ExpandedGeometryRows: number;
+}
+
+export function CreateDrawingExpansionBudget(limits: Readonly<DiagramFormatLimits> = DEFAULT_DIAGRAM_FORMAT_LIMITS): DrawingExpansionBudget {
+    return {
+        MaxConnectionPointsPerShape: limits.MaxConnectionPointsPerShape,
+        MaxExpandedPorts: limits.MaxExpandedPorts,
+        MaxExpandedCells: limits.MaxExpandedCells,
+        MaxExpandedGeometryRows: limits.MaxExpandedGeometryRows,
+        ExpandedPorts: 0,
+        ExpandedCells: 0,
+        ExpandedGeometryRows: 0,
+    };
+}
 
 export interface ParsedDrawingShape {
     ID: string;
@@ -43,7 +66,13 @@ const TRANSFORM_EPSILON = 1e-6; // Floating-point tolerance for detecting non-tr
 
 const APPROX_GEOM_TYPES: ReadonlySet<string> = new Set(['NURBSTo', 'SplineStart', 'SplineKnot', 'EllipticalArcTo', 'ArcTo']);
 
-export function ParseDrawingShapeElement(element: StrictXmlElement, maxPathCommands: number, depth = 0, maxDepth = 64): ParsedDrawingShape {
+export function ParseDrawingShapeElement(
+    element: StrictXmlElement,
+    maxPathCommands: number,
+    depth = 0,
+    maxDepth = 64,
+    maxConnectionPoints = DEFAULT_DIAGRAM_FORMAT_LIMITS.MaxConnectionPointsPerShape,
+): ParsedDrawingShape {
     if (depth > maxDepth) FailFormat('VSDX_SHAPE_DEPTH_EXCEEDED', `Nested shape depth exceeded ${maxDepth}.`, 'vsdx', element.Location);
     const id = GetXmlAttribute(element, 'ID')?.trim() ?? '';
     const name = GetXmlAttribute(element, 'Name')?.trim() ?? '';
@@ -69,6 +98,14 @@ export function ParseDrawingShapeElement(element: StrictXmlElement, maxPathComma
                 const rc = readRowCells(row);
                 const x = parseFiniteNumber(rc.get('X')), y = parseFiniteNumber(rc.get('Y'));
                 if (x !== undefined && y !== undefined) {
+                    if (connectionPoints.length >= maxConnectionPoints) {
+                        FailFormat(
+                            'VSDX_CONNECTION_POINT_LIMIT_EXCEEDED',
+                            `Shape connection point count exceeded limit (${maxConnectionPoints}).`,
+                            'vsdx',
+                            row.Location,
+                        );
+                    }
                     connectionPoints.push({
                         Ix: GetXmlAttribute(row, 'IX')?.trim() ?? String(connectionPoints.length),
                         Name: GetXmlAttribute(row, 'N')?.trim() || undefined,
@@ -90,7 +127,9 @@ export function ParseDrawingShapeElement(element: StrictXmlElement, maxPathComma
     }
     const textEl = FindXmlChild(element, 'Text', DRAWING_XML_NAMESPACE);
     const shapesEl = FindXmlChild(element, 'Shapes', DRAWING_XML_NAMESPACE);
-    const children = shapesEl ? FindXmlChildren(shapesEl, 'Shape', DRAWING_XML_NAMESPACE).map((c) => ParseDrawingShapeElement(c, maxPathCommands, depth + 1, maxDepth)) : [];
+    const children = shapesEl
+        ? FindXmlChildren(shapesEl, 'Shape', DRAWING_XML_NAMESPACE).map((c) => ParseDrawingShapeElement(c, maxPathCommands, depth + 1, maxDepth, maxConnectionPoints))
+        : [];
     return {
         ID: id, Name: name, NameU: nameU, Type: type,
         MasterID: GetXmlAttribute(element, 'Master')?.trim() || undefined,
@@ -121,14 +160,57 @@ export function IndexMasterShapes(rootShapes: readonly ParsedDrawingShape[]): Ma
     return map;
 }
 
+function chargeDirectShapeBudget(shape: ParsedDrawingShape, budget: DrawingExpansionBudget | undefined): void {
+    if (!budget) return;
+    if (shape.ConnectionPoints.length > budget.MaxConnectionPointsPerShape) {
+        FailFormat('VSDX_CONNECTION_POINT_LIMIT_EXCEEDED', `Shape '${shape.ID}' connection point count (${shape.ConnectionPoints.length}) exceeded limit (${budget.MaxConnectionPointsPerShape}).`, 'vsdx');
+    }
+    if (budget.ExpandedPorts + shape.ConnectionPoints.length > budget.MaxExpandedPorts) {
+        FailFormat('VSDX_EXPANSION_BUDGET_EXCEEDED', `Expanded connection port count exceeded import budget (${budget.MaxExpandedPorts}).`, 'vsdx');
+    }
+    if (budget.ExpandedCells + shape.Cells.size > budget.MaxExpandedCells) {
+        FailFormat('VSDX_EXPANSION_BUDGET_EXCEEDED', `Expanded shape cell count exceeded import budget (${budget.MaxExpandedCells}).`, 'vsdx');
+    }
+    if (budget.ExpandedGeometryRows + shape.GeometryRows.length > budget.MaxExpandedGeometryRows) {
+        FailFormat('VSDX_EXPANSION_BUDGET_EXCEEDED', `Expanded shape geometry row count exceeded import budget (${budget.MaxExpandedGeometryRows}).`, 'vsdx');
+    }
+    budget.ExpandedPorts += shape.ConnectionPoints.length;
+    budget.ExpandedCells += shape.Cells.size;
+    budget.ExpandedGeometryRows += shape.GeometryRows.length;
+}
+
+function precheckMasterLayersBudget(layers: readonly ParsedDrawingShape[], budget: DrawingExpansionBudget | undefined): void {
+    if (!budget) return;
+    let effectiveGeomCount = 0;
+    for (const layer of layers) {
+        if (layer.GeometryRows.length > 0) effectiveGeomCount = layer.GeometryRows.length;
+        if (layer.ConnectionPoints.length > budget.MaxConnectionPointsPerShape) {
+            FailFormat('VSDX_CONNECTION_POINT_LIMIT_EXCEEDED', `Master shape connection point count (${layer.ConnectionPoints.length}) exceeded per-shape limit (${budget.MaxConnectionPointsPerShape}).`, 'vsdx');
+        }
+        if (budget.ExpandedPorts + layer.ConnectionPoints.length > budget.MaxExpandedPorts) {
+            FailFormat('VSDX_EXPANSION_BUDGET_EXCEEDED', `Master port expansion exceeded import budget (${budget.MaxExpandedPorts}).`, 'vsdx');
+        }
+        if (budget.ExpandedCells + layer.Cells.size > budget.MaxExpandedCells) {
+            FailFormat('VSDX_EXPANSION_BUDGET_EXCEEDED', `Master cell expansion exceeded import budget (${budget.MaxExpandedCells}).`, 'vsdx');
+        }
+    }
+    if (budget.ExpandedGeometryRows + effectiveGeomCount > budget.MaxExpandedGeometryRows) {
+        FailFormat('VSDX_EXPANSION_BUDGET_EXCEEDED', `Master geometry expansion exceeded import budget (${budget.MaxExpandedGeometryRows}).`, 'vsdx');
+    }
+}
+
 export function ResolveShapeWithMaster(
     shape: ParsedDrawingShape,
     masters: ReadonlyMap<string, DrawingMasterDefinition>,
     maxDepth: number,
     inheritedMasterId?: string,
+    budget?: DrawingExpansionBudget,
 ): { Resolved: ParsedDrawingShape; MasterName: string } {
     const effectiveMasterId = shape.MasterID ?? inheritedMasterId;
-    if (!effectiveMasterId) return { Resolved: shape, MasterName: '' };
+    if (!effectiveMasterId) {
+        chargeDirectShapeBudget(shape, budget);
+        return { Resolved: shape, MasterName: '' };
+    }
     const chain: ParsedDrawingShape[] = [];
     const visited = new Set<string>();
     let curMasterId: string | undefined = effectiveMasterId;
@@ -145,17 +227,42 @@ export function ResolveShapeWithMaster(
         if (mShape) { chain.push(mShape); curMasterId = mShape.MasterID ?? master.BaseMasterID; curShapeId = mShape.MasterShapeID; }
         else { curMasterId = master.BaseMasterID; curShapeId = undefined; }
     }
-    if (chain.length === 0) return { Resolved: shape, MasterName: masterName };
+    if (chain.length === 0) {
+        chargeDirectShapeBudget(shape, budget);
+        return { Resolved: shape, MasterName: masterName };
+    }
+    const layers = [...chain.reverse(), shape];
+    precheckMasterLayersBudget(layers, budget);
     const mergedCells = new Map<string, string>();
     const connByIx = new Map<string, DrawingConnectionPoint>();
     let mergedGeom: DrawingGeometryRow[] = [], mergedText = '', hasApprox = false, hasEffect = false;
-    for (const layer of [...chain.reverse(), shape]) {
-        for (const [k, v] of layer.Cells.entries()) mergedCells.set(k, v);
-        for (const cp of layer.ConnectionPoints) connByIx.set(cp.Ix, cp);
+    for (const layer of layers) {
+        for (const [k, v] of layer.Cells.entries()) {
+            if (budget && !mergedCells.has(k) && budget.ExpandedCells + mergedCells.size + 1 > budget.MaxExpandedCells) {
+                FailFormat('VSDX_EXPANSION_BUDGET_EXCEEDED', `Expanded shape cell count exceeded import budget (${budget.MaxExpandedCells}).`, 'vsdx');
+            }
+            mergedCells.set(k, v);
+        }
+        for (const cp of layer.ConnectionPoints) {
+            if (budget && !connByIx.has(cp.Ix)) {
+                if (connByIx.size + 1 > budget.MaxConnectionPointsPerShape) {
+                    FailFormat('VSDX_CONNECTION_POINT_LIMIT_EXCEEDED', `Merged shape connection point count exceeded limit (${budget.MaxConnectionPointsPerShape}).`, 'vsdx');
+                }
+                if (budget.ExpandedPorts + connByIx.size + 1 > budget.MaxExpandedPorts) {
+                    FailFormat('VSDX_EXPANSION_BUDGET_EXCEEDED', `Expanded connection port count exceeded import budget (${budget.MaxExpandedPorts}).`, 'vsdx');
+                }
+            }
+            connByIx.set(cp.Ix, cp);
+        }
         if (layer.GeometryRows.length > 0) mergedGeom = layer.GeometryRows;
         if (layer.Text) mergedText = layer.Text;
         hasApprox ||= layer.HasApproximatedGeometry;
         hasEffect ||= layer.HasUnsupportedEffect;
+    }
+    if (budget) {
+        budget.ExpandedCells += mergedCells.size;
+        budget.ExpandedPorts += connByIx.size;
+        budget.ExpandedGeometryRows += mergedGeom.length;
     }
     return {
         Resolved: {

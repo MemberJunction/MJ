@@ -2,16 +2,18 @@
  * ReDoS-safe Mermaid `erDiagram` reader and writer (§3.2, PR1-S15).
  */
 import { CanonicalDiagramKey, DiagramIdMap } from '../ids.js';
-import { ComputeHierarchicalLayout } from '../layout.js';
 import { NormalizeDiagramDocument } from '../model-validation.js';
 import { DIAGRAM_SCHEMA_VERSION, type DiagramCardinality, type DiagramDocument, type DiagramEdge, type DiagramNode } from '../types.js';
 import {
-    BumpImportedElements, EncodeDiagramUtf8, EnforceStrictExport, FailFormat, FormatIdAllocator,
-    SanitizeExportFileStem, type DiagramExportOptions, type DiagramExportResult,
-    type DiagramImportOptions, type DiagramImportResult,
+    AssertFormatNotAborted, BumpImportedElements, EncodeDiagramUtf8, EnforceStrictExport, FailFormat, FormatIdAllocator,
+    SanitizeExportFileStem, type DiagramAbortSignalLike, type DiagramExportOptions, type DiagramExportResult,
+    type DiagramFormatDiagnostic, type DiagramImportOptions, type DiagramImportResult,
 } from './contract.js';
 import type { DiagramFormatLimits } from './limits.js';
-import { CollectMermaidExportScope, EscapeMermaidLabel, MermaidSymbolTable, ScanMermaidLines, UnescapeMermaidLabel, type MermaidSourceLine } from './mermaid-lexer.js';
+import {
+    ApplyBoundedMermaidLayout, AssertGeneratedMermaidSafe, CollectMermaidExportScope, EscapeMermaidLabel,
+    MermaidSymbolTable, ScanMermaidLines, UnescapeMermaidLabel, type MermaidSourceLine,
+} from './mermaid-lexer.js';
 
 interface ErAttribute { Name: string; Type: string; PK?: boolean; FK?: boolean; }
 const ER_TABLE_WIDTH = 220; // Default ER entity box width (px)
@@ -27,15 +29,22 @@ const RIGHT_CARD_OUT: Record<DiagramCardinality, string> = { 'zero-or-one': 'o|'
 
 export function ImportMermaidErDiagram(input: string | Uint8Array, options: DiagramImportOptions = {}): DiagramImportResult {
     const { Lines, Limits } = ScanMermaidLines(input, { FileName: options.FileName, Limits: options.Limits, Signal: options.Signal });
-    return ParseMermaidErLines(Lines, Limits, options.FileName);
+    return ParseMermaidErLines(Lines, Limits, options.FileName, options.Signal);
 }
 
-export function ParseMermaidErLines(lines: readonly MermaidSourceLine[], limits: Readonly<DiagramFormatLimits>, fileName?: string): DiagramImportResult {
+export function ParseMermaidErLines(
+    lines: readonly MermaidSourceLine[],
+    limits: Readonly<DiagramFormatLimits>,
+    fileName?: string,
+    signal?: DiagramAbortSignalLike,
+): DiagramImportResult {
+    AssertFormatNotAborted(signal, 'mermaid');
     if (lines.length === 0 || lines[0]!.Text.split(/\s+/)[0] !== 'erDiagram') {
         FailFormat('MERMAID_INVALID_HEADER', "Expected 'erDiagram' header.", 'mermaid', { File: fileName });
     }
     const nodeById = new DiagramIdMap<DiagramNode>(), nodes: DiagramNode[] = [], edges: DiagramEdge[] = [];
     const entities: Record<string, ErAttribute[]> = {};
+    const warnings: DiagramFormatDiagnostic[] = [], losses: DiagramFormatDiagnostic[] = [];
     const counter = { Count: 0 };
     let currentEntityId: string | null = null;
 
@@ -58,11 +67,12 @@ export function ParseMermaidErLines(lines: readonly MermaidSourceLine[], limits:
     };
 
     for (let i = 1; i < lines.length; i++) {
+        AssertFormatNotAborted(signal, 'mermaid');
         const line = lines[i]!, text = line.Text;
         const loc = { File: fileName, Line: line.Line, Column: line.Column };
         if (currentEntityId) {
             if (text === '}') { currentEntityId = null; continue; }
-            entities[currentEntityId]!.push(parseErAttributeLine(text, loc));
+            entities[currentEntityId]!.push(parseErAttributeLine(text, loc, currentEntityId, losses));
             continue;
         }
         if (text.toLowerCase().startsWith('direction ')) continue;
@@ -98,14 +108,14 @@ export function ParseMermaidErLines(lines: readonly MermaidSourceLine[], limits:
         n.LayerID = layerId;
         n.Size.Height = ER_TABLE_BASE_HEIGHT + (entities[n.ID]?.length ?? 0) * ER_ROW_HEIGHT;
     }
+    for (const loss of losses) loss.PageID = pageId;
     for (let idx = 0; idx < edges.length; idx++) {
         const edge = edges[idx]!;
         edge.ID = idAlloc.Allocate(`er-rel-${idx + 1}`, 'er-rel');
         edge.PageID = pageId;
         edge.LayerID = layerId;
     }
-    const layout = ComputeHierarchicalLayout(nodes, edges, { Direction: 'horizontal' });
-    for (const n of nodes) { const p = layout.Positions.get(n.ID); if (p) n.Position = { X: p.X, Y: p.Y }; }
+    ApplyBoundedMermaidLayout(nodes, edges, 'horizontal', limits, warnings, signal);
 
     const rawDoc: DiagramDocument = {
         SchemaVersion: DIAGRAM_SCHEMA_VERSION, ID: `mermaid-er-${SanitizeExportFileStem(fileName, 'er')}`,
@@ -113,7 +123,7 @@ export function ParseMermaidErLines(lines: readonly MermaidSourceLine[], limits:
         Pages: [{ ID: pageId, Name: 'Page 1', Order: 0 }], Layers: [{ ID: layerId, PageID: pageId, Name: 'Layer 1', Order: 0, Visible: true, Locked: false }],
         Nodes: nodes, Edges: edges, Groups: [], SemanticModel: { Kind: 'er', Entities: entities },
     };
-    return { Document: NormalizeDiagramDocument(rawDoc, { wire: true }), Format: 'mermaid', Warnings: [], Losses: [] };
+    return { Document: NormalizeDiagramDocument(rawDoc, { wire: true }), Format: 'mermaid', Warnings: warnings, Losses: losses };
 }
 
 function parseErEntityHeader(raw: string): { ID: string; Label?: string } | null {
@@ -130,12 +140,45 @@ function parseErEntityHeader(raw: string): { ID: string; Label?: string } | null
     return /\s/.test(trimmed) ? null : { ID: trimmed };
 }
 
-function parseErAttributeLine(text: string, loc: { File?: string; Line: number; Column: number }): ErAttribute {
+function parseErAttributeLine(
+    text: string,
+    loc: { File?: string; Line: number; Column: number },
+    entityId: string,
+    losses: DiagramFormatDiagnostic[],
+): ErAttribute {
     const q = text.indexOf('"');
+    let hasComment = false;
+    if (q >= 0) {
+        const closeQ = text.lastIndexOf('"');
+        if (closeQ <= q) {
+            FailFormat('MERMAID_UNTERMINATED_STRING', 'Unterminated quoted ER attribute comment.', 'mermaid', loc);
+        }
+        hasComment = true;
+    }
     const parts = (q >= 0 ? text.slice(0, q) : text).trim().split(/\s+/).filter(Boolean);
     if (parts.length < 2) FailFormat('MERMAID_ER_INVALID_ATTRIBUTE', `ER attribute requires '<type> <name>', got '${text}'.`, 'mermaid', loc);
-    const keys = parts.slice(2).join(',').split(',').map((t) => t.trim().toUpperCase());
-    return { Name: parts[1]!, Type: parts[0]!, ...(keys.includes('PK') ? { PK: true } : {}), ...(keys.includes('FK') ? { FK: true } : {}) };
+    const attrType = parts[0]!;
+    const attrName = parts[1]!;
+    const keys = parts.slice(2).join(',').split(',').map((t) => t.trim().toUpperCase()).filter(Boolean);
+    for (const k of keys) {
+        if (k !== 'PK' && k !== 'FK') {
+            losses.push({
+                Code: 'MERMAID_ER_ATTRIBUTE_KEY_OMITTED',
+                Message: `ER attribute key '${k}' on '${entityId}.${attrName}' cannot be stored in the ER semantic model and was omitted.`,
+                ElementID: entityId,
+                Location: loc,
+            });
+        }
+    }
+    if (hasComment) {
+        losses.push({
+            Code: 'MERMAID_ER_ATTRIBUTE_COMMENT_OMITTED',
+            Message: `ER attribute comment on '${entityId}.${attrName}' cannot be stored in the ER semantic model and was omitted.`,
+            ElementID: entityId,
+            Location: loc,
+        });
+    }
+    return { Name: attrName, Type: attrType, ...(keys.includes('PK') ? { PK: true } : {}), ...(keys.includes('FK') ? { FK: true } : {}) };
 }
 
 function parseErRelationshipLine(text: string): { Left: string; Right: string; SourceCard: DiagramCardinality; TargetCard: DiagramCardinality; NonIdentifying: boolean; Label?: string } | null {
@@ -172,8 +215,18 @@ export function ExportMermaidErDiagram(doc: DiagramDocument, options: DiagramExp
         }
         lines.push(`    ${sid}${alias} {`);
         for (const a of attrs) {
+            const normType = normalizeErTypeToken(a.Type);
+            const normName = normalizeErNameToken(a.Name);
+            if (normType.Changed || normName.Changed) {
+                losses.push({
+                    Code: 'MERMAID_ER_ATTRIBUTE_NORMALIZED',
+                    Message: `ER attribute '${a.Type} ${a.Name}' on '${n.ID}' was normalized to '${normType.Value} ${normName.Value}' for valid Mermaid ER syntax.`,
+                    PageID: scope.PageID,
+                    ElementID: n.ID,
+                });
+            }
             const keys = [a.PK ? 'PK' : '', a.FK ? 'FK' : ''].filter(Boolean);
-            lines.push(`        ${a.Type} ${a.Name}${keys.length ? ` ${keys.join(',')}` : ''}`);
+            lines.push(`        ${normType.Value} ${normName.Value}${keys.length ? ` ${keys.join(',')}` : ''}`);
         }
         lines.push('    }');
     }
@@ -190,11 +243,27 @@ export function ExportMermaidErDiagram(doc: DiagramDocument, options: DiagramExp
         const mid = e.LineStyle === 'dashed' || e.LineStyle === 'dotted' ? '..' : '--';
         lines.push(`    ${src} ${left}${mid}${right} ${tgt} : "${e.Label?.trim() ? EscapeMermaidLabel(e.Label.trim()) : 'relates'}"`);
     }
+    const fileName = `${SanitizeExportFileStem(options.FileName ?? normalized.Title, 'er')}.mmd`;
+    AssertGeneratedMermaidSafe(lines, fileName);
     return EnforceStrictExport(
         {
-            Format: 'mermaid', MimeType: 'text/vnd.mermaid', FileName: `${SanitizeExportFileStem(options.FileName ?? normalized.Title, 'er')}.mmd`,
+            Format: 'mermaid', MimeType: 'text/vnd.mermaid', FileName: fileName,
             Bytes: EncodeDiagramUtf8(lines.join('\n')), Warnings: [], Losses: losses,
         },
         options,
     );
+}
+
+function normalizeErTypeToken(raw: string): { Value: string; Changed: boolean } {
+    if (/^[a-zA-Z_][a-zA-Z0-9_~[\]().-]*$/.test(raw)) return { Value: raw, Changed: false };
+    const cleaned = raw.trim().replace(/[^a-zA-Z0-9_~[\]().-]+/g, '_').replace(/^_+|_+$/g, '');
+    const withAlphaStart = cleaned ? (/^[a-zA-Z_]/.test(cleaned) ? cleaned : `t_${cleaned}`) : 'string';
+    return { Value: withAlphaStart, Changed: withAlphaStart !== raw };
+}
+
+function normalizeErNameToken(raw: string): { Value: string; Changed: boolean } {
+    if (/^[a-zA-Z_][a-zA-Z0-9_-]*$/.test(raw)) return { Value: raw, Changed: false };
+    const cleaned = raw.trim().replace(/[^a-zA-Z0-9_-]+/g, '_').replace(/_+$/g, '');
+    const withAlphaStart = cleaned ? (/^[a-zA-Z_]/.test(cleaned) ? cleaned : `f_${cleaned}`) : 'field';
+    return { Value: withAlphaStart, Changed: withAlphaStart !== raw };
 }

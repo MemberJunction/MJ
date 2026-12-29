@@ -189,7 +189,7 @@ function importStandardPage(
         .map((g, i) => ({ Obj: asRecord(g), Index: i }))
         .filter((g): g is { Obj: PlainRecord; Index: number } => Boolean(g.Obj));
     const groupByRawId = new Map<string, DiagramGroup>();
-    const groupRecords: Array<{ RawId: string; Obj: PlainRecord; Group: DiagramGroup; MemberRawIds: string[] }> = [];
+    const groupRecords: Array<{ RawId: string; Obj: PlainRecord; Group: DiagramGroup; MemberRawIds: string[]; ExplicitLayerId?: string }> = [];
     for (const { Obj: gObj, Index: i } of rawGroups) {
         AssertFormatNotAborted(signal, 'lucid');
         BumpImportedElements(totalElements, limits, 'lucid');
@@ -208,15 +208,14 @@ function importStandardPage(
             }
         }
         const groupId = idAlloc.Allocate(`${pageId}-g-${SanitizeFormatId(rawId, i + 1)}`, `${pageId}-g`);
-        const firstNode = memberRawIds.map((m) => nodeByRawId.get(m)).find((n): n is DiagramNode => Boolean(n));
-        const groupLayerId = itemLayerMap.get(rawId) ?? firstNode?.LayerID ?? defaultLayerId;
+        const explicitLayerId = itemLayerMap.get(rawId);
         const group: DiagramGroup = {
-            ID: groupId, PageID: pageId, LayerID: groupLayerId, Kind: gObj.type === 'swimlane' ? 'swimlane' : 'group',
+            ID: groupId, PageID: pageId, LayerID: explicitLayerId ?? defaultLayerId, Kind: gObj.type === 'swimlane' ? 'swimlane' : 'group',
             Label: extractStandardText(gObj.title) || extractStandardText(gObj.name) || extractStandardText(gObj.note) || extractStandardText(gObj.text) || `Group ${i + 1}`,
             Position: { X: 0, Y: 0 }, Size: { Width: 240, Height: 140 },
         };
         groupByRawId.set(rawId, group);
-        groupRecords.push({ RawId: rawId, Obj: gObj, Group: group, MemberRawIds: memberRawIds });
+        groupRecords.push({ RawId: rawId, Obj: gObj, Group: group, MemberRawIds: memberRawIds, ExplicitLayerId: explicitLayerId });
     }
     const groupMembersById = new DiagramIdMap<{ Nodes: DiagramNode[]; Groups: DiagramGroup[] }>();
     const ufParent = new DiagramIdMap<string>();
@@ -242,7 +241,13 @@ function importStandardPage(
         for (const mid of rec.MemberRawIds) {
             AssertFormatNotAborted(signal, 'lucid');
             const n = nodeByRawId.get(mid);
-            if (n) { n.LayerID = rec.Group.LayerID; n.GroupID = rec.Group.ID; memberNodes.push(n); continue; }
+            if (n) {
+                if (!n.GroupID) {
+                    n.GroupID = rec.Group.ID;
+                    memberNodes.push(n);
+                }
+                continue;
+            }
             const childG = groupByRawId.get(mid);
             if (
                 childG &&
@@ -250,7 +255,6 @@ function importStandardPage(
                 !DiagramIdsEqual(childG.ID, rec.Group.ID) &&
                 !DiagramIdsEqual(findGroupRoot(childG.ID), findGroupRoot(rec.Group.ID))
             ) {
-                childG.LayerID = rec.Group.LayerID;
                 childG.ParentGroupID = rec.Group.ID;
                 ufParent.Set(childG.ID, findGroupRoot(rec.Group.ID));
                 memberGroups.push(childG);
@@ -258,9 +262,11 @@ function importStandardPage(
         }
         groupMembersById.Set(rec.Group.ID, { Nodes: memberNodes, Groups: memberGroups });
     }
-    const computedBounds = new DiagramIdSet();
     const recById = new DiagramIdMap<(typeof groupRecords)[number]>();
     for (const rec of groupRecords) recById.Set(rec.Group.ID, rec);
+    resolveStandardGroupHierarchyLayers(groupRecords, recById, groupMembersById, defaultLayerId, pageId, warnings, signal);
+
+    const computedBounds = new DiagramIdSet();
     for (const rootRec of groupRecords) {
         if (computedBounds.Has(rootRec.Group.ID)) continue;
         const stack: Array<{ Rec: (typeof groupRecords)[number]; Expanded: boolean }> = [{ Rec: rootRec, Expanded: false }];
@@ -325,7 +331,7 @@ function importStandardPage(
         const label = extractLineLabel(lObj);
         const waypoints = extractLineWaypoints(lObj.elbowControlPoints ?? lObj.joints ?? lObj.waypoints);
         edgesOut.push({
-            ID: edgeId, PageID: pageId, LayerID: itemLayerMap.get(rawId) ?? shapeLayerByRawId.get(srcRaw) ?? defaultLayerId,
+            ID: edgeId, PageID: pageId, LayerID: itemLayerMap.get(rawId) ?? src.LayerID ?? shapeLayerByRawId.get(srcRaw) ?? defaultLayerId,
             SourceNodeID: src.ID, TargetNodeID: tgt.ID, ...(sourceSide ? { SourceSide: sourceSide } : {}), ...(targetSide ? { TargetSide: targetSide } : {}),
             ...(label ? { Label: label } : {}), Routing: MapStandardLineRouting(typeof lObj.lineType === 'string' ? lObj.lineType : undefined),
             LineStyle: MapStandardStrokeStyle(typeof strokeObj?.style === 'string' ? strokeObj.style : undefined),
@@ -335,6 +341,95 @@ function importStandardPage(
             ...(ep2Style.Cardinality ? { TargetCardinality: ep2Style.Cardinality } : {}),
             ...(waypoints.length > 0 ? { Waypoints: waypoints } : {}),
         });
+    }
+}
+
+function resolveStandardGroupHierarchyLayers(
+    groupRecords: readonly { Group: DiagramGroup; ExplicitLayerId?: string }[],
+    recById: DiagramIdMap<{ Group: DiagramGroup; ExplicitLayerId?: string }>,
+    groupMembersById: DiagramIdMap<{ Nodes: DiagramNode[]; Groups: DiagramGroup[] }>,
+    defaultLayerId: string,
+    pageId: string,
+    warnings: DiagramFormatDiagnostic[],
+    signal?: DiagramAbortSignalLike,
+): void {
+    for (const rootRec of groupRecords) {
+        AssertFormatNotAborted(signal, 'lucid');
+        if (rootRec.Group.ParentGroupID) continue;
+        const resolvedLayerId = rootRec.ExplicitLayerId
+            ?? findFirstDescendantLayer(rootRec.Group.ID, recById, groupMembersById, signal)
+            ?? defaultLayerId;
+        applyLayerToGroupSubtree(rootRec.Group.ID, resolvedLayerId, rootRec.Group.ID, recById, groupMembersById, pageId, warnings, signal);
+    }
+}
+
+function findFirstDescendantLayer(
+    rootGroupId: string,
+    recById: DiagramIdMap<{ Group: DiagramGroup; ExplicitLayerId?: string }>,
+    groupMembersById: DiagramIdMap<{ Nodes: DiagramNode[]; Groups: DiagramGroup[] }>,
+    signal?: DiagramAbortSignalLike,
+): string | undefined {
+    const stack: string[] = [rootGroupId];
+    const visited = new DiagramIdSet();
+    let fallbackGroupLayer: string | undefined;
+    while (stack.length > 0) {
+        AssertFormatNotAborted(signal, 'lucid');
+        const gid = stack.pop()!;
+        if (visited.Has(gid)) continue;
+        visited.Add(gid);
+        const rec = recById.Get(gid);
+        if (rec?.ExplicitLayerId && !fallbackGroupLayer) fallbackGroupLayer = rec.ExplicitLayerId;
+        const members = groupMembersById.Get(gid);
+        if (members && members.Nodes.length > 0) return members.Nodes[0]!.LayerID;
+        const childGroups = members?.Groups ?? [];
+        for (let i = childGroups.length - 1; i >= 0; i--) stack.push(childGroups[i]!.ID);
+    }
+    return fallbackGroupLayer;
+}
+
+function applyLayerToGroupSubtree(
+    rootGroupId: string,
+    targetLayerId: string,
+    ownerGroupId: string,
+    recById: DiagramIdMap<{ Group: DiagramGroup; ExplicitLayerId?: string }>,
+    groupMembersById: DiagramIdMap<{ Nodes: DiagramNode[]; Groups: DiagramGroup[] }>,
+    pageId: string,
+    warnings: DiagramFormatDiagnostic[],
+    signal?: DiagramAbortSignalLike,
+): void {
+    const stack: string[] = [rootGroupId];
+    const visited = new DiagramIdSet();
+    while (stack.length > 0) {
+        AssertFormatNotAborted(signal, 'lucid');
+        const gid = stack.pop()!;
+        if (visited.Has(gid)) continue;
+        visited.Add(gid);
+        const rec = recById.Get(gid);
+        if (rec) {
+            if (!DiagramIdsEqual(gid, ownerGroupId) && rec.ExplicitLayerId && !DiagramIdsEqual(rec.ExplicitLayerId, targetLayerId)) {
+                warnings.push({
+                    Code: 'LUCID_GROUP_MEMBER_LAYER_NORMALIZED',
+                    Message: `Nested group '${gid}' was moved to layer '${targetLayerId}' to match owning group '${ownerGroupId}'.`,
+                    PageID: pageId,
+                    ElementID: gid,
+                });
+            }
+            rec.Group.LayerID = targetLayerId;
+        }
+        const members = groupMembersById.Get(gid);
+        for (const node of members?.Nodes ?? []) {
+            if (node.LayerID && !DiagramIdsEqual(node.LayerID, targetLayerId)) {
+                warnings.push({
+                    Code: 'LUCID_GROUP_MEMBER_LAYER_NORMALIZED',
+                    Message: `Node '${node.ID}' was moved to layer '${targetLayerId}' to match owning group '${ownerGroupId}'.`,
+                    PageID: pageId,
+                    ElementID: node.ID,
+                });
+            }
+            node.LayerID = targetLayerId;
+        }
+        const childGroups = members?.Groups ?? [];
+        for (let i = childGroups.length - 1; i >= 0; i--) stack.push(childGroups[i]!.ID);
     }
 }
 

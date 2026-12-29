@@ -19,7 +19,7 @@ import {
 } from './contract.js';
 import { DEFAULT_DIAGRAM_FORMAT_LIMITS, ResolveDiagramFormatLimits, type DiagramFormatLimits } from './limits.js';
 import {
-    FormatMxVertexStyle, InferMxSideFromRatios, MapMarkerToMxArrow, MapMxArrowToMarker,
+    FormatMxArrowStyle, FormatMxVertexStyle, InferMxSideFromRatios, MapMxArrowToMarker,
     MapMxEdgeRouting, MapMxStyleToShapeKind, ParseMxStyle, PortOrSideToMxRatios, type MxCellStyle,
 } from './mx-geometry.js';
 import { FindXmlChild, FindXmlChildren, GetXmlAttribute, ParseStrictXmlTree, type StrictXmlElement } from './xml-reader.js';
@@ -278,7 +278,8 @@ function extractMxGraphModel(
         }
         const eid = idAlloc.Allocate(`${pageId}-e-${SanitizeFormatId(c.ID, edgesOut.length + 1)}`, `${pageId}-e`);
         const { Routing, LineStyle } = MapMxEdgeRouting(c.Style);
-        const start = MapMxArrowToMarker(c.Style.StartArrow), end = MapMxArrowToMarker(c.Style.EndArrow);
+        const start = MapMxArrowToMarker(c.Style.StartArrow, c.Style.StartFill);
+        const end = MapMxArrowToMarker(c.Style.EndArrow, c.Style.EndFill);
         const sourceSide = InferMxSideFromRatios(c.Style.ExitX, c.Style.ExitY), targetSide = InferMxSideFromRatios(c.Style.EntryX, c.Style.EntryY);
         const childLabels = edgeLabelsByEdgeId.get(c.ID);
         const combinedLabel = [c.Value.trim(), ...(childLabels ?? [])].filter(Boolean).join('\n');
@@ -450,7 +451,18 @@ function renderMxGraphModelXml(
         if (e.LineStyle === 'dotted') sp.push('dashed=1', 'dashPattern=1 2');
         sp.push(`strokeColor=${ResolveConcreteColorOrFallback(e.Color, theme.EdgeStroke)}`);
         if (e.StrokeWidth) sp.push(`strokeWidth=${e.StrokeWidth}`);
-        sp.push(`startArrow=${MapMarkerToMxArrow(e.StartMarker, e.SourceCardinality)}`, `endArrow=${MapMarkerToMxArrow(e.EndMarker ?? 'arrow', e.TargetCardinality)}`);
+        if (e.SourceCardinality && e.StartMarker && e.StartMarker !== 'none' && e.StartMarker !== 'arrow' && e.StartMarker !== e.SourceCardinality) {
+            losses.push({ Code: 'DRAWIO_EDGE_MARKER_LOST', Message: `Source marker '${e.StartMarker}' on edge '${e.ID}' was superseded by cardinality '${e.SourceCardinality}' in mxGraph export.`, PageID: page.ID, ElementID: e.ID });
+        }
+        if (e.TargetCardinality && e.EndMarker && e.EndMarker !== 'none' && e.EndMarker !== 'arrow' && e.EndMarker !== e.TargetCardinality) {
+            losses.push({ Code: 'DRAWIO_EDGE_MARKER_LOST', Message: `Target marker '${e.EndMarker}' on edge '${e.ID}' was superseded by cardinality '${e.TargetCardinality}' in mxGraph export.`, PageID: page.ID, ElementID: e.ID });
+        }
+        const startArrowSpec = FormatMxArrowStyle(e.StartMarker, e.SourceCardinality);
+        const endArrowSpec = FormatMxArrowStyle(e.EndMarker ?? 'arrow', e.TargetCardinality);
+        sp.push(`startArrow=${startArrowSpec.Arrow}`);
+        if (startArrowSpec.Fill !== undefined) sp.push(`startFill=${startArrowSpec.Fill}`);
+        sp.push(`endArrow=${endArrowSpec.Arrow}`);
+        if (endArrowSpec.Fill !== undefined) sp.push(`endFill=${endArrowSpec.Fill}`);
         const exRes = PortOrSideToMxRatios(nodeById.Get(e.SourceNodeID), e.SourcePortID, e.SourceSide);
         const enRes = PortOrSideToMxRatios(nodeById.Get(e.TargetNodeID), e.TargetPortID, e.TargetSide);
         if (exRes.PortLost) losses.push({ Code: 'DRAWIO_PORT_ATTACHMENT_LOST', Message: `Source port '${e.SourcePortID}' on edge '${e.ID}' could not be mapped to concrete mxGraph exit coordinates.`, PageID: page.ID, ElementID: e.ID });

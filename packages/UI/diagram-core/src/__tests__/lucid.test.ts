@@ -545,4 +545,62 @@ describe('PR1-S13: Standard Import (.lucid) codec and budgets', () => {
         expect(metaOut.Losses.some((l) => l.Code === 'LUCID_NODE_METADATA_LOST' && l.Message.includes('Subtitle'))).toBe(true);
         expect(() => ExportLucidDiagram(metaDoc, { Format: 'lucid', Strict: true })).toThrow(/STRICT_EXPORT_LOSS/);
     });
+
+    it('Cycle 4 F-8: resolves nested group layers from first descendant node on non-first layer and warns on member layer changes', () => {
+        // 1. Exact repro: s1 on non-first layer L2, g1=[s1], g2=[g1] (neither group listed in any layer)
+        const nestedNonFirst = JSON.stringify({
+            version: 1,
+            title: 'ICF Nested Layer Hierarchy',
+            pages: [{
+                id: 'p1',
+                layers: [
+                    { id: 'L1', title: 'Base', visible: true, locked: false, layerIndex: 0, items: [] },
+                    { id: 'L2', title: 'Jury Overlay', visible: true, locked: false, layerIndex: 1, items: ['s1'] },
+                ],
+                shapes: [
+                    { id: 's1', type: 'process', boundingBox: { x: 40, y: 40, w: 140, h: 60 }, text: 'Claire Review' },
+                ],
+                groups: [
+                    { id: 'g1', items: ['s1'], note: 'Inner Group' },
+                    { id: 'g2', items: ['g1'], note: 'Outer Group' },
+                ],
+                lines: [],
+            }],
+        });
+
+        const res = ImportLucidDiagram(nestedNonFirst);
+        const layer2 = res.Document.Layers!.find((l) => l.Name === 'Jury Overlay')!;
+        expect(res.Document.Nodes[0]?.LayerID).toBe(layer2.ID);
+        expect(res.Document.Groups.every((g) => g.LayerID === layer2.ID)).toBe(true);
+        expect(res.Warnings.filter((w) => w.Code === 'LUCID_GROUP_MEMBER_LAYER_NORMALIZED')).toHaveLength(0);
+
+        // 2. Mixed-layer members inside nested group hierarchy normalize to root's resolved layer with warning
+        const mixedLayers = JSON.stringify({
+            version: 1,
+            title: 'ICF Mixed Layer Normalization',
+            pages: [{
+                id: 'p1',
+                layers: [
+                    { id: 'L1', title: 'Base', visible: true, locked: false, layerIndex: 0, items: ['s2'] },
+                    { id: 'L2', title: 'Jury Overlay', visible: true, locked: false, layerIndex: 1, items: ['s1'] },
+                ],
+                shapes: [
+                    { id: 's1', type: 'process', boundingBox: { x: 40, y: 40, w: 140, h: 60 }, text: 'On L2' },
+                    { id: 's2', type: 'process', boundingBox: { x: 220, y: 40, w: 140, h: 60 }, text: 'On L1' },
+                ],
+                groups: [
+                    { id: 'g2', items: ['g1'], note: 'Outer Declared First' },
+                    { id: 'g1', items: ['s1', 's2'], note: 'Inner Declared Second' },
+                ],
+                lines: [],
+            }],
+        });
+
+        const mixedRes = ImportLucidDiagram(mixedLayers);
+        const mixedL2 = mixedRes.Document.Layers!.find((l) => l.Name === 'Jury Overlay')!;
+        expect(mixedRes.Document.Nodes.every((n) => n.LayerID === mixedL2.ID)).toBe(true);
+        expect(mixedRes.Document.Groups.every((g) => g.LayerID === mixedL2.ID)).toBe(true);
+        const s2Node = mixedRes.Document.Nodes.find((n) => n.Label === 'On L1')!;
+        expect(mixedRes.Warnings.some((w) => w.Code === 'LUCID_GROUP_MEMBER_LAYER_NORMALIZED' && w.ElementID === s2Node.ID)).toBe(true);
+    });
 });

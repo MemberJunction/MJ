@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
     CanonicalOpcPartKey,
+    CollectXmlText,
     DecodeDiagramBase64Strict,
     DecodeDiagramUtf8,
     DEFAULT_DIAGRAM_FORMAT_LIMITS,
@@ -167,5 +168,13 @@ describe('PR1-S09: Strict XML reader, policy limits, JSON/Base64/OPC bounds', ()
         expect(DecodeDiagramUtf8(SliceUtf8Prefix(buf3, 4096))).toBe('a'.repeat(4094));
         const buf4 = EncodeDiagramUtf8(`${'a'.repeat(4093)}🧀!`);
         expect(DecodeDiagramUtf8(SliceUtf8Prefix(buf4, 4096))).toBe('a'.repeat(4093));
+    });
+
+    it('Cycle 4 F-7: preserves document order for mixed-content XML text across inline child elements', () => {
+        const vsdxLike = ParseStrictXmlTree('<Text>Case <fld>42</fld> for <cp/>Claire</Text>');
+        expect(CollectXmlText(vsdxLike)).toBe('Case 42 for Claire');
+
+        const svgLike = ParseStrictXmlTree('<text>Client <tspan>Claire <tspan>M.</tspan></tspan> Dubois</text>');
+        expect(CollectXmlText(svgLike)).toBe('Client Claire M. Dubois');
     });
 });

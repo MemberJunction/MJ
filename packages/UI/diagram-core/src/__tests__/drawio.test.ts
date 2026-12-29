@@ -1,6 +1,6 @@
 import { deflateRawSync, inflateRawSync } from 'node:zlib';
 import { describe, expect, it } from 'vitest';
-import { DIAGRAM_SCHEMA_VERSION, type DiagramDocument } from '../types.js';
+import { DIAGRAM_SCHEMA_VERSION, type DiagramCardinality, type DiagramDocument, type DiagramMarkerKind } from '../types.js';
 import {
     DecodeDiagramBase64Strict,
     DecodeDiagramUtf8,
@@ -465,5 +465,56 @@ describe('PR1-S12: Compressed and plain mxGraph (.drawio) codec', () => {
         expect(lossyOut.Losses.some((l) => l.Code === 'DRAWIO_PAGE_REFERENCE_TARGET_LOST')).toBe(true);
         expect(lossyOut.Losses.some((l) => l.Code === 'DRAWIO_NODE_METADATA_LOST' && l.Message.includes('Subtitle'))).toBe(true);
         expect(() => ExportDrawioDiagram(lossyDoc, { Format: 'drawio', Strict: true })).toThrow(/STRICT_EXPORT_LOSS/);
+    });
+
+    it('Cycle 4 F-6: table-driven verification of every DiagramMarkerKind and DiagramCardinality in draw.io (including open-diamond and open-triangle fill=0)', () => {
+        const allMarkers: readonly DiagramMarkerKind[] = [
+            'none', 'arrow', 'open-arrow', 'diamond', 'circle', 'open-diamond',
+            'triangle', 'open-triangle', 'crow-foot', 'one', 'zero-or-one', 'one-or-many', 'zero-or-many',
+        ];
+        const allCardinalities: readonly DiagramCardinality[] = ['one', 'zero-or-one', 'one-or-many', 'zero-or-many'];
+
+        const makeEdgeDoc = (edgeOverride: Partial<DiagramDocument['Edges'][number]>): DiagramDocument => ({
+            SchemaVersion: DIAGRAM_SCHEMA_VERSION,
+            ID: 'icf-drawio-edge-sem',
+            Title: 'ICF mxGraph Edge Semantics',
+            Pages: [{ ID: 'p1', Name: 'P1', Order: 0 }],
+            Layers: [{ ID: 'l1', PageID: 'p1', Name: 'L1', Order: 0, Visible: true, Locked: false }],
+            Groups: [],
+            Nodes: [
+                { ID: 'n1', PageID: 'p1', LayerID: 'l1', Kind: 'process', Label: 'A', Position: { X: 40, Y: 40 }, Size: { Width: 120, Height: 60 }, Ports: [] },
+                { ID: 'n2', PageID: 'p1', LayerID: 'l1', Kind: 'process', Label: 'B', Position: { X: 260, Y: 40 }, Size: { Width: 120, Height: 60 }, Ports: [] },
+            ],
+            Edges: [{ ID: 'e1', PageID: 'p1', LayerID: 'l1', SourceNodeID: 'n1', TargetNodeID: 'n2', ...edgeOverride }],
+        });
+
+        for (const kind of allMarkers) {
+            const exported = ExportDrawioDiagram(makeEdgeDoc({ StartMarker: kind, EndMarker: kind }), { Format: 'drawio', Strict: true });
+            const xml = DecodeDiagramUtf8(exported.Bytes);
+            if (kind === 'open-diamond') {
+                expect(xml).toContain('startArrow=diamond;startFill=0');
+                expect(xml).toContain('endArrow=diamond;endFill=0');
+            }
+            if (kind === 'open-triangle') {
+                expect(xml).toContain('startArrow=block;startFill=0');
+                expect(xml).toContain('endArrow=block;endFill=0');
+            }
+            const reopened = ImportDrawioDiagram(exported.Bytes);
+            expect(reopened.Document.Edges[0]?.StartMarker).toBe(kind);
+            expect(reopened.Document.Edges[0]?.EndMarker).toBe(kind);
+        }
+
+        for (const card of allCardinalities) {
+            const exported = ExportDrawioDiagram(makeEdgeDoc({ SourceCardinality: card, TargetCardinality: card }), { Format: 'drawio', Strict: true });
+            const reopened = ImportDrawioDiagram(exported.Bytes);
+            expect(reopened.Document.Edges[0]?.SourceCardinality).toBe(card);
+            expect(reopened.Document.Edges[0]?.TargetCardinality).toBe(card);
+        }
+
+        // Conflicting marker + cardinality on the same endpoint reports DRAWIO_EDGE_MARKER_LOST and fails Strict:true
+        const conflictDoc = makeEdgeDoc({ StartMarker: 'open-diamond', SourceCardinality: 'one', EndMarker: 'open-triangle', TargetCardinality: 'zero-or-many' });
+        const conflictOut = ExportDrawioDiagram(conflictDoc, { Format: 'drawio' });
+        expect(conflictOut.Losses.filter((l) => l.Code === 'DRAWIO_EDGE_MARKER_LOST' && l.ElementID === 'e1')).toHaveLength(2);
+        expect(() => ExportDrawioDiagram(conflictDoc, { Format: 'drawio', Strict: true })).toThrow(/STRICT_EXPORT_LOSS/);
     });
 });

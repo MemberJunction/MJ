@@ -7,7 +7,8 @@ import { RoundFormatPx, SanitizeImportedColor } from './contract.js';
 
 export interface MxCellStyle {
     BaseShape?: string; Shape?: string; Rounded: boolean; Dashed: boolean; Dotted: boolean; Curved: boolean; Html: boolean;
-    FillColor?: string; StrokeColor?: string; StrokeWidth?: number; StartArrow?: string; EndArrow?: string; EdgeStyle?: string;
+    FillColor?: string; StrokeColor?: string; StrokeWidth?: number; StartArrow?: string; EndArrow?: string;
+    StartFill?: boolean; EndFill?: boolean; EdgeStyle?: string;
     ExitX?: number; ExitY?: number; EntryX?: number; EntryY?: number; Swimlane: boolean; Group: boolean; TextOnly: boolean; EdgeLabel: boolean;
 }
 
@@ -42,6 +43,8 @@ export function ParseMxStyle(raw: string | undefined): MxCellStyle {
         else if (k === 'strokeWidth') { const n = num(); if (n && n > 0) r.StrokeWidth = n; }
         else if (k === 'startArrow') r.StartArrow = v;
         else if (k === 'endArrow') r.EndArrow = v;
+        else if (k === 'startFill') r.StartFill = flag();
+        else if (k === 'endFill') r.EndFill = flag();
         else if (k === 'edgeStyle') r.EdgeStyle = v;
         else if (k === 'exitX') r.ExitX = num();
         else if (k === 'exitY') r.ExitY = num();
@@ -84,8 +87,8 @@ export function FormatMxVertexStyle(kind: DiagramShapeKind, fillColor: string, s
 }
 
 const MX_ARROW_MAP: Record<string, { Marker: DiagramMarkerKind; Cardinality?: DiagramCardinality }> = {
-    none: { Marker: 'none' }, classic: { Marker: 'arrow' }, classicThin: { Marker: 'arrow' }, block: { Marker: 'arrow' },
-    blockThin: { Marker: 'arrow' }, open: { Marker: 'open-arrow' }, openThin: { Marker: 'open-arrow' },
+    none: { Marker: 'none' }, classic: { Marker: 'arrow' }, classicThin: { Marker: 'arrow' }, block: { Marker: 'triangle' },
+    blockThin: { Marker: 'triangle' }, open: { Marker: 'open-arrow' }, openThin: { Marker: 'open-arrow' },
     diamond: { Marker: 'diamond' }, diamondThin: { Marker: 'diamond' }, oval: { Marker: 'circle' },
     ERone: { Marker: 'one', Cardinality: 'one' }, ERmandOne: { Marker: 'one', Cardinality: 'one' },
     ERzeroToOne: { Marker: 'zero-or-one', Cardinality: 'zero-or-one' },
@@ -93,17 +96,38 @@ const MX_ARROW_MAP: Record<string, { Marker: DiagramMarkerKind; Cardinality?: Di
     ERzeroToMany: { Marker: 'zero-or-many', Cardinality: 'zero-or-many' }, ERmany: { Marker: 'crow-foot' },
 };
 
-export function MapMxArrowToMarker(raw: string | undefined): { Marker?: DiagramMarkerKind; Cardinality?: DiagramCardinality } {
-    return !raw ? {} : MX_ARROW_MAP[raw] ?? { Marker: 'arrow' };
+export function MapMxArrowToMarker(raw: string | undefined, filled?: boolean): { Marker?: DiagramMarkerKind; Cardinality?: DiagramCardinality } {
+    if (!raw) return {};
+    if (filled === false) {
+        if (raw === 'block' || raw === 'blockThin') return { Marker: 'open-triangle' };
+        if (raw === 'diamond' || raw === 'diamondThin') return { Marker: 'open-diamond' };
+    }
+    return MX_ARROW_MAP[raw] ?? { Marker: 'arrow' };
 }
 
-const MARKER_TO_MX: Partial<Record<DiagramMarkerKind, string>> = {
-    none: 'none', 'open-arrow': 'open', diamond: 'diamond', 'open-diamond': 'diamond', circle: 'oval',
-    one: 'ERmandOne', 'zero-or-one': 'ERzeroToOne', 'one-or-many': 'ERoneToMany', 'zero-or-many': 'ERzeroToMany', 'crow-foot': 'ERmany',
+const MARKER_TO_MX_SPEC: Record<DiagramMarkerKind, { Arrow: string; Fill?: 0 | 1 }> = {
+    none: { Arrow: 'none' },
+    arrow: { Arrow: 'classic' },
+    'open-arrow': { Arrow: 'open' },
+    triangle: { Arrow: 'block', Fill: 1 },
+    'open-triangle': { Arrow: 'block', Fill: 0 },
+    diamond: { Arrow: 'diamond', Fill: 1 },
+    'open-diamond': { Arrow: 'diamond', Fill: 0 },
+    circle: { Arrow: 'oval', Fill: 1 },
+    'crow-foot': { Arrow: 'ERmany' },
+    one: { Arrow: 'ERmandOne' },
+    'zero-or-one': { Arrow: 'ERzeroToOne' },
+    'one-or-many': { Arrow: 'ERoneToMany' },
+    'zero-or-many': { Arrow: 'ERzeroToMany' },
 };
 
+export function FormatMxArrowStyle(marker: DiagramMarkerKind | undefined, cardinality?: DiagramCardinality): { Arrow: string; Fill?: 0 | 1 } {
+    const key = cardinality ?? marker ?? 'none';
+    return Object.hasOwn(MARKER_TO_MX_SPEC, key) ? MARKER_TO_MX_SPEC[key] : { Arrow: 'classic' };
+}
+
 export function MapMarkerToMxArrow(marker: DiagramMarkerKind | undefined, cardinality?: DiagramCardinality): string {
-    return MARKER_TO_MX[cardinality ?? marker ?? 'none'] ?? 'classic';
+    return FormatMxArrowStyle(marker, cardinality).Arrow;
 }
 
 export function MapMxEdgeRouting(style: MxCellStyle): { Routing: DiagramEdgeRouting; LineStyle: DiagramEdgeLineStyle } {

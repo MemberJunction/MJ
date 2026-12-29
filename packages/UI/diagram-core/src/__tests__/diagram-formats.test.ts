@@ -346,4 +346,81 @@ describe('PR1-S16: Formats registry, safe SVG reconstruction, and Node vs browse
         expect(lossy.Losses.some((l) => l.Code === 'SVG_CARD_FLATTENED')).toBe(true);
         expect(() => ExportDiagram(multiPageDoc, { Format: 'svg', Strict: true })).toThrow(/STRICT_EXPORT_LOSS/);
     });
+
+    it('Cycle 4 F-7 & F-9: preserves SVG <tspan> text order, maps edge markers/dash/width/waypoints, treats open unfilled paths as connectors, and recovers MJ stencil kinds', () => {
+        // 1. F-7: <tspan> mixed-content order
+        const tspanSvg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 200">
+            <g data-node-id="n-claire">
+                <rect x="20" y="20" width="200" height="60" rx="10" fill="#ffffff" stroke="#0076b6"/>
+                <text x="120" y="55">Client <tspan>Claire</tspan> Dubois</text>
+            </g>
+        </svg>`;
+        const tspanRes = ImportSvgDiagram(tspanSvg);
+        expect(tspanRes.Document.Nodes[0]?.Label).toBe('Client Claire Dubois');
+
+        // 2. F-9: Plain open unfilled <path> and <polyline> outside data-edge-id become edges with markers, dash, width, and waypoints
+        const rawConnSvg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 500 200">
+            <rect id="n1" x="20" y="10" width="80" height="40" fill="#ffffff" stroke="#0076b6"/>
+            <rect id="n2" x="300" y="10" width="80" height="40" fill="#ffffff" stroke="#0076b6"/>
+            <rect id="n3" x="300" y="110" width="80" height="40" fill="#ffffff" stroke="#0076b6"/>
+            <path d="M100 25 L300 25" fill="none" stroke="#1e293b" stroke-width="3" stroke-dasharray="7 4" marker-start="url(#mj-exp-open-diamond)" marker-end="url(#mj-exp-open-triangle)"/>
+            <polyline points="60,50 60,130 300,130" fill="none" stroke="#475569" stroke-width="2.5" stroke-dasharray="2 3"/>
+            <path d="M100 35 L300 35" fill="none" stroke="#1e293b" marker-end="url(#mystery-cap)"/>
+        </svg>`;
+        const rawRes = ImportSvgDiagram(rawConnSvg);
+        expect(rawRes.Document.Nodes).toHaveLength(3);
+        expect(rawRes.Document.Edges).toHaveLength(3);
+
+        const openPathEdge = rawRes.Document.Edges.find((e) => e.StartMarker === 'open-diamond')!;
+        expect(openPathEdge).toBeDefined();
+        expect(openPathEdge.EndMarker).toBe('open-triangle');
+        expect(openPathEdge.LineStyle).toBe('dashed');
+        expect(openPathEdge.StrokeWidth).toBe(3);
+
+        const polyEdge = rawRes.Document.Edges.find((e) => e.LineStyle === 'dotted')!;
+        expect(polyEdge).toBeDefined();
+        expect(polyEdge.StartMarker).toBe('none');
+        expect(polyEdge.EndMarker).toBe('none');
+        expect(polyEdge.StrokeWidth).toBe(2.5);
+        expect(polyEdge.Waypoints).toEqual([{ X: 60, Y: 130 }]);
+
+        expect(rawRes.Losses.some((l) => l.Code === 'SVG_EDGE_MARKER_APPROXIMATED')).toBe(true);
+
+        // 3. F-9: MJ's own SVG export recovers database, data, document, actor, note, table, subprocess, manual-operation, callout, lifeline kinds
+        const stencilKinds = ['database', 'data', 'document', 'actor', 'note', 'table', 'subprocess', 'manual-operation', 'callout', 'lifeline'] as const;
+        const stencilDoc: DiagramDocument = {
+            SchemaVersion: DIAGRAM_SCHEMA_VERSION,
+            ID: 'icf-svg-stencils',
+            Title: 'ICF Stencils SVG',
+            Pages: [{ ID: 'p1', Name: 'P1', Order: 0 }],
+            Layers: [{ ID: 'l1', PageID: 'p1', Name: 'L1', Order: 0, Visible: true, Locked: false }],
+            Groups: [],
+            Nodes: stencilKinds.map((kind, i) => ({
+                ID: `st-${kind}`, PageID: 'p1', LayerID: 'l1', Kind: kind, Label: `ICF ${kind}`,
+                Position: { X: 40 + (i % 5) * 200, Y: 40 + Math.floor(i / 5) * 140 },
+                Size: { Width: 150, Height: 80 }, Ports: [],
+            })),
+            Edges: [
+                {
+                    ID: 'e-agg', PageID: 'p1', LayerID: 'l1',
+                    SourceNodeID: 'st-database', TargetNodeID: 'st-data',
+                    LineStyle: 'dashed', StrokeWidth: 3, StartMarker: 'open-diamond', EndMarker: 'open-triangle',
+                },
+            ],
+        };
+        const exported = ExportDiagram(stencilDoc, { Format: 'svg', Strict: true });
+        const reimported = ImportSvgDiagram(exported.Bytes);
+        expect(reimported.Losses).toHaveLength(0);
+        for (const kind of stencilKinds) {
+            expect(reimported.Document.Nodes.find((n) => n.Label === `ICF ${kind}`)?.Kind).toBe(kind);
+        }
+        expect(reimported.Document.Edges[0]?.StartMarker).toBe('open-diamond');
+        expect(reimported.Document.Edges[0]?.EndMarker).toBe('open-triangle');
+        expect(reimported.Document.Edges[0]?.LineStyle).toBe('dashed');
+        expect(reimported.Document.Edges[0]?.StrokeWidth).toBe(3);
+
+        // 4. Arbitrary generic filled path emits SVG_SHAPE_APPROXIMATED loss
+        const arbitraryRes = ImportSvgDiagram('<svg xmlns="http://www.w3.org/2000/svg"><path id="blob" d="M10 10 L50 10 L30 60 Z" fill="#ffffff" stroke="#0076b6"/></svg>');
+        expect(arbitraryRes.Losses.some((l) => l.Code === 'SVG_SHAPE_APPROXIMATED' && l.ElementID === 'blob')).toBe(true);
+    });
 });

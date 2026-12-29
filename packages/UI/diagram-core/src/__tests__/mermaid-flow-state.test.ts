@@ -348,4 +348,119 @@ describe('PR1-S14: ReDoS-safe Mermaid lexer, flowchart, and state dialects', () 
         expect(() => ImportMermaidStateDiagram('stateDiagram\n    state two words')).toThrow(/MERMAID_INVALID_STATE_ID/);
         expect(() => ImportMermaidStateDiagram('stateDiagram\n    state bad<id>')).toThrow(/MERMAID_INVALID_STATE_ID/);
     });
+
+    it('Cycle 4 F-1: charges subgraph "&" fan-out pairs against ELEMENT_LIMIT_EXCEEDED and dedupes subgraph-edge losses', () => {
+        const side2k = Array.from({ length: 2_000 }, () => 's').join('&');
+        const bomb2k = `flowchart TD\n    subgraph s\n        a\n    end\n    ${side2k}-->${side2k}`;
+        const t0 = performance.now();
+        expect(() => ImportMermaidFlowchart(bomb2k)).toThrow(/ELEMENT_LIMIT_EXCEEDED/);
+        expect(performance.now() - t0).toBeLessThan(500);
+
+        const side8k = Array.from({ length: 8_000 }, () => 's').join('&');
+        const bomb8k = `flowchart TD\n    subgraph s\n        a\n    end\n    ${side8k}-->${side8k}`;
+        const t1 = performance.now();
+        expect(() => ImportMermaidFlowchart(bomb8k)).toThrow(/ELEMENT_LIMIT_EXCEEDED/);
+        expect(performance.now() - t1).toBeLessThan(500);
+
+        // Small subgraph fan-out under budget dedupes identical loss entries
+        const smallFan = ImportMermaidFlowchart('flowchart TD\n    subgraph s\n        a\n    end\n    s&s&s --> s&s&s');
+        expect(smallFan.Losses.filter((l) => l.Code === 'MERMAID_SUBGRAPH_EDGE_OMITTED')).toHaveLength(1);
+    });
+
+    it('Cycle 4 F-3: bounds Dagre layout complexity on dense graphs and long chains, never leaks RangeError, and honors Signal inside parsers', () => {
+        // 1. Dense graph: 300 nodes / 1,500 edges completes quickly with MERMAID_LAYOUT_SIMPLIFIED warning
+        const denseLines = ['flowchart TD'];
+        for (let i = 0; i < 300; i++) {
+            for (let k = 1; k <= 5; k++) {
+                denseLines.push(`    n${i} --> n${(i + k) % 300}`);
+            }
+        }
+        const tDense = performance.now();
+        const denseRes = ImportMermaidFlowchart(denseLines.join('\n'));
+        expect(performance.now() - tDense).toBeLessThan(2000);
+        expect(denseRes.Document.Nodes).toHaveLength(300);
+        expect(denseRes.Document.Edges).toHaveLength(1500);
+        expect(denseRes.Warnings.some((w) => w.Code === 'MERMAID_LAYOUT_SIMPLIFIED')).toBe(true);
+
+        // 2. 2,500-node chain in flowchart and stateDiagram never overflows Dagre call stack
+        const flowChain = ['flowchart LR'];
+        const stateChain = ['stateDiagram'];
+        for (let i = 0; i < 2_499; i++) {
+            flowChain.push(`    c${i} --> c${i + 1}`);
+            stateChain.push(`    s${i} --> s${i + 1}`);
+        }
+        const tFlowChain = performance.now();
+        const flowChainRes = ImportMermaidFlowchart(flowChain.join('\n'));
+        expect(performance.now() - tFlowChain).toBeLessThan(2000);
+        expect(flowChainRes.Document.Nodes).toHaveLength(2_500);
+        expect(flowChainRes.Warnings.some((w) => w.Code === 'MERMAID_LAYOUT_SIMPLIFIED')).toBe(true);
+        expect(flowChainRes.Document.Nodes.every((n) => Number.isFinite(n.Position.X) && Number.isFinite(n.Position.Y))).toBe(true);
+
+        const tStateChain = performance.now();
+        const stateChainRes = ImportMermaidStateDiagram(stateChain.join('\n'));
+        expect(performance.now() - tStateChain).toBeLessThan(2000);
+        expect(stateChainRes.Document.Nodes).toHaveLength(2_500);
+        expect(stateChainRes.Warnings.some((w) => w.Code === 'MERMAID_LAYOUT_SIMPLIFIED')).toBe(true);
+
+        // 3. Abort signal checked inside parser loop after ScanMermaidLines completes
+        let checks = 0;
+        const flipAfterScan = { get aborted(): boolean { return ++checks > 10; } };
+        expect(() => ImportMermaidFlowchart('flowchart TD\nA-->B\nB-->C\nC-->D\nD-->E', { Signal: flipAfterScan })).toThrow(/ABORTED/);
+        checks = 0;
+        expect(() => ImportMermaidStateDiagram('stateDiagram\nA-->B\nB-->C\nC-->D\nD-->E', { Signal: flipAfterScan })).toThrow(/ABORTED/);
+    });
+
+    it('Cycle 4 F-10: preserves existing state display labels when redeclaring a state as composite or <<choice>>', () => {
+        const src = `stateDiagram
+    state "Open Case" as s1
+    state s1 {
+        [*] --> Draft
+    }
+    state "Review step" as c1
+    state c1 <<choice>>
+    s1 --> c1
+    c1 --> [*]`;
+        const imported = ImportMermaidStateDiagram(src);
+        expect(imported.Document.Nodes.find((n) => n.ID === 's1')?.Label).toBe('Open Case');
+        expect(imported.Document.Nodes.find((n) => n.ID === 'c1')?.Label).toBe('Review step');
+        expect(imported.Document.Nodes.find((n) => n.ID === 'c1')?.Kind).toBe('decision');
+    });
+
+    it('Cycle 4 F-11 & F-4: reverses start-only flowchart arrows, reports loss for unrepresentable marker pairs, and blocks active content on export', async () => {
+        const mermaid = await loadRealMermaidParser();
+        const makeFlow = (edgeOverride: Partial<DiagramDocument['Edges'][number]>, labelA = 'Intake'): DiagramDocument => ({
+            SchemaVersion: DIAGRAM_SCHEMA_VERSION,
+            ID: 'icf-flow-markers',
+            Title: 'ICF Flow Markers',
+            Pages: [{ ID: 'p1', Name: 'P1', Order: 0 }],
+            Layers: [{ ID: 'l1', PageID: 'p1', Name: 'L1', Order: 0, Visible: true, Locked: false }],
+            Groups: [],
+            Nodes: [
+                { ID: 'n1', PageID: 'p1', LayerID: 'l1', Kind: 'process', Label: labelA, Position: { X: 0, Y: 0 }, Size: { Width: 140, Height: 50 }, Ports: [] },
+                { ID: 'n2', PageID: 'p1', LayerID: 'l1', Kind: 'process', Label: 'Review', Position: { X: 200, Y: 0 }, Size: { Width: 140, Height: 50 }, Ports: [] },
+            ],
+            Edges: [{ ID: 'e1', PageID: 'p1', LayerID: 'l1', SourceNodeID: 'n1', TargetNodeID: 'n2', ...edgeOverride }],
+        });
+
+        // Start-only arrow reverses cleanly to n2 --> n1 (preserving direction instead of '---')
+        const startOnlyOut = ExportMermaidFlowchart(makeFlow({ StartMarker: 'arrow', EndMarker: 'none', Label: 'Back' }), { Format: 'mermaid', Strict: true });
+        const startOnlyText = DecodeDiagramUtf8(startOnlyOut.Bytes);
+        expect(startOnlyText).toContain('n2 -->|"Back"| n1');
+        expect(startOnlyText).not.toContain('---');
+        await expect(mermaid.parse(startOnlyText)).resolves.toBeTruthy();
+
+        // StartMarker 'arrow' + EndMarker 'circle' cannot be represented -> MERMAID_RELATION_FLATTENED and Strict rejects
+        const mixedMarkers = makeFlow({ StartMarker: 'arrow', EndMarker: 'circle' });
+        const mixedOut = ExportMermaidFlowchart(mixedMarkers, { Format: 'mermaid' });
+        expect(mixedOut.Losses.some((l) => l.Code === 'MERMAID_RELATION_FLATTENED')).toBe(true);
+        expect(() => ExportMermaidFlowchart(mixedMarkers, { Format: 'mermaid', Strict: true })).toThrow(/STRICT_EXPORT_LOSS/);
+
+        // Dashed circle also loses line style
+        const dashedCircle = makeFlow({ StartMarker: 'none', EndMarker: 'circle', LineStyle: 'dashed' });
+        expect(() => ExportMermaidFlowchart(dashedCircle, { Format: 'mermaid', Strict: true })).toThrow(/STRICT_EXPORT_LOSS/);
+
+        // F-4: Active content in exported flowchart or state labels is rejected by ValidateMermaidLineSafety
+        expect(() => ExportMermaidFlowchart(makeFlow({}, 'javascript:alert(1)'), { Format: 'mermaid' })).toThrow(/MERMAID_ACTIVE_CONTENT_FORBIDDEN/);
+        expect(() => ExportMermaidStateDiagram(makeFlow({}, '%%{init:{"securityLevel":"loose"}}%%'), { Format: 'mermaid' })).toThrow(/MERMAID_DIRECTIVE_FORBIDDEN/);
+    });
 });

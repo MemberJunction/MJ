@@ -1,6 +1,6 @@
 import { deflateRawSync, inflateRawSync } from 'node:zlib';
 import { describe, expect, it } from 'vitest';
-import { DIAGRAM_SCHEMA_VERSION, type DiagramDocument } from '../types.js';
+import { DIAGRAM_SCHEMA_VERSION, type DiagramCardinality, type DiagramDocument, type DiagramMarkerKind } from '../types.js';
 import {
     DecodeDiagramBase64Strict,
     DecodeDiagramUtf8,
@@ -465,5 +465,68 @@ describe('PR1-S11: OPC .vsdx writer and independent glue verification', () => {
         expect(lossyOut.Losses.some((l) => l.Code === 'VSDX_PAGE_REFERENCE_TARGET_LOST')).toBe(true);
         expect(lossyOut.Losses.some((l) => l.Code === 'VSDX_NODE_METADATA_LOST' && l.Message.includes('Subtitle'))).toBe(true);
         expect(() => ExportVsdxDiagram(lossyDoc, { Format: 'vsdx', Archive: archive, Strict: true })).toThrow(/STRICT_EXPORT_LOSS/);
+    });
+
+    it('Cycle 4 F-6: table-driven verification of every DiagramMarkerKind, DiagramCardinality, StrokeWidth, Routing, and Side in .vsdx', () => {
+        const archive = createLocalZipPort();
+        const allMarkers: readonly DiagramMarkerKind[] = [
+            'none', 'arrow', 'open-arrow', 'diamond', 'circle', 'open-diamond',
+            'triangle', 'open-triangle', 'crow-foot', 'one', 'zero-or-one', 'one-or-many', 'zero-or-many',
+        ];
+        const allCardinalities: readonly DiagramCardinality[] = ['one', 'zero-or-one', 'one-or-many', 'zero-or-many'];
+
+        const makeEdgeDoc = (edgeOverride: Partial<DiagramDocument['Edges'][number]>): DiagramDocument => ({
+            SchemaVersion: DIAGRAM_SCHEMA_VERSION,
+            ID: 'icf-vsdx-edge-sem',
+            Title: 'ICF Edge Semantics',
+            Pages: [{ ID: 'p1', Name: 'P1', Order: 0, Size: { Width: 800, Height: 600 } }],
+            Layers: [{ ID: 'l1', PageID: 'p1', Name: 'L1', Order: 0, Visible: true, Locked: false }],
+            Groups: [],
+            Nodes: [
+                { ID: 'n1', PageID: 'p1', LayerID: 'l1', Kind: 'process', Label: 'Source', Position: { X: 40, Y: 100 }, Size: { Width: 140, Height: 60 }, Ports: [] },
+                { ID: 'n2', PageID: 'p1', LayerID: 'l1', Kind: 'process', Label: 'Target', Position: { X: 320, Y: 100 }, Size: { Width: 140, Height: 60 }, Ports: [] },
+            ],
+            Edges: [
+                { ID: 'e1', PageID: 'p1', LayerID: 'l1', SourceNodeID: 'n1', TargetNodeID: 'n2', ...edgeOverride },
+            ],
+        });
+
+        // 1. Every DiagramMarkerKind as both StartMarker and EndMarker round-trips identically under Strict:true
+        for (const kind of allMarkers) {
+            const exported = ExportVsdxDiagram(makeEdgeDoc({ StartMarker: kind, EndMarker: kind }), { Format: 'vsdx', Archive: archive, Strict: true });
+            const reopened = ImportVsdxDiagram(exported.Bytes, { Archive: archive });
+            const edge = reopened.Document.Edges[0]!;
+            expect(edge.StartMarker).toBe(kind);
+            expect(edge.EndMarker).toBe(kind);
+        }
+
+        // 2. Every DiagramCardinality as SourceCardinality & TargetCardinality round-trips identically under Strict:true
+        for (const card of allCardinalities) {
+            const exported = ExportVsdxDiagram(makeEdgeDoc({ SourceCardinality: card, TargetCardinality: card }), { Format: 'vsdx', Archive: archive, Strict: true });
+            const reopened = ImportVsdxDiagram(exported.Bytes, { Archive: archive });
+            const edge = reopened.Document.Edges[0]!;
+            expect(edge.SourceCardinality).toBe(card);
+            expect(edge.TargetCardinality).toBe(card);
+        }
+
+        // 3. StrokeWidth (via LineWeight) and straight Routing round-trip under Strict:true
+        const styledOut = ExportVsdxDiagram(makeEdgeDoc({ StrokeWidth: 3.5, Routing: 'straight' }), { Format: 'vsdx', Archive: archive, Strict: true });
+        const styledIn = ImportVsdxDiagram(styledOut.Bytes, { Archive: archive });
+        expect(styledIn.Document.Edges[0]?.StrokeWidth).toBeCloseTo(3.5, 1);
+        expect(styledIn.Document.Edges[0]?.Routing).toBe('straight');
+
+        // 4. Unrepresented curved routing, unported SourceSide/TargetSide, and marker+cardinality conflict emit per-edge losses and fail Strict:true
+        const lossyEdgeDoc = makeEdgeDoc({
+            Routing: 'curved',
+            SourceSide: 'right',
+            TargetSide: 'left',
+            StartMarker: 'diamond',
+            SourceCardinality: 'one',
+        });
+        const lossyEdgeOut = ExportVsdxDiagram(lossyEdgeDoc, { Format: 'vsdx', Archive: archive });
+        expect(lossyEdgeOut.Losses.some((l) => l.Code === 'VSDX_EDGE_ROUTING_LOST' && l.ElementID === 'e1')).toBe(true);
+        expect(lossyEdgeOut.Losses.filter((l) => l.Code === 'VSDX_EDGE_SIDE_LOST' && l.ElementID === 'e1')).toHaveLength(2);
+        expect(lossyEdgeOut.Losses.some((l) => l.Code === 'VSDX_EDGE_MARKER_LOST' && l.ElementID === 'e1')).toBe(true);
+        expect(() => ExportVsdxDiagram(lossyEdgeDoc, { Format: 'vsdx', Archive: archive, Strict: true })).toThrow(/STRICT_EXPORT_LOSS/);
     });
 });

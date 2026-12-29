@@ -5,12 +5,15 @@ import { CanonicalDiagramKey, DiagramIdMap, DiagramIdSet } from '../ids.js';
 import { NormalizeDiagramDocument } from '../model-validation.js';
 import { DIAGRAM_SCHEMA_VERSION, type DiagramAnnotation, type DiagramDocument, type DiagramEdge, type DiagramNode, type DiagramSequenceEvent } from '../types.js';
 import {
-    BumpImportedElements, EncodeDiagramUtf8, EnforceStrictExport, FailFormat, FormatIdAllocator,
-    SanitizeExportFileStem, type DiagramExportOptions, type DiagramExportResult,
-    type DiagramImportOptions, type DiagramImportResult,
+    AssertFormatNotAborted, BumpImportedElements, EncodeDiagramUtf8, EnforceStrictExport, FailFormat, FormatIdAllocator,
+    SanitizeExportFileStem, type DiagramAbortSignalLike, type DiagramExportOptions, type DiagramExportResult,
+    type DiagramFormatDiagnostic, type DiagramImportOptions, type DiagramImportResult,
 } from './contract.js';
 import type { DiagramFormatLimits } from './limits.js';
-import { CollectMermaidExportScope, EscapeMermaidLabel, MermaidSymbolTable, ScanMermaidLines, UnescapeMermaidLabel, type MermaidSourceLine } from './mermaid-lexer.js';
+import {
+    AssertGeneratedMermaidSafe, CollectMermaidExportScope, EscapeMermaidLabel, MermaidSymbolTable,
+    ScanMermaidLines, UnescapeMermaidLabel, type MermaidSourceLine,
+} from './mermaid-lexer.js';
 
 const LIFELINE_SPACING_X = 240; // Horizontal spacing (px) between sequence lifelines
 const LIFELINE_WIDTH = 160; // Default lifeline header width (px)
@@ -28,7 +31,7 @@ const MSG_OPS: ReadonlyArray<{ Token: string; Kind: 'call' | 'return'; Dashed: b
 
 export function ImportMermaidSequenceDiagram(input: string | Uint8Array, options: DiagramImportOptions = {}): DiagramImportResult {
     const { Lines, Limits } = ScanMermaidLines(input, { FileName: options.FileName, Limits: options.Limits, Signal: options.Signal });
-    return ParseMermaidSequenceLines(Lines, Limits, options.FileName);
+    return ParseMermaidSequenceLines(Lines, Limits, options.FileName, options.Signal);
 }
 
 type OpenFragmentKind = 'loop' | 'alt' | 'opt' | 'par' | 'phase';
@@ -37,7 +40,13 @@ type PendingSeqEvent =
     | { Kind: 'note'; Annotation: DiagramAnnotation }
     | { Kind: OpenFragmentKind | 'else' | 'end'; Label?: string };
 
-export function ParseMermaidSequenceLines(lines: readonly MermaidSourceLine[], limits: Readonly<DiagramFormatLimits>, fileName?: string): DiagramImportResult {
+export function ParseMermaidSequenceLines(
+    lines: readonly MermaidSourceLine[],
+    limits: Readonly<DiagramFormatLimits>,
+    fileName?: string,
+    signal?: DiagramAbortSignalLike,
+): DiagramImportResult {
+    AssertFormatNotAborted(signal, 'mermaid');
     if (lines.length === 0 || lines[0]!.Text.split(/\s+/)[0] !== 'sequenceDiagram') {
         FailFormat('MERMAID_INVALID_HEADER', "Expected 'sequenceDiagram' header.", 'mermaid', { File: fileName });
     }
@@ -61,6 +70,7 @@ export function ParseMermaidSequenceLines(lines: readonly MermaidSourceLine[], l
     };
 
     for (let i = 1; i < lines.length; i++) {
+        AssertFormatNotAborted(signal, 'mermaid');
         const line = lines[i]!, text = line.Text, lower = text.toLowerCase();
         const loc = { File: fileName, Line: line.Line, Column: line.Column };
         if (lower.startsWith('participant ') || lower.startsWith('actor ')) {
@@ -203,7 +213,20 @@ export function ExportMermaidSequenceDiagram(doc: DiagramDocument, options: Diag
     for (const a of pageNotes) noteById.Set(a.ID, a);
 
     const sem = normalized.SemanticModel?.Kind === 'sequence' ? normalized.SemanticModel : undefined;
-    const orderedIds = (sem ? sem.Participants : pageNodes.map((n) => n.ID)).filter((id) => nodeById.Has(id));
+    const orderedIds: string[] = [];
+    const seenParticipants = new DiagramIdSet();
+    for (const id of sem ? sem.Participants : []) {
+        if (nodeById.Has(id) && !seenParticipants.Has(id)) {
+            orderedIds.push(id);
+            seenParticipants.Add(id);
+        }
+    }
+    for (const n of pageNodes) {
+        if (!seenParticipants.Has(n.ID)) {
+            orderedIds.push(n.ID);
+            seenParticipants.Add(n.ID);
+        }
+    }
     const symbols = new MermaidSymbolTable();
     orderedIds.forEach((id, i) => symbols.Allocate(id, 'p', i));
 
@@ -217,24 +240,46 @@ export function ExportMermaidSequenceDiagram(doc: DiagramDocument, options: Diag
     let indentLevel = 1;
     const indent = (): string => '    '.repeat(indentLevel);
     const openFragments: OpenFragmentKind[] = [];
-    const events: DiagramSequenceEvent[] = sem?.Events ?? pageEdges.map((e) => ({ Kind: e.LineStyle === 'dashed' ? 'return' : 'call', EdgeID: e.ID }));
+    const events: DiagramSequenceEvent[] = sem?.Events ?? [];
     const emittedNotes = new DiagramIdSet();
+    const emittedEdges = new DiagramIdSet();
+
+    const emitSequenceEdge = (e: DiagramEdge, kind: 'call' | 'return', prefix: string): void => {
+        const src = symbols.Lookup(e.SourceNodeID), tgt = symbols.Lookup(e.TargetNodeID);
+        if (!src || !tgt) {
+            losses.push({
+                Code: 'MERMAID_SEQUENCE_EVENT_OMITTED',
+                Message: `Sequence message '${e.ID}' was omitted because one or both endpoint participants are not on the exported page.`,
+                PageID: scope.PageID,
+                ElementID: e.ID,
+            });
+            return;
+        }
+        emittedEdges.Add(e.ID);
+        if (
+            e.SourceCardinality || e.TargetCardinality ||
+            (e.StartMarker && e.StartMarker !== 'none') ||
+            (e.EndMarker && e.EndMarker !== 'arrow' && e.EndMarker !== 'open-arrow')
+        ) {
+            losses.push({ Code: 'MERMAID_RELATION_FLATTENED', Message: `Sequence message '${e.ID}' markers or cardinalities were flattened.`, PageID: scope.PageID, ElementID: e.ID });
+        }
+        const op = kind === 'return' || e.LineStyle === 'dashed' ? (e.EndMarker === 'open-arrow' ? '-->' : '-->>') : e.EndMarker === 'open-arrow' ? '->' : '->>';
+        lines.push(`${prefix}${src}${op}${tgt}: ${EscapeMermaidLabel(e.Label ?? '')}`);
+    };
 
     for (const ev of events) {
         if ('EdgeID' in ev) {
             const e = edgeById.Get(ev.EdgeID);
-            if (!e) continue;
-            const src = symbols.Lookup(e.SourceNodeID), tgt = symbols.Lookup(e.TargetNodeID);
-            if (!src || !tgt) continue;
-            if (
-                e.SourceCardinality || e.TargetCardinality ||
-                (e.StartMarker && e.StartMarker !== 'none') ||
-                (e.EndMarker && e.EndMarker !== 'arrow' && e.EndMarker !== 'open-arrow')
-            ) {
-                losses.push({ Code: 'MERMAID_RELATION_FLATTENED', Message: `Sequence message '${e.ID}' markers or cardinalities were flattened.`, PageID: scope.PageID, ElementID: e.ID });
+            if (!e) {
+                losses.push({
+                    Code: 'MERMAID_SEQUENCE_EVENT_OMITTED',
+                    Message: `Sequence event for edge '${ev.EdgeID}' was omitted because the edge is not visible on the exported page.`,
+                    PageID: scope.PageID,
+                    ElementID: ev.EdgeID,
+                });
+                continue;
             }
-            const op = ev.Kind === 'return' || e.LineStyle === 'dashed' ? (e.EndMarker === 'open-arrow' ? '-->' : '-->>') : e.EndMarker === 'open-arrow' ? '->' : '->>';
-            lines.push(`${indent()}${src}${op}${tgt}: ${EscapeMermaidLabel(e.Label ?? '')}`);
+            emitSequenceEdge(e, ev.Kind, indent());
         } else if ('AnnotationID' in ev) {
             const note = noteById.Get(ev.AnnotationID);
             const anchorId = note ? (note.Anchor?.Kind === 'node' ? symbols.Lookup(note.Anchor.ElementID) : symbols.Lookup(orderedIds[0] ?? '')) : undefined;
@@ -242,6 +287,13 @@ export function ExportMermaidSequenceDiagram(doc: DiagramDocument, options: Diag
                 emittedNotes.Add(note.ID);
                 if (note.Card) losses.push({ Code: 'MERMAID_CARD_OMITTED', Message: `Data card on annotation '${note.ID}' cannot be represented in Mermaid sequence export.`, PageID: scope.PageID, ElementID: note.ID });
                 lines.push(`${indent()}Note right of ${anchorId}: ${EscapeMermaidLabel(note.Text)}`);
+            } else {
+                losses.push({
+                    Code: 'MERMAID_SEQUENCE_EVENT_OMITTED',
+                    Message: `Sequence note event '${ev.AnnotationID}' could not be emitted because its annotation or anchor participant is unavailable.`,
+                    PageID: scope.PageID,
+                    ElementID: ev.AnnotationID,
+                });
             }
         } else if (ev.Kind === 'end') {
             if (openFragments.length === 0) {
@@ -276,14 +328,21 @@ export function ExportMermaidSequenceDiagram(doc: DiagramDocument, options: Diag
         lines.push(`${indent()}end`);
         losses.push({ Code: 'MERMAID_UNCLOSED_FRAGMENT', Message: `Unclosed sequence fragment '${unclosed}' was auto-closed on export.`, PageID: scope.PageID });
     }
+    for (const e of pageEdges) {
+        if (!emittedEdges.Has(e.ID)) {
+            emitSequenceEdge(e, e.LineStyle === 'dashed' ? 'return' : 'call', '    ');
+        }
+    }
     for (const a of pageNotes) {
         if (!emittedNotes.Has(a.ID)) {
             losses.push({ Code: 'MERMAID_ANNOTATION_OMITTED', Message: `Annotation '${a.ID}' was omitted in Mermaid sequence export.`, PageID: scope.PageID, ElementID: a.ID });
         }
     }
+    const fileName = `${SanitizeExportFileStem(options.FileName ?? normalized.Title, 'sequence')}.mmd`;
+    AssertGeneratedMermaidSafe(lines, fileName);
     return EnforceStrictExport(
         {
-            Format: 'mermaid', MimeType: 'text/vnd.mermaid', FileName: `${SanitizeExportFileStem(options.FileName ?? normalized.Title, 'sequence')}.mmd`,
+            Format: 'mermaid', MimeType: 'text/vnd.mermaid', FileName: fileName,
             Bytes: EncodeDiagramUtf8(lines.join('\n')), Warnings: [], Losses: losses,
         },
         options,

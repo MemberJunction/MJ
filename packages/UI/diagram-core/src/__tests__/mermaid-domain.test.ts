@@ -424,4 +424,187 @@ describe('PR1-S15: Mermaid sequence, class, and ER dialects', () => {
         expect(reimported.Document.Nodes.find((n) => n.ID === 'n1')?.Label).toBe('Customer Account');
         expect(reimported.Document.Nodes.find((n) => n.ID === 'n2')?.Label).toBe('Order & Invoice; #1');
     });
+
+    it('Cycle 4 F-4: sanitizes class member Name/Type against newline/brace injection and validates generated lines in all writers', async () => {
+        const mermaid = await loadRealMermaidParser();
+        const makeClassDoc = (memberType: string, memberName = 'score'): DiagramDocument => ({
+            SchemaVersion: DIAGRAM_SCHEMA_VERSION,
+            ID: 'icf-class-inject',
+            Title: 'ICF Class Safety',
+            Pages: [{ ID: 'p1', Name: 'P1', Order: 0 }],
+            Layers: [{ ID: 'l1', PageID: 'p1', Name: 'L1', Order: 0, Visible: true, Locked: false }],
+            Groups: [],
+            Nodes: [
+                { ID: 'a', PageID: 'p1', LayerID: 'l1', Kind: 'table', Label: 'Entry', Position: { X: 0, Y: 0 }, Size: { Width: 200, Height: 80 }, Ports: [] },
+            ],
+            Edges: [],
+            SemanticModel: {
+                Kind: 'class',
+                Classes: { a: [{ Name: memberName, Type: memberType, Visibility: '+' }] },
+                Relationships: {},
+            },
+        });
+
+        // 1. Exact F-4 repro: injected javascript: click directive is fatally blocked even when Strict is false
+        const xssDoc = makeClassDoc('string\n    }\n    click a href "javascript:alert(1)"\n    class Q {\n y');
+        expect(() => ExportMermaidClassDiagram(xssDoc, { Format: 'mermaid', Strict: true })).toThrow(/MERMAID_ACTIVE_CONTENT_FORBIDDEN/);
+        expect(() => ExportMermaidClassDiagram(xssDoc, { Format: 'mermaid', Strict: false })).toThrow(/MERMAID_ACTIVE_CONTENT_FORBIDDEN/);
+
+        // 2. Structural brace/newline breakout without active URI is sanitized, loses no top-level click lines, records loss, and fails Strict:true
+        const breakoutDoc = makeClassDoc('string\n    }\n    note "escaped"\n    class Q {\n y', 'first}name');
+        expect(() => ExportMermaidClassDiagram(breakoutDoc, { Format: 'mermaid', Strict: true })).toThrow(/STRICT_EXPORT_LOSS/);
+        const sanitizedOut = ExportMermaidClassDiagram(breakoutDoc, { Format: 'mermaid', Strict: false });
+        const emitted = DecodeDiagramUtf8(sanitizedOut.Bytes);
+        expect(sanitizedOut.Losses.some((l) => l.Code === 'MERMAID_CLASS_MEMBER_SANITIZED')).toBe(true);
+        expect(emitted.split('\n').some((l) => l.trim().toLowerCase().startsWith('click '))).toBe(false);
+        expect(emitted.split('\n').filter((l) => l.trim().startsWith('class '))).toHaveLength(1);
+        await expect(mermaid.parse(emitted)).resolves.toBeTruthy();
+
+        // 3. Sequence and ER writers also reject active content in generated lines
+        const seqEvil: DiagramDocument = {
+            SchemaVersion: DIAGRAM_SCHEMA_VERSION, ID: 'seq-evil', Pages: [{ ID: 'p1', Name: 'P1', Order: 0 }],
+            Layers: [{ ID: 'l1', PageID: 'p1', Name: 'L1', Order: 0, Visible: true, Locked: false }],
+            Groups: [], Nodes: [{ ID: 'a', PageID: 'p1', LayerID: 'l1', Kind: 'lifeline', Label: 'javascript:alert(1)', Position: { X: 0, Y: 0 }, Size: { Width: 140, Height: 60 }, Ports: [] }],
+            Edges: [],
+        };
+        expect(() => ExportMermaidSequenceDiagram(seqEvil, { Format: 'mermaid' })).toThrow(/MERMAID_ACTIVE_CONTENT_FORBIDDEN/);
+        const erEvil: DiagramDocument = {
+            ...seqEvil, ID: 'er-evil',
+            Nodes: [{ ID: 'E1', PageID: 'p1', LayerID: 'l1', Kind: 'table', Label: '%%{init:{}}%%', Position: { X: 0, Y: 0 }, Size: { Width: 140, Height: 60 }, Ports: [] }],
+        };
+        expect(() => ExportMermaidErDiagram(erEvil, { Format: 'mermaid' })).toThrow(/MERMAID_DIRECTIVE_FORBIDDEN/);
+    });
+
+    it('Cycle 4 F-5: exports newly added sequence lifelines and messages missing from SemanticModel and reports losses on hidden-event skips', async () => {
+        const mermaid = await loadRealMermaidParser();
+        const imported = ImportMermaidSequenceDiagram(`sequenceDiagram
+    participant a as Claire
+    participant b as Jury
+    a->>b: First`);
+
+        // Simulate user adding participant c and message NEW without editing SemanticModel.Participants/Events
+        const doc = imported.Document;
+        const pageId = doc.Pages![0]!.ID;
+        const layerId = doc.Layers![0]!.ID;
+        const edited: DiagramDocument = {
+            ...doc,
+            Nodes: [
+                ...doc.Nodes,
+                { ID: 'c', PageID: pageId, LayerID: layerId, Kind: 'actor', Label: 'Auditor', Position: { X: 520, Y: 40 }, Size: { Width: 160, Height: 360 }, Ports: [] },
+            ],
+            Edges: [
+                ...doc.Edges,
+                { ID: 'e-new', PageID: pageId, LayerID: layerId, SourceNodeID: 'b', TargetNodeID: 'c', Label: 'NEW', EndMarker: 'arrow' },
+            ],
+        };
+
+        const exported = ExportMermaidSequenceDiagram(edited, { Format: 'mermaid', Strict: true });
+        expect(exported.Losses).toHaveLength(0);
+        const emitted = DecodeDiagramUtf8(exported.Bytes);
+        expect(emitted).toContain('actor c as Auditor');
+        expect(emitted).toContain('b->>c: NEW');
+        await expect(mermaid.parse(emitted)).resolves.toBeTruthy();
+
+        const reimported = ImportMermaidSequenceDiagram(emitted);
+        expect(reimported.Document.Nodes.map((n) => n.ID)).toEqual(['a', 'b', 'c']);
+        expect(reimported.Document.Edges.map((e) => e.Label)).toEqual(['First', 'NEW']);
+
+        // Hidden-layer edge referenced by SemanticModel.Events emits MERMAID_SEQUENCE_EVENT_OMITTED loss
+        const hiddenEdgeDoc: DiagramDocument = {
+            ...doc,
+            Layers: [
+                ...doc.Layers!,
+                { ID: 'l-hidden', PageID: pageId, Name: 'Hidden', Order: 1, Visible: false, Locked: false },
+            ],
+            Edges: [{ ...doc.Edges[0]!, LayerID: 'l-hidden' }],
+        };
+        const hiddenOut = ExportMermaidSequenceDiagram(hiddenEdgeDoc, { Format: 'mermaid' });
+        expect(hiddenOut.Losses.some((l) => l.Code === 'MERMAID_SEQUENCE_EVENT_OMITTED')).toBe(true);
+        expect(() => ExportMermaidSequenceDiagram(hiddenEdgeDoc, { Format: 'mermaid', Strict: true })).toThrow(/STRICT_EXPORT_LOSS/);
+    });
+
+    it('Cycle 4 F-12: normalizes ER attribute names/types on export with loss and records losses for dropped UK keys and comments on import', async () => {
+        const mermaid = await loadRealMermaidParser();
+
+        // 1. Import with UK key and quoted comment records both losses
+        const imported = ImportMermaidErDiagram(`erDiagram
+    MEMBER {
+        uuid id PK
+        string email UK "login"
+    }`);
+        expect(imported.Losses.some((l) => l.Code === 'MERMAID_ER_ATTRIBUTE_KEY_OMITTED' && l.Message.includes('UK'))).toBe(true);
+        expect(imported.Losses.some((l) => l.Code === 'MERMAID_ER_ATTRIBUTE_COMMENT_OMITTED')).toBe(true);
+        if (imported.Document.SemanticModel?.Kind === 'er') {
+            expect(imported.Document.SemanticModel.Entities['MEMBER']).toEqual([
+                { Name: 'id', Type: 'uuid', PK: true },
+                { Name: 'email', Type: 'string' },
+            ]);
+        }
+
+        // 2. Export with spaces and '}' in ER attribute Name/Type normalizes to valid ER tokens, reports loss, and fails Strict:true
+        const rawDoc: DiagramDocument = {
+            SchemaVersion: DIAGRAM_SCHEMA_VERSION,
+            ID: 'icf-er-attr-norm',
+            Title: 'ICF ER Attribute Safety',
+            Pages: [{ ID: 'p1', Name: 'P1', Order: 0 }],
+            Layers: [{ ID: 'l1', PageID: 'p1', Name: 'L1', Order: 0, Visible: true, Locked: false }],
+            Groups: [],
+            Nodes: [{ ID: 'MEMBER', PageID: 'p1', LayerID: 'l1', Kind: 'table', Label: 'MEMBER', Position: { X: 0, Y: 0 }, Size: { Width: 200, Height: 100 }, Ports: [] }],
+            Edges: [],
+            SemanticModel: {
+                Kind: 'er',
+                Entities: {
+                    MEMBER: [
+                        { Name: 'First Name', Type: 'varchar(50)', PK: true },
+                        { Name: 'bad}col', Type: 'bad type' },
+                    ],
+                },
+            },
+        };
+
+        expect(() => ExportMermaidErDiagram(rawDoc, { Format: 'mermaid', Strict: true })).toThrow(/STRICT_EXPORT_LOSS/);
+        const exported = ExportMermaidErDiagram(rawDoc, { Format: 'mermaid', Strict: false });
+        expect(exported.Losses.filter((l) => l.Code === 'MERMAID_ER_ATTRIBUTE_NORMALIZED')).toHaveLength(2);
+        const emitted = DecodeDiagramUtf8(exported.Bytes);
+        expect(emitted).toContain('varchar(50) First_Name PK');
+        expect(emitted).toContain('bad_type bad_col');
+        expect(emitted).not.toContain('bad}col');
+        await expect(mermaid.parse(emitted)).resolves.toBeTruthy();
+
+        const reimported = ImportMermaidErDiagram(emitted);
+        if (reimported.Document.SemanticModel?.Kind === 'er') {
+            expect(reimported.Document.SemanticModel.Entities['MEMBER']).toEqual([
+                { Name: 'First_Name', Type: 'varchar(50)', PK: true },
+                { Name: 'bad_col', Type: 'bad_type' },
+            ]);
+        }
+    });
+
+    it('Cycle 4 F-3: bounds Dagre complexity and honors abort signal in class, ER, and sequence parsers', () => {
+        const classLines = ['classDiagram'];
+        const erLines = ['erDiagram'];
+        for (let i = 0; i < 300; i++) {
+            classLines.push(`    C${i} --> C${i + 1}`);
+            erLines.push(`    E${i} ||--o{ E${i + 1} : "links"`);
+        }
+        const tClass = performance.now();
+        const classRes = ImportMermaidClassDiagram(classLines.join('\n'));
+        expect(performance.now() - tClass).toBeLessThan(2000);
+        expect(classRes.Document.Nodes).toHaveLength(301);
+        expect(classRes.Warnings.some((w) => w.Code === 'MERMAID_LAYOUT_SIMPLIFIED')).toBe(true);
+
+        const tEr = performance.now();
+        const erRes = ImportMermaidErDiagram(erLines.join('\n'));
+        expect(performance.now() - tEr).toBeLessThan(2000);
+        expect(erRes.Document.Nodes).toHaveLength(301);
+        expect(erRes.Warnings.some((w) => w.Code === 'MERMAID_LAYOUT_SIMPLIFIED')).toBe(true);
+
+        let checks = 0;
+        const flipAfterScan = { get aborted(): boolean { return ++checks > 10; } };
+        expect(() => ImportMermaidClassDiagram('classDiagram\nA-->B\nB-->C\nC-->D\nD-->E', { Signal: flipAfterScan })).toThrow(/ABORTED/);
+        checks = 0;
+        expect(() => ImportMermaidErDiagram('erDiagram\nA ||--o{ B : "a"\nB ||--o{ C : "b"\nC ||--o{ D : "c"\nD ||--o{ E : "d"', { Signal: flipAfterScan })).toThrow(/ABORTED/);
+        checks = 0;
+        expect(() => ImportMermaidSequenceDiagram('sequenceDiagram\nA->>B: 1\nB->>C: 2\nC->>D: 3\nD->>E: 4', { Signal: flipAfterScan })).toThrow(/ABORTED/);
+    });
 });

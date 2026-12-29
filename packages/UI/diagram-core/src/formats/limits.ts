@@ -51,8 +51,22 @@ export interface DiagramFormatLimits {
     MaxImportedElements: number;
     /** Maximum path command segments parsed from any single SVG or shape path. */
     MaxPathCommands: number;
+    /** Maximum connection points parsed or materialized on any single drawing shape. */
+    MaxConnectionPointsPerShape: number;
+    /** Maximum aggregate expanded ports across a single drawing import. */
+    MaxExpandedPorts: number;
+    /** Maximum aggregate expanded shape cells across a single drawing import. */
+    MaxExpandedCells: number;
+    /** Maximum aggregate expanded geometry rows across a single drawing import. */
+    MaxExpandedGeometryRows: number;
     /** Maximum master inheritance hop depth for OPC drawing packages. */
     MaxMasterInheritanceDepth: number;
+    /** Maximum nodes allowed for synchronous Dagre hierarchical layout during Mermaid import. */
+    MermaidMaxHierarchicalLayoutNodes: number;
+    /** Maximum edges allowed for synchronous Dagre hierarchical layout during Mermaid import. */
+    MermaidMaxHierarchicalLayoutEdges: number;
+    /** Maximum node*edge product allowed for synchronous Dagre layout during Mermaid import. */
+    MermaidMaxHierarchicalLayoutComplexity: number;
     /** Maximum browser canvas rasterization budget in megapixels per page. */
     MaxRenderMegapixels: number;
 }
@@ -81,7 +95,14 @@ export const DEFAULT_DIAGRAM_FORMAT_LIMITS: Readonly<DiagramFormatLimits> = Obje
     SvgMaxInputBytes: 16 * 1024 * 1024, // 16 MiB SVG source ceiling bounding XML/path memory
     MaxImportedElements: 10_000, // 10,000 authored elements per import matching native validation budget
     MaxPathCommands: 4096, // 4,096 SVG/geometry path commands per shape bounding CPU
+    MaxConnectionPointsPerShape: 256, // 256 connection points per shape preventing single-master port amplification
+    MaxExpandedPorts: 24_000, // 24,000 aggregate expanded ports aligned with native document 24,000-port budget
+    MaxExpandedCells: 250_000, // 250,000 aggregate expanded shape cells bounding master cell replication heap
+    MaxExpandedGeometryRows: 100_000, // 100,000 aggregate expanded geometry rows bounding master geometry heap
     MaxMasterInheritanceDepth: 16, // 16-hop master inheritance limit preventing cyclic/deep expansion
+    MermaidMaxHierarchicalLayoutNodes: 250, // 250-node Dagre ceiling keeping call-stack depth safe and layout responsive
+    MermaidMaxHierarchicalLayoutEdges: 400, // 400-edge Dagre ceiling preventing super-linear crossing-minimization stalls
+    MermaidMaxHierarchicalLayoutComplexity: 65_000, // 65,000 node*edge Dagre complexity budget before O(V+E) fallback
     MaxRenderMegapixels: 32, // 32 megapixels (~128 MB RGBA) browser canvas page allocation ceiling
 });
 

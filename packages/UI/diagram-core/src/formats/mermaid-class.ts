@@ -2,19 +2,21 @@
  * ReDoS-safe Mermaid `classDiagram` reader and writer (§3.2, PR1-S15).
  */
 import { CanonicalDiagramKey, DiagramIdMap } from '../ids.js';
-import { ComputeHierarchicalLayout } from '../layout.js';
 import { NormalizeDiagramDocument } from '../model-validation.js';
 import {
     DIAGRAM_SCHEMA_VERSION, type DiagramCardinality, type DiagramClassMember, type DiagramDocument,
     type DiagramEdge, type DiagramMarkerKind, type DiagramNode,
 } from '../types.js';
 import {
-    BumpImportedElements, EncodeDiagramUtf8, EnforceStrictExport, FailFormat, FormatIdAllocator,
-    SanitizeExportFileStem, type DiagramExportOptions, type DiagramExportResult,
+    AssertFormatNotAborted, BumpImportedElements, EncodeDiagramUtf8, EnforceStrictExport, FailFormat, FormatIdAllocator,
+    SanitizeExportFileStem, type DiagramAbortSignalLike, type DiagramExportOptions, type DiagramExportResult,
     type DiagramFormatDiagnostic, type DiagramImportOptions, type DiagramImportResult,
 } from './contract.js';
 import type { DiagramFormatLimits } from './limits.js';
-import { CollectMermaidExportScope, EscapeMermaidLabel, MermaidSymbolTable, ScanMermaidLines, UnescapeMermaidLabel, type MermaidSourceLine } from './mermaid-lexer.js';
+import {
+    ApplyBoundedMermaidLayout, AssertGeneratedMermaidSafe, CollectMermaidExportScope, EscapeMermaidLabel,
+    MermaidSymbolTable, ScanMermaidLines, UnescapeMermaidLabel, type MermaidSourceLine,
+} from './mermaid-lexer.js';
 
 type ClassRelationKind = 'association' | 'inheritance' | 'composition';
 const CLASS_WIDTH = 220; // Default class box width (px)
@@ -62,17 +64,23 @@ const CARDINALITY_TO_CLASS_MULT: Record<DiagramCardinality, string> = {
 
 export function ImportMermaidClassDiagram(input: string | Uint8Array, options: DiagramImportOptions = {}): DiagramImportResult {
     const { Lines, Limits } = ScanMermaidLines(input, { FileName: options.FileName, Limits: options.Limits, Signal: options.Signal });
-    return ParseMermaidClassLines(Lines, Limits, options.FileName);
+    return ParseMermaidClassLines(Lines, Limits, options.FileName, options.Signal);
 }
 
-export function ParseMermaidClassLines(lines: readonly MermaidSourceLine[], limits: Readonly<DiagramFormatLimits>, fileName?: string): DiagramImportResult {
+export function ParseMermaidClassLines(
+    lines: readonly MermaidSourceLine[],
+    limits: Readonly<DiagramFormatLimits>,
+    fileName?: string,
+    signal?: DiagramAbortSignalLike,
+): DiagramImportResult {
+    AssertFormatNotAborted(signal, 'mermaid');
     if (lines.length === 0 || lines[0]!.Text.split(/\s+/)[0] !== 'classDiagram') {
         FailFormat('MERMAID_INVALID_HEADER', "Expected 'classDiagram' header.", 'mermaid', { File: fileName });
     }
     const nodeById = new DiagramIdMap<DiagramNode>(), nodes: DiagramNode[] = [];
     const pendingEdges: Array<{ Edge: DiagramEdge; Kind: ClassRelationKind; MultiplicityLosses: Array<{ Raw: string; Loc: { File?: string; Line: number; Column: number } }> }> = [];
     const classes: Record<string, DiagramClassMember[]> = {}, relationships: Record<string, ClassRelationKind> = {};
-    const losses: DiagramFormatDiagnostic[] = [];
+    const warnings: DiagramFormatDiagnostic[] = [], losses: DiagramFormatDiagnostic[] = [];
     const counter = { Count: 0 };
     let currentClassId: string | null = null;
 
@@ -92,6 +100,7 @@ export function ParseMermaidClassLines(lines: readonly MermaidSourceLine[], limi
     };
 
     for (let i = 1; i < lines.length; i++) {
+        AssertFormatNotAborted(signal, 'mermaid');
         const line = lines[i]!, text = line.Text;
         const loc = { File: fileName, Line: line.Line, Column: line.Column };
         if (currentClassId) {
@@ -200,8 +209,7 @@ export function ParseMermaidClassLines(lines: readonly MermaidSourceLine[], limi
         }
         return pe.Edge;
     });
-    const layout = ComputeHierarchicalLayout(nodes, edges, { Direction: 'vertical' });
-    for (const n of nodes) { const p = layout.Positions.get(n.ID); if (p) n.Position = { X: p.X, Y: p.Y }; }
+    ApplyBoundedMermaidLayout(nodes, edges, 'vertical', limits, warnings, signal);
 
     const rawDoc: DiagramDocument = {
         SchemaVersion: DIAGRAM_SCHEMA_VERSION, ID: `mermaid-class-${SanitizeExportFileStem(fileName, 'class')}`,
@@ -209,7 +217,7 @@ export function ParseMermaidClassLines(lines: readonly MermaidSourceLine[], limi
         Pages: [{ ID: pageId, Name: 'Page 1', Order: 0 }], Layers: [{ ID: layerId, PageID: pageId, Name: 'Layer 1', Order: 0, Visible: true, Locked: false }],
         Nodes: nodes, Edges: edges, Groups: [], SemanticModel: { Kind: 'class', Classes: classes, Relationships: relationships },
     };
-    return { Document: NormalizeDiagramDocument(rawDoc, { wire: true }), Format: 'mermaid', Warnings: [], Losses: losses };
+    return { Document: NormalizeDiagramDocument(rawDoc, { wire: true }), Format: 'mermaid', Warnings: warnings, Losses: losses };
 }
 
 function mapClassMultiplicityToCardinality(raw: string): DiagramCardinality | undefined {
@@ -390,7 +398,20 @@ export function ExportMermaidClassDiagram(doc: DiagramDocument, options: Diagram
         lines.push(`    class ${cid}${labelSuffix} {`);
         for (const m of members) {
             const vis = m.Visibility ?? '';
-            lines.push(m.Method ? `        ${vis}${m.Name.includes('(') ? m.Name : `${m.Name}()`}${m.Type ? ` ${m.Type}` : ''}` : `        ${vis}${m.Type ? `${m.Type} ` : ''}${m.Name}`);
+            const safeName = sanitizeClassMemberName(m.Name, m.Method === true);
+            const safeType = m.Type !== undefined ? sanitizeClassMemberType(m.Type) : { Value: '', Changed: false };
+            if (safeName.Changed || safeType.Changed) {
+                losses.push({
+                    Code: 'MERMAID_CLASS_MEMBER_SANITIZED',
+                    Message: `Class member on '${n.ID}' contained control or structural characters that were sanitized on export.`,
+                    PageID: scope.PageID,
+                    ElementID: n.ID,
+                });
+            }
+            const emittedName = m.Method ? (safeName.Value.includes('(') ? safeName.Value : `${safeName.Value}()`) : safeName.Value;
+            lines.push(m.Method
+                ? `        ${vis}${emittedName}${safeType.Value ? ` ${safeType.Value}` : ''}`
+                : `        ${vis}${safeType.Value ? `${safeType.Value} ` : ''}${emittedName}`);
         }
         lines.push('    }');
     }
@@ -420,11 +441,31 @@ export function ExportMermaidClassDiagram(doc: DiagramDocument, options: Diagram
         const tgtMult = e.TargetCardinality ? ` "${CARDINALITY_TO_CLASS_MULT[e.TargetCardinality]}"` : '';
         lines.push(`    ${src}${srcMult} ${op}${tgtMult} ${tgt}${e.Label?.trim() ? ` : ${EscapeMermaidLabel(e.Label.trim())}` : ''}`);
     }
+    const fileName = `${SanitizeExportFileStem(options.FileName ?? normalized.Title, 'class')}.mmd`;
+    AssertGeneratedMermaidSafe(lines, fileName);
     return EnforceStrictExport(
         {
-            Format: 'mermaid', MimeType: 'text/vnd.mermaid', FileName: `${SanitizeExportFileStem(options.FileName ?? normalized.Title, 'class')}.mmd`,
+            Format: 'mermaid', MimeType: 'text/vnd.mermaid', FileName: fileName,
             Bytes: EncodeDiagramUtf8(lines.join('\n')), Warnings: [], Losses: losses,
         },
         options,
     );
+}
+
+function sanitizeClassMemberType(raw: string): { Value: string; Changed: boolean } {
+    const cleaned = raw
+        .replace(/[\x00-\x1f\x7f{}<>"'`;%|]+/g, ' ')
+        .replace(/\s+/g, ' ')
+        .trim();
+    return { Value: cleaned, Changed: cleaned !== raw };
+}
+
+function sanitizeClassMemberName(raw: string, isMethod: boolean): { Value: string; Changed: boolean } {
+    const stripped = raw
+        .replace(/[\x00-\x1f\x7f{}<>"'`;%|]+/g, ' ')
+        .replace(/\s+/g, ' ')
+        .trim();
+    const cleaned = isMethod ? stripped : stripped.replace(/[\s()]+/g, '_');
+    const finalVal = cleaned || 'member';
+    return { Value: finalVal, Changed: finalVal !== raw };
 }
