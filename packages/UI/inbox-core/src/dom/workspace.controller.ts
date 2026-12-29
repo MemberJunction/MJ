@@ -169,8 +169,8 @@ const DEFAULT_OUTBOX_SETTLEMENT_RETRY_DELAY_MS = 2_000; // matches InboxOutboxDi
 /** Max unread threads triaged in a single 1-click "AI Triage Unread" batch. */
 const MAX_BATCH_TRIAGE_UNREAD = 10; // bounds interactive LLM latency and cost per explicit user click
 
-/** View settle delay in milliseconds before `'on-open'` auto-mark-read marks an opened thread read. */
-const AUTO_MARK_READ_OPEN_DELAY_MS = 600; // settles quick arrow-key/click skim transitions before firing MarkRead
+/** Default settle delay in milliseconds before `'on-open'` auto-mark-read marks an opened thread read (`0` = immediate optimistic MarkRead on explicit open). */
+const AUTO_MARK_READ_OPEN_DELAY_MS = 0;
 
 /** Host callbacks accepted by {@link MJInboxWorkspaceController}. */
 export interface InboxWorkspaceControllerCallbacks {
@@ -299,7 +299,7 @@ export interface InboxWorkspaceControllerOptions {
   LayoutPrefs?: Partial<InboxWorkspaceLayoutPrefs> | null;
   /** Optional retry interval (ms) between post-undo outbox settlement checks (defaults to 2000ms). */
   OutboxSettlementRetryDelayMs?: number;
-  /** Optional settle delay (ms) before `'on-open'` auto-mark-read fires (defaults to 600ms). */
+  /** Optional settle delay (ms) before `'on-open'` auto-mark-read fires (defaults to 0ms for immediate MarkRead on explicit open). */
   AutoMarkReadDelayMs?: number;
 }
 
@@ -362,6 +362,9 @@ export class MJInboxWorkspaceController {
     { Ticket: InboxOutboxTicketModel; Attempts: number }
   >();
   private readonly notifiedOutboxFailureIds = new Set<string>();
+  private readonly readActionSeqByThread = new Map<string, number>();
+  /** Keeps a thread that was just auto-marked read pinned in the UnreadOnly stream until the user navigates away. */
+  private pinnedReadThreadIDInUnreadView: string | null = null;
   private readonly cancellingOutboxIds = new Set<string>();
   private revocationEpoch = 0;
   private readonly pendingUndoDraftsByMessageId = new Map<string, InboxComposerDraftState>();
@@ -707,6 +710,8 @@ export class MJInboxWorkspaceController {
     this.outboxSettlementTimers.clear();
     this.pendingOutboxSettlements.clear();
     this.notifiedOutboxFailureIds.clear();
+    this.readActionSeqByThread.clear();
+    this.pinnedReadThreadIDInUnreadView = null;
     this.cancellingOutboxIds.clear();
     this.pendingUndoDraftsByMessageId.clear();
     this.restoredUndoneMessageIds.clear();
@@ -800,8 +805,45 @@ export class MJInboxWorkspaceController {
     return this.data.Threads.filter((t) => !inactiveAccountIds.has(t.AccountID.toLowerCase()));
   }
 
+  /**
+   * Select visible threads for the active stream while keeping a thread that was just
+   * auto-marked read on click/keyboard-open pinned in the `UnreadOnly` list until the user
+   * navigates away, so clicking an unread item never yanks it out from under the reader.
+   */
+  private selectVisibleThreadsForStream(activeAccountThreads: ReadonlyArray<InboxThreadModel>): InboxThreadModel[] {
+    const visible = SelectVisibleThreads(activeAccountThreads, this.streamState);
+    if (!this.streamState.UnreadOnly || !this.pinnedReadThreadIDInUnreadView) {
+      return visible;
+    }
+    const pinnedId = this.pinnedReadThreadIDInUnreadView;
+    if (visible.some((t) => InboxIdsEqual(t.ID, pinnedId))) {
+      return visible;
+    }
+    const withoutUnread = SelectVisibleThreads(activeAccountThreads, {
+      ...this.streamState,
+      UnreadOnly: false,
+    });
+    const pinnedThread = withoutUnread.find((t) => InboxIdsEqual(t.ID, pinnedId));
+    if (!pinnedThread) {
+      this.pinnedReadThreadIDInUnreadView = null;
+      return visible;
+    }
+    const pinnedIdx = withoutUnread.findIndex((t) => InboxIdsEqual(t.ID, pinnedId));
+    const merged = [...visible];
+    // Re-insert in its natural stream position so the row never jumps.
+    const insertAt = merged.findIndex(
+      (t) => withoutUnread.findIndex((w) => InboxIdsEqual(w.ID, t.ID)) > pinnedIdx,
+    );
+    if (insertAt === -1) {
+      merged.push(pinnedThread);
+    } else {
+      merged.splice(insertAt, 0, pinnedThread);
+    }
+    return merged;
+  }
+
   private ensureValidSelection(): void {
-    const visible = SelectVisibleThreads(this.getActiveAccountThreads(), this.streamState);
+    const visible = this.selectVisibleThreadsForStream(this.getActiveAccountThreads());
     if (visible.length === 0) {
       this.streamState = { ...this.streamState, SelectedThreadID: null };
       return;
@@ -1082,7 +1124,7 @@ export class MJInboxWorkspaceController {
     this.applyLayoutStyles();
 
     const activeAccountThreads = this.getActiveAccountThreads();
-    const visibleThreads = SelectVisibleThreads(activeAccountThreads, this.streamState);
+    const visibleThreads = this.selectVisibleThreadsForStream(activeAccountThreads);
     const activeChannel = this.streamState.ChannelTypeID
       ? this.data.ChannelTypes.find((c) => InboxIdsEqual(c.ID, this.streamState.ChannelTypeID))
       : null;
@@ -1112,16 +1154,18 @@ export class MJInboxWorkspaceController {
         this.pendingSelectedThreadID = null;
         if (!InboxIdsEqual(previousThreadId, args.ThreadID)) {
           this.isComposerExpanded = false;
+          this.pinnedReadThreadIDInUnreadView = null;
         }
         this.streamState = { ...this.streamState, SelectedThreadID: args.ThreadID };
         this.callbacks.OnAfterThreadSelect?.(args);
+        this.handleUserThreadSelectionChange(previousThreadId, args.ThreadID, 'pointer', false);
         this.syncView(true);
-        this.handleUserThreadSelectionChange(previousThreadId, args.ThreadID);
       },
       OnThreadContextMenu: (thread, event) => {
         this.openThreadContextMenu(thread, event);
       },
       OnToggleUnreadOnly: (next) => {
+        this.pinnedReadThreadIDInUnreadView = null;
         this.streamState = { ...this.streamState, UnreadOnly: next };
         this.ensureValidSelection();
         this.syncView(true);
@@ -1513,8 +1557,12 @@ export class MJInboxWorkspaceController {
           ChannelTypeID: null,
           SelectedThreadID: threadID,
         };
+        if (loaded) {
+          this.handleUserThreadSelectionChange(previousThreadId, threadID, 'pointer', false);
+        } else {
+          this.clearAutoMarkReadTimer();
+        }
         this.syncView(true);
-        this.handleUserThreadSelectionChange(previousThreadId, threadID);
       },
       OnRecordOpenRequested: this.callbacks.OnRecordOpenRequested,
     });
@@ -2871,6 +2919,7 @@ export class MJInboxWorkspaceController {
     previousThreadId: string | null,
     nextThreadId: string | null,
     selectionSource: 'pointer' | 'keyboard' = 'pointer',
+    syncAfterOptimistic = true,
   ): void {
     this.clearAutoMarkReadTimer();
     const mode = this.layoutPrefs.AutoMarkReadMode ?? 'on-open';
@@ -2881,15 +2930,17 @@ export class MJInboxWorkspaceController {
 
     // On departure:
     // - `'on-selection-change'` ALWAYS marks the departed thread read (pointer or keyboard).
-    // - `'on-open'` marks the departed thread read on explicit pointer/click switch so opening a
-    //   thread and clicking the next ALWAYS marks it read cleanly, while rapid `j`/`k` keyboard
-    //   skimming respects the 600ms settle delay so skimming past 4 threads doesn't mark all 4 read.
+    // - `'on-open'` with a configured settle delay (`autoMarkReadDelayMs > 0`) flushes the departed
+    //   thread read on explicit pointer switch so opening a thread and clicking the next never
+    //   leaves it unread; when `autoMarkReadDelayMs === 0`, opened threads are already marked read
+    //   immediately on open, so passively auto-selected initial threads are never silently read.
     if (
       departedPrevious &&
       previousThreadId &&
-      (mode === 'on-selection-change' || (mode === 'on-open' && selectionSource === 'pointer'))
+      (mode === 'on-selection-change' ||
+        (mode === 'on-open' && this.autoMarkReadDelayMs > 0 && selectionSource === 'pointer'))
     ) {
-      this.maybeAutoMarkThreadRead(previousThreadId);
+      this.maybeAutoMarkThreadRead(previousThreadId, syncAfterOptimistic);
     }
 
     if (!nextThreadId) return;
@@ -2900,7 +2951,11 @@ export class MJInboxWorkspaceController {
     }
 
     if (mode === 'on-open') {
-      this.scheduleAutoMarkReadOnOpen(nextThreadId);
+      if (this.autoMarkReadDelayMs <= 0) {
+        this.maybeAutoMarkThreadRead(nextThreadId, syncAfterOptimistic);
+      } else {
+        this.scheduleAutoMarkReadOnOpen(nextThreadId);
+      }
     }
   }
 
@@ -2921,12 +2976,12 @@ export class MJInboxWorkspaceController {
       if (this.isDestroyed) return;
       if ((this.layoutPrefs.AutoMarkReadMode ?? 'on-open') !== 'on-open') return;
       if (!InboxIdsEqual(this.streamState.SelectedThreadID, threadID)) return;
-      this.maybeAutoMarkThreadRead(threadID);
+      this.maybeAutoMarkThreadRead(threadID, true);
     }, this.autoMarkReadDelayMs);
   }
 
-  private maybeAutoMarkThreadRead(threadID: string): void {
-    const key = threadID.toLowerCase();
+  private maybeAutoMarkThreadRead(threadID: string, syncAfterOptimistic = true): void {
+    const key = threadID.trim().toLowerCase();
     if (this.manuallyMarkedUnreadThreadIds.has(key) || this.autoMarkReadInFlight.has(key)) {
       return;
     }
@@ -2941,11 +2996,23 @@ export class MJInboxWorkspaceController {
       return;
     }
 
+    const prevIsRead = target.IsRead;
+    const prevUnreadCount = target.UnreadCount;
+    const seq = (this.readActionSeqByThread.get(key) ?? 0) + 1;
+    this.readActionSeqByThread.set(key, seq);
+
+    // Pin thread in UnreadOnly view while still selected so UpdateData never jumps away from the reader.
+    if (this.streamState.UnreadOnly && InboxIdsEqual(this.streamState.SelectedThreadID, threadID)) {
+      this.pinnedReadThreadIDInUnreadView = threadID;
+    }
+
     // Optimistically mark read in UI without yanking the reader pane off the active thread when UnreadOnly is on.
     this.data.Threads = this.data.Threads.map((t) =>
-      InboxIdsEqual(t.ID, threadID) ? { ...t, IsRead: true } : t,
+      InboxIdsEqual(t.ID, threadID) ? { ...t, IsRead: true, UnreadCount: 0 } : t,
     );
-    this.syncView(false);
+    if (syncAfterOptimistic) {
+      this.syncView(false);
+    }
 
     const onThreadAction = this.callbacks.OnThreadAction;
     if (!onThreadAction) {
@@ -2961,9 +3028,15 @@ export class MJInboxWorkspaceController {
         this.callbacks.OnAfterThreadAction?.(
           new AfterThreadActionEventArgs(threadID, 'MarkRead', Boolean(ok), null),
         );
-        if (!ok && !this.manuallyMarkedUnreadThreadIds.has(key)) {
+        if (
+          !ok &&
+          !this.manuallyMarkedUnreadThreadIds.has(key) &&
+          this.readActionSeqByThread.get(key) === seq
+        ) {
           this.data.Threads = this.data.Threads.map((t) =>
-            InboxIdsEqual(t.ID, threadID) ? { ...t, IsRead: false } : t,
+            InboxIdsEqual(t.ID, threadID)
+              ? { ...t, IsRead: prevIsRead, UnreadCount: prevUnreadCount }
+              : t,
           );
           this.syncView(false);
         }
@@ -2974,9 +3047,14 @@ export class MJInboxWorkspaceController {
         this.callbacks.OnAfterThreadAction?.(
           new AfterThreadActionEventArgs(threadID, 'MarkRead', false, msg),
         );
-        if (!this.manuallyMarkedUnreadThreadIds.has(key)) {
+        if (
+          !this.manuallyMarkedUnreadThreadIds.has(key) &&
+          this.readActionSeqByThread.get(key) === seq
+        ) {
           this.data.Threads = this.data.Threads.map((t) =>
-            InboxIdsEqual(t.ID, threadID) ? { ...t, IsRead: false } : t,
+            InboxIdsEqual(t.ID, threadID)
+              ? { ...t, IsRead: prevIsRead, UnreadCount: prevUnreadCount }
+              : t,
           );
           this.syncView(false);
         }
@@ -3236,17 +3314,19 @@ export class MJInboxWorkspaceController {
       return false;
     }
 
-    const threadKey = threadID.toLowerCase();
+    const threadKey = threadID.trim().toLowerCase();
     if (action === 'MarkUnread') {
       if (InboxIdsEqual(this.autoMarkReadPendingThreadId, threadID)) {
         this.clearAutoMarkReadTimer();
       }
       this.manuallyMarkedUnreadThreadIds.add(threadKey);
+      this.readActionSeqByThread.set(threadKey, (this.readActionSeqByThread.get(threadKey) ?? 0) + 1);
     } else if (action === 'MarkRead') {
       if (InboxIdsEqual(this.autoMarkReadPendingThreadId, threadID)) {
         this.clearAutoMarkReadTimer();
       }
       this.manuallyMarkedUnreadThreadIds.delete(threadKey);
+      this.readActionSeqByThread.set(threadKey, (this.readActionSeqByThread.get(threadKey) ?? 0) + 1);
     }
 
     // Serialize manual Read/Unread mutations behind any in-flight auto-mark-read for the same thread
@@ -3301,9 +3381,9 @@ export class MJInboxWorkspaceController {
       if (!InboxIdsEqual(t.ID, threadID)) return t;
       switch (action) {
         case 'MarkRead':
-          return { ...t, IsRead: true };
+          return { ...t, IsRead: true, UnreadCount: 0 };
         case 'MarkUnread':
-          return { ...t, IsRead: false };
+          return { ...t, IsRead: false, UnreadCount: Math.max(1, t.UnreadCount ?? 0) };
         case 'Archive':
           return { ...t, Status: 'Archived' };
         case 'Reopen':
@@ -4315,8 +4395,9 @@ export class MJInboxWorkspaceController {
         break;
       case 'NextThread':
       case 'PrevThread': {
+        const navVisible = this.selectVisibleThreadsForStream(this.getActiveAccountThreads());
         const nextId = ResolveAdjacentThreadID(
-          visible,
+          navVisible,
           this.streamState.SelectedThreadID,
           command === 'NextThread' ? 'next' : 'prev',
         );
@@ -4325,10 +4406,11 @@ export class MJInboxWorkspaceController {
           this.callbacks.OnBeforeThreadSelect?.(before);
           if (before.Cancel) break;
           const prev = this.streamState.SelectedThreadID;
+          this.pinnedReadThreadIDInUnreadView = null;
           this.streamState = { ...this.streamState, SelectedThreadID: nextId };
           this.callbacks.OnAfterThreadSelect?.(new AfterThreadSelectEventArgs(nextId, prev));
+          this.handleUserThreadSelectionChange(prev, nextId, 'keyboard', false);
           this.syncView(true);
-          this.handleUserThreadSelectionChange(prev, nextId, 'keyboard');
         }
         break;
       }

@@ -107,9 +107,11 @@ import {
   BaseInboxChannelProvider,
   BuildCanonicalReplyAudience,
   ClassifyProviderFailureKind,
+  BeginLocalReadStatePush,
   ClassifyRecipientsServerSide,
   ComputeMergedSourceTags,
   DeriveSourceChannelKind,
+  EndLocalReadStatePush,
   InboxAudienceMismatchError,
   InboxChannelError,
   InboxChannelRegistry,
@@ -10001,26 +10003,123 @@ export class InboxService {
     };
 
     const isNonOwner = isSharedNonOwnerThread(thread, user.ID, IsSharedGrant);
-    let writeOutcome: { Success: boolean; ErrorMessage?: string };
-    if (isNonOwner || IsSharedGrant) {
-      writeOutcome = await this.writeGrantAuthorizedSharedThreadUpdate(provider, user, thread, IsSharedGrant, applyPatch);
-    } else {
-      applyPatch(thread);
-      writeOutcome = (await RunInInboxServerWriteScope(user.ID, ['MJ: Inbox Threads'], () => thread.Save()))
-        ? { Success: true }
-        : { Success: false, ErrorMessage: thread.LatestResult?.CompleteMessage ?? 'Failed to update thread.' };
-    }
+    const localReadPushToken = patch.IsRead !== undefined ? BeginLocalReadStatePush(thread.ID) : null;
+    try {
+      let writeOutcome: { Success: boolean; ErrorMessage?: string };
+      if (isNonOwner || IsSharedGrant) {
+        writeOutcome = await this.writeGrantAuthorizedSharedThreadUpdate(provider, user, thread, IsSharedGrant, applyPatch);
+      } else {
+        applyPatch(thread);
+        writeOutcome = (await RunInInboxServerWriteScope(user.ID, ['MJ: Inbox Threads'], () => thread.Save()))
+          ? { Success: true }
+          : { Success: false, ErrorMessage: thread.LatestResult?.CompleteMessage ?? 'Failed to update thread.' };
+      }
 
-    if (writeOutcome.Success) {
-      await this.propagateThreadActionToChannel(provider, user, thread, IsSharedGrant, {
-        IsRead: patch.IsRead,
-        Status: patch.Status,
-        IsArchived: patch.IsArchived,
-        IsStarred: patch.IsStarred,
-        SnoozedUntil: normalizedSnoozedUntil,
-      });
+      if (writeOutcome.Success) {
+        if (patch.IsRead !== undefined) {
+          await this.syncThreadMessagesReadState(provider, user, thread.ID, IsSharedGrant, patch.IsRead);
+        }
+        await this.propagateThreadActionToChannel(provider, user, thread, IsSharedGrant, {
+          IsRead: patch.IsRead,
+          Status: patch.Status,
+          IsArchived: patch.IsArchived,
+          IsStarred: patch.IsStarred,
+          SnoozedUntil: normalizedSnoozedUntil,
+        });
+      }
+      return writeOutcome;
+    } finally {
+      if (localReadPushToken !== null) {
+        EndLocalReadStatePush(thread.ID, localReadPushToken);
+      }
     }
-    return writeOutcome;
+  }
+
+  /**
+   * Keep `MJ: Inbox Messages.IsRead` aligned with local thread-level `MarkRead` / `MarkUnread`
+   * actions so subsequent sync read-state recalculations never resurrect stale unread counts.
+   */
+  private async syncThreadMessagesReadState(
+    provider: IMetadataProvider,
+    user: UserInfo,
+    threadId: string,
+    isSharedGrant: boolean,
+    isRead: boolean,
+  ): Promise<void> {
+    try {
+      const writeUser = isSharedGrant
+        ? await WellKnownUserSource.Instance.GetSystemUserOr(provider, user)
+        : user;
+      const rv = RunView.FromMetadataProvider(provider);
+      const msgsRes = await rv.RunView<MJInboxMessageEntity>(
+        {
+          EntityName: 'MJ: Inbox Messages',
+          ExtraFilter: `ThreadID = '${EscapeSQLString(threadId)}'`,
+          IgnoreMaxRows: true,
+          BypassCache: true,
+          ResultType: 'entity_object',
+        },
+        writeUser,
+      );
+      if (!msgsRes.Success || msgsRes.Results.length === 0) {
+        return;
+      }
+      const eligible = msgsRes.Results.filter(
+        (m) => !m.IsDraft && m.OutboxState !== 'Cancelled' && m.OutboxState !== 'Failed',
+      );
+      if (eligible.length === 0) {
+        return;
+      }
+
+      if (isRead) {
+        for (const msg of eligible) {
+          if (msg.IsRead) continue;
+          msg.IsRead = true;
+          const saved = await RunInInboxServerWriteScope(
+            writeUser.ID,
+            ['MJ: Inbox Messages'],
+            () => msg.Save(),
+          );
+          if (!saved) {
+            LogError(
+              `InboxService.syncThreadMessagesReadState failed to mark message '${msg.ID}' read: ${msg.LatestResult?.CompleteMessage ?? 'unknown error'}`,
+            );
+          }
+        }
+        return;
+      }
+
+      // MarkUnread: ensure at least the latest inbound (or latest non-draft) message is marked unread.
+      const hasUnread = eligible.some((m) => m.Direction !== 'Outbound' && !m.IsRead);
+      if (hasUnread) {
+        return;
+      }
+      const sortNewestFirst = (a: MJInboxMessageEntity, b: MJInboxMessageEntity): number => {
+        const ta = a.ReceivedAt ? new Date(a.ReceivedAt).getTime() : a.SentAt ? new Date(a.SentAt).getTime() : 0;
+        const tb = b.ReceivedAt ? new Date(b.ReceivedAt).getTime() : b.SentAt ? new Date(b.SentAt).getTime() : 0;
+        return tb - ta;
+      };
+      const inbound = eligible.filter((m) => m.Direction !== 'Outbound').sort(sortNewestFirst);
+      const target = inbound[0] ?? [...eligible].sort(sortNewestFirst)[0];
+      if (!target) {
+        return;
+      }
+      target.IsRead = false;
+      const saved = await RunInInboxServerWriteScope(
+        writeUser.ID,
+        ['MJ: Inbox Messages'],
+        () => target.Save(),
+      );
+      if (!saved) {
+        LogError(
+          `InboxService.syncThreadMessagesReadState failed to mark message '${target.ID}' unread: ${target.LatestResult?.CompleteMessage ?? 'unknown error'}`,
+        );
+      }
+    } catch (err) {
+      LogError(
+        `InboxService.syncThreadMessagesReadState warning for thread '${threadId}' (non-fatal): ${err instanceof Error ? err.message : String(err)}`,
+      );
+    }
   }
 
   /**
@@ -10078,6 +10177,8 @@ export class InboxService {
         ChannelType: channelType,
       });
       const readCursorTimestamp = computeSyncedThreadCursorTimestamp(syncedMessages, sourceKind);
+      const unreadCursorTimestamp =
+        sourceKind === 'Teams' ? computeTeamsUnreadCursorTimestamp(syncedMessages) : null;
       const channelCtx = this.buildChannelContext(provider, user, channelType, account);
 
       for (const act of actions) {
@@ -10087,7 +10188,12 @@ export class InboxService {
           ProviderMessageIDs: providerMsgIds,
           SourceChannelKind: sourceKind,
           SnoozedUntil: act.SnoozedUntil,
-          CursorTimestamp: act.Action === 'MarkRead' ? readCursorTimestamp : undefined,
+          CursorTimestamp:
+            act.Action === 'MarkRead'
+              ? readCursorTimestamp
+              : act.Action === 'MarkUnread'
+                ? unreadCursorTimestamp
+                : undefined,
         });
       }
     } catch (err) {
@@ -15862,6 +15968,31 @@ function computeSyncedThreadCursorTimestamp(
     return latestMs !== null ? new Date(latestMs).toISOString() : null;
   }
   return null;
+}
+
+const TEAMS_UNREAD_CURSOR_STEP_MS = 1000; // 1 second before latest message so Graph markChatUnreadForUser leaves it strictly unread
+
+function computeTeamsUnreadCursorTimestamp(
+  syncedMessages: ReadonlyArray<Pick<MJInboxMessageEntity, 'Direction' | 'ReceivedAt' | 'SentAt'>>,
+): string | null {
+  if (syncedMessages.length === 0) {
+    return null;
+  }
+  const inbound = syncedMessages.filter((m) => m.Direction !== 'Outbound');
+  const pool = inbound.length > 0 ? inbound : syncedMessages;
+  let latestMs: number | null = null;
+  for (const msg of pool) {
+    const rawTime = msg.ReceivedAt ?? msg.SentAt;
+    if (!rawTime) continue;
+    const ms = new Date(rawTime).getTime();
+    if (Number.isFinite(ms) && (latestMs === null || ms > latestMs)) {
+      latestMs = ms;
+    }
+  }
+  if (latestMs === null) {
+    return null;
+  }
+  return new Date(Math.max(0, latestMs - TEAMS_UNREAD_CURSOR_STEP_MS)).toISOString();
 }
 
 function parseJsonObject(raw: string | null | undefined): Record<string, unknown> {
