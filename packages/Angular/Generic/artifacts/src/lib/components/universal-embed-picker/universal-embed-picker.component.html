@@ -30,10 +30,10 @@
         <input
           type="text"
           class="mj-embed-picker__search-input"
-          placeholder="Search User Views, Artifacts, Components, Queries, or Sheets…"
+          [placeholder]="ArtifactOnlyMode ? 'Search Library artifacts…' : 'Search User Views, Artifacts, Components, Queries, or Sheets…'"
           aria-label="Search embed catalog"
           data-testid="universal-embed-search"
-          [(ngModel)]="SearchQuery"
+          [ngModel]="SearchQuery" (ngModelChange)="Search($event)"
         />
       </div>
 
@@ -133,6 +133,9 @@
               </button>
             }
           }
+          @if (MoreArtifacts) {
+            <button mjButton type="button" variant="outline" size="sm" (click)="LoadArtifacts(true)">Load more artifacts</button>
+          }
         </div>
 
         <aside class="mj-embed-picker__preview" data-testid="embed-picker-preview">
@@ -149,6 +152,7 @@
               <p class="mj-embed-picker__preview-desc">{{ sel.Description }}</p>
             }
 
+            @if (!ArtifactOnlyMode) {
             <div class="mj-embed-picker__field">
               <label class="mj-embed-picker__label">Display Mode</label>
               <div class="mj-embed-picker__mode-options" role="radiogroup" aria-label="Display Mode">
@@ -187,6 +191,7 @@
               }
             </div>
 
+            }
             @if (sel.SourceKind === 'user_view') {
               <div class="mj-embed-picker__field">
                 <label class="mj-embed-picker__label" for="mj-embed-vt-override">ViewType Override (optional)</label>
@@ -233,7 +238,7 @@
           data-testid="embed-picker-confirm-btn"
           (click)="OnConfirm()"
         >
-          <i class="fa-solid fa-plus" aria-hidden="true"></i> Insert Embed
+          <i class="fa-solid fa-plus" aria-hidden="true"></i> {{ ArtifactOnlyMode ? 'Select artifact' : 'Insert Embed' }}
         </button>
         <button
           type="button"

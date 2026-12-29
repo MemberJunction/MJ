@@ -412,7 +412,7 @@ Every shipped tour and every `Choice` DAG branch across MJ Core (36 tours / 43 b
 | **Knowledge Hub & Vectors** | `kh.mastery` | `kh.search-discovery`, `kh.entity-vectors`, `kh.autotagging-clusters`, `kh.duplicate-detection` |
 | **Testing & Rubrics** | `testing.mastery` | `testing.suites-cases` *(2-way DAG)*, `testing.rubrics-calibration`, `testing.analytics-gates` |
 | **Predictive Studio** | `ps.mastery` | `ps.problem-pipelines`, `ps.training-compare`, `ps.serving-explainability` |
-| **Video Studio** | `video.mastery` | `video.brand-kits`, `video.productions-render` |
+| **Media Studio** | `video.mastery` | `video.brand-kits`, `video.productions-render` |
 | **Admin, Tour Studio & Studios** | `admin.essentials`, `admin.platform-ops`, `builder.essentials` | `admin.tours`, `builder.tour-authoring` *(Custom Component StepType)*, `admin.identity-permissions`, `admin.health-diagnostics`, `admin.studios` |
 | **Actions, Workflows, Queues & Comms** | `workflows.automation-essentials` | `actions.catalog-test`, `workflows.builder-runs`, `scheduling.jobs-activity`, `scheduling.work-queue` *(2-way DAG)*, `comm.providers-templates` |
 

@@ -6,6 +6,8 @@
  */
 
 export * from './common/uuid.js';
+export * from './common/embed-policy.js';
+export * from './media/prepared-media-playback.js';
 export * from './common/chart-number.js';
 export * from './common/global-store.js';
 export * from './diff/line-diff.js';
@@ -53,7 +55,7 @@ export * from './diff/artifact-version-diff.engine.js';
 export * from './export/document-export.util.js';
 export * from './export/slide-deck-export.util.js';
 export * from './export/slide-export-preparation.js';
-export { SlideBlockOccurrenceKey, MapSlideRegionBlocks, IndexSlideBlockOccurrences, GetSlideRegionBlocks, SlideBlockResult } from './slides/slide-block-occurrences.js';
+export { SlideBlockOccurrenceKey, ResolveSlideBlockOptions, MapSlideRegionBlocks, IndexSlideBlockOccurrences, GetSlideRegionBlocks, SlideBlockResult } from './slides/slide-block-occurrences.js';
 export * from './slides/slide-overflow.js';
 export * from './slides/slide-json-input.js';
 export * from './media/media-order-key.js';

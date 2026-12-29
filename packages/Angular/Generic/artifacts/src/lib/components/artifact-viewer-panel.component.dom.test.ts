@@ -11,6 +11,7 @@ import { ArtifactFileService } from '../services/artifact-file.service';
 import { ArtifactIconService } from '../services/artifact-icon.service';
 import { renderComponentFixture, query, queryAll, text, capture, StubEmptyStateComponent, overlayQuery, overlayQueryAll, clearOverlayContainers } from '@memberjunction/ng-test-utils';
 import { MJButtonDirective, MJMenuComponent, MJMenuItemComponent, MJMenuTriggerDirective } from '@memberjunction/ng-ui-components';
+import { PublishArtifactToPageDialogComponent } from './publish-artifact-to-page/publish-artifact-to-page-dialog.component';
 import { ArtifactViewerPanelComponent } from './artifact-viewer-panel.component';
 import type { ArtifactExportOption, ArtifactNavigationAnchor, ArtifactSelectionAnchor, ArtifactViewerTab, ArtifactViewerViewMode, NavigationRequest, PreVerifiedFrozenSnapshotEntry } from './base-artifact-viewer.component';
 import type { InteractiveFormApplyResult } from '../services/interactive-form-apply.service';
@@ -60,7 +61,7 @@ function stubEntity<T extends object>(fields: Partial<T>): T {
   return Object.assign(Object.create(null) as T, fields);
 }
 
-const CHILDREN = [FormsModule, PluginViewerStub, CodeEditorStub, MarkdownStub, StubEmptyStateComponent, ArtifactVersionCompareComponent, ArtifactTransferDialogComponent, MJMenuComponent, MJMenuItemComponent, MJMenuTriggerDirective];
+const CHILDREN = [FormsModule, PublishArtifactToPageDialogComponent, PluginViewerStub, CodeEditorStub, MarkdownStub, StubEmptyStateComponent, ArtifactVersionCompareComponent, ArtifactTransferDialogComponent, MJMenuComponent, MJMenuItemComponent, MJMenuTriggerDirective];
 const ARTIFACT = stubEntity<MJArtifactEntity>({ Name: 'Q3 Report', Description: 'Quarterly numbers' });
 const VERSION = stubEntity<MJArtifactVersionEntity>({ ID: 'v1', VersionNumber: 2 });
 
@@ -1327,5 +1328,31 @@ describe('ArtifactViewerPanelComponent (DOM) — default read-only security (B3)
       }),
     );
     expect(comp.LivingReportRefreshing).toBe(false);
+  });
+});
+
+describe('Page publication eligibility', () => {
+  it('pins the selected version and hides the command in guest or read-only contexts', () => {
+    const user = { ID: 'user', IsActive: true, Type: 'User' };
+    const artifact = stubEntity<MJArtifactEntity>({ ID: 'a1', Name: 'Report', Type: 'Markdown Document' });
+    const version = stubEntity<MJArtifactVersionEntity>({ ID: 'selected', ArtifactID: 'a1', VersionNumber: 2 });
+    const f = render({ artifact, artifactVersion: version }, { CurrentUser: user, canEdit: true, canShare: true });
+    const panel = f.componentInstance;
+    expect(panel.CanPublishToPage).toBe(true);
+    panel.OpenPagePublisher();
+    panel.artifactVersion = stubEntity<MJArtifactVersionEntity>({ ID: 'other', ArtifactID: 'a1', VersionNumber: 3 });
+    expect(panel.PageSource?.VersionID).toBe('selected');
+    panel.canShare = false;
+    expect(panel.CanPublishToPage).toBe(false);
+    panel.canShare = true;
+    panel.CanEdit = false;
+    expect(panel.CanPublishToPage).toBe(false);
+    panel.CanEdit = true;
+    panel.PreVerifiedFrozenSnapshots = {};
+    expect(panel.CanPublishToPage).toBe(false);
+    panel.PreVerifiedFrozenSnapshots = null;
+    Object.assign(user, { IsMagicLinkAnonymous: true });
+    expect(panel.CanPublishToPage).toBe(false);
+    f.destroy();
   });
 });

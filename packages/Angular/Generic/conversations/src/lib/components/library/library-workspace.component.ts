@@ -1138,7 +1138,7 @@ export class LibraryWorkspaceComponent extends BaseAngularComponent implements O
     if (result.OpenInVideoStudio) {
       await this.ReloadWorkspaceData();
       this.OnViewerNavigationRequest({
-        appName: 'Video Studio',
+        appName: 'Media Studio',
         navItemName: 'Productions',
         queryParams: {
           production: result.Artifact.ID,

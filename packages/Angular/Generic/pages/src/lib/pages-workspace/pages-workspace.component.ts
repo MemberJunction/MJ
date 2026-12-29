@@ -9,6 +9,7 @@ import { MJAlertComponent, MJButtonDirective, MJEmptyStateComponent, MJTabNavCom
 import {
     BlockRegistry,
     BuildBlockRegistryWithWidgets,
+    GetArtifactPageCacheWindow,
     IBrandKitStyleInput,
     IBrandWebTokensInput,
     IPageSpec,
@@ -23,6 +24,7 @@ import {
 } from '@memberjunction/public-pages-core';
 import { PageBlockEditorComponent } from '../page-block-editor/page-block-editor.component';
 import { PageDomainsPanelComponent } from '../page-domains-panel/page-domains-panel.component';
+import { PageArtifactCapture } from '../page-artifact-capture';
 import { PagePublishResult } from '../page-publishing';
 import { CopyVersionDraftFields, CreateEmptyPageSpec, ParsePageSpecText } from '../page-spec-editing';
 import {
@@ -220,6 +222,7 @@ export class PagesWorkspaceComponent extends BaseAngularComponent implements OnI
     private editRevision = 0;
     /** The working version's spec as last read from / written to the database (the Discard baseline). */
     private lastPersistedSpecJSON: string | null = null;
+    private capturingVersionID: string | null = null;
     private _publishingVersionID: string | null = null;
     /**
      * Versions a host-run publish settled on whose persisted state has not been re-read yet. Saving
@@ -624,7 +627,7 @@ export class PagesWorkspaceComponent extends BaseAngularComponent implements OnI
 
     /** True while a host-run publish is in flight (every publish trigger is disabled). */
     public get IsPublishPending(): boolean {
-        return this._publishingVersionID !== null;
+        return this._publishingVersionID !== null || this.capturingVersionID !== null;
     }
 
     /** True when the workspace currently shows `versionID` of `pageID` as its working version. */
@@ -993,7 +996,7 @@ export class PagesWorkspaceComponent extends BaseAngularComponent implements OnI
         if (!working || !workingID) {
             return null;
         }
-        if (UUIDsEqual(workingID, this._publishingVersionID)) {
+        if (UUIDsEqual(workingID, this._publishingVersionID) || UUIDsEqual(workingID, this.capturingVersionID)) {
             return 'This version is being published. Wait for publishing to finish before saving.';
         }
         if (this.PublishReconcile && UUIDsEqual(workingID, this.PublishReconcile.VersionID)) {
@@ -1098,6 +1101,12 @@ export class PagesWorkspaceComponent extends BaseAngularComponent implements OnI
         this.cdr.markForCheck();
     }
 
+    /** Maximum shared-cache lifetime if the published response is eligible for static caching. */
+    public get PublishCacheWindowSeconds(): number {
+        const cache = GetArtifactPageCacheWindow(this.PublishCandidate?.ConfigurationObject?.CacheTTLSeconds);
+        return cache.FreshSeconds + cache.StaleSeconds;
+    }
+
     /** Error count for the publish candidate (the live working spec when it is the working version). */
     public get PublishCandidateErrorCount(): number {
         const candidate = this.PublishCandidate;
@@ -1147,10 +1156,10 @@ export class PagesWorkspaceComponent extends BaseAngularComponent implements OnI
             this.cdr.markForCheck();
             return;
         }
-        this.emitPublish(page, candidate);
+        await this.emitPublish(page, candidate);
     }
 
-    private emitPublish(page: MJPageEntity, version: MJPageVersionEntity): void {
+    private async emitPublish(page: MJPageEntity, version: MJPageVersionEntity): Promise<void> {
         const before = new BeforePagePublishEventArgs(page.ID, version.ID, version.VersionNumber);
         this.BeforePagePublish.emit(before);
         if (before.Cancel) {
@@ -1158,10 +1167,31 @@ export class PagesWorkspaceComponent extends BaseAngularComponent implements OnI
             this.cdr.markForCheck();
             return;
         }
-        this.PagePublished.emit(new PagePublishedEventArgs(page.ID, version.ID, version.VersionNumber));
-        this.StatusMessage = `Publish requested for v${version.VersionNumber}.`;
-        this.PublishCandidate = null;
+        const generation = this.selectionGeneration;
+        const revision = this.editRevision;
+        const drawer = this.PublishCandidate;
+        const provider = this.ProviderToUse;
+        this.capturingVersionID = version.ID;
+        this.PublishMessage = null;
         this.notifyStateChange();
+        try {
+            const capture = await PageArtifactCapture.ForDraft(provider, provider.CurrentUser, page.ID, version.ID, version.SpecJSON, this.EffectiveRegistry);
+            if (this.isStale(generation, page.ID) || drawer !== this.PublishCandidate || this.ProviderToUse !== provider) return;
+            if (revision !== this.editRevision || (capture && !capture.Matches(provider, page.ID, version.ID, provider.CurrentUser, version.SpecJSON))) {
+                this.PublishMessage = 'The draft changed while preparing publication. Review it again.';
+                return;
+            }
+            this.PagePublished.emit(new PagePublishedEventArgs(page.ID, version.ID, version.VersionNumber, capture));
+            this.StatusMessage = `Publish requested for v${version.VersionNumber}.`;
+            this.PublishCandidate = null;
+        } catch {
+            if (!this.isStale(generation, page.ID) && drawer === this.PublishCandidate) {
+                this.PublishMessage = 'Artifact capture failed. Check pinned versions, access and public release permissions. Nothing was published.';
+            }
+        } finally {
+            this.capturingVersionID = null;
+            this.notifyStateChange();
+        }
     }
 
     /** Shows a host-run publish's outcome: the message plus any non-fatal warnings in a banner. */

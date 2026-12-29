@@ -6,6 +6,7 @@
  * Zero framework, zero DOM, zero MemberJunction runtime dependencies.
  */
 
+import type { EmbeddingInstanceOptions } from '../common/embed-policy.js';
 import { TokenizeDocument } from './document-tokenizer.js';
 import { GetArtifactsGlobalStore } from '../common/global-store.js';
 import { IsValidUuid, NormalizeUuid, UuidsEqual } from '../common/uuid.js';
@@ -218,7 +219,7 @@ export interface FrozenBlockSnapshot {
  * Serializable specification for an embedded MJ block inside a Document (`:::mj-block`),
  * Slide region, or Sheet workbook.
  */
-export interface DocumentBlockSpec {
+export interface DocumentBlockSpec extends EmbeddingInstanceOptions {
     /** Stable unique identifier for this block instance within the host artifact. */
     BlockID: string;
     /** Block type discriminator. */

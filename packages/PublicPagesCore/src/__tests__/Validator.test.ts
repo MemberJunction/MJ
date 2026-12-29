@@ -9,7 +9,7 @@ describe('ValidatePageSpec', () => {
         const result = ValidatePageSpec(BuildAllBlocksSpec());
         expect(result.Errors).toEqual([]);
         expect(result.Valid).toBe(true);
-        expect(result.Spec?.Blocks).toHaveLength(12);
+        expect(result.Spec?.Blocks).toHaveLength(13);
     });
 
     it('accepts SpecJSON text and reports invalid JSON', () => {
