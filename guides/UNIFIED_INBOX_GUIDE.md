@@ -221,7 +221,25 @@ Clicking any attachment opens a provider-abstracted native `<dialog>` preview mo
 
 ---
 
-## 9. Key Remotable Operations Reference
+## 9. Generic Meeting Invite Scheduling Cards & RSVP (Zero New DB Tables)
+
+Unified Inbox renders an Outlook-caliber **Meeting Invite Scheduling Card** generically across every email and calendar provider (Microsoft 365 Outlook, Shared Mailboxes, Gmail, Google Calendar, Zoom, Webex, and external `.ics` invites) using a single normalized DTO (`InboxMeetingInviteModel`) stored inside `MJ: Inbox Messages.MetadataJSON.meetingInvite` — requiring **zero new database tables or schema migrations**.
+
+### Two Generic Server Parsers → One Normalized DTO
+
+- **Microsoft Graph `eventMessage` Parser (`outlook-meeting-parser.ts`)** — Detects Outlook event messages (`@odata.type` `#microsoft.graph.eventMessageRequest` / `eventMessageResponse` / `eventMessage` or `meetingMessageType`) without polluting base `/messages` `$select` queries. Fetches scheduling fields safely via the OData v4 subtype cast (`/microsoft.graph.eventMessageRequest` when available to capture `meetingRequestType`, falling back cleanly on 400/404 to `/microsoft.graph.eventMessage` with `$expand=event($select=id,iCalUId,isCancelled,...)`, simple `eventMessage` fields, or attached `.ics` files).
+- **Linear RFC 5545 `.ics` / `text/calendar` Parser (`ics-parser.ts`)** — Zero-backtracking linear `O(n)` parser extracting `VEVENT` (`UID`, `SUMMARY`, `DTSTART`/`DTEND`/`DURATION`, `TZID` with CLDR Windows-to-IANA mapping and `VTIMEZONE` `TZOFFSETTO` fallback, `LOCATION`, `ORGANIZER`, `ATTENDEE;ROLE;PARTSTAT`, `RRULE`, `METHOD`, and conferencing links from `X-MICROSOFT-SKYPETEAMSMEETINGURL`, `X-GOOGLE-CONFERENCE`, `CONFERENCE`, `LOCATION`, and `DESCRIPTION`) from inline `text/calendar` MIME parts (Gmail) and `.ics` attachments across providers.
+- **Strict Join URL Safety** — Every conferencing `JoinUrl` is strictly validated as `https:` with hostname-based provider detection (`Teams`, `Zoom`, `GoogleMeet`, `Webex`, `Other`); `javascript:`, `data:`, `http:`, and credential-bearing URLs are rejected both at parse time and at render time.
+
+### L1 Scheduling Card & Interactive RSVP (`Inbox.RespondToMeetingInvite`)
+
+- **Above-Body Scheduling Card (`BuildMeetingInviteCard`)** — Displays a semantic status pill (`Meeting Invite`, `Updated Invite`, `Cancelled`, `Accepted`, `Tentative`, `Declined`), local timezone schedule with duration and recurrence badge, location & organizer line, 1-click **`Join Teams Meeting` / `Join Zoom` / `Join Google Meet`** CTA, **`Accept` | `Tentative` | `Decline`** segmented RSVP controls (when `CanRespond` is true on calendar-backed providers, with immediate optimistic updates, server round-trip, and rollback alert on error), and a collapsible `<details>` attendee RSVP summary list.
+- **Compact Thread-List Preview** — Displays a single-line calendar badge (`Tue, Dec 29 · 2:00 PM` + status pill) directly in the middle thread list.
+- **Provider Write-Back** — `Inbox.RespondToMeetingInvite` enforces principal thread/account ownership (rejecting visibility-only shared non-owners on personal mailboxes while allowing authorized Org Shared mailbox operators), delegates to `BaseInboxChannelProvider.RespondToCalendarEvent` (supported on Outlook Graph, Shared Mailboxes via `POST /me/events/{eventId}/accept|tentativelyAccept|decline` with `sendResponse: true`, and `LocalJsonMultiSource`; Gmail/external `.ics` invites render read-only with full details and 1-click Join links), and atomically updates `MetadataJSON.meetingInvite` under a per-message lock.
+
+---
+
+## 10. Key Remotable Operations Reference
 
 | Operation Key | Purpose |
 |---|---|
@@ -231,6 +249,7 @@ Clicking any attachment opens a provider-abstracted native `<dialog>` preview mo
 | `Inbox.Search` | Pre-filtered, zero-prose semantic + keyword search across authorized accounts. |
 | `Inbox.SendMessage` / `Inbox.ReplyToThread` / `Inbox.CancelUndoOutbox` | Channel-native rich HTML/text send with undoable outbox window. |
 | `Inbox.GetAttachmentContent` | Principal-scoped binary attachment fetch for inline preview or download. |
+| `Inbox.RespondToMeetingInvite` | Principal-scoped meeting invite RSVP (`Accept`, `TentativelyAccept`, `Decline`) with provider calendar write-back and atomic `MetadataJSON.meetingInvite` update. |
 | `Inbox.ResolveEntityHovercard` / `Inbox.AttachToRecord` / `Inbox.SubmitLinkFeedback` | Live RLS/FLS hovercard resolution, manual record linking, and sender disambiguation confirmation. |
 | `Inbox.ListMessageActions` / `Inbox.ExecuteMessageAction` | Generic Remotable Operation pair powering all `BaseInboxMessageAction` downstream plugins. |
 | `Inbox.NotifySpaceGrantRevoked` | Immediate vector deletion, Personal Context Graph edge retraction, and extension notification on revocation. |
