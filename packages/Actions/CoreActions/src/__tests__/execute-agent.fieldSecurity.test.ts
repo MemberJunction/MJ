@@ -22,6 +22,7 @@ vi.mock('@memberjunction/actions', () => ({ BaseAction: class BaseAction {} }));
 vi.mock('@memberjunction/actions-base', () => ({ ActionParam: class ActionParam { Name = ''; Type = ''; Value: unknown = null; } }));
 vi.mock('@memberjunction/ai-agents', () => ({
     AgentRunner: class { RunAgent = (...a: unknown[]) => runAgentMock(...a); },
+    EnsureProviderScopedAICatalog: vi.fn(async () => ({ Agents: agents })),
 }));
 vi.mock('@memberjunction/aiengine', () => ({
     AIEngine: { Instance: { Config: vi.fn().mockResolvedValue(undefined), get Agents() { return agents; } } },

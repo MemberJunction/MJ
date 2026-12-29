@@ -275,7 +275,7 @@ describe('ActionEngineServer', () => {
             const validateSpy = vi.spyOn(engine as never, 'ValidateInputs' as never).mockResolvedValue(false as never);
 
             const params = {
-                Action: { ID: 'action-1', Name: 'Test Action', DriverClass: 'TestDriver' },
+                Action: { ID: 'action-1', Name: 'Test Action', DriverClass: 'TestDriver', Status: 'Active' },
                 ContextUser: { ID: 'user-1', Name: 'Test' },
                 Filters: [],
                 Params: [{ Name: 'input1', Value: 'val', Type: 'Input' }],
@@ -296,7 +296,7 @@ describe('ActionEngineServer', () => {
             const startAndEndSpy = vi.spyOn(engine as never, 'StartAndEndActionLog' as never).mockResolvedValue({} as unknown as Record<string, Function>);
 
             const params = {
-                Action: { ID: 'action-1', Name: 'Test Action', DriverClass: 'TestDriver' },
+                Action: { ID: 'action-1', Name: 'Test Action', DriverClass: 'TestDriver', Status: 'Active' },
                 ContextUser: { ID: 'user-1', Name: 'Test' },
                 Filters: [],
                 Params: [],
@@ -314,7 +314,7 @@ describe('ActionEngineServer', () => {
             const startAndEndSpy = vi.spyOn(engine as never, 'StartAndEndActionLog' as never);
 
             const params = {
-                Action: { ID: 'action-1', Name: 'Test Action', DriverClass: 'TestDriver' },
+                Action: { ID: 'action-1', Name: 'Test Action', DriverClass: 'TestDriver', Status: 'Active' },
                 ContextUser: { ID: 'user-1', Name: 'Test' },
                 Filters: [],
                 Params: [],
@@ -337,7 +337,7 @@ describe('ActionEngineServer', () => {
             } as unknown as Record<string, Function>);
 
             const params = {
-                Action: { ID: 'action-1', Name: 'Test Action', DriverClass: 'TestDriver' },
+                Action: { ID: 'action-1', Name: 'Test Action', DriverClass: 'TestDriver', Status: 'Active' },
                 ContextUser: { ID: 'user-1', Name: 'Test' },
                 Filters: [],
                 Params: [],
@@ -364,7 +364,7 @@ describe('ActionEngineServer', () => {
             const timeoutSpy = vi.spyOn(engine as never, 'RunActionWithTimeout' as never);
 
             const params = {
-                Action: { ID: 'action-1', Name: 'Test Action', DriverClass: 'TestDriver' },
+                Action: { ID: 'action-1', Name: 'Test Action', DriverClass: 'TestDriver', Status: 'Active' },
                 ContextUser: { ID: 'user-1', Name: 'Test' },
                 Filters: [{ ID: 'f1' }],
                 Params: [],
@@ -390,7 +390,7 @@ describe('ActionEngineServer', () => {
             const defer = vi.fn().mockResolvedValue({ Success: true, ResultCode: 'SUBMITTED', Message: 'submitted' });
 
             const params = {
-                Action: { ID: 'action-1', Name: 'Test Action', DriverClass: 'TestDriver' },
+                Action: { ID: 'action-1', Name: 'Test Action', DriverClass: 'TestDriver', Status: 'Active' },
                 ContextUser: { ID: 'user-1', Name: 'Test' },
                 Filters: [{ ID: 'f1' }],
                 Params: [],
@@ -408,7 +408,7 @@ describe('ActionEngineServer', () => {
         const reader = { ID: 'reader-2', Name: 'Reader', UserRoles: [] };
         type GateParams = Record<string, unknown> & { Audience?: { Readers: Array<Record<string, unknown>> } };
         const paramsFor = (audience: unknown, extra: Record<string, unknown> = {}): GateParams => ({
-            Action: { ID: 'action-1', Name: 'Test Action', DriverClass: 'TestAction', Type: 'Custom' },
+            Action: { ID: 'action-1', Name: 'Test Action', DriverClass: 'TestAction', Type: 'Custom', Status: 'Active' },
             ContextUser: caller,
             Filters: [],
             Params: [],
@@ -446,7 +446,7 @@ describe('ActionEngineServer', () => {
 
         it('refuses a runtime-defined action outright, without asking the class factory', async () => {
             const params = paramsFor({ Readers: [reader] });
-            params.Action = { ID: 'action-1', Name: 'Runtime Action', Type: 'Runtime', Code: 'return 1;' };
+            params.Action = { ID: 'action-1', Name: 'Runtime Action', Type: 'Runtime', Status: 'Active', Code: 'return 1;' };
             const runtimeSpy = vi.spyOn(engine as never, 'RunRuntimeAction' as never);
 
             const result = await run(params);
@@ -1183,7 +1183,7 @@ describe('ActionEngineServer', () => {
             };
         }
         const params = (skip: boolean) => ({
-            Action: { ID: 'action-1', Name: 'Test', DriverClass: 'TestAction' },
+            Action: { ID: 'action-1', Name: 'Test', DriverClass: 'TestAction', Status: 'Active' },
             ContextUser: { ID: 'user-1', Name: 'Test' },
             Filters: [],
             Params: [],
@@ -1461,6 +1461,7 @@ describe('ActionEngineServer', () => {
                     ID: 'action-1',
                     Name: overrides.Name ?? 'Slow Test Action',
                     DriverClass: 'TestDriver',
+                    Status: 'Active',
                     MaxExecutionTimeMS: overrides.MaxExecutionTimeMS ?? null
                 },
                 ContextUser: { ID: 'user-1', Name: 'Test' },

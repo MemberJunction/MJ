@@ -139,6 +139,7 @@ import {
   type InboxSlotContributionModel,
   type InboxSyncAccountResult,
   type InboxThreadActionKind,
+  type InboxThreadActionOptions,
   type InboxThreadModel,
   type InboxThreadStatus,
   type InboxToggleReactionResult,
@@ -2403,6 +2404,7 @@ export class InboxRemoteDataAdapter {
   public async ApplyThreadAction(
     threadID: string,
     action: InboxThreadActionKind,
+    options?: InboxThreadActionOptions,
   ): Promise<boolean> {
     if (action === 'MarkRead' || action === 'MarkUnread') {
       const res = await new InboxMarkReadOperation().Execute(
@@ -2414,7 +2416,7 @@ export class InboxRemoteDataAdapter {
     if (action === 'Archive' || action === 'Reopen' || action === 'Snooze') {
       const snoozedUntil =
         action === 'Snooze'
-          ? new Date(Date.now() + DEFAULT_QUICK_SNOOZE_HOURS * MS_PER_HOUR).toISOString()
+          ? ResolveEffectiveSnoozeUntilIso(options?.SnoozedUntil)
           : undefined;
       const res = await new InboxArchiveOrSnoozeOperation().Execute(
         { ThreadID: threadID, Operation: action, SnoozedUntil: snoozedUntil },
@@ -4228,6 +4230,8 @@ export class InboxRemoteDataAdapter {
       size?: number;
       IsInline?: boolean;
       isInline?: boolean;
+      ContentID?: string | null;
+      contentId?: string | null;
       ScanStatus?: 'Clean' | 'Pending' | 'Blocked' | 'Not Scanned';
       ExternalUrl?: string;
       contentUrl?: string;
@@ -4305,9 +4309,12 @@ export class InboxRemoteDataAdapter {
       OutboxError: row.OutboxError ?? null,
       IsDraft: Boolean(row.IsDraft),
       Attachments: rawAttachments
-        .filter((a) => Boolean(a.FileName || a.Name || a.name) && a.IsInline !== true && a.isInline !== true)
+        .filter((a) => Boolean(a.FileName || a.Name || a.name || a.ContentID || a.contentId))
         .map((a, idx) => {
-          const fileName = (a.FileName ?? a.Name ?? a.name)!;
+          const isInline = a.IsInline === true || a.isInline === true;
+          const rawCid = typeof a.ContentID === 'string' ? a.ContentID : typeof a.contentId === 'string' ? a.contentId : null;
+          const normalizedCid = normalizeAdapterContentId(rawCid);
+          const fileName = a.FileName ?? a.Name ?? a.name ?? normalizedCid ?? 'inline-image';
           const safeExternalUrl = ValidateSafeHttpsUrl(a.ExternalUrl ?? a.contentUrl);
           const safeThumbnailUrl = ValidateSafeHttpsUrl(a.ThumbnailUrl ?? a.thumbnailUrl);
           const sourceLabel =
@@ -4323,8 +4330,9 @@ export class InboxRemoteDataAdapter {
                 : typeof a.size === 'number'
                   ? a.size
                   : 0,
-            IsInline: false,
-            ...(hasServerStoredDraftAttachments ? { StoredOnDraftMessageID: row.ID } : {}),
+            IsInline: isInline,
+            ...(normalizedCid ? { ContentID: normalizedCid } : {}),
+            ...(hasServerStoredDraftAttachments && !isInline ? { StoredOnDraftMessageID: row.ID } : {}),
             ScanStatus: a.ScanStatus,
             ...(safeExternalUrl ? { ExternalUrl: safeExternalUrl } : {}),
             ...(safeThumbnailUrl ? { ThumbnailUrl: safeThumbnailUrl } : {}),
@@ -4491,4 +4499,33 @@ function resolveFriendlyThreadChannelDisplayName(
   if (driverClass === 'OutlookGraph' || lower === 'microsoft outlook') return 'Outlook';
   if (driverClass === 'TeamsDelegatedChat' || lower === 'microsoft teams' || lower === 'microsoft teams chat') return 'Teams';
   return rawDisplayName;
+}
+
+/**
+ * Normalize a custom `SnoozedUntil` timestamp into a validated future ISO string,
+ * falling back to `now + DEFAULT_QUICK_SNOOZE_HOURS` when omitted, unparseable, or in the past.
+ */
+export function ResolveEffectiveSnoozeUntilIso(rawCustomSnooze?: string | null): string {
+  const nowMs = Date.now();
+  const trimmed = rawCustomSnooze?.trim();
+  if (trimmed) {
+    const parsed = new Date(trimmed);
+    if (!Number.isNaN(parsed.getTime()) && parsed.getTime() > nowMs) {
+      return parsed.toISOString();
+    }
+  }
+  return new Date(nowMs + DEFAULT_QUICK_SNOOZE_HOURS * MS_PER_HOUR).toISOString();
+}
+
+function normalizeAdapterContentId(raw: string | null | undefined): string | null {
+  if (!raw) return null;
+  let cleaned = raw.trim();
+  if (/^cid:/i.test(cleaned)) {
+    cleaned = cleaned.slice(4).trim();
+  }
+  if (cleaned.startsWith('<') && cleaned.endsWith('>')) {
+    cleaned = cleaned.slice(1, -1).trim();
+  }
+  const normalized = cleaned.toLowerCase();
+  return normalized || null;
 }

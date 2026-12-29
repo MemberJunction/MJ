@@ -24,6 +24,7 @@
   "author": "MemberJunction.com",
   "license": "BUSL-1.1",
   "devDependencies": {
+    "@memberjunction/aiengine": "6.3.0-edge.7",
     "@types/node": "^22.0.0",
     "typescript": "^5.9.3"
   },
@@ -31,6 +32,7 @@
     "@memberjunction/actions": "6.3.0-edge.7",
     "@memberjunction/actions-base": "6.3.0-edge.7",
     "@memberjunction/ai": "6.3.0-edge.7",
+    "@memberjunction/ai-agents": "6.3.0-edge.7",
     "@memberjunction/ai-core-plus": "6.3.0-edge.7",
     "@memberjunction/ai-prompts": "6.3.0-edge.7",
     "@memberjunction/ai-segmentation": "6.3.0-edge.7",

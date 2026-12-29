@@ -1,0 +1,203 @@
+[
+  {
+    "fields": {
+      "Name": "Testing: Sampled Agent Eval and Regression Triage Workflow",
+      "CategoryID": "@lookup:MJ: AI Agent Categories.Name=Platform Management",
+      "Description": "First-class MJ Flow workflow orchestrating nightly sampled agent rubric evaluations and regression drift triage. Executes compiled ProductionSamplingJob, runs period-over-period DriftSeries/PeriodMeans/DriftDeltas regression and critical-gate detection, conditionally dispatches regression triage and ops alerts, and finalizes outcomes.",
+      "TypeID": "@lookup:MJ: AI Agent Types.Name=Flow",
+      "Status": "Active",
+      "InvocationMode": "Sub-Agent",
+      "ExecutionOrder": 0,
+      "ExposeAsAction": false,
+      "IconClass": "fa-solid fa-chart-line"
+    },
+    "relatedEntities": {
+      "MJ: AI Agent Prompts": [],
+      "MJ: AI Agent Steps": [
+        {
+          "fields": {
+            "AgentID": "@parent:ID",
+            "Name": "Run Sampled Agent Rubric Evals",
+            "Description": "Runs compiled ProductionSamplingJob over active ProductionSampling agent-rubric links (honoring VolumeCap and DryRun).",
+            "StartingStep": true,
+            "StepType": "Action",
+            "ActionID": "@lookup:MJ: Actions.Name=Testing: Run Sampled Agent Rubric Evals",
+            "ActionInputMapping": {
+              "VolumeCap": "payload.VolumeCap",
+              "DryRun": "payload.DryRun"
+            },
+            "ActionOutputMapping": {
+              "SamplingCompleted": "SamplingCompleted",
+              "SamplingBlocked": "SamplingBlocked",
+              "EvaluatedCount": "EvaluatedCount",
+              "SamplingFailureCount": "SamplingFailureCount"
+            },
+            "Status": "Active",
+            "PositionX": 60,
+            "PositionY": 140,
+            "Width": 240,
+            "Height": 80
+          },
+          "primaryKey": {
+            "ID": "27C7C87D-8948-4C75-929E-E4A8E35A0ABB"
+          },
+          "relatedEntities": {
+            "MJ: AI Agent Step Paths": [
+              {
+                "fields": {
+                  "OriginStepID": "@parent:ID",
+                  "DestinationStepID": "@lookup:MJ: AI Agent Steps.Name=Detect Regression and Drift&AgentID=@parent:AgentID",
+                  "Condition": "payload.SamplingBlocked !== true",
+                  "Priority": 100,
+                  "Description": "Proceed to rubric drift and critical gate failure analysis once sampling finishes."
+                },
+                "primaryKey": {
+                  "ID": "4D04FD15-3687-49C0-989F-921FFC62CB24"
+                }
+              }
+            ]
+          }
+        },
+        {
+          "fields": {
+            "AgentID": "@parent:ID",
+            "Name": "Detect Regression and Drift",
+            "Description": "Evaluates period-over-period rubric score drift (DriftSeries/PeriodMeans/DriftDeltas) and critical gate failures against RegressionThresholdDrop.",
+            "StartingStep": false,
+            "StepType": "Action",
+            "ActionID": "@lookup:MJ: Actions.Name=Testing: Detect Eval Regression and Drift",
+            "ActionInputMapping": {
+              "RegressionThresholdDrop": "payload.RegressionThresholdDrop",
+              "WindowDays": "payload.WindowDays",
+              "SamplingFailureCount": "payload.SamplingFailureCount"
+            },
+            "ActionOutputMapping": {
+              "DriftCheckCompleted": "DriftCheckCompleted",
+              "DriftCheckBlocked": "DriftCheckBlocked",
+              "AlertCount": "AlertCount",
+              "CriticalGateFailureCount": "CriticalGateFailureCount",
+              "MaxScoreDrop": "MaxScoreDrop",
+              "RegressionDetected": "RegressionDetected"
+            },
+            "Status": "Active",
+            "PositionX": 360,
+            "PositionY": 140,
+            "Width": 240,
+            "Height": 80
+          },
+          "primaryKey": {
+            "ID": "72D0B696-10EB-474E-9FB7-7FFC5CFADF6B"
+          },
+          "relatedEntities": {
+            "MJ: AI Agent Step Paths": [
+              {
+                "fields": {
+                  "OriginStepID": "@parent:ID",
+                  "DestinationStepID": "@lookup:MJ: AI Agent Steps.Name=Triage Regression and Notify&AgentID=@parent:AgentID",
+                  "Condition": "payload.DriftCheckBlocked !== true && payload.RegressionDetected === true",
+                  "Priority": 100,
+                  "Description": "Dispatch regression triage and ops alerts whenever score drift, critical gate failures, or sampling failures are detected."
+                },
+                "primaryKey": {
+                  "ID": "2171F553-9455-4006-ABF2-7E95DA47619D"
+                }
+              },
+              {
+                "fields": {
+                  "OriginStepID": "@parent:ID",
+                  "DestinationStepID": "@lookup:MJ: AI Agent Steps.Name=Finalize Eval Triage Cycle&AgentID=@parent:AgentID",
+                  "Condition": "payload.DriftCheckBlocked !== true && payload.RegressionDetected !== true",
+                  "Priority": 50,
+                  "Description": "Finalize immediately when no rubric regressions or critical failures occurred."
+                },
+                "primaryKey": {
+                  "ID": "56B121EE-4EA7-4B8D-9D33-4ECFD07C9809"
+                }
+              }
+            ]
+          }
+        },
+        {
+          "fields": {
+            "AgentID": "@parent:ID",
+            "Name": "Triage Regression and Notify",
+            "Description": "Extensible regression root-cause summary and #ai-ops/Task dispatch hook (override via priority-2 subclass or swap in Workflow Studio for AI Prompt + Notification steps).",
+            "StartingStep": false,
+            "StepType": "Action",
+            "ActionID": "@lookup:MJ: Actions.Name=Testing: Triage Eval Regression and Notify",
+            "ActionInputMapping": {
+              "AlertCount": "payload.AlertCount",
+              "CriticalGateFailureCount": "payload.CriticalGateFailureCount",
+              "SamplingFailureCount": "payload.SamplingFailureCount",
+              "MaxScoreDrop": "payload.MaxScoreDrop",
+              "DryRun": "payload.DryRun"
+            },
+            "ActionOutputMapping": {
+              "TriageCompleted": "TriageCompleted",
+              "TriageBlocked": "TriageBlocked",
+              "TriagePartialFailure": "TriagePartialFailure",
+              "AlertsDispatchedCount": "AlertsDispatchedCount"
+            },
+            "Status": "Active",
+            "PositionX": 660,
+            "PositionY": 40,
+            "Width": 240,
+            "Height": 80
+          },
+          "primaryKey": {
+            "ID": "E362967F-78BA-4121-9E43-D82B2D82766B"
+          },
+          "relatedEntities": {
+            "MJ: AI Agent Step Paths": [
+              {
+                "fields": {
+                  "OriginStepID": "@parent:ID",
+                  "DestinationStepID": "@lookup:MJ: AI Agent Steps.Name=Finalize Eval Triage Cycle&AgentID=@parent:AgentID",
+                  "Condition": "payload.TriageBlocked !== true",
+                  "Priority": 100,
+                  "Description": "Finalize eval triage cycle after alert dispatch completes."
+                },
+                "primaryKey": {
+                  "ID": "0C4635B1-3C19-4291-A617-BC8AE0EB9520"
+                }
+              }
+            ]
+          }
+        },
+        {
+          "fields": {
+            "AgentID": "@parent:ID",
+            "Name": "Finalize Eval Triage Cycle",
+            "Description": "Aggregates sampled evaluation, drift alert, critical gate failure, and dispatch counts into the final cycle summary.",
+            "StartingStep": false,
+            "StepType": "Action",
+            "ActionID": "@lookup:MJ: Actions.Name=Testing: Finalize Eval Triage Cycle",
+            "ActionInputMapping": {
+              "EvaluatedCount": "payload.EvaluatedCount",
+              "SamplingFailureCount": "payload.SamplingFailureCount",
+              "AlertCount": "payload.AlertCount",
+              "CriticalGateFailureCount": "payload.CriticalGateFailureCount",
+              "AlertsDispatchedCount": "payload.AlertsDispatchedCount",
+              "TriagePartialFailure": "payload.TriagePartialFailure"
+            },
+            "ActionOutputMapping": {
+              "EvalTriageFinalized": "EvalTriageFinalized",
+              "OverallSuccess": "OverallSuccess"
+            },
+            "Status": "Active",
+            "PositionX": 960,
+            "PositionY": 140,
+            "Width": 240,
+            "Height": 80
+          },
+          "primaryKey": {
+            "ID": "CCEF19D7-14F9-4649-8AD2-E9F71CFCA979"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "3268D65E-7082-4B85-8D75-D90A4EBE5A29"
+    }
+  }
+]

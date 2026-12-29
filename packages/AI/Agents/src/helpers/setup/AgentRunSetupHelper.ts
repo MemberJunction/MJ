@@ -31,6 +31,7 @@ import { Metadata, type IMetadataProvider, type UserInfo } from '@memberjunction
 import { ConversationEngine } from '@memberjunction/core-entities';
 import { CleanAndParseJSON, RegisterClass } from '@memberjunction/global';
 import { ActiveRunGovernanceRegistry } from '../../ActiveRunGovernanceRegistry';
+import { AssertSameDatabaseForAgentExecution } from '../../learning/CanonProviderCatalogCache';
 import { InitializeMemoryToolManagerForRun } from '../../MemoryToolManager';
 import { AgentDataPreloader } from '../../AgentDataPreloader';
 import { AgentRunWatchdog } from '../../agent-run-watchdog';
@@ -374,6 +375,8 @@ export class AgentRunSetupHelper extends BaseAgentRunSetupHelper {
                 },
             });
 
+            // Opus R15 / Astra R15: Refuse cross-database agent execution fail-closed before Phase 1 ACL/RAG/memory.
+            AssertSameDatabaseForAgentExecution(wrappedParams.provider ?? ctx.ProviderToUse ?? ctx.ActiveProvider, 'AgentRunSetupHelper');
             // PHASE 1 (parallel): Permission check + Engine init + AgentRun creation
             const [canRun] = await Promise.all([
                 AIAgentPermissionHelper.HasPermission(params.agent.ID, params.contextUser, 'run'),

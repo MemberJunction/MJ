@@ -40,6 +40,9 @@ export interface InboxGovernancePolicyRecord {
   IsActive: boolean;
 }
 
+/** Operating mode for Tier 2 Fast Smart Decision Triage (`Active` default, `Shadow` observe-only, `Off` bypass). */
+export type InboxFastDecisionMode = 'Active' | 'Shadow' | 'Off';
+
 /**
  * Structured configuration stored inside `MJ: Inbox Governance Policies.ConfigJSON`.
  * All fields are optional for 100% backward compatibility with existing policy rows.
@@ -82,6 +85,11 @@ export interface InboxPolicyConfig {
    * (`null` = any agent the principal may execute).
    */
   AllowedWorkflowAgentIDs?: string[] | null;
+  /**
+   * Monotonic operating mode for Tier 2 Fast Smart Decision Triage (`Active` default -> `Shadow` -> `Off`).
+   * Upper tiers may tighten (`Active -> Shadow -> Off`); lower tiers may never weaken an upper tier.
+   */
+  FastDecisionMode?: InboxFastDecisionMode;
 }
 
 /**
@@ -122,6 +130,8 @@ export interface EffectiveInboxPolicy {
   AllowedProviderActionKeys: string[] | null;
   /** Monotonic UUID allowlist of `MJ: AI Agents` IDs permitted in compiled workflows (`null` = any permitted agent). */
   AllowedWorkflowAgentIDs: string[] | null;
+  /** Monotonic Tier 2 Fast Decision operating mode (`Active` default, `Shadow` observe-only, `Off` bypass). */
+  FastDecisionMode?: InboxFastDecisionMode;
   MaxAutoSendsPerHour: number;
   UndoWindowSeconds: number;
   ReadDwellMs: number;
@@ -246,6 +256,7 @@ function buildFailClosedBaseline(): EffectiveInboxPolicy {
     AllowProviderWriteback: true,
     AllowedProviderActionKeys: null,
     AllowedWorkflowAgentIDs: null,
+    FastDecisionMode: 'Active',
     MaxAutoSendsPerHour: 0,
     UndoWindowSeconds: DEFAULT_UNDO_WINDOW_SECONDS,
     ReadDwellMs: DEFAULT_INBOX_READ_DWELL_MS,
@@ -353,6 +364,7 @@ export function ResolveEffectiveInboxPolicy(
       AllowProviderWriteback: firstOrgCfg.AllowProviderWriteback ?? true,
       AllowedProviderActionKeys: firstOrgCfg.AllowedProviderActionKeys ?? null,
       AllowedWorkflowAgentIDs: firstOrgCfg.AllowedWorkflowAgentIDs ?? null,
+      FastDecisionMode: firstOrgCfg.FastDecisionMode ?? 'Active',
       MaxAutoSendsPerHour: firstOrg.MaxAutoSendsPerHour,
       UndoWindowSeconds: firstOrg.UndoWindowSeconds,
       ReadDwellMs: firstOrg.ReadDwellMs,
@@ -409,6 +421,9 @@ function recordInitialLocks(
   if (!effective.AllowProviderWriteback) locked.AllowProviderWriteback = policy.ScopeLevel;
   if (effective.AllowedProviderActionKeys !== null) locked.AllowedProviderActionKeys = policy.ScopeLevel;
   if (effective.AllowedWorkflowAgentIDs !== null) locked.AllowedWorkflowAgentIDs = policy.ScopeLevel;
+  if (effective.FastDecisionMode && effective.FastDecisionMode !== 'Active') {
+    locked.FastDecisionMode = policy.ScopeLevel;
+  }
   if (effective.RequireApprovalForExternal) locked.RequireApprovalForExternal = policy.ScopeLevel;
   if (effective.RequireExternalSendConfirm) locked.RequireExternalSendConfirm = policy.ScopeLevel;
   if (effective.AllowedChannelTypeIDs !== null) locked.AllowedChannelTypeIDs = policy.ScopeLevel;
@@ -436,6 +451,18 @@ function applyNextPolicyMonotonically(
   applyConfigBooleanCeiling(policy.ScopeLevel, 'AllowAutoWorkflows', cfg.AllowAutoWorkflows, effective, locked, isUpperTier);
   applyConfigBooleanCeiling(policy.ScopeLevel, 'AllowSmartModelOverride', cfg.AllowSmartModelOverride, effective, locked, isUpperTier);
   applyConfigBooleanCeiling(policy.ScopeLevel, 'AllowProviderWriteback', cfg.AllowProviderWriteback, effective, locked, isUpperTier);
+
+  // Monotonic tightening for Tier 2 FastDecisionMode: Active (0) < Shadow (1) < Off (2)
+  if (cfg.FastDecisionMode) {
+    const modeRank: Record<InboxFastDecisionMode, number> = { Active: 0, Shadow: 1, Off: 2 };
+    const currentMode: InboxFastDecisionMode = effective.FastDecisionMode ?? 'Active';
+    if (modeRank[cfg.FastDecisionMode] > modeRank[currentMode]) {
+      effective.FastDecisionMode = cfg.FastDecisionMode;
+      if (isUpperTier && !locked.FastDecisionMode) {
+        locked.FastDecisionMode = policy.ScopeLevel;
+      }
+    }
+  }
 
   // Set intersection for AllowedProviderActionKeys (case-insensitive)
   if (cfg.AllowedProviderActionKeys !== undefined && cfg.AllowedProviderActionKeys !== null) {
@@ -644,6 +671,12 @@ export function ParseInboxPolicyConfig(configJson: string | null | undefined): I
   const allowedAgents = parseOptionalStringAllowlist(obj, 'AllowedWorkflowAgentIDs');
   if (allowedAgents !== undefined) {
     out.AllowedWorkflowAgentIDs = allowedAgents;
+  }
+  if (typeof obj['FastDecisionMode'] === 'string') {
+    const normalizedMode = obj['FastDecisionMode'].trim().toLowerCase();
+    if (normalizedMode === 'active') out.FastDecisionMode = 'Active';
+    else if (normalizedMode === 'shadow') out.FastDecisionMode = 'Shadow';
+    else if (normalizedMode === 'off') out.FastDecisionMode = 'Off';
   }
   return out;
 }

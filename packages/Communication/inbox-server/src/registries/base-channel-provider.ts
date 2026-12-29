@@ -83,7 +83,10 @@ import {
 } from '../crypto/inbox-crypto.js';
 import {
   IsPlaceholderProviderMessageId,
+  LockFreshInboxMessageMetadataJson,
   RunInInboxServerWriteScope,
+  RunInOptionalInboxMessageMetadataTx,
+  WithInboxMessageMetadataLock,
 } from '../entities/inbox-server-scope.js';
 import type { InboxPrincipalContext } from './base-agent-extension.js';
 import {
@@ -453,6 +456,8 @@ export interface PersistedInboxAttachmentMetadata {
   ContentType: string;
   SizeBytes: number;
   IsInline?: boolean;
+  /** Normalized MIME `Content-ID` (without surrounding `< >`) for inline `cid:` image resolution. */
+  ContentID?: string | null;
   ScanStatus?: 'Clean' | 'Pending' | 'Blocked' | 'Not Scanned';
   /** Strictly validated `https://` URL for cloud reference attachments (e.g. Teams SharePoint/OneDrive files). */
   ExternalUrl?: string;
@@ -1418,6 +1423,20 @@ export abstract class BaseInboxChannelProvider {
   }
 
   /**
+   * Optional lazy inline `cid:` attachment resolver for already-synced HTML emails whose
+   * persisted `AttachmentsJSON` predates inline `ContentID` storage.
+   */
+  public async ResolveInlineAttachmentByContentID(
+    _ctx: InboxChannelProviderContext,
+    _input: { ProviderMessageID: string; ContentID: string },
+  ): Promise<InboxAttachmentContentResult> {
+    return {
+      Success: false,
+      ErrorMessage: `Channel driver '${this.DriverClass}' does not support inline Content-ID attachment lookup.`,
+    };
+  }
+
+  /**
    * Return the provider's emoji reaction capabilities for the given channel type.
    * Defaults fail-closed (`Supported: false, AllowedEmojis: null`) so providers that do not
    * support reactions (e.g. Gmail, IMAP, Calendar) automatically hide reaction UI controls
@@ -2367,54 +2386,69 @@ async function upsertSyncedMessage(
         needsRecipientsBackfill ||
         needsReadStateUpdate
       ) {
-        const existingEntityRes = await rv.RunView<MJInboxMessageEntity>(
-          {
-            EntityName: 'MJ: Inbox Messages',
-            ExtraFilter: `ID = '${EscapeSQLString(existingExact.ID)}'`,
-            MaxRows: 1,
-            ResultType: 'entity_object',
-          },
-          lookupUser,
+        // Astra R7-M14: Route provider metadata backfill through the same per-(database, messageId)
+        // lock + optional SQL row lock used by InboxService so concurrent automation reservations,
+        // escalation claims, or reactions committed between reads are NEVER erased!
+        await WithInboxMessageMetadataLock(ctx.Provider, existingExact.ID, () =>
+          RunInOptionalInboxMessageMetadataTx(ctx.Provider, async () => {
+            const existingEntityRes = await rv.RunView<MJInboxMessageEntity>(
+              {
+                EntityName: 'MJ: Inbox Messages',
+                ExtraFilter: `ID = '${EscapeSQLString(existingExact.ID)}'`,
+                MaxRows: 1,
+                BypassCache: true,
+                ResultType: 'entity_object',
+              },
+              lookupUser,
+            );
+            const existingEntity = existingEntityRes.Success ? existingEntityRes.Results[0] : undefined;
+            if (!existingEntity) {
+              return;
+            }
+            if (needsAttachmentBackfill && data.Attachments) {
+              existingEntity.AttachmentsJSON = JSON.stringify(data.Attachments);
+            }
+            if (needsDirectionBackfill) {
+              existingEntity.Direction = 'Outbound';
+              existingEntity.IsRead = true;
+              existingEntity.OutboxState = 'Sent';
+              existingEntity.AuthoredBy = data.AuthoredBy ?? 'Human';
+            }
+            if (needsBodyPlainTextBackfill) {
+              existingEntity.BodyPlainText = normalizedBody;
+              existingEntity.CanonicalDigest = bodyDigest;
+            }
+            if (needsBodyHtmlBackfill) {
+              existingEntity.BodyHTML = data.BodyHTML ?? null;
+            }
+            if (needsSenderBackfill) {
+              existingEntity.SenderAddress = nextAddr || null;
+            }
+            if (needsRecipientsBackfill) {
+              existingEntity.RecipientsJSON = nextRecipientsJson;
+            }
+            if (needsMetaBackfill && nextExtraMeta) {
+              const freshMeta = await LockFreshInboxMessageMetadataJson(
+                ctx.Provider,
+                lookupUser,
+                existingEntity,
+                false,
+              );
+              existingEntity.MetadataJSON = MergeInboxMetadataJson(freshMeta, nextExtraMeta);
+            }
+            if (needsReadStateUpdate && providerReadTarget !== undefined && !needsDirectionBackfill) {
+              existingEntity.IsRead = providerReadTarget;
+            }
+            const saved = await RunInInboxServerWriteScope(
+              ctx.Principal.UserID,
+              ['MJ: Inbox Messages'],
+              () => existingEntity.Save(),
+            );
+            if (saved && needsReadStateUpdate) {
+              readStateUpdated = true;
+            }
+          }),
         );
-        const existingEntity = existingEntityRes.Success ? existingEntityRes.Results[0] : undefined;
-        if (existingEntity) {
-          if (needsAttachmentBackfill && data.Attachments) {
-            existingEntity.AttachmentsJSON = JSON.stringify(data.Attachments);
-          }
-          if (needsDirectionBackfill) {
-            existingEntity.Direction = 'Outbound';
-            existingEntity.IsRead = true;
-            existingEntity.OutboxState = 'Sent';
-            existingEntity.AuthoredBy = data.AuthoredBy ?? 'Human';
-          }
-          if (needsBodyPlainTextBackfill) {
-            existingEntity.BodyPlainText = normalizedBody;
-            existingEntity.CanonicalDigest = bodyDigest;
-          }
-          if (needsBodyHtmlBackfill) {
-            existingEntity.BodyHTML = data.BodyHTML ?? null;
-          }
-          if (needsSenderBackfill) {
-            existingEntity.SenderAddress = nextAddr || null;
-          }
-          if (needsRecipientsBackfill) {
-            existingEntity.RecipientsJSON = nextRecipientsJson;
-          }
-          if (needsMetaBackfill && mergedMetaCandidate !== null) {
-            existingEntity.MetadataJSON = mergedMetaCandidate;
-          }
-          if (needsReadStateUpdate && providerReadTarget !== undefined && !needsDirectionBackfill) {
-            existingEntity.IsRead = providerReadTarget;
-          }
-          const saved = await RunInInboxServerWriteScope(
-            ctx.Principal.UserID,
-            ['MJ: Inbox Messages'],
-            () => existingEntity.Save(),
-          );
-          if (saved && needsReadStateUpdate) {
-            readStateUpdated = true;
-          }
-        }
       }
       const needsThreadCheck =
         data.AuthoritativeIsExternal !== undefined ||
@@ -3793,6 +3827,33 @@ export class OutlookGraphInboxProvider extends AudienceAwareChannelProviderBase 
     };
   }
 
+  public override async ResolveInlineAttachmentByContentID(
+    ctx: InboxChannelProviderContext,
+    input: { ProviderMessageID: string; ContentID: string },
+  ): Promise<InboxAttachmentContentResult> {
+    const targetCid = normalizeProviderContentId(input.ContentID);
+    if (!targetCid) {
+      return { Success: false, ErrorMessage: 'ContentID is required.' };
+    }
+    const { driver, credentials, mailbox } = await resolveGraphProviderAndCredentials(ctx, false);
+    const listed = await fetchOutlookAttachmentMetadataForMessage(
+      driver,
+      credentials,
+      mailbox,
+      input.ProviderMessageID,
+    );
+    const matched = listed.find(
+      (att) => normalizeProviderContentId(att.ContentID) === targetCid,
+    );
+    if (!matched) {
+      return { Success: false, ErrorMessage: `Inline attachment '${targetCid}' not found on message.` };
+    }
+    return this.GetAttachmentContent(ctx, {
+      ProviderMessageID: input.ProviderMessageID,
+      AttachmentID: matched.ID,
+    });
+  }
+
   public override async ListAccountFolders(
     ctx: InboxChannelProviderContext,
   ): Promise<InboxAccountFolderInfo[]> {
@@ -4727,6 +4788,18 @@ function extractDelegatedAccessToken(credentials: ProviderCredentialsBase): stri
   return rec['useDelegatedMeEndpoint'] === true ? token : null;
 }
 
+function normalizeProviderContentId(raw: string | null | undefined): string {
+  if (!raw) return '';
+  let cleaned = raw.trim();
+  if (/^cid:/i.test(cleaned)) {
+    cleaned = cleaned.slice(4).trim();
+  }
+  if (cleaned.startsWith('<') && cleaned.endsWith('>')) {
+    cleaned = cleaned.slice(1, -1).trim();
+  }
+  return cleaned.toLowerCase();
+}
+
 async function fetchOutlookAttachmentMetadataForMessage(
   driver: BaseCommunicationProvider,
   credentials: ProviderCredentialsBase,
@@ -4735,7 +4808,7 @@ async function fetchOutlookAttachmentMetadataForMessage(
 ): Promise<PersistedInboxAttachmentMetadata[]> {
   const delegatedToken = extractDelegatedAccessToken(credentials);
   if (delegatedToken) {
-    const url = `${GRAPH_V1_BASE_URL}/me/messages/${encodeURIComponent(providerMessageId)}/attachments?$select=id,name,contentType,size,isInline`;
+    const url = `${GRAPH_V1_BASE_URL}/me/messages/${encodeURIComponent(providerMessageId)}/attachments?$select=id,name,contentType,size,isInline,contentId`;
     const res = await fetch(url, {
       method: 'GET',
       headers: {
@@ -4754,17 +4827,25 @@ async function fetchOutlookAttachmentMetadataForMessage(
         contentType?: string;
         size?: number;
         isInline?: boolean;
+        contentId?: string;
       }>;
     };
     return (payload.value ?? [])
-      .filter((att) => Boolean(att.id && att.name) && att.isInline !== true)
-      .map((att) => ({
-        ID: att.id!,
-        FileName: att.name!,
-        ContentType: att.contentType || 'application/octet-stream',
-        SizeBytes: typeof att.size === 'number' ? att.size : 0,
-        IsInline: false,
-      }));
+      .filter((att) => Boolean(att.id && (att.name || att.contentId)))
+      .map((att) => {
+        const normCid = normalizeProviderContentId(att.contentId);
+        // Trust Graph's authoritative `isInline` flag — regular attachments (e.g. Gmail-sent PDFs)
+        // frequently carry a `contentId` with `isInline: false` and must remain visible as attachments.
+        const isInline = att.isInline === true;
+        return {
+          ID: att.id!,
+          FileName: att.name || normCid || 'inline-image',
+          ContentType: att.contentType || 'application/octet-stream',
+          SizeBytes: typeof att.size === 'number' ? att.size : 0,
+          IsInline: isInline,
+          ...(normCid ? { ContentID: normCid } : {}),
+        };
+      });
   }
 
   const listed = await driver.ListAttachments(
@@ -4775,14 +4856,19 @@ async function fetchOutlookAttachmentMetadataForMessage(
     return [];
   }
   return listed.Attachments
-    .filter((att) => Boolean(att.ID && att.Filename) && att.IsInline !== true)
-    .map((att) => ({
-      ID: att.ID,
-      FileName: att.Filename,
-      ContentType: att.ContentType || 'application/octet-stream',
-      SizeBytes: typeof att.Size === 'number' ? att.Size : 0,
-      IsInline: false,
-    }));
+    .filter((att) => Boolean(att.ID && (att.Filename || att.ContentID)))
+    .map((att) => {
+      const normCid = normalizeProviderContentId(att.ContentID);
+      const isInline = att.IsInline === true;
+      return {
+        ID: att.ID,
+        FileName: att.Filename || normCid || 'inline-image',
+        ContentType: att.ContentType || 'application/octet-stream',
+        SizeBytes: typeof att.Size === 'number' ? att.Size : 0,
+        IsInline: isInline,
+        ...(normCid ? { ContentID: normCid } : {}),
+      };
+    });
 }
 
 async function fetchOutlookMessageAttachmentsBatch(
@@ -4796,7 +4882,13 @@ async function fetchOutlookMessageAttachmentsBatch(
   for (const raw of messages) {
     const id = raw.ExternalSystemRecordID?.trim();
     if (!id) continue;
-    if (!sourceMetadataByMessageId.get(id)?.HasAttachments) continue;
+    const sourceMeta = sourceMetadataByMessageId.get(id);
+    // Graph sets hasAttachments=false for emails containing ONLY inline cid: images,
+    // so also inspect declared HTML bodies for cid: references.
+    const hasInlineCid = Boolean(
+      sourceMeta?.DeclaredBody?.Content && /cid:/i.test(sourceMeta.DeclaredBody.Content),
+    );
+    if (!sourceMeta?.HasAttachments && !hasInlineCid) continue;
     try {
       const attachments = await fetchOutlookAttachmentMetadataForMessage(driver, credentials, mailbox, id);
       if (attachments.length > 0) {
