@@ -30,7 +30,7 @@ const REPO_ROOT = path.resolve(__dirname, '../..');
 const { EntityInfo, RowLevelSecurityFilterInfo, SHARED_ANONYMOUS_USER_ID } = await import(
   pathToFileURL(path.join(REPO_ROOT, 'packages/MJCore/dist/index.js')).href
 );
-const { NormalizeUUID } = await import(
+const { NormalizeUUID, UUIDsEqual } = await import(
   pathToFileURL(path.join(REPO_ROOT, 'packages/MJGlobal/dist/index.js')).href
 );
 const {
@@ -43,7 +43,12 @@ const {
   pathToFileURL(path.join(REPO_ROOT, 'packages/CodeGenLib/dist/index.js')).href
 );
 
+const { ScreenRoleRowFilterText } = await import(
+  pathToFileURL(path.join(REPO_ROOT, 'packages/MJCoreEntitiesServer/dist/index.js')).href
+);
+
 const ANON_UPPER = SHARED_ANONYMOUS_USER_ID.toUpperCase();
+const RENDITION_FILTER_ID = 'FDD55674-8311-45E9-8826-08E6C6214249';
 const AGENT_CHANNEL_TYPE_ID = '09E7A069-DB29-4329-BB29-4DF8CB998D94';
 
 const RECORD_GRANT_NAMES = new Set([
@@ -310,6 +315,15 @@ function hydrateEntities(platform) {
   });
 }
 
+/** Runs the check that saving the filter runs, so a refused filter fails here and not in `mj sync push`. */
+function assertFilterCanBeSaved(name, sqlserverExpr, platformVariants) {
+  const texts = { sqlserver: sqlserverExpr, ...JSON.parse(platformVariants).FilterText };
+  for (const [platform, text] of Object.entries(texts)) {
+    const errors = ScreenRoleRowFilterText(text);
+    assert.equal(errors.length, 0, `'${name}' (${platform}) would be refused on save: ${errors.join('; ')}`);
+  }
+}
+
 function makeFilterRecord(id, name, description, sqlserverExpr, postgresExpr, platformVariantsOverride = null) {
   const platformVariants =
     platformVariantsOverride ??
@@ -317,6 +331,7 @@ function makeFilterRecord(id, name, description, sqlserverExpr, postgresExpr, pl
       FilterText: { postgresql: postgresExpr },
       _meta: { translatedBy: 'generator', sourceDialect: 'sqlserver', verified: true },
     });
+  assertFilterCanBeSaved(name, sqlserverExpr, platformVariants);
   return {
     fields: {
       Name: name,
@@ -535,11 +550,32 @@ export async function BuildSlice4CoreFilterOutputs() {
     makeArtifactSpec({ outerAlias: 'a', omitLegacyTargets: true })
   );
   const fileFilterOverrides = new Map(FILTER_REWRITES);
-  fileFilterOverrides.set('fdd55674-8311-45e9-8826-08e6c6214249', {
+  fileFilterOverrides.set(NormalizeUUID(RENDITION_FILTER_ID), {
     SqlServer: `(${anonOwnerGuardSs('RequestedByUserID')} OR EXISTS (SELECT 1 FROM [__mj].[ArtifactVersion] [av] INNER JOIN [__mj].[Artifact] [a] ON [a].[ID] = [av].[ArtifactID] WHERE ([av].[ID] = [SourceArtifactVersionID] OR [av].[ID] = [OutputArtifactVersionID]) AND (${artNoLegacyAliasRead.SqlServerFilterText})))`,
     Postgres: `(${anonOwnerGuardPg('RequestedByUserID')} OR EXISTS (SELECT 1 FROM "__mj"."ArtifactVersion" av INNER JOIN "__mj"."Artifact" a ON a."ID" = av."ArtifactID" WHERE (av."ID" = "SourceArtifactVersionID" OR av."ID" = "OutputArtifactVersionID") AND (${artNoLegacyAliasRead.PostgresFilterText})))`,
   });
   const fileLegacy = buildLegacy(FILE_EXCLUDES, fileFilterOverrides);
+
+  // "UI: Accessible Files" reaches a linked rendition's artifacts through FILE_TO_ARTIFACT_PATHS, so its own
+  // rendition entry only needs the requester. RENDITION_ROLE_GATE keeps the role test that entry applied.
+  const RENDITION_ID = idFor(ssIdByName, 'MJ: Artifact Renditions');
+  const RENDITION_ROLE_GATE = {
+    EntityID: RENDITION_ID,
+    PostgresEntityID: idFor(pgIdByName, 'MJ: Artifact Renditions'),
+    ReadRLSFilterID: RENDITION_FILTER_ID,
+  };
+  const renditionTarget = fileLegacy.find((t) => UUIDsEqual(t.EntityID, RENDITION_ID));
+  assert.deepEqual(
+    renditionTarget?.RoleFilters?.map((rf) => NormalizeUUID(rf.FilterID)),
+    [NormalizeUUID(RENDITION_FILTER_ID)],
+    "RENDITION_ROLE_GATE covers one read filter on 'MJ: Artifact Renditions'; its role permissions now use others"
+  );
+  const fileOwnFilterOverrides = new Map(fileFilterOverrides);
+  fileOwnFilterOverrides.set(NormalizeUUID(RENDITION_FILTER_ID), {
+    SqlServer: anonOwnerGuardSs('RequestedByUserID'),
+    Postgres: anonOwnerGuardPg('RequestedByUserID'),
+  });
+  const fileOwnLegacy = buildLegacy(FILE_EXCLUDES, fileOwnFilterOverrides);
 
   const FILE_LINK_SPEC = {
     FilterID: '4A10F2E1-6C11-4A10-9F11-111111110008',
@@ -556,6 +592,34 @@ export async function BuildSlice4CoreFilterOutputs() {
     LegacyRowFilterTargets: fileLegacy,
   };
 
+  const hop = (TableName, Alias, MatchColumn, NextColumns, filterEntityId) => ({
+    SchemaName: '__mj',
+    TableName,
+    Alias,
+    MatchColumn,
+    NextColumns,
+    ...(filterEntityId ? { FilterColumn: 'EntityID', FilterUUID: filterEntityId } : {}),
+  });
+  const RENDITION_VERSION_COLUMNS = ['SourceArtifactVersionID', 'OutputArtifactVersionID'];
+  const FILE_TO_ARTIFACT_PATHS = [
+    { Hops: [hop('ArtifactVersion', 'av_f', 'FileID', ['ArtifactID'])] },
+    { Hops: [hop('FileEntityRecordLink', 'ferl_f', 'FileID', ['RecordUUID'], ART_ID)] },
+    {
+      Hops: [
+        hop('ArtifactRendition', 'rn_f', 'FileID', RENDITION_VERSION_COLUMNS),
+        hop('ArtifactVersion', 'av_rn_f', 'ID', ['ArtifactID']),
+      ],
+    },
+    {
+      Hops: [
+        hop('FileEntityRecordLink', 'ferl_rn_f', 'FileID', ['RecordUUID'], RENDITION_ID),
+        hop('ArtifactRendition', 'rn_ferl_f', 'ID', RENDITION_VERSION_COLUMNS),
+        hop('ArtifactVersion', 'av_ferl_f', 'ID', ['ArtifactID']),
+      ],
+      RoleGate: RENDITION_ROLE_GATE,
+    },
+  ];
+
   const FILE_SPEC = {
     FilterID: '4A10F2E1-6C11-4A10-9F11-111111110009',
     FilterName: 'UI: Accessible Files',
@@ -569,7 +633,7 @@ export async function BuildSlice4CoreFilterOutputs() {
     TargetRecordIDColumn: 'RecordID',
     TargetRecordUUIDColumn: 'RecordUUID',
     ExcludeTargetEntityIDs: FILE_EXCLUDES,
-    LegacyRowFilterTargets: fileLegacy,
+    LegacyRowFilterTargets: fileOwnLegacy,
     ExtraAccessBranches: [
       {
         Kind: 'NestedAttachmentTarget',
@@ -578,64 +642,8 @@ export async function BuildSlice4CoreFilterOutputs() {
         TargetTable: 'Artifact',
         TargetAlias: 'a_f',
         TargetPKColumn: 'ID',
-        ViaSingleJoin: {
-          SchemaName: '__mj',
-          TableName: 'ArtifactVersion',
-          Alias: 'av_f',
-          OuterFKColumn: 'FileID',
-          TargetFKColumn: 'ArtifactID',
-        },
-        ViaTwoHopJoin: {
-          LeafSchema: '__mj',
-          LeafTable: 'ArtifactRendition',
-          LeafAlias: 'ar_src_f',
-          LeafOuterFKColumn: 'FileID',
-          LeafParentFKColumn: 'SourceArtifactVersionID',
-          ParentSchema: '__mj',
-          ParentTable: 'ArtifactVersion',
-          ParentAlias: 'av_rs_f',
-          ParentPKColumn: 'ID',
-          ParentTargetFKColumn: 'ArtifactID',
-        },
-        TargetSpec: makeArtifactSpec({ omitLegacyTargets: true }),
-      },
-      {
-        Kind: 'NestedAttachmentTarget',
-        OuterMatchColumn: 'ID',
-        TargetSchema: '__mj',
-        TargetTable: 'Artifact',
-        TargetAlias: 'a_ro_f',
-        TargetPKColumn: 'ID',
-        ViaTwoHopJoin: {
-          LeafSchema: '__mj',
-          LeafTable: 'ArtifactRendition',
-          LeafAlias: 'ar_out_f',
-          LeafOuterFKColumn: 'FileID',
-          LeafParentFKColumn: 'OutputArtifactVersionID',
-          ParentSchema: '__mj',
-          ParentTable: 'ArtifactVersion',
-          ParentAlias: 'av_ro_f',
-          ParentPKColumn: 'ID',
-          ParentTargetFKColumn: 'ArtifactID',
-        },
-        TargetSpec: makeArtifactSpec({ omitLegacyTargets: true }),
-      },
-      {
-        Kind: 'NestedAttachmentTarget',
-        OuterMatchColumn: 'ID',
-        TargetSchema: '__mj',
-        TargetTable: 'Artifact',
-        TargetAlias: 'a_fl',
-        TargetPKColumn: 'ID',
-        ViaSingleJoin: {
-          SchemaName: '__mj',
-          TableName: 'FileEntityRecordLink',
-          Alias: 'ferl_f',
-          OuterFKColumn: 'FileID',
-          TargetFKColumn: 'RecordUUID',
-          FilterColumn: 'EntityID',
-          FilterUUID: ART_ID,
-        },
+        // Every route from a file to an artifact, in one branch, so PostgreSQL writes the artifact rule once.
+        LinkPaths: FILE_TO_ARTIFACT_PATHS,
         TargetSpec: makeArtifactSpec({ omitLegacyTargets: true }),
       },
       {
@@ -958,7 +966,7 @@ export async function BuildSlice4CoreFilterOutputs() {
   // MJCollectionEntityServer, MJArtifactEntityServer, and CreateGuestShareLinkServerOperation.
   const artifactRenditionsFilters = [
     makeFilterRecord(
-      'FDD55674-8311-45E9-8826-08E6C6214249',
+      RENDITION_FILTER_ID,
       'UI: Accessible Artifact Renditions',
       'Allows UI users to read MJ: Artifact Renditions rows they requested or whose SourceArtifactVersionID or OutputArtifactVersionID belongs to an artifact accessible via owner (non-delegated), direct RecordAccessGrant, containment hierarchy, collection membership, or readable polymorphic delegate target.',
       `(${anonOwnerGuardSs('RequestedByUserID')} OR EXISTS (SELECT 1 FROM [__mj].[ArtifactVersion] [av] INNER JOIN [__mj].[Artifact] [a] ON [a].[ID] = [av].[ArtifactID] WHERE ([av].[ID] = [SourceArtifactVersionID] OR [av].[ID] = [OutputArtifactVersionID]) AND (${artAliasRead.SqlServerFilterText})))`,
