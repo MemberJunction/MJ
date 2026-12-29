@@ -282,23 +282,36 @@ describe('Redesigned Custom Views Modal (Master-Detail, Smart Filter, Type-Aware
     expect(saved[0]!.ID).toBeUndefined();
     expect(saved[0]!.Name).toBe('Board Escalations (Copy)');
 
-    // Reopen editing existing view -> footer Delete requires 2-step confirmation (Confirm LEFT, Cancel RIGHT)
+    // Reopen editing existing view -> unsaved rename should NOT mislead delete confirmation prompt
     modal.Open(existing);
+    const editName = host.querySelector<HTMLInputElement>('[data-testid="inbox-custom-view-name"]')!;
+    editName.value = 'Unsaved Renamed Draft';
+    editName.dispatchEvent(new Event('input'));
+
     const footerDel = host.querySelector<HTMLButtonElement>('[data-testid="inbox-custom-view-footer-delete"]');
     expect(footerDel).not.toBeNull();
     footerDel!.click();
     expect(deleted).toEqual([]);
+    expect(host.querySelector('[data-testid="inbox-custom-view-delete-confirm"]')?.textContent).toContain(
+      'Delete "Board Escalations"?',
+    );
     const confirmDel = host.querySelector<HTMLButtonElement>('[data-testid="inbox-custom-view-confirm-delete"]');
     const cancelDel = host.querySelector<HTMLButtonElement>('[data-testid="inbox-custom-view-cancel-delete"]');
     assertPrimaryBeforeSecondary(confirmDel, cancelDel, 'Custom Views Inline Delete Confirmation');
-    // Escape cancels delete confirmation without closing modal
+    // Escape cancels delete confirmation without closing modal and restores focus to delete trigger
     document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
     expect(modal.GetIsOpen()).toBe(true);
     expect(host.querySelector('[data-testid="inbox-custom-view-confirm-delete"]')).toBeNull();
-    // Click delete again and confirm -> actually deletes
+    expect(document.activeElement?.getAttribute('data-testid')).toBe('inbox-custom-view-footer-delete');
+    // Cancel button also restores focus to delete trigger
+    host.querySelector<HTMLButtonElement>('[data-testid="inbox-custom-view-footer-delete"]')!.click();
+    host.querySelector<HTMLButtonElement>('[data-testid="inbox-custom-view-cancel-delete"]')!.click();
+    expect(document.activeElement?.getAttribute('data-testid')).toBe('inbox-custom-view-footer-delete');
+    // Click delete again and confirm -> actually deletes and restores focus inside dialog (never <body>)
     host.querySelector<HTMLButtonElement>('[data-testid="inbox-custom-view-footer-delete"]')!.click();
     host.querySelector<HTMLButtonElement>('[data-testid="inbox-custom-view-confirm-delete"]')!.click();
     await vi.waitFor(() => expect(deleted).toEqual(['view-orig']));
+    expect(document.activeElement?.getAttribute('data-testid')).toBe('inbox-custom-view-name');
 
     modal.Destroy();
     host.remove();

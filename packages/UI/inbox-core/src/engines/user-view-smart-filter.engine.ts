@@ -267,8 +267,8 @@ const OPERATORS_BY_FIELD_KIND: Readonly<Record<InboxViewFilterFieldKind, Readonl
     { Value: 'lt', Label: 'less than' },
   ],
   date: [
-    { Value: 'gt', Label: 'on or after' },
-    { Value: 'lt', Label: 'before' },
+    { Value: 'gt', Label: 'on or after (UTC)' },
+    { Value: 'lt', Label: 'before (UTC)' },
   ],
 };
 

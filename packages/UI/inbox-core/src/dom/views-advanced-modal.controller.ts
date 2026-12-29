@@ -67,7 +67,7 @@ export class MJInboxUserViewsModalController {
   private focusTargetTestIdAfterRender: string | null = null;
   private resetEditorScrollAfterRender = false;
   private previouslyFocusedEl: HTMLElement | null = null;
-  private pendingDeleteView: { ID: string; Name: string } | null = null;
+  private pendingDeleteView: { ID: string; Name: string; ReturnFocusTestId: string } | null = null;
 
   private editingViewId: string | null = null;
   private editingViewCanEdit = true;
@@ -231,6 +231,7 @@ export class MJInboxUserViewsModalController {
           ke.preventDefault();
           ke.stopPropagation();
           if (this.pendingDeleteView) {
+            this.focusTargetTestIdAfterRender = this.pendingDeleteView.ReturnFocusTestId;
             this.pendingDeleteView = null;
             this.Render();
           } else {
@@ -506,7 +507,7 @@ export class MJInboxUserViewsModalController {
       );
       delBtn.classList.add('mj-inbox-views-quick-btn', 'mj-inbox-views-quick-btn-danger');
       this.listeners.Add(delBtn, 'click', () => {
-        this.requestDeleteConfirmation(view.ID, view.Name);
+        this.requestDeleteConfirmation(view.ID, view.Name, `inbox-custom-view-delete-${view.ID}`);
       });
       quickActions.appendChild(delBtn);
     }
@@ -1345,9 +1346,10 @@ export class MJInboxUserViewsModalController {
       trashIcon.setAttribute('aria-hidden', 'true');
       deleteBtn.append(trashIcon, doc.createTextNode('Delete View'));
       const deleteId = this.editingViewId;
-      const deleteName = this.draftName.trim() || 'this view';
+      const storedView = this.options.Views.find((v) => InboxIdsEqual(v.ID, deleteId));
+      const deleteName = storedView?.Name?.trim() || this.draftName.trim() || 'this view';
       this.listeners.Add(deleteBtn, 'click', () => {
-        this.requestDeleteConfirmation(deleteId, deleteName);
+        this.requestDeleteConfirmation(deleteId, deleteName, 'inbox-custom-view-footer-delete');
       });
       rightGroup.appendChild(deleteBtn);
       footer.appendChild(rightGroup);
@@ -1359,7 +1361,7 @@ export class MJInboxUserViewsModalController {
   private buildDeleteConfirmFooter(
     doc: Document,
     footer: HTMLElement,
-    target: { ID: string; Name: string },
+    target: { ID: string; Name: string; ReturnFocusTestId: string },
   ): HTMLElement {
     footer.dataset['testid'] = 'inbox-custom-view-delete-confirm';
     const actions = CreateEl(doc, 'div', 'mj-inbox-modal-actions');
@@ -1384,6 +1386,7 @@ export class MJInboxUserViewsModalController {
     );
     cancelBtn.disabled = this.isSaving;
     this.listeners.Add(cancelBtn, 'click', () => {
+      this.focusTargetTestIdAfterRender = target.ReturnFocusTestId;
       this.pendingDeleteView = null;
       this.Render();
     });
@@ -1400,9 +1403,13 @@ export class MJInboxUserViewsModalController {
     return footer;
   }
 
-  private requestDeleteConfirmation(viewId: string, viewName: string): void {
+  private requestDeleteConfirmation(
+    viewId: string,
+    viewName: string,
+    returnFocusTestId: string,
+  ): void {
     if (!this.options.OnDeleteUserView || this.isSaving) return;
-    this.pendingDeleteView = { ID: viewId, Name: viewName };
+    this.pendingDeleteView = { ID: viewId, Name: viewName, ReturnFocusTestId: returnFocusTestId };
     this.focusTargetTestIdAfterRender = 'inbox-custom-view-cancel-delete';
     this.Render();
   }
@@ -1717,6 +1724,9 @@ export class MJInboxUserViewsModalController {
         this.pendingDeleteView = null;
         if (InboxIdsEqual(this.editingViewId, userViewId)) {
           this.loadDraftFromView(null);
+          this.focusTargetTestIdAfterRender = 'inbox-custom-view-name';
+        } else {
+          this.focusTargetTestIdAfterRender = 'inbox-custom-view-new';
         }
       }
     } catch (err) {
