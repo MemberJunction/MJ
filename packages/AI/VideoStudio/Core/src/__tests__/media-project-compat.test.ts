@@ -1,0 +1,466 @@
+import { describe, expect, it } from 'vitest';
+import {
+  CanonicalMediaProjectJson,
+  GenerateOrderKeyBetween,
+  ParseMediaProjectContent,
+  ValidateMediaProjectSpec,
+  VerifyThemeWcagAA,
+  type MediaBrandKitCandidate,
+  type VideoMediaProjectSpec,
+} from '@memberjunction/artifacts-core';
+import {
+  BuildNeutralVideoStyleGuide,
+  MediaProjectSpecToVideoGenerationSpec,
+  ResolveVideoStudioBrandKitPolicy,
+  ValidateSlottedBeatModule,
+  VideoGenerationSpecToMediaProjectSpec,
+  type SlottedBeatModuleSpec,
+  type VideoGenerationSpec,
+} from '../index.js';
+
+function createIcfVideoGenerationSpec(): VideoGenerationSpec {
+  return {
+    SpecVersion: '1.0',
+    Status: 'Delivered',
+    Archetype: {
+      ArchetypeID: '11111111-1111-4111-8111-111111111111',
+      Name: 'KPI Briefing',
+    },
+    BrandKitID: '22222222-2222-4222-8222-222222222222',
+    CompanyID: '33333333-3333-4333-8333-333333333333',
+    Film: {
+      OneSentence: 'ICF municipal transit grants expanded ridership 18% across 14 partner cities in Q3.',
+      Audience: 'ICF Board members and civic program directors',
+      Purpose: 'Confirm Q4 corridor funding allocation',
+      DurationSeconds: 30,
+      Formats: ['16:9', '9:16'],
+      Language: 'en-US',
+    },
+    Assets: {
+      Approved: [
+        {
+          Key: 'icf-logo-primary',
+          Kind: 'Logo',
+          FileID: '44444444-4444-4444-8444-444444444444',
+          Source: 'ICF Brand Kit Primary Wordmark',
+          Provenance: 'BrandKit',
+          Usage: 'Opening slate and closing lockup',
+          MustUse: true,
+          StagedPath: 'assets/icf-logo.png',
+        },
+        {
+          Key: 'atrium-hero-still',
+          Kind: 'Image',
+          FileID: '55555555-5555-4555-8555-555555555555',
+          ArtifactVersionID: '66666666-6666-4666-8666-666666666666',
+          Source: 'Generated atmospheric civic transit plaza',
+          Provenance: 'Generated',
+          Usage: 'Background texture for opening beat',
+          MustUse: false,
+          Generation: {
+            ModelID: '77777777-7777-4777-8777-777777777777',
+            PromptRunID: '88888888-8888-4888-8888-888888888888',
+            Prompt: 'Sunlit European civic transit plaza at dawn, architectural editorial photography',
+            Seed: 2026,
+            ReferenceKeys: ['icf-logo-primary'],
+            Cost: 0.04,
+            C2PA: true,
+          },
+          StagedPath: 'assets/atrium.webp',
+        },
+      ],
+      Required: [
+        {
+          Key: 'icf-logo-primary',
+          Kind: 'Logo',
+          Description: 'Official ICF primary logo',
+          MustUse: true,
+          SatisfiedByAssetKey: 'icf-logo-primary',
+        },
+      ],
+      Generate: [
+        {
+          Key: 'atrium-hero-still',
+          Kind: 'Image',
+          Prompt: 'Sunlit European civic transit plaza at dawn',
+          Purpose: 'Editorial backdrop for hook',
+          Format: '16:9',
+          ReferenceKeys: ['icf-logo-primary'],
+          Status: 'Generated',
+        },
+      ],
+      NeverInvent: ['ICF logo', 'municipal grant figures'],
+    },
+    Style: {
+      Palette: [
+        { Name: 'background.primary', Value: '#0f172a', Usage: 'Primary dark editorial stage' },
+        { Name: 'text.primary', Value: '#f8fafc', Usage: 'Headline copy' },
+        { Name: 'accent.positive', Value: '#14b8a6', Usage: 'Positive ridership delta' },
+      ],
+      Typography: [
+        {
+          Role: 'Headline',
+          FontFamily: 'Inter',
+          Weight: 700,
+          SizeByFormat: { '16:9': '64px', '9:16': '52px' },
+          LineHeight: '1.1',
+        },
+      ],
+      Composition: 'Asymmetric left headline with right-aligned KPI card.',
+      Pacing: {
+        AvgSecondsBetweenChanges: 5,
+        HoldRules: 'Hold KPI counters at least 3 seconds.',
+        MinBeatDurationSeconds: 4,
+        MaxBeatDurationSeconds: 12,
+      },
+      MotionRules: [
+        {
+          ObjectClass: 'Headline',
+          Easing: 'cubic-bezier(0.22, 1, 0.36, 1)',
+          DurationMs: 420,
+          Notes: 'Clean upward fade without overshoot.',
+        },
+      ],
+      Keep: ['Editorial contrast >= 7:1'],
+      Avoid: ['Floating drop shadows'],
+      References: [],
+      Sound: {
+        SynthesizedMusic: { Mood: 'Calm', Bpm: 96, Key: 'C' },
+        Notes: 'Soft tick on KPI settle.',
+      },
+    },
+    Beats: [
+      {
+        Key: 'beat-1-hook',
+        Label: 'Hook',
+        StartSeconds: 0,
+        EndSeconds: 10,
+        EntryState: 'Logo reveal over dawn plaza',
+        ExitState: 'Headline locked top-left',
+        Purpose: 'Establish Q3 civic transit momentum',
+        OnScreenText: ['ICF Q3 Civic Transit Briefing'],
+        DataRefs: [],
+        AssetRefs: ['icf-logo-primary', 'atrium-hero-still'],
+        NarrationKey: 'line-1',
+        LayoutNotes: { '16:9': 'Wide editorial split', '9:16': 'Stacked top title' },
+      },
+      {
+        Key: 'beat-2-kpi',
+        Label: 'Proof',
+        StartSeconds: 10,
+        EndSeconds: 22,
+        EntryState: 'Headline shifts up',
+        ExitState: 'Ridership KPI card settled',
+        Purpose: 'Present audited ridership growth',
+        OnScreenText: ['Ridership Growth: {kpi.ridership.delta}'],
+        DataRefs: ['kpi.ridership.delta'],
+        AssetRefs: [],
+        NarrationKey: 'line-2',
+        LayoutNotes: { '16:9': 'Two-column metric card', '9:16': 'Centered hero metric' },
+      },
+      {
+        Key: 'beat-3-close',
+        Label: 'Close',
+        StartSeconds: 22,
+        EndSeconds: 30,
+        EntryState: 'Metric fades cleanly',
+        ExitState: 'ICF lockup and provenance card',
+        Purpose: 'Close with Q4 decision callout',
+        OnScreenText: ['Q4 Corridor Allocation — Claire Dubois, ICF'],
+        DataRefs: [],
+        AssetRefs: ['icf-logo-primary'],
+        NarrationKey: 'line-3',
+        LayoutNotes: { '16:9': 'Centered end card', '9:16': 'Vertical end card' },
+      },
+    ],
+    StateList: ['INTRO', 'KPI_REVEAL', 'CLOSE'],
+    DataBindings: [
+      {
+        Key: 'kpi.ridership.delta',
+        Source: {
+          Kind: 'Query',
+          QueryID: '99999999-9999-4999-8999-999999999999',
+          Parameters: { quarter: '2026-Q3' },
+        },
+        Shape: 'Delta',
+        Format: { Kind: 'Percent', Decimals: 1 },
+        Label: 'Quarterly Ridership Growth',
+      },
+      {
+        Key: 'table.cities.top',
+        Source: {
+          Kind: 'View',
+          EntityName: 'ICF: Partner Cities',
+          ExtraFilter: "Status='Active'",
+          Fields: ['CityName', 'RidershipDelta'],
+        },
+        Shape: 'Table',
+        Columns: [
+          { Header: 'City' },
+          { Header: 'Delta', Format: { Kind: 'Percent', Decimals: 1 } },
+        ],
+        Label: 'Top Partner Municipalities',
+      },
+    ],
+    DataSnapshot: {
+      FileID: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+      Inline: { 'kpi.ridership.delta': { Current: 18.4, Baseline: 15.6 } },
+      AsOf: '2026-10-01T00:00:00.000Z',
+      Sources: ['ICF Quarterly Transit Audit'],
+    },
+    Audio: {
+      Narration: {
+        Enabled: true,
+        VoiceID: 'voice-icf-claire',
+        Provider: 'ElevenLabs',
+        Script: [
+          {
+            Key: 'line-1',
+            BeatKey: 'beat-1-hook',
+            Text: 'Welcome to the ICF Q3 transit impact briefing.',
+            AudioFileID: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
+            StartSeconds: 0.3,
+            DurationSeconds: 8.8,
+            PauseBeforeSeconds: 0.3,
+            PauseAfterSeconds: 0.5,
+          },
+          {
+            Key: 'line-2',
+            BeatKey: 'beat-2-kpi',
+            Text: 'Across 14 partner municipalities, ridership grew 18.4 percent.',
+            AudioFileID: 'cccccccc-cccc-4ccc-8ccc-cccccccccccc',
+            StartSeconds: 10.2,
+            DurationSeconds: 10.6,
+            SpokenText: 'Across fourteen partner municipalities, ridership grew eighteen point four percent.',
+          },
+          {
+            Key: 'line-3',
+            BeatKey: 'beat-3-close',
+            Text: 'Review the full corridor allocation memo before Thursday.',
+            AudioFileID: 'dddddddd-dddd-4ddd-8ddd-dddddddddddd',
+            StartSeconds: 22.4,
+            DurationSeconds: 6.5,
+          },
+        ],
+      },
+      Music: {
+        Synthesized: { Mood: 'Calm', Bpm: 96, Key: 'C' },
+        BeatGrid: [0, 2.5, 5, 10, 22, 30],
+        GainDb: -16,
+      },
+      Cues: [
+        {
+          Key: 'cue-kpi-tick',
+          TimestampSeconds: 11.5,
+          Kind: 'Sfx',
+          Synth: 'Tick',
+          GainDb: -8,
+          BeatKey: 'beat-2-kpi',
+          Notes: 'Accent KPI settle',
+        },
+        {
+          Key: 'cue-close-swell',
+          TimestampSeconds: 28,
+          Kind: 'MusicSwell',
+          DurationSeconds: 2,
+          GainDb: 3,
+          BeatKey: 'beat-3-close',
+        },
+      ],
+      Captions: 'Sidecar',
+    },
+    Render: {
+      Renderer: 'HyperFrames',
+      RendererVersion: '1.4.2',
+      Fps: 30,
+      Seed: 202609,
+      Quality: 'standard',
+    },
+    Interaction: {
+      Mode: 'ApproveStoryboard',
+      MaxRepairRounds: 2,
+    },
+    Deliverables: {
+      Formats: ['16:9', '9:16'],
+      Poster: true,
+      ContactSheets: true,
+      Source: false,
+      Captions: true,
+    },
+    Review: {
+      Gates: [
+        {
+          Gate: 'G1',
+          Status: 'Passed',
+          EvidenceRefs: ['icf-logo-primary'],
+          Timestamp: '2026-10-01T10:00:00.000Z',
+        },
+      ],
+      Rounds: [],
+      HumanReviewNotes: 'Reviewed by Claire Dubois.',
+    },
+    Output: {
+      Videos: {
+        '16:9': {
+          Format: '16:9',
+          FileID: 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee',
+          MimeType: 'video/mp4',
+          Width: 1920,
+          Height: 1080,
+          DurationSeconds: 30,
+          FileSizeBytes: 8_420_000,
+        },
+      },
+      PosterFileID: 'ffffffff-ffff-4fff-8fff-ffffffffffff',
+      CaptionsFileID: '12121212-1212-4121-8121-121212121212',
+      RenderMetadata: {
+        Renderer: 'HyperFrames',
+        RendererVersion: '1.4.2',
+        Seed: 202609,
+        Fps: 30,
+        DurationByFormat: { '16:9': 30 },
+        RenderedAt: '2026-10-01T10:15:00.000Z',
+      },
+      CriticRounds: 1,
+    },
+  };
+}
+
+describe('VideoGenerationSpec 1.0 <-> MediaProjectSpec lossless bidirectional compat', () => {
+  it('round-trips a full VideoGenerationSpec 1.0 through MediaProjectSpec and Yjs with zero data loss', () => {
+    const original = createIcfVideoGenerationSpec();
+    const mediaSpec = VideoGenerationSpecToMediaProjectSpec(original, {
+      ProjectID: 'icf-q3-film',
+      Timestamp: '2026-10-01T10:20:00.000Z',
+    });
+
+    expect(mediaSpec.MediaKind).toBe('video');
+    expect(mediaSpec.SpecVersion).toBe('1.0');
+    expect(ValidateMediaProjectSpec(mediaSpec).Valid).toBe(true);
+
+    // Round-trip through canonical sorted-key JSON serialization & validation to prove full persistence fidelity
+    const canonicalJson = CanonicalMediaProjectJson(mediaSpec);
+    const parsed = ParseMediaProjectContent(canonicalJson) as VideoMediaProjectSpec | null;
+    expect(parsed).not.toBeNull();
+
+    const reconstructed = MediaProjectSpecToVideoGenerationSpec(parsed!);
+    expect(reconstructed).toEqual(original);
+  });
+
+  it('recomputes VideoBeat StartSeconds/EndSeconds cleanly after CRDT OrderKey reordering', () => {
+    const original = createIcfVideoGenerationSpec();
+    const mediaSpec = VideoGenerationSpecToMediaProjectSpec(original);
+
+    // Move beat-3-close (8s) before beat-1-hook (10s)
+    const hookOrder = mediaSpec.Video.BeatsById['beat-1-hook'].OrderKey;
+    mediaSpec.Video.BeatsById['beat-3-close'].OrderKey = GenerateOrderKeyBetween(null, hookOrder);
+
+    const reorderedVideo = MediaProjectSpecToVideoGenerationSpec(mediaSpec);
+    expect(reorderedVideo.Beats.map((b) => [b.Key, b.StartSeconds, b.EndSeconds])).toEqual([
+      ['beat-3-close', 0, 8],
+      ['beat-1-hook', 8, 18],
+      ['beat-2-kpi', 18, 30],
+    ]);
+  });
+
+  it('strips legacy prohibited collaborative blobs (WordTimings, InlineBase64, Output.Source HTML) while notifying caller', () => {
+    const legacy = createIcfVideoGenerationSpec();
+    legacy.Audio.Narration!.Script[0].WordTimings = [
+      { Word: 'Welcome', StartSeconds: 0.3, EndSeconds: 0.7 },
+    ];
+    legacy.Output!.Videos['16:9']!.InlineBase64 = 'AAAAIGZ0eXBpc29t';
+    legacy.Output!.Source = {
+      '16:9': {
+        Format: '16:9',
+        EntryFile: 'index.html',
+        Files: { 'index.html': '<!DOCTYPE html><html><body>legacy</body></html>' },
+        AssetKeys: ['icf-logo-primary'],
+      },
+    };
+
+    const stripped: string[] = [];
+    const converted = VideoGenerationSpecToMediaProjectSpec(legacy, {
+      OnStrippedProhibitedField: (path) => stripped.push(path),
+    });
+
+    expect(stripped).toEqual([
+      'Audio.Narration.Script[0].WordTimings',
+      'Output.Videos.16:9.InlineBase64',
+      'Output.Source',
+    ]);
+    expect(ValidateMediaProjectSpec(converted).Valid).toBe(true);
+  });
+});
+
+describe('Per-beat SlottedBeatModuleSpec and Video Studio Brand Kit Policy', () => {
+  it('validates per-beat slotted module schemas, types, ranges, enums, and rejects HTML/base64', () => {
+    const validModule: SlottedBeatModuleSpec = {
+      ModuleID: 'mod-beat-2-kpi',
+      BeatKey: 'beat-2-kpi',
+      Name: 'ICF KPI Split Card',
+      RuntimeHook: 'MJVideo.OnFrame',
+      TemplateKind: 'kpi-chart',
+      EntryFile: 'beats/beat-2-kpi.js',
+      SlotSchema: [
+        { Key: 'headline', Label: 'Headline', Type: 'text', Required: true, MaxLength: 60 },
+        { Key: 'metricBinding', Label: 'Metric', Type: 'data-binding', Required: true },
+        { Key: 'accentColor', Label: 'Accent Color', Type: 'color', DefaultValue: '#0f766e' },
+        { Key: 'holdSeconds', Label: 'Hold Seconds', Type: 'number', Min: 1, Max: 10 },
+        { Key: 'layoutVariant', Label: 'Layout', Type: 'enum', AllowedValues: ['split', 'centered'] },
+        { Key: 'showSourceBadge', Label: 'Show Source', Type: 'boolean' },
+      ],
+      SlotValues: {
+        headline: 'Q3 Ridership Growth',
+        metricBinding: 'kpi.ridership.delta',
+        holdSeconds: 4,
+        layoutVariant: 'split',
+        showSourceBadge: true,
+      },
+    };
+    expect(ValidateSlottedBeatModule(validModule)).toEqual([]);
+
+    const invalidModule: SlottedBeatModuleSpec = {
+      ...validModule,
+      SlotValues: {
+        headline: '<script>evil()</script>',
+        metricBinding: '',
+        accentColor: 'data:image/png;base64,AAAA',
+        holdSeconds: 42,
+        layoutVariant: 'diagonal',
+        showSourceBadge: 'yes' as unknown as boolean,
+      },
+    };
+    const errors = ValidateSlottedBeatModule(invalidModule);
+    expect(errors.length).toBeGreaterThanOrEqual(5);
+    expect(errors.some((e) => e.includes('raw HTML'))).toBe(true);
+    expect(errors.some((e) => e.includes('required'))).toBe(true);
+    expect(errors.some((e) => e.includes('base64'))).toBe(true);
+    expect(errors.some((e) => e.includes('exceeds Max'))).toBe(true);
+    expect(errors.some((e) => e.includes('AllowedValues'))).toBe(true);
+  });
+
+  it('re-uses ResolveMediaBrandKitPolicy for 0/1/N/pinned kits and builds WCAG AA neutral style guide', () => {
+    const kitA: MediaBrandKitCandidate = {
+      Status: 'Active',
+      BrandKit: { ID: '11111111-1111-4111-8111-111111111111', Name: 'ICF Primary' },
+    };
+    const kitB: MediaBrandKitCandidate = {
+      Status: 'Active',
+      BrandKit: { ID: '22222222-2222-4222-8222-222222222222', Name: 'ICF Summit' },
+    };
+
+    const fallback = ResolveVideoStudioBrandKitPolicy([]);
+    expect(fallback.Mode).toBe('neutral-fallback');
+    if (fallback.Mode === 'neutral-fallback') {
+      expect(VerifyThemeWcagAA(fallback.Theme).Passed).toBe(true);
+    }
+
+    expect(ResolveVideoStudioBrandKitPolicy([kitA]).Mode).toBe('auto-applied');
+    expect(ResolveVideoStudioBrandKitPolicy([kitA, kitB]).Mode).toBe('selection-required');
+    expect(ResolveVideoStudioBrandKitPolicy([kitA, kitB], kitB.BrandKit.ID).Mode).toBe('pinned');
+
+    const neutralGuide = BuildNeutralVideoStyleGuide();
+    expect(neutralGuide.Palette.length).toBeGreaterThanOrEqual(6);
+    expect(neutralGuide.Typography.some((t) => t.Role === 'Headline')).toBe(true);
+  });
+});

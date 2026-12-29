@@ -1,0 +1,298 @@
+import { describe, expect, it } from 'vitest';
+import * as Y from 'yjs';
+import {
+  AreMediaProjectContentsEqual,
+  CreateAudioMediaProjectSpec,
+  CreateImageMediaProjectSpec,
+  DeriveActiveBlockIdFromAgentLocation,
+  GenerateOrderKeyBetween,
+  GenerateOrderKeySequence,
+  HasYDocStructuredContent,
+  HydrateYDocFromRoomResetPayload,
+  MEDIA_YJS_MAP_NAMES,
+  MEDIA_YJS_MAX_BYTES,
+  ReadEffectiveContentFromYDoc,
+  ReadMediaProjectFromYDoc,
+  SerializeMediaProjectFromYDoc,
+  UpdateMediaNarrationLineTextInYDoc,
+  UpsertImageIterationInYDoc,
+  UpsertImageRegionAnnotationInYDoc,
+  UpsertImageVariantInYDoc,
+  UpsertMediaBeatInYDoc,
+  UpsertMediaNarrationLineMetaInYDoc,
+  ValidateMediaYDocState,
+  WriteMediaProjectToYDoc,
+  type AudioMediaProjectSpec,
+  type ImageMediaProjectSpec,
+} from '../../index.js';
+
+function makeAudioFixture(): AudioMediaProjectSpec {
+  const spec = CreateAudioMediaProjectSpec(
+    'icf-audio-crdt',
+    'ICF Climate Resilience Briefing',
+    {
+      Objective: 'Summarize regional adaptation milestones',
+      Audience: 'ICF Advisory Council',
+      FormatStyle: 'briefing',
+      Language: 'en-US',
+    },
+    { CreatedAt: '2026-10-05T10:00:00.000Z' },
+  );
+  const [b1, b2] = GenerateOrderKeySequence(2);
+  spec.Audio.SpeakersById['spk-1'] = {
+    SpeakerID: 'spk-1',
+    Name: 'Claire Dubois',
+    Provider: 'ElevenLabs',
+    VoiceID: 'voice-icf-claire',
+  };
+  spec.Audio.BeatsById['beat-1'] = { BeatID: 'beat-1', OrderKey: b1, Label: 'Intro', DurationTicks: 8_000 };
+  spec.Audio.BeatsById['beat-2'] = { BeatID: 'beat-2', OrderKey: b2, Label: 'Findings', DurationTicks: 14_000 };
+  const [l1, l2] = GenerateOrderKeySequence(2);
+  spec.Audio.NarrationLinesById['line-1'] = 'Good morning from ICF.';
+  spec.Audio.NarrationLinesById['line-2'] = 'Floodplain sensors expanded across twelve districts.';
+  spec.Audio.LineMetaById['line-1'] = { LineID: 'line-1', BeatID: 'beat-1', OrderKey: l1, DurationTicks: 6_000 };
+  spec.Audio.LineMetaById['line-2'] = { LineID: 'line-2', BeatID: 'beat-2', OrderKey: l2, DurationTicks: 12_000 };
+  return spec;
+}
+
+function makeImageFixture(): ImageMediaProjectSpec {
+  const spec = CreateImageMediaProjectSpec(
+    'icf-image-crdt',
+    'ICF Summit Stage Visual',
+    {
+      Objective: 'Hero visual for annual forum stage',
+      Audience: 'ICF Summit attendees',
+      Subject: 'Minimalist architectural pavilion at sunrise',
+      StylePreset: 'editorial',
+      AspectRatio: '16:9',
+      OutputFormat: 'png',
+    },
+    { CreatedAt: '2026-10-05T11:00:00.000Z' },
+  );
+  spec.Image.IterationsById['iter-1'] = {
+    IterationID: 'iter-1',
+    OrderKey: GenerateOrderKeyBetween(),
+    ParentIterationID: null,
+    Prompt: 'Minimalist limestone pavilion with dawn light',
+    EditMode: 'generate',
+    CreatedAt: '2026-10-05T11:01:00.000Z',
+  };
+  spec.Image.VariantsById['var-1'] = {
+    VariantID: 'var-1',
+    IterationID: 'iter-1',
+    RenditionID: '11111111-1111-4111-8111-111111111111',
+    FileID: '22222222-2222-4222-8222-222222222222',
+    Width: 1920,
+    Height: 1080,
+    Format: 'png',
+    IsSelected: false,
+    IsPublished: false,
+  };
+  return spec;
+}
+
+describe('media-yjs-codec (Pure L0 Yjs CRDT)', () => {
+  it('converges two-client concurrent Y.Text narration edits, beat mutations, and zero-copy beat reassignments', () => {
+    const baseSpec = makeAudioFixture();
+    const docA = new Y.Doc();
+    const docB = new Y.Doc();
+
+    expect(WriteMediaProjectToYDoc(docA, baseSpec)).toBe(true);
+    Y.applyUpdate(docB, Y.encodeStateAsUpdate(docA));
+
+    // Verify narrationLinesById stores real Y.Text instances
+    expect(docA.getMap(MEDIA_YJS_MAP_NAMES.NarrationLinesById).get('line-1')).toBeInstanceOf(Y.Text);
+
+    const svA = Y.encodeStateVector(docA);
+    const svB = Y.encodeStateVector(docB);
+
+    // Client A edits prefix of line-1 Y.Text AND adds beat-3
+    UpdateMediaNarrationLineTextInYDoc(docA, 'line-1', 'Claire Dubois: Good morning from ICF.');
+    const b3Key = GenerateOrderKeyBetween(baseSpec.Audio.BeatsById['beat-2'].OrderKey, null);
+    UpsertMediaBeatInYDoc(docA, { BeatID: 'beat-3', OrderKey: b3Key, Label: 'Closing', DurationTicks: 9_000 });
+
+    // Client B concurrently appends to the SAME line-1 Y.Text AND reassigns line-2 to beat-1
+    UpdateMediaNarrationLineTextInYDoc(docB, 'line-1', 'Good morning from ICF — Q3 edition.');
+    UpsertMediaNarrationLineMetaInYDoc(docB, {
+      ...baseSpec.Audio.LineMetaById['line-2'],
+      BeatID: 'beat-1',
+      OrderKey: GenerateOrderKeyBetween(baseSpec.Audio.LineMetaById['line-1'].OrderKey, null),
+    });
+
+    const deltaA = Y.encodeStateAsUpdate(docA, svB);
+    const deltaB = Y.encodeStateAsUpdate(docB, svA);
+    Y.applyUpdate(docA, deltaB);
+    Y.applyUpdate(docB, deltaA);
+
+    const readA = ReadMediaProjectFromYDoc(docA);
+    const readB = ReadMediaProjectFromYDoc(docB);
+    expect(readA).not.toBeNull();
+    expect(readB).not.toBeNull();
+    expect(readA).toEqual(readB);
+
+    // Both concurrent Y.Text edits merged on line-1, beat-3 survived, and line-2 moved to beat-1
+    if (readA?.MediaKind === 'audio') {
+      expect(readA.Audio.NarrationLinesById['line-1']).toBe('Claire Dubois: Good morning from ICF — Q3 edition.');
+      expect(readA.Audio.BeatsById['beat-3'].Label).toBe('Closing');
+      expect(readA.Audio.LineMetaById['line-2'].BeatID).toBe('beat-1');
+    }
+    expect(ValidateMediaYDocState(docA).Valid).toBe(true);
+    expect(ValidateMediaYDocState(docB).Valid).toBe(true);
+
+    docA.destroy();
+    docB.destroy();
+  });
+
+  it('converges two-client concurrent Image Production iteration, variant, and region annotation edits', () => {
+    const baseSpec = makeImageFixture();
+    const docA = new Y.Doc();
+    const docB = new Y.Doc();
+    expect(WriteMediaProjectToYDoc(docA, baseSpec)).toBe(true);
+    Y.applyUpdate(docB, Y.encodeStateAsUpdate(docA));
+
+    const svA = Y.encodeStateVector(docA);
+    const svB = Y.encodeStateVector(docB);
+
+    // Client A adds iter-2 + region annotation A
+    UpsertImageIterationInYDoc(docA, {
+      IterationID: 'iter-2',
+      OrderKey: GenerateOrderKeyBetween(baseSpec.Image.IterationsById['iter-1'].OrderKey, null),
+      ParentIterationID: 'iter-1',
+      Prompt: 'Increase contrast on stone steps',
+      EditMode: 'variation',
+      SourceVariantID: 'var-1',
+      CreatedAt: '2026-10-05T11:05:00.000Z',
+    });
+    UpsertImageRegionAnnotationInYDoc(docA, {
+      AnnotationID: 'ann-a',
+      VariantID: 'var-1',
+      X: 0.2,
+      Y: 0.3,
+      Label: 'Columns',
+    });
+
+    // Client B concurrently marks var-1 selected + adds var-2 + region annotation B
+    UpsertImageVariantInYDoc(docB, { ...baseSpec.Image.VariantsById['var-1'], IsSelected: true });
+    UpsertImageVariantInYDoc(docB, {
+      VariantID: 'var-2',
+      IterationID: 'iter-1',
+      RenditionID: '33333333-3333-4333-8333-333333333333',
+      FileID: '44444444-4444-4444-8444-444444444444',
+      Width: 1920,
+      Height: 1080,
+      Format: 'png',
+      IsSelected: false,
+      IsPublished: false,
+    });
+    UpsertImageRegionAnnotationInYDoc(docB, {
+      AnnotationID: 'ann-b',
+      VariantID: 'var-1',
+      X: 0.7,
+      Y: 0.8,
+      Width: 0.2,
+      Height: 0.15,
+      Label: 'Logo Space',
+    });
+
+    Y.applyUpdate(docA, Y.encodeStateAsUpdate(docB, svA));
+    Y.applyUpdate(docB, Y.encodeStateAsUpdate(docA, svB));
+
+    const mergedA = ReadMediaProjectFromYDoc(docA);
+    const mergedB = ReadMediaProjectFromYDoc(docB);
+    expect(mergedA).toEqual(mergedB);
+    if (mergedA?.MediaKind === 'image') {
+      expect(Object.keys(mergedA.Image.IterationsById).sort()).toEqual(['iter-1', 'iter-2']);
+      expect(Object.keys(mergedA.Image.VariantsById).sort()).toEqual(['var-1', 'var-2']);
+      expect(mergedA.Image.VariantsById['var-1'].IsSelected).toBe(true);
+      expect(Object.keys(mergedA.Image.RegionAnnotations).sort()).toEqual(['ann-a', 'ann-b']);
+    }
+    expect(ValidateMediaYDocState(docA).Valid).toBe(true);
+
+    docA.destroy();
+    docB.destroy();
+  });
+
+  it('enforces the 512 KiB cap and rejects binary Uint8Array, base64 URIs, legacy Y.Text, and cross-domain maps', () => {
+    const baseSpec = makeImageFixture();
+    const doc = new Y.Doc();
+    expect(WriteMediaProjectToYDoc(doc, baseSpec)).toBe(true);
+    expect(ValidateMediaYDocState(doc).Valid).toBe(true);
+
+    // 1. Rejects WriteMediaProjectToYDoc with base64 URI without mutating existing doc
+    const badSpec = structuredClone(baseSpec);
+    badSpec.Image.VariantsById['var-1'].ReviewNotes = 'data:image/webp;base64,UklGRh4AAABXRUJQ';
+    expect(WriteMediaProjectToYDoc(doc, badSpec)).toBe(false);
+    expect(ValidateMediaYDocState(doc).Valid).toBe(true);
+
+    // 2. Rejects raw Uint8Array smuggled into variantsById
+    const binDoc = new Y.Doc();
+    Y.applyUpdate(binDoc, Y.encodeStateAsUpdate(doc));
+    binDoc.getMap<unknown>(MEDIA_YJS_MAP_NAMES.VariantsById).set('rogue-bin', new Uint8Array([137, 80, 78, 71]));
+    const binCheck = ValidateMediaYDocState(binDoc);
+    expect(binCheck.Valid).toBe(false);
+    expect(binCheck.Errors.some((e) => e.includes('binary or non-string'))).toBe(true);
+    binDoc.destroy();
+
+    // 3. Rejects base64 smuggled into suggestions map
+    const sugDoc = new Y.Doc();
+    Y.applyUpdate(sugDoc, Y.encodeStateAsUpdate(doc));
+    sugDoc.getMap<string>(MEDIA_YJS_MAP_NAMES.Suggestions).set('s-1', '{"ProposedValue":"data:image/png;base64,AAAA"}');
+    expect(ValidateMediaYDocState(sugDoc).Valid).toBe(false);
+    sugDoc.destroy();
+
+    // 4. Rejects legacy Y.Text('content')
+    const legacyTextDoc = new Y.Doc();
+    Y.applyUpdate(legacyTextDoc, Y.encodeStateAsUpdate(doc));
+    legacyTextDoc.getText('content').insert(0, 'unexpected legacy text');
+    expect(ValidateMediaYDocState(legacyTextDoc).Valid).toBe(false);
+    legacyTextDoc.destroy();
+
+    // 5. Rejects > 512 KiB Yjs state
+    const hugeDoc = new Y.Doc();
+    Y.applyUpdate(hugeDoc, Y.encodeStateAsUpdate(doc));
+    hugeDoc.getMap<string>(MEDIA_YJS_MAP_NAMES.IterationsById).set(
+      'iter-huge',
+      JSON.stringify({
+        IterationID: 'iter-huge',
+        OrderKey: 'z',
+        Prompt: 'X'.repeat(MEDIA_YJS_MAX_BYTES + 1024),
+        EditMode: 'generate',
+        CreatedAt: '2026-10-05T12:00:00.000Z',
+      }),
+    );
+    const hugeCheck = ValidateMediaYDocState(hugeDoc);
+    expect(hugeCheck.Valid).toBe(false);
+    expect(hugeCheck.StateByteLength).toBeGreaterThan(MEDIA_YJS_MAX_BYTES);
+    expect(hugeCheck.Errors.some((e) => e.includes('512 KiB'))).toBe(true);
+    hugeDoc.destroy();
+
+    doc.destroy();
+  });
+
+  it('integrates with yjs-crdt-codec helpers (HasYDocStructuredContent, ReadEffectiveContentFromYDoc, HydrateYDocFromRoomResetPayload)', () => {
+    const spec = makeAudioFixture();
+    const doc = new Y.Doc();
+    expect(WriteMediaProjectToYDoc(doc, spec)).toBe(true);
+    expect(HasYDocStructuredContent(doc)).toBe(true);
+
+    const serialized = SerializeMediaProjectFromYDoc(doc);
+    expect(serialized).not.toBeNull();
+    expect(ReadEffectiveContentFromYDoc(doc, true)).toBe(serialized);
+    expect(AreMediaProjectContentsEqual(serialized!, JSON.stringify(spec))).toBe(true);
+
+    const resetDoc = new Y.Doc();
+    expect(HydrateYDocFromRoomResetPayload(resetDoc, serialized!)).toBe(true);
+    expect(resetDoc.getText('content').length).toBe(0);
+    expect(ReadMediaProjectFromYDoc(resetDoc)).toEqual(spec);
+
+    expect(
+      DeriveActiveBlockIdFromAgentLocation({ Domain: 'media', BeatID: 'beat-2', LineID: 'line-2' }),
+    ).toBe('line-2');
+    expect(
+      DeriveActiveBlockIdFromAgentLocation({ Domain: 'media', VariantID: 'var-1' }),
+    ).toBe('var-1');
+
+    doc.destroy();
+    resetDoc.destroy();
+  });
+});
