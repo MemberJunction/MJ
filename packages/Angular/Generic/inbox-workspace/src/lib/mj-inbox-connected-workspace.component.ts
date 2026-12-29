@@ -16,13 +16,16 @@ import { UserInfoEngine } from '@memberjunction/core-entities';
 import { MJEventType, MJGlobal, UUIDMap, UUIDSet, UUIDsEqual } from '@memberjunction/global';
 import { BaseAngularComponent } from '@memberjunction/ng-base-types';
 import {
+  AfterBulkThreadActionEventArgs,
   ApplyInboxMentionFeedback,
   ApplyLayoutPrefsToInboxUserSettings,
   ApplyThreadMutationToViewCounts,
+  BeforeBulkThreadActionEventArgs,
   ComputeInboxThreadListFingerprint,
   CreateFailClosedGovernancePolicy,
   DEFAULT_INBOX_USER_SETTINGS,
   INBOX_USER_SETTINGS_KEY,
+  InboxMultiSelectChangedEventArgs,
   InboxRecordKeysEqual,
   InboxUserSettingsToLayoutPrefs,
   InboxViewStateChangedEventArgs,
@@ -102,6 +105,9 @@ import {
       (OpenConnectedAccountsRequested)="OpenConnectedAccountsRequested.emit($event)"
       (ConnectAccountRequested)="OpenConnectAccountDialog()"
       (ViewStateChanged)="OnWorkspaceViewStateChanged($event)"
+      (MultiSelectChanged)="MultiSelectChanged.emit($event)"
+      (BeforeBulkThreadAction)="BeforeBulkThreadAction.emit($event)"
+      (AfterBulkThreadAction)="AfterBulkThreadAction.emit($event)"
     />
     <mj-connect-account-dialog
       [Visible]="ConnectAccountDialogVisible"
@@ -243,6 +249,9 @@ export class MJInboxConnectedWorkspaceComponent
   @Output() public readonly OpenConnectedAccountsRequested =
     new EventEmitter<OpenConnectedAccountsRequestedEventArgs>();
   @Output() public readonly ViewStateChanged = new EventEmitter<InboxViewStateChangedEventArgs>();
+  @Output() public readonly MultiSelectChanged = new EventEmitter<InboxMultiSelectChangedEventArgs>();
+  @Output() public readonly BeforeBulkThreadAction = new EventEmitter<BeforeBulkThreadActionEventArgs>();
+  @Output() public readonly AfterBulkThreadAction = new EventEmitter<AfterBulkThreadActionEventArgs>();
   @Output() public readonly WorkspaceLoaded = new EventEmitter<InboxWorkspaceData>();
   @Output() public readonly Notification = new EventEmitter<InboxWorkspaceNotificationEvent>();
 
@@ -1007,6 +1016,14 @@ export class MJInboxConnectedWorkspaceComponent
 
   public OpenSearchModal(): void {
     this.workspaceComp?.OpenSearchModal();
+  }
+
+  public GetMultiSelectedThreadIDs(): ReadonlyArray<string> {
+    return this.workspaceComp?.GetMultiSelectedThreadIDs() ?? [];
+  }
+
+  public ClearMultiSelection(): void {
+    this.workspaceComp?.ClearMultiSelection();
   }
 
   public OnWorkspaceViewStateChanged(args: InboxViewStateChangedEventArgs): void {
