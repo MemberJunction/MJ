@@ -21,8 +21,10 @@ import {
     ExecuteProposeSuggestionTool,
     ExecuteReviewSuggestionTool,
     GetSharedCommentAndSuggestionToolDefinitions,
+    ParseSuggestionAnchor,
     type ArtifactSuggestionRecord,
 } from './artifact-comment-suggestion-helper';
+import { ValidateDiagramOperationCards } from './diagram-edit-tools';
 
 export const DIAGRAM_COMMENT_TOOL_NAMES: ReadonlySet<string> = new Set([
     'list_comments',
@@ -144,7 +146,16 @@ export async function ExecuteDiagramReviewTool(
             applyAcceptedSuggestion: async (record) => {
                 const ops = parseDiagramOperationsFromSuggestion(record);
                 if (ops && ops.length > 0) {
-                    const applied = ApplyDiagramOperations(doc, ops, {
+                    let validatedOps: DiagramOperation[];
+                    try {
+                        validatedOps = await ValidateDiagramOperationCards(ops, context);
+                    } catch (err) {
+                        return {
+                            ok: false,
+                            errorMessage: err instanceof Error ? err.message : 'Diagram suggestion contains an invalid or unauthorized card.',
+                        };
+                    }
+                    const applied = ApplyDiagramOperations(doc, validatedOps, {
                         ExpectedRevision: currentRevisionHash,
                         CanEdit: context?.isEditor ?? true,
                     });
@@ -157,9 +168,9 @@ export async function ExecuteDiagramReviewTool(
                         revisionHash: applied.Revision,
                     };
                 }
-                const anchorObj = record.Anchor;
-                const elementKind = typeof anchorObj.elementKind === 'string' ? anchorObj.elementKind : '';
-                const elementId = typeof anchorObj.elementId === 'string' ? anchorObj.elementId : '';
+                const parsedAnchor = ParseSuggestionAnchor(record.Anchor, 'diagram');
+                const elementKind = (parsedAnchor.ElementKind ?? '').trim().toLowerCase();
+                const elementId = (parsedAnchor.ElementId ?? '').trim();
                 if (elementId && (elementKind === 'node' || elementKind === 'annotation' || elementKind === 'group' || elementKind === 'edge')) {
                     const op: DiagramOperation =
                         elementKind === 'node'

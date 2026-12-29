@@ -1,14 +1,20 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { IMetadataProvider, UserInfo } from '@memberjunction/core';
-import { ArtifactMetadataEngine, type MJArtifactTypeEntity } from '@memberjunction/core-entities';
+import {
+    ArtifactMetadataEngine,
+    ArtifactPermissionEngine,
+    ConversationEngine,
+    type MJArtifactTypeEntity,
+} from '@memberjunction/core-entities';
 import { CreateWorkflowDraft } from '@memberjunction/workflow-studio-core';
 import { GovernedArtifactService } from '../GovernedArtifactService';
 import { ArtifactToolManager } from '../ArtifactToolManager';
-import { AGENT_MANAGER_METADATA_ID } from '../artifact-tools/workflow-visual-tools';
+import { AGENT_MANAGER_METADATA_ID, type WorkflowDraftWithVisuals } from '../artifact-tools/workflow-visual-tools';
 import { DiagramToolLibrary } from '../artifact-tools/DiagramToolLibrary';
 import { WorkflowToolLibrary } from '../artifact-tools/WorkflowToolLibrary';
+import { DIAGRAM_SCHEMA_VERSION, NormalizeDiagramDocument, SerializeDiagramJson } from '@memberjunction/diagram-core';
 
 // Ensure ClassFactory decorators run
 void DiagramToolLibrary;
@@ -40,6 +46,7 @@ describe('Atomic Opt-In Parent Inheritance & Metadata Switch (§4.3, PR1-S38)', 
 
     afterEach(() => {
         setArtifactTypes([]);
+        vi.restoreAllMocks();
     });
 
     it('ships atomic Diagram (ParentID=JSON) and Workflow (ParentID=Diagram) metadata in .artifact-types.json', () => {
@@ -236,5 +243,207 @@ describe('Atomic Opt-In Parent Inheritance & Metadata Switch (§4.3, PR1-S38)', 
             input: { ExpectedRevision: 0, StepID: 'intake', Position: { X: 120, Y: 160 } },
         });
         expect(allowedVisual.result.success, allowedVisual.result.errorMessage).toBe(true);
+    });
+
+    it('verifies trusted AgentID via MJ: AI Agent Runs on GovernedArtifactService Workflow routes and refuses missing/wrong IDs (F-4)', async () => {
+        const gas = GovernedArtifactService.Instance;
+        const wfArtifactId = '77777777-7777-4777-8777-777777777777';
+        const managerRunId = '88888888-8888-4888-8888-888888888888';
+        const spoofedRunId = '99999999-9999-4999-8999-999999999999';
+        const draft = CreateWorkflowDraft({ Name: 'ICF Sponsorship Flow' });
+        draft.StepsByID['qualify'] = { Name: 'Qualification', StepType: 'Human', StartingStep: true };
+        const draftJson = JSON.stringify(draft);
+
+        vi.spyOn(ArtifactPermissionEngine.Instance, 'ResolvePermissions').mockResolvedValue({
+            CanRead: true,
+            CanEdit: true,
+            CanShare: false,
+            CanDelete: false,
+            IsOwner: true,
+        });
+
+        let savedContent = '';
+        const makeMockProvider = (runAgentMap: Record<string, string>): IMetadataProvider =>
+            ({
+                RunView: vi.fn(async (params: { EntityName: string; ExtraFilter?: string }) => {
+                    if (params.EntityName === 'MJ: Artifacts') {
+                        return {
+                            Success: true,
+                            Results: [{ ID: wfArtifactId, Name: 'ICF Sponsorship Flow', TypeID: WORKFLOW_ID, Type: 'Workflow', UserID: 'u-1' }],
+                        };
+                    }
+                    if (params.EntityName === 'MJ: Artifact Versions') {
+                        return {
+                            Success: true,
+                            Results: [{ ID: 'v-1', VersionNumber: 1, ContentMode: 'Text', Content: draftJson, Configuration: null }],
+                        };
+                    }
+                    if (params.EntityName === 'MJ: AI Agent Runs') {
+                        const matched = Object.entries(runAgentMap).find(([runId]) => params.ExtraFilter?.includes(runId));
+                        return {
+                            Success: true,
+                            Results: matched ? [{ ID: matched[0], AgentID: matched[1] }] : [],
+                        };
+                    }
+                    return { Success: true, Results: [] };
+                }),
+                GetEntityObject: vi.fn(async () => ({
+                    ID: 'v-2',
+                    NewRecord: vi.fn(),
+                    Save: vi.fn(async function (this: { Content?: string }) {
+                        savedContent = this.Content ?? '';
+                        return true;
+                    }),
+                    Delete: vi.fn().mockResolvedValue(true),
+                })),
+            }) as unknown as IMetadataProvider;
+
+        const claire = { ID: 'u-1', Name: 'Claire Dubois' } as UserInfo;
+        const provider = makeMockProvider({
+            [managerRunId]: AGENT_MANAGER_METADATA_ID,
+            [spoofedRunId]: '12345678-1234-4123-8123-1234567890ab',
+        });
+
+        // Missing both agentId and agentRunId -> refused even when agentName is 'Agent Manager'
+        const missingId = await gas.MutateGovernedArtifact({
+            provider,
+            contextUser: claire,
+            artifactId: wfArtifactId,
+            tool: 'set_visual_geometry',
+            input: { ExpectedRevision: 0, StepID: 'qualify', Position: { X: 160, Y: 120 } },
+            agentName: 'Agent Manager',
+        });
+        expect(missingId.success).toBe(false);
+        expect(missingId.errorMessage).toMatch(/Agent Manager agent ID/i);
+
+        // Spoofed run whose AgentID is NOT Agent Manager -> refused
+        const wrongRunAgent = await gas.MutateGovernedArtifact({
+            provider,
+            contextUser: claire,
+            artifactId: wfArtifactId,
+            tool: 'set_visual_geometry',
+            input: { ExpectedRevision: 0, StepID: 'qualify', Position: { X: 160, Y: 120 } },
+            agentName: 'Agent Manager',
+            agentRunId: spoofedRunId,
+        });
+        expect(wrongRunAgent.success).toBe(false);
+        expect(wrongRunAgent.errorMessage).toMatch(/Agent Manager agent ID/i);
+
+        // Trusted run bound to Agent Manager metadata ID (the governed Action route) -> succeeds
+        const trustedRun = await gas.MutateGovernedArtifact({
+            provider,
+            contextUser: claire,
+            artifactId: wfArtifactId,
+            tool: 'set_visual_geometry',
+            input: { ExpectedRevision: 0, StepID: 'qualify', Position: { X: 160, Y: 120 } },
+            agentName: 'Agent Manager',
+            agentRunId: managerRunId,
+        });
+        expect(trustedRun.success, trustedRun.errorMessage).toBe(true);
+        const savedDraft = JSON.parse(savedContent) as WorkflowDraftWithVisuals;
+        expect(savedDraft.VisualNodesByID?.qualify?.Position).toEqual({ X: 160, Y: 120 });
+    });
+
+    it('allows read-only users with thread rights to add and reply to comments via MutateGovernedArtifact while refusing edits and Inspect writes (F-13)', async () => {
+        const gas = GovernedArtifactService.Instance;
+        const diagArtifactId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+        const threadId = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+        const diagramJson = SerializeDiagramJson(
+            NormalizeDiagramDocument({
+                SchemaVersion: DIAGRAM_SCHEMA_VERSION,
+                ID: 'icf-review-doc',
+                Title: 'ICF Judging Notes',
+                Direction: 'vertical',
+                DefaultRouting: 'orthogonal',
+                Pages: [{ ID: 'page-1', Name: 'Main', Order: 0 }],
+                Layers: [{ ID: 'layer-1', PageID: 'page-1', Name: 'Default', Order: 0, Visible: true, Locked: false }],
+                Nodes: [{ ID: 'n1', Kind: 'process', Label: 'Intake', Position: { X: 40, Y: 40 }, Size: { Width: 160, Height: 60 }, Ports: [], PageID: 'page-1', LayerID: 'layer-1' }],
+                Edges: [],
+                Groups: [],
+                Annotations: [],
+            }),
+            false,
+        );
+
+        vi.spyOn(ArtifactPermissionEngine.Instance, 'ResolvePermissions').mockResolvedValue({
+            CanRead: true,
+            CanEdit: false,
+            CanShare: false,
+            CanDelete: false,
+            IsOwner: false,
+        });
+        vi.spyOn(ConversationEngine.Instance, 'CreateAnchoredConversation').mockResolvedValue({
+            Conversation: { ID: threadId } as never,
+            InitialDetail: { ID: 'cccccccc-cccc-4ccc-8ccc-cccccccccccc' } as never,
+        });
+        vi.spyOn(ConversationEngine.Instance, 'LoadAnchoredConversations').mockResolvedValue([
+            { ID: threadId, UserID: 'reader-1', IsResolved: false } as never,
+        ]);
+
+        const readerProvider = {
+            EntityByName: vi.fn((name: string) => (name === 'MJ: Artifacts' ? { ID: 'ent-artifacts' } : undefined)),
+            RunView: vi.fn(async (params: { EntityName: string }) => {
+                if (params.EntityName === 'MJ: Artifacts') {
+                    return {
+                        Success: true,
+                        Results: [{ ID: diagArtifactId, Name: 'ICF Judging Notes', TypeID: DIAGRAM_ID, Type: 'Diagram', UserID: 'owner-1' }],
+                    };
+                }
+                if (params.EntityName === 'MJ: Artifact Versions') {
+                    return {
+                        Success: true,
+                        Results: [{ ID: 'v-1', VersionNumber: 1, ContentMode: 'Text', Content: diagramJson, Configuration: null }],
+                    };
+                }
+                return { Success: true, Results: [] };
+            }),
+            GetEntityObject: vi.fn(async () => ({
+                ID: 'dddddddd-dddd-4ddd-8ddd-dddddddddddd',
+                NewRecord: vi.fn(),
+                Save: vi.fn().mockResolvedValue(true),
+            })),
+        } as unknown as IMetadataProvider;
+
+        const readerUser = { ID: 'reader-1', Name: 'ICF Reviewer' } as UserInfo;
+
+        // Inspect refuses Mutates=true add_comment
+        const inspectBlocked = await gas.InspectGovernedArtifact({
+            provider: readerProvider,
+            contextUser: readerUser,
+            artifactId: diagArtifactId,
+            tool: 'add_comment',
+            input: { anchor: { domain: 'diagram', pageId: 'page-1', elementKind: 'node', elementId: 'n1' }, body: 'Review note' },
+        });
+        expect(inspectBlocked.success).toBe(false);
+
+        // Mutate authorizes add_comment and reply_comment via typed Permission='comment' for CanRead user
+        const addRes = await gas.MutateGovernedArtifact({
+            provider: readerProvider,
+            contextUser: readerUser,
+            artifactId: diagArtifactId,
+            tool: 'add_comment',
+            input: { anchor: { domain: 'diagram', pageId: 'page-1', elementKind: 'node', elementId: 'n1' }, body: 'Check blind scoring rules.' },
+        });
+        expect(addRes.success, addRes.errorMessage).toBe(true);
+
+        const replyRes = await gas.MutateGovernedArtifact({
+            provider: readerProvider,
+            contextUser: readerUser,
+            artifactId: diagArtifactId,
+            tool: 'reply_comment',
+            input: { threadId, body: 'Confirmed blind rubric.' },
+        });
+        expect(replyRes.success, replyRes.errorMessage).toBe(true);
+
+        // Edit tool remains strictly refused for read-only user
+        const editBlocked = await gas.MutateGovernedArtifact({
+            provider: readerProvider,
+            contextUser: readerUser,
+            artifactId: diagArtifactId,
+            tool: 'add_node',
+            input: { expectedRevisionHash: 'any', node: { Label: 'Unauthorized', Position: { X: 10, Y: 10 }, Size: { Width: 100, Height: 40 } } },
+        });
+        expect(editBlocked.success).toBe(false);
+        expect(editBlocked.errorMessage).toMatch(/Permission denied/i);
     });
 });

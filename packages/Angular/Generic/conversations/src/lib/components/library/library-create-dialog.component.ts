@@ -1201,7 +1201,19 @@ export class LibraryCreateDialogComponent extends BaseAngularComponent {
         });
       }
 
-      this.notifications.CreateSimpleNotification(`Created "${created.Artifact.Name}"`, 'success', 3000);
+      const lossCount = created.Losses?.length ?? 0;
+      const warnCount = created.Warnings?.length ?? 0;
+      if (lossCount > 0 || warnCount > 0) {
+        const sample = (created.Losses?.[0] ?? created.Warnings?.[0])?.Message ?? '';
+        const detail = `${lossCount} loss(es), ${warnCount} warning(s)${sample ? `: ${sample}` : ''}`;
+        this.notifications.CreateSimpleNotification(
+          `Created "${created.Artifact.Name}" with conversion notices (${detail})`,
+          lossCount > 0 ? 'warning' : 'info',
+          5500,
+        );
+      } else {
+        this.notifications.CreateSimpleNotification(`Created "${created.Artifact.Name}"`, 'success', 3000);
+      }
       this.Created.emit(created);
     } catch (err) {
       this.ErrorMessage = err instanceof Error ? err.message : 'Failed to create item.';
@@ -1526,11 +1538,23 @@ export class LibraryExportDriveDialogComponent extends BaseAngularComponent {
       });
 
       this.PendingOverwritePath = null;
-      this.notifications.CreateSimpleNotification(
-        `Published "${published.ObjectPath}" to Connected Drive`,
-        'success',
-        3500,
-      );
+      const lossCount = published.Losses?.length ?? 0;
+      const warnCount = published.Warnings?.length ?? 0;
+      if (lossCount > 0 || warnCount > 0) {
+        const sample = (published.Losses?.[0] ?? published.Warnings?.[0])?.Message ?? '';
+        const detail = `${lossCount} loss(es), ${warnCount} warning(s)${sample ? `: ${sample}` : ''}`;
+        this.notifications.CreateSimpleNotification(
+          `Published "${published.ObjectPath}" with conversion notices (${detail})`,
+          lossCount > 0 ? 'warning' : 'info',
+          5500,
+        );
+      } else {
+        this.notifications.CreateSimpleNotification(
+          `Published "${published.ObjectPath}" to Connected Drive`,
+          'success',
+          3500,
+        );
+      }
       this.Published.emit({
         AccountId: this.SelectedAccountId,
         ObjectPath: published.ObjectPath,

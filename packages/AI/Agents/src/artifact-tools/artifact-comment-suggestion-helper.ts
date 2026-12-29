@@ -803,8 +803,12 @@ function normalizeSuggestionRecords(rawItems: ArtifactJsonValue[]): ArtifactSugg
                 ? 'spreadsheet'
                 : rawDomain === 'slides' || rawDomain === 'slide'
                   ? 'slides'
-                  : 'document';
-        const anchor = ParseSuggestionAnchor(rec.Anchor, domain);
+                  : rawDomain === 'diagram'
+                    ? 'diagram'
+                    : rawDomain === 'workflow'
+                      ? 'workflow'
+                      : 'document';
+        const anchor = serializeSuggestionAnchorForRecord(ParseSuggestionAnchor(rec.Anchor, domain));
         const rawStatus = typeof rec.Status === 'string' ? rec.Status.trim() : 'Pending';
         const status: 'Pending' | 'Accepted' | 'Rejected' =
             rawStatus === 'Accepted' || rawStatus === 'Rejected' ? rawStatus : 'Pending';

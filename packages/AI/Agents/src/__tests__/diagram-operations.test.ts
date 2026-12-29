@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
     ComputeDiagramRevision,
     DIAGRAM_SCHEMA_VERSION,
@@ -8,7 +8,8 @@ import {
 } from '@memberjunction/diagram-core';
 import { DiagramToolLibrary } from '../artifact-tools/DiagramToolLibrary';
 import type { ArtifactToolExecutionContext } from '@memberjunction/ai-core-plus';
-import type { UserInfo } from '@memberjunction/core';
+import type { IMetadataProvider, UserInfo } from '@memberjunction/core';
+import { ArtifactPermissionEngine } from '@memberjunction/core-entities';
 
 function makeIcfDiagram(): { content: string; revisionHash: string } {
     const doc: DiagramDocument = NormalizeDiagramDocument({
@@ -58,11 +59,15 @@ function makeIcfDiagram(): { content: string; revisionHash: string } {
 const editorContext: ArtifactToolExecutionContext = {
     contextUser: { ID: '11111111-1111-4111-8111-111111111111', Name: 'Claire Dubois' } as UserInfo,
     actorUserId: '11111111-1111-4111-8111-111111111111',
+    artifactId: '55555555-5555-4555-8555-555555555555',
     isEditor: true,
 };
 
 describe('DiagramToolLibrary native reads, CRUD, layout, and atomic batch (§4.2, PR1-S31)', () => {
     const library = new DiagramToolLibrary();
+    afterEach(() => {
+        vi.restoreAllMocks();
+    });
 
     it('summarizes, lists, fetches, and validates native Diagram elements', async () => {
         const { content, revisionHash } = makeIcfDiagram();
@@ -270,5 +275,109 @@ describe('DiagramToolLibrary native reads, CRUD, layout, and atomic batch (§4.2
         );
         expect(badCard.success).toBe(false);
         expect(badCard.errorMessage).toMatch(/not allowed/i);
+    });
+
+    it('validates raw Card inputs on add_node, update_node, add_annotation, update_annotation, and batch against self-embed and unauthorized artifacts (F-9)', async () => {
+        const { content, revisionHash } = makeIcfDiagram();
+        const selfEmbedCard = { Kind: 'Artifact', ArtifactID: editorContext.artifactId!, Display: 'preview' };
+
+        const addNodeSelf = await library.InvokeTool(
+            'add_node',
+            {
+                expectedRevisionHash: revisionHash,
+                node: { Label: 'Self Card', Kind: 'card', Position: { X: 100, Y: 220 }, Size: { Width: 200, Height: 64 }, Card: selfEmbedCard },
+            },
+            content,
+            editorContext,
+        );
+        expect(addNodeSelf.success).toBe(false);
+        expect(addNodeSelf.errorMessage).toMatch(/embed artifact .* inside itself/i);
+
+        const updateNodeSelf = await library.InvokeTool(
+            'update_node',
+            {
+                expectedRevisionHash: revisionHash,
+                id: 'node-intake',
+                changes: { Card: selfEmbedCard },
+            },
+            content,
+            editorContext,
+        );
+        expect(updateNodeSelf.success).toBe(false);
+        expect(updateNodeSelf.errorMessage).toMatch(/embed artifact .* inside itself/i);
+
+        const addAnnSelf = await library.InvokeTool(
+            'add_annotation',
+            {
+                expectedRevisionHash: revisionHash,
+                annotation: { Kind: 'callout', Text: 'Linked Note', Position: { X: 100, Y: 220 }, Size: { Width: 180, Height: 80 }, Card: selfEmbedCard },
+            },
+            content,
+            editorContext,
+        );
+        expect(addAnnSelf.success).toBe(false);
+        expect(addAnnSelf.errorMessage).toMatch(/embed artifact .* inside itself/i);
+
+        // Add a valid annotation first, then verify update_annotation rejects a self-embed card
+        const addedAnn = await library.InvokeTool(
+            'add_annotation',
+            {
+                expectedRevisionHash: revisionHash,
+                tempId: 'tmp-ann-1',
+                annotation: { Kind: 'callout', Text: 'Valid Note', Position: { X: 100, Y: 220 }, Size: { Width: 180, Height: 80 } },
+            },
+            content,
+            editorContext,
+        );
+        expect(addedAnn.success, addedAnn.errorMessage).toBe(true);
+        const annData = addedAnn.data as { updatedContent: string; revisionHash: string; allocatedIds?: Record<string, string>; changedIds?: string[] };
+        const createdAnnId = annData.allocatedIds?.['tmp-ann-1'] ?? annData.changedIds?.[0] ?? '';
+        expect(createdAnnId).toBeTruthy();
+        const updateAnnSelf = await library.InvokeTool(
+            'update_annotation',
+            {
+                expectedRevisionHash: annData.revisionHash,
+                id: createdAnnId,
+                changes: { Card: selfEmbedCard },
+            },
+            annData.updatedContent,
+            editorContext,
+        );
+        expect(updateAnnSelf.success).toBe(false);
+        expect(updateAnnSelf.errorMessage).toMatch(/embed artifact .* inside itself/i);
+
+        // Unauthorized foreign artifact card is rejected inside batch via ValidateEmbeddedArtifactAccess
+        vi.spyOn(ArtifactPermissionEngine.Instance, 'ResolvePermissions').mockResolvedValue({
+            CanRead: false,
+            CanEdit: false,
+            CanShare: false,
+            CanDelete: false,
+            IsOwner: false,
+        });
+        const providerCtx: ArtifactToolExecutionContext = { ...editorContext, provider: {} as IMetadataProvider };
+        const batchDenied = await library.InvokeTool(
+            'batch',
+            {
+                expectedRevisionHash: revisionHash,
+                operations: [
+                    {
+                        tool: 'add_node',
+                        input: {
+                            node: {
+                                Label: 'Forbidden Embed',
+                                Kind: 'card',
+                                Position: { X: 120, Y: 260 },
+                                Size: { Width: 200, Height: 64 },
+                                Card: { Kind: 'Artifact', ArtifactID: '66666666-6666-4666-8666-666666666666', Display: 'link' },
+                            },
+                        },
+                    },
+                ],
+            },
+            content,
+            providerCtx,
+        );
+        expect(batchDenied.success).toBe(false);
+        expect(batchDenied.errorMessage).toMatch(/Access denied|do not have read permission/i);
     });
 });

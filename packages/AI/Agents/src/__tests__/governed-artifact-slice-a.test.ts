@@ -367,7 +367,7 @@ describe('SLICE A governed artifact security, concurrency, discovery & realtime 
             provider: provider as IMetadataProvider,
             contextUser: actor,
             artifactId: ART_ID,
-            tool: 'custom_probe',
+            tool: 'clear_range',
             input: {},
         });
         expect(failCommitOutcome.success).toBe(false);
@@ -781,7 +781,7 @@ describe('SLICE A governed artifact security, concurrency, discovery & realtime 
             provider: conflictProvider as IMetadataProvider,
             contextUser: actor,
             artifactId: ART_ID,
-            tool: 'custom_probe',
+            tool: 'clear_range',
             input: {},
         });
         expect(conflictRes.success).toBe(false);
@@ -921,7 +921,7 @@ describe('SLICE A governed artifact security, concurrency, discovery & realtime 
             provider: textProvider as IMetadataProvider,
             contextUser: actor,
             artifactId: ART_ID,
-            tool: 'custom_probe',
+            tool: 'clear_range',
             input: {},
         });
         expect(saveFailRes.success).toBe(false);
@@ -944,7 +944,7 @@ describe('SLICE A governed artifact security, concurrency, discovery & realtime 
             provider: textProvider as IMetadataProvider,
             contextUser: actor,
             artifactId: ART_ID,
-            tool: 'custom_probe',
+            tool: 'clear_range',
             input: {},
         });
         expect(commitThrowRes.success).toBe(false);
@@ -971,7 +971,7 @@ describe('SLICE A governed artifact security, concurrency, discovery & realtime 
             provider: textProvider as IMetadataProvider,
             contextUser: actor,
             artifactId: ART_ID,
-            tool: 'custom_probe',
+            tool: 'clear_range',
             input: {},
         });
         expect(commitRejectRes.success).toBe(false);

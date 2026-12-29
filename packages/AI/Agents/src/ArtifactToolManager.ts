@@ -48,6 +48,7 @@ import {
 } from './artifact-tools/governed-artifact-dispatch-helper';
 import { ResolveValidatedToolDefinition } from './artifact-tools/artifact-inheritance-policy';
 import { ExecuteOpenWorkflowDraftTool, MatchesArtifactId } from './artifact-tools/workflow-draft-tool-handler';
+import { AGENT_MANAGER_METADATA_ID } from './artifact-tools/workflow-visual-tools';
 import type { SlideDeckToolContext } from './artifact-tools/slide-deck-design-tools.helper';
 import { DecodeBinaryArtifactContent } from './artifact-tools/artifact-tool-helpers';
 import { GetPdfJsModule } from './artifact-tools/PDFToolLibrary';
@@ -647,7 +648,10 @@ export class ArtifactToolManager {
       }
     }
     if (this.IsWorkspaceEnabled()) {
-      if (this.agentName === 'Agent Manager') names.add('create_workflow_draft');
+      const resolvedAgentId = this.agentId ?? this.getAgentRun?.()?.AgentID ?? undefined;
+      if (this.agentName === 'Agent Manager' && resolvedAgentId && UUIDsEqual(resolvedAgentId, AGENT_MANAGER_METADATA_ID)) {
+        names.add('create_workflow_draft');
+      }
       names.add('create_artifact');
       names.add('open_artifact');
       names.add('list_workspace_artifacts');
@@ -2732,6 +2736,7 @@ export class ArtifactToolManager {
       WorkspaceEnabled: this.IsWorkspaceEnabled(),
       ContextUser: this.contextUser,
       Provider: this.provider,
+      AgentId: this.agentId ?? this.getAgentRun?.()?.AgentID ?? undefined,
       AgentName: this.agentName,
       AgentRunId: this.agentRunId ?? this.getAgentRun?.()?.ID,
       InheritedTrust: this.resolveCreationTrust(),

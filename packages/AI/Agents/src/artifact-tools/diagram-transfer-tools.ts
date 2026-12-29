@@ -6,6 +6,7 @@
  * - Refuses server-side PNG rasterization with code `PNG_BROWSER_ONLY`.
  * - Never dumps raw binary blobs into chat results.
  */
+import { FileStorageEngine } from '@memberjunction/storage';
 import type {
     ArtifactToolArgs,
     ArtifactToolDefinition,
@@ -16,6 +17,7 @@ import { CreateDiagramArchiveAdapter } from '@memberjunction/artifacts-core';
 import {
     ComputeDiagramRevision,
     CreateDiagramId,
+    DiagramIdsEqual,
     DiagramIdSet,
     NormalizeDiagramDocument,
     SerializeDiagramJson,
@@ -27,9 +29,11 @@ import {
     ExportDiagram,
     ExportDiagramToPdf,
     ImportDiagram,
+    type DiagramFormatDiagnostic,
     type DiagramFormatId,
     type DiagramMermaidDialect,
 } from '@memberjunction/diagram-core/formats';
+import { ValidateDiagramDocumentCards } from './diagram-edit-tools';
 
 export const DIAGRAM_TRANSFER_TOOL_NAMES: ReadonlySet<string> = new Set([
     'import_diagram',
@@ -130,11 +134,124 @@ function isBinaryFormat(format: string): boolean {
     return format === 'vsdx' || format === 'lucid' || format === 'pdf';
 }
 
+function isMultiPageNonPdfFormat(format: DiagramFormatId): boolean {
+    return format === 'vsdx' || format === 'drawio' || format === 'lucid' || format === 'json';
+}
+
+/**
+ * Validates requested `pageIds` against `doc` and returns a normalized subset `DiagramDocument`
+ * containing only those pages (preserving requested order) plus any cross-page reference losses.
+ */
+export function FilterDiagramDocumentPages(
+    doc: DiagramDocument,
+    requestedPageIds: readonly string[],
+): { Document: DiagramDocument; Losses: DiagramFormatDiagnostic[] } {
+    const normalized = NormalizeDiagramDocument(doc);
+    const allPages = normalized.Pages ?? [];
+    const selectedPages: DiagramPage[] = [];
+    const seen = new DiagramIdSet();
+
+    for (const rawId of requestedPageIds) {
+        const trimmed = rawId.trim();
+        if (!trimmed || seen.Has(trimmed)) continue;
+        const match = allPages.find((p) => DiagramIdsEqual(p.ID, trimmed));
+        if (!match) {
+            throw new Error(`Requested page "${trimmed}" was not found in diagram.`);
+        }
+        seen.Add(match.ID);
+        selectedPages.push({ ...match, Order: selectedPages.length });
+    }
+    if (selectedPages.length === 0) {
+        throw new Error('At least one valid pageId is required when pageIds is provided.');
+    }
+
+    const losses: DiagramFormatDiagnostic[] = [];
+    const layers = (normalized.Layers ?? []).filter((l) => seen.Has(l.PageID));
+    const groups = normalized.Groups.filter((g) => seen.Has(g.PageID));
+    const nodes = normalized.Nodes
+        .filter((n) => seen.Has(n.PageID))
+        .map((n) => {
+            if (n.Kind === 'page-reference' && n.TargetPageID && !seen.Has(n.TargetPageID)) {
+                losses.push({
+                    Code: 'EXPORT_PAGE_REFERENCE_OMITTED',
+                    Message: `Page-reference node '${n.ID}' targeted excluded page '${n.TargetPageID}' and was flattened to 'process' for subset export.`,
+                    PageID: n.PageID,
+                    ElementID: n.ID,
+                });
+                const copy = { ...n, Kind: 'process' as const };
+                delete copy.TargetPageID;
+                return copy;
+            }
+            return n;
+        });
+    const edges = normalized.Edges.filter((e) => seen.Has(e.PageID));
+    const annotations = (normalized.Annotations ?? []).filter((a) => seen.Has(a.PageID));
+
+    return {
+        Document: NormalizeDiagramDocument({
+            ...normalized,
+            Pages: selectedPages,
+            Layers: layers,
+            Groups: groups,
+            Nodes: nodes,
+            Edges: edges,
+            Annotations: annotations,
+        }),
+        Losses: losses,
+    };
+}
+
+async function uploadBinaryExportAttachment(params: {
+    Bytes: Uint8Array;
+    FileName: string;
+    MimeType: string;
+    Format: string;
+    Context?: ArtifactToolExecutionContext;
+}): Promise<{ Ok: true; FileID: string } | { Ok: false; ErrorMessage: string }> {
+    const provider = params.Context?.provider;
+    const contextUser = params.Context?.contextUser;
+    if (!provider || !contextUser) {
+        return {
+            Ok: false,
+            ErrorMessage: `Binary ${params.Format.toUpperCase()} export requires an authenticated file storage session (ATTACHMENT_DELIVERY_UNAVAILABLE). Export from MJ Diagrams Studio or configure MJ File Storage.`,
+        };
+    }
+    try {
+        await FileStorageEngine.Instance.Config(false, contextUser, provider);
+        if (!FileStorageEngine.Instance.HasStorageAccounts) {
+            return {
+                Ok: false,
+                ErrorMessage: `Binary ${params.Format.toUpperCase()} export cannot be delivered because no MJ File Storage account is configured (ATTACHMENT_DELIVERY_UNAVAILABLE). Export from MJ Diagrams Studio.`,
+            };
+        }
+        const uploaded = await FileStorageEngine.Instance.UploadFile({
+            content: Buffer.from(params.Bytes),
+            fileName: params.FileName,
+            mimeType: params.MimeType,
+            contextUser,
+            provider,
+        });
+        if (!uploaded?.FileID) {
+            return {
+                Ok: false,
+                ErrorMessage: `Binary ${params.Format.toUpperCase()} export upload did not return a FileID (ATTACHMENT_DELIVERY_UNAVAILABLE).`,
+            };
+        }
+        return { Ok: true, FileID: uploaded.FileID };
+    } catch (err) {
+        return {
+            Ok: false,
+            ErrorMessage: `Binary ${params.Format.toUpperCase()} attachment upload failed (ATTACHMENT_DELIVERY_UNAVAILABLE): ${err instanceof Error ? err.message : String(err)}`,
+        };
+    }
+}
+
 /** Executes `export_diagram` without mutating the artifact (§3.3, §4.2). */
-export function ExecuteDiagramExportTool(
+export async function ExecuteDiagramExportTool(
     input: ArtifactToolArgs,
-    doc: DiagramDocument
-): ArtifactToolResult {
+    doc: DiagramDocument,
+    context?: ArtifactToolExecutionContext,
+): Promise<ArtifactToolResult> {
     const format = typeof input.format === 'string' ? input.format.trim().toLowerCase() : '';
     if (!format) {
         return { success: false, data: null, errorMessage: 'export_diagram requires format.' };
@@ -150,29 +267,56 @@ export function ExecuteDiagramExportTool(
     }
 
     const pageIds = Array.isArray(input.pageIds)
-        ? input.pageIds.filter((p): p is string => typeof p === 'string' && p.trim().length > 0)
+        ? input.pageIds.filter((p): p is string => typeof p === 'string' && p.trim().length > 0).map((p) => p.trim())
         : undefined;
     const fileNameStem = typeof input.fileName === 'string' && input.fileName.trim() ? input.fileName.trim() : undefined;
 
     try {
         if (format === 'pdf') {
+            if (pageIds && pageIds.length > 0) {
+                FilterDiagramDocumentPages(doc, pageIds);
+            }
             const pdf = ExportDiagramToPdf(doc, {
                 PageIDs: pageIds && pageIds.length > 0 ? pageIds : undefined,
                 Title: fileNameStem ?? doc.Title,
             });
             const stem = (fileNameStem ?? doc.Title ?? 'diagram').replace(/[^a-zA-Z0-9._-]+/g, '-');
+            const fileName = `${stem}.pdf`;
+            const uploaded = await uploadBinaryExportAttachment({
+                Bytes: pdf.Bytes,
+                FileName: fileName,
+                MimeType: 'application/pdf',
+                Format: 'pdf',
+                Context: context,
+            });
+            if (uploaded.Ok === false) {
+                return {
+                    success: false,
+                    data: {
+                        code: 'ATTACHMENT_DELIVERY_UNAVAILABLE',
+                        format: 'pdf',
+                        fileName,
+                        mimeType: 'application/pdf',
+                        sizeBytes: pdf.Bytes.byteLength,
+                        pageCount: pdf.PageCount,
+                        warnings: pdf.Warnings,
+                        losses: [],
+                    },
+                    errorMessage: uploaded.ErrorMessage,
+                };
+            }
             return {
                 success: true,
                 data: {
                     format: 'pdf',
-                    fileName: `${stem}.pdf`,
+                    fileName,
                     mimeType: 'application/pdf',
                     sizeBytes: pdf.Bytes.byteLength,
+                    fileId: uploaded.FileID,
                     pageCount: pdf.PageCount,
                     fontSubstitutions: pdf.FontSubstitutions,
                     warnings: pdf.Warnings,
                     losses: [],
-                    delivery: 'attachment-required',
                 },
             };
         }
@@ -185,32 +329,106 @@ export function ExecuteDiagramExportTool(
             };
         }
 
+        let targetDoc = doc;
+        let subsetLosses: DiagramFormatDiagnostic[] = [];
+        let singlePageId: string | undefined;
+
+        if (pageIds && pageIds.length > 0) {
+            if (isMultiPageNonPdfFormat(format)) {
+                const filtered = FilterDiagramDocumentPages(doc, pageIds);
+                targetDoc = filtered.Document;
+                subsetLosses = filtered.Losses;
+            } else {
+                const uniqueRequested = new DiagramIdSet();
+                const normalized = NormalizeDiagramDocument(doc);
+                const allPages = normalized.Pages ?? [];
+                const resolvedIds: string[] = [];
+                for (const pid of pageIds) {
+                    const match = allPages.find((p) => DiagramIdsEqual(p.ID, pid));
+                    if (!match) {
+                        return {
+                            success: false,
+                            data: { code: 'PAGE_NOT_FOUND', format, pageId: pid },
+                            errorMessage: `Requested page "${pid}" was not found in diagram.`,
+                        };
+                    }
+                    if (!uniqueRequested.Has(match.ID)) {
+                        uniqueRequested.Add(match.ID);
+                        resolvedIds.push(match.ID);
+                    }
+                }
+                if (resolvedIds.length > 1) {
+                    return {
+                        success: false,
+                        data: { code: 'MULTI_PAGE_NOT_SUPPORTED', format, pageIds: resolvedIds },
+                        errorMessage: `Format "${format}" supports only a single page; received ${resolvedIds.length} pageIds (${resolvedIds.join(', ')}). Request a single pageId or use a multi-page format (pdf, vsdx, drawio, lucid, json).`,
+                    };
+                }
+                singlePageId = resolvedIds[0];
+            }
+        }
+
         const archive = CreateDiagramArchiveAdapter();
         const dialect =
             typeof input.mermaidDialect === 'string'
                 ? (input.mermaidDialect as DiagramMermaidDialect)
                 : undefined;
 
-        const exported = ExportDiagram(doc, {
+        const exported = ExportDiagram(targetDoc, {
             Format: format,
-            PageID: pageIds?.[0],
+            PageID: singlePageId,
             MermaidDialect: dialect,
             FileName: fileNameStem,
             Strict: input.strict === true,
             Archive: archive,
         });
+        const allLosses = [...subsetLosses, ...exported.Losses];
 
-        const binary = isBinaryFormat(format);
-        let inlineText: string | undefined;
-        let truncated = false;
-        if (!binary) {
-            const decoded = archive.DecodeUtf8(exported.Bytes);
-            if (exported.Bytes.byteLength <= MAX_INLINE_EXPORT_TEXT_BYTES) {
-                inlineText = decoded;
-            } else {
-                inlineText = decoded.slice(0, MAX_INLINE_EXPORT_TEXT_BYTES);
-                truncated = true;
+        if (isBinaryFormat(format)) {
+            const uploaded = await uploadBinaryExportAttachment({
+                Bytes: exported.Bytes,
+                FileName: exported.FileName,
+                MimeType: exported.MimeType,
+                Format: format,
+                Context: context,
+            });
+            if (uploaded.Ok === false) {
+                return {
+                    success: false,
+                    data: {
+                        code: 'ATTACHMENT_DELIVERY_UNAVAILABLE',
+                        format: exported.Format,
+                        fileName: exported.FileName,
+                        mimeType: exported.MimeType,
+                        sizeBytes: exported.Bytes.byteLength,
+                        warnings: exported.Warnings,
+                        losses: allLosses,
+                    },
+                    errorMessage: uploaded.ErrorMessage,
+                };
             }
+            return {
+                success: true,
+                data: {
+                    format: exported.Format,
+                    fileName: exported.FileName,
+                    mimeType: exported.MimeType,
+                    sizeBytes: exported.Bytes.byteLength,
+                    fileId: uploaded.FileID,
+                    warnings: exported.Warnings,
+                    losses: allLosses,
+                },
+            };
+        }
+
+        const decoded = archive.DecodeUtf8(exported.Bytes);
+        let inlineText: string;
+        let truncated = false;
+        if (exported.Bytes.byteLength <= MAX_INLINE_EXPORT_TEXT_BYTES) {
+            inlineText = decoded;
+        } else {
+            inlineText = decoded.slice(0, MAX_INLINE_EXPORT_TEXT_BYTES);
+            truncated = true;
         }
 
         return {
@@ -221,8 +439,9 @@ export function ExecuteDiagramExportTool(
                 mimeType: exported.MimeType,
                 sizeBytes: exported.Bytes.byteLength,
                 warnings: exported.Warnings,
-                losses: exported.Losses,
-                ...(inlineText !== undefined ? { text: inlineText, truncated } : { delivery: 'attachment-required' }),
+                losses: allLosses,
+                text: inlineText,
+                truncated,
             },
         };
     } catch (error) {
@@ -345,12 +564,12 @@ function appendImportedPages(target: DiagramDocument, imported: DiagramDocument)
     return { document: merged, changedIds };
 }
 
-/** Executes `import_diagram` securely with bounded inline input, revision guard, and loss reporting (§3.1, §4.2). */
-export function ExecuteDiagramImportTool(
+/** Executes `import_diagram` securely with bounded inline input, revision guard, card validation, and loss reporting (§3.1, §4.2). */
+export async function ExecuteDiagramImportTool(
     input: ArtifactToolArgs,
     doc: DiagramDocument,
     context?: ArtifactToolExecutionContext
-): ArtifactToolResult {
+): Promise<ArtifactToolResult> {
     const baseRevisionHash = ComputeDiagramRevision(doc);
     if (context?.isEditor === false) {
         return {
@@ -408,7 +627,7 @@ export function ExecuteDiagramImportTool(
         const payload: string | Uint8Array = encoding === 'base64' ? archive.DecodeBase64(source) : source;
         const imported = ImportDiagram(payload, { Format: format, FileName: fileName, Archive: archive });
 
-        if (mode === 'replace' && imported.Losses.length > 0 && input.acceptLosses === false) {
+        if (mode === 'replace' && imported.Losses.length > 0 && input.acceptLosses !== true) {
             return {
                 success: false,
                 data: {
@@ -422,15 +641,17 @@ export function ExecuteDiagramImportTool(
             };
         }
 
+        const validatedImportedDoc = await ValidateDiagramDocumentCards(imported.Document, context);
+
         let nextDoc: DiagramDocument;
         let changedIds: string[];
         let removedIds: string[] = [];
         if (mode === 'append-page') {
-            const appended = appendImportedPages(doc, imported.Document);
+            const appended = appendImportedPages(doc, validatedImportedDoc);
             nextDoc = appended.document;
             changedIds = appended.changedIds;
         } else {
-            nextDoc = NormalizeDiagramDocument({ ...imported.Document, ID: doc.ID });
+            nextDoc = NormalizeDiagramDocument({ ...validatedImportedDoc, ID: doc.ID });
             removedIds = [...doc.Nodes.map((n) => n.ID), ...doc.Edges.map((e) => e.ID)];
             changedIds = [...nextDoc.Nodes.map((n) => n.ID), ...nextDoc.Edges.map((e) => e.ID)];
         }

@@ -105,7 +105,7 @@ export class DiagramToolLibrary extends BaseArtifactToolLibrary {
 
             if (DIAGRAM_TRANSFER_TOOL_NAMES.has(toolName)) {
                 if (toolName === 'export_diagram') {
-                    return ExecuteDiagramExportTool(input, doc);
+                    return ExecuteDiagramExportTool(input, doc, context);
                 }
                 if (context?.isEditor === false) {
                     return {

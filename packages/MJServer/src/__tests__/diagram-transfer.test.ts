@@ -1,14 +1,35 @@
+import 'reflect-metadata';
 import { describe, expect, it, vi, beforeEach } from 'vitest';
 import { type IMetadataProvider, type UserInfo } from '@memberjunction/core';
-import { ArtifactMetadataEngine, ArtifactPermissionEngine, type MJArtifactTypeEntity } from '@memberjunction/core-entities';
+import {
+    ArtifactMetadataEngine,
+    ArtifactPermissionEngine,
+    Base64ToBytesIsomorphic,
+    ExtractSafeZipArchive,
+    type MJArtifactTypeEntity,
+} from '@memberjunction/core-entities';
+import {
+    DIAGRAM_SCHEMA_VERSION,
+    NormalizeDiagramDocument,
+    SerializeDiagramJson,
+} from '@memberjunction/diagram-core';
+import { ImportDiagram } from '@memberjunction/diagram-core/formats';
+import { CreateDiagramArchiveAdapter } from '@memberjunction/artifacts-core';
 import { CreateWorkflowDraft } from '@memberjunction/workflow-studio-core';
 import {
     DiagramTransferEngine,
     MAX_SERVER_DIAGRAM_IMPORT_BYTES,
 } from '../operations/diagram-transfer.js';
+import {
+    ArtifactExportDocumentServerOperation,
+    LibraryExportCollectionServerOperation,
+    LibraryImportFolderServerOperation,
+} from '../operations/OfficeTransferServerOperations.js';
+import { LibraryTransferEngine } from '../operations/LibraryTransferEngine.js';
 
 const DIAGRAM_TYPE_ID = '09FC9968-3B68-4266-98C8-D55E79A62885';
 const WORKFLOW_TYPE_ID = 'F79C8599-A2F6-4AC4-B5CF-A58DB3FFD232';
+const DOC_TYPE_ID = '5E5883C2-0185-4E1E-8A1C-F514DBF52DB7';
 
 const claireUser = {
     ID: '11111111-1111-4111-8111-111111111111',
@@ -37,6 +58,13 @@ function setMockArtifactTypes(): void {
             Name: 'Workflow',
             DriverClass: 'WorkflowArtifactViewerPlugin',
             ContentType: 'application/json',
+            IsEnabled: true,
+        },
+        {
+            ID: DOC_TYPE_ID,
+            Name: 'Markdown Document',
+            DriverClass: 'MarkdownArtifactViewerPlugin',
+            ContentType: 'text/markdown',
             IsEnabled: true,
         },
     ] as unknown as MJArtifactTypeEntity[];
@@ -197,5 +225,278 @@ describe('DiagramTransferEngine (§3, §5.1, PR1-S39)', () => {
         );
         expect(pdfOut.MimeType).toBe('application/pdf');
         expect(Buffer.from(pdfOut.Base64Bytes, 'base64').subarray(0, 5).toString('ascii')).toBe('%PDF-');
+    });
+
+    it('rejects ExistingArtifactID updates when the target artifact is a Workflow or Document instead of a Diagram (F-5)', async () => {
+        const engine = DiagramTransferEngine.Instance;
+        const mmdBase64 = Buffer.from('flowchart TD\nA[Intake] --> B[Committee]', 'utf8').toString('base64');
+
+        vi.spyOn(ArtifactPermissionEngine.Instance, 'ResolvePermissions').mockResolvedValue({
+            CanRead: true,
+            CanEdit: true,
+            CanShare: false,
+            CanDelete: false,
+            IsOwner: true,
+        });
+
+        for (const target of [
+            { id: 'wf-target-1', typeId: WORKFLOW_TYPE_ID, name: 'ICF Workflow', typeName: 'Workflow' },
+            { id: 'doc-target-1', typeId: DOC_TYPE_ID, name: 'ICF Memo', typeName: 'Markdown Document' },
+        ]) {
+            const versionSave = vi.fn().mockResolvedValue(true);
+            const provider = {
+                GetEntityObject: vi.fn(async (entityName: string) => {
+                    if (entityName === 'MJ: Artifacts') {
+                        return {
+                            ID: target.id,
+                            Name: target.name,
+                            TypeID: target.typeId,
+                            Type: target.typeName,
+                            Load: vi.fn().mockResolvedValue(true),
+                        };
+                    }
+                    return { Save: versionSave };
+                }),
+            } as unknown as IMetadataProvider;
+
+            await expect(
+                engine.ImportDiagramPayload(
+                    { FileName: 'icf.mmd', Base64Bytes: mmdBase64, ExistingArtifactID: target.id },
+                    provider,
+                    claireUser,
+                ),
+            ).rejects.toThrow(/can only update existing Diagram artifacts/i);
+            expect(versionSave).not.toHaveBeenCalled();
+        }
+
+        // Updating an actual Diagram artifact succeeds and increments VersionNumber
+        const versionSave = vi.fn().mockResolvedValue(true);
+        const diagramProvider = {
+            GetEntityObject: vi.fn(async (entityName: string) => {
+                if (entityName === 'MJ: Artifacts') {
+                    return {
+                        ID: 'diag-target-1',
+                        Name: 'ICF Map',
+                        TypeID: DIAGRAM_TYPE_ID,
+                        Type: 'Diagram',
+                        Load: vi.fn().mockResolvedValue(true),
+                    };
+                }
+                return { ID: 'ver-3', Save: versionSave };
+            }),
+            RunView: vi.fn().mockResolvedValue({ Success: true, Results: [{ VersionNumber: 2 }] }),
+        } as unknown as IMetadataProvider;
+
+        const updated = await engine.ImportDiagramPayload(
+            { FileName: 'icf.mmd', Base64Bytes: mmdBase64, ExistingArtifactID: 'diag-target-1' },
+            diagramProvider,
+            claireUser,
+        );
+        expect(updated.VersionNumber).toBe(3);
+        expect(versionSave).toHaveBeenCalledTimes(1);
+    });
+
+    it('exports all requested PageIDs on multi-page server formats and rejects multi-page requests on SVG/Mermaid (F-11)', async () => {
+        const engine = DiagramTransferEngine.Instance;
+        vi.spyOn(ArtifactPermissionEngine.Instance, 'ResolvePermissions').mockResolvedValue({
+            CanRead: true,
+            CanEdit: false,
+            CanShare: false,
+            CanDelete: false,
+            IsOwner: false,
+        });
+
+        const multiDoc = NormalizeDiagramDocument({
+            SchemaVersion: DIAGRAM_SCHEMA_VERSION,
+            ID: 'icf-server-multi',
+            Title: 'ICF Multi-Page Server Export',
+            Direction: 'vertical',
+            DefaultRouting: 'orthogonal',
+            Pages: [
+                { ID: 'page-1', Name: 'Page One', Order: 0 },
+                { ID: 'page-2', Name: 'Page Two', Order: 1 },
+                { ID: 'page-3', Name: 'Page Three', Order: 2 },
+            ],
+            Layers: [
+                { ID: 'l1', PageID: 'page-1', Name: 'L1', Order: 0, Visible: true, Locked: false },
+                { ID: 'l2', PageID: 'page-2', Name: 'L2', Order: 0, Visible: true, Locked: false },
+                { ID: 'l3', PageID: 'page-3', Name: 'L3', Order: 0, Visible: true, Locked: false },
+            ],
+            Nodes: [
+                { ID: 'n1', Kind: 'process', Label: 'One', Position: { X: 40, Y: 40 }, Size: { Width: 140, Height: 60 }, Ports: [], PageID: 'page-1', LayerID: 'l1' },
+                { ID: 'n2', Kind: 'process', Label: 'Two', Position: { X: 40, Y: 40 }, Size: { Width: 140, Height: 60 }, Ports: [], PageID: 'page-2', LayerID: 'l2' },
+                { ID: 'n3', Kind: 'process', Label: 'Three', Position: { X: 40, Y: 40 }, Size: { Width: 140, Height: 60 }, Ports: [], PageID: 'page-3', LayerID: 'l3' },
+            ],
+            Edges: [],
+            Groups: [],
+            Annotations: [],
+        });
+
+        const provider = {
+            GetEntityObject: vi.fn(async () => ({
+                ID: 'diag-multi-1',
+                Name: 'ICF Multi-Page Server Export',
+                TypeID: DIAGRAM_TYPE_ID,
+                Load: vi.fn().mockResolvedValue(true),
+            })),
+            RunView: vi.fn().mockResolvedValue({
+                Success: true,
+                Results: [{ ID: 'v1', VersionNumber: 1, Content: SerializeDiagramJson(multiDoc, false) }],
+            }),
+        } as unknown as IMetadataProvider;
+
+        const drawio = await engine.ExportDiagramPayload(
+            { ArtifactID: 'diag-multi-1', Format: 'drawio', PageIDs: ['page-1', 'page-3'] },
+            provider,
+            claireUser,
+        );
+        const xml = Buffer.from(drawio.Base64Bytes, 'base64').toString('utf8');
+        const reimported = ImportDiagram(xml, { Format: 'drawio', Archive: CreateDiagramArchiveAdapter() });
+        expect((reimported.Document.Pages ?? []).map((p) => p.Name)).toEqual(['Page One', 'Page Three']);
+
+        await expect(
+            engine.ExportDiagramPayload(
+                { ArtifactID: 'diag-multi-1', Format: 'svg', PageIDs: ['page-1', 'page-3'] },
+                provider,
+                claireUser,
+            ),
+        ).rejects.toThrow(/supports only a single page/i);
+    });
+
+    it('routes ArtifactExportDocument, LibraryImportFolder, and LibraryExportCollection server operations through DiagramTransferEngine (F-12)', async () => {
+        const diagId = '11111111-1111-4111-8111-aaaaaaaaaaaa';
+        const diagDoc = NormalizeDiagramDocument({
+            SchemaVersion: DIAGRAM_SCHEMA_VERSION,
+            ID: 'icf-export-op',
+            Title: 'ICF Export Op',
+            Direction: 'vertical',
+            DefaultRouting: 'orthogonal',
+            Pages: [{ ID: 'page-1', Name: 'Main', Order: 0 }],
+            Layers: [{ ID: 'l1', PageID: 'page-1', Name: 'L1', Order: 0, Visible: true, Locked: false }],
+            Nodes: [{ ID: 'n1', Kind: 'process', Label: 'Claire Check', Position: { X: 40, Y: 40 }, Size: { Width: 160, Height: 60 }, Ports: [], PageID: 'page-1', LayerID: 'l1' }],
+            Edges: [],
+            Groups: [],
+            Annotations: [],
+        });
+
+        vi.spyOn(ArtifactPermissionEngine.Instance, 'ResolvePermissions').mockResolvedValue({
+            CanRead: true,
+            CanEdit: true,
+            CanShare: false,
+            CanDelete: false,
+            IsOwner: true,
+        });
+
+        const exportProvider = {
+            GetEntityObject: vi.fn(async () => ({
+                ID: diagId,
+                Name: 'ICF Export Op',
+                TypeID: DIAGRAM_TYPE_ID,
+                Load: vi.fn().mockResolvedValue(true),
+            })),
+            RunView: vi.fn(async (params: { EntityName: string }) => {
+                if (params.EntityName === 'MJ: Artifacts') {
+                    return { Success: true, Results: [{ ID: diagId, Name: 'ICF Export Op', TypeID: DIAGRAM_TYPE_ID, Type: 'Diagram' }] };
+                }
+                if (params.EntityName === 'MJ: Artifact Versions') {
+                    return { Success: true, Results: [{ ID: 'v1', VersionNumber: 1, Content: SerializeDiagramJson(diagDoc, false) }] };
+                }
+                return { Success: true, Results: [] };
+            }),
+        } as unknown as IMetadataProvider;
+
+        // 1. ArtifactExportDocumentServerOperation dispatches Diagram artifacts to DiagramTransferEngine
+        const exportOp = new ArtifactExportDocumentServerOperation();
+        const exportedDoc = await (
+            exportOp as unknown as {
+                InternalExecute: (
+                    i: { ArtifactID: string },
+                    p: IMetadataProvider,
+                    u: UserInfo,
+                ) => Promise<{ FileName: string; Base64Bytes: string; SizeBytes: number }>;
+            }
+        ).InternalExecute({ ArtifactID: diagId }, exportProvider, claireUser);
+        expect(exportedDoc.FileName.endsWith('.drawio')).toBe(true);
+        expect(Buffer.from(exportedDoc.Base64Bytes, 'base64').toString('utf8')).toContain('Claire Check');
+
+        // 2. LibraryExportCollectionServerOperation exports Diagram artifacts into the ZIP archive
+        const bulkExportOp = new LibraryExportCollectionServerOperation();
+        const zipOut = await (
+            bulkExportOp as unknown as {
+                InternalExecute: (
+                    i: { ArtifactIDs: string[]; IncludeManifest: boolean },
+                    p: IMetadataProvider,
+                    u: UserInfo,
+                ) => Promise<{ ExportedCount: number; ZipBase64Bytes: string; Items: Array<{ ArchivePath: string }> }>;
+            }
+        ).InternalExecute({ ArtifactIDs: [diagId], IncludeManifest: true }, exportProvider, claireUser);
+        expect(zipOut.ExportedCount).toBe(1);
+        expect(zipOut.Items[0].ArchivePath).toMatch(/\.drawio$/);
+        const extracted = ExtractSafeZipArchive(Base64ToBytesIsomorphic(zipOut.ZipBase64Bytes));
+        expect(extracted.has('.mj-library-manifest.json')).toBe(true);
+        expect(extracted.has(zipOut.Items[0].ArchivePath)).toBe(true);
+
+        // 3. LibraryImportFolderServerOperation splits diagram files to DiagramTransferEngine and office files to LibraryTransferEngine
+        const officeImportSpy = vi.spyOn(LibraryTransferEngine.Instance, 'ImportLibraryFolder').mockResolvedValue({
+            TotalFiles: 1,
+            ImportedCount: 1,
+            UpdatedVersionCount: 0,
+            SkippedCount: 0,
+            FailedCount: 0,
+            CollectionsCreated: 0,
+            CollectionsReused: 0,
+            Results: [
+                {
+                    RelativePath: 'notes.md',
+                    FileName: 'notes.md',
+                    Status: 'Imported',
+                    ArtifactID: 'doc-1',
+                    ArtifactVersionID: 'doc-v1',
+                    DetectedFormat: 'md',
+                    ImportedCommentsCount: 0,
+                    ImportedSuggestionsCount: 0,
+                    PreservedPartsCount: 0,
+                },
+            ],
+            FidelitySummary: 'ok',
+        });
+
+        const importProvider = {
+            RunView: vi.fn().mockResolvedValue({ Success: true, Results: [] }),
+            GetEntityObject: vi.fn(async (entityName: string) => ({
+                ID: `${entityName}-id-1`,
+                NewRecord: vi.fn(),
+                Save: vi.fn().mockResolvedValue(true),
+                Delete: vi.fn().mockResolvedValue(true),
+            })),
+        } as unknown as IMetadataProvider;
+
+        const bulkImportOp = new LibraryImportFolderServerOperation();
+        const importOut = await (
+            bulkImportOp as unknown as {
+                InternalExecute: (
+                    i: {
+                        Files: Array<{ RelativePath: string; FileName: string; Base64Bytes: string }>;
+                        ConflictPolicy: 'Skip' | 'NewVersion' | 'Rename';
+                    },
+                    p: IMetadataProvider,
+                    u: UserInfo,
+                ) => Promise<{ TotalFiles: number; ImportedCount: number; Results: Array<{ FileName: string; Status: string }> }>;
+            }
+        ).InternalExecute(
+            {
+                ConflictPolicy: 'Skip',
+                Files: [
+                    { RelativePath: 'notes.md', FileName: 'notes.md', Base64Bytes: Buffer.from('# ICF', 'utf8').toString('base64') },
+                    { RelativePath: 'flow.mmd', FileName: 'flow.mmd', Base64Bytes: Buffer.from('flowchart TD\nA[Start] --> B[End]', 'utf8').toString('base64') },
+                ],
+            },
+            importProvider,
+            claireUser,
+        );
+        expect(officeImportSpy).toHaveBeenCalledTimes(1);
+        expect(importOut.TotalFiles).toBe(2);
+        expect(importOut.ImportedCount).toBe(2);
+        expect(importOut.Results.map((r) => `${r.FileName}:${r.Status}`)).toEqual(['flow.mmd:Imported', 'notes.md:Imported']);
     });
 });

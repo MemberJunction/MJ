@@ -24,6 +24,7 @@ import {
     ExecuteProposeSuggestionTool,
     ExecuteReviewSuggestionTool,
     GetSharedCommentAndSuggestionToolDefinitions,
+    ParseSuggestionAnchor,
 } from './artifact-comment-suggestion-helper';
 import {
     CheckWorkflowAgentManagerAuthority,
@@ -33,6 +34,7 @@ import {
     WORKFLOW_VISUAL_TOOL_NAMES,
     type WorkflowDraftWithVisuals,
 } from './workflow-visual-tools';
+import { ApplyWorkflowVisualSuggestion } from './workflow-visual-suggestion-helper';
 
 export interface WorkflowToolRequest {
     Draft: WorkflowDraftDocument;
@@ -247,13 +249,22 @@ export class WorkflowToolLibrary extends BaseArtifactToolLibrary {
                     input,
                     context,
                     applyAcceptedSuggestion: async (record) => {
-                        if (ContainsExecutableWorkflowOperation(record.ProposedReplacement)) {
-                            return { ok: false, errorMessage: 'Cannot apply a suggestion encoding an executable workflow operation.' };
+                        const parsedAnchor = ParseSuggestionAnchor(record.Anchor, 'workflow');
+                        const applied = ApplyWorkflowVisualSuggestion({
+                            Draft: draft,
+                            ProposedReplacement: record.ProposedReplacement,
+                            AnchorElementKind: parsedAnchor.ElementKind,
+                            AnchorElementId: parsedAnchor.ElementId,
+                            Context: context,
+                        });
+                        if (applied.Ok === false) {
+                            return { ok: false, errorMessage: applied.ErrorMessage };
                         }
                         return {
                             ok: true,
-                            updatedContent: contentStr,
-                            revisionHash: currentRev,
+                            updatedContent: applied.UpdatedContent,
+                            revisionHash: this.ComputeRevisionHash(applied.UpdatedContent),
+                            extra: { Revision: applied.UpdatedDraft.Revision },
                         };
                     },
                 });

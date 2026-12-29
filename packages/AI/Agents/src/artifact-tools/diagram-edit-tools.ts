@@ -5,6 +5,7 @@
  * records, enforcing required `expectedRevisionHash`, lock/immutability rules, and §2.7 card
  * access validation before committing atomically.
  */
+import { UUIDsEqual } from '@memberjunction/global';
 import type {
     ArtifactJsonValue,
     ArtifactToolArgs,
@@ -127,50 +128,62 @@ const SAFE_CARD_KEYS: Record<DiagramCard['Kind'], ReadonlySet<string>> = {
     Artifact: new Set(['Kind', 'ArtifactID', 'VersionID', 'Display']),
 };
 
+function toCardRecord(val: ArtifactJsonValue | DiagramCard | undefined): Record<string, ArtifactJsonValue | undefined> | null {
+    if (typeof val !== 'object' || val === null || Array.isArray(val)) {
+        return null;
+    }
+    const out: Record<string, ArtifactJsonValue | undefined> = {};
+    for (const [k, v] of Object.entries(val)) {
+        out[k] = v as ArtifactJsonValue | undefined;
+    }
+    return out;
+}
+
 /** Validates a reference-only `DiagramCard` payload and enforces §2.7 embedded access checks. */
 export async function ValidateDiagramCardInput(
-    rawCard: ArtifactJsonValue | undefined,
+    rawCard: ArtifactJsonValue | DiagramCard | undefined,
     context?: ArtifactToolExecutionContext
 ): Promise<DiagramCard> {
-    if (!isObjectRecord(rawCard)) {
+    const cardRecord = toCardRecord(rawCard);
+    if (!cardRecord) {
         throw new Error('card must be a valid DiagramCard object.');
     }
-    const kind = typeof rawCard.Kind === 'string' ? rawCard.Kind : '';
+    const kind = typeof cardRecord.Kind === 'string' ? cardRecord.Kind : '';
     if (kind !== 'EntityView' && kind !== 'SavedQuery' && kind !== 'Artifact') {
         throw new Error(`Unsupported card Kind "${kind}". Expected EntityView, SavedQuery, or Artifact.`);
     }
     const allowed = SAFE_CARD_KEYS[kind];
-    for (const key of Object.keys(rawCard)) {
+    for (const key of Object.keys(cardRecord)) {
         if (!allowed.has(key)) {
             throw new Error(`Card property "${key}" is not allowed on ${kind} cards (reference-only policy).`);
         }
     }
 
     if (kind === 'EntityView') {
-        const viewId = reqStr(rawCard.ViewID, 'card.ViewID');
-        const entityName = reqStr(rawCard.EntityName, 'card.EntityName');
-        const display = rawCard.Display === 'kpi' || rawCard.Display === 'summary' || rawCard.Display === 'table' ? rawCard.Display : null;
+        const viewId = reqStr(cardRecord.ViewID, 'card.ViewID');
+        const entityName = reqStr(cardRecord.EntityName, 'card.EntityName');
+        const display = cardRecord.Display === 'kpi' || cardRecord.Display === 'summary' || cardRecord.Display === 'table' ? cardRecord.Display : null;
         if (!display) throw new Error('EntityView card.Display must be kpi, summary, or table.');
-        const valueField = optStr(rawCard.ValueField);
+        const valueField = optStr(cardRecord.ValueField);
         return { Kind: 'EntityView', ViewID: viewId, EntityName: entityName, Display: display, ...(valueField ? { ValueField: valueField } : {}) };
     }
 
     if (kind === 'SavedQuery') {
-        const queryId = reqStr(rawCard.QueryID, 'card.QueryID');
-        const display = rawCard.Display === 'kpi' || rawCard.Display === 'summary' || rawCard.Display === 'table' ? rawCard.Display : null;
+        const queryId = reqStr(cardRecord.QueryID, 'card.QueryID');
+        const display = cardRecord.Display === 'kpi' || cardRecord.Display === 'summary' || cardRecord.Display === 'table' ? cardRecord.Display : null;
         if (!display) throw new Error('SavedQuery card.Display must be kpi, summary, or table.');
         let params: Record<string, string | number | boolean> | undefined;
-        if (rawCard.Parameters !== undefined) {
-            if (!isObjectRecord(rawCard.Parameters)) throw new Error('SavedQuery card.Parameters must be a flat literal record.');
+        if (cardRecord.Parameters !== undefined) {
+            if (!isObjectRecord(cardRecord.Parameters)) throw new Error('SavedQuery card.Parameters must be a flat literal record.');
             params = {};
-            for (const [k, v] of Object.entries(rawCard.Parameters)) {
+            for (const [k, v] of Object.entries(cardRecord.Parameters)) {
                 if (typeof v !== 'string' && typeof v !== 'number' && typeof v !== 'boolean') {
                     throw new Error(`SavedQuery card.Parameters.${k} must be a string, number, or boolean literal.`);
                 }
                 params[k] = v;
             }
         }
-        const valueField = optStr(rawCard.ValueField);
+        const valueField = optStr(cardRecord.ValueField);
         return {
             Kind: 'SavedQuery',
             QueryID: queryId,
@@ -180,10 +193,13 @@ export async function ValidateDiagramCardInput(
         };
     }
 
-    const artifactId = reqStr(rawCard.ArtifactID, 'card.ArtifactID');
-    const display = rawCard.Display === 'link' || rawCard.Display === 'preview' ? rawCard.Display : null;
+    const artifactId = reqStr(cardRecord.ArtifactID, 'card.ArtifactID');
+    const display = cardRecord.Display === 'link' || cardRecord.Display === 'preview' ? cardRecord.Display : null;
     if (!display) throw new Error('Artifact card.Display must be link or preview.');
-    const versionId = optStr(rawCard.VersionID);
+    if (context?.artifactId && UUIDsEqual(artifactId, context.artifactId)) {
+        throw new Error(`Cannot embed artifact '${artifactId}' inside itself.`);
+    }
+    const versionId = optStr(cardRecord.VersionID);
     if (context?.provider && context?.contextUser) {
         const access = await ValidateEmbeddedArtifactAccess({
             targetArtifactId: artifactId,
@@ -195,6 +211,96 @@ export async function ValidateDiagramCardInput(
         }
     }
     return { Kind: 'Artifact', ArtifactID: artifactId, Display: display, ...(versionId ? { VersionID: versionId } : {}) };
+}
+
+/**
+ * Shared card-validation choke point for any incoming `DiagramOperation` list (node/annotation
+ * CRUD, atomic batches, and accepted review suggestions) (§2.7, §4.2).
+ */
+export async function ValidateDiagramOperationCards(
+    operations: readonly DiagramOperation[],
+    context?: ArtifactToolExecutionContext,
+): Promise<DiagramOperation[]> {
+    const validated: DiagramOperation[] = [];
+    for (const op of operations) {
+        switch (op.Type) {
+            case 'add_node': {
+                if (op.Node.Card !== undefined) {
+                    const card = await ValidateDiagramCardInput(op.Node.Card, context);
+                    validated.push({ ...op, Node: { ...op.Node, Card: card } });
+                } else {
+                    validated.push(op);
+                }
+                break;
+            }
+            case 'update_node': {
+                if (op.Changes?.Card !== undefined) {
+                    const card = await ValidateDiagramCardInput(op.Changes.Card, context);
+                    validated.push({ ...op, Changes: { ...op.Changes, Card: card } });
+                } else {
+                    validated.push(op);
+                }
+                break;
+            }
+            case 'add_annotation': {
+                if (op.Annotation.Card !== undefined) {
+                    const card = await ValidateDiagramCardInput(op.Annotation.Card, context);
+                    validated.push({ ...op, Annotation: { ...op.Annotation, Card: card } });
+                } else {
+                    validated.push(op);
+                }
+                break;
+            }
+            case 'update_annotation': {
+                if (op.Changes?.Card !== undefined) {
+                    const card = await ValidateDiagramCardInput(op.Changes.Card, context);
+                    validated.push({ ...op, Changes: { ...op.Changes, Card: card } });
+                } else {
+                    validated.push(op);
+                }
+                break;
+            }
+            case 'upsert_card': {
+                const card = await ValidateDiagramCardInput(op.Card, context);
+                validated.push({ ...op, Card: card });
+                break;
+            }
+            default:
+                validated.push(op);
+                break;
+        }
+    }
+    return validated;
+}
+
+/**
+ * Shared card-validation choke point for imported `DiagramDocument` payloads (§2.7, §4.2).
+ */
+export async function ValidateDiagramDocumentCards(
+    doc: DiagramDocument,
+    context?: ArtifactToolExecutionContext,
+): Promise<DiagramDocument> {
+    const validatedNodes = await Promise.all(
+        doc.Nodes.map(async (node) =>
+            node.Card !== undefined
+                ? { ...node, Card: await ValidateDiagramCardInput(node.Card, context) }
+                : node,
+        ),
+    );
+    const validatedAnnotations = doc.Annotations
+        ? await Promise.all(
+              doc.Annotations.map(async (ann) =>
+                  ann.Card !== undefined
+                      ? { ...ann, Card: await ValidateDiagramCardInput(ann.Card, context) }
+                      : ann,
+              ),
+          )
+        : undefined;
+    return {
+        ...doc,
+        Nodes: validatedNodes,
+        ...(validatedAnnotations ? { Annotations: validatedAnnotations } : {}),
+    };
 }
 
 async function resolveBrandKitTheme(
@@ -257,11 +363,18 @@ export async function BuildDiagramOperationFromToolInput(
         case 'add_node': {
             if (!isObjectRecord(input.node)) throw new Error('add_node requires a node object.');
             const tempId = optStr(input.tempId);
-            return { Type: 'add_node', ...(tempId ? { TempID: tempId } : {}), Node: parseJsonObject<DiagramNewNode>(input.node) };
+            const rawNode = parseJsonObject<DiagramNewNode>(input.node);
+            if (input.node.Card !== undefined) {
+                rawNode.Card = await ValidateDiagramCardInput(input.node.Card, context);
+            }
+            return { Type: 'add_node', ...(tempId ? { TempID: tempId } : {}), Node: rawNode };
         }
         case 'update_node': {
             const id = reqStr(input.id, 'id');
             const changes = isObjectRecord(input.changes) ? parseJsonObject<Partial<Omit<DiagramNewNode, 'ID'>>>(input.changes) : undefined;
+            if (isObjectRecord(input.changes) && input.changes.Card !== undefined && changes) {
+                changes.Card = await ValidateDiagramCardInput(input.changes.Card, context);
+            }
             const clear = strArray(input.clear) as Array<keyof Omit<DiagramNewNode, 'ID'>> | undefined;
             return { Type: 'update_node', NodeID: id, ...(changes ? { Changes: changes } : {}), ...(clear ? { Clear: clear } : {}) };
         }
@@ -306,15 +419,22 @@ export async function BuildDiagramOperationFromToolInput(
         case 'add_annotation': {
             if (!isObjectRecord(input.annotation)) throw new Error('add_annotation requires an annotation object.');
             const tempId = optStr(input.tempId);
+            const rawAnnotation = parseJsonObject<DiagramNewAnnotation>(input.annotation);
+            if (input.annotation.Card !== undefined) {
+                rawAnnotation.Card = await ValidateDiagramCardInput(input.annotation.Card, context);
+            }
             return {
                 Type: 'add_annotation',
                 ...(tempId ? { TempID: tempId } : {}),
-                Annotation: parseJsonObject<DiagramNewAnnotation>(input.annotation),
+                Annotation: rawAnnotation,
             };
         }
         case 'update_annotation': {
             const id = reqStr(input.id, 'id');
             const changes = isObjectRecord(input.changes) ? parseJsonObject<Partial<Omit<DiagramNewAnnotation, 'ID'>>>(input.changes) : undefined;
+            if (isObjectRecord(input.changes) && input.changes.Card !== undefined && changes) {
+                changes.Card = await ValidateDiagramCardInput(input.changes.Card, context);
+            }
             const clear = strArray(input.clear) as Array<keyof Omit<DiagramNewAnnotation, 'ID'>> | undefined;
             return {
                 Type: 'update_annotation',

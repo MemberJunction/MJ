@@ -4,7 +4,8 @@
  * and `ArtifactToolManager` below the file-line-limit ratchet (§4.1–4.3).
  */
 import { randomUUID } from 'node:crypto';
-import { IndexByUUID, MJGlobal, NormalizeUUID } from '@memberjunction/global';
+import { EscapeSQLString, IndexByUUID, IsValidUUID, MJGlobal, NormalizeUUID } from '@memberjunction/global';
+import { RunView, type IMetadataProvider, type UserInfo } from '@memberjunction/core';
 import { ArtifactMetadataEngine, type MJArtifactTypeEntity } from '@memberjunction/core-entities';
 import {
     BaseArtifactToolLibrary,
@@ -315,6 +316,92 @@ export function ValidatePostExecutionToolMutation(params: {
         params.Definition?.Permission !== 'propose'
     ) {
         return 'Permission denied: user does not have edit access to modify artifact configuration';
+    }
+    return null;
+}
+
+/** Resolves the authoritative AgentID for a Workflow run when omitted from the action route (§4.3). */
+export async function ResolveTrustedWorkflowAgentId(params: {
+    Provider: IMetadataProvider;
+    ContextUser: UserInfo;
+    ArtifactTypeName: string;
+    ExplicitAgentId?: string;
+    AgentRunId?: string;
+}): Promise<string | undefined> {
+    const trimmedExplicit = params.ExplicitAgentId?.trim();
+    if (trimmedExplicit) return trimmedExplicit;
+    if (params.ArtifactTypeName.trim().toLowerCase() !== 'workflow') return undefined;
+    const trimmedRunId = params.AgentRunId?.trim();
+    if (!trimmedRunId || !IsValidUUID(trimmedRunId)) return undefined;
+    try {
+        const rv = RunView.FromMetadataProvider(params.Provider);
+        const res = await rv.RunView<{ ID: string; AgentID?: string | null }>(
+            {
+                EntityName: 'MJ: AI Agent Runs',
+                ExtraFilter: `ID='${EscapeSQLString(trimmedRunId)}'`,
+                Fields: ['ID', 'AgentID'],
+                MaxRows: 1,
+                SkipTotalRowCount: true,
+                ResultType: 'simple',
+            },
+            params.ContextUser,
+        );
+        const row = res.Success ? res.Results?.[0] : undefined;
+        return typeof row?.AgentID === 'string' && row.AgentID.trim() ? row.AgentID.trim() : undefined;
+    } catch {
+        return undefined;
+    }
+}
+
+/** Checks per-step returned content/configuration mutations against tool permission and edit rights. */
+export function ValidateGovernedStepMutationOutput(params: {
+    ToolName: string;
+    Definition?: ArtifactToolDefinition;
+    RawData: ArtifactToolArgs;
+    Permissions?: { CanRead: boolean; CanEdit: boolean };
+}): string | null {
+    const hasContentMutation = typeof params.RawData.updatedContent === 'string';
+    const hasConfigMutation =
+        params.RawData.configurationPatch !== null &&
+        typeof params.RawData.configurationPatch === 'object' &&
+        !Array.isArray(params.RawData.configurationPatch);
+    if (!hasContentMutation && !hasConfigMutation) return null;
+    if (hasContentMutation && params.Permissions && !params.Permissions.CanEdit) {
+        return 'Permission denied: user lacks Edit access to modify artifact content.';
+    }
+    return ValidatePostExecutionToolMutation({
+        ToolName: params.ToolName,
+        Definition: params.Definition,
+        HasContentMutation: hasContentMutation,
+        HasConfigPatchMutation: hasConfigMutation,
+        Permissions: params.Permissions,
+    });
+}
+
+/** Validates aggregated content/configuration changes before persisting a governed mutation batch. */
+export function ValidateFinalGovernedMutationPermissions(params: {
+    ArtifactId: string;
+    HasContentChange: boolean;
+    HasConfigurationPatch: boolean;
+    CanEdit: boolean;
+    Definitions: readonly ArtifactToolDefinition[];
+}): string | null {
+    if (params.HasContentChange && !params.CanEdit) {
+        return `Permission denied: user lacks Edit access to modify content of artifact '${params.ArtifactId}'.`;
+    }
+    if (params.HasConfigurationPatch && !params.CanEdit) {
+        const allAllowed =
+            params.Definitions.length > 0 &&
+            params.Definitions.every(
+                (def) =>
+                    def.Permission === 'propose' ||
+                    def.Permission === 'comment' ||
+                    def.Permission === 'resolve-thread' ||
+                    def.Permission === 'read',
+            );
+        if (!allAllowed) {
+            return `Permission denied: user lacks Edit access to update configuration of artifact '${params.ArtifactId}'.`;
+        }
     }
     return null;
 }

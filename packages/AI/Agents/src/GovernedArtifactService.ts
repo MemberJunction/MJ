@@ -54,6 +54,9 @@ import {
   IsMutatingArtifactToolByDefinition,
   PrevalidateGovernedToolInvocation,
   ResolveGovernedArtifactLibrary,
+  ResolveTrustedWorkflowAgentId,
+  ValidateFinalGovernedMutationPermissions,
+  ValidateGovernedStepMutationOutput,
 } from './artifact-tools/governed-artifact-dispatch-helper';
 import {
   ARTIFACT_LIVE_MUTATION_EVENT_CODE,
@@ -1008,7 +1011,9 @@ export class GovernedArtifactService extends BaseSingleton<GovernedArtifactServi
    * Creates and persists a new governed artifact + version 1 (`MJ: Artifacts`, `MJ: Artifact Versions`),
    * optionally linking into a collection and recording/emitting run metadata and live presence.
    */
-  public async CreateGovernedArtifact(params: CreateGovernedArtifactParams): Promise<CreateGovernedArtifactOutcome> {
+  public async CreateGovernedArtifact(
+    params: CreateGovernedArtifactParams & { agentId?: string },
+  ): Promise<CreateGovernedArtifactOutcome> {
     const normalizedTypeName = this.NormalizeArtifactTypeName(params.artifactType);
     const title = (params.title ?? '').trim() || `Untitled ${normalizedTypeName}`;
     const collectionId = (params.collectionId ?? '').trim();
@@ -1048,6 +1053,13 @@ export class GovernedArtifactService extends BaseSingleton<GovernedArtifactServi
 
     if (params.initialOperations && params.initialOperations.length > 0) {
       const lib = this.ResolveLibrary(artifactType.Name, artifactType.ToolLibraryClass ?? undefined);
+      const resolvedAgentId = await ResolveTrustedWorkflowAgentId({
+        Provider: params.provider,
+        ContextUser: params.contextUser,
+        ArtifactTypeName: artifactType.Name,
+        ExplicitAgentId: params.agentId,
+        AgentRunId: params.agentRunId,
+      });
       const execOutcome = await this.executeToolOperations({
         ops: params.initialOperations,
         initialContent: built.content,
@@ -1059,9 +1071,11 @@ export class GovernedArtifactService extends BaseSingleton<GovernedArtifactServi
           isEditor: true,
           provider: params.provider,
           agentRunId: params.agentRunId,
+          agentId: resolvedAgentId,
           agentName: params.agentName,
         },
         artifactTypeName: artifactType.Name,
+        permissions: { CanRead: true, CanEdit: true },
       });
       if (execOutcome.success === false) {
         return {
@@ -1237,6 +1251,13 @@ export class GovernedArtifactService extends BaseSingleton<GovernedArtifactServi
     const state = loaded.state;
     const requestedTool = (params.tool ?? '').trim();
     const lib = this.ResolveLibrary(state.typeName, state.toolLibraryClass);
+    const resolvedAgentId = await ResolveTrustedWorkflowAgentId({
+      Provider: params.provider,
+      ContextUser: params.contextUser,
+      ArtifactTypeName: state.typeName,
+      ExplicitAgentId: params.agentId,
+      AgentRunId: params.agentRunId,
+    });
     const toolContext: ArtifactToolExecutionContext = {
       contextUser: params.contextUser,
       actorUserId: params.contextUser.ID,
@@ -1245,7 +1266,7 @@ export class GovernedArtifactService extends BaseSingleton<GovernedArtifactServi
       provider: params.provider,
       artifactId: state.artifactId,
       agentRunId: params.agentRunId,
-      agentId: params.agentId,
+      agentId: resolvedAgentId,
       agentName: params.agentName,
     };
 
@@ -1564,14 +1585,6 @@ export class GovernedArtifactService extends BaseSingleton<GovernedArtifactServi
     }
     const state = loaded.state;
 
-    if (!state.permissions.CanEdit) {
-      return {
-        success: false,
-        artifactId: state.artifactId,
-        errorMessage: `Permission denied: user lacks Edit access to artifact '${state.artifactId}'.`,
-      };
-    }
-
     const ops: ArtifactMutationOperation[] =
       params.operations && params.operations.length > 0
         ? params.operations
@@ -1601,6 +1614,13 @@ export class GovernedArtifactService extends BaseSingleton<GovernedArtifactServi
     }
 
     const lib = this.ResolveLibrary(state.typeName, state.toolLibraryClass);
+    const resolvedAgentId = await ResolveTrustedWorkflowAgentId({
+      Provider: params.provider,
+      ContextUser: params.contextUser,
+      ArtifactTypeName: state.typeName,
+      ExplicitAgentId: params.agentId,
+      AgentRunId: params.agentRunId,
+    });
     const toolContext: ArtifactToolExecutionContext = {
       contextUser: params.contextUser,
       actorUserId: params.contextUser.ID,
@@ -1609,10 +1629,11 @@ export class GovernedArtifactService extends BaseSingleton<GovernedArtifactServi
       provider: params.provider,
       artifactId: state.artifactId,
       agentRunId: params.agentRunId,
-      agentId: params.agentId,
+      agentId: resolvedAgentId,
       agentName: params.agentName,
     };
 
+    const resolvedDefinitions: ArtifactToolDefinition[] = [];
     for (const op of ops) {
       const check = PrevalidateGovernedToolInvocation({
         Library: lib,
@@ -1624,6 +1645,9 @@ export class GovernedArtifactService extends BaseSingleton<GovernedArtifactServi
       });
       if (!check.Allowed) {
         return { success: false, artifactId: state.artifactId, errorMessage: check.ErrorMessage };
+      }
+      if (check.Definition) {
+        resolvedDefinitions.push(check.Definition);
       }
     }
 
@@ -1639,6 +1663,7 @@ export class GovernedArtifactService extends BaseSingleton<GovernedArtifactServi
         lib,
         toolContext,
         artifactTypeName: state.typeName,
+        permissions: state.permissions,
         emitPresenceArtifactId: state.artifactId,
         onWorkingEmitted: () => {
           workingEmitted = true;
@@ -1681,6 +1706,18 @@ export class GovernedArtifactService extends BaseSingleton<GovernedArtifactServi
           driverClass: state.driverClass,
           results: stepResults,
         };
+      }
+
+      const finalPermError = ValidateFinalGovernedMutationPermissions({
+        ArtifactId: state.artifactId,
+        HasContentChange: hasContentChange,
+        HasConfigurationPatch: Boolean(latestConfigurationPatch),
+        CanEdit: state.permissions.CanEdit,
+        Definitions: resolvedDefinitions,
+      });
+      if (finalPermError) {
+        await this.rollbackAppliedCommentOps(params.provider, params.contextUser, appliedComments);
+        return { success: false, artifactId: state.artifactId, errorMessage: finalPermError };
       }
 
       if (workingXlsxBytes || state.contentMode === 'File') {
@@ -1792,6 +1829,7 @@ export class GovernedArtifactService extends BaseSingleton<GovernedArtifactServi
     lib: BaseArtifactToolLibrary;
     toolContext: ArtifactToolExecutionContext;
     artifactTypeName: string;
+    permissions?: { CanRead: boolean; CanEdit: boolean };
     emitPresenceArtifactId?: string;
     onWorkingEmitted?: () => void;
   }): Promise<
@@ -1827,6 +1865,7 @@ export class GovernedArtifactService extends BaseSingleton<GovernedArtifactServi
         Library: input.lib,
         ToolName: toolName,
         LeafTypeName: input.artifactTypeName,
+        Permissions: input.permissions,
         Context: input.toolContext,
         Mode: 'mutate',
       });
@@ -1869,6 +1908,18 @@ export class GovernedArtifactService extends BaseSingleton<GovernedArtifactServi
         res.data !== null && typeof res.data === 'object' && !Array.isArray(res.data)
           ? (res.data as ArtifactToolArgs)
           : {};
+      const postMutationError = ValidateGovernedStepMutationOutput({
+        ToolName: toolName,
+        Definition: check.Definition,
+        RawData: rawData,
+        Permissions: input.permissions,
+      });
+      if (postMutationError) {
+        if (input.toolContext.provider && input.toolContext.contextUser) {
+          await this.rollbackAppliedCommentOps(input.toolContext.provider, input.toolContext.contextUser, appliedComments);
+        }
+        return { success: false, errorMessage: postMutationError };
+      }
       if (toolName === 'add_comment' && typeof rawData.threadId === 'string') {
         appliedComments.push({
           kind: 'thread',

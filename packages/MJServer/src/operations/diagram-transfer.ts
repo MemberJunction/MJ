@@ -14,19 +14,39 @@ import {
 import {
     ArtifactMetadataEngine,
     ArtifactPermissionEngine,
+    Base64ToBytesIsomorphic,
     BuildArtifactVersionConfigurationWithPreview,
+    BuildSafeZipArchive,
+    BytesToBase64Isomorphic,
+    EncodeUtf8,
+    ExtractSafeZipArchive,
     MJArtifactEntity,
     MJArtifactTypeEntity,
     MJArtifactVersionEntity,
     MJCollectionArtifactEntity,
+    MJCollectionEntity,
     MJEnvironmentEntityExtended,
+    NormalizeSafeArchivePath,
+    SanitizeArchiveSegmentName,
+    type ArtifactExportDocumentInput,
+    type ArtifactExportDocumentOutput,
     type ArtifactImportDocumentInput,
     type ArtifactImportDocumentOutput,
     type ArtifactTransferFidelityWarning,
+    type LibraryExportCollectionInput,
+    type LibraryExportCollectionOutput,
+    type LibraryExportItemSummary,
+    type LibraryImportFileEntry,
+    type LibraryImportFileResult,
+    type LibraryImportFolderInput,
+    type LibraryImportFolderOutput,
+    type OfficeZipEntry,
 } from '@memberjunction/core-entities';
-import { BaseSingleton, EscapeSQLString, UUIDsEqual } from '@memberjunction/global';
+import { BaseSingleton, EscapeSQLString, GroupByUUID, IsValidUUID, UUIDMap, UUIDSet, UUIDsEqual } from '@memberjunction/global';
 import { CreateDiagramArchiveAdapter } from '@memberjunction/artifacts-core';
 import {
+    DiagramIdsEqual,
+    DiagramIdSet,
     NormalizeDiagramDocument,
     ParseDiagramJson,
     SerializeDiagramJson,
@@ -42,7 +62,11 @@ import {
     type DiagramFormatId,
     type DiagramMermaidDialect,
 } from '@memberjunction/diagram-core/formats';
-import { ProjectWorkflowDraftToDiagram, type WorkflowDraftWithVisuals } from '@memberjunction/ai-agents';
+import {
+    FilterDiagramDocumentPages,
+    ProjectWorkflowDraftToDiagram,
+    type WorkflowDraftWithVisuals,
+} from '@memberjunction/ai-agents';
 
 /** Maximum raw import payload size accepted by server transfer (50 MiB, matching §3.1 ZIP limit). */
 export const MAX_SERVER_DIAGRAM_IMPORT_BYTES = DEFAULT_DIAGRAM_FORMAT_LIMITS.ZipMaxCompressedBytes; // 50 MiB DoS ceiling (§3.1)
@@ -294,6 +318,14 @@ export class DiagramTransferEngine extends BaseSingleton<DiagramTransferEngine> 
             if (!loaded) {
                 throw new RemoteOperationError('NOT_FOUND', `Artifact '${existingId}' was not found.`);
             }
+            if (!UUIDsEqual(artifact.TypeID, diagramType.ID)) {
+                const targetType = await this.findArtifactTypeById(provider, user, artifact.TypeID);
+                const targetTypeName = targetType?.Name ?? artifact.Type ?? artifact.TypeID;
+                throw new RemoteOperationError(
+                    'INVALID_INPUT',
+                    `Cannot import a Diagram into existing artifact '${existingId}' of type '${targetTypeName}'. Diagram import can only update existing Diagram artifacts.`,
+                );
+            }
             versionNumber = (await this.getLatestVersionNumber(provider, user, existingId)) + 1;
         } else {
             artifact = await provider.GetEntityObject<MJArtifactEntity>('MJ: Artifacts', user);
@@ -475,9 +507,24 @@ export class DiagramTransferEngine extends BaseSingleton<DiagramTransferEngine> 
         }
 
         const stem = (request.FileName?.trim() || artifact.Name || doc.Title || 'diagram').replace(/[^a-zA-Z0-9._-]+/g, '-');
+        const requestedPageIds =
+            Array.isArray(request.PageIDs)
+                ? request.PageIDs.filter((p): p is string => typeof p === 'string' && p.trim().length > 0).map((p) => p.trim())
+                : undefined;
+
         if (request.Format === 'pdf') {
+            if (requestedPageIds && requestedPageIds.length > 0) {
+                try {
+                    FilterDiagramDocumentPages(doc, requestedPageIds);
+                } catch (err) {
+                    throw new RemoteOperationError(
+                        'INVALID_INPUT',
+                        err instanceof Error ? err.message : 'Invalid PageIDs for PDF export.',
+                    );
+                }
+            }
             const pdf = ExportDiagramToPdf(doc, {
-                PageIDs: request.PageIDs && request.PageIDs.length > 0 ? request.PageIDs : undefined,
+                PageIDs: requestedPageIds && requestedPageIds.length > 0 ? requestedPageIds : undefined,
                 Title: artifact.Name || doc.Title,
             });
             return {
@@ -493,10 +540,55 @@ export class DiagramTransferEngine extends BaseSingleton<DiagramTransferEngine> 
             };
         }
 
+        let targetDoc = doc;
+        let subsetLosses: DiagramFormatDiagnostic[] = [];
+        let singlePageId: string | undefined;
+
+        if (requestedPageIds && requestedPageIds.length > 0) {
+            const isMultiPage =
+                request.Format === 'vsdx' ||
+                request.Format === 'drawio' ||
+                request.Format === 'lucid' ||
+                request.Format === 'json';
+            if (isMultiPage) {
+                try {
+                    const filtered = FilterDiagramDocumentPages(doc, requestedPageIds);
+                    targetDoc = filtered.Document;
+                    subsetLosses = filtered.Losses;
+                } catch (err) {
+                    throw new RemoteOperationError(
+                        'INVALID_INPUT',
+                        err instanceof Error ? err.message : 'Invalid PageIDs for multi-page diagram export.',
+                    );
+                }
+            } else {
+                const allPages = doc.Pages ?? [];
+                const seen = new DiagramIdSet();
+                const resolved: string[] = [];
+                for (const pid of requestedPageIds) {
+                    const match = allPages.find((p) => DiagramIdsEqual(p.ID, pid));
+                    if (!match) {
+                        throw new RemoteOperationError('INVALID_INPUT', `Requested page "${pid}" was not found in diagram.`);
+                    }
+                    if (!seen.Has(match.ID)) {
+                        seen.Add(match.ID);
+                        resolved.push(match.ID);
+                    }
+                }
+                if (resolved.length > 1) {
+                    throw new RemoteOperationError(
+                        'INVALID_INPUT',
+                        `Format "${request.Format}" supports only a single page; received ${resolved.length} pageIds (${resolved.join(', ')}). Request one pageId or use a multi-page format (pdf, vsdx, drawio, lucid, json).`,
+                    );
+                }
+                singlePageId = resolved[0];
+            }
+        }
+
         const archive = CreateDiagramArchiveAdapter();
-        const exported = ExportDiagram(doc, {
+        const exported = ExportDiagram(targetDoc, {
             Format: request.Format,
-            PageID: request.PageIDs?.[0],
+            PageID: singlePageId,
             MermaidDialect: request.MermaidDialect,
             FileName: stem,
             Strict: request.Strict === true,
@@ -512,8 +604,670 @@ export class DiagramTransferEngine extends BaseSingleton<DiagramTransferEngine> 
             Base64Bytes: Buffer.from(exported.Bytes).toString('base64'),
             SizeBytes: exported.Bytes.byteLength,
             Warnings: exported.Warnings,
-            Losses: exported.Losses,
+            Losses: [...subsetLosses, ...exported.Losses],
         };
+    }
+
+    /** Returns true when `artifactId` belongs to a `Diagram` artifact (for server export routing). */
+    public async CanExportAsDiagram(
+        artifactId: string,
+        provider: IMetadataProvider,
+        user: UserInfo,
+    ): Promise<boolean> {
+        const trimmed = (artifactId ?? '').trim();
+        if (!trimmed) return false;
+        const rv = RunView.FromMetadataProvider(provider);
+        const res = await rv.RunView<{ ID: string; TypeID: string; Type?: string | null }>(
+            {
+                EntityName: 'MJ: Artifacts',
+                ExtraFilter: `ID='${EscapeSQLString(trimmed)}'`,
+                Fields: ['ID', 'TypeID', 'Type'],
+                MaxRows: 1,
+                ResultType: 'simple',
+            },
+            user,
+        );
+        const row = res.Success ? res.Results?.[0] : undefined;
+        if (!row) return false;
+        if ((row.Type ?? '').trim().toLowerCase() === 'diagram') return true;
+        const typeEntity = await this.findArtifactTypeById(provider, user, row.TypeID);
+        return (typeEntity?.Name ?? '').trim().toLowerCase() === 'diagram';
+    }
+
+    /** Adapter bridging `ArtifactExportDocumentServerOperation` for Diagram artifacts (§3, §5.1). */
+    public async ExportSingleDiagramArtifact(
+        input: ArtifactExportDocumentInput,
+        provider: IMetadataProvider,
+        user: UserInfo,
+    ): Promise<ArtifactExportDocumentOutput> {
+        const requestedFormat = this.resolveServerExportFormat(input.TargetFormat);
+        const result = await this.ExportDiagramPayload(
+            {
+                ArtifactID: input.ArtifactID,
+                VersionNumber: input.VersionNumber,
+                Format: requestedFormat,
+            },
+            provider,
+            user,
+        );
+        const warnings = mapDiagnosticsToTransferWarnings(result.Warnings, result.Losses);
+        return {
+            ArtifactID: result.ArtifactID,
+            VersionNumber: result.VersionNumber,
+            FileName: result.FileName,
+            MimeType: result.MimeType,
+            // ArtifactExportDocumentOutput's generated Format union predates Diagram formats; canonical format is carried by FileName, MimeType, and SummaryText.
+            Format: 'md',
+            Base64Bytes: result.Base64Bytes,
+            SizeBytes: result.SizeBytes,
+            UsedLosslessPatch: false,
+            FidelityReport: {
+                Format: 'md',
+                FileName: result.FileName,
+                UsedLosslessPatch: false,
+                PreservedPassThroughParts: [],
+                HeadingsCount: 0,
+                TablesCount: 0,
+                ItemCount: 1,
+                TrackedChangesCount: 0,
+                CommentsCount: 0,
+                RestoredMjBlocksCount: 0,
+                Warnings: warnings,
+                SummaryText: `Exported ${result.Format.toUpperCase()} diagram (${result.SizeBytes} bytes, ${result.Warnings.length} warning(s), ${result.Losses.length} loss(es)).`,
+            },
+        };
+    }
+
+    /**
+     * Routes mixed Library folder / ZIP imports so Diagram files go through `DiagramTransferEngine`
+     * while Office/ODF/Markdown/CSV files go through `LibraryTransferEngine`.
+     */
+    public async ImportLibraryFolderWithDiagrams(
+        input: LibraryImportFolderInput,
+        provider: IMetadataProvider,
+        user: UserInfo,
+        delegateOfficeImport: (
+            officeInput: LibraryImportFolderInput,
+            onProgress?: (processed: number, total: number, message: string) => void,
+        ) => Promise<LibraryImportFolderOutput>,
+        onProgress?: (processed: number, total: number, message: string) => void,
+    ): Promise<LibraryImportFolderOutput> {
+        const incoming = this.extractIncomingLibraryFiles(input);
+        const diagramFiles: LibraryImportFileEntry[] = [];
+        const officeFiles: LibraryImportFileEntry[] = [];
+        for (const file of incoming) {
+            if (file.FileName !== '.mj-library-manifest.json' && !file.FileName.startsWith('.') && this.CanImportAsDiagram(file.FileName, file.Base64Bytes)) {
+                diagramFiles.push(file);
+            } else {
+                officeFiles.push(file);
+            }
+        }
+        if (diagramFiles.length === 0) {
+            return delegateOfficeImport(input, onProgress);
+        }
+
+        const total = incoming.length;
+        let processed = 0;
+        const folderCache = new Map<string, string>();
+        let collectionsCreated = 0;
+        let collectionsReused = 0;
+        let importedCount = 0;
+        let updatedVersionCount = 0;
+        let skippedCount = 0;
+        let failedCount = 0;
+        const results: LibraryImportFileResult[] = [];
+
+        if (officeFiles.length > 0) {
+            const officeOut = await delegateOfficeImport(
+                { ...input, ZipBase64Bytes: null, Files: officeFiles },
+                (_p, _t, msg) => {
+                    processed++;
+                    onProgress?.(processed, total, msg);
+                },
+            );
+            importedCount += officeOut.ImportedCount;
+            updatedVersionCount += officeOut.UpdatedVersionCount;
+            skippedCount += officeOut.SkippedCount;
+            failedCount += officeOut.FailedCount;
+            collectionsCreated += officeOut.CollectionsCreated;
+            collectionsReused += officeOut.CollectionsReused;
+            results.push(...officeOut.Results);
+        }
+
+        const sortedDiagrams = [...diagramFiles].sort((a, b) => a.RelativePath.localeCompare(b.RelativePath));
+        for (const file of sortedDiagrams) {
+            try {
+                const safeRel = NormalizeSafeArchivePath(file.RelativePath);
+                const segments = safeRel.split('/');
+                const folderSegments = segments.slice(0, -1);
+                const leafFileName = segments[segments.length - 1];
+                let destCollectionId = input.TargetCollectionID ?? null;
+                if (folderSegments.length > 0) {
+                    const ensured = await this.ensureNestedDiagramCollections(folderSegments, destCollectionId, folderCache, provider, user);
+                    destCollectionId = ensured.CollectionID;
+                    collectionsCreated += ensured.Created;
+                    collectionsReused += ensured.Reused;
+                }
+
+                const baseTitle = stripExtension(leafFileName) || leafFileName;
+                const conflict = await this.findExistingArtifactByName(baseTitle, destCollectionId, provider, user);
+                let existingArtifactId: string | null = null;
+                let finalTitle = baseTitle;
+                let status: 'Imported' | 'UpdatedVersion' | 'Renamed' = 'Imported';
+
+                if (conflict) {
+                    if (input.ConflictPolicy === 'Skip') {
+                        skippedCount++;
+                        results.push({
+                            RelativePath: safeRel,
+                            FileName: leafFileName,
+                            Status: 'Skipped',
+                            ArtifactID: conflict.ID,
+                            CollectionID: destCollectionId,
+                            ImportedCommentsCount: 0,
+                            ImportedSuggestionsCount: 0,
+                            PreservedPartsCount: 0,
+                            Message: `Skipped duplicate '${baseTitle}' (ConflictPolicy=Skip).`,
+                        });
+                        processed++;
+                        onProgress?.(processed, total, `Skipped ${safeRel} (${processed}/${total})`);
+                        continue;
+                    }
+                    if (input.ConflictPolicy === 'NewVersion') {
+                        existingArtifactId = conflict.ID;
+                        status = 'UpdatedVersion';
+                    } else {
+                        finalTitle = `${baseTitle} (${Date.now().toString().slice(-4)})`;
+                        status = 'Renamed';
+                    }
+                }
+
+                const imported = await this.ImportSingleDiagramArtifact(
+                    {
+                        FileName: leafFileName,
+                        Base64Bytes: file.Base64Bytes,
+                        MimeType: file.MimeType,
+                        CollectionID: destCollectionId,
+                        ExistingArtifactID: existingArtifactId,
+                        Title: finalTitle,
+                    },
+                    provider,
+                    user,
+                );
+                if (status === 'UpdatedVersion') updatedVersionCount++;
+                else importedCount++;
+
+                results.push({
+                    RelativePath: safeRel,
+                    FileName: leafFileName,
+                    Status: status,
+                    ArtifactID: imported.ArtifactID,
+                    ArtifactVersionID: imported.ArtifactVersionID,
+                    CollectionID: destCollectionId,
+                    DetectedFormat: imported.DetectedFormat,
+                    ImportedCommentsCount: 0,
+                    ImportedSuggestionsCount: 0,
+                    PreservedPartsCount: 0,
+                    Message: imported.FidelityReport.SummaryText,
+                });
+            } catch (err) {
+                failedCount++;
+                results.push({
+                    RelativePath: file.RelativePath,
+                    FileName: file.FileName,
+                    Status: 'Failed',
+                    ImportedCommentsCount: 0,
+                    ImportedSuggestionsCount: 0,
+                    PreservedPartsCount: 0,
+                    Message: err instanceof Error ? err.message : String(err),
+                });
+            }
+            processed++;
+            onProgress?.(processed, total, `Processed diagram ${file.FileName} (${processed}/${total})`);
+        }
+
+        results.sort((a, b) => a.RelativePath.localeCompare(b.RelativePath));
+        return {
+            TotalFiles: total,
+            ImportedCount: importedCount,
+            UpdatedVersionCount: updatedVersionCount,
+            SkippedCount: skippedCount,
+            FailedCount: failedCount,
+            CollectionsCreated: collectionsCreated,
+            CollectionsReused: collectionsReused,
+            Results: results,
+            FidelitySummary: `Processed ${total} file(s): ${importedCount} imported, ${updatedVersionCount} updated, ${skippedCount} skipped, ${failedCount} failed; ${collectionsCreated} folder(s) created.`,
+        };
+    }
+
+    /**
+     * Routes mixed Library collection exports so Diagram artifacts are exported through
+     * `DiagramTransferEngine` while Office/ODF/Markdown/CSV artifacts use `LibraryTransferEngine`.
+     */
+    public async ExportLibraryCollectionWithDiagrams(
+        input: LibraryExportCollectionInput,
+        provider: IMetadataProvider,
+        user: UserInfo,
+        delegateOfficeExport: (
+            officeInput: LibraryExportCollectionInput,
+            onProgress?: (processed: number, total: number, message: string) => void,
+        ) => Promise<LibraryExportCollectionOutput>,
+        onProgress?: (processed: number, total: number, message: string) => void,
+    ): Promise<LibraryExportCollectionOutput> {
+        const targets = await this.collectExportTargetsForBulk(input, provider, user);
+        const diagramTargets = targets.filter((t) => t.ArtifactType.trim().toLowerCase() === 'diagram');
+        if (diagramTargets.length === 0) {
+            return delegateOfficeExport(input, onProgress);
+        }
+
+        const nonDiagramTargets = targets.filter((t) => t.ArtifactType.trim().toLowerCase() !== 'diagram');
+        const nonDiagramById = new UUIDMap<(typeof targets)[number]>();
+        for (const t of nonDiagramTargets) nonDiagramById.Set(t.ArtifactID, t);
+
+        const zipEntries: OfficeZipEntry[] = [];
+        const usedPaths = new Set<string>();
+        const items: LibraryExportItemSummary[] = [];
+        const warnings: string[] = [];
+        const includedCollectionIds = new UUIDSet();
+        let losslessCount = 0;
+        let skippedUnauthorized = 0;
+        let failedCount = 0;
+        let processed = 0;
+        const total = targets.length;
+
+        if (nonDiagramTargets.length > 0) {
+            const officeOut = await delegateOfficeExport(
+                {
+                    ...input,
+                    CollectionID: null,
+                    ArtifactIDs: nonDiagramTargets.map((t) => t.ArtifactID),
+                    IncludeManifest: false,
+                },
+                (_p, _t, msg) => {
+                    processed++;
+                    onProgress?.(processed, total, msg);
+                },
+            );
+            losslessCount += officeOut.LosslessPatchedCount;
+            skippedUnauthorized += officeOut.SkippedUnauthorizedCount;
+            failedCount += officeOut.FailedCount;
+            warnings.push(...officeOut.Warnings);
+
+            const extracted = ExtractSafeZipArchive(Base64ToBytesIsomorphic(officeOut.ZipBase64Bytes));
+            for (const officeItem of officeOut.Items) {
+                const rawBytes = extracted.get(officeItem.ArchivePath);
+                if (!rawBytes) continue;
+                const targetMeta = nonDiagramById.Get(officeItem.ArtifactID);
+                const folderPath = (targetMeta?.FolderSegments ?? []).map((s) => SanitizeArchiveSegmentName(s)).join('/');
+                const rawPath = folderPath ? `${folderPath}/${officeItem.ArchivePath}` : officeItem.ArchivePath;
+                const archivePath = this.deduplicateArchivePath(NormalizeSafeArchivePath(rawPath), usedPaths);
+                if (targetMeta?.CollectionID) includedCollectionIds.Add(targetMeta.CollectionID);
+                zipEntries.push({ Name: archivePath, Data: rawBytes });
+                items.push({ ...officeItem, ArchivePath: archivePath });
+            }
+        }
+
+        for (const target of diagramTargets) {
+            const perms = await ArtifactPermissionEngine.Instance.ResolvePermissions(provider, target.ArtifactID, user);
+            if (!perms.CanRead) {
+                skippedUnauthorized++;
+                warnings.push(`Skipped unauthorized artifact '${target.ArtifactID}'.`);
+                processed++;
+                onProgress?.(processed, total, `Skipped unauthorized item (${processed}/${total})`);
+                continue;
+            }
+            try {
+                const exported = await this.ExportDiagramPayload(
+                    { ArtifactID: target.ArtifactID, Format: 'drawio' },
+                    provider,
+                    user,
+                );
+                const folderPath = target.FolderSegments.map((s) => SanitizeArchiveSegmentName(s)).join('/');
+                const rawPath = folderPath ? `${folderPath}/${exported.FileName}` : exported.FileName;
+                const archivePath = this.deduplicateArchivePath(NormalizeSafeArchivePath(rawPath), usedPaths);
+                if (target.CollectionID) includedCollectionIds.Add(target.CollectionID);
+                zipEntries.push({
+                    Name: archivePath,
+                    Data: Base64ToBytesIsomorphic(exported.Base64Bytes),
+                });
+                items.push({
+                    ArtifactID: exported.ArtifactID,
+                    Name: target.Name,
+                    ArchivePath: archivePath,
+                    Format: 'md',
+                    VersionNumber: exported.VersionNumber,
+                    UsedLosslessPatch: false,
+                    SizeBytes: exported.SizeBytes,
+                    CommentsCount: 0,
+                    TrackedChangesCount: 0,
+                });
+            } catch (err) {
+                failedCount++;
+                warnings.push(`Failed to export diagram '${target.Name}': ${err instanceof Error ? err.message : String(err)}`);
+            }
+            processed++;
+            onProgress?.(processed, total, `Exported diagram ${target.Name} (${processed}/${total})`);
+        }
+
+        if (input.IncludeManifest !== false) {
+            const manifest = {
+                Version: '1.0',
+                ExportedAt: new Date().toISOString(),
+                ExportedByUserID: user.ID,
+                ExportMode: input.ExportMode ?? 'clean',
+                CollectionID: input.CollectionID ?? null,
+                ItemCount: items.length,
+                Items: items,
+            };
+            zipEntries.unshift({
+                Name: '.mj-library-manifest.json',
+                Data: EncodeUtf8(JSON.stringify(manifest, null, 2)),
+            });
+        }
+
+        const zipBytes = BuildSafeZipArchive(zipEntries);
+        return {
+            FileName: 'MJ-Library-Export.zip',
+            MimeType: 'application/zip',
+            ZipBase64Bytes: BytesToBase64Isomorphic(zipBytes),
+            SizeBytes: zipBytes.byteLength,
+            ExportedCount: items.length,
+            LosslessPatchedCount: losslessCount,
+            SkippedUnauthorizedCount: skippedUnauthorized,
+            FailedCount: failedCount,
+            CollectionsIncludedCount: includedCollectionIds.Size,
+            Items: items,
+            Warnings: warnings,
+        };
+    }
+
+    private resolveServerExportFormat(rawTargetFormat: string | null | undefined): ServerDiagramExportFormat {
+        const lower = (rawTargetFormat ?? '').trim().toLowerCase();
+        if (lower === 'png') return 'png';
+        if (lower === 'vsdx' || lower === 'drawio' || lower === 'lucid' || lower === 'mermaid' || lower === 'svg' || lower === 'pdf' || lower === 'json') {
+            return lower;
+        }
+        if (lower === 'mmd') return 'mermaid';
+        return 'drawio';
+    }
+
+    private extractIncomingLibraryFiles(input: LibraryImportFolderInput): LibraryImportFileEntry[] {
+        if (input.ZipBase64Bytes) {
+            const zipBytes = Base64ToBytesIsomorphic(input.ZipBase64Bytes);
+            const entries = ExtractSafeZipArchive(zipBytes);
+            const out: LibraryImportFileEntry[] = [];
+            for (const [path, data] of entries.entries()) {
+                const fileName = path.split('/').pop() ?? path;
+                out.push({ RelativePath: path, FileName: fileName, Base64Bytes: BytesToBase64Isomorphic(data) });
+            }
+            return out;
+        }
+        return (input.Files ?? []).map((f) => ({
+            RelativePath: f.RelativePath || f.FileName,
+            FileName: f.FileName,
+            Base64Bytes: f.Base64Bytes,
+            MimeType: f.MimeType,
+        }));
+    }
+
+    private async ensureNestedDiagramCollections(
+        folderSegments: string[],
+        rootParentId: string | null,
+        cache: Map<string, string>,
+        provider: IMetadataProvider,
+        user: UserInfo,
+    ): Promise<{ CollectionID: string; Created: number; Reused: number }> {
+        let parentId = rootParentId;
+        let pathKey = parentId ? `root:${parentId}` : 'root';
+        let created = 0;
+        let reused = 0;
+        const rv = RunView.FromMetadataProvider(provider);
+
+        for (const rawSeg of folderSegments) {
+            const segName = SanitizeArchiveSegmentName(rawSeg);
+            pathKey = `${pathKey}/${segName.toLowerCase()}`;
+            const cached = cache.get(pathKey);
+            if (cached) {
+                parentId = cached;
+                continue;
+            }
+            const parentFilter = parentId ? `ParentID = '${EscapeSQLString(parentId)}'` : 'ParentID IS NULL';
+            const existing = await rv.RunView<{ ID: string }>(
+                {
+                    EntityName: 'MJ: Collections',
+                    ExtraFilter: `${parentFilter} AND Name = '${EscapeSQLString(segName)}'`,
+                    Fields: ['ID'],
+                    MaxRows: 1,
+                    ResultType: 'simple',
+                },
+                user,
+            );
+            if (existing.Success && existing.Results?.length > 0) {
+                cache.set(pathKey, existing.Results[0].ID);
+                parentId = existing.Results[0].ID;
+                reused++;
+                continue;
+            }
+            const col = await provider.GetEntityObject<MJCollectionEntity>('MJ: Collections', user);
+            col.NewRecord();
+            col.EnvironmentID = MJEnvironmentEntityExtended.DefaultEnvironmentID;
+            col.Name = segName;
+            col.ParentID = parentId;
+            col.OwnerID = user.ID;
+            if (!(await col.Save())) {
+                throw new Error(`Failed to create collection '${segName}': ${col.LatestResult?.CompleteMessage ?? 'unknown error'}`);
+            }
+            cache.set(pathKey, col.ID);
+            parentId = col.ID;
+            created++;
+        }
+        return { CollectionID: parentId!, Created: created, Reused: reused };
+    }
+
+    private async findExistingArtifactByName(
+        name: string,
+        collectionId: string | null,
+        provider: IMetadataProvider,
+        user: UserInfo,
+    ): Promise<{ ID: string } | null> {
+        const rv = RunView.FromMetadataProvider(provider);
+        const res = await rv.RunView<{ ID: string }>(
+            {
+                EntityName: 'MJ: Artifacts',
+                ExtraFilter: `Name = '${EscapeSQLString(name)}'`,
+                Fields: ['ID'],
+                MaxRows: 10,
+                ResultType: 'simple',
+            },
+            user,
+        );
+        if (!res.Success || !res.Results?.length) return null;
+        if (!collectionId) return res.Results[0];
+        const linkRes = await rv.RunView<{ ArtifactVersionID: string }>(
+            {
+                EntityName: 'MJ: Collection Artifacts',
+                ExtraFilter: `CollectionID = '${EscapeSQLString(collectionId)}'`,
+                Fields: ['ArtifactVersionID'],
+                ResultType: 'simple',
+            },
+            user,
+        );
+        if (!linkRes.Success || !linkRes.Results?.length) return null;
+        const verIds = linkRes.Results.map((l) => `'${EscapeSQLString(l.ArtifactVersionID)}'`).join(',');
+        const verRes = await rv.RunView<{ ArtifactID: string }>(
+            {
+                EntityName: 'MJ: Artifact Versions',
+                ExtraFilter: `ID IN (${verIds})`,
+                Fields: ['ArtifactID'],
+                ResultType: 'simple',
+            },
+            user,
+        );
+        const inCol = new UUIDSet((verRes.Results ?? []).map((v) => v.ArtifactID));
+        return res.Results.find((a) => inCol.Has(a.ID)) ?? null;
+    }
+
+    private async collectExportTargetsForBulk(
+        input: LibraryExportCollectionInput,
+        provider: IMetadataProvider,
+        user: UserInfo,
+    ): Promise<Array<{ ArtifactID: string; Name: string; ArtifactType: string; CollectionID: string | null; FolderSegments: string[] }>> {
+        const rv = RunView.FromMetadataProvider(provider);
+        if (input.ArtifactIDs && input.ArtifactIDs.length > 0) {
+            const validIds = input.ArtifactIDs.filter((id) => IsValidUUID(id));
+            if (validIds.length === 0) return [];
+            const res = await rv.RunView<{ ID: string; Name: string; Type: string }>(
+                {
+                    EntityName: 'MJ: Artifacts',
+                    ExtraFilter: `ID IN (${validIds.map((id) => `'${EscapeSQLString(id)}'`).join(',')})`,
+                    Fields: ['ID', 'Name', 'Type'],
+                    ResultType: 'simple',
+                },
+                user,
+            );
+            return (res.Results ?? []).map((a) => ({
+                ArtifactID: a.ID,
+                Name: a.Name,
+                ArtifactType: a.Type ?? '',
+                CollectionID: null,
+                FolderSegments: [],
+            }));
+        }
+
+        const colRes = await rv.RunView<{ ID: string; Name: string; ParentID: string | null }>(
+            { EntityName: 'MJ: Collections', Fields: ['ID', 'Name', 'ParentID'], ResultType: 'simple' },
+            user,
+        );
+        const collections = colRes.Success ? colRes.Results ?? [] : [];
+        const folderPathByColId = this.buildBulkCollectionPaths(collections, input.CollectionID ?? null, input.IncludeSubcollections !== false);
+        if (input.CollectionID && folderPathByColId.Size === 0) return [];
+
+        const colFilter =
+            input.CollectionID && folderPathByColId.Size > 0
+                ? `CollectionID IN (${Array.from(folderPathByColId.Keys()).map((id) => `'${EscapeSQLString(id)}'`).join(',')})`
+                : undefined;
+        const linksRes = await rv.RunView<{ CollectionID: string; ArtifactVersionID: string }>(
+            { EntityName: 'MJ: Collection Artifacts', ExtraFilter: colFilter, Fields: ['CollectionID', 'ArtifactVersionID'], ResultType: 'simple' },
+            user,
+        );
+        const seen = new UUIDSet();
+        const targets: Array<{ ArtifactID: string; Name: string; ArtifactType: string; CollectionID: string | null; FolderSegments: string[] }> = [];
+
+        if (linksRes.Success && linksRes.Results?.length > 0) {
+            const verIds = Array.from(new UUIDSet(linksRes.Results.map((l) => l.ArtifactVersionID)));
+            const verRes = await rv.RunView<{ ID: string; ArtifactID: string }>(
+                {
+                    EntityName: 'MJ: Artifact Versions',
+                    ExtraFilter: `ID IN (${verIds.map((id) => `'${EscapeSQLString(id)}'`).join(',')})`,
+                    Fields: ['ID', 'ArtifactID'],
+                    ResultType: 'simple',
+                },
+                user,
+            );
+            const artIdByVerId = new UUIDMap<string>();
+            for (const v of verRes.Results ?? []) artIdByVerId.Set(v.ID, v.ArtifactID);
+            const artIds = Array.from(new UUIDSet(Array.from(artIdByVerId.Values())));
+            if (artIds.length > 0) {
+                const artRes = await rv.RunView<{ ID: string; Name: string; Type: string }>(
+                    {
+                        EntityName: 'MJ: Artifacts',
+                        ExtraFilter: `ID IN (${artIds.map((id) => `'${EscapeSQLString(id)}'`).join(',')})`,
+                        Fields: ['ID', 'Name', 'Type'],
+                        ResultType: 'simple',
+                    },
+                    user,
+                );
+                const artById = new UUIDMap<{ ID: string; Name: string; Type: string }>();
+                for (const a of artRes.Results ?? []) artById.Set(a.ID, a);
+                for (const link of linksRes.Results) {
+                    const artId = artIdByVerId.Get(link.ArtifactVersionID);
+                    if (!artId || seen.Has(artId)) continue;
+                    const art = artById.Get(artId);
+                    if (!art) continue;
+                    seen.Add(artId);
+                    targets.push({
+                        ArtifactID: art.ID,
+                        Name: art.Name,
+                        ArtifactType: art.Type ?? '',
+                        CollectionID: link.CollectionID,
+                        FolderSegments: folderPathByColId.Get(link.CollectionID) ?? [],
+                    });
+                }
+            }
+        }
+
+        if (!input.CollectionID) {
+            const allArts = await rv.RunView<{ ID: string; Name: string; Type: string }>(
+                { EntityName: 'MJ: Artifacts', Fields: ['ID', 'Name', 'Type'], ResultType: 'simple' },
+                user,
+            );
+            for (const art of allArts.Results ?? []) {
+                if (seen.Has(art.ID)) continue;
+                seen.Add(art.ID);
+                targets.push({ ArtifactID: art.ID, Name: art.Name, ArtifactType: art.Type ?? '', CollectionID: null, FolderSegments: [] });
+            }
+        }
+        return targets;
+    }
+
+    private buildBulkCollectionPaths(
+        collections: ReadonlyArray<{ ID: string; Name: string; ParentID: string | null }>,
+        rootId: string | null,
+        includeSubs: boolean,
+    ): UUIDMap<string[]> {
+        const byId = new UUIDMap<{ ID: string; Name: string; ParentID: string | null }>();
+        for (const c of collections) byId.Set(c.ID, c);
+        const result = new UUIDMap<string[]>();
+        if (rootId) {
+            const root = byId.Get(rootId);
+            if (!root) return result;
+            result.Set(root.ID, []);
+            if (!includeSubs) return result;
+            const childrenByParent = GroupByUUID(collections, (c) => c.ParentID);
+            const queue: Array<{ id: string; segs: string[] }> = [{ id: root.ID, segs: [] }];
+            while (queue.length > 0) {
+                const cur = queue.shift()!;
+                const children = childrenByParent.Get(cur.id) ?? [];
+                for (const c of children) {
+                    if (!result.Has(c.ID)) {
+                        const segs = [...cur.segs, c.Name];
+                        result.Set(c.ID, segs);
+                        queue.push({ id: c.ID, segs });
+                    }
+                }
+            }
+            return result;
+        }
+        for (const c of collections) {
+            const segs: string[] = [];
+            const visited = new UUIDSet();
+            let cur: { ID: string; Name: string; ParentID: string | null } | undefined = c;
+            while (cur && !visited.Has(cur.ID)) {
+                visited.Add(cur.ID);
+                segs.unshift(cur.Name);
+                cur = cur.ParentID ? byId.Get(cur.ParentID) : undefined;
+            }
+            result.Set(c.ID, segs);
+        }
+        return result;
+    }
+
+    private deduplicateArchivePath(candidate: string, used: Set<string>): string {
+        let key = candidate.toLowerCase();
+        if (!used.has(key)) {
+            used.add(key);
+            return candidate;
+        }
+        const dot = candidate.lastIndexOf('.');
+        const stem = dot > 0 ? candidate.slice(0, dot) : candidate;
+        const ext = dot > 0 ? candidate.slice(dot) : '';
+        let suffix = 2;
+        while (used.has(`${stem} (${suffix})${ext}`.toLowerCase())) {
+            suffix++;
+        }
+        const unique = `${stem} (${suffix})${ext}`;
+        used.add(unique.toLowerCase());
+        return unique;
     }
 
     private async resolveDiagramArtifactType(

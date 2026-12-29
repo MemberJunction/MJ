@@ -18,7 +18,10 @@ import { MJNotificationService } from '@memberjunction/ng-notifications';
 import { MJButtonDirective, MJConfirmService } from '@memberjunction/ng-ui-components';
 import { LibraryWorkspaceComponent } from './library-workspace.component';
 import { LibraryFullViewComponent } from './library-full-view.component';
-import { LibraryCreationService } from '../../services/library-creation.service';
+import {
+  LibraryCreationService,
+  LossyConversionConfirmationError,
+} from '../../services/library-creation.service';
 import { ArtifactShareModalComponent } from '../artifact/artifact-share-modal.component';
 import type { LibraryItemSummary, LibraryWorkspaceState } from './library.models';
 
@@ -159,6 +162,7 @@ class StubArtifactTypePluginViewerComponent {
 class StubArtifactViewerPanelComponent {
   @Input() public artifactId: string | null = null;
   @Input() public VersionNumber: number | null | undefined;
+  @Input() public NavigationAnchor: { PageID?: string; ElementID?: string } | null = null;
   @Input() public CurrentUser: object | null = null;
   @Input() public EnvironmentId = '';
   @Input() public ViewContext: string | null = null;
@@ -879,5 +883,151 @@ describe('LibraryWorkspaceComponent & LibraryFullViewComponent (DOM)', () => {
     } finally {
       engine._artifactTypes = prevTypes;
     }
+  });
+
+  it('forwards pageId/elementId as NavigationAnchor to both viewer panels, clears stale anchors on artifact switch, keeps diagrams filter active, and confirms lossy Connected Drive pulls (F-7, F-14, F-15)', async () => {
+    const artA = '09FC9968-3B68-4266-98C8-D55E79A62885';
+    const artB = '19FC9968-3B68-4266-98C8-D55E79A62886';
+    const wfArt = 'F79C8599-A2F6-4AC4-B5CF-A58DB3FFD232';
+    const docArt = '5E5883C2-0185-4E1E-8A1C-F514DBF52DB7';
+
+    const pullMock = vi
+      .fn()
+      .mockRejectedValueOnce(
+        new LossyConversionConfirmationError(
+          'icf-flow.drawio',
+          [],
+          [{ Code: 'DRAWIO_UNSUPPORTED_SHAPE', Message: 'Unsupported shape flattened to process.' }],
+        ),
+      )
+      .mockResolvedValueOnce({
+        ArtifactID: artA,
+        PreviousVersionNumber: 1,
+        NewVersionID: 'ver-2',
+        NewVersionNumber: 2,
+        ObjectPath: 'Diagrams/icf-flow.drawio',
+        UpdatedConfiguration: '{}',
+        Losses: [{ Code: 'DRAWIO_UNSUPPORTED_SHAPE', Message: 'Unsupported shape flattened to process.' }],
+      });
+
+    const confirmSpy = vi.fn().mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+    const notifySpy = vi.fn();
+
+    TestBed.configureTestingModule({
+      imports: [CommonModule, FormsModule],
+      declarations: [
+        LibraryWorkspaceComponent,
+        ...LIBRARY_WORKSPACE_STUB_DECLARATIONS,
+      ],
+      providers: [
+        { provide: ArtifactIconService, useValue: { GetArtifactIcon: () => 'fa-solid fa-shapes' } },
+        { provide: MJNotificationService, useValue: { CreateSimpleNotification: notifySpy } },
+        { provide: MJConfirmService, useValue: { Confirm: confirmSpy, ConfirmDelete: vi.fn().mockResolvedValue(true) } },
+        { provide: LibraryCreationService, useValue: { PullLatestFromConnectedDriveAsNewVersion: pullMock } },
+      ],
+    });
+
+    const fixture = TestBed.createComponent(LibraryWorkspaceComponent);
+    const comp = fixture.componentInstance;
+    comp.CurrentUser = TEST_USER;
+    comp.IsLoading = false;
+    const makeItem = (id: string, name: string, category: LibraryItemSummary['Category'], typeName: string): LibraryItemSummary => ({
+      Id: id,
+      Name: name,
+      Description: '',
+      TypeId: id,
+      TypeName: typeName,
+      DriverClass: category === 'diagrams' ? 'DiagramArtifactViewerPlugin' : 'MarkdownArtifactViewerPlugin',
+      Icon: 'fa-solid fa-shapes',
+      Category: category,
+      CategoryBadge: typeName,
+      LatestVersionId: `v-${id}`,
+      LatestVersionNumber: 1,
+      VersionCount: 1,
+      ContentMode: 'Text',
+      MimeType: 'application/vnd.mj.diagram+json',
+      FileName: null,
+      ContentSnippet: '',
+      UpdatedAt: new Date(),
+      OwnerUserId: TEST_USER.ID,
+      OwnerName: TEST_USER.Name,
+      IsOwnedByCurrentUser: true,
+      IsSharedWithMe: false,
+      IsStarred: false,
+      CanEdit: true,
+      CanShare: true,
+      CanDelete: true,
+      CollectionIds: [],
+      CollectionNames: [],
+      ArtifactEntity: { ID: id, Name: name } as MJArtifactEntity,
+    });
+    comp.AllItems = [
+      makeItem(artA, 'ICF Judging Diagram', 'diagrams', 'Diagram'),
+      makeItem(artB, 'ICF Standards Diagram', 'diagrams', 'Diagram'),
+      makeItem(wfArt, 'ICF Cup Workflow', 'diagrams', 'Workflow'),
+      makeItem(docArt, 'ICF Board Memo', 'documents', 'Markdown Document'),
+    ];
+
+    // F-14: Selecting 'diagrams' in filter panel keeps category='diagrams' instead of resetting to 'all'
+    comp.OnFilterValuesChange({ category: 'diagrams', ownership: 'all' });
+    expect(comp.CategoryFilter).toBe('diagrams');
+    expect(comp.FilteredItems.map((i) => i.Id)).toEqual([artA, artB, wfArt]);
+
+    // F-7: Deep link with pageId & elementId binds NavigationAnchor onto full-canvas viewer panel
+    comp.ApplyExternalRouteState({
+      mode: 'navigator',
+      artifactId: artA,
+      canvas: '1',
+      pageId: 'page-2',
+      elementId: 'node-jury',
+    });
+    fixture.detectChanges();
+    const fullPanel = comp.FullCanvasViewerPanel as unknown as StubArtifactViewerPanelComponent;
+    expect(fullPanel).toBeDefined();
+    expect(fullPanel.NavigationAnchor).toEqual({ PageID: 'page-2', ElementID: 'node-jury' });
+
+    // Switch to split view -> split viewer panel also receives NavigationAnchor
+    comp.SwitchFullCanvasToSplitNavigator();
+    fixture.detectChanges();
+    const splitPanel = comp.SplitViewerPanel as unknown as StubArtifactViewerPanelComponent;
+    expect(splitPanel).toBeDefined();
+    expect(splitPanel.NavigationAnchor).toEqual({ PageID: 'page-2', ElementID: 'node-jury' });
+
+    // Opening a different artifact clears stale ActivePageId/ActiveElementId and NavigationAnchor
+    comp.OpenArtifactStudio(artB, { fullCanvas: true });
+    fixture.detectChanges();
+    expect(comp.ActivePageId).toBeNull();
+    expect(comp.ActiveElementId).toBeNull();
+    expect(comp.ActiveNavigationAnchor).toBeNull();
+    expect((comp.FullCanvasViewerPanel as unknown as StubArtifactViewerPanelComponent).NavigationAnchor).toBeNull();
+
+    // F-15: Lossy pull prompts for confirmation; declining aborts, confirming retries with AcceptLosses: true
+    await comp.OnConnectedDriveSyncRequested({ artifactId: artA, direction: 'pull' });
+    expect(confirmSpy).toHaveBeenCalledTimes(1);
+    expect(pullMock).toHaveBeenCalledTimes(1);
+
+    // Retry and confirm
+    pullMock.mockReset();
+    pullMock.mockRejectedValueOnce(
+      new LossyConversionConfirmationError(
+        'icf-flow.drawio',
+        [],
+        [{ Code: 'DRAWIO_UNSUPPORTED_SHAPE', Message: 'Unsupported shape flattened to process.' }],
+      ),
+    );
+    pullMock.mockResolvedValueOnce({
+      ArtifactID: artA,
+      PreviousVersionNumber: 1,
+      NewVersionID: 'ver-2',
+      NewVersionNumber: 2,
+      ObjectPath: 'Diagrams/icf-flow.drawio',
+      UpdatedConfiguration: '{}',
+      Losses: [{ Code: 'DRAWIO_UNSUPPORTED_SHAPE', Message: 'Unsupported shape flattened to process.' }],
+    });
+    vi.spyOn(comp, 'ReloadWorkspaceData').mockResolvedValue();
+    await comp.OnConnectedDriveSyncRequested({ artifactId: artA, direction: 'pull' });
+    expect(confirmSpy).toHaveBeenCalledTimes(2);
+    expect(pullMock).toHaveBeenLastCalledWith(expect.objectContaining({ ArtifactID: artA, AcceptLosses: true }));
+    expect(notifySpy).toHaveBeenCalledWith(expect.stringMatching(/loss\(es\)/i), 'warning', expect.any(Number));
   });
 });

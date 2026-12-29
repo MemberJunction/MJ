@@ -26,7 +26,44 @@ import { GraphQLDataProvider, GraphQLFileStorageClient } from '@memberjunction/g
 import { ArtifactFileService, DocumentImportExportService, SlideDeckExportService } from '@memberjunction/ng-artifacts';
 import { CollectionPermissionService } from './collection-permission.service';
 import { DiagramTransferService, type DiagramDriveTransferFormat } from './diagram-transfer.service';
+import type { DiagramFormatDiagnostic } from '@memberjunction/diagram-core/formats';
 import { GraphQLAttachmentBlobStore } from './graphql-attachment-blob-store';
+
+/** Diagnostic warning or loss reported when importing or exporting a diagram or office file. */
+export interface LibraryConversionDiagnostic {
+  Code: string;
+  Message: string;
+  PageID?: string;
+  ElementID?: string;
+}
+
+/**
+ * Thrown before overwriting or replacing existing artifact content with a lossy diagram conversion
+ * unless the caller explicitly sets `AcceptLosses: true` (§3.2, §5.1).
+ */
+export class LossyConversionConfirmationError extends Error {
+  public readonly FileName: string;
+  public readonly Warnings: LibraryConversionDiagnostic[];
+  public readonly Losses: LibraryConversionDiagnostic[];
+
+  public constructor(
+    fileName: string,
+    warnings: readonly LibraryConversionDiagnostic[],
+    losses: readonly LibraryConversionDiagnostic[],
+  ) {
+    const preview = losses
+      .slice(0, 3)
+      .map((l) => l.Message)
+      .join(' ');
+    super(
+      `Converting "${fileName}" reports ${losses.length} fidelity loss(es): ${preview || 'some features cannot be preserved.'} Confirm to replace existing content.`,
+    );
+    this.name = 'LossyConversionConfirmationError';
+    this.FileName = fileName;
+    this.Warnings = [...warnings];
+    this.Losses = [...losses];
+  }
+}
 
 /**
  * First-class blank artifact starter templates surfaced in the Library Hub & Create dialog.
@@ -119,6 +156,8 @@ export interface ImportLocalFileOptions {
    * a `ContentMode = 'File'` native Library artifact.
    */
   ConvertToEditable: boolean;
+  /** When `true`, accepts lossy diagram conversion diagnostics when replacing or importing. */
+  AcceptLosses?: boolean;
   Title?: string;
   Description?: string;
   CollectionID?: string | null;
@@ -172,6 +211,8 @@ export interface PushVersionToConnectedDriveResult {
   ByteLength: number;
   ETag?: string;
   UpdatedConfiguration: string;
+  Warnings?: LibraryConversionDiagnostic[];
+  Losses?: LibraryConversionDiagnostic[];
 }
 
 export interface PullConnectedDriveVersionOptions {
@@ -179,6 +220,8 @@ export interface PullConnectedDriveVersionOptions {
   VersionID?: string | null;
   AccountID?: string;
   ObjectPath?: string;
+  /** Must be `true` to confirm replacing existing content when diagram conversion reports losses. */
+  AcceptLosses?: boolean;
   CurrentUser: UserInfo;
   Provider?: IMetadataProvider;
   StorageClientOverride?: Pick<GraphQLFileStorageClient, 'CreatePreAuthDownloadUrl'> &
@@ -194,6 +237,8 @@ export interface PullConnectedDriveVersionResult {
   ObjectPath: string;
   ETag?: string;
   UpdatedConfiguration: string;
+  Warnings?: LibraryConversionDiagnostic[];
+  Losses?: LibraryConversionDiagnostic[];
 }
 
 export interface PublishToConnectedDriveOptions {
@@ -254,6 +299,8 @@ export interface CreatedLibraryArtifactResult {
   Version: MJArtifactVersionEntity;
   ArtifactType: MJArtifactTypeEntity;
   CollectionLink: MJCollectionArtifactEntity | null;
+  Warnings?: LibraryConversionDiagnostic[];
+  Losses?: LibraryConversionDiagnostic[];
 }
 
 const CONVERTIBLE_EXTENSIONS = new Set([
@@ -538,7 +585,7 @@ export class LibraryCreationService {
     if (options.ConvertToEditable && CONVERTIBLE_EXTENSIONS.has(ext)) {
       const buffer = await options.File.arrayBuffer();
       const converted = await this.convertBytesToNativeText(buffer, ext, defaultTitle, types);
-      return this.persistArtifactAndVersion({
+      const created = await this.persistArtifactAndVersion({
         Title: defaultTitle,
         Description: options.Description?.trim() || `Imported from ${options.File.name}`,
         ArtifactType: converted.ArtifactType,
@@ -553,6 +600,11 @@ export class LibraryCreationService {
         CurrentUser: options.CurrentUser,
         Provider: md,
       });
+      return {
+        ...created,
+        ...(converted.Warnings.length > 0 ? { Warnings: converted.Warnings } : {}),
+        ...(converted.Losses.length > 0 ? { Losses: converted.Losses } : {}),
+      };
     }
 
     const mimeType = options.File.type || this.inferMimeFromExtension(ext);
@@ -651,7 +703,7 @@ export class LibraryCreationService {
       LastSyncedByUserID: options.CurrentUser.ID,
     };
 
-    return this.persistArtifactAndVersion({
+    const created = await this.persistArtifactAndVersion({
       Title: cleanTitle,
       Description: `Editable copy imported from Connected Drive (${options.ObjectPath})`,
       ArtifactType: converted.ArtifactType,
@@ -667,6 +719,11 @@ export class LibraryCreationService {
       Provider: md,
       InitialConfigurationJson: MergeConnectedDriveLinkIntoConfig(null, driveLinkMeta),
     });
+    return {
+      ...created,
+      ...(converted.Warnings.length > 0 ? { Warnings: converted.Warnings } : {}),
+      ...(converted.Losses.length > 0 ? { Losses: converted.Losses } : {}),
+    };
   }
 
   /**
@@ -797,6 +854,8 @@ export class LibraryCreationService {
       ByteLength: published.ByteLength,
       ETag: nextETag,
       UpdatedConfiguration: updatedConfig,
+      ...(published.Warnings && published.Warnings.length > 0 ? { Warnings: published.Warnings } : {}),
+      ...(published.Losses && published.Losses.length > 0 ? { Losses: published.Losses } : {}),
     };
   }
 
@@ -865,6 +924,9 @@ export class LibraryCreationService {
 
     const types = await this.LoadEnabledArtifactTypes(options.CurrentUser, md);
     const converted = await this.convertBytesToNativeText(buffer, ext, artifact.Name, types);
+    if (converted.Losses.length > 0 && options.AcceptLosses !== true) {
+      throw new LossyConversionConfirmationError(effectiveFileName, converted.Warnings, converted.Losses);
+    }
     const previousVersionNumber = requestedVersion.VersionNumber;
     const nextVersionNumber = (latestVersion.VersionNumber ?? 0) + 1;
 
@@ -939,6 +1001,8 @@ export class LibraryCreationService {
       ObjectPath: objectPath,
       ETag: nextLink.ETag,
       UpdatedConfiguration: nextConfig,
+      ...(converted.Warnings.length > 0 ? { Warnings: converted.Warnings } : {}),
+      ...(converted.Losses.length > 0 ? { Losses: converted.Losses } : {}),
     };
   }
 
@@ -998,7 +1062,13 @@ export class LibraryCreationService {
    */
   public async PublishArtifactVersionToConnectedDrive(
     options: PublishToConnectedDriveOptions,
-  ): Promise<{ ObjectPath: string; ByteLength: number; MimeType: string }> {
+  ): Promise<{
+    ObjectPath: string;
+    ByteLength: number;
+    MimeType: string;
+    Warnings?: LibraryConversionDiagnostic[];
+    Losses?: LibraryConversionDiagnostic[];
+  }> {
     const isFileMode =
       options.VersionContentMode === 'File' &&
       Boolean(options.VersionFileID || options.ArtifactVersionID);
@@ -1006,6 +1076,8 @@ export class LibraryCreationService {
     let bytes: Uint8Array;
     let mimeType: string;
     let extension: string;
+    let exportWarnings: LibraryConversionDiagnostic[] = [];
+    let exportLosses: LibraryConversionDiagnostic[] = [];
 
     if (isFileMode) {
       bytes = await this.downloadFileVersionBytes(options);
@@ -1026,6 +1098,8 @@ export class LibraryCreationService {
       bytes = serialized.bytes;
       mimeType = serialized.mimeType;
       extension = serialized.extension;
+      exportWarnings = serialized.warnings ?? [];
+      exportLosses = serialized.losses ?? [];
     }
 
     const rawBaseName =
@@ -1093,6 +1167,8 @@ export class LibraryCreationService {
       ObjectPath: objectPath,
       ByteLength: bytes.byteLength,
       MimeType: mimeType,
+      ...(exportWarnings.length > 0 ? { Warnings: exportWarnings } : {}),
+      ...(exportLosses.length > 0 ? { Losses: exportLosses } : {}),
     };
   }
 
@@ -1266,12 +1342,28 @@ export class LibraryCreationService {
     }
   }
 
+  private mapDiagramDiagnostics(
+    items: readonly DiagramFormatDiagnostic[],
+  ): LibraryConversionDiagnostic[] {
+    return items.map((d) => ({
+      Code: d.Code,
+      Message: d.Message,
+      ...(d.PageID ? { PageID: d.PageID } : {}),
+      ...(d.ElementID ? { ElementID: d.ElementID } : {}),
+    }));
+  }
+
   private async convertBytesToNativeText(
     buffer: ArrayBuffer,
     extension: string,
     title: string,
     types: ReadonlyArray<MJArtifactTypeEntity>,
-  ): Promise<{ Content: string; ArtifactType: MJArtifactTypeEntity }> {
+  ): Promise<{
+    Content: string;
+    ArtifactType: MJArtifactTypeEntity;
+    Warnings: LibraryConversionDiagnostic[];
+    Losses: LibraryConversionDiagnostic[];
+  }> {
     const decoder = new TextDecoder('utf-8');
     switch (extension) {
       case 'docx': {
@@ -1280,7 +1372,7 @@ export class LibraryCreationService {
         if (!docType) {
           throw new Error('Markdown Document artifact type is not available.');
         }
-        return { Content: mdContent || `# ${title}\n`, ArtifactType: docType };
+        return { Content: mdContent || `# ${title}\n`, ArtifactType: docType, Warnings: [], Losses: [] };
       }
       case 'md':
       case 'markdown':
@@ -1292,7 +1384,7 @@ export class LibraryCreationService {
         if (!docType) {
           throw new Error('Document artifact type is not available.');
         }
-        return { Content: text, ArtifactType: docType };
+        return { Content: text, ArtifactType: docType, Warnings: [], Losses: [] };
       }
       case 'xlsx': {
         const wb = SpreadsheetEngine.Instance.ImportFromXlsxBytes(buffer);
@@ -1301,7 +1393,7 @@ export class LibraryCreationService {
         if (!sheetType) {
           throw new Error('Spreadsheet artifact type is not available.');
         }
-        return { Content: JSON.stringify(wb, null, 2), ArtifactType: sheetType };
+        return { Content: JSON.stringify(wb, null, 2), ArtifactType: sheetType, Warnings: [], Losses: [] };
       }
       case 'csv': {
         const csvText = decoder.decode(buffer);
@@ -1310,14 +1402,14 @@ export class LibraryCreationService {
         if (!sheetType) {
           throw new Error('Spreadsheet artifact type is not available.');
         }
-        return { Content: JSON.stringify(wb, null, 2), ArtifactType: sheetType };
+        return { Content: JSON.stringify(wb, null, 2), ArtifactType: sheetType, Warnings: [], Losses: [] };
       }
       case 'sql': {
         const sqlType = this.FindStarterArtifactType('query', types);
         if (!sqlType) {
           throw new Error('SQL artifact type is not available.');
         }
-        return { Content: decoder.decode(buffer), ArtifactType: sqlType };
+        return { Content: decoder.decode(buffer), ArtifactType: sqlType, Warnings: [], Losses: [] };
       }
       case 'vsdx':
       case 'drawio':
@@ -1334,7 +1426,12 @@ export class LibraryCreationService {
           `${title}.${extension}`,
           title,
         );
-        return { Content: converted.Content, ArtifactType: diagramType };
+        return {
+          Content: converted.Content,
+          ArtifactType: diagramType,
+          Warnings: this.mapDiagramDiagnostics(converted.Warnings),
+          Losses: this.mapDiagramDiagnostics(converted.Losses),
+        };
       }
       case 'xml': {
         const bytes = new Uint8Array(buffer);
@@ -1350,7 +1447,12 @@ export class LibraryCreationService {
             title,
             sniffed,
           );
-          return { Content: converted.Content, ArtifactType: diagramType };
+          return {
+            Content: converted.Content,
+            ArtifactType: diagramType,
+            Warnings: this.mapDiagramDiagnostics(converted.Warnings),
+            Losses: this.mapDiagramDiagnostics(converted.Losses),
+          };
         }
         const xmlType =
           types.find((t) => t.Name.toLowerCase() === 'xml') ??
@@ -1358,7 +1460,7 @@ export class LibraryCreationService {
         if (!xmlType) {
           throw new Error('XML artifact type is not available.');
         }
-        return { Content: decoder.decode(buffer), ArtifactType: xmlType };
+        return { Content: decoder.decode(buffer), ArtifactType: xmlType, Warnings: [], Losses: [] };
       }
       case 'json': {
         const bytes = new Uint8Array(buffer);
@@ -1372,7 +1474,12 @@ export class LibraryCreationService {
               title,
               sniffed,
             );
-            return { Content: converted.Content, ArtifactType: diagramType };
+            return {
+              Content: converted.Content,
+              ArtifactType: diagramType,
+              Warnings: this.mapDiagramDiagnostics(converted.Warnings),
+              Losses: this.mapDiagramDiagnostics(converted.Losses),
+            };
           }
         }
         const jsonType =
@@ -1381,7 +1488,7 @@ export class LibraryCreationService {
         if (!jsonType) {
           throw new Error('JSON artifact type is not available.');
         }
-        return { Content: decoder.decode(buffer), ArtifactType: jsonType };
+        return { Content: decoder.decode(buffer), ArtifactType: jsonType, Warnings: [], Losses: [] };
       }
       default:
         throw new Error(`Unsupported conversion extension ".${extension}".`);
@@ -1394,7 +1501,13 @@ export class LibraryCreationService {
     configuration: string | null,
     format: LibraryDriveExportFormat,
     user: UserInfo,
-  ): Promise<{ bytes: Uint8Array; mimeType: string; extension: string }> {
+  ): Promise<{
+    bytes: Uint8Array;
+    mimeType: string;
+    extension: string;
+    warnings?: LibraryConversionDiagnostic[];
+    losses?: LibraryConversionDiagnostic[];
+  }> {
     const encoder = new TextEncoder();
     switch (format) {
       case 'docx': {
@@ -1457,6 +1570,8 @@ export class LibraryCreationService {
             bytes: exported.Bytes,
             mimeType: exported.MimeType,
             extension: exported.Extension,
+            warnings: this.mapDiagramDiagnostics(exported.Warnings),
+            losses: this.mapDiagramDiagnostics(exported.Losses),
           };
         }
         return {

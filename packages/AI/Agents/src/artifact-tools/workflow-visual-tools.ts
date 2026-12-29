@@ -4,7 +4,7 @@
  *
  * All mutating visual commands require an authenticated `Agent Manager` caller with
  * draft edit access (`context.isEditor === true`, `context.agentName === 'Agent Manager'`,
- * and matching metadata ID `E1691AE0-00BB-4414-A74D-F7F36D348A06` when `agentId` is bound).
+ * and matching trusted metadata ID `E1691AE0-00BB-4414-A74D-F7F36D348A06`).
  */
 import { UUIDsEqual } from '@memberjunction/global';
 import type {
@@ -145,7 +145,7 @@ export function CheckWorkflowAgentManagerAuthority(
     if (context.agentName !== 'Agent Manager') {
         return { Allowed: false, ErrorMessage: 'Only Agent Manager with draft edit access may co-author.' };
     }
-    if (context.agentId !== undefined && !UUIDsEqual(context.agentId, AGENT_MANAGER_METADATA_ID)) {
+    if (!context.agentId || !UUIDsEqual(context.agentId, AGENT_MANAGER_METADATA_ID)) {
         return {
             Allowed: false,
             ErrorMessage: 'Agent identity mismatch: workflow co-authoring requires the trusted Agent Manager agent ID.',

@@ -1,10 +1,11 @@
-import { describe, it, expect, vi } from 'vitest';
+import { afterEach, describe, it, expect, vi } from 'vitest';
 import { type IMetadataProvider, type UserInfo } from '@memberjunction/core';
 import { CreateWorkflowDraft } from '@memberjunction/workflow-studio-core';
 import { ArtifactToolManager } from '../ArtifactToolManager';
 import { RegisterWorkflowToolRuntimeHost, WorkflowToolLibrary } from '../artifact-tools/WorkflowToolLibrary';
-import { AGENT_MANAGER_METADATA_ID } from '../artifact-tools/workflow-visual-tools';
-import { ExtractAgentTargetLocation } from '../artifact-presence-locator';
+import { AGENT_MANAGER_METADATA_ID, type WorkflowDraftWithVisuals } from '../artifact-tools/workflow-visual-tools';
+import { ExtractAgentTargetLocation, SetArtifactLiveContentReaderHook } from '../artifact-presence-locator';
+import { ClearStoredArtifactSuggestions } from '../artifact-tools/artifact-comment-suggestion-helper';
 
 const context = {
     contextUser: { ID: 'claire', Name: 'Claire Dubois' } as UserInfo,
@@ -19,6 +20,11 @@ const add = { StepID: 'roast', ExpectedRevision: 0, Step: { Name: 'Roast', Start
 
 describe('WorkflowToolLibrary', () => {
     const library = new WorkflowToolLibrary();
+    afterEach(() => {
+        SetArtifactLiveContentReaderHook(null);
+        ClearStoredArtifactSuggestions();
+        vi.restoreAllMocks();
+    });
     it('classifies every tool with typed Mutates/Permission flags and exposes no publishing or live execution tool', () => {
         const defs = library.GetToolList();
         const names = defs.map((t) => t.name);
@@ -54,6 +60,7 @@ describe('WorkflowToolLibrary', () => {
         for (const c of [
             { ...context, isEditor: false },
             { ...context, agentName: 'Builder' },
+            { ...context, agentId: undefined },
             { ...context, agentId: '00000000-0000-4000-8000-000000000001' },
             undefined,
         ]) {
@@ -82,6 +89,23 @@ describe('WorkflowToolLibrary', () => {
         );
         expect(deniedNonManager.success).toBe(false);
 
+        const deniedMissingId = await library.InvokeTool(
+            'set_visual_geometry',
+            { ExpectedRevision: 1, StepID: 'roast', Position: { X: 160, Y: 120 } },
+            draftAfterAdd,
+            { ...context, agentId: undefined },
+        );
+        expect(deniedMissingId.success).toBe(false);
+        expect(deniedMissingId.errorMessage).toMatch(/Agent Manager agent ID/i);
+
+        const deniedWrongId = await library.InvokeTool(
+            'set_visual_geometry',
+            { ExpectedRevision: 1, StepID: 'roast', Position: { X: 160, Y: 120 } },
+            draftAfterAdd,
+            { ...context, agentId: '00000000-0000-4000-8000-000000000002' },
+        );
+        expect(deniedWrongId.success).toBe(false);
+
         const deniedReadOnly = await library.InvokeTool(
             'upsert_visual_group',
             {
@@ -106,6 +130,82 @@ describe('WorkflowToolLibrary', () => {
             context,
         );
         expect(rejectedExecProposal.success).toBe(false);
+    });
+
+    it('applies accepted Workflow visual suggestions through the governed visual path and leaves unapplicable suggestions Pending (F-3)', async () => {
+        ClearStoredArtifactSuggestions();
+        const added = await library.InvokeTool('add_step', add, content, context);
+        const draftAfterAdd = (added.data as { updatedContent: string }).updatedContent;
+        const revHash = library.ComputeRevisionHash(draftAfterAdd);
+
+        // 1. Propose a set_visual_geometry suggestion, reload via live reader Configuration, accept, and verify actual mutation
+        const proposedGeom = await library.InvokeTool(
+            'propose_suggestion',
+            {
+                anchor: { domain: 'workflow', pageId: 'flow', elementKind: 'step', elementId: 'roast' },
+                originalSlice: '{"X":0,"Y":0}',
+                proposedReplacement: JSON.stringify({
+                    tool: 'set_visual_geometry',
+                    input: { StepID: 'roast', Position: { X: 320, Y: 160 }, Size: { Width: 280, Height: 96 } },
+                }),
+                rationale: 'Align Roast step in primary lane',
+                expectedRevisionHash: revHash,
+            },
+            draftAfterAdd,
+            context,
+        );
+        expect(proposedGeom.success, proposedGeom.errorMessage).toBe(true);
+        const geomData = proposedGeom.data as { suggestionId: string; configurationPatch: { suggestions: unknown[] } };
+        const persistedCfg = JSON.stringify(geomData.configurationPatch);
+
+        ClearStoredArtifactSuggestions();
+        SetArtifactLiveContentReaderHook(async () => ({ Content: draftAfterAdd, Configuration: persistedCfg }));
+
+        const acceptedGeom = await library.InvokeTool(
+            'review_suggestion',
+            { suggestionId: geomData.suggestionId, decision: 'accept', expectedRevisionHash: revHash },
+            draftAfterAdd,
+            context,
+        );
+        expect(acceptedGeom.success, acceptedGeom.errorMessage).toBe(true);
+        const updatedJson = (acceptedGeom.data as { updatedContent: string }).updatedContent;
+        expect(updatedJson).not.toBe(draftAfterAdd);
+        const parsedAfter = JSON.parse(updatedJson) as WorkflowDraftWithVisuals;
+        expect(parsedAfter.Revision).toBe(2);
+        expect(parsedAfter.VisualNodesByID?.roast?.Position).toEqual({ X: 320, Y: 160 });
+        expect(parsedAfter.StepsByID.roast.PositionX).toBe(320);
+        expect(parsedAfter.StepsByID.roast.PositionY).toBe(160);
+
+        // 2. Propose an unapplicable plain-text suggestion targeting an executable step -> accepting refuses and leaves it Pending
+        SetArtifactLiveContentReaderHook(null);
+        ClearStoredArtifactSuggestions();
+        const revHash2 = library.ComputeRevisionHash(updatedJson);
+        const proposedPlain = await library.InvokeTool(
+            'propose_suggestion',
+            {
+                anchor: { domain: 'workflow', pageId: 'flow', elementKind: 'step', elementId: 'roast' },
+                originalSlice: 'Roast',
+                proposedReplacement: 'Rename step directly via prose',
+                rationale: 'Not a visual operation',
+                expectedRevisionHash: revHash2,
+            },
+            updatedJson,
+            context,
+        );
+        expect(proposedPlain.success).toBe(true);
+        const plainId = (proposedPlain.data as { suggestionId: string }).suggestionId;
+
+        const refusedAccept = await library.InvokeTool(
+            'review_suggestion',
+            { suggestionId: plainId, decision: 'accept', expectedRevisionHash: revHash2 },
+            updatedJson,
+            context,
+        );
+        expect(refusedAccept.success).toBe(false);
+        const listed = await library.InvokeTool('list_suggestions', { status: 'Pending' }, updatedJson, context);
+        expect((listed.data as { suggestions: Array<{ SuggestionID: string; Status: string }> }).suggestions).toContainEqual(
+            expect.objectContaining({ SuggestionID: plainId, Status: 'Pending' }),
+        );
     });
     it('creates a visible draft without attachments and registers it for incremental edits in the same turn', async () => {
         const Draft = CreateWorkflowDraft({Name:'Review'});
