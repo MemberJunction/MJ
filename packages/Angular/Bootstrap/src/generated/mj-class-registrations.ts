@@ -2289,6 +2289,10 @@ const CLASS_REGISTRATIONS_4: any[] = [
     CommunicationDashboardComponent,
     CommunicationLogsResourceComponent,
     CommunicationMonitorResourceComponent,
+];
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const CLASS_REGISTRATIONS_5: any[] = [
     CommunicationProvidersResourceComponent,
     CommunicationRunsResourceComponent,
     CommunicationTemplatesResourceComponent,
@@ -2296,10 +2300,6 @@ const CLASS_REGISTRATIONS_4: any[] = [
     CommunicationsNewMessageResource,
     ComponentStudioDashboardComponent,
     ComponentStudioResourceComponent,
-];
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const CLASS_REGISTRATIONS_5: any[] = [
     ConnectedAccountsResourceComponent,
     ConnectionsComponent,
     ConnectorAnalyticsComponent,

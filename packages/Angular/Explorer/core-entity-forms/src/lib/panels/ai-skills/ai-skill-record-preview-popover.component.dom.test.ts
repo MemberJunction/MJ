@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach } from 'vitest';
-import { CompositeKey } from '@memberjunction/core';
+import { CompositeKey, type IMetadataProvider } from '@memberjunction/core';
 import { renderComponentFixture } from '@memberjunction/ng-test-utils';
 import {
     DETAILS_SECTION_KEY,
@@ -58,7 +58,7 @@ describe('AISkillRecordPreviewPopoverComponent & AISkillFormPolicy', () => {
         const fixture = renderComponentFixture(AISkillRecordPreviewPopoverComponent, {
             declarations: [AISkillRecordPreviewPopoverComponent],
             inputs: {
-                Provider: mockProvider as never,
+                Provider: mockProvider as unknown as IMetadataProvider,
                 EntityName: 'MJ: AI Skills',
                 RecordID: '11111111-1111-1111-1111-111111111111',
                 PrimaryKey: CompositeKey.FromID('11111111-1111-1111-1111-111111111111'),
