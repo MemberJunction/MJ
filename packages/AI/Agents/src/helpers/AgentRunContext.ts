@@ -233,6 +233,8 @@ export interface AgentRunContext {
     readonly AgentDecisionService: AgentDecisionService;
     /** Held completion payload changes from refused completion attempts. */
     HeldCompletionChanges: HeldCompletionChange[];
+    /** Set by a validator to discard (rather than hold) a rejected completion's payloadChangeRequest on this turn. */
+    DiscardHeldCompletionChangeForTurn: boolean;
     /** Final payload validation retry counter. */
     ValidationRetryCount: number;
     /** General validation retry counter. */

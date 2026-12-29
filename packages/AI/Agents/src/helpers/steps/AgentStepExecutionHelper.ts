@@ -463,6 +463,7 @@ export class AgentStepExecutionHelper extends BaseAgentStepExecutionHelper {
         currentPayload: P,
         currentStep: MJAIAgentRunStepEntityExtended
     ): Promise<BaseAgentNextStep<P>> {
+        ctx.DiscardHeldCompletionChangeForTurn = false;
         const heldCompletionChange = AgentPayloadHelper.CarriesCompletionChange(nextStep)
             ? nextStep.payloadChangeRequest
             : undefined;
@@ -535,13 +536,13 @@ export class AgentStepExecutionHelper extends BaseAgentStepExecutionHelper {
                 guardrailCheckedStep.errorMessage || guardrailCheckedStep.message || 'Step validation failed.';
             if (guardrailCheckedStep.payloadToolCallId && guardrailCheckedStep.nativeTurn?.sendResultsNatively) {
                 const toolName = this.NativeToolNameForCall(ctx, guardrailCheckedStep, guardrailCheckedStep.payloadToolCallId);
-                const failedCompletion = toolName === COMPLETE_TASK_TOOL;
+                const failedPayload = toolName === COMPLETE_TASK_TOOL || Boolean(ctx.DiscardHeldCompletionChangeForTurn);
                 this.answerNativePayloadToolCall(
                     ctx,
                     params,
                     guardrailCheckedStep,
-                    failedCompletion ? failReason : 'Payload change applied.',
-                    failedCompletion
+                    failedPayload ? failReason : 'Payload change applied.',
+                    failedPayload
                 );
             }
             if (guardrailCheckedStep.stepToolCall) {
@@ -594,6 +595,16 @@ export class AgentStepExecutionHelper extends BaseAgentStepExecutionHelper {
             !step.actions?.length &&
             !step.subAgent &&
             !step.subAgents?.length;
+        const isRejectedPayloadOnlyTurn =
+            !step.stepToolCall &&
+            (Boolean(step.errorMessage) || ctx.DiscardHeldCompletionChangeForTurn) &&
+            !step.actions?.length &&
+            !step.subAgent &&
+            !step.subAgents?.length;
+        if (isRejectedPayloadOnlyTurn) {
+            const feedback = step.retryInstructions || step.message || step.errorMessage || 'Payload change rejected.';
+            return this.answerNativePayloadToolCall(ctx, params, step, feedback, true);
+        }
         const content = isPayloadOnlyTurn ? (step.retryInstructions || 'Payload change applied.') : 'Payload change applied.';
         return this.answerNativePayloadToolCall(ctx, params, step, content, false);
     }
@@ -644,7 +655,7 @@ export class AgentStepExecutionHelper extends BaseAgentStepExecutionHelper {
         heldChange: AgentPayloadChangeRequest<P> | undefined,
         step: BaseAgentNextStep<P>
     ): BaseAgentNextStep<P> {
-        if (!heldChange || step.step === 'Success') {
+        if (!heldChange || step.step === 'Success' || ctx.DiscardHeldCompletionChangeForTurn) {
             return step;
         }
         const native =

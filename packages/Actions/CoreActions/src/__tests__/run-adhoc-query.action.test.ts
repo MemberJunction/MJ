@@ -298,3 +298,60 @@ describe('Run Ad-hoc Query: output parameters and markdown truncation', () => {
         expect(formatted).toContain('ColumnMaxLength: 0');
     });
 });
+
+describe('Run Ad-hoc Query: blocks zero-relation synthetic literal/VALUES SQL for every caller', () => {
+    it.each([
+        ['FROM (VALUES ...)', `SELECT Status, Total FROM (VALUES ('Renewed', 22), ('New', 10)) AS t(Status, Total)`],
+        ['CTE over VALUES', `WITH Fake(Status, Total) AS (VALUES ('Renewed', 22), ('New', 10)) SELECT * FROM Fake`],
+        ['literal-only UNION ALL', `SELECT 'Active' AS Status, 42 AS Count UNION ALL SELECT 'Inactive', 7`],
+        ['literal OPENJSON', `SELECT * FROM OPENJSON('[{"Status":"Renewed","Count":22}]') WITH (Status nvarchar(50), Count int)`],
+    ])('refuses %s with PERMISSION_DENIED without executing SQL', async (_label, syntheticSql) => {
+        const action = new RunAdhocQueryAction() as unknown as Runnable;
+        const result = await action.InternalRunAction({
+            ContextUser: USER,
+            Params: [{ Name: 'Query', Type: 'Input', Value: syntheticSql }],
+        });
+
+        expect(result.Success).toBe(false);
+        expect(result.ResultCode).toBe('PERMISSION_DENIED');
+        expect(result.Message).toMatch(/Synthetic literal\/VALUES/i);
+        expect(h.readOnlyRunQuery).not.toHaveBeenCalled();
+    });
+
+    it('refuses standalone VALUES before reaching the database', async () => {
+        const action = new RunAdhocQueryAction() as unknown as Runnable;
+        const result = await action.InternalRunAction({
+            ContextUser: USER,
+            Params: [{ Name: 'Query', Type: 'Input', Value: `VALUES ('Renewed', 22), ('New', 10)` }],
+        });
+
+        expect(result.Success).toBe(false);
+        expect(result.ResultCode).toBe('DANGEROUS_QUERY');
+        expect(h.readOnlyRunQuery).not.toHaveBeenCalled();
+    });
+
+    it('still allows legitimate VALUES joins against real views and {{query:"..."}} composition macros', async () => {
+        const action = new RunAdhocQueryAction() as unknown as Runnable;
+
+        const joined = await action.InternalRunAction({
+            ContextUser: USER,
+            Params: [{
+                Name: 'Query',
+                Type: 'Input',
+                Value: `WITH Years(Yr) AS (VALUES (2026), (2027)) SELECT s.Month, y.Yr FROM Sales s CROSS JOIN Years y`,
+            }],
+        });
+        expect(joined.Success).toBe(true);
+
+        const composed = await action.InternalRunAction({
+            ContextUser: USER,
+            Params: [{
+                Name: 'Query',
+                Type: 'Input',
+                Value: `SELECT * FROM {{query:"Sales/Monthly Revenue"}}`,
+            }],
+        });
+        expect(composed.Success).toBe(true);
+        expect(h.readOnlyRunQuery).toHaveBeenCalledTimes(2);
+    });
+});

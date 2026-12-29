@@ -9,15 +9,21 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import { BaseEntity } from '@memberjunction/core';
 import type {
+    AgentChatMessage,
     BaseAgentNextStep,
     ExecuteAgentParams,
     MJAIAgentRunEntityExtended,
     MJAIAgentRunStepEntityExtended,
 } from '@memberjunction/ai-core-plus';
+import type { MJAIAgentEntity } from '@memberjunction/core-entities';
 import { ClientClauseScreen } from '@memberjunction/generic-database-provider';
+import { AgentPayloadHelper } from '../helpers/payload/AgentPayloadHelper';
+import { AgentStepExecutionHelper } from '../helpers/steps/AgentStepExecutionHelper';
+import type { AgentRunContext } from '../helpers/AgentRunContext';
 import { QueryBuilderAgent } from '../query-builder-agent';
 import {
     ExtractTurnQueryExecutions,
+    ResolveTurnStartPayload,
     ValidateQueryBuilderPayloadGrounding,
 } from '../query-builder-grounding';
 
@@ -27,9 +33,10 @@ class TestableQueryBuilderAgent extends QueryBuilderAgent {
         nextStep: BaseAgentNextStep<P>,
         currentPayload: P,
         agentRun: MJAIAgentRunEntityExtended,
-        currentStep: MJAIAgentRunStepEntityExtended
+        currentStep: MJAIAgentRunStepEntityExtended,
+        chatHandlingOption?: MJAIAgentEntity['ChatHandlingOption']
     ): Promise<BaseAgentNextStep<P>> {
-        return this.validateChatNextStep(params, nextStep, currentPayload, agentRun, currentStep);
+        return this.validateChatNextStep(params, nextStep, currentPayload, agentRun, currentStep, chatHandlingOption);
     }
 
     public async RunValidateSuccessNextStep<P>(
@@ -40,6 +47,18 @@ class TestableQueryBuilderAgent extends QueryBuilderAgent {
         currentStep: MJAIAgentRunStepEntityExtended
     ): Promise<BaseAgentNextStep<P>> {
         return this.validateSuccessNextStep(params, nextStep, currentPayload, agentRun, currentStep);
+    }
+
+    public GetDiscardHeldCompletionChangeFlag(): boolean {
+        return this._discardHeldCompletionChangeForTurn;
+    }
+
+    public SetHeldCompletionChangesForTest(entries: unknown[]): void {
+        this._heldCompletionChanges = entries as typeof this._heldCompletionChanges;
+    }
+
+    public GetHeldCompletionChangesCount(): number {
+        return this._heldCompletionChanges.length;
     }
 }
 
@@ -187,16 +206,19 @@ describe('QueryBuilderAgent execution-grounding guard', () => {
         const attempt1 = await agent.RunValidateChatNextStep(params, fabricatedNextStep, {}, run, currentStep);
         expect(attempt1.step).toBe('Retry');
         expect(attempt1.terminate).toBe(false);
-        expect(attempt1.newPayload).toBeUndefined();
+        expect(attempt1.newPayload).toEqual({});
         expect(attempt1.payloadChangeRequest).toBeUndefined();
         expect(attempt1.retryInstructions).toContain('SYNTHETIC_SQL_IN_PAYLOAD');
         expect(attempt1.retryInstructions).toContain('Retry attempt 1 of 2');
+        expect(currentStep.FinalPayloadValidationResult).toBe('Retry');
+        expect(currentStep.FinalPayloadValidationMessages).toContain('synthetic literal/VALUES');
 
         const attempt2 = await agent.RunValidateChatNextStep(params, fabricatedNextStep, {}, run, currentStep);
         expect(attempt2.step).toBe('Failed');
         expect(attempt2.terminate).toBe(true);
-        expect(attempt2.newPayload).toBeUndefined();
+        expect(attempt2.newPayload).toEqual({});
         expect(attempt2.message).toContain('Maximum query grounding retries (2) exceeded');
+        expect(currentStep.FinalPayloadValidationResult).toBe('Fail');
     });
 
     it('blocks fabricated rows even when metadata.sql looks valid if zero queries succeeded', async () => {
@@ -570,5 +592,390 @@ describe('QueryBuilderAgent execution-grounding guard', () => {
         expect(kept).toHaveLength(1);
         expect(kept[0].RowCount).toBe(1);
         expect(kept[0].IsSyntheticSQL).toBe(false);
+    });
+
+    it('validates HandleSingleSubAgentChatStep when currentStep IS the Sub-Agent step itself and forwards chatHandlingOption', async () => {
+        stubProvider('postgresql');
+        const agent = new TestableQueryBuilderAgent();
+        const childQueryStep = makeActionStep({
+            id: 'a0000015-0000-4000-8000-000000000001',
+            actionName: 'Run Ad-hoc Query',
+            success: true,
+            querySql: 'SELECT "Status", COUNT(*) AS cnt FROM sales."vwOrders" GROUP BY "Status"',
+            rowCount: 3,
+        });
+        const childTrailingChat = makeChatStep('a0000015-0000-4000-8000-000000000002');
+        const childRun = makeRun('b0000015-0000-4000-8000-000000000002', [childQueryStep, childTrailingChat], {});
+
+        const subAgentStep = makeSubAgentStep('a0000015-0000-4000-8000-000000000003', childRun);
+        const parentRun = makeRun('b0000015-0000-4000-8000-000000000001', [subAgentStep], {});
+        const mergedPayload = {
+            source: 'query',
+            title: 'Orders by Status',
+            plan: '## Overview',
+            rows: [{ Status: 'Shipped', cnt: 12 }],
+            metadata: { sql: 'SELECT "Status", COUNT(*) AS cnt FROM sales."vwOrders" GROUP BY "Status"' },
+        };
+        const chatStep: BaseAgentNextStep<Record<string, unknown>> = {
+            step: 'Chat',
+            terminate: true,
+            newPayload: mergedPayload,
+        };
+
+        // HandleSingleSubAgentChatStep passes subAgentStep as currentStep!
+        const allowed = await agent.RunValidateChatNextStep(makeParams(), chatStep, mergedPayload, parentRun, subAgentStep);
+        expect(allowed.step).toBe('Chat');
+
+        // Forwarding the 6th chatHandlingOption parameter ('Retry') must remap via super.validateChatNextStep
+        const remapped = await agent.RunValidateChatNextStep(
+            makeParams(),
+            chatStep,
+            mergedPayload,
+            parentRun,
+            subAgentStep,
+            'Retry'
+        );
+        expect(remapped.step).toBe('Retry');
+    });
+
+    it('rolls back already-applied fabricated Chat rows via ResolveTurnPayload and discards held Success completion changes', async () => {
+        stubProvider('postgresql');
+        const agent = new TestableQueryBuilderAgent();
+        const turn1Payload = {
+            source: 'query',
+            title: 'Verified Turn 1',
+            plan: '## Overview',
+            rows: [{ Status: 'Active', Count: 10 }],
+            metadata: { sql: 'SELECT "Status", COUNT(*) AS "Count" FROM sales."vwOrders" GROUP BY "Status"' },
+        };
+        const mutatedFabricatedPayload = {
+            source: 'query',
+            title: 'Fabricated Turn 2',
+            plan: '## Overview',
+            rows: [{ Status: 'Invented', Count: 999 }],
+            metadata: { sql: `SELECT * FROM (VALUES ('Invented', 999)) AS v(Status, Count)` },
+        };
+        const failedStep = makeActionStep({
+            id: 'a0000016-0000-4000-8000-000000000001',
+            actionName: 'Run Ad-hoc Query',
+            success: false,
+            querySql: 'SELECT * FROM sales.mv_denied',
+        });
+        const promptStep = {
+            ID: 'a0000016-0000-4000-8000-000000000002',
+            StepType: 'Prompt',
+            StepName: 'Execute Agent Prompt',
+            Success: true,
+        } as unknown as MJAIAgentRunStepEntityExtended;
+        const run = makeRun('b0000016-0000-4000-8000-000000000001', [failedStep, promptStep], turn1Payload);
+        const params = { ...makeParams(), payload: turn1Payload };
+
+        // Simulate ExecutePromptStep having ALREADY applied payloadChangeRequest onto finalPayload before validateChatNextStep
+        const rejectedChat = await agent.RunValidateChatNextStep(
+            params,
+            makeResultNextStep(mutatedFabricatedPayload.rows, mutatedFabricatedPayload.metadata.sql, 'Chat'),
+            mutatedFabricatedPayload,
+            run,
+            promptStep
+        );
+        expect(rejectedChat.step).toBe('Retry');
+        expect(rejectedChat.newPayload).toEqual(turn1Payload);
+
+        // Feeding rejectedChat into ResolveTurnPayload must erase the fabricated rows and restore turn1Payload
+        const payloadHelper = new AgentPayloadHelper();
+        const resolved = payloadHelper.ResolveTurnPayload({} as AgentRunContext, rejectedChat, mutatedFabricatedPayload, undefined);
+        expect(resolved.payload).toEqual(turn1Payload);
+
+        // On a rejected Success completion, grounding discards held changes so NoteHeldCompletionChange won't hold fabricated rows
+        agent.SetHeldCompletionChangesForTest([{ Change: { replaceElements: mutatedFabricatedPayload }, UnmodifiedInheritedPayload: false }]);
+        const rejectedSuccess = await agent.RunValidateSuccessNextStep(
+            params,
+            makeResultNextStep(mutatedFabricatedPayload.rows, mutatedFabricatedPayload.metadata.sql, 'Success'),
+            mutatedFabricatedPayload,
+            run,
+            promptStep
+        );
+        expect(rejectedSuccess.step).toBe('Retry');
+        expect(agent.GetDiscardHeldCompletionChangeFlag()).toBe(true);
+        expect(agent.GetHeldCompletionChangesCount()).toBe(0);
+
+        const stepHelper = new AgentStepExecutionHelper();
+        const noted = stepHelper.NoteHeldCompletionChange(
+            { DiscardHeldCompletionChangeForTurn: true } as AgentRunContext,
+            { replaceElements: mutatedFabricatedPayload },
+            rejectedSuccess
+        );
+        expect(noted.retryInstructions).not.toContain('it is held');
+    });
+
+    it('surfaces grounding retryInstructions on native-tool payload-only turns instead of "Payload change applied."', async () => {
+        const stepHelper = new AgentStepExecutionHelper();
+        const messages: AgentChatMessage[] = [
+            {
+                role: 'assistant',
+                content: '',
+                toolCalls: [{ id: 'tc_payload_1', name: 'update_payload', arguments: '{}' }],
+            } as unknown as AgentChatMessage,
+        ];
+        const insertedTurns: AgentChatMessage[] = [];
+        const answeredIds = new Set<string>();
+        const recordTurn = (turnMsg: AgentChatMessage): void => {
+            insertedTurns.push(turnMsg);
+            if (Array.isArray(turnMsg.content)) {
+                for (const block of turnMsg.content as Array<{ toolCallId?: string }>) {
+                    if (block.toolCallId) {
+                        answeredIds.add(block.toolCallId);
+                    }
+                }
+            }
+            const meta = (turnMsg as { metadata?: { toolCallId?: string } }).metadata;
+            if (meta?.toolCallId) {
+                answeredIds.add(meta.toolCallId);
+            }
+            const toolCallId = (turnMsg as { toolCallId?: string }).toolCallId;
+            if (toolCallId) {
+                answeredIds.add(toolCallId);
+            }
+        };
+        const rejectedStep: BaseAgentNextStep<Record<string, unknown>> = {
+            step: 'Retry',
+            terminate: false,
+            errorMessage: 'Payload contains 2 result row(s), but no real database query succeeded.',
+            retryInstructions: 'Query result grounding check failed (NO_SUCCEEDED_QUERY_EXECUTION): do not fabricate rows.',
+        };
+        const incomingStep: BaseAgentNextStep<Record<string, unknown>> = {
+            step: 'Chat',
+            terminate: true,
+            payloadToolCallId: 'tc_payload_1',
+            nativeTurn: {
+                sendResultsNatively: true,
+                toolCalls: [{ id: 'tc_payload_1', name: 'update_payload', arguments: '{}' }],
+            } as unknown as BaseAgentNextStep<Record<string, unknown>>['nativeTurn'],
+        };
+
+        const mockCtx = {
+            AgentRun: { ID: 'run-native-1', Steps: [] },
+            PromptTurnCount: 1,
+            DiscardHeldCompletionChangeForTurn: false,
+            ActionsHelper: {
+                LastToolCallTurnIndex: () => 0,
+                ToolCallIdsAnsweredAfter: () => new Set<string>(answeredIds),
+            },
+            Hooks: {
+                ValidateNextStep: vi.fn().mockImplementation(async () => {
+                    mockCtx.DiscardHeldCompletionChangeForTurn = true;
+                    return rejectedStep;
+                }),
+                CheckExecutionGuardrails: vi.fn().mockImplementation(async (_p, s) => s),
+                LogStatus: vi.fn(),
+                AppendNativeAssistantTurn: vi.fn(),
+                AppendAgentToolResults: vi.fn(),
+                InsertToolResultsAfterCallTurn: vi.fn((_msgs: AgentChatMessage[], _at: number, turnMsg: AgentChatMessage) => {
+                    recordTurn(turnMsg);
+                }),
+                PushToolResultTurn: vi.fn((_p: ExecuteAgentParams, turnMsg: AgentChatMessage) => {
+                    recordTurn(turnMsg);
+                }),
+            },
+        } as unknown as AgentRunContext;
+
+        const params = { ...makeParams(), conversationMessages: messages };
+        const result = await stepHelper.ProcessNextStep(
+            mockCtx,
+            incomingStep,
+            params,
+            {} as never,
+            {} as never,
+            {},
+            makeChatStep('step-native-1')
+        );
+
+        expect(result.step).toBe('Retry');
+        expect(insertedTurns).toHaveLength(1);
+        const contentStr = JSON.stringify(insertedTurns[0]);
+        expect(contentStr).toContain('NO_SUCCEEDED_QUERY_EXECUTION');
+        expect(contentStr).toContain('"isError":true');
+        expect(contentStr).not.toContain('Payload change applied.');
+    });
+
+    it('resolves deduplicated PayloadAtStartSourceStepID, matches reordered row keys, and blocks synthetic SQL tampering on carry-forward', async () => {
+        stubProvider('postgresql');
+        const agent = new TestableQueryBuilderAgent();
+        const turn1Payload = {
+            source: 'query',
+            title: 'Turn 1 Verified',
+            plan: '## Overview',
+            rows: [{ Status: 'Active', Count: 18 }],
+            metadata: { sql: 'SELECT "Status", COUNT(*) AS "Count" FROM sales."vwOrders" GROUP BY "Status"' },
+        };
+        const turn1Step = {
+            ID: 'a0000017-0000-4000-8000-000000000001',
+            StepType: 'Prompt',
+            PayloadAtEnd: JSON.stringify(turn1Payload),
+        } as unknown as MJAIAgentRunStepEntityExtended;
+        const turn1Chat = makeChatStep('a0000017-0000-4000-8000-000000000002');
+        const turn2PromptDeduped = {
+            ID: 'a0000017-0000-4000-8000-000000000003',
+            StepType: 'Prompt',
+            PayloadAtStart: null,
+            PayloadAtStartSourceStepID: turn1Step.ID,
+        } as unknown as MJAIAgentRunStepEntityExtended;
+        const turn2Chat = makeChatStep('a0000017-0000-4000-8000-000000000099');
+        const run = makeRun('b0000017-0000-4000-8000-000000000001', [turn1Step, turn1Chat, turn2PromptDeduped, turn2Chat]);
+
+        expect(ResolveTurnStartPayload(run, {}, turn2Chat.ID)).toEqual(turn1Payload);
+
+        // Reordered keys in carried-forward row must still pass!
+        const reorderedStep = makeResultNextStep(
+            [{ Count: 18, Status: 'Active' }],
+            'SELECT "Status", COUNT(*) AS "Count" FROM sales."vwOrders" GROUP BY "Status"'
+        );
+        const allowed = await agent.RunValidateChatNextStep(makeParams(), reorderedStep, turn1Payload, run, turn2Chat);
+        expect(allowed.step).toBe('Chat');
+
+        // Swapping metadata.sql to synthetic VALUES while keeping identical rows must be BLOCKED!
+        const tamperedStep = makeResultNextStep(
+            [{ Status: 'Active', Count: 18 }],
+            `SELECT * FROM (VALUES ('Active', 18)) AS v(Status, Count)`
+        );
+        const blocked = await agent.RunValidateChatNextStep(makeParams(), tamperedStep, turn1Payload, run, turn2Chat);
+        expect(blocked.step).toBe('Retry');
+        expect(blocked.retryInstructions).toContain('SYNTHETIC_SQL_IN_PAYLOAD');
+    });
+
+    it('blocks probe-and-fabricate when payload SQL matches an unrecovered failed query, and allows it once retried and succeeded', async () => {
+        stubProvider('postgresql');
+        const agent = new TestableQueryBuilderAgent();
+        const probeStep = makeActionStep({
+            id: 'a0000018-0000-4000-8000-000000000001',
+            actionName: 'Run Ad-hoc Query',
+            success: true,
+            querySql: 'SELECT DISTINCT "Status" FROM sales."vwOrders"',
+            rowCount: 2,
+        });
+        const failedMainStep = makeActionStep({
+            id: 'a0000018-0000-4000-8000-000000000002',
+            actionName: 'Run Ad-hoc Query',
+            success: false,
+            querySql: 'SELECT * FROM sales.mv_denied_summary',
+        });
+        const currentStep = makeChatStep('a0000018-0000-4000-8000-000000000099');
+        const runWithFailure = makeRun('b0000018-0000-4000-8000-000000000001', [probeStep, failedMainStep, currentStep], {});
+
+        const fabricatedWithFailedSql = makeResultNextStep(
+            [{ Region: 'West', Total: 42 }],
+            '-- summary\nSELECT *   FROM   sales.mv_denied_summary;'
+        );
+        const blocked = await agent.RunValidateChatNextStep(makeParams(), fabricatedWithFailedSql, {}, runWithFailure, currentStep);
+        expect(blocked.step).toBe('Retry');
+        expect(blocked.retryInstructions).toContain('FAILED_SQL_IN_PAYLOAD');
+
+        // Once the same SQL succeeds later in the turn (e.g. after transient timeout), it is recovered and allowed
+        const recoveredStep = makeActionStep({
+            id: 'a0000018-0000-4000-8000-000000000003',
+            actionName: 'Run Ad-hoc Query',
+            success: true,
+            querySql: 'SELECT * FROM sales.mv_denied_summary',
+            rowCount: 1,
+        });
+        const runRecovered = makeRun(
+            'b0000018-0000-4000-8000-000000000002',
+            [probeStep, failedMainStep, recoveredStep, currentStep],
+            {}
+        );
+        const allowed = await agent.RunValidateChatNextStep(makeParams(), fabricatedWithFailedSql, {}, runRecovered, currentStep);
+        expect(allowed.step).toBe('Chat');
+    });
+
+    it('resets groundingRetryCount after a grounded turn passes and prefers params.provider dialect over BaseEntity.Provider', async () => {
+        stubProvider('sqlserver');
+        const agent = new TestableQueryBuilderAgent();
+        const failedStep = makeActionStep({
+            id: 'a0000019-0000-4000-8000-000000000001',
+            actionName: 'Run Ad-hoc Query',
+            success: false,
+            querySql: 'SELECT * FROM sales.mv_missing',
+        });
+        const step1 = makeChatStep('a0000019-0000-4000-8000-000000000010');
+        const runId = 'b0000019-0000-4000-8000-000000000001';
+        const pgParams = {
+            ...makeParams(2),
+            provider: { PlatformKey: 'postgresql' } as unknown as ExecuteAgentParams['provider'],
+        };
+
+        // Failure 1 of 2 (uses PostgreSQL dialect from params.provider despite BaseEntity.Provider being sqlserver)
+        const failRun = makeRun(runId, [failedStep, step1], {});
+        const pgSynthetic = makeResultNextStep(
+            [{ k: 'A', c: 1 }],
+            `WITH fake AS MATERIALIZED (VALUES ('A', 1)) SELECT * FROM fake`
+        );
+        const retry1 = await agent.RunValidateChatNextStep(pgParams, pgSynthetic, {}, failRun, step1);
+        expect(retry1.step).toBe('Retry');
+        expect(retry1.retryInstructions).toContain('SYNTHETIC_SQL_IN_PAYLOAD');
+        expect(retry1.retryInstructions).toContain('Retry attempt 1 of 2');
+
+        // Grounded pass resets consecutive grounding retry counter
+        const goodStep = makeActionStep({
+            id: 'a0000019-0000-4000-8000-000000000002',
+            actionName: 'Run Ad-hoc Query',
+            success: true,
+            querySql: 'SELECT "Status" FROM sales."vwOrders"',
+            rowCount: 1,
+        });
+        const step2 = makeChatStep('a0000019-0000-4000-8000-000000000020');
+        const passRun = makeRun(runId, [goodStep, step2], {});
+        const grounded = makeResultNextStep([{ Status: 'Open' }], 'SELECT "Status" FROM sales."vwOrders"');
+        expect((await agent.RunValidateChatNextStep(pgParams, grounded, {}, passRun, step2)).step).toBe('Chat');
+
+        // A later ungrounded turn in the same run gets a fresh retry budget (Retry 1 of 2, not immediate Failed)
+        const step3 = makeChatStep('a0000019-0000-4000-8000-000000000030');
+        const laterFailRun = makeRun(runId, [goodStep, step2, failedStep, step3], {});
+        const laterRetry = await agent.RunValidateChatNextStep(pgParams, pgSynthetic, {}, laterFailRun, step3);
+        expect(laterRetry.step).toBe('Retry');
+        expect(laterRetry.retryInstructions).toContain('Retry attempt 1 of 2');
+    });
+
+    it('recognizes real query actions inside Pipeline Tool steps and rejects synthetic VALUES pipelines', async () => {
+        stubProvider('postgresql');
+        const agent = new TestableQueryBuilderAgent();
+
+        const realPipelineStep = {
+            ID: 'a0000020-0000-4000-8000-000000000001',
+            StepType: 'Tool',
+            StepName: 'Pipeline: 1 step(s)',
+            Success: true,
+            InputData: JSON.stringify({
+                steps: [{ tool: 'Run Ad-hoc Query', with: { Query: 'SELECT "Region", COUNT(*) FROM sales."vwOrders" GROUP BY "Region"' } }],
+            }),
+            OutputData: JSON.stringify({
+                success: true,
+                steps: [{ index: 0, toolName: 'Run Ad-hoc Query', providerKind: 'Action', success: true }],
+            }),
+        } as unknown as MJAIAgentRunStepEntityExtended;
+        const step1 = makeChatStep('a0000020-0000-4000-8000-000000000099');
+        const realRun = makeRun('b0000020-0000-4000-8000-000000000001', [realPipelineStep, step1], {});
+        const validNext = makeResultNextStep(
+            [{ Region: 'West', count: 5 }],
+            'SELECT "Region", COUNT(*) FROM sales."vwOrders" GROUP BY "Region"'
+        );
+        expect((await agent.RunValidateChatNextStep(makeParams(), validNext, {}, realRun, step1)).step).toBe('Chat');
+
+        const syntheticPipelineStep = {
+            ID: 'a0000020-0000-4000-8000-000000000002',
+            StepType: 'Tool',
+            StepName: 'Pipeline: 1 step(s)',
+            Success: true,
+            InputData: JSON.stringify({
+                steps: [{ tool: 'Run Ad-hoc Query', with: { Query: `SELECT * FROM (VALUES ('West', 5)) AS v(region, cnt)` } }],
+            }),
+            OutputData: JSON.stringify({
+                success: true,
+                steps: [{ index: 0, toolName: 'Run Ad-hoc Query', providerKind: 'Action', success: true }],
+            }),
+        } as unknown as MJAIAgentRunStepEntityExtended;
+        const fakeRun = makeRun('b0000020-0000-4000-8000-000000000002', [syntheticPipelineStep, step1], {});
+        const blocked = await agent.RunValidateChatNextStep(makeParams(), validNext, {}, fakeRun, step1);
+        expect(blocked.step).toBe('Retry');
+        expect(blocked.retryInstructions).toContain('NO_SUCCEEDED_QUERY_EXECUTION');
     });
 });

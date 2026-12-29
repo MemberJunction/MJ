@@ -646,14 +646,67 @@ describe('ClientClauseScreen.IsZeroRelationSyntheticSelect', () => {
         expect(ClientClauseScreen.IsZeroRelationSyntheticSelect(composedWithParams, PG)).toBe(false);
     });
 
-    it('does not let a {{query:"..."}} inside a SQL comment or string literal mask a synthetic VALUES query', () => {
+    it('does not let a {{query:"..."}} inside a SQL comment, string literal, or quoted/bracketed identifier mask a synthetic query', () => {
         const commentedMacro = `-- {{query:"Sales/Fake"}}\nSELECT * FROM (VALUES ('A', 1)) AS t(Label, Total)`;
         const literalMacro = `SELECT '{{query:"Sales/Fake"}}' AS Label, 1 AS Total`;
+        const bracketIdentMacro = `SELECT 1 AS [{{query:"Sales/Fake"}}]`;
+        const doubleQuotedIdentMacro = `SELECT 1 AS "{{query:""Sales/Fake""}}"`;
+        const pgDollarMacro = `SELECT $tag${{query:"Sales/Fake"}}$tag$ AS Label`;
 
         expect(ClientClauseScreen.IsZeroRelationSyntheticSelect(commentedMacro, PG)).toBe(true);
         expect(ClientClauseScreen.IsZeroRelationSyntheticSelect(commentedMacro, MSSQL)).toBe(true);
         expect(ClientClauseScreen.IsZeroRelationSyntheticSelect(literalMacro, PG)).toBe(true);
         expect(ClientClauseScreen.IsZeroRelationSyntheticSelect(literalMacro, MSSQL)).toBe(true);
+        expect(ClientClauseScreen.IsZeroRelationSyntheticSelect(bracketIdentMacro, MSSQL)).toBe(true);
+        expect(ClientClauseScreen.IsZeroRelationSyntheticSelect(bracketIdentMacro, PG)).toBe(true);
+        expect(ClientClauseScreen.IsZeroRelationSyntheticSelect(doubleQuotedIdentMacro, PG)).toBe(true);
+        expect(ClientClauseScreen.IsZeroRelationSyntheticSelect(doubleQuotedIdentMacro, MSSQL)).toBe(true);
+        expect(ClientClauseScreen.IsZeroRelationSyntheticSelect(pgDollarMacro, PG)).toBe(true);
+    });
+
+    it('flags standalone VALUES, parenthesized VALUES, and PG AS [NOT] MATERIALIZED CTE VALUES', () => {
+        const bareValues = `VALUES ('Renewed', 22), ('New', 10)`;
+        const parenValues = `(VALUES ('Renewed', 22), ('New', 10))`;
+        const materializedCte = `WITH fake AS MATERIALIZED (VALUES ('A', 1), ('B', 2)) SELECT * FROM fake`;
+        const notMaterializedCte = `WITH fake AS NOT MATERIALIZED (VALUES ('A', 1)) SELECT * FROM fake`;
+
+        expect(ClientClauseScreen.IsZeroRelationSyntheticSelect(bareValues, PG)).toBe(true);
+        expect(ClientClauseScreen.IsZeroRelationSyntheticSelect(bareValues, MSSQL)).toBe(true);
+        expect(ClientClauseScreen.IsZeroRelationSyntheticSelect(parenValues, PG)).toBe(true);
+        expect(ClientClauseScreen.IsZeroRelationSyntheticSelect(parenValues, MSSQL)).toBe(true);
+        expect(ClientClauseScreen.IsZeroRelationSyntheticSelect(materializedCte, PG)).toBe(true);
+        expect(ClientClauseScreen.IsZeroRelationSyntheticSelect(notMaterializedCte, PG)).toBe(true);
+    });
+
+    it('does not treat scalar FROM inside EXTRACT/TRIM/SUBSTRING as a real table reference', () => {
+        const extractValues = `SELECT EXTRACT(YEAR FROM CURRENT_DATE) AS yr, v.cnt FROM (VALUES (22)) AS v(cnt)`;
+        const trimValues = `SELECT TRIM(' ' FROM v.label) AS lbl, v.cnt FROM (VALUES ('A', 22)) AS v(label, cnt)`;
+        const substringValues = `SELECT SUBSTRING(v.label FROM 1 FOR 2) AS lbl FROM (VALUES ('ABCD')) AS v(label)`;
+        const legitimateExtract = `SELECT EXTRACT(YEAR FROM o."CreatedAt") AS yr, COUNT(*) AS cnt FROM sales."vwOrders" o GROUP BY 1`;
+
+        expect(ClientClauseScreen.IsZeroRelationSyntheticSelect(extractValues, PG)).toBe(true);
+        expect(ClientClauseScreen.IsZeroRelationSyntheticSelect(extractValues, MSSQL)).toBe(true);
+        expect(ClientClauseScreen.IsZeroRelationSyntheticSelect(trimValues, PG)).toBe(true);
+        expect(ClientClauseScreen.IsZeroRelationSyntheticSelect(trimValues, MSSQL)).toBe(true);
+        expect(ClientClauseScreen.IsZeroRelationSyntheticSelect(substringValues, PG)).toBe(true);
+        expect(ClientClauseScreen.IsZeroRelationSyntheticSelect(substringValues, MSSQL)).toBe(true);
+        expect(ClientClauseScreen.IsZeroRelationSyntheticSelect(legitimateExtract, PG)).toBe(false);
+    });
+
+    it('flags literal row-generator functions (OPENJSON, generate_series, unnest, jsonb_to_recordset) when no real table is read, while allowing real TVFs and joins', () => {
+        const openJsonLiteral = `SELECT * FROM OPENJSON('[{"Status":"Renewed","Count":22}]') WITH (Status nvarchar(50), Count int)`;
+        const genSeries = `SELECT n, n * 10 AS total FROM generate_series(1, 5) AS n`;
+        const unnestArray = `SELECT * FROM unnest(ARRAY['A', 'B']) AS t(label)`;
+        const jsonbRecordset = `SELECT * FROM jsonb_to_recordset('[{"status":"Renewed","cnt":22}]') AS x(status text, cnt int)`;
+        const realTvf = `SELECT * FROM dbo.fn_GetActiveMembers()`;
+        const openJsonJoinedReal = `SELECT o.ID, j.Val FROM dbo.vwOrders o CROSS APPLY OPENJSON(o.MetadataJson) WITH (Val nvarchar(50)) j`;
+
+        expect(ClientClauseScreen.IsZeroRelationSyntheticSelect(openJsonLiteral, MSSQL)).toBe(true);
+        expect(ClientClauseScreen.IsZeroRelationSyntheticSelect(genSeries, PG)).toBe(true);
+        expect(ClientClauseScreen.IsZeroRelationSyntheticSelect(unnestArray, PG)).toBe(true);
+        expect(ClientClauseScreen.IsZeroRelationSyntheticSelect(jsonbRecordset, PG)).toBe(true);
+        expect(ClientClauseScreen.IsZeroRelationSyntheticSelect(realTvf, MSSQL)).toBe(false);
+        expect(ClientClauseScreen.IsZeroRelationSyntheticSelect(openJsonJoinedReal, MSSQL)).toBe(false);
     });
 
     it('returns false for blank or empty SQL', () => {
