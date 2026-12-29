@@ -1,0 +1,131 @@
+<mj-collapsible-panel
+    [SectionKey]="SectionKey"
+    [Order]="DisplayOrder"
+    SectionName="Agents Using Skill"
+    Icon="fa-solid fa-robot"
+    Variant="related-entity"
+    [BadgeCount]="Agents.length"
+    [Form]="FormComponent"
+    [FormContext]="FormContext"
+    [DefaultExpanded]="true">
+
+    @if (!Record?.IsSaved) {
+        <mj-empty-state
+            Size="compact"
+            Icon="fa-solid fa-robot"
+            Title="Save this skill to bind agents"
+            Message="Once saved, you can associate AI Agents that may activate this skill." />
+    } @else {
+        <div class="sk-rel-panel">
+            <div class="sk-rel-toolbar">
+                <div class="sk-rel-summary">
+                    <span class="sk-rel-count">{{ Agents.length }} {{ Agents.length === 1 ? 'agent' : 'agents' }} explicitly bound to this skill</span>
+                </div>
+                <div class="sk-view-toggle" role="tablist" aria-label="Bound agents view mode">
+                    <button
+                        type="button"
+                        role="tab"
+                        class="sk-toggle-btn"
+                        [class.active]="ViewMode === 'cards'"
+                        [attr.aria-selected]="ViewMode === 'cards'"
+                        (click)="SetViewMode('cards')">
+                        <i class="fa-solid fa-grip" aria-hidden="true"></i>
+                        Cards
+                    </button>
+                    <button
+                        type="button"
+                        role="tab"
+                        class="sk-toggle-btn"
+                        [class.active]="ViewMode === 'grid'"
+                        [attr.aria-selected]="ViewMode === 'grid'"
+                        (click)="SetViewMode('grid')">
+                        <i class="fa-solid fa-table" aria-hidden="true"></i>
+                        Manage Grid
+                    </button>
+                </div>
+            </div>
+
+            @if (ViewMode === 'cards') {
+                @if (IsLoading) {
+                    <div class="sk-rel-loading">
+                        <i class="fa-solid fa-spinner fa-spin" aria-hidden="true"></i>
+                        Loading bound agents…
+                    </div>
+                } @else if (Agents.length > 0) {
+                    <div class="sk-card-grid">
+                        @for (agent of Agents; track agent.LinkID) {
+                            <button
+                                type="button"
+                                class="sk-entity-card"
+                                mjRecordLink
+                                [EntityName]="'MJ: AI Agents'"
+                                [RecordID]="agent.AgentID"
+                                [DisplayName]="agent.Name"
+                                [Provider]="FormComponent.ProviderToUse"
+                                [HandleClick]="false"
+                                (click)="OpenAgent(agent.AgentID)"
+                                (Navigate)="OnLinkNavigate($event)">
+                                <div class="sk-entity-card-head">
+                                    <span class="sk-agent-icon">
+                                        @if (agent.LogoURL) {
+                                            <img [src]="agent.LogoURL" [alt]="agent.Name" class="sk-agent-logo" />
+                                        } @else {
+                                            <i [class]="agent.IconClass" aria-hidden="true"></i>
+                                        }
+                                    </span>
+                                    <div class="sk-entity-title-wrap">
+                                        <span class="sk-entity-name">{{ agent.Name }}</span>
+                                        @if (agent.Category) {
+                                            <span class="sk-entity-cat">{{ agent.Category }}</span>
+                                        }
+                                    </div>
+                                    @if (agent.Status) {
+                                        <span class="sk-status-chip"
+                                            [class.sk-status-chip--active]="agent.Status === 'Active'">
+                                            {{ agent.Status }}
+                                        </span>
+                                    }
+                                </div>
+                                @if (agent.Description) {
+                                    <p class="sk-entity-desc">{{ agent.Description }}</p>
+                                }
+                                <div class="sk-agent-badges">
+                                    @if (agent.AcceptsSkills) {
+                                        <span class="sk-compat-badge">Accepts: {{ agent.AcceptsSkills }}</span>
+                                    }
+                                    @if (agent.SkillActivationMode) {
+                                        <span class="sk-compat-badge"
+                                            [class.sk-compat-badge--auto]="agent.SkillActivationMode === 'Auto'">
+                                            Mode: {{ agent.SkillActivationMode }}
+                                        </span>
+                                    }
+                                </div>
+                                <div class="sk-entity-card-foot">
+                                    <span>Open Agent</span>
+                                    <i class="fa-solid fa-arrow-up-right-from-square" aria-hidden="true"></i>
+                                </div>
+                            </button>
+                        }
+                    </div>
+                } @else {
+                    <mj-empty-state
+                        Size="compact"
+                        Icon="fa-solid fa-robot"
+                        Title="No agents explicitly bound"
+                        Message="Agents with AcceptsSkills = All can still activate this skill automatically; use Manage Grid to add explicit bindings." />
+                }
+            } @else {
+                <div class="sk-grid-wrap">
+                    <mj-explorer-entity-data-grid
+                        [Params]="FormComponent.BuildRelationshipViewParamsByEntityName('MJ: AI Agent Skills', 'SkillID')"
+                        [NewRecordValues]="FormComponent.NewRecordValues('MJ: AI Agent Skills', 'SkillID')"
+                        [AllowLoad]="true"
+                        [ShowToolbar]="true"
+                        (Navigate)="FormComponent.OnFormNavigate($event)"
+                        (AfterDataLoad)="OnGridDataLoaded($event.totalRowCount)">
+                    </mj-explorer-entity-data-grid>
+                </div>
+            }
+        </div>
+    }
+</mj-collapsible-panel>
