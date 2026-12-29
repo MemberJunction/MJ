@@ -861,7 +861,6 @@ export class AgentPayloadHelper extends BaseAgentPayloadHelper {
         if (changeResult.warnings.length > 0 && (params.verbose === true || IsVerboseLoggingEnabled())) {
             LogStatus(`Payload warnings: ${changeResult.warnings.join('; ')}`);
         }
-        ctx.TurnPayloadChangeApplied = true;
         return changeResult;
     }
 
@@ -875,7 +874,6 @@ export class AgentPayloadHelper extends BaseAgentPayloadHelper {
         const working = this.WithHeldCompletionChanges(ctx, params, committed);
         const change = step.payloadChangeRequest;
         if (!change || this.IsHeldCompletionChange(ctx, change)) {
-            ctx.TurnPayloadChangeApplied = true;
             return { payload: working, summary: undefined };
         }
         const changeResult = this.ApplyTurnPayloadChange(

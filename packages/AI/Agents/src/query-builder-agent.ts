@@ -1,5 +1,4 @@
 import { BaseAgent } from './base-agent';
-import { PayloadManager } from './PayloadManager';
 import { SafeResolveEffectiveAgentProperties } from './helpers/AgentHelperResolver';
 import {
     DEFAULT_QUERY_EXECUTION_ACTION_NAMES,
@@ -11,7 +10,7 @@ import {
 import { ExecuteAgentParams, BaseAgentNextStep, MJAIAgentRunEntityExtended, MJAIAgentRunStepEntityExtended } from '@memberjunction/ai-core-plus';
 import type { MJAIAgentEntity } from '@memberjunction/core-entities';
 import { ClientClauseScreen } from '@memberjunction/generic-database-provider';
-import { RegisterClass, SafeJSONParse, UUIDsEqual } from '@memberjunction/global';
+import { RegisterClass, UUIDsEqual } from '@memberjunction/global';
 import { BaseEntity, DatabasePlatform, ResolvePlatformKey, ResolveSQLFormatterLanguage } from '@memberjunction/core';
 import { format as formatSQL, supportedDialects } from 'sql-formatter';
 import type { SqlLanguage } from 'sql-formatter';
@@ -108,7 +107,7 @@ export class QueryBuilderAgent extends BaseAgent {
         currentStep: MJAIAgentRunStepEntityExtended
     ): BaseAgentNextStep<P> {
         const effectivePayload = this.normalizePayloadFormat<P>(
-            this.resolveEffectivePayload<P>(params, currentPayload, baseResult),
+            this.resolveEffectivePayload<P>(currentPayload, baseResult),
             baseResult
         );
 
@@ -167,9 +166,9 @@ export class QueryBuilderAgent extends BaseAgent {
         const isExhausted = this.groundingRetryCount >= maxRetries;
 
         // Roll back any ungrounded mutation already applied to finalPayload (e.g., on Chat steps)
-        // and discard held completion changes so fabricated rows never survive into retries or FinalPayload.
+        // and signal via `discardHeldCompletionChange: true` so held completion changes are discarded
+        // and fabricated rows never survive into retries or FinalPayload.
         const rollbackPayload = (ResolveTurnStartPayload(agentRun, params.payload, currentStep?.ID) ?? {}) as P;
-        this._heldCompletionChanges = [];
 
         if (currentStep) {
             currentStep.FinalPayloadValidationResult = isExhausted ? 'Fail' : 'Retry';
@@ -208,29 +207,13 @@ export class QueryBuilderAgent extends BaseAgent {
         }
     }
 
-    private resolveEffectivePayload<P>(
-        params: ExecuteAgentParams,
-        currentPayload: P,
-        nextStep: BaseAgentNextStep<P>
-    ): P {
-        if (nextStep.payloadChangeRequest && !this._turnPayloadChangeApplied) {
-            const pm = new PayloadManager();
-            const base = nextStep.artifactDirective?.behavior === 'create-new' ? ({} as P) : currentPayload;
-            const effectiveProps = params.agent ? SafeResolveEffectiveAgentProperties(params.agent) : undefined;
-            const allowedPaths =
-                effectiveProps?.PayloadSelfWritePaths ??
-                (params.agent?.PayloadSelfWritePaths
-                    ? (SafeJSONParse<string[]>(params.agent.PayloadSelfWritePaths) ?? undefined)
-                    : undefined);
-            const result = pm.ApplyAgentChangeRequest<P>(base, nextStep.payloadChangeRequest, {
-                ...(allowedPaths ? { allowedPaths } : {}),
-            });
-            return result.result || currentPayload;
-        }
-        if (nextStep.newPayload) {
-            return nextStep.newPayload;
-        }
-        return currentPayload;
+    /**
+     * `BaseAgent` always applies this turn's `payloadChangeRequest` (via `ApplyTurnPayloadChange`
+     * or `BuildCompletionDraft`) onto `currentPayload` before calling `ValidateNextStep`.
+     * Prefer `nextStep.newPayload` if an earlier validator replaced it; otherwise inspect `currentPayload` directly.
+     */
+    private resolveEffectivePayload<P>(currentPayload: P, nextStep: BaseAgentNextStep<P>): P {
+        return nextStep.newPayload ?? currentPayload;
     }
 
     /**

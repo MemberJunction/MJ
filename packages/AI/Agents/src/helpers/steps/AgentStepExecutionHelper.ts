@@ -466,13 +466,10 @@ export class AgentStepExecutionHelper extends BaseAgentStepExecutionHelper {
         const heldCompletionChange = AgentPayloadHelper.CarriesCompletionChange(nextStep)
             ? nextStep.payloadChangeRequest
             : undefined;
-        let validatedRaw: BaseAgentNextStep<P>;
-        try {
-            validatedRaw = await ctx.Hooks.ValidateNextStep<P>(params, nextStep, currentPayload, ctx.AgentRun!, currentStep);
-        } finally {
-            ctx.TurnPayloadChangeApplied = false;
-        }
-        const validatedNextStep = this.preserveTurnMetadata(nextStep, validatedRaw);
+        const validatedNextStep = this.preserveTurnMetadata(
+            nextStep,
+            await ctx.Hooks.ValidateNextStep<P>(params, nextStep, currentPayload, ctx.AgentRun!, currentStep)
+        );
 
         const rawGuardrailStep = this.preserveTurnMetadata(
             validatedNextStep,

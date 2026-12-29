@@ -22,6 +22,7 @@ import { AgentStepExecutionHelper } from '../helpers/steps/AgentStepExecutionHel
 import { AgentRelatedSubAgentAndTaskGraphHelper } from '../helpers/subagents/AgentRelatedSubAgentAndTaskGraphHelper';
 import { AgentSubAgentHelper } from '../helpers/subagents/AgentSubAgentHelper';
 import type { AgentRunContext } from '../helpers/AgentRunContext';
+import { PayloadManager } from '../PayloadManager';
 import { QueryBuilderAgent } from '../query-builder-agent';
 import { CreateMockAgentRunContext } from './helpers/mock-agent-run-context';
 import {
@@ -29,6 +30,16 @@ import {
     ResolveTurnStartPayload,
     ValidateQueryBuilderPayloadGrounding,
 } from '../query-builder-grounding';
+
+const testPayloadManager = new PayloadManager();
+
+function applyTestTurnPayload<P>(currentPayload: P, nextStep: BaseAgentNextStep<P>): P {
+    if (!nextStep.payloadChangeRequest || nextStep.newPayload !== undefined) {
+        return currentPayload;
+    }
+    const base = nextStep.artifactDirective?.behavior === 'create-new' ? ({} as P) : currentPayload;
+    return testPayloadManager.ApplyAgentChangeRequest<P>(base, nextStep.payloadChangeRequest).result;
+}
 
 class TestableQueryBuilderAgent extends QueryBuilderAgent {
     public async RunValidateChatNextStep<P>(
@@ -39,7 +50,9 @@ class TestableQueryBuilderAgent extends QueryBuilderAgent {
         currentStep: MJAIAgentRunStepEntityExtended,
         chatHandlingOption?: MJAIAgentEntity['ChatHandlingOption']
     ): Promise<BaseAgentNextStep<P>> {
-        return this.validateChatNextStep(params, nextStep, currentPayload, agentRun, currentStep, chatHandlingOption);
+        // Mirror ExecutePromptStep, which applies payloadChangeRequest onto currentPayload before ValidateNextStep
+        const effectivePayload = applyTestTurnPayload(currentPayload, nextStep);
+        return this.validateChatNextStep(params, nextStep, effectivePayload, agentRun, currentStep, chatHandlingOption);
     }
 
     public async RunValidateSuccessNextStep<P>(
@@ -49,15 +62,9 @@ class TestableQueryBuilderAgent extends QueryBuilderAgent {
         agentRun: MJAIAgentRunEntityExtended,
         currentStep: MJAIAgentRunStepEntityExtended
     ): Promise<BaseAgentNextStep<P>> {
-        return this.validateSuccessNextStep(params, nextStep, currentPayload, agentRun, currentStep);
-    }
-
-    public SetHeldCompletionChangesForTest(entries: unknown[]): void {
-        this._heldCompletionChanges = entries as typeof this._heldCompletionChanges;
-    }
-
-    public GetHeldCompletionChangesCount(): number {
-        return this._heldCompletionChanges.length;
+        // Mirror ExecutePromptStep, which builds the completion draft payload before ValidateNextStep
+        const effectivePayload = applyTestTurnPayload(currentPayload, nextStep);
+        return this.validateSuccessNextStep(params, nextStep, effectivePayload, agentRun, currentStep);
     }
 
     public GetRunContextForTest(): AgentRunContext {
@@ -689,8 +696,8 @@ describe('QueryBuilderAgent execution-grounding guard', () => {
         const resolved = payloadHelper.ResolveTurnPayload({} as AgentRunContext, rejectedChat, mutatedFabricatedPayload, undefined);
         expect(resolved.payload).toEqual(turn1Payload);
 
-        // On a rejected Success completion, grounding discards held changes so NoteHeldCompletionChange won't hold fabricated rows
-        agent.SetHeldCompletionChangesForTest([{ Change: { replaceElements: mutatedFabricatedPayload }, UnmodifiedInheritedPayload: false }]);
+        // On a rejected Success completion, grounding sets discardHeldCompletionChange: true so
+        // UpdateHeldCompletionChanges clears any held changes and NoteHeldCompletionChange won't hold fabricated rows
         const rejectedSuccess = await agent.RunValidateSuccessNextStep(
             params,
             makeResultNextStep(mutatedFabricatedPayload.rows, mutatedFabricatedPayload.metadata.sql, 'Success'),
@@ -700,7 +707,17 @@ describe('QueryBuilderAgent execution-grounding guard', () => {
         );
         expect(rejectedSuccess.step).toBe('Retry');
         expect(rejectedSuccess.discardHeldCompletionChange).toBe(true);
-        expect(agent.GetHeldCompletionChangesCount()).toBe(0);
+
+        const heldCtx = {
+            HeldCompletionChanges: [{ Change: { replaceElements: mutatedFabricatedPayload }, UnmodifiedInheritedPayload: false }],
+        } as unknown as AgentRunContext;
+        payloadHelper.UpdateHeldCompletionChanges(
+            heldCtx,
+            makeResultNextStep(mutatedFabricatedPayload.rows, mutatedFabricatedPayload.metadata.sql, 'Success'),
+            Boolean(rejectedSuccess.discardHeldCompletionChange),
+            false
+        );
+        expect(heldCtx.HeldCompletionChanges).toHaveLength(0);
 
         const stepHelper = new AgentStepExecutionHelper();
         const noted = stepHelper.NoteHeldCompletionChange(
@@ -1051,7 +1068,6 @@ describe('QueryBuilderAgent execution-grounding guard', () => {
 
         // 1. Passing Turn 1 Chat with newElements.rows: ApplyTurnPayloadChange + ProcessNextStep + ResolveTurnPayload MUST NOT duplicate rows
         const applied = payloadHelper.ApplyTurnPayloadChange(ctx, params, chatWithNewElements, {}, true);
-        expect(ctx.TurnPayloadChangeApplied).toBe(true);
         const processedPass = await stepHelper.ProcessNextStep(
             ctx,
             chatWithNewElements,
@@ -1061,7 +1077,6 @@ describe('QueryBuilderAgent execution-grounding guard', () => {
             applied.result,
             promptStep
         );
-        expect(ctx.TurnPayloadChangeApplied).toBe(false);
         expect(processedPass.step).toBe('Chat');
         const resolvedPass = payloadHelper.ResolveTurnPayload(ctx, processedPass, applied.result, undefined);
         expect((resolvedPass.payload as { rows?: unknown[] }).rows).toEqual(twoRows);
@@ -1113,8 +1128,8 @@ describe('QueryBuilderAgent execution-grounding guard', () => {
                 },
             },
         };
+        ctx.HeldCompletionChanges = [{ Change: { updateElements: { title: 'Stale Held' } }, UnmodifiedInheritedPayload: false }];
         const draft = payloadHelper.BuildCompletionDraft(ctx, failParams, fabricatedSuccess, turn1Payload, true);
-        expect(ctx.TurnPayloadChangeApplied).toBe(true);
         const processedSuccessFail = await stepHelper.ProcessNextStep(
             ctx,
             fabricatedSuccess,

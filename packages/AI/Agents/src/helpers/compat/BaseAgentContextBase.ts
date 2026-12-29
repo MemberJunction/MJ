@@ -458,8 +458,6 @@ export abstract class BaseAgentContextBase extends BaseAgentDeprecatedDelegates 
             get AgentDecisionService() { return self._agentDecisionService; },
             get HeldCompletionChanges() { return self._heldCompletionChanges; },
             set HeldCompletionChanges(v) { self._heldCompletionChanges = v; },
-            get TurnPayloadChangeApplied() { return self._turnPayloadChangeApplied; },
-            set TurnPayloadChangeApplied(v) { self._turnPayloadChangeApplied = v; },
             get ValidationRetryCount() { return self._validationRetryCount; },
             set ValidationRetryCount(v) { self._validationRetryCount = v; },
             get GeneralValidationRetryCount() { return self._generalValidationRetryCount; },

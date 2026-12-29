@@ -233,8 +233,6 @@ export interface AgentRunContext {
     readonly AgentDecisionService: AgentDecisionService;
     /** Held completion payload changes from refused completion attempts. */
     HeldCompletionChanges: HeldCompletionChange[];
-    /** True while `currentPayload` passed into `ValidateNextStep` already has this turn's `payloadChangeRequest` applied. */
-    TurnPayloadChangeApplied: boolean;
     /** Final payload validation retry counter. */
     ValidationRetryCount: number;
     /** General validation retry counter. */
