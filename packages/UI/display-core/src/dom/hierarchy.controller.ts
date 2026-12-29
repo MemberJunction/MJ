@@ -16,6 +16,7 @@ import {
   BuildRadialHierarchyLinkPath,
   CenterHierarchyViewportOnNode,
   ComputeHierarchyFitViewport,
+  HIERARCHY_DEPTH_ACCENT_TOKENS,
   FormatDiagramViewportTransform,
   HierarchyLayoutEngine,
   ZoomHierarchyViewportAtPoint,
@@ -148,13 +149,7 @@ const GROUP_CORNER_RADIUS_PX = 10; // Rounded corner radius on Department/Divisi
 const GROUP_LABEL_INSET_X_PX = 12; // Left padding for group container header titles
 const GROUP_LABEL_BASELINE_Y_PX = 21; // Baseline offset for 12px group header titles inside 32px header
 
-const DEPTH_ACCENT_TOKENS: readonly string[] = [
-  'var(--mj-brand-primary)',
-  'var(--mj-status-info)',
-  'var(--mj-status-success)',
-  'var(--mj-status-warning)',
-  'var(--mj-color-accent-purple, var(--mj-brand-primary))',
-];
+const DEPTH_ACCENT_TOKENS = HIERARCHY_DEPTH_ACCENT_TOKENS;
 
 const DEPTH_ICONS: readonly string[] = [
   'fa-solid fa-sitemap',
@@ -208,10 +203,21 @@ export class MJHierarchyController extends BaseDisplayController<
   private hasAppliedInitialFit: boolean = false;
   private panPointerId: number | null = null;
   private panMoved: boolean = false;
+  private panStartedOnCard: boolean = false;
+  private suppressNextCardClick: boolean = false;
   private panStartClientX: number = 0;
   private panStartClientY: number = 0;
   private panOriginX: number = 0;
   private panOriginY: number = 0;
+  private readonly activePointers: Map<number, { ClientX: number; ClientY: number }> = new Map();
+  private pinchState: {
+    PointerIds: readonly [number, number];
+    InitialDistance: number;
+    InitialMidpointX: number;
+    InitialMidpointY: number;
+    InitialViewport: DiagramViewport;
+    Moved: boolean;
+  } | null = null;
 
   constructor(options: MJHierarchyControllerOptions = {}) {
     super(DEFAULT_HIERARCHY_CONFIG, options);
@@ -709,6 +715,7 @@ export class MJHierarchyController extends BaseDisplayController<
       role: 'group',
       'aria-label': `${this.ariaLabel} (${layout.Nodes.length} nodes)`,
     });
+    svg.style.touchAction = 'none';
     this.svgEl = svg;
 
     const zoomLayer = CreateSvgElement(doc, 'g', { class: 'mj-hc-zoom-layer' });
@@ -720,6 +727,10 @@ export class MJHierarchyController extends BaseDisplayController<
     }
 
     zoomLayer.appendChild(this.renderLinksLayer(doc, layout, nodeW, nodeH));
+
+    if (layout.Groups.length > 0) {
+      zoomLayer.appendChild(this.renderGroupLabelsLayer(doc, layout.Groups));
+    }
 
     const { nodesGroupEl, nodeEls } = this.renderNodesLayer(doc, layout, nodeW, nodeH);
     zoomLayer.appendChild(nodesGroupEl);
@@ -782,18 +793,50 @@ export class MJHierarchyController extends BaseDisplayController<
       headerStrip.style.fill = `color-mix(in srgb, ${group.AccentColor} 14%, var(--mj-bg-surface))`;
       container.appendChild(headerStrip);
 
+      layer.appendChild(container);
+    }
+
+    return layer;
+  }
+
+  private renderGroupLabelsLayer(doc: Document, groups: readonly PositionedHierarchyGroup[]): SVGGElement {
+    const layer = CreateSvgElement(doc, 'g', {
+      class: 'mj-hc-group-labels',
+      'aria-hidden': 'true',
+    });
+
+    for (const group of groups) {
+      const labelText = group.Subtitle ? `${group.Label} · ${group.Subtitle}` : group.Label;
+      if (!labelText) continue;
+      const approxWidth = Math.min(
+        Math.max(48, labelText.length * 7.2 + 16),
+        Math.max(48, group.Width - 16),
+      );
+      const backing = CreateSvgElement(doc, 'rect', {
+        class: 'mj-hc-group-label-bg',
+        'data-group-id': group.ID,
+        x: String(Number((group.X + 8).toFixed(1))),
+        y: String(Number((group.Y + 6).toFixed(1))),
+        width: String(Number(approxWidth.toFixed(1))),
+        height: '20',
+        rx: '4',
+        ry: '4',
+      });
+      backing.style.fill = 'var(--mj-bg-surface)';
+      backing.style.fillOpacity = '0.94';
+      layer.appendChild(backing);
+
       const title = CreateSvgElement(doc, 'text', {
         class: 'mj-hc-group-label',
+        'data-group-id': group.ID,
         x: String(Number((group.X + GROUP_LABEL_INSET_X_PX).toFixed(1))),
         y: String(Number((group.Y + GROUP_LABEL_BASELINE_Y_PX).toFixed(1))),
       });
       title.style.fill = 'var(--mj-text-primary)';
       title.style.fontSize = '12px';
       title.style.fontWeight = '600';
-      title.textContent = group.Subtitle ? `${group.Label} · ${group.Subtitle}` : group.Label;
-      container.appendChild(title);
-
-      layer.appendChild(container);
+      title.textContent = labelText;
+      layer.appendChild(title);
     }
 
     return layer;
@@ -938,6 +981,10 @@ export class MJHierarchyController extends BaseDisplayController<
 
     this.Listen(card, 'click', (ev) => {
       ev.stopPropagation();
+      if (this.suppressNextCardClick) {
+        this.suppressNextCardClick = false;
+        return;
+      }
       this.SelectNode(node.ID);
     });
     this.Listen(card, 'dblclick', (ev) => {
@@ -948,29 +995,125 @@ export class MJHierarchyController extends BaseDisplayController<
   }
 
   private attachViewportInteractions(svg: SVGSVGElement): void {
+    const CARD_PAN_THRESHOLD_PX = 5; // Movement threshold before a card-origin drag becomes a pan
+    this.activePointers.clear();
+    this.pinchState = null;
+    this.panPointerId = null;
+    this.panMoved = false;
+    this.panStartedOnCard = false;
+
+    const getMidpointInSvg = (
+      p1: { ClientX: number; ClientY: number },
+      p2: { ClientX: number; ClientY: number },
+    ): { X: number; Y: number; Distance: number } => {
+      const rect = svg.getBoundingClientRect?.();
+      const left = rect ? rect.left : 0;
+      const top = rect ? rect.top : 0;
+      const mx = (p1.ClientX + p2.ClientX) / 2 - left;
+      const my = (p1.ClientY + p2.ClientY) / 2 - top;
+      const dist = Math.hypot(p2.ClientX - p1.ClientX, p2.ClientY - p1.ClientY);
+      return { X: mx, Y: my, Distance: dist };
+    };
+
+    const startPinchFromActive = (): void => {
+      const entries = Array.from(this.activePointers.entries());
+      if (entries.length < 2) return;
+      const [id1, p1] = entries[0]!;
+      const [id2, p2] = entries[1]!;
+      const geom = getMidpointInSvg(p1, p2);
+      this.panPointerId = null;
+      this.panMoved = false;
+      this.panStartedOnCard = false;
+      this.pinchState = {
+        PointerIds: [id1, id2],
+        InitialDistance: Math.max(1, geom.Distance),
+        InitialMidpointX: geom.X,
+        InitialMidpointY: geom.Y,
+        InitialViewport: { ...this.viewport },
+        Moved: false,
+      };
+    };
+
     this.Listen(svg, 'pointerdown', (ev) => {
       const pe = ev as PointerEvent;
-      if (pe.button !== 0) return;
+      if (pe.pointerType === 'mouse' && pe.button !== 0) return;
       const target = pe.target as Element | null;
-      if (target?.closest('.mj-node-card, button, input, select, a')) return;
-      this.panPointerId = pe.pointerId;
-      this.panMoved = false;
-      this.panStartClientX = pe.clientX;
-      this.panStartClientY = pe.clientY;
-      this.panOriginX = this.viewport.X;
-      this.panOriginY = this.viewport.Y;
+      if (target?.closest('button, input, select, a')) return;
+      const onCard = Boolean(target?.closest('.mj-node-card'));
+      if (onCard && pe.pointerType !== 'touch' && this.config.allowDragDropReparent) {
+        return;
+      }
+
+      if (this.activePointers.size >= 2 && !this.activePointers.has(pe.pointerId)) {
+        return;
+      }
+
+      this.activePointers.set(pe.pointerId, { ClientX: pe.clientX, ClientY: pe.clientY });
       try {
         svg.setPointerCapture?.(pe.pointerId);
       } catch {
         // Ignore in jsdom or synthetic pointer events
       }
+
+      if (this.activePointers.size === 1) {
+        this.pinchState = null;
+        this.panPointerId = pe.pointerId;
+        this.panMoved = false;
+        this.panStartedOnCard = onCard;
+        this.suppressNextCardClick = false;
+        this.panStartClientX = pe.clientX;
+        this.panStartClientY = pe.clientY;
+        this.panOriginX = this.viewport.X;
+        this.panOriginY = this.viewport.Y;
+      } else if (this.activePointers.size === 2) {
+        startPinchFromActive();
+      }
     });
 
     this.Listen(svg, 'pointermove', (ev) => {
       const pe = ev as PointerEvent;
+      if (!this.activePointers.has(pe.pointerId)) return;
+      this.activePointers.set(pe.pointerId, { ClientX: pe.clientX, ClientY: pe.clientY });
+
+      if (this.pinchState) {
+        const [id1, id2] = this.pinchState.PointerIds;
+        const p1 = this.activePointers.get(id1);
+        const p2 = this.activePointers.get(id2);
+        if (!p1 || !p2) return;
+        const geom = getMidpointInSvg(p1, p2);
+        const ratio = geom.Distance / this.pinchState.InitialDistance;
+        const targetScale =
+          this.pinchState.InitialViewport.Scale * (Number.isFinite(ratio) && ratio > 0 ? ratio : 1);
+        const panDx = geom.X - this.pinchState.InitialMidpointX;
+        const panDy = geom.Y - this.pinchState.InitialMidpointY;
+        const shiftedBase: DiagramViewport = {
+          X: this.pinchState.InitialViewport.X + panDx,
+          Y: this.pinchState.InitialViewport.Y + panDy,
+          Scale: this.pinchState.InitialViewport.Scale,
+        };
+        const next = ZoomHierarchyViewportAtPoint(
+          shiftedBase,
+          targetScale,
+          { X: geom.X, Y: geom.Y },
+          MIN_ZOOM_SCALE,
+          MAX_ZOOM_SCALE,
+        );
+        this.pinchState.Moved = true;
+        this.viewport = next;
+        this.hasAppliedInitialFit = true;
+        this.applyViewportTransformToDom();
+        return;
+      }
+
       if (this.panPointerId === null || pe.pointerId !== this.panPointerId) return;
       const dx = pe.clientX - this.panStartClientX;
       const dy = pe.clientY - this.panStartClientY;
+      if (this.panStartedOnCard && !this.panMoved) {
+        if (Math.hypot(dx, dy) < CARD_PAN_THRESHOLD_PX) {
+          return;
+        }
+        this.suppressNextCardClick = true;
+      }
       if (dx !== 0 || dy !== 0) {
         this.panMoved = true;
       }
@@ -983,23 +1126,46 @@ export class MJHierarchyController extends BaseDisplayController<
       this.applyViewportTransformToDom();
     });
 
-    const endPan = (ev: Event): void => {
+    const endPointer = (ev: Event): void => {
       const pe = ev as PointerEvent;
-      if (this.panPointerId === null || pe.pointerId !== this.panPointerId) return;
-      const didMove = this.panMoved;
-      this.panPointerId = null;
-      this.panMoved = false;
+      if (!this.activePointers.has(pe.pointerId)) return;
+      this.activePointers.delete(pe.pointerId);
       try {
         svg.releasePointerCapture?.(pe.pointerId);
       } catch {
         // Ignore in jsdom
       }
+
+      if (this.pinchState) {
+        const wasPinchMoved = this.pinchState.Moved;
+        this.pinchState = null;
+        if (this.activePointers.size === 1) {
+          const [remainingId, remainingPt] = Array.from(this.activePointers.entries())[0]!;
+          this.panPointerId = remainingId;
+          this.panMoved = false;
+          this.panStartedOnCard = false;
+          this.panStartClientX = remainingPt.ClientX;
+          this.panStartClientY = remainingPt.ClientY;
+          this.panOriginX = this.viewport.X;
+          this.panOriginY = this.viewport.Y;
+        }
+        if (wasPinchMoved) {
+          this.onViewportChange?.(this.Viewport, 'zoom');
+        }
+        return;
+      }
+
+      if (this.panPointerId === null || pe.pointerId !== this.panPointerId) return;
+      const didMove = this.panMoved;
+      this.panPointerId = null;
+      this.panMoved = false;
+      this.panStartedOnCard = false;
       if (didMove) {
         this.onViewportChange?.(this.Viewport, 'pan');
       }
     };
-    this.Listen(svg, 'pointerup', endPan);
-    this.Listen(svg, 'pointercancel', endPan);
+    this.Listen(svg, 'pointerup', endPointer);
+    this.Listen(svg, 'pointercancel', endPointer);
 
     this.Listen(
       svg,

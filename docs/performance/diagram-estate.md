@@ -62,8 +62,8 @@ Measured in headless Chromium (`--enable-precise-memory-info --js-flags=--expose
 |---|---|---|
 | Open / Close Cycles | `50` | `50` |
 | Max Retained DOM Listeners (`ActiveDomListenerCount`) | `0` | `0` |
-| Retained Widget DOM Nodes After `Destroy()` | `0` (`domBefore = 7`, `domAfter = 8`, `+1` shared singleton `aria-live` region) | Zero leaked widget subtrees |
-| JS Heap Before / After 50 Cycles | Bounded delta (re-measured on HEAD during Chromium verification) | Bounded memory, zero controller retention |
+| Retained Widget DOM Nodes After `Destroy()` | `0` (`domBefore = 11`, `domAfter = 11` in Chromium HEAD receipt) | Zero leaked widget subtrees |
+| JS Heap Before / After 50 Cycles | `13.03 MB` → `14.04 MB` (`+1.01 MB` across 50 mount/zoom/destroy cycles) | Bounded memory, zero controller retention |
 | 250-Node Interactive Pan/Zoom Frame Median | `~16 ms` (~60 FPS, zero route recomputation) | `<= 32 ms` target |
 | `axe-core` WCAG 2.1 AA Violations (Light & Dark) | `0` | `0` |
 

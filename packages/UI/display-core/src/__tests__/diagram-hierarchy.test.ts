@@ -603,4 +603,143 @@ describe('Hierarchy Diagram-Core Delegation (PR2-S05)', () => {
       ctrl.Destroy();
     }
   });
+
+  it('supports touch one-finger pan, two-finger pinch-zoom, and sets touch-action: none (F-1)', () => {
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const ctrl = new MJHierarchyController({
+      Container: host,
+      AriaLabel: 'ICF Touch Org Chart',
+      Config: { parentField: 'ParentID', nameField: 'Name', allowDragDropReparent: true },
+      Records: [
+        { ID: 'root', ParentID: null, Name: 'ICF Board' },
+        { ID: 'child', ParentID: 'root', Name: 'Standards' },
+      ],
+    });
+    try {
+      const svg = host.querySelector('svg.mj-hc-svg') as SVGSVGElement;
+      expect(svg).toBeTruthy();
+      expect(svg.style.touchAction).toBe('none');
+      svg.getBoundingClientRect = () => ({ left: 0, top: 0, width: 900, height: 500, right: 900, bottom: 500, x: 0, y: 0, toJSON: () => ({}) });
+
+      const dispatchPointer = (type: string, init: Record<string, unknown>, target: EventTarget = svg): void => {
+        const ev = new Event(type, { bubbles: true, cancelable: true }) as unknown as Record<string, unknown>;
+        Object.assign(ev, init);
+        target.dispatchEvent(ev as unknown as Event);
+      };
+
+      const startVp = { ...ctrl.Viewport };
+      // One-finger touch pan starting on a node card pans cleanly even when allowDragDropReparent=true
+      const card = host.querySelector('.mj-node-card') as HTMLElement;
+      expect(card).toBeTruthy();
+      dispatchPointer('pointerdown', { pointerId: 11, pointerType: 'touch', button: 0, clientX: 200, clientY: 200 }, card);
+      dispatchPointer('pointermove', { pointerId: 11, pointerType: 'touch', button: 0, clientX: 150, clientY: 120 }, svg);
+      dispatchPointer('pointerup', { pointerId: 11, pointerType: 'touch', button: 0, clientX: 150, clientY: 120 }, svg);
+      expect(ctrl.Viewport.X).toBeCloseTo(startVp.X - 50, 1);
+      expect(ctrl.Viewport.Y).toBeCloseTo(startVp.Y - 80, 1);
+
+      // Two-finger pinch doubles distance -> zooms in cleanly; 3rd pointer ignored
+      const prePinchScale = ctrl.Viewport.Scale;
+      dispatchPointer('pointerdown', { pointerId: 21, pointerType: 'touch', button: 0, clientX: 300, clientY: 250 });
+      dispatchPointer('pointerdown', { pointerId: 22, pointerType: 'touch', button: 0, clientX: 400, clientY: 250 });
+      dispatchPointer('pointerdown', { pointerId: 23, pointerType: 'touch', button: 0, clientX: 500, clientY: 250 });
+      dispatchPointer('pointermove', { pointerId: 21, pointerType: 'touch', button: 0, clientX: 250, clientY: 250 });
+      dispatchPointer('pointermove', { pointerId: 22, pointerType: 'touch', button: 0, clientX: 450, clientY: 250 });
+      dispatchPointer('pointerup', { pointerId: 22, pointerType: 'touch', button: 0, clientX: 450, clientY: 250 });
+      dispatchPointer('pointerup', { pointerId: 21, pointerType: 'touch', button: 0, clientX: 250, clientY: 250 });
+      expect(ctrl.Viewport.Scale).toBeGreaterThan(prePinchScale * 1.5);
+    } finally {
+      ctrl.Destroy();
+      host.remove();
+    }
+  });
+
+  it('allows mouse pan from node cards when allowDragDropReparent is false and suppresses trailing click (F-2)', () => {
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const ctrl = new MJHierarchyController({
+      Container: host,
+      AriaLabel: 'ICF ReadOnly Org Chart',
+      Config: { parentField: 'ParentID', nameField: 'Name', allowDragDropReparent: false },
+      Records: [
+        { ID: 'root', ParentID: null, Name: 'ICF Board' },
+        { ID: 'child', ParentID: 'root', Name: 'Standards' },
+      ],
+    });
+    const selected: string[] = [];
+    ctrl.On('AfterNodeSelect', (e) => selected.push(e.NodeID));
+    try {
+      const svg = host.querySelector('svg.mj-hc-svg') as SVGSVGElement;
+      const card = host.querySelector('.mj-node-card') as HTMLElement;
+      const before = { ...ctrl.Viewport };
+      const dispatchPointer = (type: string, init: Record<string, unknown>, target: EventTarget): void => {
+        const ev = new Event(type, { bubbles: true, cancelable: true }) as unknown as Record<string, unknown>;
+        Object.assign(ev, init);
+        target.dispatchEvent(ev as unknown as Event);
+      };
+      dispatchPointer('pointerdown', { pointerId: 1, pointerType: 'mouse', button: 0, clientX: 100, clientY: 100 }, card);
+      dispatchPointer('pointermove', { pointerId: 1, pointerType: 'mouse', button: 0, clientX: 180, clientY: 160 }, svg);
+      dispatchPointer('pointerup', { pointerId: 1, pointerType: 'mouse', button: 0, clientX: 180, clientY: 160 }, svg);
+      card.click(); // Trailing click after real pan must be suppressed
+      expect(ctrl.Viewport.X).toBeCloseTo(before.X + 80, 1);
+      expect(ctrl.Viewport.Y).toBeCloseTo(before.Y + 60, 1);
+      expect(selected).toHaveLength(0);
+
+      // Normal click without pan still selects node
+      card.click();
+      expect(selected).toHaveLength(1);
+    } finally {
+      ctrl.Destroy();
+      host.remove();
+    }
+  });
+
+  it('never throws on invalid free-form colors or unlisted CSS variables and preserves depth accents & header overlay (F-3, F-4, F-5)', () => {
+    const layout = HierarchyLayoutEngine.BuildLayout(
+      [
+        { ID: 'root', ParentID: null, Name: 'ICF Root', Color: 'fa-red' },
+        { ID: 'c1', ParentID: 'root', Name: 'Blue Team', Color: 'Blue-ish' },
+        { ID: 'c2', ParentID: 'root', Name: 'Warn Token', Color: 'var(--mj-color-warning-500)' },
+        { ID: 'c3', ParentID: 'c1', Name: 'Default Depth Accent' },
+      ],
+      {
+        Orientation: 'top-to-bottom',
+        Groups: [
+          { ID: 'dept-1', Label: 'Education Department', Kind: 'department', MemberNodeIds: ['c1', 'c3'], AccentColor: 'not-a-color' },
+        ],
+      },
+    );
+
+    const exported = ExportHierarchyAsSvg(layout, { Appearance: 'light' });
+    expect(exported.Svg).toContain('<svg');
+    expect(exported.Svg).not.toContain('var(--');
+    expect(exported.Svg).toContain('class="mj-hc-group-labels"');
+    expect(exported.Svg).toContain('Education Department');
+    // Depth-based accent fallback preserved for node without Color (depth 2 -> status-success token)
+    const c3Doc = BuildHierarchyDiagramDocument(layout).Nodes.find((n) => n.ID === 'c3');
+    expect(c3Doc?.AccentColor).toBe('var(--mj-status-success)');
+
+    // Live controller paints group header labels AFTER links layer
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const ctrl = new MJHierarchyController({
+      Container: host,
+      AriaLabel: 'ICF Color Guard Chart',
+      Config: { parentField: 'ParentID', nameField: 'Name', colorField: 'Color' },
+      Records: [
+        { ID: 'root', ParentID: null, Name: 'ICF Root', Color: 'fa-red' },
+        { ID: 'c1', ParentID: 'root', Name: 'Blue Team', Color: 'Blue-ish' },
+        { ID: 'c3', ParentID: 'c1', Name: 'Default Depth Accent' },
+      ],
+      Groups: [{ ID: 'dept-1', Label: 'Education Department', Kind: 'department', MemberNodeIds: ['c1', 'c3'] }],
+    });
+    try {
+      const zoomChildren = Array.from(host.querySelector('.mj-hc-zoom-layer')?.children ?? []).map((el) => el.getAttribute('class'));
+      expect(zoomChildren.indexOf('mj-hc-group-labels')).toBeGreaterThan(zoomChildren.indexOf('mj-hc-links'));
+      expect(() => ctrl.ExportSvg()).not.toThrow();
+    } finally {
+      ctrl.Destroy();
+      host.remove();
+    }
+  });
 });

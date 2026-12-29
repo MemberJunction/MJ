@@ -173,3 +173,90 @@ test('renders Department/Division groups, orthogonal routes, viewport zoom, SVG/
   expect(axe.violations).toEqual([]);
   expect(consoleErrors).toEqual([]);
 });
+
+test.describe('touch pan and pinch-zoom regression (F-1)', () => {
+  test.use({ hasTouch: true });
+
+  test('supports touch one-finger pan and two-finger pinch zoom without scrolling the page', async ({ page }) => {
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await page.goto(baseUrl);
+    await page.evaluate(() => {
+      document.body.style.height = '2400px';
+      (window as unknown as { __mountHierarchy: () => void }).__mountHierarchy();
+    });
+
+    const svg = page.locator('svg.mj-hc-svg');
+    await expect(svg).toBeVisible();
+    const box = await svg.boundingBox();
+    expect(box).not.toBeNull();
+
+    const touchAction = await svg.evaluate((el) => getComputedStyle(el).touchAction);
+    expect(touchAction).toBe('none');
+
+    const getState = () =>
+      page.evaluate(() => {
+        const ctrl = (window as unknown as { __ctrl?: { Viewport: { X: number; Y: number; Scale: number } } }).__ctrl;
+        const g = document.querySelector<SVGGElement>('.mj-hc-zoom-layer');
+        const transform = g?.getAttribute('transform') ?? '';
+        const m = /translate(([-0-9.]+),s*([-0-9.]+))s*scale(([-0-9.]+))/.exec(transform);
+        return {
+          scrollY: window.scrollY,
+          x: ctrl ? ctrl.Viewport.X : m ? Number(m[1]) : 0,
+          y: ctrl ? ctrl.Viewport.Y : m ? Number(m[2]) : 0,
+          scale: ctrl ? ctrl.Viewport.Scale : m ? Number(m[3]) : 1,
+        };
+      });
+
+    const cdp = await page.context().newCDPSession(page);
+    const cx = Math.round(box!.x + box!.width / 2);
+    const cy = Math.round(box!.y + box!.height / 2);
+    const beforePan = await getState();
+
+    // One-finger touch drag (-50, -150) pans canvas with 0 page scroll
+    await cdp.send('Input.dispatchTouchEvent', {
+      type: 'touchStart',
+      touchPoints: [{ x: cx, y: cy, id: 1 }],
+    });
+    for (let step = 1; step <= 5; step++) {
+      await cdp.send('Input.dispatchTouchEvent', {
+        type: 'touchMove',
+        touchPoints: [{ x: cx - 10 * step, y: cy - 30 * step, id: 1 }],
+      });
+    }
+    await cdp.send('Input.dispatchTouchEvent', {
+      type: 'touchEnd',
+      touchPoints: [],
+    });
+
+    const afterPan = await getState();
+    expect(afterPan.scrollY).toBe(0);
+    expect(afterPan.x).toBeCloseTo(beforePan.x - 50, 0);
+    expect(afterPan.y).toBeCloseTo(beforePan.y - 150, 0);
+
+    // Two-finger pinch spread zooms canvas cleanly
+    const beforePinch = afterPan.scale;
+    await cdp.send('Input.dispatchTouchEvent', {
+      type: 'touchStart',
+      touchPoints: [
+        { x: cx - 40, y: cy, id: 10 },
+        { x: cx + 40, y: cy, id: 11 },
+      ],
+    });
+    for (let step = 1; step <= 5; step++) {
+      await cdp.send('Input.dispatchTouchEvent', {
+        type: 'touchMove',
+        touchPoints: [
+          { x: cx - 40 - 16 * step, y: cy, id: 10 },
+          { x: cx + 40 + 16 * step, y: cy, id: 11 },
+        ],
+      });
+    }
+    await cdp.send('Input.dispatchTouchEvent', {
+      type: 'touchEnd',
+      touchPoints: [],
+    });
+
+    const afterPinch = await getState();
+    expect(afterPinch.scale).toBeGreaterThan(beforePinch * 1.5);
+  });
+});

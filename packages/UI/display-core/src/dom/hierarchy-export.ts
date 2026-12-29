@@ -98,8 +98,16 @@ export function BuildHierarchyExportScene(
   layout: HierarchyDiagramLayoutLike,
   options?: HierarchyExportOptions,
 ): { Scene: DiagramScene; Document: DiagramDocument; Theme: DiagramResolvedTheme } {
-  const theme = ResolveHierarchyExportTheme(options?.RootElement, options?.Appearance);
-  const document = BuildHierarchyDiagramDocument(layout, options);
+  const extraTokens = collectReferencedCssTokens(layout, options?.DefaultColor);
+  const computedTokens = readComputedDesignTokens(options?.RootElement, extraTokens);
+  const resolvedAppearance = detectHierarchyAppearance(options?.RootElement, options?.Appearance);
+  const theme = ResolveDiagramExportTheme({
+    Appearance: resolvedAppearance,
+    ComputedTokens: computedTokens,
+    EnforceContrast: true,
+  });
+  const rawDocument = BuildHierarchyDiagramDocument(layout, options);
+  const document = sanitizeHierarchyDocumentColors(rawDocument, theme, computedTokens);
   const scene = BuildDiagramScene(document, undefined, theme, {
     Padding: options?.Padding ?? DEFAULT_EXPORT_PADDING_PX,
   });
@@ -167,10 +175,11 @@ export function ExportHierarchyAsSvg(
   options?: HierarchyExportOptions,
 ): HierarchySvgExportResult {
   const { Scene, Document, Theme } = BuildHierarchyExportScene(layout, options);
-  const svg = RenderDiagramSceneToSvg(Scene, {
+  const baseSvg = RenderDiagramSceneToSvg(Scene, {
     ClipPathPrefix: 'mj-hc-export',
     IncludeDimensions: true,
   });
+  const svg = injectGroupHeaderLabelsOverlay(baseSvg, Scene, Theme);
   return {
     Svg: svg,
     Width: Scene.ViewBox.Width,
@@ -229,7 +238,31 @@ function detectHierarchyAppearance(
   return 'light';
 }
 
-function readComputedDesignTokens(rootElement?: HTMLElement | null): Record<string, string> {
+const CSS_VAR_TOKEN_REGEX = /^var\(\s*(--[a-zA-Z0-9_-]+)\s*(?:,\s*(.+))?\)$/;
+const SAFE_LITERAL_COLOR_REGEX = /^(?:#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{4}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})|rgba?\(\s*[0-9.%\s,/+-]+\)|hsla?\(\s*[0-9.%\s,/a-zA-Z+-]+\))$/;
+
+function collectReferencedCssTokens(
+  layout: HierarchyDiagramLayoutLike,
+  defaultColor?: string,
+): string[] {
+  const tokens = new Set<string>();
+  const inspect = (raw?: string): void => {
+    if (!raw) return;
+    const matches = raw.matchAll(/--[a-zA-Z0-9_-]+/g);
+    for (const m of matches) {
+      if (m[0]) tokens.add(m[0]);
+    }
+  };
+  inspect(defaultColor);
+  for (const n of layout.Nodes) inspect(n.Color);
+  for (const g of layout.Groups) inspect(g.AccentColor);
+  return Array.from(tokens);
+}
+
+function readComputedDesignTokens(
+  rootElement?: HTMLElement | null,
+  extraTokens: readonly string[] = [],
+): Record<string, string> {
   const result: Record<string, string> = {};
   const doc = rootElement?.ownerDocument ?? (typeof document !== 'undefined' ? document : null);
   const view = doc?.defaultView;
@@ -240,7 +273,8 @@ function readComputedDesignTokens(rootElement?: HTMLElement | null): Record<stri
   if (!target) return result;
   try {
     const style = view.getComputedStyle(target);
-    for (const token of HIERARCHY_CSS_TOKEN_NAMES) {
+    const allTokens = new Set<string>([...HIERARCHY_CSS_TOKEN_NAMES, ...extraTokens]);
+    for (const token of allTokens) {
       const val = style.getPropertyValue(token).trim();
       if (val && !val.includes('var(')) {
         result[token] = val;
@@ -250,4 +284,92 @@ function readComputedDesignTokens(rootElement?: HTMLElement | null): Record<stri
     // Fallback cleanly to literal diagram-core export palette
   }
   return result;
+}
+
+function resolveSingleExportColor(
+  rawColor: string | undefined,
+  theme: DiagramResolvedTheme,
+  computedTokens: Readonly<Record<string, string>>,
+  fallbackColor: string,
+  depth = 0,
+): string {
+  if (!rawColor || depth > 4) return fallbackColor;
+  const trimmed = rawColor.trim();
+  if (!trimmed) return fallbackColor;
+  if (SAFE_LITERAL_COLOR_REGEX.test(trimmed)) {
+    return trimmed;
+  }
+  const varMatch = CSS_VAR_TOKEN_REGEX.exec(trimmed);
+  if (varMatch) {
+    const tokenName = varMatch[1]!;
+    const fallbackExpr = varMatch[2]?.trim();
+    const resolvedFromTheme =
+      computedTokens[tokenName] ??
+      theme.CssTokens[tokenName];
+    if (resolvedFromTheme && SAFE_LITERAL_COLOR_REGEX.test(resolvedFromTheme.trim())) {
+      return resolvedFromTheme.trim();
+    }
+    if (fallbackExpr) {
+      return resolveSingleExportColor(fallbackExpr, theme, computedTokens, fallbackColor, depth + 1);
+    }
+    return fallbackColor;
+  }
+  return fallbackColor;
+}
+
+function sanitizeHierarchyDocumentColors(
+  doc: DiagramDocument,
+  theme: DiagramResolvedTheme,
+  computedTokens: Readonly<Record<string, string>>,
+): DiagramDocument {
+  const defaultAccent = theme.Primary;
+  return {
+    ...doc,
+    Nodes: doc.Nodes.map((node) => ({
+      ...node,
+      AccentColor: resolveSingleExportColor(node.AccentColor, theme, computedTokens, defaultAccent),
+    })),
+    Groups: (doc.Groups ?? []).map((group) => ({
+      ...group,
+      AccentColor: resolveSingleExportColor(group.AccentColor, theme, computedTokens, defaultAccent),
+    })),
+  };
+}
+
+function escapeXmlText(value: string): string {
+  return value
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&apos;');
+}
+
+function injectGroupHeaderLabelsOverlay(
+  svg: string,
+  scene: DiagramScene,
+  theme: DiagramResolvedTheme,
+): string {
+  if (!scene.Groups || scene.Groups.length === 0) return svg;
+  const closeIdx = svg.lastIndexOf('</svg>');
+  if (closeIdx < 0) return svg;
+  const parts: string[] = ['<g class="mj-hc-group-labels" data-layer="group-header-overlay">'];
+  for (const g of scene.Groups) {
+    const labelText = g.Subtitle ? `${g.Label} · ${g.Subtitle}` : g.Label;
+    if (!labelText) continue;
+    const pillX = Number((g.Bounds.X + 8).toFixed(1));
+    const pillY = Number((g.Bounds.Y + 6).toFixed(1));
+    const approxWidth = Math.min(Math.max(48, labelText.length * 7.2 + 16), Math.max(48, g.Bounds.Width - 16));
+    const pillH = 20;
+    const textX = Number((g.Bounds.X + 14).toFixed(1));
+    const textY = Number((g.Bounds.Y + 20).toFixed(1));
+    parts.push(
+      `<rect class="mj-hc-group-label-bg" x="${pillX}" y="${pillY}" width="${Number(approxWidth.toFixed(1))}" height="${pillH}" rx="4" ry="4" fill="${escapeXmlText(theme.Surface)}" fill-opacity="0.94" />`,
+    );
+    parts.push(
+      `<text class="mj-hc-group-label" x="${textX}" y="${textY}" fill="${escapeXmlText(theme.TextPrimary)}" font-family="${escapeXmlText(theme.BodyFont)}" font-size="12" font-weight="600">${escapeXmlText(labelText)}</text>`,
+    );
+  }
+  parts.push('</g>');
+  return `${svg.slice(0, closeIdx)}${parts.join('')}${svg.slice(closeIdx)}`;
 }

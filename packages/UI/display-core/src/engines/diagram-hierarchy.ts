@@ -36,6 +36,15 @@ import type { HierarchyOrientation } from '../types/display-config.js';
 import { IdsEqual, NormalizeIdKey } from '../utils/id-compare.util.js';
 
 /** Semantic classification for an explicit host-supplied hierarchy group container. */
+/** Shared depth-based accent token palette used by both live canvas cards and diagram exports. */
+export const HIERARCHY_DEPTH_ACCENT_TOKENS: readonly string[] = [
+  'var(--mj-brand-primary)',
+  'var(--mj-status-info)',
+  'var(--mj-status-success)',
+  'var(--mj-status-warning)',
+  'var(--mj-color-accent-purple, var(--mj-brand-primary))',
+];
+
 export type HierarchyGroupKind = 'department' | 'division' | 'group';
 
 /** Explicit host-supplied group descriptor (Department, Division, or custom container). */
@@ -411,7 +420,7 @@ export function BuildHierarchyDiagramDocument(
 ): DiagramDocument {
   const nodeWidth = options?.NodeWidth ?? DEFAULT_HIERARCHY_NODE_WIDTH_PX;
   const nodeHeight = options?.NodeHeight ?? DEFAULT_HIERARCHY_NODE_HEIGHT_PX;
-  const defaultColor = options?.DefaultColor ?? 'var(--mj-brand-primary)';
+  const explicitDefaultColor = options?.DefaultColor;
   const isRadial = layout.Orientation === 'radial';
   const direction: DiagramLayoutDirection = layout.Orientation === 'left-to-right' ? 'horizontal' : 'vertical';
   const groupIdByNodeKey = buildNodeGroupLookup(layout.Groups);
@@ -422,7 +431,7 @@ export function BuildHierarchyDiagramDocument(
     Kind: 'process',
     Label: n.Name,
     ...(n.Subtitle ? { Subtitle: n.Subtitle } : {}),
-    AccentColor: n.Color ?? defaultColor,
+    AccentColor: n.Color ?? explicitDefaultColor ?? HIERARCHY_DEPTH_ACCENT_TOKENS[Math.abs(n.Depth) % HIERARCHY_DEPTH_ACCENT_TOKENS.length] ?? 'var(--mj-brand-primary)',
     GroupID: groupIdByNodeKey.get(NormalizeIdKey(n.ID)) ?? null,
     Position: { X: n.X, Y: n.Y },
     Size: { Width: nodeWidth, Height: nodeHeight },

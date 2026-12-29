@@ -20,6 +20,7 @@ import {
   CenterHierarchyViewportOnNode,
   ComputeDiagramHierarchyPlacement,
   ComputeHierarchyFitViewport,
+  HIERARCHY_DEPTH_ACCENT_TOKENS,
   FormatDiagramViewportTransform,
   HIERARCHY_ROUTE_OPTIONS,
   ProjectHierarchyGroups,
@@ -528,3 +529,5 @@ export class HierarchyLayoutEngine {
     return { MinX: minX, MinY: minY, MaxX: maxX, MaxY: maxY };
   }
 }
+
+export { HIERARCHY_DEPTH_ACCENT_TOKENS } from './diagram-hierarchy.js';
