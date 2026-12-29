@@ -2354,4 +2354,132 @@ describe('ServerMediaToolRuntimeHost production registration & request_rendition
         expect(videoAgentSpy).toHaveBeenCalledTimes(1);
         expect(savedRenditions).toHaveLength(1);
     });
+
+    it('Pass3-M3 & Pass4-M2: cleans up newly uploaded video archive only if no rendition persisted yet, and links archive even without sourceVersionId', async () => {
+        const ARCHIVE_FILE_ID = '66666666-6666-4666-8666-6666666666a1';
+        const VID_16_9_FILE_ID = '66666666-6666-4666-8666-6666666666a2';
+        const VID_9_16_FILE_ID = '66666666-6666-4666-8666-6666666666a3';
+
+        const makeTwoFormatVideoAgent = () =>
+            vi.fn(async ({ Spec }: { Spec: VideoGenerationSpec }) => ({
+                Success: true,
+                Spec: {
+                    ...Spec,
+                    Status: 'Delivered' as const,
+                    Output: {
+                        Videos: {
+                            '16:9': { Format: '16:9', FileID: VID_16_9_FILE_ID, MimeType: 'video/mp4', Width: 1920, Height: 1080, DurationSeconds: 5, FileSizeBytes: 2048 },
+                            '9:16': { Format: '9:16', FileID: VID_9_16_FILE_ID, MimeType: 'video/mp4', Width: 1080, Height: 1920, DurationSeconds: 5, FileSizeBytes: 2048 },
+                        },
+                        Source: { 'index.html': '<html><body>ICF Scene</body></html>' },
+                    },
+                },
+            }));
+
+        const makeArchiveProvider = (opts: { failOnRenditionSaveCall?: number; hasSourceVersion?: boolean }) => {
+            let renditionSaveCalls = 0;
+            const deletedFileIds: string[] = [];
+            const savedRenditions: Array<Record<string, unknown>> = [];
+            const base = buildMockProvider(savedRenditions);
+            const provider: IMetadataProvider = {
+                ...base,
+                RunView: vi.fn(async (params: RunViewParams) => {
+                    if (params.EntityName === 'MJ: Artifact Versions') {
+                        return opts.hasSourceVersion === false
+                            ? { Success: true, Results: [] }
+                            : { Success: true, Results: [{ ID: VERSION_ID }] };
+                    }
+                    return base.RunView(params, contextUser);
+                }) as unknown as IMetadataProvider['RunView'],
+                GetEntityObject: vi.fn(async (entityName: string, user: UserInfo) => {
+                    if (entityName === 'MJ: Files') {
+                        let loadedId = '';
+                        return {
+                            ID: '',
+                            Load: async (id: string) => { loadedId = id; return true; },
+                            Delete: async () => { deletedFileIds.push(loadedId); return true; },
+                        } as unknown as BaseEntity;
+                    }
+                    if (entityName === 'MJ: Artifact Renditions') {
+                        renditionSaveCalls += 1;
+                        const callNum = renditionSaveCalls;
+                        const rec: Record<string, unknown> = { ID: `rend-archive-${callNum}` };
+                        return new Proxy(rec, {
+                            get(target, prop: string) {
+                                if (prop === 'NewRecord') return () => true;
+                                if (prop === 'Load') return async () => true;
+                                if (prop === 'Save') {
+                                    return async () => {
+                                        if (opts.failOnRenditionSaveCall === callNum) {
+                                            target.LatestResult = { Message: `simulated rendition failure #${callNum}` };
+                                            return false;
+                                        }
+                                        savedRenditions.push({ ...target });
+                                        return true;
+                                    };
+                                }
+                                return target[prop];
+                            },
+                            set(target, prop: string, val) {
+                                target[prop] = val;
+                                return true;
+                            },
+                        }) as unknown as BaseEntity;
+                    }
+                    return base.GetEntityObject(entityName, user);
+                }) as unknown as IMetadataProvider['GetEntityObject'],
+            };
+            return { provider, deletedFileIds, savedRenditions };
+        };
+
+        const makeSpec = () => {
+            const s = CreateVideoMediaProjectSpec('vid-archive-test', 'Archive Lifecycle Video', {
+                OneSentence: 'Archive test',
+                Audience: 'Team',
+                Purpose: 'Verify archive cleanup',
+                TargetDurationTicks: 5000,
+                Formats: ['16:9', '9:16'],
+            });
+            s.Video.BeatsById['b1'] = { BeatID: 'b1', OrderKey: 'V', Label: 'Intro', DurationTicks: 5000 };
+            return s;
+        };
+
+        // Case 1 (Pass3-M3): First rendition fails -> newly uploaded archive IS deleted (0 persisted renditions)
+        mockStoreFile.mockResolvedValueOnce(ARCHIVE_FILE_ID);
+        mockLinkFileToEntityRecord.mockClear();
+        RegisterMediaToolRuntimeHost(CreateServerMediaToolRuntimeHost({ RunVideoStudioAgent: makeTwoFormatVideoAgent() }));
+        const c1 = makeArchiveProvider({ failOnRenditionSaveCall: 1 });
+        const lib = new MediaToolLibrary();
+        const r1 = await lib.InvokeTool('request_rendition', { format: 'mp4' }, JSON.stringify(makeSpec()), {
+            artifactId: ARTIFACT_ID, contextUser, provider: c1.provider, isEditor: true,
+        });
+        expect(r1.success).toBe(false);
+        expect(c1.deletedFileIds, JSON.stringify(r1)).toContain(ARCHIVE_FILE_ID);
+
+        // Case 2 (Pass4-M2): Format 1 persists, Format 2 fails -> shared archive is NOT deleted (Format 1 references it!)
+        mockStoreFile.mockResolvedValueOnce(ARCHIVE_FILE_ID);
+        mockLinkFileToEntityRecord.mockClear();
+        RegisterMediaToolRuntimeHost(CreateServerMediaToolRuntimeHost({ RunVideoStudioAgent: makeTwoFormatVideoAgent() }));
+        const c2 = makeArchiveProvider({ failOnRenditionSaveCall: 2 });
+        const r2 = await lib.InvokeTool('request_rendition', { format: 'mp4' }, JSON.stringify(makeSpec()), {
+            artifactId: ARTIFACT_ID, contextUser, provider: c2.provider, isEditor: true,
+        });
+        expect(r2.success).toBe(false);
+        expect(c2.savedRenditions, JSON.stringify(r2)).toHaveLength(1);
+        expect(c2.deletedFileIds).not.toContain(ARCHIVE_FILE_ID);
+
+        // Case 3 (Pass3-M3 no-version): Without sourceVersionId, archive is still linked to MJ: Artifacts!
+        mockStoreFile.mockResolvedValueOnce(ARCHIVE_FILE_ID);
+        mockLinkFileToEntityRecord.mockClear();
+        RegisterMediaToolRuntimeHost(CreateServerMediaToolRuntimeHost({ RunVideoStudioAgent: makeTwoFormatVideoAgent() }));
+        const c3 = makeArchiveProvider({ hasSourceVersion: false });
+        const r3 = await lib.InvokeTool('request_rendition', { format: 'mp4' }, JSON.stringify(makeSpec()), {
+            artifactId: ARTIFACT_ID, contextUser, provider: c3.provider, isEditor: true,
+        });
+        expect(r3.success, r3.errorMessage).toBe(true);
+        const linkedToArtifact = mockLinkFileToEntityRecord.mock.calls.some(
+            (call) => call[0]?.FileID === ARCHIVE_FILE_ID && call[0]?.EntityName === 'MJ: Artifacts',
+        );
+        expect(linkedToArtifact).toBe(true);
+    });
 });

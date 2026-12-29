@@ -91,12 +91,14 @@ function unionRestrictedFields(
                 EntityName: req.EntityName.trim(),
                 Fields: req.Fields && req.Fields.length > 0 ? new Set(req.Fields) : undefined,
             });
-        } else if (cur.Fields && req.Fields && req.Fields.length > 0) {
-            for (const f of req.Fields) cur.Fields.add(f);
-        } else {
-            // Whole-entity restriction dominates field-subset restriction
-            cur.Fields = undefined;
+        } else if (req.Fields && req.Fields.length > 0) {
+            if (!cur.Fields) {
+                cur.Fields = new Set(req.Fields);
+            } else {
+                for (const f of req.Fields) cur.Fields.add(f);
+            }
         }
+        // If req.Fields is omitted/empty, preserve cur.Fields so field-level entitlement checks are never dropped.
     }
     const result = Array.from(byEntity.values()).map((e) => ({
         EntityName: e.EntityName,

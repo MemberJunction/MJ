@@ -1,3 +1,6 @@
+import 'reflect-metadata';
+import { ArtifactFileResolver } from '@memberjunction/server';
+import { UserCache } from '@memberjunction/generic-database-provider';
 /** IT260 exercises the MJ Media Artifact Suite (Image, Video, Audio, Renditions, Brand Kit, CRDT, Tools, Synthesis & Security) in memory with fictional ICF fixtures. */
 import { MediaToolLibrary } from '@memberjunction/ai-agents';
 import { BaseArtifactToolLibrary, type ArtifactToolArgs } from '@memberjunction/ai-core-plus';
@@ -20,6 +23,7 @@ import {
 } from '@memberjunction/artifacts-core';
 import { UserInfo, type IMetadataProvider } from '@memberjunction/core';
 import {
+    ArtifactPermissionEngine,
     ArtifactSynthesisEngine,
     EvaluateDirectRestrictedRenditionEntitlement,
     ParseRenditionDataPolicy,
@@ -429,11 +433,188 @@ async function checkSynthesisAndRestrictedRenditionGuard(): Promise<void> {
     Assert(entitledDecision.Allowed, 'Entitled producer on allowlist must be allowed access');
 }
 
+
+async function checkPublishMediaRenditionResolver(): Promise<void> {
+    const resolver = new ArtifactFileResolver();
+    const srcArtifactId = '11111111-1111-4111-8111-1111111111a1';
+    const srcVersionId = '22222222-2222-4222-8222-2222222222a1';
+    const srcFileId = '33333333-3333-4333-8333-3333333333a1';
+    const rendId = '44444444-4444-4444-8444-4444444444a1';
+    const baseInput = {
+        SourceArtifactID: srcArtifactId,
+        SourceArtifactVersionID: srcVersionId,
+        SourceFileID: srcFileId,
+        RenditionID: rendId,
+        RecipeKey: 'image-editorial-v1',
+        TargetKind: 'Image',
+        Format: 'png',
+        MimeType: 'image/png',
+        Title: 'ICF Summit Hero Poster',
+    };
+
+    // Auth-negative 1: unauthenticated caller must be refused
+    let unauthThrew = false;
+    try {
+        await resolver.PublishMediaRendition(baseInput, {
+            userPayload: {},
+            providers: [],
+        } as never);
+    } catch {
+        unauthThrew = true;
+    }
+    Assert(unauthThrew, 'PublishMediaRendition must reject unauthenticated callers');
+
+    // Auth-negative 2: impersonation session must be refused
+    let impThrew = false;
+    try {
+        await resolver.PublishMediaRendition(baseInput, {
+            userPayload: { userRecord: icfProducer(), impersonationSession: { apiKeyId: 'imp-it260', actorUserId: icfProducer().ID, targetUserId: icfProducer().ID, mode: 'RW' } },
+            providers: [],
+        } as never);
+    } catch {
+        impThrew = true;
+    }
+    Assert(impThrew, 'PublishMediaRendition must reject impersonation sessions');
+
+    // Auth-negative 3: magic-link anonymous user must be refused
+    const magicUser = new UserInfo(undefined, {
+        ID: '66666666-6666-4666-8666-666666666666',
+        Name: 'Magic Link Guest',
+        Email: 'magic@icf.example',
+        Type: 'User',
+        UserRoles: [],
+    });
+    Object.defineProperty(magicUser, 'IsMagicLinkAnonymous', { value: true, configurable: true });
+    const origGetUser = (resolver as unknown as { GetUserFromPayload: (p: unknown) => UserInfo | null }).GetUserFromPayload;
+    const origCheckApiScope = (resolver as unknown as { CheckAPIKeyScopeAuthorization: (...args: unknown[]) => Promise<void> }).CheckAPIKeyScopeAuthorization;
+    (resolver as unknown as { GetUserFromPayload: (p: unknown) => UserInfo | null }).GetUserFromPayload = () => magicUser;
+    let magicThrew = false;
+    try {
+        await resolver.PublishMediaRendition(baseInput, {
+            userPayload: { email: magicUser.Email },
+            providers: [],
+        } as never);
+    } catch {
+        magicThrew = true;
+    } finally {
+        (resolver as unknown as { GetUserFromPayload: (p: unknown) => UserInfo | null }).GetUserFromPayload = origGetUser;
+    }
+    Assert(magicThrew, 'PublishMediaRendition must reject magic-link anonymous callers');
+
+    // Happy-path: authorized ICF producer invokes PublishMediaRendition via resolver
+    const producer = icfProducer();
+    const outArtId = '77777777-7777-4777-8777-7777777777a1';
+    const outVerId = '88888888-8888-4888-8888-8888888888a1';
+    const stubProvider = {
+        ProviderType: 'Database',
+        Entities: [],
+        EntityByName: (name: string) =>
+            name === 'MJ: Artifacts' ? { ID: '99999999-9999-4999-8999-999999999999', Name: name } : null,
+        RunView: async (params: { EntityName: string; ExtraFilter?: string }) => {
+            if (params.EntityName === 'MJ: Artifact Versions') {
+                return { Success: true, Results: [{ ID: srcVersionId, ArtifactID: srcArtifactId }] };
+            }
+            if (params.EntityName === 'MJ: Artifacts') {
+                return { Success: true, Results: [{ ID: srcArtifactId, UserID: producer.ID, EnvironmentID: '12345678-1234-4123-8123-123456789012' }] };
+            }
+            if (params.EntityName === 'MJ: Files') {
+                return { Success: true, Results: [{ ID: srcFileId }] };
+            }
+            if (params.EntityName === 'MJ: Artifact Renditions') {
+                return {
+                    Success: true,
+                    Results: [{
+                        ID: rendId,
+                        SourceArtifactVersionID: srcVersionId,
+                        FileID: srcFileId,
+                        ContainsRestrictedData: false,
+                        DataPolicyJSON: null,
+                    }],
+                };
+            }
+            if (params.EntityName === 'MJ: Artifact Permissions') {
+                return { Success: true, Results: [{ ArtifactID: srcArtifactId, UserID: producer.ID, CanRead: true, CanEdit: true, CanShare: true }] };
+            }
+            return { Success: true, Results: [] };
+        },
+        RunViews: async () => [],
+        GetEntityObject: async (entityName: string) => {
+            const state: Record<string, unknown> = {
+                ID: entityName === 'MJ: Artifacts' ? outArtId : entityName === 'MJ: Artifact Versions' ? outVerId : rendId,
+                SourceArtifactVersionID: srcVersionId,
+                FileID: srcFileId,
+                ContainsRestrictedData: false,
+                DataPolicyJSON: null,
+                Status: 'Ready',
+                LatestResult: { Message: '' },
+            };
+            return new Proxy(state, {
+                get(target, prop: string) {
+                    if (prop === 'NewRecord') return () => true;
+                    if (prop === 'Load') return async () => true;
+                    if (prop === 'Save') return async () => true;
+                    return target[prop];
+                },
+                set(target, prop: string, val) {
+                    target[prop] = val;
+                    return true;
+                },
+            });
+        },
+    };
+    const origGetSystemUser = UserCache.Instance.GetSystemUser;
+    const origResolvePerms = ArtifactPermissionEngine.Instance.ResolvePermissions;
+    UserCache.Instance.GetSystemUser = () => producer;
+    ArtifactPermissionEngine.Instance.ResolvePermissions = async () => ({
+        CanRead: true,
+        CanEdit: true,
+        CanShare: true,
+        CanDelete: false,
+    }) as Awaited<ReturnType<typeof ArtifactPermissionEngine.Instance.ResolvePermissions>>;
+    (resolver as unknown as { GetUserFromPayload: (p: unknown) => UserInfo | null }).GetUserFromPayload = () => producer;
+    (resolver as unknown as { CheckAPIKeyScopeAuthorization: (...args: unknown[]) => Promise<void> }).CheckAPIKeyScopeAuthorization = async () => {};
+    try {
+        // Auth-negative 4: CanEdit = false must return Success = false
+        ArtifactPermissionEngine.Instance.ResolvePermissions = async () => ({
+            CanRead: true,
+            CanEdit: false,
+            CanShare: false,
+            CanDelete: false,
+        }) as Awaited<ReturnType<typeof ArtifactPermissionEngine.Instance.ResolvePermissions>>;
+        const denyRes = await resolver.PublishMediaRendition(baseInput, {
+            userPayload: { email: producer.Email },
+            providers: [{ provider: stubProvider, type: 'Read-Write', label: 'rw' }],
+        } as never);
+        Assert(!denyRes.Success, 'PublishMediaRendition must refuse callers without CanEdit on source artifact');
+
+        // Happy-path: authorized editor succeeds and returns ChildArtifactID + ChildArtifactVersionID
+        ArtifactPermissionEngine.Instance.ResolvePermissions = async () => ({
+            CanRead: true,
+            CanEdit: true,
+            CanShare: true,
+            CanDelete: false,
+        }) as Awaited<ReturnType<typeof ArtifactPermissionEngine.Instance.ResolvePermissions>>;
+        const res = await resolver.PublishMediaRendition(baseInput, {
+            userPayload: { email: producer.Email },
+            providers: [{ provider: stubProvider, type: 'Read-Write', label: 'rw' }],
+        } as never);
+        Assert(res.Success, `PublishMediaRendition happy path must succeed: ${res.ErrorMessage ?? ''}`);
+        AssertEqual(res.ChildArtifactID, outArtId, 'PublishMediaRendition must return ChildArtifactID');
+        AssertEqual(res.ChildArtifactVersionID, outVerId, 'PublishMediaRendition must return ChildArtifactVersionID');
+    } finally {
+        UserCache.Instance.GetSystemUser = origGetSystemUser;
+        ArtifactPermissionEngine.Instance.ResolvePermissions = origResolvePerms;
+        (resolver as unknown as { GetUserFromPayload: (p: unknown) => UserInfo | null }).GetUserFromPayload = origGetUser;
+        (resolver as unknown as { CheckAPIKeyScopeAuthorization: (...args: unknown[]) => Promise<void> }).CheckAPIKeyScopeAuthorization = origCheckApiScope;
+    }
+}
+
 export const MediaArtifactSuiteChecks: NamedCheck[] = [
     { Id: 'media-artifact-suite.MAS1', Name: 'MediaToolLibrary edits, anchor ordering, and passive-read safety across Image/Video/Audio', Fn: checkMediaToolLibrary },
     { Id: 'media-artifact-suite.MAS2', Name: 'MediaProjectSpec Yjs CRDT round-trip, 900s audio cap, anchors, and Brand Kit 0/1/N/pinned policy', Fn: checkCrdtAnchorsAndBrandKit },
     { Id: 'media-artifact-suite.MAS3', Name: 'VideoGenerationSpec 1.0 lossless compat, CompileScene fast-path, and narration stem cache digest', Fn: checkVideoCompatSceneTemplatesAndStemCache },
     { Id: 'media-artifact-suite.MAS4', Name: 'ArtifactSynthesisEngine Media targets and RestrictedRenditionPolicy fail-closed check', Fn: checkSynthesisAndRestrictedRenditionGuard },
+    { Id: 'media-artifact-suite.MAS5', Name: 'ArtifactFileResolver.PublishMediaRendition auth-negative and happy-path checks', Fn: checkPublishMediaRenditionResolver },
 ];
 
 for (const check of MediaArtifactSuiteChecks) {

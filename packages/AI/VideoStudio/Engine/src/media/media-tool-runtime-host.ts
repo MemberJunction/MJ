@@ -1687,6 +1687,7 @@ export class ServerMediaToolRuntimeHost implements IMediaToolRuntimeHost {
             };
         }
 
+        let persistedRenditionCount = 0;
         for (const [fmt, videoOut] of formatEntries) {
             const priorFileId = priorVideoFileIdsByFormat.get(fmt);
             if (priorFileId && UUIDsEqual(videoOut.FileID, priorFileId)) {
@@ -1820,12 +1821,13 @@ export class ServerMediaToolRuntimeHost implements IMediaToolRuntimeHost {
                     CompletedAt: completedAt,
                 });
                 } catch (vidRendErr) {
-                    if (newlyStoredArchiveFileId) {
+                    if (newlyStoredArchiveFileId && persistedRenditionCount === 0) {
                         await DeleteOrphanedStoredFile(newlyStoredArchiveFileId, request.Provider, request.ContextUser);
                         newlyStoredArchiveFileId = undefined;
                     }
                     throw vidRendErr;
                 }
+                persistedRenditionCount += 1;
                 renditionId = upserted.RenditionID;
                 finalFileId = upserted.FileID;
                 finalStatus = upserted.Status;

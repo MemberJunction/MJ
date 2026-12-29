@@ -1,5 +1,7 @@
+import 'reflect-metadata';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { ExecuteServerPublishMediaRendition } from '../resolvers/mediaRenditionPublishHelper.js';
+import { ArtifactFileResolver } from '../resolvers/ArtifactFileResolver.js';
 import { ArtifactPermissionEngine, ParseRenditionDataPolicy } from '@memberjunction/core-entities';
 import { UserCache } from '@memberjunction/generic-database-provider';
 import type { IMetadataProvider, UserInfo } from '@memberjunction/core';
@@ -311,5 +313,138 @@ describe('ExecuteServerPublishMediaRendition (Pass2-H1, Pass3-H1, H3, M1, M2, M5
             { EntityName: 'MJ: Employees', Fields: ['Salary'] },
             { EntityName: 'MJ: Deals', Fields: ['Margin'] },
         ]);
+    });
+
+    it('Pass4-H1 & malformed policy: preserves existing RestrictedFields field lists when incoming omits Fields, and fails closed on malformed existing policy', async () => {
+        // Case 1 (Pass4-H1): Existing has {MJ: Employees, Fields: ['Salary']}; incoming omits Fields for MJ: Employees.
+        // Field-level requirement MUST NOT be stripped!
+        const fieldPreservation = createMockProvider({
+            renditionRestricted: true,
+            renditionPolicyJson: JSON.stringify({
+                RestrictedFields: [{ EntityName: 'MJ: Employees', Fields: ['Salary'] }],
+                PublisherPolicy: { AllowWidening: false, RequireGranteeEntitlement: true },
+            }),
+        });
+        const rPreserve = await ExecuteServerPublishMediaRendition(
+            {
+                SourceArtifactID: SRC_ART_ID,
+                SourceArtifactVersionID: SRC_VER_V1_ID,
+                SourceFileID: FILE_ID,
+                RenditionID: REND_ID,
+                RecipeKey: 'image-var-1',
+                TargetKind: 'Image',
+                Format: 'png',
+                MimeType: 'image/png',
+                Title: 'Preserve Field List',
+                ContainsRestrictedData: true,
+                DataPolicyJSON: JSON.stringify({
+                    RestrictedFields: [{ EntityName: 'MJ: Employees' }],
+                }),
+            },
+            CALLER,
+            fieldPreservation.provider,
+        );
+        expect(rPreserve.Success, rPreserve.ErrorMessage).toBe(true);
+        const savedPreserve = fieldPreservation.savedEntities.find((s) => s.entity === 'MJ: Artifact Renditions')!;
+        const parsedPreserve = ParseRenditionDataPolicy(String(savedPreserve.data.DataPolicyJSON));
+        expect(parsedPreserve?.RestrictedFields).toEqual([
+            { EntityName: 'MJ: Employees', Fields: ['Salary'] },
+        ]);
+
+        // Case 2: Malformed existing DataPolicyJSON fails closed (persists null fail-closed policy instead of accepting caller policy)
+        const malformedCase = createMockProvider({
+            renditionRestricted: true,
+            renditionPolicyJson: '{not-valid-json',
+        });
+        const rMalformed = await ExecuteServerPublishMediaRendition(
+            {
+                SourceArtifactID: SRC_ART_ID,
+                SourceArtifactVersionID: SRC_VER_V1_ID,
+                SourceFileID: FILE_ID,
+                RenditionID: REND_ID,
+                RecipeKey: 'image-var-1',
+                TargetKind: 'Image',
+                Format: 'png',
+                MimeType: 'image/png',
+                Title: 'Malformed Existing Policy',
+                ContainsRestrictedData: true,
+                DataPolicyJSON: JSON.stringify({
+                    PublisherPolicy: { AllowWidening: true },
+                }),
+            },
+            CALLER,
+            malformedCase.provider,
+        );
+        expect(rMalformed.Success, rMalformed.ErrorMessage).toBe(true);
+        const savedMalformed = malformedCase.savedEntities.find((s) => s.entity === 'MJ: Artifact Renditions')!;
+        expect(savedMalformed.data.DataPolicyJSON).toBeNull();
+    });
+
+    it('Pass4-M3/M4: rejects CanEdit=false callers and blocks unauthenticated, impersonated, and magic-link sessions at ArtifactFileResolver.PublishMediaRendition', async () => {
+        vi.spyOn(ArtifactPermissionEngine.Instance, 'ResolvePermissions').mockResolvedValueOnce({
+            CanRead: true,
+            CanEdit: false,
+            CanShare: false,
+        } as never);
+        const denyEdit = createMockProvider({});
+        const denyRes = await ExecuteServerPublishMediaRendition(
+            {
+                SourceArtifactID: SRC_ART_ID,
+                SourceArtifactVersionID: SRC_VER_V1_ID,
+                SourceFileID: FILE_ID,
+                RenditionID: REND_ID,
+                RecipeKey: 'image-var-1',
+                TargetKind: 'Image',
+                Format: 'png',
+                MimeType: 'image/png',
+                Title: 'Unauthorized Viewer Attempt',
+            },
+            CALLER,
+            denyEdit.provider,
+        );
+        expect(denyRes.Success).toBe(false);
+        expect(denyRes.ErrorMessage).toMatch(/permission|edit/i);
+        expect(denyEdit.savedEntities).toHaveLength(0);
+
+        const resolver = new ArtifactFileResolver();
+        const baseInput = {
+            SourceArtifactID: SRC_ART_ID,
+            SourceArtifactVersionID: SRC_VER_V1_ID,
+            SourceFileID: FILE_ID,
+            RenditionID: REND_ID,
+            RecipeKey: 'image-var-1',
+            TargetKind: 'Image',
+            Format: 'png',
+            MimeType: 'image/png',
+            Title: 'Resolver Auth Gate Test',
+        };
+
+        // 1. Unauthenticated caller -> throws Unauthorized
+        const getUserSpy = vi.spyOn(resolver as unknown as { GetUserFromPayload: (p: unknown) => UserInfo | null }, 'GetUserFromPayload');
+        getUserSpy.mockReturnValueOnce(null);
+        await expect(
+            resolver.PublishMediaRendition(baseInput, { userPayload: {}, providers: [] } as never),
+        ).rejects.toThrow(/Unauthorized/i);
+
+        // 2. Impersonation session -> refused before touching provider
+        await expect(
+            resolver.PublishMediaRendition(baseInput, {
+                userPayload: { userRecord: CALLER, impersonationSession: { apiKeyId: 'imp-1', actorUserId: SYSTEM_USER.ID, targetUserId: CALLER.ID, mode: 'RW' } },
+                providers: [],
+            } as never),
+        ).rejects.toThrow(/impersonat/i);
+
+        // 3. Magic-link anonymous caller -> refused
+        const magicUser = {
+            ...CALLER,
+            ID: '33333333-3333-4333-8333-333333333333',
+            Name: 'Guest Link',
+            Email: 'guest@icf.example',
+            IsMagicLinkAnonymous: true,
+        } as unknown as UserInfo;
+        getUserSpy.mockReturnValueOnce(magicUser);
+        await expect(
+            resolver.PublishMediaRendition(baseInput, { userPayload: {}, providers: [] } as never),
+        ).rejects.toThrow(/access denied|not permitted|permission/i);
     });
 });

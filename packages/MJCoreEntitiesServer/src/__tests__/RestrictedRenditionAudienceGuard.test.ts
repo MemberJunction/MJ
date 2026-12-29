@@ -3067,4 +3067,113 @@ describe('Restricted-Data Entitlement Guard across Renditions, Collections, and 
             }
         });
     });
+
+    describe('Pass3-H2 & Pass4-M1: sibling rendition file link exemption vs RequestedByUserID & cross-artifact guard', () => {
+        it('allows linking a restricted file to a sibling rendition of the same artifact when AdditionalReaderUserIDs is empty, but blocks when target sibling has an unentitled RequestedByUserID or belongs to a different artifact', async () => {
+            const { CheckRestrictedFileIdReuseForEntityRecordLink } = await import('@memberjunction/core-entities');
+            const FILE_SHARED = '88888888-8888-4888-8888-8888888888b1';
+            const REND_A_ID = '99999999-9999-4999-8999-9999999999a1';
+            const REND_B_SAME_ID = '99999999-9999-4999-8999-9999999999a2';
+            const REND_C_OTHER_ART_ID = '99999999-9999-4999-8999-9999999999a3';
+            const VER_OTHER_ID = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb9';
+            const ART_OTHER_ID = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa9';
+            const REND_ENTITY_ID = 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeee05';
+
+            const siblingMeta: EntityInfo[] = [
+                ...allMeta,
+                makeMockEntityInfo({ ID: REND_ENTITY_ID, Name: 'MJ: Artifact Renditions' }),
+            ];
+
+            const makeSiblingProvider = (targetRequesterId: string | null) =>
+                createMockProvider((params) => {
+                    if (params.EntityName === 'MJ: Artifact Renditions') {
+                        const f = params.ExtraFilter ?? '';
+                        if (f.includes(`ID = '${REND_B_SAME_ID}'`)) {
+                            return okResult([
+                                {
+                                    ID: REND_B_SAME_ID,
+                                    SourceArtifactVersionID: VERSION_SOURCE_ID,
+                                    OutputArtifactVersionID: null,
+                                    RequestedByUserID: targetRequesterId,
+                                }
+                            ]);
+                        }
+                        if (f.includes(`ID = '${REND_C_OTHER_ART_ID}'`)) {
+                            return okResult([
+                                {
+                                    ID: REND_C_OTHER_ART_ID,
+                                    SourceArtifactVersionID: VER_OTHER_ID,
+                                    OutputArtifactVersionID: null,
+                                    RequestedByUserID: CLAIRE_HR_ID,
+                                }
+                            ]);
+                        }
+                        return okResult([
+                            {
+                                ID: REND_A_ID,
+                                FileID: FILE_SHARED,
+                                SourceArtifactVersionID: VERSION_SOURCE_ID,
+                                OutputArtifactVersionID: null,
+                                ContainsRestrictedData: true,
+                                DataPolicyJSON: FORBID_WIDENING_POLICY,
+                            }
+                        ]);
+                    }
+                    if (params.EntityName === 'MJ: Artifact Versions') {
+                        const f = params.ExtraFilter ?? '';
+                        const rows: Array<{ ID: string; ArtifactID: string }> = [];
+                        if (f.includes(VERSION_SOURCE_ID)) {
+                            rows.push({ ID: VERSION_SOURCE_ID, ArtifactID: ARTIFACT_SOURCE_ID });
+                        }
+                        if (f.includes(VER_OTHER_ID)) {
+                            rows.push({ ID: VER_OTHER_ID, ArtifactID: ART_OTHER_ID });
+                        }
+                        return okResult(rows);
+                    }
+                    if (params.EntityName === 'MJ: Artifacts') {
+                        return okResult([{ ID: ART_OTHER_ID, UserID: BOB_READER_ID }]);
+                    }
+                    return emptyResult();
+                }, siblingMeta);
+
+            // 1. Same-artifact sibling rendition with no separate RequestedByUserID -> ALLOWED even under AllowWidening: false
+            const allowRes = await CheckRestrictedFileIdReuseForEntityRecordLink(makeSiblingProvider(CLAIRE_HR_ID), {
+                FileID: FILE_SHARED,
+                TargetEntityID: REND_ENTITY_ID,
+                TargetEntityName: 'MJ: Artifact Renditions',
+                TargetRecordID: REND_B_SAME_ID,
+                TargetRecordUUID: REND_B_SAME_ID,
+                Actor: claireHr,
+            });
+            expect(allowRes.Allowed, allowRes.Reason).toBe(true);
+
+            // 2. Same-artifact sibling rendition with an unentitled RequestedByUserID -> BLOCKED (Pass4-M1)
+            const blockedRequesterRes = await CheckRestrictedFileIdReuseForEntityRecordLink(
+                makeSiblingProvider(BOB_READER_ID),
+                {
+                    FileID: FILE_SHARED,
+                    TargetEntityID: REND_ENTITY_ID,
+                    TargetEntityName: 'MJ: Artifact Renditions',
+                    TargetRecordID: REND_B_SAME_ID,
+                    TargetRecordUUID: REND_B_SAME_ID,
+                    Actor: claireHr,
+                },
+            );
+            expect(blockedRequesterRes.Allowed).toBe(false);
+
+            // 3. Cross-artifact rendition link -> BLOCKED
+            const blockedCrossRes = await CheckRestrictedFileIdReuseForEntityRecordLink(
+                makeSiblingProvider(CLAIRE_HR_ID),
+                {
+                    FileID: FILE_SHARED,
+                    TargetEntityID: REND_ENTITY_ID,
+                    TargetEntityName: 'MJ: Artifact Renditions',
+                    TargetRecordID: REND_C_OTHER_ART_ID,
+                    TargetRecordUUID: REND_C_OTHER_ART_ID,
+                    Actor: claireHr,
+                },
+            );
+            expect(blockedCrossRes.Allowed).toBe(false);
+        });
+    });
 });
