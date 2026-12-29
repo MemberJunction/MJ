@@ -1155,7 +1155,7 @@ const setupComplete$ = new ReplaySubject(1);
           // the ones no browser session asked for.
           recordData:
             beEvent.type === 'save' && MayBroadcastRecordData(entityName, beEvent.baseEntity.EntityInfo)
-              // fls-guard: MayBroadcastRecordData refuses FLS entities and Record Changes
+              // fls-guard: MayBroadcastRecordData refuses entities with restricted fields and Record Changes
               ? JSON.stringify(beEvent.baseEntity.GetAll())
               : undefined,
         });

@@ -12,7 +12,7 @@
  */
 
 import { AIEngine } from '@memberjunction/aiengine';
-import { EntityInfo, LogError, LogStatusEx, IsVerboseLoggingEnabled, Metadata, ProjectEntityValueRowsForUser, RunView, RunQuery, UserInfo } from '@memberjunction/core';
+import { HidesEncryptedFieldsFromAPI, LogError, LogStatusEx, IsVerboseLoggingEnabled, Metadata, ProjectEntityValueRowsForUser, RunView, RunQuery, UserInfo } from '@memberjunction/core';
 import { UUIDsEqual, BaseSingleton, UserScopedCacheKey } from '@memberjunction/global';
 import { RunViewParams, RunQueryParams } from '@memberjunction/core';
 import { MJAIAgentDataSourceEntity } from '@memberjunction/core-entities'; 
@@ -375,7 +375,7 @@ export class AgentDataPreloader extends BaseSingleton<AgentDataPreloader> {
         const md = new Metadata(); // global-provider-ok: the RunView below runs on the global provider too
         const entityInfo = md.EntityByName(source.EntityName);
         // Entity objects hold decrypted values, so an entity with a field the API may not decrypt is read as plain rows
-        const returnsObjects = source.ResultType === 'entity_object' && !this.hidesEncryptedField(entityInfo);
+        const returnsObjects = source.ResultType === 'entity_object' && !HidesEncryptedFieldsFromAPI(entityInfo);
 
         const params: RunViewParams = {
             EntityName: source.EntityName,
@@ -408,14 +408,6 @@ export class AgentDataPreloader extends BaseSingleton<AgentDataPreloader> {
         // Rows as the agent's user may receive them: encrypted fields follow the same API rule as the GraphQL resolvers
         const rows: Record<string, unknown>[] = result.Results || [];
         return ProjectEntityValueRowsForUser(md, entityInfo, rows, contextUser) ?? rows;
-    }
-
-    /** True when the entity, or one it extends, has an encrypted field the API may not decrypt. */
-    private hidesEncryptedField(entityInfo: EntityInfo | undefined): boolean {
-        if (!entityInfo) {
-            return false;
-        }
-        return [entityInfo, ...(entityInfo.ParentChain ?? [])].some((e) => (e.EncryptedFields ?? []).some((f) => !f.AllowDecryptInAPI));
     }
 
     /**

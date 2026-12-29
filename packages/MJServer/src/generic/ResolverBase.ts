@@ -11,6 +11,7 @@ import {
   EntityInfo,
   EntityPermissionType,
   EntitySaveOptions,
+  HidesEncryptedFieldsFromAPI,
   IMetadataProvider,
   IRunViewProvider,
   KeyValuePair,
@@ -946,16 +947,15 @@ export class ResolverBase {
   /**
    * What an entity event may carry to a CloudEvents sink or a log line.
    *
-   * The whole row for an entity without field security. For one where it applies (its own flag
-   * or an IS-A ancestor's), and for `MJ: Record Changes` (whose payload columns hold other
-   * entities' values), only the primary key and the names of the fields that changed: the sink
-   * is outside MemberJunction with no reader to project the row for, and these events fire for
-   * server-internal saves too, whose objects hold every column.
+   * The whole row for an entity whose row any reader may see in full. Otherwise (see
+   * {@link EventMayCarryRowValues}) only the primary key and the names of the fields that changed:
+   * the sink is outside MemberJunction with no reader to project the row for, and these events fire
+   * for server-internal saves too, whose objects hold every column, decrypted.
    */
   protected EntityEventPayload(baseEntity: BaseEntity, changedFieldNames?: string[]): Record<string, unknown> {
     const entityInfo = baseEntity.EntityInfo;
-    if (!entityInfo?.FieldLevelSecurityApplies && !RecordChangeFieldSecurityProjector.IsRecordChangesEntity(entityInfo)) {
-      // fls-guard: entity without field security and not the audit trail; whole row is the documented payload
+    if (this.EventMayCarryRowValues(entityInfo)) {
+      // fls-guard: entity without restricted fields and not the audit trail; whole row is the documented payload
       return baseEntity.GetAll();
     }
     return {
@@ -966,6 +966,18 @@ export class ResolverBase {
       // GetDirtyFieldNames answers without building field objects for a record still in raw mode.
       ChangedFields: changedFieldNames ?? baseEntity.GetDirtyFieldNames(),
     };
+  }
+
+  /**
+   * Whether an event about this entity may carry its field values, which no projection narrows per
+   * reader. Never for an entity under field-level security (its own flag or an IS-A ancestor's), one
+   * with an encrypted field the API may not decrypt (its own or inherited), or `MJ: Record Changes`,
+   * whose payload columns hold other entities' values.
+   */
+  protected EventMayCarryRowValues(entityInfo: EntityInfo | null | undefined): boolean {
+    return !entityInfo?.FieldLevelSecurityApplies
+      && !HidesEncryptedFieldsFromAPI(entityInfo)
+      && !RecordChangeFieldSecurityProjector.IsRecordChangesEntity(entityInfo);
   }
 
   private static _priorEmittedData: {Entity: string, PKey: CompositeKey}[] = [];
@@ -1715,7 +1727,7 @@ export class ResolverBase {
    * skip redundant re-fetches (it already handled the event locally).
    *
    * The row itself rides along ONLY for entities opted in via
-   * `cacheSettings.recordDataBroadcastEntities`, and never for one under field-level security —
+   * `cacheSettings.recordDataBroadcastEntities`, and never for one with restricted fields —
    * this event reaches every connected client unprojected, so the row would otherwise be readable
    * by sessions that could not read the record or its restricted fields.
    */
@@ -1730,7 +1742,7 @@ export class ResolverBase {
       originSessionId: userPayload?.sessionId || null,
       recordData:
         action === 'save' && MayBroadcastRecordData(entityName, entityObject.EntityInfo)
-          // fls-guard: MayBroadcastRecordData refuses FLS entities and Record Changes
+          // fls-guard: MayBroadcastRecordData refuses entities with restricted fields and Record Changes
           ? JSON.stringify(entityObject.GetAll())
           : undefined,
     });
@@ -1843,14 +1855,12 @@ export class ResolverBase {
 
   /**
    * The status message relayed for an entity event: the entity, key and event type. The event's
-   * payload is included only when it cannot carry record values: never for a delete (its payload
-   * is the whole deleted row), an entity under field-level security, or `MJ: Record Changes`.
+   * payload is included only when it cannot carry restricted values: never for a delete (its payload
+   * is the whole deleted row) or an entity {@link EventMayCarryRowValues} refuses.
    */
   protected EntityStatusMessage(event: BaseEntityEvent): string {
     const entityInfo = event.baseEntity.EntityInfo;
-    const mayCarryPayload = event.type !== 'delete'
-      && !entityInfo.FieldLevelSecurityApplies
-      && !RecordChangeFieldSecurityProjector.IsRecordChangesEntity(entityInfo);
+    const mayCarryPayload = event.type !== 'delete' && this.EventMayCarryRowValues(entityInfo);
     return JSON.stringify({
       status: 'OK',
       type: 'EntityObjectStatusMessage',

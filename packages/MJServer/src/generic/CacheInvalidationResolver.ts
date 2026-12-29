@@ -1,6 +1,6 @@
 import 'reflect-metadata';
 import { Arg, Ctx, Field, Int, ObjectType, Query, Resolver, Root, Subscription } from 'type-graphql';
-import { EntityInfo, Metadata, RecordChangeFieldSecurityProjector, RecordChangesEntityName, UserInfo } from '@memberjunction/core';
+import { EntityInfo, HidesEncryptedFieldsFromAPI, Metadata, RecordChangeFieldSecurityProjector, RecordChangesEntityName, UserInfo } from '@memberjunction/core';
 import {
     CacheInvalidationBroadcastManager,
 } from '../broadcast/index.js';
@@ -43,9 +43,10 @@ export function ConfigureRecordDataBroadcast(entities: readonly string[] | undef
  * row-level security, field-level security, or any tenant scoping a consumer applies on the read
  * path, none of which this push traverses. The answer is therefore NO unless a deployment has
  * explicitly opted the entity in via `cacheSettings.recordDataBroadcastEntities`, and always NO
- * for an entity under field-level security (its own flag or an IS-A ancestor's), and for
- * `MJ: Record Changes`, whatever the allowlist says: the row would carry columns (or, for Record
- * Changes, other entities' values) some of those sessions may not read.
+ * for an entity under field-level security (its own flag or an IS-A ancestor's), for one with an
+ * encrypted field the API may not decrypt (its own or inherited), and for `MJ: Record Changes`,
+ * whatever the allowlist says: the row would carry columns (or, for Record Changes, other entities'
+ * values) some of those sessions may not read.
  *
  * Callers that get `false` simply omit `recordData`; the event still carries the entity name and
  * primary key, so clients evict and re-fetch through the normal access-controlled read path.
@@ -54,20 +55,23 @@ export function ConfigureRecordDataBroadcast(entities: readonly string[] | undef
  * allowlisted name drag in every entity whose name contains it.
  *
  * @param entityInfo The entity's metadata, when the caller holds it. Otherwise it is looked up by
- *   name, so the field-security refusal applies either way.
+ *   name, so the restricted-field refusal applies either way.
  */
 export function MayBroadcastRecordData(entityName: string, entityInfo?: EntityInfo | null): boolean {
   if (allowedRecordDataEntities.length === 0) return false;
-  if (fieldSecurityApplies(entityName, entityInfo)) return false;
+  if (hasRestrictedFields(entityName, entityInfo)) return false;
   if (isRecordChanges(entityName, entityInfo)) return false;
   if (allowedRecordDataEntities.includes('*')) return true;
   return allowedRecordDataEntities.includes(entityName.trim().toLowerCase());
 }
 
-/** Whether field-level security applies to the entity, resolving it by name when not supplied. */
-function fieldSecurityApplies(entityName: string, entityInfo: EntityInfo | null | undefined): boolean {
+/**
+ * Whether the entity has fields some session may not read, through field-level security or because
+ * the API may not decrypt them. The entity is resolved by name when not supplied.
+ */
+function hasRestrictedFields(entityName: string, entityInfo: EntityInfo | null | undefined): boolean {
   const info = entityInfo ?? lookUpEntity(entityName);
-  return Boolean(info?.FieldLevelSecurityApplies);
+  return Boolean(info?.FieldLevelSecurityApplies) || HidesEncryptedFieldsFromAPI(info);
 }
 
 /**

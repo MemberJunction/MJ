@@ -1,4 +1,5 @@
 import { ActionResultSimple, RunActionParams } from "@memberjunction/actions-base";
+import { IsEncryptedFieldHiddenFromAPI } from "@memberjunction/core";
 import { RegisterClass } from "@memberjunction/global";
 import { BaseRecordMutationAction } from "./base-record-mutation.action";
 import { BaseAction } from '@memberjunction/actions';
@@ -87,7 +88,7 @@ export class UpdateRecordAction extends BaseRecordMutationAction {
             // Set each field value (every name resolved above, so resolution cannot miss here)
             for (const [fieldName, fieldValue] of Object.entries(fields)) {
                 const resolvedName = this.resolveEntityFieldName(entity!, fieldName, entityInfo) ?? fieldName;
-                if (this.isEncryptedFromCaller(entityInfo!, resolvedName)) {
+                if (IsEncryptedFieldHiddenFromAPI(entityInfo, resolvedName)) {
                     // Never compare or echo the prior value of a field the API may not decrypt
                     entity!.Set(resolvedName, fieldValue);
                     updatedFields[resolvedName] = { newValue: fieldValue };
