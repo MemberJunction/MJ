@@ -14,8 +14,10 @@ import {
   CreateNewComposeDraft,
   FilterRecipientCandidates,
   FindUnbackedAttachments,
+  IsAddressExternal,
   IsExternalSendConfirmationError,
   IsPlausibleRecipientAddress,
+  NormalizeRecipientClassification,
   ParseRecipientInput,
   ValidateComposerDraft,
   type InboxComposerDraftState,
@@ -31,6 +33,7 @@ import type {
   InboxAudiencePreviewResult,
   InboxComposeSubmission,
   InboxEffectiveGovernanceState,
+  InboxParticipantModel,
   InboxRecipientCandidate,
   InboxSendDraftSubmission,
   InboxSendResultModel,
@@ -124,6 +127,7 @@ export class MJInboxComposeModalController {
   private previewSeq = 0;
   private sendSessionSeq = 0;
   private sendingSessionSeq: number | null = null;
+  private readonly pendingAttachmentReadsBySession = new Map<number, number>();
   private isPreviewingAudience = false;
   private editorHandle: InboxRichEditorHandle | null = null;
   private errorMessage: string | null = null;
@@ -135,13 +139,20 @@ export class MJInboxComposeModalController {
     return this.sendingSessionSeq !== null && this.sendingSessionSeq === this.sendSessionSeq;
   }
 
+  private get hasPendingAttachmentReads(): boolean {
+    return (this.pendingAttachmentReadsBySession.get(this.sendSessionSeq) ?? 0) > 0;
+  }
+
   constructor(options: InboxComposeModalControllerOptions) {
     this.options = {
       ...options,
       Accounts: [...options.Accounts],
       RecipientCandidates: [...options.RecipientCandidates],
     };
-    this.draft = CreateNewComposeDraft(options.Accounts[0]?.ID ?? '');
+    this.draft = CreateNewComposeDraft(
+      options.Accounts[0]?.ID ?? '',
+      options.Accounts[0]?.AddressOrHandle ?? null,
+    );
   }
 
   public Mount(container: HTMLElement): void {
@@ -171,7 +182,11 @@ export class MJInboxComposeModalController {
       this.sendingSessionSeq = null;
       this.isPreviewingAudience = false;
     } else if (!this.draft.AccountID && this.options.Accounts[0]) {
-      this.draft = { ...this.draft, AccountID: this.options.Accounts[0].ID };
+      this.draft = {
+        ...this.draft,
+        AccountID: this.options.Accounts[0].ID,
+        AccountAddress: this.options.Accounts[0].AddressOrHandle ?? null,
+      };
     }
 
     // Skip clobbering active text inputs if the modal is already open and caller only updated background data.
@@ -247,13 +262,32 @@ export class MJInboxComposeModalController {
       draft.AccountID && this.options.Accounts.some((a) => InboxIdsEqual(a.ID, draft.AccountID))
         ? draft.AccountID
         : draft.AccountID || this.options.Accounts[0]?.ID || '';
+    const resolvedAccountAddress =
+      this.findAccountAddress(resolvedAccountId) ?? draft.AccountAddress ?? null;
+    const internalDomains = this.options.Governance.EffectivePolicy.InternalDomains ?? [];
     this.draft = {
       Mode: 'compose',
       AccountID: resolvedAccountId,
+      AccountAddress: resolvedAccountAddress,
       ThreadID: null,
-      To: draft.To.map((r) => ({ ...r, Role: 'To' })),
-      CC: draft.CC.map((r) => ({ ...r, Role: 'CC' })),
-      BCC: draft.BCC.map((r) => ({ ...r, Role: 'BCC' })),
+      To: NormalizeRecipientClassification(
+        draft.To.map((r) => ({ ...r, Role: 'To' as const })),
+        internalDomains,
+        resolvedAccountAddress,
+        false,
+      ),
+      CC: NormalizeRecipientClassification(
+        draft.CC.map((r) => ({ ...r, Role: 'CC' as const })),
+        internalDomains,
+        resolvedAccountAddress,
+        false,
+      ),
+      BCC: NormalizeRecipientClassification(
+        draft.BCC.map((r) => ({ ...r, Role: 'BCC' as const })),
+        internalDomains,
+        resolvedAccountAddress,
+        false,
+      ),
       Subject: draft.Subject,
       BodyPlainText: draft.BodyPlainText,
       BodyHTML: draft.BodyHTML ?? null,
@@ -368,7 +402,10 @@ export class MJInboxComposeModalController {
       CC: this.searchSeq.CC + 1,
       BCC: this.searchSeq.BCC + 1,
     };
-    this.draft = CreateNewComposeDraft(this.options.Accounts[0]?.ID ?? '');
+    this.draft = CreateNewComposeDraft(
+      this.options.Accounts[0]?.ID ?? '',
+      this.options.Accounts[0]?.AddressOrHandle ?? null,
+    );
     this.sourceDraftMessageId = null;
     this.sourceDraftAccountId = null;
     this.queries = { To: '', CC: '', BCC: '' };
@@ -400,6 +437,16 @@ export class MJInboxComposeModalController {
     }
     this.sendingSessionSeq = null;
     return true;
+  }
+
+  private findAccountAddress(accountId: string | null | undefined): string | null {
+    if (!accountId) return null;
+    const found = this.options.Accounts.find((a) => InboxIdsEqual(a.ID, accountId));
+    return found?.AddressOrHandle ?? null;
+  }
+
+  private getSelectedAccountAddress(): string | null {
+    return this.findAccountAddress(this.draft.AccountID) ?? this.draft.AccountAddress ?? null;
   }
 
   private validateDraft(draft: InboxComposerDraftState): ReturnType<typeof ValidateComposerDraft> {
@@ -446,6 +493,7 @@ export class MJInboxComposeModalController {
     const select = doc.createElement('select');
     select.className = 'mj-inbox-select';
     select.dataset['testid'] = 'inbox-compose-account-select';
+    select.disabled = this.isSending || this.hasPendingAttachmentReads;
     for (const acct of this.options.Accounts) {
       const opt = doc.createElement('option');
       opt.value = acct.ID;
@@ -454,11 +502,34 @@ export class MJInboxComposeModalController {
       select.appendChild(opt);
     }
     this.listeners.Add(select, 'change', () => {
+      // R5-M10: Prevent account switching while attachment reads are in flight so
+      // pending FileReader operations are never orphaned by advancing sendSessionSeq.
+      if (this.hasPendingAttachmentReads) {
+        select.value = this.draft.AccountID;
+        return;
+      }
+      const wasSending = this.isSending;
+      this.sendSessionSeq++;
+      this.sendingSessionSeq = null;
+      this.previewSeq++;
+      this.isPreviewingAudience = false;
+      const nextAccountAddress = this.findAccountAddress(select.value);
+      const internalDomains = this.options.Governance.EffectivePolicy.InternalDomains;
+      const reclassify = (list: InboxComposerDraftState['To']): InboxComposerDraftState['To'] =>
+        list.map((r) => ({
+          ...r,
+          IsExternal: IsAddressExternal(r.Address, internalDomains, nextAccountAddress),
+        }));
       this.draft = {
         ...this.draft,
         AccountID: select.value,
+        AccountAddress: nextAccountAddress,
+        To: reclassify(this.draft.To),
+        CC: reclassify(this.draft.CC),
+        BCC: reclassify(this.draft.BCC),
         ServerAudienceHash: null,
         ExternalAcknowledged: false,
+        ServerRequiresExternalConfirmation: false,
       };
       const unbacked = FindUnbackedAttachments(this.draft);
       if (unbacked.length > 0) {
@@ -466,8 +537,12 @@ export class MJInboxComposeModalController {
       } else {
         this.errorMessage = null;
       }
-      this.renderErrorInPlace(doc);
-      this.syncAudienceAreaInPlace();
+      if (wasSending) {
+        this.Render();
+      } else {
+        this.renderErrorInPlace(doc);
+        this.syncAudienceAreaInPlace();
+      }
       void this.refreshAudiencePreview();
     });
     accountField.appendChild(select);
@@ -490,6 +565,7 @@ export class MJInboxComposeModalController {
     subjectInput.dataset['testid'] = 'inbox-compose-subject';
     subjectInput.placeholder = 'Subject...';
     subjectInput.value = this.draft.Subject;
+    subjectInput.disabled = this.isSending;
     this.listeners.Add(subjectInput, 'input', () => {
       this.draft = { ...this.draft, Subject: subjectInput.value };
       this.updateSubmitButton();
@@ -576,7 +652,9 @@ export class MJInboxComposeModalController {
     });
 
     const addBtn = CreateBtn(doc, 'mj-inbox-btn-subtle', '+ Attach files', 'inbox-compose-attach-btn');
+    addBtn.disabled = this.isSending;
     this.listeners.Add(addBtn, 'click', () => {
+      if (this.isSending) return;
       fileInput.click();
     });
 
@@ -595,7 +673,9 @@ export class MJInboxComposeModalController {
           `inbox-compose-remove-att-${att.ID}`,
         );
         chip.setAttribute('aria-label', `Remove attachment ${att.FileName}`);
+        chip.disabled = this.isSending;
         this.listeners.Add(chip, 'click', () => {
+          if (this.isSending) return;
           this.draft = {
             ...this.draft,
             Attachments: this.draft.Attachments.filter((a) => !InboxIdsEqual(a.ID, att.ID)),
@@ -614,30 +694,69 @@ export class MJInboxComposeModalController {
   }
 
   private async addSelectedFiles(fileList: FileList): Promise<void> {
-    const nextAttachments: InboxAttachmentModel[] = [...this.draft.Attachments];
+    if (this.isSending) return;
+    const sessionSeq = this.sendSessionSeq;
+    const files: File[] = [];
     for (let i = 0; i < fileList.length; i++) {
-      const file = fileList.item(i);
-      if (!file) continue;
-      if (file.size > MAX_CLIENT_ATTACHMENT_BYTES) {
-        this.errorMessage = `Attachment "${file.name}" exceeds the 3 MB per-file limit.`;
-        this.Render();
-        continue;
+      const f = fileList.item(i);
+      if (f) files.push(f);
+    }
+    if (files.length === 0) return;
+
+    // R4-H16: Bind async FileReader operations to the originating session generation so closing or
+    // opening a different draft discards stale completions, prevents resurrecting removed files,
+    // and blocks Send until selected attachments finish loading.
+    this.pendingAttachmentReadsBySession.set(
+      sessionSeq,
+      (this.pendingAttachmentReadsBySession.get(sessionSeq) ?? 0) + 1,
+    );
+    this.updateSubmitButton();
+
+    try {
+      for (let i = 0; i < files.length; i++) {
+        const file = files[i]!;
+        if (this.isDestroyed || sessionSeq !== this.sendSessionSeq || !this.options.IsOpen) {
+          return;
+        }
+        if (file.size > MAX_CLIENT_ATTACHMENT_BYTES) {
+          this.errorMessage = `Attachment "${file.name}" exceeds the 3 MB per-file limit.`;
+          this.Render();
+          continue;
+        }
+        try {
+          const base64 = await readFileToBase64(file);
+          if (this.isDestroyed || sessionSeq !== this.sendSessionSeq || !this.options.IsOpen) {
+            return;
+          }
+          const newAttachment: InboxAttachmentModel = {
+            ID: `att-${Date.now()}-${i}-${Math.random().toString(36).slice(2, 6)}`,
+            FileName: file.name,
+            ContentType: file.type || 'application/octet-stream',
+            SizeBytes: file.size,
+            ContentBase64: base64,
+          };
+          this.draft = {
+            ...this.draft,
+            Attachments: [...this.draft.Attachments, newAttachment],
+          };
+        } catch (err) {
+          if (this.isDestroyed || sessionSeq !== this.sendSessionSeq || !this.options.IsOpen) {
+            return;
+          }
+          this.errorMessage = `Failed to read "${file.name}": ${err instanceof Error ? err.message : String(err)}`;
+        }
       }
-      try {
-        const base64 = await readFileToBase64(file);
-        nextAttachments.push({
-          ID: `att-${Date.now()}-${i}-${Math.random().toString(36).slice(2, 6)}`,
-          FileName: file.name,
-          ContentType: file.type || 'application/octet-stream',
-          SizeBytes: file.size,
-          ContentBase64: base64,
-        });
-      } catch (err) {
-        this.errorMessage = `Failed to read "${file.name}": ${err instanceof Error ? err.message : String(err)}`;
+    } finally {
+      const remaining = (this.pendingAttachmentReadsBySession.get(sessionSeq) ?? 1) - 1;
+      if (remaining > 0) {
+        this.pendingAttachmentReadsBySession.set(sessionSeq, remaining);
+      } else {
+        this.pendingAttachmentReadsBySession.delete(sessionSeq);
+      }
+      if (!this.isDestroyed && sessionSeq === this.sendSessionSeq && this.options.IsOpen) {
+        this.Render();
       }
     }
-    this.draft = { ...this.draft, Attachments: nextAttachments };
-    this.Render();
   }
 
   private buildRecipientSection(
@@ -664,6 +783,7 @@ export class MJInboxComposeModalController {
         ? 'Search People/Organizations or type an email and press Enter...'
         : `Search ${role} People/Organizations or type emails...`;
     input.value = this.queries[role];
+    input.disabled = this.isSending;
     this.recipientInputs[role] = input;
 
     const suggestionsHost = CreateEl(doc, 'div');
@@ -725,7 +845,9 @@ export class MJInboxComposeModalController {
       );
       chip.dataset['recipientRole'] = role;
       chip.dataset['recipientAddress'] = r.Address.trim().toLowerCase();
+      chip.disabled = this.isSending;
       this.recipientChipListeners[role].Add(chip, 'click', () => {
+        if (this.isSending) return;
         this.updateRecipients(
           role,
           this.draft[role].filter((x) => x.Address.toLowerCase() !== r.Address.toLowerCase()),
@@ -742,6 +864,7 @@ export class MJInboxComposeModalController {
     role: RecipientRoleKey,
     requirePlausible: boolean,
   ): boolean {
+    if (this.isSending) return false;
     const inputEl = this.recipientInputs[role];
     const raw = (inputEl ? inputEl.value : this.queries[role]).trim();
     if (!raw) return true;
@@ -749,6 +872,7 @@ export class MJInboxComposeModalController {
       raw,
       role,
       this.options.Governance.EffectivePolicy.InternalDomains,
+      this.getSelectedAccountAddress(),
     );
     if (parsed.length === 0) return false;
     if (requirePlausible && !parsed.every((p) => IsPlausibleRecipientAddress(p.Address))) {
@@ -880,11 +1004,18 @@ export class MJInboxComposeModalController {
   }
 
   private updateRecipients(role: RecipientRoleKey, nextList: InboxComposerDraftState['To']): void {
+    // R3-M7: Never clear the in-flight send lock or mutate recipients while a send is active.
+    if (this.isSending) {
+      return;
+    }
+    this.previewSeq++;
+    this.isPreviewingAudience = false;
     this.draft = {
       ...this.draft,
       [role]: nextList,
       ExternalAcknowledged: false,
       ServerAudienceHash: null,
+      ServerRequiresExternalConfirmation: false,
     };
     if (this.container && this.options.IsOpen) {
       const doc = this.container.ownerDocument;
@@ -898,21 +1029,31 @@ export class MJInboxComposeModalController {
     void this.refreshAudiencePreview();
   }
 
-  private async refreshAudiencePreview(): Promise<void> {
+  private async refreshAudiencePreview(): Promise<{ Succeeded: boolean; RosterChanged: boolean }> {
     const seq = ++this.previewSeq;
     if (!this.options.OnPreviewAudience) {
       this.isPreviewingAudience = false;
-      return;
+      return { Succeeded: false, RosterChanged: false };
     }
-    const allRecipients = [...this.draft.To, ...this.draft.CC, ...this.draft.BCC];
+    const allRecipients = NormalizeRecipientClassification(
+      [...this.draft.To, ...this.draft.CC, ...this.draft.BCC],
+      this.options.Governance.EffectivePolicy.InternalDomains ?? [],
+      this.getSelectedAccountAddress(),
+      false,
+    );
     if (allRecipients.length === 0 || !this.draft.AccountID.trim()) {
       this.isPreviewingAudience = false;
       this.syncAudienceAreaInPlace();
-      return;
+      return { Succeeded: false, RosterChanged: false };
     }
 
     const expectedAccount = this.draft.AccountID;
     const requestedKeySignature = buildCanonicalRecipientKeySignature(allRecipients);
+    const beforeFullSignature = buildCanonicalRecipientFullSignature([
+      ...this.draft.To,
+      ...this.draft.CC,
+      ...this.draft.BCC,
+    ]);
     this.isPreviewingAudience = true;
     this.syncAudienceAreaInPlace();
     try {
@@ -921,50 +1062,119 @@ export class MJInboxComposeModalController {
         MessageKind: 'Original',
         Recipients: allRecipients,
       });
-      if (seq !== this.previewSeq) return;
-      if (!this.options.IsOpen || !InboxIdsEqual(this.draft.AccountID, expectedAccount)) return;
+      if (seq !== this.previewSeq) return { Succeeded: false, RosterChanged: false };
+      if (!this.options.IsOpen || !InboxIdsEqual(this.draft.AccountID, expectedAccount)) {
+        return { Succeeded: false, RosterChanged: false };
+      }
       if (res.Success) {
-        const externalByRoleAddr = new Map<string, boolean>();
-        const externalByAddr = new Map<string, boolean>();
-        for (const item of res.Recipients) {
-          const addr = item.Address.trim().toLowerCase();
-          if (!addr) continue;
-          const roleKey = (item.Role ?? 'To').toUpperCase();
-          externalByRoleAddr.set(`${roleKey}:${addr}`, Boolean(item.IsExternal));
-          externalByAddr.set(addr, Boolean(item.IsExternal));
+        // R5-M5 + R5-M6: Strictly validate the server response roster (reject malformed items,
+        // non-boolean IsExternal, or 'From'/unknown roles) and compare the full returned roster
+        // (Role, Address, IsExternal) + hash against the local draft before preserving consent.
+        const rawList: unknown = res.Recipients;
+        const validated: InboxParticipantModel[] = [];
+        let responseValid = Array.isArray(rawList) && rawList.length > 0;
+        if (responseValid) {
+          for (const item of rawList as unknown[]) {
+            if (!item || typeof item !== 'object' || Array.isArray(item)) {
+              responseValid = false;
+              break;
+            }
+            const rec = item as Record<string, unknown>;
+            if (typeof rec['Address'] !== 'string' || !rec['Address'].trim()) {
+              responseValid = false;
+              break;
+            }
+            if (rec['Name'] !== undefined && typeof rec['Name'] !== 'string') {
+              responseValid = false;
+              break;
+            }
+            if (rec['IsExternal'] !== undefined && typeof rec['IsExternal'] !== 'boolean') {
+              responseValid = false;
+              break;
+            }
+            const roleRaw = rec['Role'];
+            if (roleRaw !== undefined && roleRaw !== 'To' && roleRaw !== 'CC' && roleRaw !== 'BCC') {
+              responseValid = false;
+              break;
+            }
+            const addr = rec['Address'].trim();
+            const name = typeof rec['Name'] === 'string' && rec['Name'].trim() ? rec['Name'].trim() : addr;
+            const role: RecipientRoleKey =
+              roleRaw === 'CC' || roleRaw === 'BCC' ? roleRaw : 'To';
+            validated.push({
+              ...(item as InboxParticipantModel),
+              Name: name,
+              Address: addr,
+              Role: role,
+              IsExternal: rec['IsExternal'] === true,
+            });
+          }
+        }
+        if (!responseValid) {
+          this.draft = {
+            ...this.draft,
+            ExternalAcknowledged: false,
+            ServerAudienceHash: null,
+          };
+          return { Succeeded: false, RosterChanged: false };
         }
 
-        let externalEscalated = false;
-        const applyClassification = (
-          role: RecipientRoleKey,
-          list: InboxComposerDraftState['To'],
-        ): InboxComposerDraftState['To'] =>
-          list.map((r) => {
-            const addr = r.Address.trim().toLowerCase();
-            const roleLookup = externalByRoleAddr.get(`${role.toUpperCase()}:${addr}`);
-            const resolvedExt = roleLookup !== undefined ? roleLookup : externalByAddr.get(addr);
-            if (resolvedExt === undefined) return r;
-            if (!r.IsExternal && resolvedExt) externalEscalated = true;
-            return { ...r, IsExternal: resolvedExt };
-          });
+        const currentKeySignature = buildCanonicalRecipientKeySignature([
+          ...this.draft.To,
+          ...this.draft.CC,
+          ...this.draft.BCC,
+        ]);
+        if (currentKeySignature !== requestedKeySignature) {
+          // User edited recipients locally while this preview was in flight -> discard response.
+          this.draft = {
+            ...this.draft,
+            ExternalAcknowledged: false,
+            ServerAudienceHash: null,
+          };
+          return { Succeeded: false, RosterChanged: false };
+        }
 
-        const nextTo = applyClassification('To', this.draft.To);
-        const nextCC = applyClassification('CC', this.draft.CC);
-        const nextBCC = applyClassification('BCC', this.draft.BCC);
-        const currentSignature = buildCanonicalRecipientKeySignature([...nextTo, ...nextCC, ...nextBCC]);
+        const respTo = validated.filter((r) => r.Role === 'To');
+        const respCC = validated.filter((r) => r.Role === 'CC');
+        const respBCC = validated.filter((r) => r.Role === 'BCC');
+        const responseKeySignature = buildCanonicalRecipientKeySignature(validated);
+        const responseFullSignature = buildCanonicalRecipientFullSignature(validated);
+        const nextHash =
+          res.AudienceHash && res.AudienceHash.trim() ? res.AudienceHash.trim() : null;
+        const prevHash =
+          this.draft.ServerAudienceHash && this.draft.ServerAudienceHash.trim()
+            ? this.draft.ServerAudienceHash.trim()
+            : null;
+        const hashChanged = prevHash !== null && nextHash !== prevHash;
+        const rosterChanged =
+          responseKeySignature !== requestedKeySignature ||
+          responseFullSignature !== beforeFullSignature;
+        const audienceChanged = rosterChanged || hashChanged;
 
         this.draft = {
           ...this.draft,
-          To: nextTo,
-          CC: nextCC,
-          BCC: nextBCC,
-          ExternalAcknowledged: externalEscalated ? false : this.draft.ExternalAcknowledged,
-          ServerAudienceHash:
-            currentSignature === requestedKeySignature ? (res.AudienceHash ?? null) : null,
+          To: respTo,
+          CC: respCC,
+          BCC: respBCC,
+          ExternalAcknowledged: audienceChanged ? false : this.draft.ExternalAcknowledged,
+          ServerAudienceHash: nextHash,
+          ServerRequiresExternalConfirmation:
+            res.HasExternalRecipient || validated.some((r) => r.IsExternal)
+              ? this.draft.ServerRequiresExternalConfirmation
+              : false,
         };
+        if (rosterChanged && this.container) {
+          const doc = this.container.ownerDocument;
+          this.renderRecipientChipsInPlace(doc, 'To');
+          this.renderRecipientChipsInPlace(doc, 'CC');
+          this.renderRecipientChipsInPlace(doc, 'BCC');
+        }
+        return { Succeeded: true, RosterChanged: rosterChanged };
       }
+      return { Succeeded: false, RosterChanged: false };
     } catch {
       // Fall back to two-step server AudienceHash confirmation on send.
+      return { Succeeded: false, RosterChanged: false };
     } finally {
       if (seq === this.previewSeq) {
         this.isPreviewingAudience = false;
@@ -986,20 +1196,25 @@ export class MJInboxComposeModalController {
 
     const guardrail = CreateEl(doc, 'div', 'mj-inbox-guardrail');
     guardrail.dataset['testid'] = 'inbox-compose-external-guardrail';
+    const extList = validation.ExternalRecipients.map((r) => r.Address).filter(Boolean).join(', ');
     guardrail.appendChild(
       CreateEl(
         doc,
         'span',
         undefined,
-        `External audience (${validation.ExternalRecipients.map((r) => r.Address).join(', ')}). Confirm before queuing.`,
+        extList
+          ? `External audience (${extList}). Confirm before queuing.`
+          : 'External audience detected. Confirm before queuing.',
       ),
     );
     const ackLabel = CreateEl(doc, 'label', 'mj-inbox-guardrail-ack');
     const ack = doc.createElement('input');
     ack.type = 'checkbox';
     ack.checked = this.draft.ExternalAcknowledged;
+    ack.disabled = this.isSending;
     ack.dataset['testid'] = 'inbox-compose-external-ack';
     this.guardrailListeners.Add(ack, 'change', () => {
+      if (this.isSending) return;
       this.draft = { ...this.draft, ExternalAcknowledged: ack.checked };
       this.updateSubmitButton();
     });
@@ -1097,7 +1312,7 @@ export class MJInboxComposeModalController {
   }
 
   private canAttemptSend(validation: ReturnType<typeof ValidateComposerDraft>): boolean {
-    if (this.isSending) return false;
+    if (this.isSending || this.hasPendingAttachmentReads) return false;
     if (validation.CanSend) return true;
     const hasCommittedRecipients =
       this.draft.To.length + this.draft.CC.length + this.draft.BCC.length > 0;
@@ -1111,6 +1326,12 @@ export class MJInboxComposeModalController {
   }
 
   private updateSubmitButton(): void {
+    const accountSelect = this.container?.querySelector<HTMLSelectElement>(
+      '[data-testid="inbox-compose-account-select"]',
+    );
+    if (accountSelect) {
+      accountSelect.disabled = this.isSending || this.hasPendingAttachmentReads;
+    }
     const btn = this.container?.querySelector<HTMLButtonElement>(
       '[data-testid="inbox-compose-send-btn"]',
     );
@@ -1144,6 +1365,7 @@ export class MJInboxComposeModalController {
         raw,
         role,
         this.options.Governance.EffectivePolicy.InternalDomains,
+        this.getSelectedAccountAddress(),
       );
       const allPlausible =
         parsed.length > 0 && parsed.every((p) => IsPlausibleRecipientAddress(p.Address));
@@ -1170,6 +1392,7 @@ export class MJInboxComposeModalController {
           [role]: merged,
           ExternalAcknowledged: false,
           ServerAudienceHash: null,
+          ServerRequiresExternalConfirmation: false,
         };
         if (doc) {
           this.renderRecipientChipsInPlace(doc, role);
@@ -1196,7 +1419,7 @@ export class MJInboxComposeModalController {
   }
 
   private async handleSend(): Promise<void> {
-    if (this.isSending) return;
+    if (this.isSending || this.hasPendingAttachmentReads) return;
     const sessionSeq = this.sendSessionSeq;
 
     // Commit any valid typed recipient addresses and block Send if uncommitted text remains.
@@ -1241,11 +1464,19 @@ export class MJInboxComposeModalController {
         !validation.EffectiveAudienceHash &&
         this.options.OnPreviewAudience
       ) {
-        await this.refreshAudiencePreview();
+        const previewOutcome = await this.refreshAudiencePreview();
         if (this.isDestroyed || sessionSeq !== this.sendSessionSeq || !this.options.IsOpen) {
           return;
         }
         validation = this.validateDraft(this.draft);
+        // R6-10: If pre-send preview discovered different/added recipients or escalated external
+        // flags, PAUSE so the user reviews the updated roster instead of sending on the same click!
+        if (previewOutcome.RosterChanged) {
+          this.errorMessage = validation.RequiresExternalAck
+            ? 'Recipients updated by server — check Acknowledge external audience and click Send again.'
+            : 'Recipients updated by server — review the current recipients and click Send again.';
+          return;
+        }
         if (!validation.CanSend) {
           this.errorMessage = validation.BlockingReason;
           return;
@@ -1365,12 +1596,19 @@ export class MJInboxComposeModalController {
       return;
     }
     if (IsExternalSendConfirmationError(result)) {
+      const errMsg = result.ErrorMessage ?? 'Please confirm the verified external audience';
+      const serverDemandsExternalAck = /externalacknowledged/i.test(errMsg);
       this.draft = {
         ...this.draft,
         ServerAudienceHash: result.AudienceHash ?? null,
         ExternalAcknowledged: false,
+        ServerRequiresExternalConfirmation:
+          serverDemandsExternalAck || Boolean(this.draft.ServerRequiresExternalConfirmation),
       };
-      this.errorMessage = `${result.ErrorMessage ?? 'Please confirm the verified external audience'} — re-check Acknowledge external audience and click Send again.`;
+      const nextValidation = this.validateDraft(this.draft);
+      this.errorMessage = nextValidation.RequiresExternalAck
+        ? `${errMsg} — re-check Acknowledge external audience and click Send again.`
+        : `${errMsg} — review recipients and click Send again.`;
     } else {
       this.errorMessage = result.ErrorMessage ?? 'Failed to queue message.';
     }
@@ -1383,6 +1621,18 @@ function buildCanonicalRecipientKeySignature(
 ): string {
   return recipients
     .map((r) => `${(r.Role ?? 'To').toUpperCase()}:${r.Address.trim().toLowerCase()}`)
+    .sort()
+    .join('|');
+}
+
+function buildCanonicalRecipientFullSignature(
+  recipients: ReadonlyArray<{ Role?: string; Address: string; IsExternal?: boolean }>,
+): string {
+  return recipients
+    .map(
+      (r) =>
+        `${(r.Role ?? 'To').toUpperCase()}:${r.Address.trim().toLowerCase()}:${r.IsExternal ? '1' : '0'}`,
+    )
     .sort()
     .join('|');
 }

@@ -852,13 +852,14 @@ import {
     RichRecordInspectorDrawerComponent,
 } from '@memberjunction/ng-base-forms';
 
-// @memberjunction/ng-artifacts (17 classes)
+// @memberjunction/ng-artifacts (18 classes)
 import {
     AudioArtifactViewerComponent,
     CodeArtifactViewerComponent,
     ComponentArtifactViewerComponent,
     DataArtifactViewerComponent,
     DocxArtifactViewerComponent,
+    EChartsArtifactViewerComponent,
     HtmlArtifactViewerComponent,
     ImageArtifactViewerComponent,
     JsonArtifactViewerComponent,
@@ -1742,6 +1743,7 @@ const CLASS_REGISTRATIONS_3: any[] = [
     ComponentArtifactViewerComponent,
     DataArtifactViewerComponent,
     DocxArtifactViewerComponent,
+    EChartsArtifactViewerComponent,
     HtmlArtifactViewerComponent,
     ImageArtifactViewerComponent,
     JsonArtifactViewerComponent,

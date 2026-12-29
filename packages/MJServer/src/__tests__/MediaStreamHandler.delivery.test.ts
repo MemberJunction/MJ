@@ -49,6 +49,8 @@ describe('ContentDispositionFor', () => {
         ['application/pdf'],
         ['text/plain'],
         ['text/plain; charset=utf-8'],
+        ['text/vtt'],
+        ['text/vtt; charset=utf-8'],
     ])('shows %s inline', (contentType) => {
         expect(ContentDispositionFor(contentType, 'file.bin')).toBe('inline; filename="file.bin"');
     });

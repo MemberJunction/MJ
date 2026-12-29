@@ -356,6 +356,8 @@ To add an internal or third-party connector (such as Salesforce, Notion, Jira, o
 
 ## Companion Guides
 
+- **[MemberJunction Unified Inbox Guide](UNIFIED_INBOX_GUIDE.md)** — Multi-channel inbox workspace, deterministic Front Door context, Personal Context Graph, pre-filtered semantic search, `BaseInboxMessageAction`, and the unbypassable entity-layer Agent Binding Guard.
+- **[Extensible Inbox Triage & Automation Guide](INBOX_EXTENSIBLE_TRIAGE_GUIDE.md)** — Org safety ceilings, declarative provider actions, compiled `MJ: Inbox Rules`, and Conversational Coach.
 - **[MemberJunction Chief of Staff Guide](CHIEF_OF_STAFF_GUIDE.md)** — Executive overview, `My Agents`, inbound channels, Field Suggestions, Work Surfaces, and rollout playbook.
 - **[Notetaker, Transcript & Meeting Provider Architecture Guide](NOTETAKER_AND_TRANSCRIPT_ARCHITECTURE_GUIDE.md)** — How meeting providers and transcript sources consume per-user connected accounts before `OrgCredentialID`.
 - **[Native Database Row-Level Security (RLS) Guide](NATIVE_RLS_GUIDE.md)** — SQL Server and PostgreSQL native RLS across `MJ: User Connected Accounts`, `Tokens`, and `Bindings`.

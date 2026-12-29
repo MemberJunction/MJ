@@ -90,7 +90,7 @@ describe('workflow publication boundaries', () => {
             ExecuteSQL: {
                 value: async (sql: string, params: string[], options: object, actor: UserInfo) => {
                     expect(actor).toBe(user);
-                    if (sql.includes('SET LOCAL')) return [];
+                    if (sql.includes('SET LOCAL') || sql.includes("set_config('lock_timeout'")) return [];
                     expect(sql).toContain(platform === 'postgresql' ? 'pg_advisory_xact_lock' : 'sp_getapplock');
                     expect(params).toEqual(['mj_workflow_draft_' + id]);
                     events.push('lock');

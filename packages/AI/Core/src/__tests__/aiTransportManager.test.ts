@@ -185,4 +185,61 @@ describe('AITransportManager (BaseSingleton OO transport manager)', () => {
         expect(AITransportManager.Instance.IsConfigured()).toBe(false);
         expect(GetLongRunningAIFetch()).toBeUndefined();
     });
+
+    it('never reinstates a closed dispatcher when Configure() handles are restored out of order', async () => {
+        const createdDispatchers: Array<{ closed: boolean; close: ReturnType<typeof vi.fn> }> = [];
+        const fakeUndici: UndiciModuleLike = {
+            Agent: class implements FetchDispatcherLike {
+                public closed = false;
+                public readonly close = vi.fn(async () => {
+                    this.closed = true;
+                });
+                public constructor() {
+                    createdDispatchers.push(this);
+                }
+            },
+        };
+        const baseFetch = vi.fn(async () => new Response('ok', { status: 200 }));
+
+        const install1 = AITransportManager.Instance.Configure({ headersTimeoutMs: 100_000 }, fakeUndici, baseFetch);
+        const install2 = AITransportManager.Instance.Configure({ headersTimeoutMs: 200_000 }, fakeUndici, baseFetch);
+
+        // Restore slot 1 first (out of order)
+        await install1.Restore();
+        expect(createdDispatchers[0].close).toHaveBeenCalledTimes(1);
+        expect(createdDispatchers[0].closed).toBe(true);
+        expect(AITransportManager.Instance.IsConfigured()).toBe(true);
+
+        // Restore slot 2 next: must NOT reinstate closed slot 1
+        await install2.Restore();
+        expect(createdDispatchers[1].close).toHaveBeenCalledTimes(1);
+        expect(AITransportManager.Instance.IsConfigured()).toBe(false);
+        expect(AITransportManager.Instance.ResolveFetch()).toBeUndefined();
+    });
+
+    it('closes all stacked owned dispatchers on Reset() and prevents double-close on subsequent Restore()', async () => {
+        const createdDispatchers: Array<{ close: ReturnType<typeof vi.fn> }> = [];
+        const fakeUndici: UndiciModuleLike = {
+            Agent: class implements FetchDispatcherLike {
+                public readonly close = vi.fn(async () => undefined);
+                public constructor() {
+                    createdDispatchers.push(this);
+                }
+            },
+        };
+        const baseFetch = vi.fn(async () => new Response('ok', { status: 200 }));
+
+        const install1 = AITransportManager.Instance.Configure({ headersTimeoutMs: 100_000 }, fakeUndici, baseFetch);
+        const install2 = AITransportManager.Instance.Configure({ headersTimeoutMs: 200_000 }, fakeUndici, baseFetch);
+
+        await AITransportManager.Instance.Reset();
+        expect(createdDispatchers[0].close).toHaveBeenCalledTimes(1);
+        expect(createdDispatchers[1].close).toHaveBeenCalledTimes(1);
+
+        // Subsequent Restore() calls must not double-close already-closed dispatchers
+        await install1.Restore();
+        await install2.Restore();
+        expect(createdDispatchers[0].close).toHaveBeenCalledTimes(1);
+        expect(createdDispatchers[1].close).toHaveBeenCalledTimes(1);
+    });
 });

@@ -621,6 +621,24 @@ export async function BuildSlice4CoreFilterOutputs() {
         TargetSpec: makeArtifactSpec({ omitLegacyTargets: true }),
       },
       {
+        Kind: 'NestedAttachmentTarget',
+        OuterMatchColumn: 'ID',
+        TargetSchema: '__mj',
+        TargetTable: 'Artifact',
+        TargetAlias: 'a_fl',
+        TargetPKColumn: 'ID',
+        ViaSingleJoin: {
+          SchemaName: '__mj',
+          TableName: 'FileEntityRecordLink',
+          Alias: 'ferl_f',
+          OuterFKColumn: 'FileID',
+          TargetFKColumn: 'RecordUUID',
+          FilterColumn: 'EntityID',
+          FilterUUID: ART_ID,
+        },
+        TargetSpec: makeArtifactSpec({ omitLegacyTargets: true }),
+      },
+      {
         Kind: 'OwnerChain',
         OuterMatchColumn: 'ID',
         Hops: [

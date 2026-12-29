@@ -34,6 +34,7 @@ export * from './custom/seededMetadataPush';
 export * from './custom/MJArtifactEntityServer.server';
 export * from './custom/MJArtifactWorkingStateEntityServer.server';
 export * from './custom/MJArtifactVersionEntityServer.server';
+export * from './custom/videoProductionFileLinks.js';
 export * from './custom/MJArtifactVersionAttributeEntityServer.server';
 export * from './custom/MJArtifactPermissionEntityServer.server';
 export * from './custom/MJArtifactRenditionEntityServer.server';

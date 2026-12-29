@@ -319,6 +319,32 @@ describe('TailConversationEvents', () => {
             expect(runCall?.[0].OrderBy).toMatch(/DESC/i);
             expect(runCall?.[0].MaxRows).toBe(1);
         });
+
+        it('filters ParentRunID IS NULL so a completed child sub-agent run does not mask an active root run', async () => {
+            const rootRun = { ID: RUN_ID, Status: 'Running', ParentRunID: null };
+            const childRun = { ID: 'C3333333-3333-3333-3333-333333333333', Status: 'Completed', ParentRunID: RUN_ID };
+            mockRunView.mockImplementation(async (params: RunViewParams) => {
+                if (params.EntityName === 'MJ: Conversation Details') {
+                    return { Success: true, Results: [{ ID: DETAIL_ID, Status: 'In-Progress' }] };
+                }
+                if (params.EntityName === 'MJ: AI Agent Runs') {
+                    const filtersRootOnly = /ParentRunID\s+IS\s+NULL/i.test(params.ExtraFilter ?? '');
+                    return { Success: true, Results: [filtersRootOnly ? rootRun : childRun] };
+                }
+                if (params.EntityName === 'MJ: AI Agent Run Steps') {
+                    return { Success: true, Results: [] };
+                }
+                throw new Error(`unexpected entity ${params.EntityName}`);
+            });
+
+            const out = await resolver.TailConversationEvents(DETAIL_ID, ctxFor(USER), 0);
+
+            const runCall = mockRunView.mock.calls.find((c) => c[0].EntityName === 'MJ: AI Agent Runs');
+            expect(runCall?.[0].ExtraFilter).toMatch(/ParentRunID\s+IS\s+NULL/i);
+            expect(out.IsInFlight).toBe(true);
+            expect(out.RunID).toBe(RUN_ID);
+            expect(out.RunStatus).toBe('Running');
+        });
     });
 
     describe('robustness', () => {

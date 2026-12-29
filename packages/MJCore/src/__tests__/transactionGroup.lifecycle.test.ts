@@ -91,6 +91,18 @@ class LifecycleTestProvider extends DatabaseProviderBase {
     public Group = new ProgrammableTransactionGroup();
     public readonly HookCalls: Array<{ Hook: string; PrimaryKeyValue: RowValue }> = [];
     public OnSaveCompletedError: Error | null = null;
+    public SuspendRefreshCount = 0;
+    public ResumeRefreshCount = 0;
+
+    protected override OnSuspendRefresh(): void {
+        this.SuspendRefreshCount++;
+        super.OnSuspendRefresh();
+    }
+
+    protected override OnResumeRefresh(): void {
+        this.ResumeRefreshCount++;
+        super.OnResumeRefresh();
+    }
 
     private static readonly _uuidPattern =
         /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -435,8 +447,8 @@ describe('TransactionGroupBase & DatabaseProviderBase TransactionGroup lifecycle
             'begin',
             'execute',
             'onSaveCompleted',
-            'onAfterSaveExecute',
             'commit',
+            'onAfterSaveExecute',
         ]);
     });
 
@@ -634,5 +646,312 @@ describe('TransactionGroup pre-submit concurrency checks', () => {
 
         expect(await tg.Submit()).toBe(false);
         expect(provider.Group.Events).toEqual(['begin', 'check:First', 'check:Second', 'rollback']);
+    });
+
+    it('releases provider refresh suspension exactly once when a queued Save() is cancelled via CancelPendingTransaction or CancelPendingItems (Round 8 M1)', async () => {
+        const provider = useProvider();
+        const widgetA = await loadedWidget('88888888-8888-4888-8888-888888888881', 'Widget A');
+        const widgetB = await loadedWidget('88888888-8888-4888-8888-888888888882', 'Widget B');
+        const tg = await provider.CreateTransactionGroup();
+
+        widgetA.TransactionGroup = tg;
+        widgetA.Name = 'Widget A Updated';
+        expect(await widgetA.Save()).toBe(true);
+        expect(provider.SuspendRefreshCount).toBe(1);
+        expect(provider.ResumeRefreshCount).toBe(0);
+
+        // Cancelling widgetA releases its suspension exactly once (and repeat cancel is a no-op).
+        expect(tg.CancelPendingTransaction(widgetA)).toBe(true);
+        expect(tg.CancelPendingTransaction(widgetA)).toBe(false);
+        expect(provider.SuspendRefreshCount).toBe(1);
+        expect(provider.ResumeRefreshCount).toBe(1);
+        expect(widgetA.TransactionGroup).toBeNull();
+
+        // Queue widgetB twice (coalescing superseded item via CancelPendingItems) and submit:
+        widgetB.TransactionGroup = tg;
+        widgetB.Name = 'Widget B v1';
+        expect(await widgetB.Save()).toBe(true);
+        const firstItems = tg.GetPendingItemsForEntity(widgetB);
+        expect(firstItems).toHaveLength(1);
+        widgetB.Name = 'Widget B v2';
+        expect(await widgetB.Save()).toBe(true);
+        expect(tg.CancelPendingItems(firstItems)).toBe(true);
+        // Widget B still has its newer item in tg, so TransactionGroup stays attached.
+        expect(widgetB.TransactionGroup).toBe(tg);
+        expect(await tg.Submit()).toBe(true);
+        expect(provider.SuspendRefreshCount).toBe(provider.ResumeRefreshCount);
+    });
+
+    it('does not finalize a cancelled Delete() when a sibling commits and cleans up on Abort() (Round 9 M1 + M4)', async () => {
+        const provider = useProvider();
+        const cancelled = await loadedWidget('99999999-9999-4999-8999-999999999991', 'Keep Me');
+        const sibling = await loadedWidget('99999999-9999-4999-8999-999999999992', 'Save Me');
+        const tg = await provider.CreateTransactionGroup();
+
+        cancelled.TransactionGroup = tg;
+        sibling.TransactionGroup = tg;
+        expect(await cancelled.Delete()).toBe(true);
+        sibling.Name = 'Updated Sibling';
+        expect(await sibling.Save()).toBe(true);
+
+        // Cancel the queued Delete on `cancelled` BEFORE Submit()
+        expect(tg.CancelPendingTransaction(cancelled)).toBe(true);
+        expect(await tg.Submit()).toBe(true);
+
+        // Cancelled entity MUST remain IsSaved === true (NewRecord() MUST NOT have been called!)
+        expect(cancelled.IsSaved).toBe(true);
+        expect(cancelled.Name).toBe('Keep Me');
+
+        // Abort() on an unsubmitted pending group releases refresh suspension & runs lifecycle cleanup
+        const provider2 = useProvider();
+        const abortedWidget = await loadedWidget('99999999-9999-4999-8999-999999999993', 'Aborted');
+        const tg2 = await provider2.CreateTransactionGroup();
+        let cleanedUp = false;
+        tg2.RegisterLifecycleCleanup(() => {
+            cleanedUp = true;
+        });
+        abortedWidget.TransactionGroup = tg2;
+        abortedWidget.Name = 'Changed';
+        expect(await abortedWidget.Save()).toBe(true);
+        expect(provider2.SuspendRefreshCount).toBe(1);
+        tg2.Abort();
+        expect(cleanedUp).toBe(true);
+        expect(tg2.Status).toBe('Failed');
+        expect(abortedWidget.TransactionGroup).toBeNull();
+        expect(provider2.SuspendRefreshCount).toBe(provider2.ResumeRefreshCount);
+    });
+
+    it('finalizes entity Dirty state and preserves before-submit hooks across Submit(true) retries (Round 10 H5)', async () => {
+        const provider = useProvider();
+        const group = await provider.CreateTransactionGroup();
+        const widget = await loadedWidget(
+            '77777777-7777-4777-8777-777777777777',
+            'changed',
+        );
+
+        let beforeSubmitCalls = 0;
+        group.RegisterBeforeSubmitHook(async () => {
+            beforeSubmitCalls++;
+        });
+
+        widget.TransactionGroup = group;
+        expect(await widget.Save()).toBe(true);
+
+        provider.RejectName = 'changed';
+        expect(await group.Submit()).toBe(false);
+        expect(beforeSubmitCalls).toBe(1);
+        expect(widget.Dirty).toBe(true);
+
+        provider.RejectName = null;
+        provider.Group.PlannedOutcomes = [
+            {
+                Row: { ID: widget.ID, Name: 'changed' },
+                Success: true,
+            },
+        ];
+
+        expect(await group.Submit(true)).toBe(true);
+        expect(beforeSubmitCalls).toBe(2);
+        expect(widget.Dirty).toBe(false);
+    });
+
+    it('restores conditionally skipped items across failed Submit() retries and lets Abort() clean up a Failed group (Round 11 H3 + M4)', async () => {
+        const provider = useProvider();
+        const group = await provider.CreateTransactionGroup();
+        const conditionalWidget = await loadedWidget(
+            '77777777-7777-4777-8777-777777777701',
+            'conditional',
+        );
+        const siblingWidget = await loadedWidget(
+            '77777777-7777-4777-8777-777777777702',
+            'sibling',
+        );
+
+        conditionalWidget.TransactionGroup = group;
+        siblingWidget.TransactionGroup = group;
+        expect(await conditionalWidget.Save()).toBe(true);
+        expect(await siblingWidget.Save()).toBe(true);
+
+        let shouldRunConditional = false;
+        const [condItem] = group.GetPendingItemsForEntity(conditionalWidget);
+        condItem.ShouldExecuteBeforeSubmit = async () => shouldRunConditional;
+
+        // First Submit() skips condItem, then fails on sibling's concurrency check.
+        provider.RejectName = 'sibling';
+        expect(await group.Submit()).toBe(false);
+        expect(group.Status).toBe('Failed');
+        // Skipped conditional item MUST be restored to pending transactions so retry can execute it!
+        expect(group.GetPendingItemsForEntity(conditionalWidget)).toHaveLength(1);
+
+        // Retry with condition now true -> BOTH items execute and finalize!
+        shouldRunConditional = true;
+        provider.RejectName = null;
+        provider.Group.PlannedOutcomes = [
+            { Row: { ID: conditionalWidget.ID, Name: 'conditional' }, Success: true },
+            { Row: { ID: siblingWidget.ID, Name: 'sibling' }, Success: true },
+        ];
+        expect(await group.Submit(true)).toBe(true);
+        expect(conditionalWidget.Dirty).toBe(false);
+        expect(siblingWidget.Dirty).toBe(false);
+
+        // R11-M4: Abandoning a Failed group via Abort() detaches entities and runs lifecycle cleanup!
+        const provider2 = useProvider();
+        const failedGroup = await provider2.CreateTransactionGroup();
+        const doomed = await loadedWidget('77777777-7777-4777-8777-777777777703', 'doomed');
+        let cleanedUp = false;
+        failedGroup.RegisterLifecycleCleanup(() => {
+            cleanedUp = true;
+        });
+        doomed.TransactionGroup = failedGroup;
+        expect(await doomed.Save()).toBe(true);
+        provider2.RejectName = 'doomed';
+        expect(await failedGroup.Submit()).toBe(false);
+        expect(failedGroup.Status).toBe('Failed');
+        expect(cleanedUp).toBe(false);
+        expect(doomed.TransactionGroup).toBe(failedGroup);
+
+        failedGroup.Abort();
+        expect(cleanedUp).toBe(true);
+        expect(doomed.TransactionGroup).toBeNull();
+        expect(provider2.SuspendRefreshCount).toBe(provider2.ResumeRefreshCount);
+    });
+
+    it('rolls back before releasing locks on early throw, reverts skipped prepared items, and rejects late AddTransaction/Submit after Abort (Round 12 M2 + M3 + M4)', async () => {
+        // R12-M2: Early throw in BeforeSubmitHook MUST roll back DB transaction BEFORE lock wrapper exits!
+        const provider = useProvider();
+        const group = await provider.CreateTransactionGroup();
+        const w = await loadedWidget('88888888-8888-4888-8888-888888888801', 'early-throw');
+        w.TransactionGroup = group;
+        expect(await w.Save()).toBe(true);
+
+        let rolledBackBeforeLockExit = false;
+        group.RegisterPreTransactionLock('lock-a', async (fn) => {
+            try {
+                return await fn();
+            } finally {
+                rolledBackBeforeLockExit =
+                    !provider.Group.IsOpen && provider.Group.Events.includes('rollback');
+            }
+        });
+        group.RegisterBeforeSubmitHook(async () => {
+            throw new Error('Early hook failure');
+        });
+        expect(await group.Submit()).toBe(false);
+        expect(rolledBackBeforeLockExit).toBe(true);
+
+        // R12-M3: Skipped item whose PrepareBeforeSubmit ran MUST still run RevertAfterRollback on rollback!
+        const provider2 = useProvider();
+        const group2 = await provider2.CreateTransactionGroup();
+        const skipped = await loadedWidget('88888888-8888-4888-8888-888888888802', 'skipped-prep');
+        const failing = await loadedWidget('88888888-8888-4888-8888-888888888803', 'failing-sibling');
+        skipped.TransactionGroup = group2;
+        failing.TransactionGroup = group2;
+        expect(await skipped.Save()).toBe(true);
+        expect(await failing.Save()).toBe(true);
+
+        let assignedNumber: number | null = null;
+        const [skippedItem] = group2.GetPendingItemsForEntity(skipped);
+        skippedItem.PrepareBeforeSubmit = async () => {
+            assignedNumber = 42;
+        };
+        skippedItem.RevertAfterRollback = () => {
+            assignedNumber = null;
+        };
+        skippedItem.ShouldExecuteBeforeSubmit = async () => false;
+
+        provider2.RejectName = 'failing-sibling';
+        expect(await group2.Submit()).toBe(false);
+        expect(assignedNumber).toBeNull();
+
+        // R12-M4: Abort() terminally cancels the group, rejecting late AddTransaction AND Submit(true)!
+        const provider3 = useProvider();
+        const abortedGroup = await provider3.CreateTransactionGroup();
+        const lateWidget = await loadedWidget('88888888-8888-4888-8888-888888888804', 'late-save');
+        abortedGroup.Abort();
+        expect(abortedGroup.IsAborted).toBe(true);
+        let cancelHookInvoked = false;
+        const lateItem = new TransactionItem(lateWidget, 'Update', 'UPDATE', {}, {}, () => {});
+        lateItem.OnCancel = () => {
+            cancelHookInvoked = true;
+        };
+        expect(() => abortedGroup.AddTransaction(lateItem)).toThrow(/aborted/i);
+        expect(cancelHookInvoked).toBe(true);
+        expect(abortedGroup.GetAllPendingItemsSnapshot()).toHaveLength(0);
+        await expect(abortedGroup.Submit(true)).rejects.toThrow(/aborted/i);
+    });
+
+    /** A widget with a check of its own on each write it queues. */
+    class SelfCheckingWidget extends TestWidgetEntity {
+        public Rejects = false;
+
+        public override PrepareQueuedWriteCheck(result: BaseEntityResult): (() => Promise<boolean>) | null {
+            const events = (this.TransactionGroup as ProgrammableTransactionGroup).Events;
+            return async () => {
+                events.push(`own:${result.Type}`);
+                if (this.Rejects) {
+                    result.Success = false;
+                    result.Message = 'Refused by the entity.';
+                }
+                return !this.Rejects;
+            };
+        }
+    }
+
+    async function selfCheckingWidget(id: string, newName: string, group: TransactionGroupBase): Promise<SelfCheckingWidget> {
+        const widget = new SelfCheckingWidget(makeWidgetEntityInfo(false));
+        widget.ContextCurrentUser = testUser;
+        await widget.LoadFromData({ ID: id, Name: 'Loaded Name' }, true);
+        widget.Name = newName;
+        widget.TransactionGroup = group;
+        return widget;
+    }
+
+    it("runs an entity's own check for a queued delete, inside the transaction and before any statement", async () => {
+        const provider = useProvider();
+        const group = await provider.CreateTransactionGroup();
+        const widget = await selfCheckingWidget('88888888-8888-8888-8888-888888888888', 'Loaded Name', group);
+        provider.Group.PlannedOutcomes = [{ Row: { ID: widget.ID }, Success: true }];
+        await widget.Delete();
+
+        expect(await group.Submit()).toBe(true);
+
+        expect(provider.Group.Events.slice(0, 3)).toEqual(['begin', 'own:delete', 'execute']);
+    });
+
+    it("runs an entity's own check and the concurrency check on a queued update, the entity's first", async () => {
+        const provider = useProvider();
+        const group = await provider.CreateTransactionGroup();
+        const widget = await selfCheckingWidget('99999999-9999-9999-9999-999999999999', 'Both', group);
+        await widget.Save();
+
+        await group.Submit();
+
+        expect(provider.Group.Events.slice(0, 4)).toEqual(['begin', 'own:update', 'check:Both', 'execute']);
+    });
+
+    it("runs every entity's own check before any concurrency check locks a row", async () => {
+        const provider = useProvider();
+        const group = await provider.CreateTransactionGroup();
+        const first = await loadedWidget('bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb', 'First');
+        first.TransactionGroup = group;
+        await first.Save();
+        const second = await selfCheckingWidget('cccccccc-cccc-4ccc-8ccc-cccccccccccc', 'Second', group);
+        await second.Save();
+
+        await group.Submit();
+
+        expect(provider.Group.Events.slice(0, 5)).toEqual(['begin', 'own:update', 'check:First', 'check:Second', 'execute']);
+    });
+
+    it("keeps the entity's reason when its own check rejects, and does not run that item's concurrency check", async () => {
+        const provider = useProvider();
+        const group = await provider.CreateTransactionGroup();
+        const widget = await selfCheckingWidget('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', 'Refused', group);
+        widget.Rejects = true;
+        await widget.Save();
+
+        expect(await group.Submit()).toBe(false);
+        expect(provider.Group.Events).toEqual(['begin', 'own:update', 'rollback']);
+        expect(widget.LatestResult?.Message).toBe('Refused by the entity.');
     });
 });

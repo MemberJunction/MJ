@@ -240,4 +240,141 @@ describe('HeadlessBrowserEngine browser rotation', () => {
         expect(attached.close).not.toHaveBeenCalled();
         expect(launch).not.toHaveBeenCalled();
     });
+
+    it('retains a browser ref before awaiting newContext so concurrent rotation cannot close an in-flight browser', async () => {
+        const engine = HeadlessBrowserEngine.Instance;
+        engine.RotateBrowserAfterContexts = 2;
+
+        // First cycle launches browser 0 and advances _contextsSinceLaunch to 1 with 0 live refs.
+        await cycle('worker-0');
+        expect(browsers.length).toBe(1);
+
+        let resolveW2Context!: (ctx: ReturnType<typeof makeContext>) => void;
+        const w2ContextPromise = new Promise<ReturnType<typeof makeContext>>((resolve) => {
+            resolveW2Context = resolve;
+        });
+
+        let calls = 0;
+        browsers[0].newContext.mockImplementation(() => {
+            calls++;
+            if (calls === 1) {
+                return Promise.resolve(makeContext());
+            }
+            return w2ContextPromise;
+        });
+
+        // w1 and w2 both capture browser 0 before either newContext resolves.
+        const w1Promise = engine.GetIsolated('worker-1');
+        const w2Promise = engine.GetIsolated('worker-2');
+
+        const w1 = await w1Promise;
+        await engine.ReleaseIsolated(w1);
+
+        // Next checkout hits threshold (2) and retires browser 0 while w2's newContext is still in flight.
+        const w3 = await engine.GetIsolated('worker-3');
+        expect(browsers.length).toBe(2);
+        expect(browsers[0].close).not.toHaveBeenCalled();
+
+        resolveW2Context(makeContext());
+        const w2 = await w2Promise;
+        expect(browsers[0].close).not.toHaveBeenCalled();
+
+        await engine.ReleaseIsolated(w2);
+        expect(browsers[0].close).toHaveBeenCalledTimes(1);
+
+        await engine.ReleaseIsolated(w3);
+    });
+
+    it('releases the retained browser ref when newContext throws so a retired browser still closes', async () => {
+        const engine = HeadlessBrowserEngine.Instance;
+        engine.RotateBrowserAfterContexts = 2;
+
+        await cycle('worker-0');
+
+        let rejectW2Context!: (err: Error) => void;
+        const w2ContextPromise = new Promise<ReturnType<typeof makeContext>>((_resolve, reject) => {
+            rejectW2Context = reject;
+        });
+
+        let calls = 0;
+        browsers[0].newContext.mockImplementation(() => {
+            calls++;
+            if (calls === 1) {
+                return Promise.resolve(makeContext());
+            }
+            return w2ContextPromise;
+        });
+
+        const w1Promise = engine.GetIsolated('worker-1');
+        const w2Promise = engine.GetIsolated('worker-2');
+
+        const w1 = await w1Promise;
+        await engine.ReleaseIsolated(w1);
+
+        const w3 = await engine.GetIsolated('worker-3');
+        expect(browsers.length).toBe(2);
+        expect(browsers[0].close).not.toHaveBeenCalled();
+
+        rejectW2Context(new Error('newContext boom'));
+        await expect(w2Promise).rejects.toThrow('newContext boom');
+        expect(browsers[0].close).toHaveBeenCalledTimes(1);
+
+        await engine.ReleaseIsolated(w3);
+    });
+
+    it('concurrent Release(key) calls do not double-decrement browser refs and close a retired browser with live contexts', async () => {
+        const engine = HeadlessBrowserEngine.Instance;
+        engine.RotateBrowserAfterContexts = 2;
+
+        const closeResolvers: Array<() => void> = [];
+        let holdClose = true;
+        const recycledCtx = makeContext();
+        recycledCtx.close.mockImplementation(
+            () => holdClose
+                ? new Promise<void>((resolve) => {
+                    closeResolvers.push(resolve);
+                })
+                : Promise.resolve()
+        );
+
+        let first = true;
+        launch.mockImplementation(() => {
+            const b = makeBrowser(browsers.length);
+            if (first) {
+                first = false;
+                let callIndex = 0;
+                b.newContext.mockImplementation(() => {
+                    callIndex++;
+                    return Promise.resolve(callIndex === 1 ? recycledCtx : makeContext());
+                });
+            }
+            browsers.push(b);
+            return Promise.resolve(b);
+        });
+
+        await engine.GetRecycled('shared-key');
+        await cycle('worker-0');
+        const held = await engine.GetIsolated('worker-1');
+        // Retires browser 0 (refs: recycled + held = 2)
+        const next = await engine.GetIsolated('worker-2');
+        expect(browsers.length).toBe(2);
+        expect(browsers[0].close).not.toHaveBeenCalled();
+
+        // Two concurrent Release('shared-key') calls overlap on context.close()
+        const rel1 = engine.Release('shared-key');
+        const rel2 = engine.Release('shared-key');
+        holdClose = false;
+        for (const resolve of closeResolvers) {
+            resolve();
+        }
+        await Promise.all([rel1, rel2]);
+
+        // Browser 0 must stay open because `held` is still live.
+        expect(browsers[0].close).not.toHaveBeenCalled();
+
+        await engine.ReleaseIsolated(held);
+        expect(browsers[0].close).toHaveBeenCalledTimes(1);
+
+        await engine.ReleaseIsolated(next);
+    });
 });

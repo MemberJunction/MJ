@@ -99,6 +99,8 @@ export interface LibraryItemSummary {
   ContentSnippet: string;
   PreviewSnapshot?: ArtifactPreviewSnapshot | null;
   ThumbnailDataUrl?: string | null;
+  PosterFileId?: string | null;
+  PosterUrl?: string | null;
   ThumbnailPolicyMode?: ArtifactTypeThumbnailMode;
   UpdatedAt: Date;
   OwnerUserId: string;

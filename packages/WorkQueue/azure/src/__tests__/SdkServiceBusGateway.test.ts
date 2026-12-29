@@ -85,8 +85,10 @@ describe('SdkServiceBusGateway', () => {
         expect(sentBatches).toHaveLength(2);
     });
 
-    it('schedules delayed messages and sends single messages', async () => {
-        const scheduleMock = vi.fn(async () => []);
+    it('schedules delayed messages, cancels cached scheduled messages, and sends single messages', async () => {
+        const fakeSeq = { toString: () => '42', toBytesBE: () => [0, 0, 0, 0, 0, 0, 0, 42] };
+        const scheduleMock = vi.fn(async () => [fakeSeq as unknown as Awaited<ReturnType<ServiceBusSender['scheduleMessages']>>[number]]);
+        const cancelMock = vi.fn(async () => undefined);
         const sendMock = vi.fn(async () => undefined);
         const sender: ServiceBusSender = {
             identifier: 'sender-1',
@@ -95,7 +97,7 @@ describe('SdkServiceBusGateway', () => {
             sendMessages: sendMock,
             createMessageBatch: vi.fn(async () => makeBatch(10)),
             scheduleMessages: scheduleMock,
-            cancelScheduledMessages: vi.fn(async () => undefined),
+            cancelScheduledMessages: cancelMock,
             close: vi.fn(async () => undefined),
         };
         const client: ServiceBusClientLike = {
@@ -115,8 +117,45 @@ describe('SdkServiceBusGateway', () => {
             ScheduledEnqueueTimeUtc: when,
             Message: { MessageId: 'm-1', Body: '{}', ApplicationProperties: { mj_retry_attempts: '1' } },
         });
-        expect(seq).toBe('0');
+        expect(seq).toBe('42');
         expect(scheduleMock).toHaveBeenCalledTimes(1);
+
+        await gateway.CancelScheduled('topic-a', '42');
+        expect(cancelMock).toHaveBeenCalledWith(fakeSeq);
+    });
+
+    it('can cancel every scheduled copy until it is released', async () => {
+        let next = 0;
+        const cancelMock = vi.fn(async () => undefined);
+        const sender = {
+            scheduleMessages: vi.fn(async () => {
+                const text = String(++next);
+                return [{ toString: () => text }];
+            }),
+            cancelScheduledMessages: cancelMock,
+        } as unknown as ServiceBusSender;
+        const client: ServiceBusClientLike = {
+            createSender: () => sender,
+            createReceiver: vi.fn(),
+            acceptNextSession: vi.fn(),
+            close: vi.fn(async () => undefined),
+        };
+        const gateway = new SdkServiceBusGateway(client);
+        const request = {
+            TopicName: 'topic-a',
+            ScheduledEnqueueTimeUtc: new Date('2026-09-16T12:05:00.000Z'),
+            Message: { MessageId: 'm-1', Body: '{}', ApplicationProperties: {} },
+        };
+        for (let i = 0; i < 1_100; i++) {
+            await gateway.Schedule(request);
+        }
+
+        await gateway.CancelScheduled('topic-a', '1');
+        expect(cancelMock).toHaveBeenCalledTimes(1);
+
+        gateway.ReleaseScheduled('topic-a', '2');
+        await gateway.CancelScheduled('topic-a', '2');
+        expect(cancelMock).toHaveBeenCalledTimes(1);
     });
 
     it('receives, renews lock, settles, and handles stale MessageLockLost errors', async () => {
@@ -271,6 +310,120 @@ describe('SdkServiceBusGateway', () => {
             SessionId: 'sess-1',
         });
         expect(sessionClose).toHaveBeenCalledTimes(1);
+        await gateway.Close();
+    });
+
+    it('does not let a stale session handle close or renew the live receiver of a redelivered session', async () => {
+        const msg1 = makeReceivedMessage({ messageId: 'm-1', sessionId: 'sess-1', lockToken: 'lt-1' });
+        const msg2 = makeReceivedMessage({ messageId: 'm-1', sessionId: 'sess-1', lockToken: 'lt-2' });
+
+        const makeSessionReceiver = (id: string, msg: ServiceBusReceivedMessage): ServiceBusSessionReceiver => ({
+            sessionId: 'sess-1',
+            sessionLockedUntilUtc: new Date(1_800_000_060_000),
+            identifier: id,
+            entityPath: 'topic-a/Subscriptions/sub-sess',
+            receiveMode: 'peekLock',
+            isClosed: false,
+            subscribe: vi.fn(),
+            getMessageIterator: vi.fn(),
+            receiveMessages: vi.fn(async () => [msg]),
+            receiveDeferredMessages: vi.fn(async () => []),
+            peekMessages: vi.fn(async () => []),
+            close: vi.fn(async () => undefined),
+            completeMessage: vi.fn(async () => undefined),
+            abandonMessage: vi.fn(async () => undefined),
+            deferMessage: vi.fn(async () => undefined),
+            deadLetterMessage: vi.fn(async () => undefined),
+            renewMessageLock: vi.fn(async () => new Date()),
+            renewSessionLock: vi.fn(async () => new Date(1_800_000_120_000)),
+            getSessionState: vi.fn(async () => undefined),
+            setSessionState: vi.fn(async () => undefined),
+        });
+
+        const r1 = makeSessionReceiver('srx-1', msg1);
+        const r2 = makeSessionReceiver('srx-2', msg2);
+        vi.mocked(r1.completeMessage).mockRejectedValue(new ServiceBusError('expired', 'SessionLockLost'));
+        vi.mocked(r1.renewSessionLock).mockRejectedValue(new ServiceBusError('expired', 'SessionLockLost'));
+
+        const acceptNextSession = vi.fn()
+            .mockResolvedValueOnce(r1)
+            .mockResolvedValueOnce(r2);
+
+        const client: ServiceBusClientLike = {
+            createSender: vi.fn(),
+            createReceiver: vi.fn(),
+            acceptNextSession,
+            close: vi.fn(async () => undefined),
+        };
+
+        const gateway = new SdkServiceBusGateway(client);
+
+        // First delivery acquires r1
+        const first = await gateway.Receive({
+            TopicName: 'topic-a',
+            SubscriptionName: 'sub-sess',
+            RequiresSession: true,
+            MaxMessages: 1,
+            MaxWaitTimeMs: 500,
+        });
+        expect(first.map((m) => m.LockToken)).toEqual(['lt-1']);
+
+        // Session lock expires on broker and redelivery acquires r2
+        const second = await gateway.Receive({
+            TopicName: 'topic-a',
+            SubscriptionName: 'sub-sess',
+            RequiresSession: true,
+            MaxMessages: 1,
+            MaxWaitTimeMs: 500,
+        });
+        expect(second.map((m) => m.LockToken)).toEqual(['lt-2']);
+
+        // Displaced r1 is closed; live r2 remains open
+        expect(r1.close).toHaveBeenCalledTimes(1);
+        expect(r2.close).not.toHaveBeenCalled();
+
+        // Stale RenewLock on lt-1 must not renew r2's lock and must not close r2
+        const staleRenew = await gateway.RenewLock({
+            TopicName: 'topic-a',
+            SubscriptionName: 'sub-sess',
+            RequiresSession: true,
+            LockToken: 'lt-1',
+            SessionId: 'sess-1',
+        });
+        expect(staleRenew).toBeNull();
+        expect(r2.renewSessionLock).not.toHaveBeenCalled();
+        expect(r2.close).not.toHaveBeenCalled();
+
+        // Stale Complete on lt-1 must not close live r2
+        expect(await gateway.Complete({
+            TopicName: 'topic-a',
+            SubscriptionName: 'sub-sess',
+            RequiresSession: true,
+            LockToken: 'lt-1',
+            SessionId: 'sess-1',
+        })).toBe(false);
+        expect(r2.close).not.toHaveBeenCalled();
+
+        // Live handle lt-2 can still renew and complete normally on r2
+        expect(await gateway.RenewLock({
+            TopicName: 'topic-a',
+            SubscriptionName: 'sub-sess',
+            RequiresSession: true,
+            LockToken: 'lt-2',
+            SessionId: 'sess-1',
+        })).toEqual(new Date(1_800_000_120_000));
+        expect(r2.renewSessionLock).toHaveBeenCalledTimes(1);
+
+        expect(await gateway.Complete({
+            TopicName: 'topic-a',
+            SubscriptionName: 'sub-sess',
+            RequiresSession: true,
+            LockToken: 'lt-2',
+            SessionId: 'sess-1',
+        })).toBe(true);
+        expect(r2.completeMessage).toHaveBeenCalledWith(msg2);
+        expect(r2.close).toHaveBeenCalledTimes(1);
+
         await gateway.Close();
     });
 });

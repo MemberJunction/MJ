@@ -28,24 +28,36 @@ export function assignSubModule(componentClassName: string, submoduleCount: numb
     return AssignSubModule(componentClassName, submoduleCount);
 }
 import { mjCoreSchema, OutputOptionValue, configInfo, ResolveEntityPackageName } from '../Config/config';
+import { IsSchemaExcludedByConfig } from '../Database/exclude-tables';
 import { GenerationResult, RelatedEntityDisplayComponentGeneratorBase } from './related-entity-components';
 import { SortBySequenceAndCreatedAt, SortRelatedEntities } from '../Misc/util';
 
 /**
- * Schemas whose entities should not appear as related-entity form tabs.
+ * Returns `true` when `schemaName` should not appear as a related-entity or organic-key form tab.
  *
- * `excludeSchemas` defaults include `__mj` so CodeGen does not emit core
- * entity *files* into a downstream package. Those entities still exist at
- * runtime via `@memberjunction/core-entities`, so filtering them here
- * silently dropped core-entity tabs for every default config.
+ * `excludeSchemas` defaults include `__mj` so CodeGen does not emit core entity *files* into a
+ * downstream package. Those entities still exist at runtime via `@memberjunction/core-entities`,
+ * so core-schema entities are never dropped from tabs; all other schemas honor `excludeSchemas`
+ * including `%` wildcards via {@link IsSchemaExcludedByConfig}.
  */
-function schemasExcludedFromGeneratedForms(): Set<string> {
-    const core = String(mjCoreSchema ?? '__mj').toLowerCase();
-    return new Set(
-        (configInfo.excludeSchemas || [])
-            .map(s => s.toLowerCase())
-            .filter(s => s !== core && s !== '__mj'),
-    );
+export function IsSchemaExcludedFromGeneratedForms(
+    schemaName: string | null | undefined,
+    excludeSchemas: ReadonlyArray<string> | undefined = configInfo.excludeSchemas,
+    coreSchema: string = String(mjCoreSchema ?? '__mj'),
+): boolean {
+    const normalized = (schemaName ?? '').trim().toLowerCase();
+    if (normalized.length === 0) {
+        return false;
+    }
+    const core = coreSchema.trim().toLowerCase();
+    if (normalized === core || normalized === '__mj') {
+        return false;
+    }
+    const nonCoreExcludes = (excludeSchemas ?? []).filter((s) => {
+        const lower = (s ?? '').trim().toLowerCase();
+        return lower.length > 0 && lower !== core && lower !== '__mj';
+    });
+    return IsSchemaExcludedByConfig(normalized, nonCoreExcludes);
 }
 
 /**
@@ -209,13 +221,15 @@ export class AngularClientGeneratorBase {
     }
 
     /**
-     * Loaded entities whose schema is in `configInfo.excludeSchemas` (case-insensitive), or null when
-     * the metadata cannot be read: no provider loaded, or a provider with no entities yet. An empty
-     * list would read as "nothing is out of scope" and let the caller delete their directories.
+     * Loaded entities whose schema matches `configInfo.excludeSchemas` (case-insensitively,
+     * honoring `%` wildcards via {@link IsSchemaExcludedByConfig} so orphan cleanup stays
+     * consistent with `runCodeGen.ts` entity filtering), or null when the metadata cannot be read:
+     * no provider loaded, or a provider with no entities yet. An empty list would read as
+     * "nothing is out of scope" and let the caller delete their directories.
      */
     protected outOfScopeEntities(): EntityInfo[] | null {
-        const excluded = new Set((configInfo.excludeSchemas ?? []).map(s => s.trim().toLowerCase()));
-        if (excluded.size === 0) {
+        const excludeSchemas = (configInfo.excludeSchemas ?? []).map(s => s.trim()).filter(s => s.length > 0);
+        if (excludeSchemas.length === 0) {
             return [];
         }
         try {
@@ -224,7 +238,7 @@ export class AngularClientGeneratorBase {
             if (entities.length === 0) {
                 return null;
             }
-            return entities.filter(e => excluded.has((e.SchemaName ?? '').trim().toLowerCase()));
+            return entities.filter(e => IsSchemaExcludedByConfig(e.SchemaName ?? '', excludeSchemas));
         }
         catch {
             return null;
@@ -1018,8 +1032,6 @@ ${indentedFormHTML}
         // can only have 0 or 1 records (disjoint subtypes), so a grid panel is redundant
         const isaChildIDs = new Set(entity.ChildEntities.map(c => c.ID));
 
-        const excludedSchemas = schemasExcludedFromGeneratedForms();
-
         // Sort related entities deterministically using the shared sort with cascading tiebreakers
         const sortedRelatedEntities = SortRelatedEntities(
             entity.RelatedEntities.filter(re => {
@@ -1027,7 +1039,7 @@ ${indentedFormHTML}
                     return false;
                 }
                 const targetEntity = md.EntityByID(re.RelatedEntityID);
-                if (targetEntity && excludedSchemas.has(targetEntity.SchemaName.toLowerCase())) {
+                if (targetEntity && IsSchemaExcludedFromGeneratedForms(targetEntity.SchemaName)) {
                     return false;
                 }
                 return true;
@@ -1135,12 +1147,11 @@ ${componentCodeWithIndent}
             return tabs;
         }
 
-        const excludedSchemas = schemasExcludedFromGeneratedForms();
         let index = startIndex;
         for (const organicKey of organicKeys) {
             for (const relatedEntity of organicKey.RelatedEntities) {
                 const re: EntityInfo | undefined = md.EntityByID(relatedEntity.RelatedEntityID);
-                if (re && excludedSchemas.has(re.SchemaName.toLowerCase())) {
+                if (re && IsSchemaExcludedFromGeneratedForms(re.SchemaName)) {
                     continue;
                 }
                 const tabName = relatedEntity.DisplayName || relatedEntity.RelatedEntity;

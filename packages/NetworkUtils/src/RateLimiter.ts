@@ -36,7 +36,7 @@ export interface RateLimiterOptions {
      * toward and never exceeds. Also the rate a fresh key starts at. Default: 10.
      */
     TokensPerSec?: number;
-    /** Bucket capacity (max tokens that can accumulate) — the allowed burst size. Default: `TokensPerSec`. */
+    /** Bucket capacity (max tokens that can accumulate) — the allowed burst size. Default: `TokensPerSec` (minimum 1). */
     Burst?: number;
     /**
      * Multiplicative-decrease factor applied to the effective rate on each throttle signal
@@ -100,7 +100,7 @@ export class RateLimiter {
 
     constructor(options: RateLimiterOptions = {}) {
         this.tokensPerSec = positive(options.TokensPerSec, DEFAULT_TOKENS_PER_SEC);
-        this.burst = positive(options.Burst, this.tokensPerSec);
+        this.burst = Math.max(1, positive(options.Burst, this.tokensPerSec));
         this.throttleBackoffFactor = clamp01Exclusive(options.ThrottleBackoffFactor, DEFAULT_BACKOFF_FACTOR);
         this.successRampPerCall = positive(options.SuccessRampPerCall, this.tokensPerSec / 10);
         this.minTokensPerSec = Math.min(positive(options.MinTokensPerSec, this.tokensPerSec / 20), this.tokensPerSec);
@@ -137,8 +137,8 @@ export class RateLimiter {
         const bucket = this.getBucket(key);
         this.refill(bucket);
         bucket.effectiveRate = Math.max(this.minTokensPerSec, bucket.effectiveRate * this.throttleBackoffFactor);
-        if (retryAfterMs != null && retryAfterMs > 0) {
-            bucket.frozenUntilMs = this.nowFn() + retryAfterMs;
+        if (retryAfterMs != null && Number.isFinite(retryAfterMs) && retryAfterMs > 0) {
+            bucket.frozenUntilMs = Math.max(bucket.frozenUntilMs, this.nowFn() + retryAfterMs);
             bucket.tokens = 0; // honour the source's "do not call until then"
         }
     }

@@ -679,4 +679,33 @@ describe('RealtimeConversationMemory opening-turn head pinning', () => {
         expect(seed.DroppedEntries).toBeGreaterThan(0);
         expect(seed.Entries[0]).not.toEqual({ Kind: 'user', Text: 'Opening turn that will not be pinned' });
     });
+
+    it('re-clamps pinned head budget when a reserved user turn is filled after middle eviction without overflowing MaxSeedChars or starving the tail', () => {
+        const maxSeedChars = 100;
+        const maxPinnedHeadChars = 40;
+        const m = new RealtimeConversationMemory({
+            MaxSeedChars: maxSeedChars,
+            MaxEntryChars: 90,
+            MaxPinnedHeadChars: maxPinnedHeadChars,
+        });
+
+        // Reserve slot 0 before middle eviction triggers
+        m.ReserveUserTurn('item-u1');
+        m.Record({ Kind: 'assistant', Text: 'A'.repeat(30) });
+        // Trigger middle eviction so gapSlotIndex latches while item-u1 is still unfilled
+        m.Record({ Kind: 'assistant', Text: 'B'.repeat(80) });
+        m.Record({ Kind: 'assistant', Text: 'C'.repeat(40) });
+
+        // Now fill the reserved user turn with a payload larger than maxPinnedHeadChars (and large enough with slot 1 to exceed maxSeedChars)
+        m.Record({ Kind: 'user', ItemId: 'item-u1', Text: 'U'.repeat(85) });
+
+        const seedAfterFill = m.Seed();
+        expect(seedAfterFill.Chars).toBeLessThanOrEqual(maxSeedChars);
+
+        // Recording subsequent recent tail turns must NOT be starved / immediately evicted
+        m.Record({ Kind: 'user', Text: 'recent-question' });
+        const seedAfterTail = m.Seed();
+        expect(seedAfterTail.Chars).toBeLessThanOrEqual(maxSeedChars);
+        expect(seedAfterTail.Entries.at(-1)).toEqual({ Kind: 'user', Text: 'recent-question' });
+    });
 });

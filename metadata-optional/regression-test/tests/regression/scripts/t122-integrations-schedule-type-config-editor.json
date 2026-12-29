@@ -3,15 +3,18 @@
   "AppBuildHash": "",
   "AppVersion": "",
   "GoalHash": "cbb0da31",
-  "RecordedAt": "2026-12-26T23:34:59.815Z",
+  "RecordedAt": "2026-12-28T10:23:33.974Z",
   "Viewport": {
     "Width": 1280,
     "Height": 720
   },
-  "Variables": [],
+  "Variables": [
+    "authUsername",
+    "authPassword"
+  ],
   "Steps": [
     {
-      "Instruction": "There is a 'Welcome to MemberJunction' tour modal on screen. I will click 'Not now' to dismiss it so I can access the application switcher dropdown.",
+      "Instruction": "Dismiss the Welcome tour modal by clicking 'Not now' so we can interact with the application switcher.",
       "UrlBefore": "http://localhost:4200/app/home/Home",
       "Action": {
         "Method": "click",
@@ -37,7 +40,7 @@
       }
     },
     {
-      "Instruction": "The welcome modal is dismissed. Next, I will click the application switcher dropdown button next to the Home icon to find and open the Integrations application.",
+      "Instruction": "Click the application switcher button next to the logo to open the list of applications.",
       "UrlBefore": "http://localhost:4200/app/home/Home",
       "Action": {
         "Method": "click",
@@ -48,9 +51,9 @@
           "Name": "Switch application — current: Home",
           "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-switcher[1]/div[1]/div[1]",
           "BoundingBox": {
-            "XMin": 62,
+            "XMin": 58,
             "YMin": 12,
-            "XMax": 172,
+            "XMax": 168,
             "YMax": 48
           }
         }
@@ -62,7 +65,7 @@
       }
     },
     {
-      "Instruction": "The application switcher modal is open, and 'Integrations' is in the interactive elements list at index 38. I will click it to open the Integrations application.",
+      "Instruction": "The application switcher is open and 'Integrations' is listed at index 39. Clicking it will open the Integrations application.",
       "UrlBefore": "http://localhost:4200/app/home/Home",
       "Action": {
         "Method": "click",
@@ -71,13 +74,13 @@
         "Target": {
           "Role": "link",
           "Name": "Integrations",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-switcher[1]/div[1]/dialog[1]/div[2]/div[2]/div[33]",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-switcher[1]/div[1]/dialog[1]/div[2]/div[2]/div[34]",
           "Scope": "group:All applications",
           "BoundingBox": {
-            "XMin": 788,
-            "YMin": 1091,
-            "XMax": 1063,
-            "YMax": 1170
+            "XMin": 217,
+            "YMin": 1180,
+            "XMax": 492,
+            "YMax": 1259
           }
         }
       },
@@ -91,32 +94,7 @@
       }
     },
     {
-      "Instruction": "I am on the Integrations Overview page. I will click the 'More navigation items' ('... More 2') button in the top bar to reveal the 'Schedules' section.",
-      "UrlBefore": "http://localhost:4200/app/integrations/Overview",
-      "Action": {
-        "Method": "click",
-        "Button": "left",
-        "ClickCount": 1,
-        "Target": {
-          "Role": "button",
-          "Name": "More navigation items",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-nav[1]/nav[1]/div[3]",
-          "BoundingBox": {
-            "XMin": 562,
-            "YMin": 13,
-            "XMax": 679,
-            "YMax": 47
-          }
-        }
-      },
-      "Precondition": {
-        "WaitForTarget": true,
-        "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/app/integrations/Overview"
-      }
-    },
-    {
-      "Instruction": "The 'More' dropdown is open and shows 'Schedules' at index 8. I will click it to open the Schedules section of the Integrations application.",
+      "Instruction": "We are in the Integrations app on the Overview page. I will click the 'Schedules' tab (index 7) in the top navigation bar to open the Schedules section.",
       "UrlBefore": "http://localhost:4200/app/integrations/Overview",
       "Action": {
         "Method": "click",
@@ -125,12 +103,12 @@
         "Target": {
           "Role": "link",
           "Name": "Schedules",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-nav[1]/div[1]/div[2]",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-nav[1]/nav[1]/div[4]",
           "BoundingBox": {
-            "XMin": 563,
-            "YMin": 98,
-            "XMax": 761,
-            "YMax": 136
+            "XMin": 663,
+            "YMin": 13,
+            "XMax": 792,
+            "YMax": 47
           }
         }
       },

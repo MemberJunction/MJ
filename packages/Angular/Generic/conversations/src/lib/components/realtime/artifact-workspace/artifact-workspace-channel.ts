@@ -158,6 +158,12 @@ export class ArtifactWorkspaceChannel extends BaseRealtimeChannelClient<Realtime
     return [];
   }
 
+  /** `get_state` / `peek` inspect open workspace metadata without changing what the user sees. */
+  public override IsReadOnlyVerb(verbName: string): boolean {
+    const normalized = verbName.trim().toLowerCase();
+    return normalized === 'get_state' || normalized === 'peek';
+  }
+
   public override GetOnboardingDetails(): ChannelOnboardingDetails {
     return {
       Heading: 'Artifact Workspace',

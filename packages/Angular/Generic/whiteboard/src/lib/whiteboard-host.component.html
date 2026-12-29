@@ -86,7 +86,7 @@
     [ShowMinimap]="ShowMinimap"
     [ShowAuthorship]="ShowAuthorship"
     [ItemProtection]="ItemProtection"
-    (ToolChangeRequest)="Tool = $event"
+    (ToolChangeRequest)="OnToolChangeRequest($event)"
     (WidgetSubmitting)="WidgetSubmitting.emit($event)"
     (WidgetSubmitted)="WidgetSubmitted.emit($event)"
     (WidgetInteraction)="WidgetInteraction.emit($event)"

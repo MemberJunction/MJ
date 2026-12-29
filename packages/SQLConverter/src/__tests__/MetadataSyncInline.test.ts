@@ -83,4 +83,139 @@ describe('mj-sync log on the split path (#5543 item 1)', () => {
     expect(r.status).toBe('needs-hand-authoring');
     expect(r.unhandled.some((u) => u.snippet.includes('MISSING SAVES'))).toBe(true);
   });
+
+  it('preserves a default-schema sync save when preserveSchemaPlaceholder is true (Astra H2)', async () => {
+    const sql = coreSave('z9', ['Description']).replaceAll('${mjSchema}', '${flyway:defaultSchema}');
+    const r = await ConvertMigration(sql, 'V1__Metadata_Sync.sql', {
+      transpiler: noTranspiler,
+      preserveSchemaPlaceholder: true,
+      includeHeader: false,
+    });
+    expect(r.unhandled).toEqual([]);
+    expect(r.reconciliation.emittedStatements).toBe(1);
+    expect(r.pgSQL).toContain('DO $mj$');
+    expect(r.pgSQL).toContain('${flyway:defaultSchema}');
+  });
+
+  it('coerces boolean literals in a default-schema sync INSERT into Entity under preserveSchemaPlaceholder (Astra H2)', async () => {
+    const sql = [
+      '-- MJ sync log',
+      "INSERT INTO [${flyway:defaultSchema}].[Entity] ([ID], [Name], [AllowCreateAPI]) VALUES ('11111111-1111-1111-1111-111111111111', N'Demo', 1);",
+    ].join('\n');
+    const r = await ConvertMigration(sql, 'V2__Metadata_Sync.sql', {
+      transpiler: noTranspiler,
+      preserveSchemaPlaceholder: true,
+      includeHeader: false,
+    });
+    expect(r.unhandled).toEqual([]);
+    expect(r.pgSQL).toContain('${flyway:defaultSchema}."Entity"');
+    expect(r.pgSQL).toContain('TRUE');
+    expect(r.pgSQL).not.toMatch(/'Demo',\s*1\s*\)/);
+  });
+
+  it('preserves boolean-looking text inside metadata literals and scopes boolean coercion to core schemas (Astra Round 2 H4)', async () => {
+    const sql = [
+      '-- MJ sync log',
+      'UPDATE [${flyway:defaultSchema}].[Entity]',
+      `SET [Description] = N'Turn "AllowCreateAPI" = 1 on'`,
+      'WHERE [AllowCreateAPI] = 1;',
+    ].join('\n');
+    const r = await ConvertMigration(sql, 'V2__Metadata_Sync.sql', {
+      transpiler: noTranspiler,
+      schema: '__mj',
+      includeHeader: false,
+    });
+    expect(r.unhandled).toEqual([]);
+    expect(r.pgSQL).toContain(`'Turn "AllowCreateAPI" = 1 on'`);
+    expect(r.pgSQL).toMatch(/WHERE\s+"AllowCreateAPI"\s*=\s*TRUE/i);
+
+    // Non-core app."Entity" must NOT have integer column AllowCreateAPI coerced to BOOLEAN
+    const appSql = [
+      '-- MJ sync log',
+      'INSERT INTO [app].[Entity] ([AllowCreateAPI]) VALUES (1);',
+    ].join('\n');
+    const appRes = await ConvertMigration(appSql, 'V3__Metadata_Sync.sql', {
+      transpiler: noTranspiler,
+      schema: 'app',
+      coreSchema: '__mj',
+      includeHeader: false,
+    });
+    expect(appRes.pgSQL).toContain('VALUES (1)');
+    expect(appRes.pgSQL).not.toContain('VALUES (TRUE)');
+  });
+
+  it('uses collision-free sentinel for reserved, hyphenated, and mixed-case schemas in inline sync logs (Astra Round 2 M3)', async () => {
+    const baseSql = [
+      '-- MJ sync log',
+      "INSERT INTO [${flyway:defaultSchema}].[Reorder] ([ID], [orderCount], [Name]) VALUES ('11111111-1111-1111-1111-111111111111', 5, N'Demo');",
+    ].join('\n');
+
+    const reservedRes = await ConvertMigration(baseSql, 'V4__Metadata_Sync.sql', {
+      transpiler: noTranspiler,
+      schema: 'order',
+      includeHeader: true,
+    });
+    expect(reservedRes.pgSQL).toContain('CREATE SCHEMA IF NOT EXISTS "order";');
+    expect(reservedRes.pgSQL).toContain('"order"."Reorder"');
+    expect(reservedRes.pgSQL).toContain('"orderCount"');
+    expect(reservedRes.pgSQL).not.toContain('Re"order"');
+    expect(reservedRes.pgSQL).not.toContain('""order""');
+
+    const hyphenRes = await ConvertMigration(baseSql, 'V5__Metadata_Sync.sql', {
+      transpiler: noTranspiler,
+      schema: 'sales-west',
+      includeHeader: true,
+    });
+    expect(hyphenRes.pgSQL).toContain('CREATE SCHEMA IF NOT EXISTS "sales-west";');
+    expect(hyphenRes.pgSQL).toContain('"sales-west"."Reorder"');
+    expect(hyphenRes.pgSQL).not.toContain('""sales-west""');
+
+    const mixedRes = await ConvertMigration(baseSql, 'V6__Metadata_Sync.sql', {
+      transpiler: noTranspiler,
+      schema: 'AppData',
+      includeHeader: true,
+    });
+    expect(mixedRes.pgSQL).toContain('CREATE SCHEMA IF NOT EXISTS AppData;');
+    expect(mixedRes.pgSQL).toContain('AppData."Reorder"');
+    expect(mixedRes.pgSQL).not.toContain('"AppData"."Reorder"');
+  });
+
+  it('normalizes SchemaName registration literals consistently in inline sync logs (Astra Round 3 M22/M24)', async () => {
+    // M24: Inline sync log folds unquoted AppData -> appdata in Entity SchemaName while keeping quoted ORDER intact
+    const syncInsertAppData = [
+      '-- MJ sync log',
+      "INSERT INTO [${mjSchema}].[Entity] ([ID], [Name], [SchemaName]) VALUES ('11111111-1111-4111-8111-111111111111', N'Items', N'${flyway:defaultSchema}');",
+    ].join('\n');
+    const appDataRes = await ConvertMigration(syncInsertAppData, 'V7__Metadata_Sync.sql', {
+      transpiler: noTranspiler,
+      schema: 'AppData',
+      coreSchema: '__mj',
+      includeHeader: false,
+    });
+    expect(appDataRes.pgSQL).toContain("'appdata'");
+    expect(appDataRes.pgSQL).not.toContain("'AppData'");
+
+    const orderRes = await ConvertMigration(syncInsertAppData, 'V8__Metadata_Sync.sql', {
+      transpiler: noTranspiler,
+      schema: 'ORDER',
+      coreSchema: '__mj',
+      includeHeader: false,
+    });
+    expect(orderRes.pgSQL).toContain("'ORDER'");
+
+    // M22: OpenApp sync log with schema='app' & preserveSchemaPlaceholder=true must NOT coerce app.Entity.AllowCreateAPI
+    const openAppPreserveSql = [
+      '-- MJ sync log',
+      'INSERT INTO [${flyway:defaultSchema}].[Entity] ([AllowCreateAPI]) VALUES (1);',
+    ].join('\n');
+    const preserveRes = await ConvertMigration(openAppPreserveSql, 'V9__Metadata_Sync.sql', {
+      transpiler: noTranspiler,
+      schema: 'app',
+      coreSchema: '__mj',
+      preserveSchemaPlaceholder: true,
+      includeHeader: false,
+    });
+    expect(preserveRes.pgSQL).toContain('VALUES (1)');
+    expect(preserveRes.pgSQL).not.toContain('VALUES (TRUE)');
+  });
 });

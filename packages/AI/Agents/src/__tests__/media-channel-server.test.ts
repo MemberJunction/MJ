@@ -20,6 +20,7 @@ vi.mock('../realtime/agent-media-library', () => ({
 
 import { BaseRealtimeChannelServer } from '@memberjunction/ai';
 import { MJGlobal } from '@memberjunction/global';
+import * as core from '@memberjunction/core';
 import type { IMetadataProvider, UserInfo } from '@memberjunction/core';
 import { MediaChannelServer, LoadMediaChannelServer } from '../realtime/media-channel-server';
 
@@ -142,5 +143,32 @@ describe('MediaChannelServer.OnSessionStarted — media-kit override', () => {
 
         expect(buildNoteMock).toHaveBeenCalledTimes(1);
         expect(sendContextNote).not.toHaveBeenCalled();
+    });
+
+    it('logs a clear diagnostic warning when a [media-library] note is built but SendContextNote is missing on the context', async () => {
+        const warnSpy = vi.spyOn(core, 'LogWarning').mockImplementation(() => undefined);
+        try {
+            buildNoteMock.mockResolvedValue('[media-library] 1. "Product Demo" (video) fileId: f-1');
+            const plugin = new MediaChannelServer();
+            plugin.Initialize({
+                AgentSessionID: 'session-no-sink',
+                AgentID: 'agent-media-1',
+                UserID: 'user-1',
+                ConversationID: null,
+                AgentSessionConfig: null,
+                // Deliberately omit SendContextNote to verify silent drops cannot go unnoticed.
+            });
+            plugin.SetSessionDataContext(USER, PROVIDER);
+
+            await expect(plugin.OnSessionStarted()).resolves.toBeUndefined();
+
+            expect(warnSpy).toHaveBeenCalledTimes(1);
+            const message = String(warnSpy.mock.calls[0]?.[0] ?? '');
+            expect(message).toContain('[MediaChannelServer]');
+            expect(message).toContain('session-no-sink');
+            expect(message).toContain('SendContextNote');
+        } finally {
+            warnSpy.mockRestore();
+        }
     });
 });
