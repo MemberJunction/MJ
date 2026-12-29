@@ -13,3 +13,20 @@ export * from './layout.js';
 export * from './viewport.js';
 export * from './history.js';
 export * from './export.js';
+export {
+    ParseDiagramJson,
+    CheckDiagramColor,
+    CompareDiagramOrder,
+    DiagramPaintComparator,
+    EditableDiagramLayers,
+    NormalizeDiagramDocument,
+    DiagramWireSnapshot,
+    OrderedDiagramSnapshot,
+    SerializeDiagramJson,
+} from './model-validation.js';
+export * from './operations.js';
+export * from './materialize.js';
+export * from './theme.js';
+export * from './scene-geometry.js';
+export * from './scene.js';
+export * from './scene-svg.js';

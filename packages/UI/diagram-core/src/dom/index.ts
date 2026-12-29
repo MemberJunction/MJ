@@ -6,9 +6,12 @@
  */
 
 export * from './dom-helpers.js';
+export * from './rich-stencils.js';
 export * from './stencil-renderer.js';
 export * from './edge-layer-renderer.js';
 export * from './minimap-renderer.js';
 export * from './toolbar-palette-renderer.js';
 export * from './interaction-manager.js';
 export * from './diagram-canvas-controller.js';
+export * from './diagram-png.js';
+export * from './diagram-worker-client.js';

@@ -12,10 +12,16 @@ import { DiagramDocumentStore } from '../history.js';
 import { CanonicalDiagramKey, CloneDiagramValue, CreateDiagramId, DiagramIdMap, DiagramIdSet, DiagramIdsEqual } from '../ids.js';
 import {
     AlignDiagramNodes,
-    AutoLayoutDiagramDocument,
     DistributeDiagramNodes,
     EstimateDiagramEdgeLabelSize,
 } from '../layout.js';
+import { EditableDiagramLayers } from '../model-validation.js';
+import {
+    ComputeDiagramOperationCandidate,
+    ComputeDiagramRevision,
+    type DiagramOperation,
+    type DiagramOperationResult,
+} from '../operations.js';
 import {
     BuildDiagramObstacleRects,
     ComputeDiagramRoutes,
@@ -45,19 +51,21 @@ import {
     DiagramElementActivatedEventArgs,
     DiagramViewportChangedEventArgs,
     type DiagramAlignment,
+    type DiagramAnnotation,
     type DiagramDistributionAxis,
     type DiagramDocument,
     type DiagramEdge,
     type DiagramEdgeRouting,
     type DiagramGroup,
     type DiagramGroupMoveDelta,
+    type DiagramLayer,
     type DiagramLayoutDirection,
     type DiagramNode,
     type DiagramNodeMoveDelta,
+    type DiagramPage,
     type DiagramPoint,
     type DiagramRect,
     type DiagramSelection,
-    type DiagramShapeKind,
     type DiagramSide,
     type DiagramSnapGuide,
     type DiagramViewport,
@@ -75,10 +83,12 @@ import { CreateHtmlElement, CreateSvgElement, CreateUniqueDomPrefix } from './do
 import { RenderDiagramEdges } from './edge-layer-renderer.js';
 import { DiagramInteractionManager } from './interaction-manager.js';
 import { MinimapClientPointToCanvasCenter, RenderDiagramMinimap, type DiagramMinimapTransform } from './minimap-renderer.js';
+import { RenderDiagramAnnotations, type DiagramCardSlotRenderer } from './rich-stencils.js';
 import { RenderDiagramGroups, RenderDiagramNodes, type DiagramNodeCustomRenderer } from './stencil-renderer.js';
 import {
     DEFAULT_DIAGRAM_STENCILS,
     GetDiagramStencilKey,
+    RenderDiagramPageTabs,
     RenderDiagramPalette,
     RenderDiagramStatusBar,
     RenderDiagramToolbar,
@@ -120,11 +130,21 @@ export interface DiagramCanvasEventMap {
     DocumentChanged: DiagramDocumentChangedEventArgs<MJDiagramCanvasController>;
     ViewportChanged: DiagramViewportChangedEventArgs<MJDiagramCanvasController>;
     ElementActivated: DiagramElementActivatedEventArgs<MJDiagramCanvasController>;
+    AnnotationActivated: { AnnotationID: string; Source: MJDiagramCanvasController };
+    PageChanged: { PageID: string; PreviousPageID: string; Source: MJDiagramCanvasController };
+    OperationsRequested: {
+        Operations: readonly DiagramOperation[];
+        ProposedDocument: DiagramDocument;
+        Reason: string;
+        Source: MJDiagramCanvasController;
+    };
 }
 
 /** Configuration options for mounting `MJDiagramCanvasController`. */
 export interface DiagramCanvasOptions {
     Document: DiagramDocument;
+    /** Optional initial active page ID for multi-page documents (defaults to first page in order). */
+    ActivePageID?: string;
     /** When true, host owns document persistence; mutations emit proposed events without mutating internal state. */
     Controlled?: boolean;
     ReadOnly?: boolean;
@@ -133,6 +153,8 @@ export interface DiagramCanvasOptions {
     ShowMinimap?: boolean;
     ShowGrid?: boolean;
     ShowStatusBar?: boolean;
+    /** Show bottom page navigation tabs (defaults to automatic when document has multiple pages). */
+    ShowPageTabs?: boolean;
     GridSize?: number;
     RoutingStyle?: DiagramEdgeRouting;
     LayoutDirection?: DiagramLayoutDirection;
@@ -140,6 +162,7 @@ export interface DiagramCanvasOptions {
     AriaLabel?: string;
     Stencils?: readonly DiagramStencilDefinition[];
     RenderCustomNode?: DiagramNodeCustomRenderer;
+    RenderCardSlot?: DiagramCardSlotRenderer;
 }
 
 type EventListenerMap = { [K in keyof DiagramCanvasEventMap]: Set<(args: DiagramCanvasEventMap[K]) => void> };
@@ -178,6 +201,9 @@ export class MJDiagramCanvasController {
         DocumentChanged: new Set(),
         ViewportChanged: new Set(),
         ElementActivated: new Set(),
+        AnnotationActivated: new Set(),
+        PageChanged: new Set(),
+        OperationsRequested: new Set(),
     };
 
     private hostOverrides: ExplicitHostOverrides;
@@ -198,10 +224,13 @@ export class MJDiagramCanvasController {
             | 'AriaLabel'
         >
     > & {
+        ShowPageTabs?: boolean;
         Stencils: readonly DiagramStencilDefinition[];
         RenderCustomNode?: DiagramNodeCustomRenderer;
+        RenderCardSlot?: DiagramCardSlotRenderer;
     };
 
+    private activePageID: string;
     private viewport: DiagramViewport = { X: 0, Y: 0, Scale: 1 };
     private panMode = false;
     private previewPathD: string | null = null;
@@ -235,8 +264,10 @@ export class MJDiagramCanvasController {
     private readonly edgesSvgEl: SVGSVGElement;
     private readonly edgeLabelsEl: HTMLElement;
     private readonly nodesLayerEl: HTMLElement;
+    private readonly annotationsLayerEl: HTMLElement;
     private readonly marqueeEl: HTMLElement;
     private readonly minimapEl: HTMLElement;
+    private readonly pageTabsEl: HTMLElement;
     private readonly statusBarEl: HTMLElement;
     private readonly liveRegionEl: HTMLElement;
     private interactions: DiagramInteractionManager | null = null;
@@ -260,6 +291,7 @@ export class MJDiagramCanvasController {
             ShowMinimap: options.ShowMinimap ?? true,
             ShowGrid: options.ShowGrid ?? true,
             ShowStatusBar: options.ShowStatusBar ?? true,
+            ShowPageTabs: options.ShowPageTabs,
             GridSize: this.resolveGridSize(options.Document),
             RoutingStyle: this.resolveRoutingStyle(options.Document),
             LayoutDirection: this.resolveLayoutDirection(options.Document),
@@ -267,7 +299,9 @@ export class MJDiagramCanvasController {
             AriaLabel: this.resolveAriaLabel(options.Document),
             Stencils: options.Stencils ?? DEFAULT_DIAGRAM_STENCILS,
             RenderCustomNode: options.RenderCustomNode,
+            RenderCardSlot: options.RenderCardSlot,
         };
+        this.activePageID = this.resolveValidPageID(options.ActivePageID);
 
         this.rootEl = CreateHtmlElement(this.ownerDoc, 'div', 'mj-diagram-root');
         this.rootEl.setAttribute('data-mj-ui-layer', 'L1');
@@ -289,18 +323,20 @@ export class MJDiagramCanvasController {
         this.edgesSvgEl = CreateSvgElement(this.ownerDoc, 'svg', { class: 'mj-diagram-edges-svg' });
         this.edgeLabelsEl = CreateHtmlElement(this.ownerDoc, 'div', 'mj-diagram-edge-labels');
         this.nodesLayerEl = CreateHtmlElement(this.ownerDoc, 'div', 'mj-diagram-nodes-layer');
+        this.annotationsLayerEl = CreateHtmlElement(this.ownerDoc, 'div', 'mj-diagram-annotations-layer');
         this.marqueeEl = CreateHtmlElement(this.ownerDoc, 'div', 'mj-diagram-marquee');
         this.marqueeEl.hidden = true;
         this.minimapEl = CreateHtmlElement(this.ownerDoc, 'div', 'mj-diagram-minimap');
+        this.pageTabsEl = CreateHtmlElement(this.ownerDoc, 'div', 'mj-diagram-page-tabs');
         this.statusBarEl = CreateHtmlElement(this.ownerDoc, 'div', 'mj-diagram-statusbar');
         this.liveRegionEl = CreateHtmlElement(this.ownerDoc, 'div', 'mj-diagram-sr-only');
         this.liveRegionEl.setAttribute('aria-live', 'polite');
         this.liveRegionEl.setAttribute('aria-atomic', 'true');
 
-        this.worldEl.append(this.groupsLayerEl, this.edgesSvgEl, this.edgeLabelsEl, this.nodesLayerEl);
+        this.worldEl.append(this.groupsLayerEl, this.edgesSvgEl, this.edgeLabelsEl, this.nodesLayerEl, this.annotationsLayerEl);
         this.stageEl.append(this.toolbarEl, this.worldEl, this.marqueeEl, this.minimapEl);
         bodyEl.append(this.paletteEl, this.stageEl);
-        this.rootEl.append(bodyEl, this.statusBarEl, this.liveRegionEl);
+        this.rootEl.append(bodyEl, this.pageTabsEl, this.statusBarEl, this.liveRegionEl);
         this.hostElement.replaceChildren(this.rootEl);
 
         // Exception-safe mount: if initial render throws (e.g. custom node renderer), clean up all listeners/observers
@@ -342,6 +378,149 @@ export class MJDiagramCanvasController {
 
     public get CanRedo(): boolean {
         return this.store.CanRedo;
+    }
+
+    public get ActivePageID(): string {
+        return this.activePageID;
+    }
+
+    public GetPages(): readonly DiagramPage[] {
+        return [...(this.store.Document.Pages ?? [])];
+    }
+
+    public GetActivePageLayers(): readonly DiagramLayer[] {
+        return (this.store.Document.Layers ?? []).filter((l) => DiagramIdsEqual(l.PageID, this.activePageID));
+    }
+
+    /** Switches the active page shown on the canvas, aborting any active gesture and updating routes. */
+    public SetActivePage(pageID: string): boolean {
+        if (this.destroyed) return false;
+        const target = (this.store.Document.Pages ?? []).find((p) => DiagramIdsEqual(p.ID, pageID));
+        if (!target) return false;
+        if (DiagramIdsEqual(target.ID, this.activePageID)) return true;
+        this.abortGestureAndTransaction();
+        const prev = this.activePageID;
+        this.activePageID = target.ID;
+        this.store.ClearSelection();
+        this.routeCache.InvalidateAll();
+        this.syncRouteObstacles();
+        this.Render();
+        this.emit('PageChanged', { PageID: target.ID, PreviousPageID: prev, Source: this });
+        this.announce(`Switched to page ${target.Name}.`);
+        return true;
+    }
+
+    /**
+     * Evaluates and dispatches one or more unified L0 `DiagramOperation` commands.
+     * In `Controlled` mode emits `BeforeDocumentMutation` and `OperationsRequested` without mutating internal state.
+     */
+    public DispatchOperations(
+        operations: readonly DiagramOperation[],
+        reason: string = 'operations',
+    ): DiagramOperationResult {
+        const rev = ComputeDiagramRevision(this.store.Document);
+        if (this.destroyed || this.options.ReadOnly) {
+            return {
+                Success: false,
+                Code: 'permission-denied',
+                Message: this.destroyed ? 'Canvas controller is destroyed' : 'Diagram canvas is read-only',
+                FailedIndex: 0,
+                Revision: rev,
+            };
+        }
+        this.abortGestureAndTransaction();
+        const candidate = ComputeDiagramOperationCandidate(this.store.Document, operations, {
+            ExpectedRevision: rev,
+            CanEdit: true,
+        });
+        if (!candidate.Success) return candidate;
+
+        this.pendingHistoryTransition = null;
+        this.pendingExplicitLayoutDirection = null;
+        const versionBefore = this.documentVersion;
+        const before = new BeforeDiagramDocumentMutationEventArgs(
+            this,
+            reason,
+            CloneDiagramValue(candidate.Document),
+            this.store.Selection,
+        );
+        this.emit('BeforeDocumentMutation', before);
+        if (before.Cancel || this.destroyed || this.options.ReadOnly || this.documentVersion !== versionBefore) {
+            return {
+                Success: false,
+                Code: 'permission-denied',
+                Message: 'Operation was canceled by host listener',
+                FailedIndex: 0,
+                Revision: rev,
+            };
+        }
+        this.emit('OperationsRequested', {
+            Operations: operations,
+            ProposedDocument: CloneDiagramValue(candidate.Document),
+            Reason: reason,
+            Source: this,
+        });
+        if (this.options.Controlled) return candidate;
+
+        this.documentVersion++;
+        const postCommitVersion = this.documentVersion;
+        this.store.ApplyPreparedDocument(candidate.Document, reason);
+        this.activePageID = this.resolveValidPageID(this.activePageID);
+        this.refreshDocumentDerivedSettings();
+        this.routeCache.InvalidateAll();
+        this.syncRouteObstacles();
+        this.Render();
+        if (!this.destroyed && this.documentVersion === postCommitVersion) {
+            this.emitDocumentChanged(reason);
+        }
+        return candidate;
+    }
+
+    /** Toggles the collapsed state of a group/swimlane through the unified operation pipeline. */
+    public ToggleGroupCollapse(groupID: string): boolean {
+        const group = this.store.Document.Groups.find((g) => DiagramIdsEqual(g.ID, groupID));
+        if (!group) return false;
+        const res = this.DispatchOperations(
+            [{ Type: 'update_group', GroupID: group.ID, Changes: { Collapsed: !group.Collapsed } }],
+            'toggle-group-collapse',
+        );
+        return res.Success;
+    }
+
+    /** Toggles a layer's visibility through the unified operation pipeline. */
+    public SetLayerVisibility(layerID: string, visible: boolean): DiagramOperationResult {
+        const layer = (this.store.Document.Layers ?? []).find((l) => DiagramIdsEqual(l.ID, layerID));
+        if (!layer) {
+            return {
+                Success: false,
+                Code: 'not-found',
+                Message: `Layer "${layerID}" not found`,
+                FailedIndex: 0,
+                Revision: ComputeDiagramRevision(this.store.Document),
+            };
+        }
+        return this.DispatchOperations(
+            [{ Type: 'upsert_layer', Layer: { ...layer, Visible: visible } }],
+            'set-layer-visibility',
+        );
+    }
+
+    /** Toggles a layer's lock state through the unified operation pipeline. */
+    public SetLayerLocked(layerID: string, locked: boolean): DiagramOperationResult {
+        const layer = (this.store.Document.Layers ?? []).find((l) => DiagramIdsEqual(l.ID, layerID));
+        if (!layer) {
+            return {
+                Success: false,
+                Code: 'not-found',
+                Message: `Layer "${layerID}" not found`,
+                FailedIndex: 0,
+                Revision: ComputeDiagramRevision(this.store.Document),
+            };
+        }
+        return this.DispatchOperations(
+            [{ Type: 'upsert_layer', Layer: { ...layer, Locked: locked } }],
+            'set-layer-locked',
+        );
     }
 
     /** Subscribes to a typed lifecycle event and returns an unsubscribe function. */
@@ -423,6 +602,9 @@ export class MJDiagramCanvasController {
         if (!sameDocument) {
             // Switching to a different diagram ID tears down cached DOM nodes/edges so no stateful inputs carry across documents
             this.clearRenderedWorldLayers();
+            this.activePageID = this.resolveValidPageID(undefined);
+        } else {
+            this.activePageID = this.resolveValidPageID(this.activePageID);
         }
 
         this.refreshDocumentDerivedSettings();
@@ -461,14 +643,19 @@ export class MJDiagramCanvasController {
             ShowMinimap: partial.ShowMinimap ?? this.options.ShowMinimap,
             ShowGrid: partial.ShowGrid ?? this.options.ShowGrid,
             ShowStatusBar: partial.ShowStatusBar ?? this.options.ShowStatusBar,
+            ShowPageTabs: 'ShowPageTabs' in partial ? partial.ShowPageTabs : this.options.ShowPageTabs,
             AutoFitOnMount: partial.AutoFitOnMount ?? this.options.AutoFitOnMount,
             Stencils: partial.Stencils ?? this.options.Stencils,
             RenderCustomNode: 'RenderCustomNode' in partial ? partial.RenderCustomNode : this.options.RenderCustomNode,
+            RenderCardSlot: 'RenderCardSlot' in partial ? partial.RenderCardSlot : this.options.RenderCardSlot,
             GridSize: 'GridSize' in partial ? this.resolveGridSize(doc) : this.options.GridSize,
             RoutingStyle: 'RoutingStyle' in partial ? this.resolveRoutingStyle(doc) : this.options.RoutingStyle,
             LayoutDirection: 'LayoutDirection' in partial ? this.resolveLayoutDirection(doc) : this.options.LayoutDirection,
             AriaLabel: 'AriaLabel' in partial ? this.resolveAriaLabel(doc) : this.options.AriaLabel,
         };
+        if (partial.ActivePageID !== undefined) {
+            this.activePageID = this.resolveValidPageID(partial.ActivePageID);
+        }
         this.syncAriaLabels();
         if (this.options.RoutingStyle !== prevRouting) {
             this.routeCache.InvalidateAll();
@@ -502,10 +689,16 @@ export class MJDiagramCanvasController {
     public FitToView(emitEvent: boolean = true): void {
         if (this.destroyed) return;
         const { Width: vw, Height: vh } = this.getStageSize();
-        const doc = this.store.Document;
+        const doc = this.getVisiblePageDocument(this.store.Document);
         const routes = this.computeCachedRoutes(doc);
         const contentBounds = ComputeDocumentBounds(doc, {
             ExtraBounds: [...routes.Values()].map((r) => r.Bounds),
+            ExtraRects: (doc.Annotations ?? []).map((a) => ({
+                X: a.Position.X,
+                Y: a.Position.Y,
+                Width: a.Size.Width,
+                Height: a.Size.Height,
+            })),
         });
         if (contentBounds) {
             const fitted = ComputeFitViewport(
@@ -543,6 +736,7 @@ export class MJDiagramCanvasController {
             NodeIDs: [...(next.NodeIDs ?? [])],
             EdgeIDs: [...(next.EdgeIDs ?? [])],
             GroupIDs: [...(next.GroupIDs ?? [])],
+            ...(next.AnnotationIDs ? { AnnotationIDs: [...next.AnnotationIDs] } : {}),
         };
         const prev = this.store.Selection;
         const versionBefore = this.documentVersion;
@@ -567,7 +761,7 @@ export class MJDiagramCanvasController {
         this.pendingExplicitLayoutDirection = null;
         const dir = direction ?? this.options.LayoutDirection;
         const versionBefore = this.documentVersion;
-        const proposed = AutoLayoutDiagramDocument(this.store.Document, { Direction: dir });
+        const proposed = this.store.PreviewAutoLayout({ Direction: dir });
         const before = new BeforeDiagramDocumentMutationEventArgs(this, 'auto-layout', proposed, this.store.Selection);
         const explicitTransition: {
             Direction: DiagramLayoutDirection;
@@ -634,7 +828,10 @@ export class MJDiagramCanvasController {
         if (this.destroyed || this.options.ReadOnly) return;
         this.abortGestureAndTransaction();
         const selSet = new DiagramIdSet(this.store.Selection.NodeIDs);
-        const selectedNodes = this.store.Document.Nodes.filter((n) => selSet.Has(n.ID));
+        const editable = EditableDiagramLayers(this.store.Document);
+        const selectedNodes = this.store.Document.Nodes.filter(
+            (n) => selSet.Has(n.ID) && DiagramIdsEqual(n.PageID, this.activePageID) && editable.Has(n.LayerID),
+        );
         const movedMap = AlignDiagramNodes(selectedNodes, alignment);
         if (movedMap.size === 0) return;
 
@@ -682,7 +879,10 @@ export class MJDiagramCanvasController {
         if (this.destroyed || this.options.ReadOnly) return;
         this.abortGestureAndTransaction();
         const selSet = new DiagramIdSet(this.store.Selection.NodeIDs);
-        const selectedNodes = this.store.Document.Nodes.filter((n) => selSet.Has(n.ID));
+        const editable = EditableDiagramLayers(this.store.Document);
+        const selectedNodes = this.store.Document.Nodes.filter(
+            (n) => selSet.Has(n.ID) && DiagramIdsEqual(n.PageID, this.activePageID) && editable.Has(n.LayerID),
+        );
         const movedMap = DistributeDiagramNodes(selectedNodes, axis);
         if (movedMap.size === 0) return;
 
@@ -826,7 +1026,14 @@ export class MJDiagramCanvasController {
         if (this.destroyed || this.options.ReadOnly) return false;
         this.abortGestureAndTransaction();
         const sel = this.store.Selection;
-        if (sel.NodeIDs.length === 0 && sel.EdgeIDs.length === 0 && sel.GroupIDs.length === 0) return false;
+        if (
+            sel.NodeIDs.length === 0 &&
+            sel.EdgeIDs.length === 0 &&
+            sel.GroupIDs.length === 0 &&
+            (sel.AnnotationIDs?.length ?? 0) === 0
+        ) {
+            return false;
+        }
 
         this.pendingHistoryTransition = null;
         this.pendingExplicitLayoutDirection = null;
@@ -882,32 +1089,44 @@ export class MJDiagramCanvasController {
     public Render(): void {
         if (this.destroyed) return;
         const doc = this.store.Document;
+        const visibleDoc = this.getVisiblePageDocument(doc);
+        const lockedLayers = this.getLockedLayerIDs(doc);
         const sel = this.store.Selection;
         const selectedNodes = new DiagramIdSet(sel.NodeIDs);
         const selectedEdges = new DiagramIdSet(sel.EdgeIDs);
         const selectedGroups = new DiagramIdSet(sel.GroupIDs);
+        const selectedAnnotations = new DiagramIdSet(sel.AnnotationIDs ?? []);
 
         this.applyViewportTransform();
         this.stageEl.classList.toggle('mj-diagram-stage--grid', this.options.ShowGrid);
         this.stageEl.classList.toggle('mj-diagram-stage--pan', this.panMode);
 
-        RenderDiagramGroups(this.ownerDoc, this.groupsLayerEl, doc.Groups, {
+        RenderDiagramGroups(this.ownerDoc, this.groupsLayerEl, visibleDoc.Groups, {
             SelectedNodeIDs: selectedNodes,
             SelectedGroupIDs: selectedGroups,
+            LockedLayerIDs: lockedLayers,
             ReadOnly: this.options.ReadOnly,
             LayoutDirection: this.options.LayoutDirection,
         });
-        RenderDiagramNodes(this.ownerDoc, this.nodesLayerEl, doc.Nodes, {
+        RenderDiagramNodes(this.ownerDoc, this.nodesLayerEl, visibleDoc.Nodes, {
             SelectedNodeIDs: selectedNodes,
             SelectedGroupIDs: selectedGroups,
+            LockedLayerIDs: lockedLayers,
             ConnectSourceNodeID: this.keyboardConnectSourceID,
             ReadOnly: this.options.ReadOnly,
             LayoutDirection: this.options.LayoutDirection,
             RenderCustomNode: this.options.RenderCustomNode,
+            RenderCardSlot: this.options.RenderCardSlot,
+        });
+        RenderDiagramAnnotations(this.ownerDoc, this.annotationsLayerEl, visibleDoc.Annotations ?? [], {
+            SelectedAnnotationIDs: selectedAnnotations,
+            LockedLayerIDs: lockedLayers,
+            ReadOnly: this.options.ReadOnly,
+            RenderCardSlot: this.options.RenderCardSlot,
         });
 
-        const routes = this.computeCachedRoutes(doc);
-        RenderDiagramEdges(this.ownerDoc, this.edgesSvgEl, this.edgeLabelsEl, doc.Edges, routes, {
+        const routes = this.computeCachedRoutes(visibleDoc);
+        RenderDiagramEdges(this.ownerDoc, this.edgesSvgEl, this.edgeLabelsEl, visibleDoc.Edges, routes, {
             MarkerPrefix: this.markerPrefix,
             SelectedEdgeIDs: selectedEdges,
             PreviewPathD: this.previewPathD,
@@ -939,9 +1158,11 @@ export class MJDiagramCanvasController {
     private createInteractionManager(): DiagramInteractionManager {
         return new DiagramInteractionManager(this.stageEl, this.rootEl, {
             GetDocument: () => this.store.Document,
+            GetVisibleDocument: () => this.getVisiblePageDocument(this.store.Document),
             GetSelection: () => this.store.Selection,
             GetViewport: () => this.viewport,
             IsReadOnly: () => this.options.ReadOnly,
+            IsElementLocked: (kind, id) => this.isElementOnLockedLayer(kind, id),
             IsPanMode: () => this.panMode,
             GetGridSize: () => this.options.GridSize,
             GetShowGrid: () => this.options.ShowGrid,
@@ -950,7 +1171,38 @@ export class MJDiagramCanvasController {
             SetViewport: (vp) => this.SetViewport(vp, true),
             RequestSelect: (next) => this.Select(next),
             OnElementActivated: (kind, id) => {
+                if (kind === 'node') {
+                    const node = this.store.Document.Nodes.find((n) => DiagramIdsEqual(n.ID, id));
+                    if (node?.Kind === 'page-reference' && node.TargetPageID) {
+                        this.SetActivePage(node.TargetPageID);
+                    }
+                }
                 this.emit('ElementActivated', new DiagramElementActivatedEventArgs(this, kind, id));
+            },
+            OnAnnotationActivated: (annotationID) => {
+                this.emit('AnnotationActivated', { AnnotationID: annotationID, Source: this });
+            },
+            OnToggleGroupCollapse: (groupID) => {
+                this.ToggleGroupCollapse(groupID);
+            },
+            OnLiveAnnotationDrag: (positions) => {
+                for (const child of Array.from(this.annotationsLayerEl.children)) {
+                    const el = child as HTMLElement;
+                    const id = el.dataset['annotationId'];
+                    const pt = id ? positions.get(id) : undefined;
+                    if (pt) {
+                        el.style.left = `${Math.round(pt.X)}px`;
+                        el.style.top = `${Math.round(pt.Y)}px`;
+                    }
+                }
+            },
+            OnCommitAnnotationDrag: (moves) => {
+                const posMap: Record<string, DiagramPoint> = {};
+                for (const m of moves) posMap[m.AnnotationID] = { X: Math.round(m.To.X), Y: Math.round(m.To.Y) };
+                if (this.store.HasActiveTransaction) {
+                    this.store.CancelTransaction();
+                }
+                this.DispatchOperations([{ Type: 'move_elements', AnnotationPositions: posMap }], 'move-annotations');
             },
             OnBeginNodeDrag: () => {
                 this.store.BeginTransaction();
@@ -1144,12 +1396,18 @@ export class MJDiagramCanvasController {
             OnRequestPaste: () => {
                 this.pasteClipboard();
             },
+            OnRequestDuplicate: () => {
+                const copied = this.store.CopySelection();
+                if (copied) this.pasteClipboard();
+            },
             OnRequestSelectAll: () => {
-                const doc = this.store.Document;
+                const doc = this.getVisiblePageDocument(this.store.Document);
+                const editable = EditableDiagramLayers(this.store.Document);
                 const accepted = this.Select({
-                    NodeIDs: doc.Nodes.map((n) => n.ID),
-                    EdgeIDs: doc.Edges.map((e) => e.ID),
-                    GroupIDs: doc.Groups.map((g) => g.ID),
+                    NodeIDs: doc.Nodes.filter((n) => editable.Has(n.LayerID)).map((n) => n.ID),
+                    EdgeIDs: doc.Edges.filter((e) => editable.Has(e.LayerID)).map((e) => e.ID),
+                    GroupIDs: doc.Groups.filter((g) => editable.Has(g.LayerID)).map((g) => g.ID),
+                    AnnotationIDs: (doc.Annotations ?? []).filter((a) => editable.Has(a.LayerID)).map((a) => a.ID),
                 });
                 if (accepted) {
                     this.announce(`Selected all ${this.store.Selection.NodeIDs.length} shapes.`);
@@ -1167,7 +1425,9 @@ export class MJDiagramCanvasController {
     }
 
     private clearRenderedWorldLayers(): void {
+        this.groupsLayerEl.replaceChildren();
         this.nodesLayerEl.replaceChildren();
+        this.annotationsLayerEl.replaceChildren();
         this.edgesSvgEl.replaceChildren();
         this.edgeLabelsEl.replaceChildren();
     }
@@ -1256,8 +1516,12 @@ export class MJDiagramCanvasController {
             { OppositeRect: srcRect },
         );
 
+        const targetLayer = this.findEditableLayerForActivePage();
+        if (!targetLayer) return;
         const edge: DiagramEdge = {
             ID: CreateDiagramId('edge'),
+            PageID: this.activePageID,
+            LayerID: targetLayer.ID,
             SourceNodeID: srcNode.ID,
             SourcePortID: validation.SourcePort?.ID ?? srcPortID,
             SourceSide: srcNode.Ports.length > 0 ? undefined : resolvedSrc.Side,
@@ -1292,9 +1556,13 @@ export class MJDiagramCanvasController {
         this.pendingHistoryTransition = null;
         this.pendingExplicitLayoutDirection = null;
         const pos = explicitCanvasPos ?? this.nextClickPlacementPoint(stencil.DefaultSize.Width, stencil.DefaultSize.Height);
+        const targetLayer = this.findEditableLayerForActivePage();
+        if (!targetLayer) return;
         if (stencil.Kind === 'swimlane' || stencil.Kind === 'group') {
             const group: DiagramGroup = {
                 ID: CreateDiagramId('group'),
+                PageID: this.activePageID,
+                LayerID: targetLayer.ID,
                 Kind: stencil.Kind === 'swimlane' ? 'swimlane' : 'group',
                 Label: stencil.DefaultLabel,
                 Position: pos,
@@ -1326,6 +1594,8 @@ export class MJDiagramCanvasController {
         const outputSide: DiagramSide = this.options.LayoutDirection === 'horizontal' ? 'right' : 'bottom';
         const node: DiagramNode = {
             ID: nodeID,
+            PageID: this.activePageID,
+            LayerID: targetLayer.ID,
             Kind: stencil.Kind,
             Label: stencil.DefaultLabel,
             Subtitle: stencil.DefaultSubtitle,
@@ -1415,7 +1685,8 @@ export class MJDiagramCanvasController {
     }
 
     private syncRouteObstacles(): void {
-        this.routeCache.SetObstacles(BuildDiagramObstacleRects(this.store.Document.Nodes));
+        const visibleDoc = this.getVisiblePageDocument(this.store.Document);
+        this.routeCache.SetObstacles(BuildDiagramObstacleRects(visibleDoc.Nodes));
     }
 
     private computeCachedRoutes(doc: DiagramDocument): DiagramIdMap<DiagramRouteResult> {
@@ -1428,7 +1699,7 @@ export class MJDiagramCanvasController {
     }
 
     private renderEdgesOnly(): void {
-        const doc = this.store.Document;
+        const doc = this.getVisiblePageDocument(this.store.Document);
         const routes = this.computeCachedRoutes(doc);
         RenderDiagramEdges(this.ownerDoc, this.edgesSvgEl, this.edgeLabelsEl, doc.Edges, routes, {
             MarkerPrefix: this.markerPrefix,
@@ -1436,6 +1707,80 @@ export class MJDiagramCanvasController {
             PreviewPathD: this.previewPathD,
             SnapGuides: this.snapGuides,
         });
+    }
+
+    private resolveValidPageID(preferred?: string): string {
+        const pages = this.store.Document.Pages ?? [];
+        if (preferred && pages.some((p) => DiagramIdsEqual(p.ID, preferred))) {
+            return pages.find((p) => DiagramIdsEqual(p.ID, preferred))!.ID;
+        }
+        return pages[0]?.ID ?? 'page-1';
+    }
+
+    private findEditableLayerForActivePage(): DiagramLayer | undefined {
+        return (this.store.Document.Layers ?? []).find(
+            (l) => DiagramIdsEqual(l.PageID, this.activePageID) && l.Visible && !l.Locked,
+        );
+    }
+
+    private getLockedLayerIDs(doc: DiagramDocument): DiagramIdSet {
+        return new DiagramIdSet(
+            (doc.Layers ?? [])
+                .filter((l) => DiagramIdsEqual(l.PageID, this.activePageID) && l.Locked)
+                .map((l) => l.ID),
+        );
+    }
+
+    private isElementOnLockedLayer(kind: 'node' | 'group' | 'annotation', id: string): boolean {
+        const doc = this.store.Document;
+        const lockedLayers = this.getLockedLayerIDs(doc);
+        if (kind === 'node') {
+            const node = doc.Nodes.find((n) => DiagramIdsEqual(n.ID, id));
+            return Boolean(node && lockedLayers.Has(node.LayerID));
+        }
+        if (kind === 'group') {
+            const group = doc.Groups.find((g) => DiagramIdsEqual(g.ID, id));
+            return Boolean(group && lockedLayers.Has(group.LayerID));
+        }
+        const ann = (doc.Annotations ?? []).find((a) => DiagramIdsEqual(a.ID, id));
+        return Boolean(ann && lockedLayers.Has(ann.LayerID));
+    }
+
+    private getVisiblePageDocument(doc: DiagramDocument): DiagramDocument {
+        const visibleLayers = new DiagramIdSet(
+            (doc.Layers ?? [])
+                .filter((l) => DiagramIdsEqual(l.PageID, this.activePageID) && l.Visible)
+                .map((l) => l.ID),
+        );
+        const onVisibleLayer = (item: { PageID?: string; LayerID?: string }): boolean =>
+            (!item.PageID || DiagramIdsEqual(item.PageID, this.activePageID)) &&
+            (!item.LayerID || visibleLayers.Has(item.LayerID));
+
+        const layerGroups = doc.Groups.filter(onVisibleLayer);
+        const groupById = new DiagramIdMap<DiagramGroup>();
+        for (const g of layerGroups) groupById.Set(g.ID, g);
+
+        const hasCollapsedAncestor = (parentID?: string | null): boolean => {
+            let cur = parentID;
+            const seen = new DiagramIdSet();
+            while (cur && !seen.Has(cur)) {
+                seen.Add(cur);
+                const parent = groupById.Get(cur);
+                if (!parent) return false;
+                if (parent.Collapsed) return true;
+                cur = parent.ParentGroupID;
+            }
+            return false;
+        };
+
+        const groups = layerGroups.filter((g) => !hasCollapsedAncestor(g.ParentGroupID));
+        const nodes = doc.Nodes.filter((n) => onVisibleLayer(n) && !hasCollapsedAncestor(n.GroupID));
+        const visibleNodeIDs = new DiagramIdSet(nodes.map((n) => n.ID));
+        const edges = doc.Edges.filter(
+            (e) => onVisibleLayer(e) && visibleNodeIDs.Has(e.SourceNodeID) && visibleNodeIDs.Has(e.TargetNodeID),
+        );
+        const annotations: DiagramAnnotation[] = (doc.Annotations ?? []).filter(onVisibleLayer);
+        return { ...doc, Groups: groups, Nodes: nodes, Edges: edges, Annotations: annotations };
     }
 
     private renderMarquee(): void {
@@ -1504,13 +1849,23 @@ export class MJDiagramCanvasController {
             RenderDiagramPalette(this.ownerDoc, this.paletteEl, this.options.Stencils, (s) => this.addNodeFromStencil(s));
         }
 
+        const pages = doc.Pages ?? [];
+        const showPageTabs = this.options.ShowPageTabs ?? pages.length > 1;
+        this.pageTabsEl.hidden = !showPageTabs;
+        if (showPageTabs) {
+            RenderDiagramPageTabs(this.ownerDoc, this.pageTabsEl, pages, this.activePageID, (pageID) => {
+                this.SetActivePage(pageID);
+            });
+        }
+
+        const visibleDoc = this.getVisiblePageDocument(doc);
         this.minimapEl.hidden = !this.options.ShowMinimap;
         if (this.options.ShowMinimap) {
             const { Width: vw, Height: vh } = this.getStageSize();
             this.minimapTransform = RenderDiagramMinimap(
                 this.ownerDoc,
                 this.minimapEl,
-                doc,
+                visibleDoc,
                 new DiagramIdSet(sel.NodeIDs),
                 this.viewport,
                 vw,
@@ -1521,10 +1876,10 @@ export class MJDiagramCanvasController {
         this.statusBarEl.hidden = !this.options.ShowStatusBar;
         if (this.options.ShowStatusBar) {
             RenderDiagramStatusBar(this.ownerDoc, this.statusBarEl, {
-                NodeCount: doc.Nodes.length,
-                EdgeCount: doc.Edges.length,
-                GroupCount: doc.Groups.length,
-                SelectedCount: sel.NodeIDs.length + sel.EdgeIDs.length + sel.GroupIDs.length,
+                NodeCount: visibleDoc.Nodes.length,
+                EdgeCount: visibleDoc.Edges.length,
+                GroupCount: visibleDoc.Groups.length,
+                SelectedCount: sel.NodeIDs.length + sel.EdgeIDs.length + sel.GroupIDs.length + (sel.AnnotationIDs?.length ?? 0),
                 ZoomPercent: zoomPct,
                 RoutingStyle: this.options.RoutingStyle,
                 HintText: this.keyboardConnectSourceID ? 'Connect mode: click or focus target & press Enter' : null,
