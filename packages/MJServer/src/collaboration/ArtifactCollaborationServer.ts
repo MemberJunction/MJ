@@ -79,6 +79,8 @@ import {
     ParseMediaProjectContent,
     SerializeMediaProjectFromYDoc,
     ValidateMediaYDocState,
+    HasStructuredDiagram,
+    ValidateDiagramCrdt,
     WriteMediaProjectToYDocDetailed,
     type MediaSuggestionEntry,
     type RejectedMediaSuggestion
@@ -547,6 +549,8 @@ export interface CollaborationRoom {
     AllowsLegacyVideo?: boolean;
     /** Server-owned active CRDT mode flag: true when storing structured Media keyed Y.Maps. */
     IsMedia?: boolean;
+    /** True when this room backs a structured Diagram artifact (`application/vnd.mj.diagram+json`). */
+    IsDiagram?: boolean;
     /** Shared Yjs document. Workflows and Media productions use keyed maps exclusively. */
     Doc: Y.Doc;
     /** Shared Yjs Awareness state for connected cursors, selections, and user presence badges. */
@@ -7426,6 +7430,7 @@ export class ArtifactCollaborationServer extends BaseSingleton<ArtifactCollabora
                     room.IsMediaArtifactType = IsMediaArtifactTypeName(artifactTypeName);
                     room.AllowsLegacyVideo = allowsLegacyVideoType(artifactTypeName);
                     room.IsMedia = room.IsMediaArtifactType;
+                    room.IsDiagram = artifactTypeName.toLowerCase() === 'diagram' || artifactTypeName.toLowerCase() === 'erd';
                 }
                 room.ArtifactOwnerUserID = artRow.UserID ?? null;
                 room.DelegateEntityID = artRow.DelegateEntityID ?? null;
@@ -7439,6 +7444,9 @@ export class ArtifactCollaborationServer extends BaseSingleton<ArtifactCollabora
             if (room.IsMediaArtifactType === undefined) {
                 room.IsMediaArtifactType = ParseMediaProjectContent(versionTargetText) !== null;
                 room.IsMedia = room.IsMediaArtifactType;
+            }
+            if (room.IsDiagram === undefined) {
+                room.IsDiagram = isDiagramJsonText(versionTargetText);
             }
 
             const sharedState = ArtifactCollaborationServer.getSharedCollabState();
@@ -8394,6 +8402,18 @@ export class ArtifactCollaborationServer extends BaseSingleton<ArtifactCollabora
                     EvaluateMediaYDocRecovery(room.Doc, probeDoc).IsRecovery;
                 if (!allowRecovery) {
                     return { Allowed: false, Reason: mediaValidation.Reason ?? 'Write rejected: invalid Media state.' };
+                }
+            }
+            if (HasStructuredDiagram(probeDoc)) {
+                if (room.IsDiagram !== true) {
+                    return { Allowed: false, Reason: 'Write rejected: Diagram CRDT maps are not allowed in non-Diagram rooms.' };
+                }
+                const diagramCheck = ValidateDiagramCrdt(probeDoc);
+                if (!diagramCheck.Valid) {
+                    return {
+                        Allowed: false,
+                        Reason: `Write rejected: invalid Diagram CRDT state (${diagramCheck.Errors[0] ?? 'schema validation failed'}).`
+                    };
                 }
             }
             const lockResult = this.validateContentMutationAgainstLocks(
@@ -12173,3 +12193,19 @@ export class ArtifactCollaborationServer extends BaseSingleton<ArtifactCollabora
 RegisterWorkingStateContentDeserializer((raw) =>
     ArtifactCollaborationServer.Instance.DeserializeWorkingStateBytesToContent(raw)
 );
+
+function isDiagramJsonText(text: string): boolean {
+    if (!text || text.trim().length === 0) return false;
+    try {
+        const parsed = JSON.parse(text) as Record<string, unknown>;
+        return (
+            typeof parsed === 'object' &&
+            parsed !== null &&
+            (parsed['SchemaVersion'] === 1 || parsed['SchemaVersion'] === 2) &&
+            Array.isArray(parsed['Nodes']) &&
+            Array.isArray(parsed['Edges'])
+        );
+    } catch {
+        return false;
+    }
+}

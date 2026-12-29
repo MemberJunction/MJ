@@ -43,6 +43,8 @@ import {
     DocumentBlockSourceFingerprint,
     type DocumentExportDataOptions,
     ResolveFrozenSnapshotSigningSecret,
+    ProjectDiagramJsonForFreeze,
+    ValidateFrozenDiagramScenePayload,
     ResolveInlineDocumentArtifactIsolated,
     SpreadsheetEngine as CoreSpreadsheetEngine,
     SerializeDocumentBlock as CoreSerializeDocumentBlock,
@@ -963,6 +965,7 @@ export class ArtifactDocumentBlock extends BaseDocumentBlock {
             ArtifactType: artifactRow.Type || spec.ArtifactType,
             ArtifactName: artifactRow.Name,
             ArtifactVersionNumber: versionRow?.VersionNumber ?? 1,
+            ...(versionRow?.ID ? { ArtifactVersionID: versionRow.ID } : {}),
             CanEditArtifact: perms.CanEdit && !spec.VersionID
         };
     }
@@ -1302,11 +1305,49 @@ export class DocumentLiveBlockEngine extends BaseSingleton<DocumentLiveBlockEngi
         const resolvedEmbedDisplayMode: DocumentEmbedDisplayMode | undefined =
             spec.EmbedDisplayMode ?? (result.Kind === 'EntityView' ? 'snapshot' : undefined);
 
+        const resolvedArtifactType = (result.ArtifactType ?? spec.ArtifactType ?? '').trim();
+        const isProtectedDiagram = spec.Kind === 'Artifact' && resolvedArtifactType.toLowerCase() === 'diagram';
+        let projectedArtifactContent = result.ArtifactContent;
+        let projectedColumns = result.Columns;
+        let projectedRows = result.Rows;
+        let projectedTotalRowCount = result.TotalRowCount;
+        let resolvedVersionId = spec.VersionID ?? result.ArtifactVersionID ?? undefined;
+        let resolvedPageId = spec.PageID ?? undefined;
+
+        if (isProtectedDiagram) {
+            if (!spec.ArtifactID || !resolvedVersionId) {
+                return {
+                    Success: false,
+                    ErrorMessage: 'Cannot freeze Diagram block without verified ArtifactID and persisted VersionID.'
+                };
+            }
+            try {
+                const projected = ProjectDiagramJsonForFreeze(result.ArtifactContent ?? '', {
+                    SourceType: 'Diagram',
+                    SourceArtifactID: spec.ArtifactID,
+                    SourceVersionID: resolvedVersionId,
+                    PageID: resolvedPageId ?? undefined
+                });
+                projectedArtifactContent = JSON.stringify(projected);
+                projectedColumns = [];
+                projectedRows = [];
+                projectedTotalRowCount = 0;
+                resolvedPageId = projected.PageID;
+            } catch (err) {
+                return {
+                    Success: false,
+                    ErrorMessage: err instanceof Error ? err.message : 'Failed to project Diagram for frozen snapshot.'
+                };
+            }
+        }
+
         const resolvedSpecForBinding: DocumentBlockSpec = {
             ...spec,
             ...(resolvedEntityName ? { EntityName: resolvedEntityName } : {}),
             ...(resolvedViewId ? { ViewID: resolvedViewId } : {}),
-            ...(resolvedViewName ? { ViewName: resolvedViewName } : {})
+            ...(resolvedViewName ? { ViewName: resolvedViewName } : {}),
+            ...(resolvedVersionId ? { VersionID: resolvedVersionId } : {}),
+            ...(resolvedPageId ? { PageID: resolvedPageId } : {})
         };
         const binding = BuildBlockIdentityBinding(resolvedSpecForBinding, hostArtifactId);
 
@@ -1314,11 +1355,11 @@ export class DocumentLiveBlockEngine extends BaseSingleton<DocumentLiveBlockEngi
             FrozenAt: new Date().toISOString(),
             FrozenByUserID: user.ID,
             FrozenByUserName: user.Name || user.Email || user.ID,
-            Columns: result.Columns,
-            Rows: result.Rows,
-            TotalRowCount: result.TotalRowCount,
-            ArtifactContentSnapshot: result.ArtifactContent,
-            ArtifactTypeSnapshot: result.ArtifactType,
+            Columns: projectedColumns,
+            Rows: projectedRows,
+            TotalRowCount: projectedTotalRowCount,
+            ArtifactContentSnapshot: projectedArtifactContent,
+            ArtifactTypeSnapshot: isProtectedDiagram ? 'Diagram' : result.ArtifactType,
             SecurityWarningAcknowledged: true,
             ...(resolvedEntityName ? { EntityName: resolvedEntityName } : {}),
             ...(resolvedViewId ? { ViewID: resolvedViewId } : {}),
@@ -1340,6 +1381,8 @@ export class DocumentLiveBlockEngine extends BaseSingleton<DocumentLiveBlockEngi
             UpdatedSpec: {
                 ...spec,
                 Mode: 'Frozen',
+                ...(resolvedVersionId ? { VersionID: resolvedVersionId } : {}),
+                ...(resolvedPageId ? { PageID: resolvedPageId } : {}),
                 ...(resolvedEntityName ? { EntityName: resolvedEntityName } : {}),
                 ...(resolvedViewId ? { ViewID: resolvedViewId } : {}),
                 ...(resolvedViewName ? { ViewName: resolvedViewName } : {}),
@@ -1501,7 +1544,7 @@ export class DocumentLiveBlockEngine extends BaseSingleton<DocumentLiveBlockEngi
             VerifyFrozenSnapshot: spec => ValidateFrozenBlockSnapshot(
                 spec.FrozenSnapshot, undefined, BuildBlockIdentityBinding(spec, hostArtifactId)
             ).Valid,
-            ProjectFrozenSnapshot: spec => this.ProjectFrozenSnapshotForViewer(spec, user, provider)
+            ProjectFrozenSnapshot: spec => this.ProjectFrozenSnapshotForViewer(spec, user, provider, hostArtifactId)
         };
     }
 
@@ -1520,9 +1563,11 @@ export class DocumentLiveBlockEngine extends BaseSingleton<DocumentLiveBlockEngi
      * whenever FLS projection cannot be established for an entity-backed block.
      */
     public ProjectFrozenSnapshotForViewer(
-        spec: Pick<DocumentBlockSpec, 'Kind' | 'EntityName' | 'ViewID' | 'FrozenSnapshot'>,
+        spec: Pick<DocumentBlockSpec, 'Kind' | 'EntityName' | 'ViewID' | 'FrozenSnapshot'> &
+            Partial<Pick<DocumentBlockSpec, 'BlockID' | 'ArtifactID' | 'VersionID' | 'PageID' | 'ArtifactType'>>,
         viewerUser: UserInfo | null | undefined,
-        provider?: IMetadataProvider | null
+        provider?: IMetadataProvider | null,
+        hostArtifactId?: string | null
     ): FrozenSnapshotViewerProjection {
         const snap = spec.FrozenSnapshot;
         if (!snap) {
@@ -1534,21 +1579,52 @@ export class DocumentLiveBlockEngine extends BaseSingleton<DocumentLiveBlockEngi
                 ErrorMessage: 'Frozen block is missing a valid FrozenSnapshot payload.'
             };
         }
+        const redactedDeniedShell = (errorMessage?: string): FrozenSnapshotViewerProjection => ({
+            Allowed: false,
+            Snapshot: {
+                FrozenAt: '',
+                FrozenByUserID: '',
+                FrozenByUserName: '',
+                Columns: [],
+                Rows: [],
+                TotalRowCount: 0,
+                ArtifactContentSnapshot: '',
+                SecurityWarningAcknowledged: false
+            },
+            Columns: [],
+            Rows: [],
+            ErrorMessage: errorMessage ?? 'Frozen snapshot access denied.'
+        });
+
+        const isProtectedDiagram =
+            spec.Kind === 'Artifact' &&
+            ((snap.ArtifactTypeSnapshot ?? spec.ArtifactType ?? '').trim().toLowerCase() === 'diagram');
+
+        if (isProtectedDiagram) {
+            const secret = this.GetSigningSecret() ?? undefined;
+            const expectedBinding =
+                spec.BlockID && spec.ArtifactID
+                    ? BuildBlockIdentityBinding(spec as DocumentBlockSpec, hostArtifactId)
+                    : undefined;
+            const sigCheck = ValidateFrozenBlockSnapshot(snap, secret, expectedBinding);
+            if (!sigCheck.Valid || !sigCheck.SnapshotVerified) {
+                return redactedDeniedShell(sigCheck.ErrorMessage ?? 'Frozen Diagram signature or host binding verification failed.');
+            }
+            const payloadCheck = ValidateFrozenDiagramScenePayload(snap.ArtifactContentSnapshot, {
+                SourceType: 'Diagram',
+                SourceArtifactID: spec.ArtifactID ?? '',
+                SourceVersionID: spec.VersionID ?? undefined,
+                PageID: spec.PageID ?? undefined
+            });
+            if (!payloadCheck.Valid) {
+                return redactedDeniedShell(payloadCheck.ErrorMessage ?? 'Frozen Diagram structural scene verification failed.');
+            }
+        }
+
         const activeProvider = provider ?? Metadata.Provider;
         const projected = scrubFrozenSnapshotForViewer(snap, spec, activeProvider, viewerUser ?? undefined);
         if (!projected.Allowed) {
-            return {
-                Allowed: false,
-                Snapshot: {
-                    ...snap,
-                    Columns: [],
-                    Rows: [],
-                    TotalRowCount: 0
-                },
-                Columns: [],
-                Rows: [],
-                ErrorMessage: projected.ErrorMessage
-            };
+            return redactedDeniedShell(projected.ErrorMessage);
         }
         return {
             Allowed: true,
@@ -2148,6 +2224,31 @@ function buildFrozenExecutionResult(
     }
 
     const snap = spec.FrozenSnapshot;
+    const isProtectedDiagram =
+        spec.Kind === 'Artifact' &&
+        ((snap.ArtifactTypeSnapshot ?? spec.ArtifactType ?? '').trim().toLowerCase() === 'diagram');
+    if (isProtectedDiagram) {
+        const payloadCheck = ValidateFrozenDiagramScenePayload(snap.ArtifactContentSnapshot, {
+            SourceType: 'Diagram',
+            SourceArtifactID: spec.ArtifactID ?? '',
+            SourceVersionID: spec.VersionID ?? undefined,
+            PageID: spec.PageID ?? undefined
+        });
+        if (!validation.SnapshotVerified || !payloadCheck.Valid) {
+            return {
+                BlockID: spec.BlockID,
+                Kind: spec.Kind,
+                Mode: 'Frozen',
+                Success: false,
+                AccessDenied: true,
+                ErrorMessage: payloadCheck.ErrorMessage ?? 'Frozen Diagram snapshot failed verification.',
+                Columns: [],
+                Rows: [],
+                TotalRowCount: 0,
+                ArtifactContent: ''
+            };
+        }
+    }
     const projection = scrubFrozenSnapshotForViewer(snap, spec, provider, user);
     if (!projection.Allowed) {
         return {
