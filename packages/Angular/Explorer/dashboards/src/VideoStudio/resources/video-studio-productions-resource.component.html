@@ -330,8 +330,26 @@
                     </div>
                   } @else if (SelectedVersionEntity) {
                     @if (StudioSaveError) {
-                      <mj-alert Variant="error" data-testid="production-save-error">
-                        {{ StudioSaveError }}
+                      <mj-alert
+                        [Variant]="StudioSaveConflictVersionNumber !== null ? 'warning' : 'error'"
+                        data-testid="production-save-error"
+                      >
+                        <div class="vs-save-error-row">
+                          <span>{{ StudioSaveError }}</span>
+                          @if (StudioSaveConflictVersionNumber !== null) {
+                            <button
+                              type="button"
+                              mjButton
+                              Size="sm"
+                              Variant="outline"
+                              data-testid="production-save-conflict-reload-btn"
+                              (click)="ReloadAfterStudioSaveConflict()"
+                            >
+                              <i class="fa-solid fa-rotate" aria-hidden="true"></i>
+                              <span>Reload v{{ StudioSaveConflictVersionNumber }}</span>
+                            </button>
+                          }
+                        </div>
                       </mj-alert>
                     }
                     <mj-media-studio

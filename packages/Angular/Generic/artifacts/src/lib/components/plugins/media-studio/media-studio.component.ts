@@ -158,6 +158,7 @@ export class MediaStudioComponent extends BaseAngularComponent implements OnInit
   private initialized = false;
   private destroyed = false;
   private assetMintSeq = 0;
+  private commentLoadSeq = 0;
   private publishGovernanceSeq = 0;
   private draftCommitTimer: ReturnType<typeof setTimeout> | null = null;
   private hasPendingDraftCommit = false;
@@ -295,6 +296,7 @@ export class MediaStudioComponent extends BaseAngularComponent implements OnInit
   public ShowPublishModal = false;
   public PublishMetadata: MediaStudioPublishMetadata | null = null;
   public IsLoadingPublishGovernance = false;
+  public IsPublishGovernanceVerified = false;
   public IsPublishing = false;
   public PublishError: string | null = null;
   public LastPublishBanner: string | null = null;
@@ -747,6 +749,7 @@ export class MediaStudioComponent extends BaseAngularComponent implements OnInit
       return;
     }
     this.PublishError = null;
+    this.IsPublishGovernanceVerified = false;
     this.PublishMetadata = BuildMediaPublishMetadata(this.Spec, {
       SelectedVariantID: this.SelectedVariantID,
       SelectedVideoFormat: this.SelectedVideoFormat,
@@ -762,6 +765,7 @@ export class MediaStudioComponent extends BaseAngularComponent implements OnInit
       return;
     }
     this.PublishError = null;
+    this.IsPublishGovernanceVerified = false;
     this.PublishMetadata = BuildMediaPublishMetadata(this.Spec, {
       SelectedVariantID: this.SelectedVariantID,
       SelectedVideoFormat: this.SelectedVideoFormat,
@@ -769,6 +773,16 @@ export class MediaStudioComponent extends BaseAngularComponent implements OnInit
     });
     this.cdr.markForCheck();
     void this.hydratePublishGovernance(kind);
+  }
+
+  public OnRetryPublishGovernance(): void {
+    if (!this.Spec || !this.PublishMetadata || this._readonly || this.IsLoadingPublishGovernance) {
+      return;
+    }
+    this.PublishError = null;
+    this.IsPublishGovernanceVerified = false;
+    this.cdr.markForCheck();
+    void this.hydratePublishGovernance(this.PublishMetadata.TargetKind);
   }
 
   private async hydratePublishGovernance(
@@ -782,6 +796,9 @@ export class MediaStudioComponent extends BaseAngularComponent implements OnInit
     const versionId = this._artifactVersion?.ID?.trim();
     if (!provider || !currentUser || !versionId) {
       this.IsLoadingPublishGovernance = false;
+      this.IsPublishGovernanceVerified = false;
+      this.PublishError =
+        'Unable to verify rendition restricted-data governance without a saved version and active user session.';
       this.cdr.markForCheck();
       return;
     }
@@ -789,6 +806,7 @@ export class MediaStudioComponent extends BaseAngularComponent implements OnInit
     const seq = ++this.publishGovernanceSeq;
     const activeTargetKind = targetKind ?? this.PublishMetadata.TargetKind;
     this.IsLoadingPublishGovernance = true;
+    this.IsPublishGovernanceVerified = false;
     this.cdr.markForCheck();
 
     const gov = await this.publishService.LoadPersistedRenditionGovernance({
@@ -806,6 +824,7 @@ export class MediaStudioComponent extends BaseAngularComponent implements OnInit
     this.IsLoadingPublishGovernance = false;
 
     if (!gov.Success) {
+      this.IsPublishGovernanceVerified = false;
       this.PublishError =
         gov.ErrorMessage || 'Could not verify persisted rendition restricted-data governance.';
       this.cdr.markForCheck();
@@ -821,12 +840,21 @@ export class MediaStudioComponent extends BaseAngularComponent implements OnInit
     if (gov.RenditionID && !refreshed.RenditionID) {
       refreshed.RenditionID = gov.RenditionID;
     }
+    this.IsPublishGovernanceVerified = true;
+    this.PublishError = null;
     this.PublishMetadata = refreshed;
     this.cdr.markForCheck();
   }
 
   public async OnPublishConfirmed(event: MediaPublishConfirmEvent): Promise<void> {
     if (!this.Spec || !this.PublishMetadata || this._readonly || this.IsLoadingPublishGovernance) {
+      return;
+    }
+    if (!this.IsPublishGovernanceVerified) {
+      this.PublishError =
+        this.PublishError ||
+        'Restricted-data governance verification is required before publishing. Retry governance check first.';
+      this.cdr.markForCheck();
       return;
     }
     const provider = this.ProviderToUse;
@@ -880,6 +908,7 @@ export class MediaStudioComponent extends BaseAngularComponent implements OnInit
 
   public OnPublishCancelled(): void {
     this.ShowPublishModal = false;
+    this.IsPublishGovernanceVerified = false;
     this.PublishError = null;
     this.cdr.markForCheck();
   }
@@ -1334,10 +1363,13 @@ export class MediaStudioComponent extends BaseAngularComponent implements OnInit
     this.SelectedAnnotationID = annotation.AnnotationID;
     const matchingThread = this.CommentThreads.find(
       (t) =>
-        t.Anchor.AnchorType === 'ImageRegion' &&
-        t.Anchor.VariantID === annotation.VariantID &&
-        Math.abs(t.Anchor.X - annotation.X) < 0.005 &&
-        Math.abs(t.Anchor.Y - annotation.Y) < 0.005,
+        (annotation.ConversationID && t.ConversationID
+          ? UUIDsEqual(annotation.ConversationID, t.ConversationID)
+          : false) ||
+        (t.Anchor.AnchorType === 'ImageRegion' &&
+          t.Anchor.VariantID === annotation.VariantID &&
+          Math.abs(t.Anchor.X - annotation.X) < 0.005 &&
+          Math.abs(t.Anchor.Y - annotation.Y) < 0.005),
     );
     this.HighlightedThreadID = matchingThread?.ThreadID ?? null;
     this.SelectionChanged.emit({
@@ -2060,9 +2092,11 @@ export class MediaStudioComponent extends BaseAngularComponent implements OnInit
   private loadFromArtifactVersion(): void {
     this.clearPendingDraftCommitTimer();
     this.selfCommittedContents.clear();
+    this.commentLoadSeq++;
     this.lastLoadedArtifactId = this._artifactVersion?.ArtifactID ?? null;
     this.SlotValidationErrors = [];
     this.LastPublishBanner = null;
+    this.IsPublishGovernanceVerified = false;
     this.StatusNotice = null;
     this.CommentError = null;
     this.PendingRegionPin = null;
@@ -2257,6 +2291,7 @@ export class MediaStudioComponent extends BaseAngularComponent implements OnInit
     if (!artifactId || !provider?.CurrentUser) {
       return;
     }
+    const seq = ++this.commentLoadSeq;
     try {
       const rv = RunView.FromMetadataProvider(provider);
       const res = await rv.RunView<MJConversationEntity>(
@@ -2269,7 +2304,13 @@ export class MediaStudioComponent extends BaseAngularComponent implements OnInit
         },
         provider.CurrentUser,
       );
-      if (this.destroyed || !res.Success || !Array.isArray(res.Results) || res.Results.length === 0) {
+      if (
+        this.destroyed ||
+        seq !== this.commentLoadSeq ||
+        !res.Success ||
+        !Array.isArray(res.Results) ||
+        res.Results.length === 0
+      ) {
         return;
       }
       const loaded: MediaStudioCommentThread[] = [];
@@ -2294,13 +2335,16 @@ export class MediaStudioComponent extends BaseAngularComponent implements OnInit
         });
       }
       if (loaded.length > 0) {
-        const existingConversationIds = new UUIDSet(
-          this.CommentThreads.map((t) => t.ConversationID).filter((id): id is string => Boolean(id)),
+        // Persisted conversations hold the authoritative Resolved state and author name:
+        // let them replace spec-derived annotation stubs when ConversationIDs match, while
+        // keeping spec-only or newly posted local threads as fallbacks.
+        const persistedConversationIds = new UUIDSet(
+          loaded.map((t) => t.ConversationID).filter((id): id is string => Boolean(id)),
         );
-        const merged = [
-          ...loaded.filter((t) => !existingConversationIds.Has(t.ThreadID)),
-          ...this.CommentThreads,
-        ];
+        const fallbackThreads = this.CommentThreads.filter(
+          (t) => !t.ConversationID || !persistedConversationIds.Has(t.ConversationID),
+        );
+        const merged = [...loaded, ...fallbackThreads];
         this.CommentThreads = merged;
         if (this.pendingHighlightConversationId) {
           const matched = merged.find((t) =>

@@ -15,7 +15,7 @@ import {
   type RenditionDataPolicy,
   type RestrictedFieldRequirement,
 } from '@memberjunction/core-entities';
-import { EscapeSQLString, SafeJSONParse } from '@memberjunction/global';
+import { EscapeSQLString, IsValidUUID, SafeJSONParse } from '@memberjunction/global';
 import {
   MEDIA_STUDIO_ARTIFACT_TYPE_IDS,
   type MediaStudioPublishMetadata,
@@ -188,27 +188,71 @@ function mergeRestrictedFieldRequirements(
     }));
 }
 
+/** Options for fail-closed principal scoping in {@link BuildMergedRenditionDataPolicyJSON}. */
+export interface BuildMergedRenditionDataPolicyOptions {
+  HasUnmappedRestrictedSources?: boolean;
+  PublisherUserID?: string | null;
+}
+
+function buildPublisherScopedEntitledUserIds(publisherUserId: string | null | undefined): string[] {
+  const trimmed = typeof publisherUserId === 'string' ? publisherUserId.trim() : '';
+  return trimmed && IsValidUUID(trimmed) ? [trimmed] : [];
+}
+
+function hasExplicitPrincipalConstraint(policy: RenditionDataPolicy | null | undefined): boolean {
+  if (!policy) {
+    return false;
+  }
+  return (
+    policy.EntitledUserIDs !== undefined ||
+    policy.EntitledRoleIDs !== undefined ||
+    policy.EntitledRoleNames !== undefined
+  );
+}
+
+function hasEffectiveEntitlementRule(policy: RenditionDataPolicy): boolean {
+  const hasFields = Array.isArray(policy.RestrictedFields) && policy.RestrictedFields.length > 0;
+  const hasPrincipals = hasExplicitPrincipalConstraint(policy);
+  const hasExplicitPublisherDecision =
+    policy.PublisherPolicy?.AllowWidening === true ||
+    policy.PublisherPolicy?.AllowWidening === false;
+  return hasFields || hasPrincipals || hasExplicitPublisherDecision;
+}
+
 /**
  * Produces a valid `RenditionDataPolicy` JSON string accepted by {@link ParseRenditionDataPolicy}.
- * Preserves any valid existing policy on the rendition and merges newly discovered `RestrictedFields`
- * without ever writing disallowed keys (`Audience`, `Sources`, `AsOfDate`, etc.).
+ * Preserves any valid existing policy on the rendition, merges newly discovered `RestrictedFields`
+ * without ever writing disallowed keys, adds a fail-closed publisher-scoped `EntitledUserIDs`
+ * constraint whenever any restricted source could not be exhaustively mapped to `RestrictedFields`,
+ * and never writes an empty `{}` policy for restricted renditions.
  */
 export function BuildMergedRenditionDataPolicyJSON(
   existingRawPolicyJson: string | null | undefined,
   incomingRestrictedFields: readonly RestrictedFieldRequirement[] | undefined,
   containsRestrictedData: boolean,
+  options: BuildMergedRenditionDataPolicyOptions = {},
 ): string | null {
   const existingPolicy = ParseRenditionDataPolicy(existingRawPolicyJson);
   const mergedFields = mergeRestrictedFieldRequirements(
     existingPolicy?.RestrictedFields,
     incomingRestrictedFields,
   );
+  const publisherScopedIds = buildPublisherScopedEntitledUserIds(options.PublisherUserID);
+  const hasUnmapped = Boolean(options.HasUnmappedRestrictedSources);
 
   if (existingPolicy !== null) {
     const merged: RenditionDataPolicy = {
       ...existingPolicy,
       ...(mergedFields.length > 0 ? { RestrictedFields: mergedFields } : {}),
     };
+    if (containsRestrictedData) {
+      if (hasUnmapped && !hasExplicitPrincipalConstraint(merged)) {
+        merged.EntitledUserIDs = publisherScopedIds;
+      }
+      if (!hasEffectiveEntitlementRule(merged)) {
+        merged.EntitledUserIDs = publisherScopedIds;
+      }
+    }
     return JSON.stringify(merged);
   }
 
@@ -216,8 +260,12 @@ export function BuildMergedRenditionDataPolicyJSON(
     return null;
   }
 
-  const nextPolicy: RenditionDataPolicy =
-    mergedFields.length > 0 ? { RestrictedFields: mergedFields } : {};
+  const nextPolicy: RenditionDataPolicy = {
+    ...(mergedFields.length > 0 ? { RestrictedFields: mergedFields } : {}),
+  };
+  if (hasUnmapped || mergedFields.length === 0) {
+    nextPolicy.EntitledUserIDs = publisherScopedIds;
+  }
   return JSON.stringify(nextPolicy);
 }
 
@@ -786,6 +834,15 @@ export class MediaStudioPublishService {
     let loadedExisting = false;
     if (existingId) {
       loadedExisting = await rendition.Load(existingId);
+      if (!loadedExisting) {
+        const detail = rendition.LatestResult?.CompleteMessage?.trim();
+        return {
+          Success: false,
+          ErrorMessage: detail
+            ? `Failed to load existing rendition '${existingId}' to verify restricted-data governance: ${detail}`
+            : `Failed to load existing rendition '${existingId}' to verify restricted-data governance.`,
+        };
+      }
     }
 
     const priorSnapshot: PriorRenditionSnapshot | undefined = loadedExisting
@@ -838,6 +895,10 @@ export class MediaStudioPublishService {
       loadedExisting ? rendition.DataPolicyJSON : null,
       meta.RestrictedFields,
       effectiveContainsRestrictedData,
+      {
+        HasUnmappedRestrictedSources: Boolean(meta.HasUnmappedRestrictedSources),
+        PublisherUserID: request.CurrentUser.ID,
+      },
     );
     rendition.EvidenceJSON = BuildMergedRenditionEvidenceJSON(
       loadedExisting ? rendition.EvidenceJSON : null,

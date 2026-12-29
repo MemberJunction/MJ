@@ -1077,9 +1077,11 @@
       [Metadata]="PublishMetadata"
       [IsPublishing]="IsPublishing"
       [IsLoadingGovernance]="IsLoadingPublishGovernance"
+      [GovernanceVerified]="IsPublishGovernanceVerified"
       [AllowAudioCutToggle]="MediaKind === 'video'"
       [ErrorMessage]="PublishError"
       (TargetKindChanged)="OnPublishTargetKindChanged($event)"
+      (RetryGovernance)="OnRetryPublishGovernance()"
       (Confirmed)="OnPublishConfirmed($event)"
       (Cancelled)="OnPublishCancelled()"
     ></mj-media-publish-modal>

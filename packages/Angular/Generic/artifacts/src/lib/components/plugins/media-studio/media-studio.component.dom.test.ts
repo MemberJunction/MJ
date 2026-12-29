@@ -3,6 +3,8 @@ import { TestBed } from '@angular/core/testing';
 import { RunView, type IMetadataProvider, type UserInfo } from '@memberjunction/core';
 import {
   BrandKitEngine,
+  EvaluateDirectRestrictedRenditionEntitlement,
+  EvaluateRestrictedRenditionWideningForAudience,
   ParseRenditionDataPolicy,
   type MJArtifactVersionEntity,
 } from '@memberjunction/core-entities';
@@ -30,6 +32,7 @@ import { MediaStudioViewerComponent } from './media-studio-viewer-plugin.compone
 import { MediaPublishModalComponent } from './media-publish-modal.component';
 import { MediaStudioPublishService } from './media-studio-publish.service';
 import {
+  AnalyzeMediaSpecRestrictedData,
   BuildMediaPublishMetadata,
   ComputeContainedImageRect,
   FindPrimaryAudioRendition,
@@ -37,6 +40,7 @@ import {
   ResolveTimelineCommentAnchorAtPlayhead,
 } from './media-studio.types';
 import { DocumentCollaborationService } from '../../../services/document-collaboration.service';
+import { ApplyThreadResolvedState } from '../../../utils/artifact-comment-sync.util';
 
 const TEST_USER = { ID: 'user-media-1', Name: 'Alex Rivera', Email: 'alex@example.org' } as UserInfo;
 
@@ -1805,5 +1809,592 @@ describe('Cycle 3 Regression Suite — Findings F-1 through F-14', () => {
     expect(instance.ActiveVariantAnnotations.length).toBe(initialAnnotationCount + 1);
 
     fixture.destroy();
+  });
+});
+
+describe('Cycle 4 Regression Suite — Findings F-1, F-3, F-4, and F-6', () => {
+  const PUBLISHER_USER = {
+    ID: '11111111-1111-4111-8111-111111111101',
+    Name: 'Morgan Publisher',
+    Email: 'morgan@example.org',
+    UserRoles: [],
+  } as unknown as UserInfo;
+
+  const OTHER_USER_CAN_READ_A = {
+    ID: '22222222-2222-4222-8222-222222222202',
+    Name: 'Jordan ReaderA',
+    Email: 'jordan@example.org',
+    UserRoles: [],
+  } as unknown as UserInfo;
+
+  function createEntityPermProvider(canReadMap: Record<string, Record<string, boolean>>): IMetadataProvider {
+    return createProviderMock({
+      CurrentUser: PUBLISHER_USER,
+      EntityByName: vi.fn().mockImplementation((name: string) => {
+        if (name === 'MJ: Artifacts') {
+          return { ID: 'artifact-entity-id', Name: 'MJ: Artifacts' };
+        }
+        const permsByUser = canReadMap[name];
+        if (!permsByUser) {
+          return undefined;
+        }
+        return {
+          ID: `ent-${name}`,
+          Name: name,
+          FieldLevelSecurityApplies: false,
+          GetUserPermisions: (user: UserInfo) => ({
+            CanRead: Boolean(permsByUser[user.ID]),
+          }),
+          GetDeniedReadFields: () => new Set<string>(),
+        };
+      }),
+    });
+  }
+
+  it('F-1: View + Query mixed-source rendition adds fail-closed publisher constraint so a user who can read only Entity A is denied by the real policy evaluator', async () => {
+    const spec = CreateImageMediaProjectSpec('proj-mixed-1', 'Mixed View + Query Visual', {
+      Objective: 'Combine public accounts with restricted payroll query',
+      Audience: 'Executive Board',
+      Subject: 'Executive metrics visual',
+      StylePreset: 'editorial',
+      AspectRatio: '16:9',
+      OutputFormat: 'png',
+    });
+    spec.Image.VariantsById['var-1'] = {
+      VariantID: 'var-1',
+      IterationID: 'iter-1',
+      FileID: '55555555-5555-4555-8555-555555555511',
+      Width: 1920,
+      Height: 1080,
+      Format: 'png',
+      IsSelected: true,
+    };
+    spec.DataBindingsById['bind-view-a'] = {
+      BindingID: 'bind-view-a',
+      Key: 'accounts',
+      SourceKind: 'View',
+      EntityName: 'Entity A',
+      Parameters: { ViewID: 'view-a-1' },
+      Label: 'Accounts View',
+    };
+    spec.SourcesById['src-view-a'] = {
+      SourceID: 'src-view-a',
+      Kind: 'view',
+      Label: 'Accounts View',
+      Usage: 'View binding (view-a-1)',
+    };
+
+    // Pure View-only spec (with companion view source): fully mapped, no unmapped sources
+    const viewOnlyAnalysis = AnalyzeMediaSpecRestrictedData(spec);
+    expect(viewOnlyAnalysis.AllRestrictedSourcesMapped).toBe(true);
+    expect(viewOnlyAnalysis.HasUnmappedRestrictedSources).toBe(false);
+    expect(viewOnlyAnalysis.RestrictedFields).toEqual([{ EntityName: 'Entity A' }]);
+
+    // Now add a saved Query over restricted Entity B (no EntityName)
+    spec.DataBindingsById['bind-query-b'] = {
+      BindingID: 'bind-query-b',
+      Key: 'payroll',
+      SourceKind: 'Query',
+      QueryID: '99999999-9999-4999-8999-999999999901',
+      Label: 'Restricted Payroll Query',
+    };
+
+    const mixedAnalysis = AnalyzeMediaSpecRestrictedData(spec);
+    expect(mixedAnalysis.AllRestrictedSourcesMapped).toBe(false);
+    expect(mixedAnalysis.HasUnmappedRestrictedSources).toBe(true);
+    expect(mixedAnalysis.RestrictedFields).toEqual([{ EntityName: 'Entity A' }]);
+
+    const savedRenditions: Array<Record<string, unknown>> = [];
+    const evalProvider = createEntityPermProvider({
+      'Entity A': {
+        [PUBLISHER_USER.ID]: true,
+        [OTHER_USER_CAN_READ_A.ID]: true,
+      },
+    });
+    (evalProvider as unknown as { GetEntityObject: ReturnType<typeof vi.fn> }).GetEntityObject = vi
+      .fn()
+      .mockImplementation(async (entityName: string) => {
+        const rec: Record<string, unknown> = {
+          ID: `${entityName.replace(/\W+/g, '-').toLowerCase()}-1`,
+          NewRecord: vi.fn(),
+          Load: vi.fn().mockResolvedValue(false),
+          Save: vi.fn().mockImplementation(async () => {
+            if (entityName === 'MJ: Artifact Renditions') {
+              savedRenditions.push({ ...rec });
+            }
+            return true;
+          }),
+          Delete: vi.fn().mockResolvedValue(true),
+        };
+        return rec;
+      });
+    vi.spyOn(RunView, 'FromMetadataProvider').mockReturnValue({
+      RunView: vi.fn().mockResolvedValue({ Success: true, Results: [] }),
+    } as unknown as RunView);
+
+    const svc = new MediaStudioPublishService();
+    const meta = BuildMediaPublishMetadata(spec, { SelectedVariantID: 'var-1' });
+    expect(meta.HasUnmappedRestrictedSources).toBe(true);
+
+    const publishRes = await svc.PublishMediaCut({
+      Provider: evalProvider,
+      CurrentUser: PUBLISHER_USER,
+      SourceArtifactID: spec.ProjectID,
+      SourceArtifactVersionID: 'ver-mixed-1',
+      Title: 'Mixed Source Cut',
+      Metadata: meta,
+    });
+    expect(publishRes.Success).toBe(true);
+    expect(savedRenditions).toHaveLength(1);
+
+    const rawPolicyJson = savedRenditions[0]['DataPolicyJSON'] as string;
+    const parsedPolicy = ParseRenditionDataPolicy(rawPolicyJson);
+    expect(parsedPolicy).toEqual({
+      RestrictedFields: [{ EntityName: 'Entity A' }],
+      EntitledUserIDs: [PUBLISHER_USER.ID],
+    });
+
+    // Real server evaluator: another user who can read ONLY Entity A MUST be DENIED!
+    const otherUserCheck = EvaluateDirectRestrictedRenditionEntitlement(
+      parsedPolicy!,
+      OTHER_USER_CAN_READ_A,
+      evalProvider,
+    );
+    expect(otherUserCheck.Allowed).toBe(false);
+
+    // Publisher who can read Entity A is ALLOWED (both RestrictedFields AND EntitledUserIDs satisfied)
+    const publisherCheck = EvaluateDirectRestrictedRenditionEntitlement(
+      parsedPolicy!,
+      PUBLISHER_USER,
+      evalProvider,
+    );
+    expect(publisherCheck.Allowed).toBe(true);
+
+    // Publisher who CANNOT read Entity A is still DENIED (AND semantics)
+    const deniedProvider = createEntityPermProvider({
+      'Entity A': { [PUBLISHER_USER.ID]: false },
+    });
+    expect(
+      EvaluateDirectRestrictedRenditionEntitlement(parsedPolicy!, PUBLISHER_USER, deniedProvider)
+        .Allowed,
+    ).toBe(false);
+  });
+
+  it('F-4: Query-only rendition never writes {} and passes the real server prior-policy evaluator on republish (child v1 -> v2) while denying other users', async () => {
+    const spec = CreateImageMediaProjectSpec('proj-qonly-1', 'Query-Only Cut', {
+      Objective: 'Visualize saved query output',
+      Audience: 'Leadership',
+      Subject: 'Chart graphic',
+      StylePreset: 'editorial',
+      AspectRatio: '16:9',
+      OutputFormat: 'png',
+    });
+    spec.Image.VariantsById['var-1'] = {
+      VariantID: 'var-1',
+      IterationID: 'iter-1',
+      RenditionID: 'ren-qonly-1',
+      FileID: '55555555-5555-4555-8555-555555555522',
+      Width: 1920,
+      Height: 1080,
+      Format: 'png',
+      IsSelected: true,
+    };
+    spec.DataBindingsById['bind-q'] = {
+      BindingID: 'bind-q',
+      Key: 'q1',
+      SourceKind: 'Query',
+      QueryID: '99999999-9999-4999-8999-999999999902',
+      Label: 'Confidential Margin Query',
+    };
+
+    const evalProvider = createEntityPermProvider({});
+    let persistedRendition: {
+      ID: string;
+      ContainsRestrictedData: boolean;
+      DataPolicyJSON: string | null;
+      OutputArtifactVersionID: string | null;
+      FileID: string | null;
+      Status: string;
+      EvidenceJSON: string | null;
+    } | null = null;
+    let persistedChildArtifactId: string | null = null;
+    let persistedChildVersionCount = 0;
+
+    // Mock provider whose MJ: Artifact Renditions Save() runs the REAL server prior-policy check
+    (evalProvider as unknown as { GetEntityObject: ReturnType<typeof vi.fn> }).GetEntityObject = vi
+      .fn()
+      .mockImplementation(async (entityName: string, actor: UserInfo) => {
+        if (entityName === 'MJ: Artifact Renditions') {
+          let isExisting = false;
+          const rec: Record<string, unknown> = {
+            ID: '',
+            ContainsRestrictedData: false,
+            DataPolicyJSON: null,
+            OutputArtifactVersionID: null,
+            FileID: null,
+            Status: 'Ready',
+            EvidenceJSON: null,
+            LatestResult: { CompleteMessage: '' },
+            NewRecord: vi.fn(() => {
+              isExisting = false;
+              rec['ID'] = 'ren-qonly-1';
+            }),
+            Load: vi.fn(async (id: string) => {
+              if (persistedRendition && persistedRendition.ID === id) {
+                isExisting = true;
+                Object.assign(rec, persistedRendition);
+                return true;
+              }
+              return false;
+            }),
+            Save: vi.fn(async () => {
+              // Enforce the exact prior-policy check from MJArtifactRenditionEntityServer on update
+              if (isExisting && persistedRendition?.ContainsRestrictedData) {
+                const priorCheck = EvaluateRestrictedRenditionWideningForAudience(
+                  persistedRendition.DataPolicyJSON,
+                  actor,
+                  evalProvider,
+                  {
+                    ReaderUserIDs: [],
+                    HasBroadOrDynamicAudience: false,
+                    BroadAudienceReasons: [],
+                  },
+                  'modifying restricted rendition governance or links',
+                );
+                if (!priorCheck.Allowed) {
+                  rec['LatestResult'] = { CompleteMessage: priorCheck.Reason || 'Denied' };
+                  return false;
+                }
+              }
+              persistedRendition = {
+                ID: String(rec['ID'] || 'ren-qonly-1'),
+                ContainsRestrictedData: Boolean(rec['ContainsRestrictedData']),
+                DataPolicyJSON: (rec['DataPolicyJSON'] as string | null) ?? null,
+                OutputArtifactVersionID: (rec['OutputArtifactVersionID'] as string | null) ?? null,
+                FileID: (rec['FileID'] as string | null) ?? null,
+                Status: String(rec['Status'] ?? 'Published'),
+                EvidenceJSON: (rec['EvidenceJSON'] as string | null) ?? null,
+              };
+              return true;
+            }),
+            Delete: vi.fn().mockResolvedValue(true),
+          };
+          return rec;
+        }
+        const rec: Record<string, unknown> = {
+          ID:
+            entityName === 'MJ: Artifacts'
+              ? 'child-art-qonly-1'
+              : entityName === 'MJ: Artifact Versions'
+                ? `child-ver-qonly-${persistedChildVersionCount + 1}`
+                : 'link-qonly-1',
+          NewRecord: vi.fn(),
+          Load: vi.fn().mockResolvedValue(false),
+          Save: vi.fn(async () => {
+            if (entityName === 'MJ: Artifacts') {
+              persistedChildArtifactId = String(rec['ID']);
+            } else if (entityName === 'MJ: Artifact Versions') {
+              persistedChildVersionCount++;
+            }
+            return true;
+          }),
+          Delete: vi.fn().mockResolvedValue(true),
+        };
+        return rec;
+      });
+
+    vi.spyOn(RunView, 'FromMetadataProvider').mockReturnValue({
+      RunView: vi.fn().mockImplementation(async (params: { EntityName: string }) => {
+        if (params.EntityName === 'MJ: Record Links' && persistedChildArtifactId) {
+          return {
+            Success: true,
+            Results: [
+              {
+                ID: 'link-qonly-1',
+                TargetRecordID: persistedChildArtifactId,
+                Metadata: JSON.stringify({ MediaKind: 'Image', RecipeKey: 'image-16x9-png' }),
+              },
+            ],
+          };
+        }
+        if (params.EntityName === 'MJ: Artifact Versions' && persistedChildVersionCount > 0) {
+          return {
+            Success: true,
+            Results: [{ ID: `child-ver-qonly-${persistedChildVersionCount}`, VersionNumber: persistedChildVersionCount }],
+          };
+        }
+        if (params.EntityName === 'MJ: Artifact Renditions' && persistedRendition) {
+          return { Success: true, Results: [persistedRendition] };
+        }
+        return { Success: true, Results: [] };
+      }),
+    } as unknown as RunView);
+
+    const svc = new MediaStudioPublishService();
+    // First publish (rendition does not exist yet -> omit RenditionID on initial spec)
+    delete spec.Image.VariantsById['var-1'].RenditionID;
+    const meta1 = BuildMediaPublishMetadata(spec, { SelectedVariantID: 'var-1' });
+    const first = await svc.PublishMediaCut({
+      Provider: evalProvider,
+      CurrentUser: PUBLISHER_USER,
+      SourceArtifactID: spec.ProjectID,
+      SourceArtifactVersionID: 'ver-qonly-1',
+      Title: 'Query-Only Cut',
+      Metadata: meta1,
+    });
+    expect(first.Success).toBe(true);
+    expect(first.ChildVersionNumber).toBe(1);
+    expect(persistedRendition!.DataPolicyJSON).not.toBe('{}');
+    expect(ParseRenditionDataPolicy(persistedRendition!.DataPolicyJSON)).toEqual({
+      EntitledUserIDs: [PUBLISHER_USER.ID],
+    });
+
+    // Second publish of the SAME rendition (re-pointing OutputArtifactVersionID -> child v2)
+    spec.Image.VariantsById['var-1'].RenditionID = persistedRendition!.ID;
+    const meta2 = BuildMediaPublishMetadata(spec, { SelectedVariantID: 'var-1' });
+    const second = await svc.PublishMediaCut({
+      Provider: evalProvider,
+      CurrentUser: PUBLISHER_USER,
+      SourceArtifactID: spec.ProjectID,
+      SourceArtifactVersionID: 'ver-qonly-1',
+      Title: 'Query-Only Cut',
+      Metadata: meta2,
+    });
+    expect(second.Success).toBe(true);
+    expect(second.ChildVersionNumber).toBe(2);
+    expect(persistedRendition!.OutputArtifactVersionID).toBe('child-ver-qonly-2');
+
+    // Another user trying to republish/re-point the SAME rendition is DENIED by the real server policy evaluator
+    const unauthorizedRepublish = await svc.PublishMediaCut({
+      Provider: evalProvider,
+      CurrentUser: OTHER_USER_CAN_READ_A,
+      SourceArtifactID: spec.ProjectID,
+      SourceArtifactVersionID: 'ver-qonly-1',
+      Title: 'Unauthorized Republish',
+      Metadata: meta2,
+    });
+    expect(unauthorizedRepublish.Success).toBe(false);
+    expect(unauthorizedRepublish.ErrorMessage).toContain('entitlement allowlist');
+  });
+
+  it('F-3: rehydrates a resolved ImageRegion comment with its persisted author and Resolved=true instead of keeping the stale spec stub', async () => {
+    vi.spyOn(BrandKitEngine, 'GetProviderInstance').mockReturnValue({
+      Config: vi.fn().mockResolvedValue(undefined),
+      BrandKits: [],
+    } as unknown as BrandKitEngine);
+
+    const spec = createSampleImageSpec('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa');
+    const persistedConvId = '33333333-3333-4333-8333-333333333301';
+    spec.Image.RegionAnnotations['ann-1'].ConversationID = persistedConvId;
+    // Also add a spec-only annotation with no ConversationID to verify fallback retention
+    spec.Image.RegionAnnotations['ann-spec-only'] = {
+      AnnotationID: 'ann-spec-only',
+      VariantID: 'var-1',
+      X: 0.72,
+      Y: 0.65,
+      Label: 'Footer margin',
+      Note: 'Keep clear of badge',
+      CreatedAt: '2026-10-15T10:06:00.000Z',
+    };
+
+    const resolvedConv: Record<string, unknown> = {
+      ID: persistedConvId,
+      User: 'Jordan Chen',
+      Name: 'MediaComment: Header alignment',
+      Description: '@Designer tighten headline contrast',
+      Status: 'Available',
+      AnchorType: 'ImageRegion',
+      AnchorKey: 'var-1:0.25,0.4',
+      AnchorMetadata: JSON.stringify({
+        AnchorType: 'ImageRegion',
+        VariantID: 'var-1',
+        X: 0.25,
+        Y: 0.4,
+        Label: 'Header alignment',
+      }),
+      __mj_CreatedAt: new Date('2026-10-15T10:05:00.000Z'),
+    };
+    ApplyThreadResolvedState(
+      resolvedConv as unknown as import('@memberjunction/core-entities').MJConversationEntity,
+      true,
+    );
+
+    vi.spyOn(RunView, 'FromMetadataProvider').mockReturnValue({
+      RunView: vi.fn().mockImplementation(async (params: { EntityName: string }) => {
+        if (params.EntityName === 'MJ: Conversations') {
+          return { Success: true, Results: [resolvedConv] };
+        }
+        return { Success: true, Results: [] };
+      }),
+    } as unknown as RunView);
+
+    const fixture = renderComponentFixture(MediaStudioComponent, {
+      imports: [ArtifactsModule],
+      inputs: {
+        Provider: createProviderMock(),
+        ArtifactVersion: createMockVersion(JSON.stringify(spec), { ArtifactID: spec.ProjectID }),
+        ArtifactTypeName: 'Image Production',
+      },
+    });
+    await fixture.whenStable();
+    fixture.detectChanges();
+
+    const instance = fixture.componentInstance;
+    expect(instance.CommentThreads).toHaveLength(2);
+
+    const rehydrated = instance.CommentThreads.find((t) => t.ConversationID === persistedConvId);
+    expect(rehydrated).toBeDefined();
+    expect(rehydrated!.Resolved).toBe(true);
+    expect(rehydrated!.AuthorName).toBe('Jordan Chen');
+
+    const fallback = instance.CommentThreads.find((t) => !t.ConversationID);
+    expect(fallback).toBeDefined();
+    expect(fallback!.Body).toBe('Keep clear of badge');
+    expect(fallback!.Resolved).toBe(false);
+
+    fixture.destroy();
+  });
+
+  it('F-6: blocks Publish confirmation when governance lookup fails, supports Retry, and fails closed with rollback when a known RenditionID cannot be loaded', async () => {
+    vi.spyOn(BrandKitEngine, 'GetProviderInstance').mockReturnValue({
+      Config: vi.fn().mockResolvedValue(undefined),
+      BrandKits: [],
+    } as unknown as BrandKitEngine);
+
+    let governanceShouldFail = true;
+    vi.spyOn(RunView, 'FromMetadataProvider').mockReturnValue({
+      RunView: vi.fn().mockImplementation(async (params: { EntityName: string }) => {
+        if (params.EntityName === 'MJ: Artifact Renditions') {
+          if (governanceShouldFail) {
+            return { Success: false, ErrorMessage: 'Governance lookup timed out' };
+          }
+          return {
+            Success: true,
+            Results: [{ ID: 'ren-gov-1', ContainsRestrictedData: true }],
+          };
+        }
+        return { Success: true, Results: [] };
+      }),
+    } as unknown as RunView);
+
+    const cleanSpec = CreateImageMediaProjectSpec('proj-gov-1', 'Gov Verified Hero', {
+      Objective: 'Hero visual',
+      Audience: 'Board',
+      Subject: 'Atrium',
+      StylePreset: 'editorial',
+      AspectRatio: '16:9',
+      OutputFormat: 'png',
+    });
+    cleanSpec.Image.VariantsById['var-1'] = {
+      VariantID: 'var-1',
+      IterationID: 'iter-1',
+      FileID: '55555555-5555-4555-8555-555555555533',
+      Width: 1920,
+      Height: 1080,
+      Format: 'png',
+      IsSelected: true,
+    };
+
+    const fixture = renderComponentFixture(MediaStudioComponent, {
+      imports: [ArtifactsModule],
+      inputs: {
+        Provider: createProviderMock(),
+        ArtifactVersion: createMockVersion(JSON.stringify(cleanSpec), {
+          ID: 'ver-gov-1',
+          ArtifactID: cleanSpec.ProjectID,
+        }),
+        ArtifactTypeName: 'Image Production',
+      },
+    });
+    await fixture.whenStable();
+    fixture.detectChanges();
+
+    const instance = fixture.componentInstance;
+    const publishSpy = vi.spyOn(TestBed.inject(MediaStudioPublishService), 'PublishMediaCut');
+
+    // Open Publish modal while governance lookup fails
+    click(fixture, '[data-testid="media-studio-publish-btn"]');
+    await fixture.whenStable();
+    fixture.detectChanges();
+
+    expect(instance.IsPublishGovernanceVerified).toBe(false);
+    expect(query(fixture, '[data-testid="publish-governance-unverified"]')).not.toBeNull();
+    expect(query(fixture, '[data-testid="publish-retry-governance-btn"]')).not.toBeNull();
+    const confirmBtn = query(fixture, '[data-testid="publish-confirm-btn"]') as HTMLButtonElement;
+    expect(confirmBtn.disabled).toBe(true);
+
+    // Direct call to OnPublishConfirmed is ALSO blocked until governance is verified
+    await instance.OnPublishConfirmed({
+      Title: 'Blocked Publish',
+      Description: '',
+      TargetKind: 'Image',
+    });
+    expect(publishSpy).not.toHaveBeenCalled();
+
+    // Retry after transient lookup recovers -> verified, restricted disclosure shown, button enabled
+    governanceShouldFail = false;
+    click(fixture, '[data-testid="publish-retry-governance-btn"]');
+    await fixture.whenStable();
+    fixture.detectChanges();
+
+    expect(instance.IsPublishGovernanceVerified).toBe(true);
+    expect(query(fixture, '[data-testid="publish-governance-unverified"]')).toBeNull();
+    expect(query(fixture, '[data-testid="publish-restricted-data-disclosure"]')).not.toBeNull();
+    const enabledConfirmBtn = query(
+      fixture,
+      '[data-testid="publish-confirm-btn"]',
+    ) as HTMLButtonElement;
+    expect(enabledConfirmBtn.disabled).toBe(false);
+    fixture.destroy();
+
+    // Service-level F-6: known RenditionID that fails Load() MUST abort publish and roll back child records
+    vi.spyOn(RunView, 'FromMetadataProvider').mockReturnValue({
+      RunView: vi.fn().mockResolvedValue({ Success: true, Results: [] }),
+    } as unknown as RunView);
+
+    const deletedEntities: string[] = [];
+    const renditionNewRecordSpy = vi.fn();
+    const renditionSaveSpy = vi.fn().mockResolvedValue(true);
+    const unloadableProvider = createProviderMock({
+      GetEntityObject: vi.fn().mockImplementation(async (entityName: string) => {
+        if (entityName === 'MJ: Artifact Renditions') {
+          return {
+            ID: '',
+            NewRecord: renditionNewRecordSpy,
+            Load: vi.fn().mockResolvedValue(false),
+            Save: renditionSaveSpy,
+            Delete: vi.fn().mockResolvedValue(true),
+            LatestResult: { CompleteMessage: 'Rendition record not accessible' },
+          };
+        }
+        return {
+          ID: `${entityName}-created`,
+          NewRecord: vi.fn(),
+          Load: vi.fn().mockResolvedValue(false),
+          Save: vi.fn().mockResolvedValue(true),
+          Delete: vi.fn().mockImplementation(async () => {
+            deletedEntities.push(entityName);
+            return true;
+          }),
+        };
+      }),
+    });
+
+    cleanSpec.Image.VariantsById['var-1'].RenditionID = 'ren-known-unloadable';
+    const metaWithKnownId = BuildMediaPublishMetadata(cleanSpec, { SelectedVariantID: 'var-1' });
+    const svc = new MediaStudioPublishService();
+    const failedRes = await svc.PublishMediaCut({
+      Provider: unloadableProvider,
+      CurrentUser: PUBLISHER_USER,
+      SourceArtifactID: cleanSpec.ProjectID,
+      SourceArtifactVersionID: 'ver-gov-1',
+      Title: 'Should Abort On Unloadable Rendition',
+      Metadata: metaWithKnownId,
+    });
+    expect(failedRes.Success).toBe(false);
+    expect(failedRes.ErrorMessage).toContain('ren-known-unloadable');
+    expect(renditionNewRecordSpy).not.toHaveBeenCalled();
+    expect(renditionSaveSpy).not.toHaveBeenCalled();
+    expect(deletedEntities).toEqual(['MJ: Artifact Versions', 'MJ: Artifacts']);
   });
 });

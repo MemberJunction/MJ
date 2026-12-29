@@ -77,3 +77,11 @@
   color: var(--mj-text-primary);
   word-break: break-word;
 }
+
+.mpub-governance-retry-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--mj-space-2-5);
+  flex-wrap: wrap;
+}

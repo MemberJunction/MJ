@@ -91,11 +91,30 @@
         <mj-alert Variant="warning" data-testid="publish-restricted-data-disclosure">
           <strong>Restricted-Data Governance:</strong> {{ meta.RestrictedDataSummary }}
         </mj-alert>
-      } @else if (IsLoadingGovernance) {
+      }
+
+      @if (IsLoadingGovernance) {
         <mj-alert Variant="info" data-testid="publish-governance-loading">
           Checking rendition restricted-data governance…
         </mj-alert>
-      } @else {
+      } @else if (!GovernanceVerified) {
+        <mj-alert Variant="warning" data-testid="publish-governance-unverified">
+          <div class="mpub-governance-retry-row">
+            <span>Restricted-data governance could not be verified. Retry verification before publishing.</span>
+            <button
+              type="button"
+              mjButton
+              size="sm"
+              variant="outline"
+              data-testid="publish-retry-governance-btn"
+              (click)="OnRetryGovernance()"
+            >
+              <i class="fa-solid fa-rotate" aria-hidden="true"></i>
+              Retry
+            </button>
+          </div>
+        </mj-alert>
+      } @else if (!meta.ContainsRestrictedData) {
         <mj-alert Variant="info" data-testid="publish-open-data-disclosure">
           {{ meta.RestrictedDataSummary }}
         </mj-alert>

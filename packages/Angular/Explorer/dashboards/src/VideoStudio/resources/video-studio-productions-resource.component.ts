@@ -234,17 +234,32 @@ export class VideoStudioProductionsResourceComponent
     await this.LoadProductions(true);
   }
 
-  public async LoadProductions(forceRefresh = false): Promise<void> {
+  public async LoadProductions(
+    forceRefresh = false,
+    options: { PreserveOpenSelection?: boolean } = {},
+  ): Promise<void> {
+    const preserveOpenSelection = Boolean(options.PreserveOpenSelection && this.SelectedProduction);
+    const preservedProductionId = preserveOpenSelection ? this.SelectedProduction!.ID : null;
     this.IsLoading = true;
-    this.LoadError = null;
+    if (!preserveOpenSelection) {
+      this.LoadError = null;
+    }
     this.cdr.markForCheck();
+
+    const handleLoadFailure = (message: string): void => {
+      if (preserveOpenSelection) {
+        this.StudioSaveError = message;
+        return;
+      }
+      this.LoadError = message;
+      this.AllProductions = [];
+      this.FilteredProductions = [];
+    };
 
     try {
       const currentUser = this.ProviderToUse?.CurrentUser;
       if (!currentUser?.ID) {
-        this.LoadError = 'Unable to load video productions: no current user context.';
-        this.AllProductions = [];
-        this.FilteredProductions = [];
+        handleLoadFailure('Unable to load video productions: no current user context.');
         return;
       }
 
@@ -268,9 +283,7 @@ export class VideoStudioProductionsResourceComponent
         currentUser,
       );
       if (!readableFilter) {
-        this.LoadError = 'Unable to load video productions: permission filter unavailable.';
-        this.AllProductions = [];
-        this.FilteredProductions = [];
+        handleLoadFailure('Unable to load video productions: permission filter unavailable.');
         return;
       }
 
@@ -286,9 +299,7 @@ export class VideoStudioProductionsResourceComponent
       });
 
       if (!artifactsResult.Success) {
-        this.LoadError = artifactsResult.ErrorMessage || 'Failed to load video productions.';
-        this.AllProductions = [];
-        this.FilteredProductions = [];
+        handleLoadFailure(artifactsResult.ErrorMessage || 'Failed to load video productions.');
         return;
       }
 
@@ -366,9 +377,7 @@ export class VideoStudioProductionsResourceComponent
               : undefined) ||
             'Failed to load attribute or company details.';
           LogError(errMessage);
-          this.LoadError = `Couldn't load production details: ${errMessage}`;
-          this.AllProductions = [];
-          this.FilteredProductions = [];
+          handleLoadFailure(`Couldn't load production details: ${errMessage}`);
           return;
         }
 
@@ -403,17 +412,44 @@ export class VideoStudioProductionsResourceComponent
       );
       this.rebuildFilterFieldOptions();
       this.applyFiltersAndSync();
-      await this.restoreSelectionFromQueryParams();
+      if (preserveOpenSelection && preservedProductionId) {
+        this.syncPreservedSelectionCard(preservedProductionId);
+      } else {
+        await this.restoreSelectionFromQueryParams();
+      }
       await this.mintPosterUrls(this.AllProductions);
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : String(err);
       LogError(msg);
-      this.LoadError = msg;
+      if (preserveOpenSelection) {
+        this.StudioSaveError = msg;
+      } else {
+        this.LoadError = msg;
+      }
     } finally {
       this.IsLoading = false;
       this.syncAgentContext();
       this.cdr.markForCheck();
     }
+  }
+
+  private syncPreservedSelectionCard(productionId: string): void {
+    const refreshedCard = this.AllProductions.find((p) => UUIDsEqual(p.ID, productionId));
+    if (!refreshedCard || !this.SelectedProduction || !UUIDsEqual(this.SelectedProduction.ID, productionId)) {
+      return;
+    }
+    const activeVersion = this.SelectedVersionEntity;
+    if (
+      activeVersion &&
+      typeof activeVersion.VersionNumber === 'number' &&
+      activeVersion.VersionNumber > refreshedCard.VersionNumber
+    ) {
+      refreshedCard.VersionNumber = activeVersion.VersionNumber;
+      if (activeVersion.ID) {
+        refreshedCard.VersionID = activeVersion.ID;
+      }
+    }
+    this.SelectedProduction = refreshedCard;
   }
 
   public OnSearchChange(value: string): void {
@@ -512,6 +548,7 @@ export class VideoStudioProductionsResourceComponent
   public IsLoadingSelectedVersion = false;
   public VersionLoadError: string | null = null;
   public StudioSaveError: string | null = null;
+  public StudioSaveConflictVersionNumber: number | null = null;
   public IsFullViewerMode = false;
   public ShowGridInFocusMode = false;
 
@@ -775,6 +812,7 @@ export class VideoStudioProductionsResourceComponent
     this.SelectedVersionEntity = null;
     this.VersionLoadError = null;
     this.StudioSaveError = null;
+    this.StudioSaveConflictVersionNumber = null;
     this.IsLoadingSelectedVersion = Boolean(item?.VersionID);
     this.CanShareSelected = false;
     this.CanEditSelected = false;
@@ -1117,6 +1155,20 @@ export class VideoStudioProductionsResourceComponent
     }
   }
 
+  public async ReloadAfterStudioSaveConflict(): Promise<void> {
+    const selected = this.SelectedProduction;
+    if (!selected) {
+      return;
+    }
+    this.StudioSaveError = null;
+    this.StudioSaveConflictVersionNumber = null;
+    this.cdr.markForCheck();
+    await this.LoadProductions(true, { PreserveOpenSelection: true });
+    if (this.SelectedProduction && UUIDsEqual(this.SelectedProduction.ID, selected.ID)) {
+      await this.loadSelectedProductionVersion(this.SelectedProduction);
+    }
+  }
+
   private async executeSerializedStudioSave(item: {
     Production: ProductionCardSnapshot;
     Provider: IMetadataProvider;
@@ -1130,12 +1182,12 @@ export class VideoStudioProductionsResourceComponent
 
     try {
       const rv = RunView.FromMetadataProvider(item.Provider);
-      const maxRes = await rv.RunView<{ ID: string; VersionNumber: number }>(
+      const maxRes = await rv.RunView<{ ID: string; VersionNumber: number; Content?: string | null }>(
         {
           EntityName: 'MJ: Artifact Versions',
           ExtraFilter: `ArtifactID = '${EscapeSQLString(item.Production.ID)}'`,
           OrderBy: 'VersionNumber DESC',
-          Fields: ['ID', 'VersionNumber'],
+          Fields: ['ID', 'VersionNumber', 'Content'],
           MaxRows: 1,
           ResultType: 'simple',
         },
@@ -1147,15 +1199,64 @@ export class VideoStudioProductionsResourceComponent
         LogError(errMsg);
         if (isStillSelected()) {
           this.StudioSaveError = errMsg;
+          this.StudioSaveConflictVersionNumber = null;
           this.cdr.markForCheck();
         }
         return;
       }
 
-      const dbMaxVersion = Math.max(
-        item.Production.VersionNumber || 0,
-        maxRes.Results?.[0]?.VersionNumber ?? 0,
-      );
+      const expectedBaseVersion = item.Production.VersionNumber || 0;
+      const latestDbRow = maxRes.Results?.[0] ?? null;
+      const latestDbVersionNumber = latestDbRow?.VersionNumber ?? 0;
+
+      // Optimistic base-version check: if a newer version exists in the DB than the version
+      // this studio session edited from, only adopt it if its content matches verbatim; otherwise
+      // report a conflict instead of silently clobbering an agent or collaborator version.
+      if (latestDbRow && latestDbVersionNumber > expectedBaseVersion) {
+        let latestContent: string | null =
+          typeof latestDbRow.Content === 'string' ? latestDbRow.Content : null;
+        let loadedLatestEntity: MJArtifactVersionEntity | null = null;
+        if (latestContent === null && latestDbRow.ID) {
+          try {
+            const candidate = await item.Provider.GetEntityObject<MJArtifactVersionEntity>(
+              'MJ: Artifact Versions',
+              item.CurrentUser,
+            );
+            const loaded = await candidate.Load(latestDbRow.ID);
+            if (loaded) {
+              loadedLatestEntity = candidate;
+              latestContent = typeof candidate.Content === 'string' ? candidate.Content : null;
+            }
+          } catch (loadErr: unknown) {
+            LogError(loadErr instanceof Error ? loadErr.message : String(loadErr));
+          }
+        }
+
+        if (latestContent !== null && latestContent === item.Content) {
+          item.Production.VersionID = latestDbRow.ID;
+          item.Production.VersionNumber = latestDbVersionNumber;
+          if (isStillSelected()) {
+            this.StudioSaveError = null;
+            this.StudioSaveConflictVersionNumber = null;
+            if (loadedLatestEntity) {
+              this.SelectedVersionEntity = loadedLatestEntity;
+            }
+            this.cdr.markForCheck();
+          }
+          return;
+        }
+
+        this.pendingStudioSavesByArtifact.delete(item.Production.ID.trim().toLowerCase());
+        const conflictMsg = `A newer version (v${latestDbVersionNumber}) was created while you were editing. Your edit was not saved so v${latestDbVersionNumber} isn't overwritten. Reload the latest version to review changes before re-applying.`;
+        if (isStillSelected()) {
+          this.StudioSaveError = conflictMsg;
+          this.StudioSaveConflictVersionNumber = latestDbVersionNumber;
+          this.cdr.markForCheck();
+        }
+        return;
+      }
+
+      const dbMaxVersion = Math.max(expectedBaseVersion, latestDbVersionNumber);
       const nextVersionNumber = dbMaxVersion + 1;
 
       const nextVersion = await item.Provider.GetEntityObject<MJArtifactVersionEntity>(
@@ -1179,6 +1280,7 @@ export class VideoStudioProductionsResourceComponent
         item.Production.VersionNumber = nextVersion.VersionNumber;
         if (isStillSelected()) {
           this.StudioSaveError = null;
+          this.StudioSaveConflictVersionNumber = null;
           this.SelectedVersionEntity = nextVersion;
           this.cdr.markForCheck();
         }
@@ -1188,6 +1290,7 @@ export class VideoStudioProductionsResourceComponent
         LogError(errMsg);
         if (isStillSelected()) {
           this.StudioSaveError = errMsg;
+          this.StudioSaveConflictVersionNumber = null;
           this.cdr.markForCheck();
         }
       }
@@ -1196,6 +1299,7 @@ export class VideoStudioProductionsResourceComponent
       LogError(errMsg);
       if (isStillSelected()) {
         this.StudioSaveError = errMsg;
+        this.StudioSaveConflictVersionNumber = null;
         this.cdr.markForCheck();
       }
     }
@@ -1234,20 +1338,25 @@ export class VideoStudioProductionsResourceComponent
       this.SlideInState.OpenNewProduction();
       this.SlideInState.BriefTopic = event.Prompt;
     }
+
+    const dispatched = this.StudioSlideIn
+      ? this.StudioSlideIn.DispatchGenerationPrompt(agentPrompt)
+      : this.SlideInState.QueueGenerationPrompt(agentPrompt);
+    if (!dispatched) {
+      this.StudioSaveError = 'Could not dispatch image generation prompt to the Video Studio panel.';
+    }
     this.syncAgentContext();
     this.cdr.markForCheck();
-
-    const dispatch = (): void => {
-      this.StudioSlideIn?.DispatchGenerationPrompt(agentPrompt);
-    };
-    dispatch();
-    queueMicrotask(dispatch);
   }
 
   public async OnStudioPublished(result: MediaStudioPublishResult): Promise<void> {
-    if (result.Success) {
-      await this.Refresh();
+    if (!result.Success) {
+      return;
     }
+    while (this.studioSavePromise) {
+      await this.studioSavePromise;
+    }
+    await this.LoadProductions(true, { PreserveOpenSelection: true });
   }
 
   protected override OnQueryParamsChanged(

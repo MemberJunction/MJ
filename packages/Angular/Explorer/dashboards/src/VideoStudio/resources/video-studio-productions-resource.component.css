@@ -325,5 +325,13 @@
   }
 }
 
+.vs-save-error-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--mj-space-2-5);
+  flex-wrap: wrap;
+}
+
 
 

@@ -61,6 +61,14 @@ export interface ParsedMediaStudioDocument {
   IsLegacyVideoFormat: boolean;
 }
 
+/** Structured analysis of restricted data sources inside a Media project spec. */
+export interface MediaSpecRestrictedDataAnalysis {
+  RestrictedFields: RestrictedFieldRequirement[];
+  AllRestrictedSourcesMapped: boolean;
+  HasUnmappedRestrictedSources: boolean;
+  UnmappedRestrictedSources: string[];
+}
+
 /** Governed metadata summary displayed in the 1-click Publish modal prior to publishing. */
 export interface MediaStudioPublishMetadata {
   TargetKind: MediaStudioPublishTargetKind;
@@ -72,6 +80,7 @@ export interface MediaStudioPublishMetadata {
   AsOfDate: string | null;
   EstimatedCost: number | null;
   RestrictedFields: RestrictedFieldRequirement[];
+  HasUnmappedRestrictedSources: boolean;
   SourceFileID: string | null;
   RenditionID: string | null;
   RecipeKey: string;
@@ -573,13 +582,28 @@ export function FindVideoRenditionForFormat(
   return renditions.find((r) => recipeMatchesVideoFormat(r.RecipeKey, format)) ?? null;
 }
 
+function extractViewBindingIdFromUsage(usage: string | null | undefined): string | null {
+  if (!usage) {
+    return null;
+  }
+  const match = /^view binding \(([^)]+)\)$/i.exec(usage.trim());
+  return match?.[1]?.trim().toLowerCase() || null;
+}
+
 /**
- * Extracts normalized {@link RestrictedFieldRequirement} entries from a Media spec's active
- * `DataBindingsById` records so published renditions emit valid `RenditionDataPolicy` JSON.
+ * Analyzes all restricted data sources in a Media spec (`DataBindingsById`, `SourcesById`, and
+ * `Video.DataSnapshot.Sources`), extracting normalized {@link RestrictedFieldRequirement} entries
+ * and reporting whether every restricted source could be exhaustively mapped to entity/field rules.
+ *
+ * Saved queries (`SourceKind: 'Query'`), linked artifacts (`SourceKind: 'Artifact'`), bindings
+ * without an `EntityName`, unlinked query/view/artifact `SourcesById` entries, and free-text
+ * snapshot sources cannot be exhaustively mapped client-side and set
+ * `HasUnmappedRestrictedSources = true` so published renditions fail closed with a principal
+ * constraint alongside any mapped `RestrictedFields`.
  */
-export function BuildRestrictedFieldsFromMediaSpec(
+export function AnalyzeMediaSpecRestrictedData(
   spec: MediaProjectSpec,
-): RestrictedFieldRequirement[] {
+): MediaSpecRestrictedDataAnalysis {
   const activeBindings = Object.values(spec.DataBindingsById ?? {}).filter(
     (b) => b && IsMediaRecordActive(b.DeletedAt),
   );
@@ -587,36 +611,96 @@ export function BuildRestrictedFieldsFromMediaSpec(
     string,
     { EntityName: string; WholeEntity: boolean; Fields: Map<string, string> }
   >();
+  const unmappedSources: string[] = [];
+  const mappedViewIds = new Set<string>();
+  const mappedViewLabels = new Set<string>();
 
   for (const binding of activeBindings) {
     const entityName = (binding.EntityName ?? '').trim();
-    if (!entityName) {
-      continue;
-    }
-    const entityKey = entityName.toLowerCase();
-    let entry = byEntityKey.get(entityKey);
-    if (!entry) {
-      entry = { EntityName: entityName, WholeEntity: false, Fields: new Map<string, string>() };
-      byEntityKey.set(entityKey, entry);
+    if (entityName) {
+      const entityKey = entityName.toLowerCase();
+      let entry = byEntityKey.get(entityKey);
+      if (!entry) {
+        entry = { EntityName: entityName, WholeEntity: false, Fields: new Map<string, string>() };
+        byEntityKey.set(entityKey, entry);
+      }
+
+      const validFields = Array.isArray(binding.Fields)
+        ? binding.Fields.map((f) => (typeof f === 'string' ? f.trim() : '')).filter(Boolean)
+        : [];
+      if (validFields.length === 0) {
+        entry.WholeEntity = true;
+        entry.Fields.clear();
+      } else if (!entry.WholeEntity) {
+        for (const field of validFields) {
+          const fKey = field.toLowerCase();
+          if (!entry.Fields.has(fKey)) {
+            entry.Fields.set(fKey, field);
+          }
+        }
+      }
     }
 
-    const validFields = Array.isArray(binding.Fields)
-      ? binding.Fields.map((f) => (typeof f === 'string' ? f.trim() : '')).filter(Boolean)
-      : [];
-    if (validFields.length === 0) {
-      entry.WholeEntity = true;
-      entry.Fields.clear();
-    } else if (!entry.WholeEntity) {
-      for (const field of validFields) {
-        const fKey = field.toLowerCase();
-        if (!entry.Fields.has(fKey)) {
-          entry.Fields.set(fKey, field);
+    const bindingLabel = binding.Label || binding.QueryID || binding.Key || binding.BindingID;
+    const hasBindingSnapshotSources =
+      Array.isArray(binding.SnapshotSources) &&
+      binding.SnapshotSources.some((s) => typeof s === 'string' && s.trim().length > 0);
+
+    if (binding.SourceKind === 'Query') {
+      // Saved queries can read underlying restricted entities/columns beyond any single EntityName hint.
+      unmappedSources.push(`Query binding: ${bindingLabel}`);
+    } else if (binding.SourceKind === 'Artifact') {
+      unmappedSources.push(`Artifact binding: ${bindingLabel}`);
+    } else if (!entityName) {
+      unmappedSources.push(`${binding.SourceKind} binding: ${bindingLabel}`);
+    } else if (binding.SourceKind === 'View') {
+      const viewIdParam = binding.Parameters?.['ViewID'];
+      if (typeof viewIdParam === 'string' && viewIdParam.trim()) {
+        mappedViewIds.add(viewIdParam.trim().toLowerCase());
+      }
+      if (binding.Label?.trim()) {
+        mappedViewLabels.add(binding.Label.trim().toLowerCase());
+      }
+    }
+
+    if (hasBindingSnapshotSources) {
+      for (const snapSource of binding.SnapshotSources ?? []) {
+        const trimmed = typeof snapSource === 'string' ? snapSource.trim() : '';
+        if (trimmed) {
+          unmappedSources.push(`Binding snapshot source: ${trimmed}`);
         }
       }
     }
   }
 
-  return Array.from(byEntityKey.values())
+  const activeSourceRefs = Object.values(spec.SourcesById ?? {}).filter(
+    (s) => s && IsMediaRecordActive(s.DeletedAt),
+  );
+  for (const src of activeSourceRefs) {
+    if (src.Kind === 'query' || src.Kind === 'artifact') {
+      unmappedSources.push(`${src.Kind} source: ${src.Label || src.SourceID}`);
+    } else if (src.Kind === 'view') {
+      const usageViewId = extractViewBindingIdFromUsage(src.Usage);
+      const labelLower = (src.Label ?? '').trim().toLowerCase();
+      const matchedMappedView =
+        (usageViewId !== null && mappedViewIds.has(usageViewId)) ||
+        (usageViewId === null && labelLower.length > 0 && mappedViewLabels.has(labelLower));
+      if (!matchedMappedView) {
+        unmappedSources.push(`view source: ${src.Label || src.SourceID}`);
+      }
+    }
+  }
+
+  if (spec.MediaKind === 'video' && Array.isArray(spec.Video.DataSnapshot?.Sources)) {
+    for (const snapSource of spec.Video.DataSnapshot.Sources) {
+      const trimmed = typeof snapSource === 'string' ? snapSource.trim() : '';
+      if (trimmed) {
+        unmappedSources.push(`Video snapshot source: ${trimmed}`);
+      }
+    }
+  }
+
+  const restrictedFields = Array.from(byEntityKey.values())
     .sort((a, b) => a.EntityName.localeCompare(b.EntityName))
     .map((entry) => ({
       EntityName: entry.EntityName,
@@ -624,6 +708,24 @@ export function BuildRestrictedFieldsFromMediaSpec(
         ? { Fields: Array.from(entry.Fields.values()) }
         : {}),
     }));
+
+  const uniqueUnmapped = Array.from(new Set(unmappedSources));
+  return {
+    RestrictedFields: restrictedFields,
+    AllRestrictedSourcesMapped: uniqueUnmapped.length === 0,
+    HasUnmappedRestrictedSources: uniqueUnmapped.length > 0,
+    UnmappedRestrictedSources: uniqueUnmapped,
+  };
+}
+
+/**
+ * Extracts normalized {@link RestrictedFieldRequirement} entries from a Media spec's active
+ * `DataBindingsById` records so published renditions emit valid `RenditionDataPolicy` JSON.
+ */
+export function BuildRestrictedFieldsFromMediaSpec(
+  spec: MediaProjectSpec,
+): RestrictedFieldRequirement[] {
+  return AnalyzeMediaSpecRestrictedData(spec).RestrictedFields;
 }
 
 /**
@@ -810,12 +912,14 @@ export function BuildMediaPublishMetadata(
   const hasPotentiallyRestrictedSources = activeSourceRefs.some(
     (s) => s.Kind === 'query' || s.Kind === 'view' || s.Kind === 'artifact',
   );
+  const restrictedAnalysis = AnalyzeMediaSpecRestrictedData(spec);
+  const restrictedFields = restrictedAnalysis.RestrictedFields;
   const hasRestrictedData =
     activeDataBindings.length > 0 ||
     snapshotSources.length > 0 ||
     hasPotentiallyRestrictedSources ||
+    restrictedAnalysis.HasUnmappedRestrictedSources ||
     Boolean(options.PersistedContainsRestrictedData);
-  const restrictedFields = BuildRestrictedFieldsFromMediaSpec(spec);
   const asOfDate =
     (spec.MediaKind === 'video' ? spec.Video.DataSnapshot?.AsOf : null) ??
     activeDataBindings.find((b) => Boolean(b.SnapshotAsOf))?.SnapshotAsOf ??
@@ -845,6 +949,7 @@ export function BuildMediaPublishMetadata(
       AsOfDate: asOfDate,
       EstimatedCost: chosen?.Provenance?.Cost ?? DEFAULT_COST_ESTIMATE_IMAGE_USD,
       RestrictedFields: restrictedFields,
+      HasUnmappedRestrictedSources: restrictedAnalysis.HasUnmappedRestrictedSources,
       SourceFileID: sourceFileId,
       RenditionID: chosen?.RenditionID ?? null,
       RecipeKey: `image-${imgSpec.Image.CreativeBrief.AspectRatio.replace(':', 'x')}-${fmt}`,
@@ -884,6 +989,7 @@ export function BuildMediaPublishMetadata(
       AsOfDate: asOfDate,
       EstimatedCost: DEFAULT_COST_ESTIMATE_AUDIO_USD,
       RestrictedFields: restrictedFields,
+      HasUnmappedRestrictedSources: restrictedAnalysis.HasUnmappedRestrictedSources,
       SourceFileID: sourceFileId,
       RenditionID: audioRendition?.RenditionID ?? null,
       RecipeKey: audioRendition?.RecipeKey || `audio-${fmt}-briefing`,
@@ -920,6 +1026,7 @@ export function BuildMediaPublishMetadata(
     AsOfDate: asOfDate,
     EstimatedCost: DEFAULT_COST_ESTIMATE_VIDEO_USD,
     RestrictedFields: restrictedFields,
+    HasUnmappedRestrictedSources: restrictedAnalysis.HasUnmappedRestrictedSources,
     SourceFileID: sourceFileId,
     RenditionID: matchingRendition?.RenditionID ?? null,
     RecipeKey: matchingRendition?.RecipeKey || `video-${fmt.replace(':', 'x')}-final`,

@@ -46,6 +46,7 @@ export class MediaPublishModalComponent {
 
   @Input() IsPublishing = false;
   @Input() IsLoadingGovernance = false;
+  @Input() GovernanceVerified = true;
   @Input() AllowAudioCutToggle = false;
   @Input() ErrorMessage: string | null = null;
 
@@ -76,6 +77,7 @@ export class MediaPublishModalComponent {
   }
 
   @Output() TargetKindChanged = new EventEmitter<MediaStudioPublishTargetKind>();
+  @Output() RetryGovernance = new EventEmitter<void>();
   @Output() Confirmed = new EventEmitter<MediaPublishConfirmEvent>();
   @Output() Cancelled = new EventEmitter<void>();
 
@@ -113,6 +115,7 @@ export class MediaPublishModalComponent {
     return Boolean(
       !this.IsPublishing &&
         !this.IsLoadingGovernance &&
+        this.GovernanceVerified &&
         this._metadata &&
         this._metadata.SourceFileID &&
         this.DraftTitle.trim().length > 0,
@@ -121,6 +124,12 @@ export class MediaPublishModalComponent {
 
   public OnSelectTargetKind(kind: MediaStudioPublishTargetKind): void {
     this.TargetKindChanged.emit(kind);
+  }
+
+  public OnRetryGovernance(): void {
+    if (!this.IsLoadingGovernance && !this.IsPublishing) {
+      this.RetryGovernance.emit();
+    }
   }
 
   public OnConfirm(): void {

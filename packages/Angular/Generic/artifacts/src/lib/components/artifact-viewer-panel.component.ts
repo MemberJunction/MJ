@@ -1206,6 +1206,17 @@ export class ArtifactViewerPanelComponent extends BaseAngularComponent implement
     return this.versionLabels.get(versionNumber) ?? `v${versionNumber}`;
   }
 
+  public VersionConflictMessage: string | null = null;
+  public VersionConflictLatestVersionNumber: number | null = null;
+
+  public async ReloadAfterVersionConflict(): Promise<void> {
+    const targetVersion = this.VersionConflictLatestVersionNumber ?? undefined;
+    this.VersionConflictMessage = null;
+    this.VersionConflictLatestVersionNumber = null;
+    this.cdr.detectChanges();
+    await this.loadArtifact(targetVersion);
+  }
+
   private async loadArtifact(targetVersionNumber?: number): Promise<void> {
     const artifactId = this.artifactId;
     const loadToken = ++this.artifactLoadToken;
@@ -1214,6 +1225,8 @@ export class ArtifactViewerPanelComponent extends BaseAngularComponent implement
     try {
       this.isLoading = true;
       this.error = null;
+      this.VersionConflictMessage = null;
+      this.VersionConflictLatestVersionNumber = null;
       this.clearLoadedArtifactState();
 
       const md = this.ProviderToUse;
@@ -1854,30 +1867,47 @@ export class ArtifactViewerPanelComponent extends BaseAngularComponent implement
       if (isSameArtifact() && visibleVersions.length > 0) {
         const newestInDb = visibleVersions[0];
         if ((newestInDb.VersionNumber || 0) > currentMaxVersion) {
-          this.AllVersions = visibleVersions;
-          this.artifactVersionIds = versionIdsOf(allVersions);
-          this.applyVersionScope(this.activeScope);
           const fullNewest = newestInDb.ID ? await this.loadVersionContent(newestInDb.ID) : null;
           const activeVer = fullNewest ?? newestInDb;
-          if (!activeVer.Content && item.SerializedContent) {
-            activeVer.Content = item.SerializedContent;
+          const persistedContent =
+            typeof activeVer.Content === 'string' ? activeVer.Content : null;
+
+          if (persistedContent !== null && persistedContent === item.SerializedContent) {
+            this.AllVersions = visibleVersions;
+            this.artifactVersionIds = versionIdsOf(allVersions);
+            this.applyVersionScope(this.activeScope);
+            if (activeVer.ID) {
+              this.fullVersionCache.set(String(activeVer.ID).toLowerCase(), activeVer);
+            }
+            if (isSameArtifact()) {
+              this.VersionConflictMessage = null;
+              this.VersionConflictLatestVersionNumber = null;
+              this.artifactVersion = activeVer;
+              this.SelectedVersionNumber = activeVer.VersionNumber || dbMaxVersion;
+              this.JsonContent = this.formatJSON(item.SerializedContent);
+              await this.loadVersionAttributes();
+              this.emitVersionSavedEvent(
+                activeVer.ID,
+                activeVer.VersionNumber || dbMaxVersion,
+                item.SerializedContent,
+                activeVer.Configuration,
+              );
+              this.cdr.detectChanges();
+            }
+            return;
           }
-          if (activeVer.ID) {
-            this.fullVersionCache.set(String(activeVer.ID).toLowerCase(), activeVer);
-          }
+
+          // Another collaborator or agent created a newer visible version whose content differs
+          // from this edit. Never silently adopt it and discard the user's unsaved edit.
+          const latestNum = activeVer.VersionNumber || newestInDb.VersionNumber || dbMaxVersion;
+          const conflictMsg = `A newer version (v${latestNum}) was created while you were editing. Your edit was not saved so v${latestNum} isn't overwritten. Reload the latest version to review changes before re-applying.`;
           if (isSameArtifact()) {
-            this.artifactVersion = activeVer;
-            this.SelectedVersionNumber = activeVer.VersionNumber || dbMaxVersion;
-            this.JsonContent = this.formatJSON(item.SerializedContent);
-            await this.loadVersionAttributes();
-            this.emitVersionSavedEvent(
-              activeVer.ID,
-              activeVer.VersionNumber || dbMaxVersion,
-              item.SerializedContent,
-              activeVer.Configuration,
-            );
+            this.VersionConflictMessage = conflictMsg;
+            this.VersionConflictLatestVersionNumber = latestNum;
+            this.pendingPluginContentSave = null;
             this.cdr.detectChanges();
           }
+          this.notificationService.CreateSimpleNotification(conflictMsg, 'warning', 6000);
           return;
         }
       }
@@ -1925,6 +1955,8 @@ export class ArtifactViewerPanelComponent extends BaseAngularComponent implement
           this.fullVersionCache.set(String(newVer.ID).toLowerCase(), newVer);
         }
         if (isSameArtifact()) {
+          this.VersionConflictMessage = null;
+          this.VersionConflictLatestVersionNumber = null;
           this.artifactVersion = newVer;
           this.SelectedVersionNumber = nextVersionNum;
           this.AllVersions = [newVer, ...this.AllVersions];
