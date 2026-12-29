@@ -120,3 +120,23 @@ controller.Destroy();
 ```
 
 `<mj-flow-editor>`, `<mj-flow-agent-editor>`, Workflow Studio, Task Graph Editor, and the Workflows Dashboard retain Foblex card rendering for backward compatibility while delegating obstacle-avoiding orthogonal routing (`ObstacleAvoidingOrthogonalConnectionBuilder` + `ComputeDiagramRoutes`), label-aware Dagre layout (`FlowLayoutService` / `ComputeLabelAwareFlowLayout`), directional port normalization (`NormalizeNodePortsForDirection`), viewport fit and click-placement math (`ComputeCappedFitViewport` / `ComputeCanvasClickPlacement`), and deep-cloning undo/redo history (`FlowStateService`) directly to `@memberjunction/diagram-core`.
+
+---
+
+## 5. Estate Adoption: ERD & Hierarchy Canvas
+
+### Entity Relationship Diagram (`@memberjunction/ng-entity-relationship-diagram`)
+
+`<mj-erd-diagram>`, `<mj-entity-erd>`, and `<mj-erd-composite>` (hosting Entity Admin, Database Designer Preview, and the Entity form Relationships tab) preserve rich Angular/SVG table-field cards (PK/FK badges, column types, expand/collapse, FLS-filtered field rows) and crow's-foot cardinality markers while delegating:
+
+- **Corridor-indexed A\* orthogonal FK routing**: `DiagramObstacleSpatialIndex`, `BuildGroupHeaderObstacleRects`, row-pinned Hanan visibility axes, terminal marker clearance, and incremental `DiagramRouteCache` invalidation keep degraded rates at or below 2% even on 1,000-table / 10-schema / 1,500-link grids.
+- **Shaded SQL Schema groups, minimap, alignment & magnetic snap**: SQL `schemaName` bands map to `DiagramGroup` containers; interactive drag snapping (`ComputeAlignmentGuides`), alignment/distribution (`AlignDiagramNodes` / `DistributeDiagramNodes`), and viewport fit/zoom delegate to `@memberjunction/diagram-core`.
+- **Multi-format authorized exports**: `.vsdx`, `.drawio`, Mermaid `erDiagram`, standalone concrete-palette SVG, browser Canvas 2D PNG, and native JSON project strictly through authorized visible fields.
+
+### Hierarchy Canvas (`@memberjunction/display-core` & `@memberjunction/ng-hierarchy-canvas`)
+
+`HierarchyLayoutEngine` (`L0`), `MJHierarchyController` (`L1`), `<mj-hierarchy-canvas>` (`L1A`), `<mj-hierarchy-tree>` (`L3A`), `<mj-hierarchy-data-renderer>` (`L2A`), and the 15 registered `HIERARCHY_FORM_PANELS` (`L4A`) delegate TB/LR placement, orthogonal connector routing, viewport fit/zoom, explicit Department/Division group sizing, and exports to `@memberjunction/diagram-core`:
+
+- **TB/LR placement & orthogonal routing**: `ComputeDiagramHierarchyPlacement` delegates `'top-to-bottom'` and `'left-to-right'` layouts to `ComputeHierarchicalLayout` and routes parent-to-child links via `ComputeDiagramRoutes`, while keeping radial ring placement, multi-root forests, cycle breaking, subtree focus, and path-search ancestor expansion intact.
+- **Explicit Department/Division groups**: Pass host-supplied `HierarchyGroupDescriptor[]` via `[Groups]` (never inferred from node label text). `ProjectHierarchyGroups` sizes nested Division/Department containers bottom-up via `AutoSizeDiagramGroups` and preserves selected/focused node identity across relayouts.
+- **Concrete SVG & browser PNG export**: `ExportHierarchyAsSvg` and `ExportHierarchyAsPng` (plus `<mj-hierarchy-canvas>` `ExportAsSVG()` / `ExportAsPNG()` and cancelable `(ExportRequested)` toolbar actions) render from `BuildDiagramScene` with resolved semantic design tokens and zero unresolved `var(--*)` references.

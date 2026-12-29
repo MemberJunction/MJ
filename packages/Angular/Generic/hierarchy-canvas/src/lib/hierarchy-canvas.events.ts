@@ -3,7 +3,11 @@
  */
 
 import { MJCancellableEventArgs, MJEventArgs } from '@memberjunction/display-core';
-import type { HierarchyCanvasOrientation, HierarchyCanvasRenderedNode } from './hierarchy-canvas.types';
+import type {
+  HierarchyCanvasExportFormat,
+  HierarchyCanvasOrientation,
+  HierarchyCanvasRenderedNode,
+} from './hierarchy-canvas.types';
 
 /** Emitted before a node expands. Set `args.Cancel = true` to suppress. */
 export class BeforeHierarchyNodeExpandEventArgs<TData = Record<string, unknown>, TSource = unknown> extends MJCancellableEventArgs<TSource> {
@@ -157,5 +161,14 @@ export class HierarchyOrientationChangeEventArgs<TSource = unknown> extends MJEv
     super(source);
     this.PreviousOrientation = previousOrientation;
     this.NextOrientation = nextOrientation;
+  }
+}
+
+/** Emitted when a toolbar export action (`svg` or `png`) is requested. Set `args.Cancel = true` to handle externally. */
+export class HierarchyExportRequestedEventArgs<TSource = unknown> extends MJCancellableEventArgs<TSource> {
+  public readonly Format: HierarchyCanvasExportFormat;
+  constructor(source: TSource, format: HierarchyCanvasExportFormat) {
+    super(source);
+    this.Format = format;
   }
 }

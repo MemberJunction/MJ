@@ -1,6 +1,7 @@
 import { Component, ChangeDetectionStrategy, Directive } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { BaseEntity } from '@memberjunction/core';
+import type { HierarchyGroupDescriptor } from '@memberjunction/display-core';
 import { RegisterClassEx } from '@memberjunction/global';
 import { BaseFormPanel, BaseFormsModule, FormNavigationEvent } from '@memberjunction/ng-base-forms';
 import {
@@ -41,6 +42,22 @@ const HIERARCHY_PANEL_STYLES = [
 export abstract class BaseHierarchyFormPanel<TRecord extends BaseEntity> extends BaseFormPanel<TRecord> {
   private cachedTreeConfig: HierarchyTreeConfig | null = null;
   private cachedRecordId: string | null = null;
+  private explicitGroups: HierarchyGroupDescriptor[] = [];
+
+  /** Explicit host-supplied Department/Division group descriptors (never inferred from label text). */
+  public get HierarchyGroups(): HierarchyGroupDescriptor[] {
+    return this.explicitGroups.length > 0 ? this.explicitGroups : this.BuildHierarchyGroups();
+  }
+
+  /** Binds explicit Department/Division group descriptors onto the embedded `<mj-hierarchy-tree>`. */
+  public SetExplicitGroups(groups: readonly HierarchyGroupDescriptor[]): void {
+    this.explicitGroups = Array.isArray(groups) ? [...groups] : [];
+  }
+
+  /** Protected extension point for subclasses with explicit domain group metadata. */
+  protected BuildHierarchyGroups(): HierarchyGroupDescriptor[] {
+    return [];
+  }
 
   public get treeConfig(): HierarchyTreeConfig {
     const recId = this.Record?.PrimaryKey ? this.Record.PrimaryKey.ToString() : null;
@@ -142,7 +159,7 @@ function buildPanelConfig(
   template: `
     <mj-collapsible-panel SectionKey="agentCategoryHierarchy" [Order]="DisplayOrder" SectionName="Hierarchy" Icon="fa-solid fa-sitemap" Variant="related-entity" [Form]="FormComponent" [FormContext]="FormContext" [DefaultExpanded]="true">
       @if (Record.IsSaved) {
-        <mj-hierarchy-tree [Config]="treeConfig" [ZoomLevel]="persistedZoomLevel" (ZoomChange)="onZoomChange($event)" (OrientationChange)="onOrientationChange($event)" (Navigate)="onNavigate($event)"></mj-hierarchy-tree>
+        <mj-hierarchy-tree [Config]="treeConfig" [Groups]="HierarchyGroups" [ZoomLevel]="persistedZoomLevel" (ZoomChange)="onZoomChange($event)" (OrientationChange)="onOrientationChange($event)" (Navigate)="onNavigate($event)"></mj-hierarchy-tree>
       }
     </mj-collapsible-panel>
   `,
@@ -175,7 +192,7 @@ export class AIAgentCategoryHierarchyPanel extends BaseHierarchyFormPanel<MJAIAg
   template: `
     <mj-collapsible-panel SectionKey="promptCategoryHierarchy" [Order]="DisplayOrder" SectionName="Hierarchy" Icon="fa-solid fa-sitemap" Variant="related-entity" [Form]="FormComponent" [FormContext]="FormContext" [DefaultExpanded]="true">
       @if (Record.IsSaved) {
-        <mj-hierarchy-tree [Config]="treeConfig" [ZoomLevel]="persistedZoomLevel" (ZoomChange)="onZoomChange($event)" (OrientationChange)="onOrientationChange($event)" (Navigate)="onNavigate($event)"></mj-hierarchy-tree>
+        <mj-hierarchy-tree [Config]="treeConfig" [Groups]="HierarchyGroups" [ZoomLevel]="persistedZoomLevel" (ZoomChange)="onZoomChange($event)" (OrientationChange)="onOrientationChange($event)" (Navigate)="onNavigate($event)"></mj-hierarchy-tree>
       }
     </mj-collapsible-panel>
   `,
@@ -208,7 +225,7 @@ export class AIPromptCategoryHierarchyPanel extends BaseHierarchyFormPanel<MJAIP
   template: `
     <mj-collapsible-panel SectionKey="actionCategoryHierarchy" [Order]="DisplayOrder" SectionName="Hierarchy" Icon="fa-solid fa-sitemap" Variant="related-entity" [Form]="FormComponent" [FormContext]="FormContext" [DefaultExpanded]="true">
       @if (Record.IsSaved) {
-        <mj-hierarchy-tree [Config]="treeConfig" [ZoomLevel]="persistedZoomLevel" (ZoomChange)="onZoomChange($event)" (OrientationChange)="onOrientationChange($event)" (Navigate)="onNavigate($event)"></mj-hierarchy-tree>
+        <mj-hierarchy-tree [Config]="treeConfig" [Groups]="HierarchyGroups" [ZoomLevel]="persistedZoomLevel" (ZoomChange)="onZoomChange($event)" (OrientationChange)="onOrientationChange($event)" (Navigate)="onNavigate($event)"></mj-hierarchy-tree>
       }
     </mj-collapsible-panel>
   `,
@@ -241,7 +258,7 @@ export class ActionCategoryHierarchyPanel extends BaseHierarchyFormPanel<MJActio
   template: `
     <mj-collapsible-panel SectionKey="dashboardCategoryHierarchy" [Order]="DisplayOrder" SectionName="Hierarchy" Icon="fa-solid fa-sitemap" Variant="related-entity" [Form]="FormComponent" [FormContext]="FormContext" [DefaultExpanded]="true">
       @if (Record.IsSaved) {
-        <mj-hierarchy-tree [Config]="treeConfig" [ZoomLevel]="persistedZoomLevel" (ZoomChange)="onZoomChange($event)" (OrientationChange)="onOrientationChange($event)" (Navigate)="onNavigate($event)"></mj-hierarchy-tree>
+        <mj-hierarchy-tree [Config]="treeConfig" [Groups]="HierarchyGroups" [ZoomLevel]="persistedZoomLevel" (ZoomChange)="onZoomChange($event)" (OrientationChange)="onOrientationChange($event)" (Navigate)="onNavigate($event)"></mj-hierarchy-tree>
       }
     </mj-collapsible-panel>
   `,
@@ -274,7 +291,7 @@ export class DashboardCategoryHierarchyPanel extends BaseHierarchyFormPanel<MJDa
   template: `
     <mj-collapsible-panel SectionKey="queryCategoryHierarchy" [Order]="DisplayOrder" SectionName="Hierarchy" Icon="fa-solid fa-sitemap" Variant="related-entity" [Form]="FormComponent" [FormContext]="FormContext" [DefaultExpanded]="true">
       @if (Record.IsSaved) {
-        <mj-hierarchy-tree [Config]="treeConfig" [ZoomLevel]="persistedZoomLevel" (ZoomChange)="onZoomChange($event)" (OrientationChange)="onOrientationChange($event)" (Navigate)="onNavigate($event)"></mj-hierarchy-tree>
+        <mj-hierarchy-tree [Config]="treeConfig" [Groups]="HierarchyGroups" [ZoomLevel]="persistedZoomLevel" (ZoomChange)="onZoomChange($event)" (OrientationChange)="onOrientationChange($event)" (Navigate)="onNavigate($event)"></mj-hierarchy-tree>
       }
     </mj-collapsible-panel>
   `,
@@ -307,7 +324,7 @@ export class QueryCategoryHierarchyPanel extends BaseHierarchyFormPanel<MJQueryC
   template: `
     <mj-collapsible-panel SectionKey="tagHierarchy" [Order]="DisplayOrder" SectionName="Hierarchy" Icon="fa-solid fa-sitemap" Variant="related-entity" [Form]="FormComponent" [FormContext]="FormContext" [DefaultExpanded]="true">
       @if (Record.IsSaved) {
-        <mj-hierarchy-tree [Config]="treeConfig" [ZoomLevel]="persistedZoomLevel" (ZoomChange)="onZoomChange($event)" (OrientationChange)="onOrientationChange($event)" (Navigate)="onNavigate($event)"></mj-hierarchy-tree>
+        <mj-hierarchy-tree [Config]="treeConfig" [Groups]="HierarchyGroups" [ZoomLevel]="persistedZoomLevel" (ZoomChange)="onZoomChange($event)" (OrientationChange)="onOrientationChange($event)" (Navigate)="onNavigate($event)"></mj-hierarchy-tree>
       }
     </mj-collapsible-panel>
   `,
@@ -340,7 +357,7 @@ export class TagHierarchyPanel extends BaseHierarchyFormPanel<MJTagEntity> {
   template: `
     <mj-collapsible-panel SectionKey="projectHierarchy" [Order]="DisplayOrder" SectionName="Hierarchy" Icon="fa-solid fa-sitemap" Variant="related-entity" [Form]="FormComponent" [FormContext]="FormContext" [DefaultExpanded]="true">
       @if (Record.IsSaved) {
-        <mj-hierarchy-tree [Config]="treeConfig" [ZoomLevel]="persistedZoomLevel" (ZoomChange)="onZoomChange($event)" (OrientationChange)="onOrientationChange($event)" (Navigate)="onNavigate($event)"></mj-hierarchy-tree>
+        <mj-hierarchy-tree [Config]="treeConfig" [Groups]="HierarchyGroups" [ZoomLevel]="persistedZoomLevel" (ZoomChange)="onZoomChange($event)" (OrientationChange)="onOrientationChange($event)" (Navigate)="onNavigate($event)"></mj-hierarchy-tree>
       }
     </mj-collapsible-panel>
   `,
@@ -373,7 +390,7 @@ export class ProjectHierarchyPanel extends BaseHierarchyFormPanel<MJProjectEntit
   template: `
     <mj-collapsible-panel SectionKey="contentItemHierarchy" [Order]="DisplayOrder" SectionName="Hierarchy" Icon="fa-solid fa-sitemap" Variant="related-entity" [Form]="FormComponent" [FormContext]="FormContext" [DefaultExpanded]="true">
       @if (Record.IsSaved) {
-        <mj-hierarchy-tree [Config]="treeConfig" [ZoomLevel]="persistedZoomLevel" (ZoomChange)="onZoomChange($event)" (OrientationChange)="onOrientationChange($event)" (Navigate)="onNavigate($event)"></mj-hierarchy-tree>
+        <mj-hierarchy-tree [Config]="treeConfig" [Groups]="HierarchyGroups" [ZoomLevel]="persistedZoomLevel" (ZoomChange)="onZoomChange($event)" (OrientationChange)="onOrientationChange($event)" (Navigate)="onNavigate($event)"></mj-hierarchy-tree>
       }
     </mj-collapsible-panel>
   `,
@@ -406,7 +423,7 @@ export class ContentItemHierarchyPanel extends BaseHierarchyFormPanel<MJContentI
   template: `
     <mj-collapsible-panel SectionKey="fileCategoryHierarchy" [Order]="DisplayOrder" SectionName="Hierarchy" Icon="fa-solid fa-sitemap" Variant="related-entity" [Form]="FormComponent" [FormContext]="FormContext" [DefaultExpanded]="true">
       @if (Record.IsSaved) {
-        <mj-hierarchy-tree [Config]="treeConfig" [ZoomLevel]="persistedZoomLevel" (ZoomChange)="onZoomChange($event)" (OrientationChange)="onOrientationChange($event)" (Navigate)="onNavigate($event)"></mj-hierarchy-tree>
+        <mj-hierarchy-tree [Config]="treeConfig" [Groups]="HierarchyGroups" [ZoomLevel]="persistedZoomLevel" (ZoomChange)="onZoomChange($event)" (OrientationChange)="onOrientationChange($event)" (Navigate)="onNavigate($event)"></mj-hierarchy-tree>
       }
     </mj-collapsible-panel>
   `,
@@ -439,7 +456,7 @@ export class FileCategoryHierarchyPanel extends BaseHierarchyFormPanel<MJFileCat
   template: `
     <mj-collapsible-panel SectionKey="listCategoryHierarchy" [Order]="DisplayOrder" SectionName="Hierarchy" Icon="fa-solid fa-sitemap" Variant="related-entity" [Form]="FormComponent" [FormContext]="FormContext" [DefaultExpanded]="true">
       @if (Record.IsSaved) {
-        <mj-hierarchy-tree [Config]="treeConfig" [ZoomLevel]="persistedZoomLevel" (ZoomChange)="onZoomChange($event)" (OrientationChange)="onOrientationChange($event)" (Navigate)="onNavigate($event)"></mj-hierarchy-tree>
+        <mj-hierarchy-tree [Config]="treeConfig" [Groups]="HierarchyGroups" [ZoomLevel]="persistedZoomLevel" (ZoomChange)="onZoomChange($event)" (OrientationChange)="onOrientationChange($event)" (Navigate)="onNavigate($event)"></mj-hierarchy-tree>
       }
     </mj-collapsible-panel>
   `,
@@ -472,7 +489,7 @@ export class ListCategoryHierarchyPanel extends BaseHierarchyFormPanel<MJListCat
   template: `
     <mj-collapsible-panel SectionKey="recordProcessCategoryHierarchy" [Order]="DisplayOrder" SectionName="Hierarchy" Icon="fa-solid fa-sitemap" Variant="related-entity" [Form]="FormComponent" [FormContext]="FormContext" [DefaultExpanded]="true">
       @if (Record.IsSaved) {
-        <mj-hierarchy-tree [Config]="treeConfig" [ZoomLevel]="persistedZoomLevel" (ZoomChange)="onZoomChange($event)" (OrientationChange)="onOrientationChange($event)" (Navigate)="onNavigate($event)"></mj-hierarchy-tree>
+        <mj-hierarchy-tree [Config]="treeConfig" [Groups]="HierarchyGroups" [ZoomLevel]="persistedZoomLevel" (ZoomChange)="onZoomChange($event)" (OrientationChange)="onOrientationChange($event)" (Navigate)="onNavigate($event)"></mj-hierarchy-tree>
       }
     </mj-collapsible-panel>
   `,
@@ -505,7 +522,7 @@ export class RecordProcessCategoryHierarchyPanel extends BaseHierarchyFormPanel<
   template: `
     <mj-collapsible-panel SectionKey="skillHierarchy" [Order]="DisplayOrder" SectionName="Hierarchy" Icon="fa-solid fa-sitemap" Variant="related-entity" [Form]="FormComponent" [FormContext]="FormContext" [DefaultExpanded]="true">
       @if (Record.IsSaved) {
-        <mj-hierarchy-tree [Config]="treeConfig" [ZoomLevel]="persistedZoomLevel" (ZoomChange)="onZoomChange($event)" (OrientationChange)="onOrientationChange($event)" (Navigate)="onNavigate($event)"></mj-hierarchy-tree>
+        <mj-hierarchy-tree [Config]="treeConfig" [Groups]="HierarchyGroups" [ZoomLevel]="persistedZoomLevel" (ZoomChange)="onZoomChange($event)" (OrientationChange)="onOrientationChange($event)" (Navigate)="onNavigate($event)"></mj-hierarchy-tree>
       }
     </mj-collapsible-panel>
   `,
@@ -538,7 +555,7 @@ export class SkillHierarchyPanel extends BaseHierarchyFormPanel<MJSkillEntity> {
   template: `
     <mj-collapsible-panel SectionKey="templateCategoryHierarchy" [Order]="DisplayOrder" SectionName="Hierarchy" Icon="fa-solid fa-sitemap" Variant="related-entity" [Form]="FormComponent" [FormContext]="FormContext" [DefaultExpanded]="true">
       @if (Record.IsSaved) {
-        <mj-hierarchy-tree [Config]="treeConfig" [ZoomLevel]="persistedZoomLevel" (ZoomChange)="onZoomChange($event)" (OrientationChange)="onOrientationChange($event)" (Navigate)="onNavigate($event)"></mj-hierarchy-tree>
+        <mj-hierarchy-tree [Config]="treeConfig" [Groups]="HierarchyGroups" [ZoomLevel]="persistedZoomLevel" (ZoomChange)="onZoomChange($event)" (OrientationChange)="onOrientationChange($event)" (Navigate)="onNavigate($event)"></mj-hierarchy-tree>
       }
     </mj-collapsible-panel>
   `,
@@ -571,7 +588,7 @@ export class TemplateCategoryHierarchyPanel extends BaseHierarchyFormPanel<MJTem
   template: `
     <mj-collapsible-panel SectionKey="testSuiteHierarchy" [Order]="DisplayOrder" SectionName="Hierarchy" Icon="fa-solid fa-sitemap" Variant="related-entity" [Form]="FormComponent" [FormContext]="FormContext" [DefaultExpanded]="true">
       @if (Record.IsSaved) {
-        <mj-hierarchy-tree [Config]="treeConfig" [ZoomLevel]="persistedZoomLevel" (ZoomChange)="onZoomChange($event)" (OrientationChange)="onOrientationChange($event)" (Navigate)="onNavigate($event)"></mj-hierarchy-tree>
+        <mj-hierarchy-tree [Config]="treeConfig" [Groups]="HierarchyGroups" [ZoomLevel]="persistedZoomLevel" (ZoomChange)="onZoomChange($event)" (OrientationChange)="onOrientationChange($event)" (Navigate)="onNavigate($event)"></mj-hierarchy-tree>
       }
     </mj-collapsible-panel>
   `,
@@ -604,7 +621,7 @@ export class TestSuiteHierarchyPanel extends BaseHierarchyFormPanel<MJTestSuiteE
   template: `
     <mj-collapsible-panel SectionKey="userViewCategoryHierarchy" [Order]="DisplayOrder" SectionName="Hierarchy" Icon="fa-solid fa-sitemap" Variant="related-entity" [Form]="FormComponent" [FormContext]="FormContext" [DefaultExpanded]="true">
       @if (Record.IsSaved) {
-        <mj-hierarchy-tree [Config]="treeConfig" [ZoomLevel]="persistedZoomLevel" (ZoomChange)="onZoomChange($event)" (OrientationChange)="onOrientationChange($event)" (Navigate)="onNavigate($event)"></mj-hierarchy-tree>
+        <mj-hierarchy-tree [Config]="treeConfig" [Groups]="HierarchyGroups" [ZoomLevel]="persistedZoomLevel" (ZoomChange)="onZoomChange($event)" (OrientationChange)="onOrientationChange($event)" (Navigate)="onNavigate($event)"></mj-hierarchy-tree>
       }
     </mj-collapsible-panel>
   `,

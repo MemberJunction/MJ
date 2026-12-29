@@ -1,4 +1,5 @@
 import {
+  AfterViewInit,
   ChangeDetectorRef,
   Component,
   EventEmitter,
@@ -12,6 +13,7 @@ import {
 } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { CompositeKey, EntityInfo, KeyValuePair, RunView } from '@memberjunction/core';
+import type { HierarchyGroupDescriptor } from '@memberjunction/display-core';
 import { NormalizeUUID, UUIDsEqual } from '@memberjunction/global';
 import { BaseAngularComponent } from '@memberjunction/ng-base-types';
 import { FormNavigationEvent, RecordNavigationEvent } from '@memberjunction/ng-base-forms';
@@ -28,6 +30,7 @@ import {
   HierarchyNodeInteractionEventArgs,
   HierarchyOrientationChangeEventArgs,
   type HierarchyCanvasNode,
+  type HierarchyCanvasPngExportResult,
 } from '@memberjunction/ng-hierarchy-canvas';
 import {
   HierarchyNodeData,
@@ -62,7 +65,7 @@ import {
   templateUrl: './hierarchy-tree.component.html',
   styleUrls: ['./hierarchy-tree.component.css'],
 })
-export class HierarchyTreeComponent extends BaseAngularComponent implements OnInit, OnChanges, OnDestroy {
+export class HierarchyTreeComponent extends BaseAngularComponent implements OnInit, AfterViewInit, OnChanges, OnDestroy {
   constructor(private readonly cdr?: ChangeDetectorRef) {
     super();
   }
@@ -76,6 +79,20 @@ export class HierarchyTreeComponent extends BaseAngularComponent implements OnIn
   @Input() FocusRecordID?: string;
   @Input() AllowNodeActions: boolean = true;
   @Input() ZoomLevel?: number;
+
+  private groups: HierarchyGroupDescriptor[] = [];
+
+  /** Optional explicit Department/Division group descriptors forwarded to `<mj-hierarchy-canvas>`. */
+  @Input()
+  public get Groups(): HierarchyGroupDescriptor[] {
+    return this.groups;
+  }
+  public set Groups(value: HierarchyGroupDescriptor[] | undefined) {
+    this.groups = Array.isArray(value) ? [...value] : [];
+    if (this.Canvas) {
+      this.Canvas.Groups = this.groups;
+    }
+  }
 
   @Output() NodeClick = new EventEmitter<HierarchyNodeEvent>();
   @Output() NodeDoubleClick = new EventEmitter<HierarchyNodeEvent>();
@@ -130,6 +147,12 @@ export class HierarchyTreeComponent extends BaseAngularComponent implements OnIn
       };
     }
     this.LoadData();
+  }
+
+  public ngAfterViewInit(): void {
+    if (this.Canvas && this.groups.length > 0) {
+      this.Canvas.Groups = this.groups;
+    }
   }
 
   public ngOnChanges(changes: SimpleChanges): void {
@@ -340,6 +363,13 @@ export class HierarchyTreeComponent extends BaseAngularComponent implements OnIn
 
   public ExportAsSVG(): string {
     return this.Canvas?.ExportAsSVG() ?? '';
+  }
+
+  public async ExportAsPNG(options?: {
+    Scale?: number;
+    TransparentBackground?: boolean;
+  }): Promise<HierarchyCanvasPngExportResult | null> {
+    return this.Canvas ? this.Canvas.ExportAsPNG(options) : null;
   }
 
   public GetRecordAttributes(nodeId: string): { key: string; label: string; value: string }[] {
