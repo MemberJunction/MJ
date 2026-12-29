@@ -38,6 +38,7 @@ import {
     ArtifactPermissionEngine,
     MJArtifactVersionEntity,
     MJFileEntityRecordLinkEntity,
+    SetFileEntityRecordLinkActingUser,
     ParseArtifactVersionConfiguration,
     type ArtifactVersionConfiguration,
 } from '@memberjunction/core-entities';
@@ -246,6 +247,7 @@ export interface PendingVersionTxRecord {
 interface GroupArtifactTxState {
     ArtifactID: string;
     ArtifactsEntityID: string | null;
+    ActingUser?: UserInfo;
     HadTrackedVersionOperations: boolean;
     PendingCreatedFileIDs: UUIDSet;
     PendingCreatedEntities: Map<string, MJFileEntityRecordLinkEntity>;
@@ -1835,6 +1837,7 @@ export async function RepairVideoProductionArtifactFileLinks(
                         params.ArtifactID,
                         systemUser,
                         null,
+                        params.IsSystemActor ? null : params.Actor,
                     );
                     if (!created.Success) {
                         await rollbackOrCompensateRepair();
@@ -2069,6 +2072,7 @@ async function saveLinkIdempotently(
     artifactId: string,
     systemUser: UserInfo,
     transactionGroup: TransactionGroupBase | null,
+    actingUser?: UserInfo | null,
 ): Promise<SaveLinkOutcome> {
     const link = await provider.GetEntityObject<MJFileEntityRecordLinkEntity>(
         'MJ: File Entity Record Links',
@@ -2080,6 +2084,9 @@ async function saveLinkIdempotently(
     link.RecordID = NormalizeUUID(artifactId);
     if (transactionGroup) {
         link.TransactionGroup = transactionGroup;
+    }
+    if (actingUser && !UUIDsEqual(actingUser.ID, systemUser.ID)) {
+        SetFileEntityRecordLinkActingUser(link, actingUser);
     }
 
     let saved = false;
@@ -2220,6 +2227,9 @@ async function createMissingAuthorizedLinks(
         };
     }
 
+    if (groupState && actor && !isSystemActor) {
+        groupState.ActingUser = actor;
+    }
     const createdEntries: Array<{ fileId: string; entity: MJFileEntityRecordLinkEntity }> = [];
     for (const fileId of missing) {
         const saved = await saveLinkIdempotently(
@@ -2229,6 +2239,7 @@ async function createMissingAuthorizedLinks(
             artifactId,
             systemUser,
             transactionGroup,
+            isSystemActor ? null : actor,
         );
         if (!saved.Success) {
             // Verify compensation Delete() return values before removing from LinkedFileIDs (M3).
@@ -2647,6 +2658,7 @@ function ensureGroupSubmitCoordinationRegistered(
                 artifactId,
                 systemUser,
                 group,
+                groupState.ActingUser ?? null,
             );
             if (!recreated.Success) {
                 throw new Error(

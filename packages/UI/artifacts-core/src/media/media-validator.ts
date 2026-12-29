@@ -1473,6 +1473,12 @@ function validateAudioSpec(spec: MediaProjectSpec, errors: MediaValidationIssue[
   }
   if (typeof typed.TargetLoudnessLufs !== 'number' || !Number.isFinite(typed.TargetLoudnessLufs)) {
     errors.push({ Code: 'INVALID_FIELD', Path: 'Audio.TargetLoudnessLufs', Message: 'TargetLoudnessLufs must be a finite number.' });
+  } else if (typed.TargetLoudnessLufs < -70 || typed.TargetLoudnessLufs > -5) {
+    errors.push({
+      Code: 'INVALID_FIELD',
+      Path: 'Audio.TargetLoudnessLufs',
+      Message: `TargetLoudnessLufs (${typed.TargetLoudnessLufs} LUFS) must be between -70 and -5 LUFS for FFmpeg EBU R128 loudnorm.`,
+    });
   }
   if (typeof typed.MaxDurationSeconds !== 'number' || !Number.isFinite(typed.MaxDurationSeconds) || typed.MaxDurationSeconds <= 0) {
     errors.push({ Code: 'INVALID_FIELD', Path: 'Audio.MaxDurationSeconds', Message: 'MaxDurationSeconds must be a positive number.' });

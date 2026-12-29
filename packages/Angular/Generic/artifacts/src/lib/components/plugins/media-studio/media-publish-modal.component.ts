@@ -58,11 +58,14 @@ export class MediaPublishModalComponent {
     const next = Boolean(value);
     if (next && !this._visible && this._metadata) {
       this.DraftTitle = this._metadata.DefaultTitle;
+      this.lastDefaultTitle = this._metadata.DefaultTitle;
       this.DraftDescription = '';
     }
     this._visible = next;
     this.cdr.markForCheck();
   }
+
+  private lastDefaultTitle = '';
 
   @Input()
   public get Metadata(): MediaStudioPublishMetadata | null {
@@ -71,7 +74,12 @@ export class MediaPublishModalComponent {
   public set Metadata(value: MediaStudioPublishMetadata | null) {
     this._metadata = value;
     if (value) {
-      this.DraftTitle = value.DefaultTitle;
+      const trimmedDraft = this.DraftTitle.trim();
+      const userEdited = trimmedDraft.length > 0 && trimmedDraft !== this.lastDefaultTitle.trim();
+      if (!userEdited) {
+        this.DraftTitle = value.DefaultTitle;
+      }
+      this.lastDefaultTitle = value.DefaultTitle;
     }
     this.cdr.markForCheck();
   }

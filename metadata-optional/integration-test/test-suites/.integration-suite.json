@@ -3243,6 +3243,10 @@
             "Sequence": 49,
             "Status": "Active"
           },
+          "primaryKey": {
+            "ID": "26A7AC20-B826-4CD3-815F-86E3854C6302"
+          }
+        },
         {
           "fields": {
             "SuiteID": "@parent:ID",
@@ -3252,10 +3256,6 @@
           },
           "primaryKey": {
             "ID": "0DD3EBBC-7B5E-4ABB-A0CB-526BD92161AC"
-          }
-        },
-          "primaryKey": {
-            "ID": "26A7AC20-B826-4CD3-815F-86E3854C6302"
           }
         },
         {

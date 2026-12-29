@@ -237,20 +237,37 @@ function applyTextDiff(yText: Y.Text, nextContent: string): void {
   if (current === nextContent) {
     return;
   }
+  const isHighSurrogate = (code: number): boolean => code >= 0xd800 && code <= 0xdbff;
+  const isLowSurrogate = (code: number): boolean => code >= 0xdc00 && code <= 0xdfff;
+
   let prefixLen = 0;
   const minLen = Math.min(current.length, nextContent.length);
-  while (prefixLen < minLen && current[prefixLen] === nextContent[prefixLen]) {
+  while (prefixLen < minLen && current.charCodeAt(prefixLen) === nextContent.charCodeAt(prefixLen)) {
     prefixLen++;
   }
+  // Never split a UTF-16 surrogate pair (e.g., emoji) at the prefix boundary.
+  if (prefixLen > 0 && isHighSurrogate(current.charCodeAt(prefixLen - 1))) {
+    prefixLen--;
+  }
+
   let oldSuffix = current.length;
   let newSuffix = nextContent.length;
   while (
     oldSuffix > prefixLen &&
     newSuffix > prefixLen &&
-    current[oldSuffix - 1] === nextContent[newSuffix - 1]
+    current.charCodeAt(oldSuffix - 1) === nextContent.charCodeAt(newSuffix - 1)
   ) {
     oldSuffix--;
     newSuffix--;
+  }
+  // Never split a UTF-16 surrogate pair at the suffix boundary.
+  while (
+    oldSuffix < current.length &&
+    newSuffix < nextContent.length &&
+    isLowSurrogate(current.charCodeAt(oldSuffix))
+  ) {
+    oldSuffix++;
+    newSuffix++;
   }
   const deleteLen = oldSuffix - prefixLen;
   const insertText = nextContent.slice(prefixLen, newSuffix);

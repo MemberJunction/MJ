@@ -56,7 +56,7 @@ import {
   IArtifactVersionDiffViewer,
   type ArtifactExportOption,
   type PreVerifiedFrozenSnapshotEntry,
-} from '../base-artifact-viewer.component';
+  type NavigationRequest } from '../base-artifact-viewer.component';
 import { ResolvePreVerifiedFrozenSnapshotState } from '../../utils/frozen-snapshot-verification.util';
 import {
   ApplyThreadResolvedState,
@@ -2088,7 +2088,7 @@ interface DocsInlineToken {
                                 [AncestorArtifactIDs]="EffectiveAncestorArtifactIDs"
                                 [readonly]="!CanEditSegment(seg) || !IsInlineEditingBlock(seg.Descriptor.BlockID)"
                                 (ContentCommitted)="OnEmbeddedArtifactContentCommitted(seg.Descriptor, $event)"
-                                (navigationRequest)="navigationRequest?.emit($event)"
+                                (navigationRequest)="navigationRequest.emit($event)"
                                 (OpenEntityRecord)="OpenEntityRecord.emit($event)"
                               ></mj-artifact-type-plugin-viewer>
                             } @else {
@@ -2322,7 +2322,7 @@ interface DocsInlineToken {
                                   (ViewTypeOverrideChanged)="OnBlockViewTypeOverrideChanged(seg.Descriptor, $event)"
                                   (OpenInTabRequested)="OnDocsEmbedOpenInTab($event)"
                                   (OpenEntityRecord)="OpenEntityRecord.emit($event)"
-                                  (NavigationRequested)="navigationRequest?.emit($event)"
+                                  (NavigationRequested)="navigationRequest.emit($event)"
                                 ></mj-artifact-embed-frame>
                               }
                             </div>
@@ -7344,6 +7344,7 @@ export class MarkdownArtifactViewerComponent
    * Emitted when a user clicks a primary key, record name, or foreign key link inside an embedded Live View or Query block.
    * Picked up by `ArtifactTypePluginViewerComponent` and bubbled up to MJ Explorer to open the target entity record.
    */
+  @Output() public override navigationRequest = new EventEmitter<NavigationRequest>();
   @Output() public OpenEntityRecord = new EventEmitter<{ entityName: string; compositeKey: CompositeKey }>();
   @Output() public ToolbarPinChanged = new EventEmitter<{ Key: DocsToolbarItemKey; Pinned: boolean }>();
   @Output() public DraftContentChanged = new EventEmitter<string>();

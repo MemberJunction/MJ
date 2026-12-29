@@ -1,3 +1,4 @@
+import { DeleteOrphanedStoredFile } from '../media/media-tool-runtime-helpers';
 /**
  * @fileoverview Frontier Image Production Engine (`ImageProductionEngine`).
  *
@@ -46,9 +47,11 @@ import {
     type IMetadataProvider,
     type IRunViewProvider,
     type UserInfo,
+    WellKnownUserSource,
 } from '@memberjunction/core';
 import {
     BrandKitEngine,
+    CheckRestrictedRenditionAgainstExistingArtifactReaders,
     MJArtifactRenditionEntity,
     type ResolvedBrandKit,
 } from '@memberjunction/core-entities';
@@ -1165,6 +1168,28 @@ export class ImageProductionEngine extends BaseSingleton<ImageProductionEngine> 
             });
         }
 
+        // H5: Evaluate data restrictions and existing artifact audience BEFORE paid image generation.
+        const preSpendRestriction = await this.resolveEffectiveDataRestriction(request, specCopy, [], provider);
+        const preSpendSystemUser = await WellKnownUserSource.Instance?.GetSystemUser?.(provider).catch(() => null);
+        if (preSpendRestriction.ContainsRestrictedData && request.SourceArtifactVersionID && (provider.ProviderType === 'Database' || preSpendSystemUser)) {
+            const audienceCheck = await CheckRestrictedRenditionAgainstExistingArtifactReaders(
+                provider,
+                request.SourceArtifactVersionID,
+                null,
+                preSpendRestriction.DataPolicyJSON ?? null,
+                request.ContextUser,
+            );
+            if (!audienceCheck.Allowed) {
+                return {
+                    ...this.buildFailure(
+                        specCopy,
+                        audienceCheck.Reason || 'Restricted-data audience guard refused image generation before spending.',
+                    ),
+                    BrandKitPolicy: policy,
+                };
+            }
+        }
+
         // 4. Execute frontier image generation or edit ONLY for missing slots via AIImageGenerationRunner
         if (request.CancellationToken?.aborted) {
             return {
@@ -1327,7 +1352,7 @@ export class ImageProductionEngine extends BaseSingleton<ImageProductionEngine> 
                     Description: `AI-generated ${actualFormat.toUpperCase()} image variant (${runResult.ModelName ?? runResult.ModelID ?? 'model'}); PromptRun ${runResult.PromptRunID ?? 'none'}`,
                     ContextUser: request.ContextUser,
                     StorageAccountID: request.StorageAccountID,
-                    ArtifactID: request.ArtifactID,
+                    // H5: link file to artifact only after MJ: Artifact Renditions guard approves
                     AgentRunID: request.AgentRunID,
                     Provider: provider,
                 });
@@ -1347,7 +1372,9 @@ export class ImageProductionEngine extends BaseSingleton<ImageProductionEngine> 
                 let preservedPublished = false;
 
                 if (request.SourceArtifactVersionID) {
-                    const upserted = await this.upsertImageRendition({
+                    let upserted: UpsertImageRenditionOutcome;
+                    try {
+                        upserted = await this.upsertImageRendition({
                         SourceArtifactVersionID: request.SourceArtifactVersionID,
                         RecipeKey: slot.RecipeKey,
                         InputDigest: slot.InputDigest,
@@ -1379,6 +1406,10 @@ export class ImageProductionEngine extends BaseSingleton<ImageProductionEngine> 
                         StartedAt: startedAt,
                         CompletedAt: completedAt,
                     });
+                    } catch (renditionErr) {
+                        await DeleteOrphanedStoredFile(fileId, provider, request.ContextUser);
+                        throw renditionErr;
+                    }
                     renditionId = upserted.RenditionID;
                     finalFileId = upserted.FileID;
                     finalStatus = upserted.Status;
@@ -1388,13 +1419,26 @@ export class ImageProductionEngine extends BaseSingleton<ImageProductionEngine> 
                     finalSizeBytes = upserted.SizeBytes;
                     preservedPublished = upserted.PreservedPublished;
 
+                    const linkSysUser = await WellKnownUserSource.Instance?.GetSystemUser?.(provider).catch(() => null);
+                    const linkActor = linkSysUser ?? request.ContextUser;
                     if (!preservedPublished) {
                         for (const sidecarFileId of sidecarFileIds) {
                             await LinkFileToEntityRecord({
                                 FileID: sidecarFileId,
                                 EntityName: 'MJ: Artifact Renditions',
                                 RecordID: renditionId,
-                                ContextUser: request.ContextUser,
+                                ContextUser: linkActor,
+                                ActingUser: request.ContextUser,
+                                Provider: provider,
+                            });
+                        }
+                        if (request.ArtifactID && IsValidUUID(request.ArtifactID)) {
+                            await LinkFileToEntityRecord({
+                                FileID: finalFileId,
+                                EntityName: 'MJ: Artifacts',
+                                RecordID: request.ArtifactID,
+                                ContextUser: linkActor,
+                                ActingUser: request.ContextUser,
                                 Provider: provider,
                             });
                         }
@@ -1913,9 +1957,11 @@ export class ImageProductionEngine extends BaseSingleton<ImageProductionEngine> 
             params.Provider,
         );
 
+        const sysUser = await WellKnownUserSource.Instance?.GetSystemUser?.(params.Provider).catch(() => null);
+        const saveActor = sysUser ?? params.ContextUser;
         const entity = await params.Provider.GetEntityObject<MJArtifactRenditionEntity>(
             'MJ: Artifact Renditions',
-            params.ContextUser,
+            saveActor,
         );
         if (existing) {
             const loaded = await entity.Load(existing.ID);

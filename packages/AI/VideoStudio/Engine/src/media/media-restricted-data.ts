@@ -176,6 +176,17 @@ function intersectUuidSet(current: UUIDSet | null, incomingIds: readonly string[
 }
 
 function mergeParsedPolicy(acc: PolicyAccumulator, policy: RenditionDataPolicy): void {
+    const hadPriorRoles =
+        (acc.EntitledRoleNames !== null && acc.EntitledRoleNames.size > 0) ||
+        (acc.EntitledRoleIDs !== null && acc.EntitledRoleIDs.Size > 0);
+    const hadPriorUsers = acc.EntitledUserIDs !== null && acc.EntitledUserIDs.Size > 0;
+    const incomingRoles = Boolean(policy.EntitledRoleNames?.length || policy.EntitledRoleIDs?.length);
+    const incomingUsers = Boolean(policy.EntitledUserIDs?.length);
+    // M1: Combining a user-allowlisted source with a role-allowlisted source must not widen via OR.
+    if ((hadPriorUsers && incomingRoles && !incomingUsers) || (hadPriorRoles && incomingUsers && !incomingRoles)) {
+        acc.ForbidWidening = true;
+    }
+
     acc.Restricted = true;
     for (const req of policy.RestrictedFields ?? []) {
         addRestrictedFieldRequirement(acc, req.EntityName, req.Fields);
@@ -284,6 +295,7 @@ function evaluateEntityRestriction(
     }
     if (hasRlsOrDeny) {
         addRestrictedFieldRequirement(acc, entityInfo.Name);
+        acc.ForbidWidening = true;
         addReason(acc, `Entity "${entityInfo.Name}" enforces row-level security or read-deny permissions.`);
     }
 }
@@ -473,10 +485,20 @@ function collectMediaInputs(params: ResolveMediaDataRestrictionParams): {
                 addUniqueUuid(track.FileID, fileIds, seenFileIds);
             }
         }
+        for (const lineMeta of Object.values(Spec.Video.LineMetaById ?? {})) {
+            if (lineMeta && !lineMeta.DeletedAt && lineMeta.AudioFileID?.trim()) {
+                addUniqueUuid(lineMeta.AudioFileID, fileIds, seenFileIds);
+            }
+        }
     } else if (Spec.MediaKind === 'audio') {
         for (const track of Object.values(Spec.Audio.AudioTracksById ?? {})) {
             if (track && !track.DeletedAt && track.FileID?.trim()) {
                 addUniqueUuid(track.FileID, fileIds, seenFileIds);
+            }
+        }
+        for (const lineMeta of Object.values(Spec.Audio.LineMetaById ?? {})) {
+            if (lineMeta && !lineMeta.DeletedAt && lineMeta.AudioFileID?.trim()) {
+                addUniqueUuid(lineMeta.AudioFileID, fileIds, seenFileIds);
             }
         }
     } else if (Spec.MediaKind === 'image') {
@@ -487,6 +509,11 @@ function collectMediaInputs(params: ResolveMediaDataRestrictionParams): {
             if (variant?.RenditionID?.trim()) addUniqueUuid(variant.RenditionID, renditionIds, seenRenditionIds);
         }
         if (params.MaskFileID?.trim()) addUniqueUuid(params.MaskFileID, fileIds, seenFileIds);
+    }
+
+    const specArchiveFileId = (Spec as { SourceArchiveFileID?: unknown }).SourceArchiveFileID;
+    if (typeof specArchiveFileId === 'string' && specArchiveFileId.trim()) {
+        addUniqueUuid(specArchiveFileId, fileIds, seenFileIds);
     }
 
     for (const extraId of params.AdditionalFileIDs ?? []) {
@@ -720,12 +747,12 @@ function finalizeAssessment(acc: PolicyAccumulator): MediaDataRestrictionAssessm
     if (acc.EntitledUserIDs && acc.EntitledUserIDs.Size > 0) {
         policy.EntitledUserIDs = Array.from(acc.EntitledUserIDs).sort();
     }
-    if (acc.ForbidWidening || acc.RequireGranteeEntitlement) {
-        const pub: RenditionPublisherPolicy = {};
-        if (acc.ForbidWidening) pub.AllowWidening = false;
-        if (acc.RequireGranteeEntitlement) pub.RequireGranteeEntitlement = true;
-        policy.PublisherPolicy = pub;
-    }
+    // H6: Every derived restricted policy enforces grantee entitlement on future shares.
+    const pub: RenditionPublisherPolicy = {
+        RequireGranteeEntitlement: true,
+        ...(acc.ForbidWidening ? { AllowWidening: false } : {}),
+    };
+    policy.PublisherPolicy = pub;
 
     const serialized = JSON.stringify(policy);
     if (!ParseRenditionDataPolicy(serialized) || Object.keys(policy).length === 0) {

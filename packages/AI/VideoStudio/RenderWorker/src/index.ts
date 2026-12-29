@@ -259,6 +259,8 @@ export {
     ComputeWaveformPeaks,
     FormatAudioBriefingVttTimestamp,
     RenderStandaloneAudioBriefing,
+    RenderStandaloneAudioBriefingInWorker,
+    MAX_CONCURRENT_AUDIO_BRIEFING_WORKERS,
     ValidateAudioBriefingDuration,
     type StandaloneAudioBriefingParams,
     type StandaloneAudioBriefingResult,

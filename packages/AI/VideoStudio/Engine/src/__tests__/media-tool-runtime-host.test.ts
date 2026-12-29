@@ -128,7 +128,8 @@ function buildMockProvider(
     return {
         RunView: vi.fn(async (params: RunViewParams) => {
             if (params.EntityName === 'MJ: Artifact Versions') {
-                return { Success: true, Results: [{ ID: VERSION_ID }] };
+                const artIdMatch = /ArtifactID\s*(?:=|IN)\s*\(?\s*'([^']+)'/i.exec(params.ExtraFilter ?? '');
+                return { Success: true, Results: [{ ID: VERSION_ID, ArtifactID: artIdMatch?.[1] ?? ARTIFACT_ID }] };
             }
             if (params.EntityName === 'MJ: Artifact Renditions') {
                 const hit = findExistingRow(params.ExtraFilter ?? '');
@@ -739,6 +740,27 @@ describe('ServerMediaToolRuntimeHost production registration & request_rendition
 
         const savedRenditions: Array<Record<string, unknown>> = [];
         const provider = buildMockProvider(savedRenditions);
+        const origRunView = (provider as unknown as { RunView?: (p: { EntityName: string; ExtraFilter?: string }) => Promise<{ Success: boolean; Results: unknown[] }> }).RunView;
+        const origRunViews = (provider as unknown as { RunViews?: (ps: Array<{ EntityName: string; ExtraFilter?: string }>) => Promise<Array<{ Success: boolean; Results: unknown[] }>> }).RunViews;
+        const synthVerRow = { ID: '34343434-3434-4343-8343-343434343434', ArtifactID: '12121212-1212-4121-8121-121212121212', VersionNumber: 1, Configuration: null };
+        if (origRunView) {
+            (provider as unknown as { RunView: (p: { EntityName: string; ExtraFilter?: string }) => Promise<{ Success: boolean; Results: unknown[] }> }).RunView = async (params) => {
+                if (params.EntityName === 'MJ: Artifact Versions' && (params.ExtraFilter ?? '').includes('12121212-1212-4121-8121-121212121212')) {
+                    return { Success: true, Results: [synthVerRow] };
+                }
+                return origRunView(params);
+            };
+        }
+        if (origRunViews) {
+            (provider as unknown as { RunViews: (ps: Array<{ EntityName: string; ExtraFilter?: string }>) => Promise<Array<{ Success: boolean; Results: unknown[] }>> }).RunViews = async (paramsList) => {
+                const results = await origRunViews(paramsList);
+                return paramsList.map((params, idx) =>
+                    params.EntityName === 'MJ: Artifact Versions' && (params.ExtraFilter ?? '').includes('12121212-1212-4121-8121-121212121212')
+                        ? { Success: true, Results: [synthVerRow] }
+                        : results[idx]
+                );
+            };
+        }
         const ctx: ArtifactToolExecutionContext = { artifactId: ARTIFACT_ID, contextUser, provider, isEditor: true };
         const lib = new MediaToolLibrary();
 
@@ -2187,6 +2209,7 @@ describe('ServerMediaToolRuntimeHost production registration & request_rendition
         expect(vidRow.ContainsRestrictedData).toBe(true);
         expect(ParseRenditionDataPolicy(String(vidRow.DataPolicyJSON))).toEqual({
             RestrictedFields: [{ EntityName: 'MJ: Employees', Fields: ['Salary'] }],
+            PublisherPolicy: { RequireGranteeEntitlement: true },
         });
 
         // 2. Audio inheriting restricted policy from a source artifact -> ContainsRestrictedData = true + inherited DataPolicyJSON
@@ -2204,6 +2227,7 @@ describe('ServerMediaToolRuntimeHost production registration & request_rendition
         expect(audRow.ContainsRestrictedData).toBe(true);
         expect(ParseRenditionDataPolicy(String(audRow.DataPolicyJSON))).toEqual({
             RestrictedFields: [{ EntityName: 'MJ: Deals', Fields: ['Margin'] }],
+            PublisherPolicy: { RequireGranteeEntitlement: true },
         });
 
         // 3. Image with RLS View binding on MJ: Accounts -> ContainsRestrictedData = true + valid DataPolicyJSON
@@ -2228,6 +2252,7 @@ describe('ServerMediaToolRuntimeHost production registration & request_rendition
         expect(imgRow.ContainsRestrictedData).toBe(true);
         expect(ParseRenditionDataPolicy(String(imgRow.DataPolicyJSON))).toEqual({
             RestrictedFields: [{ EntityName: 'MJ: Accounts' }],
+            PublisherPolicy: { AllowWidening: false, RequireGranteeEntitlement: true },
         });
 
         // 4. Indeterminate restriction state (unknown entity metadata) -> MUST fail closed (ContainsRestrictedData = true, DataPolicyJSON = null, EvidenceJSON records Status = 'indeterminate')

@@ -40,11 +40,12 @@ import {
     type IMetadataProvider,
     type IRunViewProvider,
     type UserInfo,
+    WellKnownUserSource,
 } from '@memberjunction/core';
 import {
     BrandKitEngine,
     type ResolvedBrandKit,
-} from '@memberjunction/core-entities';
+    CheckRestrictedRenditionAgainstExistingArtifactReaders } from '@memberjunction/core-entities';
 import { EscapeSQLString, IsValidUUID, UUIDsEqual } from '@memberjunction/global';
 import {
     CompareOrderKeys,
@@ -124,6 +125,7 @@ import {
     ResolveExplicitRequestedImageModelName,
     ResolveImageModelIdByName,
     SnapshotSlotValuesByModuleId,
+    DeleteOrphanedStoredFile,
     UpsertMediaRenditionRow,
     type ArchivedVideoSourceBundle,
     type ExistingMediaRenditionRow,
@@ -145,6 +147,7 @@ const DEFAULT_AUDIO_SFX_GAIN_DB = -8; // Balanced transition accent without clip
 
 /** Minimal render-worker audio briefing contract loaded dynamically from optional dependency. */
 export interface StandaloneAudioBriefingWorkerModule {
+    RenderStandaloneAudioBriefingInWorker?: typeof import('@memberjunction/video-studio-render-worker')['RenderStandaloneAudioBriefingInWorker'];
     CreateFfmpegRunner: (ffmpegPath: string) => unknown;
     RenderStandaloneAudioBriefing: (
         params: {
@@ -256,13 +259,19 @@ function resolveDefaultFfmpegPath(): string | null {
     return null;
 }
 
+interface LatestVersionLookupResult {
+    Ok: boolean;
+    VersionID?: string;
+    ErrorMessage?: string;
+}
+
 async function resolveLatestArtifactVersionId(
     artifactId: string,
     contextUser: UserInfo,
     provider: IMetadataProvider,
-): Promise<string | undefined> {
+): Promise<LatestVersionLookupResult> {
     if (!artifactId?.trim() || !IsValidUUID(artifactId)) {
-        return undefined;
+        return { Ok: true, VersionID: undefined };
     }
     try {
         const rv = new RunView(provider as unknown as IRunViewProvider);
@@ -278,9 +287,18 @@ async function resolveLatestArtifactVersionId(
             },
             contextUser,
         );
-        return res.Success && res.Results?.length ? res.Results[0].ID : undefined;
-    } catch {
-        return undefined;
+        if (!res.Success) {
+            return {
+                Ok: false,
+                ErrorMessage: res.ErrorMessage || `Failed querying latest MJ: Artifact Versions for artifact "${artifactId}".`,
+            };
+        }
+        return { Ok: true, VersionID: res.Results?.length ? res.Results[0].ID : undefined };
+    } catch (err) {
+        return {
+            Ok: false,
+            ErrorMessage: err instanceof Error ? err.message : String(err),
+        };
     }
 }
 
@@ -469,11 +487,19 @@ export class ServerMediaToolRuntimeHost implements IMediaToolRuntimeHost {
         if (request.CancellationToken?.aborted) {
             return buildCancelledReceipt('Media rendition was cancelled before starting.', request.RecipeKey);
         }
-        const sourceVersionId = await resolveLatestArtifactVersionId(
+        const sourceVersionLookup = await resolveLatestArtifactVersionId(
             request.ArtifactID,
             request.ContextUser,
             request.Provider,
         );
+        if (!sourceVersionLookup.Ok) {
+            return {
+                Queued: false,
+                Status: 'Failed',
+                Message: `Failed resolving source artifact version (refusing unattributed rendition): ${sourceVersionLookup.ErrorMessage ?? 'lookup error'}`,
+            };
+        }
+        const sourceVersionId = sourceVersionLookup.VersionID;
         if (request.CancellationToken?.aborted) {
             return buildCancelledReceipt('Media rendition was cancelled before dispatching.', request.RecipeKey);
         }
@@ -702,6 +728,39 @@ export class ServerMediaToolRuntimeHost implements IMediaToolRuntimeHost {
             };
         }
 
+        const preRecipeKey = request.RecipeKey?.trim() || `audio-${requestedFormat}-briefing`;
+        if (preRecipeKey.length > 128) {
+            return {
+                Queued: false,
+                Status: 'Failed',
+                RecipeKey: preRecipeKey,
+                Message: `RecipeKey length (${preRecipeKey.length}) exceeds the 128-character MJ: Artifact Renditions limit.`,
+            };
+        }
+        const preAudioRestriction = await ResolveMediaRenditionDataRestriction({
+            Spec: specCopy,
+            Provider: request.Provider,
+            ContextUser: request.ContextUser,
+        });
+        const preAudioSystemUser = await WellKnownUserSource.Instance?.GetSystemUser?.(request.Provider).catch(() => null);
+        if (preAudioRestriction.ContainsRestrictedData && sourceVersionId && (request.Provider.ProviderType === 'Database' || preAudioSystemUser)) {
+            const audienceCheck = await CheckRestrictedRenditionAgainstExistingArtifactReaders(
+                request.Provider,
+                sourceVersionId,
+                null,
+                preAudioRestriction.DataPolicyJSON ?? null,
+                request.ContextUser,
+            );
+            if (!audienceCheck.Allowed) {
+                return {
+                    Queued: false,
+                    Status: 'Failed',
+                    RecipeKey: preRecipeKey,
+                    Message: audienceCheck.Reason || 'Restricted-data audience guard refused audio rendition before synthesis.',
+                };
+            }
+        }
+
         const startedAt = new Date();
         const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'mj-audio-briefing-host-'));
         try {
@@ -809,20 +868,25 @@ export class ServerMediaToolRuntimeHost implements IMediaToolRuntimeHost {
                 return buildCancelledReceipt('Audio Briefing rendition was cancelled before FFmpeg mixing.', recipeKey);
             }
 
-            const rendered = await worker.RenderStandaloneAudioBriefing(
-                {
-                    Ffmpeg: worker.CreateFfmpegRunner(ffmpegPath),
-                    RootDir: tmpDir,
-                    WorkDir: path.join(tmpDir, 'out'),
-                    Plan: mixPlan,
-                    OutputFormat: requestedFormat,
-                    OutputFileStem: SanitizeStageKey(specCopy.Title || 'audio-briefing'),
-                    MaxDurationSeconds: hardCap,
-                    IncludeCaptions: specCopy.Audio.IncludeCaptions !== false,
-                    IncludeWaveformPeaks: specCopy.Audio.IncludeWaveformPeaks !== false,
-                },
-                request.CancellationToken,
-            );
+            const commonRenderParams = {
+                RootDir: tmpDir,
+                WorkDir: path.join(tmpDir, 'out'),
+                Plan: mixPlan,
+                OutputFormat: requestedFormat,
+                OutputFileStem: SanitizeStageKey(specCopy.Title || 'audio-briefing'),
+                MaxDurationSeconds: hardCap,
+                IncludeCaptions: specCopy.Audio.IncludeCaptions !== false,
+                IncludeWaveformPeaks: specCopy.Audio.IncludeWaveformPeaks !== false,
+            };
+            const rendered = typeof worker.RenderStandaloneAudioBriefingInWorker === 'function'
+                ? await worker.RenderStandaloneAudioBriefingInWorker(
+                      { ...commonRenderParams, FfmpegPath: ffmpegPath },
+                      request.CancellationToken,
+                  )
+                : await worker.RenderStandaloneAudioBriefing(
+                      { ...commonRenderParams, Ffmpeg: worker.CreateFfmpegRunner(ffmpegPath) },
+                      request.CancellationToken,
+                  );
             if (request.CancellationToken?.aborted) {
                 return buildCancelledReceipt('Audio Briefing rendition was cancelled before storing output.', recipeKey);
             }
@@ -847,7 +911,7 @@ export class ServerMediaToolRuntimeHost implements IMediaToolRuntimeHost {
                 MimeType: rendered.MimeType,
                 Description: `Standalone FFmpeg Audio Briefing (${requestedFormat.toUpperCase()}, ${rendered.DurationSeconds}s, zero Chromium)`,
                 ContextUser: request.ContextUser,
-                ArtifactID: request.ArtifactID,
+                // H5: link to artifact only after rendition guard approves
                 AgentRunID: request.AgentRunID,
                 Provider: request.Provider,
             });
@@ -867,7 +931,7 @@ export class ServerMediaToolRuntimeHost implements IMediaToolRuntimeHost {
                     MimeType: 'application/json',
                     Description: `Waveform peaks JSON for Audio Briefing (${recipeKey})`,
                     ContextUser: request.ContextUser,
-                    ArtifactID: request.ArtifactID,
+                // H5: link to artifact only after rendition guard approves
                     AgentRunID: request.AgentRunID,
                     Provider: request.Provider,
                 });
@@ -880,7 +944,7 @@ export class ServerMediaToolRuntimeHost implements IMediaToolRuntimeHost {
                     MimeType: 'text/vtt',
                     Description: `WebVTT captions for Audio Briefing (${recipeKey})`,
                     ContextUser: request.ContextUser,
-                    ArtifactID: request.ArtifactID,
+                // H5: link to artifact only after rendition guard approves
                     AgentRunID: request.AgentRunID,
                     Provider: request.Provider,
                 });
@@ -892,7 +956,9 @@ export class ServerMediaToolRuntimeHost implements IMediaToolRuntimeHost {
             let finalFileId = primaryFileId;
             let finalStatus: string = 'Ready';
             if (sourceVersionId) {
-                const upserted = await UpsertMediaRenditionRow({
+                let upserted;
+                try {
+                    upserted = await UpsertMediaRenditionRow({
                     SourceArtifactVersionID: sourceVersionId,
                     RecipeKey: recipeKey,
                     InputDigest: inputDigest,
@@ -930,19 +996,40 @@ export class ServerMediaToolRuntimeHost implements IMediaToolRuntimeHost {
                     StartedAt: startedAt,
                     CompletedAt: completedAt,
                 });
+                } catch (renditionErr) {
+                    for (const orphanId of [primaryFileId, ...sidecarFileIds]) {
+                        await DeleteOrphanedStoredFile(orphanId, request.Provider, request.ContextUser);
+                    }
+                    throw renditionErr;
+                }
                 renditionId = upserted.RenditionID;
                 finalFileId = upserted.FileID;
                 finalStatus = upserted.Status;
 
+                const linkSystemUser = await WellKnownUserSource.Instance?.GetSystemUser?.(request.Provider).catch(() => null);
+                const linkSaveActor = linkSystemUser ?? request.ContextUser;
                 if (!upserted.PreservedPublished) {
                     for (const sidecarId of sidecarFileIds) {
                         await LinkFileToEntityRecord({
                             FileID: sidecarId,
                             EntityName: 'MJ: Artifact Renditions',
                             RecordID: renditionId,
-                            ContextUser: request.ContextUser,
+                            ContextUser: linkSaveActor,
+                            ActingUser: request.ContextUser,
                             Provider: request.Provider,
                         });
+                    }
+                    if (request.ArtifactID && IsValidUUID(request.ArtifactID)) {
+                        for (const fid of [primaryFileId, ...sidecarFileIds]) {
+                            await LinkFileToEntityRecord({
+                                FileID: fid,
+                                EntityName: 'MJ: Artifacts',
+                                RecordID: request.ArtifactID,
+                                ContextUser: linkSaveActor,
+                                ActingUser: request.ContextUser,
+                                Provider: request.Provider,
+                            });
+                        }
                     }
                 }
 

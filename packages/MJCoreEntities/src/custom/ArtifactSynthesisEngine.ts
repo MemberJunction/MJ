@@ -1772,7 +1772,20 @@ export class ArtifactSynthesisEngine extends BaseSingleton<ArtifactSynthesisEngi
         const requestedIds = this.readArrayField(parsedObj, 'sourceArtifactIds', 'SourceArtifactIds')
             .filter((x): x is string => typeof x === 'string' && x.trim().length > 0)
             .map((x) => x.trim());
-        const idsToAttach = requestedIds.length > 0 ? requestedIds : [...allowedSourceIds];
+        // M3: Always attach every source artifact supplied to the model so model omission cannot
+        // drop source provenance or restricted-data inheritance.
+        const attachedSeen = new UUIDSet();
+        const idsToAttach: string[] = [];
+        for (const id of [...requestedIds, ...allowedSourceIds]) {
+            if (!allowedSet.Has(id)) {
+                warnings.push(`Removed unverified media source artifact reference "${id}".`);
+                continue;
+            }
+            if (!attachedSeen.Has(id)) {
+                attachedSeen.Add(id);
+                idsToAttach.push(id);
+            }
+        }
         let prevKey: string | null = null;
         for (const id of idsToAttach) {
             if (!allowedSet.Has(id)) {

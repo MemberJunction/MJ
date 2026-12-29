@@ -43,6 +43,7 @@ import {
     ArtifactPermissionEngine,
     MJFileEntity,
     MJFileEntityRecordLinkEntity,
+    SetFileEntityRecordLinkActingUser,
 } from '@memberjunction/core-entities';
 import {
     EscapeSQLString,
@@ -172,6 +173,8 @@ export interface StoreFileInput {
  * Parameters for {@link LinkFileToEntityRecord}.
  */
 export interface LinkFileToEntityRecordInput {
+    /** Original non-system caller on whose behalf a trusted system link save is performed. */
+    ActingUser?: UserInfo;
     FileID: string;
     EntityName: string;
     RecordID: string;
@@ -736,6 +739,10 @@ async function createEntityRecordLinkInternal(
     link.FileID = input.FileID;
     link.EntityID = targetEntity.ID;
     link.RecordID = trimmedRecordId;
+    const effectiveActor = input.ActingUser ?? input.ContextUser;
+    if (effectiveActor) {
+        SetFileEntityRecordLinkActingUser(link, effectiveActor);
+    }
 
     let saved = false;
     let saveError = '';

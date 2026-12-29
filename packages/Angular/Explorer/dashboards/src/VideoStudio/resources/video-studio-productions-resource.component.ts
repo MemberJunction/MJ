@@ -1,3 +1,4 @@
+import { MJNotificationService } from '@memberjunction/ng-notifications';
 import {
   ChangeDetectionStrategy,
   ChangeDetectorRef,
@@ -1165,6 +1166,7 @@ export class VideoStudioProductionsResourceComponent
     }
     this.StudioSaveError = null;
     this.StudioSaveConflictVersionNumber = null;
+    this.SelectedVersionEntity = null;
     this.cdr.markForCheck();
     await this.LoadProductions(true, { PreserveOpenSelection: true });
     if (this.SelectedProduction && UUIDsEqual(this.SelectedProduction.ID, selected.ID)) {
@@ -1205,6 +1207,8 @@ export class VideoStudioProductionsResourceComponent
           this.StudioSaveError = errMsg;
           this.StudioSaveConflictVersionNumber = null;
           this.cdr.markForCheck();
+        } else {
+          MJNotificationService.Instance.CreateSimpleNotification(`"${item.Production.Name}": ${errMsg}`, 'error', 7000);
         }
         return;
       }
@@ -1239,6 +1243,11 @@ export class VideoStudioProductionsResourceComponent
         if (latestContent !== null && latestContent === item.Content) {
           item.Production.VersionID = latestDbRow.ID;
           item.Production.VersionNumber = latestDbVersionNumber;
+          const adoptPendingKey = item.Production.ID.trim().toLowerCase();
+          const queuedAfterAdopt = this.pendingStudioSavesByArtifact.get(adoptPendingKey);
+          if (queuedAfterAdopt && queuedAfterAdopt.ExpectedBaseVersionNumber < latestDbVersionNumber) {
+            queuedAfterAdopt.ExpectedBaseVersionNumber = latestDbVersionNumber;
+          }
           if (isStillSelected()) {
             this.StudioSaveError = null;
             this.StudioSaveConflictVersionNumber = null;
@@ -1256,6 +1265,9 @@ export class VideoStudioProductionsResourceComponent
           this.StudioSaveError = conflictMsg;
           this.StudioSaveConflictVersionNumber = latestDbVersionNumber;
           this.cdr.markForCheck();
+        } else {
+          LogError(`[VideoStudio] Save conflict for "${item.Production.Name}": ${conflictMsg}`);
+          MJNotificationService.Instance.CreateSimpleNotification(`"${item.Production.Name}": ${conflictMsg}`, 'warning', 7000);
         }
         return;
       }
@@ -1282,6 +1294,11 @@ export class VideoStudioProductionsResourceComponent
       if (saved) {
         item.Production.VersionID = nextVersion.ID;
         item.Production.VersionNumber = nextVersion.VersionNumber;
+        const pendingKey = item.Production.ID.trim().toLowerCase();
+        const queuedFollowUp = this.pendingStudioSavesByArtifact.get(pendingKey);
+        if (queuedFollowUp && queuedFollowUp.ExpectedBaseVersionNumber < nextVersion.VersionNumber) {
+          queuedFollowUp.ExpectedBaseVersionNumber = nextVersion.VersionNumber;
+        }
         if (isStillSelected()) {
           this.StudioSaveError = null;
           this.StudioSaveConflictVersionNumber = null;
@@ -1296,6 +1313,8 @@ export class VideoStudioProductionsResourceComponent
           this.StudioSaveError = errMsg;
           this.StudioSaveConflictVersionNumber = null;
           this.cdr.markForCheck();
+        } else {
+          MJNotificationService.Instance.CreateSimpleNotification(`"${item.Production.Name}": ${errMsg}`, 'error', 7000);
         }
       }
     } catch (err: unknown) {

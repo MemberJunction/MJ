@@ -341,7 +341,14 @@ describe('ImageProductionEngine', () => {
             expect.objectContaining({
                 Content: pngBytes,
                 MimeType: 'image/png',
-                ArtifactID: ARTIFACT_ID,
+            }),
+        );
+        expect(mockStoreFile.mock.calls[0]?.[0]?.ArtifactID).toBeUndefined();
+        expect(mockLinkFileToEntityRecord).toHaveBeenCalledWith(
+            expect.objectContaining({
+                FileID: FILE_ID_1,
+                EntityName: 'MJ: Artifacts',
+                RecordID: ARTIFACT_ID,
             }),
         );
         expect(renditions).toHaveLength(1);

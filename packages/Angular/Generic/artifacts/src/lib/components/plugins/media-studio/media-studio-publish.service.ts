@@ -417,6 +417,96 @@ export class MediaStudioPublishService {
 
     const provider = request.Provider;
     const user = request.CurrentUser;
+
+    // H3: In browser/GraphQL sessions, route publish through the server PublishMediaRendition
+    // mutation so UI-only users can publish without direct client write access to MJ: Artifact Renditions.
+    const gqlCapable = provider as unknown as {
+      ExecuteGQL?: (
+        query: string,
+        variables?: Record<string, unknown>,
+      ) => Promise<Record<string, unknown>>;
+    };
+    if (typeof gqlCapable.ExecuteGQL === 'function') {
+      try {
+        const meta = request.Metadata;
+        const dataPolicyJson = BuildMergedRenditionDataPolicyJSON(
+          null,
+          meta.RestrictedFields,
+          Boolean(meta.ContainsRestrictedData),
+          {
+            HasUnmappedRestrictedSources: Boolean(meta.HasUnmappedRestrictedSources),
+            PublisherUserID: user.ID,
+          },
+        );
+        const evidenceJson = BuildMergedRenditionEvidenceJSON(
+          null,
+          meta,
+          Boolean(meta.ContainsRestrictedData),
+        );
+        const mutation = `
+          mutation PublishMediaRendition($input: PublishMediaRenditionInput!) {
+            PublishMediaRendition(input: $input) {
+              Success
+              ErrorMessage
+              TargetKind
+              Title
+              ChildArtifactID
+              ChildArtifactVersionID
+              ChildVersionNumber
+              RenditionID
+              RecordLinkID
+              WasRepublish
+            }
+          }
+        `;
+        const gqlRes = await gqlCapable.ExecuteGQL(mutation, {
+          input: {
+            SourceArtifactID: request.SourceArtifactID,
+            SourceArtifactVersionID: request.SourceArtifactVersionID,
+            SourceFileID: meta.SourceFileID,
+            RenditionID: meta.RenditionID ?? null,
+            RecipeKey: meta.RecipeKey,
+            TargetKind: meta.TargetKind,
+            Format: meta.Format,
+            MimeType: meta.MimeType,
+            Title: cleanTitle,
+            Description: request.Description?.trim() || null,
+            EnvironmentID: request.EnvironmentID?.trim() || null,
+            Width: meta.Width ?? null,
+            Height: meta.Height ?? null,
+            DurationSeconds: meta.DurationSeconds ?? null,
+            SizeBytes: meta.SizeBytes ?? null,
+            EstimatedCost: meta.EstimatedCost ?? null,
+            ContainsRestrictedData: Boolean(meta.ContainsRestrictedData),
+            DataPolicyJSON: dataPolicyJson,
+            EvidenceJSON: evidenceJson,
+          },
+        });
+        const payload = (gqlRes as { PublishMediaRendition?: Partial<MediaStudioPublishResult> })
+          ?.PublishMediaRendition;
+        if (payload && typeof payload.Success === 'boolean') {
+          return {
+            Success: payload.Success,
+            ErrorMessage: payload.ErrorMessage,
+            TargetKind: (payload.TargetKind as MediaStudioPublishTargetKind) || targetKind,
+            Title: payload.Title || cleanTitle,
+            ChildArtifactID: payload.ChildArtifactID,
+            ChildArtifactVersionID: payload.ChildArtifactVersionID,
+            ChildVersionNumber: payload.ChildVersionNumber,
+            RenditionID: payload.RenditionID,
+            RecordLinkID: payload.RecordLinkID,
+          };
+        }
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        return {
+          Success: false,
+          ErrorMessage: msg,
+          TargetKind: targetKind,
+          Title: cleanTitle,
+        };
+      }
+    }
     const artifactEntityInfo = provider.EntityByName('MJ: Artifacts');
     if (!artifactEntityInfo?.ID) {
       return {
@@ -715,8 +805,25 @@ export class MediaStudioPublishService {
       request.Description?.trim() ||
       `Published ${request.Metadata.TargetKind} cut for ${request.Metadata.Audience}`;
     entity.TypeID = targetArtifactTypeIdForKind(request.Metadata.TargetKind);
+    let resolvedEnvironmentId = request.EnvironmentID?.trim() || '';
+    if (!resolvedEnvironmentId && request.SourceArtifactID) {
+      const rvEnv = RunView.FromMetadataProvider(request.Provider);
+      const envRes = await rvEnv.RunView<{ EnvironmentID?: string | null }>(
+        {
+          EntityName: 'MJ: Artifacts',
+          ExtraFilter: `ID = '${EscapeSQLString(request.SourceArtifactID)}'`,
+          Fields: ['EnvironmentID'],
+          MaxRows: 1,
+          ResultType: 'simple',
+        },
+        request.CurrentUser,
+      );
+      if (envRes.Success && envRes.Results?.[0]?.EnvironmentID) {
+        resolvedEnvironmentId = envRes.Results[0].EnvironmentID.trim();
+      }
+    }
     entity.EnvironmentID =
-      request.EnvironmentID?.trim() || MJEnvironmentEntityExtended.DefaultEnvironmentID;
+      resolvedEnvironmentId || MJEnvironmentEntityExtended.DefaultEnvironmentID;
     entity.UserID = request.CurrentUser.ID;
     entity.Visibility = 'Always';
 

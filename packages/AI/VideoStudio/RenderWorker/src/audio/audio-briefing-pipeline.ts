@@ -1,3 +1,5 @@
+import { Worker } from 'node:worker_threads';
+import { fileURLToPath } from 'node:url';
 /**
  * Standalone FFmpeg Audio Briefing producer (`AudioBriefingRenderer` & `RenderStandaloneAudioBriefing`).
  *
@@ -491,5 +493,121 @@ export class AudioBriefingRenderer {
 
     public BuildWebVtt(lines: ReadonlyArray<RenderAudioNarrationTrack>): string {
         return BuildAudioBriefingWebVtt(lines);
+    }
+}
+
+
+/** Maximum concurrent standalone Audio Briefing worker-thread mixes per process (H7). */
+export const MAX_CONCURRENT_AUDIO_BRIEFING_WORKERS = 2;
+
+let activeAudioBriefingWorkers = 0;
+const audioBriefingWaitQueue: Array<() => void> = [];
+
+async function acquireAudioBriefingSlot(signal?: AbortSignal): Promise<void> {
+    if (signal?.aborted) {
+        throw new Error('Audio Briefing render aborted while waiting for worker slot.');
+    }
+    if (activeAudioBriefingWorkers < MAX_CONCURRENT_AUDIO_BRIEFING_WORKERS) {
+        activeAudioBriefingWorkers++;
+        return;
+    }
+    await new Promise<void>((resolve, reject) => {
+        const onAbort = (): void => {
+            const idx = audioBriefingWaitQueue.indexOf(grant);
+            if (idx >= 0) audioBriefingWaitQueue.splice(idx, 1);
+            reject(new Error('Audio Briefing render aborted while waiting for worker slot.'));
+        };
+        const grant = (): void => {
+            signal?.removeEventListener('abort', onAbort);
+            activeAudioBriefingWorkers++;
+            resolve();
+        };
+        signal?.addEventListener('abort', onAbort, { once: true });
+        audioBriefingWaitQueue.push(grant);
+    });
+}
+
+function releaseAudioBriefingSlot(): void {
+    activeAudioBriefingWorkers = Math.max(0, activeAudioBriefingWorkers - 1);
+    const next = audioBriefingWaitQueue.shift();
+    if (next) {
+        next();
+    }
+}
+
+export interface StandaloneAudioBriefingWorkerParams extends Omit<StandaloneAudioBriefingParams, 'Ffmpeg'> {
+    FfmpegPath: string;
+    FfmpegTimeoutMs?: number;
+}
+
+/**
+ * Offloads {@link RenderStandaloneAudioBriefing} to a dedicated Node `worker_threads` worker
+ * with bounded concurrency ({@link MAX_CONCURRENT_AUDIO_BRIEFING_WORKERS}) so long audio mixes
+ * never stall the MJAPI event loop or exhaust host memory (H7).
+ */
+export async function RenderStandaloneAudioBriefingInWorker(
+    params: StandaloneAudioBriefingWorkerParams,
+    signal?: AbortSignal,
+): Promise<StandaloneAudioBriefingResult> {
+    await acquireAudioBriefingSlot(signal);
+    try {
+        const workerUrl = new URL('./audio-briefing-worker.js', import.meta.url);
+        const workerPath = fileURLToPath(workerUrl);
+        return await new Promise<StandaloneAudioBriefingResult>((resolve, reject) => {
+            const { FfmpegPath, FfmpegTimeoutMs, ...rest } = params;
+            const worker = new Worker(workerPath, {
+                workerData: {
+                    FfmpegPath,
+                    FfmpegTimeoutMs,
+                    Params: rest,
+                },
+            });
+            let settled = false;
+            const cleanup = (): void => {
+                signal?.removeEventListener('abort', onAbort);
+            };
+            const onAbort = (): void => {
+                if (settled) return;
+                settled = true;
+                cleanup();
+                worker.postMessage({ type: 'abort' });
+                void worker.terminate();
+                reject(new Error('Audio Briefing worker render cancelled.'));
+            };
+            if (signal?.aborted) {
+                onAbort();
+                return;
+            }
+            signal?.addEventListener('abort', onAbort, { once: true });
+            worker.on('message', (msg: { ok?: boolean; result?: StandaloneAudioBriefingResult; error?: string }) => {
+                if (settled) return;
+                settled = true;
+                cleanup();
+                if (msg?.ok && msg.result) {
+                    // Rehydrate Buffer after structured clone across worker boundary
+                    const res = msg.result;
+                    if (!(res.AudioBytes instanceof Buffer)) {
+                        res.AudioBytes = Buffer.from(res.AudioBytes);
+                    }
+                    resolve(res);
+                } else {
+                    reject(new Error(msg?.error || 'Audio Briefing worker failed without error message.'));
+                }
+            });
+            worker.on('error', (err) => {
+                if (settled) return;
+                settled = true;
+                cleanup();
+                reject(err);
+            });
+            worker.on('exit', (code) => {
+                if (settled) return;
+                settled = true;
+                cleanup();
+                reject(new Error(`Audio Briefing worker exited unexpectedly with code ${code}.`));
+            });
+        });
+    } finally {
+        releaseAudioBriefingSlot();
     }
 }

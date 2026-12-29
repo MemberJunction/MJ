@@ -63,6 +63,7 @@ import {
   type MediaStudioGenerationRequestEvent,
   type MediaStudioPublishResult,
 } from './plugins/media-studio/media-studio.types';
+import { IsMediaArtifactTypeName } from '@memberjunction/artifacts-core';
 import { RecentAccessService } from '@memberjunction/ng-shared-generic';
 
 /** Emitted after any plugin save, server collaboration save, or version restore produces a persisted version. */
@@ -1872,7 +1873,12 @@ export class ArtifactViewerPanelComponent extends BaseAngularComponent implement
           const persistedContent =
             typeof activeVer.Content === 'string' ? activeVer.Content : null;
 
-          if (persistedContent !== null && persistedContent === item.SerializedContent) {
+          // Non-Media plugins (Docs, Sheets, Slides) persist their own version rows via Yjs /
+          // plugin save paths (often stamping updated metadata like UpdatedAt) and emit
+          // ContentCommitted as a post-save sync signal. Only Media plugins rely on the panel as
+          // their sole writer and therefore enforce strict content-equality conflict detection.
+          const isMediaArtifact = IsMediaArtifactTypeName(item.Artifact.Type);
+          if (!isMediaArtifact || (persistedContent !== null && persistedContent === item.SerializedContent)) {
             this.AllVersions = visibleVersions;
             this.artifactVersionIds = versionIdsOf(allVersions);
             this.applyVersionScope(this.activeScope);

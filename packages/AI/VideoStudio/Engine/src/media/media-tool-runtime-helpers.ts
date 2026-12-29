@@ -16,9 +16,11 @@ import {
     type IMetadataProvider,
     type IRunViewProvider,
     type UserInfo,
+    WellKnownUserSource,
 } from '@memberjunction/core';
 import {
     MJArtifactRenditionEntity,
+    MJFileEntity,
     type ResolvedBrandKit,
 } from '@memberjunction/core-entities';
 import { EscapeSQLString, IsValidUUID, UUIDsEqual } from '@memberjunction/global';
@@ -338,9 +340,11 @@ export async function UpsertMediaRenditionRow(params: {
         params.Provider,
     );
 
+    const systemUser = await WellKnownUserSource.Instance?.GetSystemUser?.(params.Provider).catch(() => null);
+    const saveActor = systemUser ?? params.ContextUser;
     const entity = await params.Provider.GetEntityObject<MJArtifactRenditionEntity>(
         'MJ: Artifact Renditions',
-        params.ContextUser,
+        saveActor,
     );
     if (existing) {
         const loaded = await entity.Load(existing.ID);
@@ -635,4 +639,31 @@ export async function ResolveDefaultAudioSpeaker(
     }
 
     return null;
+}
+
+
+/**
+ * Best-effort cleanup removing an unlinked `MJ: Files` row if persisting its owning
+ * `MJ: Artifact Renditions` record fails or is rejected by the restricted-data guard (H5).
+ */
+export async function DeleteOrphanedStoredFile(
+    fileId: string | null | undefined,
+    provider: IMetadataProvider,
+    contextUser: UserInfo,
+): Promise<void> {
+    const trimmed = fileId?.trim();
+    if (!trimmed) {
+        return;
+    }
+    try {
+        const systemUser = await WellKnownUserSource.Instance?.GetSystemUser?.(provider).catch(() => null);
+        const actor = systemUser ?? contextUser;
+        const fileEntity = await provider.GetEntityObject<MJFileEntity>('MJ: Files', actor);
+        const loaded = await fileEntity.Load(trimmed);
+        if (loaded) {
+            await fileEntity.Delete();
+        }
+    } catch {
+        // Best-effort cleanup; never mask the primary failure reason.
+    }
 }

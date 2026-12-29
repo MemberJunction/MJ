@@ -41,13 +41,41 @@ export type FfmpegRunner = (args: string[], signal?: AbortSignal) => Promise<Ffm
  * Creates an {@link FfmpegRunner} over the ffmpeg binary at `ffmpegPath`. A failed run rejects with an
  * error carrying the tail of ffmpeg's stderr.
  */
-export function CreateFfmpegRunner(ffmpegPath: string): FfmpegRunner {
+/** Default per-invocation FFmpeg execution timeout (3 minutes) preventing hung processes (H7). */
+export const DEFAULT_FFMPEG_TIMEOUT_MS = 180_000;
+
+export interface FfmpegRunnerOptions {
+    /** Hard per-process timeout in milliseconds (defaults to {@link DEFAULT_FFMPEG_TIMEOUT_MS}). */
+    TimeoutMs?: number;
+    /** Optional output duration cap in seconds enforced via FFmpeg `-t` when not already present. */
+    MaxDurationSeconds?: number;
+}
+
+export function CreateFfmpegRunner(ffmpegPath: string, options?: FfmpegRunnerOptions): FfmpegRunner {
+    const timeoutMs =
+        typeof options?.TimeoutMs === 'number' && Number.isFinite(options.TimeoutMs) && options.TimeoutMs > 0
+            ? Math.round(options.TimeoutMs)
+            : DEFAULT_FFMPEG_TIMEOUT_MS;
+    const maxDur =
+        typeof options?.MaxDurationSeconds === 'number' &&
+        Number.isFinite(options.MaxDurationSeconds) &&
+        options.MaxDurationSeconds > 0
+            ? options.MaxDurationSeconds
+            : undefined;
     return (args, signal) =>
         new Promise<FfmpegRunResult>((resolve, reject) => {
+            const finalArgs = ['-hide_banner', '-nostdin', ...args];
+            // Enforce FFmpeg -t output duration cap whenever an output file is provided without an explicit -t flag.
+            if (maxDur !== undefined && finalArgs.length >= 3 && !finalArgs.includes('-t')) {
+                const outputArg = finalArgs[finalArgs.length - 1];
+                if (outputArg && outputArg !== '-' && !outputArg.startsWith('-')) {
+                    finalArgs.splice(finalArgs.length - 1, 0, '-t', String(maxDur));
+                }
+            }
             execFile(
                 ffmpegPath,
-                ['-hide_banner', '-nostdin', ...args],
-                { encoding: 'buffer', maxBuffer: MAX_PCM_BYTES, signal, windowsHide: true },
+                finalArgs,
+                { encoding: 'buffer', maxBuffer: MAX_PCM_BYTES, signal, timeout: timeoutMs, windowsHide: true },
                 (error, stdout, stderr) => {
                     const stderrText = Buffer.isBuffer(stderr) ? stderr.toString('utf8') : String(stderr ?? '');
                     if (error) {
