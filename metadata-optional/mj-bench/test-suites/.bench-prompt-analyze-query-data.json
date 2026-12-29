@@ -1,0 +1,68 @@
+{
+  "fields": {
+    "Name": "MJ Bench — Analyze Query Data",
+    "Description": "Canonical MJ Bench v1.0 suite for Analyze Query Data (Standalone General-Purpose MJ Prompts, targetId: prompt-analyze-query-data).",
+    "Status": "Active",
+    "Configuration": {
+      "schemaVersion": 1,
+      "mjBenchTargetId": "prompt-analyze-query-data",
+      "mjBenchVersion": "1.0.0",
+      "execution": {
+        "defaultTrials": 2,
+        "maxConcurrency": 2,
+        "failFast": false,
+        "budgetCapUSD": 0.4
+      },
+      "gate": {
+        "minPassRate": 0.75,
+        "minPassAtK": {
+          "1": 0.5,
+          "2": 0.75
+        },
+        "maxMeanLatencyMS": 75000,
+        "maxCostPerRunUSD": 0.08,
+        "requireZeroGateFailures": true
+      },
+      "evalArchitect": {
+        "enabled": true,
+        "cadence": "manual",
+        "sourceRetentionDays": 30,
+        "targetCoverage": {
+          "goldenRatio": 0.5,
+          "regressionRatio": 0.3,
+          "adversarialRatio": 0.2
+        }
+      }
+    }
+  },
+  "primaryKey": {
+    "ID": "726886CD-FE7C-472A-9409-960FA94592F9"
+  },
+  "relatedEntities": {
+    "MJ: Test Suite Tests": [
+      {
+        "fields": {
+          "SuiteID": "@parent:ID",
+          "TestID": "@lookup:MJ: Tests.Name=MJ Bench — Analyze Query Data — 01 CSV Trend and Outlier",
+          "Sequence": 1,
+          "Status": "Active",
+          "Configuration": {
+            "schemaVersion": 1,
+            "weight": 1,
+            "isGate": true,
+            "isAdvisory": false,
+            "cohort": "Active",
+            "tags": [
+              "mj-bench",
+              "mj-bench:prompt-analyze-query-data",
+              "pillar-4"
+            ]
+          }
+        },
+        "primaryKey": {
+          "ID": "476A012C-3407-41CC-8CAC-F993F9863130"
+        }
+      }
+    ]
+  }
+}

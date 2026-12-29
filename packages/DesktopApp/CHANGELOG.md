@@ -1,5 +1,126 @@
 # @memberjunction/desktop-app
 
+## 6.3.0-edge.7
+
+### Minor Changes
+
+- 8edf32e: Polish the Electron desktop app, Gemini Live audio-turn handling, and opt-in Desktop Control end-to-end:
+  - **DesktopApp**: allow `blob:` in `script-src` for `AudioWorklet.addModule(blobUrl)`, fix `:host` flex containment and rail scrolling, make the entire empty titlebar draggable with macOS `hiddenInset` overflow safety, and add collapsible/drag-resizable primary rail and Conversations panels persisted via `UserInfoEngine`.
+  - **GeminiRealtimeClient**: default omitted scheduling on non-blocking tool responses with scheduling support to `WHEN_IDLE`, queue DeepThinking non-blocking tool results behind active speech unless `'interrupt'` is explicit, and defer queued sends until buffered PCM playout finishes.
+  - **Desktop Control & voice session ergonomics**: remove the arbitrary step cap in favor of lease TTL / mouse-takeover / abort / repeat guards, add deterministic micro-batch action planning, parallelize `snapshot` + `getActiveWindowInfo`, lower default planner effort to `'minimal'`, promote `Gemini 3.5 Flash-Lite` ahead of `Gemini Helium` (with auto-escalation to `Gemini Helium` at `'minimal'` effort on near-duplicate clicks), add closed-loop `visualGuidance`, wake the live realtime session on `pending → active` / `denied` consent transitions, add `stop` verb and `stop_screen_share`, expose `EndVoiceCall` via `ContextTool` across web and desktop calls, and tighten narration guidance in realtime prompt templates.
+
+- f7ef7ab: Add four desktop-control and realtime optimizations: (1) multi-monitor active window auto-relocation onto `SharedDisplayBounds` via native macOS `AXUIElement` (`moveActiveWindowToDisplay`, skipping on-display windows, own Electron HUD/overlay windows, and `SensitiveTargetGuard`-blocked apps, with automatic post-launch and off-display relocation + re-snapshot in the vision planner loop); (2) native `AXSlider` `MinValue`/`MaxValue` exposure and `setElementValue` support across desktop contracts, IPC validation, `DesktopControlHostManager`, macOS Swift `AXUIElement` helper, and Vision Planner prompt/schema, plus extending post-action pixel-diff and 1:1 zoom-crop stuck recovery to `drag`; (3) clearer desktop-control approval/share guidance that asks what the user wants instead of guessing unrequested actions (while preserving normal cross-session memory) and stricter required `operation` schema/descriptions to prevent empty `{}` `ControlDesktop` calls; and (4) rapid duplicate `run_goal` deduplication within an 8-second window (`AlreadyRunning: true`) while preserving immediate preemption for changed goals or new `visualGuidance`.
+- f598ef7: Fix macOS/Windows/Linux scroll sign parity and smooth multi-tick macOS scrolling with active-window-center fallback and a post-scroll zero-diff guard; replace slow System Events AppleEvent accessibility traversal on macOS with a fast compiled-on-demand native Swift `AXUIElement` helper (with JXA fallback); improve Gemini Live Duplex 1 with capability-aware in-flight `run_goal`, default `thinking_level: 'low'`, and imperative `EndVoiceCall`/`StopScreenShare` prompt guidance; keep live screen-share frames flowing during `run_goal` with immediate post-step frame pushes, raise default screen-share sampling from `1/3` to `1 fps` (with static-frame deduplication intact), and instruct agents to favor the live visible screen as primary truth; make the floating Desktop Control HUD and border overlay non-activating (`type: 'panel'` + `showInactive()`); warp and align the macOS OS cursor before mouse click/double-click/drag/scroll events and guard `CheckRuntimeSafetyGuards()` against in-flight pointer actions and overlapping cursor polls to eliminate false `mouse-takeover` pauses; add the startup gallery vision-planner rule; and raise the default supervised desktop-control lease duration from 5 to 15 minutes.
+- 99824b9: Add 5-part desktop control small-target precision improvements: live `SharedDisplayBounds` refresh on OS display scaling/metrics changes, native OS Accessibility Tree grounding (`Bounds`, `Enabled`, `Focused`, `Selected` + normalized `0..1000` interactive catalog), higher-resolution full-frame capture (`1600px`, JPEG `0.82`) with pixel-diff miss detection and 1:1 native zoom-crop coordinate grid fallback (plus explicit `zoom_click`), and abort-aware post-click frame-stability settle checks.
+
+### Patch Changes
+
+- d0bb415: Phase 0A desktop control risk containment (PR #7982): revoke active and pending leases synchronously on screen-share end, refuse to arm control when kill-switch registration fails, remove caller-supplied ApprovedByUser authority across IPC/host/backend, require verified whole-screen display binding and session identity for quick picker control, translate shared-display coordinates before sensitive target checks, reject ungrounded scroll/wallpaper targets, scope macOS screen capture to the shared display bounds, remove summary-based early completion, redact typed text and free-form planner prose, and enforce visual egress policy in the desktop goal runner.
+- 1f65d38: Add the `@memberjunction/native-brand-builder` (`mj-native-brand`) white-label build factory CLI and wire dynamic `MJ_BRAND_CONFIG` stamping into `MobileApp` and `DesktopApp` with zero edits to MJ Core:
+  - **`@memberjunction/native-brand-builder`**: Ship `schemas/native-brand-app.v1.schema.json`, strict Zod/TypeScript types (`BrandAppSchema`), deterministic cross-platform PNG/ICO/ICNS/adaptive/splash/tray asset generation (`AssetGenerator`), live `GET /auth/login-screen` + optional `MJ: Brand Kits` GraphQL sync (`BrandKitSync`), desktop OpenApp L3 manifest & registration codegen (`NativeBrandStamper`), the `mj-native-brand` CLI (`validate`, `sync-brand-kit`, `stamp`), and a brand-neutral `examples/acme-member-hub/` reference config.
+  - **`@memberjunction/mobile-app`**: Add dynamic `app.config.ts` wrapping static `app.json` defaults (`MemberJunction` / `org.memberjunction.mobile`), stamping display name, bundle ID, package, URL scheme, Universal/App Links, icons, splash, `runtimeVersion: { policy: 'fingerprint' }`, and swappable Expo Updates `updates.url` / `expo-channel-name` header from `MJ_BRAND_CONFIG` (ADR-4).
+  - **`@memberjunction/desktop-app`**: Update `electron-builder.config.mjs` and `scripts/prepare-package.mjs` to consume `MJ_BRAND_CONFIG` for `appId`, `productName`, protocol scheme, update feed URL, and stamped `.icns`/`.ico`/Linux/tray icons; expose a strictly sanitized zero-secret runtime fallback at `app://mj-shell/brand-config.json` and `app://mj-shell/open-apps-manifest.json` with SHA-384 SRI and strict CSP; hydrate the desktop connect screen and titlebar fallback theme from `app://mj-shell/brand-config.json`.
+
+- 5746490: Add public unauthenticated `GET /client-version-policy` endpoint (registered via `ApiRoute()`) with SemVer 2.0.0 minimum/recommended version evaluation, wire runtime `GET /auth/login-screen?appSlug=` + `GET /client-version-policy` hydration and non-dismissible hard-update modals into both `MobileApp` and `DesktopApp` with offline `brand-stamped.json` `themeFallback`, honor `desktopControlEnabled` in DesktopApp's renderer, and apply desktop visual polish (official MJ bowtie SVG fallback logo, non-truncating local dev email placeholder, and high-contrast light text on red opt-in control CTAs).
+- 359086b: Bundle the Electron preload script as a self-contained CommonJS artifact (`dist/preload/electron-preload.cjs`) via `esbuild` so `window.mjDesktopBridge` loads cleanly under `sandbox: true`, unify the shell origin allowlist between `electron-main` and `electron-preload` (propagating `--url` dev origins via `webPreferences.additionalArguments`), harden `IsExecutedAsElectronMainEntry()` for Playwright `_electron.launch()` inspector flags, inject strict `Content-Security-Policy` headers on `app://mj-shell` responses (with externalized `desktop-preview.js`), and make preview labels brand-neutral.
+- fcf5588: Deliver bundled Electron companion surfaces (Quick Summon spotlight overlay, anchored Tray Popover, Floating Realtime Mini-Bar, and Pinned Widget surface) served over `app://mj-shell` with strict CSP and `window.mjDesktopBridge`, add origin-scoped session media permission handlers, `desktopCapturer` source sanitization with an in-app screen/window picker UI, macOS TCC permission inspection/prompt IPC helpers, and wire LiveKit screen-share pre-flight and Floating Realtime Mini-Bar synchronization.
+- 38d7d9e: Unify MemberJunction Desktop and MJ Explorer under Option C (Hybrid Dual-Mode):
+  - **MJServer:** Expose optional, validated `ExplorerUrl` / `explorerUrl` from `MJ_EXPLORER_URL` in `GET /auth/login-screen` and `GET /client-version-policy`.
+  - **DesktopApp:** Add `WorkspaceRegistry` with per-workspace isolated session partitions (`persist:ws-<hash>`), dynamic per-window origin allowlists, navigation lockdown (`setWindowOpenHandler`, `will-navigate`), `offline.html` fallback on load failures, `1500ms` handshake fallback titlebar for older Explorers, generalized `Shell.TearOffUrl` sharing the workspace `SharedWorker`, Explorer-native OS menu & context menu, macOS `TrafficLightPosition` + Windows/Linux `titleBarOverlay` theme sync, `mj://open/<webPath>` deep links, multi-display clamped window bounds, multi-workspace connect screen, and optional `MJ_DESKTOP_BUNDLED_EXPLORER_DIR` packaging hook. Retire the divergent custom workspace renderer (`desktop-workspace`, `desktop-titlebar`, `class-registrations.ts`) and 21 redundant workspace dependencies, reducing `dist/renderer` from 136 MB to 17 MB.
+  - **ng-auth-services:** Extend the optional desktop bridge contract and add `DesktopKeychainAuthService` for OIDC/PKCE OS Keychain (`safeStorage`) vs. isolated session-partition auth strategy.
+  - **ng-explorer-core & ng-explorer-app:** Wire `DesktopShellIntegrationService` and new `DesktopCompanionSyncService` into `ShellComponent` (draggable unified header with platform insets, native update-ready pill, deep links, menu actions, tear-off window mode, companion sync, and `BaseUserMenu` workspace items), and suppress web Service Worker update toasts when hosted inside Electron.
+
+- 68bdbe5: Build the native Electron desktop shell with a bundled Angular 21 L3 renderer served locally over `app://mj-shell`, mounting `@memberjunction/ng-conversations`, `@memberjunction/ng-dashboard-viewer`, `@memberjunction/ng-entity-viewer`, `@memberjunction/ng-artifacts`, and `@memberjunction/ng-mj-livekit-room`. Adds native OS application menus (`Menu.setApplicationMenu`), real generated template tray PNG icons, frameless window controls, `DesktopBridgeService` + `safeStorage` auth delegation in `@memberjunction/ng-auth-services`, `DesktopShellIntegrationService` in `@memberjunction/ng-explorer-core`, multi-window dashboard tear-off (`#/tearoff/dashboard/:id`), `mj://app/:slug` deep links, and `app://mj-shell/offline.html` fallback.
+- d892bfc: Add full v1 opt-in OS desktop control (ADR-6): extract platform-agnostic 5-tier `SupportPermissionLadder`, MDM `ControlPolicyCascade`, time-boxed `ControlLeaseManager`, browser + OS `SensitiveTargetGuard`, and redacted audit sanitization into L0 `@memberjunction/ai-control-security-core`; refactor `@memberjunction/browser-extension-core` and `@memberjunction/browser-extension-host` to delegate to it; implement DI-backed macOS/Windows/Linux native OS input and accessibility helpers, `DesktopControlHostManager`, frozen `window.mjDesktopBridge.Control` IPC surface, explicit time-boxed opt-in modal, full-monitor click-through safety border overlay, floating Pause/Stop HUD, global `CommandOrControl+Alt+Escape` kill-switch, human mouse-takeover auto-pause, and redacted audit logging with offline buffer in `@memberjunction/desktop-app`; and add optional `IDesktopControlBackend` / `DesktopControlBrowserAdapter` integration in `@memberjunction/computer-use`.
+- c41341b: Pin Electron 35, electron-builder, electron-updater, and @electron/fuses in `@memberjunction/desktop-app`; add cross-platform `electron-builder.config.mjs`, macOS hardened-runtime entitlements and env-gated notarization hook, `@electron/fuses` `afterPack` hardening, generated `.icns`/`.ico`/Linux PNG icons, packaged `app.asar` main-entry detection, auto-updater feed/workspace-restore wiring with an Angular "Update ready — Restart" banner, and the `.github/workflows/desktop-release.yml` release workflow.
+- 6856ece: Wire opt-in OS desktop control end to end for realtime voice sessions running inside Electron (`app://mj-shell` and external `--url` launches):
+  - **`@memberjunction/ai-agents`:** Documents `ControlDesktop` discovery in `REALTIME_APP_CONTROL_GUIDANCE` so realtime agents check `surfaceSnapshot.SessionActions` before stating they cannot control the user's computer (covering transports where mid-call context notes are inert).
+  - **`@memberjunction/desktop-app`:** Adds `DesktopStandaloneConsentController` (`app://mj-shell/control-consent.html`, reusing `mj-desktop-control-consent-modal`) so external `--url` shells present a native always-on-top consent dialog and deny pending leases fail-closed on close. Allows `ControlRespondConsent` from either the main window or the active consent window while keeping `ControlExecuteAction` strictly main-window only.
+  - **`@memberjunction/ng-conversations`:** Adds `RealtimeDesktopControlService` (strictly inert in plain browsers without `window.mjDesktopBridge.Control`; injected by both `ConversationsRuntimeBootstrap` and `RealtimeSessionOverlayComponent`). Inside Electron, syncs `SetScreenShareState`, registers the `ControlDesktop` realtime tool while a call is active, announces it via `SendContextNote` when the call enters `listening` (and when screen share turns on), gates OS input on active screen sharing + approved time-boxed lease (never self-approves), strips raw base64 screenshots from tool replies, and stops active leases when the call ends.
+
+- 36b6066: Local development auth can accept the bundled desktop shell origin `app://mj-shell` only when `MJ_DEV_AUTH_ALLOW_DESKTOP_ORIGIN=true`, Node is not in production, and local dev auth is already enabled. Every other localhost, proxy, and socket check stays in place, and the origin is still rejected when the flag is unset. In that same non-production opt-in, CORS allows the exact origin with credentials for `/auth/dev-login`, `/auth/dev-users`, and GraphQL. Desktop shells launched with an external `--url` open a sandboxed screen-share picker that shares only after an explicit Share click.
+- Updated dependencies [ca889af]
+- Updated dependencies [26782a4]
+- Updated dependencies [567e89a]
+- Updated dependencies [a9792ef]
+- Updated dependencies [1670552]
+- Updated dependencies [602d647]
+- Updated dependencies [64cfd03]
+- Updated dependencies [4d21f51]
+- Updated dependencies [e6e8007]
+- Updated dependencies [fa8f4e4]
+- Updated dependencies [22fe5de]
+- Updated dependencies [5e2c67a]
+- Updated dependencies [820e9c0]
+- Updated dependencies [ab2d896]
+- Updated dependencies [1e799b1]
+- Updated dependencies [735d927]
+- Updated dependencies [931edf2]
+- Updated dependencies [b9e6492]
+- Updated dependencies [8edf32e]
+- Updated dependencies [fcf5588]
+- Updated dependencies [f7ef7ab]
+- Updated dependencies [f598ef7]
+- Updated dependencies [99824b9]
+- Updated dependencies [38d7d9e]
+- Updated dependencies [68bdbe5]
+- Updated dependencies [d892bfc]
+- Updated dependencies [1056b62]
+- Updated dependencies [e75317f]
+- Updated dependencies [44f9588]
+- Updated dependencies [6365e92]
+- Updated dependencies [fd477ef]
+- Updated dependencies [93c5def]
+- Updated dependencies [cefd3c7]
+- Updated dependencies [7a6fce5]
+- Updated dependencies [7416ce8]
+- Updated dependencies [66f3be5]
+- Updated dependencies [19cfc3a]
+- Updated dependencies [9289779]
+- Updated dependencies [c514159]
+- Updated dependencies [5fdec2c]
+- Updated dependencies [2bbabad]
+- Updated dependencies [15b8d88]
+- Updated dependencies [f690c3d]
+- Updated dependencies [6483f0b]
+- Updated dependencies [bdedecb]
+- Updated dependencies [0d93e87]
+- Updated dependencies [f1a0831]
+- Updated dependencies [e87e567]
+- Updated dependencies
+- Updated dependencies [3c97651]
+- Updated dependencies [aaa781e]
+- Updated dependencies [a8a7f80]
+- Updated dependencies [a6f9b2d]
+- Updated dependencies [26d8f46]
+- Updated dependencies [d25b154]
+- Updated dependencies [f64e92d]
+- Updated dependencies [5b7ece6]
+- Updated dependencies [e2c3f43]
+- Updated dependencies [22ac2f9]
+- Updated dependencies [dc2c3ae]
+- Updated dependencies [40b434c]
+- Updated dependencies [f122ec3]
+- Updated dependencies [65c2745]
+- Updated dependencies [4c12d95]
+- Updated dependencies [8dfd21b]
+- Updated dependencies [d760c66]
+  - @memberjunction/core@6.3.0-edge.7
+  - @memberjunction/core-entities@6.3.0-edge.7
+  - @memberjunction/ng-ui-components@6.3.0-edge.7
+  - @memberjunction/ai-engine-base@6.3.0-edge.7
+  - @memberjunction/ai-control-security-core@6.3.0-edge.7
+  - @memberjunction/computer-use@6.3.0-edge.7
+  - @memberjunction/interactive-component-types@6.3.0-edge.7
+  - @memberjunction/global@6.3.0-edge.7
+  - @memberjunction/ng-auth-services@6.3.0-edge.7
+  - @memberjunction/realtime-runtime@6.3.0-edge.7
+  - @memberjunction/graphql-dataprovider@6.3.0-edge.7
+  - @memberjunction/ng-shared-generic@6.3.0-edge.7
+  - @memberjunction/ui-primitives-core@6.3.0-edge.7
+  - @memberjunction/react-runtime@6.3.0-edge.7
+  - @memberjunction/theme-engine@6.3.0-edge.7
+
 ## 6.3.0-edge.6
 
 ### Patch Changes

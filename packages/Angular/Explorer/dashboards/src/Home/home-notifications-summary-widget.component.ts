@@ -106,9 +106,10 @@ export interface HomeNotificationSummaryItem {
 }
 
 /**
- * Compiled Angular default widget for Core Home displaying unread & recent notification summaries
- * with plain-text Markdown stripping, read-state persistence, Explorer-consistent target routing,
- * and an inline detail fallback for informational notifications.
+ * Compiled Angular widget for Core Home and dashboards displaying unread & recent notification
+ * summaries with plain-text Markdown stripping, read-state persistence, Explorer-consistent target
+ * routing, and an inline detail fallback for informational notifications. Available in the Part
+ * Gallery (not placed in the default out-of-the-box Home layout).
  */
 @RegisterClass(BaseDashboardPart, 'HomeNotificationsSummaryWidget')
 @Component({
@@ -127,7 +128,7 @@ export class HomeNotificationsSummaryWidgetComponent extends BaseDashboardPart {
             Icon: 'fa-solid fa-bell',
             SupportedSurfaces: ['home', 'dashboard'],
             DefaultSizeClass: 'wide',
-            DefaultColSpan: 12, // Full-width summary strip at the bottom of Core Home
+            DefaultColSpan: 12, // Full-width summary strip when added to Home or a dashboard
             DefaultRowSpan: 1, // Compact single-row height
             SelfHeaded: true,
             Properties: [

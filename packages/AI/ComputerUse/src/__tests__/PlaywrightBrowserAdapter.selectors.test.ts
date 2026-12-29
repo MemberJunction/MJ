@@ -56,6 +56,7 @@ interface MockKeyboard {
     press: ReturnType<typeof vi.fn>;
 }
 interface MockPage {
+    on: ReturnType<typeof vi.fn>;
     close: ReturnType<typeof vi.fn>;
     setDefaultNavigationTimeout: ReturnType<typeof vi.fn>;
     setDefaultTimeout: ReturnType<typeof vi.fn>;
@@ -120,6 +121,7 @@ beforeEach(() => {
     locator = makeLocator();
     locator.nth.mockReturnValue(narrowed);
     page = {
+        on: vi.fn(),
         close: vi.fn().mockResolvedValue(undefined),
         setDefaultNavigationTimeout: vi.fn(),
         setDefaultTimeout: vi.fn(),

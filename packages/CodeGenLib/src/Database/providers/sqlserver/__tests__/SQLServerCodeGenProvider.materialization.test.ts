@@ -38,7 +38,7 @@ describe('SQLServerCodeGenProvider — materialization DDL', () => {
         it('emits each column with its engine-native type and nullability, bracket-quoted', () => {
             const sql = provider.generateMaterializedTableSQL('__mj', 'materialized_DemoSummary', cols);
             expect(sql).toContain('[id] uniqueidentifier NOT NULL');
-            expect(sql).toContain('[name] nvarchar(255) NOT NULL');
+            expect(sql).toContain('[name] nvarchar(255) COLLATE SQL_Latin1_General_CP1_CI_AS NOT NULL');
             expect(sql).toContain('[total_amount] decimal(18,2) NULL');
         });
 

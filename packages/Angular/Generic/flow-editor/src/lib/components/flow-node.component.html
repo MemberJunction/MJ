@@ -27,6 +27,7 @@
 
 <!-- Node Body -->
 <div class="mj-flow-node-body"
+  [class.mj-flow-node-body--presence]="Node.AgentPresent"
   [class.mj-flow-node-body--start]="Node.IsStartNode"
   [class.mj-flow-node-body--loop]="isLoopNode"
   [class.mj-flow-node-body--disabled]="Node.Status === 'disabled'"

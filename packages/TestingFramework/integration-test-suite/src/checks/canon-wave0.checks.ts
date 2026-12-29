@@ -795,7 +795,6 @@ export const CanonWave0Checks: NamedCheck[] = [
                 }
                 for (const sw of [
                     'canon.action.governingPoliciesEnabled',
-                    'canon.learning.dreamingEnabled',
                     'canon.learning.harnessRefinerEnabled',
                     'canon.contextResolver.enabled',
                     'canon.randomHoldout.enabled',
@@ -803,6 +802,11 @@ export const CanonWave0Checks: NamedCheck[] = [
                 ]) {
                     AssertEqual(byName.get(sw), 'false', `Switched-off runtime capability '${sw}' must be seeded as 'false'`);
                 }
+                AssertEqual(
+                    byName.get('canon.learning.dreamingEnabled'),
+                    'true',
+                    "Smart-ON runtime capability 'canon.learning.dreamingEnabled' must be seeded as 'true' (bounded by $0 no-op guards and maxDreamCycleCostUSD)",
+                );
                 for (const seededKey of [
                     'canon.contextResolver.maxDepth',
                     'canon.contextResolver.maxNodes',

@@ -646,7 +646,7 @@
   },
   {
     "fields": {
-      "ApplicationID": "@lookup:MJ: Applications.Name=Video Studio",
+      "ApplicationID": "@lookup:MJ: Applications.Name=Media Studio",
       "RoleID": "@lookup:MJ: Roles.Name=UI",
       "CanAccess": true,
       "CanAdmin": false
@@ -661,7 +661,7 @@
   },
   {
     "fields": {
-      "ApplicationID": "@lookup:MJ: Applications.Name=Video Studio",
+      "ApplicationID": "@lookup:MJ: Applications.Name=Media Studio",
       "RoleID": "@lookup:MJ: Roles.Name=Developer",
       "CanAccess": true,
       "CanAdmin": true
@@ -676,7 +676,7 @@
   },
   {
     "fields": {
-      "ApplicationID": "@lookup:MJ: Applications.Name=Video Studio",
+      "ApplicationID": "@lookup:MJ: Applications.Name=Media Studio",
       "RoleID": "@lookup:MJ: Roles.Name=Integration",
       "CanAccess": true,
       "CanAdmin": true

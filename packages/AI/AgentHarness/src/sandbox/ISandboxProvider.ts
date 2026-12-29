@@ -240,5 +240,5 @@ export interface ISandboxProvider {
      * fails: releases in-process workspace ownership without destroying a suspended remote actor
      * so operators or retry flows can recover cleanly without lease deadlock.
      */
-    ReleaseLease?(handle: SandboxHandle): void;
+    ReleaseLease?(handle: SandboxHandle): void | Promise<void>;
 }

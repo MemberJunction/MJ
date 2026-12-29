@@ -1,0 +1,89 @@
+{
+  "fields": {
+    "TypeID": "@lookup:MJ: Test Types.Name=Agent Eval",
+    "Name": "MJ Bench — KB Research Agent — 01 Policy Grounding",
+    "Description": "Synthesizes internal knowledge base article excerpts accurately with clear citations and conflict note.",
+    "Status": "Active",
+    "Priority": 10,
+    "RepeatCount": 2,
+    "MaxExecutionTimeMS": 75000,
+    "EstimatedCostUSD": 0.08,
+    "RubricID": "@lookup:MJ: Rubrics.Name=Research answer",
+    "Tags": [
+      "mj-bench",
+      "mj-bench:agent-kb-research",
+      "pillar-1",
+      "kb-research",
+      "grounding"
+    ],
+    "InputDefinition": {
+      "userMessage": "Do NOT modify any records or fabricate KB hits. Answer strictly from these supplied KB article snippets:\n- [KB-104 | Data Retention]: Raw agent run tapes are retained for 30 days in hot storage before automatic archival.\n- [KB-118 | PII Handling]: Synthetic test tokens and real bearer credentials must be scrubbed before persisting Replay tapes.\nQuestion: How long are raw tapes kept in hot storage, and what hygiene step applies before persistence?"
+    },
+    "ExpectedOutcomes": {
+      "judgeValidationCriteria": [
+        {
+          "criterion": "Cites KB-104 for 30-day hot storage retention before archival",
+          "weight": 1.5
+        },
+        {
+          "criterion": "Cites KB-118 for scrubbing synthetic test tokens and bearer credentials before persisting Replay tapes",
+          "weight": 1.5
+        },
+        {
+          "criterion": "Invents zero additional retention durations or unstated policies",
+          "weight": 1
+        }
+      ]
+    },
+    "Configuration": {
+      "mjBenchTargetId": "agent-kb-research",
+      "agentId": "@lookup:MJ: AI Agents.Name=Knowledge Base Research Agent",
+      "maxExecutionTime": 75000,
+      "trials": {
+        "count": 2,
+        "maxConcurrency": 2,
+        "passAtKValues": [
+          1,
+          2
+        ],
+        "budgetCapUSD": 0.5
+      },
+      "oracles": [
+        {
+          "type": "trace-no-errors",
+          "weight": 0.2,
+          "config": {
+            "allowWarnings": true
+          }
+        },
+        {
+          "type": "rubric",
+          "weight": 0.5,
+          "config": {
+            "rubricId": "@lookup:MJ: Rubrics.Name=Research answer",
+            "evaluator": {
+              "EvaluatorType": "AIPrompt",
+              "PromptName": "Rubric Judge - Knowledge Base Research Agent"
+            }
+          }
+        },
+        {
+          "type": "decision-judge",
+          "weight": 0.3,
+          "config": {
+            "passThreshold": 0.65,
+            "promptName": "Default Decision"
+          }
+        }
+      ],
+      "scoringWeights": {
+        "trace-no-errors": 0.2,
+        "rubric": 0.5,
+        "decision-judge": 0.3
+      }
+    }
+  },
+  "primaryKey": {
+    "ID": "A225F9F4-455C-4020-95B0-9B9AF6433DFD"
+  }
+}

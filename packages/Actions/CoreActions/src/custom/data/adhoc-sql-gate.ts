@@ -1,6 +1,7 @@
 import type { ActionResultSimple, RunActionParams } from '@memberjunction/actions-base';
 import { ActionEngineServer } from '@memberjunction/actions';
 import type { UserInfo } from '@memberjunction/core';
+import { ClientClauseScreen } from '@memberjunction/generic-database-provider';
 import { SQLExpressionValidator } from '@memberjunction/global';
 
 import { AgentDataPolicyGuard } from '../crud/agent-data-policy-guard';
@@ -57,6 +58,15 @@ export async function CheckAdhocSQL(
   }
   const refusal = authorizer.Authorize(sql, provider, params.ContextUser);
   if (refusal) return { Blocked: authorizationRefusal(refusal) };
+
+  const dialect = ClientClauseScreen.DialectFor(provider);
+  if (ClientClauseScreen.IsZeroRelationSyntheticSelect(sql, dialect)) {
+    return {
+      Blocked: permissionDenied(
+        `Synthetic literal/VALUES queries without any real table, view, or stored query reference are not permitted in ${actionName}. Query a registered entity view or stored query instead.`,
+      ),
+    };
+  }
 
   const policy = await AgentDataPolicyGuard.EvaluateAdhocQuery(params, sql, provider);
   if ('Blocked' in policy) return { Blocked: policy.Blocked };

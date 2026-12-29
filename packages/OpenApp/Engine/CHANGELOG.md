@@ -1,5 +1,76 @@
 # @memberjunction/open-app-engine
 
+## 6.3.0-edge.7
+
+### Patch Changes
+
+- ea55387: Fix PostgreSQL `spRebindLayeredOuterView` (based on `V202612142200`, preserving its double-quoted inner-view alias parsing) so that:
+  - `reloptions` (such as `security_invoker` and `security_barrier`) on the outer view are preserved on both the normal `CREATE OR REPLACE VIEW` path (PostgreSQL clears them on replace) and the `42P16` fallback path.
+  - Its `42P16` (`invalid_table_definition`) `DROP VIEW ... CASCADE` fallback snapshots and restores transitive dependent views and materialized views (ordered by `MAX(depth)`, filtered by `refclassid`, including `WITH NO DATA`), routines depending on those views (`RETURNS SETOF`, direct references, and rowtype parameters via `refclassid` on `pg_class`/`pg_type`), and dependent view `reloptions`.
+  - **Exact ACL replay**: snapshots effective target ACLs via `coalesce(relacl, acldefault('r', relowner))` and `coalesce(proacl, acldefault('f', proowner))` (preserving `WITH GRANT OPTION` and all relation privileges including PostgreSQL 17 `MAINTAIN`), revokes all non-owner grantees from each recreated object's fresh post-create ACL (clearing `PUBLIC` and `ALTER DEFAULT PRIVILEGES` grants), and replays the captured target grants.
+  - **Ownership preservation**: snapshots `relowner`/`proowner` on the outer view, dependent views/matviews, and dependent routines; refuses `42P16` before `DROP ... CASCADE` if `current_user` does not hold `USAGE` on every captured owner; restores ownership via `ALTER ... OWNER TO` after recreate (creating populated matviews owned by another role `WITH NO DATA`, transferring ownership back, and then running `REFRESH MATERIALIZED VIEW` under the restored owner).
+  - **Pre-flight and post-replay fail-loud guards**: walks `pg_depend` (across captured views/matviews, their row/array types, and captured routines) and `pg_attribute.attacl` before `DROP ... CASCADE` to roll back cleanly if an unsupported dependent would be dropped or lose column grants, and verifies after replay that every snapshotted view and routine exists.
+  - Adds integration check `layered-base-views.LBV7` (PostgreSQL-only) verifying quoted non-`g` aliases, normal-path `reloptions`, 2-level dependent views, unpopulated matviews, rowtype-parameter and default-ACL routines, exact ACL replay under `ALTER DEFAULT PRIVILEGES`, and both pre-flight and post-replay fail-loud rollback.
+
+- 3c97651: Restore PostgreSQL runtime role schema/view/table grants and Open App schema grants, preserve action approval status during metadata sync pushes and repair PostgreSQL runtime action seed code, replay offline Redis invalidations on reconnect with bounded tracking and surgical connected-error retries, forward `MJAPI_URI` in `StartExplorer()` and make `MJEnvironmentConfig.AUTH_TYPE` optional, forward full PostgreSQL SSL config in `PostgreSQLCodeGenProvider.SetupDataSource`, and emit `MJWorkLogger` info/warn output in production.
+- 726aa7f: Stream `.tar.gz` decompression when downloading Open App migrations so repositories that unpack past 512 MB (such as `MemberJunction/Integrations`) succeed without buffering the full uncompressed archive in memory. Clean up partial files and subdirectories on extraction or download failure, harden tar header/size/file-count limits and truncation checks, rename the new streaming export to `ExtractSqlFilesFromTarGzStreaming`, and ensure PostgreSQL `-pg` migration downloads only fall back to the declared directory when the `-pg` variant is absent or empty.
+- Updated dependencies [ca889af]
+- Updated dependencies [26782a4]
+- Updated dependencies [567e89a]
+- Updated dependencies [a9792ef]
+- Updated dependencies [1670552]
+- Updated dependencies [602d647]
+- Updated dependencies [64cfd03]
+- Updated dependencies [4d21f51]
+- Updated dependencies [e6e8007]
+- Updated dependencies [fa8f4e4]
+- Updated dependencies [22fe5de]
+- Updated dependencies [ab2d896]
+- Updated dependencies [1e799b1]
+- Updated dependencies [931edf2]
+- Updated dependencies [b9e6492]
+- Updated dependencies [8edf32e]
+- Updated dependencies [f7ef7ab]
+- Updated dependencies [f598ef7]
+- Updated dependencies [99824b9]
+- Updated dependencies [1056b62]
+- Updated dependencies [e75317f]
+- Updated dependencies [44f9588]
+- Updated dependencies [6365e92]
+- Updated dependencies [fd477ef]
+- Updated dependencies [93c5def]
+- Updated dependencies [cefd3c7]
+- Updated dependencies [7a6fce5]
+- Updated dependencies [7416ce8]
+- Updated dependencies [66f3be5]
+- Updated dependencies [19cfc3a]
+- Updated dependencies [9289779]
+- Updated dependencies [5fdec2c]
+- Updated dependencies [2bbabad]
+- Updated dependencies [15b8d88]
+- Updated dependencies [f690c3d]
+- Updated dependencies [bdedecb]
+- Updated dependencies [f1a0831]
+- Updated dependencies [3c97651]
+- Updated dependencies [a8a7f80]
+- Updated dependencies [3668d44]
+- Updated dependencies [a6f9b2d]
+- Updated dependencies [26d8f46]
+- Updated dependencies [d25b154]
+- Updated dependencies [e2c3f43]
+- Updated dependencies [22ac2f9]
+- Updated dependencies [dc2c3ae]
+- Updated dependencies [40b434c]
+- Updated dependencies [f122ec3]
+- Updated dependencies [65c2745]
+- Updated dependencies [8dfd21b]
+- Updated dependencies [d760c66]
+  - @memberjunction/core@6.3.0-edge.7
+  - @memberjunction/core-entities@6.3.0-edge.7
+  - @memberjunction/global@6.3.0-edge.7
+  - @memberjunction/sql-dialect@6.3.0-edge.7
+  - @memberjunction/record-cloning@6.3.0-edge.7
+
 ## 6.3.0-edge.6
 
 ### Patch Changes

@@ -74,7 +74,7 @@ void _BUILTIN_TOOLBAR_ACTIONS;
 import type { FormChromeSpec } from '../chrome/form-chrome';
 import { FormChromeCoordinator } from '../chrome/form-chrome-coordinator.service';
 import { IsPhoneViewport, WatchPhoneViewport } from '../chrome/phone-viewport';
-import { ResolveFormChrome, ResolveInitialChromeActiveGroupKey, OrderChromeGroups, MoveChromeGroupInSectionOrder, OverlayChromeSectionOrder } from '../chrome/resolve-form-chrome';
+import { ResolveFormChrome, ResolveInitialChromeActiveGroupKey, EmptyRelatedGroupKeys, GatherEmptyRelatedGroups, OrderChromeGroups, MoveChromeGroupInSectionOrder, OverlayChromeSectionOrder } from '../chrome/resolve-form-chrome';
 import { LoadFormChromeRules } from '../chrome/load-form-chrome-rules';
 import { MORE_SECTION_KEY, HumanizeEntityTitle, IsAlwaysMoreSection, IsDetailsSectionKey, DetailsCardEdges, ReplacedSectionChromeGroup, RailGroupSectionKeys, DefaultContributionChromeGroup, SectionDrawingAnyField } from '../chrome/form-chrome';
 import type { FormChromeGroup, FormChromePanelSnapshot } from '../chrome/form-chrome';
@@ -110,6 +110,7 @@ import { HiddenPanelKeys, PanelHideKey } from '../panel-slot/panel-hides';
 import { FORM_PLACEMENT_PREVIEW } from '../panel-slot/placement-preview';
 import type { FormPanelRegistrationMetadata } from '../panel-slot/base-form-panel';
 import {
+    RegistrationsForRecordState,
   ContributionDrawsInSection,
   ContributionHiddenSectionKeys,
   CreateRelatedEntitySectionKeyResolver,
@@ -279,6 +280,10 @@ export class MjRecordFormContainerComponent extends BaseAngularComponent impleme
   private lastRailSearchFilter = '';
   private chromeRules: FormChromeRule[] = [];
   private chromeRulesForEntityId: string | null = null;
+  /** True once the chrome rules for the current entity have loaded (or there are none to load). */
+  private chromeRulesLoaded = false;
+  /** Fingerprint of the suppression state last pushed to the form, so it is pushed on change only. */
+  private lastPushedSuppression: string | null = null;
   /** The form whose duplicate-check answers this container already re-renders on. */
   private duplicateNoticeWiredFor: BaseFormComponent | null = null;
 
@@ -291,6 +296,7 @@ export class MjRecordFormContainerComponent extends BaseAngularComponent impleme
   private remoteUpdatePillTimer: ReturnType<typeof setTimeout> | null = null;
   private remoteRefreshInFlight = false;
   private lastLocalSaveAt = 0;
+  private localSaveEpoch = 0;
 
   // ---- Internal State ----
 
@@ -333,6 +339,7 @@ export class MjRecordFormContainerComponent extends BaseAngularComponent impleme
   ActiveVersionPreview: FormVersionPreviewState | null = null;
   private activePreviewSourceChange: MJRecordChangeEntity | null = null;
   private liveRecordPreviewStash: Map<string, { value: unknown; oldValue: unknown }> | null = null;
+  private pendingRemoteRefreshRecord: BaseEntity | null = null;
   private previewableChangesCache: MJRecordChangeEntity[] = [];
 
   /** Unique list of field diffs for the active version preview banner chips */
@@ -411,6 +418,10 @@ export class MjRecordFormContainerComponent extends BaseAngularComponent impleme
     }
     this.formComponentInput = value;
     this.syncBeforeSaveInterceptor(value);
+    // Before the form's grids and panels bind: they are later in its template than this
+    // container, so the pending state reaches IsSectionExpanded before any of them asks.
+    this.lastPushedSuppression = null;
+    this.pushChromeSuppression();
     const hostedLink = (value as (BaseFormComponent & { CommentDeepLink?: RecordCommentDeepLink | null }) | null)?.CommentDeepLink ?? null;
     if (hostedLink) {
       this.CommentDeepLink = hostedLink;
@@ -1206,6 +1217,7 @@ export class MjRecordFormContainerComponent extends BaseAngularComponent impleme
    * the form component directly, bypassing that handler entirely.
    */
   ngDoCheck(): void {
+    this.watchRecordSavedState();
     const editMode = this.EffectiveEditMode;
     const showEmptyFields = this.EffectiveShowEmptyFields;
     // The section filter hides panels through their own host class, which is
@@ -1227,6 +1239,26 @@ export class MjRecordFormContainerComponent extends BaseAngularComponent impleme
     this.lastRailShowEmptyFields = showEmptyFields;
     this.lastRailSearchFilter = searchFilter;
     this.scheduleChromeResolve();
+  }
+
+  /** Last seen `IsSaved` of the record, or null before the first check. */
+  private lastRecordIsSaved: boolean | null = null;
+
+  /**
+   * Contributions can apply to one record state only (`visibleWhen`), so the first save changes
+   * which ones the rail lists and the slots mount. Re-resolve the rail and remount the slots when
+   * the record's saved state flips (or a different record arrives in another state).
+   */
+  private watchRecordSavedState(): void {
+    const isSaved = !!this.EffectiveRecord?.IsSaved;
+    if (this.lastRecordIsSaved == null) {
+      this.lastRecordIsSaved = isSaved;
+      return;
+    }
+    if (isSaved === this.lastRecordIsSaved) return;
+    this.lastRecordIsSaved = isSaved;
+    this.scheduleChromeResolve();
+    this.slots.NotifyPanelsChanged();
   }
 
   ngOnDestroy(): void {
@@ -1653,17 +1685,48 @@ export class MjRecordFormContainerComponent extends BaseAngularComponent impleme
 
   private loadChromeRulesIfNeeded(): void {
     const entityId = this.EffectiveEntityInfo?.ID ?? null;
-    if (!entityId || this.chromeRulesForEntityId === entityId) return;
+    if (!entityId) {
+      // No entity ID, no rules to load: nothing is suppressed, and nothing waits on rules.
+      this.chromeRulesLoaded = true;
+      return;
+    }
+    if (this.chromeRulesForEntityId === entityId) return;
     this.chromeRulesForEntityId = entityId;
+    // A different entity: its rules are unknown until they load, so lazy sections wait again.
+    this.chromeRulesLoaded = false;
+    this.chrome.ResetSuppression();
+    this.pushChromeSuppression();
     void this.loadChromeRules(entityId);
   }
 
   private async loadChromeRules(entityId: string): Promise<void> {
-    const rules = await LoadFormChromeRules(entityId, this.ProviderToUse);
+    let rules: FormChromeRule[] = [];
+    try {
+      rules = await LoadFormChromeRules(entityId, this.ProviderToUse);
+    } catch (e) {
+      // A failed read must not hold lazily loaded sections closed for the life of the form.
+      LogError(`Form chrome rules failed to load for entity ${entityId}: ${e instanceof Error ? e.message : String(e)}`);
+    }
     // Also false once the container is destroyed (ngOnDestroy clears the id).
     if (this.chromeRulesForEntityId !== entityId) return;
     this.chromeRules = rules;
+    this.chromeRulesLoaded = true;
     this.scheduleChromeResolve();
+  }
+
+  /**
+   * Hands the chrome suppression state to the form, whose `IsSectionExpanded` is what every lazy
+   * loader asks. The coordinator is provided by this container, so the form (its parent) cannot
+   * inject it and is told instead. Pushed only when the state changes.
+   */
+  private pushChromeSuppression(): void {
+    const form = this.formComponentInput;
+    if (!form) return;
+    const state = this.chrome.Suppression;
+    const fingerprint = `${state.RulesResolved ? 1 : 0}|${[...state.SuppressedSectionKeys].sort().join('\0')}`;
+    if (fingerprint === this.lastPushedSuppression) return;
+    this.lastPushedSuppression = fingerprint;
+    form.SetChromeSuppression?.(state);
   }
 
   private resolveChrome(): void {
@@ -1693,11 +1756,20 @@ export class MjRecordFormContainerComponent extends BaseAngularComponent impleme
       },
     });
 
+    // Suppression is about data, not layout, so it is applied even when a handler cancels the
+    // layout below. Set before Apply so panels re-reading on Changes see it.
+    if (this.chromeRulesLoaded) {
+      this.chrome.SetSuppressed(result.SuppressedSectionKeys);
+      this.pushChromeSuppression();
+    }
+
+    const reordered = this.applyPopulatedFirst(result.Spec);
+
     const before = new BeforeLayoutResolveEventArgs(result.Spec.Layout);
     this.BeforeLayoutResolve.emit(before);
     if (before.Cancel) return;
 
-    this.chrome.Apply(result.Spec);
+    this.chrome.Apply(result.Spec, { Reordered: reordered });
     this.ensureActiveGroupVisible();
     if (this.chrome.ActiveGroupKey) {
       this.expandActiveGroupSections(this.chrome.ActiveGroupKey);
@@ -1710,6 +1782,42 @@ export class MjRecordFormContainerComponent extends BaseAngularComponent impleme
     this.publishCompositionSnapshot(result.Spec, panels);
   }
 
+  /**
+   * The populated-first decision for the record on the form: which related groups were empty
+   * when every count first became known. Kept per record so the rail is reordered once and does
+   * not move again as counts change (a row added, a refresh).
+   */
+  private relatedOrderLatch: { RecordKey: string; EmptyGroupKeys: ReadonlySet<string> } | null = null;
+
+  /**
+   * Populated-first related sections, for a form that opts in
+   * ({@link BaseFormComponent.PopulatedRelatedSectionsFirst}) on a left-nav layout. Waits until
+   * the counts have loaded, then gathers the empty related groups into one "No records" group
+   * after the populated ones. The group the user is on stays where it is.
+   *
+   * @returns true only on the resolve that first applies the reorder, so the coordinator does
+   * not restore the previous order over it.
+   */
+  private applyPopulatedFirst(spec: FormChromeSpec): boolean {
+    const record = this.EffectiveRecord;
+    if (!this.Fc?.PopulatedRelatedSectionsFirst || spec.Layout !== 'left-nav' || !record?.IsSaved) {
+      this.relatedOrderLatch = null;
+      return false;
+    }
+    const recordKey = `${record.EntityInfo?.Name ?? ''}|${record.PrimaryKey.ToURLSegment()}`;
+    const latch = this.relatedOrderLatch;
+    if (latch && latch.RecordKey === recordKey) {
+      GatherEmptyRelatedGroups(spec, latch.EmptyGroupKeys);
+      return false;
+    }
+    if (this.countPhase !== 'loaded') return false;
+    const keep = new Set(this.chrome.ActiveGroupKey ? [this.chrome.ActiveGroupKey] : []);
+    const empty = new Set(EmptyRelatedGroupKeys(spec, (key) => this.Fc?.PeekSectionRowCount(key), keep));
+    this.relatedOrderLatch = { RecordKey: recordKey, EmptyGroupKeys: empty };
+    GatherEmptyRelatedGroups(spec, empty);
+    return empty.size > 0;
+  }
+
   private warnedReplaceKeys = new Set<string>();
   private warnedFieldClaims = new Set<string>();
 
@@ -1720,7 +1828,11 @@ export class MjRecordFormContainerComponent extends BaseAngularComponent impleme
    */
   private formContributionRegistrations(): FormContributionRegistration[] {
     if (this.Fc?.OwnsEntireFormBody) return [];
-    return CollectFormContributionRegistrations(this.EffectiveEntityInfo, this.ProviderToUse, { Preview: this.placementPreview });
+    // A contribution whose `visibleWhen` does not match the record's state gets no rail item.
+    return RegistrationsForRecordState(
+      CollectFormContributionRegistrations(this.EffectiveEntityInfo, this.ProviderToUse, { Preview: this.placementPreview }),
+      this.EffectiveRecord?.IsSaved,
+    );
   }
 
   /**
@@ -3155,8 +3267,9 @@ export class MjRecordFormContainerComponent extends BaseAngularComponent impleme
    * Edit mode change: delegate to FormComponent if available, otherwise re-emit.
    */
   OnEditModeChange(editMode: boolean): void {
-    if (editMode && this.ActiveVersionPreview) {
-      this.OnExitVersionPreview();
+    const leavesPreview = editMode && this.ActiveVersionPreview !== null;
+    if (leavesPreview) {
+      this.OnExitVersionPreview(true);
     }
     if (!editMode) {
       this.recordRefresh.ClearAllConflicts();
@@ -3170,6 +3283,9 @@ export class MjRecordFormContainerComponent extends BaseAngularComponent impleme
       this.cdr.markForCheck();
     } else {
       this.EditModeChange.emit(editMode);
+    }
+    if (leavesPreview) {
+      this.mergePendingRemoteUpdate();
     }
   }
 
@@ -3386,13 +3502,15 @@ export class MjRecordFormContainerComponent extends BaseAngularComponent impleme
       this.IsSaving = true;
       this.cdr.markForCheck();
 
+      let saved = false;
       try {
         this.lastLocalSaveAt = Date.now();
-        const saved = await this.Fc.SaveRecord(true);
+        saved = await this.Fc.SaveRecord(true);
         if (!saved) {
           return false;
         }
         this.lastLocalSaveAt = Date.now();
+        this.localSaveEpoch++;
         this.recordRefresh.ClearAllConflicts();
 
         // After successful save, refresh version count badge and record changes drawer
@@ -3406,6 +3524,7 @@ export class MjRecordFormContainerComponent extends BaseAngularComponent impleme
           this.IsSaving = false;
           this.cdr.markForCheck();
         });
+        this.settlePendingRemoteUpdate(saved);
       }
     } else {
       this.SaveRequested.emit();
@@ -3420,7 +3539,7 @@ export class MjRecordFormContainerComponent extends BaseAngularComponent impleme
    */
   private refreshAfterSave(): void {
     const record = this.EffectiveRecord;
-    if (record?.IsSaved && this.MetadataOverridesCoordinator.IsLoaded) {
+    if (record?.IsSaved) {
       void this.MetadataOverridesCoordinator.LoadForRecord(record, this.ProviderToUse, true);
     }
     if (record?.IsSaved && this.CommentsCoordinator.IsLoaded) {
@@ -3511,6 +3630,7 @@ export class MjRecordFormContainerComponent extends BaseAngularComponent impleme
 
         if (entityEvt.type === 'save' && entityEvt.baseEntity === record) {
           this.lastLocalSaveAt = Date.now();
+          this.localSaveEpoch++;
           return;
         }
 
@@ -3534,7 +3654,14 @@ export class MjRecordFormContainerComponent extends BaseAngularComponent impleme
           }
         }
 
-        if (!matchesCurrentRecord || this.IsSaving || this.remoteRefreshInFlight) return;
+        if (!matchesCurrentRecord || this.IsSaving) return;
+
+        if (this.ActiveVersionPreview || this.liveRecordPreviewStash) {
+          this.pendingRemoteRefreshRecord = record;
+          return;
+        }
+
+        if (this.remoteRefreshInFlight) return;
 
         this.ngZone.run(() => {
           if (this.EffectiveEditMode || this.EffectiveIsDirty) {
@@ -3578,12 +3705,21 @@ export class MjRecordFormContainerComponent extends BaseAngularComponent impleme
   }
 
   private async performLiveRemoteRefresh(record: BaseEntity): Promise<void> {
+    if (this.ActiveVersionPreview || this.liveRecordPreviewStash) {
+      this.pendingRemoteRefreshRecord = record;
+      return;
+    }
     if (this.remoteRefreshInFlight || this.destroyed) return;
     this.remoteRefreshInFlight = true;
     try {
       const beforeValues: Record<string, unknown> = { ...record.GetAll() };
       const refreshed = await record.Refresh();
-      if (!refreshed || this.destroyed) return;
+      if (!refreshed || this.destroyed || this.EffectiveRecord !== record) return;
+
+      if (this.ActiveVersionPreview || this.liveRecordPreviewStash) {
+        this.syncPreviewStashWithRefreshedRecord(record);
+        return;
+      }
 
       const afterValues: Record<string, unknown> = record.GetAll();
       const changedFieldSet = new Set<string>();
@@ -3646,7 +3782,15 @@ export class MjRecordFormContainerComponent extends BaseAngularComponent impleme
    *   edit, update `OldValue` to the new server baseline, and raise a {@link FormFieldConflict}.
    */
   public async PerformLiveEditModeMerge(record: BaseEntity): Promise<void> {
-    if (this.remoteRefreshInFlight || this.destroyed) return;
+    if (this.ActiveVersionPreview || this.liveRecordPreviewStash) {
+      this.pendingRemoteRefreshRecord = record;
+      return;
+    }
+    if (this.remoteRefreshInFlight || this.destroyed || this.IsSaving || this.EffectiveRecord !== record) {
+      return;
+    }
+
+    const startSaveEpoch = this.localSaveEpoch;
     this.remoteRefreshInFlight = true;
     try {
       const rv = RunView.FromMetadataProvider(this.ProviderToUse);
@@ -3666,7 +3810,18 @@ export class MjRecordFormContainerComponent extends BaseAngularComponent impleme
         SkipTotalRowCount: true,
       });
 
-      if (!result?.Success || !Array.isArray(result.Results) || result.Results.length === 0 || this.destroyed) {
+      if (
+        !result?.Success ||
+        !Array.isArray(result.Results) ||
+        result.Results.length === 0 ||
+        this.destroyed ||
+        this.EffectiveRecord !== record ||
+        this.localSaveEpoch !== startSaveEpoch
+      ) {
+        return;
+      }
+      if (this.IsSaving || this.ActiveVersionPreview || this.liveRecordPreviewStash) {
+        this.pendingRemoteRefreshRecord = record;
         return;
       }
 
@@ -4364,14 +4519,85 @@ export class MjRecordFormContainerComponent extends BaseAngularComponent impleme
     this.recordChangesDrawer?.OpenRestoreForChange(targetChange);
   }
 
-  OnExitVersionPreview(): void {
-    this.restoreLiveRecordFromPreviewStash(this.EffectiveRecord);
+  private syncPreviewStashWithRefreshedRecord(record: BaseEntity): void {
+    if (!Array.isArray(record.Fields)) return;
+    this.liveRecordPreviewStash = new Map();
+    for (const field of record.Fields) {
+      this.liveRecordPreviewStash.set(field.Name, {
+        value: field.Value,
+        oldValue: field.OldValue,
+      });
+    }
+    if (this.activePreviewSourceChange) {
+      this.OnPreviewVersionSelected({
+        Change: this.activePreviewSourceChange,
+        Index: this.ActiveVersionPreview?.CurrentIndex,
+        TotalCount: this.ActiveVersionPreview?.TotalRestoreableCount,
+      });
+    } else if (this.ActiveVersionPreview?.SnapshotValues) {
+      const snapshot = this.ActiveVersionPreview.SnapshotValues;
+      for (const field of record.Fields) {
+        if (field.Name.startsWith('__mj_') || field.EntityFieldInfo?.IsPrimaryKey) continue;
+        if (field.Name in snapshot) {
+          if (field.ReadOnly && typeof field.ResetNeverSetFlag === 'function') {
+            field.ResetNeverSetFlag();
+          }
+          field.Value = snapshot[field.Name];
+          if (typeof field.ResetOldValue === 'function') {
+            field.ResetOldValue();
+          }
+        }
+      }
+      this.Fc?.cdr?.markForCheck();
+      this.cdr.markForCheck();
+    }
+  }
+
+  /** Leaves the version preview. With `skipPendingRefresh`, a deferred remote update stays pending for the caller. */
+  OnExitVersionPreview(skipPendingRefresh = false): void {
+    const record = this.EffectiveRecord;
+    this.restoreLiveRecordFromPreviewStash(record);
     this.activePreviewSourceChange = null;
     this.PreviewChangedFieldChips = [];
+    this.ActiveVersionPreview = null;
     this.recordRefresh.SetVersionPreview(null);
     this.scheduleChromeResolve();
     this.Fc?.cdr?.markForCheck();
     this.cdr.markForCheck();
+
+    if (skipPendingRefresh) return;
+    const pendingRecord = this.takePendingRemoteUpdate();
+    if (!pendingRecord) return;
+    if (this.EffectiveEditMode || this.EffectiveIsDirty) {
+      void this.PerformLiveEditModeMerge(pendingRecord);
+    } else {
+      void this.performLiveRemoteRefresh(pendingRecord);
+    }
+  }
+
+  /** Returns the record with a deferred remote update, if it is still the open record, and clears the deferral. */
+  private takePendingRemoteUpdate(): BaseEntity | null {
+    const pending = this.pendingRemoteRefreshRecord;
+    this.pendingRemoteRefreshRecord = null;
+    return pending && pending === this.EffectiveRecord && !this.destroyed && !this.IsSaving ? pending : null;
+  }
+
+  /** Merges a deferred remote update field by field, so values typed meanwhile are kept. */
+  private mergePendingRemoteUpdate(): void {
+    const record = this.takePendingRemoteUpdate();
+    if (record) {
+      void this.PerformLiveEditModeMerge(record);
+    }
+  }
+
+  /** After a save: a successful save already carries the server row, a failed one still needs the deferred update. */
+  private settlePendingRemoteUpdate(saved: boolean): void {
+    if (this.ActiveVersionPreview || this.liveRecordPreviewStash) return;
+    if (saved) {
+      this.pendingRemoteRefreshRecord = null;
+    } else {
+      this.mergePendingRemoteUpdate();
+    }
   }
 
   private async onSingleFieldRestoreRequested(req: FormSingleFieldRestoreRequest): Promise<void> {
@@ -4475,8 +4701,9 @@ export class MjRecordFormContainerComponent extends BaseAngularComponent impleme
   async OnRestoreRequested(event: RestoreVersionEvent): Promise<void> {
     const record = this.EffectiveRecord;
     if (!record) return;
-    this.OnExitVersionPreview();
+    this.OnExitVersionPreview(true);
 
+    let saved = false;
     try {
       // Apply each selected snapshot field
       for (const fv of event.FieldValues) {
@@ -4489,7 +4716,7 @@ export class MjRecordFormContainerComponent extends BaseAngularComponent impleme
       record.SetRestoreContext(event.SourceChangeID, event.Reason);
 
       try {
-        const saved = await record.Save();
+        saved = await record.Save();
         if (saved) {
           const fieldCount = event.FieldValues.length;
           const reasonSuffix = event.Reason ? ` — "${event.Reason}"` : '';
@@ -4518,6 +4745,7 @@ export class MjRecordFormContainerComponent extends BaseAngularComponent impleme
         'error', 4000,
       );
     }
+    this.settlePendingRemoteUpdate(saved);
   }
 
   OnListManagementClosed(): void {

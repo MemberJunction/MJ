@@ -102,6 +102,36 @@ const FIDELITY_MODES: readonly RunTapeFidelityMode[] = [
   'SubstrateSandbox',
 ];
 
+const UUID_PATTERN = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi;
+const ACCESS_OR_MISSING_PATTERN = /not found|access|denied|permission|unauthorized|forbidden|rls|row-level|cannot read\b(?!\s+properties\b)|does not exist/i;
+
+function classifyEvidenceError(raw: string): {
+  Variant: 'info' | 'error';
+  Title: string;
+  Message: string;
+  Detail: string | null;
+} {
+  if (ACCESS_OR_MISSING_PATTERN.test(raw)) {
+    return {
+      Variant: 'info',
+      Title: 'Run tape unavailable',
+      Message: 'This execution record is not accessible with your current permissions or could not be found.',
+      Detail: raw,
+    };
+  }
+  const hasUuid = UUID_PATTERN.test(raw);
+  UUID_PATTERN.lastIndex = 0;
+  const cleaned = hasUuid
+    ? raw.replace(UUID_PATTERN, '').replace(/\(\s*\)/g, '').replace(/\s{2,}/g, ' ').trim()
+    : raw;
+  return {
+    Variant: 'error',
+    Title: 'Unable to load Run Tape',
+    Message: cleaned || 'Unable to load Run Tape evidence.',
+    Detail: hasUuid ? raw : null,
+  };
+}
+
 function isInspectableEntity(entity: RunTapeSourceEntity | null): entity is InspectableRunEntity {
   return entity === 'MJ: AI Agent Runs' || entity === 'MJ: AI Prompt Runs';
 }
@@ -329,6 +359,9 @@ export class RunTapeViewerComponent extends BaseAngularComponent implements OnIn
   public RawStepJson = '';
   public IsLoading = false;
   public ErrorMessage: string | null = null;
+  public ErrorVariant: 'info' | 'error' = 'error';
+  public ErrorTitle = 'Unable to load Run Tape';
+  public ErrorDetail: string | null = null;
   public FlsRedactedFields: string[] = [];
   public EntityFlsApplied = false;
   public Truncated = false;
@@ -444,8 +477,7 @@ export class RunTapeViewerComponent extends BaseAngularComponent implements OnIn
       }
       if (!result.Success || !result.Output) {
         this.resetState();
-        this.ErrorMessage = result.ErrorMessage ?? 'Unable to load Run Tape evidence.';
-        this.LoadError.emit(this.ErrorMessage);
+        this.applyEvidenceError(result.ErrorMessage ?? 'Unable to load Run Tape evidence.');
         return;
       }
       this.FlsRedactedFields = [...result.Output.RedactedFieldNames];
@@ -458,8 +490,7 @@ export class RunTapeViewerComponent extends BaseAngularComponent implements OnIn
         return;
       }
       this.resetState();
-      this.ErrorMessage = error instanceof Error ? error.message : String(error);
-      this.LoadError.emit(this.ErrorMessage);
+      this.applyEvidenceError(error instanceof Error ? error.message : String(error));
     } finally {
       if (token === this.activeLoadToken) {
         this.IsLoading = false;
@@ -558,6 +589,15 @@ export class RunTapeViewerComponent extends BaseAngularComponent implements OnIn
     this.updatePreferences({ SplitPct: clampSplitPct(size) });
   }
 
+  private applyEvidenceError(rawMessage: string): void {
+    const classified = classifyEvidenceError(rawMessage);
+    this.ErrorVariant = classified.Variant;
+    this.ErrorTitle = classified.Title;
+    this.ErrorMessage = classified.Message;
+    this.ErrorDetail = classified.Detail;
+    this.LoadError.emit(classified.Message);
+  }
+
   private resetState(): void {
     this.ActiveTape = null;
     this.TimelineEntries = [];
@@ -567,6 +607,9 @@ export class RunTapeViewerComponent extends BaseAngularComponent implements OnIn
     this.ComparisonLines = [];
     this.RawStepJson = '';
     this.ErrorMessage = null;
+    this.ErrorVariant = 'error';
+    this.ErrorTitle = 'Unable to load Run Tape';
+    this.ErrorDetail = null;
     this.FlsRedactedFields = [];
     this.EntityFlsApplied = false;
     this.Truncated = false;
@@ -755,7 +798,7 @@ export class RunTapeViewerComponent extends BaseAngularComponent implements OnIn
       if (this._proofModeOverride !== null) {
         this.Prefs = { ...this.Prefs, ProofMode: this._proofModeOverride };
       }
-      this.PrefsStatusLabel = 'Loaded from UserInfoEngine';
+      this.PrefsStatusLabel = 'Preferences loaded';
     } catch {
       this.Prefs = { ...DEFAULT_PREFS };
     }
@@ -773,7 +816,7 @@ export class RunTapeViewerComponent extends BaseAngularComponent implements OnIn
         RUN_TAPE_VIEWER_PREFS_KEY,
         JSON.stringify(this.Prefs),
       );
-      this.PrefsStatusLabel = 'Saved via UserInfoEngine';
+      this.PrefsStatusLabel = 'Preferences saved';
     } catch {
       this.PrefsStatusLabel = 'Local session only';
     }

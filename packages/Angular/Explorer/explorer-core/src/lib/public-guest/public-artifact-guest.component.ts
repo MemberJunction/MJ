@@ -1,6 +1,7 @@
-import { ChangeDetectionStrategy, ChangeDetectorRef, Component, Input, OnDestroy, OnInit, inject } from '@angular/core';
+import { ChangeDetectionStrategy, ChangeDetectorRef, Component, ElementRef, Input, OnDestroy, OnInit, ViewChild, inject } from '@angular/core';
 import { ActivatedRoute } from '@angular/router';
-import { GuestFrozenProvenanceItem, MJArtifactVersionEntity } from '@memberjunction/core-entities';
+import { MapGuestSnapshotDecisions, GuestFrozenProvenanceItem, MJArtifactVersionEntity, type ResolveGuestArtifactSnapshotOutput } from '@memberjunction/core-entities';
+import { IsValidUUID } from '@memberjunction/global';
 import { GraphQLDataProvider } from '@memberjunction/graphql-dataprovider';
 import { BaseAngularComponent } from '@memberjunction/ng-base-types';
 import { Subscription } from 'rxjs';
@@ -18,47 +19,7 @@ export interface PreVerifiedFrozenSnapshotEntry {
 export function BuildPreVerifiedFrozenSnapshotsMap(
   items?: ReadonlyArray<GuestFrozenProvenanceItem> | null,
 ): Record<string, PreVerifiedFrozenSnapshotEntry> | null {
-  if (!items || items.length === 0) {
-    return null;
-  }
-  const map: Record<string, PreVerifiedFrozenSnapshotEntry> = {};
-  for (const item of items) {
-    const entry: PreVerifiedFrozenSnapshotEntry = {
-      Verified: Boolean(item.SnapshotVerified),
-      FrozenByUserName: item.FrozenByUserName || undefined,
-      FrozenAt: item.FrozenAt || undefined,
-    };
-    const exactKeys = [
-      item.TargetID,
-      item.BlockID,
-      item.LiveTableID,
-      item.RegionID,
-      item.SlideID && item.RegionID ? `${item.SlideID}:${item.RegionID}` : undefined,
-    ];
-    for (const rawKey of exactKeys) {
-      const key = typeof rawKey === 'string' ? rawKey.trim() : '';
-      if (key) {
-        const existing = map[key];
-        map[key] = existing
-          ? {
-              ...entry,
-              Verified: existing.Verified && entry.Verified,
-            }
-          : entry;
-      }
-    }
-    const slideKey = typeof item.SlideID === 'string' ? item.SlideID.trim() : '';
-    if (slideKey) {
-      const existingSlide = map[slideKey];
-      map[slideKey] = existingSlide
-        ? {
-            ...entry,
-            Verified: existingSlide.Verified && entry.Verified,
-          }
-        : entry;
-    }
-  }
-  return Object.keys(map).length > 0 ? map : null;
+  return MapGuestSnapshotDecisions(items);
 }
 
 /**
@@ -78,6 +39,9 @@ export interface PublicArtifactGuestShareResult {
   VersionID?: string | null;
   VersionNumber?: number | null;
   Content?: string | null;
+  HasGuestMedia?: boolean | null;
+  MediaKind?: ResolveGuestArtifactSnapshotOutput['MediaKind'] | null;
+  MimeType?: string | null;
   Configuration?: string | null;
   FrozenProvenance?: GuestFrozenProvenanceItem[] | null;
   ExpiresAt?: string | null;
@@ -90,9 +54,41 @@ interface ResolveGuestArtifactSnapshotResponse {
   ResolveGuestArtifactSnapshot?: PublicArtifactGuestShareResult | null;
 }
 
+interface GuestMediaSource {
+  Kind: NonNullable<ResolveGuestArtifactSnapshotOutput['MediaKind']>;
+  Url: string;
+}
+
+interface GuestMediaGrant {
+  Success: boolean;
+  Url?: string | null;
+  MimeType?: string | null;
+}
+
+const MINT_GUEST_MEDIA_GQL = `
+  mutation MintGuestMediaAccessToken {
+    MintGuestMediaAccessToken { Success Url MimeType }
+  }
+`;
+
+/** Only accept the dedicated MJ stream path and grant. Object storage credentials have no place in this view. */
+function guestStreamUrl(raw: string, apiBase?: string): string | null {
+  try {
+    const configured = apiBase ? new URL(apiBase, document.baseURI) : null;
+    const url = new URL(raw, configured ?? document.baseURI);
+    const segments = url.pathname.split('/');
+    if (!['https:', 'http:'].includes(url.protocol) || url.username || url.password || url.hash ||
+        (configured && url.origin !== configured.origin) || segments.at(-2) !== 'media' ||
+        !IsValidUUID(segments.at(-1)) || !url.searchParams.get('token') || url.searchParams.size !== 1) return null;
+    return url.href;
+  } catch {
+    return null;
+  }
+}
+
 const MAGIC_LINK_TOKEN_STORAGE_KEY = 'mj_magic_link_token';
-const PROVIDER_WAIT_INTERVAL_MS = 50;
-const PROVIDER_WAIT_TIMEOUT_MS = 10_000;
+const PROVIDER_WAIT_INTERVAL_MS = 50; // Yield to the guest host while it installs the Magic Link session.
+const PROVIDER_WAIT_TIMEOUT_MS = 10_000; // Show a retry action if the host cannot initialize within ten seconds.
 
 const SENSITIVE_CONFIG_KEYS = new Set([
   '__mj_guestlinks',
@@ -122,6 +118,9 @@ const RESOLVE_GUEST_ARTIFACT_SNAPSHOT_GQL = `
       VersionID
       VersionNumber
       Content
+      HasGuestMedia
+      MediaKind
+      MimeType
       Configuration
       FrozenProvenance {
         TargetType
@@ -297,12 +296,28 @@ export function DescribeGuestShareError(errorCode: string | null | undefined, fa
               <h2 class="guest-error-title">{{ ErrorTitle }}</h2>
               <p class="guest-error-message">{{ ErrorMessage }}</p>
               <div class="guest-error-actions">
-                <button type="button" class="guest-retry-btn" (click)="Retry()">
+                <button mjButton type="button" variant="secondary" (click)="Retry()">
                   <i class="fa-solid fa-rotate-right" aria-hidden="true"></i>
                   Retry
                 </button>
               </div>
             </div>
+          </div>
+        } @else if (GuestMedia; as media) {
+          <div class="guest-viewer-shell guest-media">
+            @switch (media.Kind) {
+              @case ('Image') {
+                <img #guestPlayer [src]="media.Url" [alt]="DisplayTitle" (error)="OnMediaError(media)" />
+              }
+              @case ('Video') {
+                <video #guestPlayer controls playsinline [src]="media.Url" [attr.aria-label]="DisplayTitle"
+                       (error)="OnMediaError(media)"></video>
+              }
+              @case ('Audio') {
+                <audio #guestPlayer controls [src]="media.Url" [attr.aria-label]="DisplayTitle"
+                       (error)="OnMediaError(media)"></audio>
+              }
+            }
           </div>
         } @else if (GuestArtifactVersion && Payload) {
           <div class="guest-viewer-shell">
@@ -508,24 +523,6 @@ export function DescribeGuestShareError(errorCode: string | null | undefined, fa
       gap: 10px;
     }
 
-    .guest-retry-btn {
-      display: inline-flex;
-      align-items: center;
-      gap: 6px;
-      padding: 7px 14px;
-      border-radius: 6px;
-      border: 1px solid var(--mj-border-default);
-      background: var(--mj-bg-surface);
-      color: var(--mj-text-primary);
-      font-size: 13px;
-      font-weight: 500;
-      cursor: pointer;
-    }
-
-    .guest-retry-btn:hover {
-      border-color: var(--mj-brand-primary);
-    }
-
     .guest-viewer-shell {
       flex: 1;
       min-height: 0;
@@ -535,6 +532,24 @@ export function DescribeGuestShareError(errorCode: string | null | undefined, fa
       border: 1px solid var(--mj-border-default);
       border-radius: 10px;
       overflow: hidden;
+    }
+
+    .guest-viewer-shell.guest-media {
+      justify-content: center;
+      align-items: center;
+      background: none;
+      border: 0;
+      border-radius: 0;
+    }
+
+    .guest-media :is(img, video, audio) {
+      max-width: 100%;
+      max-height: 100%;
+      object-fit: contain;
+    }
+
+    .guest-media audio {
+      width: min(100%, 42rem);
     }
 
     .guest-fallback-content {
@@ -565,6 +580,8 @@ export class PublicArtifactGuestComponent extends BaseAngularComponent implement
   public ErrorIcon = 'fa-solid fa-triangle-exclamation';
   public Payload: PublicArtifactGuestShareResult | null = null;
   public GuestArtifactVersion: MJArtifactVersionEntity | null = null;
+  public GuestMedia: GuestMediaSource | null = null;
+  @ViewChild('guestPlayer') private guestPlayer?: ElementRef<HTMLImageElement | HTMLMediaElement>;
   public PreVerifiedFrozenSnapshots: Record<string, PreVerifiedFrozenSnapshotEntry> | null = null;
 
   private activeLoadSeq = 0;
@@ -599,6 +616,7 @@ export class PublicArtifactGuestComponent extends BaseAngularComponent implement
       const mlError = (qparams.get('mlError') ?? '').trim();
       if (mlError) {
         this.activeLoadSeq++;
+        this.detachGuestMedia();
         this.Payload = null;
         this.GuestArtifactVersion = null;
         this.PreVerifiedFrozenSnapshots = null;
@@ -614,6 +632,7 @@ export class PublicArtifactGuestComponent extends BaseAngularComponent implement
 
   public ngOnDestroy(): void {
     this.activeLoadSeq++;
+    this.detachGuestMedia();
     this.clearProviderWaitTimer();
     for (const sub of this.subscriptions) {
       sub.unsubscribe();
@@ -622,6 +641,8 @@ export class PublicArtifactGuestComponent extends BaseAngularComponent implement
   }
 
   public OnSignInClick(): void {
+    this.activeLoadSeq++;
+    this.detachGuestMedia();
     try {
       if (typeof window !== 'undefined') {
         window.sessionStorage?.removeItem(MAGIC_LINK_TOKEN_STORAGE_KEY);
@@ -641,6 +662,7 @@ export class PublicArtifactGuestComponent extends BaseAngularComponent implement
 
   public async LoadGuestShare(): Promise<void> {
     const seq = ++this.activeLoadSeq;
+    this.detachGuestMedia();
     this.clearProviderWaitTimer();
     this.IsLoading = true;
     this.ErrorTitle = '';
@@ -657,13 +679,20 @@ export class PublicArtifactGuestComponent extends BaseAngularComponent implement
       return;
     }
 
-    const result = await this.resolveGuestSnapshot(seq);
+    const provider = await this.waitForReadyGraphQLProvider(seq);
+    if (seq !== this.activeLoadSeq) return;
+    const result = await this.resolveGuestSnapshot(provider);
     if (seq !== this.activeLoadSeq) {
       return;
     }
 
     if (!result.Success || !result.Valid) {
       this.applyError(result.ErrorCode, result.ErrorMessage);
+      return;
+    }
+
+    if (result.HasGuestMedia || result.MediaKind) {
+      await this.loadGuestMedia(result, provider, seq);
       return;
     }
 
@@ -679,6 +708,69 @@ export class PublicArtifactGuestComponent extends BaseAngularComponent implement
     this.GuestArtifactVersion = this.buildReadOnlyArtifactVersion(sanitizedPayload);
     this.IsLoading = false;
     this.cdr.markForCheck();
+  }
+
+  private async loadGuestMedia(result: PublicArtifactGuestShareResult, provider: GraphQLDataProvider | null, seq: number): Promise<void> {
+    const kind = result.MediaKind;
+    if (!provider || result.HasGuestMedia !== true || (kind !== 'Image' && kind !== 'Video' && kind !== 'Audio')) {
+      this.applyError('ACCESS_DENIED', 'This shared media is unavailable.');
+      return;
+    }
+    let grant: GuestMediaGrant | undefined;
+    try {
+      const response: { MintGuestMediaAccessToken?: GuestMediaGrant } | null = await provider.ExecuteGQL(MINT_GUEST_MEDIA_GQL, {});
+      grant = response?.MintGuestMediaAccessToken;
+    } catch {
+      // The guest session may have ended between resolution and issuance. Never echo transport errors.
+    }
+    if (seq !== this.activeLoadSeq) return;
+    const url = grant?.Success && grant.Url ? guestStreamUrl(grant.Url, provider.ConfigData?.MJAPIURL) : null;
+    if (!url || (grant?.MimeType && !grant.MimeType.startsWith(kind.toLowerCase() + '/')) ||
+        (grant?.MimeType && result.MimeType && grant.MimeType !== result.MimeType)) {
+      await this.describeMediaFailure(seq, provider);
+      return;
+    }
+    // The guest header needs no content, configuration, file details or issuer metadata.
+    this.Payload = {
+      Success: true, Valid: true, ShareMode: 'Frozen', ReadOnly: true, HasGuestMedia: true, MediaKind: kind,
+      ArtifactTypeName: kind, Title: result.Title, ArtifactName: result.ArtifactName, ExpiresAt: result.ExpiresAt,
+      Label: result.Label, VersionNumber: result.VersionNumber,
+    };
+    this.GuestMedia = { Kind: kind, Url: url };
+    this.IsLoading = false;
+    this.cdr.markForCheck();
+  }
+
+  /** Native media errors hide the HTTP status. Verify the invite once without issuing another grant. */
+  public async OnMediaError(media: GuestMediaSource): Promise<void> {
+    if (this.GuestMedia !== media) return;
+    const seq = ++this.activeLoadSeq;
+    this.detachGuestMedia();
+    this.Payload = null;
+    this.IsLoading = true;
+    this.cdr.markForCheck();
+    await this.describeMediaFailure(seq, this.getReadyGraphQLProvider());
+  }
+
+  private async describeMediaFailure(seq: number, provider: GraphQLDataProvider | null): Promise<void> {
+    const result = await this.resolveGuestSnapshot(provider);
+    if (seq !== this.activeLoadSeq) return;
+    if (!result.Success || !result.Valid) {
+      this.applyError(result.ErrorCode, result.ErrorMessage);
+    } else {
+      this.applyError('MEDIA_UNAVAILABLE', 'The shared media could not be loaded. Retry to request a new playback link.');
+    }
+  }
+
+  private detachGuestMedia(): void {
+    this.GuestMedia = null;
+    const player = this.guestPlayer?.nativeElement;
+    if (!player) return;
+    player.removeAttribute('src');
+    if (player instanceof HTMLMediaElement) {
+      player.pause();
+      player.load();
+    }
   }
 
   private applyError(errorCode: string | null | undefined, rawMessage: string | null | undefined): void {
@@ -700,8 +792,8 @@ export class PublicArtifactGuestComponent extends BaseAngularComponent implement
 
   private getReadyGraphQLProvider(): GraphQLDataProvider | null {
     // Explicit [Provider] input (primarily in unit tests) bypasses singleton ConfigData readiness check
-    if (this.Provider instanceof GraphQLDataProvider && typeof this.Provider.ExecuteGQL === 'function') {
-      return this.Provider;
+    if (this.Provider) {
+      return this.Provider instanceof GraphQLDataProvider && typeof this.Provider.ExecuteGQL === 'function' ? this.Provider : null;
     }
     const singleton = GraphQLDataProvider.Instance ?? null;
     if (
@@ -750,19 +842,7 @@ export class PublicArtifactGuestComponent extends BaseAngularComponent implement
     });
   }
 
-  private async resolveGuestSnapshot(seq: number): Promise<PublicArtifactGuestShareResult> {
-    const provider = await this.waitForReadyGraphQLProvider(seq);
-    if (seq !== this.activeLoadSeq) {
-      return {
-        Success: false,
-        Valid: false,
-        ErrorCode: 'INTERNAL_ERROR',
-        ErrorMessage: 'Guest snapshot request superseded.',
-        ShareMode: 'Frozen',
-        ReadOnly: true,
-      };
-    }
-
+  private async resolveGuestSnapshot(provider: GraphQLDataProvider | null): Promise<PublicArtifactGuestShareResult> {
     if (!provider || typeof provider.ExecuteGQL !== 'function') {
       const singleton = GraphQLDataProvider.Instance ?? null;
       const missingSessionToken =
@@ -801,7 +881,9 @@ export class PublicArtifactGuestComponent extends BaseAngularComponent implement
       };
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
-      const isAuthErr = /unauth|401|expired|token/i.test(msg);
+      const linkError = /\brevoked\b/i.test(msg) ? 'REVOKED' : /\bexpired\b/i.test(msg) ? 'EXPIRED' : null;
+      if (linkError) return { Success: false, Valid: false, ErrorCode: linkError, ShareMode: 'Frozen', ReadOnly: true };
+      const isAuthErr = /unauth|401|token/i.test(msg);
       return {
         Success: false,
         Valid: false,

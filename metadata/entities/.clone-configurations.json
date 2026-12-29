@@ -333,8 +333,8 @@
       "ID": "@lookup:MJ: Entities.Name=MJ: Users"
     },
     "sync": {
-      "lastModified": "2026-10-12T18:09:08.435Z",
-      "checksum": "b9bc2b46c30e537d0ff7a3d66aa38e655884804c5b0cf8e81a03f8b34a4885b2"
+      "lastModified": "2026-12-22T19:05:09.821Z",
+      "checksum": "75639df74f8104e6563f91b67e117046bd746ccd4c4484cef8b7f3bb47005a11"
     }
   },
   {
@@ -2563,6 +2563,10 @@
     },
     "primaryKey": {
       "ID": "@lookup:MJ: Entities.Name=MJ: User Push Devices"
+    },
+    "sync": {
+      "lastModified": "2026-12-22T19:05:09.912Z",
+      "checksum": "0e4e2a3ab777320c0f3782dd0341c2da3f1d0e8eb09ba7db089a76c9d6740ded"
     }
   }
 ]

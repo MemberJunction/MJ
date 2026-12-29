@@ -1,0 +1,17 @@
+[
+  {
+    "fields": {
+      "Name": "Flow Workflow Base Template",
+      "Description": "Base for personal Flow workflows created in the Workflows app. Add steps to the derived workflow before enabling it.",
+      "TypeID": "@lookup:MJ: AI Agent Types.Name=Flow",
+      "Status": "Active",
+      "InstantiationMode": "Required",
+      "ExecutionOrder": 0,
+      "ExposeAsAction": false,
+      "IconClass": "fa-solid fa-diagram-project"
+    },
+    "primaryKey": {
+      "ID": "94BC04D2-9A3D-4461-AD8D-7D4030520EFE"
+    }
+  }
+]

@@ -29,6 +29,13 @@ import type { TaskGraphIsolationRunnerMap } from './isolation';
  */
 export type ProviderFactory = {
     CreateProvider(): Promise<IMetadataProvider>;
+    /**
+     * Optional teardown for a provider minted by {@link CreateProvider}. Callers invoke this in a
+     * `finally` block once their unit of work settles so providers minted via
+     * `CreateIndependentInstance()` (PostgreSQL and SQL Server) roll back any abandoned transaction,
+     * release their entity-event batch, and detach invalidation listeners without closing the shared pool.
+     */
+    ReleaseProvider?(provider: IMetadataProvider): Promise<void>;
 };
 
 /**
@@ -424,6 +431,8 @@ export type TaskGraphFrame = {
  */
 export type TaskGraphObserver = {
     OnFrame(frame: TaskGraphFrame): void;
+    /** Optional graceful-shutdown drain hook invoked by `TaskGraphDispatcher.Stop()`. */
+    Drain?(): Promise<void>;
 };
 
 /** Whole-workflow USD cost & wall-clock budget state propagated into task-graph node runners. */

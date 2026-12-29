@@ -155,10 +155,21 @@ export class RemoteOperationGeneratorBase {
                 .filter((o) => o.Status === 'Active')
                 .sort((a, b) => ordinalCompare(a.OperationKey, b.OperationKey));
 
-            const anyBody = active.some((o) => this.hasGeneratedBody(o));
-            const header = this.buildFileHeader(active, anyBody);
-            const typeDefs = this.collectTypeDefinitions(active);
-            const operations = active.map((o) => this.GenerateSingleOperation(o)).join('\n');
+            // Skip Manual operations whose InputTypeName/OutputTypeName are declared externally
+            // (e.g. hand-authored in another package with no InputTypeDefinition/OutputTypeDefinition
+            // in metadata) so remote_operations.ts never emits uncompilable references.
+            const declaredNames = this.collectDeclaredTypeNames(active);
+            const emittable = active.filter(
+                (o) =>
+                    this.hasGeneratedBody(o) ||
+                    (this.isResolvableTypeReference(o.InputTypeName, declaredNames) &&
+                        this.isResolvableTypeReference(o.OutputTypeName, declaredNames)),
+            );
+
+            const anyBody = emittable.some((o) => this.hasGeneratedBody(o));
+            const header = this.buildFileHeader(emittable, anyBody);
+            const typeDefs = this.collectTypeDefinitions(emittable);
+            const operations = emittable.map((o) => this.GenerateSingleOperation(o)).join('\n');
 
             mkdirSync(directory, { recursive: true });
             fs.writeFileSync(filePath, header + typeDefs + operations + '\n');
@@ -270,6 +281,32 @@ export class RemoteOperationGeneratorBase {
             decls.push({ name: currentName, content: currentDecl.join('\n').trim() });
         }
         return decls;
+    }
+
+    /** Collects every top-level exported type/interface/enum/class/const name declared by the batch. */
+    protected collectDeclaredTypeNames(ops: MJRemoteOperationEntity[]): Set<string> {
+        const names = new Set<string>();
+        for (const op of ops) {
+            for (const def of [op.InputTypeDefinition, op.OutputTypeDefinition]) {
+                const trimmed = def?.trim();
+                if (!trimmed) continue;
+                for (const decl of this.splitDeclarations(trimmed)) {
+                    if (decl.name) names.add(decl.name);
+                }
+            }
+        }
+        return names;
+    }
+
+    /** True when a type name is empty, a built-in/inline TS type, or declared in this generated file. */
+    protected isResolvableTypeReference(typeName: string | null | undefined, declaredNames: ReadonlySet<string>): boolean {
+        const trimmed = typeName?.trim();
+        if (!trimmed) return true;
+        if (/[{<|&(]/.test(trimmed)) return true;
+        const base = trimmed.replace(/\[\]$/, '').trim();
+        const builtins = new Set(['unknown', 'void', 'any', 'never', 'string', 'number', 'boolean', 'object', 'null', 'undefined', 'bigint', 'symbol']);
+        if (builtins.has(base)) return true;
+        return declaredNames.has(base);
     }
 
     /**

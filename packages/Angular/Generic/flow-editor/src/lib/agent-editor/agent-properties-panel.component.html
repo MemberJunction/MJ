@@ -30,7 +30,7 @@
           <span class="mj-agent-props-identity-name">{{ Step!.Name }}</span>
           <span class="mj-agent-props-identity-meta">
             <span class="mj-agent-props-type-pill" [style.color]="stepTypeColor"
-            [style.background]="stepTypeColor + '18'">{{ stepTypeLabel }}</span>
+            [style.background]="'color-mix(in srgb, ' + StepTypeColor + ' 10%, transparent)'">{{ stepTypeLabel }}</span>
             <span class="mj-agent-props-status-dot" [style.background]="statusColor"></span>
             <span class="mj-agent-props-status-label">{{ Step!.Status }}</span>
             @if (Step!.StartingStep) {
@@ -779,34 +779,34 @@
             </div>
             @if (Step!.StepType === 'Action') {
               <div class="mj-agent-props-field">
-                <label>Saga Rollback / Undo Action (optional)</label>
+                <label>Undo on Failure (Rollback)</label>
                 @if (!ReadOnly) {
                   <select class="mj-agent-props-input"
-                    [value]="ConfigText('compensationActionId')"
+                    [value]="Compensation['compensationActionId']"
                     (change)="OnSagaCompensationActionChange(InputValue($event))">
                     <option value="">-- No rollback action --</option>
                     @for (action of Actions; track action.ID) {
                       <option [value]="action.ID">{{ action.Name }}</option>
                     }
                   </select>
-                  <div class="mj-agent-props-hint">Runs automatically in reverse order if a downstream step fails and triggers Saga rollback.</div>
+                  <div class="mj-agent-props-hint">Runs automatically in reverse order if a downstream step fails.</div>
                 } @else {
-                  <div class="mj-agent-props-readonly-value">{{ ConfigText('compensationActionId') || 'None' }}</div>
+                  <div class="mj-agent-props-readonly-value">{{ Compensation['compensationActionId'] || 'None' }}</div>
                 }
               </div>
-              @if (ConfigText('compensationActionId')) {
+              @if (Compensation['compensationActionId']) {
                 <div class="mj-agent-props-field">
                   <label>If Rollback Fails</label>
                   @if (!ReadOnly) {
                     <select class="mj-agent-props-input"
-                      [value]="ConfigText('compensationFailurePolicy') || 'EscalateToHumanTask'"
+                      [value]="Compensation['onCompensationFailure'] || 'EscalateToHumanTask'"
                       (change)="OnSagaFailurePolicyChange(InputValue($event))">
                       <option value="EscalateToHumanTask">Escalate to Person step</option>
                       <option value="HaltSaga">Halt rollback immediately</option>
                       <option value="ContinueCompensation">Continue rolling back earlier steps</option>
                     </select>
                   } @else {
-                    <div class="mj-agent-props-readonly-value">{{ ConfigText('compensationFailurePolicy') || 'EscalateToHumanTask' }}</div>
+                    <div class="mj-agent-props-readonly-value">{{ Compensation['onCompensationFailure'] || 'EscalateToHumanTask' }}</div>
                   }
                 </div>
               }
@@ -853,7 +853,7 @@
           <span class="mj-agent-props-identity-meta">
             <span class="mj-agent-props-type-pill"
               [style.color]="pathAccentColor"
-              [style.background]="pathAccentColor + '18'">
+              [style.background]="'color-mix(in srgb, ' + PathAccentColor + ' 10%, transparent)'">
               {{ isConditionalPath ? 'Conditional' : 'Always' }}
             </span>
             @if (PathEntity!.Priority !== 0) {

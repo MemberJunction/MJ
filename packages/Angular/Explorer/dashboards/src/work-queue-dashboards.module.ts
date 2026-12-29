@@ -33,7 +33,6 @@ import { WorkQueueDeadLettersComponent } from './WorkQueue/components/work-queue
 import { WorkQueuePartitionsComponent } from './WorkQueue/components/work-queue-partitions.component';
 import { WorkQueueBindingsComponent } from './WorkQueue/components/work-queue-bindings.component';
 import { WorkQueueDiscardDialogComponent } from './WorkQueue/components/work-queue-discard-dialog.component';
-import { WorkQueueOperatorService } from './WorkQueue/services/work-queue-operator.service';
 
 /**
  * WorkQueueDashboardsModule — the Work Queue operator surface (spec 09b): overview, dead letters, partitions and
@@ -74,7 +73,6 @@ import { WorkQueueOperatorService } from './WorkQueue/services/work-queue-operat
         MJIconComponent,
         SharedGenericModule,
     ],
-    providers: [WorkQueueOperatorService],
     exports: [WorkQueueDashboardComponent],
 })
 export class WorkQueueDashboardsModule {}

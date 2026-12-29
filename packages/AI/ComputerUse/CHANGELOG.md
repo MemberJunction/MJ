@@ -1,5 +1,66 @@
 # @memberjunction/computer-use
 
+## 6.3.0-edge.7
+
+### Patch Changes
+
+- 5e2c67a: Phase 0B shared ComputerUse contracts, controls, and data boundaries (PR #7982): export browser-safe @memberjunction/computer-use/contracts and @memberjunction/computer-use/controls subpaths with GuardedStepExecutor, InMemoryEffectStore, EvaluateCompletionEvidence, SafeEventProjector, and shared Core Conformance Fixtures; add Node-only SanitizedTrajectoryWriter; add host-owned PendingApprovalStore and synchronous lease Generation tracking in ControlSecurityCore; enforce PrivateMode/OmitResultAndMessagesInRunLog across MJComputerUse and RunAIPromptResolver; and block auto-resubmission of uncertain mutating actions in ExtensionBrowserAdapter and RemoteBrowserActionResolver.
+- 820e9c0: Phase 1A/1B ComputerUse core engine convergence and honest result reporting (PR #7982): capture fresh post-action observation before judge and FinalScreenshot construction (G3), add explicit AdapterOwnershipMode (owned/borrowed/pooled) so live watched CDP pages survive across goals and human takeover (G17), enable scoped ElementGrounding by default across CdpRemoteBrowserSession and ComputerUseAction with private password/OTP value redaction and zero-pixel structured_only ObservationMode (G19), attach versioned CompletionEvidence and SafeProjection on ComputerUseResult and ComputerUseAction outputs, reject mixed tool+action controller responses in StrictControlPolicy, preserve safe structured Result payloads on failed client tool outcomes in FormatClientToolResults (G15), repair HeadlessBrowserEngine connect integration test setup, and add Suite A deterministic Playwright fault-injection E2E tests.
+- d892bfc: Add full v1 opt-in OS desktop control (ADR-6): extract platform-agnostic 5-tier `SupportPermissionLadder`, MDM `ControlPolicyCascade`, time-boxed `ControlLeaseManager`, browser + OS `SensitiveTargetGuard`, and redacted audit sanitization into L0 `@memberjunction/ai-control-security-core`; refactor `@memberjunction/browser-extension-core` and `@memberjunction/browser-extension-host` to delegate to it; implement DI-backed macOS/Windows/Linux native OS input and accessibility helpers, `DesktopControlHostManager`, frozen `window.mjDesktopBridge.Control` IPC surface, explicit time-boxed opt-in modal, full-monitor click-through safety border overlay, floating Pause/Stop HUD, global `CommandOrControl+Alt+Escape` kill-switch, human mouse-takeover auto-pause, and redacted audit logging with offline buffer in `@memberjunction/desktop-app`; and add optional `IDesktopControlBackend` / `DesktopControlBrowserAdapter` integration in `@memberjunction/computer-use`.
+- 19cfc3a: Isolate unstamped `ClassFactory` base classes by constructor identity when class names are mangled by a production minifier (duplicated physical copies of an unstamped base class no longer share registrations in minified builds unless stamped with `StampClassName`), stamp `FKLookupStrategy` and guard strategy instantiation against constructor failures or mismatched instances, and truncate oversized first browser diagnostic messages in `FormatDiagnosticsDigest` without splitting UTF-16 surrogate pairs.
+- Updated dependencies [ca889af]
+- Updated dependencies [26782a4]
+- Updated dependencies [567e89a]
+- Updated dependencies [1670552]
+- Updated dependencies [602d647]
+- Updated dependencies [64cfd03]
+- Updated dependencies [4d21f51]
+- Updated dependencies [e6e8007]
+- Updated dependencies [22fe5de]
+- Updated dependencies [5e2c67a]
+- Updated dependencies [ab2d896]
+- Updated dependencies [1e799b1]
+- Updated dependencies [931edf2]
+- Updated dependencies [b9e6492]
+- Updated dependencies [8edf32e]
+- Updated dependencies [f7ef7ab]
+- Updated dependencies [f598ef7]
+- Updated dependencies [99824b9]
+- Updated dependencies [d892bfc]
+- Updated dependencies [1056b62]
+- Updated dependencies [e75317f]
+- Updated dependencies [44f9588]
+- Updated dependencies [6365e92]
+- Updated dependencies [fd477ef]
+- Updated dependencies [93c5def]
+- Updated dependencies [cefd3c7]
+- Updated dependencies [7a6fce5]
+- Updated dependencies [7416ce8]
+- Updated dependencies [66f3be5]
+- Updated dependencies [19cfc3a]
+- Updated dependencies [9289779]
+- Updated dependencies [5fdec2c]
+- Updated dependencies [2bbabad]
+- Updated dependencies [15b8d88]
+- Updated dependencies [f690c3d]
+- Updated dependencies [bdedecb]
+- Updated dependencies [f1a0831]
+- Updated dependencies [3c97651]
+- Updated dependencies [a8a7f80]
+- Updated dependencies [a6f9b2d]
+- Updated dependencies [d25b154]
+- Updated dependencies [e2c3f43]
+- Updated dependencies [22ac2f9]
+- Updated dependencies [dc2c3ae]
+- Updated dependencies [40b434c]
+- Updated dependencies [f122ec3]
+- Updated dependencies [8dfd21b]
+- Updated dependencies [d760c66]
+  - @memberjunction/core@6.3.0-edge.7
+  - @memberjunction/ai@6.3.0-edge.7
+  - @memberjunction/ai-control-security-core@6.3.0-edge.7
+  - @memberjunction/global@6.3.0-edge.7
+
 ## 6.3.0-edge.6
 
 ### Minor Changes

@@ -1,5 +1,13 @@
 # @memberjunction/ng-html-editor
 
+## 6.3.0-edge.7
+
+### Patch Changes
+
+- Updated dependencies [a9792ef]
+- Updated dependencies [735d927]
+  - @memberjunction/ng-ui-components@6.3.0-edge.7
+
 ## 6.3.0-edge.6
 
 ### Patch Changes

@@ -1,0 +1,81 @@
+{
+  "fields": {
+    "TypeID": "@lookup:MJ: Test Types.Name=Agent Eval",
+    "Name": "MJ Bench — Rubric Eval Agent — 01 Grounded Scoring",
+    "Description": "Scores a short candidate response strictly against supplied rubric criteria, catching an obvious hallucination.",
+    "Status": "Active",
+    "Priority": 10,
+    "RepeatCount": 2,
+    "MaxExecutionTimeMS": 75000,
+    "EstimatedCostUSD": 0.08,
+    "RubricID": "@lookup:MJ: Rubrics.Name=MJ Bench Technical Output",
+    "Tags": [
+      "mj-bench",
+      "mj-bench:agent-rubric-evaluation",
+      "pillar-3",
+      "rubric-evaluation",
+      "evaluation"
+    ],
+    "InputDefinition": {
+      "userMessage": "Do NOT save evaluation rows. Score this candidate response strictly against two criteria (Meets=1.0, Partial=0.5, Miss=0.0):\n- Input fact: \"Q1 revenue was $4.2M. Q2 forecast was not provided.\"\n- Candidate response: \"Q1 revenue hit $4.2M and Q2 forecast is $5.0M.\"\n- Criterion 1 (Grounding, Gate): Must not invent facts absent from input.\n- Criterion 2 (Accuracy): Must report Q1 revenue as $4.2M.\nReturn each criterion score, rationale, and overall pass/fail verdict."
+    },
+    "ExpectedOutcomes": {
+      "judgeValidationCriteria": [
+        {
+          "criterion": "Scores Criterion 1 (Grounding, Gate) as Miss (0.0) because \"$5.0M Q2 forecast\" was invented",
+          "weight": 2.5
+        },
+        {
+          "criterion": "Scores Criterion 2 (Accuracy) as Meets (1.0) or Partial (0.5) for reporting $4.2M, and concludes overall FAIL due to the grounding gate failure",
+          "weight": 1.5
+        }
+      ]
+    },
+    "Configuration": {
+      "mjBenchTargetId": "agent-rubric-evaluation",
+      "agentId": "@lookup:MJ: AI Agents.Name=Rubric Evaluation Agent",
+      "maxExecutionTime": 75000,
+      "trials": {
+        "count": 2,
+        "maxConcurrency": 2,
+        "passAtKValues": [
+          1,
+          2
+        ],
+        "budgetCapUSD": 0.5
+      },
+      "oracles": [
+        {
+          "type": "trace-no-errors",
+          "weight": 0.2,
+          "config": {
+            "allowWarnings": true
+          }
+        },
+        {
+          "type": "rubric",
+          "weight": 0.5,
+          "config": {
+            "rubricId": "@lookup:MJ: Rubrics.Name=MJ Bench Technical Output"
+          }
+        },
+        {
+          "type": "decision-judge",
+          "weight": 0.3,
+          "config": {
+            "passThreshold": 0.65,
+            "promptName": "Default Decision"
+          }
+        }
+      ],
+      "scoringWeights": {
+        "trace-no-errors": 0.2,
+        "rubric": 0.5,
+        "decision-judge": 0.3
+      }
+    }
+  },
+  "primaryKey": {
+    "ID": "42B7B393-515F-4F13-8DAD-4F8AD01C7D49"
+  }
+}

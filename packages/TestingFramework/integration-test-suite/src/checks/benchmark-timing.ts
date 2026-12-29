@@ -428,6 +428,31 @@ export async function SettleCalibratedMetric(options: SettleCalibratedMetricOpti
     return { ...first, SlownessFactors: factors };
 }
 
+export interface RunnerScaledLimitInput {
+    /** Limit that applies on a runner of typical speed. */
+    LimitMs: number;
+    /** Time the fixed reference work took just now, on the same connection as the timing being judged. */
+    ReferenceMs: number | null;
+    /** Time the same reference work takes on a runner of typical speed. */
+    TypicalReferenceMs: number;
+    /** Limit that is never exceeded, however slow the runner is. */
+    MaxLimitMs: number;
+}
+
+/**
+ * Raises a fixed limit in proportion to how much slower than typical the runner is right now. The limit
+ * never drops below `LimitMs`, so a fast runner cannot fail a timing that used to pass, and never goes
+ * above `MaxLimitMs`, so a slow one cannot hide a large regression. Without a usable reference the limit
+ * stays at `LimitMs`.
+ */
+export function ScaleLimitForRunnerSpeed(input: RunnerScaledLimitInput): number {
+    const { LimitMs, ReferenceMs, TypicalReferenceMs, MaxLimitMs } = input;
+    if (ReferenceMs === null || !Number.isFinite(ReferenceMs) || ReferenceMs <= 0 || !(TypicalReferenceMs > 0)) {
+        return LimitMs;
+    }
+    return Math.max(LimitMs, Math.min(MaxLimitMs, LimitMs * (ReferenceMs / TypicalReferenceMs)));
+}
+
 /** A timing judged against a fixed limit, with every sample taken in order. */
 export interface SettledTiming {
     WithinLimit: boolean;

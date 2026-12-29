@@ -247,6 +247,7 @@ async function runW6LearningLiveCheck(ctx: IntegrationCheckContext): Promise<voi
         const graph = await CreateWave5Graph(ctx, lookups, `W6L1 Live Learning Graph ${suffix}`, tracker);
         const restrictedUser = await CreateWave5User(ctx, uiRole!.ID, 'UI', 'w6l_restricted', suffix, tracker);
         const approverUser = await CreateWave5User(ctx, lookups.DeveloperRoleID, 'Developer', 'w6l_approver', suffix, tracker);
+        const secondHumanAuthor = await CreateWave5User(ctx, lookups.DeveloperRoleID, 'Developer', 'w6l_author', suffix, tracker);
         await GrantWave5GraphPermission(ctx, graph.ID, restrictedUser.ID, 'Read', tracker);
         await GrantWave5GraphPermission(ctx, graph.ID, approverUser.ID, 'Approve', tracker);
         const approverUserId = approverUser.ID;
@@ -491,11 +492,15 @@ async function runW6LearningLiveCheck(ctx: IntegrationCheckContext): Promise<voi
         tracker.Cleanups.push(async () => {
             await ExecDialectSQL(
                 ctx,
-                `UPDATE ${QuoteTable(ctx, 'AIAgentLearningCycleProposal')} SET ${QuoteIdent(ctx, 'ApprovalRequestID')} = NULL WHERE ${QuoteIdent(ctx, 'TargetAgentID')} = '${EscapeSQLString(testAgentId)}'`,
+                `UPDATE ${QuoteTable(ctx, 'AIAgentLearningCycleProposal')} SET ${QuoteIdent(ctx, 'ApprovalRequestID')} = NULL, ${QuoteIdent(ctx, 'AppliedNoteID')} = NULL WHERE ${QuoteIdent(ctx, 'TargetAgentID')} = '${EscapeSQLString(testAgentId)}'`,
             );
             await ExecDialectSQL(
                 ctx,
-                `DELETE FROM ${QuoteTable(ctx, 'AIAgentLearningCycleProposalSource')} WHERE ${QuoteIdent(ctx, 'ProposalID')} IN (SELECT ${QuoteIdent(ctx, 'ID')} FROM ${QuoteTable(ctx, 'AIAgentLearningCycleProposal')} WHERE ${QuoteIdent(ctx, 'TargetAgentID')} = '${EscapeSQLString(testAgentId)}')`,
+                `DELETE FROM ${QuoteTable(ctx, 'AIAgentLearningCycleProposalSource')} WHERE ${QuoteIdent(ctx, 'ProposalID')} IN (SELECT ${QuoteIdent(ctx, 'ID')} FROM ${QuoteTable(ctx, 'AIAgentLearningCycleProposal')} WHERE ${QuoteIdent(ctx, 'TargetAgentID')} = '${EscapeSQLString(testAgentId)}') OR ${QuoteIdent(ctx, 'SourceNoteID')} IN (SELECT ${QuoteIdent(ctx, 'ID')} FROM ${QuoteTable(ctx, 'AIAgentNote')} WHERE ${QuoteIdent(ctx, 'AgentID')} = '${EscapeSQLString(testAgentId)}')`,
+            );
+            await ExecDialectSQL(
+                ctx,
+                `DELETE FROM ${QuoteTable(ctx, 'AIAgentNote')} WHERE ${QuoteIdent(ctx, 'AgentID')} = '${EscapeSQLString(testAgentId)}' OR ${QuoteIdent(ctx, 'OriginProposalID')} IN (SELECT ${QuoteIdent(ctx, 'ID')} FROM ${QuoteTable(ctx, 'AIAgentLearningCycleProposal')} WHERE ${QuoteIdent(ctx, 'TargetAgentID')} = '${EscapeSQLString(testAgentId)}')`,
             );
             await ExecDialectSQL(
                 ctx,
@@ -518,25 +523,31 @@ async function runW6LearningLiveCheck(ctx: IntegrationCheckContext): Promise<voi
             await ExecDialectSQL(ctx, `DELETE FROM ${QuoteTable(ctx, 'AIAgent')} WHERE ${QuoteIdent(ctx, 'ID')} = '${EscapeSQLString(testAgentId)}'`);
         });
 
-        for (const [noteTypeId, noteCategory, text] of [
-            [
-                noteTypeA,
-                'Constraint' as const,
-                `Billing rule (${suffix}): Enterprise annual invoices must ALWAYS exclude one-time onboarding fees when reporting ARR.`,
-            ],
-            [
-                noteTypeB,
-                'Issue' as const,
-                `Customer escalation pattern (${suffix}): Three enterprise customers challenged ARR reports this quarter because one-time onboarding fees were accidentally summed into ARR.`,
-            ],
-        ] as const) {
-            const note = await ctx.Provider.GetEntityObject<MJAIAgentNoteEntity>('MJ: AI Agent Notes', ctx.User);
+        // Opus R4-M12 + D61: Seed the two notes under two distinct active human authors (never
+        // ctx.User / System, which D61 excludes from human-author corroboration) so live dreaming
+        // clears the cross-user corroboration pre-screen legitimately.
+        const seededNotesSpec = [
+            {
+                noteTypeId: noteTypeA,
+                noteCategory: 'Constraint' as const,
+                author: secondHumanAuthor,
+                text: `Billing rule (${suffix}): Enterprise annual invoices must ALWAYS exclude one-time onboarding fees when reporting ARR.`,
+            },
+            {
+                noteTypeId: noteTypeB,
+                noteCategory: 'Issue' as const,
+                author: approverUser,
+                text: `Customer escalation pattern (${suffix}): Three enterprise customers challenged ARR reports this quarter because one-time onboarding fees were accidentally summed into ARR.`,
+            },
+        ];
+        for (const spec of seededNotesSpec) {
+            const note = await ctx.Provider.GetEntityObject<MJAIAgentNoteEntity>('MJ: AI Agent Notes', spec.author);
             note.NewRecord();
             note.AgentID = testAgentId;
-            note.AgentNoteTypeID = noteTypeId;
-            note.Note = text;
+            note.AgentNoteTypeID = spec.noteTypeId;
+            note.Note = spec.text;
             note.Status = 'Active';
-            note.Type = noteCategory;
+            note.Type = spec.noteCategory;
             Assert(await note.Save(), `W6L1: failed creating AgentNote: ${note.LatestResult?.CompleteMessage}`);
             createdNoteIds.push(note.ID);
         }

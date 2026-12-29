@@ -1,5 +1,59 @@
 # @memberjunction/ai-provider-bundle
 
+## 6.3.0-edge.7
+
+### Minor Changes
+
+- 26782a4: Add OpenAI's GPT-Live 1.2 realtime model (`gpt-live-1.2`, released December 18, 2026) and wire OpenAI Live's `session.speech_eagerness` turn-timing parameter.
+  - Adds `GPT-Live 1.2` (`PowerRank` 16, `SpeedRank` 10, `CostRank` 5, `PriorVersionID` referencing `GPT-Live 1.1`) to `metadata/ai-models/.ai-models.json` with OpenAI `Model Developer` and `Inference Provider` (`OpenAILiveRealtime`, `APIName: "gpt-live-1.2"`) bindings, explicit Audio In/Out, Text In/Out, and Video In modalities (`InheritTypeModalities: false`), and per-minute active audio pricing ($0.05/min active audio; documents $0.07/min active with video and $0.02/min standby).
+  - Links the 10 existing OpenAI voice personas (`Cedar`, `Marin`, `Alloy`, `Echo`, `Ash`, `Ballad`, `Coral`, `Sage`, `Shimmer`, `Verse`) to `GPT-Live 1.2` in `metadata/ai-model-personas/.ai-model-personas.json`.
+  - Wires `session.speech_eagerness` (`'low' | 'medium' | 'high'`) in `OpenAILiveRealtime` for both WebSocket `session.start` and WebRTC `CreateClientSession`, mapping MJ's normalized `turnDetection.Eagerness` (`'low'` -> `'low'`, `'auto'` -> `'medium'`, `'high'` -> `'high'`) or explicit `speechEagerness`/`speech_eagerness`. Declares `SupportedTurnSettings: { Eagerness: 'exact' }` in `OpenAILiveRealtime.DriverFacts` and removes `Eagerness` from `DescribeOpenAILiveTurnDetection`'s unapplied warning list.
+
+### Patch Changes
+
+- Updated dependencies [ca889af]
+- Updated dependencies [26782a4]
+- Updated dependencies [567e89a]
+- Updated dependencies [f598ef7]
+- Updated dependencies [6866395]
+- Updated dependencies [5fdec2c]
+- Updated dependencies [15b8d88]
+- Updated dependencies [d25b154]
+- Updated dependencies [f122ec3]
+  - @memberjunction/ai-gemini@6.3.0-edge.7
+  - @memberjunction/ai-openai@6.3.0-edge.7
+  - @memberjunction/ai-cloudflare@6.3.0-edge.7
+  - @memberjunction/ai-inception@6.3.0-edge.7
+  - @memberjunction/ai-openrouter@6.3.0-edge.7
+  - @memberjunction/ai-systemone@6.3.0-edge.7
+  - @memberjunction/ai-vertex@6.3.0-edge.7
+  - @memberjunction/ai-azure@6.3.0-edge.7
+  - @memberjunction/ai-groq@6.3.0-edge.7
+  - @memberjunction/ai-cerebras@6.3.0-edge.7
+  - @memberjunction/ai-anthropic@6.3.0-edge.7
+  - @memberjunction/ai-bedrock@6.3.0-edge.7
+  - @memberjunction/ai-recommendations-rex@6.3.0-edge.7
+  - @memberjunction/ai-vectors-pinecone@6.3.0-edge.7
+  - @memberjunction/ai-assemblyai@6.3.0-edge.7
+  - @memberjunction/ai-betty-bot@6.3.0-edge.7
+  - @memberjunction/ai-blackforestlabs@6.3.0-edge.7
+  - @memberjunction/ai-cli-harnesses@6.3.0-edge.7
+  - @memberjunction/ai-cohere@6.3.0-edge.7
+  - @memberjunction/ai-deepinfra@6.3.0-edge.7
+  - @memberjunction/ai-elevenlabs@6.3.0-edge.7
+  - @memberjunction/ai-fireworks@6.3.0-edge.7
+  - @memberjunction/ai-heygen@6.3.0-edge.7
+  - @memberjunction/ai-inworld@6.3.0-edge.7
+  - @memberjunction/ai-lmstudio@6.3.0-edge.7
+  - @memberjunction/ai-llamacpp@6.3.0-edge.7
+  - @memberjunction/ai-local-embeddings@6.3.0-edge.7
+  - @memberjunction/ai-minimax@6.3.0-edge.7
+  - @memberjunction/ai-mistral@6.3.0-edge.7
+  - @memberjunction/ai-ollama@6.3.0-edge.7
+  - @memberjunction/ai-siliconflow@6.3.0-edge.7
+  - @memberjunction/ai-zhipu@6.3.0-edge.7
+  - @memberjunction/ai-xai@6.3.0-edge.7
+
 ## 6.3.0-edge.6
 
 ### Minor Changes

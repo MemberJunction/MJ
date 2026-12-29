@@ -5,7 +5,7 @@
  * `StatusReason` after a withheld publish (§5.1: "Automatic publish withheld: …"). One exhaustive switch, so a refusal
  * kind added to Core without words here is a compile error.
  */
-import type { Actor, TransitionRefusal } from '@memberjunction/predictive-studio-core';
+import { TransitionRefusalText, type Actor, type TransitionRefusal } from '@memberjunction/predictive-studio-core';
 
 /** Plain-language text for the gate's refusals. */
 export class GateRefusals {
@@ -39,6 +39,7 @@ export class GateRefusals {
       case 'kept-existing-rule':
         return `The stored decision keeps the existing rule "${refusal.rule}"; no model was created.`;
       case 'calibration-held':
+        if (refusal.p10P90Coverage !== undefined) return TransitionRefusalText.CoverageHold(refusal.p10P90Coverage);
         return refusal.slope === null
           ? 'The model is held for calibration: its calibration slope could not be measured on the held-back rows.'
           : `The model is held for calibration: its calibration slope ${refusal.slope.toFixed(2)} is outside the accepted range.`;

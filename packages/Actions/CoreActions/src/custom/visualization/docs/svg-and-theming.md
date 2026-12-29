@@ -16,7 +16,7 @@ Covers the six `__CreateSVG*` actions and the shared rendering/sanitization util
 
 ## Interactive Controls
 
-Actions supporting interactive HTML/SVG output (`__CreateSVGNetwork`, `__CreateSVGSketchDiagram`, and related SVG builders) accept `EnableTooltips`, `EnablePanZoom`, `ShowZoomControls`, `WrapWithContainer`, `MaxContainerWidth`, and `MaxContainerHeight`. For the full interactivity contract and security model, see [`SVG-INTERACTIVITY.md`](../../../../SVG-INTERACTIVITY.md).
+Actions supporting interactive HTML/SVG output (`__CreateSVGNetwork`, `__CreateSVGSketchDiagram`, and related SVG builders) accept `EnableTooltips`, `EnablePanZoom`, `ShowZoomControls`, `WrapWithContainer`, `MaxContainerWidth`, and `MaxContainerHeight`. Because `SVGUtils.SanitizeSVG` strips all `<script>` elements by design, `EnableTooltips` emits native script-free SVG `<title>` elements alongside `data-tooltip`, and `EnablePanZoom` / `ShowZoomControls` emit `data-pan-zoom*` / `data-zoom-controls` metadata plus a warning for host-side viewers. For the full interactivity contract and security model, see [`SVG-INTERACTIVITY.md`](../../../../SVG-INTERACTIVITY.md).
 
 ---
 

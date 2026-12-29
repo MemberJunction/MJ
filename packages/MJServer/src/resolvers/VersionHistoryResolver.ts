@@ -93,7 +93,7 @@ export class VersionHistoryResolver extends ResolverBase {
         @PubSub() pubSub: PubSubEngine,
         @Ctx() context: AppContext
     ): Promise<CreateLabelResultOutput> {
-        const contextUser = this.GetUserFromPayload(context.userPayload);
+        const contextUser = this.GetUserFromPayload(context?.userPayload);
         if (!contextUser) {
             return { Success: false, Error: 'Unable to determine user context.' };
         }
@@ -113,7 +113,7 @@ export class VersionHistoryResolver extends ResolverBase {
             }
 
             // Build progress callback that publishes to PubSub
-            const resolvedSessionId = sessionId ?? context.userPayload.sessionId;
+            const resolvedSessionId = sessionId ?? context?.userPayload?.sessionId;
             const onProgress = this.buildProgressCallback(pubSub, resolvedSessionId, context.userPayload);
 
             const params: CreateLabelParams = {

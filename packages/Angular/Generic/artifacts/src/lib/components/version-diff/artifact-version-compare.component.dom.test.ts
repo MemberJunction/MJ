@@ -1,3 +1,7 @@
+import { SerializeDocumentBlock } from '@memberjunction/artifacts-core';
+import { By } from '@angular/platform-browser';
+import { UserInfo, type IMetadataProvider } from '@memberjunction/core';
+import { DocumentCollaborationService } from '../../services/document-collaboration.service';
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import { TestBed } from '@angular/core/testing';
 import {
@@ -561,4 +565,110 @@ describe('ArtifactVersionCompareComponent (DOM) — Git History, Visual Diff & U
     jsonDiffSpy.mockRestore();
     gitDiffSpy.mockRestore();
   });
+});
+
+it('M04 verifies both sides of the actual Slides outlet and clears grants after a principal change', async () => {
+  const provider = { CurrentUser: new UserInfo(undefined, { ID: 'alice' }) } as IMetadataProvider;
+  const permissions = vi.spyOn(DocumentCollaborationService.prototype, 'ResolvePermissionsFromServer')
+    .mockResolvedValue({ ArtifactID: 'art-1', CanRead: true, CanEdit: false, CanShare: false, CanDelete: false, Source: 'Owner', Reason: '' });
+  const verify = vi.spyOn(DocumentCollaborationService.prototype, 'VerifyFrozenSnapshotOnServer')
+    .mockImplementation(async block => block.BlockID === 'target');
+  try {
+    const version = (id: string, num: number) => {
+      const deck = SlideDeckEngine.Instance.CreateDefaultDeck();
+      deck.Slides = [SlideDeckEngine.Instance.CreateSlide('TitleAndBody')];
+      deck.Slides[0].Regions[0].BlockSpec = {
+        BlockID: id, Mode: 'Frozen', Kind: 'SavedQuery', QueryName: 'Report',
+        FrozenSnapshot: { FrozenAt: '2026-01-01', FrozenByUserID: 'alice', FrozenByUserName: 'Alice',
+          Columns: [], Rows: [], TotalRowCount: 0, SnapshotContentHash: id, SecurityWarningAcknowledged: true },
+      };
+      return createVersionFixture({ ID: id, VersionNumber: num, Content: JSON.stringify(deck) });
+    };
+    const f = renderComponentFixture(ArtifactVersionCompareComponent, {
+      imports: [ArtifactVersionCompareComponent, SlidesVersionDiffComponent],
+      inputs: { BaseVersion: version('base', 1), TargetVersion: version('target', 2),
+        Provider: provider, VisualDiffComponentType: SlidesVersionDiffComponent },
+    });
+    await vi.waitFor(() => {
+      expect(permissions).toHaveBeenCalledTimes(2);
+      expect(verify).toHaveBeenCalledTimes(2);
+      expect(f.componentInstance.VisualInputs).toMatchObject({
+        BaseVerification: { VersionID: 'base' }, TargetVerification: { VersionID: 'target' },
+      });
+    });
+    f.detectChanges();
+    const child: SlidesVersionDiffComponent = f.debugElement.query(By.directive(SlidesVersionDiffComponent)).componentInstance;
+    const { BaseDeck, TargetDeck } = child.DiffResult!;
+    const target = () => child.PreviewPlan(TargetDeck.Slides[0], TargetDeck).Options;
+    expect(target().VerifiedSnapshotKeys?.size).toBe(1);
+    expect(child.PreviewPlan(BaseDeck.Slides[0], BaseDeck).Options.DeniedBlockIds?.size).toBe(1);
+    permissions.mockResolvedValue(null);
+    provider.CurrentUser.ID = 'bob';
+    f.changeDetectorRef.markForCheck();
+    f.detectChanges();
+    expect(target().VerifiedSnapshotKeys?.size).toBe(0);
+  } finally {
+    permissions.mockRestore();
+    verify.mockRestore();
+  }
+});
+
+it('C01 excludes denied serialized rows in the actual Slides outlet and invalidates comparison caches', async () => {
+  const provider = { CurrentUser: new UserInfo(undefined, { ID: 'alice' }) } as IMetadataProvider;
+  const permissions = vi.spyOn(DocumentCollaborationService.prototype, 'ResolvePermissionsFromServer')
+    .mockResolvedValue({ ArtifactID: 'art-1', CanRead: true, CanEdit: false, CanShare: false, CanDelete: false, Source: 'Owner', Reason: '' });
+  const verify = vi.spyOn(DocumentCollaborationService.prototype, 'VerifyFrozenSnapshotOnServer').mockResolvedValue(false);
+  const gitDiff = vi.spyOn(ArtifactVersionDiffService.prototype, 'ComputeGitTextDiff');
+  try {
+    const version = (id: string, num: number) => {
+      const deck = SlideDeckEngine.Instance.CreateDefaultDeck();
+      const slide = SlideDeckEngine.Instance.CreateSlide('TitleAndBody');
+      deck.Slides = [slide];
+      slide.SlideID = 'one';
+      const region = slide.Regions[0];
+      region.RegionID = 'main';
+      region.BlockSpec = {
+        BlockID: 'sales', Mode: 'Frozen', Kind: 'SavedQuery', QueryName: 'Sales',
+        FrozenSnapshot: { FrozenAt: '2026-01-01', FrozenByUserID: 'alice', FrozenByUserName: 'Alice',
+          Columns: [{ Name: 'COLUMN_MARKER', DisplayName: 'Data' }], Rows: [{ COLUMN_MARKER: 'ROW_MARKER_' + id }],
+          TotalRowCount: 1, SnapshotContentHash: 'HASH_MARKER_' + id, SecurityWarningAcknowledged: true },
+      };
+      region.MarkdownContent = 'Source ' + id + '\n' + SerializeDocumentBlock(region.BlockSpec);
+      const malformed = { ...region.BlockSpec, BlockID: 'invalid' };
+      Object.assign(malformed, { QueryName: 52 });
+      slide.Regions.push({ ...region, RegionID: 'legacy', BlockSpec: malformed, MarkdownContent: SerializeDocumentBlock(malformed) });
+      return createVersionFixture({ ID: id, VersionNumber: num, Content: JSON.stringify(deck) });
+    };
+    const f = renderComponentFixture(ArtifactVersionCompareComponent, {
+      imports: [ArtifactVersionCompareComponent, SlidesVersionDiffComponent],
+      inputs: { BaseVersion: version('base', 1), TargetVersion: version('target', 2),
+        Provider: provider, VisualDiffComponentType: SlidesVersionDiffComponent },
+    });
+    const viewer = f.componentInstance;
+    const denied = { DeniedBlockIds: new Set(['one:main:sales', 'one:legacy:invalid']) };
+    await vi.waitFor(() => expect(viewer.VisualInputs).toMatchObject({ BaseVerification: denied, TargetVerification: denied }));
+    f.detectChanges();
+    expect(verify).toHaveBeenCalledTimes(2); // malformed identities fail locally
+    const redlines = query(f, '.mj-slides-vdiff__redlines')!.textContent;
+    expect(redlines).not.toContain('ROW_MARKER_base');
+    expect(redlines).not.toContain('ROW_MARKER_target');
+    expect(redlines).toContain('[Frozen Block: SavedQuery — Sales]');
+    for (const mode of ['visual', 'json-tree', 'unified', 'split'] as const) {
+      viewer.SetMode(mode);
+      f.detectChanges();
+      expect(text(f, '.mj-vcomp')).not.toMatch(/(?:ROW|COLUMN|HASH)_MARKER/);
+    }
+    expect(gitDiff).toHaveBeenCalledTimes(1);
+    provider.CurrentUser.ID = 'bob';
+    f.changeDetectorRef.markForCheck();
+    f.detectChanges();
+    expect(gitDiff).toHaveBeenCalledTimes(2);
+    f.componentRef.setInput('VisualDiffComponentType', null);
+    f.detectChanges();
+    expect(text(f, '.mj-vcomp')).not.toMatch(/(?:ROW|COLUMN|HASH)_MARKER/);
+  } finally {
+    permissions.mockRestore();
+    verify.mockRestore();
+    gitDiff.mockRestore();
+  }
 });

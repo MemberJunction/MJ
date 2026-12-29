@@ -120,6 +120,17 @@ export interface ExistingColumnInfo {
     Scale: number | null;
 }
 
+/** Options controlling how SchemaEvolution handles differences on existing columns. */
+export interface SchemaDiffOptions {
+    /**
+     * When true, allow safe same-family widening and nullability ALTER COLUMN statements
+     * on existing non-PK columns. Defaults to false (add-only evolution) so deliberate
+     * admin column type/nullability fixes are preserved unless explicitly opted in.
+     * Invalid platform types and cross-family conversions are always skipped.
+     */
+    AllowColumnModifications?: boolean;
+}
+
 /** Result of diffing source schema against existing table. */
 export interface SchemaDiff {
     /** Columns that exist in source but not in target — need ALTER TABLE ADD. */
@@ -136,6 +147,8 @@ export interface SchemaDiff {
     DroppedIndexes?: string[];
     /** Column names omitted from AddedColumns by the dialect row-size or column-count budget. */
     DeferredColumns?: string[];
+    /** Existing-column type/nullability differences withheld from ModifiedColumns (e.g. add-only default). */
+    SkippedModifications?: ColumnModification[];
 }
 
 /** Describes a column type/nullability change. */

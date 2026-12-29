@@ -1,0 +1,75 @@
+{
+  "TestId": "CC2546F5-8F00-428F-AC78-DA36CB8D9CC3",
+  "AppBuildHash": "",
+  "AppVersion": "",
+  "GoalHash": "f3eed82a",
+  "RecordedAt": "2026-12-27T00:08:12.284Z",
+  "Viewport": {
+    "Width": 1280,
+    "Height": 720
+  },
+  "Variables": [],
+  "Steps": [
+    {
+      "Instruction": "We are on Web Studio, but a 'Welcome to MemberJunction' tour modal is blocking the view. I will click 'Not now' to dismiss it, then click the Brand Kits tab.",
+      "UrlBefore": "http://localhost:4200/app/web-studio/Pages",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Not now",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/mj-tour-host[1]/mj-tour-overlay-presenter[1]/div[2]/div[1]/mj-tour-modal-step[1]/div[1]/div[2]/div[2]/button[2]",
+          "Scope": "dialog:Welcome to MemberJunction",
+          "BoundingBox": {
+            "XMin": 604,
+            "YMin": 461,
+            "XMax": 692,
+            "YMax": 505
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/web-studio/Pages"
+      }
+    },
+    {
+      "Instruction": "The welcome modal is dismissed and the Brand Kits link is visible in the top bar (index 5). Clicking it to open Brand Kits.",
+      "UrlBefore": "http://localhost:4200/app/web-studio/Pages",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "link",
+          "Name": "Brand Kits",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-nav[1]/nav[1]/div[2]",
+          "BoundingBox": {
+            "XMin": 386,
+            "YMin": 13,
+            "XMax": 517,
+            "YMax": 47
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/web-studio/Pages"
+      },
+      "Postcondition": {
+        "UrlPattern": "http://localhost:4200/app/web-studio/Brand%20Kits"
+      }
+    }
+  ],
+  "GoalPostconditions": [
+    {
+      "Kind": "url",
+      "UrlPattern": "http://localhost:4200/app/web-studio/Brand%20Kits",
+      "Description": "final URL of the passing run"
+    }
+  ]
+}

@@ -558,7 +558,7 @@ describe('VideoStudioPreProductionAgent (VS-AGT-3)', () => {
         expect(result.finalStep.message).toContain('Never fill in a placeholder or invent');
     });
 
-    it('missing storage account succeeds with ephemeral inline AudioFileID and CaptionsFileID when RunNarrationPipeline returns synthesized Clips in memory', async () => {
+    it('fails Narration cleanly when durable storage is unavailable instead of promoting clips to ephemeral inline IDs (R10-M8)', async () => {
         vi.spyOn(dataSnapshotModule, 'CaptureDataSnapshot').mockResolvedValue({
             Snapshot: {
                 AsOf: '2026-04-17T01:00:00.000Z',
@@ -569,63 +569,80 @@ describe('VideoStudioPreProductionAgent (VS-AGT-3)', () => {
             Issues: [],
         });
 
-        vi.spyOn(narrationPipelineModule, 'RunNarrationPipeline').mockImplementation(
-            async (inputSpec) => {
-                const updated = structuredClone(inputSpec);
-                updated.Audio.Narration!.Script[0].DurationSeconds = 3.2;
-                updated.Audio.Narration!.Script[0].StartSeconds = 0;
-                updated.Audio.Narration!.Script[1].DurationSeconds = 3.5;
-                updated.Audio.Narration!.Script[1].StartSeconds = 4;
-                return {
-                    Spec: updated,
-                    Clips: [
-                        {
-                            LineKey: 'Line 1',
-                            MimeType: 'audio/mpeg',
-                            Data: Buffer.from('fake-mp3-bytes-1'),
-                            PromptRunID: 'run-tts-inline-1',
-                        },
-                        {
-                            LineKey: 'Line 2',
-                            MimeType: 'audio/mpeg',
-                            Data: Buffer.from('fake-mp3-bytes-2'),
-                            PromptRunID: 'run-tts-inline-2',
-                        },
-                    ],
-                    CaptionsVtt: 'WEBVTT\n\n00:00.000 --> 00:03.200\nARR reached $12.5M.\n',
-                    Issues: [
-                        {
-                            Severity: 'Warning',
-                            Code: 'ClipNotStored',
-                            LineKey: 'Line 1',
-                            Message:
-                                'Narration clip for line "Line 1" could not be stored in MJ Storage; keeping bytes in memory.',
-                        },
-                        {
-                            Severity: 'Warning',
-                            Code: 'ClipNotStored',
-                            LineKey: 'Line 2',
-                            Message:
-                                'Narration clip for line "Line 2" could not be stored in MJ Storage; keeping bytes in memory.',
-                        },
-                    ],
-                };
-            },
-        );
+        const narrationSpy = vi
+            .spyOn(narrationPipelineModule, 'RunNarrationPipeline')
+            .mockImplementation(async (inputSpec) => ({
+                Spec: inputSpec,
+                Clips: [],
+                Issues: [
+                    {
+                        Severity: 'Error',
+                        Code: 'StorageUnavailable',
+                        Message:
+                            'No active MJ File Storage account is configured. Configure an active File Storage Account before running narrated Video Studio productions.',
+                    },
+                ],
+            }));
 
         const { execute } = createAgentWithStepTracking();
         const spec = makeBaseSpec();
         spec.Assets.Approved = [];
         spec.Beats[0].AssetRefs = [];
+        const originalJson = JSON.stringify(spec);
 
         const result = await execute(spec);
 
+        expect(narrationSpy).toHaveBeenCalledWith(
+            expect.anything(),
+            expect.objectContaining({ RequireDurableStorage: true }),
+        );
+        expect(result.finalStep.step).toBe('Failed');
+        expect(result.finalStep.newPayload).toBe(spec);
+        expect(JSON.stringify(result.finalStep.newPayload)).toBe(originalJson);
+        expect(result.finalStep.message).toContain('StorageUnavailable');
+        expect(result.finalStep.newPayload.Audio.Narration?.Script[0]?.AudioFileID).toBeUndefined();
+    });
+
+    it('hydrates stored oversized DataSnapshot.FileID values so mixed Inline/View bindings recapture cleanly on retry (Round 11 M8)', async () => {
+        const loadSpy = vi
+            .spyOn(dataSnapshotModule, 'LoadDataSnapshotValues')
+            .mockResolvedValue({ arr: 12500000, deals_by_region: [] });
+        const captureSpy = vi
+            .spyOn(dataSnapshotModule, 'CaptureDataSnapshot')
+            .mockResolvedValue({
+                Snapshot: {
+                    AsOf: '2026-04-17T02:00:00.000Z',
+                    Sources: ['Inline:arr', 'View:Deals'],
+                    FileID: '33333333-3333-4333-8333-333333333303',
+                },
+                Values: { arr: 12500000, deals_by_region: [] },
+                Issues: [],
+            });
+        vi.spyOn(narrationPipelineModule, 'RunNarrationPipeline').mockImplementation(
+            async (inputSpec) => ({
+                Spec: inputSpec,
+                Clips: [],
+                CaptionsFileID: '44444444-4444-4444-8444-444444444404',
+                Issues: [],
+            }),
+        );
+
+        const { execute } = createAgentWithStepTracking();
+        const spec = makeBaseSpec();
+        spec.DataSnapshot = {
+            AsOf: '2026-04-17T01:00:00.000Z',
+            Sources: ['Inline:arr', 'View:Deals'],
+            FileID: '33333333-3333-4333-8333-333333333303',
+        };
+
+        const result = await execute(spec);
         expect(result.finalStep.step).toBe('Success');
-        const nextSpec = result.finalStep.newPayload;
-        const audioFileId = nextSpec.Audio.Narration?.Script[0]?.AudioFileID;
-        expect(audioFileId).toMatch(/^inline:/);
-        expect(nextSpec.Audio.Narration?.Script[0]?.StagedPath).toBe('audio/line-1.mp3');
-        expect(nextSpec.Output?.CaptionsFileID).toMatch(/^inline:/);
+        expect(loadSpy).toHaveBeenCalledTimes(1);
+        expect(captureSpy).toHaveBeenCalledWith(
+            spec.DataBindings,
+            { arr: 12500000, deals_by_region: [] },
+            expect.anything(),
+        );
     });
 
     it('passes archetype FilmBounds to RunNarrationPipeline and finalizes step with success=false when a step throws', async () => {
@@ -1061,6 +1078,82 @@ describe('VideoStudioPreProductionAgent (VS-AGT-3)', () => {
                 CredentialScope: 'RuntimeOnly',
             }),
         );
+    });
+
+    it('preserves paid generated assets when subsequent narration fails (Round 4 M3)', async () => {
+        const paidFileId = '12121212-1212-4121-8121-121212121212';
+        const spec = makeBaseSpec();
+        spec.DataBindings = [];
+        spec.Assets = {
+            Approved: [],
+            Required: [],
+            NeverInvent: [],
+            Generate: [
+                {
+                    Key: 'hero-bg',
+                    Kind: 'Image',
+                    Prompt: 'Editorial hero image',
+                    Purpose: 'Hero background',
+                    ReferenceKeys: [],
+                    Status: 'Pending',
+                },
+            ],
+        };
+
+        vi.spyOn(generateAssetsModule, 'GenerateRequestedAssets').mockImplementation(async (inputSpec) => {
+            const updated = structuredClone(inputSpec);
+            updated.Assets.Approved.push({
+                Key: 'hero-bg',
+                Source: 'Generated by Imagen',
+                Provenance: 'Generated',
+                FileID: paidFileId,
+                Kind: 'Image',
+                Usage: 'Hero background',
+                MustUse: false,
+            });
+            updated.Assets.Generate = [
+                {
+                    ...updated.Assets.Generate![0],
+                    Status: 'Generated',
+                },
+            ];
+            return {
+                Spec: updated,
+                GeneratedKeys: ['hero-bg'],
+                RequestSummaries: [
+                    {
+                        Key: 'hero-bg',
+                        Kind: 'Image',
+                        Status: 'Generated',
+                        Cost: 0.08,
+                    },
+                ],
+                Issues: [],
+                TotalCost: 0.08,
+            };
+        });
+
+        vi.spyOn(RunView.prototype, 'RunView').mockResolvedValue({
+            Success: true,
+            Results: [{ ID: paidFileId, Name: 'hero.png', ContentType: 'image/png' }],
+            RowCount: 1,
+            TotalRowCount: 1,
+            ExecutionTime: 1,
+            ErrorMessage: '',
+        });
+
+        vi.spyOn(narrationPipelineModule, 'RunNarrationPipeline').mockRejectedValue(
+            new Error('ElevenLabs 503 outage'),
+        );
+
+        const { execute } = createAgentWithStepTracking();
+        const result = await execute(spec);
+
+        expect(result.finalStep.step).toBe('Failed');
+        expect(result.finalStep.newPayload?.Assets?.Approved).toEqual(
+            expect.arrayContaining([expect.objectContaining({ Key: 'hero-bg', FileID: paidFileId })]),
+        );
+        expect(result.finalStep.newPayload?.Assets?.Generate?.[0]?.Status).toBe('Generated');
     });
 });
 

@@ -11,6 +11,7 @@ export default defineConfig({
         // Repo skills and the regression stack keep their script tests beside the scripts.
         include: [
             '__tests__/**/*.test.mjs',
+            '__tests__/**/*.test.ts',
             '../../.claude/skills/*/scripts/__tests__/**/*.test.mjs',
             '../../docker/regression/{lanes,scripts}/lib/__tests__/**/*.test.mjs',
         ],

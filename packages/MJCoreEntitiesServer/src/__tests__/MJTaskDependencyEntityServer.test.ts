@@ -36,6 +36,10 @@ vi.mock('../custom/MJTaskEntityServer.server', async (importOriginal) => {
     };
 });
 
+type StubFieldState = { Value: unknown; OldValue: unknown };
+/** The `EntityField` members a transaction group and the guard use. */
+type StubField = StubFieldState & { Name: string; GetState(): StubFieldState; RestoreState(state: StubFieldState): void };
+
 vi.mock('@memberjunction/core-entities', async (importOriginal) => {
     class MockMJTaskDependencyEntity {
         public TaskID: string | null = null;
@@ -53,10 +57,20 @@ vi.mock('@memberjunction/core-entities', async (importOriginal) => {
             }
             record[name] = value;
         }
-        public GetFieldByName(name: string): { Value: unknown; OldValue: unknown } {
-            const value = (this as unknown as Record<string, unknown>)[name];
+        public GetFieldByName(name: string): StubField {
+            const record = this as unknown as Record<string, unknown>;
+            const value = record[name];
             const oldValue = this.storedValues.has(name) ? this.storedValues.get(name) : value;
-            return { Value: value, OldValue: oldValue };
+            const state = { Value: value, OldValue: oldValue };
+            return {
+                ...state,
+                Name: name,
+                GetState: () => state,
+                RestoreState: (before) => {
+                    record[name] = before.Value;
+                    this.storedValues.set(name, before.OldValue);
+                },
+            };
         }
         public Validate(): ValidationResult {
             const result = new ValidationResult();

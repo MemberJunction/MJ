@@ -39,7 +39,44 @@ import {
  * }
  * ```
  */
+const actionLaunchBoundaryCallbacks = new WeakMap<RunActionParams, () => void>();
+
+/**
+ * Registers the engine's one-way launch-boundary transition callback for a `RunActionParams`
+ * instance belonging to a `BaseAction` that declares `DeclaresExplicitLaunchBoundary = true`
+ * (Astra R15-M24). Internal engine helper.
+ */
+export function BindActionLaunchBoundary(params: RunActionParams, onLaunchStarted: () => void): void {
+   actionLaunchBoundaryCallbacks.set(params, onLaunchStarted);
+}
+
+/** Clears any registered launch-boundary callback once the action invocation settles. */
+export function ClearActionLaunchBoundary(params: RunActionParams): void {
+   actionLaunchBoundaryCallbacks.delete(params);
+}
+
 export abstract class BaseAction {
+   /**
+    * When `true`, `ActionEngineServer` keeps `PreDispatchAborted = true` across pre-launch async
+    * preparation (such as resolving metadata) until this action explicitly invokes
+    * {@link MarkLaunchStarted} immediately before starting any external effect or nested run
+    * (Astra R15-M24). Leave `false` (default) for ordinary actions.
+    */
+   public get DeclaresExplicitLaunchBoundary(): boolean {
+      return false;
+   }
+
+   /**
+    * Transitions an explicit-launch-boundary action from pre-launch preparation into active
+    * dispatch so any subsequent abort/timeout conservatively reports `PreDispatchAborted = false`.
+    */
+   protected MarkLaunchStarted(params: RunActionParams): void {
+      const cb = actionLaunchBoundaryCallbacks.get(params);
+      if (cb) {
+         actionLaunchBoundaryCallbacks.delete(params);
+         cb();
+      }
+   }
    /**
     * Renew the inherited inactivity window only after this class action verifies a distinct
     * durable milestone, e.g. a newly completed work item. Use its stable receipt key, never

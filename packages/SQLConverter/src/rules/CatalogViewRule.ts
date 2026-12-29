@@ -12,6 +12,7 @@
  */
 import type { IConversionRule, ConversionContext, StatementType } from './types.js';
 import { ViewRule } from './ViewRule.js';
+import { QuotePgSchemaIdent } from './InsertRule.js';
 
 /** Hand-written PostgreSQL equivalents for each catalog view */
 const PG_CATALOG_VIEWS: ReadonlyMap<string, string> = new Map([
@@ -337,7 +338,8 @@ const CATALOG_VIEW_NAMES = new Set(PG_CATALOG_VIEWS.keys());
 export function GetPGCatalogViewDefinition(viewName: string, coreSchema: string = '__mj'): string | undefined {
   const sql = PG_CATALOG_VIEWS.get(viewName);
   if (sql === undefined || coreSchema === '__mj') return sql;
-  return sql.replace(/\b__mj\./g, () => `${coreSchema}.`);
+  const quotedCore = QuotePgSchemaIdent(coreSchema);
+  return sql.replace(/\b__mj\./g, () => `${quotedCore}.`);
 }
 
 export class CatalogViewRule implements IConversionRule {

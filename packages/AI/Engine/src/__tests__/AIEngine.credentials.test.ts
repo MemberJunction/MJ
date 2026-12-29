@@ -96,9 +96,35 @@ describe('AIEngine — MJ: Credentials resolution & OpenAICompatibleLLM wiring',
         expect(createSpy).toHaveBeenCalledWith(
             BaseLLM,
             'OpenAICompatibleLLM',
-            JSON.stringify({ apiKey: 'mj-cred-subq-key' }),
+            'mj-cred-subq-key',
             expect.objectContaining({ BaseURL: 'https://api.subq.ai/v1', APIKeyEnvSuffix: 'SubQ', FixedTemperature: 1 })
         );
+    });
+
+    it('preserves multi-field JSON credentials and falls through when a credential resolves empty', async () => {
+        process.env.AI_VENDOR_API_KEY__SUBQ = 'env-subq-fallback';
+        vi.spyOn(AIEngine.Instance, 'GetCredentialBindingsForTarget').mockImplementation((targetType: string) =>
+            targetType === 'Vendor'
+                ? [{ CredentialID: 'cred-multi', Priority: 1 } as never]
+                : []
+        );
+        credentialEngineMock.Instance.getCredentialById.mockReturnValue({
+            ID: 'cred-multi',
+            Name: 'SubQ Endpoint Key',
+            IsActive: true,
+        });
+        credentialEngineMock.Instance.getCredential.mockResolvedValue({
+            values: { apiKey: 'mj-cred-key', endpoint: 'https://custom.subq.ai/v1' },
+        });
+
+        const multiResult = await AIEngine.Instance.ResolveModelAPIKey(subqModel, contextUser, undefined, 'SubQ');
+        expect(multiResult).toBe(JSON.stringify({ apiKey: 'mj-cred-key', endpoint: 'https://custom.subq.ai/v1' }));
+
+        credentialEngineMock.Instance.getCredential.mockResolvedValue({
+            values: { apiKey: '   ' },
+        });
+        const fallbackResult = await AIEngine.Instance.ResolveModelAPIKey(subqModel, contextUser, undefined, 'SubQ');
+        expect(fallbackResult).toBe('env-subq-fallback');
     });
 
     it('falls back to AI_VENDOR_API_KEY__<APIKeyEnvSuffix> when no MJ Credential is bound and never leaks OpenAILLM key', async () => {
@@ -109,5 +135,30 @@ describe('AIEngine — MJ: Credentials resolution & OpenAICompatibleLLM wiring',
         process.env.AI_VENDOR_API_KEY__SUBQ = 'env-subq-key';
         const resolvedWithSubQ = await AIEngine.Instance.ResolveModelAPIKey(subqModel, contextUser, undefined, 'SubQ');
         expect(resolvedWithSubQ).toBe('env-subq-key');
+    });
+
+    it('fails fast in PrepareLLMInstance when the requested driver is not registered (Fatal if zero, Retriable if others exist)', async () => {
+        const factory = MJGlobal.Instance.ClassFactory;
+        const origCreate = factory.CreateInstance.bind(factory);
+        vi.spyOn(factory, 'CreateInstance').mockImplementation((base, key, ...args) => {
+            if (base === BaseLLM) {
+                return Object.create(BaseLLM.prototype) as BaseLLM;
+            }
+            return origCreate(base, key, ...args);
+        });
+
+        vi.spyOn(factory, 'GetAllRegistrations').mockReturnValue([]);
+        await expect(AIEngine.Instance.PrepareLLMInstance(contextUser, subqModel)).rejects.toMatchObject({
+            message: expect.stringContaining('No BaseLLM providers are registered in this process'),
+            errorInfo: { errorType: 'InvalidRequest', severity: 'Fatal', canFailover: false },
+        });
+
+        vi.spyOn(factory, 'GetAllRegistrations').mockReturnValue([
+            { BaseClass: BaseLLM, SubClass: class DummyLLM {}, Key: 'OpenAILLM' } as never,
+        ]);
+        await expect(AIEngine.Instance.PrepareLLMInstance(contextUser, subqModel)).rejects.toMatchObject({
+            message: expect.stringContaining("Missing LLM provider registration for driver class 'OpenAICompatibleLLM'"),
+            errorInfo: { errorType: 'ModelError', severity: 'Retriable', canFailover: true },
+        });
     });
 });

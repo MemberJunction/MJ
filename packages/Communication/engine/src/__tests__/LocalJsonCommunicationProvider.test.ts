@@ -354,4 +354,50 @@ describe('LocalJsonCommunicationProvider', () => {
         expect(foldersRes.Folders?.some((f) => f.Name === 'Inbox' && f.MessageCount === 4)).toBe(true);
         expect(foldersRes.Folders?.some((f) => f.Name === 'GitHub' && f.MessageCount === 1)).toBe(true);
     });
+
+    it('preserves explicit empty ToRecipients on CC/BCC-only ReplyToMessage without substituting original.From (R4-M5)', async () => {
+        const mailbox = 'claire@acme.test';
+        const provider = new LocalJsonCommunicationProvider(tempDir);
+        const state = provider.LoadOrSeedMailbox(mailbox);
+        const originalId = 'msg-cc-bcc-anchor-1';
+        state.Messages.push({
+            ID: originalId,
+            ThreadID: 'thr-cc-bcc-1',
+            Folder: 'Inbox',
+            Direction: 'Inbound',
+            From: 'sender@outside.test',
+            To: mailbox,
+            ToRecipients: [mailbox],
+            CCRecipients: [],
+            BCCRecipients: [],
+            Subject: 'Quarterly Review',
+            Body: 'Initial note',
+            IsRead: false,
+            CreatedAt: '2026-12-28T10:00:00.000Z',
+        });
+        provider.SaveMailbox(state);
+
+        const bccOnlyMsg = makeProcessedMessage({
+            From: mailbox,
+            To: '',
+            Subject: 'Re: Quarterly Review',
+            Body: 'BCC only reply',
+        });
+        bccOnlyMsg.ToRecipients = [];
+        bccOnlyMsg.BCCRecipients = ['audit@internal.test'];
+
+        const res = await provider.ReplyToMessage({
+            MessageID: originalId,
+            Message: bccOnlyMsg,
+            ContextData: { Email: mailbox },
+        });
+        expect(res.Success).toBe(true);
+
+        const updated = provider.LoadOrSeedMailbox(mailbox);
+        const sentReply = updated.Messages.find((m) => m.ID === res.Result?.MessageID);
+        expect(sentReply).toBeDefined();
+        expect(sentReply?.To).toBe('');
+        expect(sentReply?.ToRecipients).toEqual([]);
+        expect(sentReply?.BCCRecipients).toEqual(['audit@internal.test']);
+    });
 });

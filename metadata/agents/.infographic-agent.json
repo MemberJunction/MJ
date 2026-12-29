@@ -6,16 +6,19 @@
       "Description": "Specialized visualization expert that creates publication-quality SVG infographics from data and instructions. Composes multi-panel visualizations using charts, diagrams, networks, and word clouds. Can iterate to refine visualizations and intelligently assemble them into comprehensive infographics with professional layouts.",
       "TypeID": "@lookup:MJ: AI Agent Types.Name=Loop",
       "Status": "Active",
+      "DefaultArtifactTypeID": "@lookup:MJ: Artifact Types.Name=SVG Image",
+      "ArtifactCreationMode": "Always",
       "ModelSelectionMode": "Agent",
       "ExposeAsAction": true,
-      "InvocationMode": "Sub-Agent",
+      "InvocationMode": "Any",
       "IconClass": "fa-solid fa-chart-line",
       "PayloadDownstreamPaths": [
         "*"
       ],
       "PayloadUpstreamPaths": [
         "infographic.*",
-        "visualizations.*"
+        "visualizations.*",
+        "chart.*"
       ]
     },
     "relatedEntities": {
@@ -37,6 +40,16 @@
         }
       ],
       "MJ: AI Agent Actions": [
+        {
+          "fields": {
+            "AgentID": "@parent:ID",
+            "ActionID": "@lookup:MJ: Actions.Name=Create Interactive Chart",
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "00D1880A-CA2B-4D0D-993A-8E07F7F79D9B"
+          }
+        },
         {
           "fields": {
             "AgentID": "@parent:ID",

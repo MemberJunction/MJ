@@ -1,17 +1,25 @@
-import type { RealtimeAvatarNotice } from '@memberjunction/realtime-runtime';
+import type { RealtimeAvatarUnavailableReason } from '@memberjunction/ai';
+
+/**
+ * Notice surfaced when a LiveKit agent joins in audio-only mode without an active avatar track.
+ * Mirrors `@memberjunction/livekit-room-core`'s `LiveKitAvatarAudioOnly`.
+ */
+export interface RealtimeAvatarNotice {
+    /** Known unavailability reason, or `null`/omitted for an unrecognized server reason. */
+    Reason?: RealtimeAvatarUnavailableReason | null;
+}
 
 /**
  * @fileoverview When the voice screen shows the "Audio only" notice, and for how long.
  *
- * The realtime runtime decides WHETHER a call has an avatar notice and why (`AvatarNotice$`); this
+ * The LiveKit session decides WHETHER a call has an avatar notice and why (`AvatarNotice$`); this
  * class decides how the screen presents it: once per call, until the user dismisses it or ten
  * seconds pass, the same rules the web call overlay follows. It is free of any React Native import
  * so the rules can be tested without a renderer, which this package keeps out of its test setup.
  */
 
 /**
- * The part of an rxjs `Observable` the presenter uses; the runtime's `AvatarNotice$` satisfies it.
- * Structural rather than imported: this app does not depend on rxjs.
+ * The part of an rxjs `Observable` the presenter uses; the session's `AvatarNotice$` satisfies it.
  */
 export interface AvatarNoticeSource {
     // case-violation-ok-legacy-back-compat: mirrors rxjs's Subscribable so any rxjs Observable satisfies it unchanged
@@ -19,7 +27,7 @@ export interface AvatarNoticeSource {
 }
 
 /** How long the notice stays up when nobody dismisses it, in milliseconds. */
-export const AVATAR_NOTICE_HIDE_AFTER_MS = 10_000;
+export const AVATAR_NOTICE_HIDE_AFTER_MS = 10_000; // 10s display timeout before auto-hiding audio-only notice
 
 /**
  * Shows one call's avatar notice at most once.

@@ -257,4 +257,6 @@ export interface FieldRulesResultPayload {
     DryRun: boolean;
     Changes: FieldChange[];
     ChangedFields: string[];
+    /** FLS-checked human display name of the processed record, when available. */
+    RecordDisplayName?: string;
 }

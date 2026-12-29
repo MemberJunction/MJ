@@ -275,6 +275,117 @@ export class ClientClauseScreen {
         }
     }
 
+    /** Scalar SQL functions whose built-in syntax contains a `FROM` keyword that is not a table clause. */
+    private static readonly SCALAR_FROM_FUNCTIONS: ReadonlySet<string> = new Set([
+        'extract',
+        'trim',
+        'substring',
+        'overlay',
+    ]);
+
+    /** Table-valued functions that synthesize rows purely from literal/expression arguments rather than database tables. */
+    private static readonly SYNTHETIC_ROW_GENERATOR_FUNCTIONS: ReadonlySet<string> = new Set([
+        'openjson',
+        'string_split',
+        'generate_series',
+        'generate_subscripts',
+        'unnest',
+        'regexp_split_to_table',
+        'regexp_split_to_array',
+        'regexp_matches',
+        'string_to_table',
+        'json_each',
+        'jsonb_each',
+        'json_each_text',
+        'jsonb_each_text',
+        'json_to_record',
+        'jsonb_to_record',
+        'json_to_recordset',
+        'jsonb_to_recordset',
+        'json_populate_record',
+        'jsonb_populate_record',
+        'json_populate_recordset',
+        'jsonb_populate_recordset',
+        'json_array_elements',
+        'jsonb_array_elements',
+        'json_array_elements_text',
+        'jsonb_array_elements_text',
+        'json_object_keys',
+        'jsonb_object_keys',
+        'jsonb_path_query',
+        'jsonb_path_query_array',
+        'json_table',
+        'xmltable',
+    ]);
+
+    /** System schemas under which built-in row-generator functions may be schema-qualified (e.g. `pg_catalog.jsonb_to_recordset`). */
+    private static readonly BUILT_IN_GENERATOR_SCHEMAS: ReadonlySet<string> = new Set([
+        'pg_catalog',
+        'sys',
+    ]);
+
+    /** Top-level clause keywords that terminate a `FROM` clause at the same parenthesis depth. */
+    private static readonly FROM_CLAUSE_TERMINATORS: ReadonlySet<string> = new Set([
+        'WHERE',
+        'GROUP',
+        'HAVING',
+        'ORDER',
+        'LIMIT',
+        'OFFSET',
+        'FETCH',
+        'UNION',
+        'INTERSECT',
+        'EXCEPT',
+        'WINDOW',
+        'QUALIFY',
+        'INTO',
+        'SET',
+        'SELECT',
+        'FOR',
+        'OPTION',
+        'RETURNING',
+    ]);
+
+    /**
+     * Returns true when `sqlText` is a zero-relation read-only SELECT or standalone VALUES statement
+     * that reads no real (non-CTE) table, view, user table-valued function, or `{{query:"..."}}`
+     * composition reference. This intentionally blocks literal expressions, `VALUES (...)` lists,
+     * zero-`FROM` scalar/function calls (`SELECT GETDATE()`, `SELECT now()`, date/arithmetic
+     * expressions), and standalone built-in row-generator functions (`OPENJSON`, `generate_series`,
+     * `unnest`, etc.) — e.g. `SELECT * FROM (VALUES (...)) AS t(...)`, `VALUES (...)`, or
+     * `SELECT 'A' AS Label, 1 AS Total UNION ALL SELECT 'B', 2`.
+     *
+     * Returns false when the query references at least one non-CTE table, view, or non-generator TVF
+     * (including queries that join a real view with a `VALUES` list or row generator) or contains a
+     * real `{{query:"..."}}` composition macro in a relation slot.
+     */
+    public static IsZeroRelationSyntheticSelect(
+        sqlText: string | null | undefined,
+        dialect: SQLParserDialect,
+    ): boolean {
+        if (!sqlText || !sqlText.trim()) {
+            return false;
+        }
+        if (ClientClauseScreen.hasCompositionQueryMacroOutsideLiterals(sqlText, dialect)) {
+            return false;
+        }
+        const result = StrictFragmentValidator.ValidateReadOnlyStatement(sqlText, dialect, { CollectReads: true });
+        if (result.IsValid && result.Reads) {
+            const hasRealRelation = result.Reads.Relations.some((relation) => {
+                if (relation.IsCTEReference) {
+                    return false;
+                }
+                if (relation.TableName.trim().length > 0) {
+                    return true;
+                }
+                const fn = relation.FunctionName.trim().toLowerCase();
+                return fn.length > 0 && !ClientClauseScreen.SYNTHETIC_ROW_GENERATOR_FUNCTIONS.has(fn);
+            });
+            return !hasRealRelation;
+        }
+        return ClientClauseScreen.isUnparsedValuesOnlySelect(sqlText, dialect);
+    }
+
     /**
      * Allow-list parser screen for RLS-enforced caller SQL (B2): parses `sqlText` with the real
      * SQL parser (`readOnlyStatementReads` + `AssertEverySelectAccountedFor`) and requires EVERY
@@ -1977,6 +2088,317 @@ export class ClientClauseScreen {
     private static readOnlyStatementReads(sql: string, dialect: SQLParserDialect, label: string): StatementReads {
         const result = StrictFragmentValidator.ValidateReadOnlyStatement(sql, dialect, { CollectReads: true });
         return ClientClauseScreen.safeReadsOf(result, `Invalid ${label}: not a safe read-only statement — refusing under uncertainty`, label);
+    }
+
+    /**
+     * Checks for a real `{{query:"..."}}` composition macro in a relation slot (`FROM`, `JOIN`,
+     * `APPLY`, or a top-level comma inside a `FROM` clause) outside SQL comments, string literals,
+     * and quoted/bracketed identifiers so neither comments, string literals, identifier aliases like
+     * `[{{query:"Fake"}}]`, nor `SELECT 1, {{query:"Fake"}}` can mask a synthetic query.
+     */
+    private static hasCompositionQueryMacroOutsideLiterals(sql: string, dialect: SQLParserDialect): boolean {
+        const tokens = SignificantTokens(LexSQL(sql, dialect));
+        const parenScalarFromStack: boolean[] = [];
+        const fromClauseDepthStack: boolean[] = [false];
+
+        for (let i = 0; i < tokens.length; i++) {
+            const token = tokens[i];
+            if (token.Text === '(') {
+                const prev = i > 0 ? tokens[i - 1] : undefined;
+                const prevWord = prev && prev.Kind === 'word' ? prev.Text.toLowerCase() : '';
+                parenScalarFromStack.push(ClientClauseScreen.SCALAR_FROM_FUNCTIONS.has(prevWord));
+                fromClauseDepthStack.push(false);
+                continue;
+            }
+            if (token.Text === ')') {
+                parenScalarFromStack.pop();
+                if (fromClauseDepthStack.length > 1) {
+                    fromClauseDepthStack.pop();
+                }
+                continue;
+            }
+            const depth = fromClauseDepthStack.length - 1;
+            if (IsKeyword(token, 'FROM') && parenScalarFromStack[parenScalarFromStack.length - 1] !== true) {
+                fromClauseDepthStack[depth] = true;
+                continue;
+            }
+            if (token.Kind === 'word' && ClientClauseScreen.FROM_CLAUSE_TERMINATORS.has(token.Text.toUpperCase())) {
+                fromClauseDepthStack[depth] = false;
+                continue;
+            }
+            if (i >= 1 && i + 6 < tokens.length && token.Text === '{') {
+                const prev = tokens[i - 1];
+                const isRelationSlot =
+                    IsKeyword(prev, 'FROM') ||
+                    IsKeyword(prev, 'JOIN') ||
+                    IsKeyword(prev, 'APPLY') ||
+                    (prev.Kind === 'comma' && fromClauseDepthStack[depth] === true);
+                if (!isRelationSlot) {
+                    continue;
+                }
+                const refToken = tokens[i + 4];
+                const isQuotedRef =
+                    (refToken.Kind === 'identifier' || refToken.Kind === 'string') &&
+                    refToken.Text.length > 2 &&
+                    refToken.Text.startsWith('"') &&
+                    refToken.Text.endsWith('"');
+                if (
+                    tokens[i + 1].Text === '{' &&
+                    IsKeyword(tokens[i + 2], 'QUERY') &&
+                    tokens[i + 3].Text === ':' &&
+                    isQuotedRef &&
+                    tokens[i + 5].Text === '}' &&
+                    tokens[i + 6].Text === '}'
+                ) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Linear-time fallback for dialect constructs the strict SQL parser cannot parse (such as
+     * PostgreSQL `FROM (VALUES (...)) AS t(a, b)`, standalone `VALUES (...)`, `AS [NOT] MATERIALIZED`,
+     * `ROWS FROM (...)`, `pg_catalog.jsonb_to_recordset(...) AS t(...)`, or T-SQL `CROSS APPLY OPENJSON(...) WITH (...)`):
+     * returns true when the statement starts with `SELECT`, `WITH`, `VALUES`, or `(VALUES` and
+     * references zero non-CTE real tables, views, or non-generator table-valued functions.
+     */
+    private static isUnparsedValuesOnlySelect(sql: string, dialect: SQLParserDialect): boolean {
+        const tokens = SignificantTokens(LexSQL(sql, dialect));
+        if (tokens.length === 0) {
+            return false;
+        }
+        const isStandaloneValues =
+            IsKeyword(tokens[0], 'VALUES') ||
+            (tokens[0].Text === '(' && tokens.length > 1 && IsKeyword(tokens[1], 'VALUES'));
+        if (!isStandaloneValues && !IsKeyword(tokens[0], 'SELECT') && !IsKeyword(tokens[0], 'WITH')) {
+            return false;
+        }
+        const cteNames = ClientClauseScreen.collectDeclaredCTENames(tokens);
+        const parenScalarFromStack: boolean[] = [];
+        const fromClauseDepthStack: boolean[] = [false];
+        let sawRealTableRef = false;
+
+        for (let i = 0; i < tokens.length; i++) {
+            const token = tokens[i];
+            if (token.Text === '(') {
+                const prev = i > 0 ? tokens[i - 1] : undefined;
+                const prevWord = prev && prev.Kind === 'word' ? prev.Text.toLowerCase() : '';
+                parenScalarFromStack.push(ClientClauseScreen.SCALAR_FROM_FUNCTIONS.has(prevWord));
+                fromClauseDepthStack.push(false);
+                continue;
+            }
+            if (token.Text === ')') {
+                parenScalarFromStack.pop();
+                if (fromClauseDepthStack.length > 1) {
+                    fromClauseDepthStack.pop();
+                }
+                continue;
+            }
+
+            const depth = fromClauseDepthStack.length - 1;
+            const isFrom = IsKeyword(token, 'FROM');
+            if (isFrom && parenScalarFromStack[parenScalarFromStack.length - 1] === true) {
+                // Ignore `FROM` inside scalar functions like EXTRACT(YEAR FROM ...), TRIM(' ' FROM ...), SUBSTRING(... FROM ...)
+                continue;
+            }
+            if (isFrom) {
+                fromClauseDepthStack[depth] = true;
+            } else if (token.Kind === 'word' && ClientClauseScreen.FROM_CLAUSE_TERMINATORS.has(token.Text.toUpperCase())) {
+                fromClauseDepthStack[depth] = false;
+                continue;
+            }
+
+            const isRelationIntro =
+                isFrom ||
+                IsKeyword(token, 'JOIN') ||
+                IsKeyword(token, 'APPLY') ||
+                (token.Kind === 'comma' && fromClauseDepthStack[depth] === true);
+            if (!isRelationIntro || i + 1 >= tokens.length) {
+                continue;
+            }
+
+            const inspection = ClientClauseScreen.inspectUnparsedRelationAt(tokens, i + 1, cteNames);
+            if (inspection.IsReal) {
+                sawRealTableRef = true;
+            }
+            if (inspection.AdvanceTo !== undefined && inspection.AdvanceTo > i) {
+                i = inspection.AdvanceTo;
+            }
+        }
+        return !sawRealTableRef;
+    }
+
+    /**
+     * Classifies the relation item immediately following `FROM`, `JOIN`, `APPLY`, or a `FROM`-clause
+     * comma in an unparsed query, handling PG `LATERAL`/`ONLY`/`ROWS FROM (...)` modifiers and
+     * schema-qualified built-in generator calls like `pg_catalog.jsonb_to_recordset(...)`.
+     */
+    private static inspectUnparsedRelationAt(
+        tokens: readonly SQLLexToken[],
+        startIdx: number,
+        cteNames: ReadonlySet<string>,
+    ): { IsReal: boolean; AdvanceTo?: number } {
+        let idx = startIdx;
+        while (idx < tokens.length && (IsKeyword(tokens[idx], 'LATERAL') || IsKeyword(tokens[idx], 'ONLY'))) {
+            idx++;
+        }
+        if (idx >= tokens.length) {
+            return { IsReal: false };
+        }
+
+        // PostgreSQL `ROWS FROM (fn1(...), fn2(...))`: real only if at least one top-level call is non-generator.
+        if (
+            IsKeyword(tokens[idx], 'ROWS') &&
+            idx + 2 < tokens.length &&
+            IsKeyword(tokens[idx + 1], 'FROM') &&
+            tokens[idx + 2].Text === '('
+        ) {
+            return ClientClauseScreen.inspectRowsFromList(tokens, idx + 2);
+        }
+
+        const next = tokens[idx];
+        if (next.Kind !== 'word' && next.Kind !== 'identifier') {
+            return { IsReal: false };
+        }
+
+        const first = ClientClauseScreen.StripIdentifierQuotes(next.Text).trim().toLowerCase();
+        const isSchemaQualified =
+            idx + 2 < tokens.length &&
+            tokens[idx + 1].Text === '.' &&
+            (tokens[idx + 2].Kind === 'word' || tokens[idx + 2].Kind === 'identifier');
+
+        if (isSchemaQualified) {
+            const second = ClientClauseScreen.StripIdentifierQuotes(tokens[idx + 2].Text).trim().toLowerCase();
+            const isFunctionCall = idx + 3 < tokens.length && tokens[idx + 3].Text === '(';
+            if (
+                isFunctionCall &&
+                ClientClauseScreen.BUILT_IN_GENERATOR_SCHEMAS.has(first) &&
+                ClientClauseScreen.SYNTHETIC_ROW_GENERATOR_FUNCTIONS.has(second)
+            ) {
+                return { IsReal: false };
+            }
+            return { IsReal: true };
+        }
+
+        const isFunctionCall = idx + 1 < tokens.length && tokens[idx + 1].Text === '(';
+        if (isFunctionCall && ClientClauseScreen.SYNTHETIC_ROW_GENERATOR_FUNCTIONS.has(first)) {
+            return { IsReal: false };
+        }
+        return { IsReal: first.length > 0 && !cteNames.has(first) };
+    }
+
+    /** Inspects PostgreSQL `ROWS FROM (fn1(...), fn2(...))` starting at the opening `(`. */
+    private static inspectRowsFromList(
+        tokens: readonly SQLLexToken[],
+        openParenIdx: number,
+    ): { IsReal: boolean; AdvanceTo: number } {
+        let depth = 1;
+        let isReal = false;
+        let expectItem = true;
+        let i = openParenIdx + 1;
+
+        while (i < tokens.length && depth > 0) {
+            const tok = tokens[i];
+            if (tok.Text === '(') {
+                depth++;
+                expectItem = false;
+                i++;
+                continue;
+            }
+            if (tok.Text === ')') {
+                depth--;
+                if (depth === 0) {
+                    return { IsReal: isReal, AdvanceTo: i };
+                }
+                i++;
+                continue;
+            }
+            if (depth === 1 && tok.Kind === 'comma') {
+                expectItem = true;
+                i++;
+                continue;
+            }
+            if (depth === 1 && expectItem && (tok.Kind === 'word' || tok.Kind === 'identifier')) {
+                expectItem = false;
+                const inspected = ClientClauseScreen.inspectUnparsedRelationAt(tokens, i, new Set<string>());
+                if (inspected.IsReal) {
+                    isReal = true;
+                }
+            }
+            i++;
+        }
+        return { IsReal: isReal, AdvanceTo: tokens.length - 1 };
+    }
+
+    /** Collects top-level CTE names declared in a leading `WITH [RECURSIVE]` clause (including PG `AS [NOT] MATERIALIZED`). */
+    private static collectDeclaredCTENames(tokens: readonly SQLLexToken[]): Set<string> {
+        const cteNames = new Set<string>();
+        if (tokens.length === 0 || !IsKeyword(tokens[0], 'WITH')) {
+            return cteNames;
+        }
+        let depth = 0;
+        for (let i = 1; i < tokens.length; i++) {
+            const text = tokens[i].Text;
+            if (text === '(') {
+                depth++;
+                continue;
+            }
+            if (text === ')') {
+                depth = Math.max(0, depth - 1);
+                continue;
+            }
+            if (depth !== 0) {
+                continue;
+            }
+            if (IsKeyword(tokens[i], 'SELECT') || IsKeyword(tokens[i], 'VALUES')) {
+                break;
+            }
+            if (IsKeyword(tokens[i], 'AS')) {
+                let openIdx = i + 1;
+                if (
+                    openIdx + 1 < tokens.length &&
+                    IsKeyword(tokens[openIdx], 'NOT') &&
+                    IsKeyword(tokens[openIdx + 1], 'MATERIALIZED')
+                ) {
+                    openIdx += 2;
+                } else if (openIdx < tokens.length && IsKeyword(tokens[openIdx], 'MATERIALIZED')) {
+                    openIdx += 1;
+                }
+                if (openIdx < tokens.length && tokens[openIdx].Text === '(') {
+                    const nameIdx = ClientClauseScreen.findCTENameBeforeAs(tokens, i);
+                    if (nameIdx >= 0) {
+                        const name = ClientClauseScreen.StripIdentifierQuotes(tokens[nameIdx].Text).trim().toLowerCase();
+                        if (name.length > 0) {
+                            cteNames.add(name);
+                        }
+                    }
+                }
+            }
+        }
+        return cteNames;
+    }
+
+    /** Finds the CTE name token immediately before `AS (` (skipping an optional `(col1, col2)` list). */
+    private static findCTENameBeforeAs(
+        tokens: readonly SQLLexToken[],
+        asIndex: number,
+    ): number {
+        let idx = asIndex - 1;
+        if (idx >= 0 && tokens[idx].Text === ')') {
+            let depth = 1;
+            idx--;
+            while (idx >= 0 && depth > 0) {
+                if (tokens[idx].Text === ')') depth++;
+                else if (tokens[idx].Text === '(') depth--;
+                idx--;
+            }
+        }
+        if (idx >= 0 && (tokens[idx].Kind === 'word' || tokens[idx].Kind === 'identifier')) {
+            return idx;
+        }
+        return -1;
     }
 
     /**

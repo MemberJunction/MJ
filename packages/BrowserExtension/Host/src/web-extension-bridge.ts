@@ -203,7 +203,7 @@ export class WebExtensionBrowserBridge {
                     await api.offscreen.createDocument({
                         url: offscreenPath,
                         reasons: ['AUDIO_PLAYBACK', 'USER_MEDIA'],
-                        justification: 'Maintain 0ms zero-blip MemberJunction voice session across tab navigations.',
+                        justification: 'Maintain 0ms zero-blip realtime voice session across tab navigations.',
                     });
                 }
             } catch {

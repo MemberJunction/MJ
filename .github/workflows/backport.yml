@@ -15,10 +15,29 @@ name: Backport merged pull request
 # payload in ordinary commits. And if the backport fails for any other
 # reason, the assert step below turns this run red instead of letting a
 # PR comment be the only signal.
+#
+# REPOSITORY SETTING: GitHub blocks pull_request_target on public repositories unless an Actions
+# policy allows it. Without that policy every label-driven run ends in startup_failure before a job
+# starts, so nothing below can report it (this happened from 2026-12-02). The policy and the command
+# that creates it are in DEPLOYMENT.md under "Backport workflow setting". Do not switch to the
+# pull_request event instead: GitHub documents its payload as empty for merged pull requests.
+#
+# The trigger is safe here because no pull request code is checked out or run: the checkout is the
+# default branch, and the action only cherry-picks commits of a pull request that is already merged.
+# Keep it that way.
+#
+# To backport one pull request by hand, run this workflow from the Actions tab with its number. That
+# needs no policy, and it uses the pull request's `backport lts/<line>` labels like the automatic run.
 
 on:
   pull_request_target:
     types: [closed, labeled]
+  workflow_dispatch:
+    inputs:
+      pull_request_number:
+        description: 'Merged pull request to backport. It must already have a "backport lts/<line>" label.'
+        type: number
+        required: true
 
 permissions:
   contents: write
@@ -29,9 +48,30 @@ jobs:
     name: Open backport pull request
     if: >
       github.repository_owner == 'MemberJunction' &&
-      github.event.pull_request.merged == true
+      (github.event_name == 'workflow_dispatch' || github.event.pull_request.merged == true)
     runs-on: ubuntu-latest
     steps:
+      # The action does nothing, and stays green, for an unmerged or unlabeled pull request. Someone
+      # who asked for a backport by number needs to be told instead.
+      - name: Check the requested pull request can be backported
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ inputs.pull_request_number }}
+        run: |
+          state=$(gh pr view "$PR_NUMBER" --json state --jq .state)
+          labels=$(gh pr view "$PR_NUMBER" --json labels --jq '[.labels[].name | select(test("^backport lts/[A-Za-z0-9.-]+$"))] | join(", ")')
+          if [ "$state" != "MERGED" ]; then
+            echo "::error::#${PR_NUMBER} is ${state}. Only a merged pull request can be backported."
+            exit 1
+          fi
+          if [ -z "$labels" ]; then
+            echo "::error::#${PR_NUMBER} has no 'backport lts/<line>' label, so there is no line to backport it to."
+            exit 1
+          fi
+          echo "Backporting #${PR_NUMBER} for: ${labels}"
+
       - name: Checkout
         uses: actions/checkout@v7
 
@@ -45,6 +85,8 @@ jobs:
           # arbitrary branches. Backports only ever target LTS lines (plans/lts-process.md §5.2).
           label_pattern: ^backport (lts\/[A-Za-z0-9.\-]+)$
           merge_commits: skip
+          # Empty on a label-driven run, where the action takes the number from the event.
+          source_pr_number: ${{ inputs.pull_request_number }}
           pull_title: "[${target_branch}] ${pull_title}"
           pull_description: |-
             Backport of #${pull_number} to `${target_branch}`, opened automatically by the `backport ${target_branch}` label.

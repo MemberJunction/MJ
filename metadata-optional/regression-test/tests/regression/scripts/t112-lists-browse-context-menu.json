@@ -3,7 +3,7 @@
   "AppBuildHash": "",
   "AppVersion": "",
   "GoalHash": "5e36e8f5",
-  "RecordedAt": "2026-12-21T09:34:35.776Z",
+  "RecordedAt": "2026-12-28T10:16:50.181Z",
   "Viewport": {
     "Width": 1280,
     "Height": 720
@@ -14,7 +14,33 @@
   ],
   "Steps": [
     {
-      "Instruction": "We are on the Home page. The instructions specify opening the application switcher dropdown next to the logo to select Data Explorer.",
+      "Instruction": "Dismiss the Welcome to MemberJunction tour modal by clicking 'Not now'.",
+      "UrlBefore": "http://localhost:4200/app/home/Home",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Not now",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/mj-tour-host[1]/mj-tour-overlay-presenter[1]/div[2]/div[1]/mj-tour-modal-step[1]/div[1]/div[2]/div[2]/button[2]",
+          "Scope": "dialog:Welcome to MemberJunction",
+          "BoundingBox": {
+            "XMin": 604,
+            "YMin": 461,
+            "XMax": 692,
+            "YMax": 505
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/home/Home"
+      }
+    },
+    {
+      "Instruction": "Click the application switcher dropdown button next to the logo to open the list of applications.",
       "UrlBefore": "http://localhost:4200/app/home/Home",
       "Action": {
         "Method": "click",
@@ -25,9 +51,9 @@
           "Name": "Switch application — current: Home",
           "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-switcher[1]/div[1]/div[1]",
           "BoundingBox": {
-            "XMin": 62,
+            "XMin": 58,
             "YMin": 12,
-            "XMax": 172,
+            "XMax": 168,
             "YMax": 48
           }
         }
@@ -39,21 +65,22 @@
       }
     },
     {
-      "Instruction": "The application switcher is open. I will click 'Data Explorer' (index 11) to switch to the Data Explorer application.",
+      "Instruction": "The application switcher is open and 'Data Explorer' is visible at index 13. Clicking it to switch to Data Explorer.",
       "UrlBefore": "http://localhost:4200/app/home/Home",
       "Action": {
         "Method": "click",
         "Button": "left",
         "ClickCount": 1,
         "Target": {
-          "Role": "button",
-          "Name": "Account: Computer Use",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/div[4]/div[4]/button[1]",
+          "Role": "link",
+          "Name": "Data Explorer",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-switcher[1]/div[1]/dialog[1]/div[2]/div[2]/div[8]",
+          "Scope": "group:All applications",
           "BoundingBox": {
-            "XMin": 1228,
-            "YMin": 12,
-            "XMax": 1264,
-            "YMax": 48
+            "XMin": 502,
+            "YMin": 379,
+            "XMax": 778,
+            "YMax": 458
           }
         }
       },
@@ -67,20 +94,20 @@
       }
     },
     {
-      "Instruction": "Data Explorer has loaded. The 'Lists' tab is not directly visible in the top bar, so it is likely under 'More navigation items' (index 6). I will click index 6 to reveal it.",
+      "Instruction": "Data Explorer has finished loading. Clicking the 'Lists' tab (index 7) in the top navigation bar.",
       "UrlBefore": "http://localhost:4200/app/data-explorer/Data",
       "Action": {
         "Method": "click",
         "Button": "left",
         "ClickCount": 1,
         "Target": {
-          "Role": "button",
-          "Name": "More navigation items",
+          "Role": "link",
+          "Name": "Lists",
           "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-nav[1]/nav[1]/div[4]",
           "BoundingBox": {
-            "XMin": 616,
+            "XMin": 604,
             "YMin": 13,
-            "XMax": 733,
+            "XMax": 692,
             "YMax": 47
           }
         }
@@ -89,38 +116,13 @@
         "WaitForTarget": true,
         "ReadyBeacon": false,
         "UrlPattern": "http://localhost:4200/app/data-explorer/Data"
-      }
-    },
-    {
-      "Instruction": "The 'More' dropdown is open and 'Lists' is visible at index 7. I will click 'Lists' to open the Lists tab.",
-      "UrlBefore": "http://localhost:4200/app/data-explorer/Data",
-      "Action": {
-        "Method": "click",
-        "Button": "left",
-        "ClickCount": 1,
-        "Target": {
-          "Role": "textbox",
-          "Name": "Search everything...",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/div[4]/div[1]/mj-search-composite[1]/div[1]/mj-search-input[1]/div[1]/input[1]",
-          "BoundingBox": {
-            "XMin": 847,
-            "YMin": 11,
-            "XMax": 1002,
-            "YMax": 49
-          }
-        }
-      },
-      "Precondition": {
-        "WaitForTarget": true,
-        "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/app/data-explorer/Data"
       },
       "Postcondition": {
         "UrlPattern": "http://localhost:4200/app/data-explorer/Lists"
       }
     },
     {
-      "Instruction": "We are on the All Lists section in Data Explorer -> Lists. 'Key Employees' is visible and owned by 'You'. I will click its '...' more-options button (index 28) to open the context menu.",
+      "Instruction": "All Lists has loaded and 'Key Employees' (owned by You) is visible. Clicking its '...' more-options button (index 31) to open the context menu.",
       "UrlBefore": "http://localhost:4200/app/data-explorer/Lists",
       "Action": {
         "Method": "click",
@@ -145,7 +147,7 @@
       }
     },
     {
-      "Instruction": "The context menu for 'Key Employees' is open. I will click 'Share' (index 36) to open the Share dialog.",
+      "Instruction": "The context menu for 'Key Employees' is open. Clicking 'Share' (index 39) to open the Share dialog.",
       "UrlBefore": "http://localhost:4200/app/data-explorer/Lists",
       "Action": {
         "Method": "click",
@@ -153,14 +155,39 @@
         "ClickCount": 1,
         "Target": {
           "Role": "button",
-          "Name": "Users",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-lists-hub-resource[1]/div[1]/mj-split-pane[1]/div[1]/as-split[1]/as-split-area[2]/div[1]/div[1]/mj-lists-browse-resource[1]/div[1]/mj-list-share-dialog[1]/mj-dialog[1]/div[1]/div[1]/div[2]/div[1]/div[1]/div[1]/button[1]",
+          "Name": "Share",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-lists-hub-resource[1]/div[1]/mj-split-pane[1]/div[1]/as-split[1]/as-split-area[2]/div[1]/div[1]/mj-lists-browse-resource[1]/div[1]/div[1]/div[3]/button[2]",
+          "BoundingBox": {
+            "XMin": 565,
+            "YMin": 381,
+            "XMax": 723,
+            "YMax": 417
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/data-explorer/Lists"
+      }
+    },
+    {
+      "Instruction": "The Share 'Key Employees' dialog is open, showing Users/Roles tabs and a search box to add people or roles. Setting checkpointReached to 'list-share-dialog' and clicking Cancel (index 45) to close the",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/Lists",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Cancel",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-lists-hub-resource[1]/div[1]/mj-split-pane[1]/div[1]/as-split[1]/as-split-area[2]/div[1]/div[1]/mj-lists-browse-resource[1]/div[1]/mj-list-share-dialog[1]/mj-dialog[1]/div[1]/div[1]/mj-dialog-actions[1]/div[1]/button[3]",
           "Scope": "dialog:Share \"Key Employees\"",
           "BoundingBox": {
-            "XMin": 419,
-            "YMin": 210,
-            "XMax": 636,
-            "YMax": 252
+            "XMin": 715,
+            "YMin": 571,
+            "XMax": 807,
+            "YMax": 615
           }
         }
       },
@@ -171,21 +198,7 @@
       }
     },
     {
-      "Instruction": "The Share 'Key Employees' dialog is open showing sharing controls (Users/Roles tabs, search box, notification checkbox, and Cancel/Done buttons). I will signal the 'list-share-dialog' checkpoint and c",
-      "UrlBefore": "http://localhost:4200/app/data-explorer/Lists",
-      "Action": {
-        "Method": "click",
-        "Button": "left",
-        "ClickCount": 1
-      },
-      "Precondition": {
-        "WaitForTarget": false,
-        "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/app/data-explorer/Lists"
-      }
-    },
-    {
-      "Instruction": "The Share dialog is closed. Now for the 'list-delete-guard' checkpoint, I will click the '...' more-options button on 'Key Employees' (index 28) to open the context menu.",
+      "Instruction": "Dismissing the 'Working with a Record' guided tour modal by clicking 'Not now' (index 41), then clicking the '...' more-options button on 'Key Employees' (index 31) to open its context menu for the De",
       "UrlBefore": "http://localhost:4200/app/data-explorer/Lists",
       "Action": {
         "Method": "click",
@@ -193,38 +206,14 @@
         "ClickCount": 1,
         "Target": {
           "Role": "button",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-lists-hub-resource[1]/div[1]/mj-split-pane[1]/div[1]/as-split[1]/as-split-area[2]/div[1]/div[1]/mj-lists-browse-resource[1]/div[1]/div[1]/div[1]/div[2]/div[1]/div[1]/div[2]/button[1]",
-          "Scope": "list:Lists",
+          "Name": "Not now",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/mj-tour-host[1]/aside[1]/div[2]/button[2]",
+          "Scope": "region:Suggested guided tour",
           "BoundingBox": {
-            "XMin": 555,
-            "YMin": 329,
-            "XMax": 574,
-            "YMax": 352
-          }
-        }
-      },
-      "Precondition": {
-        "WaitForTarget": true,
-        "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/app/data-explorer/Lists"
-      }
-    },
-    {
-      "Instruction": "The context menu for 'Key Employees' is open. I will click 'Delete' (index 38) to open the Delete List confirmation dialog.",
-      "UrlBefore": "http://localhost:4200/app/data-explorer/Lists",
-      "Action": {
-        "Method": "click",
-        "Button": "left",
-        "ClickCount": 1,
-        "Target": {
-          "Role": "separator",
-          "Name": "Resize lists navigation rail",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-lists-hub-resource[1]/div[1]/mj-split-pane[1]/div[1]/as-split[1]/div[1]",
-          "BoundingBox": {
-            "XMin": 248,
-            "YMin": 60,
-            "XMax": 254,
-            "YMax": 720
+            "XMin": 572,
+            "YMin": 648,
+            "XMax": 656,
+            "YMax": 681
           }
         }
       },
@@ -238,15 +227,75 @@
       ]
     },
     {
-      "Instruction": "The 'Delete List' confirmation dialog is open, warning that it will also remove all items in the list. I will signal the 'list-delete-guard' checkpoint and click 'Cancel' (index 37) to close the dialo",
+      "Instruction": "Dismissing the 'Working with a Record' guided tour modal by clicking 'Not now' (index 41), then clicking the '...' more-options button on 'Key Employees' (index 31) to open its context menu for the De",
       "UrlBefore": "http://localhost:4200/app/data-explorer/Lists",
       "Action": {
         "Method": "click",
         "Button": "left",
-        "ClickCount": 1
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-lists-hub-resource[1]/div[1]/mj-split-pane[1]/div[1]/as-split[1]/as-split-area[2]/div[1]/div[1]/mj-lists-browse-resource[1]/div[1]/div[1]/div[1]/div[2]/div[1]/div[1]/div[2]/button[1]",
+          "Scope": "list:Lists",
+          "BoundingBox": {
+            "XMin": 555,
+            "YMin": 329,
+            "XMax": 574,
+            "YMax": 352
+          }
+        }
       },
       "Precondition": {
-        "WaitForTarget": false,
+        "WaitForTarget": true,
+        "ReadyBeacon": false
+      }
+    },
+    {
+      "Instruction": "The context menu for 'Key Employees' is open. Clicking 'Delete' (index 41) to open the Delete List confirmation dialog.",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/Lists",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Delete",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-lists-hub-resource[1]/div[1]/mj-split-pane[1]/div[1]/as-split[1]/as-split-area[2]/div[1]/div[1]/mj-lists-browse-resource[1]/div[1]/div[1]/div[3]/button[4]",
+          "BoundingBox": {
+            "XMin": 565,
+            "YMin": 462,
+            "XMax": 723,
+            "YMax": 498
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/data-explorer/Lists"
+      }
+    },
+    {
+      "Instruction": "The 'Delete List' confirmation dialog is open, asking 'Are you sure you want to delete \"Key Employees\"?' and warning 'This will also remove all items in the list.' Setting checkpointReached to 'list-d",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/Lists",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Cancel",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-lists-hub-resource[1]/div[1]/mj-split-pane[1]/div[1]/as-split[1]/as-split-area[2]/div[1]/div[1]/mj-lists-browse-resource[1]/div[1]/div[3]/div[3]/button[2]",
+          "BoundingBox": {
+            "XMin": 543,
+            "YMin": 427,
+            "XMax": 615,
+            "YMax": 460
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
         "ReadyBeacon": false,
         "UrlPattern": "http://localhost:4200/app/data-explorer/Lists"
       }

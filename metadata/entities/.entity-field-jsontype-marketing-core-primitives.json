@@ -230,8 +230,8 @@
             "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: Split Test Groups&Name=Configuration"
           },
           "sync": {
-            "lastModified": "2026-12-17T18:25:34.785Z",
-            "checksum": "431f188113d215c72f7d1b1b2cf01165afe3bfdbfd46b78ab34cee3e818c77fc"
+            "lastModified": "2026-12-22T19:05:10.517Z",
+            "checksum": "b9a62143a2b98083e3a9876af3ccad30f747c47733fb779e1aaa4c534b98bae3"
           }
         }
       ]
@@ -256,8 +256,8 @@
             "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: Split Tests&Name=AudienceSourceJSON"
           },
           "sync": {
-            "lastModified": "2026-12-17T18:25:34.803Z",
-            "checksum": "8cd1402fb661a54942fdb460975bb07a1f44f314ea6f08f5451bee3001549566"
+            "lastModified": "2026-12-22T19:05:10.527Z",
+            "checksum": "32fd06113fb983dd2b67f4beba4e030dff8da0fb7f9089ee44a193a2e682fe19"
           }
         },
         {
@@ -270,8 +270,8 @@
             "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: Split Tests&Name=Configuration"
           },
           "sync": {
-            "lastModified": "2026-12-17T18:25:34.817Z",
-            "checksum": "0f02dcce866d04a2b6ca345b05a0a649a15c84a852a9887264bcbf10e0d41eb7"
+            "lastModified": "2026-12-22T19:05:10.535Z",
+            "checksum": "d45af0c625a9452e518baba547a7ac6e235f8020fadeed84e67571a46cd163cd"
           }
         }
       ]
@@ -296,8 +296,8 @@
             "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: Split Test Variants&Name=Configuration"
           },
           "sync": {
-            "lastModified": "2026-12-17T18:25:34.835Z",
-            "checksum": "e67eee4647c32bb996337b21cbdb5e5fdfff652d0ba33a85ac616677779787c2"
+            "lastModified": "2026-12-22T19:05:10.547Z",
+            "checksum": "84753171324ec3d0a96b70d0faac0acc86bce14aae1eb4e7d6b9d84c9c375b62"
           }
         }
       ]
@@ -322,8 +322,8 @@
             "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: Split Test Goals&Name=Configuration"
           },
           "sync": {
-            "lastModified": "2026-12-17T18:25:34.852Z",
-            "checksum": "6890827c56407e5ba3cabfd4da255c70e8f04c5274b7b3139a61d716703d5c97"
+            "lastModified": "2026-12-22T19:05:10.556Z",
+            "checksum": "cfc6d5a5e57f6174ed43959a58554fc8f178f0f54d2768103db10d49b3ddb26c"
           }
         }
       ]

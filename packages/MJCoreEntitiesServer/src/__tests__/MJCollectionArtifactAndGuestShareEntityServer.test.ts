@@ -77,15 +77,16 @@ class MockCollectionProvider extends DatabaseProviderBase {
             });
         this._entities = [
             mkEntity('e-ca', 'MJ: Collection Artifacts', 'CollectionArtifact', 'vwCollectionArtifacts', ['CollectionID', 'ArtifactVersionID']),
-            mkEntity('e-ver', 'MJ: Artifact Versions', 'ArtifactVersion', 'vwArtifactVersions', ['ArtifactID']),
+            mkEntity('e-ver', 'MJ: Artifact Versions', 'ArtifactVersion', 'vwArtifactVersions', ['ArtifactID', 'FileID']),
             mkEntity('e-col', 'MJ: Collections', 'Collection', 'vwCollections', ['OwnerID', 'ParentID']),
             mkEntity('e-cperm', 'MJ: Collection Permissions', 'CollectionPermission', 'vwCollectionPermissions', ['CollectionID', 'CanRead', 'CanEdit', 'CanDelete', 'CanShare']),
-            mkEntity('e-glink', 'MJ: Artifact Guest Share Links', 'ArtifactGuestShareLink', 'vwArtifactGuestShareLinks', ['ArtifactID', 'TokenHash'])
+            mkEntity('e-glink', 'MJ: Artifact Guest Share Links', 'ArtifactGuestShareLink', 'vwArtifactGuestShareLinks', ['ArtifactID', 'TokenHash']),
+            mkEntity('e-rend', 'MJ: Artifact Renditions', 'ArtifactRendition', 'vwArtifactRenditions', ['SourceArtifactVersionID', 'OutputArtifactVersionID', 'FileID', 'ContainsRestrictedData', 'DataPolicyJSON'])
         ];
     }
 
     public override get PlatformKey(): 'sqlserver' | 'postgresql' {
-        return this._dialect;
+        return 'postgresql';
     }
     public override get ProviderType(): 'Database' {
         return 'Database';
@@ -117,8 +118,12 @@ class MockCollectionProvider extends DatabaseProviderBase {
     public override async ExecuteSQL<T>(): Promise<T[]> {
         return [];
     }
-    public override async InternalRunView(params: RunViewParams, contextUser?: UserInfo): Promise<RunViewResult> {
+    protected override async InternalRunView<T>(params: RunViewParams, contextUser?: UserInfo): Promise<RunViewResult<T>> {
         return this._runViewHandler(params, contextUser);
+    }
+
+    protected override async InternalRunViews<T>(params: RunViewParams[], contextUser?: UserInfo): Promise<RunViewResult<T>[]> {
+        return Promise.all(params.map(view => this.InternalRunView<T>(view, contextUser)));
     }
 }
 

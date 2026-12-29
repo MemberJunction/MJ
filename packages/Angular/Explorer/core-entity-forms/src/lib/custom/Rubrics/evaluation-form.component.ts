@@ -135,6 +135,7 @@ function evaluationForm(panel: BaseFormPanel<MJRubricEvaluationEntity>): MJRubri
         contributionKey: 'rubric-eval-result',
         inclusion: 'Primary',
         leadsWhenUnsaved: true,
+        detailEligible: false,
     },
 })
 @Component({
@@ -163,6 +164,7 @@ export class RubricEvaluationResultPanel extends BaseFormPanel<MJRubricEvaluatio
         sortKey: 90,
         contributionKey: 'rubric-eval-compare',
         inclusion: 'Primary',
+        detailEligible: false,
     },
 })
 @Component({

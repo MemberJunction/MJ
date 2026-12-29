@@ -41,7 +41,11 @@ describe('Realtime channel instruction template parity', () => {
 
     expect(FALLBACK_INTERACTIVE_COMPONENT_CHANNEL_INSTRUCTIONS).toBe(md);
     expect(meta.fields?.Name).toBe(INTERACTIVE_COMPONENT_CHANNEL_INSTRUCTIONS_TEMPLATE_NAME);
-    expect(meta.sync).toBeUndefined();
+    if (meta.sync !== undefined) {
+      const sync = meta.sync as Record<string, unknown>;
+      expect(typeof sync['lastModified']).toBe('string');
+      expect(typeof sync['checksum']).toBe('string');
+    }
     expect(meta.primaryKey?.ID).toMatch(/^[0-9A-F-]{36}$/);
     expect(meta.relatedEntities?.['MJ: Template Contents']?.[0]?.fields?.TemplateText).toBe(
       '@file:templates/realtime-channel-interactive-component-instructions.template.md'
@@ -69,7 +73,11 @@ describe('Realtime channel instruction template parity', () => {
 
     expect(FALLBACK_IDENTITY_VERIFICATION_CHANNEL_INSTRUCTIONS).toBe(md);
     expect(meta.fields?.Name).toBe(IDENTITY_VERIFICATION_CHANNEL_INSTRUCTIONS_TEMPLATE_NAME);
-    expect(meta.sync).toBeUndefined();
+    if (meta.sync !== undefined) {
+      const sync = meta.sync as Record<string, unknown>;
+      expect(typeof sync['lastModified']).toBe('string');
+      expect(typeof sync['checksum']).toBe('string');
+    }
     expect(meta.primaryKey?.ID).toMatch(/^[0-9A-F-]{36}$/);
     expect(meta.relatedEntities?.['MJ: Template Contents']?.[0]?.fields?.TemplateText).toBe(
       '@file:templates/realtime-channel-identity-verification-instructions.template.md'

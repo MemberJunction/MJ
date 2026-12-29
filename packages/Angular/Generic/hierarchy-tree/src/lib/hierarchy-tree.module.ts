@@ -1,20 +1,13 @@
 import { NgModule } from '@angular/core';
 import { CommonModule } from '@angular/common';
-import { FormsModule } from '@angular/forms';
+import { HierarchyCanvasComponent } from '@memberjunction/ng-hierarchy-canvas';
 import { HierarchyTreeComponent } from './components/hierarchy-tree.component';
 
 /**
- * NgModule wrapper for `@memberjunction/ng-hierarchy-tree`.
- * For standalone usage, consumers can import `HierarchyTreeComponent` directly.
+ * NgModule wrapper for L2A `@memberjunction/ng-hierarchy-tree`.
  */
 @NgModule({
-    imports: [
-        CommonModule,
-        FormsModule,
-        HierarchyTreeComponent
-    ],
-    exports: [
-        HierarchyTreeComponent
-    ]
+  imports: [CommonModule, HierarchyCanvasComponent, HierarchyTreeComponent],
+  exports: [HierarchyTreeComponent],
 })
 export class HierarchyTreeModule {}

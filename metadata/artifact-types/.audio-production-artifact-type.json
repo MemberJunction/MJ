@@ -1,0 +1,24 @@
+[
+  {
+    "fields": {
+      "Name": "Audio Production",
+      "Description": "Collaborative audio briefing, executive summary, and podcast production specification with narration scripts, chapter markers, waveform peaks, WebVTT captions, and MJ: Artifact Renditions.",
+      "ParentID": "@lookup:MJ: Artifact Types.Name=Media?allowDefer",
+      "ContentType": "application/vnd.mj.audio-production+json",
+      "ContentCategory": "Text",
+      "DriverClass": "MediaStudioViewerPlugin",
+      "ToolLibraryClass": "MediaToolLibrary",
+      "IsEnabled": true,
+      "Icon": "fa-solid fa-microphone-lines",
+      "Configuration": {
+        "Thumbnail": {
+          "Enabled": false,
+          "Mode": "Icon"
+        }
+      }
+    },
+    "primaryKey": {
+      "ID": "F7D4983B-D947-47AE-AB1C-68E8A5D94D47"
+    }
+  }
+]

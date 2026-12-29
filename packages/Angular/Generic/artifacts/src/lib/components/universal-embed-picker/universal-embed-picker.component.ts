@@ -5,11 +5,22 @@ import {
   EventEmitter,
   Input,
   OnInit,
+  OnDestroy,
   Output,
   inject,
 } from '@angular/core';
 import { BaseAngularComponent } from '@memberjunction/ng-base-types';
-import { LogError, RunView } from '@memberjunction/core';
+import { CompositeKey, LogError, RunView } from '@memberjunction/core';
+import { UUIDsEqual } from '@memberjunction/global';
+import { QueryEngine, type MJArtifactEntity } from '@memberjunction/core-entities';
+import {
+  FilterAuthorizedQueries,
+  FilterAuthorizedUserViews,
+  GetResourcePermissionEngineForProvider,
+  type ViewQueryPickerSelectionEvent,
+  type ViewQueryQueryInput,
+  type ViewQueryUserViewInput,
+} from '@memberjunction/ng-entity-viewer';
 import {
   BUILT_IN_VIEW_TYPE_NAMES,
   NormalizeBuiltInViewTypeName,
@@ -27,6 +38,8 @@ export interface UniversalEmbedCatalogItem {
   Id: string;
   Tab: UniversalEmbedPickerTab;
   SourceKind: EmbedSourceKind;
+  DashboardID?: string;
+  DashboardPartID?: string;
   Title: string;
   Subtitle: string;
   Description?: string;
@@ -86,7 +99,7 @@ const ALL_PICKER_TABS: readonly TabDefinition[] = [
   styleUrls: ['./universal-embed-picker.component.css'],
   changeDetection: ChangeDetectionStrategy.OnPush,
 })
-export class UniversalEmbedPickerComponent extends BaseAngularComponent implements OnInit {
+export class UniversalEmbedPickerComponent extends BaseAngularComponent implements OnInit, OnDestroy {
   private readonly cdr = inject(ChangeDetectorRef);
 
   private _visible = false;
@@ -95,6 +108,81 @@ export class UniversalEmbedPickerComponent extends BaseAngularComponent implemen
   private _excludeArtifactIDs: ReadonlySet<string> | null = null;
   private _catalogItems: UniversalEmbedCatalogItem[] | null = null;
   private initialized = false;
+  private searchGeneration = 0;
+  private searchTimer?: ReturnType<typeof setTimeout>;
+  private afterID?: string;
+  private artifactOnly = false;
+  public MoreArtifacts = false;
+
+  @Input()
+  public get ArtifactOnlyMode(): boolean { return this.artifactOnly; }
+  public set ArtifactOnlyMode(value: boolean) {
+    if (value === this.artifactOnly) return;
+    this.artifactOnly = value;
+    this.cancelSearch();
+    this.resetDraftSelection();
+    if (this.initialized && this._visible && !this._catalogItems) void this.LoadCatalog();
+  }
+
+  public ngOnDestroy(): void {
+    this.cancelSearch();
+  }
+
+  private cancelSearch(): void {
+    this.searchGeneration++;
+    clearTimeout(this.searchTimer);
+    this.MoreArtifacts = false;
+    this.IsLoading = false;
+  }
+
+  public Search(text: string): void {
+    this.SearchQuery = text;
+    if (!this.ArtifactOnlyMode || this._catalogItems) {
+      this.ensureDefaultSelection();
+      return;
+    }
+    this.cancelSearch();
+    this.loadedItems = [];
+    this.SelectedItem = null;
+    this.IsLoading = true;
+    // Wait for a short typing pause before issuing a server search.
+    this.searchTimer = setTimeout(() => void this.LoadArtifacts(), 250);
+  }
+
+  public async LoadArtifacts(append = false): Promise<void> {
+    if (!this.ArtifactOnlyMode || this._catalogItems) return;
+    const provider = this.ProviderToUse;
+    const user = provider.CurrentUser;
+    const generation = ++this.searchGeneration;
+    this.IsLoading = true;
+    this.LoadError = null;
+    this.MoreArtifacts = false;
+    if (!append) {
+      this.SelectedItem = null;
+      this.loadedItems = [];
+    }
+    this.cdr.markForCheck();
+    try {
+      const result = await RunView.FromMetadataProvider(provider).RunView<Pick<MJArtifactEntity, 'ID' | 'Name' | 'Type' | 'Description'>>({
+        EntityName: 'MJ: Artifacts', ResultType: 'simple', Fields: ['ID', 'Name', 'Type', 'Description'],
+        UserSearchString: this.SearchQuery.trim() || undefined, OrderBy: 'ID', MaxRows: PICKER_CATALOG_MAX_ROWS,
+        AfterKey: append && this.afterID ? CompositeKey.FromID(this.afterID) : undefined,
+      }, user);
+      if (generation !== this.searchGeneration || this.ProviderToUse !== provider || !UUIDsEqual(user.ID, provider.CurrentUser.ID)) return;
+      if (!result.Success) throw new Error('Library search failed.');
+      this.loadedItems.push(...this.mapArtifactItems(result.Results));
+      this.afterID = result.Results.at(-1)?.ID;
+      this.MoreArtifacts = !!this.afterID && result.Results.length === PICKER_CATALOG_MAX_ROWS;
+      this.ensureDefaultSelection();
+    } catch {
+      if (generation === this.searchGeneration) this.LoadError = 'Could not search the Library. Try again.';
+    } finally {
+      if (generation === this.searchGeneration) {
+        this.IsLoading = false;
+        this.cdr.markForCheck();
+      }
+    }
+  }
   private catalogLoaded = false;
 
   public readonly BuiltInViewTypeOptions: readonly BuiltInViewTypeName[] = BUILT_IN_VIEW_TYPE_NAMES;
@@ -121,6 +209,7 @@ export class UniversalEmbedPickerComponent extends BaseAngularComponent implemen
     const next = Boolean(value);
     const wasVisible = this._visible;
     this._visible = next;
+    if (!next) this.cancelSearch();
     if (next && !wasVisible) {
       this.resetDraftSelection();
       if (this.initialized && !this._catalogItems) {
@@ -136,7 +225,7 @@ export class UniversalEmbedPickerComponent extends BaseAngularComponent implemen
   }
   set AllowedTabs(value: ReadonlyArray<UniversalEmbedPickerTab> | null) {
     this._allowedTabs = value;
-    if (value && value.length > 0 && !value.includes(this.ActiveTab)) {
+    if (!this.artifactOnly && value && value.length > 0 && !value.includes(this.ActiveTab)) {
       this.ActiveTab = value[0];
     }
     this.cdr.markForCheck();
@@ -148,7 +237,7 @@ export class UniversalEmbedPickerComponent extends BaseAngularComponent implemen
   }
   set InitialTab(value: UniversalEmbedPickerTab) {
     this._initialTab = value;
-    this.ActiveTab = value;
+    this.ActiveTab = this.artifactOnly ? 'artifacts' : value;
     this.cdr.markForCheck();
   }
 
@@ -181,7 +270,7 @@ export class UniversalEmbedPickerComponent extends BaseAngularComponent implemen
 
   ngOnInit(): void {
     this.initialized = true;
-    this.ActiveTab = this._initialTab;
+    this.ActiveTab = this.artifactOnly ? 'artifacts' : this._initialTab;
     if (this._visible && !this._catalogItems) {
       void this.LoadCatalog();
     }
@@ -189,6 +278,7 @@ export class UniversalEmbedPickerComponent extends BaseAngularComponent implemen
 
   /** Visible tabs filtered by {@link AllowedTabs}. */
   public get VisibleTabs(): readonly TabDefinition[] {
+    if (this.ArtifactOnlyMode) return ALL_PICKER_TABS.filter(tab => tab.Id === 'artifacts');
     if (!this._allowedTabs || this._allowedTabs.length === 0) {
       return ALL_PICKER_TABS;
     }
@@ -201,7 +291,7 @@ export class UniversalEmbedPickerComponent extends BaseAngularComponent implemen
     const excluded = this.buildExcludedSet();
 
     return this.loadedItems.filter((item) => {
-      if (item.Tab !== this.ActiveTab) {
+      if (this.ArtifactOnlyMode ? item.SourceKind !== 'artifact' : item.Tab !== this.ActiveTab) {
         return false;
       }
       if (
@@ -217,7 +307,7 @@ export class UniversalEmbedPickerComponent extends BaseAngularComponent implemen
       ) {
         return false;
       }
-      if (!query) {
+      if (!query || (this.ArtifactOnlyMode && !this._catalogItems)) {
         return true;
       }
       const haystack = `${item.Title} ${item.Subtitle} ${item.Description ?? ''} ${item.Badge} ${item.EntityName ?? ''}`.toLowerCase();
@@ -230,7 +320,7 @@ export class UniversalEmbedPickerComponent extends BaseAngularComponent implemen
     const excluded = this.buildExcludedSet();
     return this.loadedItems.filter(
       (i) =>
-        i.Tab === tab &&
+        (this.ArtifactOnlyMode ? i.SourceKind === 'artifact' : i.Tab === tab) &&
         !(
           (i.SourceKind === 'artifact' || i.SourceKind === 'component_spec') &&
           excluded.has(i.Id.trim().toLowerCase())
@@ -265,8 +355,26 @@ export class UniversalEmbedPickerComponent extends BaseAngularComponent implemen
     this.cdr.markForCheck();
   }
 
+  private sourceBinding(item: UniversalEmbedCatalogItem): Pick<EmbedContractSpec, 'SourceKind' | 'TargetId' | 'DashboardID' | 'DashboardPartID'> {
+    switch (item.SourceKind) {
+      case 'dashboard_part':
+        return { SourceKind: item.SourceKind, TargetId: item.DashboardID || item.Id,
+          DashboardID: item.DashboardID || item.Id, DashboardPartID: item.DashboardPartID };
+      case 'artifact':
+      case 'component_spec':
+      case 'entity_records':
+      case 'user_view':
+      case 'saved_query':
+        return { SourceKind: item.SourceKind, TargetId: item.Id };
+      default: {
+        const exhaustive: never = item.SourceKind;
+        throw new Error(`Unsupported embed source ${exhaustive}`);
+      }
+    }
+  }
+
   public OnConfirm(): void {
-    if (!this.SelectedItem) {
+    if (!this.SelectedItem || (this.ArtifactOnlyMode && (this.SelectedItem.SourceKind !== 'artifact' || this.IsLoading))) {
       return;
     }
     const item = this.SelectedItem;
@@ -276,13 +384,12 @@ export class UniversalEmbedPickerComponent extends BaseAngularComponent implemen
         : null;
 
     const spec: EmbedContractSpec = {
-      SourceKind: item.SourceKind,
-      TargetId: item.Id,
+      ...this.sourceBinding(item),
       VersionId: null,
-      DisplayMode: this.SelectedDisplayMode,
+      DisplayMode: this.ArtifactOnlyMode ? 'snapshot' : this.SelectedDisplayMode,
       ViewTypeOverride: override,
       TitleOverride: this.CustomTitle.trim() || null,
-      RefreshPolicy: this.SelectedDisplayMode === 'snapshot' ? 'manual' : 'on_open',
+      RefreshPolicy: this.ArtifactOnlyMode || this.SelectedDisplayMode === 'snapshot' ? 'manual' : 'on_open',
     };
 
     this.EmbedSelected.emit({
@@ -303,6 +410,42 @@ export class UniversalEmbedPickerComponent extends BaseAngularComponent implemen
     this.Cancelled.emit();
   }
 
+  /** Whether the host supplied catalog items explicitly (skips remote fetch & embedded hybrid picker). */
+  public get HasHostCatalogItems(): boolean {
+    return this._catalogItems !== null;
+  }
+
+  /** Handles selection from the embedded `<mj-view-query-picker>` inside Docs/Sheets/Slides embed dialogs. */
+  public OnHybridPickerSelected(event: ViewQueryPickerSelectionEvent): void {
+    if (!event) {
+      return;
+    }
+    const existing = this.loadedItems.find(
+      (i) => i.Id === event.Id && ((event.Kind === 'view' && i.SourceKind === 'user_view') || (event.Kind === 'query' && i.SourceKind === 'saved_query')),
+    );
+    if (existing) {
+      this.SelectItem(existing);
+      return;
+    }
+    const synthetic: UniversalEmbedCatalogItem = {
+      Id: event.Id,
+      Tab: event.Kind === 'view' ? 'user_views' : 'queries_sheets',
+      SourceKind: event.Kind === 'view' ? 'user_view' : 'saved_query',
+      Title: event.Name,
+      Subtitle: event.Kind === 'view' ? `${event.Item.PreviewBadgeLabel} · ${event.EntityName || 'Entity View'}` : 'Saved Query',
+      Description: event.Item.Description || undefined,
+      Icon: event.Item.Icon,
+      Badge: event.Kind === 'view' ? event.Item.PreviewBadgeLabel : 'Query',
+      EntityName: event.EntityName || undefined,
+      ViewName: event.Kind === 'view' ? event.Name : undefined,
+      ViewTypeID: event.Item.ViewTypeId ?? undefined,
+      ViewTypeName: event.Item.ViewTypeName,
+      QueryName: event.Kind === 'query' ? event.Name : undefined,
+    };
+    this.loadedItems = [synthetic, ...this.loadedItems];
+    this.SelectItem(synthetic);
+  }
+
   /** Loads User Views, View Types, Artifacts, Components, and Queries via `ProviderToUse`. */
   public async LoadCatalog(): Promise<void> {
     if (this._catalogItems) {
@@ -312,6 +455,8 @@ export class UniversalEmbedPickerComponent extends BaseAngularComponent implemen
     if (!provider) {
       return;
     }
+    if (this.ArtifactOnlyMode) return this.LoadArtifacts();
+    const generation = ++this.searchGeneration;
     try {
       this.IsLoading = true;
       this.LoadError = null;
@@ -319,11 +464,13 @@ export class UniversalEmbedPickerComponent extends BaseAngularComponent implemen
 
       const rv = RunView.FromMetadataProvider(provider);
       const user = provider.CurrentUser;
-      const [viewsRes, viewTypesRes, artifactsRes, componentsRes, queriesRes] = await rv.RunViews(
+      const permissionEngine = GetResourcePermissionEngineForProvider(provider);
+      await permissionEngine.Config(false, user, provider);
+      const [viewsRes, viewTypesRes, artifactsRes, componentsRes] = await rv.RunViews(
         [
           {
             EntityName: 'MJ: User Views',
-            Fields: ['ID', 'Name', 'Entity', 'EntityID', 'ViewTypeID', 'Description'],
+            Fields: ['ID', 'Name', 'UserID', 'Entity', 'EntityID', 'ViewTypeID', 'Description', 'IsShared'],
             OrderBy: 'Name',
             MaxRows: PICKER_CATALOG_MAX_ROWS,
             ResultType: 'simple',
@@ -348,14 +495,23 @@ export class UniversalEmbedPickerComponent extends BaseAngularComponent implemen
             MaxRows: PICKER_CATALOG_MAX_ROWS,
             ResultType: 'simple',
           },
-          {
-            EntityName: 'MJ: Queries',
-            Fields: ['ID', 'Name', 'Description', 'Category'],
-            OrderBy: 'Name',
-            MaxRows: PICKER_CATALOG_MAX_ROWS,
-            ResultType: 'simple',
-          },
         ],
+        user,
+      );
+
+      // Strict permission gate on User Views: Owner OR (IsShared AND approved ResourcePermission) AND entity Read
+      const authorizedViewRows = FilterAuthorizedUserViews(
+        (viewsRes?.Results ?? []) as ViewQueryUserViewInput[],
+        user,
+        permissionEngine,
+        provider,
+      );
+
+      // Strict permission gate on Queries: Status === 'Approved' AND UserHasRunPermissions(user)
+      const queryEngine = QueryEngine.GetProviderInstance<QueryEngine>(provider, QueryEngine) as QueryEngine;
+      await queryEngine.Config(false, user, provider);
+      const authorizedQueryRows = FilterAuthorizedQueries(
+        (queryEngine.Queries ?? []) as unknown as ViewQueryQueryInput[],
         user,
       );
 
@@ -364,16 +520,7 @@ export class UniversalEmbedPickerComponent extends BaseAngularComponent implemen
       );
 
       const items: UniversalEmbedCatalogItem[] = [
-        ...this.mapUserViewItems(
-          (viewsRes?.Results ?? []) as Array<{
-            ID?: string;
-            Name?: string;
-            Entity?: string;
-            ViewTypeID?: string | null;
-            Description?: string | null;
-          }>,
-          viewTypeMap,
-        ),
+        ...this.mapUserViewItems(authorizedViewRows, viewTypeMap),
         ...this.mapArtifactItems(
           (artifactsRes?.Results ?? []) as Array<{
             ID?: string;
@@ -390,25 +537,22 @@ export class UniversalEmbedPickerComponent extends BaseAngularComponent implemen
             Description?: string | null;
           }>,
         ),
-        ...this.mapQueryItems(
-          (queriesRes?.Results ?? []) as Array<{
-            ID?: string;
-            Name?: string;
-            Description?: string | null;
-            Category?: string | null;
-          }>,
-        ),
+        ...this.mapQueryItems(authorizedQueryRows),
       ];
 
+      if (generation !== this.searchGeneration) return;
       this.loadedItems = items;
       this.catalogLoaded = true;
       this.ensureDefaultSelection();
     } catch (err) {
+      if (generation !== this.searchGeneration) return;
       LogError(err);
       this.LoadError = err instanceof Error ? err.message : 'Failed to load embed catalog.';
     } finally {
-      this.IsLoading = false;
-      this.cdr.markForCheck();
+      if (generation === this.searchGeneration) {
+        this.IsLoading = false;
+        this.cdr.markForCheck();
+      }
     }
   }
 
@@ -418,7 +562,7 @@ export class UniversalEmbedPickerComponent extends BaseAngularComponent implemen
     this.SelectedDisplayMode = 'live';
     this.SelectedViewTypeOverride = '';
     this.CustomTitle = '';
-    this.ActiveTab =
+    this.ActiveTab = this.artifactOnly ? 'artifacts' :
       this._allowedTabs && this._allowedTabs.length > 0 && !this._allowedTabs.includes(this._initialTab)
         ? this._allowedTabs[0]
         : this._initialTab;
@@ -429,7 +573,7 @@ export class UniversalEmbedPickerComponent extends BaseAngularComponent implemen
 
   private ensureDefaultSelection(): void {
     const visible = this.FilteredItems;
-    if (!this.SelectedItem || !visible.some((v) => v.Id === this.SelectedItem?.Id && v.Tab === this.SelectedItem?.Tab)) {
+    if (!this.SelectedItem || !visible.some((v) => UUIDsEqual(v.Id, this.SelectedItem?.Id) && v.Tab === this.SelectedItem?.Tab)) {
       this.SelectedItem = visible[0] ?? null;
     }
   }
@@ -461,7 +605,7 @@ export class UniversalEmbedPickerComponent extends BaseAngularComponent implemen
   }
 
   private mapUserViewItems(
-    rows: Array<{ ID?: string; Name?: string; Entity?: string; ViewTypeID?: string | null; Description?: string | null }>,
+    rows: ReadonlyArray<{ ID?: string; Name?: string; Entity?: string | null; ViewTypeID?: string | null; Description?: string | null }>,
     viewTypeMap: Map<string, BuiltInViewTypeName>,
   ): UniversalEmbedCatalogItem[] {
     const items: UniversalEmbedCatalogItem[] = [];
@@ -488,7 +632,7 @@ export class UniversalEmbedPickerComponent extends BaseAngularComponent implemen
   }
 
   private mapArtifactItems(
-    rows: Array<{ ID?: string; Name?: string; Type?: string; Description?: string | null }>,
+    rows: Array<Partial<Pick<MJArtifactEntity, 'ID' | 'Name' | 'Type' | 'Description'>>>,
   ): UniversalEmbedCatalogItem[] {
     const items: UniversalEmbedCatalogItem[] = [];
     for (const row of rows) {
@@ -497,7 +641,7 @@ export class UniversalEmbedPickerComponent extends BaseAngularComponent implemen
       const lower = typeName.toLowerCase();
       const isSheet = lower.includes('sheet') || lower.includes('excel');
       const isComponent = lower.includes('component');
-      const tab: UniversalEmbedPickerTab = isSheet
+      const tab: UniversalEmbedPickerTab = this.ArtifactOnlyMode ? 'artifacts' : isSheet
         ? 'queries_sheets'
         : isComponent
           ? 'components'
@@ -513,11 +657,25 @@ export class UniversalEmbedPickerComponent extends BaseAngularComponent implemen
           ? 'fa-solid fa-file-excel'
           : isComponent
             ? 'fa-solid fa-bolt'
-            : lower.includes('slide') || lower.includes('present')
-              ? 'fa-solid fa-display'
-              : lower.includes('whiteboard')
-                ? 'fa-solid fa-chalkboard'
-                : 'fa-solid fa-file-lines',
+            : lower === 'image production'
+              ? 'fa-solid fa-wand-magic-sparkles'
+              : lower === 'video production'
+                ? 'fa-solid fa-clapperboard'
+                : lower === 'audio production'
+                  ? 'fa-solid fa-microphone-lines'
+                  : lower === 'media'
+                    ? 'fa-solid fa-photo-film'
+                    : lower === 'image'
+                      ? 'fa-solid fa-image'
+                      : lower === 'video'
+                        ? 'fa-solid fa-video'
+                        : lower === 'audio'
+                          ? 'fa-solid fa-volume-high'
+                          : lower.includes('slide') || lower.includes('present')
+                            ? 'fa-solid fa-display'
+                            : lower.includes('whiteboard')
+                              ? 'fa-solid fa-chalkboard'
+                              : 'fa-solid fa-file-lines',
         Badge: typeName,
         ArtifactTypeName: typeName,
       });
@@ -548,7 +706,7 @@ export class UniversalEmbedPickerComponent extends BaseAngularComponent implemen
   }
 
   private mapQueryItems(
-    rows: Array<{ ID?: string; Name?: string; Description?: string | null; Category?: string | null }>,
+    rows: ReadonlyArray<{ ID?: string; Name?: string; Description?: string | null; Category?: string | null }>,
   ): UniversalEmbedCatalogItem[] {
     const items: UniversalEmbedCatalogItem[] = [];
     for (const row of rows) {
@@ -580,14 +738,20 @@ export class UniversalEmbedPickerComponent extends BaseAngularComponent implemen
         return 'fa-solid fa-grip';
       case 'Timeline':
         return 'fa-solid fa-timeline';
+      case 'Gantt':
+        return 'fa-solid fa-chart-gantt';
       case 'Map':
         return 'fa-solid fa-map-location-dot';
       case 'Calendar':
         return 'fa-solid fa-calendar-days';
       case 'Cluster':
-        return 'fa-solid fa-circle-nodes';
+        return 'fa-solid fa-diagram-project';
       case 'TagCloud':
         return 'fa-solid fa-cloud';
+      case 'Graph':
+        return 'fa-solid fa-circle-nodes';
+      case 'Hierarchy':
+        return 'fa-solid fa-sitemap';
       case 'Grid':
       default:
         return 'fa-solid fa-table';

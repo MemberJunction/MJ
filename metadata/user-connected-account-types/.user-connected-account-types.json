@@ -11,7 +11,7 @@
         "authorizeUrl": "https://login.microsoftonline.com/{tenantId}/oauth2/v2.0/authorize",
         "tokenUrl": "https://login.microsoftonline.com/{tenantId}/oauth2/v2.0/token",
         "userInfoUrl": "https://graph.microsoft.com/v1.0/me",
-        "defaultScopes": "openid profile email offline_access User.Read Mail.ReadWrite Calendars.ReadWrite",
+        "defaultScopes": "openid profile email offline_access User.Read User.ReadBasic.All Mail.ReadWrite Calendars.ReadWrite Files.Read.All",
         "scopeParam": "scope",
         "extraAuthorizeParams": {
           "response_mode": "query",
@@ -45,6 +45,11 @@
             "description": "Read your basic Microsoft 365 profile"
           },
           {
+            "scope": "User.ReadBasic.All",
+            "label": "Colleague Profiles & Photos",
+            "description": "Read colleagues' basic profiles and display photos in Outlook and Teams"
+          },
+          {
             "scope": "Mail.Read",
             "label": "Mail (Read Only)",
             "description": "Read Outlook messages and folders"
@@ -60,6 +65,16 @@
             "description": "Send Outlook emails on your behalf when permitted by policy"
           },
           {
+            "scope": "Mail.ReadWrite.Shared",
+            "label": "Shared Mailboxes (Read & Organize)",
+            "description": "Read, draft, and organize messages in shared Microsoft 365 mailboxes you have access to"
+          },
+          {
+            "scope": "Mail.Send.Shared",
+            "label": "Shared Mailboxes (Send)",
+            "description": "Send emails from shared Microsoft 365 mailboxes when permitted by policy"
+          },
+          {
             "scope": "Calendars.Read",
             "label": "Calendar (Read Only)",
             "description": "Read Outlook calendar events and availability"
@@ -68,6 +83,11 @@
             "scope": "Calendars.ReadWrite",
             "label": "Calendar (Read & Write)",
             "description": "Read and schedule Outlook calendar events"
+          },
+          {
+            "scope": "Files.Read.All",
+            "label": "OneDrive & SharePoint Files (Read)",
+            "description": "Preview OneDrive and SharePoint files shared in Outlook emails and Microsoft Teams chats"
           },
           {
             "scope": "OnlineMeetings.ReadWrite",
@@ -95,14 +115,27 @@
             "description": "Read messages in your Microsoft Teams channels"
           },
           {
+            "scope": "ChannelMessage.Send",
+            "label": "Teams Channels (Post & Reply)",
+            "description": "Post and reply to messages in Microsoft Teams channels"
+          },
+          {
             "scope": "Chat.Read",
             "label": "Teams Chats & DMs",
             "description": "Read your 1:1 and group Microsoft Teams chats"
+          },
+          {
+            "scope": "Chat.ReadWrite",
+            "label": "Teams Chats & DMs (Full Read/Write)",
+            "description": "Create chats, mark messages read, and manage 1:1 and group Microsoft Teams chats"
+          },
+          {
+            "scope": "ChatMessage.Send",
+            "label": "Teams Chats & DMs (Send & React)",
+            "description": "Send replies and add emoji reactions in your 1:1 and group Microsoft Teams chats"
           }
         ]
       },
-      "IsEnabledForOrg": false,
-      "AllowMultiplePerUser": false,
       "Status": "Active"
     },
     "primaryKey": {
@@ -211,8 +244,6 @@
           }
         ]
       },
-      "IsEnabledForOrg": false,
-      "AllowMultiplePerUser": false,
       "Status": "Active"
     },
     "primaryKey": {
@@ -313,8 +344,6 @@
           }
         ]
       },
-      "IsEnabledForOrg": false,
-      "AllowMultiplePerUser": false,
       "Status": "Active"
     },
     "primaryKey": {
@@ -384,8 +413,6 @@
           }
         ]
       },
-      "IsEnabledForOrg": false,
-      "AllowMultiplePerUser": false,
       "Status": "Active"
     },
     "primaryKey": {
@@ -449,8 +476,6 @@
           }
         ]
       },
-      "IsEnabledForOrg": false,
-      "AllowMultiplePerUser": true,
       "Status": "Active"
     },
     "primaryKey": {
@@ -516,8 +541,6 @@
           }
         ]
       },
-      "IsEnabledForOrg": false,
-      "AllowMultiplePerUser": false,
       "Status": "Active"
     },
     "primaryKey": {
@@ -574,8 +597,6 @@
           }
         ]
       },
-      "IsEnabledForOrg": false,
-      "AllowMultiplePerUser": true,
       "Status": "Active"
     },
     "primaryKey": {

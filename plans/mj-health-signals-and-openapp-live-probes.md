@@ -913,4 +913,4 @@ When operating on entry-level AWS PostgreSQL hardware (\$10–\$20/month):
 ### 12.2 Cross-Reference to Published Schema
 
 For complete formal schema definitions, JSON examples, entity allowlists, and operator verification procedures, see the companion normative specification:
-[docs/telemetry-shareable-schema.md](file:///Users/amith/Dropbox/develop/MJ-factory-builder/docs/telemetry-shareable-schema.md).
+[docs/telemetry-shareable-schema.md](../docs/telemetry-shareable-schema.md).

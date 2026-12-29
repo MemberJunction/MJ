@@ -50,7 +50,10 @@ export class MJAIPromptFormComponent extends BaseFormComponent {
             { sectionKey: 'mJFeaturePipelineVersions', sectionName: 'Feature Pipeline Versions', isExpanded: false },
             { sectionKey: 'mJNotetakerTypesEnhancementPromptID', sectionName: 'Notetaker Types (Enhancement Prompt ID)', isExpanded: false },
             { sectionKey: 'mJNotetakerTypesLiveAssistPromptID', sectionName: 'Notetaker Types (Live Assist Prompt ID)', isExpanded: false },
-            { sectionKey: 'mJGraphExtractionEvaluationRuns', sectionName: 'Graph Extraction Evaluation Runs', isExpanded: false }
+            { sectionKey: 'mJGraphExtractionEvaluationRuns', sectionName: 'Graph Extraction Evaluation Runs', isExpanded: false },
+            { sectionKey: 'mJInboxGovernancePoliciesDefaultTriagePromptID', sectionName: 'Inbox Governance Policies (Default Triage Prompt ID)', isExpanded: false },
+            { sectionKey: 'mJInboxGovernancePoliciesDefaultDraftPromptID', sectionName: 'Inbox Governance Policies (Default Draft Prompt ID)', isExpanded: false },
+            { sectionKey: 'mJInboxGovernancePoliciesDefaultEntityLinkPromptID', sectionName: 'Inbox Governance Policies (Default Entity Link Prompt ID)', isExpanded: false }
         ]);
     }
 }

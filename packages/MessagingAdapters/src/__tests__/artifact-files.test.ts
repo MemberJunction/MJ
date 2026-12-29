@@ -541,6 +541,28 @@ describe('presentations', () => {
         useArtifact('type-slides', JSON.stringify(deck), 'Q3 Review');
     });
 
+    it('M03 embeds photos from approved origins and reports omitted assets in the attachment', async () => {
+        const deck = SlideDeckEngine.Instance.CreateDefaultDeck();
+        deck.Slides = [SlideDeckEngine.Instance.CreateSlide('FullBleedImage')];
+        deck.Slides[0].Regions[0].ImageUrl = 'https://cdn.example/photo';
+        deck.Theme.LogoVariants = { ForLightSurface: 'https://other.example/logo' };
+        useArtifact('type-slides', JSON.stringify(deck), 'Report');
+        const png = Uint8Array.from(Buffer.from(
+            'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=', 'base64'));
+        const load = vi.fn(async () => new Response(png));
+        vi.stubEnv('MJ_SLIDES_ASSET_ORIGINS', 'https://cdn.example');
+        vi.stubGlobal('fetch', load);
+        try {
+            const file = await BuildArtifactFile('art-1', 'pptx', sender);
+            expect(load).toHaveBeenCalledTimes(1);
+            expect(zipEntryText(file!.Data, 'ppt/slides/slide1.xml')).toContain('<p:pic>');
+            expect(file?.Description).toContain('logo');
+        } finally {
+            vi.unstubAllEnvs();
+            vi.unstubAllGlobals();
+        }
+    });
+
     it('offers PowerPoint and PDF, in the order of the MJ Explorer Export menu', async () => {
         expect(await ListArtifactFileTypes('art-1', sender)).toEqual([
             { Key: 'pptx', Name: 'PowerPoint' },
@@ -662,22 +684,23 @@ describe('presentations', () => {
             },
         };
 
-        const markdownDoc = ['# Members', '', DocumentLiveBlockEngine.Instance.SerializeBlockToMarkdownDirective(frozenBlock)].join('\n');
-        useArtifact('type-md', markdownDoc, 'Members Doc');
+        const unsignedMarkdownDoc = ['# Members', '', DocumentLiveBlockEngine.Instance.SerializeBlockToMarkdownDirective(frozenBlock)].join('\n');
+        // Both Docs and Slides hosts require a bound HMAC signature before projecting even readable fields.
+        useArtifact('type-md', unsignedMarkdownDoc, 'Members Doc');
 
-        const docxFile = await BuildArtifactFile('art-1', 'docx', restrictedUser);
-        const docxXml = zipEntryText(docxFile!.Data, 'word/document.xml') ?? '';
-        expect(docxXml).toContain('Visible Alice');
-        expect(docxXml).not.toContain('TOP-SECRET-99');
+        const unsignedDocx = await BuildArtifactFile('art-1', 'docx', restrictedUser);
+        const unsignedDocxXml = zipEntryText(unsignedDocx!.Data, 'word/document.xml') ?? '';
+        expect(unsignedDocxXml).not.toContain('Visible Alice');
+        expect(unsignedDocxXml).not.toContain('TOP-SECRET-99');
 
-        const mdFile = await BuildArtifactFile('art-1', 'md', restrictedUser);
-        const mdText = fileText(mdFile!.Data);
-        expect(mdText).toContain('Visible Alice');
-        expect(mdText).not.toContain('TOP-SECRET-99');
+        const unsignedMd = await BuildArtifactFile('art-1', 'md', restrictedUser);
+        const unsignedMdText = fileText(unsignedMd!.Data);
+        expect(unsignedMdText).not.toContain('Visible Alice');
+        expect(unsignedMdText).not.toContain('TOP-SECRET-99');
 
         state.printedHtml.length = 0;
         await BuildArtifactFile('art-1', 'pdf', restrictedUser);
-        expect(state.printedHtml[0]).toContain('Visible Alice');
+        expect(state.printedHtml[0]).not.toContain('Visible Alice');
         expect(state.printedHtml[0]).not.toContain('TOP-SECRET-99');
 
         const deck = SlideDeckEngine.Instance.CreateDefaultDeck('Q3 Review', 'deck-1');
@@ -686,11 +709,46 @@ describe('presentations', () => {
             Regions: [{ RegionID: 'frozen', Label: 'Members Snapshot', Kind: 'mj-block', MarkdownContent: '', BlockSpec: frozenBlock }],
         };
         useArtifact('type-slides', JSON.stringify(deck), 'Q3 Review');
-
         state.printedHtml.length = 0;
         await BuildArtifactFile('art-1', 'pdf', restrictedUser);
-        expect(state.printedHtml[0]).toContain('Visible Alice');
+        expect(state.printedHtml[0]).not.toContain('Visible Alice');
         expect(state.printedHtml[0]).not.toContain('TOP-SECRET-99');
+
+        vi.stubEnv('MJ_FROZEN_BLOCK_HMAC_SECRET', 'test-hmac-secret-at-least-32-bytes-long-012345');
+        try {
+            const snapshot = { ...frozenBlock.FrozenSnapshot!, Binding: BuildBlockIdentityBinding(frozenBlock, 'art-1') };
+            frozenBlock.FrozenSnapshot = { ...snapshot, SnapshotContentHash: ComputeFrozenSnapshotHash(snapshot) };
+
+            const signedMarkdownDoc = ['# Members', '', DocumentLiveBlockEngine.Instance.SerializeBlockToMarkdownDirective(frozenBlock)].join('\n');
+            useArtifact('type-md', signedMarkdownDoc, 'Members Doc');
+
+            const docxFile = await BuildArtifactFile('art-1', 'docx', restrictedUser);
+            const docxXml = zipEntryText(docxFile!.Data, 'word/document.xml') ?? '';
+            expect(docxXml).toContain('Visible Alice');
+            expect(docxXml).not.toContain('TOP-SECRET-99');
+
+            const mdFile = await BuildArtifactFile('art-1', 'md', restrictedUser);
+            const mdText = fileText(mdFile!.Data);
+            expect(mdText).toContain('Visible Alice');
+            expect(mdText).not.toContain('TOP-SECRET-99');
+
+            state.printedHtml.length = 0;
+            await BuildArtifactFile('art-1', 'pdf', restrictedUser);
+            expect(state.printedHtml[0]).toContain('Visible Alice');
+            expect(state.printedHtml[0]).not.toContain('TOP-SECRET-99');
+
+            useArtifact('type-slides', JSON.stringify(deck), 'Q3 Review');
+            state.printedHtml.length = 0;
+            await BuildArtifactFile('art-1', 'pdf', restrictedUser);
+            expect(state.printedHtml[0]).toContain('Visible Alice');
+            expect(state.printedHtml[0]).not.toContain('TOP-SECRET-99');
+            const pptx = await BuildArtifactFile('art-1', 'pptx', restrictedUser);
+            const xml = zipEntryText(pptx!.Data, 'ppt/slides/slide3.xml');
+            expect(xml).toContain('Visible Alice');
+            expect(xml).not.toContain('TOP-SECRET-99');
+        } finally {
+            vi.unstubAllEnvs();
+        }
     });
 });
 

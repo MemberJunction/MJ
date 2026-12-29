@@ -1,5 +1,11 @@
 # @memberjunction/work-queue-gcp
 
+## 6.3.0-edge.7
+
+### Patch Changes
+
+- @memberjunction/work-queue-core@6.3.0-edge.7
+
 ## 6.3.0-edge.6
 
 ### Patch Changes

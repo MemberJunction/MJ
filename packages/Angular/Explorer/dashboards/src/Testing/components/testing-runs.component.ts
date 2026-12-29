@@ -8,14 +8,23 @@ import {
   ChangeDetectorRef,
   ChangeDetectionStrategy,
   ViewContainerRef,
-  HostListener
+  HostListener,
+  inject
 } from '@angular/core';
 import { Observable, Subject, BehaviorSubject, combineLatest } from 'rxjs';
 import { takeUntil, map, tap } from 'rxjs/operators';
 import { CompositeKey } from '@memberjunction/core';
+import { UUIDsEqual } from '@memberjunction/global';
 import { SharedService, UserSettingObject } from '@memberjunction/ng-shared';
 import { TestingDialogService } from '@memberjunction/ng-testing';
-import { EvaluationPreferences, DEFAULT_EVALUATION_PREFERENCES } from '@memberjunction/ng-testing';
+import {
+  EvaluationPreferences,
+  DEFAULT_EVALUATION_PREFERENCES,
+  EvaluationPreferencesService,
+  ResolveInspectableRunEntity,
+  type PromotionSuiteOption,
+} from '@memberjunction/ng-testing';
+import { TestEngineBase, type InspectableRunEntity } from '@memberjunction/testing-engine-base';
 import {
   TestingInstrumentationService,
   TestRunWithFeedbackSummary,
@@ -88,6 +97,7 @@ interface FilteredStats {
           <span class="result-count">{{ (FilteredRuns$ | async)?.length ?? 0 }} results</span>
         </div>
         <div class="filter-right">
+          <app-evaluation-mode-toggle data-mj-tour-anchor="testing.eval-mode"></app-evaluation-mode-toggle>
           <select
             class="time-select"
             [value]="filterState.timeRange"
@@ -122,7 +132,7 @@ interface FilteredStats {
             <mj-stat-tile class="stat-card" Label="Total Runs" [Value]="stats.totalRuns" IconName="activity" IconTone="info" Size="sm" Level="elevated" Elevation="sm" />
             <mj-stat-tile class="stat-card" Label="Pass Rate" [Value]="FormatPercent(stats.passRate)" IconName="check" IconTone="success" Size="sm" Level="elevated" Elevation="sm" />
             <mj-stat-tile class="stat-card" Label="Avg Duration" [Value]="FormatDuration(stats.avgDuration)" IconName="chart-line" IconTone="neutral" Size="sm" Level="elevated" Elevation="sm" />
-            <mj-stat-tile class="stat-card" Label="Total Cost" [Value]="FormatCostTotal(stats.totalCost)" IconName="activity" IconTone="warning" Size="sm" Level="elevated" Elevation="sm" />
+            <mj-stat-tile class="stat-card" Label="Total Cost" [Value]="FormatCostTotal(stats.totalCost)" IconName="dollar" IconTone="info" Size="sm" Level="elevated" Elevation="sm" />
           </div>
         </mj-surface>
       }
@@ -156,7 +166,7 @@ interface FilteredStats {
               (click)="SelectRun(run)"
             >
               <div class="col col-name">
-                <span class="test-name-link" (click)="NavigateToTest(run, $event)">
+                <span class="test-name-link" [attr.title]="run.testName" (click)="NavigateToTest(run, $event)">
                   {{ run.testName }}
                 </span>
               </div>
@@ -164,7 +174,7 @@ interface FilteredStats {
                 <app-evaluation-badge
                   [executionStatus]="run.status"
                   [originalStatus]="run.status"
-                  [autoScore]="run.score"
+                  [autoScore]="run.status === 'Running' ? null : run.score"
                   [passedChecks]="run.passedChecks"
                   [failedChecks]="run.failedChecks"
                   [totalChecks]="run.totalChecks"
@@ -176,7 +186,13 @@ interface FilteredStats {
                 ></app-evaluation-badge>
               </div>
               <div class="col col-score">
-                <app-score-indicator [score]="run.score" [showBar]="true"></app-score-indicator>
+                @if (run.status === 'Running') {
+                  <span class="score-in-progress"><i class="fa-solid fa-spinner fa-spin" aria-hidden="true"></i> In progress</span>
+                } @else if (run.score == null) {
+                  <span class="score-unavailable">—</span>
+                } @else {
+                  <app-score-indicator [score]="run.score" [showBar]="true" [decimals]="3"></app-score-indicator>
+                }
               </div>
               <div class="col col-duration">{{ FormatDuration(run.duration) }}</div>
               <div class="col col-cost">
@@ -210,12 +226,82 @@ interface FilteredStats {
             </button>
           </div>
 
+          <div class="detail-inspector-tabs" role="tablist" aria-label="Run inspection views">
+            <button type="button" role="tab" class="inspector-tab" [attr.aria-selected]="InspectorTab === 'details'" [class.active]="InspectorTab === 'details'" (click)="SetInspectorTab('details')">
+              <i class="fa-solid fa-circle-info" aria-hidden="true"></i> Details
+            </button>
+            <button type="button" role="tab" class="inspector-tab" [attr.aria-selected]="InspectorTab === 'tape'" [class.active]="InspectorTab === 'tape'" (click)="SetInspectorTab('tape')" data-testid="runs-inspector-tape-tab">
+              <i class="fa-solid fa-film" aria-hidden="true"></i> Run Tape
+            </button>
+            <button type="button" role="tab" class="inspector-tab" [attr.aria-selected]="InspectorTab === 'diff'" [class.active]="InspectorTab === 'diff'" (click)="SetInspectorTab('diff')" data-testid="runs-inspector-diff-tab">
+              <i class="fa-solid fa-code-compare" aria-hidden="true"></i> Replay Diff
+            </button>
+            <button type="button" role="tab" class="inspector-tab" [attr.aria-selected]="InspectorTab === 'promote'" [class.active]="InspectorTab === 'promote'" (click)="SetInspectorTab('promote')" data-testid="runs-inspector-promote-tab">
+              <i class="fa-solid fa-arrow-up-right-from-square" aria-hidden="true"></i> Promote
+            </button>
+          </div>
+
           <div class="detail-panel-body">
+            @if (InspectorTab === 'tape') {
+              @if (SelectedEvidenceEntity && SelectedEvidenceRunId) {
+                <mj-run-tape-viewer
+                  [Provider]="InstrumentationService.Provider"
+                  [SourceEntity]="SelectedEvidenceEntity"
+                  [SourceRunId]="SelectedEvidenceRunId"
+                  (ForkRequested)="OnInspectorForkRequested()"
+                  (PromoteRequested)="OnInspectorPromoteRequested()">
+                </mj-run-tape-viewer>
+              } @else {
+                <mj-empty-state
+                  Size="compact"
+                  Icon="fa-solid fa-film"
+                  Title="No execution trace linked"
+                  Message="This run does not have a persisted AI Agent Run or AI Prompt Run trace available for Run Tape inspection." />
+              }
+            } @else if (InspectorTab === 'diff') {
+              @if (SelectedEvidenceEntity && SelectedEvidenceRunId) {
+                <mj-replay-diff-timeline
+                  [Provider]="InstrumentationService.Provider"
+                  [SourceEntity]="SelectedEvidenceEntity"
+                  [SourceRunId]="SelectedEvidenceRunId"
+                  (PromoteRequested)="OnInspectorPromoteRequested()">
+                </mj-replay-diff-timeline>
+              } @else {
+                <mj-empty-state
+                  Size="compact"
+                  Icon="fa-solid fa-code-compare"
+                  Title="No trace available for Replay Diff"
+                  Message="Select a completed run with a linked execution trace to compare recorded replay steps." />
+              }
+            } @else if (InspectorTab === 'promote') {
+              @if (SelectedEvidenceEntity && SelectedEvidenceRunId) {
+                <mj-test-promotion-dialog
+                  [Open]="true"
+                  [Provider]="InstrumentationService.Provider"
+                  [SourceEntity]="SelectedEvidenceEntity"
+                  [SourceRunId]="SelectedEvidenceRunId"
+                  [Suites]="PromotionSuiteOptions"
+                  (Cancelled)="SetInspectorTab('details')">
+                </mj-test-promotion-dialog>
+              } @else {
+                <mj-empty-state
+                  Size="compact"
+                  Icon="fa-solid fa-arrow-up-right-from-square"
+                  Title="Cannot promote without trace"
+                  Message="Promotion requires a persisted AI Agent Run or AI Prompt Run trace." />
+              }
+            } @else {
             <!-- Metrics row -->
             <div class="detail-metrics">
               <div class="detail-metric">
                 <span class="dm-label">Score</span>
-                <app-score-indicator [score]="SelectedRun.score" [showBar]="true"></app-score-indicator>
+                @if (SelectedRun.status === 'Running') {
+                  <span class="score-in-progress">In progress</span>
+                } @else if (SelectedRun.score == null) {
+                  <span class="score-unavailable">—</span>
+                } @else {
+                  <app-score-indicator [score]="SelectedRun.score" [showBar]="true"></app-score-indicator>
+                }
               </div>
               <div class="detail-metric">
                 <span class="dm-label">Duration</span>
@@ -237,7 +323,7 @@ interface FilteredStats {
               <app-evaluation-badge
                 [executionStatus]="SelectedRun.status"
                 [originalStatus]="SelectedRun.status"
-                [autoScore]="SelectedRun.score"
+                [autoScore]="SelectedRun.status === 'Running' ? null : SelectedRun.score"
                 [passedChecks]="SelectedRun.passedChecks"
                 [failedChecks]="SelectedRun.failedChecks"
                 [totalChecks]="SelectedRun.totalChecks"
@@ -339,6 +425,7 @@ interface FilteredStats {
                 </div>
               }
             </div>
+            }
           </div>
         </div>
       }
@@ -351,11 +438,14 @@ interface FilteredStats {
        ========================================== */
 
     .runs-container {
-      padding: 24px;
+      padding: 16px;
       height: 100%;
       overflow-y: auto;
       background: var(--mj-bg-surface-card);
       position: relative;
+      box-sizing: border-box;
+      container-type: inline-size;
+      container-name: runs-pane;
     }
 
     /* Page Header */
@@ -441,20 +531,25 @@ interface FilteredStats {
     /* Filter Bar */
     .filter-bar {
       display: flex;
+      flex-wrap: wrap;
       justify-content: space-between;
       align-items: center;
-      gap: 16px;
-      margin-bottom: 20px;
-      padding: 14px 20px;
+      gap: 10px 12px;
+      margin-bottom: 16px;
+      padding: 12px 14px;
       background: var(--mj-bg-surface);
       border-radius: 12px;
       box-shadow: var(--mj-shadow-sm);
+      box-sizing: border-box;
     }
 
     .filter-left {
       display: flex;
+      flex-wrap: wrap;
       align-items: center;
-      gap: 16px;
+      gap: 8px 12px;
+      flex: 1 1 auto;
+      min-width: 0;
     }
 
     .filter-chips {
@@ -466,15 +561,16 @@ interface FilteredStats {
     .chip {
       display: inline-flex;
       align-items: center;
-      gap: 6px;
-      padding: 7px 14px;
+      gap: 5px;
+      padding: 5px 11px;
       background: var(--mj-bg-surface-sunken);
-      border: 2px solid transparent;
+      border: 1px solid transparent;
       border-radius: 20px;
       font-size: 12px;
       font-weight: 600;
       color: var(--mj-text-muted);
       cursor: pointer;
+      white-space: nowrap;
       transition: all 0.2s ease;
     }
 
@@ -517,19 +613,24 @@ interface FilteredStats {
 
     .filter-right {
       display: flex;
+      flex-wrap: wrap;
       align-items: center;
-      gap: 12px;
+      gap: 8px;
+      flex: 1 1 240px;
+      justify-content: flex-end;
+      min-width: 0;
     }
 
     .time-select {
-      padding: 8px 12px;
-      border: 2px solid var(--mj-border-default);
+      padding: 6px 10px;
+      border: 1px solid var(--mj-border-default);
       border-radius: 8px;
-      font-size: 13px;
+      font-size: 12px;
       font-weight: 500;
       color: var(--mj-text-secondary);
       background: var(--mj-bg-surface);
       cursor: pointer;
+      flex-shrink: 0;
     }
 
     .time-select:focus {
@@ -541,11 +642,14 @@ interface FilteredStats {
       display: flex;
       align-items: center;
       gap: 8px;
-      padding: 8px 14px;
+      padding: 6px 10px;
       background: var(--mj-bg-surface-card);
-      border: 2px solid var(--mj-border-default);
+      border: 1px solid var(--mj-border-default);
       border-radius: 8px;
-      min-width: 220px;
+      flex: 1 1 150px;
+      min-width: 0;
+      max-width: 100%;
+      box-sizing: border-box;
       transition: border-color 0.2s ease;
     }
 
@@ -557,14 +661,17 @@ interface FilteredStats {
     .search-box i {
       color: var(--mj-text-disabled);
       font-size: 13px;
+      flex-shrink: 0;
     }
 
     .search-box input {
       flex: 1;
+      min-width: 0;
+      width: 100%;
       border: none;
       background: transparent;
       outline: none;
-      font-size: 13px;
+      font-size: 12px;
       color: var(--mj-text-secondary);
     }
 
@@ -586,12 +693,24 @@ interface FilteredStats {
       background: var(--mj-border-default);
     }
 
-    /* Stats Row */
+    /* Stats Row — always 4x1 or 2x2 (never 3+1 orphan wrap) */
     .stats-row {
       display: grid;
-      grid-template-columns: repeat(4, 1fr);
-      gap: 14px;
-      margin-bottom: 20px;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 12px;
+      margin-bottom: 16px;
+    }
+
+    @container runs-pane (max-width: 720px) {
+      .stats-row {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+      }
+    }
+
+    @container runs-pane (max-width: 340px) {
+      .stats-row {
+        grid-template-columns: minmax(0, 1fr);
+      }
     }
 
     .stat-card {
@@ -644,14 +763,17 @@ interface FilteredStats {
       background: var(--mj-bg-surface);
       border-radius: 12px;
       box-shadow: var(--mj-shadow-sm);
-      overflow: hidden;
+      overflow-x: auto;
+      overflow-y: hidden;
     }
 
     .table-header {
       display: grid;
-      grid-template-columns: 2fr 140px 120px 100px 100px 120px 90px;
-      gap: 12px;
-      padding: 14px 24px;
+      grid-template-columns: minmax(170px, 2fr) minmax(138px, 156px) 136px 76px 88px 96px 76px;
+      gap: 10px;
+      padding: 12px 16px;
+      min-width: 850px;
+      box-sizing: border-box;
       background: var(--mj-bg-surface-card);
       border-bottom: 1px solid var(--mj-border-default);
       font-size: 11px;
@@ -663,9 +785,11 @@ interface FilteredStats {
 
     .table-row {
       display: grid;
-      grid-template-columns: 2fr 140px 120px 100px 100px 120px 90px;
-      gap: 12px;
-      padding: 14px 24px;
+      grid-template-columns: minmax(170px, 2fr) minmax(138px, 156px) 136px 76px 88px 96px 76px;
+      gap: 10px;
+      padding: 12px 16px;
+      min-width: 850px;
+      box-sizing: border-box;
       border-bottom: 1px solid var(--mj-bg-surface-sunken);
       cursor: pointer;
       transition: background 0.15s ease;
@@ -710,7 +834,17 @@ interface FilteredStats {
       align-items: center;
       font-size: 13px;
       color: var(--mj-text-secondary);
+      min-width: 0;
       overflow: hidden;
+    }
+
+    .col-eval,
+    .col-duration,
+    .col-cost,
+    .col-time,
+    .col-score {
+      white-space: nowrap;
+      overflow: visible;
     }
 
     .test-name-link {
@@ -776,6 +910,52 @@ interface FilteredStats {
     }
 
     /* Detail Panel */
+    .score-in-progress {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--mj-status-info-text);
+      background: var(--mj-status-info-bg);
+      padding: 2px 8px;
+      border-radius: 999px;
+    }
+    .score-unavailable {
+      color: var(--mj-text-muted);
+      font-size: 13px;
+    }
+    .detail-inspector-tabs {
+      display: flex;
+      gap: 4px;
+      padding: 8px 16px;
+      border-bottom: 1px solid var(--mj-border-default);
+      background: var(--mj-bg-surface-card);
+      flex-shrink: 0;
+    }
+    .inspector-tab {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 6px 12px;
+      border: 1px solid transparent;
+      border-radius: 6px;
+      background: transparent;
+      color: var(--mj-text-secondary);
+      font-size: 12px;
+      font-weight: 500;
+      cursor: pointer;
+    }
+    .inspector-tab:hover {
+      background: var(--mj-bg-surface-hover);
+      color: var(--mj-text-primary);
+    }
+    .inspector-tab.active {
+      background: var(--mj-bg-surface);
+      color: var(--mj-brand-primary);
+      border-color: var(--mj-border-default);
+      font-weight: 600;
+    }
     .detail-panel {
       position: fixed;
       top: 0;
@@ -1029,13 +1209,41 @@ interface FilteredStats {
       align-self: flex-start;
     }
 
-    /* Responsive */
-    @media (max-width: 1400px) {
-      .stats-row {
-        grid-template-columns: repeat(2, 1fr);
+    /* Container-aware responsive layout for split-pane usage */
+    @container runs-pane (max-width: 829px) {
+      .filter-right {
+        justify-content: flex-start;
+      }
+
+      .table-header,
+      .table-row {
+        grid-template-columns: minmax(150px, 1.8fr) 108px 132px 84px 76px;
+        min-width: 590px;
+        padding: 10px 14px;
+      }
+
+      .col-duration,
+      .col-time {
+        display: none;
       }
     }
 
+    @container runs-pane (max-width: 599px) {
+      .table-header,
+      .table-row {
+        grid-template-columns: minmax(130px, 1.6fr) 130px 84px 74px;
+        min-width: 450px;
+        padding: 10px 12px;
+      }
+
+      .col-eval,
+      .col-duration,
+      .col-time {
+        display: none;
+      }
+    }
+
+    /* Responsive fallback */
     @media (max-width: 1200px) {
       .filter-bar {
         flex-direction: column;
@@ -1043,21 +1251,13 @@ interface FilteredStats {
       }
 
       .filter-left, .filter-right {
-        justify-content: center;
-      }
-
-      .table-header, .table-row {
-        grid-template-columns: 2fr 120px 100px 100px 80px;
-      }
-
-      .col-eval, .col-time {
-        display: none;
+        justify-content: flex-start;
       }
     }
 
     @media (max-width: 768px) {
       .stats-row {
-        grid-template-columns: 1fr;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
       }
 
       .detail-panel {
@@ -1168,7 +1368,44 @@ export class TestingRunsComponent implements OnInit, OnDestroy {
   /** Latest filtered/visible runs, cached for state reporting (agent context). */
   private latestVisibleRuns: TestRunWithFeedbackSummary[] = [];
 
-  EvalPreferences: EvaluationPreferences = { ...DEFAULT_EVALUATION_PREFERENCES, showAuto: true };
+  private readonly evalPrefsService = inject(EvaluationPreferencesService);
+  EvalPreferences: EvaluationPreferences = { ...DEFAULT_EVALUATION_PREFERENCES };
+  public InspectorTab: 'details' | 'tape' | 'diff' | 'promote' = 'details';
+
+  public get SelectedEvidenceEntity(): InspectableRunEntity | null {
+    if (!this.SelectedRun) return null;
+    return ResolveInspectableRunEntity(this.SelectedRun.targetType);
+  }
+
+  public get SelectedEvidenceRunId(): string | null {
+    const id = this.SelectedRun?.targetLogID?.trim();
+    return id && id.length > 0 ? id : null;
+  }
+
+  public PromotionSuiteOptions: PromotionSuiteOption[] = [];
+
+  private async loadPromotionSuiteOptions(): Promise<void> {
+    try {
+      await TestEngineBase.Instance.Config(false);
+      this.PromotionSuiteOptions = (TestEngineBase.Instance.TestSuites ?? []).map((s) => ({ ID: s.ID, Name: s.Name }));
+      this.cdr.markForCheck();
+    } catch {
+      // Non-fatal: suite list remains empty until TestEngineBase initializes
+    }
+  }
+
+  public SetInspectorTab(tab: 'details' | 'tape' | 'diff' | 'promote'): void {
+    this.InspectorTab = tab;
+    this.cdr.markForCheck();
+  }
+
+  public OnInspectorForkRequested(): void {
+    this.SetInspectorTab('diff');
+  }
+
+  public OnInspectorPromoteRequested(): void {
+    this.SetInspectorTab('promote');
+  }
 
   // Observables
   FilteredRuns$!: Observable<TestRunWithFeedbackSummary[]>;
@@ -1205,8 +1442,13 @@ export class TestingRunsComponent implements OnInit, OnDestroy {
     this.applyInitialState();
     this.updateServiceDateRange();
     this.setupObservables();
+    void this.loadPromotionSuiteOptions();
     this.subscribeToAgentFilterIntents();
     this.subscribeToAgentSelectionIntents();
+    this.evalPrefsService.preferences$.pipe(takeUntil(this.destroy$)).subscribe((prefs) => {
+      this.EvalPreferences = prefs;
+      this.cdr.markForCheck();
+    });
   }
 
   /**
@@ -1331,6 +1573,9 @@ export class TestingRunsComponent implements OnInit, OnDestroy {
   }
 
   SelectRun(run: TestRunWithFeedbackSummary): void {
+    if (!UUIDsEqual(this.SelectedRun?.id, run.id)) {
+      this.InspectorTab = 'details';
+    }
     this.SelectedRun = run;
     this.resetFeedbackForm();
     this.emitStateChange();

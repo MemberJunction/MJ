@@ -5,6 +5,48 @@ import { RunTemplateExtractionPipeline } from "./template-extraction";
 import type { MergedTemplateParameter } from "./template-extraction";
 import { SQLServerDataProvider } from "@memberjunction/sqlserver-dataprovider";
 
+const ENTITY_BOUND_PARAM_TYPES = new Set<MJTemplateParamEntity['Type']>(['Entity', 'Record']);
+
+/**
+ * Applies an extracted template parameter's properties onto an existing
+ * `MJ: Template Params` row while preserving explicit entity bindings
+ * (`Type === 'Entity'` or `'Record'`) that AST extraction cannot infer.
+ *
+ * For example, `{% for f in QueryFields %}` is parsed as `'Array'`, but an
+ * EntityDocument template declares `QueryFields` as `Type = 'Entity'` with
+ * `EntityID` and `LinkedParameterField`. Re-extracting on template save must
+ * not downgrade its `Type` or overwrite its curated `Description`.
+ *
+ * @returns `true` if any field on `existingParam` was modified and needs saving.
+ */
+export function ApplyExtractedTemplateParamUpdates(
+    existingParam: Pick<MJTemplateParamEntity, 'Type' | 'IsRequired' | 'DefaultValue' | 'Description'>,
+    extractedParam: MergedTemplateParameter
+): boolean {
+    const preserveEntityBinding = ENTITY_BOUND_PARAM_TYPES.has(existingParam.Type);
+    let hasChanges = false;
+
+    if (!preserveEntityBinding && existingParam.Type !== extractedParam.type) {
+        existingParam.Type = extractedParam.type;
+        hasChanges = true;
+    }
+    if (existingParam.IsRequired !== extractedParam.isRequired) {
+        existingParam.IsRequired = extractedParam.isRequired;
+        hasChanges = true;
+    }
+    if (existingParam.DefaultValue !== extractedParam.defaultValue) {
+        existingParam.DefaultValue = extractedParam.defaultValue;
+        hasChanges = true;
+    }
+    const hasExistingDescription = Boolean(existingParam.Description && existingParam.Description.trim().length > 0);
+    if ((!preserveEntityBinding || !hasExistingDescription) && existingParam.Description !== extractedParam.description) {
+        existingParam.Description = extractedParam.description;
+        hasChanges = true;
+    }
+
+    return hasChanges;
+}
+
 @RegisterClass(BaseEntity, 'MJ: Template Contents')
 export class MJTemplateContentEntityServer extends MJTemplateContentEntity {
     override async Save(options?: EntitySaveOptions): Promise<boolean> {
@@ -164,32 +206,11 @@ export class MJTemplateContentEntityServer extends MJTemplateContentEntity {
                 promises.push(newParam.Save());
             }
 
-            // Update existing parameters if properties changed
+            // Update existing parameters if properties changed (preserving Entity/Record bindings)
             for (const existingParam of paramsToUpdate) {
                 const extractedParam = extractedParams.find(p => p.name.toLowerCase() === existingParam.Name.toLowerCase());
-                if (extractedParam) {
-                    let hasChanges = false;
-
-                    if (existingParam.Type !== extractedParam.type) {
-                        existingParam.Type = extractedParam.type;
-                        hasChanges = true;
-                    }
-                    if (existingParam.IsRequired !== extractedParam.isRequired) {
-                        existingParam.IsRequired = extractedParam.isRequired;
-                        hasChanges = true;
-                    }
-                    if (existingParam.DefaultValue !== extractedParam.defaultValue) {
-                        existingParam.DefaultValue = extractedParam.defaultValue;
-                        hasChanges = true;
-                    }
-                    if (existingParam.Description !== extractedParam.description) {
-                        existingParam.Description = extractedParam.description;
-                        hasChanges = true;
-                    }
-
-                    if (hasChanges) {
-                        promises.push(existingParam.Save());
-                    }
+                if (extractedParam && ApplyExtractedTemplateParamUpdates(existingParam, extractedParam)) {
+                    promises.push(existingParam.Save());
                 }
             }
 

@@ -1,9 +1,9 @@
-import { Injectable, Provider } from '@angular/core';
+import { Injectable, OnDestroy, Provider } from '@angular/core';
 import { RegisterClass } from '@memberjunction/global';
 import { MJAuthBase } from '../mjexplorer-auth-base.service';
 import { AuthService, IdToken, User, AuthGuard, AuthConfigService, Auth0ClientService, Auth0ClientFactory, AuthClientConfig } from '@auth0/auth0-angular';
-import { Observable, of, firstValueFrom } from 'rxjs';
-import { take, filter } from 'rxjs/operators';
+import { Observable, ReplaySubject, of, firstValueFrom } from 'rxjs';
+import { take, filter, takeUntil } from 'rxjs/operators';
 import { AngularAuthProviderConfig } from '../IAuthProvider';
 import {
   StandardUserInfo,
@@ -23,7 +23,7 @@ import {
   providedIn: 'root'
 })
 @RegisterClass(MJAuthBase, 'auth0')
-export class MJAuth0Provider extends MJAuthBase {
+export class MJAuth0Provider extends MJAuthBase implements OnDestroy {
   static readonly PROVIDER_TYPE = 'auth0';
   /**
    * Maximum time (in seconds) to wait for a silent token refresh before failing over
@@ -32,7 +32,11 @@ export class MJAuth0Provider extends MJAuthBase {
   static readonly SILENT_REFRESH_TIMEOUT_SECONDS = 5;
   readonly type = MJAuth0Provider.PROVIDER_TYPE;
   private _initialized = false;
+  private _initPromise: Promise<void> | null = null;
+  private _refreshPromise: Promise<TokenRefreshResult> | null = null;
   private _staleSessionEvicted = false;
+  private _isDestroyed = false;
+  private readonly _destroying$ = new ReplaySubject<void>(1);
 
   /**
    * Factory function to provide Angular dependencies required by Auth0
@@ -111,34 +115,60 @@ export class MJAuth0Provider extends MJAuthBase {
   // ============================================================================
 
   async initialize(): Promise<void> {
-    if (this._initialized) {
+    if (this._initialized || this._isDestroyed) {
       return;
     }
+    if (this._initPromise) {
+      return this._initPromise;
+    }
 
-    // CRITICAL: Wait for Auth0 SDK to process any redirect callback
-    // The SDK handles this internally and updates isLoading$ when done
+    const initPromise = this._performInitialization().catch((err) => {
+      if (this._initPromise === initPromise) {
+        this._initPromise = null;
+      }
+      throw err;
+    });
+    this._initPromise = initPromise;
+    return initPromise;
+  }
+
+  private async _performInitialization(): Promise<void> {
+    // Wait for Auth0 SDK to finish processing any redirect callback
     await firstValueFrom(this.Auth.isLoading$.pipe(
       filter(loading => !loading),
       take(1)
     ));
+    if (this._isDestroyed) {
+      return;
+    }
 
     // Get current authentication state
     let isAuthenticated = await firstValueFrom(this.Auth.isAuthenticated$);
+    if (this._isDestroyed) {
+      return;
+    }
 
-    // If Auth0 reports authenticated from localStorage, verify the cached ID token
-    // is not already expired before exposing an authenticated state to the shell.
+    // Verify cached ID token is not already expired before exposing an authenticated state
     if (isAuthenticated) {
       const claims = await firstValueFrom(this.Auth.idTokenClaims$);
+      if (this._isDestroyed) {
+        return;
+      }
       if (!claims?.__raw || this.isClaimExpired(claims.exp)) {
         const refreshResult = await this.refreshTokenInternal();
+        if (this._isDestroyed) {
+          return;
+        }
         isAuthenticated = refreshResult.success;
       }
     }
 
-    // CRITICAL: Get current user BEFORE setting up subscriptions
-    // This ensures userInfo$ has a value before app.component.ts subscribes
+    // Populate user info before setting up reactive subscriptions
     if (isAuthenticated) {
       const user = await firstValueFrom(this.Auth.user$);
+      if (this._isDestroyed) {
+        return;
+      }
       if (user) {
         const userInfo = this.mapAuth0UserToStandard(user);
         this.updateUserInfo(userInfo);
@@ -146,33 +176,37 @@ export class MJAuth0Provider extends MJAuthBase {
     }
 
     // Subscribe to authentication state and user info for future changes
-    this.Auth.isAuthenticated$.subscribe((loggedIn) => {
-      if (this._staleSessionEvicted && loggedIn) {
-        this.updateAuthState(false);
-        return;
-      }
-      this.updateAuthState(loggedIn);
-    });
+    this.Auth.isAuthenticated$
+      .pipe(takeUntil(this._destroying$))
+      .subscribe((loggedIn) => {
+        if (this._staleSessionEvicted && loggedIn) {
+          this.updateAuthState(false);
+          return;
+        }
+        this.updateAuthState(loggedIn);
+      });
 
-    this.Auth.user$.subscribe((user) => {
-      if (this._staleSessionEvicted) {
-        this.updateUserInfo(null);
-        return;
-      }
-      if (user) {
-        const userInfo = this.mapAuth0UserToStandard(user);
-        this.updateUserInfo(userInfo);
-      } else {
-        this.updateUserInfo(null);
-      }
-    });
+    this.Auth.user$
+      .pipe(takeUntil(this._destroying$))
+      .subscribe((user) => {
+        if (this._staleSessionEvicted) {
+          this.updateUserInfo(null);
+          return;
+        }
+        if (user) {
+          const userInfo = this.mapAuth0UserToStandard(user);
+          this.updateUserInfo(userInfo);
+        } else {
+          this.updateUserInfo(null);
+        }
+      });
 
     this._initialized = true;
   }
 
   protected async loginInternal(options?: Record<string, unknown>): Promise<void> {
-    this._staleSessionEvicted = false;
     await this.ensureInitialized();
+    this._staleSessionEvicted = false;
     this.Auth.loginWithRedirect(options);
   }
 
@@ -276,10 +310,24 @@ export class MJAuth0Provider extends MJAuthBase {
    * With useRefreshTokens: true and offline_access scope, this will use refresh tokens
    */
   protected async refreshTokenInternal(): Promise<TokenRefreshResult> {
+    if (this._refreshPromise) {
+      return this._refreshPromise;
+    }
+
+    const refreshPromise = this._performRefreshToken().finally(() => {
+      if (this._refreshPromise === refreshPromise) {
+        this._refreshPromise = null;
+      }
+    });
+    this._refreshPromise = refreshPromise;
+    return refreshPromise;
+  }
+
+  private async _performRefreshToken(): Promise<TokenRefreshResult> {
     try {
       console.log('[Auth0] Attempting to refresh token...');
 
-      // Force token refresh by bypassing cache, bounded by SILENT_REFRESH_TIMEOUT_SECONDS
+      // Force token refresh from server, bounded by SILENT_REFRESH_TIMEOUT_SECONDS
       await firstValueFrom(this.Auth.getAccessTokenSilently({
         cacheMode: 'off',
         timeoutInSeconds: MJAuth0Provider.SILENT_REFRESH_TIMEOUT_SECONDS
@@ -503,5 +551,16 @@ export class MJAuth0Provider extends MJAuthBase {
   override validateConfig(_config: Record<string, unknown>): boolean {
     // Auth0 configuration is handled by Angular module providers
     return true;
+  }
+
+  ngOnDestroy(): void {
+    if (this._isDestroyed) {
+      return;
+    }
+    this._isDestroyed = true;
+    this._destroying$.next();
+    this._destroying$.complete();
+    this._initPromise = null;
+    this._refreshPromise = null;
   }
 }

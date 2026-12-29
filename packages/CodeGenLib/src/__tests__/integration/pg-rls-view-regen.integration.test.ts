@@ -973,6 +973,61 @@ describeIfPG('PostgreSQL RLS view regeneration & live integrity — integration'
         }
     });
 
+    describe('policy digests and the session search_path', () => {
+        const selfRefKey = `${SCHEMA}.selfrefitem`;
+
+        async function applySelfRefPolicies(): Promise<void> {
+            const plan = GenerateEntityRLSEnforcementPlan(
+                new PostgreSQLRLSEnforcementDriver(),
+                selfRefEntity,
+                selfRefEntity.Permissions,
+                new Map([[SELFREF_FILTER_ID, selfRefFilter]]),
+                BuildRLSFilterCatalogFromMetadata([testEntity, selfRefEntity]),
+                { Mode: 'off', EntityOverrides: { [selfRefEntity.Name]: 'on' } },
+                undefined,
+                [testEntity, selfRefEntity]
+            );
+            await client.query(plan.EnforcementDDL);
+        }
+
+        async function readSelfRefViolations(): Promise<readonly string[]> {
+            const state = await PostgreSQLDataProvider.IntrospectLiveRLSEnforcementStateWithRunner(
+                async <T extends Record<string, unknown>>(sql: string): Promise<T[]> => (await client.query(sql)).rows as T[]
+            );
+            return (state.IntegrityViolationsByTable?.get(selfRefKey) ?? []).filter((v) => v.includes('digest'));
+        }
+
+        async function currentSearchPath(): Promise<string> {
+            return (await client.query<{ search_path: string }>('SHOW search_path')).rows[0].search_path;
+        }
+
+        it('accepts policies that were stamped while the policy schema was in search_path', async () => {
+            try {
+                await client.query(`SET search_path TO ${SCHEMA}, public`);
+                await applySelfRefPolicies();
+                expect(await currentSearchPath()).toBe(`${SCHEMA}, public`);
+                await client.query('RESET search_path');
+
+                expect(await readSelfRefViolations()).toEqual([]);
+            } finally {
+                await client.query('RESET search_path');
+                await applySelfRefPolicies();
+            }
+        });
+
+        it('accepts policies that are read while the policy schema is in search_path, and keeps that search_path', async () => {
+            try {
+                await client.query('BEGIN');
+                await client.query(`SET LOCAL search_path TO ${SCHEMA}, public`);
+
+                expect(await readSelfRefViolations()).toEqual([]);
+                expect(await currentSearchPath()).toBe(`${SCHEMA}, public`);
+            } finally {
+                await client.query('ROLLBACK');
+            }
+        });
+    });
+
     it('matches exact "| PassThrough (" policy segments and literal "_Unfiltered" view suffixes during DO $vw_regen$ and ExecuteWithFallback', async () => {
         const markerSchema = '_mj_rls_marker_test';
         const provider = new PostgreSQLCodeGenProvider();

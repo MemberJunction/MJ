@@ -1,0 +1,20 @@
+<mj-dialog Title="Publish to MJ Page" [Visible]="true" [Width]="560" (Close)="!Busy && Closed.emit()">
+  <p><strong>{{ Source.Name }}</strong> · {{ Source.Type }} · Version {{ Source.VersionNumber }}</p>
+  @if (Result) {
+    <mj-artifact-page-links [Result]="Result" />
+  } @else {
+    <mj-artifact-page-options [Provider]="ProviderToUse" [User]="User" [Draft]="Draft"
+      [SupportsSources]="!Media && Source.Type !== 'Image'" [ContainsRestrictedData]="ContainsRestrictedData" [Media]="Media" [Busy]="Busy" />
+    @if (ErrorMessage) { <mj-alert Variant="error">{{ ErrorMessage }}</mj-alert> }
+  }
+  <mj-dialog-actions>
+    @if (Result) {
+      <button mjButton type="button" variant="primary" (click)="Closed.emit()">Done</button>
+    } @else {
+      <button mjButton type="button" variant="primary" [disabled]="Checking || Busy || !Draft.Valid" (click)="Publish()">
+        {{ Busy ? 'Publishing…' : 'Publish to MJ Page' }}
+      </button>
+      <button mjButton type="button" variant="secondary" [disabled]="Busy" (click)="Closed.emit()">Cancel</button>
+    }
+  </mj-dialog-actions>
+</mj-dialog>

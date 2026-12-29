@@ -40,6 +40,7 @@ import {
         replacesSectionKeys: ['runtimeLimitsExecutionSettings'],
         inclusion: 'Primary',
         count: false,
+        detailEligible: false,
     },
 })
 @Component({

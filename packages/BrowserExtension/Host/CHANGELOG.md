@@ -1,5 +1,113 @@
 # @memberjunction/browser-extension-host
 
+## 6.3.0-edge.7
+
+### Minor Changes
+
+- 66f3be5: Extract Section 3 client-side and realtime channel instruction strings into declarative `metadata/templates/` records (`Browser Extension - Side Panel Active/Suppressed Instructions`, `Realtime Channel - Local Browser Instructions`, `Realtime Channel - Interactive Components Instructions`, and `Realtime Channel - Identity Verification Instructions`) with optional server-template override hooks and byte-for-byte Vitest parity tests against the built-in fallbacks.
+
+### Patch Changes
+
+- d892bfc: Add full v1 opt-in OS desktop control (ADR-6): extract platform-agnostic 5-tier `SupportPermissionLadder`, MDM `ControlPolicyCascade`, time-boxed `ControlLeaseManager`, browser + OS `SensitiveTargetGuard`, and redacted audit sanitization into L0 `@memberjunction/ai-control-security-core`; refactor `@memberjunction/browser-extension-core` and `@memberjunction/browser-extension-host` to delegate to it; implement DI-backed macOS/Windows/Linux native OS input and accessibility helpers, `DesktopControlHostManager`, frozen `window.mjDesktopBridge.Control` IPC surface, explicit time-boxed opt-in modal, full-monitor click-through safety border overlay, floating Pause/Stop HUD, global `CommandOrControl+Alt+Escape` kill-switch, human mouse-takeover auto-pause, and redacted audit logging with offline buffer in `@memberjunction/desktop-app`; and add optional `IDesktopControlBackend` / `DesktopControlBrowserAdapter` integration in `@memberjunction/computer-use`.
+- 8e9e19c: Fix two MV3 content-script bugs and simplify the Side Panel default UX for end users:
+  - Add a per-brand idempotency guard (`window.__MJ_EXT_CONTENT_SCRIPT_LOADED__`) so injecting `content-script.js` via both `manifest.json` `content_scripts` and `chrome.scripting.executeScript` never attaches duplicate `chrome.runtime.onMessage` listeners (which caused `MJ_CS_CLICK_ELEMENT` to fire twice and undo toggle switches).
+  - Filter password/OTP detection in `isCurrentPageAuthOrMfa()` through `isElementRenderedVisible()` so hidden inputs (e.g. inside inactive `display: none` tabs) do not trigger `auth_screen_paused` across unrelated sections of a page.
+  - Open the Side Panel directly on the Agent chat/voice tab, replace technical jargon (`Exposure: DOM State`, `Mode 1/2/3`, `Grounded Elements`, `Extracted Page Signals`) with plain-English labels (`Read this page`, `Paused`, `This Page`, `Quick Help`, `Viewing: ...`), and tuck developer backend/element-count controls under a collapsed `Advanced (Developers)` section while preserving all existing DOM IDs and bindings.
+
+- Updated dependencies [ca889af]
+- Updated dependencies [26782a4]
+- Updated dependencies [567e89a]
+- Updated dependencies [a9792ef]
+- Updated dependencies [08ca097]
+- Updated dependencies [1670552]
+- Updated dependencies [602d647]
+- Updated dependencies [64cfd03]
+- Updated dependencies [4d21f51]
+- Updated dependencies [e6e8007]
+- Updated dependencies [fa8f4e4]
+- Updated dependencies [22fe5de]
+- Updated dependencies [d0bb415]
+- Updated dependencies [5e2c67a]
+- Updated dependencies [820e9c0]
+- Updated dependencies [ab2d896]
+- Updated dependencies [1e799b1]
+- Updated dependencies [80eec02]
+- Updated dependencies [735d927]
+- Updated dependencies [931edf2]
+- Updated dependencies [b9e6492]
+- Updated dependencies [8edf32e]
+- Updated dependencies [f7ef7ab]
+- Updated dependencies [f598ef7]
+- Updated dependencies [99824b9]
+- Updated dependencies [d892bfc]
+- Updated dependencies [186da38]
+- Updated dependencies [1056b62]
+- Updated dependencies [6856ece]
+- Updated dependencies [e75317f]
+- Updated dependencies [44f9588]
+- Updated dependencies [6365e92]
+- Updated dependencies [c4d4cf1]
+- Updated dependencies [fd477ef]
+- Updated dependencies [93c5def]
+- Updated dependencies [cefd3c7]
+- Updated dependencies [7a6fce5]
+- Updated dependencies [7416ce8]
+- Updated dependencies [66f3be5]
+- Updated dependencies [19cfc3a]
+- Updated dependencies [9289779]
+- Updated dependencies [c514159]
+- Updated dependencies [5fdec2c]
+- Updated dependencies [2bbabad]
+- Updated dependencies [15b8d88]
+- Updated dependencies [f690c3d]
+- Updated dependencies [6483f0b]
+- Updated dependencies [bdedecb]
+- Updated dependencies [0d93e87]
+- Updated dependencies [f1a0831]
+- Updated dependencies [e87e567]
+- Updated dependencies
+- Updated dependencies [8b60706]
+- Updated dependencies [3c97651]
+- Updated dependencies [a8a7f80]
+- Updated dependencies [a6f9b2d]
+- Updated dependencies [0f27f10]
+- Updated dependencies [26d8f46]
+- Updated dependencies [d25b154]
+- Updated dependencies [f64e92d]
+- Updated dependencies [5b7ece6]
+- Updated dependencies [e2c3f43]
+- Updated dependencies [22ac2f9]
+- Updated dependencies [dc2c3ae]
+- Updated dependencies [40b434c]
+- Updated dependencies [f122ec3]
+- Updated dependencies [65c2745]
+- Updated dependencies [4c12d95]
+- Updated dependencies [8dfd21b]
+- Updated dependencies [d760c66]
+  - @memberjunction/core@6.3.0-edge.7
+  - @memberjunction/core-entities@6.3.0-edge.7
+  - @memberjunction/ng-ui-components@6.3.0-edge.7
+  - @memberjunction/ai-core-plus@6.3.0-edge.7
+  - @memberjunction/ai-engine-base@6.3.0-edge.7
+  - @memberjunction/ng-conversations@6.3.0-edge.7
+  - @memberjunction/ai-control-security-core@6.3.0-edge.7
+  - @memberjunction/computer-use@6.3.0-edge.7
+  - @memberjunction/browser-extension-core@6.3.0-edge.7
+  - @memberjunction/global@6.3.0-edge.7
+  - @memberjunction/ng-notifications@6.3.0-edge.7
+  - @memberjunction/ai-realtime-client@6.3.0-edge.7
+  - @memberjunction/realtime-runtime@6.3.0-edge.7
+  - @memberjunction/ng-artifacts@6.3.0-edge.7
+  - @memberjunction/graphql-dataprovider@6.3.0-edge.7
+  - @memberjunction/ng-shared-generic@6.3.0-edge.7
+  - @memberjunction/ai-agent-client@6.3.0-edge.7
+  - @memberjunction/ai-vectors-memory@6.3.0-edge.7
+  - @memberjunction/ng-base-types@6.3.0-edge.7
+  - @memberjunction/ng-browser-extension@6.3.0-edge.7
+  - @memberjunction/conversations-runtime@6.3.0-edge.7
+  - @memberjunction/ng-agent-client@6.3.0-edge.7
+  - @memberjunction/theme-engine@6.3.0-edge.7
+
 ## 6.3.0-edge.6
 
 ### Minor Changes

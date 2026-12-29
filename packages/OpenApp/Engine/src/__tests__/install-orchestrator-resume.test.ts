@@ -70,9 +70,10 @@ vi.mock('../install/history-recorder.js', async (importOriginal) => {
     const { MockHistoryRecorder } = await import('./helpers/history-recorder-mock.js');
     return MockHistoryRecorder(await importOriginal());
 });
+const runViewMock = vi.hoisted(() => vi.fn(async (_p: { EntityName: string; ExtraFilter?: string }) => ({ Success: true, Results: [] as unknown[] })));
 vi.mock('@memberjunction/core', () => ({
     Metadata: class { async CreateTransactionGroup() { return { Submit: async () => true }; } },
-    RunView: class {},
+    RunView: class { async RunView(params: { EntityName: string; ExtraFilter?: string }) { return runViewMock(params); } },
     BaseEntity: class {},
     DatabaseProviderBase: class {},
 }));
@@ -80,7 +81,7 @@ vi.mock('@memberjunction/core', () => ({
 import { InstallApp, UpgradeApp, RemoveApp, EnableApp, DisableApp } from '../install/install-orchestrator.js';
 import type { OrchestratorContext } from '../install/install-orchestrator.js';
 import { FetchManifestFromGitHub, DownloadMigrations, GetLatestVersion, DescribeUnresolvedVersion, ListGitHubReleases, ListGitHubTags, ValidateGitHubTag } from '../github/github-client.js';
-import { CreateAppSchema, SchemaExists } from '../install/schema-manager.js';
+import { CreateAppSchema, DropAppSchema, SchemaExists } from '../install/schema-manager.js';
 import { RunAppMigrations } from '../install/migration-runner.js';
 import { AddAppPackages, RunPackageInstallAsync, BumpPrefixedDependencies, RemoveAppPackages } from '../install/package-manager.js';
 import { AddServerDynamicPackages, AddClientDynamicPackages, ToggleServerDynamicPackages, AddEntityPackageMapping, RemoveServerDynamicPackages } from '../install/config-manager.js';
@@ -123,7 +124,9 @@ function serveManifests(byRepoUrl: Record<string, string>): void {
 
 const context = {
     ContextUser: {},
-    DatabaseProvider: { Dialect: { PlatformKey: 'sqlserver', CanonicalSchemaName: (s: string) => s } },
+    DatabaseProvider: { Dialect: { PlatformKey: 'sqlserver', CanonicalSchemaName: (s: string) => s },
+        ExecuteSQL: async () => [], BeginTransaction: async () => undefined, CommitTransaction: async () => undefined,
+        RollbackTransaction: async () => undefined, CreateTransactionGroup: async () => ({ Submit: async () => true }) },
     DatabaseConfig: {},
     GitHubOptions: {},
     RepoRoot: '/tmp/test-repo',
@@ -505,5 +508,233 @@ describe('Cross-operation checkpoint contamination — a checkpoint left by one 
         // (e.g. a later schema-drop failure) to be wrongly trusted by a subsequent upgrade to 1.2.
         expect(stepCalls[0]?.[2]).toBeNull();
         expect(stepCalls.some(c => c[2] === 'DbCleanupDone')).toBe(true);
+    });
+});
+
+describe('TLA+ state-machine safety regressions (Install / Upgrade / Remove)', () => {
+    beforeEach(() => {
+        vi.clearAllMocks();
+        baseHappyPathStubs();
+    });
+
+    it('InstallApp: does not advance checkpoint to ConfigUpdated/AngularExcludesUpdated when npm install fails, so resume retries packages instead of finalizing Active with unresolved deps', async () => {
+        const manifestWithPkg = JSON.stringify({
+            manifestVersion: 1,
+            name: 'app-x',
+            displayName: 'app-x',
+            description: 'app-x test app description',
+            version: '1.0.0',
+            publisher: { name: 'Test' },
+            repository: 'https://github.com/test/app-x',
+            mjVersionRange: '>=5.0.0 <6.0.0',
+            schema: { name: 'test_app_x' },
+            packages: { server: [{ name: '@test/app-x-server', role: 'bootstrap', startupExport: 'Load' }] },
+        });
+        serveManifests({ 'https://github.com/test/app-x': manifestWithPkg });
+
+        const row: Record<string, unknown> = {
+            ID: 'app-x-id', Name: 'app-x', Version: '1.0.0', Status: 'Installing',
+            LastCompletedStep: 'RecordCreated', SchemaName: 'test_app_x',
+        };
+        vi.mocked(FindInstalledApp).mockImplementation(async () => ({ ...row }) as never);
+        vi.mocked(SetAppStatus).mockImplementation(async (_u, _id, status) => { row.Status = status; });
+        vi.mocked(SetAppStep).mockImplementation(async (_u, _id, step) => { row.LastCompletedStep = step; });
+        vi.mocked(UpdateAppRecord).mockImplementation(async (_u, _id, updates) => { Object.assign(row, updates); });
+
+        // First attempt: package.json updated, npm install fails (soft warning), then crash before Finalize
+        vi.mocked(RunPackageInstallAsync).mockResolvedValueOnce({ Success: false, ErrorMessage: 'E401 unauthorized' } as never);
+        vi.mocked(SetAppStatus).mockImplementationOnce(async () => {
+            throw new Error('process killed before finalize');
+        });
+
+        await InstallApp({ Source: 'https://github.com/test/app-x' }, context);
+        // Simulate hard crash (Status stays 'Installing', never reached Finalized)
+        row.Status = 'Installing';
+        expect(row.LastCompletedStep).toBe('RecordCreated');
+
+        // Second attempt resumes: npm install still fails -> must NOT skip packages or finalize Active
+        vi.mocked(RunPackageInstallAsync).mockResolvedValueOnce({ Success: false, ErrorMessage: 'E401 unauthorized' } as never);
+        const resumed = await InstallApp({ Source: 'https://github.com/test/app-x' }, context);
+
+        expect(resumed.Success).toBe(true);
+        expect(vi.mocked(RunPackageInstallAsync)).toHaveBeenCalledTimes(2);
+        expect(row.Status).toBe('Disabled');
+        expect(vi.mocked(ToggleServerDynamicPackages)).toHaveBeenCalledWith(expect.anything(), 'app-x', false, undefined);
+    });
+
+    it('UpgradeApp: post-RecordUpdated hook/dependency failure is recoverable via retry without --reapply (does not return AlreadyAtTarget false-success while Status is Error)', async () => {
+        const v2WithDeps = JSON.stringify({
+            manifestVersion: 1,
+            name: 'app-x',
+            displayName: 'app-x',
+            description: 'app-x test app description',
+            version: '2.0.0',
+            publisher: { name: 'Test' },
+            repository: 'https://github.com/test/app-x',
+            mjVersionRange: '>=5.0.0 <6.0.0',
+            schema: { name: 'test_app_x' },
+            packages: {},
+            dependencies: { 'dep-a': '^1.0.0' },
+        });
+        serveManifests({ 'https://github.com/test/app-x': v2WithDeps });
+        vi.mocked(ListInstalledApps).mockResolvedValue([
+            { ID: 'dep-a-id', Name: 'dep-a', Version: '1.0.0', Status: 'Active', RepositoryURL: 'https://github.com/test/dep-a', ManifestJSON: manifestJSON('dep-a') } as never,
+        ]);
+
+        const row = trackRow({
+            ID: 'app-x-id', Name: 'app-x', Version: '1.0.0', Status: 'Active',
+            LastCompletedStep: null, LastCompletedStepTargetVersion: null,
+            RepositoryURL: 'https://github.com/test/app-x', SchemaName: 'test_app_x',
+            ManifestJSON: manifestJSON('app-x', '1.0.0'),
+        });
+        vi.mocked(SetAppStep).mockImplementation(async (_u, _id, step, _p, targetVersion) => {
+            row.LastCompletedStep = step;
+            row.LastCompletedStepTargetVersion = step ? (targetVersion ?? null) : null;
+        });
+
+        // First attempt: ReplaceAppDependenciesAtomically throws after RecordUpdated
+        vi.mocked(ReplaceAppDependenciesAtomically).mockRejectedValueOnce(new Error('deadlock writing dependencies'));
+        const attempt1 = await UpgradeApp({ AppName: 'app-x' }, context);
+        expect(attempt1.Success).toBe(false);
+        expect(row.Status).toBe('Error');
+
+        // Retry WITHOUT Reapply: must NOT return AlreadyAtTarget false-success while Status is Error
+        vi.mocked(ReplaceAppDependenciesAtomically).mockResolvedValueOnce(true);
+        const attempt2 = await UpgradeApp({ AppName: 'app-x' }, context);
+        expect(attempt2.Success).toBe(true);
+        expect(vi.mocked(ReplaceAppDependenciesAtomically)).toHaveBeenCalledTimes(2);
+        expect(row.Status).toBe('Active');
+        expect(row.Version).toBe('2.0.0');
+        expect(row.LastCompletedStep).toBeNull();
+    });
+
+    it('UpgradeApp: pre-mutation throw (GetLatestVersion) does not overwrite healthy Active app Status with Error', async () => {
+        const row = trackRow({
+            ID: 'app-x-id', Name: 'app-x', Version: '1.0.0', Status: 'Active',
+            RepositoryURL: 'https://github.com/test/app-x', SchemaName: 'test_app_x',
+            ManifestJSON: manifestJSON('app-x', '1.0.0'),
+        });
+        vi.mocked(GetLatestVersion).mockRejectedValueOnce(new Error('GitHub API rate limit exceeded (403)'));
+
+        const result = await UpgradeApp({ AppName: 'app-x' }, context);
+
+        expect(result.Success).toBe(false);
+        expect(row.Status).toBe('Active');
+        expect(vi.mocked(SetAppStatus)).not.toHaveBeenCalledWith(expect.anything(), 'app-x-id', 'Error');
+    });
+
+    it('RemoveApp: pre-mutation throw (FindDependentApps) does not overwrite healthy Active app Status with Error', async () => {
+        const row = trackRow({
+            ID: 'app-x-id', Name: 'app-x', Version: '1.0.0', Status: 'Active',
+            RepositoryURL: 'https://github.com/test/app-x', SchemaName: 'test_app_x',
+            ManifestJSON: manifestJSON('app-x', '1.0.0'),
+        });
+        vi.mocked(FindDependentApps).mockRejectedValueOnce(new Error('transient DB connection reset'));
+
+        const result = await RemoveApp({ AppName: 'app-x' }, context);
+
+        expect(result.Success).toBe(false);
+        expect(row.Status).toBe('Active');
+        expect(vi.mocked(SetAppStatus)).not.toHaveBeenCalledWith(expect.anything(), 'app-x-id', 'Error');
+    });
+
+    it('UpgradeApp and RemoveApp refuse Status=Removed without mutating the row', async () => {
+        vi.mocked(FindInstalledApp).mockResolvedValue({
+            ID: 'app-x-id', Name: 'app-x', Version: '1.0.0', Status: 'Removed',
+            RepositoryURL: 'https://github.com/test/app-x', SchemaName: 'test_app_x',
+            ManifestJSON: manifestJSON('app-x', '1.0.0'),
+        } as never);
+
+        const upgradeRes = await UpgradeApp({ AppName: 'app-x' }, context);
+        expect(upgradeRes.Success).toBe(false);
+        expect(upgradeRes.ErrorMessage).toContain('Removed');
+        expect(vi.mocked(GetLatestVersion)).not.toHaveBeenCalled();
+        expect(vi.mocked(SetAppStatus)).not.toHaveBeenCalled();
+
+        const removeRes = await RemoveApp({ AppName: 'app-x' }, context);
+        expect(removeRes.Success).toBe(false);
+        expect(removeRes.ErrorMessage).toContain('Removed');
+        expect(vi.mocked(SetAppStatus)).not.toHaveBeenCalled();
+    });
+
+    it('UpgradeApp: names the command that repeats the dependency step when the dependency records could not be written', async () => {
+        const v2WithDeps = JSON.stringify({ ...JSON.parse(manifestJSON('app-x', '2.0.0')), dependencies: { 'dep-a': '^1.0.0' } });
+        serveManifests({ 'https://github.com/test/app-x': v2WithDeps });
+        vi.mocked(ListInstalledApps).mockResolvedValue([
+            { ID: 'dep-a-id', Name: 'dep-a', Version: '1.0.0', Status: 'Active', RepositoryURL: 'https://github.com/test/dep-a', ManifestJSON: manifestJSON('dep-a') } as never,
+        ]);
+        trackRow({
+            ID: 'app-x-id', Name: 'app-x', Version: '1.0.0', Status: 'Active', LastCompletedStep: null, LastCompletedStepTargetVersion: null,
+            RepositoryURL: 'https://github.com/test/app-x', SchemaName: 'test_app_x', ManifestJSON: manifestJSON('app-x', '1.0.0'),
+        });
+        vi.mocked(ReplaceAppDependenciesAtomically).mockResolvedValue(false);
+        const warnings: string[] = [];
+
+        await UpgradeApp({ AppName: 'app-x' }, { ...context, Callbacks: { OnWarn: (_phase, message) => { warnings.push(message); } } });
+
+        expect(warnings.find((w) => w.includes('dependency records'))).toContain("'mj app upgrade app-x --reapply'");
+    });
+});
+
+describe('RemoveApp — apps that share one schema', () => {
+    type SharedRow = { ID: string; Name: string; Status: string; LastCompletedStep: string | null } & Record<string, unknown>;
+    let rows: SharedRow[];
+    const rowOf = (key: string): SharedRow => rows.find((r) => r.ID === key || r.Name === key)!;
+
+    beforeEach(async () => {
+        vi.clearAllMocks();
+        baseHappyPathStubs();
+        vi.mocked(DropAppSchema).mockResolvedValue({ Success: true });
+        rows = ['app-a', 'app-b'].map((name) => ({
+            ID: `${name}-id`, Name: name, Version: '1.0.0', Status: 'Active', LastCompletedStep: null,
+            RepositoryURL: `https://github.com/test/${name}`, SchemaName: 'shared_schema', ManifestJSON: manifestJSON(name),
+        }));
+        vi.mocked(FindInstalledApp).mockImplementation(async (_u, name) => ({ ...rowOf(name) }) as never);
+        vi.mocked(SetAppStatus).mockImplementation(async (_u, id, status) => { rowOf(id).Status = status; });
+        vi.mocked(SetAppStep).mockImplementation(async (_u, id, step) => { rowOf(id).LastCompletedStep = step; });
+        vi.mocked(UpdateAppRecord).mockImplementation(async (_u, id, updates) => { Object.assign(rowOf(id), updates); });
+        // The real share check runs; the query is answered from the rows by the status and step names in its filter.
+        const real = await vi.importActual<typeof import('../install/history-recorder.js')>('../install/history-recorder.js');
+        vi.mocked(CheckSchemaSharedByOtherApps).mockImplementation(real.CheckSchemaSharedByOtherApps);
+        runViewMock.mockImplementation(async ({ EntityName, ExtraFilter = '' }) => {
+            const finishedStep = (r: SharedRow) =>
+                r.Status === 'Removing' && ExtraFilter.includes("'Removing'") && ExtraFilter.includes(`'${r.LastCompletedStep}'`);
+            const matches = (r: SharedRow) => !ExtraFilter.includes(`ID <> '${r.ID}'`) && r.Status !== 'Removed' && !finishedStep(r);
+            return { Success: true, Results: EntityName === 'MJ: Open Apps' ? rows.filter(matches) : [] };
+        });
+    });
+
+    it('drops the schema exactly once when both apps are removed at the same time', async () => {
+        const results = await Promise.all([RemoveApp({ AppName: 'app-a' }, context), RemoveApp({ AppName: 'app-b' }, context)]);
+
+        expect(results.map((r) => r.Success)).toEqual([true, true]);
+        expect(rows.map((r) => r.Status)).toEqual(['Removed', 'Removed']);
+        expect(vi.mocked(DropAppSchema)).toHaveBeenCalledTimes(1);
+    });
+
+    it('keeps the schema when the app removed at the same time keeps its data', async () => {
+        vi.mocked(RunPackageInstallAsync).mockImplementation(async () => {
+            // app-b is removed while app-a, whose data is kept, is between its database cleanup and its last write.
+            if (rowOf('app-b').Status === 'Active') {
+                await RemoveApp({ AppName: 'app-b' }, context);
+            }
+            return { Success: true };
+        });
+
+        await RemoveApp({ AppName: 'app-a', KeepData: true }, context);
+
+        expect(rows.map((r) => r.Status)).toEqual(['Removed', 'Removed']);
+        expect(vi.mocked(DropAppSchema)).not.toHaveBeenCalled();
+    });
+
+    it('drops the data of an app that is already Removed while its schema exists', async () => {
+        rows.forEach((r) => { r.Status = 'Removed'; });
+        vi.mocked(SchemaExists).mockResolvedValue(true);
+
+        const result = await RemoveApp({ AppName: 'app-a' }, context);
+
+        expect(result.Success).toBe(true);
+        expect(vi.mocked(DropAppSchema)).toHaveBeenCalledTimes(1);
+        expect(rowOf('app-a').Status).toBe('Removed');
     });
 });

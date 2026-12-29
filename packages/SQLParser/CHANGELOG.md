@@ -1,5 +1,24 @@
 # @memberjunction/sql-parser
 
+## 6.3.0-edge.7
+
+### Minor Changes
+
+- a6f9b2d: Add PostgreSQL variants for the three Tag stored queries (Entity Records By Tag, Tag Distribution For Entity, Tags For Entity Record) and a source guard that requires each stored query under `metadata/queries/` to have a PostgreSQL variant. The SQLParser shipped-corpus snapshots now include the three new `.pg.sql` files.
+
+### Patch Changes
+
+- 29987c6: Handle four PostgreSQL constructs in `StrictFragmentValidator.ValidateReadOnlyStatement` and report clearer refusal reasons (#7602):
+  - Quote bare `dual`-prefixed identifiers in PostgreSQL table positions so `node-sql-parser` does not read them as Oracle `DUAL`.
+  - Rewrite SQL-standard `SUBSTRING(x FROM ... [FOR ...])` forms to comma arguments so columns and subqueries are still walked.
+  - Parenthesize unparenthesized nested `JOIN ... JOIN ... ON ... ON` clauses and walk `type: 'tables'` FROM groups in `CollectReads`.
+  - Exclude only `AS`-introduced aliases/types (when `AS` is not dot-qualified) and dot-qualified identifier parts from PostgreSQL CTE quoting-ambiguity checks so quoted column aliases (e.g. `AS "A"`) no longer shadow CTE names while ambiguous table references still fail closed.
+  - Prefix strict validator refusal reasons with their refusal kind and include line/column (and unexpected token when reported) on `Unparseable` failures.
+  - Propagate `StrictValidationResult.Reason` in `ClientClauseScreen.safeReadsOf` and `ResolverBase.strictReadOnlyStatementReads` while keeping the nested-write refusal and generic fallback when `Reason` is absent or empty.
+
+- Updated dependencies [3668d44]
+  - @memberjunction/sql-dialect@6.3.0-edge.7
+
 ## 6.3.0-edge.6
 
 ### Patch Changes

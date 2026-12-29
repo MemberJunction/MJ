@@ -105,10 +105,29 @@ export const PALETTES = {
 };
 
 /**
- * Default font stack with system font fallbacks
+ * Default font stack with unquoted system font fallbacks (safe inside XML attributes)
  */
 export const DEFAULT_FONT_STACK =
-    '-apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif';
+    'Inter, -apple-system, BlinkMacSystemFont, Segoe UI, Roboto, Arial, sans-serif';
+
+/**
+ * Returns `#FFFFFF` or `#1A1A1A` based on WCAG relative luminance so text over colored shapes stays readable.
+ */
+export function GetContrastingTextColor(bgColor: string): '#FFFFFF' | '#1A1A1A' {
+    const trimmed = (bgColor || '').trim();
+    const hexMatch = trimmed.match(/^#([0-9a-f]{3}|[0-9a-f]{6})$/i);
+    if (!hexMatch) {
+        return '#1A1A1A';
+    }
+    const raw = hexMatch[1];
+    const full = raw.length === 3 ? raw.split('').map((c) => c + c).join('') : raw;
+    const r = parseInt(full.slice(0, 2), 16) / 255;
+    const g = parseInt(full.slice(2, 4), 16) / 255;
+    const b = parseInt(full.slice(4, 6), 16) / 255;
+    const toLinear = (c: number) => (c <= 0.03928 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4));
+    const luminance = 0.2126 * toLinear(r) + 0.7152 * toLinear(g) + 0.0722 * toLinear(b);
+    return luminance < 0.42 ? '#FFFFFF' : '#1A1A1A';
+}
 
 /**
  * Retrieves a palette by name or returns manual palette configuration

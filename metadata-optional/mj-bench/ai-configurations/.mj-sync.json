@@ -1,0 +1,7 @@
+{
+  "entity": "MJ: AI Configurations",
+  "filePattern": "**/.*.json",
+  "pull": {
+    "filter": "Name LIKE 'MJ Bench%'"
+  }
+}

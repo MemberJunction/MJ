@@ -43,7 +43,7 @@ import { MJAIAgentRunEntityExtended } from './MJAIAgentRunEntityExtended';
 import type { TaskSecurityEnvelope } from './task-graph/task-security-envelope';
 import { MJAIAgentEntityExtended } from './MJAIAgentEntityExtended';
 import { MJAIPromptEntityExtended } from './MJAIPromptEntityExtended';
-import { MediaModality } from './prompt.types';
+import { type AIPromptParams, MediaModality } from './prompt.types.js';
 import type { AgentHelperPluginEntry } from './agent-instantiation';
 
 /**
@@ -796,6 +796,12 @@ export type BaseAgentNextStep<P = any, TContext = any> = {
      * This approach ensures safe state mutations and prevents data loss from LLM truncation.
      */
     payloadChangeRequest?: AgentPayloadChangeRequest<P>;
+    /**
+     * When true on a rejected `Retry` or `Failed` step returned by a validator, any pending or
+     * held `payloadChangeRequest` from this turn is discarded rather than held for future
+     * completion attempts, and any native payload tool call on the turn is answered as rejected.
+     */
+    discardHeldCompletionChange?: boolean;
     /** 
      * The payload that was passed into this step execution.
      * Useful for debugging and understanding what state the agent was working with.
@@ -1752,7 +1758,7 @@ export type ExecuteAgentParams<TContext = any, P = any, TAgentTypeParams = unkno
     parentActivatedSkillIDs?: readonly string[];
     /**
      * Ancestor agent IDs whose narrowed `MJ: AI Agent User Policies` apply as strict policy ceilings
-     * for this sub-agent run (for example Chief of Staff delegating to `Align Strategic Planning Coach`).
+     * for this sub-agent run (for example Chief of Staff delegating to `Strategic Planning Coach`).
      * Set automatically by `BaseAgent.ExecuteSubAgent`; enforced by both `BaseAgent.checkUserActionPolicy`
      * and `TypedActionPolicyGuard`.
      */
@@ -1810,6 +1816,17 @@ export type ExecuteAgentParams<TContext = any, P = any, TAgentTypeParams = unkno
      * @since 6.2.0
      */
     TrustReservedRunData?: boolean;
+    /**
+     * **Server-only — never populate from client input.** The principal that owns client-tool
+     * sessions and requests for this run, separated from {@link contextUser} when a host elevates
+     * execution (for example, a public widget guest runs as the system user while its client-tool
+     * subscription, tool definitions, and responses remain bound to the guest).
+     *
+     * Mirrors `PushStatusResolver`'s `StatusUpdateOwnerID` (`userPayload.ElevatedFrom ?? userPayload.userRecord`).
+     * Propagated automatically to sub-agents, handoffs, and realtime delegation targets.
+     * When omitted, client-tool ownership falls back to {@link contextUser}.
+     */
+    clientToolOwnerUser?: UserInfo;
     /**
      * Optional input artifacts for this run. Consumed by the agent's
      * ArtifactToolManager: each artifact is registered, surfaced in the
@@ -1992,6 +2009,12 @@ export type ExecuteAgentParams<TContext = any, P = any, TAgentTypeParams = unkno
      * record and gates the compaction/retrieval features.
      */
     conversationId?: string;
+
+    /** Explicit override shared by action result scrubbing and the prompt runner. */
+    piiPolicy?: AIPromptParams['piiPolicy'];
+
+    /** Vault scope inherited by delegated runs. Unlike conversationId this grants no history or artifact access. */
+    PIIConversationID?: string;
 
     /**
      * Optional history floor for a conversation run: the first moment of the conversation
@@ -2732,6 +2755,28 @@ export type ExecuteAgentParams<TContext = any, P = any, TAgentTypeParams = unkno
     workflowStartedAtMs?: number;
 
     /**
+     * Optional per-run ceiling (in UTF-8 bytes) for the working payload.
+     *
+     * Checked every step alongside `MaxIterationsPerRun`, `MaxCostPerRun`, `MaxTokensPerRun`,
+     * and `MaxTimePerRun`, as well as at payload serialization boundaries. When the measured
+     * payload reaches this ceiling, the single run terminates with `step: 'Failed'` and
+     * guardrail type `'payload'` before runaway payload growth can exhaust the Node V8 heap (#4539).
+     * Conversation messages are not measured.
+     *
+     * When omitted, `BaseAgent` enforces `BaseAgent.DEFAULT_ABSOLUTE_MAX_PAYLOAD_BYTES` (16 MiB).
+     */
+    maxPayloadBytes?: number;
+
+    /**
+     * Convenience top-level limit for the maximum payload bytes allowed in any
+     * single run of the root-to-leaf agent execution tree.
+     *
+     * When `treeBudget` is not pre-initialized by the caller, `BaseAgent` copies this
+     * value into `treeBudget.maxTreePayloadBytes`.
+     */
+    maxTreePayloadBytes?: number;
+
+    /**
      * Optional post-run conversation compaction, memory extraction, and scratchpad pruning
      * configuration.
      *
@@ -2842,8 +2887,9 @@ export type ExecuteAgentParams<TContext = any, P = any, TAgentTypeParams = unkno
  * (or supplied by the caller on `ExecuteAgentParams.treeBudget`) and passed by
  * reference into every child, related, and parallel sub-agent invocation. Every
  * agent in the hierarchy increments the shared counters (`totalSteps`, `totalTokens`,
- * `totalCost`) and checks the shared ceilings (`maxTreeSteps`, `maxTreeTokens`,
- * `maxTreeCost`, `maxTreeDurationMs`) before and after executing steps.
+ * `totalCost`, `peakPayloadBytes`) and checks the shared ceilings (`maxTreeSteps`,
+ * `maxTreeTokens`, `maxTreeCost`, `maxTreeDurationMs`, `maxTreePayloadBytes`) before
+ * and after executing steps.
  */
 export interface AgentTreeBudget {
     /** Maximum total steps allowed across the entire root-to-leaf agent tree */
@@ -2854,6 +2900,8 @@ export interface AgentTreeBudget {
     maxTreeCost?: number;
     /** Maximum wall-clock duration (in milliseconds) allowed for the entire agent tree */
     maxTreeDurationMs?: number;
+    /** Maximum payload size (in UTF-8 bytes) allowed for any run in the agent tree */
+    maxTreePayloadBytes?: number;
     /** Whole-workflow USD cost ceiling propagated across root and nested sub-agent invocations */
     workflowMaxCostUsd?: number;
     /** Whole-workflow wall-clock duration cap in milliseconds propagated from workflow start */
@@ -2866,6 +2914,8 @@ export interface AgentTreeBudget {
     totalTokens: number;
     /** Live cumulative cost accumulator shared by reference across the agent tree (initialized to 0) */
     totalCost: number;
+    /** Peak payload size (in UTF-8 bytes) observed across the agent tree */
+    peakPayloadBytes?: number;
     /** Mirror of cumulative USD cost across the workflow/tree for explicit workflow budget readers */
     cumulativeCostUsd?: number;
     /** Epoch timestamp (Date.now()) when the root agent run started */

@@ -43,7 +43,11 @@ describe('LocalBrowserChannel instruction template parity', () => {
     const meta = JSON.parse(readFileSync(TEMPLATE_JSON_PATH, 'utf8')) as TemplateMetadataJson;
     expect(meta.fields?.Name).toBe(REALTIME_CHANNEL_LOCAL_BROWSER_INSTRUCTIONS_TEMPLATE_NAME);
     expect(meta.primaryKey?.ID).toMatch(/^[0-9A-F]{8}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{12}$/);
-    expect(meta.sync).toBeUndefined();
+    if (meta.sync !== undefined) {
+      const sync = meta.sync as Record<string, unknown>;
+      expect(typeof sync['lastModified']).toBe('string');
+      expect(typeof sync['checksum']).toBe('string');
+    }
     const content = meta.relatedEntities?.['MJ: Template Contents']?.[0];
     expect(content?.primaryKey?.ID).toMatch(/^[0-9A-F]{8}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{12}$/);
     expect(content?.fields?.TemplateText).toBe('@file:templates/realtime-channel-local-browser-instructions.template.md');

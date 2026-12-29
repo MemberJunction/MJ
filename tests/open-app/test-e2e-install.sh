@@ -14,7 +14,7 @@
 # Prerequisites:
 #   - MJ CLI (`mj`) must be in PATH or built locally
 #   - mj.config.cjs configured with valid DB credentials
-#   - Fresh MJ database with v4 migration applied
+#   - Fresh MJ database with migrations applied
 #   - The sample app must be pushed to the GitHub repo URL
 
 set -euo pipefail

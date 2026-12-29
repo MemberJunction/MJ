@@ -503,7 +503,7 @@ Sub-agents can be invoked as the body of a ForEach loop. Each iteration:
 
 1. Receives the current loop item as a payload override
 2. Executes the full sub-agent lifecycle
-3. Returns results that accumulate across iterations
+3. Returns its updated payload (accumulated across iterations in `sequential` mode; in `parallel` mode, see [Payload Accumulation](#payload-accumulation) below)
 
 ```json
 {
@@ -527,7 +527,17 @@ Sub-agents can also be the body of a While loop. Each iteration receives an `att
 
 ### Payload Accumulation
 
-In both loop types, payload changes from each sub-agent iteration persist to the next. This enables patterns like progressive data collection where each iteration builds on the previous results.
+Behavior differs between sequential and parallel loop execution:
+
+- **Sequential `ForEach` (default) and `While` loops:** Payload changes from each sub-agent iteration persist and are passed as the input payload to the next iteration (`AgentIterationHelper.executeForEachIterationsSequential` / `ExecuteWhileIterations`). This enables patterns like progressive data collection where each iteration builds on the previous results.
+- **Parallel `ForEach` (`executionMode: 'parallel'`):** Every iteration receives the same starting `initialPayload` snapshot (`AgentIterationHelper.executeForEachIterationsParallel`). After batches complete, results are sorted by index and replayed by `AgentStepDispatcher.ApplyForEachResultsSequentially` (via `FoldForEachResultsSequentially`):
+  - **With `outputMapping` folds** (`action` or `steps[]` loop bodies with a non-empty `outputMapping`): each fold replays sequentially onto the running payload. Targets ending in `[]` (such as `"items[]"`) append across iterations instead of overwriting, and `scratchpad.*` entries fold atomically per iteration.
+  - **Without output folds** (including all `subAgent` loop bodies, because `ForEachOperation.subAgent` has no `outputMapping` field): each iteration that returns a changed payload (`payload !== undefined && payload !== initialPayload`) **replaces** the running payload. Earlier iterations' payload changes are overwritten, so **only the last changed iteration's payload survives** in `finalPayload`. (Multi-step `steps[]` bodies with no `outputMapping` emit an empty `appliedFolds` array and leave the running payload unchanged at `initialPayload`.)
+
+To preserve every iteration's result:
+
+- **For `subAgent` loop bodies:** use `executionMode: 'sequential'` if each iteration must accumulate into the payload. When running with `executionMode: 'parallel'`, have each sub-agent save its per-item result (for example, to the database) and read the saved results back in a subsequent step — or use concurrent `subAgents[]` fan-out for a fixed set of sub-agents with upstream paths or relationship output mappings. (When `InjectLoopResultsAsMessage` is enabled, each iteration's markdown summary is still included in the aggregated loop result message.)
+- **For `action` or `steps[]` loop bodies:** define an `outputMapping` with an array-append target ending in `[]` (for example, `{"itemResult": "items[]"}`) so every iteration's output folds into the payload or `scratchpad.*`.
 
 ## Flow Agent Sub-Agents
 
