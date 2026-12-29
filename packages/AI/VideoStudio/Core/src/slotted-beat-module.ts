@@ -236,9 +236,10 @@ function formatSlotValueForHtml(value: BeatSlotValue | undefined): string {
 
 function hydrateInlineSlotValueBlocks(source: string, resolvedValues: BeatSlotValueMap): string {
   const jsonPayload = escapeInlineJsonScript(resolvedValues);
+  const replacement = `/*__MJ_SLOT_VALUES_START__*/${jsonPayload}/*__MJ_SLOT_VALUES_END__*/`;
   return source.replace(
     /\/\*__MJ_SLOT_VALUES_START__\*\/[\s\S]*?\/\*__MJ_SLOT_VALUES_END__\*\//g,
-    `/*__MJ_SLOT_VALUES_START__*/${jsonPayload}/*__MJ_SLOT_VALUES_END__*/`,
+    () => replacement,
   );
 }
 

@@ -542,4 +542,146 @@ describe('CompileScene deterministic fast-path template compiler', () => {
     expect(after.chartHost.innerHTML).toContain('<circle ');
     expect(after.chartHost.innerHTML).not.toContain('<rect ');
   });
+
+  it('preserves $$, $&, $`, and $\' sequences verbatim during inline slot hydration and ApplyBeatSlotEdits (F-4)', () => {
+    const dollarCopy = "Save $$5, keep $& intact, keep $` prefix, and keep $' suffix";
+    const mod: SlottedBeatModuleSpec = {
+      ModuleID: 'mod-dollar',
+      BeatKey: 'beat-dollar',
+      Name: 'Dollar Promo',
+      EntryFile: 'beats/beat-dollar.js',
+      SlotSchema: [
+        { Key: 'headline', Label: 'Headline', Type: 'text', Required: true },
+        { Key: 'subtitle', Label: 'Subtitle', Type: 'text', DefaultValue: '' },
+      ],
+      SlotValues: { headline: 'Initial headline', subtitle: 'Initial subtitle' },
+    };
+
+    const templateJs = [
+      '(function() {',
+      '  var SLOT_BLOCK = /*__MJ_SLOT_VALUES_START__*/{"headline":"Initial headline","subtitle":"Initial subtitle"}/*__MJ_SLOT_VALUES_END__*/;',
+      '  return SLOT_BLOCK;',
+      '})();',
+    ].join('\n');
+
+    // 1. Direct HydrateSlottedBeatModule preserves $$, $&, $`, and $' verbatim without corrupting JS
+    const hydrated = HydrateSlottedBeatModule(mod, {
+      Overrides: {
+        headline: dollarCopy,
+        subtitle: "Price $$99 vs $& ($` / $')",
+      },
+      TemplateSource: templateJs,
+    });
+    expect(hydrated.Valid).toBe(true);
+    expect(hydrated.HydratedSource).toBeDefined();
+    const evalHydrated = new Function(`return ${hydrated.HydratedSource}`)() as Record<string, string>;
+    expect(evalHydrated['headline']).toBe(dollarCopy);
+    expect(evalHydrated['subtitle']).toBe("Price $$99 vs $& ($` / $')");
+
+    // 2. Compiled scene + ApplyBeatSlotEdits + WithBeatSlots keeps module JS valid and exact
+    const compiled = CompileScene({
+      Kind: 'Title',
+      BeatKey: 'beat-1',
+      StartSeconds: 0,
+      EndSeconds: 6,
+      Headline: 'Original Copy',
+      Subtitle: 'Sub',
+    });
+    const spec = createBaseVideoSpec(
+      { [compiled.SlottedModule.ModuleID]: compiled.SlottedModule },
+      { ...compiled.Files },
+    );
+    const editRes = ApplyBeatSlotEdits(spec, [
+      {
+        BeatKey: 'beat-1',
+        SlotValues: {
+          headline: dollarCopy,
+          subtitle: "$$100 off & $& plus $` and $'",
+        },
+      },
+    ]);
+    expect(editRes.Valid).toBe(true);
+    const updatedModuleJs = editRes.Spec.Output!.Source!['16:9']!.Files[compiled.ModuleFile];
+    const match = /\/\*__MJ_SLOT_VALUES_START__\*\/([\s\S]*?)\/\*__MJ_SLOT_VALUES_END__\*\//.exec(updatedModuleJs);
+    expect(match).not.toBeNull();
+    const parsedSlots = JSON.parse(match![1]) as Record<string, string>;
+    expect(parsedSlots['headline']).toBe(dollarCopy);
+    expect(parsedSlots['subtitle']).toBe("$$100 off & $& plus $` and $'");
+
+    // Also verify WithBeatSlots produces valid JS that executes without SyntaxError
+    const bundle = WithBeatSlots(
+      {
+        Format: '16:9',
+        EntryFile: 'index.html',
+        Files: Object.entries(editRes.Spec.Output!.Source!['16:9']!.Files).map(([Path, Content]) => ({ Path, Content })),
+        Assets: [],
+        Seed: 1,
+      },
+      editRes.Spec.MediaExtensions!.SlottedModulesById,
+    );
+    const bundledModuleJs = bundle.Files.find((f) => f.Path === compiled.ModuleFile)!.Content;
+    const bundledSlotsJs = bundle.Files.find((f) => f.Path === MJ_BEAT_SLOTS_SCRIPT_PATH)!.Content;
+    const sandbox: Record<string, unknown> = {
+      MJVideo: { OnFrame: () => undefined },
+    };
+    expect(() => new Function('window', 'globalThis', `${bundledSlotsJs}\n${bundledModuleJs}`)(sandbox, sandbox)).not.toThrow();
+    const mjSlot = sandbox['mjSlot'] as (key: string, slot: string, fb?: string) => string;
+    expect(mjSlot('beat-1', 'headline')).toBe(dollarCopy);
+    expect(mjSlot('beat-1', 'subtitle')).toBe("$$100 off & $& plus $` and $'");
+  });
+
+  it('deduplicates colliding slugs deterministically in CompileSceneSequence for ASCII collisions and non-ASCII BeatKeys (F-5)', () => {
+    // Case 1: 'Beat 1' and 'beat-1' both sanitize to 'beat-1' -> must keep BOTH scenes with unique module IDs, files, and DOM IDs
+    const asciiCollision = CompileSceneSequence([
+      { Kind: 'Title', BeatKey: 'Beat 1', StartSeconds: 0, EndSeconds: 5, Headline: 'First Scene' },
+      { Kind: 'Statement', BeatKey: 'beat-1', StartSeconds: 5, EndSeconds: 10, Statement: 'Second Scene' },
+    ]);
+
+    const asciiModules = Object.values(asciiCollision.SlottedModulesById);
+    expect(asciiModules).toHaveLength(2);
+    expect(asciiModules.map((m) => m.BeatKey)).toEqual(['Beat 1', 'beat-1']);
+    expect(asciiModules.map((m) => m.ModuleID)).toEqual(['scene-beat-1', 'scene-beat-1-2']);
+    expect(asciiModules.map((m) => m.EntryFile)).toEqual(['beats/beat-1.js', 'beats/beat-1-2.js']);
+    expect(asciiCollision.Files['beats/beat-1.js']).toContain('First Scene');
+    expect(asciiCollision.Files['beats/beat-1-2.js']).toContain('Second Scene');
+    expect(asciiCollision.Files['index.html']).toContain('id="scene-beat-1"');
+    expect(asciiCollision.Files['index.html']).toContain('id="scene-beat-1-2"');
+    expect(asciiCollision.Files['index.html']).toContain('<script src="beats/beat-1.js"></script>');
+    expect(asciiCollision.Files['index.html']).toContain('<script src="beats/beat-1-2.js"></script>');
+
+    // Targeted ApplyBeatSlotEdits updates ONLY 'beat-1' without disturbing 'Beat 1'
+    const asciiSpec = createBaseVideoSpec(asciiCollision.SlottedModulesById, { ...asciiCollision.Files });
+    const origFirstJs = asciiSpec.Output!.Source!['16:9']!.Files['beats/beat-1.js'];
+    const asciiEdit = ApplyBeatSlotEdits(asciiSpec, [
+      { BeatKey: 'beat-1', SlotValues: { statement: 'Updated Second Scene' } },
+    ]);
+    expect(asciiEdit.Valid).toBe(true);
+    expect(asciiEdit.Spec.Output!.Source!['16:9']!.Files['beats/beat-1.js']).toBe(origFirstJs);
+    expect(asciiEdit.Spec.Output!.Source!['16:9']!.Files['beats/beat-1-2.js']).toContain('Updated Second Scene');
+
+    // Case 2: Two fully non-ASCII BeatKeys both sanitize to 'beat' -> must keep BOTH scenes with unique slugs ('beat', 'beat-2')
+    const nonAsciiCollision = CompileSceneSequence([
+      { Kind: 'Title', BeatKey: '導入', StartSeconds: 0, EndSeconds: 4, Headline: 'Opening Chapter' },
+      { Kind: 'KpiChart', BeatKey: '結果', StartSeconds: 4, EndSeconds: 9, Title: 'Results', KpiLabel: 'ARR', KpiValue: '$20M' },
+    ]);
+
+    const nonAsciiModules = Object.values(nonAsciiCollision.SlottedModulesById);
+    expect(nonAsciiModules).toHaveLength(2);
+    expect(nonAsciiModules.map((m) => m.BeatKey)).toEqual(['導入', '結果']);
+    expect(nonAsciiModules.map((m) => m.ModuleID)).toEqual(['scene-beat', 'scene-beat-2']);
+    expect(nonAsciiModules.map((m) => m.EntryFile)).toEqual(['beats/beat.js', 'beats/beat-2.js']);
+    expect(nonAsciiCollision.Files['beats/beat.js']).toContain('Opening Chapter');
+    expect(nonAsciiCollision.Files['beats/beat-2.js']).toContain('$20M');
+    expect(nonAsciiCollision.Files['index.html']).toContain('id="scene-beat"');
+    expect(nonAsciiCollision.Files['index.html']).toContain('id="scene-beat-2"');
+    expect(nonAsciiCollision.Files['index.html']).toContain('id="chart-beat-2"');
+
+    // Exact duplicate BeatKey (including whitespace-padded duplicate) still throws a clear error
+    expect(() =>
+      CompileSceneSequence([
+        { Kind: 'Title', BeatKey: 'beat-dup', StartSeconds: 0, EndSeconds: 4, Headline: 'A' },
+        { Kind: 'Statement', BeatKey: ' beat-dup ', StartSeconds: 4, EndSeconds: 8, Statement: 'B' },
+      ]),
+    ).toThrow(/duplicate BeatKey/i);
+  });
 });

@@ -232,6 +232,20 @@ function sanitizeKeySlug(key: string): string {
   return cleaned || 'beat';
 }
 
+function allocateUniqueSlug(baseSlug: string, seenSlugs: Set<string>): string {
+  if (!seenSlugs.has(baseSlug)) {
+    seenSlugs.add(baseSlug);
+    return baseSlug;
+  }
+  let suffix = 2;
+  while (seenSlugs.has(`${baseSlug}-${suffix}`)) {
+    suffix++;
+  }
+  const uniqueSlug = `${baseSlug}-${suffix}`;
+  seenSlugs.add(uniqueSlug);
+  return uniqueSlug;
+}
+
 function assertSafeText(label: string, value: string | undefined): void {
   if (typeof value !== 'string') {
     return;
@@ -850,16 +864,18 @@ export function CompileSceneSequence(
   const bodySections: string[] = [];
   const scriptPaths: string[] = [];
   const seenBeatKeys = new Set<string>();
+  const seenSlugs = new Set<string>();
   let totalDurationSeconds = 0;
 
   for (const scene of scenes) {
     validateSceneInput(scene);
-    if (seenBeatKeys.has(scene.BeatKey)) {
+    const normalizedBeatKey = scene.BeatKey.trim();
+    if (seenBeatKeys.has(normalizedBeatKey)) {
       throw new Error(`CompileSceneSequence received duplicate BeatKey "${scene.BeatKey}".`);
     }
-    seenBeatKeys.add(scene.BeatKey);
+    seenBeatKeys.add(normalizedBeatKey);
 
-    const beatSlug = sanitizeKeySlug(scene.BeatKey);
+    const beatSlug = allocateUniqueSlug(sanitizeKeySlug(scene.BeatKey), seenSlugs);
     const moduleId = `scene-${beatSlug}`;
     const moduleFile = `beats/${beatSlug}.js`;
     const slottedModule = buildSlottedModuleSpec(scene, moduleId, moduleFile, geom.Theme);

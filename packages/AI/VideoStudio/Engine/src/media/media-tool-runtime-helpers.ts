@@ -26,6 +26,8 @@ import {
     CompareOrderKeys,
     SortByOrderKey,
     type AudioMediaProjectSpec,
+    type ImageIterationSpec,
+    type ImageMediaProjectSpec,
     type MediaBrandKitPolicyResult,
     type MediaSpeakerSpec,
     type VideoMediaProjectSpec,
@@ -35,6 +37,8 @@ import type {
     SlottedBeatModuleSpec,
     VideoCompositionSource,
     VideoFormat,
+    VideoGenerationSpec,
+    VideoGateId,
 } from '@memberjunction/video-studio-core';
 import { NARRATION_STEM_FILE_PREFIX } from '../narration/narration-stem-cache.js';
 
@@ -398,6 +402,76 @@ export async function UpsertMediaRenditionRow(params: {
     throw new Error(
         `Failed saving MJ: Artifact Renditions row: ${entity.LatestResult?.CompleteMessage ?? 'unknown error'}`,
     );
+}
+
+const STALE_RERUN_VIDEO_GATES: ReadonlySet<VideoGateId> = new Set(['G3', 'G4', 'G5', 'G6']);
+const POST_COMPOSE_VIDEO_STATUSES: ReadonlySet<VideoGenerationSpec['Status']> = new Set([
+    'Composed',
+    'RoughCut',
+    'Reviewed',
+    'Delivered',
+]);
+
+/**
+ * Clears stale render, contact-sheet, poster, metadata, and `G3`–`G6` / Critic review evidence
+ * from a `VideoGenerationSpec` before passing it into a full `Video Studio` re-render run so the
+ * orchestrator cannot short-circuit `validateSuccessNextStep` with stale prior outputs.
+ */
+export function ClearStaleVideoRenderEvidenceForReRun(spec: VideoGenerationSpec): VideoGenerationSpec {
+    const cleaned = structuredClone(spec);
+    if (cleaned.Output) {
+        delete (cleaned.Output as Partial<NonNullable<VideoGenerationSpec['Output']>>).Videos;
+        delete cleaned.Output.ContactSheetFileIDs;
+        delete cleaned.Output.PosterFileID;
+        delete (cleaned.Output as Partial<NonNullable<VideoGenerationSpec['Output']>>).RenderMetadata;
+        delete cleaned.Output.CaptionsFileID;
+        delete cleaned.Output.CriticRounds;
+        delete cleaned.Output.Source;
+        if (!cleaned.Output.GenerationProvenance) {
+            delete cleaned.Output;
+        }
+    }
+    if (cleaned.Review) {
+        cleaned.Review = {
+            Gates: Array.isArray(cleaned.Review.Gates)
+                ? cleaned.Review.Gates.filter((g) => Boolean(g) && !STALE_RERUN_VIDEO_GATES.has(g.Gate))
+                : [],
+            Rounds: [],
+        };
+    }
+    if (POST_COMPOSE_VIDEO_STATUSES.has(cleaned.Status)) {
+        cleaned.Status = 'PreProduced';
+    }
+    return cleaned;
+}
+
+/**
+ * Extracts an explicit user-requested model name from an `ImageIterationSpec` without confusing
+ * the answering model (`iteration.ModelName` populated after generation) for an explicit pin.
+ *
+ * Precedence:
+ * 1. `iteration.Parameters?.RequestedModelName` (explicitly recorded when a model was chosen)
+ * 2. `iteration.ModelName` ONLY when the iteration has not yet produced any variants in
+ *    `spec.Image.VariantsById` (unrendered proposed iteration)
+ */
+export function ResolveExplicitRequestedImageModelName(
+    spec: ImageMediaProjectSpec,
+    iteration: ImageIterationSpec | undefined,
+): string | undefined {
+    if (!iteration) {
+        return undefined;
+    }
+    const explicitRequested = iteration.Parameters?.['RequestedModelName'];
+    if (typeof explicitRequested === 'string' && explicitRequested.trim().length > 0) {
+        return explicitRequested.trim();
+    }
+    const hasProducedVariants = Object.values(spec.Image.VariantsById).some(
+        (v) => Boolean(v && v.IterationID === iteration.IterationID),
+    );
+    if (!hasProducedVariants && iteration.ModelName?.trim()) {
+        return iteration.ModelName.trim();
+    }
+    return undefined;
 }
 
 /**

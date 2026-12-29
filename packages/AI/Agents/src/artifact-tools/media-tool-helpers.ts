@@ -594,3 +594,23 @@ export function ApplySetSpeakerMutation(
         ttsInvoked: false,
     });
 }
+
+/** Collects non-empty warning strings surfaced on tool step result payloads (e.g. partial rendition failures). */
+export function CollectStepResultWarnings(
+    stepResults: ReadonlyArray<{ data: ArtifactToolResult['data'] }>,
+): string[] {
+    const warnings: string[] = [];
+    for (const step of stepResults) {
+        if (step.data && typeof step.data === 'object' && !Array.isArray(step.data)) {
+            const rawWarnings = (step.data as ArtifactToolArgs).warnings;
+            if (Array.isArray(rawWarnings)) {
+                for (const warning of rawWarnings) {
+                    if (typeof warning === 'string' && warning.trim().length > 0) {
+                        warnings.push(warning);
+                    }
+                }
+            }
+        }
+    }
+    return warnings;
+}

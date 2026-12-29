@@ -68,7 +68,7 @@ import { DocumentToolLibrary } from './artifact-tools/DocumentToolLibrary';
 import { DocxToolLibrary } from './artifact-tools/DocxToolLibrary';
 import { JSONToolLibrary } from './artifact-tools/JSONToolLibrary';
 import { MediaToolLibrary } from './artifact-tools/MediaToolLibrary';
-import { BuildInitialMediaContent, ResolveMediaArtifactToolLibraryFallback, ResolveMediaCanonicalArtifactTypeName } from './artifact-tools/media-tool-helpers';
+import { BuildInitialMediaContent, CollectStepResultWarnings, ResolveMediaArtifactToolLibraryFallback, ResolveMediaCanonicalArtifactTypeName } from './artifact-tools/media-tool-helpers';
 import { PDFToolLibrary } from './artifact-tools/PDFToolLibrary';
 import { SearchResultSetToolLibrary } from './artifact-tools/SearchResultSetToolLibrary';
 import { SlideDeckToolLibrary } from './artifact-tools/SlideDeckToolLibrary';
@@ -1597,7 +1597,6 @@ export class GovernedArtifactService extends BaseSingleton<GovernedArtifactServi
 
     const previousContentStr = Buffer.isBuffer(state.content) ? undefined : String(state.content ?? '');
     let workingXlsxBytes = state.originalXlsxBytes;
-    const warnings: string[] = [];
     let workingEmitted = false;
 
     try {
@@ -1630,6 +1629,7 @@ export class GovernedArtifactService extends BaseSingleton<GovernedArtifactServi
         appliedComments,
       } = execOutcome;
       let latestXlsxBase64 = execXlsxBase64;
+      const warnings = CollectStepResultWarnings(stepResults);
 
       const isUntouchedBinaryBuffer = Buffer.isBuffer(workingContent) && workingContent === state.content;
       let finalContentStr = Buffer.isBuffer(workingContent) ? '' : String(workingContent ?? '');

@@ -8,6 +8,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ImageGenerationResult, ModelUsage, SpeechAlignment, SpeechResult } from '@memberjunction/ai';
 import {
+    ArtifactToolManager,
     GetMediaToolRuntimeHost,
     GovernedArtifactService,
     LoadMediaToolLibrary,
@@ -23,6 +24,7 @@ import {
     CreateAudioMediaProjectSpec,
     CreateImageMediaProjectSpec,
     CreateVideoMediaProjectSpec,
+    type MediaBrandKitCandidate,
     type MediaProjectSpec,
 } from '@memberjunction/artifacts-core';
 import {
@@ -31,6 +33,8 @@ import {
     VIDEO_STUDIO_SPEC_VERSION,
     type VideoGenerationSpec,
 } from '@memberjunction/video-studio-core';
+import { EvaluateGates } from '../gates.js';
+import { ResolveVideoStudioSettings } from '../settings.js';
 
 const {
     mockStoreFile,
@@ -1116,5 +1120,490 @@ describe('ServerMediaToolRuntimeHost production registration & request_rendition
         // Published row 1 stayed completely untouched!
         expect(savedRenditions[0].Status).toBe('Published');
         expect(savedRenditions[0].FileID).toBe(publishedFileId);
+    });
+
+    it('persists already-paid image variants 1-2 through ArtifactToolManager when variant 3 of 4 fails to store (F-1 full stack)', async () => {
+        const savedRenditions: Array<Record<string, unknown>> = [];
+        const savedVersions: Array<{ VersionNumber: number; Content: string }> = [];
+        let renditionSeq = 1;
+        const provider = {
+            RunView: vi.fn(async (params: RunViewParams) => {
+                if (params.EntityName === 'MJ: Artifacts') {
+                    return {
+                        Success: true,
+                        Results: [
+                            {
+                                ID: ARTIFACT_ID,
+                                Name: 'Partial Failure Gallery',
+                                UserID: USER_ID,
+                                DelegateEntityID: null,
+                                DelegateRecordID: null,
+                            },
+                        ],
+                    };
+                }
+                if (params.EntityName === 'MJ: Artifact Versions') {
+                    return { Success: true, Results: [{ ID: VERSION_ID, VersionNumber: 1, ContentMode: 'Text' }] };
+                }
+                if (params.EntityName === 'MJ: Artifact Renditions') {
+                    return { Success: true, Results: [] };
+                }
+                if (params.EntityName === 'MJ: AI Prompt Runs') {
+                    return { Success: true, Results: [{ ID: 'pr-partial-4', Cost: 0.24 }] };
+                }
+                return { Success: true, Results: [] };
+            }),
+            GetEntityObject: vi.fn(async <T extends BaseEntity>(entityName: string) => {
+                if (entityName === 'MJ: Artifact Versions') {
+                    const vState: Record<string, unknown> = {
+                        ID: '33333333-3333-4333-8333-333333333334',
+                        LatestResult: { Success: true, CompleteMessage: '' },
+                        NewRecord: vi.fn(),
+                        Save: vi.fn(async () => {
+                            savedVersions.push({
+                                VersionNumber: Number(vState['VersionNumber']),
+                                Content: String(vState['Content']),
+                            });
+                            return true;
+                        }),
+                    };
+                    return new Proxy(vState, {
+                        get(t, p) {
+                            return t[p as string];
+                        },
+                        set(t, p, v) {
+                            t[p as string] = v;
+                            return true;
+                        },
+                    }) as unknown as T;
+                }
+                if (entityName === 'MJ: Artifact Renditions') {
+                    const id = `77777777-7777-4777-8777-7777777777${String(renditionSeq++).padStart(2, '0')}`;
+                    const rState: Record<string, unknown> = {
+                        ID: id,
+                        LatestResult: { Success: true, CompleteMessage: '' },
+                        NewRecord: vi.fn(),
+                        Load: vi.fn(async () => false),
+                        Save: vi.fn(async () => {
+                            const snap = { ...rState };
+                            delete snap.NewRecord;
+                            delete snap.Load;
+                            delete snap.Save;
+                            delete snap.LatestResult;
+                            savedRenditions.push(snap);
+                            return true;
+                        }),
+                    };
+                    return new Proxy(rState, {
+                        get(t, p) {
+                            return t[p as string];
+                        },
+                        set(t, p, v) {
+                            t[p as string] = v;
+                            return true;
+                        },
+                    }) as unknown as T;
+                }
+                throw new Error(`Unexpected entity ${entityName}`);
+            }),
+        } as unknown as IMetadataProvider;
+
+        const png = createPngBytes(1280, 720);
+        const imgRes = new ImageGenerationResult(true, new Date(), new Date());
+        imgRes.images = [
+            { data: png, format: 'png' },
+            { data: png, format: 'png' },
+            { data: png, format: 'png' },
+            { data: png, format: 'png' },
+        ];
+        const usage = ModelUsage.ForMedia('Images', 0, 4);
+        usage.cost = 0.24;
+        imgRes.usage = usage;
+
+        mockRunImageGeneration.mockResolvedValueOnce({
+            Success: true,
+            ImageResult: imgRes,
+            PromptRunID: 'pr-partial-4',
+            ModelID: 'model-gemini',
+            ModelName: 'GeminiImage',
+            DriverClass: 'GeminiImageGenerator',
+            ExecutionTimeMS: 320,
+        });
+
+        // Variants 1 & 2 store cleanly; variant 3 fails to store!
+        mockStoreFile
+            .mockResolvedValueOnce('44444444-4444-4444-8444-444444444401')
+            .mockResolvedValueOnce('44444444-4444-4444-8444-444444444402')
+            .mockRejectedValueOnce(new Error('Storage 503 on variant 3'));
+        mockLinkFileToEntityRecord.mockResolvedValue(true);
+
+        const spec = CreateImageMediaProjectSpec('img-f1-e2e', 'Partial Failure Gallery', {
+            Objective: 'Generate 4 campaign hero options',
+            Audience: 'Executives',
+            Subject: 'Clean editorial architecture diagram',
+            StylePreset: 'editorial',
+            AspectRatio: '16:9',
+            OutputFormat: 'png',
+        });
+
+        const manager = new ArtifactToolManager();
+        manager.Initialize(
+            [
+                {
+                    name: 'Partial Failure Gallery',
+                    typeName: 'Image Production',
+                    toolLibraryClass: 'MediaToolLibrary',
+                    artifactId: ARTIFACT_ID,
+                    versionId: VERSION_ID,
+                    versionNumber: 1,
+                    content: JSON.stringify(spec),
+                },
+            ],
+            {
+                contextUser,
+                provider,
+                getAgentRun: () => ({ ID: 'run-f1-full', Agent: 'Media Producer' }),
+            },
+        );
+
+        const outcome = await manager.ExecuteSingleToolCall({
+            artifactId: 'A',
+            tool: 'request_rendition',
+            input: { variantCount: 4 },
+        });
+
+        expect(outcome.result.success).toBe(true);
+        const data = outcome.result.data as {
+            Status: string;
+            PartialFailure: boolean;
+            persisted: boolean;
+            warnings: string[];
+        };
+        expect(data.Status).toBe('PartiallyFailed');
+        expect(data.PartialFailure).toBe(true);
+        expect(data.persisted).toBe(true);
+        expect(data.warnings.join(' ')).toContain('Storage 503 on variant 3');
+
+        // Rendition rows 1-2 AND saved Artifact Version MUST contain variants 1-2 and the iteration!
+        expect(savedRenditions).toHaveLength(2);
+        expect(savedVersions).toHaveLength(1);
+        const persistedSpec = JSON.parse(savedVersions[0].Content) as Extract<MediaProjectSpec, { MediaKind: 'image' }>;
+        expect(Object.keys(persistedSpec.Image.IterationsById)).toHaveLength(1);
+        expect(Object.keys(persistedSpec.Image.VariantsById)).toHaveLength(2);
+        expect(Object.values(persistedSpec.Image.VariantsById).map((v) => v.FileID).sort()).toEqual([
+            '44444444-4444-4444-8444-444444444401',
+            '44444444-4444-4444-8444-444444444402',
+        ]);
+        expect(Object.keys(persistedSpec.RenditionsById ?? {})).toHaveLength(2);
+    });
+
+    it('clears stale render/review evidence before full Video re-render and rejects echoed input or stale prior Video FileIDs with no rendition upsert (F-2)', async () => {
+        const KIT_A = 'aaaaaaaa-0001-4000-8000-000000000001';
+        const KIT_B = 'bbbbbbbb-0002-4000-8000-000000000002';
+        const PRIOR_VIDEO_FILE_ID = 'cccccccc-0001-4000-8000-000000000001';
+        const PRIOR_POSTER_FILE_ID = 'cccccccc-0002-4000-8000-000000000002';
+        const PRIOR_CONTACT_FILE_ID = 'cccccccc-0003-4000-8000-000000000003';
+        const PRIOR_CAPTIONS_FILE_ID = 'cccccccc-0004-4000-8000-000000000004';
+        const NARRATION_FILE_ID = 'cccccccc-0005-4000-8000-000000000005';
+
+        vi.spyOn(BrandKitEngine.Instance, 'BrandKits', 'get').mockReturnValue([
+            { ID: KIT_A, Name: 'Brand A', Status: 'Active' },
+            { ID: KIT_B, Name: 'Brand B', Status: 'Active' },
+        ] as unknown as typeof BrandKitEngine.Instance.BrandKits);
+        vi.spyOn(BrandKitEngine.Instance, 'ResolveBrandKit').mockImplementation(
+            async (opts: { brandKitId?: string }) =>
+                ({
+                    BrandKit: { ID: opts.brandKitId ?? KIT_A, Name: opts.brandKitId === KIT_B ? 'Brand B' : 'Brand A' },
+                }) as unknown as Awaited<ReturnType<typeof BrandKitEngine.Instance.ResolveBrandKit>>,
+        );
+
+        const renderedIso = '2026-12-28T10:00:00.000Z';
+        const criticIso = '2026-12-28T10:01:00.000Z';
+
+        const agentSpecsReceived: VideoGenerationSpec[] = [];
+        let agentBehavior: 'initial' | 'echo' | 'stale-file-id' = 'initial';
+
+        const videoAgentSpy = vi.fn().mockImplementation(async ({ Spec }: { Spec: VideoGenerationSpec }) => {
+            agentSpecsReceived.push(structuredClone(Spec));
+            if (agentBehavior === 'echo') {
+                // Simulates orchestrator returning Success immediately without running Render
+                return { Success: true, Spec };
+            }
+            if (agentBehavior === 'stale-file-id') {
+                // Simulates misbehaving agent returning the prior manifest's FileID (in different case)
+                return {
+                    Success: true,
+                    Spec: {
+                        ...Spec,
+                        Output: {
+                            Videos: {
+                                '16:9': {
+                                    Format: '16:9',
+                                    FileID: PRIOR_VIDEO_FILE_ID.toUpperCase(),
+                                    MimeType: 'video/mp4',
+                                    Width: 1920,
+                                    Height: 1080,
+                                    DurationSeconds: 10,
+                                    FileSizeBytes: 400_000,
+                                },
+                            },
+                            PosterFileID: PRIOR_POSTER_FILE_ID,
+                            RenderMetadata: {
+                                Renderer: 'HyperFrames',
+                                RendererVersion: '0.8.134',
+                                Seed: 1,
+                                Fps: 30,
+                                DurationByFormat: { '16:9': 10 },
+                                RenderedAt: new Date().toISOString(),
+                            },
+                        },
+                    },
+                };
+            }
+            return {
+                Success: true,
+                Spec: {
+                    ...Spec,
+                    Status: 'Delivered' as const,
+                    Review: {
+                        Gates: [
+                            { Gate: 'G1' as const, Status: 'Passed' as const, EvidenceRefs: ['brief'], Timestamp: renderedIso },
+                            { Gate: 'G2' as const, Status: 'Passed' as const, EvidenceRefs: ['plan'], Timestamp: renderedIso, Notes: 'Approved' },
+                            { Gate: 'G3' as const, Status: 'Passed' as const, EvidenceRefs: [PRIOR_CONTACT_FILE_ID], Timestamp: renderedIso },
+                            { Gate: 'G4' as const, Status: 'Passed' as const, EvidenceRefs: [PRIOR_VIDEO_FILE_ID], Timestamp: criticIso },
+                            { Gate: 'G5' as const, Status: 'Passed' as const, EvidenceRefs: ['round-1'], Timestamp: criticIso },
+                            { Gate: 'G6' as const, Status: 'Passed' as const, EvidenceRefs: [PRIOR_VIDEO_FILE_ID], Timestamp: criticIso },
+                        ],
+                        Rounds: [{ Round: 1, Timestamp: criticIso, Defects: [] }],
+                        Scores: { RubricID: 'rubric-1', Overall: 95, Criteria: [] },
+                        HumanReviewNotes: 'Approved on first render.',
+                    },
+                    Output: {
+                        Videos: {
+                            '16:9': {
+                                Format: '16:9',
+                                FileID: PRIOR_VIDEO_FILE_ID,
+                                MimeType: 'video/mp4',
+                                Width: 1920,
+                                Height: 1080,
+                                DurationSeconds: 10,
+                                FileSizeBytes: 400_000,
+                            },
+                        },
+                        PosterFileID: PRIOR_POSTER_FILE_ID,
+                        ContactSheetFileIDs: { '16:9': [PRIOR_CONTACT_FILE_ID] },
+                        CaptionsFileID: PRIOR_CAPTIONS_FILE_ID,
+                        RenderMetadata: {
+                            Renderer: 'HyperFrames',
+                            RendererVersion: '0.8.134',
+                            Seed: 1,
+                            Fps: 30,
+                            DurationByFormat: { '16:9': 10 },
+                            RenderedAt: renderedIso,
+                        },
+                    },
+                },
+            };
+        });
+
+        RegisterMediaToolRuntimeHost(
+            CreateServerMediaToolRuntimeHost({
+                RunVideoStudioAgent: videoAgentSpy,
+            }),
+        );
+
+        const savedRenditions: Array<Record<string, unknown>> = [];
+        const provider = buildMockProvider(savedRenditions);
+        const ctx: ArtifactToolExecutionContext = { artifactId: ARTIFACT_ID, contextUser, provider, isEditor: true };
+        const lib = new MediaToolLibrary();
+
+        const videoSpec = CreateVideoMediaProjectSpec(
+            'vid-f2-stale',
+            'Brand Refresh Film',
+            {
+                OneSentence: 'Launch film',
+                Audience: 'Customers',
+                Purpose: 'Announce release',
+                TargetDurationTicks: 10000,
+                Formats: ['16:9'],
+            },
+            { BrandKitID: KIT_A },
+        );
+        videoSpec.Video.BeatsById['beat-1'] = { BeatID: 'beat-1', OrderKey: 'V', Label: 'Intro', DurationTicks: 10000 };
+        videoSpec.Video.NarrationLinesById['line-1'] = 'Welcome.';
+        videoSpec.Video.LineMetaById['line-1'] = {
+            LineID: 'line-1',
+            BeatID: 'beat-1',
+            OrderKey: 'V',
+            AudioFileID: NARRATION_FILE_ID,
+            DurationTicks: 4000,
+        };
+
+        // Render 1 under Brand Kit A -> creates 1 Ready rendition
+        const r1 = await lib.InvokeTool('request_rendition', {}, JSON.stringify(videoSpec), ctx);
+        expect(r1.success, r1.errorMessage).toBe(true);
+        expect(savedRenditions).toHaveLength(1);
+        const specAfterRender1 = String((r1.data as { updatedContent: string }).updatedContent);
+
+        // Structural edit: switch Brand Kit A -> Brand Kit B while leaving narration AudioFileID intact!
+        const kitSwitch = await lib.InvokeTool('set_brand_kit', { brandKitId: KIT_B }, specAfterRender1, ctx);
+        expect(kitSwitch.success, kitSwitch.errorMessage).toBe(true);
+        const specAfterBrandSwitch = String((kitSwitch.data as { updatedContent: string }).updatedContent);
+
+        // Case A: runVideoAgent echoes its input spec -> MUST fail with Status 'Failed' and ZERO new rendition upserts!
+        agentBehavior = 'echo';
+        const echoRes = await lib.InvokeTool('request_rendition', {}, specAfterBrandSwitch, ctx);
+        expect(echoRes.success).toBe(false);
+        expect((echoRes.data as { Status: string }).Status).toBe('Failed');
+        expect(savedRenditions).toHaveLength(1); // NO rendition upsert!
+
+        // Verify stale render/review evidence was cleared BEFORE passing the spec to Video Studio
+        const passedSpec = agentSpecsReceived[1];
+        expect(passedSpec.Output?.Videos).toBeUndefined();
+        expect(passedSpec.Output?.ContactSheetFileIDs).toBeUndefined();
+        expect(passedSpec.Output?.PosterFileID).toBeUndefined();
+        expect(passedSpec.Output?.RenderMetadata).toBeUndefined();
+        expect(passedSpec.Review.Rounds).toEqual([]);
+        expect(passedSpec.Review.Scores).toBeUndefined();
+        expect(passedSpec.Review.Gates.map((g) => g.Gate)).not.toEqual(
+            expect.arrayContaining(['G3', 'G4', 'G5', 'G6']),
+        );
+        // Verify EvaluateGates on passedSpec confirms G3-G6 do NOT pass from stale evidence!
+        const evaluatedGates = EvaluateGates(passedSpec, { Settings: ResolveVideoStudioSettings(null) });
+        for (const gateId of ['G3', 'G4', 'G5', 'G6'] as const) {
+            expect(evaluatedGates.find((g) => g.Gate === gateId)?.Status).not.toBe('Passed');
+        }
+
+        // Case B: runVideoAgent ignores cleared input and returns prior manifest's FileID -> rejected with Status 'Failed' & 0 upserts!
+        agentBehavior = 'stale-file-id';
+        const staleRes = await lib.InvokeTool('request_rendition', {}, specAfterBrandSwitch, ctx);
+        expect(staleRes.success).toBe(false);
+        expect((staleRes.data as { Status: string }).Status).toBe('Failed');
+        expect(staleRes.errorMessage).toContain('stale FileID');
+        expect(savedRenditions).toHaveLength(1); // Still NO rendition upsert!
+    });
+
+    it('keeps Image cross-model failover unpinned across repeated request_rendition calls unless the user explicitly chose a model (F-3)', async () => {
+        const GEMINI_MODEL_ID = 'dddddddd-0001-4ddd-8ddd-111111111111';
+        const OPENAI_MODEL_ID = 'dddddddd-0002-4ddd-8ddd-222222222222';
+        const FLUX_MODEL_ID = 'dddddddd-0003-4ddd-8ddd-333333333333';
+
+        let activeModels: Array<Record<string, unknown>> = [
+            { ID: GEMINI_MODEL_ID, Name: 'GeminiImage', APIName: 'gemini-image', IsActive: true, AIModelType: 'Image Generation' },
+            { ID: OPENAI_MODEL_ID, Name: 'OpenAIImage', APIName: 'gpt-image-1', IsActive: true, AIModelType: 'Image Generation' },
+            { ID: FLUX_MODEL_ID, Name: 'FLUX.1 Pro', APIName: 'flux-pro-1.1', IsActive: true, AIModelType: 'Image Generation' },
+        ];
+        vi.spyOn(AIEngineBase.Instance, 'Models', 'get').mockImplementation(
+            () => activeModels as unknown as typeof AIEngineBase.Instance.Models,
+        );
+
+        let fileCounter = 1;
+        mockStoreFile.mockImplementation(
+            async () => `ffffffff-ffff-4fff-8fff-${String(fileCounter++).padStart(12, '0')}`,
+        );
+        mockLinkFileToEntityRecord.mockResolvedValue(true);
+
+        const png = createPngBytes(1280, 720);
+        const makeRunSuccess = (modelId: string, modelName: string, driverClass: string, count = 1) => {
+            const imgRes = new ImageGenerationResult(true, new Date(), new Date());
+            imgRes.images = Array.from({ length: count }, () => ({ data: png, format: 'png' as const }));
+            return {
+                Success: true,
+                ImageResult: imgRes,
+                PromptRunID: `pr-${modelName}-${fileCounter}`,
+                ModelID: modelId,
+                ModelName: modelName,
+                DriverClass: driverClass,
+                ExecutionTimeMS: 100,
+            };
+        };
+
+        const savedRenditions: Array<Record<string, unknown>> = [];
+        const provider = buildMockProvider(savedRenditions);
+        const ctx: ArtifactToolExecutionContext = { artifactId: ARTIFACT_ID, contextUser, provider, isEditor: true };
+        const lib = new MediaToolLibrary();
+
+        const spec = CreateImageMediaProjectSpec('img-f3-failover', 'Failover Hero', {
+            Objective: 'Launch graphic',
+            Audience: 'Buyers',
+            Subject: 'Clean modular architecture illustration',
+            StylePreset: 'editorial',
+            AspectRatio: '16:9',
+            OutputFormat: 'png',
+        });
+
+        // 1. Render 1 without iterationId or explicit model -> GeminiImage answers
+        mockRunImageGeneration.mockResolvedValueOnce(makeRunSuccess(GEMINI_MODEL_ID, 'GeminiImage', 'GeminiImageGenerator', 1));
+        const r1 = await lib.InvokeTool('request_rendition', {}, JSON.stringify(spec), ctx);
+        expect(r1.success, r1.errorMessage).toBe(true);
+        expect(mockRunImageGeneration).toHaveBeenCalledTimes(1);
+        expect(mockRunImageGeneration.mock.calls[0][0].ModelID).toBeUndefined();
+        const specAfter1 = String((r1.data as { updatedContent: string }).updatedContent);
+
+        // 2. Identical Render 2 without iterationId -> ModelID stays undefined, so InputDigest matches and hits cache (0 runner calls)!
+        const r2Cached = await lib.InvokeTool('request_rendition', {}, specAfter1, ctx);
+        expect(r2Cached.success, r2Cached.errorMessage).toBe(true);
+        expect(mockRunImageGeneration).toHaveBeenCalledTimes(1);
+
+        // 3. Deactivate GeminiImage (simulating outage/deprecation) and trigger a fresh Render 2 (variantCount: 2 so cache misses)
+        // MUST NOT pin GeminiImage, MUST NOT throw 'Requested image model "GeminiImage" was not found', and MUST send ModelID === undefined!
+        activeModels = activeModels.filter((m) => m.ID !== GEMINI_MODEL_ID);
+        mockRunImageGeneration.mockResolvedValueOnce(makeRunSuccess(OPENAI_MODEL_ID, 'OpenAIImage', 'OpenAIImageGenerator', 2));
+        const r2Fresh = await lib.InvokeTool('request_rendition', { variantCount: 2 }, specAfter1, ctx);
+        expect(r2Fresh.success, r2Fresh.errorMessage).toBe(true);
+        expect(mockRunImageGeneration).toHaveBeenCalledTimes(2);
+        expect(mockRunImageGeneration.mock.calls[1][0].ModelID).toBeUndefined();
+
+        // 4. Explicit model choice via propose_image_iteration DOES pin ModelID on Render 1 and Render 2
+        const specAfter2 = String((r2Fresh.data as { updatedContent: string }).updatedContent);
+        const proposedFlux = await lib.InvokeTool(
+            'propose_image_iteration',
+            { iterationId: 'iter-explicit-flux', prompt: 'Studio hardware render', modelName: 'FLUX.1 Pro' },
+            specAfter2,
+            ctx,
+        );
+        expect(proposedFlux.success, proposedFlux.errorMessage).toBe(true);
+
+        mockRunImageGeneration.mockResolvedValueOnce(makeRunSuccess(FLUX_MODEL_ID, 'FLUX.1 Pro', 'FLUXImageGenerator', 1));
+        const rFlux1 = await lib.InvokeTool(
+            'request_rendition',
+            { iterationId: 'iter-explicit-flux' },
+            String((proposedFlux.data as { updatedContent: string }).updatedContent),
+            ctx,
+        );
+        expect(rFlux1.success, rFlux1.errorMessage).toBe(true);
+        expect(mockRunImageGeneration).toHaveBeenCalledTimes(3);
+        expect(mockRunImageGeneration.mock.calls[2][0].ModelID).toBe(FLUX_MODEL_ID);
+
+        // Second render on that explicitly chosen model (variantCount: 2) keeps the user's explicit FLUX pin
+        mockRunImageGeneration.mockResolvedValueOnce(makeRunSuccess(FLUX_MODEL_ID, 'FLUX.1 Pro', 'FLUXImageGenerator', 2));
+        const rFlux2 = await lib.InvokeTool(
+            'request_rendition',
+            { variantCount: 2 },
+            String((rFlux1.data as { updatedContent: string }).updatedContent),
+            ctx,
+        );
+        expect(rFlux2.success, rFlux2.errorMessage).toBe(true);
+        expect(mockRunImageGeneration).toHaveBeenCalledTimes(4);
+        expect(mockRunImageGeneration.mock.calls[3][0].ModelID).toBe(FLUX_MODEL_ID);
+
+        // 5. Proposing a new iteration WITHOUT modelName returns cleanly to unpinned failover (ModelID === undefined)
+        const proposedAuto = await lib.InvokeTool(
+            'propose_image_iteration',
+            { iterationId: 'iter-back-to-auto', prompt: 'Minimalist architecture banner' },
+            String((rFlux2.data as { updatedContent: string }).updatedContent),
+            ctx,
+        );
+        expect(proposedAuto.success, proposedAuto.errorMessage).toBe(true);
+        mockRunImageGeneration.mockResolvedValueOnce(makeRunSuccess(OPENAI_MODEL_ID, 'OpenAIImage', 'OpenAIImageGenerator', 1));
+        const rAuto = await lib.InvokeTool(
+            'request_rendition',
+            {},
+            String((proposedAuto.data as { updatedContent: string }).updatedContent),
+            ctx,
+        );
+        expect(rAuto.success, rAuto.errorMessage).toBe(true);
+        expect(mockRunImageGeneration).toHaveBeenCalledTimes(5);
+        expect(mockRunImageGeneration.mock.calls[4][0].ModelID).toBeUndefined();
     });
 });

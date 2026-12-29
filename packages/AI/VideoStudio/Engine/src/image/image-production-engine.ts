@@ -202,6 +202,8 @@ export interface ImageProductionRequest {
     Seed?: number;
     /** Optional explicit `MJ: AI Models` ID pin (leave unset for prompt-bound provider failover). */
     ModelID?: string;
+    /** Optional explicit user-requested model name persisted in `Iteration.Parameters.RequestedModelName`. */
+    RequestedModelName?: string;
     /** Optional carrier `MJ: AI Prompts` ID (defaults to `'Default Image Generation'`). */
     PromptID?: string;
     /** Optional `MJ: Artifacts` ID for governed `MJ: File Entity Record Links` creation. */
@@ -1201,6 +1203,7 @@ export class ImageProductionEngine extends BaseSingleton<ImageProductionEngine> 
                           SourceVariantID: request.SourceVariantID,
                           MaskFileID: request.MaskFileID,
                           ModelName: runResult.ModelName,
+                          RequestedModelName: request.RequestedModelName,
                           CreatedAt: nowIso,
                           BrandKitID: resolvedBrandKitId,
                           BrandKitVersionID: resolvedBrandKitVersionId,
@@ -1364,6 +1367,7 @@ export class ImageProductionEngine extends BaseSingleton<ImageProductionEngine> 
             SourceVariantID: request.SourceVariantID,
             MaskFileID: request.MaskFileID,
             ModelName: runResult.ModelName,
+            RequestedModelName: request.RequestedModelName,
             CreatedAt: nowIso,
             BrandKitID: resolvedBrandKitId,
             BrandKitVersionID: resolvedBrandKitVersionId,
@@ -1732,6 +1736,7 @@ export class ImageProductionEngine extends BaseSingleton<ImageProductionEngine> 
             EditMode: editMode,
             SourceVariantID: request.SourceVariantID,
             MaskFileID: request.MaskFileID,
+            RequestedModelName: request.RequestedModelName,
             CreatedAt: nowIso,
             BrandKitID: resolvedBrandKitId,
             BrandKitVersionID: resolvedBrandKitVersionId,
@@ -1882,6 +1887,7 @@ export class ImageProductionEngine extends BaseSingleton<ImageProductionEngine> 
             SourceVariantID?: string;
             MaskFileID?: string;
             ModelName?: string;
+            RequestedModelName?: string;
             CreatedAt: string;
             BrandKitID?: string;
             BrandKitVersionID?: string;
@@ -1896,6 +1902,7 @@ export class ImageProductionEngine extends BaseSingleton<ImageProductionEngine> 
             ? sortedExistingIterations[sortedExistingIterations.length - 1].OrderKey
             : null;
 
+        const trimmedRequestedModel = input.RequestedModelName?.trim();
         const iteration: ImageIterationSpec = {
             IterationID: input.IterationID,
             OrderKey: GenerateOrderKeyBetween(lastOrderKey, null),
@@ -1906,6 +1913,7 @@ export class ImageProductionEngine extends BaseSingleton<ImageProductionEngine> 
             ...(input.SourceVariantID ? { SourceVariantID: input.SourceVariantID } : {}),
             ...(input.MaskFileID ? { MaskFileID: input.MaskFileID } : {}),
             ...(input.ModelName ? { ModelName: input.ModelName } : {}),
+            ...(trimmedRequestedModel ? { Parameters: { RequestedModelName: trimmedRequestedModel } } : {}),
             CreatedAt: input.CreatedAt,
         };
 

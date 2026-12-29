@@ -1,8 +1,8 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { IMetadataProvider, UserInfo } from '@memberjunction/core';
-import { ArtifactMetadataEngine, MJArtifactTypeEntity } from '@memberjunction/core-entities';
+import type { BaseEntity, IMetadataProvider, RunViewParams, UserInfo } from '@memberjunction/core';
+import { ArtifactMetadataEngine, ArtifactPermissionEngine, MJArtifactTypeEntity } from '@memberjunction/core-entities';
 import type { ArtifactToolExecutionContext } from '@memberjunction/ai-core-plus';
 import {
     CreateAudioMediaProjectSpec,
@@ -12,6 +12,7 @@ import {
     type MediaBrandKitCandidate,
     type MediaProjectSpec,
 } from '@memberjunction/artifacts-core';
+import { ArtifactToolManager } from '../ArtifactToolManager';
 import {
     LoadMediaToolLibrary,
     MediaToolLibrary,
@@ -620,5 +621,392 @@ describe('MediaToolLibrary, inheritance override, realtime workspace & AI Skill'
             expect.objectContaining({ CompanyID: COMPANY_A_ID }),
         );
         expect(requestRenditionSpy).toHaveBeenCalledOnce();
+    });
+
+    it('persists paid partial image variants through ArtifactToolManager on Failed/Cancelled outcomes with UpdatedSpec while keeping success:false without UpdatedSpec (F-1)', async () => {
+        const imgSpec = CreateImageMediaProjectSpec('img-partial-f1', 'Campaign Gallery', {
+            Objective: 'Launch visuals',
+            Audience: 'Buyers',
+            Subject: 'Studio product render',
+            StylePreset: 'editorial',
+            AspectRatio: '16:9',
+            OutputFormat: 'png',
+        });
+
+        const buildPartialSpec = () => {
+            const partial = structuredClone(imgSpec);
+            const now = '2026-12-29T00:00:00.000Z';
+            partial.Image.IterationsById['iter-partial-1'] = {
+                IterationID: 'iter-partial-1',
+                OrderKey: 'V',
+                ParentIterationID: null,
+                Prompt: 'Studio product render',
+                EditMode: 'generate',
+                ModelName: 'GeminiImage',
+                CreatedAt: now,
+            };
+            partial.Image.VariantsById['var-1'] = {
+                VariantID: 'var-1',
+                IterationID: 'iter-partial-1',
+                RenditionID: '90000000-0000-4000-8000-000000000001',
+                FileID: '91000000-0000-4000-8000-000000000001',
+                Width: 1536,
+                Height: 864,
+                Format: 'png',
+                IsSelected: true,
+                IsPublished: false,
+                Label: 'Variant 1',
+                CreatedAt: now,
+            };
+            partial.Image.VariantsById['var-2'] = {
+                VariantID: 'var-2',
+                IterationID: 'iter-partial-1',
+                RenditionID: '90000000-0000-4000-8000-000000000002',
+                FileID: '91000000-0000-4000-8000-000000000002',
+                Width: 1536,
+                Height: 864,
+                Format: 'png',
+                IsSelected: false,
+                IsPublished: false,
+                Label: 'Variant 2',
+                CreatedAt: now,
+            };
+            partial.RenditionsById = {
+                '90000000-0000-4000-8000-000000000001': {
+                    RenditionID: '90000000-0000-4000-8000-000000000001',
+                    FileID: '91000000-0000-4000-8000-000000000001',
+                    RecipeKey: 'image-16x9-png',
+                    Format: 'png',
+                    Width: 1536,
+                    Height: 864,
+                    Status: 'Ready',
+                    CreatedAt: now,
+                },
+                '90000000-0000-4000-8000-000000000002': {
+                    RenditionID: '90000000-0000-4000-8000-000000000002',
+                    FileID: '91000000-0000-4000-8000-000000000002',
+                    RecipeKey: 'image-16x9-png-slot-2',
+                    Format: 'png',
+                    Width: 1536,
+                    Height: 864,
+                    Status: 'Ready',
+                    CreatedAt: now,
+                },
+            };
+            return partial;
+        };
+
+        // 1. Direct MediaToolLibrary check for both Failed and Cancelled with UpdatedSpec
+        const lib = new MediaToolLibrary();
+        for (const [hostStatus, expectedStatus] of [
+            ['Failed', 'PartiallyFailed'],
+            ['Cancelled', 'PartiallyCancelled'],
+        ] as const) {
+            RegisterMediaToolRuntimeHost({
+                RequestRendition: vi.fn().mockResolvedValue({
+                    Queued: false,
+                    Status: hostStatus,
+                    RenditionID: '90000000-0000-4000-8000-000000000001',
+                    FileID: '91000000-0000-4000-8000-000000000001',
+                    Message: 'Storage 503 while saving variant 3 of 4.',
+                    UpdatedSpec: buildPartialSpec(),
+                }),
+            });
+            const directRes = await lib.InvokeTool('request_rendition', { variantCount: 4 }, JSON.stringify(imgSpec), makeContext());
+            expect(directRes.success).toBe(true);
+            const directData = directRes.data as {
+                Status: string;
+                OriginalStatus: string;
+                PartialFailure: boolean;
+                Warning: string;
+                warnings: string[];
+                FailureMessage: string;
+                updatedContent: string;
+            };
+            expect(directData.Status).toBe(expectedStatus);
+            expect(directData.OriginalStatus).toBe(hostStatus);
+            expect(directData.PartialFailure).toBe(true);
+            expect(directData.Warning).toContain('variant 3 of 4');
+            expect(directData.warnings).toHaveLength(1);
+            expect(directData.FailureMessage).toContain('variant 3 of 4');
+            const parsedDirect = JSON.parse(directData.updatedContent) as Extract<MediaProjectSpec, { MediaKind: 'image' }>;
+            expect(Object.keys(parsedDirect.Image.VariantsById)).toEqual(['var-1', 'var-2']);
+        }
+
+        // 2. End-to-end through ArtifactToolManager: variants 1-2 MUST be saved to MJ: Artifact Versions & in-memory entry!
+        const savedVersions: Array<{ VersionNumber: number; Content: string }> = [];
+        const userId = '44444444-4444-4444-8444-444444444444';
+        const mockUser = { ID: userId, Name: 'Producer', Email: 'producer@example.com' } as UserInfo;
+        const mockProvider = {
+            RunView: vi.fn(async (params: RunViewParams) => {
+                if (params.EntityName === 'MJ: Artifacts') {
+                    return {
+                        Success: true,
+                        Results: [
+                            {
+                                ID: ARTIFACT_ID,
+                                Name: 'Campaign Gallery',
+                                UserID: userId,
+                                DelegateEntityID: null,
+                                DelegateRecordID: null,
+                            },
+                        ],
+                    };
+                }
+                if (params.EntityName === 'MJ: Artifact Versions') {
+                    return {
+                        Success: true,
+                        Results: [
+                            {
+                                ID: '88888888-0000-4000-8000-000000000001',
+                                VersionNumber: 1,
+                                ContentMode: 'Text',
+                            },
+                        ],
+                    };
+                }
+                return { Success: true, Results: [] };
+            }),
+            GetEntityObject: vi.fn(async <T extends BaseEntity>(entityName: string) => {
+                if (entityName !== 'MJ: Artifact Versions') {
+                    throw new Error(`Unexpected entity ${entityName}`);
+                }
+                const state: Record<string, unknown> = {
+                    ID: '88888888-0000-4000-8000-000000000002',
+                    LatestResult: { Success: true, CompleteMessage: '' },
+                    NewRecord: vi.fn(),
+                    Save: vi.fn(async () => {
+                        savedVersions.push({
+                            VersionNumber: Number(state['VersionNumber']),
+                            Content: String(state['Content']),
+                        });
+                        return true;
+                    }),
+                };
+                return new Proxy(state, {
+                    get(target, prop) {
+                        return target[prop as string];
+                    },
+                    set(target, prop, value) {
+                        target[prop as string] = value;
+                        return true;
+                    },
+                }) as unknown as T;
+            }),
+        } as unknown as IMetadataProvider;
+
+        RegisterMediaToolRuntimeHost({
+            RequestRendition: vi.fn().mockResolvedValue({
+                Queued: false,
+                Status: 'Failed',
+                RenditionID: '90000000-0000-4000-8000-000000000001',
+                FileID: '91000000-0000-4000-8000-000000000001',
+                Message: 'Transcoding failed on variant 3 of 4.',
+                UpdatedSpec: buildPartialSpec(),
+            }),
+        });
+
+        const manager = new ArtifactToolManager();
+        manager.Initialize(
+            [
+                {
+                    name: 'Campaign Gallery',
+                    typeName: 'Image Production',
+                    toolLibraryClass: 'MediaToolLibrary',
+                    artifactId: ARTIFACT_ID,
+                    versionId: '88888888-0000-4000-8000-000000000001',
+                    versionNumber: 1,
+                    content: JSON.stringify(imgSpec),
+                },
+            ],
+            {
+                contextUser: mockUser,
+                provider: mockProvider,
+                getAgentRun: () => ({ ID: 'run-media-f1', Agent: 'Media Producer' }),
+            },
+        );
+
+        const storedCall = await manager.ExecuteSingleToolCall({
+            artifactId: 'A',
+            tool: 'request_rendition',
+            input: { variantCount: 4 },
+        });
+        expect(storedCall.result.success).toBe(true);
+        const callData = storedCall.result.data as {
+            Status: string;
+            PartialFailure: boolean;
+            warnings: string[];
+            persisted: boolean;
+            versionNumber: number;
+            updatedContent?: string;
+        };
+        expect(callData.Status).toBe('PartiallyFailed');
+        expect(callData.PartialFailure).toBe(true);
+        expect(callData.persisted).toBe(true);
+        expect(callData.versionNumber).toBe(2);
+        expect(callData.updatedContent).toBeUndefined();
+        expect(callData.warnings.join(' ')).toContain('variant 3 of 4');
+
+        // Persisted MJ: Artifact Versions row MUST contain both already-paid variants and the iteration!
+        expect(savedVersions).toHaveLength(1);
+        const persistedSpec = JSON.parse(savedVersions[0].Content) as Extract<MediaProjectSpec, { MediaKind: 'image' }>;
+        expect(Object.keys(persistedSpec.Image.IterationsById)).toContain('iter-partial-1');
+        expect(Object.keys(persistedSpec.Image.VariantsById).sort()).toEqual(['var-1', 'var-2']);
+        expect(Object.keys(persistedSpec.RenditionsById ?? {})).toHaveLength(2);
+
+        // Subsequent passive read through ArtifactToolManager sees the persisted partial variants
+        const readAfter = await manager.ExecuteSingleToolCall({
+            artifactId: 'A',
+            tool: 'get_media_project',
+            input: {},
+        });
+        expect(readAfter.result.success).toBe(true);
+        expect((readAfter.result.data as { imageSummary: { variantCount: number } }).imageSummary.variantCount).toBe(2);
+
+        // 3. Failure WITHOUT UpdatedSpec MUST still return success: false and NOT persist a new version
+        RegisterMediaToolRuntimeHost({
+            RequestRendition: vi.fn().mockResolvedValue({
+                Queued: false,
+                Status: 'Failed',
+                Message: 'Provider returned no images.',
+            }),
+        });
+        const hardFail = await manager.ExecuteSingleToolCall({
+            artifactId: 'A',
+            tool: 'request_rendition',
+            input: { variantCount: 2 },
+        });
+        expect(hardFail.result.success).toBe(false);
+        expect(hardFail.result.errorMessage).toContain('Provider returned no images');
+        expect(savedVersions).toHaveLength(1);
+
+        // 4. GovernedArtifactService.MutateGovernedArtifact ALSO persists paid partial variants and surfaces warnings!
+        const governedSavedContents: string[] = [];
+        RegisterMediaToolRuntimeHost({
+            RequestRendition: vi.fn().mockResolvedValue({
+                Queued: false,
+                Status: 'Failed',
+                RenditionID: '90000000-0000-4000-8000-000000000001',
+                FileID: '91000000-0000-4000-8000-000000000001',
+                Message: 'Transcoding failed on variant 3 of 4.',
+                UpdatedSpec: buildPartialSpec(),
+            }),
+        });
+        const governedProvider = {
+            RunView: vi.fn(async (params: RunViewParams) => {
+                if (params.EntityName === 'MJ: Artifacts') {
+                    return {
+                        Success: true,
+                        Results: [{ ID: ARTIFACT_ID, Name: 'Campaign Gallery', TypeID: 'type-img', Type: 'Image Production' }],
+                        TotalRowCount: 1,
+                    };
+                }
+                if (params.EntityName === 'MJ: Artifact Types') {
+                    return {
+                        Success: true,
+                        Results: [{
+                            ID: 'type-img',
+                            Name: 'Image Production',
+                            ContentType: 'application/vnd.mj.image-production+json',
+                            DriverClass: 'MediaStudioViewerPlugin',
+                            ToolLibraryClass: 'MediaToolLibrary',
+                            IsEnabled: true,
+                        }],
+                        TotalRowCount: 1,
+                    };
+                }
+                if (params.EntityName === 'MJ: Artifact Versions') {
+                    return {
+                        Success: true,
+                        Results: [{
+                            ID: '88888888-0000-4000-8000-000000000001',
+                            VersionNumber: 1,
+                            Name: 'Campaign Gallery',
+                            ContentMode: 'Text',
+                            Content: JSON.stringify(imgSpec),
+                            Configuration: '{}',
+                            MimeType: 'application/vnd.mj.image-production+json',
+                        }],
+                        TotalRowCount: 1,
+                    };
+                }
+                return { Success: true, Results: [], TotalRowCount: 0 };
+            }),
+            GetEntityObject: vi.fn(async () => ({
+                ID: '88888888-0000-4000-8000-000000000003',
+                NewRecord: () => true,
+                Save: async function (this: { Content?: string }) {
+                    if (typeof this.Content === 'string') {
+                        governedSavedContents.push(this.Content);
+                    }
+                    return true;
+                },
+            })),
+        } as unknown as IMetadataProvider;
+        vi.spyOn(ArtifactPermissionEngine.Instance, 'ResolvePermissions').mockResolvedValue({
+            ArtifactID: ARTIFACT_ID,
+            UserID: userId,
+            IsOwner: true,
+            CanRead: true,
+            CanEdit: true,
+            CanDelete: true,
+            CanShare: true,
+            HasDirectPermissions: true,
+            GrantedBy: 'owner',
+        });
+
+        const governedOutcome = await GovernedArtifactService.Instance.MutateGovernedArtifact({
+            provider: governedProvider,
+            contextUser: mockUser,
+            artifactId: ARTIFACT_ID,
+            tool: 'request_rendition',
+            input: { variantCount: 4 },
+            agentRunId: 'run-gov-f1',
+            agentName: 'Media Producer',
+        });
+        expect(governedOutcome.success, governedOutcome.errorMessage).toBe(true);
+        expect(governedOutcome.warnings?.join(' ')).toContain('variant 3 of 4');
+        expect(governedSavedContents).toHaveLength(1);
+        const govSpec = JSON.parse(governedSavedContents[0]) as Extract<MediaProjectSpec, { MediaKind: 'image' }>;
+        expect(Object.keys(govSpec.Image.VariantsById).sort()).toEqual(['var-1', 'var-2']);
+    });
+
+    it('records Parameters.RequestedModelName in propose_image_iteration only when modelName is explicitly supplied (F-3)', async () => {
+        const lib = new MediaToolLibrary();
+        const imgSpec = CreateImageMediaProjectSpec('img-f3-prop', 'Model Pin Proposal', {
+            Objective: 'Test',
+            Audience: 'Team',
+            Subject: 'Diagram',
+            StylePreset: 'editorial',
+            AspectRatio: '16:9',
+            OutputFormat: 'png',
+        });
+
+        const withModel = await lib.InvokeTool(
+            'propose_image_iteration',
+            { iterationId: 'iter-pinned', prompt: 'Pinned prompt', modelName: 'FLUX.1 Pro' },
+            JSON.stringify(imgSpec),
+            makeContext(),
+        );
+        expect(withModel.success, withModel.errorMessage).toBe(true);
+        const parsedWith = JSON.parse(String((withModel.data as { updatedContent: string }).updatedContent)) as Extract<
+            MediaProjectSpec,
+            { MediaKind: 'image' }
+        >;
+        expect(parsedWith.Image.IterationsById['iter-pinned'].ModelName).toBe('FLUX.1 Pro');
+        expect(parsedWith.Image.IterationsById['iter-pinned'].Parameters?.['RequestedModelName']).toBe('FLUX.1 Pro');
+
+        const withoutModel = await lib.InvokeTool(
+            'propose_image_iteration',
+            { iterationId: 'iter-auto', prompt: 'Auto failover prompt' },
+            JSON.stringify(imgSpec),
+            makeContext(),
+        );
+        expect(withoutModel.success, withoutModel.errorMessage).toBe(true);
+        const parsedWithout = JSON.parse(
+            String((withoutModel.data as { updatedContent: string }).updatedContent),
+        ) as Extract<MediaProjectSpec, { MediaKind: 'image' }>;
+        expect(parsedWithout.Image.IterationsById['iter-auto'].ModelName).toBeUndefined();
+        expect(parsedWithout.Image.IterationsById['iter-auto'].Parameters).toBeUndefined();
     });
 });

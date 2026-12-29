@@ -164,6 +164,7 @@ const VALID_IMAGE_OUTPUT_FORMATS = new Set<ImageOutputFormat>(['png', 'webp']);
 const VALID_IMAGE_EDIT_MODES = new Set<ImageEditMode>(['generate', 'variation', 'inpaint', 'restyle']);
 const VALID_VIDEO_FORMATS = new Set<MediaVideoFormat>(['16:9', '9:16', '1:1']);
 const NON_SUCCESS_RENDITION_STATUSES = new Set<string>(['Failed', 'Unsupported', 'Cancelled']);
+const PARTIAL_PERSIST_RENDITION_STATUSES = new Set<string>(['Failed', 'Cancelled']);
 
 const readString = ReadMediaToolString;
 const readNumber = ReadMediaToolNumber;
@@ -638,6 +639,7 @@ export class MediaToolLibrary extends BaseArtifactToolLibrary {
 
         const iterationId = readString(input.iterationId) ?? `iter-${randomUUID().slice(0, 8)}`;
         const orderKey = resolveOrderKeyBetweenIds(spec.Image.IterationsById, (i) => i.IterationID);
+        const requestedModelName = readString(input.modelName);
         const iteration: ImageIterationSpec = {
             IterationID: iterationId,
             OrderKey: orderKey,
@@ -647,7 +649,12 @@ export class MediaToolLibrary extends BaseArtifactToolLibrary {
             EditMode: rawMode as ImageEditMode,
             ...(sourceVariantId ? { SourceVariantID: sourceVariantId } : {}),
             ...(readString(input.maskFileId) ? { MaskFileID: readString(input.maskFileId) } : {}),
-            ...(readString(input.modelName) ? { ModelName: readString(input.modelName) } : {}),
+            ...(requestedModelName
+                ? {
+                      ModelName: requestedModelName,
+                      Parameters: { RequestedModelName: requestedModelName },
+                  }
+                : {}),
             CreatedAt: new Date().toISOString(),
         };
 
@@ -919,6 +926,25 @@ export class MediaToolLibrary extends BaseArtifactToolLibrary {
                 };
             }
             const updatedContent = JSON.stringify(UpdatedSpec, null, 2);
+            if (isFailureStatus && PARTIAL_PERSIST_RENDITION_STATUSES.has(outcome.Status)) {
+                const partialStatus = outcome.Status === 'Cancelled' ? 'PartiallyCancelled' : 'PartiallyFailed';
+                const partialWarning = `Rendition ${outcome.Status.toLowerCase()} partway through; already-produced outputs were persisted to the artifact spec. Cause: ${failureMessage}`;
+                return {
+                    success: true,
+                    data: {
+                        ...receipt,
+                        Status: partialStatus,
+                        OriginalStatus: outcome.Status,
+                        PartialFailure: true,
+                        Warning: partialWarning,
+                        warnings: [partialWarning],
+                        FailureMessage: failureMessage,
+                        Message: partialWarning,
+                        updatedContent,
+                        revisionHash: computeContentHash(updatedContent),
+                    },
+                };
+            }
             return {
                 success: !isFailureStatus,
                 data: {

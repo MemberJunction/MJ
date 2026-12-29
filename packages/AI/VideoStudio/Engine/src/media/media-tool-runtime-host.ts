@@ -112,6 +112,7 @@ import {
     StoreFile,
 } from '../storage.js';
 import {
+    ClearStaleVideoRenderEvidenceForReRun,
     CollectChangedBeatSlotEdits,
     ComputeBufferSha256,
     ComputeVideoRenditionInputDigest,
@@ -119,6 +120,7 @@ import {
     ExtractStemDigestFromFileName,
     FindExistingMediaRendition,
     ResolveDefaultAudioSpeaker,
+    ResolveExplicitRequestedImageModelName,
     ResolveImageModelIdByName,
     SnapshotSlotValuesByModuleId,
     UpsertMediaRenditionRow,
@@ -484,9 +486,10 @@ export class ServerMediaToolRuntimeHost implements IMediaToolRuntimeHost {
         }
 
         let resolvedModelId: string | undefined;
-        if (requestedIteration?.ModelName?.trim()) {
+        const explicitRequestedModelName = ResolveExplicitRequestedImageModelName(specCopy, requestedIteration);
+        if (explicitRequestedModelName) {
             const modelResolution = await ResolveImageModelIdByName(
-                requestedIteration.ModelName,
+                explicitRequestedModelName,
                 request.ContextUser,
                 request.Provider,
             );
@@ -523,6 +526,7 @@ export class ServerMediaToolRuntimeHost implements IMediaToolRuntimeHost {
             ...(requestedIteration?.SourceVariantID ? { SourceVariantID: requestedIteration.SourceVariantID } : {}),
             ...(requestedIteration?.MaskFileID ? { MaskFileID: requestedIteration.MaskFileID } : {}),
             ...(resolvedModelId ? { ModelID: resolvedModelId } : {}),
+            ...(explicitRequestedModelName ? { RequestedModelName: explicitRequestedModelName } : {}),
             ...(specCopy.BrandKitID ? { BrandKitID: specCopy.BrandKitID } : {}),
             ...(specCopy.BrandKitVersionID ? { BrandKitVersionID: specCopy.BrandKitVersionID } : {}),
             ...(request.VariantCount !== undefined ? { VariantCount: request.VariantCount } : {}),
@@ -542,9 +546,16 @@ export class ServerMediaToolRuntimeHost implements IMediaToolRuntimeHost {
             };
         }
         if (!result.Success) {
+            const partialPrimary = result.Variants[0];
             return {
                 Queued: false,
                 Status: result.Cancelled ? 'Cancelled' : 'Failed',
+                ...(partialPrimary?.RenditionID ? { RenditionID: partialPrimary.RenditionID } : {}),
+                ...(partialPrimary?.FileID ? { FileID: partialPrimary.FileID } : {}),
+                ...(request.RecipeKey || partialPrimary?.RecipeKey
+                    ? { RecipeKey: request.RecipeKey ?? partialPrimary?.RecipeKey }
+                    : {}),
+                ...(result.ActualCost !== undefined ? { EstimatedCost: result.ActualCost } : {}),
                 Message: result.ErrorMessage ?? 'Image rendition failed.',
                 ...(result.Variants.length > 0 ? { UpdatedSpec: result.Spec } : {}),
             };
@@ -1269,15 +1280,26 @@ export class ServerMediaToolRuntimeHost implements IMediaToolRuntimeHost {
             Boolean(existingSourceArchiveFileId) &&
             (!savedStructuralFingerprint || savedStructuralFingerprint === currentStructuralFingerprint);
 
+        const priorVideoFileIdsByFormat = new Map<VideoFormat, string>();
+        for (const [fmt, videoOut] of Object.entries(videoSpec.Output?.Videos ?? {})) {
+            const trimmedId = videoOut?.FileID?.trim();
+            if (trimmedId) {
+                priorVideoFileIdsByFormat.set(fmt as VideoFormat, trimmedId);
+            }
+        }
+
         const startedAt = new Date();
         let runOutcome: VideoPipelineExecutionOutcome;
         let usedZeroLlmSlotFastPath = false;
+        let baseVideoSpecForMerge: VideoGenerationSpec = videoSpec;
 
         if (isSlotOnlyFastPath && existingSourceArchiveFileId) {
             usedZeroLlmSlotFastPath = true;
             runOutcome = await this.runSlottedEditFastPath(videoSpec, existingSourceArchiveFileId, request);
         } else {
-            runOutcome = await this.invokeVideoStudioPipeline(videoSpec, request);
+            const specForAgent = ClearStaleVideoRenderEvidenceForReRun(videoSpec);
+            baseVideoSpecForMerge = specForAgent;
+            runOutcome = await this.invokeVideoStudioPipeline(specForAgent, request);
         }
 
         if (runOutcome.Unsupported) {
@@ -1296,19 +1318,19 @@ export class ServerMediaToolRuntimeHost implements IMediaToolRuntimeHost {
         }
 
         const mergedVideoSpec: VideoGenerationSpec = {
-            ...videoSpec,
+            ...baseVideoSpecForMerge,
             ...runOutcome.Spec,
-            Film: { ...videoSpec.Film, ...(runOutcome.Spec.Film ?? {}) },
-            Assets: runOutcome.Spec.Assets ?? videoSpec.Assets,
-            Style: runOutcome.Spec.Style ?? videoSpec.Style,
-            Beats: runOutcome.Spec.Beats ?? videoSpec.Beats,
-            Audio: runOutcome.Spec.Audio ?? videoSpec.Audio,
-            Render: { ...videoSpec.Render, ...(runOutcome.Spec.Render ?? {}) },
-            Deliverables: { ...videoSpec.Deliverables, ...(runOutcome.Spec.Deliverables ?? {}) },
-            Review: runOutcome.Spec.Review ?? videoSpec.Review,
+            Film: { ...baseVideoSpecForMerge.Film, ...(runOutcome.Spec.Film ?? {}) },
+            Assets: runOutcome.Spec.Assets ?? baseVideoSpecForMerge.Assets,
+            Style: runOutcome.Spec.Style ?? baseVideoSpecForMerge.Style,
+            Beats: runOutcome.Spec.Beats ?? baseVideoSpecForMerge.Beats,
+            Audio: runOutcome.Spec.Audio ?? baseVideoSpecForMerge.Audio,
+            Render: { ...baseVideoSpecForMerge.Render, ...(runOutcome.Spec.Render ?? {}) },
+            Deliverables: { ...baseVideoSpecForMerge.Deliverables, ...(runOutcome.Spec.Deliverables ?? {}) },
+            Review: runOutcome.Spec.Review ?? baseVideoSpecForMerge.Review,
             Output: runOutcome.Spec.Output,
             MediaExtensions: {
-                ...(videoSpec.MediaExtensions ?? {}),
+                ...(baseVideoSpecForMerge.MediaExtensions ?? {}),
                 ...(runOutcome.Spec.MediaExtensions ?? {}),
             },
         };
@@ -1324,6 +1346,17 @@ export class ServerMediaToolRuntimeHost implements IMediaToolRuntimeHost {
                 Status: 'Failed',
                 Message: 'Video Studio completed without a durable MJ: Files Video FileID.',
             };
+        }
+
+        for (const [fmt, videoOut] of formatEntries) {
+            const priorFileId = priorVideoFileIdsByFormat.get(fmt);
+            if (priorFileId && UUIDsEqual(videoOut.FileID, priorFileId)) {
+                return {
+                    Queued: false,
+                    Status: 'Failed',
+                    Message: `Video Studio returned the prior manifest's stale FileID "${videoOut.FileID}" for format "${fmt}" instead of a freshly rendered video.`,
+                };
+            }
         }
 
         let archivedSourceFileId = existingSourceArchiveFileId;
