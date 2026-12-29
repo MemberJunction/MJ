@@ -2929,6 +2929,528 @@
     background: var(--mj-inbox-bg-hover);
   }
 
+  /* ============================================================================
+     Outlook-Caliber Meeting Invite Scheduling Card & Thread-List Scheduling Row
+     100% Semantic --mj-* / --mj-inbox-* Design Tokens (Light & Dark Native)
+     ============================================================================ */
+
+  .mj-inbox-meeting-card {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    margin: 0 0 12px;
+    padding: 13px 15px;
+    border-radius: var(--mj-inbox-radius-md);
+    border: 1px solid var(--mj-inbox-border-hairline);
+    border-left: 3px solid var(--mj-inbox-accent);
+    background: var(--mj-inbox-bg-rail);
+    color: var(--mj-inbox-text-primary);
+    box-shadow: var(--mj-inbox-shadow-sm);
+  }
+  .mj-inbox-meeting-card[data-tone='accepted'] {
+    border-left-color: var(--mj-inbox-success-fill);
+  }
+  .mj-inbox-meeting-card[data-tone='tentative'] {
+    border-left-color: var(--mj-inbox-warning-fill);
+  }
+  .mj-inbox-meeting-card[data-tone='declined'],
+  .mj-inbox-meeting-card[data-tone='cancelled'] {
+    border-left-color: var(--mj-inbox-danger-fill);
+  }
+  .mj-inbox-meeting-card[data-tone='cancelled'] .mj-inbox-meeting-when {
+    text-decoration: line-through;
+    color: var(--mj-inbox-text-muted);
+  }
+
+  .mj-inbox-meeting-head {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 12px;
+    flex-wrap: wrap;
+  }
+  .mj-inbox-meeting-head-main {
+    display: flex;
+    align-items: flex-start;
+    gap: 11px;
+    min-width: 0;
+    flex: 1 1 240px;
+  }
+  .mj-inbox-meeting-cal-icon {
+    width: 34px;
+    height: 34px;
+    border-radius: var(--mj-inbox-radius-sm);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+    font-size: 15px;
+    background: var(--mj-inbox-accent-soft);
+    color: var(--mj-inbox-accent);
+    border: 1px solid var(--mj-inbox-accent-border);
+  }
+  .mj-inbox-meeting-cal-icon[data-tone='accepted'] {
+    background: var(--mj-inbox-success-soft);
+    color: var(--mj-inbox-success);
+    border-color: var(--mj-inbox-success-border);
+  }
+  .mj-inbox-meeting-cal-icon[data-tone='tentative'] {
+    background: var(--mj-inbox-warning-soft);
+    color: var(--mj-inbox-warning);
+    border-color: var(--mj-inbox-warning-border);
+  }
+  .mj-inbox-meeting-cal-icon[data-tone='declined'],
+  .mj-inbox-meeting-cal-icon[data-tone='cancelled'] {
+    background: var(--mj-inbox-danger-soft);
+    color: var(--mj-inbox-danger);
+    border-color: var(--mj-inbox-danger-border);
+  }
+
+  .mj-inbox-meeting-head-copy {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    min-width: 0;
+    flex: 1 1 auto;
+  }
+  .mj-inbox-meeting-badges {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+  }
+  .mj-inbox-meeting-status-pill {
+    display: inline-flex;
+    align-items: center;
+    padding: 2px 8px;
+    border-radius: 999px;
+    font-size: 11px;
+    font-weight: 600;
+    letter-spacing: 0.01em;
+    line-height: 1.4;
+    border: 1px solid var(--mj-inbox-accent-border);
+    background: var(--mj-inbox-accent-soft);
+    color: var(--mj-inbox-accent);
+  }
+  .mj-inbox-meeting-status-pill[data-tone='update'] {
+    border-color: var(--mj-inbox-info-border);
+    background: var(--mj-inbox-info-soft);
+    color: var(--mj-inbox-info);
+  }
+  .mj-inbox-meeting-status-pill[data-tone='accepted'] {
+    border-color: var(--mj-inbox-success-border);
+    background: var(--mj-inbox-success-soft);
+    color: var(--mj-inbox-success);
+  }
+  .mj-inbox-meeting-status-pill[data-tone='tentative'] {
+    border-color: var(--mj-inbox-warning-border);
+    background: var(--mj-inbox-warning-soft);
+    color: var(--mj-inbox-warning);
+  }
+  .mj-inbox-meeting-status-pill[data-tone='declined'],
+  .mj-inbox-meeting-status-pill[data-tone='cancelled'] {
+    border-color: var(--mj-inbox-danger-border);
+    background: var(--mj-inbox-danger-soft);
+    color: var(--mj-inbox-danger);
+  }
+
+  .mj-inbox-meeting-recurrence {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 2px 7px;
+    border-radius: 999px;
+    font-size: 11px;
+    font-weight: 500;
+    color: var(--mj-inbox-text-secondary);
+    background: var(--mj-inbox-bg-subtle);
+    border: 1px solid var(--mj-inbox-border-hairline);
+  }
+  .mj-inbox-meeting-recurrence i {
+    font-size: 10px;
+    color: var(--mj-inbox-text-muted);
+  }
+
+  .mj-inbox-meeting-title {
+    font-size: 0.875rem;
+    font-weight: 600;
+    color: var(--mj-inbox-text-primary);
+    line-height: 1.35;
+    word-break: break-word;
+  }
+  .mj-inbox-meeting-when {
+    font-size: 0.84375rem;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+    color: var(--mj-inbox-text-primary);
+    line-height: 1.4;
+  }
+
+  .mj-inbox-meeting-join-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    min-block-size: 32px;
+    padding: 6px 13px;
+    border-radius: var(--mj-inbox-radius-sm);
+    background: var(--mj-inbox-accent);
+    color: var(--mj-inbox-accent-on);
+    font-size: 12.5px;
+    font-weight: 600;
+    text-decoration: none;
+    white-space: nowrap;
+    flex-shrink: 0;
+    transition: background-color var(--mj-inbox-transition-ms) ease;
+  }
+  .mj-inbox-meeting-join-btn:hover {
+    background: var(--mj-inbox-accent-hover);
+    color: var(--mj-inbox-accent-on);
+    text-decoration: none;
+  }
+  .mj-inbox-meeting-join-btn:focus-visible {
+    outline: 2px solid var(--mj-inbox-border-focus);
+    outline-offset: 2px;
+  }
+
+  .mj-inbox-meeting-meta {
+    display: flex;
+    align-items: center;
+    gap: 14px;
+    flex-wrap: wrap;
+    font-size: 12.5px;
+    color: var(--mj-inbox-text-secondary);
+    line-height: 1.4;
+  }
+  .mj-inbox-meeting-meta-item {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+    max-width: 100%;
+    word-break: break-word;
+  }
+  .mj-inbox-meeting-meta-item i {
+    font-size: 11.5px;
+    color: var(--mj-inbox-text-muted);
+    flex-shrink: 0;
+  }
+
+  .mj-inbox-meeting-rsvp-row {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    flex-wrap: wrap;
+    padding-top: 2px;
+  }
+  .mj-inbox-meeting-rsvp-group {
+    display: inline-flex;
+    align-items: stretch;
+    border-radius: var(--mj-inbox-radius-sm);
+    border: 1px solid var(--mj-inbox-border-subtle);
+    background: var(--mj-inbox-bg-surface);
+    overflow: hidden;
+  }
+  .mj-inbox-meeting-rsvp-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    min-block-size: 30px;
+    padding: 5px 12px;
+    border: none;
+    border-right: 1px solid var(--mj-inbox-border-hairline);
+    background: transparent;
+    color: var(--mj-inbox-text-primary);
+    font-family: var(--mj-inbox-font-sans);
+    font-size: 12.5px;
+    font-weight: 500;
+    cursor: pointer;
+    transition: background-color var(--mj-inbox-transition-ms) ease, color var(--mj-inbox-transition-ms) ease;
+  }
+  .mj-inbox-meeting-rsvp-btn:last-child {
+    border-right: none;
+  }
+  .mj-inbox-meeting-rsvp-btn:hover:not(:disabled) {
+    background: var(--mj-inbox-bg-hover);
+  }
+  .mj-inbox-meeting-rsvp-btn:focus-visible {
+    outline: 2px solid var(--mj-inbox-border-focus);
+    outline-offset: -2px;
+  }
+  .mj-inbox-meeting-rsvp-btn:disabled {
+    opacity: 0.65;
+    cursor: default;
+  }
+  .mj-inbox-meeting-rsvp-btn[data-tone='accepted'] i {
+    color: var(--mj-inbox-success);
+  }
+  .mj-inbox-meeting-rsvp-btn[data-tone='tentative'] i {
+    color: var(--mj-inbox-warning);
+  }
+  .mj-inbox-meeting-rsvp-btn[data-tone='declined'] i {
+    color: var(--mj-inbox-danger);
+  }
+  .mj-inbox-meeting-rsvp-btn[data-active='true'][data-tone='accepted'] {
+    background: var(--mj-inbox-success-soft);
+    color: var(--mj-inbox-success);
+    font-weight: 600;
+  }
+  .mj-inbox-meeting-rsvp-btn[data-active='true'][data-tone='tentative'] {
+    background: var(--mj-inbox-warning-soft);
+    color: var(--mj-inbox-warning);
+    font-weight: 600;
+  }
+  .mj-inbox-meeting-rsvp-btn[data-active='true'][data-tone='declined'] {
+    background: var(--mj-inbox-danger-soft);
+    color: var(--mj-inbox-danger);
+    font-weight: 600;
+  }
+
+  .mj-inbox-meeting-error {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    align-self: flex-start;
+    max-width: 100%;
+    padding: 5px 9px;
+    border-radius: var(--mj-inbox-radius-sm);
+    border: 1px solid var(--mj-inbox-danger-border);
+    background: var(--mj-inbox-danger-soft);
+    color: var(--mj-inbox-danger);
+    font-size: 12px;
+    line-height: 1.35;
+  }
+  .mj-inbox-meeting-error-text {
+    min-width: 0;
+    word-break: break-word;
+  }
+  .mj-inbox-meeting-error-dismiss {
+    border: none;
+    background: transparent;
+    color: var(--mj-inbox-danger);
+    width: 20px;
+    height: 20px;
+    border-radius: var(--mj-inbox-radius-sm);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    flex-shrink: 0;
+    padding: 0;
+  }
+  .mj-inbox-meeting-error-dismiss:hover {
+    background: var(--mj-inbox-bg-hover);
+  }
+
+  .mj-inbox-meeting-attendees {
+    border-top: 1px solid var(--mj-inbox-border-hairline);
+    padding-top: 8px;
+  }
+  .mj-inbox-meeting-attendees-summary {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    list-style: none;
+    cursor: pointer;
+    font-size: 12px;
+    font-weight: 500;
+    color: var(--mj-inbox-text-secondary);
+    padding: 2px 0;
+    user-select: none;
+  }
+  .mj-inbox-meeting-attendees-summary::-webkit-details-marker {
+    display: none;
+  }
+  .mj-inbox-meeting-attendees-summary:hover {
+    color: var(--mj-inbox-text-primary);
+  }
+  .mj-inbox-meeting-attendees-summary:focus-visible {
+    outline: 2px solid var(--mj-inbox-border-focus);
+    outline-offset: 2px;
+    border-radius: var(--mj-inbox-radius-sm);
+  }
+  .mj-inbox-meeting-attendees-icon {
+    font-size: 11px;
+    color: var(--mj-inbox-text-muted);
+    flex-shrink: 0;
+  }
+  .mj-inbox-meeting-attendees-text {
+    flex: 1 1 auto;
+    min-width: 0;
+  }
+  .mj-inbox-meeting-attendees-chevron {
+    font-size: 10px;
+    color: var(--mj-inbox-text-muted);
+    transition: transform var(--mj-inbox-transition-ms) ease;
+    flex-shrink: 0;
+  }
+  .mj-inbox-meeting-attendees[open] .mj-inbox-meeting-attendees-chevron {
+    transform: rotate(90deg);
+  }
+
+  .mj-inbox-meeting-attendees-list {
+    list-style: none;
+    margin: 6px 0 0;
+    padding: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    max-height: 196px;
+    overflow-y: auto;
+  }
+  .mj-inbox-meeting-attendee-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 4px 8px;
+    border-radius: var(--mj-inbox-radius-sm);
+    background: var(--mj-inbox-bg-surface);
+    border: 1px solid var(--mj-inbox-border-hairline);
+  }
+  .mj-inbox-meeting-attendee-avatar {
+    flex-shrink: 0;
+  }
+  .mj-inbox-meeting-attendee-identity {
+    flex: 1 1 auto;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
+  }
+  .mj-inbox-meeting-attendee-name-line {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+  }
+  .mj-inbox-meeting-attendee-name {
+    font-size: 12.5px;
+    font-weight: 500;
+    color: var(--mj-inbox-text-primary);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .mj-inbox-meeting-attendee-role {
+    font-size: 10.5px;
+    font-weight: 500;
+    color: var(--mj-inbox-text-muted);
+    padding: 0 5px;
+    border-radius: 999px;
+    background: var(--mj-inbox-bg-subtle);
+    border: 1px solid var(--mj-inbox-border-hairline);
+    flex-shrink: 0;
+  }
+  .mj-inbox-meeting-attendee-email {
+    font-size: 11.5px;
+    color: var(--mj-inbox-text-muted);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .mj-inbox-meeting-attendee-status {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 2px 7px;
+    border-radius: 999px;
+    font-size: 11px;
+    font-weight: 500;
+    flex-shrink: 0;
+    background: var(--mj-inbox-bg-subtle);
+    color: var(--mj-inbox-text-secondary);
+    border: 1px solid var(--mj-inbox-border-hairline);
+  }
+  .mj-inbox-meeting-attendee-status[data-tone='organizer'] {
+    background: var(--mj-inbox-accent-soft);
+    color: var(--mj-inbox-accent);
+    border-color: var(--mj-inbox-accent-border);
+  }
+  .mj-inbox-meeting-attendee-status[data-tone='accepted'] {
+    background: var(--mj-inbox-success-soft);
+    color: var(--mj-inbox-success);
+    border-color: var(--mj-inbox-success-border);
+  }
+  .mj-inbox-meeting-attendee-status[data-tone='tentative'] {
+    background: var(--mj-inbox-warning-soft);
+    color: var(--mj-inbox-warning);
+    border-color: var(--mj-inbox-warning-border);
+  }
+  .mj-inbox-meeting-attendee-status[data-tone='declined'] {
+    background: var(--mj-inbox-danger-soft);
+    color: var(--mj-inbox-danger);
+    border-color: var(--mj-inbox-danger-border);
+  }
+
+  /* Compact scheduling preview line inside middle thread list rows */
+  .mj-inbox-thread-meeting-preview {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    margin: 2px 0 3px;
+    padding: 3px 7px;
+    border-radius: var(--mj-inbox-radius-sm);
+    background: var(--mj-inbox-accent-soft);
+    border: 1px solid var(--mj-inbox-accent-border);
+    color: var(--mj-inbox-text-primary);
+    font-size: 11.5px;
+    line-height: 1.3;
+    max-width: 100%;
+  }
+  .mj-inbox-thread-meeting-preview[data-tone='accepted'] {
+    background: var(--mj-inbox-success-soft);
+    border-color: var(--mj-inbox-success-border);
+  }
+  .mj-inbox-thread-meeting-preview[data-tone='tentative'] {
+    background: var(--mj-inbox-warning-soft);
+    border-color: var(--mj-inbox-warning-border);
+  }
+  .mj-inbox-thread-meeting-preview[data-tone='declined'],
+  .mj-inbox-thread-meeting-preview[data-tone='cancelled'] {
+    background: var(--mj-inbox-danger-soft);
+    border-color: var(--mj-inbox-danger-border);
+  }
+  .mj-inbox-thread-meeting-preview i {
+    font-size: 11px;
+    color: var(--mj-inbox-accent);
+    flex-shrink: 0;
+  }
+  .mj-inbox-thread-meeting-preview[data-tone='accepted'] i {
+    color: var(--mj-inbox-success);
+  }
+  .mj-inbox-thread-meeting-preview[data-tone='tentative'] i {
+    color: var(--mj-inbox-warning);
+  }
+  .mj-inbox-thread-meeting-preview[data-tone='declined'] i,
+  .mj-inbox-thread-meeting-preview[data-tone='cancelled'] i {
+    color: var(--mj-inbox-danger);
+  }
+  .mj-inbox-thread-meeting-when {
+    flex: 1 1 auto;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-weight: 500;
+    font-variant-numeric: tabular-nums;
+  }
+  .mj-inbox-thread-meeting-badge {
+    font-size: 10.5px;
+    font-weight: 600;
+    color: var(--mj-inbox-accent);
+    flex-shrink: 0;
+  }
+  .mj-inbox-thread-meeting-badge[data-tone='accepted'] {
+    color: var(--mj-inbox-success);
+  }
+  .mj-inbox-thread-meeting-badge[data-tone='tentative'] {
+    color: var(--mj-inbox-warning);
+  }
+  .mj-inbox-thread-meeting-badge[data-tone='declined'],
+  .mj-inbox-thread-meeting-badge[data-tone='cancelled'] {
+    color: var(--mj-inbox-danger);
+  }
+
   /* Rule Triage Source Chip (non-AI deterministic rule) */
   .mj-inbox-chip-rule {
     background: var(--mj-inbox-info-soft);

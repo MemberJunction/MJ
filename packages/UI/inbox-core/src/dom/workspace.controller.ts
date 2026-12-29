@@ -105,6 +105,8 @@ import {
   type InboxPromotionTargetModel,
   type InboxRecipientCandidate,
   type InboxReplySubmission,
+  type InboxRespondToMeetingInviteRequest,
+  type InboxRespondToMeetingInviteResult,
   type InboxRollbackTriagePlanResult,
   type InboxRuleModel,
   type InboxRuleSaveResult,
@@ -264,6 +266,9 @@ export interface InboxWorkspaceControllerCallbacks {
   OnRollbackTriagePlan?: (revisionID?: string | null) => Promise<InboxRollbackTriagePlanResult>;
   OnSetThreadTags?: (request: InboxSetThreadTagsRequest) => Promise<InboxSetThreadTagsResult>;
   OnToggleMessageReaction?: (request: InboxToggleReactionRequest) => Promise<InboxToggleReactionResult>;
+  OnRespondToMeetingInvite?: (
+    request: InboxRespondToMeetingInviteRequest,
+  ) => Promise<InboxRespondToMeetingInviteResult>;
   OnResolveParticipantAvatar?: (accountID: string, userIdentifier: string) => Promise<string | null>;
   OnSaveTriageSteering?: (steering: string) => Promise<boolean> | boolean;
   OnLayoutChange?: (prefs: InboxWorkspaceLayoutPrefs) => void;
@@ -1241,6 +1246,9 @@ export class MJInboxWorkspaceController {
         this.OpenAttachmentPreview(message, attachment);
       },
       OnToggleMessageReaction: this.callbacks.OnToggleMessageReaction,
+      OnRespondToMeetingInvite: this.callbacks.OnRespondToMeetingInvite
+        ? (request) => this.handleRespondToMeetingInvite(request)
+        : undefined,
       OnResolveParticipantAvatar: this.callbacks.OnResolveParticipantAvatar,
       OnConfirmSenderCandidate: this.callbacks.OnConfirmSenderCandidate
         ? (req) => this.handleConfirmSenderCandidate(req)
@@ -2029,6 +2037,47 @@ export class MJInboxWorkspaceController {
       }
       this.pushToast('Custom view deleted.', 'info');
       this.syncView(true);
+    }
+    return res;
+  }
+
+  private async handleRespondToMeetingInvite(
+    request: InboxRespondToMeetingInviteRequest,
+  ): Promise<InboxRespondToMeetingInviteResult> {
+    if (!this.callbacks.OnRespondToMeetingInvite) {
+      return {
+        Success: false,
+        MessageID: request.MessageID,
+        ErrorMessage: 'Meeting RSVP is unavailable.',
+      };
+    }
+    const res = await this.callbacks.OnRespondToMeetingInvite(request);
+    if ((res.Success || res.PropagatedToSource) && res.MeetingInvite) {
+      const updatedInvite = res.MeetingInvite;
+      let changed = false;
+      const nextThreads = this.data.Threads.map((t) => {
+        const hasMsg = t.Messages.some((m) => InboxIdsEqual(m.ID, request.MessageID));
+        if (!hasMsg) return t;
+        changed = true;
+        const nextMessages = t.Messages.map((m) =>
+          InboxIdsEqual(m.ID, request.MessageID) ? { ...m, MeetingInvite: updatedInvite } : m,
+        );
+        const latestInvite = [...nextMessages].reverse().find((m) => m.MeetingInvite)?.MeetingInvite ?? null;
+        return {
+          ...t,
+          MeetingInvite: latestInvite,
+          Messages: nextMessages,
+        };
+      });
+      if (changed) {
+        this.data = { ...this.data, Threads: nextThreads };
+        this.syncView(false);
+      }
+      if (res.Warning) {
+        this.pushToast(res.Warning, 'warning');
+      } else {
+        this.pushToast(`Meeting ${updatedInvite.MyResponseStatus.toLowerCase()}.`, 'success');
+      }
     }
     return res;
   }
