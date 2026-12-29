@@ -146,9 +146,44 @@ describe('RLSViewGraph', () => {
         expect(ContainsSessionOrVolatileFunction('SELECT * FROM t WHERE CreatedAt >= CURRENT_TIMESTAMP')).toBe(true);
         expect(ContainsSessionOrVolatileFunction("SELECT * FROM t WHERE IS_MEMBER('db_owner') = 1")).toBe(true);
         expect(ContainsSessionOrVolatileFunction("SELECT * FROM t WHERE pg_has_role('admin', 'MEMBER')")).toBe(true);
+        expect(ContainsSessionOrVolatileFunction('SELECT * FROM t WHERE CreatedAt >= SYSDATETIMEOFFSET()')).toBe(true);
+        expect(ContainsSessionOrVolatileFunction('SELECT * FROM t WHERE CreatedAt >= SYSDATETIME()')).toBe(true);
+        expect(ContainsSessionOrVolatileFunction('SELECT * FROM t WHERE CreatedAt >= CURRENT_DATE')).toBe(true);
+        expect(ContainsSessionOrVolatileFunction('SELECT * FROM t WHERE CONTEXT_INFO() IS NOT NULL')).toBe(true);
 
         // String literals and comments must not false-positive
         expect(ContainsSessionOrVolatileFunction("SELECT 'GETDATE() NOW() SESSION_CONTEXT()' AS Label -- current_timestamp")).toBe(false);
         expect(ContainsSessionOrVolatileFunction("SELECT ID FROM __mj.vwTasks WHERE Status = 'Active'")).toBe(false);
+    });
+
+    it('fails closed on blank RefType for non-empty RefObject and on objects in schemas without VIEW DEFINITION', () => {
+        const graph = BuildRLSViewGraph(
+            {
+                Platform: 'sqlserver',
+                CatalogStamp: 'v:2|p:0',
+                ReadableSchemas: ['__mj'],
+                Edges: [
+                    { SrcSchema: '__mj', SrcObject: 'vwBlankRefType', SrcType: 'V', RefSchema: '__mj', RefObject: 'HiddenObj', RefType: null },
+                    { SrcSchema: '__mj', SrcObject: 'vwCrossSchema', SrcType: 'V', RefSchema: 'finance', RefObject: 'Ledger', RefType: 'U' },
+                    { SrcSchema: '__mj', SrcObject: 'vwSafe', SrcType: 'V', RefSchema: '__mj', RefObject: 'Task', RefType: 'U' },
+                ],
+                Policies: [],
+                Annotations: [],
+            },
+            entities
+        );
+
+        const blankTypeRes = graph.ResolveReachable(['__mj.vwBlankRefType']);
+        expect(blankTypeRes.HasUnresolvable).toBe(true);
+        expect(blankTypeRes.UnresolvableNodes).toContain('__mj.vwblankreftype');
+
+        const knownTables = new Set(['__mj.task', 'finance.ledger']);
+        const crossSchemaRes = graph.ResolveReachable(['__mj.vwCrossSchema'], knownTables);
+        expect(crossSchemaRes.HasUnresolvable).toBe(true);
+        expect(crossSchemaRes.UnresolvableNodes).toContain('finance.ledger');
+
+        const safeRes = graph.ResolveReachable(['__mj.vwSafe'], knownTables);
+        expect(safeRes.HasUnresolvable).toBe(false);
+        expect(safeRes.ReachableTables.has('__mj.task')).toBe(true);
     });
 });

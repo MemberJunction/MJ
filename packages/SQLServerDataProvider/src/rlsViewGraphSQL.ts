@@ -18,8 +18,8 @@ export function BuildSQLServerRLSCatalogStampSQL(): string {
     return `
 SELECT
     CONCAT(
-        'v:', COUNT(DISTINCT CASE WHEN o.type IN ('V', 'IF') AND o.name NOT LIKE N'fn_rls_%' THEN o.object_id END),
-        '|vm:', COALESCE(CONVERT(NVARCHAR(30), MAX(CASE WHEN o.type IN ('V', 'IF') AND o.name NOT LIKE N'fn_rls_%' THEN o.modify_date END), 126), N'none'),
+        'v:', COUNT(DISTINCT CASE WHEN o.type IN ('V', 'IF') AND o.name NOT LIKE N'fn[_]rls[_]%' THEN o.object_id END),
+        '|vm:', COALESCE(CONVERT(NVARCHAR(30), MAX(CASE WHEN o.type IN ('V', 'IF') AND o.name NOT LIKE N'fn[_]rls[_]%' THEN o.modify_date END), 126), N'none'),
         '|p:', (SELECT COUNT(*) FROM sys.security_policies WHERE is_enabled = 1),
         '|pm:', COALESCE((SELECT CONVERT(NVARCHAR(30), MAX(modify_date), 126) FROM sys.security_policies WHERE is_enabled = 1), N'none')
     ) AS CatalogStamp
@@ -51,7 +51,7 @@ SELECT o.object_id, s.name, o.name, o.type
 FROM sys.objects o
 INNER JOIN sys.schemas s ON s.schema_id = o.schema_id
 WHERE o.type IN ('V', 'IF')
-  AND o.name NOT LIKE N'fn_rls_%'
+  AND o.name NOT LIKE N'fn[_]rls[_]%'
   AND s.name NOT IN (N'sys', N'INFORMATION_SCHEMA');
 
 DECLARE @edges TABLE (
@@ -85,7 +85,7 @@ BEGIN
             COALESCE(rs.name, r.referenced_schema_name, @s),
             COALESCE(ro.name, r.referenced_entity_name),
             RTRIM(ro.type),
-            CASE WHEN r.referenced_id IS NULL THEN 1 ELSE 0 END
+            CASE WHEN r.referenced_id IS NULL OR ro.object_id IS NULL THEN 1 ELSE 0 END
         FROM sys.dm_sql_referenced_entities(@full, N'OBJECT') r
         LEFT JOIN sys.objects ro ON ro.object_id = r.referenced_id
         LEFT JOIN sys.schemas rs ON rs.schema_id = ro.schema_id
@@ -109,8 +109,8 @@ DEALLOCATE cur;
 
 DECLARE @stamp NVARCHAR(200) = (
     SELECT CONCAT(
-        'v:', COUNT(DISTINCT CASE WHEN o.type IN ('V', 'IF') AND o.name NOT LIKE N'fn_rls_%' THEN o.object_id END),
-        '|vm:', COALESCE(CONVERT(NVARCHAR(30), MAX(CASE WHEN o.type IN ('V', 'IF') AND o.name NOT LIKE N'fn_rls_%' THEN o.modify_date END), 126), N'none'),
+        'v:', COUNT(DISTINCT CASE WHEN o.type IN ('V', 'IF') AND o.name NOT LIKE N'fn[_]rls[_]%' THEN o.object_id END),
+        '|vm:', COALESCE(CONVERT(NVARCHAR(30), MAX(CASE WHEN o.type IN ('V', 'IF') AND o.name NOT LIKE N'fn[_]rls[_]%' THEN o.modify_date END), 126), N'none'),
         '|p:', (SELECT COUNT(*) FROM sys.security_policies WHERE is_enabled = 1),
         '|pm:', COALESCE((SELECT CONVERT(NVARCHAR(30), MAX(modify_date), 126) FROM sys.security_policies WHERE is_enabled = 1), N'none')
     )
@@ -132,7 +132,7 @@ SELECT
             s.name AS TableSchema,
             t.name AS TableName,
             sp.name AS PolicyName,
-            CASE WHEN sp.name LIKE N'sp_rls_%' THEN CAST(1 AS BIT) ELSE CAST(0 AS BIT) END AS IsMJPolicy
+            CASE WHEN sp.name LIKE N'sp[_]rls[_]%' THEN CAST(1 AS BIT) ELSE CAST(0 AS BIT) END AS IsMJPolicy
         FROM sys.security_policies sp
         INNER JOIN sys.security_predicates pred ON pred.object_id = sp.object_id
         INNER JOIN sys.objects t ON t.object_id = pred.target_object_id
@@ -152,8 +152,12 @@ SELECT
                    OR REPLACE(REPLACE(REPLACE(REPLACE(LOWER(OBJECT_DEFINITION(o.ObjectId)), N' ', N''), CHAR(9), N''), CHAR(10), N''), CHAR(13), N'') LIKE N'%getdate(%'
                    OR REPLACE(REPLACE(REPLACE(REPLACE(LOWER(OBJECT_DEFINITION(o.ObjectId)), N' ', N''), CHAR(9), N''), CHAR(10), N''), CHAR(13), N'') LIKE N'%getutcdate(%'
                    OR REPLACE(REPLACE(REPLACE(REPLACE(LOWER(OBJECT_DEFINITION(o.ObjectId)), N' ', N''), CHAR(9), N''), CHAR(10), N''), CHAR(13), N'') LIKE N'%sysutcdatetime(%'
+                   OR REPLACE(REPLACE(REPLACE(REPLACE(LOWER(OBJECT_DEFINITION(o.ObjectId)), N' ', N''), CHAR(9), N''), CHAR(10), N''), CHAR(13), N'') LIKE N'%sysdatetimeoffset(%'
+                   OR REPLACE(REPLACE(REPLACE(REPLACE(LOWER(OBJECT_DEFINITION(o.ObjectId)), N' ', N''), CHAR(9), N''), CHAR(10), N''), CHAR(13), N'') LIKE N'%sysdatetime(%'
+                   OR REPLACE(REPLACE(REPLACE(REPLACE(LOWER(OBJECT_DEFINITION(o.ObjectId)), N' ', N''), CHAR(9), N''), CHAR(10), N''), CHAR(13), N'') LIKE N'%context_info(%'
                    OR REPLACE(REPLACE(REPLACE(REPLACE(LOWER(OBJECT_DEFINITION(o.ObjectId)), N' ', N''), CHAR(9), N''), CHAR(10), N''), CHAR(13), N'') LIKE N'%now(%'
                    OR LOWER(OBJECT_DEFINITION(o.ObjectId)) LIKE N'%current_timestamp%'
+                   OR LOWER(OBJECT_DEFINITION(o.ObjectId)) LIKE N'%current_date%'
                  THEN CAST(1 AS BIT) ELSE CAST(0 AS BIT) END AS HasSessionOrVolatileFn,
             CASE WHEN OBJECT_DEFINITION(o.ObjectId) IS NULL THEN CAST(1 AS BIT) ELSE CAST(0 AS BIT) END AS IsUnresolvable
         FROM @objs o
@@ -166,8 +170,19 @@ SELECT
            OR REPLACE(REPLACE(REPLACE(REPLACE(LOWER(OBJECT_DEFINITION(o.ObjectId)), N' ', N''), CHAR(9), N''), CHAR(10), N''), CHAR(13), N'') LIKE N'%getdate(%'
            OR REPLACE(REPLACE(REPLACE(REPLACE(LOWER(OBJECT_DEFINITION(o.ObjectId)), N' ', N''), CHAR(9), N''), CHAR(10), N''), CHAR(13), N'') LIKE N'%getutcdate(%'
            OR REPLACE(REPLACE(REPLACE(REPLACE(LOWER(OBJECT_DEFINITION(o.ObjectId)), N' ', N''), CHAR(9), N''), CHAR(10), N''), CHAR(13), N'') LIKE N'%sysutcdatetime(%'
+           OR REPLACE(REPLACE(REPLACE(REPLACE(LOWER(OBJECT_DEFINITION(o.ObjectId)), N' ', N''), CHAR(9), N''), CHAR(10), N''), CHAR(13), N'') LIKE N'%sysdatetimeoffset(%'
+           OR REPLACE(REPLACE(REPLACE(REPLACE(LOWER(OBJECT_DEFINITION(o.ObjectId)), N' ', N''), CHAR(9), N''), CHAR(10), N''), CHAR(13), N'') LIKE N'%sysdatetime(%'
+           OR REPLACE(REPLACE(REPLACE(REPLACE(LOWER(OBJECT_DEFINITION(o.ObjectId)), N' ', N''), CHAR(9), N''), CHAR(10), N''), CHAR(13), N'') LIKE N'%context_info(%'
            OR REPLACE(REPLACE(REPLACE(REPLACE(LOWER(OBJECT_DEFINITION(o.ObjectId)), N' ', N''), CHAR(9), N''), CHAR(10), N''), CHAR(13), N'') LIKE N'%now(%'
            OR LOWER(OBJECT_DEFINITION(o.ObjectId)) LIKE N'%current_timestamp%'
+           OR LOWER(OBJECT_DEFINITION(o.ObjectId)) LIKE N'%current_date%'
         FOR JSON PATH
-    ), N'[]') AS AnnotationsJson;`;
+    ), N'[]') AS AnnotationsJson,
+    COALESCE((
+        SELECT s.name AS SchemaName
+        FROM sys.schemas s
+        WHERE ISNULL(HAS_PERMS_BY_NAME(DB_NAME(), N'DATABASE', N'VIEW DEFINITION'), 0) = 1
+           OR ISNULL(HAS_PERMS_BY_NAME(QUOTENAME(s.name), N'SCHEMA', N'VIEW DEFINITION'), 0) = 1
+        FOR JSON PATH
+    ), N'[]') AS ReadableSchemasJson;`;
 }

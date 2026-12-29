@@ -6,31 +6,65 @@
  * protected table). PostgreSQL system catalogs are readable by every role.
  */
 
-const PG_POLICY_STAMP_SQL = `
+const PG_VIEW_STAMP_FROM_CATALOG_SQL = `
         SELECT COUNT(*)::text || ':' || COALESCE(md5(string_agg(
-            schemaname || '.' || tablename || ':' || policyname
-            || ':' || COALESCE(permissive, '')
-            || ':' || COALESCE(array_to_string(roles, ','), '')
-            || ':' || COALESCE(cmd, '')
-            || ':' || COALESCE(qual, '')
-            || ':' || COALESCE(with_check, ''),
-            '|' ORDER BY schemaname, tablename, policyname
+            n.nspname || '.' || c.relname
+            || ':' || COALESCE(array_to_string(c.reloptions, ','), '')
+            || ':' || COALESCE(pg_catalog.pg_get_viewdef(c.oid), ''),
+            '|' ORDER BY n.nspname, c.relname
         )), 'none')
-        FROM pg_catalog.pg_policies`;
-
-/**
- * Returns a cheap single-row catalog stamp over all non-system views and RLS policies.
- */
-export function BuildPostgreSQLRLSCatalogStampSQL(): string {
-    return `
-SELECT
-    'v:' || (
-        SELECT COUNT(*)::text || ':' || COALESCE(md5(string_agg(n.nspname || '.' || c.relname || ':' || COALESCE(pg_catalog.pg_get_viewdef(c.oid), ''), '|' ORDER BY n.nspname, c.relname)), 'none')
         FROM pg_catalog.pg_class c
         INNER JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
         WHERE c.relkind = 'v'
           AND n.nspname NOT IN ('pg_catalog', 'information_schema')
-          AND n.nspname NOT LIKE 'pg_toast%'
+          AND n.nspname NOT LIKE 'pg_toast%'`;
+
+const PG_POLICY_STAMP_SQL = `
+        (
+            SELECT COUNT(*)::text || ':' || COALESCE(md5(string_agg(
+                pol.schemaname || '.' || pol.tablename || ':' || pol.policyname
+                || ':' || COALESCE(pol.permissive, '')
+                || ':' || COALESCE(array_to_string(pol.roles, ','), '')
+                || ':' || COALESCE(pol.cmd, '')
+                || ':' || COALESCE(pol.qual, '')
+                || ':' || COALESCE(pol.with_check, '')
+                || ':' || COALESCE(obj_description(p.oid, 'pg_policy'), ''),
+                '|' ORDER BY pol.schemaname, pol.tablename, pol.policyname
+            )), 'none')
+            FROM pg_catalog.pg_policies pol
+            LEFT JOIN pg_catalog.pg_namespace n ON n.nspname = pol.schemaname
+            LEFT JOIN pg_catalog.pg_class c ON c.relnamespace = n.oid AND c.relname = pol.tablename
+            LEFT JOIN pg_catalog.pg_policy p ON p.polrelid = c.oid AND p.polname = pol.policyname
+        ) || '|r:' || (
+            SELECT COUNT(*)::text || ':' || COALESCE(md5(string_agg(
+                n.nspname || '.' || c.relname || ':' || c.relrowsecurity::text || ':' || c.relforcerowsecurity::text,
+                '|' ORDER BY n.nspname, c.relname
+            )), 'none')
+            FROM pg_catalog.pg_class c
+            INNER JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+            WHERE c.relkind IN ('r', 'p')
+              AND (c.relrowsecurity OR c.relforcerowsecurity)
+              AND n.nspname NOT IN ('pg_catalog', 'information_schema')
+              AND n.nspname NOT LIKE 'pg_toast%'
+        ) || '|f:' || (
+            SELECT COUNT(*)::text || ':' || COALESCE(md5(string_agg(
+                n.nspname || '.' || fn.proname || ':' || COALESCE(pg_catalog.pg_get_functiondef(fn.oid), ''),
+                '|' ORDER BY n.nspname, fn.proname
+            )), 'none')
+            FROM pg_catalog.pg_proc fn
+            INNER JOIN pg_catalog.pg_namespace n ON n.oid = fn.pronamespace
+            WHERE fn.proname LIKE 'fn\\_rls\\_%\\_check' ESCAPE '\\'
+              AND n.nspname NOT IN ('pg_catalog', 'information_schema')
+        )`;
+
+/**
+ * Returns a cheap single-row catalog stamp over all non-system views (including reloptions),
+ * RLS policies (including comments and table RLS flags), and `fn_rls_%_check` helper bodies.
+ */
+export function BuildPostgreSQLRLSCatalogStampSQL(): string {
+    return `
+SELECT
+    'v:' || (${PG_VIEW_STAMP_FROM_CATALOG_SQL}
     ) || '|p:' || (${PG_POLICY_STAMP_SQL}
     ) AS "CatalogStamp";`;
 }
@@ -42,7 +76,7 @@ SELECT
 export function BuildPostgreSQLRLSViewGraphSQL(): string {
     return `
 WITH view_objs AS (
-    SELECT c.oid, n.nspname AS schema_name, c.relname AS view_name, pg_catalog.pg_get_viewdef(c.oid) AS view_def
+    SELECT c.oid, n.nspname AS schema_name, c.relname AS view_name, c.reloptions AS view_reloptions, pg_catalog.pg_get_viewdef(c.oid) AS view_def
     FROM pg_catalog.pg_class c
     INNER JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
     WHERE c.relkind = 'v'
@@ -91,7 +125,7 @@ policies AS (
         schemaname AS "TableSchema",
         tablename AS "TableName",
         policyname AS "PolicyName",
-        (policyname LIKE 'pol_rls_%') AS "IsMJPolicy"
+        (policyname LIKE 'pol\\_rls\\_%' ESCAPE '\\') AS "IsMJPolicy"
     FROM pg_catalog.pg_policies
 ),
 annotations AS (
@@ -105,10 +139,14 @@ annotations AS (
             OR regexp_replace(lower(COALESCE(v.view_def, '')), '\\s+', '', 'g') LIKE '%getdate(%'
             OR regexp_replace(lower(COALESCE(v.view_def, '')), '\\s+', '', 'g') LIKE '%getutcdate(%'
             OR regexp_replace(lower(COALESCE(v.view_def, '')), '\\s+', '', 'g') LIKE '%sysutcdatetime(%'
+            OR regexp_replace(lower(COALESCE(v.view_def, '')), '\\s+', '', 'g') LIKE '%sysdatetimeoffset(%'
+            OR regexp_replace(lower(COALESCE(v.view_def, '')), '\\s+', '', 'g') LIKE '%sysdatetime(%'
+            OR regexp_replace(lower(COALESCE(v.view_def, '')), '\\s+', '', 'g') LIKE '%context_info(%'
             OR regexp_replace(lower(COALESCE(v.view_def, '')), '\\s+', '', 'g') LIKE '%now(%'
             OR regexp_replace(lower(COALESCE(v.view_def, '')), '\\s+', '', 'g') LIKE '%is_member(%'
             OR regexp_replace(lower(COALESCE(v.view_def, '')), '\\s+', '', 'g') LIKE '%pg_has_role(%'
             OR lower(COALESCE(v.view_def, '')) LIKE '%current_timestamp%'
+            OR lower(COALESCE(v.view_def, '')) LIKE '%current_date%'
         ) AS "HasSessionOrVolatileFn",
         (v.view_def IS NULL) AS "IsUnresolvable"
     FROM view_objs v
@@ -119,15 +157,24 @@ annotations AS (
        OR regexp_replace(lower(COALESCE(v.view_def, '')), '\\s+', '', 'g') LIKE '%getdate(%'
        OR regexp_replace(lower(COALESCE(v.view_def, '')), '\\s+', '', 'g') LIKE '%getutcdate(%'
        OR regexp_replace(lower(COALESCE(v.view_def, '')), '\\s+', '', 'g') LIKE '%sysutcdatetime(%'
+       OR regexp_replace(lower(COALESCE(v.view_def, '')), '\\s+', '', 'g') LIKE '%sysdatetimeoffset(%'
+       OR regexp_replace(lower(COALESCE(v.view_def, '')), '\\s+', '', 'g') LIKE '%sysdatetime(%'
+       OR regexp_replace(lower(COALESCE(v.view_def, '')), '\\s+', '', 'g') LIKE '%context_info(%'
        OR regexp_replace(lower(COALESCE(v.view_def, '')), '\\s+', '', 'g') LIKE '%now(%'
        OR regexp_replace(lower(COALESCE(v.view_def, '')), '\\s+', '', 'g') LIKE '%is_member(%'
        OR regexp_replace(lower(COALESCE(v.view_def, '')), '\\s+', '', 'g') LIKE '%pg_has_role(%'
        OR lower(COALESCE(v.view_def, '')) LIKE '%current_timestamp%'
+       OR lower(COALESCE(v.view_def, '')) LIKE '%current_date%'
 ),
 stamp AS (
     SELECT
         'v:' || (
-            SELECT COUNT(*)::text || ':' || COALESCE(md5(string_agg(schema_name || '.' || view_name || ':' || COALESCE(view_def, ''), '|' ORDER BY schema_name, view_name)), 'none')
+            SELECT COUNT(*)::text || ':' || COALESCE(md5(string_agg(
+                schema_name || '.' || view_name
+                || ':' || COALESCE(array_to_string(view_reloptions, ','), '')
+                || ':' || COALESCE(view_def, ''),
+                '|' ORDER BY schema_name, view_name
+            )), 'none')
             FROM view_objs
         ) || '|p:' || (${PG_POLICY_STAMP_SQL}
         ) AS "CatalogStamp"

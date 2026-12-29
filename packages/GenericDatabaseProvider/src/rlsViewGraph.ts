@@ -45,6 +45,12 @@ export interface RLSViewGraphRawData {
     Edges: readonly RLSViewGraphEdgeRow[];
     Policies: readonly RLSViewGraphPolicyRow[];
     Annotations: readonly RLSViewGraphAnnotationRow[];
+    /**
+     * Schemas on which the runtime DB login has `VIEW DEFINITION` (SQL Server). When provided,
+     * `ResolveReachable` fails closed on any reached object outside this set because
+     * `sys.security_policies` hides policies in schemas without `VIEW DEFINITION`.
+     */
+    ReadableSchemas?: readonly string[];
 }
 
 /**
@@ -90,7 +96,7 @@ const PG_HIERARCHY_FN_PREFIX = 'fn_';
 const PG_HIERARCHY_FN_SUFFIX = '_get_hierarchy_meta';
 
 const SESSION_OR_VOLATILE_FN_PATTERN =
-    /\b(?:session_context|current_setting|getdate|getutcdate|sysutcdatetime|now|is_member|pg_has_role)\s*\(|\bcurrent_timestamp\b/i;
+    /\b(?:session_context|current_setting|getdate|getutcdate|sysutcdatetime|sysdatetimeoffset|sysdatetime|context_info|now|is_member|pg_has_role)\s*\(|\b(?:current_timestamp|current_date)\b/i;
 
 /** Normalizes `schema` and `object` into a canonical lowercased `schema.object` key. */
 export function NormalizeCatalogObjectKey(schema: string, objectName: string): string {
@@ -230,6 +236,7 @@ export class RLSViewGraph {
     public readonly RLSWrapperViews: ReadonlySet<string>;
     public readonly TablesWithCustomPolicy: ReadonlySet<string>;
     public readonly TablesWithAnyPolicy: ReadonlySet<string>;
+    public readonly ReadableSchemas: ReadonlySet<string> | null;
 
     constructor(init: {
         Platform: DatabasePlatform;
@@ -242,6 +249,7 @@ export class RLSViewGraph {
         RLSWrapperViews: ReadonlySet<string>;
         TablesWithCustomPolicy: ReadonlySet<string>;
         TablesWithAnyPolicy: ReadonlySet<string>;
+        ReadableSchemas: ReadonlySet<string> | null;
     }) {
         this.Platform = init.Platform;
         this.CatalogStamp = init.CatalogStamp;
@@ -253,6 +261,7 @@ export class RLSViewGraph {
         this.RLSWrapperViews = init.RLSWrapperViews;
         this.TablesWithCustomPolicy = init.TablesWithCustomPolicy;
         this.TablesWithAnyPolicy = init.TablesWithAnyPolicy;
+        this.ReadableSchemas = init.ReadableSchemas;
     }
 
     /**
@@ -283,6 +292,13 @@ export class RLSViewGraph {
             const current = queue.shift()!;
             if (this.UnresolvableObjects.has(current)) {
                 unresolvableNodes.push(current);
+            }
+            if (this.ReadableSchemas !== null) {
+                const dotIdx = current.indexOf('.');
+                const schema = dotIdx > 0 ? current.slice(0, dotIdx) : '';
+                if (!schema || !this.ReadableSchemas.has(schema)) {
+                    unresolvableNodes.push(current);
+                }
             }
             const isWrapper = this.RLSWrapperViews.has(current);
             if (isWrapper) {
@@ -367,6 +383,11 @@ function isUnresolvableEdgeTarget(
     const refSchema = (row.RefSchema && row.RefSchema.trim().length > 0) ? row.RefSchema : row.SrcSchema;
     const refType = (row.RefType ?? '').trim().toUpperCase();
 
+    // Non-empty RefObject with blank RefType means metadata lookup (e.g. sys.objects) failed or was hidden.
+    if (refType === '') {
+        return { unresolvable: true, targetKey: null };
+    }
+
     if (platform === 'postgresql' && refType === 'F') {
         const matchedTable = MatchPostgreSQLHierarchyFunction(refSchema, row.RefObject, entities);
         if (matchedTable) {
@@ -375,10 +396,10 @@ function isUnresolvableEdgeTarget(
         return { unresolvable: true, targetKey: null };
     }
 
-    if (platform === 'sqlserver' && refType !== '' && refType !== 'U' && refType !== 'V' && refType !== 'IF') {
+    if (platform === 'sqlserver' && refType !== 'U' && refType !== 'V' && refType !== 'IF') {
         return { unresolvable: true, targetKey: null };
     }
-    if (platform === 'postgresql' && refType !== '' && refType !== 'R' && refType !== 'P' && refType !== 'V') {
+    if (platform === 'postgresql' && refType !== 'R' && refType !== 'P' && refType !== 'V') {
         return { unresolvable: true, targetKey: null };
     }
 
@@ -440,6 +461,10 @@ export function BuildRLSViewGraph(
         }
     }
 
+    const readableSchemas = raw.ReadableSchemas
+        ? new Set(raw.ReadableSchemas.map(s => s.trim().toLowerCase()).filter(s => s.length > 0))
+        : null;
+
     return new RLSViewGraph({
         Platform: raw.Platform,
         CatalogStamp: raw.CatalogStamp,
@@ -451,5 +476,6 @@ export function BuildRLSViewGraph(
         RLSWrapperViews: rlsWrapperViews,
         TablesWithCustomPolicy: tablesWithCustomPolicy,
         TablesWithAnyPolicy: tablesWithAnyPolicy,
+        ReadableSchemas: readableSchemas,
     });
 }

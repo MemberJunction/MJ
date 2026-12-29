@@ -1015,6 +1015,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         this._verifiedNativeOpsByEntity = clonedOps;
         this._verifiedNativeOpsByEntityRef = source._verifiedNativeOpsByEntityRef;
         this._rlsHealthVerificationAttempted = source._rlsHealthVerificationAttempted;
+        this._lastRLSBypassRoleName = source._lastRLSBypassRoleName;
         this._rlsDriftEntities = new Map<string, string>(source._rlsDriftEntities);
         return true;
     }
@@ -1353,6 +1354,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
     private _verifiedNativeOpsByEntity: Map<string, ReadonlySet<RLSOperationType>> = new Map<string, ReadonlySet<RLSOperationType>>();
     private _verifiedNativeOpsByEntityRef: readonly EntityInfo[] | null = null;
     private _rlsHealthVerificationAttempted = false;
+    private _lastRLSBypassRoleName: string = DEFAULT_RLS_BYPASS_ROLE;
     private _rlsViewGraphFullRefreshCount = 0;
     private _verifiedViewReadEntities: Set<string> = new Set<string>();
     private _verifiedViewReadEntitiesRef: readonly EntityInfo[] | null = null;
@@ -1755,6 +1757,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         bypassRoleName: string = DEFAULT_RLS_BYPASS_ROLE
     ): Promise<RLSEnforcementHealthReport> {
         this._rlsHealthVerificationAttempted = true;
+        this._lastRLSBypassRoleName = bypassRoleName;
         const cfg = this.RLSEnforcementRolloutConfig;
         const errors: string[] = [];
         const warnings: string[] = [];
@@ -2379,7 +2382,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
             this.validateRLSEnforcementRolloutIfChanged();
             if (this.EnableRLSSessionStamping && this._rlsHealthVerificationAttempted && this._verifiedNativeOpsByEntityRef !== this.Entities) {
                 try {
-                    await this.VerifyRLSEnforcementRuntimeHealth();
+                    await this.VerifyRLSEnforcementRuntimeHealth(this._lastRLSBypassRoleName);
                 } catch (err) {
                     LogStatusEx({
                         message: `RLS live verification on metadata refresh failed (${err instanceof Error ? err.message : String(err)}) — verified maps cleared until next check.`,
@@ -2453,7 +2456,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                 await this.RefreshRLSViewGraph();
                 if (this.EnableRLSSessionStamping) {
                     try {
-                        await this.VerifyRLSEnforcementRuntimeHealth();
+                        await this.VerifyRLSEnforcementRuntimeHealth(this._lastRLSBypassRoleName);
                     } catch (err) {
                         LogStatusEx({
                             message: `RLS live verification after catalog stamp change failed (${err instanceof Error ? err.message : String(err)}) — verified maps cleared until next check.`,
@@ -10802,6 +10805,8 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
             //    outside a trusted server read scope, including Owners and role-listed queries.
             // 2. PostRunView-protected entities (Finding 401) and unrecognized relations (Finding 470)
             //    for non-System/non-Owner callers.
+            // Render SQL for all callers (including Owner/System) so shared RLS posture keying and
+            // Record Changes composition checks receive renderedSQL on role-list queries too.
             const rawSQL = query.GetPlatformSQL(this.PlatformKey) ?? '';
             let sqlToCheck = rawSQL;
             if (rawSQL.includes('{{') || rawSQL.includes('{%')) {
@@ -10840,9 +10845,8 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                     }
                     return refusal;
                 }
-                return { ...base, renderedSQL: sqlToCheck };
             }
-            return base;
+            return { ...base, renderedSQL: sqlToCheck };
         }
         let renderedSQL: string;
         try {

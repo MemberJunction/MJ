@@ -43,6 +43,7 @@ class RefreshProbeProvider extends GenericDatabaseProviderTestBase {
     public GraphLoads = 0;
     public StampProbes = 0;
     public HealthChecks = 0;
+    public LastHealthCheckBypassRole: string | undefined;
     public FailHealthCheck = false;
     public NeedsMetadataRefresh = false;
 
@@ -72,8 +73,9 @@ class RefreshProbeProvider extends GenericDatabaseProviderTestBase {
         return this.NeedsMetadataRefresh;
     }
 
-    public override async VerifyRLSEnforcementRuntimeHealth(): Promise<never> {
+    public override async VerifyRLSEnforcementRuntimeHealth(bypassRoleName?: string): Promise<never> {
         this.HealthChecks++;
+        this.LastHealthCheckBypassRole = bypassRoleName;
         if (this.FailHealthCheck) {
             throw new Error('simulated DB hiccup during verification');
         }
@@ -148,5 +150,19 @@ describe('MUST FIX 1: RefreshIfNeeded hotfix-drift probe & verification re-run',
 
         await provider.SimulateConfigRefresh();
         expect(provider.HealthChecks).toBe(1);
+    });
+
+    it('preserves custom bypassRoleName across catalog-stamp and Config re-verifications', async () => {
+        const provider = new RefreshProbeProvider();
+        provider.EnableRLSSessionStamping = true;
+        provider.SeedInitialGraph('stamp-v1');
+        provider.StampToReturn = 'stamp-v2';
+
+        // Simulate startup having recorded a custom bypass role name
+        (provider as unknown as { _lastRLSBypassRoleName?: string })._lastRLSBypassRoleName = 'custom_rls_bypass_role';
+
+        await provider.RefreshRLSViewGraphIfCatalogChanged();
+        expect(provider.HealthChecks).toBe(1);
+        expect(provider.LastHealthCheckBypassRole).toBe('custom_rls_bypass_role');
     });
 });
