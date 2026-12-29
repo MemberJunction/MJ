@@ -19967,6 +19967,9 @@ importers:
       '@memberjunction/archiving-engine':
         specifier: 6.3.0-edge.7
         version: link:../../Archiving/Engine
+      '@memberjunction/artifacts-core':
+        specifier: 6.3.0-edge.7
+        version: link:../../UI/artifacts-core
       '@memberjunction/auth-providers':
         specifier: 6.3.0-edge.7
         version: link:../../AuthProviders

@@ -3243,6 +3243,17 @@
             "Sequence": 49,
             "Status": "Active"
           },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "@lookup:MJ: Tests.Name=IT260 - MJ Media Artifact Suite (Image, Video, Audio, Renditions, Brand Kit & CRDT)",
+            "Sequence": 50,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "0DD3EBBC-7B5E-4ABB-A0CB-526BD92161AC"
+          }
+        },
           "primaryKey": {
             "ID": "26A7AC20-B826-4CD3-815F-86E3854C6302"
           }

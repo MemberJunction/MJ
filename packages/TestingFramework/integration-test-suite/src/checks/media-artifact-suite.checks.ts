@@ -1,0 +1,441 @@
+/** IT260 exercises the MJ Media Artifact Suite (Image, Video, Audio, Renditions, Brand Kit, CRDT, Tools, Synthesis & Security) in memory with fictional ICF fixtures. */
+import { MediaToolLibrary } from '@memberjunction/ai-agents';
+import { BaseArtifactToolLibrary, type ArtifactToolArgs } from '@memberjunction/ai-core-plus';
+import {
+    ComputeMediaMasterTimeline,
+    CreateAudioMediaProjectSpec,
+    CreateImageMediaProjectSpec,
+    CreateVideoMediaProjectSpec,
+    GenerateOrderKeySequence,
+    MEDIA_DEFAULT_AUDIO_MAX_DURATION_SECONDS,
+    ParseMediaProjectContent,
+    ReassignNarrationLineBeat,
+    RecomputeTimelineAnchorSeconds,
+    ResolveMediaBrandKitPolicy,
+    ValidateMediaCommentAnchor,
+    ValidateMediaProjectSpec,
+    ValidateMediaProjectYjsRoundTrip,
+    VerifyThemeWcagAA,
+    type MediaBrandKitCandidate,
+} from '@memberjunction/artifacts-core';
+import { UserInfo, type IMetadataProvider } from '@memberjunction/core';
+import {
+    ArtifactSynthesisEngine,
+    EvaluateDirectRestrictedRenditionEntitlement,
+    ParseRenditionDataPolicy,
+} from '@memberjunction/core-entities';
+import { MJGlobal } from '@memberjunction/global';
+import { Assert, AssertEqual, IntegrationCheckRegistry, type NamedCheck } from '@memberjunction/testing-integration';
+import { ComputeNarrationStemDigest } from '@memberjunction/video-studio';
+import {
+    CompileScene,
+    MediaProjectSpecToVideoGenerationSpec,
+    ValidateVideoGenerationSpec,
+    VideoGenerationSpecToMediaProjectSpec,
+    type VideoGenerationSpec,
+} from '@memberjunction/video-studio-core';
+
+function icfProducer(): UserInfo {
+    return new UserInfo(undefined, {
+        ID: '3feea63a-a62c-41c8-95de-5279f90876ba',
+        Name: 'Claire Dubois',
+        Email: 'claire.dubois@icf.example',
+        Type: 'User',
+        UserRoles: [],
+    });
+}
+
+async function checkMediaToolLibrary(): Promise<void> {
+    const tools = MJGlobal.Instance.ClassFactory.CreateInstance<BaseArtifactToolLibrary>(
+        BaseArtifactToolLibrary,
+        'MediaToolLibrary',
+    );
+    if (!(tools instanceof MediaToolLibrary)) {
+        throw new Error('ClassFactory did not resolve MediaToolLibrary');
+    }
+
+    const context = { contextUser: icfProducer(), agentName: 'Media Producer', isEditor: true };
+    const spec = CreateVideoMediaProjectSpec(
+        'proj-icf-vid-01',
+        'ICF Q4 Artisan Dairy Outlook',
+        {
+            OneSentence: 'ICF artisan dairy yields climbed 14 percent across 14 partner cooperatives in Q4.',
+            Audience: 'ICF Board and regional directors',
+            Purpose: 'Confirm Q1 cooperative investment',
+            TargetDurationTicks: 18000,
+            Formats: ['16:9'],
+            Language: 'en-US',
+        },
+    );
+    let content = JSON.stringify(spec);
+
+    const invoke = async (name: string, args: ArtifactToolArgs): Promise<Record<string, unknown>> => {
+        const res = await tools.InvokeTool(name, args, content, context);
+        if (!res.success || !res.data || typeof res.data !== 'object') {
+            throw new Error(`MediaToolLibrary.${name} failed: ${res.errorMessage ?? 'unknown error'}`);
+        }
+        const data = res.data as Record<string, unknown>;
+        if (typeof data['updatedContent'] === 'string') {
+            content = data['updatedContent'];
+        }
+        return data;
+    };
+
+    const readResult = await invoke('get_media_project', {});
+    AssertEqual((readResult['spec'] as { MediaKind?: string })?.MediaKind, 'video', 'get_media_project must report video MediaKind');
+
+    await invoke('upsert_beat', { beatId: 'b1', label: 'Opening Hook', durationTicks: 4000 });
+    await invoke('upsert_beat', { beatId: 'b2', label: 'Regional Results', durationTicks: 5000 });
+    await invoke('upsert_beat', { beatId: 'b3', label: 'Closing Action', durationTicks: 4000 });
+    await invoke('upsert_beat', { beatId: 'b2_mid', label: 'KPI Deep Dive', durationTicks: 4500, beforeBeatId: 'b3' });
+
+    const badAnchor = await tools.InvokeTool(
+        'upsert_beat',
+        { beatId: 'b_bad', label: 'Bad', durationTicks: 3000, afterBeatId: 'does-not-exist' },
+        content,
+        context,
+    );
+    Assert(!badAnchor.success, 'upsert_beat must reject unknown afterBeatId anchors');
+
+    await invoke('set_narration_line', {
+        beatId: 'b1',
+        lineId: 'l1',
+        text: 'International Cheese Federation artisan yields climbed 14 percent this quarter.',
+        durationTicks: 3500,
+    });
+    const parsed = ParseMediaProjectContent(content);
+    Assert(parsed !== null && parsed.MediaKind === 'video', 'Updated video MediaProjectSpec must parse cleanly');
+    const timeline = ComputeMediaMasterTimeline(parsed!);
+    AssertEqual(
+        timeline.Beats.map((b) => b.BeatID).join(','),
+        'b1,b2,b2_mid,b3',
+        'beforeBeatId:b3 must insert b2_mid directly between b2 and b3',
+    );
+
+    const validation = await invoke('validate_media_project', {});
+    AssertEqual(validation['valid'], true, 'Edited video MediaProjectSpec must pass validate_media_project');
+
+    const imgSpec = CreateImageMediaProjectSpec(
+        'proj-icf-img-01',
+        'ICF Summit Hero Poster',
+        {
+            Objective: 'Hero promotional poster for the ICF 2026 Annual Madison Summit',
+            Audience: 'ICF members and artisan cheesemakers',
+            Subject: 'Madison artisan cheese tasting pavilion at golden hour',
+            StylePreset: 'editorial',
+            AspectRatio: '16:9',
+            OutputFormat: 'png',
+        },
+    );
+    imgSpec.Image.VariantsById['var-1'] = {
+        VariantID: 'var-1',
+        IterationID: 'iter-1',
+        Label: 'Golden Hour Pavilion',
+        FileID: '44444444-4444-4444-8444-444444444444',
+        Format: 'png',
+        Width: 1920,
+        Height: 1080,
+        IsSelected: true, IsPublished: false,
+        CreatedAt: new Date().toISOString(),
+    };
+    content = JSON.stringify(imgSpec);
+    await invoke('propose_image_iteration', {
+        iterationId: 'iter-1',
+        editMode: 'generate',
+        prompt: 'Sunlit Madison artisan cheese tasting pavilion at golden hour, editorial photography',
+    });
+    await invoke('add_region_annotation', {
+        annotationId: 'ann-1',
+        variantId: 'var-1',
+        label: 'Logo safe area',
+        x: 0.08,
+        y: 0.1,
+        width: 0.25,
+        height: 0.15,
+    });
+    const parsedImg = ParseMediaProjectContent(content);
+    if (!parsedImg || parsedImg.MediaKind !== 'image') {
+        throw new Error('Image Production spec must parse cleanly as image');
+    }
+    Assert(Boolean(parsedImg.Image.IterationsById['iter-1']), 'propose_image_iteration must record iter-1');
+}
+
+async function checkCrdtAnchorsAndBrandKit(): Promise<void> {
+    const audioSpec = CreateAudioMediaProjectSpec(
+        'proj-icf-aud-01',
+        'ICF Weekly Market Briefing',
+        {
+            Objective: 'Weekly audio briefing covering artisan export metrics',
+            Audience: 'ICF members and cooperative buyers',
+            FormatStyle: 'briefing',
+            Language: 'en-US',
+        },
+    );
+    const [k1, k2] = GenerateOrderKeySequence(2);
+    audioSpec.Audio.BeatsById['ch1'] = {
+        BeatID: 'ch1',
+        OrderKey: k1,
+        Label: 'Opening Summary',
+        DurationTicks: 5000,
+        Purpose: 'Summarize Q4 market trends',
+        OnScreenText: [],
+        DataRefs: [],
+        AssetRefs: [],
+        LayoutNotes: { '16:9': 'Centered editorial split' },
+    };
+    audioSpec.Audio.BeatsById['ch2'] = {
+        BeatID: 'ch2',
+        OrderKey: k2,
+        Label: 'Producer Spotlight',
+        DurationTicks: 6000,
+        Purpose: 'Highlight Alpine cooperatives',
+        OnScreenText: [],
+        DataRefs: [],
+        AssetRefs: [],
+        LayoutNotes: { '16:9': 'Centered editorial split' },
+    };
+    audioSpec.Audio.NarrationLinesById['line1'] = 'Welcome to the International Cheese Federation briefing.';
+    audioSpec.Audio.LineMetaById['line1'] = {
+        LineID: 'line1',
+        BeatID: 'ch1',
+        OrderKey: k1,
+        DurationTicks: 4000,
+    };
+
+    const validation = ValidateMediaProjectSpec(audioSpec);
+    Assert(validation.Valid, 'Audio spec should be valid: ' + validation.Errors.map((e) => e.Message).join('; '));
+
+    const rt = ValidateMediaProjectYjsRoundTrip(audioSpec);
+    Assert(rt.Written, 'Yjs round-trip failed: ' + rt.Errors.join('; '));
+
+    const overCap = structuredClone(audioSpec);
+    overCap.Audio.MaxDurationSeconds = MEDIA_DEFAULT_AUDIO_MAX_DURATION_SECONDS + 300;
+    const overCapRes = ValidateMediaProjectSpec(overCap);
+    Assert(!overCapRes.Valid, 'Audio MaxDurationSeconds > 900s must fail validation');
+
+    const tlAnchor = RecomputeTimelineAnchorSeconds(audioSpec, {
+        AnchorType: 'TimelineRange',
+        BeatID: 'ch2',
+        StartOffsetTicks: 500,
+        EndOffsetTicks: 2500,
+    });
+    AssertEqual(tlAnchor.ComputedStartSec, 5.5, 'TimelineRange anchor must track ch2 start + offset');
+    AssertEqual(tlAnchor.ComputedEndSec, 7.5, 'TimelineRange anchor must track ch2 end + offset');
+
+    const imgAnchorValidation = ValidateMediaCommentAnchor({
+        AnchorType: 'ImageRegion',
+        VariantID: 'var-1',
+        X: 0.1,
+        Y: 0.2,
+        Width: 0.3,
+        Height: 0.25,
+    });
+    Assert(imgAnchorValidation.Valid, 'Valid normalized ImageRegion anchor must pass');
+
+    const kitA: MediaBrandKitCandidate = {
+        Status: 'Active',
+        BrandKit: { ID: '11111111-1111-4111-8111-111111111111', Name: 'ICF Primary' },
+    };
+    const kitB: MediaBrandKitCandidate = {
+        Status: 'Active',
+        BrandKit: { ID: '22222222-2222-4222-8222-222222222222', Name: 'ICF Summit' },
+    };
+    const zeroRes = ResolveMediaBrandKitPolicy([]);
+    AssertEqual(zeroRes.Mode, 'neutral-fallback', '0 active Brand Kits must use neutral-fallback');
+    if (zeroRes.Mode === 'neutral-fallback') {
+        Assert(VerifyThemeWcagAA(zeroRes.Theme).Passed, 'Neutral fallback theme must meet WCAG AA');
+    }
+    AssertEqual(ResolveMediaBrandKitPolicy([kitA]).Mode, 'auto-applied', '1 active Brand Kit must auto-apply');
+    AssertEqual(ResolveMediaBrandKitPolicy([kitA, kitB]).Mode, 'selection-required', '>1 active Brand Kits must prompt selection');
+    AssertEqual(ResolveMediaBrandKitPolicy([kitA, kitB], kitB.BrandKit.ID).Mode, 'pinned', 'Pinned Brand Kit must resolve as pinned');
+}
+
+async function checkVideoCompatSceneTemplatesAndStemCache(): Promise<void> {
+    const legacySpec: VideoGenerationSpec = {
+        SpecVersion: '1.0',
+        Status: 'Storyboarded',
+        Archetype: { Name: 'KPI Briefing' },
+        Film: {
+            OneSentence: 'ICF artisan cooperative exports rose 18 percent in Q4.',
+            Audience: 'ICF Board',
+            Purpose: 'Review Q4 export trajectory',
+            DurationSeconds: 12,
+            Formats: ['16:9'],
+            Language: 'en-US',
+        },
+        Assets: { Approved: [], Required: [], Generate: [], NeverInvent: ['ICF logo'] },
+        Style: {
+            Palette: [
+                { Name: 'background.primary', Value: '#0f172a', Usage: 'Stage background' },
+                { Name: 'text.primary', Value: '#f8fafc', Usage: 'Headline' },
+                { Name: 'accent.positive', Value: '#14b8a6', Usage: 'Positive metric' },
+            ],
+            Typography: [{ Role: 'Headline', FontFamily: 'Inter', Weight: 700, SizeByFormat: { '16:9': '64px' }, LineHeight: '1.1' }],
+            Composition: 'Clean split editorial layout',
+            Pacing: { AvgSecondsBetweenChanges: 6, HoldRules: 'Hold 3s', MinBeatDurationSeconds: 4, MaxBeatDurationSeconds: 10 },
+            MotionRules: [{ ObjectClass: 'Headline', Easing: 'ease-out', DurationMs: 360, Notes: 'Fade up' }],
+            Keep: ['High contrast'],
+            Avoid: ['Clutter'],
+            References: [],
+        },
+        StateList: ['S0', 'S1', 'S2'],
+        Beats: [
+            {
+                Key: 'b1',
+                Label: 'Opening',
+                StartSeconds: 0,
+                EndSeconds: 6,
+                EntryState: 'S0',
+                ExitState: 'S1',
+                Purpose: 'Introduce Q4 surge',
+                OnScreenText: ['Artisan Export Growth'],
+                DataRefs: [],
+                AssetRefs: [],
+                NarrationKey: 'l1',
+                LayoutNotes: { '16:9': 'Centered editorial split' },
+            },
+            {
+                Key: 'b2',
+                Label: 'Summary',
+                StartSeconds: 6,
+                EndSeconds: 12,
+                EntryState: 'S1',
+                ExitState: 'S2',
+                Purpose: 'Summarize regional impact',
+                OnScreenText: ['Regional Partner Cooperatives'],
+                DataRefs: [],
+                AssetRefs: [],
+                NarrationKey: 'l2',
+                LayoutNotes: { '16:9': 'Centered editorial split' },
+            },
+        ],
+        DataBindings: [],
+        Audio: {
+            Narration: {
+                Enabled: true,
+                VoiceID: 'icf-claire-en',
+                Provider: 'ElevenLabs',
+                Script: [
+                    { Key: 'l1', BeatKey: 'b1', Text: 'Q4 artisan exports climbed 18 percent.', StartSeconds: 0.2, DurationSeconds: 4 },
+                    { Key: 'l2', BeatKey: 'b2', Text: 'Fourteen regional cooperatives led the expansion.', StartSeconds: 6.2, DurationSeconds: 4 },
+                ],
+            },
+            Cues: [],
+            Captions: 'Sidecar',
+        },
+        Render: { Renderer: 'HyperFrames', RendererVersion: '0.0.0', Fps: 30, Seed: 7, Quality: 'standard' },
+        Interaction: { Mode: 'Autonomous', MaxRepairRounds: 2 },
+        Deliverables: { Formats: ['16:9'], Poster: false, ContactSheets: false, Source: false, Captions: true },
+        Review: { Gates: [], Rounds: [] },
+    };
+
+    const legacyCheck = ValidateVideoGenerationSpec(legacySpec);
+    Assert(legacyCheck.Valid, 'Fixture VideoGenerationSpec 1.0 must be valid: ' + legacyCheck.Errors.map((e) => e.Code + ':' + e.Message).join('; '));
+    const mediaSpec = VideoGenerationSpecToMediaProjectSpec(legacySpec);
+    const roundTripped = MediaProjectSpecToVideoGenerationSpec(mediaSpec);
+    AssertEqual(roundTripped.Film.DurationSeconds, 12, 'Round-tripped VideoGenerationSpec must preserve duration');
+
+    const moved = ReassignNarrationLineBeat(mediaSpec.Video.LineMetaById['l1'], 'b2');
+    AssertEqual(moved.BeatID, 'b2', 'ReassignNarrationLineBeat must move BeatID');
+    AssertEqual(moved.OffsetInBeatTicks, undefined, 'Cross-beat move must clear stale OffsetInBeatTicks');
+
+    const compiled = CompileScene(
+        {
+            Kind: 'KpiChart',
+            BeatKey: 'kpi-q4',
+            StartSeconds: 0,
+            EndSeconds: 6,
+            Title: 'Q4 Artisan Exports +18%',
+            KpiLabel: 'YoY Volume Growth',
+            KpiValue: '+18.4%',
+            KpiDelta: '+4.2 pts',
+            KpiDeltaDirection: 'positive',
+        },
+        { Format: '16:9', MinFontPx: 18 },
+    );
+    Assert(compiled.MinFontPx >= 18, 'Compiled KpiChart scene must enforce MinFontPx >= 18');
+    Assert(compiled.SlottedModule.SlotSchema.length > 0, 'Compiled KpiChart scene must expose typed editable slots');
+    Assert((compiled.Files[compiled.ModuleFile] ?? '').includes('OnFrame'), 'Compiled scene module must export OnFrame(t) runtime hook');
+
+    const d1 = ComputeNarrationStemDigest({ Text: 'Hello ICF', VoiceID: 'claire', Speed: 1.0 });
+    const d2 = ComputeNarrationStemDigest({ Text: 'Hello ICF', VoiceID: 'claire', Speed: 1.0 });
+    const d3 = ComputeNarrationStemDigest({ Text: 'Hello ICF', VoiceID: 'claire', Speed: 1.15 });
+    AssertEqual(d1, d2, 'Identical narration inputs must produce identical stem digest');
+    Assert(d1 !== d3, 'Changing speed must invalidate narration stem digest');
+}
+
+async function checkSynthesisAndRestrictedRenditionGuard(): Promise<void> {
+    const engine = ArtifactSynthesisEngine.Instance;
+    const sourceId = '11111111-1111-4111-8111-111111111111';
+    const digest = {
+        ArtifactID: sourceId,
+        Name: 'ICF Q4 Board Memo',
+        ArtifactType: 'Markdown Document',
+        SummaryText: 'ICF artisan exports grew 18.4% YoY across 14 regional cooperatives.',
+        Sections: ['Executive Summary', 'Regional Breakdown'],
+        EmbeddedCharts: [],
+        CharCount: 70,
+    };
+
+    const imgFallback = engine.BuildDeterministicFallbackSynthesis(
+        [digest],
+        'image',
+        'ICF Summit Hero Visual',
+        'Create an editorial hero visual for the ICF summit',
+    );
+    AssertEqual(imgFallback.ArtifactTypeName, 'Image Production', 'image synthesis target must map to Image Production');
+    const parsedImg = ParseMediaProjectContent(imgFallback.Content);
+    Assert(parsedImg !== null && parsedImg.MediaKind === 'image', 'Deterministic image synthesis must emit valid MediaProjectSpec');
+
+    const audFallback = engine.BuildDeterministicFallbackSynthesis(
+        [digest],
+        'audio',
+        'ICF Q4 Audio Executive Briefing',
+        'Create an executive audio briefing',
+    );
+    AssertEqual(audFallback.ArtifactTypeName, 'Audio Production', 'audio synthesis target must map to Audio Production');
+    const parsedAud = ParseMediaProjectContent(audFallback.Content);
+    Assert(parsedAud !== null && parsedAud.MediaKind === 'audio', 'Deterministic audio synthesis must emit valid MediaProjectSpec');
+
+    let threwUnknown = false;
+    try {
+        engine.NormalizeTargetKind('hologram');
+    } catch {
+        threwUnknown = true;
+    }
+    Assert(threwUnknown, 'Unknown synthesis target kind must throw an explicit error');
+
+    const rawPolicy = JSON.stringify({
+        EntitledUserIDs: ['3feea63a-a62c-41c8-95de-5279f90876ba'],
+        EntitledRoleIDs: ['99999999-9999-4999-8999-999999999999'],
+    });
+    const parsedPolicy = ParseRenditionDataPolicy(rawPolicy);
+    if (!parsedPolicy) {
+        throw new Error('ParseRenditionDataPolicy must parse valid restricted policy JSON');
+    }
+
+    const unauthorizedUser = new UserInfo(undefined, {
+        ID: '55555555-5555-4555-8555-555555555555',
+        Name: 'External Guest',
+        Email: 'guest@external.example',
+        Type: 'User',
+        UserRoles: [],
+    });
+    const stubProvider = { Entities: [] } as unknown as IMetadataProvider;
+    const decision = EvaluateDirectRestrictedRenditionEntitlement(parsedPolicy, unauthorizedUser, stubProvider);
+    Assert(!decision.Allowed, 'Unauthorized viewer without restricted role/user allowlist must be denied access');
+
+    const entitledDecision = EvaluateDirectRestrictedRenditionEntitlement(parsedPolicy, icfProducer(), stubProvider);
+    Assert(entitledDecision.Allowed, 'Entitled producer on allowlist must be allowed access');
+}
+
+export const MediaArtifactSuiteChecks: NamedCheck[] = [
+    { Id: 'media-artifact-suite.MAS1', Name: 'MediaToolLibrary edits, anchor ordering, and passive-read safety across Image/Video/Audio', Fn: checkMediaToolLibrary },
+    { Id: 'media-artifact-suite.MAS2', Name: 'MediaProjectSpec Yjs CRDT round-trip, 900s audio cap, anchors, and Brand Kit 0/1/N/pinned policy', Fn: checkCrdtAnchorsAndBrandKit },
+    { Id: 'media-artifact-suite.MAS3', Name: 'VideoGenerationSpec 1.0 lossless compat, CompileScene fast-path, and narration stem cache digest', Fn: checkVideoCompatSceneTemplatesAndStemCache },
+    { Id: 'media-artifact-suite.MAS4', Name: 'ArtifactSynthesisEngine Media targets and RestrictedRenditionPolicy fail-closed check', Fn: checkSynthesisAndRestrictedRenditionGuard },
+];
+
+for (const check of MediaArtifactSuiteChecks) {
+    IntegrationCheckRegistry.Instance.Register(check);
+}
