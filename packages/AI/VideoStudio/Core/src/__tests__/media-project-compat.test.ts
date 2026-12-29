@@ -1289,4 +1289,197 @@ describe('Per-beat SlottedBeatModuleSpec and Video Studio Brand Kit Policy', () 
     expect(neutralGuide.Palette.length).toBeGreaterThanOrEqual(6);
     expect(neutralGuide.Typography.some((t) => t.Role === 'Headline')).toBe(true);
   });
+
+  it('keeps nudged and newly added cues aligned with preserved beat spans and anchors on overrun imports (F-1 & F-2)', () => {
+    const base = createIcfVideoGenerationSpec();
+    const overrunSpec: VideoGenerationSpec = {
+      ...base,
+      Status: 'Storyboarded',
+      Output: undefined,
+      Film: {
+        ...base.Film,
+        DurationSeconds: 12,
+      },
+      Beats: [
+        {
+          ...base.Beats[0],
+          Key: 'b1',
+          StartSeconds: 0,
+          EndSeconds: 6,
+          NarrationKey: 'l1',
+        },
+        {
+          ...base.Beats[1],
+          Key: 'b2',
+          StartSeconds: 6,
+          EndSeconds: 12,
+          NarrationKey: undefined,
+        },
+      ],
+      Audio: {
+        ...base.Audio,
+        Narration: {
+          Enabled: true,
+          VoiceID: 'claire-dubois-en',
+          Provider: 'ElevenLabs',
+          Script: [
+            {
+              Key: 'l1',
+              BeatKey: 'b1',
+              Text: 'ICF Q3 ridership rose strongly across every regional corridor.',
+              StartSeconds: 0.3,
+              DurationSeconds: 7,
+            },
+          ],
+        },
+        Cues: [
+          {
+            Key: 'c1',
+            Kind: 'Sfx',
+            Synth: 'Chime',
+            BeatKey: 'b2',
+            TimestampSeconds: 6,
+            DurationSeconds: 0.4,
+            GainDb: -10,
+          },
+        ],
+      },
+      Review: { Gates: [], Rounds: [] },
+    };
+
+    const initialValidation = ValidateVideoGenerationSpec(overrunSpec);
+    expect(initialValidation.Errors).toEqual([]);
+    expect(initialValidation.Valid).toBe(true);
+
+    // Unedited import round-trip + anchor parity (F-2)
+    const imported = VideoGenerationSpecToMediaProjectSpec(overrunSpec);
+    const uneditedExport = MediaProjectSpecToVideoGenerationSpec(imported);
+    expect(uneditedExport).toEqual(overrunSpec);
+
+    const timeline = ComputeMediaMasterTimeline(imported);
+    expect(timeline.BeatsById['b2'].StartSeconds).toBe(6);
+    expect(timeline.TotalDurationSeconds).toBe(12);
+
+    const anchor = RecomputeTimelineAnchorSeconds(imported, {
+      AnchorType: 'TimelineRange',
+      BeatID: 'b2',
+      StartOffsetTicks: 0,
+      EndOffsetTicks: 1000,
+    });
+    expect(anchor.ComputedStartSec).toBe(6);
+    expect(anchor.ComputedEndSec).toBe(7);
+    expect(anchor.ComputedStartSec).toBe(uneditedExport.Beats[1].StartSeconds);
+
+    // Nudging an existing cue on b2 by 1ms keeps it on preserved b2 (6.001s), not recomputed 7.301s (F-1)
+    const nudged = structuredClone(imported);
+    const cueTrack = Object.values(nudged.Video.AudioTracksById).find((t) => t.Kind === 'sfx');
+    expect(cueTrack).toBeDefined();
+    cueTrack!.OffsetInBeatTicks = 1;
+    const nudgedExport = MediaProjectSpecToVideoGenerationSpec(nudged);
+    expect(nudgedExport.Beats[1].StartSeconds).toBe(6);
+    expect(nudgedExport.Audio.Cues[0].TimestampSeconds).toBeCloseTo(6.001, 5);
+    expect(ValidateVideoGenerationSpec(nudgedExport).Errors).toEqual([]);
+
+    // Adding new cues on b2 at offset 0 and offset 6000 stays strictly inside preserved 6s-12s beat span
+    const withAddedCues = structuredClone(imported);
+    withAddedCues.Video.AudioTracksById['cue_new_start'] = {
+      TrackID: 'cue_new_start',
+      OrderKey: GenerateOrderKeyBetween(cueTrack!.OrderKey, null),
+      Kind: 'sfx',
+      CueKind: 'Sfx',
+      SynthKind: 'Whoosh',
+      BeatID: 'b2',
+      OffsetInBeatTicks: 0,
+      DurationTicks: 300,
+      GainDb: -12,
+    };
+    withAddedCues.Video.AudioTracksById['cue_new_end'] = {
+      TrackID: 'cue_new_end',
+      OrderKey: GenerateOrderKeyBetween(withAddedCues.Video.AudioTracksById['cue_new_start'].OrderKey, null),
+      Kind: 'sfx',
+      CueKind: 'Sfx',
+      SynthKind: 'Impact',
+      BeatID: 'b2',
+      OffsetInBeatTicks: 6000,
+      DurationTicks: 200,
+      GainDb: -12,
+    };
+    const addedExport = MediaProjectSpecToVideoGenerationSpec(withAddedCues);
+    expect(addedExport.Audio.Cues.map((c) => c.TimestampSeconds)).toEqual([6, 6, 12]);
+    expect(ValidateVideoGenerationSpec(addedExport).Errors).toEqual([]);
+  });
+
+  it('preserves slot bindings and notes on duplicate-key beats across round-trip and reorder (F-3)', () => {
+    const base = createIcfVideoGenerationSpec();
+    const dupSpec: VideoGenerationSpec = {
+      ...base,
+      Status: 'Storyboarded',
+      Output: undefined,
+      Film: {
+        ...base.Film,
+        DurationSeconds: 12,
+      },
+      Beats: [
+        { ...base.Beats[0], Key: 'b1', Label: 'First B1', StartSeconds: 0, EndSeconds: 6, NarrationKey: undefined },
+        { ...base.Beats[1], Key: 'b1', Label: 'Second B1', StartSeconds: 6, EndSeconds: 12, NarrationKey: undefined },
+      ],
+      Audio: {
+        ...base.Audio,
+        Narration: {
+          Enabled: false,
+          VoiceID: '',
+          Provider: '',
+          Script: [],
+        },
+        Cues: [],
+      },
+      Review: { Gates: [], Rounds: [] },
+    };
+    const dupValidation = ValidateVideoGenerationSpec(dupSpec);
+    expect(dupValidation.Errors).toEqual([]);
+    expect(dupValidation.Valid).toBe(true);
+
+    const collisions: string[] = [];
+    const imported = VideoGenerationSpecToMediaProjectSpec(dupSpec, {
+      OnKeyCollision: (_path, _orig, assigned) => collisions.push(assigned),
+    });
+    expect(collisions).toEqual(['b1#2']);
+
+    imported.Video.BeatsById['b1'].SlotModuleID = 'mod_first';
+    imported.Video.BeatsById['b1'].SlotValues = { headline: 'First Headline' };
+    imported.Video.BeatsById['b1'].Notes = 'Note on first b1';
+    imported.Video.BeatsById['b1#2'].SlotModuleID = 'mod_second';
+    imported.Video.BeatsById['b1#2'].SlotValues = { headline: 'Second Headline' };
+    imported.Video.BeatsById['b1#2'].Notes = 'Note on second b1';
+
+    const exported = MediaProjectSpecToVideoGenerationSpec(imported);
+    expect(exported.MediaExtensions?.BeatSlotsByKey?.['b1']?.SlotValues).toEqual({ headline: 'First Headline' });
+    expect(exported.MediaExtensions?.BeatSlotsByKey?.['b1#2']?.SlotValues).toEqual({ headline: 'Second Headline' });
+
+    const reimported = VideoGenerationSpecToMediaProjectSpec(exported);
+    expect(reimported.Video.BeatsById['b1'].SlotModuleID).toBe('mod_first');
+    expect(reimported.Video.BeatsById['b1'].SlotValues).toEqual({ headline: 'First Headline' });
+    expect(reimported.Video.BeatsById['b1'].Notes).toBe('Note on first b1');
+    expect(reimported.Video.BeatsById['b1#2'].SlotModuleID).toBe('mod_second');
+    expect(reimported.Video.BeatsById['b1#2'].SlotValues).toEqual({ headline: 'Second Headline' });
+    expect(reimported.Video.BeatsById['b1#2'].Notes).toBe('Note on second b1');
+
+    // Reorder b1#2 before b1, export, and verify re-import restores each beat's slot values in the new order
+    const reordered = structuredClone(reimported);
+    reordered.Video.BeatsById['b1#2'] = ReorderMediaBeat(
+      reordered.Video.BeatsById['b1#2'],
+      null,
+      reordered.Video.BeatsById['b1'].OrderKey,
+    );
+    const reorderedExport = MediaProjectSpecToVideoGenerationSpec(reordered);
+    expect(reorderedExport.Beats[0].Label).toBe('Second B1');
+    expect(reorderedExport.Beats[1].Label).toBe('First B1');
+    const reorderedReimport = VideoGenerationSpecToMediaProjectSpec(reorderedExport);
+    expect(reorderedReimport.Video.BeatsById['b1'].Label).toBe('Second B1');
+    expect(reorderedReimport.Video.BeatsById['b1'].SlotValues).toEqual({ headline: 'Second Headline' });
+    expect(reorderedReimport.Video.BeatsById['b1'].Notes).toBe('Note on second b1');
+    expect(reorderedReimport.Video.BeatsById['b1#2'].Label).toBe('First B1');
+    expect(reorderedReimport.Video.BeatsById['b1#2'].SlotValues).toEqual({ headline: 'First Headline' });
+    expect(reorderedReimport.Video.BeatsById['b1#2'].Notes).toBe('Note on first b1');
+  });
 });

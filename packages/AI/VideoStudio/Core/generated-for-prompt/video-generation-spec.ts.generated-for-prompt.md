@@ -591,7 +591,7 @@ interface VideoMediaRenditionExtension {
 interface VideoMediaExtensions {
     BrandKitVersionID?: string;  // Optional `MJ: Brand Kit Versions` ID pinned on the parent `MediaProjectSpec`.
     SlottedModulesById?: Record<string, SlottedBeatModuleSpec>;  // Per-beat slotted `MJVideo.OnFrame(t)` visual modules keyed by `ModuleID`.
-    BeatSlotsByKey?: Record<string, VideoMediaBeatSlotBinding>;  // Per-beat slot bindings and notes keyed by `VideoBeat.Key`.
+    BeatSlotsByKey?: Record<string, VideoMediaBeatSlotBinding>;  // Per-beat slot bindings and notes keyed by deterministic re-import BeatID (equals `VideoBeat.Key`...
     BrandConstraints?: VideoMediaBrandConstraints;  // Brand Kit constraints attached to `Video.Brief.BrandConstraints`.
     RenditionsById?: Record<string, VideoMediaRenditionExtension>;  // Lightweight `MJ: Artifact Renditions` pointers from `MediaProjectSpec.RenditionsById`.
 }

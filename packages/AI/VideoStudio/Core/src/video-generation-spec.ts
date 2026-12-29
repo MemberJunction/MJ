@@ -1145,7 +1145,7 @@ export interface VideoMediaExtensions {
     BrandKitVersionID?: string;
     /** Per-beat slotted `MJVideo.OnFrame(t)` visual modules keyed by `ModuleID`. */
     SlottedModulesById?: Record<string, SlottedBeatModuleSpec>;
-    /** Per-beat slot bindings and notes keyed by `VideoBeat.Key`. */
+    /** Per-beat slot bindings and notes keyed by deterministic re-import BeatID (equals `VideoBeat.Key` for unique keys, or `Key#2`/`Key#3` for duplicate keys in beat order). */
     BeatSlotsByKey?: Record<string, VideoMediaBeatSlotBinding>;
     /** Brand Kit constraints attached to `Video.Brief.BrandConstraints`. */
     BrandConstraints?: VideoMediaBrandConstraints;

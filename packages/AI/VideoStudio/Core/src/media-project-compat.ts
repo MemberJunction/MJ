@@ -5,7 +5,10 @@
 
 import {
   CompareOrderKeys,
+  ComputeCueTimingFingerprint,
   ComputeMediaMasterTimeline,
+  ComputeVideoTimelineFingerprint,
+  ResolveActiveImportedTiming,
   GenerateOrderKeySequence,
   MEDIA_PROJECT_SPEC_VERSION,
   MEDIA_TICKS_PER_SECOND,
@@ -135,84 +138,6 @@ function allocateUniqueRecordId(
 }
 
 /** Browser- and Node-safe deterministic 128-bit hex digest for timeline input fingerprinting. */
-function hashCanonicalString(input: string): string {
-  let h1 = 0x811c9dc5;
-  let h2 = 0x01000193;
-  let h3 = 0x9e3779b9;
-  let h4 = 0x85ebca6b;
-  for (let i = 0; i < input.length; i++) {
-    const code = input.charCodeAt(i);
-    h1 = Math.imul(h1 ^ code, 0x01000193) >>> 0;
-    h2 = Math.imul(h2 ^ (code + i), 0x85ebca6b) >>> 0;
-    h3 = Math.imul(h3 ^ (code ^ (i * 31)), 0xc2b2ae35) >>> 0;
-    h4 = Math.imul(h4 ^ ((code << 5) ^ i), 0x27d4eb2f) >>> 0;
-  }
-  return [h1, h2, h3, h4].map((n) => n.toString(16).padStart(8, '0')).join('');
-}
-
-function computeVideoTimelineFingerprint(
-  ticksPerSecond: number,
-  targetDurationTicks: number,
-  beatsById: Record<string, MediaBeatSpec>,
-  lineMetaById: Record<string, MediaNarrationLineMeta>,
-): string {
-  const activeBeats = SortByOrderKey(
-    Object.values(beatsById).filter((b) => b && isActiveRecord(b.DeletedAt)),
-    (a, b) => CompareOrderKeys(a.BeatID, b.BeatID),
-  );
-  const beatTuples = activeBeats.map((b) => [
-    b.BeatID,
-    b.OrderKey,
-    b.DurationTicks,
-    b.GapBeforeTicks ?? null,
-    b.StartTicksOverride ?? null,
-  ]);
-  const activeLines = Object.values(lineMetaById)
-    .filter((m) => m && isActiveRecord(m.DeletedAt))
-    .sort((a, b) => {
-      const beatCmp = CompareOrderKeys(a.BeatID, b.BeatID);
-      if (beatCmp !== 0) return beatCmp;
-      const orderCmp = CompareOrderKeys(a.OrderKey, b.OrderKey);
-      return orderCmp !== 0 ? orderCmp : CompareOrderKeys(a.LineID, b.LineID);
-    });
-  const lineTuples = activeLines.map((m) => [
-    m.LineID,
-    m.BeatID,
-    m.OrderKey,
-    m.OffsetInBeatTicks ?? null,
-    m.StartTicks ?? null,
-    m.DurationTicks ?? null,
-    m.PauseBeforeTicks ?? null,
-    m.PauseAfterTicks ?? null,
-  ]);
-  return hashCanonicalString(JSON.stringify([ticksPerSecond, targetDurationTicks, beatTuples, lineTuples]));
-}
-
-function computeCueTimingFingerprint(
-  track: Pick<MediaAudioTrackSpec, 'BeatID' | 'OffsetInBeatTicks' | 'StartTicks'>,
-): string {
-  return hashCanonicalString(
-    JSON.stringify([track.BeatID ?? null, track.OffsetInBeatTicks ?? null, track.StartTicks ?? null]),
-  );
-}
-
-function resolveActiveImportedTiming(
-  mediaSpec: VideoMediaProjectSpec,
-  ticksPerSecond: number,
-): VideoImportedTimingSnapshot | undefined {
-  const snapshot = mediaSpec.Video.ImportedTiming;
-  if (!snapshot) {
-    return undefined;
-  }
-  const currentFingerprint = computeVideoTimelineFingerprint(
-    ticksPerSecond,
-    mediaSpec.Video.Brief.TargetDurationTicks,
-    mediaSpec.Video.BeatsById,
-    mediaSpec.Video.LineMetaById,
-  );
-  return currentFingerprint === snapshot.TimelineFingerprint ? snapshot : undefined;
-}
-
 function isActiveRecord(deletedAt: unknown): boolean {
   if (deletedAt === undefined || deletedAt === null) {
     return true;
@@ -383,7 +308,7 @@ function convertVideoBeats(
     const endTicks = secondsToTicks(beat.EndSeconds);
     const durationTicks = Math.max(0, endTicks - startTicks);
     const gapBeforeTicks = i > 0 && startTicks > cursorTicks ? startTicks - cursorTicks : 0;
-    const slotBinding = !Collided ? beatSlotsByKey?.[beat.Key] : undefined;
+    const slotBinding = beatSlotsByKey?.[beatId] ?? (!Collided ? beatSlotsByKey?.[beat.Key] : undefined);
 
     beatSpansById[beatId] = { StartTicks: startTicks, EndTicks: endTicks };
     if (!firstBeatSpanByKey.has(beat.Key)) {
@@ -534,7 +459,7 @@ function convertVideoAudio(
     audioTracksById[trackId] = trackRecord;
     cueTimestampsByTrackId[trackId] = {
       TimestampTicks: secondsToTicks(cue.TimestampSeconds),
-      InputFingerprint: computeCueTimingFingerprint(trackRecord),
+      InputFingerprint: ComputeCueTimingFingerprint(trackRecord),
     };
   }
 
@@ -610,7 +535,7 @@ export function VideoGenerationSpecToMediaProjectSpec(
     (spec.Archetype?.ArchetypeID?.trim() ? `video-${spec.Archetype.ArchetypeID.trim()}` : DEFAULT_VIDEO_PROJECT_ID);
 
   const targetDurationTicks = secondsToTicks(spec.Film.DurationSeconds);
-  const timelineFingerprint = computeVideoTimelineFingerprint(
+  const timelineFingerprint = ComputeVideoTimelineFingerprint(
     MEDIA_TICKS_PER_SECOND,
     targetDurationTicks,
     beatsById,
@@ -1124,7 +1049,6 @@ function reconstructMusicAndCues(
   timeline: MediaMasterTimeline,
   ticksPerSecond: number,
   omittedSourceKeys: ReadonlySet<string>,
-  preservedTiming: VideoImportedTimingSnapshot | undefined,
   onDroppedField?: (path: string, reason: string) => void,
 ): { Music?: VideoMusicSpec; Cues: AudioCue[] } {
   const activeTracks = SortByOrderKey(
@@ -1213,11 +1137,7 @@ function reconstructMusicAndCues(
       );
     }
 
-    const savedCue = preservedTiming?.CueTimestampsByTrackId?.[track.TrackID];
-    const cueStartSeconds =
-      savedCue && savedCue.InputFingerprint === computeCueTimingFingerprint(track)
-        ? ticksToSeconds(savedCue.TimestampTicks, ticksPerSecond)
-        : derivedTrack.StartSeconds;
+    const cueStartSeconds = derivedTrack.StartSeconds;
 
     cues.push(mapTrackToAudioCue(mediaSpec, track, cueStartSeconds, ticksPerSecond, hasDeletedAssetKey));
   }
@@ -1286,7 +1206,6 @@ function reconstructVideoAudio(
     timeline,
     ticksPerSecond,
     omittedSourceKeys,
-    preservedTiming,
     onDroppedField,
   );
 
@@ -1325,13 +1244,16 @@ function buildVideoMediaExtensions(
   }
 
   const beatSlotsByKey: Record<string, VideoMediaBeatSlotBinding> = {};
+  const exportedBeatIds = new Set<string>();
   for (const entry of timeline.Beats) {
     const beat = mediaSpec.Video.BeatsById[entry.BeatID];
     if (!beat) {
       continue;
     }
+    const exportedKey = beat.BeatKey ?? beat.BeatID;
+    const { Id: reimportBeatId } = allocateUniqueRecordId(exportedKey, exportedBeatIds, 'beat');
     if (beat.SlotModuleID !== undefined || beat.SlotValues !== undefined || beat.Notes !== undefined) {
-      beatSlotsByKey[entry.BeatID] = {
+      beatSlotsByKey[reimportBeatId] = {
         ...(beat.SlotModuleID !== undefined ? { SlotModuleID: beat.SlotModuleID } : {}),
         ...(beat.SlotValues !== undefined ? { SlotValues: structuredClone(beat.SlotValues) } : {}),
         ...(beat.Notes !== undefined ? { Notes: beat.Notes } : {}),
@@ -1433,7 +1355,7 @@ export function MediaProjectSpecToVideoGenerationSpec(
       ? mediaSpec.TimebaseTicksPerSecond
       : MEDIA_TICKS_PER_SECOND;
   const timeline = ComputeMediaMasterTimeline(mediaSpec);
-  const preservedTiming = resolveActiveImportedTiming(mediaSpec, ticksPerSecond);
+  const preservedTiming = ResolveActiveImportedTiming(mediaSpec, ticksPerSecond);
   reportDroppedTombstones(mediaSpec, options?.OnDroppedField);
 
   const video = mediaSpec.Video;

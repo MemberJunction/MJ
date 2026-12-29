@@ -16,6 +16,7 @@ import {
   type MediaBeatSpec,
   type MediaNarrationLineMeta,
   type MediaProjectSpec,
+  type VideoImportedTimingSnapshot,
 } from './media-project-spec.js';
 
 /** Derived timeline span for a single active beat on the master timeline. */
@@ -179,11 +180,113 @@ function resolveLineStartTicks(
   return sequentialStart;
 }
 
+
+function hashCanonicalString(input: string): string {
+  let h1 = 0x811c9dc5;
+  let h2 = 0x01000193;
+  let h3 = 0x9e3779b9;
+  let h4 = 0x85ebca6b;
+  for (let i = 0; i < input.length; i++) {
+    const code = input.charCodeAt(i);
+    h1 = Math.imul(h1 ^ code, 0x01000193) >>> 0;
+    h2 = Math.imul(h2 ^ (code + i), 0x85ebca6b) >>> 0;
+    h3 = Math.imul(h3 ^ (code ^ (i * 31)), 0xc2b2ae35) >>> 0;
+    h4 = Math.imul(h4 ^ ((code << 5) ^ i), 0x27d4eb2f) >>> 0;
+  }
+  return [h1, h2, h3, h4].map((n) => n.toString(16).padStart(8, '0')).join('');
+}
+
+/**
+ * Computes a deterministic fingerprint over the active beat and narration-line timing inputs
+ * of a video production. Used to determine whether an imported `VideoImportedTimingSnapshot`
+ * is still valid or has been invalidated by timeline edits.
+ */
+export function ComputeVideoTimelineFingerprint(
+  ticksPerSecond: number,
+  targetDurationTicks: number,
+  beatsById: Record<string, MediaBeatSpec>,
+  lineMetaById: Record<string, MediaNarrationLineMeta>,
+): string {
+  const activeBeats = SortByOrderKey(
+    Object.values(beatsById).filter((b) => b && isRecordActive(b.DeletedAt)),
+    (a, b) => CompareOrderKeys(a.BeatID, b.BeatID),
+  );
+  const beatTuples = activeBeats.map((b) => [
+    b.BeatID,
+    b.OrderKey,
+    b.DurationTicks,
+    b.GapBeforeTicks ?? null,
+    b.StartTicksOverride ?? null,
+  ]);
+  const activeLines = Object.values(lineMetaById)
+    .filter((m) => m && isRecordActive(m.DeletedAt))
+    .sort((a, b) => {
+      const beatCmp = CompareOrderKeys(a.BeatID, b.BeatID);
+      if (beatCmp !== 0) return beatCmp;
+      const orderCmp = CompareOrderKeys(a.OrderKey, b.OrderKey);
+      return orderCmp !== 0 ? orderCmp : CompareOrderKeys(a.LineID, b.LineID);
+    });
+  const lineTuples = activeLines.map((m) => [
+    m.LineID,
+    m.BeatID,
+    m.OrderKey,
+    m.OffsetInBeatTicks ?? null,
+    m.StartTicks ?? null,
+    m.DurationTicks ?? null,
+    m.PauseBeforeTicks ?? null,
+    m.PauseAfterTicks ?? null,
+  ]);
+  return hashCanonicalString(JSON.stringify([ticksPerSecond, targetDurationTicks, beatTuples, lineTuples]));
+}
+
+/**
+ * Computes a deterministic fingerprint for a single audio cue's timing fields so untouched
+ * imported cues preserve their exact imported timestamps while edited cues recompute cleanly.
+ */
+export function ComputeCueTimingFingerprint(
+  track: Pick<MediaAudioTrackSpec, 'BeatID' | 'OffsetInBeatTicks' | 'StartTicks'>,
+): string {
+  return hashCanonicalString(
+    JSON.stringify([track.BeatID ?? null, track.OffsetInBeatTicks ?? null, track.StartTicks ?? null]),
+  );
+}
+
+/**
+ * Returns the active `VideoImportedTimingSnapshot` for `spec` when `spec.MediaKind === "video"`
+ * and its beat/line timing fingerprint still matches the snapshot; otherwise returns `undefined`.
+ */
+export function ResolveActiveImportedTiming(
+  spec: MediaProjectSpec,
+  ticksPerSecond?: number,
+): VideoImportedTimingSnapshot | undefined {
+  if (spec.MediaKind !== 'video') {
+    return undefined;
+  }
+  const snapshot = spec.Video.ImportedTiming;
+  if (!snapshot) {
+    return undefined;
+  }
+  const resolvedTicksPerSecond =
+    ticksPerSecond !== undefined
+      ? ticksPerSecond
+      : Number.isInteger(spec.TimebaseTicksPerSecond) && spec.TimebaseTicksPerSecond > 0
+        ? spec.TimebaseTicksPerSecond
+        : MEDIA_TICKS_PER_SECOND;
+  const currentFingerprint = ComputeVideoTimelineFingerprint(
+    resolvedTicksPerSecond,
+    spec.Video.Brief.TargetDurationTicks,
+    spec.Video.BeatsById,
+    spec.Video.LineMetaById,
+  );
+  return currentFingerprint === snapshot.TimelineFingerprint ? snapshot : undefined;
+}
+
 function computeLinesForBeat(
   beatStartTicks: number,
   beatLines: ReadonlyArray<MediaNarrationLineMeta>,
   narrationLinesById: Record<string, string>,
   ticksPerSecond: number,
+  preservedLineStarts?: Record<string, number>,
 ): { Entries: MediaTimelineLineEntry[]; EndCursorTicks: number } {
   const entries: MediaTimelineLineEntry[] = [];
   let cursorTicks = beatStartTicks;
@@ -191,7 +294,11 @@ function computeLinesForBeat(
   for (const meta of beatLines) {
     const durationTicks = toSafeTicks(meta.DurationTicks);
     const pauseAfter = toSafeTicks(meta.PauseAfterTicks);
-    const startTicks = resolveLineStartTicks(beatStartTicks, cursorTicks, meta);
+    const preservedStart = preservedLineStarts?.[meta.LineID];
+    const startTicks =
+      preservedStart !== undefined && Number.isFinite(preservedStart) && preservedStart >= 0
+        ? toSafeTicks(preservedStart)
+        : resolveLineStartTicks(beatStartTicks, cursorTicks, meta);
     const endTicks = startTicks + durationTicks;
     cursorTicks = endTicks + pauseAfter;
 
@@ -217,6 +324,7 @@ function computeAudioTracksForTimeline(
   rawBeatsById: Record<string, MediaBeatSpec>,
   beatsById: Record<string, MediaTimelineBeatEntry>,
   ticksPerSecond: number,
+  preservedTiming?: VideoImportedTimingSnapshot,
 ): { Tracks: MediaTimelineAudioTrackEntry[]; TracksById: Record<string, MediaTimelineAudioTrackEntry> } {
   const activeTracks = SortByOrderKey(
     Object.values(audioTracksById).filter((track) => track && isRecordActive(track.DeletedAt)),
@@ -227,19 +335,28 @@ function computeAudioTracksForTimeline(
 
   for (const track of activeTracks) {
     let startTicks: number;
+    const savedCue = preservedTiming?.CueTimestampsByTrackId?.[track.TrackID];
     if (track.BeatID !== undefined) {
       const rawBeat = rawBeatsById[track.BeatID];
       if (rawBeat && !isRecordActive(rawBeat.DeletedAt)) {
         // Owning beat was soft-deleted; omit beat-bound cue from active timeline
         continue;
       }
-      const beatEntry = beatsById[track.BeatID];
-      if (beatEntry && track.OffsetInBeatTicks !== undefined) {
-        const clampedOffset = Math.min(toSafeTicks(track.OffsetInBeatTicks), beatEntry.DurationTicks);
-        startTicks = beatEntry.StartTicks + clampedOffset;
+      if (savedCue && savedCue.InputFingerprint === ComputeCueTimingFingerprint(track)) {
+        startTicks = toSafeTicks(savedCue.TimestampTicks);
       } else {
-        startTicks = toSafeTicks(track.StartTicks ?? track.OffsetInBeatTicks);
+        const beatEntry = beatsById[track.BeatID];
+        if (beatEntry && track.OffsetInBeatTicks !== undefined) {
+          const clampedOffset = Math.min(toSafeTicks(track.OffsetInBeatTicks), beatEntry.DurationTicks);
+          startTicks = beatEntry.StartTicks + clampedOffset;
+        } else if (beatEntry && track.StartTicks === undefined) {
+          startTicks = beatEntry.StartTicks;
+        } else {
+          startTicks = toSafeTicks(track.StartTicks ?? track.OffsetInBeatTicks);
+        }
       }
+    } else if (savedCue && savedCue.InputFingerprint === ComputeCueTimingFingerprint(track)) {
+      startTicks = toSafeTicks(savedCue.TimestampTicks);
     } else {
       startTicks = toSafeTicks(track.StartTicks);
     }
@@ -313,22 +430,31 @@ export function ComputeMediaMasterTimeline(spec: MediaProjectSpec): MediaMasterT
   const beatsById: Record<string, MediaTimelineBeatEntry> = {};
   const linesById: Record<string, MediaTimelineLineEntry> = {};
 
+  const preservedTiming = ResolveActiveImportedTiming(spec, ticksPerSecond);
   let cursorTicks = 0;
   for (let idx = 0; idx < activeBeats.length; idx++) {
     const beat = activeBeats[idx];
-    const beatStartTicks = resolveBeatStartTicks(beat, idx, cursorTicks);
+    const preservedSpan = preservedTiming?.BeatSpansById[beat.BeatID];
+    const beatStartTicks = preservedSpan
+      ? toSafeTicks(preservedSpan.StartTicks)
+      : resolveBeatStartTicks(beat, idx, cursorTicks);
     const beatLines = linesByBeat.get(beat.BeatID) ?? [];
     const { Entries: computedLines, EndCursorTicks } = computeLinesForBeat(
       beatStartTicks,
       beatLines,
       collections.NarrationLinesById,
       ticksPerSecond,
+      preservedTiming?.LineStartTicksById,
     );
 
     const nominalTicks = toSafeTicks(beat.DurationTicks);
     const narrationSpanTicks = EndCursorTicks - beatStartTicks;
-    const effectiveDurationTicks = Math.max(nominalTicks, narrationSpanTicks);
-    const beatEndTicks = beatStartTicks + effectiveDurationTicks;
+    const effectiveDurationTicks = preservedSpan
+      ? Math.max(0, toSafeTicks(preservedSpan.EndTicks) - beatStartTicks)
+      : Math.max(nominalTicks, narrationSpanTicks);
+    const beatEndTicks = preservedSpan
+      ? toSafeTicks(preservedSpan.EndTicks)
+      : beatStartTicks + effectiveDurationTicks;
 
     const beatEntry: MediaTimelineBeatEntry = {
       BeatID: beat.BeatID,
@@ -360,12 +486,16 @@ export function ComputeMediaMasterTimeline(spec: MediaProjectSpec): MediaMasterT
     collections.BeatsById,
     beatsById,
     ticksPerSecond,
+    preservedTiming,
   );
+
+  const totalDurationTicks =
+    preservedTiming !== undefined ? toSafeTicks(preservedTiming.FilmDurationTicks) : cursorTicks;
 
   return {
     TicksPerSecond: ticksPerSecond,
-    TotalDurationTicks: cursorTicks,
-    TotalDurationSeconds: ticksToSeconds(cursorTicks, ticksPerSecond),
+    TotalDurationTicks: totalDurationTicks,
+    TotalDurationSeconds: ticksToSeconds(totalDurationTicks, ticksPerSecond),
     Beats: beats,
     Lines: lines,
     Tracks: tracks,
