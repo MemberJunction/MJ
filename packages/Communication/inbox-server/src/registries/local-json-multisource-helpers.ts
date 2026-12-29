@@ -11,6 +11,13 @@ import {
   type LocalJsonStoredTeamsChat,
   type LocalJsonStoredTeamsMessage,
 } from '@memberjunction/communication-engine';
+import {
+  DetectMeetingJoinProvider,
+  ExtractMeetingJoinUrlFromText,
+  ValidateSafeMeetingJoinUrl,
+  type InboxMeetingInviteModel,
+  type InboxMeetingResponseStatus,
+} from '@memberjunction/inbox-core';
 import type { InboxRecipient } from '../crypto/inbox-crypto.js';
 import type { InboxChannelCapabilities, InboxComposeTarget } from './base-channel-provider.js';
 import { ClassifyRecipientsServerSide } from './base-channel-provider.js';
@@ -449,6 +456,57 @@ function mapCalendarEvents(
     const locationLine = evt.Location ? `\nLocation: ${evt.Location}` : '';
     const bodyText = `Calendar Event: ${timeRange}${locationLine}${conflictNote}\n\n${evt.Body ?? ''}`.trim();
 
+    const explicitJoinUrl = ValidateSafeMeetingJoinUrl(evt.OnlineMeetingUrl);
+    const joinMatch =
+      !explicitJoinUrl
+        ? (ExtractMeetingJoinUrlFromText(evt.Location) ?? ExtractMeetingJoinUrlFromText(evt.Body))
+        : null;
+    const resolvedJoinUrl = explicitJoinUrl ?? joinMatch?.JoinUrl;
+    const mapLocalRsvpStatus = (raw: string | undefined): InboxMeetingResponseStatus => {
+      switch ((raw ?? '').trim().toLowerCase()) {
+        case 'accepted':
+          return 'Accepted';
+        case 'tentative':
+        case 'tentativelyaccepted':
+          return 'Tentative';
+        case 'declined':
+          return 'Declined';
+        default:
+          return 'NotResponded';
+      }
+    };
+    const selfAttendee = evt.Attendees.find(
+      (a) => a.Email.trim().toLowerCase() === normalizedMailbox,
+    );
+    const myStatus: InboxMeetingResponseStatus = isOutbound
+      ? 'Organizer'
+      : mapLocalRsvpStatus(selfAttendee?.Response);
+    const meetingInvite: InboxMeetingInviteModel = {
+      EventID: evt.ID,
+      ...(evt.ICalUID ? { UID: evt.ICalUID } : {}),
+      Title: evt.Subject || '(Calendar Event)',
+      StartISO: evt.StartTime,
+      EndISO: evt.EndTime,
+      ...(evt.TimeZone ? { TimeZone: evt.TimeZone } : {}),
+      ...(evt.IsAllDay ? { IsAllDay: true } : {}),
+      ...(evt.Location ? { Location: evt.Location } : {}),
+      ...(resolvedJoinUrl
+        ? { JoinUrl: resolvedJoinUrl, JoinProvider: DetectMeetingJoinProvider(resolvedJoinUrl) }
+        : {}),
+      Organizer: { Email: evt.Organizer },
+      Attendees: evt.Attendees
+        .filter((a) => a.Email.trim().length > 0)
+        .map((a) => ({
+          ...(a.Name ? { Name: a.Name } : {}),
+          Email: a.Email.trim(),
+          Type: a.Required ? ('Required' as const) : ('Optional' as const),
+          ResponseStatus: mapLocalRsvpStatus(a.Response),
+        })),
+      MyResponseStatus: myStatus,
+      MeetingMessageType: 'Request',
+      CanRespond: !isOutbound,
+    };
+
     out.push({
       ProviderThreadID: `cal-${evt.ID}`,
       ProviderMessageID: `cal-${evt.ID}`,
@@ -473,6 +531,7 @@ function mapCalendarEvents(
         location: evt.Location,
         showAs: evt.ShowAs,
         conflictsWithEventIds: evt.ConflictsWithEventIDs ?? [],
+        meetingInvite,
       },
       CursorTimestampMs: Number.isFinite(ms) ? ms : null,
     });

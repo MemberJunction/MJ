@@ -24,7 +24,10 @@ import {
   IsChatMessageFromSelf,
   IsChatStreamThread,
 } from '../engines/chat-stream.engine.js';
-import { ComputeInboxThreadDetailFingerprint } from '../engines/fingerprint.engine.js';
+import {
+  ComputeInboxMessageFingerprint,
+  ComputeInboxThreadDetailFingerprint,
+} from '../engines/fingerprint.engine.js';
 import { IsChatChannelThread, IsUuidIdentifier } from '../engines/compose-reply.engine.js';
 import {
   BuildSafeInlineImageDataUrl,
@@ -37,6 +40,10 @@ import {
   ApplyOptimisticReactionToggle,
   ResolveEffectiveReactionCapabilities,
 } from '../engines/reactions.engine.js';
+import {
+  ApplyOptimisticMeetingRsvp,
+  MapRsvpActionToResponseStatus,
+} from '../engines/meeting-invite.engine.js';
 import { RenderChatStreamList } from './chat-stream-renderer.js';
 import { InboxConnectedRecords } from './connected-records.js';
 import {
@@ -70,12 +77,16 @@ import type {
   InboxLinkFeedbackKind,
   InboxListMessageActionsResult,
   InboxMessageActionOfferModel,
+  InboxMeetingInviteModel,
+  InboxMeetingRsvpAction,
   InboxMessageModel,
   InboxMessageReactionModel,
   InboxParticipantModel,
   InboxRecommendedActionModel,
   InboxRecordPreviewSaveRequest,
   InboxRecordPreviewSaveResult,
+  InboxRespondToMeetingInviteRequest,
+  InboxRespondToMeetingInviteResult,
   InboxSetThreadTagsRequest,
   InboxSetThreadTagsResult,
   InboxThreadActionKind,
@@ -114,6 +125,7 @@ import {
 import { MJInboxAttachmentPreviewModalController } from './attachment-preview-modal.controller.js';
 import { MJInboxMessageActionPopoverController } from './message-action-popover.controller.js';
 import { BuildMessageReactionsBar } from './reaction-bar.js';
+import { BuildMeetingInviteCard } from './meeting-invite-card.js';
 import { InboxRecordPreviewHost, type InboxLinkFeedbackExecutionResult } from './record-preview-host.js';
 
 /** Configuration passed into {@link MJInboxThreadDetailController}. */
@@ -190,6 +202,10 @@ export interface InboxThreadDetailControllerOptions {
   OnRecordOpenRequested?: (args: RecordOpenRequestedEventArgs) => void;
   /** Toggle an emoji reaction on a message (optimistic UI + server persistence). */
   OnToggleMessageReaction?: (request: InboxToggleReactionRequest) => Promise<InboxToggleReactionResult>;
+  /** Submit a meeting invite RSVP (Accept / Tentative / Decline) with optimistic UI + rollback. */
+  OnRespondToMeetingInvite?: (
+    request: InboxRespondToMeetingInviteRequest,
+  ) => Promise<InboxRespondToMeetingInviteResult>;
   /** Lazily resolve a cached external user profile avatar URL for `(accountID, userIdentifier)`. */
   OnResolveParticipantAvatar?: (accountID: string, userIdentifier: string) => Promise<string | null>;
   /** Optional callback confirming a candidate in the inline sender disambiguation picker ("Which Maya Chen?"). */
@@ -290,6 +306,19 @@ export class MJInboxThreadDetailController {
   private readonly reactionErrorByMsgId = new Map<string, string>();
   /** Message ID whose unrestricted "+ more reactions" popover is currently open. */
   private openMoreReactionsMsgId: string | null = null;
+  /** Optimistic local overrides for meeting invite RSVP state keyed by lowercase message ID. */
+  private readonly optimisticMeetingInviteByMsgId = new Map<
+    string,
+    { Invite: InboxMeetingInviteModel; BaseFingerprint: string }
+  >();
+  /** Active in-flight RSVP action keyed by lowercase message ID. */
+  private readonly pendingMeetingRsvpByMsgId = new Map<string, InboxMeetingRsvpAction>();
+  /** Inline RSVP rollback error notices keyed by lowercase message ID. */
+  private readonly meetingRsvpErrorByMsgId = new Map<string, string>();
+  /** Polite screen-reader RSVP confirmation notices keyed by lowercase message ID. */
+  private readonly meetingRsvpAnnouncementByMsgId = new Map<string, string>();
+  /** Message IDs whose collapsible attendee list `<details>` is currently expanded. */
+  private readonly expandedMeetingAttendeesMsgIds = new Set<string>();
   private lastRenderedThreadId: string | null = null;
   private lastDetailRenderFingerprint: string | null = null;
   private lastInspectorHost: HTMLElement | null = null;
@@ -416,6 +445,11 @@ export class MJInboxThreadDetailController {
       this.optimisticReactionsByMsgId.clear();
       this.reactionErrorByMsgId.clear();
       this.openMoreReactionsMsgId = null;
+      this.optimisticMeetingInviteByMsgId.clear();
+      this.pendingMeetingRsvpByMsgId.clear();
+      this.meetingRsvpErrorByMsgId.clear();
+      this.meetingRsvpAnnouncementByMsgId.clear();
+      this.expandedMeetingAttendeesMsgIds.clear();
       this.cidFetchGeneration++;
       this.cidRenderScheduled = false;
       this.resolvedCidByMessageId.clear();
@@ -503,6 +537,10 @@ export class MJInboxThreadDetailController {
       this.openMessageActionsMenuId ?? '',
       this.openMoreReactionsMsgId ?? '',
       [...this.reactionErrorByMsgId.entries()],
+      Boolean(this.options.OnRespondToMeetingInvite),
+      [...this.pendingMeetingRsvpByMsgId.entries()],
+      [...this.meetingRsvpErrorByMsgId.entries()],
+      [...this.expandedMeetingAttendeesMsgIds.values()].sort(),
       this.loadingMessageOffersId ?? '',
       this.messageOffersByMsgId.size,
       isDarkTheme,
@@ -840,6 +878,11 @@ export class MJInboxThreadDetailController {
     this.reactionErrorByMsgId.clear();
     this.optimisticReactionsByMsgId.clear();
     this.pendingReactionKeys.clear();
+    this.optimisticMeetingInviteByMsgId.clear();
+    this.pendingMeetingRsvpByMsgId.clear();
+    this.meetingRsvpErrorByMsgId.clear();
+    this.meetingRsvpAnnouncementByMsgId.clear();
+    this.expandedMeetingAttendeesMsgIds.clear();
     this.railDiscrepanciesExpanded = false;
     this.clearPendingDiscrepancyFocus();
     this.clearPerMessageOffersCache();
@@ -3160,6 +3203,11 @@ export class MJInboxThreadDetailController {
       card.appendChild(this.buildPendingStatusBanner(doc, message));
     }
 
+    const effectiveMeetingInvite = this.getEffectiveMeetingInvite(message);
+    if (effectiveMeetingInvite) {
+      card.appendChild(this.buildMeetingInviteCardElement(doc, message, effectiveMeetingInvite));
+    }
+
     const activeLinks = this.links.filter(
       (l) =>
         l.State !== 'Dismissed' &&
@@ -3360,6 +3408,135 @@ export class MJInboxThreadDetailController {
     const override = this.optimisticReactionsByMsgId.get(message.ID.toLowerCase());
     if (override) return override;
     return message.Reactions ?? [];
+  }
+
+  private getEffectiveMeetingInvite(message: InboxMessageModel): InboxMeetingInviteModel | null {
+    const key = message.ID.toLowerCase();
+    const override = this.optimisticMeetingInviteByMsgId.get(key);
+    if (override) {
+      const currentFp = ComputeInboxMessageFingerprint(message);
+      if (override.BaseFingerprint !== currentFp) {
+        this.optimisticMeetingInviteByMsgId.delete(key);
+      } else {
+        return override.Invite;
+      }
+    }
+    return message.MeetingInvite ?? null;
+  }
+
+  private buildMeetingInviteCardElement(
+    doc: Document,
+    message: InboxMessageModel,
+    invite: InboxMeetingInviteModel,
+  ): HTMLElement {
+    const msgKey = message.ID.toLowerCase();
+    return BuildMeetingInviteCard({
+      Document: doc,
+      Listeners: this.listeners,
+      Message: message,
+      Invite: invite,
+      IsAttendeesExpanded: this.expandedMeetingAttendeesMsgIds.has(msgKey),
+      PendingRsvpAction: this.pendingMeetingRsvpByMsgId.get(msgKey) ?? null,
+      InlineErrorMessage: this.meetingRsvpErrorByMsgId.get(msgKey) ?? null,
+      StatusAnnouncement: this.meetingRsvpAnnouncementByMsgId.get(msgKey) ?? null,
+      OnRespond: this.options.OnRespondToMeetingInvite
+        ? (msg, action) => {
+            void this.handleMeetingRsvp(msg, action);
+          }
+        : undefined,
+      OnToggleAttendees: (messageID, expanded) => {
+        const key = messageID.toLowerCase();
+        if (expanded) {
+          this.expandedMeetingAttendeesMsgIds.add(key);
+        } else {
+          this.expandedMeetingAttendeesMsgIds.delete(key);
+        }
+      },
+      OnDismissError: (messageID) => {
+        if (this.meetingRsvpErrorByMsgId.delete(messageID.toLowerCase())) {
+          this.Render();
+        }
+      },
+    });
+  }
+
+  private async handleMeetingRsvp(
+    message: InboxMessageModel,
+    action: InboxMeetingRsvpAction,
+  ): Promise<void> {
+    const msgKey = message.ID.toLowerCase();
+    if (this.pendingMeetingRsvpByMsgId.has(msgKey)) return;
+    const prevInvite = this.getEffectiveMeetingInvite(message);
+    if (!prevInvite || !prevInvite.CanRespond || prevInvite.MeetingMessageType === 'Cancellation') {
+      return;
+    }
+
+    const selfEmail = this.options.AccountAddress || this.options.CurrentUserAddress || null;
+    const baseFingerprint = ComputeInboxMessageFingerprint(message);
+    const prevOverride = this.optimisticMeetingInviteByMsgId.get(msgKey);
+    const optimistic = ApplyOptimisticMeetingRsvp(prevInvite, action, selfEmail);
+    this.optimisticMeetingInviteByMsgId.set(msgKey, {
+      Invite: optimistic,
+      BaseFingerprint: baseFingerprint,
+    });
+    this.pendingMeetingRsvpByMsgId.set(msgKey, action);
+    this.meetingRsvpErrorByMsgId.delete(msgKey);
+    this.Render();
+
+    if (!this.options.OnRespondToMeetingInvite) {
+      this.pendingMeetingRsvpByMsgId.delete(msgKey);
+      this.meetingRsvpAnnouncementByMsgId.set(
+        msgKey,
+        `Meeting response updated to ${MapRsvpActionToResponseStatus(action)}.`,
+      );
+      this.Render();
+      return;
+    }
+
+    try {
+      const res = await this.options.OnRespondToMeetingInvite({
+        MessageID: message.ID,
+        Response: action,
+      });
+      if (this.isDestroyed) return;
+      if (res.Success || res.PropagatedToSource) {
+        const resolved = res.MeetingInvite ?? optimistic;
+        this.optimisticMeetingInviteByMsgId.set(msgKey, {
+          Invite: resolved,
+          BaseFingerprint: baseFingerprint,
+        });
+        this.meetingRsvpErrorByMsgId.delete(msgKey);
+        this.meetingRsvpAnnouncementByMsgId.set(
+          msgKey,
+          res.Warning || `Meeting response updated to ${resolved.MyResponseStatus}.`,
+        );
+      } else {
+        const errMessage = res.ErrorMessage || 'Unable to send meeting response.';
+        if (prevOverride) {
+          this.optimisticMeetingInviteByMsgId.set(msgKey, prevOverride);
+        } else {
+          this.optimisticMeetingInviteByMsgId.delete(msgKey);
+        }
+        this.meetingRsvpErrorByMsgId.set(msgKey, errMessage);
+        this.options.OnNotifyError?.(errMessage);
+      }
+    } catch (err) {
+      if (!this.isDestroyed) {
+        const errMessage = err instanceof Error ? err.message : String(err);
+        if (prevOverride) {
+          this.optimisticMeetingInviteByMsgId.set(msgKey, prevOverride);
+        } else {
+          this.optimisticMeetingInviteByMsgId.delete(msgKey);
+        }
+        this.meetingRsvpErrorByMsgId.set(msgKey, errMessage);
+        this.options.OnNotifyError?.(errMessage);
+      }
+    } finally {
+      this.pendingMeetingRsvpByMsgId.delete(msgKey);
+      if (!this.isDestroyed && this.container) {
+        this.Render();
+      }
+    }
   }
 
   private buildReactionsBar(

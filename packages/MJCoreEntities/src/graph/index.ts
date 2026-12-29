@@ -1,5 +1,7 @@
 export * from './BaseGraphEdgeProvider';
 export * from './PersonalGraphHelpers';
+export * from './GraphContributors';
+export * from './GraphProvenanceHelpers';
 export * from './EffectiveDateFilter';
 export * from './CanonClarifiedTerms';
 export * from './CanonAsOfDateParser';

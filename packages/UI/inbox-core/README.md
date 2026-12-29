@@ -15,6 +15,7 @@ Framework-agnostic **L0 headless engines & models** (`@memberjunction/inbox-core
 ## Extensible Triage & Workflow Surfaces
 
 - **Triage Provenance Popover (`MJInboxThreadDetailController`):** Clicking the `AI Triage` / `Rule` or Priority chip opens a calm popover displaying `Reasoning`, `Confidence %`, `Matched Rules`, `Smart Override` badge, inline & detailed `Follow-Up` deadlines, clickable `Recommended Actions` (with inline 2-step `Confirm` LEFT / `Cancel` RIGHT confirmation for confirmation-required actions), and `Tune in Settings`.
+- **Meeting Invite Scheduling Card (`BuildMeetingInviteCard` + `meeting-invite.engine.ts`):** Renders provider-agnostic Outlook-caliber scheduling cards above message bodies (and compact scheduling previews in `MJInboxThreadListController`) with local timezone/duration formatting, strictly `https:`-validated 1-click Join buttons (`Teams`, `Zoom`, `Google Meet`, `Webex`), optimistic `Accept` / `Tentative` / `Decline` segmented RSVP controls (`OnRespondToMeetingInvite`) with error rollback, and collapsible attendee RSVP lists — 100% semantic `--mj-*` tokens.
 - **Settings Drawer → `AI & Categories` (`MJInboxRulesController`):**
   - **Personal AI Triage Steering** persisted into unified `InboxUserSettings` (`Inbox/UserSettings`).
   - **Test & Dry-Run Triage Plan:** `Preview on Last 20 Threads` calls `OnSimulateTriagePlan` (read-only) and renders a `Before → After` diff table, `Skips AI ($0)` indicators, and `Undo Last Plan Change` (`OnRollbackTriagePlan`).
