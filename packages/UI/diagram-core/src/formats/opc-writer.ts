@@ -10,12 +10,23 @@ import {
     type DiagramArchiveEntry,
     type DiagramArchivePort,
 } from './archive-port.js';
-import { EncodeDiagramUtf8, EscapeFormatXmlAttribute } from './contract.js';
+import { DecodeDiagramUtf8, EncodeDiagramUtf8, EnsureDiagramFormatError, EscapeFormatXmlAttribute, FailFormat } from './contract.js';
+import type { DiagramFormatLimits } from './limits.js';
 import {
     DRAWING_CONTENT_TYPES,
+    DRAWING_XML_NAMESPACE,
+    OFFICE_DOC_RELS_NAMESPACE,
     OPC_CONTENT_TYPES_NAMESPACE,
     OPC_RELS_NAMESPACE,
 } from './opc-parts.js';
+import { StreamStrictXml } from './xml-reader.js';
+
+const VSDX_EXPORT_NAMESPACES: ReadonlySet<string> = new Set([
+    OPC_CONTENT_TYPES_NAMESPACE,
+    OPC_RELS_NAMESPACE,
+    DRAWING_XML_NAMESPACE,
+    OFFICE_DOC_RELS_NAMESPACE,
+]);
 
 interface PendingRel {
     Id: string;
@@ -48,8 +59,8 @@ export class OpcPackageBuilder {
         return relId;
     }
 
-    /** Finalizes `[Content_Types].xml` and all `.rels` parts, returning PKZIP archive bytes. */
-    public Build(archive: DiagramArchivePort): Uint8Array {
+    /** Finalizes `[Content_Types].xml` and all `.rels` parts, optionally enforcing reader limits, returning PKZIP bytes. */
+    public Build(archive: DiagramArchivePort, limits?: Readonly<DiagramFormatLimits>): Uint8Array {
         const entries: DiagramArchiveEntry[] = [];
         entries.push({
             Name: '[Content_Types].xml',
@@ -74,7 +85,39 @@ export class OpcPackageBuilder {
             });
         }
 
-        return archive.WriteZip(entries);
+        if (limits) {
+            if (entries.length > limits.ZipMaxEntries) {
+                FailFormat('ZIP_ENTRY_LIMIT_EXCEEDED', `Exported .vsdx archive has ${entries.length} entries, exceeding limit (${limits.ZipMaxEntries}).`, 'vsdx');
+            }
+            let totalUncompressed = 0;
+            for (const entry of entries) {
+                if (entry.Data.byteLength > limits.ZipMaxSingleEntryBytes) {
+                    FailFormat('ZIP_ENTRY_SIZE_LIMIT_EXCEEDED', `Exported part '${entry.Name}' (${entry.Data.byteLength} bytes) exceeds single-entry limit (${limits.ZipMaxSingleEntryBytes} bytes).`, 'vsdx', { File: entry.Name });
+                }
+                totalUncompressed += entry.Data.byteLength;
+                if (totalUncompressed > limits.ZipMaxTotalUncompressedBytes) {
+                    FailFormat('ZIP_TOTAL_SIZE_LIMIT_EXCEEDED', `Exported .vsdx uncompressed total (${totalUncompressed} bytes) exceeds limit (${limits.ZipMaxTotalUncompressedBytes} bytes).`, 'vsdx', { File: entry.Name });
+                }
+                const xml = DecodeDiagramUtf8(entry.Data, limits.ZipMaxSingleEntryBytes, entry.Name);
+                try {
+                    StreamStrictXml(xml, {}, {
+                        FileName: entry.Name,
+                        Limits: limits,
+                        AllowedNamespaces: VSDX_EXPORT_NAMESPACES,
+                        AllowUnqualified: false,
+                        ForeignNamespacePolicy: 'reject',
+                    });
+                } catch (err) {
+                    throw EnsureDiagramFormatError(err, 'vsdx', entry.Name);
+                }
+            }
+        }
+
+        const zipBytes = archive.WriteZip(entries);
+        if (limits && zipBytes.byteLength > limits.ZipMaxCompressedBytes) {
+            FailFormat('BYTE_LIMIT_EXCEEDED', `Exported .vsdx archive (${zipBytes.byteLength} bytes) exceeds compressed limit (${limits.ZipMaxCompressedBytes} bytes).`, 'vsdx');
+        }
+        return zipBytes;
     }
 
     private renderContentTypesXml(): string {

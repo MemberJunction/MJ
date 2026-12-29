@@ -3,15 +3,17 @@
  * for `@memberjunction/diagram-core/formats` (§3.1–3.3, PR1-S16).
  */
 import { ExportDiagramToJson, ExportDiagramToSvg, ImportDiagramFromJson } from '../export.js';
-import { DiagramIdsEqual } from '../ids.js';
+import { DiagramIdSet, DiagramIdsEqual } from '../ids.js';
 import { NormalizeDiagramDocument } from '../model-validation.js';
 import type { DiagramDocument } from '../types.js';
 import { ToDiagramArchiveLimits, type DiagramArchivePort } from './archive-port.js';
 import {
-    AssertFormatNotAborted, DecodeDiagramUtf8, DetectUnsupportedBinaryFormat, EncodeDiagramUtf8,
-    EnforceStrictExport, EnsureDiagramFormatError, FailFormat, IsZipSignature, ResolveConcreteExportTheme,
-    SanitizeExportFileStem, SliceUtf8Prefix, type DiagramExportOptions, type DiagramExportResult,
-    type DiagramFormatCapability, type DiagramFormatDiagnostic, type DiagramFormatId, type DiagramImportOptions,
+    AssertFormatNotAborted, CollectUnemittedAnnotationFieldLosses, CollectUnemittedEdgeFieldLosses,
+    CollectUnemittedGroupFieldLosses, CollectUnemittedNodeFieldLosses, DecodeDiagramUtf8,
+    DetectUnsupportedBinaryFormat, EncodeDiagramUtf8, EnforceStrictExport, EnsureDiagramFormatError,
+    FailFormat, IsZipSignature, ResolveConcreteExportTheme, SanitizeExportFileStem, SliceUtf8Prefix,
+    type DiagramExportOptions, type DiagramExportResult, type DiagramFormatCapability,
+    type DiagramFormatDiagnostic, type DiagramFormatId, type DiagramImportOptions,
     type DiagramImportResult, type DiagramMermaidDialect,
 } from './contract.js';
 import { ExportDrawioDiagram, ImportDrawioDiagram } from './drawio.js';
@@ -239,6 +241,11 @@ export function ExportDiagram(doc: DiagramDocument, options: DiagramExportOption
     );
 }
 
+const SVG_ROUNDTRIP_NODE_KINDS: ReadonlySet<string> = new Set([
+    'process', 'decision', 'start-end', 'database', 'note', 'subprocess', 'data',
+    'document', 'actor', 'manual-operation', 'sticky', 'callout', 'lifeline', 'table',
+]);
+
 function collectSvgExportLosses(doc: DiagramDocument, pageId: string): DiagramFormatDiagnostic[] {
     const losses: DiagramFormatDiagnostic[] = [];
     for (const p of doc.Pages ?? []) {
@@ -246,20 +253,62 @@ function collectSvgExportLosses(doc: DiagramDocument, pageId: string): DiagramFo
             losses.push({ Code: 'SVG_PAGE_OMITTED', Message: `Page '${p.Name}' was omitted because standalone SVG exports a single page.`, PageID: p.ID });
         }
     }
+    const visibleLayers = new DiagramIdSet();
     for (const l of doc.Layers ?? []) {
-        if (DiagramIdsEqual(l.PageID, pageId) && !l.Visible) {
+        if (!DiagramIdsEqual(l.PageID, pageId)) continue;
+        if (!l.Visible) {
             losses.push({ Code: 'SVG_HIDDEN_LAYER_OMITTED', Message: `Hidden layer '${l.Name}' was omitted from standalone SVG export.`, PageID: pageId, ElementID: l.ID });
+        } else {
+            visibleLayers.Add(l.ID);
+        }
+    }
+    if (doc.SemanticModel) {
+        losses.push({ Code: 'SVG_SEMANTIC_MODEL_FLATTENED', Message: `Semantic model '${doc.SemanticModel.Kind}' was exported as static vector SVG artwork.`, PageID: pageId });
+    }
+    for (const g of doc.Groups) {
+        if (!DiagramIdsEqual(g.PageID, pageId) || !visibleLayers.Has(g.LayerID)) continue;
+        CollectUnemittedGroupFieldLosses(g, pageId, 'SVG', losses, { IncludeAccentColor: true });
+        if (g.ParentGroupID) {
+            losses.push({ Code: 'SVG_GROUP_MEMBERSHIP_LOST', Message: `Nested group membership ('${g.ID}' -> '${g.ParentGroupID}') cannot be preserved in standalone SVG export.`, PageID: pageId, ElementID: g.ID });
         }
     }
     for (const n of doc.Nodes) {
-        if (DiagramIdsEqual(n.PageID, pageId) && n.Card) {
+        if (!DiagramIdsEqual(n.PageID, pageId) || !visibleLayers.Has(n.LayerID)) continue;
+        if (n.Card) {
             losses.push({ Code: 'SVG_CARD_FLATTENED', Message: `Data card on node '${n.ID}' was exported as static vector artwork.`, PageID: pageId, ElementID: n.ID });
+        } else if (!SVG_ROUNDTRIP_NODE_KINDS.has(n.Kind)) {
+            losses.push({ Code: 'SVG_NODE_KIND_LOST', Message: `Node '${n.ID}' kind '${n.Kind}' cannot be preserved in standalone SVG round trip and imports as 'process'.`, PageID: pageId, ElementID: n.ID });
+        }
+        if (n.GroupID) {
+            losses.push({ Code: 'SVG_GROUP_MEMBERSHIP_LOST', Message: `Group membership ('${n.ID}' -> '${n.GroupID}') cannot be preserved in standalone SVG export.`, PageID: pageId, ElementID: n.ID });
+        }
+        if (n.Ports.length > 0) {
+            losses.push({ Code: 'SVG_PORT_ATTACHMENT_LOST', Message: `Ports on node '${n.ID}' cannot be represented in standalone SVG export.`, PageID: pageId, ElementID: n.ID });
+        }
+        CollectUnemittedNodeFieldLosses(n, pageId, 'SVG', losses, { IncludeTargetPage: true, ExcludeSubtitle: true });
+    }
+    for (const e of doc.Edges) {
+        if (!DiagramIdsEqual(e.PageID, pageId) || !visibleLayers.Has(e.LayerID)) continue;
+        CollectUnemittedEdgeFieldLosses(e, pageId, 'SVG', losses);
+        if (e.SourcePortID || e.TargetPortID || (e.SourceSide && e.SourceSide !== 'auto') || (e.TargetSide && e.TargetSide !== 'auto')) {
+            losses.push({ Code: 'SVG_PORT_ATTACHMENT_LOST', Message: `Port or side attachment on edge '${e.ID}' cannot be preserved in standalone SVG export.`, PageID: pageId, ElementID: e.ID });
+        }
+        if (e.SourceCardinality && e.StartMarker && e.StartMarker !== 'none' && e.StartMarker !== 'arrow' && e.StartMarker !== e.SourceCardinality) {
+            losses.push({ Code: 'SVG_EDGE_MARKER_LOST', Message: `Source cardinality '${e.SourceCardinality}' on edge '${e.ID}' conflicts with StartMarker '${e.StartMarker}' in standalone SVG export.`, PageID: pageId, ElementID: e.ID });
+        }
+        if (e.TargetCardinality && e.EndMarker && e.EndMarker !== 'none' && e.EndMarker !== 'arrow' && e.EndMarker !== e.TargetCardinality) {
+            losses.push({ Code: 'SVG_EDGE_MARKER_LOST', Message: `Target cardinality '${e.TargetCardinality}' on edge '${e.ID}' conflicts with EndMarker '${e.EndMarker}' in standalone SVG export.`, PageID: pageId, ElementID: e.ID });
         }
     }
     for (const a of doc.Annotations ?? []) {
-        if (DiagramIdsEqual(a.PageID, pageId) && a.Card) {
+        if (!DiagramIdsEqual(a.PageID, pageId) || !visibleLayers.Has(a.LayerID)) continue;
+        if (a.Card) {
             losses.push({ Code: 'SVG_CARD_FLATTENED', Message: `Data card on annotation '${a.ID}' was exported as static vector artwork.`, PageID: pageId, ElementID: a.ID });
         }
+        if (a.Anchor) {
+            losses.push({ Code: 'SVG_ANNOTATION_ANCHOR_LOST', Message: `Annotation anchor on '${a.ID}' cannot be preserved in standalone SVG export.`, PageID: pageId, ElementID: a.ID });
+        }
+        CollectUnemittedAnnotationFieldLosses(a, pageId, 'SVG', losses);
     }
     return losses;
 }

@@ -1,6 +1,6 @@
 import { deflateRawSync, inflateRawSync } from 'node:zlib';
 import { describe, expect, it } from 'vitest';
-import { DIAGRAM_SCHEMA_VERSION, type DiagramCardinality, type DiagramDocument, type DiagramMarkerKind } from '../types.js';
+import { DIAGRAM_SCHEMA_VERSION, type DiagramCardinality, type DiagramDocument, type DiagramMarkerKind, type DiagramShapeKind } from '../types.js';
 import {
     DecodeDiagramBase64Strict,
     DecodeDiagramUtf8,
@@ -591,5 +591,93 @@ describe('PR1-S11: OPC .vsdx writer and independent glue verification', () => {
         expect(Math.abs(reLane.Size.Width - 900)).toBeLessThan(1);
         expect(Math.abs(reLane.Size.Height - 300)).toBeLessThan(1);
         expect(laneRe.Document.Groups.find((g) => g.Label === 'ICF Hold Phase')?.Kind).toBe('group');
+    });
+
+    it('Cycle 6 F-3: reports annotation-to-shape and custom-node losses under Strict and passes table-driven kind check', () => {
+        const archive = createLocalZipPort();
+
+        // Annotations (sticky, callout, label) report VSDX_ANNOTATION_CONVERTED_TO_SHAPE and fail Strict:true
+        for (const annKind of ['sticky', 'callout', 'label'] as const) {
+            const annDoc: DiagramDocument = {
+                SchemaVersion: DIAGRAM_SCHEMA_VERSION,
+                ID: `icf-vsdx-ann-${annKind}`,
+                Pages: [{ ID: 'p1', Name: 'P1', Order: 0 }],
+                Layers: [{ ID: 'l1', PageID: 'p1', Name: 'L1', Order: 0, Visible: true, Locked: false }],
+                Groups: [],
+                Nodes: [],
+                Edges: [],
+                Annotations: [{ ID: 'a1', PageID: 'p1', LayerID: 'l1', Kind: annKind, Text: 'Claire Note', Position: { X: 40, Y: 40 }, Size: { Width: 140, Height: 60 } }],
+            };
+            const out = ExportVsdxDiagram(annDoc, { Format: 'vsdx', Archive: archive });
+            expect(out.Losses.some((l) => l.Code === 'VSDX_ANNOTATION_CONVERTED_TO_SHAPE' && l.ElementID === 'a1')).toBe(true);
+            expect(() => ExportVsdxDiagram(annDoc, { Format: 'vsdx', Archive: archive, Strict: true })).toThrow(/STRICT_EXPORT_LOSS/);
+        }
+
+        // Table-driven check over all 19 DiagramShapeKinds: either round-trips Kind cleanly or reports a loss
+        const allKinds: readonly DiagramShapeKind[] = [
+            'process', 'decision', 'start-end', 'database', 'note', 'swimlane', 'group',
+            'subprocess', 'data', 'document', 'actor', 'manual-operation', 'sticky',
+            'callout', 'page-reference', 'lifeline', 'table', 'card', 'custom',
+        ];
+        for (const kind of allKinds) {
+            const doc: DiagramDocument = {
+                SchemaVersion: DIAGRAM_SCHEMA_VERSION,
+                ID: `icf-vsdx-kind-${kind}`,
+                Pages: kind === 'page-reference'
+                    ? [{ ID: 'p1', Name: 'P1', Order: 0, Size: { Width: 800, Height: 600 } }, { ID: 'p2', Name: 'P2', Order: 1, Size: { Width: 800, Height: 600 } }]
+                    : [{ ID: 'p1', Name: 'P1', Order: 0, Size: { Width: 800, Height: 600 } }],
+                Layers: kind === 'page-reference'
+                    ? [{ ID: 'l1', PageID: 'p1', Name: 'L1', Order: 0, Visible: true, Locked: false }, { ID: 'l2', PageID: 'p2', Name: 'L2', Order: 0, Visible: true, Locked: false }]
+                    : [{ ID: 'l1', PageID: 'p1', Name: 'L1', Order: 0, Visible: true, Locked: false }],
+                Groups: [],
+                Nodes: [{ ID: 'n1', PageID: 'p1', LayerID: 'l1', Kind: kind, ...(kind === 'page-reference' ? { TargetPageID: 'p2' } : {}), ...(kind === 'card' ? { Card: { Kind: 'EntityView' as const, ViewID: 'v1', EntityName: 'ICF Renewals', Display: 'kpi' as const } } : {}), Label: `ICF ${kind}`, Position: { X: 40, Y: 40 }, Size: { Width: 150, Height: 70 }, Ports: [] }],
+                Edges: [],
+            };
+            const out = ExportVsdxDiagram(doc, { Format: 'vsdx', Archive: archive });
+            if (out.Losses.length === 0) {
+                const strictOut = ExportVsdxDiagram(doc, { Format: 'vsdx', Archive: archive, Strict: true });
+                const re = ImportVsdxDiagram(strictOut.Bytes, { Archive: archive });
+                expect(re.Document.Nodes[0]?.Kind).toBe(kind);
+            } else {
+                expect(() => ExportVsdxDiagram(doc, { Format: 'vsdx', Archive: archive, Strict: true })).toThrow(/STRICT_EXPORT_LOSS/);
+            }
+        }
+    });
+
+    it('Cycle 6 F-6: enforces XmlMaxEvents during VSDX export so oversized pages fail at export rather than on re-import', () => {
+        const archive = createLocalZipPort();
+        const makeBatchDoc = (count: number, kind: 'process' | 'start-end'): DiagramDocument => ({
+            SchemaVersion: DIAGRAM_SCHEMA_VERSION,
+            ID: `icf-vsdx-limit-${kind}-${count}`,
+            Title: 'ICF Batch Limit',
+            Pages: [{ ID: 'p1', Name: 'P1', Order: 0 }],
+            Layers: [{ ID: 'l1', PageID: 'p1', Name: 'L1', Order: 0, Visible: true, Locked: false }],
+            Groups: [],
+            Nodes: Array.from({ length: count }, (_, i) => ({
+                ID: `n${i}`, PageID: 'p1', LayerID: 'l1', Kind: kind, Label: `S${i}`,
+                Position: { X: (i % 50) * 140, Y: Math.floor(i / 50) * 80 }, Size: { Width: 100, Height: 50 }, Ports: [],
+            })),
+            Edges: [],
+        });
+
+        // Default limit repro: 3,500 process nodes and 2,200 start-end nodes fail with XML_EVENT_LIMIT_EXCEEDED at export
+        let procErr: unknown;
+        try { ExportVsdxDiagram(makeBatchDoc(3_500, 'process'), { Format: 'vsdx', Archive: archive, Strict: true }); } catch (e) { procErr = e; }
+        expect((procErr as { name?: string }).name).toBe('DiagramFormatError');
+        expect((procErr as { Code?: string }).Code).toBe('XML_EVENT_LIMIT_EXCEEDED');
+        expect((procErr as { Format?: string }).Format).toBe('vsdx');
+
+        let pillErr: unknown;
+        try { ExportVsdxDiagram(makeBatchDoc(2_200, 'start-end'), { Format: 'vsdx', Archive: archive, Strict: true }); } catch (e) { pillErr = e; }
+        expect((pillErr as { name?: string }).name).toBe('DiagramFormatError');
+        expect((pillErr as { Code?: string }).Code).toBe('XML_EVENT_LIMIT_EXCEEDED');
+        expect((pillErr as { Format?: string }).Format).toBe('vsdx');
+
+        // Tight boundary with custom XmlMaxEvents: small doc under budget exports & re-imports cleanly; slightly larger doc fails at export
+        const smallLimits = { XmlMaxEvents: 600 };
+        const under = ExportVsdxDiagram(makeBatchDoc(8, 'process'), { Format: 'vsdx', Archive: archive, Limits: smallLimits, Strict: true });
+        const reUnder = ImportVsdxDiagram(under.Bytes, { Archive: archive, Limits: smallLimits });
+        expect(reUnder.Document.Nodes).toHaveLength(8);
+        expect(() => ExportVsdxDiagram(makeBatchDoc(14, 'process'), { Format: 'vsdx', Archive: archive, Limits: smallLimits, Strict: true })).toThrow(/XML_EVENT_LIMIT_EXCEEDED/);
     });
 });

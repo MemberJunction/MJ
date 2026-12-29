@@ -6,7 +6,7 @@ import type { DiagramCardinality, DiagramEdgeLineStyle, DiagramEdgeRouting, Diag
 import { RoundFormatPx, SanitizeImportedColor } from './contract.js';
 
 export interface MxCellStyle {
-    BaseShape?: string; Shape?: string; Rounded: boolean; Dashed: boolean; Dotted: boolean; Curved: boolean; Html: boolean;
+    BaseShape?: string; Shape?: string; Rounded: boolean; ExplicitRounded?: boolean; Dashed: boolean; Dotted: boolean; Curved: boolean; Html: boolean;
     FillColor?: string; StrokeColor?: string; StrokeWidth?: number; StartArrow?: string; EndArrow?: string;
     StartFill?: boolean; EndFill?: boolean; EdgeStyle?: string;
     ExitX?: number; ExitY?: number; EntryX?: number; EntryY?: number; Swimlane: boolean; Group: boolean; TextOnly: boolean; EdgeLabel: boolean;
@@ -40,7 +40,7 @@ export function ParseMxStyle(raw: string | undefined): MxCellStyle {
         const num = () => { const n = Number(v); return Number.isFinite(n) ? n : undefined; };
         const flag = () => v === '1' || v === 'true';
         if (k === 'shape') { r.Shape = v.toLowerCase(); if (r.Shape === 'swimlane') r.Swimlane = true; }
-        else if (k === 'rounded') r.Rounded = flag();
+        else if (k === 'rounded') { r.Rounded = flag(); r.ExplicitRounded = r.Rounded; }
         else if (k === 'dashed') r.Dashed = flag();
         else if (k === 'dashPattern' && /^1\s+[1-4]$|^2\s+[2-4]$/.test(v)) r.Dotted = true;
         else if (k === 'curved') r.Curved = flag();
@@ -88,7 +88,8 @@ export function MapMxStyleToShapeKind(style: MxCellStyle): { Kind: DiagramShapeK
     if (t === 'document' || t === 'mxgraph.flowchart.document') return { Kind: 'document', Unsupported: false };
     if (t === 'umlactor' || t === 'actor') return { Kind: 'actor', Unsupported: false };
     if (t === 'trapezoid' || t === 'manual-operation' || t === 'mxgraph.flowchart.manual_operation') return { Kind: 'manual-operation', Unsupported: false };
-    if (t === 'note') return { Kind: 'note', Unsupported: false };
+    if (t === 'sticky' || t === 'stickynote') return { Kind: 'sticky', Unsupported: false };
+    if (t === 'note') return { Kind: style.ExplicitRounded === false ? 'sticky' : 'note', Unsupported: false };
     if (t === 'callout') return { Kind: 'callout', Unsupported: false };
     if (t === 'umllifeline' || t === 'lifeline') return { Kind: 'lifeline', Unsupported: false };
     if (t === 'table' || t === 'partialrectangle') return { Kind: 'table', Unsupported: false };
@@ -156,16 +157,41 @@ export function MapMarkerToMxArrow(marker: DiagramMarkerKind | undefined, cardin
 }
 
 export function MapMxEdgeRouting(style: MxCellStyle): { Routing: DiagramEdgeRouting; LineStyle: DiagramEdgeLineStyle } {
-    const Routing: DiagramEdgeRouting = style.Curved ? 'curved' : style.EdgeStyle === 'none' || style.EdgeStyle === 'straight' ? 'straight' : 'orthogonal';
+    const es = style.EdgeStyle?.trim().toLowerCase();
+    const Routing: DiagramEdgeRouting = style.Curved
+        ? 'curved'
+        : !es || es === 'none' || es === 'straight'
+            ? 'straight'
+            : 'orthogonal';
     return { Routing, LineStyle: style.Dotted ? 'dotted' : style.Dashed ? 'dashed' : 'solid' };
+}
+
+export interface ResolvedMxEndpoint {
+    Side?: DiagramSide;
+    OffsetRatio?: number;
+    OffPerimeter?: boolean;
+    Interior?: boolean;
+}
+
+const MX_INTERIOR_MARGIN = 0.45; // Perimeter margin threshold distinguishing interior ratios from edge sides
+const MX_PERIMETER_SNAP_TOLERANCE = 0.05; // Distance tolerance within which a coordinate is considered on a shape perimeter
+
+/** Resolves mxGraph exitX/exitY or entryX/entryY into side and exact perimeter offset ratio. */
+export function ResolveMxEndpointAttachment(x: number | undefined, y: number | undefined): ResolvedMxEndpoint {
+    if (x === undefined && y === undefined) return {};
+    const cx = Math.max(0, Math.min(1, x ?? 0.5)), cy = Math.max(0, Math.min(1, y ?? 0.5));
+    const dLeft = cx, dRight = 1 - cx, dTop = cy, dBottom = 1 - cy;
+    const m = Math.min(dLeft, dRight, dTop, dBottom);
+    if (m >= MX_INTERIOR_MARGIN) return { Interior: true };
+    if (m === dLeft) return { Side: 'left', OffsetRatio: RoundFormatPx(cy), ...(dLeft > MX_PERIMETER_SNAP_TOLERANCE ? { OffPerimeter: true } : {}) };
+    if (m === dRight) return { Side: 'right', OffsetRatio: RoundFormatPx(cy), ...(dRight > MX_PERIMETER_SNAP_TOLERANCE ? { OffPerimeter: true } : {}) };
+    if (m === dTop) return { Side: 'top', OffsetRatio: RoundFormatPx(cx), ...(dTop > MX_PERIMETER_SNAP_TOLERANCE ? { OffPerimeter: true } : {}) };
+    return { Side: 'bottom', OffsetRatio: RoundFormatPx(cx), ...(dBottom > MX_PERIMETER_SNAP_TOLERANCE ? { OffPerimeter: true } : {}) };
 }
 
 export function InferMxSideFromRatios(x: number | undefined, y: number | undefined): DiagramSide | undefined {
     if (x === undefined || y === undefined) return undefined;
-    const cx = Math.max(0, Math.min(1, x)), cy = Math.max(0, Math.min(1, y));
-    const m = Math.min(cx, 1 - cx, cy, 1 - cy);
-    if (m >= 0.45) return undefined;
-    return m === cx ? 'left' : m === 1 - cx ? 'right' : m === cy ? 'top' : 'bottom';
+    return ResolveMxEndpointAttachment(x, y).Side;
 }
 
 export function SideToMxRatios(side: DiagramSide | undefined): { X: number; Y: number } | undefined {

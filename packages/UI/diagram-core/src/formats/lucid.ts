@@ -19,14 +19,16 @@ import {
 } from './contract.js';
 import { DEFAULT_DIAGRAM_FORMAT_LIMITS, ResolveDiagramFormatLimits, type DiagramFormatLimits } from './limits.js';
 import {
-    AssertNoExternalAssetUrl, ExtractStandardStyleColor, InferStandardEndpointSide,
+    AssertNoExternalAssetUrl, ExtractStandardStyleColor, IsStandardMarkerLossy,
     MapKindToStandardShapeType, MapMarkerToStandardEndpoint, MapRoutingToStandardLineType,
     MapStandardEndpointStyle, MapStandardLineRouting, MapStandardShapeTypeToKind,
-    MapStandardStrokeStyle, PortOrSideToStandardPosition,
+    MapStandardStrokeStyle, PortOrSideToStandardPosition, ResolveStandardEndpointAttachment,
+    type ResolvedStandardEndpoint,
 } from './standard-shapes.js';
 
 const IMAGE_EXT_RE = /\.(?:png|jpe?g|gif|webp|svg)$/i;
 const MEMBERSHIP_BUDGET_MULTIPLIER = 2; // Cap total group/layer membership entries at 2x MaxImportedElements to prevent membership flooding
+const SI_CENTER_OFFSET_EPSILON = 0.001; // Tolerance treating near-0.5 perimeter offsets as centered side attachments
 type PlainRecord = Record<string, unknown>;
 function asRecord(val: unknown): PlainRecord | undefined {
     return typeof val === 'object' && val !== null && !Array.isArray(val) ? (val as PlainRecord) : undefined;
@@ -120,6 +122,7 @@ function importStandardPage(
         }
     };
     const itemLayerMap = new Map<string, string>();
+    const rawItemsByLayerId = new DiagramIdMap<string[]>();
     const pageLayers: DiagramLayer[] = [];
     for (const rawLayer of Array.isArray(pageObj.layers) ? pageObj.layers : []) {
         AssertFormatNotAborted(signal, 'lucid');
@@ -134,18 +137,36 @@ function importStandardPage(
             ID: layerId, PageID: pageId, Name: layerTitle, Order: order, Visible: lObj.visible !== false, Locked: lObj.locked === true,
         });
         const layerItems = Array.isArray(lObj.items) ? lObj.items : Array.isArray(lObj.itemIds) ? lObj.itemIds : [];
+        const recordedIds: string[] = [];
         for (const itemId of layerItems) {
             bumpMembership();
-            if (typeof itemId === 'string' && itemId.trim()) itemLayerMap.set(itemId.trim(), layerId);
+            if (typeof itemId === 'string' && itemId.trim()) {
+                const trimmed = itemId.trim();
+                itemLayerMap.set(trimmed, layerId);
+                recordedIds.push(trimmed);
+            }
         }
+        rawItemsByLayerId.Set(layerId, recordedIds);
     }
     if (pageLayers.length === 0) pageLayers.push({ ID: idAlloc.Allocate(`${pageId}-layer-1`, `${pageId}-layer-1`), PageID: pageId, Name: 'Layer 1', Order: 0, Visible: true, Locked: false });
     pageLayers.sort((a, b) => a.Order - b.Order);
-    for (const layer of pageLayers) layersOut.push(layer);
+    const layerRankById = new DiagramIdMap<number>();
+    const layerItemOrder = new Map<string, number>();
+    for (let li = 0; li < pageLayers.length; li++) {
+        const layer = pageLayers[li]!;
+        layersOut.push(layer);
+        layerRankById.Set(layer.ID, li);
+        const items = rawItemsByLayerId.Get(layer.ID) ?? [];
+        for (let pos = 0; pos < items.length; pos++) {
+            const key = `${layer.ID}\0${items[pos]!}`;
+            if (!layerItemOrder.has(key)) layerItemOrder.set(key, pos);
+        }
+    }
     const defaultLayerId = pageLayers[0]!.ID;
 
-    const pageNodes: DiagramNode[] = [];
+    const pageNodes: Array<{ Node: DiagramNode; RawId: string; Index: number }> = [];
     const nodeByRawId = new Map<string, DiagramNode>(), shapeLayerByRawId = new Map<string, string>();
+    const expandedPorts = { Count: 0 };
     for (const [i, rawShape] of (Array.isArray(pageObj.shapes) ? pageObj.shapes : []).entries()) {
         AssertFormatNotAborted(signal, 'lucid');
         const sObj = asRecord(rawShape);
@@ -184,7 +205,7 @@ function importStandardPage(
             Position: { X: box.X, Y: box.Y }, Size: { Width: box.Width, Height: box.Height }, Ports: [],
             ...(targetPageId ? { TargetPageID: targetPageId } : {}), ...(accent ? { AccentColor: accent } : {}),
         };
-        pageNodes.push(node);
+        pageNodes.push({ Node: node, RawId: rawId, Index: pageNodes.length });
         nodesOut.push(node);
         nodeByRawId.set(rawId, node);
     }
@@ -298,16 +319,10 @@ function importStandardPage(
         }
     }
     for (let gIdx = 0; gIdx < groupRecords.length; gIdx++) {
-        const rec = groupRecords[gIdx]!;
-        rec.Group.ZIndex = gIdx;
-        groupsOut.push(rec.Group);
+        groupsOut.push(groupRecords[gIdx]!.Group);
     }
-    const shapeZBase = groupRecords.length;
-    for (let nIdx = 0; nIdx < pageNodes.length; nIdx++) {
-        pageNodes[nIdx]!.ZIndex = shapeZBase + nIdx;
-    }
-    let nextEdgeZ = shapeZBase + pageNodes.length;
 
+    const pageEdges: Array<{ Edge: DiagramEdge; RawId: string; Index: number }> = [];
     for (const [i, rawLine] of (Array.isArray(pageObj.lines) ? pageObj.lines : []).entries()) {
         AssertFormatNotAborted(signal, 'lucid');
         const lObj = asRecord(rawLine);
@@ -336,17 +351,21 @@ function importStandardPage(
         const color = (typeof strokeObj?.color === 'string' ? SanitizeImportedColor(strokeObj.color) : undefined)
             ?? ExtractStandardStyleColor(styleObj, 'stroke');
         const strokeWidth = typeof strokeObj?.width === 'number' && Number.isFinite(strokeObj.width) && strokeObj.width > 0 ? strokeObj.width : undefined;
-        const sourceSide = InferStandardEndpointSide(asRecord(ep1?.position)), targetSide = InferStandardEndpointSide(asRecord(ep2?.position));
+        const srcAttach = applyStandardEndpointToNode(src, ResolveStandardEndpointAttachment(asRecord(ep1?.position)), edgeId, 'source', pageId, limits, expandedPorts, idAlloc, warnings);
+        const tgtAttach = applyStandardEndpointToNode(tgt, ResolveStandardEndpointAttachment(asRecord(ep2?.position)), edgeId, 'target', pageId, limits, expandedPorts, idAlloc, warnings);
         const ep1Style = MapStandardEndpointStyle(typeof ep1?.style === 'string' ? ep1.style : undefined, 'none');
         const ep2Style = MapStandardEndpointStyle(typeof ep2?.style === 'string' ? ep2.style : undefined, 'arrow');
         if (ep1Style.Unsupported) losses.push({ Code: 'LUCID_UNSUPPORTED_ENDPOINT_STYLE', Message: `Unsupported endpoint1 style '${String(ep1?.style)}' on line '${rawId}' fell back to 'arrow'.`, PageID: pageId, ElementID: edgeId });
         if (ep2Style.Unsupported) losses.push({ Code: 'LUCID_UNSUPPORTED_ENDPOINT_STYLE', Message: `Unsupported endpoint2 style '${String(ep2?.style)}' on line '${rawId}' fell back to 'arrow'.`, PageID: pageId, ElementID: edgeId });
         const label = extractLineLabel(lObj);
         const waypoints = extractLineWaypoints(lObj.elbowControlPoints ?? lObj.joints ?? lObj.waypoints);
-        edgesOut.push({
+        const edge: DiagramEdge = {
             ID: edgeId, PageID: pageId, LayerID: itemLayerMap.get(rawId) ?? src.LayerID ?? shapeLayerByRawId.get(srcRaw) ?? defaultLayerId,
-            ZIndex: nextEdgeZ++,
-            SourceNodeID: src.ID, TargetNodeID: tgt.ID, ...(sourceSide ? { SourceSide: sourceSide } : {}), ...(targetSide ? { TargetSide: targetSide } : {}),
+            SourceNodeID: src.ID, TargetNodeID: tgt.ID,
+            ...(srcAttach.PortID ? { SourcePortID: srcAttach.PortID } : {}),
+            ...(srcAttach.Side ? { SourceSide: srcAttach.Side } : {}),
+            ...(tgtAttach.PortID ? { TargetPortID: tgtAttach.PortID } : {}),
+            ...(tgtAttach.Side ? { TargetSide: tgtAttach.Side } : {}),
             ...(label ? { Label: label } : {}), Routing: MapStandardLineRouting(typeof lObj.lineType === 'string' ? lObj.lineType : undefined),
             LineStyle: MapStandardStrokeStyle(typeof strokeObj?.style === 'string' ? strokeObj.style : undefined),
             ...(color ? { Color: color } : {}), ...(strokeWidth ? { StrokeWidth: strokeWidth } : {}),
@@ -354,8 +373,108 @@ function importStandardPage(
             ...(ep1Style.Cardinality ? { SourceCardinality: ep1Style.Cardinality } : {}),
             ...(ep2Style.Cardinality ? { TargetCardinality: ep2Style.Cardinality } : {}),
             ...(waypoints.length > 0 ? { Waypoints: waypoints } : {}),
+        };
+        pageEdges.push({ Edge: edge, RawId: rawId, Index: pageEdges.length });
+        edgesOut.push(edge);
+    }
+
+    assignStandardPageZOrder(groupRecords, pageNodes, pageEdges, layerRankById, layerItemOrder);
+}
+
+function assignStandardPageZOrder(
+    groupRecords: ReadonlyArray<{ RawId: string; Group: DiagramGroup }>,
+    pageNodes: ReadonlyArray<{ Node: DiagramNode; RawId: string; Index: number }>,
+    pageEdges: ReadonlyArray<{ Edge: DiagramEdge; RawId: string; Index: number }>,
+    layerRankById: DiagramIdMap<number>,
+    layerItemOrder: ReadonlyMap<string, number>,
+): void {
+    interface ZSortable {
+        Item: { LayerID?: string; ZIndex?: number };
+        LayerRank: number;
+        Bucket: number;
+        OrderInBucket: number;
+    }
+    const items: ZSortable[] = [];
+    for (let i = 0; i < groupRecords.length; i++) {
+        const rec = groupRecords[i]!;
+        const explicit = layerItemOrder.get(`${rec.Group.LayerID}\0${rec.RawId}`);
+        items.push({
+            Item: rec.Group,
+            LayerRank: layerRankById.Get(rec.Group.LayerID) ?? 0,
+            Bucket: explicit !== undefined ? 1 : 0,
+            OrderInBucket: explicit !== undefined ? explicit : i,
         });
     }
+    for (const entry of pageNodes) {
+        const explicit = layerItemOrder.get(`${entry.Node.LayerID}\0${entry.RawId}`);
+        items.push({
+            Item: entry.Node,
+            LayerRank: layerRankById.Get(entry.Node.LayerID) ?? 0,
+            Bucket: explicit !== undefined ? 1 : 2,
+            OrderInBucket: explicit !== undefined ? explicit : entry.Index,
+        });
+    }
+    for (const entry of pageEdges) {
+        const explicit = layerItemOrder.get(`${entry.Edge.LayerID}\0${entry.RawId}`);
+        items.push({
+            Item: entry.Edge,
+            LayerRank: layerRankById.Get(entry.Edge.LayerID) ?? 0,
+            Bucket: explicit !== undefined ? 1 : 3,
+            OrderInBucket: explicit !== undefined ? explicit : entry.Index,
+        });
+    }
+    items.sort((a, b) => a.LayerRank - b.LayerRank || a.Bucket - b.Bucket || a.OrderInBucket - b.OrderInBucket);
+    for (let z = 0; z < items.length; z++) {
+        items[z]!.Item.ZIndex = z;
+    }
+}
+
+function applyStandardEndpointToNode(
+    node: DiagramNode,
+    att: ResolvedStandardEndpoint,
+    edgeId: string,
+    which: 'source' | 'target',
+    pageId: string,
+    limits: Readonly<DiagramFormatLimits>,
+    expandedPorts: { Count: number },
+    idAlloc: FormatIdAllocator,
+    warnings: DiagramFormatDiagnostic[],
+): { Side?: DiagramNode['Ports'][number]['Side']; PortID?: string } {
+    if (att.Interior) {
+        warnings.push({
+            Code: 'LUCID_ENDPOINT_OFFSET_APPROXIMATED',
+            Message: `Interior ${which} attachment coordinates on Standard Import line '${edgeId}' cannot be mapped to a perimeter side.`,
+            PageID: pageId,
+            ElementID: edgeId,
+        });
+        return {};
+    }
+    if (att.OffPerimeter) {
+        warnings.push({
+            Code: 'LUCID_ENDPOINT_OFFSET_APPROXIMATED',
+            Message: `Off-perimeter ${which} attachment coordinates on Standard Import line '${edgeId}' were snapped to the nearest shape edge.`,
+            PageID: pageId,
+            ElementID: edgeId,
+        });
+    }
+    if (!att.Side) return {};
+    if (att.OffsetRatio !== undefined && Math.abs(att.OffsetRatio - 0.5) > SI_CENTER_OFFSET_EPSILON) {
+        const existing = node.Ports.find((p) => p.Side === att.Side && Math.abs((p.OffsetRatio ?? 0.5) - att.OffsetRatio!) <= SI_CENTER_OFFSET_EPSILON);
+        if (existing) return { Side: att.Side, PortID: existing.ID };
+        if (node.Ports.length < limits.MaxConnectionPointsPerShape && expandedPorts.Count < limits.MaxExpandedPorts) {
+            const portId = idAlloc.Allocate(`${node.ID}-port-${att.Side}`, `${node.ID}-port`);
+            node.Ports.push({ ID: portId, Direction: 'both', Side: att.Side, OffsetRatio: att.OffsetRatio });
+            expandedPorts.Count++;
+            return { Side: att.Side, PortID: portId };
+        }
+        warnings.push({
+            Code: 'LUCID_ENDPOINT_OFFSET_APPROXIMATED',
+            Message: `Off-center ${which} offset (${att.OffsetRatio}) on Standard Import line '${edgeId}' exceeded port budget and fell back to side '${att.Side}'.`,
+            PageID: pageId,
+            ElementID: edgeId,
+        });
+    }
+    return { Side: att.Side };
 }
 
 function resolveStandardGroupHierarchyLayers(
@@ -531,6 +650,17 @@ export function ExportLucidDiagram(doc: DiagramDocument, options: DiagramExportO
         const layerItems = new DiagramIdMap<string[]>();
         for (const l of pageLayers) layerItems.Set(l.ID, []);
 
+        const allPaintEntries: Array<{ item: { ID: string; LayerID?: string; ZIndex?: number }; rank: number }> = [
+            ...pageGroups.map((g) => ({ item: g, rank: 0 })),
+            ...pageEdges.map((e) => ({ item: e, rank: 1 })),
+            ...pageNodes.map((n) => ({ item: n, rank: 2 })),
+            ...pageNotes.map((a) => ({ item: a, rank: 3 })),
+        ];
+        allPaintEntries.sort(paintCompare);
+        for (const entry of allPaintEntries) {
+            layerItems.Get(entry.item.LayerID)?.push(entry.item.ID);
+        }
+
         const orderedShapeEntries: Array<
             | { Kind: 'node'; item: DiagramNode; rank: number }
             | { Kind: 'note'; item: DiagramAnnotation; rank: number }
@@ -543,9 +673,12 @@ export function ExportLucidDiagram(doc: DiagramDocument, options: DiagramExportO
         const shapes = orderedShapeEntries.map((entry) => {
             if (entry.Kind === 'node') {
                 const n = entry.item;
-                if (n.Card) losses.push({ Code: 'LUCID_CARD_FLATTENED', Message: `Data card on node '${n.ID}' exported as standard shape.`, PageID: page.ID, ElementID: n.ID });
+                if (n.Card) {
+                    losses.push({ Code: 'LUCID_CARD_FLATTENED', Message: `Data card on node '${n.ID}' exported as standard shape.`, PageID: page.ID, ElementID: n.ID });
+                } else if (n.Kind === 'custom' || n.Kind === 'card' || (n.Kind === 'page-reference' && !n.TargetPageID)) {
+                    losses.push({ Code: 'LUCID_NODE_KIND_LOST', Message: `Node '${n.ID}' kind '${n.Kind}' cannot be preserved in Standard Import export and imports as 'process'.`, PageID: page.ID, ElementID: n.ID });
+                }
                 CollectUnemittedNodeFieldLosses(n, page.ID, 'LUCID', losses);
-                layerItems.Get(n.LayerID)?.push(n.ID);
                 return {
                     id: n.ID, type: MapKindToStandardShapeType(n.Kind),
                     ...(n.TargetPageID ? { targetPageId: n.TargetPageID } : {}),
@@ -555,10 +688,15 @@ export function ExportLucidDiagram(doc: DiagramDocument, options: DiagramExportO
                 };
             }
             const a = entry.item;
+            losses.push({
+                Code: 'LUCID_ANNOTATION_CONVERTED_TO_SHAPE',
+                Message: `Annotation '${a.ID}' (kind '${a.Kind}') was exported as a Standard Import shape and will re-import as a node.`,
+                PageID: page.ID,
+                ElementID: a.ID,
+            });
             if (a.Card) losses.push({ Code: 'LUCID_CARD_FLATTENED', Message: `Data card on annotation '${a.ID}' exported as standard shape.`, PageID: page.ID, ElementID: a.ID });
             if (a.Anchor) losses.push({ Code: 'LUCID_ANNOTATION_ANCHOR_FLATTENED', Message: `Annotation anchor on '${a.ID}' cannot be represented in Standard Import.`, PageID: page.ID, ElementID: a.ID });
             CollectUnemittedAnnotationFieldLosses(a, page.ID, 'LUCID', losses);
-            layerItems.Get(a.LayerID)?.push(a.ID);
             return {
                 id: a.ID, type: a.Kind === 'callout' ? 'callout' : a.Kind === 'label' ? 'text' : 'stickyNote',
                 boundingBox: { x: RoundFormatPx(a.Position.X), y: RoundFormatPx(a.Position.Y), w: RoundFormatPx(a.Size.Width), h: RoundFormatPx(a.Size.Height) },
@@ -568,7 +706,6 @@ export function ExportLucidDiagram(doc: DiagramDocument, options: DiagramExportO
         });
         const groups = pageGroups.map((g) => {
             CollectUnemittedGroupFieldLosses(g, page.ID, 'LUCID', losses, { IncludeAccentColor: true });
-            layerItems.Get(g.LayerID)?.push(g.ID);
             const items = [
                 ...pageNodes.filter((n) => n.GroupID && DiagramIdsEqual(n.GroupID, g.ID)).map((n) => n.ID),
                 ...pageGroups.filter((sg) => sg.ParentGroupID && DiagramIdsEqual(sg.ParentGroupID, g.ID)).map((sg) => sg.ID),
@@ -583,12 +720,25 @@ export function ExportLucidDiagram(doc: DiagramDocument, options: DiagramExportO
         });
         const lines = pageEdges.map((e) => {
             CollectUnemittedEdgeFieldLosses(e, page.ID, 'LUCID', losses);
-            layerItems.Get(e.LayerID)?.push(e.ID);
             const lineType = MapRoutingToStandardLineType(e.Routing);
             const srcPos = PortOrSideToStandardPosition(nodeById.Get(e.SourceNodeID), e.SourcePortID, e.SourceSide);
             const tgtPos = PortOrSideToStandardPosition(nodeById.Get(e.TargetNodeID), e.TargetPortID, e.TargetSide);
             if (srcPos.PortLost) losses.push({ Code: 'LUCID_PORT_ATTACHMENT_LOST', Message: `Source port '${e.SourcePortID}' on edge '${e.ID}' could not be mapped to Standard Import endpoint coordinates.`, PageID: page.ID, ElementID: e.ID });
             if (tgtPos.PortLost) losses.push({ Code: 'LUCID_PORT_ATTACHMENT_LOST', Message: `Target port '${e.TargetPortID}' on edge '${e.ID}' could not be mapped to Standard Import endpoint coordinates.`, PageID: page.ID, ElementID: e.ID });
+            if (e.SourceCardinality && e.StartMarker && e.StartMarker !== 'none' && e.StartMarker !== 'arrow' && e.StartMarker !== e.SourceCardinality) {
+                losses.push({ Code: 'LUCID_EDGE_MARKER_LOST', Message: `Source marker '${e.StartMarker}' on edge '${e.ID}' was superseded by cardinality '${e.SourceCardinality}' in Standard Import export.`, PageID: page.ID, ElementID: e.ID });
+            }
+            if (e.TargetCardinality && e.EndMarker && e.EndMarker !== 'none' && e.EndMarker !== 'arrow' && e.EndMarker !== e.TargetCardinality) {
+                losses.push({ Code: 'LUCID_EDGE_MARKER_LOST', Message: `Target marker '${e.EndMarker}' on edge '${e.ID}' was superseded by cardinality '${e.TargetCardinality}' in Standard Import export.`, PageID: page.ID, ElementID: e.ID });
+            }
+            const srcMarker = e.SourceCardinality ?? e.StartMarker ?? 'none';
+            const tgtMarker = e.TargetCardinality ?? e.EndMarker ?? 'arrow';
+            if (IsStandardMarkerLossy(srcMarker)) {
+                losses.push({ Code: 'LUCID_EDGE_MARKER_LOST', Message: `Source marker '${srcMarker}' on edge '${e.ID}' cannot be distinguished from 'open-triangle' in Standard Import export.`, PageID: page.ID, ElementID: e.ID });
+            }
+            if (IsStandardMarkerLossy(tgtMarker)) {
+                losses.push({ Code: 'LUCID_EDGE_MARKER_LOST', Message: `Target marker '${tgtMarker}' on edge '${e.ID}' cannot be distinguished from 'open-triangle' in Standard Import export.`, PageID: page.ID, ElementID: e.ID });
+            }
             const pts = e.Waypoints?.map((pt) => ({ x: RoundFormatPx(pt.X), y: RoundFormatPx(pt.Y) }));
             if (lineType === 'curved' && pts?.length) {
                 losses.push({ Code: 'LUCID_CURVED_WAYPOINTS_APPROXIMATED', Message: `Curved edge '${e.ID}' waypoints exported as straight joints.`, PageID: page.ID, ElementID: e.ID });
@@ -598,12 +748,12 @@ export function ExportLucidDiagram(doc: DiagramDocument, options: DiagramExportO
                 endpoint1: {
                     type: 'shapeEndpoint', shapeId: e.SourceNodeID,
                     ...(srcPos.Position ? { position: srcPos.Position } : {}),
-                    style: MapMarkerToStandardEndpoint(e.SourceCardinality ?? e.StartMarker ?? 'none'),
+                    style: MapMarkerToStandardEndpoint(srcMarker),
                 },
                 endpoint2: {
                     type: 'shapeEndpoint', shapeId: e.TargetNodeID,
                     ...(tgtPos.Position ? { position: tgtPos.Position } : {}),
-                    style: MapMarkerToStandardEndpoint(e.TargetCardinality ?? e.EndMarker ?? 'arrow'),
+                    style: MapMarkerToStandardEndpoint(tgtMarker),
                 },
                 ...(e.Label ? { text: [{ text: e.Label, position: 0.5, side: 'middle' }] } : {}),
                 ...(pts?.length ? (lineType === 'elbow' ? { elbowControlPoints: pts } : { joints: pts }) : {}),

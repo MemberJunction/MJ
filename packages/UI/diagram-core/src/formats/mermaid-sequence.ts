@@ -5,10 +5,12 @@ import { CanonicalDiagramKey, DiagramIdMap, DiagramIdSet } from '../ids.js';
 import { NormalizeDiagramDocument } from '../model-validation.js';
 import { DIAGRAM_SCHEMA_VERSION, type DiagramAnnotation, type DiagramDocument, type DiagramEdge, type DiagramNode, type DiagramSequenceEvent } from '../types.js';
 import {
-    AssertFormatNotAborted, AssertSafeFormatIdentifier, BumpImportedElements, EncodeDiagramUtf8,
-    EnforceStrictExport, FailFormat, FormatIdAllocator, NormalizeImportedDocument, SanitizeExportFileStem,
+    AssertFormatNotAborted, AssertSafeFormatIdentifier, BumpImportedElements,
+    CollectUnemittedAnnotationFieldLosses, EncodeDiagramUtf8, EnforceStrictExport, FailFormat,
+    FormatIdAllocator, NormalizeImportedDocument, SanitizeExportFileStem,
     type DiagramAbortSignalLike, type DiagramExportOptions, type DiagramExportResult,
-    type DiagramFormatDiagnostic, type DiagramImportOptions, type DiagramImportResult,
+    type DiagramFormatDiagnostic, type DiagramFormatLocation, type DiagramImportOptions,
+    type DiagramImportResult,
 } from './contract.js';
 import type { DiagramFormatLimits } from './limits.js';
 import {
@@ -23,11 +25,15 @@ const NOTE_WIDTH = 180; // Default sequence note width (px)
 const NOTE_HEIGHT = 60; // Default sequence note height (px)
 const EVENT_STEP_Y = 56; // Vertical spacing (px) per sequence event row
 
-const MSG_OPS: ReadonlyArray<{ Token: string; Kind: 'call' | 'return'; Dashed: boolean; Open: boolean }> = [
-    { Token: '-->>', Kind: 'return', Dashed: true, Open: false }, { Token: '->>', Kind: 'call', Dashed: false, Open: false },
-    { Token: '-->', Kind: 'return', Dashed: true, Open: true }, { Token: '--x', Kind: 'return', Dashed: true, Open: true },
-    { Token: '--)', Kind: 'return', Dashed: true, Open: true }, { Token: '->', Kind: 'call', Dashed: false, Open: true },
-    { Token: '-x', Kind: 'call', Dashed: false, Open: true }, { Token: '-)', Kind: 'call', Dashed: false, Open: true },
+const MSG_OPS: ReadonlyArray<{ Token: string; Kind: 'call' | 'return'; Dashed: boolean; Open: boolean; Flattened: boolean }> = [
+    { Token: '-->>', Kind: 'return', Dashed: true, Open: false, Flattened: false },
+    { Token: '->>', Kind: 'call', Dashed: false, Open: false, Flattened: false },
+    { Token: '-->', Kind: 'return', Dashed: true, Open: true, Flattened: false },
+    { Token: '--x', Kind: 'return', Dashed: true, Open: true, Flattened: true },
+    { Token: '--)', Kind: 'return', Dashed: true, Open: true, Flattened: true },
+    { Token: '->', Kind: 'call', Dashed: false, Open: true, Flattened: false },
+    { Token: '-x', Kind: 'call', Dashed: false, Open: true, Flattened: true },
+    { Token: '-)', Kind: 'call', Dashed: false, Open: true, Flattened: true },
 ];
 
 export function ImportMermaidSequenceDiagram(input: string | Uint8Array, options: DiagramImportOptions = {}): DiagramImportResult {
@@ -53,16 +59,18 @@ export function ParseMermaidSequenceLines(
     }
     const participants: string[] = [], nodeById = new DiagramIdMap<DiagramNode>(), nodes: DiagramNode[] = [], edges: DiagramEdge[] = [], annotations: DiagramAnnotation[] = [];
     const pendingEvents: PendingSeqEvent[] = [], fragmentStack: OpenFragmentKind[] = [];
+    const warnings: DiagramFormatDiagnostic[] = [], losses: DiagramFormatDiagnostic[] = [];
     const counter = { Count: 0 };
 
     const ensureParticipant = (rawId: string, label: string | undefined, isActor: boolean, line: MermaidSourceLine): DiagramNode => {
-        AssertSafeFormatIdentifier(rawId, 'mermaid', { File: fileName, Line: line.Line, Column: line.Column }, 'MERMAID_FORBIDDEN_IDENTIFIER');
-        const canonical = CanonicalDiagramKey(rawId);
+        const loc: DiagramFormatLocation = { File: fileName, Line: line.Line, Column: line.Column };
+        const validId = assertValidSequenceParticipantId(rawId, loc);
+        const canonical = CanonicalDiagramKey(validId);
         const existing = nodeById.Get(canonical);
         if (existing) { if (label) existing.Label = label; if (isActor) existing.Kind = 'actor'; return existing; }
-        BumpImportedElements(counter, limits, 'mermaid', { File: fileName, Line: line.Line, Column: line.Column });
+        BumpImportedElements(counter, limits, 'mermaid', loc);
         const node: DiagramNode = {
-            ID: canonical, PageID: '', LayerID: '', Kind: isActor ? 'actor' : 'lifeline', Label: label ?? rawId,
+            ID: canonical, PageID: '', LayerID: '', Kind: isActor ? 'actor' : 'lifeline', Label: label ?? validId,
             Position: { X: 40 + participants.length * LIFELINE_SPACING_X, Y: 40 }, Size: { Width: LIFELINE_WIDTH, Height: LIFELINE_HEIGHT }, Ports: [],
         };
         nodeById.Set(canonical, node);
@@ -74,10 +82,13 @@ export function ParseMermaidSequenceLines(
     for (let i = 1; i < lines.length; i++) {
         AssertFormatNotAborted(signal, 'mermaid');
         const line = lines[i]!, text = line.Text, lower = text.toLowerCase();
-        const loc = { File: fileName, Line: line.Line, Column: line.Column };
+        const loc: DiagramFormatLocation = { File: fileName, Line: line.Line, Column: line.Column };
         if (lower.startsWith('participant ') || lower.startsWith('actor ')) {
-            const isActor = lower.startsWith('actor '), rest = text.slice(isActor ? 6 : 12).trim(), asIdx = rest.indexOf(' as ');
-            ensureParticipant((asIdx >= 0 ? rest.slice(0, asIdx) : rest).trim(), asIdx >= 0 ? UnescapeMermaidLabel(rest.slice(asIdx + 4).trim()) : undefined, isActor, line);
+            const isActor = lower.startsWith('actor '), rest = text.slice(isActor ? 6 : 12).trim();
+            const asMatch = /\s+as\s+/i.exec(rest);
+            const rawId = (asMatch ? rest.slice(0, asMatch.index) : rest).trim();
+            const label = asMatch ? UnescapeMermaidLabel(rest.slice(asMatch.index + asMatch[0].length).trim()) : undefined;
+            ensureParticipant(rawId, label, isActor, line);
             continue;
         }
         if (lower === 'end') {
@@ -108,8 +119,25 @@ export function ParseMermaidSequenceLines(
         if (lower.startsWith('note ')) {
             const colon = text.indexOf(':');
             if (colon < 0) FailFormat('MERMAID_INVALID_NOTE', 'Sequence Note requires ": <text>".', 'mermaid', loc);
-            const anchorId = extractNoteParticipant(text.slice(5, colon).trim());
-            const target = anchorId ? ensureParticipant(anchorId, undefined, false, line) : nodes[0];
+            const parsedNote = parseSequenceNoteClause(text.slice(5, colon).trim(), loc);
+            if (parsedNote.Placement !== 'right of') {
+                losses.push({
+                    Code: 'MERMAID_SEQUENCE_NOTE_PLACEMENT_FLATTENED',
+                    Message: `Sequence Note placement '${parsedNote.Placement}' on line ${line.Line} was flattened during import.`,
+                    Location: loc,
+                });
+            }
+            const target = parsedNote.ParticipantIDs.length > 0 ? ensureParticipant(parsedNote.ParticipantIDs[0]!, undefined, false, line) : nodes[0];
+            if (parsedNote.ParticipantIDs.length > 1) {
+                for (let k = 1; k < parsedNote.ParticipantIDs.length; k++) {
+                    ensureParticipant(parsedNote.ParticipantIDs[k]!, undefined, false, line);
+                }
+                losses.push({
+                    Code: 'MERMAID_SEQUENCE_NOTE_SPAN_FLATTENED',
+                    Message: `Sequence Note spanning (${parsedNote.ParticipantIDs.join(', ')}) on line ${line.Line} was anchored only to '${parsedNote.ParticipantIDs[0]}'.`,
+                    Location: loc,
+                });
+            }
             BumpImportedElements(counter, limits, 'mermaid', loc);
             const ann: DiagramAnnotation = {
                 ID: '', PageID: '', LayerID: '', Kind: 'sticky', Text: UnescapeMermaidLabel(text.slice(colon + 1).trim()),
@@ -120,11 +148,42 @@ export function ParseMermaidSequenceLines(
             pendingEvents.push({ Kind: 'note', Annotation: ann });
             continue;
         }
-        if (lower.startsWith('activate ') || lower.startsWith('deactivate ') || lower === 'autonumber') continue;
-        const msg = parseSequenceMessage(text);
+        if (lower.startsWith('activate ') || lower.startsWith('deactivate ')) {
+            const keyword = lower.startsWith('activate ') ? 'activate' : 'deactivate';
+            const targetId = assertValidSequenceParticipantId(text.slice(keyword.length).trim(), loc);
+            losses.push({
+                Code: 'MERMAID_SEQUENCE_ACTIVATION_OMITTED',
+                Message: `Sequence '${keyword} ${targetId}' lifeline activation bar on line ${line.Line} cannot be represented and was omitted.`,
+                Location: loc,
+            });
+            continue;
+        }
+        if (lower === 'autonumber') {
+            losses.push({
+                Code: 'MERMAID_SEQUENCE_AUTONUMBER_OMITTED',
+                Message: `Sequence 'autonumber' directive on line ${line.Line} cannot be represented and was omitted.`,
+                Location: loc,
+            });
+            continue;
+        }
+        const msg = parseSequenceMessage(text, loc);
         if (msg) {
             const src = ensureParticipant(msg.From, undefined, false, line), tgt = ensureParticipant(msg.To, undefined, false, line);
             BumpImportedElements(counter, limits, 'mermaid', loc);
+            if (msg.FlattenedArrow) {
+                losses.push({
+                    Code: 'MERMAID_SEQUENCE_MARKER_FLATTENED',
+                    Message: `Sequence arrow '${msg.Token}' on line ${line.Line} was flattened to 'open-arrow'.`,
+                    Location: loc,
+                });
+            }
+            if (msg.HasActivationShorthand) {
+                losses.push({
+                    Code: 'MERMAID_SEQUENCE_ACTIVATION_OMITTED',
+                    Message: `Sequence activation shorthand on message to '${msg.To}' (line ${line.Line}) was omitted.`,
+                    Location: loc,
+                });
+            }
             const edge: DiagramEdge = {
                 ID: '', PageID: '', LayerID: '', SourceNodeID: src.ID, TargetNodeID: tgt.ID,
                 ...(msg.Label ? { Label: msg.Label } : {}), LineStyle: msg.Dashed ? 'dashed' : 'solid', EndMarker: msg.Open ? 'open-arrow' : 'arrow',
@@ -156,6 +215,8 @@ export function ParseMermaidSequenceLines(
         edge.PageID = pageId;
         edge.LayerID = layerId;
     }
+    for (const loss of losses) loss.PageID = pageId;
+    for (const warn of warnings) warn.PageID = pageId;
     const events: DiagramSequenceEvent[] = pendingEvents.map((pe) => {
         if ('Edge' in pe) return { Kind: pe.Kind, EdgeID: pe.Edge.ID };
         if ('Annotation' in pe) return { Kind: 'note', AnnotationID: pe.Annotation.ID };
@@ -169,7 +230,21 @@ export function ParseMermaidSequenceLines(
         Nodes: nodes, Edges: edges, Groups: [], ...(annotations.length ? { Annotations: annotations } : {}),
         SemanticModel: { Kind: 'sequence', Participants: participants, Events: events },
     };
-    return { Document: NormalizeImportedDocument(rawDoc, 'mermaid', fileName), Format: 'mermaid', Warnings: [], Losses: [] };
+    return { Document: NormalizeImportedDocument(rawDoc, 'mermaid', fileName), Format: 'mermaid', Warnings: warnings, Losses: losses };
+}
+
+function isValidSequenceParticipantId(raw: string): boolean {
+    const trimmed = raw.trim();
+    if (!trimmed || trimmed.includes('--') || trimmed.endsWith('-')) return false;
+    return /^[a-zA-Z0-9_][a-zA-Z0-9_.-]*$/.test(trimmed);
+}
+
+function assertValidSequenceParticipantId(raw: string, loc: DiagramFormatLocation): string {
+    const trimmed = raw.trim();
+    if (!isValidSequenceParticipantId(trimmed)) {
+        FailFormat('MERMAID_INVALID_PARTICIPANT_ID', `Invalid sequence participant identifier '${raw}'.`, 'mermaid', loc);
+    }
+    return AssertSafeFormatIdentifier(trimmed, 'mermaid', loc, 'MERMAID_FORBIDDEN_IDENTIFIER');
 }
 
 function parseFragmentStart(text: string, lower: string): { Event: { Kind: OpenFragmentKind | 'else'; Label?: string }; Keyword: string } | null {
@@ -185,22 +260,62 @@ function parseFragmentStart(text: string, lower: string): { Event: { Kind: OpenF
     return null;
 }
 
-function extractNoteParticipant(clause: string): string | undefined {
-    const rest = clause.replace(/^(?:right of|left of|over)\s+/i, '').trim();
-    return rest.split(',')[0]?.trim() || undefined;
+function parseSequenceNoteClause(
+    clause: string,
+    loc: DiagramFormatLocation,
+): { Placement: 'right of' | 'left of' | 'over'; ParticipantIDs: string[] } {
+    const m = /^(right of|left of|over)\s+(.+)$/i.exec(clause);
+    if (!m) {
+        FailFormat('MERMAID_INVALID_NOTE', `Invalid sequence Note placement clause '${clause}'.`, 'mermaid', loc);
+    }
+    const placement = m[1]!.toLowerCase() as 'right of' | 'left of' | 'over';
+    const rawIds = m[2]!.split(',').map((s) => s.trim()).filter(Boolean);
+    if (rawIds.length === 0) {
+        FailFormat('MERMAID_INVALID_NOTE', `Sequence Note '${clause}' must reference at least one participant.`, 'mermaid', loc);
+    }
+    const ids = rawIds.map((pid) => assertValidSequenceParticipantId(pid, loc));
+    return { Placement: placement, ParticipantIDs: ids };
 }
 
-function parseSequenceMessage(text: string): { From: string; To: string; Label: string; Kind: 'call' | 'return'; Dashed: boolean; Open: boolean } | null {
+interface ParsedSequenceMessage {
+    From: string;
+    To: string;
+    Label: string;
+    Kind: 'call' | 'return';
+    Dashed: boolean;
+    Open: boolean;
+    Token: string;
+    FlattenedArrow: boolean;
+    HasActivationShorthand: boolean;
+}
+
+function parseSequenceMessage(text: string, loc: DiagramFormatLocation): ParsedSequenceMessage | null {
     const colon = text.indexOf(':');
     const head = (colon >= 0 ? text.slice(0, colon) : text).trim();
     const label = colon >= 0 ? UnescapeMermaidLabel(text.slice(colon + 1).trim()) : '';
-    for (const op of MSG_OPS) {
-        const idx = head.indexOf(op.Token);
-        if (idx <= 0) continue;
+    let sawOperator = false;
+    for (let idx = 1; idx < head.length; idx++) {
+        let bestOp: (typeof MSG_OPS)[number] | undefined;
+        for (const op of MSG_OPS) {
+            if (head.startsWith(op.Token, idx) && (!bestOp || op.Token.length > bestOp.Token.length)) {
+                bestOp = op;
+            }
+        }
+        if (!bestOp) continue;
+        sawOperator = true;
         const from = head.slice(0, idx).trim();
-        let to = head.slice(idx + op.Token.length).trim();
-        if (to.startsWith('+') || to.startsWith('-')) to = to.slice(1).trim();
-        if (from && to) return { From: from, To: to, Label: label, Kind: op.Kind, Dashed: op.Dashed, Open: op.Open };
+        const rawTo = head.slice(idx + bestOp.Token.length).trim();
+        const hasActivation = rawTo.startsWith('+') || rawTo.startsWith('-');
+        const to = hasActivation ? rawTo.slice(1).trim() : rawTo;
+        if (isValidSequenceParticipantId(from) && isValidSequenceParticipantId(to)) {
+            return {
+                From: from, To: to, Label: label, Kind: bestOp.Kind, Dashed: bestOp.Dashed, Open: bestOp.Open,
+                Token: bestOp.Token, FlattenedArrow: bestOp.Flattened, HasActivationShorthand: hasActivation,
+            };
+        }
+    }
+    if (sawOperator) {
+        FailFormat('MERMAID_INVALID_PARTICIPANT_ID', `Invalid participant identifier in sequence message '${head}'.`, 'mermaid', loc);
     }
     return null;
 }
@@ -259,11 +374,12 @@ export function ExportMermaidSequenceDiagram(doc: DiagramDocument, options: Diag
         }
         emittedEdges.Add(e.ID);
         if (
+            e.LineStyle === 'dotted' ||
             e.SourceCardinality || e.TargetCardinality ||
             (e.StartMarker && e.StartMarker !== 'none') ||
             (e.EndMarker && e.EndMarker !== 'arrow' && e.EndMarker !== 'open-arrow')
         ) {
-            losses.push({ Code: 'MERMAID_RELATION_FLATTENED', Message: `Sequence message '${e.ID}' markers or cardinalities were flattened.`, PageID: scope.PageID, ElementID: e.ID });
+            losses.push({ Code: 'MERMAID_RELATION_FLATTENED', Message: `Sequence message '${e.ID}' markers, line style, or cardinalities were flattened.`, PageID: scope.PageID, ElementID: e.ID });
         }
         const op = kind === 'return' || e.LineStyle === 'dashed' ? (e.EndMarker === 'open-arrow' ? '-->' : '-->>') : e.EndMarker === 'open-arrow' ? '->' : '->>';
         lines.push(`${prefix}${src}${op}${tgt}: ${EscapeMermaidLabel(e.Label ?? '')}`);
@@ -288,6 +404,10 @@ export function ExportMermaidSequenceDiagram(doc: DiagramDocument, options: Diag
             if (note && anchorId) {
                 emittedNotes.Add(note.ID);
                 if (note.Card) losses.push({ Code: 'MERMAID_CARD_OMITTED', Message: `Data card on annotation '${note.ID}' cannot be represented in Mermaid sequence export.`, PageID: scope.PageID, ElementID: note.ID });
+                if (note.Kind !== 'sticky') {
+                    losses.push({ Code: 'MERMAID_ANNOTATION_KIND_LOST', Message: `Annotation '${note.ID}' kind '${note.Kind}' becomes 'sticky' in Mermaid sequence export.`, PageID: scope.PageID, ElementID: note.ID });
+                }
+                CollectUnemittedAnnotationFieldLosses(note, scope.PageID, 'MERMAID', losses);
                 lines.push(`${indent()}Note right of ${anchorId}: ${EscapeMermaidLabel(note.Text)}`);
             } else {
                 losses.push({

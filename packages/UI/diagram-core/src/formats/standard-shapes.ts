@@ -103,6 +103,11 @@ export function MapMarkerToStandardEndpoint(marker: DiagramMarkerKind | undefine
     return !marker ? 'none' : MARKER_TO_STANDARD[marker] ?? 'arrow';
 }
 
+/** Returns true when a marker kind cannot be distinguished losslessly in Standard Import endpoint styles. */
+export function IsStandardMarkerLossy(marker: DiagramMarkerKind | undefined): boolean {
+    return marker === 'triangle';
+}
+
 export function MapStandardStrokeStyle(raw: string | undefined): DiagramEdgeLineStyle {
     const v = (raw ?? '').trim().toLowerCase();
     return v === 'dashed' ? 'dashed' : v === 'dotted' ? 'dotted' : 'solid';
@@ -117,12 +122,31 @@ export function MapRoutingToStandardLineType(routing: DiagramEdgeRouting | undef
     return routing === 'straight' ? 'straight' : routing === 'curved' ? 'curved' : 'elbow';
 }
 
-export function InferStandardEndpointSide(pos: { x?: unknown; y?: unknown } | undefined): DiagramSide | undefined {
-    if (!pos || typeof pos.x !== 'number' || typeof pos.y !== 'number' || !Number.isFinite(pos.x) || !Number.isFinite(pos.y)) return undefined;
+export interface ResolvedStandardEndpoint {
+    Side?: DiagramSide;
+    OffsetRatio?: number;
+    OffPerimeter?: boolean;
+    Interior?: boolean;
+}
+
+const SI_INTERIOR_MARGIN = 0.45; // Perimeter margin threshold distinguishing interior ratios from edge sides
+const SI_PERIMETER_SNAP_TOLERANCE = 0.05; // Distance tolerance within which a coordinate is considered on a shape perimeter
+
+/** Resolves Standard Import relative endpoint `{ x, y }` into side and exact perimeter offset ratio. */
+export function ResolveStandardEndpointAttachment(pos: { x?: unknown; y?: unknown } | undefined): ResolvedStandardEndpoint {
+    if (!pos || typeof pos.x !== 'number' || typeof pos.y !== 'number' || !Number.isFinite(pos.x) || !Number.isFinite(pos.y)) return {};
     const cx = Math.max(0, Math.min(1, pos.x)), cy = Math.max(0, Math.min(1, pos.y));
-    const m = Math.min(cx, 1 - cx, cy, 1 - cy);
-    if (m >= 0.45) return undefined;
-    return m === cx ? 'left' : m === 1 - cx ? 'right' : m === cy ? 'top' : 'bottom';
+    const dLeft = cx, dRight = 1 - cx, dTop = cy, dBottom = 1 - cy;
+    const m = Math.min(dLeft, dRight, dTop, dBottom);
+    if (m >= SI_INTERIOR_MARGIN) return { Interior: true };
+    if (m === dLeft) return { Side: 'left', OffsetRatio: RoundFormatPx(cy), ...(dLeft > SI_PERIMETER_SNAP_TOLERANCE ? { OffPerimeter: true } : {}) };
+    if (m === dRight) return { Side: 'right', OffsetRatio: RoundFormatPx(cy), ...(dRight > SI_PERIMETER_SNAP_TOLERANCE ? { OffPerimeter: true } : {}) };
+    if (m === dTop) return { Side: 'top', OffsetRatio: RoundFormatPx(cx), ...(dTop > SI_PERIMETER_SNAP_TOLERANCE ? { OffPerimeter: true } : {}) };
+    return { Side: 'bottom', OffsetRatio: RoundFormatPx(cx), ...(dBottom > SI_PERIMETER_SNAP_TOLERANCE ? { OffPerimeter: true } : {}) };
+}
+
+export function InferStandardEndpointSide(pos: { x?: unknown; y?: unknown } | undefined): DiagramSide | undefined {
+    return ResolveStandardEndpointAttachment(pos).Side;
 }
 
 export function SideToStandardPosition(side: DiagramSide | undefined): { x: number; y: number } | undefined {

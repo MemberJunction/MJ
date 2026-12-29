@@ -15,24 +15,26 @@ import {
     NormalizeImportedDocument, ResolveConcreteColorOrFallback, ResolveConcreteExportTheme, RoundFormatPx,
     SanitizeExportFileStem, SanitizeFormatId, SanitizeLoneSurrogates, StripHtmlToPlainText,
     type DiagramAbortSignalLike, type DiagramExportOptions, type DiagramExportResult,
-    type DiagramFormatDiagnostic, type DiagramImportOptions, type DiagramImportResult,
+    type DiagramFormatDiagnostic, type DiagramFormatLocation, type DiagramImportOptions, type DiagramImportResult,
 } from './contract.js';
 import { DEFAULT_DIAGRAM_FORMAT_LIMITS, ResolveDiagramFormatLimits, type DiagramFormatLimits } from './limits.js';
 import {
-    FormatMxArrowStyle, FormatMxVertexStyle, InferMxSideFromRatios, MapMxArrowToMarker,
-    MapMxEdgeRouting, MapMxStyleToShapeKind, ParseMxStyle, PortOrSideToMxRatios, type MxCellStyle,
+    FormatMxArrowStyle, FormatMxVertexStyle, MapMxArrowToMarker,
+    MapMxEdgeRouting, MapMxStyleToShapeKind, ParseMxStyle, PortOrSideToMxRatios,
+    ResolveMxEndpointAttachment, type MxCellStyle, type ResolvedMxEndpoint,
 } from './mx-geometry.js';
 import { FindXmlChild, FindXmlChildren, GetXmlAttribute, ParseStrictXmlTree, type StrictXmlElement } from './xml-reader.js';
 
 const DRAWIO_MIME_TYPE = 'application/vnd.jgraph.mxfile';
 const EMPTY_NAMESPACES: ReadonlySet<string> = new Set();
 const MAX_MX_PARENT_DEPTH = 128; // Maximum mxCell parent-chain nesting depth bounding ancestor traversal
+const CENTER_OFFSET_EPSILON = 0.001; // Tolerance treating near-0.5 perimeter offsets as centered side attachments
 
 interface RawMxCell {
-    ID: string; Value: string; Style: MxCellStyle; Vertex: boolean; Edge: boolean;
+    ID: string; RawID: string; Value: string; Style: MxCellStyle; Vertex: boolean; Edge: boolean;
     Parent?: string; Source?: string; Target?: string; Visible: boolean; Locked: boolean;
     X: number; Y: number; Width: number; Height: number; OffsetX: number; OffsetY: number;
-    Relative: boolean; Waypoints: DiagramPoint[]; SourceOrder: number;
+    Relative: boolean; Waypoints: DiagramPoint[]; SourceOrder: number; Location?: DiagramFormatLocation;
 }
 
 export function ImportDrawioDiagram(input: string | Uint8Array, options: DiagramImportOptions = {}): DiagramImportResult {
@@ -228,11 +230,13 @@ function extractMxGraphModel(
     };
 
     const groupIdByCell = new Map<string, string>(), nodeIdByCell = new Map<string, string>();
+    const nodeById = new DiagramIdMap<DiagramNode>();
+    const expandedPorts = { Count: 0 };
     const emittedInSourceOrder: Array<{ Item: { ZIndex?: number }; Order: number }> = [];
     for (const c of cells) {
         AssertFormatNotAborted(signal, 'drawio');
         if (c.Vertex && !edgeLabelCellIds.has(c.ID) && (c.Style.Swimlane || c.Style.Group || (childCount.get(c.ID) ?? 0) > 0)) {
-            groupIdByCell.set(c.ID, idAlloc.Allocate(`${pageId}-g-${SanitizeFormatId(c.ID, groupIdByCell.size + 1)}`, `${pageId}-g`));
+            groupIdByCell.set(c.ID, idAlloc.Allocate(`${pageId}-g-${SanitizeFormatId(c.RawID, groupIdByCell.size + 1)}`, `${pageId}-g`));
         }
     }
     for (const c of cells) {
@@ -240,9 +244,12 @@ function extractMxGraphModel(
         const gid = groupIdByCell.get(c.ID);
         if (!gid) continue;
         const parentGid = c.Parent ? groupIdByCell.get(c.Parent) : undefined;
+        if (!c.Visible) {
+            losses.push({ Code: 'DRAWIO_CELL_VISIBILITY_LOST', Message: `Hidden mxGraph group cell '${c.RawID || c.ID}' imported as visible because visibility is per-layer.`, PageID: pageId, ElementID: gid, Location: c.Location });
+        }
         collectMxStyleDiagnostics(c, pageId, gid, warnings, losses);
         const group: DiagramGroup = {
-            ID: gid, PageID: pageId, LayerID: resolveLayer(c), Kind: c.Style.Swimlane ? 'swimlane' : 'group', Label: c.Value || 'Group',
+            ID: gid, PageID: pageId, LayerID: resolveLayer(c), Kind: c.Style.Swimlane ? 'swimlane' : 'group', Label: c.Value,
             Position: resolveAbs(c), Size: { Width: Math.max(40, RoundFormatPx(c.Width)), Height: Math.max(40, RoundFormatPx(c.Height)) },
             ...(parentGid ? { ParentGroupID: parentGid } : {}), ...(c.Style.StrokeColor ? { AccentColor: c.Style.StrokeColor } : {}),
         };
@@ -253,27 +260,43 @@ function extractMxGraphModel(
         AssertFormatNotAborted(signal, 'drawio');
         if (!c.Vertex || groupIdByCell.has(c.ID) || edgeLabelCellIds.has(c.ID)) continue;
         const abs = resolveAbs(c), layerId = resolveLayer(c);
-        if (c.Style.TextOnly && !c.Parent?.startsWith('group')) {
-            const aid = idAlloc.Allocate(`${pageId}-a-${SanitizeFormatId(c.ID, notesOut.length + 1)}`, `${pageId}-a`);
+        const parentGid = c.Parent ? groupIdByCell.get(c.Parent) : undefined;
+        if (c.Style.TextOnly) {
+            const aid = idAlloc.Allocate(`${pageId}-a-${SanitizeFormatId(c.RawID, notesOut.length + 1)}`, `${pageId}-a`);
+            if (!c.Visible) {
+                losses.push({ Code: 'DRAWIO_CELL_VISIBILITY_LOST', Message: `Hidden mxGraph text cell '${c.RawID || c.ID}' imported as visible because visibility is per-layer.`, PageID: pageId, ElementID: aid, Location: c.Location });
+            }
+            if (parentGid) {
+                warnings.push({
+                    Code: 'DRAWIO_GROUP_TEXT_ANCHORED',
+                    Message: `Text cell '${c.RawID || c.ID}' inside container '${parentGid}' was imported as a group-anchored label annotation.`,
+                    PageID: pageId,
+                    ElementID: aid,
+                    Location: c.Location,
+                });
+            }
             collectMxStyleDiagnostics(c, pageId, aid, warnings, losses);
             const note: DiagramAnnotation = {
-                ID: aid, PageID: pageId, LayerID: layerId, Kind: 'label', Text: c.Value || '', Position: abs,
+                ID: aid, PageID: pageId, LayerID: layerId, Kind: 'label', Text: c.Value, Position: abs,
                 Size: { Width: Math.max(20, RoundFormatPx(c.Width)), Height: Math.max(20, RoundFormatPx(c.Height)) },
+                ...(parentGid ? { Anchor: { Kind: 'group', PageID: pageId, ElementID: parentGid } } : {}),
             };
             notesOut.push(note);
             emittedInSourceOrder.push({ Item: note, Order: c.SourceOrder });
             continue;
         }
-        const nid = idAlloc.Allocate(`${pageId}-n-${SanitizeFormatId(c.ID, nodesOut.length + 1)}`, `${pageId}-n`);
+        const nid = idAlloc.Allocate(`${pageId}-n-${SanitizeFormatId(c.RawID, nodesOut.length + 1)}`, `${pageId}-n`);
         nodeIdByCell.set(c.ID, nid);
-        const parentGid = c.Parent ? groupIdByCell.get(c.Parent) : undefined;
+        if (!c.Visible) {
+            losses.push({ Code: 'DRAWIO_CELL_VISIBILITY_LOST', Message: `Hidden mxGraph vertex cell '${c.RawID || c.ID}' imported as visible because visibility is per-layer.`, PageID: pageId, ElementID: nid, Location: c.Location });
+        }
         const accent = c.Style.StrokeColor ?? c.Style.FillColor;
         const mapped = MapMxStyleToShapeKind(c.Style);
         let kind = mapped.Kind;
         if (mapped.Unsupported) {
             losses.push({
                 Code: 'DRAWIO_UNSUPPORTED_SHAPE',
-                Message: `Unsupported mxGraph shape '${mapped.SourceShape ?? 'unknown'}' on cell '${c.ID}' fell back to 'process'.`,
+                Message: `Unsupported mxGraph shape '${mapped.SourceShape ?? 'unknown'}' on cell '${c.RawID || c.ID}' fell back to 'process'.`,
                 PageID: pageId,
                 ElementID: nid,
             });
@@ -281,14 +304,15 @@ function extractMxGraphModel(
         collectMxStyleDiagnostics(c, pageId, nid, warnings, losses);
         if (kind === 'page-reference') {
             kind = 'process';
-            losses.push({ Code: 'DRAWIO_UNLINKED_PAGE_REFERENCE', Message: `Off-page shape '${c.ID}' had no valid cross-page target and was imported as 'process'.`, PageID: pageId, ElementID: nid });
+            losses.push({ Code: 'DRAWIO_UNLINKED_PAGE_REFERENCE', Message: `Off-page shape '${c.RawID || c.ID}' had no valid cross-page target and was imported as 'process'.`, PageID: pageId, ElementID: nid });
         }
         const node: DiagramNode = {
-            ID: nid, PageID: pageId, LayerID: layerId, Kind: kind, Label: c.Value || 'Node',
+            ID: nid, PageID: pageId, LayerID: layerId, Kind: kind, Label: c.Value,
             Position: abs, Size: { Width: Math.max(20, RoundFormatPx(c.Width)), Height: Math.max(20, RoundFormatPx(c.Height)) }, Ports: [],
             ...(parentGid ? { GroupID: parentGid } : {}), ...(accent ? { AccentColor: accent } : {}),
         };
         nodesOut.push(node);
+        nodeById.Set(nid, node);
         emittedInSourceOrder.push({ Item: node, Order: c.SourceOrder });
     }
     for (const c of cells) {
@@ -296,15 +320,19 @@ function extractMxGraphModel(
         if (!c.Edge) continue;
         const srcId = c.Source ? nodeIdByCell.get(c.Source) : undefined, tgtId = c.Target ? nodeIdByCell.get(c.Target) : undefined;
         if (!srcId || !tgtId) {
-            losses.push({ Code: 'DRAWIO_UNATTACHED_EDGE', Message: `Edge cell '${c.ID}' does not attach to two vertex nodes and was omitted.`, PageID: pageId, ElementID: c.ID });
+            losses.push({ Code: 'DRAWIO_UNATTACHED_EDGE', Message: `Edge cell '${c.RawID || c.ID}' does not attach to two vertex nodes and was omitted.`, PageID: pageId, ElementID: c.RawID || c.ID });
             continue;
         }
-        const eid = idAlloc.Allocate(`${pageId}-e-${SanitizeFormatId(c.ID, edgesOut.length + 1)}`, `${pageId}-e`);
+        const eid = idAlloc.Allocate(`${pageId}-e-${SanitizeFormatId(c.RawID, edgesOut.length + 1)}`, `${pageId}-e`);
+        if (!c.Visible) {
+            losses.push({ Code: 'DRAWIO_CELL_VISIBILITY_LOST', Message: `Hidden mxGraph edge cell '${c.RawID || c.ID}' imported as visible because visibility is per-layer.`, PageID: pageId, ElementID: eid, Location: c.Location });
+        }
         collectMxStyleDiagnostics(c, pageId, eid, warnings, losses);
         const { Routing, LineStyle } = MapMxEdgeRouting(c.Style);
         const start = MapMxArrowToMarker(c.Style.StartArrow, c.Style.StartFill);
         const end = MapMxArrowToMarker(c.Style.EndArrow, c.Style.EndFill);
-        const sourceSide = InferMxSideFromRatios(c.Style.ExitX, c.Style.ExitY), targetSide = InferMxSideFromRatios(c.Style.EntryX, c.Style.EntryY);
+        const srcAttach = applyMxEndpointToNode(nodeById.Get(srcId), ResolveMxEndpointAttachment(c.Style.ExitX, c.Style.ExitY), eid, 'source', pageId, limits, expandedPorts, idAlloc, warnings);
+        const tgtAttach = applyMxEndpointToNode(nodeById.Get(tgtId), ResolveMxEndpointAttachment(c.Style.EntryX, c.Style.EntryY), eid, 'target', pageId, limits, expandedPorts, idAlloc, warnings);
         const childLabels = edgeLabelsByEdgeId.get(c.ID);
         const combinedLabel = [c.Value.trim(), ...(childLabels ?? [])].filter(Boolean).join('\n');
         let resolvedWaypoints = c.Waypoints;
@@ -318,7 +346,10 @@ function extractMxGraphModel(
         }
         const edge: DiagramEdge = {
             ID: eid, PageID: pageId, LayerID: resolveLayer(c), SourceNodeID: srcId, TargetNodeID: tgtId,
-            ...(sourceSide ? { SourceSide: sourceSide } : {}), ...(targetSide ? { TargetSide: targetSide } : {}),
+            ...(srcAttach.PortID ? { SourcePortID: srcAttach.PortID } : {}),
+            ...(srcAttach.Side ? { SourceSide: srcAttach.Side } : {}),
+            ...(tgtAttach.PortID ? { TargetPortID: tgtAttach.PortID } : {}),
+            ...(tgtAttach.Side ? { TargetSide: tgtAttach.Side } : {}),
             ...(combinedLabel ? { Label: combinedLabel } : {}), Routing, LineStyle,
             ...(c.Style.StrokeColor ? { Color: c.Style.StrokeColor } : {}), ...(c.Style.StrokeWidth ? { StrokeWidth: c.Style.StrokeWidth } : {}),
             StartMarker: start.Marker ?? 'none', EndMarker: end.Marker ?? 'arrow',
@@ -383,6 +414,54 @@ function collectMxStyleDiagnostics(
     }
 }
 
+function applyMxEndpointToNode(
+    node: DiagramNode | undefined,
+    att: ResolvedMxEndpoint,
+    edgeId: string,
+    which: 'source' | 'target',
+    pageId: string,
+    limits: Readonly<DiagramFormatLimits>,
+    expandedPorts: { Count: number },
+    idAlloc: FormatIdAllocator,
+    warnings: DiagramFormatDiagnostic[],
+): { Side?: DiagramNode['Ports'][number]['Side']; PortID?: string } {
+    if (att.Interior) {
+        warnings.push({
+            Code: 'DRAWIO_ENDPOINT_OFFSET_APPROXIMATED',
+            Message: `Interior ${which} attachment coordinates on mxGraph edge '${edgeId}' cannot be mapped to a perimeter side.`,
+            PageID: pageId,
+            ElementID: edgeId,
+        });
+        return {};
+    }
+    if (att.OffPerimeter) {
+        warnings.push({
+            Code: 'DRAWIO_ENDPOINT_OFFSET_APPROXIMATED',
+            Message: `Off-perimeter ${which} attachment coordinates on mxGraph edge '${edgeId}' were snapped to the nearest shape edge.`,
+            PageID: pageId,
+            ElementID: edgeId,
+        });
+    }
+    if (!att.Side) return {};
+    if (node && att.OffsetRatio !== undefined && Math.abs(att.OffsetRatio - 0.5) > CENTER_OFFSET_EPSILON) {
+        const existing = node.Ports.find((p) => p.Side === att.Side && Math.abs((p.OffsetRatio ?? 0.5) - att.OffsetRatio!) <= CENTER_OFFSET_EPSILON);
+        if (existing) return { Side: att.Side, PortID: existing.ID };
+        if (node.Ports.length < limits.MaxConnectionPointsPerShape && expandedPorts.Count < limits.MaxExpandedPorts) {
+            const portId = idAlloc.Allocate(`${node.ID}-port-${att.Side}`, `${node.ID}-port`);
+            node.Ports.push({ ID: portId, Direction: 'both', Side: att.Side, OffsetRatio: att.OffsetRatio });
+            expandedPorts.Count++;
+            return { Side: att.Side, PortID: portId };
+        }
+        warnings.push({
+            Code: 'DRAWIO_ENDPOINT_OFFSET_APPROXIMATED',
+            Message: `Off-center ${which} offset (${att.OffsetRatio}) on mxGraph edge '${edgeId}' exceeded port budget and fell back to side '${att.Side}'.`,
+            PageID: pageId,
+            ElementID: edgeId,
+        });
+    }
+    return { Side: att.Side };
+}
+
 function collectRawMxCells(
     rootEl: StrictXmlElement,
     totalElements: { Count: number },
@@ -390,16 +469,26 @@ function collectRawMxCells(
     signal?: DiagramAbortSignalLike,
 ): RawMxCell[] {
     const out: RawMxCell[] = [];
+    const seenIds = new Set<string>();
+    const pushCell = (cell: RawMxCell, loc: DiagramFormatLocation): void => {
+        if (cell.RawID) {
+            if (seenIds.has(cell.RawID)) {
+                FailFormat('DRAWIO_DUPLICATE_CELL_ID', `Duplicate mxCell id '${cell.RawID}' in mxGraphModel.`, 'drawio', loc);
+            }
+            seenIds.add(cell.RawID);
+        }
+        out.push(cell);
+    };
     for (const child of rootEl.Children) {
         AssertFormatNotAborted(signal, 'drawio');
         if (child.LocalName === 'mxCell') {
             BumpImportedElements(totalElements, limits, 'drawio', child.Location);
-            out.push(parseSingleMxCell(child, out.length, undefined, undefined, signal));
+            pushCell(parseSingleMxCell(child, out.length, undefined, undefined, signal), child.Location);
         } else if (child.LocalName === 'UserObject' || child.LocalName === 'object') {
             const inner = FindXmlChild(child, 'mxCell');
             if (inner) {
                 BumpImportedElements(totalElements, limits, 'drawio', child.Location);
-                out.push(parseSingleMxCell(inner, out.length, GetXmlAttribute(child, 'id')?.trim(), GetXmlAttribute(child, 'label'), signal));
+                pushCell(parseSingleMxCell(inner, out.length, GetXmlAttribute(child, 'id')?.trim(), GetXmlAttribute(child, 'label'), signal), child.Location);
             }
         }
     }
@@ -427,8 +516,10 @@ function parseSingleMxCell(cellEl: StrictXmlElement, sourceOrder: number, overri
             }
         }
     }
+    const rawId = overrideId || GetXmlAttribute(cellEl, 'id')?.trim() || '';
     return {
-        ID: overrideId || GetXmlAttribute(cellEl, 'id')?.trim() || '',
+        ID: rawId || `__anon_${sourceOrder}`,
+        RawID: rawId,
         Value: style.Html ? StripHtmlToPlainText(rawValue, signal) : rawValue,
         Style: style, Vertex: GetXmlAttribute(cellEl, 'vertex') === '1', Edge: GetXmlAttribute(cellEl, 'edge') === '1',
         Parent: GetXmlAttribute(cellEl, 'parent')?.trim() || undefined, Source: GetXmlAttribute(cellEl, 'source')?.trim() || undefined,
@@ -436,7 +527,7 @@ function parseSingleMxCell(cellEl: StrictXmlElement, sourceOrder: number, overri
         Locked: GetXmlAttribute(cellEl, 'locked') === '1', X: parseNumAttr(geom, 'x', 0), Y: parseNumAttr(geom, 'y', 0),
         Width: parseNumAttr(geom, 'width', 140), Height: parseNumAttr(geom, 'height', 60),
         OffsetX: offsetX, OffsetY: offsetY, Relative: geom ? GetXmlAttribute(geom, 'relative') === '1' : false, Waypoints: waypoints,
-        SourceOrder: sourceOrder,
+        SourceOrder: sourceOrder, Location: cellEl.Location,
     };
 }
 
@@ -510,7 +601,11 @@ function renderMxGraphModelXml(
     }
     for (const n of nodes) {
         const cid = nodeCell.Get(n.ID)!;
-        if (n.Card) losses.push({ Code: 'DRAWIO_CARD_FLATTENED', Message: `Data card on node '${n.ID}' exported as plain vertex.`, PageID: page.ID, ElementID: n.ID });
+        if (n.Card) {
+            losses.push({ Code: 'DRAWIO_CARD_FLATTENED', Message: `Data card on node '${n.ID}' exported as plain vertex.`, PageID: page.ID, ElementID: n.ID });
+        } else if (n.Kind === 'custom' || n.Kind === 'card' || n.Kind === 'swimlane' || n.Kind === 'group' || (n.Kind === 'page-reference' && !n.TargetPageID)) {
+            losses.push({ Code: 'DRAWIO_NODE_KIND_LOST', Message: `Node '${n.ID}' kind '${n.Kind}' cannot be preserved cleanly in mxGraph export.`, PageID: page.ID, ElementID: n.ID });
+        }
         CollectUnemittedNodeFieldLosses(n, page.ID, 'DRAWIO', losses, { IncludeTargetPage: true });
         const pg = n.GroupID ? groupById.Get(n.GroupID) : undefined;
         const parent = pg ? groupCell.Get(pg.ID)! : layerCell.Get(n.LayerID) ?? '1';
@@ -524,6 +619,14 @@ function renderMxGraphModelXml(
         });
     }
     for (const a of notes) {
+        if (a.Kind !== 'label') {
+            losses.push({
+                Code: 'DRAWIO_ANNOTATION_CONVERTED_TO_NODE',
+                Message: `Annotation '${a.ID}' (kind '${a.Kind}') was exported as a vertex cell and will re-import as a node.`,
+                PageID: page.ID,
+                ElementID: a.ID,
+            });
+        }
         if (a.Card) losses.push({ Code: 'DRAWIO_CARD_FLATTENED', Message: `Data card on annotation '${a.ID}' exported as plain vertex.`, PageID: page.ID, ElementID: a.ID });
         if (a.Anchor) losses.push({ Code: 'DRAWIO_ANNOTATION_ANCHOR_FLATTENED', Message: `Annotation anchor on '${a.ID}' cannot be represented in mxGraph export.`, PageID: page.ID, ElementID: a.ID });
         CollectUnemittedAnnotationFieldLosses(a, page.ID, 'DRAWIO', losses);

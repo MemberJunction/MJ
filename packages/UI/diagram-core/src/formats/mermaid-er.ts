@@ -235,13 +235,25 @@ export function ExportMermaidErDiagram(doc: DiagramDocument, options: DiagramExp
     for (const e of pageEdges) {
         const src = symbols.Lookup(e.SourceNodeID), tgt = symbols.Lookup(e.TargetNodeID);
         if (!src || !tgt) continue;
-        if (!e.SourceCardinality && !e.TargetCardinality && (
-            (e.StartMarker && e.StartMarker !== 'none' && e.StartMarker !== 'one') ||
-            (e.EndMarker && e.EndMarker !== 'arrow' && e.EndMarker !== 'zero-or-many')
-        )) {
-            losses.push({ Code: 'MERMAID_RELATION_FLATTENED', Message: `Edge '${e.ID}' non-ER markers were flattened to default ER cardinalities.`, PageID: scope.PageID, ElementID: e.ID });
+        if (!e.SourceCardinality) {
+            losses.push({ Code: 'MERMAID_ER_CARDINALITY_INVENTED', Message: `Edge '${e.ID}' lacked SourceCardinality and defaulted to 'one' in Mermaid erDiagram export.`, PageID: scope.PageID, ElementID: e.ID });
         }
-        const left = LEFT_CARD_OUT[e.SourceCardinality ?? 'one'], right = RIGHT_CARD_OUT[e.TargetCardinality ?? 'zero-or-many'];
+        if (!e.TargetCardinality) {
+            losses.push({ Code: 'MERMAID_ER_CARDINALITY_INVENTED', Message: `Edge '${e.ID}' lacked TargetCardinality and defaulted to 'zero-or-many' in Mermaid erDiagram export.`, PageID: scope.PageID, ElementID: e.ID });
+        }
+        const effectiveSrc = e.SourceCardinality ?? 'one';
+        const effectiveTgt = e.TargetCardinality ?? 'zero-or-many';
+        if (
+            e.LineStyle === 'dotted' ||
+            (e.StartMarker && e.StartMarker !== effectiveSrc) ||
+            (e.EndMarker && e.EndMarker !== effectiveTgt)
+        ) {
+            losses.push({ Code: 'MERMAID_RELATION_FLATTENED', Message: `Edge '${e.ID}' markers or line style were flattened in Mermaid erDiagram export.`, PageID: scope.PageID, ElementID: e.ID });
+        }
+        if (!e.Label?.trim()) {
+            losses.push({ Code: 'MERMAID_ER_LABEL_INVENTED', Message: `Unlabeled edge '${e.ID}' received placeholder label 'relates' in Mermaid erDiagram export.`, PageID: scope.PageID, ElementID: e.ID });
+        }
+        const left = LEFT_CARD_OUT[effectiveSrc], right = RIGHT_CARD_OUT[effectiveTgt];
         const mid = e.LineStyle === 'dashed' || e.LineStyle === 'dotted' ? '..' : '--';
         lines.push(`    ${src} ${left}${mid}${right} ${tgt} : "${e.Label?.trim() ? EscapeMermaidLabel(e.Label.trim()) : 'relates'}"`);
     }

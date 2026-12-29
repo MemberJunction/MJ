@@ -290,6 +290,15 @@ export function ExportMermaidStateDiagram(doc: DiagramDocument, options: Diagram
 
     for (const node of pageNodes) {
         const k = kindById.Get(node.ID);
+        const expectedNodeKind = k === 'choice' ? 'decision' : k === 'start' || k === 'end' ? 'start-end' : 'process';
+        if ((node.Kind === 'process' || node.Kind === 'decision' || node.Kind === 'start-end') && node.Kind !== expectedNodeKind) {
+            losses.push({
+                Code: 'MERMAID_NODE_KIND_LOST',
+                Message: `State '${node.ID}' node kind '${node.Kind}' does not match emitted state kind '${k}' and will re-import as '${expectedNodeKind}'.`,
+                PageID: scope.PageID,
+                ElementID: node.ID,
+            });
+        }
         if (k === 'start' || k === 'end') {
             if (!connectedNodeIds.Has(node.ID)) {
                 losses.push({

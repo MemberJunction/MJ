@@ -3,7 +3,7 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { JSDOM } from 'jsdom';
 import { describe, expect, it } from 'vitest';
-import { DIAGRAM_SCHEMA_VERSION, type DiagramDocument } from '../types.js';
+import { DIAGRAM_SCHEMA_VERSION, type DiagramDocument, type DiagramEdge, type DiagramMarkerKind, type DiagramShapeKind } from '../types.js';
 import {
     DecodeDiagramUtf8,
     ExportMermaidClassDiagram,
@@ -741,5 +741,231 @@ describe('PR1-S15: Mermaid sequence, class, and ER dialects', () => {
             expect((err as { Format?: string }).Format).toBe('mermaid');
             expect((err as { Location?: { Line?: number } }).Location?.Line).toBe(2);
         }
+    });
+
+    it('Cycle 6 F-2: table-driven fidelity matrix over every node kind, edge property, marker, and ER default for sequence, class, and ER dialects', () => {
+        const allKinds: readonly DiagramShapeKind[] = [
+            'process', 'decision', 'start-end', 'database', 'note', 'swimlane', 'group',
+            'subprocess', 'data', 'document', 'actor', 'manual-operation', 'sticky',
+            'callout', 'page-reference', 'lifeline', 'table', 'card', 'custom',
+        ];
+        const allMarkers: readonly DiagramMarkerKind[] = [
+            'none', 'arrow', 'open-arrow', 'diamond', 'circle', 'open-diamond',
+            'triangle', 'open-triangle', 'crow-foot', 'one', 'zero-or-one', 'one-or-many', 'zero-or-many',
+        ];
+        const makeDoc = (nodes: DiagramDocument['Nodes'], edges: DiagramDocument['Edges'] = [], twoPages = false): DiagramDocument => ({
+            SchemaVersion: DIAGRAM_SCHEMA_VERSION,
+            ID: 'icf-f2-domain',
+            Pages: twoPages ? [{ ID: 'p1', Name: 'P1', Order: 0 }, { ID: 'p2', Name: 'P2', Order: 1 }] : [{ ID: 'p1', Name: 'P1', Order: 0 }],
+            Layers: twoPages
+                ? [{ ID: 'l1', PageID: 'p1', Name: 'L1', Order: 0, Visible: true, Locked: false }, { ID: 'l2', PageID: 'p2', Name: 'L2', Order: 0, Visible: true, Locked: false }]
+                : [{ ID: 'l1', PageID: 'p1', Name: 'L1', Order: 0, Visible: true, Locked: false }],
+            Groups: [],
+            Nodes: nodes,
+            Edges: edges,
+        });
+
+        // 1. Every node kind across sequence, class, and ER: round-trips Kind or fails Strict:true
+        const dialects = [
+            { Export: ExportMermaidSequenceDiagram, Import: ImportMermaidSequenceDiagram },
+            { Export: ExportMermaidClassDiagram, Import: ImportMermaidClassDiagram },
+            { Export: ExportMermaidErDiagram, Import: ImportMermaidErDiagram },
+        ] as const;
+        for (const d of dialects) {
+            for (const kind of allKinds) {
+                const doc = makeDoc(
+                    [{ ID: 'N1', PageID: 'p1', LayerID: 'l1', Kind: kind, ...(kind === 'page-reference' ? { TargetPageID: 'p2' } : {}), ...(kind === 'card' ? { Card: { Kind: 'EntityView' as const, ViewID: 'v1', EntityName: 'ICF Renewals', Display: 'kpi' as const } } : {}), Label: `K-${kind}`, Position: { X: 0, Y: 0 }, Size: { Width: 160, Height: 80 }, Ports: [] }],
+                    [], kind === 'page-reference',
+                );
+                const exp = d.Export(doc, { Format: 'mermaid' });
+                if (exp.Losses.length === 0) {
+                    const strictExp = d.Export(doc, { Format: 'mermaid', Strict: true });
+                    const re = d.Import(strictExp.Bytes);
+                    expect(re.Document.Nodes[0]?.Kind).toBe(kind);
+                } else {
+                    expect(() => d.Export(doc, { Format: 'mermaid', Strict: true })).toThrow(/STRICT_EXPORT_LOSS/);
+                }
+            }
+        }
+
+        // 2. Dropped visual/routing/attachment edge properties fail Strict:true in sequence, class, and ER
+        const commonEdgePatches: ReadonlyArray<Partial<DiagramEdge>> = [
+            { Color: '#0076b6' },
+            { StrokeWidth: 3 },
+            { Waypoints: [{ X: 100, Y: 50 }] },
+            { Routing: 'curved' },
+            { SourceSide: 'right' },
+            { TargetSide: 'left' },
+            { SourcePortID: 'p1' },
+            { TargetPortID: 'p2' },
+            { LineStyle: 'dotted' },
+        ];
+        for (const patch of commonEdgePatches) {
+            const seqDoc = makeDoc(
+                [
+                    { ID: 'A', PageID: 'p1', LayerID: 'l1', Kind: 'lifeline', Label: 'A', Position: { X: 0, Y: 0 }, Size: { Width: 140, Height: 200 }, Ports: patch.SourcePortID ? [{ ID: 'p1', Direction: 'output', Side: 'right' }] : [] },
+                    { ID: 'B', PageID: 'p1', LayerID: 'l1', Kind: 'lifeline', Label: 'B', Position: { X: 220, Y: 0 }, Size: { Width: 140, Height: 200 }, Ports: patch.TargetPortID ? [{ ID: 'p2', Direction: 'input', Side: 'left' }] : [] },
+                ],
+                [{ ID: 'e1', PageID: 'p1', LayerID: 'l1', SourceNodeID: 'A', TargetNodeID: 'B', Label: 'call', EndMarker: 'arrow', ...patch }],
+            );
+            expect(() => ExportMermaidSequenceDiagram(seqDoc, { Format: 'mermaid', Strict: true })).toThrow(/STRICT_EXPORT_LOSS/);
+
+            const tblDoc = makeDoc(
+                [
+                    { ID: 'A', PageID: 'p1', LayerID: 'l1', Kind: 'table', Label: 'A', Position: { X: 0, Y: 0 }, Size: { Width: 180, Height: 80 }, Ports: patch.SourcePortID ? [{ ID: 'p1', Direction: 'output', Side: 'right' }] : [] },
+                    { ID: 'B', PageID: 'p1', LayerID: 'l1', Kind: 'table', Label: 'B', Position: { X: 240, Y: 0 }, Size: { Width: 180, Height: 80 }, Ports: patch.TargetPortID ? [{ ID: 'p2', Direction: 'input', Side: 'left' }] : [] },
+                ],
+                [{ ID: 'e1', PageID: 'p1', LayerID: 'l1', SourceNodeID: 'A', TargetNodeID: 'B', Label: 'rel', SourceCardinality: 'one', TargetCardinality: 'zero-or-many', ...patch }],
+            );
+            expect(() => ExportMermaidClassDiagram(tblDoc, { Format: 'mermaid', Strict: true })).toThrow(/STRICT_EXPORT_LOSS/);
+            expect(() => ExportMermaidErDiagram(tblDoc, { Format: 'mermaid', Strict: true })).toThrow(/STRICT_EXPORT_LOSS/);
+        }
+
+        // 3. Class markers: every StartMarker and EndMarker either round-trips identically or reports MERMAID_RELATION_FLATTENED
+        for (const m of allMarkers) {
+            for (const edgeOverride of [
+                { StartMarker: m, EndMarker: 'none' as const },
+                { StartMarker: 'none' as const, EndMarker: m },
+            ]) {
+                const doc = makeDoc(
+                    [
+                        { ID: 'A', PageID: 'p1', LayerID: 'l1', Kind: 'table', Label: 'A', Position: { X: 0, Y: 0 }, Size: { Width: 180, Height: 80 }, Ports: [] },
+                        { ID: 'B', PageID: 'p1', LayerID: 'l1', Kind: 'table', Label: 'B', Position: { X: 240, Y: 0 }, Size: { Width: 180, Height: 80 }, Ports: [] },
+                    ],
+                    [{ ID: 'e1', PageID: 'p1', LayerID: 'l1', SourceNodeID: 'A', TargetNodeID: 'B', ...edgeOverride }],
+                );
+                const exp = ExportMermaidClassDiagram(doc, { Format: 'mermaid' });
+                if (exp.Losses.length === 0) {
+                    const strictExp = ExportMermaidClassDiagram(doc, { Format: 'mermaid', Strict: true });
+                    const re = ImportMermaidClassDiagram(strictExp.Bytes);
+                    expect(re.Document.Edges[0]?.StartMarker).toBe(edgeOverride.StartMarker);
+                    expect(re.Document.Edges[0]?.EndMarker).toBe(edgeOverride.EndMarker);
+                } else {
+                    expect(() => ExportMermaidClassDiagram(doc, { Format: 'mermaid', Strict: true })).toThrow(/STRICT_EXPORT_LOSS/);
+                }
+            }
+        }
+
+        // 4. Plain ER edge without label or cardinalities reports invented label & cardinalities and fails Strict:true
+        const plainErDoc = makeDoc(
+            [
+                { ID: 'A', PageID: 'p1', LayerID: 'l1', Kind: 'table', Label: 'A', Position: { X: 0, Y: 0 }, Size: { Width: 180, Height: 80 }, Ports: [] },
+                { ID: 'B', PageID: 'p1', LayerID: 'l1', Kind: 'table', Label: 'B', Position: { X: 240, Y: 0 }, Size: { Width: 180, Height: 80 }, Ports: [] },
+            ],
+            [{ ID: 'e1', PageID: 'p1', LayerID: 'l1', SourceNodeID: 'A', TargetNodeID: 'B' }],
+        );
+        const plainErOut = ExportMermaidErDiagram(plainErDoc, { Format: 'mermaid' });
+        expect(plainErOut.Losses.some((l) => l.Code === 'MERMAID_ER_LABEL_INVENTED')).toBe(true);
+        expect(plainErOut.Losses.filter((l) => l.Code === 'MERMAID_ER_CARDINALITY_INVENTED')).toHaveLength(2);
+        expect(() => ExportMermaidErDiagram(plainErDoc, { Format: 'mermaid', Strict: true })).toThrow(/STRICT_EXPORT_LOSS/);
+    });
+
+    it('Cycle 6 F-10: parses hyphenated sequence IDs left-to-right, rejects malformed participant IDs, and reports all flattened sequence constructs', () => {
+        // 1. Exact repro: 'api-xml-)Client: done' yields 'api-xml' and 'Client' (never 'api' and 'ml-)Client')
+        const hyphenRes = ImportMermaidSequenceDiagram('sequenceDiagram\n    api-xml-)Client: done');
+        expect(hyphenRes.Document.Nodes.map((n) => n.ID).sort()).toEqual(['Client', 'api-xml']);
+        expect(hyphenRes.Document.SemanticModel?.Kind).toBe('sequence');
+        if (hyphenRes.Document.SemanticModel?.Kind === 'sequence') {
+            expect(hyphenRes.Document.SemanticModel.Participants).toEqual(['api-xml', 'Client']);
+        }
+        expect(hyphenRes.Document.Edges[0]?.SourceNodeID).toBe('api-xml');
+        expect(hyphenRes.Document.Edges[0]?.TargetNodeID).toBe('Client');
+        expect(hyphenRes.Document.Edges[0]?.Label).toBe('done');
+        expect(hyphenRes.Losses.some((l) => l.Code === 'MERMAID_SEQUENCE_MARKER_FLATTENED')).toBe(true);
+
+        // 2. Exact repro: 'participant A@{ "type" : "boundary" }' throws located DiagramFormatError (no bogus participant ID)
+        let badPartErr: unknown;
+        try { ImportMermaidSequenceDiagram('sequenceDiagram\n    participant A@{ "type" : "boundary" }'); } catch (e) { badPartErr = e; }
+        expect((badPartErr as { name?: string }).name).toBe('DiagramFormatError');
+        expect((badPartErr as { Code?: string }).Code).toBe('MERMAID_INVALID_PARTICIPANT_ID');
+        expect((badPartErr as { Location?: { Line?: number } }).Location?.Line).toBe(2);
+
+        // Invalid message endpoint ID also throws MERMAID_INVALID_PARTICIPANT_ID
+        expect(() => ImportMermaidSequenceDiagram('sequenceDiagram\n    bad@id->>Client: hi')).toThrow(/MERMAID_INVALID_PARTICIPANT_ID/);
+
+        // 3. Flattened features (Note over A,B / Note left of / activate / deactivate / autonumber / -x / + shorthand) all report diagnostics
+        const flattened = ImportMermaidSequenceDiagram(`sequenceDiagram
+    autonumber
+    participant A
+    participant B
+    activate A
+    A->>+B: request
+    Note over A,B: shared note
+    Note left of A: side note
+    B-xA: dropped reply
+    deactivate A`);
+        expect(flattened.Losses.some((l) => l.Code === 'MERMAID_SEQUENCE_AUTONUMBER_OMITTED')).toBe(true);
+        expect(flattened.Losses.some((l) => l.Code === 'MERMAID_SEQUENCE_ACTIVATION_OMITTED')).toBe(true);
+        expect(flattened.Losses.some((l) => l.Code === 'MERMAID_SEQUENCE_NOTE_SPAN_FLATTENED')).toBe(true);
+        expect(flattened.Losses.filter((l) => l.Code === 'MERMAID_SEQUENCE_NOTE_PLACEMENT_FLATTENED')).toHaveLength(2);
+        expect(flattened.Losses.some((l) => l.Code === 'MERMAID_SEQUENCE_MARKER_FLATTENED')).toBe(true);
+    });
+
+    it('Cycle 6 F-11: round-trips benign "Learn JavaScript: basics" labels in sequence, class, and ER dialects under Strict and validates with Mermaid parser', async () => {
+        const mermaid = await loadRealMermaidParser();
+        const label = 'Learn JavaScript: basics';
+
+        // 1. Sequence diagram
+        const seqDoc: DiagramDocument = {
+            SchemaVersion: DIAGRAM_SCHEMA_VERSION,
+            ID: 'icf-js-seq',
+            Pages: [{ ID: 'p1', Name: 'P1', Order: 0 }],
+            Layers: [{ ID: 'l1', PageID: 'p1', Name: 'L1', Order: 0, Visible: true, Locked: false }],
+            Groups: [],
+            Nodes: [
+                { ID: 'A', PageID: 'p1', LayerID: 'l1', Kind: 'lifeline', Label: label, Position: { X: 0, Y: 0 }, Size: { Width: 140, Height: 200 }, Ports: [] },
+                { ID: 'B', PageID: 'p1', LayerID: 'l1', Kind: 'lifeline', Label: 'Mentor', Position: { X: 220, Y: 0 }, Size: { Width: 140, Height: 200 }, Ports: [] },
+            ],
+            Edges: [{ ID: 'm1', PageID: 'p1', LayerID: 'l1', SourceNodeID: 'A', TargetNodeID: 'B', Label: label, EndMarker: 'arrow' }],
+            SemanticModel: { Kind: 'sequence', Participants: ['A', 'B'], Events: [{ Kind: 'call', EdgeID: 'm1' }] },
+        };
+        const seqOut = ExportMermaidSequenceDiagram(seqDoc, { Format: 'mermaid', Strict: true });
+        const seqText = DecodeDiagramUtf8(seqOut.Bytes);
+        await expect(mermaid.parse(seqText)).resolves.toBeTruthy();
+        const seqRe = ImportMermaidSequenceDiagram(seqText);
+        expect(seqRe.Document.Nodes.find((n) => n.ID === 'A')?.Label).toBe(label);
+        expect(seqRe.Document.Edges[0]?.Label).toBe(label);
+
+        // 2. Class diagram
+        const classDoc: DiagramDocument = {
+            SchemaVersion: DIAGRAM_SCHEMA_VERSION,
+            ID: 'icf-js-class',
+            Pages: [{ ID: 'p1', Name: 'P1', Order: 0 }],
+            Layers: [{ ID: 'l1', PageID: 'p1', Name: 'L1', Order: 0, Visible: true, Locked: false }],
+            Groups: [],
+            Nodes: [
+                { ID: 'Course', PageID: 'p1', LayerID: 'l1', Kind: 'table', Label: label, Position: { X: 0, Y: 0 }, Size: { Width: 200, Height: 80 }, Ports: [] },
+                { ID: 'Module', PageID: 'p1', LayerID: 'l1', Kind: 'table', Label: 'Module', Position: { X: 260, Y: 0 }, Size: { Width: 200, Height: 80 }, Ports: [] },
+            ],
+            Edges: [{ ID: 'r1', PageID: 'p1', LayerID: 'l1', SourceNodeID: 'Course', TargetNodeID: 'Module', Label: label, EndMarker: 'arrow' }],
+            SemanticModel: { Kind: 'class', Classes: { Course: [], Module: [] }, Relationships: { r1: 'association' } },
+        };
+        const classOut = ExportMermaidClassDiagram(classDoc, { Format: 'mermaid', Strict: true });
+        const classText = DecodeDiagramUtf8(classOut.Bytes);
+        await expect(mermaid.parse(classText)).resolves.toBeTruthy();
+        const classRe = ImportMermaidClassDiagram(classText);
+        expect(classRe.Document.Nodes.find((n) => n.ID === 'Course')?.Label).toBe(label);
+        expect(classRe.Document.Edges[0]?.Label).toBe(label);
+
+        // 3. ER diagram
+        const erDoc: DiagramDocument = {
+            SchemaVersion: DIAGRAM_SCHEMA_VERSION,
+            ID: 'icf-js-er',
+            Pages: [{ ID: 'p1', Name: 'P1', Order: 0 }],
+            Layers: [{ ID: 'l1', PageID: 'p1', Name: 'L1', Order: 0, Visible: true, Locked: false }],
+            Groups: [],
+            Nodes: [
+                { ID: 'COURSE', PageID: 'p1', LayerID: 'l1', Kind: 'table', Label: label, Position: { X: 0, Y: 0 }, Size: { Width: 200, Height: 80 }, Ports: [] },
+                { ID: 'LESSON', PageID: 'p1', LayerID: 'l1', Kind: 'table', Label: 'LESSON', Position: { X: 260, Y: 0 }, Size: { Width: 200, Height: 80 }, Ports: [] },
+            ],
+            Edges: [{ ID: 'e1', PageID: 'p1', LayerID: 'l1', SourceNodeID: 'COURSE', TargetNodeID: 'LESSON', Label: label, SourceCardinality: 'one', TargetCardinality: 'zero-or-many' }],
+            SemanticModel: { Kind: 'er', Entities: { COURSE: [{ Name: 'id', Type: 'uuid', PK: true }], LESSON: [] } },
+        };
+        const erOut = ExportMermaidErDiagram(erDoc, { Format: 'mermaid', Strict: true });
+        const erText = DecodeDiagramUtf8(erOut.Bytes);
+        await expect(mermaid.parse(erText)).resolves.toBeTruthy();
+        const erRe = ImportMermaidErDiagram(erText);
+        expect(erRe.Document.Nodes.find((n) => n.ID === 'COURSE')?.Label).toBe(label);
+        expect(erRe.Document.Edges[0]?.Label).toBe(label);
     });
 });

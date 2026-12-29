@@ -525,24 +525,54 @@ export function ExportMermaidClassDiagram(doc: DiagramDocument, options: Diagram
         const src = symbols.Lookup(e.SourceNodeID), tgt = symbols.Lookup(e.TargetNodeID);
         if (!src || !tgt) continue;
         const explicitKind = sem?.Relationships[CanonicalDiagramKey(e.ID)];
-        const isStartAgg = (explicitKind === undefined || explicitKind === 'association') && e.StartMarker === 'open-diamond';
-        const isEndAgg = !isStartAgg && (explicitKind === undefined || explicitKind === 'association') && e.EndMarker === 'open-diamond';
-        const kind = explicitKind ?? (e.EndMarker === 'open-triangle' || e.EndMarker === 'triangle' ? 'inheritance' : e.StartMarker === 'diamond' || e.EndMarker === 'diamond' ? 'composition' : 'association');
-        if (e.LineStyle === 'dotted' || e.EndMarker === 'circle' || e.EndMarker === 'crow-foot' || e.StartMarker === 'circle' || e.StartMarker === 'crow-foot') {
+        const effectiveStart: DiagramMarkerKind = e.StartMarker ?? 'none';
+        const effectiveEnd: DiagramMarkerKind = e.EndMarker ?? 'arrow';
+        const isStartAgg = (explicitKind === undefined || explicitKind === 'association') && effectiveStart === 'open-diamond';
+        const isEndAgg = !isStartAgg && (explicitKind === undefined || explicitKind === 'association') && effectiveEnd === 'open-diamond';
+        const kind = explicitKind ?? (effectiveEnd === 'open-triangle' || effectiveEnd === 'triangle' ? 'inheritance' : effectiveStart === 'diamond' || effectiveEnd === 'diamond' ? 'composition' : 'association');
+        const dashed = e.LineStyle === 'dashed' || e.LineStyle === 'dotted';
+
+        let op: string;
+        let emittedStart: DiagramMarkerKind;
+        let emittedEnd: DiagramMarkerKind;
+        let reversesEndpoints = false;
+        if (isStartAgg) {
+            op = dashed ? 'o..' : 'o--';
+            emittedStart = 'open-diamond';
+            emittedEnd = 'none';
+        } else if (isEndAgg) {
+            op = dashed ? '..o' : '--o';
+            emittedStart = 'none';
+            emittedEnd = 'open-diamond';
+            reversesEndpoints = true;
+        } else if (kind === 'inheritance') {
+            op = dashed ? '..|>' : '--|>';
+            emittedStart = 'none';
+            emittedEnd = 'open-triangle';
+        } else if (kind === 'composition') {
+            if (effectiveEnd === 'diamond' && effectiveStart !== 'diamond') {
+                op = dashed ? '..*' : '--*';
+                emittedStart = 'none';
+                emittedEnd = 'diamond';
+                reversesEndpoints = true;
+            } else {
+                op = dashed ? '*..' : '*--';
+                emittedStart = 'diamond';
+                emittedEnd = 'none';
+            }
+        } else if (effectiveEnd === 'none' && effectiveStart === 'none') {
+            op = dashed ? '..' : '--';
+            emittedStart = 'none';
+            emittedEnd = 'none';
+        } else {
+            op = dashed ? '..>' : '-->';
+            emittedStart = 'none';
+            emittedEnd = 'arrow';
+        }
+
+        if (e.LineStyle === 'dotted' || reversesEndpoints || effectiveStart !== emittedStart || effectiveEnd !== emittedEnd) {
             losses.push({ Code: 'MERMAID_RELATION_FLATTENED', Message: `Class relationship '${e.ID}' markers or line style were flattened.`, PageID: scope.PageID, ElementID: e.ID });
         }
-        const dashed = e.LineStyle === 'dashed' || e.LineStyle === 'dotted';
-        const op = isStartAgg
-            ? (dashed ? 'o..' : 'o--')
-            : isEndAgg
-                ? (dashed ? '..o' : '--o')
-                : kind === 'inheritance'
-                    ? (dashed ? '..|>' : '--|>')
-                    : kind === 'composition'
-                        ? (e.EndMarker === 'diamond' && e.StartMarker !== 'diamond' ? (dashed ? '..*' : '--*') : (dashed ? '*..' : '*--'))
-                        : e.EndMarker === 'none' && (!e.StartMarker || e.StartMarker === 'none')
-                            ? (dashed ? '..' : '--')
-                            : dashed ? '..>' : '-->';
         const srcMult = e.SourceCardinality ? ` "${CARDINALITY_TO_CLASS_MULT[e.SourceCardinality]}"` : '';
         const tgtMult = e.TargetCardinality ? ` "${CARDINALITY_TO_CLASS_MULT[e.TargetCardinality]}"` : '';
         lines.push(`    ${src}${srcMult} ${op}${tgtMult} ${tgt}${e.Label?.trim() ? ` : ${EscapeMermaidLabel(e.Label.trim()).replace(/:/g, '#58;')}` : ''}`);

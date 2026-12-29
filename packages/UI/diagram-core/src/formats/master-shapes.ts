@@ -362,7 +362,8 @@ export function ResolveShapeWithMaster(
     inheritedMasterId?: string,
     budget?: DrawingExpansionBudget,
 ): { Resolved: ParsedDrawingShape; MasterName: string } {
-    const effectiveMasterId = shape.MasterID ?? inheritedMasterId;
+    const hasOwnMaster = Boolean(shape.MasterID);
+    const effectiveMasterId = hasOwnMaster ? shape.MasterID : (shape.MasterShapeID ? inheritedMasterId : undefined);
     if (!effectiveMasterId) {
         return { Resolved: mergeShapeLayers([shape], shape, undefined, budget), MasterName: '' };
     }
@@ -370,6 +371,7 @@ export function ResolveShapeWithMaster(
     const visited = new Set<string>();
     let curMasterId: string | undefined = effectiveMasterId;
     let curShapeId: string | undefined = shape.MasterShapeID;
+    let allowRootFallback = hasOwnMaster;
     let masterName = '';
     while (curMasterId) {
         if (visited.has(curMasterId)) FailFormat('VSDX_MASTER_CYCLE', `Cyclic master inheritance detected at Master='${curMasterId}'.`, 'vsdx');
@@ -377,13 +379,20 @@ export function ResolveShapeWithMaster(
         visited.add(curMasterId);
         const master = masters.get(curMasterId);
         if (!master) break;
-        if (!masterName) masterName = master.NameU || master.Name;
-        const mShape = curShapeId ? master.ShapesByID.get(curShapeId) : master.RootShapes[0];
-        if (mShape) { chain.push(mShape); curMasterId = mShape.MasterID ?? master.BaseMasterID; curShapeId = mShape.MasterShapeID; }
-        else { curMasterId = master.BaseMasterID; curShapeId = undefined; }
+        const mShape = curShapeId ? master.ShapesByID.get(curShapeId) : allowRootFallback ? master.RootShapes[0] : undefined;
+        if (mShape) {
+            if (!masterName) masterName = hasOwnMaster ? (master.NameU || master.Name) : (mShape.NameU || mShape.Name);
+            chain.push(mShape);
+            curMasterId = mShape.MasterID ?? master.BaseMasterID;
+            curShapeId = mShape.MasterShapeID;
+            allowRootFallback = Boolean(mShape.MasterID) || allowRootFallback;
+        } else {
+            if (!masterName && hasOwnMaster) masterName = master.NameU || master.Name;
+            curMasterId = master.BaseMasterID;
+        }
     }
     if (chain.length === 0) {
-        return { Resolved: mergeShapeLayers([shape], shape, effectiveMasterId, budget), MasterName: masterName };
+        return { Resolved: mergeShapeLayers([shape], shape, hasOwnMaster ? effectiveMasterId : undefined, budget), MasterName: masterName };
     }
     const layers = [...chain.reverse(), shape];
     return {
@@ -418,6 +427,38 @@ export function ComposeShapeLocalTransform(parent: Readonly<DrawingAffineTransfo
         A: parent.A * a + parent.C * b, B: parent.B * a + parent.D * b,
         C: parent.A * c + parent.C * d, D: parent.B * c + parent.D * d,
         E: parent.A * e + parent.C * f + parent.E, F: parent.B * e + parent.D * f + parent.F,
+    };
+}
+
+/** Composes a 1-D connector's local pin/locpin/flip/rotation affine transform with its parent transform. */
+export function ComposeConnectorLocalTransform(
+    parent: Readonly<DrawingAffineTransform>,
+    cells: ReadonlyMap<string, string>,
+): { Transform: DrawingAffineTransform; Width: number; Height: number } {
+    const beginX = ReadDrawingNumericCell(cells, 'BeginX', 0);
+    const beginY = ReadDrawingNumericCell(cells, 'BeginY', 0);
+    const endX = ReadDrawingNumericCell(cells, 'EndX', beginX);
+    const endY = ReadDrawingNumericCell(cells, 'EndY', beginY);
+    const w = parseFiniteNumber(cells.get('Width')) ?? (endX - beginX);
+    const h = parseFiniteNumber(cells.get('Height')) ?? (endY - beginY);
+    const pinX = parseFiniteNumber(cells.get('PinX')) ?? (beginX + endX) / 2;
+    const pinY = parseFiniteNumber(cells.get('PinY')) ?? (beginY + endY) / 2;
+    const locPinX = parseFiniteNumber(cells.get('LocPinX')) ?? w / 2;
+    const locPinY = parseFiniteNumber(cells.get('LocPinY')) ?? h / 2;
+    const angle = ReadDrawingNumericCell(cells, 'Angle', 0);
+    const flipX = ReadDrawingNumericCell(cells, 'FlipX', 0) !== 0 ? -1 : 1;
+    const flipY = ReadDrawingNumericCell(cells, 'FlipY', 0) !== 0 ? -1 : 1;
+    const cos = Math.cos(angle), sin = Math.sin(angle);
+    const a = cos * flipX, b = sin * flipX, c = -sin * flipY, d = cos * flipY;
+    const e = pinX - (a * locPinX + c * locPinY), f = pinY - (b * locPinX + d * locPinY);
+    return {
+        Transform: {
+            A: parent.A * a + parent.C * b, B: parent.B * a + parent.D * b,
+            C: parent.A * c + parent.C * d, D: parent.B * c + parent.D * d,
+            E: parent.A * e + parent.C * f + parent.E, F: parent.B * e + parent.D * f + parent.F,
+        },
+        Width: w,
+        Height: h,
     };
 }
 

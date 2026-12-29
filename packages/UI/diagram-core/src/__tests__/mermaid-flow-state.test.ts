@@ -3,7 +3,7 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { JSDOM } from 'jsdom';
 import { describe, expect, it } from 'vitest';
-import { DIAGRAM_SCHEMA_VERSION, type DiagramDocument } from '../types.js';
+import { DIAGRAM_SCHEMA_VERSION, type DiagramDocument, type DiagramEdge, type DiagramShapeKind } from '../types.js';
 import {
     DecodeDiagramUtf8,
     ExportMermaidFlowchart,
@@ -546,5 +546,139 @@ describe('PR1-S14: ReDoS-safe Mermaid lexer, flowchart, and state dialects', () 
             expect((err as { Format?: string }).Format).toBe('mermaid');
             expect((err as { Location?: { Line?: number } }).Location?.Line).toBe(2);
         }
+    });
+
+    it('Cycle 6 F-2: table-driven fidelity matrix over every node kind, group kind, and edge property for flowchart and stateDiagram', () => {
+        const allKinds: readonly DiagramShapeKind[] = [
+            'process', 'decision', 'start-end', 'database', 'note', 'swimlane', 'group',
+            'subprocess', 'data', 'document', 'actor', 'manual-operation', 'sticky',
+            'callout', 'page-reference', 'lifeline', 'table', 'card', 'custom',
+        ];
+        const baseDoc = (nodes: DiagramDocument['Nodes'], edges: DiagramDocument['Edges'] = [], groups: DiagramDocument['Groups'] = [], twoPages = false): DiagramDocument => ({
+            SchemaVersion: DIAGRAM_SCHEMA_VERSION,
+            ID: 'icf-f2-matrix',
+            Pages: twoPages ? [{ ID: 'p1', Name: 'P1', Order: 0 }, { ID: 'p2', Name: 'P2', Order: 1 }] : [{ ID: 'p1', Name: 'P1', Order: 0 }],
+            Layers: twoPages
+                ? [{ ID: 'l1', PageID: 'p1', Name: 'L1', Order: 0, Visible: true, Locked: false }, { ID: 'l2', PageID: 'p2', Name: 'L2', Order: 0, Visible: true, Locked: false }]
+                : [{ ID: 'l1', PageID: 'p1', Name: 'L1', Order: 0, Visible: true, Locked: false }],
+            Groups: groups,
+            Nodes: nodes,
+            Edges: edges,
+        });
+
+        // 1. Every node kind in flowchart: round-trips Kind or reports MERMAID_NODE_KIND_LOST and fails Strict:true
+        for (const kind of allKinds) {
+            const doc = baseDoc(
+                [{ ID: 'n1', PageID: 'p1', LayerID: 'l1', Kind: kind, ...(kind === 'page-reference' ? { TargetPageID: 'p2' } : {}), ...(kind === 'card' ? { Card: { Kind: 'EntityView' as const, ViewID: 'v1', EntityName: 'ICF Renewals', Display: 'kpi' as const } } : {}), Label: `Node ${kind}`, Position: { X: 0, Y: 0 }, Size: { Width: 140, Height: 60 }, Ports: [] }],
+                [], [], kind === 'page-reference',
+            );
+            const exp = ExportMermaidFlowchart(doc, { Format: 'mermaid' });
+            if (exp.Losses.length === 0) {
+                const strictExp = ExportMermaidFlowchart(doc, { Format: 'mermaid', Strict: true });
+                const re = ImportMermaidFlowchart(strictExp.Bytes);
+                expect(re.Document.Nodes[0]?.Kind).toBe(kind);
+            } else {
+                expect(() => ExportMermaidFlowchart(doc, { Format: 'mermaid', Strict: true })).toThrow(/STRICT_EXPORT_LOSS/);
+            }
+        }
+
+        // 2. Swimlane group in flowchart reports MERMAID_GROUP_KIND_LOST and fails Strict:true
+        const laneFlow = baseDoc(
+            [{ ID: 'n1', PageID: 'p1', LayerID: 'l1', GroupID: 'g1', Kind: 'process', Label: 'Task', Position: { X: 20, Y: 40 }, Size: { Width: 140, Height: 60 }, Ports: [] }],
+            [],
+            [{ ID: 'g1', PageID: 'p1', LayerID: 'l1', Kind: 'swimlane', Label: 'ICF Lane', Position: { X: 0, Y: 0 }, Size: { Width: 240, Height: 140 } }],
+        );
+        expect(ExportMermaidFlowchart(laneFlow, { Format: 'mermaid' }).Losses.some((l) => l.Code === 'MERMAID_GROUP_KIND_LOST')).toBe(true);
+        expect(() => ExportMermaidFlowchart(laneFlow, { Format: 'mermaid', Strict: true })).toThrow(/STRICT_EXPORT_LOSS/);
+
+        // 3. Every node kind in stateDiagram: round-trips Kind or reports loss and fails Strict:true
+        for (const kind of allKinds) {
+            const nodes: DiagramDocument['Nodes'] = kind === 'start-end'
+                ? [
+                    { ID: 'n1', PageID: 'p1', LayerID: 'l1', Kind: 'start-end', Label: 'Start', Position: { X: 0, Y: 0 }, Size: { Width: 44, Height: 44 }, Ports: [] },
+                    { ID: 'n2', PageID: 'p1', LayerID: 'l1', Kind: 'process', Label: 'Step', Position: { X: 160, Y: 0 }, Size: { Width: 140, Height: 60 }, Ports: [] },
+                ]
+                : [{ ID: 'n1', PageID: 'p1', LayerID: 'l1', Kind: kind, ...(kind === 'page-reference' ? { TargetPageID: 'p2' } : {}), ...(kind === 'card' ? { Card: { Kind: 'EntityView' as const, ViewID: 'v1', EntityName: 'ICF Renewals', Display: 'kpi' as const } } : {}), Label: kind === 'decision' ? 'n1' : `State ${kind}`, Position: { X: 0, Y: 0 }, Size: { Width: 140, Height: 60 }, Ports: [] }];
+            const edges: DiagramDocument['Edges'] = kind === 'start-end'
+                ? [{ ID: 'e1', PageID: 'p1', LayerID: 'l1', SourceNodeID: 'n1', TargetNodeID: 'n2', EndMarker: 'arrow' }]
+                : [];
+            const doc = baseDoc(nodes, edges, [], kind === 'page-reference');
+            const exp = ExportMermaidStateDiagram(doc, { Format: 'mermaid' });
+            if (exp.Losses.length === 0) {
+                const strictExp = ExportMermaidStateDiagram(doc, { Format: 'mermaid', Strict: true });
+                const re = ImportMermaidStateDiagram(strictExp.Bytes);
+                expect(re.Document.Nodes.some((n) => n.Kind === kind)).toBe(true);
+            } else {
+                expect(() => ExportMermaidStateDiagram(doc, { Format: 'mermaid', Strict: true })).toThrow(/STRICT_EXPORT_LOSS/);
+            }
+        }
+
+        // 4. Dropped edge properties fail Strict:true in both flowchart and stateDiagram
+        const edgeCases: ReadonlyArray<Partial<DiagramEdge>> = [
+            { Color: '#0076b6' },
+            { StrokeWidth: 4 },
+            { Waypoints: [{ X: 120, Y: 80 }] },
+            { Routing: 'curved' },
+            { Routing: 'straight' },
+            { SourceSide: 'right' },
+            { TargetSide: 'left' },
+            { SourcePortID: 'p1' },
+            { TargetPortID: 'p2' },
+        ];
+        for (const edgePatch of edgeCases) {
+            const doc = baseDoc(
+                [
+                    { ID: 'a', PageID: 'p1', LayerID: 'l1', Kind: 'process', Label: 'A', Position: { X: 0, Y: 0 }, Size: { Width: 120, Height: 50 }, Ports: edgePatch.SourcePortID ? [{ ID: 'p1', Direction: 'output', Side: 'right' }] : [] },
+                    { ID: 'b', PageID: 'p1', LayerID: 'l1', Kind: 'process', Label: 'B', Position: { X: 200, Y: 0 }, Size: { Width: 120, Height: 50 }, Ports: edgePatch.TargetPortID ? [{ ID: 'p2', Direction: 'input', Side: 'left' }] : [] },
+                ],
+                [{ ID: 'e1', PageID: 'p1', LayerID: 'l1', SourceNodeID: 'a', TargetNodeID: 'b', EndMarker: 'arrow', ...edgePatch }],
+            );
+            expect(() => ExportMermaidFlowchart(doc, { Format: 'mermaid', Strict: true })).toThrow(/STRICT_EXPORT_LOSS/);
+            expect(() => ExportMermaidStateDiagram(doc, { Format: 'mermaid', Strict: true })).toThrow(/STRICT_EXPORT_LOSS/);
+        }
+    });
+
+    it('Cycle 6 F-11: round-trips benign "Learn JavaScript: basics" labels in flowchart and stateDiagram while still blocking real active link positions', async () => {
+        const mermaid = await loadRealMermaidParser();
+        const label = 'Learn JavaScript: basics';
+
+        // Flowchart export & import round-trip under Strict:true
+        const flowDoc: DiagramDocument = {
+            SchemaVersion: DIAGRAM_SCHEMA_VERSION,
+            ID: 'icf-js-flow',
+            Pages: [{ ID: 'p1', Name: 'P1', Order: 0 }],
+            Layers: [{ ID: 'l1', PageID: 'p1', Name: 'L1', Order: 0, Visible: true, Locked: false }],
+            Groups: [],
+            Nodes: [
+                { ID: 'a', PageID: 'p1', LayerID: 'l1', Kind: 'process', Label: label, Position: { X: 0, Y: 0 }, Size: { Width: 160, Height: 60 }, Ports: [] },
+                { ID: 'b', PageID: 'p1', LayerID: 'l1', Kind: 'process', Label: 'JavaScript: The Good Parts', Position: { X: 220, Y: 0 }, Size: { Width: 180, Height: 60 }, Ports: [] },
+            ],
+            Edges: [{ ID: 'e1', PageID: 'p1', LayerID: 'l1', SourceNodeID: 'a', TargetNodeID: 'b', Label: label, EndMarker: 'arrow' }],
+        };
+        const flowOut = ExportMermaidFlowchart(flowDoc, { Format: 'mermaid', Strict: true });
+        const flowText = DecodeDiagramUtf8(flowOut.Bytes);
+        await expect(mermaid.parse(flowText)).resolves.toBeTruthy();
+        const flowRe = ImportMermaidFlowchart(flowText);
+        expect(flowRe.Document.Nodes.find((n) => n.ID === 'a')?.Label).toBe(label);
+        expect(flowRe.Document.Nodes.find((n) => n.ID === 'b')?.Label).toBe('JavaScript: The Good Parts');
+        expect(flowRe.Document.Edges[0]?.Label).toBe(label);
+
+        // State diagram export & import round-trip under Strict:true
+        const stateDoc: DiagramDocument = {
+            ...flowDoc,
+            ID: 'icf-js-state',
+            SemanticModel: { Kind: 'state', States: { a: { Kind: 'state' }, b: { Kind: 'state' } }, Transitions: ['e1'] },
+        };
+        const stateOut = ExportMermaidStateDiagram(stateDoc, { Format: 'mermaid', Strict: true });
+        const stateText = DecodeDiagramUtf8(stateOut.Bytes);
+        await expect(mermaid.parse(stateText)).resolves.toBeTruthy();
+        const stateRe = ImportMermaidStateDiagram(stateText);
+        expect(stateRe.Document.Nodes.find((n) => n.ID === 'a')?.Label).toBe(label);
+        expect(stateRe.Document.Edges[0]?.Label).toBe(label);
+
+        // Real link/URL active positions remain blocked even with whitespace after the colon
+        expect(() => ImportMermaidFlowchart('flowchart LR\n    A["<a href=\\"javascript: alert(1)\\">x</a>"] --> B')).toThrow(/MERMAID_ACTIVE_CONTENT_FORBIDDEN/);
+        expect(() => ImportMermaidFlowchart('flowchart LR\n    A["[click](javascript: alert(1))"] --> B')).toThrow(/MERMAID_ACTIVE_CONTENT_FORBIDDEN/);
+        expect(() => ImportMermaidFlowchart('flowchart LR\n    click A "javascript: alert(1)"')).toThrow(/MERMAID_CALLBACK_FORBIDDEN/);
     });
 });

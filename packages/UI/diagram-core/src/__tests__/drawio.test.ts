@@ -1,6 +1,6 @@
 import { deflateRawSync, inflateRawSync } from 'node:zlib';
 import { describe, expect, it } from 'vitest';
-import { DIAGRAM_SCHEMA_VERSION, type DiagramCardinality, type DiagramDocument, type DiagramMarkerKind } from '../types.js';
+import { DIAGRAM_SCHEMA_VERSION, type DiagramCardinality, type DiagramDocument, type DiagramMarkerKind, type DiagramShapeKind } from '../types.js';
 import {
     DecodeDiagramBase64Strict,
     DecodeDiagramUtf8,
@@ -400,7 +400,7 @@ describe('PR1-S12: Compressed and plain mxGraph (.drawio) codec', () => {
                     Position: { X: 40, Y: 60 }, Size: { Width: 160, Height: 64 }, Ports: [],
                 },
                 {
-                    ID: 'n2', PageID: 'p1', LayerID: 'l1', GroupID: 'g1', Kind: 'process', Label: 'Col A\tCol B\nRow 2',
+                    ID: 'n2', PageID: 'p1', LayerID: 'l1', GroupID: 'g1', Kind: 'sticky', Label: 'Col A\tCol B\nRow 2',
                     Position: { X: 240, Y: 60 }, Size: { Width: 160, Height: 64 }, Ports: [],
                 },
             ],
@@ -412,7 +412,7 @@ describe('PR1-S12: Compressed and plain mxGraph (.drawio) codec', () => {
             ],
             Annotations: [
                 {
-                    ID: 'a1', PageID: 'p1', LayerID: 'l1', Kind: 'sticky', Text: 'Note 1\nNote 2',
+                    ID: 'a1', PageID: 'p1', LayerID: 'l1', Kind: 'label', Text: 'Note 1\nNote 2',
                     Position: { X: 40, Y: 220 }, Size: { Width: 140, Height: 60 },
                 },
             ],
@@ -426,16 +426,17 @@ describe('PR1-S12: Compressed and plain mxGraph (.drawio) codec', () => {
         expect(fromPlain.Document.Layers?.[0]?.Name).toBe('Layer\tOne');
         expect(fromPlain.Document.Groups[0]?.Label).toBe('Group 1\nSubhead');
         expect(fromPlain.Document.Nodes.find((n) => n.Label === 'Line one\nLine two')).toBeDefined();
-        expect(fromPlain.Document.Nodes.find((n) => n.Label === 'Col A\tCol B\nRow 2')).toBeDefined();
+        expect(fromPlain.Document.Nodes.find((n) => n.Label === 'Col A\tCol B\nRow 2')?.Kind).toBe('sticky');
         expect(fromPlain.Document.Edges[0]?.Label).toBe('Step 1\nStep 2');
-        expect(fromPlain.Document.Nodes.some((n) => n.Label === 'Note 1\nNote 2')).toBe(true);
+        expect(fromPlain.Document.Annotations?.some((a) => a.Text === 'Note 1\nNote 2')).toBe(true);
 
         // Compressed round trip
         const compressed = ExportDrawioDiagram(multilineDoc, { Format: 'drawio', CompressDrawio: true, Archive: archive, Strict: true });
         const fromCompressed = ImportDrawioDiagram(compressed.Bytes, { Archive: archive });
         expect(fromCompressed.Document.Nodes.find((n) => n.Label === 'Line one\nLine two')).toBeDefined();
-        expect(fromCompressed.Document.Nodes.find((n) => n.Label === 'Col A\tCol B\nRow 2')).toBeDefined();
+        expect(fromCompressed.Document.Nodes.find((n) => n.Label === 'Col A\tCol B\nRow 2')?.Kind).toBe('sticky');
         expect(fromCompressed.Document.Edges[0]?.Label).toBe('Step 1\nStep 2');
+        expect(fromCompressed.Document.Annotations?.some((a) => a.Text === 'Note 1\nNote 2')).toBe(true);
 
         // F-8: page-reference target and unemitted node metadata report losses and fail closed under Strict
         const lossyDoc: DiagramDocument = {
@@ -618,5 +619,141 @@ describe('PR1-S12: Compressed and plain mxGraph (.drawio) codec', () => {
         const comp = ExportDrawioDiagram(surrogateDoc, { Format: 'drawio', CompressDrawio: true, Archive: archive });
         const fromComp = ImportDrawioDiagram(comp.Bytes, { Archive: archive });
         expect(fromComp.Document.Nodes[0]?.Label).toBe('ICF \uFFFD Cheese 🧀 \uFFFD');
+    });
+
+    it('Cycle 6 F-3: round-trips sticky nodes & off-center ports (0.2), reports sticky/callout annotation and custom-node losses under Strict', () => {
+        // 1. Sticky node & off-center port (offset 0.2) round-trip cleanly under Strict:true
+        const doc: DiagramDocument = {
+            SchemaVersion: DIAGRAM_SCHEMA_VERSION,
+            ID: 'icf-drawio-f3',
+            Title: 'ICF Sticky & Port',
+            Pages: [{ ID: 'p1', Name: 'P1', Order: 0 }],
+            Layers: [{ ID: 'l1', PageID: 'p1', Name: 'L1', Order: 0, Visible: true, Locked: false }],
+            Groups: [],
+            Nodes: [
+                {
+                    ID: 'n1', PageID: 'p1', LayerID: 'l1', Kind: 'sticky', Label: 'Sticky Card',
+                    Position: { X: 40, Y: 40 }, Size: { Width: 140, Height: 70 },
+                    Ports: [{ ID: 'p-right', Direction: 'output', Side: 'right', OffsetRatio: 0.2 }],
+                },
+                {
+                    ID: 'n2', PageID: 'p1', LayerID: 'l1', Kind: 'note', Label: 'Folded Note',
+                    Position: { X: 280, Y: 40 }, Size: { Width: 140, Height: 70 },
+                    Ports: [{ ID: 'p-left', Direction: 'input', Side: 'left', OffsetRatio: 0.8 }],
+                },
+            ],
+            Edges: [
+                {
+                    ID: 'e1', PageID: 'p1', LayerID: 'l1',
+                    SourceNodeID: 'n1', SourcePortID: 'p-right',
+                    TargetNodeID: 'n2', TargetPortID: 'p-left',
+                },
+            ],
+        };
+        const out = ExportDrawioDiagram(doc, { Format: 'drawio', Strict: true });
+        expect(out.Losses).toHaveLength(0);
+        const re = ImportDrawioDiagram(out.Bytes);
+        const reSticky = re.Document.Nodes.find((n) => n.Label === 'Sticky Card')!;
+        const reNote = re.Document.Nodes.find((n) => n.Label === 'Folded Note')!;
+        expect(reSticky.Kind).toBe('sticky');
+        expect(reNote.Kind).toBe('note');
+        expect(reSticky.Ports.some((p) => p.Side === 'right' && p.OffsetRatio === 0.2)).toBe(true);
+        expect(reNote.Ports.some((p) => p.Side === 'left' && p.OffsetRatio === 0.8)).toBe(true);
+        expect(re.Document.Edges[0]?.SourcePortID).toBe(reSticky.Ports[0]?.ID);
+        expect(re.Document.Edges[0]?.TargetPortID).toBe(reNote.Ports[0]?.ID);
+
+        // 2. Sticky and callout annotations report DRAWIO_ANNOTATION_CONVERTED_TO_NODE and fail Strict:true
+        for (const annKind of ['sticky', 'callout'] as const) {
+            const annDoc: DiagramDocument = {
+                ...doc, Nodes: [], Edges: [],
+                Annotations: [{ ID: 'a1', PageID: 'p1', LayerID: 'l1', Kind: annKind, Text: 'ICF Ann', Position: { X: 20, Y: 20 }, Size: { Width: 120, Height: 60 } }],
+            };
+            expect(ExportDrawioDiagram(annDoc, { Format: 'drawio' }).Losses.some((l) => l.Code === 'DRAWIO_ANNOTATION_CONVERTED_TO_NODE')).toBe(true);
+            expect(() => ExportDrawioDiagram(annDoc, { Format: 'drawio', Strict: true })).toThrow(/STRICT_EXPORT_LOSS/);
+        }
+
+        // 3. Table-driven check over all 19 DiagramShapeKinds: round-trips or reports a loss
+        const allKinds: readonly DiagramShapeKind[] = [
+            'process', 'decision', 'start-end', 'database', 'note', 'swimlane', 'group',
+            'subprocess', 'data', 'document', 'actor', 'manual-operation', 'sticky',
+            'callout', 'page-reference', 'lifeline', 'table', 'card', 'custom',
+        ];
+        for (const kind of allKinds) {
+            const kDoc: DiagramDocument = {
+                SchemaVersion: DIAGRAM_SCHEMA_VERSION,
+                ID: `icf-drawio-kind-${kind}`,
+                Pages: kind === 'page-reference' ? [{ ID: 'p1', Name: 'P1', Order: 0 }, { ID: 'p2', Name: 'P2', Order: 1 }] : [{ ID: 'p1', Name: 'P1', Order: 0 }],
+                Layers: kind === 'page-reference'
+                    ? [{ ID: 'l1', PageID: 'p1', Name: 'L1', Order: 0, Visible: true, Locked: false }, { ID: 'l2', PageID: 'p2', Name: 'L2', Order: 0, Visible: true, Locked: false }]
+                    : [{ ID: 'l1', PageID: 'p1', Name: 'L1', Order: 0, Visible: true, Locked: false }],
+                Groups: [],
+                Nodes: [{ ID: 'n1', PageID: 'p1', LayerID: 'l1', Kind: kind, ...(kind === 'page-reference' ? { TargetPageID: 'p2' } : {}), ...(kind === 'card' ? { Card: { Kind: 'EntityView' as const, ViewID: 'v1', EntityName: 'ICF Renewals', Display: 'kpi' as const } } : {}), Label: `K-${kind}`, Position: { X: 20, Y: 20 }, Size: { Width: 140, Height: 60 }, Ports: [] }],
+                Edges: [],
+            };
+            const exp = ExportDrawioDiagram(kDoc, { Format: 'drawio' });
+            if (exp.Losses.length === 0) {
+                const strictExp = ExportDrawioDiagram(kDoc, { Format: 'drawio', Strict: true });
+                const reK = ImportDrawioDiagram(strictExp.Bytes);
+                expect(reK.Document.Nodes[0]?.Kind).toBe(kind);
+            } else {
+                expect(() => ExportDrawioDiagram(kDoc, { Format: 'drawio', Strict: true })).toThrow(/STRICT_EXPORT_LOSS/);
+            }
+        }
+    });
+
+    it('Cycle 6 F-9: reports hidden cells, defaults bare edges to straight, keeps empty labels, rejects duplicate IDs, preserves exitY=0.2, and anchors container text', () => {
+        const xml = `<mxGraphModel><root>
+            <mxCell id="0"/>
+            <mxCell id="1" parent="0"/>
+            <mxCell id="lane" value="ICF Jury Lane" style="swimlane;" vertex="1" parent="1">
+                <mxGeometry x="40" y="40" width="500" height="240" as="geometry"/>
+            </mxCell>
+            <mxCell id="n-empty" value="" style="rounded=1;" vertex="1" parent="lane">
+                <mxGeometry x="20" y="60" width="120" height="60" as="geometry"/>
+            </mxCell>
+            <mxCell id="n-hidden" value="Hidden Step" style="rounded=1;" vertex="1" visible="0" parent="1">
+                <mxGeometry x="300" y="100" width="120" height="60" as="geometry"/>
+            </mxCell>
+            <mxCell id="t-in-lane" value="Lane Note" style="text;html=0;" vertex="1" parent="lane">
+                <mxGeometry x="20" y="160" width="140" height="30" as="geometry"/>
+            </mxCell>
+            <mxCell id="e-bare" value="" style="exitX=1;exitY=0.2;entryX=0;entryY=0.8;" edge="1" parent="1" source="n-empty" target="n-hidden">
+                <mxGeometry relative="1" as="geometry"/>
+            </mxCell>
+        </root></mxGraphModel>`;
+
+        const res = ImportDrawioDiagram(xml);
+        const lane = res.Document.Groups[0]!;
+        const emptyNode = res.Document.Nodes.find((n) => n.ID.endsWith('-n-n-empty'))!;
+        const hiddenNode = res.Document.Nodes.find((n) => n.Label === 'Hidden Step')!;
+        const edge = res.Document.Edges[0]!;
+        const laneText = res.Document.Annotations?.find((a) => a.Text === 'Lane Note')!;
+
+        // (a) Hidden vertex reports DRAWIO_CELL_VISIBILITY_LOST
+        expect(res.Losses.some((l) => l.Code === 'DRAWIO_CELL_VISIBILITY_LOST' && l.ElementID === hiddenNode.ID)).toBe(true);
+        // (b) Edge with no edgeStyle defaults to straight
+        expect(edge.Routing).toBe('straight');
+        // (c) Intentionally empty label stays '' (never becomes 'Node')
+        expect(emptyNode.Label).toBe('');
+        // (e) exitY=0.2 and entryY=0.8 preserve off-center offsets as ports
+        expect(emptyNode.Ports.some((p) => p.Side === 'right' && p.OffsetRatio === 0.2)).toBe(true);
+        expect(hiddenNode.Ports.some((p) => p.Side === 'left' && p.OffsetRatio === 0.8)).toBe(true);
+        expect(edge.SourcePortID).toBe(emptyNode.Ports[0]?.ID);
+        expect(edge.TargetPortID).toBe(hiddenNode.Ports[0]?.ID);
+        // (f) Text cell inside container preserves container membership via group Anchor + warning
+        expect(laneText.Anchor).toEqual({ Kind: 'group', PageID: lane.PageID, ElementID: lane.ID });
+        expect(res.Warnings.some((w) => w.Code === 'DRAWIO_GROUP_TEXT_ANCHORED' && w.ElementID === laneText.ID)).toBe(true);
+
+        // (d) Duplicate cell IDs throw located DiagramFormatError('DRAWIO_DUPLICATE_CELL_ID')
+        const dupXml = `<mxGraphModel><root>
+            <mxCell id="0"/><mxCell id="1" parent="0"/>
+            <mxCell id="dup" value="First" vertex="1" parent="1"><mxGeometry x="10" y="10" width="100" height="50" as="geometry"/></mxCell>
+            <mxCell id="dup" value="Second" vertex="1" parent="1"><mxGeometry x="250" y="120" width="100" height="50" as="geometry"/></mxCell>
+        </root></mxGraphModel>`;
+        let dupErr: unknown;
+        try { ImportDrawioDiagram(dupXml, { FileName: 'dup.drawio' }); } catch (e) { dupErr = e; }
+        expect((dupErr as { name?: string }).name).toBe('DiagramFormatError');
+        expect((dupErr as { Code?: string }).Code).toBe('DRAWIO_DUPLICATE_CELL_ID');
+        expect((dupErr as { Format?: string }).Format).toBe('drawio');
     });
 });

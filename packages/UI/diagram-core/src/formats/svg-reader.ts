@@ -29,6 +29,8 @@ const URI_OR_CSS_ATTRS: ReadonlySet<string> = new Set([
     'src', 'action', 'formaction', 'poster', 'background', 'base', 'from', 'to', 'values', 'by',
 ]);
 const ENDPOINT_SNAP_TOLERANCE_PX = 28; // Snap distance (px) matching SVG connector endpoints to nearby shapes
+const AMBIGUOUS_ENDPOINT_DELTA_PX = 2; // Boundary distance tie window (px) flagging ambiguous SVG endpoint attachment
+const SVG_TRANSFORM_EPSILON = 1e-6; // Floating-point tolerance detecting rotation, skew, or reflection in SVG transforms
 
 interface SvgMatrix { A: number; B: number; C: number; D: number; E: number; F: number; }
 const IDENTITY_MAT: Readonly<SvgMatrix> = Object.freeze({ A: 1, B: 0, C: 0, D: 1, E: 0, F: 0 });
@@ -221,6 +223,15 @@ function reconstructElement(el: StrictXmlElement, parentMat: Readonly<SvgMatrix>
     if (rawAttrId) AssertSafeFormatIdentifier(rawAttrId, 'svg', el.Location, 'SVG_FORBIDDEN_IDENTIFIER');
     const id = ctx.IdAlloc.Allocate(rawAttrId ?? `svg-node-${ctx.Nodes.length + 1}`, 'svg-node');
     const finalKind = normalizeImportedSvgNodeKind(geom.Kind, geom.Approximated, id, ctx);
+    if (hasSvgNonAxisTransform(mat)) {
+        ctx.Warnings.push({
+            Code: 'SVG_SHAPE_TRANSFORM_APPROXIMATED',
+            Message: `Rotation, skew, or flip transform on SVG shape '${id}' was flattened to axis-aligned bounds.`,
+            PageID: ctx.PageID,
+            ElementID: id,
+            Location: el.Location,
+        });
+    }
     const accent = SanitizeImportedColor(getSvgPresentationProp(el, 'stroke')) ?? SanitizeImportedColor(getSvgPresentationProp(el, 'fill'));
     ctx.Nodes.push({
         ID: id, PageID: ctx.PageID, LayerID: ctx.LayerID, ZIndex: ctx.NextZIndex++, Kind: finalKind, Label: GetXmlAttribute(el, 'aria-label')?.trim() || id,
@@ -230,14 +241,14 @@ function reconstructElement(el: StrictXmlElement, parentMat: Readonly<SvgMatrix>
 
 function reconstructNodeGroup(el: StrictXmlElement, rawId: string, mat: Readonly<SvgMatrix>, ctx: SvgCtx): void {
     const labels: string[] = [];
-    const primitives: Array<{ Tag: string; El: StrictXmlElement; Geom: PrimitiveBoundsResult; ParsedPath?: ParsedSvgPath }> = [];
+    const primitives: Array<{ Tag: string; El: StrictXmlElement; Geom: PrimitiveBoundsResult; Mat: SvgMatrix; ParsedPath?: ParsedSvgPath }> = [];
     for (const child of el.Children) {
         const tag = child.LocalName.toLowerCase();
         const cm = composeMat(mat, parseSvgTransform(GetXmlAttribute(child, 'transform')));
         if (tag === 'text') { const t = CollectXmlText(child).trim(); if (t) labels.push(t); continue; }
         const parsedPath = tag === 'path' ? parseSvgPathBounds(GetXmlAttribute(child, 'd') ?? '', cm, ctx.Limits.MaxPathCommands) ?? undefined : undefined;
         const geom = extractPrimitiveBounds(child, cm, ctx.Limits.MaxPathCommands, parsedPath);
-        if (geom) primitives.push({ Tag: tag, El: child, Geom: geom, ParsedPath: parsedPath });
+        if (geom) primitives.push({ Tag: tag, El: child, Geom: geom, Mat: cm, ParsedPath: parsedPath });
     }
     if (primitives.length === 0) return;
 
@@ -245,6 +256,7 @@ function reconstructNodeGroup(el: StrictXmlElement, rawId: string, mat: Readonly
     let kind: DiagramShapeKind = 'process';
     let approximated = false;
     let accent: string | undefined;
+    let nonAxisTransform = hasSvgNonAxisTransform(mat);
 
     const arcPath = primitives.find((p) => p.Tag === 'path' && p.ParsedPath?.HasArc && !classifyMjStencilPath(GetXmlAttribute(p.El, 'd') ?? ''));
     const ellipsePrim = primitives.find((p) => p.Tag === 'ellipse');
@@ -257,16 +269,19 @@ function reconstructNodeGroup(el: StrictXmlElement, rawId: string, mat: Readonly
         kind = stencilPrim.Geom.Kind;
         approximated = false;
         accent = SanitizeImportedColor(getSvgPresentationProp(stencilPrim.El, 'stroke'));
+        nonAxisTransform ||= hasSvgNonAxisTransform(stencilPrim.Mat);
     } else if (arcPath && ellipsePrim) {
         bounds = unionRects(arcPath.Geom.Rect, ellipsePrim.Geom.Rect);
         kind = 'database';
         approximated = false;
         accent = SanitizeImportedColor(getSvgPresentationProp(arcPath.El, 'stroke')) ?? SanitizeImportedColor(getSvgPresentationProp(ellipsePrim.El, 'stroke'));
+        nonAxisTransform ||= hasSvgNonAxisTransform(arcPath.Mat) || hasSvgNonAxisTransform(ellipsePrim.Mat);
     } else if (closedFivePtPath && openCornerPath) {
         bounds = closedFivePtPath.Geom.Rect;
         kind = 'note';
         approximated = false;
         accent = SanitizeImportedColor(getSvgPresentationProp(closedFivePtPath.El, 'stroke'));
+        nonAxisTransform ||= hasSvgNonAxisTransform(closedFivePtPath.Mat);
     } else {
         for (const p of primitives) {
             if (!bounds || p.Geom.Rect.Width * p.Geom.Rect.Height > bounds.Width * bounds.Height) {
@@ -274,6 +289,7 @@ function reconstructNodeGroup(el: StrictXmlElement, rawId: string, mat: Readonly
                 kind = p.Geom.Kind;
                 approximated = p.Geom.Approximated;
                 accent = SanitizeImportedColor(getSvgPresentationProp(p.El, 'stroke')) ?? accent;
+                nonAxisTransform ||= hasSvgNonAxisTransform(p.Mat);
             }
         }
     }
@@ -281,6 +297,15 @@ function reconstructNodeGroup(el: StrictXmlElement, rawId: string, mat: Readonly
     BumpImportedElements(ctx.Counter, ctx.Limits, 'svg', el.Location);
     const id = ctx.IdAlloc.Allocate(rawId, 'svg-node');
     const finalKind = normalizeImportedSvgNodeKind(kind, approximated, id, ctx);
+    if (nonAxisTransform) {
+        ctx.Warnings.push({
+            Code: 'SVG_SHAPE_TRANSFORM_APPROXIMATED',
+            Message: `Rotation, skew, or flip transform on SVG shape '${id}' was flattened to axis-aligned bounds.`,
+            PageID: ctx.PageID,
+            ElementID: id,
+            Location: el.Location,
+        });
+    }
     ctx.Nodes.push({
         ID: id, PageID: ctx.PageID, LayerID: ctx.LayerID, ZIndex: ctx.NextZIndex++, Kind: finalKind, Label: labels[0] || rawId,
         ...(labels[1] ? { Subtitle: labels[1] } : {}), Position: { X: bounds.X, Y: bounds.Y }, Size: { Width: bounds.Width, Height: bounds.Height },
@@ -338,26 +363,65 @@ function reconstructEdgeGroup(el: StrictXmlElement, rawId: string, mat: Readonly
 }
 
 function reconstructAnnotation(el: StrictXmlElement, rawId: string, mat: Readonly<SvgMatrix>, ctx: SvgCtx): void {
-    let bounds: DiagramRect | null = null, text = '';
+    let bounds: DiagramRect | null = null, text = '', textPt: DiagramPoint | null = null;
+    let kind: DiagramAnnotation['Kind'] = 'label';
     for (const child of el.Children) {
         const cm = composeMat(mat, parseSvgTransform(GetXmlAttribute(child, 'transform')));
-        if (child.LocalName.toLowerCase() === 'text') { const t = CollectXmlText(child).trim(); if (t) text = text ? `${text}\n${t}` : t; }
-        else {
+        if (child.LocalName.toLowerCase() === 'text') {
+            const t = CollectXmlText(child).trim();
+            if (t) {
+                text = text ? `${text}\n${t}` : t;
+                if (!textPt) textPt = applyMat(cm, parseNum(GetXmlAttribute(child, 'x'), 0), parseNum(GetXmlAttribute(child, 'y'), 0));
+            }
+        } else {
             const geom = extractPrimitiveBounds(child, cm, ctx.Limits.MaxPathCommands);
-            if (geom && (!bounds || geom.Rect.Width * geom.Rect.Height > bounds.Width * bounds.Height)) bounds = geom.Rect;
+            if (geom && (!bounds || geom.Rect.Width * geom.Rect.Height > bounds.Width * bounds.Height)) {
+                bounds = geom.Rect;
+                kind = geom.Kind === 'callout' ? 'callout' : 'sticky';
+            }
         }
     }
     if (!text) return;
     BumpImportedElements(ctx.Counter, ctx.Limits, 'svg', el.Location);
-    const rect = bounds ?? { X: 0, Y: 0, Width: 140, Height: 40 };
-    ctx.Annotations.push({ ID: ctx.IdAlloc.Allocate(rawId, 'svg-ann'), PageID: ctx.PageID, LayerID: ctx.LayerID, ZIndex: ctx.NextZIndex++, Kind: bounds ? 'sticky' : 'label', Text: text, Position: { X: rect.X, Y: rect.Y }, Size: { Width: rect.Width, Height: rect.Height } });
+    const rect = bounds ?? { X: textPt ? textPt.X : 0, Y: textPt ? textPt.Y : 0, Width: Math.max(60, text.length * 8), Height: 24 };
+    ctx.Annotations.push({ ID: ctx.IdAlloc.Allocate(rawId, 'svg-ann'), PageID: ctx.PageID, LayerID: ctx.LayerID, ZIndex: ctx.NextZIndex++, Kind: kind, Text: text, Position: { X: rect.X, Y: rect.Y }, Size: { Width: rect.Width, Height: rect.Height } });
+}
+
+function nodeEnclosesNode(outer: DiagramNode, inner: DiagramNode): boolean {
+    return (
+        outer.Position.X <= inner.Position.X &&
+        outer.Position.Y <= inner.Position.Y &&
+        outer.Position.X + outer.Size.Width >= inner.Position.X + inner.Size.Width &&
+        outer.Position.Y + outer.Size.Height >= inner.Position.Y + inner.Size.Height
+    );
 }
 
 function attachPendingTexts(ctx: SvgCtx): void {
     for (const item of ctx.PendingTexts) {
         AssertFormatNotAborted(ctx.Signal, 'svg');
-        const enclosing = ctx.Nodes.find((n) => item.Point.X >= n.Position.X && item.Point.X <= n.Position.X + n.Size.Width && item.Point.Y >= n.Position.Y && item.Point.Y <= n.Position.Y + n.Size.Height);
-        if (enclosing && DiagramIdsEqual(enclosing.Label, enclosing.ID)) { enclosing.Label = item.Text; continue; }
+        const enclosing = ctx.Nodes.filter(
+            (n) => item.Point.X >= n.Position.X && item.Point.X <= n.Position.X + n.Size.Width && item.Point.Y >= n.Position.Y && item.Point.Y <= n.Position.Y + n.Size.Height,
+        );
+        if (enclosing.length > 0) {
+            enclosing.sort((a, b) => a.Size.Width * a.Size.Height - b.Size.Width * b.Size.Height || (b.ZIndex ?? 0) - (a.ZIndex ?? 0));
+            const best = enclosing[0]!;
+            if (enclosing.length > 1) {
+                const second = enclosing[1]!;
+                const equalArea = Math.abs(best.Size.Width * best.Size.Height - second.Size.Width * second.Size.Height) <= 1;
+                if (equalArea || !nodeEnclosesNode(second, best)) {
+                    ctx.Warnings.push({
+                        Code: 'SVG_AMBIGUOUS_TEXT_BINDING',
+                        Message: `SVG text '${item.Text}' overlapped multiple shapes (${best.ID}, ${second.ID}) and was bound to '${best.ID}'.`,
+                        PageID: ctx.PageID,
+                        ElementID: best.ID,
+                    });
+                }
+            }
+            if (DiagramIdsEqual(best.Label, best.ID)) {
+                best.Label = item.Text;
+                continue;
+            }
+        }
         ctx.Annotations.push({ ID: ctx.IdAlloc.Allocate(`svg-label-${ctx.Annotations.length + 1}`, 'svg-label'), PageID: ctx.PageID, LayerID: ctx.LayerID, ZIndex: item.ZIndex, Kind: 'label', Text: item.Text, Position: { X: RoundFormatPx(item.Point.X), Y: RoundFormatPx(item.Point.Y) }, Size: { Width: Math.max(60, item.Text.length * 8), Height: 24 } });
     }
 }
@@ -365,10 +429,27 @@ function attachPendingTexts(ctx: SvgCtx): void {
 function resolvePendingEdges(ctx: SvgCtx): void {
     for (const p of ctx.PendingEdges) {
         AssertFormatNotAborted(ctx.Signal, 'svg');
-        const src = findNearestNode(ctx.Nodes, p.Start), tgt = findNearestNode(ctx.Nodes, p.End);
+        const srcMatch = findNearestNode(ctx.Nodes, p.Start), tgtMatch = findNearestNode(ctx.Nodes, p.End);
+        const src = srcMatch.Node, tgt = tgtMatch.Node;
         if (!src || !tgt) {
             ctx.Losses.push({ Code: 'SVG_UNATTACHED_CONNECTOR', Message: `SVG connector '${p.ID}' did not match two shape endpoints and was omitted.`, PageID: ctx.PageID, ElementID: p.ID });
             continue;
+        }
+        if (srcMatch.Ambiguous) {
+            ctx.Warnings.push({
+                Code: 'SVG_AMBIGUOUS_ENDPOINT_BINDING',
+                Message: `SVG connector '${p.ID}' start endpoint matched multiple nearby shapes (${srcMatch.RunnerUpID ? `${src.ID}, ${srcMatch.RunnerUpID}` : src.ID}) and bound to '${src.ID}'.`,
+                PageID: ctx.PageID,
+                ElementID: p.ID,
+            });
+        }
+        if (tgtMatch.Ambiguous) {
+            ctx.Warnings.push({
+                Code: 'SVG_AMBIGUOUS_ENDPOINT_BINDING',
+                Message: `SVG connector '${p.ID}' end endpoint matched multiple nearby shapes (${tgtMatch.RunnerUpID ? `${tgt.ID}, ${tgtMatch.RunnerUpID}` : tgt.ID}) and bound to '${tgt.ID}'.`,
+                PageID: ctx.PageID,
+                ElementID: p.ID,
+            });
         }
         ctx.Edges.push({
             ID: p.ID, PageID: ctx.PageID, LayerID: ctx.LayerID, ZIndex: p.ZIndex, SourceNodeID: src.ID, TargetNodeID: tgt.ID,
@@ -504,13 +585,47 @@ function unionRects(a: DiagramRect, b: DiagramRect): DiagramRect {
     return { X: RoundFormatPx(minX), Y: RoundFormatPx(minY), Width: Math.max(1, RoundFormatPx(maxX - minX)), Height: Math.max(1, RoundFormatPx(maxY - minY)) };
 }
 
-function findNearestNode(nodes: readonly DiagramNode[], pt: DiagramPoint): DiagramNode | undefined {
-    let best: DiagramNode | undefined, bestDist = ENDPOINT_SNAP_TOLERANCE_PX;
-    for (const n of nodes) {
-        const d = Math.hypot(Math.max(n.Position.X - pt.X, 0, pt.X - (n.Position.X + n.Size.Width)), Math.max(n.Position.Y - pt.Y, 0, pt.Y - (n.Position.Y + n.Size.Height)));
-        if (d <= bestDist) { bestDist = d; best = n; }
+function distanceToNodeBoundary(node: DiagramNode, pt: DiagramPoint): { BoundaryDist: number; Inside: boolean } {
+    const x1 = node.Position.X, y1 = node.Position.Y;
+    const x2 = x1 + node.Size.Width, y2 = y1 + node.Size.Height;
+    const dx = Math.max(x1 - pt.X, 0, pt.X - x2);
+    const dy = Math.max(y1 - pt.Y, 0, pt.Y - y2);
+    if (dx === 0 && dy === 0) {
+        return { BoundaryDist: Math.min(pt.X - x1, x2 - pt.X, pt.Y - y1, y2 - pt.Y), Inside: true };
     }
-    return best;
+    return { BoundaryDist: Math.hypot(dx, dy), Inside: false };
+}
+
+function findNearestNode(nodes: readonly DiagramNode[], pt: DiagramPoint): { Node?: DiagramNode; Ambiguous: boolean; RunnerUpID?: string } {
+    const boundaryCandidates: Array<{ Node: DiagramNode; BoundaryDist: number; Area: number }> = [];
+    const containingCandidates: Array<{ Node: DiagramNode; Area: number }> = [];
+    for (const n of nodes) {
+        const { BoundaryDist, Inside } = distanceToNodeBoundary(n, pt);
+        const area = n.Size.Width * n.Size.Height;
+        if (BoundaryDist <= ENDPOINT_SNAP_TOLERANCE_PX) {
+            boundaryCandidates.push({ Node: n, BoundaryDist, Area: area });
+        }
+        if (Inside) {
+            containingCandidates.push({ Node: n, Area: area });
+        }
+    }
+    if (boundaryCandidates.length > 0) {
+        boundaryCandidates.sort(
+            (a, b) => a.BoundaryDist - b.BoundaryDist || a.Area - b.Area || (b.Node.ZIndex ?? 0) - (a.Node.ZIndex ?? 0),
+        );
+        const best = boundaryCandidates[0]!;
+        const second = boundaryCandidates[1];
+        const ambiguous = Boolean(second && second.BoundaryDist - best.BoundaryDist <= AMBIGUOUS_ENDPOINT_DELTA_PX);
+        return { Node: best.Node, Ambiguous: ambiguous, ...(ambiguous && second ? { RunnerUpID: second.Node.ID } : {}) };
+    }
+    if (containingCandidates.length > 0) {
+        containingCandidates.sort((a, b) => a.Area - b.Area || (b.Node.ZIndex ?? 0) - (a.Node.ZIndex ?? 0));
+        const best = containingCandidates[0]!;
+        const second = containingCandidates[1];
+        const ambiguous = Boolean(second && (Math.abs(second.Area - best.Area) <= 1 || !nodeEnclosesNode(second.Node, best.Node)));
+        return { Node: best.Node, Ambiguous: ambiguous, ...(ambiguous && second ? { RunnerUpID: second.Node.ID } : {}) };
+    }
+    return { Ambiguous: false };
 }
 
 interface PrimitiveBoundsResult { Rect: DiagramRect; Kind: DiagramShapeKind; Approximated: boolean; }
@@ -536,7 +651,21 @@ function extractPrimitiveBounds(el: StrictXmlElement, mat: Readonly<SvgMatrix>, 
     if (tag === 'circle' || tag === 'ellipse') {
         const cx = parseNum(GetXmlAttribute(el, 'cx'), 0), cy = parseNum(GetXmlAttribute(el, 'cy'), 0);
         const rx = parseNum(GetXmlAttribute(el, tag === 'circle' ? 'r' : 'rx'), 0), ry = parseNum(GetXmlAttribute(el, tag === 'circle' ? 'r' : 'ry'), 0);
-        return rx > 0 && ry > 0 ? { Rect: rectFromPts([applyMat(mat, cx - rx, cy - ry), applyMat(mat, cx + rx, cy + ry)]), Kind: 'start-end', Approximated: false } : null;
+        if (rx <= 0 || ry <= 0) return null;
+        const tcx = mat.A * cx + mat.C * cy + mat.E;
+        const tcy = mat.B * cx + mat.D * cy + mat.F;
+        const halfW = Math.hypot(mat.A * rx, mat.C * ry);
+        const halfH = Math.hypot(mat.B * rx, mat.D * ry);
+        return {
+            Rect: {
+                X: RoundFormatPx(tcx - halfW),
+                Y: RoundFormatPx(tcy - halfH),
+                Width: Math.max(1, RoundFormatPx(2 * halfW)),
+                Height: Math.max(1, RoundFormatPx(2 * halfH)),
+            },
+            Kind: 'start-end',
+            Approximated: false,
+        };
     }
     if (tag === 'polygon') {
         const pts = parsePointsAttr(GetXmlAttribute(el, 'points') ?? '', mat);
@@ -650,9 +779,22 @@ function parseSvgTransform(raw: string | undefined): SvgMatrix {
             if (cx || cy) mat = composeMat(mat, { A: 1, B: 0, C: 0, D: 1, E: cx, F: cy });
             mat = composeMat(mat, { A: cos, B: sin, C: -sin, D: cos, E: 0, F: 0 });
             if (cx || cy) mat = composeMat(mat, { A: 1, B: 0, C: 0, D: 1, E: -cx, F: -cy });
+        } else if (fn === 'skewx' && a.length >= 1) {
+            mat = composeMat(mat, { A: 1, B: 0, C: Math.tan((a[0]! * Math.PI) / 180), D: 1, E: 0, F: 0 });
+        } else if (fn === 'skewy' && a.length >= 1) {
+            mat = composeMat(mat, { A: 1, B: Math.tan((a[0]! * Math.PI) / 180), C: 0, D: 1, E: 0, F: 0 });
         } else if (fn === 'matrix' && a.length === 6) mat = composeMat(mat, { A: a[0]!, B: a[1]!, C: a[2]!, D: a[3]!, E: a[4]!, F: a[5]! });
     }
     return mat;
+}
+
+function hasSvgNonAxisTransform(m: Readonly<SvgMatrix>): boolean {
+    return (
+        Math.abs(m.B) > SVG_TRANSFORM_EPSILON ||
+        Math.abs(m.C) > SVG_TRANSFORM_EPSILON ||
+        m.A < -SVG_TRANSFORM_EPSILON ||
+        m.D < -SVG_TRANSFORM_EPSILON
+    );
 }
 
 function composeMat(p: Readonly<SvgMatrix>, l: Readonly<SvgMatrix>): SvgMatrix {

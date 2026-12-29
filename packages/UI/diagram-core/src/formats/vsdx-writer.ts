@@ -13,6 +13,7 @@ import {
     FailFormat, ResolveConcreteColorOrFallback, ResolveConcreteExportTheme, SanitizeExportFileStem,
     type DiagramExportOptions, type DiagramExportResult, type DiagramFormatDiagnostic,
 } from './contract.js';
+import { DEFAULT_DIAGRAM_FORMAT_LIMITS, ResolveDiagramFormatLimits } from './limits.js';
 import { DRAWING_PX_PER_INCH } from './master-shapes.js';
 import { DRAWING_CONTENT_TYPES, DRAWING_REL_TYPES, DRAWING_XML_NAMESPACE, OFFICE_DOC_RELS_NAMESPACE } from './opc-parts.js';
 import { OpcPackageBuilder } from './opc-writer.js';
@@ -48,7 +49,17 @@ interface WrittenRef { SheetId: string; PortCellByPortId: Map<string, string>; }
 
 export function ExportVsdxDiagram(doc: DiagramDocument, options: DiagramExportOptions): DiagramExportResult {
     if (!options.Archive) FailFormat('ARCHIVE_PORT_REQUIRED', 'Exporting .vsdx archives requires a DiagramArchivePort instance.', 'vsdx');
+    const limits = ResolveDiagramFormatLimits(options.Limits, DEFAULT_DIAGRAM_FORMAT_LIMITS);
     const normalized = NormalizeDiagramDocument(doc, { wire: true });
+    const totalElements =
+        (normalized.Layers?.length ?? 0) +
+        normalized.Groups.length +
+        normalized.Nodes.length +
+        normalized.Edges.length +
+        (normalized.Annotations?.length ?? 0);
+    if (totalElements > limits.MaxImportedElements) {
+        FailFormat('ELEMENT_LIMIT_EXCEEDED', `Diagram element count (${totalElements}) exceeds maximum limit (${limits.MaxImportedElements}).`, 'vsdx');
+    }
     const theme = ResolveConcreteExportTheme(normalized.Theme?.Tokens, options.Theme);
     const losses: DiagramFormatDiagnostic[] = [];
     if (normalized.SemanticModel) losses.push({ Code: 'VSDX_SEMANTIC_MODEL_FLATTENED', Message: `Semantic model '${normalized.SemanticModel.Kind}' was exported as standard drawing geometry.` });
@@ -85,10 +96,11 @@ export function ExportVsdxDiagram(doc: DiagramDocument, options: DiagramExportOp
     }
 
     pkg.AddXmlPart(pagesPart, `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<Pages xmlns="${DRAWING_XML_NAMESPACE}" xmlns:r="${OFFICE_DOC_RELS_NAMESPACE}">\n${pageEntriesXml.join('\n')}\n</Pages>`, DRAWING_CONTENT_TYPES.Pages);
+    const bytes = pkg.Build(options.Archive, limits);
     return EnforceStrictExport(
         {
             Format: 'vsdx', MimeType: VSDX_MIME_TYPE, FileName: `${SanitizeExportFileStem(options.FileName ?? normalized.Title, 'diagram')}.vsdx`,
-            Bytes: pkg.Build(options.Archive), Warnings: [], Losses: losses,
+            Bytes: bytes, Warnings: [], Losses: losses,
         },
         options,
     );
@@ -176,7 +188,16 @@ function renderPageXml(
         const pinX = inGroup ? roundIn(n.Position.X / DRAWING_PX_PER_INCH - originXIn + locX) : roundIn(n.Position.X / DRAWING_PX_PER_INCH + locX);
         const pinY = inGroup ? roundIn(bottomIn - originBottomYIn + locY) : roundIn(parentHIn - (n.Position.Y + n.Size.Height / 2) / DRAWING_PX_PER_INCH);
         if (checkNodeFields) {
-            if (n.Card) losses.push({ Code: 'VSDX_CARD_FLATTENED', Message: `Data card on node '${n.ID}' exported as static shape placeholder.`, PageID: page.ID, ElementID: n.ID });
+            if (n.Card) {
+                losses.push({ Code: 'VSDX_CARD_FLATTENED', Message: `Data card on node '${n.ID}' exported as static shape placeholder.`, PageID: page.ID, ElementID: n.ID });
+            } else if (n.Kind === 'custom' || n.Kind === 'card' || (n.Kind === 'page-reference' && !n.TargetPageID)) {
+                losses.push({ Code: 'VSDX_NODE_KIND_LOST', Message: `Node '${n.ID}' kind '${n.Kind}' cannot be preserved in .vsdx export and imports as 'process'.`, PageID: page.ID, ElementID: n.ID });
+            }
+            for (const p of n.Ports) {
+                if (p.Side === 'auto') {
+                    losses.push({ Code: 'VSDX_PORT_ATTACHMENT_LOST', Message: `Auto-sided port '${p.ID}' on node '${n.ID}' cannot preserve dynamic placement in .vsdx export.`, PageID: page.ID, ElementID: n.ID });
+                }
+            }
             CollectUnemittedNodeFieldLosses(n, page.ID, 'VSDX', losses, { IncludeTargetPage: true });
         }
         const portCell = new Map<string, string>();
@@ -208,6 +229,12 @@ function renderPageXml(
         ...rootGroups.map((g) => ({ Item: g, TieRank: 0, Xml: writeGroup(g, 0, 0, false) })),
         ...rootNodes.map((n) => ({ Item: n, TieRank: 1, Xml: writeNode(n, 0, 0, pageHIn, false) })),
         ...notes.map((a) => {
+            losses.push({
+                Code: 'VSDX_ANNOTATION_CONVERTED_TO_SHAPE',
+                Message: `Annotation '${a.ID}' (kind '${a.Kind}') was exported as a shape and will re-import as a node.`,
+                PageID: page.ID,
+                ElementID: a.ID,
+            });
             if (a.Card) losses.push({ Code: 'VSDX_CARD_FLATTENED', Message: `Data card on annotation '${a.ID}' exported as static shape placeholder.`, PageID: page.ID, ElementID: a.ID });
             if (a.Anchor) losses.push({ Code: 'VSDX_ANNOTATION_ANCHOR_FLATTENED', Message: `Annotation anchor on '${a.ID}' cannot be represented in .vsdx export.`, PageID: page.ID, ElementID: a.ID });
             CollectUnemittedAnnotationFieldLosses(a, page.ID, 'VSDX', losses);

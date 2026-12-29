@@ -1,6 +1,6 @@
 import { deflateRawSync, inflateRawSync } from 'node:zlib';
 import { describe, expect, it } from 'vitest';
-import { DIAGRAM_SCHEMA_VERSION, type DiagramDocument } from '../types.js';
+import { DIAGRAM_SCHEMA_VERSION, type DiagramDocument, type DiagramShapeKind } from '../types.js';
 import {
     DecodeDiagramBase64Strict,
     DecodeDiagramUtf8,
@@ -509,5 +509,147 @@ describe('PR1-S16: Formats registry, safe SVG reconstruction, and Node vs browse
         expect((svgExportErr as { name?: string }).name).toBe('DiagramFormatError');
         expect((svgExportErr as { Code?: string }).Code).toBe('SVG_INVALID_XML_CHARACTER');
         expect((svgExportErr as { Format?: string }).Format).toBe('svg');
+    });
+
+    it('Cycle 6 F-1: binds SVG labels and gapped connectors to inner shapes instead of a backdrop panel and warns on ambiguity', () => {
+        // Exact repro: 700x400 backdrop panel behind shapes a and b, text inside each, and gapped line x=173..397 (3px gap at each shape)
+        const backdropSvg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 440">
+            <rect id="panel" x="20" y="20" width="700" height="400" fill="#f8fafc" stroke="#94a3b8"/>
+            <rect id="a" x="50" y="150" width="120" height="60" fill="#ffffff" stroke="#0076b6"/>
+            <rect id="b" x="400" y="150" width="120" height="60" fill="#ffffff" stroke="#0076b6"/>
+            <text x="110" y="185">Approve</text>
+            <text x="460" y="185">Archive</text>
+            <line id="conn" x1="173" y1="180" x2="397" y2="180" stroke="#475569" stroke-width="2"/>
+        </svg>`;
+
+        const res = ImportSvgDiagram(backdropSvg);
+        const panel = res.Document.Nodes.find((n) => n.ID === 'panel')!;
+        const nodeA = res.Document.Nodes.find((n) => n.ID === 'a')!;
+        const nodeB = res.Document.Nodes.find((n) => n.ID === 'b')!;
+
+        expect(nodeA.Label).toBe('Approve');
+        expect(nodeB.Label).toBe('Archive');
+        expect(panel.Label).toBe('panel');
+        expect(res.Document.Annotations ?? []).toHaveLength(0);
+        expect(res.Document.Edges).toHaveLength(1);
+        expect(res.Document.Edges[0]?.SourceNodeID).toBe('a');
+        expect(res.Document.Edges[0]?.TargetNodeID).toBe('b');
+
+        // Ambiguous overlapping shapes emit warnings for both text and endpoint bindings
+        const ambiguousSvg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 500 200">
+            <rect id="s1" x="20" y="40" width="100" height="60" fill="#ffffff" stroke="#0076b6"/>
+            <rect id="s2" x="70" y="40" width="100" height="60" fill="#ffffff" stroke="#0076b6"/>
+            <rect id="t1" x="300" y="40" width="100" height="60" fill="#ffffff" stroke="#0076b6"/>
+            <text x="95" y="70">Overlap Label</text>
+            <line x1="120" y1="40" x2="300" y2="70" stroke="#475569"/>
+        </svg>`;
+        const ambRes = ImportSvgDiagram(ambiguousSvg);
+        expect(ambRes.Warnings.some((w) => w.Code === 'SVG_AMBIGUOUS_TEXT_BINDING')).toBe(true);
+        expect(ambRes.Warnings.some((w) => w.Code === 'SVG_AMBIGUOUS_ENDPOINT_BINDING')).toBe(true);
+    });
+
+    it('Cycle 6 F-3: SVG round-trips callout/sticky/label annotations, reports custom nodes and group membership under Strict, and passes table-driven kind check', () => {
+        // Callout, sticky, and label annotations all preserve Kind under Strict:true
+        const annDoc: DiagramDocument = {
+            SchemaVersion: DIAGRAM_SCHEMA_VERSION,
+            ID: 'icf-svg-anns',
+            Title: 'ICF SVG Annotations',
+            Pages: [{ ID: 'p1', Name: 'P1', Order: 0 }],
+            Layers: [{ ID: 'l1', PageID: 'p1', Name: 'L1', Order: 0, Visible: true, Locked: false }],
+            Groups: [],
+            Nodes: [],
+            Edges: [],
+            Annotations: [
+                { ID: 'a-callout', PageID: 'p1', LayerID: 'l1', Kind: 'callout', Text: 'Claire Callout', Position: { X: 20, Y: 20 }, Size: { Width: 160, Height: 70 } },
+                { ID: 'a-sticky', PageID: 'p1', LayerID: 'l1', Kind: 'sticky', Text: 'Jury Sticky', Position: { X: 220, Y: 20 }, Size: { Width: 150, Height: 70 } },
+                { ID: 'a-label', PageID: 'p1', LayerID: 'l1', Kind: 'label', Text: 'Caption Label', Position: { X: 400, Y: 40 }, Size: { Width: 140, Height: 30 } },
+            ],
+        };
+        const annOut = ExportDiagram(annDoc, { Format: 'svg', Strict: true });
+        expect(annOut.Losses).toHaveLength(0);
+        const annRe = ImportSvgDiagram(annOut.Bytes);
+        expect(annRe.Document.Annotations?.find((a) => a.Text === 'Claire Callout')?.Kind).toBe('callout');
+        expect(annRe.Document.Annotations?.find((a) => a.Text === 'Jury Sticky')?.Kind).toBe('sticky');
+        expect(annRe.Document.Annotations?.find((a) => a.Text === 'Caption Label')?.Kind).toBe('label');
+
+        // Group membership reports SVG_GROUP_MEMBERSHIP_LOST and fails Strict:true
+        const groupedDoc: DiagramDocument = {
+            SchemaVersion: DIAGRAM_SCHEMA_VERSION,
+            ID: 'icf-svg-grouped',
+            Title: 'Grouped',
+            Pages: [{ ID: 'p1', Name: 'P1', Order: 0 }],
+            Layers: [{ ID: 'l1', PageID: 'p1', Name: 'L1', Order: 0, Visible: true, Locked: false }],
+            Groups: [{ ID: 'g1', PageID: 'p1', LayerID: 'l1', Kind: 'group', Label: 'Phase 1', Position: { X: 10, Y: 10 }, Size: { Width: 300, Height: 160 } }],
+            Nodes: [{ ID: 'n1', PageID: 'p1', LayerID: 'l1', GroupID: 'g1', Kind: 'process', Label: 'Step', Position: { X: 40, Y: 60 }, Size: { Width: 140, Height: 60 }, Ports: [] }],
+            Edges: [],
+        };
+        expect(ExportDiagram(groupedDoc, { Format: 'svg' }).Losses.some((l) => l.Code === 'SVG_GROUP_MEMBERSHIP_LOST')).toBe(true);
+        expect(() => ExportDiagram(groupedDoc, { Format: 'svg', Strict: true })).toThrow(/STRICT_EXPORT_LOSS/);
+
+        // Table-driven check over all 19 DiagramShapeKinds: either round-trips Kind losslessly or reports a loss
+        const allKinds: readonly DiagramShapeKind[] = [
+            'process', 'decision', 'start-end', 'database', 'note', 'swimlane', 'group',
+            'subprocess', 'data', 'document', 'actor', 'manual-operation', 'sticky',
+            'callout', 'page-reference', 'lifeline', 'table', 'card', 'custom',
+        ];
+        for (const kind of allKinds) {
+            const doc: DiagramDocument = {
+                SchemaVersion: DIAGRAM_SCHEMA_VERSION,
+                ID: `icf-svg-kind-${kind}`,
+                Pages: kind === 'page-reference' ? [{ ID: 'p1', Name: 'P1', Order: 0 }, { ID: 'p2', Name: 'P2', Order: 1 }] : [{ ID: 'p1', Name: 'P1', Order: 0 }],
+                Layers: kind === 'page-reference'
+                    ? [{ ID: 'l1', PageID: 'p1', Name: 'L1', Order: 0, Visible: true, Locked: false }, { ID: 'l2', PageID: 'p2', Name: 'L2', Order: 0, Visible: true, Locked: false }]
+                    : [{ ID: 'l1', PageID: 'p1', Name: 'L1', Order: 0, Visible: true, Locked: false }],
+                Groups: [],
+                Nodes: [{ ID: 'n1', PageID: 'p1', LayerID: 'l1', Kind: kind, ...(kind === 'page-reference' ? { TargetPageID: 'p2' } : {}), ...(kind === 'card' ? { Card: { Kind: 'EntityView' as const, ViewID: 'v1', EntityName: 'ICF Renewals', Display: 'kpi' as const } } : {}), Label: `Kind ${kind}`, Position: { X: 20, Y: 20 }, Size: { Width: 140, Height: 70 }, Ports: [] }],
+                Edges: [],
+            };
+            const exp = ExportDiagram(doc, { Format: 'svg' });
+            if (exp.Losses.length === 0) {
+                const strictExp = ExportDiagram(doc, { Format: 'svg', Strict: true });
+                const re = ImportSvgDiagram(strictExp.Bytes);
+                expect(re.Document.Nodes[0]?.Kind).toBe(kind);
+            } else {
+                expect(() => ExportDiagram(doc, { Format: 'svg', Strict: true })).toThrow(/STRICT_EXPORT_LOSS/);
+            }
+        }
+    });
+
+    it('Cycle 6 F-8: computes analytical extents for rotated (45/90 deg) and skewed SVG circles and ellipses and emits transform diagnostics', () => {
+        const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 400">
+            <circle id="c45" cx="100" cy="100" r="50" transform="rotate(45 100 100)" fill="#ffffff" stroke="#0076b6"/>
+            <ellipse id="e45" cx="300" cy="100" rx="60" ry="30" transform="rotate(45 300 100)" fill="#ffffff" stroke="#0076b6"/>
+            <ellipse id="e90" cx="500" cy="100" rx="60" ry="30" transform="rotate(90 500 100)" fill="#ffffff" stroke="#0076b6"/>
+            <circle id="cSkewX" cx="100" cy="260" r="50" transform="skewX(45)" fill="#ffffff" stroke="#0076b6"/>
+            <ellipse id="eSkewY" cx="300" cy="260" rx="40" ry="20" transform="skewY(30)" fill="#ffffff" stroke="#0076b6"/>
+        </svg>`;
+
+        const res = ImportSvgDiagram(svg);
+        const c45 = res.Document.Nodes.find((n) => n.ID === 'c45')!;
+        expect(c45.Position).toEqual({ X: 50, Y: 50 });
+        expect(c45.Size).toEqual({ Width: 100, Height: 100 });
+
+        const e45 = res.Document.Nodes.find((n) => n.ID === 'e45')!;
+        const expected45 = Math.round(2 * Math.hypot(60 * Math.SQRT1_2, 30 * Math.SQRT1_2) * 100) / 100;
+        expect(e45.Size.Width).toBeCloseTo(expected45, 1);
+        expect(e45.Size.Height).toBeCloseTo(expected45, 1);
+
+        const e90 = res.Document.Nodes.find((n) => n.ID === 'e90')!;
+        expect(e90.Position).toEqual({ X: 470, Y: 40 });
+        expect(e90.Size).toEqual({ Width: 60, Height: 120 });
+
+        const cSkewX = res.Document.Nodes.find((n) => n.ID === 'cSkewX')!;
+        expect(cSkewX.Size.Width).toBeCloseTo(141.42, 1);
+        expect(cSkewX.Size.Height).toBeCloseTo(100, 1);
+
+        const eSkewY = res.Document.Nodes.find((n) => n.ID === 'eSkewY')!;
+        const expectedSkewYH = 2 * Math.hypot(40 * Math.tan(Math.PI / 6), 20);
+        expect(eSkewY.Size.Width).toBeCloseTo(80, 1);
+        expect(eSkewY.Size.Height).toBeCloseTo(expectedSkewYH, 1);
+
+        // Every rotated/skewed shape emits SVG_SHAPE_TRANSFORM_APPROXIMATED warning
+        for (const id of ['c45', 'e45', 'e90', 'cSkewX', 'eSkewY']) {
+            expect(res.Warnings.some((w) => w.Code === 'SVG_SHAPE_TRANSFORM_APPROXIMATED' && w.ElementID === id)).toBe(true);
+        }
     });
 });

@@ -1,6 +1,6 @@
 import { deflateRawSync, inflateRawSync } from 'node:zlib';
 import { describe, expect, it } from 'vitest';
-import { DIAGRAM_SCHEMA_VERSION, type DiagramDocument } from '../types.js';
+import { DIAGRAM_SCHEMA_VERSION, type DiagramDocument, type DiagramShapeKind } from '../types.js';
 import {
     DecodeDiagramBase64Strict,
     DecodeDiagramUtf8,
@@ -622,8 +622,8 @@ describe('PR1-S13: Standard Import (.lucid) codec and budgets', () => {
         expect(imp.Document.Nodes.map((n) => n.Label)).toEqual(['BACKDROP', 'FRONT']);
         expect(imp.Document.Nodes[0]!.ZIndex!).toBeLessThan(imp.Document.Nodes[1]!.ZIndex!);
 
-        // 12 nodes with ZIndex 0..11 + interleaved annotation retain exact paint order through export/import
-        const twelveDoc: DiagramDocument = {
+        // 12 nodes with ZIndex 0..11 retain exact paint order under Strict:true
+        const twelveNodesDoc: DiagramDocument = {
             SchemaVersion: DIAGRAM_SCHEMA_VERSION,
             ID: 'icf-lucid-zorder-12',
             Title: 'ICF Lucid ZIndex 12',
@@ -641,12 +641,23 @@ describe('PR1-S13: Standard Import (.lucid) codec and budgets', () => {
                 Size: { Width: 120, Height: 60 },
                 Ports: [],
             })),
+            Edges: [],
+        };
+        const strictOut = ExportLucidDiagram(twelveNodesDoc, { Format: 'lucid', Strict: true });
+        expect(strictOut.Losses).toHaveLength(0);
+        const reStrict = ImportLucidDiagram(strictOut.Bytes);
+        expect(reStrict.Document.Nodes.map((n) => n.Label)).toEqual(Array.from({ length: 12 }, (_, i) => `L${i}`));
+
+        // With an interleaved annotation, Lucid reports LUCID_ANNOTATION_CONVERTED_TO_SHAPE while still preserving exact paint order
+        const withNoteDoc: DiagramDocument = {
+            ...twelveNodesDoc,
             Annotations: [
                 { ID: 'ann-mid', PageID: 'p1', LayerID: 'l1', ZIndex: 5, Kind: 'sticky', Text: 'MID_NOTE', Position: { X: 100, Y: 100 }, Size: { Width: 120, Height: 50 } },
             ],
-            Edges: [],
         };
-        const out = ExportLucidDiagram(twelveDoc, { Format: 'lucid', Strict: true });
+        expect(() => ExportLucidDiagram(withNoteDoc, { Format: 'lucid', Strict: true })).toThrow(/STRICT_EXPORT_LOSS/);
+        const out = ExportLucidDiagram(withNoteDoc, { Format: 'lucid' });
+        expect(out.Losses.some((l) => l.Code === 'LUCID_ANNOTATION_CONVERTED_TO_SHAPE')).toBe(true);
         const re = ImportLucidDiagram(out.Bytes);
         const labels = re.Document.Nodes.map((n) => n.Label);
         expect(labels.indexOf('L0')).toBe(0);
@@ -735,5 +746,92 @@ describe('PR1-S13: Standard Import (.lucid) codec and budgets', () => {
         // Oversize export (6,000 nodes with pretty printing or lower document budget) throws LUCID_DOCUMENT_LIMIT_EXCEEDED before returning
         expect(() => ExportLucidDiagram(nodes6k, { Format: 'lucid', PrettyJson: true })).toThrow(/LUCID_DOCUMENT_LIMIT_EXCEEDED/);
         expect(() => ExportLucidDiagram(nodes6k, { Format: 'lucid', Limits: { StandardImportMaxDocumentBytes: 50_000 } })).toThrow(/LUCID_DOCUMENT_LIMIT_EXCEEDED/);
+    });
+
+    it('Cycle 6 F-3 & F-7: preserves interleaved edge/shape ZIndex and off-center ports (0.2) under Strict and reports annotation/triangle/custom-node losses', () => {
+        // F-7 exact repro: edge at ZIndex 1 beneath nodes at ZIndex 5/6/7 round-trips beneath all three nodes under Strict:true
+        const zDoc: DiagramDocument = {
+            SchemaVersion: DIAGRAM_SCHEMA_VERSION,
+            ID: 'icf-lucid-edge-below',
+            Title: 'ICF Edge Below Shapes',
+            Pages: [{ ID: 'p1', Name: 'P1', Order: 0 }],
+            Layers: [{ ID: 'l1', PageID: 'p1', Name: 'L1', Order: 0, Visible: true, Locked: false }],
+            Groups: [],
+            Nodes: [
+                { ID: 'n1', PageID: 'p1', LayerID: 'l1', ZIndex: 5, Kind: 'process', Label: 'First', Position: { X: 40, Y: 40 }, Size: { Width: 120, Height: 60 }, Ports: [{ ID: 'p-out', Direction: 'output', Side: 'right', OffsetRatio: 0.2 }] },
+                { ID: 'n2', PageID: 'p1', LayerID: 'l1', ZIndex: 6, Kind: 'process', Label: 'Second', Position: { X: 260, Y: 40 }, Size: { Width: 120, Height: 60 }, Ports: [{ ID: 'p-in', Direction: 'input', Side: 'left', OffsetRatio: 0.8 }] },
+                { ID: 'n3', PageID: 'p1', LayerID: 'l1', ZIndex: 7, Kind: 'process', Label: 'Third', Position: { X: 480, Y: 40 }, Size: { Width: 120, Height: 60 }, Ports: [] },
+            ],
+            Edges: [
+                {
+                    ID: 'e-under', PageID: 'p1', LayerID: 'l1', ZIndex: 1,
+                    SourceNodeID: 'n1', SourcePortID: 'p-out',
+                    TargetNodeID: 'n2', TargetPortID: 'p-in',
+                    EndMarker: 'arrow',
+                },
+            ],
+        };
+        const zOut = ExportLucidDiagram(zDoc, { Format: 'lucid', Strict: true });
+        expect(zOut.Losses).toHaveLength(0);
+        const zRe = ImportLucidDiagram(zOut.Bytes);
+        const reEdge = zRe.Document.Edges[0]!;
+        const reFirst = zRe.Document.Nodes.find((n) => n.Label === 'First')!;
+        const reSecond = zRe.Document.Nodes.find((n) => n.Label === 'Second')!;
+        const reThird = zRe.Document.Nodes.find((n) => n.Label === 'Third')!;
+        // F-7: edge stays strictly below all 3 nodes
+        expect(reEdge.ZIndex!).toBeLessThan(reFirst.ZIndex!);
+        expect(reFirst.ZIndex!).toBeLessThan(reSecond.ZIndex!);
+        expect(reSecond.ZIndex!).toBeLessThan(reThird.ZIndex!);
+        // F-3: off-center port offset 0.2 & 0.8 round-trip as real DiagramPorts
+        expect(reFirst.Ports.some((p) => p.Side === 'right' && p.OffsetRatio === 0.2)).toBe(true);
+        expect(reSecond.Ports.some((p) => p.Side === 'left' && p.OffsetRatio === 0.8)).toBe(true);
+        expect(reEdge.SourcePortID).toBe(reFirst.Ports[0]?.ID);
+        expect(reEdge.TargetPortID).toBe(reSecond.Ports[0]?.ID);
+
+        // F-3: triangle marker reports LUCID_EDGE_MARKER_LOST and fails Strict:true
+        const triDoc: DiagramDocument = {
+            ...zDoc,
+            Edges: [{ ID: 'e-tri', PageID: 'p1', LayerID: 'l1', SourceNodeID: 'n1', TargetNodeID: 'n2', EndMarker: 'triangle' }],
+        };
+        expect(ExportLucidDiagram(triDoc, { Format: 'lucid' }).Losses.some((l) => l.Code === 'LUCID_EDGE_MARKER_LOST')).toBe(true);
+        expect(() => ExportLucidDiagram(triDoc, { Format: 'lucid', Strict: true })).toThrow(/STRICT_EXPORT_LOSS/);
+
+        // F-3: annotations report LUCID_ANNOTATION_CONVERTED_TO_SHAPE and fail Strict:true
+        for (const annKind of ['sticky', 'callout', 'label'] as const) {
+            const annDoc: DiagramDocument = {
+                ...zDoc, Nodes: [], Edges: [],
+                Annotations: [{ ID: 'a1', PageID: 'p1', LayerID: 'l1', Kind: annKind, Text: 'Claire Note', Position: { X: 20, Y: 20 }, Size: { Width: 120, Height: 50 } }],
+            };
+            expect(ExportLucidDiagram(annDoc, { Format: 'lucid' }).Losses.some((l) => l.Code === 'LUCID_ANNOTATION_CONVERTED_TO_SHAPE')).toBe(true);
+            expect(() => ExportLucidDiagram(annDoc, { Format: 'lucid', Strict: true })).toThrow(/STRICT_EXPORT_LOSS/);
+        }
+
+        // F-3: table-driven check over all 19 DiagramShapeKinds: round-trips or reports a loss
+        const allKinds: readonly DiagramShapeKind[] = [
+            'process', 'decision', 'start-end', 'database', 'note', 'swimlane', 'group',
+            'subprocess', 'data', 'document', 'actor', 'manual-operation', 'sticky',
+            'callout', 'page-reference', 'lifeline', 'table', 'card', 'custom',
+        ];
+        for (const kind of allKinds) {
+            const kDoc: DiagramDocument = {
+                SchemaVersion: DIAGRAM_SCHEMA_VERSION,
+                ID: `icf-lucid-kind-${kind}`,
+                Pages: kind === 'page-reference' ? [{ ID: 'p1', Name: 'P1', Order: 0 }, { ID: 'p2', Name: 'P2', Order: 1 }] : [{ ID: 'p1', Name: 'P1', Order: 0 }],
+                Layers: kind === 'page-reference'
+                    ? [{ ID: 'l1', PageID: 'p1', Name: 'L1', Order: 0, Visible: true, Locked: false }, { ID: 'l2', PageID: 'p2', Name: 'L2', Order: 0, Visible: true, Locked: false }]
+                    : [{ ID: 'l1', PageID: 'p1', Name: 'L1', Order: 0, Visible: true, Locked: false }],
+                Groups: [],
+                Nodes: [{ ID: 'n1', PageID: 'p1', LayerID: 'l1', Kind: kind, ...(kind === 'page-reference' ? { TargetPageID: 'p2' } : {}), ...(kind === 'card' ? { Card: { Kind: 'EntityView' as const, ViewID: 'v1', EntityName: 'ICF Renewals', Display: 'kpi' as const } } : {}), Label: `K-${kind}`, Position: { X: 20, Y: 20 }, Size: { Width: 140, Height: 60 }, Ports: [] }],
+                Edges: [],
+            };
+            const exp = ExportLucidDiagram(kDoc, { Format: 'lucid' });
+            if (exp.Losses.length === 0) {
+                const strictExp = ExportLucidDiagram(kDoc, { Format: 'lucid', Strict: true });
+                const reK = ImportLucidDiagram(strictExp.Bytes);
+                expect(reK.Document.Nodes[0]?.Kind).toBe(kind);
+            } else {
+                expect(() => ExportLucidDiagram(kDoc, { Format: 'lucid', Strict: true })).toThrow(/STRICT_EXPORT_LOSS/);
+            }
+        }
     });
 });

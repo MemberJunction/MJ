@@ -4,7 +4,10 @@
  */
 import { CanonicalDiagramKey, DiagramIdMap, DiagramIdSet, DiagramIdsEqual } from '../ids.js';
 import { ComputeHierarchicalLayout } from '../layout.js';
-import type { DiagramAnnotation, DiagramDocument, DiagramEdge, DiagramGroup, DiagramLayoutDirection, DiagramNode } from '../types.js';
+import type {
+    DiagramAnnotation, DiagramDocument, DiagramEdge, DiagramEdgeRouting, DiagramGroup,
+    DiagramLayoutDirection, DiagramNode, DiagramShapeKind,
+} from '../types.js';
 import {
     AssertFormatNotAborted, CollectUnemittedEdgeFieldLosses, CollectUnemittedGroupFieldLosses,
     CollectUnemittedNodeFieldLosses, DecodeDiagramUtf8, FailFormat, MeasureUtf8ByteLength,
@@ -25,6 +28,14 @@ export const MERMAID_RESERVED_WORDS: ReadonlySet<string> = new Set([
 
 const ACTIVE_SCHEMES = ['javascript:', 'vbscript:', 'data:text/html'] as const;
 const ACTIVE_TAGS = ['<script', '<iframe', '<foreignobject', '<object', '<embed'] as const;
+const BENIGN_SCHEME_FOLLOWERS = ' \t"\'])}|;,'; // Delimiters that end prose/label text after 'JavaScript:' rather than starting an executable URI payload
+const MERMAID_DIALECT_NODE_KINDS: Readonly<Record<DiagramMermaidDialect, ReadonlySet<DiagramShapeKind>>> = Object.freeze({
+    flowchart: new Set<DiagramShapeKind>(['process', 'decision', 'start-end', 'database', 'subprocess', 'data', 'manual-operation', 'note']),
+    state: new Set<DiagramShapeKind>(['process', 'decision', 'start-end']),
+    sequence: new Set<DiagramShapeKind>(['actor', 'lifeline']),
+    class: new Set<DiagramShapeKind>(['table']),
+    er: new Set<DiagramShapeKind>(['table']),
+});
 const MERMAID_FALLBACK_GRID_GAP_X = 64; // Horizontal gutter (px) in linear fallback grid placement
 const MERMAID_FALLBACK_GRID_GAP_Y = 56; // Vertical gutter (px) in linear fallback grid placement
 const MERMAID_FALLBACK_ORIGIN_PX = 40; // Outer canvas margin (px) for linear fallback grid placement
@@ -89,9 +100,47 @@ export function ValidateMermaidLineSafety(trimmedLine: string, location: Diagram
     if (lower === 'click' || lower.startsWith('click ') || lower.startsWith('click\t') || lower.startsWith('href ') || lower.startsWith('call ')) {
         FailFormat('MERMAID_CALLBACK_FORBIDDEN', 'Mermaid click/callback/href directives are forbidden.', 'mermaid', location);
     }
-    for (const s of ACTIVE_SCHEMES) if (lower.includes(s)) FailFormat('MERMAID_ACTIVE_CONTENT_FORBIDDEN', `Active URI scheme '${s}' is forbidden in Mermaid input.`, 'mermaid', location);
+    const forbiddenScheme = findForbiddenActiveScheme(lower);
+    if (forbiddenScheme) FailFormat('MERMAID_ACTIVE_CONTENT_FORBIDDEN', `Active URI scheme '${forbiddenScheme}' is forbidden in Mermaid input.`, 'mermaid', location);
     for (const t of ACTIVE_TAGS) if (lower.includes(t)) FailFormat('MERMAID_ACTIVE_CONTENT_FORBIDDEN', `Active HTML element '${t}>' is forbidden in Mermaid input.`, 'mermaid', location);
     if (hasInlineEventHandler(lower)) FailFormat('MERMAID_ACTIVE_CONTENT_FORBIDDEN', 'Inline HTML event handler attributes are forbidden in Mermaid input.', 'mermaid', location);
+}
+
+function findForbiddenActiveScheme(lower: string): string | null {
+    for (const scheme of ACTIVE_SCHEMES) {
+        let pos = 0;
+        while (pos < lower.length) {
+            const idx = lower.indexOf(scheme, pos);
+            if (idx < 0) break;
+            pos = idx + scheme.length;
+            if (scheme === 'data:text/html') return scheme;
+            if (isSchemeInUrlContext(lower, idx, pos)) return scheme;
+        }
+    }
+    return null;
+}
+
+function isSchemeInUrlContext(lower: string, startIdx: number, endIdx: number): boolean {
+    if (isInsideHtmlTag(lower, startIdx)) return true;
+    let prev = startIdx - 1;
+    while (prev >= 0 && (lower[prev] === ' ' || lower[prev] === '\t' || lower[prev] === '"' || lower[prev] === "'")) prev--;
+    if (prev >= 0 && (lower[prev] === '=' || lower[prev] === '(' || lower[prev] === '@')) return true;
+    if (endIdx < lower.length && !BENIGN_SCHEME_FOLLOWERS.includes(lower[endIdx]!)) return true;
+    return false;
+}
+
+function isInsideHtmlTag(lower: string, targetIdx: number): boolean {
+    let inTag = false;
+    for (let i = 0; i < targetIdx; i++) {
+        const ch = lower[i]!;
+        if (ch === '<') {
+            const next = lower[i + 1];
+            if (next && ((next >= 'a' && next <= 'z') || next === '/' || next === '!')) inTag = true;
+        } else if (ch === '>') {
+            inTag = false;
+        }
+    }
+    return inTag;
 }
 
 function hasInlineEventHandler(lower: string): boolean {
@@ -391,18 +440,45 @@ export function CollectMermaidExportScope(
     if (normalized.SemanticModel && normalized.SemanticModel.Kind !== dialect) {
         losses.push({ Code: 'MERMAID_SEMANTIC_MODEL_FLATTENED', Message: `Semantic model '${normalized.SemanticModel.Kind}' was flattened for Mermaid '${dialect}' export.`, PageID: pageId });
     }
+    const supportedNodeKinds = MERMAID_DIALECT_NODE_KINDS[dialect];
+    const dialectDefaultRouting: DiagramEdgeRouting = dialect === 'sequence' ? 'straight' : 'orthogonal';
     for (const n of nodes) {
         if (n.Card) losses.push({ Code: 'MERMAID_CARD_OMITTED', Message: `Data card on node '${n.ID}' cannot be represented in Mermaid '${dialect}' export.`, PageID: pageId, ElementID: n.ID });
-        CollectUnemittedNodeFieldLosses(n, pageId, 'MERMAID', losses, { IncludeTargetPage: true });
+        if (!supportedNodeKinds.has(n.Kind)) {
+            losses.push({ Code: 'MERMAID_NODE_KIND_LOST', Message: `Node '${n.ID}' kind '${n.Kind}' cannot be preserved in Mermaid '${dialect}' export.`, PageID: pageId, ElementID: n.ID });
+        }
+        if (n.Ports.length > 0) {
+            losses.push({ Code: 'MERMAID_NODE_PORTS_LOST', Message: `Ports on node '${n.ID}' cannot be represented in Mermaid '${dialect}' export.`, PageID: pageId, ElementID: n.ID });
+        }
+        CollectUnemittedNodeFieldLosses(n, pageId, 'MERMAID', losses, { IncludeTargetPage: true, IncludeAccentColor: true });
     }
     if (supportsGroups) {
-        for (const g of groups) CollectUnemittedGroupFieldLosses(g, pageId, 'MERMAID', losses);
+        for (const g of groups) {
+            if (g.Kind !== 'group') {
+                losses.push({ Code: 'MERMAID_GROUP_KIND_LOST', Message: `Group '${g.ID}' kind '${g.Kind}' becomes a plain subgraph group in Mermaid '${dialect}' export.`, PageID: pageId, ElementID: g.ID });
+            }
+            CollectUnemittedGroupFieldLosses(g, pageId, 'MERMAID', losses, { IncludeAccentColor: true });
+        }
     } else {
         for (const g of groups) {
             losses.push({ Code: 'MERMAID_GROUP_OMITTED', Message: `Group '${g.Label}' was omitted in Mermaid '${dialect}' export.`, PageID: pageId, ElementID: g.ID });
         }
     }
-    for (const e of edges) CollectUnemittedEdgeFieldLosses(e, pageId, 'MERMAID', losses);
+    for (const e of edges) {
+        CollectUnemittedEdgeFieldLosses(e, pageId, 'MERMAID', losses);
+        if (e.Color?.trim() || e.StrokeWidth !== undefined) {
+            losses.push({ Code: 'MERMAID_EDGE_STYLE_LOST', Message: `Edge '${e.ID}' color or stroke width cannot be represented in Mermaid '${dialect}' export.`, PageID: pageId, ElementID: e.ID });
+        }
+        if (e.Waypoints && e.Waypoints.length > 0) {
+            losses.push({ Code: 'MERMAID_EDGE_WAYPOINTS_LOST', Message: `Edge '${e.ID}' waypoints cannot be represented in Mermaid '${dialect}' export.`, PageID: pageId, ElementID: e.ID });
+        }
+        if (e.Routing === 'curved' || (e.Routing !== undefined && e.Routing !== dialectDefaultRouting)) {
+            losses.push({ Code: 'MERMAID_EDGE_ROUTING_LOST', Message: `Edge '${e.ID}' routing '${e.Routing}' cannot be represented in Mermaid '${dialect}' export.`, PageID: pageId, ElementID: e.ID });
+        }
+        if (e.SourcePortID || e.TargetPortID || (e.SourceSide && e.SourceSide !== 'auto') || (e.TargetSide && e.TargetSide !== 'auto')) {
+            losses.push({ Code: 'MERMAID_EDGE_ATTACHMENT_LOST', Message: `Edge '${e.ID}' port or side attachment cannot be represented in Mermaid '${dialect}' export.`, PageID: pageId, ElementID: e.ID });
+        }
+    }
     if (!supportsAnnotations) {
         for (const a of annotations) {
             losses.push({ Code: 'MERMAID_ANNOTATION_OMITTED', Message: `Annotation '${a.ID}' was omitted in Mermaid '${dialect}' export.`, PageID: pageId, ElementID: a.ID });

@@ -579,15 +579,16 @@ export function CollectUnemittedNodeFieldLosses(
     pageId: string,
     codePrefix: string,
     losses: DiagramFormatDiagnostic[],
-    options: { IncludeTargetPage?: boolean } = {},
+    options: { IncludeTargetPage?: boolean; IncludeAccentColor?: boolean; ExcludeSubtitle?: boolean } = {},
 ): void {
     const dropped: string[] = [];
-    if (node.Subtitle?.trim()) dropped.push('Subtitle');
+    if (!options.ExcludeSubtitle && node.Subtitle?.trim()) dropped.push('Subtitle');
     if (node.Description?.trim()) dropped.push('Description');
     if (node.Status && node.Status !== 'default') dropped.push('Status');
     if (node.StatusMessage?.trim()) dropped.push('StatusMessage');
     if (node.Badges && node.Badges.length > 0) dropped.push('Badges');
     if (node.Icon?.trim()) dropped.push('Icon');
+    if (options.IncludeAccentColor && node.AccentColor?.trim()) dropped.push('AccentColor');
     if (node.Locked === true) dropped.push('Locked');
     if (node.Collapsed === true) dropped.push('Collapsed');
     if (dropped.length > 0) {

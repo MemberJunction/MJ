@@ -836,4 +836,162 @@ describe('PR1-S10: OPC .vsdx drawing reader', () => {
         expect(edge12.Waypoints).toEqual([{ X: 576, Y: 192 }]);
         expect(res.Losses.some((l) => l.Code === 'VSDX_UNRESOLVED_GEOMETRY_ROW' && l.ElementID === edge12.ID)).toBe(true);
     });
+
+    it('Cycle 6 F-4: treats an unmastered child inside a mastered group as local instead of inheriting the group master root shape', () => {
+        const archive = createTestArchivePort();
+        const NS = 'http://schemas.microsoft.com/office/visio/2012/main';
+        const R = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
+        const CT = 'http://schemas.openxmlformats.org/package/2006/content-types';
+        const RELS = 'http://schemas.openxmlformats.org/package/2006/relationships';
+
+        const zip = archive.WriteZip([
+            { Name: '[Content_Types].xml', Data: EncodeDiagramUtf8(`<Types xmlns="${CT}"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/></Types>`) },
+            { Name: '_rels/.rels', Data: EncodeDiagramUtf8(`<Relationships xmlns="${RELS}"><Relationship Id="rId1" Type="http://schemas.microsoft.com/visio/2010/relationships/document" Target="visio/document.xml"/></Relationships>`) },
+            { Name: 'visio/document.xml', Data: EncodeDiagramUtf8(`<VisioDocument xmlns="${NS}"/>`) },
+            { Name: 'visio/_rels/document.xml.rels', Data: EncodeDiagramUtf8(`<Relationships xmlns="${RELS}"><Relationship Id="rId1" Type="http://schemas.microsoft.com/visio/2010/relationships/masters" Target="masters/masters.xml"/><Relationship Id="rId2" Type="http://schemas.microsoft.com/visio/2010/relationships/pages" Target="pages/pages.xml"/></Relationships>`) },
+            { Name: 'visio/masters/masters.xml', Data: EncodeDiagramUtf8(`<Masters xmlns="${NS}" xmlns:r="${R}"><Master ID="5" Name="Swimlane" NameU="Swimlane"><Rel r:id="rId1"/></Master></Masters>`) },
+            { Name: 'visio/masters/_rels/masters.xml.rels', Data: EncodeDiagramUtf8(`<Relationships xmlns="${RELS}"><Relationship Id="rId1" Type="http://schemas.microsoft.com/visio/2010/relationships/master" Target="master5.xml"/></Relationships>`) },
+            {
+                Name: 'visio/masters/master5.xml',
+                Data: EncodeDiagramUtf8(`<MasterContents xmlns="${NS}"><Shapes>
+                    <Shape ID="1" NameU="Swimlane" Type="Group">
+                        <Cell N="Width" V="6"/><Cell N="Height" V="3"/><Cell N="LineColor" V="#ff0000"/>
+                        <Text>Lane title</Text>
+                        <Shapes>
+                            <Shape ID="7" NameU="Decision" Type="Shape">
+                                <Cell N="Width" V="1.5"/><Cell N="Height" V="1"/><Cell N="LineColor" V="#0076b6"/>
+                                <Text>Master Sub</Text>
+                            </Shape>
+                        </Shapes>
+                    </Shape>
+                </Shapes></MasterContents>`),
+            },
+            { Name: 'visio/pages/pages.xml', Data: EncodeDiagramUtf8(`<Pages xmlns="${NS}" xmlns:r="${R}"><Page ID="0" Name="MasterGroup"><PageSheet><Cell N="PageWidth" V="10"/><Cell N="PageHeight" V="8"/></PageSheet><Rel r:id="rId1"/></Page></Pages>`) },
+            { Name: 'visio/pages/_rels/pages.xml.rels', Data: EncodeDiagramUtf8(`<Relationships xmlns="${RELS}"><Relationship Id="rId1" Type="http://schemas.microsoft.com/visio/2010/relationships/page" Target="page1.xml"/></Relationships>`) },
+            {
+                Name: 'visio/pages/page1.xml',
+                Data: EncodeDiagramUtf8(`<PageContents xmlns="${NS}"><Shapes>
+                    <Shape ID="10" Type="Group" Master="5">
+                        <Cell N="PinX" V="4"/><Cell N="PinY" V="5"/><Cell N="Width" V="6"/><Cell N="Height" V="3"/>
+                        <Cell N="LocPinX" V="3"/><Cell N="LocPinY" V="1.5"/>
+                        <Shapes>
+                            <Shape ID="11" Name="LocalStep" NameU="Process" Type="Shape">
+                                <Cell N="PinX" V="1.5"/><Cell N="PinY" V="1.5"/><Cell N="Width" V="2"/><Cell N="Height" V="1"/>
+                                <Cell N="LocPinX" V="1"/><Cell N="LocPinY" V="0.5"/>
+                            </Shape>
+                            <Shape ID="12" Name="ExplicitSub" Type="Shape" MasterShape="7">
+                                <Cell N="PinX" V="4"/><Cell N="PinY" V="1.5"/><Cell N="LocPinX" V="0.75"/><Cell N="LocPinY" V="0.5"/>
+                            </Shape>
+                        </Shapes>
+                    </Shape>
+                    <Shape ID="20" Name="OutsideStep" NameU="Process" Type="Shape">
+                        <Cell N="PinX" V="2"/><Cell N="PinY" V="2"/><Cell N="Width" V="2"/><Cell N="Height" V="1"/>
+                        <Cell N="LocPinX" V="1"/><Cell N="LocPinY" V="0.5"/>
+                    </Shape>
+                </Shapes></PageContents>`),
+            },
+        ]);
+
+        const res = ImportVsdxDiagram(zip, { Archive: archive });
+        expect(res.Document.Groups).toHaveLength(1);
+        expect(res.Document.Groups[0]?.Kind).toBe('swimlane');
+        expect(res.Document.Groups[0]?.Label).toBe('Lane title');
+        expect(res.Document.Groups[0]?.AccentColor).toBe('#ff0000');
+
+        const inside = res.Document.Nodes.find((n) => n.ID.endsWith('-s-11'))!;
+        const outside = res.Document.Nodes.find((n) => n.ID.endsWith('-s-20'))!;
+        expect(inside.Kind).toBe('process');
+        expect(inside.Label).toBe('LocalStep');
+        expect(inside.AccentColor).toBeUndefined();
+        expect(inside.Kind).toBe(outside.Kind);
+        expect(inside.AccentColor).toBe(outside.AccentColor);
+
+        // Child with explicit MasterShape="7" still inherits sub-shape 7 (Decision, #0076b6, 'Master Sub')
+        const explicitSub = res.Document.Nodes.find((n) => n.ID.endsWith('-s-12'))!;
+        expect(explicitSub.Kind).toBe('decision');
+        expect(explicitSub.Label).toBe('Master Sub');
+        expect(explicitSub.AccentColor).toBe('#0076b6');
+    });
+
+    it('Cycle 6 F-5: applies connector Pin/LocPin/Angle/Flip and parent transforms when extracting VSDX waypoints', () => {
+        const archive = createTestArchivePort();
+        const NS = 'http://schemas.microsoft.com/office/visio/2012/main';
+        const R = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
+        const CT = 'http://schemas.openxmlformats.org/package/2006/content-types';
+        const RELS = 'http://schemas.openxmlformats.org/package/2006/relationships';
+
+        const zip = archive.WriteZip([
+            { Name: '[Content_Types].xml', Data: EncodeDiagramUtf8(`<Types xmlns="${CT}"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/></Types>`) },
+            { Name: '_rels/.rels', Data: EncodeDiagramUtf8(`<Relationships xmlns="${RELS}"><Relationship Id="rId1" Type="http://schemas.microsoft.com/visio/2010/relationships/document" Target="visio/document.xml"/></Relationships>`) },
+            { Name: 'visio/document.xml', Data: EncodeDiagramUtf8(`<VisioDocument xmlns="${NS}"/>`) },
+            { Name: 'visio/_rels/document.xml.rels', Data: EncodeDiagramUtf8(`<Relationships xmlns="${RELS}"><Relationship Id="rId1" Type="http://schemas.microsoft.com/visio/2010/relationships/pages" Target="pages/pages.xml"/></Relationships>`) },
+            { Name: 'visio/pages/pages.xml', Data: EncodeDiagramUtf8(`<Pages xmlns="${NS}" xmlns:r="${R}"><Page ID="0" Name="ConnTransform"><PageSheet><Cell N="PageWidth" V="10"/><Cell N="PageHeight" V="8"/></PageSheet><Rel r:id="rId1"/></Page></Pages>`) },
+            { Name: 'visio/pages/_rels/pages.xml.rels', Data: EncodeDiagramUtf8(`<Relationships xmlns="${RELS}"><Relationship Id="rId1" Type="http://schemas.microsoft.com/visio/2010/relationships/page" Target="page1.xml"/></Relationships>`) },
+            {
+                Name: 'visio/pages/page1.xml',
+                Data: EncodeDiagramUtf8(`<PageContents xmlns="${NS}"><Shapes>
+                    <Shape ID="1" NameU="Process" Type="Shape"><Cell N="PinX" V="2"/><Cell N="PinY" V="1"/><Cell N="Width" V="1"/><Cell N="Height" V="1"/><Text>A</Text></Shape>
+                    <Shape ID="2" NameU="Process" Type="Shape"><Cell N="PinX" V="6"/><Cell N="PinY" V="1"/><Cell N="Width" V="1"/><Cell N="Height" V="1"/><Text>B</Text></Shape>
+                    <Shape ID="10" NameU="Dynamic Connector" Type="Shape">
+                        <Cell N="ObjType" V="2"/>
+                        <Cell N="BeginX" V="2"/><Cell N="BeginY" V="1"/><Cell N="EndX" V="2"/><Cell N="EndY" V="5"/>
+                        <Cell N="PinX" V="2"/><Cell N="PinY" V="3"/><Cell N="Width" V="4"/><Cell N="Height" V="0"/>
+                        <Cell N="LocPinX" V="2"/><Cell N="LocPinY" V="0"/><Cell N="Angle" V="${Math.PI / 2}"/>
+                        <Section N="Geometry" IX="0">
+                            <Row T="MoveTo" IX="1"><Cell N="X" V="0"/><Cell N="Y" V="0"/></Row>
+                            <Row T="LineTo" IX="2"><Cell N="X" V="1"/><Cell N="Y" V="1"/></Row>
+                            <Row T="LineTo" IX="3"><Cell N="X" V="4"/><Cell N="Y" V="0"/></Row>
+                        </Section>
+                        <Text>Rotated90</Text>
+                    </Shape>
+                    <Shape ID="11" NameU="Dynamic Connector" Type="Shape">
+                        <Cell N="ObjType" V="2"/>
+                        <Cell N="BeginX" V="2"/><Cell N="BeginY" V="1"/><Cell N="EndX" V="6"/><Cell N="EndY" V="1"/>
+                        <Cell N="PinX" V="4"/><Cell N="PinY" V="1"/><Cell N="Width" V="4"/><Cell N="Height" V="0.25"/>
+                        <Cell N="LocPinX" V="2"/><Cell N="LocPinY" V="0.125"/>
+                        <Section N="Geometry" IX="0">
+                            <Row T="MoveTo" IX="1"><Cell N="X" V="0"/><Cell N="Y" V="0.125"/></Row>
+                            <Row T="LineTo" IX="2"><Cell N="X" V="0"/><Cell N="Y" V="0"/></Row>
+                            <Row T="LineTo" IX="3"><Cell N="X" V="4"/><Cell N="Y" V="0"/></Row>
+                            <Row T="LineTo" IX="4"><Cell N="X" V="4"/><Cell N="Y" V="0.125"/></Row>
+                        </Section>
+                        <Text>UShapeOffsetLocPin</Text>
+                    </Shape>
+                    <Shape ID="12" NameU="Dynamic Connector" Type="Shape">
+                        <Cell N="ObjType" V="2"/>
+                        <Cell N="BeginX" V="2"/><Cell N="BeginY" V="1"/><Cell N="EndX" V="6"/><Cell N="EndY" V="1"/>
+                        <Cell N="PinX" V="4"/><Cell N="PinY" V="1"/><Cell N="Width" V="4"/><Cell N="Height" V="1"/>
+                        <Cell N="LocPinX" V="2"/><Cell N="LocPinY" V="0.5"/><Cell N="FlipY" V="1"/>
+                        <Section N="Geometry" IX="0">
+                            <Row T="MoveTo" IX="1"><Cell N="X" V="0"/><Cell N="Y" V="0.5"/></Row>
+                            <Row T="LineTo" IX="2"><Cell N="X" V="2"/><Cell N="Y" V="1"/></Row>
+                            <Row T="LineTo" IX="3"><Cell N="X" V="4"/><Cell N="Y" V="0.5"/></Row>
+                        </Section>
+                        <Text>FlippedY</Text>
+                    </Shape>
+                </Shapes><Connects>
+                    <Connect FromSheet="10" FromCell="BeginX" ToSheet="1" ToCell="PinX"/>
+                    <Connect FromSheet="10" FromCell="EndX" ToSheet="2" ToCell="PinX"/>
+                    <Connect FromSheet="11" FromCell="BeginX" ToSheet="1" ToCell="PinX"/>
+                    <Connect FromSheet="11" FromCell="EndX" ToSheet="2" ToCell="PinX"/>
+                    <Connect FromSheet="12" FromCell="BeginX" ToSheet="1" ToCell="PinX"/>
+                    <Connect FromSheet="12" FromCell="EndX" ToSheet="2" ToCell="PinX"/>
+                </Connects></PageContents>`),
+            },
+        ]);
+
+        const res = ImportVsdxDiagram(zip, { Archive: archive });
+
+        // 1. Angle=90 deg: local (1,1) rotates to page (1,2) => canvas (96, 576)
+        const rotEdge = res.Document.Edges.find((e) => e.Label === 'Rotated90')!;
+        expect(rotEdge.Waypoints).toEqual([{ X: 96, Y: 576 }]);
+
+        // 2. U-shaped connector with Height=0.25, LocPinY=0.125: bends at page (2,0.875),(6,0.875) => canvas (192,684),(576,684)
+        const uEdge = res.Document.Edges.find((e) => e.Label === 'UShapeOffsetLocPin')!;
+        expect(uEdge.Waypoints).toEqual([{ X: 192, Y: 684 }, { X: 576, Y: 684 }]);
+
+        // 3. FlipY=1: local (2,1) mirrors around LocPinY=0.5 to page (4, 0.5) => canvas (384, 720)
+        const flipEdge = res.Document.Edges.find((e) => e.Label === 'FlippedY')!;
+        expect(flipEdge.Waypoints).toEqual([{ X: 384, Y: 720 }]);
+    });
 });

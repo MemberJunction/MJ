@@ -34,6 +34,7 @@ import {
     ApplyDrawingTransform,
     BuildPortsFromConnectionPoints,
     ClassifyDrawingShapeKind,
+    ComposeConnectorLocalTransform,
     ComposeShapeLocalTransform,
     ComputeShapeCanvasRect,
     CreateDrawingExpansionBudget,
@@ -390,12 +391,13 @@ function extractConnectorWaypoints(shape: ParsedDrawingShape, parentTransform: R
     const primarySection = shape.GeometryRows[0]!.SectionIx ?? '0';
     const sectionRows = shape.GeometryRows.filter((r) => (r.SectionIx ?? '0') === primarySection);
     if (sectionRows.length <= 2) return [];
-    const beginX = ReadDrawingNumericCell(shape.Cells, 'BeginX', 0), beginY = ReadDrawingNumericCell(shape.Cells, 'BeginY', 0);
-    const w = ReadDrawingNumericCell(shape.Cells, 'Width', 1), h = ReadDrawingNumericCell(shape.Cells, 'Height', 1);
+    const { Transform: connectorTransform, Width: w, Height: h } = ComposeConnectorLocalTransform(parentTransform, shape.Cells);
     const out: DiagramPoint[] = [];
     for (const r of sectionRows.slice(1, -1)) {
         if (r.X === undefined || r.Y === undefined) continue;
-        const pt = ApplyDrawingTransform(parentTransform, beginX + (r.Relative ? r.X * w : r.X), beginY + (r.Relative ? r.Y * h : r.Y));
+        const localX = r.Relative ? r.X * w : r.X;
+        const localY = r.Relative ? r.Y * h : r.Y;
+        const pt = ApplyDrawingTransform(connectorTransform, localX, localY);
         out.push(DrawingInchesToCanvasPoint(pt.X, pt.Y, pageH));
     }
     return out;
