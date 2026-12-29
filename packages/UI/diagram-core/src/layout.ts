@@ -600,11 +600,15 @@ export function AutoLayoutDiagramDocument(doc: DiagramDocument, options?: Diagra
 }
 
 function autoLayoutPagedDocument(doc: DiagramDocument, options?: DiagramHierarchicalLayoutOptions): DiagramDocument {
-    const direction = options?.Direction ?? doc.Direction ?? 'horizontal';
+    const currentDirection = doc.Direction ?? 'horizontal';
+    const direction = options?.Direction ?? currentDirection;
+    const isScoped = Boolean(options?.PageID || options?.LayerID);
     const requestedLayer = options?.LayerID ? doc.Layers!.find((l) => DiagramIdsEqual(l.ID, options.LayerID)) : undefined;
     const targetPageID = options?.PageID ?? requestedLayer?.PageID;
     const targetPages = targetPageID ? doc.Pages!.filter((p) => DiagramIdsEqual(p.ID, targetPageID)) : doc.Pages!;
     const laidNodes = new DiagramIdMap<DiagramNode>(), laidEdges = new DiagramIdMap<DiagramEdge>(), laidGroups = new DiagramIdMap<DiagramGroup>();
+    const setOmittedEdgeSides = isScoped && direction !== currentDirection;
+    let hasEditableTargets = false;
     for (const page of targetPages) {
         const pageLayers = doc.Layers!.filter((l) => DiagramIdsEqual(l.PageID, page.ID));
         const editable = new DiagramIdSet(
@@ -619,21 +623,27 @@ function autoLayoutPagedDocument(doc: DiagramDocument, options?: DiagramHierarch
             if (editable.Has(n.LayerID)) return [n];
             return obstacles.Has(n.LayerID) ? [{ ...n, Locked: true }] : [];
         });
+        const subGroups = doc.Groups.filter((g) => DiagramIdsEqual(g.PageID, page.ID) && editable.Has(g.LayerID));
+        if (!subNodes.some((n) => !n.Locked) && !subGroups.some((g) => !g.Locked && !g.Collapsed)) continue;
+        hasEditableTargets = true;
         const laid = autoLayoutSinglePage(
             {
                 ID: doc.ID, SchemaVersion: doc.SchemaVersion, Direction: direction, Nodes: subNodes,
-                Groups: doc.Groups.filter((g) => DiagramIdsEqual(g.PageID, page.ID) && editable.Has(g.LayerID)),
+                Groups: subGroups,
                 Edges: doc.Edges.filter((e) => DiagramIdsEqual(e.PageID, page.ID)),
             },
             { ...options, Direction: direction, PageID: undefined, LayerID: undefined },
+            setOmittedEdgeSides,
         );
         for (const n of laid.Nodes) if (editable.Has(n.LayerID)) laidNodes.Set(n.ID, n);
         for (const e of laid.Edges) if (editable.Has(e.LayerID)) laidEdges.Set(e.ID, e);
         for (const g of laid.Groups) laidGroups.Set(g.ID, g);
     }
     const cloned = CloneDiagramValue(doc);
+    const nextDirection = !isScoped && hasEditableTargets ? direction : cloned.Direction;
     return {
-        ...cloned, Direction: direction,
+        ...cloned,
+        ...(nextDirection !== undefined ? { Direction: nextDirection } : {}),
         Nodes: cloned.Nodes.map((n) => laidNodes.Get(n.ID) ?? n),
         Edges: cloned.Edges.map((e) => laidEdges.Get(e.ID) ?? e),
         Groups: cloned.Groups.map((g) => laidGroups.Get(g.ID) ?? g),
@@ -643,10 +653,14 @@ function autoLayoutPagedDocument(doc: DiagramDocument, options?: DiagramHierarch
 function autoLayoutSinglePage(
     doc: DiagramDocument,
     options?: DiagramHierarchicalLayoutOptions,
+    setOmittedEdgeSides = false,
 ): DiagramDocument {
     const direction = options?.Direction ?? doc.Direction ?? 'horizontal';
     const movableNodes = doc.Nodes.filter((n) => !n.Locked);
     const lockedNodes = doc.Nodes.filter((n) => n.Locked);
+    if (movableNodes.length === 0 && !doc.Groups.some((g) => !g.Locked && !g.Collapsed)) {
+        return CloneDiagramValue(doc);
+    }
 
     const movableIDs = new DiagramIdSet(movableNodes.map((n) => n.ID));
     const movableEdges = doc.Edges.filter((e) => movableIDs.Has(e.SourceNodeID) && movableIDs.Has(e.TargetNodeID));
@@ -724,14 +738,14 @@ function autoLayoutSinglePage(
         if (srcNode && !srcNode.Locked) {
             if (clonedEdge.SourcePortID) {
                 if (srcNode.Ports.length > 0) clonedEdge.SourceSide = undefined;
-            } else if (clonedEdge.SourceSide && clonedEdge.SourceSide !== 'auto') {
+            } else if ((clonedEdge.SourceSide && clonedEdge.SourceSide !== 'auto') || (setOmittedEdgeSides && !clonedEdge.SourceSide)) {
                 clonedEdge.SourceSide = defaultSrcSide;
             }
         }
         if (tgtNode && !tgtNode.Locked) {
             if (clonedEdge.TargetPortID) {
                 if (tgtNode.Ports.length > 0) clonedEdge.TargetSide = undefined;
-            } else if (clonedEdge.TargetSide && clonedEdge.TargetSide !== 'auto') {
+            } else if ((clonedEdge.TargetSide && clonedEdge.TargetSide !== 'auto') || (setOmittedEdgeSides && !clonedEdge.TargetSide)) {
                 clonedEdge.TargetSide = defaultTgtSide;
             }
         }

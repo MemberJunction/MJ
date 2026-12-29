@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { CloneDiagramValue, DiagramDocumentStore, ValidateDiagramDocument } from '../index.js';
+import { CloneDiagramValue, ComputeDiagramRoutes, DiagramDocumentStore, ValidateDiagramDocument } from '../index.js';
 import { AutoLayoutDiagramDocument, AutoSizeDiagramGroups, NormalizeDiagramLayoutDirection } from '../layout.js';
 import { MaterializeDiagram } from '../materialize.js';
 import { NormalizeDiagramDocument } from '../model-validation.js';
@@ -462,7 +462,15 @@ describe('Movement, Layout, Alignment, Distribution, Cards, and Theme', () => {
         });
 
         const laid = expectSuccess(ApplyDiagramOperation(doc, { Type: 'auto_layout', PageID: 'p1', Direction: 'TB' }));
-        expect(laid.Document.Direction).toBe('vertical');
+        // Page-scoped auto_layout leaves document-wide Direction unchanged so other pages are not re-routed
+        expect(laid.Document.Direction).toBe('horizontal');
+        expect(laid.Document.Nodes.find((n) => n.ID === 'n1')!.Position.Y).toBeLessThan(
+            laid.Document.Nodes.find((n) => n.ID === 'n2')!.Position.Y,
+        );
+        expect(laid.Document.Nodes.find((n) => n.ID === 'n2')!.Position.Y).toBeLessThan(
+            laid.Document.Nodes.find((n) => n.ID === 'n3')!.Position.Y,
+        );
+        expect(laid.Document.Nodes.find((n) => n.ID === 'n1')!.Ports.find((p) => p.Direction === 'output')?.Side).toBe('bottom');
         // Page 2, locked layer, and hidden layer stayed completely untouched
         expect(laid.Document.Nodes.find((n) => n.ID === 'n-p2')?.Position).toEqual({ X: 777, Y: 888 });
         expect(laid.Document.Nodes.find((n) => n.ID === 'n-locked-layer')?.Position).toEqual({ X: 48, Y: 48 });
@@ -472,6 +480,11 @@ describe('Movement, Layout, Alignment, Distribution, Cards, and Theme', () => {
             expect(laid.Document.Nodes.find((n) => n.ID === id)!.Position.Y).toBeGreaterThanOrEqual(48 + 80);
         }
         assertExactUndo(doc, laid);
+
+        // Unscoped document-wide auto_layout DOES update Document.Direction and undoes cleanly
+        const docWideLaid = expectSuccess(ApplyDiagramOperation(doc, { Type: 'auto_layout', Direction: 'TB' }));
+        expect(docWideLaid.Document.Direction).toBe('vertical');
+        assertExactUndo(doc, docWideLaid);
 
         // Standalone AutoLayoutDiagramDocument & AutoSizeDiagramGroups respect PageID & Layers directly
         const directLaid = AutoLayoutDiagramDocument(doc, { PageID: 'p2', Direction: 'horizontal' });
@@ -2010,5 +2023,271 @@ describe('Regression Coverage: Cycle 4 Repair Findings (F-1 through F-6)', () =>
             Code: 'validation-failed',
             FailedIndex: -1,
         });
+    });
+});
+
+describe('Regression Coverage: Cycle 5 Repair Findings (F-1 and F-2)', () => {
+    it('F-1: keeps Document.Direction and other pages/layers routes unchanged on empty, non-editable, and scoped auto_layout', () => {
+        // Exact repro: two-page doc with Direction 'vertical', page p only has locked layer, page p2 is empty
+        const emptyTargetDoc: DiagramDocument = {
+            SchemaVersion: 2,
+            ID: 'f1-empty-target',
+            Direction: 'vertical',
+            DefaultRouting: 'orthogonal',
+            Pages: [
+                { ID: 'p', Name: 'Locked Page', Order: 0 },
+                { ID: 'p2', Name: 'Empty Page', Order: 1 },
+            ],
+            Layers: [
+                { ID: 'lp', PageID: 'p', Name: 'Locked', Order: 0, Visible: true, Locked: true },
+                { ID: 'lp2', PageID: 'p2', Name: 'Editable', Order: 0, Visible: true, Locked: false },
+                { ID: 'lp2-hidden', PageID: 'p2', Name: 'Hidden', Order: 1, Visible: false, Locked: false },
+            ],
+            Nodes: [
+                makeNode('a', { PageID: 'p', LayerID: 'lp', Position: { X: 100, Y: 100 }, Ports: [] }),
+                makeNode('b', { PageID: 'p', LayerID: 'lp', Position: { X: 360, Y: 280 }, Ports: [] }),
+                makeNode('h1', { PageID: 'p2', LayerID: 'lp2-hidden', Position: { X: 40, Y: 40 }, Ports: [] }),
+                makeNode('h2', { PageID: 'p2', LayerID: 'lp2-hidden', Position: { X: 40, Y: 40 }, Ports: [] }),
+            ],
+            Edges: [
+                makeEdge('e-locked', 'a', 'b', { PageID: 'p', LayerID: 'lp' }),
+                makeEdge('e-hidden', 'h1', 'h2', { PageID: 'p2', LayerID: 'lp2-hidden' }),
+            ],
+            Groups: [],
+        };
+        const lockedRouteBefore = ComputeDiagramRoutes(emptyTargetDoc).Get('e-locked');
+
+        // 1. Scoped to empty page p2
+        const resEmptyPage = expectSuccess(ApplyDiagramOperation(emptyTargetDoc, { Type: 'auto_layout', PageID: 'p2', Direction: 'LR' }));
+        expect(resEmptyPage.Document.Direction).toBe('vertical');
+        expect(resEmptyPage.Revision).toBe(resEmptyPage.BaseRevision);
+        expect(resEmptyPage.ChangedIDs).toEqual([]);
+        expect(resEmptyPage.Warnings).toEqual([]);
+        expect(ComputeDiagramRoutes(resEmptyPage.Document).Get('e-locked')).toEqual(lockedRouteBefore);
+
+        // 2. Scoped to hidden layer lp2-hidden
+        const resHiddenLayer = expectSuccess(
+            ApplyDiagramOperation(emptyTargetDoc, { Type: 'auto_layout', LayerID: 'lp2-hidden', Direction: 'LR' }),
+        );
+        expect(resHiddenLayer.Document.Direction).toBe('vertical');
+        expect(resHiddenLayer.Revision).toBe(resHiddenLayer.BaseRevision);
+        expect(resHiddenLayer.ChangedIDs).toEqual([]);
+        expect(ComputeDiagramRoutes(resHiddenLayer.Document).Get('e-locked')).toEqual(lockedRouteBefore);
+
+        // 3. Scoped to locked-only page p and unscoped when nothing is editable
+        const resLockedPage = expectSuccess(ApplyDiagramOperation(emptyTargetDoc, { Type: 'auto_layout', PageID: 'p', Direction: 'LR' }));
+        expect(resLockedPage.Document.Direction).toBe('vertical');
+        expect(resLockedPage.Revision).toBe(resLockedPage.BaseRevision);
+
+        const resUnscopedNoop = expectSuccess(ApplyDiagramOperation(emptyTargetDoc, { Type: 'auto_layout', Direction: 'LR' }));
+        expect(resUnscopedNoop.Document.Direction).toBe('vertical');
+        expect(resUnscopedNoop.Revision).toBe(resUnscopedNoop.BaseRevision);
+        expect(ComputeDiagramRoutes(resUnscopedNoop.Document).Get('e-locked')).toEqual(lockedRouteBefore);
+
+        // 4. Direct AutoLayoutDiagramDocument on an all-locked single-page doc without Pages/Layers also leaves Direction unchanged
+        const allLockedLegacy: DiagramDocument = {
+            ID: 'legacy-locked',
+            Direction: 'vertical',
+            Nodes: [
+                { ...makeNode('la', { Position: { X: 50, Y: 50 }, Ports: [] }), Locked: true, PageID: undefined, LayerID: undefined },
+                { ...makeNode('lb', { Position: { X: 250, Y: 250 }, Ports: [] }), Locked: true, PageID: undefined, LayerID: undefined },
+            ],
+            Edges: [{ ID: 'le', SourceNodeID: 'la', TargetNodeID: 'lb' }],
+            Groups: [],
+        };
+        const directLocked = AutoLayoutDiagramDocument(allLockedLegacy, { Direction: 'horizontal' });
+        expect(directLocked.Direction).toBe('vertical');
+        expect(ComputeDiagramRoutes(directLocked).Get('le')).toEqual(ComputeDiagramRoutes(allLockedLegacy).Get('le'));
+
+        // 5. Scoped page layout that DOES move elements keeps Direction unchanged, sets explicit sides on laid-out edges, and leaves other pages' routes identical
+        const multiPageDoc: DiagramDocument = {
+            SchemaVersion: 2,
+            ID: 'f1-scoped-moves',
+            Direction: 'vertical',
+            DefaultRouting: 'orthogonal',
+            Pages: [
+                { ID: 'p1', Name: 'Page 1', Order: 0 },
+                { ID: 'p2', Name: 'Page 2', Order: 1 },
+            ],
+            Layers: [
+                { ID: 'l1-locked', PageID: 'p1', Name: 'Locked', Order: 0, Visible: true, Locked: true },
+                { ID: 'l1-open', PageID: 'p1', Name: 'Open', Order: 1, Visible: true, Locked: false },
+                { ID: 'l2', PageID: 'p2', Name: 'Page 2 Layer', Order: 0, Visible: true, Locked: false },
+            ],
+            Nodes: [
+                makeNode('p1-la', { PageID: 'p1', LayerID: 'l1-locked', Position: { X: 100, Y: 100 }, Ports: [] }),
+                makeNode('p1-lb', { PageID: 'p1', LayerID: 'l1-locked', Position: { X: 360, Y: 280 }, Ports: [] }),
+                makeNode('p1-oa', { PageID: 'p1', LayerID: 'l1-open', Position: { X: 600, Y: 100 }, Ports: [] }),
+                makeNode('p1-ob', { PageID: 'p1', LayerID: 'l1-open', Position: { X: 860, Y: 280 }, Ports: [] }),
+                makeNode('p2-a', { PageID: 'p2', LayerID: 'l2', Position: { X: 10, Y: 10 }, Ports: [] }),
+                makeNode('p2-b', { PageID: 'p2', LayerID: 'l2', Position: { X: 10, Y: 10 }, Ports: [] }),
+                makeNode('p2-pa', {
+                    PageID: 'p2', LayerID: 'l2', Position: { X: 10, Y: 200 },
+                    Ports: [
+                        { ID: 'p2-pa-in', Direction: 'input', Side: 'top' },
+                        { ID: 'p2-pa-out', Direction: 'output', Side: 'bottom' },
+                    ],
+                }),
+                makeNode('p2-pb', {
+                    PageID: 'p2', LayerID: 'l2', Position: { X: 10, Y: 200 },
+                    Ports: [
+                        { ID: 'p2-pb-in', Direction: 'input', Side: 'top' },
+                        { ID: 'p2-pb-out', Direction: 'output', Side: 'bottom' },
+                    ],
+                }),
+            ],
+            Edges: [
+                makeEdge('e-p1-locked', 'p1-la', 'p1-lb', { PageID: 'p1', LayerID: 'l1-locked' }),
+                makeEdge('e-p1-open', 'p1-oa', 'p1-ob', { PageID: 'p1', LayerID: 'l1-open' }),
+                makeEdge('e-p2-portless', 'p2-a', 'p2-b', { PageID: 'p2', LayerID: 'l2' }),
+                makeEdge('e-p2-ports', 'p2-pa', 'p2-pb', {
+                    PageID: 'p2', LayerID: 'l2', SourcePortID: 'p2-pa-out', TargetPortID: 'p2-pb-in',
+                }),
+            ],
+            Groups: [],
+        };
+        const p1Before = {
+            ...multiPageDoc,
+            Nodes: multiPageDoc.Nodes.filter((n) => n.PageID === 'p1'),
+            Edges: multiPageDoc.Edges.filter((e) => e.PageID === 'p1'),
+        };
+        const p1RoutesBefore = ComputeDiagramRoutes(p1Before);
+        const scopedPage = expectSuccess(ApplyDiagramOperation(multiPageDoc, { Type: 'auto_layout', PageID: 'p2', Direction: 'LR' }));
+        expect(scopedPage.Document.Direction).toBe('vertical');
+
+        // Both locked and unlocked edges on page 1 have byte-for-byte identical routes
+        const p1After = {
+            ...scopedPage.Document,
+            Nodes: scopedPage.Document.Nodes.filter((n) => n.PageID === 'p1'),
+            Edges: scopedPage.Document.Edges.filter((e) => e.PageID === 'p1'),
+        };
+        const p1RoutesAfter = ComputeDiagramRoutes(p1After);
+        expect(p1RoutesAfter.Get('e-p1-locked')).toEqual(p1RoutesBefore.Get('e-p1-locked'));
+        expect(p1RoutesAfter.Get('e-p1-open')).toEqual(p1RoutesBefore.Get('e-p1-open'));
+
+        // Page 2 nodes laid out LR and portless edge received explicit horizontal sides
+        const p2A = scopedPage.Document.Nodes.find((n) => n.ID === 'p2-a')!;
+        const p2B = scopedPage.Document.Nodes.find((n) => n.ID === 'p2-b')!;
+        expect(p2A.Position.X).toBeLessThan(p2B.Position.X);
+        expect(scopedPage.Document.Edges.find((e) => e.ID === 'e-p2-portless')).toMatchObject({
+            SourceSide: 'right',
+            TargetSide: 'left',
+        });
+        const p2After = {
+            ...scopedPage.Document,
+            Nodes: scopedPage.Document.Nodes.filter((n) => n.PageID === 'p2'),
+            Edges: scopedPage.Document.Edges.filter((e) => e.PageID === 'p2'),
+        };
+        const p2PortlessRoute = ComputeDiagramRoutes(p2After).Get('e-p2-portless')!;
+        expect(p2PortlessRoute.Points[0]!.X).toBeCloseTo(p2A.Position.X + p2A.Size.Width, 1);
+        expect(p2PortlessRoute.Points.at(-1)!.X).toBeCloseTo(p2B.Position.X, 1);
+        assertExactUndo(multiPageDoc, scopedPage);
+
+        // 6. Layer-scoped layout on a single page leaves sibling layer routes unchanged
+        const layerScoped = expectSuccess(ApplyDiagramOperation(multiPageDoc, { Type: 'auto_layout', LayerID: 'l1-open', Direction: 'LR' }));
+        expect(layerScoped.Document.Direction).toBe('vertical');
+        expect(layerScoped.Document.Edges.find((e) => e.ID === 'e-p1-open')).toMatchObject({
+            SourceSide: 'right',
+            TargetSide: 'left',
+        });
+        const lockedSliceAfterLayer = ComputeDiagramRoutes({
+            ...layerScoped.Document,
+            Nodes: layerScoped.Document.Nodes.filter((n) => n.LayerID === 'l1-locked'),
+            Edges: layerScoped.Document.Edges.filter((e) => e.LayerID === 'l1-locked'),
+        });
+        const lockedSliceBeforeLayer = ComputeDiagramRoutes({
+            ...multiPageDoc,
+            Nodes: multiPageDoc.Nodes.filter((n) => n.LayerID === 'l1-locked'),
+            Edges: multiPageDoc.Edges.filter((e) => e.LayerID === 'l1-locked'),
+        });
+        expect(lockedSliceAfterLayer.Get('e-p1-locked')).toEqual(lockedSliceBeforeLayer.Get('e-p1-locked'));
+        assertExactUndo(multiPageDoc, layerScoped);
+    });
+
+    it('F-2: keeps large nested delete-members cascades linear with live OpStage indexes and keeps indexes coherent across layout/relocation batches', () => {
+        const uuid = (n: number): string =>
+            `${n.toString(16).padStart(8, '0')}-0000-4000-8000-${n.toString(16).padStart(12, '0')}`;
+        const p1 = uuid(1);
+        const l1 = uuid(2);
+        const groupCount = 40;
+        const nodeCount = 1_000;
+        const edgeCount = 1_500;
+        const groups: DiagramGroup[] = Array.from({ length: groupCount }, (_, i) =>
+            makeGroup(uuid(10 + i), {
+                PageID: p1,
+                LayerID: l1,
+                ParentGroupID: i === 0 ? null : uuid(10 + i - 1),
+            }),
+        );
+        const nodes: DiagramNode[] = Array.from({ length: nodeCount }, (_, i) =>
+            makeNode(uuid(100 + i), {
+                PageID: p1,
+                LayerID: l1,
+                Ports: [],
+                GroupID: groups[i % groupCount]!.ID,
+                Position: { X: (i % 50) * 200, Y: Math.floor(i / 50) * 120 },
+            }),
+        );
+        const edges: DiagramEdge[] = Array.from({ length: edgeCount }, (_, i) =>
+            makeEdge(uuid(10_000 + i), nodes[i % nodeCount]!.ID, nodes[(i * 7 + 1) % nodeCount]!.ID, {
+                PageID: p1,
+                LayerID: l1,
+            }),
+        );
+        const scaleDoc: DiagramDocument = {
+            SchemaVersion: 2,
+            ID: uuid(0),
+            Title: 'Scale Cascade 1000/1500',
+            Direction: 'horizontal',
+            DefaultRouting: 'orthogonal',
+            Pages: [{ ID: p1, Name: 'Main', Order: 0 }],
+            Layers: [{ ID: l1, PageID: p1, Name: 'Primary', Order: 0, Visible: true, Locked: false }],
+            Groups: groups,
+            Nodes: nodes,
+            Edges: edges,
+        };
+
+        const t0 = performance.now();
+        const candidate = expectSuccess(
+            ComputeDiagramOperationCandidate(scaleDoc, [{ Type: 'delete_group', GroupID: groups[0]!.ID, Mode: 'delete-members' }]),
+        );
+        const committed = expectSuccess(CommitDiagramOperationCandidate(scaleDoc, candidate));
+        const elapsedMs = performance.now() - t0;
+
+        expect(committed.Document.Groups).toEqual([]);
+        expect(committed.Document.Nodes).toEqual([]);
+        expect(committed.Document.Edges).toEqual([]);
+        expect(candidate.Inverse.length).toBe(groupCount + nodeCount + edgeCount);
+        expect(elapsedMs).toBeLessThan(2_000);
+        assertExactUndo(scaleDoc, candidate);
+
+        // Post-layout and post-auto-size batches keep live OpStage indexes pointing to replaced doc items
+        const batchDoc = baseDoc();
+        const postLayoutBatch = expectSuccess(
+            ApplyDiagramOperations(batchDoc, [
+                { Type: 'auto_layout', PageID: 'p1', Direction: 'TB' },
+                { Type: 'update_node', NodeID: 'n1', Changes: { Label: 'After Layout' } },
+                { Type: 'auto_size_groups', PageID: 'p1' },
+                { Type: 'update_group', GroupID: 'g1', Changes: { Label: 'After Size' } },
+            ]),
+        );
+        expect(postLayoutBatch.Document.Nodes.find((n) => n.ID === 'n1')?.Label).toBe('After Layout');
+        expect(postLayoutBatch.Document.Groups.find((g) => g.ID === 'g1')?.Label).toBe('After Size');
+        assertExactUndo(batchDoc, postLayoutBatch);
+
+        // Live usedIDs catches same-op page/defaultLayer ID collisions and preserves duplicate-id vs reused-id distinction
+        expect(
+            ApplyDiagramOperation(batchDoc, {
+                Type: 'add_page',
+                Page: { ID: 'shared-id', Name: 'P3', Order: 2 },
+                DefaultLayer: { ID: 'shared-id', Name: 'L3', Order: 0, Visible: true, Locked: false },
+            }),
+        ).toMatchObject({ Success: false, Code: 'duplicate-id', FailedIndex: 0 });
+        expect(
+            ApplyDiagramOperations(batchDoc, [
+                { Type: 'delete_node', NodeID: 'n1', CascadeEdges: true },
+                { Type: 'add_node', Node: makeNode('n1') },
+            ]),
+        ).toMatchObject({ Success: false, Code: 'reused-id', FailedIndex: 1 });
     });
 });

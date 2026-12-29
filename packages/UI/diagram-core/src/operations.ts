@@ -118,8 +118,21 @@ class OperationError extends Error {
     public constructor(public readonly Code: DiagramOperationErrorCode, message: string) { super(message); }
 }
 interface OpStage {
-    doc: DiagramDocument; tempIDs: DiagramIdMap<string>; allocatedIDs: Record<string, string>;
-    retiredIDs: DiagramIdSet; warnings: string[]; options: DiagramOperationOptions; isInverse: boolean; skipProbe: boolean;
+    doc: DiagramDocument;
+    usedIDs: DiagramIdSet;
+    pagesById: DiagramIdMap<DiagramPage>;
+    layersById: DiagramIdMap<DiagramLayer>;
+    nodesById: DiagramIdMap<DiagramNode>;
+    edgesById: DiagramIdMap<DiagramEdge>;
+    groupsById: DiagramIdMap<DiagramGroup>;
+    annotationsById: DiagramIdMap<DiagramAnnotation>;
+    tempIDs: DiagramIdMap<string>;
+    allocatedIDs: Record<string, string>;
+    retiredIDs: DiagramIdSet;
+    warnings: string[];
+    options: DiagramOperationOptions;
+    isInverse: boolean;
+    skipProbe: boolean;
 }
 interface CandidateMeta { BaseDoc: DiagramDocument; MaxTokens: number; }
 interface GlobalWithStructuredClone { structuredClone?: <T>(value: T) => T; }
@@ -156,15 +169,93 @@ function fail(code: DiagramOperationErrorCode, message: string): never { throw n
 const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
 const ref = (s: OpStage, id: string): string => (typeof id === 'string' ? (s.tempIDs.Get(id) ?? id) : id);
 const optRef = (s: OpStage, id: string | null | undefined): string | null | undefined => (typeof id === 'string' && id ? ref(s, id) : id);
-const findLayer = (doc: DiagramDocument, id?: string) => (typeof id === 'string' && id ? doc.Layers?.find((l) => DiagramIdsEqual(l.ID, id)) : undefined);
-const findPage = (doc: DiagramDocument, id?: string) => (typeof id === 'string' && id ? doc.Pages?.find((p) => DiagramIdsEqual(p.ID, id)) : undefined);
 const validId = (v: unknown): v is string => typeof v === 'string' && v.trim().length > 0 && !UNSAFE.has(v.trim()) && !/[\x00-\x1f]/.test(v);
 
-function requireById<T extends { ID: string }>(items: readonly T[], id: string, label: string): { Item: T; Index: number } {
+function requireIndexed<T extends { ID: string }>(map: DiagramIdMap<T>, id: string, label: string): T {
     if (typeof id !== 'string' || !id.trim()) fail('invalid-operation', `Invalid ${label} ID "${String(id)}"`);
-    const Index = items.findIndex((x) => DiagramIdsEqual(x.ID, id));
-    if (Index < 0) fail('not-found', `${label} "${id}" not found`);
-    return { Item: items[Index]!, Index };
+    const item = map.Get(id);
+    if (!item) fail('not-found', `${label} "${id}" not found`);
+    return item;
+}
+
+function copyOpPayload<T>(stage: OpStage, value: T): T {
+    return stage.skipProbe ? cloneNormalizedDoc(value) : (CopyDiagramData({ v: value }) as { v: T }).v;
+}
+
+function syncStageIndexes(stage: OpStage, recordRetired = false): void {
+    stage.usedIDs.Clear();
+    stage.pagesById.Clear();
+    stage.layersById.Clear();
+    stage.nodesById.Clear();
+    stage.edgesById.Clear();
+    stage.groupsById.Clear();
+    stage.annotationsById.Clear();
+    const recordId = (id: string) => {
+        stage.usedIDs.Add(id);
+        if (recordRetired) stage.retiredIDs.Add(id);
+    };
+    recordId(stage.doc.ID);
+    for (const p of stage.doc.Pages ?? []) { stage.pagesById.Set(p.ID, p); recordId(p.ID); }
+    for (const l of stage.doc.Layers ?? []) { stage.layersById.Set(l.ID, l); recordId(l.ID); }
+    for (const n of stage.doc.Nodes) { stage.nodesById.Set(n.ID, n); recordId(n.ID); }
+    for (const e of stage.doc.Edges) { stage.edgesById.Set(e.ID, e); recordId(e.ID); }
+    for (const g of stage.doc.Groups) { stage.groupsById.Set(g.ID, g); recordId(g.ID); }
+    for (const a of stage.doc.Annotations ?? []) { stage.annotationsById.Set(a.ID, a); recordId(a.ID); }
+}
+
+function createOpStage(
+    doc: DiagramDocument,
+    options: DiagramOperationOptions,
+    isInverse: boolean,
+    skipProbe: boolean,
+): OpStage {
+    const stage: OpStage = {
+        doc,
+        usedIDs: new DiagramIdSet(),
+        pagesById: new DiagramIdMap(),
+        layersById: new DiagramIdMap(),
+        nodesById: new DiagramIdMap(),
+        edgesById: new DiagramIdMap(),
+        groupsById: new DiagramIdMap(),
+        annotationsById: new DiagramIdMap(),
+        tempIDs: new DiagramIdMap(),
+        allocatedIDs: {},
+        retiredIDs: new DiagramIdSet(),
+        warnings: [],
+        options,
+        isInverse,
+        skipProbe,
+    };
+    syncStageIndexes(stage, true);
+    if (options.ReservedIDs) for (const id of options.ReservedIDs) stage.retiredIDs.Add(id);
+    return stage;
+}
+
+function addIndexedItem<T extends { ID: string }>(stage: OpStage, list: T[], map: DiagramIdMap<T>, item: T): void {
+    list.push(item);
+    map.Set(item.ID, item);
+    stage.usedIDs.Add(item.ID);
+}
+
+function removeIndexedItem<T extends { ID: string }>(stage: OpStage, list: T[], map: DiagramIdMap<T>, item: T): void {
+    const idx = list.lastIndexOf(item);
+    if (idx >= 0) list.splice(idx, 1);
+    map.Delete(item.ID);
+    stage.usedIDs.Delete(item.ID);
+}
+
+function removeManyIndexed<T extends { ID: string }>(
+    stage: OpStage,
+    list: T[],
+    map: DiagramIdMap<T>,
+    removed: readonly T[],
+    removedSet: DiagramIdSet,
+): T[] {
+    for (const item of removed) {
+        map.Delete(item.ID);
+        stage.usedIDs.Delete(item.ID);
+    }
+    return list.filter((item) => !removedSet.Has(item.ID));
 }
 
 function sameData(left: unknown, right: unknown): boolean {
@@ -547,64 +638,60 @@ function enrichWholeGraphError(doc: DiagramDocument, error: unknown, maxTokens?:
     return elementID && !raw.includes(elementID) ? `Element "${elementID}" (${raw})` : raw;
 }
 
-function allIds(doc: DiagramDocument): DiagramIdSet {
-    return new DiagramIdSet([
-        doc.ID, ...(doc.Pages ?? []).map((p) => p.ID), ...(doc.Layers ?? []).map((l) => l.ID),
-        ...doc.Nodes.map((n) => n.ID), ...doc.Edges.map((e) => e.ID), ...doc.Groups.map((g) => g.ID), ...(doc.Annotations ?? []).map((a) => a.ID),
-    ]);
-}
-
 function allocateId(stage: OpStage, prefix: DiagramIdPrefix, explicitID?: string, tempID?: string): string {
-    const used = allIds(stage.doc);
     const checkCandidate = (id: unknown): string => {
         if (!validId(id)) fail('invalid-operation', `Invalid identifier "${String(id)}"`);
-        if (used.Has(id) || stage.tempIDs.Has(id)) fail('duplicate-id', `Duplicate diagram ID "${id}"`);
+        if (stage.usedIDs.Has(id) || stage.tempIDs.Has(id)) fail('duplicate-id', `Duplicate diagram ID "${id}"`);
         if (!stage.options.AllowReservedIDs && stage.retiredIDs.Has(id)) fail('reused-id', `Cannot reuse diagram ID "${id}"`);
         return id;
     };
     const pick = (): string => {
         if (stage.options.AllocateID) return checkCandidate(stage.options.AllocateID(prefix, tempID));
         let id = CreateDiagramId(prefix);
-        while (used.Has(id) || stage.tempIDs.Has(id) || (!stage.options.AllowReservedIDs && stage.retiredIDs.Has(id))) id = CreateDiagramId(prefix);
+        while (stage.usedIDs.Has(id) || stage.tempIDs.Has(id) || (!stage.options.AllowReservedIDs && stage.retiredIDs.Has(id))) {
+            id = CreateDiagramId(prefix);
+        }
         return id;
     };
     if (tempID !== undefined) {
         if (!validId(tempID)) fail('invalid-operation', `Invalid TempID "${String(tempID)}"`);
-        if (stage.tempIDs.Has(tempID) || used.Has(tempID)) fail('duplicate-id', `Duplicate TempID "${tempID}"`);
+        if (stage.tempIDs.Has(tempID) || stage.usedIDs.Has(tempID)) fail('duplicate-id', `Duplicate TempID "${tempID}"`);
         if (explicitID !== undefined && !DiagramIdsEqual(explicitID, tempID)) fail('invalid-operation', 'Cannot supply both TempID and a different ID');
         const id = pick();
         stage.tempIDs.Set(tempID, id);
         stage.allocatedIDs[tempID] = id;
+        stage.usedIDs.Add(id);
         stage.retiredIDs.Add(id);
         return id;
     }
     const id = explicitID !== undefined ? checkCandidate(explicitID) : pick();
+    stage.usedIDs.Add(id);
     stage.retiredIDs.Add(id);
     return id;
 }
 
-function assertLayerUnlocked(doc: DiagramDocument, layerID: string | undefined, label: string): DiagramLayer {
-    const layer = findLayer(doc, layerID);
+function assertLayerUnlocked(stage: OpStage, layerID: string | undefined, label: string): DiagramLayer {
+    const layer = typeof layerID === 'string' && layerID ? stage.layersById.Get(layerID) : undefined;
     if (!layer) fail('invalid-placement', `Missing layer "${String(layerID)}" for ${label}`);
     if (layer.Locked) fail('locked', `Cannot modify ${label} on locked layer "${layer.ID}"`);
     return layer;
 }
 
-function assertGroupUnlocked(doc: DiagramDocument, groupID: string | null | undefined, action: string): void {
+function assertGroupUnlocked(stage: OpStage, groupID: string | null | undefined, action: string): void {
     if (!groupID) return;
-    const group = doc.Groups.find((g) => DiagramIdsEqual(g.ID, groupID));
+    const group = stage.groupsById.Get(groupID);
     if (!group) return;
-    assertLayerUnlocked(doc, group.LayerID, group.ID);
+    assertLayerUnlocked(stage, group.LayerID, group.ID);
     if (group.Locked) fail('locked', `Cannot ${action} locked group "${group.ID}"`);
 }
 
 function assertMutable(
-    doc: DiagramDocument,
+    stage: OpStage,
     item: { ID: string; LayerID?: string; Locked?: boolean },
     patch?: Record<string, unknown>,
     clear?: readonly string[],
 ): void {
-    assertLayerUnlocked(doc, item.LayerID, item.ID);
+    assertLayerUnlocked(stage, item.LayerID, item.ID);
     if (!item.Locked) return;
     const unlocks = patch?.Locked === false || Boolean(clear?.includes('Locked'));
     if (unlocks) {
@@ -616,17 +703,23 @@ function assertMutable(
     fail('locked', `Cannot modify locked element "${item.ID}"`);
 }
 
-function resolvePlacement(doc: DiagramDocument, reqPage?: string, reqLayer?: string, inherited?: { PageID?: string; LayerID?: string }) {
-    const layer = reqLayer ? findLayer(doc, reqLayer) : undefined;
+function resolvePlacement(stage: OpStage, reqPage?: string, reqLayer?: string, inherited?: { PageID?: string; LayerID?: string }) {
+    const layer = reqLayer ? stage.layersById.Get(reqLayer) : undefined;
     if (reqLayer && !layer) fail('invalid-placement', `Unknown layer "${reqLayer}"`);
-    const page = findPage(doc, reqPage ?? layer?.PageID ?? inherited?.PageID ?? doc.Pages![0]!.ID);
+    const pageID = reqPage ?? layer?.PageID ?? inherited?.PageID ?? stage.doc.Pages![0]!.ID;
+    const page = typeof pageID === 'string' && pageID ? stage.pagesById.Get(pageID) : undefined;
     if (!page) fail('invalid-placement', `Unknown page "${String(reqPage)}"`);
     if (layer && !DiagramIdsEqual(layer.PageID, page.ID)) fail('invalid-placement', `Layer "${layer.ID}" is not on page "${page.ID}"`);
-    const layers = doc.Layers!.filter((l) => DiagramIdsEqual(l.PageID, page.ID));
-    const inheritedL = inherited?.LayerID && DiagramIdsEqual(inherited.PageID, page.ID) ? findLayer(doc, inherited.LayerID) : undefined;
-    const target = layer ?? inheritedL ?? layers.find((l) => l.Visible && !l.Locked) ?? layers.find((l) => !l.Locked);
+    const inheritedL = !layer && inherited?.LayerID && DiagramIdsEqual(inherited.PageID, page.ID)
+        ? stage.layersById.Get(inherited.LayerID)
+        : undefined;
+    let target = layer ?? inheritedL;
+    if (!target) {
+        const layers = stage.doc.Layers!.filter((l) => DiagramIdsEqual(l.PageID, page.ID));
+        target = layers.find((l) => l.Visible && !l.Locked) ?? layers.find((l) => !l.Locked);
+    }
     if (!target) fail('locked', `No unlocked layer available on page "${page.ID}"`);
-    assertLayerUnlocked(doc, target.ID, 'destination');
+    assertLayerUnlocked(stage, target.ID, 'destination');
     return { PageID: reqPage ? reqPage.trim() : page.ID, LayerID: reqLayer ? reqLayer.trim() : target.ID };
 }
 
@@ -665,6 +758,7 @@ function parseUpdate(rawChanges: unknown, rawClear: unknown, allowed: ReadonlySe
 }
 
 function applyFields(
+    stage: OpStage,
     target: Record<string, unknown>,
     patch: Record<string, unknown>,
     clear: readonly string[] = [],
@@ -674,7 +768,9 @@ function applyFields(
     for (const key of Object.keys(patch)) {
         if (target[key] === undefined) Clear.push(key);
         else Changes[key] = CloneDiagramValue(target[key]);
-        target[key] = (CopyDiagramData({ [key]: patch[key] }) as Record<string, unknown>)[key];
+        target[key] = stage.skipProbe
+            ? cloneNormalizedDoc(patch[key])
+            : (CopyDiagramData({ [key]: patch[key] }) as Record<string, unknown>)[key];
     }
     for (const key of clear) {
         if (target[key] === undefined) Clear.push(key);
@@ -748,8 +844,8 @@ function updatePlaced(
     if (clear.includes('PageID')) fail('invalid-placement', 'PageID cannot be cleared');
     if (clear.includes('LayerID')) fail('invalid-placement', 'LayerID cannot be cleared');
     normalizeRefs?.(patch, clear);
-    if (type === 'update_edge') assertLayerUnlocked(stage.doc, item.LayerID, item.ID);
-    else assertMutable(stage.doc, item, patch, clear);
+    if (type === 'update_edge') assertLayerUnlocked(stage, item.LayerID, item.ID);
+    else assertMutable(stage, item, patch, clear);
     const wasLocked = item.Locked === true;
     const priorChanges: Record<string, unknown> = {};
     const priorClear: string[] = [];
@@ -758,7 +854,7 @@ function updatePlaced(
             ? (typeof patch.PageID === 'string' ? ref(stage, patch.PageID) : fail('invalid-placement', 'PageID cannot be cleared')) : undefined;
         const reqL = Object.hasOwn(patch, 'LayerID')
             ? (typeof patch.LayerID === 'string' ? ref(stage, patch.LayerID) : fail('invalid-placement', 'LayerID cannot be cleared')) : undefined;
-        const next = resolvePlacement(stage.doc, reqP ?? (reqL ? undefined : item.PageID), reqL);
+        const next = resolvePlacement(stage, reqP ?? (reqL ? undefined : item.PageID), reqL);
         if (item.PageID === undefined) priorClear.push('PageID');
         else priorChanges.PageID = item.PageID;
         if (item.LayerID === undefined) priorClear.push('LayerID');
@@ -768,7 +864,7 @@ function updatePlaced(
         delete patch.PageID;
         delete patch.LayerID;
     }
-    const applied = applyFields(item as unknown as Record<string, unknown>, patch, clear);
+    const applied = applyFields(stage, item as unknown as Record<string, unknown>, patch, clear);
     Object.assign(priorChanges, applied.Changes);
     priorClear.push(...applied.Clear);
     const hasNonLockPrior = Object.keys(priorChanges).some((k) => k !== 'Locked') || priorClear.some((k) => k !== 'Locked');
@@ -787,7 +883,7 @@ function cleanupReferences(stage: OpStage, removed: DiagramIdSet): DiagramOperat
     const restores: DiagramOperation[] = [];
     for (const note of stage.doc.Annotations ?? []) {
         if (removed.Has(note.ID) || !note.Anchor || note.Anchor.Kind === 'canvas' || !removed.Has(note.Anchor.ElementID)) continue;
-        assertMutable(stage.doc, note);
+        assertMutable(stage, note);
         restores.push({ Type: 'update_annotation', AnnotationID: note.ID, Changes: { Anchor: CloneDiagramValue(note.Anchor) } });
         delete note.Anchor;
     }
@@ -802,12 +898,10 @@ function cleanupReferences(stage: OpStage, removed: DiagramIdSet): DiagramOperat
     return restores;
 }
 
-function checkNoGroupCycle(doc: DiagramDocument, groupID: string, parentGroupID: string | null | undefined): void {
+function checkNoGroupCycle(stage: OpStage, groupID: string, parentGroupID: string | null | undefined): void {
     if (!parentGroupID) return;
-    const byId = new DiagramIdMap<DiagramGroup>();
-    for (const g of doc.Groups) byId.Set(g.ID, g);
     const visited = new DiagramIdSet([groupID]);
-    for (let cur: string | null | undefined = parentGroupID; cur; cur = byId.Get(cur)?.ParentGroupID) {
+    for (let cur: string | null | undefined = parentGroupID; cur; cur = stage.groupsById.Get(cur)?.ParentGroupID) {
         if (visited.Has(cur)) fail('invalid-reference', `Cyclic parent group hierarchy involving "${groupID}"`);
         visited.Add(cur);
     }
@@ -815,17 +909,17 @@ function checkNoGroupCycle(doc: DiagramDocument, groupID: string, parentGroupID:
 
 function applyNodeOp(stage: OpStage, op: Extract<DiagramOperation, { Type: 'add_node' | 'update_node' | 'delete_node' }>): DiagramOperation[] {
     if (op.Type === 'add_node') {
-        const raw = (CopyDiagramData({ v: checkPatch(op.Node, NODE_KEYS, true) }) as { v: DiagramNewNode }).v;
+        const raw = copyOpPayload(stage, checkPatch(op.Node, NODE_KEYS, true) as DiagramNewNode);
         const id = allocateId(stage, 'node', raw.ID, op.TempID);
         if (raw.GroupID !== undefined && raw.GroupID !== null && typeof raw.GroupID !== 'string') fail('validation-failed', `Node "${id}".GroupID: invalid identifier`);
         if (raw.PageID !== undefined && typeof raw.PageID !== 'string') fail('validation-failed', `Node "${id}".PageID: invalid identifier`);
         if (raw.LayerID !== undefined && typeof raw.LayerID !== 'string') fail('validation-failed', `Node "${id}".LayerID: invalid identifier`);
         if (raw.TargetPageID !== undefined && typeof raw.TargetPageID !== 'string') fail('validation-failed', `Node "${id}".TargetPageID: invalid identifier`);
         const groupID = optRef(stage, raw.GroupID);
-        const parent = groupID ? stage.doc.Groups.find((g) => DiagramIdsEqual(g.ID, groupID)) : undefined;
+        const parent = groupID ? stage.groupsById.Get(groupID) : undefined;
         if (!stage.isInverse && groupID && !parent) fail('invalid-reference', `Missing group "${groupID}"`);
-        assertGroupUnlocked(stage.doc, groupID, 'add node to');
-        const placement = resolvePlacement(stage.doc, optRef(stage, raw.PageID) ?? undefined, optRef(stage, raw.LayerID) ?? undefined, parent);
+        assertGroupUnlocked(stage, groupID, 'add node to');
+        const placement = resolvePlacement(stage, optRef(stage, raw.PageID) ?? undefined, optRef(stage, raw.LayerID) ?? undefined, parent);
         if (!stage.isInverse && parent && !DiagramIdsEqual(parent.LayerID, placement.LayerID)) {
             fail('invalid-placement', `Node "${id}" must share layer with group`);
         }
@@ -834,55 +928,57 @@ function applyNodeOp(stage: OpStage, op: Extract<DiagramOperation, { Type: 'add_
             GroupID: groupID, TargetPageID: optRef(stage, raw.TargetPageID) ?? undefined, ...placement,
         };
         validatePlacedProbe(stage, 'Nodes', node, `Node "${id}"`);
-        stage.doc.Nodes.push(node);
+        addIndexedItem(stage, stage.doc.Nodes, stage.nodesById, node);
         return [
             ...(node.Locked ? [{ Type: 'update_node' as const, NodeID: id, Changes: { Locked: false } }] : []),
             { Type: 'delete_node', NodeID: id, CascadeEdges: false },
         ];
     }
-    const { Item: node, Index: idx } = requireById(stage.doc.Nodes, ref(stage, op.NodeID), 'Node');
+    const node = requireIndexed(stage.nodesById, ref(stage, op.NodeID), 'Node');
     if (op.Type === 'update_node') {
         const inv = updatePlaced(stage, node, op.Changes, op.Clear, NODE_KEYS, 'update_node', (p, clear) => {
             if (typeof p.GroupID === 'string') {
                 const gid = ref(stage, p.GroupID);
                 p.GroupID = gid;
-                if (!stage.isInverse && !stage.doc.Groups.some((g) => DiagramIdsEqual(g.ID, gid))) fail('invalid-reference', `Missing group "${gid}"`);
+                if (!stage.isInverse && !stage.groupsById.Has(gid)) fail('invalid-reference', `Missing group "${gid}"`);
             }
             if (Object.hasOwn(p, 'GroupID') || clear.includes('GroupID')) {
                 const nextG = clear.includes('GroupID') ? undefined : (p.GroupID as string | null | undefined);
                 const same = (!node.GroupID && !nextG) || DiagramIdsEqual(node.GroupID, nextG);
                 if (!same) {
-                    assertGroupUnlocked(stage.doc, node.GroupID, 'remove node from');
-                    assertGroupUnlocked(stage.doc, nextG, 'add node to');
+                    assertGroupUnlocked(stage, node.GroupID, 'remove node from');
+                    assertGroupUnlocked(stage, nextG, 'add node to');
                 }
             }
             if (typeof p.TargetPageID === 'string') {
                 const pid = ref(stage, p.TargetPageID);
                 p.TargetPageID = pid;
-                if (!stage.isInverse && !findPage(stage.doc, pid)) fail('invalid-reference', `Missing target page "${pid}"`);
+                if (!stage.isInverse && !stage.pagesById.Has(pid)) fail('invalid-reference', `Missing target page "${pid}"`);
             }
         });
         validatePlacedProbe(stage, 'Nodes', node, `Node "${node.ID}"`);
         return inv;
     }
     if (op.CascadeEdges !== undefined && typeof op.CascadeEdges !== 'boolean') fail('invalid-operation', 'CascadeEdges must be a boolean');
-    assertMutable(stage.doc, node);
-    assertGroupUnlocked(stage.doc, node.GroupID, 'delete member of');
+    assertMutable(stage, node);
+    assertGroupUnlocked(stage, node.GroupID, 'delete member of');
     const incident = stage.doc.Edges.filter((e) => DiagramIdsEqual(e.SourceNodeID, node.ID) || DiagramIdsEqual(e.TargetNodeID, node.ID));
     if (incident.length && !op.CascadeEdges) fail('has-incident-edges', `Node "${node.ID}" has incident edges; pass CascadeEdges: true`);
-    for (const e of incident) assertLayerUnlocked(stage.doc, e.LayerID, e.ID);
+    for (const e of incident) assertLayerUnlocked(stage, e.LayerID, e.ID);
     const removed = new DiagramIdSet([node.ID, ...incident.map((e) => e.ID)]);
     const restores = cleanupReferences(stage, removed);
     const savedNode = CloneDiagramValue(node);
     const savedEdges = CloneDiagramValue(incident);
-    stage.doc.Nodes.splice(idx, 1);
-    stage.doc.Edges = stage.doc.Edges.filter((e) => !removed.Has(e.ID));
+    removeIndexedItem(stage, stage.doc.Nodes, stage.nodesById, node);
+    if (incident.length > 0) {
+        stage.doc.Edges = removeManyIndexed(stage, stage.doc.Edges, stage.edgesById, incident, removed);
+    }
     return [{ Type: 'add_node', Node: savedNode }, ...savedEdges.map((e): DiagramOperation => ({ Type: 'add_edge', Edge: e })), ...restores];
 }
 
 function applyEdgeOp(stage: OpStage, op: Extract<DiagramOperation, { Type: 'add_edge' | 'update_edge' | 'delete_edge' }>): DiagramOperation[] {
     if (op.Type === 'add_edge') {
-        const raw = (CopyDiagramData({ v: checkPatch(op.Edge, EDGE_KEYS, true) }) as { v: DiagramNewEdge }).v;
+        const raw = copyOpPayload(stage, checkPatch(op.Edge, EDGE_KEYS, true) as DiagramNewEdge);
         const id = allocateId(stage, 'edge', raw.ID, op.TempID);
         if (typeof raw.SourceNodeID !== 'string' || typeof raw.TargetNodeID !== 'string') {
             fail('validation-failed', `Edge "${id}" requires string SourceNodeID and TargetNodeID`);
@@ -891,46 +987,51 @@ function applyEdgeOp(stage: OpStage, op: Extract<DiagramOperation, { Type: 'add_
         if (raw.LayerID !== undefined && typeof raw.LayerID !== 'string') fail('validation-failed', `Edge "${id}".LayerID: invalid identifier`);
         const srcID = ref(stage, raw.SourceNodeID).trim();
         const tgtID = ref(stage, raw.TargetNodeID).trim();
-        const src = stage.doc.Nodes.find((n) => DiagramIdsEqual(n.ID, srcID));
-        const tgt = stage.doc.Nodes.find((n) => DiagramIdsEqual(n.ID, tgtID));
+        const src = stage.nodesById.Get(srcID);
+        const tgt = stage.nodesById.Get(tgtID);
         if (!stage.isInverse) {
             if (!src || !tgt) fail('invalid-reference', `Edge "${id}" references missing endpoint`);
             if (!DiagramIdsEqual(src.PageID, tgt.PageID)) fail('invalid-placement', `Edge "${id}" cannot span pages`);
         }
-        const preferred = [src?.LayerID, tgt?.LayerID].find((l) => { const layer = findLayer(stage.doc, l); return layer?.Visible && !layer.Locked; });
-        const placement = resolvePlacement(stage.doc, optRef(stage, raw.PageID) ?? src?.PageID, optRef(stage, raw.LayerID) ?? preferred);
+        const preferred = raw.LayerID
+            ? undefined
+            : [src?.LayerID, tgt?.LayerID].find((l) => {
+                  const layer = l ? stage.layersById.Get(l) : undefined;
+                  return layer?.Visible && !layer.Locked;
+              });
+        const placement = resolvePlacement(stage, optRef(stage, raw.PageID) ?? src?.PageID, optRef(stage, raw.LayerID) ?? preferred);
         const edge: DiagramEdge = { ...raw, ID: id, SourceNodeID: srcID, TargetNodeID: tgtID, ...placement };
         validatePlacedProbe(stage, 'Edges', edge, `Edge "${id}"`);
-        stage.doc.Edges.push(edge);
+        addIndexedItem(stage, stage.doc.Edges, stage.edgesById, edge);
         return [{ Type: 'delete_edge', EdgeID: id }];
     }
-    const { Item: edge, Index: idx } = requireById(stage.doc.Edges, ref(stage, op.EdgeID), 'Edge');
+    const edge = requireIndexed(stage.edgesById, ref(stage, op.EdgeID), 'Edge');
     if (op.Type === 'update_edge') {
         const inv = updatePlaced(stage, edge, op.Changes, op.Clear, EDGE_KEYS, 'update_edge', (p) => {
             if (typeof p.SourceNodeID === 'string') {
                 const sid = ref(stage, p.SourceNodeID);
                 p.SourceNodeID = sid;
-                if (!stage.isInverse && !stage.doc.Nodes.some((n) => DiagramIdsEqual(n.ID, sid))) fail('invalid-reference', `Missing source node "${sid}"`);
+                if (!stage.isInverse && !stage.nodesById.Has(sid)) fail('invalid-reference', `Missing source node "${sid}"`);
             }
             if (typeof p.TargetNodeID === 'string') {
                 const tid = ref(stage, p.TargetNodeID);
                 p.TargetNodeID = tid;
-                if (!stage.isInverse && !stage.doc.Nodes.some((n) => DiagramIdsEqual(n.ID, tid))) fail('invalid-reference', `Missing target node "${tid}"`);
+                if (!stage.isInverse && !stage.nodesById.Has(tid)) fail('invalid-reference', `Missing target node "${tid}"`);
             }
         });
         validatePlacedProbe(stage, 'Edges', edge, `Edge "${edge.ID}"`);
         return inv;
     }
-    assertLayerUnlocked(stage.doc, edge.LayerID, edge.ID);
+    assertLayerUnlocked(stage, edge.LayerID, edge.ID);
     const restores = cleanupReferences(stage, new DiagramIdSet([edge.ID]));
     const saved = CloneDiagramValue(edge);
-    stage.doc.Edges.splice(idx, 1);
+    removeIndexedItem(stage, stage.doc.Edges, stage.edgesById, edge);
     return [{ Type: 'add_edge', Edge: saved }, ...restores];
 }
 
 function applyGroupOp(stage: OpStage, op: Extract<DiagramOperation, { Type: 'add_group' | 'update_group' | 'delete_group' }>): DiagramOperation[] {
     if (op.Type === 'add_group') {
-        const raw = (CopyDiagramData({ v: checkPatch(op.Group, GROUP_KEYS, true) }) as { v: DiagramNewGroup }).v;
+        const raw = copyOpPayload(stage, checkPatch(op.Group, GROUP_KEYS, true) as DiagramNewGroup);
         const id = allocateId(stage, 'group', raw.ID, op.TempID);
         if (raw.ParentGroupID !== undefined && raw.ParentGroupID !== null && typeof raw.ParentGroupID !== 'string') {
             fail('validation-failed', `Group "${id}".ParentGroupID: invalid identifier`);
@@ -938,9 +1039,9 @@ function applyGroupOp(stage: OpStage, op: Extract<DiagramOperation, { Type: 'add
         if (raw.PageID !== undefined && typeof raw.PageID !== 'string') fail('validation-failed', `Group "${id}".PageID: invalid identifier`);
         if (raw.LayerID !== undefined && typeof raw.LayerID !== 'string') fail('validation-failed', `Group "${id}".LayerID: invalid identifier`);
         const parentID = optRef(stage, raw.ParentGroupID);
-        const parent = parentID ? stage.doc.Groups.find((g) => DiagramIdsEqual(g.ID, parentID)) : undefined;
+        const parent = parentID ? stage.groupsById.Get(parentID) : undefined;
         if (!stage.isInverse && parentID && !parent) fail('invalid-reference', `Missing parent group "${parentID}"`);
-        assertGroupUnlocked(stage.doc, parentID, 'add child group to');
+        assertGroupUnlocked(stage, parentID, 'add child group to');
         if (op.MemberIDs !== undefined && !Array.isArray(op.MemberIDs)) fail('invalid-operation', 'MemberIDs must be an array');
         const memberNodes: DiagramNode[] = [];
         const memberGroups: DiagramGroup[] = [];
@@ -949,21 +1050,21 @@ function applyGroupOp(stage: OpStage, op: Extract<DiagramOperation, { Type: 'add
             const mID = ref(stage, rawM);
             if (seen.Has(mID) || DiagramIdsEqual(mID, id)) fail('invalid-operation', `Duplicate or self member "${mID}"`);
             seen.Add(mID);
-            const n = stage.doc.Nodes.find((x) => DiagramIdsEqual(x.ID, mID));
-            const g = !n ? stage.doc.Groups.find((x) => DiagramIdsEqual(x.ID, mID)) : undefined;
+            const n = stage.nodesById.Get(mID);
+            const g = !n ? stage.groupsById.Get(mID) : undefined;
             if (!n && !g) fail('not-found', `Group member "${mID}" not found`);
             if (n) {
-                assertMutable(stage.doc, n);
-                assertGroupUnlocked(stage.doc, n.GroupID, 'remove member from');
+                assertMutable(stage, n);
+                assertGroupUnlocked(stage, n.GroupID, 'remove member from');
                 memberNodes.push(n);
             } else {
-                assertMutable(stage.doc, g!);
-                assertGroupUnlocked(stage.doc, g!.ParentGroupID, 'remove member from');
+                assertMutable(stage, g!);
+                assertGroupUnlocked(stage, g!.ParentGroupID, 'remove member from');
                 memberGroups.push(g!);
             }
         }
         const inherited = parent ?? memberNodes[0] ?? memberGroups[0];
-        const placement = resolvePlacement(stage.doc, optRef(stage, raw.PageID) ?? undefined, optRef(stage, raw.LayerID) ?? undefined, inherited);
+        const placement = resolvePlacement(stage, optRef(stage, raw.PageID) ?? undefined, optRef(stage, raw.LayerID) ?? undefined, inherited);
         if (!stage.isInverse) {
             if (parent && !DiagramIdsEqual(parent.LayerID, placement.LayerID)) fail('invalid-placement', `Group "${id}" must share layer with parent`);
             for (const m of [...memberNodes, ...memberGroups]) {
@@ -972,8 +1073,8 @@ function applyGroupOp(stage: OpStage, op: Extract<DiagramOperation, { Type: 'add
         }
         const group: DiagramGroup = { ...raw, ID: id, Kind: raw.Kind === undefined ? 'group' : raw.Kind, ParentGroupID: parentID, ...placement };
         validatePlacedProbe(stage, 'Groups', group, `Group "${id}"`);
-        stage.doc.Groups.push(group);
-        if (!stage.isInverse) checkNoGroupCycle(stage.doc, id, parentID);
+        addIndexedItem(stage, stage.doc.Groups, stage.groupsById, group);
+        if (!stage.isInverse) checkNoGroupCycle(stage, id, parentID);
         const memberRestores: DiagramOperation[] = [];
         for (const n of memberNodes) {
             memberRestores.push(
@@ -990,7 +1091,7 @@ function applyGroupOp(stage: OpStage, op: Extract<DiagramOperation, { Type: 'add
                     : { Type: 'update_group', GroupID: g.ID, Changes: { ParentGroupID: g.ParentGroupID } },
             );
             g.ParentGroupID = id;
-            if (!stage.isInverse) checkNoGroupCycle(stage.doc, g.ID, id);
+            if (!stage.isInverse) checkNoGroupCycle(stage, g.ID, id);
         }
         return [
             ...(group.Locked ? [{ Type: 'update_group' as const, GroupID: id, Changes: { Locked: false } }] : []),
@@ -998,13 +1099,13 @@ function applyGroupOp(stage: OpStage, op: Extract<DiagramOperation, { Type: 'add
             { Type: 'delete_group', GroupID: id, Mode: 'ungroup' },
         ];
     }
-    const { Item: group } = requireById(stage.doc.Groups, ref(stage, op.GroupID), 'Group');
+    const group = requireIndexed(stage.groupsById, ref(stage, op.GroupID), 'Group');
     if (op.Type === 'update_group') {
         const inv = updatePlaced(stage, group, op.Changes, op.Clear, GROUP_KEYS, 'update_group', (p, clear) => {
             if (typeof p.ParentGroupID === 'string') {
                 const pgid = ref(stage, p.ParentGroupID);
                 p.ParentGroupID = pgid;
-                if (!stage.isInverse && !stage.doc.Groups.some((g) => DiagramIdsEqual(g.ID, pgid))) {
+                if (!stage.isInverse && !stage.groupsById.Has(pgid)) {
                     fail('invalid-reference', `Missing parent group "${pgid}"`);
                 }
             }
@@ -1012,12 +1113,12 @@ function applyGroupOp(stage: OpStage, op: Extract<DiagramOperation, { Type: 'add
                 const nextP = clear.includes('ParentGroupID') ? undefined : (p.ParentGroupID as string | null | undefined);
                 const same = (!group.ParentGroupID && !nextP) || DiagramIdsEqual(group.ParentGroupID, nextP);
                 if (!same) {
-                    assertGroupUnlocked(stage.doc, group.ParentGroupID, 'remove child group from');
-                    assertGroupUnlocked(stage.doc, nextP, 'add child group to');
+                    assertGroupUnlocked(stage, group.ParentGroupID, 'remove child group from');
+                    assertGroupUnlocked(stage, nextP, 'add child group to');
                 }
             }
         });
-        if (!stage.isInverse) checkNoGroupCycle(stage.doc, group.ID, group.ParentGroupID);
+        if (!stage.isInverse) checkNoGroupCycle(stage, group.ID, group.ParentGroupID);
         validatePlacedProbe(stage, 'Groups', group, `Group "${group.ID}"`);
         return inv;
     }
@@ -1029,12 +1130,12 @@ function applyGroupOp(stage: OpStage, op: Extract<DiagramOperation, { Type: 'add
 }
 
 function deleteGroup(stage: OpStage, group: DiagramGroup, mode: 'ungroup' | 'delete-members'): DiagramOperation[] {
-    assertMutable(stage.doc, group);
-    assertGroupUnlocked(stage.doc, group.ParentGroupID, 'remove child group from');
+    assertMutable(stage, group);
+    assertGroupUnlocked(stage, group.ParentGroupID, 'remove child group from');
     if (mode === 'ungroup') {
         const childNodes = stage.doc.Nodes.filter((n) => DiagramIdsEqual(n.GroupID, group.ID));
         const childGroups = stage.doc.Groups.filter((g) => DiagramIdsEqual(g.ParentGroupID, group.ID));
-        for (const item of [...childNodes, ...childGroups]) assertMutable(stage.doc, item);
+        for (const item of [...childNodes, ...childGroups]) assertMutable(stage, item);
         const restores = cleanupReferences(stage, new DiagramIdSet([group.ID]));
         const saved = CloneDiagramValue(group);
         const childGroupRestores = childGroups.map((g): DiagramOperation => ({
@@ -1045,14 +1146,21 @@ function deleteGroup(stage: OpStage, group: DiagramGroup, mode: 'ungroup' | 'del
         }));
         for (const n of childNodes) n.GroupID = null;
         for (const g of childGroups) g.ParentGroupID = null;
-        stage.doc.Groups = stage.doc.Groups.filter((g) => !DiagramIdsEqual(g.ID, group.ID));
+        removeIndexedItem(stage, stage.doc.Groups, stage.groupsById, group);
         return [{ Type: 'add_group', Group: saved }, ...childGroupRestores, ...childNodeRestores, ...restores];
+    }
+    const childrenByParent = new DiagramIdMap<DiagramGroup[]>();
+    for (const g of stage.doc.Groups) {
+        if (!g.ParentGroupID) continue;
+        const children = childrenByParent.Get(g.ParentGroupID) ?? [];
+        children.push(g);
+        childrenByParent.Set(g.ParentGroupID, children);
     }
     const orderedGroups: DiagramGroup[] = [group];
     const groupIds = new DiagramIdSet([group.ID]);
     for (let i = 0; i < orderedGroups.length; i++) {
-        for (const child of stage.doc.Groups) {
-            if (DiagramIdsEqual(child.ParentGroupID, orderedGroups[i]!.ID) && !groupIds.Has(child.ID)) {
+        for (const child of childrenByParent.Get(orderedGroups[i]!.ID) ?? []) {
+            if (!groupIds.Has(child.ID)) {
                 groupIds.Add(child.ID);
                 orderedGroups.push(child);
             }
@@ -1061,16 +1169,20 @@ function deleteGroup(stage: OpStage, group: DiagramGroup, mode: 'ungroup' | 'del
     const memberNodes = stage.doc.Nodes.filter((n) => n.GroupID && groupIds.Has(n.GroupID));
     const nodeIds = new DiagramIdSet(memberNodes.map((n) => n.ID));
     const incident = stage.doc.Edges.filter((e) => nodeIds.Has(e.SourceNodeID) || nodeIds.Has(e.TargetNodeID));
-    for (const item of [...orderedGroups, ...memberNodes]) assertMutable(stage.doc, item);
-    for (const e of incident) assertLayerUnlocked(stage.doc, e.LayerID, e.ID);
+    for (const item of [...orderedGroups, ...memberNodes]) assertMutable(stage, item);
+    for (const e of incident) assertLayerUnlocked(stage, e.LayerID, e.ID);
     const removed = new DiagramIdSet([...orderedGroups.map((g) => g.ID), ...memberNodes.map((n) => n.ID), ...incident.map((e) => e.ID)]);
     const restores = cleanupReferences(stage, removed);
     const savedG = CloneDiagramValue(orderedGroups);
     const savedN = CloneDiagramValue(memberNodes);
     const savedE = CloneDiagramValue(incident);
-    stage.doc.Groups = stage.doc.Groups.filter((g) => !groupIds.Has(g.ID));
-    stage.doc.Nodes = stage.doc.Nodes.filter((n) => !nodeIds.Has(n.ID));
-    stage.doc.Edges = stage.doc.Edges.filter((e) => !removed.Has(e.ID));
+    stage.doc.Groups = removeManyIndexed(stage, stage.doc.Groups, stage.groupsById, orderedGroups, groupIds);
+    if (memberNodes.length > 0) {
+        stage.doc.Nodes = removeManyIndexed(stage, stage.doc.Nodes, stage.nodesById, memberNodes, nodeIds);
+    }
+    if (incident.length > 0) {
+        stage.doc.Edges = removeManyIndexed(stage, stage.doc.Edges, stage.edgesById, incident, removed);
+    }
     return [
         ...savedG.map((g): DiagramOperation => ({ Type: 'add_group', Group: g })),
         ...savedN.map((n): DiagramOperation => ({ Type: 'add_node', Node: n })),
@@ -1092,21 +1204,20 @@ function applyAnnotationOp(
         return next as unknown as DiagramAnchor;
     };
     if (op.Type === 'add_annotation') {
-        const raw = (CopyDiagramData({ v: checkPatch(op.Annotation, NOTE_KEYS, true) }) as { v: DiagramNewAnnotation }).v;
+        const raw = copyOpPayload(stage, checkPatch(op.Annotation, NOTE_KEYS, true) as DiagramNewAnnotation);
         const id = allocateId(stage, 'annotation', raw.ID, op.TempID);
         if (raw.PageID !== undefined && typeof raw.PageID !== 'string') fail('validation-failed', `Annotation "${id}".PageID: invalid identifier`);
         if (raw.LayerID !== undefined && typeof raw.LayerID !== 'string') fail('validation-failed', `Annotation "${id}".LayerID: invalid identifier`);
-        const placement = resolvePlacement(stage.doc, optRef(stage, raw.PageID) ?? undefined, optRef(stage, raw.LayerID) ?? undefined);
+        const placement = resolvePlacement(stage, optRef(stage, raw.PageID) ?? undefined, optRef(stage, raw.LayerID) ?? undefined);
         const note: DiagramAnnotation = { ...raw, ID: id, Anchor: resolveAnchor(raw.Anchor), ...placement };
         validatePlacedProbe(stage, 'Annotations', note, `Annotation "${id}"`);
-        (stage.doc.Annotations ??= []).push(note);
+        addIndexedItem(stage, (stage.doc.Annotations ??= []), stage.annotationsById, note);
         return [
             ...(note.Locked ? [{ Type: 'update_annotation' as const, AnnotationID: id, Changes: { Locked: false } }] : []),
             { Type: 'delete_annotation', AnnotationID: id },
         ];
     }
-    const list = stage.doc.Annotations ?? [];
-    const { Item: note, Index: idx } = requireById(list, ref(stage, op.AnnotationID), 'Annotation');
+    const note = requireIndexed(stage.annotationsById, ref(stage, op.AnnotationID), 'Annotation');
     if (op.Type === 'update_annotation') {
         const inv = updatePlaced(stage, note, op.Changes, op.Clear, NOTE_KEYS, 'update_annotation', (p) => {
             if (isRecord(p.Anchor)) p.Anchor = resolveAnchor(p.Anchor as DiagramAnchor);
@@ -1114,10 +1225,11 @@ function applyAnnotationOp(
         validatePlacedProbe(stage, 'Annotations', note, `Annotation "${note.ID}"`);
         return inv;
     }
-    assertMutable(stage.doc, note);
+    assertMutable(stage, note);
     const restores = cleanupReferences(stage, new DiagramIdSet([note.ID]));
     const saved = CloneDiagramValue(note);
-    list.splice(idx, 1);
+    const list = stage.doc.Annotations ?? [];
+    removeIndexedItem(stage, list, stage.annotationsById, note);
     if (list.length === 0) delete stage.doc.Annotations;
     return [{ Type: 'add_annotation', Annotation: saved }, ...restores];
 }
@@ -1125,9 +1237,9 @@ function applyAnnotationOp(
 function applyCardOp(stage: OpStage, op: Extract<DiagramOperation, { Type: 'upsert_card' | 'remove_card' }>): DiagramOperation[] {
     if (Boolean(op.NodeID) === Boolean(op.AnnotationID)) fail('invalid-operation', 'Specify exactly one of NodeID or AnnotationID');
     const target = op.NodeID
-        ? requireById(stage.doc.Nodes, ref(stage, op.NodeID), 'Node').Item
-        : requireById(stage.doc.Annotations ?? [], ref(stage, op.AnnotationID!), 'Annotation').Item;
-    assertMutable(stage.doc, target);
+        ? requireIndexed(stage.nodesById, ref(stage, op.NodeID), 'Node')
+        : requireIndexed(stage.annotationsById, ref(stage, op.AnnotationID!), 'Annotation');
+    assertMutable(stage, target);
     if (!stage.isInverse && op.Type === 'upsert_card' && op.AnnotationID && (target as DiagramAnnotation).Kind !== 'callout') {
         fail('invalid-operation', 'Only callout annotations support cards');
     }
@@ -1135,7 +1247,7 @@ function applyCardOp(stage: OpStage, op: Extract<DiagramOperation, { Type: 'upse
     const sel = op.NodeID ? { NodeID: target.ID } : { AnnotationID: target.ID };
     if (op.Type === 'upsert_card') {
         if (!isRecord(op.Card)) fail('invalid-operation', 'Card must be a plain object');
-        const nextCard = (CopyDiagramData({ v: op.Card }) as { v: DiagramCard }).v;
+        const nextCard = copyOpPayload(stage, op.Card);
         validateCardProbe(stage, op.NodeID ? `Node "${target.ID}"` : `Annotation "${target.ID}"`, nextCard);
         target.Card = nextCard;
         return [prior ? { Type: 'upsert_card', ...sel, Card: prior } : { Type: 'remove_card', ...sel }];
@@ -1153,8 +1265,8 @@ function relocateItems(
     const nodes = stage.doc.Nodes.filter(match);
     const edges = stage.doc.Edges.filter(match);
     const notes = (stage.doc.Annotations ?? []).filter(match);
-    for (const item of [...groups, ...nodes, ...notes]) assertMutable(stage.doc, item);
-    for (const e of edges) assertLayerUnlocked(stage.doc, e.LayerID, e.ID);
+    for (const item of [...groups, ...nodes, ...notes]) assertMutable(stage, item);
+    for (const e of edges) assertLayerUnlocked(stage, e.LayerID, e.ID);
     const restores: DiagramOperation[] = [];
     const move = <T extends { ID: string; PageID?: string; LayerID?: string }>(
         items: T[], type: 'update_group' | 'update_node' | 'update_edge' | 'update_annotation',
@@ -1179,11 +1291,11 @@ function relocateItems(
 
 function applyPageOp(stage: OpStage, op: Extract<DiagramOperation, { Type: 'add_page' | 'update_page' | 'delete_page' }>): DiagramOperation[] {
     if (op.Type === 'add_page') {
-        const raw = (CopyDiagramData({ v: checkPatch(op.Page, PAGE_KEYS, true) }) as { v: DiagramNewPage }).v;
+        const raw = copyOpPayload(stage, checkPatch(op.Page, PAGE_KEYS, true) as DiagramNewPage);
         const pageID = allocateId(stage, 'page', raw.ID, op.TempID);
         const page: DiagramPage = { ...raw, ID: pageID };
         const lRaw = op.DefaultLayer
-            ? (CopyDiagramData({ v: checkPatch(op.DefaultLayer, LAYER_KEYS, true) }) as { v: Omit<DiagramNewLayer, 'PageID'> & { PageID?: string } }).v
+            ? copyOpPayload(stage, checkPatch(op.DefaultLayer, LAYER_KEYS, true) as Omit<DiagramNewLayer, 'PageID'> & { PageID?: string })
             : undefined;
         let layerPageID = pageID;
         if (lRaw?.PageID !== undefined) {
@@ -1201,17 +1313,17 @@ function applyPageOp(stage: OpStage, op: Extract<DiagramOperation, { Type: 'add_
             Locked: lRaw?.Locked === undefined ? false : lRaw.Locked,
         };
         validatePageProbe(stage, page, layer);
-        stage.doc.Pages!.push(page);
-        stage.doc.Layers!.push(layer);
+        addIndexedItem(stage, stage.doc.Pages!, stage.pagesById, page);
+        addIndexedItem(stage, stage.doc.Layers!, stage.layersById, layer);
         return [
             ...(layer.Locked ? [{ Type: 'upsert_layer' as const, Layer: { ...CloneDiagramValue(layer), Locked: false } }] : []),
             { Type: 'delete_page', PageID: pageID },
         ];
     }
-    const { Item: page, Index: idx } = requireById(stage.doc.Pages!, ref(stage, op.PageID), 'Page');
+    const page = requireIndexed(stage.pagesById, ref(stage, op.PageID), 'Page');
     if (op.Type === 'update_page') {
         const { Patch, Clear } = parseUpdate(op.Changes, op.Clear, PAGE_KEYS);
-        const prior = applyFields(page as unknown as Record<string, unknown>, Patch, Clear);
+        const prior = applyFields(stage, page as unknown as Record<string, unknown>, Patch, Clear);
         validatePageProbe(stage, page);
         return [makeUpdateOp('update_page', page.ID, prior.Changes, prior.Clear)];
     }
@@ -1226,7 +1338,7 @@ function applyPageOp(stage: OpStage, op: Extract<DiagramOperation, { Type: 'add_
         if (!op.MoveToPageID) fail('nonempty-page', `Cannot delete nonempty page "${page.ID}" without MoveToPageID`);
         const destPageID = ref(stage, op.MoveToPageID);
         if (DiagramIdsEqual(destPageID, page.ID)) fail('invalid-placement', 'Cannot relocate page onto itself');
-        const dest = resolvePlacement(stage.doc, destPageID, optRef(stage, op.MoveToLayerID) ?? undefined);
+        const dest = resolvePlacement(stage, destPageID, optRef(stage, op.MoveToLayerID) ?? undefined);
         for (const n of stage.doc.Nodes) {
             if (onPage(n) && n.Kind === 'page-reference' && DiagramIdsEqual(n.TargetPageID, dest.PageID)) {
                 fail('invalid-reference', `Page reference "${n.ID}" would target its own page`);
@@ -1235,15 +1347,16 @@ function applyPageOp(stage: OpStage, op: Extract<DiagramOperation, { Type: 'add_
         restores.push(...relocateItems(stage, onPage, dest));
         for (const r of extRefs) {
             if (DiagramIdsEqual(r.PageID, dest.PageID)) fail('invalid-reference', `Page reference "${r.ID}" would target its own page`);
-            assertMutable(stage.doc, r);
+            assertMutable(stage, r);
             restores.push({ Type: 'update_node', NodeID: r.ID, Changes: { TargetPageID: r.TargetPageID } });
             r.TargetPageID = dest.PageID;
         }
     } else if (extRefs.length) fail('invalid-reference', `Page "${page.ID}" is targeted by page-reference "${extRefs[0]!.ID}"`);
     const savedPage = CloneDiagramValue(page);
     const [firstLayer, ...extraLayers] = CloneDiagramValue(pageLayers);
-    stage.doc.Pages!.splice(idx, 1);
-    stage.doc.Layers = stage.doc.Layers!.filter((l) => !DiagramIdsEqual(l.PageID, page.ID));
+    removeIndexedItem(stage, stage.doc.Pages!, stage.pagesById, page);
+    const removedLayerIds = new DiagramIdSet(pageLayers.map((l) => l.ID));
+    stage.doc.Layers = removeManyIndexed(stage, stage.doc.Layers!, stage.layersById, pageLayers, removedLayerIds);
     return [
         { Type: 'add_page', Page: savedPage, DefaultLayer: firstLayer! },
         ...extraLayers.map((l): DiagramOperation => ({ Type: 'upsert_layer', Layer: l })),
@@ -1253,11 +1366,11 @@ function applyPageOp(stage: OpStage, op: Extract<DiagramOperation, { Type: 'add_
 
 function applyLayerOp(stage: OpStage, op: Extract<DiagramOperation, { Type: 'upsert_layer' | 'delete_layer' }>): DiagramOperation[] {
     if (op.Type === 'upsert_layer') {
-        const raw = (CopyDiagramData({ v: checkPatch(op.Layer, LAYER_KEYS, true) }) as { v: DiagramNewLayer }).v;
+        const raw = copyOpPayload(stage, checkPatch(op.Layer, LAYER_KEYS, true) as DiagramNewLayer);
         if (typeof raw.PageID !== 'string') fail('validation-failed', 'Layer requires string PageID');
         const pageID = ref(stage, raw.PageID);
-        if (!findPage(stage.doc, pageID)) fail('invalid-placement', `Unknown page "${pageID}"`);
-        const existing = raw.ID ? findLayer(stage.doc, ref(stage, raw.ID)) : undefined;
+        if (!stage.pagesById.Has(pageID)) fail('invalid-placement', `Unknown page "${pageID}"`);
+        const existing = raw.ID ? stage.layersById.Get(ref(stage, raw.ID)) : undefined;
         if (existing) {
             if (op.TempID !== undefined) fail('duplicate-id', `Cannot supply TempID when updating layer "${existing.ID}"`);
             if (!DiagramIdsEqual(existing.PageID, pageID)) fail('immutable-field', 'Cannot move layer across pages');
@@ -1274,13 +1387,13 @@ function applyLayerOp(stage: OpStage, op: Extract<DiagramOperation, { Type: 'ups
         const id = allocateId(stage, 'layer', raw.ID, op.TempID);
         const layer: DiagramLayer = { ...raw, ID: id, PageID: pageID };
         validateLayerProbe(stage, layer);
-        stage.doc.Layers!.push(layer);
+        addIndexedItem(stage, stage.doc.Layers!, stage.layersById, layer);
         return [
             ...(layer.Locked ? [{ Type: 'upsert_layer' as const, Layer: { ...CloneDiagramValue(layer), Locked: false } }] : []),
             { Type: 'delete_layer', LayerID: id },
         ];
     }
-    const layer = assertLayerUnlocked(stage.doc, ref(stage, op.LayerID), 'layer');
+    const layer = assertLayerUnlocked(stage, ref(stage, op.LayerID), 'layer');
     if (stage.doc.Layers!.filter((l) => DiagramIdsEqual(l.PageID, layer.PageID)).length <= 1) fail('last-layer', 'Cannot delete last layer on page');
     const onLayer = (item: { LayerID?: string }) => DiagramIdsEqual(item.LayerID, layer.ID);
     const restores: DiagramOperation[] = [];
@@ -1288,12 +1401,12 @@ function applyLayerOp(stage: OpStage, op: Extract<DiagramOperation, { Type: 'ups
         if (!op.MoveToLayerID) fail('nonempty-layer', `Cannot delete nonempty layer "${layer.ID}" without MoveToLayerID`);
         const destID = ref(stage, op.MoveToLayerID);
         if (DiagramIdsEqual(destID, layer.ID)) fail('invalid-placement', 'Cannot relocate layer onto itself');
-        const dest = assertLayerUnlocked(stage.doc, destID, 'destination layer');
+        const dest = assertLayerUnlocked(stage, destID, 'destination layer');
         if (!DiagramIdsEqual(dest.PageID, layer.PageID)) fail('invalid-placement', 'MoveToLayerID must belong to the same page');
         restores.push(...relocateItems(stage, onLayer, { LayerID: dest.ID }));
     }
     const saved = CloneDiagramValue(layer);
-    stage.doc.Layers = stage.doc.Layers!.filter((l) => !DiagramIdsEqual(l.ID, layer.ID));
+    removeIndexedItem(stage, stage.doc.Layers!, stage.layersById, layer);
     return [{ Type: 'upsert_layer', Layer: saved }, ...restores];
 }
 
@@ -1317,16 +1430,16 @@ function applyMoveOp(stage: OpStage, op: Extract<DiagramOperation, { Type: 'move
     const movedN = new DiagramIdSet();
     const explicitE = new DiagramIdSet();
     const moveMap = <T extends { ID: string; LayerID?: string; Locked?: boolean; Position: DiagramPoint }>(
-        entries: Record<string, DiagramPoint> | undefined, list: T[], label: string, prior: Record<string, DiagramPoint>,
+        entries: Record<string, DiagramPoint> | undefined, map: DiagramIdMap<T>, label: string, prior: Record<string, DiagramPoint>,
         deltas?: DiagramIdMap<DiagramPoint>, moved?: DiagramIdSet,
     ) => {
         if (entries !== undefined && !isRecord(entries)) fail('invalid-operation', `${label} positions must be a plain object`);
         const seen = new DiagramIdSet();
         for (const [rawID, rawPt] of Object.entries(entries ?? {})) {
-            const item = requireById(list, ref(stage, rawID), label).Item;
+            const item = requireIndexed(map, ref(stage, rawID), label);
             if (seen.Has(item.ID)) fail('invalid-operation', `Duplicate ${label.toLowerCase()} "${item.ID}" in move_elements`);
             seen.Add(item.ID);
-            assertMutable(stage.doc, item);
+            assertMutable(stage, item);
             const next = pt(rawPt);
             prior[item.ID] = { ...item.Position };
             deltas?.Set(item.ID, { X: next.X - item.Position.X, Y: next.Y - item.Position.Y });
@@ -1334,14 +1447,14 @@ function applyMoveOp(stage: OpStage, op: Extract<DiagramOperation, { Type: 'move
             moved?.Add(item.ID);
         }
     };
-    moveMap(op.GroupPositions, stage.doc.Groups, 'Group', priorG, gDeltas, movedG);
-    moveMap(op.NodePositions, stage.doc.Nodes, 'Node', priorN, nDeltas, movedN);
-    moveMap(op.AnnotationPositions, stage.doc.Annotations ?? [], 'Annotation', priorA);
+    moveMap(op.GroupPositions, stage.groupsById, 'Group', priorG, gDeltas, movedG);
+    moveMap(op.NodePositions, stage.nodesById, 'Node', priorN, nDeltas, movedN);
+    moveMap(op.AnnotationPositions, stage.annotationsById, 'Annotation', priorA);
     if (op.EdgeWaypoints !== undefined && !isRecord(op.EdgeWaypoints)) fail('invalid-operation', 'EdgeWaypoints must be a plain object');
     for (const [rawID, pts] of Object.entries(op.EdgeWaypoints ?? {})) {
-        const e = requireById(stage.doc.Edges, ref(stage, rawID), 'Edge').Item;
+        const e = requireIndexed(stage.edgesById, ref(stage, rawID), 'Edge');
         if (explicitE.Has(e.ID)) fail('invalid-operation', `Duplicate edge "${e.ID}" in move_elements`);
-        assertLayerUnlocked(stage.doc, e.LayerID, e.ID);
+        assertLayerUnlocked(stage, e.LayerID, e.ID);
         if (!Array.isArray(pts)) fail('invalid-operation', 'EdgeWaypoints must be arrays');
         if (e.Waypoints === undefined) extra.push({ Type: 'update_edge', EdgeID: e.ID, Changes: {}, Clear: ['Waypoints'] });
         else priorW[e.ID] = CloneDiagramValue(e.Waypoints);
@@ -1369,11 +1482,9 @@ function cascadeGroupMove(
     movedG: DiagramIdSet, movedN: DiagramIdSet, explicitE: DiagramIdSet,
     priorG: Record<string, DiagramPoint>, priorN: Record<string, DiagramPoint>, priorW: Record<string, DiagramPoint[]>,
 ): void {
-    const gMap = new DiagramIdMap<DiagramGroup>();
-    for (const g of stage.doc.Groups) gMap.Set(g.ID, g);
     const deltaOf = (pID: string | null | undefined): DiagramPoint | undefined => {
         const seen = new DiagramIdSet();
-        for (let cur = pID; cur && !seen.Has(cur); cur = gMap.Get(cur)?.ParentGroupID) {
+        for (let cur = pID; cur && !seen.Has(cur); cur = stage.groupsById.Get(cur)?.ParentGroupID) {
             seen.Add(cur);
             const d = gDeltas.Get(cur);
             if (d) return d;
@@ -1383,14 +1494,14 @@ function cascadeGroupMove(
     for (const g of stage.doc.Groups) {
         const d = !movedG.Has(g.ID) ? deltaOf(g.ParentGroupID) : undefined;
         if (!d) continue;
-        assertMutable(stage.doc, g);
+        assertMutable(stage, g);
         priorG[g.ID] = { ...g.Position };
         g.Position = { X: g.Position.X + d.X, Y: g.Position.Y + d.Y };
     }
     for (const n of stage.doc.Nodes) {
         const d = !movedN.Has(n.ID) ? deltaOf(n.GroupID) : undefined;
         if (!d) continue;
-        assertMutable(stage.doc, n);
+        assertMutable(stage, n);
         priorN[n.ID] = { ...n.Position };
         n.Position = { X: n.Position.X + d.X, Y: n.Position.Y + d.Y };
         nDeltas.Set(n.ID, d);
@@ -1400,7 +1511,7 @@ function cascadeGroupMove(
         const ds = nDeltas.Get(e.SourceNodeID);
         const dt = nDeltas.Get(e.TargetNodeID);
         if (!ds || !dt || ds.X !== dt.X || ds.Y !== dt.Y) continue;
-        assertLayerUnlocked(stage.doc, e.LayerID, e.ID);
+        assertLayerUnlocked(stage, e.LayerID, e.ID);
         priorW[e.ID] = CloneDiagramValue(e.Waypoints);
         e.Waypoints = e.Waypoints.map((w) => ({ X: w.X + ds.X, Y: w.Y + ds.Y }));
     }
@@ -1423,9 +1534,9 @@ function applyLayoutOp(
         }
         const pageID = op.PageID ? ref(stage, op.PageID) : undefined;
         const layerID = op.LayerID ? ref(stage, op.LayerID) : undefined;
-        if (pageID && !findPage(stage.doc, pageID)) fail('not-found', `Page "${pageID}" not found`);
+        if (pageID && !stage.pagesById.Has(pageID)) fail('not-found', `Page "${pageID}" not found`);
         if (layerID) {
-            const l = assertLayerUnlocked(stage.doc, layerID, op.Type);
+            const l = assertLayerUnlocked(stage, layerID, op.Type);
             if (pageID && !DiagramIdsEqual(l.PageID, pageID)) fail('invalid-placement', 'LayerID does not belong to PageID');
         }
         const before = cloneNormalizedDoc(stage.doc);
@@ -1433,14 +1544,17 @@ function applyLayoutOp(
             stage.doc = AutoLayoutDiagramDocument(stage.doc, {
                 ...op.Options, Direction: direction, PageID: pageID, LayerID: layerID,
             });
+            syncStageIndexes(stage);
         } else {
             const groupSet = op.GroupIDs
                 ? new DiagramIdSet(op.GroupIDs.map((rawID) => {
-                      const g = requireById(stage.doc.Groups, ref(stage, rawID), 'Group').Item;
-                      assertMutable(stage.doc, g);
+                      const g = requireIndexed(stage.groupsById, ref(stage, rawID), 'Group');
+                      assertMutable(stage, g);
                       return g.ID;
                   })) : undefined;
             stage.doc.Groups = AutoSizeDiagramGroups(stage.doc, undefined, { PageID: pageID, LayerID: layerID, GroupIDs: groupSet });
+            stage.groupsById.Clear();
+            for (const g of stage.doc.Groups) stage.groupsById.Set(g.ID, g);
         }
         return diffLayoutInverse(before, stage.doc);
     }
@@ -1453,10 +1567,10 @@ function applyLayoutOp(
     if (!Array.isArray(op.NodeIDs)) fail('invalid-operation', 'NodeIDs must be an array');
     const seen = new DiagramIdSet();
     const nodes = op.NodeIDs.map((rawID) => {
-        const n = requireById(stage.doc.Nodes, ref(stage, rawID), 'Node').Item;
+        const n = requireIndexed(stage.nodesById, ref(stage, rawID), 'Node');
         if (seen.Has(n.ID)) fail('invalid-operation', `Duplicate node "${n.ID}"`);
         seen.Add(n.ID);
-        assertMutable(stage.doc, n);
+        assertMutable(stage, n);
         return n;
     });
     if (nodes.some((n) => !DiagramIdsEqual(n.PageID, nodes[0]!.PageID))) fail('invalid-placement', 'Cannot align or distribute across pages');
@@ -1525,13 +1639,13 @@ function executeOp(stage: OpStage, op: DiagramOperation): DiagramOperation[] {
             if (op.Theme !== null && !isRecord(op.Theme)) fail('invalid-operation', 'Theme must be a plain object or null');
             const prior = stage.doc.Theme ? CloneDiagramValue(stage.doc.Theme) : null;
             if (op.Theme === null) delete stage.doc.Theme;
-            else stage.doc.Theme = (CopyDiagramData({ v: op.Theme }) as { v: DiagramThemeBinding }).v;
+            else stage.doc.Theme = copyOpPayload(stage, op.Theme);
             if (op.Theme !== null) validateDocumentProbe(stage);
             return [{ Type: 'apply_brand_kit', Theme: prior }];
         }
         case 'update_document': {
             const { Patch, Clear } = parseUpdate(op.Changes, op.Clear, DOC_KEYS);
-            const prior = applyFields(stage.doc as unknown as Record<string, unknown>, Patch, Clear);
+            const prior = applyFields(stage, stage.doc as unknown as Record<string, unknown>, Patch, Clear);
             validateDocumentProbe(stage);
             return [makeUpdateOp('update_document', null, prior.Changes, prior.Clear)];
         }
@@ -1573,8 +1687,10 @@ function buildZIndexRestores(baseDoc: DiagramDocument, stagedDoc: DiagramDocumen
     collect('update_node', baseDoc.Nodes, stagedDoc.Nodes, finalDoc.Nodes);
     collect('update_annotation', baseDoc.Annotations, stagedDoc.Annotations, finalDoc.Annotations);
     const restores: DiagramOperation[] = [];
+    const finalLayersById = new DiagramIdMap<DiagramLayer>();
+    for (const l of finalDoc.Layers ?? []) finalLayersById.Set(l.ID, l);
     for (const [layerKey, ops] of byLayer.Entries()) {
-        const layer = findLayer(finalDoc, layerKey);
+        const layer = finalLayersById.Get(layerKey);
         if (layer?.Locked) {
             restores.push(
                 { Type: 'upsert_layer', Layer: { ...CloneDiagramValue(layer), Locked: false } },
@@ -1625,14 +1741,9 @@ function stageOperations(
         candidateMeta.set(emptyCandidate, { BaseDoc: baseDoc, MaxTokens: tokenLimit });
         return emptyCandidate;
     }
-    const retiredIDs = allIds(baseDoc);
-    if (options.ReservedIDs) for (const id of options.ReservedIDs) retiredIDs.Add(id);
     const isRestore = isInverse || options.AllowReservedIDs === true;
     const isInternalVerify = Boolean(preNormalized?.ExpectedDoc);
-    const stage: OpStage = {
-        doc: cloneNormalizedDoc(baseDoc), tempIDs: new DiagramIdMap(), allocatedIDs: {},
-        retiredIDs, warnings: [], options, isInverse: isRestore, skipProbe: isInternalVerify,
-    };
+    const stage = createOpStage(cloneNormalizedDoc(baseDoc), options, isRestore, isInternalVerify);
     const inverseSteps: DiagramOperation[][] = [];
     for (let i = 0; i < operations.length; i++) {
         try {
