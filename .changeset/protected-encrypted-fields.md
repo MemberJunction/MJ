@@ -1,0 +1,12 @@
+---
+"@memberjunction/core": minor
+"@memberjunction/core-entities-server": minor
+"@memberjunction/core-actions": minor
+"@memberjunction/ng-credentials": minor
+"@memberjunction/server-bootstrap": minor
+"@memberjunction/server-bootstrap-lite": minor
+"@memberjunction/integration-test-suite": minor
+"@memberjunction/encryption": minor
+---
+
+Security fix in encrypted field handling. `MJ: Credentials.Values` and the other core secret fields (`IsProtectedEncryptedField` in `@memberjunction/core`) are now used only by server-side code, which still reads them decrypted; every other caller gets the placeholder `[!ENCRYPTED$]`, whatever the field's settings say. Changing a field's encryption settings on `MJ: Entity Fields` is now Owner-only. The credential form shows that values are stored and replaces them only when asked. An API client that read `MJ: Credentials.Values` has to move that read to the server.

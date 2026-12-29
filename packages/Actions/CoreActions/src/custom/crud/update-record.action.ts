@@ -131,7 +131,7 @@ export class UpdateRecordAction extends BaseRecordMutationAction {
             // Set each field value (every name resolved above, so resolution cannot miss here)
             for (const [fieldName, fieldValue] of Object.entries(fields)) {
                 const resolvedName = this.resolveEntityFieldName(entity!, fieldName, entityInfo) ?? fieldName;
-                const readDenied = AgentDataPolicyGuard.IsFieldReadDeniedForCaller({
+                const readDenied = this.isEncryptedFromCaller(entityInfo!, resolvedName) || AgentDataPolicyGuard.IsFieldReadDeniedForCaller({
                     fieldName: resolvedName,
                     entityInfo: entityInfo,
                     contextUser: params.ContextUser,
