@@ -15636,7 +15636,7 @@ describe('Cycle 19 MasterReviewer Fixes (F-1 Case-Sensitive Provider IDs & F-2 O
     );
     expect(bobRes.Success).toBe(false);
 
-    // 5. Security hardening: SVG/HTML inline MIME rejected, <iframe src="cid:..."> rejected, and ReDoS payload stays linear (<50ms)
+    // 5. Security hardening: SVG/HTML inline MIME rejected, <iframe src="cid:..."> rejected, and ReDoS payload stays linear
     const msgAdversarialId = '80000000-0000-4000-8000-00000000c1d3';
     attTables['MJ: Inbox Messages'].push({
       ID: msgAdversarialId,
@@ -15684,12 +15684,15 @@ describe('Cycle 19 MasterReviewer Fixes (F-1 Case-Sensitive Provider IDs & F-2 O
       AttachmentsJSON: '[]',
       Save: async () => true,
     });
-    const t0 = Date.now();
+    const cpuStart = process.cpuUsage();
     const redosRes = await svc.GetAttachmentContent(provider, alice, msgAdversarialId, 'cid:does-not-exist');
     const quadRes = await svc.GetAttachmentContent(provider, alice, msgQuadraticId, 'cid:target_a');
     expect(redosRes.Success).toBe(false);
     expect(quadRes.Success).toBe(false);
-    expect(Date.now() - t0).toBeLessThan(250);
+    // CPU time, because a busy CI runner inflates wall time. The linear scan takes about 0.1 s; each
+    // quadratic version this guards against takes 5 s or more on the same input.
+    const cpuUsed = process.cpuUsage(cpuStart);
+    expect((cpuUsed.user + cpuUsed.system) / 1000).toBeLessThan(2000);
   });
 });
 

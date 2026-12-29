@@ -3,6 +3,7 @@
 MemberJunction **Unified Inbox** is an AI-native, multi-channel communication workspace built directly on the MJ metadata, permission, and connected-account platform. It brings personal and shared **Microsoft 365 Outlook & Teams**, **Gmail**, **Slack**, **native MJ Collaboration Spaces**, and pluggable custom channels into a single zero-flash workspace — grounded deterministically against your live entity data with zero hardcoded business-app coupling.
 
 > **Companion guides:**
+> - [Unified Inbox Enterprise Stage & Production Deployment Guide](INBOX_ENTERPRISE_DEPLOYMENT_GUIDE.md) — Azure Entra ID app registration, Graph permissions matrix, Key Vault / env var mapping, `InternalDomains` & `External` badge setup, Vector DB setup, VPN/WAF/multi-replica checklist, and troubleshooting.
 > - [Extensible Inbox Triage, Declarative Provider Actions & Compiled Workflow Engine](INBOX_EXTENSIBLE_TRIAGE_GUIDE.md) — AI triage decision envelopes, org safety ceilings, provider write-back actions, compiled `MJ: Inbox Rules`, and the Conversational Coach lifecycle.
 > - [User Connected Accounts & OAuth Architecture](USER_CONNECTED_ACCOUNTS_GUIDE.md) — PKCE OAuth 2.0 custody, polymorphic agent bindings, scope intersection, and enterprise admin rollout.
 

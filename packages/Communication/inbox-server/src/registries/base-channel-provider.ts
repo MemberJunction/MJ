@@ -82,6 +82,7 @@ import {
   VerifyAudienceHash,
   type InboxRecipient,
 } from '../crypto/inbox-crypto.js';
+import { IsDomainInInternalSet } from '../governance/governance-policy-engine.js';
 import {
   IsPlaceholderProviderMessageId,
   LockFreshInboxMessageMetadataJson,
@@ -1224,16 +1225,95 @@ export function ClassifyRecipientsServerSide(
   recipients: ReadonlyArray<InboxRecipient>,
   internalDomains: ReadonlyArray<string>,
 ): InboxRecipient[] {
-  const domainSet = new Set(internalDomains.map((d) => d.trim().toLowerCase().replace(/^@/, '')).filter(Boolean));
   return recipients.map((r) => {
     const at = r.Address.lastIndexOf('@');
     const domain = at >= 0 ? r.Address.slice(at + 1).trim().toLowerCase() : '';
-    const isInternal = domainSet.size > 0 && domain.length > 0 && domainSet.has(domain);
+    const isInternal = domain.length > 0 && IsDomainInInternalSet(domain, internalDomains);
     return {
       ...r,
       IsExternal: r.IsExternal || !isInternal,
     };
   });
+}
+
+/**
+ * Non-sticky recipient reclassification derived strictly from raw email addresses and
+ * `internalDomains`. Used ONLY on non-authoritative email resync/reclassification so previously
+ * over-flagged internal recipients (`IsExternal: true` before `InternalDomains` was configured)
+ * heal accurately to `false` while external addresses remain `true`.
+ */
+export function ReclassifyRecipientsFromAddresses(
+  recipients: ReadonlyArray<InboxRecipient>,
+  internalDomains: ReadonlyArray<string>,
+): InboxRecipient[] {
+  return recipients.map((r) => {
+    const at = r.Address.lastIndexOf('@');
+    const domain = at >= 0 ? r.Address.slice(at + 1).trim().toLowerCase() : '';
+    const isInternal = domain.length > 0 && IsDomainInInternalSet(domain, internalDomains);
+    return {
+      ...r,
+      IsExternal: !isInternal,
+    };
+  });
+}
+
+/**
+ * Compute authoritative email thread `IsExternalAudience` and external participant list from
+ * all non-draft messages' raw `SenderAddress` and `RecipientsJSON` addresses against `internalDomains`.
+ * Uses a non-sticky address check so stale `true` flags heal cleanly when org domains are configured,
+ * and fails closed (`IsExternalAudience: true`) when `internalDomains` is empty.
+ */
+export function ComputeEmailThreadExternalStatusFromMessages(
+  messages: ReadonlyArray<{
+    SenderAddress?: string | null;
+    SenderName?: string | null;
+    RecipientsJSON?: string | null;
+    Direction?: MJInboxMessageEntity['Direction'] | string | null;
+    IsDraft?: boolean | null;
+  }>,
+  internalDomains: ReadonlyArray<string>,
+): {
+  IsExternalAudience: boolean;
+  ExternalParticipants: Array<{ Name: string; Address: string }>;
+} {
+  const nonDrafts = messages.filter((m) => !m.IsDraft);
+  const targetMessages = nonDrafts.length > 0 ? nonDrafts : messages;
+  const externalByAddr = new Map<string, { Name: string; Address: string }>();
+  let anyExternal = false;
+
+  const inspectAddress = (addrRaw: string | null | undefined, displayName?: string | null): void => {
+    const addr = (addrRaw ?? '').trim();
+    if (!addr || IsUuidIdentifier(addr)) {
+      return;
+    }
+    const at = addr.lastIndexOf('@');
+    const domain = at >= 0 ? addr.slice(at + 1).trim().toLowerCase() : '';
+    const isInternal = domain.length > 0 && IsDomainInInternalSet(domain, internalDomains);
+    if (!isInternal) {
+      anyExternal = true;
+      const key = addr.toLowerCase();
+      if (!externalByAddr.has(key)) {
+        externalByAddr.set(key, {
+          Name: (displayName ?? '').trim() || addr,
+          Address: addr,
+        });
+      }
+    }
+  };
+
+  for (const m of targetMessages) {
+    if (m.Direction !== 'Outbound') {
+      inspectAddress(m.SenderAddress, m.SenderName);
+    }
+    for (const r of parseStoredRecipients(m.RecipientsJSON)) {
+      inspectAddress(r.Address, r.Name);
+    }
+  }
+
+  return {
+    IsExternalAudience: anyExternal,
+    ExternalParticipants: Array.from(externalByAddr.values()),
+  };
 }
 
 /**
@@ -2385,6 +2465,7 @@ async function upsertSyncedMessage(
     ThreadExternalParticipants?: ReadonlyArray<InboxRecipient>;
     SkipDedupeCheck?: boolean;
   },
+  syncBatchMemo?: { ReclassifiedEmailThreadIds: Set<string> },
 ): Promise<{ CreatedThread: boolean; CreatedMessage: boolean; MessageID?: string }> {
   const rv = RunView.FromMetadataProvider(ctx.Provider);
   const isOrgShared = ctx.Account.AccountScope === 'Org Shared';
@@ -2497,11 +2578,38 @@ async function upsertSyncedMessage(
         : null;
       const needsMetaBackfill =
         mergedMetaCandidate !== null && mergedMetaCandidate !== (existingExact.MetadataJSON ?? '');
-      const nextRecipientsJson = JSON.stringify(data.Recipients);
+      const effectiveChannelKind = data.SourceChannelKind ?? DeriveSourceChannelKind(ctx.ChannelType);
+      const isEmailNonAuthoritative =
+        !isTeamsChannel &&
+        data.AuthoritativeIsExternal === undefined &&
+        effectiveChannelKind === 'Email';
+      const reclassifiedEmailRecipients =
+        isEmailNonAuthoritative && data.Recipients.length > 0
+          ? ReclassifyRecipientsFromAddresses(data.Recipients, ctx.InternalDomains ?? [])
+          : data.Recipients;
+      const nextRecipientsJson = JSON.stringify(reclassifiedEmailRecipients);
+      const needsEmailRecipientsReclassify = (() => {
+        if (!isEmailNonAuthoritative || reclassifiedEmailRecipients.length === 0) {
+          return false;
+        }
+        const stored = parseStoredRecipients(existingExact.RecipientsJSON);
+        if (stored.length !== reclassifiedEmailRecipients.length) {
+          return stored.length === 0;
+        }
+        return stored.some((prev, idx) => {
+          const next = reclassifiedEmailRecipients[idx];
+          return (
+            !next ||
+            prev.Address.trim().toLowerCase() !== next.Address.trim().toLowerCase() ||
+            Boolean(prev.IsExternal) !== Boolean(next.IsExternal)
+          );
+        });
+      })();
       const needsRecipientsBackfill =
-        data.SourceChannelKind === 'Teams' &&
-        data.Recipients.length > 0 &&
-        nextRecipientsJson !== (existingExact.RecipientsJSON ?? '');
+        needsEmailRecipientsReclassify ||
+        (data.SourceChannelKind === 'Teams' &&
+          data.Recipients.length > 0 &&
+          nextRecipientsJson !== (existingExact.RecipientsJSON ?? ''));
 
       const prevTeamsWatermarkMs = isTeamsChannel
         ? extractTeamsReadWatermarkMsFromMetadata(existingExact.MetadataJSON ?? null)
@@ -2606,11 +2714,21 @@ async function upsertSyncedMessage(
           }),
         );
       }
+      // M3: Avoid N+1 queries on every unchanged existing email message during incremental sync:
+      // only recompute thread-level IsExternalAudience when RecipientsJSON actually changed,
+      // and memoize by ThreadID within a sync batch so multi-message threads recompute once.
+      const emailThreadKey = existingExact.ThreadID ? existingExact.ThreadID.trim().toLowerCase() : '';
+      const shouldRecomputeEmailThreadExternal =
+        isEmailNonAuthoritative &&
+        needsEmailRecipientsReclassify &&
+        Boolean(emailThreadKey) &&
+        !syncBatchMemo?.ReclassifiedEmailThreadIds.has(emailThreadKey);
       const needsThreadCheck =
         data.AuthoritativeIsExternal !== undefined ||
         isTeamsChannel ||
         needsDirectionBackfill ||
         needsBodyPlainTextBackfill ||
+        shouldRecomputeEmailThreadExternal ||
         (needsAttachmentBackfill && existingBodyHasAttachmentTag);
       let existingThr: MJInboxThreadEntity | undefined;
       if (needsThreadCheck && existingExact.ThreadID) {
@@ -2639,6 +2757,42 @@ async function upsertSyncedMessage(
               existingThr.IsExternalAudience = data.AuthoritativeIsExternal;
               existingThr.ExternalParticipantsJSON = data.AuthoritativeIsExternal ? extJson : null;
               threadChanged = true;
+            }
+          } else if (shouldRecomputeEmailThreadExternal) {
+            syncBatchMemo?.ReclassifiedEmailThreadIds.add(emailThreadKey);
+            const thrMsgsRes = await rv.RunView<{
+              SenderAddress?: string | null;
+              SenderName?: string | null;
+              RecipientsJSON?: string | null;
+              Direction?: MJInboxMessageEntity['Direction'] | null;
+              IsDraft?: boolean | null;
+            }>(
+              {
+                EntityName: 'MJ: Inbox Messages',
+                Fields: ['SenderAddress', 'SenderName', 'RecipientsJSON', 'Direction', 'IsDraft'],
+                ExtraFilter: `ThreadID = '${EscapeSQLString(existingThr.ID)}'`,
+                BypassCache: true,
+                ResultType: 'simple',
+              },
+              lookupUser,
+            );
+            if (thrMsgsRes.Success && thrMsgsRes.Results.length > 0) {
+              const recomputed = ComputeEmailThreadExternalStatusFromMessages(
+                thrMsgsRes.Results,
+                ctx.InternalDomains ?? [],
+              );
+              const nextExtJson =
+                recomputed.IsExternalAudience && recomputed.ExternalParticipants.length > 0
+                  ? JSON.stringify(recomputed.ExternalParticipants)
+                  : null;
+              if (
+                existingThr.IsExternalAudience !== recomputed.IsExternalAudience ||
+                (existingThr.ExternalParticipantsJSON ?? null) !== nextExtJson
+              ) {
+                existingThr.IsExternalAudience = recomputed.IsExternalAudience;
+                existingThr.ExternalParticipantsJSON = nextExtJson;
+                threadChanged = true;
+              }
             }
           }
           if (
@@ -2760,14 +2914,12 @@ async function upsertSyncedMessage(
     const at = addr.lastIndexOf('@');
     return at >= 0 ? addr.slice(at + 1) : '';
   })();
-  const internalSet = new Set(
-    (ctx.InternalDomains ?? []).map((d) => d.trim().toLowerCase().replace(/^@/, '')).filter(Boolean),
-  );
+  const internalDomainsList = ctx.InternalDomains ?? [];
   const senderIsExternal =
     data.Direction === 'Inbound' &&
     Boolean(data.SenderAddress?.trim()) &&
     !IsUuidIdentifier(data.SenderAddress) &&
-    (internalSet.size === 0 || !senderDomain || !internalSet.has(senderDomain));
+    (!senderDomain || !IsDomainInInternalSet(senderDomain, internalDomainsList));
   const hasExternal =
     data.AuthoritativeIsExternal !== undefined
       ? data.AuthoritativeIsExternal
@@ -5608,7 +5760,9 @@ async function reconcileOutlookReadStateChanges(
         `&$filter=${encodeURIComponent(`lastModifiedDateTime ge ${sinceIso}`)}` +
         `&$orderby=${encodeURIComponent('lastModifiedDateTime desc')}` +
         `&$top=${OUTLOOK_READ_SYNC_DELTA_TOP}`;
+      const visitedDeltaUrls = new Set<string>();
       for (let page = 0; page < OUTLOOK_READ_SYNC_MAX_DELTA_PAGES && nextDeltaUrl; page++) {
+        visitedDeltaUrls.add(nextDeltaUrl);
         const deltaRes = await fetch(nextDeltaUrl, {
           method: 'GET',
           headers: {
@@ -5631,10 +5785,15 @@ async function reconcileOutlookReadStateChanges(
             updates.push({ ProviderMessageID: id, IsRead: item.isRead });
           }
         }
-        nextDeltaUrl =
-          typeof payload['@odata.nextLink'] === 'string' && payload['@odata.nextLink'].trim()
-            ? payload['@odata.nextLink'].trim()
-            : null;
+        const rawNext = typeof payload['@odata.nextLink'] === 'string' ? payload['@odata.nextLink'].trim() : '';
+        if (rawNext && rawNext.startsWith(`${GRAPH_V1_BASE_URL}/`) && !visitedDeltaUrls.has(rawNext)) {
+          nextDeltaUrl = rawNext;
+        } else {
+          if (rawNext && !rawNext.startsWith(`${GRAPH_V1_BASE_URL}/`)) {
+            LogError('Inbox Outlook read-state reconciliation rejected off-host @odata.nextLink.');
+          }
+          nextDeltaUrl = null;
+        }
       }
     }
 
@@ -5794,7 +5953,7 @@ async function resolveTeamsDelegatedToken(
     'Microsoft Graph',
     ctx.Principal.ContextUser,
     ctx.Provider,
-    { ConnectedAccountID: ctx.Account.UserConnectedAccountID },
+    { ConnectedAccountID: ctx.Account.UserConnectedAccountID, SkipMailboxScopeCheck: true },
   );
   if (!token || !UUIDsEqual(token.ConnectedAccountID, ctx.Account.UserConnectedAccountID)) {
     throw new InboxChannelError(
@@ -11667,6 +11826,7 @@ export async function PersistNormalizedSyncItems(
   let hasFailedWithoutTimestamp = false;
   const errorMessages: string[] = [];
   let errorHealthStatus: MJInboxAccountEntity['HealthStatus'] | undefined;
+  const syncBatchMemo = { ReclassifiedEmailThreadIds: new Set<string>() };
 
   for (const item of items) {
     if (item.AlreadyPersisted) {
@@ -11677,29 +11837,33 @@ export async function PersistNormalizedSyncItems(
     }
 
     try {
-      const outcome = await upsertSyncedMessage(ctx, {
-        ProviderThreadID: item.ProviderThreadID,
-        ProviderMessageID: item.ProviderMessageID,
-        InternetMessageID: item.InternetMessageID,
-        SourceChannelKind: item.SourceChannelKind,
-        Direction: item.Direction,
-        AuthoredBy: item.AuthoredBy,
-        SenderName: item.SenderName,
-        SenderAddress: item.SenderAddress,
-        Recipients: item.Recipients,
-        Subject: item.Subject,
-        BodyPlainText: item.BodyPlainText,
-        BodyHTML: item.BodyHTML,
-        Attachments: item.Attachments,
-        SentAt: item.SentAt,
-        ReceivedAt: item.ReceivedAt,
-        IsRead: item.IsRead,
-        HasExplicitReadState: item.HasExplicitReadState,
-        IsArchived: item.IsArchived,
-        OutboundVerified: item.OutboundVerified,
-        ExtraMetadata: item.ExtraMetadata,
-        SkipDedupeCheck: item.SkipDedupeCheck,
-      });
+      const outcome = await upsertSyncedMessage(
+        ctx,
+        {
+          ProviderThreadID: item.ProviderThreadID,
+          ProviderMessageID: item.ProviderMessageID,
+          InternetMessageID: item.InternetMessageID,
+          SourceChannelKind: item.SourceChannelKind,
+          Direction: item.Direction,
+          AuthoredBy: item.AuthoredBy,
+          SenderName: item.SenderName,
+          SenderAddress: item.SenderAddress,
+          Recipients: item.Recipients,
+          Subject: item.Subject,
+          BodyPlainText: item.BodyPlainText,
+          BodyHTML: item.BodyHTML,
+          Attachments: item.Attachments,
+          SentAt: item.SentAt,
+          ReceivedAt: item.ReceivedAt,
+          IsRead: item.IsRead,
+          HasExplicitReadState: item.HasExplicitReadState,
+          IsArchived: item.IsArchived,
+          OutboundVerified: item.OutboundVerified,
+          ExtraMetadata: item.ExtraMetadata,
+          SkipDedupeCheck: item.SkipDedupeCheck,
+        },
+        syncBatchMemo,
+      );
       if (outcome.CreatedThread) syncedThreads++;
       if (outcome.CreatedMessage) {
         syncedMessages++;
