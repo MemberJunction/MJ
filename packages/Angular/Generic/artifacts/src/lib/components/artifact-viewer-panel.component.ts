@@ -165,6 +165,9 @@ export class ArtifactViewerPanelComponent extends BaseAngularComponent implement
 
   @Input() set artifactId(value: string) {
     const changed = this._artifactId !== value;
+    if (this.initialized && changed) {
+      this.flushActivePluginPendingCommit();
+    }
     this._artifactId = value;
     if (this.initialized && changed) {
       this.pendingArtifactReload = true;
@@ -988,10 +991,15 @@ export class ArtifactViewerPanelComponent extends BaseAngularComponent implement
   }
 
   ngOnDestroy() {
+    this.flushActivePluginPendingCommit();
     this.artifactLoadToken++;
     this.versionSelectionToken++;
     this.destroy$.next();
     this.destroy$.complete();
+  }
+
+  private flushActivePluginPendingCommit(): void {
+    this.PluginViewer?.FlushActivePluginPendingCommit?.();
   }
 
   private isCurrentArtifactLoad(artifactId: string, loadToken: number): boolean {
@@ -1757,30 +1765,49 @@ export class ArtifactViewerPanelComponent extends BaseAngularComponent implement
   }
 
   private isCommittingPluginContent = false;
-  private queuedPluginCommitContent: string | null = null;
+  private pendingPluginCommits: Array<{
+    Content: string;
+    Artifact: MJArtifactEntity;
+    User: UserInfo;
+    ArtifactVersion: MJArtifactVersionEntity | null;
+    AllVersions: MJArtifactVersionEntity[];
+    Scope: ConversationScope | null;
+  }> = [];
 
   /**
    * Synchronizes the panel's version list or persists a new `MJArtifactVersionEntity` when an
-   * inline-editable viewer plugin emits `ContentCommitted`. Serializes overlapping calls so
-   * concurrent gestures can never compute the same `MAX(VersionNumber) + 1` (F-2).
+   * inline-editable viewer plugin emits `ContentCommitted`. Captures the outgoing artifact
+   * context synchronously so rapid switches/unmounts commit against the outgoing artifact, and
+   * serializes overlapping calls so concurrent gestures never collide on `MAX(VersionNumber) + 1` (F-2, F-4).
    */
   public async OnPluginContentCommitted(serializedContent: string): Promise<void> {
     if (!this.Artifact || !this.CurrentUser || !this.canEdit || this.IsHistoricalVersion) {
       return;
     }
+    const commitSnapshot = {
+      Content: serializedContent,
+      Artifact: this.Artifact,
+      User: this.CurrentUser,
+      ArtifactVersion: this.artifactVersion,
+      AllVersions: [...this.AllVersions],
+      Scope: this.activeScope,
+    };
     if (this.isCommittingPluginContent) {
-      this.queuedPluginCommitContent = serializedContent;
+      const existingIdx = this.pendingPluginCommits.findIndex((item) =>
+        UUIDsEqual(item.Artifact.ID, commitSnapshot.Artifact.ID),
+      );
+      if (existingIdx >= 0) {
+        this.pendingPluginCommits[existingIdx] = commitSnapshot;
+      } else {
+        this.pendingPluginCommits.push(commitSnapshot);
+      }
       return;
     }
     this.isCommittingPluginContent = true;
     try {
-      await this.commitSinglePluginContent(serializedContent);
-      while (this.queuedPluginCommitContent != null) {
-        const next = this.queuedPluginCommitContent;
-        this.queuedPluginCommitContent = null;
-        if (!this.Artifact || !this.CurrentUser || !this.canEdit || this.IsHistoricalVersion) {
-          break;
-        }
+      await this.commitSinglePluginContent(commitSnapshot);
+      while (this.pendingPluginCommits.length > 0) {
+        const next = this.pendingPluginCommits.shift()!;
         await this.commitSinglePluginContent(next);
       }
     } finally {
@@ -1788,29 +1815,39 @@ export class ArtifactViewerPanelComponent extends BaseAngularComponent implement
     }
   }
 
-  private async commitSinglePluginContent(serializedContent: string): Promise<void> {
-    if (!this.Artifact || !this.CurrentUser || !this.canEdit || this.IsHistoricalVersion) {
-      return;
-    }
+  private async commitSinglePluginContent(commit: {
+    Content: string;
+    Artifact: MJArtifactEntity;
+    User: UserInfo;
+    ArtifactVersion: MJArtifactVersionEntity | null;
+    AllVersions: MJArtifactVersionEntity[];
+    Scope: ConversationScope | null;
+  }): Promise<void> {
+    const serializedContent = commit.Content;
+    const targetArtifact = commit.Artifact;
+    const targetUser = commit.User;
+    const isStillActiveArtifact = (): boolean =>
+      Boolean(this.Artifact && UUIDsEqual(this.Artifact.ID, targetArtifact.ID));
     try {
       const rv = RunView.FromMetadataProvider(this.ProviderToUse);
-      const currentMaxVersion = this.AllVersions.reduce((max, v) => Math.max(max, v.VersionNumber || 0), 0);
-      const scope = this.activeScope;
+      const activeVersions = isStillActiveArtifact() ? this.AllVersions : commit.AllVersions;
+      const currentMaxVersion = activeVersions.reduce((max, v) => Math.max(max, v.VersionNumber || 0), 0);
+      const scope = commit.Scope;
 
       // Check whether the plugin itself already saved the new version row in the database, plus
       // the unscoped MAX(VersionNumber) so nextVersionNum never collides with another branch's version.
       const [{ allVersions, visibleVersions }, unscopedMaxCheck] = await Promise.all([
-        this.loadScopedVersionSnapshot(this.Artifact.ID, scope),
+        this.loadScopedVersionSnapshot(targetArtifact.ID, scope),
         rv.RunView<{ ID: string; VersionNumber: number }>(
           {
             EntityName: 'MJ: Artifact Versions',
-            ExtraFilter: `ArtifactID='${EscapeSQLString(this.Artifact.ID)}'`,
+            ExtraFilter: `ArtifactID='${EscapeSQLString(targetArtifact.ID)}'`,
             OrderBy: 'VersionNumber DESC',
             Fields: ['ID', 'VersionNumber'],
             MaxRows: 1,
             ResultType: 'simple',
           },
-          this.CurrentUser,
+          targetUser,
         ),
       ]);
 
@@ -1824,9 +1861,6 @@ export class ArtifactViewerPanelComponent extends BaseAngularComponent implement
       if (visibleVersions.length > 0) {
         const newestInDb = visibleVersions[0];
         if ((newestInDb.VersionNumber || 0) > currentMaxVersion) {
-          this.AllVersions = visibleVersions;
-          this.artifactVersionIds = versionIdsOf(allVersions);
-          this.applyVersionScope(this.activeScope);
           const fullNewest = newestInDb.ID ? await this.loadVersionContent(newestInDb.ID) : null;
           const activeVer = fullNewest ?? newestInDb;
           if (!activeVer.Content && serializedContent) {
@@ -1835,39 +1869,45 @@ export class ArtifactViewerPanelComponent extends BaseAngularComponent implement
           if (activeVer.ID) {
             this.fullVersionCache.set(String(activeVer.ID).toLowerCase(), activeVer);
           }
-          this.artifactVersion = activeVer;
-          this.SelectedVersionNumber = activeVer.VersionNumber || dbMaxVersion;
-          this.JsonContent = this.formatJSON(serializedContent);
-          await this.loadVersionAttributes();
+          if (isStillActiveArtifact()) {
+            this.AllVersions = visibleVersions;
+            this.artifactVersionIds = versionIdsOf(allVersions);
+            this.applyVersionScope(this.activeScope);
+            this.artifactVersion = activeVer;
+            this.SelectedVersionNumber = activeVer.VersionNumber || dbMaxVersion;
+            this.JsonContent = this.formatJSON(activeVer.Content || serializedContent);
+            await this.loadVersionAttributes();
+            this.cdr.detectChanges();
+          }
           this.emitVersionSavedEvent(
             activeVer.ID,
             activeVer.VersionNumber || dbMaxVersion,
-            serializedContent,
+            activeVer.Content || serializedContent,
             activeVer.Configuration,
+            targetArtifact,
           );
-          this.cdr.detectChanges();
           return;
         }
       }
 
       const md = this.ProviderToUse;
       const nextVersionNum = dbMaxVersion + 1;
-      const newVer = await md.GetEntityObject<MJArtifactVersionEntity>('MJ: Artifact Versions', this.CurrentUser);
+      const newVer = await md.GetEntityObject<MJArtifactVersionEntity>('MJ: Artifact Versions', targetUser);
       newVer.NewRecord();
-      newVer.ArtifactID = this.Artifact.ID;
-      newVer.UserID = this.CurrentUser.ID;
+      newVer.ArtifactID = targetArtifact.ID;
+      newVer.UserID = targetUser.ID;
       newVer.VersionNumber = nextVersionNum;
-      newVer.Name = this.artifactVersion?.Name || this.Artifact.Name;
+      newVer.Name = commit.ArtifactVersion?.Name || targetArtifact.Name;
       newVer.Content = serializedContent;
-      const { TypeEntity, AllTypes, Policy } = this.resolveCurrentThumbnailPolicy();
+      const { TypeEntity, AllTypes, Policy } = this.resolveCurrentThumbnailPolicy(targetArtifact);
       const capturedThumb =
-        Policy.Enabled && Policy.Mode === 'Rendered'
+        Policy.Enabled && Policy.Mode === 'Rendered' && isStillActiveArtifact()
           ? await (this.PluginViewer?.PluginInstance?.CaptureRenderedThumbnail({
               maskLiveDataBlocks: Policy.MaskLiveDataBlocks,
             }) ?? Promise.resolve(null))
           : null;
       const mergedConfig = BuildArtifactVersionConfigurationWithPreview(
-        this.artifactVersion?.Configuration,
+        commit.ArtifactVersion?.Configuration,
         serializedContent,
         TypeEntity?.DriverClass ?? null,
         newVer.Name,
@@ -1886,18 +1926,21 @@ export class ArtifactViewerPanelComponent extends BaseAngularComponent implement
         if (newVer.ID) {
           this.fullVersionCache.set(String(newVer.ID).toLowerCase(), newVer);
         }
-        this.artifactVersion = newVer;
-        this.SelectedVersionNumber = nextVersionNum;
-        this.AllVersions = [newVer, ...this.AllVersions];
-        this.artifactVersionIds.unshift(newVer.ID);
-        this.JsonContent = this.formatJSON(serializedContent);
+        if (isStillActiveArtifact()) {
+          this.artifactVersion = newVer;
+          this.SelectedVersionNumber = nextVersionNum;
+          this.AllVersions = [newVer, ...this.AllVersions];
+          this.artifactVersionIds.unshift(newVer.ID);
+          this.JsonContent = this.formatJSON(serializedContent);
+          this.cdr.detectChanges();
+        }
         this.emitVersionSavedEvent(
           newVer.ID,
           nextVersionNum,
           serializedContent,
           newVer.Configuration,
+          targetArtifact,
         );
-        this.cdr.detectChanges();
       } else {
         LogError(newVer.LatestResult?.Message || 'Failed to save new artifact version.');
         this.notificationService.CreateSimpleNotification(
@@ -1911,7 +1954,7 @@ export class ArtifactViewerPanelComponent extends BaseAngularComponent implement
     }
   }
 
-  private resolveCurrentThumbnailPolicy(): {
+  private resolveCurrentThumbnailPolicy(targetArtifact: MJArtifactEntity | null = this.Artifact): {
     TypeEntity: MJArtifactTypeEntity | null;
     AllTypes: ReadonlyArray<MJArtifactTypeEntity>;
     Policy: ArtifactTypeThumbnailPolicy;
@@ -1924,13 +1967,13 @@ export class ArtifactViewerPanelComponent extends BaseAngularComponent implement
       : ArtifactMetadataEngine.Instance;
     const allTypes = mdEngine.ArtifactTypes ?? [];
     const typeEntity =
-      (this.Artifact?.TypeID
-        ? allTypes.find((t) => UUIDsEqual(t.ID, this.Artifact?.TypeID))
+      (targetArtifact?.TypeID
+        ? allTypes.find((t) => UUIDsEqual(t.ID, targetArtifact?.TypeID))
         : undefined) ??
-      (this.Artifact?.Type ? mdEngine.FindArtifactType(this.Artifact.Type) : undefined) ??
+      (targetArtifact?.Type ? mdEngine.FindArtifactType(targetArtifact.Type) : undefined) ??
       null;
     const policy = ResolveArtifactTypeThumbnailPolicy(
-      typeEntity ?? this.Artifact?.Type ?? null,
+      typeEntity ?? targetArtifact?.Type ?? null,
       allTypes,
       typeEntity?.DriverClass ?? null,
     );
@@ -1942,15 +1985,16 @@ export class ArtifactViewerPanelComponent extends BaseAngularComponent implement
     versionNumber: number,
     serializedContent: string | null | undefined,
     rawConfig?: string | null,
+    targetArtifact: MJArtifactEntity | null = this.Artifact,
   ): void {
-    if (!this.Artifact?.ID) {
+    if (!targetArtifact?.ID) {
       return;
     }
-    const { TypeEntity, Policy } = this.resolveCurrentThumbnailPolicy();
+    const { TypeEntity, Policy } = this.resolveCurrentThumbnailPolicy(targetArtifact);
     if (!Policy.Enabled || Policy.Mode !== 'Rendered') {
       const sanitizedConfig = MergeArtifactVersionPreviewConfig(rawConfig, null, null, true);
       this.VersionSaved.emit({
-        ArtifactID: this.Artifact.ID,
+        ArtifactID: targetArtifact.ID,
         VersionID: versionId,
         VersionNumber: versionNumber,
         Configuration: sanitizedConfig,
@@ -1965,7 +2009,7 @@ export class ArtifactViewerPanelComponent extends BaseAngularComponent implement
     const parsedConfig = ParseArtifactVersionConfiguration(rawConfig);
     const previewSnapshot =
       parsedConfig?.previewSnapshot ??
-      BuildArtifactPreviewSnapshot(serializedContent, driverClass, this.Artifact.Name);
+      BuildArtifactPreviewSnapshot(serializedContent, driverClass, targetArtifact.Name);
     const thumbnailDataUrl =
       parsedConfig?.thumbnailDataUrl ?? BuildSvgThumbnailDataUrl(previewSnapshot);
     const mergedConfig =
@@ -1973,7 +2017,7 @@ export class ArtifactViewerPanelComponent extends BaseAngularComponent implement
         ? rawConfig
         : MergeArtifactVersionPreviewConfig(rawConfig, previewSnapshot, thumbnailDataUrl);
     this.VersionSaved.emit({
-      ArtifactID: this.Artifact.ID,
+      ArtifactID: targetArtifact.ID,
       VersionID: versionId,
       VersionNumber: versionNumber,
       Configuration: mergedConfig,
@@ -2201,6 +2245,7 @@ export class ArtifactViewerPanelComponent extends BaseAngularComponent implement
   }
 
   async SelectVersion(version: MJArtifactVersionEntity): Promise<void> {
+    this.flushActivePluginPendingCommit();
     const selection = ++this.versionSelectionToken;
     this.ShowVersionDropdown = false;
     this.IsCompareMode = false;

@@ -19,7 +19,7 @@ import { Subscription } from 'rxjs';
 import { BaseAngularComponent } from '@memberjunction/ng-base-types';
 import type { PdfOrientation } from '@memberjunction/ng-react';
 import { LogError, CompositeKey } from '@memberjunction/core';
-import { MJGlobal, UUIDSet } from '@memberjunction/global';
+import { MJGlobal, UUIDSet, UUIDsEqual } from '@memberjunction/global';
 import {
   ArtifactExportOption,
   ArtifactNavigationAnchor,
@@ -170,6 +170,12 @@ export class ArtifactTypePluginViewerComponent extends BaseAngularComponent impl
   @Input() IsHistoricalVersion = false;
 
   @Input() set artifactVersion(value: MJArtifactVersionEntity) {
+    const prevArtifactId = (this._artifactVersion?.ArtifactID ?? this.loadedArtifactID ?? '').trim();
+    const nextArtifactId = (value?.ArtifactID ?? '').trim();
+    const isArtifactSwitch = Boolean(prevArtifactId && nextArtifactId && !UUIDsEqual(prevArtifactId, nextArtifactId));
+    if (isArtifactSwitch) {
+      this.FlushActivePluginPendingCommit();
+    }
     const changed = this._artifactVersion !== value;
     this._artifactVersion = value;
     if (this.initialized && changed) {
@@ -1022,17 +1028,30 @@ export class ArtifactTypePluginViewerComponent extends BaseAngularComponent impl
   }
 
   /**
-   * Destroy the current viewer component and unsubscribe all dynamic plugin EventEmitter listeners.
+   * Flushes any debounced local-only edits on the active plugin instance while subscriptions are still active.
+   */
+  public FlushActivePluginPendingCommit(): void {
+    const instance = this.componentRef?.instance as
+      | (BaseArtifactViewerPluginComponent & { FlushPendingLocalCommit?: () => void })
+      | undefined;
+    if (instance && typeof instance.FlushPendingLocalCommit === 'function') {
+      instance.FlushPendingLocalCommit();
+    }
+  }
+
+  /**
+   * Destroy the current viewer component while plugin EventEmitter subscriptions remain active so
+   * `ngOnDestroy` flush emissions propagate to the host before tearing down listeners (F-4).
    */
   private destroyCurrentViewer(): void {
-    for (const sub of this.pluginSubscriptions) {
-      sub.unsubscribe();
-    }
-    this.pluginSubscriptions = [];
     if (this.componentRef) {
       this.componentRef.destroy();
       this.componentRef = null;
     }
+    for (const sub of this.pluginSubscriptions) {
+      sub.unsubscribe();
+    }
+    this.pluginSubscriptions = [];
     this.loadedDriverClass = null;
     this.loadedArtifactID = null;
     this.loadedVersionID = null;

@@ -69,6 +69,7 @@ import {
   type CollaboratorAgentLocation as CoreCollaboratorAgentLocation,
   type CollaboratorPresence as CoreCollaboratorPresence,
   type CommentAgentMode as CoreCommentAgentMode,
+  type DiagramCrdtOperation,
   type DocumentAnchoredThread as CoreDocumentAnchoredThread,
   type DocumentDiffLine as CoreDocumentDiffLine,
   type DocumentDiffResult as CoreDocumentDiffResult,
@@ -143,6 +144,37 @@ const MINT_COLLABORATION_TICKET_MUTATION = `
       CapabilitiesJson
       ErrorCode
       ErrorMessage
+    }
+  }
+`;
+
+export const PROPOSE_ARTIFACT_SUGGESTION_MUTATION = `
+  mutation ProposeArtifactSuggestion(
+    $artifactId: String!
+    $proposedReplacement: String!
+    $suggestionId: String
+    $anchorJson: String
+    $originalSlice: String
+    $rationale: String
+    $expectedRevisionHash: String
+    $operationsJson: String
+  ) {
+    ProposeArtifactSuggestion(
+      artifactId: $artifactId
+      proposedReplacement: $proposedReplacement
+      suggestionId: $suggestionId
+      anchorJson: $anchorJson
+      originalSlice: $originalSlice
+      rationale: $rationale
+      expectedRevisionHash: $expectedRevisionHash
+      operationsJson: $operationsJson
+    ) {
+      Success
+      SuggestionID
+      ErrorCode
+      ErrorMessage
+      VersionID
+      VersionNumber
     }
   }
 `;
@@ -769,6 +801,39 @@ export interface ServerRestoreArtifactVersionPayload {
   VersionNumber?: number | null;
 }
 
+export interface ServerProposeArtifactSuggestionPayload {
+  Success: boolean;
+  SuggestionID?: string | null;
+  ErrorCode?: string | null;
+  ErrorMessage?: string | null;
+  VersionID?: string | null;
+  VersionNumber?: number | null;
+}
+
+export interface ProposeArtifactSuggestionRequest {
+  SuggestionID?: string;
+  Anchor?: Record<string, unknown>;
+  OriginalSlice?: string;
+  ProposedReplacement: string;
+  Rationale?: string;
+  ExpectedRevisionHash?: string;
+  Operations?: readonly DiagramCrdtOperation[];
+}
+
+export interface ProposeArtifactSuggestionOptions {
+  ProviderOverride?: IMetadataProvider | null;
+}
+
+export interface ProposeArtifactSuggestionResult {
+  HandledByServer: boolean;
+  Success: boolean;
+  SuggestionID?: string;
+  ErrorCode?: string;
+  ErrorMessage?: string;
+  VersionID?: string;
+  VersionNumber?: number;
+}
+
 export interface ServerReviewArtifactSuggestionPayload {
   Success: boolean;
   Status?: string | null;
@@ -894,6 +959,7 @@ export interface CollaborationGraphQLResponseMap {
   ExecuteAnchoredCommentAgentMention?: ServerAnchoredCommentAgentMentionPayload | null;
   InvokeAgentInCommentThread?: ServerInvokeAgentInCommentThreadPayload | null;
   RestoreArtifactVersion?: ServerRestoreArtifactVersionPayload | null;
+  ProposeArtifactSuggestion?: ServerProposeArtifactSuggestionPayload | null;
   ReviewArtifactSuggestion?: ServerReviewArtifactSuggestionPayload | null;
   RefreshLivingArtifact?: ServerRefreshLivingArtifactPayload | null;
   GetArtifactLivingReportSchedule?: ServerLivingReportScheduleResultPayload | null;
@@ -3740,6 +3806,73 @@ export class DocumentCollaborationService implements OnDestroy {
         HandledByServer: true,
         Success: false,
         ErrorMessage: err instanceof Error ? err.message : 'Failed to commit artifact edit on server.',
+      };
+    }
+  }
+
+  /**
+   * Proposes a pending Diagram, Workflow, or document suggestion via the server
+   * `ProposeArtifactSuggestion` GraphQL mutation (`§2.6`, F-1), delegating to
+   * `ArtifactCollaborationServer.ApplyServerSuggestionProposal` without mutating
+   * immutable saved versions from the browser.
+   */
+  public async ProposeArtifactSuggestion(
+    artifactId: string,
+    proposal: ProposeArtifactSuggestionRequest,
+    options?: ProposeArtifactSuggestionOptions,
+  ): Promise<ProposeArtifactSuggestionResult> {
+    const provider = resolveDefaultMetadataProvider(options?.ProviderOverride);
+    if (!isGraphQLCollaborationProvider(provider)) {
+      return {
+        HandledByServer: false,
+        Success: false,
+        ErrorMessage: 'GraphQL provider is required to propose artifact suggestions.',
+      };
+    }
+    try {
+      const anchorJson =
+        proposal.Anchor && Object.keys(proposal.Anchor).length > 0
+          ? JSON.stringify(proposal.Anchor)
+          : null;
+      const operationsJson =
+        proposal.Operations && proposal.Operations.length > 0
+          ? JSON.stringify(proposal.Operations)
+          : null;
+      const gqlRes = await provider.ExecuteGQL(PROPOSE_ARTIFACT_SUGGESTION_MUTATION, {
+        artifactId,
+        proposedReplacement: proposal.ProposedReplacement,
+        suggestionId: proposal.SuggestionID ?? null,
+        anchorJson,
+        originalSlice: proposal.OriginalSlice ?? null,
+        rationale: proposal.Rationale ?? null,
+        expectedRevisionHash: proposal.ExpectedRevisionHash ?? null,
+        operationsJson,
+      });
+      const payload = gqlRes?.ProposeArtifactSuggestion;
+      if (!payload) {
+        const gqlErrorMsg = extractGraphQLErrorMessage(gqlRes);
+        return {
+          HandledByServer: true,
+          Success: false,
+          ErrorMessage: gqlErrorMsg || 'Server did not return ProposeArtifactSuggestion response.',
+        };
+      }
+      return {
+        HandledByServer: true,
+        Success: Boolean(payload.Success),
+        SuggestionID: payload.SuggestionID ?? undefined,
+        ErrorCode: payload.ErrorCode ?? undefined,
+        ErrorMessage: payload.ErrorMessage ?? undefined,
+        VersionID: payload.VersionID ?? undefined,
+        VersionNumber: typeof payload.VersionNumber === 'number' ? payload.VersionNumber : undefined,
+      };
+    } catch (err) {
+      LogError(err);
+      return {
+        HandledByServer: true,
+        Success: false,
+        ErrorMessage:
+          err instanceof Error ? err.message : 'Failed to propose artifact suggestion on server.',
       };
     }
   }

@@ -27,7 +27,11 @@ import {
 import { DiagramImportComponent } from '../diagram/diagram-import.component';
 import { DiagramStudioComponent } from '@memberjunction/ng-diagram-studio/component';
 import { DiagramCardService } from '../../services/diagram-card.service';
-import { DocumentCollaborationService } from '../../services/document-collaboration.service';
+import {
+    DocumentCollaborationService,
+    PROPOSE_ARTIFACT_SUGGESTION_MUTATION,
+    REVIEW_ARTIFACT_SUGGESTION_MUTATION,
+} from '../../services/document-collaboration.service';
 import { DiagramArtifactViewerComponent } from './diagram-artifact-viewer.component';
 
 function createIcfDiagram(): DiagramDocument {
@@ -460,7 +464,7 @@ describe('DiagramArtifactViewerComponent & fallback precedence (PR1-S37 / §2.2,
         }
     });
 
-    it('routes Suggest-mode proposals through server ProposeArtifactSuggestion (never mutating immutable saved versions) and accepts via server review transaction (F-1, F-4)', async () => {
+    it('routes Suggest-mode proposals through REAL DocumentCollaborationService.ProposeArtifactSuggestion (only ExecuteGQL stubbed) and accepts via ReviewArtifactSuggestion (F-1, F-4)', async () => {
         const user = { ID: 'user-reviewer', Name: 'ICF Reviewer' } as UserInfo;
         const versionSaveSpy = vi.fn(async function (this: { IsSaved: boolean; LatestResult?: { CompleteMessage: string } }) {
             if (this.IsSaved) {
@@ -469,9 +473,68 @@ describe('DiagramArtifactViewerComponent & fallback precedence (PR1-S37 / §2.2,
             }
             return true;
         });
+
+        const initialDoc = createIcfDiagram();
+        const serverStore = new Map<string, StoredDiagramSuggestionRecord>();
+        const gqlCalls: Array<{ query: string; variables?: Record<string, unknown> }> = [];
+        const executeGqlSpy = vi.fn(async (query: string, variables?: Record<string, unknown>) => {
+            gqlCalls.push({ query, variables });
+            if (query === PROPOSE_ARTIFACT_SUGGESTION_MUTATION) {
+                const sid = String(variables?.['suggestionId'] || 'srv-sug-1');
+                const stored: StoredDiagramSuggestionRecord = {
+                    SuggestionID: sid,
+                    Domain: 'diagram',
+                    ArtifactID: String(variables?.['artifactId'] || ''),
+                    Anchor: variables?.['anchorJson']
+                        ? (JSON.parse(String(variables['anchorJson'])) as Record<string, unknown>)
+                        : {},
+                    OriginalSlice: String(variables?.['originalSlice'] || ''),
+                    ProposedReplacement: String(variables?.['proposedReplacement'] || ''),
+                    Rationale: String(variables?.['rationale'] || ''),
+                    ExpectedRevisionHash:
+                        typeof variables?.['expectedRevisionHash'] === 'string'
+                            ? variables['expectedRevisionHash']
+                            : undefined,
+                    AuthorName: user.Name,
+                    Status: 'Pending',
+                };
+                serverStore.set(sid, stored);
+                return {
+                    ProposeArtifactSuggestion: {
+                        Success: true,
+                        SuggestionID: sid,
+                        VersionID: 'ver-sug-1',
+                        VersionNumber: 1,
+                    },
+                };
+            }
+            if (query === REVIEW_ARTIFACT_SUGGESTION_MUTATION) {
+                const sid = String(variables?.['suggestionId'] || '');
+                const decision = String(variables?.['decision'] || 'reject') as 'accept' | 'reject';
+                const existing = serverStore.get(sid);
+                if (!existing) {
+                    return { ReviewArtifactSuggestion: { Success: false, ErrorMessage: 'Suggestion not found' } };
+                }
+                const status = decision === 'accept' ? 'Accepted' : 'Rejected';
+                serverStore.set(sid, { ...existing, Status: status });
+                return {
+                    ReviewArtifactSuggestion: {
+                        Success: true,
+                        Status: status,
+                        VersionSaved: true,
+                        VersionID: 'ver-sug-2',
+                        VersionNumber: 2,
+                    },
+                };
+            }
+            return {};
+        });
+
+        // Provider with ONLY ExecuteGQL stubbed; real DocumentCollaborationService executes end-to-end!
         const provider = {
             CurrentUser: user,
             EntityByName: () => undefined,
+            ExecuteGQL: executeGqlSpy,
             GetEntityObject: vi.fn(async () => ({
                 IsSaved: true,
                 Configuration: null as string | null,
@@ -480,98 +543,14 @@ describe('DiagramArtifactViewerComponent & fallback precedence (PR1-S37 / §2.2,
             })),
         } as unknown as IMetadataProvider;
 
-        const commitSpy = vi.fn(() => true);
-        const ydoc = new Y.Doc();
-        const initialDoc = createIcfDiagram();
-        PopulateDiagramCrdt(ydoc, initialDoc);
-        const sharedSuggestionsMap = ydoc.getMap<string>('suggestions');
-        const suggestionsChanged$ = new Subject<void>();
-
-        // Simulated server-authoritative ApplyServerSuggestionProposal + ApplyServerReviewTransaction pair
-        const serverStore = new Map<string, StoredDiagramSuggestionRecord>();
-        const proposeSpy = vi.fn(
-            async (
-                artifactId: string,
-                proposal: {
-                    SuggestionID?: string;
-                    Anchor: Record<string, unknown>;
-                    OriginalSlice: string;
-                    ProposedReplacement: string;
-                    Rationale: string;
-                    ExpectedRevisionHash?: string;
-                },
-            ) => {
-                const sid = proposal.SuggestionID || 'srv-sug-1';
-                const stored: StoredDiagramSuggestionRecord = {
-                    SuggestionID: sid,
-                    Domain: 'diagram',
-                    ArtifactID: artifactId,
-                    Anchor: proposal.Anchor,
-                    OriginalSlice: proposal.OriginalSlice,
-                    ProposedReplacement: proposal.ProposedReplacement,
-                    Rationale: proposal.Rationale,
-                    ExpectedRevisionHash: proposal.ExpectedRevisionHash,
-                    AuthorName: user.Name,
-                    Status: 'Pending',
-                };
-                serverStore.set(sid, stored);
-                sharedSuggestionsMap.set(sid, JSON.stringify(stored));
-                suggestionsChanged$.next();
-                return { HandledByServer: true, Success: true, SuggestionID: sid };
-            },
-        );
-        const reviewSpy = vi.fn(async (_artifactId: string, suggestionId: string, decision: 'accept' | 'reject', opts?: { ProposedContent?: string }) => {
-            const existing = serverStore.get(suggestionId);
-            if (!existing) return { HandledByServer: true, Success: false, ErrorMessage: 'Suggestion not found' };
-            const status = decision === 'accept' ? ('Accepted' as const) : ('Rejected' as const);
-            const updated = { ...existing, Status: status };
-            serverStore.set(suggestionId, updated);
-            sharedSuggestionsMap.set(suggestionId, JSON.stringify(updated));
-            if (decision === 'accept' && opts?.ProposedContent) {
-                PopulateDiagramCrdt(ydoc, JSON.parse(opts.ProposedContent) as DiagramDocument);
-            }
-            return { HandledByServer: true, Success: true, Status: status, VersionSaved: true, VersionNumber: 2 };
-        });
-
-        const mockSession = {
-            ArtifactID: 'art-sug-1',
-            YDoc: ydoc,
-            Awareness: { getLocalState: () => ({}), setLocalStateField: vi.fn() },
-            CanMutateDocument: true,
-            HasCompletedInitialSync: true,
-            CanUndo: false,
-            CanRedo: false,
-            IsDestroyed: false,
-            Transport: 'websocket' as const,
-            RoomKind: 'diagram' as const,
-            ContentChanged$: new Subject<string>(),
-            CollaboratorsChanged$: new Subject<CollaboratorPresence[]>(),
-            CanUndo$: new Subject<boolean>(),
-            CanRedo$: new Subject<boolean>(),
-            SuggestionsChanged$: suggestionsChanged$,
-            CommentsInvalidated$: new Subject<unknown>(),
-            GetSharedSuggestionsRaw: () => new Map(Array.from(sharedSuggestionsMap.entries())),
-            SetCanEdit: vi.fn(),
-            StopUndoCapture: vi.fn(),
-            Undo: () => false,
-            Redo: () => false,
-            CommitDiagramDocument: commitSpy,
-            Destroy: vi.fn(),
-        };
+        const realCollabService = new DocumentCollaborationService();
+        // Force local-only session creation (no real WebSocket connection in jsdom) while exercising real Propose/Review GraphQL methods
+        vi.spyOn(realCollabService, 'HasCollaborationBackend').mockReturnValue(false);
 
         TestBed.configureTestingModule({
             declarations: [DiagramArtifactViewerComponent],
             imports: [DiagramStudioComponent, DiagramReviewComponent, DiagramImportComponent],
-            providers: [
-                {
-                    provide: DocumentCollaborationService,
-                    useValue: {
-                        CreateSession: () => mockSession,
-                        ProposeArtifactSuggestion: proposeSpy,
-                        ReviewArtifactSuggestion: reviewSpy,
-                    },
-                },
-            ],
+            providers: [{ provide: DocumentCollaborationService, useValue: realCollabService }],
         });
 
         const fixture = TestBed.createComponent(DiagramArtifactViewerComponent);
@@ -582,7 +561,7 @@ describe('DiagramArtifactViewerComponent & fallback precedence (PR1-S37 / §2.2,
             ID: 'ver-sug-1',
             ArtifactID: 'art-sug-1',
             VersionNumber: 1,
-            Name: 'Suggest Mode Test',
+            Name: 'Suggest Mode Real Service Test',
             Content: ExportDiagramToJson(initialDoc, false),
         } as MJArtifactVersionEntity;
         fixture.detectChanges();
@@ -608,31 +587,31 @@ describe('DiagramArtifactViewerComponent & fallback precedence (PR1-S37 / §2.2,
 
         // Immutability check: saved version entity Save() MUST NEVER be called by the client
         expect(versionSaveSpy).not.toHaveBeenCalled();
-        expect(proposeSpy).toHaveBeenCalledTimes(1);
-        // Document, revision, CRDT, and ContentCommitted MUST NOT change in suggest mode
+        expect(gqlCalls.filter((c) => c.query === PROPOSE_ARTIFACT_SUGGESTION_MUTATION)).toHaveLength(1);
+        expect(comp.ReviewError).toBeNull();
+        // Document, revision, and ContentCommitted MUST NOT change in suggest mode
         expect(comp.CurrentRevisionHash).toBe(revBefore);
         expect(comp.ActiveDocument?.Nodes[0].Position).toEqual({ X: 80, Y: 60 });
-        expect(commitSpy).not.toHaveBeenCalled();
         expect(committed).toHaveLength(0);
-        // Pending suggestion has readable before/after summary (F-5) and lives in shared room map
+        // Pending suggestion has readable before/after summary (F-5) and was sent through real GraphQL mutation
         expect(comp.Suggestions).toHaveLength(1);
         expect(comp.Suggestions[0].Status).toBe('Pending');
         expect(comp.Suggestions[0].OriginalSummary).toContain('(80, 60)');
         expect(comp.Suggestions[0].ProposedSummary).toContain('(260, 120)');
-        expect(sharedSuggestionsMap.size).toBe(1);
+        expect(serverStore.size).toBe(1);
 
-        // Now accept the server-stored suggestion through ReviewArtifactSuggestion
+        // Now accept the server-stored suggestion through real ReviewArtifactSuggestion
         await comp.OnReviewAction({
             SuggestionID: comp.Suggestions[0].SuggestionID,
             Decision: 'accept',
             ExpectedTargetHash: revBefore,
         });
-        expect(reviewSpy).toHaveBeenCalledTimes(1);
+        expect(gqlCalls.filter((c) => c.query === REVIEW_ARTIFACT_SUGGESTION_MUTATION)).toHaveLength(1);
         expect(comp.ActiveDocument?.Nodes[0].Position).toEqual({ X: 260, Y: 120 });
         expect(comp.Suggestions[0].Status).toBe('Accepted');
 
         fixture.destroy();
-        ydoc.destroy();
+        realCollabService.ngOnDestroy();
     });
 
     it('appends colliding Mermaid pages cleanly with and without a live session and keeps panel open on commit failure (F-5)', async () => {
@@ -1024,7 +1003,7 @@ describe('DiagramArtifactViewerComponent & fallback precedence (PR1-S37 / §2.2,
         Reflect.set(panel, 'emitVersionSavedEvent', vi.fn());
         Reflect.set(panel, 'formatJSON', (s: string) => s);
         Reflect.set(panel, 'isCommittingPluginContent', false);
-        Reflect.set(panel, 'queuedPluginCommitContent', null);
+        Reflect.set(panel, 'pendingPluginCommits', []);
         const panelProvider = {
             GetEntityObject: vi.fn(async () => {
                 const ver: Record<string, unknown> = {
@@ -1220,5 +1199,455 @@ describe('DiagramArtifactViewerComponent & fallback precedence (PR1-S37 / §2.2,
 
         fixture.destroy();
         ydoc.destroy();
+    });
+
+    it('does not save a duplicate client artifact version when VersionSaved$ arrives before ReviewArtifactSuggestion resolves (Cycle 4 F-2)', async () => {
+        const baseDoc = createIcfDiagram();
+        const acceptedDoc: DiagramDocument = {
+            ...baseDoc,
+            Nodes: baseDoc.Nodes.map((n) => (n.ID === 'node-intake' ? { ...n, Label: 'Server Compacted Intake' } : n)),
+        };
+        const acceptedJson = ExportDiagramToJson(acceptedDoc, false);
+        const ops = BuildDiagramCrdtOpsFromDiff(baseDoc, acceptedDoc);
+        const pendingSug: StoredDiagramSuggestionRecord = {
+            SuggestionID: 'sug-live-race-1',
+            Domain: 'diagram',
+            Anchor: { domain: 'diagram', pageId: 'page-1', kind: 'node', elementId: 'node-intake' },
+            OriginalSlice: 'Evidence Intake',
+            ProposedReplacement: JSON.stringify(ops),
+            Operations: ops,
+            Rationale: 'Server compaction race check',
+            AuthorName: 'Claire Dubois',
+            Status: 'Pending',
+        };
+        pendingSug.ExpectedRevisionHash = ComputeDiagramSuggestionTargetHash(baseDoc, pendingSug);
+
+        const ydoc = new Y.Doc();
+        PopulateDiagramCrdt(ydoc, baseDoc);
+        const versionSaved$ = new Subject<{ versionId: string; versionNumber: number }>();
+        let resolveReview!: (value: {
+            HandledByServer: boolean;
+            Success: boolean;
+            Status: 'Accepted';
+            VersionSaved: boolean;
+            VersionID: string;
+            VersionNumber: number;
+        }) => void;
+        const reviewSpy = vi.fn(
+            () =>
+                new Promise<{
+                    HandledByServer: boolean;
+                    Success: boolean;
+                    Status: 'Accepted';
+                    VersionSaved: boolean;
+                    VersionID: string;
+                    VersionNumber: number;
+                }>((resolve) => {
+                    resolveReview = resolve;
+                }),
+        );
+
+        const wsSession = {
+            ArtifactID: 'art-f2-race',
+            YDoc: ydoc,
+            Awareness: { getLocalState: () => ({}), setLocalStateField: vi.fn() },
+            CanMutateDocument: true,
+            HasCompletedInitialSync: true,
+            LiveSyncUnavailable: false,
+            Status: 'connected',
+            CanUndo: false,
+            CanRedo: false,
+            IsDestroyed: false,
+            Transport: 'websocket' as const,
+            RoomKind: 'diagram' as const,
+            ContentChanged$: new Subject<string>(),
+            CollaboratorsChanged$: new Subject<CollaboratorPresence[]>(),
+            CanUndo$: new Subject<boolean>(),
+            CanRedo$: new Subject<boolean>(),
+            OnLiveSyncUnavailable$: new Subject<boolean>(),
+            StatusChanged$: new Subject<string>(),
+            VersionSaved$: versionSaved$,
+            SuggestionsChanged$: new Subject<void>(),
+            CommentsInvalidated$: new Subject<unknown>(),
+            GetSharedSuggestionsRaw: () => new Map<string, string>(),
+            SetCanEdit: vi.fn(),
+            StopUndoCapture: vi.fn(),
+            Undo: () => false,
+            Redo: () => false,
+            CommitDiagramDocument: vi.fn((next: DiagramDocument) => PopulateDiagramCrdt(ydoc, next)),
+            Connect: vi.fn(async () => undefined),
+            Destroy: vi.fn(),
+        };
+
+        TestBed.configureTestingModule({
+            declarations: [DiagramArtifactViewerComponent],
+            imports: [DiagramStudioComponent, DiagramReviewComponent, DiagramImportComponent],
+            providers: [
+                {
+                    provide: DocumentCollaborationService,
+                    useValue: {
+                        HasCollaborationBackend: () => true,
+                        CreateSession: () => wsSession,
+                        ReviewArtifactSuggestion: reviewSpy,
+                    },
+                },
+            ],
+        });
+
+        const fixture = TestBed.createComponent(DiagramArtifactViewerComponent);
+        const comp = fixture.componentInstance;
+        comp.readonly = false;
+        const v1 = {
+            ID: 'ver-f2-1',
+            ArtifactID: 'art-f2-race',
+            VersionNumber: 1,
+            Name: 'Live Race Diagram',
+            Content: ExportDiagramToJson(baseDoc, false),
+            Configuration: JSON.stringify({ suggestions: [pendingSug] }),
+        } as MJArtifactVersionEntity;
+        const v2FromServer = {
+            ID: 'ver-f2-2',
+            ArtifactID: 'art-f2-race',
+            VersionNumber: 2,
+            Name: 'Live Race Diagram',
+            Content: acceptedJson,
+            Configuration: JSON.stringify({ suggestions: [{ ...pendingSug, Status: 'Accepted' }] }),
+        } as MJArtifactVersionEntity;
+        comp.artifactVersion = v1;
+        fixture.detectChanges();
+
+        // Host through real ArtifactViewerPanelComponent.OnPluginContentCommitted
+        const clientSavedVersions: Array<{ VersionNumber: number; Content: string }> = [];
+        const panel = Object.create(ArtifactViewerPanelComponent.prototype) as ArtifactViewerPanelComponent;
+        Reflect.set(panel, 'Artifact', { ID: 'art-f2-race', Name: 'Live Race Diagram', Type: 'Diagram' });
+        Reflect.set(panel, 'CurrentUser', { ID: 'user-claire', Name: 'Claire Dubois' });
+        Reflect.set(panel, 'canEdit', true);
+        Reflect.set(panel, 'IsHistoricalVersion', false);
+        Reflect.set(panel, 'AllVersions', [v1]);
+        Reflect.set(panel, 'artifactVersionIds', [v1.ID]);
+        Reflect.set(panel, 'artifactVersion', v1);
+        Reflect.set(panel, 'fullVersionCache', new Map());
+        Reflect.set(panel, 'activeScope', null);
+        Reflect.set(panel, 'cdr', { detectChanges: vi.fn(), markForCheck: vi.fn() });
+        Reflect.set(panel, 'notificationService', { CreateSimpleNotification: vi.fn() });
+        Reflect.set(panel, 'loadScopedVersionSnapshot', vi.fn(async () => ({ allVersions: [v2FromServer, v1], visibleVersions: [v2FromServer, v1] })));
+        Reflect.set(panel, 'loadVersionContent', vi.fn(async (id: string) => (id === v2FromServer.ID ? v2FromServer : v1)));
+        Reflect.set(panel, 'loadVersionAttributes', vi.fn(async () => undefined));
+        Reflect.set(panel, 'resolveCurrentThumbnailPolicy', vi.fn(() => ({ TypeEntity: null, AllTypes: [], Policy: { Enabled: false, Mode: 'Structural', MaskLiveDataBlocks: true } })));
+        Reflect.set(panel, 'emitVersionSavedEvent', vi.fn());
+        Reflect.set(panel, 'formatJSON', (s: string) => s);
+        Reflect.set(panel, 'isCommittingPluginContent', false);
+        Reflect.set(panel, 'pendingPluginCommits', []);
+        const panelProvider = {
+            GetEntityObject: vi.fn(async () => {
+                const ver: Record<string, unknown> = {
+                    ID: `ver-client-${clientSavedVersions.length + 3}`,
+                    VersionNumber: 0,
+                    Content: '',
+                    NewRecord: vi.fn(),
+                    Save: vi.fn(async () => {
+                        clientSavedVersions.push({ VersionNumber: Number(ver['VersionNumber']), Content: String(ver['Content']) });
+                        return true;
+                    }),
+                };
+                return ver;
+            }),
+        };
+        Object.defineProperty(panel, 'ProviderToUse', { value: panelProvider, configurable: true });
+        Reflect.set(panel, 'Provider', panelProvider);
+        const rvSpy = vi.spyOn(RunView, 'FromMetadataProvider').mockReturnValue({
+            RunView: vi.fn(async () => ({
+                Success: true,
+                Results: [{ ID: v2FromServer.ID, VersionNumber: 2 }],
+            })),
+        } as unknown as RunView);
+
+        try {
+            let emitCount = 0;
+            const panelCommits: Promise<void>[] = [];
+            comp.ContentCommitted.subscribe((serialized) => {
+                emitCount++;
+                panelCommits.push(
+                    panel.OnPluginContentCommitted(serialized).then(() => {
+                        const latest = Reflect.get(panel, 'artifactVersion') as MJArtifactVersionEntity;
+                        comp.artifactVersion = latest;
+                    }),
+                );
+            });
+
+            // 1. Start accept review; server compacts room and broadcasts VersionSaved$(2) BEFORE HTTP response returns
+            const reviewPromise = comp.OnReviewAction({
+                SuggestionID: 'sug-live-race-1',
+                Decision: 'accept',
+                ExpectedTargetHash: pendingSug.ExpectedRevisionHash,
+            });
+            PopulateDiagramCrdt(ydoc, acceptedDoc);
+            versionSaved$.next({ versionId: v2FromServer.ID, versionNumber: 2 });
+            await Promise.all(panelCommits);
+
+            // 2. Now the ReviewArtifactSuggestion HTTP promise resolves with VersionNumber: 2
+            resolveReview({
+                HandledByServer: true,
+                Success: true,
+                Status: 'Accepted',
+                VersionSaved: true,
+                VersionID: v2FromServer.ID,
+                VersionNumber: 2,
+            });
+            await reviewPromise;
+            await Promise.all(panelCommits);
+
+            // Must emit only ONCE and NEVER insert a duplicate client-side v3 row
+            expect(emitCount).toBe(1);
+            expect(clientSavedVersions).toHaveLength(0);
+            expect(Reflect.get(panel, 'SelectedVersionNumber')).toBe(2);
+            expect(comp.ActiveDocument?.Nodes[0].Label).toBe('Server Compacted Intake');
+        } finally {
+            rvSpy.mockRestore();
+            fixture.destroy();
+            ydoc.destroy();
+        }
+    });
+
+    it('exports the active Page 2 to SVG and surfaces SVG_PAGE_OMITTED loss in the viewer banner (Cycle 4 F-3)', async () => {
+        const twoPageDoc: DiagramDocument = {
+            ...createIcfDiagram(),
+            Pages: [
+                { ID: 'page-1', Name: 'Intake Page', Order: 0 },
+                { ID: 'page-2', Name: 'Jury Sign-Off Page', Order: 1 },
+            ],
+            Layers: [
+                { ID: 'layer-1', PageID: 'page-1', Name: 'Base 1', Order: 0, Visible: true, Locked: false },
+                { ID: 'layer-2', PageID: 'page-2', Name: 'Base 2', Order: 0, Visible: true, Locked: false },
+            ],
+            Nodes: [
+                ...createIcfDiagram().Nodes,
+                {
+                    ID: 'node-p2-jury',
+                    Kind: 'process',
+                    Label: 'Page 2 Blind Jury Sign-Off',
+                    Position: { X: 120, Y: 100 },
+                    Size: { Width: 220, Height: 72 },
+                    Ports: [],
+                    PageID: 'page-2',
+                    LayerID: 'layer-2',
+                },
+            ],
+        };
+
+        TestBed.configureTestingModule({
+            declarations: [DiagramArtifactViewerComponent],
+            imports: [DiagramStudioComponent, DiagramReviewComponent, DiagramImportComponent],
+        });
+        const fixture = TestBed.createComponent(DiagramArtifactViewerComponent);
+        const comp = fixture.componentInstance;
+        comp.IsHistoricalVersion = true;
+        comp.artifactVersion = {
+            ID: 'ver-svg-p2',
+            ArtifactID: 'art-svg-p2',
+            VersionNumber: 1,
+            Name: 'Two Page SVG Test',
+            Content: ExportDiagramToJson(twoPageDoc, false),
+        } as MJArtifactVersionEntity;
+        fixture.detectChanges();
+
+        comp.OnActivePageChanged('page-2');
+        const exported = await comp.ExportToFormat('svg');
+        fixture.detectChanges();
+
+        const svgText = new TextDecoder().decode(exported.Bytes);
+        expect(svgText).toContain('Page 2 Blind Jury Sign-Off');
+        expect(svgText).not.toContain('Evidence Intake');
+        expect(exported.Losses.some((l) => l.Code === 'SVG_PAGE_OMITTED' && l.PageID === 'page-1')).toBe(true);
+        expect(comp.ExportDiagnostics.some((d) => d.Severity === 'loss' && d.Code === 'SVG_PAGE_OMITTED')).toBe(true);
+
+        const banner = (fixture.nativeElement as HTMLElement).querySelector('[data-testid="diagram-export-diagnostics-banner"]');
+        expect(banner).not.toBeNull();
+        expect(banner!.textContent).toContain('SVG_PAGE_OMITTED');
+        expect(banner!.textContent).toContain('Intake Page');
+
+        // Dismiss clears banner
+        const dismissBtn = (fixture.nativeElement as HTMLElement).querySelector<HTMLButtonElement>('[data-testid="diagram-export-diagnostics-dismiss"]');
+        dismissBtn?.click();
+        fixture.detectChanges();
+        expect((fixture.nativeElement as HTMLElement).querySelector('[data-testid="diagram-export-diagnostics-banner"]')).toBeNull();
+
+        fixture.destroy();
+    });
+
+    it('flushes debounced local-only edits on destroy and artifact switch against the outgoing artifact with host still subscribed (Cycle 4 F-4)', async () => {
+        const docA = createIcfDiagram();
+        docA.ID = 'doc-a';
+        docA.Title = 'Diagram A';
+        const docB = createIcfDiagram();
+        docB.ID = 'doc-b';
+        docB.Title = 'Diagram B';
+        docB.Nodes[0].Label = 'Diagram B Intake';
+
+        // 1. Edit-then-destroy through real ArtifactTypePluginViewerComponent (verifies host subscription stays active during destroy)
+        TestBed.configureTestingModule({
+            declarations: [ArtifactTypePluginViewerComponent, DiagramArtifactViewerComponent],
+            imports: [DiagramStudioComponent, DiagramReviewComponent, DiagramImportComponent],
+        });
+        const hostFixture = TestBed.createComponent(ArtifactTypePluginViewerComponent);
+        const host = hostFixture.componentInstance;
+        host.DriverClass = 'DiagramArtifactViewerPlugin';
+        host.ArtifactTypeName = 'Diagram';
+        host.readonly = false;
+        host.IsHistoricalVersion = false;
+        host.artifactVersion = {
+            ID: 'ver-destroy-a1',
+            ArtifactID: 'art-destroy-a',
+            VersionNumber: 1,
+            Name: 'Diagram A',
+            Content: ExportDiagramToJson(docA, false),
+        } as MJArtifactVersionEntity;
+        hostFixture.detectChanges();
+        await new Promise((r) => setTimeout(r, 0));
+        hostFixture.detectChanges();
+
+        const destroyCommits: string[] = [];
+        host.ContentCommitted.subscribe((c) => destroyCommits.push(c));
+        const pluginInstance = host.PluginInstance as DiagramArtifactViewerComponent;
+        expect(pluginInstance).toBeInstanceOf(DiagramArtifactViewerComponent);
+
+        // Make a local edit within the 600ms debounce, then immediately destroy WITHOUT waiting for the timer
+        pluginInstance.OnOperationsRequested({
+            Operations: [{ Type: 'move_elements', NodePositions: { 'node-intake': { X: 310, Y: 95 } } }],
+            ExpectedRevision: pluginInstance.CurrentRevisionHash,
+            Reason: 'move-nodes',
+        });
+        expect(destroyCommits).toHaveLength(0);
+        hostFixture.destroy();
+
+        expect(destroyCommits).toHaveLength(1);
+        expect((JSON.parse(destroyCommits[0]) as DiagramDocument).Nodes[0].Position).toEqual({ X: 310, Y: 95 });
+
+        // 2. Edit-then-switch: direct component switch commits against OUTGOING artifact A, not incoming artifact B
+        TestBed.resetTestingModule();
+        TestBed.configureTestingModule({
+            declarations: [DiagramArtifactViewerComponent],
+            imports: [DiagramStudioComponent, DiagramReviewComponent, DiagramImportComponent],
+        });
+        const switchFixture = TestBed.createComponent(DiagramArtifactViewerComponent);
+        const switchComp = switchFixture.componentInstance;
+        switchComp.readonly = false;
+        const verA = {
+            ID: 'ver-switch-a1',
+            ArtifactID: 'art-switch-a',
+            VersionNumber: 1,
+            Name: 'Diagram A',
+            Content: ExportDiagramToJson(docA, false),
+        } as MJArtifactVersionEntity;
+        const verB = {
+            ID: 'ver-switch-b1',
+            ArtifactID: 'art-switch-b',
+            VersionNumber: 1,
+            Name: 'Diagram B',
+            Content: ExportDiagramToJson(docB, false),
+        } as MJArtifactVersionEntity;
+        switchComp.artifactVersion = verA;
+        switchFixture.detectChanges();
+
+        const switchCommits: Array<{ artifactId: string; content: string }> = [];
+        switchComp.ContentCommitted.subscribe((content) => {
+            switchCommits.push({ artifactId: switchComp.artifactVersion.ArtifactID, content });
+        });
+
+        switchComp.OnOperationsRequested({
+            Operations: [{ Type: 'move_elements', NodePositions: { 'node-intake': { X: 420, Y: 145 } } }],
+            ExpectedRevision: switchComp.CurrentRevisionHash,
+            Reason: 'move-nodes',
+        });
+        expect(switchCommits).toHaveLength(0);
+
+        // Immediately switch to Artifact B within 600ms debounce
+        switchComp.artifactVersion = verB;
+        switchFixture.detectChanges();
+
+        expect(switchCommits).toHaveLength(1);
+        expect(switchCommits[0].artifactId).toBe('art-switch-a');
+        expect((JSON.parse(switchCommits[0].content) as DiagramDocument).ID).toBe('doc-a');
+        expect((JSON.parse(switchCommits[0].content) as DiagramDocument).Nodes[0].Position).toEqual({ X: 420, Y: 145 });
+        expect(switchComp.ActiveDocument?.ID).toBe('doc-b');
+
+        // 3. Panel-hosted edit-then-switch commits to Artifact A in DB even after panel switches active Artifact to B
+        const savedByArtifact: Array<{ artifactId: string; content: string }> = [];
+        const panel = Object.create(ArtifactViewerPanelComponent.prototype) as ArtifactViewerPanelComponent;
+        Reflect.set(panel, 'initialized', true);
+        Reflect.set(panel, '_artifactId', 'art-switch-a');
+        Reflect.set(panel, 'Artifact', { ID: 'art-switch-a', Name: 'Diagram A', Type: 'Diagram' });
+        Reflect.set(panel, 'CurrentUser', { ID: 'user-claire', Name: 'Claire Dubois' });
+        Reflect.set(panel, 'canEdit', true);
+        Reflect.set(panel, 'IsHistoricalVersion', false);
+        Reflect.set(panel, 'AllVersions', [verA]);
+        Reflect.set(panel, 'artifactVersionIds', [verA.ID]);
+        Reflect.set(panel, 'artifactVersion', verA);
+        Reflect.set(panel, 'fullVersionCache', new Map());
+        Reflect.set(panel, 'activeScope', null);
+        Reflect.set(panel, 'cdr', { detectChanges: vi.fn(), markForCheck: vi.fn() });
+        Reflect.set(panel, 'notificationService', { CreateSimpleNotification: vi.fn() });
+        Reflect.set(panel, 'loadScopedVersionSnapshot', vi.fn(async () => ({ allVersions: [verA], visibleVersions: [verA] })));
+        Reflect.set(panel, 'resolveCurrentThumbnailPolicy', vi.fn(() => ({ TypeEntity: null, AllTypes: [], Policy: { Enabled: false, Mode: 'Structural', MaskLiveDataBlocks: true } })));
+        Reflect.set(panel, 'emitVersionSavedEvent', vi.fn());
+        Reflect.set(panel, 'formatJSON', (s: string) => s);
+        Reflect.set(panel, 'isCommittingPluginContent', false);
+        Reflect.set(panel, 'pendingPluginCommits', []);
+        const panelProvider = {
+            GetEntityObject: vi.fn(async () => {
+                const ver: Record<string, unknown> = {
+                    ID: 'ver-saved-a2',
+                    ArtifactID: '',
+                    VersionNumber: 0,
+                    Content: '',
+                    NewRecord: vi.fn(),
+                    Save: vi.fn(async () => {
+                        savedByArtifact.push({ artifactId: String(ver['ArtifactID']), content: String(ver['Content']) });
+                        return true;
+                    }),
+                };
+                return ver;
+            }),
+        };
+        Object.defineProperty(panel, 'ProviderToUse', { value: panelProvider, configurable: true });
+        Reflect.set(panel, 'Provider', panelProvider);
+        const rvSpy = vi.spyOn(RunView, 'FromMetadataProvider').mockReturnValue({
+            RunView: vi.fn(async () => ({ Success: true, Results: [{ ID: verA.ID, VersionNumber: 1 }] })),
+        } as unknown as RunView);
+
+        try {
+            // Re-open A on switchComp, connect to panel, edit A, then flush while panel immediately transitions to B
+            switchComp.artifactVersion = verA;
+            switchFixture.detectChanges();
+            let pendingPanelCommit: Promise<void> | null = null;
+            const panelSub = switchComp.ContentCommitted.subscribe((serialized) => {
+                pendingPanelCommit = panel.OnPluginContentCommitted(serialized);
+            });
+            Reflect.set(panel, 'PluginViewer', {
+                FlushActivePluginPendingCommit: () => switchComp.FlushPendingLocalCommit(),
+            });
+            Reflect.set(panel, 'scheduleInputSync', vi.fn());
+
+            switchComp.OnOperationsRequested({
+                Operations: [{ Type: 'move_elements', NodePositions: { 'node-intake': { X: 515, Y: 185 } } }],
+                ExpectedRevision: switchComp.CurrentRevisionHash,
+                Reason: 'move-nodes',
+            });
+            // Trigger panel switch to Artifact B and immediately swap panel.Artifact to B before async save completes
+            panel.artifactId = 'art-switch-b';
+            Reflect.set(panel, 'Artifact', { ID: 'art-switch-b', Name: 'Diagram B', Type: 'Diagram' });
+            Reflect.set(panel, 'artifactVersion', verB);
+            await pendingPanelCommit;
+            panelSub.unsubscribe();
+
+            expect(savedByArtifact).toHaveLength(1);
+            expect(savedByArtifact[0].artifactId).toBe('art-switch-a');
+            expect((JSON.parse(savedByArtifact[0].content) as DiagramDocument).Nodes[0].Position).toEqual({ X: 515, Y: 185 });
+            // Artifact B's UI state on the panel MUST NOT be overwritten by Artifact A's completed save
+            expect((Reflect.get(panel, 'artifactVersion') as MJArtifactVersionEntity).ID).toBe('ver-switch-b1');
+        } finally {
+            rvSpy.mockRestore();
+            switchFixture.destroy();
+        }
     });
 });

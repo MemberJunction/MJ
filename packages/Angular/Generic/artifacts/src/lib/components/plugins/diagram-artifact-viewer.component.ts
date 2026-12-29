@@ -40,7 +40,7 @@ import {
     ExportDiagramPng,
     GetRegisteredDiagramLayoutWorkerFactory,
 } from '@memberjunction/diagram-core/dom';
-import { ExportDiagram, ExportDiagramToPdf, type DiagramFormatId } from '@memberjunction/diagram-core/formats';
+import { ExportDiagram, ExportDiagramToPdf, type DiagramFormatDiagnostic, type DiagramFormatId } from '@memberjunction/diagram-core/formats';
 import {
     CoalesceDiagramPresencePreview,
     CreateDiagramArchiveAdapter,
@@ -122,30 +122,20 @@ const MAX_HYDRATED_THREADS = 200; // Matches Docs/Slides anchored thread fetch c
 const MAX_HYDRATED_THREAD_DETAILS = 500; // Matches Docs/Slides conversation detail fetch cap
 const LOCAL_COMMIT_DEBOUNCE_MS = 600; // Coalesces rapid local edits (e.g. nudges) into one serialized version save (F-2)
 
-/** Server-backed suggestion proposal contract matching `ApplyServerSuggestionProposal` (F-1). */
-interface DiagramSuggestionProposalRequest {
-    SuggestionID?: string;
-    Anchor: Record<string, unknown>;
-    OriginalSlice: string;
-    ProposedReplacement: string;
-    Rationale: string;
-    ExpectedRevisionHash?: string;
-    Operations?: readonly DiagramCrdtOperation[];
+/** Structured warning or fidelity loss surfaced to the user after exporting a diagram (F-3). */
+export interface DiagramExportDiagnosticNotice {
+    Severity: 'warning' | 'loss';
+    Code: string;
+    Message: string;
 }
 
-interface DiagramSuggestionProposalResult {
-    HandledByServer: boolean;
-    Success: boolean;
-    SuggestionID?: string;
-    ErrorMessage?: string;
-}
-
-interface CollaborationServiceProposalCapable {
-    ProposeArtifactSuggestion?: (
-        artifactId: string,
-        proposal: DiagramSuggestionProposalRequest,
-        options?: { ProviderOverride?: IMetadataProvider | null },
-    ) => Promise<DiagramSuggestionProposalResult>;
+/** Result returned by {@link DiagramArtifactViewerComponent.ExportToFormat}. */
+export interface DiagramViewerExportResult {
+    Bytes: Uint8Array;
+    FileName: string;
+    MimeType: string;
+    Warnings: ReadonlyArray<DiagramFormatDiagnostic>;
+    Losses: ReadonlyArray<DiagramFormatDiagnostic>;
 }
 
 /**
@@ -177,6 +167,31 @@ interface CollaborationServiceProposalCapable {
                 </div>
             }
 
+            @if (ExportError) {
+                <div class="mj-dav__banner mj-dav__banner--error" role="alert" data-testid="diagram-export-error-banner">
+                    <i class="fa-solid fa-circle-exclamation"></i>
+                    <span class="mj-dav__banner-text">{{ ExportError }}</span>
+                    <button type="button" class="mj-dav__banner-dismiss" aria-label="Dismiss export error" data-testid="diagram-export-error-dismiss" (click)="OnDismissExportDiagnostics()">
+                        <i class="fa-solid fa-xmark"></i>
+                    </button>
+                </div>
+            } @else if (ExportDiagnostics.length > 0) {
+                <div class="mj-dav__banner mj-dav__banner--warning" role="status" data-testid="diagram-export-diagnostics-banner">
+                    <i class="fa-solid fa-triangle-exclamation"></i>
+                    <ul class="mj-dav__diag-list">
+                        @for (diag of ExportDiagnostics; track diag.Code + ':' + diag.Message) {
+                            <li [attr.data-diagnostic-code]="diag.Code" [attr.data-diagnostic-severity]="diag.Severity">
+                                <strong>{{ diag.Severity === 'loss' ? 'Fidelity loss' : 'Warning' }} ({{ diag.Code }}):</strong>
+                                {{ diag.Message }}
+                            </li>
+                        }
+                    </ul>
+                    <button type="button" class="mj-dav__banner-dismiss" aria-label="Dismiss export notices" data-testid="diagram-export-diagnostics-dismiss" (click)="OnDismissExportDiagnostics()">
+                        <i class="fa-solid fa-xmark"></i>
+                    </button>
+                </div>
+            }
+
             @if (LoadError) {
                 <div class="mj-dav__error" role="alert" data-testid="diagram-load-error">
                     <i class="fa-solid fa-triangle-exclamation"></i>
@@ -197,6 +212,7 @@ interface CollaborationServiceProposalCapable {
                 <mj-diagram-studio
                     [Document]="doc"
                     [ReadOnly]="EffectiveReadOnly"
+                    [CanSuggest]="CanProposeSuggestions"
                     [ViewMode]="StudioViewMode"
                     [Appearance]="Appearance"
                     [BrandTheme]="BrandTheme"
@@ -252,6 +268,10 @@ interface CollaborationServiceProposalCapable {
         .mj-dav > mj-diagram-studio { flex: 1 1 0%; min-height: 0; }
         .mj-dav__banner { display: flex; align-items: center; gap: 8px; padding: 6px 12px; background: var(--mj-status-info-bg); color: var(--mj-status-info-text); border-bottom: 1px solid var(--mj-status-info-border); font-size: 12px; font-weight: 600; }
         .mj-dav__banner--warning { background: var(--mj-status-warning-bg); color: var(--mj-status-warning-text); border-bottom-color: var(--mj-status-warning-border); }
+        .mj-dav__banner--error { background: var(--mj-status-error-bg); color: var(--mj-status-error-text); border-bottom-color: var(--mj-status-error-border); }
+        .mj-dav__banner-text { flex: 1; }
+        .mj-dav__diag-list { flex: 1; margin: 0; padding-left: 18px; font-weight: 500; }
+        .mj-dav__banner-dismiss { background: transparent; border: none; color: inherit; cursor: pointer; padding: 2px 6px; font-size: 12px; }
         .mj-dav__error { display: flex; align-items: center; gap: 8px; margin: 16px; padding: 12px; border-radius: 8px; background: var(--mj-status-error-bg); color: var(--mj-status-error-text); border: 1px solid var(--mj-status-error-border); font-size: 13px; }
         .mj-dav__import-overlay { position: absolute; top: 12px; left: 12px; right: 12px; z-index: var(--mj-z-drawer); max-width: 560px; margin: 0 auto; box-shadow: 0 12px 32px rgba(0, 0, 0, 0.22); }
     `],
@@ -260,6 +280,21 @@ export class DiagramArtifactViewerComponent extends BaseArtifactViewerPluginComp
     private readonly cdr = inject(ChangeDetectorRef);
     private readonly collabService = inject(DocumentCollaborationService, { optional: true });
     private readonly diagramCardService = inject(DiagramCardService);
+
+    @Input()
+    public override get artifactVersion(): MJArtifactVersionEntity {
+        return super.artifactVersion;
+    }
+    public override set artifactVersion(value: MJArtifactVersionEntity) {
+        const prev = super.artifactVersion;
+        const prevId = prev?.ArtifactID?.trim() || this.loadedArtifactID;
+        const nextId = value?.ArtifactID?.trim() || null;
+        const isArtifactSwitch = Boolean(prevId && nextId && !UUIDsEqual(prevId, nextId));
+        if (this.pendingLocalCommitContent && (isArtifactSwitch || this.IsHistoricalVersion)) {
+            this.FlushPendingLocalCommit();
+        }
+        super.artifactVersion = value;
+    }
 
     private _canShare = false;
     @Input()
@@ -279,6 +314,8 @@ export class DiagramArtifactViewerComponent extends BaseArtifactViewerPluginComp
     public LoadError: string | null = null;
     public ReviewError: string | null = null;
     public ImportError: string | null = null;
+    public ExportError: string | null = null;
+    public ExportDiagnostics: ReadonlyArray<DiagramExportDiagnosticNotice> = [];
     public StudioViewMode: DiagramStudioViewMode = 'edit';
     public Appearance: 'system' | 'light' | 'dark' = 'system';
     public BrandTheme: DiagramBrandThemeInput | null = null;
@@ -367,6 +404,15 @@ export class DiagramArtifactViewerComponent extends BaseArtifactViewerPluginComp
         }
         return false;
     }
+    public get CanProposeSuggestions(): boolean {
+        return (
+            !this.IsHistoricalVersion &&
+            !this.AccessRevoked &&
+            !this.LiveSyncUnavailable &&
+            !this.IsWaitingForInitialSync &&
+            !this.isGuestSnapshotMode
+        );
+    }
     public get EffectiveShowShareAction(): boolean { return this._canShare && !this.IsHistoricalVersion && Boolean(this.artifactVersion?.ArtifactID); }
     public get CurrentRevisionHash(): string { return this.ActiveDocument ? ComputeDiagramRevision(this.ActiveDocument) : ''; }
 
@@ -398,6 +444,7 @@ export class DiagramArtifactViewerComponent extends BaseArtifactViewerPluginComp
     }
 
     public ngOnDestroy(): void {
+        this.FlushPendingLocalCommit();
         this.isDestroyed = true;
         this.cancelPendingLocalCommit();
         this.clearAgentCompletionCleanups();
@@ -431,11 +478,17 @@ export class DiagramArtifactViewerComponent extends BaseArtifactViewerPluginComp
         }
     }
 
-    /** Executes an export format and returns raw bytes + metadata (respecting live dark/light theme, F-12). */
+    public OnDismissExportDiagnostics(): void {
+        this.ExportDiagnostics = [];
+        this.ExportError = null;
+        this.cdr.markForCheck();
+    }
+
+    /** Executes an export format and returns raw bytes, metadata, and diagnostics (respecting active page and live dark/light theme, F-3, F-12). */
     public async ExportToFormat(
         format: DiagramStudioExportEvent['Format'],
         pageId?: string,
-    ): Promise<{ Bytes: Uint8Array; FileName: string; MimeType: string }> {
+    ): Promise<DiagramViewerExportResult> {
         const doc = this.ActiveDocument;
         if (!doc) throw new Error('No diagram document loaded for export.');
         const safeStem = (doc.Title || 'mj-diagram').replace(/[^a-zA-Z0-9._-]+/g, '-').toLowerCase();
@@ -446,23 +499,34 @@ export class DiagramArtifactViewerComponent extends BaseArtifactViewerPluginComp
             BrandTheme: this.BrandTheme ?? undefined,
             EnforceContrast: true,
         });
+        const targetPage = this.resolveExportTargetPage(doc, pageId);
+        this.ExportError = null;
 
         if (format === 'png') {
-            const targetPage =
-                (pageId ? doc.Pages?.find((p) => DiagramIdsEqual(p.ID, pageId)) : undefined) ??
-                (this.ActivePageID ? doc.Pages?.find((p) => DiagramIdsEqual(p.ID, this.ActivePageID!)) : undefined) ??
-                doc.Pages?.[0];
             const scene = BuildDiagramScene(doc, targetPage?.ID, theme);
             const png = await ExportDiagramPng(scene, { Scale: DEFAULT_PNG_EXPORT_SCALE });
-            return { Bytes: png.Bytes, FileName: `${safeStem}@2x.png`, MimeType: png.MimeType };
+            const losses: DiagramFormatDiagnostic[] = [];
+            for (const page of doc.Pages ?? []) {
+                if (targetPage && !DiagramIdsEqual(page.ID, targetPage.ID)) {
+                    losses.push({
+                        Code: 'PNG_PAGE_OMITTED',
+                        Message: `Page '${page.Name}' was omitted because PNG exports a single page.`,
+                        PageID: page.ID,
+                    });
+                }
+            }
+            this.recordExportDiagnostics([], losses);
+            return { Bytes: png.Bytes, FileName: `${safeStem}@2x.png`, MimeType: png.MimeType, Warnings: [], Losses: losses };
         }
         if (format === 'pdf') {
             const pdf = ExportDiagramToPdf(doc, { Theme: theme });
-            return { Bytes: pdf.Bytes, FileName: `${safeStem}.pdf`, MimeType: 'application/pdf' };
+            this.recordExportDiagnostics([], []);
+            return { Bytes: pdf.Bytes, FileName: `${safeStem}.pdf`, MimeType: 'application/pdf', Warnings: [], Losses: [] };
         }
         const archive = CreateDiagramArchiveAdapter();
         const result = ExportDiagram(doc, {
             Format: format as DiagramFormatId,
+            PageID: targetPage?.ID,
             Archive: archive,
             Theme: {
                 Background: theme.Background,
@@ -477,7 +541,33 @@ export class DiagramArtifactViewerComponent extends BaseArtifactViewerPluginComp
             },
             FileName: safeStem,
         });
-        return { Bytes: result.Bytes, FileName: result.FileName, MimeType: result.MimeType };
+        this.recordExportDiagnostics(result.Warnings, result.Losses);
+        return {
+            Bytes: result.Bytes,
+            FileName: result.FileName,
+            MimeType: result.MimeType,
+            Warnings: result.Warnings,
+            Losses: result.Losses,
+        };
+    }
+
+    private resolveExportTargetPage(doc: DiagramDocument, pageId?: string) {
+        return (
+            (pageId ? doc.Pages?.find((p) => DiagramIdsEqual(p.ID, pageId)) : undefined) ??
+            (this.ActivePageID ? doc.Pages?.find((p) => DiagramIdsEqual(p.ID, this.ActivePageID!)) : undefined) ??
+            doc.Pages?.[0]
+        );
+    }
+
+    private recordExportDiagnostics(
+        warnings: ReadonlyArray<DiagramFormatDiagnostic>,
+        losses: ReadonlyArray<DiagramFormatDiagnostic>,
+    ): void {
+        this.ExportDiagnostics = [
+            ...warnings.map((w) => ({ Severity: 'warning' as const, Code: w.Code, Message: w.Message })),
+            ...losses.map((l) => ({ Severity: 'loss' as const, Code: l.Code, Message: l.Message })),
+        ];
+        this.cdr.markForCheck();
     }
 
     public OnOperationsRequested(event: DiagramStudioOperationsEvent): boolean {
@@ -485,7 +575,7 @@ export class DiagramArtifactViewerComponent extends BaseArtifactViewerPluginComp
         const effectiveMode = event.ViewMode ?? this.StudioViewMode;
         if (effectiveMode === 'clean-preview' || effectiveMode === 'diff') return false;
         if (effectiveMode === 'suggest') {
-            if (this.IsHistoricalVersion || this.AccessRevoked || this.LiveSyncUnavailable || this.IsWaitingForInitialSync) {
+            if (!this.CanProposeSuggestions) {
                 return false;
             }
         } else if (this.EffectiveReadOnly) {
@@ -600,7 +690,7 @@ export class DiagramArtifactViewerComponent extends BaseArtifactViewerPluginComp
         const content = this.pendingLocalCommitContent;
         const seq = this.pendingLocalCommitSequence;
         this.pendingLocalCommitContent = null;
-        if (!content || this.isDestroyed || this.EffectiveReadOnly) return;
+        if (!content || this.isDestroyed || this.AccessRevoked || this.LiveSyncUnavailable) return;
         this.lastEmittedCommitSequence = Math.max(this.lastEmittedCommitSequence, seq);
         this.ContentCommitted.emit(content);
     }
@@ -718,8 +808,11 @@ export class DiagramArtifactViewerComponent extends BaseArtifactViewerPluginComp
             this.storedSuggestionsById.set(event.SuggestionID, { ...stored, Status: finalStatus });
 
             if (event.Decision === 'accept' && candidateDoc) {
-                if (typeof res.VersionNumber === 'number' && res.VersionNumber > this.lastSavedVersionNumber) {
-                    this.lastSavedVersionNumber = res.VersionNumber;
+                const responseVersionNumber = typeof res.VersionNumber === 'number' ? res.VersionNumber : null;
+                const versionAlreadyAnnounced =
+                    responseVersionNumber !== null && responseVersionNumber <= this.lastSavedVersionNumber;
+                if (responseVersionNumber !== null && responseVersionNumber > this.lastSavedVersionNumber) {
+                    this.lastSavedVersionNumber = responseVersionNumber;
                 }
                 if (this.sessionController && this.session?.Transport === 'websocket') {
                     const fromRoom = this.sessionController.ReadMaterialized()?.Document;
@@ -731,7 +824,9 @@ export class DiagramArtifactViewerComponent extends BaseArtifactViewerPluginComp
                 } else {
                     this.ActiveDocument = candidateDoc;
                 }
-                this.ContentCommitted.emit(ExportDiagramToJson(this.ActiveDocument, false));
+                if (!versionAlreadyAnnounced) {
+                    this.ContentCommitted.emit(ExportDiagramToJson(this.ActiveDocument, false));
+                }
                 void this.resolveDiagramCards(this.ActiveDocument);
             }
             this.refreshSuggestionsOverlay();
@@ -946,9 +1041,14 @@ export class DiagramArtifactViewerComponent extends BaseArtifactViewerPluginComp
     }
 
     public OnStudioExport(event: DiagramStudioExportEvent): void {
-        void this.ExportToFormat(event.Format, event.PageID).then((out) =>
-            this.downloadExportBytes(out.Bytes, out.FileName, out.MimeType),
-        );
+        void this.ExportToFormat(event.Format, event.PageID)
+            .then((out) => this.downloadExportBytes(out.Bytes, out.FileName, out.MimeType))
+            .catch((err) => {
+                if (!this.isDestroyed) {
+                    this.ExportError = err instanceof Error ? err.message : 'Failed to export diagram.';
+                    this.cdr.markForCheck();
+                }
+            });
     }
 
     public OnAppearanceChanged(appearance: 'system' | 'light' | 'dark'): void {
@@ -1151,20 +1251,19 @@ export class DiagramArtifactViewerComponent extends BaseArtifactViewerPluginComp
     }
 
     /**
-     * Routes Suggest-mode proposals through the server collaboration service (`ApplyServerSuggestionProposal`)
-     * rather than mutating an immutable saved `MJ: Artifact Versions` row from the browser (F-1).
+     * Routes Suggest-mode proposals through the server collaboration service (`ProposeArtifactSuggestion` ->
+     * `ApplyServerSuggestionProposal`) rather than mutating an immutable saved `MJ: Artifact Versions` row
+     * from the browser (F-1).
      */
     private async persistProposedSuggestion(record: StoredDiagramSuggestionRecord): Promise<boolean> {
         const artifactId = this.artifactVersion?.ArtifactID?.trim();
-        const proposalService = this.collabService as (DocumentCollaborationService & CollaborationServiceProposalCapable) | null;
-        if (!artifactId || !proposalService || typeof proposalService.ProposeArtifactSuggestion !== 'function') {
-            this.ReviewError =
-                'Cannot propose suggestion: server suggestion proposal endpoint (ProposeArtifactSuggestion) is unavailable.';
+        if (!artifactId || !this.collabService) {
+            this.ReviewError = 'Cannot propose suggestion: server collaboration service is unavailable.';
             this.cdr.markForCheck();
             return false;
         }
         try {
-            const res = await proposalService.ProposeArtifactSuggestion(
+            const res = await this.collabService.ProposeArtifactSuggestion(
                 artifactId,
                 {
                     SuggestionID: record.SuggestionID,
@@ -1216,6 +1315,8 @@ export class DiagramArtifactViewerComponent extends BaseArtifactViewerPluginComp
             if (!isSameArtifact || this.IsHistoricalVersion) {
                 this.cancelPendingLocalCommit();
                 this.ShowImportPanel = false;
+                this.ExportDiagnostics = [];
+                this.ExportError = null;
                 this.localUndoStack = [];
                 this.localRedoStack = [];
                 this.localEditSequence = 0;

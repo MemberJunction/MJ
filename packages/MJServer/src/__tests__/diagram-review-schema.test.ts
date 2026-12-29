@@ -1351,6 +1351,19 @@ describe('GraphQL schema-level tests for ReviewArtifactSuggestion (F-3), Workflo
                     Success Ticket WsPath WsUrl ExpiresAt CanRead CanEdit RoomKind CapabilitiesJson ErrorCode ErrorMessage
                 }
             }`,
+            `mutation ProposeArtifactSuggestion(
+                $artifactId: String!, $proposedReplacement: String!,
+                $suggestionId: String, $anchorJson: String, $originalSlice: String,
+                $rationale: String, $expectedRevisionHash: String, $operationsJson: String
+            ) {
+                ProposeArtifactSuggestion(
+                    artifactId: $artifactId, proposedReplacement: $proposedReplacement,
+                    suggestionId: $suggestionId, anchorJson: $anchorJson, originalSlice: $originalSlice,
+                    rationale: $rationale, expectedRevisionHash: $expectedRevisionHash, operationsJson: $operationsJson
+                ) {
+                    Success SuggestionID ErrorCode ErrorMessage VersionID VersionNumber
+                }
+            }`,
             `mutation ReviewArtifactSuggestion(
                 $artifactId: String!, $suggestionId: String!, $decision: String!,
                 $expectedRevisionHash: String, $proposedContent: String, $reviewComment: String
@@ -1399,5 +1412,151 @@ describe('GraphQL schema-level tests for ReviewArtifactSuggestion (F-3), Workflo
             }`),
         );
         expect(invalidCommitErrors.length).toBeGreaterThan(0);
+    });
+
+    it('exposes ProposeArtifactSuggestion as an authenticated GraphQL mutation authorizing CanRead/non-guest and round-tripping through ReviewArtifactSuggestion (PR1-M04 F-1)', async () => {
+        const mutationFields = schema.getMutationType()?.getFields();
+        expect(mutationFields?.['ProposeArtifactSuggestion']).toBeDefined();
+
+        const baseDoc = makeDiagram();
+        const baseJson = ExportDiagramToJson(baseDoc, false);
+        const db = buildInMemoryProvider({
+            artifacts: {
+                [DIAGRAM_ID]: { Type: 'Diagram', Content: baseJson },
+            },
+        });
+        ArtifactCollaborationServer.Instance.SetMetadataProviderOverride(db.provider);
+
+        const PROPOSE_MUTATION = `
+            mutation ProposeArtifactSuggestion(
+                $artifactId: String!
+                $proposedReplacement: String!
+                $suggestionId: String
+                $anchorJson: String
+                $originalSlice: String
+                $rationale: String
+                $expectedRevisionHash: String
+                $operationsJson: String
+            ) {
+                ProposeArtifactSuggestion(
+                    artifactId: $artifactId
+                    proposedReplacement: $proposedReplacement
+                    suggestionId: $suggestionId
+                    anchorJson: $anchorJson
+                    originalSlice: $originalSlice
+                    rationale: $rationale
+                    expectedRevisionHash: $expectedRevisionHash
+                    operationsJson: $operationsJson
+                ) {
+                    Success
+                    SuggestionID
+                    ErrorCode
+                    ErrorMessage
+                    VersionID
+                    VersionNumber
+                }
+            }
+        `;
+        const REVIEW_MUTATION = `
+            mutation ReviewArtifactSuggestion($artifactId: String!, $suggestionId: String!, $decision: String!) {
+                ReviewArtifactSuggestion(artifactId: $artifactId, suggestionId: $suggestionId, decision: $decision) {
+                    Success Status ErrorCode ErrorMessage VersionSaved VersionNumber
+                }
+            }
+        `;
+
+        const movedNode = { ...baseDoc.Nodes[1]!, Label: 'Panel Sign-Off (Proposed)', Position: { X: 260, Y: 220 } };
+        const ops = [{ Kind: 'upsert-node' as const, Node: movedNode }];
+        const opsJson = JSON.stringify(ops);
+        const anchorObj = { domain: 'diagram', pageId: 'page-1', kind: 'node', elementId: 'n-panel' };
+
+        // 1. Revoked and Magic Link guest callers are denied
+        for (const deniedActor of [revokedUser, guestUser]) {
+            const deniedRes = await graphql({
+                schema,
+                source: PROPOSE_MUTATION,
+                variableValues: {
+                    artifactId: DIAGRAM_ID,
+                    proposedReplacement: opsJson,
+                    anchorJson: JSON.stringify(anchorObj),
+                    originalSlice: 'Panel Review',
+                    rationale: 'Unauthorized attempt',
+                    operationsJson: opsJson,
+                },
+                contextValue: makeContext(deniedActor, db.provider),
+            });
+            expect(deniedRes.errors).toBeUndefined();
+            const payload = deniedRes.data?.['ProposeArtifactSuggestion'] as { Success: boolean; ErrorCode?: string };
+            expect(payload.Success).toBe(false);
+            expect(payload.ErrorCode).toBe('LOCK_VIOLATION');
+        }
+
+        // 2. Read-only commenter (CanRead=true, CanEdit=false) proposes successfully without mutating document content
+        const proposeRes = await graphql({
+            schema,
+            source: PROPOSE_MUTATION,
+            variableValues: {
+                artifactId: DIAGRAM_ID,
+                suggestionId: 'sugg-user-propose-1',
+                proposedReplacement: opsJson,
+                anchorJson: JSON.stringify(anchorObj),
+                originalSlice: 'Move node "Panel Review" from (80, 180)',
+                rationale: 'Proposed move-nodes',
+                operationsJson: opsJson,
+            },
+            contextValue: makeContext(icfCommenter, db.provider),
+        });
+        expect(proposeRes.errors).toBeUndefined();
+        const proposePayload = proposeRes.data?.['ProposeArtifactSuggestion'] as {
+            Success: boolean;
+            SuggestionID?: string;
+            ErrorMessage?: string | null;
+        };
+        expect(proposePayload.Success, proposePayload.ErrorMessage ?? '').toBe(true);
+        expect(proposePayload.SuggestionID).toBe('sugg-user-propose-1');
+
+        // Document content stays untouched while pending suggestion is durably stored in Configuration.suggestions
+        const v1AfterPropose = db.versionsByArtifact.get(DIAGRAM_ID)!.slice(-1)[0]!;
+        expect(ImportDiagramFromJson(v1AfterPropose.Content).Nodes.find((n) => n.ID === 'n-panel')?.Position).toEqual({ X: 80, Y: 180 });
+        const persistedSuggestions = (JSON.parse(v1AfterPropose.Configuration || '{}') as { suggestions?: Array<{ SuggestionID: string; AuthorUserID?: string; Status?: string }> }).suggestions ?? [];
+        const storedProposal = persistedSuggestions.find((s) => s.SuggestionID === 'sugg-user-propose-1');
+        expect(storedProposal?.Status).toBe('Pending');
+        expect(storedProposal?.AuthorUserID).toBe(icfCommenter.ID);
+
+        // 3. Invalid operation payload is rejected at proposal time
+        const badOpRes = await graphql({
+            schema,
+            source: PROPOSE_MUTATION,
+            variableValues: {
+                artifactId: DIAGRAM_ID,
+                proposedReplacement: JSON.stringify([{ Kind: 'upsert-node' }]),
+                operationsJson: JSON.stringify([{ Kind: 'upsert-node' }]),
+            },
+            contextValue: makeContext(icfCommenter, db.provider),
+        });
+        expect(badOpRes.errors).toBeUndefined();
+        expect((badOpRes.data?.['ProposeArtifactSuggestion'] as { Success: boolean }).Success).toBe(false);
+
+        // 4. Owner accepts the commenter's proposal -> saves version 2 with applied move/rename
+        const acceptRes = await graphql({
+            schema,
+            source: REVIEW_MUTATION,
+            variableValues: { artifactId: DIAGRAM_ID, suggestionId: 'sugg-user-propose-1', decision: 'accept' },
+            contextValue: makeContext(claireOwner, db.provider),
+        });
+        expect(acceptRes.errors).toBeUndefined();
+        const acceptPayload = acceptRes.data?.['ReviewArtifactSuggestion'] as {
+            Success: boolean;
+            Status?: string;
+            VersionSaved?: boolean;
+            VersionNumber?: number;
+        };
+        expect(acceptPayload.Success).toBe(true);
+        expect(acceptPayload.Status).toBe('Accepted');
+        expect(acceptPayload.VersionSaved).toBe(true);
+        expect(acceptPayload.VersionNumber).toBe(2);
+        const latestNode = ImportDiagramFromJson(db.versionsByArtifact.get(DIAGRAM_ID)!.slice(-1)[0]!.Content).Nodes.find((n) => n.ID === 'n-panel');
+        expect(latestNode?.Label).toBe('Panel Sign-Off (Proposed)');
+        expect(latestNode?.Position).toEqual({ X: 260, Y: 220 });
     });
 });

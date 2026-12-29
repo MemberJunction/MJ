@@ -27,7 +27,7 @@
         <button type="button" mjButton variant="outline" size="sm" data-testid="studio-auto-layout-btn" [disabled]="IsMutationBlocked || IsLayoutRunning" (click)="OnAutoLayout(Document?.Direction === 'horizontal' ? 'horizontal' : 'vertical')">
           <i class="fa-solid fa-diagram-project"></i><span>{{ IsLayoutRunning ? 'Laying out…' : 'Auto-Layout' }}</span>
         </button>
-        <button type="button" mjButton variant="outline" size="sm" data-testid="studio-import-btn" [disabled]="IsMutationBlocked" (click)="OnImportClick()">
+        <button type="button" mjButton variant="outline" size="sm" data-testid="studio-import-btn" [disabled]="ReadOnly || IsMutationBlocked" (click)="OnImportClick()">
           <i class="fa-solid fa-file-import"></i><span>Import</span>
         </button>
       }

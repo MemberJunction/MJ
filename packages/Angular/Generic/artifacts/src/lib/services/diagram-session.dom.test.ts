@@ -18,6 +18,7 @@ import {
 import {
     COLLAB_BROWSER_PROTOCOL_VERSION,
     DocumentCollaborationService,
+    PROPOSE_ARTIFACT_SUGGESTION_MUTATION,
     type DocumentCollaborationSession,
     REVIEW_ARTIFACT_SUGGESTION_MUTATION,
 } from './document-collaboration.service';
@@ -162,6 +163,80 @@ describe('PR1-S27: Diagram browser session, ticket negotiation, selective undo, 
             expectedRevisionHash: 'hash-123',
             reviewComment: 'Approved by Claire Dubois.',
         });
+    });
+
+    it('invokes server ProposeArtifactSuggestion GraphQL mutation with serialized anchor and operations (PR1-M04 F-1)', async () => {
+        const calls: Array<{ query: string; variables?: Record<string, unknown> }> = [];
+        const provider = Object.assign(Object.create(null) as IMetadataProvider, {
+            ExecuteGQL: async (query: string, variables?: Record<string, unknown>) => {
+                calls.push({ query, variables });
+                return {
+                    ProposeArtifactSuggestion: {
+                        Success: true,
+                        SuggestionID: 'sugg-icf-prop-1',
+                        ErrorCode: null,
+                        ErrorMessage: null,
+                        VersionID: 'ver-icf-1',
+                        VersionNumber: 1,
+                    },
+                };
+            },
+        });
+        const ops = [
+            {
+                Kind: 'delete-node' as const,
+                NodeID: 'node-old',
+                CascadeEdges: true,
+            },
+        ];
+        const res = await service.ProposeArtifactSuggestion(
+            'art-icf-diag-1',
+            {
+                SuggestionID: 'sugg-icf-prop-1',
+                Anchor: { domain: 'diagram', pageId: 'page-1', kind: 'node', elementId: 'node-old' },
+                OriginalSlice: 'Remove obsolete step',
+                ProposedReplacement: JSON.stringify(ops),
+                Rationale: 'Streamline ICF approval flow',
+                ExpectedRevisionHash: 'rev-hash-1',
+                Operations: ops,
+            },
+            { ProviderOverride: provider },
+        );
+        expect(res).toEqual({
+            HandledByServer: true,
+            Success: true,
+            SuggestionID: 'sugg-icf-prop-1',
+            ErrorCode: undefined,
+            ErrorMessage: undefined,
+            VersionID: 'ver-icf-1',
+            VersionNumber: 1,
+        });
+        expect(calls).toHaveLength(1);
+        expect(calls[0]!.query).toBe(PROPOSE_ARTIFACT_SUGGESTION_MUTATION);
+        expect(calls[0]!.variables).toMatchObject({
+            artifactId: 'art-icf-diag-1',
+            suggestionId: 'sugg-icf-prop-1',
+            originalSlice: 'Remove obsolete step',
+            proposedReplacement: JSON.stringify(ops),
+            rationale: 'Streamline ICF approval flow',
+            expectedRevisionHash: 'rev-hash-1',
+            operationsJson: JSON.stringify(ops),
+        });
+        expect(JSON.parse(String(calls[0]!.variables?.['anchorJson']))).toEqual({
+            domain: 'diagram',
+            pageId: 'page-1',
+            kind: 'node',
+            elementId: 'node-old',
+        });
+
+        // Non-GraphQL provider fails closed with HandledByServer=false
+        const noGqlRes = await service.ProposeArtifactSuggestion(
+            'art-icf-diag-1',
+            { ProposedReplacement: JSON.stringify(ops) },
+            { ProviderOverride: Object.create(null) as IMetadataProvider },
+        );
+        expect(noGqlRes.HandledByServer).toBe(false);
+        expect(noGqlRes.Success).toBe(false);
     });
 
     it('commits exactly ONE Yjs update per gesture, excludes signals/repair from selective undo, and restores hidden edges before compaction', () => {

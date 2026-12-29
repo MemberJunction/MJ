@@ -214,6 +214,27 @@ export class CreateInlineDelegatedArtifactResultOutput {
 }
 
 @ObjectType()
+export class ProposeArtifactSuggestionOutput {
+    @Field(() => Boolean)
+    Success: boolean;
+
+    @Field(() => String, { nullable: true })
+    SuggestionID?: string;
+
+    @Field(() => String, { nullable: true })
+    ErrorCode?: string;
+
+    @Field(() => String, { nullable: true })
+    ErrorMessage?: string;
+
+    @Field(() => String, { nullable: true })
+    VersionID?: string;
+
+    @Field(() => Int, { nullable: true })
+    VersionNumber?: number;
+}
+
+@ObjectType()
 export class ReviewArtifactSuggestionOutput {
     @Field(() => Boolean)
     Success: boolean;
@@ -2556,6 +2577,174 @@ export class DocumentCollaborationResolver extends ResolverBase {
             }
             record['OriginalText'] = params.anchorQuote;
             record['SuggestedText'] = params.proposedReplacement;
+        }
+        return record;
+    }
+
+    /**
+     * Proposes a pending artifact suggestion via `ArtifactCollaborationServer.ApplyServerSuggestionProposal`
+     * under the room's serialized lock (§2.6). Authorizes the `'propose'` action (`CanRead`, active non-guest)
+     * so both editors and read-only commenters can propose suggestions without mutating immutable saved versions.
+     */
+    @RefuseScopeLimitedPrincipals()
+    @Mutation(() => ProposeArtifactSuggestionOutput)
+    public async ProposeArtifactSuggestion(
+        @Arg('artifactId', () => String) artifactId: string,
+        @Arg('proposedReplacement', () => String) proposedReplacement: string,
+        @Ctx() context: AppContext,
+        @Arg('suggestionId', () => String, { nullable: true }) suggestionId?: string,
+        @Arg('anchorJson', () => String, { nullable: true }) anchorJson?: string,
+        @Arg('originalSlice', () => String, { nullable: true }) originalSlice?: string,
+        @Arg('rationale', () => String, { nullable: true }) rationale?: string,
+        @Arg('expectedRevisionHash', () => String, { nullable: true }) expectedRevisionHash?: string,
+        @Arg('operationsJson', () => String, { nullable: true }) operationsJson?: string
+    ): Promise<ProposeArtifactSuggestionOutput> {
+        const user = this.GetUserFromPayload(context.userPayload) ?? context.userPayload?.userRecord;
+        const provider = this.resolveProvider(context);
+        const normalizedArtifactId = (artifactId ?? '').trim();
+        const trimmedReplacement = typeof proposedReplacement === 'string' ? proposedReplacement.trim() : '';
+        const trimmedOperationsJson = typeof operationsJson === 'string' ? operationsJson.trim() : '';
+
+        if (!normalizedArtifactId || (!trimmedReplacement && !trimmedOperationsJson)) {
+            return {
+                Success: false,
+                ErrorCode: 'INVALID_CONTENT',
+                ErrorMessage: 'artifactId and proposedReplacement (or operationsJson) are required.'
+            };
+        }
+
+        await this.CheckAPIKeyScopeAuthorization('artifact:comment', normalizedArtifactId, context.userPayload);
+
+        const auth = await AuthorizeVisualReviewAction({
+            Provider: provider,
+            User: user,
+            ArtifactID: normalizedArtifactId,
+            Action: 'propose'
+        });
+        if (!auth.Allowed || !user) {
+            return {
+                Success: false,
+                ErrorCode: 'LOCK_VIOLATION',
+                ErrorMessage: auth.Reason || 'Permission denied: cannot propose suggestions on this artifact.'
+            };
+        }
+
+        const parsedAnchor = this.parseProposalJsonObject(anchorJson);
+        if (!parsedAnchor.Ok) {
+            return { Success: false, ErrorCode: 'INVALID_CONTENT', ErrorMessage: parsedAnchor.Error };
+        }
+        const parsedOperations = this.parseProposalOperationsArray(trimmedOperationsJson);
+        if (!parsedOperations.Ok) {
+            return { Success: false, ErrorCode: 'INVALID_CONTENT', ErrorMessage: parsedOperations.Error };
+        }
+
+        const domain = await this.resolveSuggestionDomain(provider, user, normalizedArtifactId, anchorJson);
+        const record = this.buildUserProposalSuggestionRecord({
+            domain,
+            artifactId: normalizedArtifactId,
+            user,
+            suggestionId,
+            anchor: parsedAnchor.Value,
+            originalSlice,
+            proposedReplacement: trimmedReplacement ? proposedReplacement : trimmedOperationsJson,
+            rationale,
+            expectedRevisionHash,
+            operations: parsedOperations.Value
+        });
+
+        const result = await ArtifactCollaborationServer.Instance.ApplyServerSuggestionProposal({
+            ArtifactID: normalizedArtifactId,
+            SuggestionRecord: record,
+            User: user,
+            Provider: provider
+        });
+        return {
+            Success: result.Success,
+            SuggestionID: result.SuggestionID,
+            ErrorCode: result.Success ? undefined : 'INVALID_CONTENT',
+            ErrorMessage: result.ErrorMessage,
+            VersionID: result.VersionID,
+            VersionNumber: result.VersionNumber
+        };
+    }
+
+    private parseProposalJsonObject(
+        rawJson?: string | null
+    ): { Ok: boolean; Value: Record<string, ArtifactJsonValue> | null; Error?: string } {
+        const trimmed = typeof rawJson === 'string' ? rawJson.trim() : '';
+        if (!trimmed) {
+            return { Ok: true, Value: null };
+        }
+        try {
+            const parsed = JSON.parse(trimmed) as ArtifactJsonValue;
+            if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+                return { Ok: false, Value: null, Error: 'anchorJson must be a JSON object.' };
+            }
+            return { Ok: true, Value: parsed as Record<string, ArtifactJsonValue> };
+        } catch {
+            return { Ok: false, Value: null, Error: 'anchorJson is not valid JSON.' };
+        }
+    }
+
+    private parseProposalOperationsArray(
+        rawJson: string
+    ): { Ok: boolean; Value: ArtifactJsonValue[] | null; Error?: string } {
+        if (!rawJson) {
+            return { Ok: true, Value: null };
+        }
+        try {
+            const parsed = JSON.parse(rawJson) as ArtifactJsonValue;
+            if (!Array.isArray(parsed) || parsed.length === 0) {
+                return { Ok: false, Value: null, Error: 'operationsJson must be a non-empty JSON array.' };
+            }
+            return { Ok: true, Value: parsed };
+        } catch {
+            return { Ok: false, Value: null, Error: 'operationsJson is not valid JSON.' };
+        }
+    }
+
+    private buildUserProposalSuggestionRecord(params: {
+        domain: 'document' | 'spreadsheet' | 'slides' | 'diagram' | 'workflow';
+        artifactId: string;
+        user: UserInfo;
+        suggestionId?: string;
+        anchor: Record<string, ArtifactJsonValue> | null;
+        originalSlice?: string;
+        proposedReplacement: string;
+        rationale?: string;
+        expectedRevisionHash?: string;
+        operations: ArtifactJsonValue[] | null;
+    }): Record<string, ArtifactJsonValue> {
+        const resolvedId = params.suggestionId?.trim() || randomUUID();
+        const anchorRecord: Record<string, ArtifactJsonValue> = params.anchor
+            ? { ...params.anchor, domain: params.domain }
+            : { domain: params.domain };
+        const record: Record<string, ArtifactJsonValue> = {
+            SuggestionID: resolvedId,
+            Domain: params.domain,
+            ArtifactID: params.artifactId,
+            Anchor: anchorRecord,
+            OriginalSlice: typeof params.originalSlice === 'string' ? params.originalSlice : '',
+            ProposedReplacement: params.proposedReplacement,
+            Rationale: typeof params.rationale === 'string' ? params.rationale : '',
+            AuthorName: params.user.Name || params.user.Email || 'Reviewer',
+            AuthorUserID: params.user.ID,
+            CreatedAt: new Date().toISOString(),
+            Status: 'Pending'
+        };
+        if (params.expectedRevisionHash?.trim()) {
+            record['ExpectedRevisionHash'] = params.expectedRevisionHash.trim();
+        }
+        if (params.operations) {
+            record['Operations'] = params.operations;
+        }
+        if (params.domain === 'document') {
+            record['OriginalMarkdown'] = record['OriginalSlice'];
+            record['ProposedMarkdown'] = params.proposedReplacement;
+            const blockId = anchorRecord['blockId'] ?? anchorRecord['BlockID'];
+            if (typeof blockId === 'string' && blockId.trim()) {
+                record['BlockID'] = blockId.trim();
+            }
         }
         return record;
     }

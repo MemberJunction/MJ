@@ -272,6 +272,7 @@ export class DiagramStudioComponent implements AfterViewInit, OnDestroy {
 
     private _document: DiagramDocument | null = null;
     private _readOnly = false;
+    private _canSuggest = false;
     private _viewMode: DiagramStudioViewMode = 'edit';
     private _appearance: 'system' | 'light' | 'dark' = 'system';
     private _brandTheme: DiagramBrandThemeInput | null = null;
@@ -359,6 +360,20 @@ export class DiagramStudioComponent implements AfterViewInit, OnDestroy {
     }
     public get ReadOnly(): boolean {
         return this._readOnly;
+    }
+
+    /** Allows authenticated commenters to propose suggestions in `suggest` mode while direct edits remain blocked. */
+    @Input()
+    public set CanSuggest(value: boolean) {
+        const next = Boolean(value);
+        if (next === this._canSuggest) return;
+        this._canSuggest = next;
+        if (this.IsMutationBlocked) this.cancelInFlightLayout();
+        this.controller?.UpdateOptions({ ReadOnly: this.EffectiveCanvasReadOnly });
+        this.cdr.markForCheck();
+    }
+    public get CanSuggest(): boolean {
+        return this._canSuggest;
     }
 
     @Input()
@@ -510,7 +525,9 @@ export class DiagramStudioComponent implements AfterViewInit, OnDestroy {
     }
 
     public get IsMutationBlocked(): boolean {
-        return this._readOnly || this._viewMode === 'clean-preview' || this._viewMode === 'diff';
+        if (this._viewMode === 'clean-preview' || this._viewMode === 'diff') return true;
+        if (this._viewMode === 'suggest' && this._canSuggest) return false;
+        return this._readOnly;
     }
 
     public get EffectiveCanvasReadOnly(): boolean {
@@ -1177,7 +1194,7 @@ export class DiagramStudioComponent implements AfterViewInit, OnDestroy {
     }
 
     public OnImportClick(): void {
-        if (this.IsMutationBlocked) return;
+        if (this._readOnly || this.IsMutationBlocked) return;
         this.ImportRequested.emit();
         this.CloseOverlay();
     }

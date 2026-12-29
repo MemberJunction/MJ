@@ -3654,6 +3654,49 @@ async function checkDslc7CollaborationResolverAndFileDownloadUrl(ctx: Integratio
         Assert(restoreRes?.RestoreArtifactVersion?.Success === true, `Owner RestoreArtifactVersion failed: ${restoreRes?.RestoreArtifactVersion?.ErrorMessage ?? ''}`);
         AssertEqual(restoreRes?.RestoreArtifactVersion?.VersionNumber, 3, 'RestoreArtifactVersion must append VersionNumber 3 with v1 content');
 
+        // ProposeArtifactSuggestion: unshared user is refused; authorized owner proposes successfully
+        const deniedPropose = (await granteeProvider.ExecuteGQL(
+            `mutation ProposeSugg($artifactId: String!, $proposedReplacement: String!, $originalSlice: String) {
+                ProposeArtifactSuggestion(artifactId: $artifactId, proposedReplacement: $proposedReplacement, originalSlice: $originalSlice) {
+                    Success ErrorCode ErrorMessage
+                }
+            }`,
+            { artifactId: tempArt.ID, originalSlice: 'Baseline v1', proposedReplacement: 'Unauthorized proposal' },
+        )) as { ProposeArtifactSuggestion?: { Success: boolean } } | null;
+        AssertEqual(deniedPropose?.ProposeArtifactSuggestion?.Success, false, 'Unshared user must be refused ProposeArtifactSuggestion');
+
+        const ownerPropose = (await ownerProvider.ExecuteGQL(
+            `mutation ProposeSugg(
+                $artifactId: String!
+                $suggestionId: String
+                $originalSlice: String
+                $proposedReplacement: String!
+                $rationale: String
+            ) {
+                ProposeArtifactSuggestion(
+                    artifactId: $artifactId
+                    suggestionId: $suggestionId
+                    originalSlice: $originalSlice
+                    proposedReplacement: $proposedReplacement
+                    rationale: $rationale
+                ) {
+                    Success SuggestionID ErrorCode ErrorMessage
+                }
+            }`,
+            {
+                artifactId: tempArt.ID,
+                suggestionId: 'it171-dslc7-proposed-1',
+                originalSlice: 'Baseline v1',
+                proposedReplacement: 'Proposed v1',
+                rationale: 'IT171 propose wire check',
+            },
+        )) as { ProposeArtifactSuggestion?: { Success: boolean; SuggestionID?: string | null; ErrorMessage?: string | null } } | null;
+        Assert(
+            ownerPropose?.ProposeArtifactSuggestion?.Success === true,
+            `Owner ProposeArtifactSuggestion failed: ${ownerPropose?.ProposeArtifactSuggestion?.ErrorMessage ?? ''}`,
+        );
+        AssertEqual(ownerPropose?.ProposeArtifactSuggestion?.SuggestionID, 'it171-dslc7-proposed-1', 'ProposeArtifactSuggestion must return SuggestionID');
+
         // ReviewArtifactSuggestion: read-only grantee is refused; authorized owner succeeds
         const deniedReview = (await granteeProvider.ExecuteGQL(
             `mutation ReviewSugg($artifactId: String!, $suggestionId: String!, $decision: String!) {

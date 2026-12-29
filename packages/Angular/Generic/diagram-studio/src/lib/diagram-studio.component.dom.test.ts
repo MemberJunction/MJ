@@ -176,6 +176,19 @@ describe('DiagramStudioComponent (PR1-S34 / §5.1)', () => {
         const undoBtn = el.querySelector<HTMLButtonElement>('[data-testid="studio-undo-btn"]');
         expect(undoBtn?.disabled).toBe(true);
 
+        // ReadOnly with CanSuggest=true unlocks Suggest-mode proposals while keeping Edit and Import blocked (F-1)
+        comp.CanSuggest = true;
+        fixture.detectChanges();
+        comp.OnStencilAdd(comp.Stencils[0]);
+        expect(emitted).toHaveLength(1); // Still blocked in edit mode
+        comp.OnSetViewMode('suggest');
+        fixture.detectChanges();
+        comp.OnStencilAdd(comp.Stencils[0]);
+        expect(emitted).toHaveLength(2);
+        expect(emitted[1].ViewMode).toBe('suggest');
+        const importBtn = el.querySelector<HTMLButtonElement>('[data-testid="studio-import-btn"]');
+        expect(importBtn?.disabled).toBe(true);
+
         fixture.destroy();
     });
 
