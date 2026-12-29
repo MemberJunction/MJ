@@ -16,6 +16,7 @@ import {
   PlainTextToHtml,
 } from '@memberjunction/html-editor-core/dom';
 import { CreateEl, InboxDomListenerBag } from './dom-helpers.js';
+import { TryApplyInlineMarkdownShortcut } from './inline-markdown-shortcuts.js';
 
 /** Compact Inbox composer toolbar preset powered by `@memberjunction/html-editor-core`. */
 export const INBOX_COMPOSER_TOOLBAR_ITEMS: readonly HtmlEditorToolbarItem[] = [
@@ -135,7 +136,7 @@ export function CreateInboxRichEditor(options: InboxRichEditorOptions): InboxRic
         return;
       }
       programmaticPlainPending = false;
-      const surfaceText = FragmentToPlainText(controller.SurfaceElement);
+      const surfaceText = FragmentToPlainText(controller.SurfaceElement).replace(/\u200B/g, '');
       currentPlainText = surfaceText;
       currentHtml = event.Html && event.Html.trim() ? event.Html : null;
       syncEmptyPlaceholder();
@@ -182,22 +183,37 @@ export function CreateInboxRichEditor(options: InboxRichEditorOptions): InboxRic
     },
   });
 
-  // Sync programmatic `.value = ...; dispatchEvent(new Event('input'))` edits to the host draft.
-  listeners.Add(surface, 'input', () => {
-    if (!programmaticPlainPending) {
-      return;
-    }
-    programmaticPlainPending = false;
-    options.OnBodyChange(currentPlainText, currentHtml);
+  // Track IME composition state so both live Markdown shortcuts and Enter-to-submit are IME-safe.
+  let isComposingIme = false;
+  let lastCompositionEndAt: number | null = null;
+  listeners.Add(surface, 'compositionstart', () => {
+    isComposingIme = true;
+  });
+  listeners.Add(surface, 'compositionend', (evt) => {
+    isComposingIme = false;
+    lastCompositionEndAt = evt.timeStamp;
   });
 
-  // Track compositionend timestamp so IME Enter confirmation never submits incomplete chat text.
-  let lastCompositionEndAt: number | null = null;
-  if (options.EnterToSubmit) {
-    listeners.Add(surface, 'compositionend', (evt) => {
-      lastCompositionEndAt = evt.timeStamp;
-    });
-  }
+  // Sync programmatic `.value = ...; dispatchEvent(new Event('input'))` edits to the host draft,
+  // and convert live inline Markdown shortcuts (`code`, ```code```, **bold**, *italic*) as the user types.
+  listeners.Add(surface, 'input', (evt) => {
+    if (programmaticPlainPending) {
+      programmaticPlainPending = false;
+      options.OnBodyChange(currentPlainText, currentHtml);
+      return;
+    }
+    if (options.Disabled || isComposingIme || (evt as InputEvent).isComposing) {
+      return;
+    }
+    if (TryApplyInlineMarkdownShortcut(doc, surface)) {
+      const nextPlain = FragmentToPlainText(controller.SurfaceElement).replace(/\u200B/g, '');
+      const nextSerialized = controller.GetHTML();
+      currentPlainText = nextPlain;
+      currentHtml = nextSerialized && nextSerialized.trim() ? nextSerialized : null;
+      syncEmptyPlaceholder();
+      options.OnBodyChange(currentPlainText, currentHtml);
+    }
+  });
 
   // Intercept Cmd/Ctrl+Enter (and IME-safe Enter in chat mode) in CAPTURE phase on `wrapper`
   // so it runs BEFORE `@memberjunction/html-editor-core`'s own keydown handler on `surface`

@@ -10,6 +10,7 @@ import {
   UUIDMap,
   UUIDSet,
   UUIDsEqual,
+  UserScopedCacheKey,
 } from '@memberjunction/global';
 import { DefaultUserDelegatedOAuthTokenResolver } from '@memberjunction/core-actions';
 import {
@@ -37,6 +38,7 @@ import {
   ApplyOptimisticMeetingRsvp,
   DeriveCanonicalReactionType,
   NormalizeMeetingInvite,
+  NormalizeOutboundInboxHtml,
   NormalizeReactionEmoji,
   ReactionEmojisEqual,
   RenderInboxMarkdownToSafeHtml,
@@ -127,13 +129,17 @@ import {
   InboxAudienceMismatchError,
   InboxChannelError,
   InboxChannelRegistry,
+  IsSafeAttachmentThumbnailMime,
   IsUuidIdentifier,
+  MAX_ATTACHMENT_THUMBNAIL_BYTES,
   MapTeamsReactionTypeToEmoji,
   MergeInboxMetadataJson,
   NormalizeReactionTypeForTeams,
   ParseAccountIncludedFolders,
   ParseAccountSourceSyncOptions,
+  ParseAccountSyncLookbackDays,
   ReclassifyRecipientsFromAddresses,
+  ResolveOrgMaxSyncLookbackDays,
   ResolveSourceChannelKind,
   TruncateToEntityFieldMaxLength,
   type InboxAccountFolderInfo,
@@ -1397,6 +1403,100 @@ export class InboxParticipantAvatarCache {
   }
 }
 
+const MAX_ATTACHMENT_THUMBNAIL_CACHE_ENTRIES = 250; // bounds server RAM (~250 * <=512 KiB worst case, typically ~20 KiB each)
+const ATTACHMENT_THUMBNAIL_CACHE_TTL_MS = 10 * 60_000; // 10-minute positive thumbnail TTL avoids hammering Graph on thread re-renders
+const ATTACHMENT_THUMBNAIL_NEGATIVE_CACHE_TTL_MS = 60_000; // 1-minute negative TTL avoids repeated 404s while allowing quick recovery
+
+interface ThumbnailCacheEntry {
+  Result: InboxAttachmentContentResult;
+  ExpiresAtMs: number;
+}
+
+/**
+ * Bounded per-user in-memory LRU cache for lightweight document/image attachment thumbnails.
+ * Strictly keyed via `UserScopedCacheKey(userID, ...)` so one user's SharePoint/OneDrive or
+ * mailbox thumbnail can NEVER be served to another user (FLS user-keyed cache invariant).
+ */
+export class InboxAttachmentThumbnailCache {
+  private readonly entries = new Map<string, ThumbnailCacheEntry>();
+  private readonly maxEntries: number;
+  private readonly positiveTtlMs: number;
+  private readonly negativeTtlMs: number;
+
+  constructor(
+    maxEntries = MAX_ATTACHMENT_THUMBNAIL_CACHE_ENTRIES,
+    positiveTtlMs = ATTACHMENT_THUMBNAIL_CACHE_TTL_MS,
+    negativeTtlMs = ATTACHMENT_THUMBNAIL_NEGATIVE_CACHE_TTL_MS,
+  ) {
+    this.maxEntries = Math.max(1, maxEntries);
+    this.positiveTtlMs = Math.max(1000, positiveTtlMs);
+    this.negativeTtlMs = Math.max(1000, negativeTtlMs);
+  }
+
+  private buildKey(userID: string | null | undefined, messageID: string, attachmentID: string): string | null {
+    return UserScopedCacheKey(
+      userID,
+      'inbox-att-thumb',
+      messageID.trim().toLowerCase(),
+      attachmentID.trim().toLowerCase(),
+    );
+  }
+
+  public Get(
+    userID: string | null | undefined,
+    messageID: string,
+    attachmentID: string,
+    nowMs = Date.now(),
+  ): { Hit: true; Result: InboxAttachmentContentResult } | { Hit: false } {
+    const key = this.buildKey(userID, messageID, attachmentID);
+    if (!key) {
+      return { Hit: false };
+    }
+    const found = this.entries.get(key);
+    if (!found) {
+      return { Hit: false };
+    }
+    if (found.ExpiresAtMs <= nowMs) {
+      this.entries.delete(key);
+      return { Hit: false };
+    }
+    this.entries.delete(key);
+    this.entries.set(key, found);
+    return { Hit: true, Result: { ...found.Result } };
+  }
+
+  public Set(
+    userID: string | null | undefined,
+    messageID: string,
+    attachmentID: string,
+    result: InboxAttachmentContentResult,
+    nowMs = Date.now(),
+  ): void {
+    const key = this.buildKey(userID, messageID, attachmentID);
+    if (!key) {
+      // Never cache without a valid per-user scope key.
+      return;
+    }
+    if (this.entries.has(key)) {
+      this.entries.delete(key);
+    } else if (this.entries.size >= this.maxEntries) {
+      const oldestKey = this.entries.keys().next().value;
+      if (oldestKey !== undefined) {
+        this.entries.delete(oldestKey);
+      }
+    }
+    const ttl = result.Success ? this.positiveTtlMs : this.negativeTtlMs;
+    this.entries.set(key, { Result: { ...result }, ExpiresAtMs: nowMs + ttl });
+  }
+
+  public get Size(): number {
+    return this.entries.size;
+  }
+
+  public Clear(): void {
+    this.entries.clear();
+  }
+}
 /**
  * Combine organization-configured `InternalDomains` with the connected account's own non-consumer
  * email domain (e.g. `cheese-federation.org` for `claire@cheese-federation.org`) so replying to yourself or a
@@ -1570,6 +1670,7 @@ export function ApplyMessageReactionToggle(
 
 export class InboxService implements InboxTriageWorkflowServiceRuntime {
   private readonly avatarCache = new InboxParticipantAvatarCache();
+  private readonly thumbnailCache = new InboxAttachmentThumbnailCache();
   public readonly ChannelRegistry = new InboxChannelRegistry();
   public readonly ResolverRegistry = new InboxEntityResolverRegistry();
   public readonly PromotionSinkRegistry = new InboxPromotionSinkRegistry();
@@ -1754,14 +1855,15 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
   }
 
   /**
-   * Download attachment bytes for a message after verifying live principal-scoped RLS ownership
-   * of the message, its thread, and its connected account.
+   * Download attachment bytes (or lightweight raster `'thumbnail'` preview) for a message after
+   * verifying live principal-scoped RLS ownership of the message, its thread, and its account.
    */
   public async GetAttachmentContent(
     provider: IMetadataProvider,
     user: UserInfo,
     messageId: string,
     attachmentId: string,
+    variant: 'full' | 'thumbnail' = 'full',
   ): Promise<InboxAttachmentContentResult> {
     if (!messageId?.trim() || !attachmentId?.trim()) {
       return { Success: false, ErrorMessage: 'MessageID and AttachmentID are required.' };
@@ -1828,6 +1930,44 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
 
     if (isCidLookup && matched.ContentType && !isSafeInlineCidImageMime(matched.ContentType)) {
       return { Success: false, ErrorMessage: 'Inline cid: attachment content type is not a safe raster image.' };
+    }
+
+    if (variant === 'thumbnail') {
+      const cached = this.thumbnailCache.Get(user.ID, msg.ID, matched.AttachmentKey);
+      if (cached.Hit) {
+        return cached.Result;
+      }
+      try {
+        const driver = this.ChannelRegistry.ResolveDriver(channelType);
+        const resolvedPolicy = await LoadAndResolveEffectiveInboxPolicy(provider, user);
+        const thumbRes = await driver.GetAttachmentThumbnail(
+          this.buildChannelContext(provider, user, channelType, account, resolvedPolicy.EffectivePolicy.InternalDomains),
+          {
+            ProviderMessageID: msg.ProviderMessageID,
+            AttachmentID: matched.AttachmentKey,
+            Attachment: matched.Metadata,
+            MetadataJSON: msg.MetadataJSON ?? null,
+          },
+        );
+        let safeResult: InboxAttachmentContentResult = thumbRes;
+        if (thumbRes.Success) {
+          const byteLen = thumbRes.Base64Content
+            ? Buffer.from(thumbRes.Base64Content, 'base64').byteLength
+            : 0;
+          if (!thumbRes.Base64Content || !IsSafeAttachmentThumbnailMime(thumbRes.ContentType) || byteLen > MAX_ATTACHMENT_THUMBNAIL_BYTES) {
+            safeResult = { Success: false, ErrorMessage: 'Thumbnail did not meet safe raster image or size limits.' };
+          }
+        }
+        this.thumbnailCache.Set(user.ID, msg.ID, matched.AttachmentKey, safeResult);
+        return safeResult;
+      } catch (err) {
+        const errResult: InboxAttachmentContentResult = {
+          Success: false,
+          ErrorMessage: err instanceof Error ? err.message : String(err),
+        };
+        this.thumbnailCache.Set(user.ID, msg.ID, matched.AttachmentKey, errResult);
+        return errResult;
+      }
     }
 
     try {
@@ -2666,10 +2806,23 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
   }
 
   /**
-   * Update per-account sync preferences (`SyncPolicyJSON.includedFolders`, `syncTagsToSource`,
-   * `writeCorrelationIdToSource`, and/or `IsActive`).
-   * Clears `SyncCursorJSON` when `IncludedFolders` changes or `ResetCursor` is true so the
-   * next sync reflects the updated folder selection cleanly.
+   * Resolve the org-wide sync lookback governance ceiling (`Inbox.MaxSyncLookbackDays`)
+   * from `MJ: Application Settings`.
+   */
+  public async ResolveMaxSyncLookbackDays(
+    provider: IMetadataProvider,
+    user: UserInfo,
+  ): Promise<number> {
+    return ResolveOrgMaxSyncLookbackDays(provider, user);
+  }
+
+  /**
+   * Update per-account sync preferences (`SyncPolicyJSON.includedFolders`, `syncLookbackDays`,
+   * `syncTagsToSource`, `writeCorrelationIdToSource`, and/or `IsActive`).
+   * Strictly clamps `SyncLookbackDays` against the server-authoritative org governance ceiling
+   * (`Inbox.MaxSyncLookbackDays`), and clears `SyncCursorJSON` when `IncludedFolders` changes,
+   * the lookback window widens, or `ResetCursor` is true so the next sync fetches the newly
+   * exposed range cleanly.
    */
   public async UpdateAccountSyncPolicy(
     provider: IMetadataProvider,
@@ -2681,6 +2834,7 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
       ResetCursor?: boolean;
       SyncTagsToSource?: boolean;
       WriteCorrelationIdToSource?: boolean;
+      SyncLookbackDays?: number;
     },
   ): Promise<{
     Success: boolean;
@@ -2689,6 +2843,8 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
     IncludedFolders?: string[];
     SyncTagsToSource?: boolean;
     WriteCorrelationIdToSource?: boolean;
+    SyncLookbackDays?: number;
+    MaxSyncLookbackDays?: number;
     ErrorMessage?: string;
   }> {
     const account = await this.loadAccount(provider, user, input.AccountID);
@@ -2718,13 +2874,21 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
       }
     }
 
+    const maxSyncLookbackDays = await ResolveOrgMaxSyncLookbackDays(provider, user);
+    const previousLookbackDays = ParseAccountSyncLookbackDays(account.SyncPolicyJSON, maxSyncLookbackDays);
+    let effectiveLookbackDays = previousLookbackDays;
+    let lookbackWidened = false;
+
     let nextPolicyJson = account.SyncPolicyJSON;
     let foldersChanged = false;
     let effectiveIncludedFolders = ParseAccountIncludedFolders(account.SyncPolicyJSON);
+    const hasLookbackUpdate =
+      typeof input.SyncLookbackDays === 'number' && Number.isFinite(input.SyncLookbackDays);
     const hasPolicyFieldUpdate =
       Array.isArray(input.IncludedFolders) ||
       typeof input.SyncTagsToSource === 'boolean' ||
-      typeof input.WriteCorrelationIdToSource === 'boolean';
+      typeof input.WriteCorrelationIdToSource === 'boolean' ||
+      hasLookbackUpdate;
 
     if (hasPolicyFieldUpdate) {
       let existingObj: Record<string, unknown> = {};
@@ -2762,12 +2926,20 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
         existingObj['writeCorrelationIdToSource'] = input.WriteCorrelationIdToSource;
       }
 
+      if (hasLookbackUpdate) {
+        const clampedDays = Math.max(1, Math.min(maxSyncLookbackDays, Math.floor(input.SyncLookbackDays!)));
+        lookbackWidened = clampedDays > previousLookbackDays;
+        effectiveLookbackDays = clampedDays;
+        delete existingObj['SyncLookbackDays'];
+        existingObj['syncLookbackDays'] = clampedDays;
+      }
+
       nextPolicyJson = JSON.stringify(existingObj);
     }
 
     const effectiveSourceSync = ParseAccountSourceSyncOptions(nextPolicyJson, driverCaps);
     const nextIsActive = typeof input.IsActive === 'boolean' ? input.IsActive : account.IsActive;
-    const shouldResetCursor = Boolean(input.ResetCursor || foldersChanged);
+    const shouldResetCursor = Boolean(input.ResetCursor || foldersChanged || lookbackWidened);
 
     account.SyncPolicyJSON = nextPolicyJson;
     account.IsActive = nextIsActive;
@@ -2812,6 +2984,8 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
       IncludedFolders: effectiveIncludedFolders,
       SyncTagsToSource: effectiveSourceSync.SyncTagsToSource,
       WriteCorrelationIdToSource: effectiveSourceSync.WriteCorrelationIdToSource,
+      SyncLookbackDays: effectiveLookbackDays,
+      MaxSyncLookbackDays: maxSyncLookbackDays,
     };
   }
 
@@ -7532,6 +7706,7 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
 
     const driver = this.ChannelRegistry.ResolveDriver(channelType);
     const resolvedPolicy = await LoadAndResolveEffectiveInboxPolicy(provider, user);
+    const maxSyncLookbackDays = await ResolveOrgMaxSyncLookbackDays(provider, user);
     let syncResult;
     try {
       syncResult = await driver.SyncAccount(
@@ -7542,6 +7717,7 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
           account,
           resolvedPolicy.EffectivePolicy.InternalDomains,
           resolvedPolicy.EffectivePolicy.InternalDomainsLockedByLowerTier,
+          maxSyncLookbackDays,
         ),
         forceFullSync,
       );
@@ -11026,7 +11202,7 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
       msg.Subject = normalizedSubject;
       msg.BodyPlainText = normalizedBody;
       msg.BodyHTML = input.BodyHTML?.trim()
-        ? input.BodyHTML
+        ? NormalizeOutboundInboxHtml(input.BodyHTML)
         : RenderInboxMarkdownToSafeHtml(normalizedBody) || null;
       msg.CanonicalDigest = ComputeCanonicalDigest(normalizedBody, this.hmacSecret);
       if (normalizedAttachments.length > 0) {
@@ -11436,7 +11612,7 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
           record.CanonicalDigest = ComputeCanonicalDigest(normalizedBody, this.hmacSecret);
         }
         if (patch.BodyHTML !== undefined) {
-          record.BodyHTML = patch.BodyHTML;
+          record.BodyHTML = patch.BodyHTML ? NormalizeOutboundInboxHtml(patch.BodyHTML) : patch.BodyHTML;
         } else if (shouldClearBodyHtml) {
           record.BodyHTML = null;
         }
@@ -11997,7 +12173,7 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
             record.BodyPlainText = normalizedBody;
           }
           if (options?.BodyHTML !== undefined) {
-            record.BodyHTML = options.BodyHTML;
+            record.BodyHTML = options.BodyHTML ? NormalizeOutboundInboxHtml(options.BodyHTML) : options.BodyHTML;
           } else if (shouldClearBodyHtml || canBackfillBodyHtml) {
             record.BodyHTML = RenderInboxMarkdownToSafeHtml(normalizedBody) || null;
           }
@@ -16442,6 +16618,7 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
     account: MJInboxAccountEntity,
     internalDomains?: ReadonlyArray<string>,
     internalDomainsLockedByLowerTier?: boolean,
+    maxSyncLookbackDays?: number,
   ): InboxChannelProviderContext {
     return {
       Provider: provider,
@@ -16452,6 +16629,7 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
       InternalDomains: ResolveEffectiveInternalDomains(internalDomains ?? [], account.AddressOrHandle, {
         LockedByLowerTier: internalDomainsLockedByLowerTier,
       }),
+      ...(typeof maxSyncLookbackDays === 'number' ? { MaxSyncLookbackDays: maxSyncLookbackDays } : {}),
     };
   }
 

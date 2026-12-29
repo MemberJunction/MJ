@@ -786,3 +786,194 @@ export function ComputeSnoozePresetIso(preset: InboxSnoozePreset, now: Date = ne
 function escapeAttrValue(value: string): string {
   return value.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 }
+
+const TRAILING_SPACER_BLOCK_TAGS: ReadonlySet<string> = new Set(['p', 'div', 'span', 'o:p']);
+const BLANK_SPACER_ALLOWED_TAGS: ReadonlySet<string> = new Set([
+  'br',
+  'o:p',
+  'span',
+  'font',
+  'b',
+  'strong',
+  'i',
+  'em',
+  'u',
+  'p',
+  'div',
+]);
+const TRAILING_SINGLE_BR_RE = /^<br\b[^<>]*\/?>$/i;
+
+function isBlankSpacerContent(innerHtml: string): boolean {
+  if (!innerHtml) return true;
+  // Single-pass linear scanner: returns true ONLY when every tag is in the benign empty-formatting
+  // allowlist and every text segment contains only whitespace or non-breaking/zero-width spaces.
+  let pos = 0;
+  while (pos < innerHtml.length) {
+    const lt = innerHtml.indexOf('<', pos);
+    const textEnd = lt === -1 ? innerHtml.length : lt;
+    if (textEnd > pos) {
+      const textSegment = innerHtml
+        .slice(pos, textEnd)
+        .replace(/&nbsp;|&#160;|&#xa0;|\u00a0|\u200b|\ufeff/gi, '')
+        .trim();
+      if (textSegment.length > 0) {
+        return false;
+      }
+    }
+    if (lt === -1) {
+      break;
+    }
+    const gt = innerHtml.indexOf('>', lt + 1);
+    if (gt === -1) {
+      return false;
+    }
+    const rawTag = innerHtml.slice(lt + 1, gt).trim();
+    const withoutSlash = rawTag.startsWith('/') ? rawTag.slice(1).trimStart() : rawTag;
+    const nameMatch = /^([a-z][a-z0-9:-]*)/i.exec(withoutSlash);
+    const tagName = nameMatch ? nameMatch[1]!.toLowerCase() : '';
+    if (!BLANK_SPACER_ALLOWED_TAGS.has(tagName)) {
+      return false;
+    }
+    pos = gt + 1;
+  }
+  return true;
+}
+
+/**
+ * Trim trailing empty Outlook/Exchange HTML spacers (`<p class="MsoNormal"><o:p>&nbsp;</o:p></p>`,
+ * `<div><br></div>`, trailing `<br>` runs) at the end of an HTML email fragment (including inside
+ * a trailing `</body>` / `</html>` or single trailing `</div>` wrapper) so rendered emails do not
+ * exhibit 200–350px of blank vertical void beneath their signature.
+ *
+ * Strictly bounded linear scanning — never runs polynomial regexes over untrusted HTML.
+ */
+export function TrimTrailingEmptyHtmlSpacers(html: string): string {
+  if (!html || !html.trim()) {
+    return html;
+  }
+
+  // Peel off trailing </body></html> closing suffix so we can trim empty blocks right before </body>.
+  let suffix = '';
+  let body = html.trimEnd();
+  for (let pass = 0; pass < 3; pass++) {
+    const closeHtmlMatch = /(<\/(?:body|html)\s*>\s*)$/i.exec(body);
+    if (!closeHtmlMatch) break;
+    suffix = closeHtmlMatch[1]! + suffix;
+    body = body.slice(0, body.length - closeHtmlMatch[1]!.length).trimEnd();
+  }
+
+  // Also preserve a trailing closing `</div>` (e.g. Outlook `<div class="WordSection1">...</div>`)
+  // by trimming empty spacers right inside it without breaking balanced wrapper tags.
+  let wrapperSuffix = '';
+  for (let depth = 0; depth < 3; depth++) {
+    const prev = body;
+    body = trimTrailingSpacerSequence(body);
+    if (body !== prev) continue;
+    const trailingDivClose = /(<\/div\s*>\s*)$/i.exec(body);
+    if (!trailingDivClose) break;
+    const beforeClose = body.slice(0, body.length - trailingDivClose[1]!.length).trimEnd();
+    const trimmedInner = trimTrailingSpacerSequence(beforeClose);
+    if (trimmedInner === beforeClose) {
+      break;
+    }
+    wrapperSuffix = trailingDivClose[1]! + wrapperSuffix;
+    body = trimmedInner;
+  }
+
+  return `${body}${wrapperSuffix}${suffix}`;
+}
+
+function trimTrailingSpacerSequence(input: string): string {
+  // Lowercase once and shrink `endIdx` monotonically so peeling thousands of trailing empty
+  // spacers runs in strictly O(n) time instead of O(n^2) repeated string lowercasing/slicing.
+  let endIdx = input.length;
+  while (endIdx > 0 && /\s/.test(input[endIdx - 1]!)) {
+    endIdx--;
+  }
+  if (endIdx === 0) return '';
+  const lower = input.slice(0, endIdx).toLowerCase();
+
+  while (endIdx > 0) {
+    const prevEnd = endIdx;
+    const lastGt = endIdx - 1;
+    if (input[lastGt] !== '>') {
+      break;
+    }
+    const lastLt = input.lastIndexOf('<', lastGt);
+    if (lastLt === -1) {
+      break;
+    }
+    const tailTag = input.slice(lastLt, lastGt + 1);
+    if (TRAILING_SINGLE_BR_RE.test(tailTag)) {
+      endIdx = lastLt;
+      while (endIdx > 0 && /\s/.test(input[endIdx - 1]!)) endIdx--;
+      if (endIdx >= prevEnd) break;
+      continue;
+    }
+    const closeMatch = /^<\/\s*([a-z][a-z0-9:-]*)\s*>$/i.exec(tailTag);
+    if (!closeMatch) {
+      break;
+    }
+    const tagName = closeMatch[1]!.toLowerCase();
+    if (!TRAILING_SPACER_BLOCK_TAGS.has(tagName)) {
+      break;
+    }
+    const openStart = findMatchingOpenTagBefore(input, lower, lastLt, tagName);
+    if (openStart < 0 || openStart >= lastLt) {
+      break;
+    }
+    const openEnd = input.indexOf('>', openStart);
+    if (openEnd < 0 || openEnd >= lastLt) {
+      break;
+    }
+    const inner = input.slice(openEnd + 1, lastLt);
+    if (!isBlankSpacerContent(inner)) {
+      break;
+    }
+    endIdx = openStart;
+    while (endIdx > 0 && /\s/.test(input[endIdx - 1]!)) endIdx--;
+    if (endIdx >= prevEnd) break;
+  }
+  return input.slice(0, endIdx);
+}
+
+function findMatchingOpenTagBefore(
+  html: string,
+  lower: string,
+  closeTagStart: number,
+  tagName: string,
+): number {
+  const openNeedle = `<${tagName}`;
+  const closeNeedle = `</${tagName}`;
+  let depth = 1;
+  let searchEnd = closeTagStart;
+
+  while (searchEnd > 0) {
+    const prevOpen = lower.lastIndexOf(openNeedle, searchEnd - 1);
+    const prevClose = lower.lastIndexOf(closeNeedle, searchEnd - 1);
+    if (prevOpen === -1) {
+      return -1;
+    }
+    if (prevClose > prevOpen) {
+      const afterClose = lower[prevClose + closeNeedle.length] ?? '';
+      if (!afterClose || /[\s>]/.test(afterClose)) {
+        depth++;
+      }
+      searchEnd = prevClose;
+      continue;
+    }
+    const afterOpen = lower[prevOpen + openNeedle.length] ?? '';
+    if (!afterOpen || /[\s/>]/.test(afterOpen)) {
+      const openEnd = html.indexOf('>', prevOpen);
+      const isSelfClosing = openEnd > prevOpen && html[openEnd - 1] === '/';
+      if (!isSelfClosing) {
+        depth--;
+        if (depth === 0) {
+          return prevOpen;
+        }
+      }
+    }
+    searchEnd = prevOpen;
+  }
+  return -1;
+}
