@@ -12,6 +12,7 @@ import {
 } from '@memberjunction/inbox-core';
 import {
   MJInboxAttachModalController,
+  MJInboxAttachmentPreviewModalController,
   MJInboxChannelRegistryController,
   MJInboxComposeModalController,
   MJInboxComposerController,
@@ -19,6 +20,10 @@ import {
   MJInboxThreadDetailController,
   MJInboxThreadListController,
   type InboxAttachModalControllerOptions,
+  type InboxAttachmentContentFetcher,
+  type InboxAttachmentContentViewMode,
+  type InboxAttachmentPreviewItem,
+  type InboxAttachmentPreviewModalControllerOptions,
   type InboxChannelRegistryControllerOptions,
   type InboxComposeModalControllerOptions,
   type InboxComposerControllerOptions,
@@ -260,6 +265,58 @@ export class MJInboxChannelRegistryModalComponent implements AfterViewInit, OnDe
     const host = this.l1Host?.nativeElement;
     if (!host) return;
     this.controller = new MJInboxChannelRegistryController(this.options);
+    this.controller.Mount(host);
+  }
+
+  public ngOnDestroy(): void {
+    this.controller?.Destroy();
+    this.controller = null;
+  }
+}
+
+/** Pure L1A Angular wrapper mounting {@link MJInboxAttachmentPreviewModalController}. */
+@Component({
+  standalone: true,
+  selector: 'mj-inbox-attachment-preview-modal',
+  host: { 'data-mj-ui-layer': 'L1A', 'data-mj-ui-name': 'mj-inbox-attachment-preview-modal' },
+  template: `<div #l1Host></div>`,
+  changeDetection: ChangeDetectionStrategy.OnPush,
+})
+export class MJInboxAttachmentPreviewModalComponent implements AfterViewInit, OnDestroy {
+  @ViewChild('l1Host', { static: true }) private l1Host?: ElementRef<HTMLElement>;
+  private controller: MJInboxAttachmentPreviewModalController | null = null;
+  private options: InboxAttachmentPreviewModalControllerOptions = { IsOpen: false };
+
+  @Input()
+  public set Options(value: InboxAttachmentPreviewModalControllerOptions | null | undefined) {
+    if (!value) return;
+    this.options = value;
+    this.controller?.Update(value);
+  }
+  public get Options(): InboxAttachmentPreviewModalControllerOptions {
+    return this.options;
+  }
+
+  public OpenPreview(item: InboxAttachmentPreviewItem, fetcher?: InboxAttachmentContentFetcher): void {
+    this.controller?.OpenPreview(item, fetcher);
+  }
+
+  public Close(): void {
+    this.controller?.Close();
+  }
+
+  public GetContentViewMode(): InboxAttachmentContentViewMode {
+    return this.controller?.GetContentViewMode() ?? 'preview';
+  }
+
+  public SetContentViewMode(mode: InboxAttachmentContentViewMode): void {
+    this.controller?.SetContentViewMode(mode);
+  }
+
+  public ngAfterViewInit(): void {
+    const host = this.l1Host?.nativeElement;
+    if (!host) return;
+    this.controller = new MJInboxAttachmentPreviewModalController(this.options);
     this.controller.Mount(host);
   }
 

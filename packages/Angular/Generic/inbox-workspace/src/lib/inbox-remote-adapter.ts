@@ -287,6 +287,7 @@ export interface InboxThreadSummaryRow {
     IsExternal?: boolean;
   }>;
   HasSentMessage: boolean;
+  AttachmentCount?: number;
   MessagesPerHour: number;
   MentionsCurrentUser: boolean;
   Tags: string[];
@@ -1401,7 +1402,10 @@ export class InboxRemoteDataAdapter {
     Limit?: number;
   }): Promise<InboxWorkspaceData> {
     const view = options?.View ?? 'inbox';
-    const listInput: Parameters<InboxListThreadsOperation['Execute']>[0] & { IncludeViewCounts?: boolean } = {
+    const listInput: Parameters<InboxListThreadsOperation['Execute']>[0] & {
+      HasAttachmentsOnly?: boolean;
+      IncludeViewCounts?: boolean;
+    } = {
       ...this.buildListThreadsInput(view, options?.ChannelTypeID ?? null, 0, options?.Limit),
       IncludeViewCounts: true,
     };
@@ -1536,6 +1540,10 @@ export class InboxRemoteDataAdapter {
         Snoozed: typeof parsed.Snoozed === 'number' && Number.isFinite(parsed.Snoozed) ? Math.max(0, parsed.Snoozed) : 0,
         Archive: typeof parsed.Archive === 'number' && Number.isFinite(parsed.Archive) ? Math.max(0, parsed.Archive) : 0,
         Sent: typeof parsed.Sent === 'number' && Number.isFinite(parsed.Sent) ? Math.max(0, parsed.Sent) : 0,
+        Attachments:
+          typeof parsed.Attachments === 'number' && Number.isFinite(parsed.Attachments)
+            ? Math.max(0, parsed.Attachments)
+            : 0,
       };
     } catch {
       return null;
@@ -1551,9 +1559,13 @@ export class InboxRemoteDataAdapter {
     startRow = 0,
     limit = DEFAULT_INBOX_PAGE_SIZE,
     includeViewCounts = false,
+    hasAttachmentsOnly = false,
   ): Promise<{ Threads: InboxThreadModel[]; TotalCount: number; ViewCounts?: InboxWorkspaceViewCounts | null }> {
-    const baseInput: Parameters<InboxListThreadsOperation['Execute']>[0] & { IncludeViewCounts?: boolean } = {
-      ...this.buildListThreadsInput(view, channelTypeID, startRow, limit),
+    const baseInput: Parameters<InboxListThreadsOperation['Execute']>[0] & {
+      HasAttachmentsOnly?: boolean;
+      IncludeViewCounts?: boolean;
+    } = {
+      ...this.buildListThreadsInput(view, channelTypeID, startRow, limit, hasAttachmentsOnly),
       ...(includeViewCounts ? { IncludeViewCounts: true } : {}),
     };
     const res = await new InboxListThreadsOperation().Execute(baseInput, { provider: this.provider });
@@ -3645,6 +3657,7 @@ export class InboxRemoteDataAdapter {
     channelTypeID: string | null,
     startRow = 0,
     limit = DEFAULT_INBOX_PAGE_SIZE,
+    hasAttachmentsOnly = false,
   ) {
     return {
       ChannelTypeID: channelTypeID ?? undefined,
@@ -3659,6 +3672,7 @@ export class InboxRemoteDataAdapter {
       NeedsReplyOnly: view === 'needsReply' ? true : undefined,
       StarredOnly: view === 'starred' ? true : undefined,
       HasSentOnly: view === 'sent' ? true : undefined,
+      HasAttachmentsOnly: view === 'attachments' || hasAttachmentsOnly ? true : undefined,
       StartRow: startRow > 0 ? startRow : undefined,
       Limit: limit,
     };
@@ -3884,6 +3898,7 @@ export class InboxRemoteDataAdapter {
       LastMessageIsCurrentUser: derived.LastMessageIsCurrentUser,
       Participants: persistedChatParticipants.length > 0 ? persistedChatParticipants : derived.Participants,
       HasSentMessage: derived.HasSentMessage,
+      AttachmentCount: derived.AttachmentCount,
       MessagesPerHour: derived.MessagesPerHour,
       MentionsCurrentUser: derived.MentionsCurrentUser,
       Messages: messages,
@@ -3915,6 +3930,7 @@ export class InboxRemoteDataAdapter {
     LastMessageIsCurrentUser: boolean | null;
     Participants: InboxParticipantModel[];
     HasSentMessage: boolean;
+    AttachmentCount: number;
     MessagesPerHour: number;
     MentionsCurrentUser: boolean;
   } {
@@ -3930,6 +3946,7 @@ export class InboxRemoteDataAdapter {
         // BCC-contaminated summary participants.
         Participants: [],
         HasSentMessage: fallback.HasSentMessage,
+        AttachmentCount: fallback.AttachmentCount ?? 0,
         MessagesPerHour: fallback.MessagesPerHour,
         MentionsCurrentUser: fallback.MentionsCurrentUser,
       };
@@ -3985,6 +4002,7 @@ export class InboxRemoteDataAdapter {
     };
 
     let hasSent = fallback.HasSentMessage;
+    let attachmentCount = 0;
     let mentionsSelf = fallback.MentionsCurrentUser;
     const userMentionTokens = buildCurrentUserMentionTokens(
       this.provider.CurrentUser?.Email,
@@ -3994,12 +4012,17 @@ export class InboxRemoteDataAdapter {
     let recentCount = 0;
 
     for (const msg of nonDrafts) {
-      if (
-        msg.Direction === 'Outbound' &&
-        msg.OutboxState !== 'Failed' &&
-        msg.OutboxState !== 'Pending Approval'
-      ) {
+      const isCommittedOrQueued =
+        msg.OutboxState !== 'Failed' && msg.OutboxState !== 'Pending Approval';
+      if (msg.Direction === 'Outbound' && isCommittedOrQueued) {
         hasSent = true;
+      }
+      if (isCommittedOrQueued) {
+        for (const att of msg.Attachments ?? []) {
+          if (att && att.IsInline !== true) {
+            attachmentCount++;
+          }
+        }
       }
       const msgTs = Date.parse(msg.SentOrReceivedAt);
       if (!Number.isNaN(msgTs) && nowMs - msgTs <= ONE_HOUR_MS) {
@@ -4050,6 +4073,7 @@ export class InboxRemoteDataAdapter {
           ? Array.from(participantMap.values())
           : [],
       HasSentMessage: hasSent,
+      AttachmentCount: attachmentCount,
       MessagesPerHour: Math.max(fallback.MessagesPerHour, recentCount || 1),
       MentionsCurrentUser: mentionsSelf,
     };
@@ -4559,6 +4583,10 @@ export class InboxRemoteDataAdapter {
       NeedsReply: Boolean(row.NeedsReply),
       IsExternalAudience: Boolean(row.IsExternalAudience),
       HasSentMessage: Boolean(summary?.HasSentMessage),
+      AttachmentCount:
+        typeof summary?.AttachmentCount === 'number' && Number.isFinite(summary.AttachmentCount)
+          ? Math.max(0, Math.floor(summary.AttachmentCount))
+          : 0,
       MessageCount: typeof row.MessageCount === 'number' ? row.MessageCount : 1,
       MessagesPerHour: typeof summary?.MessagesPerHour === 'number' ? summary.MessagesPerHour : 1,
       MentionsCurrentUser: Boolean(summary?.MentionsCurrentUser),
