@@ -341,6 +341,10 @@ export interface InboxAccountModel {
   SyncTagsToSource?: boolean;
   /** Whether MJ stamps thread/message correlation IDs onto source message metadata. */
   WriteCorrelationIdToSource?: boolean;
+  /** Configured initial sync / backfill lookback window in days (`7`, `30`, `90`, `365`; default `30`). */
+  SyncLookbackDays?: number;
+  /** Server-enforced org governance ceiling (`Inbox.MaxSyncLookbackDays`) capping {@link SyncLookbackDays}. */
+  MaxSyncLookbackDays?: number;
   /** Default provider-driven reaction capabilities for this account. */
   ReactionCapabilities?: InboxReactionCapabilities;
   /** Optional per-channel reaction capabilities for multi-source accounts. */
@@ -355,6 +359,9 @@ export interface InboxSyncAccountResult {
   SyncedMessages: number;
   ErrorMessage?: string | null;
 }
+
+/** Variant requested from `Inbox.GetAttachmentContent` (`'full'` downloads the attachment, `'thumbnail'` fetches a lightweight preview image). */
+export type InboxAttachmentContentVariant = 'full' | 'thumbnail';
 
 /** Result returned by host `OnGetAttachmentContent` callback (`Inbox.GetAttachmentContent`). */
 export interface InboxAttachmentContentResult {
@@ -395,6 +402,7 @@ export interface InboxUpdateAccountSyncPolicyRequest {
   ResetCursor?: boolean;
   SyncTagsToSource?: boolean;
   WriteCorrelationIdToSource?: boolean;
+  SyncLookbackDays?: number;
 }
 
 /** Result returned by host `OnUpdateAccountSyncPolicy` callback (`Inbox.UpdateAccountSyncPolicy`). */
@@ -405,6 +413,8 @@ export interface InboxUpdateAccountSyncPolicyResult {
   IncludedFolders?: string[];
   SyncTagsToSource?: boolean;
   WriteCorrelationIdToSource?: boolean;
+  SyncLookbackDays?: number;
+  MaxSyncLookbackDays?: number;
   ErrorMessage?: string | null;
 }
 
@@ -469,6 +479,10 @@ export interface InboxWorkspaceLayoutPrefs {
   WriteCorrelationIdToSourceDefault?: boolean;
   /** Outlook-style auto-mark-read mode (`on-open` default, `on-selection-change`, or `manual`). */
   AutoMarkReadMode?: InboxAutoMarkReadMode;
+  /** Outlook-style linger duration in seconds before marking an opened unread thread read (`0` = instant, default `2`). */
+  AutoMarkReadDelaySeconds?: number;
+  /** Width of the slide-in side-by-side Document Preview Pane in pixels (default `480`). */
+  PreviewPaneWidth?: number;
   /** External sender addresses or domains trusted to auto-load remote HTML images (non-forwarded). */
   TrustedImageSenders?: string[];
 }
@@ -479,6 +493,23 @@ export const DEFAULT_INBOX_UNDO_SEND_DELAY_SECONDS = 0; // immediate send by def
 export const MAX_INBOX_UNDO_SEND_DELAY_SECONDS = 120; // caps outbox hold window to 2 minutes
 /** Default silent background auto-sync interval in seconds. */
 export const DEFAULT_INBOX_AUTO_SYNC_INTERVAL_SECONDS = 90; // gentle 90s refresh when Inbox is visible without hammering APIs
+/** Default Outlook-style linger delay in seconds before `'on-open'` marks an unread thread read. */
+export const DEFAULT_INBOX_AUTO_MARK_READ_DELAY_SECONDS = 2; // 2s reading dwell prevents accidental read-marking while skimming
+/** Maximum configurable linger delay in seconds for `'on-open'` auto-mark-read. */
+export const MAX_INBOX_AUTO_MARK_READ_DELAY_SECONDS = 60; // caps dwell timer at 1 minute
+/** Standard preset durations (seconds) offered in Inbox Settings for `'on-open'` auto-mark-read linger. */
+export const INBOX_AUTO_MARK_READ_DELAY_PRESETS: ReadonlyArray<number> = Object.freeze([0, 1, 2, 3, 5, 10]);
+/** Default initial sync lookback window in days when unset on an account's `SyncPolicyJSON`. */
+export const DEFAULT_INBOX_SYNC_LOOKBACK_DAYS = 30; // balances fast onboarding sync with a full month of context
+/** Standard preset lookback windows (days) offered per account in Account & Sync settings. */
+export const INBOX_SYNC_LOOKBACK_PRESET_DAYS: ReadonlyArray<number> = Object.freeze([7, 30, 90, 365]);
+
+/** Default width of the slide-in side-by-side Document Preview Pane in pixels. */
+export const DEFAULT_INBOX_PREVIEW_PANE_WIDTH_PX = 480; // balanced side-by-side document reading width alongside the thread
+/** Minimum resizable width of the Document Preview Pane in pixels. */
+export const MIN_INBOX_PREVIEW_PANE_WIDTH_PX = 320; // keeps PDF/DOCX toolbar and document content legible
+/** Maximum resizable width of the Document Preview Pane in pixels. */
+export const MAX_INBOX_PREVIEW_PANE_WIDTH_PX = 820; // preserves readable conversation column alongside wide previews
 
 /** Default left navigation rail width in pixels. */
 export const DEFAULT_INBOX_NAV_WIDTH_PX = 248; // comfortable width for view labels, counts, and channel names
@@ -543,6 +574,17 @@ export function NormalizeInboxLayoutPrefs(
     rawAutoMark === 'on-open' || rawAutoMark === 'on-selection-change' || rawAutoMark === 'manual'
       ? rawAutoMark
       : previous?.AutoMarkReadMode ?? 'on-open';
+  const rawAutoMarkDelay = raw?.AutoMarkReadDelaySeconds ?? raw?.autoMarkReadDelaySeconds;
+  const autoMarkReadDelaySeconds =
+    typeof rawAutoMarkDelay === 'number' && Number.isFinite(rawAutoMarkDelay)
+      ? Math.round(Math.max(0, Math.min(MAX_INBOX_AUTO_MARK_READ_DELAY_SECONDS, rawAutoMarkDelay)))
+      : previous?.AutoMarkReadDelaySeconds ?? DEFAULT_INBOX_AUTO_MARK_READ_DELAY_SECONDS;
+  const previewPaneWidth = paneWidth(
+    raw?.PreviewPaneWidth ?? raw?.previewPaneWidth,
+    previous?.PreviewPaneWidth ?? DEFAULT_INBOX_PREVIEW_PANE_WIDTH_PX,
+    MIN_INBOX_PREVIEW_PANE_WIDTH_PX,
+    MAX_INBOX_PREVIEW_PANE_WIDTH_PX,
+  );
   const rawTrusted = raw?.TrustedImageSenders ?? raw?.trustedImageSenders;
   const trustedImageSenders = Array.isArray(rawTrusted)
     ? normalizeTrustedSenderList(rawTrusted)
@@ -553,6 +595,7 @@ export function NormalizeInboxLayoutPrefs(
     NavWidth: paneWidth(raw?.NavWidth ?? raw?.navWidth, previous?.NavWidth ?? DEFAULT_INBOX_NAV_WIDTH_PX, MIN_INBOX_NAV_WIDTH_PX, MAX_INBOX_NAV_WIDTH_PX),
     ListWidth: paneWidth(raw?.ListWidth ?? raw?.listWidth, previous?.ListWidth ?? DEFAULT_INBOX_LIST_WIDTH_PX, MIN_INBOX_LIST_WIDTH_PX, MAX_INBOX_LIST_WIDTH_PX),
     InspectorWidth: paneWidth(raw?.InspectorWidth ?? raw?.inspectorWidth, previous?.InspectorWidth ?? DEFAULT_INBOX_INSPECTOR_WIDTH_PX, MIN_INBOX_INSPECTOR_WIDTH_PX, MAX_INBOX_INSPECTOR_WIDTH_PX),
+    PreviewPaneWidth: previewPaneWidth,
     ListCollapsed: typeof list === 'boolean' ? list : previous?.ListCollapsed ?? false,
     InspectorCollapsed: typeof inspector === 'boolean' ? inspector : previous?.InspectorCollapsed ?? false,
     Density: density === 'comfortable' || density === 'compact' ? density : previous?.Density ?? 'comfortable',
@@ -570,6 +613,7 @@ export function NormalizeInboxLayoutPrefs(
     WriteCorrelationIdToSourceDefault:
       typeof writeCorrDef === 'boolean' ? writeCorrDef : previous?.WriteCorrelationIdToSourceDefault ?? true,
     AutoMarkReadMode: autoMarkReadMode,
+    AutoMarkReadDelaySeconds: autoMarkReadDelaySeconds,
     TrustedImageSenders: trustedImageSenders,
   };
 }
@@ -605,6 +649,7 @@ export interface InboxUserSettings {
     ListWidthPx: number;
     InspectorOpen: boolean;
     InspectorWidthPx: number;
+    PreviewPaneWidthPx: number;
     ThreadViewStyle: 'classic' | 'timeline';
     Density: 'comfortable' | 'compact';
     EmailBackground: 'theme' | 'light';
@@ -626,6 +671,7 @@ export interface InboxUserSettings {
   };
   Reading: {
     AutoMarkReadMode: InboxAutoMarkReadMode;
+    AutoMarkReadDelaySeconds: number;
   };
   Privacy: {
     TrustedImageSenders: string[];
@@ -644,6 +690,7 @@ export const DEFAULT_INBOX_USER_SETTINGS: Readonly<InboxUserSettings> = Object.f
     ListWidthPx: DEFAULT_INBOX_LIST_WIDTH_PX,
     InspectorOpen: true,
     InspectorWidthPx: DEFAULT_INBOX_INSPECTOR_WIDTH_PX,
+    PreviewPaneWidthPx: DEFAULT_INBOX_PREVIEW_PANE_WIDTH_PX,
     ThreadViewStyle: 'classic',
     Density: 'comfortable',
     EmailBackground: 'theme',
@@ -663,6 +710,7 @@ export const DEFAULT_INBOX_USER_SETTINGS: Readonly<InboxUserSettings> = Object.f
   }),
   Reading: Object.freeze({
     AutoMarkReadMode: 'on-open' as InboxAutoMarkReadMode,
+    AutoMarkReadDelaySeconds: DEFAULT_INBOX_AUTO_MARK_READ_DELAY_SECONDS,
   }),
   Privacy: Object.freeze({
     TrustedImageSenders: [] as string[],
@@ -717,6 +765,12 @@ export function ParseInboxUserSettings(
             base.Layout.InspectorWidthPx,
             MIN_INBOX_INSPECTOR_WIDTH_PX,
             MAX_INBOX_INSPECTOR_WIDTH_PX,
+          );
+          base.Layout.PreviewPaneWidthPx = paneWidth(
+            typeof layout['PreviewPaneWidthPx'] === 'number' ? layout['PreviewPaneWidthPx'] : undefined,
+            base.Layout.PreviewPaneWidthPx,
+            MIN_INBOX_PREVIEW_PANE_WIDTH_PX,
+            MAX_INBOX_PREVIEW_PANE_WIDTH_PX,
           );
           if (layout['ThreadViewStyle'] === 'classic' || layout['ThreadViewStyle'] === 'timeline') {
             base.Layout.ThreadViewStyle = layout['ThreadViewStyle'];
@@ -773,6 +827,12 @@ export function ParseInboxUserSettings(
           if (modeVal === 'on-open' || modeVal === 'on-selection-change' || modeVal === 'manual') {
             base.Reading.AutoMarkReadMode = modeVal;
           }
+          const delayVal = reading['AutoMarkReadDelaySeconds'];
+          if (typeof delayVal === 'number' && Number.isFinite(delayVal)) {
+            base.Reading.AutoMarkReadDelaySeconds = Math.round(
+              Math.max(0, Math.min(MAX_INBOX_AUTO_MARK_READ_DELAY_SECONDS, delayVal)),
+            );
+          }
         }
         const privacy = parsed['Privacy'] as Record<string, unknown> | undefined;
         if (privacy && typeof privacy === 'object' && Array.isArray(privacy['TrustedImageSenders'])) {
@@ -795,6 +855,7 @@ export function ParseInboxUserSettings(
         ListWidthPx: normalizedLegacy.ListWidth,
         InspectorOpen: !normalizedLegacy.InspectorCollapsed,
         InspectorWidthPx: normalizedLegacy.InspectorWidth,
+        PreviewPaneWidthPx: normalizedLegacy.PreviewPaneWidth ?? DEFAULT_INBOX_PREVIEW_PANE_WIDTH_PX,
         ThreadViewStyle: normalizedLegacy.ThreadViewMode,
         Density: normalizedLegacy.Density,
         EmailBackground: normalizedLegacy.HtmlEmailCanvasMode === 'light-paper' ? 'light' : 'theme',
@@ -838,6 +899,7 @@ export function InboxUserSettingsToLayoutPrefs(
     ListCollapsed: previousListCollapsed,
     InspectorCollapsed: !settings.Layout.InspectorOpen,
     InspectorWidth: settings.Layout.InspectorWidthPx,
+    PreviewPaneWidth: settings.Layout.PreviewPaneWidthPx,
     Density: settings.Layout.Density,
     ThreadViewMode: settings.Layout.ThreadViewStyle,
     HtmlEmailCanvasMode: settings.Layout.EmailBackground === 'light' ? 'light-paper' : 'match-theme',
@@ -847,6 +909,7 @@ export function InboxUserSettingsToLayoutPrefs(
     SyncTagsToSourceDefault: settings.Sync.SyncTagsToSource,
     WriteCorrelationIdToSourceDefault: settings.Sync.WriteCorrelationIdToSource,
     AutoMarkReadMode: settings.Reading.AutoMarkReadMode,
+    AutoMarkReadDelaySeconds: settings.Reading.AutoMarkReadDelaySeconds,
     TrustedImageSenders: [...settings.Privacy.TrustedImageSenders],
   });
 }
@@ -865,6 +928,7 @@ export function ApplyLayoutPrefsToInboxUserSettings(
       ListWidthPx: prefs.ListWidth,
       InspectorOpen: !prefs.InspectorCollapsed,
       InspectorWidthPx: prefs.InspectorWidth,
+      PreviewPaneWidthPx: prefs.PreviewPaneWidth ?? current.Layout.PreviewPaneWidthPx,
       ThreadViewStyle: prefs.ThreadViewMode,
       Density: prefs.Density,
       EmailBackground: prefs.HtmlEmailCanvasMode === 'light-paper' ? 'light' : 'theme',
@@ -880,6 +944,8 @@ export function ApplyLayoutPrefsToInboxUserSettings(
     },
     Reading: {
       AutoMarkReadMode: prefs.AutoMarkReadMode ?? current.Reading.AutoMarkReadMode,
+      AutoMarkReadDelaySeconds:
+        prefs.AutoMarkReadDelaySeconds ?? current.Reading.AutoMarkReadDelaySeconds,
     },
     Privacy: {
       TrustedImageSenders:
@@ -1046,8 +1112,27 @@ export interface InboxTextQuoteAnchor {
   EndOffset: number;
 }
 
+export type InboxMentionOrigin = 'DeterministicT0' | 'SemanticSpan';
+export type InboxMentionVisualCategory = 'EntityRecord' | 'DocumentOrPolicy' | 'SimilarOrCommitment';
+
+/** Authorized display hints. Storage coordinates are identifiers, never access grants. */
+export interface InboxMentionPresentation<TTargetKind extends string = string, TRelation extends string = string> {
+  SourceOrigin?: InboxMentionOrigin;
+  VisualCategory?: InboxMentionVisualCategory;
+  TargetKind?: TTargetKind;
+  RelationType?: TRelation;
+  Rationale?: string | null;
+  IsConfirmed?: boolean;
+  IsAIMatched?: boolean;
+  TargetTypeLabel?: string | null;
+  TargetIcon?: string | null;
+  StorageAccountID?: string | null;
+  StorageObjectID?: string | null;
+  StoragePath?: string | null;
+}
+
 /** Principal-bound inline entity link (`MJ: Inbox Entity Links`). */
-export interface InboxEntityLinkModel {
+export interface InboxEntityLinkModel extends InboxMentionPresentation {
   ID: string;
   ThreadID: string;
   MessageID?: string | null;
@@ -1065,7 +1150,8 @@ export interface InboxEntityLinkModel {
 }
 
 /** Live RLS/FLS-verified entity hovercard payload. */
-export interface InboxHovercardModel {
+export interface InboxHovercardModel extends InboxMentionPresentation {
+  LinkID?: string;
   Allowed: boolean;
   EntityID: string;
   EntityName: string;

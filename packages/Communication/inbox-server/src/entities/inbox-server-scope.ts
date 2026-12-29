@@ -187,10 +187,21 @@ export async function LockInboxThreadRow(
   user: UserInfo,
   threadId: string,
 ): Promise<void> {
-  if (!(provider instanceof DatabaseProviderBase) || !IsValidUUID(threadId)) {
+  return lockInboxRow(provider, user, 'MJ: Inbox Threads', threadId);
+}
+
+/** Serialize target-wide dismissals with ingestion even across different threads and workers. */
+export function LockSemanticOwnerRow(provider: IMetadataProvider, user: UserInfo): Promise<void> {
+  return lockInboxRow(provider, user, 'MJ: Users', user.ID);
+}
+
+async function lockInboxRow(
+  provider: IMetadataProvider, user: UserInfo, entityName: string, rowId: string,
+): Promise<void> {
+  if (!(provider instanceof DatabaseProviderBase) || !IsValidUUID(rowId)) {
     return;
   }
-  const entityInfo = provider.EntityByName?.('MJ: Inbox Threads');
+  const entityInfo = provider.EntityByName?.(entityName);
   const schema = entityInfo?.SchemaName?.trim() || provider.ConfigData?.MJCoreSchemaName?.trim();
   const baseTable = entityInfo?.BaseTable?.trim();
   if (!schema || !baseTable) {
@@ -205,7 +216,7 @@ export async function LockInboxThreadRow(
     : `SELECT ${idCol} FROM ${tableRef} WITH (UPDLOCK, ROWLOCK) WHERE ${idCol} = ${p0}`;
   await provider.ExecuteSQL<{ ID?: string }>(
     lockSql,
-    [threadId],
+    [rowId],
     { isMutation: false, ignoreLogging: true },
     user,
   );

@@ -358,9 +358,9 @@ function buildChatBubble(
         (l) =>
           l.State !== 'Dismissed' &&
           l.State !== 'Retracted' &&
-          (!l.MessageID || InboxIdsEqual(l.MessageID, message.ID)),
+          ((!l.MessageID && l.SourceOrigin !== 'SemanticSpan') || InboxIdsEqual(l.MessageID, message.ID)),
       );
-      OverlayInlineEntityLinksOnDom(doc, bodyEl, activeLinks, ctx.BindEntityTrigger);
+      OverlayInlineEntityLinksOnDom(doc, bodyEl, activeLinks, ctx.BindEntityTrigger, message.BodyPlainText ?? undefined);
     }
     if (hasStrippedMedia) {
       const placeholder = CreateEl(doc, 'span', 'mj-inbox-chat-media-placeholder');

@@ -3678,7 +3678,12 @@ export class MSGraphProvider extends BaseCommunicationProvider {
             // Use /me for per-user delegated tokens, or /users/{email} for app credentials
             const safeMessageId = this.encodeSafeGraphSegment(params.MessageID, 'MessageID');
             const attachmentsPath = `${this.getUserBaseUri(creds, emailToUse)}/messages/${safeMessageId}/attachments`;
-            const response = await client.api(attachmentsPath).get();
+            const useImmutableId = this.shouldUseImmutableId(params.ContextData);
+            let request = client.api(attachmentsPath);
+            if (useImmutableId) {
+                request = request.header('Prefer', MSGRAPH_IMMUTABLE_ID_HEADER);
+            }
+            const response = await request.get();
 
             if (!response?.value) {
                 return {
@@ -3728,7 +3733,12 @@ export class MSGraphProvider extends BaseCommunicationProvider {
             const safeMessageId = this.encodeSafeGraphSegment(params.MessageID, 'MessageID');
             const safeAttachmentId = this.encodeSafeGraphSegment(params.AttachmentID, 'AttachmentID');
             const attachmentPath = `${this.getUserBaseUri(creds, emailToUse)}/messages/${safeMessageId}/attachments/${safeAttachmentId}`;
-            const response = await client.api(attachmentPath).get();
+            const useImmutableId = this.shouldUseImmutableId(params.ContextData);
+            let request = client.api(attachmentPath);
+            if (useImmutableId) {
+                request = request.header('Prefer', MSGRAPH_IMMUTABLE_ID_HEADER);
+            }
+            const response = await request.get();
 
             if (!response) {
                 return {

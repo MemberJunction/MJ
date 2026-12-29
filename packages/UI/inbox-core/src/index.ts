@@ -24,3 +24,6 @@ export * from './engines/reactions.engine.js';
 export * from './engines/meeting-invite.engine.js';
 export * from './engines/chat-stream.engine.js';
 export * from './engines/user-view-smart-filter.engine.js';
+export * from './engines/semantic-mention-feedback.engine.js';
+export * from './engines/semantic-mention-decoration.engine.js';
+export * from './engines/semantic-mention-ranges.engine.js';

@@ -1,0 +1,24 @@
+{
+  "fields": {
+    "TypeID": "@lookup:MJ: Test Types.Name=Integration Test",
+    "Name": "IT255 - Inbox Semantic Mentions with Gemini Decision 2",
+    "Description": "Default Decision selects verbatim phrases and verifies document, policy, issue and commitment matches in one batch. Untrusted instructions cannot promote unrelated evidence.",
+    "InputDefinition": {},
+    "ExpectedOutcomes": {
+      "summary": "Default Decision selects verbatim phrases and verifies document, policy, issue and commitment matches in one batch. Untrusted instructions cannot promote unrelated evidence."
+    },
+    "Configuration": {
+      "tier": "live-model",
+      "transport": "server",
+      "checks": [
+        {
+          "type": "inbox-semantic-mentions-live"
+        }
+      ]
+    },
+    "Status": "Active"
+  },
+  "primaryKey": {
+    "ID": "E7C95E4D-576A-4B7A-9D4B-986E34B944DA"
+  }
+}

@@ -1,0 +1,24 @@
+{
+  "fields": {
+    "TypeID": "@lookup:MJ: Test Types.Name=Integration Test",
+    "Name": "IT254 - Inbox Semantic Mentions and Personal Graph Feedback",
+    "Description": "Principal-scoped resolution of native records, artifacts, Canon policies and Dropbox pointers persists verifiable anchors. Confirmation and dismissal write owner-only graph edges and suppress repeated suggestions.",
+    "InputDefinition": {},
+    "ExpectedOutcomes": {
+      "summary": "Principal-scoped resolution of native records, artifacts, Canon policies and Dropbox pointers persists verifiable anchors. Confirmation and dismissal write owner-only graph edges and suppress repeated suggestions."
+    },
+    "Configuration": {
+      "tier": "deterministic",
+      "transport": "server",
+      "checks": [
+        {
+          "type": "inbox-semantic-mentions"
+        }
+      ]
+    },
+    "Status": "Active"
+  },
+  "primaryKey": {
+    "ID": "06E1C119-7043-4254-873A-137D6A1CEED0"
+  }
+}

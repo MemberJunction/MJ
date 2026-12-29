@@ -6,6 +6,11 @@
  * {@link InboxRecordPreviewHost}.
  */
 
+import { ResolveInboxMentionDecoration } from '../engines/semantic-mention-decoration.engine.js';
+import { ResolveInboxMentionRanges } from '../engines/semantic-mention-ranges.engine.js';
+import { ApplyInboxTargetFeedback, BeginInboxMentionFeedback, IsInboxFeedbackSibling, type InboxMentionFeedback } from '../engines/semantic-mention-feedback.engine.js';
+import { CreateSemanticMentionTrigger, PatchInboxMentionTriggers } from './semantic-mention-trigger.js';
+import { SendSemanticFrameFeedback } from './semantic-email-frame-bridge.js';
 import {
   ClassifyAttachmentForPreview,
   InferAttachmentSourceLabel,
@@ -16,6 +21,8 @@ import { HasVisibleHtmlContent } from '../engines/message-format.engine.js';
 import {
   CoalesceInboxConnectedRecords,
   CollectInboxRecordLinks,
+  InboxRecordKey,
+  SelectInboxRelatedMentions,
   type InboxCoalescedConnectedRecord,
 } from '../engines/connected-records.engine.js';
 import {
@@ -176,7 +183,14 @@ export interface InboxThreadDetailControllerOptions {
     messageID: string,
     attachmentID: string,
   ) => Promise<InboxAttachmentContentResult>;
-  /** Optional host callback opening the shared L1 Attachment Preview Modal when an attachment chip is clicked. */
+  /** Optional callback fetching a lightweight attachment page-1 thumbnail image (`Inbox.GetAttachmentContent` with `Variant: 'thumbnail'`). */
+  OnGetAttachmentThumbnail?: (
+    messageID: string,
+    attachmentID: string,
+  ) => Promise<InboxAttachmentContentResult>;
+  /** Lowercase `messageID:attachmentID` key currently open in the side-by-side Document Preview Pane. */
+  ActivePreviewAttachmentKey?: string | null;
+  /** Optional host callback opening the shared L1 Attachment Preview Pane/Modal when an attachment card is clicked. */
   OnPreviewAttachment?: (message: InboxMessageModel, attachment: InboxAttachmentModel) => void;
   /** Message IDs whose text was restored into a composer/compose modal via Undo and should stay hidden. */
   HiddenUndoneMessageIDs?: ReadonlyArray<string>;
@@ -187,6 +201,7 @@ export interface InboxThreadDetailControllerOptions {
     thread: InboxThreadModel,
     message: InboxMessageModel,
   ) => Promise<boolean> | boolean;
+  OnOpenSemanticDocumentPreview?: (link: InboxEntityLinkModel, hovercard?: InboxHovercardModel | null) => Promise<boolean> | boolean;
   OnResolveHovercard?: (link: InboxEntityLinkModel) => Promise<InboxHovercardModel>;
   /** Optional host handler persisting inline Quick Edit changes made in the universal record preview card. */
   OnSaveRecordPreview?: (
@@ -280,6 +295,16 @@ export class MJInboxThreadDetailController {
   private cidFetchGeneration = 0;
   /** Coalesces multiple inline `cid:` image arrivals into a single detail re-render. */
   private cidRenderScheduled = false;
+  /** Cached resolved attachment thumbnail `data:image/...` URLs keyed by `accountId::msgId::attId`. */
+  private readonly resolvedThumbByKey = new Map<string, string>();
+  /** In-flight attachment thumbnail fetch keys preventing duplicate requests. */
+  private readonly inFlightThumbKeys = new Set<string>();
+  /** Failed/unavailable attachment thumbnail keys preventing repeated Graph calls on re-render. */
+  private readonly failedThumbKeys = new Set<string>();
+  /** Monotonic generation counter invalidated on destroy/cache clear so stale thumbnail fetches are dropped. */
+  private thumbFetchGeneration = 0;
+  /** Coalesces multiple attachment thumbnail arrivals into a single detail re-render. */
+  private thumbRenderScheduled = false;
   /** Attachment keys (`messageID:attachmentID`) currently downloading bytes from the server. */
   private downloadingAttachmentKeys = new Set<string>();
   private confirmingSenderCandidateKey: string | null = null;
@@ -382,7 +407,8 @@ export class MJInboxThreadDetailController {
     this.previewHost = new InboxRecordPreviewHost({
       OnSummary: (link, summary, allowed) => this.records.ShowSummary(link, summary, allowed),
       GetActiveThreadID: () => this.options.Thread?.ID ?? null,
-      GetActiveLinks: () => this.options.Thread?.EntityLinks ?? [],
+      GetActiveLinks: () => this.links,
+      OnOpenSemanticDocumentPreview: (link, card) => this.options.OnOpenSemanticDocumentPreview?.(link, card) ?? false,
       GetHoverDelayMs: () => this.options.PreviewHoverDelayMs,
       GetCloseDelayMs: () => this.options.PreviewCloseDelayMs,
       ResolvePreview: resolvePreview,
@@ -409,6 +435,16 @@ export class MJInboxThreadDetailController {
     const nextId = next.Thread !== undefined ? (next.Thread?.ID ?? null) : prevId;
     const sameThread = prevId === null && nextId === null ? true : InboxIdsEqual(prevId, nextId);
     this.options = { ...this.options, ...next };
+    if (sameThread && next.Thread && this.feedbackOverlay.size) {
+      const active = CollectInboxRecordLinks(next.Thread);
+      for (const [key, change] of this.feedbackOverlay) {
+        if (change.Pending) continue;
+        const siblings = active.filter(link => IsInboxFeedbackSibling(change.Link, link));
+        const acknowledged = change.Feedback === 'Confirm'
+          ? siblings.every(link => link.State === 'Confirmed') : !siblings.length;
+        if (change.Link.SourceOrigin !== 'SemanticSpan' || acknowledged) this.feedbackOverlay.delete(key);
+      }
+    }
     let clearedExplainCache = false;
     if (sameThread && next.Thread !== undefined && next.Thread?.TriageProvenance === null) {
       // R2-H10: Explicit provenance clearing on the active thread invalidates any cached explanation immediately
@@ -419,6 +455,7 @@ export class MJInboxThreadDetailController {
       this.provenanceLoading = false;
     }
     if (!sameThread) {
+      this.feedbackOverlay.clear();
       // Trap 5 defense: switching or reopening a thread must NEVER serve stale cached record previews across permission revocations.
       this.explainRevocationEpoch++;
       this.records.ClearPreviewCache();
@@ -487,7 +524,7 @@ export class MJInboxThreadDetailController {
     const isDarkTheme = this.container ? IsDocumentDarkTheme(this.container.ownerDocument) : false;
     const localDayKey = new Date().toDateString();
     return JSON.stringify([
-      ComputeInboxThreadDetailFingerprint(this.options.Thread),
+      ComputeInboxThreadDetailFingerprint(this.projectedThread()),
       localDayKey,
       this.options.CurrentUserAddress ?? '',
       this.options.AccountAddress ?? '',
@@ -507,6 +544,11 @@ export class MJInboxThreadDetailController {
       Boolean(this.options.OnQuoteMessage),
       Boolean(this.options.OnSetThreadTags),
       Boolean(this.options.OnGetAttachmentContent),
+      Boolean(this.options.OnGetAttachmentThumbnail),
+      this.options.ActivePreviewAttachmentKey ?? '',
+      this.resolvedThumbByKey.size,
+      this.inFlightThumbKeys.size,
+      this.failedThumbKeys.size,
       Boolean(this.options.OnRetryHydrateThread),
       Boolean(this.options.OnOpenTriageSettings),
       Boolean(this.options.OnExecuteProviderAction),
@@ -551,6 +593,12 @@ export class MJInboxThreadDetailController {
   public InvalidatePreviewCache(recordKey?: string): void {
     // R2-H10: Increment revocation epoch and clear cached triage explanation so withdrawn reasoning NEVER survives!
     this.explainRevocationEpoch++;
+    if (!recordKey) {
+      this.thumbFetchGeneration++;
+      this.resolvedThumbByKey.clear();
+      this.inFlightThumbKeys.clear();
+      this.failedThumbKeys.clear();
+    }
     const hadExplainCache = this.explainedThreadResult !== null || this.provenancePopoverOpen;
     this.explainedThreadResult = null;
     this.provenanceLoading = false;
@@ -637,26 +685,96 @@ export class MJInboxThreadDetailController {
     return res.Success;
   }
 
+  /** Scoped to the current thread. The host may send a stale snapshot during or after a write. */
+  private readonly feedbackOverlay = new Map<string, {
+    Link: InboxEntityLinkModel; Feedback: InboxMentionFeedback; Pending: boolean;
+  }>();
+  private renderGeneration = 0;
+
+  private projectedThread(): InboxThreadModel | null {
+    let thread = this.options.Thread;
+    if (!thread) return null;
+    for (const { Link, Feedback } of this.feedbackOverlay.values()) {
+      thread = ApplyInboxTargetFeedback(thread, Link, Feedback);
+    }
+    return thread;
+  }
+
+  private patchFeedback(root: HTMLElement, link: InboxEntityLinkModel, feedback: InboxMentionFeedback): () => void {
+    const undo: Array<() => void> = [];
+    const visited = new Set<string>();
+    for (const sibling of this.links) {
+      if (!IsInboxFeedbackSibling(link, sibling) || visited.has(sibling.ID.toLowerCase())) continue;
+      visited.add(sibling.ID.toLowerCase());
+      undo.push(PatchInboxMentionTriggers(root, BeginInboxMentionFeedback(sibling, feedback).Next));
+      SendSemanticFrameFeedback(root, sibling.ID, feedback);
+      undo.push(() => SendSemanticFrameFeedback(root, sibling.ID, 'Restore'));
+      if (InboxIdsEqual(this.previewHost?.GetActiveLinkID(), sibling.ID) &&
+          (feedback === 'Dismiss' || !InboxIdsEqual(sibling.ID, link.ID))) this.CloseHovercard();
+    }
+    return () => undo.forEach(restore => restore());
+  }
+
   private async executeLinkFeedback(
     linkID: string,
     feedback: InboxLinkFeedbackKind,
   ): Promise<InboxLinkFeedbackExecutionResult> {
+    const link = this.links.find(item => InboxIdsEqual(item.ID, linkID));
+    const key = link?.SourceOrigin === 'SemanticSpan' ? InboxRecordKey(link) : linkID.toLowerCase();
+    const prior = this.feedbackOverlay.get(key);
+    if (prior?.Pending) return { Cancelled: true, Success: false };
     const before = new BeforeLinkFeedbackEventArgs(linkID, feedback);
     this.options.OnBeforeLinkFeedback?.(before);
-    if (before.Cancel) {
-      return { Cancelled: true, Success: false };
-    }
+    if (before.Cancel) return { Cancelled: true, Success: false };
 
+    const root = this.contentHostEl;
+    const generation = this.renderGeneration;
+    const after = this.options.OnAfterLinkFeedback;
+    const overlay = link && feedback !== 'Correct' ? { Link: link, Feedback: feedback, Pending: true } : null;
+    let restore: (() => void) | undefined;
+    if (overlay && root) {
+      this.feedbackOverlay.set(key, overlay);
+      restore = this.patchFeedback(root, overlay.Link, overlay.Feedback);
+    }
     let ok = false;
     try {
-      ok = this.options.OnSubmitLinkFeedback
-        ? await this.options.OnSubmitLinkFeedback(linkID, feedback)
-        : true;
+      ok = this.options.OnSubmitLinkFeedback ? await this.options.OnSubmitLinkFeedback(linkID, feedback) : true;
     } catch {
       ok = false;
     }
-    this.options.OnAfterLinkFeedback?.(new AfterLinkFeedbackEventArgs(linkID, feedback, ok));
+    if (!this.isDestroyed && root === this.contentHostEl) {
+      if (overlay && this.feedbackOverlay.get(key) === overlay) {
+        if (ok) {
+          overlay.Pending = false;
+          this.commitMentionFeedback();
+        } else {
+          if (prior) this.feedbackOverlay.set(key, prior);
+          else this.feedbackOverlay.delete(key);
+          if (generation === this.renderGeneration) restore?.();
+          else this.Render();
+        }
+      }
+      after?.(new AfterLinkFeedbackEventArgs(linkID, feedback, ok));
+    }
     return { Cancelled: false, Success: ok };
+  }
+
+  /** Reconcile the inspector separately so the next identical host update preserves the message DOM. */
+  private commitMentionFeedback(): void {
+    const thread = this.projectedThread();
+    if (!thread) return;
+    this.renderGeneration++;
+    this.links = CollectInboxRecordLinks(thread);
+    this.lastDetailRenderFingerprint = this.computeDetailRenderFingerprint();
+    const host = this.options.InspectorHost ?? this.contentHostEl;
+    if (!host) return;
+    this.records.Clear();
+    host.querySelector('.mj-inbox-records')?.remove();
+    host.querySelector('.mj-inbox-related-mentions')?.remove();
+    const records = CoalesceInboxConnectedRecords(this.links);
+    const count = this.contentHostEl?.querySelector('.mj-inbox-record-toggle .mj-inbox-pill');
+    if (count) count.textContent = String(records.length);
+    this.renderInspector(host.ownerDocument, thread, records);
   }
 
   private getScrollContainer(): HTMLElement | null {
@@ -690,7 +808,8 @@ export class MJInboxThreadDetailController {
     ClearEl(this.contentHostEl);
 
     const doc = this.container.ownerDocument;
-    const thread = this.options.Thread;
+    this.renderGeneration++;
+    const thread = this.projectedThread();
     this.links = thread ? CollectInboxRecordLinks(thread) : [];
     const records = CoalesceInboxConnectedRecords(this.links);
     if (this.options.InspectorHost) this.renderInspector(doc, thread, records);
@@ -861,6 +980,7 @@ export class MJInboxThreadDetailController {
 
   public Destroy(): void {
     this.isDestroyed = true;
+    this.feedbackOverlay.clear();
     this.records.Destroy();
     this.options.InspectorHost?.replaceChildren();
     this.previewHost?.Destroy();
@@ -894,6 +1014,10 @@ export class MJInboxThreadDetailController {
     this.resolvedCidByMessageId.clear();
     this.inFlightCidKeys.clear();
     this.failedCidKeys.clear();
+    this.thumbFetchGeneration++;
+    this.resolvedThumbByKey.clear();
+    this.inFlightThumbKeys.clear();
+    this.failedThumbKeys.clear();
     this.contentHostEl = null;
     this.lastDetailRenderFingerprint = null;
     this.lastInspectorHost = null;
@@ -1006,6 +1130,31 @@ export class MJInboxThreadDetailController {
       section.appendChild(this.buildSuggestedActionsSection(doc, offers));
     }
     host.appendChild(section);
+    if (!this.options.InspectorCollapsed) this.renderRelatedMentions(doc, host);
+  }
+
+  /** These rows share the inline popover and occurrence feedback path, including document previews. */
+  private renderRelatedMentions(doc: Document, host: HTMLElement): void {
+    const suggestions = SelectInboxRelatedMentions(this.links);
+    if (!suggestions.length) return;
+    const section = CreateEl(doc, 'section', 'mj-inbox-related-mentions');
+    section.dataset['testid'] = 'inbox-related-mentions';
+    const head = CreateEl(doc, 'header', 'mj-inbox-records-heading');
+    head.append(CreateEl(doc, 'h3', undefined, 'Related Context'), CreateEl(doc, 'span', 'mj-inbox-pill', String(suggestions.length)));
+    section.append(head);
+    for (const link of suggestions) {
+      const style = ResolveInboxMentionDecoration(link);
+      const row = CreateBtn(doc, 'mj-inbox-rail-row', '', `inbox-related-mention-${link.ID}`);
+      row.dataset['category'] = style.Category;
+      row.title = link.DisplayName || link.MatchedText;
+      const text = CreateEl(doc, 'span');
+      text.append(CreateEl(doc, 'strong', undefined, link.DisplayName || link.MatchedText),
+        CreateEl(doc, 'small', undefined, [style.TargetTypeLabel, style.VerificationLabel].join(' · ')));
+      row.append(CreateEl(doc, 'i', style.IconClass), text, CreateEl(doc, 'i', 'fa-solid fa-chevron-right'));
+      this.previewHost?.BindTrigger(row, link, 'preview', this.listeners);
+      section.append(row);
+    }
+    host.append(section);
   }
 
   private buildSuggestedActionsSection(
@@ -3212,7 +3361,7 @@ export class MJInboxThreadDetailController {
       (l) =>
         l.State !== 'Dismissed' &&
         l.State !== 'Retracted' &&
-        (!l.MessageID || InboxIdsEqual(l.MessageID, message.ID)),
+        ((!l.MessageID && l.SourceOrigin !== 'SemanticSpan') || InboxIdsEqual(l.MessageID, message.ID)),
     );
 
     // Render rich sanitized HTML by default when BodyHTML has visible content, or clean typography +
@@ -3253,6 +3402,16 @@ export class MJInboxThreadDetailController {
         htmlSplit.MainHtml,
         `Message from ${message.SenderName}`,
         {
+          Mentions: {
+            Text: message.BodyPlainText ?? '',
+            Links: activeLinks,
+            Listeners: this.listeners,
+            OnIntent: (link, rect, intent, restoreFocus) => {
+              if (intent === 'Escape') this.CloseHovercard();
+              else if (intent === 'PointerLeave' || intent === 'Blur') this.previewHost?.LeaveVirtualAnchor(link);
+              else this.previewHost?.OpenVirtualAnchor(link, rect, intent !== 'PointerEnter', restoreFocus, intent === 'Activate');
+            },
+          },
           IsDarkTheme: isDarkTheme,
           ForceLightCanvas: forceLightCanvas,
           AllowExternalImages: imagePolicy.AllowExternalImages,
@@ -3324,7 +3483,7 @@ export class MJInboxThreadDetailController {
         card.appendChild(quoteWrap);
       }
     } else {
-      const segments = SplitPlainTextBodySegments(message.BodyPlainText || '');
+      const segments = SplitPlainTextBodySegments((message.BodyPlainText || '').replace(/\r\n/g, '\n'));
       inlineQuotedText = segments.QuotedText;
 
       const hasVisibleAttachments = (message.Attachments ?? []).some((a) => a.IsInline !== true);
@@ -3336,7 +3495,8 @@ export class MJInboxThreadDetailController {
 
       if (segments.Signature) {
         const sigEl = CreateEl(doc, 'div', 'mj-inbox-msg-signature');
-        this.appendBodyWithEntityLinks(doc, sigEl, segments.Signature, activeLinks, segments.SignatureStartOffset);
+        this.appendBodyWithEntityLinks(doc, sigEl, segments.Signature,
+          activeLinks.filter(link => link.SourceOrigin !== 'SemanticSpan' && !link.IsAIMatched), segments.SignatureStartOffset);
         card.appendChild(sigEl);
       }
     }
@@ -3856,6 +4016,117 @@ export class MJInboxThreadDetailController {
     return attRow;
   }
 
+  private buildAttachmentThumbKey(message: InboxMessageModel, att: InboxAttachmentModel): string {
+    const accountId = (this.options.Thread?.AccountID ?? '').trim().toLowerCase();
+    return `${accountId}::${message.ID.toLowerCase()}::${att.ID.toLowerCase()}`;
+  }
+
+  private resolveInlineAttachmentThumbDataUrl(
+    message: InboxMessageModel,
+    att: InboxAttachmentModel,
+  ): string | null {
+    const thumbKey = this.buildAttachmentThumbKey(message, att);
+    const cached = this.resolvedThumbByKey.get(thumbKey);
+    if (cached) {
+      return cached;
+    }
+    if (att.ContentBase64) {
+      const safeInline = BuildSafeInlineImageDataUrl(att.ContentBase64, att.ContentType);
+      if (safeInline) {
+        return safeInline;
+      }
+    }
+    return null;
+  }
+
+  private isAttachmentThumbnailEligible(att: InboxAttachmentModel): boolean {
+    if (att.ContentBase64) {
+      return false;
+    }
+    if (att.AttachmentKind === 'Reference' && Boolean(ValidateSafeHttpsUrl(att.ExternalUrl))) {
+      return true;
+    }
+    if (att.AttachmentKind === 'HostedImage') {
+      return true;
+    }
+    const ct = (att.ContentType ?? '').toLowerCase();
+    return (
+      ct === 'image/png' ||
+      ct === 'image/jpeg' ||
+      ct === 'image/jpg' ||
+      ct === 'image/webp' ||
+      ct === 'image/gif'
+    );
+  }
+
+  private scheduleCoalescedThumbRender(expectedGeneration: number, threadID: string): void {
+    if (this.thumbRenderScheduled || this.isDestroyed) return;
+    this.thumbRenderScheduled = true;
+    queueMicrotask(() => {
+      this.thumbRenderScheduled = false;
+      if (
+        this.isDestroyed ||
+        this.thumbFetchGeneration !== expectedGeneration ||
+        !InboxIdsEqual(this.options.Thread?.ID, threadID)
+      ) {
+        return;
+      }
+      this.Render();
+    });
+  }
+
+  private ensureAttachmentThumbnailLoaded(
+    message: InboxMessageModel,
+    att: InboxAttachmentModel,
+  ): void {
+    const fetcher = this.options.OnGetAttachmentThumbnail;
+    const threadID = this.options.Thread?.ID;
+    if (!fetcher || !threadID || !this.isAttachmentThumbnailEligible(att)) {
+      return;
+    }
+    const thumbKey = this.buildAttachmentThumbKey(message, att);
+    if (
+      this.resolvedThumbByKey.has(thumbKey) ||
+      this.inFlightThumbKeys.has(thumbKey) ||
+      this.failedThumbKeys.has(thumbKey)
+    ) {
+      return;
+    }
+    const generation = this.thumbFetchGeneration;
+    this.inFlightThumbKeys.add(thumbKey);
+    void Promise.resolve()
+      .then(() => fetcher(message.ID, att.ID))
+      .then((res) => {
+        if (this.thumbFetchGeneration === generation) {
+          this.inFlightThumbKeys.delete(thumbKey);
+        }
+        if (this.isDestroyed || this.thumbFetchGeneration !== generation) return;
+        const safeUrl = res.Success
+          ? BuildSafeInlineImageDataUrl(res.Base64Content, res.ContentType ?? 'image/jpeg')
+          : null;
+        if (safeUrl) {
+          this.resolvedThumbByKey.set(thumbKey, safeUrl);
+        } else {
+          this.failedThumbKeys.add(thumbKey);
+        }
+        this.scheduleCoalescedThumbRender(generation, threadID);
+      })
+      .catch(() => {
+        if (this.thumbFetchGeneration === generation) {
+          this.inFlightThumbKeys.delete(thumbKey);
+        }
+        if (!this.isDestroyed && this.thumbFetchGeneration === generation) {
+          this.failedThumbKeys.add(thumbKey);
+          this.scheduleCoalescedThumbRender(generation, threadID);
+        }
+      })
+      .finally(() => {
+        if (this.thumbFetchGeneration === generation) {
+          this.inFlightThumbKeys.delete(thumbKey);
+        }
+      });
+  }
+
   private buildAttachmentChip(
     doc: Document,
     message: InboxMessageModel,
@@ -3863,10 +4134,14 @@ export class MJInboxThreadDetailController {
     testId: string,
   ): HTMLElement {
     const safeExternalUrl = ValidateSafeHttpsUrl(att.ExternalUrl);
-    const isExternalReference =
+    const hasInteractivePreview = Boolean(
+      this.options.OnPreviewAttachment || this.options.OnGetAttachmentContent,
+    );
+    const isExternalLinkOnly =
       Boolean(safeExternalUrl) &&
       !att.ContentBase64 &&
-      (att.AttachmentKind === 'Reference' || !this.options.OnGetAttachmentContent);
+      att.AttachmentKind === 'Reference' &&
+      !hasInteractivePreview;
 
     const badge = ResolveAttachmentFileTypeBadge(att.FileName, att.ContentType);
     const sourceLabel =
@@ -3876,28 +4151,67 @@ export class MJInboxThreadDetailController {
     const sizeText = att.SizeBytes > 0 ? FormatAttachmentSize(att.SizeBytes) : null;
     const metaText = [sourceLabel, sizeText, att.ScanStatus ?? null].filter(Boolean).join(' · ');
 
-    if (isExternalReference && safeExternalUrl) {
-      return this.buildExternalReferenceAttachmentCard(doc, att, safeExternalUrl, badge, sourceLabel, metaText, testId);
+    const thumbKey = this.buildAttachmentThumbKey(message, att);
+    const thumbDataUrl = this.resolveInlineAttachmentThumbDataUrl(message, att);
+    if (!thumbDataUrl) {
+      this.ensureAttachmentThumbnailLoaded(message, att);
+    }
+    const isThumbLoading = !thumbDataUrl && this.inFlightThumbKeys.has(thumbKey);
+
+    if (isExternalLinkOnly && safeExternalUrl) {
+      return this.buildExternalReferenceAttachmentCard(
+        doc,
+        att,
+        safeExternalUrl,
+        badge,
+        sourceLabel,
+        metaText,
+        thumbDataUrl,
+        isThumbLoading,
+        testId,
+      );
     }
 
     const dlKey = `${message.ID.toLowerCase()}:${att.ID.toLowerCase()}`;
     const isDownloading = this.downloadingAttachmentKeys.has(dlKey);
-    const canDownload = Boolean(att.ContentBase64 || this.options.OnGetAttachmentContent || safeExternalUrl);
+    const isActivePreview =
+      Boolean(this.options.ActivePreviewAttachmentKey) &&
+      this.options.ActivePreviewAttachmentKey === dlKey;
+    const canPreview = Boolean(att.ContentBase64 || hasInteractivePreview || safeExternalUrl);
 
-    const chip = CreateBtn(doc, 'mj-inbox-attachment-chip mj-inbox-attachment-card', '', testId);
-    chip.dataset['attachmentKind'] = (att.AttachmentKind ?? 'File').toLowerCase();
-    chip.disabled = !canDownload || isDownloading;
+    const card = CreateBtn(
+      doc,
+      'mj-inbox-attachment-chip mj-inbox-attachment-card mj-inbox-att-doc-card',
+      '',
+      testId,
+    );
+    card.dataset['attachmentKind'] = (att.AttachmentKind ?? 'File').toLowerCase();
+    card.dataset['active'] = String(isActivePreview);
+    card.disabled = !canPreview || isDownloading;
     const detailHint = metaText ? ` (${metaText})` : '';
-    chip.title = canDownload ? `Preview ${att.FileName}${detailHint}` : `${att.FileName}${detailHint}`;
+    card.title = canPreview
+      ? `Preview ${att.FileName}${detailHint} side by side`
+      : `${att.FileName}${detailHint}`;
 
-    this.populateAttachmentCardContent(doc, chip, att, badge, metaText, isDownloading, false);
+    this.populateAttachmentCardContent(
+      doc,
+      card,
+      att,
+      badge,
+      sourceLabel,
+      metaText,
+      thumbDataUrl,
+      isThumbLoading,
+      isDownloading,
+      false,
+    );
 
-    if (canDownload) {
-      this.listeners.Add(chip, 'click', () => {
+    if (canPreview) {
+      this.listeners.Add(card, 'click', () => {
         this.handleOpenAttachment(doc, message, att);
       });
     }
-    return chip;
+    return card;
   }
 
   private buildExternalReferenceAttachmentCard(
@@ -3907,10 +4221,12 @@ export class MJInboxThreadDetailController {
     badge: ReturnType<typeof ResolveAttachmentFileTypeBadge>,
     sourceLabel: string | null,
     metaText: string,
+    thumbDataUrl: string | null,
+    isThumbLoading: boolean,
     testId: string,
   ): HTMLAnchorElement {
     const link = doc.createElement('a');
-    link.className = 'mj-inbox-attachment-chip mj-inbox-attachment-card';
+    link.className = 'mj-inbox-attachment-chip mj-inbox-attachment-card mj-inbox-att-doc-card';
     link.href = safeExternalUrl;
     link.target = '_blank';
     link.rel = 'noopener noreferrer';
@@ -3919,8 +4235,68 @@ export class MJInboxThreadDetailController {
     const openTarget = sourceLabel ? ` in ${sourceLabel}` : '';
     link.title = `Open ${att.FileName}${openTarget} (opens in new tab)`;
     link.setAttribute('aria-label', `Open ${att.FileName}${openTarget} (opens in new tab)`);
-    this.populateAttachmentCardContent(doc, link, att, badge, metaText || 'External file', false, true);
+    this.populateAttachmentCardContent(
+      doc,
+      link,
+      att,
+      badge,
+      sourceLabel,
+      metaText || 'External file',
+      thumbDataUrl,
+      isThumbLoading,
+      false,
+      true,
+    );
     return link;
+  }
+
+  private buildAttachmentPreviewStage(
+    doc: Document,
+    att: InboxAttachmentModel,
+    badge: ReturnType<typeof ResolveAttachmentFileTypeBadge>,
+    sourceLabel: string | null,
+    thumbDataUrl: string | null,
+    isThumbLoading: boolean,
+  ): HTMLElement {
+    const stage = CreateEl(doc, 'span', 'mj-inbox-att-card-stage');
+    stage.dataset['fileTone'] = badge.Tone;
+    if (thumbDataUrl) {
+      stage.dataset['hasThumb'] = 'true';
+      const img = doc.createElement('img');
+      img.className = 'mj-inbox-att-card-thumb';
+      img.dataset['testid'] = `inbox-attachment-thumb-${att.ID}`;
+      img.src = thumbDataUrl;
+      img.alt = '';
+      img.decoding = 'async';
+      img.loading = 'lazy';
+      stage.appendChild(img);
+    } else if (isThumbLoading) {
+      stage.dataset['loading'] = 'true';
+      stage.appendChild(CreateEl(doc, 'span', 'mj-inbox-att-card-skeleton'));
+    } else {
+      const sheet = CreateEl(doc, 'span', 'mj-inbox-att-card-sheet');
+      sheet.setAttribute('aria-hidden', 'true');
+      const iconWrap = CreateEl(doc, 'span', 'mj-inbox-att-card-sheet-icon');
+      iconWrap.dataset['fileTone'] = badge.Tone;
+      iconWrap.appendChild(CreateEl(doc, 'i', this.resolveAttachmentIcon(att)));
+      const lines = CreateEl(doc, 'span', 'mj-inbox-att-card-sheet-lines');
+      lines.append(
+        CreateEl(doc, 'span', 'mj-inbox-att-card-sheet-line mj-inbox-att-card-sheet-line--title'),
+        CreateEl(doc, 'span', 'mj-inbox-att-card-sheet-line'),
+        CreateEl(doc, 'span', 'mj-inbox-att-card-sheet-line mj-inbox-att-card-sheet-line--short'),
+      );
+      sheet.append(iconWrap, lines);
+      stage.appendChild(sheet);
+    }
+
+    const cornerLabel = sourceLabel || badge.Label;
+    if (cornerLabel) {
+      const cornerBadge = CreateEl(doc, 'span', 'mj-inbox-att-card-corner-badge', cornerLabel);
+      cornerBadge.dataset['fileTone'] = badge.Tone;
+      cornerBadge.setAttribute('aria-hidden', 'true');
+      stage.appendChild(cornerBadge);
+    }
+    return stage;
   }
 
   private populateAttachmentCardContent(
@@ -3928,10 +4304,23 @@ export class MJInboxThreadDetailController {
     host: HTMLElement,
     att: InboxAttachmentModel,
     badge: ReturnType<typeof ResolveAttachmentFileTypeBadge>,
+    sourceLabel: string | null,
     metaText: string,
+    thumbDataUrl: string | null,
+    isThumbLoading: boolean,
     isDownloading: boolean,
     isExternalOpen: boolean,
   ): void {
+    const stage = this.buildAttachmentPreviewStage(
+      doc,
+      att,
+      badge,
+      sourceLabel,
+      thumbDataUrl,
+      isThumbLoading,
+    );
+
+    const footer = CreateEl(doc, 'span', 'mj-inbox-att-card-footer');
     const badgeEl = CreateEl(doc, 'span', 'mj-inbox-attachment-badge');
     badgeEl.dataset['fileTone'] = badge.Tone;
     badgeEl.dataset['testid'] = `inbox-attachment-badge-${att.ID}`;
@@ -3957,10 +4346,11 @@ export class MJInboxThreadDetailController {
         CreateEl(doc, 'i', 'fa-solid fa-arrow-up-right-from-square'),
       );
     } else {
-      actionEl.appendChild(CreateEl(doc, 'i', this.resolveAttachmentIcon(att)));
+      actionEl.appendChild(CreateEl(doc, 'i', 'fa-solid fa-table-columns'));
     }
 
-    host.append(badgeEl, infoEl, actionEl);
+    footer.append(badgeEl, infoEl, actionEl);
+    host.append(stage, footer);
   }
 
   private resolveAttachmentIcon(att: InboxAttachmentModel): string {
@@ -4149,34 +4539,7 @@ export class MJInboxThreadDetailController {
     links: ReadonlyArray<InboxEntityLinkModel>,
     segmentBaseOffset = 0,
   ): void {
-    const ranges = links
-      .map((link) => {
-        if (
-          typeof link.StartOffset === 'number' &&
-          typeof link.EndOffset === 'number' &&
-          link.StartOffset >= segmentBaseOffset &&
-          link.EndOffset > link.StartOffset &&
-          link.EndOffset <= segmentBaseOffset + text.length
-        ) {
-          return {
-            Start: link.StartOffset - segmentBaseOffset,
-            End: link.EndOffset - segmentBaseOffset,
-            Link: link,
-          };
-        }
-        const matched = link.MatchedText.trim();
-        if (!matched) {
-          return null;
-        }
-        const idx = text.indexOf(link.MatchedText);
-        if (idx < 0) return null;
-        const end = idx + link.MatchedText.length;
-        if (end <= idx || end > text.length) return null;
-        return { Start: idx, End: end, Link: link };
-      })
-      .filter((r): r is { Start: number; End: number; Link: InboxEntityLinkModel } => r !== null)
-      .sort((a, b) => a.Start - b.Start);
-
+    const ranges = ResolveInboxMentionRanges(text, links, segmentBaseOffset);
     let cursor = 0;
     for (const range of ranges) {
       if (range.Start < cursor || range.End <= range.Start || range.End > text.length) continue;
@@ -4185,15 +4548,7 @@ export class MJInboxThreadDetailController {
       if (range.Start > cursor) {
         this.appendLinkifiedPlainText(doc, container, text.slice(cursor, range.Start));
       }
-      const btn = CreateBtn(
-        doc,
-        'mj-inbox-inline-entity-btn',
-        snippet,
-        `inbox-inline-link-${range.Link.ID}`,
-      );
-      const icon = CreateEl(doc, 'i', 'fa-solid fa-link');
-      icon.setAttribute('aria-hidden', 'true');
-      btn.prepend(icon);
+      const btn = CreateSemanticMentionTrigger(doc, snippet, range.Link);
       this.previewHost?.BindTrigger(btn, range.Link, 'inline', this.listeners);
       container.appendChild(btn);
       cursor = range.End;

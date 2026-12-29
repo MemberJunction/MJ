@@ -24,6 +24,7 @@ import {
     RetractUserGraphProvenance,
     UpsertUserGraphConcept,
     UpsertUserGraphOutboundEdge,
+    UserScopedGraphService,
 } from '../custom/graph/UserScopedGraphService';
 
 const USERS_ENTITY_ID = 'E0238F34-2837-EF11-86D4-6045BDEE16E6';
@@ -380,5 +381,67 @@ describe('UserScopedGraphService (Generalized User-Scoped Graph Engine)', () => 
         expect(upserted.Created).toBe(false);
         expect(existingRejectedEdge.Status).toBe('Rejected');
         expect(existingRejectedEdge.Origin).toBe('Inferred');
+    });
+
+    it('attaches contributor edge providers via System user for verified personal graph only, never elevating for non-owned graphs', async () => {
+        const entities = makeEntities();
+        const edgeProviderActors: string[] = [];
+        let edgeProvidersInEngine: Array<{ GraphID: string; DriverClass: string; IsActive: boolean }> = [];
+
+        const systemUser = new UserInfo(undefined, {
+            ID: 'ECAFCCEC-6A37-EF11-86D4-000D3A4E707E',
+            Name: 'System',
+            Email: 'system@memberjunction.org',
+            Type: 'Owner',
+            IsActive: true,
+        });
+
+        const provider = {
+            Entities: entities,
+            EntityByName: (name: string) => entities.find((e) => e.Name.toLowerCase() === name.toLowerCase()),
+            RunView: vi.fn(async (params: RunViewParams) => {
+                if (params.EntityName === 'MJ: Graphs') {
+                    return { Success: true, Results: [], RowCount: 0, TotalRowCount: 0, ExecutionTime: 1, ErrorMessage: '' };
+                }
+                if (params.EntityName === 'MJ: Graph Types') {
+                    return { Success: true, Results: [{ ID: 'gt-personal', Name: 'Personal' }], RowCount: 1, TotalRowCount: 1, ExecutionTime: 1, ErrorMessage: '' };
+                }
+                if (params.EntityName === 'MJ: Graph Edge Providers') {
+                    return { Success: true, Results: [], RowCount: 0, TotalRowCount: 0, ExecutionTime: 1, ErrorMessage: '' };
+                }
+                return { Success: true, Results: [], RowCount: 0, TotalRowCount: 0, ExecutionTime: 1, ErrorMessage: '' };
+            }),
+            GetEntityObject: vi.fn(async (entityName: string, actor?: UserInfo) => {
+                if (entityName === 'MJ: Graph Edge Providers') {
+                    edgeProviderActors.push(actor?.ID ?? 'none');
+                }
+                return {
+                    ID: entityName === 'MJ: Graphs' ? GRAPH_A_ID : 'ep-new-2',
+                    Save: vi.fn(async () => true),
+                };
+            }),
+        } as unknown as IMetadataProvider;
+
+        vi.spyOn(UserScopedGraphService.Instance as unknown as { resolveSystemUser: (p: IMetadataProvider, f: UserInfo) => Promise<UserInfo> }, 'resolveSystemUser')
+            .mockResolvedValue(systemUser);
+        vi.spyOn(GraphEngine.Instance, 'EdgeProviders', 'get').mockImplementation(
+            () => edgeProvidersInEngine as unknown as (typeof GraphEngine.Instance.EdgeProviders),
+        );
+        vi.spyOn(GraphEngine.Instance, 'Config').mockImplementation(async () => {
+            edgeProvidersInEngine = [
+                { GraphID: GRAPH_A_ID, DriverClass: 'InboxEntityLinkEdgeProvider', IsActive: true },
+                { GraphID: REVOKED_GRAPH_ID, DriverClass: 'InboxEntityLinkEdgeProvider', IsActive: true },
+            ];
+        });
+
+        const uiUser = makeUser(provider);
+        const ensured = await EnsureUserGraphForUser(provider, uiUser);
+        expect(ensured.Graph?.ID).toBe(GRAPH_A_ID);
+        expect(edgeProviderActors).toEqual([systemUser.ID]);
+
+        // Direct call for a graph not owned by `uiUser` must NOT elevate to System user.
+        edgeProviderActors.length = 0;
+        await UserScopedGraphService.Instance.EnsureEdgeProvidersReady(provider, uiUser, REVOKED_GRAPH_ID);
+        expect(edgeProviderActors).toEqual([uiUser.ID]);
     });
 });

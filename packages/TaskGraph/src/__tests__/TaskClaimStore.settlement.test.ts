@@ -660,6 +660,33 @@ describe('the lease lives on the database clock, never this process\'s (claim-cl
 });
 
 // ═════════════════════════════════════════════════════════════════════════════════════════════════
+// Giving back a claim that never ran
+// ═════════════════════════════════════════════════════════════════════════════════════════════════
+
+describe('ReleaseUnstartedClaim', () => {
+    let store: TaskClaimStore;
+    beforeEach(() => { store = new TaskClaimStore('instance-1', 300); });
+
+    it('expires this instance\'s own claim, then releases that one task', async () => {
+        const { provider, calls } = recordingProvider(1, [{ ID: PARENT }]);
+        expect(await store.ReleaseUnstartedClaim(provider, PARENT, USER)).toBe(true);
+        expect(callTo(calls, 'spTaskGraphHeartbeat').values).toEqual([PARENT, 'instance-1', -1]);
+        expect(callTo(calls, 'spTaskGraphReleaseExpiredClaims').values).toEqual([JSON.stringify([PARENT])]);
+    });
+
+    it('releases nothing when this instance no longer holds the claim', async () => {
+        const { provider, calls } = recordingProvider(0);
+        expect(await store.ReleaseUnstartedClaim(provider, PARENT, USER)).toBe(false);
+        expect(calls.some((c) => JSON.stringify(c).includes('spTaskGraphReleaseExpiredClaims'))).toBe(false);
+    });
+
+    it('returns false when the database refuses the write', async () => {
+        expect(await store.ReleaseUnstartedClaim(deniedProvider(), PARENT, USER)).toBe(false);
+        expect(store.LastWriteFailed).toBe(true);
+    });
+});
+
+// ═════════════════════════════════════════════════════════════════════════════════════════════════
 // A refused write is not a lost race (#4575)
 // ═════════════════════════════════════════════════════════════════════════════════════════════════
 

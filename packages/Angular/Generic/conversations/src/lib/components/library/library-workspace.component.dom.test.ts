@@ -8,6 +8,8 @@ import {
   ArtifactMetadataEngine,
   ArtifactPermissionEngine,
   MJArtifactEntity,
+  MJArtifactTypeEntity,
+  MJArtifactVersionEntity,
   MJCollectionArtifactEntity,
   MJCollectionEntity,
   UserInfoEngine,
@@ -179,6 +181,7 @@ class StubArtifactViewerPanelComponent {
   @Output() public SaveToCollectionRequested = new EventEmitter<object>();
   @Output() public OpenEntityRecord = new EventEmitter<object>();
   @Output() public NavigateToLink = new EventEmitter<object>();
+  @Output() public navigationRequest = new EventEmitter<object>();
   @Output() public VersionSaved = new EventEmitter<object>();
   @Output() public ConnectedDriveSyncRequested = new EventEmitter<object>();
 }
@@ -206,6 +209,7 @@ class StubRemoteDrivePaneComponent {
   template: '',
 })
 class StubLibraryCreateDialogComponent {
+  @Input() public Provider: IMetadataProvider | null = null;
   @Input() public IsOpen = false;
   @Input() public InitialTab: string | null = null;
   @Input() public InitialStarterKind: string | null = null;
@@ -1544,6 +1548,100 @@ describe('LibraryWorkspaceComponent & LibraryFullViewComponent (DOM)', () => {
     // Scope B must have minted each unique poster at most once (no duplicate batch triggered by late scope-A workers)
     const scopeBCallFileIds = pendingByCall.filter((c) => c.userId === 'scope-b-user').map((c) => c.fileId);
     expect(new Set(scopeBCallFileIds).size).toBe(scopeBCallFileIds.length);
+    fixture.destroy();
+  });
+
+  it('bubbles (navigationRequest) from both Full Canvas and Split Studio artifact viewer panels through HostNavigate', async () => {
+    vi.spyOn(LibraryWorkspaceComponent.prototype, 'ngOnInit').mockImplementation(() => undefined);
+    vi.spyOn(UserInfoEngine.Instance, 'GetSetting').mockReturnValue(undefined);
+    vi.spyOn(UserInfoEngine.Instance, 'SetSettingDebounced').mockImplementation(() => undefined);
+    setupTestBed();
+
+    const fixture = TestBed.createComponent(LibraryWorkspaceComponent);
+    const comp = fixture.componentInstance;
+    comp.Provider = createWorkspaceProvider() as IMetadataProvider;
+    comp.CurrentUser = TEST_USER;
+    comp.EnvironmentId = 'env-1';
+    comp.IsLoading = false;
+
+    const hostEvents: Array<{ Kind: string; NavigationRequest?: Record<string, unknown> }> = [];
+    comp.HostNavigate.subscribe((e) => hostEvents.push(e as unknown as { Kind: string; NavigationRequest?: Record<string, unknown> }));
+
+    // 1. Full Canvas mode viewer panel emits navigationRequest ("Open in Video Studio")
+    comp.ActiveArtifactId = 'art-vid-1';
+    comp.IsFullCanvasOpen = true;
+    fixture.detectChanges();
+
+    const fullPanelDebug = fixture.debugElement.query(
+      (el) => el.name === 'mj-artifact-viewer-panel',
+    );
+    expect(fullPanelDebug).not.toBeNull();
+    const fullPanel = fullPanelDebug.componentInstance as StubArtifactViewerPanelComponent;
+    fullPanel.navigationRequest.emit({
+      appName: 'Video Studio',
+      navItemName: 'Productions',
+      queryParams: { production: 'art-vid-1' },
+    });
+
+    expect(hostEvents).toHaveLength(1);
+    expect(hostEvents[0]).toEqual({
+      Kind: 'navigation-request',
+      NavigationRequest: {
+        appName: 'Video Studio',
+        navItemName: 'Productions',
+        queryParams: { production: 'art-vid-1' },
+      },
+    });
+
+    // 2. Switch to Split Studio mode and verify its viewer panel also bubbles navigationRequest
+    const splitBtn = (fixture.nativeElement as HTMLElement).querySelector<HTMLButtonElement>(
+      '[data-testid="full-canvas-split-btn"]',
+    );
+    expect(splitBtn).not.toBeNull();
+    splitBtn!.click();
+    fixture.detectChanges();
+
+    const splitPanelDebug = fixture.debugElement.query(
+      (el) => el.name === 'mj-artifact-viewer-panel',
+    );
+    expect(splitPanelDebug).not.toBeNull();
+    const splitPanel = splitPanelDebug.componentInstance as StubArtifactViewerPanelComponent;
+    splitPanel.navigationRequest.emit({
+      appName: 'Video Studio',
+      navItemName: 'Productions',
+      queryParams: { production: 'art-vid-1', produce: '1' },
+    });
+
+    expect(hostEvents).toHaveLength(2);
+    expect(hostEvents[1]).toEqual({
+      Kind: 'navigation-request',
+      NavigationRequest: {
+        appName: 'Video Studio',
+        navItemName: 'Productions',
+        queryParams: { production: 'art-vid-1', produce: '1' },
+      },
+    });
+
+    // 3. OnArtifactCreated with OpenInVideoStudio: true routes directly to Video Studio with produce=1
+    vi.spyOn(comp, 'ReloadWorkspaceData').mockResolvedValue(undefined);
+    await comp.OnArtifactCreated({
+      Artifact: { ID: 'art-vid-new', Name: 'New Pitch' } as MJArtifactEntity,
+      Version: { ID: 'ver-1', VersionNumber: 1 } as MJArtifactVersionEntity,
+      ArtifactType: { ID: 'type-1', Name: 'Video Production' } as MJArtifactTypeEntity,
+      CollectionLink: null,
+      OpenInVideoStudio: true,
+    });
+
+    expect(hostEvents).toHaveLength(3);
+    expect(hostEvents[2]).toEqual({
+      Kind: 'navigation-request',
+      NavigationRequest: {
+        appName: 'Video Studio',
+        navItemName: 'Productions',
+        queryParams: { production: 'art-vid-new', produce: '1' },
+      },
+    });
+
     fixture.destroy();
   });
 });

@@ -348,6 +348,30 @@ export class TaskClaimStore {
     }
 
     /**
+     * Gives back a claim whose task never started, so any instance can take it at once instead of
+     * waiting for the lease to run out. Only for a task with no work running under this claim.
+     *
+     * Expires the claim first, then releases it as an expired one. A peer that takes the task between
+     * the two statements holds a live lease, which the second statement leaves alone. If the second
+     * statement fails, the next reconciliation pass returns the task to `Pending`.
+     *
+     * @returns true when the task went back to `Pending`
+     */
+    public async ReleaseUnstartedClaim(provider: IMetadataProvider, taskID: string, contextUser: UserInfo): Promise<boolean> {
+        const expired = await this.guardedWrite(provider, 'spTaskGraphHeartbeat', [
+            { Name: 'TaskID', Value: taskID },
+            { Name: 'ClaimedBy', Value: this.instanceID },
+            // One second in the past: the release needs an expiry strictly before the database clock.
+            { Name: 'ClaimTTLSeconds', Value: -1 },
+        ], contextUser);
+        if (!expired) return false;
+        const released = await this.callProc<{ ID: string }>(provider, 'spTaskGraphReleaseExpiredClaims', [
+            { Name: 'TaskIDs', Value: JSON.stringify([taskID]) },
+        ], contextUser);
+        return (released?.length ?? 0) > 0;
+    }
+
+    /**
      * Records this instance's failed run of a task as a scheduled retry: back to `Pending`, the
      * attempt counted, and not claimable until `delayMilliseconds` from now on the database clock.
      *

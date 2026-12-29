@@ -76,9 +76,20 @@ export interface InboxAttachmentPreviewPrintPayload {
   PdfBlobUrl?: string;
 }
 
+/** Presentation surface for {@link MJInboxAttachmentPreviewModalController}. */
+export type InboxAttachmentPreviewPresentation = 'modal' | 'pane';
+
 /** Configuration passed into {@link MJInboxAttachmentPreviewModalController}. */
 export interface InboxAttachmentPreviewModalControllerOptions {
   IsOpen: boolean;
+  /** Render as a slide-in side-by-side pane (`'pane'`) or centered `<dialog>` (`'modal'`, default). */
+  Presentation?: InboxAttachmentPreviewPresentation;
+  /** Whether the side-by-side pane is currently widened for reading long documents. */
+  IsExpandedWidth?: boolean;
+  /** Invoked when the user toggles wide/normal width in `'pane'` mode. */
+  OnToggleExpandedWidth?: () => void;
+  /** Invoked whenever open state transitions (`true` on open, `false` on close). */
+  OnOpenChange?: (isOpen: boolean) => void;
   OnClose?: () => void;
   OnDownload?: (fileName: string, contentType: string, bytes: Uint8Array) => void;
   OnPrint?: (payload: InboxAttachmentPreviewPrintPayload) => void;
@@ -91,6 +102,7 @@ let modalTitleInstanceSeq = 0;
 export class MJInboxAttachmentPreviewModalController {
   private container: HTMLElement | null = null;
   private dialogEl: HTMLDialogElement | null = null;
+  private paneEl: HTMLElement | null = null;
   private options: InboxAttachmentPreviewModalControllerOptions;
   private readonly dialogListeners = new InboxDomListenerBag();
   private readonly contentListeners = new InboxDomListenerBag();
@@ -124,8 +136,16 @@ export class MJInboxAttachmentPreviewModalController {
     this.isDestroyed = false;
     this.container = container;
     ClearEl(container);
-    this.createDialogShell(container.ownerDocument);
+    if (this.isPaneMode()) {
+      this.createPaneShell(container.ownerDocument);
+    } else {
+      this.createDialogShell(container.ownerDocument);
+    }
     this.Render();
+  }
+
+  private isPaneMode(): boolean {
+    return this.options.Presentation === 'pane';
   }
 
   public Update(next: Partial<InboxAttachmentPreviewModalControllerOptions>): void {
@@ -174,7 +194,11 @@ export class MJInboxAttachmentPreviewModalController {
     this.externalReferenceUrl = ValidateSafeHttpsUrl(item.ExternalUrl) ?? null;
     this.imageZoomMode = 'fit';
     this.errorMessage = null;
+    const wasOpen = this.options.IsOpen;
     this.options.IsOpen = true;
+    if (!wasOpen) {
+      this.options.OnOpenChange?.(true);
+    }
 
     if (item.ContentBase64) {
       this.isLoading = false;
@@ -213,6 +237,7 @@ export class MJInboxAttachmentPreviewModalController {
     this.closeDialogElement();
     this.Render();
     if (wasOpen) {
+      this.options.OnOpenChange?.(false);
       this.options.OnClose?.();
     }
   }
@@ -225,22 +250,38 @@ export class MJInboxAttachmentPreviewModalController {
     return this.item ? { ...this.item } : null;
   }
 
-  public Render(): void {
-    if (!this.container || !this.dialogEl) return;
-    this.contentListeners.Clear();
-    ClearEl(this.dialogEl);
+  /** Stable `messageId:attachmentId` key of the currently previewed attachment, or `null` when closed. */
+  public GetActiveAttachmentKey(): string | null {
+    if (!this.options.IsOpen || !this.item?.MessageID || !this.item?.AttachmentID) {
+      return null;
+    }
+    return `${this.item.MessageID.toLowerCase()}:${this.item.AttachmentID.toLowerCase()}`;
+  }
 
-    this.dialogEl.dataset['open'] = String(this.options.IsOpen);
+  public Render(): void {
+    const hostEl = this.isPaneMode() ? this.paneEl : this.dialogEl;
+    if (!this.container || !hostEl) return;
+    this.contentListeners.Clear();
+    ClearEl(hostEl);
+
+    hostEl.dataset['open'] = String(this.options.IsOpen);
+    if (this.isPaneMode()) {
+      hostEl.hidden = !this.options.IsOpen;
+    }
     if (!this.options.IsOpen || !this.item || !this.descriptor) {
       return;
     }
 
     const doc = this.container.ownerDocument;
-    const shell = CreateEl(doc, 'div', 'mj-inbox-att-preview-shell');
+    const shell = CreateEl(
+      doc,
+      'div',
+      this.isPaneMode() ? 'mj-inbox-att-preview-shell mj-inbox-att-preview-shell--pane' : 'mj-inbox-att-preview-shell',
+    );
     shell.append(this.buildHeader(doc, this.item, this.descriptor), this.buildBody(doc, this.item, this.descriptor));
-    this.dialogEl.appendChild(shell);
+    hostEl.appendChild(shell);
 
-    if (!this.isNativeModalOpen) {
+    if (this.isPaneMode() || !this.isNativeModalOpen) {
       this.contentListeners.Add(doc, 'keydown', (evt) => {
         if ((evt as KeyboardEvent).key === 'Escape' && this.options.IsOpen) {
           evt.preventDefault();
@@ -265,10 +306,24 @@ export class MJInboxAttachmentPreviewModalController {
     this.contentListeners.Clear();
     this.dialogListeners.Clear();
     this.dialogEl = null;
+    this.paneEl = null;
     if (this.container) {
       ClearEl(this.container);
       this.container = null;
     }
+  }
+
+  private createPaneShell(doc: Document): void {
+    this.dialogListeners.Clear();
+    const pane = doc.createElement('aside');
+    pane.className = 'mj-inbox-att-preview-pane';
+    pane.setAttribute('role', 'region');
+    pane.setAttribute('aria-labelledby', this.titleId);
+    pane.dataset['testid'] = 'inbox-attachment-preview-pane';
+    pane.dataset['open'] = 'false';
+    pane.hidden = true;
+    this.paneEl = pane;
+    this.container?.appendChild(pane);
   }
 
   private createDialogShell(doc: Document): void {
@@ -591,13 +646,29 @@ export class MJInboxAttachmentPreviewModalController {
       actions.appendChild(zoomBtn);
     }
 
+    if (this.isPaneMode() && this.options.OnToggleExpandedWidth) {
+      const expandBtn = CreateInboxIconButton(
+        doc,
+        this.options.IsExpandedWidth ? 'fa-solid fa-down-left-and-up-right-to-center' : 'fa-solid fa-up-right-and-down-left-from-center',
+        this.options.IsExpandedWidth ? 'Restore preview width' : 'Expand preview width',
+        'inbox-att-preview-expand',
+      );
+      expandBtn.setAttribute('aria-pressed', String(Boolean(this.options.IsExpandedWidth)));
+      this.contentListeners.Add(expandBtn, 'click', () => {
+        this.options.OnToggleExpandedWidth?.();
+      });
+      actions.appendChild(expandBtn);
+    }
+
     const closeBtn = CreateInboxIconButton(
       doc,
       'fa-solid fa-xmark',
       'Close attachment preview',
       'inbox-att-preview-close',
     );
-    closeBtn.setAttribute('autofocus', '');
+    if (!this.isPaneMode()) {
+      closeBtn.setAttribute('autofocus', '');
+    }
     this.contentListeners.Add(closeBtn, 'click', () => this.Close());
     actions.appendChild(closeBtn);
 

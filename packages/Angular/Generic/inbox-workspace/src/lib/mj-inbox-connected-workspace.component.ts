@@ -10,11 +10,13 @@ import {
   ViewChild,
   inject,
 } from '@angular/core';
+import type { InboxDocumentUrlProvider } from './inbox-document-preview';
 import { BaseEntity, type BaseEntityEvent } from '@memberjunction/core';
 import { UserInfoEngine } from '@memberjunction/core-entities';
 import { MJEventType, MJGlobal, UUIDMap, UUIDSet, UUIDsEqual } from '@memberjunction/global';
 import { BaseAngularComponent } from '@memberjunction/ng-base-types';
 import {
+  ApplyInboxMentionFeedback,
   ApplyLayoutPrefsToInboxUserSettings,
   ComputeInboxThreadListFingerprint,
   CreateFailClosedGovernancePolicy,
@@ -212,6 +214,8 @@ export class MJInboxConnectedWorkspaceComponent
     return this.initialThreadID;
   }
 
+  @Input() public DocumentUrls?: InboxDocumentUrlProvider;
+  @Output() public readonly SemanticDocumentOpenRequested = new EventEmitter<InboxEntityLinkModel>();
   @Output() public readonly RecordOpenRequested = new EventEmitter<RecordOpenRequestedEventArgs>();
   @Output() public readonly OpenConnectedAccountsRequested =
     new EventEmitter<OpenConnectedAccountsRequestedEventArgs>();
@@ -1455,16 +1459,19 @@ export class MJInboxConnectedWorkspaceComponent
     linkID: string,
     feedback: InboxLinkFeedbackKind,
   ): void {
-    const nextState: InboxEntityLinkModel['State'] =
-      feedback === 'Dismiss' ? 'Dismissed' : feedback === 'Confirm' ? 'Confirmed' : 'Corrected';
+    const affected = new UUIDSet([linkID]);
     this.WorkspaceData = {
       ...this.WorkspaceData,
-      Threads: this.WorkspaceData.Threads.map((t) => ({
-        ...t,
-        EntityLinks: t.EntityLinks.map((l) =>
-          UUIDsEqual(l.ID, linkID) ? { ...l, State: nextState } : l,
-        ),
-      })),
+      Threads: this.WorkspaceData.Threads.map(thread => {
+        if (feedback !== 'Correct') return ApplyInboxMentionFeedback(thread, linkID, feedback);
+        if (!thread.EntityLinks.some(link => affected.Has(link.ID))) return thread;
+        return {
+          ...thread,
+          EntityLinks: thread.EntityLinks.map(link =>
+            affected.Has(link.ID) ? { ...link, State: 'Corrected' as const } : link,
+          ),
+        };
+      }),
     };
     this.cdr.markForCheck();
   }
@@ -1608,6 +1615,30 @@ export class MJInboxConnectedWorkspaceComponent
       this.WorkspaceData = { ...this.WorkspaceData, Threads: nextThreads };
       this.cdr.markForCheck();
     }
+  }
+
+  private documentOpenSequence = 0;
+
+  private async openSemanticDocument(link: InboxEntityLinkModel): Promise<boolean> {
+    const epoch = this.hydrationRevocationEpoch;
+    const sequence = ++this.documentOpenSequence;
+    const provider = this.ProviderToUse;
+    const selected = this.getCurrentSelectedThreadID();
+    const isCurrent = () => !this.isDestroyed && this.hydrationRevocationEpoch === epoch &&
+      this.documentOpenSequence === sequence && provider === this.ProviderToUse &&
+      this.sameSelectedThread(selected, this.getCurrentSelectedThreadID());
+    try {
+      const result = await new InboxRemoteDataAdapter(provider).ResolveSemanticDocument(link, this.DocumentUrls);
+      if (!isCurrent()) return true;
+      if (result.Allowed) {
+        this.SemanticDocumentOpenRequested.emit(link);
+        return result.Item ? this.workspaceComp?.OpenDocumentInPreviewPane(result.Item) ?? false : false;
+      }
+    } catch {
+      // Authorization could not be verified. Do not dispatch fallback navigation.
+    }
+    if (isCurrent()) this.Notification.emit({ Message: 'Unable to verify document access.', Style: 'warning' });
+    return true;
   }
 
   private buildCallbacks(): InboxWorkspaceControllerCallbacks {
@@ -1762,6 +1793,7 @@ export class MJInboxConnectedWorkspaceComponent
         return res;
       },
       OnDraftReply: (request) => getAdapter().DraftReply(request),
+      OnOpenSemanticDocumentPreview: link => this.openSemanticDocument(link),
       OnResolveHovercard: (link) => getAdapter().ResolveHovercard(link),
       OnSaveRecordPreview: async (request) => {
         const res = await getAdapter().SaveRecordPreview(request);
@@ -1781,6 +1813,12 @@ export class MJInboxConnectedWorkspaceComponent
         }
         return ok;
       },
+      OnLoadRelatedContext: (threadID, options) =>
+        getAdapter().GetRelatedContextForThread(threadID, options),
+      OnConfirmRelatedContext: (threadID, request) =>
+        getAdapter().ConfirmRelatedContextForThread(threadID, request),
+      OnDismissRelatedContext: (threadID, request) =>
+        getAdapter().DismissRelatedContextForThread(threadID, request),
       OnAttachToRecord: async (submission) => {
         const res = await getAdapter().AttachToRecord(submission);
         if (res.Success && submission.ThreadID) {
@@ -1828,6 +1866,42 @@ export class MJInboxConnectedWorkspaceComponent
         return res;
       },
       OnSyncAllAccounts: () => this.SyncAllActiveAccounts({ Silent: false }),
+      OnLoadOlderHistory: async (accountID) => {
+        const targets = accountID
+          ? this.WorkspaceData.Accounts.filter((a) => a.IsActive && UUIDsEqual(a.ID, accountID))
+          : this.WorkspaceData.Accounts.filter((a) => a.IsActive && a.DriverClass !== 'MJCollaboration');
+        if (targets.length === 0) {
+          return {
+            Success: true,
+            AccountID: accountID ?? '',
+            SyncedThreads: 0,
+            SyncedMessages: 0,
+          };
+        }
+        let totalThreads = 0;
+        let totalMessages = 0;
+        let firstError: string | null = null;
+        for (const acct of targets) {
+          if (this.isDestroyed) break;
+          const res = await getAdapter().SyncAccount(acct.ID, true);
+          if (res.Success) {
+            totalThreads += res.SyncedThreads;
+            totalMessages += res.SyncedMessages;
+          } else if (!firstError) {
+            firstError = res.ErrorMessage || `Failed to load older history for ${acct.DisplayLabel}.`;
+          }
+        }
+        if (!this.isDestroyed) {
+          await this.refreshWorkspaceInPlace();
+        }
+        return {
+          Success: !firstError,
+          AccountID: accountID ?? targets[0]!.ID,
+          SyncedThreads: totalThreads,
+          SyncedMessages: totalMessages,
+          ErrorMessage: firstError,
+        };
+      },
       OnGetAttachmentContent: async (messageID, attachmentID) => {
         const res = await getAdapter().GetAttachmentContent(messageID, attachmentID);
         if (!res.Success) {
@@ -1837,6 +1911,10 @@ export class MJInboxConnectedWorkspaceComponent
           });
         }
         return res;
+      },
+      OnGetAttachmentThumbnail: async (messageID, attachmentID) => {
+        // Silent best-effort fetch — card gracefully shows illustrated file sheet when thumbnail is unavailable.
+        return getAdapter().GetAttachmentThumbnail(messageID, attachmentID);
       },
       OnListAccountFolders: (accountID) => getAdapter().ListAccountFolders(accountID),
       OnUpdateAccountSyncPolicy: async (request) => {
@@ -1858,6 +1936,14 @@ export class MJInboxConnectedWorkspaceComponent
                     : typeof request.WriteCorrelationIdToSource === 'boolean'
                       ? { WriteCorrelationIdToSource: request.WriteCorrelationIdToSource }
                       : {}),
+                  ...(typeof res.SyncLookbackDays === 'number'
+                    ? { SyncLookbackDays: res.SyncLookbackDays }
+                    : typeof request.SyncLookbackDays === 'number'
+                      ? { SyncLookbackDays: request.SyncLookbackDays }
+                      : {}),
+                  ...(typeof res.MaxSyncLookbackDays === 'number'
+                    ? { MaxSyncLookbackDays: res.MaxSyncLookbackDays }
+                    : {}),
                 }
               : a,
           );
