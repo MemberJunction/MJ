@@ -354,6 +354,8 @@ as-split {
   display: flex;
   gap: 18px;
   flex: 1;
+  min-width: 0;
+  overflow: hidden;
 }
 
 .prompt-icon {
@@ -444,6 +446,7 @@ as-split {
   transition: all 0.3s cubic-bezier(0.4, 0, 0.2, 1);
   padding: 8px;
   border-radius: 8px;
+  flex-shrink: 0;
 }
 
 .expand-icon:hover {
@@ -795,6 +798,10 @@ as-split {
 
   .card-body {
     padding: 0 18px 18px 18px;
+  }
+
+  .prompts-list {
+    overflow-x: auto;
   }
 
   .card-actions {

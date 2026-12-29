@@ -1,5 +1,1328 @@
 # @memberjunction/ai-agents
 
+## 6.3.0-edge.7
+
+### Minor Changes
+
+- f7ef7ab: Add four desktop-control and realtime optimizations: (1) multi-monitor active window auto-relocation onto `SharedDisplayBounds` via native macOS `AXUIElement` (`moveActiveWindowToDisplay`, skipping on-display windows, own Electron HUD/overlay windows, and `SensitiveTargetGuard`-blocked apps, with automatic post-launch and off-display relocation + re-snapshot in the vision planner loop); (2) native `AXSlider` `MinValue`/`MaxValue` exposure and `setElementValue` support across desktop contracts, IPC validation, `DesktopControlHostManager`, macOS Swift `AXUIElement` helper, and Vision Planner prompt/schema, plus extending post-action pixel-diff and 1:1 zoom-crop stuck recovery to `drag`; (3) clearer desktop-control approval/share guidance that asks what the user wants instead of guessing unrequested actions (while preserving normal cross-session memory) and stricter required `operation` schema/descriptions to prevent empty `{}` `ControlDesktop` calls; and (4) rapid duplicate `run_goal` deduplication within an 8-second window (`AlreadyRunning: true`) while preserving immediate preemption for changed goals or new `visualGuidance`.
+- f598ef7: Fix macOS/Windows/Linux scroll sign parity and smooth multi-tick macOS scrolling with active-window-center fallback and a post-scroll zero-diff guard; replace slow System Events AppleEvent accessibility traversal on macOS with a fast compiled-on-demand native Swift `AXUIElement` helper (with JXA fallback); improve Gemini Live Duplex 1 with capability-aware in-flight `run_goal`, default `thinking_level: 'low'`, and imperative `EndVoiceCall`/`StopScreenShare` prompt guidance; keep live screen-share frames flowing during `run_goal` with immediate post-step frame pushes, raise default screen-share sampling from `1/3` to `1 fps` (with static-frame deduplication intact), and instruct agents to favor the live visible screen as primary truth; make the floating Desktop Control HUD and border overlay non-activating (`type: 'panel'` + `showInactive()`); warp and align the macOS OS cursor before mouse click/double-click/drag/scroll events and guard `CheckRuntimeSafetyGuards()` against in-flight pointer actions and overlapping cursor polls to eliminate false `mouse-takeover` pauses; add the startup gallery vision-planner rule; and raise the default supervised desktop-control lease duration from 5 to 15 minutes.
+- cefd3c7: Extract Section 2 P1–P2 reusable templates (agent tool documentation, diagram spec references, realtime identity verification email, comms confirmation page, MCP OAuth consent page, and skill activation refused note) into declarative `metadata/templates/` records backed by `TemplateEngineServer` with exact built-in fallbacks and parity/XSS-escaping unit tests.
+- 7a6fce5: Extract 10 P1 runtime prompt/directive/judge sites (12 `MJ: AI Prompts` records and Nunjucks `.template.md` files, including `OutputExample` JSON for `Content Pipeline - Answer Eval Pairwise Judge`) into declarative `metadata/prompts/` with a shared synchronous `AIEngine` lookup/render helper (`RenderMetadataPromptTemplate` / `ResolveActivePromptTemplate`), minimal DB-less fallbacks, and byte-for-byte parity unit tests. Four architecturally constrained items (`ai-bridge-base`, `ai-bridge-server`, `ai-openai`, and Layer-1 `computer-use` default header) are documented as intentionally deferred.
+- 7416ce8: Extract hardcoded realtime co-agent framing, interactive-surface/app-control/desktop-control guidance, desktop-control session note, and desktop-control vision planner system prompts into declarative `MJ: AI Prompts` metadata and Nunjucks templates under `metadata/prompts/templates/realtime/`. Thread `DesktopControlNoteTemplate` from server session prep to `RealtimeSessionRuntime` and `RealtimeDesktopControlService`, add `effortLevel` and `modelName` support to `RunAIPromptResolver.RunAIPrompt`, and migrate `RunDesktopControlGoal` from inline `ExecuteSimplePrompt` to the metadata-backed `Desktop Control - Vision Planner` prompt (`Gemini Helium` -> `Gemini 3.5 Flash-Lite` -> `Gemini 4 Hydrogen`).
+- 5fdec2c: `Default Decision` now asks Gemini Decision 2 (Google) first, then Jev, then LLM Decision. A new prompt, `Calibrated Decision` (Jev, then LLM Decision), serves the features that act on fitted calibrations: conversation routing, agent discovery, the Memory Manager note gate and duplicate detection. Gemini Decision 2 has no calibrations yet.
+
+  On a host with a Google credential for `GeminiDecision` (for example `AI_VENDOR_API_KEY__GEMINIDECISION`), every other decision use (Run Decision, inline agent decisions, flow Decision steps, rubrics, content tagging, the decision reranker, the wake gate) is now answered by Gemini Decision 2. On text-only work it costs about twice what Jev does. The runner also counts a credential bound to the Google vendor, or a default `API Key` credential, as a Google credential. If that default key belongs to another vendor, each decision tries Google first, fails, and then moves to Jev; set a Google key or deactivate the Gemini Decision 2 binding in that case. Hosts with no such credential still get Jev, then LLM Decision; only the order of the power-matched fallbacks after them changes.
+
+  New loop agent prompt param `calibratedDecisionPromptName` (default `Calibrated Decision`). `decisionPromptName` no longer changes the prompt used by agent discovery or the note gate.
+
+  Applications outside this repo that compare a decision probability to a calibrated threshold must ask `Calibrated Decision`. BizApps Collaboration's space chat routing needs that change before a host takes this release.
+
+- 2bbabad: Add governed `RuntimeActionBridge` support to `Execute Code` with declared action metadata parameters, explicit language/bridge validation, and `AbortSignal` propagation; wire `actorJwt` verification into `MCPServer` `AuthGate`; and add the typed `includeRuntimeMeter` trailing-message readout backed by `AgentTreeBudget`, `ResolveEffectiveWorkflowCostCap`, `ResolveCumulativeWorkflowCostUsd`, and per-turn conversation context token accounting.
+- bdedecb: Add the Guided Tours framework primitive (Phases 0–3) and extract `@memberjunction/graph` as a standalone zero-dependency graph engine.
+  - **`@memberjunction/graph`**: Extract generic DAG/state-machine traversal (`IGraphRepository`, `FindEligibleNodes`, `EvaluateOutgoingEdges`, `IsJoinSatisfied`, `DetectCycle`), topological/reachability/dominator algorithms, and pure Sugiyama layered layout (`LayoutGraphNodes`, `RankGraphNodes`, `GraphLayoutBounds`) from `@memberjunction/ai-core-plus` into a standalone L0 package shared by Flow agents, TaskGraph, and Guided Tours.
+  - **Guided Tours schema, JSONTypes & Remote Operations**: Add the 14-table Guided Tours schema (`Tour`, `TourVersion`, `TourStep`, `TourStepPath`, `TourStepType`, `TourTrigger`, `TourPrerequisite`, `TourSurface`, `TourSurfaceTour`, `LearningPath`, `LearningPathTour`, `TourRun`, `TourRunStep`, `TourOverride`), strongly typed `Configuration` / `Anchor` / `Completion` / `Goal` / `Prepare` / `LaunchPolicy` / `Definition` `JSONType` interfaces, and 5 `Tours.*` Remote Operations (`RecordEvents`, `EvaluatePredicates`, `GetSurfaceTours`, `ClaimGuestRuns`, `PublishTour`).
+  - **`@memberjunction/tours-runtime` & `TourEngine`**: Add the pure TypeScript `TourSession` runtime with pluggable step logic (`Spotlight`, `Action`, `Modal`, `Banner`, `Beacon`, `Choice`, `Media`, `AskAgent`, `EmbeddedComponent`), 13 anchor strategies, 10 completion checks, 7 smart triggers, eligibility & interruption-budget chain, `Visual` / `Verify` / `Recorder` directors, `TourAgentToolkit`, and `TourEngine` client metadata/progress cache with optimistic run overlays.
+  - **`@memberjunction/ng-tours` & `<mj-tour-host>` web element**: Add Light DOM tour overlays isolated via `@layer mj-tours-defaults` + `mjt-` classes + `--mj-z-tour-*` tokens, SVG `evenodd` spotlight cutout, `SiblingInertManager` / `TourFocusManager` (including `ArrowLeft`/`ArrowRight` navigation), runtime `ComponentSpec` interactive steps (`<mj-react-component>`), and a two-stage standalone `<mj-tour-host>` custom element (`mj-tours.js` shell + lazy `mj-tours-session.js` + split step chunks).
+  - **`@memberjunction/tours-server` & shared embed sessions**: Add `MJTourEntityServer` / `MJTourStepEntityServer` / `MJTourVersionEntityServer` immutability & canonical SHA-256 snapshotting, server predicates, Remote Operations (with automatic initial v1 snapshotting on first run and `UI`-role ownership enforcement), Actions, `TourSurface` (`ts_*`) guest session support in `WidgetSessionService` with RV4 guest-to-user claim and RV5 erasure, 36 core shipped tours (155 steps), 2 interactive `ComponentSpec` tour widgets, 11 learning paths, and deterministic server integration bundle `IT244` (`guided-tours`).
+  - **MJ Explorer, Tour Studio, Embedded Sage (`Chrome="bar"`) & `tour-anchors` check**: Integrate `ExplorerTourHost`, shell User Menu Tours & Learning Paths launcher, Omnibar tour search & `"how do I"` signal, 4-tab `TourStudioDashboard`, compact `Chrome="bar"` mode on `<mj-realtime-session-overlay>` & `<mj-realtime-widget>` gated behind `Tours.SageVoiceGuide.Enabled` (default `false`), headless `TourChannel` driving verbs (`highlight`, `selectChoice`, `advanceStep`, `goBack`, `demonstrateStep`) with a 3-tier safety gate, `FormAnchorNavigator`, and the `tour-anchors` static standards check.
+
+- d25b154: Fix Gemini Live non-blocking tool protocol mismatch, lift voice hang-up and capture-stop tools to L0 `RealtimeSessionRuntime`, add async fire-and-return desktop `run_goal` with instant auto-preemption and ambient frame pausing, reduce slow-tool dead air, fold desktop control instructions at session mint, and parallelize realtime startup on client and server.
+- f122ec3: Record model thinking/reasoning tokens separately across AI prompt runs and agent runs (`TokensThinking`, `TokensThinkingRollup`, and `TotalThinkingTokensUsed`).
+  - Adds optional `ModelUsage.thinkingTokens?: number` (left `undefined` when unreported so unreported stays distinguishable from an explicit `0`), documented as a **subset** of `completionTokens` (not added to `totalTokens` or `cost`).
+  - Extracts reported thinking/reasoning token counts in both non-streaming and streaming paths across Gemini, Vertex (inherited), OpenAI (and inheriting gateways including OpenRouter), Inception, Azure, Groq, Cerebras, Anthropic (`usage.output_tokens_details.thinking_tokens`), and Bedrock (`usage.output_tokens_details.thinking_tokens`).
+  - Persists `TokensThinking` / `TokensThinkingRollup` on `MJ: AI Prompt Runs` (including validation retries, consolidated parallel parents, parallel child leaves, decision/media runners, reranker rollups, and harness turns) and rolls up `TotalThinkingTokensUsed` on `MJ: AI Agent Runs`, preserving `null` when no child run reported thinking tokens separately. Related to #6807.
+
+- 65c2745: Integrate `MJ: Brand Kits` into MJ Slides (`SlideDeckEngine.DeriveThemeFromBrandKit`, `ApplyBrandKitToDeck`, `ExtractBrandKitEditorialGuidance`, and `SlideDeckPptxEngine` theme/logo/footer polish), add `list_brand_kits` and `apply_brand_kit` agent tools to `SlideDeckToolLibrary`, add a self-contained zero-dependency offline HTML presentation exporter (`BuildStandaloneHtmlDeck`, `SlideDeckExportService.ExportToStandaloneHtmlPackage` / `ExportToStandaloneHtmlPackageAsync` / `ResolveOfflineAssetsAsDataUris` / `DownloadStandaloneHtmlAsync`) that automatically fetches and inlines external brand logos and slide images as base64 data URIs, wire the Brand Kit picker and Offline HTML export into `SlideDeckArtifactViewerComponent`, and add a declarative `Presentation Builder` AI skill under `metadata/ai-skills/`.
+- 8dfd21b: Unified commenting, in-place WYSIWYG suggestions, dedicated `Comment Mention` notifications with end-to-end anchor deep-links, and calm fire-and-forget `@Agent` comment execution across MJ Docs, MJ Sheets, MJ Slides, and Data Entity Records.
+  - Added the dedicated `Comment Mention` notification type and `Comment Mention - Email` template in `metadata/notifications/` and `metadata/templates/`, decoupled from `Resource Shared`.
+  - Fixed mention notification routing (`Entity` name on record comments, `Artifacts` resource type for `MJ: Artifacts` / `MJ: Conversation Artifacts`, `{ type: 'conversation', conversationId, messageId }` for unanchored chat mentions), `NavigationService.OpenEntityRecord` / `OpenArtifact` query-param forwarding, and `RecordResource` / `ArtifactResource` anchor deep-link round-tripping.
+  - Added the unified fire-and-forget `InvokeAgentInCommentThread` GraphQL mutation with `AgentRunStatusPublisher` + `StartLivenessPulse` calm working state, `AgentRunner.persistProgressToDetail` option (preventing noisy step-by-step progress overwrites in comment threads), A19 `MarkServerAuthoredReply()` fixes across `DocumentCollaborationResolver` and `artifact-comment-suggestion-helper`, and resolve/reopen authorization for collaborators on plain anchored comments.
+  - Added reusable L2 `<mj-comment-composer>` and `<mj-comment-mention-text>` components (shared across Docs, Sheets, Slides, and Record Comments), upgraded inline `MJ: Field Suggestions` previews on form fields, and upgraded MJ Docs, MJ Sheets, and MJ Slides with in-place WYSIWYG track-changes/redlines, Suggesting/Clean Preview toggles, and anchored margin comment cards.
+
+### Patch Changes
+
+- e6e8007: Add multi-tenant Canon extension seams:
+  - Add `ReplacesAppLayerRoleFilter` on `ServerSecurityPredicateOptions` (`@memberjunction/core`) and support it in `GenericDatabaseProvider.shouldSkipAppLayerRoleRLS()` (`@memberjunction/generic-database-provider`) so trusted `PreRunView` security hooks enforcing a non-trivial SQL predicate can replace allow-listed stock app-layer `ReadRLSFilter`s when native DB RLS is off on the entity (failing closed on trivial predicates, non-allowlisted custom role filters, active native DB RLS, materialized targets, and always keeping API-key row filters).
+  - Export `GRAPH_PERMISSION_PROVIDER_KEY`, `GetGraphPermissionProvider()` (with runtime `instanceof GraphPermissionProvider` guard), and `HasCustomGraphPermissionProvider()` in `@memberjunction/core-entities`, route all 16 `GraphPermissionProvider` instantiations across `MJCoreEntities`, `MJCoreEntitiesServer`, `CoreActions`, and `ContentPipeline` through `ClassFactory`, and bypass the 3 stock RLS-equivalence fast-paths in `GraphEngine` and `CanonGraphEngine` whenever a custom `GraphPermissionProvider` is registered so host `PreRunView` security hooks always run.
+  - Export all 5 stock Graph Read-RLS filter ID constants (`UI_ACCESSIBLE_GRAPHS_RLS_FILTER_ID`, `UI_ACCESSIBLE_GRAPH_LINKS_RLS_FILTER_ID`, `GRAPH_ACCESSIBLE_CONCEPTS_RLS_FILTER_ID`, `GRAPH_ACCESSIBLE_EDGES_RLS_FILTER_ID`, `GRAPH_ACCESSIBLE_CONTRADICTION_SWEEP_VERDICTS_RLS_FILTER_ID`) and frozen `GRAPH_SUBSUMED_READ_RLS_FILTER_IDS` in `@memberjunction/core-entities`.
+  - Support opt-in dynamic multi-tenant graph narrowing on non-global scopes (`ScopeConfig.graphIdDimension` requiring `trust: 'ServerDerived'` / `restricts: true` in `SearchContextConfig`, `ScopeConfig.tenantScopedGraphs` / `includeGlobalGraphs`, and `ScopeConfig.graphEntityNames`) in `SearchEngine` and `GraphSearchProvider` with fail-closed defaults, `ExplainScope` diagnostics, and strict intersection against governed `MJ: Search Scope Graphs` rows.
+  - Pass graph IDs (instead of non-unique graph names) from `CanonContextResolver` to `ResolveConceptsSemantic`, support optional `ExplicitCitedConceptIDs` in `RecordCitedCanonConcepts` (strictly intersected with `InjectedConcepts`), and scope `RunCanonRetrospectiveProposals` (with `SkippedContextItemBatchCount`) and `CanonScorecard` (`LoadGraphContextItemMetrics`) context-item queries in SQL using deduplicated 200-ID batched `[GraphConceptID] IN (...)` `RunViews` calls.
+
+- 820e9c0: Phase 1A/1B ComputerUse core engine convergence and honest result reporting (PR #7982): capture fresh post-action observation before judge and FinalScreenshot construction (G3), add explicit AdapterOwnershipMode (owned/borrowed/pooled) so live watched CDP pages survive across goals and human takeover (G17), enable scoped ElementGrounding by default across CdpRemoteBrowserSession and ComputerUseAction with private password/OTP value redaction and zero-pixel structured_only ObservationMode (G19), attach versioned CompletionEvidence and SafeProjection on ComputerUseResult and ComputerUseAction outputs, reject mixed tool+action controller responses in StrictControlPolicy, preserve safe structured Result payloads on failed client tool outcomes in FormatClientToolResults (G15), repair HeadlessBrowserEngine connect integration test setup, and add Suite A deterministic Playwright fault-injection E2E tests.
+- 1056b62: Preserve workflow budgets, compensation, mixed routing and step policies when saving and dispatching Flow agents. Durable flows can now invoke pinned child definitions, resume loops after a restart, signal loop exhaustion and run cleanup after cancellation. Action handlers can verify their trusted task context and provider, and human reviews can carry provider-verified approval.
+
+  Recognize SQL Server’s built-in OPENJSON in saved queries so GetAgentRunTree can read loop iterations for workflow cost reporting. Input field permissions and relation checks still apply.
+
+  Explicit Human assignments in child flows can now use the original submitting run for provider authorization across restarts without sharing its run identity.
+
+  Hosts can register individual agents and Custom actions for progress-based inactivity windows. Verified, distinct milestones renew the window during active work, including durable workflows on registered workers. Explicit action deadlines and upstream cancellation remain in force.
+
+- 6856ece: Wire opt-in OS desktop control end to end for realtime voice sessions running inside Electron (`app://mj-shell` and external `--url` launches):
+  - **`@memberjunction/ai-agents`:** Documents `ControlDesktop` discovery in `REALTIME_APP_CONTROL_GUIDANCE` so realtime agents check `surfaceSnapshot.SessionActions` before stating they cannot control the user's computer (covering transports where mid-call context notes are inert).
+  - **`@memberjunction/desktop-app`:** Adds `DesktopStandaloneConsentController` (`app://mj-shell/control-consent.html`, reusing `mj-desktop-control-consent-modal`) so external `--url` shells present a native always-on-top consent dialog and deny pending leases fail-closed on close. Allows `ControlRespondConsent` from either the main window or the active consent window while keeping `ControlExecuteAction` strictly main-window only.
+  - **`@memberjunction/ng-conversations`:** Adds `RealtimeDesktopControlService` (strictly inert in plain browsers without `window.mjDesktopBridge.Control`; injected by both `ConversationsRuntimeBootstrap` and `RealtimeSessionOverlayComponent`). Inside Electron, syncs `SetScreenShareState`, registers the `ControlDesktop` realtime tool while a call is active, announces it via `SendContextNote` when the call enters `listening` (and when screen share turns on), gates OS input on active screen sharing + approved time-boxed lease (never self-approves), strips raw base64 screenshots from tool replies, and stops active leases when the call ends.
+
+- c4d4cf1: Implement Contract B Slice B/S-2 for live production AI canary experiments:
+  - Add browser-safe `IAIExperimentInterceptor` contract, `AIExperimentContextManager`, `AIExperimentInterceptorRegistry`, origin-exclusion helpers, and error-code sanitization to `@memberjunction/ai-core-plus` (100% model-agnostic, zero hardcoded models).
+  - Instrument root `AgentRunner.RunAgent()` and `AIPromptRunner.ExecutePrompt()` to invoke the optional interceptor cleanly (preserving normal behavior when absent, excluding nested/child/test executions, and swallowing telemetry failures without blocking production AI runs).
+  - Install `NodeAsyncAIExperimentContextTracker` (`AsyncLocalStorage`) and `ServerAIExperimentInterceptor` in `@memberjunction/server` with authoritative `BypassCache: true` kill-switch checks and `ServerOperationScopeManager.Instance.RunWithAuthority(...)` for all `MJ: Split Test Run Observations` writes.
+  - Register `Testing.CreateCanaryDraft` and `Testing.ControlCanary` as `BaseRemotableOperation` classes in `@memberjunction/server` (`DisallowMagicLinkScope: true`, explicit `Authorize()`, fail-closed `GetScopeResourceIds()`, zero custom GraphQL resolvers).
+
+- 0d93e87: Harden Guided Tours Sage Voice Guide startup narration, branching context, prompt precedence, accessibility, and overlay UX:
+  - **`@memberjunction/ai-agents`**: Pass `hasActiveTour` (`AppContext.ActiveTour`) through `RealtimeClientSessionService` → `BuildRealtimeAgentFraming` → `co-agent-identity-framing.template.md` with mid-session conditional framing on both branches so active Guided Tours defer to `Tour` channel verbs instead of triggering ScreenShare, and resume normal conversation once the tour ends.
+  - **`@memberjunction/realtime-runtime`**: Queue the latest channel `RequestSpokenResponse` fired before the realtime control channel reaches `listening`/`isSessionLive()`, clear pre-live queued prompts on `CancelActiveResponse()`, propagate `Error` as a fallback alongside `ErrorMessage` on failed surface client tool results, add `BaseRealtimeChannelClient.OnControlChannelLive()`, `ResetPerceptionBaseline()`, and `SyncPerceptionBaseline()`, and invoke `OnControlChannelLive()` right after `flushChannelCatalogNote()` and before `flushPendingChannelSpokenResponse()`.
+  - **`@memberjunction/tours-runtime` & `@memberjunction/ng-tours`**: Add `TourSession.GetOutgoingSteps()`, add host-delegated `TourAgentToolkitOptions.StartTour` (without inheriting stale prior director tokens), propagate `ErrorMessage` / `ConfirmationPrompt` + actionable tour/anchor hints on `TourAgentToolkit` failures, default omitted `TourHighlight` `AnchorKey` to the active step's anchor (with camelCase param tolerance), surface `AnchorKey`, `StepBody`, `StepType`, `CanGoBack`, `IsLastStep`, authored `Choices`, and `OutgoingSteps` on `TourRealtimeBridge`, add focus-preserving `VoiceGuideConnecting` (`aria-disabled`/`aria-busy`) state on `TourVoiceDockComponent`, use `role="group"` on `ModalStepRenderer`'s toggle-button mode selector (WCAG 4.1.2) and preserve pre-existing voice calls when continuing in Self-Paced mode, exclude `mj-chat-agents-overlay` from `SiblingInertManager`, and allow modal `Tab` focus inside expanded realtime/chat overlays (WCAG 2.1.2).
+  - **`@memberjunction/ng-conversations` (`TourChannel`, `ClientContextChannel` & `ChatAgentsOverlayComponent`)**: Flush fresh `TourChannel` state snapshots on `OnControlChannelLive()` and before user-initiated step-narration / tour-end spoken prompts; wrap `demonstrateStep` alongside `advanceStep` / `goBack` / `goToStep` / `selectChoice` in agent-navigation tracking so step transitions attribute to `'agent'` without cancelling speech or firing duplicate turns; sync perception baseline and tag `TourChannel` verb results with `__mj_scheduling: 'WHEN_IDLE'` (hoisted cleanly by `ClientContextChannel`) so Gemini Live 1 finishes transition speech without mid-sentence interruption; align `TourChannel` instructions and choice hints to exact camelCase verb params (`choiceKey`, `stepKey`, `anchorKey`); make `highlight` `anchorKey` optional with active-step anchor fallback and `Visible anchors:` hints; allow `activeStep` schema type `['object', 'null']` so tour-end snapshots validate cleanly; cancel stale speech on manual step changes/dismiss; frame `VoiceScript` cleanly after completion acknowledgements; and add `SuppressLiveCallPill` + visibility-guarded `ExpandOverlayRequested$` handling on `ChatAgentsOverlayComponent`.
+  - **`@memberjunction/ng-explorer-core` & `@memberjunction/ng-explorer-app`**: Route agent-invoked `StartTour` through `ExplorerTourHost.StartTour()` so voice-started tours mount visibly on `<mj-tour-host>` in `Voice` mode while a call is active, scope tour-replacement suppression by replaced `RunID`, preserve active tour-launched voice calls (and suppress spurious dismiss toasts) when switching tours while cleaning up non-agent failed switches, coalesce/deduplicate rapid duplicate `StartTour` calls, wire `VoiceGuideConnecting$`, surface clear mic/connection error copy (`NotAllowedError`, `NotFoundError`, `NotReadableError`), sync pre-mint `AppContextSnapshot.ActiveTour` (waiting for any in-flight step transition before launching voice), wire `ConversationBridgeService.RequestExpandOverlay()` on Expand, sync external realtime teardown back to `Visual` guide mode, handle mid-connect cancel & post-completion ownership handoff on tour-launched voice sessions, skip inactive/Realtime-type fallback agents, gate `Show me` on demonstrable steps, refresh `TourVoiceGuideAvailable`, and bind `SuppressLiveCallPill` from a single `ngOnInit` `VoiceGuideActive$` subscription.
+
+- 6ca8d5d: Omit `newPayload` and `previousPayload` when persisting `AIAgentRunStep.OutputData.nextStep` in `AgentPromptExecutionHelper.ExecutePromptStep` so unsummarized or redacted payload data is never leaked past `SerializePayloadAtStart`/`SerializePayloadAtEnd` or duplicated alongside `PayloadAtStart`/`PayloadAtEnd` (#7558).
+- 26d8f46: Explorer loads Chat folders and conversations during idle time for users with Chat access. Opening Chat reuses the same request, including shared folder permissions.
+
+  The floating live call now has one header, labeled controls and a shared panel for screen visibility and optional tab control. Its minimized bar keeps a green call indicator on a softer, theme-aware background.
+
+  Users can mute and unmute the microphone from the minimized live call bar. The floating bar and expanded controls share the same microphone state.
+
+  Realtime agents prefer direct app tools during screen sharing. Users can stop sharing and revoke control from the source indicator without leaving the call.
+
+  Agents can list, add, and move sections in an editable Card Grid dashboard on Home or in the dashboard editor. Changes stay in the draft until the user saves.
+
+  ComponentSpec dashboards use their own data provider. An unavailable AI method no longer prevents the rest of a dashboard from rendering.
+
+- 42f4c6a: Add the end-call instruction to the built-in realtime app-control guidance, so it matches the metadata prompt again.
+- 5b7ece6: Reduce realtime voice/screen-share token burn and initial mint prompt size:
+  - Lower `DEFAULT_SCREEN_MAX_DIMENSION` from `1280` to `768` px (~64% fewer pixels per frame; on-demand vision planning remains at `1280` px) and lower the default screen-share sampling rate to `1/3` fps (1 frame every 3 seconds, clamped by provider `InboundVideoRate` and configurable via `ScreenCaptureRate` / `ScreenMaxDimension`).
+  - Add unchanged-frame deduplication for screen-share captures with a configurable 18s keepalive (`ScreenKeepaliveIntervalMs`), plus `OnFrameSkipped` activity signaling so idle screens do not trip the stall watchdog.
+  - Expose `CaptureNow()` on `FrameSampler` / `IRealtimeFrameSampler` and `ForceSendScreenFrame()` on `RealtimeCaptures` / `RealtimeSessionRuntime` so callers can push one fresh screen frame immediately after an action completes.
+  - Tighten redundant prose in `Whiteboard_*`, `browser_*`, and `Media_*` tool definitions and omit empty duplicated parameter descriptions in `RealtimeClientSessionService.mapActionToToolDefinition`, trimming 9,548 serialized JSON chars (~2.4K estimated tokens, 37.2% reduction across those 37 tools) from the session mint payload without removing tools or safety guidance.
+
+- d374cd5: Propagate `'awaiting_feedback'` through `AgentRunLifecycleOutcome`, `AgentRunSetupHelper.DeriveRunOutcome`, and `HarnessAgentBase.finalizeRun`; persist confirmed versioned Substrate hibernation checkpoints onto `AIAgentRun.Data` and restore them on wake; surface checkpoint creation failures without falsely marking actors suspended; wire `checkpointOnStep` into verified step completion with accurate registry state sync; require concrete source snapshots and independent ephemeral lifetimes for `Concurrency: 'fork'`; and align sandbox provider persistence capability declarations.
+- Updated dependencies [ca889af]
+- Updated dependencies [26782a4]
+- Updated dependencies [567e89a]
+- Updated dependencies [a9792ef]
+- Updated dependencies [08ca097]
+- Updated dependencies [1670552]
+- Updated dependencies [602d647]
+- Updated dependencies [64cfd03]
+- Updated dependencies [4d21f51]
+- Updated dependencies [e6e8007]
+- Updated dependencies [fa8f4e4]
+- Updated dependencies [22fe5de]
+- Updated dependencies [ab2d896]
+- Updated dependencies [1e799b1]
+- Updated dependencies [931edf2]
+- Updated dependencies [b9e6492]
+- Updated dependencies [8edf32e]
+- Updated dependencies [f7ef7ab]
+- Updated dependencies [f598ef7]
+- Updated dependencies [99824b9]
+- Updated dependencies [1056b62]
+- Updated dependencies [e75317f]
+- Updated dependencies [44f9588]
+- Updated dependencies [6365e92]
+- Updated dependencies [c4d4cf1]
+- Updated dependencies [fd477ef]
+- Updated dependencies [93c5def]
+- Updated dependencies [cefd3c7]
+- Updated dependencies [7a6fce5]
+- Updated dependencies [7416ce8]
+- Updated dependencies [66f3be5]
+- Updated dependencies [8c84f53]
+- Updated dependencies [19cfc3a]
+- Updated dependencies [f3daadc]
+- Updated dependencies [9289779]
+- Updated dependencies [5fdec2c]
+- Updated dependencies [2bbabad]
+- Updated dependencies [15b8d88]
+- Updated dependencies [f690c3d]
+- Updated dependencies [bdedecb]
+- Updated dependencies [f1a0831]
+- Updated dependencies [3c97651]
+- Updated dependencies [a8a7f80]
+- Updated dependencies [3668d44]
+- Updated dependencies [a6f9b2d]
+- Updated dependencies [26d8f46]
+- Updated dependencies [d25b154]
+- Updated dependencies [f64e92d]
+- Updated dependencies [e2c3f43]
+- Updated dependencies [22ac2f9]
+- Updated dependencies [dc2c3ae]
+- Updated dependencies [ae0b66c]
+- Updated dependencies [40b434c]
+- Updated dependencies [f122ec3]
+- Updated dependencies [65c2745]
+- Updated dependencies [29987c6]
+- Updated dependencies [8dfd21b]
+- Updated dependencies [b1eeae8]
+- Updated dependencies [d760c66]
+  - @memberjunction/core@6.3.0-edge.7
+  - @memberjunction/ai@6.3.0-edge.7
+  - @memberjunction/core-entities@6.3.0-edge.7
+  - @memberjunction/aiengine@6.3.0-edge.7
+  - @memberjunction/ai-prompts@6.3.0-edge.7
+  - @memberjunction/ai-core-plus@6.3.0-edge.7
+  - @memberjunction/ai-engine-base@6.3.0-edge.7
+  - @memberjunction/ai-vector-sync@6.3.0-edge.7
+  - @memberjunction/ai-vector-dupe@6.3.0-edge.7
+  - @memberjunction/generic-database-provider@6.3.0-edge.7
+  - @memberjunction/search-engine@6.3.0-edge.7
+  - @memberjunction/global@6.3.0-edge.7
+  - @memberjunction/actions@6.3.0-edge.7
+  - @memberjunction/templates@6.3.0-edge.7
+  - @memberjunction/rubrics@6.3.0-edge.7
+  - @memberjunction/graph@6.3.0-edge.7
+  - @memberjunction/ai-reranker@6.3.0-edge.7
+  - @memberjunction/actions-base@6.3.0-edge.7
+  - @memberjunction/storage@6.3.0-edge.7
+  - @memberjunction/context-crush@6.3.0-edge.7
+
+## 6.3.0-edge.6
+
+### Minor Changes
+
+- d953084: Canon reviewers now see the passage an extraction rests on. When a proposal's edge (or its concept's `SourcedFrom` edge) recorded located evidence, the review brief carries the cited chunk's passage with the quote marked (`CanonReviewBriefEvidenceLink.Highlight`), read as the proposer and within the target graph, with stored offsets re-checked against the chunk text. The Steward Review Queue renders it highlighted with how the quote matched, the markdown brief bolds it, and the graph explorer shows the quoted passage for each `SourcedFrom` chunk instead of a truncated chunk ID.
+- 23a7a6c: Prefer Gemini Live 1 for automatic realtime voice calls when a Google credential is available. Keep existing agent preferences and avatar routing, and offer Gemini Live Duplex 1 in the voice model picker. Live 1 supports typed and spoken turns. Duplex 1 lets both speakers talk at once and supports camera or screen input, overlapping captions and asynchronous tool calls.
+
+  Share realtime transcript and usage handling in AI Core. Keep Gemini Duplex and GPT Live event processing in separate browser-safe provider packages used by the browser and server drivers.
+
+  Keep an active voice call accessible outside Chat with a movable timer. Expand opens the floating controls. Minimize preserves the call, and ending it restores the usual chat button. Users can also minimize the screen share preview while continuing to share.
+
+  During guided tours, check the current MJ view at each stop and offer screen sharing once when the call supports it. The user chooses what to share.
+
+  Let agents find and open saved views directly from Data Explorer Home, including pinned views. Ask for a choice when multiple accessible views share a name.
+
+  While sharing the current Explorer tab in a supported browser, users can separately allow agent navigation, typing in search and filter fields, and scrolling. Control ends when revoked, when the tab is hidden, or when the share changes or ends.
+
+### Patch Changes
+
+- b7c2a8a: Add conversation-scoped `ClarifiedTerms` disambiguation memory (`CanonClarifiedTerms`) and deterministic zero-LLM `AsOfDate` time-intent parsing (`ParseCanonAsOfDate`) to `@memberjunction/core-entities`, and wire both helpers into `CanonContextResolver` (with opt-in `StickyClarifiedTerms` and `AutoParseAsOfDate`, per-turn visibility/FLS/`Use` re-verification, and D34 random-holdout exemption for user-clarified concepts), `ExecuteAgentParams.canonContextOptions` / `AgentRunSetupHelper` (`BaseAgent` hosts), and `CanonSkipBridge`.
+- 57a3e8c: Propagate explicit `userID` attribution and contain persistence errors in `RealtimeClientSessionService.createCoAgentPromptRun` under sensitive row-level security, ensuring co-agent `AIPromptRun` usage and cost persist cleanly across elevated and caller-scoped sessions without SQL schema changes.
+- d8116b5: Upgrade LiveKit client/server SDK dependency floors (`livekit-client@^2.19.2`, `livekit-server-sdk@^2.15.4`), add canonical `mj.*/lk.*` topic/attribute registries with legacy `lk-*` read compatibility, extend L0 room controller and media-worker RPC/stream/telemetry seams, enforce selective bot metadata permissions and E2EE room refusal, wire server-backed participant audio mute, chat/hand-raise routing, and bridge transcript sink fidelity (`ReplacesPrevious`, `IsThought` exclusion, `narration` hiding, utterance timing, and `UserID` resolution).
+- eaa1a53: MJ Meet polish: restore model, voice, and persona/avatar selection on Meet Home and the in-room AI Agents panel (honoring `REALTIME_ADVANCED_SESSION_CONTROLS` and per-agent `realtime.allowUserModelOverride` / default model); hydrate active room agent rosters (`GetLiveKitRoomAgents`), surface removal errors cleanly, and replace "Remove & Ban" with "Remove Agent" on AI participants; switch default multi-agent turn-taking to model-native live roster awareness (preserving `MJ_REALTIME_MODERATOR_MODE=on`); fix chat message duplication via server-ID reconciliation, project the stage action strip cleanly above the footer control bar without overlapping chat or video nameplates, polish Green Room pre-join layout and device defaults, enable Whiteboard and Pinning in Meet, and refresh `ServerBootstrap` class registrations.
+- 2e247ea: Reuse cached unit test results when unrelated CI scripts or documentation change. The limits sweep script and its CSV inventory still invalidate the tests.
+- 7764e64: SQL Server reuses permission-check plans across message lengths for unbounded Unicode fields. Semantic search can prepare its permission-scoped index while embedding the query, and cancelled agent discovery stops before starting a search. Chat combines delayed completion notices for the same reply while preserving distinct replies.
+- 910f3e1: Raise four dependency floors to the versions that fix open security advisories: `form-data` to `^4.0.6` (doc-utils), `unzipper` to `^0.12.5` (core-actions), `lodash` to `^4.18.1` (ai-agents, code-execution, global; `4.18.1` exactly in mobile-app), and the `esbuild` development dependency to `^0.28.1` (excel-addin, realtime-widget, work-queue-aws, work-queue-azure, work-queue-gcp).
+- Updated dependencies [b4d5e33]
+- Updated dependencies [e8f3172]
+- Updated dependencies [d7f90b5]
+- Updated dependencies [4924d0b]
+- Updated dependencies [60404be]
+- Updated dependencies [b7c2a8a]
+- Updated dependencies [9455f9c]
+- Updated dependencies [8c2b191]
+- Updated dependencies [2e1e780]
+- Updated dependencies [5cdce8f]
+- Updated dependencies [1f4ce82]
+- Updated dependencies [1f4ce82]
+- Updated dependencies [b183e15]
+- Updated dependencies [23a7a6c]
+- Updated dependencies [5f53d0e]
+- Updated dependencies [434a681]
+- Updated dependencies [976e255]
+- Updated dependencies [4763f00]
+- Updated dependencies [f0507b7]
+- Updated dependencies [303c70b]
+- Updated dependencies [94409e7]
+- Updated dependencies [7335284]
+- Updated dependencies [950a469]
+- Updated dependencies [3f9dda5]
+- Updated dependencies [bcdf4ca]
+- Updated dependencies [57a3e8c]
+- Updated dependencies [efc5416]
+- Updated dependencies [7764e64]
+- Updated dependencies [910f3e1]
+- Updated dependencies [b7aacb7]
+- Updated dependencies [e055a4f]
+- Updated dependencies [83a7e6a]
+- Updated dependencies [0c72686]
+- Updated dependencies [5305047]
+- Updated dependencies [daf4f82]
+- Updated dependencies [1d34911]
+- Updated dependencies [b1f263f]
+  - @memberjunction/core@6.3.0-edge.6
+  - @memberjunction/core-entities@6.3.0-edge.6
+  - @memberjunction/generic-database-provider@6.3.0-edge.6
+  - @memberjunction/ai@6.3.0-edge.6
+  - @memberjunction/ai-engine-base@6.3.0-edge.6
+  - @memberjunction/ai-prompts@6.3.0-edge.6
+  - @memberjunction/aiengine@6.3.0-edge.6
+  - @memberjunction/ai-core-plus@6.3.0-edge.6
+  - @memberjunction/global@6.3.0-edge.6
+  - @memberjunction/ai-reranker@6.3.0-edge.6
+  - @memberjunction/ai-vector-dupe@6.3.0-edge.6
+  - @memberjunction/ai-vector-sync@6.3.0-edge.6
+  - @memberjunction/actions-base@6.3.0-edge.6
+  - @memberjunction/actions@6.3.0-edge.6
+  - @memberjunction/storage@6.3.0-edge.6
+  - @memberjunction/rubrics@6.3.0-edge.6
+  - @memberjunction/search-engine@6.3.0-edge.6
+  - @memberjunction/templates@6.3.0-edge.6
+  - @memberjunction/context-crush@6.3.0-edge.6
+
+## 6.3.0-edge.5
+
+### Minor Changes
+
+- 1084584: Add optional `DelegateEntityName`, `DelegateRecordID`, `LinkToRecord`, and `LinkRole` parameters (and `RecordArtifactID` output) to `GovernedArtifactService.CreateGovernedArtifact` and the `Create Governed Artifact` CoreAction, backed by fail-closed `ArtifactPermissionEngine.ResolveDelegatedRecordPermissions` checks prior to artifact creation (requiring a registered `IArtifactPermissionDelegate` or `MJ: Artifacts` parent for non-system callers, matching `MJArtifactEntityServer.Save`) and best-effort rollback if `LinkArtifactToRecord` fails.
+- 57852d7: Validate key values before they go into server-built SQL. A record load refuses a value for a UUID key that is not a well-formed UUID. List member reads, Template.Run, skill export and the List Detail duplicate check build their filters from the loaded record's ID or from validated, escaped values, and do not return database error text. Record comparison and record clone Plan and Describe accept only the entity's primary key fields in a key, and build the clause from those field names. `CompositeKey.ToWhereClause` accepts only field names in identifier form (plain, `[bracketed]` or `"quoted"` parts joined by `.`) and only string, number, bigint, boolean, Date or empty values, and throws for any other key before it builds text.
+
+### Patch Changes
+
+- 30e7f45: Fix AI Prompt Run saves failing for UI, Developer and Integration users (MJ#7634). Row-level security hides standalone prompt runs from these roles while letting them insert one, so a prompt run saved as the user was inserted, could not be read back ("no rows returned from SQL"), and every retry hit the primary key. Prompt-run log rows are now written as the system user through the new `GetPromptRunLogEntityObject` (`@memberjunction/ai-core-plus`); `UserID` still records who ran the prompt, and what each user may read is unchanged. A new source guard (`PromptRunWriterCompliance`, part of `check:guards` and CI's Source guards job) fails any server code that builds a prompt run to write with a bare `GetEntityObject`. Loads of an existing prompt run by a caller-supplied ID (the realtime usage, message and finalize updates) stay on the caller's identity, so permissions and RLS still refuse a run the caller does not own, and a `Metadata` wrapper passed as the provider is unwrapped so parallel-child and judge runs also resolve the system user.
+- 7ef1ce4: Reduce repeated work on cached view reads and reuse eligible immutable results on Redis peers. Keep delayed Redis reads from repopulating invalidated entries. Streamline telemetry analysis, narrow dataset status reads and remove duplicate current-user console messages. The Create Agent dialog and slide-in now load just the fields used to select prompts and actions.
+
+  Avoid retaining encoded row strings alongside decoded results in the browser. Coalesce duplicate shared-tab reads without blocking their owner, and preserve Redis expiry on promoted results. Reuse normalized and encoded rows on eligible columnar and legacy reads while retaining per-request filtering. Preserve custom resolver hooks and charge normalized copies and encoded responses to the same budget.
+
+  SQL Server deployments can opt into `databaseSettings.connectionPool.readOnlyValidation: 'socket'` on the dedicated read-only pool. The default remains a validation query.
+
+  Build the application and entity metadata graphs once on cold start. Keep fields lazy through snapshot writes while preserving search and inactive-field flags, provider ownership and field permission isolation.
+
+  Avoid per-row Date allocations when computing dataset freshness. Reuse JSON for eligible, protected dataset rows within the existing wire-format memory budget. Each response still carries its own item metadata and success state.
+
+  Skip repeated date and number conversion checks on already native, frozen views after the server has encoded them. Recheck the requested field names, aliases and types on each read.
+
+  Transfer dense batch views between tabs as compact columnar tuples, decoding once per caller. Keep sparse rows and legacy results on the decoded path and separate old tabs by cache key.
+
+  Preserve milliseconds on native dataset dates and status checks. This keeps SQL and Redis reads consistent and makes a newer update within the same second visible to dataset clients.
+
+  Recheck item timestamps before accepting cached rows and dataset deltas. Store native SQL precision alongside the whole-second timestamps older servers expect during a rolling upgrade.
+
+  Index application settings and entity links once during metadata assembly and remove three nested UUID scans from the guard baseline.
+
+  Reduce live dataset status traffic by applying the definition timestamp floor after the aggregate returns and omitting exact no-row aggregates after all scope checks. Require a complete response before treating status as current.
+
+  Use the native message snapshot for warm browser storage reads. Retain separate copies for custom senders and check for decorated port methods. Prefer decoded rows when text expansion can overwhelm the savings from compact tuples.
+
+  Batch eligible dataset cache lookups through the existing cache API. Retain the single-slot path and fetch only missing items from SQL.
+
+  Use native snapshots for outbound tab messages and share one isolated storage read among waiters. Limit duplicate-write checks to confirmed resident values. Preserve binary edits, retry failed writes and keep delayed reads from replacing newer data.
+
+  Batch distinct server cache lookups separately before and after SQL verification. Keep per-view eligibility, duplicate-key isolation, invalidation order, caller field projections and totals.
+
+  Send the Redis slot script once per standalone pipeline and use its digest for subsequent keys. Overlap decoding with later replies, retry script misses by source and recheck expiry after freezing large results.
+
+  Apply batched row updates to warm Redis peers in a single ordered pass. Preserve the single-change path, expiration and eviction when a normalized key is ambiguous.
+
+  Keep dense rows compact on checked view refreshes between tabs, honor local cache opt-outs and reject incomplete checked batches. Reduce the size of batch view requests while keeping the ordinary result metadata intact.
+
+  Retain only the bytes of a compressed HTTP response in the middleware cache. Avoid keeping a full codec allocation alive for each small response while preserving the original encoding, validators and shared cache hits.
+
+  Limit conversation search results to the fields used in the panel. Resolve conversation visibility once per search, keep task ownership separate, and skip unused database totals.
+
+  Defer construction of generated Zod fields until a schema is first used. Keep regular object schemas and eager construction on hosts without the deferred object factory. Let browser bundlers omit unreferenced schema factories without affecting class registration.
+
+  During MJAPI startup, install built-in directive resolvers on the freshly merged GraphQL schema. Keep metadata, subscriptions, argument defaults and the public transformer’s copy behavior intact.
+
+  Skip unneeded conversation window counts and recover only the newest agent run after a stalled stream. Read the previous payload only when needed and project just the link field on older runs while validating a chain.
+
+  Reuse the original immutable rows on read-only columnar cache hits when the caller requests every column. Check each row’s shape, retain per-request field checks and hooks, and keep ordinary field projections mutable.
+
+  Refresh the chat window once for a successful loaded completion and merge delegated replies from the current snapshot. Use the already loaded detail to validate conversation membership. Keep retry, reconciliation and stale-view checks. Reduce redundant artifact refreshes when a continuation appears.
+
+  Share one verified narrow projection per immutable source on repeated read-only requests within the existing server memory budget.
+
+  Index TypeGraphQL input definitions per schema build. Retire cached conversion trees after changes, isolate resolver selection by schema and honor the first matching registration in both module formats.
+
+  Check only the fields present in verified compact projections during type normalization. Map reserved GraphQL column names once per uniform frozen recordset and preserve per-row handling when the mapping is ambiguous.
+
+  Reduce the memory used by wide dense GraphQL results in Explorer by creating records with a common field layout. Keep omitted fields absent on every row.
+
+  Load only the metadata used by chat attachment tiles and preserve the identifiers for opening the viewer. Build independent Explorer grid rows with a shared field layout on wide pages, and index selected and edited rows once per page. Skip per-row event snapshots when the output has no subscribers, and keep selection changes in grid order.
+  Avoid recalculating the grid footer twice per check and gathering selected rows for a closed bulk editor. Preserve display order when copying multiple selected records.
+
+  Reuse a serialized GraphQL view only when its row text and every selected response field match. On eligible compressed POSTs, use the current encoding and validator while avoiding a second large buffer allocation. Keep both caches within their existing budgets. Compare ordered column names against the mapped result so direct and batched replies can share those names without storing extra copies.
+
+  Avoid throwing for an absent optional read-only pool. Compare canonical provider settings directly during setup. Preserve the full validation digest and rolling cache compatibility while skipping timestamp scans when schema hashes already match.
+
+  Reduce pivot aggregation work by reserving distinct-value sets for distinct counts. Match a drilldown once per cell across its metrics while keeping the existing tab IDs and labels. Resolve date grouping once per predicate while filtering a drilldown.
+
+  Reuse number formatters across cells of the same pivot metric or custom grid column, checking the current style, decimals, grouping and currency on each call.
+  Resolve map latitude and longitude fields once per health, bounds, polygon or unmapped scan and honor entity and setting changes on the next pass.
+  Resolve Kanban display fields and date and number formats within each board build, so the next build picks up provider, permission and configuration changes.
+
+  Speed up the built-in pixel clustering on maps with many distinct markers. Heatmaps now look up the earliest matching seed and preserve membership and input order. Keep moving centers, inclusive distances and zoom behavior unchanged.
+
+  Group visible Kanban swimlane cells once per checked render and look up multiple selected cards by UUID. Build range order only for Shift selection with an anchor.
+
+  Resolve Explorer’s Kanban read-only state once per checked render. Reuse currency and number formatters for column and lane summaries within a single rebuild.
+
+  Reuse repeated protected cache-check responses and exact frozen field subsets within the existing worker budget. Keep ordinary serialization when the shape, data or remaining allowance differs.
+
+  Send dense, protected metadata with one shared column list when both ends support it. Restore ordinary records on the client, fall back on older servers and cancel retries when the provider context changes.
+
+  Reduce preparation time for wide metadata fields when saving to structured-clone storage. Preserve independent field rows, nested values and lazy field loading.
+
+  Index pending reads within a bounded view batch. Recheck live matches before joining an active query and preserve scheduling hooks for custom providers.
+
+  Skip unused cache fingerprints and storage metadata on uncached view batches. Preserve callback registration, cache eligibility and post-processing for every result.
+
+  Determine scatter plot dimensionality once per drawing pass and sort projected points by precomputed depth. Keep stable ties, custom point styling and in-place edits.
+
+  Look up graph edge endpoints once per drawing pass, with a direct path for single edges and fresh coordinates after layout changes.
+
+  Allow repeated date and number conversions on frozen Redis rows even when the cache check encoded the raw rows first. Keep the existing encoding when a converted copy would exceed the shared budget.
+
+  Release each dynamic renderer’s output subscriptions when Explorer discards it on a context change. Keep subscriptions active while a cached renderer is hidden.
+
+  Use the bound provider’s entity index when loading saved views. Read the ordered notification list once per Angular check to update the counts, filters and groups together.
+
+  Bound memory for repeated checked view selections and legacy JSON within the existing worker allowance. Preserve per-request keys, caller-specific projections and date changes. Distinguish field names that contain commas from multiple names.
+
+  Fit a second hot response into spare space with private lossless UTF-8 storage when possible. Recheck ordered metadata and final response text on every reuse. Wide selections can require more frequent encoding at small memory limits.
+
+  Reduce repeated buffer allocation for wide compressed GraphQL responses on native HTTP. Keep the existing cache size limit and preserve public buffer ownership, custom transports and conditional responses.
+
+  Return space for collected GraphQL replies to the worker allowance when cached source rows change. Keep new replies charged even when cleanup from an older generation is delayed.
+
+  Reuse compressed bytes on repeated native GraphQL POSTs even when the view memo is disabled. Keep the existing size and memory limits, public cache behavior and wrapped response handling.
+
+  Share a frozen mapped result between direct and one-item batch reads when encoding the second response alone lets both fit. Preserve the first response and shared rows under memory pressure.
+
+  Reuse calendar, timestamp, number and currency formatters for the duration of an Explorer card rebuild. Keep every display value and refresh locale settings on the next pass.
+
+- 3889157: Add bounded jittered retry on transient SQL Server deadlocks (Error 1205) for auto-commit queries and single-statement saves in `@memberjunction/sqlserver-dataprovider` while strictly preserving explicit transaction atomicity (never retrying inner statements when a `sql.Transaction` is active). Add step-level transient DB retry in `AgentRunner.ProcessAgentArtifacts` and transactional retry in `createArtifactWithVersion` so already-saved `Artifact` and `ArtifactVersion` records are reused without creating duplicate rows, and surface permanent artifact persistence failures via structured logging, `ConversationDetail.Error`, and `RunAgentInConversation`'s return payload.
+- Updated dependencies [d1ee189]
+- Updated dependencies [0d6674c]
+- Updated dependencies [fb118b7]
+- Updated dependencies [cdbe74b]
+- Updated dependencies [7bb2acf]
+- Updated dependencies [c3d8b49]
+- Updated dependencies [8d98e72]
+- Updated dependencies [8bd7a1d]
+- Updated dependencies [0dff249]
+- Updated dependencies [1084584]
+- Updated dependencies [8032d59]
+- Updated dependencies [26f4e93]
+- Updated dependencies [b2d3c8e]
+- Updated dependencies [f1a1e37]
+- Updated dependencies [a49cb28]
+- Updated dependencies [57852d7]
+- Updated dependencies [1ec9030]
+- Updated dependencies [ff4f26e]
+- Updated dependencies [30e7f45]
+- Updated dependencies [c61bb75]
+- Updated dependencies [7ef1ce4]
+- Updated dependencies [f683a69]
+- Updated dependencies [e8ca954]
+- Updated dependencies [d445f8c]
+- Updated dependencies [7ba0ca6]
+- Updated dependencies [c72a3e3]
+- Updated dependencies [8ac2001]
+- Updated dependencies [3d22d7c]
+- Updated dependencies [5623123]
+- Updated dependencies [ed2e38b]
+- Updated dependencies [69ab07b]
+- Updated dependencies [529da2b]
+- Updated dependencies [57852d7]
+- Updated dependencies [20fe755]
+- Updated dependencies [57852d7]
+- Updated dependencies [8894a30]
+  - @memberjunction/core@6.3.0-edge.5
+  - @memberjunction/global@6.3.0-edge.5
+  - @memberjunction/generic-database-provider@6.3.0-edge.5
+  - @memberjunction/core-entities@6.3.0-edge.5
+  - @memberjunction/ai@6.3.0-edge.5
+  - @memberjunction/actions-base@6.3.0-edge.5
+  - @memberjunction/storage@6.3.0-edge.5
+  - @memberjunction/ai-core-plus@6.3.0-edge.5
+  - @memberjunction/ai-prompts@6.3.0-edge.5
+  - @memberjunction/actions@6.3.0-edge.5
+  - @memberjunction/templates@6.3.0-edge.5
+  - @memberjunction/ai-engine-base@6.3.0-edge.5
+  - @memberjunction/aiengine@6.3.0-edge.5
+  - @memberjunction/ai-reranker@6.3.0-edge.5
+  - @memberjunction/ai-vector-dupe@6.3.0-edge.5
+  - @memberjunction/ai-vector-sync@6.3.0-edge.5
+  - @memberjunction/rubrics@6.3.0-edge.5
+  - @memberjunction/search-engine@6.3.0-edge.5
+  - @memberjunction/context-crush@6.3.0-edge.5
+
+## 6.3.0-edge.4
+
+### Minor Changes
+
+- 7df23fc: Fix 3-level agent template routing, template-owner primary-instance isolation, L2 template fallbacks, and multi-level UI onboarding suppression (Slice 1 of metadata overrides & agent instantiation):
+  - Prevent template agents (`InstantiationMode !== 'None'`) from auto-promoting or persisting `IsPrimaryInstance = true` in `MJAIAgentEntityServer.Save()`, `findActiveSiblingsForOwnerAndRoot`, and `clearOtherPrimaryInstances`, paired with a SQL Server + PostgreSQL cleanup migration (`V202612071253__v6.3.x__Cleanup_Template_IsPrimaryInstance`).
+  - Exclude templates from `BaseAIEngine.GetUserDerivedAgents` (by default) and `ResolvePrimaryUserAgentInstance`, traverse full multi-hop inheritance chains, and add `ResolveNearestTemplateFallback` to prevent bypassing L2 org templates to raw L1 roots.
+  - Update `AgentWakeTriggerService`, `InboundCommsWakeRouter`, `UserRoutineDispatcherDriver`, `DefaultAgentResolver`, `SendInterAgentRequestAction`, `AgentChannelAction`, `ListAvailableRhythmsAction`, `ManageMyAgentInstanceAction`, and `AgentSubAgentExecutionHelper` for full 3+ level template hierarchies and L2 fallbacks.
+  - Fix `MyAgentsSectionComponent`, `SelectableAgentsForGovernance`, `PartitionAgentRoster`, `BaseChiefOfStaffPage`, and `ConversationAgentPickerComponent` so L2 templates are offered over superseded L1 roots, both disappear after L3 onboarding, and admin-owned L2 templates stay in Shared/Catalog rather than My Agents.
+
+- 5ef6e11: Add `AIAgentPermission.CanInstantiate` schema column (SQL Server + PostgreSQL migrations and RLS filter update), RBAC helper/engine/server/action enforcement, and UI permission toggles with a public-root lockdown safeguard offering an automatic `UI` baseline (`View + Run`, `CanInstantiate = Off`) row.
+- 7bbef32: Agent relationships (`MJ: AI Agent Relationships`): replace on merge-back, `*` as the whole payload, and settings that apply the same way on every dispatch path (minor because of a field-description migration).
+  - A `SubAgentOutputMapping` entry can be `{ "to": "<path>", "merge": "replace" }`, which overwrites the value at that path instead of merging it position by position, so an item or key the sub-agent dropped is removed from the parent. A plain string (or `"merge": "update"`) merges as before. Both apply in single dispatch and in parallel fan-out.
+  - `{"*": "*"}` now means the whole payload: as an input mapping it starts the sub-agent with every top-level key of the parent payload, and as an output mapping it applies the result at the parent's root (`{"*": {"to": "*", "merge": "replace"}}` makes the parent payload the result). Before, both created a literal `"*"` key. `{"*": "someKey"}` is unchanged.
+  - An output target ending in `[]` now appends to that list. Before, it merged the value into the list's first item, so `{"*": "codeAnalysis[]"}` (Research Agent and others) kept only the latest result.
+  - A relationship row's `MessageMode` / `MaxMessages` apply only while the row is `Active`.
+  - A row's `ChatHandlingOption` applies however the sub-agent was dispatched, including child-style through a driver that drops the row, so it always matches the Consult support advertised in the prompt and the `delegate_to_*` tool. Rows inherited through `BaseAgentID` count, the same as in name resolution.
+  - `SubAgentOutputMapping` on `AgentSpec` is typed `SubAgentOutputMapping` (string or `{ to, merge }` entries).
+  - Field descriptions for the relationship's mappings, `MessageMode` and `MaxMessages`, and for `AIAgent.PayloadDownstreamPaths` / `PayloadUpstreamPaths` (set on the sub-agent, not the parent), plus the sub-agents guide, now match the code.
+  - A sub-agent that fails its starting payload validation now returns the validation errors as `errorMessage`, so the parent's Sub-Agent step records why instead of "no error message".
+
+- 5a7e203: Polish agent model routing, native implicit scratchpad/inline-write ergonomics, and Mermaid diagram action clarity:
+  - Normalize UUID case in `BaseModelRunner.sortPromptModelsForSpecificStrategy` and `AIEngineBase.GetConfigurationChain`, treat falsy `ConfigurationID` consistently as universal fallback in `BaseModelRunner.filterPromptModelsByConfiguration`, inherit `ModelSelectionMode` from prompt-owning ancestors for derived personal instances carrying the untouched SQL default `'Agent Type'`, and copy `ModelSelectionMode` in `Manage My Agent Instance`.
+  - Allow zero-turn inline write tools (`scratchpad_write`, `memory_write`, `emit_ui_commands`) to execute inline on the same turn as `ask_user` and `complete_task` in strict `NativeImplicit` mode (while continuing to reject Actions, Sub-Agents, Loop controls, `payload_change_request`, and inline read tools alongside them), and proactively instruct multi-step Loop agents to maintain a scratchpad `taskList` and working `data`.
+  - Clarify in `Create Mermaid Diagram` metadata and runtime output (while populating the declared `SVG` output parameter) that the action returns raw SVG text for server/pipeline/file use and does not display in chat UI, directing agents to use fenced ` ```mermaid ` blocks or governed artifacts for chat display.
+
+- b1d94ee: Add base-agent-declared `UserPolicySettingsSchema` inside `AIAgent.Configuration` JSON, nullable `AIAgentUserPolicy.Settings` JSON column (`IAgentUserPolicySettings` / `UserPolicySettings` bag) with SQL Server and PostgreSQL migrations, schema validation/default inheritance in `AgentUserPolicyEngine` / `BaseAIEngine` / `MJAIAgentUserPolicyEntityServer` / prompt context, starter Chief of Staff settings schema metadata, and a redesigned dynamic Governance Policy UI that mixes standard and agent-specific settings with grouping, customization indicators, visibility gating, and reset-to-defaults controls.
+- e0a9b18: Retire the seven unused `canon.autonomy.*` Knowledge Hub application settings via `deleteRecord`, seed all active runtime `canon.*` switches and limits with defaults and operator documentation, move the remaining hard-coded limits (`canon.learning.maxDreamSampleScanRows`, `canon.memoryTools.maxCallsPerTurn`, `canon.nearDuplicate.maxDirectDbscanConcepts`, `canon.nearDuplicate.maxSharedTokenFrequencyRatio`) into settings that report cap hits (clamping code overrides downward only and preserving the 50-concept shared-token floor), and add seed-to-code parity tests.
+
+  ### Retired `canon.autonomy.*` Key Mapping
+  - `canon.autonomy.policyApprovalEnabled` → replaced by per-graph `MJ: Graph Decision Classes` (`Mode`, subject to D32 hard floors; no host-wide auto-approval flag).
+  - `canon.autonomy.aiReviewerApprovalEnabled` → replaced by per-graph `MJ: Graph Decision Classes` (`Mode`) and AI reviewer calibration (`canon.autonomySuggestion.minDecisionCount`, `canon.autonomySuggestion.minAgreementRate`).
+  - `canon.autonomy.randomHoldoutEnabled` → `canon.randomHoldout.enabled` (with `canon.randomHoldout.rate`).
+  - `canon.autonomy.dreamingEnabled` → `canon.learning.dreamingEnabled` (with `canon.learning.maxDreamCycleCostUSD`, `canon.learning.maxDreamSampleScanRows`).
+  - `canon.autonomy.harnessRefinerEnabled` → `canon.learning.harnessRefinerEnabled`.
+  - `canon.autonomy.contextResolverEnabled` → `canon.contextResolver.enabled` (and `MJ_CANON_CONTEXT_RESOLVER_ENABLED`).
+  - `canon.autonomy.retrospectiveProposalsEnabled` → `canon.retrospective.enabled`.
+
+- 44c3aa4: Canon Follow-Up Slice 2 (Wave 6 learning — reachable, costed, and through the prompt runner):
+  - Added first-class MJ Actions (`Build Canon Concept Profiles`, `Propose Canon Usage Measures`, `Run Canon Dreaming Cycle`, `Run Canon Harness Refiner`) with active action metadata and four disabled scheduled jobs.
+  - Migrated `CanonConceptProfileBuilder`, `CanonDreamingCycleService`, and `CanonHarnessRefinerService` off caller-supplied model callbacks onto managed prompts executed via `AIPromptRunner`, deriving cost and model IDs from `MJ: AI Prompt Runs` and recording `PromptRunIDs` on ledger proposals (`GeneratorMetadata` / `ProposedPayload`).
+  - Added `canon.learning.maxHarnessRefinerCostUSD` setting and pre-call cost-cap enforcement (with Q6 one-call overshoot semantics and stop reporting) plus D33 same-model refusal when falsifier/judge equals proposer.
+  - Enforced per-graph `Use` (`Execute`) permission on `CanonConceptProfileBuilder` and `CanonUsageMeasuresProposer` writes, replaced whole-graph `IgnoreMaxRows: true` scans with keyset-paged reads (`AfterKey`), checked `.Success` on every read across all four Wave 6 services and `MemoryToolManager`, and updated `IT225` + added `IT232` live-model verification.
+  - Fixed `ExecuteActionWithMiddlewareHooks` to construct a real `RunActionParams` on block and inject governing-policy messages once per action per run.
+
+- 24fdcd5: Canon Wave 4 (scope, ledger, retrieval, and instance precedence) plus Wave 3 access-control release notes:
+  - **Wave 3 access-control behavior note (Finding 399)**: After Wave 3, a Developer who is not an Owner cannot rename, edit, or delete an existing `MJ: Graphs` record until granted `Approve` on that graph. Shipped graphs keep `Read` for the `UI` role and `Use` for `Developer` and `Integration`; newly created graphs grant `Approve` to their creator and nothing to other users or roles until granted.
+  - **Slice 4.1 (U4 / D8) — Behavior Change & Migration Note (Finding 410)**: `GraphSearchProvider` now declares `ConsumesLaneKinds = ['Graph']` (previously it consumed `Entity` and `ExternalIndex` lanes and fell back to `defaultGraphNames`). An existing non-global search scope that listed `GraphSearchProvider` with no `MJ: Search Scope Graphs` rows and no `ScopeConfig.graphNames` now reaches **no graph** until rows are added. **How to migrate**: add one `MJ: Search Scope Graphs` row per target graph (setting `Priority` and optional per-graph `MaxResults`); creating the first governed row automatically removes any legacy `ScopeConfig.graphNames` entry in the same transaction so deleting the last governed row later never resurrects legacy names.
+  - **Slice 4.1 security & enforcement tightenings (Findings 400–411)**:
+    - Removed the `Graph: Approve Edges` shortcut in `GraphRecordChangesReadSecurityHook`, added live-edge endpoint lookup (failing closed if missing), and stripped `ParentID` alongside `Parent` on hidden-parent concept change rows.
+    - Refused `RunQuery` execution (for non-Owner, non-system callers) on any saved query whose declared entities or rendered SQL reference a `PostRunView`-protected entity (`MJ: Graph Concepts`, `MJ: Record Changes`, `MJ: Search Scope Graphs`, etc.).
+    - Switched `CoreVisibilityRules` paging to keyset `AfterKey` on `ID` and propagated the 100k row-limit reason onto `VisibilityDecision` (`D38`).
+    - Added `MJSearchScopeGraphEntityServer` read security (visible only to readers of the bound graph or `Manage` administrators of the scope) and transactional legacy `ScopeConfig.graphNames` cleanup; filtered `ExplainScope` / `ScopeDecisionJSON` Graph lanes by `CanUserReadGraph`; passed graph IDs (not names) to expansion; loaded `MJ: Search Scope Graphs` cache as the system user with fail-closed `SearchResult.Notices` diagnostics; and enforced per-graph `MaxResults` with cap notices.
+  - **Slice 4.2 (Proposal Ledger, Materializer, D43 Source-Retraction Review, Frozen Test #8)**: Unified `CanonProposalLedger` and `LearningCycleProposalMaterializer`, non-waking `MJ: AI Agent Requests` settlement in `MJAIAgentRequestEntityServer`, ledger-backed `EntityGraphOverlayStore` & `DomainProposalWriter` (refusing direct `Approved`/`Provisional` proposer writes), transactional D43 source-retraction review requests in `GraphEvidenceRetractor`, and entity-layer Frozen Test #8 enforcement (`MJAIAgentLearningCycleProposalEntityServer`).
+  - **Slice 4.2 Behavior Note — Content Pipeline Graph Stage Permission Requirement (Finding 420 / A36)**: Content Pipeline runs writing to a target graph now require `Use` permission on that target graph for the pipeline run user with no bypass (a user lacking `Use` receives a plain refusal message). `Developer` and `Integration` roles already hold `Use` on shipped graphs (A27); custom pipeline service principals targeting non-shipped graphs must be granted `Use` in `MJ: Graph Permissions`.
+  - **Findings 427 & 439–441 (`RunView` Server Security Predicate Channel)**: Added unforgeable server-only `AttachServerSecurityPredicate` / `GetServerSecurityPredicates` Symbol channel in `@memberjunction/core`, disabled `runViewCacheEligible` / `shouldAutoCache` when server security predicates are attached, quoted bare column names in `BuildUuidInScopeClause` per platform, and removed `docs-slides-sheets-library-client.DSLC14` from `.github/integration-known-failures/postgresql.json`.
+  - **Wave 3 carry-over hardenings**: Closed findings 382, 385–388, 395–398, and Wave 3 Review 3 non-blocking items (allow-list edge record-change endpoint visibility, dropping redacted concept hits from vector/external-index lanes, audience `IsRedacted` propagation, keyset-paged visibility provenance reads past 5,000 rows, batched admin graph permission checks, hidden parent `ParentID` scrubbing, and fail-closed system-user and write-check handling).
+  - **Canon Governance Request Creation & Withdrawal Behavior Note (Findings 541 & 561)**: All Canon governance request types (`Canon Proposal Review`, `Canon Source Retraction Review`, `Canon Judged Precision Audit`, `Canon Instance Constraint Conflict`, `Canon Constraint Dispute Review`) and requests targeting `Canon Reviewer` now require server-authorized workflow creation, which stamps authoritative `serverCreated: true` and `raisedByUserId` metadata into `ResponseSchema`. Pre-existing `D69` `Canon Judged Precision Audit` requests created before this release lack that stamp, so their original raiser can no longer withdraw them directly; graph `Approve` holders, Owners, and the system user can still withdraw them.
+
+- 1b0908b: Canon Wave 5 (Promotion & Evidence — Slices 5.1–5.6, Frozen Tests #9–#12) and Wave 4 carry-over closures:
+  - **Promotion & Evidence (Slices 5.1–5.6, Frozen Tests #9–#12):** deterministic Impact & Confidence scoring (D29); independent AI Reviewer with strict model separation, structured Review Briefs with D41 blind-recommendation sampling & overrule calibration (D33/D41); promotion routing with `Provisional` status, D32 hard auto-approval floor, D30/D41 human-only `MJ: Graph Decision Classes` governance (`MJGraphDecisionClassEntityServer`), D31/D42 approval stamps, D54 canonical note promotion, D61 source-kind defaults; Stewards' Review Queue with D67 `ClusteringEngine` grouping, D41 counts-only Fleet View & D43 sole-source pre-delete warning in Graph Explorer; D34 counterfactual AB/BA replay verification & random holdout; and D37/D63 vector-neighbour contradiction sweep.
+  - **Wave 4 carry-over closures & compatibility notes:**
+    - `CanonicalizeUndirectedEdgeEndpoints` and `CanonicalGraphEdgeEndpoints` moved from `@memberjunction/core-entities-server` to `@memberjunction/core-entities` (shared by `MJGraphEdgeEntityServer` and `EntityGraphOverlayStore` with no re-exports); hosts importing those symbols from `@memberjunction/core-entities-server` should import them directly from `@memberjunction/core-entities`.
+    - Brand-new graph proposals now derive their target graph strictly from the relational `PrimaryScopeEntityID = MJ: Graphs` + `PrimaryScopeRecordID` columns (the `ProposedPayload.graphId` fallback is removed). Legacy proposals recorded before this change with only `ProposedPayload.graphId` and no `MJ: Graphs` scope can no longer be settled or withdrawn by a graph `Approve` holder (no shipped metadata or migration seeds any `AIAgentLearningCycleProposal` rows).
+    - `CanonContextResolver.Resolve` now resolves its default provider via `params.Provider ?? GraphEngine.Instance.ProviderToUse`, logs once and fails closed when absent, and records `'entity_match_question_truncated'` in `BudgetStats.CapsHit` when the host-configured `canon.contextResolver.maxEntityMatchQuestionLength` cap (default `2000`) is hit.
+    - `SettleProposalFromAgentRequest` now verifies the narrow `GRAPH_PROPOSAL_AGENT_REQUEST_SAVE_SETTLEMENT_OPERATION` scope and computes the settlement decision strictly from the row-locked stored `MJ: AI Agent Requests` row in the active transaction.
+    - Pre-A42 `Canon Judged Precision Audit` requests lacking `serverCreated: true` resolve their creator from `MJ: Record Changes` (`Type = 'Create'`) so original raisers can withdraw them.
+    - Documented Owner-only access under A39 in descriptions of `Predictive Studio Schema Fingerprint` and `Server Installed Version History`.
+
+- f7bacaf: Add Google Chat work surface support (`GoogleChatSurface`) with Google Chat read-only OAuth scopes, add provider-agnostic on-demand connected chat read actions (`List My Connected Chat Channels` and `Read Connected Chat Messages`) across Microsoft Teams, Slack, and Google Chat, add the bounded `WorkSurfacePollScheduledJob` (`ScheduledJobWorkSurfacePoll`) driver and metadata, and bind meeting transcript, meeting provider, and connected chat actions to Chief of Staff.
+- 8d49a6c: Hardens Chief of Staff Work Surfaces and Observed Work Activity across migrations, server entity guards, background sync/attention passes, and Explorer UI (F7–F13 + Sponsor Rulings R1–R4):
+  - **F7 & F8:** Adds forward migrations `V202612061100` and `V202612061105` (SQL Server + PostgreSQL) to seed owner-only RLS filters and lock down `EntityPermission` rows inline on `MJ: Work Activities`, `MJ: User Work Surface Preferences`, and `MJ: Work Surface Types`, revoke `PUBLIC`, `cdp_Developer`, and `cdp_Integration` `SELECT` on `vwWorkActivities` and `vwUserWorkSurfacePreferences`, revoke `PUBLIC` EXECUTE and align routine EXECUTE privileges on generated work-surface sprocs/functions, disable `TrackRecordChanges` and server caching on both user-scoped tables (in migration + metadata), and clean up pre-existing `RecordChange` rows. Also extends `mj_postgres.py` to emit `ON ROUTINE` and unquoted `PUBLIC` for `GRANT`/`REVOKE EXECUTE`, and adds cross-DB integration bundle `work-surfaces-security` (`IT229`) proving API isolation, raw-SQL DB roles, Remote Operations, and zero `RecordChange` rows on both SQL Server and PostgreSQL.
+  - **F9:** Scopes work-surface OAuth account lookups, preference loads, dedupe checks, and pending activity reads to `ownerUser`, documents the narrow `System`-only boundaries, and rejects cross-user reads/writes fail-closed with exact machine-readable error codes.
+  - **F10 (R4):** Exposes server Remote Operations (`WorkSurface.DisconnectPreference` and `WorkSurface.DisconnectConnectedAccount`) wired from confirmation-gated Explorer UI controls to atomically purge covered `MJ: Work Activities` rows inside entity transactions while keeping Home Thread notes by default (opt-in `DeleteHomeThreadNotes` restricted to owning user or `System`); retroactively purges rows when toggling direct messages off, deselecting channels, or adding exclusions; re-reads live preference snapshots during sync and attention passes and removes orphan notes on concurrent purge.
+  - **F11:** Excludes Microsoft Graph `confidential` and `personal` items (and Google Calendar `confidential` events) by default alongside `private`, adds an R2 raw-body echo guard on injected summarizers, keeps proactive auto-dispatch hard-off by default (`PROACTIVE_AUTO_MODE_GATED_OFF`), and documents sensitivity label coverage and polling delivery mode in `guides/CHIEF_OF_STAFF_GUIDE.md`.
+  - **F12 & F13 (R1/R3):** Adds `AdminOptedInByUserID`, `AdminOptedInAt`, and `UserOptedOutAt` columns on `UserWorkSurfacePreference`, seeds the `Work Surface Admin Opt-In` `AuditLogType`, and exposes the `WorkSurface.AdminSetOptIn` Remote Operation (acting user taken strictly from `contextUser`) so enterprise admins (`Owner`) may opt users into Work Surfaces while: (1) showing a visible WHO & WHEN notice on Explorer "What Is Followed", (2) enforcing permanent sticky user opt-out (`ERR_USER_OPTED_OUT_STICKY`, surviving row deletion via `ERR_PREFERENCE_DELETE_DENIED` / `ERR_USER_OPTED_OUT_STICKY_DELETE`, and never stamped by system-initiated disconnects), (3) writing a durable `MJ: Audit Logs` entry fail-closed inside a transaction on every admin opt-in, (4) keeping `MJ: Work Activities` and another person's `MJ: User Work Surface Preferences` row strictly owner-only with zero admin direct read access, (5) keeping direct messages strictly owner-opt-in and preventing admins from pre-selecting channels on create (`ERR_ADMIN_CANNOT_PRESELECT_CHANNELS`), weakening owner exclusions, or widening existing channel lists, (6) enforcing per-surface org-admin daily cost cap ceilings and per-user daily budgets, (7) validating `SelectedChannelsJSON` (refusing DM IDs) and `ExclusionsJSON` fail-closed, and (8) sanitizing/trimming upstream errors and user IDs from job failure summaries.
+
+- b09a7c5: Implement Wave 5 inbound communication channels on MJ Comms: fail-closed `/comms/inbound/:providerKey/:credentialId` ingress and `comms.inbound` WorkQueue processing with CTIA SMS STOP/HELP/START compliance, `CommunicationSubscriptionRenewalDriver`, server-guarded endpoint verification (`MJCommunicationEndpointPrincipalEntityServer`) and channel-policy widening protection (`MJAIAgentUserPolicyCommunicationChannelEntityServer`), pluggable `IInboundSenderResolver` routing into the user's home thread, normalized Messaging channel policy enforcement in `BaseMessagingAdapter`, and the governed `Reply To Inbound Message` action.
+- 8092e61: Link `Research Agent` as a read-only sub-agent of Chief of Staff in agent metadata and prompt instructions, and add policy-bounded proactive research opportunity detection, bounded read-only sub-agent delegation with Home Thread executive brief delivery, and Strategic Plan Divergence analysis in `@memberjunction/ai-agents`.
+- b473051: Change Chief of Staff `ArtifactCreationMode` from `Always` to `System Only` (matching Sage, Betty, Agent Manager, and Database Designer so incidental working payloads never surface as raw JSON chat artifacts while delegated specialist artifacts still promote automatically) and tighten `loop-agent-type-system-prompt.template.md` so both Envelope and NativeImplicit Loop agents store intermediate working state in `scratchpad.data` instead of `payloadChangeRequest`.
+- 7322840: Add Wave 10 chat work-surface drivers (`SlackSurface` and `TeamsChatSurface`) under `BaseWorkSurfaceSource` with fail-closed per-channel selection, separate opt-in `IncludeDirectMessages` switch, pre-write exclusions, HMAC-SHA256 Slack signature + replay-window verification, Microsoft Graph `clientState` verification, and channel member identity resolution for Collaboration space channel bindings (MJ PR #7139 Section 8A / Wave 10).
+- 0a2afc0: Add Workstream D normalized transcript and pluggable Notetaker runtime (Wave 7): diarized `BaseSpeechToText` / `AISpeechToTextRunner` with OpenAI diarization and `LocalWhisperSpeechToText` driver + benchmark, `BaseNotetaker` / `StandardNotetaker` with mandatory disclosure enforcement, dual-track `MJOPUS1` shard assembly and immediate default retention purge, `NotetakerArtifactPermissionDelegate`, `NotetakerAudioRetentionJanitorDriver` (shipped Disabled), `DesktopNotetakerController` (menu-bar/tray pulse, floating scratchpad HUD, global shortcut, meeting-start notifications, `mj://notetaker/:sessionId` deep links, `ElectronAudioCaptureHost`), `MobileNotetakerController` + `EncryptedOfflineShardQueue`, and `NotetakerBrowserCaptureSession`.
+- eb9ec88: Implement Section 8A Wave 9 (first work surfaces & work activity): add `WorkSurfaceType`, owner-only `UserWorkSurfacePreference`, and owner-only observed-reference `WorkActivity` tables with Native DB RLS (`sensitive`) and SQL Server + PostgreSQL migrations, `BaseWorkSurfaceSource` with `MicrosoftMailSurface`, `GmailSurface`, `MicrosoftCalendarSurface`, and `GoogleCalendarSurface`, the disabled-by-default `WorkActivityAttentionPassDriver` scheduled job, disconnect/switch-off purge hooks, and the Chief of Staff "What Is Followed" dashboard page.
+- 01848f5: Fix `Notetaker.FinalizeAndTranscribe` to pass `IncludeBinaryFields: true` when loading `MJ: Notetaker Recording Shards` (guarding missing shard `Data` payloads with a descriptive error and logging server-side stack traces in `mapNotetakerError`), and remove the grid-only `Templates` nav item from the `Notetaker` application metadata.
+- f0e2e42: Add generic email folder creation and batch mailbox organization, standardized structured permission/scope errors across communication providers and user-scoped actions, server-side incremental OAuth consent (`requestedScopes`), and a generic pluggable `invoke:handler` actionable command primitive with an inline chat popup OAuth consent handler (`connected-accounts:oauth-consent`).
+- 311bca9: Harden inbound communication channels, reply governance, endpoint verification, turn provenance, and proactive research delegation:
+  - Enforce untrusted-sender action gating in code across wake routing, routine dispatch, agent action execution (`AgentActionExecutionHelper` + `CheckTaintedEgress`), sub-agent/handoff/checkpoint/task-graph propagation, native artifact tools, durable memory writes (`MemoryWriteManager` + `AgentTurnToolsAndFinishIfHelper` + `AgentNativeToolsAndPrefixCacheHelper`), and governed actions (`Reply To Inbound Message`, `Send Single Message`, field suggestion actions), while keeping owner-approved `Reply With Approval` flows working end-to-end via server-verified, single-use cryptographically bound `ApprovedRequestID` tokens consumed with optimistic concurrency enforcement (`ConcurrencyCheck: 'enforce'`).
+  - Restrict untrusted-sender action allowlist strictly to local read-only actions with zero outbound network/URL reach (removing `Summarize Content` and `Web Search` from the untrusted allowlist and marking `Summarize Content` with `Config.disallowWhenTainted = true`).
+  - Implement per-channel non-owner inbound message policy (`Settings.untrustedSenders`: `'Ignore'` [default] | `'NotifyOnly'` | `'DraftForApproval'`, `ResolveUntrustedSendersPolicy`) across server inbound routing (`CommsWorkQueueHandlers` + `InboundCommsWakeRouter`) and the My Agents Governance UI (`ChiefOfStaffGovernanceComponent`), ensuring non-owner senders never trigger autonomous replies even when a channel's `Mode` is `Reply Autonomous`.
+  - Preserve durable untrusted external provenance on persisted `MJ: Conversation Details` rows (`ExternalID` prefix `untrusted_external:`) so reloaded conversation history (`ConversationEngine.AssembleContextWindow`) retains `<untrusted_external_data>` wrapping on untrusted turns, withholds raw untrusted external content from subsequent trusted owner turns' LLM history, and excludes untrusted rows from offline Memory Manager extraction (`GetConversationsForMemoryManager` + `ExcludeUntrustedMessagesForMemoryExtraction`).
+  - Strip raw sender-controlled text (`subject`, `bodyPreview`, `senderAddress`, `messageID`, unwrapped coalesced summaries/pending events) from untrusted wake reasons and run payloads, framing untrusted inbound data strictly inside `<untrusted_external_data>`.
+  - Add `MJCommunicationLogEntityServer` (`Save` and `Delete` guards), trusted server ingress scope and attestation (`InboundCommsIngressGuard`), `Reply To Inbound Message` ingress attestation verification, and Sending-only `CreateRLSFilterID`/`UpdateRLSFilterID`/`DeleteRLSFilterID` permissions for non-System roles on `MJ: Communication Logs`.
+    - **Upgrade note (existing inbound logs):** Pre-existing `Direction = 'Receiving'` rows in `MJ: Communication Logs` created before this change do not carry server ingress attestation, so `Reply To Inbound Message` refuses them fail-closed with `UNVERIFIED_INBOUND_LOG`.
+    - **Attestation & verification signing keys:** Configure `MJ_COMMS_ATTESTATION_SECRET` (fallback `MJ_COMMS_HMAC_SECRET` / `MJ_INGRESS_HMAC_SECRET`) for HMAC-SHA256 signing of `ComplianceDecision` attestations, and `MJ_COMMS_VERIFICATION_SECRET` (fallback `MJ_COMMS_ATTESTATION_SECRET` / `MJ_COMMS_HMAC_SECRET` / `MJ_INGRESS_HMAC_SECRET` / ephemeral CSPRNG key with startup warning) for keyed HMAC-SHA256 verification-code digests.
+    - **Upgrade note (pending verification codes):** Because verification-code digests upgraded to keyed HMAC-SHA256 (`v2:`), any pending pre-upgrade (`v1:` or unprefixed) verification codes must be re-sent after upgrading.
+  - Add `MJCommunicationEndpointEntityServer` ensuring channel-canonical server-computed `ValueHash`, immutable endpoint identity fields for non-System callers, transactional (or fail-safe revoke-before-save) revocation of linked principal verifications on System address updates or erasure, and stored-row baseline enforcement in `ResolverBase` for communication entities.
+  - Fail closed on endpoint query errors in `IsEndpointSuppressedForChannel`, restrict pre-auth webhook validation handshakes to documented providers with `text/plain` + `no-store` headers and token bounds, and enforce a serialized, concurrency-checked 5-attempt lockout on keyed HMAC-SHA256 6-digit endpoint verification challenges.
+  - Ensure `ApplyTurnSourceProvenanceToRun` always prepends the server's authoritative `[Source: <Name>] ` label regardless of message prefix content, and verify `ResolverBase` provenance refusal via unit tests.
+  - Harden `DefaultProactiveSubAgentRunner` and attention-pass proactive policy resolution so the server hard allowlist applies directly to target sub-agents, delegated runs receive `SecurityEnvelope` (`IsRunTainted: true`, `UntrustedExternalSender: true`), and transient policy lookup errors fail closed to `Off`.
+
+- 8e8b713: Add inline chat approval cards bridging `MJ: AI Agent Requests` with `AgentResponseForm` (`variant: "approval"`), server-side `agentRequestId` stamping and untrusted-ID sanitization, Chief of Staff action approval matching for user-derived agent instances, Loop Agent system prompt guidance, and a distinct `mj-agent-approval-card` conversation UI that persists approvals as the authenticated user and emits `ConfirmedApprovalRequestID`.
+- cb62cb6: Live Call Agent in the Notetaker (Phase 4 — Schema, Metadata, Org Governance & Deterministic Verification):
+  - Adds additive nullable FK column `NotetakerSession.LiveAgentSessionID` referencing `AIAgentSession(ID)` with filtered index, CodeGen SQL tail, and native PostgreSQL parity migration (`V202612091045__v6.3.x__Notetaker_Live_Call_Agent.{sql,pg.sql}`).
+  - Extends `IActionConfiguration` JSONType with `sideEffectLevel` (`'read' | 'write-recoverable' | 'irreversible'`) and seeds `Notetaker.Enabled` (`true`), `Notetaker.LiveCallAgent.Enabled` (fail-closed `false`), the `Cards` realtime channel, and the `Realtime Call - Rolling Summary Compactor` prompt.
+  - Protects `LiveAgentSessionID` in `SERVER_MANAGED_NOTETAKER_SESSION_FIELDS`, persists it durably via `AttachNotetakerLiveAgentSession`, and enforces org-level kill switches across `ApplicationManager`, `ShellComponent`, `NotetakerStudioResourceComponent`, Notetaker Remote Operations, `RealtimeClientSessionService`, and `RealtimeClientSessionResolver`.
+  - Adds unit tests across affected packages and deterministic (`$0`) cross-DB integration test `IT235`.
+- 68b4778: Live Call Agent Phase 4B polish:
+  - Tag 194 strictly read-only core actions in `metadata/actions/` with `Config.sideEffectLevel = 'read'` so delegated research and query sub-agents retain read-only lookup tools under `ToolPolicy: 'read-only'` while mutating and outbound actions remain fail-closed blocked.
+  - Add an in-progress "Working…" banner with live active agent/tool labels, elapsed counter, and token-compliant pulse/shimmer indicator to `RealtimeCardsSurfaceComponent` and `NotetakerLiveAgentRailComponent`.
+  - Default Notetaker Studio audio source mode to `'mic-only'` (avoiding unexpected screen/tab-share prompts) and persist user audio source preference via `UserInfoEngine.Instance` (`mj.notetaker.audioSourceMode.v1`).
+  - Surface a router-free "View Call Agent Session" link and interactive non-listen-only "Debrief with Agent" launch flow on completed Notetaker sessions with a linked `LiveAgentSessionID`.
+- 611f4a4: Add structured key-value `data` (`Record<string, unknown>`) to agent scratchpads (`scratchpad_write`, `ScratchpadManager`, and `ForEach` / `While` / `Decisions` / loop `outputMapping` `scratchpad.*` resolution plus inline `ForEach.items`), and unify native-tool control flow for implicit Loop agents by unlocking all framework tools, promoting every remaining Loop step-transition primitive (`activate_skill`, `run_foreach`, `run_while`, `run_pipeline`, `submit_task_graph`, `handoff_conversation`, `submit_plan`, `run_client_tools`, `expand_message`) plus UI commands (`complete_task` / `emit_ui_commands`) onto native tool declarations, and updating the Loop Agent Type system prompt template accordingly.
+- 9745fa2: Notetaker Studio & Live Call Agent UX polish and bug fixes:
+  - Compact chip-first Live Call Agent picker (collapsed by default with `+ Add agent` on-demand drawer, `Done`/`Escape` close, fixed-width `24px × 24px` icon slots with `fa-robot` fallback) and Font Awesome `fa-solid fa-book-open` icon for Betty in core agent metadata.
+  - Persist Note Template, Disclosure Method, and custom Disclosure Notice Text via `UserInfoEngine.Instance`, and tighten Mandatory Participant Disclosure and New Meeting Capture layout.
+  - Embed a `Call Agent` review & interactive debrief tab (`<mj-notetaker-call-agent-tab>`) on completed Notetaker sessions with saved Cards channel review in `<mj-realtime-session-overlay>`.
+  - Harden the Ask Agent input against password-manager overlays, show immediate Ask thinking feedback with live elapsed timer, and activate the Working indicator during internal realtime thinking (`response.created`/`response.done`, `SendText`, and local client tools like `Cards_ShowCard`).
+  - Streamline live recording into a 2-pane split with a collapsible Pinned Timestamps strip and a `Scratchpad` | `Live Transcript` toggle.
+  - Enable on-demand `Whiteboard`, `ArtifactWorkspace`, and `InteractiveComponent` channels in Notetaker Live Call Agent (showing channel tabs only when >1 surface channel is active) and flip `Cards` channel `DefaultAvailability` to `all-sessions` (keeping `DisplayPolicy: 'on-demand'`).
+  - Add a global pulsing `Recording MM:SS · Notetaker` pill in MJ Explorer's header (`NotetakerActiveSessionService` + `<mj-notetaker-recording-pill>`) for 1-click return when navigating away during recording.
+  - Fix `Notetaker.PublishNoteToArtifact` (`resolveNoteArtifactTypeId`) to prefer MJ's built-in `Markdown Document` artifact type via `ArtifactMetadataEngine` cache with `Generic Text` and `text/markdown` MIME fallback.
+- 8713092: Seed the built-in `Notetaker: Enhance Meeting Notes` AI Prompt and wire `Standard Notetaker.EnhancementPromptID` (with graceful name-lookup fallback), add a PCM16 WAV silence gate (`IsSilentPcm16Wav`) in `BaseNotetaker.FinalizeAndTranscribe` to eliminate Whisper hallucinations on silent tracks, and have `List My Connected Chat Channels` automatically honor the caller's `IncludeDirectMessages` Work Surface preference when omitted.
+- 0cea10e: Implement Slice 4 core polymorphic RLS cutover and RecordAccessGrant projection across SQL Server and PostgreSQL:
+  - Add computed UUID columns (`LinkedRecordUUID`, `DelegateRecordUUID`, `RecordUUID`), denormalized `CollectionArtifact.ArtifactID`, unified `RecordAccessGrant` backfill, and polymorphic anchor `RecordGrant` cutover across Conversations, Comments, Field Suggestions, Agent Channels, Transcripts, Notetaker Sessions, Artifacts, Collections, Files, and Projects.
+  - Extend `GeneratePolymorphicAttachmentFilter` and `CompileRecordGrantAccessPredicate` with nested attachment branches, multi-hop owner chains, catalog read checks, required readable target gates, LegacyRowFilter target inlining, `mj rls reconcile --verify-anchor-cutover`, and compile-barrier `fn_mj_rls_user_effective_principals` MSTVF app-layer parameter rewriting in `SQLServerDataProvider`.
+  - Add SQL Server and PostgreSQL server-hook/engine cutover, anonymous-user fail-closed guards across SQL and app layers, parameterized key/RLS binding in `GenericDatabaseProvider`, and updated dual-DB RLS integration coverage.
+- 33cdef4: Rename user-facing agent "Home Thread" / "Home Conversation" terminology to "Primary Thread" / "Primary Conversation" across conversation UI badges/actions/modals (also replacing the `fa-house` icon with `fa-star`), Chief of Staff prompts and metadata descriptions, server/agent/action status and error messages, and documentation guides to avoid confusion with MemberJunction's Home application. Underlying database columns (`HomeConversationID`), GraphQL operations, Remote Operation payload keys (`DeleteHomeThreadNotes`), and exported TypeScript symbols are preserved unchanged for backwards compatibility.
+- 93c92f6: Add metadata-driven `MJ: User Connected Account Types`, migrate `MJ: User Connected Accounts` to mandatory `TypeID` + `Label`, introduce owner-only polymorphic `MJ: User Connected Account Bindings` with fail-closed enforcement across resolvers, and add the top-level "My Connected Accounts" Explorer app plus mirrored agent Connected Accounts tab.
+
+### Patch Changes
+
+- 662eb16: Speed up nested and action-started AI agent execution while keeping full `AIAgentRun`, `AIAgentRunStep`, and `AIPromptRun` persistence intact:
+  - **`@memberjunction/ai-core-plus`**: Add `AgentRunStepSaveQueue.SetRunReady` so queued step INSERTs wait in the background for an in-flight `AIAgentRun` INSERT (`FK_AIAgentRunStep_AgentRunID`), and add `ExecuteAgentParams.isNewConversation` to skip prior-turn DB lookups on turn 1.
+  - **`@memberjunction/ai-agents`**: Add `AgentRunPersistenceCoordinator` and `ActiveAgentRunTreeRegistry` so root runs keep synchronous initial INSERT durability/fail-fast behavior while child/sub-agent/action-started runs queue their `AIAgentRun` INSERT and terminal UPDATE asynchronously, deferring a single parallel tree-wide flush to the root run; roll up non-`Sub-Agent` `ParentRunID` child token/cost totals in memory inside `AgentTreeBudgetTracker.CalculateRunTokenStats`; and skip redundant turn-1 / unused `Conversation`-scoped skill queries.
+
+- cf964fe: Add the Building AI Agents guide (`guides/BUILDING_AI_AGENTS_GUIDE.md`) and cross-link it from the `@memberjunction/ai-agents` README and canonical agent guides.
+- 8600c9c: Enforce Canon taxonomy import D61/Q3/Q4 rules, ClaimHash duplicate suppression, and system-level hidden-concept zero-leak checks with dual-DB integration coverage.
+- d14a61c: Show a prominent primary `Reconnect` button directly on disconnected/attention cards in My Connected Accounts whenever the connector type is enabled for the organization (while remaining gated off when disabled for the org), and allow `scratchpad_write` / `ScratchpadManager` `taskList.upsert` calls to omit `title` when updating an existing task or creating a new task with `notes`.
+- bed927d: Add shared content-bound, single-use, concurrency-safe approval verification (`P2`) and enforce approval verification across all caller paths including non-agent callers (`P3`) for Chief of Staff email and calendar communication actions.
+  - Persist canonical HMAC-SHA256 content-binding digests on email and calendar approval requests (including `ProviderName` and `IsHTML`) and verify them in constant time against invocation parameters before execution.
+  - Atomically claim single-use approval consumption with per-request locking and conditional database `UPDATE` (`DECLARE @Claimed ... OUTPUT INSERTED.[ID] INTO @Claimed; SELECT [ID] FROM @Claimed` on SQL Server, `RETURNING "ID"` on PostgreSQL), with a server-authority-scoped `BaseEntity.Save()` fallback for non-SQL providers.
+  - Enforce `VerifyAndConsumeBoundApprovalRequest` whenever policy evaluates to `RequireApproval` regardless of whether a calling agent context is present and across personal, utility, and organization mailboxes.
+  - Persist server-bound pending approval requests during active agent turns and attach inline approval cards in `AgentFeedbackCoordinator` directly to that pending server-bound row without creating unbound duplicates.
+  - Harden `MJAIAgentRequestEntityServer` validation to require server authority for creating bound approval requests, refuse direct creation in `Approved` status, and freeze `Request`, `Comments`, `Status`, and `ResponseData` once a request has left `Requested` status (permitting `ResponseData` consumption marks solely under server consumption authority).
+
+- de214d8: Mark server-authored replies on `DefaultWorkActivityHomeThreadPoster` and `DefaultProactiveHomeThreadDelivery` so background observed-activity notes, proactive research briefs, and strategic divergence alerts satisfy the `MJ: Conversation Details` reply and provenance gate for all callers (including system and non-Owner users), render clean executive Markdown without raw `<untrusted_external_data>` XML wrappers in human-facing Home Thread cards (`FormatResearchProposalMessage`, `FormatResearchBriefMessage`, `FormatStrategicDivergenceMessage`) while keeping LLM prompt-boundary framing via `OBSERVED_WORK_ACTIVITY_SOURCE_TYPE_ID`, add an optional fail-closed `UserIDs` scope filter to `RunWorkActivityAttentionPass`, and add an on-demand multi-week Chief of Staff executive scenario suite under `tests/scenarios/chief-of-staff/`.
+- 8953400: Implement durable per-(user, agent) home threads across server routing, long-running compaction, provenance stamping, GraphQL API, and Explorer UX:
+  - Add built-in `ConversationDetailSourceType` constants/cache, O(tail) `LoadWindowRowsFromLatestBoundaryFresh`, opt-in `capTailAfterBoundary`, and `[Source: <Type>]` turn attribution in `@memberjunction/core-entities`.
+  - Validate `AIAgentUserPolicy.HomeConversationID` ownership and non-archived status in `MJAIAgentUserPolicyEntityServer`.
+  - Add serialized `ResolveOrCreateHomeConversation`, `SetHomeConversation`, and `GetHomeConversation` in `@memberjunction/ai-agents` and expose scope-guarded `HomeConversationResolver` + `GraphQLConversationClient` methods.
+  - Stamp turn provenance in `AgentRunner.RunAgentInConversation`, `CreateAgentReplyDetail`, and `CreateBridgeSessionTranscriptSink`, switch post-turn compaction to O(tail) boundary reads, and wire `UserRoutineDispatcherDriver`, `ManageMyAgentInstance`, `ScheduleNextAgentWake`, `BaseMessagingAdapter`, `TelephonyCallSessionStarter`, and Explorer `OnStartChatWithAgent` onto durable home threads.
+  - Add home-thread list/header badges, "Make this my home conversation" actions, "Change home conversation" agent settings selector, thread source filters (`All` / `Only my chats` / `Only proactive items`), and per-turn provenance badges in `@memberjunction/ng-conversations`.
+- 23f0b1d: Harden meeting transcript sources, meeting providers, and notetaker server operations (F22–F26):
+  - **F22**: Enforce verified identity matching and invited-attendee authorization across Zoom (manual-approval registrants only, paginated; excluding auto-approval self-registrants, PMI, and unpinned recurring series), Microsoft Teams, and Google Meet (authoritative joined-participant Calendar lookup with ±2h occurrence window); derive Google delegation subject strictly server-side from `contextUser` and connected accounts; enforce non-Owner immutability on `MJ: Users.Email`; export `RunHostOwnedScheduledTranscriptFetch` library entry point ready for scheduled-job wiring.
+  - **F23**: Expose `Notetaker.*` lifecycle entry points (`StartSession`, `IngestShard`, `AppendScratchpadAnchor`, `FinalizeAndTranscribe`, `GenerateEnhancedNotes`, `PublishNoteToArtifact`) as typed `BaseRemotableOperation` Remote Operations (`RequiredScope = 'entity:update'`, `DisallowMagicLinkScope = true`, sanitized non-policy errors), register them in `ServerBootstrap` and `ServerBootstrapLite`, and restrict transitions past `'Preparing'` to authorized server operations. `Notetaker.StartSession` is the sole create path for new `MJ: Notetaker Sessions` records.
+  - **F24**: Protect `OwnerUserID`, `AudioRetentionPolicy`, and `VisibilityScope` on `MJNotetakerSessionEntityServer`, fail closed when user context is missing on `MJNotetakerRecordingShardEntityServer`, enforce entity server guards independent of provider type, and add an opt-in `EnforceSyncValidateOnTransactionVariable` hook on `BaseEntity` (enabled only on `MJUserEntityServer`, `MJNotetakerSessionEntityServer`, and `MJNotetakerRecordingShardEntityServer`) so `TransactionVariable` substitution cannot bypass synchronous server invariants without adding repo-wide transaction-group overhead.
+  - **F25**: Verify `contextUser` Read permission on target `(HostEntityID, HostRecordID)` records using shared `BuildValidatedHostRecordWhereClause` in `@memberjunction/core` before linking transcripts or starting notetaker sessions (validating initial participants prior to persisting a `'Recording'` session).
+  - **F26**: Validate `LocalWhisperSpeechToText` loopback hosts at call time and label local STT runs accurately; bound client-supplied `DisclosurePostedAt`, shard `RecordedAt`, and `AudioDeleteAfterAt` (90-day ceiling) against server time; redact raw upstream HTTP error bodies from caller-facing errors; withhold `StartURL` when an Owner creates a meeting on behalf of another host; deduplicate attached-file transcript imports; consolidate shared provider parsing and retry helpers into base classes.
+
+- a1b86fd: Fix two core agent execution bugs in `@memberjunction/ai-agents`:
+  1. **`AgentMessagingHelper.ConvertUIMarkupInMessages()`**: Switch from `ConversationUtility.ToPlainText()` to `ConversationUtility.ToAgentContext()` so structured approval form tokens preserve `ConfirmedApprovalRequestID` (preventing `APPROVAL_REQUIRED` loops) and record/query mentions preserve entity keys and IDs in LLM input, while capturing the pre-conversion opening request text so agent `@mention` detection for decision discovery continues to recognize UI mention tokens.
+  2. **`LoopAgentType.DetermineNextStep()`**: Defer `taskComplete: true` and execute with `terminate: false` whenever `response.nextStep` carries concrete pending executable work (`Actions`, `Sub-Agent`, `Skill`, `ForEach`, `While`, `Tasks`, `Plan`, message-expanding `Retry`, or registered custom loop steps), while still completing cleanly when `nextStep` is absent, empty/no-op, or `Chat`.
+
+- b122654: Chain `FinalizeStepEntity` and post-action `QueueStepSave` updates after their `PayloadAtEndSourceStepID` source step instead of abandoning end-payload deduplication when an earlier step's save is still in flight (`PB7` SQL Server storage regression fix).
+- 26982e7: Mark `MJConversationDetailEntityExtended.MarkServerProvenance()` when server code stamps turn provenance (`SourceTypeID`/`SourceEntityID`/`SourceRecordID`), fixing Wake Now and routine `RunAgentInConversation` failures under non-System users and ensuring all server-side provenance writers explicitly declare provenance authority.
+- ada1a82: Make string-to-boolean schema coercion in `CoerceValueToSchema` case-insensitive (`"True"` / `"FALSE"`) when a native tool schema requires `boolean` and disallows `string`, preventing Groq/Qwen tool-call argument validation failures (`IT129` `NTC3`).
+- 89009c8: Thread the `options.Now` clock from `BaseWorkSurfaceSource.SyncForUserPreference` into `ListChanges` across work surface drivers (`TeamsChatSurface`, `SlackSurface`, `MicrosoftMailSurface`, `MicrosoftCalendarSurface`, and `GoogleCalendarSurface`) so initial lookback windows and sync watermarks are computed deterministically instead of reading wall-clock time.
+- 191bae5: Fix four interrelated bugs around empty/thought-only LLM completions, retry/failover handling, agent loop bounds, and user-facing pause messages:
+  - `@memberjunction/ai-gemini`: treat empty/thought-only responses (zero visible text and zero tool calls) as retriable failures (`success: false`) in both non-streaming and streaming paths, preserving token usage and rich `modelSpecificResponseDetails` diagnostics (`finishReason`, `thinkingOnly`, `thoughtsTokenCount`, `candidatesTokenCount`).
+  - `@memberjunction/ai-prompts`: normalize empty completions (no visible text and no tool calls) to retriable failures so model failover engages, retry empty completions across all `ValidationBehavior` modes (including `Warn` and `None`), and never return internal validation wrapper objects on failed runs.
+  - `@memberjunction/ai-agents`: guard `LoopAgentType.DetermineNextStep` against empty prompt results, cap consecutive empty/missing-`nextStep` loop failures cleanly at 2 turns instead of spinning into `ProgressStalled`, and format paused runaway-governance runs as friendly plain-English chat messages via `FormatUserFacingPauseMessage` while retaining full diagnostic telemetry on `AIAgentRun` and checkpoints.
+  - `@memberjunction/server`: surface the friendly plain-English pause message on client-facing serialized agent run payloads and task-graph continuation replies while keeping raw telemetry in DB records and logs.
+- f6745b1: Fixes and behavioral updates to sub-agent upstream payload merging and `IT56.PG3`:
+  - **Downstream-scoped deletion baseline (`childStartPayload`):** `PayloadManager.MergeUpstreamPayload` now diffs deletions against the downstream payload handed to the sub-agent (captured pre-execution and reverse-scoped under `PayloadScope`). Behavior change: a sub-agent with narrowed `PayloadDownstreamPaths` / `PayloadScope` and a wildcard upstream grant that includes delete (e.g., `X.*`) **no longer deletes parent keys it never received** (and denied runs no longer emit false `'delete'` audit violations for omitted parent keys).
+  - **Full container-replacement permission enforcement:** Replacing a non-empty object or array with `{}`, `[]`, `null`, a primitive, or an opposite container kind (`{}` ↔ `[]`) no longer bypasses descendant `'delete'` checks as a single top-level `'update'`. Behavior change: replacing a non-empty container with `null`, a primitive, or a switched container kind now requires `'delete'` permission on every child element **and** `'update'` (or leaf `'add'`) permission on the container itself (`:update`-only or `:add,update` grants are refused), and emptying a container with `{}` / `[]` under a full grant (e.g., `analysis.*`) now executes and counts as `N` per-key deletions rather than `1` update.
+  - **Blocked-only violation audit persistence:** `AgentSubAgentExecutionHelper` now persists `upstreamMergeViolations` onto Sub-Agent step `OutputData` whenever `hasBlockedOperations` is true, even when nothing merged (`hasMergedChanges === false`).
+  - **Integration suite (`IT56.PG3` & `IT56.PG2`):** Seeded `IT: Payload Delete-Guard Child` and updated `PG3` with a non-delete control + delete violation check to prove real deletion blocking and causal audit logging without false scoping noise.
+
+- 1bcdb52: Fix live-model verification defects (L1–L3) and nightly mutation test drift (D2, D4, D5):
+  - **L1 (`@memberjunction/testing-integration`, `@memberjunction/integration-test-suite`)**: Allow empty `Result` in `VerifyPromptRun` for legitimate native tool-call turns (`ToolCallingMode` in `Native` / `NativeImplicit` / `NativeRecovered` with no `ErrorMessage`), while still failing empty non-tool-call runs.
+  - **L2 (`@memberjunction/ai-agents`)**: Filter and order `ManagedPromptCanonReplayJudge` and `ManagedPromptCanonReplayResponder` candidates via `PreviewModelSelection` credentials + cross-vendor exclusion, forward `vendorId` in `promptParams.override`, and continue to subsequent candidates if runtime failover hits an excluded vendor.
+  - **L3 (`@memberjunction/ai-lmstudio`)**: Lazily construct `LMStudioClient` with an explicit normalized `ws://`/`wss://` `baseUrl` (defaulting to `ws://127.0.0.1:1234` or `LMSTUDIO_BASE_URL`) so `@lmstudio/sdk`'s constructor-time `guessBaseUrl()` never leaks unhandled promise rejections when no local LM Studio daemon is running.
+  - **D2 (`@memberjunction/integration-test-suite`)**: Retarget cache mutation checks (`S17`/`S23`/`S34`, `CG1`–`CG8`, `CA4`/`CA7`/`CA8`) from `AllowCaching=0` RLS entities (`MJ: User Settings`, `MJ: AI Agent Notes`) to `MJ: AI Prompt Categories` (`AllowCaching=1`, non-RLS, cached by `AIEngineBase`).
+  - **D4 (`@memberjunction/integration-test-suite`)**: Update `graph-runtime.GR9` to verify Frozen Test #8 (`EntityGraphOverlayStore.UpsertConcept` refuses `'Approved'` writes) and assert re-ingest preservation against the steward-approved concept.
+  - **D5 (`@memberjunction/integration-test-suite`)**: Update `task-graph-security.TGS7` to create the unrelated `MJ: AI Agent Requests` fixture in `'Requested'` status before approving it under direct client CRUD authority.
+
+- 2e9a707: Allow inline tool calls (`artifactToolCalls`, `conversationToolCalls`, `memoryToolCalls`, `decisions`) in `LoopAgentResponse` without requiring `nextStep` (bounded by `MaxConsecutiveReadToolPreemptions` and logged), and align `IT57` (`AT10`–`AT13`) checks with versioned artifact persistence and v2 whiteboard JSON.
+- 6f3880c: Fix remaining `next` CI failures:
+  - Isolate `UserInfoEngine.Instance` settings in `home-default-widgets.dom.test.ts` so collapse-state writes in earlier tests do not leak into subsequent pinned-widget DOM tests.
+  - Treat dual-module-load re-registration of built-in core Canon member adapters in `CanonMemberAdapterRegistry` as an idempotent no-op while preserving locked-adapter security invariants against external/spoofed overrides.
+  - Reconcile live native artifact RLS policies around temporary restricted role creation in `IT211` (`canon-wave3-access-control` `W3A1` and `W3A2`).
+  - Preload existing database index names in `SQLCodeGenBase` so missing auto-generated FK/soft-PK indexes (e.g., introduced via `mj sync push`) are force-logged and executed on the first CodeGen pass for warm-twice idempotency, and emit a bounded SQL preview in `codegen-idempotency-check.mjs` if Run 2 leaves behind a SQL log.
+  - Extract `loop-native-tool-step-builders.ts` from `loop-native-tool-router.ts` to keep the file under the 1,000-line `file-line-limit` standard.
+
+- ed086a0: Fix Microsoft Teams connected chat Graph `/me/joinedTeams` (`$top`) and `/me/chats` (`$filter`) HTTP 400 errors, decouple Teams/non-mailbox delegated OAuth connect & token resolution and capability reports from `EmailChannelMode='SendAsAgent'` / `UtilityMailboxesOnly` mailbox gates, improve redacted Graph API error diagnostics, and prevent unchanged agent payload artifacts (including reordered JSON keys) from creating duplicate `ConversationDetailArtifact` links or re-rendering identical cards on subsequent chat turns.
+- de0e568: Fix Gemini volatile-state turn spacing, subclass payload redaction in trailing runtime state, and orphaned leading assistant turns in capped conversation windows:
+  - `@memberjunction/ai-gemini` / `@memberjunction/ai-vertex`: merge trailing framework volatile-state (`<mj-runtime-state>` / `<mj-agent-specialization>`) user messages (by `metadata.volatileState` or tag-prefix fallback matching `AnthropicLLM`/`BedrockLLM`) into a preceding plain user turn instead of inserting a synthetic `'OK'` model separator between a user's question and runtime state (while keeping volatile-state turns separate after `functionResponse` turns for Vertex AI compatibility).
+  - `@memberjunction/ai-agents`: honor subclass payload redaction recorded in `promptParams.data._CURRENT_PAYLOAD` during `PreparePromptParams` when building or refreshing the trailing `<mj-runtime-state>` message in `FinalizePromptParams` and `RefreshRelocatedSpecialization` (while letting `buildVolatileStateMessage` overrides still pass a transformed `payload` to `super`).
+  - `@memberjunction/core-entities`: drop orphaned leading `assistant` messages when `ConversationEngine.AssembleContextWindow` slices a transcript with `maxTailMessages`, so long-conversation windows open cleanly on a `user` turn while preserving 2-message `[assistant, user]` and all-assistant windows.
+- 590017c: Add Live Call Agent Phase 1 core realtime foundations:
+  - Listen-only output modality (`OutputMode: 'audio-and-text' | 'listen-only'`) across Core, OpenAI/xAI/Gemini providers (with native-audio WS 1007 guard), RealtimeClient drivers (GA & beta text frames, zero audio sink), model auto-ranking, and `ListenOnlyTurnCoordinator`.
+  - 60+ minute rolling call compaction (`SpeakerRole`/`SpeakerLabel` attribution, eviction watermark + `ConsumeOldestBatchForCompaction`, `RealtimeRollingCompactor` with pre-rollover hook and OpenAI `conversation.item.delete` pruning).
+  - Server and tool-broker enforced read-only `ToolPolicy` (`ActionSideEffectLevel` fail-closed classifier, monotonic sub-agent propagation, virtual `'ReadOnly'` `AgentUserPolicy` ceiling, and protected `toolPolicy`/`outputMode`/`hostNarrowing` session config keys).
+  - Authoritative monotonic `RealtimeHostNarrowing` across server mint/refresh and browser runtime.
+  - Shared `INotetakerAudioTap` external audio input seam in `RealtimeSessionRuntime`.
+- 35a7a9b: Add Live Call Agent Phase 2 reusable Two-Level Cards Channel, strict CSS-token-only DOMPurify sanitizer, RLS + provenance verification, and rich widget chrome/event props:
+  - Two-level `Cards` channel contract (`RealtimeCard`, `RealtimeCardKind`, `RealtimeCardEntityLink`, `RealtimeCardProposedAction`, `CardsChannelState`), pure reducers (`DedupeKey` upsert preserving pin/feedback, dismiss, thumbs up/down, bounded 50-card cap), and reactive `CardsChannelStateEngine`.
+  - Level 2 strict DOMPurify HTML sanitizer (`SanitizeRealtimeCardHtml`, `SanitizeRealtimeCardStyleValue`, `MJSafeRealtimeCardHtmlPipe`) enforcing a strict tag/attribute allowlist and `--mj-*` CSS custom-property-only color guard.
+  - Server-side `CardsChannelServer` (`IRealtimeChannelServerDataAware`) with `RealtimeSessionProvenanceRegistry`, `ValidateRealtimeCardEntityLinks` (entity metadata + `CanRead` + live RLS `RunView` as `contextUser` + session provenance), and `ValidateRealtimeCardLinks` GraphQL query.
+  - Client-side `RealtimeCardsChannel` (`DisplayPolicy: 'on-demand'`, `DefaultAvailability: 'opt-in'`, `MaxExposure: 'state'`, agent verbs + `InvokableBy: 'user'` verbs) and `--mj-*` tokenized `RealtimeCardsSurfaceComponent` / `RealtimeCardItemComponent` with CSS containment and `[data-mj-action-id]` delegation.
+  - Extended `RealtimeUiInputs` / `ResolveRealtimeUi` (`showHeader`, `showOrb`, `showTranscript`, `showComposer`, `showChannelTabs`, `surfaceOnly`), narrowing inputs, and router-free semantic events (`OpenEntityRecord`, `OpenApp`, `OpenUrl`, `RunProposedAction`) forwarded cleanly through `<mj-realtime-session-overlay>` and `<mj-realtime-widget>`.
+- 395ee43: Implement Live Call Agent Phase 3 for Browser Notetaker Studio: add dual-track `BrowserNotetakerMediaHost.CreateRealtimeAudioTap()` with RMS VAD hysteresis and WebRTC stream mixing without touching `MJOPUS1` shards, add org-gated Live Call Agent multi-agent picker (`DefaultAgentResolver` + `UserInfoEngine` persistence) and side-by-side silent Live Cards rail in `<mj-notetaker-studio>`, wire L3 `NotetakerStudioResourceComponent` navigation and confirmation handlers, and add post-call `LoadNotetakerSessionCardContext` + `AttachLiveAgentSession` verified card citations in `BaseNotetaker`.
+- 070a396: Update `loop-exemplar-conformance.test.ts` assertion to match `#7466`'s `complete_task` inline-writes wording in the Loop system prompt.
+- e7dcc1d: Add the Wave 2a native database Row-Level Security (RLS) session identity stamping substrate and dual-database proof slice (switched off by default via `GenericDatabaseProvider.EnableRLSSessionStamping = false`).
+  - **`@memberjunction/core`**: Add canonical 8-key `RLS_SESSION_KEYS`, `BuildRLSSessionStamp`, fail-closed `EMPTY_RLS_SESSION_STAMP`, `RLSSessionContext` singleton, internal Symbol-keyed `MarkInternalRLSSessionStampSkip` / `GetInternalRLSSessionStampSkipMode`, System-user isolation for process-global metadata/engine cache loads (`ProviderBase.GetAllMetadata`, `ReadRemoteMetadataTimestamps`, `reloadScopedMetadata`, `BaseEngine.Load`/`LoadSingleConfig`), and ALS user binding on `DatabaseProviderBase.Save`/`Delete` when called outside an ambient request scope.
+  - **`@memberjunction/generic-database-provider`**: Install `NodeAsyncRLSIdentityTracker` (`AsyncLocalStorage`-backed) on `RLSSessionContext`, add opt-in `EnableRLSSessionStamping` (default `false`), `LogUnstampedRLSStatements`, and `OnUnstampedRLSStatement`, bind `UserCache` (with cold-boot role resolution via `WellKnownUserSource`) and `DatabaseWellKnownUserSource` to explicit System identity, and preserve ambient RLS identity across `RunAfterCommit` / `ScheduleAfterCommit` (`RunDetached`) callbacks.
+  - **`@memberjunction/sqlserver-dataprovider`**: Add same-batch parameterized `sp_set_session_context` stamping (`NVARCHAR(4000)`, `@read_only = 0`) with `IsSQLServerBatchFirstDDL` protection, `ApplySQLServerSessionStampForSkipMode` (wiping all 8 keys on non-DDL / `'clear-only'` skipped statements), per-request `ConfigureFromGlobalSync` and `ExecuteSQLWithPool` inheritance, and user-identifying fail-closed diagnostics when `mj.role_ids` exceeds the 4,000-character (~108-role) `sql_variant` ceiling.
+  - **`@memberjunction/postgresql-dataprovider`**: Add folded 1-RTT `BEGIN [READ ONLY]; SELECT set_config(..., true);` transaction-local 8-key stamping for single statements, ambient transactions, `DescribeStatement`, and amortized `ExecuteSQLBatch` calls; add `IsPostgreSQLNonTransactionalDDL` guard; propagate stamping config in `ConfigureFromGlobalSync`; forward optional `providerToUse` in `Config` and `ConfigWithSharedPool`.
+  - **`@memberjunction/server`, `@memberjunction/scheduling-engine`, `@memberjunction/ai-agents`, `@memberjunction/ai-mcp-server`, `@memberjunction/a2aserver`, `@memberjunction/component-registry-server`**: Bind authenticated HTTP, GraphQL WebSocket/subscription, per-request/read-only providers, scheduled jobs (`StartPolling`, poll ticks, `ExecuteScheduledJobs`, `ExecuteScheduledJob`), `BaseAgent.Execute`, MCP tools, A2A server, and Component Registry routes into `RLSSessionContext.Instance.RunWithUser(...)`, and route `MJServer`'s PostgreSQL `ExecuteSQLWithPool` compatibility shim through `PostgreSQLDataProvider.ExecuteSQL` when stamping is enabled.
+  - **`@memberjunction/sql-dialect` & `@memberjunction/sql-parser`**: Block unseparated T-SQL `REVERT`/`SETUSER` statements and decode PostgreSQL `U&"..."` / `UESCAPE` Unicode-escaped identifiers in `FindForbiddenFunctionCalls`.
+  - **Docs & Integration Tests**: Add `guides/NATIVE_RLS_GUIDE.md`, `plans/complete/chief-of-staff-home-thread/wave-2a-proof-slice-results.md`, and live dual-DB integration suite `IT217 - Native RLS Proof Slice` (`NRP1`–`NRP10`).
+
+- 25291eb: Polish Notetaker Studio Live Call Agent UX, Level 2 HTML cards, live transcript controls, and chained post-call debrief sessions:
+  - Register `Whiteboard`, `ArtifactWorkspace`, and `InteractiveComponent` as `on-demand` `HostChannels` in `BuildLiveCallAgentStartOptions` (keeping `Cards` `open-on-start`, overriding Whiteboard's default without affecting Chat, and opting in `InteractiveComponent` instead of dropping it as `opt-in-not-included`).
+  - Add Live Transcript auto-scroll with manual scroll-up pause + floating "Jump to latest" `mjButton`, temporary 2.5s fresh-entry highlight with timer cleanup, default filtering of agent side-channel turns with a "Show agent turns" toggle, instant live transcript preview on stop while batch transcription runs, and an optional mic-only "Use live transcript" finalize fast-path persisted via `UserInfoEngine`.
+  - Expand `SanitizeRealtimeCardHtml` / `SanitizeRealtimeCardStyleValue` to permit token-only `color-mix(in srgb, ...)`, `linear-gradient()` / `radial-gradient()`, `var(--mj-*, fallback)`, `repeat()` / `minmax()` / `fr` grids, tokenized `box-shadow`, and safe geometric inline `<svg>` visuals while keeping XSS and raw colors blocked; add `:host ::ng-deep .mj-card-html` `.mj-card-*` utilities and update `Cards_ShowCard` tool guidance.
+  - Walk the forward `LastSessionID` chain in `NotetakerCallAgentTabComponent` (`Live Call` -> `Debrief #1` -> `Debrief #2` ...), chain new debriefs onto the latest session, auto-refresh and select newly completed debriefs, and hide the duplicate inner `Resume session` CTA.
+
+- 7b46cd2: Security fix in transaction groups (opt-in coverage).
+- Updated dependencies [7df23fc]
+- Updated dependencies [5ef6e11]
+- Updated dependencies [7bbef32]
+- Updated dependencies [662eb16]
+- Updated dependencies [5a7e203]
+- Updated dependencies [b1d94ee]
+- Updated dependencies [2206a9d]
+- Updated dependencies [e0a9b18]
+- Updated dependencies [89d161b]
+- Updated dependencies [63a0a01]
+- Updated dependencies [44c3aa4]
+- Updated dependencies [2ae81c7]
+- Updated dependencies [d9e5bb0]
+- Updated dependencies [432accc]
+- Updated dependencies [029bb81]
+- Updated dependencies [8600c9c]
+- Updated dependencies [24fdcd5]
+- Updated dependencies [1b0908b]
+- Updated dependencies [0d74614]
+- Updated dependencies [27ecc39]
+- Updated dependencies [e75d0be]
+- Updated dependencies [825c48c]
+- Updated dependencies [9ccfb50]
+- Updated dependencies [bed927d]
+- Updated dependencies [f7bacaf]
+- Updated dependencies [9c7c6f9]
+- Updated dependencies [8d49a6c]
+- Updated dependencies [8953400]
+- Updated dependencies [879b310]
+- Updated dependencies [b09a7c5]
+- Updated dependencies [05b3c73]
+- Updated dependencies [23f0b1d]
+- Updated dependencies [dbba158]
+- Updated dependencies [8092e61]
+- Updated dependencies [67d5c39]
+- Updated dependencies [6e30e7a]
+- Updated dependencies [0a2afc0]
+- Updated dependencies [2226ab6]
+- Updated dependencies [eb9ec88]
+- Updated dependencies [c42ab64]
+- Updated dependencies [32469cb]
+- Updated dependencies [1cab9bb]
+- Updated dependencies [145b3d3]
+- Updated dependencies [5dbb9bf]
+- Updated dependencies [e384333]
+- Updated dependencies [b122654]
+- Updated dependencies [d764d60]
+- Updated dependencies [5553c61]
+- Updated dependencies [87241a9]
+- Updated dependencies [191bae5]
+- Updated dependencies [b770f6c]
+- Updated dependencies [a116cdc]
+- Updated dependencies [7394157]
+- Updated dependencies [8a333a1]
+- Updated dependencies [6f3880c]
+- Updated dependencies [01848f5]
+- Updated dependencies [e82070d]
+- Updated dependencies [f5cef60]
+- Updated dependencies [41f9a49]
+- Updated dependencies [1aa7a89]
+- Updated dependencies [31b3b9c]
+- Updated dependencies [2e2c80e]
+- Updated dependencies [14efaa9]
+- Updated dependencies [a6ae336]
+- Updated dependencies [8c7acb8]
+- Updated dependencies [de0e568]
+- Updated dependencies [f0e2e42]
+- Updated dependencies [312ea76]
+- Updated dependencies [1b9337e]
+- Updated dependencies [f208eb1]
+- Updated dependencies [a02f882]
+- Updated dependencies [311bca9]
+- Updated dependencies [8e8b713]
+- Updated dependencies [8b89d4c]
+- Updated dependencies [f97a902]
+- Updated dependencies [590017c]
+- Updated dependencies [35a7a9b]
+- Updated dependencies [cb62cb6]
+- Updated dependencies [68b4778]
+- Updated dependencies [840d915]
+- Updated dependencies [0107be8]
+- Updated dependencies [f0cea80]
+- Updated dependencies [8755efd]
+- Updated dependencies [b063e05]
+- Updated dependencies [10e23d3]
+- Updated dependencies [e7dcc1d]
+- Updated dependencies [611f4a4]
+- Updated dependencies [8d1a878]
+- Updated dependencies [9745fa2]
+- Updated dependencies [8713092]
+- Updated dependencies [272c84c]
+- Updated dependencies [29f39b5]
+- Updated dependencies [e531f28]
+- Updated dependencies [569a39a]
+- Updated dependencies [eed908a]
+- Updated dependencies [4ba07bc]
+- Updated dependencies [7f8082b]
+- Updated dependencies [286b142]
+- Updated dependencies [35eb436]
+- Updated dependencies [aec9c43]
+- Updated dependencies [9d8af7d]
+- Updated dependencies [0cea10e]
+- Updated dependencies [d2c20d6]
+- Updated dependencies [33cdef4]
+- Updated dependencies [f58e880]
+- Updated dependencies [87c7784]
+- Updated dependencies [7ae044e]
+- Updated dependencies [b9cb4a1]
+- Updated dependencies [54f98c8]
+- Updated dependencies [b3f7d63]
+- Updated dependencies [f4d0a03]
+- Updated dependencies [5119df4]
+- Updated dependencies [8902dfc]
+- Updated dependencies [3ffb4e4]
+- Updated dependencies [6cc2e49]
+- Updated dependencies [93c92f6]
+- Updated dependencies [4abeff5]
+  - @memberjunction/core@6.3.0-edge.4
+  - @memberjunction/ai-engine-base@6.3.0-edge.4
+  - @memberjunction/aiengine@6.3.0-edge.4
+  - @memberjunction/core-entities@6.3.0-edge.4
+  - @memberjunction/ai-core-plus@6.3.0-edge.4
+  - @memberjunction/ai-prompts@6.3.0-edge.4
+  - @memberjunction/generic-database-provider@6.3.0-edge.4
+  - @memberjunction/search-engine@6.3.0-edge.4
+  - @memberjunction/ai@6.3.0-edge.4
+  - @memberjunction/actions-base@6.3.0-edge.4
+  - @memberjunction/storage@6.3.0-edge.4
+  - @memberjunction/rubrics@6.3.0-edge.4
+  - @memberjunction/ai-reranker@6.3.0-edge.4
+  - @memberjunction/ai-vector-dupe@6.3.0-edge.4
+  - @memberjunction/ai-vector-sync@6.3.0-edge.4
+  - @memberjunction/actions@6.3.0-edge.4
+  - @memberjunction/templates@6.3.0-edge.4
+  - @memberjunction/context-crush@6.3.0-edge.4
+  - @memberjunction/global@6.3.0-edge.4
+
+## 6.3.0-edge.3
+
+### Minor Changes
+
+- 574531f: Complete `IAgentConfiguration` cascade wiring and strict `BaseAgentID` narrowing with the admin-only `Configuration.allowWidenFromBase` rebase escape hatch:
+  - **Schema & Types:** Added `allowWidenFromBase?: boolean | null` to `IAgentConfiguration` (synced into `@memberjunction/ai-core-plus` and `MJCoreEntities` generated types) and validated it in `ValidateAgentConfigurationJson`.
+  - **Rebase-Aware Cascade Fold & All 12 `payload.*` Properties:** Shared `FoldRebaseAwareChain` and narrowing helpers (`IntersectPayloadPathSets`, `NarrowPayloadScope`, `NarrowAttachmentRootPath`, `NarrowScopeConfigObjects`) in `@memberjunction/ai-core-plus`; wired rebase-aware narrowing across `BaseAIEngine.ResolveEffectiveAgentProperties`, `ResolveAgentRunLimits`, `AgentTreeBudgetTracker.ResolveEffectiveMaxIterationsPerRun`, additive `StartingPayloadValidationSchemas` / `FinalPayloadValidationSchemas`, `ScopeConfig`, `ArtifactCreationMode`, `AttachmentRootPath`, `MessageMode`, memory/context ceilings, `AutoArchiveEnabled`, `AgentTypePromptParams` gates (`enableHandoff`, `enableTaskGraphs`), and all 5 relational grant resolvers (`Actions`, `Relationships`/`SubAgents`, `Skills`, `ClientTools`, `Modalities`).
+  - **Save-Time Alignment & Relational Join Guards:** Locked `allowWidenFromBase` to administrators, enforced non-widening for all users (including administrators) on derived agents unless `allowWidenFromBase: true`, kept `Isolation` minimums / transitive `CanRun` / `..` traversal rejection / `mj.config.cjs` ceilings unconditional, validated cross-cascade `MinExecutionsPerRun <= MaxExecutionsPerRun`, and added server entity validation hooks on `MJ: AI Agent Actions`, `Relationships`, `Skills`, `Client Tools`, and `Modalities`.
+  - **Runtime Call Sites & Source-Scan Ratchet:** Completed runtime wiring (`AgentPayloadHelper` multi-schema validation, `AgentSkillsHelper`, `AgentContextAssembler`, `sub-agent-consult.ts`) and added a structural source-scan ratchet test preventing future direct reads of deprecated `AIAgent` config columns outside `SafeResolveEffectiveAgentProperties`.
+
+- 746f69d: Post-#6992 follow-ups & OO AI Transport/BaseModel/BaseLLM architecture:
+  - Introduce `AITransportManager extends BaseSingleton<AITransportManager>` (`@memberjunction/ai`) managing AI-scoped long-running `undici` HTTP transport (`Configure`, `IsConfigured`, `ResolveFetch` with per-model overrides, late-bound `CreateBoundFetch`, `PrimeNodeBuiltinUndici`, `Reset`), keeping thin `@deprecated` delegates in `httpDispatcher.ts` for backwards compatibility and migrating `MJServer` startup onto `AITransportManager.Instance`.
+  - Enrich `BaseModel` across all 11 AI modalities with promoted `AdditionalSettings` / `SetAdditionalSettings` / `ClearAdditionalSettings` / `OnAdditionalSettingsChanged`, first-class transport access (`CustomFetch`, late-bound `BoundFetch`, `BuildTransportClientOptions`, `ResolveTransportOverrides`), and lazy/invalidatable SDK client caching (`GetOrCreateClient`, `InvalidateClient`).
+  - Enrich `BaseLLM` with reusable `ThinkingStreamExtractor` (`CreateThinkingStreamExtractor`), `BuildNormalizedModelUsage`, `BuildErrorChatResult`, and protected OpenAI-compatible tool helpers (`FormatOpenAICompatibleTools` / `ToolChoice` / `ToolCalls` / `ToolResults` / `ParseOpenAICompatibleToolCalls`).
+  - Refactor `OpenAILLM`, `AnthropicLLM`, `GroqLLM`, `CerebrasLLM`, `MistralLLM`, `OllamaLLM` / `OllamaEmbedding`, and `FireworksLLM` (now cleanly extending `OpenAILLM` directly) onto `BaseModel` / `BaseLLM` OO primitives with zero direct `GetLongRunningAIFetch()` calls (`R2-9`).
+  - Align `Developer` and `Integration` `MJ: Entity Permissions` grants (read-only) and `Agent Administrator` full CRUD across `MJ: AI Agent Categories`, `MJ: AI Agent Types`, and `MJ: AI Agent Step Types` with server-side admin-only gates (`R6-4` / `C1`), and add `AI: Agent Administration` `MJ: Authorizations` support to `IsAgentAdminOrOwnerUser`.
+  - Add deterministic T-SQL `JSON_MODIFY` / `JSON_QUERY` (including nested calls and `ISJSON`) to PostgreSQL `jsonb_set` transpilation in `@memberjunction/sql-converter` covering `V202611271804`.
+  - Wire all remaining `IAgentConfiguration` cascade properties (`payload.*`, `InlineStorageThresholdBytes`, `MinExecutionsPerRun`, `DefaultArtifactTypeID`, `ArtifactCreationMode`, `ChatHandlingOption`, memory retention/archive keys, and `InjectNotes`/`InjectExamples`) through `EffectiveAgentProperties` / `ResolveEffectiveAgentProperties` (`R2-10`).
+  - Validate `customStepData` against `AIAgentStepType.ConfigSchema` before executing custom step handlers in `BaseAgentStepHandler`, `AgentStepValidationHelper`, and `AgentStepExecutionHelper` (`R2-12`).
+  - Fix `parseJsonStringArray` / `BuildAgentConfigurationFromLegacyFields` in `@memberjunction/ai-core-plus` to return `null` (and omit writing `Configuration.payload.*Paths`) on malformed legacy payload-path JSON instead of comma-splitting into bogus paths, preserving fail-open `['*']` semantics in `ComputeUpstreamDownstreamPaths` (`IT56/PG9`).
+- f1c190c: BaseAgent Refactor Slice s13: Add `AIAgentStepType` metadata table and `StepTypeID` foreign keys (`AIAgentRunStep`, `AIAgentStep`) with `'Custom'` step type support, seed the 14 built-in step types in `metadata/agent-step-types`, introduce `BaseAgentStepHandler` and `AgentStepTypeRegistry` (Extension Point #1) replacing hardcoded step switches and type casts, wire per-agent `helperPlugins` resolution (Extension Point #3) with admin-only write checks and hard rejection of code-only security seams (`limits`, `actionPolicy`), and add comprehensive extension-point tests.
+- bed80a1: BaseAgent Refactor Slice s14: Add 3-table `IAgentConfiguration` settings cascade (`AIAgent.Configuration`, `AIAgentCategory.DefaultConfiguration`, `AIAgentType.DefaultAgentConfiguration`) with additive SQL backfill migration, lockstep `IAgentConfiguration` JSONType contract & tolerant parser, metadata deprecation of 49 `AIAgent` + 7 `AIAgentType` legacy columns (slated for v7.0 removal), bidirectional dirty-field sync in `MJAIAgentEntityServer` & new `MJAIAgentTypeEntityServer`, and full 3-table narrow-only cascade resolution in `AIEngineBase.ResolveEffectiveAgentProperties` and `AgentRunSetupHelper`.
+- 1ff8a97: Fix `List Workspace Artifacts` (`__ListWorkspaceArtifacts`) circular `Socket` JSON serialization failure and enable `Sage` scoped search access (`SearchScopeAccess: "All"`):
+  - **`@memberjunction/ai-agents`**: Stop attaching live `MJArtifactTypeEntity` (`BaseEntity`) instances (`typeEntity`) to `WorkspaceArtifactListItem` DTOs returned by `GovernedArtifactService.ListWorkspaceArtifacts()`, preventing live database provider / `Socket` handles from leaking into serializable list outputs.
+  - **`@memberjunction/core-actions`**: Project `ListWorkspaceArtifactsAction` (`__ListWorkspaceArtifacts`) output items into plain JSON-safe DTOs before writing the `Artifacts` output parameter and serializing the action `Message`, preventing circular structure `JSON.stringify` crashes.
+  - **Metadata (`metadata/agents/.sage-agent.json`)**: Set `SearchScopeAccess: "All"` on `Sage` (matching `Chief of Staff`) so `Sage` can invoke `Scoped Search` while preserving per-user RLS/FLS, scope permissions, and active skill boundaries.
+
+- 619fbbd: Switch the default task-graph execution isolation level (`Limits.Isolation.DefaultIsolation`) from `'InProcess'` to `'Worker'` after verifying full behavioral parity across model-written task graphs (sequential pipelines, parallel fan-out/join, exclusive-group branching, error/retry semantics, waiting steps, user/security-envelope propagation, cancellation, and inline scripts). Preserves explicit `'InProcess'` opt-in (via `spec.isolation`, `TaskGraphSubmitContext.Isolation`, `mj.config.cjs` `limits.isolation.defaultIsolation`, and upgraded Flow agent rows with `AIAgent.Isolation = 'InProcess'`), enforces narrow-only stricter agent isolation on model-written graph submission, aligns `WorkerIsolationRunner` strict-mode and post-message worker teardown with `InProcessIsolationRunner`, and propagates per-graph limits overrides and step timeouts into isolation runners.
+
+### Patch Changes
+
+- 00cb061: Adversarial review hardening, documentation suite, and live integration coverage (`IT195`) for the BaseAgent refactor:
+  - Enforce monotonic narrow-only configuration resolution across all tiers (`AgentType` → parent/child `Category` → `BaseAgentID` chain), stricter-of-two JSON vs. legacy column semantics, prototype-pollution guards (`__proto__`/`constructor`/`prototype` rejected and stripped), full enum/range/seam validation, and bidirectional `Save()` sync (including explicit null/key-removal reset).
+  - Enforce multi-hop `BaseAgentID` ancestor ceilings (treating `null` on derived creates/edits as inherit while rejecting dirty null-clears of previously bounded limits), lock `CategoryID`/`TypeID` changes and `helperPlugins` edits/clears for non-admins, and expand code-only helper seams (`limits`, `actionPolicy`, `setup`, `steps`, `actions`, `subAgents`) across save-time and run-time checks.
+  - Wire `AgentLivenessWatchdog` across sub-agent delegation, long-running actions, realtime sessions, progress callbacks, and `HarnessAgentBase` / custom `executeAgentInternal` overrides; honor subclass `DefaultAgentTimeoutMS` overrides; disable streaming-heartbeat auto-promotion when `Liveness.Enabled === false`; and scope long-running `undici` `fetch` timeouts (`ConfigureLongRunningAIFetch`) to AI provider SDK calls (`OpenAILLM`, `AnthropicLLM`) without replacing the host's process-global dispatcher or crashing on `ProxyAgent`.
+  - Harden `AgentStuckDetector` to defer directives during native tool-calling turns, reset on changing poll results or intervening mutating calls/sub-agent delegations, age out injected directive fingerprints, exempt Flow agents, and incorporate action metadata (`Verb`, `DisallowWhenTainted`) alongside refined read-only token classification.
+  - Fail closed on custom `BaseAgentStepHandler` `AllowedInUnapprovedPlanMode` (`false` default, `row && handler` evaluation, `row || handler` budget), prevent disabling built-in step types, add Flow `Custom` step dispatch (rejecting built-in keys), preserve Plan Mode approval and caller-requested `planMode` across checkpointed resume (`ctx.AgentRun.LastRunID` / `AgentRun.PlanMode`), clamp `MaxIterationsPerRun` across the `BaseAgentID` ancestor chain at runtime, and wire `DefaultPromptEffortLevel`, `MaxExecutionsPerRun`, `MessageMode`/`MaxMessages`, `ScopeConfig`, `RecordingDefault`, `ConversationSummaryPromptID`, and `SkillActivationMode` through `SafeResolveEffectiveAgentProperties` / `ResolveEffectiveAgentProperties` (`payload.*`, `InlineStorageThresholdBytes`, `MinExecutionsPerRun`, `DefaultArtifactTypeID`, `ChatHandlingOption`, retention/archive keys, and `AgentRunner.ts`'s `ArtifactCreationMode` persist decision remain direct-column reads tracked for follow-up).
+  - **Behavioral & TypeScript notes:**
+    - `BaseAgent.Execute<C = unknown, R = unknown>` default type arguments changed from `<C = any, R = any>` to `<C = unknown, R = unknown>` for strict typing; callers reading `.payload` untyped should provide explicit type parameters or narrow `result.payload`.
+    - Default hard wall-clock ceiling moves from 2 h to 72 h when liveness supervision is active (paired with the 15-minute sliding inactivity timeout); subclass `DefaultAgentTimeoutMS` overrides continue to be honored, and setting `limits.Liveness.Enabled: false` restores fixed-wall-clock non-streaming behavior.
+    - Derived agents now enforce narrow-only semantics across `SearchScopeAccess` (chain minimum), `AllowMemoryWrite` (monotonic `AND`), and nearest non-default for `InjectNotes`/`DeclareActionsAsNativeTools`. Existing derived non-instantiable rows with `SearchScopeAccess = 'None'` are backfilled with `{"scope":{"searchScopeAccess":"None"}}` in `V202611271804` to preserve pre-PR restriction on upgrade.
+    - **Admin-only Category & Agent Type governance (`MJ: AI Agent Categories`, `MJ: AI Agent Types`):** Because these tables now carry org-wide narrow-only policies and `helperPlugins` (`DefaultConfiguration` / `DefaultAgentConfiguration`), `MJAIAgentCategoryEntityServer` and `MJAIAgentTypeEntityServer` restrict create, update, and delete to administrator roles (`Owner`, `System Administrator`, `Administrator`, `Admin`, `Administration`, `Agent Administrator`) and system contexts — `Developer` and `Integration` roles can no longer mutate agent categories or agent types directly. Stock `Agent Administrator` permissions in `metadata/entity-permissions/.agent-instance-permissions.json` now include `CanRead` on `MJ: AI Agent Permissions` and full CRUD (`CanRead`/`CanCreate`/`CanUpdate`/`CanDelete`) on `MJ: AI Agent Categories` and `MJ: AI Agent Types`.
+  - Deepen all per-helper unit test suites, narrow `@memberjunction/ai-agents` barrel exports to exclude `@internal` compat/sub-helper classes, add `IT195` live integration checks, upgrade `file-line-limit` to per-file ratchet caps, and publish the four canonical agent guides and README overhauls.
+
+- 8cf37fa: Add permanent `file-line-limit` check (`<= 1,000` lines, with per-file ratchet caps for grandfathered files) to `@memberjunction/standards`, adopt it on `packages/AI/Agents/src`, and land the Stage 1 behavior-pinning test suites (4-agent-type integration, prompt byte-for-byte snapshot, security & `#6852` instance/RLS verification, and deterministic performance baseline) alongside the locked architecture study (`plans/baseagent-refactor-study.md`).
+- 4984822: Extract Slice s1 (`BaseAgentMessagingHelper`, `AgentMessagingHelper`, `AgentStoppedRunContinuationHelper`), `AgentRunContext`, `AgentHelperResolver`, and the logic-free `BaseAgentDeprecatedDelegates` compatibility layer from `BaseAgent` with zero runtime behavior changes.
+- a122940: Extract sub-agent validation, consult rounds, single/parallel/related sub-agent execution, durable task-graph delegation, and handoff into pluggable `BaseAgentSubAgentHelper` (`SeamKey: 'subAgents'`, slice s10), replacing the last nested `UUIDsEqual` scans in `base-agent.ts` with O(1) `GroupByUUID` / `IndexByUUID` lookups.
+- f493540: Extract step-execution loop, step dispatch, next-step validation, run setup (Phases 1–3), checkpoint restoration, teardown, and run finalization into pluggable `BaseAgentStepExecutionHelper` (`SeamKey: 'steps'`) and `BaseAgentRunSetupHelper` (`SeamKey: 'setup'`), shrink `packages/AI/Agents/src/base-agent.ts` below 500 lines, and permanently remove `base-agent.ts` from `.mj-standards.json`'s `file-line-limit` allowlist (slice s11).
+- 1be3deb: Add sliding forward-progress liveness watchdog (`AgentLivenessWatchdog`), always-on internal liveness streaming sink, long-running `undici` HTTP dispatcher helpers (`CreateLongRunningFetchDispatcher`), and semantic `AgentStuckDetector` (canonical repeated tool-call breaker + 30-step read-only spiral wrap-up directive) backed by centralized `LimitsConfigResolver` `Liveness` and `StuckDetector` config sections (Slice s12 / A7b).
+- 87d85c0: Extract Slice s2 (`BaseAgentPayloadHelper`, `AgentPayloadHelper`) covering payload serialization, starting/final schema validation, turn payload change & held completion drafts, payload change feedback checks, and binary/media placeholder handling with zero runtime behavior changes.
+- b399524: Extract Slice s3 (`BaseAgentCompactionHelper`, `AgentCompactionHelper`, `AgentContextRecoveryHelper`) covering mid-loop pruning, cross-turn & post-run compaction, message compaction/expansion, context-overflow recovery strategies, smart trimming, and token estimation with zero runtime behavior changes.
+- d1db07c: Extract BaseAgentRealtimeHelper seam (Slice s4) from BaseAgent into pluggable helpers/realtime classes with zero runtime behavior changes.
+- bc966ce: Extract BaseAgentIterationHelper seam (Slice s5) from BaseAgent into pluggable helpers/iteration classes with zero runtime behavior changes.
+- 2ec5505: Extract BaseAgentSkillsHelper seam (Slice s6) from BaseAgent into pluggable helpers/skills classes with zero runtime behavior changes.
+- 42f4bda: Extract code-only BaseAgentLimitsHelper seam (Slice s7) from BaseAgent into helpers/limits classes with zero runtime behavior changes.
+- 66ef76e: Extract `BaseAgent` action execution, circuit breaker, client tools, and code-only `BaseAgentActionPolicyHelper` (taint, bound params, user action policies, audience, withholding, run scope) into `helpers/actions/` (Slice s8).
+- 758370f: Extract `BaseAgent` prompt preparation & execution, context memory / persona / RAG / scoped prompt parts, decision discovery, catalog narrowing, native tools & prefix caching, and inline turn tools / decisions / `finishIf` gates into `helpers/prompt/` (Slice s9).
+- 66c73a9: Harden AI agent memory scope isolation, BaseAIEngine AgentNotes cache preloading and in-place mutations, MemoryManagerAgent maintenance/scope/pending/concurrency/rating integrity, MJActionEntityServer code approval stamping and invalidation for Generated and Runtime actions, Find Candidate Actions approval filtering, and RuntimeActionExecutor memory/network sandbox limits.
+- 27fb947: Implement relational MJ: AI Agent Note Sources lineage (Consolidated From and Supersedes) with legacy DerivedFromNoteIDs fallback, Two-Lane Canon/Dynamic selection, and 5-tier `<memory_policy>` precedence in AgentContextInjector, with unit tests and IT200 deterministic integration checks.
+  - D54: before wave 5 only server code inside the promotion operation may set or clear `IsCanonical`: `MJAIAgentNoteEntityServer` refuses client writes to `IsCanonical` and the approval stamps, and clears the canonical stamps when a canonical note's material fields (`Note`, `Type`, agent/user/company, primary and secondary scopes) change. The note adapter treats an unflagged note as not a Canon member, whatever its status.
+  - `ResolverBase` always loads the stored row for `MJ: AI Agent Notes`, so client-supplied old values cannot hide those edits.
+  - The memory manager annotates, rather than revokes, adapter-approved canonical notes that a same-scope merge would otherwise retire.
+  - The Dynamic lane boosts recent `Provisional` notes only when they were created for the current user, or come from the current conversation when the caller passes `GetNotesParams.conversationId` (the agent run path passes the user only, so it fails closed to the user match).
+  - Automated memory maintenance never retires an adapter-approved canonical note. `RetireAgentNoteAsync` (`canonical-note-protection.ts`) is the only code in the package that sets a note to `Archived` or `Revoked`: it loads the row, checks the loaded row with the `MJ: AI Agent Notes` canon member adapter, and only then changes the status and saves; a load or check that throws refuses. Contradiction resolution, consolidation, expiry, decay, stale-reference pruning, hardening dedupe, merge revocation and the legacy cleanup agent all go through it, and a source-scan test fails if any other code assigns those statuses to a note. Contradiction resolution also refuses a decision naming any note outside the compared pair, and when the revoke target loads as an approved canonical note it flags the pair for a person instead. Candidate lists drop approved canonical notes before their row caps, so they cannot crowd out other expirations.
+
+- 4a27c7b: Harden Citizen Agent Builder runtime, OpenApp installation against edge/prerelease builds, and AI CLI audit and execution tooling:
+  - **OpenApp Engine & Installer**: Evaluate prerelease MJ versions (such as `6.3.0-edge.3`) cleanly against `mjVersionRange` and dependency ranges; resolve the newest MJ-compatible published tag instead of defaulting remote installs to git `HEAD` (while supporting explicit `--version HEAD`); configure `shamefully-hoist=true` in standalone pnpm workspaces so MJExplorer Vite resolves transitive OpenApp imports; and probe active API/Explorer HTTP endpoints during `mj doctor` instead of emitting false port-conflict warnings.
+  - **Citizen Builder Workspace & `mj agent init`**: Target distributed MJ releases without running full `mj codegen`; add anti-restart-loop failure hold with root-cause preservation to prevent exhausting GitHub anonymous API rate limits; auto-provision a read-only SQL login (`DB_READ_ONLY_USERNAME`/`DB_READ_ONLY_PASSWORD`) for Explorer Chat ad-hoc queries; supervise MJAPI and MJExplorer under `pm2-runtime` with Docker `/healthcheck` and `Cache-Control: no-cache` headers; bind-mount `CAPABILITIES.md` and emit schema/view/field metadata in `generate-capabilities.sh`; include root and child `.mj-sync.json` files in promotion packaging docs; and guard Docker auto-start and system memory checks in `mj agent init`.
+  - **AI CLI, Personas, MetadataSync & Templates**: Flush piped stdout and close the MJ provider cleanly before CLI exit to prevent large JSON output truncation; suppress progress output on stdout in `--format json` mode; include full cost rollups, token counts, actions, step statuses, and `PromptRun` traces in `mj ai audit` and `ExecutionLogger`; prevent unassigned text agents from inheriting voice-only model fallback personas (`Shimmer`); treat warnings-only `mj sync push` validation as non-failing in the progress spinner; and downgrade non-fatal template parameter warnings from `LogError` to `LogStatus`.
+
+- be86b49: Upgrade MJ Docs with shared document design presets, paginated layout, atomic agent batch/preflight tools, and lossless `.docx` Track Changes, Comments, and `:::mj-block` round-trip, and fix overflow-menu clipping across Docs, Sheets, and Slides:
+  - **Shared Document Design Presets & Paginated Sheet View (`@memberjunction/core-entities`, `@memberjunction/ng-artifacts`)**: Added five presets (`modern-clean`, `executive-memo`, `technical-spec`, `client-proposal`, `editorial`) shared across canvas, `.docx`, and PDF print via YAML frontmatter (`designPreset`, `pageSize`, `orientation`, `watermark`, `runningHeader`, `runningFooter`), hidden raw frontmatter prose on canvas/print, added `Cmd/Ctrl+K` design/layout/export commands, and added a 28px status footer with a clickable Words / Characters / Characters (no spaces) cycler persisted via `UserInfoEngine`.
+  - **Agent Document Tool Ergonomics (`@memberjunction/ai-agents`)**: Added `get_design_options`, `set_design_preset`, `export_preflight`, and atomic `batch` (transactional rollback, nested-batch guard, revision-hash & lock checks) to `DocumentToolLibrary`, registered `set_design_preset` and `batch` in `MUTATING_ARTIFACT_TOOL_NAMES`, and added a hostile-parameter fuzz test suite.
+  - **Pragmatic `.docx` Interop & Export Studio (`@memberjunction/ng-artifacts`)**: Added zip-bomb-bounded OOXML inspection (`docProps/custom.xml`, native Word Track Changes `<w:ins>`/`<w:del>`, Margin Comments `word/comments.xml`, fidelity counters), preset-styled Clean vs. Markup `.docx` & PDF export, lossless `:::mj-block` and preset rehydration on `.docx` re-import with an Import Fidelity Banner, and a native `<dialog closedby="any">` Export & Preflight Studio with wide-table quick-fix and strict preflight mode.
+  - **Docs, Sheets & Slides Overflow Menu Clipping Fix (`@memberjunction/ng-artifacts`)**: Rendered `.mj-docs-more-menu`, `.mj-sheets-more-menu`, and `.mj-slides-more-menu` outside their `overflow-x: auto` toolbars at `z-index: 200` so the `...` Tools & View menu always floats cleanly above content.
+
+- 005b4e6: AI Skill instructions can be a Nunjucks template. Instructions that start with `{# mj:template #}` are rendered when the skill activates, with `params.data`, the payload (`_CURRENT_PAYLOAD`), `agentName` / `agentDescription`, and the system placeholders that need only the acting user (`_CURRENT_DATE`, `_USER_NAME`, …). Unmarked instructions are used exactly as stored, and a render error falls back to the stored text (the template engine logs the error, and a warning names the skill). New protected hooks `resolveSkillInstructions` and `buildSkillTemplateData` on `BaseAgent`; `buildSkillActivationMessage` takes an optional map of resolved text per skill. `Get Skill Details` adds `InstructionsAreTemplate`. New `SystemPlaceholderManager.ResolveAvailablePlaceholders` returns the placeholders resolvable outside a prompt run. New integration check AS22 (ai-skills bundle) covers rendering through the real activation path and template engine.
+- Updated dependencies [574531f]
+- Updated dependencies [a7b17a7]
+- Updated dependencies [00cb061]
+- Updated dependencies [746f69d]
+- Updated dependencies [1be3deb]
+- Updated dependencies [f1c190c]
+- Updated dependencies [bed80a1]
+- Updated dependencies [e7a45da]
+- Updated dependencies [0dafd1c]
+- Updated dependencies [3a1d657]
+- Updated dependencies [66c73a9]
+- Updated dependencies [3d45d8d]
+- Updated dependencies [c1bcf3e]
+- Updated dependencies [27fb947]
+- Updated dependencies [082de8a]
+- Updated dependencies [c0a0ef2]
+- Updated dependencies [ee1eeae]
+- Updated dependencies [313d7a2]
+- Updated dependencies [8b16556]
+- Updated dependencies [4a27c7b]
+- Updated dependencies [0c36252]
+- Updated dependencies [290aa17]
+- Updated dependencies [a944b44]
+- Updated dependencies [77de7d0]
+- Updated dependencies [be86b49]
+- Updated dependencies [f386d68]
+- Updated dependencies [5f12dcd]
+- Updated dependencies [b628e28]
+- Updated dependencies [44fb6a6]
+- Updated dependencies [71817de]
+- Updated dependencies [45773bc]
+- Updated dependencies [497b754]
+- Updated dependencies [619fbbd]
+- Updated dependencies [005b4e6]
+- Updated dependencies [20ae080]
+- Updated dependencies [09041a8]
+  - @memberjunction/core-entities@6.3.0-edge.3
+  - @memberjunction/ai-core-plus@6.3.0-edge.3
+  - @memberjunction/ai-engine-base@6.3.0-edge.3
+  - @memberjunction/aiengine@6.3.0-edge.3
+  - @memberjunction/core@6.3.0-edge.3
+  - @memberjunction/global@6.3.0-edge.3
+  - @memberjunction/ai@6.3.0-edge.3
+  - @memberjunction/actions-base@6.3.0-edge.3
+  - @memberjunction/actions@6.3.0-edge.3
+  - @memberjunction/generic-database-provider@6.3.0-edge.3
+  - @memberjunction/ai-prompts@6.3.0-edge.3
+  - @memberjunction/search-engine@6.3.0-edge.3
+  - @memberjunction/templates@6.3.0-edge.3
+  - @memberjunction/ai-reranker@6.3.0-edge.3
+  - @memberjunction/ai-vector-dupe@6.3.0-edge.3
+  - @memberjunction/ai-vector-sync@6.3.0-edge.3
+  - @memberjunction/storage@6.3.0-edge.3
+  - @memberjunction/rubrics@6.3.0-edge.3
+  - @memberjunction/context-crush@6.3.0-edge.3
+
+## 6.3.0-edge.2
+
+### Minor Changes
+
+- c6b3913: Pre-freeze AI Agents improvements (Epics B, C, D, and post-`#6852` Epic E hardening):
+  - **Chief of Staff routing parity (Epic B):** Enabled `"enableHandoff": true` on Chief of Staff (`metadata/agents/.chief-of-staff-agent.json`), extracted Section 4 ("Agent Delegation") into a shared `{@include ../_includes/agent-delegation.md}` fragment parameterized by `{{ agentName }}` with zero hard-coded `"Sage"` references, included it in both Sage and Chief of Staff system prompts while keeping each agent's own sub-agents separate, and verified `BaseAgentID` prototype inheritance passes `enableHandoff` cleanly to derived instances.
+  - **Per-user default agent (Epic C):** Extended `DefaultAgentResolver` (`ResolveWithDetails` + `Resolve`) with per-user `UserInfoEngine` preference (`Conversations.DefaultAgentID`, with read-only fallback to legacy `chat.defaultAgentId`) and automatic primary-instance (`IsPrimaryInstance = 1`) resolution for instantiable org/app default templates, validating `Active` status and full `BaseAgentID` ancestor `CanRun` permissions with graceful fallback and one-time non-blocking user notice. Added a "Default for new chats" toggle in `ConversationAgentPickerComponent` and unified Chat / My Agents default-agent settings and conversation-manager cache invalidation.
+  - **Remove hard-coded `'Sage'` assumptions (Epic D):** Updated `MemoryManagerAgent`, `LiveKitRoomResourceComponent`, Conversations UI (`conversation-chat-area`, `message-input`, `agent-handoff-card`, `agent-handoff-map`, `agent-turn-routing`, `realtime-*`), and `metadata/prompts/templates/sage/check-intent.template.md` (`{{ conversationManagerName }}`) to use the resolved conversation manager / default agent with neutral `'Assistant'` fallback, keeping `DefaultAgentResolver.FALLBACK_AGENT_NAME = 'Sage'` strictly as the last-resort safety net.
+  - **Post-`#6852` Agent Instances hardening (Epic E `E1`–`E5`):** Enforced `mj.config.cjs` (`MjConfig`) at the root ceiling of `LimitsConfigResolver` / `ResolveAgentRunLimits` so user policies can only narrow org ceilings unless an authorized admin override applies (`E2`/`F1`); resolved `Required` templates to the user's `IsPrimaryInstance = 1` across `AgentWakeTriggerService.TriggerWakeOnAgentChannelMessage` and `UserRoutineDispatcherDriver` (`E1`); hid `"Set up My Chief of Staff"` / create CTAs in `MyAgentsSectionComponent` when the user lacks `CanCreate` on `MJ: AI Agents` (`E5`); and added unit tests covering `E1`–`E5` including derived-instance `ScopeCommonReach` / `SupportsAudience` enforcement and transitive ancestor `CanRun` validation.
+
+- 3c70bf7: Add AssemblyAI's current voice stack as a realtime model. `AssemblyAIVoiceRealtime` runs STT 3.7 Realtime Agent, an LLM Gateway model and TTS-1 as one voice agent inside MJAPI, and replaces the Voice Agent API that AssemblyAI retires on February 1, 2027 (`AssemblyAIRealtime`, unchanged here). Set `AI_VENDOR_API_KEY__AssemblyAIVoiceRealtime` to use it. MJAPI's realtime proxy can now connect a browser to an upstream that runs inside the process (`RealtimeProxyIssueParams.OpenInProcess`), so such a driver needs no host of its own and the prompt, tools and key stay on the server.
+- 2f41586: Default new AI agent user policies (`AIAgentUserPolicy`) to `Autonomous` coordination mode, `DraftOnly` email, `ProposeWithApproval` calendar changes requiring approval, and `Disabled` (Off) phone channel across database schema defaults, stored procedures, `AgentUserPolicyEngine`, `MJAIAgentUserPolicyEntityServer`, Chief of Staff actions, UI draft builders, and agent prompts, and verify the complete Epic 3 acceptance suite.
+- 916fe91: Add the extensible Chief of Staff skills platform, typed core actions, offered rhythms, suggestions, and Agent Channels (`V202611201630`):
+  - **Schema & CodeGen (`V202611201630`)**: Add `AISkillAction.Role` (`Tool` | `Briefing` | `Both`), `AIAgentSkill.AllowMetadataSyncUpdate`, `RowLevelSecurityFilter.PlatformVariants` (SQL Server + PostgreSQL dialect RLS), `MJ: AI Agent Rhythm Templates`, `MJ: AI Agent Suggestions`, `ConversationType` `AGENT_CHANNEL`, `MJ: Agent Channels` (IS-A `MJ: Conversations`), and `MJ: Agent Channel Participants`.
+  - **Policy & Briefing Engine**: Introduce `TypedActionPolicyGuard` in `@memberjunction/ai-core-plus` with sub-agent policy ceiling propagation across `BaseAgent` and `AgentUserPolicyEngine`, plus `AIEngine.GetBriefingActionsForAgent` / `GetSkillBriefingActionIDs` for dynamic cross-app briefing fan-out.
+  - **Core Typed Actions & Agent Channels**: Replace all raw SQL / generic CRUD actions on Chief of Staff with 13 scoped typed actions (including `Assemble My Briefing`, Offered Rhythms, Suggestions, Memory, and Agent Channel actions), add `AgentChannelConversationDriver` with loop-guard and hourly wake rate limits, and enforce recurring routine confirmation in `Schedule Next Agent Wake`.
+  - **Inbound Utility Mailbox Adapter**: Add `InboundUtilityMailboxIngestionService` and `EmailUtilityMailboxExtension` (`BaseServerExtension`) in `@memberjunction/messaging-adapters`.
+  - **Governance, Standards & UI**: Add `agent-skill-governance` repo standard, `ChiefOfStaffAgentChannelsComponent` and Governance `InstructionsOverride` size monitor in `@memberjunction/ng-dashboards`, and `IT157` (`COS9–COS12`) integration checks.
+
+- e6b15b9: Harden Chief of Staff security, governance, email ingestion, agent channels, wake policy enforcement, and briefing resilience:
+  - **Chief of Staff skill governance & SQL isolation (`@memberjunction/standards`, Chief of Staff metadata)**: Switched Chief of Staff `AcceptsSkills` from `All` to `Limited`, explicitly granted safe core skills (`Web Research`, `Data Visualization`, `Document Builder`) while excluding `Data Analysis & Queries`, and attached `Query Builder` as an explicit sub-agent bounded by the user's policy ceiling. Extended the `agent-skill-governance` repo standard to flag non-allow-listed agents setting `AcceptsSkills: 'All'` (or explicitly granting an SQL-bundling skill) when an active skill bundles `Run Ad-hoc Query`.
+  - **Server-verified approval & rhythm validation (`@memberjunction/core-actions`)**: Added `VerifyApprovedAgentRequest` and `VerifyActiveRhythmTemplate` helpers; hardened `ScheduleNextAgentWakeAction`, `EnableAgentRhythmAction`, and `SendInterAgentRequestAction` so agent-context execution rejects self-attested `ConfirmedByUser = true` and unverified/inactive/wrong-agent `RhythmTemplateID` values, requiring a server-verified `Approved` `MJ: AI Agent Requests` row (`ConfirmedApprovalRequestID`). Direct human/UI calls continue to work without requiring an approval request.
+  - **MS Graph & Gmail inbound mailbox ingestion + durable dedup (`@memberjunction/messaging-adapters`)**: Added `CommunicationProviderInboundMailboxFetcher` (supporting Microsoft Graph and Gmail via `CommunicationEngine`) and `InMemoryInboundMailboxFetcher`, auto-registered when `PollIntervalMs > 0`. Added native `POST <root>/inbound/msgraph` (including `validationToken` handshake) and `POST <root>/inbound/gmail` (Pub/Sub base64 payload) webhook normalizers and routes on `EmailUtilityMailboxExtension`. Added durable DB-backed deduplication in `InboundUtilityMailboxIngestionService` via `MJ: User Settings` under the System User so deduplication survives restarts and multi-instance concurrency.
+  - **Human replies in Agent Channels wake peer agents (`@memberjunction/core-entities-server`, `@memberjunction/ai-agents`, `@memberjunction/ng-dashboards`)**: Added a decoupled `GetGlobalObjectStore()` hook (`RegisterAgentChannelHumanPostWakeHandler`) invoked by `AgentChannelConversationDriver.HandleHumanMessagePosted` and registered by `AgentWakeTriggerService`, ensuring human replies reopen paused channels and wake peer participant agents. Updated `ChiefOfStaffAgentChannelsComponent` to show clear resumed/notified confirmation banners.
+  - **Active policy enforcement for workstream wakes (`@memberjunction/ai-agents`)**: Updated `AgentWakeTriggerService.TriggerWakeForWorkstream` to require an `Active` `MJ: AI Agent User Policies` row for `(AgentID, UserID)`, cleanly suppressing wakes (`POLICY_DENIED`) for users who have not onboarded.
+  - **Briefing timeout/truncation & rhythm staggering (`@memberjunction/core-actions`, Chief of Staff metadata)**: Added per-contributor timeout (`ContributorTimeoutMs`, default 10s) and serialized payload truncation (`MaxContributorChars`, default 32,768 chars) to `AssembleMyBriefingAction`, and staggered the `Daily Calendar Guard & Conflict Check` rhythm template to `15 7 * * 1-5`.
+
+- 2122c07: Add code-only `BaseRemotableOperation` contracts and server implementations (`Limits.GetDiagnostics`, `Limits.ResumePausedRun`, `Limits.PauseRun`), wire the `AdminLimitsResourceComponent` execution-limits governance dashboard into Explorer's Admin application navigation, add end-to-end 5,000-node workflow and 2,000-turn agent-channel plus synthetic runaway tests, and document the 5-tier limits configuration architecture and sweep inventory.
+- 0711e70: Add per-workflow and per-graph execution isolation levels (`InProcess`, `Worker`, `Process`, `Container`), dual-dialect `AIAgent.Isolation` schema migrations backfilling existing rows to `InProcess`, `Workflow.Draft` default of `Worker`, `LimitsConfigResolver` isolation defaults/ceilings, and Node `worker_threads` / `child_process` / container isolation execution runners with documented fault-boundary guarantees.
+- 17406fc: Epic 4a Slice 2: add `Growth Coach` (`RequestedOnly`) core skill, biweekly `High`-tier `growth-coaching` rhythm template, bounded multi-source retrieval with budget/period deduplication writing private `ParentID` coaching side conversations, and conditional `Team` section in Chief of Staff briefings for managers with direct reports.
+- 59afb5f: Human-task providers can now be the install's default, opt-in, for workflows and for agents.
+  - **The contract moved to `@memberjunction/ai-core-plus`** (`BaseHumanTaskProvider`, `ResolveHumanTaskProvider`) so agents can use it; `@memberjunction/task-graph` no longer exports it. `RaiseTask` and `WithdrawTask` now receive a `Subject`: `{ Kind: 'WorkflowStep', TaskID, ParentTaskID }` or `{ Kind: 'AgentRequest', AgentRequestID, AgentRunID }`. `WithdrawTask` also receives a `Reason` (`'expired'`, `'cancelled'`, `'completed-elsewhere'`).
+  - **Opt-in default.** A provider declares it may be the default with `@RegisterClassEx(BaseHumanTaskProvider, { key, metadata: { CanBeDefault: true } })`; an install chooses it with `humanTasks.defaultProvider` in `mj.config.cjs` (env `MJ_HUMAN_TASKS_DEFAULT_PROVIDER`). Both are needed: installing a provider never reroutes approvals by itself. A configured provider that is missing or ineligible is ignored with an error and asks stay in the inbox.
+  - **Workflows.** Human steps that name no provider go to the default, chosen at submit and written into the step, so running workflows are not rerouted when the setting changes. `'AgentRequest'` still means the built-in inbox.
+  - **Agents.** A Chat step's feedback request is also raised through the default provider; the `MJ: AI Agent Requests` row stays the source of truth and still resumes the agent. New columns `HumanTaskProvider` and `HumanTaskExternalReference` record where it went. Providers answer with `AnswerAgentRequestFromProvider` (`@memberjunction/ai-agents`), which accepts only the provider the request was raised through, only while it is open, and saves as the request's owner. An answer given in the inbox or the conversation withdraws the provider's copy. Plan approvals stay in the inbox.
+
+- a5dbc84: Add DefaultAgentConfigurationID on MJ: AI Agent Rhythm Templates and AgentConfigurationID on MJ: User Routines to assign default model tiers (Draft/Fast, Standard, High/High Power) per rhythm, seed routines from their template defaults, and pass resolved configuration overrides into agent wake runs.
+- 96bf010: Add full-screen Present Mode with dual-window `BroadcastChannel` Presenter/Audience sync, progressive reveal steps, blackout/whiteout/laser/numeric-jump shortcuts, 5 new visual slide layouts (`KpiStrip`, `Timeline`, `BentoGrid`, `Quadrant`, `MetricComparison`), 8 designer theme presets, 1-click deterministic `BeautifySlide` ("Polish") + agent tools (`apply_design_preset`, `beautify_slide`, `list_design_options` with schema validation), canonical live-session channel tab ordering on resume with natural co-agent continuity, Docs/Sheets polish parity (YAML frontmatter cover strip + reading time, Sheets Freeze Panes menu, formula autocomplete, `SPARKLINE(...)` SVG inline cell rendering), calm single-row 40px progressive-disclosure toolbars with shared `Cmd/Ctrl+K` command palette across Docs/Sheets/Slides and floating slide design pill, passive focused-surface switch notes & all-channel `GetState()` snapshots, read-only `ContextTool` / `ArtifactWorkspace` peek (`get_workspace_state`, `get_state`), upfront artifact tool parameter schema validation, auto-returned document outline/blocks on missing `blockId`, and pre-display + runtime Media URL health checks.
+- 49a5866: Workflows gain waiting steps, a pluggable Human-step provider, durable retries, and lose the 50-step cap (minor: migrations `V202611181900__v6.3.x__TaskGraph_Waiting_Steps` and `V202611182100__v6.3.x__TaskGraph_Durable_Retry`).
+  - **External steps run.** A step reached by the dispatcher waits until something completes it through the new `TaskGraph.CompleteWaitingStep` operation (or `TaskGraphWaitingSteps.CompleteWaitingStep` in-process), by task ID or by `correlationKey`. The signal's payload is merged into the workflow payload; a signal that arrives early is held and applied when the step is reached; `expiresInHours` fails the step when nothing arrives. New column `Task.CorrelationKey`.
+  - **Wait steps.** `{ until }` (timestamp or `payload.<path>`) or `{ durationSeconds }`, durable on `Task.DueAt` and judged on the database clock.
+  - **Human-step providers.** A Human step may name `provider`; any package can register `@RegisterClass(BaseHumanTaskProvider, '<key>')`, raise the ask in its own system, and complete the step through the same completion path. Omitted or `AgentRequest` keeps the built-in inbox. Unregistered providers are refused at submit.
+  - Drawn workflows (`AIAgentStep`) accept `External` and `Wait` steps, and Save-as-Workflow now keeps Human, External and Wait steps instead of dropping them. The flow editor's palette offers Person, External Signal and Wait steps with fields for their settings, and the task-graph canvas renders Wait steps.
+  - A waiting step records its output taint like any runner: a Wait passes on its input taint, a signal that carries a payload taints what follows (it is outside content), and a provider's completion never clears taint.
+  - The 50-node cap now applies only to model-authored graphs (`MAX_TASKS_PER_AGENT_GRAPH`); code-built and drawn graphs are bounded by a 10,000-node blast-radius ceiling.
+  - Record-change triggers follow the workflow's status: bindings are `Active` only while the workflow is, and a removed trigger's binding is disabled. Two triggers on one entity and scope with different filters are reported instead of one silently overwriting the other.
+  - **Retries are durable.** A step with `policy.retryCount` that fails goes back to `Pending` with `Task.AttemptCount` and `Task.NextAttemptAt` (database clock) instead of being retried by sleeping inside the claim, so a retry survives a restart and runs on any instance. Action steps retry only when their action is idempotent (unchanged), Prompt and Decision steps now retry, Agent steps never do. Viewers receive a `ClaimChanged` frame with `ClaimEvent: 'retry-scheduled'`. `TaskGraph.RetryTask` resets the count.
+
+- 6cd3f38: Unify result expiration, compaction, execution limits, and lazy `ArtifactToolManager` spillover across directly-attached (`AIAgentAction`) and skill-bundled (`AISkillAction`) actions via `Action.Config` (`IActionConfiguration`), preserve external-data trust wrapping across artifact spillover, workspace tools, pipelines, message compaction/recovery, and sub-agent boundaries, defer artifact spillover until compaction/expiry/recovery fires, cap Sage at 20 iterations per run with a 120k context compaction budget, and configure 1-turn result compaction defaults on `Run Ad-hoc Query` and `Run Stored Query` (#6395). Active per-agent `AIAgentAction` rows with `ResultExpirationTurns` configured continue to take precedence over `Action.Config` defaults (set `ResultExpirationMode = 'None'` with `ResultExpirationTurns = 0` to opt a specific agent out), and `ExecuteAgentParams.messageExpirationOverride` (including `expirationMode: 'None'`) overrides both.
+- 9fa004a: Enforce fail-closed Active coordination policy wake gating via batched Simple RunView lookups across all event-driven and scheduled wake paths, coalesce per-(UserID, ApplicationID) event wakes into single bounded wake keys within configurable coalescing windows, and add an AIDP server startup/deployment guard watermark preventing spurious startup or retroactive wakes while preserving recovery of pre-existing pending routines.
+
+### Patch Changes
+
+- 4d51997: Add personal and shared AI Agent instances via multi-level prototype inheritance (`AIAgent.BaseAgentID`, `MaxDepth = 5`), `InstantiationMode` (`None | Optional | Required`), `AdditionalInstructions`, exclusive `IsPrimaryInstance` sibling sync, 2x2 RBAC with SQL Row-Level Security (`UserAccessibleAIAgents`), ancestor policy/limit ceiling intersection, unified text + Realtime voice personas with audience-aware tone framing, `Manage My Agent Instance` action, `LocalJsonCommunicationProvider` for local JSON-backed Email & Calendar testing, Frecency + FK-style Smart `@Mention` autocomplete, per-user Default Chat Agent (`chat.defaultAgentId`), and the unified **My Agents** Explorer application (`Overview`, `Agents`, `Agent Channels`).
+- 061fa06: Forward `ExecuteAgentParams.cancellationToken` as `AbortSignal` when `BaseAgent.ExecuteSingleAction` invokes `ActionEngineServer.Instance.RunAction`, so cancelling or timing out an agent run immediately propagates abort into long-running actions.
+- 3c2a521: Replace name-resolved `[[Name]]` doc links with durable record-mention tokens (`ConversationUtility.CreateRecordLink`), `[[` autocomplete in the MJ Docs editor (searching readable artifacts as the current user), batched permission-aware link chip rendering (`ArtifactPermissionEngine.ResolvePermissionsBatch` + batched PK-only entity `RunViews`), and plain-label export.
+- dfc0449: Add strongly-typed 5-tier `LimitsConfigResolver` with approved backstop defaults (`DEFAULT_MJ_LIMITS_CONFIG` / `CODE_FALLBACK_LIMITS`) in `@memberjunction/core`, migrate `RunawayGuard`, `ResourceGuard`, and `Tuning` work bounds across AI/TaskGraph/Actions/Bridge/Server to resolve through `LimitsConfigResolver.Instance`, commit the categorized `docs/limits-sweep-inventory.csv` sweep inventory, and enforce the `limits-literals` CI/Standards guard.
+- 1b3ae5f: Add multi-scope `BudgetEnforcementGuard` (dollar USD and wall-clock time across `PerRun`, `PerRoutine`, and `PerUserPerDay`), 6-signal `DeterministicProgressDetector`, sub-200ms `FastConvergenceJudge` (`Ambiguous`-only), and non-destructive pause/checkpoint/notification/resume (`RunawayCheckpointManager` and `BaseAgent` integration).
+- 90174df: Implement Slice 2 queued graph execution (`Dispatch: 'Queue'`), recoverable terminal caller notifications across restarts, `Enqueue` step waiting-state coordination, and bounded 10,000-item `ForEach` + `Enqueue` WorkQueue fan-out with early-completion reconciliation, idempotent deduplication, and terminal failure propagation.
+- 7df9dfd: Propagate a terminating child sub-agent's `artifactDirective`, `payloadArtifactTypeID` (on `ParentID` child and folded 1-node task-graph delegations, excluding `AgentRelationships` related-agent merges and parallel fan-out), and run `Message` through `BaseAgent` and `AgentRunner.ProcessAgentArtifacts` so router agents do not overwrite a specialist child agent's artifact type, directive, or final response message when `terminateAfter: true`, parking on a workflow, or returning a `Chat` step.
+- f3e942f: Add balanced top-level JSON decision-envelope extraction fallback in `BaseAgentType.parseJSONResponse` (handling trailing text and multi-JSON output from CLI harnesses such as `HarnessAgentType`) and guard non-string/undefined `action.name` values in `BaseAgent.resolveActionEntityForAgent` and `validateActionsNextStep` so malformed action entries return a clean `Retry` validation message instead of throwing `TypeError`.
+- d635ec5: Memory-leak audit Round 23 fixes.
+  - `ArtifactCollaborationServer` omits full `BaseVersionText` document bodies from server watermarks whenever a room's working state matches its persisted base version (`Working === Base`), retaining `BaseVersionText` only while uncompacted working-state edits exist and dropping it immediately on compaction — eliminating duplicate multi-MB artifact strings across closed rooms without an arbitrary watermark count cap.
+  - `ConversationToolManager` loads conversation history fresh per agent run via `ConversationEngine.LoadWindowRowsFresh` (memoized on the per-run manager instance and cleared in `BaseAgent.endRun`), preventing server-side agent runs from populating `ConversationEngine`'s process-global UI detail cache.
+  - The fallback artifact suggestion store shared by the document, spreadsheet and slide-deck tool libraries deletes superseded ephemeral content-hash keys when standalone suggestions are accepted and expires idle keys after 2 hours without an arbitrary count cap.
+  - `BaseResourceComponent` replaces `destroy$` with an already-fired notifier on destroy, so a `takeUntil(this.destroy$)` attached after an `await` in a component that was destroyed meanwhile ends immediately instead of living for the session.
+  - `DataExplorerDashboardComponent`, `FormBuilderResourceComponent`, `QueryPartComponent`, `ArtifactTypePluginViewerComponent`, and `PdfArtifactViewerComponent` guard post-`await` timers, subscriptions, plugin instantiations, and PDF document/blob-URL resources when destroyed mid-load.
+  - The MCP server closes Streamable HTTP sessions once idle past `mcpServerSettings.sessionIdleTtlMs` (default 24 hours, swept every `sessionSweepIntervalMs`) without evicting active sessions under a hard count cap, sets `transport.onclose` before `connect()` so the SDK's own close handling runs, and releases sessions whose first request fails.
+  - `CloudDetachedSessionRegistry` clears detached sessions deterministically on terminal turn completion or non-detached `EndSession()` teardown and expires abandoned sessions after their 24-hour idle TTL without an arbitrary count cap.
+
+- 346795c: Tests only: widen tight wall-clock ceilings added since v6.3.0-edge.1 so the publish gate's single shared runner doesn't flake. Pathological-input checks get 2 s; the fast-judge early-return and microtask coalescing checks stay below the timings they prove (500 ms).
+- c63e493: Optimize search, agent, and prompt hot paths and harden multi-tenant RunView deduplication:
+  - Partition `ProviderBase` RunView in-flight deduplication and linger cache keys by `contextUser` per-request isolation state (`TenantContext`, `MagicLinkScope`, `APIKeyActingContext`, `APIKeyRowFilters`, `WidgetGuestContext`, `AnonymousVisitorID`, and `IsMagicLinkAnonymous` roles) via an overridable `ComputeRunViewDedupContextScope(contextUser)` hook, preserving case sensitivity for non-UUID tenant IDs and bypassing dedup when unknown nested `TenantContext` object shapes are present.
+  - Add bounded 30s user-scoped LRU metadata caches (`UserScopedCacheKey`, max 100 entries) for `MJ: Vector Indexes` and `MJ: Vector Databases` plus non-colocated `VectorDBBase` client pooling in `VectorSearchProvider` with entity-mutation invalidation.
+  - Add `SearchParams.SkipNameEnrichment` and skip tag hydration in `FullTextSearchProvider` when no tag filter is active.
+  - Combine lane `ExtraFilter` and reader RLS into a single-pass `RunView` in `SearchEngine` using a non-serializable Symbol verification stamp while preserving `VerifyOriginRecords`, FLS projection, and per-reader audience isolation.
+  - Resolve Agent and Skill principals from `AIEngine.Instance` before falling back to `GetEntityObject.Load` in `ScopedSearchAction`.
+  - Coalesce and background intermediate `ConversationDetail.Save()` progress writes in `AgentRunner.RunAgentInConversation`, pass explicit `inputArtifacts: []` from `BaseAgent` sub-agent delegation to skip redundant `hydrateConversationArtifacts` scans without affecting realtime delegation, and defer `'System Only'` internal payload-only artifact persistence off the reply critical path when no `artifactDirective` is present (leaving `artifactInfo` undefined so no client artifact notification fires for internal payload state).
+  - Inherit `modelSelectionPrompt.ModelSpecificResponseFormat` in `AIPromptRunner` when `effectiveResponseFormat` is active and the executing prompt leaves `ModelSpecificResponseFormat` unset.
+- b7ee801: Only the user who started an agent run, or the owner of its conversation, can stop it.
+  - **The rule is enforced where the stop is saved.** `MJAIAgentRunEntityExtended.Save` refuses any unmarked save of an existing run with `Status = 'Cancelled'` (regardless of `CancellationReason` or client-supplied dirty flags) from any user other than the run's persisted starter (`UserID`) or the owner of its conversation (walking `ParentRunID` for child sub-agent runs; owner is the conversation's `UserID`, an Owner-level grant, or an inherited Owner-level folder grant: the same rule as Share), returning `false` with `StopRefusedMessage` in `LatestResult`. Already-cancelled rows in the database remain updatable, and trusted server-side cancellations (`BaseAgent.createCancelledResult`) authorize a single save via the non-field capability marker `MarkServerCancellation()`. Server-side only: on a client provider the server's own copy of the save runs the check. New: `MarkServerCancellation`, `IsStopRequest`, static `StopPermitted` (the rule, shared with the UI), `StopRefusedMessage`, `StopCheckFailedMessage`; `UserOwnsConversation` in core-entities beside `UserMayWriteConversation`.
+  - **The controls offer only what the rule allows.** In a shared conversation the composer's stop control and the per-reply Stop pill cover the runs the viewer started; the owner stops every run. While only other users' runs are in flight the slot stays Send and the status line says whose work it is ("Sage is working for another user", "2 agents working for other users"). A run whose starter cannot be told is treated as the viewer's own. New on the chat area: `CanStopAnyRun`, `CanStopDetail`, `StoppableDetailIds`, `StoppableCount`, `OthersInFlightCount`; the message list takes `StoppableDetailIds` and stamps `StopAllowed` on each item.
+
+- 93dbc99: Implement Sub-Epic S3 runtime and configuration seams (zero SQL migrations): add structural `ScopeCommonReach` Audience mode for O(1) start without reader-list enumeration (`@memberjunction/ai-core-plus`, `@memberjunction/ai-agents`, `@memberjunction/actions-base`, `@memberjunction/actions`), enforce and document invite-only external `userHandling` safeguards (`@memberjunction/server`), carry originating scope attribution on `SearchResultItem` across RRF fusion and deduplication (`@memberjunction/search-engine`, `@memberjunction/ai-agents`), and add deterministic query unquoting/normalization in the Scoped Search action (`@memberjunction/core-actions`).
+- 193d979: Implement SupportsAudience typed action/workflow seams, fail-closed server-side budget and audience controls, whole-workflow USD cost and wall-clock duration caps across agent trees and task graphs, and zero silent row-cap truncation enforcement on decision-critical RunView reads.
+- be7f58e: Execute the Video Studio post-release hardening workstreams (`plans/video-studio-hardening.md`): add shared real-render test gates (`VIDEO_STUDIO_RENDER_TESTS_REQUIRED=1`) and CI workflow (`.github/workflows/video-studio-render.yml`, WS1); fix `PayloadManager` dotted/bracketed keys and empty-array upstream merges, update `JSONValidator.CleanValidationSyntax` and `AIPromptRunner` so colon-bearing keys like `16:9` and unrecognized `:rule` suffixes stay intact (#4827), and remove all `INTERIM` workarounds across Video Studio including unused `RestoreStrippedFormatKeys` (WS2); record Consult & Handoff ownership and independent review findings (WS3); unify stage-name normalization in `gates.ts` and decompose long orchestrator methods in `VideoStudioAgent` (WS4); add the orchestrator Loop vs code-led decision record (WS5); and record shipped scope in `plans/video-studio.md` §15 (WS6-2).
+- Updated dependencies [4d51997]
+- Updated dependencies [c6b3913]
+- Updated dependencies [f41ea95]
+- Updated dependencies [0360f3f]
+- Updated dependencies [3c70bf7]
+- Updated dependencies [2f41586]
+- Updated dependencies [03e803d]
+- Updated dependencies [30460b0]
+- Updated dependencies [4fe5106]
+- Updated dependencies [cd98580]
+- Updated dependencies [916fe91]
+- Updated dependencies [d7a630c]
+- Updated dependencies [d7a630c]
+- Updated dependencies [3c2a521]
+- Updated dependencies [dfc0449]
+- Updated dependencies [1b3ae5f]
+- Updated dependencies [2122c07]
+- Updated dependencies [0711e70]
+- Updated dependencies [90174df]
+- Updated dependencies [29f6a8b]
+- Updated dependencies [c799eea]
+- Updated dependencies [a1ed57b]
+- Updated dependencies [d6c032f]
+- Updated dependencies [7df9dfd]
+- Updated dependencies [4feb8ad]
+- Updated dependencies [d7a630c]
+- Updated dependencies [59afb5f]
+- Updated dependencies [9499d4b]
+- Updated dependencies [8369c1c]
+- Updated dependencies [d635ec5]
+- Updated dependencies [5f514f2]
+- Updated dependencies [18a02db]
+- Updated dependencies [3d5adab]
+- Updated dependencies [d74bfbb]
+- Updated dependencies [3651ef2]
+- Updated dependencies [9471265]
+- Updated dependencies [d529e66]
+- Updated dependencies [942e220]
+- Updated dependencies [62f6560]
+- Updated dependencies [346795c]
+- Updated dependencies [6d26f4f]
+- Updated dependencies [a5dbc84]
+- Updated dependencies [c63e493]
+- Updated dependencies [447f7fa]
+- Updated dependencies [96bf010]
+- Updated dependencies [b7ee801]
+- Updated dependencies [93dbc99]
+- Updated dependencies [193d979]
+- Updated dependencies [49a5866]
+- Updated dependencies [6cd3f38]
+- Updated dependencies [be7f58e]
+  - @memberjunction/ai-core-plus@6.3.0-edge.2
+  - @memberjunction/ai-engine-base@6.3.0-edge.2
+  - @memberjunction/aiengine@6.3.0-edge.2
+  - @memberjunction/core-entities@6.3.0-edge.2
+  - @memberjunction/core@6.3.0-edge.2
+  - @memberjunction/ai@6.3.0-edge.2
+  - @memberjunction/actions@6.3.0-edge.2
+  - @memberjunction/generic-database-provider@6.3.0-edge.2
+  - @memberjunction/ai-prompts@6.3.0-edge.2
+  - @memberjunction/global@6.3.0-edge.2
+  - @memberjunction/ai-vector-dupe@6.3.0-edge.2
+  - @memberjunction/ai-vector-sync@6.3.0-edge.2
+  - @memberjunction/search-engine@6.3.0-edge.2
+  - @memberjunction/actions-base@6.3.0-edge.2
+  - @memberjunction/ai-reranker@6.3.0-edge.2
+  - @memberjunction/rubrics@6.3.0-edge.2
+  - @memberjunction/templates@6.3.0-edge.2
+  - @memberjunction/storage@6.3.0-edge.2
+  - @memberjunction/context-crush@6.3.0-edge.2
+
+## 6.3.0-edge.1
+
+### Minor Changes
+
+- 13a71da: Actions, scheduling, notifications and work-queue fixes (minor because HubSpot and LearnWorlds actions gain a `CompanyIntegrationID` param in metadata).
+  - Business Central posts to the connection's `ExternalSystemID` only, reads its Credential through `CredentialEngine`, and takes `AuthorityHost` from the Credential within an Entra ID allow list. A connection that kept its company only on the Credential must now set `ExternalSystemID`. QuickBooks `GetGLEntries` filters by `DocumentNumber`.
+  - Dropbox `ListObjects` returns every page and `SearchFiles` pages with a real cursor (`FileSearchOptions.pageToken`); Apollo retries a 429 with `Retry-After` up to 120 s.
+  - MS Graph `ForwardMessage` reads the mailbox from `ContextData.Email`; received messages carry `Direction` and `BCCRecipients`.
+  - Notification email/SMS go through `NOTIFICATION_EMAIL_PROVIDER` / `NOTIFICATION_SMS_PROVIDER` or `notifications.emailProvider` / `smsProvider` in `mj.config.cjs`; malformed `SecondaryScopes` rows are skipped and refused at save; uncached recipients get their roles read.
+  - Engine-made action outcomes record `INPUT_VALIDATION_FAILED`, `PREVENTED_BY_FILTER`, `TIMEOUT` or `ABORTED`; Twitter delete checks ownership; Twitter and Instagram schedule actions return `NOT_SUPPORTED`; CRM, FormBuilders and LMS resolve their connection through `ResolveCompanyIntegration`.
+  - The scheduler reloads jobs written without a cache event; scheduled actions receive `Context.ScheduledJobRunID` and `Context.Heartbeat`; Feature Pipelines refuse lookup settings on a non-FK target. The Record Set Processing guide now uses the PascalCase option names (`Source`, `Processor`, `ContextUser`, `BatchSize`, `MaxConcurrency`, `TriggeredBy`, `DryRun`, `Scope`).
+  - `mj queue work` mints a provider per delivery above `--concurrency 1` and sweeps/reconciles when long-running; new `mj queue sweep`; SQS dead-letter copies carry `mj_source_message_id`.
+  - Workflow breakpoints can be remembered per user and workflow: steps carry a stable `Configuration.stepId`, `taskGraphDebug.breakpointStepIDs` seeds them on a Debug run, and the debugger's step menu offers Remember / Stop Remembering where the host stores them (the AI test harness does).
+
+- 1be3915: The note that tells a model its refused completion's payload change was not applied is now right in two cases it got wrong. It is decided from the step the model sent, read before validation, so a subclass that turns a Chat step into a Success in place (to validate a reply as a completion) no longer has an already-applied change reported as discarded, which made the model send it again and duplicated array elements. On the envelope path the note now quotes the discarded change as JSON, since the envelope response is not kept in the history and the model could not otherwise see what it is asked to resend. The native note is unchanged: the `complete_task` call is in the history.
+- 2b07be4: A refused completion's payload change is now held instead of discarded. Since 6.2, a completion refused by Success validation (minimum executions, `FinalPayloadValidation`, a self-check) had its `payloadChangeRequest` thrown away and the model was asked to send it again. Models answer a refusal with the correction, not the whole change, so the next completion was validated against a payload that had lost the rest of it and was refused again for fields it had already sent. Now the change is held: the next prompt sees the payload with it applied, the next completion is applied on top of it, and both are committed when a completion is accepted. Held changes are dropped if the run ends without an accepted completion, so the final payload still never contains an unaccepted change. A resent change identical to a held one (key order aside) is not applied twice. The refusal tells the model the change is held and to send only corrections. The step's `OutputData` records `payloadChangeHeld` (previously `payloadChangeDiscarded`). Integration check NTL14 is updated for this.
+- 019fd49: Payload change requests can now address nested values by path, and `allowedPaths` (`PayloadSelfWritePaths`) can now permit writes inside array elements.
+  - **Path keys.** A bucket key such as `"meta.title"`, `"dependencies[2].code"` or `"dependencies.2.code"` used to be written as a literal top-level key named after the whole path, with no error, leaving the target unchanged. `ApplyAgentChangeRequest` now resolves these keys against the payload.
+    - In `updateElements`, `newElements` and `removeElements`, a path key changes only the value it names. A `newElements` path that already holds a value is treated as an update, with a warning.
+    - In `replaceElements`, a path key replaces exactly the value it names, not the whole top-level property. Missing parent objects are created.
+    - A path that can't be written (an index out of range, or a step through a string) is refused as a blocked operation with a warning.
+    - A key the payload already holds as a literal property name keeps its literal meaning.
+    - This also makes the dot-paths that `TransformChangeRequestPaths` produces apply to the right place.
+  - **Permissions inside arrays.** An element merge used to check `allowedPaths` against the bare field name (`code`), and an update into an existing object or array first required `update` permission on the container itself. Together these meant no pattern could permit writing one field of an array element.
+    - Permissions are now checked against the full path (`dependencies.2.code`), on each value actually written.
+    - `allowedPaths: ["dependencies.*.code"]` lets a change write each element's code and nothing else.
+    - Deleting or replacing an element still accepts `update` permission on the array, as before.
+    - A delete that is refused keeps the element unchanged.
+    - A `"__DELETE__"` value in `updateElements` is now checked too: it needs `delete` or `update` on the key, or `update` on the object holding it.
+  - **Pattern fixes.** `[*]` / `[n]` in a pattern (`dependencies[*].code`) now match as documented; they never matched before. A `**` pattern (`dependencies.**`) now spans nested segments; its `.*` was rewritten by the single-`*` rule. No shipped agent metadata uses either form.
+  - Appends through `newElements` are still not checked against `allowedPaths`, as before.
+
+- 8e41e43: Template data an agent subclass adds to the prompt params after calling `super.preparePromptParams()` reaches the prompt again. Since the trailing runtime-state layout (6.2), `preparePromptParams` built the trailing `<mj-runtime-state>` message itself, and when the specialization was relocated it pre-rendered the child prompt there and cached the render for the prompt runner. Data a subclass added afterwards was never rendered, with no error. The trailing message is now built after the hook returns, from the final params, so the rendered text is the same when nothing changed and the cache layout is unaffected. A subclass's own changes to the outgoing messages are kept, with the trailing message still last.
+- 1618217: Agent-local tools (`BaseAgent.GetAgentTools`) now have a run-scoped circuit breaker, like Actions. Before, the action breaker covered only the action dispatch path, so a driver tool that kept failing (an `edit_file` whose old text never matches) ran again on every turn until the run hit its iteration limit.
+
+  The tool breaker uses the same rules and thresholds as the action breaker:
+  - **Identical arguments.** A call whose arguments already failed `IDENTICAL_FAILURE_THRESHOLD` (2) times is refused without running.
+  - **Attempt budget.** After `ACTION_FAILURE_BUDGET` (5) consecutive failures with any arguments, the tool is refused for the rest of the run.
+
+  How it works:
+  - A failure is an error result, a thrown error, or a payload change that was refused.
+  - A success clears the tool's record.
+  - Arguments are compared after `normalizeActionParams`.
+  - A refused call is still logged as a failed `Tool` step, and the model gets an error result saying why.
+
+  Opting out:
+  - An agent type with `UsesActionCircuitBreaker === false` is exempt.
+  - A single tool can opt out with the new `AgentToolDefinition.UsesCircuitBreaker: false`, for a tool whose error result is an expected answer the model should be free to ask again.
+
+- 2006748: Groq: recover a tool call from a `tool_use_failed` rejection instead of falling back to the envelope (#5847).
+  - Groq checks tool arguments against the declared schema and refuses a call whose types do not match (a boolean sent as the string "true"), although MJ's argument coercion would accept it. The Groq driver now reads the call out of the rejection's `failed_generation` (the Qwen `<function=…><parameter=…>` form and the JSON `{name, arguments}` form) and returns it as an ordinary tool-call result, when every call names a tool the request declared. Otherwise it rethrows as before.
+  - New optional `ChatResult.ToolCallsRecovered` flag marks such results.
+  - New `ToolCallingMode` value `'NativeRecovered'` on `MJ: AI Prompt Runs` and `MJ: AI Agent Run Steps` (migration + CodeGen). The prompt runner records it for a recovered hybrid `Native` turn; a `NativeImplicit` turn keeps its mode. Agent steps count tool calls on `NativeRecovered` turns.
+
+- 44b885a: Harden governed artifacts, live collaboration, public guest sharing, and agent artifact tools (`NW-1` through `NW-6` plus adversarial security & correctness fixes):
+  - **Server & Database Read/Write Security**: Register `PostRunView`-protected artifact, collection, and anchored conversation entities at module load (`MJCoreEntitiesServer`, `MJServer`) and in `agent-data-policy-guard`; fail closed on non-system SQL `Aggregates` and smart-cache/differential/fast-path bypasses in `MJCore` (`ProviderBase`) & `GenericDatabaseProvider`; harden `MJCollectionEntityServer` reparenting (`CanDelete` + `oldParentId`/`newParentId` `CanEdit`), collection ancestry cascading, grantee self-delete ("Leave shared item"), owner-scoped `ListArtifactGuestShareLinks` query (with `artifact:read` API key scope enforcement), and `RealtimeClientSessionResolver` `AuthorizeSessionAccess` magic-link IDOR enforcement.
+  - **Public Guest Sharing & Viewer Sandboxing (`NW-1`)**: Add `MJArtifactGuestShareLink` migration (`V202611161958`) binding Frozen `ArtifactVersion` records to native anonymous `resource-share` `MagicLinkInvite` records (`MagicLinkService`, `POST /magic-link/redeem`, RS256 JWKS `#token=` + `ResolveGuestArtifactSnapshot`, with dormant `PublicLink` marked `@deprecated` via metadata), fail-closed HMAC frozen snapshot verification (`SnapshotVerified === true` required for `.pptx` export), `ComponentArtifactViewerPlugin` server + client fail-closed gates in `GuestSnapshotMode`, dual-field `EmbeddedArtifacts` inspection/scrubbing, nonce-scoped `PrintHtmlInSandboxedIframe` (`allow-modals allow-scripts` without `allow-same-origin`), raster image/whiteboard sandboxed print, URL scheme validation in `LibraryRemoteDrivePane`, and `[GuestSnapshotMode]` offline viewer isolation across Docs, Slides, and Sheets.
+  - **Agent Artifact Tools (`create_artifact` `InitialOperations` & `NW-3`–`NW-6`)**: Forward and atomically execute `initialOperations` / `InitialOperations` in `ArtifactToolManager.handleCreateArtifactTool` (both persisted and in-memory modes); enforce `ValidateEmbeddedArtifactAccess` when accepting document suggestions; wire production `RegisterServerArtifactFileBytesLoader` / `RegisterClientArtifactFileBytesLoader` and preserve `File`-mode `.xlsx` configuration metadata across suggestion/comment edits; enforce most-restrictive `ProtectedRanges` evaluation; and fix `NW-3` suggestion anchors/tabs and `NW-6` viewer initialization races (`ViewMode`, `NavigationAnchor`, Whiteboard selection/navigation).
+  - **CI, Standards, Documentation & Test Coverage**: Resolve all `check:guards`, `check:standards`, `check:dynamic-replace`, `check:codegen-tail`, `check:esm`, and `mj sync validate` checks; sync Docs/Slides/Sheets tool counts (`26 / 29 / 47`); and expand unit, HappyDOM, and live integration (`IT170`, `IT171`) coverage.
+
+- acd082e: Add collaborative MJ Documents, MJ Presentations (16:9 structured Slide Decks), MJ Spreadsheets (formulas, `=MJ.QUERY()` live governed tables, range charts, and round-trip `.xlsx` / `.csv` import & export), inline OLE Whiteboard editing, the Excel Office Add-in (`@memberjunction/excel-addin` + `@memberjunction/excel-addin-server`), and the unified **Library** application (`LibraryResource` + `<mj-library-workspace>`):
+  - **Real-time Collaboration & Governance (`@memberjunction/core-entities`, `@memberjunction/server`, `@memberjunction/ai-agents`)**: Yjs CRDT collaboration rooms over WebSocket (`ArtifactCollaborationServer`), viewer-scoped permission delegation (`ArtifactPermissionEngine` across ownership, host-entity delegates, direct grants, and cascaded collection grants), governed document blocks (`EntityView`, `SavedQuery`, `DashboardPart`, `Artifact`, `InteractiveComponent`), `SlideDeckEngine`, and `SpreadsheetEngine`.
+  - **Collaborative Artifact Viewers (`@memberjunction/ng-artifacts`, `@memberjunction/ng-conversations`)**: Rich Markdown document editor with Suggesting mode and word-level tracked changes, `.docx` / `.pptx` / `.xlsx` import and export services, interactive 16:9 Slide Deck studio and presenter view, collaborative Spreadsheet studio, and explicit Save/Commit inline Whiteboard canvas editing.
+  - **Dedicated `Library` Application & Explorer Routing (`@memberjunction/ng-conversations`, `@memberjunction/ng-base-application`, `@memberjunction/ng-shared`, `@memberjunction/ng-explorer-core`)**: Ships a dedicated header-pinned `Library` application (`DefaultForNewUser: true`) alongside an untouched `File Browser`, preserves `Collections` and user-scoped `Agent Activity` (with an authorized `All Users` scope toggle and `Tasks` -> `Agent Activity` nav migration via `MOVED_NAV_ITEMS`) in `Chat`, removes arbitrary row caps on shared items, queries exact per-artifact latest versions, bounds remote Connected Drive text previews to 100 KB, and adds version-aware + overwrite-safe Connected Drive exports.
+
+  **Upgrade & Environment Notes:**
+  - **Required Server HMAC Secrets**: Configure dedicated `>= 32`-character secrets on `MJAPI` for collaboration WebSocket tickets (`MJ_ARTIFACT_COLLAB_HMAC_SECRET`, e.g. `openssl rand -hex 32`) and frozen live-block snapshots (`MJ_FROZEN_BLOCK_HMAC_SECRET`, e.g. `openssl rand -hex 32`). Both endpoints fail closed if their secret is unset or shorter than 32 characters; `MJServer` logs a startup warning when either secret is missing, and collaborative viewers display a live-sync unavailable notice while remaining safely read-only.
+  - **Reverse-Proxy WebSocket URLs & Multi-Node Routing (`MJAPI_PUBLIC_URL`)**: `DocumentCollaborationService` derives the Yjs WebSocket endpoint directly from the browser's configured GraphQL URL unless `MJAPI_PUBLIC_URL` (`publicUrl`) is explicitly set on `MJAPI`, preventing `ws://localhost:4000` fallbacks behind reverse proxies. Multi-node `MJAPI` clusters should configure sticky WebSocket routing unless a distributed `ITicketReplayStore` is registered via `SetTicketReplayStore`.
+  - **Existing Users & `Library` App Visibility**: New users receive the `Library` application automatically via `DefaultForNewUser: true`. Existing users who already customized their `MJ: User Applications` rows retain their existing app selections; they can enable `Library` in the Explorer App Switcher / Settings, or administrators can provision `UserApplication` rows (`ApplicationID = 'DB6B9D62-CB8E-417D-8A04-4CBC5F65CD9A'`) for pre-existing active users as a one-time post-upgrade step.
+  - **Deployment / Rolling-Upgrade Note (`@memberjunction/server` + `@memberjunction/ng-artifacts`)**: `MJAPI` (`@memberjunction/server`) and `MJExplorer` (`@memberjunction/ng-artifacts`) require an **all-at-once coordinated deployment** rather than a mixed-version rolling upgrade. The collaboration protocol introduces incremental CRDT delta payloads on `version-saved` (`prevStateVectorB64` / `savedSnapshotB64`), the JSON `PayloadBase64` WebSocket relay envelope, and the `CollaborationTicketResult.ErrorCode` GraphQL field, which must be deployed together across server and web client bundles.
+
+  Application metadata (`metadata/applications`), authorization metadata (`metadata/authorizations`, `metadata/authorization-roles`), entity metadata (`metadata/entities`), and artifact type metadata (`metadata/artifact-types`) change, so the release requires a consolidated metadata sync migration.
+
+- bc39181: Decision adoption: closed-set calls move onto decision models, each behind one switch.
+  - **`RunDecisionUse` (ai-prompts)** answers a closed-set call in one of three modes: `Prompt` (the existing path), `Shadow` (the existing path answers; the decision runs beside it and its run records the agreement) or `Decision` (the decision answers; the existing path runs when it fails, cannot be asked, or is unsure). A use defaults to `Decision` only when it needs no threshold or ships a calibration; otherwise `Shadow`, whose runs are the data for its calibration fit.
+  - **Conversation routing is on by default.** The routing fits are shifted to a chat's 90%-continue mix, so routing leaves the last agent only when it is at least 70% likely the person moved on. `EnableDecisionRouting` defaults to `true`; `ConversationAgentService.CheckAgentContinuityIntent` is deprecated.
+  - **Rubrics** ask numeric criteria, add a `DecisionThenLLM` evaluator (alias `hybrid`) that sends the LLM only what the decision cannot settle, and calibrate per criterion. `LLM` stays the default.
+  - **Agents:** the Memory Manager's note gate is on by default; memory dedupe, contradiction detection and the realtime turn moderator run in `Shadow`; Sage turns on decision discovery.
+  - **Server:** the restricted-field classifier (`Shadow`) and `ClassifyFeedback` (`Decision`) use decisions; `decisions.restrictedFieldClassifier` and `decisions.tagMatch` configure them. Search scopes get an opt-in `DecisionReRanker`.
+  - **Tags:** a keyword just under the match threshold asks a `tag-match` decision (`Shadow`); `Decision` mode applies the tag at a calibrated 0.8.
+  - **CodeGen:** Smart Field Identification gets an opt-in decision mode (`advancedGeneration.smartFieldDecisionMode`, default `Prompt`).
+
+- 09cdf29: Decision foundation:
+  - **Calibration is model metadata.** Platt fits move from four hard-coded tables (conversation routing, agent discovery, the memory note gate, duplicate detection) to `ModelConfiguration.Decision.Calibrations` on the `Jev` and `LLM Decision` AI models, keyed by use, question and exact resolved model, with identical values. `AIEngineBase` gains `GetDecisionCalibrations`, `FindDecisionCalibration({ Use, Question }, answeredBy)` and `CalibrateDecisionProbability(...)`, wrapped by the same names on `AIEngine`; they replace the table form. Breaking for direct callers: `InterpretRoutingAnswers` and `CalibratedContinuesProbability` take the resolved fit (`RoutingAnsweredBy(result)` names the model to look it up for); `CalibrateDiscoveryAnswers`, `DecisionDiscoveryFromResult` and `JudgeMemoryNotes` read the engine themselves; `ROUTING_CONTINUES_CALIBRATION`, `DECISION_DISCOVERY_CALIBRATION`, `MEMORY_NOTE_DECISION_CALIBRATION` and `DUPLICATE_DECISION_CALIBRATION` are replaced by key constants.
+  - **`AIDecisionRunner` fits requests to the model.** A request over `MaxQuestionsPerCall` is split into several calls and merged instead of failing over; `MaxStateTokens` is now enforced (estimated); every decision call has a default 60 s timeout (`DEFAULT_DECISION_TIMEOUT_MS`).
+  - **Multimodal decisions.** `DecisionParams.Media` / `AIDecisionParams.Media` carry images, audio, video and PDFs; drivers declare `SupportedMediaTypes`, and the runner skips with failover the models that cannot read a request's media. `GeminiDecision` reads all four.
+  - **`LLMDecision` reports the chat model that answered** after a failover inside its chat prompt, so the right calibration is applied.
+  - **Shadow decisions.** `StartShadowDecision` runs a decision beside an existing path without changing its outcome and records the agreement on the decision's run (`RunName = 'Shadow: <use>'`, comparison JSON in `Comments`).
+  - **Fitting is one rig run.** `FitDecisionCalibrations` (testing-engine) fits Platt calibrations for any use, question and model from labelled points or labelled decision prompt runs, out of fold, with an optional prior shift to production's mix, and the `fit-decision-calibration` rig prints ready-to-paste `Calibrations` entries and a report.
+  - **Typed decisions in the browser and in interactive components.** `RunDecision` takes up to 1,000 questions (was 32; the character caps still bound a request), and interactive components get `utilities.ai.Decide` (optional on `SimpleAITools`), allowed by the component linter and documented in the component spec guide.
+
+- 1864853: A Loop agent's relocated specialization now renders with the same native tool-calling flags as the system prompt. The agent pre-renders a relocated child prompt into the trailing runtime-state message before a model is selected, so it rendered without `_NATIVE_TOOL_CALLING` / `_NATIVE_CONTROL_FLOW`, which the prompt runner sets from the selected model's tool-calling decision: a child prompt worded for the native or envelope path got the envelope wording while the system prompt got the native one. `AIPromptParams` gains an optional `OnTemplateDataFinalized` callback that the runner calls once the flags are set and before the prompt renders; the agent uses it to render the trailing message again and swaps it in when the text changed (keeping the first build if the re-render fails). A failover attempt whose decision differs still re-renders only the system prompt.
+- cdcbfd1: Unify governed artifact tools and real-time collaborative workspaces across agents and Explorer viewers:
+  - Add governed artifact CoreActions and realtime channel / client-tool integrations (`ArtifactWorkspaceChannel`, live Explorer workspace actions, and realtime delegation routing) alongside updated Sage, Query Builder, and Loop agent prompts.
+  - Add multi-agent live collaboration presence indicators and cursor/region overlays across Markdown, Slide Deck, Whiteboard, and Spreadsheet viewers plus server Yjs relay awareness (`ArtifactCollaborationServer`).
+  - Resolve session-scoped alpha short IDs (e.g. `"D"`) to canonical `MJ: Artifacts` UUIDs in `ResolveEmbeddedArtifactId` and across `ArtifactToolManager`, `DocumentToolLibrary`, `SlideDeckToolLibrary`, and `SpreadsheetToolLibrary`, with frontend UUID guards before SQL `RunView` lookups.
+  - Add on-sheet floating charts (`Placement: 'sheet' | 'dock'`), drag/resize handles, comma-separated non-contiguous chart ranges and row/column orientation controls, a full Chart & Range Properties editor modal, and persisted horizontal chart-pane splitter height (`WorkbookSpec.PreferredObjectsPaneHeightPx`) synced across Yjs CRDT, XLSX metadata, and server room checkpoints.
+  - Add shared `<mj-context-menu>` overlay component and Docs/Slides/Sheets context-menu helpers with full keyboard navigation, viewport clamping, and mobile long-press support.
+  - Fix Explorer conversation chat change-detection (`NG0100`), suppress redundant `"Open Document"` action chips when an artifact is already opened inline, and prevent duplicate prompt emissions.
+
+### Patch Changes
+
+- ae69eec: Fix a race that could lose an agent's feedback request. Since agent run steps began saving without blocking the run, a root agent's Chat or Plan step could raise its `MJ: AI Agent Requests` row before the step's own INSERT had landed. The request has a foreign key to the step (`FK_AIAgentRequest_OriginatingStep`), so its save failed; the failure was logged and swallowed, and the run paused `AwaitingFeedback` with no request to answer or resume from. `createFeedbackRequest` now waits for the step's queued saves to settle first, through a new `AgentRunStepSaveQueue.Settled(step)`.
+- a1d83dc: Flow agent in-run gaps: an in-run Flow that reaches a Human step stops with a message naming the step instead of "Unknown step type"; a refused in-run `startAtStep` ends the run with its own message instead of ten "No current step" retries; a dispatched run refuses `skipSteps` as it refuses `startAtStep`; no routing Decision step is recorded for a run refused before its first step; an in-run Flow can reach a sub-agent named on its own step without a ParentID or relationship row; and an Agent task that runs with no submitting run is now logged.
+- 367a259: Agent run guards: a run whose model re-issues the same failing step (a Failed step, or an action call the circuit breaker blocks) ends `Failed` after 3 repeats instead of running to the iteration limit (#4832); every place that starts an agent resolves its class through the new `CreateAgentInstance`, which uses only the agent's own `DriverClass`, runs the plain `BaseAgent` when there is none, and throws for an unregistered key (#4112); and a run the watchdog force-fails while it is still running in this process is now aborted and finalized `Failed` with the watchdog's message, instead of continuing to work behind a Failed row (#4883).
+- 49731ee: Actions run outside an agent run now carry that run's scope (#5624): realtime direct tools and delegated target-agent runs get the session's server-built scope (an unscoped run's when it has none), and Test Runtime Action passes its caller's `RunScope` and `Audience` to the action under test. A nested Scoped Search then refuses a tenant or skill the run does not carry.
+- 236ecf3: Agent payload artifact versions carry their artifact type's concrete ContentType as MimeType (null for wildcard types), so preview plugins can match on content type (#4597). The Recent/All note path injects Provisional notes again, matching the semantic path, and the dead SQL note-scoping builders are removed (#1934). Feature value cache entries clamp KeyDisplay to the column's length so long keys are cached instead of failing to save (#4917).
+- 4ba5642: Follow-up to the live artifact collaboration work: an agent edit that fails to commit no longer takes collaborators' work with it, and the rollback no longer needs a permission bypass.
+
+  Collaboration server (rollback):
+  - Rolling back a deferred agent edit now undoes only the agent's change. Before, it reset the room to the last saved version, which dropped unsaved edits typed before the agent call and edits made while the agent's version was being saved.
+  - On slides and spreadsheets, a slide, sheet, cell or deck field goes back to its earlier value only if it still holds the agent's value. Anything a person has since edited is kept.
+  - After a rollback the room is marked dirty when its content differs from the restored base version, so the remaining edits still get saved.
+
+  Collaboration server (reconcile):
+  - When a saved version is reconciled into a live slide deck or workbook, a slide, sheet, cell or field that the saved version left unchanged is no longer overwritten. A person's concurrent edit to it survives.
+  - If the saved version kept the original slide or sheet order, a concurrent reorder is kept as well.
+  - `ArtifactLiveMutationHookResult.rollback` is now typed with the `rolledBackVersionId` argument it already received.
+  - A failure to check for room peers is logged instead of ignored.
+
+  Agent tool manager (version rollback):
+  - The rollback loads and deletes (or reverts) the agent's version row as the system user, so a user who may edit but not delete versions no longer leaves a stray version behind.
+  - This replaces the trusted-rollback marker on `ArtifactPermissionDelegate` and `MJArtifactVersionEntityServer`, which is removed.
+  - A reused agent-run version is now always reverted, even when a newer version exists.
+
+- c67470e: Add Living Report manual refresh and recurring schedule management endpoints (`RefreshLivingArtifact`, `GetArtifactLivingReportSchedule`, `UpsertArtifactLivingReportSchedule`, `DeleteArtifactLivingReportSchedule`) with strict owner-context execution (`BaseScheduledJob.resolveScheduleOwnerUser` in `ActionScheduledJobDriver`), cron DoS and IANA timezone validation (`LivingReportScheduleHelpers`), toolbar/schedule modal UI in `<mj-artifact-viewer-panel>`, direct Sheet Chart and Sheet Range ribbon insert actions in `MarkdownArtifactViewerComponent`, fix MSE codec fallback for bare `video/mp4` fMP4 frames and suspended `AudioContext` resumption in `ai-realtime-client`, align realtime avatar/voice defaults and tab audio continuity (`@memberjunction/ai-agents`, `metadata`), gate live channel tabs to used channels with auto-switching (`@memberjunction/realtime-runtime`, `@memberjunction/ng-conversations`), persist and restore `Workspace`, `Media`, and `Remote Browser` tabs in session review, and restore target agent name, multi-leg channels, and `on-demand` workspace channels on **Resume session** (`MJServer`, `@memberjunction/realtime-runtime`, `@memberjunction/ng-conversations`).
+- 31c2439: MJAPI now reports event-loop stalls. When the loop is blocked for 1s or more, it logs one warning with how long, the heap, and the agent runs and scheduled jobs running in the process, and `/healthcheck` returns the latest `eventLoopLagMs` next to `status: 'ok'` (the heap stays in the log line, since `/healthcheck` is unauthenticated). Tune or turn it off with the new `eventLoopMonitor` config block (`enabled`, `warnThresholdMs`, `sampleIntervalMs`). `AgentRunWatchdog.TrackedRunIDs` and `SchedulingEngine.InflightJobIDs` are new read-only getters that name the work in flight. A finished agent run now leaves the watchdog's tracked set as soon as its final state is saved (it used to wait for the 5-minute prune), so the warning names only runs that are actually running.
+- 346a8d6: Content parsers read their input in linear time (CodeQL js/polynomial-redos, part of #5571). SKILL.md frontmatter, pipeline `{{ }}` templates, ContextCrush signature and whitespace passes, sentence and cell-range parsing, Loop templates, RSS/Atom item and permalink-guid extraction, vector template fields, Component Studio headings, realtime transcript markdown, whiteboard markdown export, SVG detection, React runtime error context and rgb() parsing, and connection-string redaction no longer use regexes that take quadratic time on crafted input. Results for well-formed input are unchanged.
+- 116cb9a: Tests: raise tight wall-clock bounds on pathological-input checks (TextToolLibrary ReDoS, template, RouteScrubber, FeaturePipelines numeric coercion) to 500–2000 ms, and the conversations pre-discovery "returns without waiting" checks from 5/15 ms to 45 ms (still below the fake worker's 50 ms delay). They guard against catastrophic backtracking or waiting, not machine speed; v6.3.0-edge.0's publish gate failed a 200 ms bound at 211 ms on a CI runner.
+- 442014c: `SpreadsheetToolLibrary` exposes its regex search budget as `RegexBudgetMs` (default 150 ms, unchanged). The R8-6 test, which asserts that a 10,000-cell regex search completes, now runs with a 750 ms budget, so a slow CI runner no longer fails it by marking the search `partial`.
+- f5ccd44: Add Wave 5 AI & Agent short-circuits:
+  - `GraphEngine.HasActiveCanonGraphs`: Lightweight unloaded probe cached per provider and invalidated on `MJ: Graphs` / `MJ: Graph Types` entity events so `CanonGraphEngine.ExplainEntity` and `FindConcepts` skip loading all 8 graph entities when no active Canon graph exists or the user lacks read access.
+  - `SearchEngineBase.HasActiveAgentScopes`: Lightweight unloaded probe over `MJ: AI Agent Search Scopes` cached per provider so `AgentPreExecutionRAG.Execute` skips loading all 7 Search entities when an agent has no active matching scopes.
+  - `BaseAgent.dropReasoningBehindChangedHistory` & `refreshRelocatedSpecialization`: Skip outgoing message fingerprinting on envelope runs (`_nativeToolBindings === undefined`) and Turn 2+ of non-prefix-bound native runs without reasoning blocks.
+  - `AgentContextInjector.queryExamplesWithScoping`: Early-return `[]` when zero scoped examples match before invoking `sortExamples`.
+  - `AgentDataPreloader.tryExecuteCachedMetadataView`: Extend unfiltered metadata caching alongside `MJ: Entities` to serve `MJ: Query Categories` directly from loaded `QueryEngine.Instance.Categories`.
+
+- 9066253: Move Wave 6C edge agent pre-discovery Platt calibration parameters into `ModelConfiguration.Decision.Calibrations` metadata (`metadata/ai-models/.edge-discovery-models.json`) for `ms-marco-MiniLM-L-6-v2 (Local)` and resolve them via `FindDecisionCalibration` and `ApplyPlattCalibration` (keeping the verified `{ A: 1.0, B: 3.8 }` PoC fit as fallback when metadata is unloaded or unsynced).
+- e781aec: Add Wave 6C client-side Edge AI agent pre-discovery and client-only semantic Cmd+K Omnibox:
+  - **Shared Lazy WASM Edge AI Worker (`@memberjunction/ng-conversations`, `@memberjunction/ng-explorer-app`)**: Pre-bundles quantized `Xenova/bge-small-en-v1.5` (`q8`) and `Xenova/ms-marco-MiniLM-L-6-v2` (`q8`) into `assets/edge-ai.worker.js` (`device: 'wasm'`, `dtype: 'q8'`) with zero initial bundle overhead, per-user/session `SimpleVectorService` `'float32'` catalog caching, strict query deadlines, and a circuit-breaker fallback — shipped directly in `@memberjunction/ng-conversations` / `@memberjunction/ng-explorer-app` assets with zero host-app boilerplate.
+  - **Stage 6C.1 Edge Agent Pre-Discovery (`@memberjunction/ai-core-plus`, `@memberjunction/conversations-runtime`, `@memberjunction/ai-agents`, `@memberjunction/server`)**: Computes an untrusted advisory `EdgePreDiscoveryHint` (top-5 candidates + `logit >= -2.0` confidence gate). Server remains guard of truth, verifying `AIAgentPermissionHelper.HasPermission`, `AllowedAgentIDs`, and `IsRunnable` / `IsDirectlyDiscoverable` at both GraphQL ingress (`RunAIAgentResolver`) and `BaseAgent.InjectDecisionDiscovery`, discarding unauthorized/unknown IDs silently and falling back cleanly to `SearchEntity` / server `Jev` / `Sage`.
+  - **Stage 6C.2 Client-Only Semantic Omnibox (`@memberjunction/ng-explorer-core`)**: Adds `OmnibarSemanticIndexService` backed by `'float32'` `SimpleVectorService` and the shared `bge-small-en-v1.5` worker over browser-resident metadata (Entities, Saved Views, Dashboards, Apps/Navigation, Agents) for sub-15ms offline semantic matching with zero `PreviewSearch` GraphQL calls when offline and graceful fallback when cold/unavailable.
+
+- Updated dependencies [13a71da]
+- Updated dependencies [d4350c0]
+- Updated dependencies [ae69eec]
+- Updated dependencies [a1d83dc]
+- Updated dependencies [49731ee]
+- Updated dependencies [b5c4a3c]
+- Updated dependencies [2f64a46]
+- Updated dependencies [e5a392f]
+- Updated dependencies [5c0fba9]
+- Updated dependencies [2d938cf]
+- Updated dependencies [a1c367b]
+- Updated dependencies [2006748]
+- Updated dependencies [7a3333e]
+- Updated dependencies [0f4d357]
+- Updated dependencies [1351528]
+- Updated dependencies [3abebb3]
+- Updated dependencies [b076358]
+- Updated dependencies [4ba5642]
+- Updated dependencies [44b885a]
+- Updated dependencies [e768fd4]
+- Updated dependencies [e912249]
+- Updated dependencies [804537f]
+- Updated dependencies [acd082e]
+- Updated dependencies [e73f729]
+- Updated dependencies [7b84db6]
+- Updated dependencies [8c2b0d0]
+- Updated dependencies [c5a5197]
+- Updated dependencies [8c2b0d0]
+- Updated dependencies [0fdcb51]
+- Updated dependencies [880a114]
+- Updated dependencies [fa811cc]
+- Updated dependencies [bc39181]
+- Updated dependencies [09cdf29]
+- Updated dependencies [1f24d8a]
+- Updated dependencies [c51c6f3]
+- Updated dependencies [35bffba]
+- Updated dependencies [86326f2]
+- Updated dependencies [a9e640a]
+- Updated dependencies [46173bd]
+- Updated dependencies [9d82caa]
+- Updated dependencies [4262206]
+- Updated dependencies [0aff9f9]
+- Updated dependencies [0fcfce3]
+- Updated dependencies [f53f828]
+- Updated dependencies [eb27e92]
+- Updated dependencies [cd8e5e5]
+- Updated dependencies [346a8d6]
+- Updated dependencies [2b4969f]
+- Updated dependencies [dc30912]
+- Updated dependencies [1864853]
+- Updated dependencies [d1bf1c9]
+- Updated dependencies [0af123e]
+- Updated dependencies [cdcbfd1]
+- Updated dependencies [05100bd]
+- Updated dependencies [fff3a52]
+- Updated dependencies [f5ccd44]
+- Updated dependencies [38ca94f]
+- Updated dependencies [6ea73e6]
+- Updated dependencies [7ad8b8a]
+- Updated dependencies [9066253]
+- Updated dependencies [e781aec]
+- Updated dependencies [1197598]
+- Updated dependencies [ce32cbf]
+- Updated dependencies [64cc6f4]
+- Updated dependencies [7747b73]
+- Updated dependencies [3e9d745]
+- Updated dependencies [687393c]
+  - @memberjunction/actions-base@6.3.0-edge.1
+  - @memberjunction/actions@6.3.0-edge.1
+  - @memberjunction/storage@6.3.0-edge.1
+  - @memberjunction/ai-core-plus@6.3.0-edge.1
+  - @memberjunction/core@6.3.0-edge.1
+  - @memberjunction/core-entities@6.3.0-edge.1
+  - @memberjunction/ai-prompts@6.3.0-edge.1
+  - @memberjunction/global@6.3.0-edge.1
+  - @memberjunction/ai@6.3.0-edge.1
+  - @memberjunction/ai-engine-base@6.3.0-edge.1
+  - @memberjunction/ai-vector-sync@6.3.0-edge.1
+  - @memberjunction/ai-vector-dupe@6.3.0-edge.1
+  - @memberjunction/search-engine@6.3.0-edge.1
+  - @memberjunction/generic-database-provider@6.3.0-edge.1
+  - @memberjunction/rubrics@6.3.0-edge.1
+  - @memberjunction/aiengine@6.3.0-edge.1
+  - @memberjunction/context-crush@6.3.0-edge.1
+  - @memberjunction/templates@6.3.0-edge.1
+  - @memberjunction/ai-reranker@6.3.0-edge.1
+
 ## 6.3.0-edge.0
 
 ### Minor Changes

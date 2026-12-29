@@ -13,11 +13,28 @@ import { ExecuteAgentResult, MJAIAgentEntityExtended, ActionableCommand, OpenRes
 import { parseBase64DataUrl } from '@memberjunction/ai';
 import { LogStatus } from '@memberjunction/core';
 import { MarkdownToBlocks } from './slack-formatter.js';
-import { BuildExplorerDeepLink, IsOpenableURI } from '../base/message-formatter.js';
+import { BuildExplorerDeepLink, IsOpenableURI, RemoveLinkedArtifactCommands } from '../base/message-formatter.js';
 import { TrimTrailingSlashes } from '@memberjunction/global';
+import { ArtifactPreview, DataPreview, PicturePreview, ReportSummary, SummaryPreview, TextPreview } from '../base/types.js';
+import { DescribeDataPreviewLimits, DescribeRowCount } from '../base/artifact-preview.js';
 
 /** Slack enforces a hard 50-block limit per message. */
 const SLACK_MAX_BLOCKS = 50;
+
+/** Slack allows 20 cells in one table row. */
+const SLACK_TABLE_MAX_COLUMNS = 20;
+
+/** Slack allows 10,000 characters across all table cells in one message. */
+const SLACK_TABLE_MAX_CHARACTERS = 10_000;
+
+/** A section holds 3,000 characters of text. The code fence and the "…" use the rest. */
+const SLACK_SQL_MAX_CHARS = 2_900;
+
+/** Slack allows 3,000 characters in the text of one section block. */
+const SLACK_SECTION_MAX_CHARS = 3_000;
+
+/** Blocks a Markdown text preview uses, the same as an artifact card preview, so the reply stays far below the 50-block limit. */
+const TEXT_PREVIEW_MAX_BLOCKS = 10;
 
 /**
  * Approximate max payload size in bytes. Slack's actual limit is ~50KB,
@@ -100,6 +117,13 @@ export interface BuildRichResponseOptions {
   artifactId?: string;
   /** MJ Conversation ID — when no artifact exists, links to the conversation in MJ Explorer. */
   conversationId?: string;
+  /** Set when the artifact is a report: the reply names it and the link opens it. */
+  report?: ReportSummary;
+  /**
+   * Set when the artifact has a preview. For data, the reply shows its first rows and its SQL. For a
+   * picture, the reply names it, and the picture goes in a separate message.
+   */
+  preview?: ArtifactPreview;
 }
 
 /**
@@ -141,6 +165,14 @@ export function BuildRichResponse(
   // agentRun.Message is the text, the artifact is the structured content.
   blocks.push(...BuildTextBlocks(responseText));
 
+  if (options?.report) {
+    blocks.push(BuildReportSummaryBlock(options.report));
+  }
+
+  if (options?.preview) {
+    blocks.push(...BuildArtifactPreviewBlocks(options.preview));
+  }
+
   // Media blocks (images from agent)
   if (result?.mediaOutputs && result.mediaOutputs.length > 0) {
     blocks.push(...BuildMediaBlocks(result.mediaOutputs.map((m) => mediaOutputToRecord(m))));
@@ -153,8 +185,9 @@ export function BuildRichResponse(
   }
 
   // Action buttons (if actionableCommands present)
-  const commands = result?.actionableCommands;
-  if (commands && commands.length > 0) {
+  const linkedArtifactId = options?.explorerBaseURL ? options.artifactId : undefined;
+  const commands = RemoveLinkedArtifactCommands(result?.actionableCommands ?? [], linkedArtifactId);
+  if (commands.length > 0) {
     blocks.push(BuildDivider());
     blocks.push(...BuildActionButtons(commands, options?.explorerBaseURL));
   }
@@ -165,7 +198,7 @@ export function BuildRichResponse(
   }
 
   // "Open in MJ Explorer" link — shown for all successful agent runs when ExplorerBaseURL is configured
-  const explorerLink = buildExplorerArtifactLink(result, options?.explorerBaseURL, options?.artifactId, options?.conversationId);
+  const explorerLink = buildExplorerArtifactLink(result, options?.explorerBaseURL, options?.artifactId, options?.conversationId, !!options?.report);
   if (explorerLink) {
     blocks.push(...explorerLink);
   }
@@ -503,7 +536,7 @@ const RESOURCE_TYPE_ICONS: Record<string, string> = {
  * Build MJ Explorer deep-link context blocks.
  *
  * - No artifact: single "Open conversation in MJ Explorer" link
- * - With artifact: two links — conversation + artifact
+ * - With artifact: two links — conversation + artifact ("Open report" when the artifact is a report)
  * - Neither ID present: returns `null`
  */
 function buildExplorerArtifactLink(
@@ -511,6 +544,7 @@ function buildExplorerArtifactLink(
   explorerBaseURL: string | undefined,
   artifactId?: string,
   conversationId?: string,
+  isReport = false,
 ): Record<string, unknown>[] | null {
   if (!explorerBaseURL) return null;
   if (!conversationId && !artifactId) return null;
@@ -525,7 +559,9 @@ function buildExplorerArtifactLink(
 
   if (artifactId) {
     const artifactLink = `${base}/resource/artifact/${encodeURIComponent(artifactId)}`;
-    links.push(`:desktop_computer: <${artifactLink}|View full artifact in MJ Explorer>`);
+    links.push(isReport
+      ? `:bar_chart: <${artifactLink}|Open report in MJ Explorer>`
+      : `:desktop_computer: <${artifactLink}|View full artifact in MJ Explorer>`);
   }
 
   return [
@@ -534,6 +570,148 @@ function buildExplorerArtifactLink(
       elements: links.map(text => ({ type: 'mrkdwn', text }))
     }
   ];
+}
+
+/**
+ * Build a section that names a report and gives its description. The report itself runs only in
+ * MJ Explorer, so the reply shows this summary instead.
+ */
+export function BuildReportSummaryBlock(report: ReportSummary): Record<string, unknown> {
+  const description = report.Description ? `\n${escapeMrkdwn(report.Description)}` : '';
+  return {
+    type: 'section',
+    text: { type: 'mrkdwn', text: `:bar_chart: *${escapeMrkdwn(report.Title)}*${description}` },
+  };
+}
+
+/**
+ * Build a data preview: the title and row count, the first rows in a table block, a note that
+ * tells what the reply leaves out, and the SQL in a code block.
+ */
+export function BuildDataPreviewBlocks(preview: DataPreview): Record<string, unknown>[] {
+  const columnCount = Math.min(preview.Columns.length, SLACK_TABLE_MAX_COLUMNS);
+  const rowCount = columnCount > 0 ? fittingTableRowCount(preview, columnCount) : 0;
+  const blocks: Record<string, unknown>[] = [{
+    type: 'section',
+    text: { type: 'mrkdwn', text: `:clipboard: *${escapeMrkdwn(preview.Title)}* · ${DescribeRowCount(preview.TotalRowCount)}` },
+  }];
+  if (rowCount > 0) {
+    const tableRows = [preview.Columns, ...preview.Rows.slice(0, rowCount)];
+    blocks.push({ type: 'table', rows: tableRows.map((row) => row.slice(0, columnCount).map(tableCell)) });
+  }
+  const limits = DescribeDataPreviewLimits(preview, rowCount, columnCount);
+  if (limits) {
+    blocks.push({ type: 'context', elements: [{ type: 'mrkdwn', text: limits }] });
+  }
+  if (preview.SQL) {
+    const sql = preview.SQL.length > SLACK_SQL_MAX_CHARS ? `${preview.SQL.slice(0, SLACK_SQL_MAX_CHARS)}\n…` : preview.SQL;
+    blocks.push({ type: 'section', text: { type: 'mrkdwn', text: '```\n' + escapeSlackEntities(sql) + '\n```' } });
+  }
+  return blocks;
+}
+
+/** Build the blocks for an artifact preview of any kind. */
+export function BuildArtifactPreviewBlocks(preview: ArtifactPreview): Record<string, unknown>[] {
+  switch (preview.Kind) {
+    case 'data':
+      return BuildDataPreviewBlocks(preview);
+    case 'text':
+      return BuildTextPreviewBlocks(preview);
+    case 'summary':
+      return BuildSummaryPreviewBlocks(preview);
+    case 'picture':
+      return BuildPicturePreviewBlocks(preview);
+  }
+}
+
+/**
+ * Build a text preview: the title, then the text as formatted Markdown, as code in a code block,
+ * or as plain text, then the note on what the preview leaves out.
+ */
+export function BuildTextPreviewBlocks(preview: TextPreview): Record<string, unknown>[] {
+  const icon = preview.Format === 'code' ? ':computer:' : ':page_facing_up:';
+  return [
+    previewSection(`${icon} *${escapeMrkdwn(preview.Title)}*`),
+    ...textPreviewBody(preview),
+    ...previewNote(preview.Note),
+  ];
+}
+
+/** Build a summary preview: the title and facts, the items as a list, then the note. */
+export function BuildSummaryPreviewBlocks(preview: SummaryPreview): Record<string, unknown>[] {
+  const blocks = [previewSection(previewHeading(':paperclip:', preview.Title, preview.Facts))];
+  if (preview.Items.length > 0) {
+    blocks.push(previewSection(clipEscaped(preview.Items.map((item) => `• ${escapeMrkdwn(item)}`).join('\n'), SLACK_SECTION_MAX_CHARS)));
+  }
+  return [...blocks, ...previewNote(preview.Note)];
+}
+
+/** Build a picture preview: the title and facts. The picture itself goes in a separate message. */
+export function BuildPicturePreviewBlocks(preview: PicturePreview): Record<string, unknown>[] {
+  return [previewSection(previewHeading(':frame_with_picture:', preview.Title, preview.Facts))];
+}
+
+/** The bold title, with the facts on the next line when there are any. */
+function previewHeading(icon: string, title: string, facts: string[]): string {
+  const factLine = facts.length > 0 ? `\n${facts.map(escapeMrkdwn).join(' · ')}` : '';
+  return clipEscaped(`${icon} *${escapeMrkdwn(title)}*${factLine}`, SLACK_SECTION_MAX_CHARS);
+}
+
+/** A section with mrkdwn text. */
+function previewSection(text: string): Record<string, unknown> {
+  return { type: 'section', text: { type: 'mrkdwn', text } };
+}
+
+/** The note on what a preview leaves out, in a context block, or nothing. */
+function previewNote(note: string | null): Record<string, unknown>[] {
+  return note ? [{ type: 'context', elements: [{ type: 'mrkdwn', text: escapeMrkdwn(note) }] }] : [];
+}
+
+/** The blocks that show the text of a text preview in its format. */
+function textPreviewBody(preview: TextPreview): Record<string, unknown>[] {
+  switch (preview.Format) {
+    case 'markdown':
+      return MarkdownToBlocks(preview.Text).slice(0, TEXT_PREVIEW_MAX_BLOCKS);
+    case 'code':
+      return [previewSection('```\n' + clipEscaped(escapeSlackEntities(preview.Text), SLACK_SQL_MAX_CHARS) + '\n```')];
+    case 'plain':
+      return [{ type: 'section', text: { type: 'plain_text', text: clip(preview.Text, SLACK_SECTION_MAX_CHARS), emoji: false } }];
+  }
+}
+
+/** The text, cut to `maxChars` characters with "…" at the end when it is longer. */
+function clip(text: string, maxChars: number): string {
+  return text.length > maxChars ? `${text.slice(0, maxChars - 1)}…` : text;
+}
+
+/** Escaped text, cut like {@link clip}, without a part of an entity such as `&lt;` at the cut. */
+function clipEscaped(text: string, maxChars: number): string {
+  return text.length > maxChars ? `${text.slice(0, maxChars - 1).replace(/&[#a-z0-9]*$/i, '')}…` : text;
+}
+
+/** Rows that fit in Slack's table character limit, with the header row. */
+function fittingTableRowCount(preview: DataPreview, columnCount: number): number {
+  const rowCharacters = (row: string[]): number => row.slice(0, columnCount).reduce((sum, value) => sum + tableCell(value).text.length, 0);
+  let characters = rowCharacters(preview.Columns);
+  let rowCount = 0;
+  for (const row of preview.Rows) {
+    characters += rowCharacters(row);
+    if (characters > SLACK_TABLE_MAX_CHARACTERS) {
+      break;
+    }
+    rowCount++;
+  }
+  return rowCount;
+}
+
+/** A table cell. A Slack text field needs at least one character, so an empty value shows as a dash. */
+function tableCell(value: string): { type: 'raw_text'; text: string } {
+  return { type: 'raw_text', text: value || '-' };
+}
+
+/** Escapes the three characters Slack reads as control characters in message text. */
+function escapeSlackEntities(text: string): string {
+  return text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 }
 
 /**

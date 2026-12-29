@@ -25,7 +25,7 @@ import type { ResolvedModelPersona } from '@memberjunction/ai-engine-base';
 import { MJAIAgentEntityExtended } from '@memberjunction/ai-core-plus';
 import { BaseAgent } from '../base-agent';
 import { CreateAgentInstance } from '../agent-instance';
-import { RealtimeClientSessionService, RealtimeHostToolsResolver } from './realtime-client-session-service';
+import { RealtimeClientSessionService, RealtimeHostToolsResolver, type ConversationArtifactSummary } from './realtime-client-session-service';
 import { SelectRealtimeVendorForModel } from './realtime-vendor-resolution';
 import { RealtimePlatformCredentials, ResolveRealtimePlatformCredentials } from './realtime-platform-credentials';
 import { RealtimeModelShowsAvatar } from './realtime-video-output-gate';
@@ -97,6 +97,8 @@ export interface BridgeRealtimeSessionContext {
     PriorTranscript?: string;
     /** Earlier turns to seed the model's context. Defaults to none (a fresh call has no history). */
     ConversationMessages?: ChatMessage[];
+    /** Artifacts already created or attached in the conversation before this call started. */
+    ConversationArtifacts?: ConversationArtifactSummary[];
     /** The `MJ: Conversations` row the session writes to — stamped on the co-agent observability run. */
     ConversationID?: string;
     /**
@@ -110,6 +112,12 @@ export interface BridgeRealtimeSessionContext {
      * reports `phone` as its avatar status.
      */
     PhoneCall?: boolean;
+    /**
+     * The avatar the caller picked for this session (e.g. from the in-meeting agent picker). Flows to
+     * `params.data.preferredAvatarId` and from there into the session's config overrides
+     * (`realtime.video.avatarId`). Absent: the agent's configured avatar (if any) applies.
+     */
+    PreferredAvatarId?: string;
 }
 
 /**
@@ -189,6 +197,9 @@ function buildRealtimeData(ctx: BridgeRealtimeSessionContext): Record<string, un
     if (ctx.ConversationID && ctx.ConversationID.trim().length > 0) {
         data.conversationId = ctx.ConversationID.trim();
     }
+    if (ctx.ConversationArtifacts && ctx.ConversationArtifacts.length > 0) {
+        data.conversationArtifacts = ctx.ConversationArtifacts;
+    }
     if (ctx.SelfNames && ctx.SelfNames.length > 0) {
         data.realtimeSelfNames = ctx.SelfNames;
     }
@@ -197,6 +208,9 @@ function buildRealtimeData(ctx: BridgeRealtimeSessionContext): Record<string, un
     }
     if (ctx.PhoneCall === true) {
         data.realtimePhoneCall = true;
+    }
+    if (ctx.PreferredAvatarId && ctx.PreferredAvatarId.trim().length > 0) {
+        data.preferredAvatarId = ctx.PreferredAvatarId.trim();
     }
     return Object.keys(data).length > 0 ? data : undefined;
 }

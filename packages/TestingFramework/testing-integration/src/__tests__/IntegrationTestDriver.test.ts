@@ -10,16 +10,20 @@ interface FakeServerBootstrap {
     Pool: undefined;
     Db: { Schema: string };
 }
-const { mockServerClaimed, mockActiveBootstrap } = vi.hoisted(() => ({
+interface FakeClientBootstrap {
+    Storage: { SetCount: (_category: string) => number; ResetCounts: () => void };
+}
+const { mockServerClaimed, mockActiveBootstrap, mockActiveClientBootstrap } = vi.hoisted(() => ({
     mockServerClaimed: vi.fn(() => false),
     // Default null keeps the server branch resolving Metadata.Provider (unset in unit env), exactly
     // as before; tests that need a typed provider override this to inject one (#3251 guard).
     mockActiveBootstrap: vi.fn<() => FakeServerBootstrap | null>(() => null),
+    mockActiveClientBootstrap: vi.fn<() => FakeClientBootstrap | null>(() => null),
 }));
 vi.mock('../bootstrap', () => ({
     getActiveIntegrationStorage: () => ({ SetCount: (_category: string) => 0, ResetCounts: () => { /* no-op */ } }),
     getActiveIntegrationBootstrap: () => mockActiveBootstrap(),
-    getActiveIntegrationClientBootstrap: () => null,
+    getActiveIntegrationClientBootstrap: () => mockActiveClientBootstrap(),
     BootstrapIntegrationServer: async () => { throw new Error('unit test must not self-bootstrap'); },
     get bootstrapIntegrationServer() { return this.BootstrapIntegrationServer; },
     bootstrapIntegrationClient: async () => { throw new Error('unit test must not self-bootstrap'); },
@@ -53,6 +57,7 @@ describe('IntegrationTestDriver bundle dispatch', () => {
         delete process.env.RUN_AGENT_TESTS;
         mockServerClaimed.mockReturnValue(false);
         mockActiveBootstrap.mockReturnValue(null);
+        mockActiveClientBootstrap.mockReturnValue(null);
         const reg = IntegrationCheckRegistry.Instance;
         // A unique bundle prefix per concern keeps these isolated from the real bundles.
         reg.Register({ Id: 'unitpass.A', Name: 'A', Fn: async () => { /* pass */ } });
@@ -347,6 +352,27 @@ describe('IntegrationTestDriver bundle dispatch', () => {
         expect(listedDetails.SkipAllowReason).toBe('needs a vendor key');
     });
 
+    it('a transport-scoped AllowedSkip allows the skip on that transport and leaves it unexpected on the other', async () => {
+        const reg = IntegrationCheckRegistry.Instance;
+        reg.Register({ Id: 'unitclientskip.S', Name: 'clientSkipS', Fn: async () => SkipCheck('needs BeginTransaction') });
+        reg.AllowSkip({ CheckId: 'unitclientskip.S', Gate: 'not-applicable', Reason: 'server-only transaction leg', Transport: 'client' });
+        mockActiveClientBootstrap.mockReturnValue({
+            Storage: { SetCount: (_category: string) => 0, ResetCounts: () => { /* no-op */ } }
+        });
+        const driver = new IntegrationTestDriver();
+
+        const onClient = await driver.Execute(makeContext({ transport: 'client', checks: [{ type: 'unitclientskip' }] }));
+        expect(onClient.oracleResults.find(o => o.oracleType === 'unitclientskip.S')?.details).toMatchObject({
+            SkipAllowed: true,
+            SkipGate: 'not-applicable',
+        });
+
+        const onServer = await driver.Execute(makeContext({ transport: 'server', checks: [{ type: 'unitclientskip' }] }));
+        expect(onServer.oracleResults.find(o => o.oracleType === 'unitclientskip.S')?.details).toMatchObject({
+            SkipAllowed: false,
+        });
+    });
+
     it('a whole-test tier gate is an allowed skip; an explicit requiresEnv gate is not', async () => {
         const driver = new IntegrationTestDriver();
         const tier = await driver.Execute(makeContext({ tier: 'mutation', checks: [{ type: 'unitpass' }] }));
@@ -456,5 +482,60 @@ describe('IntegrationTestDriver: a transaction left open by a check (#5389)', ()
         expect(result.status).toBe('Passed');
         expect(tx.Rollback).not.toHaveBeenCalled();
         expect(tx.Reset).not.toHaveBeenCalled();
+    });
+});
+
+describe('IntegrationTestDriver: checkCtx.PerfMetrics capture', () => {
+    beforeEach(() => {
+        delete process.env.RUN_MUTATION_TESTS;
+        mockServerClaimed.mockReturnValue(false);
+        const tx = makeTxProvider();
+        mockActiveBootstrap.mockReturnValue({ Provider: tx.Provider, Pool: undefined, Db: { Schema: '__mj' } });
+        const reg = IntegrationCheckRegistry.Instance;
+        reg.Register({
+            Id: 'unitperf.Pass1',
+            Name: 'perfPass1',
+            Fn: async (ctx) => {
+                ctx.PerfMetrics?.push({ Name: 'Load A', MedianMs: 12, SqlStatements: 2, RunViewCalls: 1 });
+            },
+        });
+        reg.Register({
+            Id: 'unitperf.Fail2',
+            Name: 'perfFail2',
+            Fn: async (ctx) => {
+                ctx.PerfMetrics?.push({ Name: 'Load B', MedianMs: 95, SqlStatements: 15, MaxSqlStatements: 5 });
+                throw new Error('SQL budget exceeded');
+            },
+        });
+        reg.Register({
+            Id: 'unitperf.Pass3NoMetrics',
+            Name: 'perfPass3',
+            Fn: async () => {
+                // Emits no PerfMetrics; must NOT inherit metrics from earlier checks
+            },
+        });
+    });
+
+    it('attaches per-check PerfMetrics on passing and failing checks without cross-check leakage', async () => {
+        const result = await new IntegrationTestDriver().Execute(
+            makeContext({ transport: 'server', checks: [{ type: 'unitperf' }] })
+        );
+
+        const pass1 = result.oracleResults.find((o) => o.oracleType === 'unitperf.Pass1');
+        const fail2 = result.oracleResults.find((o) => o.oracleType === 'unitperf.Fail2');
+        const pass3 = result.oracleResults.find((o) => o.oracleType === 'unitperf.Pass3NoMetrics');
+
+        expect(pass1?.passed).toBe(true);
+        expect((pass1?.details as { PerfMetrics?: unknown[] })?.PerfMetrics).toEqual([
+            { Name: 'Load A', MedianMs: 12, SqlStatements: 2, RunViewCalls: 1 },
+        ]);
+
+        expect(fail2?.passed).toBe(false);
+        expect((fail2?.details as { PerfMetrics?: unknown[] })?.PerfMetrics).toEqual([
+            { Name: 'Load B', MedianMs: 95, SqlStatements: 15, MaxSqlStatements: 5 },
+        ]);
+
+        expect(pass3?.passed).toBe(true);
+        expect((pass3?.details as { PerfMetrics?: unknown[] })?.PerfMetrics).toBeUndefined();
     });
 });

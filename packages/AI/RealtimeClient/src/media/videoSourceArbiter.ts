@@ -398,7 +398,7 @@ export class VideoSourceArbiter {
 
     /**
      * Subscribes to structural changes (a source registered, removed, enabled, disabled, picked, focused,
-     * or the forwarded set changing). Not called per frame.
+     * the forwarded set changing, or a surface delivering its first frame). Not called per frame.
      *
      * @returns An unsubscribe function.
      */
@@ -442,6 +442,9 @@ export class VideoSourceArbiter {
             source.LastSentAt = now;
             source.LastFrameAt = now;
             source.FramesSent++;
+            // Static surfaces can send only once. Publish the transition out of waiting even
+            // without another structural change. Captures have their own continuous monitor.
+            if (source.FramesSent === 1 && !IsVideoCaptureKind(source.Kind)) this.emitChange();
         }
         return sent;
     }

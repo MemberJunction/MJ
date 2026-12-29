@@ -151,8 +151,9 @@ On **Azure SQL serverless**, the portal's *Overview* shows the database status (
 
 ---
 
-## Related
-
+## Related Guides & Package References
 - [`packages/MJServer/README.md`](../packages/MJServer/README.md) — every MJServer setting, env var and config key
 - [`packages/AI/Agents/README.md`](../packages/AI/Agents/README.md) — `AgentRunWatchdog`
 - [Server Scaling & Pluggable Broadcast Architecture](SERVER_SCALING_AND_BROADCAST_ARCHITECTURE.md) — `MJ_SERVER_ROLE` and multi-replica deployments
+- [Caching & Real-Time Synchronization Guide](CACHING_AND_PUBSUB_GUIDE.md) — Minimizing idle database queries through caching
+- [Diagnostic Bundles Guide](DIAGNOSTIC_BUNDLES_GUIDE.md) — Capturing wake-up and connection latency diagnostics

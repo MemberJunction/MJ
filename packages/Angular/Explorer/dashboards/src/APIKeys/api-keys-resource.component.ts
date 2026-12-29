@@ -1,8 +1,8 @@
 import { Component, OnInit, OnDestroy, ViewChild, ChangeDetectorRef } from '@angular/core';
 import { BaseResourceComponent } from '@memberjunction/ng-shared';
-import { RegisterClass , UUIDsEqual } from '@memberjunction/global';
+import { RegisterClass, UUIDSet, UUIDsEqual } from '@memberjunction/global';
 import { Metadata, RunView } from '@memberjunction/core';
-import { MJAPIKeyEntity, MJAPIScopeEntity, MJAPIKeyUsageLogEntity, MJAPIApplicationEntity, ResourceData } from '@memberjunction/core-entities';
+import { MJAPIKeyEntity, MJAPIKeyScopeEntity, MJAPIScopeEntity, MJAPIKeyUsageLogEntity, MJAPIApplicationEntity, ResourceData } from '@memberjunction/core-entities';
 import { APIKeysEngineBase, parseAPIScopeUIConfig } from '@memberjunction/api-keys-base';
 import { TabConfig } from '@memberjunction/ng-ui-components';
 import { Subject } from 'rxjs';
@@ -78,6 +78,8 @@ export class APIKeysResourceComponent extends BaseResourceComponent implements O
     public CurrentView: ViewType = 'overview';
     public ListFilter: APIKeyFilter = 'all';
     public MainTab: MainTab = 'keys';
+    /** True when hosted as individual tree-nav views inside Admin → Identity & Access (hides inner sub-tab bar). */
+    public IsEmbeddedInAdmin = false;
 
     // Application and scope counts for tab badges
     public ApplicationCount = 0;
@@ -93,6 +95,12 @@ export class APIKeysResourceComponent extends BaseResourceComponent implements O
     public ExpiringSoonCount = 0;
     public ExpiredKeys = 0;
     public NeverUsedKeys = 0;
+    public NeverExpiresKeys = 0;
+    public NoScopesKeys = 0;
+
+    // Tracks which key IDs have at least one scope rule assigned (loaded fresh with keys)
+    private keysWithScopes = new UUIDSet();
+    private keyScopesLoaded = false;
 
     // Data collections
     public APIKeys: MJAPIKeyEntity[] = [];
@@ -127,6 +135,14 @@ export class APIKeysResourceComponent extends BaseResourceComponent implements O
 
     async ngOnInit(): Promise<void> {
         super.ngOnInit();
+        const cfg = this.Data?.Configuration as Record<string, unknown> | undefined;
+        if (cfg?.['embeddedInAdmin'] === true) {
+            this.IsEmbeddedInAdmin = true;
+        }
+        const initialTab = cfg?.['initialTab'];
+        if (initialTab === 'keys' || initialTab === 'applications' || initialTab === 'scopes' || initialTab === 'usage') {
+            this.MainTab = initialTab;
+        }
         this.registerAgentClientTools();
         await this.loadData();
         this.publishAgentContext();
@@ -241,7 +257,9 @@ export class APIKeysResourceComponent extends BaseResourceComponent implements O
     private handleFilterByStatusTool(params: Record<string, unknown>): { Success: boolean; ErrorMessage?: string } {
         const v = ValidateEnumParam(params?.['filter'], APIKeysResourceComponent.API_KEYS_FILTERS, 'filter');
         if (!v.ok) return v.result;
-        this.MainTab = 'keys';
+        if (this.MainTab !== 'keys') {
+            this.SwitchTab('keys');
+        }
         this.ShowListView(v.value);
         this.publishAgentContext();
         return { Success: true };
@@ -251,7 +269,9 @@ export class APIKeysResourceComponent extends BaseResourceComponent implements O
         const v = ValidateStringParam(params?.['searchText'], 'searchText');
         if (!v.ok) return v.result;
         // Ensure the list view is active so the list component (and its search box) exists.
-        this.MainTab = 'keys';
+        if (this.MainTab !== 'keys') {
+            this.SwitchTab('keys');
+        }
         this.ShowListView(this.ListFilter);
         this.cdr.detectChanges();
         if (this.KeyListComponent) {
@@ -316,6 +336,9 @@ export class APIKeysResourceComponent extends BaseResourceComponent implements O
         this.IsLoading = true;
         this.cdr.markForCheck();
         try {
+            // The engine loads in the background after sign-in in the browser; the scope and
+            // application counts below read its cache, so wait for it first.
+            await APIKeysEngineBase.Instance.EnsureLoaded(undefined, this.ProviderToUse);
             await Promise.all([
                 this.loadAPIKeys(),
                 this.loadScopeStats(),
@@ -344,17 +367,32 @@ export class APIKeysResourceComponent extends BaseResourceComponent implements O
     }
 
     /**
-     * Load all API keys
+     * Load all API keys and their assigned scope rules so statistics reflect scope coverage
      */
     private async loadAPIKeys(): Promise<void> {
         const rv = RunView.FromMetadataProvider(this.ProviderToUse);
-        const result = await rv.RunView<MJAPIKeyEntity>({
-            EntityName: 'MJ: API Keys',
-            OrderBy: '__mj_CreatedAt DESC',
-            ResultType: 'entity_object'
-        });
-        if (result.Success) {
-            this.APIKeys = result.Results;
+        const [keysResult, keyScopesResult] = await rv.RunViews([
+            {
+                EntityName: 'MJ: API Keys',
+                OrderBy: '__mj_CreatedAt DESC',
+                ResultType: 'entity_object'
+            },
+            {
+                EntityName: 'MJ: API Key Scopes',
+                Fields: ['APIKeyID'],
+                IgnoreMaxRows: true,
+                ResultType: 'simple'
+            }
+        ]);
+        if (keysResult.Success) {
+            this.APIKeys = keysResult.Results as MJAPIKeyEntity[];
+        }
+        this.keysWithScopes = new UUIDSet();
+        this.keyScopesLoaded = keyScopesResult.Success;
+        if (keyScopesResult.Success) {
+            for (const row of keyScopesResult.Results as Pick<MJAPIKeyScopeEntity, 'APIKeyID'>[]) {
+                this.keysWithScopes.Add(row.APIKeyID);
+            }
         }
     }
 
@@ -491,6 +529,16 @@ export class APIKeysResourceComponent extends BaseResourceComponent implements O
             k.Status === 'Active' && !k.LastUsedAt
         ).length;
 
+        this.NeverExpiresKeys = this.APIKeys.filter(k =>
+            k.Status === 'Active' && !k.ExpiresAt
+        ).length;
+
+        this.NoScopesKeys = this.keyScopesLoaded
+            ? this.APIKeys.filter(k =>
+                k.Status === 'Active' && !this.keysWithScopes.Has(k.ID)
+            ).length
+            : 0;
+
         // Get top used keys (most recently used active keys)
         this.TopUsedKeys = this.APIKeys
             .filter(k => k.Status === 'Active' && k.LastUsedAt)
@@ -524,6 +572,7 @@ export class APIKeysResourceComponent extends BaseResourceComponent implements O
         this.ListFilter = filter;
         this.CurrentView = 'list';
         this.publishAgentContext();
+        this.cdr.markForCheck();
     }
 
     /** @deprecated Use {@link ShowListView}. */
@@ -536,6 +585,7 @@ export class APIKeysResourceComponent extends BaseResourceComponent implements O
      */
     public ShowOverview(): void {
         this.CurrentView = 'overview';
+        this.cdr.markForCheck();
     }
 
     /** @deprecated Use {@link ShowOverview}. */
@@ -548,6 +598,7 @@ export class APIKeysResourceComponent extends BaseResourceComponent implements O
      */
     public OpenCreateDialog(): void {
         this.ShowCreateDialog = true;
+        this.cdr.markForCheck();
     }
 
     /** @deprecated Use {@link OpenCreateDialog}. */
@@ -574,6 +625,7 @@ export class APIKeysResourceComponent extends BaseResourceComponent implements O
      */
     public OnCreateDialogClosed(): void {
         this.ShowCreateDialog = false;
+        this.cdr.markForCheck();
     }
 
     /** @deprecated Use {@link OnCreateDialogClosed}. */
@@ -589,6 +641,7 @@ export class APIKeysResourceComponent extends BaseResourceComponent implements O
         this.SelectedKeyLabel = key.Label;
         this.ShowEditPanel = true;
         this.publishAgentContext();
+        this.cdr.markForCheck();
     }
 
     /** @deprecated Use {@link OpenEditPanel}. */
@@ -648,18 +701,26 @@ export class APIKeysResourceComponent extends BaseResourceComponent implements O
     }
 
     /**
-     * Get health score (0-100) based on key status
+     * Security health score (0-100) derived from key status, or `null` when there are no keys.
+     * An empty key list has nothing to score: reporting it as a perfect 100 would tell an admin
+     * their keys are healthy when none exist.
      */
-    public GetHealthScore(): number {
-        if (this.TotalKeys === 0) return 100;
+    public GetHealthScore(): number | null {
+        if (this.TotalKeys === 0) return null;
 
         let score = 100;
 
         // Deduct for expired keys
         score -= (this.ExpiredKeys / this.TotalKeys) * 40;
 
+        // Deduct for keys that never expire
+        score -= (this.NeverExpiresKeys / this.TotalKeys) * 25;
+
         // Deduct for expiring soon
         score -= (this.ExpiringSoonCount / this.TotalKeys) * 20;
+
+        // Deduct for active keys with no assigned scopes (cannot perform any operations)
+        score -= (this.NoScopesKeys / this.TotalKeys) * 20;
 
         // Deduct for never used active keys (might be leaked)
         score -= (this.NeverUsedKeys / this.TotalKeys) * 10;
@@ -673,15 +734,14 @@ export class APIKeysResourceComponent extends BaseResourceComponent implements O
     }
 
     /** @deprecated Use {@link GetHealthScore}. */
-    public getHealthScore(): number {
+    public getHealthScore(): number | null {
       return this.GetHealthScore();
     }
 
-    /**
-     * Get health label based on score
-     */
+    /** Health label for the banner; a neutral "No API keys yet" when there is nothing to score. */
     public GetHealthLabel(): string {
         const score = this.GetHealthScore();
+        if (score === null) return 'No API keys yet';
         if (score >= 90) return 'Excellent Security';
         if (score >= 75) return 'Good Security';
         if (score >= 50) return 'Needs Attention';
@@ -693,11 +753,10 @@ export class APIKeysResourceComponent extends BaseResourceComponent implements O
       return this.GetHealthLabel();
     }
 
-    /**
-     * Get CSS class for health banner
-     */
+    /** CSS modifier for the health banner; `health-empty` renders the neutral no-keys state. */
     public GetHealthClass(): string {
         const score = this.GetHealthScore();
+        if (score === null) return 'health-empty';
         if (score >= 75) return '';
         if (score >= 50) return 'health-warning';
         return 'health-critical';
@@ -845,9 +904,13 @@ export class APIKeysResourceComponent extends BaseResourceComponent implements O
     }
 
     /**
-     * View scope details - now navigates to scopes tab
+     * View scope details — navigates to the Scopes section in Admin when embedded,
+     * or switches the local tab bar when standalone.
      */
     public OnScopeClick(_stat: ScopeStat): void {
+        if (this.navigateEmbeddedAdminSection('scopes')) {
+            return;
+        }
         this.MainTab = 'scopes';
     }
 
@@ -857,15 +920,36 @@ export class APIKeysResourceComponent extends BaseResourceComponent implements O
     }
 
     /**
-     * Switch to a main tab. Resets to the overview view when returning to the
-     * Keys tab so the user always lands on the dashboard, not a stale list view.
+     * Switch to a main tab. When embedded inside Admin, delegates to the parent
+     * Admin left-nav section so the rail and URL stay in sync.
      */
     public SwitchTab(tab: MainTab): void {
+        if (this.navigateEmbeddedAdminSection(tab)) {
+            return;
+        }
         this.MainTab = tab;
         if (tab === 'keys') {
             this.CurrentView = 'overview';
         }
         this.publishAgentContext();
+    }
+
+    private navigateEmbeddedAdminSection(tab: MainTab): boolean {
+        if (!this.IsEmbeddedInAdmin) {
+            return false;
+        }
+        const cfg = this.Data?.Configuration as { navigateToSection?: (sectionId: string) => void } | undefined;
+        if (typeof cfg?.navigateToSection !== 'function') {
+            return false;
+        }
+        const sectionByTab: Record<MainTab, string> = {
+            keys: 'api-keys',
+            applications: 'api-keys-applications',
+            scopes: 'api-keys-scopes',
+            usage: 'api-keys-usage',
+        };
+        cfg.navigateToSection(sectionByTab[tab]);
+        return true;
     }
 
     /** @deprecated Use {@link SwitchTab}. */

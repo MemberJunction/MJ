@@ -21,6 +21,7 @@ const { mockClassFactory } = vi.hoisted(() => {
 });
 
 vi.mock('@memberjunction/global', () => ({
+    UUIDSet: class UUIDSetMock extends Set<string> {},
     MJGlobal: {
         Instance: {
             ClassFactory: mockClassFactory,
@@ -143,6 +144,9 @@ vi.mock('@memberjunction/communication-types', () => {
     }
 
     return {
+        BaseCommunicationPrincipal: class {},
+        BaseCommunicationSender: class {},
+        BaseComplianceRule: class {},
         BaseCommunicationProvider: class {
             SendSingleMessage = vi.fn();
             CreateDraft = vi.fn();

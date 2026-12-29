@@ -301,6 +301,56 @@ describe('approximate (HNSW) search', () => {
     expect(Array.from(result.Rows)).toEqual([row]);
   });
 
+  it('finds the rows of a built index by their own vectors, although usearch adds rows on several threads', async () => {
+    const store = randomStore(5000, 32, 41);
+    native.SearchApproximate(annJob(store, store.CopyRow(0)));
+    await waitFor(() => native.IsAnnReady(store.StoreID));
+    const missed = Array.from(store.LiveRows()).filter(row =>
+      native.SearchApproximate(annJob(store, store.CopyRow(row), { TopK: 1 }))!.Rows[0] !== row);
+    // Without the relink passes about 12 are missed. They normally leave none, but the index is approximate.
+    expect(missed.length).toBeLessThanOrEqual(2);
+  });
+
+  /** Makes the next batch add leave out `row`, as if no path in the graph led to it. */
+  function loseRowOnNextBatchAdd(row: number): void {
+    const add = usearch.Index.prototype.add;
+    vi.spyOn(usearch.Index.prototype, 'add').mockImplementationOnce(function (this: InstanceType<typeof usearch.Index>, keys, vectors, threads) {
+      const kept = Array.from(keys as BigUint64Array).map((key, i) => ({ key, i })).filter(({ key }) => Number(key) !== row);
+      const flat = vectors as Float32Array;
+      const dims = flat.length / (keys as BigUint64Array).length;
+      add.call(this, BigUint64Array.from(kept, k => k.key), Float32Array.from(kept.flatMap(({ i }) => Array.from(flat.slice(i * dims, (i + 1) * dims)))), threads);
+    });
+  }
+
+  it('adds a row again when a build leaves it unreachable', async () => {
+    const store = randomStore(300, 8, 43);
+    loseRowOnNextBatchAdd(7);
+    native.SearchApproximate(annJob(store, store.CopyRow(0)));
+    await waitFor(() => native.IsAnnReady(store.StoreID));
+    expect(native.SearchApproximate(annJob(store, store.CopyRow(7), { TopK: 1 }))!.Rows[0]).toBe(7);
+  });
+
+  it('does not add rows again when they have many identical copies', async () => {
+    const store = randomStore(100, 8, 53);
+    for (let i = 0; i < 100; i++) store.Write(`copy${i}`, [1, 2, 3, 4, 5, 6, 7, 8]);
+    const remove = vi.spyOn(usearch.Index.prototype, 'remove');
+    native.SearchApproximate(annJob(store, store.CopyRow(0)));
+    await waitFor(() => native.IsAnnReady(store.StoreID));
+    const copies = Array.from(store.LiveRows()).slice(-100);
+    expect(remove.mock.calls.filter(([key]) => copies.includes(Number(key)))).toEqual([]);
+  });
+
+  it('adds a row again when an update leaves it unreachable', async () => {
+    const store = randomStore(300, 8, 47);
+    native.SearchApproximate(annJob(store, store.CopyRow(0)));
+    await waitFor(() => native.IsAnnReady(store.StoreID));
+    store.Write('new1', [1, -1, 1, -1, 1, -1, 1, -1]);
+    store.Write('new2', [-1, -1, 1, 1, -1, -1, 1, 1]);
+    const [row] = Array.from(store.LiveRows()).slice(-2);
+    loseRowOnNextBatchAdd(row);
+    expect(native.SearchApproximate(annJob(store, store.CopyRow(row), { TopK: 1 }))!.Rows[0]).toBe(row);
+  });
+
   it('falls back to an exact scan when filtering leaves fewer than K candidates', async () => {
     const store = randomStore(400, 8, 13);
     native.SearchApproximate(annJob(store, store.CopyRow(0)));

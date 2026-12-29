@@ -79,7 +79,7 @@ export class VSSetupHealthCardComponent {
   }
 
   public get ErrorHeadline(): string {
-    return `Video Studio can't make videos yet: ${this.PrimaryErrorCheck?.Title ?? 'Setup issue'}`;
+    return `Media Studio can't make media yet: ${this.PrimaryErrorCheck?.Title ?? 'Setup issue'}`;
   }
 
   public get WarningsSummaryLabel(): string {

@@ -2,6 +2,9 @@
   {
     "fields": {
       "Name": "Find Candidate Skills",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
       "Description": "Finds the most relevant AI Skills for a given task using hybrid semantic + full-text search (backed by the 'AI Skills Search' EntityDocument) with automatic lexical fallback. Returns top N matching skills hydrated with their bundled ActionNames and SubAgentNames so agents can discover and activate the right skill from catalogs of hundreds or thousands of skills.",
       "DriverClass": "Find Candidate Skills",
       "Type": "Custom",
@@ -191,13 +194,16 @@
       "ID": "3C8E9A12-4F51-4B8E-9C14-2A6D7E8F9001"
     },
     "sync": {
-      "lastModified": "2026-11-10T23:41:37.566Z",
-      "checksum": "fbba9ad3c6bb94491c64ba9d1b23c60fe1c5266f00608d94cb4352f910cd34a0"
+      "lastModified": "2026-12-10T03:03:53.324Z",
+      "checksum": "c5554b869baaf0d9313e0d72f3faf06fe5d4dbc11094ccaa3d079d4aff2edb03"
     }
   },
   {
     "fields": {
       "Name": "Find Best Skill",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
       "Description": "Finds the top-matching AI Skill(s) for a given task using hybrid semantic + full-text search with automatic lexical fallback (defaults MaxResults to 3 and populates BestSkill).",
       "DriverClass": "Find Best Skill",
       "Type": "Custom",
@@ -329,13 +335,16 @@
       "ID": "3C8E9A12-4F51-4B8E-9C14-2A6D7E8F9002"
     },
     "sync": {
-      "lastModified": "2026-11-10T23:41:37.598Z",
-      "checksum": "60981f36dfece2fab4567329377d61a3a741eb2c1c53f7dae71cfbffc516aa9d"
+      "lastModified": "2026-12-10T03:03:53.343Z",
+      "checksum": "051ab4bd84c8a0d0f87b6a7309b672888d2d5c31d74b6a1aa4765447e2051358"
     }
   },
   {
     "fields": {
       "Name": "Get Skill Details",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
       "Description": "Retrieves full metadata, bundled actions, bundled sub-agents, and markdown instructions for a specific AI Skill by SkillID or SkillName. Enables progressive disclosure so agents can inspect a skill before activating it.",
       "DriverClass": "Get Skill Details",
       "Type": "Custom",
@@ -427,8 +436,8 @@
       "ID": "3C8E9A12-4F51-4B8E-9C14-2A6D7E8F9003"
     },
     "sync": {
-      "lastModified": "2026-11-10T23:41:37.630Z",
-      "checksum": "7779f437a1fb93ce1fb00b939c9750e0d5d2a6f799ee2880757b4552d4357eb5"
+      "lastModified": "2026-12-10T03:03:53.360Z",
+      "checksum": "cb91822a5e36f839b9a8b62d72ce09891771e0955cd439f25d3a78abadfdd3e9"
     }
   }
 ]

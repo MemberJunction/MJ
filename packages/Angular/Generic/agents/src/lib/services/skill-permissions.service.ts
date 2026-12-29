@@ -57,6 +57,8 @@ export class SkillPermissionsService {
     /**
      * Load all data needed for the permissions panel.
      * Fetches permissions, users, and roles in parallel.
+     * @throws When the skill's permission rows cannot be read — an empty list would otherwise be
+     *   indistinguishable from "no rows", which the panel presents as "open to everyone".
      */
     public async LoadAll(skillId: string): Promise<SkillPermissionRow[]> {
         const [perms] = await Promise.all([
@@ -70,6 +72,7 @@ export class SkillPermissionsService {
 
     /**
      * Reload just the permissions for the given skill.
+     * @throws When the skill's permission rows cannot be read.
      */
     public async RefreshPermissions(skillId: string): Promise<SkillPermissionRow[]> {
         this.permissions = await this.loadPermissions(skillId);
@@ -133,7 +136,10 @@ export class SkillPermissionsService {
             ExtraFilter: `SkillID='${skillId}'`,
             ResultType: 'entity_object'
         });
-        return result.Success ? (result.Results || []) : [];
+        if (!result.Success) {
+            throw new Error(`Could not load this skill's permissions: ${result.ErrorMessage || 'the request failed'}`);
+        }
+        return result.Results || [];
     }
 
     private async loadUsers(): Promise<void> {

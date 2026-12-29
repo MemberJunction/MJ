@@ -1,0 +1,9 @@
+{
+  "description": "Pre-existing duplicate canonical test IDs present before check-test-ids.mjs was introduced. Existing test IDs are append-only and must not be renamed or deleted without coordinated deprecation. The guard fails on any duplicate not listed here and on any entry listed here that no longer duplicates.",
+  "entries": [
+    {
+      "id": "IT125",
+      "reason": "Pre-existing cross-folder collision between gates/.IT125-job-title-consistency-live.json and integration/.IT125-agent-handoff.json"
+    }
+  ]
+}

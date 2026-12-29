@@ -1,0 +1,38 @@
+@if (Record) {
+  <div class="rls-enforcement-strip">
+    <div class="rls-enforcement-row">
+      <span class="rls-enforcement-label">Enforcement Layer</span>
+      <span [class]="BadgeCssClass" [title]="HoverTooltip" data-testid="rls-enforcement-badge">
+        <i [class]="BadgeIconClass" aria-hidden="true"></i>
+        <span>{{ BadgeLabel }}</span>
+      </span>
+
+      @if (PlatformSummaries.length > 0) {
+        <div class="rls-platform-list">
+          @for (p of PlatformSummaries; track p.PlatformLabel) {
+            <span [class]="p.CssClass" [title]="p.Tooltip">
+              {{ p.PlatformLabel }}: {{ p.Layer }}
+            </span>
+          }
+        </div>
+      }
+    </div>
+
+    @if (IsApplicationWarning) {
+      <div class="rls-application-warning" role="alert" data-testid="rls-application-warning">
+        <i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i>
+        <span>
+          Application-layer enforcement only: this filter cannot be compiled into database-native RLS or a filtered view wrapper on the active platform. Hover over the badges above for deterministic parser reasons.
+        </span>
+      </div>
+    }
+    @if (IsViewLayer) {
+      <div class="rls-view-note" data-testid="rls-view-note">
+        <i class="fa-solid fa-circle-info" aria-hidden="true"></i>
+        <span>
+          View wrapper enforces SELECT reads through the entity base view; Create, Update, and Delete operations without native base-table policies remain application-layer enforced.
+        </span>
+      </div>
+    }
+  </div>
+}

@@ -20,7 +20,6 @@ import {
     BaseEntity,
     BaseEntityResult,
     ConcurrencyCheckMode,
-    SerializeCloneChangeContext,
     DatabaseProviderBase,
     EntityInfo,
     EntityFieldInfo,
@@ -29,10 +28,13 @@ import {
     ProjectRowsToFields,
     ProjectEntityValueRowsForUser,
     FieldSecurityError,
+    MarkClientSafeRefusal,
+    IsClientSafeRefusal,
     FieldSecuritySQLGate,
     ProviderBase,
     EntitySaveOptions,
     EntityDeleteOptions,
+    IsDatestampsOnlyReturnMode,
     EntityPermissionType,
     ExecuteSQLOptions,
     ILocalStorageProvider,
@@ -40,6 +42,10 @@ import {
     Metadata,
     RunView,
     RunViewParams,
+    GetServerSecurityPredicates,
+    GetServerSecurityPredicateEntries,
+    GetServerSecuritySessionScope,
+    IsUnscopedAnonymousMagicLinkUser,
     RunViewParameters,
     RunViewParameterScalar,
     RunViewParameterValue,
@@ -63,7 +69,6 @@ import {
     QueryCacheAuthorization,
     QueryDefinitionSignature,
     RunQueryCacheStatus,
-    QueryCategoryInfo,
     AggregateResult,
     AggregateValue,
     CompositeKey,
@@ -87,9 +92,13 @@ import {
     IsDiagnosticCaptureSuppressed,
     PostCommitTask,
     PostCommitToken,
+    PostCommitCoalesceMode,
     StripStopWords,
     DatabasePlatform,
     QueryExecutionSpec,
+    RLSEnforcementMode,
+    RowFilterParameterBinder,
+    RowLevelSecurityFilterInfo,
     SaveContext,
     SaveContextField,
     SaveSQLResult,
@@ -105,20 +114,47 @@ import {
     ValidateUserViewProperties,
     ResolveViewPropertyValues,
     BuildViewPropertyFilter,
+    AgentExecutionContext,
     ServerOperationScopeManager,
     NormalizeRunViewParameters,
+    CollectListFilterIds,
+    CompositeFilter,
     CompositeFilterSQLCompiler,
+    IsPostRunViewProtectedEntity,
+    RegisterDeclaredQueryRelation,
+    GetDeclaredQueryRelations,
+    type DeclaredQueryRelation,
+    ListFilterError,
+    ParseRuntimeCompiledUserViewFilter,
+    RequiresRuntimeFilterCompilation,
+    type CompositeFilterDescriptor,
+    type CompositeFilterSQLCompileOptions,
+    type EntityHopSecurityResult,
+    type FilterNode,
+    GetRecordChangeQueryRowFilter,
+    WellKnownUserSource,
+    type RLSEnforcementRolloutConfig,
+    type RLSStampAttachment,
+    type RLSStampScope,
+    type RLSStampSQLParts,
+    type RLSStatementClassification,
+    type RLSTransactionLocalClient,
+    ComputeRunQueryRLSScopeKey,
+    RLSSessionContext,
+    RLSSessionStamp,
+    MarkInternalRLSSessionStampSkip,
 } from '@memberjunction/core';
 
-import { BytesToBase64, GroupByUUID, IndexByUUID, IsByteArray, IsValidUUID, MJGlobal, NormalizeUUID, ScanSQLForScreening, SQLExpressionValidator, UnwrapPhraseQuotes, UUIDsEqual, UUIDSet } from '@memberjunction/global';
+import { BytesToBase64, EscapeSQLString, GetGlobalObjectStore, GroupByUUID, IndexByUUID, IsByteArray, IsEncryptedSentinel, IsValidUUID, MJGlobal, NormalizeUUID, ScanSQLForScreening, SQLExpressionValidator, UnwrapPhraseQuotes, UUIDsEqual, UUIDSet } from '@memberjunction/global';
 import { QueryPagingEngine } from './queryPagingEngine.js';
 // QueryParameterProcessor is now called internally by RenderPipeline
-import { createHash } from 'node:crypto';
+import { createHash, type Hash } from 'node:crypto';
 import { v4 as uuidv4 } from 'uuid';
 import { ApplyStatementTransforms, SqlLoggingSessionImpl } from './SqlLogger.js';
 import { DatabasePoolStats, SqlLoggingOptions, SqlLoggingSession } from './types.js';
 import { SQLDialect, GetDialect } from '@memberjunction/sql-dialect';
 import { SQLParser, SqlDocument, EditSet, SqlTokens, IsReadOnlyQuery, CheckAggregateExpression, IsBalancedSQLFragment, SplitTopLevelAndTerms, type BalancedFragmentOptions } from '@memberjunction/sql-parser';
+import { RewriteRLSClauseForTargetRelation } from './rlsEnforcementDriver.js';
 import { DescribeStatementFailure, type DescribedColumn, type DescribeStatementResult } from './describeStatement.js';
 import { NamedQueryParameter, TypedBindValue, TypedQueryParameter } from './typedQueryParameter.js';
 import { RowFilterBoundParameter, RowFilterParameterCollector } from './rowFilterParameters.js';
@@ -128,6 +164,7 @@ import { FindProjectionStars } from './fieldSecurity/projectionStars.js';
 import { UndescribedColumnNames, WithheldColumnNames, WithholdColumns } from './fieldSecurity/queryColumnSecurity.js';
 // QueryCompositionEngine is now owned by RenderPipeline
 import { RenderPipeline, type RenderResult } from './renderPipeline.js';
+import { SafetyGate } from './composition/safetyGate.js';
 import { CRUDSprocType, UseJsonArgShape } from './crudSprocFieldRules.js';
 import { SaveCoercedValue, SaveCallBinding, SaveSQLFragment, SaveReturnContext } from './saveTypes.js';
 import {
@@ -142,11 +179,15 @@ import type { RecordChangePayload } from '@memberjunction/core';
 import {
     GetQueryApprovalStateAsync,
     MJEntityAIActionEntity,
+    MJEntityPermissionEntity,
+    MJQueryCategoryEntity,
     MJQueryEntityExtended,
     RenderedSQLCheckResult,
     MJQueryParameterEntity,
+    MJRowLevelSecurityFilterEntity,
     MJUserViewEntityExtended,
     QueryEngine,
+    UserCanApproveQueries,
     ViewInfo,
 } from '@memberjunction/core-entities';
 
@@ -159,8 +200,9 @@ import { ActionResult, BuildEntityChangeContext, DurableEntityActionRegistry } f
 import { TransactionFrameTracker } from './TransactionFrameTracker';
 import { TransactionAffinity, type TransactionMembership } from './TransactionAffinity.js';
 import { CountOnlyBatchCoalescer, CountOnlyRow, IsCoalescibleCountBatch } from './countOnlyBatch';
-import { ClientClauseScreen, type ClientClauseScreeningProvider } from './clientClauseScreen.js';
+import { ClientClauseScreen, type ClientClauseScreeningProvider, type DeclaredRelationReference, type ResolveStatementEntitiesOptions } from './clientClauseScreen.js';
 import { IsSystemUser } from './systemUser.js';
+import { UserCache } from './UserCache.js';
 import {
     CreateSnapshots,
     FieldsLackingStoredValue,
@@ -170,12 +212,246 @@ import {
     WidenUpdateSnapshots,
 } from './recordChangeSnapshot.js';
 import { NodeAsyncServerOperationScopeTracker } from './NodeAsyncServerOperationScopeTracker.js';
+import { NodeAsyncRLSIdentityTracker } from './NodeAsyncRLSIdentityTracker.js';
+import { NodeAsyncAgentExecutionContextTracker } from './NodeAsyncAgentExecutionContextTracker.js';
+import {
+    ExecuteWithTransactionLocalRLSStampForProvider,
+    PrepareSameBatchRLSStampForProvider,
+    type SameBatchRLSStampResult,
+    type TransactionLocalRLSExecutionParams,
+} from './rlsStampingTemplate.js';
+import { AutoParameterizeLiteralUUIDs } from './uuidFilterParameterizer.js';
+import {
+    BuildProtectedRLSBaseTableSet,
+    BuildRLSFilterCatalogFromMetadata,
+    CompileRLSEntityEnforcementRules,
+    ComputeRLSEntityRuleHash,
+    DEFAULT_RLS_BYPASS_ROLE,
+    EvaluateRLSEntityRollout,
+    ExtractRLSRuleHashFromSQL,
+    IsRLSHelperViewSourceEntity,
+    SENSITIVE_RLS_ENTITY_NAMES,
+    ValidateRLSRolloutAtStartup,
+    type RLSOperationType,
+} from './rlsEnforcementDriver.js';
 
 // Install Node AsyncLocalStorage-backed authority scope tracker on server startup so concurrent
 // in-flight requests / remote operations maintain isolated ServerOperationScopeFrame stacks.
 ServerOperationScopeManager.Instance.SetTracker(new NodeAsyncServerOperationScopeTracker());
+// Install Node AsyncLocalStorage-backed request identity tracker for per-statement native RLS stamping.
+RLSSessionContext.Instance.SetTracker(new NodeAsyncRLSIdentityTracker());
+// Install Node AsyncLocalStorage-backed ambient agent execution tracker for entity-layer security guards.
+AgentExecutionContext.Instance.SetTracker(new NodeAsyncAgentExecutionContextTracker());
 import { EncryptionEngine, IsEncryptionKeyUnavailable, ReportEncryptionKeyUnavailable } from '@memberjunction/encryption';
 import { GeoCodeSyncService, GeocodeResult } from '@memberjunction/geo-core';
+
+/** Options for {@link GenericDatabaseProvider.IntrospectLiveRLSEnforcementState}. */
+export interface RLSLiveIntrospectionOptions {
+    /** When true, also loads existing index key-column signatures (`schema.table:col1,col2`). */
+    readonly IncludeIndexSignatures?: boolean;
+    /**
+     * Optional schema names hosting enforced RLS entities so SQL Server catalog introspection
+     * can verify `VIEW DEFINITION` visibility on custom schemas beyond the core schema.
+     */
+    readonly TargetSchemas?: ReadonlyArray<string>;
+}
+
+/** Minimal SQL query runner callback used by static provider RLS catalog introspection helpers. */
+export type RLSIntrospectionQueryRunner = <T extends Record<string, unknown> = Record<string, unknown>>(
+    sql: string
+) => Promise<T[]>;
+
+/**
+ * Live database RLS catalog & login-exemption state returned by platform-specific providers
+ * to {@link GenericDatabaseProvider.VerifyRLSEnforcementRuntimeHealth}, CodeGen reconciliation,
+ * and CLI preflight guards (single canonical introspection contract per dialect).
+ */
+export interface RLSLiveEnforcementState {
+    readonly LoginName: string;
+    readonly LoginExempt: boolean;
+    readonly ActivePolicyCount: number;
+    readonly PolicyHashes: Map<string, string | null>;
+    readonly ViewHashes: Map<string, string | null>;
+    readonly ExistingIndexSignatures: Set<string>;
+    /**
+     * Map of lowercased `schema.basetable` -> live database integrity violations detected beyond
+     * comment/hash presence (e.g. PostgreSQL `relrowsecurity = false`, `relforcerowsecurity = false`,
+     * modified `pg_policy` expression digest, missing command policy, or dependent views missing
+     * `security_invoker = true` / `security_barrier = true`).
+     */
+    readonly IntegrityViolationsByTable?: Map<string, string[]>;
+    /** Dialect-specific remediation instruction for granting RLS bypass to `LoginName`. */
+    readonly GrantBypassHint?: string;
+    /** Set when the database login lacks metadata visibility (e.g. SQL Server VIEW DEFINITION) to inspect policy catalogs. */
+    readonly CatalogWarning?: string;
+    /** Lowercased schema names where the connected login lacks catalog visibility (`VIEW DEFINITION`). */
+    readonly UnreadableSchemas?: ReadonlyArray<string>;
+    /**
+     * True when the database connection holds elevated DDL / ownership privileges outside
+     * `mj_rls_bypass` (e.g., SQL Server `IS_MEMBER('db_owner') = 1` or `IS_SRVROLEMEMBER('sysadmin') = 1`,
+     * or PostgreSQL `SUPERUSER`), which implicitly bypasses or can disable native RLS policies.
+     * Kept distinct from `LoginExempt` so CLI `mj_rls_bypass` checks are never fooled.
+     */
+    readonly HasElevatedDDLPrivilege?: boolean;
+    /** Human-readable explanation of which elevated DDL/owner role triggered {@link HasElevatedDDLPrivilege}. */
+    readonly ElevatedDDLPrivilegeReason?: string;
+}
+
+/**
+ * Formats an actionable operator error when a CLI/CodeGen database login is not exempt from
+ * database-level Row-Level Security using the dialect-specific {@link RLSLiveEnforcementState.GrantBypassHint}.
+ */
+export function FormatRLSLoginExemptionError(
+    state: Pick<RLSLiveEnforcementState, 'LoginName' | 'ActivePolicyCount' | 'GrantBypassHint'>,
+    _platform: 'sqlserver' | 'postgresql',
+    bypassRoleName: string = DEFAULT_RLS_BYPASS_ROLE,
+    reason: 'active-policies' | 'enabling-policies' = 'active-policies'
+): string {
+    const scopePhrase =
+        reason === 'enabling-policies'
+            ? 'before enabling Row-Level Security policies (creating policies with a non-exempt login would immediately block future migrate, sync push, and codegen runs)'
+            : `while ${state.ActivePolicyCount} MJ RLS polic(ies) are active`;
+    const hint = state.GrantBypassHint ?? `Grant role '${bypassRoleName}' to '${state.LoginName}'.`;
+    const recovery =
+        reason === 'active-policies'
+            ? ` Alternatively, drop RLS policies first with \`mj rls reconcile --mode off\`.`
+            : '';
+    return `Database login '${state.LoginName}' is NOT exempt from Row-Level Security ${scopePhrase}. ${hint}${recovery}`;
+}
+
+/**
+ * Structured live-database RLS enforcement health report produced at MJAPI startup and on demand
+ * by {@link GenericDatabaseProvider.VerifyRLSEnforcementRuntimeHealth} (W1, W2, W5).
+ */
+export interface RLSEnforcementHealthReport {
+    readonly Status: 'healthy' | 'degraded' | 'misconfigured';
+    readonly Mode: RLSEnforcementMode;
+    readonly ActivePolicyCount: number;
+    readonly MissingEntities: readonly string[];
+    readonly UnexpectedPolicyTables: readonly string[];
+    readonly DriftedEntities: readonly string[];
+    readonly LoginName: string;
+    readonly LoginExempt: boolean;
+    readonly UnstampedProbeRan: boolean;
+    readonly UnstampedProbePassed: boolean;
+    /** Explicit probe outcome: `'inconclusive'` when all checked enforced tables are empty (0 rows). */
+    readonly UnstampedProbeStatus: 'passed' | 'failed' | 'inconclusive' | 'skipped';
+    readonly Errors: readonly string[];
+    readonly Warnings: readonly string[];
+    readonly FixHint?: string;
+    readonly HasElevatedDDLPrivilege?: boolean;
+    readonly ElevatedDDLPrivilegeReason?: string;
+    readonly CatalogWarning?: string;
+}
+
+/**
+ * Configuration inputs evaluated at MJAPI startup against {@link RLSEnforcementHealthReport}.
+ */
+export interface RLSStartupPolicyCheckConfig {
+    readonly Mode: RLSEnforcementMode;
+    readonly EnableRLSSessionStamping: boolean;
+    /**
+     * The configured `rlsEnforcement.strictStartupCheck`. Omitted means "not configured": strict
+     * when session stamping is on, and lenient otherwise except for an unreadable catalog with
+     * stamping off (see {@link AssertRLSEnforcementStartupHealth}).
+     */
+    readonly StrictStartupCheck?: boolean;
+    readonly BypassRoleName: string;
+}
+
+/**
+ * Evaluates live database RLS health at server startup and enforces fail-closed invariants:
+ *
+ * 1. **Policies present while stamping is off (ALWAYS FATAL regardless of `StrictStartupCheck`):**
+ *    Refuses startup whenever live MJ RLS policies exist (`ActivePolicyCount > 0` or
+ *    `UnexpectedPolicyTables.length > 0`) while `EnableRLSSessionStamping === false`,
+ *    because ordinary queries would silently return 0 rows across all protected tables.
+ * 2. **Elevated DDL / database ownership on the service login (`db_owner`, `dbo`, `sysadmin`, `SUPERUSER`):**
+ *    When RLS is active (`Mode !== 'off'` or `EnableRLSSessionStamping === true`), refuses startup when
+ *    `StrictStartupCheck === true` and logs a loud error warning when `StrictStartupCheck === false`
+ *    (explicit dev opt-out).
+ * 3. **Unreadable policy catalog (`report.CatalogWarning`):** refuses startup under strict checks.
+ *    With stamping off it also refuses when `StrictStartupCheck` is omitted: the login cannot see
+ *    whether policies exist, so invariant 1 cannot be proven. Only an explicit `false` downgrades
+ *    that case to a warning.
+ * 4. **General RLS misconfiguration under strict startup:**
+ *    Refuses startup when `report.Status === 'misconfigured'` under strict checks.
+ *
+ * When `StrictStartupCheck` is omitted, strict checks apply whenever session stamping is on.
+ */
+export function AssertRLSEnforcementStartupHealth(
+    report: RLSEnforcementHealthReport,
+    config: RLSStartupPolicyCheckConfig,
+    logError: (message: string) => void = LogError
+): void {
+    const stampingOff = !config.EnableRLSSessionStamping;
+    const strict = config.StrictStartupCheck ?? config.EnableRLSSessionStamping;
+    const activeCount = Math.max(report.ActivePolicyCount, report.UnexpectedPolicyTables.length);
+    if (stampingOff && activeCount > 0) {
+        const tableDetail =
+            report.UnexpectedPolicyTables.length > 0 ? ` (${report.UnexpectedPolicyTables.join(', ')})` : '';
+        throw new Error(
+            `MJAPI startup refused (FATAL regardless of strictStartupCheck): database currently has ` +
+                `${activeCount} active MJ RLS polic(ies)${tableDetail} while rlsEnforcement.mode='${config.Mode}' ` +
+                `has session identity stamping disabled. Ordinary MJAPI queries would silently return 0 rows. ` +
+                `Fix: run \`mj rls reconcile --mode off\` (with a '${config.BypassRoleName}' login) to drop database RLS policies, ` +
+                `OR enable \`rlsEnforcement: { mode: 'sensitive' }\` in mj.config.cjs and restart MJAPI.`
+        );
+    }
+
+    const rlsActive = config.EnableRLSSessionStamping || config.Mode !== 'off';
+    if (rlsActive && report.HasElevatedDDLPrivilege) {
+        const reason = report.ElevatedDDLPrivilegeReason ?? 'elevated database ownership / DDL privilege (db_owner / sysadmin / SUPERUSER)';
+        const msg =
+            `MJAPI database login '${report.LoginName}' holds ${reason} while Native RLS is active ` +
+            `(rlsEnforcement.mode='${config.Mode}'). On SQL Server / PostgreSQL this implicitly bypasses ` +
+            `or can disable security policies. Configure MJAPI to connect with a dedicated non-exempt, ` +
+            `non-owner service login (never db_owner, sysadmin, or SUPERUSER), or set ` +
+            `\`rlsEnforcement.strictStartupCheck: false\` explicitly in dev-only environments.`;
+        if (strict) {
+            throw new Error(`MJAPI startup refused: ${msg}`);
+        }
+        logError(`[RLS Startup Check CRITICAL WARNING] ${msg}`);
+    }
+
+    if (report.CatalogWarning) {
+        assertReadableRLSCatalog(report, config, strict, logError);
+    }
+
+    if (report.Status === 'misconfigured' && strict) {
+        throw new Error(
+            `MJAPI startup refused due to RLS enforcement misconfiguration: ${report.Errors.join(' | ')}` +
+                (report.FixHint ? ` Fix: ${report.FixHint}` : '')
+        );
+    }
+}
+
+/**
+ * Handles a policy catalog the login cannot read. With stamping off, an unreadable catalog
+ * reports zero policies whether or not any exist, so it refuses unless the operator explicitly
+ * set `strictStartupCheck: false`.
+ */
+function assertReadableRLSCatalog(
+    report: RLSEnforcementHealthReport,
+    config: RLSStartupPolicyCheckConfig,
+    strict: boolean,
+    logError: (message: string) => void
+): void {
+    const fix = report.FixHint ? ` Fix: ${report.FixHint}` : '';
+    if (strict) {
+        throw new Error(`MJAPI startup refused: RLS catalog inspection cannot verify database security policies: ${report.CatalogWarning}${fix}`);
+    }
+    const blindWithStampingOff = !config.EnableRLSSessionStamping && config.StrictStartupCheck !== false;
+    if (blindWithStampingOff) {
+        throw new Error(
+            `MJAPI startup refused: session identity stamping is off (rlsEnforcement.mode='${config.Mode}') and the login ` +
+                `cannot read the policy catalog, so MJAPI cannot confirm that no MJ RLS policies are active. ` +
+                `If any are, ordinary queries would silently return 0 rows. ${report.CatalogWarning}${fix} ` +
+                `If you are sure the database has no MJ RLS policies, set \`rlsEnforcement.strictStartupCheck: false\` explicitly.`
+        );
+    }
+    logError(`[RLS Startup Check CRITICAL WARNING] RLS catalog inspection is incomplete: ${report.CatalogWarning}`);
+}
 
 /**
  * Configuration options for batch SQL execution.
@@ -204,6 +480,10 @@ interface PostCommitEntry {
     Description: string;
     /** Transaction frame that owns the entry (1 = outermost). */
     Depth: number;
+    /** Optional coalescing key deduplicated at outermost commit. */
+    CoalesceKey?: string;
+    /** Deduplication policy when multiple entries share `CoalesceKey`. */
+    CoalesceMode?: PostCommitCoalesceMode;
 }
 
 /** How one dataset item reads for the caller, or why it is refused. */
@@ -259,7 +539,7 @@ interface QueryColumnFilter {
  */
 /**
  * Thrown when a nested savepoint fails because the ambient physical transaction
- * was already rolled back by the server (mssql ENOTBEGUN/EABORT, pg 25P01).
+ * was already rolled back or aborted by the server (mssql ENOTBEGUN/EABORT, pg 25P01/25P02).
  * Opening a second physical TX would commit inner work after the outer writes
  * were gone. Callers must fail the outer unit — `Save()` returns false.
  */
@@ -401,6 +681,24 @@ export function FormatSqlParameterTypesForError(parameters: unknown): string {
         .map(s => `${s.name}:${s.type}${s.byteLength !== undefined ? `(${s.byteLength}B)` : ''}`)
         .join(', ');
 }
+
+/**
+ * Formats the error message thrown when a caller-supplied `ExtraFilter` or `OrderBy`
+ * fails {@link DatabaseProviderBase.ValidateUserProvidedSQLClause}.
+ */
+export function FormatInvalidSQLClauseError(clauseType: 'ExtraFilter' | 'OrderBy', clause: string): string {
+    return clauseType === 'ExtraFilter'
+        ? `Invalid Extra Filter: ${clause}, contains one more for forbidden keywords`
+        : `Invalid Order By clause: ${clause}, contains one more for forbidden keywords`;
+}
+
+/** The run-time checks of a saved query for one user, and why the draft screen or relation gate refused it, if it did. */
+type QueryRunCheckResult = RenderedSQLCheckResult & {
+    /** Why {@link GenericDatabaseProvider.draftScreenRefusal} refused a draft. For the operator log; never shown to the user. */
+    draftScreenRefusal?: string;
+    /** Why the unrecognized-relation gate (Finding 470) refused a query. For the operator log; never shown to the user. */
+    unrecognizedRelationRefusal?: string;
+};
 
 export abstract class GenericDatabaseProvider extends DatabaseProviderBase implements ClientClauseScreeningProvider {
     private static readonly _sqlObserversGlobalKey = '___MJ_SQL_OBSERVERS___';
@@ -579,6 +877,1411 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
     public DeltaUpdates: boolean = true;
 
     /**
+     * Enables per-statement database session identity stamping (`sp_set_session_context` on SQL Server,
+     * `set_config(..., true)` on PostgreSQL) under MJ's shared service login.
+     *
+     * Defaults to `false` — new native RLS behaviour ships switched off until explicitly opted in.
+     * When `false`, database execution incurs zero extra statements or parameter bindings.
+     */
+    public EnableRLSSessionStamping: boolean = false;
+
+    /**
+     * When `true` alongside {@link EnableRLSSessionStamping}, logs the caller label for any SQL
+     * statement that reaches execution with neither an explicit `contextUser` nor an ambient
+     * AsyncLocalStorage request user (causing an unstamped fail-closed stamp).
+     */
+    public LogUnstampedRLSStatements: boolean = false;
+
+    /**
+     * Optional observer invoked whenever a SQL statement resolves an unstamped fail-closed
+     * {@link RLSSessionStamp} while {@link EnableRLSSessionStamping} is enabled. Useful for
+     * tests and telemetry that assert zero missed caller paths.
+     */
+    public OnUnstampedRLSStatement?: (callerLabel: string) => void;
+
+    /**
+     * Database-level RLS rollout configuration. Raw unconfigured provider instances start at
+     * `{ Mode: 'off' }` (matching `EnableRLSSessionStamping = false`) until
+     * {@link ConfigureRLSEnforcementRollout} is called (which defaults to `Mode: 'sensitive'`).
+     * When entities are enabled here, caller-SQL screens refuse direct reads of their underlying
+     * base tables (B2) and startup validation warns if any enabled entity has `'Application'`-layer
+     * filters (S5).
+     */
+    public RLSEnforcementRolloutConfig: RLSEnforcementRolloutConfig = { Mode: 'off' };
+
+    private static readonly protectedQueryAuditStoreKey = 'MJ_GenericDatabaseProvider_ProtectedQueryAuditByScope';
+    private static fallbackProtectedQueryAuditByScope: Map<string, string> | null = null;
+
+    private lastValidatedRLSSignature: string | null = null;
+    private lastProtectedQueryAuditSignature: string | null = null;
+
+    private static getProtectedQueryAuditCache(): Map<string, string> {
+        const g = MJGlobal.Instance.GetGlobalObjectStore();
+        if (g) {
+            if (!g[GenericDatabaseProvider.protectedQueryAuditStoreKey]) {
+                g[GenericDatabaseProvider.protectedQueryAuditStoreKey] = new Map<string, string>();
+            }
+            return g[GenericDatabaseProvider.protectedQueryAuditStoreKey] as Map<string, string>;
+        }
+        GenericDatabaseProvider.fallbackProtectedQueryAuditByScope ??= new Map<string, string>();
+        return GenericDatabaseProvider.fallbackProtectedQueryAuditByScope;
+    }
+
+    private getProtectedQueryAuditScopeKey(): string {
+        let connKey = '';
+        try {
+            connKey = this.InstanceConnectionString ?? '';
+        } catch {
+            // SQLServerDataProvider.InstanceConnectionString reads this._pool.config without a null guard on _pool
+            connKey = '';
+        }
+        return `${this.PlatformKey}|${connKey}`;
+    }
+
+    /**
+     * Copies process-wide native RLS session-stamping configuration from `source` onto this
+     * provider (used by per-request, read-only, and independent provider factories so they
+     * share identical stamping settings over a shared pool).
+     */
+    public CopyRLSSessionStampingConfigFrom(source: GenericDatabaseProvider): void {
+        const configChanged =
+            this.rlsRolloutConfigSignature(this.RLSEnforcementRolloutConfig) !==
+            this.rlsRolloutConfigSignature(source.RLSEnforcementRolloutConfig);
+        this.EnableRLSSessionStamping = source.EnableRLSSessionStamping;
+        this.LogUnstampedRLSStatements = source.LogUnstampedRLSStatements;
+        this.OnUnstampedRLSStatement = source.OnUnstampedRLSStatement;
+        this.RLSEnforcementRolloutConfig = source.RLSEnforcementRolloutConfig;
+        this._lastRLSEnforcementHealthReport = source._lastRLSEnforcementHealthReport;
+        this._verifiedNativeReadEntities = new Set<string>(source._verifiedNativeReadEntities);
+        this._verifiedNativeReadEntitiesRef = source._verifiedNativeReadEntitiesRef;
+        const clonedOps = new Map<string, ReadonlySet<RLSOperationType>>();
+        for (const [entityName, ops] of source._verifiedNativeOpsByEntity.entries()) {
+            clonedOps.set(entityName, new Set<RLSOperationType>(ops));
+        }
+        this._verifiedNativeOpsByEntity = clonedOps;
+        this._verifiedNativeOpsByEntityRef = source._verifiedNativeOpsByEntityRef;
+        this._rlsDriftEntities = new Map<string, string>(source._rlsDriftEntities);
+        this.lastValidatedRLSSignature = configChanged ? null : source.lastValidatedRLSSignature;
+    }
+
+    /**
+     * Configures database-level RLS rollout mode and arms per-statement session stamping
+     * whenever rollout is active (`Mode !== 'off'` or any `EntityOverrides` entry is `'on'`).
+     * Centralizes rollout + stamping activation in the base provider (Master Plan §4.3).
+     */
+    public ConfigureRLSEnforcementRollout(
+        config?: RLSEnforcementRolloutConfig | null,
+        defaultMode: RLSEnforcementRolloutConfig['Mode'] = 'sensitive'
+    ): void {
+        const effective: RLSEnforcementRolloutConfig = config ?? { Mode: defaultMode };
+        const configChanged =
+            this.rlsRolloutConfigSignature(this.RLSEnforcementRolloutConfig) !==
+            this.rlsRolloutConfigSignature(effective);
+        this.RLSEnforcementRolloutConfig = effective;
+        const hasEnabledOverride = Object.values(effective.EntityOverrides ?? {}).some(v => v === 'on');
+        this.EnableRLSSessionStamping = effective.Mode !== 'off' || hasEnabledOverride;
+        if (configChanged) {
+            // Preserve lastValidatedRLSSignature when callers (e.g. SQLServerDataProvider.Config on
+            // Refresh) re-apply the identical RLSEnforcementRolloutConfig after super.Config().
+            this.lastValidatedRLSSignature = null;
+            this._lastRLSEnforcementHealthReport = null;
+            this._verifiedNativeReadEntities = new Set<string>();
+            this._verifiedNativeReadEntitiesRef = null;
+            this._verifiedNativeOpsByEntity = new Map<string, ReadonlySet<RLSOperationType>>();
+            this._verifiedNativeOpsByEntityRef = null;
+        }
+    }
+
+    /**
+     * Validates configured RLS rollout rules against loaded entity metadata and logs a startup
+     * warning for any enabled entity (including `EntityOverrides = 'on'`) whose effective layer
+     * is `'Application'` (S5).
+     */
+    public ValidateRLSEnforcementRolloutAtStartup(
+        warnFn?: (message: string) => void
+    ): string[] {
+        const sig = warnFn ? null : this.computeRLSValidationSignature();
+        const warnings = ValidateRLSRolloutAtStartup(
+            this.Entities ?? [],
+            this.RowLevelSecurityFilters ?? [],
+            this.RLSEnforcementRolloutConfig,
+            this.PlatformKey,
+            warnFn
+        );
+        if (sig !== null) {
+            this.lastValidatedRLSSignature = sig;
+        }
+        return warnings;
+    }
+
+    /**
+     * Runs {@link ValidateRLSEnforcementRolloutAtStartup} from {@link Config} only when rollout
+     * settings, RLS filters, or RLS-relevant entity schema/permissions changed since the last
+     * validation on this provider, avoiding synchronous 530-entity SQL-AST compilation blocking
+     * the event loop after metadata-only refreshes (e.g. `UserViewMaxRows` edits).
+     */
+    private validateRLSEnforcementRolloutIfChanged(): void {
+        const hasAnyOverrideOn = Object.values(this.RLSEnforcementRolloutConfig.EntityOverrides ?? {}).some(v => v === 'on');
+        if (this.RLSEnforcementRolloutConfig.Mode === 'off' && !hasAnyOverrideOn) {
+            this.lastValidatedRLSSignature = null;
+            return;
+        }
+        const sig = this.computeRLSValidationSignature();
+        if (sig === this.lastValidatedRLSSignature) {
+            return;
+        }
+        ValidateRLSRolloutAtStartup(
+            this.Entities ?? [],
+            this.RowLevelSecurityFilters ?? [],
+            this.RLSEnforcementRolloutConfig,
+            this.PlatformKey
+        );
+        this.lastValidatedRLSSignature = sig;
+    }
+
+    private static updateSha256Record(
+        hash: Hash,
+        fields: ReadonlyArray<string | number | boolean | null | ReadonlyArray<readonly [string, string]>>
+    ): void {
+        hash.update(JSON.stringify(fields)).update('\u0000');
+    }
+
+    private static updateSha256SortedRecords(hash: Hash, encodedRecords: string[]): void {
+        if (encodedRecords.length > 1) {
+            encodedRecords.sort();
+        }
+        for (const encoded of encodedRecords) {
+            hash.update(encoded).update('\u0000');
+        }
+    }
+
+    /** Compare the canonical records directly during provider setup. The full
+     * validation digest still consumes exactly this JSON plus its separator. */
+    private rlsRolloutConfigSignature(cfg: RLSEnforcementRolloutConfig): string {
+        const overrides = Object.entries(cfg.EntityOverrides ?? {}).sort(([a], [b]) => a.localeCompare(b));
+        return JSON.stringify([this.PlatformKey, cfg.Mode, cfg.AllowBootstrapEntities ?? false, overrides]);
+    }
+
+    private computeRLSValidationSignature(): string {
+        const hash = createHash('sha256');
+        GenericDatabaseProvider.updateSha256Record(hash, ['rls-validation']);
+        hash.update(this.rlsRolloutConfigSignature(this.RLSEnforcementRolloutConfig)).update('\u0000');
+        const filterRecords = (this.RowLevelSecurityFilters ?? []).map(f =>
+            JSON.stringify([
+                f.ID ? NormalizeUUID(f.ID) : '',
+                f.Name ?? '',
+                f.FilterText ?? '',
+                f.PlatformVariants ?? '',
+            ])
+        );
+        GenericDatabaseProvider.updateSha256SortedRecords(hash, filterRecords);
+        const sortedEntities = [...(this.Entities ?? [])].sort(
+            (a, b) =>
+                NormalizeUUID(a.ID ?? '').localeCompare(NormalizeUUID(b.ID ?? '')) ||
+                (a.Name ?? '').localeCompare(b.Name ?? '')
+        );
+        for (const e of sortedEntities) {
+            this.feedEntityRLSSignature(hash, e);
+        }
+        return hash.digest('hex');
+    }
+
+    private feedEntityRLSSignature(hash: Hash, entity: EntityInfo): void {
+        GenericDatabaseProvider.updateSha256Record(hash, [
+            entity.ID ? NormalizeUUID(entity.ID) : '',
+            entity.Name,
+            entity.SchemaName ?? '',
+            entity.BaseTable ?? '',
+            entity.BaseView ?? '',
+            Boolean(entity.VirtualEntity),
+            entity.ParentID ? NormalizeUUID(entity.ParentID) : '',
+        ]);
+        const fieldRecords = (entity.Fields ?? []).map(field =>
+            JSON.stringify([
+                field.Name,
+                field.Type ?? '',
+                Boolean(field.IsVirtual),
+                Boolean(field.IsPrimaryKey),
+                field.Length ?? null,
+                field.SQLFullType ?? '',
+            ])
+        );
+        GenericDatabaseProvider.updateSha256SortedRecords(hash, fieldRecords);
+        const permissionRecords = (entity.Permissions ?? []).map(p =>
+            JSON.stringify([
+                p.EntityID ? NormalizeUUID(p.EntityID) : '',
+                p.RoleID ? NormalizeUUID(p.RoleID) : '',
+                p.Role ?? '',
+                p.Type ?? '',
+                typeof p.IsDeny === 'boolean' ? p.IsDeny : null,
+                Boolean(p.CanRead),
+                Boolean(p.CanCreate),
+                Boolean(p.CanUpdate),
+                Boolean(p.CanDelete),
+                p.ReadRLSFilterID ? NormalizeUUID(p.ReadRLSFilterID) : '',
+                p.CreateRLSFilterID ? NormalizeUUID(p.CreateRLSFilterID) : '',
+                p.UpdateRLSFilterID ? NormalizeUUID(p.UpdateRLSFilterID) : '',
+                p.DeleteRLSFilterID ? NormalizeUUID(p.DeleteRLSFilterID) : '',
+            ])
+        );
+        GenericDatabaseProvider.updateSha256SortedRecords(hash, permissionRecords);
+    }
+
+    private computeUnscopedQueryAuditSignature(candidateQueries: readonly MJQueryEntityExtended[]): string {
+        const hash = createHash('sha256');
+        GenericDatabaseProvider.updateSha256Record(hash, [
+            'protected-query-audit',
+            this.PlatformKey,
+            GetRecordChangeQueryRowFilter() !== null,
+        ]);
+        const entityRecords = (this.Entities ?? []).map(e => {
+            const usableAlternateViews = (e.AlternateBaseViews ?? [])
+                .filter(v => v.IsUsable)
+                .map(v => [v.EffectiveSchemaName ?? '', v.ViewName ?? ''])
+                .sort(([sA, vA], [sB, vB]) => sA.localeCompare(sB) || vA.localeCompare(vB));
+            return JSON.stringify([
+                e.ID ? NormalizeUUID(e.ID) : '',
+                e.Name,
+                e.SchemaName ?? '',
+                e.BaseView ?? '',
+                e.BaseTable ?? '',
+                this.IsPostRunViewProtectedEntity(e.Name),
+                usableAlternateViews,
+            ]);
+        });
+        GenericDatabaseProvider.updateSha256SortedRecords(hash, entityRecords);
+        const queryRecords = candidateQueries
+            .filter(
+                q =>
+                    Boolean(q) &&
+                    q.Status === 'Approved' &&
+                    !q.ExternalDataSourceID &&
+                    !GenericDatabaseProvider.roleListGrants(q) &&
+                    !GenericDatabaseProvider.isSelfScopedProtectedQuery(q)
+            )
+            .map(q => {
+                const sql = (typeof q.GetPlatformSQL === 'function' ? q.GetPlatformSQL(this.PlatformKey) : q.SQL) ?? '';
+                const queryEntities = (q.QueryEntities ?? [])
+                    .map(qe => [qe.EntityID ? NormalizeUUID(qe.EntityID) : '', qe.Entity ?? ''])
+                    .sort(([idA, eA], [idB, eB]) => idA.localeCompare(idB) || eA.localeCompare(eB));
+                return JSON.stringify([
+                    q.ID ? NormalizeUUID(q.ID) : '',
+                    q.Name ?? '',
+                    sql,
+                    queryEntities,
+                ]);
+            });
+        GenericDatabaseProvider.updateSha256SortedRecords(hash, queryRecords);
+        return hash.digest('hex');
+    }
+
+    /**
+     * Startup operator notice (Item 7): scans Approved, non-external stored queries with no
+     * `MJ: Query Permissions` role list that read `PostRunView`-protected entities (such as
+     * `MJ: Conversations` and its children) and logs their names so operators see affected host
+     * queries at server startup before a caller hits a runtime refusal.
+     */
+    public LogUnscopedProtectedEntityQueriesAtStartup(
+        queries?: readonly MJQueryEntityExtended[],
+        warnFn?: (message: string) => void
+    ): Array<{ QueryID: string; QueryName: string; ProtectedEntities: string[] }> {
+        const useProcessAuditCache = !warnFn && queries === undefined;
+        const scopeKey = useProcessAuditCache ? this.getProtectedQueryAuditScopeKey() : null;
+        const globalCache = useProcessAuditCache ? GenericDatabaseProvider.getProtectedQueryAuditCache() : null;
+
+        const candidateQueries: readonly MJQueryEntityExtended[] =
+            queries ?? QueryEngine.Instance?.Queries ?? [];
+        if (
+            !candidateQueries ||
+            candidateQueries.length === 0 ||
+            !this.Entities.some((e) => this.IsPostRunViewProtectedEntity(e.Name))
+        ) {
+            if (useProcessAuditCache && scopeKey !== null && globalCache) {
+                this.lastProtectedQueryAuditSignature = null;
+                globalCache.delete(scopeKey);
+            }
+            return [];
+        }
+
+        const auditSignature = useProcessAuditCache
+            ? this.computeUnscopedQueryAuditSignature(candidateQueries)
+            : null;
+        if (
+            useProcessAuditCache &&
+            auditSignature !== null &&
+            scopeKey !== null &&
+            globalCache &&
+            (auditSignature === this.lastProtectedQueryAuditSignature || globalCache.get(scopeKey) === auditSignature)
+        ) {
+            this.lastProtectedQueryAuditSignature = auditSignature;
+            return [];
+        }
+
+        const entitiesById = IndexByUUID(this.Entities);
+        const affected: Array<{ QueryID: string; QueryName: string; ProtectedEntities: string[] }> = [];
+        for (const q of candidateQueries) {
+            if (!q || q.Status !== 'Approved' || q.ExternalDataSourceID) {
+                continue;
+            }
+            if (GenericDatabaseProvider.roleListGrants(q) || GenericDatabaseProvider.isSelfScopedProtectedQuery(q)) {
+                continue;
+            }
+            const protectedNames = new Set<string>();
+            for (const qe of q.QueryEntities ?? []) {
+                const meta = qe.EntityID ? entitiesById.Get(qe.EntityID) : undefined;
+                const entityName = (meta?.Name ?? qe.Entity ?? '').trim();
+                if (!entityName || !this.IsPostRunViewProtectedEntity(entityName)) {
+                    continue;
+                }
+                if (
+                    entityName.toLowerCase() === GenericDatabaseProvider.RECORD_CHANGES_ENTITY_LOWER &&
+                    GetRecordChangeQueryRowFilter() !== null
+                ) {
+                    continue;
+                }
+                protectedNames.add(entityName);
+            }
+            const sql = (typeof q.GetPlatformSQL === 'function' ? q.GetPlatformSQL(this.PlatformKey) : q.SQL) ?? '';
+            if (sql.trim()) {
+                try {
+                    const protectedFromSql = ClientClauseScreen.FindPostRunViewProtectedEntities(
+                        sql,
+                        this.Entities,
+                        this.Dialect,
+                        `query '${q.Name}'`,
+                        false
+                    ).filter((e) => {
+                        const normName = e.Name.trim().toLowerCase();
+                        return !(
+                            normName === GenericDatabaseProvider.RECORD_CHANGES_ENTITY_LOWER &&
+                            GetRecordChangeQueryRowFilter() !== null
+                        );
+                    });
+                    for (const e of protectedFromSql) {
+                        protectedNames.add(e.Name);
+                    }
+                } catch {
+                    // Non-fatal startup scan: runtime draftScreenRefusal remains authoritative.
+                }
+            }
+            if (protectedNames.size > 0) {
+                affected.push({
+                    QueryID: q.ID,
+                    QueryName: q.Name,
+                    ProtectedEntities: [...protectedNames],
+                });
+            }
+        }
+
+        if (useProcessAuditCache && auditSignature !== null && scopeKey !== null && globalCache) {
+            this.lastProtectedQueryAuditSignature = auditSignature;
+            globalCache.set(scopeKey, auditSignature);
+        }
+        if (affected.length > 0) {
+            const summary = affected
+                .map((a) => `${a.QueryName} (${a.ProtectedEntities.join(', ')})`)
+                .join('; ');
+            const message =
+                `[Security Startup Notice] ${affected.length} Approved query(ies) read PostRunView-protected entities ` +
+                `without an explicit MJ: Query Permissions role list and will be refused for non-Owner/non-System callers ` +
+                `until roles are assigned: ${summary}`;
+            if (warnFn) {
+                warnFn(message);
+            } else {
+                LogStatus(message);
+            }
+        }
+        return affected;
+    }
+
+    /** Entities whose `MJ: Entity Permissions` or `MJ: Row Level Security Filters` changed at runtime since last RLS reconciliation (W5). */
+    private _rlsDriftEntities: Map<string, string> = new Map<string, string>();
+    protected _lastRLSEnforcementHealthReport: RLSEnforcementHealthReport | null = null;
+    private _verifiedNativeReadEntities: Set<string> = new Set<string>();
+    private _verifiedNativeReadEntitiesRef: readonly EntityInfo[] | null = null;
+    private _verifiedNativeOpsByEntity: Map<string, ReadonlySet<RLSOperationType>> = new Map<string, ReadonlySet<RLSOperationType>>();
+    private _verifiedNativeOpsByEntityRef: readonly EntityInfo[] | null = null;
+
+    /** Returns the most recent runtime RLS health check report, if one has run. */
+    public get LastRLSEnforcementHealthReport(): RLSEnforcementHealthReport | null {
+        return this._lastRLSEnforcementHealthReport;
+    }
+
+    /**
+     * Positive, fail-closed gate confirming whether a `Read` query on `entityInfo` may skip
+     * duplicating the app-layer Role RLS WHERE clause (`{ SkipRoleClause: true }`) because live
+     * database native RLS (`Read` predicate on `BaseTable`) has been positively verified healthy
+     * for the exact current metadata snapshot (never skips API-key row filters, never skips on
+     * materialized snapshots, and never skips on soft-delete Delete checks).
+     */
+    protected shouldSkipAppLayerRoleRLSForVerifiedNativeRead(
+        entityInfo: EntityInfo,
+        user: UserInfo | undefined,
+        isMaterializedTarget = false
+    ): boolean {
+        return this.shouldSkipAppLayerRoleRLSForVerifiedNativeOp(entityInfo, user, 'Read', isMaterializedTarget);
+    }
+
+    private entityHasNativeRLSPolicy(entity: EntityInfo, op: RLSOperationType = 'Read'): boolean {
+        if (!this.EnableRLSSessionStamping) {
+            return false;
+        }
+        if (!EvaluateRLSEntityRollout(entity, this.RLSEnforcementRolloutConfig, SENSITIVE_RLS_ENTITY_NAMES).Enabled) {
+            return false;
+        }
+        if (this._verifiedNativeOpsByEntityRef === this.Entities) {
+            return Boolean(this._verifiedNativeOpsByEntity.get(entity.Name)?.has(op));
+        }
+        const perms = entity.Permissions ?? [];
+        const hasAnyFilter = perms.some(
+            (p) =>
+                p.Type !== 'Deny' &&
+                ((p.CanRead && Boolean(p.ReadRLSFilterID)) ||
+                    (p.CanCreate && Boolean(p.CreateRLSFilterID)) ||
+                    (p.CanUpdate && Boolean(p.UpdateRLSFilterID)) ||
+                    (p.CanDelete && Boolean(p.DeleteRLSFilterID)))
+        );
+        const isSensitiveStrictDenyOnly =
+            SENSITIVE_RLS_ENTITY_NAMES.has(entity.Name) &&
+            perms.some((p) => p.Type !== 'Deny' && (p.CanRead || p.CanCreate || p.CanUpdate || p.CanDelete));
+        return hasAnyFilter || isSensitiveStrictDenyOnly;
+    }
+
+    protected override ComputeRunViewRLSWhereClause(params: RunViewParams, contextUser?: UserInfo): string {
+        const user = contextUser ?? this.CurrentUser;
+        if (!user || !params.EntityName) {
+            return '';
+        }
+        const entity = this.EntityByName(params.EntityName);
+        if (!entity) {
+            return '';
+        }
+        return entity.GetEffectiveRowFilterWhereClause(user, EntityPermissionType.Read, '', undefined, undefined, {
+            HasNativePolicy: this.entityHasNativeRLSPolicy(entity, 'Read'),
+        });
+    }
+
+    /**
+     * Positive, fail-closed per-operation gate confirming whether database native RLS (`FILTER`
+     * or `BLOCK` predicate on `BaseTable`) is positively verified active for `(entityInfo, op)`
+     * so redundant app-layer Role RLS queries/clauses may be skipped (`{ SkipRoleClause: true }`,
+     * leaving API-key row filters always active).
+     */
+    protected shouldSkipAppLayerRoleRLSForVerifiedNativeOp(
+        entityInfo: EntityInfo,
+        user: UserInfo | undefined,
+        op: RLSOperationType,
+        isMaterializedTarget = false
+    ): boolean {
+        if (!user || isMaterializedTarget) {
+            return false;
+        }
+        // Native DB RLS stamps the target user identity only, never the impersonating actor ceiling.
+        if (user.ImpersonationContext?.ScopeMode === 'targetWithinActor') {
+            return false;
+        }
+        if (!this.EnableRLSSessionStamping) {
+            return false;
+        }
+        if (IsRLSHelperViewSourceEntity(entityInfo.Name)) {
+            return false;
+        }
+        if (op === 'Delete' && entityInfo.DeleteType === 'Soft') {
+            return false;
+        }
+        if (!EvaluateRLSEntityRollout(entityInfo, this.RLSEnforcementRolloutConfig, SENSITIVE_RLS_ENTITY_NAMES).Enabled) {
+            return false;
+        }
+        const report = this._lastRLSEnforcementHealthReport;
+        if (
+            !report ||
+            report.Status !== 'healthy' ||
+            report.LoginExempt ||
+            !report.UnstampedProbeRan ||
+            !report.UnstampedProbePassed ||
+            report.UnstampedProbeStatus !== 'passed'
+        ) {
+            return false;
+        }
+        if (
+            report.MissingEntities.includes(entityInfo.Name) ||
+            report.DriftedEntities.includes(entityInfo.Name) ||
+            this.GetRLSEntitiesNeedingReconciliation().includes(entityInfo.Name)
+        ) {
+            return false;
+        }
+        if (op === 'Read') {
+            if (this._verifiedNativeReadEntitiesRef !== this.Entities) {
+                return false;
+            }
+            return this._verifiedNativeReadEntities.has(entityInfo.Name);
+        }
+        if (this._verifiedNativeOpsByEntityRef !== this.Entities) {
+            return false;
+        }
+        return Boolean(this._verifiedNativeOpsByEntity.get(entityInfo.Name)?.has(op));
+    }
+
+    /**
+     * Returns `true` when `sql` is empty or a trivial allow-all predicate (`1 = 1`, `true`, `0 = 0`,
+     * etc., ignoring outer balanced parentheses and whitespace). Used to prevent a `PreRunView` hook
+     * from passing `ReplacesAppLayerRoleFilter: true` with a no-op predicate.
+     */
+    private isTrivialAllowAllSqlPredicate(sql: string): boolean {
+        let normalized = sql.trim().toLowerCase();
+        while (normalized.startsWith('(') && normalized.endsWith(')')) {
+            let depth = 0;
+            let wrapsEntireExpression = true;
+            for (let i = 0; i < normalized.length; i++) {
+                const ch = normalized[i];
+                if (ch === '(') {
+                    depth++;
+                } else if (ch === ')') {
+                    depth--;
+                    if (depth === 0 && i < normalized.length - 1) {
+                        wrapsEntireExpression = false;
+                        break;
+                    }
+                }
+            }
+            if (!wrapsEntireExpression) {
+                break;
+            }
+            normalized = normalized.slice(1, -1).trim();
+        }
+        const compact = normalized.replace(/\s+/g, '');
+        return (
+            compact.length === 0 ||
+            compact === '1=1' ||
+            compact === '0=0' ||
+            compact === 'true' ||
+            compact === '1'
+        );
+    }
+
+    /**
+     * Returns `true` when `user` holds at least one active role-level `ReadRLSFilter` on
+     * `entityInfo` and every such filter's normalized UUID is listed in `entries`'s
+     * `SubsumedRoleFilterIDs` allow-lists.
+     */
+    private allUserReadFiltersCoveredByEntries(
+        entityInfo: EntityInfo,
+        user: UserInfo,
+        entries: readonly { readonly SubsumedRoleFilterIDs?: readonly string[] }[],
+    ): boolean {
+        const activeUserFilters = entityInfo.GetUserRowLevelSecurityInfo(user, EntityPermissionType.Read);
+        if (activeUserFilters.length === 0) {
+            return false;
+        }
+        const allowedIds = new Set<string>();
+        for (const entry of entries) {
+            if (Array.isArray(entry.SubsumedRoleFilterIDs)) {
+                for (const id of entry.SubsumedRoleFilterIDs) {
+                    if (typeof id === 'string' && id.trim().length > 0) {
+                        allowedIds.add(NormalizeUUID(id));
+                    }
+                }
+            }
+        }
+        if (allowedIds.size === 0) {
+            return false;
+        }
+        for (const filter of activeUserFilters) {
+            if (!allowedIds.has(NormalizeUUID(filter.ID))) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /**
+     * Returns `true` ONLY when positive proof holds that skipping the redundant app-layer
+     * role-RLS WHERE clause is safe for this `RunView` call (never skips API-key row filters):
+     * - Never skips on a materialized target (`DataSource: 'Materialized'` reads a snapshot table
+     *   outside native base-table RLS).
+     * - When `ServerSecurityPredicate` entries are attached:
+     *   1. `SubsumesRoleFilter: true` (with explicit `SubsumedRoleFilterIDs` covering every active
+     *      `ReadRLSFilter` on `user`'s granting roles) skips the app-layer role filter only when
+     *      verified native DB RLS health holds for `entityInfo`.
+     *   2. `ReplacesAppLayerRoleFilter: true` (with a non-trivial SQL predicate and explicit
+     *      `SubsumedRoleFilterIDs` covering every active `ReadRLSFilter`) replaces the app-layer
+     *      role filter ONLY when native DB RLS is NOT enabled on `entityInfo` (an app-layer
+     *      predicate cannot override a database `SECURITY POLICY`).
+     * - When no server security predicates are attached, delegates to
+     *   {@link shouldSkipAppLayerRoleRLSForVerifiedNativeRead}.
+     *
+     * In every other case, returns `false` so the app-layer role filter stays active (slower and correct).
+     */
+    protected shouldSkipAppLayerRoleRLS(
+        params: RunViewParams,
+        entityInfo: EntityInfo,
+        user: UserInfo | undefined,
+        isMaterializedTarget = false
+    ): boolean {
+        if (!user || isMaterializedTarget) {
+            return false;
+        }
+        // Native DB RLS stamps the target user identity only, never the impersonating actor ceiling.
+        if (user.ImpersonationContext?.ScopeMode === 'targetWithinActor') {
+            return false;
+        }
+        const entries = GetServerSecurityPredicateEntries(params);
+        if (entries.length === 0) {
+            return this.shouldSkipAppLayerRoleRLSForVerifiedNativeRead(entityInfo, user, isMaterializedTarget);
+        }
+
+        const nativeRlsRolloutEnabled =
+            this.EnableRLSSessionStamping &&
+            EvaluateRLSEntityRollout(entityInfo, this.RLSEnforcementRolloutConfig, SENSITIVE_RLS_ENTITY_NAMES).Enabled;
+
+        // Path 1: Native DB RLS subsumption (`SubsumesRoleFilter: true`) — requires verified DB RLS health.
+        const subsumingEntries = entries.filter((e) => e.SubsumesRoleFilter);
+        if (subsumingEntries.length > 0 && nativeRlsRolloutEnabled) {
+            const report = this._lastRLSEnforcementHealthReport;
+            const nativeHealthOk =
+                report != null &&
+                report.Status === 'healthy' &&
+                !report.LoginExempt &&
+                report.UnstampedProbeStatus === 'passed' &&
+                !report.MissingEntities.includes(entityInfo.Name) &&
+                !report.DriftedEntities.includes(entityInfo.Name) &&
+                !this.GetRLSEntitiesNeedingReconciliation().includes(entityInfo.Name);
+            if (nativeHealthOk && this.allUserReadFiltersCoveredByEntries(entityInfo, user, subsumingEntries)) {
+                return true;
+            }
+        }
+
+        // Path 2: Trusted app-layer replacement (`ReplacesAppLayerRoleFilter: true`) — requires a real
+        // (non-placeholder) SQL predicate present in the active WHERE predicate list, allow-listed
+        // role filters, native DB RLS OFF on this entity, and never bypasses unscoped anonymous
+        // magic-link fail-closed `(1=0)` protection.
+        if (!nativeRlsRolloutEnabled && !IsUnscopedAnonymousMagicLinkUser(user)) {
+            const attachedPredicateSql = new Set(GetServerSecurityPredicates(params));
+            const replacingEntries = entries.filter(
+                (e) =>
+                    e.ReplacesAppLayerRoleFilter &&
+                    attachedPredicateSql.has(e.SQL) &&
+                    !this.isTrivialAllowAllSqlPredicate(e.SQL),
+            );
+            if (replacingEntries.length > 0) {
+                return this.allUserReadFiltersCoveredByEntries(entityInfo, user, replacingEntries);
+            }
+        }
+
+        return false;
+    }
+
+    /** Records an enforced entity as needing RLS reconciliation after a permission/filter mutation (W5). */
+    public MarkRLSEntityNeedsReconciliation(entityName: string, reason: string): void {
+        if (!this._rlsDriftEntities) {
+            this._rlsDriftEntities = new Map<string, string>();
+        }
+        this._rlsDriftEntities.set(entityName, reason);
+        this._verifiedNativeReadEntities?.delete(entityName);
+        this._verifiedNativeOpsByEntity?.delete(entityName);
+        LogError(
+            `[RLS Drift Warning] Entity '${entityName}' requires database RLS policy reconciliation (${reason}). ` +
+            `Run \`mj rls reconcile --mode ${this.RLSEnforcementRolloutConfig.Mode}\` or \`mj codegen\` so database policies match metadata.`
+        );
+    }
+
+    /** Returns the sorted list of entities marked as needing RLS policy reconciliation since startup (W5). */
+    public GetRLSEntitiesNeedingReconciliation(): string[] {
+        if (!this._rlsDriftEntities) {
+            return [];
+        }
+        return [...this._rlsDriftEntities.keys()].sort((a, b) => a.localeCompare(b));
+    }
+
+    /** Clears runtime RLS drift markers (e.g. after reconciliation completes). */
+    public ClearRLSEntitiesNeedingReconciliation(): void {
+        this._rlsDriftEntities?.clear();
+    }
+
+    /**
+     * Checks whether saving or deleting `entity` mutated an `MJ: Entity Permissions` or
+     * `MJ: Row Level Security Filters` record bound to an RLS-enforced entity, and marks those
+     * entities as needing reconciliation (W5).
+     */
+    protected recordRLSMetadataMutationIfApplicable(entity: BaseEntity, action: 'save' | 'delete'): void {
+        const mode = this.RLSEnforcementRolloutConfig.Mode;
+        const hasOverrides = Object.values(this.RLSEnforcementRolloutConfig.EntityOverrides ?? {}).some(v => v === 'on');
+        if (mode === 'off' && !hasOverrides) {
+            return;
+        }
+        const entityName = entity.EntityInfo?.Name;
+        if (entityName === 'MJ: Entity Permissions') {
+            const targetEntityId = (entity as MJEntityPermissionEntity).EntityID;
+            if (typeof targetEntityId === 'string' && targetEntityId.trim().length > 0) {
+                const target = (this.Entities ?? []).find(e => UUIDsEqual(e.ID, targetEntityId));
+                if (target) {
+                    const decision = EvaluateRLSEntityRollout(target, this.RLSEnforcementRolloutConfig, SENSITIVE_RLS_ENTITY_NAMES);
+                    if (decision.Enabled) {
+                        this.MarkRLSEntityNeedsReconciliation(
+                            target.Name,
+                            `MJ: Entity Permissions ${action}d for '${target.Name}'`
+                        );
+                    }
+                }
+            }
+        } else if (entityName === 'MJ: Row Level Security Filters') {
+            const filterId = (entity as MJRowLevelSecurityFilterEntity).ID;
+            if (typeof filterId === 'string' && filterId.trim().length > 0) {
+                const filterIds = new UUIDSet([filterId]);
+                for (const candidate of this.Entities ?? []) {
+                    const referencesFilter = (candidate.Permissions ?? []).some(
+                        p =>
+                            (p.ReadRLSFilterID && filterIds.Has(p.ReadRLSFilterID)) ||
+                            (p.CreateRLSFilterID && filterIds.Has(p.CreateRLSFilterID)) ||
+                            (p.UpdateRLSFilterID && filterIds.Has(p.UpdateRLSFilterID)) ||
+                            (p.DeleteRLSFilterID && filterIds.Has(p.DeleteRLSFilterID))
+                    );
+                    if (!referencesFilter) {
+                        continue;
+                    }
+                    const decision = EvaluateRLSEntityRollout(candidate, this.RLSEnforcementRolloutConfig, SENSITIVE_RLS_ENTITY_NAMES);
+                    if (decision.Enabled) {
+                        this.MarkRLSEntityNeedsReconciliation(
+                            candidate.Name,
+                            `MJ: Row Level Security Filters ${action}d (${filterId})`
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    /**
+     * Platform-specific live RLS catalog & login-exemption introspection method overridden by
+     * SQL Server and PostgreSQL data providers. Called by startup health checks, CodeGen
+     * reconciliation, and CLI preflight guards (single source per dialect).
+     */
+    public async IntrospectLiveRLSEnforcementState(
+        _bypassRoleName: string = DEFAULT_RLS_BYPASS_ROLE,
+        _options?: RLSLiveIntrospectionOptions
+    ): Promise<RLSLiveEnforcementState> {
+        return {
+            LoginName: 'unknown',
+            LoginExempt: false,
+            ActivePolicyCount: 0,
+            PolicyHashes: new Map<string, string | null>(),
+            ViewHashes: new Map<string, string | null>(),
+            ExistingIndexSignatures: new Set<string>(),
+        };
+    }
+
+    /**
+     * Schemas whose policy catalog the startup check must be able to read. With stamping on, those
+     * hosting entities RLS is expected to enforce. With stamping off, startup must confirm that no
+     * MJ policy remains anywhere, and a leftover policy can sit in any entity schema (for example
+     * one created by an earlier `entityOverrides` entry), so the schema of every entity stored in
+     * this database is inspected. Virtual and external-data-source entities have no table here.
+     */
+    private rlsCatalogTargetSchemas(expectedEnforcedEntities: readonly EntityInfo[], entities: readonly EntityInfo[]): string[] {
+        const source = this.EnableRLSSessionStamping
+            ? expectedEnforcedEntities
+            : entities.filter((e) => !e.VirtualEntity && !e.ExternalDataSourceID);
+        return [...new Set(source.map((e) => e.SchemaName?.trim()).filter((s): s is string => Boolean(s)))];
+    }
+
+    /**
+     * Verifies live database RLS enforcement state against this server's configured `rlsEnforcement`
+     * settings at startup (W1, W2, W5):
+     * 1. Compares configured `mode` / `entityOverrides` against live DB policies (`sp_rls_*` / `pol_rls_*`):
+     *    flags policies present when `mode === 'off'` (stamping off), or missing policies when `mode !== 'off'`.
+     * 2. Compares each enforced entity's live `@mj-rls-rule-hash:` marker against the freshly compiled
+     *    rule hash (W5 custom-role / permission drift detection).
+     * 3. Verifies MJAPI's database login is NOT exempt (`mj_rls_bypass` / `BYPASSRLS` / `SUPERUSER`)
+     *    and runs an unstamped read probe against an enforced table to prove unstamped queries see 0 rows (W2).
+     */
+    public async VerifyRLSEnforcementRuntimeHealth(
+        bypassRoleName: string = DEFAULT_RLS_BYPASS_ROLE
+    ): Promise<RLSEnforcementHealthReport> {
+        const cfg = this.RLSEnforcementRolloutConfig;
+        const errors: string[] = [];
+        const warnings: string[] = [];
+        const missingEntities: string[] = [];
+        const unreadableSchemaEntities: Array<{ EntityName: string; SchemaName: string }> = [];
+        const unexpectedPolicyTables: string[] = [];
+        const driftedEntities = new Set<string>(this.GetRLSEntitiesNeedingReconciliation());
+
+        // Compute expected RLS entity plans from loaded metadata first so introspection can
+        // verify VIEW DEFINITION visibility on every non-core schema carrying enforced entities.
+        const entities = this.Entities ?? [];
+        const filters = this.RowLevelSecurityFilters ?? [];
+        const filtersById = new Map<string, RowLevelSecurityFilterInfo>();
+        for (const f of filters) {
+            filtersById.set(NormalizeUUID(f.ID), f);
+        }
+        const catalog = BuildRLSFilterCatalogFromMetadata(entities);
+        const expectedEntitySpecs: Array<{
+            Entity: EntityInfo;
+            Rules: ReturnType<typeof CompileRLSEntityEnforcementRules>;
+            NeedsNative: boolean;
+            NeedsView: boolean;
+            TableKey: string;
+            ViewKey: string;
+        }> = [];
+        const expectedTableKeys = new Set<string>();
+        const expectedEnforcedEntities: EntityInfo[] = [];
+
+        for (const entity of entities) {
+            const decision = EvaluateRLSEntityRollout(entity, cfg, SENSITIVE_RLS_ENTITY_NAMES);
+            if (!decision.Enabled) {
+                continue;
+            }
+            const rules = CompileRLSEntityEnforcementRules(
+                entity,
+                entity.Permissions ?? [],
+                filtersById,
+                catalog,
+                this.PlatformKey,
+                entities
+            );
+            const isSensitiveStrictDenyOnly =
+                SENSITIVE_RLS_ENTITY_NAMES.has(entity.Name) &&
+                (rules.Operations.Read.HasAnyGrant ||
+                    rules.Operations.Create.HasAnyGrant ||
+                    rules.Operations.Update.HasAnyGrant ||
+                    rules.Operations.Delete.HasAnyGrant);
+            if (!rules.HasAnyRLSFilter && !isSensitiveStrictDenyOnly) {
+                continue;
+            }
+            const needsNative =
+                rules.NativeOperations.length > 0 &&
+                (rules.EffectiveLayer === 'Native' ||
+                    rules.NativeOperations.some(op => rules.Operations[op].HasAnyFilter || op !== 'Read'));
+            const needsView = rules.Operations.Read.EffectiveLayer === 'View';
+            if (!needsNative && !needsView) {
+                continue;
+            }
+
+            expectedEnforcedEntities.push(entity);
+            const tableKey = `${entity.SchemaName.toLowerCase()}.${entity.BaseTable.toLowerCase()}`;
+            const viewKey = `${entity.SchemaName.toLowerCase()}.${entity.BaseView.toLowerCase()}`;
+            expectedTableKeys.add(tableKey);
+            expectedEntitySpecs.push({
+                Entity: entity,
+                Rules: rules,
+                NeedsNative: needsNative,
+                NeedsView: needsView,
+                TableKey: tableKey,
+                ViewKey: viewKey,
+            });
+        }
+
+        const targetSchemas = this.rlsCatalogTargetSchemas(expectedEnforcedEntities, entities);
+
+        let policyHashes = new Map<string, string | null>();
+        let viewHashes = new Map<string, string | null>();
+        let integrityViolations = new Map<string, string[]>();
+        let loginName = 'unknown';
+        let loginExempt = false;
+        let liveActivePolicyCount = 0;
+        let hasElevatedDDLPrivilege = false;
+        let elevatedDDLPrivilegeReason: string | undefined;
+        let catalogInspectionLimited = false;
+        let catalogWarning: string | undefined;
+        let unreadableSchemaSet = new Set<string>();
+
+        // 1. Inspect live policies, embedded rule hashes, integrity flags, and login bypass status via provider hook.
+        try {
+            const liveState = await this.IntrospectLiveRLSEnforcementState(
+                bypassRoleName,
+                targetSchemas.length > 0 ? { TargetSchemas: targetSchemas } : undefined
+            );
+            loginName = liveState.LoginName;
+            loginExempt = liveState.LoginExempt;
+            liveActivePolicyCount = liveState.ActivePolicyCount;
+            hasElevatedDDLPrivilege = liveState.HasElevatedDDLPrivilege === true;
+            elevatedDDLPrivilegeReason = liveState.ElevatedDDLPrivilegeReason;
+            policyHashes = liveState.PolicyHashes;
+            viewHashes = liveState.ViewHashes;
+            integrityViolations = liveState.IntegrityViolationsByTable ?? new Map<string, string[]>();
+            if (liveState.UnreadableSchemas && liveState.UnreadableSchemas.length > 0) {
+                unreadableSchemaSet = new Set(liveState.UnreadableSchemas.map((s) => s.trim().toLowerCase()));
+            }
+            if (liveState.CatalogWarning) {
+                catalogWarning = liveState.CatalogWarning;
+                warnings.push(liveState.CatalogWarning);
+                // When the dialect did not scope unreadable visibility per schema, treat global
+                // catalog inspection as limited so individual tables aren't misreported as missing.
+                if (unreadableSchemaSet.size === 0) {
+                    catalogInspectionLimited = true;
+                }
+            }
+        } catch (err) {
+            catalogInspectionLimited = true;
+            catalogWarning = `RLS startup catalog inspection could not complete: ${err instanceof Error ? err.message : String(err)}`;
+            warnings.push(catalogWarning);
+        }
+
+        // 2. Compare configured entities against live DB policies + rule hashes (W1 & W5).
+        const verifiedNativeReadEntities = new Set<string>();
+        const verifiedNativeOpsByEntity = new Map<string, ReadonlySet<RLSOperationType>>();
+
+        for (const spec of expectedEntitySpecs) {
+            const { Entity: entity, Rules: rules, NeedsNative: needsNative, NeedsView: needsView, TableKey: tableKey, ViewKey: viewKey } = spec;
+            const entitySchemaLower = (entity.SchemaName ?? '').trim().toLowerCase();
+            const entitySchemaUnreadable = unreadableSchemaSet.has(entitySchemaLower);
+
+            if (!catalogInspectionLimited) {
+                const expectedHash = ComputeRLSEntityRuleHash(rules, bypassRoleName);
+                const hasNative = policyHashes.has(tableKey);
+                const hasView = viewHashes.has(viewKey);
+
+                if ((needsNative && !hasNative) || (needsView && !hasView)) {
+                    if (entitySchemaUnreadable) {
+                        unreadableSchemaEntities.push({
+                            EntityName: entity.Name,
+                            SchemaName: entity.SchemaName,
+                        });
+                    } else {
+                        missingEntities.push(entity.Name);
+                    }
+                } else {
+                    const liveNativeHash = policyHashes.get(tableKey) ?? null;
+                    const liveViewHash = viewHashes.get(viewKey) ?? null;
+                    if ((needsNative && liveNativeHash !== expectedHash) || (needsView && liveViewHash !== expectedHash)) {
+                        driftedEntities.add(entity.Name);
+                    }
+                    const tableViolations = integrityViolations.get(tableKey) ?? [];
+                    const viewViolations = integrityViolations.get(viewKey) ?? [];
+                    const combinedViolations = [
+                        ...(needsNative ? tableViolations : []),
+                        ...(needsView ? viewViolations : []),
+                    ];
+                    if (combinedViolations.length > 0) {
+                        driftedEntities.add(entity.Name);
+                        errors.push(
+                            `Live database RLS integrity check FAILED for '${entity.Name}' (${tableKey}): ${combinedViolations.join('; ')}.`
+                        );
+                    } else if (
+                        needsNative &&
+                        hasNative &&
+                        liveNativeHash === expectedHash &&
+                        (!needsView || (hasView && liveViewHash === expectedHash)) &&
+                        !IsRLSHelperViewSourceEntity(entity.Name) &&
+                        !driftedEntities.has(entity.Name)
+                    ) {
+                        const nativeOps = new Set<RLSOperationType>();
+                        for (const op of rules.NativeOperations) {
+                            if (rules.Operations[op].EffectiveLayer !== 'Native') {
+                                continue;
+                            }
+                            // Soft-delete stored procedures issue UPDATE rather than DELETE, so a
+                            // native BEFORE DELETE block predicate does not fire on Entity.Delete().
+                            if (op === 'Delete' && entity.DeleteType === 'Soft') {
+                                continue;
+                            }
+                            nativeOps.add(op);
+                        }
+                        if (nativeOps.size > 0) {
+                            verifiedNativeOpsByEntity.set(entity.Name, nativeOps);
+                        }
+                        if (nativeOps.has('Read')) {
+                            verifiedNativeReadEntities.add(entity.Name);
+                        }
+                    }
+                }
+            }
+        }
+
+        for (const liveTableKey of policyHashes.keys()) {
+            if (!expectedTableKeys.has(liveTableKey)) {
+                unexpectedPolicyTables.push(liveTableKey);
+            }
+        }
+
+        const effectiveActivePolicyCount = Math.max(liveActivePolicyCount, policyHashes.size);
+        const fixHints: string[] = [];
+        if (unexpectedPolicyTables.length > 0 && !this.EnableRLSSessionStamping) {
+            errors.push(
+                `Database has ${unexpectedPolicyTables.length} active MJ RLS polic(ies) (${unexpectedPolicyTables.join(', ')}) ` +
+                `while rlsEnforcement.mode='${cfg.Mode}' has session stamping disabled — ordinary MJAPI reads will return 0 rows.`
+            );
+            fixHints.push(`Set rlsEnforcement.mode='sensitive' in mj.config.cjs OR drop policies with \`mj rls reconcile --mode off\`.`);
+        } else if (effectiveActivePolicyCount > 0 && !this.EnableRLSSessionStamping) {
+            errors.push(
+                `Database has ${effectiveActivePolicyCount} active MJ RLS polic(ies) ` +
+                `while rlsEnforcement.mode='${cfg.Mode}' has session stamping disabled — ordinary MJAPI reads will return 0 rows.`
+            );
+            fixHints.push(`Set rlsEnforcement.mode='sensitive' in mj.config.cjs OR drop policies with \`mj rls reconcile --mode off\`.`);
+        } else if (unexpectedPolicyTables.length > 0) {
+            warnings.push(
+                `Database has ${unexpectedPolicyTables.length} active MJ RLS polic(ies) outside current config (${unexpectedPolicyTables.join(', ')}).`
+            );
+            fixHints.push(`Run \`mj rls reconcile --mode ${cfg.Mode}\` to reconcile DB policies with config.`);
+        }
+
+        if (hasElevatedDDLPrivilege && (expectedEnforcedEntities.length > 0 || effectiveActivePolicyCount > 0 || this.EnableRLSSessionStamping)) {
+            const privReason = elevatedDDLPrivilegeReason ?? 'elevated database owner / superuser privilege';
+            warnings.push(
+                `MJAPI database login '${loginName}' holds ${privReason}, which implicitly bypasses or can alter/disable native Row-Level Security policies.`
+            );
+            fixHints.push(
+                `Configure MJAPI to connect with a dedicated non-exempt, non-owner service login (never db_owner, sysadmin, or SUPERUSER).`
+            );
+        }
+
+        if (unreadableSchemaEntities.length > 0) {
+            const uniqueSchemas = [...new Set(unreadableSchemaEntities.map((u) => u.SchemaName))];
+            const entityNames = unreadableSchemaEntities.map((u) => u.EntityName);
+            const grants = uniqueSchemas
+                .map((schemaName) => `GRANT VIEW DEFINITION ON SCHEMA::[${schemaName}] TO [${loginName}];`)
+                .join(' ');
+            errors.push(
+                `Database login '${loginName}' cannot inspect RLS policies on schema(s) ${uniqueSchemas.map((s) => `[${s}]`).join(', ')} ` +
+                    `(affecting: ${entityNames.join(', ')}) because it lacks VIEW DEFINITION permission on those schema(s).`
+            );
+            fixHints.push(`Run \`${grants}\` using an owner/admin login so MJAPI can verify policies on those schema(s).`);
+        }
+
+        if (missingEntities.length > 0) {
+            errors.push(
+                `rlsEnforcement.mode='${cfg.Mode}' expects database RLS policies on ${missingEntities.length} entity(ies) ` +
+                `that are missing in the database: ${missingEntities.join(', ')}.`
+            );
+            fixHints.push(`Run \`mj rls reconcile --mode ${cfg.Mode}\` (or \`mj codegen\`) using a '${bypassRoleName}' login to apply policies.`);
+        }
+
+        if (driftedEntities.size > 0) {
+            warnings.push(
+                `Live database RLS policies drifted from current metadata permissions/filters for ${driftedEntities.size} entity(ies): ` +
+                `${[...driftedEntities].sort().join(', ')}.`
+            );
+            fixHints.push(`Run \`mj rls reconcile --mode ${cfg.Mode}\` to recompile policies to the latest metadata.`);
+        }
+
+        // 3. W2: When enforcement is active, verify MJAPI's login is NOT exempt and passes an unstamped probe.
+        let unstampedProbeRan = false;
+        let unstampedProbePassed = false;
+        let unstampedProbeStatus: RLSEnforcementHealthReport['UnstampedProbeStatus'] = 'skipped';
+        if (expectedEnforcedEntities.length > 0 && missingEntities.length < expectedEnforcedEntities.length) {
+            if (loginExempt) {
+                errors.push(
+                    `MJAPI database login '${loginName}' is EXEMPT from Row-Level Security (member of '${bypassRoleName}' or has BYPASSRLS/SUPERUSER). ` +
+                    `MJAPI MUST connect with a non-exempt service login so database RLS policies actually enforce per-request isolation.`
+                );
+                fixHints.push(`Configure MJAPI to connect with a dedicated non-exempt database login (not in '${bypassRoleName}' and without BYPASSRLS).`);
+            }
+
+            // Probe enforced tables unstamped (starting with tables known to have live policies).
+            // To distinguish real zero-row RLS blocking from an empty table, verify whether the table
+            // contains at least one row when read under the provider's System context. If every
+            // checked enforced table is empty (0 rows), report 'inconclusive' instead of 'passed'.
+            const candidateProbeEntities = expectedEnforcedEntities.filter(
+                e =>
+                    catalogInspectionLimited ||
+                    policyHashes.has(`${e.SchemaName.toLowerCase()}.${e.BaseTable.toLowerCase()}`) ||
+                    viewHashes.has(`${e.SchemaName.toLowerCase()}.${e.BaseView.toLowerCase()}`)
+            );
+            if (candidateProbeEntities.length > 0) {
+                unstampedProbeRan = true;
+                let probeConfirmedBlocked = false;
+                let probeFailedLeak = false;
+                let probeEncounteredError = false;
+                for (const probeEntity of candidateProbeEntities) {
+                    try {
+                        // When an entity's Read operation is enforced via a filtered View wrapper
+                        // (e.g. SQL Server self-referencing AgentChannelParticipant where BaseTable
+                        // carries only Native write BLOCK predicates and BaseView carries Read RLS),
+                        // probe BaseView; otherwise probe BaseTable directly.
+                        const probeViewKey = `${probeEntity.SchemaName.toLowerCase()}.${probeEntity.BaseView.toLowerCase()}`;
+                        const probeTargetName = viewHashes.has(probeViewKey) ? probeEntity.BaseView : probeEntity.BaseTable;
+                        const targetObj = this.QuoteSchemaAndView(probeEntity.SchemaName, probeTargetName);
+                        const idCol = this.QuoteIdentifier(probeEntity.FirstPrimaryKey?.Name ?? 'ID'); // first-pk-ok: startup unstamped RLS probe
+                        const lim = this.Dialect.LimitClause(1);
+                        const probeSQL = `SELECT ${lim.prefix ? `${lim.prefix} ` : ''}${idCol} FROM ${targetObj}${lim.suffix ? ` ${lim.suffix}` : ''}`;
+                        const probeRows = await RLSSessionContext.Instance.RunWithoutUser(() =>
+                            this.ExecuteSQL<Record<string, unknown>>(
+                                probeSQL,
+                                undefined,
+                                MarkInternalRLSSessionStampSkip(
+                                    { description: `RLS startup unstamped probe (${probeEntity.Name})`, ignoreLogging: true },
+                                    'clear-only'
+                                ),
+                                undefined
+                            )
+                        );
+                        if (probeRows && probeRows.length > 0) {
+                            probeFailedLeak = true;
+                            errors.push(
+                                `RLS startup unstamped probe FAILED: an unstamped query against '${probeEntity.SchemaName}.${probeTargetName}' ` +
+                                `as MJAPI login '${loginName}' returned ${probeRows.length} row(s) instead of 0. Database RLS is NOT enforcing on this login.`
+                            );
+                            fixHints.push(`Ensure MJAPI connects with a non-exempt login and policies are enabled with FORCE ROW LEVEL SECURITY (PG) / STATE = ON (SQL Server).`);
+                            break;
+                        }
+                        // Confirm whether this table actually holds any rows under System context so
+                        // an empty table is reported as 'inconclusive' rather than 'passed'.
+                        const probeSystemUser =
+                            UserCache.Instance.GetSystemUser() ??
+                            this.CurrentUser ??
+                            (await WellKnownUserSource.Instance.GetSystemUser(this));
+                        if (probeSystemUser) {
+                            const systemRows = await RLSSessionContext.Instance.RunWithUser(probeSystemUser, () =>
+                                this.ExecuteSQL<Record<string, unknown>>(
+                                    probeSQL,
+                                    undefined,
+                                    { description: `RLS startup probe row-presence check (${probeEntity.Name})`, ignoreLogging: true },
+                                    probeSystemUser
+                                )
+                            );
+                            if (systemRows && systemRows.length > 0) {
+                                probeConfirmedBlocked = true;
+                                break;
+                            }
+                        }
+                    } catch (probeErr) {
+                        probeEncounteredError = true;
+                        warnings.push(
+                            `RLS startup unstamped probe on '${probeEntity.Name}' raised an error: ${probeErr instanceof Error ? probeErr.message : String(probeErr)}`
+                        );
+                    }
+                }
+                if (probeFailedLeak) {
+                    unstampedProbeStatus = 'failed';
+                    unstampedProbePassed = false;
+                } else if (probeConfirmedBlocked) {
+                    unstampedProbeStatus = 'passed';
+                    unstampedProbePassed = true;
+                } else {
+                    unstampedProbeStatus = 'inconclusive';
+                    unstampedProbePassed = false;
+                    if (!probeEncounteredError) {
+                        warnings.push(
+                            `RLS startup unstamped probe was inconclusive: all ${candidateProbeEntities.length} checked enforced table(s) currently contain 0 rows, ` +
+                            `so zero-row filtering could not be empirically confirmed against populated rows.`
+                        );
+                    }
+                }
+            }
+        }
+
+        const status: RLSEnforcementHealthReport['Status'] =
+            errors.length > 0 ? 'misconfigured' : warnings.length > 0 ? 'degraded' : 'healthy';
+        const report: RLSEnforcementHealthReport = {
+            Status: status,
+            Mode: cfg.Mode,
+            ActivePolicyCount: effectiveActivePolicyCount,
+            MissingEntities: missingEntities,
+            UnexpectedPolicyTables: unexpectedPolicyTables,
+            DriftedEntities: [...driftedEntities].sort(),
+            LoginName: loginName,
+            LoginExempt: loginExempt,
+            UnstampedProbeRan: unstampedProbeRan,
+            UnstampedProbePassed: unstampedProbePassed,
+            UnstampedProbeStatus: unstampedProbeStatus,
+            Errors: errors,
+            Warnings: warnings,
+            ...(hasElevatedDDLPrivilege ? { HasElevatedDDLPrivilege: true, ElevatedDDLPrivilegeReason: elevatedDDLPrivilegeReason } : {}),
+            ...(catalogWarning ? { CatalogWarning: catalogWarning } : {}),
+            ...(fixHints.length > 0 ? { FixHint: fixHints.join(' ') } : {}),
+        };
+        this._lastRLSEnforcementHealthReport = report;
+        if (
+            report.Status === 'healthy' &&
+            !report.LoginExempt &&
+            report.UnstampedProbeRan &&
+            report.UnstampedProbePassed &&
+            report.UnstampedProbeStatus === 'passed'
+        ) {
+            this._verifiedNativeReadEntities = verifiedNativeReadEntities;
+            this._verifiedNativeReadEntitiesRef = entities;
+            this._verifiedNativeOpsByEntity = verifiedNativeOpsByEntity;
+            this._verifiedNativeOpsByEntityRef = entities;
+        } else {
+            this._verifiedNativeReadEntities = new Set<string>();
+            this._verifiedNativeReadEntitiesRef = null;
+            this._verifiedNativeOpsByEntity = new Map<string, ReadonlySet<RLSOperationType>>();
+            this._verifiedNativeOpsByEntityRef = null;
+        }
+
+        for (const err of errors) {
+            LogError(`[RLS Startup Check ERROR] ${err}${report.FixHint ? ` Fix: ${report.FixHint}` : ''}`);
+        }
+        for (const warn of warnings) {
+            LogStatus(`[RLS Startup Check WARNING] ${warn}${report.FixHint ? ` Fix: ${report.FixHint}` : ''}`);
+        }
+        return report;
+    }
+
+    /**
+     * Returns the set of lowercased `table` / `schema.table` names belonging to RLS-enforced
+     * entities so caller-SQL screens refuse direct reads of their base tables (B2).
+     */
+    public GetProtectedRLSBaseTables(): ReadonlySet<string> {
+        return BuildProtectedRLSBaseTableSet(this.Entities ?? [], this.RLSEnforcementRolloutConfig);
+    }
+
+    /**
+     * Screens a caller-supplied SQL statement through {@link SafetyGate.AssertSafeToExecute}
+     * (including {@link ClientClauseScreen.AssertStatementRelationsAllowListed}) whenever RLS
+     * enforcement is active for any entity. No-op when enforcement mode is `'off'` (B2.1/B2.2).
+     */
+    public ScreenCallerSQLForRLSEnforcement(sql: string, label = 'SQL'): void {
+        const protectedBaseTables = this.GetProtectedRLSBaseTables();
+        if (protectedBaseTables.size === 0) {
+            return;
+        }
+        SafetyGate.AssertSafeToExecute(sql, this.Dialect, true, {
+            ProtectedBaseTables: protectedBaseTables,
+            Entities: this.Entities,
+        });
+        void label;
+    }
+
+    /**
+     * How this database dialect attaches an {@link RLSSessionStamp} to SQL execution:
+     * `'same-batch'` (SQL Server) or `'transaction-local'` (PostgreSQL).
+     */
+    public get RLSStampAttachment(): RLSStampAttachment {
+        return 'same-batch';
+    }
+
+    /**
+     * Optional per-key character length ceiling enforced once in the generic stamping template
+     * (e.g. `4000` on SQL Server for `sql_variant`, `null` when unbounded on PostgreSQL).
+     */
+    public get MaxRLSSessionValueLength(): number | null {
+        return null;
+    }
+
+    /**
+     * Classifies an outgoing SQL statement as `'normal'`, `'tx-control'`, or `'non-wrappable-ddl'`
+     * for the generic stamping template. Concrete providers override with dialect-specific SQL rules.
+     */
+    public ClassifyStatementForRLSStamp(_sql: string): RLSStatementClassification {
+        return 'normal';
+    }
+
+    private _userAuditEntitiesRef: readonly EntityInfo[] | null = null;
+    private _userAuditEntitiesCount: number = -1;
+    private _hasAnyUserAuditEntities: boolean = false;
+
+    /**
+     * True when any entity loaded in this provider's metadata defines CodeGen-managed
+     * user-audit columns (`__mj_CreatedByUserID` / `__mj_UpdatedByUserID`).
+     * Cached against the `Entities` array reference and length for O(1) checks on writes.
+     */
+    public get HasAnyUserAuditEntities(): boolean {
+        const entities = this.Entities;
+        if (!entities || entities.length === 0) {
+            return false;
+        }
+        if (this._userAuditEntitiesRef !== entities || this._userAuditEntitiesCount !== entities.length) {
+            this._userAuditEntitiesRef = entities;
+            this._userAuditEntitiesCount = entities.length;
+            this._hasAnyUserAuditEntities = entities.some(e => e.HasUserAuditFields);
+        }
+        return this._hasAnyUserAuditEntities;
+    }
+
+    /**
+     * True when lightweight write-path `mj.user_id` session stamping should run:
+     * full RLS session stamping is OFF (`rlsEnforcement.mode === 'off'`), and at least one
+     * loaded entity carries CodeGen-managed user-audit columns.
+     */
+    public get ShouldStampUserAuditOnWrites(): boolean {
+        return !this.EnableRLSSessionStamping && this.HasAnyUserAuditEntities;
+    }
+
+    /**
+     * Builds the dialect-specific SQL payload that stamps all 11 `mj.*` session keys for `stamp`.
+     * Concrete providers MUST override this method before enabling `EnableRLSSessionStamping`;
+     * the default fails closed by throwing so a provider that forgets to override can never
+     * silently execute unstamped SQL while the switch is on (B5).
+     */
+    public BuildRLSSessionStampSQL(_stamp: RLSSessionStamp, _scope: RLSStampScope): RLSStampSQLParts {
+        throw new Error(
+            `${this.constructor.name} has EnableRLSSessionStamping enabled but did not override BuildRLSSessionStampSQL(). ` +
+            'Refusing to execute unstamped SQL.'
+        );
+    }
+
+    /**
+     * Builds the lightweight single-key `mj.user_id` session stamp SQL used on write paths
+     * when `EnableRLSSessionStamping === false` and `HasAnyUserAuditEntities === true`.
+     * Concrete providers override this with their dialect-specific `mj.user_id` setter.
+     */
+    public BuildUserAuditSessionStampSQL(_userId: string | null, _scope: RLSStampScope): RLSStampSQLParts {
+        return {};
+    }
+
+    /**
+     * Resolves the normalized `mj.user_id` for lightweight write-path user-audit stamping
+     * without emitting RLS unstamped-statement warnings or telemetry.
+     */
+    public ResolveUserAuditUserID(contextUser: UserInfo | null | undefined): string | null {
+        return RLSSessionContext.Instance.ResolveStampForExecution(contextUser, {
+            allowAmbientFallback: true,
+        }).UserID;
+    }
+
+    /**
+     * Generic template for `'same-batch'` providers (SQL Server): resolves identity, enforces
+     * narrow-only skip rules and `MaxRLSSessionValueLength`, and returns the stamped SQL prefix
+     * and parameter bindings.
+     */
+    public PrepareSameBatchRLSStamp(
+        sql: string,
+        contextUser: UserInfo | null | undefined,
+        options?: object & { description?: string; isMutation?: boolean; stampUserAudit?: boolean },
+        inTransaction?: boolean
+    ): SameBatchRLSStampResult {
+        return PrepareSameBatchRLSStampForProvider(this, sql, contextUser, options, inTransaction);
+    }
+
+    /**
+     * Generic template for `'transaction-local'` providers (PostgreSQL): owns non-wrappable DDL
+     * screening, ambient-transaction vs. own-connection wrapping, folded 1-RTT `BEGIN + stamp`
+     * execution, `COMMIT`/`ROLLBACK` lifecycle, and guaranteed rollback/discard on any failure.
+     */
+    public ExecuteWithTransactionLocalRLSStamp<
+        T,
+        TClient extends RLSTransactionLocalClient = RLSTransactionLocalClient
+    >(
+        params: TransactionLocalRLSExecutionParams<T, TClient>
+    ): Promise<T> {
+        return ExecuteWithTransactionLocalRLSStampForProvider(this, params);
+    }
+
+    /**
+     * Public accessor for platform drivers and transaction groups to resolve the normalized
+     * {@link RLSSessionStamp} for an upcoming database execution.
+     */
+    public ResolveRLSSessionStamp(
+        contextUser: UserInfo | null | undefined,
+        callerLabel?: string
+    ): RLSSessionStamp {
+        return this.resolveRLSSessionStamp(contextUser, callerLabel);
+    }
+
+    /**
+     * Resolves the normalized {@link RLSSessionStamp} for an upcoming database execution,
+     * falling back from explicit `contextUser` to the ambient request-scoped `AsyncLocalStorage`
+     * identity and otherwise returning a fail-closed empty stamp (clearing all 11 `mj.*` keys).
+     */
+    protected resolveRLSSessionStamp(
+        contextUser: UserInfo | null | undefined,
+        callerLabel?: string
+    ): RLSSessionStamp {
+        return RLSSessionContext.Instance.ResolveStampForExecution(contextUser, {
+            callerLabel,
+            onUnstamped: (label: string) => {
+                if (this.LogUnstampedRLSStatements) {
+                    LogStatusEx({
+                        message: `[RLS Session Stamp] Unstamped SQL execution (fail-closed): ${label}`,
+                        verboseOnly: false,
+                    });
+                }
+                this.OnUnstampedRLSStatement?.(label);
+            },
+        });
+    }
+
+    /**
      * Installs {@link ProviderConfigDataBase.LocalStorageProvider}, when the configuration carries
      * one, before the base configuration loads metadata. A server fleet passes its shared (Redis)
      * store this way so the metadata load and the engines loaded at startup use it from the first
@@ -595,7 +2298,143 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         if (data?.DeltaUpdates !== undefined) {
             this.DeltaUpdates = data.DeltaUpdates;
         }
-        return super.Config(data, providerToUse);
+        const configured = await super.Config(data, providerToUse);
+        if (configured && !providerToUse) {
+            GenericDatabaseProvider.RegisterMJDeclaredQueryRelations(this.MJCoreSchemaName);
+            await this.RefreshDeclaredQueryRelationReferences();
+            this.validateRLSEnforcementRolloutIfChanged();
+            this.LogUnscopedProtectedEntityQueriesAtStartup();
+        }
+        return configured;
+    }
+
+    /**
+     * Declares the non-entity objects MJ's own Approved saved queries read, so the saved-query
+     * relation gate resolves them to the entities they read instead of refusing them for every
+     * non-Owner user (#7624). Each list was read off the object's definition in both
+     * `migrations/` and `migrations-pg/`; when a migration changes what one of them reads, change
+     * its list here in the same PR.
+     *
+     * - `vwAIUsageFacts` — the AI usage fact view behind the `MJ/AI/AIUsage*` queries and
+     *   `CalculateRunCost` (AI > Analytics). RLS rollout's default `sensitive` mode protects all
+     *   three entities, so the gate admits the view only because it reads their base views, which
+     *   apply that security; {@link RefreshDeclaredQueryRelationReferences} confirms that from
+     *   the database catalog at startup.
+     * - `flyway_schema_history` — Flyway's own table, read by `Server Installed Version History` and
+     *   `Predictive Studio: Schema Column Fingerprint`; holds no entity data.
+     * - `sys.columns` — the SQL Server catalog the fingerprint query checksums; holds no entity data.
+     *   The PostgreSQL variant reads `pg_attribute` unqualified, which no declaration can match
+     *   (see `ClientClauseScreen`), and that query is SQL Server only (D-057).
+     *
+     * Called from {@link Config} once the core schema is known; repeat calls change nothing.
+     */
+    public static RegisterMJDeclaredQueryRelations(coreSchemaName: string): void {
+        RegisterDeclaredQueryRelation({
+            SchemaName: coreSchemaName,
+            ObjectName: 'vwAIUsageFacts',
+            ReadsEntities: ['MJ: AI Prompt Runs', 'MJ: AI Agent Run Steps', 'MJ: AI Agent Runs'],
+        });
+        RegisterDeclaredQueryRelation({ SchemaName: coreSchemaName, ObjectName: 'flyway_schema_history', ReadsEntities: [] });
+        RegisterDeclaredQueryRelation({ SchemaName: 'sys', ObjectName: 'columns', ReadsEntities: [] });
+    }
+
+    /** Global-object-store key for {@link GetDeclaredQueryRelationReferences}: one map per process, shared by every provider instance. */
+    private static readonly DECLARED_RELATION_REFERENCES_KEY = '___MJ_DeclaredQueryRelationReferences';
+
+    private static declaredRelationReferenceKey(schemaName: string, objectName: string): string {
+        return `${schemaName.trim().toLowerCase()}.${objectName.trim().toLowerCase()}`;
+    }
+
+    private static declaredRelationReferenceStore(): Map<string, readonly DeclaredRelationReference[]> {
+        const gos = GetGlobalObjectStore();
+        const existing = gos?.[GenericDatabaseProvider.DECLARED_RELATION_REFERENCES_KEY] as Map<string, readonly DeclaredRelationReference[]> | undefined;
+        if (existing) {
+            return existing;
+        }
+        const created = new Map<string, readonly DeclaredRelationReference[]>();
+        if (gos) {
+            gos[GenericDatabaseProvider.DECLARED_RELATION_REFERENCES_KEY] = created;
+        }
+        return created;
+    }
+
+    /**
+     * The objects the database catalog says the declared relation `schemaName.objectName` reads
+     * directly, as of the last {@link RefreshDeclaredQueryRelationReferences}; `undefined` when the
+     * catalog was not read for it. The saved-query relation gate needs this to admit a declared
+     * relation over a row-level-security-protected entity (#7624).
+     */
+    public static GetDeclaredQueryRelationReferences(schemaName: string, objectName: string): readonly DeclaredRelationReference[] | undefined {
+        return GenericDatabaseProvider.declaredRelationReferenceStore().get(GenericDatabaseProvider.declaredRelationReferenceKey(schemaName, objectName));
+    }
+
+    /**
+     * How a saved query's relations are resolved: views and table functions declared with
+     * `RegisterDeclaredQueryRelation` are allowed, and one over a row-level-security-protected entity
+     * is checked against the catalog reading ({@link GetDeclaredQueryRelationReferences}). The
+     * saved-query relation gate and the agent data-policy guard both use this, so they cannot
+     * disagree on what a saved query may read (#7624).
+     */
+    public static get SavedQueryRelationOptions(): ResolveStatementEntitiesOptions {
+        return {
+            AllowDeclaredRelations: true,
+            DeclaredRelationReferences: (schemaName, objectName) => GenericDatabaseProvider.GetDeclaredQueryRelationReferences(schemaName, objectName),
+        };
+    }
+
+    /** Forgets every catalog reading taken by {@link RefreshDeclaredQueryRelationReferences}. For testing only. */
+    public static ClearDeclaredQueryRelationReferences(): void {
+        GenericDatabaseProvider.declaredRelationReferenceStore().clear();
+    }
+
+    /**
+     * Reads, from the database catalog, what each declared query relation that reads entity data
+     * reads directly, and keeps it for the saved-query relation gate
+     * ({@link GetDeclaredQueryRelationReferences}). {@link Config} calls it once declarations are
+     * registered; a relation declared later stays unread, so the gate keeps refusing it over a
+     * protected entity until this runs again.
+     *
+     * Never throws: a failed read is logged and leaves those relations unread (any earlier reading
+     * of them is forgotten), which fails closed.
+     */
+    public async RefreshDeclaredQueryRelationReferences(): Promise<void> {
+        const relations = GetDeclaredQueryRelations().filter((r) => r.ReadsEntities.length > 0);
+        if (relations.length === 0) {
+            return;
+        }
+        const store = GenericDatabaseProvider.declaredRelationReferenceStore();
+        try {
+            const loaded = await this.LoadDeclaredRelationReferences(relations);
+            for (const relation of relations) {
+                const key = GenericDatabaseProvider.declaredRelationReferenceKey(relation.SchemaName, relation.ObjectName);
+                const references = loaded.get(key);
+                if (references) {
+                    store.set(key, references);
+                } else {
+                    store.delete(key);
+                }
+            }
+        } catch (e) {
+            // An earlier reading may no longer describe the objects, so forget it: unread fails closed.
+            for (const relation of relations) {
+                store.delete(GenericDatabaseProvider.declaredRelationReferenceKey(relation.SchemaName, relation.ObjectName));
+            }
+            const names = relations.map((r) => `${r.SchemaName}.${r.ObjectName}`).join(', ');
+            LogError(
+                `Could not read what the declared query relations ${names} read from the database catalog: ` +
+                `${e instanceof Error ? e.message : String(e)}. Saved queries over them that read row-level-security-protected entities stay refused.`,
+            );
+        }
+    }
+
+    /**
+     * Platform hook for {@link RefreshDeclaredQueryRelationReferences}: the objects each of
+     * `relations` reads directly, per the database catalog, keyed `schema.object` lowercased. Leave a
+     * relation out when the catalog does not record what it reads. The base returns nothing, so a
+     * platform that does not override it admits no declared relation over a protected entity.
+     */
+    protected async LoadDeclaredRelationReferences(_relations: readonly DeclaredQueryRelation[]): Promise<Map<string, DeclaredRelationReference[]>> {
+        return new Map();
     }
 
     /**
@@ -1290,19 +3129,19 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
             return true;
         }
 
-        const pkWhereClause = this.BuildPrimaryKeyWhereClause(entity.EntityInfo, entity.PrimaryKey);
-        if (!pkWhereClause) {
+        const pkClause = this.BuildParameterizedPrimaryKeyWhereClause(entity.EntityInfo, entity.PrimaryKey);
+        if (!pkClause.whereClause) {
             return true;
         }
 
-        const sql = this.RenderLockedRowReadSQL(entity.EntityInfo, pkWhereClause, columnsToRead);
+        const sql = this.RenderLockedRowReadSQL(entity.EntityInfo, pkClause.whereClause, columnsToRead);
         if (!sql) {
             return true;
         }
 
         const rawRows = await this.ExecuteSQL<Record<string, unknown>>(
             sql,
-            undefined,
+            pkClause.parameters.length > 0 ? pkClause.parameters : undefined,
             {
                 description: `Concurrency check lock read for ${entity.EntityInfo.Name}`,
                 ignoreLogging: true,
@@ -1384,6 +3223,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
     }
 
     protected override OnAfterSaveExecute(entity: BaseEntity, user: UserInfo, options: EntitySaveOptions, context: SaveContext): void {
+        this.recordRLSMetadataMutationIfApplicable(entity, 'save');
         if (options.SkipEntityAIActions !== true)
             this.HandleEntityAIActions(entity, 'save', false, user); // NO AWAIT INTENTIONALLY
         if (options.SkipEntityActions !== true) {
@@ -1393,10 +3233,9 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
     }
 
     protected override async OnSaveCompleted(entity: BaseEntity, saveSQLResult: SaveSQLResult, user: UserInfo, options: EntitySaveOptions, context: SaveContext): Promise<Record<string, unknown> | null> {
-        const superPatches = await super.OnSaveCompleted(entity, saveSQLResult, user, options, context);
-
-        // Build parallel post-save tasks — geocoding and ISA sibling propagation
-        // are independent (write to RecordGeoCode and RecordChange respectively).
+        // Run super.OnSaveCompleted (which handles ISA overlapping-subtype sibling
+        // record-change propagation) in parallel with non-ambient geocoding — they
+        // are independent (write to RecordChange and RecordGeoCode respectively).
         let geoResult: GeocodeResult | null = null;
 
         // Geocoding: outside an ambient/group transaction, await inline so the SP result
@@ -1434,38 +3273,14 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
             }
         }
 
-        // ISA sibling record-change propagation — when saving an overlapping-subtype entity,
-        // propagate the record change to sibling branches so their change history stays in sync.
-        const overlappingChangeData = saveSQLResult.extraData?.overlappingChangeData as
-            | { changesJSON: string; changesDescription: string }
-            | undefined;
-        const siblingPromise = (
-            overlappingChangeData &&
-            entity.EntityInfo.AllowMultipleSubtypes &&
-            entity.EntityInfo.TrackRecordChanges
-        )
-            // No explicit connectionSource: sibling writes must land in the same transaction as the
-            // save that triggered them, which is what happens by default — ExecuteSQL runs on the
-            // provider's ambient transaction when no source is given.
-            ? this.PropagateRecordChangesToSiblings(
-                entity.EntityInfo,
-                overlappingChangeData,
-                entity.PrimaryKey.Values(),
-                user?.ID ?? '',
-                options.ISAActiveChildEntityName,
-                undefined,
-                entity.CloneContext ? 'Clone' : 'Internal',
-                entity.CloneContext ? SerializeCloneChangeContext(entity.CloneContext) : null,
-            )
-            : null;
+        const superPromise = super.OnSaveCompleted(entity, saveSQLResult, user, options, context);
+        let superPatches: Record<string, unknown> | null = null;
 
-        // Await both in parallel
-        if (geoPromise && siblingPromise) {
-            [geoResult] = await Promise.all([geoPromise, siblingPromise]);
-        } else if (geoPromise) {
-            geoResult = await geoPromise;
-        } else if (siblingPromise) {
-            await siblingPromise;
+        // Await both in parallel when non-ambient geocoding is active
+        if (geoPromise) {
+            [superPatches, geoResult] = await Promise.all([superPromise, geoPromise]);
+        } else {
+            superPatches = await superPromise;
         }
 
         // Build patches: merge super's patches with geocoding lat/lng if available.
@@ -1508,15 +3323,14 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
      * Delete RecordGeoCode rows associated with a deleted entity record.
      */
     private async cleanupGeoCodesForDeletedRecord(entity: BaseEntity, contextUser: UserInfo): Promise<void> {
-        const pkPairs = entity.PrimaryKey.KeyValuePairs;
-        const recordId = pkPairs.length === 1
-            ? String(pkPairs[0].Value)
-            : pkPairs.map(pk => String(pk.Value)).join('||');
+        // The same canonical RecordID GeoCodeSyncService writes — a raw String(value) of an
+        // upper-case GUID misses the lower-case row on PostgreSQL's case-sensitive compare (MJ#7316).
+        const recordId = GeoCodeSyncService.BuildRecordID(entity);
 
         const rv = new RunView();
         const result = await rv.RunView({
             EntityName: 'MJ: Record Geo Codes',
-            ExtraFilter: `EntityID='${entity.EntityInfo.ID}' AND RecordID='${recordId}'`,
+            ExtraFilter: `EntityID='${entity.EntityInfo.ID}' AND RecordID='${EscapeSQLString(recordId)}'`,
             ResultType: 'entity_object'
         }, contextUser);
 
@@ -1554,7 +3368,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         rows: Record<string, unknown>[],
         entityInfo: EntityInfo,
         user: UserInfo,
-        options?: { preserveRestrictedApiCiphertext?: boolean },
+        options?: { preserveRestrictedApiCiphertext?: boolean; preserveAllCiphertext?: boolean },
     ): Promise<Record<string, unknown>[]> {
         if (!rows || rows.length === 0) return rows;
 
@@ -1581,6 +3395,11 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
 
         // Preserve ciphertext-bearing normalized rows for cache storage BEFORE decrypting any fields.
         const ciphertextRowsForCache = processedRows.map(r => ({ ...r }));
+        if (options?.preserveAllCiphertext) {
+            const rawCiphertextRows = processedRows.map(r => ({ ...r }));
+            GenericDatabaseProvider._preDecryptionRowsByResult.set(rawCiphertextRows, ciphertextRowsForCache);
+            return rawCiphertextRows;
+        }
         const decryptedRows = await this.decryptRowsForConsumer(
             processedRows,
             entityInfo,
@@ -1774,19 +3593,23 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
      * For each field marked with `Encrypt=true`:
      * - If `EncryptionKeyID` is null → throws an error (misconfiguration)
      * - If value is null/undefined → skips (nothing to encrypt)
+     * - If value is the masked placeholder (`ENCRYPTED_SENTINEL`) → an update leaves the
+     *   stored value in place (the field is removed from the map) and a create stores null
      * - If value is already encrypted → skips (prevents double-encryption)
      * - Otherwise → encrypts the value using the configured key
      *
      * @param entity The entity being saved
      * @param fieldValues Map of field info to current values — values are mutated in-place
      * @param contextUser User context for encryption operations
+     * @param isNew True for a create; defaults to whether the entity is not yet saved
      * @throws Error if a field is marked for encryption but has no EncryptionKeyID configured
      * @throws Error if encryption fails (to prevent storing unencrypted sensitive data)
      */
     protected async EncryptFieldValuesForSave(
         entity: BaseEntity,
         fieldValues: Map<EntityFieldInfo, unknown>,
-        contextUser?: UserInfo
+        contextUser?: UserInfo,
+        isNew: boolean = !entity.IsSaved
     ): Promise<void> {
         // Lazy-load encryption engine only when needed
         let encryptionEngine: EncryptionEngine | null = null;
@@ -1806,6 +3629,11 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
             }
 
             if (value === null || value === undefined) continue;
+
+            if (typeof value === 'string' && IsEncryptedSentinel(value)) {
+                this.dropMaskedPlaceholder(fieldValues, field, isNew);
+                continue;
+            }
 
             // Lazy-load encryption engine on first encrypted field
             if (!encryptionEngine) {
@@ -1837,6 +3665,18 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                     );
                 }
             }
+        }
+    }
+
+    /**
+     * Keeps the masked placeholder out of the database: an update omits the field so the stored
+     * value stays, and a create stores null.
+     */
+    private dropMaskedPlaceholder(fieldValues: Map<EntityFieldInfo, unknown>, field: EntityFieldInfo, isNew: boolean): void {
+        if (isNew) {
+            fieldValues.set(field, null);
+        } else {
+            fieldValues.delete(field);
         }
     }
 
@@ -1924,13 +3764,13 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
      * PostgreSQL); a provider with no dialect keeps literals. Providers override it to choose the
      * parameter type.
      */
-    protected CreateRowFilterParameterBinder(): RowFilterParameterCollector | null {
+    protected CreateRowFilterParameterBinder(startIndex: number = 0): RowFilterParameterCollector | null {
         const dialect = this.getDialect();
         if (!dialect) {
             return null;
         }
         return new RowFilterParameterCollector((index, value) => {
-            const placeholder = dialect.Binding.ParameterPlaceholder(index);
+            const placeholder = dialect.Binding.ParameterPlaceholder(startIndex + index);
             return { Placeholder: placeholder, Parameter: new NamedQueryParameter(placeholder.startsWith('@') ? placeholder.slice(1) : placeholder, value) };
         });
     }
@@ -2194,14 +4034,17 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
     protected ResolveSaveReturnContext(
         entity: BaseEntity,
         options?: EntitySaveOptions,
+        isNewRecord?: boolean,
     ): SaveReturnContext {
+        const isCreate = isNewRecord ?? !entity.IsSaved;
         const spReturnMode = entity.EntityInfo.SaveReturnMode ?? 'full';
         const effectiveReturnMode = options?.SaveReturnMode ?? spReturnMode;
-        const spReturnsDatestampsOnly = spReturnMode === 'datestamps_only';
-        const needsDatestampProjection = !spReturnsDatestampsOnly && effectiveReturnMode === 'datestamps_only';
+        const spReturnsDatestampsOnly = IsDatestampsOnlyReturnMode(spReturnMode, isCreate);
+        const effectiveReturnsDatestampsOnly = IsDatestampsOnlyReturnMode(effectiveReturnMode, isCreate);
+        const needsDatestampProjection = !spReturnsDatestampsOnly && effectiveReturnsDatestampsOnly;
         const datestampSelectColumnsSQL = this.GetDatestampSelectColumnsSQL(entity.EntityInfo);
         const routineSelectColumnsSQL = needsDatestampProjection ? datestampSelectColumnsSQL : '*';
-        const finalSelectColumnsSQL = effectiveReturnMode === 'datestamps_only' ? datestampSelectColumnsSQL : '*';
+        const finalSelectColumnsSQL = effectiveReturnsDatestampsOnly ? datestampSelectColumnsSQL : '*';
         return {
             spReturnMode,
             effectiveReturnMode,
@@ -2389,7 +4232,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
             : fieldValueMap;
 
         // 3. Encrypt — between coercion and rendering, mutates the map in place.
-        await this.EncryptFieldValuesForSave(entity, effectiveFieldValueMap, user);
+        await this.EncryptFieldValuesForSave(entity, effectiveFieldValueMap, user, isNew);
 
         // 4. Render the provider-specific binding.
         const binding = this.RenderSaveCallBinding(entity, effectiveFieldValueMap, isUpdate, spName);
@@ -2399,7 +4242,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         //    SQL logging / migration replay never gets polluted with runtime datestamp projection wrappers).
         //    When `returnContext.needsDatestampProjection` is true, `ProjectSaveCallToDatestamps`
         //    projects the executed result down to `datestampSelectColumnsSQL`.
-        const returnContext = this.ResolveSaveReturnContext(entity, options);
+        const returnContext = this.ResolveSaveReturnContext(entity, options, !isUpdate);
         const unprojectedSaveSQL = this.WrapSaveCallForResult(binding, entity, spName, undefined, {
             ...returnContext,
             effectiveReturnMode: returnContext.spReturnMode,
@@ -2456,6 +4299,8 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                 entity.RestoreContext,
                 "'",
                 entity.CloneContext,
+                snapshotFromRow,
+                entity.SyncContext,
             );
             if (payload) {
                 // ISA propagation hook: reuse the diff already computed by BuildRecordChangePayload
@@ -2585,13 +4430,21 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
     public override async Delete(entity: BaseEntity, options: EntityDeleteOptions, user: UserInfo): Promise<boolean> {
         const captured = await this.captureDeleteSnapshot(entity, options, user);
         try {
-            return await super.Delete(entity, options, user);
+            const deleted = await super.Delete(entity, options, user);
+            if (deleted) {
+                this.recordRLSMetadataMutationIfApplicable(entity, 'delete');
+            }
+            return deleted;
         } finally {
             if (captured) this._deleteSnapshots.delete(entity);
         }
     }
 
-    /** Reads and stores the full-width delete snapshot when one is needed; true when it stored one. */
+    /**
+     * Stores the delete snapshot when it differs from the object's own values: widened to full
+     * width for a restricted user, and with encrypted fields in their encrypted form. True when it
+     * stored one.
+     */
     private async captureDeleteSnapshot(entity: BaseEntity, options: EntityDeleteOptions | undefined, user: UserInfo): Promise<boolean> {
         if (!this.ShouldTrackRecordChanges(entity.EntityInfo) || options?.SkipRecordChanges === true || options?.ReplayOnly === true) {
             return false;
@@ -2599,16 +4452,48 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         if (!entity.IsSaved || entity.EntityInfo.ExternalDataSourceID) {
             return false; // the orchestration refuses these; nothing to snapshot
         }
+        const widened = await this.widenedDeleteSnapshot(entity, user);
+        if (!widened && entity.EntityInfo.EncryptedFields.length === 0) {
+            return false;
+        }
+        this._deleteSnapshots.set(entity, await this.encryptSnapshotFields(widened ?? entity.GetAll(true), entity, user));
+        return true;
+    }
+
+    /** The full-width delete snapshot for a user whose object lacks stored values, else null. */
+    private async widenedDeleteSnapshot(entity: BaseEntity, user: UserInfo): Promise<Record<string, unknown> | null> {
         const lacking = FieldsLackingStoredValue(entity, user);
         if (lacking.size === 0) {
-            return false;
+            return null;
         }
         const storedRow = await this.ReadStoredRowForRecordChange(entity, user, lacking);
-        if (!storedRow) {
-            return false;
+        return storedRow ? WidenDeleteSnapshot(entity, entity.GetAll(true), storedRow, lacking) : null;
+    }
+
+    /**
+     * A copy of `snapshot` with each encrypted field's clear value encrypted as a save stores it,
+     * so a restore from the snapshot gives the value back. When encryption fails the clear values
+     * stay in the copy, and the Record Change masks them.
+     */
+    private async encryptSnapshotFields(snapshot: Record<string, unknown>, entity: BaseEntity, user: UserInfo): Promise<Record<string, unknown>> {
+        const fieldValues = new Map<EntityFieldInfo, unknown>();
+        for (const f of entity.EntityInfo.EncryptedFields) {
+            if (f.Name in snapshot) fieldValues.set(f, snapshot[f.Name]);
         }
-        this._deleteSnapshots.set(entity, WidenDeleteSnapshot(entity, entity.GetAll(true), storedRow, lacking));
-        return true;
+        if (fieldValues.size === 0) {
+            return snapshot;
+        }
+        try {
+            await this.EncryptFieldValuesForSave(entity, fieldValues, user, false);
+        } catch (e) {
+            LogError(`Record Change snapshot of ${entity.EntityInfo.Name}: encrypted fields are masked because encryption failed: ${e instanceof Error ? e.message : String(e)}`);
+            return snapshot;
+        }
+        const encrypted = { ...snapshot };
+        for (const [f, v] of fieldValues) {
+            encrypted[f.Name] = v;
+        }
+        return encrypted;
     }
 
     /**
@@ -2633,15 +4518,20 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
      */
     protected async ReadStoredRowForRecordChange(entity: BaseEntity, user: UserInfo, columns: ReadonlySet<string>): Promise<Record<string, unknown> | null> {
         const entityInfo = entity.EntityInfo;
-        const where = this.BuildPrimaryKeyWhereClause(entityInfo, entity.PrimaryKey);
+        const pkClause = this.BuildParameterizedPrimaryKeyWhereClause(entityInfo, entity.PrimaryKey);
         const selectList = [...columns].map(name => this.QuoteIdentifier(name)).join(', ');
-        const sql = `SELECT ${selectList} FROM ${this.QuoteSchemaAndView(entityInfo.SchemaName, entityInfo.BaseView)} WHERE ${where}`;
+        const sql = `SELECT ${selectList} FROM ${this.QuoteSchemaAndView(entityInfo.SchemaName, entityInfo.BaseView)} WHERE ${pkClause.whereClause}`;
         const options: ExecuteSQLOptions = {
             description: `Record Change snapshot of ${entityInfo.Name}`,
             ignoreLogging: true,
             connectionSource: this._snapshotConnections?.get(entity),
         };
-        const rawRows = await this.ExecuteSQL<Record<string, unknown>>(sql, undefined, options, user);
+        const rawRows = await this.ExecuteSQL<Record<string, unknown>>(
+            sql,
+            pkClause.parameters.length > 0 ? pkClause.parameters : undefined,
+            options,
+            user,
+        );
         const rows = await this.PostProcessRows(rawRows, entityInfo, user);
         if (!rows || rows.length === 0) {
             return null;
@@ -2741,27 +4631,111 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
             return false;
         }
 
-        const tokens = GenericDatabaseProvider.extractWhereIdentifierTokens(trimmed);
+        const tokens = GenericDatabaseProvider.extractWhereTokens(trimmed);
         if (tokens === null) {
             return false;
         }
 
         const physicalColumns = new Set(
             entityInfo.Fields
-                .filter(f => !f.IsVirtual)
+                .filter(f => !f.IsVirtual || Boolean(f.IsComputed))
                 .map(f => f.Name.toLowerCase())
         );
+        const virtualColumns = new Set(
+            entityInfo.Fields
+                .filter(f => f.IsVirtual && !f.IsComputed)
+                .map(f => f.Name.toLowerCase())
+        );
+        const schemaLower = (entityInfo.SchemaName ?? '').trim().toLowerCase();
+        const baseTableLower = entityInfo.BaseTable.trim().toLowerCase();
+        const baseViewLower = (entityInfo.BaseView ?? '').trim().toLowerCase();
 
-        for (const token of tokens) {
-            if (GenericDatabaseProvider._forbiddenCountKeywords.has(token)) {
-                return false;
+        let parenDepth = 0;
+        const subqueryStartDepths: number[] = [];
+
+        for (let idx = 0; idx < tokens.length; idx++) {
+            const t = tokens[idx];
+            if (t.kind === 'lparen') {
+                parenDepth++;
+                const next = tokens[idx + 1];
+                if (next && next.kind === 'ident' && (next.value === 'select' || next.value === 'with')) {
+                    subqueryStartDepths.push(parenDepth);
+                }
+                continue;
             }
-            if (!GenericDatabaseProvider._allowedCountKeywords.has(token) && !physicalColumns.has(token)) {
+            if (t.kind === 'rparen') {
+                if (parenDepth === 0) {
+                    return false;
+                }
+                if (subqueryStartDepths.length > 0 && subqueryStartDepths[subqueryStartDepths.length - 1] === parenDepth) {
+                    subqueryStartDepths.pop();
+                }
+                parenDepth--;
+                continue;
+            }
+            if (t.kind !== 'ident' && t.kind !== 'quoted') {
+                continue;
+            }
+
+            const inSubquery = subqueryStartDepths.length > 0;
+            const prev = tokens[idx - 1];
+            const next = tokens[idx + 1];
+            const isAfterDot = prev?.kind === 'dot';
+            const isBeforeDot = next?.kind === 'dot';
+
+            if (inSubquery) {
+                if (baseViewLower && t.value === baseViewLower) {
+                    return false;
+                }
+                if (!isAfterDot && !isBeforeDot && next?.kind !== 'lparen' &&
+                    virtualColumns.has(t.value) && !physicalColumns.has(t.value)) {
+                    return false;
+                }
+                continue;
+            }
+
+            // Outer WHERE level: forbid joins/set-ops/bare SELECT; allow EXISTS (SELECT ...)
+            if (t.kind === 'ident') {
+                if (t.value === 'exists') {
+                    const afterParen = tokens[idx + 2];
+                    if (next?.kind === 'lparen' && afterParen?.kind === 'ident' &&
+                        (afterParen.value === 'select' || afterParen.value === 'with')) {
+                        continue;
+                    }
+                    return false;
+                }
+                if (GenericDatabaseProvider._forbiddenCountKeywords.has(t.value)) {
+                    return false;
+                }
+            }
+
+            if (isBeforeDot) {
+                const isBaseTableQualifier = t.value === baseTableLower;
+                const isSchemaForBaseTable = Boolean(schemaLower) && t.value === schemaLower &&
+                    (tokens[idx + 2]?.kind === 'ident' || tokens[idx + 2]?.kind === 'quoted') &&
+                    tokens[idx + 2].value === baseTableLower;
+                if (!isBaseTableQualifier && !isSchemaForBaseTable) {
+                    return false;
+                }
+                continue;
+            }
+
+            if (isAfterDot) {
+                if (t.value !== baseTableLower && !physicalColumns.has(t.value)) {
+                    return false;
+                }
+                continue;
+            }
+
+            if (t.kind === 'ident' && GenericDatabaseProvider._allowedCountKeywords.has(t.value)) {
+                continue;
+            }
+            if (!physicalColumns.has(t.value)) {
                 return false;
             }
         }
 
-        return true;
+        return parenDepth === 0;
     }
 
     private static readonly _forbiddenCountKeywords = new Set([
@@ -2773,22 +4747,25 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         'true', 'false', 'asc', 'desc', 'cast', 'convert', 'coalesce', 'isnull', 'nullif',
         'lower', 'upper', 'ltrim', 'rtrim', 'trim', 'len', 'length',
         'getdate', 'getutcdate', 'sysdatetime', 'sysutcdatetime', 'now', 'current_timestamp', 'current_date',
-        'dateadd', 'datediff', 'year', 'month', 'day',
+        'dateadd', 'datediff', 'year', 'month', 'day', 'hour', 'minute', 'second',
+        'at', 'time', 'zone', 'interval', 'extract', 'date_trunc', 'date_part', 'epoch',
         'as', 'case', 'when', 'then', 'else', 'end', 'where',
         'int', 'integer', 'bigint', 'smallint', 'tinyint',
         'varchar', 'nvarchar', 'char', 'nchar', 'text',
-        'date', 'time', 'datetime', 'datetime2', 'datetimeoffset', 'decimal', 'numeric',
+        'date', 'time', 'datetime', 'datetime2', 'datetimeoffset', 'timestamptz', 'decimal', 'numeric',
         'float', 'real', 'bit', 'boolean', 'uuid', 'uniqueidentifier', 'max',
     ]);
 
     /**
      * Linear O(N) character scanner (zero regexes — immune to ReDoS) that strips single-quoted
-     * SQL string literals and `@p` / `$n` parameter placeholders, extracts all bracketed `[Col]`,
-     * double-quoted `"Col"`, and bare identifier tokens (lowercased), and returns `null` if an
+     * SQL string literals and `@p` / `$n` parameter placeholders, tokenizes bracketed `[Col]`,
+     * double-quoted `"Col"`, bare identifiers, parentheses, and dots, and returns `null` if an
      * unclosed quote/bracket or comment token (`--`, `/*`) is encountered.
      */
-    private static extractWhereIdentifierTokens(sql: string): string[] | null {
-        const tokens: string[] = [];
+    private static extractWhereTokens(
+        sql: string,
+    ): Array<{ kind: 'ident' | 'quoted' | 'lparen' | 'rparen' | 'dot' | 'other'; value: string }> | null {
+        const tokens: Array<{ kind: 'ident' | 'quoted' | 'lparen' | 'rparen' | 'dot' | 'other'; value: string }> = [];
         const len = sql.length;
         let i = 0;
 
@@ -2824,6 +4801,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                     i++;
                 }
                 if (!closed) return null;
+                tokens.push({ kind: 'other', value: '' });
                 continue;
             }
 
@@ -2844,6 +4822,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                     i++;
                 }
                 if (!closed) return null;
+                tokens.push({ kind: 'other', value: '' });
                 continue;
             }
 
@@ -2853,6 +4832,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                 while (i < len && isIdentPart(sql.charCodeAt(i))) {
                     i++;
                 }
+                tokens.push({ kind: 'other', value: '' });
                 continue;
             }
 
@@ -2862,6 +4842,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                 while (i < len && isDigit(sql.charCodeAt(i))) {
                     i++;
                 }
+                tokens.push({ kind: 'other', value: '' });
                 continue;
             }
 
@@ -2872,7 +4853,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                 if (end === -1) return null;
                 const ident = sql.slice(start, end).trim().toLowerCase();
                 if (ident.length > 0) {
-                    tokens.push(ident);
+                    tokens.push({ kind: 'quoted', value: ident });
                 }
                 i = end + 1;
                 continue;
@@ -2885,7 +4866,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                 if (end === -1) return null;
                 const ident = sql.slice(start, end).trim().toLowerCase();
                 if (ident.length > 0) {
-                    tokens.push(ident);
+                    tokens.push({ kind: 'quoted', value: ident });
                 }
                 i = end + 1;
                 continue;
@@ -2897,6 +4878,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                 while (i < len && (isIdentPart(sql.charCodeAt(i)) || sql.charCodeAt(i) === 46)) {
                     i++;
                 }
+                tokens.push({ kind: 'other', value: '' });
                 continue;
             }
 
@@ -2907,8 +4889,18 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                 while (i < len && isIdentPart(sql.charCodeAt(i))) {
                     i++;
                 }
-                tokens.push(sql.slice(start, i).toLowerCase());
+                tokens.push({ kind: 'ident', value: sql.slice(start, i).toLowerCase() });
                 continue;
+            }
+
+            if (code === 40) {
+                tokens.push({ kind: 'lparen', value: '(' });
+            } else if (code === 41) {
+                tokens.push({ kind: 'rparen', value: ')' });
+            } else if (code === 46) {
+                tokens.push({ kind: 'dot', value: '.' });
+            } else if (code > 32) {
+                tokens.push({ kind: 'other', value: sql[i] });
             }
 
             i++;
@@ -3341,7 +5333,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
     protected BindExtraFilterParameters(
         extraFilter: string,
         parameters: RunViewParameters | undefined,
-        queryParameters?: NamedQueryParameter[],
+        queryParameters?: RowFilterBoundParameter[],
     ): string {
         const normalizedParams = NormalizeRunViewParameters(parameters);
 
@@ -3470,7 +5462,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         extraFilter: string,
         entityInfo: EntityInfo,
         parameters?: RunViewParameters,
-        queryParameters?: NamedQueryParameter[],
+        queryParameters?: RowFilterBoundParameter[],
     ): string {
         const targetParams = queryParameters ?? [];
         if (!extraFilter) {
@@ -3503,6 +5495,217 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
     }
 
     /**
+     * Parses a saved view's `FilterState` when it must be compiled at runtime (related hops,
+     * list memberships, or rolling dates) rather than executing its fail-closed placeholder
+     * `WhereClause` (`1 = 0`). Returns `null` for CustomWhereClause, SmartFilterEnabled, or
+     * static single-entity views.
+     */
+    protected parseRuntimeCompiledViewFilter(
+        viewEntity: MJUserViewEntityExtended | null | undefined,
+    ): FilterNode | null {
+        return ParseRuntimeCompiledUserViewFilter(viewEntity);
+    }
+
+    /**
+     * Pre-validates every `ListFilterDescriptor` referenced in `filter` for BOTH `'any'` and
+     * `'none'` quantifiers before SQL compilation. Fails closed with {@link ListFilterError} if
+     * any referenced list is missing/deleted, belongs to another entity, or cannot be read by
+     * `user` under entity permissions.
+     */
+    protected async validateListFiltersForRunView(
+        filter: FilterNode | CompositeFilter | null | undefined,
+        entityInfo: EntityInfo,
+        user: UserInfo,
+    ): Promise<UUIDSet> {
+        const listIds = CollectListFilterIds(filter);
+        const validated = new UUIDSet();
+        if (listIds.length === 0) {
+            return validated;
+        }
+
+        const uniqueIds = [...new UUIDSet(listIds)];
+        const listsEntity = this.EntityByName('MJ: Lists');
+        const listDetailsEntity = this.EntityByName('MJ: List Details');
+        if (!listsEntity || !listDetailsEntity) {
+            throw new ListFilterError(
+                'LIST_NOT_FOUND',
+                uniqueIds[0],
+                "Metadata for 'MJ: Lists' and 'MJ: List Details' is required to evaluate list membership filters.",
+            );
+        }
+        if (
+            !listsEntity.GetUserPermisions(user)?.CanRead ||
+            !listDetailsEntity.GetUserPermisions(user)?.CanRead
+        ) {
+            throw new ListFilterError(
+                'LIST_PERMISSION_DENIED',
+                uniqueIds[0],
+                `User '${user.Email ?? user.Name ?? user.ID}' does not have Read permission on 'MJ: Lists' and 'MJ: List Details'.`,
+            );
+        }
+
+        const lookupResult = await this.InternalRunView<{ ID: string; EntityID: string }>(
+            {
+                EntityName: 'MJ: Lists',
+                Filter: {
+                    logic: 'and',
+                    filters: [{ field: 'ID', operator: 'in', value: uniqueIds }],
+                },
+                Fields: ['ID', 'EntityID'],
+                ResultType: 'simple',
+                BypassCache: true,
+                IgnoreMaxRows: true,
+            },
+            user,
+        );
+        if (!lookupResult.Success) {
+            throw new ListFilterError(
+                'LIST_PERMISSION_DENIED',
+                uniqueIds[0],
+                `Unable to validate referenced list(s): ${lookupResult.ErrorMessage ?? 'unknown error'}`,
+            );
+        }
+
+        const byId = IndexByUUID(lookupResult.Results ?? [], (r) => r.ID);
+        for (const listId of uniqueIds) {
+            const row = byId.Get(listId);
+            if (!row) {
+                throw new ListFilterError(
+                    'LIST_NOT_FOUND',
+                    listId,
+                    `Referenced list '${listId}' was not found or is not readable.`,
+                );
+            }
+            if (!UUIDsEqual(row.EntityID, entityInfo.ID)) {
+                throw new ListFilterError(
+                    'LIST_ENTITY_MISMATCH',
+                    listId,
+                    `Referenced list '${listId}' targets entity '${row.EntityID}', not '${entityInfo.Name}' ('${entityInfo.ID}').`,
+                );
+            }
+            validated.Add(listId);
+        }
+        return validated;
+    }
+
+    /**
+     * Builds the per-hop security & RLS callback passed to {@link CompositeFilterSQLCompiler.Compile}.
+     * Enforces `CanRead`, protected/system-only entity refusals, and effective RLS rewritten to
+     * each hop's generated subquery alias with collision-free parameter binding.
+     */
+    protected buildEntityHopSecurityCallback(
+        user: UserInfo,
+    ): NonNullable<CompositeFilterSQLCompileOptions['resolveEntityHopSecurity']> {
+        return ({ entityInfo: hopEntity, alias }): EntityHopSecurityResult => {
+            if (!hopEntity.GetUserPermisions(user)?.CanRead) {
+                throw new Error(
+                    `User '${user.Email ?? user.Name ?? user.ID}' does not have Read permission on related entity '${hopEntity.Name}'.`,
+                );
+            }
+            if (
+                ClientClauseScreen.IsSystemOnlyEntity(hopEntity.Name) &&
+                !WellKnownUserSource.Instance.IsSystemUser(user)
+            ) {
+                throw new Error(
+                    `Related filter refused: entity '${hopEntity.Name}' is a server-only store and cannot be read by non-system callers.`,
+                );
+            }
+            if (
+                ClientClauseScreen.IsRecordAccessIndexEntity(hopEntity.Name) &&
+                !WellKnownUserSource.Instance.IsSystemUser(user)
+            ) {
+                throw new Error(
+                    `Related filter refused: internal record-access index entity '${hopEntity.Name}' cannot be read by non-system callers.`,
+                );
+            }
+            if (this.IsPostRunViewProtectedEntity(hopEntity.Name)) {
+                throw new Error(
+                    `Related filter refused: entity '${hopEntity.Name}' enforces row-level access via server PostRunView hooks and cannot be queried in a related-entity filter subquery.`,
+                );
+            }
+
+            const skipRole = this.shouldSkipAppLayerRoleRLSForVerifiedNativeRead(hopEntity, user, false);
+            const hopParams: Record<string, string> = {};
+            let hopParamIdx = 0;
+            const hopBinder: RowFilterParameterBinder = {
+                Bind: (_token: string, value: string): string => {
+                    const key = `_hoprls_${hopParamIdx++}`;
+                    hopParams[key] = value;
+                    return `@${key}`;
+                },
+            };
+            const rawRls = hopEntity.GetEffectiveRowFilterWhereClause(
+                user,
+                EntityPermissionType.Read,
+                '',
+                hopBinder,
+                this.PlatformKey,
+                skipRole ? { SkipRoleClause: true } : undefined,
+            );
+            if (!rawRls || rawRls.trim().length === 0) {
+                return {};
+            }
+            const rewritten = this.RewriteRLSClauseForTargetRelation(
+                rawRls,
+                hopEntity,
+                alias,
+                undefined,
+                user,
+                hopBinder,
+            );
+            return {
+                rlsWhereClause: rewritten,
+                parameters: hopParamIdx > 0 ? hopParams : undefined,
+            };
+        };
+    }
+
+    /**
+     * Compiles a structured filter tree (from `params.Filter` or a runtime-compiled saved view's
+     * `FilterState`) against the resolved `outerRelation` with per-hop security, fail-closed list
+     * validation, and a single shared `compileNow` clock instant.
+     */
+    protected async compileStructuredFilterForTarget(
+        filter: FilterNode | CompositeFilter | null | undefined,
+        entityInfo: EntityInfo,
+        user: UserInfo,
+        outerRelation: { schemaName: string; viewName: string; alias?: string },
+        compileNow: Date,
+        queryParameters?: RowFilterBoundParameter[],
+        allowSourcePrefix: boolean = false,
+        timeZone?: string,
+    ): Promise<string> {
+        if (!filter) {
+            return '';
+        }
+        const validatedLists = await this.validateListFiltersForRunView(filter, entityInfo, user);
+        const compiled = CompositeFilterSQLCompiler.Compile(filter, entityInfo, {
+            platform: this.PlatformKey,
+            user,
+            parameterPrefix: '_cf_',
+            now: compileNow,
+            timeZone,
+            entities: this.Entities,
+            outerRelation,
+            allowSourcePrefix,
+            resolveEntityHopSecurity: this.buildEntityHopSecurityCallback(user),
+            validateListReference: ({ listId }) => {
+                if (!validatedLists.Has(listId)) {
+                    throw new ListFilterError(
+                        'LIST_NOT_FOUND',
+                        listId,
+                        `Referenced list '${listId}' was not validated for '${entityInfo.Name}'.`,
+                    );
+                }
+            },
+        });
+        if (!compiled.whereClause) {
+            return '';
+        }
+        return this.BindExtraFilterParameters(compiled.whereClause, compiled.parameters, queryParameters);
+    }
+
+    /**
      * Compiles `params.Filter` (a structured `CompositeFilter` / `CompositeFilterDescriptor`) into a
      * parameterized SQL WHERE fragment for `entityInfo` using {@link CompositeFilterSQLCompiler.Compile}
      * and binds its parameters onto `queryParameters` via {@link BindExtraFilterParameters}.
@@ -3511,7 +5714,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         params: RunViewParams,
         entityInfo: EntityInfo,
         user: UserInfo,
-        queryParameters?: NamedQueryParameter[],
+        queryParameters?: RowFilterBoundParameter[],
     ): string {
         if (!params.Filter) {
             return '';
@@ -3520,6 +5723,9 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
             platform: this.PlatformKey,
             user,
             parameterPrefix: '_cf_',
+            timeZone: params.TimeZone,
+            entities: this.Entities,
+            resolveEntityHopSecurity: this.buildEntityHopSecurityCallback(user),
         });
         if (!compiled.whereClause) {
             return '';
@@ -3540,7 +5746,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         _orderBySQL: string,
         _user: UserInfo,
         _schemaNameOverride?: string,
-        _queryParameters?: NamedQueryParameter[],
+        _queryParameters?: RowFilterBoundParameter[],
     ): Promise<{ executeViewSQL: string; runID: string } | null> {
         return null;
     }
@@ -3590,7 +5796,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         params: RunViewParams | null | undefined,
         countExecutor?: (countSQL: string) => Promise<CountOnlyRow[]>,
     ): boolean {
-        if (!params || countExecutor) {
+        if (!params || countExecutor || GetServerSecuritySessionScope(params)) {
             return false;
         }
         if (params.ResultType && params.ResultType !== 'simple' && params.ResultType !== 'count_only') {
@@ -3610,7 +5816,11 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
      * Includes connection string, entity/view identity, filter, orderBy, fields, resultType,
      * pagination/keyset cursor, aggregates, and effective user role/row-filter security context.
      */
-    protected buildSingleFlightRunViewKey(params: RunViewParams, contextUser?: UserInfo): string | null {
+    protected buildSingleFlightRunViewKey(
+        params: RunViewParams,
+        contextUser?: UserInfo,
+        rlsClauseOut?: { value?: string },
+    ): string | null {
         try {
             const user = contextUser ?? this.CurrentUser;
             if (!user) {
@@ -3628,8 +5838,13 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                 ? [...params.Fields].map(f => f.trim().toLowerCase()).sort().join(',')
                 : '*';
             const rlsClause = entityInfo && typeof entityInfo.GetEffectiveRowFilterWhereClause === 'function'
-                ? entityInfo.GetEffectiveRowFilterWhereClause(user, EntityPermissionType.Read, '')
+                ? entityInfo.GetEffectiveRowFilterWhereClause(user, EntityPermissionType.Read, '', undefined, undefined, {
+                      HasNativePolicy: this.entityHasNativeRLSPolicy(entityInfo, 'Read'),
+                  })
                 : `user:${user.ID ?? ''}`;
+            if (rlsClauseOut && entityInfo && typeof entityInfo.GetEffectiveRowFilterWhereClause === 'function') {
+                rlsClauseOut.value = rlsClause;
+            }
             const roleKey = user.UserRoles && user.UserRoles.length > 0
                 ? user.UserRoles.map(r => (r.RoleID ?? '').trim().toLowerCase()).sort().join(',')
                 : `user:${user.ID ?? ''}`;
@@ -3664,6 +5879,8 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                 `agg:${aggregatesKey}`,
                 `roles:${roleKey}`,
                 `rls:${rlsClause}`,
+                // Relative date filters resolve against the request time zone, so concurrent requests in different zones must not share a coalesced result.
+                ...(params.TimeZone ? [`tz:${params.TimeZone}`] : []),
             ].join('|');
         } catch {
             return null;
@@ -3713,8 +5930,26 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         contextUser?: UserInfo,
         countExecutor?: (countSQL: string) => Promise<CountOnlyRow[]>,
     ): Promise<RunViewResult<T>> {
+        const sessionScope = GetServerSecuritySessionScope(params);
+        const effectiveContextUser =
+            sessionScope && contextUser
+                ? (Object.assign(
+                      Object.create(Object.getPrototypeOf(contextUser) as object),
+                      contextUser,
+                      {
+                          SupportAccessScope: {
+                              ...(sessionScope.SupportScopeUserID ? { UserID: sessionScope.SupportScopeUserID } : {}),
+                              ...(sessionScope.SupportScopeConversationID
+                                  ? { ConversationID: sessionScope.SupportScopeConversationID }
+                                  : {}),
+                          },
+                      }
+                  ) as UserInfo)
+                : contextUser;
+
+        const precomputedRls: { value?: string } = {};
         const singleFlightKey = this.canCoalesceRunViewInFlight(params, countExecutor)
-            ? this.buildSingleFlightRunViewKey(params, contextUser)
+            ? this.buildSingleFlightRunViewKey(params, effectiveContextUser, precomputedRls)
             : null;
 
         if (singleFlightKey) {
@@ -3733,7 +5968,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                 hasJoiners: false,
             };
 
-            const executionPromise = this.executeRunViewCore<unknown>(params, contextUser, countExecutor)
+            const executionPromise = this.executeRunViewCore<unknown>(params, effectiveContextUser, countExecutor, precomputedRls.value)
                 .finally(() => {
                     if (GenericDatabaseProvider._inFlightRunViews.get(singleFlightKey) === entry) {
                         GenericDatabaseProvider._inFlightRunViews.delete(singleFlightKey);
@@ -3748,13 +5983,14 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                 : (result as RunViewResult<T>);
         }
 
-        return this.executeRunViewCore<T>(params, contextUser, countExecutor);
+        return this.executeRunViewCore<T>(params, effectiveContextUser, countExecutor, precomputedRls.value);
     }
 
     private async executeRunViewCore<T = unknown>(
         params: RunViewParams,
         contextUser?: UserInfo,
         countExecutor?: (countSQL: string) => Promise<CountOnlyRow[]>,
+        precomputedUnboundRlsClause?: string,
     ): Promise<RunViewResult<T>> {
         if (params?.Aggregates?.length) {
             LogStatus(`[GenericDatabaseProvider] InternalRunView received aggregates: entityName=${params.EntityName}, viewID=${params.ViewID}, viewName=${params.ViewName}, aggregateCount=${params.Aggregates.length}`);
@@ -3783,10 +6019,30 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
             } else {
                 entityInfo = this.EntityByID(viewEntity!.EntityID) ?? null;
                 if (!entityInfo) throw new Error(`Entity ID: ${viewEntity.EntityID} not found in metadata`);
+                if (typeof params.EntityName === 'string' && params.EntityName.trim().length > 0) {
+                    const requestedEntity = this.EntityByName(params.EntityName.trim());
+                    if (!requestedEntity || !UUIDsEqual(requestedEntity.ID, entityInfo.ID)) {
+                        throw new Error(
+                            `EntityName '${params.EntityName}' does not match view '${viewEntity.Name ?? viewEntity.ID}' target entity '${entityInfo.Name}'.`
+                        );
+                    }
+                }
             }
 
             this.CheckUserReadPermissions(entityInfo.Name, user);
+            this.assertRecordAccessIndexEntityReadAllowed(entityInfo, user);
             resolvedEntity = entityInfo;
+
+            if (
+                params.Aggregates &&
+                params.Aggregates.length > 0 &&
+                this.IsPostRunViewProtectedEntity(entityInfo.Name) &&
+                !this.isSystemCaller(user)
+            ) {
+                throw new Error(
+                    `Access denied: aggregate queries are not allowed on PostRunView-protected entity '${entityInfo.Name}' because PostRunView hooks cannot filter SQL aggregates.`
+                );
+            }
 
             // A stored view's properties: refused here (Success:false, naming the property) before any SQL runs.
             const propertyFilter = this.BuildViewPropertyFilter(viewEntity, entityInfo, params, user);
@@ -3820,6 +6076,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                     const rows = externalResult.Results as unknown as Record<string, unknown>[];
                     const processed = (await this.PostProcessRows(rows, entityInfo, user, {
                         preserveRestrictedApiCiphertext: Boolean(params.PreserveRestrictedApiCiphertext),
+                        preserveAllCiphertext: Boolean(params.PreserveAllCiphertext),
                     })) as unknown as T[];
                     externalResult.Results = this.projectExternalRowsForCaller(processed, entityInfo, externalParams, user);
                 }
@@ -3827,9 +6084,9 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
             }
 
             // ── Parameters (transform user-provided SQL clauses for platform compatibility) ──
-            const queryParameters: NamedQueryParameter[] = [];
+            const compileNow = new Date();
+            const queryParameters: RowFilterBoundParameter[] = [];
             const extraFilter: string = this.PrepareExtraFilterSQL((params.ExtraFilter as string) || '', entityInfo, params.Parameters, queryParameters);
-            const structuredFilter: string = this.CompileStructuredRunViewFilter(params, entityInfo, user, queryParameters);
             const userSearchString: string = params.UserSearchString ?? '';
             const excludeUserViewRunID: string = params.ExcludeUserViewRunID ?? '';
             const overrideExcludeFilter: string = params.OverrideExcludeFilter ?? '';
@@ -3900,9 +6157,49 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
             let whereSQL = '';
             let bHasWhere = false;
 
-            // 1. View where clause
-            if (viewEntity?.WhereClause && viewEntity.WhereClause.length > 0) {
-                const renderedWhere = await this.RenderViewWhereClause(viewEntity, user);
+            const structuredFilter: string = params.Filter
+                ? await this.compileStructuredFilterForTarget(
+                    params.Filter,
+                    entityInfo,
+                    user,
+                    { schemaName: effectiveSchemaName, viewName: effectiveBaseView },
+                    compileNow,
+                    queryParameters,
+                    false,
+                    params.TimeZone,
+                )
+                : '';
+
+            // 1. View where clause (or runtime-compiled structured FilterState)
+            const runtimeViewFilter = this.parseRuntimeCompiledViewFilter(viewEntity);
+            if (runtimeViewFilter) {
+                const compiledViewWhere = await this.compileStructuredFilterForTarget(
+                    runtimeViewFilter,
+                    entityInfo,
+                    user,
+                    { schemaName: effectiveSchemaName, viewName: effectiveBaseView },
+                    compileNow,
+                    queryParameters,
+                    true,
+                    params.TimeZone,
+                );
+                if (compiledViewWhere.length > 0) {
+                    whereSQL = `(${compiledViewWhere})`;
+                    bHasWhere = true;
+                }
+            } else if (viewEntity?.WhereClause && viewEntity.WhereClause.length > 0) {
+                const runtimeFragments = new Map<string, string>();
+                const renderedWhere = await this.RenderViewWhereClause(
+                    viewEntity,
+                    user,
+                    [],
+                    queryParameters,
+                    compileNow,
+                    runtimeFragments,
+                    undefined,
+                    undefined,
+                    params.TimeZone,
+                );
                 // SECURITY: a stored view WhereClause originates from a client save, so the rendered
                 // clause passes the full client-clause screen (ScreenStoredViewWhereClause) and the
                 // keyword denylist ExtraFilter gets. The one exemption is CustomWhereClause views:
@@ -3911,6 +6208,9 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                 // screens block. Auto-generated clauses (FilterState / SmartFilter / nested
                 // {%UserView%} templates) are written against entity base views, which the screens
                 // permit when the running user reads each of those entities unscoped.
+                // Nested runtime-compiled {%UserView%} subqueries were already compiled with per-hop
+                // permission/FLS/RLS enforcement and native dialect SQL, and are held in
+                // runtimeFragments until after screening and external-SQL rewriting of the outer clause.
                 this.ScreenStoredViewWhereClause(viewEntity, renderedWhere, user);
                 // Field-level security covers CustomWhereClause views too: their clause is
                 // admin-written, but it still runs as the acting user and could read a column
@@ -3923,13 +6223,16 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                 // The filter builder saves WhereClauses in SQL Server syntax (`[Field] LIKE ...`), so the
                 // rendered clause gets the same platform rewrite as ExtraFilter. Without it PostgreSQL
                 // rejects every filtered saved view run here: `syntax error at or near "["`.
-                const viewWhereSQL = this.TransformExternalSQLClause(renderedWhere, entityInfo);
+                let viewWhereSQL = this.TransformExternalSQLClause(renderedWhere, entityInfo);
                 // CustomWhereClause views too: an unbalanced clause would take row-level security
                 // out of force for everyone who runs the view. Only their admin-written text may
                 // carry comments. Checked after the rewrite, since that is the text that runs.
                 this.AssertClauseBalanced(viewWhereSQL, `view WhereClause for view '${viewEntity.Name ?? viewEntity.ID}'`, {
                     AllowComments: isCustomWhereClause,
                 });
+                for (const [placeholder, compiledFragment] of runtimeFragments.entries()) {
+                    viewWhereSQL = viewWhereSQL.replace(placeholder, () => compiledFragment);
+                }
                 whereSQL = `(${viewWhereSQL})`;
                 bHasWhere = true;
             }
@@ -3937,7 +6240,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
             // 2. ExtraFilter
             if (extraFilter.length > 0) {
                 if (!this.ValidateUserProvidedSQLClause(extraFilter))
-                    throw new Error(`Invalid Extra Filter: ${extraFilter}, contains one more for forbidden keywords`);
+                    throw new Error(FormatInvalidSQLClauseError('ExtraFilter', extraFilter));
                 whereSQL = bHasWhere ? `${whereSQL} AND (${extraFilter})` : `(${extraFilter})`;
                 bHasWhere = true;
             }
@@ -4019,22 +6322,80 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                 bHasWhere = true;
             }
 
+            if (bHasWhere) {
+                const preserveCountCoalescerLiteralPath =
+                    Boolean(countExecutor) && params.ResultType === 'count_only' && queryParameters.length === 0;
+                if (!preserveCountCoalescerLiteralPath) {
+                    const autoParam = AutoParameterizeLiteralUUIDs(
+                        [whereSQL],
+                        entityInfo,
+                        this.Entities ?? [],
+                        this.Dialect,
+                        queryParameters.length,
+                    );
+                    if (autoParam.RewroteAny) {
+                        whereSQL = autoParam.Clauses[0];
+                        queryParameters.push(...autoParam.Parameters);
+                    }
+                }
+            }
+
             // 5. Row-Level Security — role RLS AND API-key row filters (GetEffectiveRowFilterWhereClause; the role-RLS exemption applies only to the role layer)
-            //    The user's values bind as parameters (#5713), so every user runs the same SQL text and
-            //    the database reuses one plan per query shape. Two paths keep literals because their
-            //    statement cannot carry parameters: the coalesced count batch (one UNION ALL across
-            //    views) and view-run logging (which rebuilds the statement around this WHERE). A
-            //    parameterized ExtraFilter also keeps them literal: its placeholders are numbered from
-            //    the same dialect sequence, and one statement binds a single parameter list.
+            //    When a PreRunView security hook explicitly opted in (`SubsumesRoleFilter: true` with an
+            //    explicit `SubsumedRoleFilterIDs` allow-list) AND positive DB RLS health proof holds for
+            //    this entity AND every active role filter for the caller is in that allow-list, skip
+            //    duplicating the role-RLS SQL clause in the outer WHERE (API-key row filters still apply).
+            //    In EVERY other case (null report, non-healthy status, exempt login, non-passed probe,
+            //    missing/drifted/needs-reconciliation entity, non-opting-in predicate, or any custom
+            //    role filter), keep the app-layer role filter (slower and correct).
+            const serverSecurityPredicates = GetServerSecurityPredicates(params);
+            const isMaterializedRead =
+                IsMaterializedDataSource(params?.DataSource) ||
+                effectiveBaseView.trim().toLowerCase().startsWith('materialized_');
+            const skipAppLayerRoleRLS = this.shouldSkipAppLayerRoleRLS(params, entityInfo, user, isMaterializedRead);
             const logsViewRun = !!(viewEntity?.ID && String(viewEntity.ID).length > 0 && saveViewResults && user);
-            const rlsBinder = countExecutor || logsViewRun || queryParameters.length > 0
+            const rlsBinder = countExecutor || logsViewRun
                 ? null
-                : this.CreateRowFilterParameterBinder();
-            const rlsWhereClause = entityInfo.GetEffectiveRowFilterWhereClause(user, EntityPermissionType.Read, '', rlsBinder ?? undefined);
+                : this.CreateRowFilterParameterBinder(queryParameters.length);
+            const rawRlsWhereClause =
+                precomputedUnboundRlsClause === '' || (!rlsBinder && !skipAppLayerRoleRLS && precomputedUnboundRlsClause !== undefined)
+                    ? precomputedUnboundRlsClause
+                    : entityInfo.GetEffectiveRowFilterWhereClause(
+                        user,
+                        EntityPermissionType.Read,
+                        '',
+                        rlsBinder ?? undefined,
+                        undefined,
+                        {
+                            ...(skipAppLayerRoleRLS ? { SkipRoleClause: true } : {}),
+                            HasNativePolicy: !isMaterializedRead && this.entityHasNativeRLSPolicy(entityInfo, 'Read'),
+                        }
+                    );
+            const rlsWhereClause = rawRlsWhereClause
+                ? this.RewriteRLSClauseForTargetRelation(
+                    rawRlsWhereClause,
+                    entityInfo,
+                    effectiveBaseView,
+                    effectiveSchemaName,
+                    user,
+                    rlsBinder,
+                )
+                : '';
             const rlsParameters: RowFilterBoundParameter[] = rlsBinder?.Parameters ?? [];
-            const boundParameters: RowFilterBoundParameter[] | undefined = rlsParameters.length > 0 ? rlsParameters : undefined;
+            const combinedBoundParameters: RowFilterBoundParameter[] = [...queryParameters, ...rlsParameters];
+            const boundParameters: RowFilterBoundParameter[] | undefined =
+                combinedBoundParameters.length > 0 ? combinedBoundParameters : undefined;
             if (rlsWhereClause && rlsWhereClause.length > 0) {
                 whereSQL = bHasWhere ? `${whereSQL} AND (${rlsWhereClause})` : `(${rlsWhereClause})`;
+                bHasWhere = true;
+            }
+
+            // 5b. Server-authored PreRunView security predicates (Finding 427): attached via the
+            //     AttachServerSecurityPredicate Symbol channel so server security hooks (such as
+            //     PostgreSQL's bounded WITH RECURSIVE artifact delegation walk) are ANDed beside
+            //     Row-Level Security without weakening ValidateUserProvidedSQLClause for caller ExtraFilter.
+            for (const pred of serverSecurityPredicates) {
+                whereSQL = bHasWhere ? `${whereSQL} AND (${pred})` : `(${pred})`;
                 bHasWhere = true;
             }
 
@@ -4122,11 +6483,11 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                     viewSQL = logResult.executeViewSQL;
                     userViewRunID = logResult.runID;
                 } else if (orderBy.length > 0) {
-                    if (!usingKeyset && !orderByIsPkFallback && !this.ValidateUserProvidedSQLClause(orderBy)) throw new Error(`Invalid Order By clause: ${orderBy}, contains one more for forbidden keywords`);
+                    if (!usingKeyset && !orderByIsPkFallback && !this.ValidateUserProvidedSQLClause(orderBy)) throw new Error(FormatInvalidSQLClauseError('OrderBy', orderBy));
                     viewSQL += ` ORDER BY ${orderBy}`;
                 }
             } else if (orderBy.length > 0) {
-                if (!usingKeyset && !orderByIsPkFallback && !this.ValidateUserProvidedSQLClause(orderBy)) throw new Error(`Invalid Order By clause: ${orderBy}, contains one more for forbidden keywords`);
+                if (!usingKeyset && !orderByIsPkFallback && !this.ValidateUserProvidedSQLClause(orderBy)) throw new Error(FormatInvalidSQLClauseError('OrderBy', orderBy));
                 viewSQL += ` ORDER BY ${orderBy}`;
             }
 
@@ -4178,7 +6539,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
             const skipCount = params.SkipTotalRowCount === true && params.ResultType !== 'count_only';
             const willNeedCount = countSQL && ((usingPagination && !skipCount) || params.ResultType === 'count_only');
             if (willNeedCount) {
-                if (countExecutor && params.ResultType === 'count_only' && queryParameters.length === 0) {
+                if (countExecutor && params.ResultType === 'count_only' && combinedBoundParameters.length === 0) {
                     countExecutorPromise = countExecutor(countSQL!);
                 } else {
                     sqlQueries.push(countSQL!);
@@ -4192,15 +6553,15 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                 sqlQueryKeys.push('aggregate');
             }
 
-            // At most one of the two lists is non-empty: row-filter values stay literal when the
-            // ExtraFilter binds parameters (step 5).
-            const boundParams: RowFilterBoundParameter[] | undefined = queryParameters.length > 0 ? queryParameters : boundParameters;
-            const boundBatchParams = queryParameters.length > 0 ? sqlQueries.map(() => queryParameters) : undefined;
+            // Combine ExtraFilter / structured / auto-parameterized UUID parameters with RLS binder
+            // parameters (whose indices/prefixes start after `queryParameters.length`).
+            const boundParams: RowFilterBoundParameter[] | undefined = boundParameters;
+            const boundBatchParams = boundParams ? sqlQueries.map(() => boundParams) : undefined;
             const resultMap: Record<string, unknown> = {};
             if (sqlQueries.length === 1 && !countExecutorPromise) {
                 resultMap[sqlQueryKeys[0]] = await this.ExecuteSQL(sqlQueries[0], boundParams, undefined, contextUser);
-            } else if (sqlQueries.length > 1 && boundParameters) {
-                const batchResults = await this.ExecuteSQLBatchWithSharedParameters(sqlQueries, boundParameters, undefined, contextUser);
+            } else if (sqlQueries.length > 1 && boundParams && !countExecutorPromise) {
+                const batchResults = await this.ExecuteSQLBatchWithSharedParameters(sqlQueries, boundParams, undefined, contextUser);
                 sqlQueryKeys.forEach((key, index) => { resultMap[key] = batchResults[index]; });
             } else if (sqlQueries.length > 0 && countExecutorPromise) {
                 const [batchResults, countRes] = await Promise.all([
@@ -4223,6 +6584,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
             if (retData.length > 0 && params.ResultType !== 'count_only') {
                 retData = await this.PostProcessRows(retData, entityInfo, user, {
                     preserveRestrictedApiCiphertext: Boolean(params.PreserveRestrictedApiCiphertext),
+                    preserveAllCiphertext: Boolean(params.PreserveAllCiphertext),
                 });
             }
 
@@ -4314,7 +6676,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
 
             const exceptionStopTime = new Date();
             LogError(e);
-            return {
+            const failed = {
                 RowCount: 0,
                 TotalRowCount: 0,
                 Results: [],
@@ -4323,7 +6685,22 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                 Success: false,
                 ErrorMessage: e instanceof Error ? e.message : String(e),
             } as RunViewResult<T>;
+            // A read-permission refusal keeps its mark, so a client transport keeps its message.
+            return IsClientSafeRefusal(e) ? MarkClientSafeRefusal(failed) : failed;
         }
+    }
+
+    /** Returns true when `entityName` is registered as requiring PostRunView row-level ACL hooks. */
+    protected IsPostRunViewProtectedEntity(entityName: string): boolean {
+        return IsPostRunViewProtectedEntity(entityName);
+    }
+
+    /** Returns true when `user` represents the trusted internal server system identity. */
+    protected isSystemCaller(user?: UserInfo): boolean {
+        if (!user) {
+            return false;
+        }
+        return IsSystemUser(user) || WellKnownUserSource.Instance.IsSystemUser(user);
     }
 
     /** The stored view a run names (ViewEntity, else ViewID, else ViewName), or null for an entity run. */
@@ -4427,6 +6804,56 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         }
     }
 
+    /** A subclass can supply its own scheduling or key rules. Preserve its per-probe hooks. */
+    private static canIndexBatchedViews(provider: GenericDatabaseProvider): boolean {
+        const standard = GenericDatabaseProvider.prototype;
+        return provider.hasInFlightSingleFlightView === standard.hasInFlightSingleFlightView
+            && provider.canCoalesceRunViewInFlight === standard.canCoalesceRunViewInFlight
+            && provider.buildSingleFlightRunViewKey === standard.buildSingleFlightRunViewKey
+            && provider.runBatchedView === standard.runBatchedView
+            && provider.InternalRunView === standard.InternalRunView
+            && provider.RunViewCore === standard.RunViewCore;
+    }
+
+    /** Keep only a batch-local index of misses. A key used to decide whether
+     * to schedule a join must never substitute for the live execution key. */
+    private indexQueuedViews(
+        params: RunViewParams[], contextUser: UserInfo | undefined,
+        fromIndex: number, started: readonly boolean[], join: (index: number) => void,
+    ): Map<string, number[]> {
+        const pending = new Map<string, number[]>();
+        for (let i = fromIndex; i < params.length; i++) {
+            if (started[i] || !this.canCoalesceRunViewInFlight(params[i])) continue;
+            const key = this.buildSingleFlightRunViewKey(params[i], contextUser);
+            if (!key) continue;
+            if (GenericDatabaseProvider._inFlightRunViews.has(key)) {
+                join(i);
+            } else {
+                const group = pending.get(key);
+                if (group) group.push(i);
+                else pending.set(key, [i]);
+            }
+        }
+        return pending;
+    }
+
+    /** Scan the smaller set. When several groups match, launch the joiners in input order. */
+    private static activeBatchCandidates(pending: Map<string, number[]>): number[] {
+        const active = GenericDatabaseProvider._inFlightRunViews;
+        const keys = active.size <= pending.size ? active.keys() : pending.keys();
+        const matches: number[] = [];
+        for (const key of keys) {
+            const group = pending.get(key);
+            if (group && active.has(key)) {
+                pending.delete(key);
+                for (const index of group) {
+                    matches.push(index);
+                }
+            }
+        }
+        return matches.sort((a, b) => a - b);
+    }
+
     protected override async InternalRunViews<T = unknown>(params: RunViewParams[], contextUser?: UserInfo): Promise<RunViewResult<T>[]> {
         if (IsCoalescibleCountBatch(params)) {
             return this.RunCoalescedCountBatch<T>(params, contextUser);
@@ -4445,19 +6872,49 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         const joinerPromises: Promise<void>[] = [];
         let cursor = 0;
 
+        const join = (index: number): void => {
+            started[index] = true;
+            const joined = this.runBatchedView<T>(params[index], contextUser).then(res => {
+                results[index] = res;
+            });
+            // A worker failure can exit before Promise.all observes the joiners.
+            // Observe now, retaining the original promise to propagate failures.
+            void joined.catch(() => {});
+            joinerPromises.push(joined);
+        };
+
+        let pending: Map<string, number[]> | undefined;
         const attachInFlightDuplicates = (fromIndex: number): void => {
             if (typeof this.hasInFlightSingleFlightView !== 'function') {
                 return;
             }
-            for (let j = fromIndex; j < params.length; j++) {
+            if (!GenericDatabaseProvider.canIndexBatchedViews(this)) {
+                pending = undefined;
+                for (let j = fromIndex; j < params.length; j++) {
+                    if (!started[j] && this.hasInFlightSingleFlightView(params[j], contextUser)) {
+                        join(j);
+                    }
+                }
+                return;
+            }
+
+            // A provider transaction may end between worker turns. Ineligible
+            // reads must not leave an empty index behind for the next turn.
+            if (this.IsCallerInAmbientTransaction() || this.CurrentTransactionDepth > 0 || this.HasPhysicalTransaction) {
+                pending = undefined;
+                return;
+            }
+
+            // The first scan already builds each queued key. Keep misses as hints for later
+            // turns. Never dispatch on a saved key alone. If a queued view changes, it can
+            // miss an early join but still runs through the bounded worker with its live inputs.
+            if (!pending) {
+                pending = this.indexQueuedViews(params, contextUser, fromIndex, started, join);
+                return;
+            }
+            for (const j of GenericDatabaseProvider.activeBatchCandidates(pending)) {
                 if (!started[j] && this.hasInFlightSingleFlightView(params[j], contextUser)) {
-                    started[j] = true;
-                    const joinIdx = j;
-                    joinerPromises.push(
-                        this.runBatchedView<T>(params[joinIdx], contextUser).then((res) => {
-                            results[joinIdx] = res;
-                        }),
-                    );
+                    join(j);
                 }
             }
         };
@@ -4787,6 +7244,18 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                     `tokens, such as an unbalanced quote or bracket.`,
                 );
             }
+            // The denylist alone cannot close the unquoted-format hole its own comment above
+            // describes. Outside a string literal the only safe value is a plain number, so when a
+            // format splices the term unquoted, the term must be one. Anything else there would be
+            // read as SQL, not data (a word becomes a column reference). A format that quotes its
+            // slot (` = '{0}'`) keeps the quote-doubled term inside the literal, so text stays allowed there.
+            if (this.userSearchFieldsSpliceTermUnquoted(entityInfo, deniedSearchFields) && !/^[+-]?(?:\d+(?:\.\d+)?|\.\d+)$/.test(safeUserSearchString)) {
+                throw new Error(
+                    `Invalid User Search string: this entity has a field using UserSearchParamFormatAPI, ` +
+                    `which splices the term directly into SQL unquoted, so the term must be a plain number; ` +
+                    `text and structural SQL characters are not allowed in the term.`,
+                );
+            }
             // The built-in predicates have no phrase syntax, so they search a quoted phrase without its
             // quotes (UnwrapPhraseQuotes). A custom format is SQL, screened above as typed, so it gets
             // the term as typed.
@@ -4861,6 +7330,40 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                  !!f.UserSearchParamFormatAPI && f.UserSearchParamFormatAPI.length > 0 &&
                  !deniedFields?.has(f.Name.trim().toLowerCase()),
         );
+    }
+
+    /**
+     * True when a searchable field's custom format puts the term outside a string literal, as
+     * ` = {0}` does. Fields denied by field security are left out, as in
+     * {@link userSearchFieldsUseCustomFormat}.
+     */
+    protected userSearchFieldsSpliceTermUnquoted(entityInfo: EntityInfo, deniedFields?: Set<string>): boolean {
+        return entityInfo.Fields.some(
+            f => f.IncludeInUserSearchAPI &&
+                 !!f.UserSearchParamFormatAPI &&
+                 !deniedFields?.has(f.Name.trim().toLowerCase()) &&
+                 !this.customSearchFormatQuotesTerm(f.UserSearchParamFormatAPI),
+        );
+    }
+
+    /**
+     * True when the `{0}` slot of a custom search format sits inside a single-quoted SQL string
+     * literal, or the format has no slot. Only the first `{0}` is substituted, so only it is read.
+     */
+    protected customSearchFormatQuotesTerm(format: string): boolean {
+        const slot = format.indexOf('{0}');
+        if (slot < 0) return true;
+        const closers: Record<string, string> = { "'": "'", '[': ']', '"': '"' };
+        let openedBy: string | null = null;
+        for (const ch of format.slice(0, slot)) {
+            if (openedBy === null) {
+                if (ch in closers) openedBy = ch;
+            } else if (ch === closers[openedBy]) {
+                // A doubled quote inside a literal closes and reopens it, which leaves the state right.
+                openedBy = null;
+            }
+        }
+        return openedBy === "'";
     }
 
     /**
@@ -4952,7 +7455,16 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
      */
     public ScreenClientClause(clause: string | null | undefined, label: string, contextUser?: UserInfo, entityInfo?: EntityInfo): void {
         const text = clause && entityInfo ? this.TransformExternalSQLClause(clause, entityInfo) : clause;
-        ClientClauseScreen.AssertClauseUsesEntityBaseViews(text, label, this.Entities, this.Dialect, contextUser);
+        const protectedBaseTables =
+            typeof this.GetProtectedRLSBaseTables === 'function' ? this.GetProtectedRLSBaseTables() : undefined;
+        ClientClauseScreen.AssertClauseUsesEntityBaseViews(
+            text,
+            label,
+            this.Entities,
+            this.Dialect,
+            contextUser,
+            protectedBaseTables && protectedBaseTables.size > 0 ? { ProtectedBaseTables: protectedBaseTables } : undefined,
+        );
     }
 
     /**
@@ -5025,8 +7537,40 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         viewEntity: MJUserViewEntityExtended,
         user: UserInfo,
         stack: string[] = [],
+        queryParameters?: RowFilterBoundParameter[],
+        compileNow: Date = new Date(),
+        runtimeFragments?: Map<string, string>,
+        outerAlias?: string,
+        aliasCounter?: { next: number },
+        timeZone?: string,
     ): Promise<string> {
         try {
+            const innerAliasCounter = aliasCounter ?? { next: 0 };
+            const runtimeFilter = this.parseRuntimeCompiledViewFilter(viewEntity);
+            if (runtimeFilter) {
+                if (!queryParameters) {
+                    throw new Error(
+                        `View '${viewEntity.Name ?? viewEntity.ID}' uses runtime-compiled structured filters and cannot be rendered without a parameter bag.`,
+                    );
+                }
+                const targetEntityInfo = viewEntity.ViewEntityInfo;
+                const target = await this.resolveEffectiveBaseViewTarget(
+                    targetEntityInfo,
+                    { EntityName: targetEntityInfo.Name, ViewEntity: viewEntity } as RunViewParams,
+                    user,
+                    viewEntity,
+                );
+                return await this.compileStructuredFilterForTarget(
+                    runtimeFilter,
+                    targetEntityInfo,
+                    user,
+                    { schemaName: target.schemaName, viewName: target.viewName, alias: outerAlias },
+                    compileNow,
+                    queryParameters,
+                    true,
+                    timeZone,
+                );
+            }
             let sWhere: string = viewEntity.WhereClause ?? '';
             if (sWhere && sWhere.length > 0) {
                 const templateRegex = /{%([^%]+)%}/g;
@@ -5046,7 +7590,19 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
 
                             const innerViewEntity = variableValue ? await ViewInfo.GetViewEntity(variableValue, user) : null;
                             if (innerViewEntity) {
-                                const innerWhere = await this.RenderViewWhereClause(innerViewEntity, user, stack);
+                                const innerIsRuntime = this.parseRuntimeCompiledViewFilter(innerViewEntity) != null;
+                                const innerRawAlias = innerIsRuntime ? `_mj_uv${innerAliasCounter.next++}` : undefined;
+                                const innerWhere = await this.RenderViewWhereClause(
+                                    innerViewEntity,
+                                    user,
+                                    stack,
+                                    queryParameters,
+                                    compileNow,
+                                    runtimeFragments,
+                                    innerRawAlias,
+                                    innerAliasCounter,
+                                    timeZone,
+                                );
                                 // The template is substituted into a `<column> IN ({%UserView "x"%})` predicate, which
                                 // takes a one-column subquery — an entity with a composite key has no single column to return.
                                 const innerEntityInfo = innerViewEntity.ViewEntityInfo;
@@ -5057,10 +7613,48 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                                     user,
                                     innerViewEntity,
                                 );
-                                const innerSQL = `SELECT ${this.QuoteIdentifier(innerEntityInfo.FirstPrimaryKey.Name)} FROM ${this.QuoteSchemaAndView(innerTarget.schemaName, innerTarget.viewName)} WHERE (${innerWhere})`; // first-pk-ok: guarded above — IN (subquery) takes one column, PrimaryKeys.length === 1 enforced
-                                // Function replacement — `innerSQL` is generated SQL that can
-                                // legitimately contain `$`. See issue #3171.
-                                sWhere = sWhere.replace(match, () => innerSQL);
+                                let innerSQL: string;
+                                if (innerIsRuntime) {
+                                    const quotedInnerAlias = this.QuoteIdentifier(innerRawAlias!);
+                                    const innerClauses: string[] = [];
+                                    if (innerWhere.trim().length > 0) {
+                                        innerClauses.push(`(${innerWhere})`);
+                                    }
+                                    // Runtime-compiled inner view bypasses the outer ScreenClientClause (via runtimeFragments),
+                                    // so enforce read permission, system/protected gates, and RLS on the inner view's target entity too.
+                                    // Pass the bare alias (matching `_mj_rN` in related hops) so RewriteRLSClauseForTargetRelation
+                                    // quotes it once rather than double-quoting a pre-quoted `[schema].[view]` reference.
+                                    const hopSecurity = this.buildEntityHopSecurityCallback(user);
+                                    const innerTargetSecurity = hopSecurity({
+                                        entityInfo: innerEntityInfo,
+                                        alias: innerRawAlias!,
+                                        user,
+                                    });
+                                    if (innerTargetSecurity?.rlsWhereClause && innerTargetSecurity.rlsWhereClause.trim().length > 0) {
+                                        const boundRls = this.BindExtraFilterParameters(
+                                            innerTargetSecurity.rlsWhereClause.trim(),
+                                            innerTargetSecurity.parameters,
+                                            queryParameters,
+                                        );
+                                        innerClauses.push(`(${boundRls})`);
+                                    }
+                                    const innerWherePart = innerClauses.length > 0 ? ` WHERE ${innerClauses.join(' AND ')}` : '';
+                                    innerSQL = `SELECT ${quotedInnerAlias}.${this.QuoteIdentifier(innerEntityInfo.FirstPrimaryKey.Name)} FROM ${this.QuoteSchemaAndView(innerTarget.schemaName, innerTarget.viewName)} AS ${quotedInnerAlias}${innerWherePart}`; // first-pk-ok: guarded above — IN (subquery) takes one column, PrimaryKeys.length === 1 enforced
+                                } else {
+                                    // P2: preserve exact BASE output for non-runtime inner views (including empty innerWhere).
+                                    innerSQL = `SELECT ${this.QuoteIdentifier(innerEntityInfo.FirstPrimaryKey.Name)} FROM ${this.QuoteSchemaAndView(innerTarget.schemaName, innerTarget.viewName)} WHERE (${innerWhere})`; // first-pk-ok: guarded above — IN (subquery) takes one column, PrimaryKeys.length === 1 enforced
+                                }
+                                if (innerIsRuntime && runtimeFragments) {
+                                    // P10: per-call cryptographic nonce so client-authored WhereClause text can never forge or collide with a placeholder.
+                                    const nonce = crypto.randomUUID().replace(/-/g, '');
+                                    const placeholder = `SELECT '__MJ_RV_${nonce}_${runtimeFragments.size}__'`;
+                                    runtimeFragments.set(placeholder, innerSQL);
+                                    sWhere = sWhere.replace(match, () => placeholder);
+                                } else {
+                                    // Function replacement — `innerSQL` is generated SQL that can
+                                    // legitimately contain `$`. See issue #3171.
+                                    sWhere = sWhere.replace(match, () => innerSQL);
+                                }
                             } else throw new Error(`View ID ${variableValue} not found in metadata`);
                         } else {
                             throw new Error(`Unknown variable ${variableName} as part of template match ${match} in view where clause`);
@@ -5156,8 +7750,8 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         params: RunViewParams[],
         user: UserInfo,
         statuses: RunViewDatabaseStatus[],
-    ): Promise<Array<{ index: number; item: RunViewWithCacheCheckParams; entityInfo: EntityInfo; whereSQL: string; queryParameters?: NamedQueryParameter[] }>> {
-        const items: Array<{ index: number; item: RunViewWithCacheCheckParams; entityInfo: EntityInfo; whereSQL: string; queryParameters?: NamedQueryParameter[] }> = [];
+    ): Promise<Array<{ index: number; item: RunViewWithCacheCheckParams; entityInfo: EntityInfo; whereSQL: string; queryParameters?: RowFilterBoundParameter[] }>> {
+        const items: Array<{ index: number; item: RunViewWithCacheCheckParams; entityInfo: EntityInfo; whereSQL: string; queryParameters?: RowFilterBoundParameter[] }> = [];
         for (let index = 0; index < params.length; index++) {
             try {
                 const viewParams: RunViewParams = { ...params[index] };
@@ -5168,7 +7762,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                     statuses[index] = { Success: false, ErrorMessage: `Entity ${hooked.EntityName ?? '(none)'} not found` };
                     continue;
                 }
-                const queryParameters: NamedQueryParameter[] = [];
+                const queryParameters: RowFilterBoundParameter[] = [];
                 const whereSQL = await this.buildWhereClauseForCacheCheck(hooked, entityInfo, user, queryParameters);
                 items.push({
                     index,
@@ -5207,13 +7801,26 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         return `${params.EntityName ?? ''}|${params.ViewID ?? ''}|${params.ViewName ?? ''}|${params.ViewEntity ? 'loaded' : ''}`;
     }
 
-    /** The message refusing `user` Read on `entityInfo`, or null when the user may read it. */
-    private readPermissionError(entityInfo: EntityInfo, user: UserInfo): string | null {
+    /**
+     * Refuses non-system callers from reading internal record-access index entities directly via
+     * RunView/RunViewsWithCacheCheck even when an EntityPermission row grants `CanRead` or RLS mode is `off`.
+     */
+    private assertRecordAccessIndexEntityReadAllowed(entityInfo: EntityInfo, user: UserInfo): void {
+        if (ClientClauseScreen.IsRecordAccessIndexEntity(entityInfo.Name) && !this.isSystemCaller(user)) {
+            throw new Error(
+                `Access denied: ${entityInfo.Name} is an internal server-only entity and cannot be read directly via RunView by non-system callers.`,
+            );
+        }
+    }
+
+    /** The error refusing `user` Read on `entityInfo`, or null when the user may read it. */
+    private readPermissionError(entityInfo: EntityInfo, user: UserInfo): Error | null {
         try {
             this.CheckUserReadPermissions(entityInfo.Name, user);
+            this.assertRecordAccessIndexEntityReadAllowed(entityInfo, user);
             return null;
         } catch (e) {
-            return e instanceof Error ? e.message : String(e);
+            return e instanceof Error ? e : new Error(String(e));
         }
     }
 
@@ -5251,7 +7858,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
             // Aggregates over denied fields as a live reconstruction channel on this path.
             // Rejection is per-item (the response shape has per-item error status), with
             // the same deliberately ambiguous message as every other rejection path.
-            const gateRejectedByIndex = new Map<number, string>();
+            const gateRejectedByIndex = new Map<number, unknown>();
             for (let i = 0; i < params.length; i++) {
                 // Shallow-clone: widening must never leak into the caller's objects
                 params[i] = { ...params[i], params: { ...params[i].params } };
@@ -5274,7 +7881,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                 try {
                     this.AssertPredicatesRespectFieldSecurity(p, user);
                 } catch (gateError: unknown) {
-                    gateRejectedByIndex.set(i, gateError instanceof Error ? gateError.message : String(gateError));
+                    gateRejectedByIndex.set(i, gateError);
                     continue;
                 }
                 const widenEntity = p.EntityName ? this.EntityByName(p.EntityName) : null;
@@ -5316,12 +7923,13 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                 const item = params[i];
                 // Field-security gate rejections short-circuit every leg for this item —
                 // no cache consult, no currency check, no execution.
-                const gateRejection = gateRejectedByIndex.get(i);
-                if (gateRejection !== undefined) {
-                    errorResults.push({ viewIndex: i, status: 'error', errorMessage: gateRejection });
+                if (gateRejectedByIndex.has(i)) {
+                    const gateError = gateRejectedByIndex.get(i);
+                    const rejected: RunViewWithCacheCheckResult<T> = { viewIndex: i, status: 'error', errorMessage: gateError instanceof Error ? gateError.message : String(gateError) };
+                    errorResults.push(gateError instanceof Error && gateError.name === FieldSecurityError.ErrorName ? MarkClientSafeRefusal(rejected) : rejected);
                     continue;
                 }
-                const entityInfo = item.params.EntityName ? this.EntityByName(item.params.EntityName) : undefined;
+                const entityInfo = this.resolveEntityInfoForCacheCheck(item.params);
                 // Read-permission gate for EVERY item whose entity is known, before any leg can answer:
                 // an item with no cache status, and an external entity, are served from the server cache
                 // on a hit WITHOUT re-entering InternalRunView, so a CanRead check that lived only on the
@@ -5329,7 +7937,21 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                 if (entityInfo) {
                     const permissionError = this.readPermissionError(entityInfo, user);
                     if (permissionError !== null) {
-                        errorResults.push({ viewIndex: i, status: 'error', errorMessage: permissionError });
+                        const denied: RunViewWithCacheCheckResult<T> = { viewIndex: i, status: 'error', errorMessage: permissionError.message };
+                        errorResults.push(IsClientSafeRefusal(permissionError) ? MarkClientSafeRefusal(denied) : denied);
+                        continue;
+                    }
+                    if (
+                        item.params.Aggregates &&
+                        item.params.Aggregates.length > 0 &&
+                        this.IsPostRunViewProtectedEntity(entityInfo.Name) &&
+                        !this.isSystemCaller(user)
+                    ) {
+                        errorResults.push({
+                            viewIndex: i,
+                            status: 'error',
+                            errorMessage: `Access denied: aggregate queries are not allowed on PostRunView-protected entity '${entityInfo.Name}' because PostRunView hooks cannot filter SQL aggregates.`,
+                        });
                         continue;
                     }
                 }
@@ -5356,12 +7978,22 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                     continue;
                 }
 
+                // PostRunView-protected entities enforce per-caller ACL filtering inside PostRunView
+                // hooks driven by sibling permission tables (e.g., ArtifactPermission / CollectionPermission).
+                // Global COUNT(*)/MAX(__mj_UpdatedAt) checks cannot detect ACL revocations on sibling tables,
+                // so never return status: 'current'; always run the full query + PostRunView hook.
+                if (this.IsPostRunViewProtectedEntity(entityInfo.Name)) {
+                    itemsWithoutCacheCheck.push({ index: i, item });
+                    continue;
+                }
+
                 itemsNeedingValidation.push({ index: i, item, entityInfo });
             }
 
             // Phase 1: Check server's LocalCacheManager first (zero DB hits when within freshness window)
             const currentResults: RunViewWithCacheCheckResult<T>[] = [];
             const serverCacheStaleItems: Array<{ index: number; item: RunViewWithCacheCheckParams; entityInfo: EntityInfo; serverCached: CachedRunViewResult }> = [];
+            const staleItemsNoTracking: Array<{ index: number; params: RunViewParams }> = [];
             const serverCacheMissItems: Array<{
                 index: number;
                 item: RunViewWithCacheCheckParams;
@@ -5370,10 +8002,15 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                 fingerprint?: string;
             }> = [];
 
-            for (const { index, item, entityInfo } of itemsNeedingValidation) {
+            await this.readServerCacheSlots(itemsNeedingValidation, contextUser, ({ index, item, entityInfo }, slot) => {
                 const entityLabel = item.params.EntityName || 'unknown';
-                const resolved = await this.resolveFromServerCache(item, index, entityLabel, contextUser);
-                if (resolved) {
+                if (slot) {
+                    const requireLiveVerification = this.hasReadRowLevelSecurityScope(item.params, entityInfo, user);
+                    const resolved = this.resolveFromServerCache(item, index, entityLabel, slot.cached, requireLiveVerification);
+                    if (resolved.status === 'evict') {
+                        serverCacheMissItems.push({ index, item, entityInfo });
+                        return 'evict';
+                    }
                     if (resolved.status === 'current') {
                         currentResults.push(resolved.result);
                     } else if (resolved.status === 'needs_verification') {
@@ -5382,8 +8019,11 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                             item,
                             entityInfo,
                             serverCached: resolved.serverCached,
-                            fingerprint: resolved.fingerprint,
+                            fingerprint: slot.fingerprint,
                         });
+                    } else if (this.IsPostRunViewProtectedEntity(entityInfo.Name)) {
+                        // PostRunView-protected entities bypass differential / cached delta transport and run full query + PostRunView.
+                        staleItemsNoTracking.push({ index, params: item.params });
                     } else if (entityInfo.TrackRecordChanges) {
                         // The client's copy is older and the entity tracks record changes: Phase 2 reads
                         // the DB status and sends only the changed rows, not the full cached copy.
@@ -5395,16 +8035,15 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                 } else {
                     serverCacheMissItems.push({ index, item, entityInfo });
                 }
-            }
+            });
 
             // Phase 2: For server cache misses and TTL-expired server slots, validate against DB
             const differentialItems: Array<{
                 index: number; params: RunViewParams; entityInfo: EntityInfo; whereSQL: string;
-                queryParameters?: NamedQueryParameter[];
+                queryParameters?: RowFilterBoundParameter[];
                 clientMaxUpdatedAt: string; clientRowCount: number;
                 serverStatus: { maxUpdatedAt?: string; rowCount?: number };
             }> = [];
-            const staleItemsNoTracking: Array<{ index: number; params: RunViewParams }> = [];
             /** Queues a differential reply: the rows changed since the client's copy, and the deleted IDs. */
             const queueDifferential = (
                 index: number,
@@ -5412,7 +8051,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                 entityInfo: EntityInfo,
                 whereSQL: string,
                 serverStatus: { maxUpdatedAt?: string; rowCount?: number },
-                queryParameters?: NamedQueryParameter[],
+                queryParameters?: RowFilterBoundParameter[],
             ): void => {
                 LogStatusEx({ message: `    🔄 [SmartCache DIFFERENTIAL] "${item.params.EntityName || 'unknown'}" — sending only changed rows (from DB)`, verboseOnly: true });
                 differentialItems.push({
@@ -5430,13 +8069,13 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                     item: RunViewWithCacheCheckParams;
                     entityInfo: EntityInfo;
                     whereSQL: string;
-                    queryParameters?: NamedQueryParameter[];
+                    queryParameters?: RowFilterBoundParameter[];
                     serverCached?: CachedRunViewResult;
                     fingerprint?: string;
                 }> = [];
                 for (const { index, item, entityInfo, serverCached, fingerprint } of serverCacheMissItems) {
                     try {
-                        const queryParameters: NamedQueryParameter[] = [];
+                        const queryParameters: RowFilterBoundParameter[] = [];
                         const whereSQL = await this.buildWhereClauseForCacheCheck(item.params, entityInfo, user, queryParameters);
                         itemsForDBCheck.push({
                             index,
@@ -5448,7 +8087,8 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                             fingerprint,
                         });
                     } catch (e) {
-                        errorResults.push({ viewIndex: index, status: 'error', errorMessage: e instanceof Error ? e.message : String(e) });
+                        const failed: RunViewWithCacheCheckResult<T> = { viewIndex: index, status: 'error', errorMessage: e instanceof Error ? e.message : String(e) };
+                        errorResults.push(e instanceof Error && e.name === FieldSecurityError.ErrorName ? MarkClientSafeRefusal(failed) : failed);
                     }
                 }
 
@@ -5459,11 +8099,14 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                     if (!serverStatus || !serverStatus.success) {
                         const statusError = serverStatus?.errorMessage || 'Failed to get cache status';
                         const fieldSecurityError = FieldSecuritySQLGate.ErrorForInvalidColumn(statusError, entityInfo, user);
-                        errorResults.push({ viewIndex: index, status: 'error', errorMessage: fieldSecurityError?.message ?? statusError });
+                        errorResults.push(fieldSecurityError
+                            ? MarkClientSafeRefusal<RunViewWithCacheCheckResult<T>>({ viewIndex: index, status: 'error', errorMessage: fieldSecurityError.message })
+                            : { viewIndex: index, status: 'error', errorMessage: statusError });
                         continue;
                     }
 
                     const entityLabel = item.params.EntityName || 'unknown';
+                    const hasRLSScope = this.hasReadRowLevelSecurityScope(item.params, entityInfo, user);
                     if (serverCached && fingerprint) {
                         const cachedSlotStatus = {
                             maxUpdatedAt: serverCached.maxUpdatedAt,
@@ -5472,10 +8115,12 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                         if (this.isCacheCurrent(cachedSlotStatus, serverStatus)) {
                             // Server cache slot is confirmed current against SQL — refresh its verification timestamp in O(1)
                             LocalCacheManager.Instance.TouchRunViewResultVerifiedAt(fingerprint);
-                            if (this.isCacheCurrent(item.cacheStatus!, serverStatus)) {
+                            if (!this.IsPostRunViewProtectedEntity(entityInfo.Name) && this.isCacheCurrent(item.cacheStatus!, serverStatus)) {
                                 LogStatusEx({ message: `    ✅ [SmartCache CURRENT] "${entityLabel}" — server cache verified against DB and matches client cache`, verboseOnly: true });
                                 currentResults.push({ viewIndex: index, status: 'current' });
-                            } else if (entityInfo.TrackRecordChanges) {
+                            } else if (this.IsPostRunViewProtectedEntity(entityInfo.Name)) {
+                                staleItemsNoTracking.push({ index, params: item.params });
+                            } else if (entityInfo.TrackRecordChanges && !hasRLSScope) {
                                 queueDifferential(index, item, entityInfo, whereSQL, serverStatus, queryParameters);
                             } else {
                                 LogStatusEx({ message: `    📦 [SmartCache SERVE-FROM-VERIFIED-CACHE] "${entityLabel}" — server cache verified against DB, serving ${serverCached.rowCount} rows without full SQL query`, verboseOnly: true });
@@ -5487,7 +8132,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                             // Evict the stale server slot and refresh from DB so LocalCacheManager and the client self-heal.
                             LogStatusEx({ message: `    ♻️ [SmartCache RECONCILE-EVICT] "${entityLabel}" — server cache slot disagreed with DB status; invalidating and refreshing from DB`, verboseOnly: true });
                             await LocalCacheManager.Instance.InvalidateRunViewResult(fingerprint);
-                            if (this.isCacheCurrent(item.cacheStatus!, serverStatus)) {
+                            if (!this.IsPostRunViewProtectedEntity(entityInfo.Name) && this.isCacheCurrent(item.cacheStatus!, serverStatus)) {
                                 currentResults.push({ viewIndex: index, status: 'current' });
                             } else {
                                 staleItemsNoTracking.push({ index, params: item.params });
@@ -5496,50 +8141,44 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                         }
                     }
 
-                    if (this.isCacheCurrent(item.cacheStatus!, serverStatus)) {
+                    if (!this.IsPostRunViewProtectedEntity(entityInfo.Name) && this.isCacheCurrent(item.cacheStatus!, serverStatus)) {
                         LogStatusEx({ message: `    ✅ [SmartCache CURRENT] "${entityLabel}" — client cache matches DB (server cache miss)`, verboseOnly: true });
                         currentResults.push({ viewIndex: index, status: 'current' });
-                    } else if (entityInfo.TrackRecordChanges) {
+                    } else if (entityInfo.TrackRecordChanges && !this.IsPostRunViewProtectedEntity(entityInfo.Name) && !hasRLSScope) {
                         queueDifferential(index, item, entityInfo, whereSQL, serverStatus, queryParameters);
                     } else {
-                        LogStatusEx({ message: `    🔍 [SmartCache STALE] "${entityLabel}" — full refresh from DB (no change tracking)`, verboseOnly: true });
+                        LogStatusEx({ message: `    🔍 [SmartCache STALE] "${entityLabel}" — full refresh from DB (no change tracking, RLS-scoped, or PostRunView-protected)`, verboseOnly: true });
                         staleItemsNoTracking.push({ index, params: item.params });
                     }
                 }
             }
 
-            // Phase 3: For items without cacheStatus (client has nothing), check server cache before hitting DB
+            // Phase 3: For items without cacheStatus (client has nothing), check server cache before hitting DB.
+            // RLS-scoped items bypass serving unverified server cache slots because access grants on related
+            // tables (e.g. attendee/membership/grant rows) do not invalidate this entity's slot or alter its
+            // filter text, so a previously cached empty result would otherwise be served indefinitely.
             const noCacheStatusServedFromCache: Array<{ index: number; params: RunViewParams; serverCached: CachedRunViewResult }> = [];
             const noCacheStatusNeedsDB: Array<{ index: number; item: RunViewWithCacheCheckParams }> = [];
-
+            const noCacheStatusEligibleForCache: Array<{ index: number; item: RunViewWithCacheCheckParams }> = [];
             for (const entry of itemsWithoutCacheCheck) {
-                // A param carrying BypassCache (or any cache-ineligible request such as an AlternateBaseView
-                // with CachePolicy === 'Bypass', an unknown/disabled AlternateBaseView, or a view-only request
-                // denied by the read-permission gate) lands here because it is ineligible for a cache status,
-                // NOT because the caller has nothing cached — and those two must not be treated alike.
-                if (
-                    entry.item.params.BypassCache ||
-                    !this.runViewCacheEligible(entry.item.params) ||
-                    this.cacheDeniedForViewOnlyRequest(entry.item.params, contextUser)
-                ) {
-                    LogStatusEx({ message: `    🚫 [SmartCache BYPASS] "${entry.item.params.EntityName || 'unknown'}" — cache ineligible or BypassCache requested, going to the database`, verboseOnly: true });
+                const entryEntity = this.resolveEntityInfoForCacheCheck(entry.item.params);
+                if (this.hasReadRowLevelSecurityScope(entry.item.params, entryEntity, user)) {
                     noCacheStatusNeedsDB.push(entry);
-                    continue;
+                } else {
+                    noCacheStatusEligibleForCache.push(entry);
                 }
-                // A saved-view request without an entity name had no Read check above; only the
-                // database leg resolves its entity and checks it, so it never reads the cache here.
-                if (LocalCacheManager.Instance.IsInitialized && !this.cacheDeniedForViewOnlyRequest(entry.item.params, user)) {
-                    const fingerprint = this.ComputeRunViewCacheFingerprint(entry.item.params, user);
-                    const cached = await LocalCacheManager.Instance.GetRunViewResult(fingerprint);
-                    if (cached) {
-                        const entityLabel = entry.item.params.EntityName || 'unknown';
-                        LogStatusEx({ message: `    📦 [SmartCache SERVE-FROM-CACHE] "${entityLabel}" — client has no cache, serving ${cached.rowCount} rows from server cache, no DB hit`, verboseOnly: true });
-                        noCacheStatusServedFromCache.push({ index: entry.index, params: entry.item.params, serverCached: cached });
-                        continue;
-                    }
-                }
-                noCacheStatusNeedsDB.push(entry);
             }
+
+            // Phase 2 may have evicted a slot requested here, so read this group only now.
+            await this.readServerCacheSlots(noCacheStatusEligibleForCache, user, (entry, slot) => {
+                if (slot) {
+                    const entityLabel = entry.item.params.EntityName || 'unknown';
+                    LogStatusEx({ message: `    📦 [SmartCache SERVE-FROM-CACHE] "${entityLabel}" — client has no cache, serving ${slot.cached.rowCount} rows from server cache, no DB hit`, verboseOnly: true });
+                    noCacheStatusServedFromCache.push({ index: entry.index, params: entry.item.params, serverCached: slot.cached });
+                } else {
+                    noCacheStatusNeedsDB.push(entry);
+                }
+            });
 
             // Phase 4: Run queries in parallel for items needing data.
             // Every leg that returns rows projects them down to the caller's requested
@@ -5642,6 +8281,11 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                 );
                 if (hooked && Array.isArray(hooked.Results)) {
                     rowBearing.results = hooked.Results as T[];
+                    if (typeof hooked.TotalRowCount === 'number') {
+                        rowBearing.rowCount = hooked.TotalRowCount;
+                    } else {
+                        rowBearing.rowCount = hooked.Results.length;
+                    }
                 }
             }
 
@@ -5667,7 +8311,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         params: RunViewParams,
         entityInfo: EntityInfo,
         user: UserInfo,
-        queryParameters?: NamedQueryParameter[],
+        queryParameters?: RowFilterBoundParameter[],
     ): Promise<string> {
         let whereSQL = '';
         let bHasWhere = false;
@@ -5684,7 +8328,24 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
             bHasWhere = true;
         }
 
-        const structuredFilter = this.CompileStructuredRunViewFilter(params, entityInfo, user, queryParameters);
+        let structuredFilter = '';
+        if (params.Filter) {
+            if (RequiresRuntimeFilterCompilation(params.Filter)) {
+                const cacheCheckTarget = await this.resolveEffectiveBaseViewTarget(entityInfo, params, user);
+                structuredFilter = await this.compileStructuredFilterForTarget(
+                    params.Filter,
+                    entityInfo,
+                    user,
+                    { schemaName: cacheCheckTarget.schemaName, viewName: cacheCheckTarget.viewName },
+                    new Date(),
+                    queryParameters,
+                    false,
+                    params.TimeZone,
+                );
+            } else {
+                structuredFilter = this.CompileStructuredRunViewFilter(params, entityInfo, user, queryParameters);
+            }
+        }
         if (structuredFilter.length > 0) {
             whereSQL = bHasWhere ? `${whereSQL} AND (${structuredFilter})` : `(${structuredFilter})`;
             bHasWhere = true;
@@ -5700,9 +8361,59 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
             }
         }
 
-        const rlsWhereClause = entityInfo.GetEffectiveRowFilterWhereClause(user, EntityPermissionType.Read, '');
-        if (rlsWhereClause && rlsWhereClause.length > 0) {
+        if (bHasWhere && queryParameters) {
+            const autoParam = AutoParameterizeLiteralUUIDs(
+                [whereSQL],
+                entityInfo,
+                this.Entities ?? [],
+                this.Dialect,
+                queryParameters.length,
+            );
+            if (autoParam.RewroteAny) {
+                whereSQL = autoParam.Clauses[0];
+                queryParameters.push(...autoParam.Parameters);
+            }
+        }
+
+        const isMaterializedRead = IsMaterializedDataSource(params?.DataSource);
+        const skipAppLayerRoleRLS = this.shouldSkipAppLayerRoleRLS(params, entityInfo, user, isMaterializedRead);
+        const rlsBinder = queryParameters
+            ? this.CreateRowFilterParameterBinder(queryParameters.length)
+            : null;
+        const rawRlsWhereClause = entityInfo.GetEffectiveRowFilterWhereClause(
+            user,
+            EntityPermissionType.Read,
+            '',
+            rlsBinder ?? undefined,
+            undefined,
+            {
+                ...(skipAppLayerRoleRLS ? { SkipRoleClause: true } : {}),
+                HasNativePolicy: !isMaterializedRead && this.entityHasNativeRLSPolicy(entityInfo, 'Read'),
+            },
+        );
+        if (rawRlsWhereClause && rawRlsWhereClause.length > 0) {
+            const targetView = rawRlsWhereClause.includes('.')
+                ? await this.resolveEffectiveBaseViewTarget(entityInfo, params, user)
+                : { schemaName: entityInfo.SchemaName, viewName: entityInfo.BaseView };
+            const rlsWhereClause = this.RewriteRLSClauseForTargetRelation(
+                rawRlsWhereClause,
+                entityInfo,
+                targetView.viewName,
+                targetView.schemaName,
+                user,
+                rlsBinder,
+            );
+            if (queryParameters && rlsBinder && rlsBinder.Parameters.length > 0) {
+                queryParameters.push(...rlsBinder.Parameters);
+            }
             whereSQL = bHasWhere ? `${whereSQL} AND (${rlsWhereClause})` : `(${rlsWhereClause})`;
+            bHasWhere = true;
+        }
+
+        const serverSecurityPredicates = GetServerSecurityPredicates(params);
+        for (const pred of serverSecurityPredicates) {
+            whereSQL = bHasWhere ? `${whereSQL} AND (${pred})` : `(${pred})`;
+            bHasWhere = true;
         }
 
         return whereSQL;
@@ -5736,7 +8447,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
      * SQL Server overrides to use ExecuteSQLBatch for multi-result-set efficiency.
      */
     protected async getBatchedServerCacheStatus(
-        items: Array<{ index: number; item: RunViewWithCacheCheckParams; entityInfo: EntityInfo; whereSQL: string; queryParameters?: NamedQueryParameter[] }>,
+        items: Array<{ index: number; item: RunViewWithCacheCheckParams; entityInfo: EntityInfo; whereSQL: string; queryParameters?: RowFilterBoundParameter[] }>,
         contextUser?: UserInfo,
     ): Promise<Map<number, { success: boolean; maxUpdatedAt?: string; rowCount?: number; errorMessage?: string }>> {
         const results = new Map<number, { success: boolean; maxUpdatedAt?: string; rowCount?: number; errorMessage?: string }>();
@@ -5790,7 +8501,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         } catch (e: unknown) {
             // A field-security refusal fails this item only, as the up-front gate does on this path.
             if (e instanceof Error && e.name === FieldSecurityError.ErrorName) {
-                return { viewIndex, status: 'error', errorMessage: e.message };
+                return MarkClientSafeRefusal<RunViewWithCacheCheckResult<T>>({ viewIndex, status: 'error', errorMessage: e.message });
             }
             throw e;
         }
@@ -5937,6 +8648,9 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         if (params.Parameters && Object.keys(params.Parameters).some((k) => params.Parameters![k] !== undefined)) {
             throw new Error(`Parameterized ExtraFilter (Parameters) is not supported for external-data-source entity '${entityName}'.`);
         }
+        if (GetServerSecurityPredicates(params).length > 0) {
+            throw new Error(`Server security predicates cannot be enforced on external-data-source entity '${entityName}'.`);
+        }
         // Apply the same forbidden-keyword screen the MJ-DB path runs on caller-supplied SQL
         // clauses before they're passed to the remote driver. The driver still parameterizes
         // values, but this blocks obvious injection of statement-terminating / DDL keywords.
@@ -6058,31 +8772,105 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
     }
 
     /**
-     * Checks the server's LocalCacheManager for cached data matching the client's request.
-     * Returns the resolution if found ('current', 'stale' when the server slot is newer than the client's copy, or
-     * 'needs_verification' when the server slot's freshness window has elapsed),
-     * or null if the server cache doesn't have this data (or was evicted due to client monotonicity).
+     * Read one phase in order, batching only distinct eligible keys. Repeated keys need
+     * independent reads: an earlier item may evict the slot, and a storage provider may
+     * return private mutable copies. Consume the batch synchronously until an eviction.
      */
-    private async resolveFromServerCache(
+    private async readServerCacheSlots<T extends { item: RunViewWithCacheCheckParams }>(
+        entries: T[],
+        user: UserInfo | undefined,
+        visit: (entry: T, slot: { fingerprint: string; cached: CachedRunViewResult } | null) => 'evict' | void,
+    ): Promise<void> {
+        if (!entries.length) return;
+        const cache = LocalCacheManager.Instance;
+        const keyFor = ({ item: { params } }: T): string | undefined => {
+            // A missing client status is not permission to read a bypassed or unresolved saved view.
+            if (params.BypassCache || !this.runViewCacheEligible(params) ||
+                this.cacheDeniedForViewOnlyRequest(params, user ?? this.CurrentUser) ||
+                (params.EntityName && this.IsPostRunViewProtectedEntity(params.EntityName))) {
+                LogStatusEx({ message: `    🚫 [SmartCache BYPASS] "${params.EntityName || 'unknown'}" — cache ineligible or BypassCache requested, going to the database`, verboseOnly: true });
+                return undefined;
+            }
+            if (!cache.IsInitialized) return undefined;
+            return this.ComputeRunViewCacheFingerprint(params, user);
+        };
+        const fingerprints = entries.map(keyFor);
+        const keys = fingerprints.filter((key): key is string => key !== undefined);
+        let hits = keys.length > 1 && new Set(keys).size === keys.length
+            ? await cache.GetRunViewResults(keys)
+            : undefined;
+        for (const [i, entry] of entries.entries()) {
+            // After a scalar read or invalidation, an earlier gate or key may no longer apply.
+            const fingerprint = hits || i === 0 ? fingerprints[i] : keyFor(entry);
+            if (fingerprint === undefined) {
+                visit(entry, null);
+                continue;
+            }
+            const cached = hits ? hits.get(fingerprint) : await cache.GetRunViewResult(fingerprint);
+            if (visit(entry, cached ? { fingerprint, cached } : null) === 'evict') {
+                await cache.InvalidateRunViewResult(fingerprint);
+                // Other slots could have changed during the await. Resume with fresh reads.
+                hits = undefined;
+            }
+        }
+    }
+
+    /** Resolves the `EntityInfo` for a cache-check item from `EntityName` or a loaded `ViewEntity`. */
+    private resolveEntityInfoForCacheCheck(params: RunViewParams): EntityInfo | undefined {
+        if (params.EntityName) {
+            return this.EntityByName(params.EntityName);
+        }
+        const viewEntity = params.ViewEntity as MJUserViewEntityExtended | undefined;
+        return viewEntity?.EntityID ? this.EntityByID(viewEntity.EntityID) : undefined;
+    }
+
+    /**
+     * Returns true when `user`'s read access to `entityInfo` is narrowed by row-level security
+     * (a non-empty effective read filter clause, or `RecordAccessModel === 'RecordGrant'`).
+     *
+     * Row-level security predicates frequently depend on related tables (e.g. attendee,
+     * membership, or grant rows) whose mutations do not invalidate this entity's server cache
+     * slot and do not alter the predicate text, so the cache fingerprint remains identical.
+     */
+    private hasReadRowLevelSecurityScope(
+        params: RunViewParams,
+        entityInfo: EntityInfo | undefined,
+        user: UserInfo,
+    ): boolean {
+        if (!entityInfo) {
+            return false;
+        }
+        if (entityInfo.RecordAccessModel === 'RecordGrant') {
+            return true;
+        }
+        if (this.ComputeRunViewRLSWhereClause(params, user).length > 0) {
+            return true;
+        }
+        if (!params.EntityName && typeof entityInfo.GetEffectiveRowFilterWhereClause === 'function') {
+            return entityInfo.GetEffectiveRowFilterWhereClause(
+                user,
+                EntityPermissionType.Read,
+                '',
+                undefined,
+                undefined,
+                { HasNativePolicy: this.entityHasNativeRLSPolicy(entityInfo, 'Read') },
+            ).length > 0;
+        }
+        return false;
+    }
+
+    /** Classify one server-cache hit against the client's status. */
+    private resolveFromServerCache(
         item: RunViewWithCacheCheckParams,
         index: number,
         entityLabel: string,
-        contextUser?: UserInfo,
-    ): Promise<
+        cached: CachedRunViewResult,
+        requireLiveVerification: boolean = false,
+    ):
         | { status: 'current'; result: RunViewWithCacheCheckResult<never> }
         | { status: 'stale'; serverCached: CachedRunViewResult }
-        | { status: 'needs_verification'; serverCached: CachedRunViewResult; fingerprint: string }
-        | null
-    > {
-        if (!LocalCacheManager.Instance.IsInitialized) return null;
-        if (!this.runViewCacheEligible(item.params) || this.cacheDeniedForViewOnlyRequest(item.params, contextUser)) {
-            return null;
-        }
-
-        const fingerprint = this.ComputeRunViewCacheFingerprint(item.params, contextUser);
-        const cached = await LocalCacheManager.Instance.GetRunViewResult(fingerprint);
-        if (!cached) return null;
-
+        | { status: 'needs_verification'; serverCached: CachedRunViewResult }
+        | { status: 'evict' } {
         // 1. Client Monotonicity Guard:
         // If the client's cacheStatus has a timestamp newer than the server's cached slot,
         // the server slot is provably stale (e.g., client received a newer write from another
@@ -6101,23 +8889,25 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                 message: `    ⚠️ [SmartCache MONOTONICITY-EVICT] "${entityLabel}" — client timestamp (${item.cacheStatus!.maxUpdatedAt}) is newer than server cache (${cached.maxUpdatedAt}); evicting stale server slot`,
                 verboseOnly: true,
             });
-            await LocalCacheManager.Instance.InvalidateRunViewResult(fingerprint);
-            return null;
+            return { status: 'evict' };
         }
 
         // 2. Bounded Server-Slot Freshness Window:
         // If the server slot has not been verified against SQL within ServerCacheVerificationTTLMs,
-        // route to Phase 2's batched SQL status check before trusting it.
+        // or the caller is subject to row-level security (whose predicates can depend on related
+        // tables whose mutations do not invalidate this entity's slot), route to Phase 2's batched
+        // SQL status check before trusting it.
         const verifiedAt = cached.lastVerifiedAt ?? cached.cachedAt;
         const needsVerification =
+            requireLiveVerification ||
             this.ServerCacheVerificationTTLMs <= 0 ||
             (verifiedAt !== undefined && (Date.now() - verifiedAt) > this.ServerCacheVerificationTTLMs);
         if (needsVerification) {
             LogStatusEx({
-                message: `    ⏱️ [SmartCache VERIFY-TTL] "${entityLabel}" — server cache slot verification TTL expired, routing to batched DB status check`,
+                message: `    ⏱️ [SmartCache VERIFY-TTL] "${entityLabel}" — server cache slot requires live DB verification, routing to batched DB status check`,
                 verboseOnly: true,
             });
-            return { status: 'needs_verification', serverCached: cached, fingerprint };
+            return { status: 'needs_verification', serverCached: cached };
         }
 
         const serverStatus = { maxUpdatedAt: cached.maxUpdatedAt, rowCount: serverCachedRowCount };
@@ -6152,7 +8942,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
             true,
         );
         const results = callerFields
-            ? ProjectRowsToFields(materialized, callerFields)
+            ? ProjectRowsToFields(materialized, callerFields, { PreserveFrozen: true })
             : materialized;
         return {
             viewIndex,
@@ -6183,9 +8973,25 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         viewIndex: number,
         contextUser?: UserInfo,
         callerFields: string[] | null = null,
-        queryParameters?: NamedQueryParameter[],
+        queryParameters?: RowFilterBoundParameter[],
     ): Promise<RunViewWithCacheCheckResult<T>> {
         try {
+            if (this.IsPostRunViewProtectedEntity(entityInfo.Name)) {
+                return await this.runFullQueryAndCacheResult<T>(params, viewIndex, contextUser, callerFields);
+            }
+
+            // A client cannot reconstruct a page boundary or an aggregate from a row delta,
+            // even if a defensive MaxRows happens to exceed the current count. Once we know
+            // the client is stale, take the full-refresh path before fetching changed rows
+            // and deleted IDs. Keep the earlier status check so current clients stay cheap.
+            const isSubsetShape = (params.MaxRows != null && params.MaxRows > 0)
+                || (params.StartRow != null && params.StartRow > 0);
+            const hasAggregateShape = !!params.Aggregates && params.Aggregates.length > 0;
+            if (isSubsetShape || hasAggregateShape) {
+                LogStatus(`Differential skipped for ${entityInfo.Name}: ${isSubsetShape ? 'subset (MaxRows/StartRow)' : 'aggregate-bearing'} params cannot be merged from a delta. Falling back to full refresh.`);
+                return this.runFullQueryAndCacheResult<T>(params, viewIndex, contextUser, callerFields);
+            }
+
             const clientMaxUpdatedDate = this.parseClientTimestamp(clientMaxUpdatedAt);
             if (!clientMaxUpdatedDate) {
                 // Unparseable client timestamp — can't trust the differential math; fall
@@ -6230,31 +9036,6 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                 ? ProjectRowsToFields(updatedRows as Record<string, unknown>[], callerFields) as T[]
                 : updatedRows;
 
-            // Never OFFER a differential the client is structurally unable to merge.
-            //
-            // The client refuses a delta merge for MaxRows/StartRow (subset) and aggregate-bearing
-            // slots — the row window and the aggregate are not derivable from a row delta in JS.
-            // But its decline path THROWS, inside a Promise.all over the whole batch, with no
-            // refetch available (a differential reply carries only a delta). So one such slot
-            // fails the caller's entire RunViews call.
-            //
-            // Verified reachable, not theoretical: a CacheLocal slot with `Aggregates`, and one
-            // with a merely DEFENSIVE `MaxRows: 50` over 3 rows (a cap that does not even
-            // truncate), both threw after a single external change. A returning browser with a
-            // persistent IndexedDB slot is the ordinary path in.
-            //
-            // Deciding it HERE is the right seam: the server is the only party that can still
-            // produce full data at this point, and runFullQueryAndCacheResult is the same
-            // fallback the implied-deletes validation above already uses. The client then takes
-            // its 'stale' branch, which carries a complete result set.
-            const isSubsetShape = (params.MaxRows != null && params.MaxRows > 0)
-                || (params.StartRow != null && params.StartRow > 0);
-            const hasAggregateShape = !!params.Aggregates && params.Aggregates.length > 0;
-            if (isSubsetShape || hasAggregateShape) {
-                LogStatus(`Differential skipped for ${entityInfo.Name}: ${isSubsetShape ? 'subset (MaxRows/StartRow)' : 'aggregate-bearing'} params cannot be merged from a delta. Falling back to full refresh.`);
-                return this.runFullQueryAndCacheResult<T>(params, viewIndex, contextUser, callerFields);
-            }
-
             return {
                 viewIndex,
                 status: 'differential',
@@ -6264,7 +9045,8 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
             };
         } catch (e) {
             LogError(e);
-            return { viewIndex, status: 'error', errorMessage: e instanceof Error ? e.message : String(e) };
+            const failed: RunViewWithCacheCheckResult<T> = { viewIndex, status: 'error', errorMessage: e instanceof Error ? e.message : String(e) };
+            return e instanceof Error && e.name === FieldSecurityError.ErrorName ? MarkClientSafeRefusal(failed) : failed;
         }
     }
 
@@ -6310,7 +9092,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         sinceTimestamp: string,
         whereSQL: string,
         contextUser?: UserInfo,
-        queryParameters?: NamedQueryParameter[],
+        queryParameters?: RowFilterBoundParameter[],
     ): Promise<T[]> {
         try {
             const timestampFilter = `(${this.QuoteIdentifier('__mj_UpdatedAt')} > '${this.toSQLTimestamp(sinceTimestamp)}')`;
@@ -6363,7 +9145,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         contextUser?: UserInfo,
     ): Promise<RunQueriesWithCacheCheckResponse<T>> {
         try {
-            const user = contextUser || this.CurrentUser;
+            const user = this.resolveQueryExecutionUser(contextUser);
             if (!user) {
                 return { success: false, results: [], errorMessage: 'No user context available' };
             }
@@ -6398,7 +9180,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                 if (!item.cacheStatus || this.clientSlotDefinitionDiffers(item.cacheStatus, definition)) {
                     // No slot, or the client's slot holds rows of another definition of the query:
                     // whatever CacheValidationSQL says about the data, those rows came from other SQL.
-                    if (query.CacheValidationSQL) {
+                    if (GenericDatabaseProvider.validationSQLOf(query)) {
                         // First fetch for a validated query — run the validation status
                         // anyway so the fresh response is STAMPED with the validation
                         // SQL's maxUpdatedAt/rowCount. Slots stamped from result rows
@@ -6411,7 +9193,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                     continue;
                 }
 
-                if (!query.CacheValidationSQL) {
+                if (!GenericDatabaseProvider.validationSQLOf(query)) {
                     itemsWithoutValidationSQL.push({ index: i, item, query });
                     continue;
                 }
@@ -6420,7 +9202,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
             }
 
             const cacheStatusResults = await this.getBatchedQueryCacheStatus(
-                [...itemsNeedingCacheCheck, ...firstFetchWithValidation], contextUser);
+                [...itemsNeedingCacheCheck, ...firstFetchWithValidation], user);
 
             const staleItems: Array<{ index: number; params: RunQueryParams; query: MJQueryEntityExtended }> = [];
             const currentResults: RunQueryWithCacheCheckResult<T>[] = [];
@@ -6441,19 +9223,19 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
 
             const fullQueryPromises: Promise<RunQueryWithCacheCheckResult<T>>[] = [
                 ...itemsWithoutCacheCheck.map(({ index, item }) =>
-                    this.runFullQueryAndReturnForQuery<T>(item.params, index, 'stale', contextUser),
+                    this.runFullQueryAndReturnForQuery<T>(item.params, index, 'stale', user),
                 ),
                 ...itemsWithoutValidationSQL.map(({ index, item, query }) =>
-                    this.runFullQueryAndReturnForQuery<T>(item.params, index, 'no_validation', contextUser, query.ID),
+                    this.runFullQueryAndReturnForQuery<T>(item.params, index, 'no_validation', user, query.ID),
                 ),
                 // First fetches for validated queries — fresh rows stamped with the
                 // validation SQL's status so the slot can validate 'current' later
                 ...firstFetchWithValidation.map(({ index, item, query }) =>
-                    this.runFullQueryAndReturnForQuery<T>(item.params, index, 'stale', contextUser, query.ID, cacheStatusResults.get(index)),
+                    this.runFullQueryAndReturnForQuery<T>(item.params, index, 'stale', user, query.ID, cacheStatusResults.get(index)),
                 ),
                 // Stale items — same stamping rationale; the status was already computed
                 ...staleItems.map(({ index, params: queryParams, query }) =>
-                    this.runFullQueryAndReturnForQuery<T>(queryParams, index, 'stale', contextUser, query.ID, cacheStatusResults.get(index)),
+                    this.runFullQueryAndReturnForQuery<T>(queryParams, index, 'stale', user, query.ID, cacheStatusResults.get(index)),
                 ),
             ];
 
@@ -6486,7 +9268,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
     ): { canRun: boolean; deniedEntities: string[]; renderError?: string } {
         const mayAnswerWithoutRunning = !!item.cacheStatus
             && !this.clientSlotDefinitionDiffers(item.cacheStatus, definition)
-            && !!query.CacheValidationSQL;
+            && !!GenericDatabaseProvider.validationSQLOf(query);
         if (mayAnswerWithoutRunning) {
             return this.authorizeQueryRun(query, item.params.Parameters, user);
         }
@@ -6626,9 +9408,502 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
      *   refusal echoes it and nothing else. The query's ID when omitted.
      * @throws Error if the user does not have permission to run the query
      */
+    private static readonly RESTRICTED_MAGIC_LINK_ARTIFACT_QUERY_IDS = new Set<string>([
+        '34d2d4d2-c727-4366-996f-3aaf87fc103e', // GetArtifactVersionsByID
+        '8f84dfb4-c38e-4b8d-80e7-9ccf30039e77', // GetConversationComplete
+        'ee272535-9d1d-4e4b-8613-1332cb564501', // GetConversationArtifactsMap
+        'a1b2c3d4-e5f6-4789-abcd-123456789abc', // GetConversationArtifactsForAgent
+    ]);
+
+    private static isMagicLinkRestrictedArtifactQuery(query: MJQueryEntityExtended, user: UserInfo | undefined): boolean {
+        if (!user || (!user.IsMagicLinkAnonymous && !user.MagicLinkScope)) {
+            return false;
+        }
+        if (query.ID && GenericDatabaseProvider.RESTRICTED_MAGIC_LINK_ARTIFACT_QUERY_IDS.has(NormalizeUUID(query.ID))) {
+            return true;
+        }
+        const normalized = (query.Name ?? '').trim().toLowerCase();
+        return (
+            normalized === 'getartifactversionsbyid' ||
+            normalized === 'getconversationcomplete' ||
+            normalized === 'getconversationartifactsmap' ||
+            normalized === 'getconversationartifactsforagent'
+        );
+    }
+
+    private static isSystemOrOwnerUser(user: UserInfo | undefined): boolean {
+        if (!user) {
+            return false;
+        }
+        if (user.Type?.trim().toLowerCase() === 'owner') {
+            return true;
+        }
+        // Finding 437: unified system-user detection combining WellKnownUserSource and UserCache.
+        if (WellKnownUserSource.Instance.IsSystemUser(user)) {
+            return true;
+        }
+        const sysUser = UserCache.Instance.GetSystemUser();
+        return Boolean(sysUser?.ID && user.ID && UUIDsEqual(user.ID, sysUser.ID));
+    }
+
+    /**
+     * Findings 401, 428 & 429: `IsPostRunViewProtectedEntity` entities that MUST NOT be read via
+     * saved `RunQuery` by non-Owner, non-system callers (even when Approved or carrying a role list).
+     *
+     * Note on `MJ: Record Changes` (Finding 428): NOT refused up front here so shipped non-graph
+     * audit queries (`ExternalChangeDetection_DetectCreations`, `_DetectDeletions`,
+     * `recent-entity-changes`, `user-activity-summary`, and host audit queries) keep working for
+     * non-Owner callers; instead, `InternalRunQuery` passes returned rows through the registered
+     * `RecordChangeQueryRowFilter` (`evaluateGraphRecordChangeRows`) and refuses only when rows
+     * cannot be evaluated and the SQL references a graph entity.
+     */
+    private static readonly RUN_QUERY_RESTRICTED_POST_RUN_VIEW_ENTITIES = new Set<string>([
+        'mj: graph concepts',
+        'mj: graph contradiction sweep verdicts',
+        'mj: search scope graphs',
+        'mj: ai agent learning cycle proposals',
+        'mj: ai agent learning cycle proposal sources',
+        'mj: ai agent proposal blind reviews',
+        'mj: ai agent context items',
+    ]);
+
+    /**
+     * Entities that are strictly system-user-only across EVERY SQL/query path — even `Owner`
+     * callers are refused regardless of entity permissions or query approval status (Decision A50 / Finding 771).
+     */
+    private static readonly SYSTEM_ONLY_POST_RUN_VIEW_ENTITIES = new Set<string>([
+        'mj: ai agent proposal blind reviews',
+        'mj: principal group members',
+        'mj: record hierarchy closures',
+        'mj: record access grants',
+    ]);
+
+    /**
+     * Returns true when `entityName` is strictly system-user-only across SQL/dataset paths
+     * (matching {@link resolveDatasetItemScope}'s refusal for non-system callers).
+     */
+    public static IsSystemOnlyDatasetEntity(entityName: string): boolean {
+        return typeof entityName === 'string' && GenericDatabaseProvider.SYSTEM_ONLY_POST_RUN_VIEW_ENTITIES.has(entityName.trim().toLowerCase());
+    }
+
+    private static readonly RECORD_CHANGES_ENTITY_LOWER = 'mj: record changes';
+
+    /**
+     * Maximum number of rows loaded into memory when executing a saved query over `MJ: Record Changes`
+     * for a non-Owner, non-system caller (Finding 506 / D38).
+     *
+     * Rationale: non-exempt `MJ: Record Changes` saved queries bypass SQL-level paging so every row
+     * can be authoritatively re-read and filtered without leaking hidden-row counts across pages
+     * (Finding 471). Bounding the load at 5,000 rows (`limit + 1` fetched) prevents unbounded memory
+     * growth and oversized re-read batches while accommodating typical audit-history queries. Queries
+     * exceeding the ceiling are REFUSED rather than truncated (D38).
+     *
+     * Overridable via `MJ_RECORD_CHANGES_QUERY_MAX_ROWS` (positive integer).
+     */
+    public static readonly RECORD_CHANGES_QUERY_MAX_ROWS = 5000;
+    public static readonly RECORD_CHANGES_QUERY_MAX_ROWS_ENV = 'MJ_RECORD_CHANGES_QUERY_MAX_ROWS';
+
+    public static ResolveRecordChangesQueryMaxRows(): number {
+        const raw = process.env[GenericDatabaseProvider.RECORD_CHANGES_QUERY_MAX_ROWS_ENV];
+        if (typeof raw === 'string' && raw.trim().length > 0) {
+            const parsed = Number.parseInt(raw.trim(), 10);
+            if (Number.isFinite(parsed) && parsed > 0) {
+                return parsed;
+            }
+            LogError(
+                `GenericDatabaseProvider: invalid ${GenericDatabaseProvider.RECORD_CHANGES_QUERY_MAX_ROWS_ENV} value '${raw}'; falling back to default ${GenericDatabaseProvider.RECORD_CHANGES_QUERY_MAX_ROWS}.`,
+            );
+        }
+        return GenericDatabaseProvider.RECORD_CHANGES_QUERY_MAX_ROWS;
+    }
+
+    private resolveQueryExecutionUser(contextUser?: UserInfo): UserInfo | undefined {
+        return RLSSessionContext.Instance.ResolveExecutionUser(contextUser)?.User ?? undefined;
+    }
+
+    private enforceRecordChangesRowCeiling(
+        rows: readonly Record<string, unknown>[],
+        maxRows: number,
+        requestedLabel: string,
+        query: MJQueryEntityExtended,
+        contextUser?: UserInfo,
+    ): void {
+        if (rows.length > maxRows) {
+            const user = this.resolveQueryExecutionUser(contextUser);
+            if (user) {
+                this.logQueryRunRefusal(query, user, { deniedEntities: ['MJ: Record Changes'] });
+            }
+            throw new Error(
+                `Query '${requestedLabel}' exceeds the maximum of ${maxRows} rows permitted for filtered MJ: Record Changes queries. Narrow the query filters and try again.`,
+            );
+        }
+    }
+
+    private isRunQueryRestrictedProtectedEntity(entityName: string): boolean {
+        return (
+            this.IsPostRunViewProtectedEntity(entityName) &&
+            GenericDatabaseProvider.RUN_QUERY_RESTRICTED_POST_RUN_VIEW_ENTITIES.has(entityName.trim().toLowerCase())
+        );
+    }
+
+    /**
+     * True when any RunQuery-restricted protected entity or `MJ: Record Changes` is registered as
+     * PostRunView-protected on this server (Finding 470).
+     */
+    private hasAnyRunQueryProtectedEntityRegistered(): boolean {
+        if (this.IsPostRunViewProtectedEntity('MJ: Record Changes')) {
+            return true;
+        }
+        for (const entityName of GenericDatabaseProvider.RUN_QUERY_RESTRICTED_POST_RUN_VIEW_ENTITIES) {
+            if (this.IsPostRunViewProtectedEntity(entityName)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Finding 470: verifies that every non-CTE `FROM`/`JOIN` relation in `renderedSQL` resolves to
+     * a registered entity in `this.Entities` (`BaseView`, `BaseTable`, or usable alternate view) so
+     * a non-Owner, non-system saved query cannot bypass protected-entity / Record Changes screening
+     * through an unrecognized wrapper view. Returns a diagnostic refusal message when unrecognized
+     * relations or unparseable SQL are found, or `null` when every relation is recognized.
+     */
+    private findUnrecognizedRelationError(query: MJQueryEntityExtended, renderedSQL: string): string | null {
+        if (query.ExternalDataSourceID || !this.hasAnyRunQueryProtectedEntityRegistered()) {
+            return null;
+        }
+        const trimmed = renderedSQL.trim();
+        if (!trimmed) {
+            return null;
+        }
+        try {
+            ClientClauseScreen.ResolveStatementEntities(
+                trimmed,
+                this.Entities,
+                this.Dialect,
+                `query '${query.Name}'`,
+                this.GetProtectedRLSBaseTables(),
+                GenericDatabaseProvider.SavedQueryRelationOptions,
+            );
+            return null;
+        } catch (e) {
+            return e instanceof Error ? e.message : String(e);
+        }
+    }
+
+    /** True when `query` / `renderedSQL` requires Record Changes row filtering for `contextUser` (Finding 471). */
+    private isNonExemptRecordChangesQuery(
+        query: MJQueryEntityExtended,
+        renderedSQL: string,
+        contextUser?: UserInfo,
+    ): boolean {
+        const user = this.resolveQueryExecutionUser(contextUser);
+        if (!user || GenericDatabaseProvider.isSystemOrOwnerUser(user)) {
+            return false;
+        }
+        return this.queryTouchesRecordChanges(query, renderedSQL);
+    }
+
+    /** Matches a SQL identifier token (including bracketed/quoted or schema-qualified names). */
+    private static sqlMentionsIdentifier(sqlLower: string, rawName: string): boolean {
+        const clean = rawName.replace(/^\[|\]$|^"|"$/g, '').trim().toLowerCase();
+        if (!clean) {
+            return false;
+        }
+        const escaped = clean.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        const re = new RegExp(`(?:^|[^a-z0-9_])${escaped}(?:$|[^a-z0-9_])`, 'i');
+        return re.test(sqlLower);
+    }
+
+    /**
+     * Findings 401, 429 & 437: returns names of any RunQuery-restricted `IsPostRunViewProtectedEntity`
+     * entities referenced by `query`'s declared `QueryEntities` OR by `sqlToInspect` (checking both
+     * AST relation extraction AND alternate base views on the main path, and failing closed when SQL
+     * cannot be parsed and names a restricted protected base view, base table, or alternate base view).
+     */
+    private findSystemOnlyEntitiesInRenderedSQL(sql: string, queryName: string): string[] {
+        const found: string[] = [];
+        const seen = new Set<string>();
+        const add = (name: string): void => {
+            const key = name.trim().toLowerCase();
+            if (GenericDatabaseProvider.SYSTEM_ONLY_POST_RUN_VIEW_ENTITIES.has(key) && !seen.has(key)) {
+                seen.add(key);
+                found.push(name);
+            }
+        };
+        if (typeof sql !== 'string' || sql.trim().length === 0) {
+            return found;
+        }
+        const relations = FieldSecuritySQLGate.RelationEntities(sql, this.Entities, this.PlatformKey);
+        if (relations !== null) {
+            for (const ent of relations) {
+                add(ent.Name);
+            }
+        }
+        const sqlLower = sql.toLowerCase();
+        for (const ent of this.Entities) {
+            if (!GenericDatabaseProvider.SYSTEM_ONLY_POST_RUN_VIEW_ENTITIES.has(ent.Name.trim().toLowerCase())) {
+                continue;
+            }
+            const candidates: string[] = [];
+            if (ent.BaseView) candidates.push(ent.BaseView);
+            if (ent.BaseTable) candidates.push(ent.BaseTable);
+            for (const abv of ent.AlternateBaseViews ?? []) {
+                if (abv.ViewName) candidates.push(abv.ViewName);
+            }
+            if (candidates.some((rawName) => GenericDatabaseProvider.sqlMentionsIdentifier(sqlLower, rawName))) {
+                add(ent.Name);
+            }
+        }
+        // Fail closed when SQL is unparseable and mentions a system-only entity name directly.
+        if (relations === null && queryName) {
+            for (const sysName of GenericDatabaseProvider.SYSTEM_ONLY_POST_RUN_VIEW_ENTITIES) {
+                if (sqlLower.includes(sysName)) add(sysName);
+            }
+        }
+        return found;
+    }
+
+    private findSystemOnlyEntitiesInQuery(query: MJQueryEntityExtended, sqlToInspect?: string): string[] {
+        const found: string[] = [];
+        const seen = new Set<string>();
+        const add = (name: string | null | undefined): void => {
+            if (!name) return;
+            const key = name.trim().toLowerCase();
+            if (GenericDatabaseProvider.SYSTEM_ONLY_POST_RUN_VIEW_ENTITIES.has(key) && !seen.has(key)) {
+                seen.add(key);
+                found.push(name.trim());
+            }
+        };
+        const entitiesById = IndexByUUID(this.Entities);
+        for (const qe of query.QueryEntities ?? []) {
+            const meta = qe.EntityID ? entitiesById.Get(qe.EntityID) : undefined;
+            add(meta?.Name ?? qe.Entity);
+        }
+        const sql =
+            sqlToInspect ??
+            (typeof query.GetPlatformSQL === 'function' ? query.GetPlatformSQL(this.PlatformKey) : (query.SQL ?? ''));
+        for (const name of this.findSystemOnlyEntitiesInRenderedSQL(sql, query.Name)) {
+            add(name);
+        }
+        return found;
+    }
+
+    private findPostRunViewProtectedEntitiesInQuery(
+        query: MJQueryEntityExtended,
+        sqlToInspect?: string,
+    ): string[] {
+        const found: string[] = [];
+        const seen = new Set<string>();
+        const addProtected = (entityName: string | null | undefined): void => {
+            if (!entityName) return;
+            const trimmed = entityName.trim();
+            if (!trimmed || !this.isRunQueryRestrictedProtectedEntity(trimmed)) return;
+            const key = trimmed.toLowerCase();
+            if (!seen.has(key)) {
+                seen.add(key);
+                found.push(trimmed);
+            }
+        };
+
+        const entitiesById = IndexByUUID(this.Entities);
+        for (const qe of query.QueryEntities ?? []) {
+            const meta = qe.EntityID ? entitiesById.Get(qe.EntityID) : undefined;
+            addProtected(meta?.Name ?? qe.Entity);
+        }
+
+        const sql =
+            sqlToInspect ??
+            (typeof query.GetPlatformSQL === 'function' ? query.GetPlatformSQL(this.PlatformKey) : (query.SQL ?? ''));
+        if (typeof sql === 'string' && sql.trim().length > 0) {
+            const sqlLower = sql.toLowerCase();
+            const relations = FieldSecuritySQLGate.RelationEntities(sql, this.Entities, this.PlatformKey);
+            if (relations !== null) {
+                for (const ent of relations) {
+                    addProtected(ent.Name);
+                }
+                // Finding 437: also check alternate base views on the main path (RelationEntities may
+                // only index BaseView/BaseTable, not every AlternateBaseView).
+                for (const ent of this.Entities) {
+                    if (!this.isRunQueryRestrictedProtectedEntity(ent.Name)) {
+                        continue;
+                    }
+                    for (const abv of ent.AlternateBaseViews ?? []) {
+                        if (abv.ViewName && GenericDatabaseProvider.sqlMentionsIdentifier(sqlLower, abv.ViewName)) {
+                            addProtected(ent.Name);
+                            break;
+                        }
+                    }
+                }
+            } else {
+                // Fail closed when SQL cannot be parsed by the relation extractor (for example
+                // unrendered Nunjucks blocks or platform-specific syntax): scan for any restricted
+                // protected entity's base view, base table, or alternate base view identifier token.
+                for (const ent of this.Entities) {
+                    if (!this.isRunQueryRestrictedProtectedEntity(ent.Name)) {
+                        continue;
+                    }
+                    const candidates: string[] = [];
+                    if (ent.BaseView) candidates.push(ent.BaseView);
+                    if (ent.BaseTable) candidates.push(ent.BaseTable);
+                    for (const abv of ent.AlternateBaseViews ?? []) {
+                        if (abv.ViewName) candidates.push(abv.ViewName);
+                    }
+                    for (const rawName of candidates) {
+                        if (GenericDatabaseProvider.sqlMentionsIdentifier(sqlLower, rawName)) {
+                            addProtected(ent.Name);
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+
+        return found;
+    }
+
+    /** True when `query` or `sqlToInspect` reads `MJ: Record Changes` (Finding 428 / 811). */
+    private queryTouchesRecordChanges(
+        query: MJQueryEntityExtended,
+        sqlToInspect?: string,
+        requireRegisteredHook: boolean = true,
+    ): boolean {
+        if (requireRegisteredHook && !this.IsPostRunViewProtectedEntity('MJ: Record Changes')) {
+            return false;
+        }
+        const entitiesById = IndexByUUID(this.Entities);
+        for (const qe of query.QueryEntities ?? []) {
+            const meta = qe.EntityID ? entitiesById.Get(qe.EntityID) : undefined;
+            const name = (meta?.Name ?? qe.Entity ?? '').trim().toLowerCase();
+            if (name === GenericDatabaseProvider.RECORD_CHANGES_ENTITY_LOWER) {
+                return true;
+            }
+        }
+        const sql =
+            sqlToInspect ??
+            (typeof query.GetPlatformSQL === 'function' ? query.GetPlatformSQL(this.PlatformKey) : (query.SQL ?? ''));
+        if (typeof sql !== 'string' || sql.trim().length === 0) {
+            return false;
+        }
+        const relations = FieldSecuritySQLGate.RelationEntities(sql, this.Entities, this.PlatformKey);
+        if (relations !== null) {
+            if (relations.some((ent) => ent.Name.trim().toLowerCase() === GenericDatabaseProvider.RECORD_CHANGES_ENTITY_LOWER)) {
+                return true;
+            }
+        }
+        const rcEntity = this.EntityByName('MJ: Record Changes');
+        if (!rcEntity) {
+            return false;
+        }
+        const sqlLower = sql.toLowerCase();
+        const candidates: string[] = [];
+        if (rcEntity.BaseView) candidates.push(rcEntity.BaseView);
+        if (rcEntity.BaseTable) candidates.push(rcEntity.BaseTable);
+        for (const abv of rcEntity.AlternateBaseViews ?? []) {
+            if (abv.ViewName) candidates.push(abv.ViewName);
+        }
+        return candidates.some((name) => GenericDatabaseProvider.sqlMentionsIdentifier(sqlLower, name));
+    }
+
+    /**
+     * Finding 428: when a saved query reads `MJ: Record Changes` for a non-Owner, non-system user,
+     * passes its rows through the registered `RecordChangeQueryRowFilter` (`evaluateGraphRecordChangeRows`).
+     * Non-graph audit rows pass through untouched; inaccessible graph rows are dropped or redacted;
+     * queries whose rows cannot be evaluated and whose SQL references a graph entity are refused.
+     */
+    private async filterRecordChangeQueryRowsIfNeeded(
+        query: MJQueryEntityExtended,
+        renderedSQL: string,
+        rows: Record<string, unknown>[],
+        requestedLabel: string,
+        contextUser?: UserInfo,
+    ): Promise<Record<string, unknown>[]> {
+        const user = this.resolveQueryExecutionUser(contextUser);
+        if (!user || WellKnownUserSource.Instance.IsSystemUser(user)) {
+            return rows;
+        }
+        // Decision A50 / Finding 811: check whether the query reads vwRecordChanges unconditionally
+        // (even before PostRunView hook registration) so Owner queries NEVER expose blind-review rows.
+        if (!this.queryTouchesRecordChanges(query, renderedSQL, false)) {
+            return rows;
+        }
+        const blindEntity = this.EntityByName('MJ: AI Agent Proposal Blind Reviews');
+        if (GenericDatabaseProvider.isSystemOrOwnerUser(user)) {
+            if (!blindEntity) {
+                return rows;
+            }
+            // Finding 877: strip any projected blind-review rows without refusing unprojected Owner
+            // aggregate queries (e.g., user-activity-summary / detect-deletions / COUNT(*)), since
+            // MJ: AI Agent Proposal Blind Reviews has TrackRecordChanges=false and never writes change rows.
+            return rows.filter((row) => {
+                const eid = row['EntityID'] ?? row['entityid'];
+                return typeof eid !== 'string' || !UUIDsEqual(eid, blindEntity.ID);
+            });
+        }
+        if (!this.IsPostRunViewProtectedEntity('MJ: Record Changes')) {
+            return rows;
+        }
+        const rowFilter = GetRecordChangeQueryRowFilter();
+        if (!rowFilter) {
+            // Fail closed: MJ: Record Changes is PostRunView-protected but no query row filter is registered.
+            this.logQueryRunRefusal(query, user, { deniedEntities: ['MJ: Record Changes'] });
+            throw new Error(this.queryRunRefusalMessage(requestedLabel));
+        }
+        const evaluation = await rowFilter(rows, renderedSQL, user, this);
+        if (!evaluation.Allowed) {
+            this.logQueryRunRefusal(query, user, { deniedEntities: ['MJ: Record Changes'] });
+            throw new Error(this.queryRunRefusalMessage(requestedLabel));
+        }
+        return evaluation.Rows;
+    }
+
     protected ValidateQueryForExecution(query: MJQueryEntityExtended, contextUser?: UserInfo, requestedLabel: string = query.ID): void {
-        const user = contextUser || this.CurrentUser;
+        const user = this.resolveQueryExecutionUser(contextUser);
         if (user) {
+            if (GenericDatabaseProvider.isMagicLinkRestrictedArtifactQuery(query, user)) {
+                this.logQueryRunRefusal(query, user, { deniedEntities: ['MJ: Artifacts', 'MJ: Conversations'] });
+                throw new Error(this.queryRunRefusalMessage(requestedLabel));
+            }
+            if (!WellKnownUserSource.Instance.IsSystemUser(user)) {
+                const rawSql = typeof query.GetPlatformSQL === 'function' ? query.GetPlatformSQL(this.PlatformKey) : (query.SQL ?? '');
+                if (ClientClauseScreen.ContainsDynamicSQL(rawSql, this.Dialect)) {
+                    this.logQueryRunRefusal(query, user, {
+                        deniedEntities: [],
+                        unrecognizedRelationRefusal: 'dynamic SQL execution (EXEC/EXECUTE/sp_executesql/DO) is prohibited in saved queries (Finding 809)',
+                    });
+                    throw new Error(this.queryRunRefusalMessage(requestedLabel));
+                }
+                const systemOnlyEntities = this.findSystemOnlyEntitiesInQuery(query);
+                if (systemOnlyEntities.length > 0) {
+                    this.logQueryRunRefusal(query, user, { deniedEntities: systemOnlyEntities });
+                    throw new Error(this.queryRunRefusalMessage(requestedLabel));
+                }
+            }
+            if (!GenericDatabaseProvider.isSystemOrOwnerUser(user)) {
+                const protectedEntities = this.findPostRunViewProtectedEntitiesInQuery(query);
+                if (protectedEntities.length > 0) {
+                    this.logQueryRunRefusal(query, user, { deniedEntities: protectedEntities });
+                    throw new Error(this.queryRunRefusalMessage(requestedLabel));
+                }
+            }
+            if (user.ImpersonationContext?.ScopeMode === 'targetWithinActor') {
+                const actorUser = user.ImpersonationActorUser;
+                const rawSqlForImp = typeof query.GetPlatformSQL === 'function' ? query.GetPlatformSQL(this.PlatformKey) : (query.SQL ?? '');
+                if (
+                    !actorUser ||
+                    actorUser.ImpersonationContext ||
+                    Boolean(query.ExternalDataSourceID) ||
+                    /\{\{\s*context\b/i.test(rawSqlForImp)
+                ) {
+                    this.logQueryRunRefusal(query, user, {
+                        deniedEntities: [],
+                        unrecognizedRelationRefusal:
+                            "saved query execution refused under impersonation scopeMode 'targetWithinActor' (missing/nested actor, external data source, or dynamic {{Context.*}} template)",
+                    });
+                    throw new Error(this.queryRunRefusalMessage(requestedLabel));
+                }
+            }
             const result = query.UserCanRun(user);
             if (!result.canRun) {
                 // This gate, not the rendered-SQL one, is where a role-list denial lands: it
@@ -6649,9 +9924,13 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
      * definition this run executes. The fingerprint is worked out here, from the same
      * `QueryEngine` metadata the run renders, never from a caller's value.
      *
+     * D55: when an Approved query has no fingerprint on record, server-side recording is invoked
+     * and awaited before comparing so unedited seeded queries execute cleanly while post-edit
+     * runs are refused.
+     *
      * @throws Error naming the first query whose approval is not current
      */
-    protected async ValidateQueryApprovalAsync(query: MJQueryEntityExtended, render: RenderResult): Promise<void> {
+    protected async ValidateQueryApprovalAsync(query: MJQueryEntityExtended, render: RenderResult, contextUser?: UserInfo): Promise<void> {
         if (RenderPipeline.HasCompositionTokens(query.GetPlatformSQL(this.PlatformKey)) && !render.HasCompositions) {
             throw new Error(`Query '${query.Name}' (ID: ${query.ID}) composes other queries, which requires a context user so every composed query's approval can be verified.`);
         }
@@ -6683,8 +9962,13 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
             }
             toVerify.push(found);
         }
+        const readUser = UserCache.Instance.GetSystemUser() ?? contextUser ?? this.CurrentUser;
         for (const q of toVerify) {
-            const state = await GetQueryApprovalStateAsync(q);
+            const state = await GetQueryApprovalStateAsync(q, undefined, {
+                Provider: this,
+                RecordMissingFingerprint: true,
+                ContextUser: readUser,
+            });
             if (state !== 'Current') {
                 const reason = state === 'NotApproved'
                     ? `its status is '${q.Status}'`
@@ -6726,7 +10010,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         contextUser?: UserInfo,
         requestedLabel: string = query.ID,
     ): { NeedsColumnFiltering: boolean } {
-        const user = contextUser || this.CurrentUser;
+        const user = this.resolveQueryExecutionUser(contextUser);
         if (!user) {
             return { NeedsColumnFiltering: false };
         }
@@ -6790,11 +10074,20 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
     private logQueryRunRefusal(
         query: MJQueryEntityExtended,
         user: UserInfo,
-        result: { deniedEntities: string[]; fieldSecurityViolation?: FieldSecurityViolation },
+        result: {
+            deniedEntities: string[];
+            fieldSecurityViolation?: FieldSecurityViolation;
+            draftScreenRefusal?: string;
+            unrecognizedRelationRefusal?: string;
+        },
     ): void {
         const v = result.fieldSecurityViolation;
         const queryRoles = (query.QueryPermissions ?? []).map(p => p.Role).join(', ');
-        const reason = v
+        const reason = result.unrecognizedRelationRefusal
+            ? `the protected-entity relation gate (unrecognized relation): ${result.unrecognizedRelationRefusal}`
+            : result.draftScreenRefusal
+            ? `the draft screen (status '${query.Status}', and the user does not hold Queries: Approve): ${result.draftScreenRefusal}`
+            : v
             ? `field-level security (${v.Kind}: ${v.Reference}${v.Entity ? ` on ${v.Entity.Name}` : ''})`
             : result.deniedEntities.length > 0
                 ? `unreadable entities (${result.deniedEntities.join(', ')})`
@@ -6814,13 +10107,212 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
      * projection stars are read first ({@link projectionStarOffsets}), so a plain `*` can run with
      * its denied columns dropped instead of being refused.
      */
-    private checkRenderedQuery(query: MJQueryEntityExtended, renderedSQL: string, user: UserInfo, logRefusal = true): RenderedSQLCheckResult {
-        const stars = this.projectionStarOffsets(renderedSQL, user);
-        const result = query.UserCanRunRenderedSQL(user, renderedSQL, this.Entities, this.PlatformKey, stars ? { ProjectionStarOffsets: stars } : undefined);
+    private checkRenderedQuery(query: MJQueryEntityExtended, renderedSQL: string, user: UserInfo, logRefusal = true): QueryRunCheckResult {
+        // Decision A50 / Findings 771 & 809: unconditionally refuse dynamic SQL and any reference
+        // to server-only blind-review tables for ALL non-system callers (including Owner & role-list queries).
+        if (!WellKnownUserSource.Instance.IsSystemUser(user)) {
+            if (ClientClauseScreen.ContainsDynamicSQL(renderedSQL, this.Dialect)) {
+                const refusal: QueryRunCheckResult = {
+                    canRun: false,
+                    deniedEntities: [],
+                    unrecognizedRelationRefusal: 'dynamic SQL execution (EXEC/EXECUTE/sp_executesql/DO) is prohibited in saved queries (Finding 809)',
+                };
+                if (logRefusal) {
+                    this.logQueryRunRefusal(query, user, refusal);
+                }
+                return refusal;
+            }
+            const systemOnlyEntities = this.findSystemOnlyEntitiesInQuery(query, renderedSQL);
+            if (systemOnlyEntities.length > 0) {
+                const refusal: QueryRunCheckResult = { canRun: false, deniedEntities: systemOnlyEntities };
+                if (logRefusal) {
+                    this.logQueryRunRefusal(query, user, refusal);
+                }
+                return refusal;
+            }
+        }
+        // Finding 401 (388) & Finding 470: refuse rendered SQL that touches any PostRunView-protected
+        // entity OR references any relation unrecognized in entity metadata (including Approved queries,
+        // role-list queries, and composed/templated queries) for non-Owner, non-system callers.
+        if (!GenericDatabaseProvider.isSystemOrOwnerUser(user)) {
+            const protectedEntities = this.findPostRunViewProtectedEntitiesInQuery(query, renderedSQL);
+            if (protectedEntities.length > 0) {
+                const refusal: QueryRunCheckResult = { canRun: false, deniedEntities: protectedEntities };
+                if (logRefusal) {
+                    this.logQueryRunRefusal(query, user, refusal);
+                }
+                return refusal;
+            }
+            const unrecognizedRelationRefusal = this.findUnrecognizedRelationError(query, renderedSQL);
+            if (unrecognizedRelationRefusal) {
+                const refusal: QueryRunCheckResult = { canRun: false, deniedEntities: [], unrecognizedRelationRefusal };
+                if (logRefusal) {
+                    this.logQueryRunRefusal(query, user, refusal);
+                }
+                return refusal;
+            }
+        }
+        const draftScreenRefusal = this.draftScreenRefusal(query, renderedSQL, user);
+        const stars = draftScreenRefusal ? undefined : this.projectionStarOffsets(renderedSQL, user);
+        const result: QueryRunCheckResult = draftScreenRefusal
+            ? { canRun: false, deniedEntities: [], draftScreenRefusal }
+            : query.UserCanRunRenderedSQL(user, renderedSQL, this.Entities, this.PlatformKey, stars ? { ProjectionStarOffsets: stars } : undefined);
         if (!result.canRun && logRefusal) {
             this.logQueryRunRefusal(query, user, result);
         }
         return result;
+    }
+
+    /**
+     * SECURITY — the draft screen. A draft (any status but Approved) is SQL nobody holding
+     * `Queries: Approve` has vouched for, so for a user who does not hold that authorization it gets
+     * the screen ad-hoc SQL gets ({@link ClientClauseScreen.AssertStatementReadsUnscopedEntityViews}),
+     * on the SQL as it will run: one read statement whose every SELECT is accounted for, reading only
+     * entity base views that user reads unscoped — no row-level or API-key row filter, no denied
+     * field, not confined by RunView's server hooks. Base tables, system catalogs, table functions,
+     * and SQL the statement reader cannot fully account for are refused. Raw SQL applies none of the
+     * policy RunView applies, so a draft must not read where that policy would narrow the user.
+     *
+     * Not screened: an Approved query, which runs with its approver's trust; a query with a role list
+     * (`MJ: Query Permissions`), which authorizes on its own; and a user who holds `Queries: Approve`
+     * (or is an Owner), who could approve the draft and run anything it reads, so screening them
+     * would protect nothing, unless their session carries an API-key row filter.
+     *
+     * @returns why the screen refused the draft, for the operator log; null when it may run
+     */
+    /**
+     * Built-in Approved queries that embed their own caller-scoped authorization in SQL
+     * (`Context.UserID`) and are therefore permitted to run without an explicit role list
+     * even though they read `PostRunView`-protected entities.
+     */
+    private static isSelfScopedProtectedQuery(query: MJQueryEntityExtended): boolean {
+        return Boolean(
+            query.ID &&
+            GenericDatabaseProvider.RESTRICTED_MAGIC_LINK_ARTIFACT_QUERY_IDS.has(NormalizeUUID(query.ID))
+        );
+    }
+
+    private draftScreenRefusal(query: MJQueryEntityExtended, renderedSQL: string, user: UserInfo): string | null {
+        // Under targetWithinActor, saved queries CANNOT bypass the operator's RLS/FLS ceiling
+        // via Approved status, explicit role lists, or Queries: Approve exemption. Screen every
+        // referenced relation against the impersonating actor (fail closed on any scoped/denied/
+        // unrecognized/external relation or dynamic {{Context.*}} template).
+        if (user.ImpersonationContext?.ScopeMode === 'targetWithinActor') {
+            const actorRefusal = this.impersonationActorQueryRefusal(query, renderedSQL, user);
+            if (actorRefusal) {
+                return actorRefusal;
+            }
+        }
+        if (GenericDatabaseProvider.roleListGrants(query)) return null;
+
+        // PostRunView-protected entities (such as Conversations, Conversation Details, Artifacts,
+        // and their children) enforce per-user read authorization in server hooks that raw SQL
+        // cannot invoke. Role-less queries reading these entities — whether Pending drafts (even
+        // for Queries: Approve / Owner holders) or Approved queries outside the built-in
+        // self-scoped set — require an explicit MJ: Query Permissions role list.
+        const isAllowedBuiltIn =
+            query.Status === 'Approved' && GenericDatabaseProvider.isSelfScopedProtectedQuery(query);
+        if (!WellKnownUserSource.Instance.IsSystemUser(user)) {
+            const systemOnlyInSql = this.findSystemOnlyEntitiesInRenderedSQL(renderedSQL, query.Name);
+            if (systemOnlyInSql.length > 0) {
+                const names = systemOnlyInSql.map((n) => `'${n}'`).join(', ');
+                return `query '${query.Name}' reads server-only entity ${names} which cannot be queried by non-system callers (Decision A50)`;
+            }
+        }
+        if (!isAllowedBuiltIn && !WellKnownUserSource.Instance.IsSystemUser(user)) {
+            let protectedEntities: EntityInfo[];
+            try {
+                protectedEntities = ClientClauseScreen.FindPostRunViewProtectedEntities(
+                    renderedSQL,
+                    this.Entities,
+                    this.Dialect,
+                    `query '${query.Name}'`,
+                    query.Status !== 'Approved',
+                );
+            } catch (e) {
+                return e instanceof Error ? e.message : String(e);
+            }
+            const isOwner = GenericDatabaseProvider.isSystemOrOwnerUser(user);
+            const blockedProtected = protectedEntities.filter((e) => {
+                const normName = e.Name.trim().toLowerCase();
+                if (GenericDatabaseProvider.SYSTEM_ONLY_POST_RUN_VIEW_ENTITIES.has(normName)) {
+                    return true;
+                }
+                if (query.Status !== 'Approved') {
+                    return true;
+                }
+                if (
+                    normName === GenericDatabaseProvider.RECORD_CHANGES_ENTITY_LOWER &&
+                    GetRecordChangeQueryRowFilter() !== null
+                ) {
+                    return false;
+                }
+                if (isOwner && GenericDatabaseProvider.RUN_QUERY_RESTRICTED_POST_RUN_VIEW_ENTITIES.has(normName)) {
+                    return false;
+                }
+                return true;
+            });
+            if (blockedProtected.length > 0) {
+                const names = blockedProtected.map((e) => `'${e.Name}'`).join(', ');
+                return `query '${query.Name}' reads PostRunView-protected entity ${names} without an explicit MJ: Query Permissions role list`;
+            }
+        }
+
+        if (query.Status === 'Approved') return null;
+        if (GenericDatabaseProvider.exemptFromDraftScreen(user, this)) return null;
+        try {
+            ClientClauseScreen.AssertStatementReadsUnscopedEntityViews(
+                renderedSQL,
+                this.Entities,
+                this.Dialect,
+                user,
+                `draft query '${query.Name}'`,
+                this.GetProtectedRLSBaseTables(),
+            );
+            return null;
+        } catch (e) {
+            return e instanceof Error ? e.message : String(e);
+        }
+    }
+
+    /**
+     * Whether a user's runs of drafts skip the screen: they hold `Queries: Approve` (or are an
+     * Owner), and the session carries no API-key row filter. A key's row filter narrows what the
+     * session may read whatever its user could approve, so such a session is screened.
+     */
+    private impersonationActorQueryRefusal(
+        query: MJQueryEntityExtended,
+        renderedSQL: string,
+        user: UserInfo
+    ): string | null {
+        const actorUser = user.ImpersonationActorUser;
+        if (!actorUser || actorUser.ImpersonationContext) {
+            return `query '${query.Name}' refused under 'targetWithinActor': missing or nested impersonating actor context`;
+        }
+        if (query.ExternalDataSourceID) {
+            return `query '${query.Name}' refused under 'targetWithinActor': external data source queries cannot be verified against actor ceiling`;
+        }
+        const rawSql = typeof query.GetPlatformSQL === 'function' ? query.GetPlatformSQL(this.PlatformKey) : (query.SQL ?? '');
+        if (/\{\{\s*context\b/i.test(rawSql) || /\{\{\s*context\b/i.test(renderedSQL)) {
+            return `query '${query.Name}' refused under 'targetWithinActor': {{Context.*}} templates cannot be verified against actor ceiling`;
+        }
+        try {
+            ClientClauseScreen.AssertStatementReadsUnscopedEntityViews(
+                renderedSQL,
+                this.Entities,
+                this.Dialect,
+                actorUser,
+                `impersonated query '${query.Name}'`,
+                this.GetProtectedRLSBaseTables(),
+            );
+            return null;
+        } catch (e) {
+            return e instanceof Error ? e.message : String(e);
+        }
+    }
+
+    private static exemptFromDraftScreen(user: UserInfo, provider: GenericDatabaseProvider): boolean {
+        return !user.APIKeyRowFilters?.length && !user.ImpersonationContext && UserCanApproveQueries(user, provider);
     }
 
     /** Projection-star offsets per rendered statement and dialect ({@link FindProjectionStars}). */
@@ -6849,14 +10341,61 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         user: UserInfo,
         logRefusal = true,
     ): { canRun: boolean; deniedEntities: string[]; renderError?: string; needsColumnFiltering?: boolean } {
+        if (GenericDatabaseProvider.isMagicLinkRestrictedArtifactQuery(query, user)) {
+            const refusal = { canRun: false, deniedEntities: ['MJ: Artifacts', 'MJ: Conversations'] };
+            if (logRefusal) {
+                this.logQueryRunRefusal(query, user, refusal);
+            }
+            return refusal;
+        }
+        if (!GenericDatabaseProvider.isSystemOrOwnerUser(user)) {
+            const protectedEntities = this.findPostRunViewProtectedEntitiesInQuery(query);
+            if (protectedEntities.length > 0) {
+                const refusal = { canRun: false, deniedEntities: protectedEntities };
+                if (logRefusal) {
+                    this.logQueryRunRefusal(query, user, refusal);
+                }
+                return refusal;
+            }
+        }
         const base = query.UserCanRun(user);
-        if (!base.canRun || GenericDatabaseProvider.roleListGrants(query)) {
-            // A role list authorizes on its own, whatever the SQL reads, and UserCanRun has
-            // already confirmed the user holds one of its roles: nothing to render.
-            if (!base.canRun && logRefusal) {
+        if (!base.canRun) {
+            if (logRefusal) {
                 // The batch/cache-checked path returns rather than throws, so this refusal would
                 // otherwise never reach a log at all.
                 this.logQueryRunRefusal(query, user, base);
+            }
+            return base;
+        }
+        if (GenericDatabaseProvider.roleListGrants(query)) {
+            // A role list authorizes on its own, EXCEPT PostRunView-protected entities (Finding 401)
+            // and unrecognized relations (Finding 470): check rendered SQL (or raw SQL if untemplated).
+            if (!GenericDatabaseProvider.isSystemOrOwnerUser(user)) {
+                const rawSQL = query.GetPlatformSQL(this.PlatformKey) ?? '';
+                let sqlToCheck = rawSQL;
+                if (rawSQL.includes('{{') || rawSQL.includes('{%')) {
+                    try {
+                        sqlToCheck = this.processQueryParameters(query, parameters, user).finalSQL;
+                    } catch (e) {
+                        return { canRun: false, deniedEntities: [], renderError: e instanceof Error ? e.message : String(e) };
+                    }
+                }
+                const protectedEntities = this.findPostRunViewProtectedEntitiesInQuery(query, sqlToCheck);
+                if (protectedEntities.length > 0) {
+                    const refusal = { canRun: false, deniedEntities: protectedEntities };
+                    if (logRefusal) {
+                        this.logQueryRunRefusal(query, user, refusal);
+                    }
+                    return refusal;
+                }
+                const unrecognizedRelationRefusal = this.findUnrecognizedRelationError(query, sqlToCheck);
+                if (unrecognizedRelationRefusal) {
+                    const refusal = { canRun: false, deniedEntities: [], unrecognizedRelationRefusal };
+                    if (logRefusal) {
+                        this.logQueryRunRefusal(query, user, refusal);
+                    }
+                    return refusal;
+                }
             }
             return base;
         }
@@ -6869,6 +10408,16 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         return this.checkRenderedQuery(query, renderedSQL, user, logRefusal);
     }
 
+    /**
+     * The query's `CacheValidationSQL` when a cache check may run it: only for an Approved query.
+     * That SQL runs as written, with none of the checks the query's own SQL goes through, so a
+     * draft's is never run. A draft goes down the `no_validation` route instead, whose fresh rows
+     * come from the normal (checked) run.
+     */
+    private static validationSQLOf(query: MJQueryEntityExtended): string | null {
+        return query.Status === 'Approved' && query.CacheValidationSQL ? query.CacheValidationSQL : null;
+    }
+
     /** True when the query carries a role list (`MJ: Query Permissions` rows), which authorizes a run by itself. */
     private static roleListGrants(query: MJQueryEntityExtended): boolean {
         const permissions = query.QueryPermissions;
@@ -6876,17 +10425,18 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
     }
 
     /**
-     * Resolves a category path string to a QueryCategoryInfo ID.
+     * Resolves a category path string to a query category ID, from `QueryEngine`.
      */
     protected resolveCategoryPath(categoryPath: string): string | null {
         if (!categoryPath) return null;
         const segments = categoryPath.split('/').map(s => s.trim()).filter(s => s.length > 0);
         if (segments.length === 0) return null;
 
-        let currentCategory: QueryCategoryInfo | null = null;
+        const categories = QueryEngine.Instance.QueryCategories;
+        let currentCategory: MJQueryCategoryEntity | null = null;
         for (const segment of segments) {
             const parentId: string | null = currentCategory !== null ? currentCategory.ID : null;
-            currentCategory = this.QueryCategories.find(cat =>
+            currentCategory = categories.find(cat =>
                 cat.Name.trim().toLowerCase() === segment.toLowerCase() && UUIDsEqual(cat.ParentID, parentId),
             ) ?? null;
             if (!currentCategory) return null;
@@ -7395,6 +10945,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
     }
 
     protected async InternalRunQuery(params: RunQueryParams, contextUser?: UserInfo): Promise<RunQueryResult> {
+        const effectiveContextUser = this.resolveQueryExecutionUser(contextUser);
         // Route ad-hoc SQL queries to dedicated handler
         if (params.SQL) {
             if (params.RequireApproved) {
@@ -7409,43 +10960,50 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                     ErrorMessage: 'Ad-hoc SQL has no approved query definition and cannot run when RequireApproved is set.',
                 };
             }
-            return this.ExecuteAdhocQuery(params, contextUser);
+            return this.ExecuteAdhocQuery(params, effectiveContextUser);
         }
 
         let finalSQL: string | undefined;
         try {
             // Find and validate query
-            const query = this.findAndValidateQuery(params, contextUser);
+            const query = this.findAndValidateQuery(params, effectiveContextUser);
             const requestedLabel = GenericDatabaseProvider.RequestedQueryLabel(params);
 
             // Process parameters (composition + Nunjucks templates). A query on an external data source
             // renders its values with that source's dialect, so its literals read as the remote database reads them.
-            const dialectKey = query.ExternalDataSourceID ? await this.externalQueryDialectKey(query, contextUser) : undefined;
-            const resolved = this.processQueryParameters(query, params.Parameters, contextUser, params, dialectKey);
+            const dialectKey = query.ExternalDataSourceID ? await this.externalQueryDialectKey(query, effectiveContextUser) : undefined;
+            const resolved = this.processQueryParameters(query, params.Parameters, effectiveContextUser, params, dialectKey);
             finalSQL = resolved.finalSQL;
             const appliedParameters = resolved.appliedParameters;
 
             // Opt-in: the approval must be current for the definition about to run
             if (params.RequireApproved) {
-                await this.ValidateQueryApprovalAsync(query, resolved.renderResult);
+                await this.ValidateQueryApprovalAsync(query, resolved.renderResult, effectiveContextUser);
             }
             // Authorize what will actually run, before any cache, materialized or external read.
-            const authorization = this.ValidateRenderedQueryForExecution(query, finalSQL, contextUser, requestedLabel);
+            const authorization = this.ValidateRenderedQueryForExecution(query, finalSQL, effectiveContextUser, requestedLabel);
             // A projection star over an entity the user is denied a field on: the run drops the denied
             // columns, chosen by the database's description of the statement. An external source's
             // statement cannot be described here, so such a run is refused.
             if (authorization.NeedsColumnFiltering && query.ExternalDataSourceID) {
                 throw new Error(this.queryRunRefusalMessage(requestedLabel));
             }
-            const columnFilter = authorization.NeedsColumnFiltering ? await this.queryColumnFilter(query, finalSQL, requestedLabel, contextUser) : null;
-            const cacheSlot = this.queryResultCacheSlot(query, finalSQL, authorization.NeedsColumnFiltering, contextUser);
+            const columnFilter = authorization.NeedsColumnFiltering ? await this.queryColumnFilter(query, finalSQL, requestedLabel, effectiveContextUser) : null;
+            const cacheSlot = this.isQueryResultCacheEnabled
+                ? this.queryResultCacheSlot(query, finalSQL, authorization.NeedsColumnFiltering, effectiveContextUser)
+                : null;
+            // Finding 471: whenever a saved query touches MJ: Record Changes for a non-exempt caller,
+            // NEVER use SQL-level paging (whose raw COUNT(*) leaks dropped rows on other pages even
+            // when 0 rows were dropped on the current page); always filter the full set in memory so
+            // TotalRowCount reflects the exact visible row count across all pages.
+            const isFilteredRecordChangesQuery = this.isNonExemptRecordChangesQuery(query, finalSQL, effectiveContextUser);
 
             // ── Phase 2: materialized read redirect (plan §5) ──
             // If the caller opted into DataSource:'Materialized' and this query has a fresh, Active
             // RowFilterBroad materialization, serve from the materialized table with the row-filter params
             // injected as BOUND predicates. On ANY uncertainty tryBuildMaterializedQueryPlan returns null and
             // we fall through to the live execution below — a materialized read can never diverge from live.
-            const matPlan = await this.tryBuildMaterializedQueryPlan(query, params, contextUser, resolved.renderResult.ContextValues, finalSQL);
+            const matPlan = await this.tryBuildMaterializedQueryPlan(query, params, effectiveContextUser, resolved.renderResult.ContextValues, finalSQL);
             if (matPlan) {
                 // Use a LOCAL for the materialized SQL — never overwrite `finalSQL` (which stays the
                 // live-rendered SQL), so a fallback below runs the live path unchanged.
@@ -7461,8 +11019,9 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                     // read carries an explicit `ORDER BY <surrogate row-id>` (buildMaterializedReadQuery), so paging
                     // is deterministic and refresh-stable across pages rather than relying on the dialect default
                     // order. No cache layer — materialized reads bypass the query cache by design. When no page is
-                    // requested, keep the full-load path.
-                    const matUseSQLPaging = QueryPagingEngine.ShouldPage(params.StartRow, params.MaxRows);
+                    // requested (or when Record Changes row filtering applies), keep the full-load path.
+                    const matRequestedPaging = QueryPagingEngine.ShouldPage(params.StartRow, params.MaxRows);
+                    const matUseSQLPaging = matRequestedPaging && !isFilteredRecordChangesQuery;
                     let rows: Record<string, unknown>[];
                     let matTotalRowCount: number;
                     let matExecutionTime: number;
@@ -7471,25 +11030,46 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                         const paging = QueryPagingEngine.WrapWithPaging(materializedSQL, matStartRow, params.MaxRows!, this.PlatformKey as DatabasePlatform);
                         const start = Date.now();
                         const [dataResult, countResult] = await Promise.all([
-                            this.ExecuteSQL<Record<string, unknown>>(paging.DataSQL, matPlan.parameters, undefined, contextUser),
-                            this.ExecuteSQL<{ TotalRowCount: number }>(paging.CountSQL, matPlan.parameters, undefined, contextUser),
+                            this.ExecuteSQL<Record<string, unknown>>(paging.DataSQL, matPlan.parameters, undefined, effectiveContextUser),
+                            this.ExecuteSQL<{ TotalRowCount: number }>(paging.CountSQL, matPlan.parameters, undefined, effectiveContextUser),
                         ]);
                         matExecutionTime = Date.now() - start;
                         rows = dataResult ?? [];
                         this.ConvertByteArrayValuesToBase64(rows);
+                        rows = this.filterQueryRows(rows, columnFilter);
                         matTotalRowCount = countResult?.[0]?.TotalRowCount != null ? Number(countResult[0].TotalRowCount) : rows.length;
                     } else {
-                        const timing = await this.executeQueryWithTiming(materializedSQL, contextUser, matPlan.parameters);
+                        const rcMaxRows = isFilteredRecordChangesQuery
+                            ? GenericDatabaseProvider.ResolveRecordChangesQueryMaxRows()
+                            : null;
+                        const matExecSQL =
+                            rcMaxRows != null
+                                ? QueryPagingEngine.WrapWithMaxRows(
+                                      materializedSQL,
+                                      rcMaxRows + 1,
+                                      this.PlatformKey as DatabasePlatform,
+                                  )
+                                : materializedSQL;
+                        const timing = await this.executeQueryWithTiming(matExecSQL, effectiveContextUser, matPlan.parameters);
                         matExecutionTime = timing.executionTime;
-                        const paginated = this.applyQueryPagination(timing.result, params);
+                        if (rcMaxRows != null) {
+                            this.enforceRecordChangesRowCeiling(timing.result, rcMaxRows, requestedLabel, query, effectiveContextUser);
+                        }
+                        const filteredFull = await this.filterRecordChangeQueryRowsIfNeeded(
+                            query,
+                            finalSQL,
+                            this.filterQueryRows(timing.result, columnFilter),
+                            requestedLabel,
+                            effectiveContextUser,
+                        );
+                        const paginated = this.applyQueryPagination(filteredFull, params);
                         rows = paginated.paginatedResult;
                         matTotalRowCount = paginated.totalRowCount;
                     }
-                    rows = this.filterQueryRows(rows, columnFilter);
                     if (params.Enrichment?.EnricherKey) {
-                        rows = await this.enrichQueryResults(rows, params, query, contextUser);
+                        rows = await this.enrichQueryResults(rows, params, query, effectiveContextUser);
                     }
-                    this.auditQueryExecution(query, params, materializedSQL, rows.length, matTotalRowCount, matExecutionTime, contextUser);
+                    this.auditQueryExecution(query, params, materializedSQL, rows.length, matTotalRowCount, matExecutionTime, effectiveContextUser);
                     return {
                         Success: true,
                         QueryID: query.ID,
@@ -7497,10 +11077,10 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                         Results: rows,
                         RowCount: rows.length,
                         TotalRowCount: matTotalRowCount,
-                        PageNumber: matUseSQLPaging
+                        PageNumber: matRequestedPaging
                             ? Math.floor(QueryPagingEngine.ResolveStartRow(params.StartRow) / params.MaxRows!) + 1
                             : undefined,
-                        PageSize: matUseSQLPaging ? params.MaxRows! : undefined,
+                        PageSize: matRequestedPaging ? params.MaxRows! : undefined,
                         ExecutionTime: matExecutionTime,
                         ErrorMessage: '',
                         AppliedParameters: appliedParameters,
@@ -7531,11 +11111,13 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
             // credential should be least-privilege). Do not assume EDS RLS covers the Query path.
             if (query.ExternalDataSourceID) {
                 const externalRouter = this.resolveExternalReadRouterOrThrow(`Query '${query.Name}'`);
-                return await this.runExternalQueryWithCache(query, finalSQL, params, externalRouter, contextUser, resolved.renderResult.ContextValues);
+                return await this.runExternalQueryWithCache(query, finalSQL, params, externalRouter, effectiveContextUser, resolved.renderResult.ContextValues);
             }
 
-            // Execute query — use SQL-level paging when requested, else fetch all rows
-            const useSQLPaging = QueryPagingEngine.ShouldPage(params.StartRow, params.MaxRows);
+            // Execute query — use SQL-level paging when requested (except Record Changes queries
+            // filtered for non-exempt callers, which filter the full result in memory per Finding 471)
+            const requestedPaging = QueryPagingEngine.ShouldPage(params.StartRow, params.MaxRows);
+            const useSQLPaging = requestedPaging && !isFilteredRecordChangesQuery;
             let paginatedResult: Record<string, unknown>[];
             let totalRowCount: number;
             let executionTime: number;
@@ -7548,9 +11130,16 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                     throw new Error(this.queryRunRefusalMessage(requestedLabel));
                 }
                 // Check paged cache before executing SQL
-                const pagedCacheHit = await this.checkPagedQueryCache(query, params, appliedParameters, cacheSlot.PageKey(params));
+                const pagedCacheHit = cacheSlot
+                    ? await this.checkPagedQueryCache(query, params, appliedParameters, cacheSlot.PageKey(params))
+                    : null;
                 if (pagedCacheHit) {
-                    return { ...pagedCacheHit, Results: this.filterQueryRows(pagedCacheHit.Results, columnFilter) };
+                    const columnFilteredCached = this.filterQueryRows(pagedCacheHit.Results, columnFilter);
+                    return {
+                        ...pagedCacheHit,
+                        Results: columnFilteredCached,
+                        RowCount: columnFilteredCached.length,
+                    };
                 }
 
                 const paging = QueryPagingEngine.WrapWithPaging(
@@ -7563,8 +11152,8 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                 // Execute data + count queries in parallel
                 const start = Date.now();
                 const [dataResult, countResult] = await Promise.all([
-                    this.ExecuteSQL<Record<string, unknown>>(paging.DataSQL, undefined, undefined, contextUser),
-                    this.ExecuteSQL<Record<string, unknown>>(paging.CountSQL, undefined, undefined, contextUser),
+                    this.ExecuteSQL<Record<string, unknown>>(paging.DataSQL, undefined, undefined, effectiveContextUser),
+                    this.ExecuteSQL<Record<string, unknown>>(paging.CountSQL, undefined, undefined, effectiveContextUser),
                 ]);
                 executionTime = Date.now() - start;
                 if (!dataResult) throw new Error('Error executing paged query SQL');
@@ -7575,23 +11164,71 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                     ? Number(countResult[0].TotalRowCount)
                     : paginatedResult.length;
             } else {
+                const rcMaxRows = isFilteredRecordChangesQuery
+                    ? GenericDatabaseProvider.ResolveRecordChangesQueryMaxRows()
+                    : null;
                 // Check full-result cache before executing
-                const cachedResult = await this.checkQueryCache(query, params, appliedParameters, cacheSlot.Key);
+                const cachedResult = cacheSlot
+                    ? await this.checkQueryCache(query, params, appliedParameters, cacheSlot.Key)
+                    : null;
                 if (cachedResult) {
-                    return { ...cachedResult, Results: this.filterQueryRows(cachedResult.Results, columnFilter) };
+                    if (rcMaxRows != null) {
+                        this.enforceRecordChangesRowCeiling(cachedResult.Results, rcMaxRows, requestedLabel, query, effectiveContextUser);
+                    }
+                    const filteredCached = await this.filterRecordChangeQueryRowsIfNeeded(
+                        query,
+                        finalSQL,
+                        this.filterQueryRows(cachedResult.Results, columnFilter),
+                        requestedLabel,
+                        effectiveContextUser,
+                    );
+                    const paginatedCached = this.applyQueryPagination(filteredCached, params);
+                    return {
+                        ...cachedResult,
+                        Results: paginatedCached.paginatedResult,
+                        RowCount: paginatedCached.paginatedResult.length,
+                        TotalRowCount: paginatedCached.totalRowCount,
+                        PageNumber: requestedPaging
+                            ? Math.floor(QueryPagingEngine.ResolveStartRow(params.StartRow) / params.MaxRows!) + 1
+                            : undefined,
+                        PageSize: requestedPaging ? params.MaxRows! : undefined,
+                    };
                 }
 
-                // No paging requested — execute full query, apply in-memory pagination as fallback
-                const timing = await this.executeQueryWithTiming(finalSQL, contextUser);
+                // Execute full query and filter the full result before in-memory pagination
+                // so TotalRowCount reflects the exact visible row count across the entire result (Findings 443 & 471).
+                // Finding 506 / D38: bound non-exempt MJ: Record Changes full-memory loads by fetching limit + 1
+                // rows and refusing (never truncating) when the result exceeds the configured ceiling.
+                const fullExecSQL =
+                    rcMaxRows != null
+                        ? QueryPagingEngine.WrapWithMaxRows(
+                              finalSQL,
+                              rcMaxRows + 1,
+                              this.PlatformKey as DatabasePlatform,
+                          )
+                        : finalSQL;
+                const timing = await this.executeQueryWithTiming(fullExecSQL, effectiveContextUser);
                 executionTime = timing.executionTime;
                 fullResult = timing.result;
+                if (rcMaxRows != null) {
+                    this.enforceRecordChangesRowCeiling(fullResult, rcMaxRows, requestedLabel, query, effectiveContextUser);
+                }
 
-                const paginated = this.applyQueryPagination(fullResult, params);
-                paginatedResult = this.filterQueryRows(paginated.paginatedResult, columnFilter);
+                const rowFilteredFull = await this.filterRecordChangeQueryRowsIfNeeded(
+                    query,
+                    finalSQL,
+                    this.filterQueryRows(fullResult, columnFilter),
+                    requestedLabel,
+                    effectiveContextUser,
+                );
+                const paginated = this.applyQueryPagination(rowFilteredFull, params);
+                paginatedResult = paginated.paginatedResult;
                 totalRowCount = paginated.totalRowCount;
 
                 // Cache full (unpaginated) results if enabled (fire-and-forget)
-                void this.cacheQueryResults(query, params.Parameters || {}, fullResult, cacheSlot.Key);
+                if (cacheSlot) {
+                    void this.cacheQueryResults(query, params.Parameters || {}, fullResult, cacheSlot.Key);
+                }
             }
 
             // Optional, additive post-query enrichment (e.g. append an ML prediction
@@ -7601,11 +11238,11 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
             // and on ANY failure logs and leaves the rows untouched so a scoring problem
             // never breaks the query. Runs after paging so only the returned page is scored.
             if (params.Enrichment?.EnricherKey) {
-                paginatedResult = await this.enrichQueryResults(paginatedResult, params, query, contextUser);
+                paginatedResult = await this.enrichQueryResults(paginatedResult, params, query, effectiveContextUser);
             }
 
             // Handle audit logging (fire-and-forget)
-            this.auditQueryExecution(query, params, finalSQL, paginatedResult.length, totalRowCount, executionTime, contextUser);
+            this.auditQueryExecution(query, params, finalSQL, paginatedResult.length, totalRowCount, executionTime, effectiveContextUser);
 
             return {
                 Success: true,
@@ -7614,10 +11251,10 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                 Results: paginatedResult,
                 RowCount: paginatedResult.length,
                 TotalRowCount: totalRowCount,
-                PageNumber: useSQLPaging
+                PageNumber: requestedPaging
                     ? Math.floor(QueryPagingEngine.ResolveStartRow(params.StartRow) / params.MaxRows!) + 1
                     : undefined,
-                PageSize: useSQLPaging ? params.MaxRows! : undefined,
+                PageSize: requestedPaging ? params.MaxRows! : undefined,
                 ExecutionTime: executionTime,
                 ErrorMessage: '',
                 AppliedParameters: appliedParameters,
@@ -7672,7 +11309,10 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
      *   description no column can be shown to be safe, so the run is refused.
      */
     private async queryColumnFilter(query: MJQueryEntityExtended, renderedSQL: string, requestedLabel: string, contextUser?: UserInfo): Promise<QueryColumnFilter> {
-        const user = contextUser || this.CurrentUser!;
+        const user = this.resolveQueryExecutionUser(contextUser);
+        if (!user) {
+            throw new Error(this.queryRunRefusalMessage(requestedLabel));
+        }
         const key = StatementMemo.KeyOf(renderedSQL, this.Dialect.Key);
         let columns = GenericDatabaseProvider.describedStatementMemo.Get(key);
         if (!columns) {
@@ -7684,7 +11324,8 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
             columns = described.Columns;
             GenericDatabaseProvider.describedStatementMemo.Set(key, columns);
         }
-        const readEntities = [...(FieldSecuritySQLGate.RelationEntities(renderedSQL, this.Entities, this.PlatformKey) ?? []), ...this.declaredQueryEntities(query)];
+        const read = FieldSecuritySQLGate.RelationEntities(renderedSQL, this.Entities, this.PlatformKey, { IncludeDeclaredRelations: true }) ?? [];
+        const readEntities = [...read, ...this.declaredQueryEntities(query)];
         return { Key: key, Columns: columns, Withheld: WithheldColumnNames(columns, this.Entities, readEntities, user) };
     }
 
@@ -7778,19 +11419,32 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         params: RunQueryParams,
         contextUser?: UserInfo,
     ): Promise<{ rows: Record<string, unknown>[]; totalRowCount: number; executionTime: number }> {
-        const usePaging = QueryPagingEngine.ShouldPage(params.StartRow, params.MaxRows);
+        const syntheticAdhocQuery = { ID: 'adhoc', Name: 'Ad-Hoc Query', QueryEntities: [] } as unknown as MJQueryEntityExtended;
+        const preRenderTouchesRC =
+            !IsSystemUser(contextUser) && this.queryTouchesRecordChanges(syntheticAdhocQuery, params.SQL ?? '');
+        const usePaging = !preRenderTouchesRC && QueryPagingEngine.ShouldPage(params.StartRow, params.MaxRows);
         const startRow = QueryPagingEngine.ResolveStartRow(params.StartRow);
         const rendered = RenderPipeline.Run(params.SQL!, {
             Platform: this.PlatformKey as DatabasePlatform,
             ContextUser: contextUser,
             RequireReadStatement: true,
+            ProtectedBaseTables: this.GetProtectedRLSBaseTables(),
+            Entities: this.Entities,
+            SkipRelationAllowList: contextUser ? IsSystemUser(contextUser) : false,
             ...(usePaging ? { Paging: { StartRow: startRow, MaxRows: params.MaxRows! } } : {}),
         });
         this.AssertAdhocReadAllowed(rendered.Trace.AfterTemplates, contextUser);
         const options = this.adhocSQLOptions(params);
         if (!usePaging) {
             const { result, executionTime } = await this.executeQueryWithTiming(rendered.FinalSQL, contextUser, undefined, options);
-            const { paginatedResult, totalRowCount } = this.applyQueryPagination(result, params);
+            const filteredResult = await this.filterRecordChangeQueryRowsIfNeeded(
+                syntheticAdhocQuery,
+                rendered.Trace.AfterTemplates,
+                result,
+                'Ad-Hoc Query',
+                contextUser,
+            );
+            const { paginatedResult, totalRowCount } = this.applyQueryPagination(filteredResult, params);
             return { rows: paginatedResult, totalRowCount, executionTime };
         }
         const start = Date.now();
@@ -7798,7 +11452,13 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
             this.ExecuteSQL<Record<string, unknown>>(rendered.FinalSQL, undefined, options, contextUser),
             this.countAdhocRows(rendered.PagingResult?.CountSQL ?? null, options, contextUser),
         ]);
-        const rows = dataResult ?? [];
+        const rows = await this.filterRecordChangeQueryRowsIfNeeded(
+            syntheticAdhocQuery,
+            rendered.Trace.AfterTemplates,
+            dataResult ?? [],
+            'Ad-Hoc Query',
+            contextUser,
+        );
         return { rows, totalRowCount: total ?? startRow + rows.length, executionTime: Date.now() - start };
     }
 
@@ -7821,7 +11481,14 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         if (IsSystemUser(contextUser)) {
             return;
         }
-        ClientClauseScreen.AssertStatementReadsUnscopedEntityViews(sql, this.Entities, ClientClauseScreen.DialectFor(this), contextUser, 'ad-hoc SQL');
+        ClientClauseScreen.AssertStatementReadsUnscopedEntityViews(
+            sql,
+            this.Entities,
+            ClientClauseScreen.DialectFor(this),
+            contextUser,
+            'ad-hoc SQL',
+            this.GetProtectedRLSBaseTables(),
+        );
     }
 
     /**
@@ -7891,6 +11558,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         serverSet?: Pick<RunQueryParams, 'ServerParameters' | 'TimeZone'>,
         dialectKey?: string,
     ): { finalSQL: string; appliedParameters: Record<string, string>; renderResult: RenderResult } {
+        const effectiveContextUser = this.resolveQueryExecutionUser(contextUser);
         const result = RenderPipeline.Run(
             query.GetPlatformSQL(this.PlatformKey),
             {
@@ -7898,7 +11566,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                 DialectKey: dialectKey,
                 QueryID: query.ID,
                 QueryName: query.Name,
-                ContextUser: contextUser ?? this.CurrentUser,
+                ContextUser: effectiveContextUser,
                 Parameters: parameters,
                 ServerParameters: serverSet?.ServerParameters,
                 TimeZone: serverSet?.TimeZone,
@@ -7908,6 +11576,9 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                     UsesTemplate: query.UsesTemplate ?? false,
                     Parameters: query.QueryParameters,
                 },
+                ProtectedBaseTables: query.ExternalDataSourceID ? undefined : this.GetProtectedRLSBaseTables(),
+                Entities: this.Entities,
+                SkipRelationAllowList: query.Status === 'Approved',
             }
         );
 
@@ -7976,7 +11647,18 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                 // What the server set shapes the result too, so one user's slot never answers another's.
                 ...this.serverSetFingerprintSegment(params, contextValues),
             };
-            fingerprint = LocalCacheManager.Instance.GenerateRunQueryFingerprint(query.ID, query.Name, fingerprintParams, this.InstanceConnectionString, query.CategoryPath);
+            const callerUser = RLSSessionContext.Instance.ResolveExecutionUser(contextUser)?.User ?? undefined;
+            const callerScope = this.queryResultNeedsRLSScopeSegment(query, finalSQL, callerUser)
+                ? ComputeRunQueryRLSScopeKey(callerUser)
+                : undefined;
+            fingerprint = LocalCacheManager.Instance.GenerateRunQueryFingerprint(
+                query.ID,
+                query.Name,
+                fingerprintParams,
+                this.InstanceConnectionString,
+                query.CategoryPath,
+                callerScope,
+            );
             definition = this.QueryDefinitionSignatureFor(query);
             // TTL-enforced, and a miss when the slot was written under another definition of the query.
             const cached = await LocalCacheManager.Instance.GetRunQueryResult(fingerprint, definition);
@@ -8076,16 +11758,17 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         spec: QueryExecutionSpec,
         contextUser?: UserInfo,
     ): Promise<RunQueryResult> {
+        const effectiveContextUser = this.resolveQueryExecutionUser(contextUser);
         let finalSQL: string | undefined;
         try {
-            const resolved = this.resolveSpecParameters(spec, contextUser);
+            const resolved = this.resolveSpecParameters(spec, effectiveContextUser);
             finalSQL = resolved.finalSQL;
             // Checked on this rendering, the one that runs: a check a caller made on its own
             // rendering of the same input is not proof of what this one reads.
-            this.AssertAdhocReadAllowed(resolved.renderResult.Trace.AfterTemplates, contextUser);
+            this.AssertAdhocReadAllowed(resolved.renderResult.Trace.AfterTemplates, effectiveContextUser);
 
             // Execute
-            const { result, executionTime } = await this.executeQueryWithTiming(finalSQL, contextUser, undefined, CALLER_SQL_OPTIONS);
+            const { result, executionTime } = await this.executeQueryWithTiming(finalSQL, effectiveContextUser, undefined, CALLER_SQL_OPTIONS);
 
             return {
                 Success: true,
@@ -8142,6 +11825,9 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                 OriginalSQL: spec.SQL,
                 MaxRows: spec.MaxRows,
                 RequireReadStatement: true,
+                ProtectedBaseTables: this.GetProtectedRLSBaseTables(),
+                Entities: this.Entities,
+                SkipRelationAllowList: contextUser ? IsSystemUser(contextUser) : false,
             }
         );
 
@@ -8154,22 +11840,91 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
 
     // wrapWithMaxRows is now handled by RenderPipeline.applyMaxRows
 
+    private get isQueryResultCacheEnabled(): boolean {
+        return (
+            this.checkQueryCache !== GenericDatabaseProvider.prototype.checkQueryCache ||
+            this.checkPagedQueryCache !== GenericDatabaseProvider.prototype.checkPagedQueryCache ||
+            this.cacheQueryResults !== GenericDatabaseProvider.prototype.cacheQueryResults
+        );
+    }
+
     /**
      * Where a server-side result cache keeps this run's rows: one slot per rendered statement and
      * dialect, and, when the caller is denied a field the statement's projection star reads, per
      * field-security profile ({@link FieldSecuritySQLGate.CatalogDenialProfileKey}). Callers whose
      * runs drop the same columns share a slot; a restricted caller and an unrestricted one never do.
      * The rendered statement carries every parameter value, server-set ones included, so they need
-     * no separate part of the key.
+     * no separate part of the key. Computed lazily on first `Key` / `PageKey()` read so inactive
+     * cache paths pay zero SQL-parsing or catalog work.
      */
     private queryResultCacheSlot(query: MJQueryEntityExtended, renderedSQL: string, needsColumnFiltering: boolean, contextUser?: UserInfo): QueryResultCacheSlot {
-        const user = contextUser || this.CurrentUser;
-        const profile = needsColumnFiltering && user ? FieldSecuritySQLGate.CatalogDenialProfileKey(this.Entities, user) : '';
-        const key = `${query.ID}|${StatementMemo.KeyOf(renderedSQL, this.Dialect.Key)}|fs:${profile}`;
-        return {
-            Key: key,
-            PageKey: (params: RunQueryParams) => `${key}|page:${QueryPagingEngine.ResolveStartRow(params.StartRow)}:${params.MaxRows ?? ''}`,
+        let computedKey: string | undefined;
+        const computeKey = (): string => {
+            if (computedKey === undefined) {
+                const user = RLSSessionContext.Instance.ResolveExecutionUser(contextUser)?.User ?? undefined;
+                const profile = needsColumnFiltering && user ? FieldSecuritySQLGate.CatalogDenialProfileKey(this.Entities, user) : '';
+                const rlsSegment = this.queryResultNeedsRLSScopeSegment(query, renderedSQL, user)
+                    ? `|rls:${LocalCacheManager.Instance.HashSecuritySegment(ComputeRunQueryRLSScopeKey(user))}`
+                    : '';
+                computedKey = `${query.ID}|${StatementMemo.KeyOf(renderedSQL, this.Dialect.Key)}|fs:${profile}${rlsSegment}`;
+            }
+            return computedKey;
         };
+        return {
+            get Key(): string {
+                return computeKey();
+            },
+            PageKey: (params: RunQueryParams) =>
+                `${computeKey()}|page:${QueryPagingEngine.ResolveStartRow(params.StartRow)}:${params.MaxRows ?? ''}`,
+        };
+    }
+
+    protected override entityHasRowLevelSecurity(entity: EntityInfo | undefined): boolean {
+        if (!entity) {
+            return false;
+        }
+        if (super.entityHasRowLevelSecurity(entity)) {
+            return true;
+        }
+        return EvaluateRLSEntityRollout(entity, this.RLSEnforcementRolloutConfig, SENSITIVE_RLS_ENTITY_NAMES).Enabled;
+    }
+
+    /**
+     * Single canonical decision across `ProviderBase.RunQuery` (`CacheLocal`), external query TTL
+     * caching (`runExternalQueryWithCache`), and server-side query result caching (`queryResultCacheSlot`):
+     * returns `true` when the cache slot MUST partition by the caller's RLS/identity scope.
+     *
+     * External data sources execute remotely outside MJ DB native RLS, so ordinary callers share slots
+     * unless narrowed. Queries against the MJ database ALWAYS split by caller identity whenever native
+     * RLS session stamping is enabled (`EnableRLSSessionStamping === true`) because an unprotected base
+     * view or stored view (such as `vwAPIKeyScopes`) can join an RLS-protected table invisibly to
+     * entity/SQL relation inspection.
+     */
+    private queryResultNeedsRLSScopeSegment(
+        query: MJQueryEntityExtended | undefined,
+        _renderedSQL: string | undefined,
+        user?: UserInfo,
+    ): boolean {
+        if (this.isCallerNarrowedForRLSCache(user)) {
+            return true;
+        }
+        if (!query) {
+            return true;
+        }
+        if (query.ExternalDataSourceID) {
+            return false;
+        }
+        return this.EnableRLSSessionStamping;
+    }
+
+    protected override QueryRequiresCallerRLSCacheScope(
+        params: RunQueryParams,
+        auth: QueryCacheAuthorization,
+        callerUser: UserInfo | undefined,
+        _hasExplicitContextUser: boolean
+    ): boolean {
+        const query = auth.resolvable ? this.resolveQuery(params) : undefined;
+        return this.queryResultNeedsRLSScopeSegment(query, undefined, callerUser);
     }
 
     /**
@@ -8292,13 +12047,14 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                 // No enricher registered under this key (providing package not loaded) — no-op.
                 return rows;
             }
-            // Resolve the QueryInfo metadata for the executed query (best-effort; an enricher
-            // can use it to find the query's associated entity). Undefined is acceptable.
-            const queryInfo: QueryInfo | undefined = this.Queries.find(q => UUIDsEqual(q.ID, query.ID));
+            // The QueryInfo metadata exists only when this provider loads query metadata; the ID
+            // always reaches the enricher, which can resolve the query from QueryEngine.
+            const queryInfo: QueryInfo | undefined = this.LoadsQueryMetadata ? this.Queries.find(q => UUIDsEqual(q.ID, query.ID)) : undefined;
             return await enricher.EnrichResults({
                 rows,
                 config: enrichment.Config ?? {},
                 query: queryInfo,
+                queryID: query.ID,
                 contextUser,
                 provider: this,
             });
@@ -8326,9 +12082,10 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
             return;
         }
 
-        const user = contextUser || this.CurrentUser;
+        const user = this.resolveQueryExecutionUser(contextUser) ?? this.CurrentUser;
         if (!user) return;
 
+        const queriesEntityId = this.EntityByName('MJ: Queries')?.ID ?? '';
         this.CreateAuditLogRecord(
             user,
             'Run Query',
@@ -8345,7 +12102,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                 ExecutionTime: executionTime,
                 SQL: finalSQL,
             }),
-            '',
+            queriesEntityId,
             query.ID,
             params.AuditLogDescription ?? null,
             { IgnoreDirtyState: true },
@@ -8370,6 +12127,177 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
     /**************************************************************************/
 
     /**
+     * Whether this provider's driver binding accepts `sqlType` for typed query parameter declaration.
+     * Providers with a finite typed-parameter allowlist override this to return `false` for
+     * unsupported SQL types so {@link resolveMappedKeySQLType} falls back to {@link NamedQueryParameter}.
+     */
+    protected CanBindTypedParameterSQLType(_sqlType: string): boolean {
+        return true;
+    }
+
+    /**
+     * Resolves a dialect-safe SQL type string for binding a primary/foreign key column as a
+     * {@link TypedQueryParameter}, or `null` when metadata lacks sufficient type info (so the
+     * caller falls back to {@link NamedQueryParameter}).
+     */
+    private resolveMappedKeySQLType(dialect: SQLDialect, field: EntityFieldInfo | undefined): string | null {
+        const baseType = field?.Type?.trim();
+        if (!baseType) {
+            return null;
+        }
+        const normalized = baseType.toLowerCase();
+        // Fixed-width char/nchar without positive MaxLength would default to CHAR(1) in SQLServerSchemaDDL and truncate keys.
+        if ((normalized === 'char' || normalized === 'nchar') && !(field!.MaxLength > 0)) {
+            return null;
+        }
+        // Decimal/numeric without positive Precision would lose scale when bound without explicit precision/scale.
+        if ((normalized === 'decimal' || normalized === 'numeric') && !(field!.Precision > 0)) {
+            return null;
+        }
+        const isBinary = /^(var)?binary$/i.test(normalized);
+        const charLength = field!.Length === -1 || isBinary
+            ? (field!.Length === -1 || field!.Length > 0 ? field!.Length : undefined)
+            : (field!.MaxLength > 0 ? field!.MaxLength : undefined);
+        const precision = field!.Precision > 0 ? field!.Precision : undefined;
+        const scale = precision !== undefined && field!.Scale >= 0 ? field!.Scale : undefined;
+        const mapped = dialect.MapDataTypeToString(baseType, charLength, precision, scale);
+        if (!mapped || !this.CanBindTypedParameterSQLType(mapped)) {
+            return null;
+        }
+        return mapped;
+    }
+
+    /**
+     * Validates a key value and binds it as a dialect {@link TypedQueryParameter} when the column's
+     * SQL type is safely resolvable, falling back to {@link NamedQueryParameter} otherwise. Keeping
+     * declared types aligned prevents `CONVERT_IMPLICIT` scans on non-Unicode keys (e.g. `varchar`)
+     * and preserves exact plan shapes across users/records.
+     */
+    protected BindTypedOrNamedKeyParameter(
+        dialect: SQLDialect,
+        field: EntityFieldInfo | undefined,
+        value: unknown,
+        needsQuotes: boolean,
+        fieldName: string | undefined,
+        entityName: string,
+        paramIndex: number,
+    ): { placeholder: string; parameter: RowFilterBoundParameter } {
+        let normalizedValue: unknown = value;
+        let safeForTypedNumeric = true;
+        if (!needsQuotes) {
+            const raw = String(value);
+            if (!/^-?\d+(\.\d+)?$/.test(raw)) {
+                throw new Error(`Invalid non-numeric value provided for numeric key field ${fieldName} on entity ${entityName}`);
+            }
+            const num = Number(raw);
+            if (Number.isFinite(num)) {
+                if (!raw.includes('.') && !Number.isSafeInteger(num)) {
+                    // Preserve 64-bit integer precision rather than silently rounding through IEEE-754 double.
+                    safeForTypedNumeric = false;
+                    normalizedValue = raw;
+                } else {
+                    normalizedValue = num;
+                }
+            }
+        }
+
+        const mappedSqlType = safeForTypedNumeric ? this.resolveMappedKeySQLType(dialect, field) : null;
+        if (mappedSqlType) {
+            const typedVal = TypedBindValue(normalizedValue, mappedSqlType);
+            if (typedVal !== undefined) {
+                const ref = dialect.Binding.TypedParameter(paramIndex, mappedSqlType);
+                return {
+                    placeholder: ref.Placeholder,
+                    parameter: new TypedQueryParameter(ref.Name, mappedSqlType, typedVal),
+                };
+            }
+        }
+
+        const placeholder = dialect.Binding.ParameterPlaceholder(paramIndex);
+        const name = placeholder.startsWith('@') ? placeholder.slice(1) : placeholder;
+        const namedVal: TypedQueryParameterValue =
+            normalizedValue === null ||
+            normalizedValue instanceof Date ||
+            typeof normalizedValue === 'string' ||
+            typeof normalizedValue === 'number' ||
+            typeof normalizedValue === 'boolean'
+                ? normalizedValue
+                : String(normalizedValue);
+        return {
+            placeholder,
+            parameter: new NamedQueryParameter(name, namedVal),
+        };
+    }
+
+    /**
+     * Parameterized counterpart to {@link BuildPrimaryKeyWhereClause}. When a dialect is present,
+     * binds every key value using {@link BindTypedOrNamedKeyParameter} starting at `startParamIndex`
+     * (after any preceding row-filter parameters). Falls back to literal rendering when `getDialect()`
+     * returns null (minimal test doubles).
+     */
+    protected BuildParameterizedPrimaryKeyWhereClause(
+        entityInfo: EntityInfo,
+        compositeKey: CompositeKey,
+        startParamIndex: number = 0,
+    ): { whereClause: string; parameters: RowFilterBoundParameter[] } {
+        return this.buildParameterizedKeyPairsWhereClause(
+            entityInfo,
+            compositeKey.KeyValuePairs.map(kvp => ({ FieldName: kvp.FieldName, Value: kvp.Value })),
+            startParamIndex,
+            true,
+        );
+    }
+
+    private buildParameterizedKeyPairsWhereClause(
+        entityInfo: EntityInfo,
+        keyPairs: ReadonlyArray<{ FieldName: string; Value: unknown }>,
+        startParamIndex: number,
+        requireMetadataField: boolean,
+    ): { whereClause: string; parameters: RowFilterBoundParameter[] } {
+        const dialect = typeof this.getDialect === 'function' ? this.getDialect() : null;
+        if (!dialect) {
+            const whereClause = keyPairs.map(val => {
+                const fieldInfo = requireMetadataField
+                    ? entityInfo.PrimaryKeys.find(p => p.Name.trim().toLowerCase() === val.FieldName.trim().toLowerCase())
+                    : (typeof entityInfo.FieldByName === 'function'
+                        ? entityInfo.FieldByName(val.FieldName)
+                        : entityInfo.PrimaryKeys?.find(p => p.Name.trim().toLowerCase() === val.FieldName.trim().toLowerCase()));
+                if (requireMetadataField && !fieldInfo) {
+                    throw new Error(`Primary key ${val.FieldName} not found in entity ${entityInfo.Name}`);
+                }
+                const colIdent = requireMetadataField ? fieldInfo!.CodeName : val.FieldName;
+                return `${this.QuoteIdentifier(colIdent)}=${this.RenderPrimaryKeyLiteral(fieldInfo, val.Value, entityInfo.Name)}`;
+            }).join(' AND ');
+            return { whereClause, parameters: [] };
+        }
+
+        const parameters: RowFilterBoundParameter[] = [];
+        const clauses = keyPairs.map(val => {
+            const fieldInfo = requireMetadataField
+                ? entityInfo.PrimaryKeys.find(p => p.Name.trim().toLowerCase() === val.FieldName.trim().toLowerCase())
+                : (typeof entityInfo.FieldByName === 'function'
+                    ? entityInfo.FieldByName(val.FieldName)
+                    : entityInfo.PrimaryKeys?.find(p => p.Name.trim().toLowerCase() === val.FieldName.trim().toLowerCase()));
+            if (requireMetadataField && !fieldInfo) {
+                throw new Error(`Primary key ${val.FieldName} not found in entity ${entityInfo.Name}`);
+            }
+            const colIdent = requireMetadataField ? fieldInfo!.CodeName : val.FieldName;
+            const bound = this.BindTypedOrNamedKeyParameter(
+                dialect,
+                fieldInfo,
+                val.Value,
+                fieldInfo?.NeedsQuotes ?? false,
+                fieldInfo?.Name,
+                entityInfo.Name,
+                startParamIndex + parameters.length,
+            );
+            parameters.push(bound.parameter);
+            return `${this.QuoteIdentifier(colIdent)}=${bound.placeholder}`;
+        });
+        return { whereClause: clauses.join(' AND '), parameters };
+    }
+
+    /**
      * The `WHERE` predicate that selects one record by its composite key, using dialect-neutral
      * quoting. Quoted key values have embedded single quotes escaped: a key value can contain
      * apostrophes (an object-valued soft key whose JSON carries free text), and an unescaped quote
@@ -8379,10 +12307,48 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         return compositeKey.KeyValuePairs.map(val => {
             const pk = entityInfo.PrimaryKeys.find(p => p.Name.trim().toLowerCase() === val.FieldName.trim().toLowerCase());
             if (!pk) throw new Error(`Primary key ${val.FieldName} not found in entity ${entityInfo.Name}`);
-            const quotes = pk.NeedsQuotes ? "'" : '';
-            const safeVal = quotes ? String(val.Value).replace(/'/g, "''") : val.Value;
-            return `${this.QuoteIdentifier(pk.CodeName)}=${quotes}${safeVal}${quotes}`;
+            return `${this.QuoteIdentifier(pk.CodeName)}=${this.RenderPrimaryKeyLiteral(pk, val.Value, entityInfo.Name)}`;
         }).join(' AND ');
+    }
+
+    /**
+     * A primary key value as a SQL literal: quoted with embedded quotes escaped, or a plain number
+     * for a key that takes no quotes. These statements are built as text, and a key value can come
+     * from the client, so an unquoted value that isn't a number throws, and a value for a UUID key
+     * that isn't a well-formed UUID throws.
+     */
+    protected RenderPrimaryKeyLiteral(field: EntityFieldInfo | undefined, value: unknown, entityName: string): string {
+        if (field?.IsUniqueIdentifier) {
+            return this.RenderKeyLiteral(this.ValidatedUUIDKeyValue(value, field.Name, entityName), true, field.Name, entityName);
+        }
+        return this.RenderKeyLiteral(value, field?.NeedsQuotes ?? false, field?.Name, entityName);
+    }
+
+    /**
+     * The UUID text of a UUID key value, trimmed and without surrounding braces. Throws when the
+     * value is not a well-formed UUID, so no SQL is built from it.
+     */
+    protected ValidatedUUIDKeyValue(value: unknown, fieldName: string, entityName: string): string {
+        const text = typeof value === 'string' ? value.trim() : '';
+        const unbraced = text.startsWith('{') && text.endsWith('}') ? text.slice(1, -1) : text;
+        if (!IsValidUUID(unbraced) || unbraced !== unbraced.trim()) {
+            throw new Error(`Invalid UUID value provided for key field ${fieldName} on entity ${entityName}`);
+        }
+        return unbraced;
+    }
+
+    /**
+     * {@link RenderPrimaryKeyLiteral} for a caller that has the key's quoting rule but not its field.
+     */
+    protected RenderKeyLiteral(value: unknown, needsQuotes: boolean, fieldName: string | undefined, entityName: string): string {
+        if (needsQuotes) {
+            return `'${String(value).replace(/'/g, "''")}'`;
+        }
+        const raw = String(value);
+        if (!/^-?\d+(\.\d+)?$/.test(raw)) {
+            throw new Error(`Invalid non-numeric value provided for numeric key field ${fieldName} on entity ${entityName}`);
+        }
+        return raw;
     }
 
     /**
@@ -8441,22 +12407,41 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
             return null;
         }
 
-        // Build WHERE from composite key
-        const where = this.BuildPrimaryKeyWhereClause(entityInfo, compositeKey);
-
-        // Append Read row filters — role RLS AND API-key filters (GetEffectiveRowFilterWhereClause)
-        let fullWhere = where;
+        // Collect Read row filters first so RLS placeholder indices (0..k-1) precede PK parameters (k..)
+        // without colliding on positional dialects like PostgreSQL ($1, $2, ...).
+        let rlsWhereClause = '';
         let rlsParameters: RowFilterBoundParameter[] = [];
         if (user) {
             const rlsBinder = this.CreateRowFilterParameterBinder();
-            const rlsWhereClause = entityInfo.GetEffectiveRowFilterWhereClause(user, EntityPermissionType.Read, '', rlsBinder ?? undefined);
+            const skipRoleClause = this.shouldSkipAppLayerRoleRLSForVerifiedNativeRead(entityInfo, user, false);
+            const rawRlsWhereClause = entityInfo.GetEffectiveRowFilterWhereClause(
+                user,
+                EntityPermissionType.Read,
+                '',
+                rlsBinder ?? undefined,
+                undefined,
+                {
+                    ...(skipRoleClause ? { SkipRoleClause: true } : {}),
+                    HasNativePolicy: this.entityHasNativeRLSPolicy(entityInfo, 'Read'),
+                }
+            );
+            if (rawRlsWhereClause && rawRlsWhereClause.length > 0) {
+                rlsWhereClause = this.RewriteRLSClauseForTargetRelation(
+                    rawRlsWhereClause,
+                    entityInfo,
+                    entityInfo.BaseView,
+                    entityInfo.SchemaName,
+                    user,
+                    rlsBinder,
+                );
+            }
             if (rlsBinder?.Parameters?.length) {
                 rlsParameters = rlsBinder.Parameters;
             }
-            if (rlsWhereClause && rlsWhereClause.length > 0) {
-                fullWhere = `${where} AND (${rlsWhereClause})`;
-            }
         }
+
+        const pkClause = this.BuildParameterizedPrimaryKeyWhereClause(entityInfo, compositeKey, rlsParameters.length);
+        const fullWhere = rlsWhereClause ? `${pkClause.whereClause} AND (${rlsWhereClause})` : pkClause.whereClause;
 
         // Field security: a user with denied columns gets an explicit allowed-column list
         // instead of `SELECT *`, so denied values never leave the database — not even into
@@ -8469,7 +12454,8 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         // Unrestricted users keep the literal `SELECT *` — byte-identical SQL, no plan churn.
         const selectList = this.buildFieldSecuritySelectList(entityInfo, user);
         const sql = `SELECT ${selectList} FROM ${this.QuoteSchemaAndView(entityInfo.SchemaName, entityInfo.BaseView)} WHERE ${fullWhere}`;
-        const queryParams = rlsParameters.length > 0 ? rlsParameters : undefined;
+        const combinedParams = [...rlsParameters, ...pkClause.parameters];
+        const queryParams = combinedParams.length > 0 ? combinedParams : undefined;
         const rawData = await this.ExecuteSQL<Record<string, unknown>>(sql, queryParams, undefined, user);
         const d = await this.PostProcessRows(rawData, entityInfo, user);
 
@@ -8497,19 +12483,25 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
 
                     // An EntityRelationship joins on ONE column (RelatedEntityJoinField / JoinEntityJoinField)
                     // that references this entity's key — a single-column foreign-key target by metadata design.
-                    const relSql = this.BuildRelatedRowsLoadSQL(
+                    const relBuilt = this.BuildParameterizedRelatedRowsLoadSQL(
                         relInfo,
                         relEntityInfo,
                         ret[entity.FirstPrimaryKey.Name], // first-pk-ok: relationship join field is a single-column FK target
                         entity.FirstPrimaryKey.NeedsQuotes, // first-pk-ok: relationship join field is a single-column FK target
                         user,
+                        entityInfo.FirstPrimaryKey, // first-pk-ok: relationship join field is a single-column FK target
                     );
-                    if (relSql === null) {
+                    if (relBuilt === null) {
                         LogStatus(`[GenericDatabaseProvider] Skipping relationship '${rel}' on '${entityInfo.Name}': the user cannot read '${relEntityInfo.Name}'.`);
                         continue;
                     }
 
-                    const rawRelData = await this.ExecuteSQL<Record<string, unknown>>(relSql, undefined, undefined, user);
+                    const rawRelData = await this.ExecuteSQL<Record<string, unknown>>(
+                        relBuilt.sql,
+                        relBuilt.parameters.length > 0 ? relBuilt.parameters : undefined,
+                        undefined,
+                        user,
+                    );
                     if (rawRelData && rawRelData.length > 0) {
                         ret[rel] = await this.PostProcessRows(rawRelData, relEntityInfo, user);
                     }
@@ -8518,6 +12510,91 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
             return ret;
         }
         return null;
+    }
+
+    /**
+     * Parameterized counterpart to {@link BuildRelatedRowsLoadSQL}. Uses bound FK and Read-RLS
+     * parameters when a dialect is present, falling back to literal {@link BuildRelatedRowsLoadSQL}
+     * when `getDialect()` returns null.
+     */
+    protected BuildParameterizedRelatedRowsLoadSQL(
+        relInfo: EntityRelationshipInfo,
+        relEntityInfo: EntityInfo,
+        pkValue: unknown,
+        pkNeedsQuotes: boolean,
+        user: UserInfo | undefined,
+        pkField?: EntityFieldInfo,
+    ): { sql: string; parameters: RowFilterBoundParameter[] } | null {
+        const dialect = typeof this.getDialect === 'function' ? this.getDialect() : null;
+        if (!dialect) {
+            const sql = this.BuildRelatedRowsLoadSQL(relInfo, relEntityInfo, pkValue, pkNeedsQuotes, user);
+            return sql === null ? null : { sql, parameters: [] };
+        }
+        if (
+            GenericDatabaseProvider.SYSTEM_ONLY_POST_RUN_VIEW_ENTITIES.has(relEntityInfo.Name.trim().toLowerCase()) &&
+            (!user || !WellKnownUserSource.Instance.IsSystemUser(user))
+        ) {
+            return null;
+        }
+        if (user && !relEntityInfo.GetUserPermisions(user)?.CanRead) {
+            return null;
+        }
+
+        const rlsBinder = user ? this.CreateRowFilterParameterBinder() : null;
+        const skipRoleClause = user
+            ? this.shouldSkipAppLayerRoleRLSForVerifiedNativeRead(relEntityInfo, user, false)
+            : false;
+        const rawRowFilter = user
+            ? relEntityInfo.GetEffectiveRowFilterWhereClause(
+                  user,
+                  EntityPermissionType.Read,
+                  '',
+                  rlsBinder ?? undefined,
+                  undefined,
+                  skipRoleClause ? { SkipRoleClause: true } : undefined
+              )
+            : '';
+        const rowFilter = rawRowFilter
+            ? this.RewriteRLSClauseForTargetRelation(
+                rawRowFilter,
+                relEntityInfo,
+                relInfo.RelatedEntityBaseView,
+                relEntityInfo.SchemaName,
+                user,
+                rlsBinder,
+            )
+            : '';
+        const rlsParameters = rlsBinder?.Parameters ?? [];
+
+        const fkField = pkField ?? (typeof relEntityInfo.FieldByName === 'function'
+            ? relEntityInfo.FieldByName(relInfo.RelatedEntityJoinField)
+            : undefined);
+        const boundKey = this.BindTypedOrNamedKeyParameter(
+            dialect,
+            fkField,
+            pkValue,
+            pkNeedsQuotes,
+            relInfo.RelatedEntityJoinField,
+            relEntityInfo.Name,
+            rlsParameters.length,
+        );
+        const parameters = [...rlsParameters, boundKey.parameter];
+        const relatedView = this.QuoteSchemaAndView(relEntityInfo.SchemaName, relInfo.RelatedEntityBaseView);
+
+        if (relInfo.Type.trim().toLowerCase() === 'one to many') {
+            const filterClause = rowFilter ? ` AND (${rowFilter})` : '';
+            return {
+                sql: `SELECT ${this.buildFieldSecuritySelectList(relEntityInfo, user)} FROM ${relatedView} WHERE ${this.QuoteIdentifier(relInfo.RelatedEntityJoinField)} = ${boundKey.placeholder}${filterClause}`,
+                parameters,
+            };
+        }
+
+        const columns = this.buildFieldSecuritySelectList(relEntityInfo, user, '_theview');
+        const source = rowFilter ? `(SELECT * FROM ${relatedView} WHERE (${rowFilter}))` : relatedView;
+        return {
+            sql: `SELECT ${columns} FROM ${source} _theview INNER JOIN ${this.QuoteSchemaAndView(relEntityInfo.SchemaName, relInfo.JoinView)} _jv ON _theview.${this.QuoteIdentifier(relInfo.RelatedEntityJoinField)} = _jv.${this.QuoteIdentifier(relInfo.JoinEntityInverseJoinField)} WHERE _jv.${this.QuoteIdentifier(relInfo.JoinEntityJoinField)} = ${boundKey.placeholder}`,
+            parameters,
+        };
     }
 
     /**
@@ -8539,13 +12616,39 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         pkNeedsQuotes: boolean,
         user: UserInfo | undefined,
     ): string | null {
+        if (
+            GenericDatabaseProvider.SYSTEM_ONLY_POST_RUN_VIEW_ENTITIES.has(relEntityInfo.Name.trim().toLowerCase()) &&
+            (!user || !WellKnownUserSource.Instance.IsSystemUser(user))
+        ) {
+            return null;
+        }
         if (user && !relEntityInfo.GetUserPermisions(user)?.CanRead) {
             return null;
         }
-        const quotes = pkNeedsQuotes ? "'" : '';
-        const safeValue = pkNeedsQuotes ? String(pkValue).replace(/'/g, "''") : String(pkValue);
-        const keyLiteral = `${quotes}${safeValue}${quotes}`;
-        const rowFilter = user ? relEntityInfo.GetEffectiveRowFilterWhereClause(user, EntityPermissionType.Read, '') : '';
+        const keyLiteral = this.RenderKeyLiteral(pkValue, pkNeedsQuotes, relInfo.RelatedEntityJoinField, relEntityInfo.Name);
+        const skipRoleClause = user
+            ? this.shouldSkipAppLayerRoleRLSForVerifiedNativeRead(relEntityInfo, user, false)
+            : false;
+        const rawRowFilter = user
+            ? relEntityInfo.GetEffectiveRowFilterWhereClause(
+                  user,
+                  EntityPermissionType.Read,
+                  '',
+                  undefined,
+                  undefined,
+                  skipRoleClause ? { SkipRoleClause: true } : undefined
+              )
+            : '';
+        const rowFilter = rawRowFilter
+            ? this.RewriteRLSClauseForTargetRelation(
+                rawRowFilter,
+                relEntityInfo,
+                relInfo.RelatedEntityBaseView,
+                relEntityInfo.SchemaName,
+                user,
+                null,
+            )
+            : '';
         const relatedView = this.QuoteSchemaAndView(relEntityInfo.SchemaName, relInfo.RelatedEntityBaseView);
 
         if (relInfo.Type.trim().toLowerCase() === 'one to many') {
@@ -8575,25 +12678,43 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
     ): Promise<boolean> {
         const entityInfo = entity.EntityInfo;
         const rlsBinder = this.CreateRowFilterParameterBinder();
-        const rlsWhereClause = entityInfo.GetEffectiveRowFilterWhereClause(user, type, '', rlsBinder ?? undefined);
-        if (!rlsWhereClause || rlsWhereClause.length === 0) {
+        const skipRoleClause =
+            type === EntityPermissionType.Read &&
+            this.shouldSkipAppLayerRoleRLSForVerifiedNativeRead(entityInfo, user, false);
+        const rawRlsWhereClause = entityInfo.GetEffectiveRowFilterWhereClause(
+            user,
+            type,
+            '',
+            rlsBinder ?? undefined,
+            undefined,
+            {
+                ...(skipRoleClause ? { SkipRoleClause: true } : {}),
+                HasNativePolicy: this.entityHasNativeRLSPolicy(entityInfo, type === EntityPermissionType.Read ? 'Read' : type === EntityPermissionType.Update ? 'Update' : type === EntityPermissionType.Create ? 'Create' : 'Delete'),
+            }
+        );
+        if (!rawRlsWhereClause || rawRlsWhereClause.length === 0) {
             return true;
         }
+        const rlsWhereClause = this.RewriteRLSClauseForTargetRelation(
+            rawRlsWhereClause,
+            entityInfo,
+            entityInfo.BaseView,
+            entityInfo.SchemaName,
+            user,
+            rlsBinder,
+        );
 
-        const pkWhere = entity.PrimaryKeys.map(pk => {
-            const fieldInfo = entityInfo.FieldByName(pk.Name);
-            const quotes = fieldInfo?.NeedsQuotes ? "'" : '';
-            // Escape embedded single quotes, mirroring the Load()-by-PK path above. The PK
-            // value can be CLIENT-SUPPLIED here (the update resolver loads OldValues from the
-            // client for entities without record tracking), and this method's only job is an
-            // authorization decision — an unescaped quote lets a crafted PK make the COUNT(*)
-            // pass RLS on rows the caller cannot see.
-            const safeVal = quotes ? String(pk.Value).replace(/'/g, "''") : pk.Value;
-            return `${this.QuoteIdentifier(pk.Name)}=${quotes}${safeVal}${quotes}`;
-        }).join(' AND ');
+        const rlsParameters = rlsBinder?.Parameters ?? [];
+        const pkClause = this.buildParameterizedKeyPairsWhereClause(
+            entityInfo,
+            entity.PrimaryKeys.map(pk => ({ FieldName: pk.Name, Value: pk.Value })),
+            rlsParameters.length,
+            false,
+        );
 
-        const sql = `SELECT COUNT(*) AS cnt FROM ${this.QuoteSchemaAndView(entityInfo.SchemaName, entityInfo.BaseView)} WHERE ${pkWhere} AND (${rlsWhereClause})`;
-        const queryParams = rlsBinder?.Parameters?.length ? rlsBinder.Parameters : undefined;
+        const sql = `SELECT COUNT(*) AS cnt FROM ${this.QuoteSchemaAndView(entityInfo.SchemaName, entityInfo.BaseView)} WHERE ${pkClause.whereClause} AND (${rlsWhereClause})`;
+        const combinedParams = [...rlsParameters, ...pkClause.parameters];
+        const queryParams = combinedParams.length > 0 ? combinedParams : undefined;
         const result = await this.ExecuteSQL<Record<string, unknown>>(sql, queryParams, undefined, user);
         return result && result.length > 0 && Number(result[0]['cnt']) > 0;
     }
@@ -8612,15 +12733,30 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
     ): Promise<boolean> {
         const entityInfo = entity.EntityInfo;
         const rlsBinder = this.CreateRowFilterParameterBinder();
-        const rlsWhereClause = entityInfo.GetEffectiveRowFilterWhereClause(user, EntityPermissionType.Create, '', rlsBinder ?? undefined);
-        if (!rlsWhereClause || rlsWhereClause.length === 0) {
+        const rawRlsWhereClause = entityInfo.GetEffectiveRowFilterWhereClause(
+            user,
+            EntityPermissionType.Create,
+            '',
+            rlsBinder ?? undefined,
+            undefined,
+            { HasNativePolicy: this.entityHasNativeRLSPolicy(entityInfo, 'Create') }
+        );
+        if (!rawRlsWhereClause || rawRlsWhereClause.length === 0) {
             return true;
         }
+        const rlsWhereClause = this.RewriteRLSClauseForTargetRelation(
+            rawRlsWhereClause,
+            entityInfo,
+            'newrow',
+            undefined,
+            user,
+            rlsBinder,
+        );
 
         const syntheticRow = this.BuildRLSSyntheticRowProjectionsParameterized(
             entity,
             entityInfo,
-            false,
+            true,
             rlsBinder?.Parameters?.length ?? 0
         );
         const allParams: RowFilterBoundParameter[] = [
@@ -8652,26 +12788,48 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
     ): Promise<boolean> {
         const entityInfo = entity.EntityInfo;
         const rlsBinder = this.CreateRowFilterParameterBinder();
-        const rlsWhereClause = entityInfo.GetEffectiveRowFilterWhereClause(user, EntityPermissionType.Update, '', rlsBinder ?? undefined);
-        if (!rlsWhereClause || rlsWhereClause.length === 0) {
+        const skipRoleClause = this.shouldSkipAppLayerRoleRLSForVerifiedNativeOp(
+            entityInfo,
+            user,
+            'Update',
+            false
+        );
+        const rawRlsWhereClause = entityInfo.GetEffectiveRowFilterWhereClause(
+            user,
+            EntityPermissionType.Update,
+            '',
+            rlsBinder ?? undefined,
+            undefined,
+            {
+                ...(skipRoleClause ? { SkipRoleClause: true } : {}),
+                HasNativePolicy: this.entityHasNativeRLSPolicy(entityInfo, 'Update'),
+            }
+        );
+        if (!rawRlsWhereClause || rawRlsWhereClause.length === 0) {
             return true;
         }
 
-        const referencedColumns = this.TryExtractSimpleFilterColumns(rlsWhereClause);
+        const referencedColumns = this.TryExtractSimpleFilterColumns(rawRlsWhereClause);
         if (referencedColumns) {
-            const dirtyNames = new Set(
-                entity.Fields.filter(f => f.Dirty).map(f => f.Name.trim().toLowerCase())
-            );
+            const dirtyNames = this.collectDirtyFieldNamesWithISAParents(entity);
             const touchesFilterColumn = referencedColumns.some(c => dirtyNames.has(c));
             if (!touchesFilterColumn) {
                 return true; // pre-image check already passed and no filter-referenced column changed
             }
         }
+        const rlsWhereClause = this.RewriteRLSClauseForTargetRelation(
+            rawRlsWhereClause,
+            entityInfo,
+            'newrow',
+            undefined,
+            user,
+            rlsBinder,
+        );
 
         const syntheticRow = this.BuildRLSSyntheticRowProjectionsParameterized(
             entity,
             entityInfo,
-            false,
+            true,
             rlsBinder?.Parameters?.length ?? 0
         );
         const allParams: RowFilterBoundParameter[] = [
@@ -8705,7 +12863,11 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         const parentFieldNames = entity.EntityInfo?.ParentEntityFieldNames;
         const nonIsaVirtualNames = new Set(
             (entity.EntityInfo?.Fields ?? [])
-                .filter(f => f.IsVirtual && !parentFieldNames?.has(f.Name))
+                .filter(f =>
+                    f.IsVirtual &&
+                    !this.isFieldComputedIncludingISAParents(entity.EntityInfo, f) &&
+                    !parentFieldNames?.has(f.Name)
+                )
                 .map(f => f.Name.trim().toLowerCase())
         );
         if (nonIsaVirtualNames.size > 0) {
@@ -8722,17 +12884,18 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         if (dirtyOnlyOptimization) {
             const referencedColumns = this.TryExtractSimpleFilterColumns(trimmed);
             if (referencedColumns) {
-                const dirtyNames = new Set(
-                    entity.Fields.filter(f => f.Dirty).map(f => f.Name.trim().toLowerCase())
-                );
+                const dirtyNames = this.collectDirtyFieldNamesWithISAParents(entity);
                 const touchesFilterColumn = referencedColumns.some(c => dirtyNames.has(c));
                 if (!touchesFilterColumn) {
                     return true;
                 }
             }
         }
+        const effectiveWhere = entity.EntityInfo
+            ? this.RewriteRLSClauseForTargetRelation(trimmed, entity.EntityInfo, 'newrow', undefined, user, null)
+            : trimmed;
         const syntheticRow = this.BuildRLSSyntheticRowProjectionsParameterized(entity, entity.EntityInfo, true);
-        const sql = `SELECT CASE WHEN (${trimmed}) THEN 1 ELSE 0 END AS pass FROM (SELECT ${syntheticRow.projections}) AS newrow`;
+        const sql = `SELECT CASE WHEN (${effectiveWhere}) THEN 1 ELSE 0 END AS pass FROM (SELECT ${syntheticRow.projections}) AS newrow`;
         try {
             const result = await this.ExecuteSQL<Record<string, number | string | boolean | null>>(
                 sql,
@@ -8745,6 +12908,73 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
             LogError(`EvaluateSyntheticRowWhereClause failed for entity '${entity.EntityInfo?.Name}': ${err instanceof Error ? err.message : String(err)}`);
             return false;
         }
+    }
+
+    /**
+     * Collects all lower-cased dirty field names on `entity` and every ancestor in its IS-A
+     * parent chain (`entity.ISAParent`) so parent-side mutations never bypass post-image RLS checks.
+     */
+    private collectDirtyFieldNamesWithISAParents(entity: BaseEntity): Set<string> {
+        const dirtyNames = new Set<string>();
+        const visited = new Set<BaseEntity>();
+        for (let cur: BaseEntity | null = entity; cur && !visited.has(cur); cur = cur.ISAParent) {
+            visited.add(cur);
+            for (const f of cur.Fields ?? []) {
+                if (f.Dirty) {
+                    dirtyNames.add(f.Name.trim().toLowerCase());
+                }
+            }
+        }
+        return dirtyNames;
+    }
+
+    /**
+     * Rewrites table-qualified outer entity or IS-A parent column references inside an RLS
+     * WHERE clause (e.g. `[Artifact].[DelegateRecordUUID]`, `[Conversation].[LinkedRecordUUID]`)
+     * so they bind cleanly against `targetRelationName` (such as `entityInfo.BaseView`).
+     */
+    public override RewriteRowFilterForTargetRelation(
+        rlsClause: string,
+        entityInfo: EntityInfo,
+        targetRelationName: string,
+        targetSchemaName?: string,
+        user?: UserInfo
+    ): string {
+        return this.RewriteRLSClauseForTargetRelation(
+            rlsClause,
+            entityInfo,
+            targetRelationName,
+            targetSchemaName,
+            user,
+            null
+        );
+    }
+
+    /**
+     * Rewrites table-qualified outer entity or IS-A parent column references inside an RLS
+     * WHERE clause (e.g. `[Conversation].[LinkedRecordUUID]`) to target the executing SQL
+     * statement's outer `FROM` relation (`BaseView`, `AlternateBaseView`, `BaseTable`, or
+     * synthetic `newrow`) while keeping columns qualified to preserve anti-shadowing.
+     */
+    protected RewriteRLSClauseForTargetRelation(
+        rlsClause: string,
+        entityInfo: EntityInfo,
+        targetRelationName: string,
+        targetSchemaName?: string,
+        _user?: UserInfo,
+        _rlsBinder?: RowFilterParameterBinder | null
+    ): string {
+        return RewriteRLSClauseForTargetRelation(
+            rlsClause,
+            entityInfo,
+            targetRelationName,
+            this.PlatformKey,
+            {
+                TargetSchemaName: targetSchemaName,
+                QuoteIdent: (name: string) => this.QuoteIdentifier(name),
+                EntityByID: typeof this.EntityByID === 'function' ? (id: string) => this.EntityByID(id) : undefined,
+            }
+        );
     }
 
     /**
@@ -8775,6 +13005,211 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         return columns.length > 0 ? columns : null;
     }
 
+    private static readonly _computedRecordUuidLength = 36; // Canonical hyphenated UUID character length for persisted computed RecordUUID projections
+    private static readonly _computedRecordIdPrefixLength = 3; // Character length of 'id|' prefix on composite single-PK RecordID values
+    private static readonly _computedRecordPrefixedLength = GenericDatabaseProvider._computedRecordIdPrefixLength + GenericDatabaseProvider._computedRecordUuidLength; // Combined length (39) of 'id|<36-char-uuid>' composite strings
+
+    private resolveISAParentEntity(entityInfo: EntityInfo): EntityInfo | null {
+        if (entityInfo.ParentEntityInfo) {
+            return entityInfo.ParentEntityInfo;
+        }
+        if (entityInfo.ParentID && typeof this.EntityByID === 'function') {
+            return this.EntityByID(entityInfo.ParentID) ?? null;
+        }
+        return null;
+    }
+
+    private findFieldOnEntityOrISAParents(entityInfo: EntityInfo, fieldName: string): EntityFieldInfo | undefined {
+        const lower = fieldName.trim().toLowerCase();
+        const visited = new Set<EntityInfo>();
+        for (let cur: EntityInfo | null = entityInfo; cur && !visited.has(cur); cur = this.resolveISAParentEntity(cur)) {
+            visited.add(cur);
+            const found = typeof cur.FieldByName === 'function'
+                ? cur.FieldByName(fieldName)
+                : (cur.Fields ?? []).find(f => f.Name.trim().toLowerCase() === lower);
+            if (found) {
+                return found;
+            }
+        }
+        return undefined;
+    }
+
+    private isFieldComputedIncludingISAParents(entityInfo: EntityInfo, field: EntityFieldInfo): boolean {
+        if (field.IsComputed) {
+            return true;
+        }
+        const lower = field.Name.trim().toLowerCase();
+        const visited = new Set<EntityInfo>([entityInfo]);
+        for (let parent = this.resolveISAParentEntity(entityInfo); parent && !visited.has(parent); parent = this.resolveISAParentEntity(parent)) {
+            visited.add(parent);
+            const parentField = typeof parent.FieldByName === 'function'
+                ? parent.FieldByName(field.Name)
+                : (parent.Fields ?? []).find(f => f.Name.trim().toLowerCase() === lower);
+            if (parentField?.IsComputed) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Collects the ordered list of fields to project into the synthetic `newrow` subquery for
+     * write-side RLS evaluation. Includes physical columns, persisted computed columns (both on
+     * `entityInfo` itself and inherited from any ancestor in its IS-A parent chain — note that
+     * `EntityInfo.ParentEntityFieldNames` intentionally omits virtual/computed parent columns
+     * because they are read-only), and IS-A parent columns when `includeISAParentFields` is true.
+     */
+    private collectSyntheticRowFields(
+        entityInfo: EntityInfo,
+        includeISAParentFields: boolean
+    ): EntityFieldInfo[] {
+        const parentFieldNames = includeISAParentFields ? entityInfo.ParentEntityFieldNames : undefined;
+        const projected: EntityFieldInfo[] = [];
+        const seenLower = new Set<string>();
+
+        for (const field of entityInfo.Fields ?? []) {
+            const isComputed = includeISAParentFields
+                ? this.isFieldComputedIncludingISAParents(entityInfo, field)
+                : Boolean(field.IsComputed);
+            if (field.IsVirtual && !isComputed && !parentFieldNames?.has(field.Name)) {
+                continue;
+            }
+            const lower = field.Name.trim().toLowerCase();
+            if (seenLower.has(lower)) {
+                continue;
+            }
+            seenLower.add(lower);
+            projected.push(field);
+        }
+
+        if (includeISAParentFields) {
+            const visited = new Set<EntityInfo>([entityInfo]);
+            for (let parent = this.resolveISAParentEntity(entityInfo); parent && !visited.has(parent); parent = this.resolveISAParentEntity(parent)) {
+                visited.add(parent);
+                for (const parentField of parent.Fields ?? []) {
+                    if (!parentField.IsComputed) {
+                        continue;
+                    }
+                    const lower = parentField.Name.trim().toLowerCase();
+                    if (seenLower.has(lower)) {
+                        continue;
+                    }
+                    seenLower.add(lower);
+                    projected.push(parentField);
+                }
+            }
+        }
+
+        return projected;
+    }
+
+    private readEntityOrISAParentValue(entity: BaseEntity, fieldName: string): unknown {
+        const direct = this.readRawEntityFieldValue(entity, fieldName);
+        if (direct !== undefined) {
+            return direct;
+        }
+        const visited = new Set<BaseEntity>([entity]);
+        for (let cur = entity.ISAParent; cur && !visited.has(cur); cur = cur.ISAParent) {
+            visited.add(cur);
+            const val = this.readRawEntityFieldValue(cur, fieldName);
+            if (val !== undefined) {
+                return val;
+            }
+        }
+        return undefined;
+    }
+
+    /**
+     * Reads a field's raw `EntityField.Value` for framework-internal write-side RLS evaluation.
+     *
+     * Deliberately bypasses `BaseEntity.Get()`: `Get()` runs the field-level-security read gate
+     * (`assertFieldReadable`) and throws `FieldSecurityError` for a column the current user may
+     * not read. The synthetic `newrow` projects EVERY physical column, so an entity combining
+     * write-side RLS with an FLS read-denied column (e.g. `MJ: Meetings.PasscodeHash`) would
+     * otherwise fail every save by a restricted user. `BaseEntity` documents that save/RLS
+     * machinery reads `EntityField.Value` directly; hydration leaves denied values empty for a
+     * restricted user, so no denied value can leak through this read. The value never leaves
+     * the server — it is bound as a parameter of the RLS check query.
+     *
+     * Mirrors `Get()` otherwise: IS-A parent-owned fields route to the authoritative parent
+     * instance, and string/number dates convert to `Date` (without mutating the field). Returns
+     * `undefined` when the field does not exist on this instance so the caller's IS-A parent
+     * walk still runs. Falls back to `Get()` only for lightweight stubs without `GetFieldByName`.
+     */
+    private readRawEntityFieldValue(entity: BaseEntity, fieldName: string): unknown {
+        if (typeof entity.GetFieldByName !== 'function') {
+            return entity.Get(fieldName);
+        }
+        const parent = entity.ISAParent;
+        if (parent && parent !== entity && entity.EntityInfo?.ParentEntityFieldNames?.has(fieldName)) {
+            return this.readRawEntityFieldValue(parent, fieldName);
+        }
+        const field = entity.GetFieldByName(fieldName);
+        if (!field) {
+            return undefined;
+        }
+        const value: unknown = field.Value;
+        if (field.EntityFieldInfo?.TSType === EntityFieldTSType.Date && (typeof value === 'string' || typeof value === 'number')) {
+            return new Date(value);
+        }
+        return value;
+    }
+
+    private static parsePersistedComputedRecordUuid(rawValue: unknown): string | null {
+        if (rawValue === null || rawValue === undefined) {
+            return null;
+        }
+        // Mirror SQL Server / PostgreSQL LTRIM(RTRIM(...)) space trimming exactly before matching 36-char UUID or 'id|<uuid>'.
+        // Linear O(n) scan avoids trailing regex backtracking (CodeQL js/polynomial-redos).
+        const rawStr = String(rawValue);
+        let start = 0;
+        let end = rawStr.length;
+        while (start < end && rawStr.charCodeAt(start) === 0x20) {
+            start++;
+        }
+        while (end > start && rawStr.charCodeAt(end - 1) === 0x20) {
+            end--;
+        }
+        const trimmed = start === 0 && end === rawStr.length ? rawStr : rawStr.slice(start, end);
+        if (
+            trimmed.length === GenericDatabaseProvider._computedRecordPrefixedLength &&
+            trimmed.slice(0, GenericDatabaseProvider._computedRecordIdPrefixLength).toLowerCase() === 'id|'
+        ) {
+            const candidate = trimmed.slice(GenericDatabaseProvider._computedRecordIdPrefixLength);
+            return IsValidUUID(candidate) ? NormalizeUUID(candidate) : null;
+        }
+        if (trimmed.length === GenericDatabaseProvider._computedRecordUuidLength) {
+            return IsValidUUID(trimmed) ? NormalizeUUID(trimmed) : null;
+        }
+        return null;
+    }
+
+    /**
+     * Resolves the synthetic `newrow` projection value for pre-write RLS checks, deriving
+     * persisted computed `*RecordUUID` columns (`LinkedRecordUUID`, `DelegateRecordUUID`,
+     * `ScopeRecordUUID`, `RecordUUID` — including IS-A inherited computed parent columns) from
+     * their companion `*RecordID` field so newly created or modified rows evaluate with exact DB parity.
+     */
+    private resolveSyntheticRowFieldValue(
+        entity: BaseEntity,
+        entityInfo: EntityInfo,
+        field: EntityFieldInfo
+    ): unknown {
+        if (
+            this.isFieldComputedIncludingISAParents(entityInfo, field) &&
+            /RecordUUID$/i.test(field.Name)
+        ) {
+            const sourceFieldName = field.Name.replace(/RecordUUID$/i, 'RecordID');
+            const sourceField = this.findFieldOnEntityOrISAParents(entityInfo, sourceFieldName);
+            if (sourceField) {
+                return GenericDatabaseProvider.parsePersistedComputedRecordUuid(
+                    this.readEntityOrISAParentValue(entity, sourceField.Name)
+                );
+            }
+        }
+        return this.readEntityOrISAParentValue(entity, field.Name);
+    }
+
     /**
      * Builds field projections and query parameters for an RLS synthetic-row subquery.
      * Null fields are projected as typed `CAST(NULL AS <sqltype>)`.
@@ -8789,11 +13224,10 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         const dialect = this.getDialect();
         const parts: string[] = [];
         const parameters: RowFilterBoundParameter[] = [];
-        const parentFieldNames = includeISAParentFields ? entityInfo.ParentEntityFieldNames : undefined;
+        const fieldsToProject = this.collectSyntheticRowFields(entityInfo, includeISAParentFields);
 
-        for (const field of entityInfo.Fields) {
-            if (field.IsVirtual && !parentFieldNames?.has(field.Name)) continue;
-            const val = entity.Get(field.Name);
+        for (const field of fieldsToProject) {
+            const val = this.resolveSyntheticRowFieldValue(entity, entityInfo, field);
 
             if (val == null) {
                 parts.push(`${this.renderRLSProjectionValue(field, val)} AS ${this.QuoteIdentifier(field.Name)}`);
@@ -8823,19 +13257,28 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                     boundValue = num;
                 }
 
-                parameters.push(new NamedQueryParameter(paramName, boundValue));
                 const baseType = field.Type;
+                let projectionType: string | undefined;
                 if (baseType && baseType.trim().length > 0) {
                     const isBinary = /^(var)?binary$/i.test(baseType.trim());
                     const charLength = field.Length === -1 || isBinary ? field.Length : field.MaxLength;
                     const mapped = dialect?.MapDataTypeToString(baseType, charLength, field.Precision, field.Scale);
-                    const mappedType = mapped ?? field.SQLFullType ?? baseType;
-                    parts.push(`CAST(${placeholder} AS ${mappedType}) AS ${this.QuoteIdentifier(field.Name)}`);
+                    projectionType = mapped ?? field.SQLFullType ?? baseType;
                 } else if (field.SQLFullType && field.SQLFullType.trim().length > 0) {
-                    parts.push(`CAST(${placeholder} AS ${field.SQLFullType}) AS ${this.QuoteIdentifier(field.Name)}`);
-                } else {
-                    parts.push(`${placeholder} AS ${this.QuoteIdentifier(field.Name)}`);
+                    projectionType = field.SQLFullType;
                 }
+
+                // The CAST types the projected column, but SQL Server also keys the plan on the
+                // input declaration. Inferring nvarchar(n) from each message length recompiles the
+                // same permission check. Only pin unbounded Unicode text, never truncate to a width.
+                if (typeof boundValue === 'string' && projectionType?.toUpperCase() === 'NVARCHAR(MAX)' &&
+                    this.CanBindTypedParameterSQLType(projectionType)) {
+                    parameters.push(new TypedQueryParameter(paramName, projectionType, boundValue));
+                } else {
+                    parameters.push(new NamedQueryParameter(paramName, boundValue));
+                }
+                const expression = projectionType ? `CAST(${placeholder} AS ${projectionType})` : placeholder;
+                parts.push(`${expression} AS ${this.QuoteIdentifier(field.Name)}`);
             }
         }
 
@@ -8859,10 +13302,9 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         includeISAParentFields: boolean = false
     ): string {
         const parts: string[] = [];
-        const parentFieldNames = includeISAParentFields ? entityInfo.ParentEntityFieldNames : undefined;
-        for (const field of entityInfo.Fields) {
-            if (field.IsVirtual && !parentFieldNames?.has(field.Name)) continue;
-            const val = entity.Get(field.Name);
+        const fieldsToProject = this.collectSyntheticRowFields(entityInfo, includeISAParentFields);
+        for (const field of fieldsToProject) {
+            const val = this.resolveSyntheticRowFieldValue(entity, entityInfo, field);
             parts.push(`${this.renderRLSProjectionValue(field, val)} AS ${this.QuoteIdentifier(field.Name)}`);
         }
         return parts.join(', ');
@@ -8991,11 +13433,26 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
             return { Filter: '', RowFilter: '', Refusal: `Invalid ItemFilter for dataset item '${code}': contains one or more forbidden keywords` };
         }
         const filter = whereClause && clientFilter ? `${whereClause} AND (${clientFilter})` : (whereClause || clientFilter);
+        const entityName = String(item['Entity']);
+        // Decision A50 / Finding 801: unconditionally refuse server-only blind review store on Datasets
+        // for every non-system caller (including Owner), regardless of CanRead grants.
+        if (
+            GenericDatabaseProvider.IsSystemOnlyDatasetEntity(entityName) &&
+            (!contextUser || !WellKnownUserSource.Instance.IsSystemUser(contextUser))
+        ) {
+            const isD41 = entityName.trim().toLowerCase() === 'mj: ai agent proposal blind reviews';
+            return {
+                Filter: '',
+                RowFilter: '',
+                Refusal: isD41
+                    ? `Access denied: ${entityName} is a server-only D41 blind-sample holdout store and cannot be read via Datasets by non-system callers (Decision A50).`
+                    : `Access denied: ${entityName} is an internal server-only entity and cannot be read via Datasets by non-system callers.`,
+            };
+        }
         if (!contextUser || datasetName === GenericDatabaseProvider._mjMetadataDatasetName) {
             return { Filter: filter, RowFilter: '', Refusal: null };
         }
 
-        const entityName = String(item['Entity']);
         const entity = this.EntityByName(entityName);
         if (!entity) {
             return { Filter: filter, RowFilter: '', Refusal: `Entity '${entityName}' of dataset item '${code}' not found in metadata` };
@@ -9100,12 +13557,27 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
      * item runs no SQL and fails the dataset. An item whose ItemFilter is exactly `1=0` runs no SQL
      * either: it returns an empty, successful result.
      */
+    protected override supportsNativeDatasetItemDelta(): boolean {
+        return true;
+    }
+
+    public override async GetDatasetItemsByCode(
+        datasetName: string,
+        itemCodes: string[],
+        itemFilters?: DatasetItemFilterType[],
+        contextUser?: UserInfo,
+        providerToUse?: IMetadataProvider,
+    ): Promise<DatasetResultType> {
+        return this.GetDatasetByName(datasetName, itemFilters, contextUser, providerToUse, false, itemCodes);
+    }
+
     public async GetDatasetByName(
         datasetName: string,
         itemFilters?: DatasetItemFilterType[],
         contextUser?: UserInfo,
         providerToUse?: IMetadataProvider,
         forceRefresh?: boolean,
+        itemCodes?: string[],
     ): Promise<DatasetResultType> {
         const provider = (providerToUse ?? this) as GenericDatabaseProvider;
         const schema = provider.MJCoreSchemaName;
@@ -9122,7 +13594,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
             `WHERE d.${provider.QuoteIdentifier('Name')} = ${provider.BuildParameterPlaceholder(0)}`;
 
         const readOptions: ExecuteSQLOptions = { ignoreAmbientTransaction: this.datasetReadsOnPool(datasetName) };
-        const items = await provider.ExecuteSQL<Record<string, unknown>>(sSQL, [datasetName], readOptions, contextUser);
+        let items = await provider.ExecuteSQL<Record<string, unknown>>(sSQL, [datasetName], readOptions, contextUser);
 
         if (!items || items.length === 0) {
             return {
@@ -9133,6 +13605,25 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                 LatestUpdateDate: new Date(0),
                 Results: [],
             };
+        }
+
+        // Check before narrowing to a delta. A status entry has no item code,
+        // so even a single requested item can have an ambiguous status.
+        const repeated = GenericDatabaseProvider.RepeatedDatasetEntities(items, item => String(item['EntityID']));
+        if (itemCodes && itemCodes.length > 0) {
+            const wantedCodes = new Set(itemCodes.map((c) => c.trim().toLowerCase()).filter((c) => c.length > 0));
+            const datasetIDForEmpty = String(items[0]['DatasetID'] ?? '');
+            items = items.filter((item) => wantedCodes.has(String(item['Code'] ?? '').trim().toLowerCase()));
+            if (items.length === 0) {
+                return {
+                    DatasetID: datasetIDForEmpty,
+                    DatasetName: datasetName,
+                    Success: true,
+                    Status: 'Success',
+                    LatestUpdateDate: new Date(0),
+                    Results: [],
+                };
+            }
         }
 
         // Phase 1: Check LocalCacheManager for each item, build SQL only for cache misses
@@ -9229,18 +13720,14 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
             }
             // The row filter keys the slot, so one user's filtered rows are never served to another.
             const rowFilterKey = scope.RowFilter || undefined;
-            const fingerprint = cacheAvailable
+            const fingerprint = cacheAvailable && !repeated.Has(entityID)
                 ? cache.GenerateRunViewFingerprint(
                     { EntityName: entityName, ExtraFilter: scope.Filter } as RunViewParams,
                     this.InstanceConnectionString,
                     rowFilterKey,
-                    this.datasetCacheSegment(datasetName, code)
+                    this.datasetDefinitionSegment(datasetName, code, item)
                 )
                 : '';
-            const cached = cacheAvailable && fingerprint
-                ? await cache.GetRunViewResult(fingerprint)
-                : null;
-
             preparedItems.push({
                 item,
                 entitySchemaName,
@@ -9252,8 +13739,20 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                 scope,
                 rowFilterKey,
                 fingerprint,
-                cached,
+                cached: null,
             });
+        }
+
+        // Resolve every scope first. One storage read can then pipeline the
+        // eligible slots, returning misses independently in definition order.
+        if (cacheAvailable) {
+            const eligible = preparedItems.filter(p => !!p.fingerprint);
+            if (eligible.length === 1) {
+                eligible[0].cached = await cache.GetRunViewResult(eligible[0].fingerprint);
+            } else if (eligible.length > 1) {
+                const hits = await cache.GetRunViewResults(eligible.map(p => p.fingerprint));
+                for (const item of eligible) item.cached = hits.get(item.fingerprint) ?? null;
+            }
         }
 
         // Reconcile cached dataset slots against live SQL status (GetDatasetStatusByName)
@@ -9321,17 +13820,12 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                         ?? statusByEntityName.get(entityName.trim().toLowerCase());
                     if (statusEntry) {
                         const rowCountMatches = cached.results.length === statusEntry.RowCount;
-                        const cachedMaxDate = this.parseClientTimestamp(cached.maxUpdatedAt);
-                        const effectiveCachedTime = Math.max(
-                            latestUpdateDate ? new Date(latestUpdateDate).getTime() : 0,
-                            cachedMaxDate ? cachedMaxDate.getTime() : 0
-                        );
+                        // Use the same item maximum we return on the wire. The slot's
+                        // maxUpdatedAt can be a fallback clock or refer to a different
+                        // field. A newer SQL stamp is significant even within one second.
                         const statusTime = statusEntry.UpdateDate ? new Date(statusEntry.UpdateDate).getTime() : 0;
-                        const timestampMatches =
-                            isNaN(statusTime) ||
-                            statusTime <= 0 ||
-                            effectiveCachedTime <= 0 ||
-                            Math.abs(statusTime - effectiveCachedTime) < 1000;
+                        const timestampMatches = !Number.isFinite(statusTime) || statusTime <= 0 ||
+                            statusTime === latestUpdateDate.getTime();
 
                         if (!rowCountMatches || !timestampMatches) {
                             LogStatusEx({
@@ -9465,24 +13959,14 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                     ? this.extractMaxUpdatedAtFromRows(itemData, dateFieldToCheck)
                     : new Date(0).toISOString();
                 const syntheticParams = { EntityName: entityName } as RunViewParams;
-                // ProviderInternalScaffolding — for the MJ_Metadata dataset ONLY. Those rows are
-                // consumed by this provider's own assembly steps, which mutate them in place by
-                // design: PostProcessEntityMetadata sorts the entity array and attaches child
-                // collections onto each entity/field row, and GetAllMetadata's Applications
-                // assembly writes ApplicationEntities/ApplicationSettings onto Application rows.
-                // Freezing them makes metadata bootstrap throw and the process starts blind.
-                //
-                // Every OTHER dataset is served to arbitrary consumers (BaseEngine.Load hands
-                // item.Results — these very arrays — to every engine subclass), so those slots
-                // must stay under the defensive deep-freeze like any RunView result.
-                const isMetadataScaffolding = datasetName === ProviderBase._mjMetadataDatasetName;
-                const rowsForCache = isMetadataScaffolding
-                    ? itemData
-                    : provider.PrepareRowsForCacheStorage(itemData, provider.EntityByName(entityName));
+                // Every dataset's slots — MJ_Metadata's included — hold rows that later readers are
+                // served (BaseEngine.Load hands item.Results to every engine subclass; the GraphQL
+                // dataset resolver hands MJ_Metadata to every client), so they are frozen like any
+                // RunView result. The metadata assembly copies the rows it writes to.
                 await cache.SetRunViewResult(
-                    uncachedFingerprints[i], syntheticParams, rowsForCache, maxUpdatedAt,
-                    undefined, undefined, this, undefined,
-                    isMetadataScaffolding ? { ProviderInternalScaffolding: true } : undefined
+                    uncachedFingerprints[i], syntheticParams,
+                    provider.PrepareRowsForCacheStorage(itemData, provider.EntityByName(entityName)), maxUpdatedAt,
+                    undefined, undefined, this
                 );
             }
 
@@ -9559,8 +14043,11 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         const provider = (providerToUse ?? this) as GenericDatabaseProvider;
         const schema = provider.MJCoreSchemaName;
 
-        // Fetch dataset items metadata (lightweight — just the dataset definition, not entity data)
-        const sSQL = `SELECT di.*, ` +
+        // Only status needs this projection. Keep the item and dataset timestamps as
+        // separate change floors, and read both the definition and aggregates live.
+        const statusFields = ['DatasetID', 'EntityID', 'Entity', 'Code', 'WhereClause', 'DateFieldToCheck']
+            .map(field => 'di.' + provider.QuoteIdentifier(field)).join(', ');
+        const sSQL = `SELECT ${statusFields}, ` +
             `e.${provider.QuoteIdentifier('BaseView')} AS ${provider.QuoteIdentifier('EntityBaseView')}, ` +
             `e.${provider.QuoteIdentifier('SchemaName')} AS ${provider.QuoteIdentifier('EntitySchemaName')}, ` +
             `d.${provider.QuoteIdentifier('__mj_UpdatedAt')} AS ${provider.QuoteIdentifier('DatasetUpdatedAt')}, ` +
@@ -9615,70 +14102,89 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
             };
         }
 
-        const itemMeta: Array<{ entityID: string; entityName: string }> = [];
-        const queries = items.map((item, index) => {
-            const entitySchemaName = String(item['EntitySchemaName'] ?? schema);
-            const entityBaseView = String(item['EntityBaseView']);
-            const dateFieldToCheck = String(item['DateFieldToCheck'] ?? '__mj_UpdatedAt');
+        // Each aggregate is a separate result set. The aliases travel both in
+        // the batch text and again in every result header. Keep them private:
+        // callers still receive UpdateDate and RowCount below.
+        const dateAlias = 'd';
+        const countAlias = 'n';
+        const queries: string[] = [];
+        const itemMeta = items.map((item, index) => {
+            const field = String(item['DateFieldToCheck'] ?? '__mj_UpdatedAt');
+            const definition = GenericDatabaseProvider.datasetDefinitionTime(item);
+            if (!Number.isFinite(definition)) throw new RangeError('Invalid dataset definition timestamp');
+            const native = item['DatasetItemUpdatedAt'] instanceof Date || item['DatasetUpdatedAt'] instanceof Date;
+            const common = { definition, native };
+            // Scope checks have already succeeded for every item. Mirror the
+            // data path only for its exact empty filter, never for a substring.
+            const filter = itemFilters?.find(f => f?.ItemCode === item['Code'])?.Filter;
+            if (GenericDatabaseProvider.isNoRowItemFilter(filter)) {
+                return { ...common, query: -1 };
+            }
 
-            itemMeta.push({ entityID: String(item['EntityID']), entityName: String(item['Entity']) });
-
-            // The floor for the reported timestamp: an edit to the dataset DEFINITION itself
-            // (item added, filter changed) must read as a change even when no entity row moved.
-            const itemUpdatedAt = new Date(String(item['DatasetItemUpdatedAt']));
-            const datasetUpdatedAt = new Date(String(item['DatasetUpdatedAt']));
-            const datasetMaxUpdatedAt = new Date(Math.max(itemUpdatedAt.getTime(), datasetUpdatedAt.getTime())).toISOString();
-
-            const whereSQL = this.datasetItemWhereClause(scopes[index]);
-            const filterSQL = whereSQL ? ' WHERE ' + whereSQL : '';
-
-            return `SELECT ` +
-                `CASE ` +
-                `WHEN MAX(${provider.QuoteIdentifier(dateFieldToCheck)}) > '${datasetMaxUpdatedAt}' THEN MAX(${provider.QuoteIdentifier(dateFieldToCheck)}) ` +
-                `ELSE '${datasetMaxUpdatedAt}' ` +
-                `END AS ${provider.QuoteIdentifier('UpdateDate')}, ` +
-                `COUNT(*) AS ${provider.QuoteIdentifier('TheRowCount')} ` +
-                `FROM ${provider.QuoteSchemaAndView(entitySchemaName, entityBaseView)}${filterSQL}`;
+            // Compare the definition in the same precision as the data path.
+            // SQL CASE could round it to a custom column's coarser date type.
+            const expression = `MAX(${provider.QuoteIdentifier(field)})`;
+            const where = this.datasetItemWhereClause(scopes[index]);
+            const view = provider.QuoteSchemaAndView(String(item['EntitySchemaName'] ?? schema), String(item['EntityBaseView']));
+            const query = queries.length;
+            queries.push(`SELECT ${expression} AS ${provider.QuoteIdentifier(dateAlias)}, ` +
+                `COUNT(*) AS ${provider.QuoteIdentifier(countAlias)} FROM ${view}${where ? ' WHERE ' + where : ''}`);
+            return { ...common, query };
         });
 
         let batchResults: Record<string, unknown>[][] = [];
-        try {
-            batchResults = await provider.ExecuteSQLBatch(
-                queries, undefined, { ignoreAmbientTransaction: readOptions.ignoreAmbientTransaction }, contextUser,
-            );
-        } catch (err) {
-            LogError(`GetDatasetStatusByName: Batch execution failed: ${err instanceof Error ? err.message : String(err)}`);
+        if (queries.length > 0) {
+            try {
+                batchResults = await provider.ExecuteSQLBatch(
+                    queries, undefined, { ignoreAmbientTransaction: readOptions.ignoreAmbientTransaction }, contextUser,
+                );
+            } catch (err) {
+                LogError(`GetDatasetStatusByName: Batch execution failed: ${err instanceof Error ? err.message : String(err)}`);
+            }
         }
 
         for (let i = 0; i < itemMeta.length; i++) {
             const meta = itemMeta[i];
-            const statusRows = batchResults[i];
-            if (statusRows && statusRows.length > 0) {
-                const updateDate = new Date(String(statusRows[0]['UpdateDate']));
-                updateDates.push({
-                    EntityID: meta.entityID,
-                    EntityName: meta.entityName,
-                    RowCount: Number(statusRows[0]['TheRowCount']),
-                    UpdateDate: updateDate,
-                });
-                if (updateDate > overallLatestDate) {
-                    overallLatestDate = updateDate;
-                }
+            const skipped = meta.query < 0;
+            const result = batchResults[meta.query];
+            if (!skipped && result?.length !== 1) break;
+            const row = result?.[0];
+            const rawDate = skipped ? null : row?.[dateAlias];
+            const rawCount = skipped ? 0 : row?.[countAlias];
+            // PostgreSQL returns COUNT(*) as a decimal string. Missing values
+            // cannot establish freshness. A SQL NULL maximum is valid.
+            const count = typeof rawCount === 'number' ? rawCount :
+                typeof rawCount === 'bigint' || (typeof rawCount === 'string' && /^\d+$/.test(rawCount))
+                    ? Number(rawCount) : NaN;
+            if (!Number.isSafeInteger(count) || count < 0) break;
+            const value = rawDate === null ? meta.definition : GenericDatabaseProvider.datasetTimestamp(rawDate);
+            if (!Number.isFinite(value)) break;
+            const updateDate = new Date(Math.max(value, meta.definition));
+            if (datasetName === GenericDatabaseProvider._mjMetadataDatasetName &&
+                (rawDate instanceof Date || (rawDate == null && meta.native))) {
+                GenericDatabaseProvider.MarkNativeStatusDate(updateDate);
             }
+            updateDates.push({
+                EntityID: String(items[i]['EntityID']),
+                EntityName: String(items[i]['Entity']),
+                RowCount: count,
+                UpdateDate: updateDate,
+            });
+            if (updateDate > overallLatestDate) overallLatestDate = updateDate;
         }
 
         const elapsedMs = (performance.now() - overallStart).toFixed(1);
         LogStatusEx({
-            message: `📊 [Dataset Status] GetDatasetStatusByName("${datasetName}"): ${items.length} SQL status queries — ${elapsedMs}ms`,
+            message: `📊 [Dataset Status] GetDatasetStatusByName("${datasetName}"): ${queries.length} SQL status queries — ${elapsedMs}ms`,
             verboseOnly: true
         });
 
-        if (updateDates.length === 0) {
+        if (batchResults.length !== queries.length || updateDates.length !== items.length) {
             return {
                 DatasetID: String(items[0]['DatasetID']),
                 DatasetName: datasetName,
                 Success: false,
-                Status: 'No update dates found for DatasetName: ' + datasetName,
+                Status: 'Incomplete update dates for DatasetName: ' + datasetName,
                 LatestUpdateDate: new Date(0),
                 EntityUpdateDates: [],
             };
@@ -9792,6 +14298,38 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         return `${datasetName}/${itemCode}`;
     }
 
+    /** A definition edit changes the rows belonging in a slot. Applying today's
+     * definition timestamp to yesterday's projection would certify stale rows.
+     * Include both dates independently and keep column names out of key delimiters. */
+    protected datasetDefinitionSegment(datasetName: string, code: string, item: Record<string, unknown>): string {
+        const version = JSON.stringify([
+            GenericDatabaseProvider.datasetTimestamp(item['DatasetUpdatedAt']),
+            GenericDatabaseProvider.datasetTimestamp(item['DatasetItemUpdatedAt']),
+            item['Columns'] ?? null,
+            item['DateFieldToCheck'] ?? '__mj_UpdatedAt',
+        ]);
+        return this.datasetCacheSegment(datasetName, code) + '/' + encodeURIComponent(version);
+    }
+
+    /** The status SQL floor and the data path must agree even after a Redis round trip. */
+    private static datasetDefinitionTime(item: Record<string, unknown>): number {
+        return Math.max(
+            GenericDatabaseProvider.datasetTimestamp(item['DatasetItemUpdatedAt']),
+            GenericDatabaseProvider.datasetTimestamp(item['DatasetUpdatedAt'])
+        );
+    }
+
+    /** String(Date) discards milliseconds. Retain them for same-second writes and
+     * consistent headers across SQL, local hits and Redis ISO strings. Keep custom coercions. */
+    private static datasetTimestamp(value: unknown): number {
+        if (value instanceof Date && Object.getPrototypeOf(value) === Date.prototype &&
+            !Object.prototype.hasOwnProperty.call(value, Symbol.toPrimitive) &&
+            !Object.prototype.hasOwnProperty.call(value, 'toString')) {
+            return Date.prototype.getTime.call(value);
+        }
+        return Date.parse(String(value));
+    }
+
     /**
      * Computes the latest update date for a dataset item from its result rows and dataset metadata.
      * Used by both the cache-hit and cache-miss paths in GetDatasetByName.
@@ -9806,23 +14344,17 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         dateFieldToCheck: string,
         item: Record<string, unknown>
     ): Date {
-        const itemUpdatedAt = new Date(String(item['DatasetItemUpdatedAt']));
-        const datasetUpdatedAt = new Date(String(item['DatasetUpdatedAt']));
-        const datasetMaxUpdatedAt = new Date(Math.max(itemUpdatedAt.getTime(), datasetUpdatedAt.getTime()));
-
-        let latestUpdateDate = new Date(1900, 1, 1);
-        if (rows && rows.length > 0) {
-            for (const data of rows) {
-                const record = data as Record<string, unknown>;
-                if (record[dateFieldToCheck]) {
-                    const d = new Date(String(record[dateFieldToCheck]));
-                    if (d > latestUpdateDate) latestUpdateDate = d;
-                }
-            }
+        // Preserve the existing floor when either definition timestamp is invalid.
+        const definitionTime = GenericDatabaseProvider.datasetDefinitionTime(item);
+        let latest = new Date(1900, 1, 1).getTime();
+        if (definitionTime > latest) latest = definitionTime;
+        for (const row of rows ?? []) {
+            const value = (row as Record<string, unknown>)[dateFieldToCheck];
+            if (!value) continue;
+            const time = GenericDatabaseProvider.datasetTimestamp(value);
+            if (time > latest) latest = time;
         }
-
-        if (datasetMaxUpdatedAt > latestUpdateDate) latestUpdateDate = datasetMaxUpdatedAt;
-        return latestUpdateDate;
+        return new Date(latest);
     }
 
     /**
@@ -9885,6 +14417,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
             return [];
         }
 
+        const vectorProvider = new SimpleVectorServiceProvider();
         let queryVector: number[] | null = null;
         try {
             if (embeddingAIModelId) {
@@ -9893,7 +14426,13 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                     LogError(`searchEntitiesSemanticPass: EntityDocument AIModelID="${embeddingAIModelId}" not found in AIEngine.Models. Index/query model mismatch is likely — refusing to fall back silently.`);
                     return [];
                 }
-                const result = await AIEngine.Instance.EmbedText(model, searchText, undefined, { inputType: 'query' });
+                // The index depends on the resolved document and user, not the query vector.
+                // Overlap the cold read with inference, keeping both inside the requested search.
+                const [result, ready] = await Promise.all([
+                    AIEngine.Instance.EmbedText(model, searchText, undefined, { inputType: 'query' }),
+                    contextUser ? vectorProvider.PrepareIndex(entityDocumentId, contextUser) : true,
+                ]);
+                if (!ready) return [];
                 queryVector = result?.vector ?? null;
             } else {
                 // No model on the EntityDocument — last-resort fallback to the
@@ -9904,14 +14443,13 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                 queryVector = embed?.result?.vector ?? null;
             }
         } catch (e) {
-            LogError(`searchEntitiesSemanticPass: embedding generation threw: ${e instanceof Error ? e.message : String(e)}`);
+            LogError(`searchEntitiesSemanticPass: query embedding or index preparation failed: ${e instanceof Error ? e.message : String(e)}`);
             return [];
         }
         if (!queryVector) return [];
 
-        const vectorProvider = new SimpleVectorServiceProvider();
         const result = await vectorProvider.QueryIndex(
-            { id: entityDocumentId, vector: queryVector, topK: overFetch } as never,
+            { id: entityDocumentId, vector: queryVector, topK: overFetch },
             contextUser
         );
         if (!result.success) return [];
@@ -10008,6 +14546,19 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
      */
     protected override get MetadataMemberRefreshMustWait(): boolean {
         return this.CurrentTransactionDepth > 0 || this.HasPhysicalTransaction;
+    }
+
+    /**
+     * Unlike {@link MetadataMemberRefreshMustWait} (which defers a local member-entity write until
+     * that transaction commits), a peer metadata notice comes from another server whose write has
+     * already committed and persisted its snapshot to the shared cache. Because
+     * {@link datasetReadsOnPool} runs `MJ_Metadata` status and dataset reads on the connection pool
+     * (`ignoreAmbientTransaction: true`) whenever {@link MetadataReadsJoinTransaction} is false, an
+     * unrelated local transaction on the global provider (such as a scheduled job saving
+     * `MJ: Entity Record Documents`) must not defer adopting a peer's metadata update.
+     */
+    protected override get PeerMetadataNoticeMustWait(): boolean {
+        return this.MetadataReadsJoinTransaction && this.MetadataMemberRefreshMustWait;
     }
 
     /**
@@ -10130,17 +14681,63 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
      *   If the task begins a transaction while another is open on this instance, it joins that one as
      *   a savepoint (logged) — a task that needs its own transaction belongs on an independent instance.
      */
+    private bindTaskToCurrentRLSIdentity(task: PostCommitTask): PostCommitTask {
+        const capturedUser = RLSSessionContext.Instance.GetAmbientUser();
+        return () => RLSSessionContext.Instance.RunWithUser(capturedUser, task);
+    }
+
     public override RunAfterCommit(task: PostCommitTask, description: string = 'post-commit task', token?: PostCommitToken): void {
+        const boundTask = this.bindTaskToCurrentRLSIdentity(task);
         if (token) {
-            this.registerPostCommitTaskWithToken(task, description, token);
+            this.registerPostCommitTaskWithToken(boundTask, description, token);
             return;
         }
         if (!this.IsCallerInAmbientTransaction()) {
             // No transaction open, or not the caller's: either way the task is not tied to one.
-            this.runDetachedTask(task, description);
+            this.runDetachedTask(boundTask, description);
             return;
         }
-        this._postCommitTasks.push({ Task: task, Description: description, Depth: this._transactionDepth });
+        this._postCommitTasks.push({ Task: boundTask, Description: description, Depth: this._transactionDepth });
+    }
+
+    /**
+     * Savepoint- and token-aware coalesced post-commit scheduling.
+     *
+     * Entries recorded inside an open transaction retain their owning depth so savepoint rollbacks
+     * drop rolled-back registrations without touching earlier frames' registrations under the same
+     * key; surviving entries deduplicate once at outermost commit (`'last-wins'` or `'first-wins'`).
+     */
+    public override ScheduleAfterCommit(
+        coalesceKey: string,
+        task: PostCommitTask,
+        description: string = 'post-commit task',
+        token?: PostCommitToken,
+        mode: PostCommitCoalesceMode = 'last-wins',
+    ): void {
+        if (!coalesceKey) {
+            this.RunAfterCommit(task, description, token);
+            return;
+        }
+        const boundTask = this.bindTaskToCurrentRLSIdentity(task);
+        if (token) {
+            this.registerPostCommitTaskWithToken(boundTask, description, token, coalesceKey, mode);
+            return;
+        }
+        if (!this.IsCallerInAmbientTransaction()) {
+            this.EnqueueDetachedCoalescedTask(coalesceKey, boundTask, description, mode);
+            return;
+        }
+        this._postCommitTasks.push({
+            Task: boundTask,
+            Description: description,
+            Depth: this._transactionDepth,
+            CoalesceKey: coalesceKey,
+            CoalesceMode: mode,
+        });
+    }
+
+    protected override ExecuteDetachedPostCommitTask(task: PostCommitTask, description: string): void {
+        this.runDetachedTask(task, description);
     }
 
     /**
@@ -10158,14 +14755,29 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         return this._frameTracker.Capture();
     }
 
-    private registerPostCommitTaskWithToken(task: PostCommitTask, description: string, token: PostCommitToken): void {
+    private registerPostCommitTaskWithToken(
+        task: PostCommitTask,
+        description: string,
+        token: PostCommitToken,
+        coalesceKey?: string,
+        coalesceMode?: PostCommitCoalesceMode,
+    ): void {
         const resolution = this._frameTracker.Resolve(token, this._doomed);
         switch (resolution.Kind) {
             case 'run':
-                this.runDetachedTask(task, description);
+                if (coalesceKey) {
+                    this.EnqueueDetachedCoalescedTask(coalesceKey, task, description, coalesceMode ?? 'last-wins');
+                } else {
+                    this.runDetachedTask(task, description);
+                }
                 return;
             case 'queue':
-                this._postCommitTasks.push({ Task: task, Description: description, Depth: resolution.Depth });
+                this._postCommitTasks.push({
+                    Task: task,
+                    Description: description,
+                    Depth: resolution.Depth,
+                    ...(coalesceKey ? { CoalesceKey: coalesceKey, CoalesceMode: coalesceMode ?? 'last-wins' } : {}),
+                });
                 return;
             case 'drop':
                 if (resolution.Unknown) {
@@ -10205,14 +14817,39 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
 
     /** Run tasks detached from a committed transaction, one at a time, in order. Never throws. */
     private async runPostCommitTasks(tasks: PostCommitEntry[]): Promise<void> {
-        if (tasks.length === 0) {
+        const effectiveTasks = this.coalescePostCommitTasks(tasks);
+        if (effectiveTasks.length === 0) {
             return;
         }
-        LogStatus(`Running ${tasks.length} post-commit task(s) after transaction commit`);
-        for (const entry of tasks) {
+        LogStatus(`Running ${effectiveTasks.length} post-commit task(s) after transaction commit`);
+        for (const entry of effectiveTasks) {
             // Detached from the committer's (now stale) membership explicitly, not merely by epoch mismatch.
             await this._affinity.RunDetached(() => this.RunPostCommitTaskSafely(entry.Task, entry.Description));
         }
+    }
+
+    /** Deduplicates entries sharing a `CoalesceKey` after savepoint rollbacks have already been pruned. */
+    private coalescePostCommitTasks(tasks: PostCommitEntry[]): PostCommitEntry[] {
+        let hasCoalesced = false;
+        const winnerIndex = new Map<string, number>();
+        for (let i = 0; i < tasks.length; i++) {
+            const entry = tasks[i];
+            if (!entry.CoalesceKey) {
+                continue;
+            }
+            hasCoalesced = true;
+            if ((entry.CoalesceMode ?? 'last-wins') === 'first-wins') {
+                if (!winnerIndex.has(entry.CoalesceKey)) {
+                    winnerIndex.set(entry.CoalesceKey, i);
+                }
+            } else {
+                winnerIndex.set(entry.CoalesceKey, i);
+            }
+        }
+        if (!hasCoalesced) {
+            return tasks;
+        }
+        return tasks.filter((entry, idx) => !entry.CoalesceKey || winnerIndex.get(entry.CoalesceKey) === idx);
     }
 
     /** Detach the whole queue (outermost commit succeeded). */
@@ -10276,11 +14913,10 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
      * (that would re-enter the mutex).
      */
     public async ResetTransactionState(): Promise<void> {
-        await this.WithTransactionLock(() => this.abandonDoomedTransaction());
-        // The frames are gone, so no settle will ever close this instance's batch. Drop it here or
-        // its entities count as pending forever and every cached read of them misses.
-        this._openBatchLevels = 0;
-        await LocalCacheManager.Instance.AbandonEntityEventBatch(this);
+        await this.withBatchAccounting(async (cacheWork) => {
+            await this.abandonDoomedTransaction();
+            this.abandonBatch(cacheWork);
+        });
     }
 
     /**
@@ -10301,15 +14937,17 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         // Claimed before the first await (the lock's): see TransactionAffinity.Claim for why.
         const membership = this._affinity.Claim();
         try {
-            await this.WithTransactionLock(() => this.beginTransactionCore(membership));
+            await this.withBatchAccounting(async (cacheWork) => {
+                await this.beginTransactionCore(membership, cacheWork);
+                LocalCacheManager.Instance.BeginEntityEventBatch(this);
+                this._openBatchLevels++;
+            });
         } catch (e) {
             // Every failure path, including a begin refused while doomed. A no-op for a membership
             // already bound (a member's failed nested begin): see TransactionAffinity.Release.
             this._affinity.Release(membership);
             throw e;
         }
-        LocalCacheManager.Instance.BeginEntityEventBatch(this);
-        this._openBatchLevels++;
     }
 
     /**
@@ -10325,50 +14963,77 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
      */
     private _openBatchLevels = 0;
 
-    /** Closes one batch level, but only if this provider opened one. @internal */
-    private async endBatchLevelIfOpen(succeeded: boolean): Promise<void> {
+    /**
+     * Runs `fn` under the transaction lock, then waits for the cache work it started once the lock is
+     * released. The batch closes together with the depth change, while a slow cache store delays only
+     * this caller and not the other transactions on this provider.
+     */
+    private async withBatchAccounting<T>(fn: (cacheWork: Promise<void>[]) => Promise<T>): Promise<T> {
+        const cacheWork: Promise<void>[] = [];
+        try {
+            return await this.WithTransactionLock(() => fn(cacheWork));
+        } finally {
+            await Promise.all(cacheWork);
+        }
+    }
+
+    /**
+     * Closes one batch level, but only if this provider opened one. The level closes synchronously;
+     * the cache work that follows is added to `cacheWork`. @internal
+     */
+    private endBatchLevelIfOpen(succeeded: boolean, cacheWork: Promise<void>[]): void {
         if (this._openBatchLevels <= 0) {
             return;
         }
         this._openBatchLevels--;
-        await LocalCacheManager.Instance.EndEntityEventBatch(this, succeeded);
+        cacheWork.push(LocalCacheManager.Instance.EndEntityEventBatch(this, succeeded));
+    }
+
+    /** Drops every open batch level synchronously; the invalidation is added to `cacheWork`. @internal */
+    private abandonBatch(cacheWork: Promise<void>[]): void {
+        this._openBatchLevels = 0;
+        cacheWork.push(LocalCacheManager.Instance.AbandonEntityEventBatch(this));
     }
 
     public async CommitTransaction(): Promise<void> {
         // null = not the outermost commit, so nothing drains and the subclass hook does not run.
-        let committedTasks: PostCommitEntry[] | null;
-        try {
-            committedTasks = await this.WithTransactionLock(async (): Promise<PostCommitEntry[] | null> => {
-                const outermost = this._transactionDepth === 1;
-                const tasks = await this.commitTransactionCore();
-                return outermost ? tasks : null;
-            });
-        } catch (e) {
-            // The commit failed: the rows may not be in the database, so the batch settles as a
-            // failure (its slots are invalidated) rather than being left open.
-            await this.endBatchLevelIfOpen(false);
-            throw e;
-        }
-        await this.endBatchLevelIfOpen(true);
+        const committedTasks = await this.withBatchAccounting(async (cacheWork): Promise<PostCommitEntry[] | null> => {
+            const wasDoomed = this._doomed;
+            const outermost = this._transactionDepth === 1;
+            let tasks: PostCommitEntry[];
+            try {
+                tasks = await this.commitTransactionCore();
+            } catch (e) {
+                // The commit failed: settle the batch as a failure so affected slots are invalidated.
+                this.endBatchLevelIfOpen(false, cacheWork);
+                throw e;
+            }
+            this.endBatchLevelIfOpen(!wasDoomed, cacheWork);
+            if (outermost) {
+                this.BumpTransactionEpoch();
+            }
+            return outermost ? tasks : null;
+        });
         if (committedTasks) {
-            this.BumpTransactionEpoch();
             await this.runPostCommitTasks(committedTasks);
             await this.AfterPhysicalCommit();
         }
     }
 
     public async RollbackTransaction(): Promise<void> {
-        try {
-            await this.WithTransactionLock(() => this.rollbackTransactionCore());
-        } finally {
-            if (this._transactionDepth === 0) {
-                this.BumpTransactionEpoch();
+        await this.withBatchAccounting(async (cacheWork) => {
+            try {
+                await this.rollbackTransactionCore();
+            } finally {
+                if (this._transactionDepth === 0) {
+                    this.BumpTransactionEpoch();
+                }
+                this.endBatchLevelIfOpen(false, cacheWork);
             }
-            await this.endBatchLevelIfOpen(false);
-        }
+        });
     }
 
-    private async beginTransactionCore(membership: TransactionMembership): Promise<void> {
+    private async beginTransactionCore(membership: TransactionMembership, cacheWork: Promise<void>[]): Promise<void> {
         if (this._doomed) {
             throw new DoomedTransactionError();
         }
@@ -10401,6 +15066,9 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
             this.bindJoiningMembership(membership);
         } catch (e) {
             if (this._transactionDepth > 0) {
+                if (this._transactionDepth > 1) {
+                    this.promotePostCommitTasks(this._transactionDepth);
+                }
                 this._transactionDepth--;
                 // The frame never opened, so it undid nothing; any work captured in it belongs to its parent.
                 this._frameTracker.ReleaseFrame();
@@ -10410,6 +15078,9 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
             }
             if (this._transactionDepth === 0 || !this.HasPhysicalTransaction) {
                 this.clearTransactionState();
+                if (this._openBatchLevels > 0) {
+                    this.abandonBatch(cacheWork);
+                }
                 await this.OnBeginFailedAtDepthZero();
             }
             LogError(e);
@@ -10444,7 +15115,9 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
 
     /** Savepoint SQL is the provider's own bookkeeping: it must reach the handle whichever scope settles the frame. */
     private async executeTransactionControlSQL(sql: string, description: string): Promise<void> {
-        await this._affinity.RunAsMember(() => this.ExecuteSQL(sql, undefined, { description, ignoreLogging: true }));
+        await this._affinity.RunAsMember(() =>
+            this.ExecuteSQL(sql, undefined, MarkInternalRLSSessionStampSkip({ description, ignoreLogging: true }, 'tx-control'))
+        );
     }
 
     private async createSavepoint(savepointName: string): Promise<void> {
@@ -10470,7 +15143,9 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         for (let i = 0; i < 5 && current; i++) {
             if (current && typeof current === 'object' && 'code' in current) {
                 const code = String((current as { code: unknown }).code);
-                if (code === 'ENOTBEGUN' || code === 'EABORT' || code === '25P01') {
+                // PostgreSQL: 25P02 in_failed_sql_transaction ("current transaction is aborted") is the code
+                // an aborted transaction answers with; 25P01 no_active_sql_transaction means it is gone.
+                if (code === 'ENOTBEGUN' || code === 'EABORT' || code === '25P01' || code === '25P02') {
                     return true;
                 }
             }

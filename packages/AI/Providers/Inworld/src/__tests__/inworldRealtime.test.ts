@@ -1,9 +1,13 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 
-// Mock @memberjunction/global so @RegisterClass is a no-op decorator.
-vi.mock('@memberjunction/global', () => ({
-    RegisterClass: () => (target: unknown) => target,
-}));
+// Mock @memberjunction/global so @RegisterClass is a no-op decorator while keeping BaseSingleton intact.
+vi.mock('@memberjunction/global', async (importOriginal) => {
+    const actual = await importOriginal<typeof import('@memberjunction/global')>();
+    return {
+        ...actual,
+        RegisterClass: () => (target: unknown) => target,
+    };
+});
 
 // Mock @memberjunction/ai — provide BaseModel/BaseRealtimeModel base classes only. The realtime
 // type aliases (RealtimeSessionParams, etc.) are compile-time interfaces and need no runtime mock.
@@ -854,6 +858,100 @@ describe('InworldRealtime', () => {
             expect(carrying(socket2)).toHaveLength(1);
             expect(JSON.parse(carrying(socket2)[0]).type).toBe('session.update'); // the late-result note rides the instructions
             await session.Close();
+        });
+
+        describe('WaitForReady(timeoutMs, signal) contract', () => {
+            beforeEach(() => {
+                vi.useFakeTimers();
+            });
+
+            afterEach(() => {
+                vi.useRealTimers();
+            });
+
+            it('rejects with timeout when session-ready does not arrive within timeoutMs and cleans up timer', async () => {
+                const session = new InworldRealtimeSession({ Model: 'm', SystemPrompt: 'sys' });
+                const controller = new AbortController();
+                const removeSpy = vi.spyOn(controller.signal, 'removeEventListener');
+
+                const waitPromise = session.WaitForReady(250, controller.signal);
+                const assertion = expect(waitPromise).rejects.toThrow(/within 250ms/);
+
+                await vi.advanceTimersByTimeAsync(250);
+                await assertion;
+                expect(vi.getTimerCount()).toBe(0);
+                expect(removeSpy).toHaveBeenCalledTimes(1);
+            });
+
+            it('rejects immediately on pre-aborted AbortSignal and cancels cleanly on mid-wait abort', async () => {
+                const session = new InworldRealtimeSession({ Model: 'm', SystemPrompt: 'sys' });
+                const preAborted = new AbortController();
+                preAborted.abort('cancelled upfront');
+
+                await expect(session.WaitForReady(5000, preAborted.signal)).rejects.toMatchObject({ name: 'AbortError' });
+                expect(vi.getTimerCount()).toBe(0);
+
+                const midAbort = new AbortController();
+                const removeSpy = vi.spyOn(midAbort.signal, 'removeEventListener');
+                const waitPromise = session.WaitForReady(5000, midAbort.signal);
+                expect(vi.getTimerCount()).toBe(1);
+
+                midAbort.abort('cancelled mid-wait');
+                await expect(waitPromise).rejects.toMatchObject({ name: 'AbortError' });
+                expect(vi.getTimerCount()).toBe(0);
+                expect(removeSpy).toHaveBeenCalledTimes(1);
+            });
+
+            it('honors timeoutMs and AbortSignal while a reconnect handshake is pending', async () => {
+                vi.useRealTimers();
+                const session = await startReadySession(driver, { SystemPrompt: 'Inworld base prompt.' });
+                await expect(session.WaitForReady(0)).resolves.toBeUndefined();
+
+                vi.useFakeTimers();
+                const socket2 = new FakeSocket();
+                driver.Fake = socket2;
+                const reconnectPromise = session.TriggerReconnect('duration-expiry');
+                await Promise.resolve();
+                await Promise.resolve();
+
+                const controller = new AbortController();
+                const waitTimeout = session.WaitForReady(150);
+                const timeoutAssertion = expect(waitTimeout).rejects.toThrow(/within 150ms/);
+                await vi.advanceTimersByTimeAsync(150);
+                await timeoutAssertion;
+
+                const waitAbort = session.WaitForReady(5000, controller.signal);
+                controller.abort('abort reconnect wait');
+                await expect(waitAbort).rejects.toMatchObject({ name: 'AbortError' });
+
+                driver.Fire({ type: 'session.created' });
+                await expect(reconnectPromise).resolves.toBe(true);
+                await expect(session.WaitForReady(0)).resolves.toBeUndefined();
+                await session.Close();
+            });
+
+            it('rejects in-flight and subsequent WaitForReady when SendSessionUpdate throws during Reconnect', async () => {
+                vi.useRealTimers();
+                const session = await startReadySession(driver, { SystemPrompt: 'Inworld base prompt.' });
+
+                const brokenSocket = new FakeSocket();
+                let inFlightWait: Promise<void> | null = null;
+                brokenSocket.send = () => {
+                    inFlightWait = session.WaitForReady();
+                    inFlightWait.catch(() => undefined);
+                    throw new Error('inworld socket send failed during reconnect');
+                };
+                driver.Fake = brokenSocket;
+
+                const reconnectPromise = session.TriggerReconnect('duration-expiry');
+                await new Promise((r) => setTimeout(r, 0));
+                expect(inFlightWait).not.toBeNull();
+                await expect(inFlightWait!).rejects.toThrow(/inworld socket send failed during reconnect/);
+                await expect(session.WaitForReady()).rejects.toThrow(/inworld socket send failed during reconnect/);
+                expect(brokenSocket.Closed).toBe(true);
+                await session.Close();
+                await expect(reconnectPromise).resolves.toBe(false);
+            });
         });
     });
 });

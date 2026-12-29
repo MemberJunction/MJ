@@ -161,18 +161,7 @@
 
     <!-- Tabs -->
     <div class="tabs">
-      <button class="tab" [class.active]="activeTab === 'timeline'" (click)="changeTab('timeline')">
-        <i class="fas fa-stream"></i> Timeline
-      </button>
-      <button class="tab" [class.active]="activeTab === 'visualization'" (click)="changeTab('visualization')">
-        <i class="fas fa-diagram-project"></i> Visualization
-      </button>
-      <button class="tab" [class.active]="activeTab === 'analytics'" (click)="changeTab('analytics')">
-        <i class="fas fa-chart-line"></i> Analytics
-      </button>
-      <button class="tab" [class.active]="activeTab === 'details'" (click)="changeTab('details')">
-        <i class="fas fa-info-circle"></i> Details
-      </button>
+      <mj-tab-nav [Tabs]="Tabs" [ActiveKey]="ActiveTab" (TabChange)="ChangeTab($event)"></mj-tab-nav>
     </div>
 
     <!-- Content -->
@@ -185,6 +174,7 @@
             <as-split-area [size]="selectedTimelineItem ? 55 : 100">
               <mj-ai-agent-run-timeline
                 [aiAgentRunId]="record.ID"
+                [Provider]="ProviderToUse"
                 [dataHelper]="dataHelper"
                 [RunTree]="runTree"
                 (itemSelected)="selectTimelineItem($event)"
@@ -200,6 +190,7 @@
                   [SavingWorkflow]="SavingWorkflow"
                   (closePanel)="closeJsonPanel()"
                   (navigateToActionLog)="navigateToActionLog($event)"
+                  (NavigateToSkill)="OpenEntityRecord('MJ: AI Skills', $event)"
                   (copyToClipboard)="copyToClipboard($event)"
                   (SaveAsWorkflowRequested)="OnSaveAsWorkflowRequested($event)">
                 </mj-ai-agent-run-step-detail>

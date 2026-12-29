@@ -997,6 +997,9 @@
   {
     "fields": {
       "Name": "Get Form Contributions For Entity",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
       "Description": "Read-only. Every MJ: Entity Form Contributions row applicable to the caller (User / Role / Global) for an entity, in every status, with component name and version. On an identity or permission entity (MJ: Users, Roles, Authorizations, API Keys and the like) only the caller's own rows apply, as on the form. Apply flows use it to decide Create vs Modify; agents use it to see what already exists. Lists no row, with MetadataContributionsEnabled false, when metadata contributions are switched off (MJ_FORMS_METADATA_CONTRIBUTIONS=false on the server, or the instance configuration Forms.MetadataContributions.Enabled set to false).",
       "DriverClass": "__GetFormContributionsForEntity",
       "Type": "Custom",
@@ -1148,13 +1151,16 @@
       "ID": "D8FA7E0E-4682-4C10-AB5A-C06C929DB023"
     },
     "sync": {
-      "lastModified": "2026-10-06T20:21:41.659Z",
-      "checksum": "63bf1132d8f7302dd18e115f275de523c270c52e96c1aabc929b64bdb71f4e6d"
+      "lastModified": "2026-12-10T03:03:47.688Z",
+      "checksum": "2ff239bef8299279ad51bcbbf022d5b709f7ad79ca44df5e207dbfc11bf378b6"
     }
   },
   {
     "fields": {
       "Name": "Get Form Composition For Entity",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
       "Description": "Read-only server-side composition of the entity form the caller sees, for agents with no browser context. Returns whether a full custom form renders for them, field sections by CodeGen rule, DisplayInForm related grids with L1 inclusion, the caller's Active metadata contributions as their form draws them (one per key by Precedence then the narrower scope, panels they hid marked Hidden, only their own on an identity or permission entity), and the L3 rule count. Compiled BaseFormPanel contributions are browser-only and are NOT included. The client form context (AppContext.AdditionalContext.Form) is authoritative for the sections the open form draws when present. Lists no contribution, with MetadataContributionsEnabled false, when metadata contributions are switched off (MJ_FORMS_METADATA_CONTRIBUTIONS=false on the server, or the instance configuration Forms.MetadataContributions.Enabled set to false). Returns QUERY_FAILED when any lookup fails.",
       "DriverClass": "__GetFormCompositionForEntity",
       "Type": "Custom",
@@ -1306,8 +1312,8 @@
       "ID": "B639D955-6739-4569-89DA-EAD7210F8731"
     },
     "sync": {
-      "lastModified": "2026-10-06T20:21:41.677Z",
-      "checksum": "5d830b14bd1cff36f6fd3b4f6bbc10ea2243e170cb589fb453a3af4b840e3911"
+      "lastModified": "2026-12-10T03:03:47.703Z",
+      "checksum": "5d943611f099f0e2f418b81cc241a30086531278f63c31243f4e16ed79e5b408"
     }
   }
 ]

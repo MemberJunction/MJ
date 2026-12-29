@@ -1,9 +1,12 @@
-import { describe, it, expect, vi } from 'vitest';
+import { describe, it, expect, vi, afterEach } from 'vitest';
 import { Component, Pipe, PipeTransform, Directive } from '@angular/core';
 import type { ComponentFixture } from '@angular/core/testing';
-import type { EntityInfo, RunViewParams } from '@memberjunction/core';
-import type { ProcessedMessage } from '@memberjunction/communication-types';
+import type { EntityInfo, IMetadataProvider, RunViewParams } from '@memberjunction/core';
+import { CommunicationEngineBase, type ProcessedMessage } from '@memberjunction/communication-types';
 import type { MJTemplateEntityExtended } from '@memberjunction/core-entities';
+import type { EntityCommunicationParams } from '@memberjunction/entity-communications-base';
+import { EntityCommunicationsEngineClient } from '@memberjunction/entity-communications-client';
+import { TemplateEngineBase } from '@memberjunction/templates-base-types';
 import { renderComponentFixture, query, queryAll, text, click, capture, StubLoadingComponent } from '@memberjunction/ng-test-utils';
 import { EntityCommunicationsPreviewComponent } from './preview.component';
 
@@ -231,5 +234,61 @@ describe('EntityCommunicationsPreviewComponent (DOM)', () => {
     });
     click(f, '.step-2 button'); // the "Back" mjButton precedes the vcr-controls
     expect(f.componentInstance.step).toBe(1);
+  });
+});
+
+class PreviewSenderTestComponent extends EntityCommunicationsPreviewComponent {
+  public RunLoadMessagePreviews(): Promise<void> {
+    return this.loadMessagePreviews();
+  }
+}
+
+describe('EntityCommunicationsPreviewComponent sender resolution', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  function stubEngines(captureParams: (params: EntityCommunicationParams) => void): void {
+    const emailType = { Name: 'Email' };
+    vi.spyOn(CommunicationEngineBase, 'Instance', 'get').mockReturnValue({
+      Providers: [{ Name: 'SendGrid', MessageTypes: [emailType] }],
+    } as unknown as CommunicationEngineBase);
+    vi.spyOn(TemplateEngineBase, 'Instance', 'get').mockReturnValue({
+      FindTemplate: vi.fn().mockReturnValue(undefined),
+    } as unknown as TemplateEngineBase);
+    vi.spyOn(EntityCommunicationsEngineClient, 'Instance', 'get').mockReturnValue({
+      RunEntityCommunication: vi.fn(async (params: EntityCommunicationParams) => {
+        captureParams(params);
+        return { Success: true, Results: [] };
+      }),
+    } as unknown as EntityCommunicationsEngineClient);
+  }
+
+  it('uses CurrentUser.Email from Provider when available', async () => {
+    let captured: EntityCommunicationParams | undefined;
+    stubEngines((p) => { captured = p; });
+
+    const component = new PreviewSenderTestComponent();
+    component.Provider = { CurrentUser: { Email: 'claire@cheese-federation.org' } } as unknown as IMetadataProvider;
+    component.EntityInfo = entityInfoStub;
+    component.RunViewParams = runViewParamsStub;
+    component.SelectedTemplate = makeTemplate('Welcome');
+
+    await component.RunLoadMessagePreviews();
+    expect(captured?.Message?.From).toBe('claire@cheese-federation.org');
+  });
+
+  it('falls back to sender@example.com when CurrentUser.Email is unavailable', async () => {
+    let captured: EntityCommunicationParams | undefined;
+    stubEngines((p) => { captured = p; });
+
+    const component = new PreviewSenderTestComponent();
+    component.Provider = { CurrentUser: undefined } as unknown as IMetadataProvider;
+    component.EntityInfo = entityInfoStub;
+    component.RunViewParams = runViewParamsStub;
+    component.SelectedTemplate = makeTemplate('Welcome');
+
+    await component.RunLoadMessagePreviews();
+    expect(captured?.Message?.From).toBe('sender@example.com');
   });
 });

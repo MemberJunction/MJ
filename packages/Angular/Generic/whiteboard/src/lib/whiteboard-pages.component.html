@@ -22,7 +22,7 @@
           <span class="wb-page-chip__agent-dot" aria-hidden="true"></span>
         }
         <span class="wb-page-chip__name">{{ page.Name }}</span>
-        @if (CanDelete) {
+        @if (CanDeletePage(page)) {
           <span class="wb-page-chip__close" role="button" title="Delete page"
                 (click)="OnDeletePage($event, page)"><i class="fa-solid fa-xmark"></i></span>
         }

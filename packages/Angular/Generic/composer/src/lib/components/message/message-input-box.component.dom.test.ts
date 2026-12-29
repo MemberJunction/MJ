@@ -207,4 +207,26 @@ describe('MessageInputBoxComponent (DOM) — action row layout', () => {
     expect(row.children.length).toBe(1);
     expect(row.firstElementChild?.classList.contains('send-button-icon')).toBe(true);
   });
+
+  it('projects [mjComposerLeft] controls at the start of .composer-actions', () => {
+    @Component({
+      standalone: false,
+      template: `
+        <mj-message-input-box [EnableAttachments]="true">
+          <div mjComposerLeft class="projected-left-slot">Agent &amp; Mode</div>
+        </mj-message-input-box>
+      `,
+    })
+    class HostComponent {}
+
+    const f = renderComponentFixture(HostComponent, {
+      imports: [FormsModule, MentionEditorStub],
+      declarations: [HostComponent, MessageInputBoxComponent],
+    });
+    const row = query(f, '.composer-actions') as HTMLElement;
+    const projected = row.querySelector('.projected-left-slot') as HTMLElement;
+    expect(projected).not.toBeNull();
+    expect(projected.textContent).toContain('Agent & Mode');
+    expect(row.firstElementChild).toBe(projected);
+  });
 });

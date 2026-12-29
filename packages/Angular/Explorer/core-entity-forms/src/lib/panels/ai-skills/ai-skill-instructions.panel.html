@@ -1,0 +1,182 @@
+<mj-collapsible-panel
+    [SectionKey]="SectionKey"
+    [Order]="DisplayOrder"
+    SectionName="Instructions &amp; Triggers"
+    Icon="fa-solid fa-wand-magic-sparkles"
+    [Form]="FormComponent"
+    [FormContext]="FormContext"
+    [DefaultExpanded]="true">
+
+    @if (Record) {
+        <div class="ski-studio">
+            <!-- 1. Activation & Trigger Posture Strip -->
+            <section class="ski-triggers-card" aria-label="Skill activation and trigger rules">
+                <div class="ski-triggers-head">
+                    <div class="ski-triggers-title">
+                        <i class="fa-solid fa-sliders" aria-hidden="true"></i>
+                        <span>Activation &amp; Trigger Posture</span>
+                    </div>
+                    <span class="ski-triggers-hint">
+                        @if (Record.ActivationMode === 'Auto') {
+                            Exposed in accepting agents' catalogs (requires agent SkillActivationMode = Auto)
+                        } @else {
+                            Excluded from catalogs — activates only on explicit /skill request
+                        }
+                    </span>
+                </div>
+
+                <div class="ski-triggers-grid">
+                    <div class="ski-trigger-field">
+                        <label class="ski-field-label" for="skiActivationMode">Activation Mode</label>
+                        @if (EditMode) {
+                            <select
+                                id="skiActivationMode"
+                                class="mj-input ski-input"
+                                [(ngModel)]="Record.ActivationMode"
+                                name="aiSkillInstructionsActivationMode">
+                                @for (mode of ActivationModeOptions; track mode) {
+                                    <option [value]="mode">{{ mode }}</option>
+                                }
+                            </select>
+                        } @else {
+                            <span class="ski-badge"
+                                [class.ski-badge--auto]="Record.ActivationMode === 'Auto'"
+                                [class.ski-badge--info]="Record.ActivationMode !== 'Auto'">
+                                <i class="fa-solid" [ngClass]="Record.ActivationMode === 'Auto' ? 'fa-bolt' : 'fa-slash'" aria-hidden="true"></i>
+                                {{ ActivationModeLabel }}
+                            </span>
+                        }
+                    </div>
+
+                    <div class="ski-trigger-field">
+                        <label class="ski-field-label" for="skiActivationScope">Activation Scope</label>
+                        @if (EditMode) {
+                            <select
+                                id="skiActivationScope"
+                                class="mj-input ski-input"
+                                [(ngModel)]="Record.ActivationScope"
+                                name="aiSkillInstructionsActivationScope">
+                                @for (scope of ActivationScopeOptions; track scope) {
+                                    <option [value]="scope">{{ scope }}</option>
+                                }
+                            </select>
+                        } @else {
+                            <span class="ski-value">{{ ActivationScopeLabel }}</span>
+                        }
+                    </div>
+
+                    <div class="ski-trigger-field">
+                        <label class="ski-field-label" for="skiSearchScopeAccess">Search Scope Access</label>
+                        @if (EditMode) {
+                            <select
+                                id="skiSearchScopeAccess"
+                                class="mj-input ski-input"
+                                [(ngModel)]="Record.SearchScopeAccess"
+                                name="aiSkillInstructionsSearchScopeAccess">
+                                @for (access of SearchScopeAccessOptions; track access) {
+                                    <option [value]="access">{{ access }}</option>
+                                }
+                            </select>
+                        } @else {
+                            <span class="ski-value">{{ SearchScopeAccessLabel }}</span>
+                        }
+                    </div>
+
+                    <div class="ski-trigger-field">
+                        <label class="ski-field-label" for="skiCategory">Category</label>
+                        @if (EditMode) {
+                            <input
+                                id="skiCategory"
+                                type="text"
+                                class="mj-input ski-input"
+                                [(ngModel)]="Record.Category"
+                                name="aiSkillInstructionsCategory"
+                                placeholder="e.g. Productivity, Research..." />
+                        } @else {
+                            <span class="ski-value">{{ Record.Category || 'Uncategorized' }}</span>
+                        }
+                    </div>
+                </div>
+            </section>
+
+            <!-- 2. System Instructions Surface -->
+            <section class="ski-instructions-card" aria-label="Skill system instructions">
+                <div class="ski-instructions-head">
+                    <div class="ski-instructions-title-wrap">
+                        <i class="fa-solid fa-file-code ski-instructions-icon" aria-hidden="true"></i>
+                        <h3 class="ski-instructions-title">System Prompt Instructions</h3>
+                        <span class="ski-metric-chip">{{ Metrics.WordCount }} words</span>
+                        <span class="ski-metric-chip">{{ Metrics.LineCount }} lines</span>
+                        <span class="ski-metric-chip">~{{ Metrics.ApproxTokens }} tokens</span>
+                    </div>
+
+                    <div class="ski-instructions-actions">
+                        @if (!EditMode && Record.Instructions) {
+                            <button
+                                mjButton
+                                variant="outline"
+                                size="sm"
+                                type="button"
+                                (click)="CopyInstructions()">
+                                <i class="fa-solid" [ngClass]="CopiedInstructions ? 'fa-check' : 'fa-copy'" aria-hidden="true"></i>
+                                {{ CopiedInstructions ? 'Copied' : 'Copy' }}
+                            </button>
+                            <div class="ski-mode-toggle" role="tablist" aria-label="Instructions display format">
+                                <button
+                                    type="button"
+                                    role="tab"
+                                    class="ski-toggle-btn"
+                                    [class.active]="ReadViewMode === 'rendered'"
+                                    [attr.aria-selected]="ReadViewMode === 'rendered'"
+                                    (click)="SetReadViewMode('rendered')">
+                                    Rendered
+                                </button>
+                                <button
+                                    type="button"
+                                    role="tab"
+                                    class="ski-toggle-btn"
+                                    [class.active]="ReadViewMode === 'raw'"
+                                    [attr.aria-selected]="ReadViewMode === 'raw'"
+                                    (click)="SetReadViewMode('raw')">
+                                    Raw
+                                </button>
+                            </div>
+                        }
+                    </div>
+                </div>
+
+                <div class="ski-instructions-body">
+                    @if (EditMode) {
+                        <mj-form-field
+                            [Record]="Record"
+                            [ShowLabel]="false"
+                            FieldName="Instructions"
+                            Type="code"
+                            [EditMode]="true"
+                            [FormContext]="FormContext">
+                        </mj-form-field>
+                    } @else if (Record.Instructions) {
+                        @if (ReadViewMode === 'rendered') {
+                            <div class="ski-markdown-surface">
+                                <mj-markdown
+                                    [data]="Record.Instructions"
+                                    [enableHighlight]="true"
+                                    [enableCollapsibleHeadings]="false"
+                                    [enableSmartypants]="true">
+                                </mj-markdown>
+                            </div>
+                        } @else {
+                            <pre class="ski-raw-surface">{{ Record.Instructions }}</pre>
+                        }
+                    } @else {
+                        <mj-empty-state
+                            Size="compact"
+                            Icon="fa-solid fa-wand-magic-sparkles"
+                            Title="No instructions defined yet"
+                            Message="Click Edit in the toolbar to author the prompt instructions appended when this skill activates." />
+                    }
+                </div>
+            </section>
+        </div>
+    }
+</mj-collapsible-panel>

@@ -288,3 +288,56 @@ describe('EntityDataGridComponent — template getter memoization (MJ-NG-4)', ()
         expect(grid.VisibleColumnStates).toBe(colStates1);
     });
 });
+
+describe('Grid agent projections', () => {
+    it('requires the displayed plain-text name column, active permission and unencrypted metadata', () => {
+        const entity = makeSecuredEntityInfo();
+        const grid = makeGrid(entity, userWithRoles([INTERN_ROLE_ID]));
+        const field = entity.NameField!;
+        const definition = grid['mapColumnConfigToColDef']({ field: 'Name' });
+        const column = { getColId: () => 'Name', getColDef: () => definition };
+        let visible = false;
+        const [data] = grid['buildGridRows']([{ ID: 'internal-key', Name: 'Raw name' }], 0);
+        Object.defineProperty(grid, 'gridApi', { value: {
+            getAllDisplayedColumns: () => visible ? [column] : [],
+            getDisplayedRowAtIndex: () => ({ data }),
+            getCellValue: (options: { useFormatter: boolean }) => options.useFormatter ? 'Presented name' : 'Raw name'
+        } });
+        expect(grid['agentNameReader']()).toBeNull();
+        visible = true;
+        expect(grid['agentNameReader']()?.(0)).toBe('Presented name');
+        const readable = entity.IsFieldReadableByUser;
+        entity.IsFieldReadableByUser = () => false;
+        expect(grid['agentNameReader']()).toBeNull();
+        entity.IsFieldReadableByUser = readable;
+        field.Encrypt = true;
+        expect(grid['agentNameReader']()).toBeNull();
+        field.Encrypt = false;
+        field.DisplayName = 'API key';
+        expect(grid['agentNameReader']()).toBeNull();
+        field.DisplayName = 'Name';
+        definition.cellRenderer = () => 'masked';
+        expect(grid['agentNameReader']()).toBeNull();
+        const restricted = makeGrid(entity, userWithRoles([]));
+        Object.defineProperty(restricted, 'gridApi', { value: { getAllDisplayedColumns: () => [column] } });
+        expect(restricted['agentNameReader']()).toBeNull();
+    });
+
+    it('preserves the previous selection and viewport when a click is cancelled', () => {
+        const grid = makeGrid(makeSecuredEntityInfo(), userWithRoles([INTERN_ROLE_ID]));
+        const [data] = grid['buildGridRows']([{ ID: 'sample', Name: 'Example' }], 0);
+        let selected = false;
+        let scrolled = false;
+        const node = { data, selectable: true, setSelected: () => { selected = true; }, isSelected: () => selected };
+        Object.defineProperty(grid, 'gridApi', { value: {
+            getDisplayedRowAtIndex: () => node,
+            ensureIndexVisible: () => { scrolled = true; }
+        } });
+        const sub = grid.BeforeRowClick.subscribe(e => { e.cancel = true; });
+        expect(grid['activateDisplayedRow'](0, false)).toBe(false);
+        expect([selected, scrolled]).toEqual([false, false]);
+        sub.unsubscribe();
+        expect(grid['activateDisplayedRow'](0, false)).toBe(true);
+        expect([selected, scrolled]).toEqual([true, true]);
+    });
+});

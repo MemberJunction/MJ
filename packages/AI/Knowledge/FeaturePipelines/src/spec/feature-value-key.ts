@@ -40,8 +40,12 @@ export interface FeatureValueKeyInput {
     ParametersHash: string | null;
     InputHash: string | null;
     Source: FeatureValueSource;
-    /** The ML Model that computed the values for an 'ML Model' process; null for prompt/human values. */
-    MLModelID?: string | null;
+    /**
+     * The scoring binding of a Human row with no Record Process; null or absent on every Record-Process-scoped row. It
+     * keeps two bindings' Human rows of one record and feature apart on `UQ_FeatureValue_ValueKey (RecordProcessID,
+     * ValueKeyHash)`, where their null Record Processes compare equal.
+     */
+    MLModelScoringBindingID?: string | null;
 }
 
 /** The pipeline pin's selection and hashes. Every method is static and takes plain data (pins are built as literals). */
@@ -65,11 +69,17 @@ export class FeaturePipelinePin {
     }
 
     /**
-     * SHA-256 of the spec parts that change what is computed or written, the OutputMapping text, and an escalating
-     * Decision pipeline's target pin hash (the target computes the escalated answers).
+     * SHA-256 of the spec parts that change what is computed or written, the OutputMapping text, an escalating
+     * Decision pipeline's target pin hash (the target computes the escalated answers), and optional PII redaction config.
      * @param escalationTargetPinHash - the target's {@link ComputeHash}; null when the pipeline does not escalate
+     * @param redactionModeId - optional `MJ: Record Processes.RedactionModeID` UUID; omitted/null preserves historical hashes
      */
-    public static async ComputeSpecHash(spec: DataFeatureSpec, outputMapping: string | null, escalationTargetPinHash: string | null): Promise<string> {
+    public static async ComputeSpecHash(
+        spec: DataFeatureSpec,
+        outputMapping: string | null,
+        escalationTargetPinHash: string | null,
+        redactionModeId?: string | null
+    ): Promise<string> {
         // `??` keeps a spec part that is present but falsy (an empty Outputs list, a 0) distinct from an absent one
         return ComputeContentHashAsync({
             Context: spec.Context ?? null,
@@ -81,6 +91,9 @@ export class FeaturePipelinePin {
             OutputMapping: outputMapping || null,
             // only when present, so the spec hash of every pipeline that does not escalate stays what it was
             ...(escalationTargetPinHash ? { EscalationTargetPinHash: escalationTargetPinHash } : {}),
+            // only when present, so pipelines without PII protection keep 100% identical historical SpecHash values
+            ...(spec.PIIProtection ? { PIIProtection: spec.PIIProtection } : {}),
+            ...(redactionModeId ? { RedactionModeID: NormalizeUUID(redactionModeId) } : {}),
         });
     }
 
@@ -103,7 +116,7 @@ export class FeatureValueKey {
         return value.normalize('NFC').trim().replace(/\s+/g, ' ').toLowerCase();
     }
 
-    /** SHA-256 of a Feature Value key; stored as `ValueKeyHash`, unique per pipeline. */
+    /** SHA-256 of a Feature Value key; stored as `ValueKeyHash`, unique per pipeline (or, with no Record Process, per binding). */
     public static async ComputeHash(key: FeatureValueKeyInput): Promise<string> {
         return ComputeContentHashAsync({
             EntityID: NormalizeUUID(key.EntityID),
@@ -112,7 +125,8 @@ export class FeatureValueKey {
             PipelineVersion: key.PipelineVersion,
             PromptVersionHash: key.PromptVersionHash,
             AIModelID: key.AIModelID ? NormalizeUUID(key.AIModelID) : null,
-            ...(key.MLModelID ? { MLModelID: NormalizeUUID(key.MLModelID) } : {}),
+            // only when present, so every Record-Process-scoped key keeps the hash it had before bindings existed
+            ...(key.MLModelScoringBindingID ? { MLModelScoringBindingID: NormalizeUUID(key.MLModelScoringBindingID) } : {}),
             ParametersHash: key.ParametersHash,
             InputHash: key.InputHash,
             Source: key.Source,

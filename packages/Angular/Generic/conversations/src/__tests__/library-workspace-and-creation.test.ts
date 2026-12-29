@@ -6,6 +6,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { EntityInfo, IMetadataProvider, UserInfo } from '@memberjunction/core';
 import {
   ArtifactMetadataEngine,
+  ArtifactPermissionEngine,
+  FileStorageEngineBase,
   MJArtifactEntity,
   MJArtifactTypeEntity,
   MJArtifactVersionEntity,
@@ -637,6 +639,11 @@ describe('LibraryCreationService', () => {
 });
 
 describe('LibraryWorkspaceComponent — unified Hub + Navigator + Studio state transitions', () => {
+  beforeEach(() => {
+    vi.spyOn(FileStorageEngineBase.Instance, 'Config').mockResolvedValue(undefined);
+    vi.spyOn(FileStorageEngineBase.Instance, 'AccountsWithProviders', 'get').mockReturnValue([]);
+  });
+
   function buildWorkspaceComponent(): {
     component: LibraryWorkspaceComponent;
     emittedStates: LibraryWorkspaceState[];
@@ -659,6 +666,7 @@ describe('LibraryWorkspaceComponent — unified Hub + Navigator + Studio state t
       NavigatorSection: 'all',
       ListStyle: 'cards',
       LeftRailCollapsed: false,
+      PreferredItemViewMode: 'split',
       SelectedCollectionId: null,
       SelectedDriveId: null,
       DriveFolderPrefix: '',
@@ -784,22 +792,36 @@ describe('LibraryWorkspaceComponent — unified Hub + Navigator + Studio state t
     expect(component.SurfaceMode).toBe('hub');
     expect(component.HubTab).toBe('overview');
 
-    // Clicking a card in Hub opens Full-Canvas Studio
+    // Clicking an item defaults to Split View while remembering preference
     component.OpenArtifactStudio('item-doc-1');
-    expect(component.IsFullCanvasOpen).toBe(true);
-    expect(component.FullCanvasOriginMode).toBe('hub');
+    expect(component.IsFullCanvasOpen).toBe(false);
+    expect(component.SurfaceMode).toBe('navigator');
+    expect(component.UnifiedLayout).toBe('split');
     expect(component.ActiveItem?.Name).toBe('Product Roadmap 2026');
 
-    // Clicking "Split Navigator" docks into Power Navigator alongside the left tree & item list
+    // Closing Split Studio clears ActiveArtifactId and returns cleanly to Grid/List browse layout
+    component.CloseSplitStudio();
+    expect(component.ActiveArtifactId).toBeNull();
+    expect(component.SurfaceMode).toBe('hub');
+    expect(component.UnifiedLayout).toBe('grid');
+
+    // Explicit Full-Canvas open from Hub works and remembers Full-Canvas preference on maximize
+    component.OpenArtifactStudio('item-doc-1', { fullCanvas: true });
+    expect(component.IsFullCanvasOpen).toBe(true);
+    expect(component.FullCanvasOriginMode).toBe('hub');
+
+    // Clicking "Split View" docks into Split beside the item list
     component.SwitchFullCanvasToSplitNavigator();
     expect(component.IsFullCanvasOpen).toBe(false);
     expect(component.SurfaceMode).toBe('navigator');
     expect(component.ActiveArtifactId).toBe('item-doc-1');
+    expect(component.PreferredItemViewMode).toBe('split');
 
-    // Maximizing from Split Navigator and returning restores Split Navigator
+    // Maximizing from Split and returning restores Split View (and records full preference)
     component.ToggleStudioMaximize();
     expect(component.IsFullCanvasOpen).toBe(true);
     expect(component.FullCanvasOriginMode).toBe('navigator');
+    expect(component.PreferredItemViewMode).toBe('full');
     component.ExitFullCanvasToOrigin();
     expect(component.IsFullCanvasOpen).toBe(false);
     expect(component.SurfaceMode).toBe('navigator');
@@ -1027,14 +1049,18 @@ describe('LibraryWorkspaceComponent — unified Hub + Navigator + Studio state t
     expect(component.LoadMoreError).toBe('Transient paging failure');
     expect(notifySpy).toHaveBeenCalledWith('Transient paging failure', 'error', 4000);
 
-    // Verify per-artifact latest version query uses ROW_NUMBER() OVER (PARTITION BY [ArtifactID] ...) = 1 and IgnoreMaxRows
+    // Verify per-artifact version summary query uses portable OrderBy + IgnoreMaxRows (zero vendor SQL)
     const allQueries = runViewsCalls.flat();
     const latestVerQueries = allQueries.filter(
       (q) =>
         q.EntityName === 'MJ: Artifact Versions' &&
-        extraFilterAsString(q.ExtraFilter).includes('ROW_NUMBER() OVER'),
+        q.OrderBy === 'ArtifactID ASC, VersionNumber DESC' &&
+        q.IgnoreMaxRows === true,
     );
     expect(latestVerQueries.length).toBeGreaterThan(0);
+    for (const q of latestVerQueries) {
+      expect(extraFilterAsString(q.ExtraFilter)).not.toContain('ROW_NUMBER()');
+    }
 
     // Verify failed initial/full ReloadWorkspaceData sets LoadError instead of silently returning []
     mockRunViews.mockImplementationOnce(async () => [
@@ -1243,7 +1269,8 @@ describe('LibraryWorkspaceComponent — unified Hub + Navigator + Studio state t
     const view = Object.create(TasksFullViewComponent.prototype) as TasksFullViewComponent;
     const emittedSelections: Array<string | null> = [];
     Object.assign(view as object, {
-      ActiveTaskId: undefined,
+      inputsInitialized: true,
+      _activeTaskId: 'task-1',
       InspectedGroup: { RootTaskId: 'task-1' },
       InspectedStep: { StepNumber: 1 },
       SelectedTask: { ID: 'task-1' },
@@ -1253,14 +1280,7 @@ describe('LibraryWorkspaceComponent — unified Hub + Navigator + Studio state t
       TaskSelected: { emit: (id: string | null) => emittedSelections.push(id) },
     });
 
-    view.ngOnChanges({
-      activeTaskId: {
-        previousValue: 'task-1',
-        currentValue: undefined,
-        firstChange: false,
-        isFirstChange: () => false,
-      },
-    });
+    view.ActiveTaskId = undefined;
 
     expect(view.InspectedGroup).toBeNull();
     expect(view.SelectedTask).toBeNull();
@@ -1294,6 +1314,140 @@ describe('LibraryWorkspaceComponent — unified Hub + Navigator + Studio state t
     });
     return { promise, resolve: () => resolveFn() };
   }
+
+  function buildReloadWorkspace() {
+    const { component } = buildWorkspaceComponent();
+    const { provider } = createMockProvider();
+    Object.defineProperty(component, 'ProviderToUse', { configurable: true, get: () => provider });
+    Object.assign(component, {
+      iconService: { GetArtifactIcon: () => 'fa-solid fa-file-lines' },
+      collectionPermByColId: new Map(),
+    });
+    vi.spyOn(ArtifactMetadataEngine.Instance, 'Config').mockResolvedValue(undefined);
+    vi.spyOn(ArtifactMetadataEngine.Instance, 'ArtifactTypes', 'get').mockReturnValue(ARTIFACT_TYPES);
+    const scan = vi.spyOn(ArtifactPermissionEngine.Instance, 'BuildReadableArtifactIdSet').mockResolvedValue(new Set());
+    const resolve = vi.spyOn(ArtifactPermissionEngine.Instance, 'ResolvePermissionsBatch').mockResolvedValue(new Map());
+    return { component, provider, scan, resolve };
+  }
+
+  const artifact = (id: string, owner = TEST_USER.ID) => ({
+    ID: id, UserID: owner, Name: id, TypeID: ARTIFACT_TYPES[0].ID,
+    EnvironmentID: 'env-default', __mj_UpdatedAt: new Date('2026-11-09T15:00:00Z'),
+  });
+
+  it('batches owned summaries with links and reuses historical version IDs without scanning permissions', async () => {
+    const { component, scan, resolve } = buildReloadWorkspace();
+    const batches: RunViewParams[][] = [];
+    vi.spyOn(RunView.prototype, 'RunViews').mockImplementation(async (queries: RunViewParams[]) => {
+      batches.push(queries);
+      return queries.map(q => {
+        const filter = extraFilterAsString(q.ExtraFilter);
+        if (q.EntityName === 'MJ: Collections' && filter.includes('OwnerID=')) {
+          return okRunViewResult([{ ID: 'folder', Name: 'Owned', OwnerID: TEST_USER.ID }]);
+        }
+        if (q.EntityName === 'MJ: Artifacts' && filter.includes('UserID=')) return okRunViewResult([artifact('mine')]);
+        if (q.EntityName === 'MJ: Collection Artifacts') {
+          return okRunViewResult([{ ID: 'link', CollectionID: 'folder', ArtifactVersionID: 'v1', ArtifactID: 'mine' }]);
+        }
+        if (q.EntityName === 'MJ: Artifact Versions') {
+          return okRunViewResult([1, 2].map(n => ({ ID: 'v' + n, ArtifactID: 'mine', VersionNumber: n })));
+        }
+        return okRunViewResult([]);
+      });
+    });
+    await component.ReloadWorkspaceData();
+    expect(component.LoadError).toBeNull();
+    expect(batches[1].map(q => q.EntityName)).toEqual(['MJ: Collection Artifacts', 'MJ: Artifact Versions']);
+    expect(batches.flat().filter(q => q.EntityName === 'MJ: Artifact Versions')).toHaveLength(1);
+    expect(component.AllItems[0]).toMatchObject({ LatestVersionId: 'v2', CollectionIds: ['folder'] });
+    expect(scan).not.toHaveBeenCalled();
+    expect(resolve).not.toHaveBeenCalled();
+  });
+
+  it('uses a key-only lookup for legacy collection links and resolves only unmatched rows with read-only fallback', async () => {
+    const { component, provider, scan, resolve } = buildReloadWorkspace();
+    resolve.mockResolvedValue(new Map([['allow', {
+      ArtifactID: 'allow', CanRead: true, CanEdit: true, CanDelete: true, CanShare: true,
+      Source: 'Delegate', Reason: 'Allowed',
+    }]]));
+    const versionQueries: RunViewParams[] = [];
+    vi.spyOn(RunView.prototype, 'RunViews').mockImplementation(async (queries: RunViewParams[]) =>
+      queries.map(q => {
+        const filter = extraFilterAsString(q.ExtraFilter);
+        if (q.EntityName === 'MJ: Collections' && filter.includes('OwnerID=')) {
+          return okRunViewResult([{ ID: 'folder', Name: 'Owned', OwnerID: TEST_USER.ID }]);
+        }
+        if (q.EntityName === 'MJ: Collection Artifacts') {
+          return okRunViewResult([
+            { ID: 'old', CollectionID: 'folder', ArtifactID: null, ArtifactVersionID: 'legacy' },
+            { ID: 'grant', CollectionID: 'folder', ArtifactID: 'allow', ArtifactVersionID: 'missing1' },
+            { ID: 'deny', CollectionID: 'folder', ArtifactID: 'deny', ArtifactVersionID: 'missing2' },
+            { ID: 'outside', CollectionID: 'folder', ArtifactID: 'outside', ArtifactVersionID: 'foreign' },
+          ]);
+        }
+        if (q.EntityName === 'MJ: Artifacts' && filter.includes('ID IN (')) {
+          return okRunViewResult([
+            artifact('inherited', 'other'), artifact('allow', 'other'), artifact('deny', 'other'),
+            { ...artifact('outside', 'other'), EnvironmentID: 'another-env' },
+          ]);
+        }
+        if (q.EntityName === 'MJ: Artifact Versions') {
+          versionQueries.push(q);
+          if (filter.startsWith('ID IN')) return okRunViewResult([{ ID: 'legacy', ArtifactID: 'inherited' }]);
+          return okRunViewResult([{ ID: 'legacy', ArtifactID: 'inherited', VersionNumber: 1 }]);
+        }
+        return okRunViewResult([]);
+      }),
+    );
+    await component.ReloadWorkspaceData();
+    expect(component.LoadError).toBeNull();
+    expect(versionQueries).toHaveLength(2);
+    expect(versionQueries[0]).toMatchObject({ Fields: ['ID', 'ArtifactID'], ExtraFilter: "ID IN ('legacy')" });
+    expect(versionQueries[1].ExtraFilter).not.toContain('outside');
+    expect(resolve).toHaveBeenCalledExactlyOnceWith(provider, ['allow', 'deny'], TEST_USER);
+    expect(scan).not.toHaveBeenCalled();
+    expect(component.AllItems.map(i => i.Id)).toEqual(['inherited', 'allow']);
+    expect(component.AllItems[1]).toMatchObject({ CanEdit: false, CanDelete: false, CanShare: false });
+  });
+
+  it('loads drives in parallel and ignores the stale page, totals, cursors and drives after a new reload', async () => {
+    const { component } = buildReloadWorkspace();
+    const started = createDeferred();
+    const gate = createDeferred();
+    const drive = component.ConnectedDrives[0].AccountWithProvider;
+    vi.spyOn(FileStorageEngineBase.Instance, 'AccountsWithProviders', 'get')
+      .mockReturnValueOnce([drive]).mockReturnValue([]);
+    let first = true;
+    const offsets: number[] = [];
+    vi.spyOn(RunView.prototype, 'RunViews').mockImplementation(async (queries: RunViewParams[]) => {
+      if (first) {
+        first = false;
+        started.resolve();
+        await gate.promise;
+        return [okRunViewResult([artifact('old1'), artifact('old2')], 99), ...queries.slice(1).map(() => okRunViewResult([]))];
+      }
+      return queries.map(q => {
+        if (q.EntityName === 'MJ: Artifacts' && extraFilterAsString(q.ExtraFilter).includes('UserID=')) {
+          offsets.push(q.StartRow ?? 0);
+          return okRunViewResult([artifact('fresh')], 3);
+        }
+        return okRunViewResult([]);
+      });
+    });
+    const old = component.ReloadWorkspaceData();
+    await started.promise;
+    expect(FileStorageEngineBase.Instance.Config).toHaveBeenCalledTimes(1);
+    await component.ReloadWorkspaceData();
+    gate.resolve();
+    await old;
+    expect(component.LoadError).toBeNull();
+    expect(component.AllItems.map(i => i.Id)).toEqual(['fresh']);
+    expect(component.TotalArtifactCount).toBe(3);
+    expect(component.LoadedArtifactCount).toBe(1);
+    expect(component.ConnectedDrives).toEqual([]);
+    await component.LoadMoreArtifacts();
+    expect(offsets).toEqual([0, 1]);
+  });
 
   it('batches remaining MJ: Artifact Permissions pages via rv.RunViews in bounded windows and unblocks first render after Page 0', async () => {
     const { component } = buildWorkspaceComponent();
@@ -1497,6 +1651,7 @@ describe('LibraryWorkspaceComponent — unified Hub + Navigator + Studio state t
     }));
 
     const recordedArtifactFilters: string[] = [];
+    const versionFilters: string[] = [];
     const singleRunViewSpy = vi.spyOn(RunView.prototype, 'RunView');
     vi.spyOn(RunView.prototype, 'RunViews').mockImplementation(async (queries: RunViewParams[]): Promise<RunViewResult[]> =>
       queries.map((q): RunViewResult => {
@@ -1549,6 +1704,7 @@ describe('LibraryWorkspaceComponent — unified Hub + Navigator + Studio state t
         }
 
         if (q.EntityName === 'MJ: Artifact Versions') {
+          versionFilters.push(filterStr);
           const verCandidates = [
             'art-owned-alpha-1',
             'art-shared-alpha-1',
@@ -1594,6 +1750,8 @@ describe('LibraryWorkspaceComponent — unified Hub + Navigator + Studio state t
     expect(component.LoadError).toBeNull();
     expect(singleRunViewSpy).not.toHaveBeenCalled();
 
+    expect(versionFilters.join(' ')).not.toContain('art-shared-beta');
+    expect(versionFilters.join(' ')).toContain('art-shared-alpha-1');
     // Every MJ: Artifacts query scopes to EnvironmentID='env-alpha' with cross-DB-safe SQL
     expect(recordedArtifactFilters.length).toBeGreaterThanOrEqual(3);
     for (const filter of recordedArtifactFilters) {
@@ -1858,6 +2016,54 @@ describe('LibraryWorkspaceComponent — unified Hub + Navigator + Studio state t
     expect(component.IsLoadingMoreArtifacts).toBe(false);
   });
 
+  it('preserves collection context across Grid, List, and Split layouts and clears ActiveArtifactId when leaving Split', () => {
+    const { component } = buildWorkspaceComponent();
+    component.IsLoading = false;
+
+    component.OpenCollectionById('col-1');
+    expect(component.UnifiedScope).toBe('collection');
+    expect(component.SelectedCollectionId).toBe('col-1');
+    expect(component.FilteredItems.map((i) => i.Id)).toEqual(['item-doc-1']);
+
+    // Switch to Split layout: stays inside col-1 and opens first item in Split pane
+    component.SetUnifiedLayout('split');
+    expect(component.UnifiedLayout).toBe('split');
+    expect(component.UnifiedScope).toBe('collection');
+    expect(component.SelectedCollectionId).toBe('col-1');
+    expect(component.ActiveArtifactId).toBe('item-doc-1');
+    expect(component.IsFullCanvasOpen).toBe(false);
+
+    // Switch to Grid or List layout: clears ActiveArtifactId so item grid/list stays visible (never bounces to full canvas)
+    component.SetUnifiedLayout('grid');
+    expect(component.UnifiedLayout).toBe('grid');
+    expect(component.UnifiedScope).toBe('collection');
+    expect(component.SelectedCollectionId).toBe('col-1');
+    expect(component.ActiveArtifactId).toBeNull();
+    expect(component.IsFullCanvasOpen).toBe(false);
+    expect(component.FilteredItems.map((i) => i.Id)).toEqual(['item-doc-1']);
+
+    // Simulating route param echo after switching to hub/grid keeps item grid visible
+    component.ApplyExternalRouteState({
+      mode: 'hub',
+      collectionId: 'col-1',
+      section: 'collection',
+      artifactId: null,
+    });
+    expect(component.UnifiedScope).toBe('collection');
+    expect(component.SelectedCollectionId).toBe('col-1');
+    expect(component.IsFullCanvasOpen).toBe(false);
+
+    component.SetUnifiedLayout('split');
+    expect(component.ActiveArtifactId).toBe('item-doc-1');
+
+    component.SetUnifiedLayout('list');
+    expect(component.UnifiedLayout).toBe('list');
+    expect(component.UnifiedScope).toBe('collection');
+    expect(component.SelectedCollectionId).toBe('col-1');
+    expect(component.ActiveArtifactId).toBeNull();
+    expect(component.IsFullCanvasOpen).toBe(false);
+  });
+
   it('uses 100% --mj-* semantic CSS design tokens with zero hardcoded hex or rgb colors', () => {
     const filesToCheck = [
       resolve(__dirname, '../lib/components/library/library-workspace.component.css'),
@@ -1869,5 +2075,36 @@ describe('LibraryWorkspaceComponent — unified Hub + Navigator + Studio state t
       expect(text).not.toMatch(/#[0-9a-fA-F]{3,8}\b/);
       expect(text).not.toMatch(/\brgba?\s*\(/);
     }
+  });
+
+  it('updates live item card preview snapshot & thumbnail when OnViewerVersionSaved fires and unifies root Library without 8-item cap', () => {
+    const { component } = buildWorkspaceComponent();
+    expect(component.UnifiedScope).toBe('home');
+    expect(component.LibraryBreadcrumbs.map((b) => b.Label)).toEqual(['Library']);
+    expect(component.ContinueWorkingItems).toHaveLength(component.FilteredItems.length);
+
+    component.OnViewerVersionSaved({
+      ArtifactID: 'item-doc-1',
+      VersionID: 'ver-doc-99',
+      VersionNumber: 9,
+      PreviewSnapshot: {
+        Kind: 'doc',
+        Heading: 'Updated Plan',
+        Excerpt: 'Live thumbnail refreshed from save event',
+      },
+      ThumbnailDataUrl: 'data:image/svg+xml;base64,dGVzdA==',
+      UpdatedAt: new Date('2026-11-13T16:00:00.000Z'),
+    });
+
+    const updated = component.AllItems.find((i) => i.Id === 'item-doc-1');
+    expect(updated?.LatestVersionId).toBe('ver-doc-99');
+    expect(updated?.LatestVersionNumber).toBe(9);
+    expect(updated?.VersionCount).toBe(9);
+    expect(updated?.PreviewSnapshot).toEqual({
+      Kind: 'doc',
+      Heading: 'Updated Plan',
+      Excerpt: 'Live thumbnail refreshed from save event',
+    });
+    expect(updated?.ThumbnailDataUrl).toBe('data:image/svg+xml;base64,dGVzdA==');
   });
 });

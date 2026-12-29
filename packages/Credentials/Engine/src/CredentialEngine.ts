@@ -1,11 +1,15 @@
 import {
     BaseEngine,
+    CompositeKey,
     EntityInfo,
+    EntityPermissionType,
     IMetadataProvider,
     LogError,
     LogStatus,
     Metadata,
-    UserInfo
+    StampRecordAsSystem,
+    UserInfo,
+    WellKnownUserSource
 } from "@memberjunction/core";
 import { IsValueEncrypted, UUIDsEqual } from "@memberjunction/global";
 
@@ -22,6 +26,7 @@ import {
     CredentialResolutionOptions,
     ResolvedCredential,
     StoreCredentialOptions,
+    UpdateCredentialOptions,
     CredentialValidationResult,
     CredentialAccessDetails,
     UserDelegatedOAuthCredentialValues,
@@ -531,7 +536,7 @@ export class CredentialEngine extends BaseEngine<CredentialEngine> {
         this.validateValues(valuesWithDefaults, credType.FieldSchema, credType.ID);
 
         // Create credential entity via metadata
-        const md = this.ProviderToUse;
+        const md = options.provider ?? this.ProviderToUse;
         const credEntity = await md.GetEntityObject<MJCredentialEntity>('MJ: Credentials', contextUser);
         credEntity.NewRecord();
         credEntity.CredentialTypeID = credType.ID;
@@ -556,11 +561,14 @@ export class CredentialEngine extends BaseEngine<CredentialEngine> {
             {
                 operation: 'Create',
                 success: true
-            }
+            },
+            md
         );
 
-        // Refresh cache
-        await this.RefreshItem('_credentials');
+        // With a caller's provider the entity-event subscription updates the cache.
+        if (!options.provider) {
+            await this.RefreshItem('_credentials');
+        }
 
         return credEntity;
     }
@@ -582,11 +590,13 @@ export class CredentialEngine extends BaseEngine<CredentialEngine> {
      * @param credentialId - ID of the credential to update
      * @param values - New credential values
      * @param contextUser - Required user context
+     * @param options - Optional provider and new name
      */
     public async UpdateCredential(
         credentialId: string,
         values: Record<string, string>,
-        contextUser: UserInfo
+        contextUser: UserInfo,
+        options?: UpdateCredentialOptions
     ): Promise<void> {
         this.TryThrowIfNotLoaded();
 
@@ -595,7 +605,7 @@ export class CredentialEngine extends BaseEngine<CredentialEngine> {
         // this row before we commit would otherwise rewrite Values from its stale
         // snapshot and silently revert this update.
         await this.enqueueCredentialWrite(credentialId, async () => {
-            const md = this.ProviderToUse;
+            const md = options?.provider ?? this.ProviderToUse;
             const credEntity = await md.GetEntityObject<MJCredentialEntity>('MJ: Credentials', contextUser);
             const loaded = await credEntity.Load(credentialId);
             if (!loaded) {
@@ -617,6 +627,9 @@ export class CredentialEngine extends BaseEngine<CredentialEngine> {
                 // No credential type found, just use provided values
                 credEntity.Values = JSON.stringify(values);
             }
+            if (options?.name) {
+                credEntity.Name = options.name;
+            }
 
             const saved = await credEntity.Save();
             if (!saved) {
@@ -627,10 +640,12 @@ export class CredentialEngine extends BaseEngine<CredentialEngine> {
             await this.logAccess(credEntity, contextUser, {
                 operation: 'Update',
                 success: true
-            });
+            }, md);
 
-            // Refresh cache
-            await this.RefreshItem('_credentials');
+            // With a caller's provider the entity-event subscription updates the cache.
+            if (!options?.provider) {
+                await this.RefreshItem('_credentials');
+            }
         });
     }
 
@@ -1135,42 +1150,31 @@ export class CredentialEngine extends BaseEngine<CredentialEngine> {
      * Minimum time, in ms, between two `LastUsedAt` (or two `LastValidatedAt`) saves of one
      * credential from this process. 0 saves on every use.
      *
-     * Each touch is a full-row save, so it costs a Record Change and an audit-visible write, and
-     * while it runs it can revert a change another process commits to the same row (a
-     * write-all-columns `spUpdate`, issue #4339). Credentials are read on hot paths — a server
-     * resolving an API key per request — so touching on every read multiplies both. The
-     * timestamps are informational; a minute of staleness is the trade, the same one
-     * `APIKeyEngine` makes for API keys.
+     * Each touch is an entity save, so it costs a database round trip, a Record Change and a cache
+     * invalidation. Credentials are read on hot paths (a server resolving an API key per request),
+     * so touching on every read multiplies all three. The timestamps are informational; a minute of
+     * staleness is the trade, the same one `APIKeyEngine` makes for API keys.
      */
     public TimestampTouchIntervalMs = 60_000;
 
     /** When this process last started a touch, keyed `credentialId|column` (lower-cased). */
     private _lastTimestampTouchAt: Map<string, number> = new Map();
 
+    /** Set once a missing right to create audit rows is logged; it would otherwise repeat on every read. */
+    private _auditRefusalLogged = false;
+
     /**
      * Serializes writes to a single credential row within this process.
      *
-     * Why: BaseEntity.Save() writes every updatable column from the entity's
-     * in-memory snapshot. The fire-and-forget LastUsedAt/LastValidatedAt touches
-     * load the row, and if a legitimate updateCredential() commits between that
-     * load and the touch's save, the touch rewrites Values from its stale
-     * decrypted snapshot — silently reverting the update (last writer wins, both
-     * paths report success). Chaining every write to the same credential through
-     * one promise makes each operation load only after the previous one
-     * committed, so a full-row save always writes a current snapshot.
+     * Why: each operation loads the row and then saves it, so two that overlap work from the same
+     * starting values. Chaining them makes each one load only after the previous one committed.
+     * A save normally sends only the columns that changed, so a timestamp touch does not carry
+     * `Values` back; with `databaseSettings.deltaUpdates: false` a save sends every column, and
+     * this ordering is then what stops a touch from reverting a concurrent updateCredential().
      *
      * Scope, precisely: this serializes the writes that go THROUGH THIS ENGINE —
-     * updateCredential and the two timestamp touches. It is not a lock on the row.
-     * Code that loads and saves the `MJ: Credentials` entity directly is outside
-     * the chain and can still interleave with a touch; `IntegrationDiscoveryResolver`
-     * writes `Values` that way in two places today. A new in-process writer of this
-     * entity should call updateCredential rather than saving the entity itself, or
-     * route through enqueueCredentialWrite, so it inherits this ordering.
-     *
-     * And two separate processes can still clobber each other's columns regardless —
-     * that is a property of MJ's write-all-columns spUpdate semantics affecting every
-     * entity, tracked in issue #4339. {@link TimestampTouchIntervalMs} keeps the
-     * timestamp touches, the most frequent of those writes, rare.
+     * updateCredential and the two timestamp touches. It is not a lock on the row: code that saves
+     * the `MJ: Credentials` entity directly, and other server processes, are outside the chain.
      *
      * The returned promise settles with the operation's own outcome; a rejected
      * operation does not break the chain for subsequent writers.
@@ -1212,9 +1216,9 @@ export class CredentialEngine extends BaseEngine<CredentialEngine> {
 
     /**
      * Runs a timestamp touch unless this process started one for the same credential and column
-     * within {@link TimestampTouchIntervalMs}. The slot is claimed before the save, so a burst of
-     * concurrent reads schedules one touch; a touch that does not save gives the slot back so the
-     * next read retries.
+     * within {@link TimestampTouchIntervalMs}. The slot is claimed before the save and kept whatever
+     * its outcome: a burst of reads schedules one touch, and a save that keeps failing is attempted
+     * once per interval rather than on every read (#7920).
      */
     private async touchThrottled(credentialId: string, column: 'LastUsedAt' | 'LastValidatedAt', contextUser: UserInfo): Promise<void> {
         const key = `${credentialId.trim().toLowerCase()}|${column}`;
@@ -1224,47 +1228,27 @@ export class CredentialEngine extends BaseEngine<CredentialEngine> {
             return;
         }
         this._lastTimestampTouchAt.set(key, now);
-        const saved = await this.enqueueCredentialWrite(credentialId, () =>
+        await this.enqueueCredentialWrite(credentialId, () =>
             this.touchCredentialTimestamp(credentialId, column, contextUser));
-        if (!saved && this._lastTimestampTouchAt.get(key) === now) {
-            this._lastTimestampTouchAt.delete(key);
-        }
     }
 
     /**
-     * Sets a timestamp column via a normal entity save. Must only run inside
-     * {@link enqueueCredentialWrite} — unserialized, the full-row save this
-     * performs is exactly the stale-snapshot clobber described there.
-     *
-     * @returns true when the timestamp was saved or the row no longer exists; false when the save failed
+     * Sets a timestamp column. Saved as the MJ system user: most callers may not update credential
+     * rows (the stock `UI` role may not even read them), and the timestamp records that the server
+     * used the credential, not an edit the caller makes. {@link StampRecordAsSystem} logs a failure and does not throw.
      */
     private async touchCredentialTimestamp(
         credentialId: string,
         column: 'LastUsedAt' | 'LastValidatedAt',
         contextUser: UserInfo
-    ): Promise<boolean> {
-        try {
-            const md = this.ProviderToUse;
-            const credEntity = await md.GetEntityObject<MJCredentialEntity>('MJ: Credentials', contextUser);
-            const loaded = await credEntity.Load(credentialId);
-            if (!loaded) {
-                return true; // Row deleted since the read that triggered this touch — nothing to do
-            }
-            if (column === 'LastUsedAt') {
-                credEntity.LastUsedAt = new Date();
-            } else {
-                credEntity.LastValidatedAt = new Date();
-            }
-            const saved = await credEntity.Save();
-            if (!saved) {
-                LogError(`CredentialEngine: ${column} save failed for credential ${credentialId}: ${credEntity.LatestResult?.CompleteMessage ?? 'no result message'}`);
-            }
-            return saved;
-        } catch (e) {
-            // Non-fatal - just log
-            LogError(e);
-            return false;
-        }
+    ): Promise<void> {
+        await StampRecordAsSystem<MJCredentialEntity>({
+            EntityName: 'MJ: Credentials',
+            Key: CompositeKey.FromID(credentialId),
+            Provider: this.ProviderToUse,
+            Caller: contextUser,
+            Apply: credential => { credential[column] = new Date(); },
+        });
     }
 
     /**
@@ -1287,12 +1271,14 @@ export class CredentialEngine extends BaseEngine<CredentialEngine> {
     }
 
     /**
-     * Logs credential access to the AuditLog entity.
+     * Logs credential access to the AuditLog entity. Written as the MJ system user, so the audit
+     * trail does not depend on the caller's own right to create audit rows; `UserID` names the caller.
      */
     private async logAccess(
         credential: MJCredentialEntity | null,
         contextUser: UserInfo | undefined,
-        details: CredentialAccessDetails
+        details: CredentialAccessDetails,
+        provider?: IMetadataProvider
     ): Promise<void> {
         try {
             // Skip logging if no context user (can't create audit log without user)
@@ -1300,8 +1286,17 @@ export class CredentialEngine extends BaseEngine<CredentialEngine> {
                 return;
             }
 
-            const md = this.ProviderToUse;
-            const auditLog = await md.GetEntityObject<MJAuditLogEntity>('MJ: Audit Logs', contextUser);
+            const md = provider ?? this.ProviderToUse;
+            const writer = await WellKnownUserSource.Instance.GetSystemUserOr(md, contextUser);
+            const auditLog = await md.GetEntityObject<MJAuditLogEntity>('MJ: Audit Logs', writer);
+            if (!auditLog.CheckPermissions(EntityPermissionType.Create, false)) {
+                // Checked first because a refused Save() reports the user's name and email.
+                if (!this._auditRefusalLogged) {
+                    this._auditRefusalLogged = true;
+                    LogError("Failed to log credential access: the writing user may not create 'MJ: Audit Logs' rows. Logged once per process.");
+                }
+                return;
+            }
             auditLog.NewRecord();
 
             auditLog.UserID = contextUser.ID;
@@ -1323,7 +1318,9 @@ export class CredentialEngine extends BaseEngine<CredentialEngine> {
                 auditLog.RecordID = credential.ID;
             }
 
-            await auditLog.Save();
+            if (!await auditLog.Save()) {
+                LogError(`Failed to log credential access: ${auditLog.LatestResult?.CompleteMessage ?? 'no result message'}`);
+            }
         } catch (e) {
             // Non-fatal - don't let audit logging failure break credential access
             LogError(`Failed to log credential access: ${e}`);

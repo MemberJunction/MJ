@@ -1,0 +1,56 @@
+<div class="telemetry-widget">
+    <div class="telemetry-widget__subrow">
+        <span class="telemetry-widget__sub">{{ SubtitleText }}</span>
+        @if (IsAuthorized) {
+            <button type="button" class="telemetry-widget__link" (click)="OpenTelemetry()">
+                Open Telemetry <i class="fa-solid fa-arrow-right" aria-hidden="true"></i>
+            </button>
+        }
+    </div>
+
+    @if (ErrorMessage) {
+        <p class="telemetry-widget__error">{{ ErrorMessage }}</p>
+    } @else if (Points.length > 0) {
+        <div class="telemetry-widget__chart-wrap">
+            <svg class="telemetry-widget__svg" viewBox="0 0 600 184" preserveAspectRatio="xMidYMid meet" role="img" aria-label="Requests and Latency dual-axis line chart">
+                @for (tick of RequestYTicks; track $index) {
+                    <line x1="36" [attr.y1]="tick.y" x2="544" [attr.y2]="tick.y" class="telemetry-widget__gridline" />
+                    <text x="30" [attr.y]="tick.y + 4" text-anchor="end" class="telemetry-widget__axis-text">{{ tick.value }}</text>
+                }
+                @for (tick of LatencyYTicks; track $index) {
+                    <text x="550" [attr.y]="tick.y + 4" text-anchor="start" class="telemetry-widget__axis-text">{{ tick.value }}ms</text>
+                }
+
+                @if (LatencyAreaPath) {
+                    <path [attr.d]="LatencyAreaPath" class="telemetry-widget__area-lat" />
+                    <path [attr.d]="LatencyLinePath" class="telemetry-widget__line-lat" />
+                }
+
+                @if (RequestsAreaPath) {
+                    <path [attr.d]="RequestsAreaPath" class="telemetry-widget__area-req" />
+                    <path [attr.d]="RequestsLinePath" class="telemetry-widget__line-req" />
+                }
+
+                @for (xt of XTicks; track xt.label) {
+                    <text [attr.x]="xt.x" y="176" text-anchor="middle" class="telemetry-widget__axis-text">{{ xt.label }}</text>
+                }
+            </svg>
+        </div>
+
+        <div class="telemetry-widget__footer">
+            <div class="telemetry-widget__legend">
+                <span class="telemetry-widget__legend-item">
+                    <span class="telemetry-widget__swatch telemetry-widget__swatch--req"></span> Requests / bucket
+                </span>
+                <span class="telemetry-widget__legend-item">
+                    <span class="telemetry-widget__swatch telemetry-widget__swatch--lat"></span> Avg Latency (ms)
+                </span>
+            </div>
+            <span class="telemetry-widget__share">
+                OTLP: {{ OtelStatus?.enabled ? 'Active' : 'Local-only' }}
+            </span>
+        </div>
+    } @else {
+        <p class="telemetry-widget__muted">Loading runtime telemetry...</p>
+    }
+</div>

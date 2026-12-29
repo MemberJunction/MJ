@@ -4,9 +4,10 @@
  * `LoadAgents` service (RunView over the `AI Agents` entity) and decorates
  * each option with presentation metadata (avatar color + initial letter).
  */
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useMJ } from '@/providers/mj-provider';
 import { LoadAgents, type AgentOption } from '@/data/services/agents';
+import { UseTheme } from '@/theme/ThemeContext';
 import { ColorForAgent } from '@/theme/tokens';
 
 /**
@@ -33,7 +34,8 @@ export type AgentChip = AgentOption & { color: string; initial: string };  // ca
  */
 export function UseAgents() {
     const { status } = useMJ();
-    const [agents, setAgents] = useState<AgentChip[] | null>(null);
+    const { Colors } = UseTheme();
+    const [rawAgents, setRawAgents] = useState<AgentOption[] | null>(null);
     const [loading, setLoading] = useState(false);
     const [error, setError] = useState<Error | null>(null);
 
@@ -43,11 +45,7 @@ export function UseAgents() {
         setError(null);
         try {
             const list = await LoadAgents();
-            setAgents(list.map((a) => ({
-                ...a,
-                color: ColorForAgent(a.name),
-                initial: (a.name.trim().charAt(0) || 'A').toUpperCase(),
-            })));
+            setRawAgents(list);
         } catch (e) {
             setError(e instanceof Error ? e : new Error(String(e)));
         } finally {
@@ -56,6 +54,15 @@ export function UseAgents() {
     }, [status]);
 
     useEffect(() => { void refresh(); }, [refresh]);
+
+    const agents = useMemo<AgentChip[] | null>(() => {
+        if (!rawAgents) return null;
+        return rawAgents.map((a) => ({
+            ...a,
+            color: ColorForAgent(a.name, Colors),
+            initial: (a.name.trim().charAt(0) || 'A').toUpperCase(),
+        }));
+    }, [rawAgents, Colors]);
 
     return { agents, loading, error, refresh };
 }

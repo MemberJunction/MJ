@@ -29,6 +29,7 @@ import {
 } from '@memberjunction/ng-ui-components';
 
 // MemberJunction modules
+import { AvatarStudioModule } from '@memberjunction/ng-avatar-studio';
 import { ContainerDirectivesModule } from '@memberjunction/ng-container-directives';
 import { CodeEditorModule } from '@memberjunction/ng-code-editor';
 import { ArtifactsModule } from '@memberjunction/ng-artifacts';
@@ -51,17 +52,22 @@ import { LoadComposerPlugins } from './composer-plugins/load-composer-plugins';
 
 // Components
 import { MessageItemComponent } from './components/message/message-item.component';
+import { CitedSourcesBarComponent } from './components/message/cited-sources-bar.component';
+import { AgentApprovalCardComponent } from './components/message/agent-approval-card.component';
 import { AgentHandoffCardComponent } from './components/message/agent-handoff-card.component';
 import { MessageListComponent } from './components/message/message-list.component';
 import { MessageInputComponent } from './components/message/message-input.component';
 import { DynamicFormsModule } from '@memberjunction/ng-forms';
 import { ActionableCommandsComponent } from './components/message/actionable-commands.component';
+import { ActionableCommandHostComponent } from './components/message/actionable-command-host.component';
+import { ConnectedAccountsWidgetsModule } from '@memberjunction/ng-connected-accounts';
 import { WorkflowPlanCardComponent } from './components/message/workflow-plan-card.component';
 import { TaskGraphEditorModule } from '@memberjunction/ng-task-graph-editor';
 import { ConversationMessageRatingComponent } from './components/message/conversation-message-rating.component';
 import { ConversationWorkspaceComponent } from './components/workspace/conversation-workspace.component';
 import { ConversationNavigationComponent } from './components/navigation/conversation-navigation.component';
 import { ConversationSidebarComponent } from './components/sidebar/conversation-sidebar.component';
+import { MyAgentsSectionComponent } from './components/sidebar/my-agents-section.component';
 import { RoutinesSectionComponent } from './components/sidebar/routines-section.component';
 import { ConversationListComponent } from './components/conversation/conversation-list.component';
 import { ConversationChatAreaComponent } from './components/conversation/conversation-chat-area.component';
@@ -88,8 +94,9 @@ import { TasksDropdownComponent } from './components/tasks/tasks-dropdown.compon
 import { TaskWidgetComponent } from './components/tasks/task-widget.component';
 import { AgentProcessPanelComponent } from './components/agent/agent-process-panel.component';
 import { ActiveAgentIndicatorComponent } from './components/agent/active-agent-indicator.component';
+import { AgentInstanceEditorModalComponent } from './components/agent/agent-instance-editor-modal.component';
+import { AgentPreviewPopoverComponent } from './components/agent/agent-preview-popover.component';
 import { ActiveTasksPanelComponent } from './components/active-tasks/active-tasks-panel.component';
-import { ShareModalComponent } from './components/share/share-modal.component';
 import { MembersModalComponent } from './components/members/members-modal.component';
 import { ExportModalComponent } from './components/export/export-modal.component';
 import { SearchPanelComponent } from './components/search/search-panel.component';
@@ -116,13 +123,18 @@ import { LoadRealtimeRemoteBrowserChannel } from './components/realtime/remote-b
 import { RemoteBrowserSurfaceComponent } from './components/realtime/remote-browser/remote-browser-surface.component';
 import { LoadRealtimeMediaChannel } from './components/realtime/media/media-channel';
 import { LoadClientContextChannel } from './components/realtime/channels/client-context-channel';
+import { LoadTourChannel } from './components/realtime/channels/tour-channel';
 import { LoadIdentityVerificationChannel } from './components/realtime/identity-verification/identity-verification-channel';
 import { LoadRealtimeCaptureChannels } from './components/realtime/capture/realtime-capture-channel';
 import { LoadRealtimeAvatarChannel } from './components/realtime/avatar/realtime-avatar-channel';
 import { RealtimeMediaSurfaceComponent } from './components/realtime/media/realtime-media-surface.component';
 import { LoadRealtimeInteractiveComponentChannel } from './components/realtime/interactive-component/interactive-component-channel';
 import { RealtimeInteractiveComponentSurfaceComponent } from './components/realtime/interactive-component/realtime-interactive-component-surface.component';
+import { LoadRealtimeArtifactWorkspaceChannel } from './components/realtime/artifact-workspace/artifact-workspace-channel';
+import { LoadRealtimeCardsChannel } from './components/realtime/cards/realtime-cards-channel';
+import { RealtimeArtifactWorkspaceSurfaceComponent } from './components/realtime/artifact-workspace/realtime-artifact-workspace-surface.component';
 import { RealtimeEvidencePlaybackComponent } from './components/realtime/evidence-playback/realtime-evidence-playback.component';
+import { NotetakerStudioComponent } from './notetaker/notetaker-studio.component';
 
 // Directives
 import { SearchShortcutDirective } from './directives/search-shortcut.directive';
@@ -150,7 +162,12 @@ LoadRealtimeRemoteBrowserChannel();
 LoadRealtimeMediaChannel();
 // Interactive Component channel plugin — ClientPluginClass 'RealtimeInteractiveComponentChannel'.
 LoadRealtimeInteractiveComponentChannel();
+// Artifact Workspace channel plugin — ClientPluginClass 'RealtimeArtifactWorkspaceChannel'.
+LoadRealtimeArtifactWorkspaceChannel();
+// Live Cards channel plugin — ClientPluginClass 'CardsChannel'.
+LoadRealtimeCardsChannel();
 LoadClientContextChannel();
+LoadTourChannel();
 LoadIdentityVerificationChannel();
 // The Camera and Screen Share channel plugins (ClientPluginClass 'RealtimeCameraChannel' / 'RealtimeScreenShareChannel').
 LoadRealtimeCaptureChannels();
@@ -171,11 +188,13 @@ const COMPONENTS = [
   MessageInputComponent,
   AiComposerComponent,
   ActionableCommandsComponent,
+  ActionableCommandHostComponent,
   WorkflowPlanCardComponent,
   ConversationMessageRatingComponent,
   ConversationWorkspaceComponent,
   ConversationNavigationComponent,
   ConversationSidebarComponent,
+  MyAgentsSectionComponent,
   RoutinesSectionComponent,
   ConversationListComponent,
   ConversationChatAreaComponent,
@@ -200,8 +219,8 @@ const COMPONENTS = [
   TaskWidgetComponent,
   AgentProcessPanelComponent,
   ActiveAgentIndicatorComponent,
+  AgentInstanceEditorModalComponent,
   ActiveTasksPanelComponent,
-  ShareModalComponent,
   MembersModalComponent,
   ExportModalComponent,
   SearchPanelComponent,
@@ -226,6 +245,7 @@ const COMPONENTS = [
     CommonModule,
     FormsModule,
     TaskGraphEditorModule,
+    ConnectedAccountsWidgetsModule,
     ReactiveFormsModule,
     OverlayModule,
     AngularSplitModule,
@@ -250,6 +270,7 @@ const COMPONENTS = [
     MJStatBadgeComponent,
     MJRefreshButtonComponent,
     ContainerDirectivesModule,
+    AvatarStudioModule,
     CodeEditorModule,
     ArtifactsModule,
     TestingModule,
@@ -280,8 +301,13 @@ const COMPONENTS = [
     RemoteBrowserSurfaceComponent,
     RealtimeMediaSurfaceComponent,
     RealtimeInteractiveComponentSurfaceComponent,
+    RealtimeArtifactWorkspaceSurfaceComponent,
     RealtimeEvidencePlaybackComponent,
-    AgentHandoffCardComponent
+    NotetakerStudioComponent,
+    AgentApprovalCardComponent,
+    AgentHandoffCardComponent,
+    AgentPreviewPopoverComponent,
+    CitedSourcesBarComponent
   ],
   exports: [
     ...COMPONENTS,
@@ -306,7 +332,11 @@ const COMPONENTS = [
     RemoteBrowserSurfaceComponent,
     RealtimeMediaSurfaceComponent,
     RealtimeEvidencePlaybackComponent,
-    AgentHandoffCardComponent
+    NotetakerStudioComponent,
+    AgentApprovalCardComponent,
+    AgentHandoffCardComponent,
+    AgentPreviewPopoverComponent,
+    CitedSourcesBarComponent
   ]
 })
 export class ConversationsModule {}

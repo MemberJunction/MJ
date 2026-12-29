@@ -1,0 +1,241 @@
+{
+  "TestId": "DFA8851A-B8E5-4B14-8BCF-C4E28B9114F6",
+  "AppBuildHash": "",
+  "AppVersion": "",
+  "GoalHash": "5a751365",
+  "RecordedAt": "2026-12-26T23:48:35.560Z",
+  "Viewport": {
+    "Width": 1280,
+    "Height": 720
+  },
+  "Variables": [],
+  "Steps": [
+    {
+      "Instruction": "A 'Welcome to MemberJunction' tour modal is blocking the screen. I will click 'Not now' to dismiss it so I can access the application switcher.",
+      "UrlBefore": "http://localhost:4200/app/home/Home",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Not now",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/mj-tour-host[1]/mj-tour-overlay-presenter[1]/div[2]/div[1]/mj-tour-modal-step[1]/div[1]/div[2]/div[2]/button[2]",
+          "Scope": "dialog:Welcome to MemberJunction",
+          "BoundingBox": {
+            "XMin": 604,
+            "YMin": 461,
+            "XMax": 692,
+            "YMax": 505
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/home/Home"
+      }
+    },
+    {
+      "Instruction": "The welcome modal is dismissed. I will click the application switcher dropdown next to the logo to find and open 'Version History'.",
+      "UrlBefore": "http://localhost:4200/app/home/Home",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Switch application — current: Home",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-switcher[1]/div[1]/div[1]",
+          "BoundingBox": {
+            "XMin": 62,
+            "YMin": 12,
+            "XMax": 172,
+            "YMax": 48
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/home/Home"
+      }
+    },
+    {
+      "Instruction": "The application switcher is open and 'Version History' is listed at index [47]. I will click it to open the Version History app.",
+      "UrlBefore": "http://localhost:4200/app/home/Home",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "link",
+          "Name": "Version History",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-switcher[1]/div[1]/dialog[1]/div[2]/div[2]/div[42]",
+          "Scope": "group:All applications",
+          "BoundingBox": {
+            "XMin": 788,
+            "YMin": 1358,
+            "XMax": 1063,
+            "YMax": 1437
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/home/Home"
+      },
+      "Postcondition": {
+        "UrlPattern": "http://localhost:4200/app/version-history/Labels"
+      }
+    },
+    {
+      "Instruction": "We are in the Version History app on the Labels page. The 'Diff Viewer' link is visible in the top navigation bar at index [5]. I will click it to navigate to the Diff Viewer.",
+      "UrlBefore": "http://localhost:4200/app/version-history/Labels",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "link",
+          "Name": "Diff Viewer",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-nav[1]/nav[1]/div[2]",
+          "BoundingBox": {
+            "XMin": 415,
+            "YMin": 13,
+            "XMax": 552,
+            "YMax": 47
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/version-history/Labels"
+      },
+      "Postcondition": {
+        "UrlPattern": "http://localhost:4200/app/version-history/Diff%20Viewer"
+      }
+    },
+    {
+      "Instruction": "The Diff Viewer page has loaded and shows the two mode buttons ('Label vs Current' and 'Label vs Label') and the 'Current State' indicator. I am reaching the 'diff-mode-toggle' checkpoint. I will dism",
+      "UrlBefore": "http://localhost:4200/app/version-history/Diff%20Viewer",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Not now",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/mj-tour-host[1]/aside[1]/div[2]/button[2]",
+          "Scope": "region:Suggested guided tour",
+          "BoundingBox": {
+            "XMin": 572,
+            "YMin": 648,
+            "XMax": 656,
+            "YMax": 681
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/version-history/Diff%20Viewer"
+      }
+    },
+    {
+      "Instruction": "The Diff Viewer page has loaded and shows the two mode buttons ('Label vs Current' and 'Label vs Label') and the 'Current State' indicator. I am reaching the 'diff-mode-toggle' checkpoint. I will dism",
+      "UrlBefore": "http://localhost:4200/app/version-history/Diff%20Viewer",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Label vs Label",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-version-history-diff-resource[1]/mj-page-layout[1]/mj-page-body[1]/div[1]/div[1]/button[2]",
+          "BoundingBox": {
+            "XMin": 229,
+            "YMin": 190,
+            "XMax": 382,
+            "YMax": 226
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false
+      },
+      "Postcondition": {
+        "UrlPattern": "http://localhost:4200/app/version-history/Diff%20Viewer?mode=label-to-label"
+      }
+    },
+    {
+      "Instruction": "We are in 'Label vs Label' mode and have confirmed the 'To label' selector and swap direction button appear. Now I will switch back to 'Label vs Current' mode to confirm the 'Current State' indicator ",
+      "UrlBefore": "http://localhost:4200/app/version-history/Diff%20Viewer?mode=label-to-label",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Label vs Current",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-version-history-diff-resource[1]/mj-page-layout[1]/mj-page-body[1]/div[1]/div[1]/button[1]",
+          "BoundingBox": {
+            "XMin": 49,
+            "YMin": 190,
+            "XMax": 214,
+            "YMax": 226
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/version-history/Diff%20Viewer?mode=label-to-label"
+      },
+      "Postcondition": {
+        "UrlPattern": "http://localhost:4200/app/version-history/Diff%20Viewer"
+      }
+    },
+    {
+      "Instruction": "Following the judge's feedback, I will click the 'Compare label' dropdown ('Select a label...') at index [14] to verify it is empty (only 'Select a label...' option exists), confirm the 'Compare' butt",
+      "UrlBefore": "http://localhost:4200/app/version-history/Diff%20Viewer",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "combobox",
+          "Name": "Select a label...",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-version-history-diff-resource[1]/mj-page-layout[1]/mj-page-body[1]/div[1]/div[2]/div[1]/select[1]",
+          "BoundingBox": {
+            "XMin": 49,
+            "YMin": 268,
+            "XMax": 1120,
+            "YMax": 308
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/version-history/Diff%20Viewer"
+      },
+      "CheckpointsSeen": [
+        "run-comparison"
+      ]
+    }
+  ],
+  "GoalPostconditions": [
+    {
+      "Kind": "url",
+      "UrlPattern": "http://localhost:4200/app/version-history/Diff%20Viewer",
+      "Description": "final URL of the passing run"
+    }
+  ],
+  "EndCheckpoints": [
+    "diff-mode-toggle"
+  ]
+}

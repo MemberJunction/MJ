@@ -23,8 +23,16 @@ import {
     MJSQLDialectEntity,
     QueryDefinitionRows,
     QueryEngine,
+    QUERY_APPROVAL_REFUSAL,
+    QUERY_COMPOSITION_FIELD_NAMES,
+    QUERY_DEFINITION_FIELD_NAMES,
+    QUERY_DELETE_IN_USE_REFUSAL,
+    QUERY_OWNER_REFUSAL,
+    QUERY_VALIDATION_SQL_REFUSAL,
+    UserCanApproveQueries,
 } from "@memberjunction/core-entities";
-import { EscapeSQLString, Float32VectorToBase64, RegisterClass, MJGlobal, UUIDsEqual } from "@memberjunction/global";
+import { EscapeSQLString, Float32VectorToBase64, RegisterClass, MJGlobal, UUIDSet, UUIDsEqual } from "@memberjunction/global";
+import { IsQueryParentSaveInChain, RunAsQueryParentSave } from "./queryParentSaveChain";
 import { GenericDatabaseProvider, UserCache } from "@memberjunction/generic-database-provider";
 import { CompositionFullPath } from "@memberjunction/sql-parser";
 import { EmbedTextLocalHelper, IsLocalEmbeddingStaleHelper } from "./util";
@@ -56,16 +64,30 @@ import type {
     ChildRowWriteSummary,
     CompositionTargetRead,
 } from "./query-extraction";
-import { ApplyApprovalRulesAsync, ApprovalRefusalResult } from "./approvalStamp";
+import { ApplyApprovalRulesAsync, ApprovalRefusalResult, AssertStoredColumnsPresent, RecordMissingApprovedFingerprintAsync, type StoredApprovalRow } from "./approvalStamp";
+import type { ApproverRule } from "./approvalStamp";
+
+type StoredQueryApproval = StoredApprovalRow & {
+    SQL?: string | null;
+    UsesTemplate?: boolean | null;
+    ExternalDataSourceID?: string | null;
+};
 
 /** The provider shape extraction reads and writes through. */
 type ExtractionProvider = IMetadataProvider & IRunViewProvider;
+
+/** A row the delete check reads: its ID and, for a data context item, the data context it belongs to. */
+interface QueryUseRow {
+    ID: string;
+    DataContextID?: string;
+}
 
 /** Whether `provider` can read views and create entity objects, which is all extraction's writes need. */
 function IsExtractionProvider(provider: unknown): provider is ExtractionProvider {
     if (provider === null || typeof provider !== 'object') return false;
     return typeof Reflect.get(provider, 'RunView') === 'function' && typeof Reflect.get(provider, 'GetEntityObject') === 'function';
 }
+
 
 /** Whether and how a save extracts. */
 interface ExtractionPlan {
@@ -202,10 +224,73 @@ export class MJQueryEntityServer extends MJQueryEntityExtended {
         // the save reaches applies the approval rules and extracts; doing it here too would write the
         // child rows twice, the second time from the client.
         if (this.savesOverNetwork) return super.Save(options);
+        // Finding 74: the marker rides this save's own call chain (see queryParentSaveChain.ts).
+        return RunAsQueryParentSave(this.ID, () => this.saveOnServerAsync(options));
+    }
+
+    /**
+     * Whether a save of this query is running in the current async call chain: the caller is that
+     * save's own work (its extraction writing the dialect and parameter rows, before it stamps the
+     * fingerprints), so a row saved then needs no stamp of its own. False for every other request,
+     * even while the same query is being saved there (Finding 74).
+     */
+    public static IsSaveInProgress(queryID: string): boolean {
+        return IsQueryParentSaveInChain(queryID);
+    }
+
+    /**
+     * Re-stamps `DefinitionFingerprint` from the definition as now stored. For a dialect row saved
+     * or deleted on its own, after this query's save: a metadata push writes a query's
+     * `relatedEntities` rows after the query, so the save's own stamp did not see them. Approval is
+     * untouched; only a save can approve.
+     */
+    public async RestampDefinitionFingerprintAsync(): Promise<void> {
+        await this.stampFingerprintsAsync(undefined, false);
+    }
+
+    /**
+     * D55: records the fingerprint of this query when it is Approved with none on record (see
+     * `RecordMissingApprovedFingerprintAsync`), from the definition as stored: the query row and its
+     * dialect and parameter rows. Writes the row directly, without the extraction and approval rules in
+     * {@link Save}.
+     */
+    public async RecordMissingApprovedFingerprintAsync(): Promise<boolean> {
+        return RecordMissingApprovedFingerprintAsync(
+            this,
+            'Status',
+            async () => ComputeQueryFingerprintAsync(this, await this.loadDefinitionRowsAsync()),
+            (writeOptions) => super.Save(writeOptions),
+        );
+    }
+
+    private async saveOnServerAsync(options: EntitySaveOptions | undefined): Promise<boolean> {
         let approving: boolean;
         try {
+            if (!options?.ReplayOnly) {
+                this.assertMayWriteValidationSQL();
+                this.applyOwnerRules();
+                this.returnEditedApprovalToPending();
+            }
             // Approving is a server act; a ReplayOnly save writes nothing, so it has nothing to stamp.
-            approving = !options?.ReplayOnly && await ApplyApprovalRulesAsync(this, 'Status', this.Status);
+            approving = !options?.ReplayOnly && await ApplyApprovalRulesAsync<StoredQueryApproval>(
+                this,
+                'Status',
+                this.Status,
+                this.approverRule,
+                {
+                    StoredFields: ['SQL', 'UsesTemplate', 'ExternalDataSourceID'],
+                    HasDefinitionChange: (stored) => this.hasDefinitionChangeAgainstStored(stored, options),
+                    ComputeStoredFingerprint: async (stored) =>
+                        ComputeQueryFingerprintAsync(
+                            {
+                                SQL: stored.SQL ?? null,
+                                UsesTemplate: Boolean(stored.UsesTemplate),
+                                ExternalDataSourceID: stored.ExternalDataSourceID ?? null,
+                            },
+                            await this.loadDefinitionRowsAsync(),
+                        ),
+                },
+            );
         } catch (e) {
             this.RegisterResultHistoryEntry(ApprovalRefusalResult(this, e));
             return false;
@@ -222,6 +307,100 @@ export class MJQueryEntityServer extends MJQueryEntityExtended {
             this.presetExtraction = null;
             this.refreshing = false;
         }
+    }
+
+    /**
+     * Whether this save changes the stored definition, or may: its SQL, template flag or external
+     * source differ from the stored row, or it will run extraction (Finding 70). Extraction can
+     * rewrite the parameter and dialect rows the fingerprint covers, and their own hooks are skipped
+     * while this save is in progress, so a save that extracts counts as a change even when the SQL
+     * is the same.
+     */
+    private hasDefinitionChangeAgainstStored(stored: StoredQueryApproval, options: EntitySaveOptions | undefined): boolean {
+        return (
+            (this.SQL ?? '') !== (stored.SQL ?? '') ||
+            Boolean(this.UsesTemplate) !== Boolean(stored.UsesTemplate) ||
+            !UUIDsEqual(this.ExternalDataSourceID, stored.ExternalDataSourceID) ||
+            this.GetFieldByName('SQL')?.Dirty === true ||
+            (this.DeclaredParameters?.Items?.length ?? 0) > 0 ||
+            this.ExtractionOverride === 'Force' ||
+            this.planExtraction(options, this.declaresChildRows(options)).Run
+        );
+    }
+
+    /** Whether this save writes declared child rows (see {@link PrepareDeclaredChildrenAsync}); reads nothing. */
+    private declaresChildRows(options: EntitySaveOptions | undefined): boolean {
+        if (options?.ReplayOnly || options?.SkipRelatedCollections) {
+            return false;
+        }
+        return HasDeclaredQueryChildren(CollectDeclaredQueryChildren({
+            Parameters: this.DeclaredParameters,
+            Fields: this.DeclaredFields,
+            Entities: this.DeclaredEntities,
+        }));
+    }
+
+    /**
+     * Who may approve a query: a holder of the `Queries: Approve` authorization (or an Owner). Anyone
+     * the role permissions let save a query can still save it as a draft.
+     */
+    private get approverRule(): ApproverRule {
+        return {
+            CanApprove: (user) => UserCanApproveQueries(user, this.extractionProvider),
+            Refusal: QUERY_APPROVAL_REFUSAL,
+        };
+    }
+
+    /**
+     * Refuses a save that sets `CacheValidationSQL` to text, unless the user this save runs as may
+     * approve queries. A client's cache check runs that SQL as written, with none of the checks the
+     * query's own SQL goes through, so writing it takes the same trust as approving. Clearing it is
+     * always allowed. A save with no context user is not checked, like the fingerprint stamp.
+     */
+    private assertMayWriteValidationSQL(): void {
+        // A new record writes every field it carries, so only a saved one can leave it unchanged.
+        if (!this.CacheValidationSQL?.trim() || (this.IsSaved && !this.FieldIsDirty('CacheValidationSQL'))) return;
+        const user = this.ContextCurrentUser;
+        if (user && !UserCanApproveQueries(user, this.extractionProvider)) {
+            throw new Error(QUERY_VALIDATION_SQL_REFUSAL);
+        }
+    }
+
+    /**
+     * Who owns the query. A new query is owned by the user saving it: one who does not hold
+     * `Queries: Approve` always owns what they create, and a holder may name another owner. An
+     * existing query's owner changes only for a holder. A save with no context user is not
+     * checked, like the approval rules.
+     */
+    private applyOwnerRules(): void {
+        const user = this.ContextCurrentUser;
+        if (!user) return;
+        const canApprove = (): boolean => UserCanApproveQueries(user, this.extractionProvider);
+        if (!this.IsSaved) {
+            if (!this.OwnerUserID || (!UUIDsEqual(this.OwnerUserID, user.ID) && !canApprove())) this.OwnerUserID = user.ID;
+            return;
+        }
+        if (this.FieldIsDirty('OwnerUserID') && !canApprove()) {
+            throw new Error(QUERY_OWNER_REFUSAL);
+        }
+    }
+
+    /**
+     * Saves a change to an Approved query's definition (its SQL, template flag or external source)
+     * as Pending when the user saving it does not hold `Queries: Approve`. The approval named the
+     * definition a holder approved; a new one needs a holder too. Until then every surface that lists
+     * Approved queries stops offering it, not only the runs that check the fingerprint. A change to
+     * the name, category or `Reusable` flag does the same, because other Approved queries compose
+     * this one by its path (see `QUERY_COMPOSITION_FIELD_NAMES`).
+     */
+    private returnEditedApprovalToPending(): void {
+        if (!this.IsSaved || this.Status !== 'Approved') return;
+        if (this.GetFieldByName('Status').OldValue !== 'Approved') return;
+        const edited = [...QUERY_DEFINITION_FIELD_NAMES, ...QUERY_COMPOSITION_FIELD_NAMES];
+        if (!edited.some(name => this.FieldIsDirty(name))) return;
+        const user = this.ContextCurrentUser;
+        if (!user || UserCanApproveQueries(user, this.extractionProvider)) return;
+        this.Status = 'Pending';
     }
 
     /** Whether this object saves through a network (client) provider rather than to a database. */
@@ -257,10 +436,10 @@ export class MJQueryEntityServer extends MJQueryEntityExtended {
         } else if (!this.hasSQL) {
             await this.cleanupEmptyQueryAsync();
         }
-        // The child and dialect rows are rewritten after the Query row, so the approved fingerprint is
-        // taken last, from the definition as stored.
-        if (approving) {
-            await this.stampApprovalFingerprintAsync(options);
+        // The child and dialect rows are rewritten after the Query row, so the fingerprints are taken
+        // last, from the definition as stored. A ReplayOnly save writes nothing, so it has nothing to stamp.
+        if (!options?.ReplayOnly) {
+            await this.stampFingerprintsAsync(options, approving);
         }
         if (this.lastWriteSummary) {
             this.queueDescriptionPass(this.lastWriteSummary, options, postCommit);
@@ -397,19 +576,38 @@ export class MJQueryEntityServer extends MJQueryEntityExtended {
     }
 
     /**
-     * Stores the fingerprint of the definition just approved: this row's SQL, template flag and
-     * external source, with its dialect and parameter rows read back from the database. Until this
-     * write lands the approval is not current, so a failure here fails closed.
+     * Stores the fingerprint of the definition as now stored: this row's SQL, template flag and
+     * external source, with its dialect and parameter rows read back from the database.
+     *
+     * It always goes in `DefinitionFingerprint`, which a list linked to this query compares before
+     * each refresh. On an approving save it also goes in `ApprovedFingerprint`; until that write
+     * lands the approval is not current, so a failure here fails closed. Nothing is written when
+     * neither value changed.
+     *
+     * The stamp is a second save, an update, so it is skipped for a user who may create queries but
+     * not update them (the UI role saving a draft). That user cannot approve, so only
+     * `DefinitionFingerprint` is lost, and it is left null: a list linked to the query computes the
+     * fingerprint live and treats a null stored one as unchanged.
      */
-    private async stampApprovalFingerprintAsync(options?: EntitySaveOptions): Promise<void> {
+    private async stampFingerprintsAsync(options: EntitySaveOptions | undefined, approving: boolean): Promise<void> {
         try {
-            this.ApprovedFingerprint = await ComputeQueryFingerprintAsync(this, await this.loadDefinitionRowsAsync());
+            const fingerprint = await ComputeQueryFingerprintAsync(this, await this.loadDefinitionRowsAsync());
+            this.DefinitionFingerprint = fingerprint;
+            if (approving) this.ApprovedFingerprint = fingerprint;
+            if (!this.Dirty) return;
+            if (!approving && !this.contextUserCanUpdate()) return;
             if (!await super.Save(options)) {
-                LogError(`[MJQueryEntityServer] Query "${this.Name}" was approved but its fingerprint was not saved: ${this.LatestResult?.CompleteMessage}`);
+                LogError(`[MJQueryEntityServer] Query "${this.Name}" saved, but its fingerprint was not: ${this.LatestResult?.CompleteMessage}`);
             }
         } catch (e) {
-            LogError(`[MJQueryEntityServer] Query "${this.Name}" was approved but its fingerprint could not be computed: ${e instanceof Error ? e.message : String(e)}`);
+            LogError(`[MJQueryEntityServer] Query "${this.Name}" saved, but its fingerprint could not be computed: ${e instanceof Error ? e.message : String(e)}`);
         }
+    }
+
+    /** Whether the user this save runs as may update queries; true when there is no such user. */
+    private contextUserCanUpdate(): boolean {
+        const user = this.ContextCurrentUser;
+        return !user || this.EntityInfo.GetUserPermisions(user)?.CanUpdate === true;
     }
 
     /** This query's dialect and parameter rows as stored, bypassing every cache. */
@@ -420,21 +618,92 @@ export class MJQueryEntityServer extends MJQueryEntityExtended {
         const [sqls, parameters] = await this.RunViewProviderToUse.RunViews<DefinitionRow>([
             { EntityName: 'MJ: Query SQLs', ExtraFilter: filter, Fields: ['SQLDialectID', 'SQL'], ResultType: 'simple', BypassCache: true },
             { EntityName: 'MJ: Query Parameters', ExtraFilter: filter, Fields: ['Name', 'Type', 'IsRequired', 'ValidationFilters', 'IsServerSet'], ResultType: 'simple', BypassCache: true },
-        ], this.ContextCurrentUser);
+        ], this.extractionUser);
         if (!sqls?.Success || !parameters?.Success) {
             throw new Error(`could not read the query's definition rows: ${sqls?.ErrorMessage || parameters?.ErrorMessage}`);
         }
+        // A column field security dropped would change the fingerprint without a definition change.
+        for (const row of sqls.Results) AssertStoredColumnsPresent(row, ['SQLDialectID', 'SQL'], `dialect rows of query ${this.ID}`);
+        for (const row of parameters.Results) AssertStoredColumnsPresent(row, ['Name', 'Type', 'IsRequired', 'ValidationFilters', 'IsServerSet'], `parameter rows of query ${this.ID}`);
         return { SQLs: sqls.Results, Parameters: parameters.Results };
     }
 
     override async Delete(options?: EntitySaveOptions): Promise<boolean> {
         try {
+            if (!options?.ReplayOnly && await this.deleteWouldChangeOthersRecordsAsync()) {
+                this.RegisterResultHistoryEntry(this.deleteRefusalResult(QUERY_DELETE_IN_USE_REFUSAL));
+                return false;
+            }
             return await super.Delete(options);
         } catch (e) {
             LogError('Failed to delete query:', e);
             this.LatestResult?.Errors.push(e);
             return false;
         }
+    }
+
+    /**
+     * Whether deleting this query would change records the deleting user does not own, when that
+     * user does not hold `Queries: Approve`. `spDeleteQuery` deletes the dependency rows of every
+     * query that composes this one, unlinks every list and data context item that points at it, and
+     * deletes its materialized-result links, so a user who may delete only their own queries is
+     * refused when:
+     * - another query composes it,
+     * - another user's list is sourced from it,
+     * - an item in another user's data context points at it, or
+     * - a materialized result is built from it (materialized results have no owner).
+     *
+     * Their own lists and data contexts don't stop the delete (that is the cleanup of a list's
+     * unused draft). A delete with no context user is not checked, like the approval rules.
+     *
+     * The rows are read as the system user: the deleting user's own row filters may hide another
+     * user's records, and only a yes/no leaves this method. A read that fails throws, so the delete
+     * is refused rather than let through unchecked.
+     */
+    private async deleteWouldChangeOthersRecordsAsync(): Promise<boolean> {
+        const user = this.ContextCurrentUser;
+        if (!user || UserCanApproveQueries(user, this.extractionProvider)) return false;
+        const reader = UserCache.Instance?.GetSystemUser?.() ?? user;
+        const id = EscapeSQLString(this.ID);
+        const userID = EscapeSQLString(user.ID);
+        const [dependents, lists, materialized, contextItems] = await this.RunViewProviderToUse.RunViews<QueryUseRow>([
+            { EntityName: 'MJ: Query Dependencies', ExtraFilter: `DependsOnQueryID='${id}' AND QueryID<>'${id}'`, Fields: ['ID'], MaxRows: 1, ResultType: 'simple', BypassCache: true },
+            { EntityName: 'MJ: Lists', ExtraFilter: `SourceQueryID='${id}' AND UserID<>'${userID}'`, Fields: ['ID'], MaxRows: 1, ResultType: 'simple', BypassCache: true },
+            { EntityName: 'MJ: Materialized Result Queries', ExtraFilter: `QueryID='${id}'`, Fields: ['ID'], MaxRows: 1, ResultType: 'simple', BypassCache: true },
+            { EntityName: 'MJ: Data Context Items', ExtraFilter: `QueryID='${id}'`, Fields: ['ID', 'DataContextID'], ResultType: 'simple', BypassCache: true, IgnoreMaxRows: true },
+        ], reader);
+        const reads = [dependents, lists, materialized, contextItems];
+        const failed = reads.findIndex(r => !r?.Success);
+        if (failed >= 0) {
+            throw new Error(`could not check what uses the query: ${reads[failed]?.ErrorMessage ?? 'no result'}`);
+        }
+        if (dependents.Results.length > 0 || lists.Results.length > 0 || materialized.Results.length > 0) return true;
+        return this.anotherUsersDataContextAsync(contextItems.Results, userID, reader);
+    }
+
+    /**
+     * Whether any of the data contexts these items belong to is another user's. Read in a second
+     * step, by ID, so the filter stays plain on every platform.
+     */
+    private async anotherUsersDataContextAsync(items: QueryUseRow[], userID: string, reader: UserInfo): Promise<boolean> {
+        const contextIDs = [...new UUIDSet(items.map(item => item.DataContextID).filter((contextID): contextID is string => !!contextID))];
+        if (contextIDs.length === 0) return false;
+        const idList = contextIDs.map(contextID => `'${EscapeSQLString(contextID)}'`).join(',');
+        const contexts = await this.RunViewProviderToUse.RunView<QueryUseRow>({
+            EntityName: 'MJ: Data Contexts', ExtraFilter: `ID IN (${idList}) AND UserID<>'${userID}'`,
+            Fields: ['ID'], MaxRows: 1, ResultType: 'simple', BypassCache: true,
+        }, reader);
+        if (!contexts.Success) {
+            throw new Error(`could not check whose data contexts use the query: ${contexts.ErrorMessage}`);
+        }
+        return contexts.Results.length > 0;
+    }
+
+    /** The result entry for a refused delete, carrying the reason. */
+    private deleteRefusalResult(reason: string): BaseEntityResult {
+        const result = this.refusalResult(reason);
+        result.Type = 'delete';
+        return result;
     }
 
     // ─── Extraction ──────────────────────────────────────────────────────────────

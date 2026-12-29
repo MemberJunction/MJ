@@ -175,3 +175,14 @@ Then re-run codegen in each app's repo and republish its entity package (MJ core
 - PG proc (keep in sync with the migration): [`packages/CodeGenLib/src/Database/providers/postgresql/metadataSupportObjects.ts`](../packages/CodeGenLib/src/Database/providers/postgresql/metadataSupportObjects.ts)
 - Install population: [`packages/OpenApp/Engine/src/install/install-orchestrator.ts`](../packages/OpenApp/Engine/src/install/install-orchestrator.ts) (`PersistCanonicalSchemaName`)
 - Related: [`guides/UUID_COMPARISON_GUIDE.md`](UUID_COMPARISON_GUIDE.md) (the other SS-vs-PG casing hazard)
+
+---
+
+## Related Guides & Package References
+
+- [PostgreSQL Migration Glossary](PG_MIGRATION_GLOSSARY.md) — Reference glossary for SQL Server → PostgreSQL conversion
+- [Migration → CodeGen Workflow Guide](MIGRATION_CODEGEN_WORKFLOW_GUIDE.md) — End-to-end migration and CodeGen workflow
+- [UUID Comparison Guide](UUID_COMPARISON_GUIDE.md) — UUID casing differences between SQL Server and PostgreSQL
+- [`packages/PostgreSQLDataProvider/README.md`](../packages/PostgreSQLDataProvider/README.md) — PostgreSQL provider implementation
+- [`packages/SQLDialect/README.md`](../packages/SQLDialect/README.md) — Cross-dialect SQL abstraction
+- [`packages/SQLConverter/README.md`](../packages/SQLConverter/README.md) — Deterministic SQL migration conversion

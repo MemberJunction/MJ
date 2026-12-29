@@ -1,3 +1,4 @@
+import { OpenAILiveEventProcessor, type OpenAILiveUsage } from '@memberjunction/ai-openai-live-protocol';
 import { randomUUID } from 'crypto';
 import { RegisterClass } from '@memberjunction/global';
 import {
@@ -22,16 +23,19 @@ import {
     RealtimeSessionError,
     RealtimeReasoningPlane,
     RealtimeRemoteReasoning,
+    RealtimeInstantConnectTicket,
+    RealtimeInstantConnectRefreshResult,
     ClientRealtimeSessionConfig,
     JSONObject,
+    type RealtimeConfigRecord,
     RealtimeVoiceOption,
     RealtimeProxyRegistry,
     REALTIME_SDP_EXCHANGE_PATH,
     ResolveRealtimeProxyBaseHttpUrl,
     RealtimeToolBatchBarrier,
-    MapRealtimeUsageModalityDetail,
     ReadRealtimeTurnDetection,
     DescribeUnappliedTurnDetection,
+    type RealtimeTurnDetectionSettings,
     type RealtimeInputFrame,
     type RealtimeReconnectContext,
     type RealtimeContextNoteOptions,
@@ -55,21 +59,65 @@ export interface ILiveWebSocketLike {
     close(code?: number, reason?: string): void;
 }
 
+/** OpenAI Live API `session.speech_eagerness` values. */
+export type OpenAILiveSpeechEagerness = 'low' | 'medium' | 'high';
+
 /**
- * Describes the normalized `turnDetection` settings a GPT-Live session cannot apply. Its `session.start` frame (see
- * {@link LiveClientEvent}) carries model, instructions, audio format, voice, parallel tool calls and delegation, and
- * no turn-detection block, so every requested setting is left to the model's own turn-taking.
+ * Maps MJ's normalized `Eagerness` onto OpenAI Live's `session.speech_eagerness`.
+ *
+ * OpenAI Live accepts `'low' | 'medium' | 'high'` (default `'medium'`). MJ's normalized
+ * vocabulary is `'low' | 'auto' | 'high'`, so `'auto'` maps to `'medium'` (matching
+ * OpenAI's documented default).
+ */
+export function MapOpenAILiveSpeechEagerness(
+    eagerness: RealtimeTurnDetectionSettings['Eagerness']
+): OpenAILiveSpeechEagerness | undefined {
+    switch (eagerness) {
+        case 'low': return 'low';
+        case 'auto': return 'medium';
+        case 'high': return 'high';
+        default: return undefined;
+    }
+}
+
+/**
+ * Resolves the requested OpenAI Live `session.speech_eagerness` value from a session config bag.
+ * Explicit `speechEagerness` / `speech_eagerness` wins when valid; otherwise falls back to
+ * normalized `turnDetection.Eagerness` via {@link MapOpenAILiveSpeechEagerness}.
+ */
+export function ResolveOpenAILiveSpeechEagerness(
+    config: Record<string, unknown> | undefined
+): OpenAILiveSpeechEagerness | undefined {
+    if (!config) {
+        return undefined;
+    }
+    const explicit = config['speechEagerness'] ?? config['speech_eagerness'];
+    if (explicit === 'low' || explicit === 'medium' || explicit === 'high') {
+        return explicit;
+    }
+    const requested = ReadRealtimeTurnDetection(config['turnDetection']);
+    return MapOpenAILiveSpeechEagerness(requested?.Eagerness);
+}
+
+/**
+ * Describes the normalized `turnDetection` settings a GPT-Live session cannot apply. OpenAI Live
+ * supports `session.speech_eagerness` (mapped from `Eagerness`), while `Mode`, `Threshold`,
+ * `SilenceDurationMs`, and `Coverage` have no wire equivalent and are left to the model's own turn-taking.
  *
  * @param config The session's config bag.
- * @returns The launch warning, or `undefined` when nothing was requested.
+ * @returns The launch warning, or `undefined` when nothing unapplied was requested.
  */
 export function DescribeOpenAILiveTurnDetection(config: Record<string, unknown> | undefined): string | undefined {
     const requested = ReadRealtimeTurnDetection(config?.['turnDetection']);
     if (!requested) {
         return undefined;
     }
-    return DescribeUnappliedTurnDetection('OpenAILiveRealtime', requested, ['Mode', 'Eagerness', 'Threshold', 'SilenceDurationMs', 'Coverage'],
-        'the GPT-Live session.start frame has no turn-detection settings, so the model\'s own turn-taking applies');
+    return DescribeUnappliedTurnDetection(
+        'OpenAILiveRealtime',
+        requested,
+        ['Mode', 'Threshold', 'SilenceDurationMs', 'Coverage'],
+        'the GPT-Live session configuration only supports speech_eagerness (mapped from Eagerness)'
+    );
 }
 
 /** Wire client events for OpenAI Live Realtime API. */
@@ -85,6 +133,7 @@ export type LiveClientEvent =
                   output?: { voice?: string };
               };
               parallel_tool_calls?: boolean;
+              speech_eagerness?: OpenAILiveSpeechEagerness;
               delegation?: {
                   type: 'client' | 'responses';
                   responses?: {
@@ -239,11 +288,31 @@ export class OpenAILiveSession extends BaseRealtimeSession implements IRealtimeS
     private _rejectStart!: (err: Error) => void;
     private _closePromise?: Promise<void>;
     private _resolveClose?: () => void;
-    private _countedResponseIds = new Set<string>();
     private _currentTaskRevision = 0;
     private _toolBatchBarrier = new RealtimeToolBatchBarrier();
-    private _pendingUserText = '';
-    private _pendingAssistantText = '';
+    private readonly events = new OpenAILiveEventProcessor({
+        OnStarted: id => {
+            RealtimeDiagLog(`[OpenAILiveSession][diag] session.started (id: ${id})`);
+            this._active = true;
+            this.ArmConnectionDurationTimer();
+            this._resolveStart();
+        },
+        OnAudio: delta => this.handleAudio(delta),
+        OnTranscript: transcript => this.handleTranscript(transcript),
+        OnToolCall: call => this.handleToolCall(call, true),
+        OnDelegation: call => {
+            // In the remote reasoning plane this is only a lifecycle notice.
+            if (this._options.reasoningPlane !== 'remote' && call) this.handleToolCall(call, false);
+        },
+        OnResponseCompleted: () => {
+            this.events.Flush();
+            this.NotifyTurnEnded();
+            if (this._toolBatchBarrier.IsEmpty) this.events.EndToolBatch();
+        },
+        OnUsage: usage => this.handleUsage(usage),
+        OnError: (message, code) => this.handleProviderError(message, code),
+        OnClosed: reason => this.handleSessionClosed(reason),
+    });
 
     /** Reports the frames {@link SendInput} drops, once per kind and type. */
     private readonly _droppedInput = new RealtimeDroppedInputReporter('OpenAILiveRealtime', 'this session sends audio only');
@@ -323,6 +392,7 @@ export class OpenAILiveSession extends BaseRealtimeSession implements IRealtimeS
      */
     public BumpTaskRevision(): number {
         this._toolBatchBarrier.Clear();
+        this.events.EndToolBatch();
         return ++this._currentTaskRevision;
     }
 
@@ -343,23 +413,19 @@ export class OpenAILiveSession extends BaseRealtimeSession implements IRealtimeS
         socket.addEventListener('message', (event) => {
             if (this._pendingSocket === socket) {
                 if (typeof event.data === 'string') {
-                    try {
-                        const parsed = JSON.parse(event.data) as LiveServerEvent;
-                        if (parsed.type === 'session.started') {
-                            RealtimeDiagLog(`[OpenAILiveSession][diag] Reconnect session.started (id: ${parsed.session_id})`);
-                            this._resolvePendingStart?.();
-                        } else if (parsed.type === 'error') {
-                            this._rejectPendingStart?.(new Error(parsed.error?.message || 'OpenAI Live reconnect error'));
-                        }
-                    } catch {
-                        // ignore non-JSON frame on pending socket
+                    const handshake = OpenAILiveEventProcessor.ReadHandshake(event.data);
+                    if (handshake?.Started === true) {
+                        RealtimeDiagLog(`[OpenAILiveSession][diag] Reconnect session.started (id: ${handshake.SessionID})`);
+                        this._resolvePendingStart?.();
+                    } else if (handshake?.Started === false) {
+                        this._rejectPendingStart?.(new Error(handshake.Error));
                     }
                 }
                 return;
             }
             if (this._socket !== socket) return;
             if (typeof event.data === 'string') {
-                this.handleMessage(event.data);
+                this.events.Receive(event.data);
             }
         });
 
@@ -409,10 +475,12 @@ export class OpenAILiveSession extends BaseRealtimeSession implements IRealtimeS
     }
 
     private sendSessionStart(targetSocket: ILiveWebSocketLike = this._socket): void {
-        const turnDetectionWarning = DescribeOpenAILiveTurnDetection(this._params.Config as Record<string, unknown> | undefined);
+        const config = this._params.Config as Record<string, unknown> | undefined;
+        const turnDetectionWarning = DescribeOpenAILiveTurnDetection(config);
         if (turnDetectionWarning) {
             console.warn(turnDetectionWarning);
         }
+        const speechEagerness = ResolveOpenAILiveSpeechEagerness(config);
         const compiledInstructions = this.buildInitialInstructions();
         const wireAudioFormat = this.resolveWireAudioFormat();
         const plane = this._options.reasoningPlane ?? 'local';
@@ -441,6 +509,7 @@ export class OpenAILiveSession extends BaseRealtimeSession implements IRealtimeS
                     },
                 },
                 ...(typeof parallelToolCalls === 'boolean' ? { parallel_tool_calls: parallelToolCalls } : {}),
+                ...(speechEagerness ? { speech_eagerness: speechEagerness } : {}),
                 delegation: {
                     type: plane === 'remote' || hasTools ? 'responses' : 'client',
                     ...(plane === 'remote' || hasTools
@@ -594,227 +663,75 @@ export class OpenAILiveSession extends BaseRealtimeSession implements IRealtimeS
         return OpenAILiveRealtime.CompileDelegationPolicy(tools);
     }
 
-    private handleMessage(raw: string): void {
-        let event: LiveServerEvent;
-        try {
-            event = JSON.parse(raw) as LiveServerEvent;
-        } catch {
-            RealtimeDiagLog(`[OpenAILiveSession][diag] Received non-JSON frame: ${raw.slice(0, 100)}`);
-            return;
-        }
-
-        switch (event.type) {
-            case 'session.started': {
-                RealtimeDiagLog(`[OpenAILiveSession][diag] session.started (id: ${event.session_id})`);
-                this._active = true;
-                this.ArmConnectionDurationTimer();
-                this._resolveStart();
-                break;
-            }
-
-            case 'session.output_audio.delta': {
-                if (event.delta) {
-                    this.flushPendingTranscript('user');
-                    this.NotifyTurnStarted();
-                    const buf = Buffer.from(event.delta, 'base64');
-                    const arrayBuffer = buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength);
-                    for (const handler of this._outputHandlers) {
-                        handler(arrayBuffer);
-                    }
-                }
-                break;
-            }
-
-            case 'session.input_transcript.delta': {
-                if (event.delta) {
-                    this.flushPendingTranscript('assistant');
-                    this._pendingUserText += event.delta;
-                    const t: RealtimeTranscript = {
-                        Text: event.delta,
-                        IsFinal: false,
-                        Role: 'user',
-                    };
-                    for (const handler of this._transcriptHandlers) {
-                        handler(t);
-                    }
-                }
-                break;
-            }
-
-            case 'session.output_transcript.delta': {
-                if (event.delta) {
-                    this.flushPendingTranscript('user');
-                    this.NotifyTurnStarted();
-                    this._pendingAssistantText += event.delta;
-                    const t: RealtimeTranscript = {
-                        Text: event.delta,
-                        IsFinal: false,
-                        Role: 'assistant',
-                    };
-                    for (const handler of this._transcriptHandlers) {
-                        handler(t);
-                    }
-                }
-                break;
-            }
-
-            case 'session.usage.updated': {
-                if (typeof event.usage?.seconds === 'number') {
-                    this._lastReportedSeconds = event.usage.seconds;
-                    const u: RealtimeUsage = {
-                        InputTokens: 0,
-                        OutputTokens: 0,
-                        DurationSeconds: this._lastReportedSeconds,
-                    };
-                    for (const handler of this._usageHandlers) {
-                        handler(u);
-                    }
-                }
-                break;
-            }
-
-            case 'session.delegation.created': {
-                // In remote reasoning plane, session.delegation.created is remote lifecycle notice only.
-                // Tool calls are dispatched via response.event (response.output_item.done).
-                if (this._options.reasoningPlane !== 'remote' && event.delegation_id) {
-                    this.flushPendingTranscript();
-                    this.pendingToolCallNames.set(event.delegation_id, 'backend_delegation');
-                    this.conversationMemory.Record({
-                        Kind: 'toolCall',
-                        Name: 'backend_delegation',
-                        ArgumentsJson: JSON.stringify({ delegation_id: event.delegation_id }),
-                    });
-                    const call: RealtimeToolCall = {
-                        CallID: event.delegation_id,
-                        ToolName: 'backend_delegation',
-                        Arguments: JSON.stringify({ delegation_id: event.delegation_id }),
-                        TaskRevision: this._currentTaskRevision,
-                    };
-                    for (const handler of this._toolCallHandlers) {
-                        handler(call);
-                    }
-                }
-                break;
-            }
-
-            case 'response.event': {
-                if (!event.event) {
-                    break;
-                }
-                // Trap 1: Read completed tool calls from nested response.output_item.done
-                if (event.event.type === 'response.output_item.done') {
-                    const item = event.event.item;
-                    if (item?.type === 'function_call' && item.call_id && item.name) {
-                        this.flushPendingTranscript();
-                        this.pendingToolCallNames.set(item.call_id, item.name);
-                        this.conversationMemory.Record({
-                            Kind: 'toolCall',
-                            Name: item.name,
-                            ArgumentsJson: item.arguments ?? '{}',
-                        });
-                        this._toolBatchBarrier.TrackPendingCall(item.call_id, () => {
-                            RealtimeDiagLog(`[OpenAILiveSession][diag] Tool batch timed out with pending calls; flushing response.create`);
-                            this.sendFrame({
-                                event_id: randomUUID(),
-                                type: 'response.create',
-                            });
-                        });
-                        const call: RealtimeToolCall = {
-                            CallID: item.call_id,
-                            ToolName: item.name,
-                            Arguments: item.arguments ?? '{}',
-                            TaskRevision: this._currentTaskRevision,
-                        };
-                        for (const handler of this._toolCallHandlers) {
-                            handler(call);
-                        }
-                    }
-                } else if (event.event.type === 'response.completed') {
-                    this.flushPendingTranscript();
-                    this.NotifyTurnEnded();
-                    // Trap 2 & Trap 4: response.output is empty even with pending calls;
-                    // Deduplicate token usage by response.id:
-                    const resp = event.event.response;
-                    if (resp?.id) {
-                        if (this._countedResponseIds.has(resp.id)) {
-                            break;
-                        }
-                        this._countedResponseIds.add(resp.id);
-                    }
-                    if (resp?.usage) {
-                        const u: RealtimeUsage = {
-                            InputTokens: resp.usage.input_tokens ?? 0,
-                            OutputTokens: resp.usage.output_tokens ?? 0,
-                            DurationSeconds: this._lastReportedSeconds,
-                            InputTokenDetails: MapRealtimeUsageModalityDetail(resp.usage.input_token_details),
-                            OutputTokenDetails: MapRealtimeUsageModalityDetail(resp.usage.output_token_details),
-                        };
-                        for (const handler of this._usageHandlers) {
-                            handler(u);
-                        }
-                    }
-                }
-                break;
-            }
-
-            case 'error': {
-                const err = event.error;
-                const message = err?.message || 'Unknown OpenAI Live error';
-                const isFatal = !this._active || err?.code === 'session_expired' || err?.code === 'unauthorized';
-                RealtimeDiagLog(`[OpenAILiveSession][diag] Provider error: code=${err?.code}, msg=${message}`);
-
-                if (err?.code === 'moderation_cutoff' || err?.code === 'provider_cutoff') {
-                    this.BumpTaskRevision();
-                    for (const handler of this._interruptionHandlers) {
-                        handler();
-                    }
-                }
-
-                this.dispatchError({
-                    Message: message,
-                    Code: err?.code,
-                    Fatal: isFatal,
-                });
-                break;
-            }
-
-            case 'session.closed': {
-                RealtimeDiagLog(`[OpenAILiveSession][diag] session.closed: reason=${event.reason}`);
-                this._closed = true;
-                if (this._closeRequested) {
-                    this._resolveClose?.();
-                } else {
-                    for (const h of this._closeHandlers) {
-                        h();
-                    }
-                    this.dispatchError({
-                        Message: `Session closed by server: ${event.reason ?? 'unknown'}`,
-                        Fatal: true,
-                    });
-                }
-                try {
-                    this._socket.close(1000, 'Closed');
-                } catch {
-                    // Ignore socket close failure on terminal frame
-                }
-                break;
-            }
-
-            default:
-                break;
-        }
+    private handleAudio(delta: string): void {
+        this.NotifyTurnStarted();
+        const buf = Buffer.from(delta, 'base64');
+        const audio = buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength);
+        for (const handler of this._outputHandlers) handler(audio);
     }
 
-    private flushPendingTranscript(role?: 'user' | 'assistant'): void {
-        if ((!role || role === 'user') && this._pendingUserText.trim().length > 0) {
-            const text = this._pendingUserText;
-            this._pendingUserText = '';
-            this.conversationMemory.Record({ Kind: 'user', Text: text });
+    private handleTranscript(transcript: RealtimeTranscript): void {
+        // Server consumers receive incremental text only. Complete utterances seed the next connection.
+        if (transcript.IsFinal) {
+            this.conversationMemory.Record({ Kind: transcript.Role, Text: transcript.Text });
+            return;
         }
-        if ((!role || role === 'assistant') && this._pendingAssistantText.trim().length > 0) {
-            const text = this._pendingAssistantText;
-            this._pendingAssistantText = '';
-            this.conversationMemory.Record({ Kind: 'assistant', Text: text });
+        if (transcript.Role === 'assistant') this.NotifyTurnStarted();
+        for (const handler of this._transcriptHandlers) handler(transcript);
+    }
+
+    private handleToolCall(call: RealtimeToolCall, batched: boolean): void {
+        this.events.Flush();
+        this.pendingToolCallNames.set(call.CallID, call.ToolName);
+        this.conversationMemory.Record({ Kind: 'toolCall', Name: call.ToolName, ArgumentsJson: call.Arguments });
+        if (batched) {
+            this._toolBatchBarrier.TrackPendingCall(call.CallID, () => {
+                this.events.EndToolBatch();
+                RealtimeDiagLog('[OpenAILiveSession][diag] Tool batch timed out with pending calls; flushing response.create');
+                this.sendFrame({ event_id: randomUUID(), type: 'response.create' });
+            });
+        }
+        const revisioned = { ...call, TaskRevision: this._currentTaskRevision };
+        for (const handler of this._toolCallHandlers) handler(revisioned);
+    }
+
+    private handleUsage({ Source, Raw, ...usage }: OpenAILiveUsage): void {
+        // On a socket, session.usage.updated owns duration and response.completed owns the token deltas.
+        if (Source === 'session') {
+            if (usage.DurationSeconds === undefined) return;
+            this._lastReportedSeconds = usage.DurationSeconds;
+            usage.InputTokens = 0;
+            usage.OutputTokens = 0;
+        } else if (!Raw) {
+            return;
+        }
+        usage.DurationSeconds = this._lastReportedSeconds;
+        for (const handler of this._usageHandlers) handler(usage);
+    }
+
+    private handleProviderError(message: string, code?: string): void {
+        const fatal = !this._active || code === 'session_expired' || code === 'unauthorized';
+        RealtimeDiagLog(`[OpenAILiveSession][diag] Provider error: code=${code}, msg=${message}`);
+        if (code === 'moderation_cutoff' || code === 'provider_cutoff') {
+            this.BumpTaskRevision();
+            for (const handler of this._interruptionHandlers) handler();
+        }
+        this.dispatchError({ Message: message, Code: code, Fatal: fatal });
+    }
+
+    private handleSessionClosed(reason?: string): void {
+        RealtimeDiagLog(`[OpenAILiveSession][diag] session.closed: reason=${reason}`);
+        this._closed = true;
+        if (this._closeRequested) {
+            this._resolveClose?.();
+        } else {
+            for (const handler of this._closeHandlers) handler();
+            this.dispatchError({ Message: `Session closed by server: ${reason ?? 'unknown'}`, Fatal: true });
+        }
+        try {
+            this._socket.close(1000, 'Closed');
+        } catch {
+            // Ignore socket close failure on terminal frame.
         }
     }
 
@@ -963,6 +880,7 @@ export class OpenAILiveSession extends BaseRealtimeSession implements IRealtimeS
 
             const isBatchComplete = this._toolBatchBarrier.RecordResult(callID);
             if (isBatchComplete) {
+                this.events.EndToolBatch();
                 this.sendFrame({
                     event_id: randomUUID(),
                     type: 'response.create',
@@ -1018,7 +936,7 @@ export class OpenAILiveSession extends BaseRealtimeSession implements IRealtimeS
         if (context.Abandoned) {
             throw new Error('[OpenAILiveSession] Reconnect attempt abandoned');
         }
-        this.flushPendingTranscript();
+        this.events.Flush();
         if (!this._socketFactory) {
             throw new Error('[OpenAILiveSession] No socket factory available for Reconnect');
         }
@@ -1153,7 +1071,7 @@ export class OpenAILiveSession extends BaseRealtimeSession implements IRealtimeS
         this._usageHandlers = [];
         this._interruptionHandlers = [];
         this._closeHandlers = [];
-        this._countedResponseIds.clear();
+        this.events.Reset();
     }
 
     public async Close(): Promise<void> {
@@ -1204,7 +1122,9 @@ export class OpenAILiveSession extends BaseRealtimeSession implements IRealtimeS
 @RegisterClass(BaseRealtimeModel, 'OpenAILiveRealtime')
 export class OpenAILiveRealtime extends BaseRealtimeModel {
     /** GPT-Live's session ceiling is not documented in-repo, so it stays unknown. */
-    public static override readonly DriverFacts: Readonly<RealtimeDriverFacts> = {};
+    public static override readonly DriverFacts: Readonly<RealtimeDriverFacts> = {
+        SupportedTurnSettings: { Eagerness: 'exact' },
+    };
 
     public static override readonly SupportsDynamicToolSet = true;
 
@@ -1242,21 +1162,16 @@ export class OpenAILiveRealtime extends BaseRealtimeModel {
      * Creation seam for the live WebSocket connection. Unit tests override this to return an in-memory mock.
      */
     protected createSocket(url: string, apiKey: string): ILiveWebSocketLike {
-        const WS = (
-            globalThis as unknown as {
-                WebSocket: new (
-                    url: string,
-                    protocols?: unknown,
-                    options?: { headers?: Record<string, string> }
-                ) => ILiveWebSocketLike;
-            }
-        ).WebSocket;
+        // Node's native WebSocket accepts WebSocketInit in argument two. The DOM
+        // declaration only lists subprotocols, and Node silently ignores a third argument.
+        type NodeWebSocket = new (url: string, init: { headers: Record<string, string> }) => ILiveWebSocketLike;
+        const WS = globalThis.WebSocket as typeof WebSocket & NodeWebSocket;
 
         if (!WS) {
             throw new Error('OpenAILiveRealtime requires Node 22+ or an environment with global WebSocket support.');
         }
 
-        return new WS(url, undefined, {
+        return new WS(url, {
             headers: {
                 Authorization: `Bearer ${apiKey}`,
             },
@@ -1407,11 +1322,12 @@ export class OpenAILiveRealtime extends BaseRealtimeModel {
         if (turnDetectionWarning) {
             console.warn(turnDetectionWarning);
         }
+        const speechEagerness = ResolveOpenAILiveSpeechEagerness(config);
         const mappedTools = params.Tools?.map((t) => ({
             type: 'function' as const,
             name: t.Name,
             description: t.Description,
-            parameters: t.ParametersSchema as Record<string, unknown> | undefined,
+            parameters: t.ParametersSchema,
         }));
 
         const hasTools = !!(mappedTools && mappedTools.length > 0);
@@ -1449,7 +1365,7 @@ export class OpenAILiveRealtime extends BaseRealtimeModel {
         const compiledInstructions = sections.join('\n\n');
 
         // WebRTC session config: omit audio.format entirely (negotiated via SDP)
-        const sessionPayload: Record<string, unknown> = {
+        const sessionPayload: JSONObject = {
             model: params.Model || 'gpt-live-1',
             instructions: compiledInstructions,
             audio: {
@@ -1458,6 +1374,7 @@ export class OpenAILiveRealtime extends BaseRealtimeModel {
                 },
             },
             ...(typeof parallelToolCalls === 'boolean' ? { parallel_tool_calls: parallelToolCalls } : {}),
+            ...(speechEagerness ? { speech_eagerness: speechEagerness } : {}),
             delegation: {
                 type: delegationType,
                 ...(delegationType === 'responses'
@@ -1518,7 +1435,7 @@ export class OpenAILiveRealtime extends BaseRealtimeModel {
             Model: params.Model || 'gpt-live-1',
             EphemeralToken: brokerUrl,
             ExpiresAt: ticket.ExpiresAt,
-            SessionConfig: { ...sessionPayload } as JSONObject,
+            SessionConfig: { ...sessionPayload },
             MaxSessionSeconds: maxSessionSeconds,
             ...(timing.ConnectionMaxSeconds !== undefined ? { ConnectionMaxSeconds: timing.ConnectionMaxSeconds } : {}),
             ReconnectBufferSeconds: timing.ReconnectBufferSeconds,
@@ -1530,7 +1447,7 @@ export class OpenAILiveRealtime extends BaseRealtimeModel {
      * Resolves the configured voice name from `params.Config`, accepting either lowercase `voice`
      * (the driver-neutral standard) or uppercase `Voice`, defaulting to `'alloy'`.
      */
-    private static resolveVoice(config: Record<string, unknown> | undefined): string {
+    private static resolveVoice(config: RealtimeConfigRecord | undefined): string {
         const raw = config?.['voice'] ?? config?.['Voice'];
         return typeof raw === 'string' && raw.trim().length > 0 ? raw.trim() : 'alloy';
     }
@@ -1606,5 +1523,129 @@ export class OpenAILiveRealtime extends BaseRealtimeModel {
 
         const data = (await res.json()) as { id: string; transport: { type: string; sdp: string } };
         return data;
+    }
+
+    /**
+     * Creates a pre-negotiated WebRTC Instant Connect connection ticket via `POST /v1/live/connections`.
+     *
+     * Unlike {@link ExchangeWebRtcSdp} (`POST /v1/live/sessions`), creating or refreshing a connection
+     * ticket does NOT start inference or incur the 15-second pre-bill until the browser applies the saved
+     * SDP answer and ICE checks activate the ticket. The ticket carries no `session.id`; read `session.id`
+     * from the `session.started` event on the data channel once connected.
+     */
+    public override async CreateInstantConnectTicket(
+        offerSdp: string,
+        sessionConfig?: Record<string, unknown>,
+        appMetadata?: Record<string, unknown>
+    ): Promise<RealtimeInstantConnectTicket> {
+        const payload = this.buildInstantConnectPayload(offerSdp, sessionConfig, appMetadata);
+        const res = await this.postLiveConnections(payload);
+        return {
+            TicketId: res.id,
+            ExpiresAt: res.expires_at,
+            AnswerSdp: res.transport.sdp,
+        };
+    }
+
+    /**
+     * Refreshes an existing WebRTC Instant Connect connection ticket via `POST /v1/live/connections/{id}`.
+     *
+     * - HTTP `200 OK`: returns `Status: 'kept'`; keep the original peer connection, ticket ID, and answer SDP.
+     * - HTTP `201 Created`: returns `Status: 'replaced'` with the new `TicketId`, `ExpiresAt`, and `AnswerSdp`.
+     */
+    public override async RefreshInstantConnectTicket(
+        ticketId: string,
+        offerSdp: string,
+        sessionConfig?: Record<string, unknown>,
+        appMetadata?: Record<string, unknown>
+    ): Promise<RealtimeInstantConnectRefreshResult> {
+        const payload = this.buildInstantConnectPayload(offerSdp, sessionConfig, appMetadata);
+        const { status, data } = await this.postLiveConnectionRefresh(ticketId, payload);
+        if (status === 201 && data.transport?.sdp) {
+            return {
+                Status: 'replaced',
+                TicketId: data.id,
+                ExpiresAt: data.expires_at,
+                AnswerSdp: data.transport.sdp,
+            };
+        }
+        return {
+            Status: 'kept',
+            TicketId: data.id ?? ticketId,
+            ExpiresAt: data.expires_at,
+        };
+    }
+
+    private buildInstantConnectPayload(
+        offerSdp: string,
+        sessionConfig?: Record<string, unknown>,
+        appMetadata?: Record<string, unknown>
+    ): Record<string, unknown> {
+        const scrubbedSessionConfig = sessionConfig ? ScrubRealtimeSharedConfigKeys(sessionConfig) : undefined;
+        return {
+            transport: {
+                type: 'webrtc',
+                sdp: offerSdp,
+            },
+            ...(scrubbedSessionConfig !== undefined ? { session: scrubbedSessionConfig } : {}),
+            ...(appMetadata !== undefined ? { app: appMetadata } : {}),
+        };
+    }
+
+    /**
+     * HTTP POST seam for `/v1/live/connections` (unit tests override this to mock the HTTP call).
+     */
+    protected async postLiveConnections(
+        payload: unknown
+    ): Promise<{ id: string; expires_at: number; transport: { type: string; sdp: string } }> {
+        const res = await fetch('https://api.openai.com/v1/live/connections', {
+            method: 'POST',
+            headers: {
+                Authorization: `Bearer ${this.apiKey}`,
+                'Content-Type': 'application/json',
+            },
+            body: JSON.stringify(payload),
+        });
+
+        if (!res.ok) {
+            const text = await res.text().catch(() => '');
+            throw new Error(`OpenAI Live Instant Connect ticket creation failed (${res.status}): ${text}`);
+        }
+
+        const data = (await res.json()) as {
+            id: string;
+            expires_at: number;
+            transport: { type: string; sdp: string };
+        };
+        return data;
+    }
+
+    /**
+     * HTTP POST seam for `/v1/live/connections/{id}` refresh (unit tests override this to mock the HTTP call).
+     */
+    protected async postLiveConnectionRefresh(
+        ticketId: string,
+        payload: unknown
+    ): Promise<{ status: number; data: { id: string; expires_at: number; transport?: { type: string; sdp?: string } } }> {
+        const res = await fetch(`https://api.openai.com/v1/live/connections/${encodeURIComponent(ticketId)}`, {
+            method: 'POST',
+            headers: {
+                Authorization: `Bearer ${this.apiKey}`,
+                'Content-Type': 'application/json',
+            },
+            body: JSON.stringify(payload),
+        });
+
+        if (!res.ok) {
+            const text = await res.text().catch(() => '');
+            throw new Error(`OpenAI Live Instant Connect ticket refresh failed (${res.status}): ${text}`);
+        }
+
+        const data = (await res.json()) as {
+            id: string;
+            expires_at: number;
+            transport?: { type: string; sdp?: string };
+        };
+        return { status: res.status, data };
     }
 }

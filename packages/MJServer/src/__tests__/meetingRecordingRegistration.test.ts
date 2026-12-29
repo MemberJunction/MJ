@@ -43,6 +43,7 @@ vi.mock('@memberjunction/core-entities', async (importOriginal) => {
 });
 
 import {
+  CorrelateRecordingStart,
   RegisterMeetingRecordingFile,
   ResolveMeetingConversation,
   type MeetingRecordingEgressResult,
@@ -58,7 +59,7 @@ class FakeEntity {
   public ID = 'new-id';
   public saved = false;
   public loadedID: string | null = null;
-  constructor(public kind: 'conversation' | 'file', private saveResult = true) {}
+  constructor(public kind: 'conversation' | 'file' | 'segment', private saveResult = true) {}
   NewRecord() {}
   async Load(id: string) { this.loadedID = id; return true; }
   async Save() { this.saved = this.saveResult; return this.saveResult; }
@@ -69,8 +70,8 @@ class FakeEntity {
   set TypeID(v: string) { this.fields.TypeID = v; }
   set ExternalID(v: string) { this.fields.ExternalID = v; }
   set ApplicationScope(v: string) { this.fields.ApplicationScope = v; }
-  set RecordingFileID(v: string) { this.fields.RecordingFileID = v; }
-  get RecordingFileID() { return this.fields.RecordingFileID as string; }
+  set RecordingFileID(v: string | null) { this.fields.RecordingFileID = v; }
+  get RecordingFileID() { return this.fields.RecordingFileID as string | null; }
   set EgressID(v: string) { this.fields.EgressID = v; }
   get EgressID() { return this.fields.EgressID as string; }
   // File fields
@@ -78,18 +79,48 @@ class FakeEntity {
   set ProviderID(v: string) { this.fields.ProviderID = v; }
   set ProviderKey(v: string) { this.fields.ProviderKey = v; }
   set Status(v: string) { this.fields.Status = v; }
+  get Status() { return this.fields.Status as string; }
+  // Segment fields
+  set MeetingID(v: string) { this.fields.MeetingID = v; }
+  set FileID(v: string | null) { this.fields.FileID = v; }
+  get FileID() { return this.fields.FileID as string | null; }
+  set SegmentIndex(v: number) { this.fields.SegmentIndex = v; }
+  get SegmentIndex() { return (this.fields.SegmentIndex as number) ?? 1; }
+  set RecordingMode(v: string) { this.fields.RecordingMode = v; }
+  set StartedAt(v: Date) { this.fields.StartedAt = v; }
+  set EndedAt(v: Date | null) { this.fields.EndedAt = v; }
+  get EndedAt() { return (this.fields.EndedAt as Date | null) ?? null; }
+  set DurationSeconds(v: number | null) { this.fields.DurationSeconds = v; }
+  get DurationSeconds() { return (this.fields.DurationSeconds as number | null) ?? null; }
+  set FileSizeBytes(v: number | null) { this.fields.FileSizeBytes = v; }
+  get FileSizeBytes() { return (this.fields.FileSizeBytes as number | null) ?? null; }
+  set MimeType(v: string | null) { this.fields.MimeType = v; }
+  get MimeType() { return (this.fields.MimeType as string | null) ?? null; }
+  set ErrorMessage(v: string | null) { this.fields.ErrorMessage = v; }
 }
 
-/** Builds a provider whose GetEntityObject hands back fresh fakes and records the created Files row. */
-function makeProvider(opts: { fileSaveOk?: boolean } = {}) {
-  const created: { conversation: FakeEntity[]; file: FakeEntity[] } = { conversation: [], file: [] };
+/** Builds a provider whose GetEntityObject hands back fresh fakes and records the created Files/Segments/Conversations rows. */
+function makeProvider(opts: { fileSaveOk?: boolean; fileIds?: string[] } = {}) {
+  const created: { conversation: FakeEntity[]; file: FakeEntity[]; segment: FakeEntity[] } = {
+    conversation: [],
+    file: [],
+    segment: [],
+  };
+  let fileSeq = 0;
   const provider = {
     GetEntityObject: vi.fn(async (entityName: string) => {
       if (entityName === 'MJ: Files') {
         const f = new FakeEntity('file', opts.fileSaveOk ?? true);
-        f.ID = 'file-123';
+        f.ID = opts.fileIds?.[fileSeq] ?? (fileSeq === 0 ? 'file-123' : `file-${fileSeq + 1}`);
+        fileSeq += 1;
         created.file.push(f);
         return f;
+      }
+      if (entityName === 'MJ: Meeting Recording Segments') {
+        const s = new FakeEntity('segment');
+        s.ID = `seg-${created.segment.length + 1}`;
+        created.segment.push(s);
+        return s;
       }
       const c = new FakeEntity('conversation');
       c.ID = 'conv-new';
@@ -118,8 +149,9 @@ beforeEach(() => {
 
 describe('registerMeetingRecordingFile', () => {
   it('resolves the conversation, creates the Files row pointing at the sink, and stamps the Conversation', async () => {
-    // First RunView (by EgressID) → no match; second (by RoomName) → an existing conversation.
+    // Segment lookup by EgressID -> none; Conversation by EgressID -> none; Conversation by RoomName -> existing.
     runViewMock
+      .mockResolvedValueOnce({ Success: true, Results: [] })
       .mockResolvedValueOnce({ Success: true, Results: [] })
       .mockResolvedValueOnce({ Success: true, Results: [{ ID: 'conv-existing' }] });
 
@@ -151,12 +183,35 @@ describe('registerMeetingRecordingFile', () => {
   });
 
   it('prefers matching the conversation by EgressID when present', async () => {
-    runViewMock.mockResolvedValueOnce({ Success: true, Results: [{ ID: 'conv-by-egress' }] });
+    runViewMock
+      .mockResolvedValueOnce({ Success: true, Results: [] }) // MeetingRecordingSegment by EgressID
+      .mockResolvedValueOnce({ Success: true, Results: [{ ID: 'conv-by-egress' }] }); // Conversation by EgressID
     const { provider } = makeProvider();
     const result = await RegisterMeetingRecordingFile(egress, user, provider);
     expect(result.ConversationID).toBe('conv-by-egress');
-    // Only the EgressID lookup ran (no fall-through to room-name lookup).
-    expect(runViewMock).toHaveBeenCalledTimes(1);
+    // Conversation lookup stopped at EgressID (no fall-through to room-name lookup).
+    const convCalls = runViewMock.mock.calls.filter(
+      (call) => (call[0] as { EntityName?: string })?.EntityName === 'MJ: Conversations',
+    );
+    expect(convCalls).toHaveLength(1);
+  });
+
+  it('returns existing RecordingFileID idempotently when the matched Conversation already recorded the same EgressID', async () => {
+    runViewMock
+      .mockResolvedValueOnce({ Success: true, Results: [] }) // MeetingRecordingSegment by EgressID
+      .mockResolvedValueOnce({
+        Success: true,
+        Results: [{ ID: 'conv-by-egress', RecordingFileID: 'existing-file-777', EgressID: 'eg-1' }],
+      });
+    const { provider, created } = makeProvider();
+    const result = await RegisterMeetingRecordingFile(egress, user, provider);
+    expect(result).toEqual({
+      Success: true,
+      RecordingFileID: 'existing-file-777',
+      ConversationID: 'conv-by-egress',
+    });
+    expect(created.file).toHaveLength(0);
+    expect(created.conversation).toHaveLength(0);
   });
 
   it('creates a Meeting-Room Conversation when none exists', async () => {
@@ -234,6 +289,115 @@ describe('registerMeetingRecordingFile', () => {
     const result = await RegisterMeetingRecordingFile(egress, user, provider);
     expect(result.Success).toBe(false);
     expect(result.ErrorMessage).toMatch(/Files row/i);
+  });
+
+  it('Start -> Pause -> Resume -> Stop registers TWO distinct MJ: Files rows (file-1 on segment 1, file-2 on segment 2) without reusing segment 1 file (P1-1)', async () => {
+    const { provider, created } = makeProvider({ fileIds: ['file-1', 'file-2'] });
+
+    // Segment 1 completes (Pause/Stop): segment 1 exists in Processing status, Conversation has EgressID='eg-seg-1'
+    runViewMock.mockImplementation(async (params: { EntityName: string; ExtraFilter?: string }) => {
+      if (params.EntityName === 'MJ: Meeting Recording Segments') {
+        if (params.ExtraFilter?.includes('eg-seg-1')) {
+          return {
+            Success: true,
+            Results: [{ ID: 'seg-row-1', MeetingID: 'mtg-1', FileID: null, SegmentIndex: 1, RecordingMode: 'Composite', Status: 'Processing' }],
+          };
+        }
+        if (params.ExtraFilter?.includes('eg-seg-2')) {
+          return {
+            Success: true,
+            Results: [{ ID: 'seg-row-2', MeetingID: 'mtg-1', FileID: null, SegmentIndex: 2, RecordingMode: 'Composite', Status: 'Processing' }],
+          };
+        }
+      }
+      if (params.EntityName === 'MJ: Conversations') {
+        // Simulate even the worst-case stale state where Conversation still holds RecordingFileID='file-1' alongside EgressID='eg-seg-2'!
+        if (params.ExtraFilter?.includes('eg-seg-2')) {
+          return { Success: true, Results: [{ ID: 'conv-mtg-1', RecordingFileID: 'file-1', EgressID: 'eg-seg-2' }] };
+        }
+        return { Success: true, Results: [{ ID: 'conv-mtg-1', RecordingFileID: null, EgressID: 'eg-seg-1' }] };
+      }
+      return { Success: true, Results: [] };
+    });
+
+    const reg1 = await RegisterMeetingRecordingFile(
+      { EgressID: 'eg-seg-1', RoomName: 'mj-mtg-1', OutputLocation: 'mj-mtg-1/seg-1.mp4', OutputDurationMs: 30_000, OutputSizeBytes: 1000 },
+      user,
+      provider,
+    );
+    expect(reg1.Success).toBe(true);
+    expect(reg1.RecordingFileID).toBe('file-1');
+
+    // Resume calls CorrelateRecordingStart for eg-seg-2 -> clears stale RecordingFileID on Conversation
+    const correlated = await CorrelateRecordingStart('mj-mtg-1', 'eg-seg-2', user, provider);
+    expect(correlated).toBe(true);
+    const correlatedConv = created.conversation[created.conversation.length - 1];
+    expect(correlatedConv.fields.EgressID).toBe('eg-seg-2');
+    expect(correlatedConv.fields.RecordingFileID).toBeNull();
+
+    // Segment 2 completes -> MUST create a distinct file-2 (NEVER reusing file-1!)
+    const reg2 = await RegisterMeetingRecordingFile(
+      { EgressID: 'eg-seg-2', RoomName: 'mj-mtg-1', OutputLocation: 'mj-mtg-1/seg-2.mp4', OutputDurationMs: 45_000, OutputSizeBytes: 2000 },
+      user,
+      provider,
+    );
+    expect(reg2.Success).toBe(true);
+    expect(reg2.RecordingFileID).toBe('file-2');
+    expect(reg2.RecordingFileID).not.toBe(reg1.RecordingFileID);
+    expect(created.file.map((f) => f.ID)).toEqual(['file-1', 'file-2']);
+    expect(created.file[0].fields.ProviderKey).toBe('mj-mtg-1/seg-1.mp4');
+    expect(created.file[1].fields.ProviderKey).toBe('mj-mtg-1/seg-2.mp4');
+    expect(created.segment[0].fields.FileID).toBe('file-1');
+    expect(created.segment[1].fields.FileID).toBe('file-2');
+  });
+
+  it('backfills missing/0 DurationSeconds, FileSizeBytes, EndedAt, and MimeType on an already-Ready segment without creating duplicate files (P1-3)', async () => {
+    runViewMock
+      .mockResolvedValueOnce({
+        Success: true,
+        Results: [
+          {
+            ID: 'seg-ready-1',
+            MeetingID: 'mtg-1',
+            FileID: 'file-already-1',
+            SegmentIndex: 1,
+            RecordingMode: 'Composite',
+            Status: 'Ready',
+            DurationSeconds: 0,
+            FileSizeBytes: null,
+            EndedAt: null,
+            MimeType: null,
+          },
+        ],
+      })
+      .mockResolvedValueOnce({
+        Success: true,
+        Results: [{ ID: 'conv-1', RecordingFileID: 'file-already-1', EgressID: 'eg-backfill-1' }],
+      });
+
+    const { provider, created } = makeProvider();
+    const res = await RegisterMeetingRecordingFile(
+      {
+        EgressID: 'eg-backfill-1',
+        RoomName: 'mj-mtg-1',
+        OutputLocation: 'mj-mtg-1/seg-1.mp4',
+        OutputDurationMs: 64_000,
+        OutputSizeBytes: 987_654,
+      },
+      user,
+      provider,
+    );
+
+    expect(res.Success).toBe(true);
+    expect(res.RecordingFileID).toBe('file-already-1');
+    expect(created.file).toHaveLength(0); // Idempotent: ZERO duplicate MJ: Files rows!
+    expect(created.segment).toHaveLength(1);
+    expect(created.segment[0].loadedID).toBe('seg-ready-1');
+    expect(created.segment[0].fields.DurationSeconds).toBe(64);
+    expect(created.segment[0].fields.FileSizeBytes).toBe(987_654);
+    expect(created.segment[0].fields.EndedAt).toBeInstanceOf(Date);
+    expect(created.segment[0].fields.MimeType).toBe('video/mp4');
+    expect(created.segment[0].saved).toBe(true);
   });
 });
 

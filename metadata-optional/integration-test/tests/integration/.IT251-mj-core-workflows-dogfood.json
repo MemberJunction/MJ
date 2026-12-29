@@ -1,0 +1,24 @@
+{
+  "fields": {
+    "TypeID": "@lookup:MJ: Test Types.Name=Integration Test",
+    "Name": "IT251 - MJ Core Workflows Dogfood (Inbox Triage and Agent Learning Canon Cycle)",
+    "Description": "Real-database deterministic ($0) verification for MJ Core Workflows Dogfood Pilot 1 (Inbox.TriageWorkflow -> 'Inbox: Message Triage Workflow') and Catalog Item 2 (AgentLearning.CycleWorkflow -> 'Agent Learning: Canon Cycle Workflow'): WF1 verifies shipped settings, Flow agent compilation via CompileFlowToTaskGraph/ValidateTaskGraphSpec, all 13 actions (12 workflow step actions + 1 orchestrator) with LogValue:false redaction, Smart-ON canon.learning.dreamingEnabled='true', exact canon.%/agentlearning.%/inbox.% RLS filter and permission bindings, and the Active daily scheduled job; WF2 verifies live-DB ResolveConfiguredWorkflow UUID/Name overrides, explicit disable opt-out, and fail-closed misconfiguration; WF3 executes Run Agent Learning Cycle end-to-end with DryRun=true under a disposable test principal through real ActionEngineServer + AgentRunner + FlowAgentType with strictly fixture-scoped zero-mutation assertions; WF4 verifies Developer/Integration RLS write refusal on agentlearning.%/inbox.% settings plus restricted UI-role security gates (cross-user refusal, CanCreate refusal with Failed AgentRun reconciliation, and pre-reset validation); WF5 verifies Smart-ON Dreaming $0 no-op guards (zero empty cycle rows), D61 pre-screening, content-fingerprint stability, checked teardown, and D33 duplicate-model CanonGovernanceError enforcement; WF6 executes Inbox: Message Triage Workflow through real AgentRunner + FlowAgentType and verifies all 6 Inbox action result-code contracts and fail-closed behavior.",
+    "InputDefinition": {},
+    "ExpectedOutcomes": {
+      "summary": "WF1-WF6 pass against SQL Server and PostgreSQL with $0 LLM spend, strictly isolated zero-mutation assertions on DryRun, strict privilege enforcement, and clean verified teardown."
+    },
+    "Configuration": {
+      "tier": "deterministic",
+      "transport": "server",
+      "checks": [
+        {
+          "type": "mj-core-workflows-dogfood"
+        }
+      ]
+    },
+    "Status": "Active"
+  },
+  "primaryKey": {
+    "ID": "2F17724D-8509-4AE1-BEF4-BBB017746774"
+  }
+}

@@ -27,7 +27,14 @@ vi.mock('../custom/web/worker/WebContentWorkerHost', () => ({
 
 import { WebPageContentAction } from '../custom/web/web-page-content.action';
 
-type ProcessHtml = (r: Response, outputType: string, extractMain: boolean, includeMetadata: boolean, maxLength: number) => Promise<Record<string, unknown>>;
+type ProcessHtml = (
+  r: Response,
+  outputType: string,
+  extractMain: boolean,
+  includeMetadata: boolean,
+  maxLength: number,
+  pageUrl?: string,
+) => Promise<Record<string, unknown>>;
 type ProcessPdf = (r: Response, outputType: string, includeMetadata: boolean, maxLength: number) => Promise<Record<string, unknown>>;
 
 const action = new WebPageContentAction();
@@ -49,6 +56,22 @@ describe('WebPageContentAction — where conversion runs', () => {
       Options: { OutputType: 'markdown', ExtractMainContent: true, IncludeMetadata: false, MaxLength: 500 },
     });
     expect(result).toEqual({ detectedType: 'html', content: 'from worker' });
+  });
+
+  it('forwards the source page Url into worker HtmlTransformOptions when provided', async () => {
+    host.run.mockResolvedValue({ detectedType: 'html', content: 'from worker with url' });
+    await processHtml(new Response('<h1>Hi</h1>'), 'markdown', true, true, 500, 'https://example.org/post');
+    expect(host.run).toHaveBeenCalledWith({
+      Kind: 'html',
+      Html: '<h1>Hi</h1>',
+      Options: {
+        OutputType: 'markdown',
+        ExtractMainContent: true,
+        IncludeMetadata: true,
+        MaxLength: 500,
+        Url: 'https://example.org/post',
+      },
+    });
   });
 
   it('converts HTML in-process when the worker is unavailable', async () => {

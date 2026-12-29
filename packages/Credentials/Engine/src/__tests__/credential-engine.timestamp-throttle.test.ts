@@ -1,11 +1,9 @@
 /**
  * CredentialEngine — LastUsedAt / LastValidatedAt touches are throttled per credential.
  *
- * Each touch is a full-row save. Across processes that save can revert a change another server
- * commits to the same row in the meantime (write-all-columns `spUpdate`, issue #4339): with a touch
- * on every read, a key rotated through one server was reverted by another server's touch in 13 of
- * 20 trials of a multi-process reproduction. These tests drive the real throttle and write queue;
- * only the database save (`touchCredentialTimestamp`) is stubbed.
+ * Each touch is an entity save: a round trip, a Record Change and a cache invalidation. With one on
+ * every read, a server that resolves a key per request pays all three per request. These tests drive
+ * the real throttle and write queue; only the database save (`touchCredentialTimestamp`) is stubbed.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { IMetadataProvider, UserInfo } from '@memberjunction/core';
@@ -28,7 +26,7 @@ interface EngineInternals {
     _credentialTypes: MJCredentialTypeEntity[];
     _lastTimestampTouchAt: Map<string, number>;
     logAccess: () => Promise<void>;
-    touchCredentialTimestamp: (credentialId: string, column: Column, contextUser: UserInfo) => Promise<boolean>;
+    touchCredentialTimestamp: (credentialId: string, column: Column, contextUser: UserInfo) => Promise<void>;
     updateLastUsedAt: (credentialId: string, contextUser: UserInfo) => Promise<void>;
     updateLastValidatedAt: (credentialId: string, contextUser: UserInfo) => Promise<void>;
 }
@@ -40,7 +38,7 @@ function credentialRow(id: string, name: string): MJCredentialEntity {
     } as unknown as MJCredentialEntity;
 }
 
-/** Seeds the singleton and replaces the database save with a recorder whose outcome a test can set. */
+/** Seeds the singleton and replaces the database save with a recorder. */
 function seedEngine() {
     const engine = CredentialEngine.Instance;
     const internals = engine as unknown as EngineInternals;
@@ -55,13 +53,11 @@ function seedEngine() {
     internals.logAccess = async () => undefined;
     engine.TimestampTouchIntervalMs = 60_000;
     const saves: Array<{ id: string; column: Column }> = [];
-    let outcome = true;
     internals.touchCredentialTimestamp = async (id, column) => {
         await new Promise(resolve => setTimeout(resolve, 0)); // a save is a round trip
         saves.push({ id, column });
-        return outcome;
     };
-    return { engine, internals, saves, failNextSaves: () => { outcome = false; }, succeedSaves: () => { outcome = true; } };
+    return { engine, internals, saves };
 }
 
 /** Lets the fire-and-forget touch that GetCredential starts run to completion. */
@@ -118,13 +114,18 @@ describe('CredentialEngine timestamp touch throttle', () => {
         expect(saves).toHaveLength(3);
     });
 
-    it('retries on the next read when a touch did not save', async () => {
-        const { internals, saves, failNextSaves, succeedSaves } = seedEngine();
-        failNextSaves();
-        await internals.updateLastUsedAt(CREDENTIAL_A, user);
-        succeedSaves();
-        await internals.updateLastUsedAt(CREDENTIAL_A, user);
-        await internals.updateLastUsedAt(CREDENTIAL_A, user);
+    it('attempts a touch that keeps failing once per interval, not once per read', async () => {
+        const { engine, internals, saves } = seedEngine();
+        internals.touchCredentialTimestamp = async (id, column) => {
+            saves.push({ id, column });
+            throw new Error('refused');
+        };
+        for (let i = 0; i < 5; i++) {
+            await internals.updateLastUsedAt(CREDENTIAL_A, user).catch(() => undefined);
+        }
+        expect(saves).toHaveLength(1);
+        clock += engine.TimestampTouchIntervalMs;
+        await internals.updateLastUsedAt(CREDENTIAL_A, user).catch(() => undefined);
         expect(saves).toHaveLength(2);
     });
 

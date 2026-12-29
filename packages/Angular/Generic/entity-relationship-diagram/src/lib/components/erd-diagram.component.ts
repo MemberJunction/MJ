@@ -29,6 +29,7 @@ import {
     OnDestroy,
     OnChanges,
     SimpleChanges,
+    NgZone,
     inject,
 } from '@angular/core';
 import {
@@ -87,6 +88,7 @@ export class ERDDiagramComponent implements AfterViewInit, OnDestroy, OnChanges 
 
     private readonly cdr = inject(ChangeDetectorRef);
     private readonly host = inject(ElementRef);
+    private readonly zone = inject(NgZone);
 
     // ─── INPUTS ───────────────────────────────────────────────────────────
 
@@ -172,6 +174,7 @@ export class ERDDiagramComponent implements AfterViewInit, OnDestroy, OnChanges 
         return this.ShowHeader;
     }
     @Input() public HeaderTitle = 'Entity Relationship Diagram';
+    @Input() public ShowSaveAsEditableDiagram = false;
 
     /** @deprecated Use {@link HeaderTitle}. */
     @Input() public set headerTitle(value: ERDDiagramComponent['HeaderTitle']) {
@@ -355,6 +358,7 @@ export class ERDDiagramComponent implements AfterViewInit, OnDestroy, OnChanges 
      */
     @Output() public layoutComplete = this.LayoutComplete;
     @Output() public StateChange = new EventEmitter<ERDState>();
+    @Output() public SaveAsEditableDiagramClick = new EventEmitter<void>();
 
     /**
      * @deprecated Use {@link StateChange}.
@@ -712,7 +716,9 @@ export class ERDDiagramComponent implements AfterViewInit, OnDestroy, OnChanges 
     }
 
     private watchResize(): ResizeObserver {
-        const observer = new ResizeObserver(() => this.FitToView());
+        const observer = new ResizeObserver(() => {
+            this.zone.run(() => this.FitToView());
+        });
         observer.observe(this.host.nativeElement);
         return observer;
     }
@@ -1262,7 +1268,18 @@ export class ERDDiagramComponent implements AfterViewInit, OnDestroy, OnChanges 
         return this.Refresh();
     }
 
+    /** Returns the IDs of all currently visible (post-schema & post-search) rendered ERD nodes (H1). */
+    public GetVisibleNodeIds(): string[] {
+        return (this.Layout?.nodes ?? []).map((ln) => ln.id);
+    }
+
     public GetState(): ERDState {
+        const nodePositions: Record<string, { x: number; y: number; fx?: number | null; fy?: number | null }> = {};
+        for (const ln of this.Layout?.nodes ?? []) {
+            if (Number.isFinite(ln.x) && Number.isFinite(ln.y)) {
+                nodePositions[ln.id] = { x: ln.x, y: ln.y };
+            }
+        }
         return {
             selectedNodeId: this.SelectedNodeId,
             highlightedNodeIds: [...this.HighlightedNodeIds],
@@ -1271,7 +1288,7 @@ export class ERDDiagramComponent implements AfterViewInit, OnDestroy, OnChanges 
             translateY: this.transform.y,
             focusNodeId: this.FocusNodeId,
             focusDepth: this.FocusDepth,
-            nodePositions: {},
+            nodePositions,
             layoutAlgorithm: this.ActiveLayout,
         };
     }
@@ -1311,6 +1328,10 @@ export class ERDDiagramComponent implements AfterViewInit, OnDestroy, OnChanges 
     /** @deprecated Use {@link ExportAsSVG}. */
     public exportAsSVG(): string {
         return this.ExportAsSVG();
+    }
+
+    public OnSaveAsEditableDiagramClick(): void {
+        this.SaveAsEditableDiagramClick.emit();
     }
 
     // ─── TRACK-BYs ───────────────────────────────────────────────────────

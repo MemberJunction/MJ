@@ -7,6 +7,7 @@ vi.mock('@memberjunction/core-entities', () => {
     return {
         SearchEngineBase: {
             Instance: {
+                HasActiveAgentScopes: vi.fn(async () => true),
                 Config: vi.fn(async () => {}),
                 GetAgentScopes: vi.fn(() => []),
                 GetActiveScopeByID: vi.fn(() => undefined),
@@ -58,16 +59,20 @@ vi.mock('@memberjunction/templates', () => ({
     TemplateEngineServer: { Instance: { Config: vi.fn(async () => {}), FindTemplate: mockFindTemplate, RenderTemplate: mockRenderTemplate } }
 }));
 
-vi.mock('@memberjunction/core', () => ({
-    LogError: mockLogError,
-    LogStatus: vi.fn(),
-    LogStatusEx: mockLogStatusEx,
-    IsVerboseLoggingEnabled: () => false,
-    RunView: class {
-        async RunView() { return { Success: true, Results: [] }; }
-    },
-    UserInfo: class {}
-}));
+vi.mock('@memberjunction/core', async (importOriginal) => {
+    const actual = await importOriginal<typeof import('@memberjunction/core')>();
+    return {
+        ...actual,
+        LogError: mockLogError,
+        LogStatus: vi.fn(),
+        LogStatusEx: mockLogStatusEx,
+        IsVerboseLoggingEnabled: () => false,
+        RunView: class {
+            async RunView() { return { Success: true, Results: [] }; }
+        },
+        UserInfo: class {}
+    };
+});
 
 import { AgentPreExecutionRAG, type AgentPreExecutionRAGParams } from '../agent-pre-execution-rag';
 import { SearchEngineBase } from '@memberjunction/core-entities';
@@ -510,5 +515,22 @@ describe('AgentPreExecutionRAG', () => {
             expect((payload as { tables: { rows: unknown[] }[] }).tables[0].rows.length).toBe(1);
             expect(Array.isArray((payload as { computations: unknown[] }).computations)).toBe(true);
         });
+    });
+
+    it('skips SearchEngineBase.Config when HasActiveAgentScopes returns false', async () => {
+        const hasScopesSpy = vi.mocked(SearchEngineBase.Instance.HasActiveAgentScopes);
+        const configSpy = vi.mocked(SearchEngineBase.Instance.Config);
+        hasScopesSpy.mockResolvedValueOnce(false);
+
+        const rag = new AgentPreExecutionRAG();
+        const res = await rag.Execute({
+            agent: { ID: 'agent-no-scopes', Name: 'Empty' } as MJAIAgentEntity,
+            lastUserMessage: 'hello',
+            contextUser: fakeUser,
+        });
+
+        expect(res).toBeNull();
+        expect(hasScopesSpy).toHaveBeenCalledWith('agent-no-scopes', 'PreExecution', fakeUser);
+        expect(configSpy).not.toHaveBeenCalled();
     });
 });

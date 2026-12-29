@@ -5,6 +5,7 @@
     "entryFile": "src/public-api.ts"
   },
   "allowedNonPeerDependencies": [
+    "@angular/elements",
     "@memberjunction/actions-base",
     "@memberjunction/ai-core-plus",
     "@memberjunction/ai-engine-base",
@@ -15,8 +16,10 @@
     "@memberjunction/core-entities",
     "@memberjunction/entity-communications-base",
     "@memberjunction/feature-pipelines",
+    "@memberjunction/graph",
     "@memberjunction/graphql-dataprovider",
     "@memberjunction/ng-artifacts",
+    "@memberjunction/ng-workflow-studio",
     "@memberjunction/ng-auth-services",
     "@memberjunction/ng-base-forms",
     "@memberjunction/ng-clustering",
@@ -29,9 +32,14 @@
     "@memberjunction/ng-explorer-core",
     "@memberjunction/ng-explorer-settings",
     "@memberjunction/ng-file-storage",
+    "@memberjunction/ng-mj-livekit-room",
     "@memberjunction/ng-shared",
+    "@memberjunction/ng-shared-generic",
+    "@memberjunction/ng-tours",
     "@memberjunction/rubrics-base",
     "@memberjunction/tag-engine-base",
-    "rxjs"
+    "@memberjunction/tours-runtime",
+    "rxjs",
+    "@memberjunction/ng-connected-accounts"
   ]
 }

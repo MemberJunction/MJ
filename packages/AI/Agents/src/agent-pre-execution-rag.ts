@@ -27,7 +27,7 @@
  * @module @memberjunction/ai-agents
  */
 
-import { IsVerboseLoggingEnabled, LogError, LogStatus, LogStatusEx, RunView, UserInfo } from '@memberjunction/core';
+import { AgentExecutionContext, IsVerboseLoggingEnabled, LogError, LogStatus, LogStatusEx, RunView, UserInfo, type IMetadataProvider } from '@memberjunction/core';
 import { UUIDSet, UUIDsEqual } from '@memberjunction/global';
 import {
     MJAIAgentEntity,
@@ -39,6 +39,20 @@ import {
     MJTemplateContentEntity,
 } from '@memberjunction/core-entities';
 import { AIEngine } from '@memberjunction/aiengine';
+
+function isEngineBoundToSameDatabase(engine: unknown, provider: IMetadataProvider | undefined): boolean {
+    if (!provider) return true;
+    const holder = engine as {
+        readonly ProviderToUse?: IMetadataProvider | null;
+        readonly Base?: { readonly ProviderToUse?: IMetadataProvider | null };
+    } | null | undefined;
+    const bound = holder?.ProviderToUse ?? holder?.Base?.ProviderToUse ?? null;
+    if (!bound) return !provider.InstanceConnectionString?.trim();
+    if (bound === provider) return true;
+    const boundConn = bound.InstanceConnectionString?.trim();
+    const reqConn = provider.InstanceConnectionString?.trim();
+    return Boolean(boundConn && reqConn && boundConn === reqConn);
+}
 import {
     SearchEngine,
     SearchResultItem,
@@ -93,6 +107,8 @@ export interface AgentPreExecutionRAGParams {
      * listed twice, is checked once. Empty or omitted: no audience.
      */
     audienceReaders?: UserInfo[];  // case-violation-ok-legacy-back-compat: named to match the rest of AgentPreExecutionRAGParams, which predate the rule
+    /** Executing database provider; skips RAG fail-closed on a secondary database (Opus R15-H2). */
+    provider?: IMetadataProvider;  // case-violation-ok-legacy-back-compat: matches camelCase convention on AgentPreExecutionRAGParams
     /**
      * Phase 2C: when true, consume SearchEngine.streamSearch() instead of
      * the synchronous Search() per scope. The final aggregate is identical
@@ -148,6 +164,38 @@ export class AgentPreExecutionRAG {
      */
     public async Execute(params: AgentPreExecutionRAGParams): Promise<AgentPreExecutionRAGResult | null> {
         if (!params.agent?.ID) return null;
+        const ctxManager = AgentExecutionContext?.Instance;
+        const activeAgentId = ctxManager?.ActiveAgentID ?? null;
+        if (ctxManager && (!activeAgentId || !UUIDsEqual(activeAgentId, params.agent.ID))) {
+            return ctxManager.Run(
+                {
+                    AgentID: params.agent.ID,
+                    AgentName: params.agent.Name ?? null,
+                    ContextUser: params.contextUser ?? null,
+                },
+                () => this.executeInsideAgentContext(params),
+            );
+        }
+        return this.executeInsideAgentContext(params);
+    }
+
+    private async executeInsideAgentContext(params: AgentPreExecutionRAGParams): Promise<AgentPreExecutionRAGResult | null> {
+        // Opus R15-H2: SearchEngineBase / SearchEngine bind to the primary DB singleton; skip fail-closed on a secondary DB.
+        if (
+            params.provider &&
+            (!isEngineBoundToSameDatabase(AIEngine.Instance, params.provider) ||
+                !isEngineBoundToSameDatabase(SearchEngineBase.Instance, params.provider))
+        ) {
+            return null;
+        }
+        if (typeof SearchEngineBase.Instance.HasActiveAgentScopes === 'function') {
+            const hasScopes = await SearchEngineBase.Instance.HasActiveAgentScopes(
+                params.agent.ID,
+                'PreExecution',
+                params.contextUser
+            );
+            if (!hasScopes) return null;
+        }
         await SearchEngineBase.Instance.Config(false, params.contextUser);
 
         // 1. Load active PreExecution/Both scope rows for this agent (sorted by priority)
@@ -570,7 +618,9 @@ export class AgentPreExecutionRAG {
             source: r.SourceType,
             tags: r.Tags,
             matchedAt: r.MatchedAt?.toISOString?.() ?? null,
-            scopeID: r.ProviderId
+            scopeID: r.OriginatingScopeID ?? r.ProviderId,
+            ...(r.OriginatingScopeName !== undefined ? { scopeName: r.OriginatingScopeName } : {}),
+            ...(r.OriginatingScopes !== undefined ? { originatingScopes: r.OriginatingScopes } : {}),
         }));
 
         return {

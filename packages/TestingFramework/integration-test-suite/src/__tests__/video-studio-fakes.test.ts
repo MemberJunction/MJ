@@ -1,11 +1,15 @@
 import { describe, expect, it, vi } from 'vitest';
 import { BaseImageGenerator, BaseVideoGenerator, GetAIAPIKeyGlobal } from '@memberjunction/ai';
 import { AIEngine } from '@memberjunction/aiengine';
+import { AIEngineBase } from '@memberjunction/ai-engine-base';
 import { RunView } from '@memberjunction/core';
 import { CredentialEngine } from '@memberjunction/credentials';
 import { MJGlobal } from '@memberjunction/global';
 import { FileStorageBase, FileStorageEngine } from '@memberjunction/storage';
+import { IntegrationCheckRegistry, ResolveNoTeardown } from '@memberjunction/testing-integration';
 import {
+    DeleteTrackedFixtureFiles,
+    MemoryFileStorageDriver,
     RegisterFakeAPIKeys,
     RegisterFakeImageGenerator,
     RegisterFakeVideoGenerator,
@@ -393,5 +397,229 @@ describe('video-studio-fakes', () => {
             Message:
                 'Cannot advance to "Video Studio - Art Director": Mandatory Gate G1 (Brief Gate) FAILED',
         });
+    });
+
+    it('video-studio-production uses a combined Teardown so no active fixture storage account leaks under noTeardown', async () => {
+        const lifecycle = IntegrationCheckRegistry.Instance.GetLifecycle('video-studio-production');
+        expect(lifecycle).toBeDefined();
+        expect(lifecycle?.ResourceTeardown).toBeUndefined();
+        expect(lifecycle?.SupportsPreserveData).not.toBe(true);
+
+        // Under MJ_ESTATE_CERTIFICATION=1, ResolveNoTeardown is true, so combined Teardown MUST run.
+        const noTeardown = ResolveNoTeardown(undefined, { MJ_ESTATE_CERTIFICATION: '1' });
+        expect(noTeardown.NoTeardown).toBe(true);
+        const supportsPreserveData = Boolean(
+            lifecycle?.ResourceTeardown || lifecycle?.SupportsPreserveData === true,
+        );
+        expect(supportsPreserveData).toBe(false);
+
+        const activeAccounts = new Set<string>();
+        const deleteOrder: string[] = [];
+        const providerEntity = {
+            ID: '00000000-0000-0000-0000-000000000601',
+            Name: '',
+            Description: '',
+            ServerDriverKey: '',
+            ClientDriverKey: '',
+            Priority: 0,
+            IsActive: false,
+            SupportsSearch: false,
+            RequiresOAuth: false,
+            NewRecord: vi.fn(),
+            Save: vi.fn(async () => true),
+            Delete: vi.fn(async () => {
+                deleteOrder.push('provider');
+                return true;
+            }),
+        };
+        const accountEntity = {
+            ID: '00000000-0000-0000-0000-000000000602',
+            Name: '',
+            ProviderID: '',
+            CredentialID: '',
+            IncludeInGlobalSearch: false,
+            NewRecord: vi.fn(),
+            Save: vi.fn(async () => {
+                activeAccounts.add(accountEntity.ID);
+                return true;
+            }),
+            Delete: vi.fn(async () => {
+                activeAccounts.delete(accountEntity.ID);
+                deleteOrder.push('account');
+                return true;
+            }),
+        };
+        const relationshipEntity = {
+            ID: '00000000-0000-0000-0000-000000000609',
+            AgentID: '',
+            SubAgentID: '',
+            Status: '',
+            SubAgentInputMapping: '',
+            SubAgentOutputMapping: '',
+            SubAgentContextPaths: '',
+            ChatHandlingOption: '',
+            ConfigurationPresetID: '',
+            NewRecord: vi.fn(),
+            Save: vi.fn(async () => true),
+            Delete: vi.fn(async () => true),
+        };
+        const videoStudioAgent = { ID: '00000000-0000-0000-0000-000000000604', Name: 'Video Studio' };
+        const callerAgent = { ID: '00000000-0000-0000-0000-000000000605', Name: 'IT: VS Data Caller' };
+        const queryBuilderAgent = { ID: '00000000-0000-0000-0000-000000000606', Name: 'Query Builder' };
+
+        vi.spyOn(RunView.prototype, 'RunView').mockImplementation(async (params) => {
+            if (params.EntityName === 'MJ: Credentials') {
+                return { Success: true, Results: [{ ID: '00000000-0000-0000-0000-000000000603' }] } as never;
+            }
+            return { Success: true, Results: [] } as never;
+        });
+        vi.spyOn(FileStorageEngine.Instance, 'Config').mockResolvedValue(undefined);
+        vi.spyOn(AIEngine.Instance, 'Config').mockResolvedValue(undefined);
+        vi.spyOn(AIEngineBase.Instance, 'Config').mockResolvedValue(undefined);
+        vi.spyOn(AIEngine.Instance, 'Agents', 'get').mockReturnValue([
+            videoStudioAgent,
+            callerAgent,
+            queryBuilderAgent,
+        ] as never);
+        vi.spyOn(AIEngine.Instance, 'AgentRelationships', 'get').mockReturnValue([
+            {
+                ID: '00000000-0000-0000-0000-000000000607',
+                AgentID: queryBuilderAgent.ID,
+                SubAgentID: videoStudioAgent.ID,
+                SubAgentInputMapping: '{}',
+                SubAgentOutputMapping: '{}',
+                SubAgentContextPaths: '[]',
+                ChatHandlingOption: 'Separate',
+                ConfigurationPresetID: '00000000-0000-0000-0000-000000000608',
+            },
+        ] as never);
+        vi.spyOn(AIEngine.Instance, 'AgentConfigurations', 'get').mockReturnValue([
+            {
+                AgentID: videoStudioAgent.ID,
+                Name: 'Standard',
+                Status: 'Active',
+                AIConfigurationID: '00000000-0000-0000-0000-000000000610',
+            },
+        ] as never);
+        vi.spyOn(AIEngine.Instance, 'ResolveAgentStorageAccountID').mockReturnValue(accountEntity.ID);
+        vi.spyOn(AIEngine.Instance, 'ResolveAgentStorageAccount').mockReturnValue({
+            AccountID: accountEntity.ID,
+            Source: 'Fallback',
+            Ambiguous: false,
+        });
+        const ctx = {
+            User: { ID: '00000000-0000-0000-0000-000000000999' },
+            PreserveData: noTeardown.NoTeardown && supportsPreserveData,
+            Provider: {
+                GetEntityObject: vi.fn(async (entityName: string) => {
+                    if (entityName === 'MJ: AI Agent Relationships') {
+                        return relationshipEntity;
+                    }
+                    if (entityName === 'MJ: File Storage Providers') {
+                        return providerEntity;
+                    }
+                    if (entityName === 'MJ: File Storage Accounts') {
+                        return accountEntity;
+                    }
+                    throw new Error(`Unexpected entity '${entityName}'`);
+                }),
+            },
+        } as never;
+
+        try {
+            await lifecycle!.Setup!(ctx);
+            expect(activeAccounts.has(accountEntity.ID)).toBe(true);
+            await lifecycle!.Teardown!(ctx);
+            expect(activeAccounts.size).toBe(0);
+            expect(deleteOrder).toEqual(['account', 'provider']);
+        } finally {
+            vi.restoreAllMocks();
+        }
+    });
+
+    it('DeleteTrackedFixtureFiles deletes dependent MJ: File Entity Record Links before MJ: Files across tracked IDs and fixture provider rows', async () => {
+        const deleteOrder: string[] = [];
+        const trackedFileId = '00000000-0000-0000-0000-000000000701';
+        const providerOnlyFileId = '00000000-0000-0000-0000-000000000702';
+        const fixtureProviderId = '00000000-0000-0000-0000-000000000799';
+
+        const linkFilterSeen: string[] = [];
+        const fileDeleteFilterSeen: string[] = [];
+
+        const makeRunViewResult = <T>(results: T[]): Awaited<ReturnType<RunView['RunView']>> => ({
+            Success: true,
+            Results: results,
+            UserViewRunID: '',
+            RowCount: results.length,
+            TotalRowCount: results.length,
+            ExecutionTime: 0,
+            ErrorMessage: '',
+        });
+
+        vi.spyOn(RunView.prototype, 'RunView').mockImplementation(async (params) => {
+            if (params.EntityName === 'MJ: Files' && params.ResultType === 'simple') {
+                return makeRunViewResult([{ ID: trackedFileId }, { ID: providerOnlyFileId }]);
+            }
+            if (params.EntityName === 'MJ: File Entity Record Links') {
+                linkFilterSeen.push(params.ExtraFilter ?? '');
+                return makeRunViewResult([
+                    {
+                        Delete: vi.fn(async () => {
+                            deleteOrder.push('link:1');
+                            return true;
+                        }),
+                    },
+                    {
+                        Delete: vi.fn(async () => {
+                            deleteOrder.push('link:2');
+                            return true;
+                        }),
+                    },
+                ]);
+            }
+            if (params.EntityName === 'MJ: Files' && params.ResultType === 'entity_object') {
+                fileDeleteFilterSeen.push(params.ExtraFilter ?? '');
+                return makeRunViewResult([
+                    {
+                        Delete: vi.fn(async () => {
+                            deleteOrder.push('file:1');
+                            return true;
+                        }),
+                    },
+                    {
+                        Delete: vi.fn(async () => {
+                            deleteOrder.push('file:2');
+                            return true;
+                        }),
+                    },
+                ]);
+            }
+            return makeRunViewResult([]);
+        });
+
+        const ctx = {
+            User: { ID: '00000000-0000-0000-0000-000000000999' },
+            Provider: {},
+        } as Parameters<typeof DeleteTrackedFixtureFiles>[0];
+
+        const providerStub = {
+            ID: fixtureProviderId,
+        } as NonNullable<Parameters<typeof DeleteTrackedFixtureFiles>[2]>['Provider'];
+
+        try {
+            await DeleteTrackedFixtureFiles(ctx, [trackedFileId, trackedFileId.toUpperCase()], {
+                Driver: new MemoryFileStorageDriver(),
+                Provider: providerStub,
+            });
+
+            expect(deleteOrder).toEqual(['link:1', 'link:2', 'file:1', 'file:2']);
+            expect(linkFilterSeen).toHaveLength(1);
+            expect(linkFilterSeen[0].toLowerCase()).toContain(trackedFileId);
+            expect(linkFilterSeen[0].toLowerCase()).toContain(providerOnlyFileId);
+            expect(fileDeleteFilterSeen).toHaveLength(1);
+            expect(fileDeleteFilterSeen[0]).toContain(`ProviderID='${fixtureProviderId}'`);
+        } finally {
+            vi.restoreAllMocks();
+        }
     });
 });

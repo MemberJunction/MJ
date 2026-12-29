@@ -70,7 +70,7 @@ describe('ResolverBase.ClientOldValueToFieldValue', () => {
     it('types numbers and booleans like the field', () => {
         expect(probe.Convert({ Name: 'N', TSType: EntityFieldTSType.Number, Type: 'int' }, '42')).toBe(42);
         expect(probe.Convert({ Name: 'B', TSType: EntityFieldTSType.Boolean, Type: 'bit' }, 'false')).toBe(false);
-        expect(probe.Convert({ Name: 'B', TSType: EntityFieldTSType.Boolean, Type: 'bit', AllowsNull: true }, null)).toBe(false);
+        expect(probe.Convert({ Name: 'B', TSType: EntityFieldTSType.Boolean, Type: 'bit', AllowsNull: true }, null)).toBeNull();
         expect(probe.Convert({ Name: 'B', TSType: EntityFieldTSType.Boolean, Type: 'bit' }, '1')).toBe(true);
         expect(probe.Convert({ Name: 'M', TSType: EntityFieldTSType.Number, Type: 'money' }, '1.5')).toBe(1.5);
     });
@@ -109,6 +109,18 @@ describe('ResolverBase.MustLoadTruthFromDatabase & hasCompleteOldValues', () => 
 
     it("always loads a conversation folder, so client OldValues cannot pose as its stored owner", () => {
         expect(probe.MustLoad({ Name: 'MJ: Projects', TrackRecordChanges: false }, true)).toBe(true);
+    });
+
+    it('always loads an AI Agent Note, so client OldValues cannot forge stored IsCanonical or approval stamps (Finding 60)', () => {
+        expect(probe.MustLoad({ Name: 'MJ: AI Agent Notes', TrackRecordChanges: false }, true)).toBe(true);
+        expect(probe.MustLoad({ Name: ' mj: ai agent notes ', TrackRecordChanges: false }, true)).toBe(true);
+    });
+
+    it('always loads Comments and Field Suggestions, so client OldValues cannot mask stored anchor, immutability, or Outcome state', () => {
+        expect(probe.MustLoad({ Name: 'MJ: Comments', TrackRecordChanges: false }, true)).toBe(true);
+        expect(probe.MustLoad({ Name: ' mj: comments ', TrackRecordChanges: false }, true)).toBe(true);
+        expect(probe.MustLoad({ Name: 'MJ: Field Suggestions', TrackRecordChanges: false }, true)).toBe(true);
+        expect(probe.MustLoad({ Name: ' mj: field suggestions ', TrackRecordChanges: false }, true)).toBe(true);
     });
 
     it('still trusts OldValues on other untracked entities without field security when OldValues___ covers all writable fields', () => {

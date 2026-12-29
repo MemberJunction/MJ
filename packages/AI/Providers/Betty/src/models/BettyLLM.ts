@@ -48,6 +48,10 @@ const BETTY_REQUEST_TIMEOUT_MS = 120_000;
  * This is the one thing NOT to copy from the legacy provider, which does
  * `params.messages.find(m => m.role === user)` — `.find` returns the FIRST match, so on a
  * three-turn exchange it sends the opening question and silently discards the follow-up.
+ *
+ * @deprecated Scheduled for removal from MemberJunction core in 7.x. Migrate to the standalone
+ * Betty Local Open App (`https://github.com/BlueCypress/betty-open-app`, installed via
+ * `mj app install https://github.com/BlueCypress/betty-open-app`).
  */
 @RegisterClass(BaseLLM, 'BettyLLM')
 export class BettyLLM extends BaseLLM {

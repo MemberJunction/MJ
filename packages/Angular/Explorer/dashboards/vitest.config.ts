@@ -14,7 +14,12 @@ export default defineConfig({
       mergeConfig(
         nodeSharedConfig,
         defineConfig({
-          test: { name: 'dashboards (node)', environment: 'node', exclude: ['**/*.dom.test.ts'] },
+          test: {
+            name: 'dashboards (node)',
+            environment: 'node',
+            include: ['src/**/__tests__/**/*.{test,spec}.ts', 'src/**/*.{test,spec}.ts'],
+            exclude: ['**/*.dom.test.ts'],
+          },
         }),
       ),
       mergeConfig(

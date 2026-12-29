@@ -1,4 +1,4 @@
-import { Component } from '@angular/core';
+import { ChangeDetectorRef, Component, inject } from '@angular/core';
 import { ActionParam } from '@memberjunction/actions-base';
 import { CompositeKey, RunView } from '@memberjunction/core';
 import { GraphQLActionClient, GraphQLDataProvider } from '@memberjunction/graphql-dataprovider';
@@ -38,6 +38,7 @@ export class MJRubricFormComponentExtended extends MJRubricFormComponent {
     private nodeSaveTimer: ReturnType<typeof setTimeout> | null = null;
     private nodeSaveChain: Promise<void> = Promise.resolve();
     private disposed = false;
+    private readonly rubricCdr = inject(ChangeDetectorRef);
 
     public get PublishedLabel(): string {
         const row = this.Versions.find(item => item.Status === 'Published');
@@ -95,6 +96,7 @@ export class MJRubricFormComponentExtended extends MJRubricFormComponent {
             this.VersionCards = await this.buildVersionCards(rows);
         } finally {
             this.Loading = false;
+            this.rubricCdr.markForCheck();
         }
     }
 

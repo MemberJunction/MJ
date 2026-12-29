@@ -1,21 +1,22 @@
 # Interactive-component artifact E2E: deep-link to the interactive-demo harness,
-# which compiles an agent-authored React component on-device (react-runtime +
-# Babel + the web-primitive->RN shim), and verify it is actually interactive by
-# tapping the compiled <button> and asserting the useState counter advances.
+# which renders an agent-authored React component through ComponentRenderer
+# (delegating runtime JSX compilation to the sandboxed DomComponentHost WebView
+# per ADR-3), and verify it is interactive by tapping the rendered button and
+# asserting the useState counter advances.
 appId: org.memberjunction.mobile
 ---
 - launchApp
 - extendedWaitUntil:
     visible: "Ask an agent anything, or pick up where you left off."
     timeout: 30000
-- openLink: "mjmobile://interactive-demo"
-# iOS may show a "Open in MJ Mobile?" confirmation for the custom scheme.
+- openLink: "memberjunction://interactive-demo"
+# iOS may show an "Open in MJ Mobile?" confirmation for the custom scheme.
 - runFlow:
     when:
       visible: "Open"
     commands:
       - tapOn: "Open"
-# Lazy-loads the 3 MB compiler on first render, so wait generously.
+# Allow WebView DomComponentHost initialization and first compile to settle.
 - extendedWaitUntil:
     visible: "Count: 0"
     timeout: 30000

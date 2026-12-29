@@ -80,6 +80,10 @@ export interface CaptureDataSnapshotOptions {
     Provider?: IMetadataProvider;
     /** Optional `MJ: File Storage Accounts` ID to target when uploading oversized snapshots. */
     StorageAccountID?: string;
+    /** Optional project `MJ: Artifacts` ID for governed `MJ: File Entity Record Links` creation. */
+    ArtifactID?: string;
+    /** Optional originating `MJ: AI Agent Runs` ID for mid-run `MJ: File Entity Record Links` creation. */
+    AgentRunID?: string;
     /**
      * Optional UTF-8 byte threshold above which `Values` is uploaded to storage instead of kept inline.
      * Defaults to {@link SNAPSHOT_INLINE_MAX_BYTES}.
@@ -900,15 +904,32 @@ async function buildSnapshot(
         };
     }
 
-    const fileId = await StoreFile({
-        Content: Buffer.from(serialized, 'utf8'),
-        FileName: 'data-snapshot.json',
-        MimeType: 'application/json',
-        Description: `Video Studio data snapshot as of ${asOf}`,
-        ContextUser: options.ContextUser,
-        StorageAccountID: options.StorageAccountID,
-        Provider: options.Provider,
-    });
+    let fileId: string | undefined;
+    try {
+        fileId = await StoreFile({
+            Content: Buffer.from(serialized, 'utf8'),
+            FileName: 'data-snapshot.json',
+            MimeType: 'application/json',
+            Description: `Video Studio data snapshot as of ${asOf}`,
+            ContextUser: options.ContextUser,
+            StorageAccountID: options.StorageAccountID,
+            ArtifactID: options.ArtifactID,
+            AgentRunID: options.AgentRunID,
+            Provider: options.Provider,
+        });
+    } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        issues.push({
+            Severity: 'Error',
+            Code: 'SnapshotStoreFailed',
+            Message: `Data snapshot (${byteLength} bytes) exceeded inline limit (${maxBytes} bytes) and failed to upload to MJStorage: ${message}`,
+        });
+        return {
+            Inline: values,
+            AsOf: asOf,
+            Sources: sources,
+        };
+    }
 
     if (fileId) {
         return {

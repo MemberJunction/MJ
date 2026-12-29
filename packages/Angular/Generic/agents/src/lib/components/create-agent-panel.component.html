@@ -289,7 +289,11 @@
                             </button>
                         </div>
                         <div class="cap-selector-list">
-                            @if (FilteredPrompts.length > 0) {
+                            @if (PromptPage.Loading) {
+                                <mj-loading Size="small" Text="Searching prompts..." />
+                            } @else if (PromptPage.Failed) {
+                                <mj-alert Variant="error">Could not load prompts. Try again.</mj-alert>
+                            } @else if (FilteredPrompts.length > 0) {
                                 @for (prompt of FilteredPrompts; track prompt.ID) {
                                     <div
                                         class="cap-selector-item"
@@ -308,6 +312,14 @@
                                 <mj-empty-state Variant="no-results" Title="No prompts found" Size="compact" />
                             }
                         </div>
+                        @if (!PromptPage.Loading && (PromptPage.Start || PromptPage.HasNext)) {
+                            <div class="cap-selector-header">
+                                <button type="button" mjButton variant="outline" size="sm"
+                                    [disabled]="!PromptPage.Start" (click)="OnPromptSearchChanged(PromptPage.PreviousStart)">Previous</button>
+                                <button type="button" mjButton variant="outline" size="sm"
+                                    [disabled]="!PromptPage.HasNext" (click)="OnPromptSearchChanged(PromptPage.NextStart)">Next</button>
+                            </div>
+                        }
                     </div>
                 }
             </section>
@@ -379,7 +391,11 @@
                             </button>
                         </div>
                         <div class="cap-selector-list">
-                            @if (FilteredActions.length > 0) {
+                            @if (ActionPage.Loading) {
+                                <mj-loading Size="small" Text="Searching actions..." />
+                            } @else if (ActionPage.Failed) {
+                                <mj-alert Variant="error">Could not load actions. Try again.</mj-alert>
+                            } @else if (FilteredActions.length > 0) {
                                 @for (action of FilteredActions; track action.ID) {
                                     <div
                                         class="cap-selector-item"
@@ -398,6 +414,14 @@
                                 <mj-empty-state Variant="no-results" Title="No actions found" Size="compact" />
                             }
                         </div>
+                        @if (!ActionPage.Loading && (ActionPage.Start || ActionPage.HasNext)) {
+                            <div class="cap-selector-header">
+                                <button type="button" mjButton variant="outline" size="sm"
+                                    [disabled]="!ActionPage.Start" (click)="OnActionSearchChanged(ActionPage.PreviousStart)">Previous</button>
+                                <button type="button" mjButton variant="outline" size="sm"
+                                    [disabled]="!ActionPage.HasNext" (click)="OnActionSearchChanged(ActionPage.NextStart)">Next</button>
+                            </div>
+                        }
                     </div>
                 }
             </section>
@@ -407,7 +431,7 @@
                 <button
                     type="submit"
                     class="cap-btn cap-btn-primary"
-                    [disabled]="Form.invalid || IsSubmitting"
+                    [disabled]="Form.invalid || IsSubmitting || IsLinking"
                 >
                     @if (IsSubmitting) {
                         <span class="cap-btn-spinner"></span>

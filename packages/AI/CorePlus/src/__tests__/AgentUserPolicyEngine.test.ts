@@ -397,6 +397,26 @@ describe('AgentUserPolicyEngine', () => {
             expect(engine.EvaluateCalendarOperation(autonomousCal, true).verdict).toBe('Allow');
             expect(engine.EvaluateEmailOperation(autonomousCal, 'Send').verdict).toBe('RequireApproval');
         });
+
+        it('evaluates PhoneChannelMode verdicts and disables phone calls when PhoneChannelMode is Disabled', () => {
+            const disabledPhone = buildPolicy({ PhoneChannelMode: 'Disabled' });
+            expect(engine.EvaluatePhoneOperation(disabledPhone, 'Inbound').verdict).toBe('Deny');
+            expect(engine.EvaluatePhoneOperation(disabledPhone, 'Outbound').verdict).toBe('Deny');
+
+            const inboundOnly = buildPolicy({ PhoneChannelMode: 'InboundOnly' });
+            expect(engine.EvaluatePhoneOperation(inboundOnly, 'Inbound').verdict).toBe('Allow');
+            expect(engine.EvaluatePhoneOperation(inboundOnly, 'Outbound').verdict).toBe('Deny');
+
+            const outboundApproval = buildPolicy({ PhoneChannelMode: 'OutboundWithApproval' });
+            expect(engine.EvaluatePhoneOperation(outboundApproval, 'Inbound').verdict).toBe('Allow');
+            expect(engine.EvaluatePhoneOperation(outboundApproval, 'Outbound').verdict).toBe('RequireApproval');
+
+            const outboundAutoApproval = buildPolicy({ PhoneChannelMode: 'OutboundAutonomous', RequireApprovalForExternalComms: true });
+            expect(engine.EvaluatePhoneOperation(outboundAutoApproval, 'Outbound').verdict).toBe('RequireApproval');
+
+            const outboundAuto = buildPolicy({ PhoneChannelMode: 'OutboundAutonomous', RequireApprovalForExternalComms: false });
+            expect(engine.EvaluatePhoneOperation(outboundAuto, 'Outbound').verdict).toBe('Allow');
+        });
     });
 });
 
@@ -689,6 +709,54 @@ describe('AgentUserPolicyEngine — ResolvePolicyForAgentAndUser & DetectAgentPo
         expect(engine.GetCachedPolicy('agent-cos', 'user-alice-1', providerB)?.ID).toBe('pol-saved-fresh');
     });
 
+    it('never retains per-request provider entries in defaultPolicyCache and supports WeakMap scoping without arbitrary caps', async () => {
+        const runViewFn = vi.fn().mockResolvedValue({
+            Success: true, Results: [], RowCount: 0, TotalRowCount: 0, ExecutionTime: 1,
+        });
+        vi.spyOn(RunView, 'FromMetadataProvider').mockReturnValue({
+            RunView: runViewFn,
+        } as Partial<RunView> as RunView);
+
+        // MJServer builds one provider per request; each one lives in a WeakMap keyed by provider identity,
+        // so defaultPolicyCache stays at 0 and all concurrent live providers remain cached without eviction.
+        const liveProviders: IMetadataProvider[] = [];
+        for (let i = 0; i < 2_500; i++) {
+            const perRequestProvider = {} as Partial<IMetadataProvider & IRunViewProvider> as IMetadataProvider;
+            liveProviders.push(perRequestProvider);
+            await engine.ResolvePolicyForAgentAndUser('agent-cos', 'user-alice-1', aliceUser, {
+                provider: perRequestProvider,
+            });
+        }
+        expect(engine.DefaultCachedPolicySlotCount).toBe(0);
+
+        // Repeat lookup on provider #0 still hits its WeakMap slot (not arbitrarily evicted by provider #2499)
+        await engine.ResolvePolicyForAgentAndUser('agent-cos', 'user-alice-1', aliceUser, {
+            provider: liveProviders[0],
+        });
+        expect(runViewFn).toHaveBeenCalledTimes(2_500);
+
+        // Clearing the pair invalidates every still-live provider's slot via generation stamp
+        engine.ClearCache('agent-cos', 'user-alice-1');
+        await engine.ResolvePolicyForAgentAndUser('agent-cos', 'user-alice-1', aliceUser, {
+            provider: liveProviders[0],
+        });
+        expect(runViewFn).toHaveBeenCalledTimes(2_501);
+    });
+
+    it('clears one (agent, user) pair across providers without touching other pairs', () => {
+        const providerA = {} as Partial<IMetadataProvider> as IMetadataProvider;
+        const providerB = {} as Partial<IMetadataProvider> as IMetadataProvider;
+        engine.SetCachedPolicy(buildPolicy({ ID: 'alice-a' }), providerA);
+        engine.SetCachedPolicy(buildPolicy({ ID: 'alice-b' }), providerB);
+        engine.SetCachedPolicy(buildPolicy({ ID: 'bob-a', UserID: 'user-bob-2' }), providerA);
+
+        engine.ClearCache('agent-cos', 'user-alice-1');
+
+        expect(engine.GetCachedPolicy('agent-cos', 'user-alice-1', providerA)).toBeNull();
+        expect(engine.GetCachedPolicy('agent-cos', 'user-alice-1', providerB)).toBeNull();
+        expect(engine.GetCachedPolicy('agent-cos', 'user-bob-2', providerA)?.ID).toBe('bob-a');
+    });
+
     it('never leaks a cached "none" across providers and expires negative cache entries after TTL', async () => {
         const policyOnProviderB = buildPolicy({ ID: 'pol-b-only', DefaultDataAccessMode: 'ReadOnly' });
         const runViewFn = vi
@@ -734,6 +802,106 @@ describe('AgentUserPolicyEngine — ResolvePolicyForAgentAndUser & DetectAgentPo
             expect(runViewFn).toHaveBeenCalledTimes(3);
         } finally {
             nowSpy.mockRestore();
+        }
+    });
+
+    it('does not overwrite a newly saved strict policy in defaultPolicyCache when an in-flight pre-save RunView resolves later', async () => {
+        const permissivePolicy = buildPolicy({ ID: 'pol-permissive', DefaultDataAccessMode: 'UserCeiling' });
+        const strictPolicy = buildPolicy({ ID: 'pol-strict', DefaultDataAccessMode: 'AllowListOnly' });
+        (strictPolicy as unknown as { EntityInfo: { Name: string } }).EntityInfo = { Name: 'MJ: AI Agent User Policies' };
+
+        let resolveInflight!: (res: { Success: boolean; Results: MJAIAgentUserPolicyEntity[]; RowCount: number; TotalRowCount: number; ExecutionTime: number }) => void;
+        const runViewSpy = vi.spyOn(RunView.prototype, 'RunView').mockImplementationOnce(
+            () =>
+                new Promise((resolve) => {
+                    resolveInflight = resolve;
+                }) as ReturnType<RunView['RunView']>,
+        );
+
+        try {
+            // 1. Start default-provider lookup while DB still had permissive policy
+            const inflightPromise = engine.ResolvePolicyForAgentAndUser('agent-cos', 'user-alice-1', aliceUser);
+
+            // 2. While lookup is in flight, a strict policy save event arrives
+            engine.HandleEntityEvent({
+                event: MJEventType.ComponentEvent,
+                eventCode: BaseEntity.BaseEventCode,
+                component: null,
+                args: { type: 'save', baseEntity: strictPolicy },
+            });
+            expect(engine.GetCachedPolicy('agent-cos', 'user-alice-1')?.ID).toBe('pol-strict');
+
+            // 3. Stale pre-save RunView resolves with the permissive snapshot
+            resolveInflight({
+                Success: true,
+                Results: [permissivePolicy],
+                RowCount: 1,
+                TotalRowCount: 1,
+                ExecutionTime: 1,
+            });
+            await inflightPromise;
+
+            // 4. Cache MUST still hold the strict policy, never overwritten by the stale pre-save snapshot
+            expect(engine.GetCachedPolicy('agent-cos', 'user-alice-1')?.ID).toBe('pol-strict');
+        } finally {
+            runViewSpy.mockRestore();
+        }
+    });
+
+    it('does not poison provider or default caches when ClearCache() or remote-invalidate runs during an in-flight RunView', async () => {
+        const stalePolicy = buildPolicy({ ID: 'pol-stale', DefaultDataAccessMode: 'UserCeiling' });
+        const freshStrictPolicy = buildPolicy({ ID: 'pol-fresh-strict', DefaultDataAccessMode: 'ReadOnly' });
+        const providerA = {} as Partial<IMetadataProvider & IRunViewProvider> as IMetadataProvider;
+
+        let resolveProviderInflight!: (res: { Success: boolean; Results: MJAIAgentUserPolicyEntity[]; RowCount: number; TotalRowCount: number; ExecutionTime: number }) => void;
+        const providerRunViewFn = vi
+            .fn()
+            .mockImplementationOnce(
+                () =>
+                    new Promise((resolve) => {
+                        resolveProviderInflight = resolve;
+                    }),
+            )
+            .mockResolvedValueOnce({
+                Success: true,
+                Results: [freshStrictPolicy],
+                RowCount: 1,
+                TotalRowCount: 1,
+                ExecutionTime: 1,
+            });
+        const fromProviderSpy = vi.spyOn(RunView, 'FromMetadataProvider').mockReturnValue({
+            RunView: providerRunViewFn,
+        } as Partial<RunView> as RunView);
+
+        try {
+            // 1. Start provider-scoped lookup
+            const inflight = engine.ResolvePolicyForAgentAndUser('agent-cos', 'user-alice-1', aliceUser, { provider: providerA });
+
+            // 2. Remote invalidation clears all caches while query is in flight
+            engine.HandleEntityEvent({
+                event: MJEventType.ComponentEvent,
+                eventCode: BaseEntity.BaseEventCode,
+                component: null,
+                args: { type: 'remote-invalidate', entityName: 'MJ: AI Agent User Policies' },
+            });
+
+            // 3. Stale query finishes with pre-invalidation snapshot (or negative-cache none)
+            resolveProviderInflight({
+                Success: true,
+                Results: [stalePolicy],
+                RowCount: 1,
+                TotalRowCount: 1,
+                ExecutionTime: 1,
+            });
+            await inflight;
+
+            // 4. Provider cache MUST NOT contain the stale pre-invalidation snapshot; next lookup re-queries freshStrictPolicy
+            expect(engine.GetCachedPolicy('agent-cos', 'user-alice-1', providerA)).toBeNull();
+            const nextLookup = await engine.ResolvePolicyForAgentAndUser('agent-cos', 'user-alice-1', aliceUser, { provider: providerA });
+            expect(nextLookup).toEqual({ status: 'found', policy: freshStrictPolicy });
+            expect(providerRunViewFn).toHaveBeenCalledTimes(2);
+        } finally {
+            fromProviderSpy.mockRestore();
         }
     });
 });

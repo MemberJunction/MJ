@@ -134,6 +134,72 @@ export interface LLMConfigurationSettings {
      * Consumed by the loop agent's trailing runtime-state layout.
      */
     PrefixPromptCache?: boolean | null;
+
+    /**
+     * **Catalog layers only.** Endpoint, authentication, and compatibility settings for the
+     * metadata-driven `OpenAICompatibleLLM` driver (`@memberjunction/ai-openai`). Set vendor-wide
+     * defaults (`BaseURL`, `APIKeyEnvSuffix`, `Headers`) under `AIVendor.Configuration.ModelDefaults.LLM.OpenAICompatible`
+     * and override per-model quirks (e.g. `FixedTemperature`, `MirrorMaxTokens`) on the
+     * `AIModelVendor.ModelConfiguration` row.
+     */
+    OpenAICompatible?: OpenAICompatibleProviderSettings | null;
+}
+
+/**
+ * Metadata-driven configuration for {@link OpenAICompatibleLLM} (`@memberjunction/ai-openai`).
+ * Enables onboarding any OpenAI-compatible inference vendor purely via metadata (with zero new
+ * provider packages). Set vendor-wide fields under `AIVendor.Configuration.ModelDefaults.LLM.OpenAICompatible`
+ * and override per-model behavior on `AIModelVendor.ModelConfiguration.LLM.OpenAICompatible`.
+ */
+export interface OpenAICompatibleProviderSettings {
+    /**
+     * Base URL of the OpenAI-compatible API (e.g. `'https://api.subq.ai/v1'`).
+     * Must use `https://` unless `AllowInsecureLocalHTTP` is explicitly `true` for a loopback host
+     * (`localhost`, `127.0.0.1`, `[::1]`).
+     */
+    BaseURL?: string | null;
+    /**
+     * Suffix appended to `AI_VENDOR_API_KEY__` when resolving legacy environment API keys
+     * (e.g. `'SubQ'` resolves `AI_VENDOR_API_KEY__SUBQ`, matched case-insensitively).
+     * Never falls back to `AI_VENDOR_API_KEY__OPENAILLM` or `OPENAI_API_KEY`.
+     */
+    APIKeyEnvSuffix?: string | null;
+    /**
+     * Optional non-secret static HTTP headers forwarded on every request to this endpoint
+     * (e.g. `HTTP-Referer`, `X-Title`). Never store credentials here.
+     */
+    Headers?: Record<string, string> | null;
+    /**
+     * When set (e.g. `1` for SubQ Savant reasoning models), any non-matching `temperature`
+     * passed by callers is normalized to this value so the endpoint does not reject it with HTTP 400.
+     * Omitted (`undefined`) temperatures remain unset.
+     */
+    FixedTemperature?: number | null;
+    /**
+     * When `true`, callers' `maxOutputTokens` is also mirrored onto the legacy `max_tokens` body
+     * field alongside `max_completion_tokens` (for hosts that ignore `max_completion_tokens`).
+     */
+    MirrorMaxTokens?: boolean | null;
+    /**
+     * When `false`, drops `response_format` if the request also declares `tools` (for routers
+     * whose upstream providers reject combining both). Absent / `true` sends both.
+     */
+    SupportsResponseFormatWithTools?: boolean | null;
+    /**
+     * When `false`, omits `stream_options: { include_usage: true }` on streaming requests.
+     * Absent / `true` requests trailing streaming usage.
+     */
+    IncludeStreamingUsage?: boolean | null;
+    /**
+     * When `true`, explicitly ensures deprecated `functions` / `function_call` fields are never
+     * sent and only modern `tools` / `tool_choice` are used.
+     */
+    RejectsLegacyFunctions?: boolean | null;
+    /**
+     * Permits `http://` ONLY for loopback hosts (`localhost`, `127.0.0.1`, `[::1]`) such as local
+     * vLLM or oMLX servers. Non-loopback `http://` is always rejected.
+     */
+    AllowInsecureLocalHTTP?: boolean | null;
 }
 
 /**
@@ -179,6 +245,11 @@ export interface RealtimeTurnDetectionSettings {
      * eagerness knob (xAI).
      */
     SilenceDurationMs?: number;
+    /**
+     * After the assistant finishes speaking, how long (ms) the user may stay silent before the provider
+     * re-engages on its own; re-arms after every response. Server-VAD only; ignored without a mapping.
+     */
+    IdleTimeoutMs?: number;
     /**
      * What a turn's input may include. Declaring it keeps Gemini 3.8 Live's every-frame default (billed,
      * and consuming context) a decision rather than an inherited cost. Ignored without a mapping.
@@ -334,6 +405,18 @@ export interface RealtimePricingSettings {
      * marked as blended.
      */
     AudioOutput?: RealtimeUnitPrice | null;
+    /**
+     * Surcharge for active inbound video / screen sharing, charged on top of the active audio
+     * duration rate (e.g. GPT-Live 1.2: `+$0.02 / minute`, bringing active audio + video to
+     * `$0.07 / minute` while video is shared). `'Per Minute'` only; any other unit is not applied.
+     */
+    VideoInput?: RealtimeUnitPrice | null;
+    /**
+     * Rate for WebRTC standby duration (while inference is paused between `session.paused` and
+     * `session.resumed`), billed instead of the active audio duration rate (e.g. GPT-Live 1.2:
+     * `$0.02 / minute`). `'Per Minute'` only; any other unit is not applied.
+     */
+    Standby?: RealtimeUnitPrice | null;
 }
 
 /** Realtime (speech-to-speech) knobs. */
@@ -462,12 +545,42 @@ export interface EmbeddingConfigurationSettings {
 }
 
 /**
- * Typed-decision knobs, consumed at call time by the decision runner. They declare what a decision
- * model accepts, so an oversized request can be refused with a clear message before the call,
- * instead of being truncated or rejected by the provider. Each is a limit of the model itself: set
- * it on the catalog layers (`MJ: AI Models`, `MJ: AI Model Vendors`). Absent means no limit is
- * declared. A decision always needs at least two Choice options or Score levels; that minimum
- * belongs to `BaseDecision`, not to this bag.
+ * One Platt calibration for a decision model's answers to one question of one use, fitted on labelled
+ * data (`ApplyPlattCalibration` applies it). A decision model's raw probabilities are not calibrated,
+ * so a consumer that acts on a threshold looks its fit up here, by the use and question it asked and
+ * the exact model that answered. A fit holds only for the model it was fitted on, so an answer from
+ * any other model has no calibration and the consumer treats it as unsure.
+ *
+ * Set it on the `MJ: AI Models` row of the decision model that answered (`Jev`, `LLM Decision`). An
+ * array replaces, never merges, across the catalog layers, so a row that sets `Calibrations` replaces
+ * the list of the layer below it.
+ */
+export interface DecisionCalibrationEntry {
+    /** The decision use the fit is for, such as `conversation-routing` or `agent-discovery`. */
+    Use: string;
+    /** The question key within that use, such as `continues`. For a Choice the fit applies to its confidence. */
+    Question: string;
+    /**
+     * The exact model the driver reported behind the MJ decision model (`DecisionResult.ResolvedModel`):
+     * the vendor's dated model, such as `typesafe/jev-1.13-20260917`, or the chat model for `LLM Decision`.
+     */
+    ResolvedModel: string;
+    /** The slope on logit(p). */
+    A: number;
+    /** The intercept. */
+    B: number;
+    /** What the fit was made on: corpus, date and out-of-fold figures. Documentation only. */
+    FittedOn?: string | null;
+}
+
+/**
+ * Typed-decision settings, read at call time. The limits declare what a decision model accepts: the
+ * decision runner splits a request with more questions than `MaxQuestionsPerCall` into several calls,
+ * and refuses one over the other limits with a clear message before the call, instead of letting the
+ * provider truncate or reject it. Each limit is a property of the model itself: set it on the catalog
+ * layers (`MJ: AI Models`, `MJ: AI Model Vendors`). Absent means no limit is declared. A decision always
+ * needs at least two Choice options or Score levels; that minimum belongs to `BaseDecision`, not to this
+ * bag. `Calibrations` holds the model's fitted calibrations ({@link DecisionCalibrationEntry}).
  */
 export interface DecisionConfigurationSettings {
     /** The most questions one call may carry. */
@@ -478,6 +591,11 @@ export interface DecisionConfigurationSettings {
     MaxScoreLevels?: number | null;
     /** The largest state the model reads, in tokens. */
     MaxStateTokens?: number | null;
+    /**
+     * Platt calibrations of this model's answers, per decision use and question, each tied to the exact
+     * model it was fitted on. Read through `AIEngineBase.GetDecisionCalibration`.
+     */
+    Calibrations?: DecisionCalibrationEntry[] | null;
 }
 
 // =============================================================================

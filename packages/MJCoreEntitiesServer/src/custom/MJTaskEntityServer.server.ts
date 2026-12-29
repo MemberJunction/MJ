@@ -4,6 +4,7 @@ import {
     IRunViewProvider,
     RunView,
     ServerOperationScopeManager,
+    TransactionGroupBase,
     UserInfo,
     ValidationErrorInfo,
     ValidationErrorType,
@@ -94,7 +95,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
  */
 const WORKFLOW_STEP_OWNED_FIELDS = [
     'InputPayload', 'OutputPayload', 'Name', 'Description', 'Status', 'UserID',
-    'StepType', 'ActionID', 'AgentID', 'PromptID', 'ParentID', 'TypeID', 'CompensatesTaskID',
+    'StepType', 'ActionID', 'AgentID', 'PromptID', 'ParentID', 'TypeID', 'CompensatesTaskID', 'CorrelationKey',
 ] as const;
 
 /**
@@ -217,6 +218,111 @@ interface WorkflowFacts {
 }
 
 /**
+ * {@link WorkflowFacts} paired with the parent IDs they were resolved for and the transaction group (if any)
+ * holding them open until `Submit()` re-runs synchronous `Validate()` after variable substitution.
+ */
+interface DeferredSaveFacts {
+    Facts: WorkflowFacts;
+    StoredParentID: string | null;
+    NextParentID: string | null;
+    TransactionGroup: TransactionGroupBase | null;
+}
+
+/**
+ * The `runtime.completedByUserID` value {@link MJTaskEntityServer.Save} itself stamped into `Configuration`
+ * (`undefined` when deliberately cleared).
+ */
+interface CompletedByStamp {
+    Value: string | undefined;
+}
+
+/** Per-save or per-TransactionGroup validation state resolved before `super.Save()` validates. */
+interface TaskSaveValidationState {
+    Facts: DeferredSaveFacts;
+    Stamp?: CompletedByStamp;
+}
+
+/** Whether `WithCompletedByUserID` can parse and stamp `configuration` (empty/null or a JSON object). */
+function canStampCompletedByUserID(configuration: string | null | undefined): boolean {
+    if (!configuration) {
+        return true;
+    }
+    try {
+        return isRecord(JSON.parse(configuration));
+    } catch {
+        return false;
+    }
+}
+
+/**
+ * True when any `'Use'` variable targeting `target` in `group` (optionally restricted to `fieldNames`)
+ * has a matching processed `'Define'` variable (`IsProcessed === true`). Reads `group` directly so
+ * detaching `target.TransactionGroup` between `Save()` and `Submit()` cannot hide resolved variables.
+ */
+export function HasResolvedUseVariableForGroup(
+    target: object,
+    group: TransactionGroupBase | null | undefined,
+    fieldNames?: readonly string[],
+): boolean {
+    const variables = group?.Variables;
+    if (!variables) {
+        return false;
+    }
+    const wanted = fieldNames ? new Set(fieldNames.map((n) => n.trim().toLowerCase())) : null;
+    for (const v of variables) {
+        if (v.EntityObject !== target || v.Type !== 'Use') {
+            continue;
+        }
+        if (wanted && !wanted.has(v.FieldName.trim().toLowerCase())) {
+            continue;
+        }
+        const varName = v.Name.trim().toLowerCase();
+        const defineVar = variables.find(
+            (d) => d.Type === 'Define' && d.Name.trim().toLowerCase() === varName,
+        );
+        if (defineVar?.IsProcessed === true) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/**
+ * Returns the processed `'Define'` variable backing the last `'Use'` variable for `targetFieldName`
+ * on `target` inside `group`, or `undefined` if none exists or it has not been processed.
+ */
+export function FindProcessedDefineVariableForGroup(
+    target: object,
+    group: TransactionGroupBase | null | undefined,
+    targetFieldName: string,
+): { EntityObject: object; FieldName: string; ProcessedValue: unknown } | undefined {
+    const variables = group?.Variables;
+    if (!variables) {
+        return undefined;
+    }
+    const wantedField = targetFieldName.trim().toLowerCase();
+    const useVars = variables.filter(
+        (v) => v.EntityObject === target && v.Type === 'Use' && v.FieldName.trim().toLowerCase() === wantedField,
+    );
+    if (useVars.length === 0) {
+        return undefined;
+    }
+    const lastUse = useVars[useVars.length - 1];
+    const varName = lastUse.Name.trim().toLowerCase();
+    const defineVar = variables.find(
+        (v) => v.Type === 'Define' && v.Name.trim().toLowerCase() === varName,
+    );
+    if (!defineVar || !defineVar.IsProcessed) {
+        return undefined;
+    }
+    return {
+        EntityObject: defineVar.EntityObject,
+        FieldName: defineVar.FieldName,
+        ProcessedValue: defineVar.ProcessedValue,
+    };
+}
+
+/**
  * `configuration` with `runtime.completedByUserID` set to `userID` (removed when `null`). A
  * `Configuration` that does not parse is returned unchanged: the step then records no completer, so its
  * completion clears nothing.
@@ -260,19 +366,56 @@ export class MJTaskEntityServer extends MJTaskEntity {
      * answered request, records the request's responder itself, inside {@link TASK_GRAPH_RUNTIME_SECURITY_OPERATION}.
      */
     public override async Save(options?: EntitySaveOptions): Promise<boolean> {
-        if (!this.inDispatcherScope()) {
-            // Resolved here, before the base save validates, so the checks run in the synchronous Validate, which no
-            // save option skips (SkipAsyncValidation skips only ValidateAsync).
-            this.workflowFacts = await this.resolveWorkflowFacts();
-            if (this.completesHumanStep()) {
-                const completer = ServerOperationScopeManager.Instance.IsInDirectClientCrud() ? (this.ContextCurrentUser?.ID ?? null) : null;
-                this.Configuration = WithCompletedByUserID(this.Configuration, completer);
-            }
-        }
+        // Pick up any un-proxied ConfigurationObject edits before inspecting or stamping Configuration.
+        this.FlushJSONFieldObjects();
+        const preSaveGroup = this.TransactionGroup ?? null;
+        const previousInFlight = this.inFlightSaveState;
+        const previousConfiguration = this.Configuration;
+        let stampedConfiguration = false;
+        let saveState: TaskSaveValidationState | undefined;
+        let saved = false;
         try {
-            return await super.Save(options);
+            if (!this.inDispatcherScope()) {
+                // Resolved here, before the base save validates, so the checks run in the synchronous Validate, which no
+                // save option skips (SkipAsyncValidation skips only ValidateAsync).
+                const facts = await this.resolveWorkflowFacts();
+                const storedParent = this.stored('ParentID');
+                saveState = {
+                    Facts: {
+                        Facts: facts,
+                        StoredParentID: typeof storedParent === 'string' ? storedParent : null,
+                        NextParentID: typeof this.ParentID === 'string' ? this.ParentID : null,
+                        TransactionGroup: preSaveGroup,
+                    },
+                };
+                if (this.completesHumanStep()) {
+                    const completer = ServerOperationScopeManager.Instance.IsInDirectClientCrud() ? (this.ContextCurrentUser?.ID ?? null) : null;
+                    const canStamp = canStampCompletedByUserID(this.Configuration);
+                    this.Configuration = WithCompletedByUserID(this.Configuration, completer);
+                    stampedConfiguration = true;
+                    if (canStamp) {
+                        saveState.Stamp = { Value: completer ?? undefined };
+                    }
+                }
+                this.inFlightSaveState = saveState;
+            } else {
+                this.inFlightSaveState = undefined;
+            }
+            saved = await super.Save(options);
+            if (saved) {
+                this.recordEnlistedGroupState(preSaveGroup, saveState);
+                if (this.TransactionGroup && this.TransactionGroup !== preSaveGroup) {
+                    this.recordEnlistedGroupState(this.TransactionGroup, saveState);
+                }
+            }
+            return saved;
         } finally {
-            this.workflowFacts = undefined;
+            this.inFlightSaveState = previousInFlight;
+            // If this Save() failed after stamping Configuration, restore the pre-save value so an
+            // already-enrolled TransactionGroup's earlier completer stamp stays intact.
+            if (!saved && stampedConfiguration) {
+                this.Configuration = previousConfiguration;
+            }
         }
     }
 
@@ -283,24 +426,130 @@ export class MJTaskEntityServer extends MJTaskEntity {
      */
     public override async ValidateAsync(): Promise<ValidationResult> {
         const result = await super.ValidateAsync();
-        if (this.workflowFacts || this.inDispatcherScope()) {
+        if (this.inFlightSaveState || this.inDispatcherScope()) {
             return result;
         }
-        this.workflowFacts = await this.resolveWorkflowFacts();
+        const previousInFlight = this.inFlightSaveState;
         try {
-            this.applyWorkflowChecks(result);
+            const facts = await this.resolveWorkflowFacts();
+            const storedParent = this.stored('ParentID');
+            const deferred: DeferredSaveFacts = {
+                Facts: facts,
+                StoredParentID: typeof storedParent === 'string' ? storedParent : null,
+                NextParentID: typeof this.ParentID === 'string' ? this.ParentID : null,
+                TransactionGroup: null,
+            };
+            this.inFlightSaveState = { Facts: deferred };
+            this.applyWorkflowChecks(result, deferred);
         } finally {
-            this.workflowFacts = undefined;
+            this.inFlightSaveState = previousInFlight;
         }
         return result;
     }
 
     /**
-     * Workflow membership of this row before and after the save. Set only while a save (or {@link ValidateAsync})
-     * validates it: a bare {@link Validate} call (REST validates before it saves) has none, and skips the checks that
-     * need it, which the save that follows runs.
+     * Validation state for the currently executing `Save()` or `ValidateAsync()`. Always cleared when
+     * that call exits, so a bare `Validate()` call (REST validates before it saves) sees none.
      */
-    private workflowFacts: WorkflowFacts | undefined;
+    private inFlightSaveState: TaskSaveValidationState | undefined;
+
+    /**
+     * Weakly tracks non-completed `TransactionGroupBase` instances this task was enlisted into via `Save()`,
+     * so detaching or swapping `this.TransactionGroup`, running a second `Save()`, or retrying a `'Failed'`
+     * group via `Submit(true)` cannot lose its resolved facts or server stamp during `SetEntityValuesFromVariables()`,
+     * without retaining abandoned groups in memory.
+     */
+    private readonly enlistedGroups = new Set<WeakRef<TransactionGroupBase>>();
+
+    /** Resolved facts and server completer stamp per enlisted `TransactionGroupBase`. */
+    private readonly enlistedGroupState = new WeakMap<TransactionGroupBase, TaskSaveValidationState>();
+
+    private recordEnlistedGroupState(group: TransactionGroupBase | null | undefined, state: TaskSaveValidationState | undefined): void {
+        if (!group || group.Status === 'Complete') {
+            return;
+        }
+        let tracked = false;
+        for (const ref of this.enlistedGroups) {
+            const existing = ref.deref();
+            if (!existing || existing.Status === 'Complete') {
+                this.enlistedGroups.delete(ref);
+            } else if (existing === group) {
+                tracked = true;
+            }
+        }
+        if (!tracked) {
+            this.enlistedGroups.add(new WeakRef(group));
+        }
+        if (state) {
+            this.enlistedGroupState.set(group, {
+                Facts: { ...state.Facts, TransactionGroup: group },
+                Stamp: state.Stamp,
+            });
+        }
+    }
+
+    /**
+     * Resolves the active validation state and governing `TransactionGroup` for the current `Validate()` call:
+     * 1. Inside an active `Save()` / `ValidateAsync()`: uses `inFlightSaveState`.
+     * 2. Inside `TransactionGroup.Submit()` / `Submit(true)`: matches the enlisted group in `'In Progress'` status.
+     * 3. Direct `SetEntityValuesFromVariables()` call while `'Pending'`: matches an enlisted (or attached) non-failed
+     *    group with a processed `'Use'` variable targeting this entity.
+     */
+    private resolveActiveValidationContext(): { State: TaskSaveValidationState | undefined; Group: TransactionGroupBase | null } {
+        if (this.inFlightSaveState) {
+            return {
+                State: this.inFlightSaveState,
+                Group: this.inFlightSaveState.Facts.TransactionGroup ?? this.TransactionGroup ?? null,
+            };
+        }
+        const candidates: TransactionGroupBase[] = [];
+        for (const ref of this.enlistedGroups) {
+            const group = ref.deref();
+            if (!group || group.Status === 'Complete') {
+                this.enlistedGroups.delete(ref);
+                if (group) {
+                    this.enlistedGroupState.delete(group);
+                }
+            } else if (group.Status !== 'Failed') {
+                candidates.push(group);
+            }
+        }
+        if (this.TransactionGroup && this.TransactionGroup.Status !== 'Complete' && this.TransactionGroup.Status !== 'Failed' &&
+            !candidates.includes(this.TransactionGroup)) {
+            candidates.push(this.TransactionGroup);
+        }
+        // Prefer an actively submitting group ('In Progress'), especially one with resolved Use variables for this entity.
+        const inProgress = candidates.filter((g) => g.Status === 'In Progress');
+        const activeGroup =
+            inProgress.find((g) => HasResolvedUseVariableForGroup(this, g)) ??
+            inProgress[0] ??
+            candidates.find((g) => HasResolvedUseVariableForGroup(this, g)) ??
+            null;
+        if (!activeGroup) {
+            return { State: undefined, Group: null };
+        }
+        return { State: this.enlistedGroupState.get(activeGroup), Group: activeGroup };
+    }
+
+    private activeDeferredFactsForGroup(group: TransactionGroupBase): DeferredSaveFacts | undefined {
+        if (group.Status === 'Complete' || group.Status === 'Failed') {
+            return undefined;
+        }
+        return this.enlistedGroupState.get(group)?.Facts;
+    }
+
+    /**
+     * True only when this task has active resolved facts for `group` proving it is not a workflow step
+     * (neither as stored nor as its pending save leaves it). Used by `MJTaskDependencyEntityServer`
+     * when a `TransactionGroup` links a new dependency to a task created in the same group.
+     */
+    public IsProvenNonWorkflowStepForGroup(group: TransactionGroupBase): boolean {
+        const deferred = this.activeDeferredFactsForGroup(group);
+        if (!deferred) {
+            return false;
+        }
+        return !this.isWorkflowStep('stored', deferred) && !this.isWorkflowStep('next', deferred);
+    }
 
     /** Resolves {@link WorkflowFacts}: the workflow type, and whether the stored and the new parent are workflows. */
     protected async resolveWorkflowFacts(): Promise<WorkflowFacts> {
@@ -318,6 +567,11 @@ export class MJTaskEntityServer extends MJTaskEntity {
         return { WorkflowTypeID: workflowTypeID, StoredParentIsWorkflow: storedParentIsWorkflow, NextParentIsWorkflow: nextParentIsWorkflow };
     }
 
+    /** Validate() holds security rules, so re-run it after transaction variables are applied. */
+    public override get EnforceSyncValidateOnTransactionVariable(): boolean {
+        return true;
+    }
+
     public override Validate(): ValidationResult {
         const result = super.Validate();
         const refusal = SecurityEnvelopeChangeRefusal(this.IsSaved, this.GetFieldByName('SecurityEnvelope')?.Dirty ?? false);
@@ -326,29 +580,52 @@ export class MJTaskEntityServer extends MJTaskEntity {
             result.Success = false;
         }
         if (!this.inDispatcherScope()) {
-            const storedConfiguration = this.IsSaved ? (this.GetFieldByName('Configuration')?.OldValue as string | null | undefined) : null;
-            const serverStamped = this.completesHumanStep() ? ['completedByUserID'] : [];
-            const runtimeRefusal = RuntimeSecurityChangeRefusal(storedConfiguration, this.Configuration, serverStamped);
-            if (runtimeRefusal) {
-                result.Errors.push(new ValidationErrorInfo('Configuration', runtimeRefusal, this.Configuration, ValidationErrorType.Failure));
-                result.Success = false;
-            }
-            if (this.workflowFacts) {
-                this.applyWorkflowChecks(result);
+            const { State, Group } = this.resolveActiveValidationContext();
+            this.applyRuntimeSecurityChecks(result, State?.Stamp);
+            const deferred = State?.Facts;
+            if (deferred || HasResolvedUseVariableForGroup(this, Group)) {
+                this.applyWorkflowChecks(result, deferred);
             }
         }
         return result;
     }
 
     /**
-     * The checks that need {@link workflowFacts}: a workflow, or a step of one, made by an ordinary save (created, or an
-     * existing task retyped or re-parented into one), and the freezes on a workflow step's and a workflow's own columns.
-     * Called only with the facts resolved, and outside the dispatcher's scope.
+     * Checks `Configuration.runtime.*` against the stored row. `completedByUserID` is only exempt when
+     * {@link Save} itself ran {@link WithCompletedByUserID} for this write and the stamped value is still
+     * intact — never merely because `completesHumanStep()` became true later (e.g. via a transaction variable).
      */
-    private applyWorkflowChecks(result: ValidationResult): void {
+    private applyRuntimeSecurityChecks(result: ValidationResult, stamp: CompletedByStamp | undefined): void {
         const storedConfiguration = this.IsSaved ? (this.GetFieldByName('Configuration')?.OldValue as string | null | undefined) : null;
-        const wasWorkflowRow = this.IsSaved && (this.isWorkflowStep('stored') || this.isWorkflowParent('stored'));
-        if (!wasWorkflowRow && (this.isWorkflowStep('next') || this.isWorkflowParent('next'))) {
+        const currentCompletedBy = runtimeOf(this.Configuration).completedByUserID;
+        const stampIntact = stamp != null && this.completesHumanStep() && currentCompletedBy === stamp.Value;
+        if (stamp != null && !stampIntact) {
+            result.Errors.push(new ValidationErrorInfo(
+                'Configuration',
+                'Configuration.runtime.completedByUserID cannot be set or changed: only the server records who completed a Human step.',
+                this.Configuration,
+                ValidationErrorType.Failure,
+            ));
+            result.Success = false;
+            return;
+        }
+        const serverStamped = stampIntact ? ['completedByUserID'] : [];
+        const runtimeRefusal = RuntimeSecurityChangeRefusal(storedConfiguration, this.Configuration, serverStamped);
+        if (runtimeRefusal) {
+            result.Errors.push(new ValidationErrorInfo('Configuration', runtimeRefusal, this.Configuration, ValidationErrorType.Failure));
+            result.Success = false;
+        }
+    }
+
+    /**
+     * The checks that need {@link deferredFacts}: a workflow, or a step of one, made by an ordinary save (created, or an
+     * existing task retyped or re-parented into one), and the freezes on a workflow step's and a workflow's own columns.
+     * Called outside the dispatcher's scope once facts are resolved (or fail-closed when variables were applied without them).
+     */
+    private applyWorkflowChecks(result: ValidationResult, deferred: DeferredSaveFacts | undefined): void {
+        const storedConfiguration = this.IsSaved ? (this.GetFieldByName('Configuration')?.OldValue as string | null | undefined) : null;
+        const wasWorkflowRow = this.IsSaved && (this.isWorkflowStep('stored', deferred) || this.isWorkflowParent('stored', deferred));
+        if (!wasWorkflowRow && (this.isWorkflowStep('next', deferred) || this.isWorkflowParent('next', deferred))) {
             // A workflow, or a step of one, made by an ordinary save: created, or an existing task retyped or
             // re-parented into one. The dispatcher would run it as the user its metadata names.
             const field = this.ParentID ? 'ParentID' : 'TypeID';
@@ -356,7 +633,7 @@ export class MJTaskEntityServer extends MJTaskEntity {
                 'Only the task-graph service creates a workflow or adds a step to one: a workflow\'s steps run as the user it was submitted by.',
                 null, ValidationErrorType.Failure));
             result.Success = false;
-        } else if (this.IsSaved && this.isWorkflowStep('stored')) {
+        } else if (this.IsSaved && this.isWorkflowStep('stored', deferred)) {
             const changed: string[] = WORKFLOW_STEP_OWNED_FIELDS.filter((field) => this.GetFieldByName(field)?.Dirty);
             if (this.GetFieldByName('Configuration')?.Dirty && ExecutableConfigurationChanged(storedConfiguration, this.Configuration)) {
                 changed.push('Configuration');
@@ -366,8 +643,11 @@ export class MJTaskEntityServer extends MJTaskEntity {
                 result.Errors.push(new ValidationErrorInfo(changed[0], dataRefusal, null, ValidationErrorType.Failure));
                 result.Success = false;
             }
-        } else if (this.IsSaved && this.isWorkflowParent('stored')) {
-            const changed = WORKFLOW_PARENT_OWNED_FIELDS.filter((field) => this.GetFieldByName(field)?.Dirty);
+        } else if (this.IsSaved && this.isWorkflowParent('stored', deferred)) {
+            const changed: string[] = WORKFLOW_PARENT_OWNED_FIELDS.filter((field) => this.GetFieldByName(field)?.Dirty);
+            if (this.GetFieldByName('Configuration')?.Dirty && ExecutableConfigurationChanged(storedConfiguration, this.Configuration)) {
+                changed.push('Configuration');
+            }
             if (changed.length > 0) {
                 const message = `${changed.join(', ')} of a workflow cannot be changed: only the task-graph dispatcher writes who it ` +
                     'runs as, the data its steps read, and what it is attached to.';
@@ -384,19 +664,69 @@ export class MJTaskEntityServer extends MJTaskEntity {
 
     /**
      * Whether the row, as stored or as this save leaves it, is a step of a task graph: it has a parent, and a `StepType`,
-     * the workflow type (the dispatcher finds graphs by their steps' type), or a parent that is a workflow. Called only
-     * with {@link workflowFacts} resolved; without them it counts any task with a parent (fail closed).
+     * the workflow type (the dispatcher finds graphs by their steps' type), or a parent that is a workflow. Called with
+     * {@link deferredFacts} resolved when available; without them it counts any task with a parent (fail closed).
      */
-    private isWorkflowStep(state: 'stored' | 'next'): boolean {
+    private isWorkflowStep(state: 'stored' | 'next', deferred: DeferredSaveFacts | undefined): boolean {
         const parent = state === 'stored' ? this.stored('ParentID') : this.ParentID;
         if (parent == null) return false;
         const stepType = state === 'stored' ? this.stored('StepType') : this.StepType;
         if (stepType != null) return true;
-        const facts = this.workflowFacts;
-        if (!facts) return true;
+        if (!deferred) return true;
+        const facts = deferred.Facts;
+        const group = deferred.TransactionGroup ?? this.TransactionGroup ?? null;
         const typeID = (state === 'stored' ? this.stored('TypeID') : this.TypeID) as string | null | undefined;
-        if (facts.WorkflowTypeID != null && typeof typeID === 'string' && UUIDsEqual(typeID, facts.WorkflowTypeID)) return true;
-        return state === 'stored' ? facts.StoredParentIsWorkflow : facts.NextParentIsWorkflow;
+        if (facts.WorkflowTypeID != null) {
+            if (typeof typeID === 'string' && UUIDsEqual(typeID, facts.WorkflowTypeID)) return true;
+        } else if (state === 'next' && HasResolvedUseVariableForGroup(this, group, ['TypeID'])) {
+            return true;
+        }
+        if (state === 'stored') {
+            return facts.StoredParentIsWorkflow;
+        }
+        return this.isNextParentWorkflow(parent, deferred);
+    }
+
+    /**
+     * Whether `this.ParentID` is a workflow parent. Reuses the async lookup captured in {@link deferred} when
+     * `ParentID` matches the stored or pre-variable parent; if a transaction variable introduced a different
+     * `ParentID` at `Submit()`, fails closed unless the value came from a non-workflow `MJTaskEntityServer` ID
+     * resolved in the same transaction group.
+     */
+    private isNextParentWorkflow(parent: unknown, deferred: DeferredSaveFacts): boolean {
+        if (typeof parent !== 'string') return true;
+        if (deferred.NextParentID != null && UUIDsEqual(parent, deferred.NextParentID)) {
+            return deferred.Facts.NextParentIsWorkflow;
+        }
+        if (deferred.StoredParentID != null && UUIDsEqual(parent, deferred.StoredParentID)) {
+            return deferred.Facts.StoredParentIsWorkflow;
+        }
+        const group = deferred.TransactionGroup ?? this.TransactionGroup ?? null;
+        return !this.isProvenNonWorkflowGroupParent(parent, group);
+    }
+
+    /**
+     * True only when `parentID` was supplied by a processed `'Define'` variable on the `ID` of another
+     * `MJTaskEntityServer` in `group` whose own resolved facts for `group` prove it is not a workflow parent.
+     */
+    private isProvenNonWorkflowGroupParent(parentID: string, group: TransactionGroupBase | null): boolean {
+        if (!group) return false;
+        const defineVar = FindProcessedDefineVariableForGroup(this, group, 'ParentID');
+        if (!defineVar || defineVar.FieldName.trim().toLowerCase() !== 'id') {
+            return false;
+        }
+        if (typeof defineVar.ProcessedValue !== 'string' || !UUIDsEqual(defineVar.ProcessedValue, parentID)) {
+            return false;
+        }
+        const source = defineVar.EntityObject;
+        if (!(source instanceof MJTaskEntityServer)) {
+            return false;
+        }
+        const sourceDeferred = source.activeDeferredFactsForGroup(group);
+        if (!sourceDeferred) {
+            return false;
+        }
+        return !source.isWorkflowParent('stored', sourceDeferred) && !source.isWorkflowParent('next', sourceDeferred);
     }
 
     /**
@@ -404,13 +734,18 @@ export class MJTaskEntityServer extends MJTaskEntity {
      * `StepType`, filed under the workflow type. Without resolved facts, the joined type name decides for the stored row,
      * and a changed type counts (fail closed).
      */
-    private isWorkflowParent(state: 'stored' | 'next'): boolean {
+    private isWorkflowParent(state: 'stored' | 'next', deferred: DeferredSaveFacts | undefined): boolean {
         const parent = state === 'stored' ? this.stored('ParentID') : this.ParentID;
         const stepType = state === 'stored' ? this.stored('StepType') : this.StepType;
         if (parent != null || stepType != null) return false;
         const typeID = (state === 'stored' ? this.stored('TypeID') : this.TypeID) as string | null | undefined;
-        const facts = this.workflowFacts;
-        if (facts) return facts.WorkflowTypeID != null && typeof typeID === 'string' && UUIDsEqual(typeID, facts.WorkflowTypeID);
+        if (deferred) {
+            if (deferred.Facts.WorkflowTypeID != null) {
+                return typeof typeID === 'string' && UUIDsEqual(typeID, deferred.Facts.WorkflowTypeID);
+            }
+            const group = deferred.TransactionGroup ?? this.TransactionGroup ?? null;
+            return state === 'next' && HasResolvedUseVariableForGroup(this, group, ['TypeID']);
+        }
         return state === 'stored' ? this.Type === TASK_GRAPH_WORKFLOW_TYPE_NAME : (this.GetFieldByName('TypeID')?.Dirty === true || this.Type === TASK_GRAPH_WORKFLOW_TYPE_NAME);
     }
 

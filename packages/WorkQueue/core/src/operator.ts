@@ -46,8 +46,11 @@ export interface Page<T> {
 
 export type OperatorResult =
     | { Supported: false }
-    /** CancelRequested: present (true) only when an InFlight delivery was asked to stop (spec 03 §7). */
-    | { Supported: true; Changed: boolean; CancelRequested?: boolean };
+    /**
+     * CancelRequested: present (true) only when an InFlight delivery was asked to stop (spec 03 §7).
+     * DeadLetterRemains: present (true) only when a replay copy was sent but its dead letter could not be removed.
+     */
+    | { Supported: true; Changed: boolean; CancelRequested?: boolean; DeadLetterRemains?: boolean };
 
 export interface ITransportOperator {
     GetStats(subscription: SubscriptionBinding): Promise<SubscriptionStats>;

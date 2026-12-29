@@ -27,6 +27,10 @@ Why: the delivery row is claimed, leased and purged on a retention schedule, and
 through the transport (256 KB cap, 10 attributes). `Progress` is a small operator hint (a percentage, a short message,
 a resume checkpoint), not a log.
 
+**`this.Provider` is yours alone for the delivery.** Every host mints a provider per delivery and releases it when
+your handler settles, so a provider-level transaction around your domain write and a follow-on publish never
+interleaves with another handler's, whatever the host's concurrency. Do not keep the provider past `Handle`.
+
 ## 2. Handlers must be idempotent
 
 At-least-once delivery plus lease takeover means your handler can run twice for one message — after a crash, a network
@@ -113,7 +117,13 @@ at time T, so sweep it on your own schedule.
 The queue has no sequence numbers: for an `Ordered` subscription, order **is** the order you published. You own it.
 
 - For one partition key, **do not publish N+1 until N has been accepted**, or publish both in **one call** (on the
-  Database transport one `Publish` call is one transaction, in array order).
+  Database transport one `PublishAs` call with a `Provider` is one transaction, in array order).
+- **Publish everything for one transaction in one call.** The queue takes partition locks and deduplication keys in a
+  fixed order inside a call. It cannot do that across several calls in one transaction, so those can deadlock with
+  another publisher.
+- **Expect a deadlock error when you publish inside your own transaction.** On SQL Server even one call can get one,
+  because reserving a new deduplication key also locks the next existing key. Handle the database error by rolling back
+  and running the transaction again. When the `Provider` has no open transaction, the queue retries the call for you.
 - The trap is a retry: you publish batch 3, the call times out, you move on and publish batch 4, then retry batch 3 —
   now they are out of order with only one producer involved. Await each acceptance and it cannot happen.
 - If your order really is assigned elsewhere (a provider stamps its own numbers and delivers webhooks in any order),
@@ -192,8 +202,8 @@ Pending-only count starves the queue. Give the scaler a SELECT-only login. The r
 ### The provider a handler gets
 
 `this.Provider` is the handler's own for the delivery: it must not be shared with a delivery running in parallel,
-because a provider carries transaction state and two handlers' transactions would interleave. MJAPI mints one per
-delivery; `mj queue work --concurrency N` does the same for N > 1 (`IndependentProviderSource`). A host that supplies
+because a provider carries transaction state and two handlers' transactions would interleave. MJAPI and `mj queue work`
+mint one per delivery at any concurrency (`IndependentProviderSource`). A host that supplies
 its own `WorkQueueProviderSource` and mints providers implements `ReleaseProvider`, which the host calls once the
 delivery settles, including when the handler throws. Do not keep the provider past `Handle`.
 
@@ -204,3 +214,14 @@ delivery settles, including when the handler throws. Do not keep the provider pa
 - Set `CorrelationID` from the originating request so one user action can be traced across subscriptions.
 - Report progress on long work (`context.Heartbeat({ Percent, Message })`, persisted on the Database transport), so a stuck item is
   recognisable in the operator views.
+
+---
+
+## Related Guides & Package References
+
+- [Server Scaling & Pluggable Broadcast Architecture](SERVER_SCALING_AND_BROADCAST_ARCHITECTURE.md) — Separating worker roles from web replicas
+- [Record Set Processing Guide](RECORD_SET_PROCESSING_GUIDE.md) — Using queues for large batch record jobs
+- [`packages/WorkQueue/README.md`](../packages/WorkQueue/README.md) — Work queue architecture overview
+- [`packages/WorkQueue/core/README.md`](../packages/WorkQueue/core/README.md) — Core message and consumer interfaces
+- [`packages/WorkQueue/engine/README.md`](../packages/WorkQueue/engine/README.md) — Queue engine orchestration
+- [`packages/WorkQueue/server/README.md`](../packages/WorkQueue/server/README.md) — Server-side worker host integration

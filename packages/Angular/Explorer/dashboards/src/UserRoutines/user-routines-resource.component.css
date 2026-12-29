@@ -8,3 +8,11 @@
     height: 100%;
     min-height: 0;
 }
+
+@media (max-width: 768px) {
+    .routines-cc {
+        min-width: 0;
+        max-width: 100%;
+        overflow-x: hidden;
+    }
+}

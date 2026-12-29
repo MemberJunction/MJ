@@ -51,11 +51,13 @@ vi.mock('../realtimeSessions/RecordingAssemblyScheduler.js', () => ({
 //     while leaving the rest of @memberjunction/core intact. RunViews runs each view through runViewMock. ---
 const runViewMock = vi.fn();
 const logStatusMock = vi.fn();
+const logWarningMock = vi.fn();
 vi.mock('@memberjunction/core', async (importOriginal) => {
     const actual = await importOriginal<typeof import('@memberjunction/core')>();
     return {
         ...actual,
         LogStatus: (...args: unknown[]) => logStatusMock(...args),
+        LogWarning: (...args: unknown[]) => logWarningMock(...args),
         RunView: {
             FromMetadataProvider: () => ({
                 RunView: runViewMock,
@@ -158,6 +160,7 @@ beforeEach(() => {
     runViewMock.mockReset();
     runViewMock.mockResolvedValue({ Success: true, Results: [] });
     scheduleAssemblyMock.mockReset();
+    logWarningMock.mockReset();
     getSystemUserMock.mockReset();
     getSystemUserMock.mockReturnValue(undefined);
 });
@@ -940,7 +943,7 @@ describe('SessionManager.MarkIdle', () => {
 });
 
 describe('SessionManager — server-side channel plugin lifecycle notifications', () => {
-    it('CreateSession notifies the channel-plugin host with the session context after the row persists', async () => {
+    it('CreateSession without CollectInitialContextNotes omits SendContextNote so plugins accurately see no sink and missing-sink diagnostics fire', async () => {
         hasPermissionMock.mockResolvedValue(true);
         const session = makeSessionEntity({ ID: 'session-new', AgentID: 'agent-1', UserID: 'user-1' });
         const { provider } = makeProvider(() => session);
@@ -962,8 +965,44 @@ describe('SessionManager — server-side channel plugin lifecycle notifications'
             // Verbatim per-session config blob handed to data-aware channels; null when unset.
             AgentSessionConfig: null,
         });
+        expect((ctx as { SendContextNote?: unknown }).SendContextNote).toBeUndefined();
         expect((user as { ID: string }).ID).toBe('user-1');
         expect(prov).toBe(provider);
+    });
+
+    it('CreateSession with CollectInitialContextNotes wires a startup-only SendContextNote sink that warns if invoked after startup finishes', async () => {
+        hasPermissionMock.mockResolvedValue(true);
+        const session = makeSessionEntity({ ID: 'session-media', AgentID: 'agent-media-1', UserID: 'user-1' });
+        const { provider } = makeProvider(() => session);
+        let capturedSink: ((text: string, options?: { StateKey?: string }) => void) | undefined;
+        hostSessionStartedMock.mockImplementationOnce(async (ctx: { SendContextNote?: (text: string, options?: { StateKey?: string }) => void }) => {
+            capturedSink = ctx.SendContextNote;
+            // Accepted cleanly while OnSessionStarted is running (collected by RealtimeChannelServerHost).
+            capturedSink?.('[media-library] 1. "Architecture Diagram" (image) fileId: file-123', { StateKey: 'agent-media-kit' });
+        });
+        const mgr = new SessionManager();
+
+        await mgr.CreateSession(
+            {
+                agentID: 'agent-media-1',
+                userID: 'user-1',
+                conversationID: 'conv-existing',
+                CollectInitialContextNotes: true,
+            },
+            makeUser(),
+            provider,
+        );
+
+        expect(capturedSink).toBeTypeOf('function');
+        expect(logWarningMock).not.toHaveBeenCalled();
+
+        // Any call AFTER OnSessionStarted returned must emit a clear diagnostic warning naming session + agent.
+        capturedSink?.('[late] mid-session update');
+        expect(logWarningMock).toHaveBeenCalledTimes(1);
+        const warningMessage = String(logWarningMock.mock.calls[0]?.[0] ?? '');
+        expect(warningMessage).toContain('session-media');
+        expect(warningMessage).toContain('agent-media-1');
+        expect(warningMessage).toContain('SendContextNote');
     });
 
     it('CreateSession does NOT notify the host when the session save fails (no half-open plugins)', async () => {

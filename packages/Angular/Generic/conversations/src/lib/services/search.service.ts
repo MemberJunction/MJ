@@ -10,7 +10,8 @@ import {
   MJTaskEntity,
   MJArtifactEntity,
   MJArtifactVersionEntity,
-  ConversationEngine
+  ConversationEngine,
+  UserInfoEngine
 } from '@memberjunction/core-entities';
 import { RunView, UserInfo, Metadata, IMetadataProvider } from '@memberjunction/core';
 import { EscapeSQLString } from '@memberjunction/global';
@@ -48,6 +49,14 @@ export interface SearchResult {
   /** A message hit's position in its conversation. */
   sequence?: number;  // case-violation-ok-legacy-back-compat: the type is named in an exported signature, so consumers build object literals against it; an interface has no runtime carrier for a stub
 }
+
+/** Project only the fields consumed by the search panel and result navigation. */
+const SEARCH_RESULT_FIELDS = ['ID', 'Name', 'Description', '__mj_CreatedAt'] as const;
+type SearchResultField = typeof SEARCH_RESULT_FIELDS[number];
+type ConversationSearchRow = Pick<MJConversationEntity, SearchResultField>;
+type ArtifactSearchRow = Pick<MJArtifactEntity, SearchResultField | 'Type'>;
+type CollectionSearchRow = Pick<MJCollectionEntity, SearchResultField>;
+type TaskSearchRow = Pick<MJTaskEntity, SearchResultField>;
 
 /** The message columns a message hit reads. */
 type MessageSearchRow = Pick<
@@ -226,13 +235,19 @@ export class SearchService {
       const filter = this._searchFilter$.value;
       const dateRange = this._dateRange$.value;
 
-      // Search based on active filter
+      // Both reads need the same permission filter. Keep the promise local to this search so a
+      // later search always checks the current user's grants again. Task ownership is separate.
+      let visibility: Promise<string> | undefined;
+      const conversationScope = () =>
+        visibility ??= ConversationEngine.Instance.GetVisibleConversationsFilter(environmentId, currentUser);
+
+      // The panel counts the returned hits below, so each capped search skips the database total.
       const [conversations, messages, artifacts, collections, tasks] = await Promise.all([
         filter === 'all' || filter === 'conversations'
-          ? this.searchConversations(query, environmentId, currentUser, dateRange)
+          ? this.searchConversations(query, conversationScope(), currentUser, dateRange)
           : Promise.resolve([]),
         filter === 'all' || filter === 'messages'
-          ? this.searchMessages(query, environmentId, currentUser, dateRange)
+          ? this.searchMessages(query, conversationScope(), currentUser, dateRange)
           : Promise.resolve([]),
         filter === 'all' || filter === 'artifacts'
           ? this.searchArtifacts(query, environmentId, currentUser, dateRange)
@@ -287,14 +302,14 @@ export class SearchService {
    */
   private async searchConversations(
     query: string,
-    environmentId: string,
+    visibility: Promise<string>,
     currentUser: UserInfo,
     dateRange: DateRange
   ): Promise<SearchResult[]> {
     const rv = RunView.FromMetadataProvider(this.Provider);
     const lowerQuery = query.toLowerCase();
 
-    let filter = await ConversationEngine.Instance.GetVisibleConversationsFilter(environmentId, currentUser);
+    let filter = await visibility;
     filter += ` AND (LOWER(Name) LIKE '%${EscapeSQLString(lowerQuery)}%' OR LOWER(Description) LIKE '%${EscapeSQLString(lowerQuery)}%')`;
 
     if (dateRange.start) {
@@ -304,13 +319,15 @@ export class SearchService {
       filter += ` AND __mj_CreatedAt <= '${dateRange.end.toISOString()}'`;
     }
 
-    const result = await rv.RunView<MJConversationEntity>(
+    const result = await rv.RunView<ConversationSearchRow>(
       {
         EntityName: 'MJ: Conversations',
         ExtraFilter: filter,
         OrderBy: '__mj_UpdatedAt DESC',
         MaxRows: 100,
-        ResultType: 'entity_object'
+        SkipTotalRowCount: true,
+        Fields: [...SEARCH_RESULT_FIELDS],
+        ResultType: 'simple'
       },
       currentUser
     );
@@ -329,11 +346,11 @@ export class SearchService {
    */
   private async searchMessages(
     query: string,
-    environmentId: string,
+    visibility: Promise<string>,
     currentUser: UserInfo,
     dateRange: DateRange
   ): Promise<SearchResult[]> {
-    const conversationIds = await this.getVisibleConversationIds(environmentId, currentUser);
+    const conversationIds = await this.getVisibleConversationIds(visibility, currentUser);
     if (conversationIds.length === 0) {
       return [];
     }
@@ -361,6 +378,7 @@ export class SearchService {
         ExtraFilter: filter,
         OrderBy: '__mj_CreatedAt DESC',
         MaxRows: 100,
+        SkipTotalRowCount: true,
         Fields: [...MESSAGE_SEARCH_FIELDS],
         ResultType: 'simple'
       },
@@ -379,12 +397,12 @@ export class SearchService {
    * IDs of every conversation the conversation list shows the user. Not capped, so older
    * conversations stay searchable.
    */
-  private async getVisibleConversationIds(environmentId: string, currentUser: UserInfo): Promise<string[]> {
+  private async getVisibleConversationIds(visibility: Promise<string>, currentUser: UserInfo): Promise<string[]> {
     const rv = RunView.FromMetadataProvider(this.Provider);
     const result = await rv.RunView<Pick<MJConversationEntity, 'ID'>>(
       {
         EntityName: 'MJ: Conversations',
-        ExtraFilter: await ConversationEngine.Instance.GetVisibleConversationsFilter(environmentId, currentUser),
+        ExtraFilter: await visibility,
         Fields: ['ID'],
         ResultType: 'simple'
       },
@@ -422,13 +440,15 @@ export class SearchService {
       filter += ` AND __mj_CreatedAt <= '${dateRange.end.toISOString()}'`;
     }
 
-    const result = await rv.RunView<MJArtifactEntity>(
+    const result = await rv.RunView<ArtifactSearchRow>(
       {
         EntityName: 'MJ: Artifacts',
         ExtraFilter: `${filter} AND (Visibility IS NULL OR Visibility='Always')`,
         OrderBy: '__mj_UpdatedAt DESC',
         MaxRows: 100,
-        ResultType: 'entity_object'
+        SkipTotalRowCount: true,
+        Fields: [...SEARCH_RESULT_FIELDS, 'Type'],
+        ResultType: 'simple'
       },
       currentUser
     );
@@ -528,14 +548,28 @@ export class SearchService {
     const lowerQuery = query.toLowerCase();
 
     const ownerFilter = `OwnerID='${currentUser.ID}'`;
-    const permissionSubquery = `ID IN (
-      SELECT CollectionID
-      FROM [__mj].[vwCollectionPermissions]
-      WHERE UserID='${currentUser.ID}'
-    )`;
+    const permRes = await rv.RunView<{ CollectionID?: string | null }>(
+      {
+        EntityName: 'MJ: Collection Permissions',
+        ExtraFilter: `UserID='${currentUser.ID}'`,
+        Fields: ['CollectionID'],
+        ResultType: 'simple'
+      },
+      currentUser
+    );
+    const sharedIds = Array.from(
+      new Set(
+        (permRes.Success && permRes.Results ? permRes.Results : [])
+          .map((row) => (row.CollectionID ?? '').trim())
+          .filter((id) => id.length > 0)
+      )
+    );
+    const permissionClause = sharedIds.length > 0
+      ? ` OR ID IN (${sharedIds.map((id) => `'${id.replace(/'/g, "''")}'`).join(', ')})`
+      : '';
 
     let filter = `EnvironmentID='${environmentId}'`;
-    filter += ` AND (OwnerID IS NULL OR ${ownerFilter} OR ${permissionSubquery})`;
+    filter += ` AND (OwnerID IS NULL OR ${ownerFilter}${permissionClause})`;
     filter += ` AND (LOWER(Name) LIKE '%${EscapeSQLString(lowerQuery)}%' OR LOWER(Description) LIKE '%${EscapeSQLString(lowerQuery)}%')`;
 
     if (dateRange.start) {
@@ -545,13 +579,15 @@ export class SearchService {
       filter += ` AND __mj_CreatedAt <= '${dateRange.end.toISOString()}'`;
     }
 
-    const result = await rv.RunView<MJCollectionEntity>(
+    const result = await rv.RunView<CollectionSearchRow>(
       {
         EntityName: 'MJ: Collections',
         ExtraFilter: filter,
         OrderBy: '__mj_UpdatedAt DESC',
         MaxRows: 100,
-        ResultType: 'entity_object'
+        SkipTotalRowCount: true,
+        Fields: [...SEARCH_RESULT_FIELDS],
+        ResultType: 'simple'
       },
       currentUser
     );
@@ -589,13 +625,15 @@ export class SearchService {
       filter += ` AND __mj_CreatedAt <= '${dateRange.end.toISOString()}'`;
     }
 
-    const result = await rv.RunView<MJTaskEntity>(
+    const result = await rv.RunView<TaskSearchRow>(
       {
         EntityName: 'MJ: Tasks',
         ExtraFilter: filter,
         OrderBy: '__mj_UpdatedAt DESC',
         MaxRows: 100,
-        ResultType: 'entity_object'
+        SkipTotalRowCount: true,
+        Fields: [...SEARCH_RESULT_FIELDS],
+        ResultType: 'simple'
       },
       currentUser
     );
@@ -609,9 +647,9 @@ export class SearchService {
   }
 
   /**
-   * Map conversation entity to search result
+   * Map a conversation row to a search result
    */
-  private mapConversationToSearchResult(conversation: MJConversationEntity, query: string): SearchResult {
+  private mapConversationToSearchResult(conversation: ConversationSearchRow, query: string): SearchResult {
     const lowerQuery = query.toLowerCase();
     const name = conversation.Name || 'Untitled Conversation';
     const description = conversation.Description || '';
@@ -663,10 +701,10 @@ export class SearchService {
   }
 
   /**
-   * Map artifact entity to search result
+   * Map an artifact row to a search result
    */
   private mapArtifactToSearchResult(
-    artifact: MJArtifactEntity,
+    artifact: ArtifactSearchRow,
     query: string,
     collectionId?: string,
     collectionName?: string
@@ -699,9 +737,9 @@ export class SearchService {
   }
 
   /**
-   * Map collection entity to search result
+   * Map a collection row to a search result
    */
-  private mapCollectionToSearchResult(collection: MJCollectionEntity, query: string): SearchResult {
+  private mapCollectionToSearchResult(collection: CollectionSearchRow, query: string): SearchResult {
     const lowerQuery = query.toLowerCase();
     const name = collection.Name || 'Untitled Collection';
     const description = collection.Description || '';
@@ -729,9 +767,9 @@ export class SearchService {
   }
 
   /**
-   * Map task entity to search result
+   * Map a task row to a search result
    */
-  private mapTaskToSearchResult(task: MJTaskEntity, query: string): SearchResult {
+  private mapTaskToSearchResult(task: TaskSearchRow, query: string): SearchResult {
     const lowerQuery = query.toLowerCase();
     const name = task.Name || 'Untitled Task';
     const description = task.Description || '';
@@ -890,11 +928,11 @@ export class SearchService {
   }
 
   /**
-   * Load recent searches from localStorage
+   * Load recent searches from server-backed UserInfoEngine
    */
   private loadRecentSearches(): void {
     try {
-      const stored = localStorage.getItem('mj-recent-searches');
+      const stored = UserInfoEngine.Instance.GetSetting('mj-recent-searches');
       if (stored) {
         this.recentSearches = JSON.parse(stored);
       }
@@ -905,11 +943,11 @@ export class SearchService {
   }
 
   /**
-   * Save recent searches to localStorage
+   * Save recent searches via UserInfoEngine
    */
   private saveRecentSearches(): void {
     try {
-      localStorage.setItem('mj-recent-searches', JSON.stringify(this.recentSearches));
+      UserInfoEngine.Instance.SetSettingDebounced('mj-recent-searches', JSON.stringify(this.recentSearches));
     } catch (error) {
       console.error('Failed to save recent searches:', error);
     }

@@ -10,6 +10,7 @@
  * @module @memberjunction/testing-engine
  */
 
+import { CALIBRATED_DECISION_PROMPT_NAME } from '@memberjunction/ai-core-plus';
 import { z } from 'zod';
 
 /** The labels a corpus point can carry. `continue` means the previous agent should handle the message. */
@@ -21,6 +22,10 @@ export type DecisionEvalLabel = (typeof DECISION_EVAL_LABELS)[number];
 /**
  * The decisions the harness knows how to build: conversation routing, and agent discovery (Sage's
  * pick of the agent for a request; its shapes are in `discovery-types.ts`).
+ *
+ * This gates only the generated eval suites and their scorecard. Fitting a calibration needs no
+ * entry here: `FitDecisionCalibrations` (`calibration-fit.ts`) fits any use and any model from
+ * labelled points.
  */
 export const DECISION_EVAL_DECISIONS = ['conversation-routing', 'agent-discovery'] as const;
 
@@ -45,7 +50,7 @@ export type DecisionEvalStateLayout = (typeof DECISION_EVAL_STATE_LAYOUTS)[numbe
 export const DEFAULT_LABEL_SOURCE = 'construction';
 
 /** The decision prompt a cell runs unless it names another. */
-export const DEFAULT_DECISION_PROMPT_NAME = 'Default Decision';
+export const DEFAULT_DECISION_PROMPT_NAME = CALIBRATED_DECISION_PROMPT_NAME;
 
 /** One earlier conversation row, as a corpus point records it. */
 export const DecisionCorpusHistoryRowSchema = z.object({

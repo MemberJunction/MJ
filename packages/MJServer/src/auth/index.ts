@@ -2,13 +2,14 @@ import { JwtHeader, SigningKeyCallback, JwtPayload } from 'jsonwebtoken';
 import { configInfo } from '../config.js';
 import { UserCache } from '@memberjunction/generic-database-provider';
 import sql from 'mssql';
-import { DatabaseProviderBase, LogError, Metadata, RoleInfo, UserInfo } from '@memberjunction/core';
+import { DatabaseProviderBase, LogError, LogStatus, Metadata, RoleInfo, UserInfo } from '@memberjunction/core';
 import { NewUserBase } from './newUsers.js';
 import { MJGlobal } from '@memberjunction/global';
 import { MJUserEntity, MJUserEntityType } from '@memberjunction/core-entities';
 import { AuthProviderFactory } from '@memberjunction/auth-providers';
 import { initializeAuthProviders } from './initializeProviders.js';
 import { DomainMatchesPattern } from './domainPattern.js';
+import { IsInviteOnlyMode, ResolveEffectiveNewUserRoles } from './inviteOnlyPolicy.js';
 
 export * from './APIKeyScopeAuth.js';
 export * from './scopeLimitedPrincipal.js';
@@ -16,6 +17,7 @@ export * from './actingContextResolver.js';
 export * from './AuthProviderEngine.js';
 export * from './LoginScreenEngine.js';
 export * from './AuthProviderCatalogRouter.js';
+export * from './inviteOnlyPolicy.js';
 export { InitializeAuthProviders, initializeAuthProviders, InitializeAuthProvidersFromMetadata, initializeAuthProvidersFromMetadata, RefreshAuthProviders, refreshAuthProviders, ValidateAuthProvidersRegistered, validateAuthProvidersRegistered } from './initializeProviders.js';
 
 // This is a hard-coded forever constant due to internal migrations
@@ -52,6 +54,29 @@ const refreshUserCache = async () => {
   console.log(
     `   UserCache updated in ${elapsed}ms, total elapsed time of ${finalElapsed}ms including delay of ${delay}ms (if needed). Attempting to find the user again via recursive call`
   );
+};
+
+/**
+ * Hard ceiling (30 s) on `updateCacheWhenNotFoundDelay` so a misconfigured host cannot stall
+ * authentication requests indefinitely while throttling miss retries.
+ */
+const MAX_NOT_FOUND_DELAY_MS = 30000;
+
+/**
+ * Checks the database for a single user by e-mail before `VerifyUserRecord` provisions a new user,
+ * instead of reloading the entire user cache via {@link refreshUserCache}. Uses `IgnoreRecentMiss`
+ * because the caller creates the user if nothing is found, and honours `updateCacheWhenNotFoundDelay`
+ * up to {@link MAX_NOT_FOUND_DELAY_MS}.
+ */
+const findUserBeforeProvisioning = async (email: string): Promise<void> => {
+  const startTime = Date.now();
+  await UserCache.Instance.FindUser({ Email: email }, { IgnoreRecentMiss: true });
+  const configured = configInfo.userHandling.updateCacheWhenNotFoundDelay;
+  const delay = configured ? Math.min(configured, MAX_NOT_FOUND_DELAY_MS) : 0;
+  const elapsed = Date.now() - startTime;
+  if (elapsed < delay) {
+    await new Promise((resolve) => setTimeout(resolve, delay - elapsed));
+  }
 };
 
 /**
@@ -210,6 +235,21 @@ export const GetSystemUser = async (dataSource?: sql.ConnectionPool, attemptCach
 export const getSystemUser = GetSystemUser;
 
 /**
+ * Resolves a cached or database-backed `UserInfo` by ID for server routes (such as `/media/:fileId`
+ * permission re-checks) without requiring callers to import `UserCache` directly.
+ */
+export const GetUserByID = async (userId: string): Promise<UserInfo | undefined> => {
+  const cached = UserCache.Instance.UserByID(userId);
+  if (cached) {
+    return cached;
+  }
+  if (typeof UserCache.Instance.FindUser === 'function') {
+    return await UserCache.Instance.FindUser({ ID: userId });
+  }
+  return undefined;
+};
+
+/**
  * Extracts the lowercased domain portion of an email address.
  *
  * @returns the domain, or an empty string when the value is not an email address (e.g. an IdP that
@@ -313,11 +353,16 @@ export const VerifyUserRecord = async (
     // to auto-create if the refreshed cache still has no match. Auto-provisioning of genuinely new
     // users is therefore unchanged — it just no longer runs before we have looked properly.
     if (configInfo.userHandling.updateCacheWhenNotFound && dataSource && attemptCacheUpdateIfNeeded) {
-      console.warn(`User ${email} not found in cache. Updating cache in attempt to find the user...`);
+      LogStatus(`User ${email} not found in cache. Checking database for user...`);
 
-      await refreshUserCache();
+      await findUserBeforeProvisioning(email);
 
       return VerifyUserRecord(email, firstName, lastName, requestDomain, dataSource, false);
+    }
+
+    if (IsInviteOnlyMode(configInfo.userHandling)) {
+      console.warn(`Invite-only mode: refusing sign-in for uninvited user '${email}' (auto-provisioning disabled).`);
+      return undefined;
     }
 
     // NOTE: `requestDomain` (parsed from the spoofable `Origin` header) is deliberately NOT part of
@@ -349,7 +394,7 @@ export const VerifyUserRecord = async (
 
           const initData: MJUserEntityType & { UserRoles: { UserID: string; Role: string; RoleID: string }[] } = newUser.GetAll();
 
-          initData.UserRoles = configInfo.userHandling.newUserRoles.map((role) => {
+          initData.UserRoles = ResolveEffectiveNewUserRoles(configInfo.userHandling).map((role) => {
             const roleInfo: RoleInfo | undefined = md.Roles.find((r) => r.Name === role);
             const roleID: string = roleInfo ? roleInfo.ID : '';
 

@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { HighlightUtil } from '../lib/utils/highlight.util';
+import { HighlightUtil } from '@memberjunction/viewing-core';
 
 describe('HighlightUtil.matches', () => {
   it('should return false for empty value or search term', () => {

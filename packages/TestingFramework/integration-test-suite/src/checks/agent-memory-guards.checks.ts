@@ -74,18 +74,18 @@ async function resolveWriter(ctx: IntegrationCheckContext): Promise<MJAIAgentEnt
 interface MemWrite {
   type: string;
   content: string;
-  scope?: string;
+  scopeHint?: 'user' | 'agent';
 }
 /** Build the IT: Memory Writer user message so the model emits EXACTLY these writes (verbatim). */
-function memoryWriteMessage(writes: MemWrite[]): string {
-  const lines = writes.map((w, i) => `${i + 1}. type=${w.type}, note="${w.content}"${w.scope ? `, scope=${w.scope}` : ''}`);
-  return `Emit exactly these memory writes, copying the type, note and scope of each verbatim and in order:\n${lines.join('\n')}`;
+export function BuildMemoryWriteMessage(writes: MemWrite[]): string {
+  const lines = writes.map((w, i) => `${i + 1}. type=${w.type}, note="${w.content}"${w.scopeHint ? `, scopeHint=${w.scopeHint}` : ''}`);
+  return `Emit exactly these memory writes, copying the type, note and scopeHint of each verbatim and in order:\n${lines.join('\n')}`;
 }
 
 async function runWriter(ctx: IntegrationCheckContext, agent: MJAIAgentEntityExtended, writes: MemWrite[]): Promise<MJAIAgentRunEntityExtended> {
   const result = await new AgentRunner(ctx.Provider).RunAgent({
     agent,
-    conversationMessages: [{ role: 'user', content: memoryWriteMessage(writes) }],
+    conversationMessages: [{ role: 'user', content: BuildMemoryWriteMessage(writes) }],
     contextUser: ctx.User,
     provider: ctx.Provider,
   });
@@ -301,8 +301,8 @@ export const AgentMemoryGuardsChecks: NamedCheck[] = [
         const agent = await resolveWriter(ctx);
         // The run is tracked for teardown inside runWriter; this check asserts on the note rows, not the run.
         await runWriter(ctx, agent, [
-          { type: 'Preference', content: `${tag} agent scoped memory`, scope: 'agent' },
-          { type: 'Preference', content: `${tag} user scoped memory`, scope: 'user' },
+          { type: 'Preference', content: `${tag} agent scoped memory`, scopeHint: 'agent' },
+          { type: 'Preference', content: `${tag} user scoped memory`, scopeHint: 'user' },
         ]);
         const notes = await notesByMarker(ctx, tag);
         const agentNote = notes.find((n) => (n.Note ?? '').includes('agent scoped'));

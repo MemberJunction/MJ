@@ -382,6 +382,93 @@ mj-filter-rule .value-date {
 }
 
 /* ========================================
+   FIXED / RELATIVE DATE EDITOR
+   ======================================== */
+
+mj-filter-rule .date-value-editor {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+mj-filter-rule .date-mode-toggle {
+  display: inline-flex;
+  background: var(--mj-bg-surface-sunken);
+  border-radius: 8px;
+  padding: 2px;
+  border: 1px solid var(--mj-border-default);
+}
+
+mj-filter-rule .date-mode-btn {
+  padding: 6px 10px;
+  border: none;
+  background: transparent;
+  border-radius: 6px;
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  color: var(--mj-text-muted);
+  transition: all 0.15s ease;
+}
+
+mj-filter-rule .date-mode-btn.active {
+  background: var(--mj-bg-surface);
+  color: var(--mj-brand-primary);
+  box-shadow: var(--mj-shadow-sm);
+  font-weight: 600;
+}
+
+mj-filter-rule .relative-date-controls {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+mj-filter-rule .relative-date-direction {
+  padding: 8px 10px;
+  border: 1px solid var(--mj-border-default);
+  border-radius: 8px;
+  background: var(--mj-bg-surface);
+  color: var(--mj-text-primary);
+  font-size: 13px;
+}
+
+mj-filter-rule .relative-date-amount {
+  width: 72px;
+  min-width: 72px;
+}
+
+mj-filter-rule .relative-date-unit {
+  font-size: 13px;
+  color: var(--mj-text-secondary);
+}
+
+mj-filter-rule .relative-date-presets {
+  display: inline-flex;
+  gap: 4px;
+}
+
+mj-filter-rule .relative-preset-chip {
+  padding: 4px 8px;
+  border: 1px solid var(--mj-border-default);
+  border-radius: 12px;
+  background: var(--mj-bg-surface);
+  color: var(--mj-text-secondary);
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+mj-filter-rule .relative-preset-chip.active,
+mj-filter-rule .relative-preset-chip:hover:not(:disabled) {
+  border-color: var(--mj-brand-primary);
+  color: var(--mj-brand-primary);
+  background: color-mix(in srgb, var(--mj-brand-primary) 10%, var(--mj-bg-surface));
+}
+
+/* ========================================
    BOOLEAN TOGGLE STYLES
    ======================================== */
 

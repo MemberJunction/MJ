@@ -1,5 +1,6 @@
 import { BaseEngine, BaseEnginePropertyConfig, IMetadataProvider, IStartupSink, RegisterForStartup, UserInfo } from "@memberjunction/core";
 import { NormalizeUUID, UUIDsEqual } from "@memberjunction/global";
+import type { Observable } from "rxjs";
 import { MJResourcePermissionEntity, MJResourceTypeEntity } from "../../generated/entity_subclasses";
 
 /**
@@ -40,6 +41,11 @@ export class ResourcePermissionEngine extends BaseEngine<ResourcePermissionEngin
 
     public get ResourceTypes(): MJResourceTypeEntity[] {
         return this._resourceTypes?.ResourceTypes ?? [];
+    }
+
+    /** Current permissions followed by cache updates, including grants changed in place. */
+    public get Permissions$(): Observable<MJResourcePermissionEntity[]> {
+        return this.ObserveProperty<MJResourcePermissionEntity>('_permissions');
     }
 
     public get Permissions(): MJResourcePermissionEntity[] {

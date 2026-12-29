@@ -1,0 +1,67 @@
+{
+  "primaryKey": {
+    "ID": "ABE96A77-2140-4529-9DCA-6092C0513534"
+  },
+  "fields": {
+    "Name": "Agent Skills - Activation Refused Note",
+    "Description": "Standardized system note injected when a user-requested skill activation cannot be honored for an agent run. Resolved by AgentSkillsHelper in @memberjunction/ai-agents.",
+    "UserID": "@lookup:MJ: Users.Name=System",
+    "IsActive": true
+  },
+  "relatedEntities": {
+    "MJ: Template Contents": [
+      {
+        "primaryKey": {
+          "ID": "300828EC-24C9-4E1F-8A13-F39E5CACAD37"
+        },
+        "fields": {
+          "TemplateID": "@parent:ID",
+          "TypeID": "@lookup:MJ: Template Content Types.Name=Text",
+          "TemplateText": "@file:templates/agent-skills-activation-refused.template.md",
+          "Priority": 100,
+          "IsActive": true
+        },
+        "sync": {
+          "lastModified": "2026-12-22T19:05:52.868Z",
+          "checksum": "c1a81132d879d0f034534e048c368c45cbfa3e8ee0e94aee006c3e32b6bacad7"
+        }
+      }
+    ],
+    "MJ: Template Params": [
+      {
+        "primaryKey": {
+          "ID": "BFACB38A-335E-46A0-9355-3F80AD73FC50"
+        },
+        "fields": {
+          "TemplateID": "@parent:ID",
+          "Name": "skillNames",
+          "Type": "Scalar",
+          "Description": "Comma-separated names (or IDs) of the skills whose activation was dropped."
+        },
+        "sync": {
+          "lastModified": "2026-12-22T19:05:52.914Z",
+          "checksum": "ba0f69250809fa4ecfbf41da894ec6b4ded0eeddcab5e27491034fa064b1c213"
+        }
+      },
+      {
+        "primaryKey": {
+          "ID": "BE45322A-0EA1-4F0E-95D5-22573FBA81B5"
+        },
+        "fields": {
+          "TemplateID": "@parent:ID",
+          "Name": "reason",
+          "Type": "Scalar",
+          "Description": "Human-readable explanation for why the skill activation was refused."
+        },
+        "sync": {
+          "lastModified": "2026-12-22T19:05:52.925Z",
+          "checksum": "828978ed953a67a0231dced95fe229421e1cc08e379679f11d21fe61e510f8e5"
+        }
+      }
+    ]
+  },
+  "sync": {
+    "lastModified": "2026-12-22T19:05:52.044Z",
+    "checksum": "0d41edfe8d02b35064b18647028d3667e5bd3902ee8683a089aa3838760a920b"
+  }
+}

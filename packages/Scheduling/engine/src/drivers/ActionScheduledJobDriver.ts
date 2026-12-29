@@ -52,8 +52,13 @@ export class ActionScheduledJobDriver extends BaseScheduledJob {
     public async Execute(context: ScheduledJobExecutionContext): Promise<ScheduledJobResult> {
         const config = this.parseConfiguration<ActionJobConfiguration>(context.Schedule);
 
+        // Execute under the schedule owner's security context when OwnerUserID is specified
+        // rather than the background scheduler daemon user (prevents SystemUser privilege escalation
+        // and honors per-user artifact/data permissions).
+        const executionUser = await this.resolveScheduleOwnerUser(context.Schedule, context.ContextUser);
+
         // Load the action
-        await ActionEngineServer.Instance.Config(false, context.ContextUser);
+        await ActionEngineServer.Instance.Config(false, executionUser);
         const action = ActionEngineServer.Instance.Actions.find(a => UUIDsEqual(a.ID, config.ActionID));
 
         if (!action) {
@@ -65,7 +70,7 @@ export class ActionScheduledJobDriver extends BaseScheduledJob {
         // Process parameters (static values or SQL queries). Heartbeat per param
         // so a config with several slow `SQL Statement` params keeps its lease
         // renewed during prep (GH #2749).
-        const params = await this.processParams(config.Params || [], context.ContextUser, context.heartbeat);
+        const params = await this.processParams(config.Params || [], executionUser, context.heartbeat);
 
         // Beat once more right before the action runs. NOTE (documented caveat):
         // a single long-running action cannot beat mid-call — that is precisely
@@ -81,7 +86,7 @@ export class ActionScheduledJobDriver extends BaseScheduledJob {
         };
         const actionResult = await ActionEngineServer.Instance.RunAction({
             Action: action,
-            ContextUser: context.ContextUser,
+            ContextUser: executionUser,
             Filters: [],
             Params: params,
             Context: actionContext
@@ -220,7 +225,7 @@ export class ActionScheduledJobDriver extends BaseScheduledJob {
                     break;
 
                 case 'SQL Statement':
-                    value = await this.executeSQL(param.Value);
+                    value = await this.executeSQL(param.Value, undefined, contextUser);
                     break;
             }
 
@@ -234,11 +239,14 @@ export class ActionScheduledJobDriver extends BaseScheduledJob {
         return result;
     }
 
-    private async executeSQL(sql: string, provider?: IMetadataProvider): Promise<any> {
+    private async executeSQL(sql: string, provider?: IMetadataProvider, contextUser?: UserInfo): Promise<Array<Record<string, unknown>> | null> {
         try {
             const sqlProvider = (provider ?? Metadata.Provider) as SQLServerDataProvider;
-            const result = await sqlProvider.ExecuteSQL(sql);
-            return result;
+            if (typeof sqlProvider.ScreenCallerSQLForRLSEnforcement === 'function') {
+                sqlProvider.ScreenCallerSQLForRLSEnforcement(sql, 'scheduled action SQL parameter');
+            }
+            const result = await sqlProvider.ExecuteSQL(sql, undefined, undefined, contextUser);
+            return result ?? null;
         } catch (error) {
             this.logError(`Error executing SQL: ${sql}`, error);
             return null;

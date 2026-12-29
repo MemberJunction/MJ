@@ -1,0 +1,185 @@
+[
+  {
+    "fields": {
+      "Name": "Platform Administration & Studios",
+      "PathKey": "admin.platform-ops",
+      "Description": "End-to-end onboarding for platform administrators and builders covering Tour Studio governance, identity and permissions, system health and version history, and visual studios.",
+      "ApplicationID": "@lookup:MJ: Applications.Name=Admin",
+      "Status": "Active",
+      "Configuration": {
+        "AllowSkipOptional": true,
+        "ShowNextConcreteStep": true
+      }
+    },
+    "primaryKey": {
+      "ID": "1C944FE4-7FB3-4015-B8CB-6AB3DD3F5979"
+    },
+    "relatedEntities": {
+      "MJ: Tour Learning Path Tour Links": [
+        {
+          "fields": {
+            "TourID": "@lookup:MJ: Tours.TourKey=admin.tours",
+            "Sequence": 1,
+            "IsRequired": true,
+            "TourLearningPathID": "@parent:ID"
+          },
+          "primaryKey": {
+            "ID": "2D92921A-4299-48E8-AC4C-12218B081284"
+          },
+          "sync": {
+            "lastModified": "2026-12-22T19:06:21.749Z",
+            "checksum": "e11379e3140c3ac1bbd7054bb35e87388ef38e0cb9a88fc0bf0a611b0fedf4a4"
+          }
+        },
+        {
+          "fields": {
+            "TourID": "@lookup:MJ: Tours.TourKey=admin.identity-permissions",
+            "Sequence": 2,
+            "IsRequired": true,
+            "TourLearningPathID": "@parent:ID"
+          },
+          "primaryKey": {
+            "ID": "39F4E37C-EA03-4A30-8486-BD4FCA55E57C"
+          },
+          "sync": {
+            "lastModified": "2026-12-22T19:06:21.758Z",
+            "checksum": "d081a5c5f56b0fce28cc9659127ef6665022ea01657346f75e4fba5b6ddfacaa"
+          }
+        },
+        {
+          "fields": {
+            "TourID": "@lookup:MJ: Tours.TourKey=admin.health-diagnostics",
+            "Sequence": 3,
+            "IsRequired": true,
+            "TourLearningPathID": "@parent:ID"
+          },
+          "primaryKey": {
+            "ID": "7F81F972-91B7-4747-B68A-3C30C07E6F46"
+          },
+          "sync": {
+            "lastModified": "2026-12-22T19:06:21.766Z",
+            "checksum": "4a46712bdbadddf402497adb1e202400135ece9473c416b2e24707461af8881d"
+          }
+        },
+        {
+          "fields": {
+            "TourID": "@lookup:MJ: Tours.TourKey=admin.studios",
+            "Sequence": 4,
+            "IsRequired": true,
+            "TourLearningPathID": "@parent:ID"
+          },
+          "primaryKey": {
+            "ID": "8E28BAB7-1B21-449B-ADB9-B284AEA23555"
+          },
+          "sync": {
+            "lastModified": "2026-12-22T19:06:21.775Z",
+            "checksum": "3ae9692ed0e3d16492ad3de601fdbc789e927903b425a3364965ec17d2971c23"
+          }
+        }
+      ]
+    },
+    "sync": {
+      "lastModified": "2026-12-22T19:06:21.732Z",
+      "checksum": "4b910a81f7b39db2bb9ee107ac28b32b8bdcc2c9e315ef0d276472396b36a505"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Automation, Queues & Communications",
+      "PathKey": "workflows.automation-essentials",
+      "Description": "Operational track covering reusable Actions, declarative Workflows, cron-locked Scheduled Jobs, durable Work Queues, and Communication providers and templates.",
+      "ApplicationID": "@lookup:MJ: Applications.Name=Workflows",
+      "Status": "Active",
+      "Configuration": {
+        "AllowSkipOptional": true,
+        "ShowNextConcreteStep": true
+      }
+    },
+    "primaryKey": {
+      "ID": "80C23F39-F54E-4302-A4EB-14AE32637674"
+    },
+    "relatedEntities": {
+      "MJ: Tour Learning Path Tour Links": [
+        {
+          "fields": {
+            "TourID": "@lookup:MJ: Tours.TourKey=actions.catalog-test",
+            "Sequence": 1,
+            "IsRequired": true,
+            "TourLearningPathID": "@parent:ID"
+          },
+          "primaryKey": {
+            "ID": "31BF6DE9-70F8-4188-A2AA-896E61D66AB1"
+          },
+          "sync": {
+            "lastModified": "2026-12-22T19:06:21.784Z",
+            "checksum": "b01a9df8c1c48e147c93396154ea38f7bbb80688246f5795b27a0dd448b025b0"
+          }
+        },
+        {
+          "fields": {
+            "TourID": "@lookup:MJ: Tours.TourKey=workflows.builder-runs",
+            "Sequence": 2,
+            "IsRequired": true,
+            "TourLearningPathID": "@parent:ID"
+          },
+          "primaryKey": {
+            "ID": "A61DA081-5B79-49CA-AE31-6629AF265C34"
+          },
+          "sync": {
+            "lastModified": "2026-12-22T19:06:21.794Z",
+            "checksum": "a7697490307ec60b6c688bbf13969f4bfcbcd339a99ecfd2707f08fa69057422"
+          }
+        },
+        {
+          "fields": {
+            "TourID": "@lookup:MJ: Tours.TourKey=scheduling.jobs-activity",
+            "Sequence": 3,
+            "IsRequired": true,
+            "TourLearningPathID": "@parent:ID"
+          },
+          "primaryKey": {
+            "ID": "32816AB0-0610-44F8-A2F1-EB7738171297"
+          },
+          "sync": {
+            "lastModified": "2026-12-22T19:06:21.806Z",
+            "checksum": "d7dd309e793a35bb7c02b378b8c8df42f97214614940785cc3f0697647b994bb"
+          }
+        },
+        {
+          "fields": {
+            "TourID": "@lookup:MJ: Tours.TourKey=scheduling.work-queue",
+            "Sequence": 4,
+            "IsRequired": true,
+            "TourLearningPathID": "@parent:ID"
+          },
+          "primaryKey": {
+            "ID": "27A63DFC-44A9-4C8D-B2E1-22E777212FF0"
+          },
+          "sync": {
+            "lastModified": "2026-12-22T19:06:21.816Z",
+            "checksum": "ede371e093ff26355bef963e9d6291b0daf700540ed1582b3330c3a8af95495f"
+          }
+        },
+        {
+          "fields": {
+            "TourID": "@lookup:MJ: Tours.TourKey=comm.providers-templates",
+            "Sequence": 5,
+            "IsRequired": true,
+            "TourLearningPathID": "@parent:ID"
+          },
+          "primaryKey": {
+            "ID": "82D45B6E-4BB6-4AC2-8A81-2D22F6F0D193"
+          },
+          "sync": {
+            "lastModified": "2026-12-22T19:06:21.824Z",
+            "checksum": "3a50d417fe483b058ed788b425057497498ed08c444df5ec1457ca67c89ed5d6"
+          }
+        }
+      ]
+    },
+    "sync": {
+      "lastModified": "2026-12-22T19:06:21.740Z",
+      "checksum": "16162666e0116f8ae0692269efbb1deab7727bbc9c8152eff6cbd97aacd5fb9f"
+    }
+  }
+]

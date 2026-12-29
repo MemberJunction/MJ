@@ -1,6 +1,10 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import type { IMetadataProvider, UserInfo } from '@memberjunction/core';
-import type { LiveKitRoomWebhookEvent } from '@memberjunction/livekit-room-server';
+import {
+    InMemoryLiveKitRoomRegistryStore,
+    LiveKitRoomRegistryService,
+    type LiveKitRoomWebhookEvent,
+} from '@memberjunction/livekit-room-server';
 
 const runViewMock = vi.hoisted(() => vi.fn());
 vi.mock('@memberjunction/core', async (importOriginal) => ({
@@ -83,6 +87,7 @@ beforeEach(() => {
     runViewMock.mockReset();
     runViewMock.mockResolvedValue({ Success: true, Results: [IDENTITY] });
     vi.mocked(LogError).mockClear();
+    LiveKitRoomRegistryService.Instance.SetStore(new InMemoryLiveKitRoomRegistryStore());
 });
 afterEach(() => vi.useRealTimers());
 
@@ -263,6 +268,28 @@ describe('inbound calls', () => {
         expect(h.coordinator.StopAgentRoomSession).toHaveBeenCalledWith('SB1', 'HostEnded', USER, expect.anything());
         expect(h.sip.RemoveParticipant).toHaveBeenCalledWith('call-abc', 'sip_+14155550123');
         expect(h.sip.RemoveParticipant).not.toHaveBeenCalledWith('call-abc', 'user-9');
+        h.service.Dispose();
+    });
+
+    it('hangs up the phone leg at the maximum call length when stopping the agent runs the session-ended callback', async () => {
+        vi.useFakeTimers();
+        const h = harness();
+        const started = { SessionBridgeID: 'SB1', AgentSessionID: 'AS1', ConversationID: 'CONV1' };
+        let onEnded: (() => void) | undefined;
+        const start = async (args: { OnEnded: () => void }) => {
+            onEnded = args.OnEnded;
+            return started;
+        };
+        h.starter.Start.mockImplementationOnce(start as never);
+        h.coordinator.StopAgentRoomSession.mockImplementationOnce(async () => {
+            onEnded?.();
+            return true;
+        });
+        const result = await h.service.HandleWebhookEvent(inboundEvent(), USER, dbProvider());
+        await result.Started;
+        await vi.advanceTimersByTimeAsync(61_000);
+        expect(h.coordinator.StopAgentRoomSession).toHaveBeenCalledTimes(1);
+        expect(h.sip.RemoveParticipant).toHaveBeenCalledWith('call-abc', 'sip_+14155550123');
         h.service.Dispose();
     });
 });
@@ -470,6 +497,123 @@ describe('custom inbound handler', () => {
         await h.service.HangUpRoom('call-room');
         expect(h.sip.RemoveParticipant).toHaveBeenCalledWith('call-room', 'p-1');
         expect(h.sip.RemoveParticipant).not.toHaveBeenCalledWith('call-room', 'p-2');
+    });
+});
+
+describe('race conditions and roomByBridge cleanup', () => {
+    it('stops a late-finishing inbound agent when room_finished arrives while starter.Start is in flight', async () => {
+        const h = harness();
+        const provider = dbProvider();
+        let resolveStart!: (v: { SessionBridgeID: string; AgentSessionID: string; ConversationID: string }) => void;
+        h.starter.Start.mockImplementationOnce(() => new Promise((r) => (resolveStart = r)));
+
+        const inbound = await h.service.HandleWebhookEvent(inboundEvent(), USER, provider);
+        expect(inbound.accepted).toBe(true);
+
+        await h.service.HandleWebhookEvent(inboundEvent({ Event: 'room_finished', IsSipParticipant: false }), USER, provider);
+
+        resolveStart({ SessionBridgeID: 'SB1', AgentSessionID: 'AS1', ConversationID: 'CONV1' });
+        await inbound.Started;
+
+        expect(h.coordinator.StopAgentRoomSession).toHaveBeenCalledWith('SB1', 'HostEnded', USER, expect.anything());
+        const roomByBridge = (h.service as unknown as { roomByBridge: Map<string, string> }).roomByBridge;
+        expect(roomByBridge.size).toBe(0);
+    });
+
+    it('stops a late-finishing inbound agent when the last SIP participant leaves while starter.Start is in flight', async () => {
+        const h = harness();
+        const provider = dbProvider();
+        let resolveStart!: (v: { SessionBridgeID: string; AgentSessionID: string; ConversationID: string }) => void;
+        h.starter.Start.mockImplementationOnce(() => new Promise((r) => (resolveStart = r)));
+        h.sip.ListParticipants.mockResolvedValueOnce([
+            { Identity: 'user-9', Name: '', IsSip: false, IsConnected: true, Attributes: {} },
+        ]);
+
+        const inbound = await h.service.HandleWebhookEvent(inboundEvent(), USER, provider);
+        expect(inbound.accepted).toBe(true);
+
+        await h.service.HandleWebhookEvent(inboundEvent({ Event: 'participant_left', IsSipParticipant: true }), USER, provider);
+
+        resolveStart({ SessionBridgeID: 'SB1', AgentSessionID: 'AS1', ConversationID: 'CONV1' });
+        await inbound.Started;
+
+        expect(h.coordinator.StopAgentRoomSession).toHaveBeenCalledWith('SB1', 'HostEnded', USER, expect.anything());
+        const roomByBridge = (h.service as unknown as { roomByBridge: Map<string, string> }).roomByBridge;
+        expect(roomByBridge.size).toBe(0);
+    });
+
+    it('fences claimRoom against a concurrent room_finished arriving while TryClaimSipRoom is in flight', async () => {
+        let resolveClaim!: (v: { Acquired: boolean; Record: null }) => void;
+        const fakeRegistry = {
+            TryClaimSipRoom: vi.fn(() => new Promise((r) => (resolveClaim = r))),
+            ReleaseSipClaim: vi.fn(async () => undefined),
+            RenewSipLease: vi.fn(async () => true),
+        };
+        const h = harness(CONFIG, { registry: fakeRegistry as never });
+        const provider = dbProvider();
+
+        const inboundPromise = h.service.HandleWebhookEvent(inboundEvent(), USER, provider);
+        await vi.waitFor(() => expect(fakeRegistry.TryClaimSipRoom).toHaveBeenCalledTimes(1));
+
+        await h.service.HandleWebhookEvent(inboundEvent({ Event: 'room_finished', IsSipParticipant: false }), USER, provider);
+
+        resolveClaim({ Acquired: true, Record: null });
+        const inbound = await inboundPromise;
+
+        expect(inbound.accepted).toBe(false);
+        expect(h.starter.Start).not.toHaveBeenCalled();
+        expect(fakeRegistry.ReleaseSipClaim).toHaveBeenCalledTimes(2);
+    });
+
+    it('deletes roomByBridge on normal remote hangup (OnEnded) and on failed outbound DialIntoRoom', async () => {
+        const h = harness();
+        const provider = dbProvider();
+        let capturedOnEnded: (() => void) | undefined;
+        h.starter.Start.mockImplementationOnce(async (args: { OnEnded?: () => void }) => {
+            capturedOnEnded = args.OnEnded;
+            return { SessionBridgeID: 'SB-IN', AgentSessionID: 'AS1', ConversationID: 'CONV1' };
+        });
+
+        const inbound = await h.service.HandleWebhookEvent(inboundEvent(), USER, provider);
+        await inbound.Started;
+        const roomByBridge = (h.service as unknown as { roomByBridge: Map<string, string> }).roomByBridge;
+        expect(roomByBridge.get('SB-IN')).toBe('call-abc');
+
+        capturedOnEnded?.();
+        expect(roomByBridge.has('SB-IN')).toBe(false);
+
+        h.starter.Start.mockResolvedValueOnce({ SessionBridgeID: 'SB-OUT', AgentSessionID: 'AS2', ConversationID: 'CONV2' });
+        h.sip.DialIntoRoom.mockRejectedValueOnce(new Error('486 busy'));
+        await expect(h.service.PlaceOutboundCall('ident-1', '+14155550123', USER, provider)).rejects.toThrow(/not answered/);
+        expect(roomByBridge.has('SB-OUT')).toBe(false);
+    });
+
+    it('hangs up and releases the claim when an outbound agent session ends while DialIntoRoom is ringing', async () => {
+        const fakeRegistry = {
+            TryClaimSipRoom: vi.fn(async () => ({ Acquired: true, Record: null })),
+            ReleaseSipClaim: vi.fn(async () => undefined),
+            RenewSipLease: vi.fn(async () => true),
+        };
+        const h = harness(CONFIG, { registry: fakeRegistry as never });
+        const provider = dbProvider();
+        let capturedOnEnded: (() => void) | undefined;
+        let dialedRoom = '';
+        h.starter.Start.mockImplementationOnce(async (args: { OnEnded?: () => void }) => {
+            capturedOnEnded = args.OnEnded;
+            return { SessionBridgeID: 'SB-OUT-RACE', AgentSessionID: 'AS-RACE', ConversationID: 'CONV-RACE' };
+        });
+        h.sip.DialIntoRoom.mockImplementationOnce(async (args: { RoomName: string }) => {
+            dialedRoom = args.RoomName;
+            capturedOnEnded?.();
+        });
+
+        await expect(h.service.PlaceOutboundCall('ident-1', '+14155550123', USER, provider)).rejects.toThrow(/ended while connecting/i);
+
+        expect(h.sip.RemoveParticipant).toHaveBeenCalledWith(dialedRoom, 'sip_+14155550123');
+        expect(h.sip.RemoveParticipant).not.toHaveBeenCalledWith(dialedRoom, 'user-9');
+        const roomByBridge = (h.service as unknown as { roomByBridge: Map<string, string> }).roomByBridge;
+        expect(roomByBridge.has('SB-OUT-RACE')).toBe(false);
+        expect(fakeRegistry.ReleaseSipClaim).toHaveBeenCalledTimes(1);
     });
 });
 

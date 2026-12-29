@@ -537,16 +537,6 @@ export class AssemblyAIRealtimeSession extends BaseRealtimeSession implements IR
     private interruptionHandler: (() => void) | null = null;
     private errorHandler: ((error: RealtimeSessionError) => void) | null = null;
 
-    /** Resolves when `session.ready` arrives on the initial connection; rejects on transport death. */
-    private readyPromise: Promise<void>;
-    private resolveReady: (() => void) | null = null;
-    private rejectReady: ((error: Error) => void) | null = null;
-    private readyReceived = false;
-
-    /** Per-attempt ready callbacks for a candidate socket during `Reconnect`. */
-    private resolvePendingReady: (() => void) | null = null;
-    private rejectPendingReady: ((error: Error) => void) | null = null;
-
     /** The wire-shaped `session` object sent in the initial `session.update`. */
     private sessionObject: JSONObject;
     /** Immutable initial system prompt (with InitialContext folded in) before any reconnect seeds. */
@@ -581,14 +571,7 @@ export class AssemblyAIRealtimeSession extends BaseRealtimeSession implements IR
         this.sessionObject = sessionObject;
         this.initialBasePrompt = typeof sessionObject['system_prompt'] === 'string' ? sessionObject['system_prompt'] : '';
         this.basePrompt = this.initialBasePrompt;
-        this.readyPromise = new Promise<void>((resolve, reject) => {
-            this.resolveReady = resolve;
-            this.rejectReady = reject;
-        });
-        // The promise is always consumed by WaitForReady before any rejection can fire
-        // (StartSession awaits it immediately), but guard against unhandled-rejection noise
-        // if a transport error lands between construction and the await.
-        this.readyPromise.catch(() => undefined);
+        this.deferReadiness();
     }
 
     protected override get DefaultCallDurationSeconds(): number | undefined {
@@ -619,13 +602,15 @@ export class AssemblyAIRealtimeSession extends BaseRealtimeSession implements IR
     }
 
     /**
-     * Resolves once the server's `session.ready` arrives (the provider's confirmation that
-     * the session config is applied); rejects if the transport dies first. Awaited by
-     * {@link AssemblyAIRealtime.StartSession} so the session is never handed to a consumer
-     * before it is actually configured.
+     * Awaits until `session.ready` confirms the session config is applied (or the transport fails).
+     * Honors `timeoutMs` and `signal` (`AbortSignal`), cleaning up timers and listeners on settlement.
+     *
+     * @param timeoutMs Optional maximum wait duration in milliseconds.
+     * @param signal Optional {@link AbortSignal} to cancel waiting early.
+     * @returns A promise resolving on `session.ready` and rejecting on timeout, abort, or pre-ready transport death.
      */
-    public WaitForReady(): Promise<void> {
-        return this.readyPromise;
+    public override WaitForReady(timeoutMs?: number, signal?: AbortSignal): Promise<void> {
+        return super.WaitForReady(timeoutMs, signal);
     }
 
     /**
@@ -710,11 +695,8 @@ export class AssemblyAIRealtimeSession extends BaseRealtimeSession implements IR
      */
     public HandleTransportError(message: string, fromSocket?: AssemblyAIRealtimeSocket): void {
         if (fromSocket && fromSocket === this.pendingSocket) {
-            const rejectPending = this.rejectPendingReady;
-            this.rejectPendingReady = null;
-            this.resolvePendingReady = null;
             this.pendingSocket = null;
-            rejectPending?.(new Error(message));
+            this.failReadyIfPending(message);
             return;
         }
         if (fromSocket && fromSocket !== this.socket) {
@@ -723,7 +705,7 @@ export class AssemblyAIRealtimeSession extends BaseRealtimeSession implements IR
         if (this.IsReconnecting) {
             return;
         }
-        this.failReadyWait(message);
+        this.failReadyIfPending(message);
         this.errorHandler?.({ Message: message, Fatal: true });
     }
 
@@ -737,11 +719,8 @@ export class AssemblyAIRealtimeSession extends BaseRealtimeSession implements IR
         const detail = [code != null ? `code ${code}` : null, reason || null].filter(Boolean).join(' — ');
         const message = `AssemblyAI agent session closed unexpectedly${detail ? ` (${detail})` : ''}`;
         if (fromSocket && fromSocket === this.pendingSocket) {
-            const rejectPending = this.rejectPendingReady;
-            this.rejectPendingReady = null;
-            this.resolvePendingReady = null;
             this.pendingSocket = null;
-            rejectPending?.(new Error(message));
+            this.failReadyIfPending(message);
             return;
         }
         if (fromSocket && fromSocket !== this.socket) {
@@ -750,7 +729,7 @@ export class AssemblyAIRealtimeSession extends BaseRealtimeSession implements IR
         if (this.closedByConsumer || this.IsReconnecting) {
             return;
         }
-        this.failReadyWait(message);
+        this.failReadyIfPending(message);
         this.errorHandler?.({ Message: message, Fatal: true });
     }
 
@@ -869,37 +848,28 @@ export class AssemblyAIRealtimeSession extends BaseRealtimeSession implements IR
         const nextSessionObject: JSONObject = { ...this.sessionObject, system_prompt: nextSystemPrompt };
         delete nextSessionObject['greeting'];
 
-        let resolveAttemptReady: (() => void) | null = null;
-        let rejectAttemptReady: ((error: Error) => void) | null = null;
-        const attemptReady = new Promise<void>((resolve, reject) => {
-            resolveAttemptReady = resolve;
-            rejectAttemptReady = reject;
-        });
-        attemptReady.catch(() => undefined);
+        this.pendingSocket = nextSocket;
+        this.deferReadiness();
 
         const onAbort = (): void => {
             if (this.pendingSocket === nextSocket) {
                 this.pendingSocket = null;
-                this.resolvePendingReady = null;
-                this.rejectPendingReady = null;
             }
+            this.failReadyIfPending('AssemblyAIRealtimeSession: Reconnect attempt aborted');
             try {
                 nextSocket.close();
             } catch {
                 // ignore
             }
-            rejectAttemptReady?.(new Error('AssemblyAIRealtimeSession: Reconnect attempt aborted'));
         };
         context.Signal.addEventListener('abort', onAbort, { once: true });
 
-        this.pendingSocket = nextSocket;
-        this.resolvePendingReady = resolveAttemptReady;
-        this.rejectPendingReady = rejectAttemptReady;
-
         try {
             this.sendFrame({ type: 'session.update', session: nextSessionObject }, nextSocket);
-            await attemptReady;
+            await this.WaitForReady(undefined, context.Signal);
         } catch (err) {
+            const message = err instanceof Error ? err.message : String(err);
+            this.failReadyIfPending(message || 'AssemblyAIRealtimeSession: Reconnect failed');
             try {
                 nextSocket.close();
             } catch {
@@ -910,8 +880,6 @@ export class AssemblyAIRealtimeSession extends BaseRealtimeSession implements IR
             context.Signal.removeEventListener('abort', onAbort);
             if (this.pendingSocket === nextSocket) {
                 this.pendingSocket = null;
-                this.resolvePendingReady = null;
-                this.rejectPendingReady = null;
             }
         }
 
@@ -951,8 +919,8 @@ export class AssemblyAIRealtimeSession extends BaseRealtimeSession implements IR
      * session (billable) for a 30-second resume window.
      */
     public async Close(): Promise<void> {
+        this.failReadyIfPending('session closed by consumer before session.ready arrived');
         this.DisposeReconnectTimers();
-        this.failReadyWait('session closed by consumer before session.ready arrived');
         if (this.pendingSocket) {
             try {
                 this.pendingSocket.close();
@@ -984,15 +952,9 @@ export class AssemblyAIRealtimeSession extends BaseRealtimeSession implements IR
                 if (event.session_id && event.session_id.length > 0) {
                     this.RecordResumptionHandle(event.session_id);
                 }
-                const resolvePending = this.resolvePendingReady;
-                this.resolvePendingReady = null;
-                this.rejectPendingReady = null;
-                resolvePending?.();
+                this.markReady();
             } else if (event.type === 'session.error') {
-                const rejectPending = this.rejectPendingReady;
-                this.resolvePendingReady = null;
-                this.rejectPendingReady = null;
-                rejectPending?.(new Error(event.message ?? 'AssemblyAI session error during reconnect'));
+                this.failReadyIfPending(event.message ?? 'AssemblyAI session error during reconnect');
             }
             return;
         }
@@ -1004,9 +966,8 @@ export class AssemblyAIRealtimeSession extends BaseRealtimeSession implements IR
                 if (event.session_id && event.session_id.length > 0) {
                     this.RecordResumptionHandle(event.session_id);
                 }
-                this.readyReceived = true;
                 this.ArmConnectionDurationTimer();
-                this.resolveReady?.();
+                this.markReady();
                 break;
             case 'session.updated':
                 break; // config-apply confirmation — nothing to surface
@@ -1108,7 +1069,7 @@ export class AssemblyAIRealtimeSession extends BaseRealtimeSession implements IR
             return;
         }
         const message = 'AssemblyAI agent session ended by the provider';
-        this.failReadyWait(message);
+        this.failReadyIfPending(message);
         this.errorHandler?.({ Message: message, Fatal: true });
     }
 
@@ -1162,14 +1123,10 @@ export class AssemblyAIRealtimeSession extends BaseRealtimeSession implements IR
         active.send(JSON.stringify(frame));
     }
 
-    /** Rejects a still-pending ready wait (transport death / consumer close during startup). */
-    private failReadyWait(message: string): void {
-        if (!this.readyReceived && this.rejectReady) {
-            const reject = this.rejectReady;
-            this.rejectReady = null;
-            this.resolveReady = null;
-            this.readyReceived = true; // nothing further can resolve/reject it
-            reject(new Error(message));
+    /** Rejects a still-pending ready wait (transport death / consumer close during startup or reconnect). */
+    private failReadyIfPending(message: string): void {
+        if (this.readinessGate.State === 'pending') {
+            this.failReadiness(message);
         }
     }
 

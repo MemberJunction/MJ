@@ -5,8 +5,9 @@
  * `ParseEvaluationProtocolRow`); the protocol's behaviour rules are in `evaluation-protocol-rules.ts`, the gate in `gate.ts`.
  */
 import { UUIDsEqual } from '@memberjunction/global';
-import { JsonParse, type JsonObject, type JsonValue, type ParseResult } from './json-value';
+import { JsonParse, type JsonObject, type JsonValue, type ListsEveryMember, type ParseResult } from './json-value';
 import { PredictionUnit, type Actor } from './prediction-unit';
+import { SearchPolicy, type EqualCostComparison, type SearchPolicyRefusal } from './search-policy';
 import { UtcDay } from './utc-day';
 
 declare const nonNegativeBrand: unique symbol;
@@ -25,9 +26,11 @@ export type ProperScore =
   | { readonly family: 'continuous'; readonly metric: 'rmse' | 'mae' }  // case-violation-ok-legacy-back-compat: stored Evaluation Protocol JSON field name
   | { readonly family: 'count'; readonly metric: 'poisson-deviance' }  // case-violation-ok-legacy-back-compat: stored Evaluation Protocol JSON field name
   | { readonly family: 'non-negative'; readonly metric: 'tweedie-deviance' }  // case-violation-ok-legacy-back-compat: stored Evaluation Protocol JSON field name
+  | { readonly family: 'quantile'; readonly metric: 'pinball-loss' | 'crps' }  // case-violation-ok-legacy-back-compat: stored Evaluation Protocol JSON field name
   | { readonly family: 'forecast'; readonly metric: 'mase' | 'rmse' };  // case-violation-ok-legacy-back-compat: stored Evaluation Protocol JSON field name
 /** The metrics reported beside the primary score; never used to rank. */
-export type SecondaryMetric = 'auc' | 'accuracy' | 'f1' | 'precision' | 'recall' | 'r2' | 'calibration-slope';
+export type SecondaryMetric = 'auc' | 'accuracy' | 'f1' | 'precision' | 'recall' | 'r2' | 'calibration-slope'
+  | 'p10-p90-coverage' | 'quantile-crossing-rate' | 'ece' | 'citl';
 /** Every metric a run may report: the proper scores and the secondary metrics. */
 export type MetricKey = ProperScore['metric'] | SecondaryMetric;
 /** Which way a metric improves. */
@@ -38,18 +41,21 @@ export const METRIC_DIRECTION: { readonly [K in MetricKey]: MetricDirection } = 
   mae: 'lower-is-better', 'poisson-deviance': 'lower-is-better', 'tweedie-deviance': 'lower-is-better', mase: 'lower-is-better',  // case-violation-ok-legacy-back-compat: stored Evaluation Protocol JSON field name
   auc: 'higher-is-better', accuracy: 'higher-is-better', f1: 'higher-is-better', precision: 'higher-is-better',  // case-violation-ok-legacy-back-compat: stored Evaluation Protocol JSON field name
   recall: 'higher-is-better', r2: 'higher-is-better', 'calibration-slope': 'closer-to-one',  // case-violation-ok-legacy-back-compat: stored Evaluation Protocol JSON field name
+  'pinball-loss': 'lower-is-better', crps: 'lower-is-better', 'p10-p90-coverage': 'higher-is-better',
+  'quantile-crossing-rate': 'lower-is-better', ece: 'lower-is-better', citl: 'lower-is-better',
 };
 /** The proper scores allowed per family (one source for the shape check and the protocol rules). */
 export const PROPER_SCORES_BY_FAMILY: { readonly [F in ProperScore['family']]: readonly Extract<ProperScore, { family: F }>['metric'][] } = {
   binary: ['log-loss', 'brier'], multiclass: ['multiclass-log-loss'], continuous: ['rmse', 'mae'],
   count: ['poisson-deviance'], 'non-negative': ['tweedie-deviance'], forecast: ['mase', 'rmse'],
+  quantile: ['pinball-loss', 'crps'],
 };
 
 /** A baseline the finalist is compared against: a dummy, a simple model, or the unit's incumbent heuristic. */
 export type BaselineSpec =
-  | { readonly kind: 'dummy'; readonly name: 'base-rate' | 'mean' | 'training-window-mean' }  // case-violation-ok-legacy-back-compat: stored Evaluation Protocol JSON field name
+  | { readonly kind: 'dummy'; readonly name: 'base-rate' | 'mean' | 'training-window-mean' | 'empirical-quantiles' }  // case-violation-ok-legacy-back-compat: stored Evaluation Protocol JSON field name
   | { readonly kind: 'one-feature'; readonly selection: 'best-single-feature-inner-cv' }  // case-violation-ok-legacy-back-compat: stored Evaluation Protocol JSON field name
-  | { readonly kind: 'glm'; readonly family: 'logistic' | 'multinomial' | 'gaussian' | 'poisson' | 'tweedie'; readonly penalty: 'l2' }  // case-violation-ok-legacy-back-compat: stored Evaluation Protocol JSON field name
+  | { readonly kind: 'glm'; readonly family: 'logistic' | 'multinomial' | 'gaussian' | 'poisson' | 'tweedie' | 'quantile'; readonly penalty: 'l2' }  // case-violation-ok-legacy-back-compat: stored Evaluation Protocol JSON field name
   | { readonly kind: 'naive' }  // case-violation-ok-legacy-back-compat: stored Evaluation Protocol JSON field name
   | { readonly kind: 'seasonal-naive'; readonly season: number }  // case-violation-ok-legacy-back-compat: stored Evaluation Protocol JSON field name
   | { readonly kind: 'incumbent-heuristic'; readonly name: string };  // case-violation-ok-legacy-back-compat: stored Evaluation Protocol JSON field name
@@ -73,11 +79,12 @@ export type InnerValidation =
   | { readonly kind: 'repeated-stratified-kfold'; readonly folds: number; readonly repeats: number }  // case-violation-ok-legacy-back-compat: stored Evaluation Protocol JSON field name
   | { readonly kind: 'grouped-kfold'; readonly folds: number; readonly repeats: number; readonly groupKey: string }  // case-violation-ok-legacy-back-compat: stored Evaluation Protocol JSON field name
   | { readonly kind: 'blocked-time'; readonly folds: number; readonly gapPeriods: number; readonly groupKey: string | null };  // case-violation-ok-legacy-back-compat: stored Evaluation Protocol JSON field name
-/** How classifier probabilities are calibrated, always on a fold disjoint from fitting. */
+/** How probabilities or quantile intervals are calibrated, always on a fold disjoint from fitting. */
 export type CalibrationMethod =
   | { readonly kind: 'platt'; readonly fitOn: 'disjoint-calibration-fold' }  // case-violation-ok-legacy-back-compat: stored Evaluation Protocol JSON field name
   | { readonly kind: 'isotonic'; readonly fitOn: 'disjoint-calibration-fold' }  // case-violation-ok-legacy-back-compat: stored Evaluation Protocol JSON field name
   | { readonly kind: 'auto'; readonly thresholdRows: number; readonly fitOn: 'disjoint-calibration-fold' }  // case-violation-ok-legacy-back-compat: stored Evaluation Protocol JSON field name
+  | { readonly kind: 'cqr'; readonly fitOn: 'disjoint-calibration-fold'; readonly nominalCoverage: number }  // case-violation-ok-legacy-back-compat: stored Evaluation Protocol JSON field name
   | { readonly kind: 'not-applicable'; readonly reason: 'regression-task' };  // case-violation-ok-legacy-back-compat: stored Evaluation Protocol JSON field name
 /** Class rebalancing applied inside each training fold, or none. */
 export type ResamplingSpec = { readonly kind: 'none' } | { readonly kind: 'in-fold'; readonly method: 'class-weight' | 'undersample' | 'oversample' };  // case-violation-ok-legacy-back-compat: stored Evaluation Protocol JSON field name
@@ -110,7 +117,23 @@ export interface PromotionRule {
   readonly lowerBoundLevel: 0.95;  // case-violation-ok-legacy-back-compat: stored Evaluation Protocol JSON field name
   readonly pairedOn: 'same-holdout-rows';  // case-violation-ok-legacy-back-compat: stored Evaluation Protocol JSON field name
   readonly decisionTable: 'Q13+Q14+Q15';  // case-violation-ok-legacy-back-compat: stored Evaluation Protocol JSON field name
+  /**
+   * Optional (D-029): a publish needs an approving human sign-off. Absent in the stored JSON reads as `false`; nothing
+   * in the automated path sets it or depends on it.
+   */
+  readonly requiresHumanSignOff: boolean;  // case-violation-ok-legacy-back-compat: stored Evaluation Protocol JSON field name
+  /** Days a sign-off wait stays open before the registry job closes it (D4-19); read only when `requiresHumanSignOff`. Absent reads as 30. */
+  readonly signOffExpiryDays: number;  // case-violation-ok-legacy-back-compat: stored Evaluation Protocol JSON field name
+  /** A keep-simple-baseline outcome publishes automatically (D-031). Absent reads as `false`. */
+  readonly autoPublishKeepBaseline: boolean;  // case-violation-ok-legacy-back-compat: stored Evaluation Protocol JSON field name
+  /**
+   * When monitoring rolls back to the predecessor (D4-17). Absent reads as `previous-beats-current` at this rule's margin
+   * over 2 consecutive periods; an explicit `null` turns automated rollback off for this protocol version.
+   */
+  readonly rollbackOn: RollbackTrigger | null;  // case-violation-ok-legacy-back-compat: stored Evaluation Protocol JSON field name
 }
+/** The four {@link PromotionRule} members a stored `Promotion` may omit, each read as its default when absent. */
+export type PromotionRuleAdditions = Pick<PromotionRule, 'requiresHumanSignOff' | 'signOffExpiryDays' | 'autoPublishKeepBaseline' | 'rollbackOn'>;
 /** What the gate may ship: the model, a simple baseline, or nothing. */
 export type GateOutcome = 'model' | 'keep-simple-baseline' | 'no-signal';
 /** The gate outcomes every protocol allows; no-signal can never be omitted. */
@@ -129,13 +152,26 @@ export interface ProtocolExclusions { readonly denyFields: readonly string[]; re
 /** The holdout slices the run reports: out-of-time and per subgroup. */
 export interface SliceSpec { readonly outOfTime: boolean; readonly subgroups: readonly string[] }  // case-violation-ok-legacy-back-compat: stored Evaluation Protocol JSON field name
 /** How regression prediction intervals are produced and at which nominal coverages. */
-export interface PredictionIntervalSpec { readonly method: 'split-conformal' | 'quantile'; readonly nominalCoverage: readonly number[] }  // case-violation-ok-legacy-back-compat: stored Evaluation Protocol JSON field name
+export interface PredictionIntervalSpec { readonly method: 'split-conformal' | 'quantile' | 'cqr' | 'conformal-horizon'; readonly nominalCoverage: readonly number[] }  // case-violation-ok-legacy-back-compat: stored Evaluation Protocol JSON field name
 /** The forecast residual autocorrelation checks: lags and the Ljung-Box significance level. */
 export interface ResidualDiagnosticsSpec { readonly acfLags: number; readonly ljungBoxAlpha: number }  // case-violation-ok-legacy-back-compat: stored Evaluation Protocol JSON field name
 /** A monitored condition that calls for retraining. */
 export type RetrainTrigger =
   | { readonly kind: 'outcome-degradation'; readonly margin: NonNegative; readonly consecutivePeriods: number }  // case-violation-ok-legacy-back-compat: stored Evaluation Protocol JSON field name
   | { readonly kind: 'calibration-drift'; readonly slopeOutside: readonly [number, number]; readonly consecutivePeriods: number };  // case-violation-ok-legacy-back-compat: stored Evaluation Protocol JSON field name
+/** Every `RetrainTrigger` kind, the one list a reader of a stored trigger kind checks against. */
+export const RETRAIN_TRIGGER_KINDS = ['outcome-degradation', 'calibration-drift'] as const satisfies readonly RetrainTrigger['kind'][];
+/** Compile-time completeness: a `RetrainTrigger` kind added without listing it in RETRAIN_TRIGGER_KINDS breaks the build. */
+const retrainTriggerKindsComplete: ListsEveryMember<RetrainTrigger['kind'], (typeof RETRAIN_TRIGGER_KINDS)[number]> = true;
+void retrainTriggerKindsComplete;
+/** When monitoring rolls back to the predecessor (D4-17): the predecessor beats the current model for N periods. */
+export interface RollbackTrigger {
+  readonly kind: 'previous-beats-current';  // case-violation-ok-legacy-back-compat: stored Evaluation Protocol Promotion JSON key
+  /** Fires when the lower bound of the paired (current − predecessor) loss interval is strictly above `margin`. */
+  readonly margin: NonNegative;  // case-violation-ok-legacy-back-compat: stored Evaluation Protocol Promotion JSON key
+  /** Evaluated periods in a row the predecessor must win before the rollback. */
+  readonly consecutivePeriods: number;  // case-violation-ok-legacy-back-compat: stored Evaluation Protocol Promotion JSON key
+}
 
 /** The typed Evaluation Protocol version a run is graded under (no pipeline or unit reference: the pipeline binds both). */
 export interface EvaluationProtocolSpec {
@@ -168,10 +204,22 @@ export interface EvaluationProtocolSpec {
   readonly authoredBy: Actor;  // case-violation-ok-legacy-back-compat: stored Evaluation Protocol JSON field name
 }
 
+/**
+ * Parsed {@link EvaluationProtocolSpec} carrying a non-enumerable `ValidateSearchPolicy` check so callers can validate
+ * guided vs random search strategies against an equal-cost comparison record.
+ */
+export type ParsedEvaluationProtocolSpec = EvaluationProtocolSpec & {
+  /** Validates this protocol's `SearchStrategy` via {@link SearchPolicy.Decide}. */
+  readonly ValidateSearchPolicy: (comparison: EqualCostComparison | null, strategistName?: string) => SearchPolicyRefusal | null;
+};
+
 /** The one sentence the shape check and the parser give a seeded-random holdout whose fraction is not in (0, 1). */
 const SEEDED_RANDOM_FRACTION_PROBLEM = 'Holdout seeded-random needs a fraction strictly between 0 and 1';
 /** Every `SecondaryMetric`; `satisfies` refuses a value that is not one. */
-const SECONDARY_METRICS = ['auc', 'accuracy', 'f1', 'precision', 'recall', 'r2', 'calibration-slope'] as const satisfies readonly SecondaryMetric[];
+const SECONDARY_METRICS = [
+  'auc', 'accuracy', 'f1', 'precision', 'recall', 'r2', 'calibration-slope',
+  'p10-p90-coverage', 'quantile-crossing-rate', 'ece', 'citl',
+] as const satisfies readonly SecondaryMetric[];
 /** Compile-time completeness: a `SecondaryMetric` added without listing it in SECONDARY_METRICS breaks the build. */
 const secondaryMetricsComplete: [Exclude<SecondaryMetric, (typeof SECONDARY_METRICS)[number]>] extends [never] ? true : never = true;
 void secondaryMetricsComplete;
@@ -191,6 +239,34 @@ export interface EvaluationProtocolColumns {
  * behaviour rules live in EvaluationProtocolRules (evaluation-protocol-rules.ts).
  */
 export class EvaluationProtocol {
+  /**
+   * The defaults of the four optional {@link PromotionRule} members (D-029, D-031, D4-16, D4-17, D4-19): no sign-off
+   * required, a 30-day sign-off wait, no automatic keep-simple-baseline publish, and rollback when the predecessor beats
+   * the current model by `margin` in 2 consecutive periods. The parser fills each absent member from here, and the
+   * default protocol draft writes them out.
+   */
+  public static DefaultPromotionAdditions(margin: NonNegative): PromotionRuleAdditions {
+    return {
+      requiresHumanSignOff: false,
+      signOffExpiryDays: 30,
+      autoPublishKeepBaseline: false,
+      rollbackOn: { kind: 'previous-beats-current', margin, consecutivePeriods: 2 },
+    };
+  }
+
+  /**
+   * `rule` with its margin changed. A `rollbackOn` equal to the default the old margin implies (the parser's fill for an
+   * absent member, §5.1) follows the new margin, so the stored rule does not pin a stale default; an explicitly authored
+   * trigger, or `null`, is kept as is.
+   */
+  public static WithPromotionMargin(rule: PromotionRule, margin: NonNegative): PromotionRule {
+    const oldDefault = EvaluationProtocol.DefaultPromotionAdditions(rule.margin).rollbackOn;
+    const followsMargin = rule.rollbackOn !== null && oldDefault !== null && rule.rollbackOn.kind === oldDefault.kind &&
+      rule.rollbackOn.margin === oldDefault.margin && rule.rollbackOn.consecutivePeriods === oldDefault.consecutivePeriods;
+    const rollbackOn = followsMargin ? EvaluationProtocol.DefaultPromotionAdditions(margin).rollbackOn : rule.rollbackOn;
+    return { ...rule, margin, rollbackOn };
+  }
+
   /** The only producer of a {@link NonNegative} (a margin or a budget). */
   public static ToNonNegative(x: number): NonNegative {
     if (!Number.isFinite(x) || x < 0) {
@@ -228,6 +304,10 @@ export class EvaluationProtocol {
       }
       case 'non-negative': {
         const m = EvaluationProtocol.allowedMetric(PROPER_SCORES_BY_FAMILY['non-negative'], metric);
+        return m === null ? null : { family, metric: m };
+      }
+      case 'quantile': {
+        const m = EvaluationProtocol.allowedMetric(PROPER_SCORES_BY_FAMILY.quantile, metric);
         return m === null ? null : { family, metric: m };
       }
       case 'forecast': {
@@ -361,7 +441,7 @@ export class EvaluationProtocol {
    * reported (each names its column); the shape checks ({@link GetEvaluationProtocolShapeProblems}) run first so
    * their messages are the ones a user sees for the fixed fields.
    */
-  public static ParseEvaluationProtocolRow(row: EvaluationProtocolColumns): ParseResult<EvaluationProtocolSpec> {
+  public static ParseEvaluationProtocolRow(row: EvaluationProtocolColumns): ParseResult<ParsedEvaluationProtocolSpec> {
     const errors: string[] = [...EvaluationProtocol.GetEvaluationProtocolShapeProblems(row)];
     const holdout = EvaluationProtocol.parseHoldout(EvaluationProtocol.objectOf(row.Holdout, 'Holdout', errors), errors);
     const innerValidation = EvaluationProtocol.parseInnerValidation(EvaluationProtocol.objectOf(row.InnerValidation, 'InnerValidation', errors), errors);
@@ -392,17 +472,35 @@ export class EvaluationProtocol {
     ) {
       return { Ok: false, Errors: errors.length > 0 ? errors : ['Evaluation Protocol row is incomplete'] };
     }
+    const spec: EvaluationProtocolSpec = {
+      id: row.ID, lineageRootId: row.LineageRootID, version: row.Version, name: row.Name,
+      holdout, innerValidation, seed: row.Seed, holdoutAccessBudget: 1, primaryScore, secondaryMetrics, baselines,
+      calibration, resampling, intervals, promotion, allowedOutcomes: ALLOWED_OUTCOMES, leakageAudit,
+      exclusions, slices, predictionIntervals, residualDiagnostics,
+      retrainTriggers, search, budgets, minMinorityClassRows: row.MinMinorityClassRows, guardFieldsEditableBy,
+      authoredBy,
+    };
+    Object.defineProperty(spec, 'ValidateSearchPolicy', {
+      value: (comparison: EqualCostComparison | null, strategistName = SearchPolicy.SeededRandomStrategistName): SearchPolicyRefusal | null =>
+        EvaluationProtocol.ValidateSearchPolicy(spec, comparison, strategistName),
+      enumerable: false,
+    });
     return {
       Ok: true,
-      Value: {
-        id: row.ID, lineageRootId: row.LineageRootID, version: row.Version, name: row.Name,
-        holdout, innerValidation, seed: row.Seed, holdoutAccessBudget: 1, primaryScore, secondaryMetrics, baselines,
-        calibration, resampling, intervals, promotion, allowedOutcomes: ALLOWED_OUTCOMES, leakageAudit,
-        exclusions, slices, predictionIntervals, residualDiagnostics,
-        retrainTriggers, search, budgets, minMinorityClassRows: row.MinMinorityClassRows, guardFieldsEditableBy,
-        authoredBy,
-      },
+      Value: spec as ParsedEvaluationProtocolSpec,
     };
+  }
+
+  /**
+   * Enforces {@link SearchPolicy.Decide} for a protocol's `SearchStrategy`: refuses `guided` unless backed by a passing
+   * equal-cost comparison on W1-signal and C1, and refuses non-random strategists under `random`. Pure.
+   */
+  public static ValidateSearchPolicy(
+    protocol: Pick<EvaluationProtocolSpec, 'search'>,
+    comparison: EqualCostComparison | null,
+    strategistName: string = SearchPolicy.SeededRandomStrategistName,
+  ): SearchPolicyRefusal | null {
+    return SearchPolicy.Decide(protocol.search, strategistName, comparison);
   }
 
   private static isBlank(text: string | null): boolean {
@@ -584,13 +682,13 @@ export class EvaluationProtocol {
     switch (kind) {
       case 'dummy': {
         const name = JsonParse.JsonString(v, 'name');
-        return name === 'base-rate' || name === 'mean' || name === 'training-window-mean' ? { kind, name } : null;
+        return name === 'base-rate' || name === 'mean' || name === 'training-window-mean' || name === 'empirical-quantiles' ? { kind, name } : null;
       }
       case 'one-feature':
         return JsonParse.JsonString(v, 'selection') === 'best-single-feature-inner-cv' ? { kind, selection: 'best-single-feature-inner-cv' } : null;
       case 'glm': {
         const family = JsonParse.JsonString(v, 'family');
-        const ok = family === 'logistic' || family === 'multinomial' || family === 'gaussian' || family === 'poisson' || family === 'tweedie';
+        const ok = family === 'logistic' || family === 'multinomial' || family === 'gaussian' || family === 'poisson' || family === 'tweedie' || family === 'quantile';
         return ok && JsonParse.JsonString(v, 'penalty') === 'l2' ? { kind, family, penalty: 'l2' } : null;
       }
       case 'naive':
@@ -612,13 +710,21 @@ export class EvaluationProtocol {
     if (v === null) return null;
     const kind = JsonParse.JsonString(v, 'kind');
     const fitOn = JsonParse.JsonString(v, 'fitOn');
+    if (kind === 'cqr') {
+      const nominalCoverage = JsonParse.JsonNumber(v, 'nominalCoverage');
+      if (fitOn === 'disjoint-calibration-fold' && EvaluationProtocol.isOpenUnitFraction(nominalCoverage)) {
+        return { kind, fitOn, nominalCoverage };
+      }
+      errors.push('Calibration cqr needs fitOn "disjoint-calibration-fold" and nominalCoverage strictly between 0 and 1');
+      return null;
+    }
     if ((kind === 'platt' || kind === 'isotonic') && fitOn === 'disjoint-calibration-fold') return { kind, fitOn };
     if (kind === 'auto' && fitOn === 'disjoint-calibration-fold') {
       const thresholdRows = EvaluationProtocol.intAtLeast(v, 'thresholdRows', 1);
       if (thresholdRows !== null) return { kind, thresholdRows, fitOn };
     }
     if (kind === 'not-applicable' && JsonParse.JsonString(v, 'reason') === 'regression-task') return { kind, reason: 'regression-task' };
-    errors.push('Calibration must be platt|isotonic {fitOn:"disjoint-calibration-fold"}, auto {thresholdRows>=1, fitOn} or not-applicable {reason:"regression-task"}');
+    errors.push('Calibration must be platt|isotonic {fitOn:"disjoint-calibration-fold"}, auto {thresholdRows>=1, fitOn}, cqr {nominalCoverage, fitOn} or not-applicable {reason:"regression-task"}');
     return null;
   }
 
@@ -670,7 +776,57 @@ export class EvaluationProtocol {
       }
       return null;
     }
-    return { comparators, incumbent, margin: EvaluationProtocol.ToNonNegative(margin), lowerBoundLevel: 0.95, pairedOn: 'same-holdout-rows', decisionTable: 'Q13+Q14+Q15' };
+    const nonNegativeMargin = EvaluationProtocol.ToNonNegative(margin);
+    const additions = EvaluationProtocol.parsePromotionAdditions(v, nonNegativeMargin, errors);
+    if (additions === null) return null;
+    return { comparators, incumbent, margin: nonNegativeMargin, lowerBoundLevel: 0.95, pairedOn: 'same-holdout-rows', decisionTable: 'Q13+Q14+Q15', ...additions };
+  }
+
+  /** The four optional Promotion members: each absent one is its default, each present one must be valid. */
+  private static parsePromotionAdditions(v: JsonObject, margin: NonNegative, errors: string[]): PromotionRuleAdditions | null {
+    const defaults = EvaluationProtocol.DefaultPromotionAdditions(margin);
+    const before = errors.length;
+    const requiresHumanSignOff = EvaluationProtocol.optionalBoolean(v, 'requiresHumanSignOff', defaults.requiresHumanSignOff, errors);
+    const autoPublishKeepBaseline = EvaluationProtocol.optionalBoolean(v, 'autoPublishKeepBaseline', defaults.autoPublishKeepBaseline, errors);
+    let signOffExpiryDays = defaults.signOffExpiryDays;
+    if (EvaluationProtocol.hasKey(v, 'signOffExpiryDays')) {
+      const days = EvaluationProtocol.intAtLeast(v, 'signOffExpiryDays', 1);
+      if (days === null) errors.push('Promotion.signOffExpiryDays must be an integer >= 1');
+      else signOffExpiryDays = days;
+    }
+    const rollbackOn = EvaluationProtocol.hasKey(v, 'rollbackOn') ? EvaluationProtocol.parseRollbackOn(v['rollbackOn'], errors) : defaults.rollbackOn;
+    if (errors.length > before || rollbackOn === undefined) return null;
+    return { requiresHumanSignOff, signOffExpiryDays, autoPublishKeepBaseline, rollbackOn };
+  }
+
+  /** A present `rollbackOn`: `null` (rollback off) or a `previous-beats-current` trigger; `undefined` when invalid (reported). */
+  private static parseRollbackOn(raw: JsonValue | undefined, errors: string[]): RollbackTrigger | null | undefined {
+    if (raw === null) return null;
+    if (JsonParse.IsJsonObject(raw) && JsonParse.JsonString(raw, 'kind') === 'previous-beats-current') {
+      const margin = JsonParse.JsonNumber(raw, 'margin');
+      const consecutivePeriods = EvaluationProtocol.intAtLeast(raw, 'consecutivePeriods', 1);
+      if (margin !== null && margin >= 0 && consecutivePeriods !== null) {
+        return { kind: 'previous-beats-current', margin: EvaluationProtocol.ToNonNegative(margin), consecutivePeriods };
+      }
+    }
+    errors.push('Promotion.rollbackOn must be null or {kind: previous-beats-current, margin>=0, consecutivePeriods>=1}');
+    return undefined;
+  }
+
+  /** A boolean member that may be absent (then `fallback`); a present non-boolean is reported. */
+  private static optionalBoolean(v: JsonObject, key: string, fallback: boolean, errors: string[]): boolean {
+    if (!EvaluationProtocol.hasKey(v, key)) return fallback;
+    const value = JsonParse.JsonBoolean(v, key);
+    if (value === null) {
+      errors.push(`Promotion.${key} must be a boolean`);
+      return fallback;
+    }
+    return value;
+  }
+
+  /** True when the stored object names `key` (an explicit `null` counts as present). */
+  private static hasKey(v: JsonObject, key: string): boolean {
+    return Object.prototype.hasOwnProperty.call(v, key);
   }
 
   private static parseLeakageAudit(v: JsonObject | null, errors: string[]): LeakageAuditSpec | null {
@@ -693,8 +849,9 @@ export class EvaluationProtocol {
     for (const x of raw || []) if (typeof x === 'number' && Number.isFinite(x) && x > 0 && x < 1) levels.push(x);
     const coverageOk = raw !== null && raw.length > 0 && levels.length === raw.length;
     if (!coverageOk) errors.push('PredictionIntervals.nominalCoverage must be a non-empty array of numbers strictly between 0 and 1');
-    if (method !== 'split-conformal' && method !== 'quantile') errors.push('PredictionIntervals.method must be split-conformal or quantile');
-    return coverageOk && (method === 'split-conformal' || method === 'quantile') ? { method, nominalCoverage: levels } : null;
+    const methodOk = method === 'split-conformal' || method === 'quantile' || method === 'cqr' || method === 'conformal-horizon';
+    if (!methodOk) errors.push('PredictionIntervals.method must be split-conformal, quantile, cqr or conformal-horizon');
+    return coverageOk && methodOk ? { method, nominalCoverage: levels } : null;
   }
 
   private static parseResidualDiagnostics(v: JsonObject | null, errors: string[]): ResidualDiagnosticsSpec | null {

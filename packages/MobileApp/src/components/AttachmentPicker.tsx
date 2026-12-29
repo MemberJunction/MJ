@@ -1,5 +1,6 @@
 import { useState } from 'react';
-import { ActivityIndicator, Modal, Pressable, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-native';
+import { LockAwareModal } from '@/auth/LockAwareModal';
 import { Icons } from '@/components/Icon';
 import {
     CapturePhoto,
@@ -7,7 +8,8 @@ import {
     PickImageFromLibrary,
     type CapturedAttachment,
 } from '@/data/services/attachments';
-import { Colors, Radius, Shadow, Type } from '@/theme/tokens';
+import { UseTheme, UseThemedStyles } from '@/theme/ThemeContext';
+import { Radius, Shadow, Type, type MobileColorPalette } from '@/theme/tokens';
 
 /**
  * A bottom-sheet action menu for attaching a photo or file, triggered by the
@@ -40,6 +42,8 @@ type PickerSource = 'camera' | 'library' | 'document';
  * Bottom-sheet attachment action menu. See {@link AttachmentPickerProps}.
  */
 export function AttachmentPicker({ Visible: visible, OnClose: onClose, OnPicked: onPicked }: AttachmentPickerProps) {
+    const { Colors } = UseTheme();
+    const styles = UseThemedStyles(createStyles);
     const [busy, setBusy] = useState<PickerSource | null>(null);
 
     const run = async (source: PickerSource, pick: () => Promise<CapturedAttachment | null>) => {
@@ -55,7 +59,7 @@ export function AttachmentPicker({ Visible: visible, OnClose: onClose, OnPicked:
     };
 
     return (
-        <Modal visible={visible} transparent animationType="fade" onRequestClose={onClose}>
+        <LockAwareModal visible={visible} transparent animationType="fade" onRequestClose={onClose}>
             <Pressable style={styles.scrim} onPress={() => (busy ? undefined : onClose())}>
                 {/* Stop propagation so taps inside the sheet don't dismiss it. */}
                 <Pressable style={styles.sheet} onPress={() => undefined}>
@@ -92,7 +96,7 @@ export function AttachmentPicker({ Visible: visible, OnClose: onClose, OnPicked:
                     </Pressable>
                 </Pressable>
             </Pressable>
-        </Modal>
+        </LockAwareModal>
     );
 }
 
@@ -105,6 +109,8 @@ function PickerRow({ icon, label, sublabel, busy, disabled, onPress }: {
     disabled: boolean;
     onPress: () => void;
 }) {
+    const { Colors } = UseTheme();
+    const styles = UseThemedStyles(createStyles);
     return (
         <Pressable style={[styles.row, disabled && styles.rowDisabled]} onPress={onPress} disabled={disabled}>
             <View style={styles.rowIcon}>{icon}</View>
@@ -117,7 +123,7 @@ function PickerRow({ icon, label, sublabel, busy, disabled, onPress }: {
     );
 }
 
-const styles = StyleSheet.create({
+const createStyles = (Colors: MobileColorPalette) => StyleSheet.create({
     scrim: { flex: 1, backgroundColor: 'rgba(7,25,39,0.35)', justifyContent: 'flex-end' },
     sheet: { backgroundColor: Colors.bg, borderTopLeftRadius: Radius.xxl, borderTopRightRadius: Radius.xxl, paddingHorizontal: 14, paddingTop: 8, paddingBottom: 28, ...Shadow.cardLarge },
     grabber: { alignSelf: 'center', width: 40, height: 4, borderRadius: 2, backgroundColor: Colors.line2, marginBottom: 12 },

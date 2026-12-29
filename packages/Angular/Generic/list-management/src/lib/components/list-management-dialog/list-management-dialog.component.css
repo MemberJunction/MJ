@@ -404,7 +404,7 @@
 .select-btn.add-btn.selected {
   background: var(--mj-status-success);
   border-color: var(--mj-status-success);
-  color: var(--mj-text-inverse);
+  color: var(--mj-status-on-success);
 }
 
 .select-btn.remove-btn:hover {
@@ -416,7 +416,7 @@
 .select-btn.remove-btn.selected {
   background: var(--mj-status-error);
   border-color: var(--mj-status-error);
-  color: var(--mj-text-inverse);
+  color: var(--mj-status-on-error);
 }
 
 /* List Item Content */

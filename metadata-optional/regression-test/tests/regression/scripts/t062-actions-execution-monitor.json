@@ -1,0 +1,196 @@
+{
+  "TestId": "FC6EB0ED-88ED-4493-A8EA-D1476B5011D1",
+  "AppBuildHash": "",
+  "AppVersion": "",
+  "GoalHash": "048bcf35",
+  "RecordedAt": "2026-12-26T23:07:48.669Z",
+  "Viewport": {
+    "Width": 1280,
+    "Height": 720
+  },
+  "Variables": [],
+  "Steps": [
+    {
+      "Instruction": "A 'Welcome to MemberJunction' tour modal is open. I need to dismiss it by clicking 'Not now' so I can click the 'Monitor' nav item.",
+      "UrlBefore": "http://localhost:4200/app/actions/Overview",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Not now",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/mj-tour-host[1]/mj-tour-overlay-presenter[1]/div[2]/div[1]/mj-tour-modal-step[1]/div[1]/div[2]/div[2]/button[2]",
+          "Scope": "dialog:Welcome to MemberJunction",
+          "BoundingBox": {
+            "XMin": 604,
+            "YMin": 461,
+            "XMax": 692,
+            "YMax": 505
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/actions/Overview"
+      }
+    },
+    {
+      "Instruction": "The welcome modal has been dismissed. Now I will click the 'Monitor' nav item (index 6) to open the Execution Monitor.",
+      "UrlBefore": "http://localhost:4200/app/actions/Overview",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "link",
+          "Name": "Monitor",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-nav[1]/nav[1]/div[3]",
+          "BoundingBox": {
+            "XMin": 504,
+            "YMin": 13,
+            "XMax": 617,
+            "YMax": 47
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/actions/Overview"
+      },
+      "Postcondition": {
+        "UrlPattern": "http://localhost:4200/app/actions/Monitor"
+      }
+    },
+    {
+      "Instruction": "The Execution Monitor has loaded with all required metric cards (Total Executions 35, Success Rate 100%, Failed Executions 0, Avg Duration 2s, Today 35, Currently Running 0), the 7-Day Execution Trend",
+      "UrlBefore": "http://localhost:4200/app/actions/Monitor",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Not now",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/mj-tour-host[1]/aside[1]/div[2]/button[2]",
+          "Scope": "region:Suggested guided tour",
+          "BoundingBox": {
+            "XMin": 572,
+            "YMin": 648,
+            "XMax": 656,
+            "YMax": 681
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/actions/Monitor"
+      }
+    },
+    {
+      "Instruction": "The guided tour popup is dismissed. I will scroll down to make the Recent Executions list section visible and confirm checkpoint 'monitor-metrics'.",
+      "UrlBefore": "http://localhost:4200/app/actions/Monitor",
+      "Action": {
+        "Method": "scroll",
+        "DeltaX": 0,
+        "DeltaY": 360
+      },
+      "Precondition": {
+        "WaitForTarget": false,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/actions/Monitor"
+      },
+      "CheckpointsSeen": [
+        "monitor-metrics"
+      ]
+    },
+    {
+      "Instruction": "I have confirmed all metric cards, the 7-Day Execution Trends chart, and the Recent Executions list (35 executions). Now starting the monitor-filter-drill section by typing 'Steward' into the 'Search ",
+      "UrlBefore": "http://localhost:4200/app/actions/Monitor",
+      "Action": {
+        "Method": "type",
+        "Text": "Steward",
+        "PressEnter": true,
+        "Target": {
+          "Role": "textbox",
+          "Name": "Search executions...",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-execution-monitoring[1]/mj-page-layout[1]/mj-page-header[1]/header[1]/div[2]/div[1]/mj-page-search[1]/div[1]/input[1]",
+          "BoundingBox": {
+            "XMin": 927,
+            "YMin": 159,
+            "XMax": 1129,
+            "YMax": 182
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/actions/Monitor"
+      }
+    },
+    {
+      "Instruction": "Typing 'Steward' narrowed the Recent Executions list from 35 to 6 executions ('Steward Feature Pipeline Version'). Now I will type 'zzzznoexec' into the 'Search executions...' box (index 13) to verify",
+      "UrlBefore": "http://localhost:4200/app/actions/Monitor?q=Steward",
+      "Action": {
+        "Method": "type",
+        "Text": "zzzznoexec",
+        "PressEnter": false,
+        "Target": {
+          "Role": "textbox",
+          "Name": "Search executions...",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-execution-monitoring[1]/mj-page-layout[1]/mj-page-header[1]/header[1]/div[2]/div[1]/mj-page-search[1]/div[1]/input[1]",
+          "BoundingBox": {
+            "XMin": 927,
+            "YMin": 159,
+            "XMax": 1129,
+            "YMax": 182
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/actions/Monitor?q=Steward"
+      }
+    },
+    {
+      "Instruction": "The 'No executions found' empty state is now visible for 'zzzznoexec' (0 executions). Now I will clear the 'Search executions...' box (index 13) so the full Recent Executions list returns.",
+      "UrlBefore": "http://localhost:4200/app/actions/Monitor?q=zzzznoexec",
+      "Action": {
+        "Method": "type",
+        "Text": "",
+        "PressEnter": false,
+        "Target": {
+          "Role": "textbox",
+          "Name": "Search executions...",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-execution-monitoring[1]/mj-page-layout[1]/mj-page-header[1]/header[1]/div[2]/div[1]/mj-page-search[1]/div[1]/input[1]",
+          "BoundingBox": {
+            "XMin": 927,
+            "YMin": 159,
+            "XMax": 1129,
+            "YMax": 182
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/actions/Monitor?q=zzzznoexec"
+      }
+    }
+  ],
+  "GoalPostconditions": [
+    {
+      "Kind": "url",
+      "UrlPattern": "http://localhost:4200/app/actions/Monitor",
+      "Description": "final URL of the passing run"
+    }
+  ],
+  "EndCheckpoints": [
+    "monitor-filter-drill"
+  ]
+}

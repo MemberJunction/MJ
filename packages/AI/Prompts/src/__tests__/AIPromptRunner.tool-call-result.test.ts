@@ -40,4 +40,23 @@ describe('applyChatResultFields — empty text', () => {
     it('still records the parse error for an empty text-only turn', () => {
         expect(apply(chatResult('', false)).ErrorMessage).toBe('Failed to parse result into expected format; raw output saved instead');
     });
+
+    it('preserves the model error instead of misreporting a parse error when the model call was cancelled or failed', () => {
+        const cancelledResult = {
+            success: false,
+            errorMessage: 'Chat completion was cancelled',
+            errorInfo: { errorType: 'Cancelled', severity: 'Fatal', canFailover: false },
+            data: { choices: [], usage: { promptTokens: 0, completionTokens: 0 } }
+        } as unknown as ChatResult;
+
+        expect(apply(cancelledResult).ErrorMessage).toBe('Chat completion was cancelled');
+
+        const genericFailure = {
+            success: false,
+            errorMessage: undefined,
+            data: { choices: [], usage: { promptTokens: 0, completionTokens: 0 } }
+        } as unknown as ChatResult;
+
+        expect(apply(genericFailure).ErrorMessage).toBe('Model execution failed');
+    });
 });

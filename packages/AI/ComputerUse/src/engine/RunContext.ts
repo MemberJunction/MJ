@@ -17,6 +17,7 @@
 import { RunComputerUseParams } from '../types/params.js';
 import { StepRecord, JudgeVerdict } from '../types/judge.js';
 import type { InteractiveElement } from '../types/browser.js';
+import type { BaseBrowserAdapter } from '../browser/BaseBrowserAdapter.js';
 import type { CheckpointLatch } from './verdict.js';
 import { SummarizeOlderSteps, DEFAULT_MAX_VERBATIM_STEPS } from './perception.js';
 import { DistillActionError } from './step-control.js';
@@ -70,6 +71,32 @@ export class RunContext {
     /** Run start timestamp (for total duration calculation) */
     public readonly StartTime: number;
 
+    /** Per-run cancellation controller scoped exclusively to this invocation. */
+    private readonly runAbortController: AbortController = new AbortController();
+
+    /** Originating engine invocation token for cooperative cancellation isolation on reused engines. */
+    public RunToken?: number;
+
+    /** Browser adapter bound at the start of this run invocation. */
+    public Adapter?: BaseBrowserAdapter;
+
+    /** Whether this run has been permanently cancelled. */
+    public get IsCancelled(): boolean {
+        return this.runAbortController.signal.aborted;
+    }
+
+    /** AbortSignal scoped to this run's in-flight operations. */
+    public get AbortSignal(): AbortSignal {
+        return this.runAbortController.signal;
+    }
+
+    /** Permanently cancel this run and abort its in-flight operations. */
+    public Cancel(): void {
+        if (!this.runAbortController.signal.aborted) {
+            this.runAbortController.abort();
+        }
+    }
+
     /**
      * Ring buffer of recent screenshots (base64 PNG strings).
      * Bounded by ScreenshotHistoryDepth to prevent memory growth.
@@ -78,9 +105,12 @@ export class RunContext {
     private screenshotBuffer: string[] = [];
     private readonly maxScreenshots: number;
 
-    constructor(params: RunComputerUseParams) {
+    /**
+     * @param screenshotDepth Size of the screenshot history. Defaults to the depth set on the params.
+     */
+    constructor(params: RunComputerUseParams, screenshotDepth?: number) {
         this.Params = params;
-        this.maxScreenshots = params.ScreenshotHistoryDepth;
+        this.maxScreenshots = screenshotDepth ?? params.ScreenshotHistoryDepth;
         this.StartTime = performance.now();
     }
 
@@ -95,6 +125,13 @@ export class RunContext {
             this.screenshotBuffer.shift();
         }
         this.screenshotBuffer.push(screenshot);
+    }
+
+    /** Replaces the whole screenshot history (oldest first) and returns the history it held before. */
+    public ReplaceScreenshots(screenshots: string[]): string[] {
+        const previous = this.screenshotBuffer;
+        this.screenshotBuffer = [...screenshots];
+        return previous;
     }
 
     /**

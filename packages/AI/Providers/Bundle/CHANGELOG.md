@@ -1,5 +1,325 @@
 # @memberjunction/ai-provider-bundle
 
+## 6.3.0-edge.7
+
+### Minor Changes
+
+- 26782a4: Add OpenAI's GPT-Live 1.2 realtime model (`gpt-live-1.2`, released December 18, 2026) and wire OpenAI Live's `session.speech_eagerness` turn-timing parameter.
+  - Adds `GPT-Live 1.2` (`PowerRank` 16, `SpeedRank` 10, `CostRank` 5, `PriorVersionID` referencing `GPT-Live 1.1`) to `metadata/ai-models/.ai-models.json` with OpenAI `Model Developer` and `Inference Provider` (`OpenAILiveRealtime`, `APIName: "gpt-live-1.2"`) bindings, explicit Audio In/Out, Text In/Out, and Video In modalities (`InheritTypeModalities: false`), and per-minute active audio pricing ($0.05/min active audio; documents $0.07/min active with video and $0.02/min standby).
+  - Links the 10 existing OpenAI voice personas (`Cedar`, `Marin`, `Alloy`, `Echo`, `Ash`, `Ballad`, `Coral`, `Sage`, `Shimmer`, `Verse`) to `GPT-Live 1.2` in `metadata/ai-model-personas/.ai-model-personas.json`.
+  - Wires `session.speech_eagerness` (`'low' | 'medium' | 'high'`) in `OpenAILiveRealtime` for both WebSocket `session.start` and WebRTC `CreateClientSession`, mapping MJ's normalized `turnDetection.Eagerness` (`'low'` -> `'low'`, `'auto'` -> `'medium'`, `'high'` -> `'high'`) or explicit `speechEagerness`/`speech_eagerness`. Declares `SupportedTurnSettings: { Eagerness: 'exact' }` in `OpenAILiveRealtime.DriverFacts` and removes `Eagerness` from `DescribeOpenAILiveTurnDetection`'s unapplied warning list.
+
+### Patch Changes
+
+- Updated dependencies [ca889af]
+- Updated dependencies [26782a4]
+- Updated dependencies [567e89a]
+- Updated dependencies [f598ef7]
+- Updated dependencies [6866395]
+- Updated dependencies [5fdec2c]
+- Updated dependencies [15b8d88]
+- Updated dependencies [d25b154]
+- Updated dependencies [f122ec3]
+  - @memberjunction/ai-gemini@6.3.0-edge.7
+  - @memberjunction/ai-openai@6.3.0-edge.7
+  - @memberjunction/ai-cloudflare@6.3.0-edge.7
+  - @memberjunction/ai-inception@6.3.0-edge.7
+  - @memberjunction/ai-openrouter@6.3.0-edge.7
+  - @memberjunction/ai-systemone@6.3.0-edge.7
+  - @memberjunction/ai-vertex@6.3.0-edge.7
+  - @memberjunction/ai-azure@6.3.0-edge.7
+  - @memberjunction/ai-groq@6.3.0-edge.7
+  - @memberjunction/ai-cerebras@6.3.0-edge.7
+  - @memberjunction/ai-anthropic@6.3.0-edge.7
+  - @memberjunction/ai-bedrock@6.3.0-edge.7
+  - @memberjunction/ai-recommendations-rex@6.3.0-edge.7
+  - @memberjunction/ai-vectors-pinecone@6.3.0-edge.7
+  - @memberjunction/ai-assemblyai@6.3.0-edge.7
+  - @memberjunction/ai-betty-bot@6.3.0-edge.7
+  - @memberjunction/ai-blackforestlabs@6.3.0-edge.7
+  - @memberjunction/ai-cli-harnesses@6.3.0-edge.7
+  - @memberjunction/ai-cohere@6.3.0-edge.7
+  - @memberjunction/ai-deepinfra@6.3.0-edge.7
+  - @memberjunction/ai-elevenlabs@6.3.0-edge.7
+  - @memberjunction/ai-fireworks@6.3.0-edge.7
+  - @memberjunction/ai-heygen@6.3.0-edge.7
+  - @memberjunction/ai-inworld@6.3.0-edge.7
+  - @memberjunction/ai-lmstudio@6.3.0-edge.7
+  - @memberjunction/ai-llamacpp@6.3.0-edge.7
+  - @memberjunction/ai-local-embeddings@6.3.0-edge.7
+  - @memberjunction/ai-minimax@6.3.0-edge.7
+  - @memberjunction/ai-mistral@6.3.0-edge.7
+  - @memberjunction/ai-ollama@6.3.0-edge.7
+  - @memberjunction/ai-siliconflow@6.3.0-edge.7
+  - @memberjunction/ai-zhipu@6.3.0-edge.7
+  - @memberjunction/ai-xai@6.3.0-edge.7
+
+## 6.3.0-edge.6
+
+### Minor Changes
+
+- e8f3172: Add AI Configuration ranked vendor preference (`VendorPreferenceOrder`, `VendorPreferenceMode`, and `OverridePinnedVendors` with `ParentID` inheritance), keyless/explicit-opt-in LLM driver capabilities (`RequiresAPIKey`, `RequiresExplicitVendorOptIn`), the `@memberjunction/ai-cli-harnesses` provider package for local CLI subscription harnesses (Antigravity CLI, Claude Code CLI, Codex CLI, Grok Build CLI) with immediate vendor-level failover to cloud APIs, corresponding declarative AI metadata, server bootstrap registrations, and deterministic integration test bundle `IT239` (`ai-config-vendor-ranking`).
+
+### Patch Changes
+
+- Updated dependencies [e8f3172]
+- Updated dependencies [2e1e780]
+- Updated dependencies [b183e15]
+- Updated dependencies [23a7a6c]
+- Updated dependencies [57a3e8c]
+- Updated dependencies [77c7987]
+  - @memberjunction/ai-cli-harnesses@6.3.0-edge.6
+  - @memberjunction/ai-betty-bot@6.3.0-edge.6
+  - @memberjunction/ai-gemini@6.3.0-edge.6
+  - @memberjunction/ai-openai@6.3.0-edge.6
+  - @memberjunction/ai-assemblyai@6.3.0-edge.6
+  - @memberjunction/ai-inworld@6.3.0-edge.6
+  - @memberjunction/ai-elevenlabs@6.3.0-edge.6
+  - @memberjunction/ai-xai@6.3.0-edge.6
+  - @memberjunction/ai-recommendations-rex@6.3.0-edge.6
+  - @memberjunction/ai-vectors-pinecone@6.3.0-edge.6
+  - @memberjunction/ai-anthropic@6.3.0-edge.6
+  - @memberjunction/ai-azure@6.3.0-edge.6
+  - @memberjunction/ai-bedrock@6.3.0-edge.6
+  - @memberjunction/ai-blackforestlabs@6.3.0-edge.6
+  - @memberjunction/ai-cerebras@6.3.0-edge.6
+  - @memberjunction/ai-cloudflare@6.3.0-edge.6
+  - @memberjunction/ai-cohere@6.3.0-edge.6
+  - @memberjunction/ai-deepinfra@6.3.0-edge.6
+  - @memberjunction/ai-fireworks@6.3.0-edge.6
+  - @memberjunction/ai-groq@6.3.0-edge.6
+  - @memberjunction/ai-heygen@6.3.0-edge.6
+  - @memberjunction/ai-inception@6.3.0-edge.6
+  - @memberjunction/ai-lmstudio@6.3.0-edge.6
+  - @memberjunction/ai-llamacpp@6.3.0-edge.6
+  - @memberjunction/ai-local-embeddings@6.3.0-edge.6
+  - @memberjunction/ai-minimax@6.3.0-edge.6
+  - @memberjunction/ai-mistral@6.3.0-edge.6
+  - @memberjunction/ai-ollama@6.3.0-edge.6
+  - @memberjunction/ai-openrouter@6.3.0-edge.6
+  - @memberjunction/ai-siliconflow@6.3.0-edge.6
+  - @memberjunction/ai-systemone@6.3.0-edge.6
+  - @memberjunction/ai-vertex@6.3.0-edge.6
+  - @memberjunction/ai-zhipu@6.3.0-edge.6
+
+## 6.3.0-edge.5
+
+### Patch Changes
+
+- Updated dependencies [7bb2acf]
+- Updated dependencies [3efcd0c]
+  - @memberjunction/ai-gemini@6.3.0-edge.5
+  - @memberjunction/ai-assemblyai@6.3.0-edge.5
+  - @memberjunction/ai-recommendations-rex@6.3.0-edge.5
+  - @memberjunction/ai-vectors-pinecone@6.3.0-edge.5
+  - @memberjunction/ai-anthropic@6.3.0-edge.5
+  - @memberjunction/ai-azure@6.3.0-edge.5
+  - @memberjunction/ai-bedrock@6.3.0-edge.5
+  - @memberjunction/ai-betty-bot@6.3.0-edge.5
+  - @memberjunction/ai-blackforestlabs@6.3.0-edge.5
+  - @memberjunction/ai-cerebras@6.3.0-edge.5
+  - @memberjunction/ai-cloudflare@6.3.0-edge.5
+  - @memberjunction/ai-cohere@6.3.0-edge.5
+  - @memberjunction/ai-deepinfra@6.3.0-edge.5
+  - @memberjunction/ai-elevenlabs@6.3.0-edge.5
+  - @memberjunction/ai-fireworks@6.3.0-edge.5
+  - @memberjunction/ai-groq@6.3.0-edge.5
+  - @memberjunction/ai-heygen@6.3.0-edge.5
+  - @memberjunction/ai-inception@6.3.0-edge.5
+  - @memberjunction/ai-inworld@6.3.0-edge.5
+  - @memberjunction/ai-lmstudio@6.3.0-edge.5
+  - @memberjunction/ai-llamacpp@6.3.0-edge.5
+  - @memberjunction/ai-local-embeddings@6.3.0-edge.5
+  - @memberjunction/ai-minimax@6.3.0-edge.5
+  - @memberjunction/ai-mistral@6.3.0-edge.5
+  - @memberjunction/ai-ollama@6.3.0-edge.5
+  - @memberjunction/ai-openai@6.3.0-edge.5
+  - @memberjunction/ai-openrouter@6.3.0-edge.5
+  - @memberjunction/ai-siliconflow@6.3.0-edge.5
+  - @memberjunction/ai-systemone@6.3.0-edge.5
+  - @memberjunction/ai-vertex@6.3.0-edge.5
+  - @memberjunction/ai-zhipu@6.3.0-edge.5
+  - @memberjunction/ai-xai@6.3.0-edge.5
+
+## 6.3.0-edge.4
+
+### Patch Changes
+
+- Updated dependencies [23f0b1d]
+- Updated dependencies [0a2afc0]
+- Updated dependencies [191bae5]
+- Updated dependencies [a116cdc]
+- Updated dependencies [1bcdb52]
+- Updated dependencies [68eebaa]
+- Updated dependencies [a6ae336]
+- Updated dependencies [8c7acb8]
+- Updated dependencies [de0e568]
+- Updated dependencies [590017c]
+- Updated dependencies [10e23d3]
+  - @memberjunction/ai-llamacpp@6.3.0-edge.4
+  - @memberjunction/ai-openai@6.3.0-edge.4
+  - @memberjunction/ai-gemini@6.3.0-edge.4
+  - @memberjunction/ai-groq@6.3.0-edge.4
+  - @memberjunction/ai-openrouter@6.3.0-edge.4
+  - @memberjunction/ai-lmstudio@6.3.0-edge.4
+  - @memberjunction/ai-mistral@6.3.0-edge.4
+  - @memberjunction/ai-vertex@6.3.0-edge.4
+  - @memberjunction/ai-xai@6.3.0-edge.4
+  - @memberjunction/ai-recommendations-rex@6.3.0-edge.4
+  - @memberjunction/ai-vectors-pinecone@6.3.0-edge.4
+  - @memberjunction/ai-anthropic@6.3.0-edge.4
+  - @memberjunction/ai-assemblyai@6.3.0-edge.4
+  - @memberjunction/ai-azure@6.3.0-edge.4
+  - @memberjunction/ai-bedrock@6.3.0-edge.4
+  - @memberjunction/ai-betty-bot@6.3.0-edge.4
+  - @memberjunction/ai-blackforestlabs@6.3.0-edge.4
+  - @memberjunction/ai-cerebras@6.3.0-edge.4
+  - @memberjunction/ai-cloudflare@6.3.0-edge.4
+  - @memberjunction/ai-cohere@6.3.0-edge.4
+  - @memberjunction/ai-deepinfra@6.3.0-edge.4
+  - @memberjunction/ai-elevenlabs@6.3.0-edge.4
+  - @memberjunction/ai-fireworks@6.3.0-edge.4
+  - @memberjunction/ai-heygen@6.3.0-edge.4
+  - @memberjunction/ai-inception@6.3.0-edge.4
+  - @memberjunction/ai-inworld@6.3.0-edge.4
+  - @memberjunction/ai-local-embeddings@6.3.0-edge.4
+  - @memberjunction/ai-minimax@6.3.0-edge.4
+  - @memberjunction/ai-ollama@6.3.0-edge.4
+  - @memberjunction/ai-siliconflow@6.3.0-edge.4
+  - @memberjunction/ai-systemone@6.3.0-edge.4
+  - @memberjunction/ai-zhipu@6.3.0-edge.4
+
+## 6.3.0-edge.3
+
+### Patch Changes
+
+- Updated dependencies [00cb061]
+- Updated dependencies [746f69d]
+- Updated dependencies [c0a0ef2]
+- Updated dependencies [ee1eeae]
+  - @memberjunction/ai-openai@6.3.0-edge.3
+  - @memberjunction/ai-anthropic@6.3.0-edge.3
+  - @memberjunction/ai-groq@6.3.0-edge.3
+  - @memberjunction/ai-cerebras@6.3.0-edge.3
+  - @memberjunction/ai-fireworks@6.3.0-edge.3
+  - @memberjunction/ai-mistral@6.3.0-edge.3
+  - @memberjunction/ai-ollama@6.3.0-edge.3
+  - @memberjunction/ai-vectors-pinecone@6.3.0-edge.3
+  - @memberjunction/ai-gemini@6.3.0-edge.3
+  - @memberjunction/ai-recommendations-rex@6.3.0-edge.3
+  - @memberjunction/ai-assemblyai@6.3.0-edge.3
+  - @memberjunction/ai-azure@6.3.0-edge.3
+  - @memberjunction/ai-bedrock@6.3.0-edge.3
+  - @memberjunction/ai-betty-bot@6.3.0-edge.3
+  - @memberjunction/ai-blackforestlabs@6.3.0-edge.3
+  - @memberjunction/ai-cloudflare@6.3.0-edge.3
+  - @memberjunction/ai-cohere@6.3.0-edge.3
+  - @memberjunction/ai-deepinfra@6.3.0-edge.3
+  - @memberjunction/ai-elevenlabs@6.3.0-edge.3
+  - @memberjunction/ai-heygen@6.3.0-edge.3
+  - @memberjunction/ai-inception@6.3.0-edge.3
+  - @memberjunction/ai-inworld@6.3.0-edge.3
+  - @memberjunction/ai-lmstudio@6.3.0-edge.3
+  - @memberjunction/ai-llamacpp@6.3.0-edge.3
+  - @memberjunction/ai-local-embeddings@6.3.0-edge.3
+  - @memberjunction/ai-minimax@6.3.0-edge.3
+  - @memberjunction/ai-openrouter@6.3.0-edge.3
+  - @memberjunction/ai-siliconflow@6.3.0-edge.3
+  - @memberjunction/ai-systemone@6.3.0-edge.3
+  - @memberjunction/ai-vertex@6.3.0-edge.3
+  - @memberjunction/ai-zhipu@6.3.0-edge.3
+  - @memberjunction/ai-xai@6.3.0-edge.3
+
+## 6.3.0-edge.2
+
+### Minor Changes
+
+- 3c70bf7: Add AssemblyAI's current voice stack as a realtime model. `AssemblyAIVoiceRealtime` runs STT 3.7 Realtime Agent, an LLM Gateway model and TTS-1 as one voice agent inside MJAPI, and replaces the Voice Agent API that AssemblyAI retires on February 1, 2027 (`AssemblyAIRealtime`, unchanged here). Set `AI_VENDOR_API_KEY__AssemblyAIVoiceRealtime` to use it. MJAPI's realtime proxy can now connect a browser to an upstream that runs inside the process (`RealtimeProxyIssueParams.OpenInProcess`), so such a driver needs no host of its own and the prompt, tools and key stay on the server.
+
+### Patch Changes
+
+- Updated dependencies [3c70bf7]
+  - @memberjunction/ai-assemblyai@6.3.0-edge.2
+  - @memberjunction/ai-openai@6.3.0-edge.2
+  - @memberjunction/ai-vectors-pinecone@6.3.0-edge.2
+  - @memberjunction/ai-recommendations-rex@6.3.0-edge.2
+  - @memberjunction/ai-anthropic@6.3.0-edge.2
+  - @memberjunction/ai-azure@6.3.0-edge.2
+  - @memberjunction/ai-bedrock@6.3.0-edge.2
+  - @memberjunction/ai-betty-bot@6.3.0-edge.2
+  - @memberjunction/ai-blackforestlabs@6.3.0-edge.2
+  - @memberjunction/ai-cerebras@6.3.0-edge.2
+  - @memberjunction/ai-cloudflare@6.3.0-edge.2
+  - @memberjunction/ai-cohere@6.3.0-edge.2
+  - @memberjunction/ai-deepinfra@6.3.0-edge.2
+  - @memberjunction/ai-elevenlabs@6.3.0-edge.2
+  - @memberjunction/ai-fireworks@6.3.0-edge.2
+  - @memberjunction/ai-gemini@6.3.0-edge.2
+  - @memberjunction/ai-groq@6.3.0-edge.2
+  - @memberjunction/ai-heygen@6.3.0-edge.2
+  - @memberjunction/ai-inception@6.3.0-edge.2
+  - @memberjunction/ai-inworld@6.3.0-edge.2
+  - @memberjunction/ai-lmstudio@6.3.0-edge.2
+  - @memberjunction/ai-llamacpp@6.3.0-edge.2
+  - @memberjunction/ai-local-embeddings@6.3.0-edge.2
+  - @memberjunction/ai-minimax@6.3.0-edge.2
+  - @memberjunction/ai-mistral@6.3.0-edge.2
+  - @memberjunction/ai-ollama@6.3.0-edge.2
+  - @memberjunction/ai-openrouter@6.3.0-edge.2
+  - @memberjunction/ai-siliconflow@6.3.0-edge.2
+  - @memberjunction/ai-systemone@6.3.0-edge.2
+  - @memberjunction/ai-vertex@6.3.0-edge.2
+  - @memberjunction/ai-zhipu@6.3.0-edge.2
+  - @memberjunction/ai-xai@6.3.0-edge.2
+
+## 6.3.0-edge.1
+
+### Patch Changes
+
+- Updated dependencies [a1c367b]
+- Updated dependencies [2006748]
+- Updated dependencies [7a3333e]
+- Updated dependencies [1351528]
+- Updated dependencies [09cdf29]
+- Updated dependencies [5563937]
+- Updated dependencies [c51c6f3]
+- Updated dependencies [6f1109b]
+- Updated dependencies [5c9a2f5]
+- Updated dependencies [31c2439]
+- Updated dependencies [9d82caa]
+  - @memberjunction/ai-anthropic@6.3.0-edge.1
+  - @memberjunction/ai-gemini@6.3.0-edge.1
+  - @memberjunction/ai-mistral@6.3.0-edge.1
+  - @memberjunction/ai-bedrock@6.3.0-edge.1
+  - @memberjunction/ai-ollama@6.3.0-edge.1
+  - @memberjunction/ai-lmstudio@6.3.0-edge.1
+  - @memberjunction/ai-groq@6.3.0-edge.1
+  - @memberjunction/ai-openai@6.3.0-edge.1
+  - @memberjunction/ai-elevenlabs@6.3.0-edge.1
+  - @memberjunction/ai-openrouter@6.3.0-edge.1
+  - @memberjunction/ai-local-embeddings@6.3.0-edge.1
+  - @memberjunction/ai-azure@6.3.0-edge.1
+  - @memberjunction/ai-recommendations-rex@6.3.0-edge.1
+  - @memberjunction/ai-vectors-pinecone@6.3.0-edge.1
+  - @memberjunction/ai-assemblyai@6.3.0-edge.1
+  - @memberjunction/ai-betty-bot@6.3.0-edge.1
+  - @memberjunction/ai-blackforestlabs@6.3.0-edge.1
+  - @memberjunction/ai-cerebras@6.3.0-edge.1
+  - @memberjunction/ai-cloudflare@6.3.0-edge.1
+  - @memberjunction/ai-cohere@6.3.0-edge.1
+  - @memberjunction/ai-deepinfra@6.3.0-edge.1
+  - @memberjunction/ai-fireworks@6.3.0-edge.1
+  - @memberjunction/ai-heygen@6.3.0-edge.1
+  - @memberjunction/ai-inception@6.3.0-edge.1
+  - @memberjunction/ai-inworld@6.3.0-edge.1
+  - @memberjunction/ai-llamacpp@6.3.0-edge.1
+  - @memberjunction/ai-minimax@6.3.0-edge.1
+  - @memberjunction/ai-siliconflow@6.3.0-edge.1
+  - @memberjunction/ai-systemone@6.3.0-edge.1
+  - @memberjunction/ai-vertex@6.3.0-edge.1
+  - @memberjunction/ai-zhipu@6.3.0-edge.1
+  - @memberjunction/ai-xai@6.3.0-edge.1
+
 ## 6.3.0-edge.0
 
 ### Patch Changes

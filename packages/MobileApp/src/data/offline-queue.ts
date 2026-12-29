@@ -41,6 +41,8 @@ export type OfflineMutation = {
     queuedAt: number;  // case-violation-ok-legacy-back-compat: renaming it broke a use the checker could not see from the declaration — the compile proved it
     /** The most recent replay error, when a prior replay attempt failed transiently. */
     lastError?: string;  // case-violation-ok-legacy-back-compat: renaming it broke a use the checker could not see from the declaration — the compile proved it
+    /** User ID of the authenticated session that queued this mutation (prevents cross-user replay). */
+    UserID?: string;
 };
 
 /** The caller-supplied shape for {@link enqueue}; `id`/`queuedAt` are assigned here. */
@@ -64,6 +66,9 @@ const listeners = new Set<QueueListener>();
 
 /** Monotonic counter folded into generated ids to keep same-millisecond ids distinct. */
 let idCounter = 0;
+
+/** Monotonic generation incremented on every {@link Clear} call. */
+let clearGeneration = 0;
 
 /** Generate a collision-resistant id without a native crypto dependency. */
 function nextId(): string {
@@ -186,8 +191,19 @@ export function count(): number {
     return Count();
 }
 
-/** Remove every queued mutation. */
+/** Returns whether a mutation with `id` is currently queued. */
+export function Has(id: string): boolean {
+    return readQueue().some((entry) => entry.id === id);
+}
+
+/** Returns the current monotonic clear generation of the queue. */
+export function GetGeneration(): number {
+    return clearGeneration;
+}
+
+/** Remove every queued mutation and advance the clear generation. */
 export function Clear(): void {
+    clearGeneration += 1;
     if (readQueue().length === 0) return;
     writeQueue([]);
 }

@@ -1,7 +1,7 @@
 import { BehaviorSubject, type Observable } from 'rxjs';
 import type { JSONObject } from '@memberjunction/ai';
 import type { CapturedDisplaySurface, MediaParticipant, MediaVideoSource, VideoSourceState } from '@memberjunction/ai-realtime-client/media';
-import { REALTIME_CAPTURE_SOURCE_IDS, type RealtimeCaptureKind, type RealtimeCaptureState } from '@memberjunction/realtime-runtime';
+import { IsVideoTransmitting, REALTIME_CAPTURE_SOURCE_IDS, type RealtimeCaptureKind, type RealtimeCaptureState } from '@memberjunction/realtime-runtime';
 
 /** Where a capture channel stands, as the agent reads it (its `status` noun) and its surface shows it. */
 export type RealtimeCaptureStatus = 'off' | 'asked' | 'starting' | 'on' | 'failed';
@@ -46,6 +46,8 @@ export interface RealtimeCaptureChange {
  * reports that as a failed capture.
  */
 export class RealtimeCaptureModel {
+  /** Local presentation state follows this share across overlay remounts. It never changes the stream or exposure. */
+  public PreviewMinimized = false;
   private reason: string | null = null;
   private capture: RealtimeCaptureState = { Status: 'off' };
   private agentCanSee = false;
@@ -106,6 +108,9 @@ export class RealtimeCaptureModel {
    */
   public FollowCapture(capture: RealtimeCaptureState): void {
     const was = this.capture;
+    if (capture.Status !== 'on' || capture.Stream !== was.Stream) {
+      this.PreviewMinimized = false;
+    }
     this.capture = capture;
     if (capture.Status === 'on') {
       this.reason = null;
@@ -135,7 +140,7 @@ export class RealtimeCaptureModel {
   public FollowVideoSources(sources: readonly VideoSourceState[]): void {
     const sourceId = REALTIME_CAPTURE_SOURCE_IDS[this.Kind];
     const source = sources.find((s) => s.SourceID === sourceId);
-    const sent = source !== undefined && source.Enabled && source.Active;
+    const sent = source !== undefined && IsVideoTransmitting(source);
     if (sent !== this.framesSent) {
       this.framesSent = sent;
       this.view.next(this.buildView());
@@ -145,7 +150,7 @@ export class RealtimeCaptureModel {
   /** The channel's state as the agent reads it. */
   public ToState(): JSONObject {
     const view = this.View;
-    const state: JSONObject = { status: view.Status, reason: view.Reason ?? '', problem: view.Problem ?? '' };
+    const state: JSONObject = { status: view.Status, reason: view.Reason ?? '', problem: view.Status === 'failed' ? (this.capture.Failure ?? 'error') : '' };
     if (this.Kind === 'screen') {
       state['surface'] = view.Surface;
     }
@@ -161,7 +166,7 @@ export class RealtimeCaptureModel {
       return { Name: 'stopped', Payload: {} };
     }
     if (capture.Status === 'failed' && was !== 'failed') {
-      return { Name: 'failed', Payload: { failure: capture.Failure ?? 'error', message: capture.Message ?? '' } };
+      return { Name: 'failed', Payload: { failure: capture.Failure ?? 'error' } };
     }
     return null;
   }

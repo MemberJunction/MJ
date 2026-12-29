@@ -1,12 +1,17 @@
 import 'reflect-metadata';
-import { describe, it, expect } from 'vitest';
+
+// Use the same GraphQL module as graphql-tools, as Node does when running MJAPI.
+vi.mock('graphql', () => vi.importActual('graphql/index.js'));
+import { describe, it, expect, vi } from 'vitest';
 import {
   GraphQLFieldResolver,
   GraphQLResolveInfo,
 } from 'graphql';
 import { makeExecutableSchema } from '@graphql-tools/schema';
+import { ApplyDirectivesToOwnedSchema } from '../directives/builtIn.js';
 import { AuthorizationError } from 'type-graphql';
-import { EntityInfo, EntityFieldInfo, DatasetItemResultType, UserInfo } from '@memberjunction/core';
+import { ConfigureColumnarMemo } from '../generic/columnarWireFormat.js';
+import { LocalCacheManager, EntityInfo, EntityFieldInfo, DatasetItemResultType, ProjectRowsToFields, UserInfo } from '@memberjunction/core';
 import sql from 'mssql';
 import {
   ApplyBuiltInDirectivesTransformer,
@@ -50,9 +55,10 @@ class TestRunViewResolver extends RunViewResolver {
   public testProcessRawData(
     rawData: Record<string, unknown>[],
     entityId: string,
-    entityInfo: EntityInfo
+    entityInfo: EntityInfo,
+    fields?: string[]
   ): RunViewResultRow[] {
-    return this.processRawData(rawData, entityId, entityInfo);
+    return this.processRawData(rawData, entityId, entityInfo, fields);
   }
 }
 
@@ -179,7 +185,10 @@ describe('Wave 4.7 Wire, Schema Diet & Directives Optimizations', () => {
   });
 
   describe('ApplyBuiltInDirectivesTransformer', () => {
-    it('applies both @RequireSystemUser and @Public directive rules in a single schema pass', () => {
+    it.each([
+      { name: 'public copy', transform: ApplyBuiltInDirectivesTransformer },
+      { name: 'owned schema', transform: ApplyDirectivesToOwnedSchema },
+    ])('applies both directive rules with $name', ({ transform }) => {
       const typeDefs = `
         directive @RequireSystemUser on FIELD_DEFINITION
         directive @Public on FIELD_DEFINITION
@@ -204,7 +213,7 @@ describe('Wave 4.7 Wire, Schema Diet & Directives Optimizations', () => {
         },
       });
 
-      const transformed = ApplyBuiltInDirectivesTransformer(schema);
+      const transformed = transform(schema);
       const fields = transformed.getQueryType()?.getFields();
       expect(fields).toBeDefined();
 
@@ -252,6 +261,71 @@ describe('Wave 4.7 Wire, Schema Diet & Directives Optimizations', () => {
     const nonBinaryEntity = new EntityInfo({ Fields: [idField, nameField] });
     const binaryEntity = new EntityInfo({ Fields: [idField, binField] });
 
+    it.each([0, 1])('keeps unprojected frozen rows current with a %i MiB allowance', limit => {
+      ConfigureColumnarMemo(limit);
+      try {
+        const resolver = new TestRunViewResolver();
+        const rows = [{ ID: 'r', Updated: new Date('2025-12-20') }];
+        Object.defineProperty(rows, 'map', { value: 'provider metadata' });
+        LocalCacheManager.FreezeSharedCachePayload({ results: rows });
+        const read = () => resolver.testProcessRawData(rows, 'ent-1', nonBinaryEntity)[0];
+        const original = read().Data;
+        expect(read().Data).toBe(original);
+        expect(read().Data).toBe(original);
+        expect(FrozenRowSerializationCache.has(rows[0])).toBe(false);
+        rows[0].Updated.setTime(0);
+        expect(read().Data).not.toBe(original);
+      } finally {
+        ConfigureColumnarMemo();
+      }
+    });
+
+    it('does not retain caller wrappers or stale dates for a field selection under the server budget', () => {
+      ConfigureColumnarMemo(1);
+      try {
+        const resolver = new TestRunViewResolver();
+        const source = LocalCacheManager.FreezeSharedCachePayload({
+          results: [{ ID: 'row-1', Name: 'Alice', Updated: new Date('2025-12-20'), Extra: 1 }]
+        }).results;
+        const fields = ['ID', 'Name', 'Updated'];
+        const rows = () => ProjectRowsToFields(source, fields, { PreserveFrozen: true });
+        const read = () => resolver.testProcessRawData(rows(), 'ent-1', nonBinaryEntity, fields)[0];
+        const first = read();
+        const second = read();
+        expect(second).toEqual(first);
+        expect(FrozenRowSerializationCache.has(rows()[0])).toBe(false);
+        second.Data = 'caller-owned';
+        second.PrimaryKey.length = 0;
+        const next = read();
+        expect(next).toEqual(first);
+        expect(next).not.toBe(second);
+        expect(next.PrimaryKey).not.toBe(second.PrimaryKey);
+        source[0].Updated.setTime(0);
+        expect(read().Data).toBe(JSON.stringify({ ID: 'row-1', Name: 'Alice', Updated: new Date(0) }));
+        expect(resolver.testProcessRawData(rows(), 'ent-2', nonBinaryEntity, fields)[0].EntityID).toBe('ent-2');
+      } finally {
+        ConfigureColumnarMemo();
+      }
+    });
+
+    it('keeps binary field conversion outside reuse even with a frozen selection', () => {
+      ConfigureColumnarMemo(1);
+      try {
+        const resolver = new TestRunViewResolver();
+        const bytes = new Uint8Array([1, 2]);
+        const row = Object.freeze({ ID: 'row-2', Data: bytes });
+        const selected = [row];
+        Object.freeze(selected);
+        const read = () => resolver.testProcessRawData(selected, 'ent-1', binaryEntity, ['Data', 'ID'])[0];
+        const expected = read().Data;
+        bytes[1] = 3;
+        expect(read().Data).not.toBe(expected);
+        expect(FrozenRowSerializationCache.has(row)).toBe(false);
+      } finally {
+        ConfigureColumnarMemo();
+      }
+    });
+
     it('memoizes frozen rows in WeakMap and returns identical object references', () => {
       const resolver = new TestRunViewResolver();
       const frozenRow = Object.freeze({ ID: 'row-1', Name: 'Frozen Item' });
@@ -278,6 +352,45 @@ describe('Wave 4.7 Wire, Schema Diet & Directives Optimizations', () => {
       const binResult = resolver.testProcessRawData([binaryRow], 'ent-2', binaryEntity);
       const parsed = JSON.parse(binResult[0].Data) as Record<string, string>;
       expect(parsed.Data).toBe('AQIDBA==');
+    });
+
+    it('preserves FrozenRowSerializationCache hits for full-coverage and narrow-Fields projections on frozen cached rows', () => {
+      const resolver = new TestRunViewResolver() as TestRunViewResolver & {
+        testProcessRawDataWithFields(
+          rawData: Record<string, unknown>[],
+          entityId: string,
+          entityInfo: EntityInfo,
+          fields?: string[] | null,
+        ): ReturnType<TestRunViewResolver['testProcessRawData']>;
+      };
+      const callProcess = (rows: Record<string, unknown>[], entityId: string, entityInfo: EntityInfo, fields?: string[] | null) =>
+        (resolver as unknown as {
+          processRawData(rawData: Record<string, unknown>[], entityId: string, entityInfo: EntityInfo, fields?: string[] | null): ReturnType<TestRunViewResolver['testProcessRawData']>;
+        }).processRawData(rows, entityId, entityInfo, fields);
+
+      const frozenCacheRows = Object.freeze([
+        Object.freeze({ ID: 'row-1', Name: 'Frozen Item', Extra: 'WideColumn' }),
+      ]) as unknown as Record<string, unknown>[];
+
+      // 1. Full-coverage Fields with PreserveFrozen: true keeps the exact frozen row reference
+      const fullProjected = ProjectRowsToFields(frozenCacheRows, ['Extra', 'Name', 'ID'], { PreserveFrozen: true });
+      expect(fullProjected).toBe(frozenCacheRows);
+      const fullFirst = callProcess(fullProjected, 'ent-fields', nonBinaryEntity, ['Extra', 'Name', 'ID']);
+      const fullSecond = callProcess(fullProjected, 'ent-fields', nonBinaryEntity, ['id', ' name ', 'extra']);
+      expect(fullSecond[0]).toBe(fullFirst[0]);
+      expect(FrozenRowSerializationCache.get(frozenCacheRows[0])?.get('ent-fields|extra,id,name')).toBe(fullFirst[0]);
+
+      // 2. Subset Fields with PreserveFrozen: true memoizes a frozen projected row and hits FrozenRowSerializationCache
+      const subsetFirstRows = ProjectRowsToFields(frozenCacheRows, ['ID', 'Name'], { PreserveFrozen: true });
+      const subsetSecondRows = ProjectRowsToFields(frozenCacheRows, [' name ', 'id'], { PreserveFrozen: true });
+      expect(Object.isFrozen(subsetFirstRows[0])).toBe(true);
+      expect(subsetSecondRows[0]).toBe(subsetFirstRows[0]);
+
+      const subFirst = callProcess(subsetFirstRows, 'ent-fields', nonBinaryEntity, ['ID', 'Name']);
+      const subSecond = callProcess(subsetSecondRows, 'ent-fields', nonBinaryEntity, [' name ', 'id']);
+      expect(subSecond[0]).toBe(subFirst[0]);
+      expect(JSON.parse(subFirst[0].Data)).toEqual({ ID: 'row-1', Name: 'Frozen Item' });
+      expect(FrozenRowSerializationCache.get(subsetFirstRows[0])?.get('ent-fields|id,name')).toBe(subFirst[0]);
     });
   });
 

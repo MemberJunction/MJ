@@ -1,16 +1,16 @@
+import { UUIDsEqual } from '@memberjunction/global';
+import { SlideMiniatureModule } from '../slides/slide-miniature.component';
+import { BuildSlideRenderPlan, type SlideSceneOptions, type SlideDeckSpec, type SlideSpec } from '@memberjunction/artifacts-core';
 import {
   ChangeDetectionStrategy,
   ChangeDetectorRef,
   Component,
   Input,
-  OnChanges,
-  SimpleChanges,
   inject,
 } from '@angular/core';
+import type { IMetadataProvider } from '@memberjunction/core';
 import {
-  MJArtifactVersionEntity,
-  type SlideDeckThemeSpec,
-  type SlideSpec,
+  MJArtifactVersionEntity, SlideDeckEngine,
 } from '@memberjunction/core-entities';
 import { IArtifactVersionDiffViewer } from '../base-artifact-viewer.component';
 import {
@@ -19,9 +19,17 @@ import {
   type SlidesVisualDiffResult,
 } from '../../services/artifact-version-diff.service';
 
+export interface VersionVerification extends Pick<SlideSceneOptions, 'VerifiedSnapshotKeys' | 'VerifiedBlockIds' | 'DeniedBlockIds'> {
+  VersionID: string;
+  Revision?: number;
+  /** Guards the interval between a provider/principal change and the next outlet refresh. */
+  IsCurrent?: () => boolean;
+}
+
 @Component({
   selector: 'mj-slides-version-diff',
   standalone: true,
+  imports: [SlideMiniatureModule],
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
     <div class="mj-slides-vdiff" data-testid="slides-visual-version-diff">
@@ -46,7 +54,7 @@ import {
 
         @if (DiffResult.DeckDeltas.length > 0) {
           <div class="mj-slides-vdiff__deck-deltas">
-            <strong><i class="fas fa-palette"></i> Deck & Theme Changes:</strong>
+            <strong><i class="fa-solid fa-palette"></i> Presentation changes</strong>
             @for (d of DiffResult.DeckDeltas; track d.Label) {
               <span class="mj-slides-vdiff__deck-delta-pill">
                 {{ d.Label }}: <del>{{ d.OldValue }}</del> → <strong>{{ d.NewValue }}</strong>
@@ -57,7 +65,7 @@ import {
 
         <div class="mj-slides-vdiff__body">
           <!-- Slide Diff Filmstrip -->
-          <aside class="mj-slides-vdiff__filmstrip" data-testid="slides-diff-filmstrip">
+          <aside data-slide-rail class="mj-slides-vdiff__filmstrip" data-testid="slides-diff-filmstrip">
             @for (item of FilteredSlides; track item.SlideID) {
               <button
                 type="button"
@@ -80,6 +88,10 @@ import {
                     {{ item.Status }}
                   </span>
                 </div>
+                @if (item.TargetSlide ?? item.BaseSlide; as slide) {
+                  <mj-slide-miniature [Slide]="slide" [Active]="SelectedSlide === item"
+                    [PlanForSlide]="PreviewPlan" [Scope]="PreviewScope" [Deck]="item.TargetSlide ? DiffResult.TargetDeck : DiffResult.BaseDeck" />
+                }
                 <div class="mj-slides-vdiff__thumb-title">{{ item.Title }}</div>
                 <div class="mj-slides-vdiff__thumb-sub">
                   {{ item.Layout }}
@@ -104,40 +116,11 @@ import {
                     }
                   </div>
                   @if (sel.BaseSlide; as bSlide) {
-                    <div
-                      class="mj-slides-vdiff__slide-card"
-                      [style.background]="GetSlideBg(DiffResult.BaseDeck.Theme)"
-                      [style.color]="GetSlideFg(DiffResult.BaseDeck.Theme)"
-                    >
-                      <div
-                        class="mj-slides-vdiff__accent-bar"
-                        [style.background]="DiffResult.BaseDeck.Theme.PrimaryColor"
-                      ></div>
-                      <h4 class="mj-slides-vdiff__slide-h">{{ bSlide.Title }}</h4>
-                      @if (bSlide.Subtitle) {
-                        <div class="mj-slides-vdiff__slide-sub">{{ bSlide.Subtitle }}</div>
-                      }
-                      <div class="mj-slides-vdiff__regions-preview">
-                        @for (reg of bSlide.Regions; track reg.RegionID) {
-                          <div class="mj-slides-vdiff__reg-box">
-                            @if (reg.BigNumberValue) {
-                              <div
-                                class="mj-slides-vdiff__bignum"
-                                [style.color]="DiffResult.BaseDeck.Theme.PrimaryColor"
-                              >
-                                {{ reg.BigNumberValue }}
-                              </div>
-                              <div class="mj-slides-vdiff__bignum-lbl">{{ reg.BigNumberLabel }}</div>
-                            } @else {
-                              <div class="mj-slides-vdiff__reg-md">{{ reg.MarkdownContent }}</div>
-                            }
-                          </div>
-                        }
-                      </div>
-                    </div>
+                    <mj-slide-miniature class="mj-slides-vdiff__slide-card" Mode="preview"
+                      [Slide]="bSlide" [Deck]="DiffResult.BaseDeck" [PlanForSlide]="PreviewPlan" [Scope]="PreviewScope" />
                   } @else {
                     <div class="mj-slides-vdiff__slide-placeholder mj-slides-vdiff__slide-placeholder--added">
-                      <i class="fas fa-plus-circle"></i>
+                      <i class="fa-solid fa-plus-circle"></i>
                       <span>New slide added in v{{ TargetVersion.VersionNumber }}</span>
                     </div>
                   }
@@ -152,40 +135,11 @@ import {
                     }
                   </div>
                   @if (sel.TargetSlide; as tSlide) {
-                    <div
-                      class="mj-slides-vdiff__slide-card"
-                      [style.background]="GetSlideBg(DiffResult.TargetDeck.Theme)"
-                      [style.color]="GetSlideFg(DiffResult.TargetDeck.Theme)"
-                    >
-                      <div
-                        class="mj-slides-vdiff__accent-bar"
-                        [style.background]="DiffResult.TargetDeck.Theme.PrimaryColor"
-                      ></div>
-                      <h4 class="mj-slides-vdiff__slide-h">{{ tSlide.Title }}</h4>
-                      @if (tSlide.Subtitle) {
-                        <div class="mj-slides-vdiff__slide-sub">{{ tSlide.Subtitle }}</div>
-                      }
-                      <div class="mj-slides-vdiff__regions-preview">
-                        @for (reg of tSlide.Regions; track reg.RegionID) {
-                          <div class="mj-slides-vdiff__reg-box">
-                            @if (reg.BigNumberValue) {
-                              <div
-                                class="mj-slides-vdiff__bignum"
-                                [style.color]="DiffResult.TargetDeck.Theme.PrimaryColor"
-                              >
-                                {{ reg.BigNumberValue }}
-                              </div>
-                              <div class="mj-slides-vdiff__bignum-lbl">{{ reg.BigNumberLabel }}</div>
-                            } @else {
-                              <div class="mj-slides-vdiff__reg-md">{{ reg.MarkdownContent }}</div>
-                            }
-                          </div>
-                        }
-                      </div>
-                    </div>
+                    <mj-slide-miniature class="mj-slides-vdiff__slide-card" Mode="preview"
+                      [Slide]="tSlide" [Deck]="DiffResult.TargetDeck" [PlanForSlide]="PreviewPlan" [Scope]="PreviewScope" />
                   } @else {
                     <div class="mj-slides-vdiff__slide-placeholder mj-slides-vdiff__slide-placeholder--removed">
-                      <i class="fas fa-trash-can"></i>
+                      <i class="fa-solid fa-trash-can"></i>
                       <span>Slide removed in v{{ TargetVersion.VersionNumber }}</span>
                     </div>
                   }
@@ -194,12 +148,20 @@ import {
 
               <!-- Word-Level Redline Breakdown for Regions & Speaker Notes -->
               <div class="mj-slides-vdiff__redlines">
-                <h5><i class="fas fa-highlighter"></i> Slide Redline Details</h5>
+                <h5><i class="fa-solid fa-highlighter"></i> Slide Redline Details</h5>
 
                 <div class="mj-slides-vdiff__redline-card">
                   <div class="mj-slides-vdiff__redline-lbl">Slide Title</div>
                   <div class="mj-slides-vdiff__redline-text">@for (sp of sel.TitleRedline; track $index) {@if (sp.Type === 'delete') {<del class="mj-s-del">{{ sp.Text }}</del>} @else if (sp.Type === 'insert') {<ins class="mj-s-ins">{{ sp.Text }}</ins>} @else {{{ sp.Text }}}}</div>
                 </div>
+
+                @for (property of sel.PropertyDeltas ?? []; track property.Label) {
+                  <div class="mj-slides-vdiff__redline-card">
+                    <div class="mj-slides-vdiff__redline-lbl">{{ property.Label }}</div>
+                    <del class="mj-s-del">{{ property.OldValue }}</del> →
+                    <ins class="mj-s-ins">{{ property.NewValue }}</ins>
+                  </div>
+                }
 
                 @for (reg of sel.RegionDeltas; track reg.RegionID) {
                   @if (reg.Status !== 'unchanged') {
@@ -227,7 +189,7 @@ import {
                 @if (sel.SpeakerNotesChanged) {
                   <div class="mj-slides-vdiff__redline-card">
                     <div class="mj-slides-vdiff__redline-lbl">
-                      <span><i class="fas fa-comment-dots"></i> Speaker Notes</span>
+                      <span><i class="fa-solid fa-comment-dots"></i> Speaker Notes</span>
                       <span class="mj-sv-badge" data-status="modified">modified</span>
                     </div>
                     <div class="mj-slides-vdiff__redline-text">@for (sp of sel.SpeakerNotesRedline; track $index) {@if (sp.Type === 'delete') {<del class="mj-s-del">{{ sp.Text }}</del>} @else if (sp.Type === 'insert') {<ins class="mj-s-ins">{{ sp.Text }}</ins>} @else {{{ sp.Text }}}}</div>
@@ -236,7 +198,7 @@ import {
               </div>
             } @else {
               <div class="mj-slides-vdiff__empty">
-                <i class="fas fa-circle-check"></i>
+                <i class="fa-solid fa-circle-check"></i>
                 <span>No changed slides match the current filter.</span>
               </div>
             }
@@ -452,70 +414,9 @@ import {
       }
 
       .mj-slides-vdiff__slide-card {
-        aspect-ratio: 16 / 9;
-        border-radius: 10px;
-        border: 1px solid var(--mj-border-default);
-        padding: 16px 18px;
-        display: flex;
-        flex-direction: column;
+        border-radius: 8px;
         overflow: hidden;
-        position: relative;
-        box-shadow: 0 4px 12px rgba(0, 0, 0, 0.08);
-      }
-
-      .mj-slides-vdiff__accent-bar {
-        position: absolute;
-        top: 0;
-        left: 0;
-        right: 0;
-        height: 4px;
-      }
-
-      .mj-slides-vdiff__slide-h {
-        margin: 4px 0 2px;
-        font-size: 15px;
-        font-weight: 700;
-      }
-
-      .mj-slides-vdiff__slide-sub {
-        font-size: 11px;
-        opacity: 0.78;
-        margin-bottom: 8px;
-      }
-
-      .mj-slides-vdiff__regions-preview {
-        flex: 1;
-        display: grid;
-        grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
-        gap: 8px;
-        overflow: hidden;
-      }
-
-      .mj-slides-vdiff__reg-box {
-        padding: 8px;
-        border-radius: 6px;
-        background: rgba(127, 127, 127, 0.08);
-        font-size: 11px;
-        overflow: hidden;
-      }
-
-      .mj-slides-vdiff__bignum {
-        font-size: 20px;
-        font-weight: 800;
-      }
-
-      .mj-slides-vdiff__bignum-lbl {
-        font-size: 11px;
-        opacity: 0.8;
-      }
-
-      .mj-slides-vdiff__reg-md {
-        white-space: pre-wrap;
-        line-height: 1.4;
-        display: -webkit-box;
-        -webkit-line-clamp: 6;
-        -webkit-box-orient: vertical;
-        overflow: hidden;
+        box-shadow: var(--mj-shadow-sm);
       }
 
       .mj-slides-vdiff__slide-placeholder {
@@ -621,22 +522,69 @@ import {
     `,
   ],
 })
-export class SlidesVersionDiffComponent implements IArtifactVersionDiffViewer, OnChanges {
+export class SlidesVersionDiffComponent implements IArtifactVersionDiffViewer {
   private readonly diffService = inject(ArtifactVersionDiffService);
   private readonly cdr = inject(ChangeDetectorRef);
 
-  @Input() BaseVersion!: MJArtifactVersionEntity;
-  @Input() TargetVersion!: MJArtifactVersionEntity;
+  private baseVersion!: MJArtifactVersionEntity;
+  private targetVersion!: MJArtifactVersionEntity;
+
+  private provider?: IMetadataProvider | null;
+  private baseVerification?: VersionVerification;
+  private targetVerification?: VersionVerification;
+  private scopeRevision = 0;
+  /** Invalidate cached miniatures even while new verification results are still pending. */
+  @Input() public VerificationRevision = 0;
+
+  @Input() public set Provider(provider: IMetadataProvider | null | undefined) {
+    this.provider = provider;
+    this.scopeRevision++;
+  }
+  public get Provider() { return this.provider; }
+  @Input() public set BaseVerification(value: VersionVerification | undefined) {
+    this.baseVerification = value;
+    this.scopeRevision++;
+  }
+  @Input() public set TargetVerification(value: VersionVerification | undefined) {
+    this.targetVerification = value;
+    this.scopeRevision++;
+  }
+  public get PreviewScope(): string {
+    return [this.VerificationRevision, this.scopeRevision, this.Provider?.CurrentUser?.ID, this.baseVerification?.Revision,
+      this.targetVerification?.Revision].join(':');
+  }
+
+  @Input()
+  public get BaseVersion(): MJArtifactVersionEntity {
+    return this.baseVersion;
+  }
+  public set BaseVersion(value: MJArtifactVersionEntity) {
+    if (this.baseVersion !== value) {
+      this.baseVersion = value;
+      this.recomputeDiff();
+    }
+  }
+
+  @Input()
+  public get TargetVersion(): MJArtifactVersionEntity {
+    return this.targetVersion;
+  }
+  public set TargetVersion(value: MJArtifactVersionEntity) {
+    if (this.targetVersion !== value) {
+      this.targetVersion = value;
+      this.recomputeDiff();
+    }
+  }
 
   public DiffResult: SlidesVisualDiffResult | null = null;
   public SelectedSlide: SlideVisualDiffItem | null = null;
   public ChangedSlidesOnly = false;
 
-  ngOnChanges(_changes: SimpleChanges): void {
-    if (this.BaseVersion && this.TargetVersion) {
+  private recomputeDiff(): void {
+    if (this.baseVersion && this.targetVersion) {
       this.DiffResult = this.diffService.ComputeSlidesVisualDiff(
-        this.BaseVersion.Content,
-        this.TargetVersion.Content,
+        this.baseVersion.Content,
+        this.targetVersion.Content,
       );
       const firstChanged = this.DiffResult.Slides.find((s) => s.Status !== 'unchanged');
       this.SelectedSlide = firstChanged ?? this.DiffResult.Slides[0] ?? null;
@@ -664,11 +612,17 @@ export class SlidesVersionDiffComponent implements IArtifactVersionDiffViewer, O
     this.cdr.markForCheck();
   }
 
-  public GetSlideBg(theme: SlideDeckThemeSpec | undefined): string {
-    return theme?.BackgroundColor || 'var(--mj-bg-surface)';
-  }
-
-  public GetSlideFg(theme: SlideDeckThemeSpec | undefined): string {
-    return theme?.TextColor || 'var(--mj-text-primary)';
-  }
+  public readonly PreviewPlan = (slide: SlideSpec, deck: SlideDeckSpec, mode: 'preview' | 'thumbnail' = 'preview') => {
+    const target = deck === this.DiffResult?.TargetDeck;
+    const version = target ? this.targetVersion : this.baseVersion;
+    const supplied = target ? this.targetVerification : this.baseVerification;
+    const scoped = supplied && UUIDsEqual(supplied.VersionID, version.ID) && supplied.IsCurrent?.() !== false ? supplied : undefined;
+    return BuildSlideRenderPlan(slide, deck, {
+      Mode: mode, IncludeHiddenSlides: true, HostArtifactID: version.ArtifactID,
+      VerifiedSnapshotKeys: scoped?.VerifiedSnapshotKeys ?? new Set<string>(),
+      VerifiedBlockIds: scoped?.VerifiedBlockIds ?? new Set<string>(),
+      DeniedBlockIds: scoped?.DeniedBlockIds, HostAdapter: SlideDeckEngine.Instance.GetHostAdapter(),
+      ContextUser: this.Provider?.CurrentUser, Provider: this.Provider,
+    });
+  };
 }

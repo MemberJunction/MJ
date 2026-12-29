@@ -15,15 +15,23 @@
  *
  * @module @memberjunction/task-graph
  */
+import { AssignmentRun } from './child-assignment';
 import {
+    CODE_FALLBACK_LIMITS,
+    DatabaseProviderBase,
     IMetadataProvider,
+    IsTaskGraphIsolationLevel,
+    LimitsConfigResolver,
     LogError,
     LogStatus,
     RunInEntityTransaction,
     RunView,
     ServerOperationScopeManager,
     UserInfo,
+    ValidateDecisionReadResult,
     type EntityTransactionScope,
+    type MJLimitsOverride,
+    type TaskGraphIsolationLevel,
 } from '@memberjunction/core';
 import {
     MJTaskEntity,
@@ -33,16 +41,19 @@ import {
     MJAIAgentRequestEntity,
     type MJActionEntity,
 } from '@memberjunction/core-entities';
+import { RankGraphNodes } from '@memberjunction/graph';
 import {
+    BuildEnqueueCorrelationKey,
+    ResolveHumanReviewAuthority,
     FormatValidationErrors,
     NormalizeDependency,
     ParseTaskSecurityEnvelope,
-    RankGraphNodes,
     SerializeTaskSecurityEnvelope,
     SanitizeInvocationEnvelope,
     TASK_GRAPH_RUNTIME_SECURITY_OPERATION,
     TASK_GRAPH_WORKFLOW_TYPE_NAME,
     ValidateTaskGraphSpec,
+    type TaskGraphDispatchMode,
     type TaskGraphFailurePolicy,
     type TaskGraphInvocationEnvelope,
     type TaskGraphSpec,
@@ -50,18 +61,45 @@ import {
     type TaskSecurityEnvelope,
     type ForEachOperation,
     type WhileOperation,
+    type WorkflowBudgetCapsConfig,
+    type WorkflowLimitsMetadataInput,
     ConfigOf,
+    IsDefaultHumanTaskProvider,
+    IsHumanTaskProviderRegistered,
+    HumanTaskProviderDefaults,
+    ResolveHumanStepProvider,
 } from '@memberjunction/ai-core-plus';
-import { EscapeSQLString, IsValidUUID, UUIDSet, UUIDsEqual } from '@memberjunction/global';
+import {
+    TaskGraphCallerNotificationService,
+    TaskGraphQueueRegistry,
+    type TaskGraphCallerNotificationRecord,
+    type TaskGraphQueuedRunEnvelope,
+    type TaskGraphQueuedSubmissionSnapshot,
+} from './queue-dispatch';
+import { EscapeSQLString, GetGlobalObjectStore, IsValidUUID, UUIDSet, UUIDsEqual } from '@memberjunction/global';
+import { ActionRunAuthorizer } from './ActionRunAuthorizer';
 import { AIAgentPermissionHelper } from '@memberjunction/ai-engine-base';
 import { AIEngine } from '@memberjunction/aiengine';
 import { AgentDecisionService } from '@memberjunction/ai-agents';
 import { ResolveRecordsByNameOrToolName } from './resolve-by-tool-name';
 import { HeldDecisionAnswers, type DecisionTaskRow, type TaskStepConfiguration } from './decision-node';
-import { CompensationFromSpec, IsCompensationTask, type SagaExecutionState } from './saga-compensation';
-import { TaskClaimStore, type TaskGraphDebugFieldWrite } from './TaskClaimStore';
-import { ParseTaskGraphDebugState, type EdgeOverrideVerdict, type StepTarget, type TaskGraphDebugState } from './debug-state';
+import { CompensationFromSpec, IsFinallyAction, IsCompensationTask, type SagaExecutionState } from './saga-compensation';
+import { TERMINAL_PARENT_STATUSES, TaskClaimStore, type TaskGraphDebugFieldWrite, type TerminalParentStatus } from './TaskClaimStore';
+import {
+    RunUnderEnrollmentLock,
+    TaskGraphParentLockResource,
+    TaskGraphWaitingStepLockResource,
+} from './workflow-enrollment-lock';
+import { WAITING_STEP_MARKER } from './waiting-steps';
+import {
+    IsGovernanceDebugPause,
+    ParseTaskGraphDebugState,
+    type EdgeOverrideVerdict,
+    type StepTarget,
+    type TaskGraphDebugState,
+} from './debug-state';
 import { KickTaskGraphDispatchers } from './task-graph-kick';
+import { EnvelopeWithCallerAPIKeyScope, EnvelopeWithCallerTenantContext } from './task-security';
 
 /**
  * Normalizes a caller-supplied reinvoke depth to a safe cap seed.
@@ -81,6 +119,10 @@ export function ClampReinvokeDepth(value: unknown): number | undefined {
 
 /** Context a submission carries beyond the graph itself. */
 export type TaskGraphSubmitContext = {
+    /** Server-owned idempotency and cancellation link for a child flow. */
+    /** Trusted server launch identity. A collision fails insertion and never returns the existing graph. */
+    RootTaskID?: string;
+    ChildGraph?: { RootID: string; StepID: string; Iteration: number };
     /** Environment the tasks belong to. */
     EnvironmentID: string;
     /** Conversation this graph answers, when submitted from a conversational channel. */
@@ -89,8 +131,16 @@ export type TaskGraphSubmitContext = {
     ContextUser: UserInfo;
     /** Provider to persist through. */
     Provider: IMetadataProvider;
-    /** The agent run that emitted this graph, for provenance and `reinvoke` routing. */
+    /**
+     * The agent run that emitted this graph, for provenance and `reinvoke` routing. The actions bound
+     * to that run's agent need no authorization of the user. Set only by server code.
+     */
     AgentRunID?: string | null;
+    /**
+     * The `MJ: Entity Actions` binding whose durable dispatch submitted this graph. Its action needs no
+     * authorization of the user. Set only by the server's durable entity-action submitter.
+     */
+    EntityActionID?: string | null;
     /**
      * Root-first ancestor agent hierarchy (`[...parentAgentHierarchy, submittingAgentName]`) of the
      * run that emitted this graph, persisted on the parent row so dispatched tasks inherit the
@@ -116,6 +166,26 @@ export type TaskGraphSubmitContext = {
      * by the dispatcher on every node.
      */
     SecurityEnvelope?: TaskSecurityEnvelope;
+    /** Optional submitting agent ID used for Tier-3 `AgentOrWorkflowMetadata` and Tier-4 `UserAgentPolicy` resolution. */
+    AgentID?: string | null;
+    /** Optional routine or scheduled workstream identifier used for `PerRoutine` budget enforcement. */
+    RoutineID?: string | null;
+    /** Optional workflow metadata limits contributing to Tier-3 `AgentOrWorkflowMetadata`. */
+    WorkflowMetadata?: WorkflowLimitsMetadataInput | null;
+    /** Optional explicit Tier-4 user-agent policy limits override. */
+    UserPolicyLimitsOverride?: MJLimitsOverride;
+    /** Optional Tier-5 limits override persisted onto the parent graph for runtime budget/runaway governance. */
+    LimitsOverride?: MJLimitsOverride;
+    /** Optional whole-workflow USD cost & wall-clock duration budget enforced across all nodes and agent runs. */
+    WorkflowBudget?: WorkflowBudgetCapsConfig;
+    /** Enables (or explicitly disables when `false`) runtime budget/runaway governance evaluation on the dispatcher for this graph. */
+    EnableGovernance?: boolean;
+    /** Optional per-graph isolation level override (defaults from `spec.isolation` then `LimitsConfigResolver`). */
+    Isolation?: TaskGraphIsolationLevel;
+    /** Execution dispatch mode (`'Inline'` default, or `'Queue'` to enqueue execution onto WorkQueue). */
+    Dispatch?: TaskGraphDispatchMode;
+    /** Optional WorkQueue topic override when `Dispatch === 'Queue'`. */
+    QueueTopic?: string;
 };
 
 /**
@@ -139,6 +209,8 @@ export type TaskGraphParentMetadata = {
      */
     failureSemantics?: 'block' | 'edges';
     submittedByAgentRunID: string | null;
+    /** The durable entity-action binding that submitted the graph, when one did. */
+    submittedByEntityActionID?: string | null;
     /**
      * Root-first ancestor agent hierarchy (`[...parentAgentHierarchy, submittingAgentName]`) of the
      * submitting run, persisted so dispatched tasks inherit the hierarchy directly without walking
@@ -205,6 +277,31 @@ export type TaskGraphParentMetadata = {
      * Current saga lifecycle state when `failurePolicy === 'CompensateCompleted'`.
      */
     sagaState?: SagaExecutionState;
+    /** Optional Tier-3 submitting agent ID for 5-tier limits & policy resolution. */
+    submittedByAgentID?: string | null;
+    /** Optional routine or scheduled workstream identifier for `PerRoutine` budget enforcement. */
+    routineID?: string | null;
+    /** Optional workflow metadata limits contributing to Tier-3 `AgentOrWorkflowMetadata`. */
+    workflowMetadata?: WorkflowLimitsMetadataInput;
+    /** Optional explicit Tier-4 user-agent policy limits override. */
+    userPolicyLimitsOverride?: MJLimitsOverride;
+    /** Optional Tier-5 limits override enforced by `TaskGraphGovernanceCoordinator` on the dispatcher. */
+    limitsOverride?: MJLimitsOverride;
+    /** Optional whole-workflow USD cost & wall-clock duration cap persisted on the parent graph. */
+    workflowBudget?: WorkflowBudgetCapsConfig;
+    templateRef?: TaskGraphSpec['templateRef'];
+    /** Explicit governance opt-in/opt-out flag persisted onto the parent graph (`false` disables governance). */
+    governanceEnabled?: boolean;
+    /** Execution isolation mode for tasks in this graph (`'InProcess' | 'Worker' | 'Process' | 'Container'`). */
+    isolation?: TaskGraphIsolationLevel;
+    /** Dispatch mode (`'Inline'` or `'Queue'`) used when the graph was submitted. */
+    dispatchMode?: TaskGraphDispatchMode;
+    /** Destination WorkQueue topic when `dispatchMode === 'Queue'`. */
+    queuedTopic?: string;
+    /** WorkQueue work-item / message identifier returned at queue enqueue. */
+    queueMessageID?: string;
+    /** Durable caller notification record recovered across restarts when `dispatchMode === 'Queue'`. */
+    callerNotification?: TaskGraphCallerNotificationRecord;
 };
 
 /**
@@ -216,7 +313,12 @@ export type TaskGraphParentMetadata = {
  * the cap the dispatcher forces `continuation: 'message'`, which ends the chain without losing the
  * results.
  */
-export const MAX_REINVOKE_DEPTH = 5;
+export const MAX_REINVOKE_DEPTH = CODE_FALLBACK_LIMITS.ResourceGuards.MaxReinvokeDepth;
+
+/** Resolves the effective reinvoke depth cap from `LimitsConfigResolver.Instance`. */
+export function GetMaxReinvokeDepth(): number {
+    return LimitsConfigResolver.Resolve().Limits.ResourceGuards.MaxReinvokeDepth;
+}
 
 /** What a parent row means when it carries no metadata, or metadata we cannot read. */
 const DEFAULT_PARENT_METADATA: TaskGraphParentMetadata = {
@@ -264,6 +366,12 @@ export function ParseTaskGraphParentMetadata(raw: string | null | undefined): Ta
         const sagaState = VALID_SAGA_STATES.has(parsed.sagaState as string)
             ? parsed.sagaState
             : undefined;
+        const isolation = IsTaskGraphIsolationLevel(parsed.isolation)
+            ? parsed.isolation
+            : undefined;
+        const dispatchMode = parsed.dispatchMode === 'Queue' || parsed.dispatchMode === 'Inline'
+            ? parsed.dispatchMode
+            : undefined;
         const out: TaskGraphParentMetadata = {
             ...DEFAULT_PARENT_METADATA,
             ...parsed,
@@ -285,9 +393,11 @@ export function ParseTaskGraphParentMetadata(raw: string | null | undefined): Ta
                 : undefined,
             ...(failurePolicy !== undefined ? { failurePolicy } : {}),
             ...(sagaState !== undefined ? { sagaState } : {}),
+            ...(isolation !== undefined ? { isolation } : {}),
         };
         if (failurePolicy === undefined) delete out.failurePolicy;
         if (sagaState === undefined) delete out.sagaState;
+        if (isolation === undefined) delete out.isolation;
         return out;
     } catch {
         return { ...DEFAULT_PARENT_METADATA };
@@ -306,10 +416,24 @@ export function BuildTaskGraphParentInputPayload(args: {
     failurePolicy?: TaskGraphFailurePolicy;
     sagaState?: SagaExecutionState;
     submittedByAgentRunID: string | null;
+    submittedByEntityActionID?: string | null;
     submittedByUserID: string | null;
+    submittedByAgentID?: string | null;
+    routineID?: string | null;
+    workflowMetadata?: WorkflowLimitsMetadataInput;
+    userPolicyLimitsOverride?: MJLimitsOverride;
     parentAgentHierarchy?: string[];
     invocation?: { data?: unknown; context?: unknown } | null;
     startPaused?: boolean;
+    limitsOverride?: MJLimitsOverride;
+    workflowBudget?: WorkflowBudgetCapsConfig;
+    templateRef?: TaskGraphSpec['templateRef'];
+    governanceEnabled?: boolean;
+    isolation?: TaskGraphIsolationLevel;
+    dispatchMode?: TaskGraphDispatchMode;
+    queuedTopic?: string;
+    queueMessageID?: string;
+    callerNotification?: TaskGraphCallerNotificationRecord;
 }): Record<string, unknown> {
     const parentAgentHierarchy = Array.isArray(args.parentAgentHierarchy)
         ? args.parentAgentHierarchy
@@ -324,12 +448,28 @@ export function BuildTaskGraphParentInputPayload(args: {
         ...(args.failurePolicy && args.failurePolicy !== 'Halt' ? { failurePolicy: args.failurePolicy } : {}),
         ...(args.sagaState ? { sagaState: args.sagaState } : {}),
         submittedByAgentRunID: args.submittedByAgentRunID,
+        ...(args.submittedByEntityActionID ? { submittedByEntityActionID: args.submittedByEntityActionID } : {}),
         submittedByUserID: args.submittedByUserID,
+        ...(args.submittedByAgentID ? { submittedByAgentID: args.submittedByAgentID } : {}),
+        ...(args.routineID ? { routineID: args.routineID } : {}),
+        ...(args.workflowMetadata ? { workflowMetadata: args.workflowMetadata } : {}),
+        ...(args.userPolicyLimitsOverride ? { userPolicyLimitsOverride: args.userPolicyLimitsOverride } : {}),
         recordsTaint: true,
         ...(parentAgentHierarchy.length > 0 ? { parentAgentHierarchy } : {}),
         ...(args.invocation
             ? { invocation: { data: args.invocation.data, context: args.invocation.context } }
             : {}),
+        ...(args.limitsOverride ? { limitsOverride: args.limitsOverride } : {}),
+        ...(args.templateRef ? { templateRef: args.templateRef } : {}),
+        ...(args.workflowBudget ? { workflowBudget: args.workflowBudget } : {}),
+        ...(args.governanceEnabled !== undefined
+            ? { governanceEnabled: args.governanceEnabled }
+            : ((args.limitsOverride || args.workflowBudget) ? { governanceEnabled: true } : {})),
+        ...(args.isolation ? { isolation: args.isolation } : {}),
+        ...(args.dispatchMode ? { dispatchMode: args.dispatchMode } : {}),
+        ...(args.queuedTopic ? { queuedTopic: args.queuedTopic } : {}),
+        ...(args.queueMessageID ? { queueMessageID: args.queueMessageID } : {}),
+        ...(args.callerNotification ? { callerNotification: args.callerNotification } : {}),
         ...(args.startPaused
             ? {
                 debug: {
@@ -405,6 +545,10 @@ export type TaskGraphSubmitResult = {
     ParentTaskID?: string;
     /** tempId -> persisted Task.ID, for callers that need to correlate back to their spec. */
     TaskIDMap?: Map<string, string>;
+    /** Effective dispatch mode (`'Inline'` or `'Queue'`). */
+    Dispatch?: TaskGraphDispatchMode;
+    /** WorkQueue message identifier when dispatched via queue. */
+    QueueMessageID?: string;
     ErrorMessage?: string;
 };
 
@@ -427,6 +571,9 @@ export const TASK_TYPE_NAME = TASK_GRAPH_WORKFLOW_TYPE_NAME;
  */
 const DISPATCHABLE_KINDS: ReadonlyArray<TaskGraphSpecNode['kind']> = [
     'Agent', 'Action', 'Human', 'ForEach', 'While', 'Prompt', 'Decision',
+    // Waiting steps: never claimed, completed by a signal (External / Enqueue) or a clock (Wait).
+    // The dispatcher reaches and settles them through WaitingStepRunner.
+    'External', 'Enqueue', 'Wait',
 ];
 
 /**
@@ -445,6 +592,34 @@ const DISPATCHABLE_KINDS: ReadonlyArray<TaskGraphSpecNode['kind']> = [
  * offending step while the workflow is still the author's to edit.
  */
 /**
+ * Ensures `collectionPath` is populated as a string for generated entity and remote-operation
+ * schemas whose types require `collectionPath: string` (encoding inline `items` as `static:<json>`
+ * when `collectionPath` is omitted).
+ */
+export function NormalizeForEachCollectionPath(forEach: ForEachOperation): ForEachOperation & { collectionPath: string } {
+    const explicitPath = forEach.collectionPath?.trim();
+    return {
+        ...forEach,
+        collectionPath:
+            explicitPath && explicitPath.length > 0
+                ? forEach.collectionPath
+                : Array.isArray(forEach.items)
+                  ? `static:${JSON.stringify(forEach.items)}`
+                  : '',
+    };
+}
+
+/**
+ * Store cleanup as real tasks, so row claiming, retry, billing and restart recovery all apply.
+ * The dispatcher holds them until all forward work and compensation have settled.
+ */
+export function MaterializeFinallyActions(spec: TaskGraphSpec): TaskGraphSpec {
+    if (!spec.finallyTasks?.length) return spec;
+    const { finallyTasks, ...rest } = spec;
+    return { ...rest, tasks: [...spec.tasks, ...finallyTasks.map((t) => ({ ...t, isFinallyStep: true }))] };
+}
+
+/**
  * Projects a spec node onto the `Task.Configuration` bag.
  *
  * Everything the row cannot hold in a column of its own: the kind-specific settings, the payload
@@ -459,11 +634,14 @@ const DISPATCHABLE_KINDS: ReadonlyArray<TaskGraphSpecNode['kind']> = [
  */
 export function BuildStepConfiguration(node: TaskGraphSpecNode): TaskStepConfiguration | null {
     const config: TaskStepConfiguration = {};
+    if (node.joinMode) config.joinMode = node.joinMode;
+    if (node.isFinallyStep) config.isFinallyStep = true;
 
     const agent = ConfigOf(node, 'Agent');
-    if (agent?.message || agent?.templateParameters || agent?.presetName) {
+    if (agent?.message || agent?.templateParameters || agent?.presetName || agent?.subGraph) {
         config.agent = {
             message: agent.message,
+            ...(agent.subGraph ? { subGraph: agent.subGraph } : {}),
             templateParameters: agent.templateParameters,
             ...(agent.presetName ? { presetName: agent.presetName } : {}),
         };
@@ -473,7 +651,7 @@ export function BuildStepConfiguration(node: TaskGraphSpecNode): TaskStepConfigu
     if (prompt?.templateParameters) config.prompt = { templateParameters: prompt.templateParameters };
 
     const forEach = ConfigOf(node, 'ForEach');
-    if (forEach) config.forEach = forEach;
+    if (forEach) config.forEach = NormalizeForEachCollectionPath(forEach);
 
     const whileOp = ConfigOf(node, 'While');
     if (whileOp) config.while = whileOp;
@@ -481,13 +659,33 @@ export function BuildStepConfiguration(node: TaskGraphSpecNode): TaskStepConfigu
     // `expiresInHours` as well as instructions: dropping it here is what would leave the deadline in
     // the spec and out of the row the dispatcher actually reads, so the request would be raised with
     // no ExpiresAt and the author's timeout would silently not exist.
+    //
+    // `provider` and `providerConfiguration` for the same reason: dropped, a Human step meant for a
+    // plugged-in provider silently fell back to the built-in inbox, raised an ask nobody watches, and
+    // never reached the provider at all.
     const human = ConfigOf(node, 'Human');
-    if (human?.instructions || human?.expiresInHours) {
-        config.human = { instructions: human.instructions, expiresInHours: human.expiresInHours };
+    if (human?.instructions || human?.expiresInHours || human?.provider || human?.providerConfiguration) {
+        config.human = {
+            instructions: human.instructions,
+            expiresInHours: human.expiresInHours,
+            ...(human.provider ? { provider: human.provider } : {}),
+            ...(human.providerConfiguration ? { providerConfiguration: human.providerConfiguration } : {}),
+        };
     }
 
     const external = ConfigOf(node, 'External');
     if (external) config.external = external;
+
+    const enqueue = ConfigOf(node, 'Enqueue');
+    if (enqueue) {
+        config.stepKind = 'Enqueue';
+        config.enqueue = enqueue;
+    }
+
+    // A Wait's moment. Without it the row says "Wait" and nothing else, and the dispatcher can only
+    // fail the step — which it does, by name, rather than continue immediately.
+    const wait = ConfigOf(node, 'Wait');
+    if (wait) config.wait = wait;
 
     // The questions and state, plus the node's tempId: conditions name a decision by the tempId it
     // was submitted under (`decisions.<tempId>.<question>`), and the row keeps no other copy of it.
@@ -507,11 +705,7 @@ export function BuildStepConfiguration(node: TaskGraphSpecNode): TaskStepConfigu
     if (compensation) config.compensation = compensation;
 
     if (node.policy) {
-        config.policy = {
-            timeoutSeconds: node.policy.timeoutSeconds,
-            retryCount: node.policy.retryCount,
-            onError: node.policy.onError,
-        };
+        config.policy = { ...node.policy };
     }
 
     // The author's own arrangement, carried through so a hand-drawn workflow runs — and appears in
@@ -627,31 +821,40 @@ export function FindUnrunnableKinds(spec: TaskGraphSpec): string | null {
 
     const detail = offenders.map((t) => `"${t.name}" (${t.kind})`).join(', ');
     return (
-        `"${spec.workflowName}" cannot be run yet: ${detail}. ` +
-        `The dispatcher runs agent, action, person and loop steps. Prompt steps and steps completed ` +
-        `by an outside system are not supported yet — replace them, or split them out of this workflow.`
+        `"${spec.workflowName}" cannot be run: ${detail}. ` +
+        `The dispatcher runs ${DISPATCHABLE_KINDS.join(', ')} steps; this server does not know the ` +
+        `kind named, which usually means it was authored for a newer version. Replace the step, or ` +
+        `update this server.`
     );
 }
 
 /**
- * Reports human steps assigned to someone other than the submitter, or `null` when there are none.
- *
- * Cross-user assignment needs an authorization model (#3524) — deciding that A may put work in B's
- * inbox is a permissions question, not a graph question. Until it lands, a workflow can only ask the
- * person who started it.
- *
- * **Why refuse rather than reassign.** Persist wrote `task.UserID = submitter` unconditionally, so
- * an authored `assignToUserID` was overwritten in silence. Every layer above accepts the field —
- * the flow compiler reads it into the spec, the validator passes it, the spec type declares it — so
- * silence here is indistinguishable from support: the graph submits, a step appears in the WRONG
- * person's inbox, the named person is never told, and the author has no reason to suspect any of it.
- * Refusing while the graph is still the author's to edit is the only point at which saying so costs
- * nothing.
+ * Cross-user assignment is opt-in per provider and per step. Preserve the safe default for callers
+ * validating a graph without a trusted server-side context.
  */
-export function FindCrossUserAssignments(spec: TaskGraphSpec, submitterUserID: string): string | null {
+export async function AuthorizeHumanAssignments(spec: TaskGraphSpec, context: TaskGraphSubmitContext): Promise<string | null> {
+    const authorized = new Set<string>();
+    for (const node of spec.tasks) {
+        const human = ConfigOf(node, 'Human');
+        if (!human?.assignToUserID || UUIDsEqual(human.assignToUserID, context.ContextUser.ID)) continue;
+        const authority = ResolveHumanReviewAuthority(human.provider);
+        if (!authority) continue;
+        try {
+            if (await authority.CanAssign({
+                Provider: context.Provider, ContextUser: context.ContextUser,
+                AgentRunID: AssignmentRun(context), AssignedUserID: human.assignToUserID,
+            }) === true) authorized.add(node.tempId);
+        } catch {
+            return 'Could not verify the requested Human assignment.';
+        }
+    }
+    return FindCrossUserAssignments(spec, context.ContextUser.ID, authorized);
+}
+
+export function FindCrossUserAssignments(spec: TaskGraphSpec, submitterUserID: string, authorized?: ReadonlySet<string>): string | null {
     const offenders = spec.tasks.filter((t) => {
         const assignTo = ConfigOf(t, 'Human')?.assignToUserID;
-        return !!assignTo && !UUIDsEqual(assignTo, submitterUserID);
+        return !!assignTo && !UUIDsEqual(assignTo, submitterUserID) && !authorized?.has(t.tempId);
     });
     if (offenders.length === 0) return null;
 
@@ -661,6 +864,60 @@ export function FindCrossUserAssignments(spec: TaskGraphSpec, submitterUserID: s
         `workflow. Assigning a step to someone else is not available yet (#3524) — a workflow can ` +
         `only ask the person who started it. Remove assignToUserID from those steps.`
     );
+}
+
+/**
+ * The spec with every Human step that names no provider given `defaultKey`, or the spec unchanged when
+ * there is no default. A step that names a provider, the built-in `'AgentRequest'` included, keeps it.
+ * Pure; `Submit` passes `HumanTaskProviderDefaults.Instance.EffectiveKey`.
+ */
+export function ApplyDefaultHumanTaskProvider(spec: TaskGraphSpec, defaultKey: string | null): TaskGraphSpec {
+    if (!defaultKey) return spec;
+    let changed = false;
+    const tasks = spec.tasks.map((node) => {
+        if (node.kind !== 'Human') return node;
+        const human = ConfigOf(node, 'Human') ?? {};
+        const provider = ResolveHumanStepProvider(human.provider, defaultKey);
+        if (provider === human.provider) return node;
+        changed = true;
+        return { ...node, configuration: { ...human, provider } };
+    });
+    return changed ? { ...spec, tasks } : spec;
+}
+
+/**
+ * Names the Human steps whose `provider` is not registered on this server, or `null` when all are.
+ *
+ * Asked of the SUBMITTING host, which in every MJ deployment loads the same server packages as the
+ * dispatching one. The dispatcher re-checks when it reaches the step, so a host that differs still
+ * fails the step with the provider's name rather than waiting forever.
+ */
+export function FindUnregisteredHumanTaskProviders(spec: TaskGraphSpec): string | null {
+    const missing = new Map<string, string[]>();
+    for (const node of spec.tasks) {
+        const key = ConfigOf(node, 'Human')?.provider?.trim();
+        if (!key || IsDefaultHumanTaskProvider(key)) continue;
+        if (IsHumanTaskProviderRegistered(key)) continue;
+        missing.set(key, [...(missing.get(key) ?? []), `"${node.name}"`]);
+    }
+    if (missing.size === 0) return null;
+    const detail = [...missing.entries()].map(([key, steps]) => `${steps.join(', ')} → "${key}"`).join('; ');
+    return (
+        `"${spec.workflowName}" was not started: these Human steps name a provider no package on this server ` +
+        `registers: ${detail}. Load the package that registers it, or remove "provider" to use the built-in inbox.`
+    );
+}
+
+/**
+ * The correlation key an External step can be stamped with AT SUBMIT: a literal key. A payload path
+ * is resolved only when the step is reached, so it returns `null` here.
+ *
+ * Stamping a literal key up front is what lets a signal that arrives before the step is reached find
+ * it — and be held on it — rather than missing it because the key column was still empty.
+ */
+export function SubmitTimeCorrelationKey(node: TaskGraphSpecNode): string | null {
+    const key = ConfigOf(node, 'External')?.correlationKey?.trim();
+    return key && !key.startsWith('payload.') ? key : null;
 }
 
 /**
@@ -702,6 +959,7 @@ function isNameValueJson(json: string): boolean {
 export type RetryableTask = Pick<
     MJTaskEntity,
     'Status' | 'StepType' | 'ErrorMessage' | 'StartedAt' | 'CompletedAt' | 'PercentComplete' | 'ClaimedBy' | 'ClaimExpiresAt' | 'OutputPayload'
+    | 'AttemptCount' | 'NextAttemptAt'
 >;
 
 /**
@@ -724,6 +982,10 @@ export function PrepareTaskForRetry(task: RetryableTask): void {
     // Clear any stale claim so the task is immediately claimable.
     task.ClaimedBy = null;
     task.ClaimExpiresAt = null;
+    // A person retrying a step starts its retry budget over, and does not wait out a backoff the
+    // dispatcher scheduled before they stepped in.
+    task.AttemptCount = 0;
+    task.NextAttemptAt = null;
 }
 
 export class TaskGraphService {
@@ -737,13 +999,33 @@ export class TaskGraphService {
     private readonly claims = new TaskClaimStore('task-graph-service', 0);
 
     /**
-     * Saves a row of a graph inside {@link TASK_GRAPH_RUNTIME_SECURITY_OPERATION}, bound to the caller: a workflow, its
-     * steps and its edges are written only by this service and the dispatcher (`MJTaskEntityServer`,
-     * `MJTaskDependencyEntityServer`), so a graph is created and changed through the service, never by an ordinary save.
+     * Resolves the server's System User for internal engine writes to `MJ: Task Types`, `MJ: Tasks`,
+     * and `MJ: Task Dependencies` — entities that non-Owner `UI` users deliberately hold read-only
+     * permissions on because workflows are persisted exclusively through this service (never via
+     * direct client CRUD). Falls back to `context.ContextUser` when no `UserCache` is loaded (e.g.
+     * isolated unit tests).
+     *
+     * Caller authorization (`resolveAgents`, `resolveActions`, `resolvePrompts`,
+     * `FindCrossUserAssignments`, `AuthorizeGraphControl`) and row attribution
+     * (`submittedByUserID`, `Human` step `UserID`, `SecurityEnvelope`) ALWAYS remain bound to
+     * `context.ContextUser`.
+     */
+    private servicePersistenceUser(context: TaskGraphSubmitContext): UserInfo {
+        const store = GetGlobalObjectStore() as {
+            ___SINGLETON__UserCache?: { GetSystemUser?: () => UserInfo | undefined };
+        } | null;
+        return store?.___SINGLETON__UserCache?.GetSystemUser?.() ?? context.ContextUser;
+    }
+
+    /**
+     * Saves a row of a graph inside {@link TASK_GRAPH_RUNTIME_SECURITY_OPERATION}, bound to the
+     * persistence user that owns `row`: a workflow, its steps and its edges are written only by
+     * this service and the dispatcher (`MJTaskEntityServer`, `MJTaskDependencyEntityServer`), so a
+     * graph is created and changed through the service, never by an ordinary save.
      */
     private saveAsService(row: { Save(): Promise<boolean> }, entityName: 'MJ: Tasks' | 'MJ: Task Dependencies', context: TaskGraphSubmitContext): Promise<boolean> {
         return ServerOperationScopeManager.Instance.RunWithAuthority(
-            { operationKey: TASK_GRAPH_RUNTIME_SECURITY_OPERATION, source: 'ServerEngine', allowedEntities: [entityName], userId: context.ContextUser.ID },
+            { operationKey: TASK_GRAPH_RUNTIME_SECURITY_OPERATION, source: 'ServerEngine', allowedEntities: [entityName], userId: this.servicePersistenceUser(context).ID },
             () => row.Save(),
         );
     }
@@ -756,10 +1038,44 @@ export class TaskGraphService {
      * A submitted graph therefore survives the submitting request, the submitting agent run, and
      * the submitting server — which is the entire point of Task rows over in-run state (D8).
      */
-    public async Submit(spec: TaskGraphSpec, context: TaskGraphSubmitContext): Promise<TaskGraphSubmitResult> {
+    public async Submit(submitted: TaskGraphSpec, requestedContext: TaskGraphSubmitContext): Promise<TaskGraphSubmitResult> {
+        // 0-0. Validate the incoming security envelope BEFORE merging caller API-key or tenant scope.
+        //      `MergeTaskSecurityEnvelopes` projects known v1 fields onto a fresh v1 object, so merging
+        //      first would silently coerce an unsupported version (e.g. Version: 2) into v1 and drop
+        //      unrecognized constraints (M6).
+        const incomingEnvelopeRefusal = this.envelopeRefusal(requestedContext.SecurityEnvelope);
+        if (incomingEnvelopeRefusal) {
+            LogError(`[TaskGraphService] "${submitted.workflowName}" was not started: ${incomingEnvelopeRefusal}`);
+            return { Success: false, ErrorMessage: incomingEnvelopeRefusal };
+        }
+        // 0-a. The submitter's request-level API-key scope rides in the security envelope. It lives only
+        //      on the request's `UserInfo` clone; the dispatcher later resolves the submitter from its ID
+        //      alone, so without this every node would run with the user's FULL access. Fail closed:
+        //      a scope that cannot be carried refuses the graph instead of running it unscoped.
+        const scoped = EnvelopeWithCallerAPIKeyScope(requestedContext.SecurityEnvelope, requestedContext.ContextUser);
+        if ('Refusal' in scoped) {
+            LogError(`[TaskGraphService] "${submitted.workflowName}" was not started: ${scoped.Refusal}`);
+            return { Success: false, ErrorMessage: scoped.Refusal };
+        }
+        // 0-b. Carry the submitting user's request-level TenantContext into the persisted envelope so
+        //      durable execution (including After* entity actions) restores tenant isolation rather than
+        //      running against an unscoped UserCache instance.
+        const tenantScoped = EnvelopeWithCallerTenantContext(scoped.Envelope, requestedContext.ContextUser);
+        if ('Refusal' in tenantScoped) {
+            LogError(`[TaskGraphService] "${submitted.workflowName}" was not started: ${tenantScoped.Refusal}`);
+            return { Success: false, ErrorMessage: tenantScoped.Refusal };
+        }
+        const context: TaskGraphSubmitContext = tenantScoped.Envelope === requestedContext.SecurityEnvelope
+            ? requestedContext
+            : { ...requestedContext, SecurityEnvelope: tenantScoped.Envelope };
+        // 0. The install's default human-task provider, stamped onto every Human step that names none.
+        //    Stamped here, once, rather than looked up when the step is reached: the row then records
+        //    which provider was used, and a later change to the setting does not reroute a run in flight.
+        const authored = ApplyDefaultHumanTaskProvider(submitted, HumanTaskProviderDefaults.Instance.EffectiveKey);
         // 1. Structural validation. Server-side is the source of truth even when a producer already
         //    validated client-side — the same function runs in both places, so they cannot disagree.
-        const validation = ValidateTaskGraphSpec(spec);
+        const validation = ValidateTaskGraphSpec(authored);
+        const spec = MaterializeFinallyActions(authored);
         if (!validation.Valid) {
             const message = `Task graph "${spec.workflowName}" is invalid:\n${FormatValidationErrors(validation.Errors)}`;
             LogError(`[TaskGraphService] ${message}`);
@@ -775,15 +1091,20 @@ export class TaskGraphService {
             return { Success: false, ErrorMessage: unrunnable };
         }
 
-        // 1b-ii. Assignability. Same question, narrower: this dispatcher can only ask the person who
-        //        submitted the graph. Persist used to overwrite an authored `assignToUserID` with
-        //        the submitter and say nothing, so a step meant for someone else landed in the
-        //        wrong inbox and the named person was never told. The compiler accepts the field and
-        //        the validator passes it, which makes silence here indistinguishable from support.
-        const misassigned = FindCrossUserAssignments(spec, context.ContextUser.ID);
+        // Check each explicit cross-user assignment before persisting any steps.
+        const misassigned = await AuthorizeHumanAssignments(spec, context);
         if (misassigned) {
             LogError(`[TaskGraphService] ${misassigned}`);
             return { Success: false, ErrorMessage: misassigned };
+        }
+
+        // 1b-iii. Human-task providers. A Human step handed to a provider nobody registered on this
+        //         server would be reached, fail, and stop the workflow mid-run; refused here instead,
+        //         by name, while the graph is still the author's to fix.
+        const unregistered = FindUnregisteredHumanTaskProviders(spec);
+        if (unregistered) {
+            LogError(`[TaskGraphService] ${unregistered}`);
+            return { Success: false, ErrorMessage: unregistered };
         }
 
         // 1c. Chain depth. A flow that dispatches a graph containing itself recurses without bound,
@@ -791,7 +1112,7 @@ export class TaskGraphService {
         //     HERE rather than at execution because refusing to write the graph is the only point at
         //     which nothing has happened yet.
         const depth = context.ReinvokeDepth ?? 0;
-        if (depth >= MAX_REINVOKE_DEPTH) {
+        if (depth >= GetMaxReinvokeDepth()) {
             const message =
                 `"${spec.workflowName}" was not started: it is ${depth} levels deep in a chain of ` +
                 `workflows starting workflows, which is the limit. A workflow that reaches this is ` +
@@ -835,8 +1156,17 @@ export class TaskGraphService {
                 LogError(`[TaskGraphService] ${compensationCheck.ErrorMessage}`);
                 return { Success: false, ErrorMessage: compensationCheck.ErrorMessage };
             }
+            const authorizationCheck = await this.authorizeActions(spec, actionIDsByName.Map!, context);
+            if (!authorizationCheck.Success) {
+                LogError(`[TaskGraphService] ${authorizationCheck.ErrorMessage}`);
+                return { Success: false, ErrorMessage: authorizationCheck.ErrorMessage };
+            }
 
             const taskTypeID = await this.ensureTaskType(context);
+            const dispatchMode: TaskGraphDispatchMode = context.Dispatch ?? spec.dispatch ?? 'Inline';
+            if (dispatchMode === 'Queue') {
+                return this.submitQueuedGraph(spec, taskTypeID, context);
+            }
 
             // 3. Persist — ALL of it, or none of it.
             //
@@ -895,12 +1225,247 @@ export class TaskGraphService {
             } else {
                 KickTaskGraphDispatchers();
             }
-            return { Success: true, ParentTaskID: parentTaskID, TaskIDMap: taskIDMap };
+            return { Success: true, ParentTaskID: parentTaskID, TaskIDMap: taskIDMap, Dispatch: 'Inline' };
         } catch (e) {
             const message = e instanceof Error ? e.message : String(e);
             LogError(`[TaskGraphService] Submit failed for "${spec.workflowName}": ${message}`);
             return { Success: false, ErrorMessage: message };
         }
+    }
+
+    /**
+     * Submits a validated graph for asynchronous WorkQueue execution (`Dispatch === 'Queue'`).
+     * Persists only the parent `Pending` task row with serialized `queuedSubmission` metadata and a
+     * `Pending` durable caller notification so inline dispatchers never pick it up prematurely.
+     */
+    private async submitQueuedGraph(
+        spec: TaskGraphSpec,
+        taskTypeID: string,
+        context: TaskGraphSubmitContext,
+    ): Promise<TaskGraphSubmitResult> {
+        const limits = LimitsConfigResolver.Resolve({
+            AgentOrWorkflowMetadata: context.LimitsOverride ?? spec.limitsOverride,
+        }).Limits;
+        const topic = context.QueueTopic?.trim() || spec.queueTopic?.trim() || limits.TaskGraphQueue.GraphDispatchTopicName;
+        const isolation = context.Isolation ?? spec.isolation ?? limits.Isolation.DefaultIsolation;
+        const submittedAt = new Date().toISOString();
+
+        const parentID = await RunInEntityTransaction(
+            asTransactionCapable(context.Provider),
+            async () => this.persistQueuedParent(spec, taskTypeID, topic, isolation, submittedAt, context),
+        );
+
+        const envelope: TaskGraphQueuedRunEnvelope = {
+            Kind: 'TaskGraph.RunGraph',
+            ParentTaskID: parentID,
+            WorkflowName: spec.workflowName,
+            Isolation: isolation,
+            Topic: topic,
+            DispatchMode: 'Queue',
+            SubmittedAt: submittedAt,
+            CorrelationId: parentID,
+        };
+
+        try {
+            const pubResults = await TaskGraphQueueRegistry.Instance.PublishWithRetry(
+                [
+                    {
+                        Topic: topic,
+                        HandlerKey: 'TaskGraph.RunGraph',
+                        Payload: envelope,
+                        CorrelationId: parentID,
+                        IdempotencyKey: parentID,
+                        SubjectType: 'MJ: Tasks',
+                        SubjectId: parentID,
+                        MaxAttempts: Math.max(1, limits.TaskGraphQueue.MaxEnqueueRedeliveryAttempts + 1),
+                    },
+                ],
+                context.ContextUser,
+                context.Provider,
+            );
+            const messageID = pubResults[0]?.WorkItemId;
+            return {
+                Success: true,
+                ParentTaskID: parentID,
+                Dispatch: 'Queue',
+                QueueMessageID: messageID,
+            };
+        } catch (err) {
+            const msg = err instanceof Error ? err.message : String(err);
+            await TaskGraphCallerNotificationService.Instance.RecordTerminalNotification({
+                ParentTaskID: parentID,
+                WorkflowName: spec.workflowName,
+                TerminalOutcome: 'Failed',
+                ErrorMessage: `Queue publish failed: ${msg}`,
+                Provider: context.Provider,
+                ContextUser: context.ContextUser,
+            });
+            return { Success: false, ParentTaskID: parentID, Dispatch: 'Queue', ErrorMessage: msg };
+        }
+    }
+
+    private isTerminalParentStatus(status: string | null | undefined): boolean {
+        if (!status) return false;
+        return status === 'Skipped' || TERMINAL_PARENT_STATUSES.includes(status as TerminalParentStatus);
+    }
+
+    private canUseGuardedClaimStore(provider: IMetadataProvider): boolean {
+        const candidate = provider as unknown as Partial<DatabaseProviderBase>;
+        return typeof candidate.ExecuteSQL === 'function' && Boolean(candidate.Dialect);
+    }
+
+    private async transitionQueuedParentToInProgress(
+        freshParent: MJTaskEntity,
+        effectiveContext: TaskGraphSubmitContext,
+        serviceUser: UserInfo,
+    ): Promise<boolean> {
+        if (this.canUseGuardedClaimStore(effectiveContext.Provider)) {
+            return this.claims.TryUpdateParentProgress(
+                effectiveContext.Provider,
+                freshParent.ID,
+                'In Progress',
+                0,
+                serviceUser,
+            );
+        }
+        if (this.isTerminalParentStatus(freshParent.Status)) {
+            return false;
+        }
+        if (freshParent.Status === 'Pending') {
+            freshParent.Status = 'In Progress';
+            return this.saveAsService(freshParent, 'MJ: Tasks', effectiveContext);
+        }
+        return true;
+    }
+
+    /**
+     * Idempotently materializes child tasks and dependency edges for a queued graph parent when picked
+     * up by a queue worker, preserving workflow `Isolation` and parent metadata.
+     */
+    public async MaterializeQueuedGraph(
+        parentTaskID: string,
+        context: TaskGraphSubmitContext,
+    ): Promise<{ Success: boolean; AlreadyMaterialized?: boolean; Isolation?: TaskGraphIsolationLevel; ErrorMessage?: string }> {
+        const serviceUser = this.servicePersistenceUser(context);
+        const parent = await context.Provider.GetEntityObject<MJTaskEntity>('MJ: Tasks', serviceUser);
+        if (!(await parent.Load(parentTaskID))) {
+            return { Success: false, ErrorMessage: `Queued parent task '${parentTaskID}' not found.` };
+        }
+        const meta = ParseTaskGraphParentMetadata(parent.InputPayload);
+        const isolation = meta.isolation ?? LimitsConfigResolver.Resolve().Limits.Isolation.DefaultIsolation;
+
+        if (this.isTerminalParentStatus(parent.Status)) {
+            return {
+                Success: false,
+                AlreadyMaterialized: false,
+                Isolation: isolation,
+                ErrorMessage: `Queued parent task '${parentTaskID}' is already terminal ('${parent.Status}') and cannot be materialized.`,
+            };
+        }
+
+        const existingChildren = await this.loadChildren(parentTaskID, context, serviceUser);
+        if (existingChildren.length > 0) {
+            return { Success: true, AlreadyMaterialized: true, Isolation: isolation };
+        }
+
+        const snapshot = readQueuedSubmissionSnapshot(parent.Configuration);
+        if (!snapshot) {
+            return { Success: false, ErrorMessage: `Parent task '${parentTaskID}' has no queuedSubmission configuration.` };
+        }
+
+        const effectiveContext: TaskGraphSubmitContext = {
+            ...context,
+            EnvironmentID: snapshot.EnvironmentID || context.EnvironmentID,
+            ConversationDetailID: snapshot.ConversationDetailID ?? context.ConversationDetailID,
+            AgentRunID: snapshot.AgentRunID ?? context.AgentRunID,
+            AgentID: snapshot.AgentID ?? context.AgentID,
+            RoutineID: snapshot.RoutineID ?? context.RoutineID,
+            ReinvokeDepth: snapshot.ReinvokeDepth,
+            Isolation: meta.isolation ?? snapshot.Isolation,
+        };
+
+        const [agentIDsByName, actionIDsByName, promptIDsByName] = await Promise.all([
+            this.resolveAgents(snapshot.Spec, effectiveContext),
+            this.resolveActions(snapshot.Spec, effectiveContext),
+            this.resolvePrompts(snapshot.Spec, effectiveContext),
+        ]);
+        if (!agentIDsByName.Success) return { Success: false, ErrorMessage: agentIDsByName.ErrorMessage };
+        if (!actionIDsByName.Success) return { Success: false, ErrorMessage: actionIDsByName.ErrorMessage };
+        if (!promptIDsByName.Success) return { Success: false, ErrorMessage: promptIDsByName.ErrorMessage };
+
+        const taskTypeID = await this.ensureTaskType(effectiveContext);
+        let outcome: { Success: boolean; AlreadyMaterialized?: boolean; Isolation?: TaskGraphIsolationLevel; ErrorMessage?: string } = {
+            Success: true,
+            AlreadyMaterialized: false,
+            Isolation: isolation,
+        };
+        let shouldKick = false;
+
+        await RunUnderEnrollmentLock(
+            effectiveContext.Provider,
+            serviceUser,
+            TaskGraphParentLockResource(parentTaskID),
+            async (lock) => {
+                const runMaterialize = async (): Promise<void> => {
+                    const freshParent = await effectiveContext.Provider.GetEntityObject<MJTaskEntity>('MJ: Tasks', serviceUser);
+                    if (!(await freshParent.Load(parentTaskID))) {
+                        outcome = { Success: false, ErrorMessage: `Queued parent task '${parentTaskID}' not found.` };
+                        return;
+                    }
+                    if (this.isTerminalParentStatus(freshParent.Status)) {
+                        outcome = {
+                            Success: false,
+                            AlreadyMaterialized: false,
+                            Isolation: isolation,
+                            ErrorMessage: `Queued parent task '${parentTaskID}' is already terminal ('${freshParent.Status}') and cannot be materialized.`,
+                        };
+                        return;
+                    }
+                    const refreshedChildren = await this.loadChildren(parentTaskID, effectiveContext, serviceUser);
+                    if (refreshedChildren.length > 0) {
+                        outcome = { Success: true, AlreadyMaterialized: true, Isolation: isolation };
+                        return;
+                    }
+                    if (freshParent.Status === 'Pending') {
+                        const transitioned = await this.transitionQueuedParentToInProgress(
+                            freshParent,
+                            effectiveContext,
+                            serviceUser,
+                        );
+                        if (!transitioned) {
+                            outcome = {
+                                Success: false,
+                                AlreadyMaterialized: false,
+                                Isolation: isolation,
+                                ErrorMessage: `Queued parent task '${parentTaskID}' could not transition to 'In Progress' (already terminal or cancelled).`,
+                            };
+                            return;
+                        }
+                    }
+                    const map = await this.persistChildren(
+                        snapshot.Spec,
+                        parentTaskID,
+                        taskTypeID,
+                        agentIDsByName.Map!,
+                        actionIDsByName.Map!,
+                        promptIDsByName.Map!,
+                        effectiveContext,
+                    );
+                    await this.persistDependencies(snapshot.Spec, map, effectiveContext);
+                    shouldKick = true;
+                };
+
+                if (lock.Transactional) {
+                    await runMaterialize();
+                } else {
+                    await RunInEntityTransaction(asTransactionCapable(effectiveContext.Provider), runMaterialize);
+                }
+            },
+        );
+        if (shouldKick) {
+            KickTaskGraphDispatchers();
+        }
+        return outcome;
     }
 
     /**
@@ -918,7 +1483,14 @@ export class TaskGraphService {
      * graph stays active, so retrying is meaningful rather than cosmetic.
      */
     public async Cancel(parentTaskID: string, context: TaskGraphSubmitContext): Promise<TaskGraphCancelResult> {
-        return this.cancelWithDepth(parentTaskID, context, 0, new Set());
+        if (!IsValidUUID(parentTaskID)) {
+            return { Success: false, Cancelled: false, UncancelledTaskNames: [], ErrorMessage: 'The workflow run ID is not a valid UUID.' };
+        }
+        const result = await this.cancelWithDepth(parentTaskID, context, 0, new Set());
+        // The cancel writes by stored procedure, which raises no entity event: kick so a dispatcher
+        // resting this graph reads it now instead of when its idle back-off ends.
+        if (result.Success) KickTaskGraphDispatchers();
+        return result;
     }
 
     /**
@@ -944,7 +1516,38 @@ export class TaskGraphService {
         }
         visited.add(parentTaskID);
         try {
-            const children = await this.loadChildren(parentTaskID, context);
+            let children = await this.loadChildren(parentTaskID, context);
+            if (children.length === 0) {
+                const serviceUser = this.servicePersistenceUser(context);
+                let handledEmpty = false;
+                await RunUnderEnrollmentLock(
+                    context.Provider,
+                    serviceUser,
+                    TaskGraphParentLockResource(parentTaskID),
+                    async () => {
+                        children = await this.loadChildren(parentTaskID, context);
+                        if (children.length > 0) {
+                            return;
+                        }
+                        const parent = await context.Provider.GetEntityObject<MJTaskEntity>('MJ: Tasks', serviceUser);
+                        if (await parent.Load(parentTaskID)) {
+                            if (parent.Status === 'Pending' || parent.Status === 'In Progress') {
+                                await TaskGraphCallerNotificationService.Instance.RecordTerminalNotification({
+                                    ParentTaskID: parentTaskID,
+                                    WorkflowName: parent.Name,
+                                    TerminalOutcome: 'Cancelled',
+                                    Provider: context.Provider,
+                                    ContextUser: context.ContextUser,
+                                });
+                            }
+                        }
+                        handledEmpty = true;
+                    },
+                );
+                if (handledEmpty) {
+                    return { Success: true, Cancelled: true, UncancelledTaskNames: [] };
+                }
+            }
             const uncancelled: string[] = [];
             const settledMeanwhile: string[] = [];
             for (const child of children) {
@@ -952,8 +1555,27 @@ export class TaskGraphService {
                 // The in-memory test is a cheap pre-filter; the one that MATTERS is in the statement
                 // (R3-9), because a child can settle between this snapshot and its own write, and
                 // the full-row save this replaces overwrote that outcome wholesale.
+                if (IsCompensationTask(child) || IsFinallyAction(child)) continue;
                 if (['Complete', 'Failed', 'Cancelled', 'Skipped'].includes(child.Status)) continue;
-                if (await this.claims.TryCancelTask(context.Provider, child.ID, context.ContextUser)) continue;
+                // An External or ForEach step may have started to wait since `children` was read, so its
+                // type is enough; any other step needs the lock only when it was already waiting.
+                const mayBeWaiting = child.StepType === 'External' || child.StepType === 'ForEach' || child.ClaimedBy === WAITING_STEP_MARKER;
+                const cancelled = mayBeWaiting
+                    ? await RunUnderEnrollmentLock(
+                          context.Provider,
+                          this.servicePersistenceUser(context),
+                          TaskGraphWaitingStepLockResource(child.ID),
+                          () => this.claims.TryCancelTask(context.Provider, child.ID, context.ContextUser),
+                      )
+                    : await this.claims.TryCancelTask(context.Provider, child.ID, context.ContextUser);
+                if (cancelled) continue;
+                // A guarded write that FAILED (refused, connection lost) also returns false — it is not
+                // a lost race (#4575). Read as "settled meanwhile" it reported a cancel as complete
+                // while the child stayed Pending and ran anyway; it is uncancelled, so the caller retries.
+                if (this.claims.LastWriteFailed) {
+                    uncancelled.push(child.Name);
+                    continue;
+                }
 
                 // Rowcount 0 means it reached a terminal status while we were cancelling its
                 // siblings. Its outcome is real and stays; the verdict says so rather than pretending
@@ -1037,7 +1659,7 @@ export class TaskGraphService {
         depth: number,
         visited: Set<string>,
     ): Promise<string[]> {
-        if (depth >= MAX_REINVOKE_DEPTH) {
+        if (depth >= GetMaxReinvokeDepth()) {
             LogError(
                 `[TaskGraphService] Nested cancel stopped at depth ${depth}; a deeper sub-graph chain ` +
                 `than the reinvoke cap allows may still be running.`,
@@ -1045,10 +1667,16 @@ export class TaskGraphService {
             return [];
         }
         const runIDs = [...new Set(children.map((c) => c.AgentRunID).filter((id): id is string => !!id))];
-        if (runIDs.length === 0) return [];
+        const childKeys = children.filter((task) => {
+            const config = task.ConfigurationObject as TaskStepConfiguration | null;
+            return config?.agent?.subGraph || config?.forEach?.subAgent?.subGraph || config?.while?.subAgent?.subGraph;
+        }).map((task) => task.ID).filter(IsValidUUID);
+        if (!runIDs.length && !childKeys.length) return [];
 
         const rv = RunView.FromMetadataProvider(context.Provider);
         const inList = runIDs.map((id) => `'${id}'`).join(',');
+        const sources = childKeys.map((id) => `CorrelationKey LIKE 'child:${id.toLowerCase()}:%'`);
+        if (runIDs.length) sources.push(`AgentRunID IN (${inList})`);
         // TYPE-SCOPED, like every other graph-mutating walk over this table (R3-10). `MJ: Tasks` is
         // general-purpose, and without the predicate any non-workflow root hierarchy that happens to
         // carry a cancelled run's ID gets `Cancelled` written over its children and its requests
@@ -1059,20 +1687,25 @@ export class TaskGraphService {
         const subGraphs = await rv.RunView<{ ID: string }>(
             {
                 EntityName: 'MJ: Tasks',
-                ExtraFilter: `TypeID='${typeID}' AND ParentID IS NULL AND AgentRunID IN (${inList})`,
+                ExtraFilter: `TypeID='${typeID}' AND ParentID IS NULL AND (${sources.join(' OR ')})`,
                 Fields: ['ID'],
                 ResultType: 'simple',
                 BypassCache: true,
+                IgnoreMaxRows: true,
             },
             context.ContextUser,
         );
-        if (!subGraphs.Success) {
-            LogError(`[TaskGraphService] Could not look for sub-graphs while cancelling: ${subGraphs.ErrorMessage}`);
+        const validatedSubGraphs = ValidateDecisionReadResult(subGraphs, {
+            EntityName: 'MJ: Tasks',
+            OperationName: 'TaskGraphService.cancelNestedGraphs',
+        });
+        if ('Error' in validatedSubGraphs) {
+            LogError(`[TaskGraphService] Could not look for sub-graphs while cancelling: ${validatedSubGraphs.ErrorMessage}`);
             return [];
         }
 
         const failures: string[] = [];
-        for (const row of subGraphs.Results ?? []) {
+        for (const row of validatedSubGraphs.Results) {
             // Through the depth-carrying overload, so the cap actually engages.
             const result = await this.cancelWithDepth(row.ID, context, depth + 1, visited);
             if (!result.Success) failures.push(...result.UncancelledTaskNames);
@@ -1102,15 +1735,20 @@ export class TaskGraphService {
                     ExtraFilter: `Status='Requested' AND OriginatingTaskID IN (${idList})`,
                     ResultType: 'entity_object',
                     BypassCache: true,
+                    IgnoreMaxRows: true,
                 },
                 context.ContextUser,
             );
-            if (!open.Success) {
-                LogError(`[TaskGraphService] Could not read open requests to cancel: ${open.ErrorMessage}`);
+            const validatedOpen = ValidateDecisionReadResult(open, {
+                EntityName: 'MJ: AI Agent Requests',
+                OperationName: 'TaskGraphService.cancelOpenRequests',
+            });
+            if ('Error' in validatedOpen) {
+                LogError(`[TaskGraphService] Could not read open requests to cancel: ${validatedOpen.ErrorMessage}`);
                 return;
             }
 
-            for (const request of open.Results ?? []) {
+            for (const request of validatedOpen.Results) {
                 request.Status = 'Canceled';
                 request.Comments = 'The workflow that asked this was cancelled.';
                 if (!(await request.Save())) {
@@ -1165,7 +1803,8 @@ export class TaskGraphService {
     /** {@link Retry}, with the reason when the retry is refused, for a caller that shows it to a person. */
     public async RetryTask(taskID: string, context: TaskGraphSubmitContext, inputPayload?: unknown): Promise<TaskGraphRetryOutcome> {
         try {
-            const task = await context.Provider.GetEntityObject<MJTaskEntity>('MJ: Tasks', context.ContextUser);
+            const persistenceUser = this.servicePersistenceUser(context);
+            const task = await context.Provider.GetEntityObject<MJTaskEntity>('MJ: Tasks', persistenceUser);
             if (!(await task.Load(taskID))) return { Success: false, ErrorMessage: 'The task could not be loaded.' };
             const editedInput = inputPayload === undefined
                 ? undefined
@@ -1175,7 +1814,7 @@ export class TaskGraphService {
                 LogError(`[TaskGraphService] Cannot retry task ${taskID}: ${refusal}.`);
                 return { Success: false, ErrorMessage: `The task cannot be retried: ${refusal}.` };
             }
-            const siblings = task.ParentID ? await this.loadChildren(task.ParentID, context) : [];
+            const siblings = task.ParentID ? await this.loadChildren(task.ParentID, context, persistenceUser) : [];
             const rollingBack = task.ParentID ? await this.rollbackStartedRefusal(task.ParentID, siblings, context) : null;
             if (rollingBack) {
                 LogError(`[TaskGraphService] Cannot retry task ${taskID}: ${rollingBack}`);
@@ -1323,7 +1962,39 @@ export class TaskGraphService {
             context.Provider, parentTaskID, Fields, parent.typeID, context.ContextUser,
         );
         if (!ok) return this.controlResult(false, undefined, 'The debug state could not be written; see the server log.');
+        // Written by stored procedure (no entity event): kick so pause, resume, step, breakpoints and
+        // edge overrides take effect on the next pass, not when the graph's idle back-off ends.
+        KickTaskGraphDispatchers();
         return this.controlResult(true, Next);
+    }
+
+    private async ensureNotGovernancePaused(
+        parentTaskID: string,
+        context: TaskGraphSubmitContext,
+        verb: 'pause' | 'resume' | 'step',
+    ): Promise<
+        | { Blocked: true; Result: { Success: boolean; Debug?: TaskGraphDebugState; ErrorMessage?: string } }
+        | { Blocked: false; Current: TaskGraphDebugState }
+    > {
+        const parent = await this.loadWorkflowParent(parentTaskID, context);
+        if (!parent) {
+            return {
+                Blocked: true,
+                Result: this.controlResult(false, undefined, 'Not a workflow graph this control plane can act on.'),
+            };
+        }
+        const current = ParseTaskGraphDebugState(parent.inputPayload);
+        if (IsGovernanceDebugPause(current)) {
+            return {
+                Blocked: true,
+                Result: this.controlResult(
+                    false,
+                    current,
+                    `Cannot ${verb} a workflow paused by execution governance — use ApproveAndResumePausedGraph after approval.`,
+                ),
+            };
+        }
+        return { Blocked: false, Current: current };
     }
 
     /**
@@ -1332,6 +2003,8 @@ export class TaskGraphService {
      * why there is no "what happens to the claim" question to answer.
      */
     public async PauseGraph(parentTaskID: string, context: TaskGraphSubmitContext, pausedByUserID?: string | null) {
+        const guard = await this.ensureNotGovernancePaused(parentTaskID, context, 'pause');
+        if ('Result' in guard) return guard.Result;
         const pausedBy = pausedByUserID ?? context.ContextUser?.ID ?? null;
         return this.writeDebugFields(parentTaskID, context, (current) => ({
             // Pause owns the pause fields AND the step allowance: an allowance armed a moment ago is
@@ -1351,7 +2024,12 @@ export class TaskGraphService {
 
     /** Resumes a paused graph. Breakpoints and edge overrides survive — only the pause clears. */
     public async ResumeGraph(parentTaskID: string, context: TaskGraphSubmitContext) {
+        const guard = await this.ensureNotGovernancePaused(parentTaskID, context, 'resume');
+        if ('Result' in guard) return guard.Result;
         return this.writeDebugFields(parentTaskID, context, (current) => {
+            if (IsGovernanceDebugPause(current)) {
+                return { Fields: [], Next: current };
+            }
             const next: TaskGraphDebugState = { ...current };
             // Continue from a breakpoint must run the stopped task. Stamping it here so the next
             // poll does not re-hit the same still-eligible breakpoint without claiming.
@@ -1385,11 +2063,10 @@ export class TaskGraphService {
      * consumes the allowance CAS-style, so two instances stepping the same graph release work once.
      */
     public async StepGraph(parentTaskID: string, target: StepTarget, context: TaskGraphSubmitContext) {
-        const parent = await this.loadWorkflowParent(parentTaskID, context);
-        if (!parent) return this.controlResult(false, undefined, 'Not a workflow graph this control plane can act on.');
-        const current = ParseTaskGraphDebugState(parent.inputPayload);
-        if (!current.paused) {
-            return this.controlResult(false, current, 'Step only applies to a paused workflow — pause it first.');
+        const guard = await this.ensureNotGovernancePaused(parentTaskID, context, 'step');
+        if ('Result' in guard) return guard.Result;
+        if (!guard.Current.paused) {
+            return this.controlResult(false, guard.Current, 'Step only applies to a paused workflow — pause it first.');
         }
         return this.writeDebugFields(parentTaskID, context, (state) => ({
             Fields: [TaskClaimStore.DebugField('$.debug.step', { Kind: 'string', Value: target })],
@@ -1402,7 +2079,12 @@ export class TaskGraphService {
      * on a task in some other graph would gate nothing and silently lie to the person who set it.
      */
     public async SetBreakpoints(parentTaskID: string, taskIDs: string[], context: TaskGraphSubmitContext) {
-        const children = await this.loadChildren(parentTaskID, context);
+        let children: MJTaskEntity[];
+        try {
+            children = await this.loadChildren(parentTaskID, context);
+        } catch (e) {
+            return this.controlResult(false, undefined, e instanceof Error ? e.message : String(e));
+        }
         const childIDs = new Set(children.map((c) => c.ID.toLowerCase()));
         const foreign = taskIDs.filter((id) => !childIDs.has(id.toLowerCase()));
         if (foreign.length > 0) {
@@ -1493,6 +2175,7 @@ export class TaskGraphService {
             return { Success: false, ErrorMessage: 'Only a step that has not started can be skipped.' };
         }
         await this.cancelOpenRequests([taskID], context);
+        KickTaskGraphDispatchers(); // stored-procedure write: see writeDebugFields
         return { Success: true };
     }
 
@@ -1524,6 +2207,7 @@ export class TaskGraphService {
                 ErrorMessage: 'The step is running with a live claim, or already finished. Cancel it or wait for the claim to lapse.',
             };
         }
+        KickTaskGraphDispatchers(); // stored-procedure write: see writeDebugFields
         return { Success: true };
     }
 
@@ -1555,6 +2239,7 @@ export class TaskGraphService {
                     ErrorMessage: 'Only a workflow step that has not started can have its input edited.',
                 };
             }
+            KickTaskGraphDispatchers(); // stored-procedure write: see writeDebugFields
             return { Success: true };
         } catch (e) {
             return { Success: false, ErrorMessage: e instanceof Error ? e.message : String(e) };
@@ -1705,16 +2390,20 @@ export class TaskGraphService {
 
         const quoted = names.map((n) => `'${EscapeSQLString(n)}'`).join(',');
         const result = await RunView.FromMetadataProvider(context.Provider).RunView<{ ID: string; Name: string }>(
-            { EntityName: 'MJ: AI Prompts', ExtraFilter: `Name IN (${quoted})`, Fields: ['ID', 'Name'], ResultType: 'simple' },
+            { EntityName: 'MJ: AI Prompts', ExtraFilter: `Name IN (${quoted})`, Fields: ['ID', 'Name'], ResultType: 'simple', IgnoreMaxRows: true },
             context.ContextUser,
         );
-        if (!result.Success) {
-            const reason = result.ErrorMessage || 'RunView on "MJ: AI Prompts" failed';
+        const validated = ValidateDecisionReadResult(result, {
+            EntityName: 'MJ: AI Prompts',
+            OperationName: 'TaskGraphService.resolvePrompts',
+        });
+        if ('Error' in validated) {
+            const reason = validated.ErrorMessage || 'RunView on "MJ: AI Prompts" failed';
             LogError(`[TaskGraph] Failed to resolve "MJ: AI Prompts" by name: ${reason}`);
             return { Success: false, ErrorMessage: reason };
         }
 
-        const found = new Map((result.Results ?? []).map((r) => [r.Name, r.ID]));
+        const found = new Map(validated.Results.map((r) => [r.Name, r.ID]));
         const missing = names.filter((n) => !found.has(n));
         if (missing.length > 0) {
             return {
@@ -1753,13 +2442,18 @@ export class TaskGraphService {
                 ExtraFilter: `ID IN (${ids.map((id) => `'${EscapeSQLString(id)}'`).join(',')})`,
                 Fields: ['ID'],
                 ResultType: 'simple',
+                IgnoreMaxRows: true,
             },
             context.ContextUser,
         );
-        if (!result.Success) {
-            return { Success: false, ErrorMessage: `Task graph "${spec.workflowName}" was not started: its compensation actions could not be checked (${result.ErrorMessage}).` };
+        const validated = ValidateDecisionReadResult(result, {
+            EntityName: 'MJ: Actions',
+            OperationName: 'TaskGraphService.validateCompensationActionIDs',
+        });
+        if ('Error' in validated) {
+            return { Success: false, ErrorMessage: `Task graph "${spec.workflowName}" was not started: its compensation actions could not be checked (${validated.ErrorMessage}).` };
         }
-        const found = new UUIDSet((result.Results ?? []).map((row) => row.ID));
+        const found = new UUIDSet(validated.Results.map((row) => row.ID));
         const missing = ids.filter((id) => !found.Has(id));
         if (missing.length > 0) {
             return {
@@ -1770,6 +2464,52 @@ export class TaskGraphService {
             };
         }
         return { Success: true };
+    }
+
+    /**
+     * Refuses a graph that names an action the submitter may not run: by name, as a compensation
+     * action of a node, or as the compensation action in an action's metadata. An action bound to the
+     * submitting agent or to the durable entity-action binding passes. See `ActionRunAuthorizer`.
+     */
+    private async authorizeActions(
+        spec: TaskGraphSpec,
+        actionIDsByName: Map<string, string>,
+        context: TaskGraphSubmitContext,
+    ): Promise<{ Success: boolean; ErrorMessage?: string }> {
+        const nodeCompensationIDs = spec.tasks.map((node) => ConfigOf(node, 'Action')?.compensation?.compensationActionId?.trim() ?? '');
+        const namedIDs = uniqueIDs([...actionIDsByName.values(), ...nodeCompensationIDs]);
+        const metadataCompensationIDs = await this.metadataCompensationIDs(namedIDs, context);
+        if (!metadataCompensationIDs) {
+            return { Success: false, ErrorMessage: `Task graph "${spec.workflowName}" was not started: its actions could not be read.` };
+        }
+        const authorizer = new ActionRunAuthorizer(
+            { AgentRunID: context.AgentRunID, EntityActionID: context.EntityActionID },
+            context.ContextUser,
+            context.Provider,
+        );
+        const refusal = await authorizer.Refusal(uniqueIDs([...namedIDs, ...metadataCompensationIDs]));
+        if (!refusal) return { Success: true };
+        return {
+            Success: false,
+            ErrorMessage: `Task graph "${spec.workflowName}" was not started: you are not authorized to run action ${refusal.ActionID}. ${refusal.Reason}`,
+        };
+    }
+
+    /** The `CompensationActionID` of each action, or null when the actions cannot be read. */
+    private async metadataCompensationIDs(actionIDs: readonly string[], context: TaskGraphSubmitContext): Promise<string[] | null> {
+        const valid = actionIDs.filter((id) => IsValidUUID(id));
+        if (valid.length === 0) return [];
+        const result = await RunView.FromMetadataProvider(context.Provider).RunView<Pick<MJActionEntity, 'ID' | 'CompensationActionID'>>(
+            {
+                EntityName: 'MJ: Actions',
+                ExtraFilter: `ID IN (${valid.map((id) => `'${id}'`).join(', ')})`,
+                Fields: ['ID', 'CompensationActionID'],
+                ResultType: 'simple',
+            },
+            context.ContextUser,
+        );
+        if (!result.Success) return null;
+        return (result.Results ?? []).map((row) => row.CompensationActionID).filter((id): id is string => !!id);
     }
 
     private async resolveActions(
@@ -1816,10 +2556,11 @@ export class TaskGraphService {
      * first is what created the window, so the fix cannot be a better check.
      */
     private async ensureTaskType(context: TaskGraphSubmitContext): Promise<string> {
-        const found = await this.findTaskTypeID(context);
+        const persistenceUser = this.servicePersistenceUser(context);
+        const found = await this.findTaskTypeID(context, persistenceUser);
         if (found) return found;
 
-        const tt = await context.Provider.GetEntityObject<MJTaskTypeEntity>('MJ: Task Types', context.ContextUser);
+        const tt = await context.Provider.GetEntityObject<MJTaskTypeEntity>('MJ: Task Types', persistenceUser);
         tt.NewRecord();
         tt.Name = TASK_TYPE_NAME;
         tt.Description = 'Tasks created by agent-orchestrated workflows.';
@@ -1828,7 +2569,7 @@ export class TaskGraphService {
         // The insert lost. Almost certainly to the unique index and another process that got there
         // first — so re-read before treating it as a failure. Any other cause falls through to the
         // throw below with its own message intact.
-        const winner = await this.findTaskTypeID(context);
+        const winner = await this.findTaskTypeID(context, persistenceUser);
         if (winner) return winner;
 
         throw new Error(`Could not create task type: ${tt.LatestResult?.CompleteMessage ?? 'unknown error'}`);
@@ -1843,7 +2584,7 @@ export class TaskGraphService {
      * the resolution deterministic on a database that still has some, and the warning makes the
      * situation visible rather than merely survivable.
      */
-    private async findTaskTypeID(context: TaskGraphSubmitContext): Promise<string | null> {
+    private async findTaskTypeID(context: TaskGraphSubmitContext, user: UserInfo = context.ContextUser): Promise<string | null> {
         const existing = await RunView.FromMetadataProvider(context.Provider).RunView<{ ID: string }>(
             {
                 EntityName: 'MJ: Task Types',
@@ -1853,7 +2594,7 @@ export class TaskGraphService {
                 ResultType: 'simple',
                 MaxRows: 2,
             },
-            context.ContextUser,
+            user,
         );
         const rows = existing.Results ?? [];
         if (rows.length > 1) {
@@ -1868,7 +2609,14 @@ export class TaskGraphService {
 
     /** Why the submitted envelope cannot be stored and enforced, or null when it can (or there is none). */
     private envelopeRefusal(envelope: TaskSecurityEnvelope | undefined): string | null {
-        const parsed = ParseTaskSecurityEnvelope(SerializeTaskSecurityEnvelope(envelope));
+        if (envelope === undefined) return null;
+        let serialized: string | null;
+        try {
+            serialized = SerializeTaskSecurityEnvelope(envelope);
+        } catch (e) {
+            return `The task's security envelope cannot be enforced: it cannot be serialized (${e instanceof Error ? e.message : String(e)}).`;
+        }
+        const parsed = ParseTaskSecurityEnvelope(serialized);
         return parsed.Status === 'Invalid' ? parsed.Reason : null;
     }
 
@@ -1877,7 +2625,7 @@ export class TaskGraphService {
      * transaction, so a graph never becomes visible to a dispatcher without them.
      */
     private async seedBreakpoints(parentID: string, taskIDs: string[], context: TaskGraphSubmitContext): Promise<void> {
-        const parent = await context.Provider.GetEntityObject<MJTaskEntity>('MJ: Tasks', context.ContextUser);
+        const parent = await context.Provider.GetEntityObject<MJTaskEntity>('MJ: Tasks', this.servicePersistenceUser(context));
         if (!(await parent.Load(parentID))) {
             throw new Error(`Could not load parent task ${parentID} to seed breakpoints`);
         }
@@ -1892,8 +2640,16 @@ export class TaskGraphService {
 
     /** Writes the parent task that represents the graph as a whole. */
     private async persistParent(spec: TaskGraphSpec, taskTypeID: string, context: TaskGraphSubmitContext): Promise<string> {
-        const parent = await context.Provider.GetEntityObject<MJTaskEntity>('MJ: Tasks', context.ContextUser);
+        const parent = await context.Provider.GetEntityObject<MJTaskEntity>('MJ: Tasks', this.servicePersistenceUser(context));
+        const child = context.ChildGraph;
+        const rootID = child?.RootID ?? context.RootTaskID;
+        if (rootID !== undefined && !IsValidUUID(rootID)) throw new Error('Invalid workflow root ID.');
         parent.NewRecord();
+        if (rootID) parent.ID = rootID;
+        if (spec.templateRef?.releaseId && context.AgentID && UUIDsEqual(spec.templateRef.flowAgentId, context.AgentID)) {
+            parent.AgentID = context.AgentID;
+        }
+        if (child) parent.CorrelationKey = `child:${child.StepID.toLowerCase()}:${child.Iteration}`;
         parent.Name = spec.workflowName;
         parent.Description = spec.reasoning || 'Orchestrated workflow';
         parent.TypeID = taskTypeID;
@@ -1927,18 +2683,46 @@ export class TaskGraphService {
         // credentials, and carrying it verbatim threw `Converting circular structure to JSON`
         // on any context with a socket in it — killing the run at submit time — while a context
         // that happened to serialize would have written its credentials to this row.
+        const requestedBudget = context.WorkflowBudget ?? spec.workflowBudget;
+        const effectiveWorkflowBudget: WorkflowBudgetCapsConfig | undefined =
+            requestedBudget && (requestedBudget.MaxCostUsd !== undefined || requestedBudget.MaxWallClockMs !== undefined)
+                ? {
+                    ...(requestedBudget.MaxCostUsd !== undefined ? { MaxCostUsd: requestedBudget.MaxCostUsd } : {}),
+                    ...(requestedBudget.MaxWallClockMs !== undefined ? { MaxWallClockMs: requestedBudget.MaxWallClockMs } : {}),
+                    StartedAtMs:
+                        typeof requestedBudget.StartedAtMs === 'number' && Number.isFinite(requestedBudget.StartedAtMs)
+                            ? requestedBudget.StartedAtMs
+                            : Date.now(),
+                }
+                : undefined;
+
         parent.InputPayload = JSON.stringify(BuildTaskGraphParentInputPayload({
             continuation: spec.continuation ?? 'message',
             reinvokeDepth: context.ReinvokeDepth ?? 0,
             failureSemantics: spec.failureSemantics ?? 'block',
             failurePolicy: spec.failurePolicy ?? 'Halt',
             submittedByAgentRunID: context.AgentRunID ?? null,
+            submittedByEntityActionID: context.EntityActionID ?? null,
             submittedByUserID: context.ContextUser?.ID ?? null,
+            submittedByAgentID: context.AgentID ?? null,
+            routineID: context.RoutineID ?? spec.routineId ?? null,
+            workflowMetadata: context.WorkflowMetadata ?? undefined,
+            userPolicyLimitsOverride: context.UserPolicyLimitsOverride,
             parentAgentHierarchy: context.ParentAgentHierarchy,
             invocation: sanitized.Envelope
                 ? { data: sanitized.Envelope.Data, context: sanitized.Envelope.Context }
                 : null,
             startPaused: context.Debug?.paused === true,
+            limitsOverride: context.LimitsOverride ?? spec.limitsOverride,
+            workflowBudget: effectiveWorkflowBudget,
+            templateRef: spec.templateRef,
+            governanceEnabled: context.EnableGovernance,
+            isolation:
+                context.Isolation ??
+                spec.isolation ??
+                LimitsConfigResolver.Resolve({
+                    AgentOrWorkflowMetadata: context.LimitsOverride ?? spec.limitsOverride,
+                }).Limits.Isolation.DefaultIsolation,
         }));
         parent.SecurityEnvelope = SerializeTaskSecurityEnvelope(context.SecurityEnvelope);
         if (!(await this.saveAsService(parent, 'MJ: Tasks', context))) {
@@ -1973,9 +2757,10 @@ export class TaskGraphService {
                 (t.dependsOn ?? []).map((d) => ({ From: NormalizeDependency(d).tempId, To: t.tempId })),
             ),
         );
+        const persistenceUser = this.servicePersistenceUser(context);
         await Promise.all(
             spec.tasks.map(async (node) => {
-                const task = await context.Provider.GetEntityObject<MJTaskEntity>('MJ: Tasks', context.ContextUser);
+                const task = await context.Provider.GetEntityObject<MJTaskEntity>('MJ: Tasks', persistenceUser);
                 task.NewRecord();
                 if (task.ID) {
                     map.set(node.tempId, task.ID);
@@ -1991,7 +2776,7 @@ export class TaskGraphService {
 
                 // The discriminator the dispatcher routes on. Written first because everything below —
                 // and everything the dispatcher later does with this row — reads it.
-                task.StepType = node.kind;
+                task.StepType = node.kind === 'Enqueue' ? 'External' : node.kind;
 
                 // Switching on `kind` rather than on which config field happens to be populated. The
                 // old shape — "agentName? then agent; actionName? then action; ELSE human" — turned
@@ -2008,10 +2793,7 @@ export class TaskGraphService {
                         task.ActionID = actionIDsByName.get(ConfigOf(node, 'Action')!.actionName)!;
                         break;
                     case 'Human':
-                        // Assigned to the submitting user only — cross-user assignment stays rejected
-                        // until the authorization model in #3524 lands, and `findCrossUserAssignments`
-                        // has already refused any graph that asked for someone else.
-                        task.UserID = context.ContextUser.ID;
+                        task.UserID = ConfigOf(node, 'Human')?.assignToUserID || context.ContextUser.ID;
                         break;
                     case 'Prompt':
                         task.PromptID = promptIDsByName.get(ConfigOf(node, 'Prompt')!.promptName)!;
@@ -2021,6 +2803,19 @@ export class TaskGraphService {
                         // machine task for claiming and reclamation; `StepType` is what routes it to the
                         // decision runner rather than the prompt runner.
                         task.PromptID = promptIDsByName.get(DecisionPromptNameOf(node)!)!;
+                        break;
+                    case 'External':
+                        // Nothing runs it, so no executor column. A literal correlation key is stamped
+                        // now so an early signal can find the step and be held on it.
+                        task.CorrelationKey = SubmitTimeCorrelationKey(node);
+                        break;
+                    case 'Enqueue':
+                        // Persisted on External Waiting Step semantics with deterministic correlation key.
+                        task.StepType = 'External';
+                        task.CorrelationKey = this.enqueueCorrelationKeyForPersist(parentTaskID, task.ID, ConfigOf(node, 'Enqueue')?.correlationKey);
+                        break;
+                    case 'Wait':
+                        // Nothing runs it either: the dispatcher stamps its DueAt when it is reached.
                         break;
                     case 'ForEach':
                     case 'While': {
@@ -2034,10 +2829,12 @@ export class TaskGraphService {
                         else if (op?.steps?.length) task.ActionID = actionIDsByName.get(op.steps[0].name)!;
                         else if (op?.subAgent) task.AgentID = agentIDsByName.get(op.subAgent.name)!;
                         else if (op?.prompt) task.PromptID = promptIDsByName.get(op.prompt.name)!;
-                        else {
+                        else if ('enqueue' in op! && op.enqueue) {
+                            task.CorrelationKey = this.enqueueCorrelationKeyForPersist(parentTaskID, task.ID, op.enqueue.correlationKey);
+                        } else {
                             throw new Error(
                                 `Task "${node.name}" is a loop with nothing to repeat. Choose an action, ` +
-                                `steps, a prompt, or a sub-agent for it to run on each pass.`,
+                                `steps, a prompt, enqueue, or a sub-agent for it to run on each pass.`,
                             );
                         }
                         break;
@@ -2134,6 +2931,7 @@ export class TaskGraphService {
         taskIDMap: Map<string, string>,
         context: TaskGraphSubmitContext,
     ): Promise<void> {
+        const persistenceUser = this.servicePersistenceUser(context);
         const edgeWrites: Promise<void>[] = [];
         for (const node of spec.tasks) {
             const taskID = taskIDMap.get(node.tempId);
@@ -2145,7 +2943,7 @@ export class TaskGraphService {
 
                 edgeWrites.push(
                     (async () => {
-                        const dep = await context.Provider.GetEntityObject<MJTaskDependencyEntity>('MJ: Task Dependencies', context.ContextUser);
+                        const dep = await context.Provider.GetEntityObject<MJTaskDependencyEntity>('MJ: Task Dependencies', persistenceUser);
                         dep.NewRecord();
                         dep.TaskID = taskID;
                         dep.DependsOnTaskID = dependsOnTaskID;
@@ -2175,7 +2973,10 @@ export class TaskGraphService {
         await Promise.all(edgeWrites);
     }
 
-    private async loadChildren(parentTaskID: string, context: TaskGraphSubmitContext): Promise<MJTaskEntity[]> {
+    private async loadChildren(parentTaskID: string, context: TaskGraphSubmitContext, user: UserInfo = context.ContextUser): Promise<MJTaskEntity[]> {
+        if (!IsValidUUID(parentTaskID)) {
+            throw new Error('The workflow run ID is not a valid UUID.');
+        }
         // `BypassCache` for the reason the dispatcher documents at every one of its reads (C4): task
         // status is written by the claim protocol's direct SQL, which fires no cache invalidation.
         // A cached read here returns PRE-EXECUTION state, and both callers act on status — Cancel's
@@ -2184,17 +2985,140 @@ export class TaskGraphService {
         // exists to prevent, performed by the guard itself.
         // Type-scoped for the same reason the sub-graph walk is (R3-10): these rows are about to be
         // written, and `MJ: Tasks` holds conversation tasks and users' own to-dos too.
-        const typeID = await this.findTaskTypeID(context);
+        const typeID = await this.findTaskTypeID(context, user);
         const ofType = typeID ? `TypeID='${typeID}' AND ` : '';
         const result = await RunView.FromMetadataProvider(context.Provider).RunView<MJTaskEntity>(
             {
                 EntityName: 'MJ: Tasks',
-                ExtraFilter: `${ofType}ParentID='${parentTaskID}'`,
+                ExtraFilter: `${ofType}ParentID='${EscapeSQLString(parentTaskID)}'`,
                 ResultType: 'entity_object',
                 BypassCache: true,
             },
-            context.ContextUser,
+            user,
         );
-        return (result.Success ? result.Results : []) ?? [];
+        // A FAILED read is never "no children". Every caller acts on emptiness — Cancel would take its
+        // childless-graph branch and report `Cancelled: true` while the graph's tasks kept running
+        // (and a goal-exit caller would then clear its durable cancel intent); materialization would
+        // persist the graph a second time. Throwing lets each caller fail (and its caller retry).
+        if (!result.Success) {
+            throw new Error(`Loading the tasks of workflow run ${parentTaskID} failed: ${result.ErrorMessage ?? 'unknown error'}`);
+        }
+        return result.Results ?? [];
+    }
+
+    private enqueueCorrelationKeyForPersist(parentTaskID: string, taskID: string | undefined, configured: string | undefined): string | null {
+        const key = configured?.trim();
+        if (key && key.startsWith('payload.')) {
+            return null;
+        }
+        return BuildEnqueueCorrelationKey(parentTaskID, taskID || parentTaskID, key);
+    }
+
+    private async persistQueuedParent(
+        spec: TaskGraphSpec,
+        taskTypeID: string,
+        topic: string,
+        isolation: TaskGraphIsolationLevel,
+        submittedAt: string,
+        context: TaskGraphSubmitContext,
+    ): Promise<string> {
+        const parent = await context.Provider.GetEntityObject<MJTaskEntity>('MJ: Tasks', this.servicePersistenceUser(context));
+        const child = context.ChildGraph;
+        const rootID = child?.RootID ?? context.RootTaskID;
+        if (rootID !== undefined && !IsValidUUID(rootID)) throw new Error('Invalid workflow root ID.');
+        parent.NewRecord();
+        if (rootID) parent.ID = rootID;
+        if (spec.templateRef?.releaseId && context.AgentID && UUIDsEqual(spec.templateRef.flowAgentId, context.AgentID)) {
+            parent.AgentID = context.AgentID;
+        }
+        if (child) parent.CorrelationKey = `child:${child.StepID.toLowerCase()}:${child.Iteration}`;
+        parent.Name = spec.workflowName;
+        parent.Description = spec.reasoning || 'Queued orchestrated workflow';
+        parent.TypeID = taskTypeID;
+        parent.EnvironmentID = context.EnvironmentID;
+        parent.ConversationDetailID = context.ConversationDetailID ?? null;
+        parent.Status = 'Pending';
+        parent.PercentComplete = 0;
+        parent.AgentRunID = context.AgentRunID ?? null;
+
+        const sanitized = SanitizeInvocationEnvelope(context.Invocation);
+        const queuedSnapshot: TaskGraphQueuedSubmissionSnapshot = {
+            Spec: spec,
+            EnvironmentID: context.EnvironmentID,
+            ConversationDetailID: context.ConversationDetailID ?? null,
+            AgentRunID: context.AgentRunID ?? null,
+            AgentID: context.AgentID ?? null,
+            RoutineID: context.RoutineID ?? spec.routineId ?? null,
+            ReinvokeDepth: context.ReinvokeDepth ?? 0,
+            SubmittedByUserID: context.ContextUser?.ID ?? '',
+            Topic: topic,
+            Isolation: isolation,
+            SubmittedAt: submittedAt,
+        };
+        parent.Configuration = JSON.stringify({ queuedSubmission: queuedSnapshot });
+
+        const requestedBudget = context.WorkflowBudget ?? spec.workflowBudget;
+        const effectiveWorkflowBudget: WorkflowBudgetCapsConfig | undefined =
+            requestedBudget && (requestedBudget.MaxCostUsd !== undefined || requestedBudget.MaxWallClockMs !== undefined)
+                ? {
+                    ...(requestedBudget.MaxCostUsd !== undefined ? { MaxCostUsd: requestedBudget.MaxCostUsd } : {}),
+                    ...(requestedBudget.MaxWallClockMs !== undefined ? { MaxWallClockMs: requestedBudget.MaxWallClockMs } : {}),
+                    StartedAtMs:
+                        typeof requestedBudget.StartedAtMs === 'number' && Number.isFinite(requestedBudget.StartedAtMs)
+                            ? requestedBudget.StartedAtMs
+                            : Date.now(),
+                }
+                : undefined;
+
+        parent.InputPayload = JSON.stringify(BuildTaskGraphParentInputPayload({
+            continuation: spec.continuation ?? 'message',
+            reinvokeDepth: context.ReinvokeDepth ?? 0,
+            failureSemantics: spec.failureSemantics ?? 'block',
+            failurePolicy: spec.failurePolicy ?? 'Halt',
+            submittedByAgentRunID: context.AgentRunID ?? null,
+            submittedByEntityActionID: context.EntityActionID ?? null,
+            submittedByUserID: context.ContextUser?.ID ?? null,
+            submittedByAgentID: context.AgentID ?? null,
+            routineID: context.RoutineID ?? spec.routineId ?? null,
+            workflowMetadata: context.WorkflowMetadata ?? undefined,
+            userPolicyLimitsOverride: context.UserPolicyLimitsOverride,
+            parentAgentHierarchy: context.ParentAgentHierarchy,
+            invocation: sanitized.Envelope
+                ? { data: sanitized.Envelope.Data, context: sanitized.Envelope.Context }
+                : null,
+            startPaused: context.Debug?.paused === true,
+            limitsOverride: context.LimitsOverride ?? spec.limitsOverride,
+            workflowBudget: effectiveWorkflowBudget,
+            templateRef: spec.templateRef,
+            governanceEnabled: context.EnableGovernance,
+            isolation,
+            dispatchMode: 'Queue',
+            queuedTopic: topic,
+            callerNotification: {
+                NotificationID: `${parent.ID}:initial`,
+                ParentTaskID: parent.ID,
+                WorkflowName: spec.workflowName,
+                Status: 'Pending',
+                CreatedAt: submittedAt,
+            },
+        }));
+        parent.SecurityEnvelope = SerializeTaskSecurityEnvelope(context.SecurityEnvelope);
+        if (!(await this.saveAsService(parent, 'MJ: Tasks', context))) {
+            throw new Error(`Could not create queued parent task: ${parent.LatestResult?.CompleteMessage ?? 'unknown error'}`);
+        }
+        return parent.ID;
+    }
+}
+
+function readQueuedSubmissionSnapshot(rawConfig: string | null | undefined): TaskGraphQueuedSubmissionSnapshot | null {
+    if (!rawConfig) return null;
+    try {
+        const parsed: unknown = JSON.parse(rawConfig);
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
+        const snapshot = (parsed as { queuedSubmission?: unknown }).queuedSubmission;
+        if (!snapshot || typeof snapshot !== 'object' || Array.isArray(snapshot)) return null;
+        return snapshot as TaskGraphQueuedSubmissionSnapshot;
+    } catch {
+        return null;
     }
 }

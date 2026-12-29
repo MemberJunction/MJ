@@ -12,6 +12,7 @@
         "Path": "TypeID.ExtensionEntity",
         "UseForLoadedRecords": true,
         "AutoEnsureOnSave": true,
+        "RequireResolvedSubtype": true,
         "Driver": {
           "Path": "TypeID.DriverClass",
           "BaseClass": "ConversationTypeDriver"
@@ -37,6 +38,7 @@
         "Path": "CommentTypeID.ExtensionEntity",
         "UseForLoadedRecords": true,
         "AutoEnsureOnSave": true,
+        "RequireResolvedSubtype": true,
         "Driver": {
           "Path": "CommentTypeID.DriverClass",
           "BaseClass": "CommentTypeDriver"
@@ -60,6 +62,17 @@
     },
     "fields": {
       "ParentID": "@lookup:MJ: Entities.Name=MJ: Comments"
+    }
+  },
+  {
+    "_comments": [
+      "MJ: Agent Channels IS-A MJ: Conversations (shared-PK extension for AGENT_CHANNEL conversations)."
+    ],
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entities.Name=MJ: Agent Channels"
+    },
+    "fields": {
+      "ParentID": "@lookup:MJ: Entities.Name=MJ: Conversations"
     }
   }
 ]

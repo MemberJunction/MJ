@@ -7,9 +7,14 @@
  * @module @memberjunction/ai-mcp-server/auth/ConsentPage
  */
 
+import type { UserInfo } from '@memberjunction/core';
+import { TemplateEngineServer } from '@memberjunction/templates';
 import type { ConsentRequest } from './types.js';
 import { GroupScopesHierarchically, type HierarchicalScopeGroups, type ScopePrefixGroup } from './ScopeService.js';
 import { GetOAuthStyles } from './styles.js';
+
+/** Seeded `MJ: Templates` name for the MCP OAuth consent HTML page. */
+export const MCP_OAUTH_CONSENT_TEMPLATE_NAME = 'MCP OAuth - Consent Page';
 
 /**
  * Inline SVG logo for MemberJunction.
@@ -24,10 +29,12 @@ const MJ_LOGO_SVG = `<svg class="logo-svg" viewBox="0 0 230 128" xmlns="http://w
  * Renders the consent page HTML.
  *
  * @param consentRequest - The consent request containing user and scope info
+ * @param clientName - Human-readable client name to show instead of the raw client ID
  * @returns HTML string for the consent page
  */
-export function RenderConsentPage(consentRequest: ConsentRequest): string {
+export function RenderConsentPage(consentRequest: ConsentRequest, clientName?: string): string {
   const { user, availableScopes, clientId, requestId } = consentRequest;
+  const displayClientName = clientName || clientId;
   const hierarchicalGroups = GroupScopesHierarchically(availableScopes);
 
   const scopeCheckboxes = renderScopeCheckboxes(hierarchicalGroups, consentRequest.requestedScope);
@@ -53,7 +60,7 @@ export function RenderConsentPage(consentRequest: ConsentRequest): string {
       </div>
 
       <div class="client-info">
-        <p>The application <strong>${escapeHtml(clientId)}</strong> is requesting access to your MemberJunction account.</p>
+        <p>The application <strong>${escapeHtml(displayClientName)}</strong> is requesting access to your MemberJunction account.</p>
       </div>
 
       <form method="POST" action="/oauth/consent" class="consent-form">
@@ -88,8 +95,57 @@ export function RenderConsentPage(consentRequest: ConsentRequest): string {
 }
 
 /** @deprecated Use {@link RenderConsentPage}. */
-export function renderConsentPage(consentRequest: ConsentRequest): string {
-  return RenderConsentPage(consentRequest);
+export function renderConsentPage(consentRequest: ConsentRequest, clientName?: string): string {
+  return RenderConsentPage(consentRequest, clientName);
+}
+
+/**
+ * Renders the OAuth consent page using the seeded `MCP OAuth - Consent Page` metadata template
+ * when loaded in `TemplateEngineServer`, falling back to {@link RenderConsentPage}.
+ *
+ * Untrusted fields (`userEmail`, `displayClientName`, `requestId`) are passed raw with
+ * `autoescape: true` so Nunjucks escapes them once. Trusted static `styles`, `logoSvg`, and
+ * pre-escaped `scopeCheckboxes` are marked `| safe` in the template.
+ */
+export async function RenderConsentPageAsync(
+  consentRequest: ConsentRequest,
+  clientName?: string,
+  contextUser?: UserInfo,
+): Promise<string> {
+  try {
+    const engine = TemplateEngineServer.Instance;
+    const template = engine.FindTemplate(MCP_OAUTH_CONSENT_TEMPLATE_NAME);
+    if (template && template.IsActive !== false) {
+      const content = template.GetHighestPriorityContent();
+      if (content && content.IsActive !== false && content.TemplateText && content.TemplateText.trim().length > 0) {
+        const { user, availableScopes, clientId, requestId } = consentRequest;
+        const displayClientName = clientName || clientId;
+        const hierarchicalGroups = GroupScopesHierarchically(availableScopes);
+        const scopeCheckboxes = renderScopeCheckboxes(hierarchicalGroups, consentRequest.requestedScope);
+        const result = await engine.RenderTemplate(
+          template,
+          content,
+          {
+            styles: GetOAuthStyles(),
+            logoSvg: MJ_LOGO_SVG,
+            userEmail: user.email,
+            displayClientName,
+            requestId,
+            scopeCheckboxes,
+          },
+          true,
+          true,
+          { autoescape: true, ContextUser: contextUser },
+        );
+        if (result.Success && result.Output !== null && result.Output !== undefined) {
+          return result.Output;
+        }
+      }
+    }
+  } catch {
+    // Fail open to identical built-in consent markup.
+  }
+  return RenderConsentPage(consentRequest, clientName);
 }
 
 /**

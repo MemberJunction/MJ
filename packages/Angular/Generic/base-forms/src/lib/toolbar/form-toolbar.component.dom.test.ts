@@ -75,6 +75,8 @@ describe('MjFormToolbarComponent (DOM)', () => {
       expect(btn(f, 'button[title="Delete this Record"]')).not.toBeNull();
       expect(btn(f, 'button[title="Refresh record from database"]')).not.toBeNull();
       expect(btn(f, 'button[title="Make Favorite"]')).not.toBeNull();
+      expect(btn(f, '[data-form-toolbar-action="favorite"]')).not.toBeNull();
+      expect(btn(f, '[data-form-toolbar-action="history"]')).not.toBeNull();
       expect(btn(f, '.mj-forms-btn--history')).not.toBeNull();
       expect(btn(f, '.mj-forms-menu-item[title="Add to a list"]')).not.toBeNull();
     });
@@ -180,6 +182,39 @@ describe('MjFormToolbarComponent (DOM)', () => {
       expect(confirm?.textContent?.trim()).toBe('Delete');
       confirm!.click();
       expect(out.length).toBe(1);
+    });
+  });
+
+  describe('edit-banner record name (#5689)', () => {
+    const DEALS = { ...ENTITY_INFO, Name: 'Sales: Deals', DisplayNameOrName: 'Deals' } as unknown as EntityInfo;
+    const bannerName = (f: Fx) => (query(f, '.mj-forms-edit-banner-record-name')?.textContent ?? '').trim();
+
+    it('shows "New <singular>" for a new record with no name yet', () => {
+      const record = { ...RECORD, EntityInfo: DEALS, IsSaved: false, PrimaryKey: { ToConcatenatedString: () => 'ID|00000000-0000-0000-0000-000000000001', KeyValuePairs: [] } };
+      const f = render({ EditMode: true, Record: record, EntityInfo: DEALS });
+      expect(bannerName(f)).toBe(': New Deal');
+    });
+
+    it('shows the bare key value, without the field-name prefix, for a saved record with no name', () => {
+      const record = {
+        ...RECORD,
+        EntityInfo: DEALS,
+        PrimaryKey: { ToConcatenatedString: () => 'ID|00000000-0000-0000-0000-0000000000AB', KeyValuePairs: [{ FieldName: 'ID', Value: '00000000-0000-0000-0000-0000000000AB' }] },
+      };
+      const f = render({ EditMode: true, Record: record, EntityInfo: DEALS });
+      expect(bannerName(f)).toBe(': 00000000-0000-0000-0000-0000000000AB');
+    });
+  });
+
+  describe('IS-A breadcrumb (#5693)', () => {
+    it('shows the display names of the parent and current entities, not their raw names', () => {
+      const parent = { ID: 'P1', Name: 'Sample_Common: Organizations', DisplayNameOrName: 'Organizations' };
+      const child = { ...ENTITY_INFO, Name: 'Sample_Sales: Sales Accounts', DisplayNameOrName: 'Sales Accounts', ParentChain: [parent] } as unknown as EntityInfo;
+      const f = render({ Record: { ...RECORD, EntityInfo: child }, EntityInfo: child });
+      const parentBadge = query(f, '.mj-entity-badge--parent') as HTMLElement;
+      expect(parentBadge.textContent?.trim()).toBe('Organizations');
+      expect(parentBadge.getAttribute('title')).toBe('Navigate to parent: Organizations');
+      expect(query(f, '.mj-entity-badge--current')?.textContent?.trim()).toBe('Sales Accounts');
     });
   });
 
@@ -629,6 +664,52 @@ describe('MjFormToolbarComponent (DOM)', () => {
       });
       expect(btn(f, 'button[title="Sections and layout"]')).toBeNull();
     });
+
+    it('renders Hide empty sections in View -> Sections with active check, count badge, and emits HideEmptySectionsChange', () => {
+      const f = render({
+        ChromeLayout: 'left-nav',
+        HideEmptySections: true,
+        HideableEmptyCount: 78,
+      });
+      const emitted: boolean[] = [];
+      f.componentInstance.HideEmptySectionsChange.subscribe((val) => emitted.push(val));
+
+      openView(f);
+      const toggleBtn = btn(f, 'button[data-view-action="hide-empty-sections"]');
+      expect(toggleBtn).not.toBeNull();
+      expect(toggleBtn!.getAttribute('aria-pressed')).toBe('true');
+      expect(toggleBtn!.classList.contains('is-active')).toBe(true);
+      expect(toggleBtn!.querySelector('i.fa-check')).not.toBeNull();
+      expect(toggleBtn!.querySelector('.mj-forms-menu-badge')?.textContent?.trim()).toBe('78');
+
+      toggleBtn!.click();
+      expect(emitted).toEqual([false]);
+    });
+
+    it('omits Hide empty sections in View -> Sections when HideableEmptyCount is 0', () => {
+      const f = render({
+        ChromeLayout: 'left-nav',
+        HideEmptySections: true,
+        HideableEmptyCount: 0,
+      });
+      openView(f);
+      expect(btn(f, 'button[data-view-action="hide-empty-sections"]')).toBeNull();
+    });
+
+    it('renders Reset view to defaults inside View -> Layout below a divider and emits ResetViewRequested', () => {
+      const f = render({ ChromeLayout: 'left-nav' });
+      const resets: number[] = [];
+      f.componentInstance.ResetViewRequested.subscribe(() => resets.push(1));
+
+      openView(f);
+      const resetBtn = btn(f, 'button[data-view-action="reset-view"]');
+      expect(resetBtn).not.toBeNull();
+      expect(resetBtn!.textContent).toContain('Reset view to defaults');
+      expect(resetBtn!.previousElementSibling?.classList.contains('mj-forms-menu-sep')).toBe(true);
+
+      resetBtn!.click();
+      expect(resets.length).toBe(1);
+    });
   });
 
   describe('record cloning', () => {
@@ -950,13 +1031,13 @@ describe('MjFormToolbarComponent (DOM)', () => {
       expect(query(f, '[data-toolbar-collapse="menu"]')).not.toBeNull();
     });
 
-    it('shows the Form mode switch row in the View sheet at phone width when FormModeSwitch is set, flips label with Mode, and calls Switch with the other mode', () => {
+    it('shows the Form mode switch row in the More sheet at phone width when FormModeSwitch is set, flips label with Mode, and calls Switch with the other mode', () => {
       vi.spyOn(UserInfoEngine.Instance, 'GetSetting').mockReturnValue(undefined);
       const sw = vi.fn().mockReturnValue(true);
       const f = renderRaw({ EditMode: false, FormModeSwitch: { Mode: 'default', Switch: sw } });
       f.componentInstance.ExpandToolbarForSession();
       f.detectChanges();
-      openView(f);
+      openMore(f);
 
       const findModeBtn = () =>
         queryAll(f, '.mj-forms-menu-item').find((b) =>
@@ -971,13 +1052,13 @@ describe('MjFormToolbarComponent (DOM)', () => {
       btnDefault!.click();
       f.detectChanges();
       expect(sw).toHaveBeenCalledWith('standard');
-      expect(f.componentInstance.ViewMenuOpen).toBe(false);
+      expect(f.componentInstance.MoreMenuOpen).toBe(false);
 
-      // Standard mode flips label & icon; if Switch returns false (unsaved guard refuses), sheet stays open
+      // Standard mode flips label & icon; if Switch returns false (unsaved guard refuses), menu stays open
       const swRefuse = vi.fn().mockReturnValue(false);
       f.componentRef.setInput('FormModeSwitch', { Mode: 'standard', Switch: swRefuse });
       f.detectChanges();
-      openView(f);
+      openMore(f);
 
       const btnStandard = findModeBtn();
       expect(btnStandard?.textContent).toContain('Back to custom view');
@@ -985,18 +1066,31 @@ describe('MjFormToolbarComponent (DOM)', () => {
       btnStandard!.click();
       f.detectChanges();
       expect(swRefuse).toHaveBeenCalledWith('default');
-      expect(f.componentInstance.ViewMenuOpen).toBe(true);
+      expect(f.componentInstance.MoreMenuOpen).toBe(true);
     });
 
-    it('hides the Form mode switch row in the View menu at desktop width', () => {
+    it('shows the Form mode switch row in the More menu at desktop width (and not in View) and keeps ShowMoreMenu true', () => {
       useViewport(false);
       const sw = vi.fn().mockReturnValue(true);
       const desktop = render({ FormModeSwitch: { Mode: 'default', Switch: sw } });
+      expect(desktop.componentInstance.ShowMoreMenu).toBe(true);
+
+      // Not in View menu
       openView(desktop);
-      const desktopModeBtn = queryAll(desktop, '.mj-forms-menu-item').find((b) =>
+      const viewModeBtn = queryAll(desktop, '.mj-forms-menu-item').find((b) =>
         b.textContent?.includes('Open standard form') || b.textContent?.includes('Back to custom view')
       );
-      expect(desktopModeBtn).toBeUndefined();
+      expect(viewModeBtn).toBeUndefined();
+
+      // Present in More menu across desktop viewports
+      openMore(desktop);
+      const moreModeBtn = query(desktop, '[data-form-mode-switch="true"]') as HTMLButtonElement | null;
+      expect(moreModeBtn).not.toBeNull();
+      expect(moreModeBtn?.textContent).toContain('Open standard form');
+      moreModeBtn!.click();
+      desktop.detectChanges();
+      expect(sw).toHaveBeenCalledWith('standard');
+      expect(desktop.componentInstance.MoreMenuOpen).toBe(false);
     });
 
     it('defaults to collapsed pill in Read Mode when mj.form.toolbar.visibility is unset', () => {

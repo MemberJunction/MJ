@@ -1,5 +1,7 @@
 # External Agent Harness Guide
 
+> **Agent Computer Egress Governance & Swarm-Collusion Guard:** For 5-tier hierarchical egress policy resolution (`Org Ceiling → Org Default → Agent → User → User×Agent`), asymmetric upload quotas, cross-actor dead-drop detection, out-of-band small-model auditing, and the Unified Admin app panel (`Admin → System & Dev → Agent Egress & Safety`), see [`AGENT_COMPUTER_EGRESS_GOVERNANCE.md`](AGENT_COMPUTER_EGRESS_GOVERNANCE.md) and [`AGENT_COMPUTER_EGRESS_GOVERNANCE_GUIDE.md`](AGENT_COMPUTER_EGRESS_GOVERNANCE_GUIDE.md).
+
 **Read this before implementing, configuring, or reviewing anything that runs an MJ agent on an
 external harness.**
 
@@ -10,7 +12,7 @@ which do not**.
 
 - **Package**: [`@memberjunction/ai-agent-harness`](../packages/AI/AgentHarness/README.md)
 - **Design plan**: [`plans/external-agent-harness.md`](../plans/external-agent-harness.md)
-- **Related**: [Agent Framework Comparison](AGENT_FRAMEWORK_COMPARISON.md) · [Unified Permissions](UNIFIED_PERMISSIONS_GUIDE.md)
+- **Related**: [Agent Administrator Guide](AGENT_ADMINISTRATOR_GUIDE.md) · [Agent Builder & Extension Guide](AGENT_BUILDER_EXTENSION_GUIDE.md) · [Agent End-User Guide](AGENT_END_USER_GUIDE.md) · [BaseAgent Rebase Map](BASE_AGENT_REBASE_MAP.md) · [Agent Framework Comparison](AGENT_FRAMEWORK_COMPARISON.md) · [Unified Permissions](UNIFIED_PERMISSIONS_GUIDE.md)
 
 ---
 
@@ -81,11 +83,9 @@ Set the agent's `TypeID` to `Harness` and its `TypeConfiguration`:
 
 See §5. In dev, the vendor-key fallback often means you need to do nothing.
 
-### Step 4 — set cost limits
+### Step 4 — set cost & liveness limits
 
-`MaxCostPerRun`, `MaxIterationsPerRun`, `MaxTimePerRun`. These matter more here than anywhere else in
-MJ — a harness is designed for long autonomous runs against a vendor key you injected into a sandbox.
-See `Demo Harness Agent` for sane starting values.
+`MaxCostPerRun`, `MaxIterationsPerRun`, and `MaxTimePerRun` (alongside `mj.config.cjs` `limits.Liveness.InactivityTimeoutMs`, `OuterMaxWallClockMs`, and `limits.StuckDetector`). These matter more here than anywhere else in MJ — a harness is designed for long autonomous runs against a vendor key you injected into a sandbox. With the sliding liveness watchdog (`AgentLivenessWatchdog`), actively progressing multi-hour runs stay alive automatically up to `OuterMaxWallClockMs` (or any tighter `MaxTimePerRun` ceiling) while stalled runs abort cleanly after `InactivityTimeoutMs` (default 15m). See [Agent Administrator Guide §4](AGENT_ADMINISTRATOR_GUIDE.md#4-long-running-execution-sliding-liveness-watchdog-undici-tuning--stuckdetector) and `Demo Harness Agent` for sane starting values.
 
 ---
 
@@ -254,3 +254,18 @@ Two findings removed the remaining arguments: the typing advantage was largely i
 union is too broad to narrow against, so the adapter read fields structurally anyway), and the SDK is
 not dependency-free — it ships a ~259 MB platform-specific `claude` binary, wrapping the same program
 the CLI adapter invokes.
+
+---
+
+## Related Guides & Package References
+
+- [Always-On Agent Harness & Core Primitives Plan](ALWAYS_ON_AGENT_HARNESS_AND_CORE_PRIMITIVES_PLAN.md) — Implementation plan for always-on harness primitives, steering inbox, and safety gates
+- [Building AI Agents Guide](BUILDING_AI_AGENTS_GUIDE.md) — Designing and structuring MJ agents alongside external harness agents
+- [Agent Builder & Extension Guide](AGENT_BUILDER_EXTENSION_GUIDE.md) — Extending `BaseAgent` and registering custom runtime helpers
+- [Agent Administrator Guide](AGENT_ADMINISTRATOR_GUIDE.md) — Operational governance, timeouts, and security configuration
+- [Agent Skills & Plan Mode Guide](AGENT_SKILLS_AND_PLAN_MODE_GUIDE.md) — Reusable skill activation and Plan Mode approvals
+- [Agent Authoring via MCP Guide](AGENT_AUTHORING_VIA_MCP_GUIDE.md) — Authoring and testing MJ agents from external MCP clients
+- [AI Usage and Cost Analytics Guide](AI_USAGE_AND_COST_ANALYTICS_GUIDE.md) — Tracking harness and model token spend
+- [`@memberjunction/ai-agent-harness` README](../packages/AI/AgentHarness/README.md) — External agent harness runtime package
+- [`@memberjunction/ai-cli-harnesses` README](../packages/AI/Providers/CLIHarnesses/README.md) — CLI harness provider adapters
+- [`@memberjunction/ai-mcp-server` README](../packages/AI/MCPServer/README.md) — MCP server integration for external agents

@@ -9,5 +9,27 @@
  * The request/response types are owned by `@memberjunction/predictive-studio-core`
  * and are re-exported by consumers from there — not from this package.
  */
-export { MLSidecar, SidecarError, TrainerResultMalformedError } from './ml-sidecar.js';
-export type { MLSidecarOptions, SidecarHealthResponse } from './ml-sidecar.js';
+export {
+  MLSidecar,
+  MonitorDriftResponseMalformedError,
+  QuantRequestValidationError,
+  SidecarError,
+  TrainerResultMalformedError,
+} from './ml-sidecar.js';
+export type { MLSidecarOptions, SidecarHealthResponse, SidecarReadiness } from './ml-sidecar.js';
+export type {
+  QuantConstraintSlacks,
+  QuantIntegralityKind,
+  QuantOptimizeRequest,
+  QuantOptimizeResponse,
+  QuantOptimizeSense,
+  QuantOptimizeStatus,
+  QuantReverseStressDriver,
+  QuantReverseStressDriverContribution,
+  QuantReverseStressRequest,
+  QuantReverseStressResponse,
+  QuantSingleDriverBreakPoint,
+  QuantSobolMarginal,
+  QuantSobolRequest,
+  QuantSobolResponse,
+} from './quant-types.js';

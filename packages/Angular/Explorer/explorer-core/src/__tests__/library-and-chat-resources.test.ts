@@ -1,4 +1,4 @@
-import { BehaviorSubject } from 'rxjs';
+import { BehaviorSubject, Subject } from 'rxjs';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 const registeredClasses = vi.hoisted(
@@ -47,7 +47,10 @@ vi.mock('@memberjunction/ng-base-application', () => ({
   BaseApplication: class {},
 }));
 
+vi.mock('@memberjunction/ng-auth-services', () => ({ MJAuthBase: class {} }));
+
 vi.mock('@memberjunction/ng-conversations', () => ({
+  LibraryPrefetchService: class {},
   ConversationChatAreaComponent: class {},
   ConversationListComponent: class {},
   ConversationStreamingService: class {},
@@ -82,29 +85,37 @@ vi.mock('@memberjunction/ng-artifacts', () => ({
 }));
 vi.mock('@memberjunction/ai-engine-base', () => ({ AIEngineBase: { Instance: {} } }));
 
-import type { EntityInfo, IMetadataProvider, UserInfo } from '@memberjunction/core';
+import type { ApplicationInfo, EntityInfo, IMetadataProvider, UserInfo } from '@memberjunction/core';
 import { ArtifactPermissionEngine } from '@memberjunction/core-entities';
-import type { LibraryWorkspaceState, SearchResult } from '@memberjunction/ng-conversations';
+import type { LibraryExternalRouteParams, LibraryWorkspaceState, SearchResult } from '@memberjunction/ng-conversations';
 import { BaseResourceComponent } from '@memberjunction/ng-shared';
 import { ArtifactResource } from '../lib/resource-wrappers/artifact-resource.component';
 import { ChatCollectionsResource } from '../lib/resource-wrappers/chat-collections-resource.component';
 import { ChatConversationsResource } from '../lib/resource-wrappers/chat-conversations-resource.component';
 import { ChatTasksResource } from '../lib/resource-wrappers/chat-tasks-resource.component';
+import { FileBrowserResource } from '../lib/resource-wrappers/file-browser-resource.component';
 import { LibraryDriveResource, LibraryResource } from '../lib/resource-wrappers/library-resource.component';
+
+function createMockResourceProvider(
+  overrides: Partial<IMetadataProvider> & { ExecuteGQL?: ReturnType<typeof vi.fn> },
+): IMetadataProvider {
+  return overrides as Partial<IMetadataProvider> as IMetadataProvider;
+}
 
 afterEach(() => {
   vi.restoreAllMocks();
 });
 
 describe('LibraryResource, ChatCollectionsResource & FileBrowserResource isolation', () => {
-  it('registers LibraryResource and ChatCollectionsResource without overriding FileBrowserResource', () => {
+  it('registers LibraryResource, ChatCollectionsResource, and FileBrowserResource as distinct L3 registrations', () => {
     expect(LibraryDriveResource).toBeDefined();
+    expect(FileBrowserResource).toBeDefined();
     const keys = registeredClasses
       .filter((r) => r.baseClass === BaseResourceComponent)
       .map((r) => r.key);
     expect(keys).toContain('LibraryResource');
     expect(keys).toContain('ChatCollectionsResource');
-    expect(keys).not.toContain('FileBrowserResource');
+    expect(keys).toContain('FileBrowserResource');
   });
 
   it('defaults ChatCollectionsResource to navigator mode on the collections section', () => {
@@ -131,7 +142,7 @@ describe('LibraryResource, ChatCollectionsResource & FileBrowserResource isolati
     });
     Object.defineProperty(resource, 'ProviderToUse', {
       configurable: true,
-      get: () => ({ CurrentUser: { ID: 'u-1', Name: 'Tester' } }) as unknown as IMetadataProvider,
+      get: () => createMockResourceProvider({ CurrentUser: { ID: 'u-1', Name: 'Tester' } as UserInfo }),
     });
 
     resource.ngOnInit();
@@ -228,7 +239,7 @@ describe('ChatTasksResource (Agent Activity) filter & cold-mount URL handling', 
     });
     Object.defineProperty(resource, 'ProviderToUse', {
       configurable: true,
-      get: () => ({ CurrentUser: { ID: 'u-42' } }) as unknown as IMetadataProvider,
+      get: () => createMockResourceProvider({ CurrentUser: { ID: 'u-42' } as UserInfo }),
     });
 
     resource.ngOnInit();
@@ -264,7 +275,7 @@ describe('ChatConversationsResource — DriverClass-based routing across appMana
       navigationService: {
         SwitchToApp: switchToApp,
         OpenNavItemByName: vi.fn(async () => null),
-        appManager: {
+        AppManager: {
           GetAllApps: () => customApps,
           Applications: new BehaviorSubject(customApps),
         },
@@ -306,6 +317,205 @@ describe('ChatConversationsResource — DriverClass-based routing across appMana
   });
 });
 
+describe('Artifact navigation requests from artifact viewers', () => {
+  it('opens the requested artifact in its own tab from the conversations resource', async () => {
+    const resource = Object.create(ChatConversationsResource.prototype) as ChatConversationsResource;
+    const openArtifact = vi.fn(() => 'tab-9');
+    const openNavItem = vi.fn(async () => null);
+    Object.assign(resource as object, { navigationService: { OpenArtifact: openArtifact, OpenNavItemByName: openNavItem } });
+
+    await resource.OnNavigationRequest({ navItemName: '', ArtifactID: 'art-9', ArtifactName: 'Sales — Live Sheet' });
+
+    expect(openArtifact).toHaveBeenCalledWith('art-9', 'Sales — Live Sheet');
+    expect(openNavItem).not.toHaveBeenCalled();
+  });
+
+  it('opens the requested artifact in its own tab from an artifact tab', async () => {
+    const resource = Object.create(ArtifactResource.prototype) as ArtifactResource;
+    const openArtifact = vi.fn(() => 'tab-9');
+    const openNavItem = vi.fn(async () => null);
+    Object.assign(resource as object, { navigationService: { OpenArtifact: openArtifact, OpenNavItemByName: openNavItem } });
+
+    await resource.OnNavigationRequest({ navItemName: '', ArtifactID: 'art-9', ArtifactName: 'Sales — Live Sheet' });
+
+    expect(openArtifact).toHaveBeenCalledWith('art-9', 'Sales — Live Sheet');
+    expect(openNavItem).not.toHaveBeenCalled();
+  });
+
+  it('does not fall back to SwitchToApp when BeforeNavigate$ cancels OpenNavItemByName', async () => {
+    const resource = Object.create(ChatConversationsResource.prototype) as ChatConversationsResource;
+    const switchToApp = vi.fn(async () => true);
+    const beforeNavigate$ = new Subject<{ Target: { Kind: string; AppId?: string; NavItemName?: string }; Cancel: boolean }>();
+    const openNavItemByName = vi.fn(async (navItemName: string, _cfg: Record<string, unknown> | undefined, appId?: string) => {
+      const event = {
+        Target: { Kind: 'nav-item-by-name', AppId: appId, NavItemName: navItemName },
+        Cancel: false,
+      };
+      beforeNavigate$.next(event);
+      return event.Cancel ? null : 'tab-1';
+    });
+    const sub = beforeNavigate$.subscribe((event) => {
+      event.Cancel = true;
+    });
+    Object.assign(resource as object, {
+      resolveAppId: () => 'app-chat',
+      resolveNavItemLabelInApp: () => 'Library',
+      navigationService: {
+        BeforeNavigate$: beforeNavigate$.asObservable(),
+        OpenNavItemByName: openNavItemByName,
+        SwitchToApp: switchToApp,
+      },
+    });
+
+    await resource.OnNavigationRequest({ appName: 'Chat', navItemName: 'Library', queryParams: { collectionId: 'col-1' } });
+    sub.unsubscribe();
+
+    expect(openNavItemByName).toHaveBeenCalledTimes(1);
+    expect(switchToApp).not.toHaveBeenCalled();
+  });
+
+  it('routes LibraryResource HostNavigate navigation-request events to Media Studio (including adopting authorized uninstalled apps), same-app nav items, and standalone artifacts', async () => {
+    const resource = Object.create(LibraryResource.prototype) as LibraryResource;
+    const openArtifact = vi.fn(() => 'tab-art-1');
+    const openNavItemByName = vi.fn<() => Promise<string | null>>(async () => 'tab-lib-1');
+    const switchToApp = vi.fn(async () => true);
+
+    const installedApps = new Map<string, { ID: string; Name: string; GetNavItems: () => Promise<Array<{ Label: string; Status: string }>> }>([
+      [
+        'app-library',
+        {
+          ID: 'app-library',
+          Name: 'Library',
+          GetNavItems: async () => [{ Label: 'Library', Status: 'Active' }, { Label: 'Collections', Status: 'Active' }],
+        },
+      ],
+    ]);
+    const mediaStudioApp = {
+      ID: 'app-media-studio',
+      Name: 'Media Studio',
+      GetNavItems: async () => [{ Label: 'Productions', Status: 'Active' }],
+    };
+    const apps$ = new BehaviorSubject([...installedApps.values()]);
+    const checkAppAccess = vi.fn((key: string) => {
+      if (key === 'media-studio' || key === 'Media Studio') {
+        return {
+          status: 'not_installed' as const,
+          message: 'Not installed',
+          appName: 'Media Studio',
+          appId: 'app-media-studio',
+          canInstall: true,
+        };
+      }
+      return {
+        status: 'not_authorized' as const,
+        message: 'Forbidden',
+        appName: key,
+        appId: 'app-admin-secret',
+        canInstall: false,
+      };
+    });
+    const adoptSessionApplication = vi.fn((id: string) => {
+      if (id === 'app-media-studio') {
+        installedApps.set(mediaStudioApp.ID, mediaStudioApp);
+        apps$.next([...installedApps.values()]);
+        return true;
+      }
+      return false;
+    });
+
+    Object.assign(resource as object, {
+      appManager: {
+        Applications: apps$,
+        GetActiveApp: () => installedApps.get('app-library') ?? null,
+        GetAppById: (id: string) => installedApps.get(id),
+        CheckAppAccess: checkAppAccess,
+        AdoptSessionApplication: adoptSessionApplication,
+      },
+      navigationService: {
+        OpenArtifact: openArtifact,
+        OpenNavItemByName: openNavItemByName,
+        SwitchToApp: switchToApp,
+      },
+    });
+    Object.defineProperty(resource, 'ProviderToUse', {
+      configurable: true,
+      get: () =>
+        createMockResourceProvider({
+          CurrentUser: { ID: 'u-1', Name: 'Tester' } as UserInfo,
+          Applications: [
+            { ID: 'app-library', Name: 'Library', Path: 'library' },
+            { ID: 'app-media-studio', Name: 'Media Studio', Path: 'media-studio' },
+            { ID: 'app-admin-secret', Name: 'Admin Secret', Path: 'admin-secret' },
+          ] as ApplicationInfo[],
+        }),
+    });
+
+    // 1. Cross-app nav to an authorized uninstalled app adopts it for the session and calls SwitchToApp
+    await resource.OnHostNavigate({
+      Kind: 'navigation-request',
+      NavigationRequest: {
+        appName: 'Media Studio',
+        navItemName: 'Productions',
+        queryParams: { production: 'art-vid-42', produce: '1' },
+      },
+    });
+
+    expect(checkAppAccess).toHaveBeenCalledWith('media-studio');
+    expect(adoptSessionApplication).toHaveBeenCalledWith('app-media-studio');
+    expect(switchToApp).toHaveBeenCalledWith('app-media-studio', 'Productions', {
+      production: 'art-vid-42',
+      produce: '1',
+    });
+    expect(openNavItemByName).not.toHaveBeenCalled();
+
+    // 2. Unauthorized app is NEVER adopted
+    adoptSessionApplication.mockClear();
+    switchToApp.mockClear();
+    await resource.OnNavigationRequest({
+      appName: 'Admin Secret',
+      navItemName: 'Console',
+      queryParams: {},
+    });
+    expect(adoptSessionApplication).not.toHaveBeenCalled();
+
+    // 3. Direct ArtifactID navigation request
+    await resource.OnHostNavigate({
+      Kind: 'navigation-request',
+      NavigationRequest: {
+        navItemName: '',
+        ArtifactID: 'art-99',
+        ArtifactName: 'ICF Brand Overview',
+      },
+    });
+    expect(openArtifact).toHaveBeenCalledWith('art-99', 'ICF Brand Overview');
+
+    // 4. Same-app navigation uses OpenNavItemByName (with SwitchToApp fallback when null)
+    switchToApp.mockClear();
+    await resource.OnNavigationRequest({
+      appName: 'Library',
+      navItemName: 'Collections',
+      queryParams: { collectionId: 'col-1' },
+    });
+    expect(openNavItemByName).toHaveBeenCalledWith(
+      'Collections',
+      undefined,
+      'app-library',
+      { queryParams: { collectionId: 'col-1' } },
+    );
+    expect(switchToApp).not.toHaveBeenCalled();
+
+    openNavItemByName.mockResolvedValueOnce(null);
+    await resource.OnNavigationRequest({
+      appName: 'Library',
+      navItemName: 'Collections',
+      queryParams: { collectionId: 'col-fallback' },
+    });
+    expect(switchToApp).toHaveBeenCalledWith('app-library', 'Collections', {
+      collectionId: 'col-fallback',
+    });
+  });
+});
+
 describe('ArtifactResource — viewer-scoped permission resolution', () => {
   it('consults server ResolveArtifactUserPermissions via ExecuteGQL first and falls back to ArtifactPermissionEngine', async () => {
     const resolveSpy = vi.spyOn(ArtifactPermissionEngine.Instance, 'ResolvePermissions').mockResolvedValue({
@@ -338,10 +548,10 @@ describe('ArtifactResource — viewer-scoped permission resolution', () => {
     Object.defineProperty(gqlResource, 'ProviderToUse', {
       configurable: true,
       get: () =>
-        ({
-          CurrentUser: { ID: 'u-editor', Name: 'Editor' },
+        createMockResourceProvider({
+          CurrentUser: { ID: 'u-editor', Name: 'Editor' } as UserInfo,
           ExecuteGQL: executeGqlSpy,
-        }) as unknown as IMetadataProvider,
+        }),
     });
 
     gqlResource.ngOnInit();
@@ -367,9 +577,9 @@ describe('ArtifactResource — viewer-scoped permission resolution', () => {
     Object.defineProperty(resource, 'ProviderToUse', {
       configurable: true,
       get: () =>
-        ({
-          CurrentUser: { ID: 'u-reader', Name: 'Reader' },
-        }) as unknown as IMetadataProvider,
+        createMockResourceProvider({
+          CurrentUser: { ID: 'u-reader', Name: 'Reader' } as UserInfo,
+        }),
     });
 
     resource.ngOnInit();
@@ -382,5 +592,56 @@ describe('ArtifactResource — viewer-scoped permission resolution', () => {
     );
     expect(resource.CanEdit).toBe(false);
     expect(resource.CanShare).toBe(true);
+  });
+
+  it('treats version=latest as undefined VersionNumber and forwards queryParams on OnNavigationRequest', async () => {
+    const openNavItemSpy = vi.fn(async () => 'tab-1');
+    const latestRes = new ArtifactResource();
+    Object.assign(latestRes as object, {
+      Data: { ResourceRecordID: '', Configuration: { version: 'latest' } },
+      GetQueryParams: () => ({ version: 'latest' }),
+      NotifyLoadComplete: vi.fn(),
+      navigationService: {
+        OpenNavItemByName: openNavItemSpy,
+        OpenEntityRecord: vi.fn(),
+        AppContextSnapshot$: { value: null },
+      },
+    });
+    Object.defineProperty(latestRes, 'ProviderToUse', {
+      configurable: true,
+      get: () =>
+        createMockResourceProvider({
+          CurrentUser: { ID: 'u-1', Name: 'Tester' } as UserInfo,
+          Applications: [{ ID: 'app-chat', Name: 'Chat' }] as ApplicationInfo[],
+        }),
+    });
+
+    latestRes.ngOnInit();
+    expect(latestRes.VersionNumber).toBeUndefined();
+
+    await latestRes.OnNavigationRequest({
+      appName: 'Chat',
+      navItemName: 'Library',
+      queryParams: { collectionId: 'col-1', artifactId: 'art-1' },
+    });
+    expect(openNavItemSpy).toHaveBeenCalledWith(
+      'Library',
+      undefined,
+      'app-chat',
+      { queryParams: { collectionId: 'col-1', artifactId: 'art-1' } },
+    );
+
+    const pinnedRes = new ArtifactResource();
+    Object.assign(pinnedRes as object, {
+      Data: { ResourceRecordID: '', Configuration: {} },
+      GetQueryParams: () => ({ version: '3' }),
+      NotifyLoadComplete: vi.fn(),
+    });
+    Object.defineProperty(pinnedRes, 'ProviderToUse', {
+      configurable: true,
+      get: () => createMockResourceProvider({ CurrentUser: { ID: 'u-1', Name: 'Tester' } as UserInfo }),
+    });
+    pinnedRes.ngOnInit();
+    expect(pinnedRes.VersionNumber).toBe(3);
   });
 });

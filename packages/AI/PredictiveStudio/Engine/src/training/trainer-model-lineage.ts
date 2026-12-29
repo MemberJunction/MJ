@@ -3,7 +3,7 @@
  *
  * Reads back the keys a trainer run writes to `MJ: ML Models.Lineage` ({@link TrainerModelLineage}) that decide what
  * may happen to the model after training: its leakage audit, its calibration hold and the driver of its shipped
- * artifact. The promotion gate, scoring readiness and the pipeline builder read them here, so a key is parsed one way.
+ * artifact. The lifecycle gate, scoring readiness and the pipeline builder read them here, so a key is parsed one way.
  * A Lineage that is missing, unreadable or written before a key existed reads as the key's absence (null): such a
  * model behaves as it did before the key was written.
  */
@@ -38,6 +38,7 @@ export class TrainerModelLineageReader {
   public static CalibrationHoldOf(lineage: string | null | undefined): CalibrationHold | null {
     const hold = TrainerModelLineageReader.objectKey(lineage, 'calibrationHold');
     if (hold === null) return null;
+    if ('p10P90Coverage' in hold) return { slope: null, p10P90Coverage: JsonParse.JsonNumber(hold, 'p10P90Coverage') };
     return { slope: JsonParse.JsonNumber(hold, 'slope') };
   }
 

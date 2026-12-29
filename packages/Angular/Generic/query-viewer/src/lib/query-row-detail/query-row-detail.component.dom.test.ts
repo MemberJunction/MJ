@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { CommonModule } from '@angular/common';
 import { NoopAnimationsModule } from '@angular/platform-browser/animations';
 import { ComponentFixture } from '@angular/core/testing';
@@ -162,6 +162,27 @@ describe('QueryRowDetailComponent (DOM)', () => {
     expect(links).toEqual<RowDetailEntityLinkEvent[]>([{ entityName: 'Users', recordId: 'u-42', fieldName: 'OwnerID' }]);
   });
 
+  it('opens a name field by its key field, showing the name', () => {
+    const f = render({
+      Visible: true,
+      Columns: [col({ field: 'ContactName', title: 'Contact', isEntityLink: true, targetEntityName: 'Contacts', linkKeyField: 'ContactID' })],
+      RowData: { ContactID: 'c-1', ContactName: 'Sample Person' },
+    });
+    const links = capture(f.componentInstance.EntityLinkClick);
+    expect(text(f, '.field-value.clickable .value-text')).toBe('Sample Person');
+    click(f, '.field-value.clickable');
+    expect(links).toEqual<RowDetailEntityLinkEvent[]>([{ entityName: 'Contacts', recordId: 'c-1', fieldName: 'ContactName' }]);
+  });
+
+  it('shows a name field as plain text when the row has no key', () => {
+    const f = render({
+      Visible: true,
+      Columns: [col({ field: 'ContactName', title: 'Contact', isEntityLink: true, targetEntityName: 'Contacts', linkKeyField: 'ContactID' })],
+      RowData: { ContactID: null, ContactName: 'Sample Person' },
+    });
+    expect(queryAll(f, '.field-value.clickable').length).toBe(0);
+  });
+
   it('hides empty fields by default and shows the hidden-empty count', () => {
     const f = render({
       Visible: true,
@@ -198,6 +219,29 @@ describe('QueryRowDetailComponent (DOM)', () => {
       });
       expect(text(f, '.field-value .value-text')).toBe('Oct 1, 2026');
     });
+  });
+
+  it('does not handle document mousemove events when idle, and attaches/detaches resize listeners only during active resize', () => {
+    const f = render({
+      Visible: true,
+      Columns: [col({ field: 'Name', title: 'Name' })],
+      RowData: { Name: 'Ada' },
+    });
+    const comp = f.componentInstance;
+    const moveSpy = vi.spyOn(comp, 'OnMouseMove');
+
+    document.dispatchEvent(new MouseEvent('mousemove', { clientX: 500, bubbles: true }));
+    expect(moveSpy).not.toHaveBeenCalled();
+
+    comp.OnResizeStart(new MouseEvent('mousedown', { clientX: 600 }));
+    document.dispatchEvent(new MouseEvent('mousemove', { clientX: 500, bubbles: true }));
+    expect(moveSpy).toHaveBeenCalledTimes(1);
+
+    document.dispatchEvent(new MouseEvent('mouseup', { bubbles: true }));
+    moveSpy.mockClear();
+
+    document.dispatchEvent(new MouseEvent('mousemove', { clientX: 450, bubbles: true }));
+    expect(moveSpy).not.toHaveBeenCalled();
   });
 });
 

@@ -128,6 +128,21 @@ export interface ChartData {
   tokenEfficiency: { inputTokens: number; outputTokens: number; cost: number | null; model: string }[];  // case-violation-ok-legacy-back-compat: the type is named in an exported signature, so consumers build object literals against it; an interface has no runtime carrier for a stub
 }
 
+/**
+ * One analytics read whose last attempt failed. A failed read and an empty one both give no rows, so
+ * without this the dashboard shows a failure as a confident zero. The entry stays until the same read
+ * succeeds.
+ */
+export interface AnalyticsLoadError {
+  /** The read that failed: a saved query name such as 'AIUsageHourly', or a view such as 'live prompt runs'. */
+  Source: string;
+  /** The server's error text, for example the saved-query refusal. */
+  Message: string;
+}
+
+/** Source label for a load that threw before any single read could report its own failure. */
+const DASHBOARD_LOAD_SOURCE = 'AI analytics data';
+
 /** Internal shape for the single data load that all derived streams share */
 interface DashboardRawData {
   hourlyRows: AIUsageHourlyRow[];
@@ -180,6 +195,18 @@ export class AIInstrumentationService {
   // Expose loading state as observable
   readonly IsLoading$ = this._isLoading$.asObservable();
 
+  private readonly loadErrors = new Map<string, string>();
+  /** Sources in {@link loadErrors} that one analytics section read, not the dashboard-wide load. */
+  private readonly sectionErrorSources = new Set<string>();
+  private readonly _loadErrors$ = new BehaviorSubject<readonly AnalyticsLoadError[]>([]);
+
+  /**
+   * Every analytics read whose last attempt failed; empty when all succeeded. Pages show this instead
+   * of letting the failed figures read as zero (#7624: a refused saved query made the whole AI
+   * Analytics dashboard read 0 with no visible error).
+   */
+  readonly LoadErrors$ = this._loadErrors$.asObservable();
+
   /** @deprecated Use {@link IsLoading$}. */
   get isLoading$() {
     return this.IsLoading$;
@@ -199,8 +226,10 @@ export class AIInstrumentationService {
   private readonly rawData$ = combineLatest([this._refreshTrigger$, this._dateRange$]).pipe(
     tap(() => this._isLoading$.next(true)),
     switchMap(([, range]) => from(this.loadAllData()).pipe(
+      tap(() => this.recordReadOutcome(DASHBOARD_LOAD_SOURCE, null)),
       catchError((error: unknown) => {
         console.error('AI analytics: dashboard data failed to load; showing an empty period until the next refresh.', error);
+        this.recordReadOutcome(DASHBOARD_LOAD_SOURCE, error instanceof Error ? error.message : String(error));
         return of(this.emptyRawData(range.start, range.end));
       })
     )),
@@ -337,6 +366,7 @@ export class AIInstrumentationService {
       // A failed aggregate read is not an empty period. Say so rather than let every KPI read zero.
       console.error(`AI analytics: AIUsageHourly failed to load; usage figures will be empty. ${queryResult.ErrorMessage}`);
     }
+    this.recordReadOutcome('AIUsageHourly', queryResult.Success ? null : queryResult.ErrorMessage);
     const hourlyRows = (queryResult.Success && Array.isArray(queryResult.Results) ? queryResult.Results : []) as AIUsageHourlyRow[];
 
     const livePromptRuns = this.resultRows<PromptRunRecord>(rvResults[0], 'live prompt runs');
@@ -388,13 +418,77 @@ export class AIInstrumentationService {
   private resultRows<T>(result: RunViewResult<unknown> | undefined, what: string): T[] {
     if (!result) {
       console.error(`AI analytics: no result returned for ${what}`);
+      this.recordReadOutcome(what, 'no result returned');
       return [];
     }
     if (!result.Success) {
       console.error(`AI analytics: ${what} failed to load. ${result.ErrorMessage}`);
+      this.recordReadOutcome(what, result.ErrorMessage);
       return [];
     }
+    this.recordReadOutcome(what, null);
     return (Array.isArray(result.Results) ? result.Results : []) as T[];
+  }
+
+  /**
+   * The rows of an execution drill-down read. A drill-down is opened from a single run (on the AI
+   * monitor as well as here), so a failure throws to {@link GetExecutionDetails}, which logs it and
+   * returns null, instead of landing in the dashboard's {@link LoadErrors$} banner, where nothing
+   * would clear it.
+   */
+  private detailRows<T>(result: RunViewResult<unknown> | undefined, what: string): T[] {
+    if (!result) {
+      throw new Error(`AI analytics: no result returned for ${what}`);
+    }
+    if (!result.Success) {
+      throw new Error(`AI analytics: ${what} failed to load. ${result.ErrorMessage ?? ''}`.trim());
+    }
+    return (Array.isArray(result.Results) ? result.Results : []) as T[];
+  }
+
+  /**
+   * Forgets the errors of the reads one analytics section made (the usage queries), keeping the
+   * dashboard-wide load's. Call it when the user moves to another section: that section makes its
+   * own reads, so an error from the one left behind would otherwise stay on screen indefinitely.
+   */
+  ClearSectionLoadErrors(): void {
+    let changed = false;
+    for (const source of this.sectionErrorSources) {
+      changed = this.loadErrors.delete(source) || changed;
+    }
+    this.sectionErrorSources.clear();
+    if (changed) {
+      this.emitLoadErrors();
+    }
+  }
+
+  /**
+   * Records how a read ended: an error message adds or updates its entry in {@link LoadErrors$}, null
+   * clears it. Emits only when the set of failures changes, so a page that re-reads every refresh does
+   * not re-render for nothing.
+   */
+  private recordReadOutcome(source: string, errorMessage: string | null | undefined, sectionRead = false): void {
+    if (sectionRead && errorMessage !== null) {
+      this.sectionErrorSources.add(source);
+    } else {
+      this.sectionErrorSources.delete(source);
+    }
+    if (errorMessage === null) {
+      if (!this.loadErrors.delete(source)) {
+        return;
+      }
+    } else {
+      const message = errorMessage?.trim() || 'the server returned no error message';
+      if (this.loadErrors.get(source) === message) {
+        return;
+      }
+      this.loadErrors.set(source, message);
+    }
+    this.emitLoadErrors();
+  }
+
+  private emitLoadErrors(): void {
+    this._loadErrors$.next([...this.loadErrors].map(([Source, Message]) => ({ Source, Message })));
   }
 
   // ─── Execution Details (on-demand, not part of initial load) ──────
@@ -458,10 +552,10 @@ export class AIInstrumentationService {
       }] : [])
     ]);
 
-    const run = this.resultRows<PromptRunRecord>(result, 'prompt run detail')[0];
+    const run = this.detailRows<PromptRunRecord>(result, 'prompt run detail')[0];
     if (!run) throw new Error('Prompt run not found');
 
-    const childrenList = loadChildren ? this.resultRows<PromptRunRecord>(childrenResult, 'prompt run children') : [];
+    const childrenList = loadChildren ? this.detailRows<PromptRunRecord>(childrenResult, 'prompt run children') : [];
     const children = await Promise.all(
       childrenList
         .filter(child => this.claimDetailNode(child.ID, budget))
@@ -516,10 +610,10 @@ export class AIInstrumentationService {
       }] : [])
     ]);
 
-    const run = this.resultRows<AgentRunRecord>(result, 'agent run detail')[0];
+    const run = this.detailRows<AgentRunRecord>(result, 'agent run detail')[0];
     if (!run) throw new Error('Agent run not found');
 
-    const childrenList = loadChildren ? this.resultRows<AgentRunRecord>(childrenResult, 'agent run children') : [];
+    const childrenList = loadChildren ? this.detailRows<AgentRunRecord>(childrenResult, 'agent run children') : [];
     const children = await Promise.all(
       childrenList
         .filter(child => this.claimDetailNode(child.ID, budget))
@@ -549,23 +643,34 @@ export class AIInstrumentationService {
   }
 
   /**
-   * Runs one of the AI usage aggregate queries, logging a failure rather than letting it read as an
-   * empty (zero-usage) period.
+   * Runs one of the AI usage aggregate queries for an analytics section, recording a failure (a
+   * refusal, or a request that throws) in {@link LoadErrors$} rather than letting it read as an empty
+   * (zero-usage) period.
    */
   private async runUsageQuery<T>(queryName: string, start: Date, end: Date): Promise<T[]> {
     const rq = new RunQuery(this.RunQueryToUse);
-    const res = await rq.RunQuery({
-      QueryName: queryName,
-      CategoryPath: '/MJ/AI/',
-      Parameters: {
-        start: start.toISOString(),
-        end: end.toISOString()
-      }
-    });
-    if (!res.Success) {
-      console.error(`AI analytics: ${queryName} failed to load. ${res.ErrorMessage}`);
+    let res: Awaited<ReturnType<RunQuery['RunQuery']>>;
+    try {
+      res = await rq.RunQuery({
+        QueryName: queryName,
+        CategoryPath: '/MJ/AI/',
+        Parameters: {
+          start: start.toISOString(),
+          end: end.toISOString()
+        }
+      });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      console.error(`AI analytics: ${queryName} request failed for ${start.toISOString()}..${end.toISOString()}.`, error);
+      this.recordReadOutcome(queryName, message, true);
       return [];
     }
+    if (!res.Success) {
+      console.error(`AI analytics: ${queryName} failed to load. ${res.ErrorMessage}`);
+      this.recordReadOutcome(queryName, res.ErrorMessage, true);
+      return [];
+    }
+    this.recordReadOutcome(queryName, null, true);
     return (Array.isArray(res.Results) ? res.Results : []) as T[];
   }
 

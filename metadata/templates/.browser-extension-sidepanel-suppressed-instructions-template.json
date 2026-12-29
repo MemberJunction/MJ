@@ -1,0 +1,82 @@
+{
+  "primaryKey": {
+    "ID": "D9348780-AC7C-4B7F-AEAE-D4F6CB26C3D3"
+  },
+  "fields": {
+    "Name": "Browser Extension - Side Panel Suppressed Instructions",
+    "Description": "Base agent instructions injected by the Browser Extension Side Panel when browser tab perception is paused or disabled by policy. Paired with the parity-tested fallback in @memberjunction/browser-extension-host.",
+    "UserID": "@lookup:MJ: Users.Name=System",
+    "IsActive": true
+  },
+  "relatedEntities": {
+    "MJ: Template Contents": [
+      {
+        "primaryKey": {
+          "ID": "A73B11D4-F5F2-42DE-969A-CD8EEE0C089A"
+        },
+        "fields": {
+          "TemplateID": "@parent:ID",
+          "TypeID": "@lookup:MJ: Template Content Types.Name=Text",
+          "TemplateText": "@file:templates/browser-extension-sidepanel-suppressed-instructions.template.md",
+          "Priority": 100,
+          "IsActive": true
+        },
+        "sync": {
+          "lastModified": "2026-12-22T19:05:59.074Z",
+          "checksum": "f929a4ea79573a5d223a2234cc3447bdca96040e98212b546af15dce4b3c6e9f"
+        }
+      }
+    ],
+    "MJ: Template Params": [
+      {
+        "primaryKey": {
+          "ID": "7873DDB3-8CA9-4F4E-904D-D904D0977784"
+        },
+        "fields": {
+          "TemplateID": "@parent:ID",
+          "Name": "assistantDisplayName",
+          "Type": "Scalar",
+          "Description": "Branded display name of the assistant operating inside the side panel."
+        },
+        "sync": {
+          "lastModified": "2026-12-22T19:05:59.089Z",
+          "checksum": "5dd43a97cffe3d96d1353f78b0d0a44e91d1c83728775a70da2829f337d3cc85"
+        }
+      },
+      {
+        "primaryKey": {
+          "ID": "8FE0925E-7E2B-4D2A-8FA2-B4B5903D549B"
+        },
+        "fields": {
+          "TemplateID": "@parent:ID",
+          "Name": "brandName",
+          "Type": "Scalar",
+          "Description": "Branded product name of the browser extension host."
+        },
+        "sync": {
+          "lastModified": "2026-12-22T19:05:59.100Z",
+          "checksum": "9d8a9280c840766cccf57850e573d9e923ded9d514940c9894cc8f9ce73e3e89"
+        }
+      },
+      {
+        "primaryKey": {
+          "ID": "A56A0EA1-D167-4A8C-939F-CA89B19A42E6"
+        },
+        "fields": {
+          "TemplateID": "@parent:ID",
+          "Name": "reasonSentence",
+          "Type": "Scalar",
+          "Description": "Human-readable sentence explaining why perception and browser tools are unavailable."
+        },
+        "sync": {
+          "lastModified": "2026-12-22T19:05:59.110Z",
+          "checksum": "292e7d2475519189ca5421cff454afc0432e366d521c746d92ceb2423698351d"
+        }
+      }
+    ]
+  },
+  "sync": {
+    "lastModified": "2026-12-22T19:05:58.254Z",
+    "checksum": "d628e22d43d12b8bfe0a676166a78ab8645923111b63858a98d49b47de5ba442"
+  }
+}

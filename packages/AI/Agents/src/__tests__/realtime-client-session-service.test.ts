@@ -376,6 +376,21 @@ describe('RealtimeClientSessionService.PrepareClientSession', () => {
         expect(names).toEqual([INVOKE_TARGET_AGENT_TOOL_NAME, 'Whiteboard.AddNote', 'Whiteboard.Highlight']);
     });
 
+    it('prefers direct app actions during screen sharing and limits the visible-control fallback', async () => {
+        const svc = new TestableService();
+        const result = await svc.PrepareClientSession(makePrepInput({
+            ExtraTools: [{ Name: 'ContextTool', Description: 'Run app actions', ParametersSchema: { type: 'object' } }],
+        }), contextUser, provider);
+        expect(result.Success).toBe(true);
+        const prompt = svc.Model.LastParams?.SystemPrompt;
+        expect(prompt).toContain('Even during screen sharing, prefer the matching MemberJunction client or navigation action');
+        expect(prompt).toContain('without waiting for a frame or requesting control');
+        expect(prompt).toContain('the user explicitly requests it');
+        expect(prompt).toContain('the user has granted control and the action is listed in surfaceSnapshot.SessionActions');
+        expect(prompt).toContain('Never use screen control to bypass a denial or a required confirmation');
+        expect(prompt).toContain('Never repeat a successful action');
+    });
+
     it('fails gracefully (no throw) when no Realtime model resolves', async () => {
         const svc = new TestableService();
         svc.ResolveModelResult = null;
@@ -421,6 +436,7 @@ describe('RealtimeClientSessionService.PrepareClientSession', () => {
         expect(names.filter(n => n === INVOKE_TARGET_AGENT_TOOL_NAME)).toHaveLength(1);
         expect(result.SessionParams!.SystemPrompt).toContain('PHONE CALL: audio only.');
         expect(result.SessionParams!.SystemPrompt).not.toContain('interactive-surface');
+        expect(result.SessionParams!.SystemPrompt).not.toContain('ControlSharedSurface');
     });
 
     it('returns a failure result (no throw) when the model rejects minting', async () => {
@@ -462,6 +478,66 @@ describe('RealtimeClientSessionService.PrepareClientSession', () => {
 
         expect(result.Success).toBe(true);
         expect(result.NarrationInstructionsTemplate).toContain('{{ progressMessage }}');
+    });
+
+    it('omits DesktopControlNoteTemplate when the desktop-control note prompt is absent and surfaces it when resolved', async () => {
+        const absent = await new TestableService().PrepareClientSession(makePrepInput(), contextUser, provider);
+        expect(absent.Success).toBe(true);
+        expect(absent.DesktopControlNoteTemplate).toBeUndefined();
+
+        class DesktopNoteService extends TestableService {
+            protected override resolveDesktopControlNoteTemplate(): string | null {
+                return 'Use ControlDesktop with params.operation.';
+            }
+        }
+        const present = await new DesktopNoteService().PrepareClientSession(makePrepInput(), contextUser, provider);
+        expect(present.Success).toBe(true);
+        expect(present.DesktopControlNoteTemplate).toBe('Use ControlDesktop with params.operation.');
+        // When SupportsDesktopControl is false, desktop note is NOT folded into SystemPrompt
+        expect(present.SessionParams?.SystemPrompt).not.toContain('Use ControlDesktop with params.operation.');
+
+        // When SupportsDesktopControl is true, desktop note IS folded directly into SystemPrompt
+        const desktopEnabled = await new DesktopNoteService().PrepareClientSession(
+            makePrepInput({ SupportsDesktopControl: true }),
+            contextUser,
+            provider,
+        );
+        expect(desktopEnabled.Success).toBe(true);
+        expect(desktopEnabled.SessionParams?.SystemPrompt).toContain('Use ControlDesktop with params.operation.');
+    });
+
+    it('deduplicates loadAppAgentSettings across config cascade and client-tool tiers, and conditionally omits Whiteboard guide', async () => {
+        let appLoadCalls = 0;
+        class DedupAndWhiteboardService extends TestableService {
+            protected override async loadAppAgentSettings(): Promise<null> {
+                appLoadCalls++;
+                return null;
+            }
+            protected override getCoAgentSystemPromptText(): string {
+                return 'Core voice instructions.\n{% if hasWhiteboard %}\n## Drawing and diagramming\nWhiteboard SVG guide\n{% endif %}\nFooter.';
+            }
+        }
+
+        const noWb = await new DedupAndWhiteboardService().PrepareClientSession(
+            makePrepInput({ ApplicationID: 'app-1' }),
+            contextUser,
+            provider,
+        );
+        expect(noWb.Success).toBe(true);
+        expect(appLoadCalls).toBe(1);
+        expect(noWb.SessionParams?.SystemPrompt).toContain('Core voice instructions.');
+        expect(noWb.SessionParams?.SystemPrompt).not.toContain('Whiteboard SVG guide');
+
+        const withWb = await new DedupAndWhiteboardService().PrepareClientSession(
+            makePrepInput({
+                ApplicationID: 'app-1',
+                ExtraTools: [{ Name: 'Whiteboard_AddShape', Description: 'Draw', ParametersSchema: {} }],
+            }),
+            contextUser,
+            provider,
+        );
+        expect(withWb.Success).toBe(true);
+        expect(withWb.SessionParams?.SystemPrompt).toContain('Whiteboard SVG guide');
     });
 });
 
@@ -1652,6 +1728,25 @@ describe('RealtimeClientSessionService.delegateToTarget (real path)', () => {
         expect(runAgentMock.mock.calls[0][0].userId).toBeUndefined();
     });
 
+    it('threads ClientToolOwnerUser into the delegated run as clientToolOwnerUser and omits it when absent', async () => {
+        runAgentMock.mockResolvedValue({ success: true, agentRun: { ID: 'r1', Status: 'Completed', Message: 'done' } });
+        const ownerUser = {
+            ID: 'anon-shared-id',
+            Email: 'anonymous@magic-link.local',
+            IsMagicLinkAnonymous: true,
+            AnonymousVisitorID: 'visitor-relay-1',
+        } as unknown as UserInfo;
+        const svc = new DelegateTestService();
+
+        await svc.CallDelegate(makeDelegateInput({ ClientToolOwnerUser: ownerUser }), makeDelegateRequest());
+        expect(runAgentMock.mock.calls[0][0].clientToolOwnerUser).toBe(ownerUser);
+        expect(runAgentMock.mock.calls[0][0].contextUser).toBe(contextUser);
+
+        runAgentMock.mockClear();
+        await svc.CallDelegate(makeDelegateInput(), makeDelegateRequest());
+        expect(runAgentMock.mock.calls[0][0]).not.toHaveProperty('clientToolOwnerUser');
+    });
+
     it('threads the browser session id and app context into the delegated run', async () => {
         runAgentMock.mockResolvedValue({ success: true, agentRun: { ID: 'r1', Status: 'Completed', Message: 'done' } });
         const appContext: AppContextSnapshot = {
@@ -2665,13 +2760,13 @@ describe('Direct Action Invocation (Section B / B-8)', () => {
                 expect(params.RunScope).toEqual(scope);
                 expect(params.RunScope).not.toBe(scope);
                 expect(params.RunScope?.SecondaryScopes?.Teams).not.toBe(scope.SecondaryScopes.Teams);
-                expect(params.Context).toEqual({ AgentID: 'target-1', ActiveSkillIDs: ['SKILL-1'] });
+                expect(params.Context).toEqual({ AgentID: 'target-1', AgentName: 'Sales Agent', ActiveSkillIDs: ['SKILL-1'] });
             });
 
             it('passes an unscoped run scope, never none, when the session has no scope', async () => {
                 const params = await runDirect({});
                 expect(params.RunScope).toEqual({ PrimaryScopeEntityName: null, PrimaryScopeRecordID: null, SecondaryScopes: null });
-                expect(params.Context).toEqual({ AgentID: 'target-1', ActiveSkillIDs: [] });
+                expect(params.Context).toEqual({ AgentID: 'target-1', AgentName: 'Sales Agent', ActiveSkillIDs: [] });
             });
         });
 
@@ -3861,6 +3956,19 @@ describe('RealtimeClientSessionService — the mint snapshot persisted on the ow
         }
     }
 
+    /** A driver like AssemblyAI voice: the agent runs in MJAPI, so the browser gets a ticket URL and no prompt or tools. */
+    class ServerHeldModel extends MockRealtimeModel {
+        public MintCount = 0;
+        public override async CreateClientSession(params: RealtimeSessionParams): Promise<ClientRealtimeSessionConfig> {
+            this.LastParams = params;
+            this.MintCount++;
+            return { Provider: 'held', Model: params.Model, EphemeralToken: 'wss://mjapi.example.test/realtime-proxy?ticket=t', ExpiresAt: new Date(Date.now() + 60_000).toISOString(), ServerHeldConfig: true, SessionConfig: { callID: 'call-1' } };
+        }
+        public override async RefreshClientSessionCredential(params: RealtimeSessionParams): Promise<ClientRealtimeSessionConfig> {
+            return this.CreateClientSession(params);
+        }
+    }
+
     function serviceWith(model: MockRealtimeModel): TestableService {
         const svc = new TestableService();
         svc.Model = model;
@@ -3963,6 +4071,35 @@ describe('RealtimeClientSessionService — the mint snapshot persisted on the ow
         expect(RealtimeMintSnapshotRegistry.Instance.Get(sessionID)?.targetAgentID).toBe('target-1');
     });
 
+    it('persists only routing for a session whose config the server holds', async () => {
+        const sessionID = 'a0a0a0a0-0000-4000-8000-000000000011';
+        const prep = await serviceWith(new ServerHeldModel()).PrepareClientSession(prepInput(sessionID), contextUser, provider);
+
+        expect(prep.Success).toBe(true);
+        expect(prep.MintSnapshot?.serverHeld).toBe(true);
+        expect(prep.MintSnapshot?.sessionParams).toBeUndefined();
+        const stored = JSON.stringify(prep.MintSnapshot);
+        for (const text of SERVER_ONLY_TEXT) {
+            expect(stored).not.toContain(text);
+        }
+    });
+
+    it('refreshes a server-held session here, and refuses on an instance that does not hold its snapshot', async () => {
+        const sessionID = 'a0a0a0a0-0000-4000-8000-000000000012';
+        const model = new ServerHeldModel();
+        const svc = serviceWith(model);
+        const prep = await svc.PrepareClientSession(prepInput(sessionID), contextUser, provider);
+        const input = { AgentSessionID: sessionID, CoAgentID: 'co-1', PersistedMintSnapshot: prep.MintSnapshot };
+
+        expect((await svc.RefreshClientSessionCredential(input, contextUser, provider)).Success).toBe(true);
+        expect(model.MintCount).toBe(2);
+        RealtimeMintSnapshotRegistry.Instance.Clear();
+        const elsewhere = await svc.RefreshClientSessionCredential(input, contextUser, provider);
+        expect(elsewhere.Success).toBe(false);
+        expect(elsewhere.ErrorMessage).toContain('only the MJAPI instance that minted it can refresh its credential');
+        expect(model.MintCount).toBe(2);
+    });
+
     it('refreshes a relay session from this instance\'s snapshot, extending its relay in place', async () => {
         const sessionID = 'a0a0a0a0-0000-4000-8000-000000000005';
         const model = new RelayModel();
@@ -4020,4 +4157,51 @@ describe('RealtimeClientSessionService — the mint snapshot persisted on the ow
         expect(model.MintCount).toBe(1);
     });
 });
+
+describe('ConversationArtifacts & ArtifactWorkspace ContextTool framing', () => {
+    it('frames existing conversation artifacts and ArtifactWorkspace ContextTool instructions in the system prompt', async () => {
+        const model = new MockRealtimeModel();
+        const svc = new TestableService();
+        svc.ResolveModelResult = { Model: model, ModelID: 'm1', VendorID: 'v1', APIName: 'mock-realtime' };
+        const user = { ID: 'u-1', Name: 'Caller', Email: 'c@test.com' } as UserInfo;
+        const provider = {} as IMetadataProvider;
+
+        const prep = await svc.PrepareClientSession(
+            makePrepInput({
+                AgentSessionID: 'b0b0b0b0-0000-4000-8000-000000000001',
+                ExtraTools: [
+                    { Name: 'ContextTool', Description: 'Runs client context & channel verbs', ParametersSchema: { type: 'object' } },
+                ],
+                ConversationArtifacts: [
+                    {
+                        ArtifactID: '9905B267-9D57-4F24-ACC1-8CFCA099D518',
+                        Name: 'AI That Thinks in Pictures',
+                        Type: 'Markdown Document',
+                        LatestVersionID: '2ADF5E7D-6A31-44C5-8A46-48401C8E6E9C',
+                        LatestVersionNumber: 3,
+                    },
+                    {
+                        ArtifactID: '9DE9F9A2-3EA1-40F1-9C8E-62F4D8C03561',
+                        Name: 'Diffusion Model Comparison',
+                        Type: 'Excel Spreadsheet',
+                        LatestVersionNumber: 2,
+                    },
+                ],
+            }),
+            user,
+            provider,
+        );
+
+        expect(prep.Success).toBe(true);
+        const prompt = model.LastParams?.SystemPrompt ?? '';
+        expect(prompt).toContain('ArtifactWorkspace');
+        expect(prompt).toContain('Artifacts already in this conversation');
+        expect(prompt).toContain('9905B267-9D57-4F24-ACC1-8CFCA099D518');
+        expect(prompt).toContain('AI That Thinks in Pictures');
+        expect(prompt).toContain('Markdown Document');
+        expect(prompt).toContain('LatestVersion: v3');
+        expect(prompt).toContain('9DE9F9A2-3EA1-40F1-9C8E-62F4D8C03561');
+    });
+});
+
 

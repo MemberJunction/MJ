@@ -8,6 +8,12 @@
  *   and parallelized layout saves in `TaskGraphDispatcher.persistComputedLayout`.
  */
 import { describe, it, expect, vi } from 'vitest';
+
+// Action authorization has its own tests; here every action is runnable.
+vi.mock('@memberjunction/actions-base', async (importOriginal) => ({
+    ...(await importOriginal<typeof import('@memberjunction/actions-base')>()),
+    CheckActionRunAuthorization: async () => null,
+}));
 import { RunView, type IMetadataProvider, type RunViewParams, type UserInfo } from '@memberjunction/core';
 import type { MJTaskDependencyEntity, MJTaskEntity } from '@memberjunction/core-entities';
 import { TaskGraphDispatcher, type ClaimedTaskCandidate } from '../TaskGraphDispatcher';
@@ -82,7 +88,7 @@ function makeChildTask(fields: {
 }): MJTaskEntity & { Save: ReturnType<typeof vi.fn>; Load: ReturnType<typeof vi.fn> } {
     const saveFn = vi.fn().mockResolvedValue(true);
     const loadFn = vi.fn().mockResolvedValue(true);
-    return {
+    const row: Record<string, unknown> = {
         ID: fields.ID,
         ParentID: fields.ParentID,
         Name: fields.Name,
@@ -104,7 +110,10 @@ function makeChildTask(fields: {
         ConfigurationObject: fields.ConfigurationObject ?? null,
         Save: saveFn,
         Load: loadFn,
-    } as unknown as MJTaskEntity & { Save: ReturnType<typeof vi.fn>; Load: ReturnType<typeof vi.fn> };
+    };
+    // A BaseEntity's GetAll(): its field values, without the methods (the idle-graph fingerprint reads it).
+    row.GetAll = () => Object.fromEntries(Object.entries(row).filter(([, v]) => typeof v !== 'function'));
+    return row as unknown as MJTaskEntity & { Save: ReturnType<typeof vi.fn>; Load: ReturnType<typeof vi.fn> };
 }
 
 function makeDependency(id: string, taskId: string, dependsOnTaskId: string): MJTaskDependencyEntity {
@@ -466,7 +475,7 @@ describe('TaskGraphDispatcher polling & execution query optimizations (Items 2.1
             { CreateProvider: async () => provider },
             agentRunner,
             TEST_USER,
-            { InstanceID: 'test-disp-2', MaxConcurrentTasks: 5 },
+            { InstanceID: 'test-disp-2', MaxConcurrentTasks: 5, Governance: { Enabled: false } },
             undefined,
             undefined,
             actionRunner,
@@ -476,10 +485,12 @@ describe('TaskGraphDispatcher polling & execution query optimizations (Items 2.1
             claims: {
                 CompleteClaimed: ReturnType<typeof vi.fn>;
                 Heartbeat: ReturnType<typeof vi.fn>;
+                HeartbeatWithOutcome: ReturnType<typeof vi.fn>;
             };
         }).claims;
         claimsStub.CompleteClaimed = vi.fn().mockResolvedValue(true);
         claimsStub.Heartbeat = vi.fn().mockResolvedValue(true);
+        claimsStub.HeartbeatWithOutcome = vi.fn().mockResolvedValue('extended');
 
         const candidate: ClaimedTaskCandidate = {
             ID: claimedTask.ID,

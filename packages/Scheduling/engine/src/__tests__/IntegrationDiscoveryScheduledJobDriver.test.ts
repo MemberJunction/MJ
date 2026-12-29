@@ -3,6 +3,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 // Mock external dependencies (mirrors ActionScheduledJobDriver.test.ts).
 vi.mock('@memberjunction/global', () => ({
     RegisterClass: () => (target: unknown) => target,
+    RequiresSubclass: () => () => undefined,
     SafeJSONParse: (value: string) => { try { return JSON.parse(value); } catch { return null; } },
 }));
 

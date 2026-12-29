@@ -18,7 +18,12 @@ import { z } from 'zod';
 import { cosmiconfigSync } from 'cosmiconfig';
 import { LogError, LogStatus } from '@memberjunction/core';
 import { mergeConfigs } from '@memberjunction/config';
+import {
+  IsPIIDecisionModel, IsValidPIIEntityType, IsValidPIIPolicyProfile, PIIPolicyConfigurationError,
+  PIIProtectionEngine, PIIRedactionOperatorRegistry, PIIScrubPolicy, type IPIIDecisionModel, type PIIOperatorType,
+} from '@memberjunction/pii-protection';
 import { OAuthProxyRateLimitSchema, TrustProxySettingSchema } from './ProxySettings.js';
+import { RLSEnforcementSettingSchema } from './ProviderSetup.js';
 
 /**
  * IMPORTANT: Why we use dynamic import() for DEFAULT_SERVER_CONFIG
@@ -117,6 +122,31 @@ const mcpServerCommunicationToolInfoSchema = z.object({
   allowedProviders: z.array(z.string()).optional(),
 });
 
+/** Characters of text one Get_File_Text call returns by default: about 12,000 tokens, below the output limit of common MCP clients. */
+const DEFAULT_FILE_CHARACTERS_PER_CALL = 50_000;
+
+/** Largest file Get_File_Text reads by default. The file is parsed in memory, and a parser needs several times its size. */
+const DEFAULT_MAX_FILE_BYTES = 25 * 1024 * 1024; // 25 MB
+
+/**
+ * Zod schema for the file tool group (List_Record_Files, Get_File_Text). Off by default: turning it
+ * on sends the content of files a user can read to the MCP client that user connected.
+ */
+const mcpServerFileToolInfoSchema = z.object({
+  /** Master switch for the file tools */
+  enabled: z.boolean().optional().default(false),
+  /**
+   * Names of the `MJ: File Categories` whose files the tools may list and read (case-insensitive).
+   * Unset allows every file the user can read. When set, a file with no category is refused, and an
+   * empty list allows none.
+   */
+  allowedCategories: z.array(z.string()).optional(),
+  /** Most characters of text one Get_File_Text call returns; the caller asks for the rest by offset */
+  maxCharactersPerCall: z.number().int().positive().optional().default(DEFAULT_FILE_CHARACTERS_PER_CALL),
+  /** Largest file, in bytes, Get_File_Text reads */
+  maxFileBytes: z.number().int().positive().optional().default(DEFAULT_MAX_FILE_BYTES),
+});
+
 const mcpServerAgentToolInfoSchema = z.object({
   agentName: z.string().optional(),
   discover: z.boolean().optional().default(false),
@@ -157,8 +187,13 @@ const oauthProxySettingsSchema = z.object({
    * If not specified, the first available provider is used.
    */
   upstreamProvider: z.string().optional(),
-  /** TTL for registered clients in milliseconds (default: 24 hours) */
-  clientTtlMs: z.number().default(24 * 60 * 60 * 1000),
+  /**
+   * Lifetime of a client registration in milliseconds; `0` means it never expires.
+   * When unset: with `jwtSigningSecret` configured, registrations are signed into the client ID,
+   * survive restarts and never expire; without it they are held in memory for 24 hours and lost
+   * on restart.
+   */
+  clientTtlMs: z.number().nonnegative().optional(),
   /** TTL for authorization state in milliseconds (default: 10 minutes) */
   stateTtlMs: z.number().default(10 * 60 * 1000),
   /**
@@ -234,7 +269,24 @@ const mcpServerAuthSettingsSchema = z.object({
   proxy: oauthProxySettingsSchema.optional(),
 });
 
+const piiScrubbingSchema = z.object({
+  enabled: z.boolean().default(false),
+  // Trusted runtime dependencies from the host configuration only, never client input.
+  engine: z.instanceof(PIIProtectionEngine).optional(),
+  stage2Model: z.custom<IPIIDecisionModel>(IsPIIDecisionModel, 'Invalid Stage-2 decision model').optional(),
+  profile: z.string().refine(IsValidPIIPolicyProfile, 'Invalid PII profile').optional(),
+  mode: z.string().refine(
+    (value): value is PIIOperatorType => PIIRedactionOperatorRegistry.CreateDefault().Has(value),
+    'Invalid PII operator'
+  ).optional(),
+  entityTypes: z.array(z.string().refine(IsValidPIIEntityType, 'Invalid PII entity type')).optional(),
+  allowPaths: z.array(z.string()).optional(),
+  forceRedactPaths: z.array(z.string()).optional(),
+});
+
 const mcpServerInfoSchema = z.object({
+  /** Scrub entity values only after field projection. Use `**.Field` to match records and view rows. */
+  piiScrubbing: piiScrubbingSchema.optional(),
   port: z.coerce.number().optional().default(3100),
   entityTools: z.array(mcpServerEntityToolInfoSchema).optional(),
   actionTools: z.array(mcpServerActionToolInfoSchema).optional(),
@@ -243,6 +295,7 @@ const mcpServerInfoSchema = z.object({
   queryTools: mcpServerQueryToolInfoSchema.optional(),
   promptTools: z.array(mcpServerPromptToolInfoSchema).optional(),
   communicationTools: mcpServerCommunicationToolInfoSchema.optional(),
+  fileTools: mcpServerFileToolInfoSchema.optional(),
   enableMCPServer: z.boolean().optional().default(false),
   systemApiKey: z.string().optional(),
   /** OAuth authentication settings for the MCP Server */
@@ -254,6 +307,32 @@ const mcpServerInfoSchema = z.object({
    * proxy's per-IP rate limit. Leave unset when clients connect directly.
    */
   trustProxy: TrustProxySettingSchema.optional(),
+  /**
+   * Idle timeout (ms) after which an unused Streamable HTTP session is closed and released.
+   * Defaults to 24 hours (`86_400_000`). Set to `0` to disable idle session expiration.
+   */
+  sessionIdleTtlMs: z.number().nonnegative().optional(),
+  /**
+   * Interval (ms) between background sweeps for idle Streamable HTTP sessions.
+   * Defaults to 5 minutes (`300_000`).
+   */
+  sessionSweepIntervalMs: z.number().nonnegative().optional(),
+  /**
+   * The oldest (seconds) this server's cached users and roles may be when a request is
+   * authenticated. Every request is authenticated, so this bounds how long a user deactivated or a
+   * role reassigned in MJAPI can keep working here. When the cache is older, it is compared with
+   * the database first (one small query) and reloaded only if something changed. The check runs on
+   * demand, so an idle server sends no queries. Defaults to 60. Set to `0` to turn the check off.
+   */
+  userCacheMaxAgeSeconds: z.number().nonnegative().optional(),
+  /**
+   * How long (seconds) after its last full reload the user cache reloads every user, on the next
+   * authentication that runs the check above. It bounds how long a change the comparison cannot name
+   * (one committed after the comparison's lookback) stays cached. Runs on demand, so an idle server
+   * sends no queries. Defaults to 21600 (six hours), as MJAPI's `userCacheReconcileIntervalSeconds`.
+   * Set to `0` to turn it off.
+   */
+  userCacheReconcileIntervalSeconds: z.number().nonnegative().optional(),
 });
 
 const configInfoSchema = z.object({
@@ -277,6 +356,9 @@ const configInfoSchema = z.object({
 
   mjCoreSchema: z.string(),
 
+  // Which entities the database protects itself; the block MJAPI reads
+  rlsEnforcement: RLSEnforcementSettingSchema,
+
   // System API key from MJ_API_KEY environment variable
   // Note: This may come from DEFAULT_SERVER_CONFIG, but initConfig() also reads
   // directly from process.env to handle cases where dotenv runs after MJServer import
@@ -292,6 +374,7 @@ export type MCPServerAgentManagementToolInfo = z.infer<typeof mcpServerAgentMana
 export type MCPServerQueryToolInfo = z.infer<typeof mcpServerQueryToolInfoSchema>;
 export type MCPServerPromptToolInfo = z.infer<typeof mcpServerPromptToolInfoSchema>;
 export type MCPServerCommunicationToolInfo = z.infer<typeof mcpServerCommunicationToolInfoSchema>;
+export type MCPServerFileToolInfo = z.infer<typeof mcpServerFileToolInfoSchema>;
 export type MCPServerAuthSettingsInfo = z.infer<typeof mcpServerAuthSettingsSchema>;
 export type OAuthProxySettingsInfo = z.infer<typeof oauthProxySettingsSchema>;
 
@@ -533,8 +616,11 @@ function loadConfig(defaultConfig: Record<string, unknown>): ConfigInfo {
   // Validate the merged configuration
   const configParsing = configInfoSchema.safeParse(mergedConfig);
   if (!configParsing.success) {
+    const piiIssue = configParsing.error.issues.find(issue => issue.path.includes('piiScrubbing'));
+    if (piiIssue) throw new PIIPolicyConfigurationError(`Configuration validation failed for piiScrubbing. ${piiIssue.message}`);
     LogError('Error parsing config file', null, JSON.stringify(configParsing.error.issues, null, 2));
     throw new Error('Configuration validation failed');
   }
+  PIIScrubPolicy.FromSettings(configParsing.data.mcpServerSettings?.piiScrubbing);
   return configParsing.data;
 }

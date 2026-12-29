@@ -46,12 +46,22 @@ import {
 } from './types/payload-operations';
 import { IsUnsafeObjectKey, StripUnsafeObjectKeys } from './unsafe-object-keys';
 import {
+    ApplyDeferredContainerReplacements,
     BuildNestedValue,
+    CollectDeferredContainerReplacement,
+    CollectProtectedDeferredSlots,
+    DeferredContainerReplacement,
     FormatPayloadPath,
+    GetAtPayloadSegments,
+    HasCompatibleContainerPrefix,
+    IsEmptiedPayloadContainer,
     IsPathKey,
+    IsPlainPayloadObject,
     ParsePathKey,
     PayloadPathSegment,
-    ResolvePayloadPath
+    ProtectedDeferredSlots,
+    ResolvePayloadPath,
+    ShouldPreserveArraySlot,
 } from './payload-path-keys';
 
 type ChangeBucket = 'updateElements' | 'newElements' | 'removeElements' | 'replaceElements';
@@ -278,7 +288,8 @@ export class PayloadManager {
         parentPayload: P | null | undefined, 
         subAgentPayload: Partial<P> | null | undefined, 
         upstreamPaths: string[],
-        verbose?: boolean
+        verbose?: boolean,
+        childStartPayload?: Partial<P> | null
     ): PayloadManagerResult<P> {
         const blockedOperations: Array<{
             path: string;
@@ -342,7 +353,7 @@ export class PayloadManager {
         const result = this.fastCloneDeep(parentPayload || {});
 
         // Check each path in the sub-agent payload
-        const mergeResult = this.mergeAllowedPaths(result, subAgentPayload, upstreamPaths, subAgentName, verbose);
+        const mergeResult = this.mergeAllowedPaths(result, subAgentPayload, upstreamPaths, subAgentName, verbose, childStartPayload);
         
         return {
             result: result as P,
@@ -359,9 +370,10 @@ export class PayloadManager {
         parentPayload: P | null | undefined, 
         subAgentPayload: Partial<P> | null | undefined, 
         upstreamPaths: string[],
-        verbose?: boolean
+        verbose?: boolean,
+        childStartPayload?: Partial<P> | null
     ): PayloadManagerResult<P> {
-        return this.MergeUpstreamPayload(subAgentName, parentPayload, subAgentPayload, upstreamPaths, verbose);
+        return this.MergeUpstreamPayload(subAgentName, parentPayload, subAgentPayload, upstreamPaths, verbose, childStartPayload);
     }
 
     /**
@@ -529,7 +541,8 @@ export class PayloadManager {
         subAgentPayload: Partial<P>,
         upstreamPaths: string[],
         subAgentName: string,
-        verbose?: boolean
+        verbose?: boolean,
+        childStartPayload?: Partial<P> | null
     ): {
         counts: { additions: number; updates: number; deletions: number };
         warnings: string[];
@@ -542,8 +555,8 @@ export class PayloadManager {
             timestamp: string;
         }>;
     } {
-        // Get all paths from sub-agent payload
-        const subAgentPaths = this.getAllPaths(subAgentPayload);
+        // Get all paths (with raw segment arrays) from sub-agent payload
+        const subAgentEntries = this.getAllPathEntries(subAgentPayload);
         const parsedUpstreamRules = this.getParsedPatternRules(upstreamPaths);
         const counts = { additions: 0, updates: 0, deletions: 0 };
         
@@ -555,11 +568,17 @@ export class PayloadManager {
             operation: string;
             reason: string;
         }> = [];
+        const deferredReplacements = new Map<string, DeferredContainerReplacement>();
         
         // Check each path against allowed patterns
-        for (const actualPath of subAgentPaths) {
-            const subAgentValue = _.get(subAgentPayload, actualPath);
-            const originalValue = _.get(result, actualPath);
+        for (const entry of subAgentEntries) {
+            const { path: actualPath, segments } = entry;
+            if (CollectDeferredContainerReplacement(result, subAgentPayload, entry, deferredReplacements)) {
+                continue;
+            }
+
+            const subAgentValue = this.getAtSegments(subAgentPayload, segments);
+            const originalValue = this.getAtSegments(result, segments);
             
             // Determine the operation type
             const operation: PayloadOperation = originalValue === undefined ? 'add' : 'update';
@@ -573,7 +592,7 @@ export class PayloadManager {
                 } else if (!_.isEqual(originalValue, subAgentValue)) {
                     counts.updates++;
                 }
-                _.set(result as object, actualPath, this.fastCloneDeep(subAgentValue));
+                this.setAtSegments(result, subAgentPayload, segments, this.fastCloneDeep(subAgentValue));
             } else {
                 // Only track if the sub-agent is trying to change the value
                 if (!_.isEqual(subAgentValue, originalValue)) {
@@ -592,16 +611,19 @@ export class PayloadManager {
         }
         
         // Also check for deletions (paths in result but not in subAgentPayload)
-        const resultPaths = this.getAllPaths(result);
+        const resultEntries = this.getAllPathEntries(result);
+        const vacatedSegmentsList: string[][] = [];
 
-        // Paths this merge actually removed. Only the array elements sitting on these paths may
-        // be pruned for recursive emptiness afterwards — see pruneVacatedArrayElements for why
-        // that scope is the whole point.
-        const vacatedPaths: string[] = [];
-
-        for (const resultPath of resultPaths) {
-            const resultValue = _.get(result, resultPath);
-            const subAgentValue = _.get(subAgentPayload, resultPath);
+        for (const entry of resultEntries) {
+            const { path: resultPath, segments } = entry;
+            // Skip paths never handed to the child downstream so scoping never fabricates delete violations.
+            if (childStartPayload != null && this.getAtSegments(childStartPayload, segments) === undefined) {
+                continue;
+            }
+            const resultValue = this.getAtSegments(result, segments);
+            const subAgentValue = HasCompatibleContainerPrefix(result, subAgentPayload, segments)
+                ? this.getAtSegments(subAgentPayload, segments)
+                : undefined;
             
             // If the path exists in result but not in subAgentPayload, it's a deletion attempt
             if (resultValue !== undefined && subAgentValue === undefined) {
@@ -610,8 +632,8 @@ export class PayloadManager {
                 
                 if (isDeleteAllowed) {
                     // Delete the path from result
-                    _.unset(result, resultPath);
-                    vacatedPaths.push(resultPath);
+                    this.unsetAtSegments(result, segments);
+                    vacatedSegmentsList.push(segments);
                     counts.deletions++;
                 } else {
                     const isPathAllowed = this.isPathAllowed(resultPath, upstreamPaths, parsedUpstreamRules);
@@ -626,13 +648,25 @@ export class PayloadManager {
             }
         }
         
-        // Drop the array elements this merge emptied out. Scoped to the paths just unset, so it
-        // cannot touch a pre-existing element that merely looks empty, nor one whose deletion was
-        // blocked above.
-        this.pruneVacatedArrayElements(result, vacatedPaths);
-
-        // Clean up any empty objects that resulted from property deletions in arrays
-        this.cleanupEmptyArrayElements(result);
+        // Drop the array elements this merge emptied out, keeping deferred slots & preceding sibling indices unshifted.
+        const protectedDeferredSlots = CollectProtectedDeferredSlots(deferredReplacements);
+        this.pruneVacatedArrayElements(result, vacatedSegmentsList, protectedDeferredSlots, true);
+        this.cleanupEmptyArrayElements(result, protectedDeferredSlots, [], true);
+        ApplyDeferredContainerReplacements(deferredReplacements, {
+            Result: result,
+            SubAgentPayload: subAgentPayload,
+            IsOperationAllowed: (path, op) => this.isOperationAllowedForPath(path, op, upstreamPaths, parsedUpstreamRules),
+            IsPathAllowed: (path) => this.isPathAllowed(path, upstreamPaths, parsedUpstreamRules),
+            SetAtSegments: (target, sourceTemplate, segments, value) => this.setAtSegments(target, sourceTemplate, segments, value),
+            CloneDeep: <T>(value: T) => this.fastCloneDeep(value),
+            Counts: counts,
+            UnauthorizedChanges: unauthorizedChanges,
+        });
+        // Sweep any genuine empty elements that only stayed to keep downstream deferred replacement indices aligned.
+        if (protectedDeferredSlots.Keys.size > 0) {
+            this.pruneVacatedArrayElements(result, vacatedSegmentsList, protectedDeferredSlots, false);
+            this.cleanupEmptyArrayElements(result, protectedDeferredSlots, [], false);
+        }
         
         const warnings: string[] = [];
         const blockedOperations: Array<{
@@ -688,14 +722,20 @@ export class PayloadManager {
      * 
      * @private
      */
-    private countChanges(original: any, modified: any, counts: { additions: number; updates: number; deletions: number }): void {
-        const originalPaths = this.getAllPaths(original || {});
-        const modifiedPaths = this.getAllPaths(modified || {});
+    private countChanges(original: unknown, modified: unknown, counts: { additions: number; updates: number; deletions: number }): void {
+        const originalEntries = this.getAllPathEntries(original || {});
+        const modifiedEntries = this.getAllPathEntries(modified || {});
+        const modifiedPathSet = new Set(modifiedEntries.map(e => e.path));
         
         // Check for additions and updates
-        for (const path of modifiedPaths) {
-            const originalValue = _.get(original, path);
-            const modifiedValue = _.get(modified, path);
+        for (const entry of modifiedEntries) {
+            const originalValue = this.getAtSegments(original, entry.segments);
+            const modifiedValue = this.getAtSegments(modified, entry.segments);
+
+            // An emptied array or plain object is accounted for as per-element/per-key deletions below.
+            if (IsEmptiedPayloadContainer(originalValue, modifiedValue)) {
+                continue;
+            }
             
             if (originalValue === undefined) {
                 counts.additions++;
@@ -705,8 +745,8 @@ export class PayloadManager {
         }
         
         // Check for deletions
-        for (const path of originalPaths) {
-            if (!modifiedPaths.includes(path)) {
+        for (const entry of originalEntries) {
+            if (!modifiedPathSet.has(entry.path)) {
                 counts.deletions++;
             }
         }
@@ -756,33 +796,150 @@ export class PayloadManager {
     }
 
     /**
-     * Gets all leaf paths from an object.
-     * 
+     * Gets all leaf paths (and empty container paths) from an object, preserving literal
+     * segment names so keys containing `.` or `[` are not split during value lookup/assignment.
+     *
      * @private
      */
-    private getAllPaths(obj: any, currentPath: string[] = []): string[] {
-        const paths: string[] = [];
-        
+    private getAllPathEntries(
+        obj: unknown,
+        currentPath: string[] = [],
+        currentSegments: string[] = []
+    ): Array<{ path: string; segments: string[] }> {
+        const entries: Array<{ path: string; segments: string[] }> = [];
+
         if (!obj || typeof obj !== 'object') {
-            return currentPath.length > 0 ? [currentPath.join('.')] : [];
+            return currentPath.length > 0 ? [{ path: currentPath.join('.'), segments: currentSegments }] : [];
         }
-        
+
         if (Array.isArray(obj)) {
-            obj.forEach((item, index) => {
-                paths.push(...this.getAllPaths(item, [...currentPath, `[${index}]`]));
-            });
+            if (obj.length === 0 && currentPath.length > 0) {
+                entries.push({ path: currentPath.join('.'), segments: currentSegments });
+            } else {
+                obj.forEach((item, index) => {
+                    entries.push(
+                        ...this.getAllPathEntries(
+                            item,
+                            [...currentPath, `[${index}]`],
+                            [...currentSegments, String(index)]
+                        )
+                    );
+                });
+            }
         } else {
-            const keys = Object.keys(obj);
+            const record = obj as Record<string, unknown>;
+            const keys = Object.keys(record).filter(k => !IsUnsafeObjectKey(k));
             if (keys.length === 0 && currentPath.length > 0) {
-                paths.push(currentPath.join('.'));
+                entries.push({ path: currentPath.join('.'), segments: currentSegments });
             } else {
                 for (const key of keys) {
-                    paths.push(...this.getAllPaths(obj[key], [...currentPath, key]));
+                    entries.push(
+                        ...this.getAllPathEntries(
+                            record[key],
+                            [...currentPath, key],
+                            [...currentSegments, key]
+                        )
+                    );
                 }
             }
         }
-        
-        return paths;
+
+        return entries;
+    }
+
+    /**
+     * Reads a nested property by walking literal path segments without splitting segment keys on `.` or `[`.
+     *
+     * @private
+     */
+    private getAtSegments(obj: unknown, segments: string[]): unknown {
+        return GetAtPayloadSegments(obj, segments);
+    }
+
+    /**
+     * Writes a nested property by walking literal path segments without splitting segment keys on `.` or `[`.
+     * Uses `sourceTemplate` to decide whether a missing intermediate container should be an array or plain object.
+     *
+     * @private
+     */
+    private setAtSegments(target: unknown, sourceTemplate: unknown, segments: string[], value: unknown): void {
+        if (!target || typeof target !== 'object' || segments.length === 0) {
+            return;
+        }
+        let curTarget: unknown = target;
+        let curSource: unknown = sourceTemplate;
+
+        for (let i = 0; i < segments.length - 1; i++) {
+            const seg = segments[i];
+            if (IsUnsafeObjectKey(seg)) {
+                return;
+            }
+            const nextSource = this.getAtSegments(curSource, [seg]);
+            const shouldBeArray = Array.isArray(nextSource);
+
+            if (Array.isArray(curTarget)) {
+                const idx = /^\d+$/.test(seg) ? Number(seg) : -1;
+                if (idx < 0) {
+                    return;
+                }
+                const existing = curTarget[idx];
+                if (existing === null || existing === undefined || typeof existing !== 'object' || Array.isArray(existing) !== shouldBeArray) {
+                    curTarget[idx] = shouldBeArray ? [] : {};
+                }
+                curTarget = curTarget[idx];
+            } else if (curTarget && typeof curTarget === 'object') {
+                const rec = curTarget as Record<string, unknown>;
+                const existing = Object.prototype.hasOwnProperty.call(rec, seg) ? rec[seg] : undefined;
+                if (existing === null || existing === undefined || typeof existing !== 'object' || Array.isArray(existing) !== shouldBeArray) {
+                    rec[seg] = shouldBeArray ? [] : {};
+                }
+                curTarget = rec[seg];
+            } else {
+                return;
+            }
+            curSource = nextSource;
+        }
+
+        const lastSeg = segments[segments.length - 1];
+        if (IsUnsafeObjectKey(lastSeg)) {
+            return;
+        }
+        if (Array.isArray(curTarget)) {
+            const idx = /^\d+$/.test(lastSeg) ? Number(lastSeg) : -1;
+            if (idx >= 0) {
+                curTarget[idx] = value;
+            }
+        } else if (curTarget && typeof curTarget === 'object') {
+            (curTarget as Record<string, unknown>)[lastSeg] = value;
+        }
+    }
+
+    /**
+     * Unsets a property by walking literal path segments without splitting segment keys on `.` or `[`.
+     * For array elements, uses `delete arr[idx]` so {@link pruneVacatedArrayElements} can splice holes in descending order.
+     *
+     * @private
+     */
+    private unsetAtSegments(target: unknown, segments: string[]): void {
+        if (!target || typeof target !== 'object' || segments.length === 0) {
+            return;
+        }
+        const parent = segments.length === 1 ? target : this.getAtSegments(target, segments.slice(0, -1));
+        if (!parent || typeof parent !== 'object') {
+            return;
+        }
+        const lastSeg = segments[segments.length - 1];
+        if (IsUnsafeObjectKey(lastSeg)) {
+            return;
+        }
+        if (Array.isArray(parent)) {
+            const idx = /^\d+$/.test(lastSeg) ? Number(lastSeg) : -1;
+            if (idx >= 0 && idx < parent.length) {
+                delete parent[idx];
+            }
+        } else {
+            delete (parent as Record<string, unknown>)[lastSeg];
+        }
     }
 
     /**
@@ -839,7 +996,7 @@ export class PayloadManager {
      * performed on the parent's own data, by a sub-agent with no write permission for it.
      *
      * So the recursive-vacancy criterion is applied to exactly the positions this merge touched:
-     * the paths handed to `_.unset` on an AUTHORIZED delete. An untouched element is never a
+     * the paths handed to `unsetAtSegments` on an AUTHORIZED delete. An untouched element is never a
      * candidate no matter how empty it looks, which keeps every pre-existing payload byte-identical
      * through a merge and keeps the guardrail's blocked/allowed decision the only thing that can
      * remove parent data.
@@ -847,7 +1004,7 @@ export class PayloadManager {
      * MECHANICS
      *
      * For each vacated path, every prefix is a candidate position — the vacated leaf's own slot
-     * included, since `_.unset` on an array index leaves a hole (`['a', 'b', <hole>]`, which
+     * included, since deleting an array index leaves a hole (`['a', 'b', <hole>]`, which
      * serializes as `["a","b",null]`) rather than shortening the array. A prefix qualifies when
      * its last segment is an array index and its parent resolves to an array; the element there is
      * then dropped if {@link isVacantValue}. Unlike the global sweep, nested ARRAYS are eligible
@@ -863,13 +1020,17 @@ export class PayloadManager {
      * running off the shortened end, and no candidate index lands on its former neighbour.
      *
      * @param result The merged payload, mutated in place.
-     * @param vacatedPaths Paths passed to `_.unset` during this merge's authorized deletions, in
-     *                     `getAllPaths()` form (array indices as `[0]`, segments joined with `.`).
+     * @param vacatedSegmentsList Segment arrays passed to `unsetAtSegments` during this merge's authorized deletions.
      *
      * @private
      */
-    private pruneVacatedArrayElements(result: unknown, vacatedPaths: string[]): void {
-        if (!result || typeof result !== 'object' || vacatedPaths.length === 0) {
+    private pruneVacatedArrayElements(
+        result: unknown,
+        vacatedSegmentsList: string[][],
+        protectedDeferredSlots?: ProtectedDeferredSlots,
+        preserveFollowing: boolean = false
+    ): void {
+        if (!result || typeof result !== 'object' || vacatedSegmentsList.length === 0) {
             return;
         }
 
@@ -878,22 +1039,20 @@ export class PayloadManager {
         // literally named '0.1' collide with the nested path ['0', '1'].
         const candidates = new Map<string, { containerSegments: string[]; indices: Set<number> }>();
 
-        for (const vacatedPath of vacatedPaths) {
-            // `_.toPath` understands the `rows.[1].name` form `getAllPaths` produces.
-            const segments = _.toPath(vacatedPath);
-
+        for (const segments of vacatedSegmentsList) {
             for (let depth = segments.length; depth >= 1; depth--) {
                 const segment = segments[depth - 1];
                 if (!/^\d+$/.test(segment)) {
                     continue; // an object key, so this prefix is not an array element
                 }
+                if (ShouldPreserveArraySlot(segments.slice(0, depth), protectedDeferredSlots, preserveFollowing)) {
+                    continue; // keep slot/prefix stable until ApplyDeferredContainerReplacements overwrites it
+                }
 
                 const containerSegments = segments.slice(0, depth - 1);
-                // `_.get(obj, [])` is undefined, so the payload root has to be named directly —
-                // a payload can legitimately BE an array.
                 const container = containerSegments.length === 0
                     ? result
-                    : _.get(result as object, containerSegments);
+                    : this.getAtSegments(result, containerSegments);
                 if (!Array.isArray(container)) {
                     continue; // a numeric key on a plain object is not an array position
                 }
@@ -916,7 +1075,7 @@ export class PayloadManager {
         for (const { containerSegments, indices } of ordered) {
             const container = containerSegments.length === 0
                 ? result
-                : _.get(result as object, containerSegments);
+                : this.getAtSegments(result, containerSegments);
             if (!Array.isArray(container)) {
                 continue; // an ancestor element was already removed, taking this array with it
             }
@@ -950,7 +1109,12 @@ export class PayloadManager {
      *
      * @private
      */
-    private cleanupEmptyArrayElements(obj: any): void {
+    private cleanupEmptyArrayElements(
+        obj: any,
+        protectedDeferredSlots?: ProtectedDeferredSlots,
+        currentSegments: string[] = [],
+        preserveFollowing: boolean = false
+    ): void {
         if (!obj || typeof obj !== 'object') {
             return;
         }
@@ -961,20 +1125,20 @@ export class PayloadManager {
             let writeIndex = 0;
             for (let readIndex = 0; readIndex < obj.length; readIndex++) {
                 const element = obj[readIndex];
-                
-                // Keep the element if it's not an empty object
-                // An empty object is one that is an object with no own properties
-                const shouldKeep = !(
-                    element !== null && 
-                    typeof element === 'object' && 
-                    !Array.isArray(element) && 
-                    Object.keys(element).length === 0
-                );
-                
-                if (shouldKeep) {
+                const elementSegments = [...currentSegments, String(readIndex)];
+                const isProtectedSlot = ShouldPreserveArraySlot(elementSegments, protectedDeferredSlots, preserveFollowing);
+
+                // Keep the element if it's reserved for a deferred replacement or is not an empty object
+                const isEmptyObject =
+                    element !== null &&
+                    typeof element === 'object' &&
+                    !Array.isArray(element) &&
+                    Object.keys(element).length === 0;
+
+                if (isProtectedSlot || !isEmptyObject) {
                     // First recurse into the element to clean up any nested arrays
-                    this.cleanupEmptyArrayElements(element);
-                    
+                    this.cleanupEmptyArrayElements(element, protectedDeferredSlots, elementSegments, preserveFollowing);
+
                     // Then keep the element in the array
                     if (writeIndex !== readIndex) {
                         obj[writeIndex] = element;
@@ -982,13 +1146,13 @@ export class PayloadManager {
                     writeIndex++;
                 }
             }
-            
+
             // Truncate the array to remove the empty slots at the end
             obj.length = writeIndex;
         } else {
             // For objects, recursively clean up any nested arrays
             for (const key of Object.keys(obj)) {
-                this.cleanupEmptyArrayElements(obj[key]);
+                this.cleanupEmptyArrayElements(obj[key], protectedDeferredSlots, [...currentSegments, key], preserveFollowing);
             }
         }
     }
@@ -1185,7 +1349,7 @@ export class PayloadManager {
             // Only plain objects merge key by key. A Date or class instance has no own keys to merge,
             // so recursing would collapse it to `{}`; like an array or primitive, it replaces the
             // destination value.
-            if (this.isPlainObject(srcVal) && this.isPlainObject(destVal)) {
+            if (IsPlainPayloadObject(srcVal) && IsPlainPayloadObject(destVal)) {
                 result[key] = this.DeepMerge(destVal, srcVal);
             } else {
                 result[key] = this.fastCloneDeep(srcVal);
@@ -1204,19 +1368,6 @@ export class PayloadManager {
     private _defaultDiffer = new DeepDiffer();
     private _pathPatternRegexCache = new Map<string, RegExp>();
 
-    /** True for an object literal or `Object.create(null)` object: not an array, Date or class instance. */
-    private isPlainObject(value: unknown): value is Record<string, unknown> {
-        if (value === null || typeof value !== 'object' || Array.isArray(value)) {
-            return false;
-        }
-        const proto = Object.getPrototypeOf(value);
-        return proto === Object.prototype || proto === null;
-    }
-
-    /**
-     * Fast deep-clone for JSON-like payload trees (plain objects, arrays, primitives),
-     * falling back to lodash `_.cloneDeep` for exotic instances (Date, Map, Set, etc.).
-     */
     private fastCloneDeep<T>(value: T): T {
         if (value === null || typeof value !== 'object') {
             return value;
@@ -1230,7 +1381,7 @@ export class PayloadManager {
             }
             return copy as unknown as T;
         }
-        if (this.isPlainObject(value)) {
+        if (IsPlainPayloadObject(value)) {
             const copy: Record<string, unknown> = {};
             const keys = Object.keys(value);
             for (let i = 0; i < keys.length; i++) {
@@ -1284,7 +1435,7 @@ export class PayloadManager {
         warnings: string[],
         blockedOperations: BlockedOperation[]
     ): NormalizedChangeRequest {
-        const root: Record<string, unknown> = this.isPlainObject(originalPayload) ? originalPayload : {};
+        const root: Record<string, unknown> = IsPlainPayloadObject(originalPayload) ? originalPayload : {};
         const replacements: PathReplacement[] = [];
         if (!CHANGE_BUCKETS.some(bucket => this.bucketHasPathKeys(changeRequest[bucket], root))) {
             return { Request: changeRequest, Replacements: replacements };
@@ -1293,7 +1444,7 @@ export class PayloadManager {
         const expansions: PathExpansion[] = [];
         for (const bucket of CHANGE_BUCKETS) {
             const source = changeRequest[bucket];
-            if (!this.isPlainObject(source) || !this.bucketHasPathKeys(source, root)) continue;
+            if (!IsPlainPayloadObject(source) || !this.bucketHasPathKeys(source, root)) continue;
             const kept: Record<string, unknown> = {};
             for (const [key, value] of Object.entries(source)) {
                 if (IsPathKey(key) && !(key in root)) {
@@ -1312,7 +1463,7 @@ export class PayloadManager {
 
     /** True when a bucket has a top-level path key that is not a literal property of the payload. */
     private bucketHasPathKeys(bucket: unknown, root: Record<string, unknown>): boolean {
-        if (!this.isPlainObject(bucket)) return false;
+        if (!IsPlainPayloadObject(bucket)) return false;
         return Object.keys(bucket).some(key => IsPathKey(key) && !(key in root));
     }
 
@@ -1372,7 +1523,7 @@ export class PayloadManager {
      */
     private mergePathExpansion(request: AgentPayloadChangeRequest<Record<string, unknown>>, expansion: PathExpansion): void {
         const existing = request[expansion.Bucket];
-        const bucket: Record<string, unknown> = this.isPlainObject(existing) ? existing : {};
+        const bucket: Record<string, unknown> = IsPlainPayloadObject(existing) ? existing : {};
         const rootKey = String(expansion.Segments[0]);
         if (rootKey in bucket) {
             bucket[rootKey] = this.fastCloneDeep(bucket[rootKey]);
@@ -1722,13 +1873,19 @@ export class PayloadManager {
         requestHasDottedKeys: boolean = false,
         basePath: string[] = []
     ): void {
-        const pathStr = path.join('.');
-        
-        // Get change arrays for this path
-        const removeArray = pathStr ? _.get(changeRequest.removeElements, pathStr) : changeRequest.removeElements;
-        const updateArray = pathStr ? _.get(changeRequest.updateElements, pathStr) : changeRequest.updateElements;
-        const newArray = pathStr ? _.get(changeRequest.newElements, pathStr) : changeRequest.newElements;
-        const replaceArray = pathStr ? _.get(changeRequest.replaceElements, pathStr) : changeRequest.replaceElements;
+        // Get change arrays for this path using segment-aware lookup so keys containing '.' or '[' work
+        const removeArray = (path.length > 0
+            ? this.getChangeBucketValue(changeRequest.removeElements, path, requestHasDottedKeys)
+            : changeRequest.removeElements) as unknown[] | undefined;
+        const updateArray = (path.length > 0
+            ? this.getChangeBucketValue(changeRequest.updateElements, path, requestHasDottedKeys)
+            : changeRequest.updateElements) as unknown[] | undefined;
+        const newArray = (path.length > 0
+            ? this.getChangeBucketValue(changeRequest.newElements, path, requestHasDottedKeys)
+            : changeRequest.newElements) as unknown[] | undefined;
+        const replaceArray = (path.length > 0
+            ? this.getChangeBucketValue(changeRequest.replaceElements, path, requestHasDottedKeys)
+            : changeRequest.replaceElements) as unknown[] | undefined;
         
         // Build a new array with all changes applied
         const newTargetArray: unknown[] = [];
@@ -1914,7 +2071,7 @@ export class PayloadManager {
         basePath: string[] = []
     ): void {
         // Get all unique keys from change request
-        const changeKeys = this.getChangeKeys(changeRequest, path);
+        const changeKeys = this.getChangeKeys(changeRequest, path, requestHasDottedKeys);
         
         // Process changes for each key
         for (const key of changeKeys) {
@@ -1935,8 +2092,9 @@ export class PayloadManager {
         
         // After processing all changes, check for "_DELETE_" values in updateElements
         // This allows deletion within update operations at any depth
-        const pathStr = path.join('.');
-        const updateObj = pathStr ? _.get(changeRequest.updateElements, pathStr) : changeRequest.updateElements;
+        const updateObj = path.length > 0
+            ? this.getChangeBucketValue(changeRequest.updateElements, path, requestHasDottedKeys)
+            : changeRequest.updateElements;
         
         if (updateObj && typeof updateObj === 'object' && !Array.isArray(updateObj)) {
             const keysToDelete: string[] = [];
@@ -2002,13 +2160,12 @@ export class PayloadManager {
         requestHasDottedKeys: boolean = false,
         basePath: string[] = []
     ): void {
-        const pathStr = keyPath.join('.');
-        // The path checked against allowedPaths and reported when blocked. It differs from pathStr
+        // The path checked against allowedPaths and reported when blocked. It differs from keyPath
         // inside an array element merge, where keyPath is relative to the element.
         const permissionPath = [...basePath, ...keyPath].join('.');
         
         // Check for replacement first (complete replacement - remove then add)
-        const replaceValue = _.get(changeRequest.replaceElements, pathStr);
+        const replaceValue = this.getChangeBucketValue(changeRequest.replaceElements, keyPath, requestHasDottedKeys);
         if (replaceValue !== undefined) {
             // Check if appropriate operation is allowed (delete if exists, add if not)
             const operation = key in target ? 'update' : 'add';
@@ -2042,7 +2199,7 @@ export class PayloadManager {
         }
         
         // Check for deletion
-        const removeValue = _.get(changeRequest.removeElements, pathStr);
+        const removeValue = this.getChangeBucketValue(changeRequest.removeElements, keyPath, requestHasDottedKeys);
         if (removeValue === '__DELETE__') {
             // Check if delete operation is allowed
             if (allowedPaths && !this.isOperationAllowedForPath(permissionPath, 'delete', allowedPaths)) {
@@ -2067,7 +2224,7 @@ export class PayloadManager {
         }
         
         // Check for addition first
-        const newValue = _.get(changeRequest.newElements, pathStr);
+        const newValue = this.getChangeBucketValue(changeRequest.newElements, keyPath, requestHasDottedKeys);
         if (newValue !== undefined && !(key in target)) {
             // Check if add operation is allowed
             if (allowedPaths && !this.isOperationAllowedForPath(permissionPath, 'add', allowedPaths)) {
@@ -2091,7 +2248,7 @@ export class PayloadManager {
         }
         
         // Check for update
-        const updateValue = _.get(changeRequest.updateElements, pathStr);
+        const updateValue = this.getChangeBucketValue(changeRequest.updateElements, keyPath, requestHasDottedKeys);
 
         // Be forgiving: if AI put an update in newElements by mistake, treat it as an update
         // EXCEPTIONS where we should NOT treat newElements as updateElements:
@@ -2230,11 +2387,36 @@ export class PayloadManager {
     }
 
     /**
+     * Resolves a value inside a changeRequest bucket (`newElements`, `updateElements`, `removeElements`,
+     * `replaceElements`) by walking literal path segments first so keys containing `.` or `[`
+     * (e.g. `Files["index.html"]`) are never split into nested paths by lodash `_.get`.
+     * Falls back to `_.get` only when flat dotted keys were used at the top level (e.g. `TransformChangeRequestPaths`).
+     *
+     * @private
+     */
+    private getChangeBucketValue(bucket: unknown, segments: string[], requestHasDottedKeys: boolean): unknown {
+        if (!bucket || typeof bucket !== 'object' || segments.length === 0) {
+            return segments.length === 0 ? bucket : undefined;
+        }
+        const direct = this.getAtSegments(bucket, segments);
+        if (direct !== undefined || !requestHasDottedKeys) {
+            return direct;
+        }
+        if (segments.some(s => s.includes('.') || s.includes('['))) {
+            return undefined;
+        }
+        return _.get(bucket, segments.join('.'));
+    }
+
+    /**
      * Get all unique keys from change request for a given path
      */
-    private getChangeKeys<P = any>(changeRequest: AgentPayloadChangeRequest<P>, path: string[]): Set<string> {
+    private getChangeKeys<P = unknown>(
+        changeRequest: AgentPayloadChangeRequest<P>,
+        path: string[],
+        requestHasDottedKeys: boolean = false
+    ): Set<string> {
         const keys = new Set<string>();
-        const pathStr = path.join('.');
         
         const addKeysFromObject = (obj: unknown) => {
             if (obj && typeof obj === 'object' && !Array.isArray(obj)) {
@@ -2242,10 +2424,18 @@ export class PayloadManager {
             }
         };
         
-        const removeObj = pathStr ? _.get(changeRequest.removeElements, pathStr) : changeRequest.removeElements;
-        const updateObj = pathStr ? _.get(changeRequest.updateElements, pathStr) : changeRequest.updateElements;
-        const newObj = pathStr ? _.get(changeRequest.newElements, pathStr) : changeRequest.newElements;
-        const replaceObj = pathStr ? _.get(changeRequest.replaceElements, pathStr) : changeRequest.replaceElements;
+        const removeObj = path.length > 0
+            ? this.getChangeBucketValue(changeRequest.removeElements, path, requestHasDottedKeys)
+            : changeRequest.removeElements;
+        const updateObj = path.length > 0
+            ? this.getChangeBucketValue(changeRequest.updateElements, path, requestHasDottedKeys)
+            : changeRequest.updateElements;
+        const newObj = path.length > 0
+            ? this.getChangeBucketValue(changeRequest.newElements, path, requestHasDottedKeys)
+            : changeRequest.newElements;
+        const replaceObj = path.length > 0
+            ? this.getChangeBucketValue(changeRequest.replaceElements, path, requestHasDottedKeys)
+            : changeRequest.replaceElements;
         
         addKeysFromObject(removeObj);
         addKeysFromObject(updateObj);

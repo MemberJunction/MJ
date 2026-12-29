@@ -47,7 +47,7 @@ const PARTITION_CONDITIONS: readonly PartitionCondition[] = ['Idle', 'InFlight',
  * (03 §8). Every validation failure throws before any transport call.
  */
 export class WorkQueueOperatorService {
-    constructor(private readonly engine: WorkQueueOperatorEngine, private readonly log: Pick<WorkLogger, 'Error'> = NULL_WORK_LOGGER) {}
+    constructor(private readonly engine: WorkQueueOperatorEngine, private readonly log: Pick<WorkLogger, 'Error'> & Partial<Pick<WorkLogger, 'Warn'>> = NULL_WORK_LOGGER) {}
 
     public async GetSubscriptionStats(input: WorkQueueGetSubscriptionStatsInput): Promise<WorkQueueGetSubscriptionStatsOutput> {
         RequireInput(input);
@@ -97,6 +97,9 @@ export class WorkQueueOperatorService {
         const note = OptionalText(input.note, 'note', OPERATOR_MAX_NOTE_LENGTH);
         const operator = await this.engine.GetOperator(subscription);
         const result = await operator.Replay(this.binding(subscription), deliveryID, user.ID, note);
+        if (result.Supported && result.DeadLetterRemains) {
+            this.log.Warn?.(`Delivery ${deliveryID} of subscription '${subscription.Name}' was replayed, but its dead letter is still listed`);
+        }
         return { supported: result.Supported, replayed: Changed(result) };
     }
 

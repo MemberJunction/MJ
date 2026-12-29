@@ -7,7 +7,10 @@
       "Type": "Custom",
       "Status": "Active",
       "IconClass": "fa-solid fa-file-lines",
-      "CategoryID": "@lookup:MJ: Action Categories.Name=Utilities"
+      "CategoryID": "@lookup:MJ: Action Categories.Name=Utilities",
+      "Config": {
+        "disallowWhenTainted": true
+      }
     },
     "relatedEntities": {
       "MJ: Action Params": [
@@ -332,8 +335,8 @@
       "ID": "A9B0C1D2-E3F4-4A5B-8C9D-0E1F2A3B4C5D"
     },
     "sync": {
-      "lastModified": "2026-02-13T21:09:13.288Z",
-      "checksum": "1f81e999183aff2c75512d5e13c089743fcfeba4103ea72bce3cab993064d003"
+      "lastModified": "2026-12-10T03:03:53.412Z",
+      "checksum": "fc9e321092022ad3a10c0e24e77d7aba6bde5b88bc6b453f132dbb8763b70032"
     }
   }
 ]

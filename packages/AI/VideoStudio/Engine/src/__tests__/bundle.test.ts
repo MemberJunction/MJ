@@ -532,6 +532,15 @@ describe('bundle.ts (VS-AGT-3)', () => {
         expect(checkReq.AllowedDataLiterals).toContain('$12.5M');
         expect(checkReq.BoundDataLiterals?.revenue).toContain('$12.5M');
         expect(checkReq.RequiredFinalFrameText).toEqual(['Data as of 2026-04-17']);
+
+        const noQualitySpec = makeMinimalSpec();
+        delete noQualitySpec.Render;
+        const draftCheckReq = BuildCheckRequest(noQualitySpec, '16:9', bundle, { revenue: 12500000 }, {
+            RenderQuality: 'draft',
+            Fps: 24,
+        });
+        expect(draftCheckReq.Width).toBe(1280);
+        expect(draftCheckReq.Height).toBe(720);
     });
 
     it('BuildRenderBundle returns empty DataSnapshot when DataBindings is empty (no snapshot or empty AsOf) and rejects when a binding is present with empty AsOf', async () => {

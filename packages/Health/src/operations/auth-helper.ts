@@ -3,11 +3,11 @@ import { AuthorizationEvaluator, type IMetadataProvider, type UserInfo } from '@
 /**
  * Shared authorization verification for Health & Telemetry Remote Operations.
  * Enforces that callers hold either Owner privileges or the 'Diagnostics: Run Sessions' authorization.
- * Allows execution in mock/unauthenticated test environments when no user is supplied.
+ * Returns false when there is no user.
  */
 export async function AuthorizeHealthOperation(user?: UserInfo, provider?: IMetadataProvider): Promise<boolean> {
     if (!user) {
-        return true;
+        return false;
     }
 
     const userType = typeof user.Type === 'string' ? user.Type.trim().toLowerCase() : '';

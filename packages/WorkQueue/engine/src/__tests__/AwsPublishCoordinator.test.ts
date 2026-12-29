@@ -25,6 +25,9 @@ class FakeLedger implements LedgerOperations {
         if (key === 'in-flight') return { Kind: 'Pending', OwnerMessageID: OWNER };     // Reserved by another MessageID
         return { Kind: 'Reserved' };                                                    // new, or re-taken by the same MessageID
     }
+    public async FindConfirmedOwner(_topicID: string, key: string): Promise<string | null> {
+        return key === 'confirmed' ? OWNER : null;
+    }
     public async Confirm(topicID: string, key: string, messageID: string, ttlSeconds: number): Promise<boolean> {
         this.Events.push(`confirm:${key}:${ttlSeconds}`);
         return true;

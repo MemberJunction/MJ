@@ -60,6 +60,7 @@ const engineState = {
     Agents: [] as MJAIAgentEntityExtended[],
     AgentRelationships: [] as MJAIAgentRelationshipEntity[],
     AgentConfigurations: [] as MJAIAgentConfigurationEntity[],
+    GetConfigurationChain: (id: string) => [{ DefaultRedactionModeID: id }],
     AgentActions: [] as unknown[],
     Actions: [] as unknown[],
     Prompts: [] as unknown[],
@@ -239,12 +240,12 @@ class TestablePresetAgent extends BaseAgent {
         return (
             this as unknown as {
                 gatherPromptTemplateData: (
-                    p: ExecuteAgentParams,
+                    a: MJAIAgentEntityExtended,
                     u?: UserInfo,
                     c?: AgentContextData
                 ) => Promise<AgentContextData>;
             }
-        ).gatherPromptTemplateData(params, params.contextUser, contextData);
+        ).gatherPromptTemplateData(params.agent, params.contextUser, contextData);
     }
 
     public invokeApplyNativeTools(
@@ -370,6 +371,8 @@ describe('VS-CON-7: Sub-Agent Configuration Presets', () => {
             expect(mockRunAgent).toHaveBeenCalledTimes(1);
             const passedParams: ExecuteAgentParams = mockRunAgent.mock.calls[0][0];
             expect(passedParams.configurationId).toBe(AI_CONFIG_HIGH);
+            // Let the protected preset resolve its own default instead of forcing the parent mode.
+            expect(passedParams.piiPolicy).toBeUndefined();
             await vi.waitFor(() => expect(save).toHaveBeenCalled());
             expect(JSON.parse(stepEntity.InputData!)).toMatchObject({
                 presetName: 'High',
@@ -495,6 +498,8 @@ describe('VS-CON-7: Sub-Agent Configuration Presets', () => {
 
             const passedParams: ExecuteAgentParams = mockRunAgent.mock.calls[0][0];
             expect(passedParams.configurationId).toBeUndefined();
+            // A preset clearing the configuration must not also clear the parent's protection.
+            expect(passedParams.piiPolicy).toEqual({ RedactionModeID: AI_CONFIG_PARENT });
             await vi.waitFor(() => expect(save).toHaveBeenCalled());
             expect(JSON.parse(stepEntity.InputData!)).toMatchObject({
                 presetName: 'SystemDefault',

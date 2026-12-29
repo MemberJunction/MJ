@@ -14,7 +14,7 @@
  */
 import { BehaviorSubject, Observable, Subject, Subscription } from 'rxjs';
 import type { JSONObject } from '@memberjunction/ai';
-import { IsIdentityVerifiedEventPayload, type RealtimeChannelDescriptor } from '@memberjunction/ai-core-plus';
+import { IsIdentityVerifiedEventPayload, type RealtimeChannelDescriptor, type RealtimeHostNarrowing } from '@memberjunction/ai-core-plus';
 import {
   DescribeCallEnd,
   type BaseRealtimeChannelClient,
@@ -82,7 +82,8 @@ export const BUILT_IN_CHANNEL_KEYS: Readonly<Record<string, string>> = {
   Media: 'RealtimeMediaChannel',
   InteractiveComponent: 'RealtimeInteractiveComponentChannel',
   RemoteBrowser: 'RealtimeRemoteBrowserChannel',
-  ClientContext: 'ClientContextChannel'
+  ClientContext: 'ClientContextChannel',
+  Cards: 'CardsChannel'
 };
 
 /** Phases a connection state may move the widget FROM into `connecting` (never regressing below live). */
@@ -325,6 +326,11 @@ export class WidgetController {
     this.endReason ??= 'user';
   }
 
+  /** Forwards a semantic overlay event (e.g. card link / action) onto the widget's outbound DOM event stream. */
+  public EmitOverlayEvent(event: WidgetOutboundEvent): void {
+    this.emit(event);
+  }
+
   /** `pagehide`. Returns whether a close was sent. */
   public OnPageHide(persisted: boolean): boolean {
     if (!persisted && this.deps.pageClose.IsArmed) {
@@ -449,7 +455,7 @@ export class WidgetController {
 
   /** `host` and a bare `launcher`: the page (or the launcher) owns the principal; there is nothing to hold. */
   private prepareWithoutCredential(mode: WidgetAuthMode): PreparedSession {
-    const agentId = this.config.agentId ?? '';
+    const agentId = this.config.agentId ?? this.config.agentIds?.[0] ?? '';
     if (mode === 'host' && agentId.length === 0) {
       throw new LaunchFailure('No agent was specified. Set the agent-id attribute.', 'no-agent');
     }
@@ -506,7 +512,7 @@ export class WidgetController {
   /** `invite-token`, `token` and a launcher that also carries a credential. */
   private async prepareWithCredential(mode: WidgetAuthMode): Promise<PreparedSession> {
     const config = this.config;
-    const agentId = config.agentId ?? '';
+    const agentId = config.agentId ?? config.agentIds?.[0] ?? '';
     if (agentId.length === 0 && mode !== 'launcher') {
       throw new LaunchFailure('No agent was specified. Set the agent-id attribute.', 'no-agent');
     }
@@ -549,13 +555,14 @@ export class WidgetController {
     // that one IS ours.
     this.started = true;
     this.ownsRuntimeCall = true;
+    const hostNarrowing = this.buildHostNarrowing();
     try {
       await runtime.StartRealtimeSession(
         prepared.agentId,
         this.config.conversationId,
         lastSessionId,
         this.config.agentName,
-        null,
+        this.config.preferredModelId,
         null,
         null,
         null,
@@ -565,7 +572,13 @@ export class WidgetController {
         null,
         // The deadline travels with the start: the runtime arms it only once the call slot is ours, so a start refused
         // on a busy shared runtime never leaves it to end another call, and the runtime clears it when this call ends.
-        { HostChannels: this.buildHostChannels(prepared.guestChannels), SessionDeadline: prepared.deadline }
+        {
+          HostChannels: this.buildHostChannels(prepared.guestChannels),
+          SessionDeadline: prepared.deadline,
+          ...(hostNarrowing ? { HostNarrowing: hostNarrowing } : {}),
+          ...(this.config.outputMode ? { OutputMode: this.config.outputMode } : {}),
+          ...(this.config.externalAudioTap ? { ExternalAudioTap: this.config.externalAudioTap } : {})
+        }
       );
     } catch (error) {
       throw new LaunchFailure(DescribeStartError(error instanceof Error ? error : null), this.config.launcher ? 'launcher-failed' : 'start-failed');
@@ -580,6 +593,26 @@ export class WidgetController {
       throw new LaunchFailure(START_DROPPED_MESSAGE, 'start-dropped');
     }
     this.openSeededChannels();
+  }
+
+  /** Builds authoritative {@link RealtimeHostNarrowing} when any narrowing prop was supplied. */
+  private buildHostNarrowing(): RealtimeHostNarrowing | undefined {
+    const narrowing: RealtimeHostNarrowing = {};
+    const only = this.config.allowedChannels;
+    const exclude = this.config.excludedChannels;
+    if ((only && only.length > 0) || (exclude && exclude.length > 0)) {
+      narrowing.Channels = {
+        ...(only && only.length > 0 ? { Only: [...only] } : {}),
+        ...(exclude && exclude.length > 0 ? { Exclude: [...exclude] } : {})
+      };
+    }
+    if (this.config.outputMode) {
+      narrowing.OutputMode = this.config.outputMode;
+    }
+    if (this.config.toolPolicy) {
+      narrowing.ToolPolicy = this.config.toolPolicy;
+    }
+    return Object.keys(narrowing).length > 0 ? narrowing : undefined;
   }
 
   /** The channels this widget declares to the session: what the page listed, what the guest instance enables, what the page registered. */

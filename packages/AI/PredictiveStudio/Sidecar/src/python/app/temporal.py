@@ -14,12 +14,12 @@ test, residual autocorrelation, and the series models.
   hac_se             Newey-West (Bartlett) standard error of a mean
   acf / ljung_box    residual autocorrelation and the Ljung-Box Q test; panel_acf pools within-entity pairs and
                      box_pierce tests them
-  SeriesModel        AR(1) + constant, trend + season OLS, trend + season + AR(1); terms on the series' own previous
-                     value are forecast recursively, so no target inside a test window is read
+  SeriesModel        AR(1) + constant, trend + season OLS, trend + season + AR(1), damped seasonal ETS, and Fourier
+                     ridge with AR(1) errors; forecasts never read a target inside a test window
 
 A function that cannot compute on its input raises ValueError naming it. statsmodels is not a sidecar dependency, so
 AR(1) + constant is fitted by conditional least squares with a Gaussian sigma^2 * sum phi^(2j) interval, not by an
-exact ARIMA likelihood, and no Holt-Winters candidate is offered.
+exact ARIMA likelihood. Seasonal ETS minimises one-step squared errors with deterministic bounded optimisation.
 """
 
 from __future__ import annotations
@@ -30,13 +30,14 @@ from typing import Callable, Dict, List, Literal, Optional, Sequence, Tuple
 
 import numpy as np
 import pandas as pd
-from scipy import stats
+from scipy import optimize, stats
 
 from .array_types import FArr, IntArr
 
-SeriesAlgo = Literal["ar1_const", "trend_season_ols", "trend_season_ar1"]
+SeriesAlgo = Literal["ar1_const", "trend_season_ols", "trend_season_ar1", "damped_holt_winters_ets", "fourier_ridge_ar1"]
 # Complexity order: the one-standard-error rule prefers earlier entries.
-SERIES_ALGOS: Tuple[SeriesAlgo, ...] = ("ar1_const", "trend_season_ols", "trend_season_ar1")
+SERIES_ALGOS: Tuple[SeriesAlgo, ...] = ("ar1_const", "trend_season_ols", "trend_season_ar1",
+                                      "damped_holt_winters_ets", "fourier_ridge_ar1")
 WindowKind = Literal["expanding", "sliding"]
 BaselineKind = Literal["naive", "seasonal-naive", "mean"]
 # Backtest member name -> the baseline that produces it ("model" is the forecaster under test).
@@ -358,6 +359,154 @@ def _season_design(t: IntArr, season: int, phase: int) -> FArr:
     return np.asarray(np.column_stack(cols), dtype=np.float64)
 
 
+def _fourier_design(t: IntArr, season: int, phase: int) -> FArr:
+    """Intercept, linear time and up to three seasonal harmonics, respecting the period's Nyquist limit."""
+    angle = (2 * np.pi / season) * ((t + phase) % season)
+    cols = [np.ones(len(t)), t.astype(np.float64)]
+    for k in range(1, min(3, season // 2) + 1):
+        cols.extend((np.sin(k * angle), np.cos(k * angle)))
+    return np.asarray(np.column_stack(cols), dtype=np.float64)
+
+
+@dataclass(frozen=True)
+class ETSState:
+    """Damped Holt-Winters state. Seasonal indices start at the *next* period after this state."""
+
+    level: float
+    trend: float
+    seasonal: FArr
+    multiplicative: bool
+
+    def forecast(self, steps: IntArr, damping: float) -> FArr:
+        """Project the level through every damped step, including any gap before the first requested period."""
+        cumulative = damping * (1 - damping ** steps) / (1 - damping)
+        projected = self.level + self.trend * cumulative
+        s = self.seasonal[(steps - 1) % len(self.seasonal)]
+        return np.asarray(projected * s if self.multiplicative else projected + s, dtype=np.float64)
+
+    def additive_variance(self, steps: IntArr, params: FArr, sigma2: float) -> FArr:
+        """ETS(A,Ad,A) impulse response. A seasonal shock recurs at multiples of the season length."""
+        alpha, beta, gamma, phi = params
+        lags = np.arange(1, int(steps.max(initial=0)))
+        effects = alpha + beta * np.cumsum(phi ** lags) + gamma * (lags % len(self.seasonal) == 0)
+        variance = sigma2 * (1 + np.r_[0., np.cumsum(effects ** 2)])
+        return variance[steps - 1]
+
+    def multiplicative_interval(self, steps: IntArr, params: FArr, sigma2: float, level: float) -> Tuple[FArr, FArr]:
+        """Simulate ETS(A,Ad,M) innovations through the same state updates as _smooth_ets, including gaps."""
+        alpha, beta, gamma, phi = params
+        # A fixed seed makes sparse and repeated requests agree. At 90% each tail has about 200 draws.
+        paths = 4096
+        rng = np.random.default_rng(0)
+        levels = np.full(paths, self.level, dtype=np.float64)
+        trends = np.full(paths, self.trend, dtype=np.float64)
+        seasons = np.repeat(self.seasonal[:, None], paths, axis=1)
+        tail = (1 - level) / 2
+        horizon = int(steps.max(initial=0))
+        bounds = np.empty((2, horizon), dtype=np.float64)
+        requested = set(steps)
+        for step in range(1, horizon + 1):
+            seasonal = seasons[(step - 1) % len(seasons)]
+            projected = levels + phi * trends
+            innovation = rng.normal(0., math.sqrt(sigma2), paths)
+            if step in requested:
+                bounds[:, step - 1] = np.quantile(projected * seasonal + innovation, [tail, 1 - tail])
+            # A state with zero scale carries no information for the corresponding update.
+            change = np.divide(innovation, seasonal, out=np.zeros_like(innovation), where=seasonal != 0)
+            levels = projected + alpha * change
+            trends = phi * trends + beta * change
+            seasonal += gamma * np.divide(innovation, projected, out=np.zeros_like(innovation), where=projected != 0)
+        return bounds[0, steps - 1], bounds[1, steps - 1]
+
+
+def _initial_ets(y: FArr, season: int, multiplicative: bool) -> ETSState:
+    """Estimate the trend from the first two seasons when available. Otherwise centre one (possibly partial)
+    season on its own mean and leave unobserved positions neutral."""
+    first = y[:season]
+    centre = float(first.mean())
+    trend = float((y[season:2 * season] - first).mean() / season) if len(y) >= 2 * season else 0.0
+    level = centre - trend * (len(first) + 1) / 2
+    if multiplicative and min(level, level + trend * season) <= 0:
+        level, trend = centre, 0.0
+    base = level + trend * np.arange(1, len(first) + 1)
+    indices = np.full(season, 1.0 if multiplicative else 0.0)
+    indices[:len(first)] = first / base if multiplicative else first - base
+    return ETSState(level, trend, indices, multiplicative)
+
+
+def _smooth_ets(y: List[float], initial: ETSState, params: FArr) -> Optional[Tuple[ETSState, FArr]]:
+    """One-step innovations and final state for ETS(A,Ad,A) or ETS(A,Ad,M). A non-positive projected level
+    invalidates a multiplicative trial because its innovations must be divided by the projected level."""
+    alpha, beta, gamma, phi = map(float, params)
+    level, trend = initial.level, initial.trend
+    indices = initial.seasonal.tolist()
+    m = len(indices)
+    residuals = np.empty(len(y), dtype=np.float64)
+    for i, value in enumerate(y):
+        slot = i % m
+        s = indices[slot]
+        projected = level + phi * trend
+        if initial.multiplicative:
+            if projected <= 0 or s <= 0:
+                return None
+            error = value - projected * s
+            change = error / s
+            indices[slot] += gamma * error / projected
+        else:
+            error = change = value - (projected + s)
+            indices[slot] += gamma * error
+        level = projected + alpha * change
+        trend = phi * trend + beta * change
+        residuals[i] = error
+    start = len(y) % m
+    seasonal = np.asarray(indices[start:] + indices[:start], dtype=np.float64)
+    return ETSState(level, trend, seasonal, initial.multiplicative), residuals
+
+
+# The smoother estimates alpha, beta, gamma and damping in this order. The starts span slow and rapid adaptation.
+_ETS_BOUNDS = ((0.01, 0.95), (0.001, 0.50), (0.01, 0.90), (0.80, 0.98))
+_ETS_STARTS = ((0.15, 0.02, 0.1, 0.95), (0.5, 0.1, 0.4, 0.9), (0.8, 0.25, 0.7, 0.98))
+
+
+def _fit_ets(y: FArr, season: int) -> Tuple[ETSState, FArr, FArr]:
+    """Minimise one-step SSE per seasonal form and select by Gaussian AICc. Both forms have the same parameter
+    count, so for windows too short for the correction, comparing their uncorrected AIC is equivalent."""
+    values = y.tolist()
+    n = len(y)
+    # Four smoothing parameters, level, trend, season - 1 independent indices and innovation variance.
+    k = season + 6
+    penalty = 2 * k + (2 * k * (k + 1) / (n - k - 1) if n > k + 1 else 0.0)
+    # A finite penalty keeps the solver's numerical derivatives defined for infeasible multiplicative trials.
+    invalid_cost = max(1.0, float(y @ y)) / np.finfo(float).eps
+    best: Optional[Tuple[ETSState, FArr, FArr]] = None
+    best_aicc = math.inf
+    for multiplicative in (False, True) if np.all(y > 0) else (False,):
+        initial = _initial_ets(y, season, multiplicative)
+
+        def objective(params: FArr) -> float:
+            trial = _smooth_ets(values, initial, params)
+            if trial is None:
+                return float(invalid_cost)
+            errors = trial[1]
+            return float(errors @ errors)
+
+        for start in _ETS_STARTS:
+            result = optimize.minimize(objective, start, method="L-BFGS-B", bounds=_ETS_BOUNDS)
+            # L-BFGS-B may stop at a failed line search. Re-evaluate its point and keep a valid start as fallback.
+            for params in (np.asarray(start), result.x):
+                trial = _smooth_ets(values, initial, params)
+                if trial is None:
+                    continue
+                state, errors = trial
+                variance = float(errors @ errors) / n
+                aicc = n * math.log(max(variance, np.finfo(float).tiny)) + penalty
+                if aicc < best_aicc:
+                    best, best_aicc = (state, params, errors), aicc
+    if best is None:
+        raise ValueError("damped Holt-Winters could not fit a finite state")
+    return best
+
+
 @dataclass
 class SeriesModel:
     """One series forecaster fitted on a window of periods t. AR terms use the series' own previous value, which
@@ -369,16 +518,20 @@ class SeriesModel:
     season: int = 12
     phase: int = 0          # season position of period index 0 (calendar month - 1 for monthly data)
     nonneg: bool = False
+    # Regression coefficients, or the fitted (alpha, beta, gamma, damping) for Holt-Winters.
     beta: FArr = field(default_factory=lambda: np.zeros(0, dtype=np.float64))
     resid: FArr = field(default_factory=lambda: np.zeros(0, dtype=np.float64))
     sigma2: float = 0.0
     phi: Optional[float] = None
     last_y: float = 0.0
     last_t: int = -1
+    ets: Optional[ETSState] = None
+    last_error: float = 0.0
+    conformal_half_widths: Dict[float, FArr] = field(default_factory=dict)
+    conformal_gap: int = 0
 
     def fit(self, y: FArr, t: IntArr) -> "SeriesModel":
-        """Least-squares fit on the window's values `y` at periods `t` (in period order); keeps the residuals, their
-        variance, the AR coefficient (None for trend + season OLS) and the window's last value and period.
+        """Fit on the window's values `y` at periods `t` (in period order). Retain innovations for diagnostics.
 
         Raises:
             ValueError: When `y` and `t` differ in length, or the window has no more periods than coefficients.
@@ -387,6 +540,20 @@ class SeriesModel:
         tv = np.asarray(t, dtype=np.int64)
         if len(yv) != len(tv):
             raise ValueError(f"y ({len(yv)}) and t ({len(tv)}) must have the same length")
+        if len(yv) == 0 or self.season < 1:
+            raise ValueError("series models require a non-empty training window and a positive season")
+        self.conformal_half_widths = {}
+        self.conformal_gap = 0
+        self.nonneg = bool(np.min(yv) >= 0)
+        self.last_y = float(yv[-1])
+        self.last_t = int(tv[-1])
+        if self.algo == "damped_holt_winters_ets":
+            self.ets, self.beta, self.resid = _fit_ets(yv, self.season)
+            self.sigma2 = float(np.mean(self.resid ** 2))
+            return self
+        if self.algo == "fourier_ridge_ar1":
+            self._fit_fourier(yv, tv)
+            return self
         if self.algo == "ar1_const":
             X = np.column_stack([np.ones(max(0, len(yv) - 1)), yv[:-1]])
             target = yv[1:]
@@ -404,10 +571,22 @@ class SeriesModel:
         self.resid = np.asarray(target - X @ self.beta, dtype=np.float64)
         self.sigma2 = float(np.sum(self.resid ** 2) / (len(target) - X.shape[1]))
         self.phi = None if self.algo == "trend_season_ols" else float(self.beta[-1])
-        self.nonneg = bool(np.min(yv) >= 0)
-        self.last_y = float(yv[-1])
-        self.last_t = int(tv[-1])
         return self
+
+    def _fit_fourier(self, y: FArr, t: IntArr) -> None:
+        """Unit ridge penalty, except on the intercept. Fit a stationary AR(1) on the regression residuals."""
+        design = _fourier_design(t, self.season, self.phase)
+        penalty = np.eye(design.shape[1])
+        penalty[0, 0] = 0
+        self.beta = np.linalg.solve(design.T @ design + penalty, design.T @ y)
+        errors = y - design @ self.beta
+        self.last_error = float(errors[-1])
+        den = float(errors[:-1] @ errors[:-1])
+        phi = float(errors[:-1] @ errors[1:]) / den if den > 0 else 0.0
+        self.phi = float(np.clip(phi, -0.95, 0.95))
+        self.resid = errors.copy()
+        self.resid[1:] -= self.phi * errors[:-1]
+        self.sigma2 = float(np.mean(self.resid ** 2))
 
     def forecast(self, t: IntArr) -> FArr:
         """Forecasts for future periods t."""
@@ -415,17 +594,31 @@ class SeriesModel:
         return np.maximum(out, 0.0) if self.nonneg else out
 
     def interval(self, t: IntArr, level: float) -> Tuple[FArr, FArr]:
-        """Gaussian interval at each period's step h past the window: variance sigma^2 (OLS) or
-        sigma^2 * sum_{j<h} phi^(2j) (AR terms), sigma^2 from the window's own residuals."""
+        """Use calibrated widths when available, otherwise propagate the model's innovations by horizon."""
         mean = self._raw_forecast(t)
         steps = self._steps(t)
-        z = float(stats.norm.ppf((1 + level) / 2))
-        if self.phi is None:
-            var = np.full(len(steps), self.sigma2)
+        # Older v2 series artifacts predate the width table.
+        widths = getattr(self, "conformal_half_widths", {}).get(level)
+        if widths is not None:
+            offsets = steps - self.conformal_gap - 1
+            if np.any((offsets < 0) | (offsets >= len(widths))):
+                raise ValueError("requested period is outside the calibrated forecast horizon")
+            half = widths[offsets]
+            if self.nonneg:
+                mean = np.maximum(mean, 0.0)
+            lo, hi = mean - half, mean + half
+        elif self.ets is not None and self.ets.multiplicative:
+            lo, hi = self.ets.multiplicative_interval(steps, self.beta, self.sigma2, level)
         else:
-            var = (self.sigma2 * np.cumsum(self.phi ** (2 * np.arange(int(steps.max(initial=0))))))[steps - 1]
-        half = z * np.sqrt(var)
-        lo, hi = mean - half, mean + half
+            z = float(stats.norm.ppf((1 + level) / 2))
+            if self.ets is not None:
+                var = self.ets.additive_variance(steps, self.beta, self.sigma2)
+            elif self.phi is None:
+                var = np.full(len(steps), self.sigma2)
+            else:
+                var = (self.sigma2 * np.cumsum(self.phi ** (2 * np.arange(int(steps.max(initial=0))))))[steps - 1]
+            half = z * np.sqrt(var)
+            lo, hi = mean - half, mean + half
         if self.nonneg:
             lo, hi = np.maximum(lo, 0.0), np.maximum(hi, 0.0)
         return np.asarray(lo, dtype=np.float64), np.asarray(hi, dtype=np.float64)
@@ -439,6 +632,13 @@ class SeriesModel:
     def _raw_forecast(self, t: IntArr) -> FArr:
         """The unclipped forecast (the interval is centred on it, then clipped)."""
         steps = self._steps(t)
+        if self.algo == "damped_holt_winters_ets":
+            assert self.ets is not None
+            return self.ets.forecast(steps, float(self.beta[3]))
+        if self.algo == "fourier_ridge_ar1":
+            assert self.phi is not None
+            design = _fourier_design(np.asarray(t, dtype=np.int64), self.season, self.phase)
+            return np.asarray(design @ self.beta + self.phi ** steps * self.last_error, dtype=np.float64)
         if self.algo == "trend_season_ols":
             return np.asarray(_season_design(np.asarray(t, dtype=np.int64), self.season, self.phase) @ self.beta,
                               dtype=np.float64)

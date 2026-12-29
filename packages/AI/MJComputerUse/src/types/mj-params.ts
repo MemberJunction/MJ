@@ -19,6 +19,43 @@ import {
     RunComputerUseParams,
     DomainAuthBinding,
 } from '@memberjunction/computer-use';
+import type { LogprobElementSelectorOptions } from '@memberjunction/computer-use';
+
+// ─── Logprob Heal / Local Safety Target ──────────────────────
+/** Supported provider hints for resolving a logprob self-heal or local safety LLM. */
+export type LogprobHealProvider = 'llamacpp' | 'ollama' | 'openai' | 'mj-model';
+
+/**
+ * Declarative target resolved by {@link MJComputerUseEngine} into a concrete
+ * `BaseLLM` + model identifier for single-token logprob replay self-healing
+ * and/or local `VetoOnlySafetyGate` log-odds scoring.
+ */
+export interface LogprobHealTarget {
+    /** Model identifier (e.g. `'gemma-4-E2B-it-Q4_K_M'`, `'gemma4:e2b'`) or configured MJ `AI Models` Name. */
+    Model?: string;
+    /** Optional HTTP endpoint URL (e.g. `'http://127.0.0.1:8080/v1'` for `llama-server`, `'http://127.0.0.1:11434'` for Ollama). */
+    Endpoint?: string;
+    /** True when {@link Endpoint} came from trusted operator process env vars (rather than test JSON config). */
+    EndpointFromEnv?: boolean;
+    /** Optional provider override; auto-inferred from {@link Endpoint}, {@link Model}, and `AIEngine` when omitted. */
+    Provider?: LogprobHealProvider;
+    /** Optional explicit API key override for authenticated endpoints. */
+    ApiKey?: string;
+    /** Optional calibrated softmax probability, margin, and order-invariance settings. */
+    Options?: LogprobElementSelectorOptions;
+}
+
+/** Select an active model by name or API name and optionally a vendor by name, ignoring case. */
+export interface PromptModelOverride {
+    Model: string;
+    Vendor?: string;
+}
+
+// Generation keys match the existing serialized test configuration and prompt runner settings.
+export interface PromptGeneration {
+    temperature?: number; // case-violation-ok-legacy-back-compat: stored generation.temperature
+    effortLevel?: number | string; // case-violation-ok-legacy-back-compat: stored generation.effortLevel
+}
 
 // ─── Prompt Entity Reference ──────────────────────────────────────
 /**
@@ -121,12 +158,33 @@ export class MJRunComputerUseParams extends RunComputerUseParams {
     public PersistStepMedia?: boolean;
 
     /**
-     * Per-test controller generation overrides threaded into the
-     * controller `AIPromptParams` — `temperature` (rides `additionalParameters`)
-     * and `effortLevel` (1–100). The determinism knobs for pinned regression
-     * runs (e.g. `temperature: 0`). Judge generation is unaffected.
+     * When `true`, forces `PersistStepMedia = false`, sets `OmitResultAndMessagesInRunLog = true`
+     * on every controller, judge, and heal prompt call, and omits raw media from Action outputs (G7/G18).
      */
-    public ControllerGeneration?: { temperature?: number; effortLevel?: number };
+    public PrivateMode?: boolean;
+
+    /**
+     * When `true`, instructs `AIPromptRunner` to redact messages and outputs in `MJ: AI Prompt Runs` (G18).
+     */
+    public OmitResultAndMessagesInRunLog?: boolean;
+
+    /**
+     * When `true`, omits `FinalScreenshot` from Action output parameters (G7).
+     */
+    public OmitMediaInOutput?: boolean;
+
+    /** Controller temperature and effort level (1–100 or a provider level such as "minimal"). */
+    public ControllerGeneration?: PromptGeneration;
+
+    /** Generation settings for the judge, including the replay verdict. */
+    public JudgeGeneration?: PromptGeneration;
+
+    /** Override model selection while retaining the stored controller prompt. */
+    public ControllerPromptModelOverride?: PromptModelOverride;
+    /** Override model selection for the stored judge prompt. */
+    public JudgePromptModelOverride?: PromptModelOverride;
+    /** Override model selection for the stored replay self-heal prompt. */
+    public HealPromptModelOverride?: PromptModelOverride;
 
     /**
      * Which credentials this run's controller, judge and heal prompts may spend — the calling agent
@@ -135,6 +193,36 @@ export class MJRunComputerUseParams extends RunComputerUseParams {
      * is not a candidate. Absent means `'Any'`.
      */
     public CredentialScope?: AICredentialScope;
+
+    /**
+     * Declarative target resolved into `LogprobHeal` by {@link MJComputerUseEngine}
+     * at `Run()` / `Replay()` time (supports local `llama-server`, Ollama, OpenAI,
+     * or any configured MJ `AI Model` name). Ignored if `LogprobHeal` is already set.
+     */
+    public LogprobHealTarget?: LogprobHealTarget;
+
+    /**
+     * Enable the opt-in {@link VetoOnlySafetyGate} for this run.
+     * Resolved into `VetoSafetyGate` by {@link MJComputerUseEngine} (reusing any
+     * resolved local LLM for yes/no log-odds when configured, or running
+     * deterministic risky-dialog + prompt-injection gating alone).
+     */
+    public VetoSafetyEnabled?: boolean;
+
+    /** Optional `log P(yes) - log P(no)` threshold for `VetoOnlySafetyGate` (default `-1.5`). */
+    public VetoLogOddsThreshold?: number;
+
+    /**
+     * When `true`, `VetoOnlySafetyGate` vetoes actions if the configured safety LLM call
+     * fails or times out instead of degrading to allow. Default: `false`.
+     */
+    public VetoFailClosedOnLLMError?: boolean;
+
+    /**
+     * Optional model target used solely for `VetoOnlySafetyGate` yes/no log-odds when
+     * `VetoSafetyEnabled` is true without `LogprobHealTarget`.
+     */
+    public SafetyModelTarget?: LogprobHealTarget;
 }
 
 // ─── MJ Domain Auth Binding ──────────────────────────────────

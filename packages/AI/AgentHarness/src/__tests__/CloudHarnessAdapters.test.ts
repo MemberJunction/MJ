@@ -445,9 +445,9 @@ describe('AntigravityCliAdapter', () => {
             {
                 Type: 'usage',
                 InputTokens: 500,
-                OutputTokens: 110,
+                OutputTokens: 155,
                 PromptTokens: 500,
-                CompletionTokens: 110,
+                CompletionTokens: 155,
                 ThinkingTokens: 45,
                 CostUsd: 0.042,
             },
@@ -494,6 +494,115 @@ describe('AntigravityCliAdapter', () => {
             await collectEvents(dangerousAdapter.RunTurn('dangerous check'));
             expect(exec.Runs[1]?.Spec.Args).toContain('--dangerously-skip-permissions');
         })();
+    });
+
+    it('accumulates assistant-text chunks into turn-complete when result envelope has empty response', async () => {
+        const turnLines = [
+            JSON.stringify({ event: 'init', init: { model: 'gemini-4-hydrogen' } }),
+            JSON.stringify({
+                event: 'step_update',
+                step_update: {
+                    step_type: 'agent_response',
+                    state: 'ACTIVE',
+                    text_delta: 'Implemented feature waves and opened PR.',
+                },
+            }),
+            JSON.stringify({
+                event: 'step_update',
+                step_update: {
+                    step_type: 'agent_response',
+                    state: 'DONE',
+                    text_delta: ' PR link: https://github.com/MemberJunction/bizapps-planning/pull/5',
+                },
+            }),
+            JSON.stringify({
+                event: 'result',
+                result: {
+                    status: 'SUCCESS',
+                    response: '',
+                    usage: { input_tokens: 1500, output_tokens: 250 },
+                },
+            }),
+        ];
+
+        const exec = new MockCliSandboxExecutor([turnLines]);
+        const adapter = new AntigravityCliAdapter();
+        await adapter.StartSession({
+            Executor: exec,
+            WorkspacePath: '/ws',
+            Environment: { GEMINI_API_KEY: 'test-key' },
+        });
+
+        const events = await collectEvents(adapter.RunTurn('build epic'));
+        const turnComplete = events.find((e) => e.Type === 'turn-complete');
+        expect(turnComplete).toBeDefined();
+        if (turnComplete && turnComplete.Type === 'turn-complete') {
+            expect(turnComplete.RawText).toBe(
+                'Implemented feature waves and opened PR. PR link: https://github.com/MemberJunction/bizapps-planning/pull/5',
+            );
+        }
+    });
+});
+
+describe('CloudDetachedSessionRegistry stays bounded', () => {
+    beforeEach(() => {
+        CloudDetachedSessionRegistry.Instance.ClearAll();
+    });
+
+    afterEach(() => {
+        CloudDetachedSessionRegistry.Instance.ClearAll();
+        vi.useRealTimers();
+    });
+
+    it('keeps a detached session available for its resume', () => {
+        const registry = CloudDetachedSessionRegistry.Instance;
+        registry.MarkDetached('session-1', new Set(['evt-1', 'evt-2']));
+
+        const entry = registry.GetDetached('session-1');
+        expect(entry?.SessionId).toBe('session-1');
+        expect([...(entry?.EmittedEventKeys ?? [])]).toEqual(['evt-1', 'evt-2']);
+
+        registry.ClearDetached('session-1');
+        expect(registry.GetDetached('session-1')).toBeUndefined();
+        expect(registry.DetachedSessionCount).toBe(0);
+    });
+
+    it('retains all active pending detached sessions without arbitrary count eviction and clears on EndSession cancel', async () => {
+        const registry = CloudDetachedSessionRegistry.Instance;
+        for (let i = 0; i < 600; i++) {
+            registry.MarkDetached(`session-${i}`, new Set([`evt-${i}`]));
+        }
+
+        expect(registry.DetachedSessionCount).toBe(600);
+        expect(registry.GetDetached('session-0')?.SessionId).toBe('session-0');
+        expect(registry.GetDetached('session-599')?.SessionId).toBe('session-599');
+
+        // A resumed adapter whose session ends without re-detaching clears its detached entry deterministically
+        const cancelledAdapter = new AntigravityCloudAdapter(
+            new MockCloudHttpTransport(() => jsonHttpResponse({ id: 'session-0', status: 'cancelled' })),
+        );
+        await cancelledAdapter.StartSession({
+            Executor: new CloudDisallowedProcessExecutor('test'),
+            WorkspacePath: '/ws',
+            Environment: { GEMINI_API_KEY: 'test-key' },
+            ResumeSessionId: 'session-0',
+        });
+        await cancelledAdapter.EndSession();
+        expect(registry.GetDetached('session-0')).toBeUndefined();
+    });
+
+    it('forgets a detached session that nobody resumed within the TTL', () => {
+        vi.useFakeTimers();
+        const registry = CloudDetachedSessionRegistry.Instance;
+        registry.MarkDetached('abandoned', new Set(['evt']));
+
+        vi.advanceTimersByTime(CloudDetachedSessionRegistry.DETACHED_SESSION_TTL_MS + 1);
+        // The next detach sweeps the expired entry even though nothing ever read it again.
+        registry.MarkDetached('fresh', new Set(['evt']));
+
+        expect(registry.DetachedSessionCount).toBe(1);
+        expect(registry.GetDetached('abandoned')).toBeUndefined();
+        expect(registry.GetDetached('fresh')).toBeDefined();
     });
 });
 
@@ -604,7 +713,7 @@ describe('AntigravityCloudAdapter — bounded-poll, adaptive-wake handoff & resu
         expect(postReq.Headers['x-goog-api-key']).toBe('goog-key-123');
         const postBody = ParseCloudJsonObject(postReq.Body ?? '')!;
         expect(postBody.background).toBe(true);
-        expect(postBody.model).toBe('gemini-3.1-pro-preview');
+        expect(postBody.model).toBe('gemini-4-hydrogen-high');
         expect(postBody.system_instruction).toBe('Emit MJ Loop JSON.');
         expect(postBody.workspace).toEqual({
             repository_url: 'https://github.com/MemberJunction/MJ',
@@ -621,9 +730,9 @@ describe('AntigravityCloudAdapter — bounded-poll, adaptive-wake handoff & resu
         expect(events).toContainEqual({
             Type: 'usage',
             InputTokens: 820,
-            OutputTokens: 190,
+            OutputTokens: 255,
             PromptTokens: 820,
-            CompletionTokens: 190,
+            CompletionTokens: 255,
             ThinkingTokens: 65,
             CostUsd: 0.031,
         });
@@ -991,6 +1100,69 @@ describe('ClaudeCodeCloudAdapter — Managed Sessions, Cancellation & Error Hand
             expect(errEvents[0].Error).toContain('Upstream sandbox capacity exhausted');
         }
     });
+
+    it('reads usage.output_tokens_details.thinking_tokens first (including 0) before falling back to usage.thinking_tokens', async () => {
+        const makeCompletedTransport = (usage: CloudJsonObject): MockCloudHttpTransport =>
+            new MockCloudHttpTransport((req) => {
+                if (req.Method === 'POST' && req.Url === DEFAULT_CLAUDE_CLOUD_API_URL) {
+                    return jsonHttpResponse({ id: 'sess_think_1', status: 'idle' });
+                }
+                return jsonHttpResponse({
+                    id: 'sess_think_1',
+                    status: 'completed',
+                    content: [{ id: 't1', type: 'text', text: '{"taskComplete":true,"message":"done","reasoning":"ok"}' }],
+                    usage,
+                });
+            });
+
+        const detailsAdapter = new ClaudeCodeCloudAdapter(
+            makeCompletedTransport({
+                input_tokens: 300,
+                output_tokens: 120,
+                output_tokens_details: { thinking_tokens: 55 },
+                thinking_tokens: 99,
+            }),
+        );
+        await detailsAdapter.StartSession({
+            Executor: NOOP_CLOUD_EXECUTOR,
+            WorkspacePath: 'cloud://claude-ws',
+            Environment: { ANTHROPIC_API_KEY: 'sk-ant-test' },
+        });
+        const detailsEvents = await collectEvents(detailsAdapter.RunTurn('Check nested thinking'));
+        expect(detailsEvents).toContainEqual({
+            Type: 'usage',
+            InputTokens: 300,
+            OutputTokens: 120,
+            PromptTokens: 300,
+            CompletionTokens: 120,
+            ThinkingTokens: 55,
+            CostUsd: undefined,
+        });
+
+        const zeroDetailsAdapter = new ClaudeCodeCloudAdapter(
+            makeCompletedTransport({
+                input_tokens: 200,
+                output_tokens: 80,
+                output_tokens_details: { thinking_tokens: 0 },
+                thinking_tokens: 40,
+            }),
+        );
+        await zeroDetailsAdapter.StartSession({
+            Executor: NOOP_CLOUD_EXECUTOR,
+            WorkspacePath: 'cloud://claude-ws',
+            Environment: { ANTHROPIC_API_KEY: 'sk-ant-test' },
+        });
+        const zeroEvents = await collectEvents(zeroDetailsAdapter.RunTurn('Check explicit zero'));
+        expect(zeroEvents).toContainEqual({
+            Type: 'usage',
+            InputTokens: 200,
+            OutputTokens: 80,
+            PromptTokens: 200,
+            CompletionTokens: 80,
+            ThinkingTokens: 0,
+            CostUsd: undefined,
+        });
+    });
 });
 
 describe('CodexCloudAdapter — OpenAI Background Responses, Reasoning Telemetry & Chaining', () => {
@@ -1252,5 +1424,162 @@ describe('HarnessCredentialResolver & HarnessAgentBase Cloud Integration', () =>
 
         const resumedId = await agent.FindResumableForTest('Google Antigravity (Cloud)', 'run');
         expect(resumedId).toBe('int-detached-555');
+    });
+
+    it('cancels remote session and never polls when EndSession() races with Turn 1 or Turn 2 submitTurnRequest or poll sleep', async () => {
+        // 1. Turn 1: EndSession() fires while submitTurnRequest is in flight, and transport resolves running anyway
+        let resolveSubmit1!: (res: ReturnType<typeof jsonHttpResponse>) => void;
+        const cancelUrls1: string[] = [];
+        let pollCount1 = 0;
+
+        const transport1 = new MockCloudHttpTransport((req) => {
+            if (req.Method === 'POST' && req.Url.endsWith('/interactions')) {
+                return new Promise((resolve) => {
+                    resolveSubmit1 = resolve;
+                });
+            }
+            if (req.Method === 'POST' && req.Url.includes(':cancel')) {
+                cancelUrls1.push(req.Url);
+                return jsonHttpResponse({ status: 'cancelled' });
+            }
+            if (req.Method === 'GET') {
+                pollCount1++;
+                return jsonHttpResponse({ id: 'int-race-1', status: 'in_progress' });
+            }
+            return jsonHttpResponse({});
+        });
+
+        const adapter1 = new AntigravityCloudAdapter(transport1);
+        await adapter1.StartSession({
+            Environment: { GEMINI_API_KEY: 'test-key' },
+            WorkspacePath: '/tmp',
+            Executor: { Run: () => { throw new Error('unused'); } },
+            CloudOptions: { pollIntervalMs: 5, turnWaitBudgetMs: 5000, waitMode: 'bounded-poll' },
+        });
+
+        const iter1 = adapter1.RunTurn('turn 1')[Symbol.asyncIterator]();
+        const next1 = iter1.next();
+        await Promise.resolve();
+
+        // Simulate timeout-driven EndSession() + iterator.return() while submit is still in flight
+        await adapter1.EndSession();
+        const returnPromise1 = iter1.return?.();
+        resolveSubmit1(
+            jsonHttpResponse({
+                id: 'int-race-1',
+                status: 'in_progress',
+                outputs: [{ type: 'thought', text: 'thinking' }],
+            }),
+        );
+        await Promise.all([next1, returnPromise1]);
+
+        expect(cancelUrls1.some((u) => u.includes('int-race-1'))).toBe(true);
+        expect(pollCount1).toBe(0);
+
+        // 2. Turn 2 (after Turn 1 completed): EndSession() during submitTurnRequest must STILL cancel Turn 2
+        let resolveSubmit2!: (res: ReturnType<typeof jsonHttpResponse>) => void;
+        let submitCalls2 = 0;
+        const cancelUrls2: string[] = [];
+        const transport2 = new MockCloudHttpTransport((req) => {
+            if (req.Method === 'POST' && req.Url.endsWith('/interactions')) {
+                submitCalls2++;
+                if (submitCalls2 === 1) {
+                    return jsonHttpResponse({
+                        id: 'int-t1-done',
+                        status: 'completed',
+                        outputs: [{ type: 'text', text: 'done 1' }],
+                    });
+                }
+                return new Promise((resolve) => {
+                    resolveSubmit2 = resolve;
+                });
+            }
+            if (req.Method === 'POST' && req.Url.includes(':cancel')) {
+                cancelUrls2.push(req.Url);
+                return jsonHttpResponse({ status: 'cancelled' });
+            }
+            return jsonHttpResponse({});
+        });
+
+        const adapter2 = new AntigravityCloudAdapter(transport2);
+        await adapter2.StartSession({
+            Environment: { GEMINI_API_KEY: 'test-key' },
+            WorkspacePath: '/tmp',
+            Executor: { Run: () => { throw new Error('unused'); } },
+            CloudOptions: { pollIntervalMs: 5, turnWaitBudgetMs: 5000, waitMode: 'bounded-poll' },
+        });
+        for await (const _ev of adapter2.RunTurn('turn 1')) {
+            // drain turn 1 (completed)
+        }
+        expect(adapter2.LastExecutionState).toBe('completed');
+
+        const iter2 = adapter2.RunTurn('turn 2')[Symbol.asyncIterator]();
+        const next2 = iter2.next();
+        await Promise.resolve();
+        await adapter2.EndSession();
+        const returnPromise2 = iter2.return?.();
+        resolveSubmit2(jsonHttpResponse({ id: 'int-t2-running', status: 'in_progress' }));
+        await Promise.all([next2, returnPromise2]);
+
+        expect(cancelUrls2.some((u) => u.includes('int-t2-running'))).toBe(true);
+
+        // 3. EndSession() during waitWithAbort must abort sleep immediately and NEVER poll after close
+        let pollCount3 = 0;
+        let sleepSignalAborted = false;
+        let releaseSleep!: () => void;
+        const sleepStarted = new Promise<void>((resolve) => {
+            releaseSleep = resolve;
+        });
+        const cancelUrls3: string[] = [];
+        const transport3 = new MockCloudHttpTransport((req) => {
+            if (req.Method === 'POST' && req.Url.endsWith('/interactions')) {
+                return jsonHttpResponse({ id: 'int-sleep-1', status: 'in_progress' });
+            }
+            if (req.Method === 'POST' && req.Url.includes(':cancel')) {
+                cancelUrls3.push(req.Url);
+                return jsonHttpResponse({ status: 'cancelled' });
+            }
+            if (req.Method === 'GET') {
+                pollCount3++;
+                return jsonHttpResponse({ id: 'int-sleep-1', status: 'in_progress' });
+            }
+            return jsonHttpResponse({});
+        });
+
+        const adapter3 = new AntigravityCloudAdapter(transport3);
+        adapter3.SetSleepImpl((_ms, signal) => {
+            releaseSleep();
+            return new Promise<void>((resolve) => {
+                if (signal?.aborted) {
+                    sleepSignalAborted = true;
+                    resolve();
+                    return;
+                }
+                if (signal) {
+                    signal.addEventListener('abort', () => {
+                        sleepSignalAborted = true;
+                        resolve();
+                    }, { once: true });
+                } else {
+                    setTimeout(resolve, 10);
+                }
+            });
+        });
+        await adapter3.StartSession({
+            Environment: { GEMINI_API_KEY: 'test-key' },
+            WorkspacePath: '/tmp',
+            Executor: { Run: () => { throw new Error('unused'); } },
+            CloudOptions: { pollIntervalMs: 60_000, turnWaitBudgetMs: 120_000, waitMode: 'bounded-poll' },
+        });
+
+        const iter3 = adapter3.RunTurn('turn sleep')[Symbol.asyncIterator]();
+        const next3 = iter3.next();
+        await sleepStarted;
+        await adapter3.EndSession();
+        await next3;
+
+        expect(sleepSignalAborted).toBe(true);
+        expect(pollCount3).toBe(0);
+        expect(cancelUrls3.some((u) => u.includes('int-sleep-1'))).toBe(true);
     });
 });

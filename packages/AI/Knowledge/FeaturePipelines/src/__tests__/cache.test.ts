@@ -1,13 +1,21 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { FeatureValueCacheService, FeatureValueSaveError } from '../cache/FeatureValueCacheService';
+import { FeatureValueCacheService, FeatureValueKeyError, FeatureValueSaveError } from '../cache/FeatureValueCacheService';
 import { FeatureValueKey, type FeatureValueKeyInput } from '../spec/feature-value-key';
-import type { UserInfo, IMetadataProvider, RunViewParams } from '@memberjunction/core';
+import type { EntityTransactionScope, UserInfo, IMetadataProvider, RunQueryParams, RunViewParams, WriteConstraintViolation } from '@memberjunction/core';
+import { FEATURE_VALUE_LOCK_QUERIES } from '../cache/feature-value-locks';
+
+/**
+ * Wall-clock ceiling for the pathological-input check (5,000-digit string). It guards against
+ * catastrophic/polynomial backtracking (seconds), not machine speed: tight millisecond bounds
+ * fail on shared CI runners (v6.3.0-edge.0's publish gate failed one at 211 ms vs 200 ms).
+ */
+const PATHOLOGICAL_INPUT_CEILING_MS = 1000;
 
 /**
  * The RunView stand-in: each call returns the next entry of `queue` when there is one, else `mockResults`; tests read
  * the `lastParams` (and every call's params in `calls`) the service passed.
  */
-const { MockRunView, logErrorSpy } = vi.hoisted(() => {
+const { MockRunView, MockRunQuery, logErrorSpy } = vi.hoisted(() => {
     class MockRunView {
         public static mockResults: object[] = [];
         public static queue: object[][] = [];
@@ -25,7 +33,7 @@ const { MockRunView, logErrorSpy } = vi.hoisted(() => {
                 return { Success: false, Results: [], ErrorMessage: MockRunView.failWith };
             }
             const rawResults = MockRunView.queue.shift() ?? MockRunView.mockResults;
-            const filter = params.ExtraFilter ?? '';
+            const filter = typeof params.ExtraFilter === 'string' ? params.ExtraFilter : '';
             const filtered = filter.includes("Role = 'Champion'")
                 ? rawResults.filter((r) => (r as { Role?: string }).Role !== 'Challenger')
                 : rawResults;
@@ -42,7 +50,16 @@ const { MockRunView, logErrorSpy } = vi.hoisted(() => {
             return Promise.all(params.map((p) => this.RunView(p)));
         }
     }
-    return { MockRunView, logErrorSpy: vi.fn() };
+    /** The open-row lock Queries: each call returns the next entry of `queue` (the locked rows), else none. */
+    class MockRunQuery {
+        public static queue: Array<Record<string, string | number | null>[]> = [];
+        public static calls: RunQueryParams[] = [];
+        public async RunQuery(params: RunQueryParams) {
+            MockRunQuery.calls.push(params);
+            return { Success: true, Results: MockRunQuery.queue.shift() ?? [], ErrorMessage: '' };
+        }
+    }
+    return { MockRunView, MockRunQuery, logErrorSpy: vi.fn() };
 });
 
 // Mock RunView so we don't hit a real database in unit tests; LogError is captured so failures are asserted, not printed
@@ -51,13 +68,23 @@ vi.mock('@memberjunction/core', async () => {
     return {
         ...actual,
         RunView: MockRunView,
+        RunQuery: MockRunQuery,
         LogError: logErrorSpy,
     };
 });
 
-/** A provider exposing only GetEntityObject. */
+/** The in-memory store needs no real transaction: one that commits and rolls back nothing (F-029 requires one). */
+const IN_MEMORY_TRANSACTIONS = {
+    SupportsEntityTransactions: true,
+    BeginEntityTransaction: async (): Promise<EntityTransactionScope> => ({ IsNested: false, Commit: async () => undefined, Rollback: async () => undefined }),
+};
+
+/**
+ * A provider exposing GetEntityObject, saved queries (the mocked RunQuery runs them) and no entity metadata (so a Human
+ * value's record stamp is unknown).
+ */
 function stubProvider(getEntityObject: ReturnType<typeof vi.fn>): IMetadataProvider {
-    return { GetEntityObject: getEntityObject } as Partial<IMetadataProvider> as IMetadataProvider;
+    return { GetEntityObject: getEntityObject, RunQuery: vi.fn(), EntityByID: vi.fn(() => undefined), ...IN_MEMORY_TRANSACTIONS } as Partial<IMetadataProvider> as IMetadataProvider;
 }
 
 /** The latest-value order every latest-value read shares: newest ComputedAt, ties broken by creation time, then ID. */
@@ -73,10 +100,19 @@ describe('FeatureValueCacheService', () => {
         MockRunView.calls = [];
         MockRunView.batches = [];
         MockRunView.failWith = undefined;
+        MockRunQuery.queue = [];
+        MockRunQuery.calls = [];
         logErrorSpy.mockClear();
     });
     /** The provider the cache calls run on; the mocked RunView ignores it. */
-    const lookupProvider = stubProvider(vi.fn());
+    const getCacheRow = vi.fn();
+    const lookupProvider = stubProvider(getCacheRow);
+    /** The stored row a hit is counted on: loaded fresh, separate from the copy the lookup returned. */
+    function storedCacheRow(fields: { HitCount: number; Save?: ReturnType<typeof vi.fn>; LatestResult?: { CompleteMessage: string } }) {
+        const row = { CheckPermissions: () => true, InnerLoad: vi.fn().mockResolvedValue(true), Save: vi.fn().mockResolvedValue(true), ...fields };
+        getCacheRow.mockResolvedValue(row);
+        return row;
+    }
 
     describe('computeCacheKey', () => {
         it('computes deterministic key hash and legible display with KeyFields', async () => {
@@ -110,8 +146,7 @@ describe('FeatureValueCacheService', () => {
     });
 
     describe('Lookup and BatchLookup', () => {
-        it('returns cached entry and increments HitCount on valid cache hit', async () => {
-            const mockSave = vi.fn().mockResolvedValue(true);
+        it('returns the cached entry and counts the hit on the stored row', async () => {
             const mockEntry = {
                 ID: 'cache-1',
                 KeyHash: 'key-abc',
@@ -119,8 +154,10 @@ describe('FeatureValueCacheService', () => {
                 Reasoning: 'Role title contains Director and Marketing',
                 HitCount: 3,
                 ExpiresAt: null,
-                Save: mockSave,
+                Save: vi.fn(),
             };
+            // Another server counted hits since this reader's query ran
+            const stored = storedCacheRow({ HitCount: 7 });
 
             MockRunView.mockResults = [mockEntry];
 
@@ -137,8 +174,9 @@ describe('FeatureValueCacheService', () => {
 
             expect(result).toBeDefined();
             expect(result?.ID).toBe('cache-1');
-            expect(mockEntry.HitCount).toBe(4);
-            expect(mockSave).toHaveBeenCalled();
+            await vi.waitFor(() => expect(stored.Save).toHaveBeenCalledTimes(1));
+            expect(stored.HitCount).toBe(8);
+            expect(mockEntry.Save).not.toHaveBeenCalled(); // the caller's own copy is not written
         });
 
         it('discards and ignores expired cache entries', async () => {
@@ -194,6 +232,28 @@ describe('FeatureValueCacheService', () => {
             expect(mockSave).not.toHaveBeenCalled();
         });
 
+        it('counts the hits of a batch one at a time, not all at once', async () => {
+            let running = 0;
+            let peak = 0;
+            const stored = storedCacheRow({ HitCount: 0, Save: vi.fn(async () => {
+                peak = Math.max(peak, ++running);
+                await new Promise((resolve) => setTimeout(resolve, 1));
+                running--;
+                return true;
+            }) });
+            const keys = ['k1', 'k2', 'k3', 'k4'];
+            MockRunView.mockResults = keys.map((k) => ({ ID: `cache-${k}`, KeyHash: k, OutputsJSON: '{}', HitCount: 0, ExpiresAt: null }));
+
+            const hits = await FeatureValueCacheService.Instance.BatchLookup({
+                promptID: 'prompt-1', promptVersionHash: 'p', constraintHash: 'c', aiModelID: 'model-1', parametersHash: 'params-1',
+                provider: lookupProvider, keyHashes: keys, contextUser: mockUser,
+            });
+
+            expect(hits.size).toBe(4);
+            await vi.waitFor(() => expect(stored.Save).toHaveBeenCalledTimes(4));
+            expect(peak).toBe(1);
+        });
+
         it('matches a prompt without an Active model on AIModelID IS NULL', async () => {
             const mockRunView = MockRunView;
             await FeatureValueCacheService.Instance.Lookup({
@@ -228,21 +288,23 @@ describe('FeatureValueCacheService', () => {
         });
 
         it('logs a hit count that cannot be saved and still returns the entry', async () => {
-            const mockEntry = { ID: 'cache-3', KeyHash: 'key-3', OutputsJSON: '{}', HitCount: 0, ExpiresAt: null,
-                Save: vi.fn().mockResolvedValue(false), LatestResult: { CompleteMessage: 'deadlock victim' } };
+            const mockEntry = { ID: 'cache-3', KeyHash: 'key-3', OutputsJSON: '{}', HitCount: 0, ExpiresAt: null };
+            const stored = storedCacheRow({ HitCount: 0, Save: vi.fn().mockResolvedValue(false), LatestResult: { CompleteMessage: 'deadlock victim' } });
+            const consoleError = vi.spyOn(console, 'error').mockImplementation(() => undefined);
             MockRunView.mockResults = [mockEntry];
             const result = await FeatureValueCacheService.Instance.Lookup({
                 promptID: 'prompt-1', promptVersionHash: 'p-hash-1', constraintHash: 'c-hash-1', aiModelID: 'model-1',
                 parametersHash: 'params-1', keyHash: 'key-3', contextUser: mockUser, provider: lookupProvider,
             });
             expect(result?.ID).toBe('cache-3');
-            expect(mockEntry.Save).toHaveBeenCalledTimes(1);
-            await vi.waitFor(() => expect(logErrorSpy).toHaveBeenCalled());
-            expect(logErrorSpy).toHaveBeenCalledWith(expect.stringContaining("failed updating HitCount on cache 'cache-3': deadlock victim"));
+            await vi.waitFor(() => expect(consoleError).toHaveBeenCalled());
+            expect(stored.Save).toHaveBeenCalledTimes(1);
+            expect(consoleError.mock.calls.flat().join(' ')).toContain('deadlock victim');
+            consoleError.mockRestore();
         });
     });
 
-    describe('RecordFeatureValues (upsert on the Feature Value key)', () => {
+    describe('RecordFeatureValues (effective-dated, on the identity\'s open row)', () => {
         const pin = { pipelineVersion: 3, aiModelID: 'm-1', parametersHash: 'ph', inputHash: 'in-1', source: 'Pipeline' as const };
         const keyInput: FeatureValueKeyInput = {
             EntityID: 'ent-1', RecordID: 'rec-1', FeatureName: 'SeniorityLevel', PipelineVersion: 3, PromptVersionHash: 'pv',
@@ -264,108 +326,88 @@ describe('FeatureValueCacheService', () => {
             outputs: [{ featureName: 'SeniorityLevel', value: 'Director', reasoning: 'Title says Director', confidence: 0.9 }],
             contextUser: mockUser, provider,
         });
+        /** The identity's open row of version 3, as the lock and the read by ID return it. */
+        const openRow = (columns: Record<string, unknown>): Record<string, unknown> => ({
+            ID: 'fv-1', RecordProcessID: 'rp-1', MLModelScoringBindingID: null, EntityID: 'ent-1', RecordID: 'rec-1', FeatureName: 'SeniorityLevel',
+            PipelineVersion: 3, Source: 'Pipeline', Role: 'Champion', InputHash: 'in-1', EffectiveAsOf: new Date('2026-10-01T00:00:00Z'), EffectiveTo: null,
+            ...noValue, Save: vi.fn().mockResolvedValue(true), NewRecord: vi.fn(), ...columns,
+        });
 
-        it('inserts a keyed Pipeline row when the key is new', async () => {
-            MockRunView.mockResults = [];
+        it('inserts a dated, keyed Pipeline row when the identity has no open row, under the Pipeline lock', async () => {
             const saved: Array<Record<string, unknown>> = [];
             const outcome = await FeatureValueCacheService.Instance.RecordFeatureValues(params(providerWith(saved)));
-            expect(outcome).toEqual({ Upserted: 1, Unchanged: 0, Previous: { SeniorityLevel: null } });
-            expect(saved[0].Source).toBe('Pipeline');
-            expect(saved[0].PipelineVersion).toBe(3);
+            expect(outcome).toEqual({ Upserted: 1, Unchanged: 0, Closed: 0, Previous: { SeniorityLevel: null } });
+            expect(saved[0]).toMatchObject({ Source: 'Pipeline', PipelineVersion: 3, ValueText: 'Director', AIModelID: 'm-1', ParametersHash: 'ph', InputHash: 'in-1', EffectiveTo: null });
             expect(saved[0].ValueKeyHash).toBe(await FeatureValueKey.ComputeHash(keyInput));
-            expect(saved[0].ValueText).toBe('Director');
-            expect(saved[0].AIModelID).toBe('m-1');
-            expect(saved[0].ParametersHash).toBe('ph');
-            expect(saved[0].InputHash).toBe('in-1');
-            const filter = MockRunView.lastParams?.ExtraFilter ?? '';
-            expect(filter).toContain("RecordProcessID = 'rp-1'");
-            expect(filter).toContain(`ValueKeyHash IN ('${await FeatureValueKey.ComputeHash(keyInput)}')`);
+            expect(saved[0].EffectiveAsOf).toBeInstanceOf(Date);
+            expect(MockRunQuery.calls.map((c) => [c.QueryName, c.Parameters])).toEqual([
+                [FEATURE_VALUE_LOCK_QUERIES.LockOpenPipeline, { EntityID: 'ent-1', RecordID: 'rec-1', FeatureNames: ['SeniorityLevel'], RecordProcessID: 'rp-1' }],
+            ]);
         });
 
-        it('leaves an identical keyed row untouched (no new row, no save)', async () => {
-            const save = vi.fn();
-            const keyHash = await FeatureValueKey.ComputeHash(keyInput);
-            MockRunView.mockResults = [{
-                FeatureName: 'SeniorityLevel', ValueKeyHash: keyHash, ValueText: 'Director', ValueNumeric: null, ValueBoolean: null, ValueDate: null, ValueJSON: null,
-                Reasoning: 'Title says Director', Confidence: 0.9, Save: save,
-            }];
+        it('leaves an open row holding the same value for the same input untouched (no new row, no save)', async () => {
+            const own = openRow({ ValueText: 'Director' });
+            MockRunQuery.queue = [[{ ID: 'fv-1', FeatureName: 'SeniorityLevel', PipelineVersion: 3 }]];
+            MockRunView.queue = [[own], [own]];
             const saved: Array<Record<string, unknown>> = [];
             const outcome = await FeatureValueCacheService.Instance.RecordFeatureValues(params(providerWith(saved)));
-            expect(outcome).toEqual({ Upserted: 0, Unchanged: 1, Previous: { SeniorityLevel: { ...noValue, ValueText: 'Director' } } });
-            expect(save).not.toHaveBeenCalled();
+            expect(outcome).toEqual({ Upserted: 0, Unchanged: 1, Closed: 0, Previous: { SeniorityLevel: { ...noValue, ValueText: 'Director' } } });
+            expect(own.Save).not.toHaveBeenCalled();
             expect(saved).toHaveLength(0);
+            expect(MockRunView.calls[0].ExtraFilter).toBe("ID IN ('fv-1') AND EffectiveTo IS NULL");
         });
 
-        it('leaves an unchanged ML classification row (score plus its label in ValueText) untouched (P7)', async () => {
-            const save = vi.fn();
-            const keyHash = await FeatureValueKey.ComputeHash(keyInput);
-            MockRunView.mockResults = [{
-                FeatureName: 'SeniorityLevel', ValueKeyHash: keyHash, ValueText: 'renew', ValueNumeric: 0.65, ValueBoolean: null, ValueDate: null, ValueJSON: null,
-                Reasoning: null, Confidence: 0.65, Save: save,
-            }];
-            const saved: Array<Record<string, unknown>> = [];
-            const outcome = await FeatureValueCacheService.Instance.RecordFeatureValues({
-                ...params(providerWith(saved)),
-                outputs: [{ featureName: 'SeniorityLevel', value: 0.65, valueText: 'renew', confidence: 0.65 }],
-            });
-            expect(outcome.Upserted).toBe(0);
-            expect(outcome.Unchanged).toBe(1);
-            expect(save).not.toHaveBeenCalled();
-            expect(saved).toHaveLength(0);
-        });
-
-        it('makes an unchanged keyed row the latest again when another key holds the latest value', async () => {
-            const keyHash = await FeatureValueKey.ComputeHash(keyInput);
-            // a newer version wrote Manager last; this version's row still holds Director, which the run computes again
-            const newer = { FeatureName: 'SeniorityLevel', ValueKeyHash: 'newer-version-key', ValueText: 'Manager', ValueNumeric: null,
-                ValueBoolean: null, ValueDate: null, ValueJSON: null };
+        it('makes an unchanged open row the latest again when another row holds the latest value, touching no range column', async () => {
+            // a newer version wrote Manager last; this version's open row still holds Director, which the run computes again
             const computedBefore = new Date('2026-10-01T00:00:00Z');
-            const own: Record<string, unknown> = { FeatureName: 'SeniorityLevel', ValueKeyHash: keyHash, ValueText: 'Director', ValueNumeric: null,
-                ValueBoolean: null, ValueDate: null, ValueJSON: null, Reasoning: 'Title says Director', Confidence: 0.9,
-                ComputedAt: computedBefore, ProcessRunID: 'run-1', Save: vi.fn().mockResolvedValue(true), NewRecord: vi.fn() };
-            MockRunView.queue = [[newer], [own]];
+            const own = openRow({ ValueText: 'Director', ComputedAt: computedBefore, ProcessRunID: 'run-1' });
+            const newer = { ID: 'fv-9', FeatureName: 'SeniorityLevel', ValueKeyHash: 'newer-version-key', ...noValue, ValueText: 'Manager' };
+            MockRunQuery.queue = [[{ ID: 'fv-1', FeatureName: 'SeniorityLevel', PipelineVersion: 3 }]];
+            MockRunView.queue = [[own], [newer]];
             const outcome = await FeatureValueCacheService.Instance.RecordFeatureValues(params(providerWith([])));
-            expect(outcome).toEqual({ Upserted: 0, Unchanged: 1, Previous: { SeniorityLevel: { ...noValue, ValueText: 'Manager' } } });
+            expect(outcome).toEqual({ Upserted: 0, Unchanged: 1, Closed: 0, Previous: { SeniorityLevel: { ...noValue, ValueText: 'Manager' } } });
             expect(own.Save).toHaveBeenCalledTimes(1);
-            expect(own.NewRecord).not.toHaveBeenCalled();
             expect(own.ProcessRunID).toBe('run-2');
             expect(own.ComputedAt).not.toBe(computedBefore);
+            expect([own.EffectiveAsOf, own.EffectiveTo]).toEqual([new Date('2026-10-01T00:00:00Z'), null]);
         });
 
-        it('leaves an unchanged history row (a superseded decision) untouched even when another key holds the latest value', async () => {
+        it('leaves an identical history row (a superseded decision) alone, and never opens one', async () => {
             const keyHash = await FeatureValueKey.ComputeHash(keyInput);
-            // the escalated answer's row (another key) is the latest; the superseded decision's row is written again unchanged
-            const answer = { FeatureName: 'SeniorityLevel', ValueKeyHash: 'answer-key', ValueText: 'Manager', ValueNumeric: null,
-                ValueBoolean: null, ValueDate: null, ValueJSON: null };
-            const own: Record<string, unknown> = { FeatureName: 'SeniorityLevel', ValueKeyHash: keyHash, ValueText: 'Director', ValueNumeric: null,
-                ValueBoolean: null, ValueDate: null, ValueJSON: null, Reasoning: 'Title says Director', Confidence: 0.9,
-                ProcessRunID: 'run-1', Save: vi.fn().mockResolvedValue(true), NewRecord: vi.fn() };
-            MockRunView.queue = [[answer], [own]];
+            const answer = { ID: 'fv-9', FeatureName: 'SeniorityLevel', ValueKeyHash: 'answer-key', ...noValue, ValueText: 'Manager' };
+            const history = openRow({ ID: 'fv-2', ValueKeyHash: keyHash, ValueText: 'Director', EffectiveTo: new Date('2026-10-01T00:00:00Z') });
+            MockRunView.queue = [[answer], [history]];
             const outcome = await FeatureValueCacheService.Instance.RecordFeatureValues({ ...params(providerWith([])), historyOnly: true });
-            expect(outcome).toEqual({ Upserted: 0, Unchanged: 1, Previous: { SeniorityLevel: { ...noValue, ValueText: 'Manager' } } });
-            expect(own.Save).not.toHaveBeenCalled();
-            expect(own.ProcessRunID).toBe('run-1');
+            expect(outcome).toEqual({ Upserted: 0, Unchanged: 1, Closed: 0, Previous: { SeniorityLevel: { ...noValue, ValueText: 'Manager' } } });
+            expect(history.Save).not.toHaveBeenCalled();
+            expect(MockRunView.calls[1].ExtraFilter).toBe(`RecordProcessID = 'rp-1' AND ValueKeyHash = '${keyHash}' AND Role = 'Champion' AND EffectiveTo IS NOT NULL`);
         });
 
-        it('updates the keyed row in place when its value changed, returning the value it had before', async () => {
-            const keyHash = await FeatureValueKey.ComputeHash(keyInput);
-            const existing: Record<string, unknown> = { FeatureName: 'SeniorityLevel', ValueKeyHash: keyHash, ValueText: 'Manager', Reasoning: null, Confidence: null,
-                Save: vi.fn().mockResolvedValue(true), NewRecord: vi.fn() };
-            MockRunView.mockResults = [existing];
-            const outcome = await FeatureValueCacheService.Instance.RecordFeatureValues(params(providerWith([])));
-            expect(outcome).toEqual({ Upserted: 1, Unchanged: 0, Previous: { SeniorityLevel: { ...noValue, ValueText: 'Manager' } } });
-            expect(existing.NewRecord).not.toHaveBeenCalled();
-            expect(existing.ValueText).toBe('Director');
-            expect(existing.ProcessRunID).toBe('run-2');
+        it('writes a new historyOnly row already closed', async () => {
+            const saved: Array<Record<string, unknown>> = [];
+            await FeatureValueCacheService.Instance.RecordFeatureValues({ ...params(providerWith(saved)), historyOnly: true });
+            expect(saved).toHaveLength(1);
+            expect(saved[0].EffectiveTo).toEqual(saved[0].EffectiveAsOf);
         });
 
-        it('returns the latest pipeline value of the feature as Previous when the key changed', async () => {
-            const oldRow = { FeatureName: 'SeniorityLevel', ValueKeyHash: 'old-key', ValueText: 'Manager', ValueNumeric: null,
-                ValueBoolean: null, ValueDate: null, ValueJSON: null };
-            MockRunView.queue = [[oldRow], []];
+        it('closes the open row and opens a new one when the value changed, returning the value it had before', async () => {
+            const existing = openRow({ ValueText: 'Manager' });
+            MockRunQuery.queue = [[{ ID: 'fv-1', FeatureName: 'SeniorityLevel', PipelineVersion: 3 }]];
+            MockRunView.queue = [[existing], [existing]];
+            const saved: Array<Record<string, unknown>> = [];
+            const outcome = await FeatureValueCacheService.Instance.RecordFeatureValues(params(providerWith(saved)));
+            expect(outcome).toEqual({ Upserted: 1, Unchanged: 0, Closed: 1, Previous: { SeniorityLevel: { ...noValue, ValueText: 'Manager' } } });
+            expect(existing.ValueText).toBe('Manager');
+            expect(existing.EffectiveTo).toEqual(saved[0].EffectiveAsOf);
+            expect(saved[0]).toMatchObject({ ValueText: 'Director', EffectiveTo: null, ProcessRunID: 'run-2' });
+        });
+
+        it('returns the latest pipeline value of the feature as Previous when the input changed', async () => {
+            const oldRow = { ID: 'fv-7', FeatureName: 'SeniorityLevel', ValueKeyHash: 'old-key', ...noValue, ValueText: 'Manager' };
+            MockRunView.queue = [[oldRow]];
             const saved: Array<Record<string, unknown>> = [];
             const outcome = await FeatureValueCacheService.Instance.RecordFeatureValues({ ...params(providerWith(saved)), inputHash: 'in-2' });
-            expect(outcome).toEqual({ Upserted: 1, Unchanged: 0, Previous: { SeniorityLevel: { ...noValue, ValueText: 'Manager' } } });
+            expect(outcome).toEqual({ Upserted: 1, Unchanged: 0, Closed: 0, Previous: { SeniorityLevel: { ...noValue, ValueText: 'Manager' } } });
             expect(saved[0].InputHash).toBe('in-2');
             const latest = MockRunView.calls[0];
             expect(latest.ExtraFilter).toContain("RecordProcessID = 'rp-1' AND EntityID = 'ent-1'");
@@ -375,9 +417,9 @@ describe('FeatureValueCacheService', () => {
             expect(latest.OrderBy).toBe(LATEST_ORDER);
         });
 
-        it('reads only each feature\'s newest row, and only its value columns, in one batch', async () => {
-            const row = (name: string, v: string) => ({ FeatureName: name, ValueText: v, ValueNumeric: null, ValueBoolean: null, ValueDate: null, ValueJSON: null });
-            MockRunView.queue = [[row('SeniorityLevel', 'VP')], [row('Department', 'Sales')], []];
+        it('reads only each feature\'s newest row, and only its value, ID and key columns, in one batch', async () => {
+            const row = (name: string, v: string) => ({ ID: `fv-${name}`, FeatureName: name, ...noValue, ValueText: v });
+            MockRunView.queue = [[row('SeniorityLevel', 'VP')], [row('Department', 'Sales')]];
             const outcome = await FeatureValueCacheService.Instance.RecordFeatureValues({
                 ...params(providerWith([])),
                 outputs: [{ featureName: 'SeniorityLevel', value: 'Director' }, { featureName: 'Department', value: 'Sales' }],
@@ -389,13 +431,12 @@ describe('FeatureValueCacheService', () => {
                 expect(view.MaxRows).toBe(1);
                 expect(view.OrderBy).toBe(LATEST_ORDER);
                 expect(view.ResultType).toBeUndefined();
-                expect(view.Fields).toEqual(['FeatureName', 'ValueText', 'ValueNumeric', 'ValueBoolean', 'ValueDate', 'ValueJSON', 'ValueKeyHash']);
+                expect(view.Fields).toEqual(['FeatureName', 'ValueText', 'ValueNumeric', 'ValueBoolean', 'ValueDate', 'ValueJSON', 'ID', 'ValueKeyHash']);
             }
             expect(second.ExtraFilter).toContain("FeatureName = 'Department'");
         });
 
         it('keys a row the same for a UUID record ID in any case', async () => {
-            MockRunView.mockResults = [];
             const saved: Array<Record<string, unknown>> = [];
             const upper = '0F1A7E00-0000-4000-8000-000000000101';
             await FeatureValueCacheService.Instance.RecordFeatureValues({ ...params(providerWith(saved)), recordID: upper });
@@ -404,7 +445,6 @@ describe('FeatureValueCacheService', () => {
         });
 
         it('writes the typed value columns for each value type', async () => {
-            MockRunView.mockResults = [];
             const saved: Array<Record<string, unknown>> = [];
             await FeatureValueCacheService.Instance.RecordFeatureValues({
                 ...params(providerWith(saved)),
@@ -421,7 +461,6 @@ describe('FeatureValueCacheService', () => {
         });
 
         it('throws when a Feature Value cannot be saved', async () => {
-            MockRunView.mockResults = [];
             const provider = stubProvider(vi.fn().mockResolvedValue({ NewRecord: vi.fn(), Save: vi.fn().mockResolvedValue(false),
                 LatestResult: { CompleteMessage: 'FK_FeatureValue_Entity' } }));
             const failure = FeatureValueCacheService.Instance.RecordFeatureValues(params(provider));
@@ -429,57 +468,120 @@ describe('FeatureValueCacheService', () => {
             await expect(failure).rejects.toMatchObject({ FeatureName: 'SeniorityLevel', RecordID: 'rec-1', ProviderMessage: 'FK_FeatureValue_Entity' });
         });
 
-        // a concurrent run over the same scope inserted the key between this run's read and its insert
-        describe('an insert that loses the race on the Feature Value key', () => {
-            const duplicate = "Cannot insert duplicate key row in object '__mj.FeatureValue' with unique index 'UQ_FeatureValue_ValueKey'. The duplicate key value is (rp-1, abc).";
-            const stored = (valueText: string) => ({ FeatureName: 'SeniorityLevel', ValueText: valueText, ValueNumeric: null, ValueBoolean: null,
-                ValueDate: null, ValueJSON: null, Reasoning: 'another run', Confidence: 0.5 });
+        // a writer the lock did not serialise opened the identity's row between this write's lock and its insert
+        describe('an insert that fails on an open-row index', () => {
+            const driverError = "Cannot insert duplicate key row in object '__mj.FeatureValue' with unique index 'UQ_FeatureValue_OpenPipeline'. The duplicate key value is (rp-1, abc).";
+            const violation: WriteConstraintViolation = {
+                Kind: 'unique', EntityName: 'MJ: Feature Values', FieldNames: ['RecordProcessID', 'ValueKeyHash'], RelatedEntityName: null,
+            };
+            /** `BaseEntity.LatestResult` of a save that returned false on a duplicate key: a plain sentence and the typed violation. */
+            const refused = { CompleteMessage: 'A Feature Value with this Record Process and Value Key Hash already exists.', ConstraintViolation: violation };
+            const stored = (valueText: string) => ({ ID: 'fv-5', FeatureName: 'SeniorityLevel', ...noValue, ValueText: valueText, Reasoning: 'another run', Confidence: 0.5 });
 
             it.each([
-                ['returns false', () => vi.fn().mockResolvedValue(false)],
-                ['rejects', () => vi.fn().mockRejectedValue(new Error(duplicate))],
-            ])('counts it Unchanged when the save %s and the row already holds the same typed value', async (_how, makeSave) => {
-                const keyHash = await FeatureValueKey.ComputeHash(keyInput);
-                MockRunView.queue = [[], [], [{ ...stored('Director'), ValueKeyHash: keyHash }]];
+                ['returns false', () => vi.fn().mockResolvedValue(false), refused],
+                ['rejects', () => vi.fn().mockRejectedValue(new Error(driverError)), null],
+            ])('counts it Unchanged when the save %s and the open row read again holds the same typed value', async (_how, makeSave, latestResult) => {
+                MockRunView.queue = [[], [stored('Director')]];
                 const save = makeSave();
-                const provider = stubProvider(vi.fn().mockResolvedValue({ NewRecord: vi.fn(), Save: save, LatestResult: { CompleteMessage: duplicate } }));
+                const provider = stubProvider(vi.fn().mockResolvedValue({ NewRecord: vi.fn(), Save: save, LatestResult: latestResult }));
                 const outcome = await FeatureValueCacheService.Instance.RecordFeatureValues(params(provider));
-                expect(outcome).toEqual({ Upserted: 0, Unchanged: 1, Previous: { SeniorityLevel: null } });
+                expect(outcome).toEqual({ Upserted: 0, Unchanged: 1, Closed: 0, Previous: { SeniorityLevel: null } });
                 expect(save).toHaveBeenCalledTimes(1);
-                const reread = MockRunView.calls[2];
-                expect(reread.ExtraFilter).toBe(`RecordProcessID = 'rp-1' AND ValueKeyHash IN ('${keyHash}') AND Role = 'Champion'`);
+                const reread = MockRunView.calls[1];
+                expect(reread.ExtraFilter).toBe("RecordProcessID = 'rp-1' AND EntityID = 'ent-1' AND RecordID = 'rec-1' AND FeatureName = 'SeniorityLevel' AND Source = 'Pipeline' AND Role = 'Champion' AND EffectiveTo IS NULL AND PipelineVersion = 3");
                 expect(reread.BypassCache).toBe(true);
             });
 
-            it('counts it Unchanged when the row another run stored holds the same labelled score (P7)', async () => {
-                const keyHash = await FeatureValueKey.ComputeHash(keyInput);
-                MockRunView.queue = [[], [], [{ FeatureName: 'SeniorityLevel', ValueText: 'renew', ValueNumeric: 0.65, ValueBoolean: null,
-                    ValueDate: null, ValueJSON: null, Reasoning: null, Confidence: 0.65, ValueKeyHash: keyHash }]];
-                const provider = stubProvider(vi.fn().mockResolvedValue({ NewRecord: vi.fn(), Save: vi.fn().mockResolvedValue(false),
-                    LatestResult: { CompleteMessage: duplicate } }));
-                const outcome = await FeatureValueCacheService.Instance.RecordFeatureValues({
-                    ...params(provider),
-                    outputs: [{ featureName: 'SeniorityLevel', value: 0.65, valueText: 'renew', confidence: 0.65 }],
-                });
-                expect(outcome).toEqual({ Upserted: 0, Unchanged: 1, Previous: { SeniorityLevel: null } });
-            });
-
-            it('throws the save error when the row another run stored holds a different value', async () => {
-                const keyHash = await FeatureValueKey.ComputeHash(keyInput);
-                MockRunView.queue = [[], [], [{ ...stored('Manager'), ValueKeyHash: keyHash }]];
-                const provider = stubProvider(vi.fn().mockResolvedValue({ NewRecord: vi.fn(), Save: vi.fn().mockResolvedValue(false),
-                    LatestResult: { CompleteMessage: duplicate } }));
+            it('throws the save error when the open row another writer stored holds a different value', async () => {
+                MockRunView.queue = [[], [stored('Manager')]];
+                const provider = stubProvider(vi.fn().mockResolvedValue({ NewRecord: vi.fn(), Save: vi.fn().mockResolvedValue(false), LatestResult: refused }));
                 const failure = FeatureValueCacheService.Instance.RecordFeatureValues(params(provider));
                 await expect(failure).rejects.toBeInstanceOf(FeatureValueSaveError);
-                await expect(failure).rejects.toMatchObject({ ProviderMessage: duplicate });
+                await expect(failure).rejects.toMatchObject({ ProviderMessage: refused.CompleteMessage });
             });
 
             it('throws a rejected save that is not a duplicate key without re-reading', async () => {
-                MockRunView.queue = [[], []];
+                MockRunView.queue = [[]];
                 const provider = stubProvider(vi.fn().mockResolvedValue({ NewRecord: vi.fn(), Save: vi.fn().mockRejectedValue(new Error('deadlock victim')) }));
                 const failure = FeatureValueCacheService.Instance.RecordFeatureValues(params(provider));
                 await expect(failure).rejects.toMatchObject({ ProviderMessage: 'deadlock victim' });
-                expect(MockRunView.calls).toHaveLength(2);
+                expect(MockRunView.calls).toHaveLength(1);
+            });
+
+            it('wraps speculative InsertOpen save in a nested savepoint inside a PostgreSQL ambient transaction so conflict recovery never hits 25P02', async () => {
+                let depth = 0;
+                let aborted = false;
+                let abortedAtDepth: number | null = null;
+                const events: string[] = [];
+
+                MockRunView.queue = [[], [stored('Director')]];
+                const origRunView = MockRunView.prototype.RunView;
+                const runViewSpy = vi.spyOn(MockRunView.prototype, 'RunView').mockImplementation(async function (this: InstanceType<typeof MockRunView>, viewParams: RunViewParams) {
+                    if (aborted) {
+                        return { Success: false, Results: [], ErrorMessage: '25P02: current transaction is aborted' };
+                    }
+                    return origRunView.call(this, viewParams);
+                });
+
+                const pgProvider = {
+                    SupportsEntityTransactions: true,
+                    get IsInTransaction(): boolean {
+                        return depth > 0;
+                    },
+                    BeginEntityTransaction: async (): Promise<EntityTransactionScope> => {
+                        if (aborted) {
+                            throw new Error('25P02: current transaction is aborted');
+                        }
+                        depth++;
+                        const myDepth = depth;
+                        events.push(`tx:begin:${myDepth}`);
+                        return {
+                            IsNested: myDepth > 1,
+                            Commit: async (): Promise<void> => {
+                                if (aborted) {
+                                    throw new Error('25P02: cannot commit/release in aborted transaction');
+                                }
+                                events.push(`tx:commit:${myDepth}`);
+                                depth--;
+                            },
+                            Rollback: async (): Promise<void> => {
+                                events.push(`tx:rollback:${myDepth}`);
+                                if (abortedAtDepth !== null && abortedAtDepth >= myDepth) {
+                                    aborted = false;
+                                    abortedAtDepth = null;
+                                }
+                                depth--;
+                            },
+                        };
+                    },
+                    RunQuery: vi.fn(),
+                    EntityByID: vi.fn(() => undefined),
+                    GetEntityObject: vi.fn().mockResolvedValue({
+                        NewRecord: vi.fn(),
+                        Save: vi.fn().mockImplementation(async () => {
+                            if (aborted) {
+                                return false;
+                            }
+                            aborted = true;
+                            abortedAtDepth = depth;
+                            return false;
+                        }),
+                        LatestResult: refused,
+                    }),
+                } as Partial<IMetadataProvider> as IMetadataProvider;
+
+                try {
+                    const outcome = await FeatureValueCacheService.Instance.RecordFeatureValues(params(pgProvider));
+                    expect(outcome).toEqual({ Upserted: 0, Unchanged: 1, Closed: 0, Previous: { SeniorityLevel: null } });
+                    expect(aborted).toBe(false);
+                    expect(depth).toBe(0);
+                    expect(events).toContain('tx:begin:2');
+                    expect(events).toContain('tx:rollback:2');
+                    expect(events.at(-1)).toBe('tx:commit:1');
+                } finally {
+                    runViewSpy.mockRestore();
+                }
             });
         });
     });
@@ -574,7 +676,7 @@ describe('FeatureValueCacheService', () => {
     });
 
     describe('Human values', () => {
-        it('upserts a Human row keyed without a pin', async () => {
+        it('records a dated Human row keyed without a pin, under the Pipeline then the Human lock', async () => {
             MockRunView.mockResults = [];
             const saved: Array<Record<string, unknown>> = [];
             const provider = stubProvider(vi.fn().mockImplementation(async () => {
@@ -591,6 +693,9 @@ describe('FeatureValueCacheService', () => {
             expect(saved[0].InputHash).toBeNull();
             expect(saved[0].ValueText).toBe('board-id');
             expect(saved[0].ProcessRunID).toBe('run-9');
+            expect(saved[0].EffectiveAsOf).toBeInstanceOf(Date);
+            expect(saved[0].EffectiveTo).toBeNull();
+            expect(MockRunQuery.calls.map((c) => c.QueryName)).toEqual([FEATURE_VALUE_LOCK_QUERIES.LockOpenPipeline, FEATURE_VALUE_LOCK_QUERIES.LockOpenHuman]);
         });
 
         it('reads the newest row of one source, excluding the current run, as its typed columns', async () => {
@@ -622,7 +727,7 @@ describe('FeatureValueCacheService', () => {
             expect(latest.get('level')?.ValueText).toBe('Director');
             expect(MockRunView.batches).toHaveLength(1);
             const views = MockRunView.batches[0];
-            expect(views.map((v) => v.ExtraFilter?.match(/FeatureName = '([^']+)'/)?.[1])).toEqual(['Years', 'Level', 'Missing']);
+            expect(views.map((v) => (typeof v.ExtraFilter === 'string' ? v.ExtraFilter.match(/FeatureName = '([^']+)'/)?.[1] : undefined))).toEqual(['Years', 'Level', 'Missing']);
             for (const view of views) {
                 expect(view.ExtraFilter).toContain("RecordProcessID = 'rp-1' AND EntityID = 'ENT-P' AND RecordID = 'person-1'");
                 expect(view.ExtraFilter).toContain("Source = 'Pipeline'");
@@ -649,23 +754,114 @@ describe('FeatureValueCacheService', () => {
 
         const humanRef = { RecordProcessID: 'rp-1', EntityID: 'ENT-P', RecordID: 'person-1', FeatureName: 'SeniorityLevel', ContextUser: mockUser, Provider: lookupProvider };
 
-        it('retires the record\'s Human rows of a feature through the entity layer', async () => {
-            const rows = [{ Delete: vi.fn().mockResolvedValue(true), LatestResult: null }];
-            MockRunView.mockResults = rows;
+        it('retires the record\'s open Human row of a feature by closing it, under the locks (the history keeps it)', async () => {
+            const row = { ID: 'h-1', RecordProcessID: 'rp-1', MLModelScoringBindingID: null, EntityID: 'ENT-P', RecordID: 'person-1', FeatureName: 'SeniorityLevel',
+                Source: 'Human', Role: 'Champion', PipelineVersion: null, EffectiveAsOf: new Date('2026-01-01T00:00:00Z'), EffectiveTo: null as Date | null,
+                Save: vi.fn().mockResolvedValue(true), Delete: vi.fn(), LatestResult: null };
+            MockRunQuery.queue = [[], [{ ID: 'h-1', FeatureName: 'SeniorityLevel' }]];
+            MockRunView.mockResults = [row];
             expect(await FeatureValueCacheService.Instance.RetireHumanValue(humanRef)).toBe(1);
-            expect(rows[0].Delete).toHaveBeenCalledTimes(1);
-            const view = MockRunView.lastParams;
-            expect(view?.ExtraFilter).toContain("RecordID = 'person-1' AND FeatureName = 'SeniorityLevel'");
-            expect(view?.ExtraFilter).toContain("Source = 'Human'");
-            expect(view?.ResultType).toBe('entity_object');
-            expect(view?.BypassCache).toBe(true);
+            expect(row.Save).toHaveBeenCalledTimes(1);
+            expect(row.Delete).not.toHaveBeenCalled();
+            expect(row.EffectiveTo).toBeInstanceOf(Date);
+            expect(MockRunQuery.calls.map((c) => c.QueryName)).toEqual([FEATURE_VALUE_LOCK_QUERIES.LockOpenPipeline, FEATURE_VALUE_LOCK_QUERIES.LockOpenHuman]);
+            expect(MockRunView.lastParams?.ExtraFilter).toBe("ID IN ('h-1') AND EffectiveTo IS NULL");
+            expect(MockRunView.lastParams?.ResultType).toBe('entity_object');
         });
 
-        it('RetireHumanValue returns 0 without a Human row, and throws when a row cannot be deleted', async () => {
-            MockRunView.mockResults = [];
+        it('RetireHumanValue returns 0 without an open Human row, and throws when a row cannot be closed', async () => {
             expect(await FeatureValueCacheService.Instance.RetireHumanValue(humanRef)).toBe(0);
-            MockRunView.mockResults = [{ Delete: vi.fn().mockResolvedValue(false), LatestResult: { CompleteMessage: 'FK violation' } }];
-            await expect(FeatureValueCacheService.Instance.RetireHumanValue(humanRef)).rejects.toThrow(/failed retiring the Human 'SeniorityLevel' value of record 'person-1': FK violation/);
+            MockRunQuery.queue = [[], [{ ID: 'h-1', FeatureName: 'SeniorityLevel' }]];
+            MockRunView.mockResults = [{ ID: 'h-1', RecordProcessID: 'rp-1', MLModelScoringBindingID: null, EntityID: 'ENT-P', RecordID: 'person-1', FeatureName: 'SeniorityLevel',
+                Source: 'Human', PipelineVersion: null, EffectiveTo: null, Save: vi.fn().mockResolvedValue(false), LatestResult: { CompleteMessage: 'FK violation' } }];
+            await expect(FeatureValueCacheService.Instance.RetireHumanValue(humanRef)).rejects.toMatchObject({ name: 'FeatureValueSaveError', ProviderMessage: 'FK violation' });
+        });
+
+        describe('a Human value on a binding with no Record Process (§6.2a)', () => {
+            const BIND = '9F1C2A7E-0B4D-4C55-8E21-3A6F0D9B7C11';
+            const bindingRef = { ...humanRef, RecordProcessID: null, MLModelScoringBindingID: BIND };
+            const scope = "RecordProcessID IS NULL AND MLModelScoringBindingID = '9f1c2a7e-0b4d-4c55-8e21-3a6f0d9b7c11'";
+
+            it('locks by binding, skips the Pipeline lock and read, and saves the binding on the row', async () => {
+                MockRunView.mockResults = [];
+                const saved: Array<Record<string, unknown>> = [];
+                const provider = stubProvider(vi.fn().mockImplementation(async () => {
+                    const row: Record<string, unknown> = { NewRecord: vi.fn(), Save: vi.fn().mockImplementation(async () => { saved.push({ ...row }); return true; }) };
+                    return row;
+                }));
+                await FeatureValueCacheService.Instance.RecordHumanValue({ ...bindingRef, Value: 'Gold', Provider: provider });
+                expect(MockRunView.batches).toHaveLength(0);
+                expect(MockRunView.calls).toHaveLength(0);
+                expect(MockRunQuery.calls.map((c) => [c.QueryName, c.Parameters])).toEqual([[FEATURE_VALUE_LOCK_QUERIES.LockOpenHuman,
+                    { EntityID: 'ENT-P', RecordID: 'person-1', FeatureNames: ['SeniorityLevel'], RecordProcessID: '', MLModelScoringBindingID: BIND }]]);
+                expect(saved[0]).toMatchObject({ Source: 'Human', RecordProcessID: null, MLModelScoringBindingID: BIND, ValueText: 'Gold' });
+            });
+
+            it('keys the row with its binding, so two bindings never share a ValueKeyHash; a pipeline row\'s key leaves the binding out', async () => {
+                MockRunView.mockResults = [];
+                const saved: Array<Record<string, unknown>> = [];
+                const provider = stubProvider(vi.fn().mockImplementation(async () => {
+                    const row: Record<string, unknown> = { NewRecord: vi.fn(), Save: vi.fn().mockImplementation(async () => { saved.push({ ...row }); return true; }) };
+                    return row;
+                }));
+                const OTHER = '2B7E1F40-6C3A-4D8E-9A15-7F0E4C2B9D33';
+                await FeatureValueCacheService.Instance.RecordHumanValue({ ...bindingRef, Value: 'Gold', Provider: provider });
+                await FeatureValueCacheService.Instance.RecordHumanValue({ ...bindingRef, MLModelScoringBindingID: OTHER, Value: 'Gold', Provider: provider });
+                await FeatureValueCacheService.Instance.RecordHumanValue({ ...humanRef, Value: 'Gold', Provider: provider });
+                const key = { EntityID: 'ENT-P', RecordID: 'person-1', FeatureName: 'SeniorityLevel', PipelineVersion: null, PromptVersionHash: null,
+                    AIModelID: null, ParametersHash: null, InputHash: null, Source: 'Human' as const };
+                expect(saved.map((r) => r.ValueKeyHash)).toEqual([
+                    await FeatureValueKey.ComputeHash({ ...key, MLModelScoringBindingID: BIND }),
+                    await FeatureValueKey.ComputeHash({ ...key, MLModelScoringBindingID: OTHER }),
+                    await FeatureValueKey.ComputeHash(key),
+                ]);
+                expect(new Set(saved.map((r) => r.ValueKeyHash)).size).toBe(3);
+            });
+
+            it('GetLatestValue and RetireHumanValue filter by the binding, never by RecordProcessID = \'null\'', async () => {
+                MockRunView.mockResults = [];
+                await FeatureValueCacheService.Instance.GetLatestValue({ ...bindingRef, Source: 'Human' });
+                await FeatureValueCacheService.Instance.RetireHumanValue(bindingRef);
+                expect(MockRunQuery.calls.map((c) => [c.QueryName, c.Parameters?.RecordProcessID, c.Parameters?.MLModelScoringBindingID]))
+                    .toEqual([[FEATURE_VALUE_LOCK_QUERIES.LockOpenHuman, '', BIND]]);
+                for (const view of MockRunView.calls) {
+                    expect(view.ExtraFilter).toContain(`${scope} AND EntityID = 'ENT-P' AND RecordID = 'person-1' AND FeatureName = 'SeniorityLevel'`);
+                    expect(view.ExtraFilter).not.toContain("RecordProcessID = 'null'");
+                    expect(view.ExtraFilter).toContain("Role = 'Champion'");
+                }
+            });
+
+            it('a pipeline-scoped Human row writes no binding ID', async () => {
+                MockRunView.mockResults = [];
+                const saved: Array<Record<string, unknown>> = [];
+                const provider = stubProvider(vi.fn().mockImplementation(async () => {
+                    const row: Record<string, unknown> = { NewRecord: vi.fn(), Save: vi.fn().mockImplementation(async () => { saved.push({ ...row }); return true; }) };
+                    return row;
+                }));
+                await FeatureValueCacheService.Instance.RecordHumanValue({ ...humanRef, Value: 'Gold', Provider: provider });
+                expect(saved[0]).toMatchObject({ RecordProcessID: 'rp-1', MLModelScoringBindingID: null });
+            });
+
+            it('refuses a scope with neither or both IDs before reading', async () => {
+                await expect(FeatureValueCacheService.Instance.RetireHumanValue({ ...humanRef, RecordProcessID: null }))
+                    .rejects.toMatchObject({ name: 'FeatureValueKeyError', Field: 'MLModelScoringBindingID' });
+                await expect(FeatureValueCacheService.Instance.GetLatestValue({ ...humanRef, MLModelScoringBindingID: BIND, Source: 'Human' }))
+                    .rejects.toBeInstanceOf(FeatureValueKeyError);
+                expect(MockRunView.calls).toHaveLength(0);
+            });
+
+            it('RecordFeatureValues refuses a Model row and a Pipeline row with no Record Process', async () => {
+                const base = {
+                    recordProcessID: null, mlModelScoringBindingID: BIND, entityID: 'ENT-P', recordID: 'person-1', promptVersionHash: null,
+                    pipelineVersion: null, aiModelID: null, parametersHash: null, inputHash: null,
+                    outputs: [{ featureName: 'SeniorityLevel', value: 'Gold' }], contextUser: mockUser, provider: lookupProvider,
+                };
+                await expect(FeatureValueCacheService.Instance.RecordFeatureValues({ ...base, source: 'Model' }))
+                    .rejects.toMatchObject({ name: 'FeatureValueKeyError', Field: 'Source' });
+                await expect(FeatureValueCacheService.Instance.RecordFeatureValues({ ...base, source: 'Pipeline' }))
+                    .rejects.toMatchObject({ name: 'FeatureValueKeyError', Field: 'RecordProcessID' });
+                expect(MockRunView.calls).toHaveLength(0);
+            });
         });
 
         it('ignores a newer Role = Challenger row in GetLatestValue, GetLatestPipelineValues, and RetireHumanValue (D2)', async () => {
@@ -712,18 +908,14 @@ describe('FeatureValueCacheService', () => {
             expect(latestBatch.get('senioritylevel')?.ValueText).toBe('Champion-Director');
             expect(MockRunView.lastParams?.ExtraFilter).toContain("Role = 'Champion'");
 
-            // 3. RetireHumanValue filters on Role = 'Champion' and does not delete Challenger rows
-            const challengerDelete = vi.fn().mockResolvedValue(true);
-            const championDelete = vi.fn().mockResolvedValue(true);
-            MockRunView.mockResults = [
-                { Role: 'Challenger', Delete: challengerDelete, LatestResult: null },
-                { Role: 'Champion', Delete: championDelete, LatestResult: null },
-            ];
-            const retiredCount = await FeatureValueCacheService.Instance.RetireHumanValue(humanRef);
-            expect(retiredCount).toBe(1);
-            expect(challengerDelete).not.toHaveBeenCalled();
-            expect(championDelete).toHaveBeenCalledTimes(1);
-            expect(MockRunView.lastParams?.ExtraFilter).toContain("Role = 'Champion'");
+            // 3. RetireHumanValue closes only the rows the Human lock Query returns (its WHERE is the open-Human-Champion index
+            // predicate, so a Challenger row is never among them): none returned, none closed
+            const challengerSave = vi.fn().mockResolvedValue(true);
+            MockRunView.mockResults = [{ Role: 'Challenger', Save: challengerSave, LatestResult: null }];
+            MockRunQuery.queue = [[], []];
+            expect(await FeatureValueCacheService.Instance.RetireHumanValue(humanRef)).toBe(0);
+            expect(challengerSave).not.toHaveBeenCalled();
+            expect(MockRunQuery.calls.at(-1)?.QueryName).toBe(FEATURE_VALUE_LOCK_QUERIES.LockOpenHuman);
         });
     });
 
@@ -759,7 +951,7 @@ describe('FeatureValueCacheService', () => {
         it('rejects long digit strings with trailing non-numeric characters without polynomial backtracking', () => {
             const start = Date.now();
             const result = T('1'.repeat(5000) + 'a', 'numeric');
-            expect(Date.now() - start).toBeLessThan(100);
+            expect(Date.now() - start).toBeLessThan(PATHOLOGICAL_INPUT_CEILING_MS);
             expect(result.ValueNumeric).toBeNull();
             expect(result.ValueText).toBe('1'.repeat(5000) + 'a');
         });

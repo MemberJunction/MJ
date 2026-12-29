@@ -78,6 +78,8 @@ export function makeWidgetEntityInfo(options?: {
   saveReturnMode?: 'full' | 'datestamps_only';
   /** Extra field init rows appended after the standard Widget fields. */
   extraFields?: Record<string, unknown>[];
+  /** Unique key sets (`MJ: Entity Unique Keys` rows: Name + comma-separated FieldNames). */
+  uniqueKeys?: Array<{ Name: string; FieldNames: string }>;
 }): EntityInfo {
   return new EntityInfo({
     ID: WIDGET_ENTITY_ID,
@@ -102,6 +104,7 @@ export function makeWidgetEntityInfo(options?: {
     VirtualEntity: false,
     AllowMultipleSubtypes: false,
     EntityFields: [...widgetFieldInitData(), ...(options?.extraFields ?? [])],
+    EntityUniqueKeys: (options?.uniqueKeys ?? []).map((k, i) => ({ ID: `UK-${i}`, EntityID: WIDGET_ENTITY_ID, ...k })),
     EntityPermissions: [],
   });
 }
@@ -152,6 +155,7 @@ export function makeRecordChangesEntityInfo(): EntityInfo {
       { ...base, ID: 'FC000000-0000-0000-0000-000000000009', Sequence: 9, Name: 'RestoredFromID', Type: 'uniqueidentifier', Length: 16, AllowsNull: true },
       { ...base, ID: 'FC000000-0000-0000-0000-00000000000A', Sequence: 10, Name: 'RestoreReason', Type: 'nvarchar', Length: -1, AllowsNull: true },
       { ...base, ID: 'FC000000-0000-0000-0000-00000000000B', Sequence: 11, Name: 'ChangeContext', Type: 'nvarchar', Length: -1, AllowsNull: true },
+      { ...base, ID: 'FC000000-0000-0000-0000-00000000000C', Sequence: 12, Name: 'IntegrationID', Type: 'uniqueidentifier', Length: 16, AllowsNull: true },
     ],
     EntityPermissions: [],
   });
@@ -160,7 +164,7 @@ export function makeRecordChangesEntityInfo(): EntityInfo {
 /** Plain data for a saved widget row — used to load fixtures into the "existing record" state. */
 export function savedWidgetRow(): Record<string, unknown> {
   return {
-    ID: 'w-0001',
+    ID: 'b0000000-0000-4000-8000-000000000001',
     Name: 'Widget One',
     Description: 'First run',
     IsActive: true,

@@ -1,4 +1,4 @@
-import { describe, it, expect, vi } from 'vitest';
+import { afterEach, describe, it, expect, vi } from 'vitest';
 
 vi.mock('@memberjunction/global', async (importOriginal) => {
     const actual = await importOriginal<typeof import('@memberjunction/global')>();
@@ -32,7 +32,7 @@ vi.mock('../engines/QueryEngine', () => ({
     },
 }));
 
-import { EntityInfo, FieldPermissionAccess, UserInfo } from '@memberjunction/core';
+import { ClearDeclaredQueryRelations, EntityInfo, FieldPermissionAccess, RegisterDeclaredQueryRelation, UserInfo } from '@memberjunction/core';
 import { MJQueryEntityExtended } from '../custom/MJQueryEntityExtended';
 
 const PEOPLE_ID = 'E0000000-0000-0000-0000-0000000000B1';
@@ -41,6 +41,8 @@ const HR = 'R0000000-0000-0000-0000-0000000000B1';
 const STAFF = 'R0000000-0000-0000-0000-0000000000B2';
 /** Reads People, Salary included, but not Payroll: denied no field anywhere. */
 const CLERK = 'R0000000-0000-0000-0000-0000000000B3';
+/** Reads Payroll, and People without Salary: denied a field, but none on Payroll. */
+const AUDITOR = 'R0000000-0000-0000-0000-0000000000B4';
 
 function field(entityId: string, id: string, name: string, sequence: number, roles: string[] | null): Record<string, unknown> {
     const rules = (roles ?? []).map((roleId, i) => ({
@@ -59,12 +61,12 @@ function entity(id: string, name: string, view: string, readers: string[], fls: 
 }
 
 const catalog = [
-    entity(PEOPLE_ID, 'People', 'vwPeople', [HR, STAFF, CLERK], true, [
+    entity(PEOPLE_ID, 'People', 'vwPeople', [HR, STAFF, CLERK, AUDITOR], true, [
         field(PEOPLE_ID, 'b-id', 'ID', 1, null),
         field(PEOPLE_ID, 'b-name', 'Name', 2, [HR, STAFF, CLERK]),
         field(PEOPLE_ID, 'b-salary', 'Salary', 3, [HR, CLERK]),
     ]),
-    entity(PAYROLL_ID, 'Payroll', 'vwPayroll', [HR], false, [field(PAYROLL_ID, 'c-id', 'ID', 1, null)]),
+    entity(PAYROLL_ID, 'Payroll', 'vwPayroll', [HR, AUDITOR], false, [field(PAYROLL_ID, 'c-id', 'ID', 1, null)]),
 ];
 
 function user(id: string, roleId: string): UserInfo {
@@ -73,6 +75,7 @@ function user(id: string, roleId: string): UserInfo {
 const hr = user('U0000000-0000-0000-0000-0000000000B1', HR);
 const staff = user('U0000000-0000-0000-0000-0000000000B2', STAFF);
 const clerk = user('U0000000-0000-0000-0000-0000000000B3', CLERK);
+const auditor = user('U0000000-0000-0000-0000-0000000000B4', AUDITOR);
 
 /**
  * A zero-arg alias: `vi.mock` swaps the generated base class at runtime, but the typecheck pass
@@ -201,5 +204,51 @@ describe('MJQueryEntityExtended.QueryFieldsVisibleTo', () => {
         engineState.permissions = [];
         expect(names(query('q-v3'), null)).toHaveLength(4);
         engineState.fields = [];
+    });
+});
+
+describe('MJQueryEntityExtended.UserCanRunRenderedSQL over declared relations (#7624)', () => {
+    afterEach(() => ClearDeclaredQueryRelations());
+
+    function declare(objectName: string, readsEntities: string[]): void {
+        RegisterDeclaredQueryRelation({ SchemaName: '__mj', ObjectName: objectName, ReadsEntities: readsEntities });
+    }
+
+    it('checks CanRead on the entities a declared view reads', () => {
+        declare('vwPayrollFacts', ['Payroll']);
+        const result = query('q-l').UserCanRunRenderedSQL(staff, 'SELECT Total FROM __mj.vwPayrollFacts', catalog, 'sqlserver');
+        expect(result).toMatchObject({ canRun: false, deniedEntities: ['Payroll'] });
+    });
+
+    it('checks CanRead on the entities a declared table function reads', () => {
+        declare('fnPayrollTotals', ['Payroll']);
+        const result = query('q-m').UserCanRunRenderedSQL(clerk, 'SELECT t.Total FROM __mj.fnPayrollTotals(2026) t', catalog, 'sqlserver');
+        expect(result).toMatchObject({ canRun: false, deniedEntities: ['Payroll'] });
+    });
+
+    it('runs a declared relation for a user whose field denials are all on entities it does not read', () => {
+        declare('fnPayrollTotals', ['Payroll']);
+        declare('vwPayrollFacts', ['Payroll']);
+        expect(query('q-n').UserCanRunRenderedSQL(auditor, 'SELECT t.Total FROM __mj.fnPayrollTotals(2026) t', catalog, 'sqlserver').canRun).toBe(true);
+        expect(query('q-n').UserCanRunRenderedSQL(auditor, 'SELECT Total FROM [__mj].[vwPayrollFacts]', catalog, 'sqlserver').canRun).toBe(true);
+    });
+
+    it('refuses a declared relation over an entity the user is denied a field on, since a view can rename the field', () => {
+        declare('vwPeopleFacts', ['People']);
+        const result = query('q-o').UserCanRunRenderedSQL(auditor, 'SELECT PayAmount FROM __mj.vwPeopleFacts', catalog, 'sqlserver');
+        expect(result).toMatchObject({ canRun: false, deniedEntities: [] });
+        expect(result.fieldSecurityViolation?.Kind).toBe('UnknownRelation');
+    });
+
+    it('refuses a declared relation whose entity list names an entity the catalog does not hold', () => {
+        declare('vwRetiredFacts', ['Retired Entity']);
+        const result = query('q-p').UserCanRunRenderedSQL(auditor, 'SELECT X FROM __mj.vwRetiredFacts', catalog, 'sqlserver');
+        expect(result.canRun).toBe(false);
+    });
+
+    it('matches a declaration only under its own schema', () => {
+        declare('vwPayrollFacts', ['Payroll']);
+        const result = query('q-q').UserCanRunRenderedSQL(auditor, 'SELECT Total FROM other.vwPayrollFacts', catalog, 'sqlserver');
+        expect(result.fieldSecurityViolation?.Kind).toBe('UnknownRelation');
     });
 });

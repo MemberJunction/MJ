@@ -63,13 +63,13 @@ function connection(configuration: string | null): Record<string, unknown> {
     return ci;
 }
 
-function resolverWith(jobs: Job[]) {
+function resolverWith(jobs: Job[], unsavableJobIDs: string[] = []) {
     return {
         getAuthenticatedUser: () => ({ ID: 'user-1' }),
         findScheduledJobsForConnection: async () => jobs,
         setScheduledJobStatus: async (id: string, status: string) => {
             state.events.push(`job:${id}:${status}`);
-            return true;
+            return !unsavableJobIDs.includes(id);
         },
         formatError: (e: unknown) => String(e),
         startSchemaRefreshPipelineDetached: () => undefined,
@@ -139,5 +139,122 @@ describe('IntegrationReactivateConnection with a failing Save()', () => {
         const out = await IntegrationDiscoveryResolver.prototype.IntegrationReactivateConnection.call(resolverWith(paused), 'ci-1', false, false, ctx);
         expect(out.Success).toBe(true);
         expect(out.Message).toContain('could not be cleared');
+    });
+
+    it('keeps a schedule that would not save in the record and names it in the reply', async () => {
+        const jobs: Job[] = [...paused, { ID: 'job-disc', Status: 'Paused', Kind: 'discovery' }];
+        state.ci = connection(WritePausedSchedules(null, [
+            { ID: 'job-sync', Kind: 'sync' },
+            { ID: 'job-disc', Kind: 'discovery' },
+            { ID: 'job-deleted', Kind: 'sync' },
+        ]));
+        const out = await IntegrationDiscoveryResolver.prototype.IntegrationReactivateConnection.call(resolverWith(jobs, ['job-disc']), 'ci-1', false, false, ctx);
+        expect(out.Success).toBe(true);
+        expect(ReadPausedSchedules(state.ci.Configuration as string)).toEqual([{ ID: 'job-disc', Kind: 'discovery' }]);
+        expect(out.Message).toContain('schema refresh schedule (job-disc)');
+        expect(out.Message).not.toContain('job-sync');
+    });
+});
+
+describe('concurrent deactivate and reactivate serialization', () => {
+    it('does not strand a paused job or clobber ScheduleEnabled when reactivate overlaps an in-flight deactivate', async () => {
+        const dbRow = {
+            IsActive: true,
+            ScheduleEnabled: true,
+            Configuration: null as string | null,
+        };
+        const dbJobs: Job[] = [{ ID: 'job-sync', Status: 'Active', Kind: 'sync' }];
+
+        let releasePauseJob!: () => void;
+        let pauseJobEntered!: () => void;
+        const pauseJobGate = new Promise<void>(resolve => { releasePauseJob = resolve; });
+        const onPauseJobEntered = new Promise<void>(resolve => { pauseJobEntered = resolve; });
+
+        const makeDbCi = () => {
+            const entity: Record<string, unknown> = {
+                IsActive: true,
+                ScheduleEnabled: true,
+                Configuration: null,
+                LatestResult: { Message: '' },
+                InnerLoad: async () => {
+                    entity.IsActive = dbRow.IsActive;
+                    entity.ScheduleEnabled = dbRow.ScheduleEnabled;
+                    entity.Configuration = dbRow.Configuration;
+                    return true;
+                },
+                Save: async () => {
+                    dbRow.IsActive = entity.IsActive as boolean;
+                    dbRow.ScheduleEnabled = entity.ScheduleEnabled as boolean;
+                    dbRow.Configuration = entity.Configuration as string | null;
+                    return true;
+                },
+            };
+            return entity;
+        };
+
+        const originalCi = state.ci;
+        let loadCount = 0;
+        const provider = {
+            GetEntityObject: async () => {
+                loadCount++;
+                return makeDbCi();
+            },
+        };
+        const mockCtx = { providers: [{ type: 'Read-Write', provider }] } as never;
+        const resolver = {
+            getAuthenticatedUser: () => ({ ID: 'user-1' }),
+            findScheduledJobsForConnection: async () => dbJobs.map(j => ({ ...j })),
+            setScheduledJobStatus: async (id: string, status: string) => {
+                if (status === 'Paused') {
+                    pauseJobEntered();
+                    await pauseJobGate;
+                }
+                const target = dbJobs.find(j => j.ID === id);
+                if (target) target.Status = status;
+                return true;
+            },
+            formatError: (e: unknown) => String(e),
+            startSchemaRefreshPipelineDetached: () => undefined,
+        };
+
+        // Ensure GetReadWriteProvider returns our multi-instance provider via state.ci override
+        state.ci = null;
+        const utilMod = await import('../util.js');
+        const spy = vi.spyOn(utilMod, 'GetReadWriteProvider').mockReturnValue(provider as never);
+        try {
+            const deactivatePromise = IntegrationDiscoveryResolver.prototype.IntegrationDeactivateConnection.call(
+                resolver,
+                'ci-race-1',
+                mockCtx
+            );
+            await onPauseJobEntered;
+
+            // Start reactivate while deactivate is paused right before setting job status to Paused
+            const reactivatePromise = IntegrationDiscoveryResolver.prototype.IntegrationReactivateConnection.call(
+                resolver,
+                'ci-race-1',
+                false,
+                false,
+                mockCtx
+            );
+            // Yield microtasks so an unserialized reactivate would interleave immediately
+            await Promise.resolve();
+            await Promise.resolve();
+            await Promise.resolve();
+
+            releasePauseJob();
+            const [deactRes, reactRes] = await Promise.all([deactivatePromise, reactivatePromise]);
+
+            expect(deactRes.Success).toBe(true);
+            expect(reactRes.Success).toBe(true);
+            expect(loadCount).toBeGreaterThanOrEqual(2);
+            expect(dbRow.IsActive).toBe(true);
+            expect(dbJobs[0].Status).toBe('Active');
+            expect(dbRow.ScheduleEnabled).toBe(true);
+            expect(ReadPausedSchedules(dbRow.Configuration)).toEqual([]);
+        } finally {
+            spy.mockRestore();
+            state.ci = originalCi;
+        }
     });
 });

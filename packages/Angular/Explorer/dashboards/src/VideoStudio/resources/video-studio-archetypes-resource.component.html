@@ -3,7 +3,8 @@
     <mj-page-header
       Title="Archetypes"
       Icon="fa-solid fa-layer-group"
-      Subtitle="Reusable beat templates, duration ranges, and pacing rules for video productions"
+      Subtitle="Reusable beat templates, duration ranges, and pacing rules for media productions"
+      data-mj-tour-anchor="video.archetypes-header"
     >
     <div meta>
       <mj-stat-badge
@@ -14,20 +15,21 @@
     </div>
 
     <div actions>
-      <mj-refresh-button
-        [Loading]="IsLoading"
-        (Clicked)="Refresh()"
-      />
       <button
         type="button"
         mjButton
         Variant="primary"
         data-testid="new-archetype-button"
+        data-mj-tour-anchor="video.new-archetype"
         (click)="OpenNewArchetypeEditor()"
       >
         <i class="fa-solid fa-plus" aria-hidden="true"></i>
         <span>New archetype</span>
       </button>
+      <mj-refresh-button
+        [Loading]="IsLoading"
+        (Clicked)="Refresh()"
+      />
     </div>
 
     <div toolbar>
@@ -138,7 +140,7 @@
               (Action)="ResetFiltersAndSearch()"
             ></mj-empty-state>
           } @else {
-            <div class="vs-archetypes-grid" data-testid="archetypes-grid">
+            <div class="vs-archetypes-grid" data-testid="archetypes-grid" data-mj-tour-anchor="video.archetypes-grid">
               @for (arch of FilteredArchetypes; track arch.ID) {
                 <article
                   class="vs-archetype-card"
@@ -403,6 +405,6 @@
     [PageSource]="this"
     [PageContext]="PageContext"
     [PageTools]="PageTools"
-    [HeaderTitle]="'Video Studio'"
+    [HeaderTitle]="'Media Studio'"
   ></vs-studio-slide-in>
 </div>

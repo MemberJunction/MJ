@@ -38,10 +38,10 @@ import {
 } from '@memberjunction/ai';
 import { AIEngine } from '@memberjunction/aiengine';
 import { AIVideoRunner } from '@memberjunction/ai-prompts';
-import { BaseEntity } from '@memberjunction/core';
+import { BaseEntity, RunView } from '@memberjunction/core';
 import { MJFileStorageProviderEntity } from '@memberjunction/core-entities';
 import { CredentialEngine } from '@memberjunction/credentials';
-import { FilterByUUIDs, MJGlobal, UUIDsEqual } from '@memberjunction/global';
+import { EscapeSQLString, FilterByUUIDs, MJGlobal, UUIDSet, UUIDsEqual } from '@memberjunction/global';
 import {
     CreatePreAuthUploadUrlPayload,
     FileSearchOptions,
@@ -60,6 +60,7 @@ import {
     type FakeRenderDriverOptions,
     VideoRenderEngine,
 } from '@memberjunction/video-studio';
+import { DeleteMatching } from './_it-live-agent-harness';
 import { AccountFixture, CreateAccountFixture } from './storage.checks';
 
 export const CLIP_DURATION_SECONDS = 6;
@@ -834,6 +835,7 @@ interface MemoryStorageHandle {
  */
 export async function UseMemoryStorage(
     ctx: IntegrationCheckContext,
+    options: { VerifyVideoStudio?: boolean } = {},
 ): Promise<MemoryStorageHandle | string> {
     const storageEngine = FileStorageEngine.Instance;
     await storageEngine.Config(false, ctx.User, ctx.Provider);
@@ -880,6 +882,12 @@ export async function UseMemoryStorage(
 
     let fixture: AccountFixture | null = null;
     const restore = async (): Promise<void> => {
+        const driverCache = (
+            storageEngine as unknown as { _driverCache?: Map<string, FileStorageBase> }
+        )._driverCache;
+        if (fixture) {
+            driverCache?.delete(fixture.Account.ID);
+        }
         memoryDriver.Clear();
         if (fixture) {
             for (const perm of fixture.Permissions) {
@@ -919,6 +927,11 @@ export async function UseMemoryStorage(
             storageEngine as unknown as { _driverCache?: Map<string, FileStorageBase> }
         )._driverCache;
         driverCache?.set(fixture.Account.ID, memoryDriver);
+
+        // Other bundles share the isolated driver without requiring Video Studio to own the account.
+        if (options.VerifyVideoStudio === false) {
+            return { AccountID: fixture.Account.ID, Driver: memoryDriver, Fixture: fixture, Provider: provider, DriverKey: driverKey, restore };
+        }
 
         await AIEngine.Instance.Config(false, ctx.User, ctx.Provider);
         const videoStudioAgent = AIEngine.Instance.Agents.find((a) => a.Name === 'Video Studio');
@@ -963,4 +976,77 @@ export async function UseMemoryStorage(
         DriverKey: driverKey,
         restore,
     };
+}
+
+/**
+ * Deletes any `MJ: File Entity Record Links` referencing the fixture's files and then deletes the
+ * `MJ: Files` rows tracked by explicit ID (`fileIds`) and, when a `UseMemoryStorage` handle is
+ * present, any leftover rows scoped strictly to that fixture provider's `ProviderID` so cleanup
+ * never removes rows belonging to another provider and never leaves orphaned links or files behind
+ * under `FK_FileEntityRecordLink_File` / `FK_File_FileStorageProvider`.
+ */
+export async function DeleteTrackedFixtureFiles(
+    ctx: IntegrationCheckContext,
+    fileIds: ReadonlyArray<string>,
+    storage?: Pick<MemoryStorageHandle, 'Driver' | 'Provider'>,
+): Promise<void> {
+    const fileFilters: string[] = [];
+    const trackedIds = new UUIDSet();
+    for (const id of fileIds) {
+        const trimmed = id?.trim();
+        if (trimmed) {
+            trackedIds.Add(trimmed);
+        }
+    }
+    if (trackedIds.Size > 0) {
+        const quotedFiles = [...trackedIds].map((id) => `'${EscapeSQLString(id)}'`).join(',');
+        fileFilters.push(`ID IN (${quotedFiles})`);
+    }
+    const providerId = storage?.Provider?.ID?.trim();
+    if (providerId) {
+        // Every UseMemoryStorage handle creates a unique per-fixture MJITMemoryStorage-<marker> provider,
+        // so scoping by ProviderID cleans up both active Driver.Keys and any keys overwritten/removed
+        // in memory before teardown, preventing FK_File_FileStorageProvider failures on provider restore.
+        fileFilters.push(`ProviderID='${EscapeSQLString(providerId)}'`);
+    }
+    if (fileFilters.length === 0) {
+        return;
+    }
+
+    const combinedFilter = fileFilters.join(' OR ');
+
+    // Resolve all matching FileIDs so dependent MJ: File Entity Record Links rows are removed first
+    // (satisfying FK_FileEntityRecordLink_File before deleting MJ: Files).
+    const allFileIds = new UUIDSet(trackedIds);
+    try {
+        const matchedFiles = await RunView.FromMetadataProvider(ctx.Provider).RunView<{ ID: string }>({
+            EntityName: 'MJ: Files',
+            ExtraFilter: combinedFilter,
+            Fields: ['ID'],
+            ResultType: 'simple',
+            BypassCache: true,
+        }, ctx.User);
+        if (matchedFiles.Success) {
+            for (const row of matchedFiles.Results ?? []) {
+                const matchedId = row.ID?.trim();
+                if (matchedId) {
+                    allFileIds.Add(matchedId);
+                }
+            }
+        }
+    } catch (e) {
+        console.error('[video-studio-fakes] failed to resolve fixture MJ: Files IDs for link cleanup:', e);
+    }
+
+    if (allFileIds.Size > 0) {
+        const quotedAllFiles = [...allFileIds].map((id) => `'${EscapeSQLString(id)}'`).join(',');
+        await DeleteMatching(
+            ctx.Provider,
+            ctx.User,
+            'MJ: File Entity Record Links',
+            `FileID IN (${quotedAllFiles})`,
+        );
+    }
+
+    await DeleteMatching(ctx.Provider, ctx.User, 'MJ: Files', combinedFilter);
 }

@@ -146,13 +146,15 @@ export class WebPageContentAction extends BaseAction {
 
             // Process based on detected content type
             const detectedType = this.detectContentType(responseContentType, parsedUrl.pathname);
+            const effectiveUrl = response.url || url;
             const processResult = await this.processResponse(
                 response,
                 detectedType,
                 requestedContentType,
                 extractMain,
                 includeMetadata,
-                maxLength
+                maxLength,
+                effectiveUrl
             );
 
             processResult.url = url;
@@ -222,7 +224,8 @@ export class WebPageContentAction extends BaseAction {
         requestedType: string,
         extractMain: boolean,
         includeMetadata: boolean,
-        maxLength: number
+        maxLength: number,
+        pageUrl?: string
     ): Promise<Record<string, unknown>> {
 
         const outputType = requestedType === 'auto' ? this.inferOutputType(detectedType) : requestedType;
@@ -244,7 +247,7 @@ export class WebPageContentAction extends BaseAction {
                 return this.processXml(response, outputType, includeMetadata);
 
             case 'html':
-                return this.processHtml(response, outputType, extractMain, includeMetadata, maxLength);
+                return this.processHtml(response, outputType, extractMain, includeMetadata, maxLength, pageUrl);
 
             case 'image':
                 return this.processImage(response, includeMetadata);
@@ -433,17 +436,24 @@ export class WebPageContentAction extends BaseAction {
 
     /**
      * Process HTML content. Conversion runs on the web-content worker thread when one is
-     * available: jsdom and turndown are synchronous and block the thread they run on (MJ #5510).
+     * available: DOM parsing, Defuddle, and Turndown are synchronous and block the thread they run on (MJ #5510).
      */
     private async processHtml(
         response: Response,
         outputType: string,
         extractMain: boolean,
         includeMetadata: boolean,
-        maxLength: number
+        maxLength: number,
+        pageUrl?: string
     ): Promise<Record<string, unknown>> {
         const html = await response.text();
-        const options: HtmlTransformOptions = { OutputType: outputType, ExtractMainContent: extractMain, IncludeMetadata: includeMetadata, MaxLength: maxLength };
+        const options: HtmlTransformOptions = {
+            OutputType: outputType,
+            ExtractMainContent: extractMain,
+            IncludeMetadata: includeMetadata,
+            MaxLength: maxLength,
+            ...(pageUrl ? { Url: pageUrl } : {}),
+        };
         const host = WebContentWorkerHost.Instance;
         return host.IsAvailable
             ? host.Run({ Kind: 'html', Html: html, Options: options })

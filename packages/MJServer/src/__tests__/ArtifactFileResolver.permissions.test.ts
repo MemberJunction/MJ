@@ -13,6 +13,12 @@ vi.mock('type-graphql', () => {
     return {
         Resolver: noopDecorator,
         Query: noopDecorator,
+        Mutation: noopDecorator,
+        InputType: noopDecorator,
+        ObjectType: noopDecorator,
+        Field: noopDecorator,
+        Int: 'Int',
+        Float: 'Float',
         Arg: noopDecorator,
         Ctx: noopDecorator,
     };
@@ -22,6 +28,9 @@ vi.mock('../generic/ResolverBase.js', () => ({
     ResolverBase: class {
         protected GetUserFromPayload(payload?: { userRecord?: UserInfo }): UserInfo | undefined {
             return payload?.userRecord;
+        }
+        protected async CheckAPIKeyScopeAuthorization(): Promise<void> {
+            return;
         }
     },
 }));
@@ -88,6 +97,27 @@ const VERSIONS: Record<string, FakeVersionRow> = {
     },
 };
 
+function expandMockFilterParams(params: RunViewParams): string {
+    const raw = params.ExtraFilter ?? '';
+    const parameters = params.Parameters;
+    if (!raw || !parameters) {
+        return raw;
+    }
+    const formatScalar = (val: unknown): string => {
+        if (val === null || val === undefined) return 'NULL';
+        if (typeof val === 'number') return String(val);
+        if (typeof val === 'boolean') return val ? '1' : '0';
+        return `'${String(val).replace(/'/g, "''")}'`;
+    };
+    return raw.replace(/@([A-Za-z_][A-Za-z0-9_]*)\b/g, (full, name: string) => {
+        if (!Object.prototype.hasOwnProperty.call(parameters, name)) {
+            return full;
+        }
+        const val = parameters[name];
+        return Array.isArray(val) ? val.map(formatScalar).join(',') : formatScalar(val);
+    });
+}
+
 function createFakeProvider(): {
     provider: IMetadataProvider;
     fileLoadSpy: ReturnType<typeof vi.fn>;
@@ -95,7 +125,7 @@ function createFakeProvider(): {
     const fileLoadSpy = vi.fn(async (_id: string) => true);
 
     const runView = vi.fn(async (params: RunViewParams): Promise<RunViewResult<Record<string, string | boolean | null>>> => {
-        const filter = (params.ExtraFilter ?? '').toLowerCase();
+        const filter = expandMockFilterParams(params).toLowerCase();
         switch (params.EntityName) {
             case 'MJ: Artifacts': {
                 if (filter.includes(ARTIFACT_OWNED.toLowerCase())) {

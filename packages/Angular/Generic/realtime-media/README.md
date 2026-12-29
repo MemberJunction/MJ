@@ -16,7 +16,8 @@ All components and directives are standalone. The components are `OnPush`, with 
 |---|---|---|
 | `mj-media-tile` | `MediaTileComponent` | One participant: their video, or a picture or initials, with name, badges and chips |
 | `[mjMediaTilePlaceholder]` | `MediaTilePlaceholderDirective` | Marks the host's own content for a tile with no video to show |
-| `mj-media-stage` | `MediaStageComponent` | A layer that places surfaces on the stage, over a tab, in picture-in-picture boxes or out of sight |
+| `mj-media-stage` | `MediaStageComponent` | A layer that places surfaces on the stage, over a tab, in picture-in-picture boxes or out of sight, with fit / 100% pan on shared screens |
+| `mj-media-annotation-overlay` | `MediaAnnotationOverlayComponent` | Normalized `0..1` SVG annotation canvas (`pen`, `highlighter`, `arrow`, `box`, fading `laser`, undo, clear mine / clear all, and host lock) |
 | `ng-template[mjMediaStageSurface]` | `MediaStageSurfaceDirective` | The host's template for a surface's content |
 | `ng-template[mjMediaStagePipActions]` | `MediaStagePipActionsDirective` | The host's template for the buttons on a picture-in-picture bar |
 | `mj-self-view` | `SelfViewComponent` | The user's own tile, mirrored, with a Hide button |
@@ -436,3 +437,19 @@ next to each component and next to the share-panel registry and directive; a fil
 `tsconfig.spec.json`. Video in the DOM specs uses element sources that only record calls; real media is checked live.
 jsdom has no `requestVideoFrameCallback`, so the tile's frame specs define one on `HTMLVideoElement.prototype` and
 deliver frames by calling it.
+
+## Paginated Gallery Mode (`<mj-media-stage>`)
+
+`<mj-media-stage>` supports large-room paginated gallery mode (`[GalleryMode]="true"`) powered by `SortAndPaginateMediaStageSurfaces`:
+
+- **Configurable Page Size & Navigation**: `GalleryPageSize` (`9 | 16 | 25`), `GalleryPageIndex`, Prev/Next pagination controls, and toolbar visibility (`ShowGalleryToolbar`).
+- **Active-Speaker Page-1 Bubbling & Filters**: `ActiveSpeakerIdentities` and `LastSpokeAtByIdentity` bubble active and recent speakers onto Page 1 alongside `HideSelfView` and `HideNonVideo` toggles.
+- **Spotlight Precedence**: `HostSpotlightIdentity` takes priority over `LocalPinnedIdentity`; hosts can emit `HostSpotlightRequested` from tiles or clear spotlight directly from the stage toolbar.
+- **Screen-Share Zoom & Fit**: Surfaces flagged with `IsScreenShare: true` expose a Fit / 100% toggle (`ZoomMode`: `'fit' | '100%'`), `ResetSharePan()` centering, and clamped pointer pan gestures across the zoomed share surface.
+
+## Live Screen-Share Annotations (`<mj-media-annotation-overlay>`)
+
+`MediaAnnotationOverlayComponent` (`<mj-media-annotation-overlay>`) renders normalized `0..1` vector coordinates over the letterboxed screen-share media rect (`ComputeContainedMediaRect`) so strokes align accurately across arbitrary aspect ratios and zoom levels:
+
+- **Drawing Tools**: `'pen'`, `'highlighter'`, `'arrow'`, `'box'`, and auto-fading `'laser'` pointer (`LaserFadeMs`, default 1500 ms).
+- **Controls & Permissions**: `UndoRequested`, `ClearMineRequested`, host-only `ClearAllRequested`, color swatch picker, and `AllowAnnotations` / `IsHost` locking so non-host viewers see read-only strokes when annotations are locked.

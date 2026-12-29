@@ -12,9 +12,9 @@
  * @module @memberjunction/record-set-processor-base
  */
 
-import type { IMetadataProvider } from '@memberjunction/core';
+import type { IMetadataProvider, UserInfo } from '@memberjunction/core';
 import { BaseSingleton } from '@memberjunction/global';
-import { IProcessRunTracker, IRecordProcessor } from './interfaces';
+import { IProcessRunTracker, IRecordProcessor, IRecordSetSource } from './interfaces';
 
 /**
  * The per-run context handed to a registered factory. Carries the resolved Record Process fields the
@@ -70,6 +70,45 @@ export type RecordProcessorTrackerFactory = (
 ) => IProcessRunTracker | null | undefined;
 
 /**
+ * Per-run context handed to a registered scope factory (e.g. `'Queue'`), letting external packages
+ * supply a source and optional tracker wrapper without Record Set Processing depending on them.
+ */
+export interface RecordScopeBuildContext {
+    /** The scope type or override kind being resolved (registry lookup key, e.g. `'Queue'`). */
+    ScopeType: string;
+    /** Target entity ID of the Record Process. */
+    EntityID: string;
+    /** Record Process ID (diagnostics / configuration lookup). */
+    RecordProcessID?: string;
+    /** Record Process name (diagnostics). */
+    RecordProcessName?: string;
+    /** Record Process `Configuration` JSON string, if any. */
+    Configuration?: string | null;
+    /** Active metadata provider. */
+    Provider: IMetadataProvider;
+    /** Acting user, when available during execution. */
+    ContextUser?: UserInfo;
+    /** Optional runtime scope override payload (e.g. `{ Kind: 'queue', SubscriptionName: '...' }`). */
+    ScopeOverride?: unknown;
+    /** Opaque loaded `MJRecordProcessEntity` for scope factories that inspect additional columns. */
+    RecordProcess?: unknown;
+}
+
+/** Source plus optional tracker wrapper returned by a {@link RecordScopeFactory}. */
+export interface RecordScopeResolution {
+    /** The source that yields records for this scope. */
+    Source: IRecordSetSource;
+    /**
+     * Optional wrapper around the run's resolved tracker (e.g. a queue-aware tracker that settles each
+     * claimed delivery after the inner tracker writes the durable `Process Run Detail` row).
+     */
+    WrapTracker?: (inner: IProcessRunTracker) => IProcessRunTracker;
+}
+
+/** Factory that builds a source (and optional tracker wrapper) for a registered custom scope type. */
+export type RecordScopeFactory = (context: RecordScopeBuildContext) => RecordScopeResolution | null | undefined;
+
+/**
  * Process-wide registry of work-type → processor factory, used by the engine's `buildProcessor()` to
  * resolve work types beyond its built-ins. A {@link BaseSingleton} so there is exactly one instance
  * across the process even when a bundler duplicates the module (per CLAUDE.md rule 7).
@@ -83,6 +122,9 @@ export class RecordProcessorRegistry extends BaseSingleton<RecordProcessorRegist
 
     /** work-type (normalized) → the tracker its processor is paired with, when it has one. */
     private readonly trackerFactories = new Map<string, RecordProcessorTrackerFactory>();
+
+    /** scope-type (normalized) → factory returning a source and optional tracker wrapper (e.g. `'queue'`). */
+    private readonly scopeFactories = new Map<string, RecordScopeFactory>();
 
     /** @internal — use {@link RecordProcessorRegistry.Instance}. */
     protected constructor() {
@@ -154,5 +196,33 @@ export class RecordProcessorRegistry extends BaseSingleton<RecordProcessorRegist
     /** Remove a registration (case-insensitive). Returns whether one was present. Primarily for tests. */
     public Unregister(workType: string): boolean {
         return this.factories.delete(this.normalize(workType));
+    }
+
+    /**
+     * Register a factory for a non-native scope type (e.g. `'Queue'`), matched case-insensitively.
+     * Lets external packages like `@memberjunction/work-queue-engine` plug into `RecordProcessExecutor`
+     * without introducing a reverse dependency from Record Set Processing.
+     */
+    public RegisterScope(scopeType: string, factory: RecordScopeFactory): void {
+        if (!scopeType || !scopeType.trim()) {
+            throw new Error('RecordProcessorRegistry.RegisterScope: scopeType must be a non-empty string');
+        }
+        this.scopeFactories.set(this.normalize(scopeType), factory);
+    }
+
+    /** Resolve a registered custom scope factory, or `null` when none is registered (or it declines). */
+    public ResolveScope(context: RecordScopeBuildContext): RecordScopeResolution | null {
+        const factory = context.ScopeType ? this.scopeFactories.get(this.normalize(context.ScopeType)) : undefined;
+        return factory?.(context) ?? null;
+    }
+
+    /** Whether a scope factory is registered for the given scope type (case-insensitive). */
+    public HasScope(scopeType: string | null | undefined): boolean {
+        return scopeType != null && this.scopeFactories.has(this.normalize(scopeType));
+    }
+
+    /** Remove a registered scope factory (case-insensitive). Primarily for tests. */
+    public UnregisterScope(scopeType: string): boolean {
+        return this.scopeFactories.delete(this.normalize(scopeType));
     }
 }

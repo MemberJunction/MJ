@@ -1,0 +1,49 @@
+[
+  {
+    "fields": {
+      "Name": "Personal Context Graph",
+      "Description": "Query, record, and traverse a user's strictly private Personal Context Graph (ScopeEntityID = MJ: Users) with one-way outbound-only edges to live business records and Governed Canon. Requires explicit per-user agent authorization via the Entity-Layer Binding Guard \u2014 having this Skill alone never grants access.",
+      "Instructions": "@file:templates/personal-context-graph.skill.md",
+      "Status": "Active",
+      "ActivationMode": "Auto",
+      "Category": "Knowledge",
+      "IconClass": "fa-solid fa-user-lock",
+      "Color": "#7C3AED",
+      "CreatedByUserID": "@lookup:MJ: Users.Name=System"
+    },
+    "relatedEntities": {
+      "MJ: AI Skill Actions": [
+        {
+          "fields": {
+            "SkillID": "@parent:ID",
+            "ActionID": "@lookup:MJ: Actions.Name=Query Personal Graph"
+          },
+          "primaryKey": {
+            "ID": "6D4A19B8-8641-4052-8566-86EDA784C359"
+          }
+        },
+        {
+          "fields": {
+            "SkillID": "@parent:ID",
+            "ActionID": "@lookup:MJ: Actions.Name=Record Personal Context"
+          },
+          "primaryKey": {
+            "ID": "6F88F59F-28B2-4426-ABB7-CF0CBCCD8240"
+          }
+        },
+        {
+          "fields": {
+            "SkillID": "@parent:ID",
+            "ActionID": "@lookup:MJ: Actions.Name=Traverse User Context"
+          },
+          "primaryKey": {
+            "ID": "1B740FB5-ED65-4E3B-803D-4428296468B4"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "981B586E-FE4A-49B3-A4F4-529AF61FFF7E"
+    }
+  }
+]

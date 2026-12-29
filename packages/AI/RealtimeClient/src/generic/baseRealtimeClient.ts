@@ -11,6 +11,7 @@ import {
     RealtimeConversationMemory,
     RealtimeDiagLog,
     RealtimeMemorySeed,
+    RealtimeOutputMode,
     RealtimeReconnectContext,
     RealtimeReconnectController,
     RealtimeReconnectFailureCode,
@@ -212,6 +213,16 @@ export interface RealtimeClientUsage {
      * 15 s WebRTC session pre-bill and cumulative voice duration snapshots).
      */
     DurationSeconds?: number;
+    /**
+     * Cumulative seconds spent actively sharing inbound video/screen during the session.
+     * Used for video surcharge pricing (e.g. GPT-Live 1.2: `+$0.02/min` while video is shared).
+     */
+    ActiveVideoSeconds?: number;
+    /**
+     * Cumulative seconds spent in WebRTC standby mode (`session.paused` → `session.resumed`).
+     * Used for standby pricing (e.g. GPT-Live 1.2: `$0.02/min` instead of `$0.05/min`).
+     */
+    StandbySeconds?: number;
     /** Per-modality breakdown of input tokens (text, audio, image/video). */
     InputTokenDetails?: RealtimeUsageModalityDetail;
     /**
@@ -370,6 +381,7 @@ export abstract class BaseRealtimeClient {
     private transcriptHandler?: (transcript: RealtimeClientTranscript) => void;
     private toolCallHandler?: (call: RealtimeClientToolCall) => void;
     private stateChangeHandler?: (state: RealtimeClientState) => void;
+    private responseActivityHandler?: (active: boolean) => void;
     private errorHandler?: (error: RealtimeClientError) => void;
     private interruptionHandler?: () => void;
     private userSpeechStartHandler?: (itemId?: string) => void;
@@ -429,6 +441,17 @@ export abstract class BaseRealtimeClient {
         );
         const rate = track?.Descriptor.Rate;
         return typeof rate === 'number' && rate > 0 ? rate : undefined;
+    }
+
+    /**
+     * Maximum safe base64 payload bytes per encoded video frame allowed by the active transport
+     * (excluding framing/envelope overhead), or `undefined` when unbounded.
+     *
+     * Frame samplers read this dynamically so transports with negotiated message ceilings
+     * (such as WebRTC SCTP data channels) receive frames that fit without silent drops.
+     */
+    public get MaxInboundVideoFrameBytes(): number | undefined {
+        return undefined;
     }
 
     /**
@@ -556,6 +579,41 @@ export abstract class BaseRealtimeClient {
     protected inputAudioMeter: IRealtimeAudioMeter | null = null;
     /** Meter over the AGENT's audio output, when the driver attached one. */
     protected outputAudioMeter: IRealtimeAudioMeter | null = null;
+    /** Active server-stamped output modality for this client session. */
+    protected outputMode: RealtimeOutputMode = 'audio-and-text';
+    /** True when an external audio tap (e.g. `INotetakerAudioTap`) streams PCM directly via `SendExternalAudioPcm`. */
+    protected externalAudioFeedActive = false;
+
+    /** Effective output modality (`'audio-and-text'` or `'listen-only'`). */
+    public get OutputMode(): RealtimeOutputMode {
+        return this.outputMode;
+    }
+
+    /** True when the session runs strictly silent (`OutputMode === 'listen-only'`). */
+    public get IsListenOnly(): boolean {
+        return this.outputMode === 'listen-only';
+    }
+
+    /**
+     * Marks that the host will feed raw PCM16 frames via {@link SendExternalAudioPcm} instead of
+     * having the WebSocket driver open its own `AudioWorklet` capture over `micStream`.
+     */
+    public SetExternalAudioFeedActive(active: boolean): void {
+        this.externalAudioFeedActive = active;
+    }
+
+    /**
+     * Optional wire-level pruning helper for drivers that support deleting individual conversation
+     * items from the active socket context (e.g. OpenAI `conversation.item.delete`) after rolling
+     * compaction folds older turns into a summary.
+     */
+    public DeleteConversationItem?(_itemId: string): boolean;
+
+    /**
+     * Optional PCM16 audio uplink hook for external audio taps (e.g. `INotetakerAudioTap`) on
+     * WebSocket-based drivers, avoiding a duplicate `AudioWorklet` / `getUserMedia` capture pipeline.
+     */
+    public SendExternalAudioPcm?(_pcm16: Int16Array, _sampleRate: number): void;
 
     /**
      * The session's current audible activity, or `null` when this driver attached no
@@ -706,6 +764,11 @@ export abstract class BaseRealtimeClient {
         }
     }
 
+    /** Typed turns are part of the standard driver contract. Voice-only drivers must opt out. */
+    public get SupportsTextInput(): boolean {
+        return true;
+    }
+
     /**
      * Injects typed text into the live session as a USER turn and asks the model to respond.
      * Implementations must route the reply through the same collision-safe path as tool
@@ -720,8 +783,10 @@ export abstract class BaseRealtimeClient {
      * text — the host owns the local echo (driver obligation #4).
      *
      * @param text The user's typed message (callers pass pre-trimmed, non-empty text).
+     * @returns `false` when the provider refuses typed input. Hosts must skip the local echo and
+     *          transcript in that case. Existing drivers return void for accepted messages.
      */
-    public abstract SendText(text: string): void;
+    public abstract SendText(text: string): false | void;
 
     /**
      * Cancels the model's ACTIVE spoken response and flushes pending playback so a new user
@@ -883,6 +948,16 @@ export abstract class BaseRealtimeClient {
     }
 
     /**
+     * Registers the (single) response-activity handler invoked when the model begins (`true`, e.g.
+     * `response.created`) or finishes (`false`, e.g. `response.done` / cancel / disconnect) an
+     * internal response turn. Lets hosts show a live "thinking" indicator even in silent /
+     * listen-only sessions where no audio output ever transitions wire state to `'speaking'`.
+     */
+    public OnResponseActivity(handler: (active: boolean) => void): void {
+        this.responseActivityHandler = handler;
+    }
+
+    /**
      * Registers the (single) error handler. Receives both fatal transport errors (which are
      * also followed by an `'error'` state change) and non-fatal provider error frames.
      */
@@ -1010,11 +1085,20 @@ export abstract class BaseRealtimeClient {
      */
     private refreshedInActiveCycle = false;
     /**
-     * The pre-reconnect credential refresh still in flight, if any, and when it started. A later attempt joins it
-     * instead of minting a second credential (the refresh outlives the attempt that started it when that attempt's
-     * preparation timed out), but only while it is younger than {@link SHARED_REFRESH_MAX_JOIN_AGE_MS}.
+     * In-flight credential refresh entry shared across proactive and reconnect refreshes within the same session
+     * while younger than {@link SHARED_REFRESH_MAX_JOIN_AGE_MS}.
      */
-    private reconnectCredentialRefresh: { readonly Promise: Promise<void>; readonly StartedAtMs: number } | null = null;
+    private reconnectCredentialRefresh: {
+        readonly Promise: Promise<RefreshedRealtimeClientCredential>;
+        readonly StartedAtMs: number;
+        readonly SessionEpoch: number;
+    } | null = null;
+    /** Monotonic session counter incremented on session config application and timer disposal. */
+    private credentialSessionEpoch = 0;
+    /** Monotonic sequence assigned to each credential refresh invocation. */
+    private credentialRefreshSeq = 0;
+    /** Sequence of the most recently applied credential snapshot. */
+    private appliedCredentialSeq = 0;
     /** Connections opened on {@link currentCredential}, counted against {@link CredentialConnectionLimit}. */
     private connectionsOnCredential = 0;
     /**
@@ -1067,6 +1151,10 @@ export abstract class BaseRealtimeClient {
             this.reconnectController.Reset();
             this.endReconnectCycle();
         }
+        this.credentialSessionEpoch++;
+        this.credentialRefreshSeq++;
+        this.appliedCredentialSeq = this.credentialRefreshSeq;
+        this.reconnectCredentialRefresh = null;
         this.currentCredential = {
             Kind: config.Transport === 'relay' ? 'relay' : 'token',
             EphemeralToken: config.EphemeralToken,
@@ -1078,6 +1166,7 @@ export abstract class BaseRealtimeClient {
         this.connectionsOnCredential = 1;
         this.connectionCredential = this.currentCredential;
         const fromSessionConfig = ExtractRealtimeTimingConfig(config.SessionConfig);
+        this.outputMode = config.OutputMode === 'listen-only' ? 'listen-only' : 'audio-and-text';
         this.applyTimingFields({
             ConnectionMaxSeconds: config.ConnectionMaxSeconds ?? fromSessionConfig.ConnectionMaxSeconds,
             SessionMaxSeconds: config.SessionMaxSeconds ?? config.MaxSessionSeconds ?? fromSessionConfig.SessionMaxSeconds,
@@ -1153,6 +1242,15 @@ export abstract class BaseRealtimeClient {
 
     /** Whether this driver requires a freshly minted single-use credential on each reconnect. */
     protected get RequiresFreshTokenPerReconnect(): boolean {
+        return true;
+    }
+
+    /**
+     * Whether a credential is minted ahead, shortly before the current one expires, for the next reconnect to use.
+     * `false` for a driver whose credential only opens one connection, which outlives it: each reconnect mints its own,
+     * so one minted ahead is never used.
+     */
+    protected get RefreshesCredentialAhead(): boolean {
         return true;
     }
 
@@ -1244,10 +1342,20 @@ export abstract class BaseRealtimeClient {
     protected async refreshCredentialForReconnect(
         options?: RealtimeClientTokenRefreshOptions
     ): Promise<RefreshedRealtimeClientCredential> {
-        if (!this.tokenRefreshCallback) {
+        if (!this.tokenRefreshCallback || this.reconnectController.IsDisposed) {
             return this.currentCredential;
         }
+        const sessionEpoch = this.credentialSessionEpoch;
+        const refreshSeq = ++this.credentialRefreshSeq;
         const refreshed = await this.tokenRefreshCallback(options);
+        if (
+            this.reconnectController.IsDisposed ||
+            sessionEpoch !== this.credentialSessionEpoch ||
+            refreshSeq < this.appliedCredentialSeq
+        ) {
+            return this.currentCredential;
+        }
+        this.appliedCredentialSeq = refreshSeq;
         this.applyTimingFields(refreshed);
         // A new token starts with all its uses; a relay grant extended in place (no token) keeps the count.
         if (refreshed.EphemeralToken && refreshed.EphemeralToken !== this.currentCredential.EphemeralToken) {
@@ -1265,7 +1373,7 @@ export abstract class BaseRealtimeClient {
     }
 
     private scheduleCredentialRefresh(): void {
-        if (!this.SupportsMidCallReconnect || !this.tokenRefreshCallback || this.reconnectController.IsDisposed) {
+        if (!this.RefreshesCredentialAhead || !this.SupportsMidCallReconnect || !this.tokenRefreshCallback || this.reconnectController.IsDisposed) {
             return;
         }
         this.reconnectController.ScheduleCredentialRefresh(
@@ -1282,12 +1390,16 @@ export abstract class BaseRealtimeClient {
         if (this.reconnectController.IsDisposed || !this.tokenRefreshCallback) {
             return;
         }
+        const sessionEpoch = this.credentialSessionEpoch;
         try {
-            await this.refreshCredentialForReconnect();
+            await this.joinOrStartCredentialRefresh();
         } catch (err) {
             RealtimeDiagLog(
                 `[${this.constructor.name}] proactive credential refresh failed: ${err instanceof Error ? err.message : String(err)}`
             );
+            return;
+        }
+        if (this.reconnectController.IsDisposed || sessionEpoch !== this.credentialSessionEpoch) {
             return;
         }
         this.armMoveBeforeConnectionCredentialExpires();
@@ -1339,6 +1451,8 @@ export abstract class BaseRealtimeClient {
 
     /** Cancels all reconnect and duration timers when the session is disconnected. */
     protected DisposeReconnectTimers(): void {
+        this.credentialSessionEpoch++;
+        this.reconnectCredentialRefresh = null;
         this.endReconnectCycle();
         this.reconnectController.InvalidateHandle();
         this.reconnectController.Dispose();
@@ -1472,31 +1586,47 @@ export abstract class BaseRealtimeClient {
     }
 
     /**
-     * The refresh in flight when it is young enough to join, else a new one. The attempt that started a refresh times
-     * out at its preparation limit, and the next attempt starts within a retry delay of that, so it still joins: a slow
-     * server gets about two preparation limits to answer, and is not asked twice (F5). Any later attempt sends a new
-     * request, so one that never returns costs the cycle two attempts, not all of them.
+     * Joins an active credential refresh for the current session when younger than
+     * {@link SHARED_REFRESH_MAX_JOIN_AGE_MS}, or starts a new refresh otherwise.
      */
-    private joinOrStartReconnectRefresh(): Promise<void> {
+    private joinOrStartCredentialRefresh(): Promise<RefreshedRealtimeClientCredential> {
+        const sessionEpoch = this.credentialSessionEpoch;
         const inFlight = this.reconnectCredentialRefresh;
-        if (inFlight && Date.now() - inFlight.StartedAtMs < SHARED_REFRESH_MAX_JOIN_AGE_MS) {
+        if (
+            inFlight &&
+            inFlight.SessionEpoch === sessionEpoch &&
+            Date.now() - inFlight.StartedAtMs < SHARED_REFRESH_MAX_JOIN_AGE_MS
+        ) {
             return inFlight.Promise;
         }
-        if (inFlight) {
+        if (inFlight && inFlight.SessionEpoch === sessionEpoch) {
             RealtimeDiagLog(
                 `[${this.constructor.name}] the credential refresh in flight for ${Date.now() - inFlight.StartedAtMs} ms has not returned; sending a new one`
             );
         }
-        const entry = {
-            Promise: this.refreshCredentialBeforeReconnect().finally(() => {
+        const entry: {
+            readonly Promise: Promise<RefreshedRealtimeClientCredential>;
+            readonly StartedAtMs: number;
+            readonly SessionEpoch: number;
+        } = {
+            Promise: this.refreshCredentialForReconnect().finally(() => {
                 if (this.reconnectCredentialRefresh === entry) {
                     this.reconnectCredentialRefresh = null;
                 }
             }),
             StartedAtMs: Date.now(),
+            SessionEpoch: sessionEpoch,
         };
         this.reconnectCredentialRefresh = entry;
         return entry.Promise;
+    }
+
+    /**
+     * Joins an active refresh or starts one for a reconnect attempt, applying reconnect error
+     * handling and cycle bookkeeping when it completes in the same session.
+     */
+    private joinOrStartReconnectRefresh(): Promise<void> {
+        return this.refreshCredentialBeforeReconnect();
     }
 
     /**
@@ -1517,9 +1647,13 @@ export abstract class BaseRealtimeClient {
     }
 
     private async refreshCredentialBeforeReconnect(): Promise<void> {
+        const sessionEpoch = this.credentialSessionEpoch;
         try {
-            await this.refreshCredentialForReconnect();
+            await this.joinOrStartCredentialRefresh();
         } catch (refreshErr) {
+            if (this.reconnectController.IsDisposed || sessionEpoch !== this.credentialSessionEpoch) {
+                return;
+            }
             if (this.RequiresFreshTokenPerReconnect || this.isCredentialNearExpiry(0) || this.isCredentialSpent()) {
                 throw refreshErr instanceof Error ? refreshErr : new Error(String(refreshErr));
             }
@@ -1529,6 +1663,9 @@ export abstract class BaseRealtimeClient {
                 }`
             );
             this.recordReconnectRefresh();
+            return;
+        }
+        if (this.reconnectController.IsDisposed || sessionEpoch !== this.credentialSessionEpoch) {
             return;
         }
         this.recordReconnectRefresh();
@@ -1725,6 +1862,11 @@ export abstract class BaseRealtimeClient {
             ArgumentsJson: call.ArgumentsJson,
         });
         this.toolCallHandler?.(call);
+    }
+
+    /** Emits model response-turn activity (`true` on response start, `false` on done/cancel/close). */
+    protected emitResponseActivity(active: boolean): void {
+        this.responseActivityHandler?.(active);
     }
 
     /** Emits a state change to the registered handler (if any) and flushes any deferred turn-boundary reconnect. */

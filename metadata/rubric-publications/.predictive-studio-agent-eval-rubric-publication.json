@@ -1,0 +1,14 @@
+[
+  {
+    "fields": {
+      "Status": "Published"
+    },
+    "primaryKey": {
+      "ID": "267FF292-E94E-4ABC-AC40-BB7088324AD3"
+    },
+    "sync": {
+      "lastModified": "2026-12-10T03:04:39.010Z",
+      "checksum": "036054c77fd716d567c3532f631636339ed905225cf550198e5fb54b7517eaa9"
+    }
+  }
+]

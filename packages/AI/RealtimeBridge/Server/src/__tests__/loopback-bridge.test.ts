@@ -80,7 +80,21 @@ describe('LoopbackBridge', () => {
         await b.Connect(ctx({ AudioIn: true, AudioOut: true }));
         await b.Disconnect('Explicit');
         expect(b.IsConnected).toBe(false);
+        expect(b.IsReady).toBe(false);
         b.EmitInbound({ Track: 'audio-in', Base64: 'AAAA' });
         expect(got).toBe(0);
+    });
+
+    it('becomes ready after Connect and resolves WaitForReady(0) immediately', async () => {
+        const b = new LoopbackBridge();
+        expect(b.IsReady).toBe(false);
+
+        await b.Connect(ctx({ AudioIn: true, AudioOut: true }));
+        expect(b.IsReady).toBe(true);
+        await expect(b.WaitForReady(0)).resolves.toBeUndefined();
+
+        await b.Disconnect('Explicit');
+        expect(b.IsReady).toBe(false);
+        await expect(b.WaitForReady()).rejects.toThrow(/disconnected/i);
     });
 });

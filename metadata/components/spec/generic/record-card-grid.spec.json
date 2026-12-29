@@ -1,0 +1,67 @@
+{
+  "name": "RecordCardGrid",
+  "title": "Record Card Grid",
+  "description": "@file:../../descriptions/generic/record-card-grid.md",
+  "type": "report",
+  "language": "tsx",
+  "erasableSyntaxOnly": true,
+  "location": "embedded",
+  "functionalRequirements": "@file:../../functional-requirements/generic/record-card-grid.md",
+  "technicalDesign": "@file:../../technical-design/generic/record-card-grid.md",
+  "dataRequirements": {
+    "mode": "views",
+    "entities": [],
+    "queries": []
+  },
+  "properties": [
+    {
+      "name": "records",
+      "type": "Array<object>",
+      "description": "Array of entity records to display as responsive cards",
+      "required": true
+    },
+    {
+      "name": "entityName",
+      "type": "string",
+      "description": "Optional MemberJunction entity name for card template derivation and formatting",
+      "required": false
+    },
+    {
+      "name": "columns",
+      "type": "number",
+      "description": "Grid column count (1-4, default 3)",
+      "required": false,
+      "defaultValue": 3
+    },
+    {
+      "name": "maxDisplayFields",
+      "type": "number",
+      "description": "Maximum secondary fields rendered per card (default 4)",
+      "required": false,
+      "defaultValue": 4
+    },
+    {
+      "name": "emptyMessage",
+      "type": "string",
+      "description": "Message rendered when records array is empty",
+      "required": false,
+      "defaultValue": "No matching records found."
+    }
+  ],
+  "events": [
+    {
+      "name": "cardClick",
+      "description": "Fired when a record card is clicked or activated via keyboard",
+      "parameters": [
+        {
+          "name": "event",
+          "type": "{ record: object, cancel: boolean }",
+          "description": "Clicked record payload"
+        }
+      ]
+    }
+  ],
+  "dependencies": [],
+  "code": "@file:../../code/generic/record-card-grid.tsx",
+  "exampleUsage": "<RecordCardGrid records={rows} entityName=\"Invoices\" columns={3} />"
+}

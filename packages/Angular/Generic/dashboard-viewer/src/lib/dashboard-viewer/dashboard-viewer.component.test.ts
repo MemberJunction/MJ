@@ -28,12 +28,28 @@ class MockEventEmitter<T = unknown> {
   }
 }
 
-/** Angular's createComponent: the viewer creates each part component with it. */
-const createComponentMock = vi.fn();
-/** ClassFactory.CreateInstanceAsync: the viewer looks up each part's class with it. */
-const createPartInstanceMock = vi.fn();
-/** The part types DashboardEngine holds. */
-const partTypesDouble: Array<{ ID: string; Name: string; DriverClass: string; Icon: string }> = [];
+const {
+  createComponentMock,
+  getPartRegistrationMock,
+  createPartInstanceMock,
+  partTypesDouble,
+  loadPartInterfaceMock,
+} = vi.hoisted(() => ({
+  /** Angular's createComponent: the viewer creates each part component with it. */
+  createComponentMock: vi.fn(),
+  /** ClassFactory.GetRegistrationAsync: the viewer resolves each part's class with it (never instantiating outside Angular DI). */
+  getPartRegistrationMock: vi.fn(),
+  /** ClassFactory.CreateInstanceAsync: must NOT be called for Angular components (would trigger NG0203 on inject()). */
+  createPartInstanceMock: vi.fn(() => {
+    throw new Error('NG0203: inject() must be called from an injection context');
+  }),
+  /** The part types DashboardEngine holds. */
+  partTypesDouble: [] as Array<{ ID: string; Name: string; DriverClass: string; Icon: string }>,
+  /** LoadPartInterface: what each part declares, for the save check. */
+  loadPartInterfaceMock: vi.fn(),
+}));
+/** Placeholder registered part class returned by getPartRegistrationMock by default. */
+class DefaultMockPartComponent {}
 
 // This is a pure-logic unit test: it constructs DashboardViewerComponent directly and drives its
 // lifecycle by hand, with no TestBed and no rendering. But the component's import graph transitively
@@ -58,6 +74,9 @@ const angularCoreMock: Record<string | symbol, unknown> = {
   ChangeDetectorRef: class {},
   ApplicationRef: class {},
   Injector: class {},
+  // Tab navigation imports the agent policy at module scope. Tokens need distinct, constructible
+  // identities even in these class-only tests, where the decorator fallback cannot be used with new.
+  InjectionToken: class {},
   EnvironmentInjector: class {},
   createComponent: createComponentMock,
 };
@@ -113,8 +132,6 @@ vi.mock('@memberjunction/core', async (importOriginal) => {
   };
 });
 
-/** LoadPartInterface: what each part declares, for the save check. */
-const loadPartInterfaceMock = vi.fn();
 vi.mock('../models/dashboard-part-interfaces', () => ({
   LoadPartInterface: (...args: unknown[]) => loadPartInterfaceMock(...args),
 }));
@@ -126,6 +143,7 @@ vi.mock('@memberjunction/global', async (importOriginal) => {
     MJGlobal: {
       Instance: {
         ClassFactory: {
+          GetRegistrationAsync: getPartRegistrationMock,
           CreateInstanceAsync: createPartInstanceMock,
           Register: vi.fn(),
         },
@@ -137,31 +155,34 @@ vi.mock('@memberjunction/global', async (importOriginal) => {
   };
 });
 
-const coreEntitiesMock: Record<string | symbol, unknown> = {
-  DashboardEngine: {
-    Instance: {
-      Config: vi.fn().mockResolvedValue(undefined),
-      DashboardPartTypes: partTypesDouble,
+vi.mock('@memberjunction/core-entities', () => {
+  const interop = new Set(['then', 'catch', 'finally', '__esModule']);
+  const coreEntitiesMock: Record<string | symbol, unknown> = {
+    DashboardEngine: {
+      Instance: {
+        Config: vi.fn().mockResolvedValue(undefined),
+        DashboardPartTypes: partTypesDouble,
+      },
     },
-  },
-};
-vi.mock('@memberjunction/core-entities', () => new Proxy(coreEntitiesMock, {
-  has(target, prop) {
-    if (typeof prop !== 'string' || interopKeys.has(prop)) {
-      return prop in target;
-    }
-    return true;
-  },
-  get(target, prop) {
-    if (prop in target) {
-      return target[prop];
-    }
-    if (typeof prop !== 'string' || interopKeys.has(prop)) {
-      return undefined;
-    }
-    return class {};
-  },
-}));
+  };
+  return new Proxy(coreEntitiesMock, {
+    has(target, prop) {
+      if (typeof prop !== 'string' || interop.has(prop)) {
+        return prop in target;
+      }
+      return true;
+    },
+    get(target, prop) {
+      if (prop in target) {
+        return target[prop];
+      }
+      if (typeof prop !== 'string' || interop.has(prop)) {
+        return undefined;
+      }
+      return class {};
+    },
+  });
+});
 
 const initializeMock = vi.fn();
 const updateSizeMock = vi.fn();
@@ -763,8 +784,8 @@ describe('DashboardViewerComponent overlapping layout builds', () => {
     initializeMock.mockReset();
     initializeMock.mockImplementation(showEveryPart);
     partTypesDouble.splice(0, partTypesDouble.length, TEST_PART_TYPE);
-    createPartInstanceMock.mockReset();
-    createPartInstanceMock.mockImplementation(async () => ({}));
+    getPartRegistrationMock.mockReset();
+    getPartRegistrationMock.mockImplementation(async () => ({ SubClass: DefaultMockPartComponent }));
     partComponents = [];
     createComponentMock.mockReset();
     createComponentMock.mockImplementation((): PartComponentDouble => {
@@ -784,7 +805,7 @@ describe('DashboardViewerComponent overlapping layout builds', () => {
 
   afterEach(() => {
     partTypesDouble.splice(0, partTypesDouble.length);
-    createPartInstanceMock.mockReset();
+    getPartRegistrationMock.mockReset();
     createComponentMock.mockReset();
     initializeMock.mockReset();
   });
@@ -819,10 +840,10 @@ describe('DashboardViewerComponent overlapping layout builds', () => {
   /** Holds the next part creation (the lookup of the part's class) until the test releases it. */
   function holdNextPartCreation(): { release: () => void } {
     let release: () => void = () => undefined;
-    const held = new Promise<object>((resolve) => {
-      release = () => resolve({});
+    const held = new Promise<{ SubClass: typeof DefaultMockPartComponent }>((resolve) => {
+      release = () => resolve({ SubClass: DefaultMockPartComponent });
     });
-    createPartInstanceMock.mockImplementationOnce(() => held);
+    getPartRegistrationMock.mockImplementationOnce(() => held);
     return { release: () => release() };
   }
 
@@ -1048,6 +1069,7 @@ describe('DashboardViewerComponent overlapping layout builds', () => {
 
     await showDashboard(dashboard as unknown as MJDashboardEntity);
 
+    expect(getPartRegistrationMock).not.toHaveBeenCalled();
     expect(createPartInstanceMock).not.toHaveBeenCalled();
     expect(shown.at(-1)?.textContent).toContain(prompt);
   });
@@ -1071,6 +1093,32 @@ describe('DashboardViewerComponent overlapping layout builds', () => {
 
     expect(partComponents).toHaveLength(1);
     expect('Provider' in partComponents[0].instance).toBe(false);
+  });
+
+  it('resolves part classes via GetRegistrationAsync without instantiating them outside Angular DI (prevents NG0203 on inject())', async () => {
+    // A component class whose field initializer / constructor throws NG0203 if called directly
+    // (as ClassFactory.CreateInstanceAsync would do outside Angular's injection context).
+    class InjectUsingPartComponent {
+      constructor() {
+        throw new Error('NG0203: The EnvironmentInjector token injection failed. inject() must be called from an injection context.');
+      }
+    }
+    getPartRegistrationMock.mockResolvedValue({ SubClass: InjectUsingPartComponent });
+
+    const viewer = createViewer({ width: 800, height: 600 });
+    viewer.Dashboard = partsDashboard('dash-ng0203', 'part-component');
+    await finishLayout();
+
+    expect(createPartInstanceMock).not.toHaveBeenCalled();
+    expect(getPartRegistrationMock).toHaveBeenCalledTimes(1);
+    expect(createComponentMock).toHaveBeenCalledWith(
+      InjectUsingPartComponent,
+      expect.objectContaining({
+        environmentInjector: expect.anything(),
+        elementInjector: expect.anything(),
+      }),
+    );
+    expect(partComponents).toHaveLength(1);
   });
 });
 
@@ -1357,8 +1405,8 @@ describe('DashboardViewerComponent properties, mappings and wires', () => {
     initializeMock.mockReset();
     initializeMock.mockImplementation(showEveryPart);
     partTypesDouble.splice(0, partTypesDouble.length, TEST_PART_TYPE);
-    createPartInstanceMock.mockReset();
-    createPartInstanceMock.mockImplementation(async () => ({}));
+    getPartRegistrationMock.mockReset();
+    getPartRegistrationMock.mockImplementation(async () => ({ SubClass: DefaultMockPartComponent }));
     loadPartInterfaceMock.mockReset();
     loadPartInterfaceMock.mockImplementation(async (config: { type: string }) => (config.type === 'Left' ? leftInterface : rightInterface));
     partComponents = [];
@@ -1536,5 +1584,63 @@ describe('DashboardViewerComponent properties, mappings and wires', () => {
     expect(config && 'Properties' in config).toBe(false);
     expect(config && 'Wires' in config).toBe(false);
     expect(viewer.HasUnsavedChanges).toBe(true);
+  });
+
+  it('attaches window/document interaction listeners only while dragging or resizing and removes them on end', async () => {
+    const addedWin = new Set<string>();
+    const addedDoc = new Set<string>();
+    const fakeWindow = {
+      addEventListener: vi.fn((type: string) => addedWin.add(type)),
+      removeEventListener: vi.fn((type: string) => addedWin.delete(type)),
+    };
+    const fakeDocument = {
+      addEventListener: vi.fn((type: string) => addedDoc.add(type)),
+      removeEventListener: vi.fn((type: string) => addedDoc.delete(type)),
+    };
+    vi.stubGlobal('window', fakeWindow);
+    vi.stubGlobal('document', fakeDocument);
+
+    try {
+      const { DashboardViewerComponent } = await import('./dashboard-viewer.component');
+      const viewer = new DashboardViewerComponent(
+        { detectChanges: vi.fn(), markForCheck: vi.fn() } as any,
+        {} as any,
+        {} as any,
+        {} as any,
+      );
+      const priv = viewer as unknown as {
+        DraggingPlacementId: string | null;
+        ResizingPlacementId: string | null;
+        syncActiveInteractionListeners: () => void;
+      };
+
+      // Idle: no global window/document listeners attached
+      expect(addedWin.size).toBe(0);
+      expect(addedDoc.size).toBe(0);
+
+      // Drag starts: global listeners attach
+      priv.DraggingPlacementId = 'card-1';
+      priv.syncActiveInteractionListeners();
+      expect(addedWin.has('pointermove')).toBe(true);
+      expect(addedWin.has('pointerup')).toBe(true);
+      expect(addedWin.has('pointercancel')).toBe(true);
+      expect(addedWin.has('blur')).toBe(true);
+      expect(addedDoc.has('keydown')).toBe(true);
+
+      // Drag ends via window blur: all global listeners detach
+      viewer.OnWindowBlur();
+      expect(addedWin.size).toBe(0);
+      expect(addedDoc.size).toBe(0);
+
+      // Resize starts and component destroys: all global listeners detach
+      priv.ResizingPlacementId = 'card-1';
+      priv.syncActiveInteractionListeners();
+      expect(addedWin.has('pointermove')).toBe(true);
+      viewer.ngOnDestroy();
+      expect(addedWin.size).toBe(0);
+      expect(addedDoc.size).toBe(0);
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });

@@ -125,6 +125,23 @@ describe('AsOfFeatureAssembler', () => {
     const features: FeatureColumnSpec[] = [{ name: 'Region', source: { kind: 'immutable-field', entity: 'Years', field: 'Region', keyField: null }, encoding: { kind: 'numeric', nonNumericValue: 'fail' }, missing: { impute: 'median', indicator: true, constant: null } }];
     expect(await new AsOfFeatureAssembler().Assemble(input(features))).toEqual({ Status: 'refused', Refusal: { kind: 'non-numeric-in-numeric-column', column: 'Region', sampleValue: 'EU' } });
   });
+  it('refuses a stored field the caller may not read by name (unresolved-column), never imputing it as missing (R5)', async () => {
+    /** The provider's field-level security for a restricted caller: Years.Region is left out of every row it returns. */
+    class RegionDeniedDataAccess extends TableDataAccess {
+      public override async fetchRows(p: Parameters<TableDataAccess['fetchRows']>[0]): ReturnType<TableDataAccess['fetchRows']> {
+        const res = await super.fetchRows(p);
+        if (p.EntityName !== 'Years') return res;
+        return { ...res, Rows: res.Rows.map((r) => Object.fromEntries(Object.entries(r).filter(([k]) => k !== 'Region'))) };
+      }
+    }
+    const features: FeatureColumnSpec[] = [{ name: 'Region', source: { kind: 'immutable-field', entity: 'Years', field: 'Region', keyField: null }, encoding: { kind: 'categorical', cardinalityCap: 50, method: 'onehot' }, missing: { impute: 'mode', indicator: true, constant: null } }];
+    const denied = new RegionDeniedDataAccess({ ...tables, 'MJ: Record Changes': recordChangeRows(changes) });
+    const base = input(features);
+    for (const context of ['train', 'score'] as const) {
+      const out = await new AsOfFeatureAssembler().Assemble({ ...base, Context: context, DataAccess: denied, History: new RunViewRecordHistoryReader(denied, { mode: 'complete' }) });
+      expect(out).toEqual({ Status: 'refused', Refusal: { kind: 'unresolved-column', entity: 'Years', field: 'Region' } });
+    }
+  });
   it('emits an imputer with a missing indicator for every column, and one-hot for categoricals', async () => {
     const features: FeatureColumnSpec[] = [
       { name: 'EventsAttended', source: { kind: 'immutable-field', entity: 'Years', field: 'EventsAttended', keyField: null }, encoding: { kind: 'numeric', nonNumericValue: 'fail' }, missing: { impute: 'median', indicator: true, constant: null } },
@@ -142,6 +159,7 @@ describe('AsOfFeatureAssembler', () => {
     const fv = (ID: string, EffectiveAsOf: string | null, PipelineVersion: number, ValueNumeric: number): SourceRow => ({
       ID, EntityID: 'E-Y', FeatureName: 'Engagement', RecordProcessID: 'RP-1', RecordID: 'ID|y1', EffectiveAsOf: EffectiveAsOf === null ? null : new Date(EffectiveAsOf),
       ComputedAt: new Date('2024-08-01T00:00:00Z'), PipelineVersion, PromptVersionHash: null, AIModelID: null, ParametersHash: null, ValueNumeric, ValueText: null, ValueBoolean: null, ValueDate: null,
+      Source: 'Pipeline', Role: 'Champion', EffectiveTo: null, InTraining: null,
     });
     const data: Record<string, SourceRow[]> = {
       ...tables,
@@ -303,6 +321,7 @@ describe('AsOfFeatureAssembler current-value reads', () => {
     expect(out.Status).toBe('assembled');
     if (out.Status !== 'assembled') return;
     expect([...out.ExcludedRowIDs]).toEqual(['y1', 'y2']);
+    expect(out.UncoveredFieldsByRow).toEqual(new Map([['y1', ['Years.PersonStatusNow', 'Years.Region']], ['y2', ['Years.PersonStatusNow', 'Years.Region']]]));
     expect(out.UncoveredRowsExcluded).toEqual([{ entity: 'Years', field: 'PersonStatusNow', rows: 2 }, { entity: 'Years', field: 'Region', rows: 2 }]);
     expect(out.Coverage.map((c) => [c.entity, c.field])).toEqual([['Years', 'PersonStatusNow'], ['Years', 'Region']]);
   });
@@ -350,6 +369,7 @@ describe('AsOfFeatureAssembler stable values, scoring levels and pins', () => {
     const fv = (ID: string, PipelineVersion: number, ValueNumeric: number): SourceRow => ({
       ID, EntityID: 'E-Y', FeatureName: 'Engagement', RecordProcessID: 'RP-1', RecordID: 'ID|y1', EffectiveAsOf: new Date('2022-01-01T00:00:00Z'), ComputedAt: new Date('2022-01-02T00:00:00Z'),
       PipelineVersion, PromptVersionHash: null, AIModelID: null, ParametersHash: null, ValueNumeric, ValueText: null, ValueBoolean: null, ValueDate: null,
+      Source: 'Pipeline', Role: 'Champion', EffectiveTo: null, InTraining: null,
     });
     const data: Record<string, SourceRow[]> = { ...tables, 'MJ: Feature Values': [fv('fv-v0', 0, 5), fv('fv-v2', 2, 9)] };
     const out = await new AsOfFeatureAssembler().Assemble(input([engagement(0)], { Tables: data, Rows: [rows[0]] }));

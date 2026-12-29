@@ -1,9 +1,18 @@
 import { Injectable } from '@angular/core';
 import { BehaviorSubject, Observable } from 'rxjs';
-import { IndexByUUID, MJGlobal, MJEventType, UUIDsEqual } from '@memberjunction/global';
+import { IndexByUUID, MJGlobal, MJEventType, UUIDSet, UUIDsEqual } from '@memberjunction/global';
 import { Metadata, ApplicationInfo, LogError, LogStatus, StartupManager, IMetadataProvider, PermissionConstrainedError } from '@memberjunction/core';
-import { MJUserApplicationEntity, UserInfoEngine } from '@memberjunction/core-entities';
+import { InstanceConfigEngine, MJUserApplicationEntity, UserInfoEngine } from '@memberjunction/core-entities';
 import { BaseApplication } from './base-application';
+
+/** Stable `MJ: Applications.ID` of the Notetaker Explorer application. */
+export const NOTETAKER_APPLICATION_ID = '45869FB3-9BB8-475A-803B-E9F4510CF150';
+
+/** `MJ: Instance Configurations` key controlling org-wide Notetaker application visibility. */
+export const NOTETAKER_ENABLED_CONFIG_KEY = 'Notetaker.Enabled';
+
+/** Stable `MJ: Applications.ID` of the Meet Explorer application. */
+export const MEET_APPLICATION_ID = '4FBD1C76-BE86-448D-815F-42100DCEC010';
 
 /**
  * Represents a user's application configuration including visibility and order
@@ -29,6 +38,11 @@ export class ApplicationManager {
   private static _recoveryAttempted = false;
   private applications$ = new BehaviorSubject<BaseApplication[]>([]);
   private allApplications$ = new BehaviorSubject<BaseApplication[]>([]);
+  private rawActiveApplications: BaseApplication[] = [];
+  private adoptedSessionAppIds = new UUIDSet();
+  private activeAppSwitchToken = 0;
+  /** Token of the app switch that has not finished yet, or null. */
+  private pendingAppSwitchToken: number | null = null;
   private userAppConfigs$ = new BehaviorSubject<UserAppConfig[]>([]);
   private activeApp$ = new BehaviorSubject<BaseApplication | null>(null);
   private loading$ = new BehaviorSubject<boolean>(false);
@@ -180,6 +194,78 @@ export class ApplicationManager {
         this.syncFromEngine();
       }
     });
+
+    const instanceConfigEngine = this.resolveInstanceConfigEngine();
+    if (instanceConfigEngine?.DataChange$ && typeof instanceConfigEngine.DataChange$.subscribe === 'function') {
+      instanceConfigEngine.DataChange$.subscribe(event => {
+        if (event.config.EntityName?.trim().toLowerCase() === 'mj: instance configurations') {
+          this.ApplyInstanceConfiguration();
+        }
+      });
+    }
+  }
+
+  /**
+   * Re-applies organization-level `MJ: Instance Configurations` app visibility flags
+   * (such as `Notetaker.Enabled`). Called by `ShellComponent` after `InstanceConfigEngine.Config()`
+   * resolves and automatically whenever instance configurations change.
+   */
+  public ApplyInstanceConfiguration(): void {
+    const filteredAllApps = this.filterOrgEnabledApplications(this.rawActiveApplications);
+    this.allApplications$.next(filteredAllApps);
+
+    const active = this.activeApp$.value;
+    if (active && !this.isApplicationEnabledByOrg(active.ID)) {
+      this.activeAppSwitchToken++;
+      this.activeApp$.next(null);
+    }
+
+    const engine = UserInfoEngine.Instance;
+    if (engine.IsPermissionConstrained) {
+      const sessionApps = this.appendAdoptedSessionApps(
+        this.permissionConstrainedSessionApps(filteredAllApps),
+        filteredAllApps
+      );
+      this.userAppConfigs$.next([]);
+      this.applications$.next(sessionApps);
+      return;
+    }
+
+    if (this.initialized || this.applications$.value.length > 0 || this.userAppConfigs$.value.length > 0) {
+      this.syncFromEngine();
+    }
+  }
+
+  private resolveInstanceConfigEngine(): InstanceConfigEngine | null {
+    try {
+      if (typeof InstanceConfigEngine === 'undefined' || !InstanceConfigEngine) {
+        return null;
+      }
+      if (this._provider && typeof InstanceConfigEngine.GetProviderInstance === 'function') {
+        return InstanceConfigEngine.GetProviderInstance<InstanceConfigEngine>(
+          this._provider,
+          InstanceConfigEngine
+        ) as InstanceConfigEngine;
+      }
+      return InstanceConfigEngine.Instance ?? null;
+    } catch {
+      return null;
+    }
+  }
+
+  private isApplicationEnabledByOrg(appId: string): boolean {
+    if (!UUIDsEqual(appId, NOTETAKER_APPLICATION_ID)) {
+      return true;
+    }
+    const engine = this.resolveInstanceConfigEngine();
+    if (!engine || typeof engine.GetBoolean !== 'function') {
+      return true;
+    }
+    return engine.GetBoolean(NOTETAKER_ENABLED_CONFIG_KEY, true);
+  }
+
+  private filterOrgEnabledApplications(apps: readonly BaseApplication[]): BaseApplication[] {
+    return apps.filter(app => this.isApplicationEnabledByOrg(app.ID));
   }
 
   /**
@@ -213,7 +299,7 @@ export class ApplicationManager {
     }
 
     this.userAppConfigs$.next(userAppConfigs);
-    this.applications$.next(activeApps);
+    this.applications$.next(this.appendAdoptedSessionApps(activeApps, allApps));
   }
 
   /**
@@ -300,7 +386,8 @@ export class ApplicationManager {
         }
       }
 
-      this.allApplications$.next(allApps);
+      this.rawActiveApplications = allApps;
+      this.allApplications$.next(this.filterOrgEnabledApplications(allApps));
 
       // Load and apply user's app configuration
       await this.loadUserApplicationConfig();
@@ -348,18 +435,16 @@ export class ApplicationManager {
    */
   private async loadUserApplicationConfig(): Promise<void> {
     const md = this.Provider;
-    const allApps = this.allApplications$.value;
-
-    // Build a map for quick lookup (UUID case-insensitive)
-    const appMap = IndexByUUID(allApps);
-
-    // Load user's UserApplication records using UserInfoEngine for caching
     const engine = UserInfoEngine.Instance;
 
     // If the engine can't read user application data, skip the self-healing path —
     // a permission-denied user is NOT the same as a new user with no records.
     if (engine.IsPermissionConstrained) {
-      const sessionApps = this.permissionConstrainedSessionApps(allApps);
+      const allApps = this.allApplications$.value;
+      const sessionApps = this.appendAdoptedSessionApps(
+        this.permissionConstrainedSessionApps(allApps),
+        allApps
+      );
       LogStatus(`${this.constructor.name}: UserInfoEngine is permission-constrained, skipping application config load; ${sessionApps.length} default app(s) offered for this session`);
       this.userAppConfigs$.next([]);
       this.applications$.next(sessionApps);
@@ -374,13 +459,22 @@ export class ApplicationManager {
       userApps = await this.createDefaultUserApplications();
     }
 
+    // Re-read current org-filtered applications after any await
+    const allApps = this.allApplications$.value;
+    const appMap = IndexByUUID(allApps);
+
     // Build user's filtered and ordered app list
     const userAppConfigs: UserAppConfig[] = [];
     const activeApps: BaseApplication[] = [];
 
     for (const userApp of userApps) {
       const app = appMap.Get(userApp.ApplicationID);
-      if (app && userApp.IsActive && engine.UserHasApplicationAccess(userApp.ApplicationID)) {
+      if (
+        app &&
+        userApp.IsActive &&
+        this.isApplicationEnabledByOrg(app.ID) &&
+        engine.UserHasApplicationAccess(userApp.ApplicationID)
+      ) {
         userAppConfigs.push({
           app,
           userAppId: userApp.ID,
@@ -392,7 +486,7 @@ export class ApplicationManager {
     }
 
     this.userAppConfigs$.next(userAppConfigs);
-    this.applications$.next(activeApps);
+    this.applications$.next(this.appendAdoptedSessionApps(activeApps, allApps));
   }
 
   /**
@@ -429,15 +523,38 @@ export class ApplicationManager {
    *   already available or is not an active application at all
    */
   AdoptSessionApplication(appId: string): boolean {
-    if (!appId || this.GetAppById(appId)) {
+    if (!appId || !this.isApplicationEnabledByOrg(appId) || this.GetAppById(appId)) {
       return false;
     }
     const app = this.allApplications$.value.find(a => UUIDsEqual(a.ID, appId));
     if (!app) {
       return false;
     }
+    this.adoptedSessionAppIds.Add(app.ID);
     this.applications$.next([...this.applications$.value, app]);
     return true;
+  }
+
+  private appendAdoptedSessionApps(
+    activeApps: BaseApplication[],
+    allApps: readonly BaseApplication[]
+  ): BaseApplication[] {
+    if (this.adoptedSessionAppIds.Size === 0) {
+      return activeApps;
+    }
+    const result = [...activeApps];
+    const activeAppIds = new UUIDSet(activeApps.map(a => a.ID));
+    const allAppsById = IndexByUUID(allApps);
+    for (const adoptedId of this.adoptedSessionAppIds) {
+      if (activeAppIds.Has(adoptedId) || !this.isApplicationEnabledByOrg(adoptedId)) {
+        continue;
+      }
+      const adoptedApp = allAppsById.Get(adoptedId);
+      if (adoptedApp) {
+        result.push(adoptedApp);
+      }
+    }
+    return result;
   }
 
   /**
@@ -475,27 +592,62 @@ export class ApplicationManager {
   }
 
   /**
-   * Set the active application by ID
+   * Set the active application by ID. Choosing the app that is already active cancels a switch
+   * that has not finished, and activates that app again because the switch deactivated it.
    */
   async SetActiveApp(appId: string): Promise<void> {
     const currentApp = this.activeApp$.value;
     const newApp = this.applications$.value.find(a => UUIDsEqual(a.ID, appId));
 
-    if (!newApp) {
+    if (!newApp || !this.isApplicationEnabledByOrg(newApp.ID)) {
       return;
     }
 
-    if (UUIDsEqual(currentApp?.ID, appId)) {
-      return; // Already active
+    if (currentApp && UUIDsEqual(currentApp.ID, appId)) {
+      await this.cancelPendingAppSwitch(currentApp);
+      return;
     }
 
+    const switchToken = ++this.activeAppSwitchToken;
+    this.pendingAppSwitchToken = switchToken;
+    try {
+      await this.runAppSwitch(currentApp, newApp, switchToken);
+    } finally {
+      if (this.pendingAppSwitchToken === switchToken) {
+        this.pendingAppSwitchToken = null;
+      }
+    }
+  }
+
+  /** Cancels an unfinished switch away from `currentApp`; does nothing when no switch is pending. */
+  private async cancelPendingAppSwitch(currentApp: BaseApplication): Promise<void> {
+    if (this.pendingAppSwitchToken === null) {
+      return;
+    }
+    this.activeAppSwitchToken++;
+    this.pendingAppSwitchToken = null;
+    await currentApp.OnActivate();
+  }
+
+  /** Deactivates the current app and activates the new one, unless `switchToken` is superseded meanwhile. */
+  private async runAppSwitch(currentApp: BaseApplication | null, newApp: BaseApplication, switchToken: number): Promise<void> {
     // Deactivate current app
     if (currentApp) {
       await currentApp.OnDeactivate();
     }
 
+    if (switchToken !== this.activeAppSwitchToken || !this.isApplicationEnabledByOrg(newApp.ID)) {
+      return;
+    }
+
     // Activate new app
     await newApp.OnActivate();
+
+    if (switchToken !== this.activeAppSwitchToken || !this.isApplicationEnabledByOrg(newApp.ID)) {
+      await newApp.OnDeactivate();
+      return;
+    }
+
     this.activeApp$.next(newApp);
   }
 
@@ -643,13 +795,23 @@ export class ApplicationManager {
       };
     }
 
-    // Step 2: Check if app is inactive
+    // Step 2: Check if app is inactive or disabled by org instance configuration
     if (engine.IsApplicationInactive(appInfo.ID)) {
       return {
         status: 'inactive',
         message: `The application "${appInfo.Name}" is currently inactive.`,
         appName: appInfo.Name,
         appId: appInfo.ID
+      };
+    }
+
+    if (!this.isApplicationEnabledByOrg(appInfo.ID)) {
+      return {
+        status: 'disabled',
+        message: `The application "${appInfo.Name}" is disabled for this organization.`,
+        appName: appInfo.Name,
+        appId: appInfo.ID,
+        canInstall: false
       };
     }
 

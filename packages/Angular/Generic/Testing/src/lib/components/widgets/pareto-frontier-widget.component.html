@@ -1,0 +1,162 @@
+<div class="pfw-shell">
+  <div class="pfw-header">
+    <div class="pfw-title-group">
+      <h3 class="pfw-title">
+        <i class="fa-solid fa-chart-line pfw-title-icon"></i>
+        <span>{{ Title }}</span>
+      </h3>
+      @if (FrontierResult) {
+        <div class="pfw-badges">
+          <span class="pfw-badge pfw-badge-optimal">{{ FrontierResult.Frontier.length }} Optimal</span>
+          <span class="pfw-badge pfw-badge-muted">{{ FrontierResult.Dominated.length }} Dominated</span>
+          @if (FrontierResult.Excluded.length > 0) {
+            <span class="pfw-badge pfw-badge-excluded">{{ FrontierResult.Excluded.length }} Gate Failed</span>
+          }
+          @if (MissingPassKCount > 0) {
+            <span class="pfw-badge pfw-badge-muted">{{ MissingPassKCount }} pass&#64;{{ EffectivePassK }}: —</span>
+          }
+        </div>
+      }
+    </div>
+
+    <div class="pfw-controls">
+      @if (AvailablePassKValues.length > 1) {
+        <div class="pfw-k-group" role="group" aria-label="Select pass at k metric">
+          @for (k of AvailablePassKValues; track k) {
+            <button
+              mjButton
+              [variant]="EffectivePassK === k ? 'primary' : 'outline'"
+              size="sm"
+              (click)="SetPassK(k)">
+              pass&#64;{{ k }}
+            </button>
+          }
+        </div>
+      }
+      <button
+        mjButton
+        [variant]="MinimizeLatency ? 'primary' : 'outline'"
+        size="sm"
+        (click)="ToggleMinimizeLatency()">
+        3D Latency
+      </button>
+      <button
+        mjButton
+        [variant]="ShowDominated ? 'secondary' : 'outline'"
+        size="sm"
+        (click)="ToggleShowDominated()">
+        {{ ShowDominated ? 'Hide Dominated' : 'Show Dominated' }}
+      </button>
+      <button
+        mjButton
+        [variant]="ShowLabels ? 'secondary' : 'outline'"
+        size="sm"
+        (click)="ToggleShowLabels()">
+        Labels
+      </button>
+    </div>
+  </div>
+
+  @if (!FrontierResult || PlotPoints.length === 0) {
+    <mj-empty-state
+      Icon="fa-solid fa-chart-line"
+      Title="No Pareto Data"
+      [Message]="EmptyMessage" />
+  } @else {
+    <div class="pfw-chart-wrap">
+      <svg
+        class="pfw-svg"
+        [attr.viewBox]="'0 0 ' + ChartWidth + ' ' + ChartHeight"
+        role="group"
+        [attr.aria-label]="Title + ': ' + AxisCaption">
+        <!-- Horizontal grid lines -->
+        <g class="pfw-grid">
+          @for (tick of YTicks; track tick.Y) {
+            <line [attr.x1]="PadLeft" [attr.y1]="tick.Y" [attr.x2]="PlotRightX" [attr.y2]="tick.Y" />
+          }
+        </g>
+
+        <!-- Axes -->
+        <line class="pfw-axis" [attr.x1]="PadLeft" [attr.y1]="PadTop" [attr.x2]="PadLeft" [attr.y2]="PlotBottomY" />
+        <line class="pfw-axis" [attr.x1]="PadLeft" [attr.y1]="PlotBottomY" [attr.x2]="PlotRightX" [attr.y2]="PlotBottomY" />
+
+        <!-- Axis ticks & caption -->
+        <g class="pfw-tick-labels">
+          @for (tick of YTicks; track tick.Y) {
+            <text [attr.x]="PadLeft - 7" [attr.y]="tick.Y + 4" text-anchor="end">{{ tick.Label }}</text>
+          }
+          @for (tick of XTicks; track tick.X) {
+            <text [attr.x]="tick.X" [attr.y]="PlotBottomY + 16" text-anchor="middle">{{ tick.Label }}</text>
+          }
+          <text
+            class="pfw-axis-caption"
+            [attr.x]="(PadLeft + PlotRightX) / 2"
+            [attr.y]="ChartHeight - 10"
+            text-anchor="middle">
+            {{ AxisCaption }}
+          </text>
+        </g>
+
+        <!-- Pareto frontier line -->
+        @if (FrontierResult.Frontier.length >= 2) {
+          <polyline class="pfw-frontier-line" [attr.points]="FrontierPolyline" />
+        }
+
+        <!-- Candidate points -->
+        @for (point of VisiblePlotPoints; track point.Evaluated.Candidate.Id) {
+          <g
+            [class]="point.PointClass"
+            [attr.transform]="'translate(' + point.X + ',' + point.Y + ')'"
+            [attr.aria-label]="point.AriaLabel"
+            [attr.aria-pressed]="SelectedId === point.Evaluated.Candidate.Id"
+            role="button"
+            tabindex="0"
+            (click)="SelectPoint(point)"
+            (keydown)="OnPointKeydown($event, point)"
+            (mouseenter)="SetHoveredPoint(point)"
+            (mouseleave)="SetHoveredPoint(null)"
+            (focus)="SetHoveredPoint(point)"
+            (blur)="SetHoveredPoint(null)">
+            <circle class="pfw-halo" [attr.r]="SelectedId === point.Evaluated.Candidate.Id ? 14 : 10" />
+            <circle class="pfw-dot" [attr.r]="SelectedId === point.Evaluated.Candidate.Id ? 7 : 6" />
+            @if (ShowLabels) {
+              <text
+                class="pfw-point-label"
+                [attr.x]="point.LabelDx"
+                [attr.y]="point.LabelDy"
+                [attr.text-anchor]="point.LabelAnchor">
+                {{ point.Evaluated.Candidate.Label || point.Evaluated.Candidate.Id }}
+              </text>
+            }
+          </g>
+        }
+      </svg>
+
+      @if (HoveredPoint) {
+        <div class="pfw-tooltip" role="status">
+          <strong>{{ HoveredPoint.Evaluated.Candidate.Label || HoveredPoint.Evaluated.Candidate.Id }}</strong>
+          <span>{{ HoveredPoint.DisplayAccuracy }} · {{ HoveredPoint.DisplayCost }}</span>
+          @if (HoveredPoint.Evaluated.Candidate.LatencyMs != null) {
+            <span>p50 {{ HoveredPoint.Evaluated.Candidate.LatencyMs }}ms</span>
+          }
+          @if (HoveredPoint.Evaluated.IsExcludedByGate) {
+            <span class="pfw-tip-excluded">Excluded (gate failures: {{ HoveredPoint.Evaluated.Candidate.GateFailures }})</span>
+          } @else if (HoveredPoint.Evaluated.IsParetoOptimal) {
+            <span class="pfw-tip-optimal">Pareto optimal</span>
+          } @else {
+            <span class="pfw-tip-dominated">Dominated by {{ HoveredPoint.Evaluated.DominatedByIds.join(', ') }}</span>
+          }
+        </div>
+      }
+    </div>
+
+    <div class="pfw-legend">
+      <span class="pfw-legend-item"><span class="pfw-swatch pfw-swatch-optimal"></span>Frontier Optimal</span>
+      <span class="pfw-legend-item"><span class="pfw-swatch pfw-swatch-dominated"></span>Dominated</span>
+      @if (FrontierResult.Excluded.length > 0) {
+        <span class="pfw-legend-item"><span class="pfw-swatch pfw-swatch-excluded"></span>Gate Failed</span>
+      }
+      <span class="pfw-legend-item"><span class="pfw-swatch pfw-swatch-selected"></span>Selected</span>
+    </div>
+  }
+</div>

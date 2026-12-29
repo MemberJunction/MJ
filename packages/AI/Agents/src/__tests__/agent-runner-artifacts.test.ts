@@ -10,7 +10,14 @@
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import type { UserInfo, IMetadataProvider, RunViewParams, RunViewResult } from '@memberjunction/core';
-import type { ExecuteAgentResult } from '@memberjunction/ai-core-plus';
+import type {
+    BaseAgentNextStep,
+    ExecuteAgentParams,
+    ExecuteAgentResult,
+    MJAIAgentEntityExtended,
+    MJAIAgentRunEntityExtended,
+} from '@memberjunction/ai-core-plus';
+import type { MJAIAgentRelationshipEntity } from '@memberjunction/core-entities';
 
 // Controllable agent cache — ProcessAgentArtifacts reads ArtifactCreationMode from it.
 const engineAgents: Array<{ ID: string; Name: string; ArtifactCreationMode?: string; DefaultArtifactTypeID?: string }> = [];
@@ -27,6 +34,7 @@ vi.mock('@memberjunction/aiengine', () => ({
 
 import { ArtifactMetadataEngine } from '@memberjunction/core-entities';
 import { AgentRunner } from '../AgentRunner';
+import { BaseAgent } from '../base-agent';
 
 interface FakeEntity {
     [key: string]: unknown;
@@ -70,8 +78,8 @@ interface ArtifactWorld {
 
 function world(overrides: Partial<ArtifactWorld> = {}): ArtifactWorld {
     const defaultOwners = new Map<string, string>([
-        [SOURCE_UUID.toLowerCase(), 'user-1'],
-        [PRIOR_UUID.toLowerCase(), 'user-1'],
+        [SOURCE_UUID.toLowerCase(), '11111111-0001-4000-8000-000000000001'],
+        [PRIOR_UUID.toLowerCase(), '11111111-0001-4000-8000-000000000001'],
     ]);
     return {
         owners: overrides.owners ?? defaultOwners,
@@ -80,10 +88,22 @@ function world(overrides: Partial<ArtifactWorld> = {}): ArtifactWorld {
     };
 }
 
-/** Pulls the value out of a `Field='value'` fragment so the fake can answer by id. */
-function filterValue(filter: string | undefined, field: string): string {
-    const match = new RegExp(`${field}='([^']*)'`).exec(filter ?? '');
-    return match ? match[1] : '';
+/** Pulls the value out of either a literal `Field='value'` or parameterized `Field=@param` fragment so the fake can answer by id. */
+function filterValue(view: RunViewParams, field: string): string {
+    const filter = (view.ExtraFilter as string | undefined) ?? '';
+    const literalMatch = new RegExp(`${field}='([^']*)'`).exec(filter);
+    if (literalMatch) {
+        return literalMatch[1];
+    }
+    const paramMatch = new RegExp(`${field}=@([A-Za-z0-9_]+)`).exec(filter);
+    if (paramMatch && view.Parameters) {
+        const raw = view.Parameters[paramMatch[1]];
+        if (Array.isArray(raw)) {
+            return raw.length > 0 ? String(raw[0]) : '';
+        }
+        return raw != null ? String(raw) : '';
+    }
+    return '';
 }
 
 /**
@@ -102,7 +122,7 @@ function makeProvider(factory: (entityName: string) => FakeEntity, w: ArtifactWo
     const runViewsCalls: RunViewParams[][] = [];
     const answerView = (view: RunViewParams): RunViewResult => {
         if (view.EntityName === 'MJ: Artifacts') {
-            const id = filterValue(view.ExtraFilter as string, 'ID');
+            const id = filterValue(view, 'ID');
             const owner = w.owners.get(id.toLowerCase());
             return {
                 Success: true,
@@ -110,7 +130,7 @@ function makeProvider(factory: (entityName: string) => FakeEntity, w: ArtifactWo
             } as unknown as RunViewResult;
         }
         if (view.EntityName === 'MJ: Artifact Permissions') {
-            const id = filterValue(view.ExtraFilter as string, 'ArtifactID');
+            const id = filterValue(view, 'ArtifactID');
             return {
                 Success: true,
                 Results: w.grants.has(id.toLowerCase())
@@ -211,7 +231,7 @@ afterEach(() => {
     vi.restoreAllMocks();
 });
 
-const contextUser = { ID: 'user-1', Email: 'u@example.com' } as unknown as UserInfo;
+const contextUser = { ID: '11111111-0001-4000-8000-000000000001', Email: 'u@example.com' } as unknown as UserInfo;
 
 function makeResult(overrides: Partial<ExecuteAgentResult> = {}): ExecuteAgentResult {
     return {
@@ -243,7 +263,7 @@ describe('AgentRunner.ProcessAgentArtifacts — conversationDetailId-optional wi
         // The artifact header and version were still created.
         expect(artifact.Save).toHaveBeenCalledTimes(1);
         expect(artifact.Visibility).toBe('Always');
-        expect(artifact.UserID).toBe('user-1');
+        expect(artifact.UserID).toBe('11111111-0001-4000-8000-000000000001');
         expect(version.Save).toHaveBeenCalledTimes(1);
         expect(version.ArtifactID).toBe('art-1');
         expect(version.VersionNumber).toBe(1);
@@ -301,6 +321,127 @@ describe('AgentRunner.ProcessAgentArtifacts — conversationDetailId-optional wi
 
         expect(info).toBeUndefined();
         expect(requested).toHaveLength(0);
+    });
+
+    it('persists an SVG Image artifact with raw SVG markup when payload contains infographic.svg', async () => {
+        const svgMarkup = '<svg xmlns="http://www.w3.org/2000/svg" width="400" height="300"><rect width="100" height="50"/></svg>';
+        const artifact = makeEntity('art-svg-1');
+        const version = makeEntity('ver-svg-1');
+        const { provider } = makeProvider((name) => (name === 'MJ: Artifacts' ? artifact : version));
+        const runner = new TestableAgentRunner(provider);
+
+        const info = await runner.ProcessAgentArtifacts(
+            makeResult({
+                payload: {
+                    infographic: {
+                        svg: svgMarkup,
+                        metadata: { panelCount: 1 },
+                    },
+                },
+            }),
+            undefined,
+            undefined,
+            contextUser,
+            provider
+        );
+
+        expect(info).toEqual({ artifactId: 'art-svg-1', versionId: 'ver-svg-1', versionNumber: 1 });
+        expect(String(artifact.TypeID).toLowerCase()).toBe('21f6fcaa-1179-40f7-8f09-5044e645e9b4');
+        expect(version.Content).toBe(svgMarkup);
+    });
+
+    it('extracts raw SVG markup from nested or custom payload keys like chartSvg and actionsChart.svg', async () => {
+        const svgMarkup = '<svg xmlns="http://www.w3.org/2000/svg" width="800" height="420"><rect width="60" height="200"/></svg>';
+
+        const artifact1 = makeEntity('art-svg-2');
+        const version1 = makeEntity('ver-svg-2');
+        const { provider: provider1 } = makeProvider((name) => (name === 'MJ: Artifacts' ? artifact1 : version1));
+        await new TestableAgentRunner(provider1).ProcessAgentArtifacts(
+            makeResult({ payload: { chartSvg: svgMarkup } }),
+            undefined,
+            undefined,
+            contextUser,
+            provider1
+        );
+        expect(String(artifact1.TypeID).toLowerCase()).toBe('21f6fcaa-1179-40f7-8f09-5044e645e9b4');
+        expect(version1.Content).toBe(svgMarkup);
+
+        const artifact2 = makeEntity('art-svg-3');
+        const version2 = makeEntity('ver-svg-3');
+        const { provider: provider2 } = makeProvider((name) => (name === 'MJ: Artifacts' ? artifact2 : version2));
+        await new TestableAgentRunner(provider2).ProcessAgentArtifacts(
+            makeResult({ payload: { actionsChart: { title: 'Actions', svg: svgMarkup } } }),
+            undefined,
+            undefined,
+            contextUser,
+            provider2
+        );
+        expect(String(artifact2.TypeID).toLowerCase()).toBe('21f6fcaa-1179-40f7-8f09-5044e645e9b4');
+        expect(version2.Content).toBe(svgMarkup);
+    });
+
+    it('persists an interactive ECharts payload as a Chart artifact even when the agent DefaultArtifactTypeID is SVG Image', async () => {
+        engineAgents[0].DefaultArtifactTypeID = '21f6fcaa-1179-40f7-8f09-5044e645e9b4';
+        const artifact = makeEntity('art-chart-1');
+        const version = makeEntity('ver-chart-1');
+        const { provider } = makeProvider((name) => (name === 'MJ: Artifacts' ? artifact : version));
+        const runner = new TestableAgentRunner(provider);
+
+        const info = await runner.ProcessAgentArtifacts(
+            makeResult({
+                payload: {
+                    chart: {
+                        engine: 'echarts',
+                        title: 'MJ: Actions by Category',
+                        option: {
+                            xAxis: { type: 'category', data: ['Data', 'System'] },
+                            yAxis: { type: 'value' },
+                            series: [{ type: 'bar', data: [65, 57] }],
+                        },
+                    },
+                },
+            }),
+            undefined,
+            undefined,
+            contextUser,
+            provider
+        );
+
+        expect(info).toEqual({ artifactId: 'art-chart-1', versionId: 'ver-chart-1', versionNumber: 1 });
+        expect(String(artifact.TypeID).toLowerCase()).toBe('17719c80-c816-4641-a729-f8a31915a3f5');
+        const parsed = JSON.parse(String(version.Content));
+        expect(parsed.engine).toBe('echarts');
+        expect(parsed.title).toBe('MJ: Actions by Category');
+        expect(parsed.option.series[0].type).toBe('bar');
+    });
+
+    it('falls back to option.title.text to name a Chart artifact when top-level chart.title is omitted', async () => {
+        engineAgents[0].DefaultArtifactTypeID = '21f6fcaa-1179-40f7-8f09-5044e645e9b4';
+        const artifact = makeEntity('art-chart-title');
+        const version = makeEntity('ver-chart-title');
+        const { provider } = makeProvider((name) => (name === 'MJ: Artifacts' ? artifact : version));
+        const runner = new TestableAgentRunner(provider);
+
+        await runner.ProcessAgentArtifacts(
+            makeResult({
+                payload: {
+                    chart: {
+                        engine: 'echarts',
+                        option: {
+                            title: { text: 'AI Agents by Status' },
+                            series: [{ type: 'pie', data: [{ name: 'Active', value: 42 }] }],
+                        },
+                    },
+                },
+            }),
+            undefined,
+            undefined,
+            contextUser,
+            provider
+        );
+
+        expect(artifact.Name).toBe('AI Agents by Status');
+        expect(version.Name).toBe('AI Agents by Status');
     });
 
     it("stamps Visibility 'System Only' per the agent's ArtifactCreationMode", async () => {
@@ -388,10 +529,21 @@ describe('AgentRunner.ProcessAgentArtifacts — duplicate content reuses the ver
         }
     }
 
-    /** How the fake provider answers the link-exists read and the link save. */
+    /** How the fake provider answers the link-exists read, detail-path read, and the link save. */
     interface LinkWorld {
         /** Rows the link-exists read returns. */
-        existingLinks?: Array<{ ID: string }>;
+        existingLinks?: Array<{ ID: string; ConversationDetailID?: string }>;
+        /** Rows returned when querying `MJ: Conversation Details` to check conversation/branch path. */
+        detailRows?: Array<{
+            ID: string;
+            ConversationID: string;
+            BranchID?: string | null;
+            Sequence: number;
+            ReplacedAt?: Date | string | null;
+            HiddenToUser?: boolean | null;
+        }>;
+        /** Rows returned when querying `MJ: Conversation Branches` for forked-branch scope checks. */
+        branchRows?: Array<{ ID: string; ConversationID: string; ParentBranchID?: string | null; ForkFromSequence: number }>;
         /** What each `Save` resolves to. */
         saveResult?: boolean;
         /** When set, the link-exists read fails with this message. */
@@ -402,7 +554,7 @@ describe('AgentRunner.ProcessAgentArtifacts — duplicate content reuses the ver
      * Provider whose `RunView` answers the link-exists check from `world` and whose
      * `GetEntityObject` hands out one fake per request, recording every request.
      */
-    function reuseProvider({ existingLinks = [], saveResult = true, readError }: LinkWorld = {}): {
+    function reuseProvider({ existingLinks = [], detailRows = [], branchRows = [], saveResult = true, readError }: LinkWorld = {}): {
         provider: IMetadataProvider;
         requested: string[];
         junctions: FakeEntity[];
@@ -423,11 +575,17 @@ describe('AgentRunner.ProcessAgentArtifacts — duplicate content reuses the ver
             RunView: vi.fn(async (params: RunViewParams): Promise<RunViewResult> => {
                 runViewCalls.push(params);
                 if (params.EntityName === 'MJ: Artifacts') {
-                    const id = filterValue(params.ExtraFilter as string, 'ID');
+                    const id = filterValue(params, 'ID');
                     return {
                         Success: true,
-                        Results: [{ ID: id, UserID: 'user-1' }],
+                        Results: [{ ID: id, UserID: '11111111-0001-4000-8000-000000000001' }],
                     } as unknown as RunViewResult;
+                }
+                if (params.EntityName === 'MJ: Conversation Details') {
+                    return { Success: true, Results: detailRows } as unknown as RunViewResult;
+                }
+                if (params.EntityName === 'MJ: Conversation Branches') {
+                    return { Success: true, Results: branchRows } as unknown as RunViewResult;
                 }
                 if (params.EntityName !== 'MJ: Conversation Detail Artifacts') {
                     return { Success: true, Results: [] } as unknown as RunViewResult;
@@ -440,10 +598,10 @@ describe('AgentRunner.ProcessAgentArtifacts — duplicate content reuses the ver
             RunViews: vi.fn(async (params: RunViewParams[]): Promise<RunViewResult[]> => {
                 return params.map((view) => {
                     if (view.EntityName === 'MJ: Artifacts') {
-                        const id = filterValue(view.ExtraFilter as string, 'ID');
+                        const id = filterValue(view, 'ID');
                         return {
                             Success: true,
-                            Results: [{ ID: id, UserID: 'user-1' }],
+                            Results: [{ ID: id, UserID: '11111111-0001-4000-8000-000000000001' }],
                         } as unknown as RunViewResult;
                     }
                     return { Success: true, Results: [] } as unknown as RunViewResult;
@@ -477,10 +635,10 @@ describe('AgentRunner.ProcessAgentArtifacts — duplicate content reuses the ver
         expect(junctions[0].ArtifactVersionID).toBe(EXISTING_VERSION_UUID);
         expect(junctions[0].Direction).toBe('Output');
         expect(junctions[0].Save).toHaveBeenCalledTimes(1);
-        // The link-exists check reads this exact pair.
+        // The link-exists check inspects all Output links for this version.
         const linkCheck = runViewCalls.find((p) => p.EntityName === 'MJ: Conversation Detail Artifacts');
         expect(linkCheck?.ExtraFilter).toBe(
-            `ConversationDetailID='${DETAIL_UUID}' AND ArtifactVersionID='${EXISTING_VERSION_UUID}' AND Direction='Output'`
+            `ArtifactVersionID='${EXISTING_VERSION_UUID}' AND Direction='Output'`
         );
         expect(logSpy).toHaveBeenCalledWith(
             `Reusing version 3 of artifact ${PRIOR_UUID} for this reply (identical content)`
@@ -488,14 +646,279 @@ describe('AgentRunner.ProcessAgentArtifacts — duplicate content reuses the ver
     });
 
     it('does not write a second link when the reply already has an Output link to that version', async () => {
-        const { provider, requested, junctions } = reuseProvider({ existingLinks: [{ ID: EXISTING_LINK_UUID }] });
+        const { provider, requested, junctions } = reuseProvider({
+            existingLinks: [{ ID: EXISTING_LINK_UUID, ConversationDetailID: DETAIL_UUID }],
+        });
         const runner = duplicateRunner(provider);
 
         const info = await runner.ProcessAgentArtifacts(makeResult(), DETAIL_UUID, undefined, contextUser, provider);
 
-        expect(info).toEqual({ artifactId: PRIOR_UUID, versionId: EXISTING_VERSION_UUID, versionNumber: 3 });
+        expect(info).toBeUndefined();
         expect(junctions).toHaveLength(0);
         expect(requested).toHaveLength(0);
+    });
+
+    it('Turn 1 -> Turn 2 (unchanged) -> Turn 3 (changed): skips duplicate ConversationDetailArtifact link on Turn 2 and creates v2 on Turn 3', async () => {
+        const CONV_UUID = 'aaaa1111-1111-4111-8111-111111111111';
+        const TURN1_DETAIL = 'bbbb1111-1111-4111-8111-111111111111';
+        const TURN2_DETAIL = 'bbbb2222-2222-4222-8222-222222222222';
+        const TURN3_DETAIL = 'bbbb3333-3333-4333-8333-333333333333';
+        const V1_UUID = 'cccc1111-1111-4111-8111-111111111111';
+
+        // Turn 1: brand-new artifact v1 created and linked to TURN1_DETAIL
+        const turn1World = reuseProvider();
+        const turn1Runner = new ReuseRunner(turn1World.provider);
+        const turn1Info = await turn1Runner.ProcessAgentArtifacts(
+            makeResult({ payload: { summary: 'initial' } }),
+            TURN1_DETAIL,
+            undefined,
+            contextUser,
+            turn1World.provider
+        );
+        expect(turn1Info).toBeDefined();
+        expect(turn1Info?.versionNumber).toBe(1);
+        expect(turn1World.junctions).toHaveLength(1);
+        expect(turn1World.junctions[0].ConversationDetailID).toBe(TURN1_DETAIL);
+
+        // Turn 2: unchanged payload — V1_UUID is already linked to TURN1_DETAIL on the same trunk path
+        const turn2World = reuseProvider({
+            existingLinks: [{ ID: EXISTING_LINK_UUID, ConversationDetailID: TURN1_DETAIL }],
+            detailRows: [
+                { ID: TURN1_DETAIL, ConversationID: CONV_UUID, BranchID: null, Sequence: 2 },
+                { ID: TURN2_DETAIL, ConversationID: CONV_UUID, BranchID: null, Sequence: 4 },
+            ],
+        });
+        const turn2Runner = new ReuseRunner(turn2World.provider);
+        turn2Runner.MaxVersion = 1;
+        turn2Runner.DuplicateVersionId = V1_UUID;
+        const turn2Info = await turn2Runner.ProcessAgentArtifacts(
+            makeResult({ payload: { summary: 'initial' } }),
+            TURN2_DETAIL,
+            SOURCE_UUID,
+            contextUser,
+            turn2World.provider
+        );
+        expect(turn2Info).toBeUndefined();
+        expect(turn2World.junctions).toHaveLength(0);
+        expect(turn2World.requested).not.toContain('MJ: Artifact Versions');
+        expect(turn2World.requested).not.toContain('MJ: Conversation Detail Artifacts');
+
+        // Turn 3: changed payload (CheckForDuplicateVersion returns null) -> creates v2 and links TURN3_DETAIL
+        const turn3World = reuseProvider();
+        const turn3Runner = new ReuseRunner(turn3World.provider);
+        turn3Runner.MaxVersion = 1;
+        turn3Runner.DuplicateVersionId = null;
+        const turn3Info = await turn3Runner.ProcessAgentArtifacts(
+            makeResult({ payload: { summary: 'updated' } }),
+            TURN3_DETAIL,
+            SOURCE_UUID,
+            contextUser,
+            turn3World.provider
+        );
+        expect(turn3Info).toBeDefined();
+        expect(turn3Info?.artifactId).toBe(SOURCE_UUID);
+        expect(turn3Info?.versionNumber).toBe(2);
+        expect(turn3World.junctions).toHaveLength(1);
+        expect(turn3World.junctions[0].ConversationDetailID).toBe(TURN3_DETAIL);
+    });
+
+    it('still links an existing version onto a forked branch when it was only linked on a sibling branch outside scope', async () => {
+        const CONV_UUID = 'aaaa1111-1111-4111-8111-111111111111';
+        const BRANCH_B_UUID = 'f0000000-0000-4000-8000-00000000000b';
+        const TRUNK_AFTER_FORK_DETAIL = 'bbbb1111-1111-4111-8111-111111111111';
+        const BRANCH_B_DETAIL = 'bbbb2222-2222-4222-8222-222222222222';
+
+        const { provider, junctions } = reuseProvider({
+            existingLinks: [{ ID: EXISTING_LINK_UUID, ConversationDetailID: TRUNK_AFTER_FORK_DETAIL }],
+            detailRows: [
+                // Fork happened at sequence 2; trunk row at sequence 4 is NOT on Branch B's path
+                { ID: TRUNK_AFTER_FORK_DETAIL, ConversationID: CONV_UUID, BranchID: null, Sequence: 4 },
+                { ID: BRANCH_B_DETAIL, ConversationID: CONV_UUID, BranchID: BRANCH_B_UUID, Sequence: 5 },
+            ],
+            branchRows: [
+                { ID: BRANCH_B_UUID, ConversationID: CONV_UUID, ParentBranchID: null, ForkFromSequence: 2 },
+            ],
+        });
+        const runner = duplicateRunner(provider);
+
+        const info = await runner.ProcessAgentArtifacts(
+            makeResult(),
+            BRANCH_B_DETAIL,
+            undefined,
+            contextUser,
+            provider
+        );
+
+        expect(info).toEqual({ artifactId: PRIOR_UUID, versionId: EXISTING_VERSION_UUID, versionNumber: 3 });
+        expect(junctions).toHaveLength(1);
+        expect(junctions[0].ConversationDetailID).toBe(BRANCH_B_DETAIL);
+    });
+
+    it('still links an existing version when the only prior link on the same path belongs to a replaced or hidden detail', async () => {
+        const CONV_UUID = 'aaaa1111-1111-4111-8111-111111111111';
+        const REPLACED_DETAIL = 'bbbb1111-1111-4111-8111-111111111111';
+        const HIDDEN_DETAIL = 'bbbb2222-2222-4222-8222-222222222222';
+        const REGEN_LIVE_DETAIL = 'bbbb3333-3333-4333-8333-333333333333';
+
+        const { provider, junctions } = reuseProvider({
+            existingLinks: [
+                { ID: 'link-replaced', ConversationDetailID: REPLACED_DETAIL },
+                { ID: 'link-hidden', ConversationDetailID: HIDDEN_DETAIL },
+            ],
+            detailRows: [
+                {
+                    ID: REPLACED_DETAIL,
+                    ConversationID: CONV_UUID,
+                    BranchID: null,
+                    Sequence: 2,
+                    ReplacedAt: '2026-12-08T10:00:00Z',
+                    HiddenToUser: false,
+                },
+                {
+                    ID: HIDDEN_DETAIL,
+                    ConversationID: CONV_UUID,
+                    BranchID: null,
+                    Sequence: 3,
+                    ReplacedAt: null,
+                    HiddenToUser: true,
+                },
+                {
+                    ID: REGEN_LIVE_DETAIL,
+                    ConversationID: CONV_UUID,
+                    BranchID: null,
+                    Sequence: 4,
+                    ReplacedAt: null,
+                    HiddenToUser: false,
+                },
+            ],
+        });
+        const runner = duplicateRunner(provider);
+
+        const info = await runner.ProcessAgentArtifacts(
+            makeResult(),
+            REGEN_LIVE_DETAIL,
+            undefined,
+            contextUser,
+            provider
+        );
+
+        expect(info).toEqual({ artifactId: PRIOR_UUID, versionId: EXISTING_VERSION_UUID, versionNumber: 3 });
+        expect(junctions).toHaveLength(1);
+        expect(junctions[0].ConversationDetailID).toBe(REGEN_LIVE_DETAIL);
+    });
+
+    it('dedups semantically identical payloads with reordered JSON keys (including pre-existing unsorted Content fallback) and uses GetMaxVersionForArtifact when previousArtifact.versionNumber is stale', async () => {
+        const ART_UUID = '99990000-1111-4222-8333-444455556666';
+        const STALE_VER_UUID = '88880000-1111-4222-8333-444455556666';
+        const CONV_UUID = 'aaaa1111-1111-4111-8111-111111111111';
+        const TURN1_DETAIL = 'bbbb1111-1111-4111-8111-111111111111';
+        const TURN2_DETAIL = 'bbbb2222-2222-4222-8222-222222222222';
+        const TURN3_DETAIL = 'bbbb3333-3333-4333-8333-333333333333';
+
+        // Unsorted legacy JSON stored on v4 — key order { z, a } differs from canonical { a, z }
+        const legacyUnsortedJson = JSON.stringify({ z: [2, 1], a: { d: 4, c: 3 } }, null, 2);
+
+        class RealDupCheckRunner extends AgentRunner {
+            public PreviousArtifact: { artifactId: string; versionNumber: number } | null = null;
+            public MaxVersion = 4;
+
+            public override async FindPreviousArtifactForMessage(): Promise<{ artifactId: string; versionNumber: number } | null> {
+                return this.PreviousArtifact;
+            }
+
+            public override async GetMaxVersionForArtifact(): Promise<number> {
+                return this.MaxVersion;
+            }
+        }
+
+        const runViewCalls: RunViewParams[] = [];
+        const savedVersions: FakeEntity[] = [];
+        const savedLinks: FakeEntity[] = [];
+        const provider = {
+            GetEntityObject: vi.fn(async (entityName: string) => {
+                const entity = makeEntity(`created-${savedVersions.length + savedLinks.length + 1}`);
+                if (entityName === 'MJ: Artifact Versions') savedVersions.push(entity);
+                if (entityName === 'MJ: Conversation Detail Artifacts') savedLinks.push(entity);
+                return entity;
+            }),
+            RunView: vi.fn(async (params: RunViewParams): Promise<RunViewResult> => {
+                runViewCalls.push(params);
+                if (params.EntityName === 'MJ: Artifacts') {
+                    const id = filterValue(params, 'ID');
+                    return {
+                        Success: true,
+                        Results: [{ ID: id, UserID: '11111111-0001-4000-8000-000000000001', TypeID: null }],
+                    } as unknown as RunViewResult;
+                }
+                if (params.EntityName === 'MJ: Artifact Versions') {
+                    return {
+                        Success: true,
+                        Results: [{ ID: STALE_VER_UUID, ContentHash: 'legacy-unsorted-hash', Content: legacyUnsortedJson }],
+                    } as unknown as RunViewResult;
+                }
+                if (params.EntityName === 'MJ: Conversation Detail Artifacts') {
+                    return {
+                        Success: true,
+                        Results: [{ ID: 'link-1', ConversationDetailID: TURN1_DETAIL }],
+                    } as unknown as RunViewResult;
+                }
+                if (params.EntityName === 'MJ: Conversation Details') {
+                    return {
+                        Success: true,
+                        Results: [
+                            { ID: TURN1_DETAIL, ConversationID: CONV_UUID, BranchID: null, Sequence: 2 },
+                            { ID: TURN2_DETAIL, ConversationID: CONV_UUID, BranchID: null, Sequence: 4 },
+                        ],
+                    } as unknown as RunViewResult;
+                }
+                return { Success: true, Results: [] } as unknown as RunViewResult;
+            }),
+            RunViews: vi.fn(async (params: RunViewParams[]): Promise<RunViewResult[]> =>
+                params.map((view) => {
+                    if (view.EntityName === 'MJ: Artifacts') {
+                        const id = filterValue(view, 'ID');
+                        return {
+                            Success: true,
+                            Results: [{ ID: id, UserID: '11111111-0001-4000-8000-000000000001' }],
+                        } as unknown as RunViewResult;
+                    }
+                    return { Success: true, Results: [] } as unknown as RunViewResult;
+                })
+            ),
+        } as unknown as IMetadataProvider;
+
+        const runner = new RealDupCheckRunner(provider);
+        // Stale previousArtifact reports versionNumber=2 even though GetMaxVersionForArtifact is 4
+        runner.PreviousArtifact = { artifactId: ART_UUID, versionNumber: 2 };
+        runner.MaxVersion = 4;
+
+        // 1. Reordered keys { a: { c, d }, z: [2, 1] } match legacyUnsortedJson -> dedups against v4, skips link!
+        const dupInfo = await runner.ProcessAgentArtifacts(
+            makeResult({ payload: { a: { c: 3, d: 4 }, z: [2, 1] } }),
+            TURN2_DETAIL,
+            undefined,
+            contextUser,
+            provider
+        );
+        expect(dupInfo).toBeUndefined();
+        expect(savedVersions).toHaveLength(0);
+        expect(savedLinks).toHaveLength(0);
+        const dupVersionQuery = runViewCalls.find((c) => c.EntityName === 'MJ: Artifact Versions');
+        expect(dupVersionQuery?.ExtraFilter).toContain('VersionNumber=4');
+
+        // 2. Changed array order [1, 2] vs [2, 1] IS a real change -> creates v5 (not v3!)
+        const changedInfo = await runner.ProcessAgentArtifacts(
+            makeResult({ payload: { a: { c: 3, d: 4 }, z: [1, 2] } }),
+            TURN3_DETAIL,
+            undefined,
+            contextUser,
+            provider
+        );
+        expect(changedInfo).toBeDefined();
+        expect(changedInfo?.versionNumber).toBe(5);
+        expect(savedVersions).toHaveLength(1);
+        expect(savedVersions[0].VersionNumber).toBe(5);
+        expect(savedLinks).toHaveLength(1);
     });
 
     it('reuses the version named by sourceArtifactId the same way', async () => {
@@ -564,7 +987,7 @@ describe('AgentRunner.ProcessAgentArtifacts — artifactDirective (#529)', () =>
         const version = makeEntity('ver-9');
         const { provider, requested, runViewsCalls } = makeProvider(
             () => version,
-            world({ owners: new Map([[TARGET_UUID, 'user-1']]) })
+            world({ owners: new Map([[TARGET_UUID, '11111111-0001-4000-8000-000000000001']]) })
         );
         const runner = new TestableAgentRunner(provider);
         runner.MaxVersion = 4;
@@ -696,10 +1119,10 @@ describe('AgentRunner.ProcessAgentArtifacts — artifactDirective (#529)', () =>
 
     it("falls back to the run's sourceArtifactId when the directive-named target does not exist", async () => {
         const version = makeEntity('ver-12');
-        // Target id resolves to no row; sourceArtifactId belongs to user-1.
+        // Target id resolves to no row; sourceArtifactId belongs to 11111111-0001-4000-8000-000000000001.
         const { provider, requested, runViewsCalls } = makeProvider(
             () => version,
-            world({ owners: new Map([[SOURCE_UUID.toLowerCase(), 'user-1']]) })
+            world({ owners: new Map([[SOURCE_UUID.toLowerCase(), '11111111-0001-4000-8000-000000000001']]) })
         );
         const runner = new TestableAgentRunner(provider);
         runner.MaxVersion = 6;
@@ -762,8 +1185,12 @@ describe('AgentRunner.ProcessAgentArtifacts — artifactDirective (#529)', () =>
                 .find((v) => v.EntityName === 'MJ: Artifact Permissions');
             expect(permQuery).toBeDefined();
             const grantFilter = permQuery?.ExtraFilter as string;
-            expect(grantFilter).toContain(`ArtifactID='${TARGET_UUID}'`);
-            expect(grantFilter).toContain("UserID='user-1'");
+            expect(grantFilter).toContain('ArtifactID=@ids');
+            expect(grantFilter).toContain('UserID=@userId');
+            expect(permQuery?.Parameters).toMatchObject({
+                ids: TARGET_UUID,
+                userId: '11111111-0001-4000-8000-000000000001',
+            });
             expect(permQuery?.Fields).toContain('CanEdit');
         });
 
@@ -774,7 +1201,7 @@ describe('AgentRunner.ProcessAgentArtifacts — artifactDirective (#529)', () =>
                 world({
                     owners: new Map([
                         [TARGET_UUID.toLowerCase(), 'somebody-else'],
-                        [SOURCE_UUID.toLowerCase(), 'user-1'],
+                        [SOURCE_UUID.toLowerCase(), '11111111-0001-4000-8000-000000000001'],
                     ]),
                 })
             );
@@ -852,15 +1279,15 @@ describe('AgentRunner.ProcessAgentArtifacts — artifactDirective (#529)', () =>
                           : permGrant,
                 world({
                     owners: new Map([
-                        [SOURCE_UUID.toLowerCase(), 'user-owner-a'],
-                        [PRIOR_UUID.toLowerCase(), 'user-owner-a'],
+                        [SOURCE_UUID.toLowerCase(), '11111111-0002-4000-8000-000000000002'],
+                        [PRIOR_UUID.toLowerCase(), '11111111-0002-4000-8000-000000000002'],
                     ]),
                 })
             );
             const runner = new TestableAgentRunner(provider);
             runner.PreviousArtifact = { artifactId: PRIOR_UUID, versionNumber: 2 };
 
-            // Both sourceArtifactId AND legacy previousArtifact are owned by user-owner-a without CanEdit -> creates new artifact!
+            // Both sourceArtifactId AND legacy previousArtifact are owned by 11111111-0002-4000-8000-000000000002 without CanEdit -> creates new artifact!
             const info = await runner.ProcessAgentArtifacts(
                 makeResult(),
                 'detail-shared',
@@ -884,7 +1311,7 @@ describe('AgentRunner.ProcessAgentArtifacts — artifactDirective (#529)', () =>
             const version = makeEntity('ver-24');
             const { provider, runViewsCalls } = makeProvider(
                 () => version,
-                world({ owners: new Map([[TARGET_UUID, 'user-1']]) })
+                world({ owners: new Map([[TARGET_UUID, '11111111-0001-4000-8000-000000000001']]) })
             );
             const runner = new TestableAgentRunner(provider);
             runner.MaxVersion = 0;
@@ -896,7 +1323,8 @@ describe('AgentRunner.ProcessAgentArtifacts — artifactDirective (#529)', () =>
 
             expect(info).toEqual({ artifactId: TARGET_UUID, versionId: 'ver-24', versionNumber: 1 });
             expect(version.ArtifactID).toBe(TARGET_UUID);
-            expect(runViewsCalls[0][0].ExtraFilter).toBe(`ID='${TARGET_UUID}'`);
+            expect(runViewsCalls[0][0].ExtraFilter).toBe('ID=@ids');
+            expect(runViewsCalls[0][0].Parameters).toEqual({ ids: TARGET_UUID });
             expect(runner.MaxVersionSpy).toHaveBeenCalledWith(TARGET_UUID);
         });
     });
@@ -1140,7 +1568,7 @@ describe('AgentRunner.ProcessAgentArtifacts — unrecognized directive behavior 
         const version = makeEntity('ver-2');
         const { provider } = makeProvider(
             () => version,
-            world({ owners: new Map([[TARGET_UUID.toLowerCase(), 'user-1']]) })
+            world({ owners: new Map([[TARGET_UUID.toLowerCase(), '11111111-0001-4000-8000-000000000001']]) })
         );
         const runner = new TestableAgentRunner(provider);
         runner.MaxVersion = 1;
@@ -1228,7 +1656,7 @@ describe('AgentRunner.ProcessAgentArtifacts — payload title/description fallba
 
     it('populates version.Name and version.Description when versioning an existing artifact', async () => {
         const version = makeEntity('ver-2');
-        const { provider } = makeProvider(() => version, world({ owners: new Map([[TARGET_UUID.toLowerCase(), 'user-1']]) }));
+        const { provider } = makeProvider(() => version, world({ owners: new Map([[TARGET_UUID.toLowerCase(), '11111111-0001-4000-8000-000000000001']]) }));
         const runner = new TestableAgentRunner(provider);
         runner.MaxVersion = 1;
 
@@ -1383,6 +1811,682 @@ describe('QueryBuilderAgent — single-table vs multi-table payload normalizatio
     });
 });
 
+describe('AgentRunner.ProcessAgentArtifacts — payloadArtifactTypeID precedence', () => {
+    it('prefers agentResult.payloadArtifactTypeID over parent agent.DefaultArtifactTypeID when creating an artifact header', async () => {
+        engineAgents[0].DefaultArtifactTypeID = 'type-component-parent';
+        const artifact = makeEntity('art-delegated');
+        const version = makeEntity('ver-1');
+        const { provider } = makeProvider((name) => (name === 'MJ: Artifacts' ? artifact : version));
+        const runner = new TestableAgentRunner(provider);
+
+        await runner.ProcessAgentArtifacts(
+            makeResult({
+                payloadArtifactTypeID: 'type-data-child',
+                artifactDirective: {
+                    behavior: 'create-new',
+                    name: 'Top 10 Customers',
+                },
+            }),
+            'detail-1',
+            undefined,
+            contextUser,
+            provider
+        );
+
+        expect(artifact.TypeID).toBe('type-data-child');
+        expect(artifact.Name).toBe('Top 10 Customers');
+    });
+
+    it('falls back to parent agent.DefaultArtifactTypeID when agentResult.payloadArtifactTypeID is undefined', async () => {
+        engineAgents[0].DefaultArtifactTypeID = 'type-component-parent';
+        const artifact = makeEntity('art-parent');
+        const version = makeEntity('ver-1');
+        const { provider } = makeProvider((name) => (name === 'MJ: Artifacts' ? artifact : version));
+        const runner = new TestableAgentRunner(provider);
+
+        await runner.ProcessAgentArtifacts(
+            makeResult(),
+            'detail-1',
+            undefined,
+            contextUser,
+            provider
+        );
+
+        expect(artifact.TypeID).toBe('type-component-parent');
+    });
+
+    it('skips Execute Related Sub-Agent steps in the step-scan fallback when parent has no DefaultArtifactTypeID', async () => {
+        engineAgents[0].DefaultArtifactTypeID = undefined;
+        engineAgents.push({
+            ID: '88888888-8888-4888-8888-888888888888',
+            Name: 'Related Helper',
+            ArtifactCreationMode: 'Always',
+            DefaultArtifactTypeID: 'type-related-should-not-win',
+        });
+
+        const artifact = makeEntity('art-step-scan');
+        const version = makeEntity('ver-step-scan');
+        const { provider } = makeProvider((name) => (name === 'MJ: Artifacts' ? artifact : version));
+        const runner = new TestableAgentRunner(provider);
+
+        const baseRes = makeResult();
+        const resultWithRelatedStep: ExecuteAgentResult<Record<string, unknown>> = {
+            ...baseRes,
+            agentRun: {
+                ...baseRes.agentRun,
+                Steps: [
+                    {
+                        StepType: 'Sub-Agent',
+                        StepName: 'Execute Related Sub-Agent: Related Helper',
+                        Success: true,
+                        TargetID: '88888888-8888-4888-8888-888888888888',
+                    },
+                ],
+            } as unknown as MJAIAgentRunEntityExtended,
+        };
+
+        await runner.ProcessAgentArtifacts(
+            resultWithRelatedStep,
+            'detail-1',
+            undefined,
+            contextUser,
+            provider
+        );
+
+        // Related step skipped -> falls back to JSON_TYPE_ID rather than 'type-related-should-not-win'
+        expect(artifact.TypeID).toBe(JSON_TYPE_ID);
+    });
+});
+
+describe('BaseAgent — delegated sub-agent artifactDirective and payloadArtifactTypeID propagation', () => {
+    class DelegatingTestAgent extends BaseAgent {
+        public SimulatedSubAgentResult!: ExecuteAgentResult<Record<string, unknown>>;
+
+        public attachParentAgentRun(runId = 'parent-run-1', agentId = 'parent-router-id'): MJAIAgentRunEntityExtended {
+            const run = {
+                ID: runId,
+                AgentID: agentId,
+                Status: 'Running',
+                Success: false,
+                Message: null as string | null | undefined,
+                FinalStep: null as string | null | undefined,
+                FinalPayload: null as string | null | undefined,
+                FinalPayloadObject: null as unknown,
+                ErrorMessage: null as string | null | undefined,
+                CompletedAt: null as Date | null | undefined,
+                Steps: [],
+                Save: vi.fn(async () => true),
+            } as unknown as MJAIAgentRunEntityExtended;
+            this._agentRun = run;
+            return run;
+        }
+
+        protected override async createStepEntity(
+            options: { stepName?: string; inputData?: unknown }
+        ): Promise<never> {
+            return {
+                ID: 'step-sub-1',
+                StepName: options?.stepName ?? 'Execute Sub-Agent',
+                InputData: options?.inputData ? JSON.stringify(options.inputData) : null,
+                Save: vi.fn(async () => true),
+            } as unknown as never;
+        }
+
+        protected override async finalizeStepEntity(): Promise<void> {
+            // no-op in unit test
+        }
+
+        protected override cachePriorTurnToolResults(): void {
+            // no-op in unit test
+        }
+
+        protected override startPostTurnCompaction(): void {
+            // no-op in unit test
+        }
+
+        public override async ExecuteSubAgent(): Promise<ExecuteAgentResult<Record<string, unknown>>> {
+            return this.SimulatedSubAgentResult;
+        }
+
+        public async runChildSubAgentStep(
+            params: ExecuteAgentParams,
+            previousDecision: BaseAgentNextStep<Record<string, unknown>>,
+            subAgentEntity: MJAIAgentEntityExtended
+        ): Promise<BaseAgentNextStep<Record<string, unknown>>> {
+            if (!this._agentRun) {
+                this.attachParentAgentRun();
+            }
+            return await this.executeChildSubAgentStep(
+                params,
+                previousDecision,
+                undefined,
+                { rows: [{ id: 1 }] },
+                0,
+                subAgentEntity
+            );
+        }
+
+        public async runRelatedSubAgentStep(
+            params: ExecuteAgentParams,
+            previousDecision: BaseAgentNextStep<Record<string, unknown>>,
+            subAgentEntity: MJAIAgentEntityExtended,
+            relationship: MJAIAgentRelationshipEntity
+        ): Promise<BaseAgentNextStep<Record<string, unknown>>> {
+            if (!this._agentRun) {
+                this.attachParentAgentRun();
+            }
+            return await this.executeRelatedSubAgentStep(
+                params,
+                previousDecision,
+                subAgentEntity,
+                relationship,
+                undefined,
+                undefined,
+                0
+            );
+        }
+
+        public async finalizeParentRun(
+            finalStep: BaseAgentNextStep<Record<string, unknown>>,
+            payload?: Record<string, unknown>
+        ): Promise<ExecuteAgentResult<Record<string, unknown>>> {
+            if (!this._agentRun) {
+                this.attachParentAgentRun();
+            }
+            return await this.finalizeAgentRun(finalStep, payload, contextUser);
+        }
+    }
+
+    const parentAgentEntity = {
+        ID: 'parent-router-id',
+        Name: 'Skip',
+        DefaultArtifactTypeID: 'type-component',
+        PayloadDownstreamPaths: '*',
+        PayloadUpstreamPaths: '*',
+    } as unknown as MJAIAgentEntityExtended;
+
+    const childAgentEntity = {
+        ID: 'child-specialist-id',
+        Name: 'Data Answerer',
+        Status: 'Active',
+        ParentID: 'parent-router-id',
+        DefaultArtifactTypeID: 'type-json-data',
+        PayloadDownstreamPaths: '*',
+        PayloadUpstreamPaths: '*',
+    } as unknown as MJAIAgentEntityExtended;
+
+    it('propagates child message, artifactDirective, and DefaultArtifactTypeID through finalizeAgentRun -> ExecuteAgentResult -> ProcessAgentArtifacts when terminateAfter is true', async () => {
+        const agent = new DelegatingTestAgent();
+        agent.SimulatedSubAgentResult = {
+            success: true,
+            payload: { rows: [{ id: 1 }] },
+            artifactDirective: {
+                behavior: 'create-new',
+                name: 'Revenue By Region',
+                description: 'Regional breakdown',
+            },
+            agentRun: {
+                ID: 'child-run-1',
+                Status: 'Completed',
+                FinalStep: 'Success',
+                Message: 'Total revenue across 4 regions is $1.2M.',
+                Steps: [],
+            } as unknown as MJAIAgentRunEntityExtended,
+        };
+
+        const params: ExecuteAgentParams = {
+            agent: parentAgentEntity,
+            conversationMessages: [],
+            contextUser,
+        };
+
+        const stepResult = await agent.runChildSubAgentStep(
+            params,
+            {
+                step: 'Sub-Agent',
+                terminate: false,
+                newPayload: {},
+                previousPayload: {},
+                subAgent: {
+                    name: 'Data Answerer',
+                    message: 'Get revenue by region',
+                    terminateAfter: true,
+                },
+            },
+            childAgentEntity
+        );
+
+        expect(stepResult.terminate).toBe(true);
+        expect(stepResult.message).toBe('Total revenue across 4 regions is $1.2M.');
+        expect(stepResult.artifactDirective).toEqual({
+            behavior: 'create-new',
+            name: 'Revenue By Region',
+            description: 'Regional breakdown',
+        });
+        expect(stepResult.payloadArtifactTypeID).toBe('type-json-data');
+
+        // Verify BaseAgent.finalizeAgentRun copies payloadArtifactTypeID, artifactDirective, and Message onto ExecuteAgentResult
+        const finalResult = await agent.finalizeParentRun(stepResult, stepResult.newPayload);
+        expect(finalResult.payloadArtifactTypeID).toBe('type-json-data');
+        expect(finalResult.artifactDirective?.name).toBe('Revenue By Region');
+        expect(finalResult.agentRun.Message).toBe('Total revenue across 4 regions is $1.2M.');
+
+        // Verify ProcessAgentArtifacts consumes that ExecuteAgentResult over parent's DefaultArtifactTypeID
+        engineAgents[0].ID = 'parent-router-id';
+        engineAgents[0].DefaultArtifactTypeID = 'type-component';
+        const artifact = makeEntity('art-e2e');
+        const version = makeEntity('ver-e2e');
+        const { provider } = makeProvider((name) => (name === 'MJ: Artifacts' ? artifact : version));
+        const runner = new TestableAgentRunner(provider);
+
+        await runner.ProcessAgentArtifacts(finalResult, 'detail-1', undefined, contextUser, provider);
+        expect(artifact.TypeID).toBe('type-json-data');
+        expect(artifact.Name).toBe('Revenue By Region');
+    });
+
+    it('drops child message, artifactDirective, and payloadArtifactTypeID when terminateAfter is false (and ignores DefaultArtifactTypeID when child ArtifactCreationMode is Never)', async () => {
+        const agent = new DelegatingTestAgent();
+        agent.SimulatedSubAgentResult = {
+            success: true,
+            payload: { rows: [{ id: 1 }] },
+            artifactDirective: {
+                behavior: 'create-new',
+                name: 'Intermediate Query',
+            },
+            payloadArtifactTypeID: 'type-json-data',
+            agentRun: {
+                ID: 'child-run-2',
+                Status: 'Completed',
+                FinalStep: 'Success',
+                Message: 'Fetched 42 intermediate rows.',
+                Steps: [],
+            } as unknown as MJAIAgentRunEntityExtended,
+        };
+
+        const params: ExecuteAgentParams = {
+            agent: parentAgentEntity,
+            conversationMessages: [],
+            contextUser,
+        };
+
+        const stepResult = await agent.runChildSubAgentStep(
+            params,
+            {
+                step: 'Sub-Agent',
+                terminate: false,
+                newPayload: {},
+                previousPayload: {},
+                subAgent: {
+                    name: 'Data Answerer',
+                    message: 'Fetch intermediate rows',
+                    terminateAfter: false,
+                },
+            },
+            childAgentEntity
+        );
+
+        expect(stepResult.terminate).toBe(false);
+        expect(stepResult.message).toBeUndefined();
+        expect(stepResult.artifactDirective).toBeUndefined();
+        expect(stepResult.payloadArtifactTypeID).toBeUndefined();
+
+        // Child with ArtifactCreationMode === 'Never' does not lend its DefaultArtifactTypeID to the parent
+        const neverChildEntity = {
+            ...childAgentEntity,
+            ArtifactCreationMode: 'Never',
+            DefaultArtifactTypeID: 'type-never-child',
+        } as unknown as MJAIAgentEntityExtended;
+        agent.SimulatedSubAgentResult = {
+            success: true,
+            payload: { rows: [{ id: 1 }] },
+            agentRun: {
+                ID: 'child-run-never',
+                Status: 'Completed',
+                FinalStep: 'Success',
+                Message: 'Done silently.',
+                Steps: [],
+            } as unknown as MJAIAgentRunEntityExtended,
+        };
+        const neverStep = await agent.runChildSubAgentStep(
+            params,
+            {
+                step: 'Sub-Agent',
+                terminate: false,
+                newPayload: {},
+                previousPayload: {},
+                subAgent: { name: 'Data Answerer', message: 'Run', terminateAfter: true },
+            },
+            neverChildEntity
+        );
+        expect(neverStep.payloadArtifactTypeID).toBeUndefined();
+    });
+
+    it('captures _lastSubAgentPayloadArtifactTypeID and _lastSubAgentArtifactDirective on folded 1-node taskGraph steps and surfaces them via finalizeAgentRun', async () => {
+        const agent = new DelegatingTestAgent();
+        agent.SimulatedSubAgentResult = {
+            success: true,
+            payload: { report: 'Q4 Analysis' },
+            artifactDirective: {
+                behavior: 'create-new',
+                name: 'Q4 Analysis Report',
+            },
+            agentRun: {
+                ID: 'folded-run-1',
+                Status: 'Completed',
+                FinalStep: 'Success',
+                Message: 'Completed Q4 analysis.',
+                Steps: [],
+            } as unknown as MJAIAgentRunEntityExtended,
+        };
+
+        const params: ExecuteAgentParams = {
+            agent: parentAgentEntity,
+            conversationMessages: [],
+            contextUser,
+        };
+
+        // Folded 1-node task graph runs with terminateAfter=false so the orchestrator synthesizes its reply on the next turn
+        const foldedStep = await agent.runChildSubAgentStep(
+            params,
+            {
+                step: 'Sub-Agent',
+                terminate: false,
+                newPayload: {},
+                previousPayload: {},
+                taskGraph: {
+                    folded: true,
+                    workflowName: 'Q4 Analysis',
+                    tasks: [{ id: 't1', name: 'Analyze', agentName: 'Data Answerer' }],
+                },
+                subAgent: {
+                    name: 'Data Answerer',
+                    message: 'Run Q4 analysis',
+                    terminateAfter: false,
+                },
+            },
+            childAgentEntity
+        );
+
+        expect(foldedStep.terminate).toBe(false);
+        expect(foldedStep.payloadArtifactTypeID).toBeUndefined();
+
+        // Next turn ends with parent's own Success step (no payloadArtifactTypeID or artifactDirective on finalStep)
+        const finalResult = await agent.finalizeParentRun(
+            {
+                step: 'Success',
+                terminate: true,
+                message: 'Here is your Q4 analysis.',
+                newPayload: { report: 'Q4 Analysis' },
+                previousPayload: {},
+            },
+            { report: 'Q4 Analysis' }
+        );
+
+        expect(finalResult.payloadArtifactTypeID).toBe('type-json-data');
+        expect(finalResult.artifactDirective?.name).toBe('Q4 Analysis Report');
+    });
+
+    it('propagates payloadArtifactTypeID, artifactDirective, and launch message when a child sub-agent parks on a durable workflow (Status === Paused)', async () => {
+        const agent = new DelegatingTestAgent();
+        agent.SimulatedSubAgentResult = {
+            success: true,
+            payload: { workflowId: 'wf-99' },
+            artifactDirective: {
+                behavior: 'create-new',
+                name: 'Workflow Plan',
+            },
+            agentRun: {
+                ID: 'parked-child-run',
+                Status: 'Paused',
+                FinalStep: 'Success',
+                Message: 'Started durable workflow wf-99.',
+                Steps: [],
+            } as unknown as MJAIAgentRunEntityExtended,
+        };
+
+        const params: ExecuteAgentParams = {
+            agent: parentAgentEntity,
+            conversationMessages: [],
+            contextUser,
+        };
+
+        const parkedStep = await agent.runChildSubAgentStep(
+            params,
+            {
+                step: 'Sub-Agent',
+                terminate: false,
+                newPayload: {},
+                previousPayload: {},
+                subAgent: {
+                    name: 'Data Answerer',
+                    message: 'Launch workflow',
+                    terminateAfter: false,
+                },
+            },
+            childAgentEntity
+        );
+
+        expect(parkedStep.terminate).toBe(true);
+        expect(parkedStep.message).toBe('Started durable workflow wf-99.');
+        expect(parkedStep.payloadArtifactTypeID).toBe('type-json-data');
+        expect(parkedStep.artifactDirective?.name).toBe('Workflow Plan');
+
+        const finalResult = await agent.finalizeParentRun(parkedStep, parkedStep.newPayload);
+        expect(finalResult.payloadArtifactTypeID).toBe('type-json-data');
+    });
+
+    it('propagates payloadArtifactTypeID on propagated child Chat steps, and clears it on Consult rounds and Retry remappings', async () => {
+        const chatChildResult: ExecuteAgentResult<Record<string, unknown>> = {
+            success: true,
+            payload: { draft: true },
+            artifactDirective: {
+                behavior: 'create-new',
+                name: 'Clarification Draft',
+            },
+            agentRun: {
+                ID: 'chat-child-run',
+                Status: 'AwaitingFeedback',
+                FinalStep: 'Chat',
+                Message: 'Which fiscal year would you like?',
+                Steps: [],
+            } as unknown as MJAIAgentRunEntityExtended,
+        };
+
+        const baseDecision: BaseAgentNextStep<Record<string, unknown>> = {
+            step: 'Sub-Agent',
+            terminate: false,
+            newPayload: {},
+            previousPayload: {},
+            subAgent: {
+                name: 'Data Answerer',
+                message: 'Ask if ambiguous',
+                terminateAfter: false,
+            },
+        };
+
+        // 1. Default propagate (ChatHandlingOption: null) -> step === 'Chat', carries child's payloadArtifactTypeID
+        const propagateAgent = new DelegatingTestAgent();
+        propagateAgent.SimulatedSubAgentResult = chatChildResult;
+        const propagated = await propagateAgent.runChildSubAgentStep(
+            {
+                agent: { ...parentAgentEntity, ChatHandlingOption: null } as unknown as MJAIAgentEntityExtended,
+                conversationMessages: [],
+                contextUser,
+            },
+            baseDecision,
+            childAgentEntity
+        );
+        expect(propagated.step).toBe('Chat');
+        expect(propagated.terminate).toBe(true);
+        expect(propagated.payloadArtifactTypeID).toBe('type-json-data');
+        expect(propagated.artifactDirective?.name).toBe('Clarification Draft');
+
+        // 2. Active Consult round (ChatHandlingOption: 'Consult') -> clears both directive and payloadArtifactTypeID
+        const consultAgent = new DelegatingTestAgent();
+        consultAgent.SimulatedSubAgentResult = chatChildResult;
+        const consulted = await consultAgent.runChildSubAgentStep(
+            {
+                agent: {
+                    ...parentAgentEntity,
+                    ChatHandlingOption: 'Consult',
+                    MaxSubAgentConsultRounds: 3,
+                } as unknown as MJAIAgentEntityExtended,
+                conversationMessages: [],
+                contextUser,
+            },
+            baseDecision,
+            childAgentEntity
+        );
+        expect(consulted.terminate).toBe(false);
+        expect(consulted.artifactDirective).toBeUndefined();
+        expect(consulted.payloadArtifactTypeID).toBeUndefined();
+
+        // 3. Remapped to Retry (ChatHandlingOption: 'Retry') -> resets both directive and payloadArtifactTypeID
+        const retryAgent = new DelegatingTestAgent();
+        retryAgent.SimulatedSubAgentResult = chatChildResult;
+        const retried = await retryAgent.runChildSubAgentStep(
+            {
+                agent: { ...parentAgentEntity, ChatHandlingOption: 'Retry' } as unknown as MJAIAgentEntityExtended,
+                conversationMessages: [],
+                contextUser,
+            },
+            baseDecision,
+            childAgentEntity
+        );
+        expect(retried.step).toBe('Retry');
+        expect(retried.terminate).toBe(false);
+        expect(retried.artifactDirective).toBeUndefined();
+        expect(retried.payloadArtifactTypeID).toBeUndefined();
+    });
+
+    it('does NOT stamp related sub-agent artifact type on AgentRelationships delegations (normal, parked, or Chat), while still propagating terminating message', async () => {
+        const relatedAgentEntity = {
+            ID: 'related-specialist-id',
+            Name: 'Related Specialist',
+            Status: 'Active',
+            ParentID: null,
+            DefaultArtifactTypeID: 'type-related-child',
+        } as unknown as MJAIAgentEntityExtended;
+
+        const relationship = {
+            ID: 'rel-1',
+            AgentID: 'parent-router-id',
+            SubAgentID: 'related-specialist-id',
+            Status: 'Active',
+            SubAgentInputMapping: null,
+            SubAgentOutputMapping: null,
+            SubAgentContextPaths: null,
+            ChatHandlingOption: null,
+        } as unknown as MJAIAgentRelationshipEntity;
+
+        const params: ExecuteAgentParams = {
+            agent: parentAgentEntity,
+            conversationMessages: [],
+            contextUser,
+        };
+
+        // 1. Terminating related sub-agent (even when subAgentResult.payloadArtifactTypeID is set!)
+        const agent = new DelegatingTestAgent();
+        agent.SimulatedSubAgentResult = {
+            success: true,
+            payload: { childField: 'abc' },
+            payloadArtifactTypeID: 'type-related-child',
+            artifactDirective: {
+                behavior: 'create-new',
+                name: 'Parent Artifact With Related Assist',
+            },
+            agentRun: {
+                ID: 'rel-run-1',
+                Status: 'Completed',
+                FinalStep: 'Success',
+                Message: 'Related specialist finished analysis.',
+                Steps: [],
+            } as unknown as MJAIAgentRunEntityExtended,
+        };
+
+        const relatedStep = await agent.runRelatedSubAgentStep(
+            params,
+            {
+                step: 'Sub-Agent',
+                terminate: false,
+                newPayload: { parentShape: true },
+                previousPayload: { parentShape: true },
+                subAgent: {
+                    name: 'Related Specialist',
+                    message: 'Assist parent',
+                    terminateAfter: true,
+                },
+            },
+            relatedAgentEntity,
+            relationship
+        );
+
+        expect(relatedStep.terminate).toBe(true);
+        expect(relatedStep.message).toBe('Related specialist finished analysis.');
+        expect(relatedStep.newPayload).toEqual({ parentShape: true });
+        expect(relatedStep.payloadArtifactTypeID).toBeUndefined();
+
+        // 2. Parked related sub-agent (Status === 'Paused')
+        const parkedAgent = new DelegatingTestAgent();
+        parkedAgent.SimulatedSubAgentResult = {
+            success: true,
+            payload: { childField: 'abc' },
+            payloadArtifactTypeID: 'type-related-child',
+            agentRun: {
+                ID: 'rel-run-parked',
+                Status: 'Paused',
+                FinalStep: 'Success',
+                Message: 'Related workflow started.',
+                Steps: [],
+            } as unknown as MJAIAgentRunEntityExtended,
+        };
+        const relatedParked = await parkedAgent.runRelatedSubAgentStep(
+            params,
+            {
+                step: 'Sub-Agent',
+                terminate: false,
+                newPayload: { parentShape: true },
+                previousPayload: { parentShape: true },
+                subAgent: { name: 'Related Specialist', message: 'Launch', terminateAfter: false },
+            },
+            relatedAgentEntity,
+            relationship
+        );
+        expect(relatedParked.terminate).toBe(true);
+        expect(relatedParked.payloadArtifactTypeID).toBeUndefined();
+
+        // 3. Propagated Chat on related sub-agent
+        const chatAgent = new DelegatingTestAgent();
+        chatAgent.SimulatedSubAgentResult = {
+            success: true,
+            payload: { childField: 'abc' },
+            payloadArtifactTypeID: 'type-related-child',
+            agentRun: {
+                ID: 'rel-run-chat',
+                Status: 'AwaitingFeedback',
+                FinalStep: 'Chat',
+                Message: 'Need clarification from user.',
+                Steps: [],
+            } as unknown as MJAIAgentRunEntityExtended,
+        };
+        const relatedChat = await chatAgent.runRelatedSubAgentStep(
+            params,
+            {
+                step: 'Sub-Agent',
+                terminate: false,
+                newPayload: { parentShape: true },
+                previousPayload: { parentShape: true },
+                subAgent: { name: 'Related Specialist', message: 'Clarify', terminateAfter: false },
+            },
+            relatedAgentEntity,
+            relationship
+        );
+        expect(relatedChat.step).toBe('Chat');
+        expect(relatedChat.payloadArtifactTypeID).toBeUndefined();
+    });
+});
+
+
 
 
 /** Payload versions carry their artifact type's concrete ContentType so preview plugins can match it (#4597). */
@@ -1444,5 +2548,114 @@ describe('AgentRunner.ProcessAgentArtifacts — payload version MimeType', () =>
         expect(AgentRunner.PayloadVersionMimeType('')).toBeNull();
         expect(AgentRunner.PayloadVersionMimeType(null)).toBeNull();
         expect(AgentRunner.PayloadVersionMimeType(undefined)).toBeNull();
+    });
+});
+
+describe('AgentRunner.ProcessAgentArtifacts — touchedArtifacts clobber guard', () => {
+    beforeEach(() => {
+        engineAgents.length = 0;
+        engineAgents.push({ ID: 'agent-1', Name: 'Sage', ArtifactCreationMode: 'Always' });
+    });
+
+    it('skips versioning an artifact already persisted via governed artifact tools in touchedArtifacts', async () => {
+        const version = makeEntity('ver-should-not-save');
+        const { provider } = makeProvider(() => version, world({
+            owners: new Map([[SOURCE_UUID.toLowerCase(), '11111111-0001-4000-8000-000000000001']]),
+        }));
+        const runner = new TestableAgentRunner(provider);
+        runner.MaxVersion = 5;
+
+        const info = await runner.ProcessAgentArtifacts(
+            makeResult({
+                payload: { D: { sheets: [] }, E: { blocks: [] } },
+                artifactDirective: {
+                    behavior: 'version-source',
+                    targetArtifactId: SOURCE_UUID,
+                    description: 'Re-added embed',
+                },
+                touchedArtifacts: [
+                    {
+                        ArtifactID: SOURCE_UUID,
+                        ArtifactVersionID: 'ver-5',
+                        VersionNumber: 5,
+                        Name: 'The Silk Road',
+                        ArtifactTypeName: 'Markdown Document',
+                        Operation: 'mutated',
+                    },
+                ],
+            }),
+            'detail-1',
+            undefined,
+            contextUser,
+            provider,
+        );
+
+        expect(info).toBeUndefined();
+        expect(version.Save).not.toHaveBeenCalled();
+    });
+
+    it('skips creating a legacy payload artifact when governed artifact tools already persisted touchedArtifacts', async () => {
+        const artifact = makeEntity('art-should-not-create');
+        const version = makeEntity('ver-should-not-create');
+        const { provider } = makeProvider((name) => (name === 'MJ: Artifacts' ? artifact : version));
+        const runner = new TestableAgentRunner(provider);
+
+        const info = await runner.ProcessAgentArtifacts(
+            makeResult({
+                payload: { D: { sheets: [] }, E: { blocks: [] } },
+                touchedArtifacts: [
+                    {
+                        ArtifactID: SOURCE_UUID,
+                        ArtifactVersionID: 'ver-5',
+                        VersionNumber: 5,
+                        Name: 'The Silk Road',
+                        ArtifactTypeName: 'Markdown Document',
+                        Operation: 'mutated',
+                    },
+                ],
+            }),
+            'detail-1',
+            undefined,
+            contextUser,
+            provider,
+        );
+
+        expect(info).toBeUndefined();
+        expect(artifact.Save).not.toHaveBeenCalled();
+        expect(version.Save).not.toHaveBeenCalled();
+    });
+
+    it('still honors explicit create-new deliverable directive even when touchedArtifacts is non-empty', async () => {
+        const artifact = makeEntity('art-new-deliverable');
+        const version = makeEntity('ver-new-deliverable');
+        const { provider } = makeProvider((name) => (name === 'MJ: Artifacts' ? artifact : version));
+        const runner = new TestableAgentRunner(provider);
+
+        const info = await runner.ProcessAgentArtifacts(
+            makeResult({
+                payload: { summary: 'Final analysis' },
+                artifactDirective: {
+                    behavior: 'create-new',
+                    name: 'Trade Summary',
+                },
+                touchedArtifacts: [
+                    {
+                        ArtifactID: SOURCE_UUID,
+                        ArtifactVersionID: 'ver-5',
+                        VersionNumber: 5,
+                        Name: 'The Silk Road',
+                        ArtifactTypeName: 'Markdown Document',
+                        Operation: 'mutated',
+                    },
+                ],
+            }),
+            'detail-1',
+            undefined,
+            contextUser,
+            provider,
+        );
+
+        expect(info?.artifactId).toBe('art-new-deliverable');
+        expect(version.Save).toHaveBeenCalledTimes(1);
     });
 });

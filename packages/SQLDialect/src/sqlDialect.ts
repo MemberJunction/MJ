@@ -250,6 +250,16 @@ export abstract class SQLDialect extends QueryDialect implements SQLParserDialec
     }
 
     /**
+     * Returns the current instant expression suitable for comparing against timezone-aware
+     * (`TIMESTAMPTZ` / `DATETIMEOFFSET`) or UTC columns without session-timezone drift.
+     * Defaults to {@link CurrentTimestampUTC}; PostgreSQL overrides to `NOW()` because
+     * `(NOW() AT TIME ZONE 'UTC')` yields `TIMESTAMP WITHOUT TIME ZONE`.
+     */
+    CurrentTimestampInstant(): string {
+        return this.CurrentTimestampUTC();
+    }
+
+    /**
      * Wraps a single DML statement so the number of rows it affected comes back as a one-row,
      * one-column result set — the portable way to read an affected-row count without relying on a
      * driver-specific `rowsAffected` field.
@@ -412,6 +422,15 @@ export abstract class SQLDialect extends QueryDialect implements SQLParserDialec
      */
     get MaxColumnCount(): number | null {
         return this.DDL.MaxColumnCount;
+    }
+
+    /**
+     * Maximum UTF-16 code units allowed in object/column comment values, or `null` when effectively
+     * unbounded. SQL Server caps `sp_addextendedproperty`'s `sql_variant` `@value` at 7,500 bytes
+     * (3,700 UTF-16 code units with margin); PostgreSQL `COMMENT ON` (`text`) has no practical cap.
+     */
+    get MaxCommentLength(): number | null {
+        return this.DDL.MaxCommentLength;
     }
 
     /**
@@ -625,18 +644,26 @@ export abstract class SQLDialect extends QueryDialect implements SQLParserDialec
     }
 
     /**
-     * Splits an oversized SQL batch into individual statements on `;`+EOL
+     * Splits a SQL script on standalone batch separator lines (e.g., `GO` on SQL Server) while
+     * respecting string literals, quoted identifiers, comments, and dollar-quoted blocks per
+     * {@link Lexical} so a separator word inside a description, identifier, or comment never
+     * splits mid-token. On dialects with no batch separator (PostgreSQL), returns the non-empty
+     * script as a single batch.
+     */
+    SplitBatches(sql: string): string[] {
+        return this.DDL.SplitBatches(sql);
+    }
+
+    /**
+     * Splits an oversized SQL batch into individual statements on top-level `;`+EOL
      * boundaries so a caller (e.g. the RSU migration executor) can re-group
      * them into smaller chunks that each fit under a client request timeout.
      *
-     * Base implementation = the naive `split(/;\s*\n/g)` semantics: split on a
-     * `;` followed by optional inline whitespace and a newline, trim each
-     * fragment, drop empties, and ensure each returned statement ends with `;`.
-     * This is correct for SQL Server (no dollar-quoted blocks).
-     *
-     * PostgreSQL overrides this with a dollar-quote-aware split that never
-     * tears apart `DO $$ … $$` / `$tag$ … $tag$` blocks whose bodies
-     * legitimately contain `;`+newline.
+     * Respects string literals (`'...'` with `''` escapes, plus PostgreSQL `E'...'` escape
+     * strings and `$$…$$` / `$tag$…$tag$` dollar-quoted blocks), quoted identifiers (`"..."`,
+     * `[...]`), and line/block comments per {@link Lexical} so `;`+newline inside descriptions,
+     * identifiers, defaults, or procedural bodies never splits mid-statement. Each returned
+     * statement ends with `;`.
      */
     SplitStatements(batch: string): string[] {
         return this.DDL.SplitStatements(batch);

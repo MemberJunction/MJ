@@ -6,7 +6,7 @@ vi.mock('graphql-request', async () => {
 });
 
 import { CompositeKey, KeyValuePair } from '@memberjunction/core';
-import { GraphQLWire } from './support/graphQLWire';
+import { FakeGraphQLResponseError, GraphQLWire } from './support/graphQLWire';
 import {
     CreateWireTestProvider,
     ResetGraphQLProviderSingleton,
@@ -187,7 +187,9 @@ describe('GraphQLDataProvider record-name coalescing', () => {
         expect(GraphQLWire.LastRequest.document).toContain('GetEntityRecordNameQuery');
     });
 
-    it('propagates network error to all waiting callers in the coalesced batch', async () => {
+    it('a failed batch is re-run once per caller, and a network error still reaches every caller', async () => {
+        GraphQLWire.EnqueueError(new Error('Connection failed'));
+        GraphQLWire.EnqueueError(new Error('Connection failed'));
         GraphQLWire.EnqueueError(new Error('Connection failed'));
 
         const p1 = provider.GetEntityRecordName('Accounts', keyFor('200'));
@@ -195,6 +197,51 @@ describe('GraphQLDataProvider record-name coalescing', () => {
 
         await expect(p1).rejects.toThrow();
         await expect(p2).rejects.toThrow();
+        // One batch, then one single lookup per caller: never a retry loop.
+        expect(GraphQLWire.Requests).toHaveLength(3);
+    });
+
+    it('one denied entity fails only its own caller, not the others coalesced with it (#6278)', async () => {
+        // The server's GetEntityRecordNames throws for the whole batch when one entity is denied.
+        const server = (document: string, variables: Record<string, unknown> | null | undefined): unknown => {
+            const asksSecret = JSON.stringify(variables).includes('"Secret Entity"');
+            if (asksSecret) {
+                throw new FakeGraphQLResponseError('User does not have read permissions on Secret Entity');
+            }
+            expect(document).toContain('GetEntityRecordNameQuery');
+            return singleNameResponse('Acme Corp');
+        };
+        GraphQLWire.EnqueueResponder(server);
+        GraphQLWire.EnqueueResponder(server);
+        GraphQLWire.EnqueueResponder(server);
+
+        const allowed = provider.GetEntityRecordName('Accounts', keyFor('300'));
+        const denied = provider.GetEntityRecordName('Secret Entity', keyFor('301'));
+
+        const [allowedOutcome, deniedOutcome] = await Promise.allSettled([allowed, denied]);
+        expect(allowedOutcome).toEqual({ status: 'fulfilled', value: 'Acme Corp' });
+        expect(deniedOutcome.status).toBe('rejected');
+    });
+
+    it('a batch answer missing a lookup is a failed batch: each lookup is asked alone, none resolves to a silent undefined', async () => {
+        GraphQLWire.EnqueueResponse({
+            GetEntityRecordNames: [
+                { EntityName: 'Accounts', CompositeKey: { KeyValuePairs: [{ FieldName: 'ID', Value: '500' }] }, Success: true, Status: 'OK', RecordName: 'Acme Corp' },
+            ],
+        });
+        GraphQLWire.EnqueueResponse(singleNameResponse('Alice Smith'));
+
+        const [account, contact] = await Promise.all([
+            provider.GetEntityRecordName('Accounts', keyFor('500')),
+            provider.GetEntityRecordName('Contacts', keyFor('501')),
+        ]);
+
+        expect(account).toBe('Acme Corp');
+        expect(contact).toBe('Alice Smith');
+        // The batch, then one single lookup for the missing contact; the account answer from the
+        // batch was cached, so asking for it alone costs no request.
+        expect(GraphQLWire.Requests).toHaveLength(2);
+        expect(GraphQLWire.Requests[1].document).toContain('GetEntityRecordNameQuery');
     });
 
     it('bypasses coalescing when GraphQLDataProvider.CoalesceEntityRecordNames is false', async () => {

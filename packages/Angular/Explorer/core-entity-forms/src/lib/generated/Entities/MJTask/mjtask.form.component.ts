@@ -26,7 +26,9 @@ export class MJTaskFormComponent extends BaseFormComponent {
             { sectionKey: 'mJTaskDependenciesDependsOnTaskID', sectionName: 'Task Dependencies (Depends On Task ID)', isExpanded: false },
             { sectionKey: 'mJAIAgentRequests', sectionName: 'AI Agent Requests', isExpanded: false },
             { sectionKey: 'mJTasksCompensatesTaskID', sectionName: 'Tasks (Compensates Task ID)', isExpanded: false },
-            { sectionKey: 'mJTasksParentID', sectionName: 'Tasks (Parent Task)', isExpanded: false }
+            { sectionKey: 'mJTasksParentID', sectionName: 'Tasks (Parent Task)', isExpanded: false },
+            { sectionKey: 'mJWorkflowEnrollmentsRootTaskID', sectionName: 'Workflow Enrollments (Root Task ID)', isExpanded: false },
+            { sectionKey: 'mJWorkflowEnrollmentsCurrentTaskID', sectionName: 'Workflow Enrollments (Current Task ID)', isExpanded: false }
         ]);
     }
 }

@@ -1,7 +1,9 @@
-import { Metadata, TransactionGroupBase, TransactionItem, TransactionResult, LogError } from '@memberjunction/core';
+import { ComputeRLSSessionStampKey, Metadata, TransactionGroupBase, TransactionItem, TransactionResult, LogError, type RLSSessionStamp } from '@memberjunction/core';
+import { DoomedTransactionError } from '@memberjunction/generic-database-provider';
 import pg from 'pg';
 import { PostgreSQLDataProvider } from './PostgreSQLDataProvider.js';
 import { PGQueryParameterProcessor } from './queryParameterProcessor.js';
+import { ApplyPostgreSQLSessionStamp, ApplyPostgreSQLUserAuditStamp } from './rlsSessionStamping.js';
 
 /**
  * PostgreSQL implementation of the TransactionGroupBase.
@@ -98,10 +100,23 @@ export class PostgreSQLTransactionGroup extends TransactionGroupBase {
         if (this._managedByProvider && provider) {
             await provider.CommitTransaction();
         } else if (client) {
+            let result: pg.QueryResult | undefined;
             try {
-                await client.query('COMMIT');
-            } finally {
-                client.release();
+                result = await client.query('COMMIT');
+            } catch (commitError) {
+                const rollbackError = await this.safeRollback(client);
+                try {
+                    this.releaseStandaloneClient(client, rollbackError);
+                } catch {
+                    // preserve the primary commit error
+                }
+                throw commitError;
+            }
+            client.release();
+            if (result?.command === 'ROLLBACK') {
+                throw new DoomedTransactionError(
+                    'PostgreSQL rolled the transaction back instead of committing it: an earlier statement in it failed, so none of its writes persisted',
+                );
             }
         }
     }
@@ -122,11 +137,8 @@ export class PostgreSQLTransactionGroup extends TransactionGroupBase {
                 LogError(`Failed to rollback: ${rollbackError}`);
             }
         } else if (client) {
-            try {
-                await this.safeRollback(client);
-            } finally {
-                client.release();
-            }
+            const rollbackError = await this.safeRollback(client);
+            this.releaseStandaloneClient(client, rollbackError);
         }
     }
 
@@ -312,8 +324,56 @@ export class PostgreSQLTransactionGroup extends TransactionGroupBase {
             parts.push(inlined.endsWith(';') ? inlined : `${inlined};`);
         }
 
+        // When native RLS session stamping (or lightweight write-path user-audit stamping) is enabled,
+        // verify every item in the batch resolves to the same identity; if items span multiple
+        // identities, fall back to sequential execution so each item stamps its own exact identity.
+        let batchStamp: RLSSessionStamp | undefined;
+        let batchUserAuditUserID: string | null | undefined;
+        const doesItemNeedUserAuditStamp = (item: TransactionItem): boolean =>
+            item.BaseEntity?.EntityInfo?.HasUserAuditFields === true ||
+            (item.OperationType === 'Delete' && item.BaseEntity?.EntityInfo?.CascadeDeletes === true);
+        const hasAnyAuditedItem = items.some(doesItemNeedUserAuditStamp);
+        if (pgProvider.EnableRLSSessionStamping) {
+            let firstKey: string | null = null;
+            for (const item of items) {
+                const stamp = pgProvider.ResolveRLSSessionStamp(
+                    item.BaseEntity?.ContextCurrentUser,
+                    `TransactionGroup:${item.OperationType}:${item.BaseEntity?.EntityInfo?.Name ?? ''}`
+                );
+                const key = ComputeRLSSessionStampKey(stamp);
+                if (firstKey === null) {
+                    firstKey = key;
+                    batchStamp = stamp;
+                } else if (key !== firstKey) {
+                    await this.executeWithoutVariables(items, client, pgProvider, returnResults);
+                    return;
+                }
+            }
+        } else if (pgProvider.ShouldStampUserAuditOnWrites && hasAnyAuditedItem) {
+            let firstUserKey: string | null = null;
+            for (const item of items) {
+                if (!doesItemNeedUserAuditStamp(item)) {
+                    continue;
+                }
+                const userId = pgProvider.ResolveUserAuditUserID(item.BaseEntity?.ContextCurrentUser);
+                const key = userId ?? '__NULL__';
+                if (firstUserKey === null) {
+                    firstUserKey = key;
+                    batchUserAuditUserID = userId;
+                } else if (key !== firstUserKey) {
+                    await this.executeWithoutVariables(items, client, pgProvider, returnResults);
+                    return;
+                }
+            }
+        }
+
         let rawResults: pg.QueryResult[];
         try {
+            if (pgProvider.EnableRLSSessionStamping && batchStamp) {
+                await ApplyPostgreSQLSessionStamp(client, batchStamp, true);
+            } else if (!pgProvider.EnableRLSSessionStamping && pgProvider.ShouldStampUserAuditOnWrites && hasAnyAuditedItem) {
+                await ApplyPostgreSQLUserAuditStamp(client, batchUserAuditUserID ?? null, true);
+            }
             const combined = await client.query(parts.join('\n'));
             rawResults = Array.isArray(combined) ? combined : [combined];
         } catch (e) {
@@ -367,6 +427,19 @@ export class PostgreSQLTransactionGroup extends TransactionGroupBase {
         // transaction creation) or in Vars (set by AddTransaction in the base class).
         const rawParams = item.ExtraData?.parameters ?? item.Vars;
         const params = PGQueryParameterProcessor.ProcessParameters(rawParams);
+        const description = `TransactionGroup:${item.OperationType}:${item.BaseEntity?.EntityInfo?.Name ?? ''}`;
+
+        if (pgProvider.EnableRLSSessionStamping) {
+            const stamp = pgProvider.ResolveRLSSessionStamp(item.BaseEntity?.ContextCurrentUser, description);
+            await ApplyPostgreSQLSessionStamp(client, stamp, true);
+        } else if (
+            pgProvider.ShouldStampUserAuditOnWrites &&
+            (item.BaseEntity?.EntityInfo?.HasUserAuditFields === true ||
+                (item.OperationType === 'Delete' && item.BaseEntity?.EntityInfo?.CascadeDeletes === true))
+        ) {
+            const userId = pgProvider.ResolveUserAuditUserID(item.BaseEntity?.ContextCurrentUser);
+            await ApplyPostgreSQLUserAuditStamp(client, userId, true);
+        }
 
         const rows =
             typeof pgProvider.ExecuteObservedQuery === 'function'
@@ -375,7 +448,7 @@ export class PostgreSQLTransactionGroup extends TransactionGroupBase {
                       item.Instruction,
                       params,
                       {
-                          description: `TransactionGroup:${item.OperationType}:${item.BaseEntity?.EntityInfo?.Name ?? ''}`,
+                          description,
                           isMutation: true,
                       },
                       item.BaseEntity?.ContextCurrentUser,
@@ -409,15 +482,26 @@ export class PostgreSQLTransactionGroup extends TransactionGroupBase {
     }
 
     /**
-     * Safely attempts a rollback, suppressing errors from already-rolled-back transactions.
+     * Releases a standalone PoolClient back to the pool, destroying it when a rollback error occurred.
      */
-    private async safeRollback(client: pg.PoolClient): Promise<void> {
+    private releaseStandaloneClient(client: pg.PoolClient, rollbackError: unknown): void {
+        if (rollbackError !== undefined) {
+            client.release(rollbackError instanceof Error ? rollbackError : new Error(String(rollbackError)));
+        } else {
+            client.release();
+        }
+    }
+
+    /**
+     * Attempts a rollback and returns any error encountered instead of throwing.
+     */
+    private async safeRollback(client: pg.PoolClient): Promise<unknown> {
         try {
-            // PostgreSQL automatically aborts the transaction on error,
-            // but we still issue ROLLBACK to return the client to a clean state.
             await client.query('ROLLBACK');
+            return undefined;
         } catch (rollbackError) {
             LogError(`Failed to rollback: ${rollbackError}`);
+            return rollbackError;
         }
     }
 }

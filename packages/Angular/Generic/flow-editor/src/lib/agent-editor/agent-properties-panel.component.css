@@ -137,11 +137,46 @@
   align-items: center;
   font-size: 10px;
   font-weight: 600;
-  color: #059669;
-  background: #ecfdf5;
+  color: var(--mj-status-success-text);
+  background: var(--mj-status-success-bg);
   padding: 1px 6px;
   border-radius: var(--mj-radius-sm);
   letter-spacing: 0.2px;
+}
+
+.mj-agent-props-picker-search {
+  margin-bottom: 5px;
+  font-size: var(--mj-text-xs);
+  padding: 5px 8px;
+}
+
+.mj-agent-props-loop-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+
+.mj-agent-props-var-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.mj-agent-props-var-pill {
+  border: 1px solid color-mix(in srgb, var(--mj-brand-primary) 32%, transparent);
+  background: color-mix(in srgb, var(--mj-brand-primary) 10%, var(--mj-bg-surface));
+  color: var(--mj-brand-primary);
+  border-radius: var(--mj-radius-sm);
+  padding: 2px 7px;
+  font-family: var(--mj-font-family-mono);
+  font-size: 11px;
+  cursor: pointer;
+  transition: background-color var(--mj-transition-fast), color var(--mj-transition-fast);
+}
+
+.mj-agent-props-var-pill:hover {
+  background: var(--mj-brand-primary);
+  color: var(--mj-brand-on-primary);
 }
 
 .mj-agent-props-priority-badge {
@@ -632,4 +667,28 @@ select.mj-agent-props-input {
   color: var(--mj-text-primary);
   text-transform: uppercase;
   letter-spacing: 0.5px;
+}
+
+/* Domain step preset badge (FlowStepDomainPreset) — tells the author which ready-made domain step
+   this is; the step itself stays its base type, so every base-type field below still applies. */
+.mj-agent-props-preset-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 6px;
+  padding: 2px 8px;
+  border-radius: var(--mj-radius-full);
+  border: 1px solid var(--mj-border-subtle);
+  background: var(--mj-bg-surface-sunken);
+  color: var(--mj-text-secondary);
+  font-size: var(--mj-text-xs);
+  font-weight: 500;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.mj-agent-props-preset-pill i {
+  color: var(--mj-brand-primary);
 }

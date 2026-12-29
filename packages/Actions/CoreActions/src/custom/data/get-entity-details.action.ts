@@ -5,6 +5,7 @@ import { MJGlobal } from "@memberjunction/global";
 import { EntityInfo, IMetadataProvider, LogError, Metadata, RunView, RunViewParams, UserInfo } from "@memberjunction/core";
 import type { IRunViewProvider } from "@memberjunction/core";
 import { CanonGraphEngine, type CanonEntityExplanation } from "@memberjunction/core-entities";
+import { GetGraphActionParam, ParseGraphActionStringList } from "./graph-action-params";
 
 /**
  * Action that returns field details and sample data for a specific entity.
@@ -181,11 +182,22 @@ export class GetEntityDetailsAction extends BaseAction {
                 }));
 
             // The graph engine loads lazily, so ask it rather than checking whether it has graphs yet; with no
-            // active canon graph the explanation is simply empty.
+            // active canon graph the explanation is simply empty. Thread explicit GraphName/GraphNames when supplied.
             let canonExplanation: CanonEntityExplanation | undefined;
             if (params.ContextUser) {
                 try {
-                    canonExplanation = await CanonGraphEngine.Instance.ExplainEntity(entity.Name, params.ContextUser, params.Provider);
+                    const rawGraphName = GetGraphActionParam(params, "GraphName");
+                    const graphName = rawGraphName != null ? String(rawGraphName).trim() : undefined;
+                    const rawGraphNames = GetGraphActionParam(params, "GraphNames");
+                    const graphNames = ParseGraphActionStringList(rawGraphNames);
+                    canonExplanation =
+                        graphName !== undefined || rawGraphNames != null
+                            ? await CanonGraphEngine.Instance.ExplainEntity(entity.Name, params.ContextUser, {
+                                  ...(graphName !== undefined ? { GraphName: graphName } : {}),
+                                  ...(rawGraphNames != null ? { GraphNames: graphNames ?? [] } : {}),
+                                  Provider: params.Provider,
+                              })
+                            : await CanonGraphEngine.Instance.ExplainEntity(entity.Name, params.ContextUser, params.Provider);
                 } catch (err: unknown) {
                     LogError(`Get Entity Details: canon section skipped for "${entity.Name}": ${err instanceof Error ? err.message : String(err)}`);
                     canonExplanation = undefined;

@@ -823,9 +823,9 @@ export class ExecutionNodeComponent {
     }
     
     GetTokensUsed(): number | undefined {
-        // Check if this is a prompt step with token data
-        if (this.Step.StepType === 'Prompt' && this.Step.PromptRun) {
-            return this.Step.PromptRun.TokensUsed || undefined;
+        // Check if this is a prompt step with token data (full PromptRun or read-only PromptRunSummary)
+        if (this.Step.StepType === 'Prompt') {
+            return (this.Step.PromptRun?.TokensUsed ?? this.Step.PromptRunSummary?.TokensUsed) || undefined;
         }
         return undefined;
     }
@@ -836,9 +836,9 @@ export class ExecutionNodeComponent {
     }
     
     GetCost(): number | undefined {
-        // Check if this is a prompt step with cost data
-        if (this.Step.StepType === 'Prompt' && this.Step.PromptRun) {
-            return this.Step.PromptRun.TotalCost || undefined;
+        // Check if this is a prompt step with cost data (full PromptRun or read-only PromptRunSummary)
+        if (this.Step.StepType === 'Prompt') {
+            return (this.Step.PromptRun?.TotalCost ?? this.Step.PromptRunSummary?.TotalCost) || undefined;
         }
         return undefined;
     }

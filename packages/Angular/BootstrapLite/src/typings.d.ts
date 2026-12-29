@@ -12,9 +12,11 @@ declare module '@memberjunction/ng-explorer-core' {
     export const ChatCollectionsResource: unknown;
     export const ChatConversationsResource: unknown;
     export const ChatTasksResource: unknown;
+    export const ConnectedAccountOAuthConsentCommandHandler: unknown;
     export const ConversationFeedbackResource: unknown;
     export const DashboardResource: unknown;
     export const EntityRecordResource: unknown;
+    export const FileBrowserResource: new (...args: never[]) => object;
     export const HumanHandoffConsoleResource: unknown;
     export const LibraryDriveResource: new (...args: never[]) => object;
     export const LibraryResource: new (...args: never[]) => object;
@@ -26,6 +28,7 @@ declare module '@memberjunction/ng-explorer-core' {
     export const OmnibarCommandProvider: unknown;
     export const OmnibarRecordProvider: unknown;
     export const OmnibarSearchProvider: unknown;
+    export const OmnibarToursProvider: new (...args: never[]) => object;
     export const QueryResource: unknown;
     export const SearchResultsResource: unknown;
     export const UserViewResource: unknown;

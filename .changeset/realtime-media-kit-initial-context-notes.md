@@ -1,0 +1,7 @@
+---
+"@memberjunction/ai-agents": patch
+"@memberjunction/server": patch
+"@memberjunction/realtime-runtime": patch
+---
+
+Capture and deliver initial server-side channel context notes (such as `MediaChannelServer`'s `[media-library]` kit manifest) on client-direct realtime sessions. `SessionManager.CreateSession` wires a startup-only collecting `SendContextNote` sink when `CollectInitialContextNotes` is enabled (and warns on any post-startup note emissions, while leaving `SendContextNote` unset on non-collecting session paths so `MediaChannelServer`'s missing-sink `LogWarning` fires instead of silently discarding notes). `RealtimeChannelServerHost` attributes startup notes per channel with `IsServerOnly` and full `RealtimeContextNoteOptions`, dropping notes from pruned or throwing plugins. `RealtimeClientSessionResolver` consumes surviving notes via `RealtimeChannelServerHost.Instance.ConsumeInitialContextNotes`, keeps client-surface channel notes only when positively present in `ClientPolicy.Channels` (preventing narrow/mobile viewport mismatches) and server-only notes unless excluded or narrowed out, and returns structured `RealtimeInitialContextNote` items on `StartRealtimeClientSessionResult.InitialContextNotes`. `DefaultRealtimeSessionLauncher` queries the structured field with rolling-upgrade fallback, and `RealtimeSessionRuntime` delivers each note with its `StateKey`/`Ephemeral`/`MemoryText` options verbatim once the live control channel opens (enforcing active/advertised channel gating as defense in depth).

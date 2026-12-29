@@ -1,11 +1,19 @@
 import { describe, it, expect, afterEach } from 'vitest';
-import { readFileSync, writeFileSync, existsSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { mkdtempSync, readFileSync, writeFileSync, existsSync, rmSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { execFileSync } from 'node:child_process';
 import {
+    compactBuildCache,
+    estimateColdTests,
+    broadScopeOptions,
     extractTestPackages,
+    extractTestGraph,
+    extractTestPackageCommands,
     planShards,
+    SPLIT_SERIAL_COST_FACTOR,
+    HEAVY_SUITE_SECONDS,
     loadWeights,
     parseArgs,
     readTurboTestPackages,
@@ -163,7 +171,7 @@ describe('planShards — balance', () => {
 
     // Balance against the REAL table and the real package count, so a future weight-table
     // edit that wrecks the distribution is caught here rather than in a 40-minute CI run.
-    it('balances the real 307-package scope within 25% of the mean', () => {
+    it('balances the committed package scope within 25% of the mean', () => {
         const table = loadWeights(WEIGHTS_PATH);
         const names = Object.keys(table.packages);
         expect(names.length).toBeGreaterThan(250);
@@ -171,6 +179,310 @@ describe('planShards — balance', () => {
         const mean = shards.reduce((n, s) => n + s.weight, 0) / shards.length;
         const max = Math.max(...shards.map((s) => s.weight));
         expect(max).toBeLessThanOrEqual(mean * 1.25);
+    });
+});
+
+describe('affected PR scheduling', () => {
+    const tasks = [
+        { task: 'build', taskId: 'warm#build', hash: 'aaaa1111aaaa1111' },
+        { task: 'build', taskId: 'changed#build', hash: 'bbbb2222bbbb2222' },
+        { task: 'test:types', taskId: 'warm#test:types', hash: 'cccc3333cccc3333' },
+        { task: 'build', taskId: 'missing#build' },
+        { task: 'test', package: 'warm', dependencies: ['warm#build'] },
+        { task: 'test', package: 'changed', dependencies: ['changed#build'] },
+        { task: 'test', package: 'dependent', dependencies: ['warm#build', 'changed#build'] },
+        { task: 'test', package: 'other', dependencies: ['warm#test:types', 'missing#build'] },
+    ];
+    const cold = estimateColdTests(tasks, new Set(['aaaa1111aaaa1111.tar.zst']));
+
+    it('uses only direct build edges with comparable archive hashes', () => {
+        expect(cold).toEqual(new Set(['changed', 'dependent']));
+        expect(estimateColdTests(tasks, new Set(['', 'invalid.tar.zst']))).toEqual(new Set());
+    });
+
+    it('retains the normal budget for warm, narrow and unmeasured selections', () => {
+        const durations = { warm: 900, changed: 600, dependent: 600 };
+        expect(broadScopeOptions(Object.keys(durations), durations, cold, 18)).toEqual({});
+        expect(broadScopeOptions(['changed'], durations, cold, 18)).toEqual({});
+        expect(broadScopeOptions(['dependent'], {}, cold, 18)).toEqual({});
+        expect(broadScopeOptions(['changed'], { changed: 900 }, cold, undefined)).toEqual({});
+    });
+
+    it('at two thirds of measured time, splits cold suites and keeps the largest warm suite whole', () => {
+        const packages = { warm: 850, changed: 800, dependent: 800, other: 200, outside: 50 };
+        const names = ['warm', 'changed', 'dependent', 'other'];
+        const options = broadScopeOptions(names, packages, new Set([...cold, 'other']), 18);
+        expect(options.broadShards).toBe(18);
+        const plan = planShards(names, 8, {
+            ...options, packages, splitThresholdSeconds: 540,
+            commands: new Map(names.map((name) => [name, 'vitest run'])),
+        });
+        expect(allPackages(plan).sort()).toEqual(['other', 'warm']);
+        expect(plan.flatMap((s) => s.splitPackages ?? [])).toEqual([
+            'changed:1/2', 'changed:2/2', 'dependent:1/2', 'dependent:2/2',
+        ]);
+    });
+});
+
+describe('split build prerequisites', () => {
+    const task = (name, dependencies) => ({ package: name, task: 'test', command: 'vitest run', dependencies });
+    for (const broadShards of [undefined, 16]) {
+        const mode = broadShards ? 'broad' : 'scoped';
+        it(`preserves direct build edges on every ${mode} split without repeating the owner`, () => {
+            const graph = extractTestGraph({ tasks: [
+                task('@mj/ui', ['@mj/ui#build', 'shared#build', '@mj/agents#build', 'shared#build']),
+                task('isolated', ['isolated#build']),
+            ] });
+            const plan = planShards([...graph.commands.keys()], 8, {
+                ...graph, packages: { '@mj/ui': 870, isolated: 750 }, splitThresholdSeconds: 540, broadShards,
+            });
+            expect(plan).toHaveLength(4);
+            for (const shard of plan) {
+                if (shard.splitPackages.startsWith('@mj/ui:')) {
+                    expect(shard.splitBuildPackages).toBe('@mj/agents,shared');
+                } else {
+                    expect(shard.splitBuildPackages).toBeUndefined();
+                }
+            }
+        });
+
+        it(`keeps unsupported or missing dependencies in the ${mode} whole-package run`, () => {
+            const graph = extractTestGraph({ tasks: [
+                task('custom', ['custom#build', 'tools#prepare']),
+                task('root', ['//#build']),
+                task('missing', undefined),
+            ] });
+            const plan = planShards([...graph.commands.keys()], 8, {
+                ...graph, defaultSeconds: 900, splitThresholdSeconds: 540, broadShards,
+            });
+            expect(allPackages(plan).sort()).toEqual(['custom', 'missing', 'root']);
+            expect(plan.every((s) => !s.splitPackages && !s.splitBuildPackages)).toBe(true);
+        });
+    }
+});
+
+describe('compactBuildCache', () => {
+    it('keeps build dependencies, spec checks and unknown files, removing only stale archive pairs', () => {
+        const dir = mkdtempSync(join(tmpdir(), 'mj-turbo-'));
+        try {
+            const [dep, types, stale] = ['a', 'b', 'c'].map((c) => c.repeat(16));
+            const files = [dep, types, stale, 'other', 'd'.repeat(16)].flatMap((hash) => [hash + '.tar.zst', hash + '-meta.json']);
+            const present = () => files.filter((file) => existsSync(join(dir, file)));
+            for (const file of files) writeFileSync(join(dir, file), '');
+            const tasks = [{ task: 'build', hash: dep }, { task: 'test:types', hash: types }];
+            const restored = new Set(files.filter((file) => !file.startsWith('d')));
+            compactBuildCache([...tasks, { task: 'build' }], dir, restored);
+            expect(present()).toEqual(files);
+            compactBuildCache(tasks, dir, restored);
+            expect(present()).toEqual(files.filter((file) => !file.startsWith(stale)));
+        } finally {
+            rmSync(dir, { recursive: true, force: true });
+        }
+    });
+});
+
+describe('planShards — cold full suite', () => {
+    const packages = {
+        compound: 1100, missingCommand: 1000, agents: 919, dashboards: 870, server: 605,
+        ...Object.fromEntries(Array.from({ length: 100 }, (_, i) => [`small${i}`, 90])),
+    };
+    const names = Object.keys(packages);
+    const options = {
+        packages, broadShards: 18, splitThresholdSeconds: 540,
+        commands: new Map([
+            ['compound', 'vitest run && tsc'],
+            ['agents', 'vitest run'],
+            ['dashboards', 'vitest run'],
+            ['server', 'vitest run'],
+        ]),
+    };
+
+    it('limits each half to a short concurrent block, reserves concurrent capacity and covers every remaining package exactly once', () => {
+        const plan = planShards(names, 8, options);
+        expect(plan).toHaveLength(18);
+        expect(planShards([...names].reverse(), 8, options)).toEqual(plan);
+        const splits = plan.filter((s) => s.splitPackages);
+        expect(splits.map((s) => s.splitPackages)).toEqual(['agents:1/2', 'agents:2/2', 'dashboards:1/2', 'dashboards:2/2', 'server:1/2', 'server:2/2']);
+        for (const shard of splits) {
+            const assigned = shard.packages.split(',').filter(Boolean);
+            expect(assigned.length).toBeGreaterThan(0);
+            expect(assigned.every((name) => name.startsWith('small'))).toBe(true);
+            // 11406s of concurrent work / (12 + 6/3) / 3 allows two 93s suites per half.
+            expect(assigned.length).toBeLessThanOrEqual(2);
+        }
+        expect(allPackages(plan).sort()).toEqual(names.filter((n) => !['agents', 'dashboards', 'server'].includes(n)).sort());
+        for (const [index, shard] of plan.entries()) {
+            expect(shard).toMatchObject({ index: index + 1, total: plan.length });
+            expect(shard.packages || shard.splitPackages).toBeTruthy();
+            expect(shard.packages.split(',').filter((name) => packages[name] > 540).length).toBeLessThanOrEqual(1);
+        }
+    });
+
+    it('keeps heavy suites on concurrent workers even when they fit the split workers’ allowance', () => {
+        const suites = Array.from({ length: 60 }, (_, i) => `heavy${i}`);
+        const plan = planShards(['server', ...suites], 8, {
+            ...options,
+            packages: { server: 605, ...Object.fromEntries(suites.map((name) => [name, 210])) },
+        });
+        expect(plan.filter((s) => s.splitPackages).map((s) => s.packages)).toEqual(['', '']);
+        expect(allPackages(plan).sort()).toEqual(suites.sort());
+        for (const shard of plan.filter((s) => !s.splitPackages)) {
+            expect([3, 4]).toContain(shard.packages.split(',').length);
+        }
+    });
+
+    it('never splits without a verified command or a positive threshold', () => {
+        for (const override of [{ commands: undefined }, { splitThresholdSeconds: 0 }]) {
+            const plan = planShards(names, 8, { ...options, ...override });
+            expect(plan).toHaveLength(18);
+            expect(allPackages(plan).sort()).toEqual([...names].sort());
+        }
+    });
+
+    it('rejects invalid broad runner budgets', () => {
+        for (const broadShards of [7, 8.5, NaN]) {
+            expect(() => planShards(names, 8, { ...options, broadShards })).toThrow('--broad-shards');
+        }
+    });
+});
+
+describe('planShards — intra-package Vitest splitting', () => {
+    it('extractTestPackageCommands preserves raw test commands for split eligibility', () => {
+        const dry = {
+            tasks: [
+                { task: 'test', package: '@mj/vitest', command: 'vitest run' },
+                { task: 'test', package: '@mj/compound', command: 'vitest run && tsc -p tsconfig.rigs.json' },
+                { task: 'build', package: '@mj/vitest', command: 'tsc' },
+                { task: 'test', package: '@mj/none', command: '<NONEXISTENT>' },
+            ],
+        };
+        const cmds = extractTestPackageCommands(dry);
+        expect(cmds.get('@mj/vitest')).toBe('vitest run');
+        expect(cmds.get('@mj/compound')).toBe('vitest run && tsc -p tsconfig.rigs.json');
+        expect(cmds.has('@mj/none')).toBe(false);
+    });
+
+    it('splits a pure vitest run package above splitThresholdSeconds across shards', () => {
+        const commands = new Map([
+            ['@mj/mega', 'vitest run'],
+            ['@mj/small', 'vitest run'],
+        ]);
+        const shards = planShards(['@mj/mega', '@mj/small'], 4, {
+            packages: { '@mj/mega': 900, '@mj/small': 10 },
+            defaultSeconds: 4,
+            splitThresholdSeconds: 420,
+            commands,
+        });
+        // 903s / 420 = ceil(2.15) = 3 sub-shards
+        const allSplits = shards
+            .flatMap((s) => (s.splitPackages ? s.splitPackages.split(',') : []))
+            .sort();
+        expect(allSplits).toEqual(['@mj/mega:1/3', '@mj/mega:2/3', '@mj/mega:3/3']);
+        // @mj/mega must NOT also run as a whole package
+        expect(allPackages(shards)).toEqual(['@mj/small']);
+        // Sub-shards land on distinct runners
+        expect(shards.length).toBeGreaterThanOrEqual(3);
+    });
+
+    it('never splits compound test scripts where forwarding --shard would hit the wrong command', () => {
+        const commands = new Map([
+            ['@mj/compound', 'vitest run && tsc -p tsconfig.rigs.json'],
+            ['@mj/small', 'vitest run'],
+        ]);
+        const shards = planShards(['@mj/compound', '@mj/small'], 4, {
+            packages: { '@mj/compound': 900, '@mj/small': 10 },
+            defaultSeconds: 4,
+            splitThresholdSeconds: 420,
+            commands,
+        });
+        expect(shards.every((s) => s.splitPackages === undefined)).toBe(true);
+        expect(allPackages(shards).sort()).toEqual(['@mj/compound', '@mj/small']);
+    });
+
+    it('packs a split sub-shard above its share of the weight, because it runs alone after the concurrent block', () => {
+        const commands = new Map([
+            ['@mj/mega', 'vitest run'],
+            ['@mj/a', 'vitest run'],
+            ['@mj/b', 'vitest run'],
+        ]);
+        // mega: 797 + 3 overhead = 800 (> mean shard weight 700) → 2 halves of 400, each packed
+        // at 400 × 1.8 = 720. a, b: 297 + 3 = 300 each. 720 | 720, then one 300 onto each →
+        // 1020 | 1020. At face value the halves would pack as 400 and each shard would claim 700.
+        const shards = planShards(['@mj/mega', '@mj/a', '@mj/b'], 2, {
+            packages: { '@mj/mega': 797, '@mj/a': 297, '@mj/b': 297 },
+            defaultSeconds: 4,
+            splitThresholdSeconds: 700,
+            commands,
+        });
+        expect(SPLIT_SERIAL_COST_FACTOR).toBeGreaterThan(1);
+        expect(shards.map((s) => s.weight)).toEqual([1020, 1020]);
+        expect(shards.map((s) => s.splitPackages)).toEqual(['@mj/mega:1/2', '@mj/mega:2/2']);
+    });
+
+    it('keeps full-suite mega-packages unsplit when they fit below the mean shard weight, while splitting them on small scoped PRs', () => {
+        const table = loadWeights(WEIGHTS_PATH);
+        const allNames = Object.keys(table.packages);
+        const allCmds = new Map(allNames.map((p) => [p, 'vitest run']));
+
+        const workflow = readFileSync(join(SCRIPTS_DIR, '..', 'workflows', 'test.yml'), 'utf8');
+        const threshold = workflow.match(/plan-test-shards\.mjs\s+[^\n]*--split-above=(\d+)/);
+        expect(threshold).not.toBeNull();
+        const splitThresholdSeconds = Number(threshold[1]);
+        const options = { ...table, splitThresholdSeconds, commands: allCmds };
+
+        for (const shardCount of [6, 8]) {
+            const full = planShards(allNames, shardCount, options);
+            expect(full.every((s) => s.splitPackages === undefined)).toBe(true);
+        }
+
+        // Exercise the checked-in workflow and timing table together. A single slow package
+        // should split across idle runners without also running the whole package via Turbo.
+        for (const name of ['@memberjunction/ng-conversations', '@memberjunction/server']) {
+            const scoped = planShards([name, '@memberjunction/ng-shared'], 8, options);
+            const splitShards = scoped.filter((s) => s.splitPackages);
+            const expectedCount = Math.ceil((table.packages[name] + 3) / splitThresholdSeconds);
+            expect(expectedCount).toBeGreaterThanOrEqual(2);
+            const expectedSplits = Array.from({ length: expectedCount }, (_, i) => `${name}:${i + 1}/${expectedCount}`);
+            expect(splitShards.map((s) => s.splitPackages).sort()).toEqual(expectedSplits);
+            expect(allPackages(scoped)).toEqual(['@memberjunction/ng-shared']);
+        }
+    });
+
+    it('deals heavy whole suites out evenly instead of stacking them where weight alone would put them', () => {
+        // Two split halves (cost 1.8 × 400 = 720 each) fill shards 1 and 2 first. By weight alone,
+        // all three ~300s heavy suites would then pile into the empty shard 3 — the stacking that
+        // shut down a runner twice. Heavy suites go one per shard; split halves do not count.
+        const commands = new Map([
+            ['@mj/mega', 'vitest run'],
+            ['@mj/h1', 'vitest run'],
+            ['@mj/h2', 'vitest run'],
+            ['@mj/h3', 'vitest run'],
+        ]);
+        const shards = planShards(['@mj/mega', '@mj/h1', '@mj/h2', '@mj/h3'], 3, {
+            packages: { '@mj/mega': 797, '@mj/h1': 300, '@mj/h2': 299, '@mj/h3': 298 },
+            defaultSeconds: 4,
+            splitThresholdSeconds: 700,
+            commands,
+        });
+        expect(HEAVY_SUITE_SECONDS).toBeLessThanOrEqual(300);
+        expect(shards.map((s) => s.packages.split(',').filter(Boolean).length)).toEqual([1, 1, 1]);
+        expect(shards.map((s) => s.splitPackages ?? '')).toEqual(['@mj/mega:1/2', '@mj/mega:2/2', '']);
+    });
+
+    it('fans a single mega-package out across multiple shards when splitThresholdSeconds is set', () => {
+        const commands = new Map([['@mj/mega', 'vitest run']]);
+        const shards = planShards(['@mj/mega'], 4, {
+            packages: { '@mj/mega': 850 },
+            defaultSeconds: 4,
+            splitThresholdSeconds: 420,
+            commands,
+        });
+        expect(shards).toHaveLength(3);
+        expect(shards.map((s) => s.splitPackages).sort()).toEqual([
+            '@mj/mega:1/3',
+            '@mj/mega:2/3',
+            '@mj/mega:3/3',
+        ]);
     });
 });
 
@@ -303,11 +615,54 @@ describe('CLI end to end (real turbo graph)', () => {
         expect(Math.max(...weights)).toBeLessThanOrEqual(Math.min(...weights) * 1.1);
     });
 
+    it('uses the broad runner budget for a cold full run and shares short work across split parts', () => {
+        const out = runCli(['--shards=8', '--broad-shards=18', '--split-above=240', '--turbo-args=']);
+        expect(out).toContain('→ 18 shard(s)');
+        const splitLines = out.split('\n').filter((line) => line.includes('split sub-shard'));
+        expect(splitLines).toHaveLength(6);
+        for (const line of splitLines) expect(line).toMatch(/: [1-9]\d* package\(s\) \+ 1 split sub-shard\(s\)/);
+    });
+
     // The FILTERED path — the one the space-form bug broke, and the one a root/global PR
     // (like the one introducing this workflow) can never exercise in CI.
     it('accepts a real turbo filter in the form the workflow passes it', () => {
-        const out = runCli(['--turbo-args=--filter=@memberjunction/global']);
+        const out = runCli(['--restored-builds=/dev/null', '--turbo-args=--filter=@memberjunction/global']);
         expect(out).toMatch(/1 package\(s\) with a test task → 1 shard\(s\)/);
+    });
+
+    it('Vitest --shard=1/2 and --shard=2/2 partition a real package disjointly and completely', () => {
+        // Use MJGlobal because it has zero internal @memberjunction/* workspace dependencies:
+        // on leaf-package PRs the build lane only builds the touched leaf package, so running
+        // a package that imports @memberjunction/global (like SQLDialect) fails in esm-guard
+        // when dist/ for @memberjunction/global was not materialized.
+        const pkgDir = join(REPO_ROOT, 'packages', 'MJGlobal');
+        const vitestBin = join(REPO_ROOT, 'node_modules', '.bin', 'vitest');
+        const all = execFileSync(vitestBin, ['list', '--filesOnly'], { cwd: pkgDir, encoding: 'utf8' })
+            .split('\n')
+            .map((l) => l.trim())
+            .filter((l) => l.endsWith('.test.ts') || l.endsWith('.spec.ts'))
+            .map((l) => join(pkgDir, l))
+            .sort();
+        const runShard = (shardSpec) => {
+            const raw = execFileSync(vitestBin, ['run', `--shard=${shardSpec}`, '--reporter=json'], {
+                cwd: pkgDir,
+                encoding: 'utf8',
+                maxBuffer: 32 * 1024 * 1024,
+            });
+            const report = JSON.parse(raw.slice(raw.indexOf('{')));
+            return report.testResults.map((r) => r.name).sort();
+        };
+
+        const half1 = runShard('1/2');
+        const half2 = runShard('2/2');
+        expect(all.length).toBeGreaterThan(5);
+        expect(half1.length).toBeGreaterThan(0);
+        expect(half2.length).toBeGreaterThan(0);
+        // Disjoint: no test file runs in both shards
+        const overlap = half1.filter((f) => half2.includes(f));
+        expect(overlap).toEqual([]);
+        // Complete: union equals the unsplit list
+        expect([...half1, ...half2].sort()).toEqual(all);
     });
 }, 120000);
 

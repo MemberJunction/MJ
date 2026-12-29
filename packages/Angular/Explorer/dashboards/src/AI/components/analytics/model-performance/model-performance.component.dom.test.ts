@@ -119,4 +119,19 @@ describe('AnalyticsModelPerformanceComponent (DOM)', () => {
     fixture.detectChanges(false);
     expect(query(fixture, '.empty-row')?.textContent).toContain('No model data');
   });
+
+  it('displays the pricing-tier and tokenizer caveat note beneath the leaderboard table (#5947)', async () => {
+    installProvider({ runViewResults: [] });
+    const fixture = await render(HOURLY, BY_MODEL);
+    const note = query(fixture, '.cost-caveat-note');
+    expect(note).not.toBeNull();
+    expect(note?.getAttribute('role')).toBe('note');
+    const text = note?.textContent ?? '';
+    expect(text).toContain('base-tier rates');
+    expect(text).toContain('long-context');
+    expect(text).toContain('batch');
+    expect(text).toContain('regional');
+    expect(text).toContain('Claude 4.7+');
+    expect(text).toContain('~30%');
+  });
 });

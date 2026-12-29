@@ -10,7 +10,7 @@ import {
 } from '@memberjunction/core';
 import type { RowFilterParameterBinder } from '@memberjunction/core';
 import { SQLServerDialect } from '@memberjunction/sql-dialect';
-import { NamedQueryParameter } from '../typedQueryParameter';
+import { NamedQueryParameter, TypedQueryParameter } from '../typedQueryParameter';
 
 class TestCountAndRLSProvider extends GenericDatabaseProvider {
     private static readonly _uuidPattern = /^\s*(gen_random_uuid|uuid_generate_v4)\s*\(\s*\)\s*$/i;
@@ -154,13 +154,22 @@ describe('Wave 4.3a Base-Table COUNT(*) Rewrite', () => {
         expect(countSQL).toBe('SELECT COUNT(*) AS "TotalRowCount" FROM "dbo"."vwWidgets"');
     });
 
-    it('CanCountFromBaseTable returns false when filter contains subquery or join keywords', () => {
+    it('CanCountFromBaseTable unlocks safe RLS/filter subqueries and PG AT TIME ZONE while rejecting outer joins or BaseView/virtual references', () => {
         const info = makeTestEntityInfo();
-        expect(provider.CanCountFromBaseTable(info, 'ID IN (SELECT ID FROM OtherTable)')).toBe(false);
-        expect(provider.CanCountFromBaseTable(info, 'EXISTS (SELECT 1 FROM OtherTable WHERE OtherTable.ID = Widget.ID)')).toBe(false);
-        expect(provider.CanCountFromBaseTable(info, 'Status = (SELECT TOP 1 Name FROM Statuses)')).toBe(false);
+        expect(provider.CanCountFromBaseTable(info, 'ID IN (SELECT ID FROM OtherTable)')).toBe(true);
+        expect(provider.CanCountFromBaseTable(info, 'EXISTS (SELECT 1 FROM OtherTable WHERE OtherTable.ID = Widget.ID)')).toBe(true);
+        expect(provider.CanCountFromBaseTable(info, 'Status = (SELECT TOP 1 Name FROM Statuses)')).toBe(true);
+        expect(provider.CanCountFromBaseTable(info, "CreatedAt >= (NOW() AT TIME ZONE 'UTC') - INTERVAL '7 days'")).toBe(true);
         const countSQL = provider.BuildTotalRowCountSQL(info, true, 100, undefined, undefined, 'ID IN (SELECT ID FROM OtherTable)');
-        expect(countSQL).toBe('SELECT COUNT(*) AS "TotalRowCount" FROM "dbo"."vwWidgets"');
+        expect(countSQL).toBe('SELECT COUNT(*) AS "TotalRowCount" FROM "dbo"."Widget"');
+
+        // Subquery referencing BaseView or unqualified virtual field falls back to BaseView
+        expect(provider.CanCountFromBaseTable(info, 'EXISTS (SELECT 1 FROM OtherTable WHERE OtherTable.ID = vwWidgets.ID)')).toBe(false);
+        expect(provider.CanCountFromBaseTable(info, 'EXISTS (SELECT 1 FROM OtherTable WHERE OtherTable.Name = Company)')).toBe(false);
+        // Outer JOIN / UNION / bare SELECT still rejected
+        expect(provider.CanCountFromBaseTable(info, '1=1 JOIN OtherTable ON 1=1')).toBe(false);
+        expect(provider.CanCountFromBaseTable(info, '1=1 UNION SELECT 1')).toBe(false);
+        expect(provider.CanCountFromBaseTable(info, 'vwWidgets.ID = 1')).toBe(false);
     });
 
     it('CanCountFromBaseTable returns false when BaseViewGenerated is false (custom view)', () => {
@@ -231,11 +240,14 @@ describe('Wave 4.3a Parameterized RLS on Load & CheckCreateRLS', () => {
 
         expect(execSpy).toHaveBeenCalledTimes(1);
         const [sql, params] = execSpy.mock.calls[0];
-        expect(sql).toContain('"ID"=\'10000000-0000-0000-0000-000000000001\' AND (Status = @p0)');
+        expect(sql).toContain('"ID"=@mj_p1 AND (Status = @p0)');
         expect(params).toBeDefined();
-        expect(params).toHaveLength(1);
+        expect(params).toHaveLength(2);
         expect((params![0] as NamedQueryParameter).Name).toBe('p0');
         expect((params![0] as NamedQueryParameter).Value).toBe('Active');
+        expect((params![1] as TypedQueryParameter).Name).toBe('mj_p1');
+        expect((params![1] as TypedQueryParameter).SQLType).toBe('UNIQUEIDENTIFIER');
+        expect((params![1] as TypedQueryParameter).Value).toBe('10000000-0000-0000-0000-000000000001');
     });
 
     it('CheckCreateRLS parameterizes both synthetic row values and RLS tokens', async () => {

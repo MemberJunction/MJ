@@ -54,12 +54,14 @@ const CONTEXT_TOOL_DEFINITION: RealtimeToolDefinition = {
   Name: CONTEXT_TOOL_NAME,
   Description:
     "Perform an action in the application the user is currently in, or on one of the interactive " +
-    "channels listed in your channel notes. The set of valid actions (the client tools and the things " +
-    "you can do on the current surface) is provided to you continuously as context — only call actions " +
-    "listed as currently available. Pass the action name and its parameters. To act on an interactive " +
-    "channel instead of the app, also pass `target` naming the channel (and, for a channel that has " +
-    "several, the instance); to open a channel that is available but not open yet, use action \"open\" " +
-    "with that target.",
+    "channels listed in your channel notes, OR peek read-only at what surface/tab the user is looking at " +
+    "right now. To inspect the active tab (Workspace, Whiteboard, Remote Browser, Media, Activity) and " +
+    "each open channel's state without mutating anything, pass action \"get_workspace_state\" (or " +
+    "\"get_active_surface\" / \"peek_workspace\") with empty params {}. For a request to click, type or scroll, " +
+    "prefer the app's own actions. Check surfaceSnapshot.SessionActions for ControlSharedSurface and follow its " +
+    "instructions only while available. Sharing video alone gives no control. Otherwise, pass an action from your " +
+    "context catalog; to act on an interactive channel instead of the app, pass `target` naming the channel " +
+    "(and instance if multi-instance); to open an available channel, use action \"open\" with that target.",
   ParametersSchema: {
     type: 'object',
     properties: {
@@ -135,7 +137,9 @@ export class ClientContextChannel extends BaseRealtimeChannelClient<object> {
       DisplayName: this.TabTitle,
       Instructions:
         'Keeps you aware of where the user is in the app and lets you act there through ContextTool. ' +
-        'It is not itself something to operate.',
+        'For a read-only peek at which surface/tab the user is looking at and open channel states ' +
+        '(Workspace, Whiteboard, Remote Browser, Media, Activity), call ContextTool with ' +
+        '{ "action": "get_workspace_state", "params": {} } (or "get_active_surface" / "peek_workspace").',
       Nouns: [],
       Verbs: [],
       DisplayPolicy: 'headless',
@@ -161,6 +165,24 @@ export class ClientContextChannel extends BaseRealtimeChannelClient<object> {
     if (!parsed.action) {
       return JSON.stringify({ success: false, output: 'ContextTool requires an "action" naming the tool to run.' });
     }
+    if (!parsed.target) {
+      const normalizedAction = parsed.action.trim().toLowerCase();
+      if (
+        normalizedAction === 'get_workspace_state' ||
+        normalizedAction === 'get_active_surface' ||
+        normalizedAction === 'peek_workspace'
+      ) {
+        return JSON.stringify({
+          success: true,
+          output: {
+            surfaceSnapshot: this.Context?.GetSurfaceSnapshot?.() ?? null,
+            // A tour may inspect the destination before the coalesced navigation note
+            // goes out. Reading the fresh snapshot must not consume that pending note.
+            appContext: this.pendingSnapshot ?? this.baselineSnapshot,
+          },
+        });
+      }
+    }
     if (parsed.target) {
       return this.applyChannelAction(parsed.action, parsed.params, parsed.target);
     }
@@ -173,7 +195,7 @@ export class ClientContextChannel extends BaseRealtimeChannelClient<object> {
     }
     const result = await executor(parsed.action, parsed.params);
     return result.Success
-      ? JSON.stringify({ success: true, output: result.Result ?? 'Done.' })
+      ? JSON.stringify(this.serializeSuccessOutput(result.Result))
       : JSON.stringify({ success: false, output: result.ErrorMessage ?? 'The action could not be performed.' });
   }
 
@@ -195,7 +217,7 @@ export class ClientContextChannel extends BaseRealtimeChannelClient<object> {
   /** The model-facing shape of a dispatch outcome: success carries the result; a refusal carries what to fix. */
   private serializeDispatchOutcome(outcome: RealtimeContextActionResult): Record<string, unknown> {
     if (outcome.Success) {
-      return { success: true, output: outcome.Result ?? 'Done.' };
+      return this.serializeSuccessOutput(outcome.Result);
     }
     return {
       success: false,
@@ -204,6 +226,22 @@ export class ClientContextChannel extends BaseRealtimeChannelClient<object> {
       ...(outcome.Details ? { details: outcome.Details } : {}),
       ...(outcome.Available ? { available: outcome.Available } : {})
     };
+  }
+
+  /**
+   * Serializes a successful tool/verb result and hoists any internal `__mj_scheduling` hint to the
+   * top-level response bag where realtime drivers (e.g. `GeminiRealtimeClient`) read and strip it.
+   */
+  private serializeSuccessOutput(rawResult: unknown): Record<string, unknown> {
+    if (rawResult && typeof rawResult === 'object' && !Array.isArray(rawResult) && '__mj_scheduling' in rawResult) {
+      const { __mj_scheduling: scheduling, ...rest } = rawResult as Record<string, unknown>;
+      return {
+        success: true,
+        output: rest,
+        ...(typeof scheduling === 'string' && scheduling.trim() ? { __mj_scheduling: scheduling } : {}),
+      };
+    }
+    return { success: true, output: rawResult ?? 'Done.' };
   }
 
   /** Headless — no surface to bind. */

@@ -175,6 +175,12 @@ export interface SegmentationParams<TOptions extends SegmentationOptions = Segme
     Pages?: ContentPage[];
     /** Total duration of the source asset in milliseconds, for AV content. */
     DurationMs?: number;
+    /**
+     * Page number of the first page of `Text`, when `Text` carries page breaks (`\f`). Default 1.
+     * Callers that trim the text first should add the page breaks the trim removed (see
+     * `CountLeadingPageBreaks`), so page numbers still match the source document.
+     */
+    FirstPageNumber?: number;
     /** Mime type of the source asset — lets a segmenter pick a structure parser. */
     MimeType?: string;
     /**

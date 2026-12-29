@@ -16,7 +16,15 @@ import {
   UnquoteBuiltinFunctionCalls,
   ConvertObjectIdCalls,
   ConvertLikeCharacterClasses,
+  ConvertTryConvert,
+  HasTryConvert,
+  AddRecursiveToSelfReferencingCtes,
+  ConvertJsonFunctions,
+  CastBooleanInsertValues,
+  AddNullsNotDistinct,
+  ConvertSwitchOffset,
 } from '../rules/ExpressionHelpers.js';
+import { SeedCoreMetadataBooleanColumns } from '../rules/CoreMetadataBooleanColumns.js';
 
 // ---------------------------------------------------------------------------
 // convertIdentifiers
@@ -157,9 +165,21 @@ describe('convertDateFunctions', () => {
 
   // --- DATEDIFF ---
   describe('DATEDIFF', () => {
-    it('converts DATEDIFF(day, start, end) to EXTRACT(DAY FROM ...)', () => {
+    it('converts DATEDIFF(day, start, end) to a date difference (issue #5920)', () => {
+      // date - date counts midnight boundaries, as T-SQL does, with no time zone involved: the
+      // old EXTRACT(DAY FROM timestamptz - timestamptz) lost a day across a DST change.
       expect(ConvertDateFunctions('DATEDIFF(day, startcol, endcol)'))
-        .toBe('EXTRACT(DAY FROM (endcol::TIMESTAMPTZ - startcol::TIMESTAMPTZ))');
+        .toBe('((endcol)::date - (startcol)::date)');
+    });
+
+    it('converts the issue #5920 weekday expression without a time zone', () => {
+      expect(ConvertDateFunctions("(DATEDIFF(day, '19000101', EffectiveDate) + 1) % 7 + 1"))
+        .toBe("(((EffectiveDate)::date - ('19000101')::date) + 1) % 7 + 1");
+    });
+
+    it('keeps the interval form for DATEDIFF(day) on TIME expressions', () => {
+      expect(ConvertDateFunctions('DATEDIFF(day, CAST(a AS TIME), CAST(b AS TIME))'))
+        .toBe('EXTRACT(DAY FROM (CAST(b AS TIME) - CAST(a AS TIME)))');
     });
 
     it('converts DATEDIFF(month, start, end) to YEAR*12+MONTH pattern', () => {
@@ -189,15 +209,15 @@ describe('convertDateFunctions', () => {
         .toBe('EXTRACT(YEAR FROM AGE(endcol::TIMESTAMPTZ, startcol::TIMESTAMPTZ))');
     });
 
-    it('falls back to DAY extraction for unknown units', () => {
+    it('falls back to a day difference for unknown units', () => {
       // An unrecognized unit hits the default case
       expect(ConvertDateFunctions('DATEDIFF(microsecond, startcol, endcol)'))
-        .toBe('EXTRACT(DAY FROM (endcol::TIMESTAMPTZ - startcol::TIMESTAMPTZ))');
+        .toBe('((endcol)::date - (startcol)::date)');
     });
 
     it('handles abbreviated unit aliases for DATEDIFF', () => {
       expect(ConvertDateFunctions('DATEDIFF(dd, s, e)'))
-        .toBe('EXTRACT(DAY FROM (e::TIMESTAMPTZ - s::TIMESTAMPTZ))');
+        .toBe('((e)::date - (s)::date)');
       expect(ConvertDateFunctions('DATEDIFF(ss, s, e)'))
         .toBe('EXTRACT(EPOCH FROM (e::TIMESTAMPTZ - s::TIMESTAMPTZ))');
     });
@@ -490,6 +510,19 @@ describe('convertTopToLimit', () => {
     expect(result).not.toContain('LIMIT');
     expect(result).toContain('SELECT TOP 10 Name FROM Users');
   });
+
+  it('stops at ELSE boundary so LIMIT does not bleed into the ELSE branch', () => {
+    const input = [
+      'IF cond THEN',
+      '    SELECT TOP 0 * FROM __mj."vwUsers" WHERE 1=0',
+      'ELSE',
+      '    SELECT * FROM __mj."vwUsers" WHERE "ID" = p_ID;',
+      'END IF;',
+    ].join('\n');
+    const result = ConvertTopToLimit(input);
+    expect(result).toContain('WHERE 1=0\nLIMIT 0\nELSE');
+    expect(result).not.toMatch(/WHERE "ID" = p_ID;\s*LIMIT 0/);
+  });
 });
 
 // ---------------------------------------------------------------------------
@@ -546,11 +579,9 @@ describe('convertCastTypes', () => {
       .toBe('CAST(col AS TIMESTAMPTZ)');
   });
 
-  it('converts AS DATETIMEOFFSET(7) — precision suffix is preserved', () => {
-    // Similar to FLOAT(53), the \b after the optional precision group in the
-    // regex means the precision suffix stays in the output text.
+  it('converts AS DATETIMEOFFSET(7) clamping precision > 6 to TIMESTAMPTZ(6) (#7675)', () => {
     expect(ConvertCastTypes('CAST(col AS DATETIMEOFFSET(7))'))
-      .toBe('CAST(col AS TIMESTAMPTZ(7))');
+      .toBe('CAST(col AS TIMESTAMPTZ(6))');
   });
 
   it('converts AS DATETIME to AS TIMESTAMPTZ', () => {
@@ -558,9 +589,13 @@ describe('convertCastTypes', () => {
       .toBe('CAST(col AS TIMESTAMPTZ)');
   });
 
-  it('converts AS DATETIME2 to AS TIMESTAMPTZ', () => {
+  it('converts AS DATETIME2 to naive AS TIMESTAMP in CAST expressions (#7675)', () => {
     expect(ConvertCastTypes('CAST(col AS DATETIME2)'))
-      .toBe('CAST(col AS TIMESTAMPTZ)');
+      .toBe('CAST(col AS TIMESTAMP)');
+    expect(ConvertCastTypes('CAST(col AS DATETIME2(7))'))
+      .toBe('CAST(col AS TIMESTAMP)');
+    expect(ConvertCastTypes('CAST(col AS DATETIME2(3))'))
+      .toBe('CAST(col AS TIMESTAMP(3))');
   });
 
   it('converts AS INT to AS INTEGER', () => {
@@ -733,6 +768,24 @@ describe('removeNPrefix', () => {
   it("does not affect words ending in N that are not N-prefix literals", () => {
     // RETURN'something' should not be confused — the N is part of RETURN
     expect(RemoveNPrefix("RETURN 'val'")).toBe("RETURN 'val'");
+  });
+
+  // Issue #5838: an escaped N-literal inside a stored query is data, not a prefix.
+  it("leaves N''x'' inside a literal alone while stripping the outer prefix", () => {
+    expect(RemoveNPrefix("VALUES (N'SELECT a FROM t WHERE n = N''x''')"))
+      .toBe("VALUES ('SELECT a FROM t WHERE n = N''x''')");
+  });
+
+  it("keeps a trailing N inside a literal (N'BD-3N')", () => {
+    expect(RemoveNPrefix("SET x = N'BD-3N'")).toBe("SET x = 'BD-3N'");
+  });
+
+  it("leaves an N directly after a string literal alone ('a'N'b')", () => {
+    expect(RemoveNPrefix("SET x = 'a'N'b'")).toBe("SET x = 'a'N'b'");
+  });
+
+  it("leaves N' inside a comment alone", () => {
+    expect(RemoveNPrefix("-- see N'x'\nSET y = N'z'")).toBe("-- see N'x'\nSET y = 'z'");
   });
 });
 
@@ -943,5 +996,436 @@ describe('ConvertLikeCharacterClasses', () => {
   it('leaves LIKE patterns without a class, and LIKE ... ESCAPE, unchanged', () => {
     expect(ConvertLikeCharacterClasses(`"Name" LIKE 'Acme%'`)).toBe(`"Name" LIKE 'Acme%'`);
     expect(ConvertLikeCharacterClasses(`"Name" LIKE '%![x]%' ESCAPE '!'`)).toBe(`"Name" LIKE '%![x]%' ESCAPE '!'`);
+  });
+});
+
+const UUID_GUARD = "~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'";
+
+describe('ConvertTryConvert (issue #5799)', () => {
+  it('turns TRY_CONVERT(UNIQUEIDENTIFIER, x) into a guarded uuid cast', () => {
+    expect(ConvertTryConvert('u.ID = TRY_CONVERT(UNIQUEIDENTIFIER, ta.RecordID)'))
+      .toBe(`u.ID = CASE WHEN (ta.RecordID)::text ${UUID_GUARD} THEN (ta.RecordID)::uuid END`);
+  });
+
+  it('turns integer targets into a guarded integer cast and drops a style argument', () => {
+    expect(ConvertTryConvert('TRY_CONVERT(INT, x)'))
+      .toBe("CASE WHEN btrim((x)::text) ~ '^[+-]?[0-9]+$' THEN (x)::INTEGER END");
+    expect(ConvertTryConvert('TRY_CONVERT(bigint, LEFT(s, 3), 0)'))
+      .toBe("CASE WHEN btrim((LEFT(s, 3))::text) ~ '^[+-]?[0-9]+$' THEN (LEFT(s, 3))::BIGINT END");
+  });
+
+  it('leaves other targets for the caller to report', () => {
+    const sql = 'TRY_CONVERT(DATETIME, x)';
+    expect(ConvertTryConvert(sql)).toBe(sql);
+    expect(HasTryConvert(sql)).toBe(true);
+  });
+
+  it('does not touch TRY_CONVERT inside a string literal or comment', () => {
+    const sql = "SELECT 'TRY_CONVERT(UNIQUEIDENTIFIER, x)' -- TRY_CONVERT(INT, y)";
+    expect(ConvertTryConvert(sql)).toBe(sql);
+    expect(HasTryConvert(sql)).toBe(false);
+  });
+
+  it('ConvertConvertFunction converts TRY_CONVERT before CONVERT', () => {
+    expect(ConvertConvertFunction('TRY_CONVERT(UNIQUEIDENTIFIER, CONVERT(NVARCHAR(36), x))'))
+      .toBe(`CASE WHEN (CAST(x AS VARCHAR(36)))::text ${UUID_GUARD} THEN (CAST(x AS VARCHAR(36)))::uuid END`);
+  });
+});
+
+describe('AddRecursiveToSelfReferencingCtes (issue #5799)', () => {
+  it('adds RECURSIVE when a CTE joins itself', () => {
+    const sql = 'WITH "Tree" AS (SELECT 1 AS "ID" UNION ALL SELECT c."ID" FROM t c INNER JOIN "Tree" p ON c."ParentID" = p."ID") SELECT * FROM "Tree"';
+    expect(AddRecursiveToSelfReferencingCtes(sql)).toMatch(/^WITH RECURSIVE "Tree" AS \(/);
+  });
+
+  it('finds the self-reference in a later CTE of the list', () => {
+    const sql = 'WITH a AS (SELECT 1 AS x), b (x) AS (SELECT x FROM a UNION ALL SELECT x + 1 FROM b WHERE x < 3) SELECT * FROM b';
+    expect(AddRecursiveToSelfReferencingCtes(sql)).toMatch(/^WITH RECURSIVE a AS/);
+  });
+
+  it('leaves a UNION ALL that does not read itself, WITH (NOLOCK), and an existing RECURSIVE alone', () => {
+    const plain = 'WITH a AS (SELECT 1 UNION ALL SELECT 2) SELECT * FROM a';
+    expect(AddRecursiveToSelfReferencingCtes(plain)).toBe(plain);
+    const hint = 'SELECT * FROM t WITH (NOLOCK)';
+    expect(AddRecursiveToSelfReferencingCtes(hint)).toBe(hint);
+    const done = 'WITH RECURSIVE r AS (SELECT 1 UNION ALL SELECT 1 FROM r) SELECT 1';
+    expect(AddRecursiveToSelfReferencingCtes(done)).toBe(done);
+  });
+
+  it('ignores a CTE name that appears only in a string literal', () => {
+    const sql = "WITH a AS (SELECT 'FROM a' AS note) SELECT * FROM a";
+    expect(AddRecursiveToSelfReferencingCtes(sql)).toBe(sql);
+  });
+});
+
+describe('ConvertJsonFunctions — JSON_MODIFY, JSON_QUERY, JSON_VALUE, ISJSON', () => {
+  it('converts single- and multi-segment JSON_MODIFY with string, numeric, boolean, and JSON_QUERY values', () => {
+    expect(ConvertJsonFunctions("JSON_MODIFY(a.\"Configuration\", '$.scope', JSON_QUERY('{}'))"))
+      .toBe("jsonb_set((a.\"Configuration\")::jsonb, '{scope}', ('{}')::jsonb, true)::text");
+    expect(ConvertJsonFunctions("JSON_MODIFY(a.\"Configuration\", '$.scope.searchScopeAccess', 'None')"))
+      .toBe("jsonb_set((a.\"Configuration\")::jsonb, '{scope,searchScopeAccess}', to_jsonb('None'::text), true)::text");
+    expect(ConvertJsonFunctions("JSON_MODIFY(col, '$.maxRetries', 5)"))
+      .toBe("jsonb_set((col)::jsonb, '{maxRetries}', to_jsonb(5), true)::text");
+    expect(ConvertJsonFunctions("JSON_MODIFY(col, '$.enabled', true)"))
+      .toBe("jsonb_set((col)::jsonb, '{enabled}', to_jsonb(true), true)::text");
+    expect(ConvertJsonFunctions("JSON_MODIFY(col, '$.items[0].name', 'Alpha')"))
+      .toBe("jsonb_set((col)::jsonb, '{items,0,name}', to_jsonb('Alpha'::text), true)::text");
+  });
+
+  it('converts JSON_MODIFY with NULL to key deletion in lax mode and json null in strict mode', () => {
+    expect(ConvertJsonFunctions("JSON_MODIFY(col, '$.scope.searchScopeAccess', NULL)"))
+      .toBe("((col)::jsonb #- '{scope,searchScopeAccess}')::text");
+    expect(ConvertJsonFunctions("JSON_MODIFY(col, 'strict $.scope.searchScopeAccess', NULL)"))
+      .toBe("jsonb_set((col)::jsonb, '{scope,searchScopeAccess}', 'null'::jsonb, true)::text");
+  });
+
+  it('converts 1-arg and 2-arg JSON_QUERY', () => {
+    expect(ConvertJsonFunctions("JSON_QUERY(N'{}')")).toBe("('{}')::jsonb");
+    expect(ConvertJsonFunctions('JSON_QUERY(a."Configuration", \'$.scope\')'))
+      .toBe('(a."Configuration")::jsonb -> \'scope\'');
+    expect(ConvertJsonFunctions('JSON_QUERY(a."Configuration", \'$.a.b\')'))
+      .toBe('(a."Configuration")::jsonb #> \'{a,b}\'');
+    expect(ConvertJsonFunctions('JSON_QUERY(a."Configuration", \'$\')'))
+      .toBe('(a."Configuration")::jsonb');
+  });
+
+  it('converts nested JSON_MODIFY inside CASE expressions with JSON_QUERY and ISJSON', () => {
+    const input = `CASE
+      WHEN ISJSON(a."Configuration") = 1
+        AND JSON_VALUE(a."Configuration", '$.scope.searchScopeAccess') IS NULL
+        THEN JSON_MODIFY(
+          CASE
+            WHEN JSON_QUERY(a."Configuration", '$.scope') IS NULL
+              THEN JSON_MODIFY(a."Configuration", '$.scope', JSON_QUERY('{}'))
+            ELSE a."Configuration"
+          END,
+          '$.scope.searchScopeAccess',
+          'None'
+        )
+      ELSE a."Configuration"
+    END`;
+    const out = ConvertJsonFunctions(input);
+    expect(out).not.toMatch(/\b(?:JSON_MODIFY|JSON_QUERY|JSON_VALUE|ISJSON)\s*\(/i);
+    expect(out).toContain('(a."Configuration") IS JSON');
+    expect(out).toContain('(a."Configuration")::jsonb #>> \'{scope,searchScopeAccess}\' IS NULL');
+    expect(out).toContain('(a."Configuration")::jsonb -> \'scope\' IS NULL');
+    expect(out).toContain("jsonb_set((a.\"Configuration\")::jsonb, '{scope}', ('{}')::jsonb, true)::text");
+    expect(out).toContain("'{scope,searchScopeAccess}', to_jsonb('None'::text), true)::text");
+  });
+
+  it('does not rewrite JSON_MODIFY / JSON_QUERY / ISJSON inside single-quoted string literals', () => {
+    const sql = "SELECT 'Use JSON_MODIFY(col, ''$.a'', ''b'') and JSON_QUERY(col)' AS \"Note\"";
+    expect(ConvertJsonFunctions(sql)).toBe(sql);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// CastBooleanInsertValues — quoted vs unquoted schema qualifier (issue #7618)
+// ---------------------------------------------------------------------------
+describe('CastBooleanInsertValues — schema quoting tolerance (issue #7618)', () => {
+  const coreCols = new Map<string, Map<string, string>>();
+  SeedCoreMetadataBooleanColumns(coreCols);
+
+  it('coerces BIT 1/0 to TRUE/FALSE when the schema qualifier is double-quoted ("__mj"."Entity")', () => {
+    const sql = [
+      'INSERT INTO "__mj"."Entity" ("ID", "Name", "IncludeInAPI", "AllowCreateAPI", "AuditViewRuns", "UserViewMaxRows")',
+      "VALUES ('0dca1987-4d89-4c8f-81b3-b47a8019af97', 'Test', 1, 0, 1, 1000);",
+    ].join('\n');
+    const out = CastBooleanInsertValues(sql, coreCols);
+    expect(out).toContain("'Test', TRUE, FALSE, TRUE, 1000");
+  });
+
+  it('coerces BIT 1/0 in INSERT ... SELECT when the schema qualifier is double-quoted ("__mj"."EntityPermission")', () => {
+    const sql = [
+      'INSERT INTO "__mj"."EntityPermission" ("EntityID", "RoleID", "CanCreate", "CanRead", "CanUpdate", "CanDelete")',
+      "SELECT '0dca1987-4d89-4c8f-81b3-b47a8019af97', '11111111-1111-1111-1111-111111111111', 1, 1, 0, 0;",
+    ].join('\n');
+    const out = CastBooleanInsertValues(sql, coreCols);
+    expect(out).toContain('TRUE, TRUE, FALSE, FALSE');
+  });
+
+  it('skips apostrophes inside block comments in VALUES tuples without corrupting following statements', () => {
+    const sql = [
+      'INSERT INTO __mj."EntityField" ("ID", "AllowsNull", "IsVirtual") VALUES (\'a\' /* the field\'s note */, 1, 0);',
+      'SELECT 1;',
+    ].join('\n');
+    const out = CastBooleanInsertValues(sql, coreCols);
+    expect(out).toBe([
+      'INSERT INTO __mj."EntityField" ("ID", "AllowsNull", "IsVirtual") VALUES (\'a\' /* the field\'s note */, TRUE, FALSE);',
+      'SELECT 1;',
+    ].join('\n'));
+  });
+
+  it('skips apostrophes inside line comments in VALUES tuples and comments containing parens between tuples', () => {
+    const sql = [
+      'INSERT INTO __mj."EntityField" ("ID", "AllowsNull", "IsVirtual") VALUES',
+      "('a', -- V202608291500's fields (placeholder)",
+      '1, 0), /* second row\'s (note) */',
+      "('b', 0, 1);",
+      'UPDATE __mj."Entity" SET "AutoUpdateCategory" = TRUE;',
+    ].join('\n');
+    const out = CastBooleanInsertValues(sql, coreCols);
+    expect(out).toBe([
+      'INSERT INTO __mj."EntityField" ("ID", "AllowsNull", "IsVirtual") VALUES',
+      "('a', -- V202608291500's fields (placeholder)",
+      'TRUE, FALSE), /* second row\'s (note) */',
+      "('b', FALSE, TRUE);",
+      'UPDATE __mj."Entity" SET "AutoUpdateCategory" = TRUE;',
+    ].join('\n'));
+  });
+
+  it('coerces every UNION/UNION ALL/EXCEPT/INTERSECT branch and DISTINCT projections for core boolean columns (Astra R4 M30)', () => {
+    const unionSql = 'INSERT INTO __mj."Entity" ("AllowCreateAPI") SELECT 1 UNION SELECT 0;';
+    expect(CastBooleanInsertValues(unionSql, coreCols)).toBe(
+      'INSERT INTO __mj."Entity" ("AllowCreateAPI") SELECT TRUE UNION SELECT FALSE;',
+    );
+
+    const chainedSql =
+      'INSERT INTO __mj."Entity" ("AllowCreateAPI") SELECT DISTINCT 1 UNION ALL SELECT DISTINCT 0 EXCEPT SELECT 1 INTERSECT SELECT 0;';
+    expect(CastBooleanInsertValues(chainedSql, coreCols)).toBe(
+      'INSERT INTO __mj."Entity" ("AllowCreateAPI") SELECT DISTINCT TRUE UNION ALL SELECT DISTINCT FALSE EXCEPT SELECT TRUE INTERSECT SELECT FALSE;',
+    );
+
+    const distinctOnSql =
+      'INSERT INTO __mj."Entity" ("ID", "AllowCreateAPI") SELECT DISTINCT ON ("ID") \'a\', 1 FROM __mj."Other" WHERE EXISTS (SELECT 1 FROM app."Foo") UNION SELECT \'b\', 0 FROM __mj."Other";';
+    const distinctOnOut = CastBooleanInsertValues(distinctOnSql, coreCols);
+    expect(distinctOnOut).toContain(`SELECT DISTINCT ON ("ID") 'a', TRUE FROM`);
+    expect(distinctOnOut).toContain(`EXISTS (SELECT 1 FROM app."Foo")`);
+    expect(distinctOnOut).toContain(`UNION SELECT 'b', FALSE FROM`);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// AddNullsNotDistinct — balanced parens, inline UNIQUE, multi-constraint (#5194)
+// ---------------------------------------------------------------------------
+describe('AddNullsNotDistinct (#5194)', () => {
+  it('places NULLS NOT DISTINCT after balanced expression index parens (never inside LOWER(...))', () => {
+    const sql = 'CREATE UNIQUE INDEX UX_X ON s."T" (LOWER("Email"));';
+    expect(AddNullsNotDistinct(sql)).toBe(
+      'CREATE UNIQUE INDEX UX_X ON s."T" (LOWER("Email")) NULLS NOT DISTINCT;'
+    );
+  });
+
+  it('places NULLS NOT DISTINCT after expression index with INCLUDE and before WHERE', () => {
+    const sql = `CREATE UNIQUE INDEX UX_X ON s."T" (LOWER("Email"), COALESCE("Code", '')) INCLUDE ("A") WHERE "IsDeleted" = FALSE;`;
+    expect(AddNullsNotDistinct(sql)).toBe(
+      `CREATE UNIQUE INDEX UX_X ON s."T" (LOWER("Email"), COALESCE("Code", '')) INCLUDE ("A") NULLS NOT DISTINCT WHERE "IsDeleted" = FALSE;`
+    );
+  });
+
+  it('adds NULLS NOT DISTINCT to inline column-level UNIQUE constraints', () => {
+    const sql = 'CREATE TABLE s."T" ("ID" UUID PRIMARY KEY, "Email" VARCHAR(255) UNIQUE, "Code" VARCHAR(50) NOT NULL UNIQUE);';
+    expect(AddNullsNotDistinct(sql)).toBe(
+      'CREATE TABLE s."T" ("ID" UUID PRIMARY KEY, "Email" VARCHAR(255) UNIQUE NULLS NOT DISTINCT, "Code" VARCHAR(50) NOT NULL UNIQUE NULLS NOT DISTINCT);'
+    );
+  });
+
+  it('handles multiple UNIQUE constraints in one CREATE TABLE even when one already has NULLS NOT DISTINCT', () => {
+    const sql = [
+      'CREATE TABLE s."T" (',
+      '  "Email" VARCHAR(255) UNIQUE NULLS NOT DISTINCT,',
+      '  "Slug" VARCHAR(100) UNIQUE,',
+      '  "Legacy" VARCHAR(100) UNIQUE NULLS DISTINCT,',
+      '  CONSTRAINT "UQ_T_Code" UNIQUE ("Code")',
+      ');',
+    ].join('\n');
+    const out = AddNullsNotDistinct(sql);
+    expect(out).toContain('"Email" VARCHAR(255) UNIQUE NULLS NOT DISTINCT,');
+    expect(out).not.toContain('NULLS NOT DISTINCT NULLS NOT DISTINCT');
+    expect(out).toContain('"Slug" VARCHAR(100) UNIQUE NULLS NOT DISTINCT,');
+    expect(out).toContain('"Legacy" VARCHAR(100) UNIQUE NULLS DISTINCT,');
+    expect(out).toContain('CONSTRAINT "UQ_T_Code" UNIQUE NULLS NOT DISTINCT ("Code")');
+  });
+
+  it('does not modify UNIQUE inside string literals or comments', () => {
+    const sql = `SELECT 'UNIQUE (a)' -- CREATE UNIQUE INDEX x ON t (a)`;
+    expect(AddNullsNotDistinct(sql)).toBe(sql);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// ConvertSwitchOffset & date_trunc idioms (#7675)
+// ---------------------------------------------------------------------------
+describe('ConvertSwitchOffset (#7675)', () => {
+  it('converts UTC literal offsets inside CAST(... AS DATETIME2(0)) to (x AT TIME ZONE \'UTC\')', () => {
+    for (const off of ["'+00:00'", "'-00:00'", "'00:00'", "'+0:00'", "'-0:00'", "'UTC'", '0']) {
+      expect(ConvertSwitchOffset(`CAST(SWITCHOFFSET(t."CreatedAt", ${off}) AS DATETIME2(0))`))
+        .toBe(`CAST((t."CreatedAt" AT TIME ZONE 'UTC') AS DATETIME2(0))`);
+    }
+  });
+
+  it('converts non-zero literal ±HH:MM offsets inside CAST(... AS DATETIME2(0)) with POSIX-safe INTERVAL arithmetic', () => {
+    expect(ConvertSwitchOffset(`CAST(SWITCHOFFSET(x, '+05:30') AS DATETIME2(0))`))
+      .toBe(`CAST(((x AT TIME ZONE 'UTC') + INTERVAL '5 hours 30 minutes') AS DATETIME2(0))`);
+    expect(ConvertSwitchOffset(`CAST(SWITCHOFFSET(x, '-07:00') AS DATETIME2(0))`))
+      .toBe(`CAST(((x AT TIME ZONE 'UTC') - INTERVAL '7 hours') AS DATETIME2(0))`);
+    expect(ConvertSwitchOffset(`CAST(SWITCHOFFSET(x, '+01:00') AS DATETIME2(0))`))
+      .toBe(`CAST(((x AT TIME ZONE 'UTC') + INTERVAL '1 hour') AS DATETIME2(0))`);
+  });
+
+  it('converts non-zero integer minute offsets inside CAST(... AS DATETIME2(0)) with POSIX-safe INTERVAL arithmetic', () => {
+    expect(ConvertSwitchOffset('CAST(SWITCHOFFSET(x, 330) AS DATETIME2(0))'))
+      .toBe(`CAST(((x AT TIME ZONE 'UTC') + INTERVAL '5 hours 30 minutes') AS DATETIME2(0))`);
+    expect(ConvertSwitchOffset('CAST(SWITCHOFFSET(x, -420) AS DATETIME2(0))'))
+      .toBe(`CAST(((x AT TIME ZONE 'UTC') - INTERVAL '7 hours') AS DATETIME2(0))`);
+  });
+
+  it('converts SWITCHOFFSET inside CONVERT, DATEADD, DATEDIFF, and CAST AS DATE/DATETIME/TIMESTAMP', () => {
+    expect(ConvertSwitchOffset(`CONVERT(DATETIME2(0), SWITCHOFFSET(x, '+00:00'))`))
+      .toBe(`CONVERT(DATETIME2(0), (x AT TIME ZONE 'UTC'))`);
+    expect(ConvertSwitchOffset(`DATEADD(day, 1, SWITCHOFFSET(x, '+00:00'))`))
+      .toBe(`DATEADD(day, 1, (x AT TIME ZONE 'UTC'))`);
+    expect(ConvertSwitchOffset(`DATEDIFF(hour, 0, SWITCHOFFSET(x, '+00:00'))`))
+      .toBe(`DATEDIFF(hour, 0, (x AT TIME ZONE 'UTC'))`);
+    expect(ConvertSwitchOffset(`CAST(SWITCHOFFSET(x, '+00:00') AS DATE)`))
+      .toBe(`CAST((x AT TIME ZONE 'UTC') AS DATE)`);
+    expect(ConvertSwitchOffset(`CAST(SWITCHOFFSET(x, '+00:00') AS DATETIME)`))
+      .toBe(`CAST((x AT TIME ZONE 'UTC') AS DATETIME)`);
+    expect(ConvertSwitchOffset(`CAST(SWITCHOFFSET(x, '+00:00') AS TIMESTAMP(6))`))
+      .toBe(`CAST((x AT TIME ZONE 'UTC') AS TIMESTAMP(6))`);
+  });
+
+  it('emits NeedsHandAuthoring SWITCHOFFSET-OUTSIDE-CAST when SWITCHOFFSET appears standalone outside a cast/truncation context', () => {
+    const bareSelect = ConvertSwitchOffset(`SELECT SWITCHOFFSET(x, '+00:00')`);
+    expect(bareSelect).toContain('-- NEEDS HAND AUTHORING: SWITCHOFFSET-OUTSIDE-CAST');
+
+    const whereCmp = ConvertSwitchOffset(`SELECT * FROM t WHERE SWITCHOFFSET(x, '+00:00') = x`);
+    expect(whereCmp).toContain('-- NEEDS HAND AUTHORING: SWITCHOFFSET-OUTSIDE-CAST');
+
+    const tzCast = ConvertSwitchOffset(`CAST(SWITCHOFFSET(x, '+00:00') AS DATETIMEOFFSET(7))`);
+    expect(tzCast).toContain('-- NEEDS HAND AUTHORING: SWITCHOFFSET-OUTSIDE-CAST');
+  });
+
+  it('emits NeedsHandAuthoring marker for dynamic/non-literal offsets', () => {
+    const out = ConvertSwitchOffset('CAST(SWITCHOFFSET(x, @tzOffset) AS DATETIME2(0))');
+    expect(out).toContain('-- NEEDS HAND AUTHORING: SWITCHOFFSET-DYNAMIC');
+    expect(out).not.toMatch(/CAST\(SWITCHOFFSET\(/);
+  });
+
+  it('handles nested expressions inside CAST and leaves string literals untouched', () => {
+    expect(ConvertSwitchOffset(`CAST(SWITCHOFFSET(COALESCE(a."At", NOW()), '+00:00') AS DATETIME2(0))`))
+      .toBe(`CAST((COALESCE(a."At", NOW()) AT TIME ZONE 'UTC') AS DATETIME2(0))`);
+    const lit = `SELECT 'SWITCHOFFSET(x, ''+00:00'')'`;
+    expect(ConvertSwitchOffset(lit)).toBe(lit);
+  });
+
+  it('scales linearly (< 50ms) on 50 KB+ inputs with many cast-wrapped and outside-cast SWITCHOFFSET calls (#6479)', () => {
+    const castChunk = `CAST(SWITCHOFFSET(x, '+00:00') AS DATETIME2(7)), `;
+    const castSql = 'SELECT ' + castChunk.repeat(1100) + '1';
+    expect(castSql.length).toBeGreaterThan(50000);
+    const t0 = performance.now();
+    const castOut = ConvertSwitchOffset(castSql);
+    expect(performance.now() - t0).toBeLessThan(50);
+    expect(castOut).toContain(`AT TIME ZONE 'UTC'`);
+
+    const bareChunk = `SWITCHOFFSET(x, '+00:00'), `;
+    const bareSql = 'SELECT ' + bareChunk.repeat(2000) + '1';
+    expect(bareSql.length).toBeGreaterThan(50000);
+    const t1 = performance.now();
+    const bareOut = ConvertSwitchOffset(bareSql);
+    expect(performance.now() - t1).toBeLessThan(50);
+    expect(bareOut).toContain('SWITCHOFFSET-OUTSIDE-CAST');
+  });
+});
+
+describe('ConvertCastTypes — ReDoS resistance (#6479)', () => {
+  it('handles 50 KB+ adversarial whitespace inside CAST(... AT TIME ZONE ...) in under 50ms', () => {
+    const pad = ' '.repeat(50000);
+    const inputs = [
+      `SELECT CAST(x AT TIME ZONE 'UTC'${pad} AS NOTADATE)`,
+      `SELECT CAST(x AT TIME ZONE 'UTC'${pad} DATE)`,
+      `SELECT CAST(CAST(x AT TIME ZONE 'UTC'${pad} AS TIMESTAMP(6))${pad} AS NOTADATE)`,
+      `SELECT CAST(CAST(x AT TIME ZONE 'UTC'${pad} TIMESTAMP(6)) AS DATE)`,
+    ];
+    for (const sql of inputs) {
+      expect(sql.length).toBeGreaterThan(50000);
+      const start = performance.now();
+      ConvertCastTypes(sql);
+      expect(performance.now() - start).toBeLessThan(50);
+    }
+  });
+});
+
+describe('DATEADD/DATEDIFF date_trunc & CAST UTC simplification (#7675)', () => {
+  it('rewrites matching DATEADD(u, DATEDIFF(u, base, expr), base) to date_trunc', () => {
+    expect(ConvertDateFunctions('DATEADD(hour, DATEDIFF(hour, 0, t."StartedAt"), 0)'))
+      .toBe(`date_trunc('hour', t."StartedAt")`);
+    expect(ConvertDateFunctions("DATEADD(day, DATEDIFF(dd, '1900-01-01', t.\"CreatedAt\"), '1900-01-01')"))
+      .toBe(`date_trunc('day', t."CreatedAt")`);
+    expect(ConvertDateFunctions("DATEADD(minute, DATEDIFF(mi, '2000-01-01', x), '2000-01-01')"))
+      .toBe(`date_trunc('minute', x)`);
+    expect(ConvertDateFunctions("DATEADD(month, DATEDIFF(mm, CAST('2000-01-01' AS DATETIME2(7)), x), CAST('2000-01-01' AS DATETIME2(7)))"))
+      .toBe(`date_trunc('month', x)`);
+    expect(ConvertDateFunctions("DATEADD(yyyy, DATEDIFF(year, '1900-01-01', x), 0)"))
+      .toBe(`date_trunc('year', x)`);
+  });
+
+  it('composes SWITCHOFFSET inside DATEADD/DATEDIFF date_trunc', () => {
+    expect(ConvertDateFunctions(`DATEADD(hour, DATEDIFF(hour, 0, SWITCHOFFSET(t."RunAt", '+00:00')), 0)`))
+      .toBe(`date_trunc('hour', (t."RunAt" AT TIME ZONE 'UTC'))`);
+  });
+
+  it('does NOT rewrite to date_trunc when bases or units mismatch or base is non-constant', () => {
+    const mismatchedBases = ConvertDateFunctions("DATEADD(day, DATEDIFF(day, '1900-01-01', x), '2000-01-01')");
+    expect(mismatchedBases).not.toContain('date_trunc');
+
+    const mismatchedUnits = ConvertDateFunctions('DATEADD(hour, DATEDIFF(day, 0, x), 0)');
+    expect(mismatchedUnits).not.toContain('date_trunc');
+
+    const dynamicBase = ConvertDateFunctions('DATEADD(day, DATEDIFF(day, t."StartDate", x), t."StartDate")');
+    expect(dynamicBase).not.toContain('date_trunc');
+
+    const midMonthBase = ConvertDateFunctions("DATEADD(month, DATEDIFF(month, '2020-03-15', x), '2020-03-15')");
+    expect(midMonthBase).not.toContain('date_trunc');
+  });
+
+  it('handles nested parens in DATEADD, DATEPART, YEAR/MONTH/DAY', () => {
+    expect(ConvertDateFunctions('DATEADD(day, 1, NOW())'))
+      .toBe(`(NOW() + 1 * INTERVAL '1 day')`);
+    expect(ConvertDateFunctions('DATEPART(year, COALESCE(a, b))'))
+      .toBe('EXTRACT(YEAR FROM COALESCE(a, b))');
+    expect(ConvertDateFunctions('YEAR(COALESCE(a, b))'))
+      .toBe('EXTRACT(YEAR FROM COALESCE(a, b))');
+  });
+
+  it('simplifies CAST(CAST(SWITCHOFFSET(x, \'+00:00\') AS DATETIME2(7)) AS DATE) to clean UTC DATE cast', () => {
+    const afterCast = ConvertCastTypes(`CAST(CAST(SWITCHOFFSET(t."RunAt", '+00:00') AS DATETIME2(7)) AS DATE)`);
+    expect(afterCast).toBe(`CAST(CAST(SWITCHOFFSET(t."RunAt", '+00:00') AS TIMESTAMP) AS DATE)`);
+    const afterDate = ConvertDateFunctions(afterCast);
+    expect(afterDate).toBe(`CAST((t."RunAt" AT TIME ZONE 'UTC') AS DATE)`);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// String-literal safety (#5567 item 3)
+// ---------------------------------------------------------------------------
+describe('String-literal preservation across ExpressionHelpers (#5567)', () => {
+  it('ConvertCastTypes preserves AS NVARCHAR / AS BIT / AS DATETIME inside string literals', () => {
+    const sql = `SELECT 'CAST(x AS NVARCHAR(50)) AS BIT AS DATETIME' AS "Doc", CAST(col AS NVARCHAR(50))`;
+    expect(ConvertCastTypes(sql))
+      .toBe(`SELECT 'CAST(x AS NVARCHAR(50)) AS BIT AS DATETIME' AS "Doc", CAST(col AS VARCHAR(50))`);
+  });
+
+  it('ConvertDateFunctions preserves DATEADD/DATEDIFF/DATEPART/YEAR inside string literals', () => {
+    const sql = `SELECT 'DATEADD(day, 1, x) DATEDIFF(day, a, b) DATEPART(year, x) YEAR(x)'`;
+    expect(ConvertDateFunctions(sql)).toBe(sql);
+  });
+
+  it('ConvertCommonFunctions preserves ISNULL/GETDATE/LEN/MERGE inside string literals and comments', () => {
+    const sql = `SELECT 'ISNULL(a, b) GETDATE() LEN(x)' -- ISNULL(c, d)\n, ISNULL("A", 0)`;
+    expect(ConvertCommonFunctions(sql))
+      .toBe(`SELECT 'ISNULL(a, b) GETDATE() LEN(x)' -- ISNULL(c, d)\n, COALESCE("A", 0)`);
+  });
+
+  it('RemoveCollate preserves COLLATE inside string literals', () => {
+    const sql = `SELECT 'foo COLLATE SQL_Latin1_General_CP1_CI_AS' FROM t WHERE a COLLATE SQL_Latin1_General_CP1_CI_AS = 'x'`;
+    expect(RemoveCollate(sql))
+      .toBe(`SELECT 'foo COLLATE SQL_Latin1_General_CP1_CI_AS' FROM t WHERE a = 'x'`);
+  });
+
+  it('ConvertConvertFunction preserves CONVERT(...) inside string literals', () => {
+    const sql = `SELECT 'CONVERT(INT, x)', CONVERT(INT, y)`;
+    expect(ConvertConvertFunction(sql))
+      .toBe(`SELECT 'CONVERT(INT, x)', CAST(y AS INTEGER)`);
   });
 });

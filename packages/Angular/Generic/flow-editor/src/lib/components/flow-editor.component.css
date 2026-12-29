@@ -210,20 +210,22 @@
 
 .mj-flow-connection-label {
   display: inline-flex;
-  align-items: flex-start;
+  align-items: center;
   gap: 5px;
   background: var(--mj-bg-surface);
   border: 1.5px solid var(--mj-border-strong);
-  border-radius: 5px;
-  padding: 4px 10px;
-  font-size: 11px;
-  font-weight: 500;
-  color: var(--mj-text-secondary);
+  border-radius: var(--mj-radius-pill);
+  padding: 5px 13px;
+  font-size: 12px;
+  font-weight: var(--mj-font-medium);
+  letter-spacing: 0.01em;
+  color: var(--mj-text-primary);
   white-space: nowrap;
   box-shadow: var(--mj-shadow-sm);
   pointer-events: none;
-  line-height: 1.4;
+  line-height: 1.3;
   text-align: center;
+  z-index: 12;
 }
 
 .mj-flow-connection-label-icon {
@@ -444,7 +446,41 @@ f-line-alignment {
 }
 
 .mj-flow-context-menu-item--danger:hover {
-  background-color: var(--mj-status-error-subtle);
+  background-color: var(--mj-status-error-bg);
+}
+
+.mj-flow-connection-untaken path {
+  opacity: 0.45;
+  stroke-dasharray: 5 4;
+}
+
+.mj-flow-connection-forced path {
+  stroke-dasharray: 3 4;
+}
+
+.mj-flow-editor-legend-box--start {
+  border-color: var(--mj-status-success);
+  background: var(--mj-status-success-bg);
+}
+
+.mj-flow-editor-legend-box--warn {
+  border-color: var(--mj-status-warning);
+  background: var(--mj-status-warning-bg);
+}
+
+.mj-flow-editor-legend-icon--ok {
+  color: var(--mj-status-success);
+  font-size: 10px;
+}
+
+.mj-flow-editor-legend-icon--err {
+  color: var(--mj-status-error);
+  font-size: 10px;
+}
+
+.mj-flow-editor-legend-icon--warn {
+  color: var(--mj-status-warning);
+  font-size: 10px;
 }
 
 .mj-flow-context-menu-item--danger i {

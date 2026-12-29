@@ -16,7 +16,7 @@
  */
 
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import type { CompositeKey, UserInfo } from '@memberjunction/core';
+import type { RunViewParams, UserInfo } from '@memberjunction/core';
 import { IntegrationEngine } from '../IntegrationEngine.js';
 
 let mockRunViewFn: ReturnType<typeof vi.fn>;
@@ -83,13 +83,9 @@ describe('IntegrationEngine.LoadAllRecordMaps', () => {
 
         await loadAllRecordMaps(engine);
 
-        const calls = mockRunViewFn.mock.calls.map(c => c[0] as {
-            StartRow?: number; AfterKey?: CompositeKey; MaxRows: number;
-            IgnoreMaxRows: boolean; OrderBy: string; BypassCache: boolean; Fields: string[];
-        });
+        const calls = mockRunViewFn.mock.calls.map(c => c[0] as RunViewParams);
 
-        // Keyset, not OFFSET. StartRow would set the provider's usingPagination flag and force a
-        // COUNT(*) over the whole record-map view on every page.
+        // Seeking and skipping the full-filter count are independent decisions.
         for (const c of calls) expect(c.StartRow).toBeUndefined();
 
         expect(calls[0].AfterKey).toBeUndefined();                     // first page seeks from nothing
@@ -98,6 +94,7 @@ describe('IntegrationEngine.LoadAllRecordMaps', () => {
 
         for (const c of calls) {
             expect(c.MaxRows).toBe(PAGE_SIZE);
+            expect(c.SkipTotalRowCount).toBe(true);
             expect(c.IgnoreMaxRows).toBeUndefined(); // IgnoreMaxRows drops MaxRows too — one page would be the whole map
             expect(c.OrderBy).toBe('ID ASC');        // keyset requires the sort to be the PK alone
             expect(c.BypassCache).toBe(true);        // sync decisions need committed state

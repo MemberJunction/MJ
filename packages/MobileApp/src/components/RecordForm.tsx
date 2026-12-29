@@ -17,7 +17,8 @@ import { useState } from 'react';
 import { Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 import { Icons } from '@/components/Icon';
 import type { FieldEditorDescriptor, FieldValidationError, FieldValue } from '@/data/services/record-edit';
-import { Colors, Radius, Type } from '@/theme/tokens';
+import { UseTheme, UseThemedStyles } from '@/theme/ThemeContext';
+import { Radius, Type, type MobileColorPalette } from '@/theme/tokens';
 
 /** Props for {@link RecordForm}. */
 export type RecordFormProps = {
@@ -49,6 +50,7 @@ function asText(value: FieldValue): string {
  * @param props See {@link RecordFormProps}.
  */
 export function RecordForm(props: RecordFormProps) {
+    const styles = UseThemedStyles(createStyles);
     const { Descriptors: descriptors, Values: values, Errors: errors, OnChange: onChange, Disabled: disabled } = props;
     return (
         <View style={styles.form}>
@@ -77,6 +79,7 @@ type FieldRowProps = {
 
 /** A single labeled field: label + required marker, the editor, and any error. */
 function FieldRow({ descriptor, value, error, disabled, onChange }: FieldRowProps) {
+    const styles = UseThemedStyles(createStyles);
     return (
         <View style={styles.row}>
             <Text style={styles.label}>
@@ -124,6 +127,8 @@ type StringEditorProps = {
 
 /** A single- or multi-line `TextInput` used by the text/number/date/longtext kinds. */
 function StringEditor({ value, hasError, disabled, multiline, numeric, placeholder, accessibilityLabel, testID, onChange }: StringEditorProps) {
+    const { Colors } = UseTheme();
+    const styles = UseThemedStyles(createStyles);
     return (
         <TextInput
             style={[styles.input, multiline && styles.inputMultiline, hasError && styles.inputError, disabled && styles.inputDisabled]}
@@ -143,6 +148,7 @@ function StringEditor({ value, hasError, disabled, multiline, numeric, placehold
 
 /** An on/off toggle mirroring the app's settings switch style. */
 function ToggleEditor({ value, disabled, onChange }: { value: boolean; disabled: boolean; onChange: (v: boolean) => void }) {
+    const styles = UseThemedStyles(createStyles);
     return (
         <Pressable disabled={disabled} onPress={() => onChange(!value)} style={styles.toggleRow}>
             <View style={[styles.toggle, !value && styles.toggleOff, disabled && styles.inputDisabled]}>
@@ -155,6 +161,8 @@ function ToggleEditor({ value, disabled, onChange }: { value: boolean; disabled:
 
 /** A tap-to-expand value-list picker rendered inline (no modal overlay). */
 function DropdownEditor({ descriptor, value, hasError, disabled, onChange }: FieldRowProps & { value: string; hasError: boolean }) {
+    const { Colors } = UseTheme();
+    const styles = UseThemedStyles(createStyles);
     const [open, setOpen] = useState(false);
     const selected = descriptor.Options.find((o) => o.value === value);
     return (
@@ -195,7 +203,7 @@ function DropdownEditor({ descriptor, value, hasError, disabled, onChange }: Fie
     );
 }
 
-const styles = StyleSheet.create({
+const createStyles = (Colors: MobileColorPalette) => StyleSheet.create({
     form: { gap: 16 },
     row: { gap: 6 },
     label: { fontSize: 13, fontWeight: Type.semibold, color: Colors.ink2 },

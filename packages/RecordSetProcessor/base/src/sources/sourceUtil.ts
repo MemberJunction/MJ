@@ -71,6 +71,8 @@ export async function PageEntityByFilter(opts: {
         MaxRows: batchSize,
         BypassCache: true,
         ExtraFilter: filter,
+        // The processor records the total on the first batch and reuses it for progress.
+        SkipTotalRowCount: useKeyset ? cursor?.Key != null : (cursor?.Offset ?? 0) > 0,
     };
 
     const offset = cursor?.Offset ?? 0;

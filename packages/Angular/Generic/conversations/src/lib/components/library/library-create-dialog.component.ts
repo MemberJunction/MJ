@@ -3,20 +3,25 @@ import {
   Component,
   EventEmitter,
   Input,
-  OnChanges,
   Output,
-  SimpleChanges,
   inject,
 } from '@angular/core';
 import { BaseAngularComponent } from '@memberjunction/ng-base-types';
 import { RunView, UserInfo } from '@memberjunction/core';
 import {
   ArtifactMetadataEngine,
+  ArtifactSynthesisTargetKind,
+  BrandKitEngine,
   MJArtifactTypeEntity,
   MJArtifactVersionEntity,
+  MJBrandKitEntity,
+  MJVideoArchetypeEntity,
+  UserInfoEngine,
+  VideoStudioEngine,
 } from '@memberjunction/core-entities';
-import { EscapeSQLString } from '@memberjunction/global';
+import { EscapeSQLString, UUIDsEqual } from '@memberjunction/global';
 import { GraphQLFileStorageClient } from '@memberjunction/graphql-dataprovider';
+import type { StarterMediaBriefOptions } from '@memberjunction/ng-artifacts';
 import { MJNotificationService } from '@memberjunction/ng-notifications';
 import {
   CreatedLibraryArtifactResult,
@@ -24,6 +29,7 @@ import {
   LibraryDriveExportFormat,
   LibraryStarterKind,
   RemoteDriveFileExistsError,
+  SynthesizeArtifactFromSourcesResult,
 } from '../../services/library-creation.service';
 import {
   LibraryCollectionNode,
@@ -31,7 +37,36 @@ import {
   LibraryItemSummary,
 } from './library.models';
 
-export type LibraryCreateDialogTab = 'blank' | 'upload' | 'custom';
+export type LibraryCreateDialogTab = 'blank' | 'upload' | 'synthesize' | 'custom';
+
+const SETTING_LAST_SYNTHESIS_TARGET = 'Library/LastSynthesisTargetKind';
+
+interface SynthesisTargetOption {
+  Kind: ArtifactSynthesisTargetKind;
+  Label: string;
+  Icon: string;
+}
+
+const SYNTHESIS_TARGET_OPTIONS: ReadonlyArray<SynthesisTargetOption> = [
+  { Kind: 'presentation', Label: 'Presentation', Icon: 'fa-solid fa-person-chalkboard' },
+  { Kind: 'document', Label: 'Markdown Document', Icon: 'fa-solid fa-file-lines' },
+  { Kind: 'spreadsheet', Label: 'Excel Spreadsheet', Icon: 'fa-solid fa-table-cells' },
+];
+
+const SYNTHESIS_GOAL_PRESETS: ReadonlyArray<{ Label: string; Goal: string }> = [
+  {
+    Label: 'Executive Briefing',
+    Goal: 'Synthesize key insights, top risks, metrics, and actionable next steps for leadership.',
+  },
+  {
+    Label: 'Combined Memo',
+    Goal: 'Merge narratives and supporting quantitative evidence into a cohesive written brief.',
+  },
+  {
+    Label: 'KPI Rollup',
+    Goal: 'Consolidate recurring KPIs, figures, and highlights into a structured summary matrix.',
+  },
+];
 
 interface StarterTileOption {
   Kind: LibraryStarterKind;
@@ -75,6 +110,30 @@ const STARTER_TILES: ReadonlyArray<StarterTileOption> = [
     AccentClass: 'accent-query',
     DefaultName: 'Untitled Data Query',
   },
+  {
+    Kind: 'image_production',
+    Title: 'Image Production',
+    Subtitle: 'Frontier image variants, brand kits & region pins',
+    Icon: 'fa-solid fa-wand-magic-sparkles',
+    AccentClass: 'accent-media',
+    DefaultName: 'Untitled Image Production',
+  },
+  {
+    Kind: 'video_production',
+    Title: 'Video Production',
+    Subtitle: 'Slotted beats, captions & 1-click governed cuts',
+    Icon: 'fa-solid fa-clapperboard',
+    AccentClass: 'accent-media',
+    DefaultName: 'Untitled Video Production',
+  },
+  {
+    Kind: 'audio_production',
+    Title: 'Audio Production',
+    Subtitle: 'Executive audio briefings, waveform & transcript',
+    Icon: 'fa-solid fa-microphone-lines',
+    AccentClass: 'accent-media',
+    DefaultName: 'Untitled Audio Production',
+  },
 ];
 
 @Component({
@@ -113,6 +172,18 @@ const STARTER_TILES: ReadonlyArray<StarterTileOption> = [
             >
               <i class="fa-solid fa-cloud-arrow-up"></i>
               <span>Upload / Convert File</span>
+            </button>
+            <button
+              type="button"
+              role="tab"
+              class="create-mode-tab"
+              [class.active]="ActiveTab === 'synthesize'"
+              [attr.aria-selected]="ActiveTab === 'synthesize'"
+              (click)="SwitchTab('synthesize')"
+              data-testid="library-create-tab-synthesize"
+            >
+              <i class="fa-solid fa-wand-magic-sparkles"></i>
+              <span>Synthesize with AI</span>
             </button>
             <button
               type="button"
@@ -171,6 +242,185 @@ const STARTER_TILES: ReadonlyArray<StarterTileOption> = [
                 placeholder="Short summary for collaborators..."
               />
             </div>
+
+            @if (IsMediaStarterSelected) {
+              <div class="media-brief-section" data-testid="library-create-media-brief-section">
+                <div class="media-brief-header">
+                  <i class="fa-solid fa-clapperboard" aria-hidden="true"></i>
+                  <span>Creative Brief &amp; Production Defaults</span>
+                </div>
+
+                <div class="field-group">
+                  <label class="field-label" for="lib-create-media-prompt">
+                    What do you want to make? (Creative Brief / Prompt)
+                  </label>
+                  <textarea
+                    id="lib-create-media-prompt"
+                    class="field-textarea field-textarea-prose"
+                    rows="3"
+                    [(ngModel)]="MediaPrompt"
+                    [placeholder]="MediaPromptPlaceholder"
+                    data-testid="library-create-media-prompt-input"
+                  ></textarea>
+                </div>
+
+                <div class="field-row">
+                  <div class="field-group flex-1">
+                    <label class="field-label" for="lib-create-media-audience">Target Audience</label>
+                    <input
+                      id="lib-create-media-audience"
+                      type="text"
+                      class="field-input"
+                      [(ngModel)]="MediaAudience"
+                      placeholder="e.g., Executive Leadership, Customers..."
+                      data-testid="library-create-media-audience-input"
+                    />
+                  </div>
+
+                  <div class="field-group flex-1">
+                    <label class="field-label" for="lib-create-media-brand-kit">Brand Kit</label>
+                    <select
+                      id="lib-create-media-brand-kit"
+                      class="field-select"
+                      [(ngModel)]="MediaBrandKitId"
+                      data-testid="library-create-media-brand-kit-select"
+                    >
+                      <option value="">Default / Choose later</option>
+                      @for (kit of AvailableBrandKits; track kit.ID) {
+                        <option [value]="kit.ID">{{ kit.Name }}</option>
+                      }
+                    </select>
+                  </div>
+                </div>
+
+                @if (SelectedKind === 'video_production') {
+                  <div class="field-row">
+                    <div class="field-group flex-1">
+                      <label class="field-label" for="lib-create-video-format">Aspect Ratio</label>
+                      <select
+                        id="lib-create-video-format"
+                        class="field-select"
+                        [(ngModel)]="MediaVideoFormat"
+                        data-testid="library-create-video-format-select"
+                      >
+                        <option value="16:9">16:9 Landscape</option>
+                        <option value="9:16">9:16 Vertical</option>
+                        <option value="1:1">1:1 Square</option>
+                      </select>
+                    </div>
+
+                    <div class="field-group flex-1">
+                      <label class="field-label" for="lib-create-video-duration">Duration (seconds)</label>
+                      <input
+                        id="lib-create-video-duration"
+                        type="number"
+                        class="field-input"
+                        min="5"
+                        max="300"
+                        [(ngModel)]="MediaVideoDurationSeconds"
+                        data-testid="library-create-video-duration-input"
+                      />
+                    </div>
+
+                    @if (AvailableVideoArchetypes.length > 0) {
+                      <div class="field-group flex-1">
+                        <label class="field-label" for="lib-create-video-archetype">Archetype (optional)</label>
+                        <select
+                          id="lib-create-video-archetype"
+                          class="field-select"
+                          [(ngModel)]="MediaVideoArchetypeId"
+                          data-testid="library-create-video-archetype-select"
+                        >
+                          <option value="">Auto / Choose in Media Studio</option>
+                          @for (arch of AvailableVideoArchetypes; track arch.ID) {
+                            <option [value]="arch.ID">{{ arch.Name }}</option>
+                          }
+                        </select>
+                      </div>
+                    }
+                  </div>
+                } @else if (SelectedKind === 'audio_production') {
+                  <div class="field-row">
+                    <div class="field-group flex-1">
+                      <label class="field-label" for="lib-create-audio-style">Format Style</label>
+                      <select
+                        id="lib-create-audio-style"
+                        class="field-select"
+                        [(ngModel)]="MediaAudioFormatStyle"
+                        data-testid="library-create-audio-style-select"
+                      >
+                        <option value="briefing">Executive Briefing</option>
+                        <option value="executive-summary">Executive Summary</option>
+                        <option value="podcast">Podcast</option>
+                        <option value="narration">Narration</option>
+                        <option value="custom">Custom</option>
+                      </select>
+                    </div>
+                    <div class="field-group flex-1">
+                      <label class="field-label" for="lib-create-audio-format">Output Format</label>
+                      <select
+                        id="lib-create-audio-format"
+                        class="field-select"
+                        [(ngModel)]="MediaAudioOutputFormat"
+                        data-testid="library-create-audio-format-select"
+                      >
+                        <option value="mp3">MP3</option>
+                        <option value="wav">WAV</option>
+                      </select>
+                    </div>
+                  </div>
+                } @else if (SelectedKind === 'image_production') {
+                  <div class="field-row">
+                    <div class="field-group flex-1">
+                      <label class="field-label" for="lib-create-image-style">Style Preset</label>
+                      <select
+                        id="lib-create-image-style"
+                        class="field-select"
+                        [(ngModel)]="MediaImageStylePreset"
+                        data-testid="library-create-image-style-select"
+                      >
+                        <option value="editorial">Editorial</option>
+                        <option value="photorealistic">Photorealistic</option>
+                        <option value="illustration">Illustration</option>
+                        <option value="isometric">Isometric</option>
+                        <option value="product-hero">Product Hero</option>
+                        <option value="diagram-visual">Diagram Visual</option>
+                        <option value="custom">Custom</option>
+                      </select>
+                    </div>
+                    <div class="field-group flex-1">
+                      <label class="field-label" for="lib-create-image-ratio">Aspect Ratio</label>
+                      <select
+                        id="lib-create-image-ratio"
+                        class="field-select"
+                        [(ngModel)]="MediaImageAspectRatio"
+                        data-testid="library-create-image-ratio-select"
+                      >
+                        <option value="16:9">16:9</option>
+                        <option value="1:1">1:1</option>
+                        <option value="4:5">4:5</option>
+                        <option value="9:16">9:16</option>
+                        <option value="3:2">3:2</option>
+                        <option value="21:9">21:9</option>
+                      </select>
+                    </div>
+                    <div class="field-group flex-1">
+                      <label class="field-label" for="lib-create-image-format">Format</label>
+                      <select
+                        id="lib-create-image-format"
+                        class="field-select"
+                        [(ngModel)]="MediaImageOutputFormat"
+                        data-testid="library-create-image-format-select"
+                      >
+                        <option value="png">PNG</option>
+                        <option value="webp">WebP</option>
+                        <option value="svg">SVG</option>
+                      </select>
+                    </div>
+                  </div>
+                }
+              </div>
+            }
           }
 
           @if (ActiveTab === 'upload') {
@@ -248,6 +498,124 @@ const STARTER_TILES: ReadonlyArray<StarterTileOption> = [
             </div>
           }
 
+          @if (ActiveTab === 'synthesize') {
+            <div class="synth-panel" data-testid="library-synthesize-panel">
+              <div class="field-group">
+                <label class="field-label">Target Output Format</label>
+                <div class="synth-target-row">
+                  @for (opt of SynthesisTargetOptions; track opt.Kind) {
+                    <button
+                      type="button"
+                      class="synth-target-pill"
+                      [class.active]="SynthesisTargetKind === opt.Kind"
+                      (click)="SelectSynthesisTarget(opt.Kind)"
+                      [attr.data-testid]="'synth-target-' + opt.Kind"
+                    >
+                      <i [class]="opt.Icon"></i>
+                      <span>{{ opt.Label }}</span>
+                    </button>
+                  }
+                </div>
+              </div>
+
+              <div class="field-group">
+                <div class="synth-sources-header">
+                  <label class="field-label">
+                    Source Artifacts ({{ SelectedSourceIds.size }} selected)
+                  </label>
+                  <div class="synth-source-actions">
+                    <button
+                      type="button"
+                      class="synth-mini-link"
+                      (click)="SelectAllVisibleSources()"
+                    >
+                      Select all
+                    </button>
+                    <button
+                      type="button"
+                      class="synth-mini-link"
+                      (click)="ClearSelectedSources()"
+                    >
+                      Clear
+                    </button>
+                  </div>
+                </div>
+                <input
+                  type="text"
+                  class="field-input"
+                  [(ngModel)]="SourceSearchQuery"
+                  placeholder="Filter Library items to combine..."
+                  data-testid="library-synth-source-search"
+                />
+                <div class="synth-source-list" data-testid="library-synthesize-sources">
+                  @if (FilteredSynthesisSources.length === 0) {
+                    <div class="synth-empty">No matching artifacts in Library.</div>
+                  } @else {
+                    @for (item of FilteredSynthesisSources; track item.Id) {
+                      <label class="synth-source-item" [class.checked]="IsSourceSelected(item.Id)">
+                        <input
+                          type="checkbox"
+                          [checked]="IsSourceSelected(item.Id)"
+                          (change)="ToggleSourceSelection(item.Id)"
+                          [attr.data-testid]="'synth-source-' + item.Id"
+                        />
+                        <i [class]="item.Icon + ' synth-source-icon'"></i>
+                        <span class="synth-source-name">{{ item.Name }}</span>
+                        <span class="synth-source-meta">{{ item.TypeName }} · v{{ item.LatestVersionNumber }}</span>
+                      </label>
+                    }
+                  }
+                </div>
+              </div>
+
+              <div class="field-group">
+                <label class="field-label" for="lib-synth-title">Synthesized Artifact Title</label>
+                <input
+                  id="lib-synth-title"
+                  type="text"
+                  class="field-input"
+                  [(ngModel)]="Title"
+                  placeholder="e.g., Q2 Executive Strategy Deck"
+                  data-testid="library-synthesize-title-input"
+                />
+              </div>
+
+              <div class="field-group">
+                <div class="synth-sources-header">
+                  <label class="field-label" for="lib-synth-goal">Synthesis Goal / Prompt</label>
+                  <div class="synth-presets">
+                    @for (preset of SynthesisGoalPresets; track preset.Label) {
+                      <button
+                        type="button"
+                        class="synth-preset-chip"
+                        (click)="SynthesisGoal = preset.Goal"
+                      >
+                        {{ preset.Label }}
+                      </button>
+                    }
+                  </div>
+                </div>
+                <textarea
+                  id="lib-synth-goal"
+                  class="field-textarea"
+                  rows="3"
+                  [(ngModel)]="SynthesisGoal"
+                  placeholder="Describe how the selected sources should be combined..."
+                  data-testid="library-synthesize-goal-input"
+                ></textarea>
+              </div>
+
+              <label class="synth-checkbox-row">
+                <input
+                  type="checkbox"
+                  [(ngModel)]="LinkChartsAndRanges"
+                  data-testid="library-synthesize-link-charts"
+                />
+                <span>Link live charts &amp; named ranges from selected Spreadsheets</span>
+              </label>
+            </div>
+          }
+
           @if (ActiveTab === 'custom') {
             <div class="field-row">
               <div class="field-group flex-1">
@@ -300,6 +668,13 @@ const STARTER_TILES: ReadonlyArray<StarterTileOption> = [
             </select>
           </div>
 
+          @if (IsSubmitting && ActiveTab === 'upload') {
+            <div class="import-progress-banner" role="status" aria-live="polite">
+              <i class="fa-solid fa-spinner fa-spin" aria-hidden="true"></i>
+              <span>Importing and preparing "{{ Title.trim() || SelectedFile?.name || 'document' }}"…</span>
+            </div>
+          }
+
           @if (ErrorMessage) {
             <mj-alert Variant="error">{{ ErrorMessage }}</mj-alert>
           }
@@ -316,12 +691,31 @@ const STARTER_TILES: ReadonlyArray<StarterTileOption> = [
           >
             @if (IsSubmitting) {
               <i class="fa-solid fa-spinner fa-spin"></i>
-              Creating…
+              {{
+                ActiveTab === 'synthesize' && SynthesisProgressMessage
+                  ? SynthesisProgressMessage
+                  : ActiveTab === 'upload'
+                    ? 'Importing…'
+                    : 'Creating…'
+              }}
             } @else {
               <i class="fa-solid fa-plus"></i>
               {{ SubmitButtonLabel }}
             }
           </button>
+          @if (ActiveTab === 'blank' && IsMediaStarterSelected) {
+            <button
+              type="button"
+              mjButton
+              variant="secondary"
+              [disabled]="!CanSubmit || IsSubmitting"
+              (click)="Submit(true)"
+              data-testid="library-create-open-video-studio-btn"
+            >
+              <i class="fa-solid fa-wand-magic-sparkles"></i>
+              Create &amp; Produce in Media Studio
+            </button>
+          }
           <button type="button" mjButton [disabled]="IsSubmitting" (click)="Cancel()">
             Cancel
           </button>
@@ -335,7 +729,45 @@ const STARTER_TILES: ReadonlyArray<StarterTileOption> = [
         display: flex;
         flex-direction: column;
         gap: var(--mj-space-4);
-        padding: var(--mj-space-2) 0;
+        padding: var(--mj-space-2) 4px var(--mj-space-2) 0;
+        max-height: 70vh;
+        overflow-y: auto;
+      }
+
+      .media-brief-section {
+        display: flex;
+        flex-direction: column;
+        gap: var(--mj-space-3);
+        padding: var(--mj-space-3);
+        border-radius: var(--mj-radius-md);
+        border: 1px solid color-mix(in srgb, var(--mj-brand-primary) 26%, var(--mj-border-default));
+        background: color-mix(in srgb, var(--mj-brand-primary) 4%, var(--mj-bg-surface-card));
+      }
+
+      .media-brief-header {
+        display: flex;
+        align-items: center;
+        gap: var(--mj-space-2);
+        font-size: var(--mj-text-sm);
+        font-weight: 600;
+        color: var(--mj-brand-primary);
+      }
+
+      .field-textarea-prose {
+        font-family: inherit;
+      }
+
+      .import-progress-banner {
+        display: flex;
+        align-items: center;
+        gap: var(--mj-space-2);
+        padding: var(--mj-space-3);
+        border-radius: var(--mj-radius-md);
+        border: 1px solid color-mix(in srgb, var(--mj-brand-primary) 30%, var(--mj-border-default));
+        background: color-mix(in srgb, var(--mj-brand-primary) 8%, var(--mj-bg-surface-card));
+        color: var(--mj-text-primary);
+        font-size: 13px;
+        font-weight: 500;
       }
 
       .create-mode-tabs {
@@ -421,6 +853,11 @@ const STARTER_TILES: ReadonlyArray<StarterTileOption> = [
       .starter-icon.accent-slide {
         color: var(--mj-status-warning);
         background: color-mix(in srgb, var(--mj-status-warning) 14%, var(--mj-bg-surface));
+      }
+
+      .starter-icon.accent-media {
+        color: var(--mj-brand-primary);
+        background: color-mix(in srgb, var(--mj-brand-primary) 14%, var(--mj-bg-surface));
       }
 
       .starter-title {
@@ -554,6 +991,148 @@ const STARTER_TILES: ReadonlyArray<StarterTileOption> = [
         color: var(--mj-text-muted);
       }
 
+      .synth-panel {
+        display: flex;
+        flex-direction: column;
+        gap: var(--mj-space-3);
+      }
+
+      .synth-target-row {
+        display: flex;
+        gap: var(--mj-space-2);
+        flex-wrap: wrap;
+      }
+
+      .synth-target-pill {
+        flex: 1;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        gap: var(--mj-space-2);
+        padding: 8px 10px;
+        border-radius: var(--mj-radius-md);
+        border: 1.5px solid var(--mj-border-default);
+        background: var(--mj-bg-surface);
+        color: var(--mj-text-secondary);
+        font-size: var(--mj-text-sm);
+        font-weight: 500;
+        cursor: pointer;
+      }
+
+      .synth-target-pill.active {
+        border-color: var(--mj-brand-primary);
+        color: var(--mj-brand-primary);
+        font-weight: 600;
+        background: color-mix(in srgb, var(--mj-brand-primary) 9%, var(--mj-bg-surface));
+      }
+
+      .synth-sources-header {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: var(--mj-space-2);
+        flex-wrap: wrap;
+      }
+
+      .synth-source-actions,
+      .synth-presets {
+        display: inline-flex;
+        align-items: center;
+        gap: var(--mj-space-2);
+        flex-wrap: wrap;
+      }
+
+      .synth-mini-link {
+        border: none;
+        background: transparent;
+        color: var(--mj-brand-primary);
+        font-size: 12px;
+        font-weight: 500;
+        cursor: pointer;
+        padding: 2px 4px;
+      }
+
+      .synth-preset-chip {
+        border: 1px solid var(--mj-border-default);
+        background: var(--mj-bg-surface-card);
+        color: var(--mj-text-secondary);
+        border-radius: var(--mj-radius-sm);
+        font-size: 11px;
+        padding: 2px 8px;
+        cursor: pointer;
+      }
+
+      .synth-preset-chip:hover {
+        border-color: var(--mj-brand-primary);
+        color: var(--mj-brand-primary);
+      }
+
+      .synth-source-list {
+        max-height: 170px;
+        overflow-y: auto;
+        border: 1px solid var(--mj-border-default);
+        border-radius: var(--mj-radius-md);
+        background: var(--mj-bg-surface);
+        display: flex;
+        flex-direction: column;
+      }
+
+      .synth-source-item {
+        display: flex;
+        align-items: center;
+        gap: var(--mj-space-2-5);
+        padding: 7px 10px;
+        border-bottom: 1px solid var(--mj-border-subtle, var(--mj-border-default));
+        cursor: pointer;
+        font-size: var(--mj-text-sm);
+      }
+
+      .synth-source-item:last-child {
+        border-bottom: none;
+      }
+
+      .synth-source-item.checked {
+        background: color-mix(in srgb, var(--mj-brand-primary) 6%, var(--mj-bg-surface));
+      }
+
+      .synth-source-icon {
+        color: var(--mj-brand-primary);
+        font-size: 13px;
+        flex-shrink: 0;
+      }
+
+      .synth-source-name {
+        flex: 1;
+        min-width: 0;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+        color: var(--mj-text-primary);
+        font-weight: 500;
+      }
+
+      .synth-source-meta {
+        font-size: 11px;
+        color: var(--mj-text-muted);
+        flex-shrink: 0;
+      }
+
+      .synth-empty {
+        padding: 14px;
+        text-align: center;
+        color: var(--mj-text-muted);
+        font-size: var(--mj-text-sm);
+      }
+
+      .synth-checkbox-row {
+        display: inline-flex;
+        align-items: center;
+        gap: var(--mj-space-2);
+        font-size: var(--mj-text-sm);
+        color: var(--mj-text-secondary);
+        cursor: pointer;
+      }
+
       @media (max-width: 600px) {
         .starter-grid {
           grid-template-columns: 1fr;
@@ -565,19 +1144,38 @@ const STARTER_TILES: ReadonlyArray<StarterTileOption> = [
     `,
   ],
 })
-export class LibraryCreateDialogComponent extends BaseAngularComponent implements OnChanges {
-  @Input() IsOpen = false;
+export class LibraryCreateDialogComponent extends BaseAngularComponent {
+  private _isOpen = false;
+
+  @Input()
+  public set IsOpen(value: boolean) {
+    const next = Boolean(value);
+    const wasOpen = this._isOpen;
+    this._isOpen = next;
+    if (next && !wasOpen) {
+      this.initializeDialogOnOpen();
+    }
+  }
+  public get IsOpen(): boolean {
+    return this._isOpen;
+  }
+
   @Input() InitialTab: LibraryCreateDialogTab = 'blank';
   @Input() InitialStarterKind: LibraryStarterKind = 'document';
   @Input() DefaultCollectionId: string | null = null;
   @Input() Collections: LibraryCollectionNode[] = [];
+  @Input() AvailableItems: LibraryItemSummary[] = [];
+  @Input() DefaultSelectedArtifactIds: string[] = [];
   @Input() EnvironmentId = '';
   @Input() CurrentUser!: UserInfo;
 
   @Output() Created = new EventEmitter<CreatedLibraryArtifactResult>();
+  @Output() Synthesized = new EventEmitter<SynthesizeArtifactFromSourcesResult>();
   @Output() Cancelled = new EventEmitter<void>();
 
   public readonly StarterTiles = STARTER_TILES;
+  public readonly SynthesisTargetOptions = SYNTHESIS_TARGET_OPTIONS;
+  public readonly SynthesisGoalPresets = SYNTHESIS_GOAL_PRESETS;
   public ActiveTab: LibraryCreateDialogTab = 'blank';
   public SelectedKind: LibraryStarterKind = 'document';
   public Title = 'Untitled Document';
@@ -587,35 +1185,95 @@ export class LibraryCreateDialogComponent extends BaseAngularComponent implement
   public ConvertToEditable = true;
   public IsDragOver = false;
 
+  public SynthesisTargetKind: ArtifactSynthesisTargetKind = 'presentation';
+  public SynthesisGoal = 'Synthesize key insights, top metrics, and next steps from these artifacts.';
+  public SelectedSourceIds = new Set<string>();
+  public SourceSearchQuery = '';
+  public LinkChartsAndRanges = true;
+
   public ArtifactTypes: MJArtifactTypeEntity[] = [];
   public SelectedCustomTypeId = '';
   public CustomContent = '';
 
+  // Media Production Brief state (Video / Audio / Image starters)
+  public MediaPrompt = '';
+  public MediaAudience = '';
+  public MediaBrandKitId = '';
+  public MediaVideoFormat: NonNullable<StarterMediaBriefOptions['VideoFormat']> = '16:9';
+  public MediaVideoDurationSeconds = 30;
+  public MediaVideoArchetypeId = '';
+  public MediaAudioFormatStyle: NonNullable<StarterMediaBriefOptions['AudioFormatStyle']> = 'briefing';
+  public MediaAudioOutputFormat: NonNullable<StarterMediaBriefOptions['AudioOutputFormat']> = 'mp3';
+  public MediaImageStylePreset: NonNullable<StarterMediaBriefOptions['ImageStylePreset']> = 'editorial';
+  public MediaImageAspectRatio: NonNullable<StarterMediaBriefOptions['ImageAspectRatio']> = '16:9';
+  public MediaImageOutputFormat: NonNullable<StarterMediaBriefOptions['ImageOutputFormat']> = 'png';
+  public AvailableBrandKits: MJBrandKitEntity[] = [];
+  public AvailableVideoArchetypes: MJVideoArchetypeEntity[] = [];
+
   public IsSubmitting = false;
+  public SynthesisProgressMessage = '';
   public ErrorMessage = '';
 
   private readonly creationService = inject(LibraryCreationService);
   private readonly notifications = inject(MJNotificationService);
   private readonly cdr = inject(ChangeDetectorRef);
 
-  public ngOnChanges(changes: SimpleChanges): void {
-    if (changes['IsOpen'] && this.IsOpen) {
+  private initializeDialogOnOpen(): void {
       this.ActiveTab = this.InitialTab;
       this.SelectedKind = this.InitialStarterKind;
       const starter = STARTER_TILES.find((t) => t.Kind === this.InitialStarterKind) ?? STARTER_TILES[0];
-      this.Title = this.ActiveTab === 'upload' ? '' : starter.DefaultName;
+      this.Title =
+        this.ActiveTab === 'upload'
+          ? ''
+          : this.ActiveTab === 'synthesize'
+            ? 'Synthesized Executive Brief'
+            : starter.DefaultName;
       this.Description = '';
+      this.MediaPrompt = '';
+      this.MediaAudience = '';
+      this.MediaBrandKitId = '';
+      this.MediaVideoFormat = '16:9';
+      this.MediaVideoDurationSeconds = 30;
+      this.MediaVideoArchetypeId = '';
+      this.MediaAudioFormatStyle = 'briefing';
+      this.MediaAudioOutputFormat = 'mp3';
+      this.MediaImageStylePreset = 'editorial';
+      this.MediaImageAspectRatio = '16:9';
+      this.MediaImageOutputFormat = 'png';
       this.SelectedFile = null;
       this.ConvertToEditable = true;
       this.CustomContent = '';
       this.ErrorMessage = '';
       this.TargetCollectionId = this.DefaultCollectionId ?? '';
+      this.SourceSearchQuery = '';
+      this.LinkChartsAndRanges = true;
+      this.SelectedSourceIds = new Set(this.DefaultSelectedArtifactIds ?? []);
+      this.restoreSynthesisTargetPreference();
       void this.ensureArtifactTypesLoaded();
+      void this.ensureMediaOptionsLoaded();
+  }
+
+  public get IsMediaStarterSelected(): boolean {
+    return (
+      this.SelectedKind === 'video_production' ||
+      this.SelectedKind === 'audio_production' ||
+      this.SelectedKind === 'image_production'
+    );
+  }
+
+  public get MediaPromptPlaceholder(): string {
+    if (this.SelectedKind === 'image_production') {
+      return 'Describe the scene, subject, composition, lighting, and visual mood...';
     }
+    if (this.SelectedKind === 'audio_production') {
+      return 'Describe the briefing topic, tone, and key talking points to narrate...';
+    }
+    return 'Describe the story, key message, visuals, or metrics you want produced...';
   }
 
   public get DialogTitle(): string {
     if (this.ActiveTab === 'upload') return 'Upload or Convert File into Library';
+    if (this.ActiveTab === 'synthesize') return 'Synthesize New Artifact with AI';
     if (this.ActiveTab === 'custom') return 'Create Custom Library Item';
     return 'Create in Library';
   }
@@ -626,7 +1284,52 @@ export class LibraryCreateDialogComponent extends BaseAngularComponent implement
         ? 'Convert & Open in Studio'
         : 'Upload to Library';
     }
+    if (this.ActiveTab === 'synthesize') {
+      return 'Synthesize & Open in Studio';
+    }
     return 'Create & Open in Studio';
+  }
+
+  public get FilteredSynthesisSources(): LibraryItemSummary[] {
+    const q = this.SourceSearchQuery.trim().toLowerCase();
+    if (!q) return this.AvailableItems;
+    return this.AvailableItems.filter(
+      (i) =>
+        i.Name.toLowerCase().includes(q) ||
+        i.TypeName.toLowerCase().includes(q) ||
+        (i.Description ?? '').toLowerCase().includes(q),
+    );
+  }
+
+  public IsSourceSelected(artifactId: string): boolean {
+    return this.SelectedSourceIds.has(artifactId);
+  }
+
+  public ToggleSourceSelection(artifactId: string): void {
+    if (this.SelectedSourceIds.has(artifactId)) {
+      this.SelectedSourceIds.delete(artifactId);
+    } else {
+      this.SelectedSourceIds.add(artifactId);
+    }
+  }
+
+  public SelectAllVisibleSources(): void {
+    for (const item of this.FilteredSynthesisSources) {
+      this.SelectedSourceIds.add(item.Id);
+    }
+  }
+
+  public ClearSelectedSources(): void {
+    this.SelectedSourceIds.clear();
+  }
+
+  public SelectSynthesisTarget(kind: ArtifactSynthesisTargetKind): void {
+    this.SynthesisTargetKind = kind;
+    try {
+      UserInfoEngine.Instance.SetSettingDebounced(SETTING_LAST_SYNTHESIS_TARGET, kind);
+    } catch {
+      // Ignore if UserInfoEngine is uninitialized in isolated unit tests
+    }
   }
 
   public get IsSelectedFileConvertible(): boolean {
@@ -652,12 +1355,19 @@ export class LibraryCreateDialogComponent extends BaseAngularComponent implement
 
   public get CanSubmit(): boolean {
     if (this.ActiveTab === 'blank') {
-      return this.Title.trim().length > 0;
+      return (this.Title ?? '').trim().length > 0;
     }
     if (this.ActiveTab === 'upload') {
       return this.SelectedFile !== null;
     }
-    return this.Title.trim().length > 0 && this.SelectedCustomTypeId.length > 0 && this.CustomContent.trim().length > 0;
+    if (this.ActiveTab === 'synthesize') {
+      return this.SelectedSourceIds.size > 0 && (this.SynthesisGoal ?? '').trim().length > 0;
+    }
+    return (
+      (this.Title ?? '').trim().length > 0 &&
+      (this.SelectedCustomTypeId ?? '').length > 0 &&
+      (this.CustomContent ?? '').trim().length > 0
+    );
   }
 
   public SwitchTab(tab: LibraryCreateDialogTab): void {
@@ -666,6 +1376,9 @@ export class LibraryCreateDialogComponent extends BaseAngularComponent implement
     if (tab === 'blank' && !this.Title.trim()) {
       const starter = STARTER_TILES.find((t) => t.Kind === this.SelectedKind) ?? STARTER_TILES[0];
       this.Title = starter.DefaultName;
+    }
+    if (tab === 'synthesize' && !this.Title.trim()) {
+      this.Title = 'Synthesized Executive Brief';
     }
   }
 
@@ -699,26 +1412,58 @@ export class LibraryCreateDialogComponent extends BaseAngularComponent implement
     }
   }
 
-  public async Submit(): Promise<void> {
+  public async Submit(openInVideoStudio = false): Promise<void> {
     if (!this.CanSubmit || this.IsSubmitting) return;
     this.IsSubmitting = true;
+    this.SynthesisProgressMessage = '';
     this.ErrorMessage = '';
     this.cdr.detectChanges();
 
     try {
-      let created: CreatedLibraryArtifactResult;
       const collectionId = this.TargetCollectionId || null;
+
+      if (this.ActiveTab === 'synthesize') {
+        const synthResult = await this.creationService.SynthesizeArtifactFromSources({
+          TargetKind: this.SynthesisTargetKind,
+          Goal: this.SynthesisGoal,
+          SourceArtifactIds: Array.from(this.SelectedSourceIds),
+          CollectionID: collectionId,
+          Title: this.Title.trim() || null,
+          LinkChartsAndRanges: this.LinkChartsAndRanges,
+          CurrentUser: this.CurrentUser,
+          Provider: this.ProviderToUse,
+          OnProgress: (progress) => {
+            if (progress.Message) {
+              this.SynthesisProgressMessage = progress.Message;
+              this.cdr.detectChanges();
+            }
+          },
+        });
+        this.notifications.CreateSimpleNotification(
+          `Synthesized "${synthResult.Title}" (${synthResult.SourceCount} sources)`,
+          'success',
+          3500,
+        );
+        this.Synthesized.emit(synthResult);
+        return;
+      }
+
+      let created: CreatedLibraryArtifactResult;
 
       if (this.ActiveTab === 'blank') {
         created = await this.creationService.CreateBlankArtifact({
           Kind: this.SelectedKind,
           Title: this.Title,
           Description: this.Description,
+          MediaBrief: this.IsMediaStarterSelected ? this.buildMediaBriefOptions() : undefined,
           CollectionID: collectionId,
           EnvironmentID: this.EnvironmentId,
           CurrentUser: this.CurrentUser,
           Provider: this.ProviderToUse,
         });
+        if (openInVideoStudio && this.IsMediaStarterSelected) {
+          created = { ...created, OpenInVideoStudio: true };
+        }
       } else if (this.ActiveTab === 'upload' && this.SelectedFile) {
         created = await this.creationService.ImportLocalFileToLibrary({
           File: this.SelectedFile,
@@ -749,6 +1494,7 @@ export class LibraryCreateDialogComponent extends BaseAngularComponent implement
       this.ErrorMessage = err instanceof Error ? err.message : 'Failed to create item.';
     } finally {
       this.IsSubmitting = false;
+      this.SynthesisProgressMessage = '';
       this.cdr.detectChanges();
     }
   }
@@ -772,6 +1518,69 @@ export class LibraryCreateDialogComponent extends BaseAngularComponent implement
     }
   }
 
+  private buildMediaBriefOptions(): StarterMediaBriefOptions {
+    const selectedArch = this.MediaVideoArchetypeId
+      ? this.AvailableVideoArchetypes.find((a) => UUIDsEqual(a.ID, this.MediaVideoArchetypeId))
+      : undefined;
+    const prompt = this.MediaPrompt.trim();
+    const audience = this.MediaAudience.trim();
+    const brandKitId = this.MediaBrandKitId.trim();
+
+    return {
+      ...(prompt ? { Prompt: prompt } : {}),
+      ...(audience ? { Audience: audience } : {}),
+      ...(brandKitId ? { BrandKitID: brandKitId } : {}),
+      ...(selectedArch ? { ArchetypeID: selectedArch.ID, ArchetypeName: selectedArch.Name } : {}),
+      VideoFormat: this.MediaVideoFormat,
+      VideoDurationSeconds: this.MediaVideoDurationSeconds,
+      AudioFormatStyle: this.MediaAudioFormatStyle,
+      AudioOutputFormat: this.MediaAudioOutputFormat,
+      ImageStylePreset: this.MediaImageStylePreset,
+      ImageAspectRatio: this.MediaImageAspectRatio,
+      ImageOutputFormat: this.MediaImageOutputFormat,
+    };
+  }
+
+  private async ensureMediaOptionsLoaded(): Promise<void> {
+    const provider = this.ProviderToUse;
+    const user = this.CurrentUser ?? provider?.CurrentUser;
+    if (!provider) {
+      return;
+    }
+
+    try {
+      const bkEngine = BrandKitEngine.GetProviderInstance<BrandKitEngine>(
+        provider,
+        BrandKitEngine,
+      ) as BrandKitEngine | undefined;
+      if (bkEngine) {
+        await bkEngine.Config(false, user, provider);
+        this.AvailableBrandKits = (bkEngine.BrandKits ?? []).filter(
+          (k) => k.Status === 'Active' || !k.Status,
+        );
+      }
+    } catch {
+      // Non-fatal in standalone test doubles without BrandKitEngine metadata
+    }
+
+    try {
+      const vsEngine = VideoStudioEngine.GetProviderInstance<VideoStudioEngine>(
+        provider,
+        VideoStudioEngine,
+      ) as VideoStudioEngine | undefined;
+      if (vsEngine) {
+        await vsEngine.Config(false, user, provider);
+        this.AvailableVideoArchetypes = (vsEngine.Archetypes ?? []).filter(
+          (a) => a.Status === 'Active' || !a.Status,
+        );
+      }
+    } catch {
+      // Non-fatal in standalone test doubles without VideoStudioEngine metadata
+    }
+
+    this.cdr.detectChanges();
+  }
+
   private async ensureArtifactTypesLoaded(): Promise<void> {
     if (this.ArtifactTypes.length > 0) return;
     this.ArtifactTypes = await this.creationService.LoadEnabledArtifactTypes(this.CurrentUser, this.ProviderToUse);
@@ -780,6 +1589,17 @@ export class LibraryCreateDialogComponent extends BaseAngularComponent implement
       this.SelectedCustomTypeId = md.ID;
     }
     this.cdr.detectChanges();
+  }
+
+  private restoreSynthesisTargetPreference(): void {
+    try {
+      const saved = UserInfoEngine.Instance.GetSetting(SETTING_LAST_SYNTHESIS_TARGET);
+      if (saved === 'presentation' || saved === 'document' || saved === 'spreadsheet') {
+        this.SynthesisTargetKind = saved;
+      }
+    } catch {
+      // Ignore if UserInfoEngine is uninitialized in unit test
+    }
   }
 }
 
@@ -962,8 +1782,22 @@ export class LibraryCreateDialogComponent extends BaseAngularComponent implement
     `,
   ],
 })
-export class LibraryExportDriveDialogComponent extends BaseAngularComponent implements OnChanges {
-  @Input() IsOpen = false;
+export class LibraryExportDriveDialogComponent extends BaseAngularComponent {
+  private _isOpen = false;
+
+  @Input()
+  public set IsOpen(value: boolean) {
+    const next = Boolean(value);
+    const wasOpen = this._isOpen;
+    this._isOpen = next;
+    if (next && !wasOpen) {
+      this.initializeExportDialogOnOpen();
+    }
+  }
+  public get IsOpen(): boolean {
+    return this._isOpen;
+  }
+
   @Input() Item: LibraryItemSummary | null = null;
   @Input() VersionNumber: number | null = null;
   @Input() Drives: LibraryDriveSummary[] = [];
@@ -990,8 +1824,8 @@ export class LibraryExportDriveDialogComponent extends BaseAngularComponent impl
     return this.VersionNumber ?? this.Item?.LatestVersionNumber ?? 1;
   }
 
-  public ngOnChanges(changes: SimpleChanges): void {
-    if (changes['IsOpen'] && this.IsOpen && this.Item) {
+  private initializeExportDialogOnOpen(): void {
+    if (this.IsOpen && this.Item) {
       this.FormatOptions = this.creationService.GetSupportedDriveExportFormats(
         this.Item.DriverClass,
         this.Item.TypeName,

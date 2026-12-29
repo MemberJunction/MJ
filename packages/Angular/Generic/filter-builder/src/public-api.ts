@@ -24,9 +24,27 @@ export {
   FilterValueOption,
   FilterBuilderConfig,
   FilterSource,
+  FilterRelatedOption,
+  FilterListOption,
   CreateEmptyFilter,
-  CreateFilterRule
+  CreateFilterRule,
+  CreateRelatedFilter,
+  CreateListFilter,
+  RelatedOptionKey,
+  ResolveRelatedOptionFields,
+  ResolveNestedRelatedOptions
 } from './lib/types/filter.types';
+
+// Events
+export {
+  BeforeFilterChangeEventArgs,
+  AfterFilterChangeEventArgs,
+  BeforeFilterApplyEventArgs,
+  AfterFilterApplyEventArgs,
+  BeforeFilterClearEventArgs,
+  AfterFilterClearEventArgs,
+  FilterBuilderViewState
+} from './lib/types/filter-events';
 
 // Operators
 export {

@@ -1,0 +1,109 @@
+/* Pure L0 Inbox CSS Design Tokens — Light & Dark safe, zero hardcoded colors, semantic --mj-* tokens + color-mix(). */
+@layer foundation, inbox;
+
+@layer inbox {
+  :root {
+    --mj-inbox-bg-canvas: var(--mj-bg-canvas);
+    --mj-inbox-bg-rail: var(--mj-bg-surface-card);
+    --mj-inbox-bg-surface: var(--mj-bg-surface);
+    --mj-inbox-bg-subtle: var(--mj-bg-surface-sunken);
+    --mj-inbox-bg-hover: var(--mj-bg-surface-hover);
+    --mj-inbox-bg-active: color-mix(in srgb, var(--mj-brand-primary) 10%, var(--mj-bg-surface));
+    --mj-inbox-bg-elevated: var(--mj-bg-surface-elevated);
+    --mj-inbox-bg-input: var(--mj-bg-surface);
+    --mj-inbox-bg-backdrop: var(--mj-bg-overlay);
+
+    --mj-inbox-border-hairline: var(--mj-border-default);
+    --mj-inbox-border-subtle: var(--mj-border-strong);
+    --mj-inbox-border-focus: var(--mj-focus-ring-color);
+
+    --mj-inbox-text-primary: var(--mj-text-primary);
+    --mj-inbox-text-secondary: var(--mj-text-secondary);
+    --mj-inbox-text-muted: var(--mj-text-muted);
+    --mj-inbox-text-disabled: var(--mj-text-disabled);
+
+    --mj-inbox-accent: var(--mj-brand-primary);
+    --mj-inbox-accent-hover: var(--mj-brand-primary-hover);
+    --mj-inbox-accent-on: var(--mj-brand-on-primary);
+    --mj-inbox-accent-soft: color-mix(in srgb, var(--mj-brand-primary) 10%, var(--mj-bg-surface));
+    --mj-inbox-accent-border: color-mix(in srgb, var(--mj-brand-primary) 28%, var(--mj-border-default));
+
+    --mj-inbox-success: var(--mj-status-success-text);
+    --mj-inbox-success-fill: var(--mj-status-success);
+    --mj-inbox-success-on: var(--mj-status-on-success);
+    --mj-inbox-success-soft: var(--mj-status-success-bg);
+    --mj-inbox-success-border: color-mix(in srgb, var(--mj-status-success) 35%, var(--mj-border-default));
+
+    --mj-inbox-warning: var(--mj-status-warning-text);
+    --mj-inbox-warning-fill: var(--mj-status-warning);
+    --mj-inbox-warning-on: var(--mj-status-on-warning);
+    --mj-inbox-warning-soft: var(--mj-status-warning-bg);
+    --mj-inbox-warning-border: color-mix(in srgb, var(--mj-status-warning) 40%, var(--mj-border-default));
+
+    --mj-inbox-danger: var(--mj-status-error-text);
+    --mj-inbox-danger-fill: var(--mj-status-error);
+    --mj-inbox-danger-on: var(--mj-status-on-error);
+    --mj-inbox-danger-soft: var(--mj-status-error-bg);
+    --mj-inbox-danger-border: color-mix(in srgb, var(--mj-status-error) 35%, var(--mj-border-default));
+
+    --mj-inbox-info: var(--mj-status-info-text);
+    --mj-inbox-info-soft: var(--mj-status-info-bg);
+    --mj-inbox-info-border: color-mix(in srgb, var(--mj-status-info) 35%, var(--mj-border-default));
+
+    --mj-inbox-agent: var(--mj-text-violet);
+    --mj-inbox-agent-fill: var(--mj-agent-accent-violet);
+    --mj-inbox-agent-soft: color-mix(in srgb, var(--mj-agent-accent-violet) 12%, var(--mj-bg-surface));
+    --mj-inbox-agent-border: color-mix(in srgb, var(--mj-agent-accent-violet) 32%, var(--mj-border-default));
+
+    /* Chat-stream bubble surfaces — 100% semantic tokens + color-mix(), crisp in Light & Dark */
+    --mj-inbox-chat-self-bg: color-mix(in srgb, var(--mj-brand-primary) 14%, var(--mj-bg-surface));
+    --mj-inbox-chat-self-border: color-mix(in srgb, var(--mj-brand-primary) 26%, var(--mj-border-default));
+    --mj-inbox-chat-other-bg: var(--mj-bg-surface-card);
+    --mj-inbox-chat-other-border: var(--mj-border-default);
+    --mj-inbox-chat-quote-bg: color-mix(in srgb, var(--mj-bg-surface) 58%, transparent);
+    --mj-inbox-chat-quote-border: color-mix(in srgb, var(--mj-border-default) 55%, transparent);
+    --mj-inbox-chat-unread-line: color-mix(in srgb, var(--mj-status-error) 55%, transparent);
+
+    /* Channel micro-accents derived purely from semantic tokens */
+    --mj-inbox-channel-outlook: var(--mj-status-info);
+    --mj-inbox-channel-gmail: var(--mj-status-error);
+    --mj-inbox-channel-teams: var(--mj-agent-accent-indigo);
+    --mj-inbox-channel-slack: var(--mj-agent-accent-violet);
+    --mj-inbox-channel-collab: var(--mj-brand-primary);
+    --mj-inbox-channel-shared: var(--mj-brand-tertiary);
+    --mj-inbox-channel-community: var(--mj-agent-accent-violet);
+    --mj-inbox-channel-portal: var(--mj-status-success);
+    --mj-inbox-channel-issues: var(--mj-status-warning);
+
+    --mj-inbox-shadow-sm: var(--mj-shadow-sm);
+    --mj-inbox-shadow-md: var(--mj-shadow-md);
+    --mj-inbox-shadow-lg: var(--mj-shadow-lg);
+
+    --mj-inbox-radius-sm: var(--mj-radius-sm);
+    --mj-inbox-radius-md: var(--mj-radius-md);
+    --mj-inbox-radius-lg: var(--mj-radius-lg);
+    --mj-inbox-transition-ms: 140ms;
+    --mj-inbox-font-sans: -apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, 'Helvetica Neue', Arial, sans-serif;
+    --mj-inbox-font-mono: var(--mj-font-family-mono);
+  }
+
+  [data-theme='dark'] {
+    --mj-inbox-bg-active: color-mix(in srgb, var(--mj-brand-primary) 16%, var(--mj-bg-surface));
+    --mj-inbox-accent-soft: color-mix(in srgb, var(--mj-brand-primary) 16%, var(--mj-bg-surface));
+    --mj-inbox-accent-border: color-mix(in srgb, var(--mj-brand-primary) 36%, var(--mj-border-default));
+    --mj-inbox-agent-soft: color-mix(in srgb, var(--mj-agent-accent-violet) 18%, var(--mj-bg-surface));
+    --mj-inbox-agent-border: color-mix(in srgb, var(--mj-agent-accent-violet) 38%, var(--mj-border-default));
+    --mj-inbox-chat-self-bg: color-mix(in srgb, var(--mj-brand-primary) 20%, var(--mj-bg-surface));
+    --mj-inbox-chat-self-border: color-mix(in srgb, var(--mj-brand-primary) 34%, var(--mj-border-default));
+    --mj-inbox-chat-other-bg: var(--mj-bg-surface-card);
+    --mj-inbox-chat-other-border: var(--mj-border-default);
+    --mj-inbox-chat-quote-bg: color-mix(in srgb, var(--mj-bg-surface-elevated) 55%, transparent);
+    --mj-inbox-chat-quote-border: color-mix(in srgb, var(--mj-border-strong) 45%, transparent);
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    :root {
+      --mj-inbox-transition-ms: 0ms;
+    }
+  }
+}

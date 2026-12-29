@@ -1,3 +1,4 @@
+import { RegisterAgentComponent } from '@memberjunction/ui-primitives-core/angular';
 import { Component, Input, Output, EventEmitter, OnChanges, SimpleChanges, ChangeDetectorRef, NgZone } from '@angular/core';
 import { BaseAngularComponent } from '@memberjunction/ng-base-types';
 import { EntityInfo, EntityRelationshipInfo, EntityOrganicKeyInfo, EntityOrganicKeyRelatedEntityInfo, RunView, Metadata, RunViewParams, EntityFieldValueListType, EntityFieldInfo, CompositeKey, IsDateOnlySQLType, FormatDateOnly } from '@memberjunction/core';
@@ -8,8 +9,9 @@ import {
   ResolvePolymorphicTargetEntity,
   BuildPolymorphicCompositeKey,
   PolymorphicCacheKey,
-  BatchResolvePolymorphicRecordNames
-} from '../utils/record.util';
+  BatchResolvePolymorphicRecordNames,
+  FieldFormatterCore,
+} from '@memberjunction/viewing-core';
 
 interface RelatedEntityData {
   relationship: EntityRelationshipInfo;
@@ -242,7 +244,32 @@ export class EntityRecordDetailPanelComponent extends BaseAngularComponent imple
   }
 
   constructor(private cdr: ChangeDetectorRef, private ngZone: NgZone) {
-  super();}
+    super();
+    RegisterAgentComponent({
+      Type: 'recordDetail',
+      Label: () => this.entity?.Name ?? 'Record detail',
+      Enabled: () => !!this.entity && !!this.record,
+      Identity: () => this.entity && this.record
+        ? this.entity.ID + BuildCompositeKey(this.record, this.entity).ToConcatenatedString() : '',
+      State: () => ({
+        detailsExpanded: this.DetailsSectionExpanded,
+        relationshipsExpanded: this.RelationshipsSectionExpanded,
+        loading: this.IsLoadingRelationships || this.IsLoadingOrganicKeys
+      }),
+      Actions: () => [
+        {
+          Name: 'openRecord', Description: 'Open the displayed record in its form.', Effect: 'navigate',
+          Available: () => this.OpenRecord.observed,
+          Execute: () => { this.OnOpenRecord(); return { Success: true }; }
+        },
+        {
+          Name: 'close', Description: 'Close this detail panel.', Effect: 'navigate',
+          Available: () => this.close.observed,
+          Execute: () => { this.OnClose(); return { Success: true }; }
+        }
+      ]
+    });
+  }
 
   private _polymorphicRecordNames = new Map<string, string>();
 
@@ -828,41 +855,7 @@ export class EntityRecordDetailPanelComponent extends BaseAngularComponent imple
    * Format field value for display
    */
   private formatFieldValue(value: unknown, field: EntityFieldInfo): string {
-    if (value === null || value === undefined) return '-';
-
-    // Handle dates. A `date` column is a calendar day that arrives as UTC midnight; a local-zone
-    // formatter would land on the previous day for every reader west of Greenwich (MJ#4210).
-    // A timestamp names an instant and stays in local time.
-    if (value instanceof Date) {
-      return IsDateOnlySQLType(field.Type) ? FormatDateOnly(value) : value.toLocaleDateString();
-    }
-
-    // Handle booleans
-    if (typeof value === 'boolean') {
-      return value ? 'Yes' : 'No';
-    }
-
-    // Handle numbers that look like currency
-    if (typeof value === 'number') {
-      const nameLower = field.Name.toLowerCase();
-      if (nameLower.includes('amount') ||
-          nameLower.includes('price') ||
-          nameLower.includes('cost') ||
-          nameLower.includes('total') ||
-          nameLower.includes('value')) {
-        return `$${value.toLocaleString()}`;
-      }
-      return value.toLocaleString();
-    }
-
-    const strValue = String(value);
-
-    // Truncate long strings
-    if (strValue.length > 100) {
-      return strValue.substring(0, 100) + '...';
-    }
-
-    return strValue;
+    return FieldFormatterCore.FormatDisplayValue(value, field);
   }
 
   /**

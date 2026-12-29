@@ -13,12 +13,26 @@ export * from './descriptors/cards-view-type';
 export * from './descriptors/timeline-view-type';
 export * from './descriptors/map-view-type';
 export * from './descriptors/calendar-view-type';
+export * from './descriptors/kanban-view-type';
+export * from './descriptors/chart-view-type';
+export * from './descriptors/pivot-view-type';
+export * from './descriptors/tag-cloud-view-type';
+export * from './descriptors/gantt-view-type';
+export * from './descriptors/graph-view-type';
+export * from './descriptors/hierarchy-view-type';
 
 import { LoadGridViewType } from './descriptors/grid-view-type';
 import { LoadCardsViewType } from './descriptors/cards-view-type';
 import { LoadTimelineViewType } from './descriptors/timeline-view-type';
 import { LoadMapViewType } from './descriptors/map-view-type';
 import { LoadCalendarViewType } from './descriptors/calendar-view-type';
+import { LoadKanbanViewType } from './descriptors/kanban-view-type';
+import { LoadChartViewType } from './descriptors/chart-view-type';
+import { LoadPivotViewType } from './descriptors/pivot-view-type';
+import { LoadTagCloudViewType } from './descriptors/tag-cloud-view-type';
+import { LoadGanttViewType } from './descriptors/gantt-view-type';
+import { LoadGraphViewType } from './descriptors/graph-view-type';
+import { LoadHierarchyViewType } from './descriptors/hierarchy-view-type';
 
 /**
  * Tree-shaking guard. Call this once (e.g. from the EntityViewer module or a host
@@ -31,4 +45,11 @@ export function LoadViewTypeDescriptors(): void {
   LoadTimelineViewType();
   LoadMapViewType();
   LoadCalendarViewType();
+  LoadKanbanViewType();
+  LoadChartViewType();
+  LoadPivotViewType();
+  LoadTagCloudViewType();
+  LoadGanttViewType();
+  LoadGraphViewType();
+  LoadHierarchyViewType();
 }

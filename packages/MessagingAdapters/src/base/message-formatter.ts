@@ -3,9 +3,12 @@
  * @description Shared formatting utilities used by all platform-specific formatters.
  */
 
-import { OpenResourceCommand } from '@memberjunction/ai-core-plus';
+import { ActionableCommand, OpenResourceCommand } from '@memberjunction/ai-core-plus';
 import { MarkdownSection } from './types.js';
-import { TrimTrailingSlashes } from '@memberjunction/global';
+import { TrimTrailingSlashes, UUIDsEqual } from '@memberjunction/global';
+
+/** The entity of artifact records. A command that opens one of its records opens the artifact. */
+const ARTIFACTS_ENTITY_NAME = 'MJ: Artifacts';
 
 /**
  * Split Markdown text into typed sections for platform-specific formatting.
@@ -338,6 +341,30 @@ export function BuildExplorerDeepLink(cmd: OpenResourceCommand, explorerBaseURL?
     }
 
     return null;
+}
+
+/**
+ * The commands, without the commands that open the artifact the reply links to. The reply has its
+ * own link to that artifact, so such a command would add a second link to the same place.
+ *
+ * @param linkedArtifactId The artifact the reply links to, or `undefined` when it links to none.
+ */
+export function RemoveLinkedArtifactCommands(commands: ActionableCommand[], linkedArtifactId: string | undefined): ActionableCommand[] {
+    if (!linkedArtifactId) {
+        return commands;
+    }
+    return commands.filter((cmd) => !opensArtifact(cmd, linkedArtifactId));
+}
+
+/** True when the command opens the record of the artifact. */
+function opensArtifact(cmd: ActionableCommand, artifactId: string): boolean {
+    if (cmd.type !== 'open:resource') {
+        return false;
+    }
+    const resource = cmd as OpenResourceCommand;
+    return resource.resourceType === 'Record'
+        && resource.entityName?.trim().toLowerCase() === ARTIFACTS_ENTITY_NAME.toLowerCase()
+        && UUIDsEqual(resource.resourceId, artifactId);
 }
 
 /** @deprecated Use {@link BuildExplorerDeepLink}. */

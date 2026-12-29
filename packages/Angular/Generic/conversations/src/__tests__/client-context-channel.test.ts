@@ -5,6 +5,7 @@
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { BehaviorSubject, Subject } from 'rxjs';
+import type { JSONObject } from '@memberjunction/ai';
 import {
   RealtimeConversationMemory,
   RenderRealtimeMemorySeed,
@@ -220,6 +221,27 @@ describe('ClientContextChannel — context streaming', () => {
     expect(wireNote.length).toBeLessThan((options.MemoryText ?? '').length);
   });
 
+  it('shows a tour the latest destination immediately without consuming its pending context note', async () => {
+    const first: AppContextSnapshot = {
+      App: { Name: 'Chat', Description: '' },
+      ActiveNavItem: { Name: 'Conversations' },
+      OtherNavItems: [],
+      User: { Name: 'Tester', Roles: [] },
+    };
+    const appContext$ = new BehaviorSubject<AppContextSnapshot | null>(first);
+    const sendNote = vi.fn();
+    const ch = new ClientContextChannel();
+    ch.Initialize(makeContext({ AppContext$: appContext$, SendContextNote: sendNote }));
+    const destination = { ...first, App: { Name: 'Data Explorer', Description: '' }, ActiveNavItem: { Name: 'Accounts' } };
+    appContext$.next(destination);
+    const result = await ch.ApplyAgentTool(CONTEXT_TOOL_NAME, JSON.stringify({ action: 'get_workspace_state' }));
+    expect(JSON.parse(result)).toMatchObject({ success: true, output: { appContext: destination } });
+    expect(sendNote).not.toHaveBeenCalled();
+    ch.FlushPending();
+    expect(sendNote).toHaveBeenCalledTimes(1);
+    ch.Dispose();
+  });
+
   it('emits nothing when a rapid burst nets out to zero change against baseline', () => {
     const base: AppContextSnapshot = {
       App: { Name: 'CRM', Description: '' },
@@ -354,6 +376,37 @@ describe('ClientContextChannel — channel-addressed ContextTool calls (target)'
     expect(JSON.parse(out)).toEqual({ success: true, output: { opened: true } });
   });
 
+  it('hoists __mj_scheduling from a channel or app tool result to the top level of the ContextTool response and strips it from output', async () => {
+    const dispatch = vi.fn(async () => ({
+      Success: true as const,
+      Result: { advanced: true, activeStep: { StepKey: 'omnibar' }, __mj_scheduling: 'WHEN_IDLE' },
+    }));
+    const exec = vi.fn(async () => ({
+      Success: true as const,
+      Result: { highlighted: true, __mj_scheduling: 'WHEN_IDLE' },
+    }));
+    const ch = new ClientContextChannel();
+    ch.Initialize(makeContext({ ExecuteClientTool: exec, DispatchContextAction: dispatch }));
+
+    const channelOut = JSON.parse(
+      await ch.ApplyAgentTool('ContextTool', JSON.stringify({ action: 'advanceStep', target: { channel: 'Tour' } })),
+    );
+    expect(channelOut).toEqual({
+      success: true,
+      output: { advanced: true, activeStep: { StepKey: 'omnibar' } },
+      __mj_scheduling: 'WHEN_IDLE',
+    });
+
+    const appOut = JSON.parse(
+      await ch.ApplyAgentTool('ContextTool', JSON.stringify({ action: 'TourHighlight', params: {} })),
+    );
+    expect(appOut).toEqual({
+      success: true,
+      output: { highlighted: true },
+      __mj_scheduling: 'WHEN_IDLE',
+    });
+  });
+
   it('omits the instance when none was given', async () => {
     const dispatch = vi.fn(async () => ({ Success: true as const }));
     const ch = new ClientContextChannel();
@@ -407,5 +460,30 @@ describe('ClientContextChannel — channel-addressed ContextTool calls (target)'
     expect(d).toMatchObject({ Key: 'ClientContextChannel', Version: '2.0.0', DisplayPolicy: 'headless', DefaultAvailability: 'all-sessions' });
     expect(d.Verbs).toEqual([]);
     expect(d.Nouns).toEqual([]);
+  });
+
+  it('answers read-only get_workspace_state / get_active_surface / peek_workspace without calling ExecuteClientTool', async () => {
+    const exec = vi.fn();
+    const ch = new ClientContextChannel();
+    ch.Initialize(
+      makeContext({
+        ExecuteClientTool: exec,
+        GetSurfaceSnapshot: (): JSONObject => ({
+          ActiveSurface: 'whiteboard',
+          ActiveChannels: [
+            { ChannelKey: 'whiteboard', Title: 'Whiteboard', Exposure: 'pixels', IsFocused: true, State: { nodeCount: 3 } },
+            { ChannelKey: 'media', Title: 'Media', Exposure: 'state', IsFocused: false, State: { itemCount: 1 } },
+          ],
+        }),
+      }),
+    );
+
+    for (const action of ['get_workspace_state', 'get_active_surface', 'peek_workspace']) {
+      const out = JSON.parse(await ch.ApplyAgentTool('ContextTool', JSON.stringify({ action, params: {} })));
+      expect(out.success).toBe(true);
+      expect(out.output.surfaceSnapshot.ActiveSurface).toBe('whiteboard');
+      expect(out.output.surfaceSnapshot.ActiveChannels).toHaveLength(2);
+    }
+    expect(exec).not.toHaveBeenCalled();
   });
 });

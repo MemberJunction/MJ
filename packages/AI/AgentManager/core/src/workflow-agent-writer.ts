@@ -13,11 +13,11 @@
  *
  * @module @memberjunction/ai-agent-manager
  */
-import { LogError, RunView, UserInfo, IMetadataProvider } from '@memberjunction/core';
+import { RunView, UserInfo, IMetadataProvider } from '@memberjunction/core';
 import { RegisterClass } from '@memberjunction/global';
 import {
     ConvertTaskGraphToAgentSpec,
-    FormatSaveAsWorkflowLosses,
+    type SaveAsWorkflowLoss,
     type WorkflowSpec,
 } from '@memberjunction/ai-core-plus';
 import { AgentSpecSync } from './agent-spec-sync';
@@ -25,12 +25,21 @@ import { AgentSpecSync } from './agent-spec-sync';
 /** ClassFactory key under which hosts resolve the writer. */
 export const WORKFLOW_AGENT_WRITER_KEY = 'WorkflowAgentWriter';
 
+// Use the shipped primary key so another user's same-named agent can never become the base.
+export const FLOW_WORKFLOW_BASE_TEMPLATE_ID = '94BC04D2-9A3D-4461-AD8D-7D4030520EFE';
+
+export type WorkflowAgentWriteResult = {
+    AgentID?: string;
+    Losses: SaveAsWorkflowLoss[];
+    ErrorMessage?: string;
+};
+
 /** Base so hosts can resolve an implementation without importing this package directly. */
 export abstract class WorkflowAgentWriterBase {
     public abstract PersistFlowAgent(
         spec: WorkflowSpec,
         context: { ContextUser: UserInfo; Provider: IMetadataProvider },
-    ): Promise<string>;
+    ): Promise<WorkflowAgentWriteResult | string>;
 }
 
 @RegisterClass(WorkflowAgentWriterBase, WORKFLOW_AGENT_WRITER_KEY)
@@ -38,16 +47,12 @@ export class WorkflowAgentWriter extends WorkflowAgentWriterBase {
     /**
      * Converts the workflow's graph to a Flow `AgentSpec` and persists it.
      *
-     * **Losses are logged, not swallowed.** The converter reports what it could not carry across —
-     * human steps, unresolvable agents, run-specific inputs. Dropping that silently would hand
-     * someone a workflow missing an approval they believed they had saved, and they would only find
-     * out by running it. The save still proceeds: a workflow that is 90% right and says so is more
-     * useful than a refusal, and the losses are surfaced to the caller by the operation above.
+     * Returns all conversion losses even when no node could be converted.
      */
     public async PersistFlowAgent(
         spec: WorkflowSpec,
         context: { ContextUser: UserInfo; Provider: IMetadataProvider },
-    ): Promise<string> {
+    ): Promise<WorkflowAgentWriteResult> {
         const flowTypeID = await this.resolveFlowAgentTypeID(context);
         const { Agents, Actions, Prompts } = await this.buildNameIndexes(context);
         const byName = (index: Map<string, string>, name: string): string | null => index.get(name.trim().toLowerCase()) ?? null;
@@ -63,20 +68,18 @@ export class WorkflowAgentWriter extends WorkflowAgentWriterBase {
             // named prompt: the spec addresses both by name, and a step stores the ID.
             ResolveActionID: (name) => byName(Actions, name),
             ResolvePromptID: (name) => byName(Prompts, name),
+            AllowEmptyDraft: spec.status === 'Draft',
             FlowAgentTypeID: flowTypeID,
             Name: spec.name,
         });
 
         if (!result.Success || !result.Spec) {
-            throw new Error(result.ErrorMessage ?? 'The workflow graph could not be converted to an agent.');
-        }
-        if (result.Losses.length > 0) {
-            LogError(
-                `[WorkflowAgentWriter] "${spec.name}" saved with losses:\n${FormatSaveAsWorkflowLosses(result.Losses)}`,
-            );
+            return { Losses: result.Losses, ErrorMessage: result.ErrorMessage ?? 'The workflow could not be converted.' };
         }
 
+        result.Spec.BaseAgentID = FLOW_WORKFLOW_BASE_TEMPLATE_ID;
         result.Spec.Description = spec.description ?? result.Spec.Description;
+        result.Spec.Isolation = spec.isolation ?? spec.graph.isolation ?? result.Spec.Isolation;
         // A Draft or Paused workflow persists as a Disabled agent, so nothing can invoke it before
         // its author has turned it on — the schedule side makes the same choice for the same reason.
         // 'Disabled' and not 'Inactive': the latter is not a value `AIAgent.Status` accepts, so this
@@ -84,17 +87,8 @@ export class WorkflowAgentWriter extends WorkflowAgentWriterBase {
         result.Spec.Status = spec.status === 'Active' ? 'Active' : 'Disabled';
 
         const sync = AgentSpecSync.FromRawSpec(result.Spec, context.ContextUser, context.Provider);
-        // AgentSpecSyncResult uses camelCase — it predates the PascalCase-public convention and is
-        // consumed by MCP tools, so it is left alone rather than renamed under this change.
-        const saved = await sync.SaveToDatabase();
-        if (!saved?.success) {
-            throw new Error(
-                saved?.errorMessage
-                    ? `Could not save the workflow's agent "${spec.name}": ${saved.errorMessage}`
-                    : `Could not save the workflow's agent "${spec.name}".`,
-            );
-        }
-        return saved.agentId;
+        const saved = await sync.SaveToDatabaseOrThrow({ RequireTransaction: true });
+        return { AgentID: saved.agentId, Losses: result.Losses };
     }
 
     /** Resolves the Flow agent type, so the persisted agent is a Flow rather than a Loop. */
@@ -103,6 +97,7 @@ export class WorkflowAgentWriter extends WorkflowAgentWriterBase {
             { EntityName: 'MJ: AI Agent Types', ExtraFilter: `Name='Flow'`, Fields: ['ID'], ResultType: 'simple' },
             context.ContextUser,
         );
+        if (!result.Success) throw new Error(`Could not resolve Flow type: ${result.ErrorMessage}`);
         const id = result.Results?.[0]?.ID;
         if (!id) throw new Error("The 'Flow' agent type was not found — has the metadata seed been pushed?");
         return id;

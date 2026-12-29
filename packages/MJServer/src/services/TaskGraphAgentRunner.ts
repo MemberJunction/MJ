@@ -20,9 +20,22 @@ import { LogError, type UserInfo } from '@memberjunction/core';
 import { UUIDsEqual } from '@memberjunction/global';
 import { UserCache } from '@memberjunction/generic-database-provider';
 import { MJTaskEntity } from '@memberjunction/core-entities';
-import { MJAIAgentEntityExtended, MJAIAgentRunEntityExtended, TASK_SECURITY_ENVELOPE_VERSION } from '@memberjunction/ai-core-plus';
-import type { ActionChange, AgentExecutionProgressCallback, ExecuteAgentParams, TaskSecurityEnvelope } from '@memberjunction/ai-core-plus';
+import {
+    CreateWorkflowBudget,
+    MJAIAgentEntityExtended,
+    MJAIAgentRunEntityExtended,
+    TASK_SECURITY_ENVELOPE_VERSION,
+} from '@memberjunction/ai-core-plus';
+import type {
+    ActionChange,
+    AgentExecutionProgressCallback,
+    AgentTreeBudget,
+    ExecuteAgentParams,
+    TaskSecurityEnvelope,
+    WorkflowBudgetBreachDiagnostic,
+} from '@memberjunction/ai-core-plus';
 import type { TaskAgentRunner, TaskAgentRunParams, TaskAgentRunResult } from '@memberjunction/task-graph';
+import { PickUsageMetric, SumUsageTokenPair } from './taskGraphUsageMetrics.js';
 
 /**
  * Runs a task-graph agent node. The agent run starts under the node's security envelope exactly as
@@ -82,6 +95,7 @@ export class TaskGraphAgentRunner implements TaskAgentRunner {
             const envelopeParams = await TaskGraphEnvelopeRunParams(env ?? CLEAN_NODE_ENVELOPE, actingUser);
 
             const runner = new AgentRunner(params.Provider);
+            const workflowBudgetParams = this.buildWorkflowBudgetRunParams(params);
             const result = await runner.RunAgent({
                 agent,
                 provider: params.Provider,
@@ -106,10 +120,33 @@ export class TaskGraphAgentRunner implements TaskAgentRunner {
                 // dispatcher turns these into rate-limited `NodeProgress` frames, which is how a
                 // running Agent step shows "what it is doing right now" on the workflow canvas.
                 onProgress: this.bridgeProgress(params),
+                ...workflowBudgetParams,
                 ...envelopeParams,
             });
 
             const success = result?.success === true;
+            const createdArtifacts: Array<{
+                artifactId: string;
+                versionId?: string;
+                versionNumber?: number;
+                name?: string;
+                typeName?: string;
+            }> = [];
+            const seenArtifactIds = new Set<string>();
+            const pushArtifact = (entry: {
+                artifactId: string;
+                versionId?: string;
+                versionNumber?: number;
+                name?: string;
+                typeName?: string;
+            }) => {
+                if (!entry.artifactId) return;
+                const key = entry.artifactId.toLowerCase();
+                if (seenArtifactIds.has(key)) return;
+                seenArtifactIds.add(key);
+                createdArtifacts.push(entry);
+            };
+
             if (
                 success &&
                 result?.payload != null &&
@@ -130,13 +167,30 @@ export class TaskGraphAgentRunner implements TaskAgentRunner {
                             behavior: 'create-new' as const,
                         },
                     };
-                    await runner.ProcessAgentArtifacts(
+                    const persisted = await runner.ProcessAgentArtifacts(
                         stepArtifactResult,
                         conversationDetailId,
                         undefined,
                         actingUser,
                         params.Provider,
                     );
+                    if (persisted?.artifactId) {
+                        const directiveName = result.artifactDirective?.name;
+                        const payloadTitle =
+                            typeof result.payload === 'object' && result.payload !== null && !Array.isArray(result.payload)
+                                ? (result.payload as Record<string, unknown>)['title']
+                                : undefined;
+                        pushArtifact({
+                            artifactId: persisted.artifactId,
+                            versionId: persisted.versionId,
+                            versionNumber: persisted.versionNumber,
+                            name: typeof directiveName === 'string' && directiveName.trim()
+                                ? directiveName.trim()
+                                : typeof payloadTitle === 'string' && payloadTitle.trim()
+                                  ? payloadTitle.trim()
+                                  : undefined,
+                        });
+                    }
                 } catch (artifactErr) {
                     LogError(
                         `[TaskGraphAgentRunner] Task ${params.TaskID}: artifact persistence failed (non-fatal): ` +
@@ -145,13 +199,79 @@ export class TaskGraphAgentRunner implements TaskAgentRunner {
                 }
             }
 
+            if (
+                success &&
+                result?.fileOutputs?.length &&
+                conversationDetailId &&
+                result.artifactDirective?.behavior !== 'suppress' &&
+                typeof runner.ProcessFileArtifacts === 'function'
+            ) {
+                try {
+                    const fileArtifacts = await runner.ProcessFileArtifacts(
+                        result.fileOutputs,
+                        conversationDetailId,
+                        actingUser,
+                        result.resolvedStorageAccountId,
+                        params.Provider,
+                    );
+                    for (const fa of fileArtifacts ?? []) {
+                        pushArtifact({
+                            artifactId: fa.artifactId,
+                            versionId: fa.versionId,
+                            versionNumber: fa.versionNumber,
+                        });
+                    }
+                } catch (artifactErr) {
+                    LogError(
+                        `[TaskGraphAgentRunner] Task ${params.TaskID}: file artifact persistence failed (non-fatal): ` +
+                        `${artifactErr instanceof Error ? artifactErr.message : String(artifactErr)}`,
+                    );
+                }
+            }
+
+            const touched = result?.touchedArtifacts;
+            if (success && Array.isArray(touched)) {
+                for (const item of touched) {
+                    if (item?.ArtifactID) {
+                        pushArtifact({
+                            artifactId: item.ArtifactID,
+                            versionId: item.ArtifactVersionID,
+                            versionNumber: item.VersionNumber,
+                            name: item.Name,
+                            typeName: item.ArtifactTypeName,
+                        });
+                    }
+                }
+            }
+
+            const agentRun = result?.agentRun;
+            const costUsd = PickUsageMetric([
+                agentRun?.TotalCostRollup,
+                agentRun?.TotalCost,
+            ]);
+            const tokensUsed = PickUsageMetric([
+                agentRun?.TotalTokensUsedRollup,
+                agentRun?.TotalTokensUsed,
+                SumUsageTokenPair(agentRun?.TotalPromptTokensUsedRollup, agentRun?.TotalCompletionTokensUsedRollup),
+                SumUsageTokenPair(agentRun?.TotalPromptTokensUsed, agentRun?.TotalCompletionTokensUsed),
+            ]);
+
+            const normalizedLimitExceeded = this.normalizeLimitExceededDiagnostic(
+                result?.limitExceeded,
+                params,
+                costUsd
+            );
+
             return {
                 Success: success,
-                Output: this.extractOutput(result),
-                ErrorMessage: success ? undefined : (result?.agentRun?.ErrorMessage ?? 'Agent execution failed'),
-                AgentRunID: result?.agentRun?.ID,
+                Output: this.extractOutput(result, createdArtifacts),
+                ErrorMessage: success ? undefined : (agentRun?.ErrorMessage ?? 'Agent execution failed'),
+                AgentRunID: agentRun?.ID,
                 // The run reports what it ingested, including the taint it was seeded with.
                 IsOutputTainted: (result?.taintedSources?.length ?? 0) > 0 || env?.IsRunTainted === true,
+                ...(costUsd !== undefined ? { CostUsd: costUsd } : {}),
+                ...(tokensUsed !== undefined ? { TokensUsed: tokensUsed } : {}),
+                ...(normalizedLimitExceeded ? { LimitExceeded: normalizedLimitExceeded } : {}),
             };
         } catch (e) {
             const message = e instanceof Error ? e.message : String(e);
@@ -161,17 +281,72 @@ export class TaskGraphAgentRunner implements TaskAgentRunner {
     }
 
 
+    private buildWorkflowBudgetRunParams(params: TaskAgentRunParams): {
+        treeBudget?: AgentTreeBudget;
+        workflowMaxCostUsd?: number;
+        workflowMaxDurationMs?: number;
+        workflowStartedAtMs?: number;
+    } {
+        const wf = params.WorkflowBudget;
+        if (!wf) {
+            return {};
+        }
+        const wholeWorkflowMaxCostUsd = wf.WorkflowMaxCostUsd ?? wf.RemainingCostUsd;
+        const priorCostUsd = Math.max(0, wf.CumulativeCostUsd ?? 0);
+        const childTreeBudget = CreateWorkflowBudget({
+            WorkflowMaxCostUsd: wholeWorkflowMaxCostUsd,
+            WorkflowMaxDurationMs: wf.WorkflowMaxDurationMs,
+            WorkflowStartedAtMs: wf.WorkflowStartedAtMs,
+            InitialCumulativeCostUsd: priorCostUsd,
+        });
+        return {
+            treeBudget: childTreeBudget,
+            ...(wholeWorkflowMaxCostUsd !== undefined ? { workflowMaxCostUsd: wholeWorkflowMaxCostUsd } : {}),
+            ...(wf.WorkflowMaxDurationMs !== undefined ? { workflowMaxDurationMs: wf.WorkflowMaxDurationMs } : {}),
+            ...(wf.WorkflowStartedAtMs !== undefined ? { workflowStartedAtMs: wf.WorkflowStartedAtMs } : {}),
+        };
+    }
+
+    private normalizeLimitExceededDiagnostic(
+        diagnostic: WorkflowBudgetBreachDiagnostic | undefined,
+        params: TaskAgentRunParams,
+        childCostUsd: number | undefined
+    ): WorkflowBudgetBreachDiagnostic | undefined {
+        if (!diagnostic) {
+            return undefined;
+        }
+        const wf = params.WorkflowBudget;
+        if (!wf || diagnostic.Dimension !== 'CostUsd' || wf.WorkflowMaxCostUsd === undefined) {
+            return diagnostic;
+        }
+        // If a downstream mock or custom runner ignored the seeded treeBudget and reported RemainingCostUsd as Limit,
+        // normalize Limit to the whole-workflow cap and CumulativeCostUsd to PriorCost + ChildCost.
+        if (diagnostic.Limit === wf.WorkflowMaxCostUsd) {
+            return diagnostic;
+        }
+        const priorCost = Math.max(0, wf.CumulativeCostUsd ?? 0);
+        const childSpend = Math.max(0, childCostUsd ?? diagnostic.CumulativeCostUsd);
+        const totalCumulative = priorCost + childSpend;
+        return {
+            ...diagnostic,
+            Limit: wf.WorkflowMaxCostUsd,
+            CumulativeCostUsd: totalCumulative,
+            CurrentValue: totalCumulative,
+            Reason: `Workflow USD cost budget exceeded ($${totalCumulative.toFixed(4)}/$${wf.WorkflowMaxCostUsd.toFixed(4)}; elapsed ${diagnostic.ElapsedWallClockMs}ms)`,
+        };
+    }
+
     /**
      * Who the agent runs as. The dispatcher already decided (`ContextUser`), and when the graph carries
-     * the caller's tenant context it handed over a per-task clone stamped with it: that clone is never
-     * swapped for the shared cached user, which carries no tenant.
+     * the caller's tenant context or API-key scope it handed over a per-task clone stamped with them:
+     * that clone is never swapped for the shared cached user, which carries neither.
      */
     private resolveActingUser(
         ownerUserId: string | null | undefined,
         contextUser: UserInfo,
         env: TaskSecurityEnvelope | undefined,
     ): UserInfo {
-        if (!ownerUserId || UUIDsEqual(ownerUserId, contextUser.ID) || env?.CallerTenantContext) {
+        if (!ownerUserId || UUIDsEqual(ownerUserId, contextUser.ID) || env?.CallerTenantContext || env?.CallerAPIKeyScope) {
             return contextUser;
         }
         try {
@@ -342,7 +517,16 @@ export class TaskGraphAgentRunner implements TaskAgentRunner {
      * property (e.g., when a sub-agent returns a clarification question or human-readable summary)
      * and normalizing `results` / `result` / `succeeded` for downstream condition evaluation.
      */
-    private extractOutput(result: unknown): unknown {
+    private extractOutput(
+        result: unknown,
+        createdArtifacts: ReadonlyArray<{
+            artifactId: string;
+            versionId?: string;
+            versionNumber?: number;
+            name?: string;
+            typeName?: string;
+        }> = [],
+    ): unknown {
         const r = result as {
             success?: boolean;
             payload?: unknown;
@@ -350,10 +534,11 @@ export class TaskGraphAgentRunner implements TaskAgentRunner {
         } | null;
         const runMessage = typeof r?.agentRun?.Message === 'string' ? r.agentRun.Message.trim() : '';
         const isChatStop = r?.agentRun?.FinalStep === 'Chat';
+        const artifactFields = createdArtifacts.length > 0 ? { createdArtifacts: [...createdArtifacts] } : {};
         if (r?.payload != null) {
             if (typeof r.payload === 'object' && !Array.isArray(r.payload)) {
                 const payloadObj = r.payload as Record<string, unknown>;
-                const enriched: Record<string, unknown> = { ...payloadObj };
+                const enriched: Record<string, unknown> = { ...payloadObj, ...artifactFields };
 
                 if (
                     enriched.results &&
@@ -384,10 +569,10 @@ export class TaskGraphAgentRunner implements TaskAgentRunner {
             }
             return r.payload;
         }
-        if (runMessage) {
+        if (runMessage || createdArtifacts.length > 0) {
             return isChatStop
-                ? { message: runMessage, finalStep: 'Chat' }
-                : { message: runMessage, succeeded: r?.success === true };
+                ? { ...(runMessage ? { message: runMessage } : {}), finalStep: 'Chat', ...artifactFields }
+                : { ...(runMessage ? { message: runMessage } : {}), succeeded: r?.success === true, ...artifactFields };
         }
         return null;
     }
@@ -409,12 +594,20 @@ export async function TaskGraphEnvelopeRunParams(
     actingUser: UserInfo,
 ): Promise<Partial<ExecuteAgentParams>> {
     const scope = env.RunScope;
-    const readers = env.Audience?.ReaderUserIDs ?? [];
+    let audienceParam: ExecuteAgentParams['Audience'] | undefined;
+    if (env.Audience) {
+        if ('Mode' in env.Audience && env.Audience.Mode === 'ScopeCommonReach') {
+            audienceParam = { Mode: 'ScopeCommonReach' };
+        } else if ('ReaderUserIDs' in env.Audience && env.Audience.ReaderUserIDs.length > 0) {
+            audienceParam = { Mode: 'Intersection', UserIDs: [...env.Audience.ReaderUserIDs] };
+        }
+    }
     const removals = env.IsRunTainted ? await taintedActionRemovals(actingUser) : [];
     return {
         SecurityEnvelope: env,
+        ...(env.UntrustedExternalSender === true ? { UntrustedExternalSender: true } : {}),
         ...(env.BoundActionParams ? { boundActionParams: structuredClone(env.BoundActionParams) } : {}),
-        ...(readers.length > 0 ? { Audience: { Mode: 'Intersection', UserIDs: [...readers] } } : {}),
+        ...(audienceParam ? { Audience: audienceParam } : {}),
         ...(scope?.PrimaryScopeEntityName ? { PrimaryScopeEntityName: scope.PrimaryScopeEntityName } : {}),
         ...(scope?.PrimaryScopeRecordID ? { PrimaryScopeRecordID: scope.PrimaryScopeRecordID } : {}),
         ...(scope?.SecondaryScopes ? { SecondaryScopes: structuredClone(scope.SecondaryScopes) } : {}),

@@ -1,5 +1,7 @@
 import { Injectable } from '@angular/core';
+import { BehaviorSubject } from 'rxjs';
 import { GraphQLDataProvider, gql } from '@memberjunction/graphql-dataprovider';
+import type { IMetadataProvider, IRemoteOperationProvider } from '@memberjunction/core';
 
 // ============================================================================
 // Strongly-Typed Models
@@ -140,16 +142,32 @@ export interface ShareLayerPreviewModel {
     aggregatedUsageCount: number;
     featureUsageCount: number;
     allowlistCompliant: boolean;
+    /** Row count of each section in the package, keyed by section name. */
+    sectionRowCounts: Record<string, number>;
 }
 
 // ============================================================================
 // Service Implementation (Powered by MemberJunction BaseRemotableOperation)
 // ============================================================================
 
+/** True when the provider can route remote operations. */
+function isRemoteOperationProvider(provider: IMetadataProvider): provider is IMetadataProvider & IRemoteOperationProvider {
+    return 'RouteOperation' in provider && typeof provider.RouteOperation === 'function';
+}
+
+/** Short TTL so Overview, Watchlist, System & Dev, and Health Observatory share one live probe run instead of diverging. */
+const SHARED_PASSIVE_REPORT_TTL_MS = 10_000;
+
 @Injectable({
     providedIn: 'root',
 })
 export class HealthObservatoryService {
+    /** Latest shared passive/active health report across all Admin surfaces so counts stay consistent. */
+    public readonly LatestHealthReport$ = new BehaviorSubject<InstanceHealthReportModel | null>(null);
+    private cachedPassiveReport: InstanceHealthReportModel | null = null;
+    private cachedPassiveAtMs = 0;
+    private inFlightPassiveCheck: Promise<InstanceHealthReportModel> | null = null;
+
     private get gqlProvider(): GraphQLDataProvider {
         return GraphQLDataProvider.Instance;
     }
@@ -191,20 +209,49 @@ export class HealthObservatoryService {
 
     /**
      * Executes passive or active health probe checks across the MJ instance via Health.RunCheck.
+     * Unfiltered passive checks share an in-flight promise and short-lived snapshot so every Admin
+     * widget renders the same probe counts unless `forceRefresh` is requested.
      */
     public async RunHealthCheck(
         mode: 'passive' | 'startup' | 'readiness' | 'live-test' = 'passive',
         appFilter?: string,
+        forceRefresh = false,
     ): Promise<InstanceHealthReportModel> {
-        const raw = await this.executeOperation<
+        const trimmedFilter = appFilter?.trim() || undefined;
+        const isSharedPassive = mode === 'passive' && !trimmedFilter;
+
+        if (isSharedPassive && !forceRefresh) {
+            if (this.cachedPassiveReport && Date.now() - this.cachedPassiveAtMs < SHARED_PASSIVE_REPORT_TTL_MS) {
+                return this.cachedPassiveReport;
+            }
+            if (this.inFlightPassiveCheck) {
+                return this.inFlightPassiveCheck;
+            }
+        }
+
+        const runPromise = this.executeOperation<
             { CheckType?: string; AppFilter?: string },
             Record<string, unknown>
         >('Health.RunCheck', {
             CheckType: mode,
-            AppFilter: appFilter?.trim() ? appFilter.trim() : undefined,
+            AppFilter: trimmedFilter,
+        }).then((raw) => {
+            const report = this.mapReport(raw);
+            if (!trimmedFilter) {
+                this.cachedPassiveReport = report;
+                this.cachedPassiveAtMs = Date.now();
+                this.LatestHealthReport$.next(report);
+            }
+            return report;
         });
 
-        return this.mapReport(raw);
+        if (isSharedPassive) {
+            this.inFlightPassiveCheck = runPromise.finally(() => {
+                this.inFlightPassiveCheck = null;
+            });
+            return this.inFlightPassiveCheck;
+        }
+        return runPromise;
     }
 
     /** @deprecated Use RunHealthCheck instead */
@@ -219,14 +266,21 @@ export class HealthObservatoryService {
      * Executes active live CRUD functional verification with transactional rollback isolation via Health.ExecuteLiveCrudVerification.
      */
     public async ExecuteLiveCrudVerification(appFilter?: string): Promise<InstanceHealthReportModel> {
+        const trimmedFilter = appFilter?.trim() || undefined;
         const raw = await this.executeOperation<
             { AppFilter?: string },
             Record<string, unknown>
         >('Health.ExecuteLiveCrudVerification', {
-            AppFilter: appFilter?.trim() ? appFilter.trim() : undefined,
+            AppFilter: trimmedFilter,
         });
 
-        return this.mapReport(raw);
+        const report = this.mapReport(raw);
+        if (!trimmedFilter) {
+            this.cachedPassiveReport = report;
+            this.cachedPassiveAtMs = Date.now();
+            this.LatestHealthReport$.next(report);
+        }
+        return report;
     }
 
     /** @deprecated Use ExecuteLiveCrudVerification instead */
@@ -396,13 +450,9 @@ export class HealthObservatoryService {
      */
     public async PreviewSharePackage(
         tier: string = 'HealthAndAggregatedUsage',
+        provider?: IMetadataProvider,
     ): Promise<ShareLayerPreviewModel> {
-        const raw = await this.executeOperation<
-            { ConsentTier: string },
-            Record<string, unknown>
-        >('Health.PreviewSharePackage', {
-            ConsentTier: tier,
-        });
+        const raw = await this.routePreview(tier, provider);
 
         return {
             consentTier: String(raw.ConsentTier ?? raw.consentTier ?? tier),
@@ -413,7 +463,31 @@ export class HealthObservatoryService {
             aggregatedUsageCount: Number(raw.AggregatedUsageCount ?? raw.aggregatedUsageCount ?? 0),
             featureUsageCount: Number(raw.FeatureUsageCount ?? raw.featureUsageCount ?? 0),
             allowlistCompliant: Boolean(raw.AllowlistCompliant ?? raw.allowlistCompliant ?? true),
+            sectionRowCounts: this.mapSectionRowCounts(raw.SectionRowCounts ?? raw.sectionRowCounts),
         };
+    }
+
+    /** Routes Health.PreviewSharePackage through the given provider when it can route operations, else through the default path. */
+    private async routePreview(tier: string, provider?: IMetadataProvider): Promise<Record<string, unknown>> {
+        const input = { ConsentTier: tier };
+        if (provider && isRemoteOperationProvider(provider)) {
+            const result = await provider.RouteOperation<{ ConsentTier: string }, Record<string, unknown>>('Health.PreviewSharePackage', input);
+            if (!result.Success) {
+                throw new Error(result.ErrorMessage || `Remote operation 'Health.PreviewSharePackage' failed with resultCode '${result.ResultCode}'`);
+            }
+            return result.Output ?? {};
+        }
+        return this.executeOperation<{ ConsentTier: string }, Record<string, unknown>>('Health.PreviewSharePackage', input);
+    }
+
+    private mapSectionRowCounts(value: unknown): Record<string, number> {
+        const counts: Record<string, number> = {};
+        if (value && typeof value === 'object') {
+            for (const [section, count] of Object.entries(value)) {
+                counts[section] = Number(count ?? 0);
+            }
+        }
+        return counts;
     }
 
     /** @deprecated Use PreviewSharePackage instead */

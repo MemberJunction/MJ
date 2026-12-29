@@ -73,11 +73,52 @@ export class MJMediaPlayerComponent implements OnDestroy {
   /** The track(s) to play. One audio track → transport bar; many videos → grid. */
   @Input()
   set Tracks(value: MediaTrack[]) {
-    this._tracks = value ?? [];
+    const prev = this._tracks;
+    const next = value ?? [];
+    const samePrimarySource = this.hasSamePrimaryMediaSource(prev, next);
+    this._tracks = next;
+    if (samePrimarySource) {
+      // Caption metadata/URL or poster updates on the same primary media stream MUST NOT reset
+      // active playback state (duration, position, playing) (M9).
+      this.syncNativeCaptionsMode();
+      this.cdr.markForCheck();
+      return;
+    }
     this._activeMediaEl = null;
     this.resetPlaybackState();
     this.ensureWaveforms();
+    this.syncNativeCaptionsMode();
     this.cdr.markForCheck();
+  }
+
+  private resolvePrimaryTrackAndLayout(tracks: readonly MediaTrack[]): {
+    layout: 'empty' | 'audio-only' | 'video';
+    primary: MediaTrack | null;
+  } {
+    const videos = tracks.filter((t) => t.Kind === 'video');
+    const audios = tracks.filter((t) => t.Kind === 'audio');
+    if (videos.length > 0) {
+      // R10-M19: Both single-video and multi-video templates mount `<video #primaryMedia>` for
+      // `VideoTracks[0]`; adding/removing secondary videos keeps the same primary element alive.
+      return { layout: 'video', primary: videos[0] };
+    }
+    if (audios.length > 0) {
+      return { layout: 'audio-only', primary: audios[0] };
+    }
+    return { layout: 'empty', primary: null };
+  }
+
+  private hasSamePrimaryMediaSource(prev: readonly MediaTrack[], next: readonly MediaTrack[]): boolean {
+    const prevState = this.resolvePrimaryTrackAndLayout(prev);
+    const nextState = this.resolvePrimaryTrackAndLayout(next);
+    if (!prevState.primary || !nextState.primary || prevState.layout !== nextState.layout) {
+      return false;
+    }
+    return (
+      prevState.primary.Id === nextState.primary.Id &&
+      prevState.primary.Kind === nextState.primary.Kind &&
+      prevState.primary.Url === nextState.primary.Url
+    );
   }
   get Tracks(): MediaTrack[] {
     return this._tracks;
@@ -159,6 +200,10 @@ export class MJMediaPlayerComponent implements OnDestroy {
   @Output() StateChanged = new EventEmitter<MediaPlaybackState>();
   /** Emits the new visibility (`true` = shown) whenever the transcript is toggled. */
   @Output() TranscriptVisibilityChanged = new EventEmitter<boolean>();
+  /** Emitted when the primary media element fails to load (carries current playback time in ms so wrappers can refresh an expired URL without losing position). */
+  @Output() MediaError = new EventEmitter<number>();
+  /** Emitted when a sidecar `<track kind="captions">` element fails to load so wrappers can refresh an expired captions URL. */
+  @Output() CaptionsError = new EventEmitter<void>();
 
   // ---------------------------------------------------------------------------
   // View references
@@ -738,9 +783,33 @@ export class MJMediaPlayerComponent implements OnDestroy {
   }
 
   OnMediaError(el?: HTMLMediaElement): void {
+    const mediaEl = el ?? this.resolveMediaElement();
+    const positionMs =
+      mediaEl && Number.isFinite(mediaEl.currentTime) && mediaEl.currentTime > 0
+        ? Math.round(mediaEl.currentTime * 1000)
+        : this.CurrentTimeMs;
     this._hasError = true;
-    this.applyMediaEvent('error', el ?? this.resolveMediaElement());
+    this.applyMediaEvent('error', mediaEl);
+    this.MediaError.emit(positionMs);
     this.cdr.markForCheck();
+  }
+
+  OnCaptionsError(): void {
+    this.CaptionsError.emit();
+  }
+
+  /** Synchronizes native `<video>` textTrack visibility whenever `Tracks` updates `CaptionsDefault` without recreating the element. */
+  private syncNativeCaptionsMode(): void {
+    const mediaEl = this.resolveMediaElement();
+    const firstVideo = this.VideoTracks[0];
+    if (!mediaEl || !firstVideo || !mediaEl.textTracks || mediaEl.textTracks.length === 0) {
+      return;
+    }
+    const desiredMode = firstVideo.CaptionsDefault !== false ? 'showing' : 'hidden';
+    const track = mediaEl.textTracks[0];
+    if (track && track.mode !== desiredMode) {
+      track.mode = desiredMode;
+    }
   }
 
   // ---------------------------------------------------------------------------
@@ -1018,9 +1087,10 @@ export class MJMediaPlayerComponent implements OnDestroy {
    * playback (audio track is muted/secondary). For multi-video, the first video leads.
    */
   private resolveMediaElement(): HTMLMediaElement | null {
-    if (this._activeMediaEl) {
+    if (this._activeMediaEl && this._activeMediaEl.isConnected !== false) {
       return this._activeMediaEl;
     }
+    this._activeMediaEl = null;
     return this.PrimaryMedia?.nativeElement ?? null;
   }
 

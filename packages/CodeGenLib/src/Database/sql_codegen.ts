@@ -1,14 +1,16 @@
-import { EntityInfo, EntityFieldInfo, EntityPermissionInfo, EntityAlternateBaseViewInfo, IsValidSQLIdentifier, Metadata, UserInfo, ShouldJoinRecordGeoCodes, HasNativeLatLngFields, NativeLatitudeField, NativeLongitudeField, ListEmbeddedGeoSpecs } from '@memberjunction/core';
+import { EntityInfo, EntityFieldInfo, EntityPermissionInfo, EntityAlternateBaseViewInfo, IsDatestampsOnlyReturnMode, IsValidSQLIdentifier, Metadata, UserInfo, ShouldJoinRecordGeoCodes, HasNativeLatLngFields, NativeLatitudeField, NativeLongitudeField, ListEmbeddedGeoSpecs } from '@memberjunction/core';
 import { logError, logStatus, LogWarning, StartSpinner, UpdateSpinner, SucceedSpinner, FailSpinner } from '../Misc/status_logging';
 import * as fs from 'fs';
 import path from 'path';
 
 import { SQLUtilityBase } from './sql';
-import type { SQLPassFailure } from './sqlPassFailures';
-import { CodeGenDatabaseProvider, BaseViewGenerationContext, CascadeDeleteContext, CodeGenConnection, PhasedExecutionResult, OrderAlternateBaseViewsTopologically } from './codeGenDatabaseProvider';
+import { DescribeSQLPassFailure, SQLObjectKeyFromDescription, type SQLPassFailure } from './sqlPassFailures';
+import { CodeGenDatabaseProvider, CRUDType, BaseViewGenerationContext, CascadeDeleteContext, CodeGenConnection, PhasedExecutionResult, OrderAlternateBaseViewsTopologically, ISAParentJoinAlias } from './codeGenDatabaseProvider';
+import { ValidateISAHierarchyRules, LogISAValidationIssues } from './isa-validation';
 
 import { AutoIndexForeignKeys, AutoIndexSoftPrimaryKeys, configInfo, CustomSqlScripts, dbDatabase, mjCoreSchema, MAX_INDEX_NAME_LENGTH } from '../Config/config';
 import { EntityInCustomBaseViewRefreshScope, ShouldEmitCascadeForRelatedEntity } from './schema-filters';
+import { IsSchemaExcludedByConfig } from './exclude-tables';
 import { ManageMetadataBase, ViewRegenEntry } from './manage-metadata';
 
 import { UserCache } from '@memberjunction/generic-database-provider';
@@ -37,8 +39,7 @@ export function EntitiesNotInExcludedSchemas<T extends { SchemaName: string }>(
     entities: T[],
     excludeSchemas: string[],
 ): T[] {
-    const exclude = new Set(excludeSchemas.map((s) => s.toLowerCase()));
-    return entities.filter((e) => !exclude.has(e.SchemaName.toLowerCase()));
+    return entities.filter((e) => !IsSchemaExcludedByConfig(e.SchemaName, excludeSchemas));
 }
 
 /** @deprecated Use {@link EntitiesNotInExcludedSchemas}. */
@@ -58,6 +59,23 @@ export interface PrecomputedEntityPhasedSQL {
     CrudDeleteSQL: string;
     FtsSQL: string;
     ViewPermSQL: string;
+}
+
+/** Parsed index name and ordered key columns extracted from generated `CREATE INDEX` DDL. */
+export interface GeneratedIndexSpec {
+    Name: string;
+    KeyColumns: string[];
+}
+
+interface ExistingIndexCatalogRow {
+    schema_name?: string | null;
+    table_name?: string | null;
+    index_name?: string | null;
+    has_filter?: boolean | number | string | null;
+    is_disabled?: boolean | number | string | null;
+    is_hypothetical?: boolean | number | string | null;
+    key_ordinal?: number | string | null;
+    column_name?: string | null;
 }
 
 /**
@@ -292,32 +310,33 @@ export interface InheritedParentColumn {
 
 /**
  * The parent columns an IS-A child's generated base view selects, in parent-chain order and each
- * parent's field order. The child's view joins each parent's BASE TABLE, so a column qualifies only
- * if it is physically on that table:
- * - primary keys are shared with the child and `__mj_` columns are the child's own;
- * - a view-only virtual field (`IsVirtual` and not `IsComputed`) is not on the table and is skipped;
- * - a computed column (`IsVirtual` and `IsComputed`, e.g. a persisted `DisplayName`) IS on the
- *   table and is selected (#5899), unless an ancestor further up the chain also has a field of that
- *   name: then the row on this parent is an inherited mirror and the ancestor's join supplies it.
- * A name is selected once even if two parents carry it.
+ * parent's field order. Joins every ancestor's base table directly and skips:
+ * - primary keys and `__mj_*` system columns (which belong to the child's own table),
+ * - non-computed virtual fields (view-only joins / hierarchy columns that don't exist on the parent's base table),
+ * - virtual/computed mirrors on an intermediate parent that already exist on a higher ancestor (#5899).
  */
-export function InheritedParentColumns(entity: Pick<EntityInfo, 'IsChildType' | 'ParentChain'>): InheritedParentColumn[] {
+export function InheritedParentColumns(
+    entity: Pick<EntityInfo, 'IsChildType' | 'ParentChain'>
+): InheritedParentColumn[] {
     if (!entity.IsChildType) return [];
     const chain = entity.ParentChain;
+    if (!chain || chain.length === 0) return [];
+
     const columns: InheritedParentColumn[] = [];
     const seen = new Set<string>();
     for (let i = 0; i < chain.length; i++) {
         const parent = chain[i];
+        const alias = ISAParentJoinAlias(i);
         const ancestorFieldNames = new Set(
             chain.slice(i + 1).flatMap(a => a.Fields.map(f => f.Name.toLowerCase()))
         );
         for (const field of parent.Fields) {
             if (field.IsPrimaryKey || field.Name.startsWith('__mj_')) continue;
-            if (field.IsVirtual && (!field.IsComputed || ancestorFieldNames.has(field.Name.toLowerCase()))) continue;
             const key = field.Name.toLowerCase();
+            if (field.IsVirtual && (!field.IsComputed || ancestorFieldNames.has(key))) continue;
             if (seen.has(key)) continue;
             seen.add(key);
-            columns.push({ Alias: `__mj_isa_p${i + 1}`, Parent: parent, Field: field });
+            columns.push({ Alias: alias, Parent: parent, Field: field });
         }
     }
     return columns;
@@ -343,14 +362,13 @@ export function FindOutOfScopeISAChildDrift(
     excludeSchemas: string[],
     liveColumns: Map<string, Set<string>>,
 ): OutOfScopeISAChildDrift[] {
-    const excluded = new Set(excludeSchemas.map(s => s.trim().toLowerCase()));
     const drift: OutOfScopeISAChildDrift[] = [];
     for (const child of OutOfScopeISAChildrenWithInScopeParent(entities, excludeSchemas)) {
         const viewName = child.GeneratedViewName;
         const live = liveColumns.get(`${child.SchemaName.trim()}.${viewName.trim()}`.toLowerCase());
         if (!live) continue;
         const missing = InheritedParentColumns(child)
-            .filter(c => !excluded.has(c.Parent.SchemaName.trim().toLowerCase()))
+            .filter(c => !IsSchemaExcludedByConfig(c.Parent.SchemaName, excludeSchemas))
             .map(c => c.Field.Name)
             .filter(name => !live.has(name.trim().toLowerCase()));
         if (missing.length > 0) {
@@ -362,13 +380,12 @@ export function FindOutOfScopeISAChildDrift(
 
 /** IS-A children in an excluded schema with at least one parent in this run's scope. */
 export function OutOfScopeISAChildrenWithInScopeParent(entities: EntityInfo[], excludeSchemas: string[]): EntityInfo[] {
-    const excluded = new Set(excludeSchemas.map(s => s.trim().toLowerCase()));
     return entities.filter(e =>
         e.IsChildType &&
         !e.VirtualEntity &&
         !e.ExternalDataSourceID &&
-        excluded.has(e.SchemaName.trim().toLowerCase()) &&
-        e.ParentChain.some(p => !excluded.has(p.SchemaName.trim().toLowerCase()))
+        IsSchemaExcludedByConfig(e.SchemaName, excludeSchemas) &&
+        e.ParentChain.some(p => !IsSchemaExcludedByConfig(p.SchemaName, excludeSchemas))
     );
 }
 
@@ -540,6 +557,9 @@ export function EvaluateAlternateBaseViewParityAndSafety(
 export class SQLCodeGenBase {
     protected _sqlUtilityObject: SQLUtilityBase = MJGlobal.Instance.ClassFactory.CreateInstance<SQLUtilityBase>(SQLUtilityBase)!;
     public get SQLUtilityObject(): SQLUtilityBase {
+        // Execute through this generator's provider: the failures it records while executing
+        // files are read back from `_dbProvider` by the SQL pass, so the two must be one instance.
+        this._sqlUtilityObject.DBProvider = this._dbProvider;
         return this._sqlUtilityObject;
     }
 
@@ -620,6 +640,23 @@ export class SQLCodeGenBase {
      */
     protected existingBaseViewColumnsPG: Map<string, Set<string>> | null = null;
 
+    /**
+     * `schema.table.index` keys (lowercased) present in the database at the start of this
+     * SQL-generation pass. Used by {@link hasMissingGeneratedIndexes} to force-log auto-generated
+     * FK / soft-PK index DDL when metadata sync adds a new generated index on an otherwise
+     * unmodified table whose `IDX_AUTO_MJ_*` index does not yet exist in the database.
+     */
+    protected existingIndexes: Set<string> | null = null;
+
+    /**
+     * `schema.table` (lowercased) mapped to the ordered key-column lists (lowercased, `null` for
+     * expression key slots) of every unfiltered, enabled, non-hypothetical index present on that
+     * table at the start of this SQL-generation pass. Mirrors the leading-column `IF NOT EXISTS`
+     * guard emitted by SQL Server and PostgreSQL index DDL so indexes intentionally skipped by
+     * prefix coverage are not falsely treated as missing on subsequent CodeGen runs.
+     */
+    protected existingIndexKeyColumns: Map<string, Array<Array<string | null>>> | null = null;
+
     private _bufferedWaveLogEntries: Map<string, Array<{ Sql: string; Description: string; SchemaName: string }>> | null = null;
 
     /**
@@ -658,10 +695,63 @@ export class SQLCodeGenBase {
      */
     protected layeredEntitiesWithInlineRefresh: Set<string> = new Set();
 
+    /**
+     * Records each failed batch the provider collected while executing SQL files (see
+     * `CodeGenDatabaseProvider.SQLObjectFailures`), tied to the entity whose base view or CRUD
+     * routine the batch names, or to no entity when it names none of them. Returns how many it
+     * recorded; 0 means the provider gave no object-level detail.
+     */
+    protected RecordSQLObjectFailures(step: string, entities: EntityInfo[]): number {
+        const failures = this._dbProvider.SQLObjectFailures;
+        if (failures.length === 0) return 0;
+        const ownerByObject = new Map<string, string>();
+        for (const e of entities) {
+            const names = [
+                e.BaseView,
+                e.GeneratedViewName,
+                this._dbProvider.getCRUDRoutineName(e, CRUDType.Create),
+                this._dbProvider.getCRUDRoutineName(e, CRUDType.Update),
+                this._dbProvider.getCRUDRoutineName(e, CRUDType.Delete),
+            ];
+            for (const name of names) {
+                if (name) ownerByObject.set(`${e.SchemaName}.${name}`.toLowerCase(), e.Name);
+            }
+        }
+        for (const f of failures) {
+            const key = SQLObjectKeyFromDescription(f.Object);
+            this.sqlPassFailures.push({
+                Step: step,
+                EntityName: key ? ownerByObject.get(key) ?? null : null,
+                Message: `${f.Object}: ${f.Message.substring(0, 400)}`,
+            });
+        }
+        return failures.length;
+    }
+
+    /**
+     * Executes the entity SQL files (STEP 2(e)) and, when a batch fails, records the failures for
+     * the SQL pass: one per failed object when the provider collected them, tied to its entity, or
+     * one step-level entry when the provider gave no detail. Object failures left on the provider
+     * by earlier steps (a failed before-sql script) are cleared first, so they are not reported
+     * here or tied to an entity.
+     */
+    protected async ExecuteEntitySQLFiles(files: string[], entities: EntityInfo[]): Promise<boolean> {
+        const step = 'Executing entity SQL files';
+        const utility = this.SQLUtilityObject;
+        this._dbProvider.ClearSQLObjectFailures();
+        const success = await utility.executeSQLFiles(files, configInfo?.verboseOutput ?? false);
+        if (!success && this.RecordSQLObjectFailures(step, entities) === 0) {
+            this.RecordSQLPassStepFailure(step, 'One or more entity SQL files had failed batches');
+        }
+        return success;
+    }
+
     public async ManageSQLScriptsAndExecution(pool: CodeGenConnection, entities: EntityInfo[], directory: string, currentUser: UserInfo): Promise<boolean> {
         try {
             this.existingRoutines = null;
             this.existingRoutineDefinitions = null;
+            this.existingIndexes = null;
+            this.existingIndexKeyColumns = null;
             this.driftedRoutines = new Set();
             this.layeredEntitiesWithLoggedInnerView = new Set();
             this.sqlPassFailures = [];
@@ -717,6 +807,7 @@ export class SQLCodeGenBase {
 
             await this.loadExistingRoutines(pool, entities);
             await this.loadExistingBaseViews(pool, includedEntities);
+            await this.loadExistingIndexes(pool, includedEntities);
 
             // Initialize temp batch files for each schema
             // These will be populated as SQL is generated and will be used for actual execution
@@ -891,14 +982,14 @@ export class SQLCodeGenBase {
                 // Execute temp batch files in dependency order (matches CodeGen run log)
                 const tempFiles = TempBatchFile.getTempFilePaths();
                 LogIf(configInfo?.verboseOutput ?? false, `Executing ${tempFiles.length} temp batch file(s) in dependency order`);
-                executionSuccess = await this.SQLUtilityObject.executeSQLFiles(tempFiles, configInfo?.verboseOutput ?? false);
+                executionSuccess = await this.ExecuteEntitySQLFiles(tempFiles, includedEntities);
 
                 // Clean up temp files after execution
                 TempBatchFile.cleanup();
             } else {
                 // Fall back to combined files (for backward compatibility or if temp files weren't created)
                 LogIf(configInfo?.verboseOutput ?? false, `Executing ${allEntityFiles.length} combined file(s)`);
-                executionSuccess = await this.SQLUtilityObject.executeSQLFiles(allEntityFiles, configInfo?.verboseOutput ?? false);
+                executionSuccess = await this.ExecuteEntitySQLFiles(allEntityFiles, includedEntities);
             }
 
             // Initialize from entityGenSuccess so any per-batch failures from
@@ -906,7 +997,6 @@ export class SQLCodeGenBase {
             let overallSuccess = entityGenSuccess && beforeScriptsSucceeded;
             if (!executionSuccess) {
                 FailSpinner('Failed to execute entity SQL files');
-                this.RecordSQLPassStepFailure('Executing entity SQL files', 'One or more entity SQL files had failed batches');
                 TempBatchFile.cleanup(); // Cleanup on error
                 overallSuccess = false;
                 // Continue to manage entity fields metadata even after SQL execution failure.
@@ -964,17 +1054,20 @@ export class SQLCodeGenBase {
             // column with no EntityField and unions those in, so recovery is a normal run.
             // Layered entities whose inner view was rebuilt this run are added as well: STEP 2(f) just
             // refreshed their outer view, which can now expose columns that need EntityField rows.
-            const driftEntities = configInfo.forceRegeneration?.enabled
-                ? []
-                : await manageMD.FindVirtualFieldDriftEntities(pool, configInfo.excludeSchemas);
-            const pass2EntityFilter: string[] | undefined = configInfo.forceRegeneration?.enabled
-                ? undefined
-                : [...new Set([
-                    ...ManageMetadataBase.newEntityList,
-                    ...ManageMetadataBase.modifiedEntityList,
-                    ...driftEntities,
-                    ...this.layeredEntitiesWithLoggedInnerView,
-                ])];
+            const driftProbe = configInfo.forceRegeneration?.enabled
+                ? { entities: [], probeFailed: false }
+                : await manageMD.FindPass2DriftEntities(pool, configInfo.excludeSchemas);
+            // When the drift probe fails (e.g. unavailable catalog access), fall back to an unscoped
+            // Pass 2 (`undefined`) rather than pretending zero entities drifted.
+            const pass2EntityFilter: string[] | undefined =
+                configInfo.forceRegeneration?.enabled || driftProbe.probeFailed
+                    ? undefined
+                    : [...new Set([
+                        ...ManageMetadataBase.newEntityList,
+                        ...ManageMetadataBase.modifiedEntityList,
+                        ...driftProbe.entities,
+                        ...this.layeredEntitiesWithLoggedInnerView,
+                    ])];
             StartSpinner('Managing entity fields metadata...');
             if (! await manageMD.manageEntityFields(pool, configInfo.excludeSchemas, true, true, currentUser, false, false, pass2EntityFilter)) {
                 FailSpinner('Failed to manage entity fields');
@@ -1092,6 +1185,17 @@ export class SQLCodeGenBase {
 
             // Advisory only: an out-of-scope IS-A child's view is another app's to regenerate.
             await this.WarnOnOutOfScopeISAChildDrift(pool, md.Entities, configInfo.excludeSchemas ?? []);
+
+            // Validate IS-A hierarchy rules (one delete type per family warning, delete-permission
+            // superset check, and SubtypeSelector.RequireResolvedSubtype metadata validation).
+            const isaIssues = ValidateISAHierarchyRules(md.Entities);
+            LogISAValidationIssues(isaIssues);
+            for (const issue of isaIssues) {
+                if (issue.Severity === 'error') {
+                    this.RecordSQLPassStepFailure(`ISA validation (${issue.EntityName})`, issue.Message);
+                    overallSuccess = false;
+                }
+            }
 
             return overallSuccess;
         }
@@ -1268,13 +1372,30 @@ export class SQLCodeGenBase {
         }
     }
 
+    /**
+     * Executes each entity's permissions files. An entity with a failure already recorded this pass
+     * (its view or a CRUD routine failed to create) is skipped with one warning naming that first
+     * failure: its GRANTs would only fail with `Cannot find the object`, burying the real cause.
+     * On SQL Server the entity SQL files already ran each object's GRANT next to its CREATE, so
+     * those GRANTs failed once there; the skip removes the second copy this step would add.
+     * The recorded failure already fails the run, so a skip does not fail this step.
+     */
     public async ApplyPermissions(pool: CodeGenConnection, directory: string, entities: EntityInfo[], batchSize: number = 5): Promise<boolean> {
         try {
             let bSuccess = true;
+            const firstFailureByEntity = new Map<string, SQLPassFailure>();
+            for (const f of this.sqlPassFailures) {
+                if (f.EntityName && !firstFailureByEntity.has(f.EntityName)) firstFailureByEntity.set(f.EntityName, f);
+            }
 
             for (let i = 0; i < entities.length; i += batchSize) {
                 const batch = entities.slice(i, i + batchSize);
                 const promises = batch.map(async (e) => {
+                    const firstFailure = firstFailureByEntity.get(e.Name);
+                    if (firstFailure) {
+                        LogWarning(`Skipping permissions for entity ${e.Name}: its objects failed earlier in this run. First failure: ${DescribeSQLPassFailure(firstFailure)}`);
+                        return true;
+                    }
                     // generate the file names for the entity
                     const files = this.GetEntityPermissionFileNames(e);
                     let innerSuccess: boolean = true;
@@ -1667,6 +1788,10 @@ export class SQLCodeGenBase {
             this.existingBaseViewColumnsPG?.delete(`${schema.toLowerCase()}.${viewName.toLowerCase()}`);
         };
 
+        // Index DDL. Before this phase PostgreSQL CodeGen wrote the index file but never ran it,
+        // so foreign-key and soft-PK indexes were missing from every PG database it built (#5217).
+        const indexStatements = this.BuildEntityIndexStatements(pool, entity).filter(statement => statement.trim().length > 0);
+
         let phaseResult: PhasedExecutionResult;
         if (precomputed) {
             phaseResult = await this._dbProvider.executeEntityPhased!({
@@ -1677,6 +1802,7 @@ export class SQLCodeGenBase {
                 crudUpdateSQL: precomputed.CrudUpdateSQL,
                 crudDeleteSQL: precomputed.CrudDeleteSQL,
                 ftsSQL: precomputed.FtsSQL,
+                indexStatements,
                 viewPermSQL: precomputed.ViewPermSQL,
                 willRegenerate,
                 OnDependentViewUnrestored: onDependentViewUnrestored,
@@ -1749,6 +1875,7 @@ export class SQLCodeGenBase {
                 crudUpdateSQL,
                 crudDeleteSQL,
                 ftsSQL,
+                indexStatements,
                 viewPermSQL: viewPieces.viewPermSQL,
                 willRegenerate,
                 OnDependentViewUnrestored: onDependentViewUnrestored,
@@ -1820,6 +1947,11 @@ export class SQLCodeGenBase {
             return false;
         }
 
+        if (SQLUtilityBase.RepairedBaseViewEntityNames.has(entity.Name)) {
+            logStatus(`  Base view for ${entity.Name} was repaired during view refresh — logging view SQL`);
+            return true;
+        }
+
         try {
             const viewName = entity.GeneratedViewName;
 
@@ -1852,6 +1984,27 @@ export class SQLCodeGenBase {
                 // In case 2, we must return true to force-log the view (and its TVFs)
                 // so they get recreated. Case 1 never reaches here due to the early return.
                 return true;
+            }
+
+            // When the live base view is a View-layer RLS wrapper (emitted by ReconcileRLSEnforcement),
+            // compare the generated base view against `${viewName}_Unfiltered` (the preserved unfiltered
+            // base view) instead of the wrapper. Otherwise every warm CodeGen run sees the wrapper's
+            // SELECT body as "changed", writes redundant CREATE VIEW SQL to CodeGen_Run_*.sql, and
+            // briefly overwrites the RLS wrapper before ReconcileRLSEnforcement re-wraps it.
+            if (dbDefinition.includes('@mj-rls-rule-hash:')) {
+                const unfilteredViewName = `${viewName}_Unfiltered`;
+                let unfilteredDefinition: string | undefined;
+                if (this.existingBaseViewDefinitions != null) {
+                    const unfilteredKey = `${entity.SchemaName.toLowerCase()}.${unfilteredViewName.toLowerCase()}`;
+                    unfilteredDefinition = this.existingBaseViewDefinitions.get(unfilteredKey);
+                } else {
+                    const unfilteredDefSQL = this._dbProvider.getViewDefinitionSQL(entity.SchemaName, unfilteredViewName);
+                    const unfilteredResult = await pool.query(unfilteredDefSQL);
+                    unfilteredDefinition = (unfilteredResult.recordset?.[0] as { ViewDefinition?: string } | undefined)?.ViewDefinition;
+                }
+                if (unfilteredDefinition) {
+                    dbDefinition = unfilteredDefinition;
+                }
             }
 
             // Extract the SELECT body from both: everything after "AS\n" up to the trailing GO/permissions
@@ -1941,7 +2094,8 @@ export class SQLCodeGenBase {
         }
 
         // Normalize whitespace for fair comparison: collapse runs of whitespace to single space
-        return body.replace(/\s+/g, ' ').trim();
+        // and strip any trailing semicolon (e.g., `_Unfiltered` RLS views terminate with `;`).
+        return body.replace(/\s+/g, ' ').replace(/;\s*$/, '').trim();
     }
 
     /**
@@ -2254,25 +2408,23 @@ export class SQLCodeGenBase {
             let baseViewChanged = false;
             // Indexes for Fkeys for the table (skip for virtual entities — views can't have indexes)
             if (!options.onlyPermissions && !options.entity.VirtualEntity){
-                const forceIndexes = !!(configInfo.forceRegeneration?.enabled && configInfo.forceRegeneration?.indexes);
-                const shouldGenerateIndexes = AutoIndexForeignKeys() || forceIndexes;
-                const indexSQL = shouldGenerateIndexes ? this.GenerateIndexesForForeignKeys(options.pool, options.entity) : ''; // generate indexes if auto-indexing is on OR force regeneration is enabled
-                // The soft-PK index rides in the same generated file (and therefore the same
-                // migration log), but on its own setting — see generateIndexForSoftPrimaryKey.
-                // Appended rather than prepended so the file's existing content stays
-                // byte-identical for every entity that has no soft PK, which is nearly all of
-                // them: writeFileIfChanged compares content, and reordering would rewrite the
-                // whole tree for no functional gain.
-                const softPKSQL = (AutoIndexSoftPrimaryKeys() || forceIndexes)
-                    ? this.GenerateIndexForSoftPrimaryKey(options.entity)
-                    : '';
+                // The index file is never forced into the migration log by a base-view change:
+                // indexes do not depend on the view, so they follow the same new/modified-entity,
+                // missing-index, and forceRegeneration.indexes rules as every other generated object.
+                const combinedIndexSQL = this.BuildEntityIndexStatements(options.pool, options.entity).join('\n\n');
+                const indexForceLog = this.hasMissingGeneratedIndexes(options.entity, combinedIndexSQL);
                 const s = this.GenerateSingleEntitySQLFileHeader(options.entity, 'Index for Foreign Keys')
-                    + indexSQL
-                    + (softPKSQL ? (indexSQL ? '\n\n' : '') + softPKSQL : '');
+                    + combinedIndexSQL;
                 if (options.writeFiles) {
                     const filePath = path.join(options.directory, this.SQLUtilityObject.getDBObjectFileName('index', options.entity.SchemaName, options.entity.BaseTable, false, true));
                     this.writeFileIfChanged(filePath, s);
-                    this.logSQLForNewOrModifiedEntity(options.entity, s, 'Index for Foreign Keys for ' + options.entity.BaseTable, options.enableSQLLoggingForNewOrModifiedEntities);
+                    this.logSQLForNewOrModifiedEntity(
+                        options.entity,
+                        s,
+                        'Index for Foreign Keys for ' + options.entity.BaseTable,
+                        options.enableSQLLoggingForNewOrModifiedEntities,
+                        indexForceLog
+                    );
                     files.push(filePath);
                 }
                 sRet += s + '\n' + this._dbProvider.BatchSeparator + '\n';
@@ -2357,9 +2509,10 @@ export class SQLCodeGenBase {
             // migration, so leaving it unguarded would fail on other environments even though the
             // executed copy (generateCustomBaseViewRefreshAndPermissions, below) is guarded.
             const altPermBody = this.generateAlternateBaseViewsPermissionsSQL(options.entity);
+            const disabledCrudBody = this.generateDisabledCRUDPermissions(options.entity);
             const permBody = (options.entity.HasLayeredBaseView && rawPermBody.trim().length > 0
                 ? '\n' + this.guardOnApplicationOwnedView(options.entity, rawPermBody.trim())
-                : rawPermBody) + altPermBody;
+                : rawPermBody) + altPermBody + (disabledCrudBody.length > 0 ? '\n' + disabledCrudBody : '');
             const s = permHeader + permBody;
             if (s.length > 0)
                 permissionsSQL += s + '\n' + this._dbProvider.BatchSeparator + '\n';
@@ -2674,6 +2827,209 @@ export class SQLCodeGenBase {
         }
     }
 
+    /**
+     * Snapshot existing indexes and their ordered key columns for all schemas in scope in one bulk
+     * query so {@link hasMissingGeneratedIndexes} can detect auto-generated FK / soft-PK indexes
+     * that do not yet exist in the database (for example, after `mj sync push` sets
+     * `EntityIDFieldName` on an existing table) without falsely flagging indexes already covered
+     * by an unfiltered, enabled, non-hypothetical index leading with the same key columns.
+     */
+    protected async loadExistingIndexes(pool: CodeGenConnection, entities: EntityInfo[]): Promise<void> {
+        this.existingIndexes = null;
+        this.existingIndexKeyColumns = null;
+        const schemas = [...new Set(entities.map((e) => e.SchemaName).filter((s) => !!s))];
+        const sql = this._dbProvider.GetIndexNamesBySchemaSQL(schemas);
+        if (!sql || !sql.trim()) {
+            return;
+        }
+        try {
+            const result = await pool.query(sql);
+            const rows = (result.recordset ?? []) as ExistingIndexCatalogRow[];
+            const { indexNames, keyColumnsByTable } = this.parseExistingIndexCatalogRows(rows);
+            this.existingIndexes = indexNames;
+            this.existingIndexKeyColumns = keyColumnsByTable;
+        } catch (e) {
+            LogWarning(`Could not load existing index names (missing-index self-heal disabled this run): ${e instanceof Error ? e.message : String(e)}`);
+            this.existingIndexes = null;
+            this.existingIndexKeyColumns = null;
+        }
+    }
+
+    /**
+     * Groups catalog index rows into exact-name keys (`schema.table.index`) and per-table ordered
+     * key-column lists for unfiltered, enabled, non-hypothetical indexes.
+     */
+    private parseExistingIndexCatalogRows(rows: ExistingIndexCatalogRow[]): {
+        indexNames: Set<string>;
+        keyColumnsByTable: Map<string, Array<Array<string | null>>>;
+    } {
+        const indexNames = new Set<string>();
+        const perIndex = new Map<string, { tableKey: string; columnsByOrdinal: Map<number, string | null> }>();
+
+        for (const row of rows) {
+            const schemaName = String(row.schema_name ?? '').trim().toLowerCase();
+            const tableName = String(row.table_name ?? '').trim().toLowerCase();
+            const indexName = String(row.index_name ?? '').trim().toLowerCase();
+            if (!schemaName || !tableName || !indexName) {
+                continue;
+            }
+            const isHypothetical = this.toCatalogBoolean(row.is_hypothetical);
+            const tableKey = `${schemaName}.${tableName}`;
+            const indexKey = `${tableKey}.${indexName}`;
+            if (!isHypothetical) {
+                indexNames.add(indexKey);
+            }
+            const isCoveringCandidate = !isHypothetical
+                && !this.toCatalogBoolean(row.has_filter)
+                && !this.toCatalogBoolean(row.is_disabled);
+            if (!isCoveringCandidate || row.key_ordinal == null) {
+                continue;
+            }
+            const ordinal = Number(row.key_ordinal);
+            if (!Number.isInteger(ordinal) || ordinal < 1) {
+                continue;
+            }
+            let entry = perIndex.get(indexKey);
+            if (!entry) {
+                entry = { tableKey, columnsByOrdinal: new Map<number, string | null>() };
+                perIndex.set(indexKey, entry);
+            }
+            const colName = row.column_name == null ? null : (String(row.column_name).trim().toLowerCase() || null);
+            entry.columnsByOrdinal.set(ordinal, colName);
+        }
+
+        return { indexNames, keyColumnsByTable: this.buildKeyColumnsByTable(perIndex) };
+    }
+
+    /** Converts per-index ordinal maps into dense 0-based arrays grouped by `schema.table`. */
+    private buildKeyColumnsByTable(
+        perIndex: Map<string, { tableKey: string; columnsByOrdinal: Map<number, string | null> }>
+    ): Map<string, Array<Array<string | null>>> {
+        const keyColumnsByTable = new Map<string, Array<Array<string | null>>>();
+        for (const { tableKey, columnsByOrdinal } of perIndex.values()) {
+            if (columnsByOrdinal.size === 0) {
+                continue;
+            }
+            let maxOrdinal = 0;
+            for (const ord of columnsByOrdinal.keys()) {
+                if (ord > maxOrdinal) {
+                    maxOrdinal = ord;
+                }
+            }
+            const ordered: Array<string | null> = [];
+            for (let pos = 1; pos <= maxOrdinal; pos++) {
+                ordered.push(columnsByOrdinal.get(pos) ?? null);
+            }
+            let tableList = keyColumnsByTable.get(tableKey);
+            if (!tableList) {
+                tableList = [];
+                keyColumnsByTable.set(tableKey, tableList);
+            }
+            tableList.push(ordered);
+        }
+        return keyColumnsByTable;
+    }
+
+    private toCatalogBoolean(value: boolean | number | string | null | undefined): boolean {
+        if (typeof value === 'boolean') return value;
+        if (typeof value === 'number') return value !== 0;
+        if (typeof value === 'string') return value === '1' || value.trim().toLowerCase() === 'true';
+        return false;
+    }
+
+    /**
+     * Returns true when `generatedIndexSQL` declares at least one `CREATE ... INDEX` that is
+     * neither present by exact name in {@link existingIndexes} nor covered by an existing
+     * unfiltered, enabled, non-hypothetical index on `entity`'s table whose leading key columns
+     * match the generated index's key columns in exact ordinal order.
+     */
+    protected hasMissingGeneratedIndexes(entity: EntityInfo, generatedIndexSQL: string): boolean {
+        if (!this.existingIndexes || !generatedIndexSQL || !generatedIndexSQL.trim()) {
+            return false;
+        }
+        const indexSpecs = this.extractGeneratedIndexSpecs(generatedIndexSQL);
+        if (indexSpecs.length === 0) {
+            return false;
+        }
+        const tableKey = `${entity.SchemaName}.${entity.BaseTable}`.toLowerCase();
+        return indexSpecs.some((spec) => !this.isGeneratedIndexSatisfied(tableKey, spec));
+    }
+
+    private isGeneratedIndexSatisfied(tableKey: string, spec: GeneratedIndexSpec): boolean {
+        if (this.existingIndexes?.has(`${tableKey}.${spec.Name.toLowerCase()}`)) {
+            return true;
+        }
+        if (spec.KeyColumns.length === 0) {
+            return false;
+        }
+        const tableIndexes = this.existingIndexKeyColumns?.get(tableKey);
+        if (!tableIndexes || tableIndexes.length === 0) {
+            return false;
+        }
+        const required = spec.KeyColumns.map((col) => col.toLowerCase());
+        return tableIndexes.some((existingCols) => this.indexCoversLeadingColumns(existingCols, required));
+    }
+
+    private indexCoversLeadingColumns(existingCols: ReadonlyArray<string | null>, requiredCols: ReadonlyArray<string>): boolean {
+        if (existingCols.length < requiredCols.length) {
+            return false;
+        }
+        for (let i = 0; i < requiredCols.length; i++) {
+            if (existingCols[i] !== requiredCols[i]) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /**
+     * Extracts index names and ordered key columns from generated
+     * `CREATE [UNIQUE] [CLUSTERED|NONCLUSTERED] INDEX [IF NOT EXISTS] <name> ON <table> (<cols>)`
+     * statements.
+     */
+    protected extractGeneratedIndexSpecs(generatedIndexSQL: string): GeneratedIndexSpec[] {
+        const specs: GeneratedIndexSpec[] = [];
+        const stripped = generatedIndexSQL.replace(/^\s*--.*$/gm, '');
+        const pattern = /\bCREATE\s+(?:UNIQUE\s+)?(?:(?:CLUSTERED|NONCLUSTERED)\s+)?INDEX\s+(?:IF\s+NOT\s+EXISTS\s+)?(?:\[((?:[^\]]|\]\])+)\]|"((?:[^"]|"")+)"|([A-Za-z0-9_$#]+))(?:\s+ON\s+[^(;]+?\(([^)]*)\))?/gi;
+        let match: RegExpExecArray | null;
+        while ((match = pattern.exec(stripped)) !== null) {
+            const rawName = match[1]?.replace(/\]\]/g, ']') ?? match[2]?.replace(/""/g, '"') ?? match[3];
+            if (rawName) {
+                const keyColumns = match[4] ? this.parseIndexKeyColumns(match[4]) : [];
+                specs.push({ Name: rawName, KeyColumns: keyColumns });
+            }
+        }
+        return specs;
+    }
+
+    /** Parses a comma-separated index key column list into unquoted column names in ordinal order. */
+    private parseIndexKeyColumns(columnListSQL: string): string[] {
+        const columns: string[] = [];
+        for (const rawPart of columnListSQL.split(',')) {
+            const part = rawPart.trim();
+            if (!part) {
+                return [];
+            }
+            const colMatch = /^(?:\[((?:[^\]]|\]\])+)\]|"((?:[^"]|"")+)"|([A-Za-z_][A-Za-z0-9_$#]*))(?:\s+(?:ASC|DESC))?(?:\s+NULLS\s+(?:FIRST|LAST))?$/i.exec(part);
+            if (!colMatch) {
+                return [];
+            }
+            const colName = colMatch[1]?.replace(/\]\]/g, ']') ?? colMatch[2]?.replace(/""/g, '"') ?? colMatch[3];
+            if (!colName) {
+                return [];
+            }
+            columns.push(colName);
+        }
+        return columns;
+    }
+
+    /**
+     * Extracts index names from generated `CREATE [UNIQUE] [CLUSTERED|NONCLUSTERED] INDEX [IF NOT EXISTS] <name>` statements.
+     */
+    protected extractGeneratedIndexNames(generatedIndexSQL: string): string[] {
+        return this.extractGeneratedIndexSpecs(generatedIndexSQL).map((spec) => spec.Name);
+    }
+
     protected isRoutineMissing(schema: string, routineName: string): boolean {
         if (!this.existingRoutines) {
             return false;
@@ -2702,7 +3058,8 @@ export class SQLCodeGenBase {
             return false;
         }
         const selectsFromBaseView = def.toLowerCase().includes(`[${entity.BaseView.toLowerCase()}]`);
-        if (entity.SaveReturnMode === 'datestamps_only') {
+        const isCreateRoutine = lowerRoutine === createSpName;
+        if (IsDatestampsOnlyReturnMode(entity.SaveReturnMode, isCreateRoutine)) {
             return selectsFromBaseView;
         }
         return !selectsFromBaseView;
@@ -2805,11 +3162,13 @@ export class SQLCodeGenBase {
     public async generateEntitySQL(pool: CodeGenConnection, entity: EntityInfo): Promise<string> {
         let sOutput: string = ''
         if (entity.BaseViewGenerated && !entity.VirtualEntity)
-            // generated the base view (will include permissions)
+            // generated the base view (GenerateBaseViewPieces already appends view + disabled-CRUD permissions)
             sOutput += await this.GenerateBaseView(pool, entity) + '\n\n';
-        else
+        else {
             // still generate the permissions for the view even if a custom view
-            sOutput += this.generateViewPermissions(entity) + '\n\n';
+            const disabledCrud = this.generateDisabledCRUDPermissions(entity);
+            sOutput += this.generateViewPermissions(entity) + (disabledCrud.length > 0 ? '\n' + disabledCrud : '') + '\n\n';
+        }
 
         if (entity.AllowCreateAPI && !entity.VirtualEntity) {
             if (entity.spCreateGenerated)
@@ -3001,6 +3360,26 @@ export class SQLCodeGenBase {
     }
 
     /**
+     * The entity's automatic index statements, honoring the settings: foreign-key indexes when
+     * `AutoIndexForeignKeys` is on, then the soft-PK index when `AutoIndexSoftPrimaryKeys` is on
+     * (both when `forceRegeneration.indexes` is). Empty for a virtual entity. Shared by the index
+     * file and the phased executor, so the SQL that is written is the SQL that runs.
+     *
+     * The soft-PK index is appended rather than prepended so the joined file content stays
+     * byte-identical for every entity that has no soft PK, which is nearly all of them:
+     * writeFileIfChanged compares content, and reordering would rewrite the whole tree.
+     */
+    public BuildEntityIndexStatements(_pool: CodeGenConnection, entity: EntityInfo): string[] {
+        if (entity.VirtualEntity) {
+            return [];
+        }
+        const forceIndexes = !!(configInfo.forceRegeneration?.enabled && configInfo.forceRegeneration?.indexes);
+        const fkIndexes = AutoIndexForeignKeys() || forceIndexes ? this._dbProvider.GenerateForeignKeyIndexes(entity) : [];
+        const softPKIndex = AutoIndexSoftPrimaryKeys() || forceIndexes ? this._dbProvider.GenerateSoftPrimaryKeyIndex(entity) : [];
+        return [...fkIndexes, ...softPKIndex];
+    }
+
+    /**
      * Generates the SQL for creating indexes for the foreign keys in the entity.
      * Delegates to the database provider for platform-specific index DDL.
      */
@@ -3181,13 +3560,10 @@ export class SQLCodeGenBase {
 
     /**
      * Generates SELECT field expressions for IS-A parent entity columns.
-     * Walks the ParentID chain upward, joining to each parent's base table, and includes
-     * the columns physically on each parent table ({@link InheritedParentColumns}).
+     * Walks the ParentID chain upward using {@link InheritedParentColumns}.
      * Returns a string starting with ',\n' if there are parent fields, or '' if none.
      */
     protected generateParentEntityFieldSelects(entity: EntityInfo): string {
-        // Which parent columns qualify (PKs, __mj_ and view-only virtual fields are skipped;
-        // computed columns are kept): see InheritedParentColumns.
         const fieldExpressions = InheritedParentColumns(entity).map(c =>
             `    ${c.Alias}.${this._dbProvider.Dialect.QuoteIdentifier(c.Field.Name)}`
         );
@@ -3196,33 +3572,30 @@ export class SQLCodeGenBase {
     }
 
     /**
-     * Generates INNER JOIN clauses for IS-A parent entity base tables.
-     * Chains joins from child -> parent -> grandparent using PK-to-PK conditions.
-     * Each parent is joined via its base table (not view) to avoid view dependency ordering issues.
+     * Generates INNER JOIN clauses for IS-A parent entities by joining every ancestor's
+     * base table directly (`__mj_isa_p1` = direct parent, `__mj_isa_p2` = grandparent, ...).
+     * Soft-deleted ancestors are filtered in `buildSoftDeleteWhereClause` via explicit
+     * `<alias>.__mj_DeletedAt IS NULL` predicates (#6805 PR 1).
      */
     protected generateParentEntityJoins(entity: EntityInfo, classNameFirstChar: string): string {
         if (!entity.IsChildType) return '';
+        const chain = entity.ParentChain;
+        if (!chain || chain.length === 0) return '';
 
-        const parentChain = entity.ParentChain;
-        if (parentChain.length === 0) return '';
-
+        const qi = this._dbProvider.Dialect.QuoteIdentifier.bind(this._dbProvider.Dialect);
+        const qs = this._dbProvider.Dialect.QuoteSchema.bind(this._dbProvider.Dialect);
         const joins: string[] = [];
 
-        for (let i = 0; i < parentChain.length; i++) {
-            const parent = parentChain[i];
-            const parentAlias = `__mj_isa_p${i + 1}`;
-            // First parent joins to child table alias; deeper parents chain to previous parent alias
-            const sourceAlias = i === 0 ? classNameFirstChar : `__mj_isa_p${i}`;
-
-            // Build PK-to-PK join condition (supports composite keys)
-            const qi = this._dbProvider.Dialect.QuoteIdentifier.bind(this._dbProvider.Dialect);
+        for (let i = 0; i < chain.length; i++) {
+            const parent = chain[i];
+            const alias = ISAParentJoinAlias(i);
+            const sourceAlias = i === 0 ? classNameFirstChar : ISAParentJoinAlias(i - 1);
             const joinConditions = entity.PrimaryKeys.map(pk =>
-                `${qi(sourceAlias)}.${qi(pk.Name)} = ${parentAlias}.${qi(pk.Name)}`
+                `${qi(sourceAlias)}.${qi(pk.Name)} = ${alias}.${qi(pk.Name)}`
             ).join(' AND ');
 
-            const qs = this._dbProvider.Dialect.QuoteSchema.bind(this._dbProvider.Dialect);
             joins.push(
-                `INNER JOIN\n    ${qs(parent.SchemaName, parent.BaseTable)} AS ${parentAlias}\n  ON\n    ${joinConditions}`
+                `INNER JOIN\n    ${qs(parent.SchemaName, parent.BaseTable)} AS ${alias}\n  ON\n    ${joinConditions}`
             );
         }
 
@@ -3234,14 +3607,22 @@ export class SQLCodeGenBase {
      * Note: Subclasses should override {@link GenerateBaseViewPieces} instead of this method
      * so phased execution can run view creation and permissions in separate phases.
      */
-    async GenerateBaseView(pool: CodeGenConnection, entity: EntityInfo): Promise<string> {
-        const { viewSQL, viewPermSQL } = await this.GenerateBaseViewPieces(pool, entity);
+    async GenerateBaseView(
+        pool: CodeGenConnection,
+        entity: EntityInfo,
+        extraBaseTableColumns?: readonly string[]
+    ): Promise<string> {
+        const { viewSQL, viewPermSQL } = await this.GenerateBaseViewPieces(pool, entity, extraBaseTableColumns);
         return viewSQL + viewPermSQL;
     }
 
     /** @deprecated Use {@link GenerateBaseView}. */
-    async generateBaseView(pool: CodeGenConnection, entity: EntityInfo): Promise<string> {
-      return this.GenerateBaseView(pool, entity);
+    async generateBaseView(
+        pool: CodeGenConnection,
+        entity: EntityInfo,
+        extraBaseTableColumns?: readonly string[]
+    ): Promise<string> {
+      return this.GenerateBaseView(pool, entity, extraBaseTableColumns);
     }
 
     /**
@@ -3254,7 +3635,8 @@ export class SQLCodeGenBase {
      */
     async GenerateBaseViewPieces(
         pool: CodeGenConnection,
-        entity: EntityInfo
+        entity: EntityInfo,
+        extraBaseTableColumns?: readonly string[]
     ): Promise<{ viewSQL: string; viewPermSQL: string }> {
         const classNameFirstChar: string = entity.BaseTableCodeName.charAt(0).toLowerCase();
         let relatedFieldsString: string = await this.GenerateBaseViewRelatedFieldsString(pool, entity.Fields);
@@ -3285,6 +3667,7 @@ export class SQLCodeGenBase {
         // executor consumes it separately — both need it.
         const rawPermissions: string = this.generateViewPermissions(entity);
         const altPermissions: string = this.generateAlternateBaseViewsPermissionsSQL(entity);
+        const disabledCrudPermissions: string = this.generateDisabledCRUDPermissions(entity);
         // The leading newline must stay OUTSIDE the guard. `generateViewPermissions` returns
         // "\nGRANT ..." and the view DDL it is concatenated onto ends in `GO`; wrapping the string
         // verbatim pulls that newline inside the sp_executesql literal and emits `GOIF OBJECT_ID`,
@@ -3292,14 +3675,14 @@ export class SQLCodeGenBase {
         // string byte-for-byte so this cannot churn every other entity's generated SQL.
         const permissions: string = (entity.HasLayeredBaseView && rawPermissions.trim().length > 0
             ? '\n' + this.guardOnApplicationOwnedView(entity, rawPermissions.trim())
-            : rawPermissions) + altPermissions;
+            : rawPermissions) + altPermissions + (disabledCrudPermissions.length > 0 ? '\n' + disabledCrudPermissions : '');
 
         // Detect recursive foreign keys and generate TVF joins and root field selects
         const recursiveFKs = this.detectRecursiveForeignKeys(entity);
         const rootFields = recursiveFKs.length > 0 ? this.generateRootFieldSelects(entity, recursiveFKs, classNameFirstChar) : '';
         const rootJoins = recursiveFKs.length > 0 ? this.generateRootIDJoins(recursiveFKs, classNameFirstChar, entity) : '';
 
-        // IS-A parent entity JOINs — walk ParentID chain, JOIN to each parent's base table
+        // IS-A parent entity JOINs — join every ancestor's base table directly
         const parentFieldsString: string = this.generateParentEntityFieldSelects(entity);
         const parentJoinsString: string = this.generateParentEntityJoins(entity, classNameFirstChar);
 
@@ -3311,6 +3694,7 @@ export class SQLCodeGenBase {
             parentJoins: parentJoinsString,
             rootFieldsSelect: rootFields,
             rootJoins: rootJoins,
+            extraBaseTableColumns,
         };
         let viewSQL = this._dbProvider.generateBaseView(context);
         if (!entity.HasLayeredBaseView && this._dbProvider.NeedsViewRefresh) {
@@ -3474,7 +3858,16 @@ export class SQLCodeGenBase {
      */
     public async WarnOnOutOfScopeISAChildDrift(pool: CodeGenConnection, entities: EntityInfo[], excludeSchemas: string[]): Promise<OutOfScopeISAChildDrift[]> {
         const children = OutOfScopeISAChildrenWithInScopeParent(entities, excludeSchemas);
+        const customViewSoftChildren = entities.filter(e =>
+            e.IsChildType &&
+            !e.BaseViewGenerated &&
+            !IsSchemaExcludedByConfig(e.SchemaName ?? '', excludeSchemas) &&
+            e.ParentChain.some(p => p.DeleteType === 'Soft')
+        );
         if (children.length === 0) {
+            if (customViewSoftChildren.length > 0) {
+                await this.warnOnMissingSoftDeleteFilterInViews(pool, customViewSoftChildren, 'uses a custom base view (BaseViewGenerated = 0)');
+            }
             return [];
         }
         try {
@@ -3502,10 +3895,79 @@ export class SQLCodeGenBase {
                     `once the child's EntityField rows list the column, saves fail until the view has it.`
                 );
             }
+
+            // Also warn when an out-of-scope IS-A child has a soft-delete ancestor but its live
+            // base view does not filter on __mj_DeletedAt (#3607 Gap 3).
+            const softParentChildren = children.filter(c => c.ParentChain.some(p => p.DeleteType === 'Soft'));
+            if (softParentChildren.length > 0) {
+                await this.warnOnMissingSoftDeleteFilterInViews(pool, softParentChildren, 'outside this run\'s scope');
+            }
+
+            // Also warn for in-scope IS-A children with custom (non-generated) base views whose
+            // ancestor uses soft delete — CodeGen does not regenerate those views.
+            if (customViewSoftChildren.length > 0) {
+                await this.warnOnMissingSoftDeleteFilterInViews(pool, customViewSoftChildren, 'uses a custom base view (BaseViewGenerated = 0)');
+            }
+
             return drift;
         } catch (e) {
             LogIf(configInfo.verboseOutput, `Could not check out-of-scope IS-A child views: ${e instanceof Error ? e.message : String(e)}`);
             return [];
+        }
+    }
+
+    /**
+     * Inspects live view definitions for IS-A child entities whose ancestor uses soft delete
+     * and warns when the view does not reference `__mj_DeletedAt` (#3607 Gap 3).
+     */
+    private async warnOnMissingSoftDeleteFilterInViews(
+        pool: CodeGenConnection,
+        children: EntityInfo[],
+        reason: string
+    ): Promise<void> {
+        try {
+            const esc = (s: string) => s.replace(/'/g, "''");
+            const isPG = this._dbProvider?.Dialect?.PlatformKey === 'postgresql';
+            const predicates = children.map(c =>
+                `(TABLE_SCHEMA = '${esc(c.SchemaName)}' AND TABLE_NAME = '${esc(c.GeneratedViewName)}')`
+            );
+            const sql = isPG
+                ? `SELECT schemaname AS "TableSchema", viewname AS "TableName", definition AS "ViewDefinition"
+                   FROM pg_views
+                   WHERE ${children.map(c => `(schemaname = '${esc(c.SchemaName)}' AND viewname = '${esc(c.GeneratedViewName)}')`).join(' OR ')}`
+                : `SELECT TABLE_SCHEMA AS "TableSchema", TABLE_NAME AS "TableName",
+                          OBJECT_DEFINITION(OBJECT_ID(QUOTENAME(TABLE_SCHEMA) + '.' + QUOTENAME(TABLE_NAME))) AS "ViewDefinition"
+                   FROM INFORMATION_SCHEMA.VIEWS
+                   WHERE ${predicates.join(' OR ')}`;
+            const res = await pool.query(sql);
+            const defs = new Map<string, string>();
+            for (const row of res.recordset as Array<{ TableSchema: string; TableName: string; ViewDefinition: string | null }>) {
+                defs.set(`${row.TableSchema}.${row.TableName}`.toLowerCase(), row.ViewDefinition ?? '');
+            }
+            const deletedColLower = EntityInfo.DeletedAtFieldName.toLowerCase();
+            for (const child of children) {
+                const key = `${child.SchemaName}.${child.GeneratedViewName}`.toLowerCase();
+                const def = defs.get(key);
+                if (def === undefined) continue;
+
+                const defLower = def.toLowerCase();
+                // Count __mj_DeletedAt references so a Soft child filtering only its OWN __mj_DeletedAt
+                // is still flagged when it omits soft-delete ancestor filter(s).
+                const deletedRefs = (defLower.match(new RegExp(deletedColLower.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'g')) ?? []).length;
+                const requiredRefs = (child.DeleteType === 'Soft' ? 1 : 0) +
+                    child.ParentChain.filter(p => p.DeleteType === 'Soft').length;
+                if (deletedRefs < requiredRefs) {
+                    const softAncestors = child.ParentChain.filter(p => p.DeleteType === 'Soft').map(p => p.Name).join(', ');
+                    LogWarning(
+                        `IS-A child '${child.Name}' (${reason}) has soft-delete ancestor(s) [${softAncestors}], ` +
+                        `but its view ${child.SchemaName}.${child.GeneratedViewName} does not filter every soft-delete ancestor ` +
+                        `on ${EntityInfo.DeletedAtFieldName}. ` +
+                        `Soft-deleted ancestor rows will remain visible through this child view until the view is updated.`
+                    );
+                }
+            }
+        } catch (e) {
+            LogIf(configInfo.verboseOutput, `Could not check IS-A soft-delete filter in child views: ${e instanceof Error ? e.message : String(e)}`);
         }
     }
 
@@ -3677,7 +4139,9 @@ export class SQLCodeGenBase {
         }
 
         const altPermSQL = this.generateAlternateBaseViewsPermissionsSQL(entity);
-        return sOutput + permissionsHeader + this.guardOnApplicationOwnedView(entity, permissionsBody) + altPermSQL + separator;
+        const disabledCrudSQL = this.generateDisabledCRUDPermissions(entity);
+        const disabledSuffix = disabledCrudSQL.length > 0 ? '\n' + disabledCrudSQL : '';
+        return sOutput + permissionsHeader + this.guardOnApplicationOwnedView(entity, permissionsBody) + altPermSQL + disabledSuffix + separator;
     }
 
     /**
@@ -3691,6 +4155,33 @@ export class SQLCodeGenBase {
             return sql;
         }
         return this._dbProvider.generateIfViewExistsSQL(entity.SchemaName, entity.BaseView, sql);
+    }
+
+    /**
+     * Returns true when both the source entity and the related entity carry a non-virtual
+     * `__mj_integration_InstanceCode` column and the related entity includes it in its primary key.
+     */
+    protected shouldScopeJoinByInstanceCode(entity: EntityInfo, relatedEntityID: string): boolean {
+        const hasSourceCol = entity.Fields.some(
+            f => !f.IsVirtual && f.Name.toLowerCase() === '__mj_integration_instancecode'
+        );
+        if (!hasSourceCol) {
+            return false;
+        }
+        const provider = Metadata.Provider; // global-provider-ok: codegen runs offline against a single provider
+        if (!provider) {
+            return false;
+        }
+        const related =
+            typeof provider.EntityByID === 'function'
+                ? provider.EntityByID(relatedEntityID)
+                : provider.Entities?.find(e => e.ID.toLowerCase() === relatedEntityID.toLowerCase());
+        if (!related) {
+            return false;
+        }
+        return related.PrimaryKeys.some(
+            pk => !pk.IsVirtual && pk.Name.toLowerCase() === '__mj_integration_instancecode'
+        );
     }
 
     protected generateBaseViewJoins(entity: EntityInfo, entityFields: EntityFieldInfo[]): string {
@@ -3714,9 +4205,12 @@ export class SQLCodeGenBase {
                 // sidesteps the self-reference problem when the FK is a self-FK.
                 const useView = ef._RelatedEntityNameFieldIsVirtual && !ef._RelatedEntityNameFieldIsComputed;
                 const relatedTable = useView ? ef.RelatedEntityBaseView : ef.RelatedEntityBaseTable;
+                const instanceScopeClause = this.shouldScopeJoinByInstanceCode(entity, ef.RelatedEntityID)
+                    ? `\n    AND ${qi(classNameFirstChar)}.${qi('__mj_integration_InstanceCode')} = ${ef._RelatedEntityTableAlias}.${qi('__mj_integration_InstanceCode')}`
+                    : '';
                 // Always LEFT OUTER (#4533): this join only fetches a display label, so a
                 // missing or unmatched related row must yield a NULL label, never drop the row.
-                sOutput += `LEFT OUTER JOIN\n    ${qs(ef.RelatedEntitySchemaName, relatedTable)} AS ${ef._RelatedEntityTableAlias}\n  ON\n    ${qi(classNameFirstChar)}.${qi(ef.Name)} = ${ef._RelatedEntityTableAlias}.${qi(ef.RelatedEntityFieldName)}`;
+                sOutput += `LEFT OUTER JOIN\n    ${qs(ef.RelatedEntitySchemaName, relatedTable)} AS ${ef._RelatedEntityTableAlias}\n  ON\n    ${qi(classNameFirstChar)}.${qi(ef.Name)} = ${ef._RelatedEntityTableAlias}.${qi(ef.RelatedEntityFieldName)}${instanceScopeClause}`;
             }
         }
 
@@ -3808,8 +4302,12 @@ export class SQLCodeGenBase {
             const alias = `__mj_emb_${spec.foreignKeyField}`;
             const schema = spec.relatedSchemaName || related.SchemaName;
             const table = spec.relatedBaseTable || related.BaseTable;
+            const instanceScopeClause = this.shouldScopeJoinByInstanceCode(entity, related.ID)
+                ? `\n    AND ${qi(classNameFirstChar)}.${qi('__mj_integration_InstanceCode')} = ${alias}.${qi('__mj_integration_InstanceCode')}`
+                : '';
+            const relatedPkField = related.PrimaryKeys.find(pk => pk.Name.toLowerCase() !== '__mj_integration_instancecode') ?? related.FirstPrimaryKey; // first-pk-ok: FK target entity has one natural PK column (+ optional instance code)
             // Display-only join: LEFT OUTER so an unmatched related row never drops the parent row (#4533).
-            joins.push(`LEFT OUTER JOIN\n    ${qs(schema, table)} AS ${alias}\n  ON\n    ${qi(classNameFirstChar)}.${qi(spec.foreignKeyField)} = ${alias}.${qi(related.FirstPrimaryKey.Name)}`); // first-pk-ok: FK target — a single FK column joins to the related entity's single key
+            joins.push(`LEFT OUTER JOIN\n    ${qs(schema, table)} AS ${alias}\n  ON\n    ${qi(classNameFirstChar)}.${qi(spec.foreignKeyField)} = ${alias}.${qi(relatedPkField.Name)}${instanceScopeClause}`);
             selects.push(`    ${alias}.${qi(latF.Name)} AS ${qi(spec.lat)},\n    ${alias}.${qi(lngF.Name)} AS ${qi(spec.lng)}`);
         }
         return { select: selects.join(',\n'), joins: joins.join('\n') };
@@ -4047,7 +4545,13 @@ export class SQLCodeGenBase {
         if (generatedAliases.some(a => a.toLowerCase() === alias.toLowerCase())) return true;
 
         // Check against system fields
-        const systemFields = ['__mj_CreatedAt', '__mj_UpdatedAt', EntityInfo.DeletedAtFieldName];
+        const systemFields = [
+            EntityInfo.CreatedAtFieldName,
+            EntityInfo.UpdatedAtFieldName,
+            EntityInfo.DeletedAtFieldName,
+            EntityInfo.CreatedByUserIDFieldName,
+            EntityInfo.UpdatedByUserIDFieldName,
+        ];
         if (systemFields.some(sf => sf?.toLowerCase() === alias.toLowerCase())) return true;
 
         return false;
@@ -4056,6 +4560,30 @@ export class SQLCodeGenBase {
 
     protected generateSPPermissions(entity: EntityInfo, spName: string, type: SPType): string {
         return this._dbProvider.generateCRUDPermissions(entity, spName, type as 'Create' | 'Update' | 'Delete');
+    }
+
+    /**
+     * Emits base-table DML `REVOKE` SQL for any CRUD operation (`Create`, `Update`, `Delete`)
+     * disabled via `AllowCreateAPI` / `AllowUpdateAPI` / `AllowDeleteAPI` on a non-virtual entity.
+     */
+    protected generateDisabledCRUDPermissions(entity: EntityInfo): string {
+        if (entity.VirtualEntity) {
+            return '';
+        }
+        const parts: string[] = [];
+        if (!entity.AllowCreateAPI) {
+            const sql = this._dbProvider.GenerateDisabledCRUDRevokePermissions(entity, CRUDType.Create);
+            if (sql.trim().length > 0) parts.push(sql.trim());
+        }
+        if (!entity.AllowUpdateAPI) {
+            const sql = this._dbProvider.GenerateDisabledCRUDRevokePermissions(entity, CRUDType.Update);
+            if (sql.trim().length > 0) parts.push(sql.trim());
+        }
+        if (!entity.AllowDeleteAPI) {
+            const sql = this._dbProvider.GenerateDisabledCRUDRevokePermissions(entity, CRUDType.Delete);
+            if (sql.trim().length > 0) parts.push(sql.trim());
+        }
+        return parts.join('\n');
     }
 
     protected generateFullTextSearchFunctionPermissions(entity: EntityInfo, functionName: string): string {
@@ -4095,8 +4623,8 @@ export class SQLCodeGenBase {
     }
 
 
-    protected createEntityFieldsUpdateString(entityFields: EntityFieldInfo[]): string {
-        return this._dbProvider.generateUpdateFieldString(entityFields);
+    protected createEntityFieldsUpdateString(entityFields: EntityFieldInfo[], entity?: EntityInfo): string {
+        return this._dbProvider.generateUpdateFieldString(entityFields, entity);
     }
 
 
