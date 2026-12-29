@@ -211,7 +211,11 @@ export type InboxAccountRow = Omit<
     | 'ChannelType'
   >,
   'LastSyncedAt' | 'SyncPolicyJSON'
-> & { LastSyncedAt?: WireDate; SyncPolicyJSON?: string | null };
+> & {
+  LastSyncedAt?: WireDate;
+  SyncPolicyJSON?: string | null;
+  MaxSyncLookbackDays?: number;
+};
 
 /** JSON-serialized shape of `MJ: Inbox Threads` returned by `Inbox.ListThreads` / `Inbox.GetThread`. */
 export type InboxThreadRow = Omit<
@@ -940,7 +944,7 @@ function buildRowKeyString(
 
 /** Lightweight client proxy for `Inbox.GetAttachmentContent` server operation. */
 class InboxGetAttachmentContentClientOperation extends BaseRemotableOperation<
-  { MessageID: string; AttachmentID: string },
+  { MessageID: string; AttachmentID: string; Variant?: 'full' | 'thumbnail' },
   {
     Success: boolean;
     Name?: string;
@@ -971,6 +975,7 @@ class InboxUpdateAccountSyncPolicyClientOperation extends BaseRemotableOperation
     ResetCursor?: boolean;
     SyncTagsToSource?: boolean;
     WriteCorrelationIdToSource?: boolean;
+    SyncLookbackDays?: number;
   },
   {
     Success: boolean;
@@ -979,6 +984,8 @@ class InboxUpdateAccountSyncPolicyClientOperation extends BaseRemotableOperation
     IncludedFoldersJSON?: string;
     SyncTagsToSource?: boolean;
     WriteCorrelationIdToSource?: boolean;
+    SyncLookbackDays?: number;
+    MaxSyncLookbackDays?: number;
     ErrorMessage?: string;
   }
 > {
@@ -1812,10 +1819,10 @@ export class InboxRemoteDataAdapter {
     };
   }
 
-  /** Trigger incremental sync on a connected Inbox account and return thread/message counts. */
-  public async SyncAccount(accountID: string): Promise<InboxSyncAccountResult> {
+  /** Trigger incremental or full lookback-bounded sync on a connected Inbox account and return thread/message counts. */
+  public async SyncAccount(accountID: string, forceFullSync = false): Promise<InboxSyncAccountResult> {
     const res = await new InboxSyncAccountOperation().Execute(
-      { AccountID: accountID, ForceFullSync: false },
+      { AccountID: accountID, ForceFullSync: forceFullSync },
       { provider: this.provider },
     );
     if (!res.Success || !res.Output) {
@@ -1836,13 +1843,18 @@ export class InboxRemoteDataAdapter {
     };
   }
 
-  /** Download attachment bytes on demand via `Inbox.GetAttachmentContent`. */
+  /** Download attachment bytes (or lightweight `'thumbnail'` preview) on demand via `Inbox.GetAttachmentContent`. */
   public async GetAttachmentContent(
     messageID: string,
     attachmentID: string,
+    variant: 'full' | 'thumbnail' = 'full',
   ): Promise<InboxAttachmentContentResult> {
     const res = await new InboxGetAttachmentContentClientOperation().Execute(
-      { MessageID: messageID, AttachmentID: attachmentID },
+      {
+        MessageID: messageID,
+        AttachmentID: attachmentID,
+        ...(variant !== 'full' ? { Variant: variant } : {}),
+      },
       { provider: this.provider },
     );
     if (!res.Success || !res.Output) {
@@ -1860,6 +1872,14 @@ export class InboxRemoteDataAdapter {
       ...(res.Output.ExternalUrl ? { ExternalUrl: ValidateSafeHttpsUrl(res.Output.ExternalUrl) } : {}),
       ErrorMessage: res.Output.ErrorMessage ?? null,
     };
+  }
+
+  /** Fetch a lightweight per-user cached page-1/raster thumbnail via `Inbox.GetAttachmentContent` (`Variant: 'thumbnail'`). */
+  public async GetAttachmentThumbnail(
+    messageID: string,
+    attachmentID: string,
+  ): Promise<InboxAttachmentContentResult> {
+    return this.GetAttachmentContent(messageID, attachmentID, 'thumbnail');
   }
 
   /** List selectable mail folders for an account via `Inbox.ListAccountFolders`. */
@@ -1907,6 +1927,10 @@ export class InboxRemoteDataAdapter {
         : undefined,
       SyncTagsToSource: res.Output.SyncTagsToSource,
       WriteCorrelationIdToSource: res.Output.WriteCorrelationIdToSource,
+      ...(typeof res.Output.SyncLookbackDays === 'number' ? { SyncLookbackDays: res.Output.SyncLookbackDays } : {}),
+      ...(typeof res.Output.MaxSyncLookbackDays === 'number'
+        ? { MaxSyncLookbackDays: res.Output.MaxSyncLookbackDays }
+        : {}),
       ErrorMessage: res.Output.ErrorMessage ?? null,
     };
   }
@@ -4132,10 +4156,22 @@ export class InboxRemoteDataAdapter {
       SyncTagsToSource?: unknown;
       writeCorrelationIdToSource?: unknown;
       WriteCorrelationIdToSource?: unknown;
+      syncLookbackDays?: unknown;
+      SyncLookbackDays?: unknown;
     }>(
       row.SyncPolicyJSON,
       {},
     );
+    const rawLookback =
+      typeof policy.syncLookbackDays === 'number' && Number.isFinite(policy.syncLookbackDays) && policy.syncLookbackDays > 0
+        ? Math.floor(policy.syncLookbackDays)
+        : typeof policy.SyncLookbackDays === 'number' && Number.isFinite(policy.SyncLookbackDays) && policy.SyncLookbackDays > 0
+          ? Math.floor(policy.SyncLookbackDays)
+          : undefined;
+    const rawMaxLookback =
+      typeof row.MaxSyncLookbackDays === 'number' && Number.isFinite(row.MaxSyncLookbackDays) && row.MaxSyncLookbackDays > 0
+        ? Math.floor(row.MaxSyncLookbackDays)
+        : undefined;
     const defaultSyncTags = ch?.Capabilities.SupportsSourceTags ?? false;
     const defaultWriteCorr = ch?.Capabilities.SupportsSourceCorrelationMetadata ?? false;
     const syncTagsToSource =
@@ -4192,6 +4228,8 @@ export class InboxRemoteDataAdapter {
         : {}),
       ...(rawGroupLabel ? { GroupLabel: rawGroupLabel } : {}),
       ...(includedFolders && includedFolders.length > 0 ? { IncludedFolders: includedFolders } : {}),
+      ...(rawLookback !== undefined ? { SyncLookbackDays: rawLookback } : {}),
+      ...(rawMaxLookback !== undefined ? { MaxSyncLookbackDays: rawMaxLookback } : {}),
     };
   }
 

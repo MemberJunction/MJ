@@ -21,6 +21,11 @@ Framework-agnostic **L0 headless engines & models** (`@memberjunction/inbox-core
   - **Test & Dry-Run Triage Plan:** `Preview on Last 20 Threads` calls `OnSimulateTriagePlan` (read-only) and renders a `Before → After` diff table, `Skips AI ($0)` indicators, and `Undo Last Plan Change` (`OnRollbackTriagePlan`).
   - **Source Tag & Correlation Sync:** Two clean global toggles (`Sync MJ tags back to source` and `Write MJ correlation ID to source metadata`) updating all active supported accounts and saving user defaults.
   - **Connected Provider Capabilities:** Lists active connected accounts formatted cleanly as `Provider — address` (e.g. `Outlook — claire@cheese-federation.org`) with their declared action badges (`Move to Folder`, `Flag for Follow-Up`, `Sync Categories`, `Emoji Reactions`).
+- **Composer, Reading & Document Preview Surfaces:**
+  - **Live Inline Markdown Shortcuts (`TryApplyInlineMarkdownShortcut`) & Outbound Normalization (`NormalizeOutboundInboxHtml`):** Converts `` `code` ``, ```` ```code``` ````, `**bold**`, and `*italic*` as you type and normalizes remaining literal backticks on send.
+  - **Outlook-Style Linger Before Marking Read (`AutoMarkReadDelaySeconds`):** Cancellable dwell timer (default `2s`; presets `Instant`, `1s`, `2s`, `3s`, `5s`, `10s`) persisted in `InboxUserSettings.Reading`.
+  - **Teams-Style Document Thumbnail Cards & Slide-In Side-by-Side Preview Pane:** Rich `.mj-inbox-att-doc-card` attachment cards with lazy `OnGetAttachmentThumbnail` thumbnails and a resizable side-by-side preview pane (`Presentation: 'pane'`, persisted `PreviewPaneWidthPx`).
+  - **Per-Account Sync Lookback Window & Backfill:** Configurable `7d` / `30d` / `90d` / `1 year` presets bounded by `MaxSyncLookbackDays` plus `Load older history` (`OnLoadOlderHistory`).
 
 ## Unified `InboxUserSettings` Usage
 

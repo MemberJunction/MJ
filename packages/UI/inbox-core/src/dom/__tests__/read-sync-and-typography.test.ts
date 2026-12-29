@@ -156,6 +156,7 @@ describe('Open-thread auto MarkRead & native UI typography', () => {
         makeThread('thr-icf-1', { LastActivityAt: '2026-12-28T11:00:00.000Z', Subject: 'ICF Standards' }),
         makeThread('thr-icf-2', { LastActivityAt: '2026-12-28T10:00:00.000Z', Subject: 'ICF Tasting Board' }),
       ]),
+      LayoutPrefs: { AutoMarkReadDelaySeconds: 0 },
       Callbacks: { OnThreadAction: actionSpy },
     });
     ctrl.Mount(host);
@@ -192,6 +193,7 @@ describe('Open-thread auto MarkRead & native UI typography', () => {
         makeThread('thr-icf-1', { LastActivityAt: '2026-12-28T11:00:00.000Z' }),
         makeThread('thr-icf-2', { LastActivityAt: '2026-12-28T10:00:00.000Z', UnreadCount: 3 }),
       ]),
+      LayoutPrefs: { AutoMarkReadDelaySeconds: 0 },
       Callbacks: { OnThreadAction: actionSpy },
     });
     ctrl.Mount(host);
@@ -267,6 +269,7 @@ describe('Open-thread auto MarkRead & native UI typography', () => {
 
     const ctrl = new MJInboxWorkspaceController({
       Data: baseData,
+      LayoutPrefs: { AutoMarkReadDelaySeconds: 0 },
       Callbacks: { OnThreadAction: vi.fn(async () => true) },
     });
     ctrl.Mount(host);
