@@ -378,8 +378,9 @@ function validateFrozenBlockSpec(
         const protectedCheck = VerifyProtectedFrozenBlockSpec({
             Spec: spec as SelectorAwareDocumentBlockSpec,
             HostArtifactID: hostArtifactId,
+            ExpectedBinding: expectedBinding,
         });
-        if (protectedCheck.IsProtectedScene && (!protectedCheck.Valid || !protectedCheck.SnapshotVerified)) {
+        if (!protectedCheck.Valid || !protectedCheck.SnapshotVerified) {
             return `${contextLabel} ('${spec.Title ?? spec.BlockID ?? 'block'}') failed protected Diagram/Workflow scene verification: ${protectedCheck.ErrorMessage ?? 'invalid protected scene'}.`;
         }
     }
@@ -463,6 +464,8 @@ interface ParsedWorkbookLiveTableShape {
 interface ParsedWorkbookEmbeddedShape {
     EmbedID?: string;
     ArtifactID?: string;
+    VersionID?: string;
+    PageID?: string;
     Title?: string;
     Mode?: string;
     FrozenSnapshot?: FrozenBlockSnapshot | null;
@@ -629,23 +632,20 @@ function inspectFrozenGuestShareContentInternal(
                                 }
                             }
                             if (hostArtifactId) {
-                                const embSelectors = emb as { VersionID?: string; PageID?: string };
                                 const protectedEmbCheck = VerifyProtectedFrozenBlockSpec({
                                     Spec: {
                                         BlockID: emb.EmbedID ?? emb.ArtifactID ?? 'embed',
                                         Kind: 'Artifact',
                                         Mode: 'Frozen',
                                         ArtifactID: emb.ArtifactID,
-                                        VersionID: embSelectors.VersionID,
-                                        PageID: embSelectors.PageID,
+                                        VersionID: emb.VersionID,
+                                        PageID: emb.PageID,
                                         FrozenSnapshot: emb.FrozenSnapshot,
                                     },
                                     HostArtifactID: hostArtifactId,
+                                    ExpectedBinding: embBinding,
                                 });
-                                if (
-                                    protectedEmbCheck.IsProtectedScene &&
-                                    (!protectedEmbCheck.Valid || !protectedEmbCheck.SnapshotVerified)
-                                ) {
+                                if (!protectedEmbCheck.Valid || !protectedEmbCheck.SnapshotVerified) {
                                     return `Spreadsheet '${sheetName}' embedded artifact '${emb.Title ?? emb.EmbedID ?? 'embed'}' failed protected Diagram/Workflow scene verification: ${protectedEmbCheck.ErrorMessage ?? 'invalid protected scene'}.`;
                                 }
                             }

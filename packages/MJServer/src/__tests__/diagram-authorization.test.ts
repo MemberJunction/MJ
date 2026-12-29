@@ -2,7 +2,13 @@ import 'reflect-metadata';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { UserInfo, type IMetadataProvider, type IRunViewProvider, type RunViewParams } from '@memberjunction/core';
 import { ArtifactPermissionEngine } from '@memberjunction/core-entities';
-import { BuildBlockIdentityBinding, ComputeFrozenSnapshotHash, type FrozenBlockSnapshot } from '@memberjunction/artifacts-core';
+import {
+    BuildBlockIdentityBinding,
+    ComputeFrozenSnapshotHash,
+    type FrozenBlockSnapshot,
+    type FrozenSnapshotIdentityBinding,
+} from '@memberjunction/artifacts-core';
+import { NormalizeUUID } from '@memberjunction/global';
 import { ExportDiagramToJson, type DiagramDocument } from '@memberjunction/diagram-core';
 import { ArtifactCollaborationServer } from '../collaboration/ArtifactCollaborationServer.js';
 import { DocumentCollaborationResolver } from '../resolvers/DocumentCollaborationResolver.js';
@@ -20,6 +26,7 @@ import {
 } from '../resolvers/diagram-review.js';
 import {
     FindUnfrozenLiveContentReason,
+    InspectFrozenGuestShareContent,
     IsGuestShareSupportedArtifactType,
     SAFE_GUEST_SHARE_DRIVER_CLASSES,
 } from '../operations/ArtifactGuestShareServerOperations.js';
@@ -195,5 +202,161 @@ describe('PR1-S29: Visual review authorization, DocBlock anchors, safe mention f
             Worksheets: [{ Name: 'Sheet1', EmbeddedArtifacts: [{ EmbedID: 'emb-wf-1', Title: 'Nested Flow', Mode: 'Frozen', InlineContentJSON: JSON.stringify(makeIcfWorkflowDraft()) }] }],
         });
         expect(FindUnfrozenLiveContentReason(guestWorkbookWithRawWorkflow, null, 'Text', 0, HOST_ARTIFACT_ID)).toMatch(/raw unprojected Workflow/i);
+    });
+
+    it('enforces protected scene allowlist, card masks, forbidden keys, selector parity, and fail-closed verification for validly signed spreadsheet EmbeddedArtifacts (Cycle 5 Repair F-2)', () => {
+        const prevSecret = process.env.MJ_FROZEN_BLOCK_HMAC_SECRET;
+        process.env.MJ_FROZEN_BLOCK_HMAC_SECRET = SIGNING_SECRET;
+        try {
+            const makeSignedWorkbook = (options: {
+                ScenePayload: Record<string, unknown>;
+                ArtifactTypeSnapshot?: string;
+                OuterVersionID?: string;
+                OuterPageID?: string;
+                Columns?: Array<{ Name: string; DisplayName: string }>;
+                Rows?: Array<Record<string, unknown>>;
+                TotalRowCount?: number;
+                ExtraTitlePadding?: string;
+            }): string => {
+                const embedId = 'emb-icf-diag-1';
+                const binding: FrozenSnapshotIdentityBinding = {
+                    ArtifactID: NormalizeUUID(HOST_ARTIFACT_ID),
+                    BlockID: embedId,
+                    Kind: 'EmbeddedArtifact',
+                    SourceTargetID: NormalizeUUID(ARTIFACT_ID),
+                };
+                const snapBody: Omit<FrozenBlockSnapshot, 'SnapshotContentHash'> = {
+                    FrozenAt: '2026-12-28T00:00:00.000Z',
+                    FrozenByUserID: claireOwner.ID,
+                    FrozenByUserName: 'Claire Dubois',
+                    Columns: options.Columns ?? [],
+                    Rows: options.Rows ?? [],
+                    TotalRowCount: options.TotalRowCount ?? 0,
+                    ArtifactContentSnapshot: JSON.stringify(options.ScenePayload),
+                    ...(options.ArtifactTypeSnapshot ? { ArtifactTypeSnapshot: options.ArtifactTypeSnapshot } : {}),
+                    SecurityWarningAcknowledged: true,
+                    Binding: binding,
+                };
+                const signedSnapshot: FrozenBlockSnapshot = {
+                    ...snapBody,
+                    SnapshotContentHash: ComputeFrozenSnapshotHash(snapBody, SIGNING_SECRET),
+                };
+                return JSON.stringify({
+                    WorkbookID: 'wb-icf-guest-share',
+                    Worksheets: [
+                        {
+                            SheetID: 'sheet-1',
+                            Name: 'ICF Board Summary',
+                            Cells: {},
+                            EmbeddedArtifacts: [
+                                {
+                                    EmbedID: embedId,
+                                    ArtifactID: ARTIFACT_ID,
+                                    Title: options.ExtraTitlePadding ?? 'ICF Board Motion Diagram',
+                                    Mode: 'Frozen',
+                                    ...(options.OuterVersionID !== undefined ? { VersionID: options.OuterVersionID } : {}),
+                                    ...(options.OuterPageID !== undefined ? { PageID: options.OuterPageID } : {}),
+                                    FrozenSnapshot: signedSnapshot,
+                                },
+                            ],
+                        },
+                    ],
+                });
+            };
+
+            const validScene = {
+                SceneSchema: 1,
+                SourceType: 'Diagram',
+                SourceArtifactID: ARTIFACT_ID,
+                SourceVersionID: VERSION_ID,
+                PageID: 'page-board',
+                Title: 'ICF Board Motion Disposition',
+                Cards: [{ ID: 'c1', Label: FROZEN_SCENE_CARD_MASK_LABEL }],
+            };
+
+            // 1. Validly signed protected Diagram embed with matching outer VersionID & PageID succeeds
+            const validWb = makeSignedWorkbook({
+                ScenePayload: validScene,
+                ArtifactTypeSnapshot: 'Diagram',
+                OuterVersionID: VERSION_ID,
+                OuterPageID: 'page-board',
+            });
+            const validInspection = InspectFrozenGuestShareContent(validWb, '{}', 'Text', HOST_ARTIFACT_ID);
+            expect(validInspection.UnfrozenReason).toBeNull();
+            expect(validInspection.FrozenProvenance).toHaveLength(1);
+            expect(validInspection.FrozenProvenance[0].TargetType).toBe('EmbeddedArtifact');
+            expect(validInspection.FrozenProvenance[0].SnapshotVerified).toBe(true);
+
+            // 2. Validly signed embed whose outer PageID does NOT match the signed scene PageID -> REJECTED
+            const mismatchedPageWb = makeSignedWorkbook({
+                ScenePayload: validScene,
+                ArtifactTypeSnapshot: 'Diagram',
+                OuterVersionID: VERSION_ID,
+                OuterPageID: 'page-tampered',
+            });
+            expect(FindUnfrozenLiveContentReason(mismatchedPageWb, '{}', 'Text', 0, HOST_ARTIFACT_ID)).toMatch(/PageID/i);
+
+            // 3. Validly signed embed whose outer VersionID does NOT match the signed scene SourceVersionID -> REJECTED
+            const mismatchedVersionWb = makeSignedWorkbook({
+                ScenePayload: validScene,
+                ArtifactTypeSnapshot: 'Diagram',
+                OuterVersionID: '88880000-8888-4888-8888-888888888888',
+                OuterPageID: 'page-board',
+            });
+            expect(FindUnfrozenLiveContentReason(mismatchedVersionWb, '{}', 'Text', 0, HOST_ARTIFACT_ID)).toMatch(/VersionID/i);
+
+            // 4. Validly signed embed with unmasked card label -> REJECTED
+            const unmaskedCardWb = makeSignedWorkbook({
+                ScenePayload: { ...validScene, Cards: [{ ID: 'c1', Label: '$1,420,000 KPI Leak' }] },
+                ArtifactTypeSnapshot: 'Diagram',
+                OuterVersionID: VERSION_ID,
+                OuterPageID: 'page-board',
+            });
+            expect(FindUnfrozenLiveContentReason(unmaskedCardWb, '{}', 'Text', 0, HOST_ARTIFACT_ID)).toMatch(/Restricted card/i);
+
+            // 5. Validly signed embed containing forbidden sensitive key -> REJECTED
+            const forbiddenKeyWb = makeSignedWorkbook({
+                ScenePayload: { ...validScene, Nodes: [{ ID: 'n1', PromptText: 'LEAKED_PROMPT' }] },
+                ArtifactTypeSnapshot: 'Diagram',
+                OuterVersionID: VERSION_ID,
+                OuterPageID: 'page-board',
+            });
+            expect(FindUnfrozenLiveContentReason(forbiddenKeyWb, '{}', 'Text', 0, HOST_ARTIFACT_ID)).toMatch(/PromptText/i);
+
+            // 6. Validly signed embed containing unrecognized scene field -> REJECTED
+            const extraFieldWb = makeSignedWorkbook({
+                ScenePayload: { ...validScene, SneakyExtension: { leaked: true } },
+                ArtifactTypeSnapshot: 'Diagram',
+                OuterVersionID: VERSION_ID,
+                OuterPageID: 'page-board',
+            });
+            expect(FindUnfrozenLiveContentReason(extraFieldWb, '{}', 'Text', 0, HOST_ARTIFACT_ID)).toMatch(/SneakyExtension/i);
+
+            // 7. Validly signed non-protected spreadsheet embed (e.g. Markdown/Table) continues to pass
+            const nonProtectedWb = makeSignedWorkbook({
+                ScenePayload: { Summary: 'ICF Markdown Digest' },
+                ArtifactTypeSnapshot: 'Markdown',
+                Columns: [{ Name: 'Metric', DisplayName: 'Metric' }],
+                Rows: [{ Metric: 'Cheese Flights' }],
+                TotalRowCount: 1,
+            });
+            expect(FindUnfrozenLiveContentReason(nonProtectedWb, '{}', 'Text', 0, HOST_ARTIFACT_ID)).toBeNull();
+
+            // 8. Fail-closed check: non-protected embed exceeding 512 KiB spec ceiling is rejected even though IsProtectedScene=false
+            const oversizedNonProtectedWb = makeSignedWorkbook({
+                ScenePayload: { Summary: 'X'.repeat(530 * 1024) },
+                ArtifactTypeSnapshot: 'Markdown',
+                Columns: [],
+                Rows: [],
+                TotalRowCount: 0,
+            });
+            expect(FindUnfrozenLiveContentReason(oversizedNonProtectedWb, '{}', 'Text', 0, HOST_ARTIFACT_ID)).toMatch(/ceiling/i);
+        } finally {
+            if (prevSecret === undefined) {
+                delete process.env.MJ_FROZEN_BLOCK_HMAC_SECRET;
+            } else {
+                process.env.MJ_FROZEN_BLOCK_HMAC_SECRET = prevSecret;
+            }
+        }
     });
 });

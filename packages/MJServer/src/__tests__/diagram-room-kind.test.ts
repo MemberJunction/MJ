@@ -24,11 +24,15 @@ import {
 import { WriteServerCommentInvalidation } from '../collaboration/diagram-room-compaction.js';
 import {
     ApplyDiagramOperationsToCrdt,
+    DIAGRAM_ANNOTATIONS_MAP,
     DIAGRAM_CONTENT_ROOT_NAMES,
+    DIAGRAM_EDGES_MAP,
+    DIAGRAM_GROUPS_MAP,
     DIAGRAM_NODES_MAP,
     HasDiagramCrdtContent,
     MaterializeDiagram,
     PopulateDiagramCrdt,
+    ReadDiagramFromCrdt,
     ReadRawDiagramFromCrdt,
     ReconstructDiagramJsonFromCrdt,
     ValidateDiagramCrdt,
@@ -978,5 +982,310 @@ describe('PR1-S25: Leaf RoomKind resolution and protected Yjs root validation', 
             ).toBe(false);
         }
         strictDoc.destroy();
+    });
+
+    it('accepts concurrent port, default-to-explicit port, group/node layer, nested-group layer, and cross-page annotation edits in both sync orders via ValidateIncomingRoomUpdate without forcing readonly-rejected (Cycle 5 Repair F-1)', () => {
+        const makeConcurrentDiagram = (): DiagramDocument => ({
+            SchemaVersion: 2,
+            ID: 'icf-room-concurrent-f1',
+            Title: 'ICF Dual-Layer Cup Map',
+            Direction: 'horizontal',
+            Pages: [
+                { ID: 'page-1', Name: 'Page 1', Order: 0 },
+                { ID: 'page-2', Name: 'Page 2', Order: 1 },
+            ],
+            Layers: [
+                { ID: 'layer-1', PageID: 'page-1', Name: 'Layer 1', Order: 0, Visible: true, Locked: false },
+                { ID: 'layer-2', PageID: 'page-1', Name: 'Layer 2', Order: 1, Visible: true, Locked: false },
+                { ID: 'layer-p2', PageID: 'page-2', Name: 'Page 2 Layer', Order: 0, Visible: true, Locked: false },
+            ],
+            Nodes: [
+                {
+                    ID: 'n-a',
+                    Kind: 'process',
+                    Label: 'Source Node',
+                    Position: { X: 80, Y: 40 },
+                    Size: { Width: 200, Height: 60 },
+                    Ports: [
+                        { ID: 'port-out', Direction: 'output', Side: 'right' },
+                        { ID: 'port-alt', Direction: 'output', Side: 'bottom' },
+                    ],
+                    PageID: 'page-1',
+                    LayerID: 'layer-1',
+                },
+                {
+                    ID: 'n-b',
+                    Kind: 'process',
+                    Label: 'Default Ports Target',
+                    Position: { X: 360, Y: 40 },
+                    Size: { Width: 200, Height: 60 },
+                    Ports: [],
+                    PageID: 'page-1',
+                    LayerID: 'layer-1',
+                },
+                {
+                    ID: 'n-c',
+                    Kind: 'process',
+                    Label: 'Groupable Node',
+                    Position: { X: 80, Y: 180 },
+                    Size: { Width: 200, Height: 60 },
+                    Ports: [],
+                    PageID: 'page-1',
+                    LayerID: 'layer-1',
+                },
+                {
+                    ID: 'n-d',
+                    Kind: 'process',
+                    Label: 'Page-Movable Node',
+                    Position: { X: 360, Y: 180 },
+                    Size: { Width: 200, Height: 60 },
+                    Ports: [],
+                    PageID: 'page-1',
+                    LayerID: 'layer-1',
+                },
+            ],
+            Edges: [],
+            Groups: [
+                {
+                    ID: 'g-1',
+                    Kind: 'group',
+                    Label: 'Primary Group',
+                    Position: { X: 40, Y: 150 },
+                    Size: { Width: 280, Height: 180 },
+                    PageID: 'page-1',
+                    LayerID: 'layer-1',
+                },
+                {
+                    ID: 'g-child',
+                    Kind: 'group',
+                    Label: 'Child Group',
+                    Position: { X: 60, Y: 170 },
+                    Size: { Width: 220, Height: 120 },
+                    PageID: 'page-1',
+                    LayerID: 'layer-1',
+                },
+            ],
+            Annotations: [
+                {
+                    ID: 'ann-1',
+                    Kind: 'sticky',
+                    Text: 'Claire Dubois judging remark',
+                    Position: { X: 600, Y: 180 },
+                    Size: { Width: 180, Height: 80 },
+                    PageID: 'page-1',
+                    LayerID: 'layer-1',
+                },
+            ],
+        });
+
+        const addEdge = (c: Y.Doc, edgeId: string, src: string, tgt: string, srcPort?: string, tgtPort?: string): void => {
+            const m = new Y.Map<unknown>();
+            m.set('ID', edgeId);
+            m.set('SourceNodeID', src);
+            m.set('TargetNodeID', tgt);
+            if (srcPort) m.set('SourcePortID', srcPort);
+            if (tgtPort) m.set('TargetPortID', tgtPort);
+            m.set('PageID', 'page-1');
+            m.set('LayerID', 'layer-1');
+            c.getMap<Y.Map<unknown>>(DIAGRAM_EDGES_MAP).set(edgeId, m);
+        };
+
+        const scenarios: Array<{
+            Name: string;
+            MutateA: (c: Y.Doc) => void;
+            MutateB: (c: Y.Doc) => void;
+            ExpectedDiagCode: string;
+            ExpectedElementID: string;
+            AssertRawRetained: (roomDoc: Y.Doc) => void;
+        }> = [
+            {
+                Name: 'A removes explicit port while B adds edge on it',
+                MutateA: (c) => {
+                    c.getMap<Y.Map<unknown>>(DIAGRAM_NODES_MAP).get('n-a')!.set('Ports', [
+                        { ID: 'port-alt', Direction: 'output', Side: 'bottom' },
+                    ]);
+                },
+                MutateB: (c) => addEdge(c, 'e-1', 'n-a', 'n-b', 'port-out'),
+                ExpectedDiagCode: 'port-reference-cleared',
+                ExpectedElementID: 'e-1',
+                AssertRawRetained: (d) => expect(d.getMap<Y.Map<unknown>>(DIAGRAM_EDGES_MAP).get('e-1')!.get('SourcePortID')).toBe('port-out'),
+            },
+            {
+                Name: 'A adds first explicit port while B attaches edge to default port',
+                MutateA: (c) => {
+                    c.getMap<Y.Map<unknown>>(DIAGRAM_NODES_MAP).get('n-b')!.set('Ports', [
+                        { ID: 'port-custom-in', Direction: 'input', Side: 'left' },
+                    ]);
+                },
+                MutateB: (c) => addEdge(c, 'e-2', 'n-a', 'n-b', 'port-out', 'n-b-left'),
+                ExpectedDiagCode: 'port-reference-cleared',
+                ExpectedElementID: 'e-2',
+                AssertRawRetained: (d) => expect(d.getMap<Y.Map<unknown>>(DIAGRAM_EDGES_MAP).get('e-2')!.get('TargetPortID')).toBe('n-b-left'),
+            },
+            {
+                Name: 'A moves group to layer-2 while B adds node into it on layer-1',
+                MutateA: (c) => {
+                    c.getMap<Y.Map<unknown>>(DIAGRAM_GROUPS_MAP).get('g-1')!.set('LayerID', 'layer-2');
+                },
+                MutateB: (c) => {
+                    const n = new Y.Map<unknown>();
+                    n.set('ID', 'n-new');
+                    n.set('Kind', 'process');
+                    n.set('Label', 'New Group Member');
+                    n.set('Position', { X: 90, Y: 200 });
+                    n.set('Size', { Width: 180, Height: 60 });
+                    n.set('Ports', []);
+                    n.set('PageID', 'page-1');
+                    n.set('LayerID', 'layer-1');
+                    n.set('GroupID', 'g-1');
+                    c.getMap<Y.Map<unknown>>(DIAGRAM_NODES_MAP).set('n-new', n);
+                },
+                ExpectedDiagCode: 'group-member-lifted',
+                ExpectedElementID: 'n-new',
+                AssertRawRetained: (d) => expect(d.getMap<Y.Map<unknown>>(DIAGRAM_NODES_MAP).get('n-new')!.get('GroupID')).toBe('g-1'),
+            },
+            {
+                Name: 'A moves node to layer-2 while B adds node to group on layer-1',
+                MutateA: (c) => {
+                    c.getMap<Y.Map<unknown>>(DIAGRAM_NODES_MAP).get('n-c')!.set('LayerID', 'layer-2');
+                },
+                MutateB: (c) => {
+                    c.getMap<Y.Map<unknown>>(DIAGRAM_NODES_MAP).get('n-c')!.set('GroupID', 'g-1');
+                },
+                ExpectedDiagCode: 'group-member-lifted',
+                ExpectedElementID: 'n-c',
+                AssertRawRetained: (d) => expect(d.getMap<Y.Map<unknown>>(DIAGRAM_NODES_MAP).get('n-c')!.get('GroupID')).toBe('g-1'),
+            },
+            {
+                Name: 'A moves parent group to layer-2 while B nests child group under it on layer-1',
+                MutateA: (c) => {
+                    c.getMap<Y.Map<unknown>>(DIAGRAM_GROUPS_MAP).get('g-1')!.set('LayerID', 'layer-2');
+                },
+                MutateB: (c) => {
+                    c.getMap<Y.Map<unknown>>(DIAGRAM_GROUPS_MAP).get('g-child')!.set('ParentGroupID', 'g-1');
+                },
+                ExpectedDiagCode: 'group-member-lifted',
+                ExpectedElementID: 'g-child',
+                AssertRawRetained: (d) => expect(d.getMap<Y.Map<unknown>>(DIAGRAM_GROUPS_MAP).get('g-child')!.get('ParentGroupID')).toBe('g-1'),
+            },
+            {
+                Name: 'A moves node to page-2 while B anchors annotation on page-1 to it',
+                MutateA: (c) => {
+                    const nd = c.getMap<Y.Map<unknown>>(DIAGRAM_NODES_MAP).get('n-d')!;
+                    nd.set('PageID', 'page-2');
+                    nd.set('LayerID', 'layer-p2');
+                },
+                MutateB: (c) => {
+                    c.getMap<Y.Map<unknown>>(DIAGRAM_ANNOTATIONS_MAP)
+                        .get('ann-1')!
+                        .set('Anchor', { Kind: 'node', PageID: 'page-1', ElementID: 'n-d' });
+                },
+                ExpectedDiagCode: 'anchor-detached',
+                ExpectedElementID: 'ann-1',
+                AssertRawRetained: (d) =>
+                    expect(d.getMap<Y.Map<unknown>>(DIAGRAM_ANNOTATIONS_MAP).get('ann-1')!.get('Anchor')).toEqual({
+                        Kind: 'node',
+                        PageID: 'page-1',
+                        ElementID: 'n-d',
+                    }),
+            },
+            {
+                Name: 'A moves annotation to page-2 while B sets canvas anchor on page-1',
+                MutateA: (c) => {
+                    const ann = c.getMap<Y.Map<unknown>>(DIAGRAM_ANNOTATIONS_MAP).get('ann-1')!;
+                    ann.set('PageID', 'page-2');
+                    ann.set('LayerID', 'layer-p2');
+                },
+                MutateB: (c) => {
+                    c.getMap<Y.Map<unknown>>(DIAGRAM_ANNOTATIONS_MAP)
+                        .get('ann-1')!
+                        .set('Anchor', { Kind: 'canvas', PageID: 'page-1', Point: { X: 200, Y: 140 } });
+                },
+                ExpectedDiagCode: 'anchor-detached',
+                ExpectedElementID: 'ann-1',
+                AssertRawRetained: (d) =>
+                    expect(d.getMap<Y.Map<unknown>>(DIAGRAM_ANNOTATIONS_MAP).get('ann-1')!.get('Anchor')).toEqual({
+                        Kind: 'canvas',
+                        PageID: 'page-1',
+                        Point: { X: 200, Y: 140 },
+                    }),
+            },
+        ];
+
+        for (const sc of scenarios) {
+            const outputs: string[] = [];
+            for (const order of ['A->B', 'B->A'] as const) {
+                const roomDoc = new Y.Doc();
+                PopulateDiagramCrdt(roomDoc, makeConcurrentDiagram(), { Origin: 'seed' });
+                const clientA = new Y.Doc();
+                const clientB = new Y.Doc();
+                const seedBytes = Y.encodeStateAsUpdate(roomDoc);
+                Y.applyUpdate(clientA, seedBytes);
+                Y.applyUpdate(clientB, seedBytes);
+
+                clientA.transact(() => sc.MutateA(clientA), 'local');
+                clientB.transact(() => sc.MutateB(clientB), 'local');
+                const deltaA = Y.encodeStateAsUpdate(clientA, Y.encodeStateVector(roomDoc));
+                const deltaB = Y.encodeStateAsUpdate(clientB, Y.encodeStateVector(roomDoc));
+
+                const [firstDelta, secondDelta] = order === 'A->B' ? [deltaA, deltaB] : [deltaB, deltaA];
+                const check1 = ValidateIncomingRoomUpdate({
+                    RoomKind: 'diagram',
+                    RoomDoc: roomDoc,
+                    HasActiveLocks: false,
+                    CurrentContent: ReconstructDiagramJsonFromCrdt(roomDoc)!,
+                    IncomingUpdateBytes: firstDelta,
+                    ActorUserID: 'claire-1',
+                    IsOwner: false,
+                    ExtractContent: (d) => ReconstructDiagramJsonFromCrdt(d) ?? '',
+                });
+                expect(check1.Allowed, `${sc.Name} (${order}) first update rejected: ${check1.Reason}`).toBe(true);
+                Y.applyUpdate(roomDoc, firstDelta, 'remote');
+
+                const check2 = ValidateIncomingRoomUpdate({
+                    RoomKind: 'diagram',
+                    RoomDoc: roomDoc,
+                    HasActiveLocks: false,
+                    CurrentContent: ReconstructDiagramJsonFromCrdt(roomDoc)!,
+                    IncomingUpdateBytes: secondDelta,
+                    ActorUserID: 'claire-2',
+                    IsOwner: false,
+                    ExtractContent: (d) => ReconstructDiagramJsonFromCrdt(d) ?? '',
+                });
+                expect(check2.Allowed, `${sc.Name} (${order}) second update rejected: ${check2.Reason}`).toBe(true);
+                Y.applyUpdate(roomDoc, secondDelta, 'remote');
+
+                const mat = ReadDiagramFromCrdt(roomDoc)!;
+                expect(
+                    mat.Diagnostics.some((d) => d.Code === sc.ExpectedDiagCode && d.ElementID === sc.ExpectedElementID),
+                    `${sc.Name} (${order}) missing diagnostic ${sc.ExpectedDiagCode} for ${sc.ExpectedElementID}`
+                ).toBe(true);
+                sc.AssertRawRetained(roomDoc);
+
+                const json = ReconstructDiagramJsonFromCrdt(roomDoc)!;
+                outputs.push(json);
+
+                // Subsequent unrelated edit (renaming n-a) MUST still pass validation cleanly!
+                const followUpDelta = makeDeltaFromBase(roomDoc, (c) => {
+                    c.getMap<Y.Map<unknown>>(DIAGRAM_NODES_MAP).get('n-a')!.set('Label', 'Source Node — Follow-Up');
+                });
+                const check3 = ValidateIncomingRoomUpdate({
+                    RoomKind: 'diagram',
+                    RoomDoc: roomDoc,
+                    HasActiveLocks: false,
+                    CurrentContent: json,
+                    IncomingUpdateBytes: followUpDelta,
+                    ActorUserID: 'claire-1',
+                    IsOwner: false,
+                    ExtractContent: (d) => ReconstructDiagramJsonFromCrdt(d) ?? '',
+                });
+                expect(check3.Allowed, `${sc.Name} (${order}) follow-up rename rejected: ${check3.Reason}`).toBe(true);
+
+                roomDoc.destroy();
+                clientA.destroy();
+                clientB.destroy();
+            }
+            expect(outputs[0]).toBe(outputs[1]);
+        }
     });
 });

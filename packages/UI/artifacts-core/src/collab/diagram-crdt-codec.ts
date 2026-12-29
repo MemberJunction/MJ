@@ -15,6 +15,7 @@ import {
     DiagramIdSet,
     DiagramIdsEqual,
     ExportDiagramToJson,
+    GetEffectiveNodePorts,
     ImportDiagramFromJson,
     ValidateDiagramDocument,
     type DiagramAnchor,
@@ -88,6 +89,7 @@ const ATOMIC_STRING_FIELDS = new Set<string>([
 export interface DiagramRepairDiagnostic {
     Code:
         | 'orphan-edge-suppressed'
+        | 'port-reference-cleared'
         | 'anchor-detached'
         | 'group-member-lifted'
         | 'group-cycle-broken'
@@ -461,21 +463,91 @@ function breakGroupCyclesDeterministically(groups: DiagramGroup[], diagnostics: 
     }
 }
 
+const VALID_ANCHOR_KINDS = new Set<string>(['canvas', 'node', 'edge', 'group', 'annotation']);
+
 function isAnchorResolvable(
     anchor: DiagramAnchor,
+    annotationPageId: string | undefined,
     pageSet: DiagramIdSet,
     nodeById: DiagramIdMap<DiagramNode>,
-    edgeSet: DiagramIdSet,
+    edgeById: DiagramIdMap<DiagramEdge>,
     groupById: DiagramIdMap<DiagramGroup>,
-    annotationSet: DiagramIdSet,
+    annotationById: DiagramIdMap<DiagramAnnotation>,
     selfId: string
 ): boolean {
-    if (!pageSet.Has(anchor.PageID)) return false;
-    if (anchor.Kind === 'canvas') return Number.isFinite(anchor.Point.X) && Number.isFinite(anchor.Point.Y);
-    if (anchor.Kind === 'node') return nodeById.Has(anchor.ElementID);
-    if (anchor.Kind === 'edge') return edgeSet.Has(anchor.ElementID);
-    if (anchor.Kind === 'group') return groupById.Has(anchor.ElementID);
-    return !DiagramIdsEqual(anchor.ElementID, selfId) && annotationSet.Has(anchor.ElementID);
+    // Leave malformed anchor objects/kinds untouched so ValidateDiagramDocument rejects them cleanly.
+    if (!isPlainRecord(anchor) || typeof anchor.Kind !== 'string' || !VALID_ANCHOR_KINDS.has(anchor.Kind)) {
+        return true;
+    }
+    if (!annotationPageId || typeof anchor.PageID !== 'string' || !pageSet.Has(anchor.PageID)) return false;
+    if (!DiagramIdsEqual(anchor.PageID, annotationPageId)) return false;
+    if (anchor.Kind === 'canvas') {
+        return Boolean(anchor.Point && Number.isFinite(anchor.Point.X) && Number.isFinite(anchor.Point.Y));
+    }
+    let targetPageId: string | undefined;
+    if (anchor.Kind === 'node') targetPageId = nodeById.Get(anchor.ElementID)?.PageID;
+    else if (anchor.Kind === 'edge') targetPageId = edgeById.Get(anchor.ElementID)?.PageID;
+    else if (anchor.Kind === 'group') targetPageId = groupById.Get(anchor.ElementID)?.PageID;
+    else {
+        if (DiagramIdsEqual(anchor.ElementID, selfId)) return false;
+        targetPageId = annotationById.Get(anchor.ElementID)?.PageID;
+    }
+    return Boolean(targetPageId && DiagramIdsEqual(targetPageId, annotationPageId));
+}
+
+function liftMismatchedGroupParents(
+    groups: DiagramGroup[],
+    groupById: DiagramIdMap<DiagramGroup>,
+    diagnostics: DiagramRepairDiagnostic[]
+): void {
+    const canonicalGroups = [...groups].sort((a, b) => compareOrdinal(CanonicalDiagramKey(a.ID), CanonicalDiagramKey(b.ID)));
+    for (const g of canonicalGroups) {
+        if (!g.ParentGroupID) continue;
+        const parent = groupById.Get(g.ParentGroupID);
+        if (!parent) {
+            diagnostics.push({ Code: 'group-member-lifted', ElementID: g.ID, Message: `Lifted group '${g.ID}' from missing parent '${g.ParentGroupID}'.` });
+            g.ParentGroupID = null;
+        } else if (!DiagramIdsEqual(parent.PageID, g.PageID) || !DiagramIdsEqual(parent.LayerID, g.LayerID)) {
+            diagnostics.push({ Code: 'group-member-lifted', ElementID: g.ID, Message: `Lifted group '${g.ID}' from parent '${g.ParentGroupID}' on a different page or layer.` });
+            g.ParentGroupID = null;
+        }
+    }
+}
+
+function buildEffectiveNodePortIndex(nodes: readonly DiagramNode[]): DiagramIdMap<DiagramIdSet> {
+    const portIndex = new DiagramIdMap<DiagramIdSet>();
+    for (const n of nodes) {
+        const portSet = new DiagramIdSet();
+        if (Array.isArray(n.Ports)) {
+            for (const port of GetEffectiveNodePorts(n)) {
+                if (port && typeof port.ID === 'string' && port.ID.trim()) {
+                    portSet.Add(port.ID);
+                }
+            }
+        }
+        portIndex.Set(n.ID, portSet);
+    }
+    return portIndex;
+}
+
+function repairEdgePortReference(
+    edge: DiagramEdge,
+    field: 'SourcePortID' | 'TargetPortID',
+    validPorts: DiagramIdSet | undefined,
+    diagnostics: DiagramRepairDiagnostic[]
+): void {
+    const portId = edge[field];
+    if (typeof portId !== 'string') return;
+    const trimmed = portId.trim();
+    if (!trimmed || UNSAFE_KEYS.has(trimmed)) return;
+    if (!validPorts?.Has(portId)) {
+        diagnostics.push({
+            Code: 'port-reference-cleared',
+            ElementID: edge.ID,
+            Message: `Cleared ${field} '${portId}' on edge '${edge.ID}' absent from endpoint effective ports.`,
+        });
+        delete edge[field];
+    }
 }
 
 function indexByDiagramId<T extends { ID: string }>(items: readonly T[]): DiagramIdMap<T> {
@@ -597,17 +669,9 @@ export function MaterializeDiagram(raw: RawDiagramCrdtSnapshot): MaterializedDia
 
     const groups = sortByZ(raw.Groups.map((g) => repairIncompleteGroupRow(CloneDiagramValue(g), diagnostics)));
     for (const g of groups) repairPlace(g);
-    breakGroupCyclesDeterministically(groups, diagnostics);
     const groupById = indexByDiagramId(groups);
-    for (const g of groups) {
-        if (g.ParentGroupID) {
-            const parent = groupById.Get(g.ParentGroupID);
-            if (!parent || !DiagramIdsEqual(parent.PageID, g.PageID)) {
-                diagnostics.push({ Code: 'group-member-lifted', ElementID: g.ID, Message: `Lifted group '${g.ID}' from cross-page parent.` });
-                g.ParentGroupID = null;
-            }
-        }
-    }
+    liftMismatchedGroupParents(groups, groupById, diagnostics);
+    breakGroupCyclesDeterministically(groups, diagnostics);
 
     const nodes = sortByZ(raw.Nodes.map((n) => repairIncompleteNodeRow(CloneDiagramValue(n), diagnostics)));
     const nodeById = new DiagramIdMap<DiagramNode>();
@@ -615,8 +679,14 @@ export function MaterializeDiagram(raw: RawDiagramCrdtSnapshot): MaterializedDia
         repairPlace(n);
         if (n.GroupID) {
             const owner = groupById.Get(n.GroupID);
-            if (!owner || !DiagramIdsEqual(owner.PageID, n.PageID)) {
-                diagnostics.push({ Code: 'group-member-lifted', ElementID: n.ID, Message: `Lifted node '${n.ID}' from missing group.` });
+            if (!owner || !DiagramIdsEqual(owner.PageID, n.PageID) || !DiagramIdsEqual(owner.LayerID, n.LayerID)) {
+                diagnostics.push({
+                    Code: 'group-member-lifted',
+                    ElementID: n.ID,
+                    Message: !owner
+                        ? `Lifted node '${n.ID}' from missing group '${n.GroupID}'.`
+                        : `Lifted node '${n.ID}' from group '${n.GroupID}' on a different page or layer.`,
+                });
                 n.GroupID = null;
             }
         }
@@ -626,6 +696,7 @@ export function MaterializeDiagram(raw: RawDiagramCrdtSnapshot): MaterializedDia
         }
         nodeById.Set(n.ID, n);
     }
+    const nodeEffectivePorts = buildEffectiveNodePortIndex(nodes);
 
     const edges: DiagramEdge[] = [];
     for (const e of sortByZ(raw.Edges.map((edge) => CloneDiagramValue(edge)))) {
@@ -642,15 +713,17 @@ export function MaterializeDiagram(raw: RawDiagramCrdtSnapshot): MaterializedDia
         } else {
             repairPlace(e);
         }
+        repairEdgePortReference(e, 'SourcePortID', nodeEffectivePorts.Get(src.ID), diagnostics);
+        repairEdgePortReference(e, 'TargetPortID', nodeEffectivePorts.Get(tgt.ID), diagnostics);
         edges.push(e);
     }
-    const edgeSet = new DiagramIdSet(edges.map((e) => e.ID));
+    const edgeById = indexByDiagramId(edges);
     const annotations = sortByZ(raw.Annotations.map((a) => repairIncompleteAnnotationRow(CloneDiagramValue(a), diagnostics)));
-    const annSet = new DiagramIdSet(annotations.map((a) => a.ID));
+    for (const ann of annotations) repairPlace(ann);
+    const annById = indexByDiagramId(annotations);
     for (const ann of annotations) {
-        repairPlace(ann);
-        if (ann.Anchor && !isAnchorResolvable(ann.Anchor, pageSet, nodeById, edgeSet, groupById, annSet, ann.ID)) {
-            diagnostics.push({ Code: 'anchor-detached', ElementID: ann.ID, Message: `Detached dangling anchor on '${ann.ID}'.` });
+        if (ann.Anchor && !isAnchorResolvable(ann.Anchor, ann.PageID, pageSet, nodeById, edgeById, groupById, annById, ann.ID)) {
+            diagnostics.push({ Code: 'anchor-detached', ElementID: ann.ID, Message: `Detached dangling or cross-page anchor on '${ann.ID}'.` });
             delete ann.Anchor;
         }
     }

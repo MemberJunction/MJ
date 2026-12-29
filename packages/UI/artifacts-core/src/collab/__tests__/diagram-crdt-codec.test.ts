@@ -12,6 +12,7 @@ import {
     AreDiagramDocumentsCanonicallyEqual,
     AttachDiagramUndoRowGuard,
     ComputeDiagramContentChanges,
+    DIAGRAM_ANNOTATIONS_MAP,
     DIAGRAM_CONTENT_ROOT_NAMES,
     DIAGRAM_EDGES_MAP,
     DIAGRAM_GROUPS_MAP,
@@ -575,5 +576,335 @@ describe('diagram-crdt-codec (shared L0 single source of truth in @memberjunctio
         expect(
             ResolveRenderedMarkdownQuoteToRawSlice('**Q3 revenue** grew.', 'nonexistent phrase')
         ).toBeNull();
+    });
+
+    it('deterministically repairs concurrent port removal, default-to-explicit port switch, group/node layer mismatch, nested groups, and cross-page annotation anchors in both sync orders without mutating raw Y.Doc rows (Cycle 5 Repair F-1)', () => {
+        const makeMultiPageMultiLayerBase = (): DiagramDocument => ({
+            SchemaVersion: 2,
+            ID: 'icf-concurrent-repair',
+            Title: 'ICF Regional Finals Matrix',
+            Direction: 'horizontal',
+            Pages: [
+                { ID: 'page-1', Name: 'Preliminaries', Order: 0 },
+                { ID: 'page-2', Name: 'Medal Table', Order: 1 },
+            ],
+            Layers: [
+                { ID: 'layer-a', PageID: 'page-1', Name: 'Layer A', Order: 0, Visible: true, Locked: false },
+                { ID: 'layer-b', PageID: 'page-1', Name: 'Layer B', Order: 1, Visible: true, Locked: false },
+                { ID: 'layer-p2', PageID: 'page-2', Name: 'Page 2 Layer', Order: 0, Visible: true, Locked: false },
+            ],
+            Nodes: [
+                {
+                    ID: 'n-explicit',
+                    Kind: 'process',
+                    Label: 'Explicit Ports Node',
+                    Position: { X: 80, Y: 40 },
+                    Size: { Width: 200, Height: 60 },
+                    Ports: [
+                        { ID: 'p-out', Direction: 'output', Side: 'right' },
+                        { ID: 'p-keep', Direction: 'input', Side: 'left' },
+                    ],
+                    PageID: 'page-1',
+                    LayerID: 'layer-a',
+                },
+                {
+                    ID: 'n-default',
+                    Kind: 'process',
+                    Label: 'Default Ports Node',
+                    Position: { X: 360, Y: 40 },
+                    Size: { Width: 200, Height: 60 },
+                    Ports: [],
+                    PageID: 'page-1',
+                    LayerID: 'layer-a',
+                },
+                {
+                    ID: 'n-member',
+                    Kind: 'process',
+                    Label: 'Standalone Step',
+                    Position: { X: 80, Y: 180 },
+                    Size: { Width: 200, Height: 60 },
+                    Ports: [],
+                    PageID: 'page-1',
+                    LayerID: 'layer-a',
+                },
+                {
+                    ID: 'n-target',
+                    Kind: 'process',
+                    Label: 'Movable Page Node',
+                    Position: { X: 360, Y: 180 },
+                    Size: { Width: 200, Height: 60 },
+                    Ports: [],
+                    PageID: 'page-1',
+                    LayerID: 'layer-a',
+                },
+            ],
+            Edges: [],
+            Groups: [
+                {
+                    ID: 'grp-outer',
+                    Kind: 'group',
+                    Label: 'Outer Committee',
+                    Position: { X: 40, Y: 140 },
+                    Size: { Width: 300, Height: 220 },
+                    PageID: 'page-1',
+                    LayerID: 'layer-a',
+                },
+                {
+                    ID: 'grp-mid',
+                    Kind: 'group',
+                    Label: 'Mid Committee',
+                    Position: { X: 60, Y: 160 },
+                    Size: { Width: 240, Height: 180 },
+                    PageID: 'page-1',
+                    LayerID: 'layer-a',
+                },
+                {
+                    ID: 'grp-leaf',
+                    Kind: 'group',
+                    Label: 'Leaf Committee',
+                    Position: { X: 80, Y: 180 },
+                    Size: { Width: 180, Height: 120 },
+                    PageID: 'page-1',
+                    LayerID: 'layer-a',
+                    ParentGroupID: 'grp-mid',
+                },
+            ],
+            Annotations: [
+                {
+                    ID: 'ann-note',
+                    Kind: 'sticky',
+                    Text: 'Claire Dubois review note',
+                    Position: { X: 580, Y: 180 },
+                    Size: { Width: 180, Height: 80 },
+                    PageID: 'page-1',
+                    LayerID: 'layer-a',
+                },
+            ],
+        });
+
+        const addEdgeInDoc = (d: Y.Doc, id: string, src: string, tgt: string, srcPort?: string, tgtPort?: string): void => {
+            const m = new Y.Map<unknown>();
+            m.set('ID', id);
+            m.set('SourceNodeID', src);
+            m.set('TargetNodeID', tgt);
+            if (srcPort) m.set('SourcePortID', srcPort);
+            if (tgtPort) m.set('TargetPortID', tgtPort);
+            m.set('PageID', 'page-1');
+            m.set('LayerID', 'layer-a');
+            d.getMap<Y.Map<unknown>>(DIAGRAM_EDGES_MAP).set(id, m);
+        };
+
+        const runTwoClientCase = (
+            mutateA: (d: Y.Doc) => void,
+            mutateB: (d: Y.Doc) => void,
+            verify: (doc: Y.Doc, mat: NonNullable<ReturnType<typeof ReadDiagramFromCrdt>>, order: 'A->B' | 'B->A') => void
+        ): void => {
+            const results: Record<'A->B' | 'B->A', string> = { 'A->B': '', 'B->A': '' };
+            for (const order of ['A->B', 'B->A'] as const) {
+                const seed = new Y.Doc();
+                PopulateDiagramCrdt(seed, makeMultiPageMultiLayerBase(), { Origin: 'seed' });
+                const clientA = new Y.Doc();
+                const clientB = new Y.Doc();
+                const merged = new Y.Doc();
+                const initBytes = Y.encodeStateAsUpdate(seed);
+                Y.applyUpdate(clientA, initBytes);
+                Y.applyUpdate(clientB, initBytes);
+                Y.applyUpdate(merged, initBytes);
+
+                clientA.transact(() => mutateA(clientA), 'local');
+                clientB.transact(() => mutateB(clientB), 'local');
+                const deltaA = Y.encodeStateAsUpdate(clientA, Y.encodeStateVector(seed));
+                const deltaB = Y.encodeStateAsUpdate(clientB, Y.encodeStateVector(seed));
+
+                if (order === 'A->B') {
+                    Y.applyUpdate(merged, deltaA, 'remote');
+                    Y.applyUpdate(merged, deltaB, 'remote');
+                } else {
+                    Y.applyUpdate(merged, deltaB, 'remote');
+                    Y.applyUpdate(merged, deltaA, 'remote');
+                }
+
+                const svBefore = Y.encodeStateVector(merged);
+                const validation = ValidateDiagramCrdt(merged);
+                expect(validation.Valid, `Order ${order} failed validation: ${validation.Errors.join('; ')}`).toBe(true);
+                expect(Y.encodeStateVector(merged)).toEqual(svBefore);
+
+                const mat = ReadDiagramFromCrdt(merged)!;
+                expect(mat.NeedsCompactionCleanup).toBe(true);
+                verify(merged, mat, order);
+
+                const json = ReconstructDiagramJsonFromCrdt(merged)!;
+                results[order] = json;
+
+                // Idempotence check: repopulating the materialized document yields 0 diagnostics
+                const cleanDoc = new Y.Doc();
+                PopulateDiagramCrdt(cleanDoc, mat.Document, { Origin: 'seed' });
+                const second = ReadDiagramFromCrdt(cleanDoc)!;
+                expect(second.Diagnostics).toEqual([]);
+                expect(second.NeedsCompactionCleanup).toBe(false);
+                expect(ExportDiagramToJson(second.Document, false)).toBe(json);
+
+                cleanDoc.destroy();
+                seed.destroy();
+                clientA.destroy();
+                clientB.destroy();
+                merged.destroy();
+            }
+            expect(results['A->B']).toBe(results['B->A']);
+        };
+
+        // 1. A removes explicit port 'p-out' while B attaches an edge to SourcePortID 'p-out'
+        runTwoClientCase(
+            (a) => {
+                a.getMap<Y.Map<unknown>>(DIAGRAM_NODES_MAP).get('n-explicit')!.set('Ports', [
+                    { ID: 'p-keep', Direction: 'input', Side: 'left' },
+                ]);
+            },
+            (b) => addEdgeInDoc(b, 'e-explicit-port', 'n-explicit', 'n-default', 'p-out'),
+            (doc, mat) => {
+                const edge = mat.Document.Edges.find((e) => e.ID === 'e-explicit-port')!;
+                expect(edge).toBeDefined();
+                expect(edge.SourcePortID).toBeUndefined();
+                expect(mat.Diagnostics.some((d) => d.Code === 'port-reference-cleared' && d.ElementID === 'e-explicit-port')).toBe(true);
+                // Raw Y.Doc row preserves the original SourcePortID
+                expect(doc.getMap<Y.Map<unknown>>(DIAGRAM_EDGES_MAP).get('e-explicit-port')!.get('SourcePortID')).toBe('p-out');
+            }
+        );
+
+        // 2. A adds first explicit port on n-default while B attaches edge to default port 'n-default-left' (TargetPortID)
+        runTwoClientCase(
+            (a) => {
+                a.getMap<Y.Map<unknown>>(DIAGRAM_NODES_MAP).get('n-default')!.set('Ports', [
+                    { ID: 'p-first-explicit', Direction: 'both', Side: 'left' },
+                ]);
+            },
+            (b) => addEdgeInDoc(b, 'e-default-port', 'n-explicit', 'n-default', 'p-out', 'n-default-left'),
+            (doc, mat) => {
+                const edge = mat.Document.Edges.find((e) => e.ID === 'e-default-port')!;
+                expect(edge.SourcePortID).toBe('p-out');
+                expect(edge.TargetPortID).toBeUndefined();
+                expect(mat.Diagnostics.some((d) => d.Code === 'port-reference-cleared' && d.ElementID === 'e-default-port')).toBe(true);
+                expect(doc.getMap<Y.Map<unknown>>(DIAGRAM_EDGES_MAP).get('e-default-port')!.get('TargetPortID')).toBe('n-default-left');
+            }
+        );
+
+        // 3. A moves group grp-outer to layer-b while B adds node n-new (on layer-a) into grp-outer
+        runTwoClientCase(
+            (a) => {
+                a.getMap<Y.Map<unknown>>(DIAGRAM_GROUPS_MAP).get('grp-outer')!.set('LayerID', 'layer-b');
+            },
+            (b) => {
+                const node = new Y.Map<unknown>();
+                node.set('ID', 'n-added');
+                node.set('Kind', 'process');
+                node.set('Label', 'Added In Group');
+                node.set('Position', { X: 100, Y: 200 });
+                node.set('Size', { Width: 180, Height: 60 });
+                node.set('Ports', []);
+                node.set('PageID', 'page-1');
+                node.set('LayerID', 'layer-a');
+                node.set('GroupID', 'grp-outer');
+                b.getMap<Y.Map<unknown>>(DIAGRAM_NODES_MAP).set('n-added', node);
+            },
+            (doc, mat) => {
+                const added = mat.Document.Nodes.find((n) => n.ID === 'n-added')!;
+                expect(added.GroupID).toBeNull();
+                expect(mat.Diagnostics.some((d) => d.Code === 'group-member-lifted' && d.ElementID === 'n-added')).toBe(true);
+                expect(doc.getMap<Y.Map<unknown>>(DIAGRAM_NODES_MAP).get('n-added')!.get('GroupID')).toBe('grp-outer');
+            }
+        );
+
+        // 4. A moves n-member to layer-b while B adds n-member to grp-outer (on layer-a)
+        runTwoClientCase(
+            (a) => {
+                a.getMap<Y.Map<unknown>>(DIAGRAM_NODES_MAP).get('n-member')!.set('LayerID', 'layer-b');
+            },
+            (b) => {
+                b.getMap<Y.Map<unknown>>(DIAGRAM_NODES_MAP).get('n-member')!.set('GroupID', 'grp-outer');
+            },
+            (doc, mat) => {
+                const member = mat.Document.Nodes.find((n) => n.ID === 'n-member')!;
+                expect(member.LayerID).toBe('layer-b');
+                expect(member.GroupID).toBeNull();
+                expect(mat.Diagnostics.some((d) => d.Code === 'group-member-lifted' && d.ElementID === 'n-member')).toBe(true);
+                expect(doc.getMap<Y.Map<unknown>>(DIAGRAM_NODES_MAP).get('n-member')!.get('GroupID')).toBe('grp-outer');
+            }
+        );
+
+        // 5. Nested group stability: A moves grp-outer to layer-b while B nests grp-mid (parent of grp-leaf on layer-a) under grp-outer
+        runTwoClientCase(
+            (a) => {
+                a.getMap<Y.Map<unknown>>(DIAGRAM_GROUPS_MAP).get('grp-outer')!.set('LayerID', 'layer-b');
+            },
+            (b) => {
+                b.getMap<Y.Map<unknown>>(DIAGRAM_GROUPS_MAP).get('grp-mid')!.set('ParentGroupID', 'grp-outer');
+            },
+            (doc, mat) => {
+                expect(mat.Document.Groups.find((g) => g.ID === 'grp-mid')!.ParentGroupID).toBeNull();
+                expect(mat.Document.Groups.find((g) => g.ID === 'grp-leaf')!.ParentGroupID).toBe('grp-mid');
+                expect(mat.Diagnostics.some((d) => d.Code === 'group-member-lifted' && d.ElementID === 'grp-mid')).toBe(true);
+                expect(doc.getMap<Y.Map<unknown>>(DIAGRAM_GROUPS_MAP).get('grp-mid')!.get('ParentGroupID')).toBe('grp-outer');
+            }
+        );
+
+        // 6. A moves n-target to page-2 while B anchors ann-note (on page-1) to n-target
+        runTwoClientCase(
+            (a) => {
+                const target = a.getMap<Y.Map<unknown>>(DIAGRAM_NODES_MAP).get('n-target')!;
+                target.set('PageID', 'page-2');
+                target.set('LayerID', 'layer-p2');
+            },
+            (b) => {
+                b.getMap<Y.Map<unknown>>(DIAGRAM_ANNOTATIONS_MAP)
+                    .get('ann-note')!
+                    .set('Anchor', { Kind: 'node', PageID: 'page-1', ElementID: 'n-target' });
+            },
+            (doc, mat) => {
+                const ann = mat.Document.Annotations!.find((a) => a.ID === 'ann-note')!;
+                expect(ann.Anchor).toBeUndefined();
+                expect(mat.Diagnostics.some((d) => d.Code === 'anchor-detached' && d.ElementID === 'ann-note')).toBe(true);
+                expect(doc.getMap<Y.Map<unknown>>(DIAGRAM_ANNOTATIONS_MAP).get('ann-note')!.get('Anchor')).toEqual({
+                    Kind: 'node',
+                    PageID: 'page-1',
+                    ElementID: 'n-target',
+                });
+            }
+        );
+
+        // 7. A moves ann-note to page-2 while B attaches a canvas anchor on page-1
+        runTwoClientCase(
+            (a) => {
+                const ann = a.getMap<Y.Map<unknown>>(DIAGRAM_ANNOTATIONS_MAP).get('ann-note')!;
+                ann.set('PageID', 'page-2');
+                ann.set('LayerID', 'layer-p2');
+            },
+            (b) => {
+                b.getMap<Y.Map<unknown>>(DIAGRAM_ANNOTATIONS_MAP)
+                    .get('ann-note')!
+                    .set('Anchor', { Kind: 'canvas', PageID: 'page-1', Point: { X: 120, Y: 90 } });
+            },
+            (doc, mat) => {
+                const ann = mat.Document.Annotations!.find((a) => a.ID === 'ann-note')!;
+                expect(ann.PageID).toBe('page-2');
+                expect(ann.Anchor).toBeUndefined();
+                expect(mat.Diagnostics.some((d) => d.Code === 'anchor-detached' && d.ElementID === 'ann-note')).toBe(true);
+                expect(doc.getMap<Y.Map<unknown>>(DIAGRAM_ANNOTATIONS_MAP).get('ann-note')!.get('Anchor')).toEqual({
+                    Kind: 'canvas',
+                    PageID: 'page-1',
+                    Point: { X: 120, Y: 90 },
+                });
+            }
+        );
+
+        // Negative guard: malformed bogus anchor Kind or empty SourcePortID is NOT silently dropped, still rejected!
+        const badDoc = new Y.Doc();
+        PopulateDiagramCrdt(badDoc, makeMultiPageMultiLayerBase(), { Origin: 'seed' });
+        badDoc.transact(() => {
+            badDoc.getMap<Y.Map<unknown>>(DIAGRAM_ANNOTATIONS_MAP)
+                .get('ann-note')!
+                .set('Anchor', { Kind: 'bogus', PageID: 'page-1', ElementID: 'n-target' });
+        }, 'local');
+        expect(ValidateDiagramCrdt(badDoc).Valid).toBe(false);
+        badDoc.destroy();
     });
 });

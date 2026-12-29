@@ -7,13 +7,17 @@ import { ArtifactCollaborationServer } from '../collaboration/ArtifactCollaborat
 import { InMemoryYjsRelayBus, InMemoryYjsRoomRelay, type YjsRelayMessage } from '../collaboration/YjsRoomRelay.js';
 import {
     AttachDiagramUndoRowGuard,
+    DIAGRAM_ANNOTATIONS_MAP,
     DIAGRAM_CONTENT_ROOT_NAMES,
     DIAGRAM_EDGES_MAP,
+    DIAGRAM_GROUPS_MAP,
     DIAGRAM_NODES_MAP,
     PopulateDiagramCrdt,
     ReadDiagramFromCrdt,
     ReconstructDiagramJsonFromCrdt,
+    ValidateDiagramCrdt,
 } from '@memberjunction/artifacts-core';
+import { ValidateIncomingRoomUpdate } from '../collaboration/artifact-room-kind.js';
 
 vi.mock('../config.js', () => ({ configInfo: { apiBasePath: '/', cors: { allowedOrigins: ['*'] } } }));
 vi.mock('../context.js', () => ({ getUserPayload: vi.fn(async () => null) }));
@@ -284,5 +288,236 @@ describe('PR1-S26: Two-server Diagram relay, 262,144-byte hydration threshold, p
         disposeGuardB();
         undoB.destroy();
         peerB.destroy();
+    });
+
+    it('merges concurrent port, default-port, group-layer, and cross-page annotation edits across two pods over relay, serializes cleanly, accepts later edits, and compacts to a saved version (Cycle 5 Repair F-1)', async () => {
+        const multiDiagram: DiagramDocument = {
+            SchemaVersion: 2,
+            ID: 'icf-two-pod-concurrent-repair',
+            Title: 'ICF Two-Pod Relay Repair Map',
+            Direction: 'horizontal',
+            Pages: [
+                { ID: 'page-1', Name: 'Judging Floor', Order: 0 },
+                { ID: 'page-2', Name: 'Awards Hall', Order: 1 },
+            ],
+            Layers: [
+                { ID: 'layer-1', PageID: 'page-1', Name: 'Layer 1', Order: 0, Visible: true, Locked: false },
+                { ID: 'layer-2', PageID: 'page-1', Name: 'Layer 2', Order: 1, Visible: true, Locked: false },
+                { ID: 'layer-p2', PageID: 'page-2', Name: 'Awards Layer', Order: 0, Visible: true, Locked: false },
+            ],
+            Nodes: [
+                {
+                    ID: 'n-explicit',
+                    Kind: 'process',
+                    Label: 'Explicit Source',
+                    Position: { X: 80, Y: 40 },
+                    Size: { Width: 200, Height: 60 },
+                    Ports: [
+                        { ID: 'p-remove', Direction: 'output', Side: 'right' },
+                        { ID: 'p-stay', Direction: 'input', Side: 'left' },
+                    ],
+                    PageID: 'page-1',
+                    LayerID: 'layer-1',
+                },
+                {
+                    ID: 'n-default',
+                    Kind: 'process',
+                    Label: 'Default Target',
+                    Position: { X: 360, Y: 40 },
+                    Size: { Width: 200, Height: 60 },
+                    Ports: [],
+                    PageID: 'page-1',
+                    LayerID: 'layer-1',
+                },
+                {
+                    ID: 'n-move-page',
+                    Kind: 'process',
+                    Label: 'Cross-Page Node',
+                    Position: { X: 360, Y: 180 },
+                    Size: { Width: 200, Height: 60 },
+                    Ports: [],
+                    PageID: 'page-1',
+                    LayerID: 'layer-1',
+                },
+            ],
+            Edges: [],
+            Groups: [
+                {
+                    ID: 'grp-cup',
+                    Kind: 'group',
+                    Label: 'Cup Group',
+                    Position: { X: 40, Y: 140 },
+                    Size: { Width: 280, Height: 180 },
+                    PageID: 'page-1',
+                    LayerID: 'layer-1',
+                },
+            ],
+            Annotations: [
+                {
+                    ID: 'ann-judge',
+                    Kind: 'sticky',
+                    Text: 'Claire Dubois note',
+                    Position: { X: 600, Y: 180 },
+                    Size: { Width: 180, Height: 80 },
+                    PageID: 'page-1',
+                    LayerID: 'layer-1',
+                },
+            ],
+        };
+
+        const db = createSharedDb(ExportDiagramToJson(multiDiagram, false));
+        const sharedProvider = db.makeProvider('icf-tenant-two-pod-f1');
+        podA.SetMetadataProviderOverride(sharedProvider);
+        podB.SetMetadataProviderOverride(sharedProvider);
+
+        const roomA = await podA.GetOrCreateRoom(SHARED_DIAGRAM_ID, userA, sharedProvider);
+        const roomB = await podB.GetOrCreateRoom(SHARED_DIAGRAM_ID, userB, sharedProvider);
+
+        // Buffer relay publications so podA and podB each accept their local client's valid edit concurrently
+        const queuedRelayMsgs: YjsRelayMessage[] = [];
+        const origPublish = bus.Publish.bind(bus);
+        const publishSpy = vi.spyOn(bus, 'Publish').mockImplementation(async (msg) => {
+            queuedRelayMsgs.push(msg);
+        });
+
+        const clientA = new Y.Doc();
+        const clientB = new Y.Doc();
+        Y.applyUpdate(clientA, Y.encodeStateAsUpdate(roomA!.Doc));
+        Y.applyUpdate(clientB, Y.encodeStateAsUpdate(roomB!.Doc));
+
+        // Client A on Pod A: removes port 'p-remove', adds explicit port on n-default, moves grp-cup to layer-2, moves n-move-page to page-2
+        clientA.transact(() => {
+            clientA.getMap<Y.Map<unknown>>(DIAGRAM_NODES_MAP).get('n-explicit')!.set('Ports', [
+                { ID: 'p-stay', Direction: 'input', Side: 'left' },
+            ]);
+            clientA.getMap<Y.Map<unknown>>(DIAGRAM_NODES_MAP).get('n-default')!.set('Ports', [
+                { ID: 'p-new-explicit', Direction: 'input', Side: 'left' },
+            ]);
+            clientA.getMap<Y.Map<unknown>>(DIAGRAM_GROUPS_MAP).get('grp-cup')!.set('LayerID', 'layer-2');
+            const mp = clientA.getMap<Y.Map<unknown>>(DIAGRAM_NODES_MAP).get('n-move-page')!;
+            mp.set('PageID', 'page-2');
+            mp.set('LayerID', 'layer-p2');
+        }, 'local');
+        const deltaA = Y.encodeStateAsUpdate(clientA, Y.encodeStateVector(roomA!.Doc));
+        expect(
+            ValidateIncomingRoomUpdate({
+                RoomKind: 'diagram',
+                RoomDoc: roomA!.Doc,
+                HasActiveLocks: false,
+                CurrentContent: ReconstructDiagramJsonFromCrdt(roomA!.Doc)!,
+                IncomingUpdateBytes: deltaA,
+                ActorUserID: userA.ID,
+                IsOwner: true,
+                ExtractContent: (d) => ReconstructDiagramJsonFromCrdt(d) ?? '',
+            }).Allowed
+        ).toBe(true);
+        Y.applyUpdate(roomA!.Doc, deltaA, 'human-a');
+
+        // Client B on Pod B (not yet seeing A): attaches edge using 'p-remove' + default port 'n-default-left', adds node to grp-cup on layer-1, anchors ann-judge on page-1 to n-move-page
+        clientB.transact(() => {
+            const edgeMap = new Y.Map<unknown>();
+            edgeMap.set('ID', 'e-concurrent');
+            edgeMap.set('SourceNodeID', 'n-explicit');
+            edgeMap.set('TargetNodeID', 'n-default');
+            edgeMap.set('SourcePortID', 'p-remove');
+            edgeMap.set('TargetPortID', 'n-default-left');
+            edgeMap.set('PageID', 'page-1');
+            edgeMap.set('LayerID', 'layer-1');
+            clientB.getMap<Y.Map<unknown>>(DIAGRAM_EDGES_MAP).set('e-concurrent', edgeMap);
+
+            const memberNode = new Y.Map<unknown>();
+            memberNode.set('ID', 'n-in-grp');
+            memberNode.set('Kind', 'process');
+            memberNode.set('Label', 'Member Added On Pod B');
+            memberNode.set('Position', { X: 80, Y: 180 });
+            memberNode.set('Size', { Width: 180, Height: 60 });
+            memberNode.set('Ports', []);
+            memberNode.set('PageID', 'page-1');
+            memberNode.set('LayerID', 'layer-1');
+            memberNode.set('GroupID', 'grp-cup');
+            clientB.getMap<Y.Map<unknown>>(DIAGRAM_NODES_MAP).set('n-in-grp', memberNode);
+
+            clientB.getMap<Y.Map<unknown>>(DIAGRAM_ANNOTATIONS_MAP)
+                .get('ann-judge')!
+                .set('Anchor', { Kind: 'node', PageID: 'page-1', ElementID: 'n-move-page' });
+        }, 'local');
+        const deltaB = Y.encodeStateAsUpdate(clientB, Y.encodeStateVector(roomB!.Doc));
+        expect(
+            ValidateIncomingRoomUpdate({
+                RoomKind: 'diagram',
+                RoomDoc: roomB!.Doc,
+                HasActiveLocks: false,
+                CurrentContent: ReconstructDiagramJsonFromCrdt(roomB!.Doc)!,
+                IncomingUpdateBytes: deltaB,
+                ActorUserID: userB.ID,
+                IsOwner: false,
+                ExtractContent: (d) => ReconstructDiagramJsonFromCrdt(d) ?? '',
+            }).Allowed
+        ).toBe(true);
+        Y.applyUpdate(roomB!.Doc, deltaB, 'human-b');
+
+        // Release queued relay messages so both pods merge each other's updates via onRelayMessage
+        publishSpy.mockRestore();
+        for (const msg of queuedRelayMsgs) {
+            await origPublish(msg);
+        }
+
+        await vi.waitFor(() => {
+            expect(roomA!.Doc.getMap(DIAGRAM_EDGES_MAP).has('e-concurrent')).toBe(true);
+            expect(roomB!.Doc.getMap<Y.Map<unknown>>(DIAGRAM_GROUPS_MAP).get('grp-cup')!.get('LayerID')).toBe('layer-2');
+        });
+
+        // Both pods MUST serialize without throwing and converge to identical valid canonical Diagram JSON
+        const jsonA = ReconstructDiagramJsonFromCrdt(roomA!.Doc);
+        const jsonB = ReconstructDiagramJsonFromCrdt(roomB!.Doc);
+        expect(jsonA).not.toBeNull();
+        expect(jsonA).toBe(jsonB);
+        expect(ValidateDiagramCrdt(roomA!.Doc).Valid).toBe(true);
+        expect(ValidateDiagramCrdt(roomB!.Doc).Valid).toBe(true);
+
+        const docA = ImportDiagramFromJson(jsonA!);
+        const mergedEdge = docA.Edges.find((e) => e.ID === 'e-concurrent')!;
+        expect(mergedEdge.SourcePortID).toBeUndefined();
+        expect(mergedEdge.TargetPortID).toBeUndefined();
+        expect(docA.Nodes.find((n) => n.ID === 'n-in-grp')!.GroupID).toBeNull();
+        expect(docA.Annotations!.find((a) => a.ID === 'ann-judge')!.Anchor).toBeUndefined();
+
+        // Raw CRDT rows remain intact prior to compaction
+        expect(roomA!.Doc.getMap<Y.Map<unknown>>(DIAGRAM_EDGES_MAP).get('e-concurrent')!.get('SourcePortID')).toBe('p-remove');
+        expect(roomA!.Doc.getMap<Y.Map<unknown>>(DIAGRAM_NODES_MAP).get('n-in-grp')!.get('GroupID')).toBe('grp-cup');
+
+        // A later unrelated label rename on Pod A MUST be accepted cleanly (not rejected!)
+        const laterClient = new Y.Doc();
+        Y.applyUpdate(laterClient, Y.encodeStateAsUpdate(roomA!.Doc));
+        laterClient.transact(() => {
+            laterClient.getMap<Y.Map<unknown>>(DIAGRAM_NODES_MAP).get('n-explicit')!.set('Label', 'Explicit Source — Post-Merge Edit');
+        }, 'local');
+        const laterDelta = Y.encodeStateAsUpdate(laterClient, Y.encodeStateVector(roomA!.Doc));
+        const laterValidation = ValidateIncomingRoomUpdate({
+            RoomKind: 'diagram',
+            RoomDoc: roomA!.Doc,
+            HasActiveLocks: false,
+            CurrentContent: jsonA!,
+            IncomingUpdateBytes: laterDelta,
+            ActorUserID: userA.ID,
+            IsOwner: true,
+            ExtractContent: (d) => ReconstructDiagramJsonFromCrdt(d) ?? '',
+        });
+        expect(laterValidation.Allowed, `Post-merge label rename rejected: ${laterValidation.Reason}`).toBe(true);
+        Y.applyUpdate(roomA!.Doc, laterDelta, 'human-a');
+
+        // Compaction & version persistence succeed cleanly on the converged room
+        roomA!.DirtyVersion = true;
+        roomA!.DirtyWorkingState = true;
+        const compactRes = await podA.CompactRoomToArtifactVersion(SHARED_DIAGRAM_ID, userA, { Provider: sharedProvider });
+        expect(compactRes.Saved).toBe(true);
+        expect(db.versions.length).toBe(2);
+        expect(ImportDiagramFromJson(db.versions[1].Content).Nodes.find((n) => n.ID === 'n-explicit')?.Label).toBe(
+            'Explicit Source — Post-Merge Edit'
+        );
+
+        laterClient.destroy();
+        clientA.destroy();
+        clientB.destroy();
     });
 });

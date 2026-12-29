@@ -6,6 +6,7 @@ import {
     ValidateFrozenBlockSnapshot,
     type DocumentBlockSpec,
     type FrozenBlockSnapshot,
+    type FrozenSnapshotIdentityBinding,
 } from '@memberjunction/artifacts-core';
 import { CanonicalDiagramKey, DiagramIdsEqual, ImportDiagramFromJson, type DiagramDocument } from '@memberjunction/diagram-core';
 import { ParseWorkflowDraftContent, type ArtifactJsonValue } from '@memberjunction/ai-core-plus';
@@ -347,6 +348,7 @@ export function VerifyProtectedFrozenBlockSpec(params: {
     RawSpecJson?: string;
     HostArtifactID: string;
     SigningSecret?: string;
+    ExpectedBinding?: FrozenSnapshotIdentityBinding;
 }): { Valid: boolean; SnapshotVerified: boolean; IsProtectedScene: boolean; ErrorMessage?: string } {
     const fail = (ErrorMessage: string, IsProtectedScene = false) => ({ Valid: false, SnapshotVerified: false, IsProtectedScene, ErrorMessage });
     if (!params.HostArtifactID || !IsValidUUID(params.HostArtifactID)) return fail('A valid hostArtifactId UUID is required.');
@@ -356,7 +358,8 @@ export function VerifyProtectedFrozenBlockSpec(params: {
     if (params.Spec.Mode !== 'Frozen' || !params.Spec.FrozenSnapshot) return fail('Block is not a frozen snapshot.');
 
     const snap: FrozenBlockSnapshot = params.Spec.FrozenSnapshot;
-    const baseVal = ValidateFrozenBlockSnapshot(snap, params.SigningSecret, BuildBlockIdentityBinding(params.Spec, params.HostArtifactID));
+    const expectedBinding = params.ExpectedBinding ?? BuildBlockIdentityBinding(params.Spec, params.HostArtifactID);
+    const baseVal = ValidateFrozenBlockSnapshot(snap, params.SigningSecret, expectedBinding);
     if (!baseVal.Valid || !baseVal.SnapshotVerified) return fail(baseVal.ErrorMessage ?? 'Frozen snapshot signature verification failed.');
 
     const declaredProtected = normalizeProtectedType(snap.ArtifactTypeSnapshot);
