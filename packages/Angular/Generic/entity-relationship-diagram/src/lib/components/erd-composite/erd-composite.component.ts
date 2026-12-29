@@ -2,12 +2,13 @@ import { Component, Input, Output, EventEmitter, OnInit, OnDestroy, ViewChild } 
 import { Subject } from 'rxjs';
 import { debounceTime } from 'rxjs/operators';
 import { EntityInfo, EntityFieldInfo } from '@memberjunction/core';
-import { UUIDsEqual } from '@memberjunction/global';
+import { FilterByUUIDs, UUIDsEqual } from '@memberjunction/global';
 import { BaseAngularComponent } from '@memberjunction/ng-base-types';
 import { MJEntityERDComponent } from '../mj-entity-erd.component';
 import { EntitySelectedEvent, OpenEntityRecordEvent } from '../mj-entity-erd.component';
 import { ERDConfig, ERDState } from '../../interfaces/erd-types';
 import { EntityFilter } from '../entity-filter-panel/entity-filter-panel.component';
+import { BuildAuthorizedErdCaptureScope, type SaveAsEditableDiagramRequestEvent } from '../../utils/erd-editable-capture';
 
 /**
  * State object for the ERD composite component.
@@ -149,6 +150,9 @@ export class ERDCompositeComponent extends BaseAngularComponent implements OnIni
    */
   @Input() ShowHeader = true;
 
+  /** When true, displays the `Save as Editable Diagram` action button in the ERD chrome. */
+  @Input() ShowSaveAsEditableDiagram = false;
+
   /** @deprecated Use {@link ShowHeader}. */
   @Input() set showHeader(value: ERDCompositeComponent['ShowHeader']) {
     this.ShowHeader = value;
@@ -220,6 +224,12 @@ export class ERDCompositeComponent extends BaseAngularComponent implements OnIni
 
   /** Emitted when requesting to open an entity record (for navigation) */
   @Output() OpenRecord = new EventEmitter<{EntityName: string, RecordID: string}>();
+
+  /** Cancelable event fired right before emitting {@link SaveAsEditableDiagramRequested}. */
+  @Output() BeforeSaveAsEditableDiagram = new EventEmitter<SaveAsEditableDiagramRequestEvent>();
+
+  /** Emitted when the user confirms saving the current ERD scope as an editable Library Diagram. */
+  @Output() SaveAsEditableDiagramRequested = new EventEmitter<SaveAsEditableDiagramRequestEvent>();
 
   /**
    * @deprecated Use {@link OpenRecord}.
@@ -691,5 +701,113 @@ export class ERDCompositeComponent extends BaseAngularComponent implements OnIni
   /** @deprecated Use {@link GetState}. */
   public getState(): ERDCompositeState {
     return this.GetState();
+  }
+
+  // ============================================================================
+  // SAVE AS EDITABLE DIAGRAM MODAL (Feature A)
+  // ============================================================================
+
+  public SaveEditableDiagramModalOpen = false;
+  public SaveEditableDiagramTitle = '';
+  public SaveEditableDiagramIncludeZones = true;
+  public SaveEditableDiagramEntityCount = 0;
+  public SaveEditableDiagramRelationCount = 0;
+  private capturedErdStateSnapshot: ERDState | null = null;
+  private capturedScopeEntities: EntityInfo[] = [];
+
+  /**
+   * Opens the `Save as Editable Diagram` confirmation modal pre-populated with
+   * the currently visible authorized entity scope and measured rendered layout.
+   * Refuses empty selections instead of silently falling back to all entities (H1).
+   */
+  public OpenSaveAsEditableDiagramModal(defaultTitle?: string): void {
+    const visibleNodeIds = this.MjEntityErd?.GetVisibleNodeIds() ?? null;
+    const scopeEntities = visibleNodeIds !== null
+      ? FilterByUUIDs(this.FilteredEntities, visibleNodeIds)
+      : [...this.FilteredEntities];
+    this.capturedScopeEntities = scopeEntities;
+    this.capturedErdStateSnapshot = this.MjEntityErd?.GetState() ?? null;
+
+    if (scopeEntities.length === 0) {
+      this.SaveEditableDiagramTitle = defaultTitle?.trim() || 'Editable ERD';
+      this.SaveEditableDiagramEntityCount = 0;
+      this.SaveEditableDiagramRelationCount = 0;
+      this.SaveEditableDiagramModalOpen = true;
+      return;
+    }
+
+    const preview = BuildAuthorizedErdCaptureScope(
+      scopeEntities,
+      this.Entities,
+      this.ProviderToUse.CurrentUser,
+      this.buildEditableCaptureOptions(defaultTitle),
+    );
+    this.SaveEditableDiagramTitle = defaultTitle?.trim() || preview.Document.Title || 'Editable ERD';
+    this.SaveEditableDiagramEntityCount = preview.AuthorizedEntityCount;
+    this.SaveEditableDiagramRelationCount = preview.AuthorizedForeignKeyCount;
+    this.SaveEditableDiagramModalOpen = true;
+  }
+
+  /** Closes the `Save as Editable Diagram` confirmation modal without mutating the ERD view. */
+  public CloseSaveAsEditableDiagramModal(): void {
+    this.SaveEditableDiagramModalOpen = false;
+    this.capturedErdStateSnapshot = null;
+    this.capturedScopeEntities = [];
+  }
+
+  /** Builds the authorized v2 DiagramDocument preserving measured geometry and emits cancelable + request events. */
+  public ConfirmSaveAsEditableDiagram(): void {
+    const cleanTitle = this.SaveEditableDiagramTitle.trim();
+    const scopeEntities =
+      this.capturedScopeEntities.length > 0 ? this.capturedScopeEntities : [...this.FilteredEntities];
+    if (!cleanTitle || scopeEntities.length === 0) return;
+
+    const capture = BuildAuthorizedErdCaptureScope(
+      scopeEntities,
+      this.Entities,
+      this.ProviderToUse.CurrentUser,
+      this.buildEditableCaptureOptions(cleanTitle),
+    );
+    if (capture.AuthorizedEntityCount === 0) return;
+
+    const requestEvent: SaveAsEditableDiagramRequestEvent = {
+      Title: cleanTitle,
+      IncludeSchemaZones: this.SaveEditableDiagramIncludeZones,
+      Entities: scopeEntities,
+      AllEntities: this.Entities,
+      Document: capture.Document,
+      AuthorizedEntityCount: capture.AuthorizedEntityCount,
+      AuthorizedForeignKeyCount: capture.AuthorizedForeignKeyCount,
+      Cancel: false,
+    };
+
+    this.BeforeSaveAsEditableDiagram.emit(requestEvent);
+    if (requestEvent.Cancel) {
+      return;
+    }
+
+    this.SaveEditableDiagramModalOpen = false;
+    this.capturedErdStateSnapshot = null;
+    this.capturedScopeEntities = [];
+    this.SaveAsEditableDiagramRequested.emit(requestEvent);
+  }
+
+  private buildEditableCaptureOptions(title?: string) {
+    const state = this.capturedErdStateSnapshot ?? this.MjEntityErd?.GetState() ?? null;
+    const zoom = state && Number.isFinite(state.zoomLevel) && state.zoomLevel > 0 ? state.zoomLevel : 1;
+    const initialViewport = state
+      ? {
+          PageID: 'page_erd_1',
+          Center: { X: Math.round(-(state.translateX ?? 0) / zoom), Y: Math.round(-(state.translateY ?? 0) / zoom) },
+          Zoom: zoom,
+        }
+      : undefined;
+    return {
+      Title: title,
+      IncludeSchemaZones: this.SaveEditableDiagramIncludeZones,
+      NodePositions: state?.nodePositions,
+      InitialViewport: initialViewport,
+      ShowFieldDetails: this.ErdConfig?.showFieldDetails !== false,
+    };
   }
 }

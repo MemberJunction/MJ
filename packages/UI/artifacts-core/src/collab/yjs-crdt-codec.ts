@@ -8,6 +8,7 @@
  */
 
 import * as Y from 'yjs';
+import { HasStructuredDiagram, PopulateDiagramCrdt, ReconstructDiagramJsonFromCrdt } from '../diagram/diagram-crdt-codec.js';
 import { SlideIdentityErrors } from '../slides/slide-json-input.js';
 import { NormalizeUuid } from '../common/uuid.js';
 import * as syncProtocol from 'y-protocols/sync';
@@ -163,6 +164,7 @@ export function HasYDocStructuredContent(doc: Y.Doc): boolean {
   return (
     doc.getText('content').length > 0 ||
     doc.getMap('workflowDraft').size > 0 ||
+    HasStructuredDiagram(doc) ||
     HasStructuredMediaProject(doc) ||
     HasStructuredSlideDeck(doc) ||
     doc.getArray<string>('slideOrder').length > 0 ||
@@ -1067,6 +1069,8 @@ export function ReadEffectiveContentFromYDoc(
   seedFallback = '',
   spreadsheetEngine: SpreadsheetEngine = GetDefaultSpreadsheetEngine(),
 ): string {
+  const diagram = ReconstructDiagramJsonFromCrdt(doc);
+  if (diagram) return diagram;
   const media = SerializeMediaProjectFromYDoc(doc);
   if (media) return media;
   const deck = ReconstructSlideDeckJsonFromCrdt(doc);
@@ -1099,6 +1103,9 @@ export function HydrateYDocFromRoomResetPayload(doc: Y.Doc, payload: string): bo
   }
   if (!appliedBinary && payload.length > 0) {
     doc.transact(() => {
+      if (PopulateDiagramCrdt(doc, payload, { Transact: false })) {
+        return;
+      }
       if (WriteMediaProjectToYDoc(doc, payload, { Transact: false })) {
         return;
       }
