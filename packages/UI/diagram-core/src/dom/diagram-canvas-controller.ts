@@ -121,8 +121,6 @@ const CLICK_ADD_CASCADE_PX = 36;
 const CLICK_ADD_CASCADE_WRAP = 6;
 /** Default FitToView viewport padding (px) inside the interactive stage. */
 const STAGE_FIT_PADDING_PX = 56;
-/** Top safe-area inset (px) reserved below the floating toolbar during FitToView so upper shapes/groups never clip behind toolbar controls. */
-const TOOLBAR_FIT_TOP_INSET_PX = 52;
 
 /** Typed event map emitted synchronously by `MJDiagramCanvasController`. */
 export interface DiagramCanvasEventMap {
@@ -821,18 +819,14 @@ export class MJDiagramCanvasController {
             },
         );
         if (contentBounds) {
-            const topInset =
-                this.options.ShowToolbar && vh > TOOLBAR_FIT_TOP_INSET_PX + STAGE_FIT_PADDING_PX * 2
-                    ? TOOLBAR_FIT_TOP_INSET_PX
-                    : 0;
             const fitted = ComputeFitViewport(
                 [{ X: contentBounds.MinX, Y: contentBounds.MinY, Width: contentBounds.Width, Height: contentBounds.Height }],
                 vw,
-                vh - topInset,
+                vh,
                 { Padding: STAGE_FIT_PADDING_PX, MaxScale: DEFAULT_MAX_FIT_SCALE },
             );
             if (fitted) {
-                this.viewport = { ...fitted, Y: fitted.Y + topInset };
+                this.viewport = fitted;
             }
         }
         this.Render();

@@ -295,8 +295,9 @@ describe('FlowAgentEditor unified geometry, TB preference isolation, and decorat
     const annEl = root.querySelector<HTMLElement>('.mj-diagram-annotation[data-annotation-id="sticky-claire"]')!;
     expect(stageEl).not.toBeNull();
     expect(annEl).not.toBeNull();
-    // F-7 DOM check: AccentToken renders the tinted annotation class & CSS custom property.
-    expect(annEl.classList.contains('mj-diagram-annotation--tinted')).toBe(true);
+    // F-7 DOM check: AccentToken renders the semantic tone class, workflow tinted class & CSS custom property.
+    expect(annEl.classList.contains('mj-diagram-annotation--tone-error')).toBe(true);
+    expect(annEl.classList.contains('mj-wf-annotation--tinted')).toBe(true);
     expect(annEl.style.getPropertyValue('--mj-diagram-annotation-accent')).toBe('var(--mj-status-error)');
 
     // Stub non-zero bounding rect and reset viewport scale=1 so pointer delta === world delta.

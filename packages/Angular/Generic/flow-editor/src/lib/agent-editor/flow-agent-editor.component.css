@@ -526,3 +526,15 @@ mj-flow-agent-editor.mj-flow-agent-editor--fullscreen .mj-agent-editor {
 }
 .mj-draft-playbook button:hover { background: var(--mj-bg-surface-hover); }
 .mj-draft-playbook small { display: block; border-inline-start: 3px solid var(--mj-border-default); padding-inline-start: 0.4rem; }
+
+/* Semantic tint override for Workflow decorative annotations (zero hardcoded colors) */
+.mj-wf-annotation--tinted .mj-diagram-stencil-shape-fill {
+  fill: color-mix(in srgb, var(--mj-diagram-annotation-accent) 14%, var(--mj-bg-surface));
+  stroke: var(--mj-diagram-annotation-accent);
+}
+.mj-wf-annotation--tinted .mj-diagram-stencil-shape-stroke {
+  stroke: var(--mj-diagram-annotation-accent);
+}
+.mj-wf-annotation--tinted.mj-diagram-annotation--label .mj-diagram-annotation-text {
+  color: var(--mj-diagram-annotation-accent);
+}

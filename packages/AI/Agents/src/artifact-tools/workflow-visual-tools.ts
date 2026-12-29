@@ -64,6 +64,9 @@ export const EXECUTABLE_WORKFLOW_TOOL_NAMES: ReadonlySet<string> = new Set([
     'set_trigger', 'remove_trigger', 'set_mapping', 'set_fixture', 'set_agent_fields',
 ]);
 
+/** Backwards-compatible alias for `WorkflowDraftDocument` carrying optional lifted visual roots (§2.5.1). */
+export interface WorkflowDraftWithVisuals extends WorkflowDraftDocument {}
+
 /** Result of checking Agent Manager co-authoring authority on a Workflow draft. */
 export interface WorkflowAgentManagerAuthResult {
     Allowed: boolean;

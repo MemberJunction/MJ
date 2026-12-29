@@ -36,6 +36,7 @@ import {
     ApplyWorkflowVisualOperation,
     ApplyWorkflowVisualOperations,
     ProjectWorkflowToDiagram,
+    ResolveWorkflowAnnotationTone,
     ResolveWorkflowDirection,
 } from '@memberjunction/workflow-studio-core/diagram';
 import {
@@ -496,8 +497,13 @@ export class WorkflowStudioComponent extends BaseAngularComponent implements OnI
         const nextHeight = Math.max(36, Math.round(patch.Size?.Height ?? existing.Size.Height));
         const nextX = Math.round(patch.Position?.X ?? existing.Position.X);
         const nextY = Math.round(patch.Position?.Y ?? existing.Position.Y);
-        const nextTone = patch.Tone ?? existing.Tone;
         const nextAccent = patch.AccentToken !== undefined ? patch.AccentToken : existing.AccentToken;
+        const nextTone =
+            patch.Tone !== undefined
+                ? patch.Tone
+                : patch.AccentToken !== undefined
+                  ? ResolveWorkflowAnnotationTone(patch.AccentToken, existing.Tone)
+                  : existing.Tone;
         const nextAnchor = 'Anchor' in patch ? patch.Anchor : existing.Anchor;
         this.applyVisual({
             Type: 'upsert_visual_annotation',

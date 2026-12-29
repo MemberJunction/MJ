@@ -118,15 +118,7 @@ export function ExportDiagramToSvg(doc: DiagramDocument, options?: DiagramSvgExp
 
     const routeBounds = [...routes.Values()].map((r) => r.Bounds);
     const notes = (doc.Annotations ?? []).map((a): DiagramNode => ({
-        ID: a.ID,
-        LayerID: a.LayerID,
-        ZIndex: a.ZIndex,
-        Kind: a.Kind === 'label' ? 'custom' : a.Kind,
-        Label: a.Text,
-        Position: a.Position,
-        Size: a.Size,
-        Ports: [],
-        ...(a.AccentColor ? { AccentColor: a.AccentColor } : {}),
+        ID: a.ID, LayerID: a.LayerID, ZIndex: a.ZIndex, Kind: a.Kind === 'label' ? 'custom' : a.Kind, Label: a.Text, Position: a.Position, Size: a.Size, Ports: [],
     }));
     const bounds = ComputeDocumentBounds(doc, { ExtraBounds: routeBounds, ExtraRects: notes.map(n => ({ ...n.Position, ...n.Size })) }) ?? {
         MinX: 0,

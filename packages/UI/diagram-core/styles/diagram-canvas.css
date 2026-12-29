@@ -659,19 +659,6 @@
     color: var(--mj-status-error-text);
 }
 
-.mj-diagram-annotation--tinted .mj-diagram-stencil-shape-fill {
-    fill: color-mix(in srgb, var(--mj-diagram-annotation-accent) 14%, var(--mj-bg-surface));
-    stroke: var(--mj-diagram-annotation-accent);
-}
-
-.mj-diagram-annotation--tinted .mj-diagram-stencil-shape-stroke {
-    stroke: var(--mj-diagram-annotation-accent);
-}
-
-.mj-diagram-annotation--tinted.mj-diagram-annotation--label .mj-diagram-annotation-text {
-    color: var(--mj-diagram-annotation-accent);
-}
-
 .mj-diagram-node--selected .mj-diagram-stencil-shape-fill {
     stroke: var(--mj-brand-primary);
     stroke-width: 2.5;

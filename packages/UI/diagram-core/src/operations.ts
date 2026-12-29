@@ -159,7 +159,7 @@ const NODE_KEYS = new Set([
     'Size', 'Ports', 'Badges', 'GroupID', 'Locked', 'Collapsed', 'TargetPageID', 'Card', 'Data', 'PageID', 'LayerID', 'ZIndex',
 ]);
 const EDGE_KEYS = new Set([
-    'SourceNodeID', 'SourcePortID', 'SourceSide', 'TargetNodeID', 'TargetPortID', 'TargetSide', 'Label', 'LabelDetail', 'LabelAnchor', 'Routing',
+    'SourceNodeID', 'SourcePortID', 'SourceSide', 'TargetNodeID', 'TargetPortID', 'TargetSide', 'Label', 'LabelDetail', 'Routing',
     'LineStyle', 'Color', 'StrokeWidth', 'Animated', 'StartMarker', 'EndMarker', 'SourceCardinality', 'TargetCardinality',
     'Waypoints', 'Data', 'PageID', 'LayerID', 'ZIndex',
 ]);
@@ -167,7 +167,7 @@ const GROUP_KEYS = new Set([
     'Kind', 'Label', 'Subtitle', 'Position', 'Size', 'AccentColor', 'ParentGroupID', 'Collapsed', 'Locked',
     'Padding', 'HeaderHeight', 'Orientation', 'Data', 'PageID', 'LayerID', 'ZIndex',
 ]);
-const NOTE_KEYS = new Set(['Kind', 'Text', 'Position', 'Size', 'Anchor', 'Tone', 'AccentColor', 'Locked', 'Card', 'PageID', 'LayerID', 'ZIndex']);
+const NOTE_KEYS = new Set(['Kind', 'Text', 'Position', 'Size', 'Anchor', 'Tone', 'Locked', 'Card', 'PageID', 'LayerID', 'ZIndex']);
 const PAGE_KEYS = new Set(['Name', 'Order', 'Size', 'BackgroundToken']);
 const LAYER_KEYS = new Set(['PageID', 'Name', 'Order', 'Visible', 'Locked']);
 const DOC_KEYS = new Set(['Title', 'Description', 'Direction', 'DefaultRouting', 'GridSize', 'Preset', 'Theme', 'SemanticModel', 'Metadata']);

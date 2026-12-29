@@ -250,7 +250,6 @@ export interface DiagramSceneEdge {
 export interface DiagramSceneAnnotation extends DiagramSceneElementBase {
     Kind: DiagramAnnotation['Kind'];
     Tone: DiagramBadgeTone;
-    AccentColor?: string;
     Text: string;
     AnchorPoint?: DiagramPoint;
     Paths: readonly DiagramScenePath[];
@@ -1875,43 +1874,30 @@ function buildAnnotationScene(
     const annMeta = { ID: ann.ID, LayerID: ann.LayerID, ZIndex: ann.ZIndex };
     const tone: DiagramBadgeTone = ann.Tone ?? (ann.Kind === 'sticky' ? 'warning' : 'neutral');
     const pal = theme.Tones[tone];
-    const resolvedAccent = ann.AccentColor
-        ? ResolveConcreteColor(ann.AccentColor, theme.Appearance, theme.CssTokens, theme.Surface, 'Annotation.AccentColor')
-        : undefined;
     const shapeKind: DiagramShapeKind = ann.Kind === 'label' ? 'custom' : ann.Kind;
     let paths: DiagramScenePath[] = [];
     const { TextBox, CardSlotBox } = ComputeShapeContentBoxes(shapeKind, rect, Boolean(ann.Card));
     let textColor: string;
-    let cardOwnerFill = pal.Fill;
     if (ann.Kind === 'label') {
         const backdrops = collectRectBackdrops(activeRect, annMeta, 3, backdropCtx);
-        const preferredLabelColor = resolvedAccent ?? theme.TextPrimary;
-        const candidate = EnsureDiagramContrast(preferredLabelColor, backdrops, MIN_TEXT_CONTRAST_RATIO);
+        const candidate = EnsureDiagramContrast(theme.TextPrimary, backdrops, MIN_TEXT_CONTRAST_RATIO);
         const worst = Math.min(...backdrops.map((bg) => ComputeDiagramContrastRatio(candidate, bg)));
         if (worst >= MIN_TEXT_CONTRAST_RATIO) {
             textColor = candidate;
         } else {
-            const backingFill = resolvedAccent
-                ? MixDiagramColors(resolvedAccent, theme.Surface, theme.Appearance === 'dark' ? 0.2 : 0.1)
-                : theme.Surface;
-            const backingStroke = EnsureDiagramContrast(resolvedAccent ?? theme.BorderStrong, backdrops, MIN_GRAPHICAL_CONTRAST_RATIO);
+            const backingFill = theme.Surface;
+            const backingStroke = EnsureDiagramContrast(theme.BorderStrong, backdrops, MIN_GRAPHICAL_CONTRAST_RATIO);
             paths = [{
                 PathD: BuildRoundedRectPath(rect.X, rect.Y, rect.Width, rect.Height, 6),
                 Fill: backingFill, Stroke: backingStroke, StrokeWidth: 1,
             }];
-            cardOwnerFill = backingFill;
-            textColor = EnsureDiagramContrast(preferredLabelColor, [backingFill], MIN_TEXT_CONTRAST_RATIO);
+            textColor = EnsureDiagramContrast(theme.TextPrimary, [backingFill], MIN_TEXT_CONTRAST_RATIO);
         }
     } else {
         const backdrops = collectRectBackdrops(activeRect, annMeta, 3, backdropCtx);
-        const fill = resolvedAccent
-            ? MixDiagramColors(resolvedAccent, theme.Surface, theme.Appearance === 'dark' ? 0.22 : 0.14)
-            : pal.Fill;
-        const borderBase = resolvedAccent ?? pal.Border;
-        const stroke = EnsureDiagramContrast(borderBase, [...backdrops, fill], MIN_GRAPHICAL_CONTRAST_RATIO);
-        paths = BuildDiagramShapePaths(shapeKind, rect, fill, stroke, stroke, fill);
-        cardOwnerFill = fill;
-        textColor = EnsureDiagramContrast(resolvedAccent ? theme.TextPrimary : pal.Text, [fill], MIN_TEXT_CONTRAST_RATIO);
+        const stroke = EnsureDiagramContrast(pal.Border, [...backdrops, pal.Fill], MIN_GRAPHICAL_CONTRAST_RATIO);
+        paths = BuildDiagramShapePaths(shapeKind, rect, pal.Fill, stroke, stroke, pal.Fill);
+        textColor = EnsureDiagramContrast(pal.Text, [pal.Fill], MIN_TEXT_CONTRAST_RATIO);
     }
     const textLayout = LayoutDiagramText(ann.Text, {
         Box: TextBox, FontFamily: theme.BodyFont, FontSize: 12,
@@ -1921,15 +1907,13 @@ function buildAnnotationScene(
         IsMono: fontMetrics.BodyIsMono,
     });
     const cardSlot = ann.Card && CardSlotBox
-        ? buildCardSlot(ann.ID, 'annotation', ann.Card, CardSlotBox, cardOwnerFill, clipRect, clipToPage, theme, fontMetrics.BodyIsMono)
+        ? buildCardSlot(ann.ID, 'annotation', ann.Card, CardSlotBox, pal.Fill, clipRect, clipToPage, theme, fontMetrics.BodyIsMono)
         : undefined;
     const textDropped = Boolean(ann.Text.trim()) && textLayout.Runs.length === 0;
     return {
         ID: ann.ID, Kind: ann.Kind, LayerID: ann.LayerID, ZIndex: ann.ZIndex ?? 0,
         Bounds: rect, ClippedBounds: clipped ?? rect, Clipped: !IsRectInsideBounds(rect, clipRect),
-        Locked: Boolean(ann.Locked) || layerLocked, Tone: tone,
-        ...(resolvedAccent ? { AccentColor: resolvedAccent } : {}),
-        Text: ann.Text, AnchorPoint: anchorPoint,
+        Locked: Boolean(ann.Locked) || layerLocked, Tone: tone, Text: ann.Text, AnchorPoint: anchorPoint,
         Paths: paths, TextRuns: textLayout.Runs, CardSlot: cardSlot,
         CardSlotOmitted: Boolean(ann.Card) && !cardSlot,
         TextTruncated: textLayout.Truncated || textDropped,

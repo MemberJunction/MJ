@@ -460,7 +460,7 @@ describe('Workflow diagram projection, TB layout, visual ops, and flowchart conv
             expect(rectsOverlap(approvedEdge!.LabelBounds!, verdictEdge!.LabelBounds!)).toBe(false);
         }
 
-        // Persisted LabelPlacement ('start' vs 'end') must project to DiagramEdge.LabelAnchor and shift pill position.
+        // Persisted LabelPlacement ('start' vs 'end') must project distinct routing guides and shift pill position.
         const lr = ApplyWorkflowVisualOperation(draft, {
             ExpectedRevision: draft.Revision,
             Type: 'layout_workflow',
@@ -470,8 +470,9 @@ describe('Workflow diagram projection, TB layout, visual ops, and flowchart conv
         const endPlaced = ApplyWorkflowEdgeGeometry(lr, 'pApprove', { LabelPlacement: 'end' });
         const docStart = ProjectWorkflowToDiagram(startPlaced, { SafeLabelsOnly: false });
         const docEnd = ProjectWorkflowToDiagram(endPlaced, { SafeLabelsOnly: false });
-        expect(docStart.Edges.find((e) => e.ID === 'pApprove')?.LabelAnchor).toBe('start');
-        expect(docEnd.Edges.find((e) => e.ID === 'pApprove')?.LabelAnchor).toBe('end');
+        expect(docStart.Edges.find((e) => e.ID === 'pApprove')?.Waypoints).not.toEqual(
+            docEnd.Edges.find((e) => e.ID === 'pApprove')?.Waypoints,
+        );
         const sceneStart = BuildDiagramScene(docStart).Edges.find((e) => e.ID === 'pApprove')!.LabelBounds!;
         const sceneEnd = BuildDiagramScene(docEnd).Edges.find((e) => e.ID === 'pApprove')!.LabelBounds!;
         const dist = Math.hypot(
@@ -481,7 +482,7 @@ describe('Workflow diagram projection, TB layout, visual ops, and flowchart conv
         expect(dist).toBeGreaterThan(20);
     });
 
-    it('projects AccentToken onto DiagramAnnotation.AccentColor and tints rendered scene annotations (F-7)', () => {
+    it('projects AccentToken onto DiagramAnnotation.Tone and tints rendered scene annotations (F-7)', () => {
         let draft = createIcfWorkflow();
         draft = ApplyWorkflowVisualOperations(
             draft,
@@ -528,16 +529,18 @@ describe('Workflow diagram projection, TB layout, visual ops, and flowchart conv
         const projected = ProjectWorkflowToDiagram(draft, { SafeLabelsOnly: false });
         const errorAnn = projected.Annotations?.find((a) => a.ID === 'sticky-error');
         const calloutAnn = projected.Annotations?.find((a) => a.ID === 'callout-success');
-        expect(errorAnn?.AccentColor).toBe('var(--mj-status-error)');
-        expect(calloutAnn?.AccentColor).toBe('var(--mj-status-success)');
+        expect(errorAnn?.Tone).toBe('error');
+        expect(calloutAnn?.Tone).toBe('success');
 
         const scene = BuildDiagramScene(projected);
         const sceneError = scene.Annotations.find((a) => a.ID === 'sticky-error')!;
         const scenePlain = scene.Annotations.find((a) => a.ID === 'sticky-plain')!;
         const sceneCallout = scene.Annotations.find((a) => a.ID === 'callout-success')!;
-        expect(sceneError.AccentColor).toBe('#dc2626');
+        expect(sceneError.Tone).toBe('error');
         expect(sceneError.Paths[0]?.Fill).not.toBe(scenePlain.Paths[0]?.Fill);
         expect(sceneError.Paths[0]?.Stroke).not.toBe(scenePlain.Paths[0]?.Stroke);
-        expect(sceneCallout.AccentColor).toBe('#15803d');
+        expect(sceneCallout.Tone).toBe('success');
+        expect(sceneCallout.Paths[0]?.Fill).not.toBe(scenePlain.Paths[0]?.Fill);
+        expect(sceneCallout.Paths[0]?.Stroke).not.toBe(scenePlain.Paths[0]?.Stroke);
     });
 });

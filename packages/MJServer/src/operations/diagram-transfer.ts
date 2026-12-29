@@ -62,10 +62,10 @@ import {
     type DiagramFormatId,
     type DiagramMermaidDialect,
 } from '@memberjunction/diagram-core/formats';
-import type { WorkflowDraftDocument } from '@memberjunction/workflow-studio-core';
 import {
     FilterDiagramDocumentPages,
     ProjectWorkflowDraftToDiagram,
+    type WorkflowDraftWithVisuals,
 } from '@memberjunction/ai-agents';
 
 /** Maximum raw import payload size accepted by server transfer (50 MiB, matching §3.1 ZIP limit). */
@@ -659,7 +659,7 @@ export class DiagramTransferEngine extends BaseSingleton<DiagramTransferEngine> 
         const typeLower = (typeEntity?.Name ?? '').trim().toLowerCase();
         let doc: DiagramDocument;
         if (typeLower === 'workflow') {
-            const draft = JSON.parse(version.Content) as WorkflowDraftDocument;
+            const draft = JSON.parse(version.Content) as WorkflowDraftWithVisuals;
             if (draft.Kind !== 'Flow' || draft.SchemaVersion !== 1) {
                 throw new RemoteOperationError('INVALID_INPUT', 'Workflow artifact content is not a valid v1 Flow draft.');
             }

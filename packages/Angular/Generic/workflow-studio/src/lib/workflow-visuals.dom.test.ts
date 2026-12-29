@@ -143,17 +143,22 @@ describe('Workflow Studio specialized visual authoring, review, diff, and one-cl
         expect(component.SelectedAnnotation?.Text).toBe('Claire checks anonymized certificates');
         expect(component.SelectedAnnotation?.Anchor).toEqual({ Kind: 'step', ElementID: 'review' });
 
-        // F-7 verification: clicking the Error tint swatch persists AccentToken, projects AccentColor, and tints rendered scene.
+        // F-7 verification: clicking the Error tint swatch persists AccentToken + Tone, projects Tone, and tints rendered scene.
+        const projectedBeforeTint = ProjectWorkflowToDiagram(component.Document!, { SafeLabelsOnly: false });
+        const sceneBeforeTint = BuildDiagramScene(projectedBeforeTint).Annotations.find((a) => a.ID === component.AnnotationID);
         const errorSwatch = root.querySelector<HTMLButtonElement>('.ws-decor-inspector button[aria-label="Tint Error"]')!;
         expect(errorSwatch).not.toBeNull();
         errorSwatch.click();
         fixture.detectChanges();
         expect(component.SelectedAnnotation?.AccentToken).toBe('var(--mj-status-error)');
+        expect(component.SelectedAnnotation?.Tone).toBe('error');
         const projectedAfterTint = ProjectWorkflowToDiagram(component.Document!, { SafeLabelsOnly: false });
         const projectedAnn = projectedAfterTint.Annotations?.find((a) => a.ID === component.AnnotationID);
-        expect(projectedAnn?.AccentColor).toBe('var(--mj-status-error)');
+        expect(projectedAnn?.Tone).toBe('error');
         const sceneAnn = BuildDiagramScene(projectedAfterTint).Annotations.find((a) => a.ID === component.AnnotationID);
-        expect(sceneAnn?.AccentColor).toBe('#dc2626');
+        expect(sceneAnn?.Tone).toBe('error');
+        expect(sceneAnn?.Paths[0]?.Fill).not.toBe(sceneBeforeTint?.Paths[0]?.Fill);
+        expect(sceneAnn?.Paths[0]?.Stroke).not.toBe(sceneBeforeTint?.Paths[0]?.Stroke);
 
         // Toggle TB -> LR direction.
         component.SetWorkflowDirection('LR', true);

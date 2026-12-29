@@ -386,7 +386,6 @@ export function TranslateDiagramOperationsToWorkflowDraft(
         const changes = op.Changes;
         const existing = current.VisualAnnotationsByID?.[op.AnnotationID];
         if (!changes || !existing) break;
-        const nextAccent = changes.AccentColor ?? existing.AccentToken;
         visualBatch.push({
           Type: 'upsert_visual_annotation',
           AnnotationID: op.AnnotationID,
@@ -397,7 +396,7 @@ export function TranslateDiagramOperationsToWorkflowDraft(
             Size: changes.Size ?? existing.Size,
             ...(existing.Anchor ? { Anchor: existing.Anchor } : {}),
             ...(changes.Tone ?? existing.Tone ? { Tone: changes.Tone ?? existing.Tone } : {}),
-            ...(nextAccent ? { AccentToken: nextAccent } : {}),
+            ...(existing.AccentToken ? { AccentToken: existing.AccentToken } : {}),
           },
           ExpectedRevision: current.Revision,
         });
@@ -410,7 +409,6 @@ export function TranslateDiagramOperationsToWorkflowDraft(
         const patch: Parameters<typeof ApplyWorkflowEdgeGeometry>[2] = {};
         if (changes.Routing) patch.Routing = changes.Routing;
         if (changes.Waypoints !== undefined) patch.Waypoints = changes.Waypoints;
-        if (changes.LabelAnchor !== undefined) patch.LabelPlacement = changes.LabelAnchor;
         if (Object.keys(patch).length > 0) {
           visualBatch.push({ Type: 'set_visual_edge', PathID: op.EdgeID, Geometry: patch, ExpectedRevision: current.Revision });
         }
@@ -860,16 +858,14 @@ export function ApplyCanvasPasteToDraft(
         },
       });
     }
-    if (sourceEdgeVisual || edge.Routing || edge.LabelAnchor) {
+    if (sourceEdgeVisual || edge.Routing) {
       edgeVisualOps.push({
         ExpectedRevision: current.Revision,
         Type: 'set_visual_edge',
         PathID: newPathId,
         Geometry: {
           ...(sourceEdgeVisual?.Routing ?? edge.Routing ? { Routing: sourceEdgeVisual?.Routing ?? edge.Routing } : {}),
-          ...(sourceEdgeVisual?.LabelPlacement ?? edge.LabelAnchor
-            ? { LabelPlacement: sourceEdgeVisual?.LabelPlacement ?? edge.LabelAnchor }
-            : {}),
+          ...(sourceEdgeVisual?.LabelPlacement ? { LabelPlacement: sourceEdgeVisual.LabelPlacement } : {}),
         },
       });
     }
@@ -901,6 +897,9 @@ export function ApplyCanvasPasteToDraft(
       }
     }
 
+    const sourceAnnAccent = Object.values(draft.VisualAnnotationsByID ?? {}).find(
+      (existing) => existing.Kind === ann.Kind && existing.Text === ann.Text && existing.AccentToken,
+    )?.AccentToken;
     annOps.push({
       ExpectedRevision: current.Revision,
       Type: 'upsert_visual_annotation',
@@ -912,7 +911,7 @@ export function ApplyCanvasPasteToDraft(
         Size: { Width: Math.round(ann.Size.Width), Height: Math.round(ann.Size.Height) },
         ...(anchor ? { Anchor: anchor } : {}),
         ...(ann.Tone ? { Tone: ann.Tone } : {}),
-        ...(ann.AccentColor ? { AccentToken: ann.AccentColor } : {}),
+        ...(sourceAnnAccent ? { AccentToken: sourceAnnAccent } : {}),
       },
     });
   }

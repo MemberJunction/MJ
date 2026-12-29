@@ -37,7 +37,7 @@ export const DEFAULT_WORKFLOW_TB_RANK_GUTTER_PX = 124; // Crisp vertical breathi
 export const DEFAULT_WORKFLOW_NODE_SEPARATION_PX = 108; // Prevents adjacent branch elbows and pills from overlapping
 
 /** Generous horizontal rank spacing (px) for LR workflow layouts. */
-export const DEFAULT_WORKFLOW_LR_RANK_GUTTER_PX = 168; // Clear horizontal gutter between LR columns
+export const DEFAULT_WORKFLOW_LR_RANK_GUTTER_PX = 200; // Clear horizontal gutter between LR columns for converging branch labels
 
 /** Options controlling `ProjectWorkflowToDiagram` (§2.2, §2.5, §5.3). */
 export interface ProjectWorkflowToDiagramOptions {
@@ -206,6 +206,108 @@ function buildAuthoringBadges(
 }
 
 /**
+ * Maps a semantic Workflow annotation `AccentToken` (e.g. `var(--mj-status-error)`) to its
+ * corresponding `DiagramBadgeTone` so scene, DOM, SVG, PDF, and PNG renderers tint annotations
+ * deterministically using the canonical `DiagramAnnotation.Tone` contract (§2.3, §2.5.1).
+ */
+export function ResolveWorkflowAnnotationTone(
+    accentToken: string | undefined,
+    explicitTone?: DiagramBadge['Tone'],
+): DiagramBadge['Tone'] | undefined {
+    const normalized = accentToken?.trim().toLowerCase();
+    if (normalized) {
+        if (normalized.includes('error') || normalized.includes('danger') || normalized.includes('red')) return 'error';
+        if (normalized.includes('success') || normalized.includes('green')) return 'success';
+        if (normalized.includes('warning') || normalized.includes('amber') || normalized.includes('yellow')) return 'warning';
+        if (normalized.includes('info') || normalized.includes('blue') || normalized.includes('cyan')) return 'info';
+        if (normalized.includes('brand') || normalized.includes('primary') || normalized.includes('accent') || normalized.includes('violet') || normalized.includes('purple')) {
+            return 'brand';
+        }
+        if (normalized.includes('muted') || normalized.includes('secondary') || normalized.includes('neutral') || normalized.includes('border')) {
+            return 'neutral';
+        }
+    }
+    return explicitTone;
+}
+
+function isPointClearOfNodes(pt: { X: number; Y: number }, nodes: readonly DiagramNode[], margin: number = 10): boolean {
+    for (const node of nodes) {
+        if (
+            pt.X >= node.Position.X - margin &&
+            pt.X <= node.Position.X + node.Size.Width + margin &&
+            pt.Y >= node.Position.Y - margin &&
+            pt.Y <= node.Position.Y + node.Size.Height + margin
+        ) {
+            return false;
+        }
+    }
+    return true;
+}
+
+/**
+ * Computes non-overlapping orthogonal routing guide waypoints during projection for converging
+ * fan-in branches and explicit `LabelPlacement` (`'start' | 'center' | 'end'`) without mutating
+ * the authoritative `WorkflowDraftDocument` or altering user-authored waypoints (§5.3).
+ */
+function applyProjectedEdgeRoutingGuides(
+    edges: DiagramEdge[],
+    nodes: readonly DiagramNode[],
+    draft: WorkflowDraftDocument,
+    layoutDirection: DiagramLayoutDirection,
+): void {
+    const nodeByID = new Map<string, DiagramNode>();
+    for (const node of nodes) nodeByID.set(node.ID, node);
+
+    const inDegreeByNode = new Map<string, number>();
+    for (const edge of edges) {
+        inDegreeByNode.set(edge.TargetNodeID, (inDegreeByNode.get(edge.TargetNodeID) ?? 0) + 1);
+    }
+
+    for (const edge of edges) {
+        if (edge.Waypoints && edge.Waypoints.length > 0) continue;
+        const visualKey = ResolveWorkflowVisualKey(draft.VisualEdgesByID, edge.ID);
+        const explicitPlacement = visualKey ? draft.VisualEdgesByID?.[visualKey]?.LabelPlacement : undefined;
+        const tgtInDeg = inDegreeByNode.get(edge.TargetNodeID) ?? 0;
+        const effectivePlacement = explicitPlacement ?? (edge.Label && tgtInDeg > 1 ? 'start' : undefined);
+        if (!effectivePlacement) continue;
+
+        const srcNode = nodeByID.get(edge.SourceNodeID);
+        const tgtNode = nodeByID.get(edge.TargetNodeID);
+        if (!srcNode || !tgtNode) continue;
+
+        if (layoutDirection === 'horizontal') {
+            const srcPort = { X: srcNode.Position.X + srcNode.Size.Width, Y: srcNode.Position.Y + srcNode.Size.Height / 2 };
+            const tgtPort = { X: tgtNode.Position.X, Y: tgtNode.Position.Y + tgtNode.Size.Height / 2 };
+            const dx = tgtPort.X - srcPort.X;
+            const dy = tgtPort.Y - srcPort.Y;
+            if (dx >= 56 && Math.abs(dy) >= 16) {
+                let wp: { X: number; Y: number } | null = null;
+                if (effectivePlacement === 'start') {
+                    wp = { X: Math.round(srcPort.X + dx * 0.72), Y: Math.round(srcPort.Y) };
+                } else if (effectivePlacement === 'end') {
+                    wp = { X: Math.round(srcPort.X + dx * 0.28), Y: Math.round(tgtPort.Y) };
+                }
+                if (wp && isPointClearOfNodes(wp, nodes)) {
+                    edge.Waypoints = [wp];
+                }
+            }
+        } else {
+            const srcPort = { X: srcNode.Position.X + srcNode.Size.Width / 2, Y: srcNode.Position.Y + srcNode.Size.Height };
+            const tgtPort = { X: tgtNode.Position.X + tgtNode.Size.Width / 2, Y: tgtNode.Position.Y };
+            const dx = tgtPort.X - srcPort.X;
+            const dy = tgtPort.Y - srcPort.Y;
+            if (dy >= 56 && Math.abs(dx) >= 24) {
+                const busRatio = explicitPlacement === 'start' ? 0.34 : explicitPlacement === 'end' ? 0.66 : 0.5;
+                const wp = { X: Math.round((srcPort.X + tgtPort.X) / 2), Y: Math.round(srcPort.Y + dy * busRatio) };
+                if (isPointClearOfNodes(wp, nodes)) {
+                    edge.Waypoints = [wp];
+                }
+            }
+        }
+    }
+}
+
+/**
  * Pure L0 adapter projecting a `WorkflowDraftDocument` into a normalized `DiagramDocument` (`SchemaVersion: 2`, §2.5, §5.3).
  * - Resolves TB/LR direction from `VisualSettings.Direction ?? 'TB'`.
  * - Reads coordinates overlay-first, legacy-second, computed TB/LR layout last (never mutating the input draft).
@@ -352,7 +454,6 @@ export function ProjectWorkflowToDiagram(
             TargetPortID: `${toId}:in`,
             ...(formatted.Label ? { Label: formatted.Label } : {}),
             ...(formatted.LabelDetail ? { LabelDetail: formatted.LabelDetail } : {}),
-            ...(visual?.LabelPlacement ? { LabelAnchor: visual.LabelPlacement } : {}),
             Routing: visual?.Routing ?? 'orthogonal',
             LineStyle: hasCondition ? 'dashed' : 'solid',
             ...(waypoints && waypoints.length > 0 ? { Waypoints: waypoints.map((p) => ({ X: p.X, Y: p.Y })) } : {}),
@@ -380,6 +481,9 @@ export function ProjectWorkflowToDiagram(
         }
     }
 
+    // Separate converging fan-in branch pills and honor persisted LabelPlacement without mutating the draft.
+    applyProjectedEdgeRoutingGuides(edges, nodes, draft, layoutDirection);
+
     const groups: DiagramGroup[] = Object.values(visualGroups)
         .sort((a, b) => a.ID.localeCompare(b.ID))
         .map((g) => {
@@ -405,15 +509,14 @@ export function ProjectWorkflowToDiagram(
         : Object.values(visualAnnotations)
               .sort((a, b) => a.ID.localeCompare(b.ID))
               .map((a) => {
-                  const accentColor = resolveAccent(a.AccentToken, `VisualAnnotationsByID.${a.ID}.AccentToken`);
+                  const effectiveTone = ResolveWorkflowAnnotationTone(a.AccentToken, a.Tone);
                   return {
                       ID: a.ID,
                       Kind: a.Kind,
                       Text: a.Text,
                       Position: { X: a.Position.X, Y: a.Position.Y },
                       Size: { Width: a.Size.Width, Height: a.Size.Height },
-                      ...(a.Tone ? { Tone: a.Tone } : {}),
-                      ...(accentColor ? { AccentColor: accentColor } : {}),
+                      ...(effectiveTone ? { Tone: effectiveTone } : {}),
                       ...(a.Anchor
                           ? a.Anchor.Kind === 'canvas'
                               ? { Anchor: { Kind: 'canvas' as const, PageID: WORKFLOW_LOGICAL_PAGE_ID, Point: { X: a.Anchor.Point.X, Y: a.Anchor.Point.Y } } }

@@ -41,7 +41,7 @@ import {
 } from './workflow-diagram-binding';
 import { DiagramCanvasComponent } from '../components/diagram-canvas.component';
 import {
-  Component, Input, Output, EventEmitter, ViewChild, OnInit, OnDestroy,
+  Component, Input, Output, EventEmitter, ViewChild, OnInit, OnDestroy, AfterViewChecked,
   ChangeDetectorRef, ViewEncapsulation, HostListener, HostBinding,
   ElementRef, Renderer2
 } from '@angular/core';
@@ -100,7 +100,7 @@ export function GenerateUniqueDecisionKey(steps: MJAIAgentStepEntity[]): string 
   encapsulation: ViewEncapsulation.None,
   providers: [AgentFlowTransformerService]
 })
-export class FlowAgentEditorComponent extends BaseAngularComponent implements OnInit, OnDestroy {
+export class FlowAgentEditorComponent extends BaseAngularComponent implements OnInit, OnDestroy, AfterViewChecked {
   // ── Host Bindings ─────────────────────────────────────────────
   @HostBinding('class.mj-flow-agent-editor--fullscreen') get HostFullScreen(): boolean { return this.FullScreen; }
 
@@ -679,6 +679,42 @@ export class FlowAgentEditorComponent extends BaseAngularComponent implements On
     // Restore element to original parent if still in fullscreen
     if (this.FullScreen) {
       this.restoreFromFullscreen();
+    }
+  }
+
+  ngAfterViewChecked(): void {
+    this.syncAnnotationAccentTints();
+  }
+
+  /**
+   * Mirrors `VisualAnnotationsByID[*].AccentToken` (or published overlay `AnnotationsByID[*].AccentToken`)
+   * onto mounted `.mj-diagram-annotation` elements so semantic swatch tinting renders identically
+   * in the Workflow canvas DOM without modifying `@memberjunction/diagram-core` (F-7).
+   */
+  private syncAnnotationAccentTints(): void {
+    const hostEl = this.elRef?.nativeElement;
+    if (!hostEl) return;
+    const annotationEls = hostEl.querySelectorAll<HTMLElement>('.mj-diagram-annotation[data-annotation-id]');
+    if (annotationEls.length === 0) return;
+    const visualAnnotations = this.draft?.VisualAnnotationsByID ?? this.agentDiagramOverlay?.AnnotationsByID;
+    for (const el of Array.from(annotationEls)) {
+      const id = el.dataset['annotationId'];
+      const accent = id ? visualAnnotations?.[id]?.AccentToken?.trim() : undefined;
+      if (accent) {
+        if (!el.classList.contains('mj-wf-annotation--tinted')) {
+          el.classList.add('mj-wf-annotation--tinted');
+        }
+        if (el.style.getPropertyValue('--mj-diagram-annotation-accent') !== accent) {
+          el.style.setProperty('--mj-diagram-annotation-accent', accent);
+        }
+      } else {
+        if (el.classList.contains('mj-wf-annotation--tinted')) {
+          el.classList.remove('mj-wf-annotation--tinted');
+        }
+        if (el.style.getPropertyValue('--mj-diagram-annotation-accent')) {
+          el.style.removeProperty('--mj-diagram-annotation-accent');
+        }
+      }
     }
   }
 
