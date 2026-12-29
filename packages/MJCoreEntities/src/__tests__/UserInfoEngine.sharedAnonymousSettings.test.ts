@@ -58,7 +58,14 @@ vi.mock('@memberjunction/core', async () => {
         Metadata: class {},
         LogStatus: () => undefined,
         LogError: () => undefined,
-        RunView: class {},
+        // The database holds no settings rows for the shared anonymous user (row-level security
+        // gives it none), so every reload comes back empty.
+        RunView: {
+            FromMetadataProvider: () => ({
+                RunView: async () => ({ Success: true, Results: [] }),
+                RunViews: async (views: unknown[]) => views.map(() => ({ Success: true, Results: [] })),
+            }),
+        },
         ApplicationInfo: class {},
         RegisterForStartup: () => () => {},
         UserInfo: class {},
@@ -79,7 +86,13 @@ vi.mock('../generated/entity_subclasses', () => ({
 
 import { UserInfoEngine } from '../engines/UserInfoEngine';
 
-type EngineInternals = { _loadedForUserId: string | null; _userSettings: FakeSetting[] };
+type EngineInternals = {
+    _loadedForUserId: string | null;
+    _userSettings: FakeSetting[];
+    _sessionOnlySettings: FakeSetting[];
+    HandleIndividualBaseEntityEvent(event: { type: string; entityName?: string }): Promise<boolean>;
+    loadClientSensitiveEntities(md: unknown, userId: string, user: unknown, forceRefresh: boolean): Promise<void>;
+};
 
 function sessionFor(userId: string): { engine: UserInfoEngine; created: FakeSetting[] } {
     const created: FakeSetting[] = [];
@@ -96,6 +109,7 @@ function sessionFor(userId: string): { engine: UserInfoEngine; created: FakeSett
     const internals = engine as unknown as EngineInternals;
     internals._loadedForUserId = userId;
     internals._userSettings = [];
+    internals._sessionOnlySettings = [];
     return { engine, created };
 }
 
@@ -123,6 +137,26 @@ describe('UserInfoEngine — settings for the shared anonymous user', () => {
 
         expect(engine.GetSetting('theme')).toBeUndefined();
         expect(created[0].Delete).not.toHaveBeenCalled();
+    });
+
+    it('keeps a session-only setting when another user\'s settings save triggers a reload', async () => {
+        const { engine } = sessionFor(ANONYMOUS_ID);
+        await engine.SetSetting('theme', 'dark');
+
+        const internals = engine as unknown as EngineInternals;
+        await internals.HandleIndividualBaseEntityEvent({ type: 'remote-invalidate', entityName: 'MJ: User Settings' });
+
+        expect(engine.GetSetting('theme')).toBe('dark');
+    });
+
+    it('keeps a session-only setting across a forced reload of the engine', async () => {
+        const { engine } = sessionFor(ANONYMOUS_ID);
+        await engine.SetSetting('theme', 'dark');
+
+        const internals = engine as unknown as EngineInternals;
+        await internals.loadClientSensitiveEntities(mockProvider, ANONYMOUS_ID, mockProvider.CurrentUser, true);
+
+        expect(engine.GetSetting('theme')).toBe('dark');
     });
 
     it('still saves settings for a named user', async () => {

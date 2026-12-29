@@ -125,6 +125,11 @@ export class UserInfoEngine extends BaseEngine<UserInfoEngine> {
   private _userApplications: MJUserApplicationEntity[] = [];
   private _userFavorites: MJUserFavoriteEntity[] = [];
   private _userSettings: MJUserSettingEntity[] = [];
+  /**
+   * Settings the shared anonymous user set in this browser session (see setSessionOnlySetting).
+   * They exist nowhere else, so every reload of `_userSettings` carries them over.
+   */
+  private _sessionOnlySettings: MJUserSettingEntity[] = [];
 
   // Notification types (global - not user-specific)
   private _notificationTypes: MJUserNotificationTypeEntity[] = [];
@@ -353,6 +358,7 @@ export class UserInfoEngine extends BaseEngine<UserInfoEngine> {
   private clearServerSensitiveCaches(): void {
     this._userNotifications = [];
     this._userSettings = [];
+    this._sessionOnlySettings = [];
     this._userNotificationPreferences = [];
     this._workspaces = [];
     this._userApplications = [];
@@ -387,6 +393,7 @@ export class UserInfoEngine extends BaseEngine<UserInfoEngine> {
 
     if (this._clientSensitiveLoadedForUserId && !UUIDsEqual(this._clientSensitiveLoadedForUserId, userId)) {
       this._clientSensitiveLoadedForUserId = null;
+      this._sessionOnlySettings = [];
       this.assignSensitiveArray('_userNotifications', []);
       this.assignSensitiveArray('_userSettings', []);
       this.assignSensitiveArray('_userNotificationPreferences', []);
@@ -459,7 +466,10 @@ export class UserInfoEngine extends BaseEngine<UserInfoEngine> {
     if (propName === '_userNotifications') {
       this._userNotifications = rows as MJUserNotificationEntity[];
     } else if (propName === '_userSettings') {
-      this._userSettings = rows as MJUserSettingEntity[];
+      const loaded = rows as MJUserSettingEntity[];
+      this._userSettings = this._sessionOnlySettings.length > 0
+        ? [...loaded.filter((s) => !this._sessionOnlySettings.some((o) => o.Setting === s.Setting)), ...this._sessionOnlySettings]
+        : loaded;
     } else {
       this._userNotificationPreferences = rows as MJUserNotificationPreferenceEntity[];
     }
@@ -964,7 +974,8 @@ export class UserInfoEngine extends BaseEngine<UserInfoEngine> {
    * Sets a setting for the shared anonymous user in this browser session only. Every anonymous
    * magic-link visitor signs in as that one user, so a saved row would be read back by every other
    * visitor (row-level security gives that user no rows for this reason). The setting is held as an
-   * unsaved entity in the client cache, so {@link GetSetting} still returns it until the page closes.
+   * unsaved entity in the client cache, and kept across reloads of that cache, so {@link GetSetting}
+   * still returns it until the page closes.
    */
   private async setSessionOnlySetting(
     md: IMetadataProvider,
@@ -979,6 +990,7 @@ export class UserInfoEngine extends BaseEngine<UserInfoEngine> {
       setting.NewRecord();
       setting.UserID = userId;
       setting.Setting = settingKey;
+      this._sessionOnlySettings.push(setting);
       this._userSettings.push(setting);
     }
     setting.Value = value;
@@ -1028,6 +1040,7 @@ export class UserInfoEngine extends BaseEngine<UserInfoEngine> {
     if (isClientSide && IsSharedAnonymousUserID(userId)) {
       // A session-only setting (see setSessionOnlySetting) has no row to delete.
       this._userSettings = this._userSettings.filter((s) => s !== setting);
+      this._sessionOnlySettings = this._sessionOnlySettings.filter((s) => s !== setting);
       return true;
     }
 
