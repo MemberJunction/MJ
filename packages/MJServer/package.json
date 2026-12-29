@@ -212,6 +212,7 @@
     "@memberjunction/tours-server": "6.3.0-edge.7",
     "@memberjunction/version-history": "6.3.0-edge.7",
     "@memberjunction/viewing-core": "6.3.0-edge.7",
+    "@memberjunction/whiteboard-core": "6.3.0-edge.7",
     "@memberjunction/work-queue-core": "6.3.0-edge.7",
     "@memberjunction/work-queue-engine": "6.3.0-edge.7",
     "@octokit/auth-app": "^7.1.5",

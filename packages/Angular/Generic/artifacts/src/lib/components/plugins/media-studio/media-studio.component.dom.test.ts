@@ -30,6 +30,7 @@ import { SlideDeckArtifactViewerComponent } from '../slide-deck-artifact-viewer.
 import { MediaStudioComponent } from './media-studio.component';
 import { MediaStudioViewerComponent } from './media-studio-viewer-plugin.component';
 import { MediaPublishModalComponent } from './media-publish-modal.component';
+import { ArtifactPagePublishService } from '../../../services/artifact-page-publish.service';
 import { MediaStudioPublishService } from './media-studio-publish.service';
 import {
   AnalyzeMediaSpecRestrictedData,
@@ -2659,5 +2660,57 @@ describe('Cycle 4 Regression Suite — Findings F-1, F-3, F-4, and F-6', () => {
     expect(renderedFixture.componentInstance.StatusVariant).toBe('success');
     expect(text(renderedFixture, '[data-testid="media-studio-status-badge"]')).toContain('Rendered');
     renderedFixture.destroy();
+  });
+});
+
+describe('Media Studio Page publication', () => {
+  it('retries only the Page and pins the same child and rendition after a completed media cut', async () => {
+    const provider = createProviderMock();
+    const spec = createSampleVideoSpec();
+    const f = renderComponentFixture(MediaStudioComponent, {
+      imports: [ArtifactsModule],
+      inputs: { Provider: provider, ArtifactVersion: createMockVersion(JSON.stringify(spec), { ArtifactID: spec.ProjectID }),
+        ArtifactTypeName: 'Video Production' },
+    });
+    const media = TestBed.inject(MediaStudioPublishService);
+    const pages = TestBed.inject(ArtifactPagePublishService);
+    vi.spyOn(media, 'LoadPersistedRenditionGovernance').mockResolvedValue({
+      Success: true, ContainsRestrictedData: true, DataPolicyJSON: null, RenditionID: 'original',
+    });
+    vi.spyOn(pages, 'LoadPages').mockResolvedValue([]);
+    vi.spyOn(pages, 'LoadDomains').mockResolvedValue([]);
+    const cut = vi.spyOn(media, 'PublishMediaCut').mockResolvedValue({
+      Success: true, Title: 'Quarterly report', TargetKind: 'Video', ChildArtifactID: 'published-child',
+      ChildArtifactVersionID: 'pinned-version', RenditionID: 'output-rendition',
+    });
+    const publish = vi.spyOn(pages, 'PublishArtifactToPage')
+      .mockRejectedValueOnce(new Error('Capture failed'))
+      .mockResolvedValueOnce({ Success: true, PublicURL: 'https://example.test/report' });
+    const emitted = vi.fn();
+    f.componentInstance.Published.subscribe(emitted);
+    f.componentInstance.OpenPublishModal('Video');
+    await f.whenStable();
+    f.detectChanges();
+    click(f, '[data-testid="publish-also-page"]');
+    await f.whenStable();
+    f.detectChanges();
+    expect(query(f, 'mj-artifact-page-options')).not.toBeNull();
+    click(f, '[data-testid="publish-confirm-btn"]');
+    await f.whenStable();
+    f.detectChanges();
+    expect(text(f, '[data-testid="publish-error-alert"]')).toContain('Retry only the Page');
+    expect(text(f, '[data-testid="publish-confirm-btn"]')).toContain('Retry Page publish');
+    click(f, '[data-testid="publish-confirm-btn"]');
+    await f.whenStable();
+    f.detectChanges();
+    expect(cut).toHaveBeenCalledTimes(1);
+    expect(emitted).toHaveBeenCalledTimes(1);
+    expect(publish).toHaveBeenCalledTimes(2);
+    expect(publish.mock.calls[1]).toEqual(publish.mock.calls[0]);
+    expect(publish).toHaveBeenCalledWith(provider, TEST_USER, expect.objectContaining({
+      ArtifactID: 'published-child', VersionID: 'pinned-version', RenditionID: 'output-rendition',
+    }));
+    expect(query(f, 'mj-artifact-page-links input')?.getAttribute('readonly')).not.toBeNull();
+    f.destroy();
   });
 });

@@ -53,6 +53,7 @@ import { VideoProductionViewerComponent } from './components/plugins/video-produ
 import { MediaStudioComponent } from './components/plugins/media-studio/media-studio.component';
 import { MediaStudioViewerComponent } from './components/plugins/media-studio/media-studio-viewer-plugin.component';
 import { MediaBrandKitPickerModalComponent } from './components/plugins/media-studio/media-brand-kit-picker-modal.component';
+import { PublishArtifactToPageDialogComponent } from './components/publish-artifact-to-page/publish-artifact-to-page-dialog.component';
 import { MediaPublishModalComponent } from './components/plugins/media-studio/media-publish-modal.component';
 import { VideoProductionStoryboardTabComponent } from './components/plugins/video-production/video-production-storyboard-tab.component';
 import { VideoProductionReviewTabComponent } from './components/plugins/video-production/video-production-review-tab.component';
@@ -194,6 +195,7 @@ import { QueryVersionDiffComponent } from './components/version-diff/query-versi
     MJVideoBeatStripComponent,
     MediaBrandKitPickerModalComponent,
     MediaPublishModalComponent,
+    PublishArtifactToPageDialogComponent,
     ArtifactVersionCompareComponent,
     GitDiffLinesViewComponent,
     DocsVersionDiffComponent,
@@ -256,6 +258,7 @@ import { QueryVersionDiffComponent } from './components/version-diff/query-versi
     MJVideoBeatStripComponent,
     MediaBrandKitPickerModalComponent,
     MediaPublishModalComponent,
+    PublishArtifactToPageDialogComponent,
 
     // File viewer toolbar and plugins
     FileArtifactToolbarComponent,

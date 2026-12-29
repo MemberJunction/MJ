@@ -1,4 +1,5 @@
 import { Component, Input, Output, EventEmitter, OnInit, OnDestroy, ViewChild, ChangeDetectorRef, HostListener, inject, Type } from '@angular/core';
+import type { ArtifactPageSource } from './publish-artifact-to-page/publish-artifact-to-page-dialog.component';
 import { BaseAngularComponent } from '@memberjunction/ng-base-types';
 import { DomSanitizer, SafeHtml } from '@angular/platform-browser';
 import { UserInfo, RunView, RunViewParams, RunViewResult, IRunViewProvider, IMetadataProvider, LogError, CompositeKey, DataSnapshot } from '@memberjunction/core';
@@ -1000,6 +1001,7 @@ export class ArtifactViewerPanelComponent extends BaseAngularComponent implement
 
   private clearLoadedArtifactState(): void {
     this.versionSelectionToken++;
+    this.PageSource = null;
     this.Artifact = null;
     this.artifactVersion = null;
     this.AllVersions = [];
@@ -3375,6 +3377,28 @@ export class ArtifactViewerPanelComponent extends BaseAngularComponent implement
    */
   public GetCurrentStateSnapshot(): DataSnapshot | null {
     return this.PluginViewer?.pluginInstance?.GetCurrentStateSnapshot() ?? null;
+  }
+
+  public PageSource: ArtifactPageSource | null = null;
+
+  public get CanPublishToPage(): boolean {
+    const user = this.CurrentUser;
+    return !!(this.canShare && this.CanEdit && user?.ID && user.IsActive && user.Type === 'User' &&
+      !user.IsMagicLinkAnonymous && !user.MagicLinkScope && !user.WidgetGuestContext && !user.ReturningVisitorContext &&
+      !this.PreVerifiedFrozenSnapshots && !this.DriverClass && !this.isLoading && !this.error &&
+      this.artifactVersion?.ID && this.Artifact?.ID && UUIDsEqual(this.Artifact.ID, this.artifactVersion.ArtifactID) &&
+      ['Document', 'Markdown', 'Markdown Document', 'Sheet', 'Excel Spreadsheet', 'Spreadsheet', 'Slides',
+        'Presentation', 'Diagram', 'SVG', 'Whiteboard', 'Image', 'Video', 'Audio'].includes(this.ArtifactTypeName));
+  }
+
+  /** Pin the selected version at the time the dialog opens, including historical selections. */
+  public OpenPagePublisher(): void {
+    if (!this.CanPublishToPage || !this.Artifact || !this.artifactVersion) return;
+    this.PageSource = {
+      ArtifactID: this.Artifact.ID, VersionID: this.artifactVersion.ID, VersionNumber: this.artifactVersion.VersionNumber,
+      Name: this.displayName, Type: this.ArtifactTypeName,
+    };
+    this.cdr.markForCheck();
   }
 
   public ShowGuestShareModal = false;

@@ -18,7 +18,7 @@ import { LogError, Metadata } from '@memberjunction/core';
 import { REALTIME_SDP_EXCHANGE_PATH } from '@memberjunction/ai';
 import type { ServerExtensionLoader } from '@memberjunction/server-extensions-core';
 import { configInfo } from './config.js';
-import { ApiRoute } from './apiRoot.js';
+import { ApiRootPath, ApiRoute } from './apiRoot.js';
 import { CreateOAuthCallbackHandler } from './rest/OAuthCallbackHandler.js';
 import {
     CreateConnectedAccountCorsMiddleware,
@@ -163,6 +163,9 @@ export function MountPublicCoreRoutes(app: Application, publicUrl: string, log: 
 function mountPagesPublic(app: Application, log: RouteLog): void {
     app.use(ApiRoute(PAGES_MOUNT_PATH), CreatePagesEdgeRouter({
         BeaconURL: ApiRoute(`${PAGES_MOUNT_PATH}${PAGES_BEACON_PATH}`, { absolute: true }),
+        ApiBasePath: ApiRootPath(),
+        PublicPagesBaseURL: ApiRoute(PAGES_MOUNT_PATH, { absolute: true }),
+        ExplorerBaseUrl: configInfo.magicLink?.explorerUrl,
         TrustForwardedHost: process.env['MJ_PAGES_TRUST_FORWARDED_HOST']?.trim().toLowerCase() === 'true',
         ContextUserForLookup: process.env['MJ_PAGES_CONTEXT_USER'],
     }));
