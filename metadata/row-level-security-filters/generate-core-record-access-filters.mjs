@@ -42,6 +42,10 @@ const {
   pathToFileURL(path.join(REPO_ROOT, 'packages/CodeGenLib/dist/index.js')).href
 );
 
+const { ScreenRoleRowFilterText } = await import(
+  pathToFileURL(path.join(REPO_ROOT, 'packages/MJCoreEntitiesServer/dist/index.js')).href
+);
+
 const ANON_UPPER = SHARED_ANONYMOUS_USER_ID.toUpperCase();
 const AGENT_CHANNEL_TYPE_ID = '09E7A069-DB29-4329-BB29-4DF8CB998D94';
 
@@ -309,6 +313,15 @@ function hydrateEntities(platform) {
   });
 }
 
+/** Runs the check that saving the filter runs, so a refused filter fails here and not in `mj sync push`. */
+function assertFilterCanBeSaved(name, sqlserverExpr, platformVariants) {
+  const texts = { sqlserver: sqlserverExpr, ...JSON.parse(platformVariants).FilterText };
+  for (const [platform, text] of Object.entries(texts)) {
+    const errors = ScreenRoleRowFilterText(text);
+    assert.equal(errors.length, 0, `'${name}' (${platform}) would be refused on save: ${errors.join('; ')}`);
+  }
+}
+
 function makeFilterRecord(id, name, description, sqlserverExpr, postgresExpr, platformVariantsOverride = null) {
   const platformVariants =
     platformVariantsOverride ??
@@ -316,6 +329,7 @@ function makeFilterRecord(id, name, description, sqlserverExpr, postgresExpr, pl
       FilterText: { postgresql: postgresExpr },
       _meta: { translatedBy: 'generator', sourceDialect: 'sqlserver', verified: true },
     });
+  assertFilterCanBeSaved(name, sqlserverExpr, platformVariants);
   return {
     fields: {
       Name: name,

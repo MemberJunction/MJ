@@ -385,13 +385,18 @@ function qCol(platform: DatabasePlatform, alias: string | null, colName: string,
     return `${qual}.${col}`;
 }
 
+/** An alias as written after `AS`. */
+function qAlias(platform: DatabasePlatform, alias: string): string {
+    const validAlias = ValidateSqlAliasOrThrow(alias, 'qAlias.alias')!;
+    return platform === 'postgresql' ? validAlias : `[${validAlias}]`;
+}
+
 function qTbl(platform: DatabasePlatform, schemaName: string, tableName: string, alias?: string): string {
     const ref = GetDialect(platform).Writer.QuoteSchema(schemaName, tableName);
     if (!alias) {
         return ref;
     }
-    const validAlias = ValidateSqlAliasOrThrow(alias, 'qTbl.alias');
-    return platform === 'postgresql' ? `${ref} AS ${validAlias}` : `${ref} AS [${validAlias}]`;
+    return `${ref} AS ${qAlias(platform, alias)}`;
 }
 
 /**
@@ -1654,6 +1659,24 @@ function buildLinkSelect(join: PolymorphicSingleJoin, platform: DatabasePlatform
     );
 }
 
+/**
+ * All rows of several link tables as one `(OuterID, TargetID)` list. `FULL JOIN ... ON 1 = 0` never
+ * matches, so every link comes back on its own row, exactly as `UNION ALL` would return it. `UNION`
+ * itself can't be used: `ScreenRoleRowFilterText` refuses it when the filter is saved. One `EXISTS`
+ * per link table can, but it makes PostgreSQL test every target row for every outer row.
+ */
+function buildCombinedLinkSelect(joins: readonly PolymorphicSingleJoin[], platform: DatabasePlatform): string {
+    const rowsAlias = (join: PolymorphicSingleJoin): string => `${join.Alias}_rows`;
+    const firstNonNull = (column: string): string =>
+        `COALESCE(${joins.map((join) => qCol(platform, rowsAlias(join), column)).join(', ')}) AS ${qIdent(platform, column)}`;
+    const sources = joins.map(
+        (join, index) =>
+            `(\n${indentLines(buildLinkSelect(join, platform), 4)}\n) AS ${qAlias(platform, rowsAlias(join))}` +
+            (index === 0 ? '' : ' ON 1 = 0')
+    );
+    return `SELECT ${firstNonNull('OuterID')}, ${firstNonNull('TargetID')}\nFROM ${sources.join('\nFULL JOIN ')}`;
+}
+
 function buildExtraAccessBranch(
     branch: PolymorphicExtraAccessBranchSpec,
     platform: DatabasePlatform,
@@ -1674,13 +1697,13 @@ function buildExtraAccessBranch(
         if (branch.ViaSingleJoin && branch.AlternateSingleJoins?.length) {
             const linkAlias = `${branch.TargetAlias}_link`;
             const link = (c: string): string => qCol(platform, linkAlias, c);
-            const linkSelects = [branch.ViaSingleJoin, ...branch.AlternateSingleJoins].map((sj) => buildLinkSelect(sj, platform));
+            const links = buildCombinedLinkSelect([branch.ViaSingleJoin, ...branch.AlternateSingleJoins], platform);
             return (
                 `${outerMatchExpr} IN (\n` +
                 `    SELECT ${link('OuterID')}\n` +
                 `    FROM (\n` +
-                `        ${indentLines(linkSelects.join('\nUNION ALL\n'), 8).trimStart()}\n` +
-                `    ) AS ${platform === 'postgresql' ? linkAlias : `[${linkAlias}]`}\n` +
+                `        ${indentLines(links, 8).trimStart()}\n` +
+                `    ) AS ${qAlias(platform, linkAlias)}\n` +
                 `    INNER JOIN ${qTbl(platform, branch.TargetSchema, branch.TargetTable, branch.TargetAlias)}\n` +
                 `        ON ${tgt(branch.TargetPKColumn.trim())} = ${link('TargetID')}\n` +
                 `    WHERE ${indentLines(innerTargetPred, 4).trimStart()}\n` +

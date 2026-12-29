@@ -10,7 +10,7 @@ import {
 } from '@memberjunction/generic-database-provider';
 import { PostgreSQLRLSEnforcementDriver } from '@memberjunction/postgresql-dataprovider';
 import { SQLServerRLSEnforcementDriver } from '@memberjunction/sqlserver-dataprovider';
-import type { EntityAccessPolicyInput } from '@memberjunction/core-entities-server';
+import { ScreenRoleRowFilterText, type EntityAccessPolicyInput } from '@memberjunction/core-entities-server';
 import {
     BuildLegacyRowFilterTargetsFromEntities,
     CheckLivePolymorphicAttachmentTemplates,
@@ -1486,16 +1486,23 @@ describe('recordAccessTemplateCompiler', () => {
             const single = GeneratePolymorphicAttachmentFilter(fileSpec({ AlternateSingleJoins: undefined }));
 
             expect(combined.SqlServerFilterText).toContain(
-                `SELECT [av_f].[FileID] AS [OuterID], [av_f].[ArtifactID] AS [TargetID] FROM [__mj].[ArtifactVersion] AS [av_f] WHERE [av_f].[FileID] IS NOT NULL` +
-                    ` UNION ALL SELECT [ferl_f].[FileID] AS [OuterID], [ferl_f].[RecordUUID] AS [TargetID] FROM [__mj].[FileEntityRecordLink] AS [ferl_f]` +
-                    ` WHERE [ferl_f].[FileID] IS NOT NULL AND [ferl_f].[EntityID] = '${OTHER_ENTITY_ID.toUpperCase()}') AS [a_f_link]` +
+                `FROM (SELECT COALESCE([av_f_rows].[OuterID], [ferl_f_rows].[OuterID]) AS [OuterID], COALESCE([av_f_rows].[TargetID], [ferl_f_rows].[TargetID]) AS [TargetID]` +
+                    ` FROM (SELECT [av_f].[FileID] AS [OuterID], [av_f].[ArtifactID] AS [TargetID] FROM [__mj].[ArtifactVersion] AS [av_f] WHERE [av_f].[FileID] IS NOT NULL) AS [av_f_rows]` +
+                    ` FULL JOIN (SELECT [ferl_f].[FileID] AS [OuterID], [ferl_f].[RecordUUID] AS [TargetID] FROM [__mj].[FileEntityRecordLink] AS [ferl_f]` +
+                    ` WHERE [ferl_f].[FileID] IS NOT NULL AND [ferl_f].[EntityID] = '${OTHER_ENTITY_ID.toUpperCase()}') AS [ferl_f_rows] ON 1 = 0) AS [a_f_link]` +
                     ` INNER JOIN [__mj].[Artifact] AS [a_f] ON [a_f].[ID] = [a_f_link].[TargetID]`
             );
-            expect(combined.PostgresFilterText).toContain(`ferl_f."EntityID" = '${PG_OTHER_ENTITY_ID.toUpperCase()}') AS a_f_link`);
+            expect(combined.PostgresFilterText).toContain(`ferl_f."EntityID" = '${PG_OTHER_ENTITY_ID.toUpperCase()}') AS ferl_f_rows ON 1 = 0) AS a_f_link`);
             for (const key of ['SqlServerFilterText', 'PostgresFilterText'] as const) {
                 const grants = (sql: string): number => sql.split('RecordAccessGrant').length;
                 expect(grants(combined[key])).toBe(grants(single[key]));
             }
+        });
+
+        it('generates filters that the save-time screen accepts', () => {
+            const generated = GeneratePolymorphicAttachmentFilter(fileSpec({}));
+            expect(ScreenRoleRowFilterText(generated.SqlServerFilterText)).toEqual([]);
+            expect(ScreenRoleRowFilterText(generated.PostgresFilterText)).toEqual([]);
         });
 
         it('keeps the alternate links when a stored template is read back', () => {

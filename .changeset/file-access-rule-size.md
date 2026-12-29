@@ -1,4 +1,5 @@
 ---
+"@memberjunction/core": minor
 "@memberjunction/codegen-lib": minor
 ---
 
