@@ -29,6 +29,7 @@ const MERMAID_FALLBACK_GRID_GAP_X = 64; // Horizontal gutter (px) in linear fall
 const MERMAID_FALLBACK_GRID_GAP_Y = 56; // Vertical gutter (px) in linear fallback grid placement
 const MERMAID_FALLBACK_ORIGIN_PX = 40; // Outer canvas margin (px) for linear fallback grid placement
 const MERMAID_ABORT_CHECK_STEP = 4096; // Check abort signal every 4,096 graph steps during fallback layout
+export const MERMAID_STATEMENT_BUDGET_MULTIPLIER = 4; // Allow up to 4x MaxImportedElements Mermaid statements to bound statement-flooding DoS
 
 export function GuardMermaidProgress(previousIndex: number, nextIndex: number, location?: DiagramFormatLocation): void {
     if (nextIndex <= previousIndex) FailFormat('MERMAID_NON_ADVANCING_TOKEN', 'Mermaid parser encountered a non-advancing token.', 'mermaid', location);
@@ -45,6 +46,7 @@ export function ScanMermaidLines(
         : DecodeDiagramUtf8(input, limits.MermaidMaxInputBytes, options.FileName);
 
     const lines: MermaidSourceLine[] = [];
+    const maxLines = limits.MaxImportedElements * MERMAID_STATEMENT_BUDGET_MULTIPLIER;
     let cursor = 0, lineNum = 1;
     while (cursor < source.length) {
         AssertFormatNotAborted(options.Signal, 'mermaid');
@@ -61,7 +63,12 @@ export function ScanMermaidLines(
         const loc: DiagramFormatLocation = { File: options.FileName, Line: lineNum, Column: lead + 1, Offset: cursor + lead };
         if (trimmed.length > 0) {
             ValidateMermaidLineSafety(trimmed, loc);
-            if (!trimmed.startsWith('%%')) lines.push({ Text: trimmed, Line: lineNum, Column: lead + 1, Offset: cursor + lead });
+            if (!trimmed.startsWith('%%')) {
+                if (lines.length >= maxLines) {
+                    FailFormat('MERMAID_STATEMENT_LIMIT_EXCEEDED', `Mermaid line count exceeded budget (${maxLines}).`, 'mermaid', loc);
+                }
+                lines.push({ Text: trimmed, Line: lineNum, Column: lead + 1, Offset: cursor + lead });
+            }
         }
         cursor = nextCursor;
         lineNum++;
@@ -285,18 +292,19 @@ const MERMAID_ESCAPE_MAP: Record<string, string> = {
     '>': '#62;',
     '"': '#34;',
     '|': '#124;',
+    '\\': '#92;',
 };
 
 const MERMAID_UNESCAPE_MAP: Record<string, string> = {
-    '#35;': '#', '#59;': ';', '#38;': '&', '#60;': '<', '#62;': '>', '#34;': '"', '#124;': '|',
+    '#35;': '#', '#58;': ':', '#59;': ';', '#38;': '&', '#60;': '<', '#62;': '>', '#34;': '"', '#92;': '\\', '#124;': '|',
     '#quot;': '"', '#amp;': '&', '#lt;': '<', '#gt;': '>', '#semi;': ';', '#hash;': '#',
     '&amp;': '&', '&lt;': '<', '&gt;': '>', '&quot;': '"', '&apos;': "'", '&#39;': "'",
 };
 
-/** Escapes special characters using Mermaid's `#code;` syntax so unquoted labels stay valid across all five dialects. */
+/** Escapes special characters using Mermaid's `#code;` syntax so labels stay valid across all five dialects. */
 export function EscapeMermaidLabel(raw: string): string {
     return raw
-        .replace(/[#;&<>"|]/g, (ch) => MERMAID_ESCAPE_MAP[ch]!)
+        .replace(/[#;&<>"|\\]/g, (ch) => MERMAID_ESCAPE_MAP[ch]!)
         .replace(/\r\n?|\n/g, '<br/>');
 }
 
@@ -304,7 +312,7 @@ export function EscapeMermaidLabel(raw: string): string {
 export function UnescapeMermaidLabel(raw: string): string {
     return raw
         .replace(/<br\s*\/?>/gi, '\n')
-        .replace(/#(?:35|59|38|60|62|34|124|quot|amp|lt|gt|semi|hash);|&(?:amp|lt|gt|quot|apos|#39);/g, (tok) => MERMAID_UNESCAPE_MAP[tok] ?? tok)
+        .replace(/#(?:35|58|59|38|60|62|34|92|124|quot|amp|lt|gt|semi|hash);|&(?:amp|lt|gt|quot|apos|#39);/g, (tok) => MERMAID_UNESCAPE_MAP[tok] ?? tok)
         .trim();
 }
 
@@ -403,12 +411,29 @@ export function CollectMermaidExportScope(
     return { PageID: pageId, Nodes: nodes, Edges: edges, Groups: groups, Annotations: annotations, Losses: losses };
 }
 
-export function SplitMermaidStatements(line: MermaidSourceLine): MermaidSourceLine[] {
+export function SplitMermaidStatements(
+    line: MermaidSourceLine,
+    maxStatements?: number,
+    fileName?: string,
+): MermaidSourceLine[] {
     const out: MermaidSourceLine[] = [], text = line.Text;
     let inQuotes = false, bracketDepth = 0, parenDepth = 0, braceDepth = 0, start = 0;
+    const pushSlice = (sliceStart: number, sliceEnd: number): void => {
+        const slice = text.slice(sliceStart, sliceEnd).trim();
+        if (!slice) return;
+        if (maxStatements !== undefined && out.length >= maxStatements) {
+            FailFormat(
+                'MERMAID_STATEMENT_LIMIT_EXCEEDED',
+                `Mermaid statement count exceeded budget (${maxStatements}).`,
+                'mermaid',
+                { File: fileName, Line: line.Line, Column: line.Column + sliceStart, Offset: line.Offset + sliceStart },
+            );
+        }
+        out.push({ Text: slice, Line: line.Line, Column: line.Column + sliceStart, Offset: line.Offset + sliceStart });
+    };
     for (let i = 0; i < text.length; i++) {
         const ch = text[i]!;
-        if (ch === '"' && text[i - 1] !== '\\') { inQuotes = !inQuotes; continue; }
+        if (ch === '"') { inQuotes = !inQuotes; continue; }
         if (inQuotes) continue;
         if (ch === '[') bracketDepth++;
         else if (ch === ']' && bracketDepth > 0) bracketDepth--;
@@ -417,13 +442,11 @@ export function SplitMermaidStatements(line: MermaidSourceLine): MermaidSourceLi
         else if (ch === '{') braceDepth++;
         else if (ch === '}' && braceDepth > 0) braceDepth--;
         else if (ch === ';' && bracketDepth === 0 && parenDepth === 0 && braceDepth === 0 && !endsMermaidEntity(text, i)) {
-            const slice = text.slice(start, i).trim();
-            if (slice) out.push({ Text: slice, Line: line.Line, Column: line.Column + start, Offset: line.Offset + start });
+            pushSlice(start, i);
             start = i + 1;
         }
     }
-    const tail = text.slice(start).trim();
-    if (tail) out.push({ Text: tail, Line: line.Line, Column: line.Column + start, Offset: line.Offset + start });
+    pushSlice(start, text.length);
     return out;
 }
 

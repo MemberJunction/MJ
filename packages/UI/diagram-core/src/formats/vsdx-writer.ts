@@ -2,7 +2,7 @@
  * OPC `.vsdx` drawing package writer (§3.2, PR1-S11).
  */
 import { DiagramIdMap, DiagramIdsEqual } from '../ids.js';
-import { NormalizeDiagramDocument } from '../model-validation.js';
+import { CompareDiagramOrder, NormalizeDiagramDocument } from '../model-validation.js';
 import type {
     DiagramAnnotation, DiagramCardinality, DiagramDocument, DiagramEdge, DiagramEdgeLineStyle, DiagramGroup,
     DiagramLayer, DiagramMarkerKind, DiagramNode, DiagramPage, DiagramPort, DiagramShapeKind,
@@ -141,7 +141,19 @@ function renderPageXml(
     theme: ReturnType<typeof ResolveConcreteExportTheme>, losses: DiagramFormatDiagnostic[],
 ): string {
     const layerIx = new DiagramIdMap<string>();
-    layers.forEach((l, i) => layerIx.Set(l.ID, String(i)));
+    const layerOrder = new DiagramIdMap<number>();
+    layers.forEach((l, i) => {
+        layerIx.Set(l.ID, String(i));
+        layerOrder.Set(l.ID, i);
+    });
+    const compareVsdxOrder = (
+        a: { Item: { ID: string; LayerID?: string; ZIndex?: number }; TieRank: number },
+        b: { Item: { ID: string; LayerID?: string; ZIndex?: number }; TieRank: number },
+    ): number =>
+        (layerOrder.Get(a.Item.LayerID) ?? 0) - (layerOrder.Get(b.Item.LayerID) ?? 0) ||
+        (a.Item.ZIndex ?? 0) - (b.Item.ZIndex ?? 0) ||
+        a.TieRank - b.TieRank ||
+        CompareDiagramOrder(a.Item, b.Item);
     let nextSheetId = 1;
     const alloc = (): string => String(nextSheetId++);
     const refs = new DiagramIdMap<WrittenRef>();
@@ -183,21 +195,27 @@ function renderPageXml(
         const pinX = inGroup ? roundIn(leftIn - originXIn + locX) : roundIn(leftIn + locX);
         const pinY = inGroup ? roundIn(bottomIn - originBottomYIn + locY) : roundIn(bottomIn + locY);
         const geomSec = renderAbsoluteShapeGeometryXml(g.Kind, wIn, hIn);
-        const kids = [
-            ...(groupKids.Get(g.ID) ?? []).map((sg) => writeGroup(sg, leftIn, bottomIn, true)),
-            ...(groupNodes.Get(g.ID) ?? []).map((m) => writeNode(m, leftIn, bottomIn, hIn, true)),
+        const kidEntries: Array<{ Item: { ID: string; LayerID?: string; ZIndex?: number }; TieRank: number; Xml: string }> = [
+            ...(groupKids.Get(g.ID) ?? []).map((sg) => ({ Item: sg, TieRank: 0, Xml: writeGroup(sg, leftIn, bottomIn, true) })),
+            ...(groupNodes.Get(g.ID) ?? []).map((m) => ({ Item: m, TieRank: 1, Xml: writeNode(m, leftIn, bottomIn, hIn, true) })),
         ];
+        kidEntries.sort(compareVsdxOrder);
+        const kids = kidEntries.map((k) => k.Xml);
         return `<Shape ID="${sheetId}" Name="${EscapeFormatXmlAttribute(`${master.Name}.${sheetId}`)}" NameU="${EscapeFormatXmlAttribute(master.Name)}" Type="Group" Master="${master.MasterId}"><Cell N="PinX" V="${pinX}"/><Cell N="PinY" V="${pinY}"/><Cell N="Width" V="${wIn}"/><Cell N="Height" V="${hIn}"/><Cell N="LocPinX" V="${locX}"/><Cell N="LocPinY" V="${locY}"/><Cell N="LayerMember" V="${layerIx.Get(g.LayerID) ?? '0'}"/><Cell N="LineColor" V="${EscapeFormatXmlAttribute(ResolveConcreteColorOrFallback(g.AccentColor, theme.Accent))}"/>${geomSec}<Text>${EscapeFormatXml(g.Label)}</Text>${kids.length ? `<Shapes>${kids.join('')}</Shapes>` : ''}</Shape>`;
     };
 
-    const shapesXml = [
-        ...rootGroups.map((g) => writeGroup(g, 0, 0, false)),
-        ...rootNodes.map((n) => writeNode(n, 0, 0, pageHIn, false)),
+    const topShapeEntries: Array<{ Item: { ID: string; LayerID?: string; ZIndex?: number }; TieRank: number; Xml: string }> = [
+        ...rootGroups.map((g) => ({ Item: g, TieRank: 0, Xml: writeGroup(g, 0, 0, false) })),
+        ...rootNodes.map((n) => ({ Item: n, TieRank: 1, Xml: writeNode(n, 0, 0, pageHIn, false) })),
         ...notes.map((a) => {
             if (a.Card) losses.push({ Code: 'VSDX_CARD_FLATTENED', Message: `Data card on annotation '${a.ID}' exported as static shape placeholder.`, PageID: page.ID, ElementID: a.ID });
             if (a.Anchor) losses.push({ Code: 'VSDX_ANNOTATION_ANCHOR_FLATTENED', Message: `Annotation anchor on '${a.ID}' cannot be represented in .vsdx export.`, PageID: page.ID, ElementID: a.ID });
             CollectUnemittedAnnotationFieldLosses(a, page.ID, 'VSDX', losses);
-            return writeNode({ ID: a.ID, PageID: a.PageID, LayerID: a.LayerID, Kind: a.Kind === 'label' ? 'note' : a.Kind, Label: a.Text, Position: a.Position, Size: a.Size, Ports: [] }, 0, 0, pageHIn, false, false);
+            return {
+                Item: a,
+                TieRank: 2,
+                Xml: writeNode({ ID: a.ID, PageID: a.PageID, LayerID: a.LayerID, Kind: a.Kind === 'label' ? 'note' : a.Kind, Label: a.Text, Position: a.Position, Size: a.Size, Ports: [] }, 0, 0, pageHIn, false, false),
+            };
         }),
     ];
 
@@ -224,9 +242,15 @@ function renderPageXml(
         const geomXml = renderConnectorGeometryXml(e, bx, by, ex, ey, pageHIn);
         const lineWeightXml = e.StrokeWidth !== undefined ? `<Cell N="LineWeight" V="${roundIn(e.StrokeWidth / DRAWING_PX_PER_INCH)}"/>` : '';
         const routeStyleXml = e.Routing === 'straight' ? '<Cell N="ShapeRouteStyle" V="16"/>' : '';
-        shapesXml.push(`<Shape ID="${sheetId}" Name="Dynamic Connector.${sheetId}" NameU="Dynamic Connector" Type="Shape"${connMaster ? ` Master="${connMaster.MasterId}"` : ''}><Cell N="ObjType" V="2"/><Cell N="PinX" V="${cPinX}"/><Cell N="PinY" V="${cPinY}"/><Cell N="Width" V="${cWidth}"/><Cell N="Height" V="${cHeight}"/><Cell N="LocPinX" V="${cLocX}"/><Cell N="LocPinY" V="${cLocY}"/><Cell N="BeginX" V="${bx}"/><Cell N="BeginY" V="${by}"/><Cell N="EndX" V="${ex}"/><Cell N="EndY" V="${ey}"/><Cell N="LayerMember" V="${layerIx.Get(e.LayerID) ?? '0'}"/><Cell N="LinePattern" V="${toDrawingLinePattern(e.LineStyle)}"/>${lineWeightXml}${routeStyleXml}<Cell N="LineColor" V="${EscapeFormatXmlAttribute(ResolveConcreteColorOrFallback(e.Color, theme.EdgeStroke))}"/><Cell N="BeginArrow" V="${beginArrow}"/><Cell N="EndArrow" V="${endArrow}"/>${geomXml}${e.Label ? `<Text>${EscapeFormatXml(e.Label)}</Text>` : ''}</Shape>`);
+        topShapeEntries.push({
+            Item: e,
+            TieRank: 3,
+            Xml: `<Shape ID="${sheetId}" Name="Dynamic Connector.${sheetId}" NameU="Dynamic Connector" Type="Shape"${connMaster ? ` Master="${connMaster.MasterId}"` : ''}><Cell N="ObjType" V="2"/><Cell N="PinX" V="${cPinX}"/><Cell N="PinY" V="${cPinY}"/><Cell N="Width" V="${cWidth}"/><Cell N="Height" V="${cHeight}"/><Cell N="LocPinX" V="${cLocX}"/><Cell N="LocPinY" V="${cLocY}"/><Cell N="BeginX" V="${bx}"/><Cell N="BeginY" V="${by}"/><Cell N="EndX" V="${ex}"/><Cell N="EndY" V="${ey}"/><Cell N="LayerMember" V="${layerIx.Get(e.LayerID) ?? '0'}"/><Cell N="LinePattern" V="${toDrawingLinePattern(e.LineStyle)}"/>${lineWeightXml}${routeStyleXml}<Cell N="LineColor" V="${EscapeFormatXmlAttribute(ResolveConcreteColorOrFallback(e.Color, theme.EdgeStroke))}"/><Cell N="BeginArrow" V="${beginArrow}"/><Cell N="EndArrow" V="${endArrow}"/>${geomXml}${e.Label ? `<Text>${EscapeFormatXml(e.Label)}</Text>` : ''}</Shape>`,
+        });
         connectsXml.push(`<Connect FromSheet="${sheetId}" FromCell="BeginX" ToSheet="${sRef.SheetId}" ToCell="${sCell ? `Connections.X${sCell}` : 'PinX'}"/><Connect FromSheet="${sheetId}" FromCell="EndX" ToSheet="${tRef.SheetId}" ToCell="${tCell ? `Connections.X${tCell}` : 'PinX'}"/>`);
     }
+    topShapeEntries.sort(compareVsdxOrder);
+    const shapesXml = topShapeEntries.map((entry) => entry.Xml);
     return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<PageContents xmlns="${DRAWING_XML_NAMESPACE}"><Shapes>${shapesXml.join('')}</Shapes>${connectsXml.length ? `<Connects>${connectsXml.join('')}</Connects>` : ''}</PageContents>`;
 }
 

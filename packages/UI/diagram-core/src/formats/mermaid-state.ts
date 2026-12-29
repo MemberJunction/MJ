@@ -5,8 +5,9 @@ import { CanonicalDiagramKey, DiagramIdMap, DiagramIdSet } from '../ids.js';
 import { NormalizeDiagramDocument } from '../model-validation.js';
 import { DIAGRAM_SCHEMA_VERSION, type DiagramDocument, type DiagramEdge, type DiagramLayoutDirection, type DiagramNode } from '../types.js';
 import {
-    AssertFormatNotAborted, BumpImportedElements, EncodeDiagramUtf8, EnforceStrictExport, FailFormat, FormatIdAllocator,
-    SanitizeExportFileStem, type DiagramAbortSignalLike, type DiagramExportOptions, type DiagramExportResult,
+    AssertFormatNotAborted, AssertSafeFormatIdentifier, BumpImportedElements, EncodeDiagramUtf8,
+    EnforceStrictExport, FailFormat, FormatIdAllocator, NormalizeImportedDocument, SanitizeExportFileStem,
+    type DiagramAbortSignalLike, type DiagramExportOptions, type DiagramExportResult,
     type DiagramFormatDiagnostic, type DiagramFormatLocation, type DiagramImportOptions, type DiagramImportResult,
 } from './contract.js';
 import type { DiagramFormatLimits } from './limits.js';
@@ -202,7 +203,7 @@ export function ParseMermaidStateLines(
         Pages: [{ ID: pageId, Name: 'Page 1', Order: 0 }], Layers: [{ ID: layerId, PageID: pageId, Name: 'Layer 1', Order: 0, Visible: true, Locked: false }],
         Nodes: nodeOrder, Edges: edges, Groups: [], SemanticModel: { Kind: 'state', States: semanticStates, Transitions: transitions },
     };
-    return { Document: NormalizeDiagramDocument(rawDoc, { wire: true }), Format: 'mermaid', Warnings: warnings, Losses: losses };
+    return { Document: NormalizeImportedDocument(rawDoc, 'mermaid', fileName), Format: 'mermaid', Warnings: warnings, Losses: losses };
 }
 
 function assertValidStateId(rawId: string, loc: DiagramFormatLocation): string {
@@ -210,7 +211,7 @@ function assertValidStateId(rawId: string, loc: DiagramFormatLocation): string {
     if (!trimmed || /[\s<>[\]{}":;\\/]/.test(trimmed)) {
         FailFormat('MERMAID_INVALID_STATE_ID', `Invalid state identifier '${rawId}'.`, 'mermaid', loc);
     }
-    return trimmed;
+    return AssertSafeFormatIdentifier(trimmed, 'mermaid', loc, 'MERMAID_FORBIDDEN_IDENTIFIER');
 }
 
 function parseStateDeclaration(body: string, loc: DiagramFormatLocation): { ID: string; Label?: string; Stereotype?: string } {
@@ -236,7 +237,7 @@ function parseStateDeclaration(body: string, loc: DiagramFormatLocation): { ID: 
 
 function findClosingQuote(text: string, from: number): number {
     for (let i = from; i < text.length; i++) {
-        if (text[i] === '"' && text[i - 1] !== '\\') return i;
+        if (text[i] === '"') return i;
     }
     return -1;
 }
@@ -353,12 +354,12 @@ export function ExportMermaidStateDiagram(doc: DiagramDocument, options: Diagram
                 : !parentById.Has(e.SourceNodeID) && !parentById.Has(e.TargetNodeID);
             if (!inScope) continue;
             emittedEdges.add(e.ID);
-            lines.push(`${indent}${ref(e.SourceNodeID)} --> ${ref(e.TargetNodeID)}${e.Label?.trim() ? ` : ${EscapeMermaidLabel(e.Label.trim())}` : ''}`);
+            lines.push(`${indent}${ref(e.SourceNodeID)} --> ${ref(e.TargetNodeID)}${e.Label?.trim() ? ` : ${EscapeMermaidLabel(e.Label.trim()).replace(/:/g, '#58;')}` : ''}`);
         }
     };
     emitScope(undefined, '    ');
     for (const e of pageEdges) {
-        if (!emittedEdges.has(e.ID)) lines.push(`    ${ref(e.SourceNodeID)} --> ${ref(e.TargetNodeID)}${e.Label?.trim() ? ` : ${EscapeMermaidLabel(e.Label.trim())}` : ''}`);
+        if (!emittedEdges.has(e.ID)) lines.push(`    ${ref(e.SourceNodeID)} --> ${ref(e.TargetNodeID)}${e.Label?.trim() ? ` : ${EscapeMermaidLabel(e.Label.trim()).replace(/:/g, '#58;')}` : ''}`);
     }
     const fileName = `${SanitizeExportFileStem(options.FileName ?? normalized.Title, 'state')}.mmd`;
     AssertGeneratedMermaidSafe(lines, fileName);

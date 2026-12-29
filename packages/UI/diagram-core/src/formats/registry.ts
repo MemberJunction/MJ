@@ -9,10 +9,10 @@ import type { DiagramDocument } from '../types.js';
 import { ToDiagramArchiveLimits, type DiagramArchivePort } from './archive-port.js';
 import {
     AssertFormatNotAborted, DecodeDiagramUtf8, DetectUnsupportedBinaryFormat, EncodeDiagramUtf8,
-    EnforceStrictExport, FailFormat, IsZipSignature, ResolveConcreteExportTheme, SanitizeExportFileStem,
-    SliceUtf8Prefix, type DiagramExportOptions, type DiagramExportResult, type DiagramFormatCapability,
-    type DiagramFormatDiagnostic, type DiagramFormatId, type DiagramImportOptions, type DiagramImportResult,
-    type DiagramMermaidDialect,
+    EnforceStrictExport, EnsureDiagramFormatError, FailFormat, IsZipSignature, ResolveConcreteExportTheme,
+    SanitizeExportFileStem, SliceUtf8Prefix, type DiagramExportOptions, type DiagramExportResult,
+    type DiagramFormatCapability, type DiagramFormatDiagnostic, type DiagramFormatId, type DiagramImportOptions,
+    type DiagramImportResult, type DiagramMermaidDialect,
 } from './contract.js';
 import { ExportDrawioDiagram, ImportDrawioDiagram } from './drawio.js';
 import { DEFAULT_DIAGRAM_FORMAT_LIMITS, ResolveDiagramFormatLimits, type DiagramFormatLimits } from './limits.js';
@@ -193,14 +193,18 @@ export function ImportDiagram(input: string | Uint8Array, options: DiagramImport
     AssertFormatNotAborted(options.Signal, options.Format);
     const format = options.Format ?? DetectDiagramFormat(input, options.FileName, options.Archive, options.Limits);
     if (!format) FailFormat('UNKNOWN_DIAGRAM_FORMAT', 'Unable to detect a supported diagram format from input.', undefined, options.FileName ? { File: options.FileName } : undefined);
-    if (format === 'vsdx') return ImportVsdxDiagram(typeof input === 'string' ? EncodeDiagramUtf8(input) : input, options);
-    if (format === 'drawio') return ImportDrawioDiagram(input, options);
-    if (format === 'lucid') return ImportLucidDiagram(input, options);
-    if (format === 'mermaid') return ImportMermaidDiagram(input, options);
-    if (format === 'svg') return ImportSvgDiagram(input, options);
-    const limits = ResolveDiagramFormatLimits(options.Limits, DEFAULT_DIAGRAM_FORMAT_LIMITS);
-    const rawText = typeof input === 'string' ? input : DecodeDiagramUtf8(input, limits.ZipMaxSingleEntryBytes, options.FileName);
-    return { Document: ImportDiagramFromJson(rawText, limits.JsonMaxTokens), Format: 'json', Warnings: [], Losses: [] };
+    try {
+        if (format === 'vsdx') return ImportVsdxDiagram(typeof input === 'string' ? EncodeDiagramUtf8(input) : input, options);
+        if (format === 'drawio') return ImportDrawioDiagram(input, options);
+        if (format === 'lucid') return ImportLucidDiagram(input, options);
+        if (format === 'mermaid') return ImportMermaidDiagram(input, options);
+        if (format === 'svg') return ImportSvgDiagram(input, options);
+        const limits = ResolveDiagramFormatLimits(options.Limits, DEFAULT_DIAGRAM_FORMAT_LIMITS);
+        const rawText = typeof input === 'string' ? input : DecodeDiagramUtf8(input, limits.ZipMaxSingleEntryBytes, options.FileName);
+        return { Document: ImportDiagramFromJson(rawText, limits.JsonMaxTokens), Format: 'json', Warnings: [], Losses: [] };
+    } catch (error) {
+        throw EnsureDiagramFormatError(error, format, options.FileName);
+    }
 }
 
 export function ExportDiagram(doc: DiagramDocument, options: DiagramExportOptions): DiagramExportResult {
@@ -212,7 +216,15 @@ export function ExportDiagram(doc: DiagramDocument, options: DiagramExportOption
         const normalized = NormalizeDiagramDocument(doc, { wire: true });
         const pageId = options.PageID ?? normalized.Pages![0]!.ID;
         const losses = collectSvgExportLosses(normalized, pageId);
-        const svg = ExportDiagramToSvg(normalized, { PageID: options.PageID, UseSemanticTokens: false, Theme: ResolveConcreteExportTheme(normalized.Theme?.Tokens, options.Theme) });
+        let svg: string;
+        try {
+            svg = ExportDiagramToSvg(normalized, { PageID: options.PageID, UseSemanticTokens: false, Theme: ResolveConcreteExportTheme(normalized.Theme?.Tokens, options.Theme) });
+        } catch (error) {
+            if (error instanceof Error && error.message.includes('XML 1.0')) {
+                FailFormat('SVG_INVALID_XML_CHARACTER', error.message, 'svg');
+            }
+            throw EnsureDiagramFormatError(error, 'svg', options.FileName);
+        }
         if (/\bvar\s*\(|\bcurrentcolor\b/i.test(svg)) FailFormat('UNRESOLVED_SVG_STYLE', 'Standalone SVG export contains unresolved CSS variables or currentColor.', 'svg');
         return EnforceStrictExport(
             { Format: 'svg', MimeType: DIAGRAM_FORMAT_CAPABILITIES.svg.MimeType, FileName: `${SanitizeExportFileStem(options.FileName ?? normalized.Title, 'diagram')}.svg`, Bytes: EncodeDiagramUtf8(svg), Warnings: [], Losses: losses },

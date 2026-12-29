@@ -423,4 +423,91 @@ describe('PR1-S16: Formats registry, safe SVG reconstruction, and Node vs browse
         const arbitraryRes = ImportSvgDiagram('<svg xmlns="http://www.w3.org/2000/svg"><path id="blob" d="M10 10 L50 10 L30 60 Z" fill="#ffffff" stroke="#0076b6"/></svg>');
         expect(arbitraryRes.Losses.some((l) => l.Code === 'SVG_SHAPE_APPROXIMATED' && l.ElementID === 'blob')).toBe(true);
     });
+
+    it('F-1: preserves SVG source stacking order (ZIndex) for opposite-sorted IDs and >10 shapes on import and round trip', () => {
+        const oppositeSvg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 300 200">
+            <rect id="z" aria-label="BACKDROP" x="20" y="20" width="200" height="120" fill="#ffffff" stroke="#0076b6"/>
+            <rect id="a" aria-label="FRONT" x="60" y="50" width="120" height="60" fill="#ffffff" stroke="#0076b6"/>
+        </svg>`;
+        const imp = ImportSvgDiagram(oppositeSvg);
+        expect(imp.Document.Nodes.map((n) => n.Label)).toEqual(['BACKDROP', 'FRONT']);
+        expect(imp.Document.Nodes[0]!.ZIndex!).toBeLessThan(imp.Document.Nodes[1]!.ZIndex!);
+
+        // 12 nodes with ZIndex 0..11 exported to SVG re-import in exact L0..L11 order
+        const twelveDoc: DiagramDocument = {
+            SchemaVersion: DIAGRAM_SCHEMA_VERSION,
+            ID: 'icf-svg-zorder-12',
+            Title: 'ICF SVG Stacking Order',
+            Pages: [{ ID: 'p1', Name: 'P1', Order: 0 }],
+            Layers: [{ ID: 'l1', PageID: 'p1', Name: 'L1', Order: 0, Visible: true, Locked: false }],
+            Groups: [],
+            Nodes: Array.from({ length: 12 }, (_, i) => ({
+                ID: `item-${12 - i}`,
+                PageID: 'p1',
+                LayerID: 'l1',
+                ZIndex: i,
+                Kind: 'process' as const,
+                Label: `L${i}`,
+                Position: { X: 20 + i * 30, Y: 30 },
+                Size: { Width: 100, Height: 50 },
+                Ports: [],
+            })),
+            Edges: [],
+        };
+        const out = ExportDiagram(twelveDoc, { Format: 'svg', Strict: true });
+        const re = ImportSvgDiagram(out.Bytes);
+        expect(re.Document.Nodes.map((n) => n.Label)).toEqual(Array.from({ length: 12 }, (_, i) => `L${i}`));
+    });
+
+    it('F-7 & F-10: wraps reserved SVG IDs, duplicate-key JSON, model errors, and lone surrogates as typed DiagramFormatError', () => {
+        // F-7: SVG reserved ID 'constructor' throws located DiagramFormatError
+        let svgErr: unknown;
+        try {
+            ImportDiagram('<svg xmlns="http://www.w3.org/2000/svg"><rect id="constructor" x="0" y="0" width="20" height="20"/></svg>', { FileName: 'bad.svg' });
+        } catch (e) { svgErr = e; }
+        expect((svgErr as { name?: string }).name).toBe('DiagramFormatError');
+        expect((svgErr as { Code?: string }).Code).toBe('SVG_FORBIDDEN_IDENTIFIER');
+        expect((svgErr as { Format?: string }).Format).toBe('svg');
+        expect((svgErr as { Location?: { File?: string; Line?: number } }).Location?.File).toBe('bad.svg');
+
+        // F-7: JSON with duplicate key throws DiagramFormatError with Format:'json' and Location.Offset (not DiagramModelError)
+        let dupErr: unknown;
+        try {
+            ImportDiagram('{"ID":"a","ID":"b","Nodes":[],"Edges":[]}', { FileName: 'dup.json' });
+        } catch (e) { dupErr = e; }
+        expect((dupErr as { name?: string }).name).toBe('DiagramFormatError');
+        expect((dupErr as { Code?: string }).Code).toBe('JSON_DUPLICATE_KEY');
+        expect((dupErr as { Format?: string }).Format).toBe('json');
+        expect((dupErr as { Location?: { File?: string; Offset?: number } }).Location?.File).toBe('dup.json');
+        expect(typeof (dupErr as { Location?: { Offset?: number } }).Location?.Offset).toBe('number');
+
+        // F-7: Unsupported native JSON schema version wraps DiagramModelError with Format:'json'
+        let verErr: unknown;
+        try {
+            ImportDiagram('{"SchemaVersion":99,"ID":"a","Nodes":[],"Edges":[]}', { Format: 'json' });
+        } catch (e) { verErr = e; }
+        expect((verErr as { name?: string }).name).toBe('DiagramFormatError');
+        expect((verErr as { Code?: string }).Code).toBe('INVALID_SCHEMA_VERSION');
+        expect((verErr as { Format?: string }).Format).toBe('json');
+
+        // F-10: EncodeDiagramUtf8 replaces lone surrogates with U+FFFD while preserving valid surrogate pairs
+        const encoded = EncodeDiagramUtf8('A\uD800B\uDC00C🧀');
+        expect(DecodeDiagramUtf8(encoded)).toBe('A\uFFFDB\uFFFDC🧀');
+
+        // F-10: SVG export of lone surrogate throws typed DiagramFormatError (not untyped Error)
+        const badSvgDoc: DiagramDocument = {
+            SchemaVersion: DIAGRAM_SCHEMA_VERSION,
+            ID: 'icf-svg-surrogate',
+            Pages: [{ ID: 'p1', Name: 'P1', Order: 0 }],
+            Layers: [{ ID: 'l1', PageID: 'p1', Name: 'L1', Order: 0, Visible: true, Locked: false }],
+            Groups: [],
+            Nodes: [{ ID: 'n1', PageID: 'p1', LayerID: 'l1', Kind: 'process', Label: 'Bad\uD800Text', Position: { X: 0, Y: 0 }, Size: { Width: 100, Height: 50 }, Ports: [] }],
+            Edges: [],
+        };
+        let svgExportErr: unknown;
+        try { ExportDiagram(badSvgDoc, { Format: 'svg' }); } catch (e) { svgExportErr = e; }
+        expect((svgExportErr as { name?: string }).name).toBe('DiagramFormatError');
+        expect((svgExportErr as { Code?: string }).Code).toBe('SVG_INVALID_XML_CHARACTER');
+        expect((svgExportErr as { Format?: string }).Format).toBe('svg');
+    });
 });

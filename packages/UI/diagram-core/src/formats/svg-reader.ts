@@ -2,15 +2,15 @@
  * Safe SVG importer built by geometry/text allowlist reconstruction (§3.1–3.2, PR1-S16).
  */
 import { DiagramIdsEqual } from '../ids.js';
-import { NormalizeDiagramDocument } from '../model-validation.js';
 import {
     DIAGRAM_SCHEMA_VERSION, type DiagramAnnotation, type DiagramCardinality, type DiagramDocument,
     type DiagramEdge, type DiagramEdgeLineStyle, type DiagramEdgeRouting, type DiagramGroup,
     type DiagramMarkerKind, type DiagramNode, type DiagramPoint, type DiagramRect, type DiagramShapeKind,
 } from '../types.js';
 import {
-    AssertFormatNotAborted, BumpImportedElements, DecodeDiagramUtf8, FailFormat, FormatIdAllocator,
-    MeasureUtf8ByteLength, RoundFormatPx, SanitizeExportFileStem, SanitizeImportedColor,
+    AssertFormatNotAborted, AssertSafeFormatIdentifier, BumpImportedElements, DecodeDiagramUtf8, FailFormat,
+    FormatIdAllocator, MeasureUtf8ByteLength, NormalizeImportedDocument, RoundFormatPx, SanitizeExportFileStem,
+    SanitizeImportedColor,
     type DiagramAbortSignalLike, type DiagramFormatDiagnostic, type DiagramImportOptions, type DiagramImportResult,
 } from './contract.js';
 import { DEFAULT_DIAGRAM_FORMAT_LIMITS, ResolveDiagramFormatLimits, type DiagramFormatLimits } from './limits.js';
@@ -66,6 +66,7 @@ const MJ_EXP_MARKER_MAP: Readonly<Record<string, { Marker: DiagramMarkerKind; Ca
 
 interface PendingEdge {
     ID: string;
+    ZIndex: number;
     Start: DiagramPoint;
     End: DiagramPoint;
     Waypoints: DiagramPoint[];
@@ -82,8 +83,9 @@ interface PendingEdge {
 interface SvgCtx {
     PageID: string; LayerID: string; Limits: Readonly<DiagramFormatLimits>; Signal?: DiagramAbortSignalLike; ViewBox?: DiagramRect;
     Nodes: DiagramNode[]; Groups: DiagramGroup[]; Edges: DiagramEdge[]; Annotations: DiagramAnnotation[];
-    PendingEdges: PendingEdge[]; PendingTexts: Array<{ Text: string; Point: DiagramPoint }>;
+    PendingEdges: PendingEdge[]; PendingTexts: Array<{ Text: string; Point: DiagramPoint; ZIndex: number }>;
     Warnings: DiagramFormatDiagnostic[]; Losses: DiagramFormatDiagnostic[]; IdAlloc: FormatIdAllocator; Counter: { Count: number };
+    NextZIndex: number;
 }
 
 export function ImportSvgDiagram(input: string | Uint8Array, options: DiagramImportOptions = {}): DiagramImportResult {
@@ -103,7 +105,7 @@ export function ImportSvgDiagram(input: string | Uint8Array, options: DiagramImp
     const ctx: SvgCtx = {
         PageID: pageId, LayerID: layerId, Limits: limits, Signal: options.Signal, ViewBox: parseSvgViewBox(GetXmlAttribute(root, 'viewBox')),
         Nodes: [], Groups: [], Edges: [], Annotations: [], PendingEdges: [], PendingTexts: [],
-        Warnings: [], Losses: [], IdAlloc: idAlloc, Counter: { Count: 0 },
+        Warnings: [], Losses: [], IdAlloc: idAlloc, Counter: { Count: 0 }, NextZIndex: 0,
     };
     const titleEl = root.Children.find((c) => c.LocalName === 'title');
     const title = (titleEl ? CollectXmlText(titleEl).trim() : '') || GetXmlAttribute(root, 'aria-label')?.trim() || SanitizeExportFileStem(options.FileName, 'Imported SVG Diagram');
@@ -118,7 +120,7 @@ export function ImportSvgDiagram(input: string | Uint8Array, options: DiagramImp
         Layers: [{ ID: layerId, PageID: pageId, Name: 'Layer 1', Order: 0, Visible: true, Locked: false }],
         Nodes: ctx.Nodes, Edges: ctx.Edges, Groups: ctx.Groups, ...(ctx.Annotations.length ? { Annotations: ctx.Annotations } : {}),
     };
-    return { Document: NormalizeDiagramDocument(rawDoc, { wire: true }), Format: 'svg', Warnings: ctx.Warnings, Losses: ctx.Losses };
+    return { Document: NormalizeImportedDocument(rawDoc, 'svg', options.FileName), Format: 'svg', Warnings: ctx.Warnings, Losses: ctx.Losses };
 }
 
 function checkSvgBytes(raw: string, maxBytes: number, file?: string): string {
@@ -159,10 +161,10 @@ function reconstructElement(el: StrictXmlElement, parentMat: Readonly<SvgMatrix>
     if (tag === 'g') {
         const nodeId = GetXmlAttribute(el, 'data-node-id')?.trim(), groupId = GetXmlAttribute(el, 'data-group-id')?.trim();
         const edgeId = GetXmlAttribute(el, 'data-edge-id')?.trim(), annId = GetXmlAttribute(el, 'data-annotation-id')?.trim();
-        if (nodeId) { reconstructNodeGroup(el, nodeId, mat, ctx); return; }
-        if (groupId) { reconstructGroup(el, groupId, mat, ctx); return; }
-        if (edgeId) { reconstructEdgeGroup(el, edgeId, mat, ctx); return; }
-        if (annId) { reconstructAnnotation(el, annId, mat, ctx); return; }
+        if (nodeId) { reconstructNodeGroup(el, AssertSafeFormatIdentifier(nodeId, 'svg', el.Location, 'SVG_FORBIDDEN_IDENTIFIER'), mat, ctx); return; }
+        if (groupId) { reconstructGroup(el, AssertSafeFormatIdentifier(groupId, 'svg', el.Location, 'SVG_FORBIDDEN_IDENTIFIER'), mat, ctx); return; }
+        if (edgeId) { reconstructEdgeGroup(el, AssertSafeFormatIdentifier(edgeId, 'svg', el.Location, 'SVG_FORBIDDEN_IDENTIFIER'), mat, ctx); return; }
+        if (annId) { reconstructAnnotation(el, AssertSafeFormatIdentifier(annId, 'svg', el.Location, 'SVG_FORBIDDEN_IDENTIFIER'), mat, ctx); return; }
         for (const child of el.Children) reconstructElement(child, mat, ctx);
         return;
     }
@@ -170,7 +172,7 @@ function reconstructElement(el: StrictXmlElement, parentMat: Readonly<SvgMatrix>
         const label = CollectXmlText(el).trim();
         if (label) {
             BumpImportedElements(ctx.Counter, ctx.Limits, 'svg', el.Location);
-            ctx.PendingTexts.push({ Text: label, Point: applyMat(mat, parseNum(GetXmlAttribute(el, 'x'), 0), parseNum(GetXmlAttribute(el, 'y'), 0)) });
+            ctx.PendingTexts.push({ Text: label, Point: applyMat(mat, parseNum(GetXmlAttribute(el, 'x'), 0), parseNum(GetXmlAttribute(el, 'y'), 0)), ZIndex: ctx.NextZIndex++ });
         }
         return;
     }
@@ -178,10 +180,12 @@ function reconstructElement(el: StrictXmlElement, parentMat: Readonly<SvgMatrix>
         const pts = extractLinePoints(el, mat);
         if (pts.length >= 2) {
             BumpImportedElements(ctx.Counter, ctx.Limits, 'svg', el.Location);
-            const id = ctx.IdAlloc.Allocate(GetXmlAttribute(el, 'id') ?? 'svg-edge', 'svg-edge');
+            const rawAttrId = GetXmlAttribute(el, 'id')?.trim();
+            if (rawAttrId) AssertSafeFormatIdentifier(rawAttrId, 'svg', el.Location, 'SVG_FORBIDDEN_IDENTIFIER');
+            const id = ctx.IdAlloc.Allocate(rawAttrId ?? 'svg-edge', 'svg-edge');
             const visual = extractSvgEdgeVisualProps(el, id, ctx);
             ctx.PendingEdges.push({
-                ID: id, Start: pts[0]!, End: pts[pts.length - 1]!, Waypoints: pts.slice(1, -1),
+                ID: id, ZIndex: ctx.NextZIndex++, Start: pts[0]!, End: pts[pts.length - 1]!, Waypoints: pts.slice(1, -1),
                 Routing: pts.length === 2 ? 'straight' : 'orthogonal', ...visual,
             });
         }
@@ -195,10 +199,12 @@ function reconstructElement(el: StrictXmlElement, parentMat: Readonly<SvgMatrix>
         const isOpenUnfilled = !parsed.Closed && (fillVal === 'none' || fillVal === 'transparent') && parsed.AnchorPoints.length >= 2;
         if (isOpenUnfilled && !classifyMjStencilPath(d)) {
             BumpImportedElements(ctx.Counter, ctx.Limits, 'svg', el.Location);
-            const id = ctx.IdAlloc.Allocate(GetXmlAttribute(el, 'id') ?? 'svg-edge', 'svg-edge');
+            const rawAttrId = GetXmlAttribute(el, 'id')?.trim();
+            if (rawAttrId) AssertSafeFormatIdentifier(rawAttrId, 'svg', el.Location, 'SVG_FORBIDDEN_IDENTIFIER');
+            const id = ctx.IdAlloc.Allocate(rawAttrId ?? 'svg-edge', 'svg-edge');
             const visual = extractSvgEdgeVisualProps(el, id, ctx);
             ctx.PendingEdges.push({
-                ID: id, Start: parsed.Start, End: parsed.End, Waypoints: extractPathWaypoints(parsed),
+                ID: id, ZIndex: ctx.NextZIndex++, Start: parsed.Start, End: parsed.End, Waypoints: extractPathWaypoints(parsed),
                 Routing: classifyPathRouting(parsed), ...visual,
             });
             return;
@@ -211,11 +217,13 @@ function reconstructElement(el: StrictXmlElement, parentMat: Readonly<SvgMatrix>
     const geom = extractPrimitiveBounds(el, mat, ctx.Limits.MaxPathCommands);
     if (!geom) return;
     BumpImportedElements(ctx.Counter, ctx.Limits, 'svg', el.Location);
-    const id = ctx.IdAlloc.Allocate(GetXmlAttribute(el, 'id') ?? `svg-node-${ctx.Nodes.length + 1}`, 'svg-node');
+    const rawAttrId = GetXmlAttribute(el, 'id')?.trim();
+    if (rawAttrId) AssertSafeFormatIdentifier(rawAttrId, 'svg', el.Location, 'SVG_FORBIDDEN_IDENTIFIER');
+    const id = ctx.IdAlloc.Allocate(rawAttrId ?? `svg-node-${ctx.Nodes.length + 1}`, 'svg-node');
     const finalKind = normalizeImportedSvgNodeKind(geom.Kind, geom.Approximated, id, ctx);
     const accent = SanitizeImportedColor(getSvgPresentationProp(el, 'stroke')) ?? SanitizeImportedColor(getSvgPresentationProp(el, 'fill'));
     ctx.Nodes.push({
-        ID: id, PageID: ctx.PageID, LayerID: ctx.LayerID, Kind: finalKind, Label: GetXmlAttribute(el, 'aria-label')?.trim() || id,
+        ID: id, PageID: ctx.PageID, LayerID: ctx.LayerID, ZIndex: ctx.NextZIndex++, Kind: finalKind, Label: GetXmlAttribute(el, 'aria-label')?.trim() || id,
         Position: { X: geom.Rect.X, Y: geom.Rect.Y }, Size: { Width: geom.Rect.Width, Height: geom.Rect.Height }, Ports: [], ...(accent ? { AccentColor: accent } : {}),
     });
 }
@@ -274,7 +282,7 @@ function reconstructNodeGroup(el: StrictXmlElement, rawId: string, mat: Readonly
     const id = ctx.IdAlloc.Allocate(rawId, 'svg-node');
     const finalKind = normalizeImportedSvgNodeKind(kind, approximated, id, ctx);
     ctx.Nodes.push({
-        ID: id, PageID: ctx.PageID, LayerID: ctx.LayerID, Kind: finalKind, Label: labels[0] || rawId,
+        ID: id, PageID: ctx.PageID, LayerID: ctx.LayerID, ZIndex: ctx.NextZIndex++, Kind: finalKind, Label: labels[0] || rawId,
         ...(labels[1] ? { Subtitle: labels[1] } : {}), Position: { X: bounds.X, Y: bounds.Y }, Size: { Width: bounds.Width, Height: bounds.Height },
         Ports: [], ...(accent ? { AccentColor: accent } : {}),
     });
@@ -296,7 +304,7 @@ function reconstructGroup(el: StrictXmlElement, rawId: string, mat: Readonly<Svg
     }
     if (!bounds) return;
     BumpImportedElements(ctx.Counter, ctx.Limits, 'svg', el.Location);
-    ctx.Groups.push({ ID: ctx.IdAlloc.Allocate(rawId, 'svg-group'), PageID: ctx.PageID, LayerID: ctx.LayerID, Kind: groupKind, Label: label, Position: { X: bounds.X, Y: bounds.Y }, Size: { Width: bounds.Width, Height: bounds.Height } });
+    ctx.Groups.push({ ID: ctx.IdAlloc.Allocate(rawId, 'svg-group'), PageID: ctx.PageID, LayerID: ctx.LayerID, ZIndex: ctx.NextZIndex++, Kind: groupKind, Label: label, Position: { X: bounds.X, Y: bounds.Y }, Size: { Width: bounds.Width, Height: bounds.Height } });
 }
 
 function reconstructEdgeGroup(el: StrictXmlElement, rawId: string, mat: Readonly<SvgMatrix>, ctx: SvgCtx): void {
@@ -325,7 +333,7 @@ function reconstructEdgeGroup(el: StrictXmlElement, rawId: string, mat: Readonly
         BumpImportedElements(ctx.Counter, ctx.Limits, 'svg', el.Location);
         const edgeId = ctx.IdAlloc.Allocate(rawId, 'svg-edge');
         const visual = extractSvgEdgeVisualProps(visualEl, edgeId, ctx);
-        ctx.PendingEdges.push({ ID: edgeId, Start: start, End: end, Waypoints: waypoints, Label: label, Routing: routing, ...visual });
+        ctx.PendingEdges.push({ ID: edgeId, ZIndex: ctx.NextZIndex++, Start: start, End: end, Waypoints: waypoints, Label: label, Routing: routing, ...visual });
     }
 }
 
@@ -342,7 +350,7 @@ function reconstructAnnotation(el: StrictXmlElement, rawId: string, mat: Readonl
     if (!text) return;
     BumpImportedElements(ctx.Counter, ctx.Limits, 'svg', el.Location);
     const rect = bounds ?? { X: 0, Y: 0, Width: 140, Height: 40 };
-    ctx.Annotations.push({ ID: ctx.IdAlloc.Allocate(rawId, 'svg-ann'), PageID: ctx.PageID, LayerID: ctx.LayerID, Kind: bounds ? 'sticky' : 'label', Text: text, Position: { X: rect.X, Y: rect.Y }, Size: { Width: rect.Width, Height: rect.Height } });
+    ctx.Annotations.push({ ID: ctx.IdAlloc.Allocate(rawId, 'svg-ann'), PageID: ctx.PageID, LayerID: ctx.LayerID, ZIndex: ctx.NextZIndex++, Kind: bounds ? 'sticky' : 'label', Text: text, Position: { X: rect.X, Y: rect.Y }, Size: { Width: rect.Width, Height: rect.Height } });
 }
 
 function attachPendingTexts(ctx: SvgCtx): void {
@@ -350,7 +358,7 @@ function attachPendingTexts(ctx: SvgCtx): void {
         AssertFormatNotAborted(ctx.Signal, 'svg');
         const enclosing = ctx.Nodes.find((n) => item.Point.X >= n.Position.X && item.Point.X <= n.Position.X + n.Size.Width && item.Point.Y >= n.Position.Y && item.Point.Y <= n.Position.Y + n.Size.Height);
         if (enclosing && DiagramIdsEqual(enclosing.Label, enclosing.ID)) { enclosing.Label = item.Text; continue; }
-        ctx.Annotations.push({ ID: ctx.IdAlloc.Allocate(`svg-label-${ctx.Annotations.length + 1}`, 'svg-label'), PageID: ctx.PageID, LayerID: ctx.LayerID, Kind: 'label', Text: item.Text, Position: { X: RoundFormatPx(item.Point.X), Y: RoundFormatPx(item.Point.Y) }, Size: { Width: Math.max(60, item.Text.length * 8), Height: 24 } });
+        ctx.Annotations.push({ ID: ctx.IdAlloc.Allocate(`svg-label-${ctx.Annotations.length + 1}`, 'svg-label'), PageID: ctx.PageID, LayerID: ctx.LayerID, ZIndex: item.ZIndex, Kind: 'label', Text: item.Text, Position: { X: RoundFormatPx(item.Point.X), Y: RoundFormatPx(item.Point.Y) }, Size: { Width: Math.max(60, item.Text.length * 8), Height: 24 } });
     }
 }
 
@@ -363,7 +371,7 @@ function resolvePendingEdges(ctx: SvgCtx): void {
             continue;
         }
         ctx.Edges.push({
-            ID: p.ID, PageID: ctx.PageID, LayerID: ctx.LayerID, SourceNodeID: src.ID, TargetNodeID: tgt.ID,
+            ID: p.ID, PageID: ctx.PageID, LayerID: ctx.LayerID, ZIndex: p.ZIndex, SourceNodeID: src.ID, TargetNodeID: tgt.ID,
             ...(p.Label ? { Label: p.Label } : {}),
             ...(p.Routing ? { Routing: p.Routing } : {}),
             ...(p.LineStyle ? { LineStyle: p.LineStyle } : {}),

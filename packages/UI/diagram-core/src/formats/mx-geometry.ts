@@ -10,10 +10,17 @@ export interface MxCellStyle {
     FillColor?: string; StrokeColor?: string; StrokeWidth?: number; StartArrow?: string; EndArrow?: string;
     StartFill?: boolean; EndFill?: boolean; EdgeStyle?: string;
     ExitX?: number; ExitY?: number; EntryX?: number; EntryY?: number; Swimlane: boolean; Group: boolean; TextOnly: boolean; EdgeLabel: boolean;
+    Rotation?: number; Image?: string; GradientColor?: string; Opacity?: number; FillOpacity?: number; StrokeOpacity?: number;
+    Shadow: boolean; Glass: boolean; FlipH: boolean; FlipV: boolean;
 }
 
+const ROTATION_EPSILON = 1e-6; // Tolerance (degrees) treating near-zero/360 rotations as axis-aligned
+
 export function ParseMxStyle(raw: string | undefined): MxCellStyle {
-    const r: MxCellStyle = { Rounded: false, Dashed: false, Dotted: false, Curved: false, Html: false, Swimlane: false, Group: false, TextOnly: false, EdgeLabel: false };
+    const r: MxCellStyle = {
+        Rounded: false, Dashed: false, Dotted: false, Curved: false, Html: false, Swimlane: false, Group: false,
+        TextOnly: false, EdgeLabel: false, Shadow: false, Glass: false, FlipH: false, FlipV: false,
+    };
     if (!raw) return r;
     const entries = raw.split(';');
     for (let i = 0; i < entries.length; i++) {
@@ -50,28 +57,46 @@ export function ParseMxStyle(raw: string | undefined): MxCellStyle {
         else if (k === 'exitY') r.ExitY = num();
         else if (k === 'entryX') r.EntryX = num();
         else if (k === 'entryY') r.EntryY = num();
+        else if (k === 'rotation') { const n = num(); if (n !== undefined && Math.abs(n % 360) > ROTATION_EPSILON) r.Rotation = n; }
+        else if (k === 'image' && v && v.toLowerCase() !== 'none') r.Image = v;
+        else if (k === 'gradientColor' && v && v.toLowerCase() !== 'none') r.GradientColor = v;
+        else if (k === 'opacity') { const n = num(); if (n !== undefined && n >= 0 && n < 100) r.Opacity = n; }
+        else if (k === 'fillOpacity') { const n = num(); if (n !== undefined && n >= 0 && n < 100) r.FillOpacity = n; }
+        else if (k === 'strokeOpacity') { const n = num(); if (n !== undefined && n >= 0 && n < 100) r.StrokeOpacity = n; }
+        else if (k === 'shadow') r.Shadow = flag();
+        else if (k === 'glass') r.Glass = flag();
+        else if (k === 'flipH') r.FlipH = flag();
+        else if (k === 'flipV') r.FlipV = flag();
     }
     return r;
 }
 
-export function MapMxStyleToShapeKind(style: MxCellStyle): DiagramShapeKind {
+const PLAIN_MX_PROCESS_SHAPES: ReadonlySet<string> = new Set(['', 'rectangle', 'rect', 'rounded', 'square', 'box', 'text']);
+
+export function MapMxStyleToShapeKind(style: MxCellStyle): { Kind: DiagramShapeKind; Unsupported: boolean; SourceShape?: string } {
     const t = (style.Shape || style.BaseShape || '').toLowerCase();
-    if (t === 'rhombus' || t.includes('decision')) return 'decision';
-    if (t === 'ellipse' || t.includes('terminator') || t.includes('start') || t.includes('stadium')) return 'start-end';
-    if (t.includes('cylinder') || t.includes('database') || t.includes('datastore')) return 'database';
-    if (t === 'process' || t.includes('subprocess')) return 'subprocess';
-    if (t === 'parallelogram' || t.includes('data')) return 'data';
-    if (t.includes('document')) return 'document';
-    if (t === 'umlactor' || t === 'actor') return 'actor';
-    if (t === 'trapezoid' || t.includes('manual')) return 'manual-operation';
-    if (t === 'note') return 'note';
-    if (t === 'callout') return 'callout';
-    if (t === 'umllifeline' || t === 'lifeline') return 'lifeline';
-    if (t === 'table' || t === 'partialrectangle') return 'table';
-    if (t === 'offpageconnector' || t === 'page-reference') return 'page-reference';
-    if (style.Swimlane) return 'swimlane';
-    if (style.Group) return 'group';
-    return 'process';
+    if (t === 'image') return { Kind: 'process', Unsupported: true, SourceShape: 'image' };
+    if (t === 'rhombus' || t === 'decision' || t === 'mxgraph.flowchart.decision') return { Kind: 'decision', Unsupported: false };
+    if (t === 'ellipse' || t === 'terminator' || t === 'stadium' || t === 'mxgraph.flowchart.terminator' || t === 'mxgraph.flowchart.start_1' || t === 'mxgraph.flowchart.start_2') {
+        return { Kind: 'start-end', Unsupported: false };
+    }
+    if (t === 'cylinder' || t === 'cylinder3' || t === 'database' || t === 'datastore' || t === 'mxgraph.flowchart.database' || t === 'mxgraph.flowchart.direct_data') {
+        return { Kind: 'database', Unsupported: false };
+    }
+    if (t === 'process' || t === 'subprocess' || t === 'mxgraph.flowchart.predefined_process') return { Kind: 'subprocess', Unsupported: false };
+    if (t === 'parallelogram' || t === 'data' || t === 'mxgraph.flowchart.data') return { Kind: 'data', Unsupported: false };
+    if (t === 'document' || t === 'mxgraph.flowchart.document') return { Kind: 'document', Unsupported: false };
+    if (t === 'umlactor' || t === 'actor') return { Kind: 'actor', Unsupported: false };
+    if (t === 'trapezoid' || t === 'manual-operation' || t === 'mxgraph.flowchart.manual_operation') return { Kind: 'manual-operation', Unsupported: false };
+    if (t === 'note') return { Kind: 'note', Unsupported: false };
+    if (t === 'callout') return { Kind: 'callout', Unsupported: false };
+    if (t === 'umllifeline' || t === 'lifeline') return { Kind: 'lifeline', Unsupported: false };
+    if (t === 'table' || t === 'partialrectangle') return { Kind: 'table', Unsupported: false };
+    if (t === 'offpageconnector' || t === 'page-reference') return { Kind: 'page-reference', Unsupported: false };
+    if (style.Swimlane) return { Kind: 'swimlane', Unsupported: false };
+    if (style.Group) return { Kind: 'group', Unsupported: false };
+    if (PLAIN_MX_PROCESS_SHAPES.has(t)) return { Kind: 'process', Unsupported: false };
+    return { Kind: 'process', Unsupported: true, SourceShape: style.Shape || style.BaseShape };
 }
 
 const MX_SHAPE_TOKENS: Partial<Record<DiagramShapeKind, string>> = {

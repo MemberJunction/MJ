@@ -529,4 +529,67 @@ describe('PR1-S11: OPC .vsdx writer and independent glue verification', () => {
         expect(lossyEdgeOut.Losses.some((l) => l.Code === 'VSDX_EDGE_MARKER_LOST' && l.ElementID === 'e1')).toBe(true);
         expect(() => ExportVsdxDiagram(lossyEdgeDoc, { Format: 'vsdx', Archive: archive, Strict: true })).toThrow(/STRICT_EXPORT_LOSS/);
     });
+
+    it('F-1 & F-4: preserves ZIndex order for 12 nodes (L0..L11) and re-imports empty swimlanes/groups as DiagramGroups under Strict', () => {
+        const archive = createLocalZipPort();
+
+        // F-1: 12 nodes with ZIndex 0..11 exported with Strict:true re-import in exact L0..L11 order (not L0, L9, L10, L11, L1...)
+        const twelveDoc: DiagramDocument = {
+            SchemaVersion: DIAGRAM_SCHEMA_VERSION,
+            ID: 'icf-vsdx-zorder-12',
+            Title: 'ICF VSDX ZIndex 12',
+            Pages: [{ ID: 'p1', Name: 'P1', Order: 0, Size: { Width: 1200, Height: 600 } }],
+            Layers: [{ ID: 'l1', PageID: 'p1', Name: 'L1', Order: 0, Visible: true, Locked: false }],
+            Groups: [],
+            Nodes: Array.from({ length: 12 }, (_, i) => ({
+                ID: `znode-${12 - i}`,
+                PageID: 'p1',
+                LayerID: 'l1',
+                ZIndex: i,
+                Kind: 'process' as const,
+                Label: `L${i}`,
+                Position: { X: 40 + i * 30, Y: 80 },
+                Size: { Width: 120, Height: 60 },
+                Ports: [],
+            })),
+            Edges: [],
+        };
+        const out12 = ExportVsdxDiagram(twelveDoc, { Format: 'vsdx', Archive: archive, Strict: true });
+        expect(out12.Losses).toHaveLength(0);
+        const re12 = ImportVsdxDiagram(out12.Bytes, { Archive: archive });
+        expect(re12.Document.Nodes.map((n) => n.Label)).toEqual(Array.from({ length: 12 }, (_, i) => `L${i}`));
+
+        // F-4: empty swimlane and empty group re-import as groups (never downgraded to nodes)
+        const emptyLaneDoc: DiagramDocument = {
+            SchemaVersion: DIAGRAM_SCHEMA_VERSION,
+            ID: 'icf-vsdx-empty-lane',
+            Title: 'ICF Empty Swimlane',
+            Pages: [{ ID: 'p1', Name: 'P1', Order: 0, Size: { Width: 1600, Height: 900 } }],
+            Layers: [{ ID: 'l1', PageID: 'p1', Name: 'L1', Order: 0, Visible: true, Locked: false }],
+            Groups: [
+                {
+                    ID: 'lane-empty', PageID: 'p1', LayerID: 'l1', Kind: 'swimlane', Label: 'ICF Exception Lane',
+                    Position: { X: 500, Y: 500 }, Size: { Width: 900, Height: 300 },
+                },
+                {
+                    ID: 'grp-empty', PageID: 'p1', LayerID: 'l1', Kind: 'group', Label: 'ICF Hold Phase',
+                    Position: { X: 100, Y: 100 }, Size: { Width: 300, Height: 200 },
+                },
+            ],
+            Nodes: [],
+            Edges: [],
+        };
+        const laneOut = ExportVsdxDiagram(emptyLaneDoc, { Format: 'vsdx', Archive: archive, Strict: true });
+        expect(laneOut.Losses).toHaveLength(0);
+        const laneRe = ImportVsdxDiagram(laneOut.Bytes, { Archive: archive });
+        expect(laneRe.Document.Nodes).toHaveLength(0);
+        expect(laneRe.Document.Groups).toHaveLength(2);
+        const reLane = laneRe.Document.Groups.find((g) => g.Label === 'ICF Exception Lane')!;
+        expect(reLane.Kind).toBe('swimlane');
+        expect(Math.abs(reLane.Position.X - 500)).toBeLessThan(1);
+        expect(Math.abs(reLane.Position.Y - 500)).toBeLessThan(1);
+        expect(Math.abs(reLane.Size.Width - 900)).toBeLessThan(1);
+        expect(Math.abs(reLane.Size.Height - 300)).toBeLessThan(1);
+        expect(laneRe.Document.Groups.find((g) => g.Label === 'ICF Hold Phase')?.Kind).toBe('group');
+    });
 });

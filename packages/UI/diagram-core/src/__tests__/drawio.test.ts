@@ -517,4 +517,106 @@ describe('PR1-S12: Compressed and plain mxGraph (.drawio) codec', () => {
         expect(conflictOut.Losses.filter((l) => l.Code === 'DRAWIO_EDGE_MARKER_LOST' && l.ElementID === 'e1')).toHaveLength(2);
         expect(() => ExportDrawioDiagram(conflictDoc, { Format: 'drawio', Strict: true })).toThrow(/STRICT_EXPORT_LOSS/);
     });
+
+    it('F-1: preserves source stacking order (ZIndex) for opposite-sorted IDs and >10 shapes on import and round trip', () => {
+        const archive = createDeflatePort();
+        const oppositeOrderXml = `<mxGraphModel><root>
+            <mxCell id="0"/><mxCell id="1" parent="0"/>
+            <mxCell id="z" value="BACKDROP" style="rounded=1;" vertex="1" parent="1"><mxGeometry x="20" y="20" width="200" height="120" as="geometry"/></mxCell>
+            <mxCell id="a" value="FRONT" style="rounded=1;" vertex="1" parent="1"><mxGeometry x="60" y="50" width="120" height="60" as="geometry"/></mxCell>
+        </root></mxGraphModel>`;
+        const imported = ImportDrawioDiagram(oppositeOrderXml);
+        expect(imported.Document.Nodes.map((n) => n.Label)).toEqual(['BACKDROP', 'FRONT']);
+        expect(imported.Document.Nodes[0]!.ZIndex!).toBeLessThan(imported.Document.Nodes[1]!.ZIndex!);
+
+        // 12 nodes with ZIndex 0..11 exported plain & compressed retain L0..L11 order on re-import
+        const twelveDoc: DiagramDocument = {
+            SchemaVersion: DIAGRAM_SCHEMA_VERSION,
+            ID: 'icf-drawio-zorder-12',
+            Title: 'ICF Stacking Order 12',
+            Pages: [{ ID: 'p1', Name: 'P1', Order: 0 }],
+            Layers: [{ ID: 'l1', PageID: 'p1', Name: 'L1', Order: 0, Visible: true, Locked: false }],
+            Groups: [],
+            Nodes: Array.from({ length: 12 }, (_, i) => ({
+                ID: `item-${12 - i}`,
+                PageID: 'p1',
+                LayerID: 'l1',
+                ZIndex: i,
+                Kind: 'process' as const,
+                Label: `L${i}`,
+                Position: { X: 20 + i * 20, Y: 20 + i * 10 },
+                Size: { Width: 120, Height: 60 },
+                Ports: [],
+            })),
+            Edges: [],
+        };
+        const plainOut = ExportDrawioDiagram(twelveDoc, { Format: 'drawio', Strict: true });
+        const fromPlain = ImportDrawioDiagram(plainOut.Bytes);
+        expect(fromPlain.Document.Nodes.map((n) => n.Label)).toEqual(Array.from({ length: 12 }, (_, i) => `L${i}`));
+
+        const compOut = ExportDrawioDiagram(twelveDoc, { Format: 'drawio', CompressDrawio: true, Archive: archive, Strict: true });
+        const fromComp = ImportDrawioDiagram(compOut.Bytes, { Archive: archive });
+        expect(fromComp.Document.Nodes.map((n) => n.Label)).toEqual(Array.from({ length: 12 }, (_, i) => `L${i}`));
+    });
+
+    it('F-8: reports diagnostics for unsupported shapes, dropped images, rotation, and dropped visual styles', () => {
+        const styledXml = `<mxGraphModel><root>
+            <mxCell id="0"/><mxCell id="1" parent="0"/>
+            <mxCell id="c1" value="AWS Lambda" style="shape=mxgraph.aws4.lambda;rotation=45;gradientColor=#ff0000;opacity=20;shadow=1;flipH=1;" vertex="1" parent="1">
+                <mxGeometry x="20" y="20" width="120" height="80" as="geometry"/>
+            </mxCell>
+            <mxCell id="c2" value="Brand Emblem" style="shape=image;image=data:image/png;base64,iVBORw0KGgo=;" vertex="1" parent="1">
+                <mxGeometry x="200" y="20" width="120" height="80" as="geometry"/>
+            </mxCell>
+            <mxCell id="c3" value="Standard Box" style="rounded=1;whiteSpace=wrap;fillColor=#ffffff;strokeColor=#0076b6;" vertex="1" parent="1">
+                <mxGeometry x="380" y="20" width="120" height="80" as="geometry"/>
+            </mxCell>
+        </root></mxGraphModel>`;
+
+        const res = ImportDrawioDiagram(styledXml);
+        const lambdaNode = res.Document.Nodes.find((n) => n.Label === 'AWS Lambda')!;
+        const imgNode = res.Document.Nodes.find((n) => n.Label === 'Brand Emblem')!;
+        const stdNode = res.Document.Nodes.find((n) => n.Label === 'Standard Box')!;
+
+        expect(res.Losses.some((l) => l.Code === 'DRAWIO_UNSUPPORTED_SHAPE' && l.ElementID === lambdaNode.ID && l.Message.includes('mxgraph.aws4.lambda'))).toBe(true);
+        expect(res.Warnings.some((w) => w.Code === 'DRAWIO_SHAPE_ROTATION_APPROXIMATED' && w.ElementID === lambdaNode.ID && w.Message.includes('45'))).toBe(true);
+        expect(res.Warnings.some((w) => w.Code === 'DRAWIO_SHAPE_TRANSFORM_APPROXIMATED' && w.ElementID === lambdaNode.ID)).toBe(true);
+        expect(res.Warnings.some((w) => w.Code === 'DRAWIO_VISUAL_STYLE_DROPPED' && w.ElementID === lambdaNode.ID && w.Message.includes('gradientColor') && w.Message.includes('opacity'))).toBe(true);
+
+        expect(res.Losses.some((l) => l.Code === 'DRAWIO_IMAGE_DROPPED' && l.ElementID === imgNode.ID)).toBe(true);
+        expect(res.Losses.some((l) => l.Code === 'DRAWIO_UNSUPPORTED_SHAPE' && l.ElementID === imgNode.ID)).toBe(true);
+
+        // Standard box produces no spurious diagnostics
+        expect(res.Warnings.some((w) => w.ElementID === stdNode.ID)).toBe(false);
+        expect(res.Losses.some((l) => l.ElementID === stdNode.ID)).toBe(false);
+    });
+
+    it('F-10: handles lone UTF-16 surrogates in labels cleanly for both compressed and uncompressed draw.io export/import', () => {
+        const archive = createDeflatePort();
+        const surrogateDoc: DiagramDocument = {
+            SchemaVersion: DIAGRAM_SCHEMA_VERSION,
+            ID: 'icf-surrogate-drawio',
+            Title: 'ICF Surrogate Check',
+            Pages: [{ ID: 'p1', Name: 'P1', Order: 0 }],
+            Layers: [{ ID: 'l1', PageID: 'p1', Name: 'L1', Order: 0, Visible: true, Locked: false }],
+            Groups: [],
+            Nodes: [
+                {
+                    ID: 'n1', PageID: 'p1', LayerID: 'l1', Kind: 'process', Label: 'ICF \uD800 Cheese 🧀 \uDC00',
+                    Position: { X: 20, Y: 20 }, Size: { Width: 160, Height: 60 }, Ports: [],
+                },
+            ],
+            Edges: [],
+        };
+
+        // Uncompressed export produces valid UTF-8 and re-imports without INVALID_UTF8
+        const plain = ExportDrawioDiagram(surrogateDoc, { Format: 'drawio' });
+        const fromPlain = ImportDrawioDiagram(plain.Bytes);
+        expect(fromPlain.Document.Nodes[0]?.Label).toBe('ICF \uFFFD Cheese 🧀 \uFFFD');
+
+        // Compressed export does not throw URIError and re-imports cleanly
+        const comp = ExportDrawioDiagram(surrogateDoc, { Format: 'drawio', CompressDrawio: true, Archive: archive });
+        const fromComp = ImportDrawioDiagram(comp.Bytes, { Archive: archive });
+        expect(fromComp.Document.Nodes[0]?.Label).toBe('ICF \uFFFD Cheese 🧀 \uFFFD');
+    });
 });

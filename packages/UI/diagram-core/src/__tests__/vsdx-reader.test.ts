@@ -667,4 +667,173 @@ describe('PR1-S10: OPC .vsdx drawing reader', () => {
         expect(res.Document.Nodes).toHaveLength(1);
         expect(res.Document.Nodes[0]?.Label).toBe('Case 42 for Claire');
     });
+
+    it('F-1: assigns explicit ZIndex from source order when IDs sort opposite to paint order and with >10 shapes', () => {
+        const archive = createTestArchivePort();
+        const NS = 'http://schemas.microsoft.com/office/visio/2012/main';
+        const R = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
+        const CT = 'http://schemas.openxmlformats.org/package/2006/content-types';
+        const RELS = 'http://schemas.openxmlformats.org/package/2006/relationships';
+
+        const shapeXml = [
+            `<Shape ID="z" NameU="Process" Type="Shape"><Cell N="PinX" V="2"/><Cell N="PinY" V="4"/><Cell N="Width" V="2"/><Cell N="Height" V="1"/><Text>BACKDROP</Text></Shape>`,
+            `<Shape ID="a" NameU="Process" Type="Shape"><Cell N="PinX" V="2"/><Cell N="PinY" V="4"/><Cell N="Width" V="1"/><Cell N="Height" V="0.5"/><Text>FRONT</Text></Shape>`,
+            ...Array.from({ length: 12 }, (_, i) =>
+                `<Shape ID="${i + 1}" NameU="Process" Type="Shape"><Cell N="PinX" V="${1 + i * 0.5}"/><Cell N="PinY" V="2"/><Cell N="Width" V="1"/><Cell N="Height" V="0.5"/><Text>L${i}</Text></Shape>`),
+        ].join('');
+
+        const zip = archive.WriteZip([
+            { Name: '[Content_Types].xml', Data: EncodeDiagramUtf8(`<Types xmlns="${CT}"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/></Types>`) },
+            { Name: '_rels/.rels', Data: EncodeDiagramUtf8(`<Relationships xmlns="${RELS}"><Relationship Id="rId1" Type="http://schemas.microsoft.com/visio/2010/relationships/document" Target="visio/document.xml"/></Relationships>`) },
+            { Name: 'visio/document.xml', Data: EncodeDiagramUtf8(`<VisioDocument xmlns="${NS}"/>`) },
+            { Name: 'visio/_rels/document.xml.rels', Data: EncodeDiagramUtf8(`<Relationships xmlns="${RELS}"><Relationship Id="rId1" Type="http://schemas.microsoft.com/visio/2010/relationships/pages" Target="pages/pages.xml"/></Relationships>`) },
+            { Name: 'visio/pages/pages.xml', Data: EncodeDiagramUtf8(`<Pages xmlns="${NS}" xmlns:r="${R}"><Page ID="0" Name="Stack"><PageSheet><Cell N="PageWidth" V="10"/><Cell N="PageHeight" V="8"/></PageSheet><Rel r:id="rId1"/></Page></Pages>`) },
+            { Name: 'visio/pages/_rels/pages.xml.rels', Data: EncodeDiagramUtf8(`<Relationships xmlns="${RELS}"><Relationship Id="rId1" Type="http://schemas.microsoft.com/visio/2010/relationships/page" Target="page1.xml"/></Relationships>`) },
+            { Name: 'visio/pages/page1.xml', Data: EncodeDiagramUtf8(`<PageContents xmlns="${NS}"><Shapes>${shapeXml}</Shapes></PageContents>`) },
+        ]);
+
+        const res = ImportVsdxDiagram(zip, { Archive: archive });
+        expect(res.Document.Nodes.map((n) => n.Label)).toEqual([
+            'BACKDROP', 'FRONT', ...Array.from({ length: 12 }, (_, i) => `L${i}`),
+        ]);
+        for (let i = 1; i < res.Document.Nodes.length; i++) {
+            expect(res.Document.Nodes[i - 1]!.ZIndex!).toBeLessThan(res.Document.Nodes[i]!.ZIndex!);
+        }
+    });
+
+    it('F-5: merges partial Geometry and Connection rows cell-by-cell across masters, honors Del="1", and reports unresolved coordinates', () => {
+        const archive = createTestArchivePort();
+        const NS = 'http://schemas.microsoft.com/office/visio/2012/main';
+        const R = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
+        const CT = 'http://schemas.openxmlformats.org/package/2006/content-types';
+        const RELS = 'http://schemas.openxmlformats.org/package/2006/relationships';
+
+        const zip = archive.WriteZip([
+            { Name: '[Content_Types].xml', Data: EncodeDiagramUtf8(`<Types xmlns="${CT}"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/></Types>`) },
+            { Name: '_rels/.rels', Data: EncodeDiagramUtf8(`<Relationships xmlns="${RELS}"><Relationship Id="rId1" Type="http://schemas.microsoft.com/visio/2010/relationships/document" Target="visio/document.xml"/></Relationships>`) },
+            { Name: 'visio/document.xml', Data: EncodeDiagramUtf8(`<VisioDocument xmlns="${NS}"/>`) },
+            { Name: 'visio/_rels/document.xml.rels', Data: EncodeDiagramUtf8(`<Relationships xmlns="${RELS}"><Relationship Id="rId1" Type="http://schemas.microsoft.com/visio/2010/relationships/masters" Target="masters/masters.xml"/><Relationship Id="rId2" Type="http://schemas.microsoft.com/visio/2010/relationships/pages" Target="pages/pages.xml"/></Relationships>`) },
+            {
+                Name: 'visio/masters/masters.xml',
+                Data: EncodeDiagramUtf8(`<Masters xmlns="${NS}" xmlns:r="${R}">
+                    <Master ID="1" Name="Process" NameU="Process"><Rel r:id="rId1"/></Master>
+                    <Master ID="2" Name="Dynamic Connector" NameU="Dynamic Connector"><Rel r:id="rId2"/></Master>
+                </Masters>`),
+            },
+            {
+                Name: 'visio/masters/_rels/masters.xml.rels',
+                Data: EncodeDiagramUtf8(`<Relationships xmlns="${RELS}">
+                    <Relationship Id="rId1" Type="http://schemas.microsoft.com/visio/2010/relationships/master" Target="master1.xml"/>
+                    <Relationship Id="rId2" Type="http://schemas.microsoft.com/visio/2010/relationships/master" Target="master2.xml"/>
+                </Relationships>`),
+            },
+            {
+                Name: 'visio/masters/master1.xml',
+                Data: EncodeDiagramUtf8(`<MasterContents xmlns="${NS}"><Shapes>
+                    <Shape ID="1" NameU="Process" Type="Shape">
+                        <Cell N="Width" V="4"/><Cell N="Height" V="1"/>
+                        <Section N="Connection">
+                            <Row IX="0" N="PortA"><Cell N="X" V="0"/><Cell N="Y" V="0.5"/></Row>
+                            <Row IX="1" N="PortDeleted"><Cell N="X" V="2"/><Cell N="Y" V="1"/></Row>
+                        </Section>
+                    </Shape>
+                </Shapes></MasterContents>`),
+            },
+            {
+                Name: 'visio/masters/master2.xml',
+                Data: EncodeDiagramUtf8(`<MasterContents xmlns="${NS}"><Shapes>
+                    <Shape ID="1" NameU="Dynamic Connector" Type="Shape">
+                        <Cell N="ObjType" V="2"/>
+                        <Section N="Geometry" IX="0">
+                            <Row T="MoveTo" IX="1"><Cell N="X" V="0"/><Cell N="Y" V="0"/></Row>
+                            <Row T="LineTo" IX="2"><Cell N="X" V="3"/><Cell N="Y" V="2"/></Row>
+                            <Row T="LineTo" IX="3"><Cell N="X" V="8"/><Cell N="Y" V="0"/></Row>
+                        </Section>
+                    </Shape>
+                </Shapes></MasterContents>`),
+            },
+            { Name: 'visio/pages/pages.xml', Data: EncodeDiagramUtf8(`<Pages xmlns="${NS}" xmlns:r="${R}"><Page ID="0" Name="PartialRows"><PageSheet><Cell N="PageWidth" V="12"/><Cell N="PageHeight" V="8"/></PageSheet><Rel r:id="rId1"/></Page></Pages>`) },
+            { Name: 'visio/pages/_rels/pages.xml.rels', Data: EncodeDiagramUtf8(`<Relationships xmlns="${RELS}"><Relationship Id="rId1" Type="http://schemas.microsoft.com/visio/2010/relationships/page" Target="page1.xml"/></Relationships>`) },
+            {
+                Name: 'visio/pages/page1.xml',
+                Data: EncodeDiagramUtf8(`<PageContents xmlns="${NS}"><Shapes>
+                    <Shape ID="1" Master="1" Type="Shape">
+                        <Cell N="PinX" V="2"/><Cell N="PinY" V="4"/><Cell N="Width" V="4"/><Cell N="Height" V="1"/>
+                        <Section N="Connection">
+                            <Row IX="0"><Cell N="X" V="4"/></Row>
+                            <Row IX="1" Del="1"/>
+                        </Section>
+                        <Text>OverridePortShape</Text>
+                    </Shape>
+                    <Shape ID="2" Master="1" Type="Shape">
+                        <Cell N="PinX" V="9"/><Cell N="PinY" V="4"/><Cell N="Width" V="2"/><Cell N="Height" V="1"/>
+                        <Section N="Connection">
+                            <Row IX="2"><Cell N="X" V="1"/></Row>
+                        </Section>
+                        <Text>UnresolvedPortShape</Text>
+                    </Shape>
+                    <Shape ID="10" Master="2" Type="Shape">
+                        <Cell N="ObjType" V="2"/>
+                        <Cell N="BeginX" V="0"/><Cell N="BeginY" V="4"/><Cell N="EndX" V="8"/><Cell N="EndY" V="4"/>
+                        <Section N="Geometry" IX="0">
+                            <Row T="MoveTo" IX="1"><Cell N="X" V="0.5"/></Row>
+                            <Row T="LineTo" IX="2"><Cell N="X" V="6"/></Row>
+                        </Section>
+                        <Text>PartialMoveAndBend</Text>
+                    </Shape>
+                    <Shape ID="11" Master="2" Type="Shape">
+                        <Cell N="ObjType" V="2"/>
+                        <Cell N="BeginX" V="0"/><Cell N="BeginY" V="4"/><Cell N="EndX" V="8"/><Cell N="EndY" V="4"/>
+                        <Section N="Geometry" IX="0">
+                            <Row IX="2" Del="1"/>
+                        </Section>
+                        <Text>DeletedBend</Text>
+                    </Shape>
+                    <Shape ID="12" Type="Shape">
+                        <Cell N="ObjType" V="2"/>
+                        <Cell N="BeginX" V="0"/><Cell N="BeginY" V="4"/><Cell N="EndX" V="8"/><Cell N="EndY" V="4"/>
+                        <Section N="Geometry" IX="0">
+                            <Row T="MoveTo" IX="1"><Cell N="X" V="0"/></Row>
+                            <Row T="LineTo" IX="2"><Cell N="X" V="6"/><Cell N="Y" V="2"/></Row>
+                            <Row T="LineTo" IX="3"><Cell N="X" V="8"/><Cell N="Y" V="0"/></Row>
+                        </Section>
+                        <Text>UnresolvedStartKeepBend</Text>
+                    </Shape>
+                </Shapes><Connects>
+                    <Connect FromSheet="10" FromCell="BeginX" ToSheet="1" ToCell="PinX"/>
+                    <Connect FromSheet="10" FromCell="EndX" ToSheet="2" ToCell="PinX"/>
+                    <Connect FromSheet="11" FromCell="BeginX" ToSheet="1" ToCell="PinX"/>
+                    <Connect FromSheet="11" FromCell="EndX" ToSheet="2" ToCell="PinX"/>
+                    <Connect FromSheet="12" FromCell="BeginX" ToSheet="1" ToCell="PinX"/>
+                    <Connect FromSheet="12" FromCell="EndX" ToSheet="2" ToCell="PinX"/>
+                </Connects></PageContents>`),
+            },
+        ]);
+
+        const res = ImportVsdxDiagram(zip, { Archive: archive });
+
+        // 1. Shape 1 overrides only X=4 on a 4-inch-wide shape (Y=0.5 inherited) -> port lands on 'right'; IX=1 deleted
+        const shape1 = res.Document.Nodes.find((n) => n.Label === 'OverridePortShape')!;
+        expect(shape1.Ports).toHaveLength(1);
+        expect(shape1.Ports[0]?.Side).toBe('right');
+        expect(shape1.Ports[0]?.Label).toBe('PortA');
+
+        // 2. Shape 2 adds IX=2 with only X (no master Y) -> records VSDX_UNRESOLVED_CONNECTION_POINT loss
+        const shape2 = res.Document.Nodes.find((n) => n.Label === 'UnresolvedPortShape')!;
+        expect(res.Losses.some((l) => l.Code === 'VSDX_UNRESOLVED_CONNECTION_POINT' && l.ElementID === shape2.ID)).toBe(true);
+
+        // 3. Connector 10 overrides MoveTo IX=1 (X only) and LineTo IX=2 (X=6, Y=2 inherited) -> waypoint (6*96=576, (8-(4+2))*96=192)
+        const edge10 = res.Document.Edges.find((e) => e.Label === 'PartialMoveAndBend')!;
+        expect(edge10.Waypoints).toEqual([{ X: 576, Y: 192 }]);
+        expect(res.Losses.some((l) => l.ElementID === edge10.ID)).toBe(false);
+
+        // 4. Connector 11 deletes middle row IX=2 -> zero waypoints
+        const edge11 = res.Document.Edges.find((e) => e.Label === 'DeletedBend')!;
+        expect(edge11.Waypoints).toBeUndefined();
+
+        // 5. Connector 12 has unmastered MoveTo with missing Y -> reports loss AND preserves real bend IX=2 instead of slicing it off
+        const edge12 = res.Document.Edges.find((e) => e.Label === 'UnresolvedStartKeepBend')!;
+        expect(edge12.Waypoints).toEqual([{ X: 576, Y: 192 }]);
+        expect(res.Losses.some((l) => l.Code === 'VSDX_UNRESOLVED_GEOMETRY_ROW' && l.ElementID === edge12.ID)).toBe(true);
+    });
 });

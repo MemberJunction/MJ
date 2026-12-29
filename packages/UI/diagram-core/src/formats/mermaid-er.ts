@@ -5,8 +5,9 @@ import { CanonicalDiagramKey, DiagramIdMap } from '../ids.js';
 import { NormalizeDiagramDocument } from '../model-validation.js';
 import { DIAGRAM_SCHEMA_VERSION, type DiagramCardinality, type DiagramDocument, type DiagramEdge, type DiagramNode } from '../types.js';
 import {
-    AssertFormatNotAborted, BumpImportedElements, EncodeDiagramUtf8, EnforceStrictExport, FailFormat, FormatIdAllocator,
-    SanitizeExportFileStem, type DiagramAbortSignalLike, type DiagramExportOptions, type DiagramExportResult,
+    AssertFormatNotAborted, AssertSafeFormatIdentifier, BumpImportedElements, EncodeDiagramUtf8,
+    EnforceStrictExport, FailFormat, FormatIdAllocator, NormalizeImportedDocument, SanitizeExportFileStem,
+    type DiagramAbortSignalLike, type DiagramExportOptions, type DiagramExportResult,
     type DiagramFormatDiagnostic, type DiagramImportOptions, type DiagramImportResult,
 } from './contract.js';
 import type { DiagramFormatLimits } from './limits.js';
@@ -49,6 +50,7 @@ export function ParseMermaidErLines(
     let currentEntityId: string | null = null;
 
     const ensureEntity = (rawName: string, label: string | undefined, line: MermaidSourceLine): DiagramNode => {
+        AssertSafeFormatIdentifier(rawName, 'mermaid', { File: fileName, Line: line.Line, Column: line.Column }, 'MERMAID_FORBIDDEN_IDENTIFIER');
         const canonical = CanonicalDiagramKey(rawName);
         const existing = nodeById.Get(canonical);
         if (existing) {
@@ -123,7 +125,7 @@ export function ParseMermaidErLines(
         Pages: [{ ID: pageId, Name: 'Page 1', Order: 0 }], Layers: [{ ID: layerId, PageID: pageId, Name: 'Layer 1', Order: 0, Visible: true, Locked: false }],
         Nodes: nodes, Edges: edges, Groups: [], SemanticModel: { Kind: 'er', Entities: entities },
     };
-    return { Document: NormalizeDiagramDocument(rawDoc, { wire: true }), Format: 'mermaid', Warnings: warnings, Losses: losses };
+    return { Document: NormalizeImportedDocument(rawDoc, 'mermaid', fileName), Format: 'mermaid', Warnings: warnings, Losses: losses };
 }
 
 function parseErEntityHeader(raw: string): { ID: string; Label?: string } | null {

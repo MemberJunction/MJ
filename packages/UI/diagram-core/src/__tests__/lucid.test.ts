@@ -603,4 +603,137 @@ describe('PR1-S13: Standard Import (.lucid) codec and budgets', () => {
         const s2Node = mixedRes.Document.Nodes.find((n) => n.Label === 'On L1')!;
         expect(mixedRes.Warnings.some((w) => w.Code === 'LUCID_GROUP_MEMBER_LAYER_NORMALIZED' && w.ElementID === s2Node.ID)).toBe(true);
     });
+
+    it('F-1: preserves source stacking order (ZIndex) for opposite-sorted IDs and >10 shapes on import and round trip', () => {
+        const raw = JSON.stringify({
+            version: 1,
+            title: 'ICF Stacking Order',
+            pages: [{
+                id: 'p1',
+                shapes: [
+                    { id: 'z', type: 'process', boundingBox: { x: 20, y: 20, w: 200, h: 120 }, text: 'BACKDROP' },
+                    { id: 'a', type: 'process', boundingBox: { x: 60, y: 50, w: 120, h: 60 }, text: 'FRONT' },
+                ],
+                lines: [],
+                groups: [],
+            }],
+        });
+        const imp = ImportLucidDiagram(raw);
+        expect(imp.Document.Nodes.map((n) => n.Label)).toEqual(['BACKDROP', 'FRONT']);
+        expect(imp.Document.Nodes[0]!.ZIndex!).toBeLessThan(imp.Document.Nodes[1]!.ZIndex!);
+
+        // 12 nodes with ZIndex 0..11 + interleaved annotation retain exact paint order through export/import
+        const twelveDoc: DiagramDocument = {
+            SchemaVersion: DIAGRAM_SCHEMA_VERSION,
+            ID: 'icf-lucid-zorder-12',
+            Title: 'ICF Lucid ZIndex 12',
+            Pages: [{ ID: 'p1', Name: 'P1', Order: 0 }],
+            Layers: [{ ID: 'l1', PageID: 'p1', Name: 'L1', Order: 0, Visible: true, Locked: false }],
+            Groups: [],
+            Nodes: Array.from({ length: 12 }, (_, i) => ({
+                ID: `item-${12 - i}`,
+                PageID: 'p1',
+                LayerID: 'l1',
+                ZIndex: i * 2,
+                Kind: 'process' as const,
+                Label: `L${i}`,
+                Position: { X: 20 + i * 20, Y: 40 },
+                Size: { Width: 120, Height: 60 },
+                Ports: [],
+            })),
+            Annotations: [
+                { ID: 'ann-mid', PageID: 'p1', LayerID: 'l1', ZIndex: 5, Kind: 'sticky', Text: 'MID_NOTE', Position: { X: 100, Y: 100 }, Size: { Width: 120, Height: 50 } },
+            ],
+            Edges: [],
+        };
+        const out = ExportLucidDiagram(twelveDoc, { Format: 'lucid', Strict: true });
+        const re = ImportLucidDiagram(out.Bytes);
+        const labels = re.Document.Nodes.map((n) => n.Label);
+        expect(labels.indexOf('L0')).toBe(0);
+        expect(labels.indexOf('L2')).toBe(2);
+        expect(labels.indexOf('MID_NOTE')).toBe(3);
+        expect(labels.indexOf('L3')).toBe(4);
+        expect(labels.indexOf('L11')).toBe(12);
+    });
+
+    it('F-4: preserves swimlane Kind and bounds for populated and empty lanes and reports Orientation/AccentColor losses under Strict', () => {
+        const laneDoc: DiagramDocument = {
+            SchemaVersion: DIAGRAM_SCHEMA_VERSION,
+            ID: 'icf-lucid-swimlanes',
+            Title: 'ICF Swimlanes',
+            Pages: [{ ID: 'p1', Name: 'P1', Order: 0 }],
+            Layers: [{ ID: 'l1', PageID: 'p1', Name: 'L1', Order: 0, Visible: true, Locked: false }],
+            Groups: [
+                {
+                    ID: 'lane-pop', PageID: 'p1', LayerID: 'l1', ZIndex: 0, Kind: 'swimlane', Label: 'Populated Lane',
+                    Position: { X: 500, Y: 500 }, Size: { Width: 900, Height: 300 },
+                },
+                {
+                    ID: 'lane-empty', PageID: 'p1', LayerID: 'l1', ZIndex: 1, Kind: 'swimlane', Label: 'Empty Lane',
+                    Position: { X: 500, Y: 850 }, Size: { Width: 900, Height: 300 },
+                },
+            ],
+            Nodes: [
+                {
+                    ID: 'n1', PageID: 'p1', LayerID: 'l1', GroupID: 'lane-pop', Kind: 'process', Label: 'Task',
+                    Position: { X: 600, Y: 600 }, Size: { Width: 100, Height: 50 }, Ports: [],
+                },
+            ],
+            Edges: [],
+        };
+
+        const strictOut = ExportLucidDiagram(laneDoc, { Format: 'lucid', Strict: true });
+        expect(strictOut.Losses).toHaveLength(0);
+        const reopened = ImportLucidDiagram(strictOut.Bytes);
+        const pop = reopened.Document.Groups.find((g) => g.Label === 'Populated Lane')!;
+        const empty = reopened.Document.Groups.find((g) => g.Label === 'Empty Lane')!;
+        expect(pop.Kind).toBe('swimlane');
+        expect(pop.Position).toEqual({ X: 500, Y: 500 });
+        expect(pop.Size).toEqual({ Width: 900, Height: 300 });
+        expect(empty.Kind).toBe('swimlane');
+        expect(empty.Position).toEqual({ X: 500, Y: 850 });
+        expect(empty.Size).toEqual({ Width: 900, Height: 300 });
+
+        // Orientation & AccentColor are reported as losses and rejected by Strict:true
+        const styledLaneDoc: DiagramDocument = {
+            ...laneDoc,
+            Groups: [{ ...laneDoc.Groups[0]!, Orientation: 'vertical', AccentColor: '#0076b6' }],
+        };
+        const styledOut = ExportLucidDiagram(styledLaneDoc, { Format: 'lucid' });
+        expect(styledOut.Losses.some((l) => l.Code === 'LUCID_GROUP_METADATA_LOST' && l.Message.includes('Orientation') && l.Message.includes('AccentColor'))).toBe(true);
+        expect(() => ExportLucidDiagram(styledLaneDoc, { Format: 'lucid', Strict: true })).toThrow(/STRICT_EXPORT_LOSS/);
+    });
+
+    it('F-6 & F-9: rejects 150,000 empty Lucid layers with DiagramFormatError (no RangeError) and enforces 2 MB export document limit', () => {
+        // F-6: 150,000 empty layers inside 2 MB and token cap throws ELEMENT_LIMIT_EXCEEDED, never RangeError
+        const manyLayersJson = `{"version":1,"pages":[{"id":"p1","shapes":[],"layers":[${Array.from({ length: 150_000 }, () => '{}').join(',')}]}]}`;
+        let layerErr: unknown;
+        try { ImportLucidDiagram(manyLayersJson); } catch (e) { layerErr = e; }
+        expect(layerErr).toBeInstanceOf(Error);
+        expect((layerErr as { name?: string; Code?: string }).name).toBe('DiagramFormatError');
+        expect((layerErr as { Code?: string }).Code).toBe('ELEMENT_LIMIT_EXCEEDED');
+
+        // F-9: 6,000 simple nodes compactly serialize under 2 MB and re-import cleanly
+        const nodes6k: DiagramDocument = {
+            SchemaVersion: DIAGRAM_SCHEMA_VERSION,
+            ID: 'icf-lucid-6k',
+            Title: 'ICF 6K Nodes',
+            Pages: [{ ID: 'p1', Name: 'P1', Order: 0 }],
+            Layers: [{ ID: 'l1', PageID: 'p1', Name: 'L1', Order: 0, Visible: true, Locked: false }],
+            Groups: [],
+            Nodes: Array.from({ length: 6_000 }, (_, i) => ({
+                ID: `n${i}`, PageID: 'p1', LayerID: 'l1', Kind: 'process' as const, Label: `S${i}`,
+                Position: { X: (i % 100) * 160, Y: Math.floor(i / 100) * 80 }, Size: { Width: 120, Height: 50 }, Ports: [],
+            })),
+            Edges: [],
+        };
+        const compact6k = ExportLucidDiagram(nodes6k, { Format: 'lucid' });
+        expect(compact6k.Bytes.byteLength).toBeLessThanOrEqual(2_000_000);
+        const re6k = ImportLucidDiagram(compact6k.Bytes);
+        expect(re6k.Document.Nodes).toHaveLength(6_000);
+
+        // Oversize export (6,000 nodes with pretty printing or lower document budget) throws LUCID_DOCUMENT_LIMIT_EXCEEDED before returning
+        expect(() => ExportLucidDiagram(nodes6k, { Format: 'lucid', PrettyJson: true })).toThrow(/LUCID_DOCUMENT_LIMIT_EXCEEDED/);
+        expect(() => ExportLucidDiagram(nodes6k, { Format: 'lucid', Limits: { StandardImportMaxDocumentBytes: 50_000 } })).toThrow(/LUCID_DOCUMENT_LIMIT_EXCEEDED/);
+    });
 });

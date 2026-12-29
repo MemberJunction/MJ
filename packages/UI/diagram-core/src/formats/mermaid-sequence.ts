@@ -5,8 +5,9 @@ import { CanonicalDiagramKey, DiagramIdMap, DiagramIdSet } from '../ids.js';
 import { NormalizeDiagramDocument } from '../model-validation.js';
 import { DIAGRAM_SCHEMA_VERSION, type DiagramAnnotation, type DiagramDocument, type DiagramEdge, type DiagramNode, type DiagramSequenceEvent } from '../types.js';
 import {
-    AssertFormatNotAborted, BumpImportedElements, EncodeDiagramUtf8, EnforceStrictExport, FailFormat, FormatIdAllocator,
-    SanitizeExportFileStem, type DiagramAbortSignalLike, type DiagramExportOptions, type DiagramExportResult,
+    AssertFormatNotAborted, AssertSafeFormatIdentifier, BumpImportedElements, EncodeDiagramUtf8,
+    EnforceStrictExport, FailFormat, FormatIdAllocator, NormalizeImportedDocument, SanitizeExportFileStem,
+    type DiagramAbortSignalLike, type DiagramExportOptions, type DiagramExportResult,
     type DiagramFormatDiagnostic, type DiagramImportOptions, type DiagramImportResult,
 } from './contract.js';
 import type { DiagramFormatLimits } from './limits.js';
@@ -55,6 +56,7 @@ export function ParseMermaidSequenceLines(
     const counter = { Count: 0 };
 
     const ensureParticipant = (rawId: string, label: string | undefined, isActor: boolean, line: MermaidSourceLine): DiagramNode => {
+        AssertSafeFormatIdentifier(rawId, 'mermaid', { File: fileName, Line: line.Line, Column: line.Column }, 'MERMAID_FORBIDDEN_IDENTIFIER');
         const canonical = CanonicalDiagramKey(rawId);
         const existing = nodeById.Get(canonical);
         if (existing) { if (label) existing.Label = label; if (isActor) existing.Kind = 'actor'; return existing; }
@@ -167,7 +169,7 @@ export function ParseMermaidSequenceLines(
         Nodes: nodes, Edges: edges, Groups: [], ...(annotations.length ? { Annotations: annotations } : {}),
         SemanticModel: { Kind: 'sequence', Participants: participants, Events: events },
     };
-    return { Document: NormalizeDiagramDocument(rawDoc, { wire: true }), Format: 'mermaid', Warnings: [], Losses: [] };
+    return { Document: NormalizeImportedDocument(rawDoc, 'mermaid', fileName), Format: 'mermaid', Warnings: [], Losses: [] };
 }
 
 function parseFragmentStart(text: string, lower: string): { Event: { Kind: OpenFragmentKind | 'else'; Label?: string }; Keyword: string } | null {

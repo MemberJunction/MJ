@@ -8,9 +8,10 @@ import {
     type DiagramEdge, type DiagramMarkerKind, type DiagramNode,
 } from '../types.js';
 import {
-    AssertFormatNotAborted, BumpImportedElements, EncodeDiagramUtf8, EnforceStrictExport, FailFormat, FormatIdAllocator,
-    SanitizeExportFileStem, type DiagramAbortSignalLike, type DiagramExportOptions, type DiagramExportResult,
-    type DiagramFormatDiagnostic, type DiagramImportOptions, type DiagramImportResult,
+    AssertFormatNotAborted, AssertSafeFormatIdentifier, BumpImportedElements, EncodeDiagramUtf8,
+    EnforceStrictExport, FailFormat, FormatIdAllocator, NormalizeImportedDocument, SanitizeExportFileStem,
+    type DiagramAbortSignalLike, type DiagramExportOptions, type DiagramExportResult,
+    type DiagramFormatDiagnostic, type DiagramFormatLocation, type DiagramImportOptions, type DiagramImportResult,
 } from './contract.js';
 import type { DiagramFormatLimits } from './limits.js';
 import {
@@ -85,6 +86,7 @@ export function ParseMermaidClassLines(
     let currentClassId: string | null = null;
 
     const ensureClass = (rawId: string, label: string | undefined, line: MermaidSourceLine): DiagramNode => {
+        AssertSafeFormatIdentifier(rawId, 'mermaid', { File: fileName, Line: line.Line, Column: line.Column }, 'MERMAID_FORBIDDEN_IDENTIFIER');
         const canonical = CanonicalDiagramKey(rawId);
         const existing = nodeById.Get(canonical);
         if (existing) { if (label) existing.Label = label; return existing; }
@@ -105,17 +107,7 @@ export function ParseMermaidClassLines(
         const loc = { File: fileName, Line: line.Line, Column: line.Column };
         if (currentClassId) {
             if (text === '}') { currentClassId = null; continue; }
-            if (text.startsWith('<<') && text.endsWith('>>')) {
-                losses.push({
-                    Code: 'MERMAID_CLASS_STEREOTYPE_OMITTED',
-                    Message: `Class stereotype '${text}' on '${currentClassId}' cannot be stored in the class semantic model and was omitted.`,
-                    ElementID: currentClassId,
-                    Location: loc,
-                });
-                continue;
-            }
-            const m = parseClassMemberLine(text);
-            if (m) classes[currentClassId]!.push(m);
+            applyClassBodyItem(currentClassId, text, loc, classes, losses);
             continue;
         }
         if (text.toLowerCase().startsWith('direction ')) continue;
@@ -137,11 +129,24 @@ export function ParseMermaidClassLines(
                 }
             }
         }
-        if (text.startsWith('class ')) {
-            const rest = text.slice(6).trim(), opens = rest.endsWith('{');
-            const parsed = parseClassHeader((opens ? rest.slice(0, -1) : rest).trim());
+        if (text === 'class' || text.startsWith('class ') || text.startsWith('class\t')) {
+            const parsed = parseClassHeader(text.slice(5).trim(), loc);
             const node = ensureClass(parsed.ID, parsed.Label, line);
-            if (opens) currentClassId = node.ID;
+            for (const styleName of parsed.Styles) {
+                losses.push({
+                    Code: 'MERMAID_CLASS_STYLE_OMITTED',
+                    Message: `Class style suffix ':::${styleName}' on '${node.ID}' cannot be represented and was omitted.`,
+                    ElementID: node.ID,
+                    Location: loc,
+                });
+            }
+            if (parsed.InlineBody !== undefined) {
+                for (const item of splitInlineClassBody(parsed.InlineBody)) {
+                    applyClassBodyItem(node.ID, item, loc, classes, losses);
+                }
+            } else if (parsed.OpensBlock) {
+                currentClassId = node.ID;
+            }
             continue;
         }
         const rel = parseClassRelationship(text);
@@ -172,11 +177,15 @@ export function ParseMermaidClassLines(
             continue;
         }
         const colon = text.indexOf(':');
-        if (colon > 0 && !text.slice(0, colon).trim().includes(' ')) {
-            const node = ensureClass(text.slice(0, colon).trim(), undefined, line);
-            const m = parseClassMemberLine(text.slice(colon + 1).trim());
-            if (m) classes[node.ID]!.push(m);
-            continue;
+        if (colon > 0 && text[colon + 1] !== ':') {
+            const left = text.slice(0, colon).trim();
+            const validId = readClassIdentifier(left, 0);
+            if (validId && validId.NextIndex === left.length) {
+                const node = ensureClass(validId.Value, undefined, line);
+                const m = parseClassMemberLine(text.slice(colon + 1).trim());
+                if (m) classes[node.ID]!.push(m);
+                continue;
+            }
         }
         FailFormat('MERMAID_CLASS_SYNTAX_ERROR', `Unrecognized classDiagram statement on line ${line.Line}.`, 'mermaid', loc);
     }
@@ -217,7 +226,54 @@ export function ParseMermaidClassLines(
         Pages: [{ ID: pageId, Name: 'Page 1', Order: 0 }], Layers: [{ ID: layerId, PageID: pageId, Name: 'Layer 1', Order: 0, Visible: true, Locked: false }],
         Nodes: nodes, Edges: edges, Groups: [], SemanticModel: { Kind: 'class', Classes: classes, Relationships: relationships },
     };
-    return { Document: NormalizeDiagramDocument(rawDoc, { wire: true }), Format: 'mermaid', Warnings: warnings, Losses: losses };
+    return { Document: NormalizeImportedDocument(rawDoc, 'mermaid', fileName), Format: 'mermaid', Warnings: warnings, Losses: losses };
+}
+
+interface ParsedClassHeader {
+    ID: string;
+    Label?: string;
+    Styles: string[];
+    OpensBlock: boolean;
+    InlineBody?: string;
+}
+
+function applyClassBodyItem(
+    classId: string,
+    rawItem: string,
+    loc: DiagramFormatLocation,
+    classes: Record<string, DiagramClassMember[]>,
+    losses: DiagramFormatDiagnostic[],
+): void {
+    const text = rawItem.trim();
+    if (!text) return;
+    if (text.startsWith('<<') && text.endsWith('>>')) {
+        losses.push({
+            Code: 'MERMAID_CLASS_STEREOTYPE_OMITTED',
+            Message: `Class stereotype '${text}' on '${classId}' cannot be stored in the class semantic model and was omitted.`,
+            ElementID: classId,
+            Location: loc,
+        });
+        return;
+    }
+    const member = parseClassMemberLine(text);
+    if (member) classes[classId]!.push(member);
+}
+
+function splitInlineClassBody(body: string): string[] {
+    const items: string[] = [];
+    let start = 0, inQ = false;
+    for (let i = 0; i < body.length; i++) {
+        const ch = body[i]!;
+        if (ch === '"') { inQ = !inQ; continue; }
+        if (!inQ && ch === ';') {
+            const slice = body.slice(start, i).trim();
+            if (slice) items.push(slice);
+            start = i + 1;
+        }
+    }
+    const tail = body.slice(start).trim();
+    if (tail) items.push(tail);
+    return items;
 }
 
 function mapClassMultiplicityToCardinality(raw: string): DiagramCardinality | undefined {
@@ -229,14 +285,64 @@ function mapClassMultiplicityToCardinality(raw: string): DiagramCardinality | un
     return undefined;
 }
 
-function parseClassHeader(raw: string): { ID: string; Label?: string } {
-    const b = raw.indexOf('[');
-    if (b > 0 && raw.endsWith(']')) {
-        let lbl = raw.slice(b + 1, -1).trim();
-        if (lbl.startsWith('"') && lbl.endsWith('"') && lbl.length >= 2) lbl = lbl.slice(1, -1);
-        return { ID: raw.slice(0, b).trim(), Label: UnescapeMermaidLabel(lbl) };
+function parseClassHeader(raw: string, loc: DiagramFormatLocation): ParsedClassHeader {
+    const idMatch = readClassIdentifier(raw, 0);
+    if (!idMatch) {
+        FailFormat('MERMAID_INVALID_CLASS_ID', `Expected a valid class identifier in 'class ${raw}'.`, 'mermaid', loc);
     }
-    return { ID: raw.split(/\s+/)[0] ?? raw };
+    AssertSafeFormatIdentifier(idMatch.Value, 'mermaid', loc, 'MERMAID_FORBIDDEN_IDENTIFIER');
+    let pos = idMatch.NextIndex;
+    let label: string | undefined;
+    const styles: string[] = [];
+
+    const consumeStyles = (): void => {
+        while (raw.startsWith(':::', pos)) {
+            const styleId = readClassIdentifier(raw, pos + 3);
+            if (!styleId) {
+                FailFormat('MERMAID_INVALID_CLASS_SUFFIX', `Expected style class name after ':::' in 'class ${raw}'.`, 'mermaid', loc);
+            }
+            styles.push(styleId.Value);
+            pos = styleId.NextIndex;
+        }
+    };
+
+    consumeStyles();
+    if (raw[pos] === '[') {
+        let close = -1, inQ = false;
+        for (let i = pos + 1; i < raw.length; i++) {
+            const ch = raw[i]!;
+            if (ch === '"') inQ = !inQ;
+            else if (ch === ']' && !inQ) { close = i; break; }
+        }
+        if (close < 0) {
+            FailFormat('MERMAID_CLASS_SYNTAX_ERROR', `Unclosed label bracket in 'class ${raw}'.`, 'mermaid', loc);
+        }
+        let lbl = raw.slice(pos + 1, close).trim();
+        if (lbl.startsWith('"') && lbl.endsWith('"') && lbl.length >= 2) lbl = lbl.slice(1, -1);
+        label = UnescapeMermaidLabel(lbl);
+        pos = close + 1;
+        consumeStyles();
+    }
+
+    pos = skipClassSpaces(raw, pos);
+    if (pos === raw.length) {
+        return { ID: idMatch.Value, ...(label !== undefined ? { Label: label } : {}), Styles: styles, OpensBlock: false };
+    }
+    if (raw[pos] === '{') {
+        const afterBrace = skipClassSpaces(raw, pos + 1);
+        if (afterBrace === raw.length) {
+            return { ID: idMatch.Value, ...(label !== undefined ? { Label: label } : {}), Styles: styles, OpensBlock: true };
+        }
+        if (raw.endsWith('}')) {
+            const inlineBody = raw.slice(afterBrace, -1).trim();
+            if (inlineBody.includes('{') || inlineBody.includes('}')) {
+                FailFormat('MERMAID_CLASS_SYNTAX_ERROR', `Nested or stray braces inside single-line class body '${raw}'.`, 'mermaid', loc);
+            }
+            return { ID: idMatch.Value, ...(label !== undefined ? { Label: label } : {}), Styles: styles, OpensBlock: false, InlineBody: inlineBody };
+        }
+        FailFormat('MERMAID_CLASS_SYNTAX_ERROR', `Unexpected trailing text after '{' in class header '${raw}'.`, 'mermaid', loc);
+    }
+    FailFormat('MERMAID_CLASS_SYNTAX_ERROR', `Unexpected trailing text '${raw.slice(pos)}' in class declaration.`, 'mermaid', loc);
 }
 
 function parseClassMemberLine(raw: string): DiagramClassMember | null {
@@ -360,7 +466,7 @@ function readClassIdentifier(text: string, start: number): { Value: string; Next
 function readClassQuoted(text: string, start: number): { Value: string; NextIndex: number } | null {
     if (text[start] !== '"') return null;
     for (let i = start + 1; i < text.length; i++) {
-        if (text[i] === '"' && text[i - 1] !== '\\') {
+        if (text[i] === '"') {
             return { Value: text.slice(start + 1, i), NextIndex: i + 1 };
         }
     }
@@ -376,7 +482,7 @@ function findUnquotedChar(text: string, target: string): number {
     let inQuotes = false;
     for (let i = 0; i < text.length; i++) {
         const ch = text[i]!;
-        if (ch === '"' && text[i - 1] !== '\\') { inQuotes = !inQuotes; continue; }
+        if (ch === '"') { inQuotes = !inQuotes; continue; }
         if (!inQuotes && ch === target) return i;
     }
     return -1;
@@ -439,7 +545,7 @@ export function ExportMermaidClassDiagram(doc: DiagramDocument, options: Diagram
                             : dashed ? '..>' : '-->';
         const srcMult = e.SourceCardinality ? ` "${CARDINALITY_TO_CLASS_MULT[e.SourceCardinality]}"` : '';
         const tgtMult = e.TargetCardinality ? ` "${CARDINALITY_TO_CLASS_MULT[e.TargetCardinality]}"` : '';
-        lines.push(`    ${src}${srcMult} ${op}${tgtMult} ${tgt}${e.Label?.trim() ? ` : ${EscapeMermaidLabel(e.Label.trim())}` : ''}`);
+        lines.push(`    ${src}${srcMult} ${op}${tgtMult} ${tgt}${e.Label?.trim() ? ` : ${EscapeMermaidLabel(e.Label.trim()).replace(/:/g, '#58;')}` : ''}`);
     }
     const fileName = `${SanitizeExportFileStem(options.FileName ?? normalized.Title, 'class')}.mmd`;
     AssertGeneratedMermaidSafe(lines, fileName);

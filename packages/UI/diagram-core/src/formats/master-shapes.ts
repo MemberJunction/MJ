@@ -10,8 +10,8 @@ import { CollectXmlText, FindXmlChild, FindXmlChildren, GetXmlAttribute, type St
 
 export const DRAWING_PX_PER_INCH = 96; // §3.2 standard 96 CSS pixels per drawing inch
 
-export interface DrawingConnectionPoint { Ix: string; Name?: string; X: number; Y: number; DirX?: number; DirY?: number; }
-export interface DrawingGeometryRow { Type: string; X: number; Y: number; Relative: boolean; }
+export interface DrawingConnectionPoint { Ix: string; Name?: string; X?: number; Y?: number; DirX?: number; DirY?: number; Deleted?: boolean; }
+export interface DrawingGeometryRow { SectionIx?: string; Ix?: string; Type?: string; X?: number; Y?: number; Relative?: boolean; Deleted?: boolean; }
 export interface DrawingAffineTransform { A: number; B: number; C: number; D: number; E: number; F: number; }
 
 export interface DrawingExpansionBudget {
@@ -46,6 +46,10 @@ export interface ParsedDrawingShape {
     Cells: Map<string, string>;
     ConnectionPoints: DrawingConnectionPoint[];
     GeometryRows: DrawingGeometryRow[];
+    DeletedConnectionSection?: boolean;
+    DeletedGeometrySections?: string[];
+    UnresolvedConnectionCount?: number;
+    UnresolvedGeometryCount?: number;
     HasApproximatedGeometry: boolean;
     HasUnsupportedEffect: boolean;
     Text: string;
@@ -90,38 +94,75 @@ export function ParseDrawingShapeElement(
     }
     const connectionPoints: DrawingConnectionPoint[] = [];
     const geometryRows: DrawingGeometryRow[] = [];
+    let deletedConnectionSection = false;
+    const deletedGeometrySections: string[] = [];
     let hasApproximatedGeometry = false;
+    let geomSecSeq = 0;
     for (const sec of FindXmlChildren(element, 'Section', DRAWING_XML_NAMESPACE)) {
         const secName = GetXmlAttribute(sec, 'N')?.trim();
+        const secDeleted = GetXmlAttribute(sec, 'Del')?.trim() === '1';
         if (secName === 'Connection') {
+            if (secDeleted) {
+                deletedConnectionSection = true;
+                continue;
+            }
+            let connRowSeq = 0;
             for (const row of FindXmlChildren(sec, 'Row', DRAWING_XML_NAMESPACE)) {
-                const rc = readRowCells(row);
-                const x = parseFiniteNumber(rc.get('X')), y = parseFiniteNumber(rc.get('Y'));
-                if (x !== undefined && y !== undefined) {
-                    if (connectionPoints.length >= maxConnectionPoints) {
-                        FailFormat(
-                            'VSDX_CONNECTION_POINT_LIMIT_EXCEEDED',
-                            `Shape connection point count exceeded limit (${maxConnectionPoints}).`,
-                            'vsdx',
-                            row.Location,
-                        );
-                    }
-                    connectionPoints.push({
-                        Ix: GetXmlAttribute(row, 'IX')?.trim() ?? String(connectionPoints.length),
-                        Name: GetXmlAttribute(row, 'N')?.trim() || undefined,
-                        X: x, Y: y, DirX: parseFiniteNumber(rc.get('DirX')), DirY: parseFiniteNumber(rc.get('DirY')),
-                    });
+                if (connectionPoints.length >= maxConnectionPoints) {
+                    FailFormat(
+                        'VSDX_CONNECTION_POINT_LIMIT_EXCEEDED',
+                        `Shape connection point count exceeded limit (${maxConnectionPoints}).`,
+                        'vsdx',
+                        row.Location,
+                    );
                 }
+                const ix = GetXmlAttribute(row, 'IX')?.trim() ?? String(connRowSeq);
+                connRowSeq++;
+                const deleted = GetXmlAttribute(row, 'Del')?.trim() === '1';
+                const rc = readRowCells(row);
+                const x = parseFiniteNumber(rc.get('X'));
+                const y = parseFiniteNumber(rc.get('Y'));
+                const dirX = parseFiniteNumber(rc.get('DirX'));
+                const dirY = parseFiniteNumber(rc.get('DirY'));
+                const rowName = GetXmlAttribute(row, 'N')?.trim() || undefined;
+                connectionPoints.push({
+                    Ix: ix,
+                    ...(rowName ? { Name: rowName } : {}),
+                    ...(x !== undefined ? { X: x } : {}),
+                    ...(y !== undefined ? { Y: y } : {}),
+                    ...(dirX !== undefined ? { DirX: dirX } : {}),
+                    ...(dirY !== undefined ? { DirY: dirY } : {}),
+                    ...(deleted ? { Deleted: true } : {}),
+                });
             }
         } else if (secName === 'Geometry') {
+            const secIx = GetXmlAttribute(sec, 'IX')?.trim() ?? String(geomSecSeq);
+            geomSecSeq++;
+            if (secDeleted) {
+                deletedGeometrySections.push(secIx);
+                continue;
+            }
+            let geomRowSeq = 1;
             for (const row of FindXmlChildren(sec, 'Row', DRAWING_XML_NAMESPACE)) {
-                const rowType = GetXmlAttribute(row, 'T')?.trim() ?? '';
-                if (!rowType) continue;
-                if (geometryRows.length >= maxPathCommands) FailFormat('VSDX_PATH_LIMIT_EXCEEDED', `Shape geometry row count exceeded limit (${maxPathCommands}).`, 'vsdx', row.Location);
-                if (APPROX_GEOM_TYPES.has(rowType)) hasApproximatedGeometry = true;
+                if (geometryRows.length >= maxPathCommands) {
+                    FailFormat('VSDX_PATH_LIMIT_EXCEEDED', `Shape geometry row count exceeded limit (${maxPathCommands}).`, 'vsdx', row.Location);
+                }
+                const ix = GetXmlAttribute(row, 'IX')?.trim() ?? String(geomRowSeq);
+                geomRowSeq++;
+                const deleted = GetXmlAttribute(row, 'Del')?.trim() === '1';
+                const rowType = GetXmlAttribute(row, 'T')?.trim() || undefined;
+                if (rowType && APPROX_GEOM_TYPES.has(rowType)) hasApproximatedGeometry = true;
                 const rc = readRowCells(row);
-                const x = parseFiniteNumber(rc.get('X')), y = parseFiniteNumber(rc.get('Y'));
-                if (x !== undefined && y !== undefined) geometryRows.push({ Type: rowType, X: x, Y: y, Relative: rowType.startsWith('Rel') });
+                const x = parseFiniteNumber(rc.get('X'));
+                const y = parseFiniteNumber(rc.get('Y'));
+                geometryRows.push({
+                    SectionIx: secIx,
+                    Ix: ix,
+                    ...(rowType ? { Type: rowType, Relative: rowType.startsWith('Rel') } : {}),
+                    ...(x !== undefined ? { X: x } : {}),
+                    ...(y !== undefined ? { Y: y } : {}),
+                    ...(deleted ? { Deleted: true } : {}),
+                });
             }
         }
     }
@@ -135,6 +176,8 @@ export function ParseDrawingShapeElement(
         MasterID: GetXmlAttribute(element, 'Master')?.trim() || undefined,
         MasterShapeID: GetXmlAttribute(element, 'MasterShape')?.trim() || undefined,
         Cells: cells, ConnectionPoints: connectionPoints, GeometryRows: geometryRows,
+        ...(deletedConnectionSection ? { DeletedConnectionSection: true } : {}),
+        ...(deletedGeometrySections.length > 0 ? { DeletedGeometrySections: deletedGeometrySections } : {}),
         HasApproximatedGeometry: hasApproximatedGeometry, HasUnsupportedEffect: hasUnsupportedEffect,
         Text: textEl ? CollectXmlText(textEl).replace(/\r\n?/g, '\n').trim() : '', Children: children,
     };
@@ -160,43 +203,156 @@ export function IndexMasterShapes(rootShapes: readonly ParsedDrawingShape[]): Ma
     return map;
 }
 
-function chargeDirectShapeBudget(shape: ParsedDrawingShape, budget: DrawingExpansionBudget | undefined): void {
-    if (!budget) return;
-    if (shape.ConnectionPoints.length > budget.MaxConnectionPointsPerShape) {
-        FailFormat('VSDX_CONNECTION_POINT_LIMIT_EXCEEDED', `Shape '${shape.ID}' connection point count (${shape.ConnectionPoints.length}) exceeded limit (${budget.MaxConnectionPointsPerShape}).`, 'vsdx');
-    }
-    if (budget.ExpandedPorts + shape.ConnectionPoints.length > budget.MaxExpandedPorts) {
-        FailFormat('VSDX_EXPANSION_BUDGET_EXCEEDED', `Expanded connection port count exceeded import budget (${budget.MaxExpandedPorts}).`, 'vsdx');
-    }
-    if (budget.ExpandedCells + shape.Cells.size > budget.MaxExpandedCells) {
-        FailFormat('VSDX_EXPANSION_BUDGET_EXCEEDED', `Expanded shape cell count exceeded import budget (${budget.MaxExpandedCells}).`, 'vsdx');
-    }
-    if (budget.ExpandedGeometryRows + shape.GeometryRows.length > budget.MaxExpandedGeometryRows) {
-        FailFormat('VSDX_EXPANSION_BUDGET_EXCEEDED', `Expanded shape geometry row count exceeded import budget (${budget.MaxExpandedGeometryRows}).`, 'vsdx');
-    }
-    budget.ExpandedPorts += shape.ConnectionPoints.length;
-    budget.ExpandedCells += shape.Cells.size;
-    budget.ExpandedGeometryRows += shape.GeometryRows.length;
+function compareDrawingIx(a: string, b: string): number {
+    const na = Number(a), nb = Number(b);
+    if (Number.isFinite(na) && Number.isFinite(nb)) return na - nb;
+    return a < b ? -1 : a > b ? 1 : 0;
 }
 
 function precheckMasterLayersBudget(layers: readonly ParsedDrawingShape[], budget: DrawingExpansionBudget | undefined): void {
     if (!budget) return;
-    let effectiveGeomCount = 0;
     for (const layer of layers) {
-        if (layer.GeometryRows.length > 0) effectiveGeomCount = layer.GeometryRows.length;
-        if (layer.ConnectionPoints.length > budget.MaxConnectionPointsPerShape) {
-            FailFormat('VSDX_CONNECTION_POINT_LIMIT_EXCEEDED', `Master shape connection point count (${layer.ConnectionPoints.length}) exceeded per-shape limit (${budget.MaxConnectionPointsPerShape}).`, 'vsdx');
+        const activeConns = layer.ConnectionPoints.filter((cp) => !cp.Deleted).length;
+        if (activeConns > budget.MaxConnectionPointsPerShape) {
+            FailFormat('VSDX_CONNECTION_POINT_LIMIT_EXCEEDED', `Master shape connection point count (${activeConns}) exceeded per-shape limit (${budget.MaxConnectionPointsPerShape}).`, 'vsdx');
         }
-        if (budget.ExpandedPorts + layer.ConnectionPoints.length > budget.MaxExpandedPorts) {
+        if (budget.ExpandedPorts + activeConns > budget.MaxExpandedPorts) {
             FailFormat('VSDX_EXPANSION_BUDGET_EXCEEDED', `Master port expansion exceeded import budget (${budget.MaxExpandedPorts}).`, 'vsdx');
         }
         if (budget.ExpandedCells + layer.Cells.size > budget.MaxExpandedCells) {
             FailFormat('VSDX_EXPANSION_BUDGET_EXCEEDED', `Master cell expansion exceeded import budget (${budget.MaxExpandedCells}).`, 'vsdx');
         }
     }
-    if (budget.ExpandedGeometryRows + effectiveGeomCount > budget.MaxExpandedGeometryRows) {
-        FailFormat('VSDX_EXPANSION_BUDGET_EXCEEDED', `Master geometry expansion exceeded import budget (${budget.MaxExpandedGeometryRows}).`, 'vsdx');
+}
+
+function mergeShapeLayers(
+    layers: readonly ParsedDrawingShape[],
+    baseShape: ParsedDrawingShape,
+    effectiveMasterId: string | undefined,
+    budget: DrawingExpansionBudget | undefined,
+): ParsedDrawingShape {
+    precheckMasterLayersBudget(layers, budget);
+    const mergedCells = new Map<string, string>();
+    const connByIx = new Map<string, DrawingConnectionPoint>();
+    const geomBySection = new Map<string, Map<string, DrawingGeometryRow>>();
+    let totalGeomCount = 0;
+    let mergedText = '', hasEffect = false;
+
+    for (const layer of layers) {
+        for (const [k, v] of layer.Cells.entries()) {
+            if (budget && !mergedCells.has(k) && budget.ExpandedCells + mergedCells.size + 1 > budget.MaxExpandedCells) {
+                FailFormat('VSDX_EXPANSION_BUDGET_EXCEEDED', `Expanded shape cell count exceeded import budget (${budget.MaxExpandedCells}).`, 'vsdx');
+            }
+            mergedCells.set(k, v);
+        }
+        if (layer.DeletedConnectionSection) connByIx.clear();
+        for (const cp of layer.ConnectionPoints) {
+            if (cp.Deleted) {
+                connByIx.delete(cp.Ix);
+                continue;
+            }
+            const prev = connByIx.get(cp.Ix);
+            if (budget && !prev) {
+                if (connByIx.size + 1 > budget.MaxConnectionPointsPerShape) {
+                    FailFormat('VSDX_CONNECTION_POINT_LIMIT_EXCEEDED', `Merged shape connection point count exceeded limit (${budget.MaxConnectionPointsPerShape}).`, 'vsdx');
+                }
+                if (budget.ExpandedPorts + connByIx.size + 1 > budget.MaxExpandedPorts) {
+                    FailFormat('VSDX_EXPANSION_BUDGET_EXCEEDED', `Expanded connection port count exceeded import budget (${budget.MaxExpandedPorts}).`, 'vsdx');
+                }
+            }
+            connByIx.set(cp.Ix, {
+                Ix: cp.Ix,
+                ...(cp.Name ?? prev?.Name ? { Name: cp.Name ?? prev?.Name } : {}),
+                ...(cp.X !== undefined ? { X: cp.X } : prev?.X !== undefined ? { X: prev.X } : {}),
+                ...(cp.Y !== undefined ? { Y: cp.Y } : prev?.Y !== undefined ? { Y: prev.Y } : {}),
+                ...(cp.DirX !== undefined ? { DirX: cp.DirX } : prev?.DirX !== undefined ? { DirX: prev.DirX } : {}),
+                ...(cp.DirY !== undefined ? { DirY: cp.DirY } : prev?.DirY !== undefined ? { DirY: prev.DirY } : {}),
+            });
+        }
+        for (const delSec of layer.DeletedGeometrySections ?? []) {
+            const existingSec = geomBySection.get(delSec);
+            if (existingSec) {
+                totalGeomCount -= existingSec.size;
+                geomBySection.delete(delSec);
+            }
+        }
+        let fallbackRowIdx = 1;
+        for (const row of layer.GeometryRows) {
+            const secIx = row.SectionIx ?? '0';
+            const rowIx = row.Ix ?? String(fallbackRowIdx++);
+            if (row.Deleted) {
+                const existingSec = geomBySection.get(secIx);
+                if (existingSec?.delete(rowIx)) totalGeomCount--;
+                continue;
+            }
+            let secMap = geomBySection.get(secIx);
+            if (!secMap) {
+                secMap = new Map<string, DrawingGeometryRow>();
+                geomBySection.set(secIx, secMap);
+            }
+            const prev = secMap.get(rowIx);
+            if (!prev) {
+                if (budget && budget.ExpandedGeometryRows + totalGeomCount + 1 > budget.MaxExpandedGeometryRows) {
+                    FailFormat('VSDX_EXPANSION_BUDGET_EXCEEDED', `Expanded shape geometry row count exceeded import budget (${budget.MaxExpandedGeometryRows}).`, 'vsdx');
+                }
+                totalGeomCount++;
+            }
+            const mergedType = row.Type ?? prev?.Type;
+            const mergedRel = row.Type !== undefined ? row.Type.startsWith('Rel') : (row.Relative ?? prev?.Relative ?? false);
+            secMap.set(rowIx, {
+                SectionIx: secIx,
+                Ix: rowIx,
+                ...(mergedType ? { Type: mergedType } : {}),
+                Relative: mergedRel,
+                ...(row.X !== undefined ? { X: row.X } : prev?.X !== undefined ? { X: prev.X } : {}),
+                ...(row.Y !== undefined ? { Y: row.Y } : prev?.Y !== undefined ? { Y: prev.Y } : {}),
+            });
+        }
+        if (layer.Text) mergedText = layer.Text;
+        hasEffect ||= layer.HasUnsupportedEffect;
     }
+
+    const resolvedConnections: DrawingConnectionPoint[] = [];
+    let unresolvedConnCount = 0;
+    const sortedConnKeys = [...connByIx.keys()].sort(compareDrawingIx);
+    for (const key of sortedConnKeys) {
+        const pt = connByIx.get(key)!;
+        if (pt.X !== undefined && pt.Y !== undefined) resolvedConnections.push(pt);
+        else unresolvedConnCount++;
+    }
+
+    const mergedGeom: DrawingGeometryRow[] = [];
+    let unresolvedGeomCount = 0;
+    let hasApprox = false;
+    const sortedSections = [...geomBySection.keys()].sort(compareDrawingIx);
+    for (const secIx of sortedSections) {
+        const secMap = geomBySection.get(secIx)!;
+        const sortedRows = [...secMap.keys()].sort(compareDrawingIx);
+        for (const rowIx of sortedRows) {
+            const row = secMap.get(rowIx)!;
+            if (row.Type && APPROX_GEOM_TYPES.has(row.Type)) hasApprox = true;
+            if (row.X === undefined || row.Y === undefined) unresolvedGeomCount++;
+            mergedGeom.push(row);
+        }
+    }
+
+    if (budget) {
+        budget.ExpandedCells += mergedCells.size;
+        budget.ExpandedPorts += resolvedConnections.length;
+        budget.ExpandedGeometryRows += mergedGeom.length;
+    }
+    return {
+        ...baseShape,
+        ...(effectiveMasterId ? { MasterID: effectiveMasterId } : {}),
+        Cells: mergedCells,
+        ConnectionPoints: resolvedConnections,
+        GeometryRows: mergedGeom,
+        ...(unresolvedConnCount > 0 ? { UnresolvedConnectionCount: unresolvedConnCount } : {}),
+        ...(unresolvedGeomCount > 0 ? { UnresolvedGeometryCount: unresolvedGeomCount } : {}),
+        HasApproximatedGeometry: hasApprox,
+        HasUnsupportedEffect: hasEffect,
+        Text: mergedText,
+    };
 }
 
 export function ResolveShapeWithMaster(
@@ -208,8 +364,7 @@ export function ResolveShapeWithMaster(
 ): { Resolved: ParsedDrawingShape; MasterName: string } {
     const effectiveMasterId = shape.MasterID ?? inheritedMasterId;
     if (!effectiveMasterId) {
-        chargeDirectShapeBudget(shape, budget);
-        return { Resolved: shape, MasterName: '' };
+        return { Resolved: mergeShapeLayers([shape], shape, undefined, budget), MasterName: '' };
     }
     const chain: ParsedDrawingShape[] = [];
     const visited = new Set<string>();
@@ -228,47 +383,11 @@ export function ResolveShapeWithMaster(
         else { curMasterId = master.BaseMasterID; curShapeId = undefined; }
     }
     if (chain.length === 0) {
-        chargeDirectShapeBudget(shape, budget);
-        return { Resolved: shape, MasterName: masterName };
+        return { Resolved: mergeShapeLayers([shape], shape, effectiveMasterId, budget), MasterName: masterName };
     }
     const layers = [...chain.reverse(), shape];
-    precheckMasterLayersBudget(layers, budget);
-    const mergedCells = new Map<string, string>();
-    const connByIx = new Map<string, DrawingConnectionPoint>();
-    let mergedGeom: DrawingGeometryRow[] = [], mergedText = '', hasApprox = false, hasEffect = false;
-    for (const layer of layers) {
-        for (const [k, v] of layer.Cells.entries()) {
-            if (budget && !mergedCells.has(k) && budget.ExpandedCells + mergedCells.size + 1 > budget.MaxExpandedCells) {
-                FailFormat('VSDX_EXPANSION_BUDGET_EXCEEDED', `Expanded shape cell count exceeded import budget (${budget.MaxExpandedCells}).`, 'vsdx');
-            }
-            mergedCells.set(k, v);
-        }
-        for (const cp of layer.ConnectionPoints) {
-            if (budget && !connByIx.has(cp.Ix)) {
-                if (connByIx.size + 1 > budget.MaxConnectionPointsPerShape) {
-                    FailFormat('VSDX_CONNECTION_POINT_LIMIT_EXCEEDED', `Merged shape connection point count exceeded limit (${budget.MaxConnectionPointsPerShape}).`, 'vsdx');
-                }
-                if (budget.ExpandedPorts + connByIx.size + 1 > budget.MaxExpandedPorts) {
-                    FailFormat('VSDX_EXPANSION_BUDGET_EXCEEDED', `Expanded connection port count exceeded import budget (${budget.MaxExpandedPorts}).`, 'vsdx');
-                }
-            }
-            connByIx.set(cp.Ix, cp);
-        }
-        if (layer.GeometryRows.length > 0) mergedGeom = layer.GeometryRows;
-        if (layer.Text) mergedText = layer.Text;
-        hasApprox ||= layer.HasApproximatedGeometry;
-        hasEffect ||= layer.HasUnsupportedEffect;
-    }
-    if (budget) {
-        budget.ExpandedCells += mergedCells.size;
-        budget.ExpandedPorts += connByIx.size;
-        budget.ExpandedGeometryRows += mergedGeom.length;
-    }
     return {
-        Resolved: {
-            ...shape, MasterID: effectiveMasterId, Cells: mergedCells, ConnectionPoints: [...connByIx.values()],
-            GeometryRows: mergedGeom, HasApproximatedGeometry: hasApprox, HasUnsupportedEffect: hasEffect, Text: mergedText,
-        },
+        Resolved: mergeShapeLayers(layers, shape, effectiveMasterId, budget),
         MasterName: masterName,
     };
 }
@@ -346,7 +465,9 @@ export function BuildPortsFromConnectionPoints(
 ): DiagramPort[] {
     const safeW = Math.max(0.01, wIn), safeH = Math.max(0.01, hIn);
     const useTransformed = Boolean(transform && pageHeightInches !== undefined && canvasRect && canvasRect.Width > 0 && canvasRect.Height > 0);
-    return points.map((pt) => {
+    const out: DiagramPort[] = [];
+    for (const pt of points) {
+        if (pt.X === undefined || pt.Y === undefined) continue;
         let rx: number;
         let ry: number;
         if (useTransformed) {
@@ -360,12 +481,13 @@ export function BuildPortsFromConnectionPoints(
         }
         const min = Math.min(rx, 1 - rx, ry, 1 - ry);
         const side: DiagramSide = min === rx ? 'left' : min === 1 - rx ? 'right' : min === ry ? 'top' : 'bottom';
-        return {
+        out.push({
             ID: `${nodeId}-conn-${pt.Ix}`, Direction: 'both', Side: side,
             OffsetRatio: RoundFormatPx(side === 'left' || side === 'right' ? ry : rx),
             ...(pt.Name ? { Label: pt.Name } : {}),
-        };
-    });
+        });
+    }
+    return out;
 }
 
 function clamp01(n: number): number { return Number.isFinite(n) ? Math.max(0, Math.min(1, n)) : 0.5; }

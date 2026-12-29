@@ -9,16 +9,17 @@ import {
     type DiagramGroup, type DiagramLayoutDirection, type DiagramMarkerKind, type DiagramNode, type DiagramShapeKind,
 } from '../types.js';
 import {
-    AssertFormatNotAborted, BumpImportedElements, EncodeDiagramUtf8, EnforceStrictExport, FailFormat, FormatIdAllocator,
-    SanitizeExportFileStem, SanitizeFormatId, type DiagramAbortSignalLike, type DiagramExportOptions,
-    type DiagramExportResult, type DiagramFormatDiagnostic, type DiagramFormatLocation, type DiagramImportOptions,
+    AssertFormatNotAborted, AssertSafeFormatIdentifier, BumpImportedElements, EncodeDiagramUtf8,
+    EnforceStrictExport, FailFormat, FormatIdAllocator, NormalizeImportedDocument, SanitizeExportFileStem,
+    SanitizeFormatId, type DiagramAbortSignalLike, type DiagramExportOptions, type DiagramExportResult,
+    type DiagramFormatDiagnostic, type DiagramFormatLocation, type DiagramImportOptions,
     type DiagramImportResult,
 } from './contract.js';
 import type { DiagramFormatLimits } from './limits.js';
 import {
     ApplyBoundedMermaidLayout, AssertGeneratedMermaidSafe, CollectMermaidExportScope, EscapeMermaidLabel,
-    GuardMermaidProgress, MermaidSymbolTable, ScanMermaidLines, SplitMermaidStatements, UnescapeMermaidLabel,
-    type MermaidSourceLine,
+    GuardMermaidProgress, MERMAID_STATEMENT_BUDGET_MULTIPLIER, MermaidSymbolTable, ScanMermaidLines,
+    SplitMermaidStatements, UnescapeMermaidLabel, type MermaidSourceLine,
 } from './mermaid-lexer.js';
 
 const DEFAULT_NODE_W = 200; // Default width (px) for imported Mermaid flowchart nodes
@@ -59,7 +60,8 @@ export function ParseMermaidFlowchartLines(
 ): DiagramImportResult {
     AssertFormatNotAborted(signal, 'mermaid');
     if (lines.length === 0) FailFormat('MERMAID_EMPTY', 'Mermaid flowchart input is empty.', 'mermaid', { File: fileName });
-    const firstLineStmts = SplitMermaidStatements(lines[0]!);
+    const maxStatements = limits.MaxImportedElements * MERMAID_STATEMENT_BUDGET_MULTIPLIER;
+    const firstLineStmts = SplitMermaidStatements(lines[0]!, maxStatements, fileName);
     if (firstLineStmts.length === 0) FailFormat('MERMAID_EMPTY', 'Mermaid flowchart input is empty.', 'mermaid', { File: fileName });
     const headerParts = firstLineStmts[0]!.Text.split(/\s+/);
     if (headerParts[0] !== 'flowchart' && headerParts[0] !== 'graph') {
@@ -75,10 +77,21 @@ export function ParseMermaidFlowchartLines(
     const seenSubgraphEdgeLosses = new Set<string>();
     const counter = { Count: 0 };
 
-    const allStatements: MermaidSourceLine[] = [...firstLineStmts.slice(1)];
+    const allStatements: MermaidSourceLine[] = [];
+    for (let s = 1; s < firstLineStmts.length; s++) allStatements.push(firstLineStmts[s]!);
     for (let li = 1; li < lines.length; li++) {
         AssertFormatNotAborted(signal, 'mermaid');
-        allStatements.push(...SplitMermaidStatements(lines[li]!));
+        const remaining = maxStatements - allStatements.length;
+        if (remaining <= 0) {
+            FailFormat(
+                'MERMAID_STATEMENT_LIMIT_EXCEEDED',
+                `Mermaid flowchart statement count exceeded budget (${maxStatements}).`,
+                'mermaid',
+                { File: fileName, Line: lines[li]!.Line, Column: lines[li]!.Column, Offset: lines[li]!.Offset },
+            );
+        }
+        const split = SplitMermaidStatements(lines[li]!, remaining, fileName);
+        for (const stmt of split) allStatements.push(stmt);
     }
 
     const subgraphAuthoredIds = new DiagramIdSet();
@@ -86,10 +99,12 @@ export function ParseMermaidFlowchartLines(
     let subgraphCount = 0;
     for (let idx = 0; idx < allStatements.length; idx++) {
         AssertFormatNotAborted(signal, 'mermaid');
-        const text = allStatements[idx]!.Text, lower = text.toLowerCase();
+        const stmt = allStatements[idx]!;
+        const text = stmt.Text, lower = text.toLowerCase();
         if (lower.startsWith('subgraph ') || lower.startsWith('subgraph\t')) {
             subgraphCount++;
             const rawSub = parseSubgraphHeader(text.slice('subgraph'.length).trim(), subgraphCount);
+            AssertSafeFormatIdentifier(rawSub.ID, 'mermaid', { File: fileName, Line: stmt.Line, Column: stmt.Column }, 'MERMAID_FORBIDDEN_IDENTIFIER');
             subgraphAuthoredIds.Add(rawSub.ID);
             const uniqueGroupId = idAlloc.Allocate(rawSub.ID, `subgraph-${subgraphCount}`);
             subgraphByStmtIdx.set(idx, { ID: uniqueGroupId, Label: rawSub.Label });
@@ -97,6 +112,7 @@ export function ParseMermaidFlowchartLines(
     }
 
     const resolveEndpoint = (ep: ParsedEndpoint, line: MermaidSourceLine): { IsSubgraph: boolean; ID: string } => {
+        AssertSafeFormatIdentifier(ep.ID, 'mermaid', { File: fileName, Line: line.Line, Column: line.Column }, 'MERMAID_FORBIDDEN_IDENTIFIER');
         if (subgraphAuthoredIds.Has(ep.ID)) return { IsSubgraph: true, ID: ep.ID };
         const existing = nodes.Get(ep.ID);
         if (existing) {
@@ -192,7 +208,7 @@ export function ParseMermaidFlowchartLines(
         Nodes: nodeOrder, Edges: edges, Groups: groups, SemanticModel: { Kind: 'flowchart', Directions: subgraphDirections },
     };
     if (groups.length > 0) rawDoc.Groups = AutoSizeDiagramGroups(rawDoc);
-    return { Document: NormalizeDiagramDocument(rawDoc, { wire: true }), Format: 'mermaid', Warnings: warnings, Losses: losses };
+    return { Document: NormalizeImportedDocument(rawDoc, 'mermaid', fileName), Format: 'mermaid', Warnings: warnings, Losses: losses };
 }
 
 function parseSubgraphHeader(rest: string, index: number): { ID: string; Label: string } {
@@ -291,7 +307,7 @@ function readNodeSpec(text: string, start: number, stmt: MermaidSourceLine, file
             let p = end + spec.Open.length, inQ = false;
             let matched = false;
             while (p < text.length) {
-                if (text[p] === '"' && text[p - 1] !== '\\') { inQ = !inQ; p++; continue; }
+                if (text[p] === '"') { inQ = !inQ; p++; continue; }
                 if (!inQ && text.startsWith(spec.Close, p)) {
                     endpoint = { ID: id, Kind: spec.Kind, Label: UnescapeMermaidLabel(stripQuotes(text.slice(end + spec.Open.length, p).trim())) };
                     nextIdx = p + spec.Close.length;
@@ -341,7 +357,7 @@ function readFlowConnector(text: string, start: number, stmt: MermaidSourceLine,
         if (text[nextIdx] === '|') {
             let close = -1, inQ = false;
             for (let p = nextIdx + 1; p < text.length; p++) {
-                if (text[p] === '"' && text[p - 1] !== '\\') inQ = !inQ;
+                if (text[p] === '"') inQ = !inQ;
                 else if (text[p] === '|' && !inQ) { close = p; break; }
             }
             if (close < 0) FailFormat('MERMAID_UNCLOSED_LABEL', 'Unclosed |label| on flowchart connector.', 'mermaid', { File: fileName, Line: stmt.Line, Column: stmt.Column + nextIdx });
@@ -374,7 +390,7 @@ function readFlowConnector(text: string, start: number, stmt: MermaidSourceLine,
 function findInlineConnectorClose(text: string, from: number, arrowEnd: string, plainEnd: string): { Index: number; TokenLen: number; Arrow: boolean } | null {
     let inQ = false;
     for (let p = from; p < text.length; p++) {
-        if (text[p] === '"' && text[p - 1] !== '\\') { inQ = !inQ; continue; }
+        if (text[p] === '"') { inQ = !inQ; continue; }
         if (inQ) continue;
         if (text.startsWith(arrowEnd, p) && p > from) return { Index: p, TokenLen: arrowEnd.length, Arrow: true };
         if (text.startsWith(plainEnd, p) && p > from) return { Index: p, TokenLen: plainEnd.length, Arrow: false };

@@ -463,4 +463,88 @@ describe('PR1-S14: ReDoS-safe Mermaid lexer, flowchart, and state dialects', () 
         expect(() => ExportMermaidFlowchart(makeFlow({}, 'javascript:alert(1)'), { Format: 'mermaid' })).toThrow(/MERMAID_ACTIVE_CONTENT_FORBIDDEN/);
         expect(() => ExportMermaidStateDiagram(makeFlow({}, '%%{init:{"securityLevel":"loose"}}%%'), { Format: 'mermaid' })).toThrow(/MERMAID_DIRECTIVE_FORBIDDEN/);
     });
+
+    it('F-3: round-trips trailing backslashes in flowchart and stateDiagram under Strict and validates with real Mermaid parser', async () => {
+        const mermaid = await loadRealMermaidParser();
+        const pathLabel = 'C:\\Forms\\';
+
+        // 1. Flowchart (process + manual-operation + subgraph + edge all ending in backslash)
+        const flowDoc: DiagramDocument = {
+            SchemaVersion: DIAGRAM_SCHEMA_VERSION,
+            ID: 'icf-flow-bs',
+            Title: 'ICF Backslash Flow',
+            Pages: [{ ID: 'p1', Name: 'P1', Order: 0 }],
+            Layers: [{ ID: 'l1', PageID: 'p1', Name: 'L1', Order: 0, Visible: true, Locked: false }],
+            Groups: [{ ID: 'g1', PageID: 'p1', LayerID: 'l1', Kind: 'group', Label: pathLabel, Position: { X: 0, Y: 0 }, Size: { Width: 400, Height: 160 } }],
+            Nodes: [
+                { ID: 'a', PageID: 'p1', LayerID: 'l1', GroupID: 'g1', Kind: 'process', Label: pathLabel, Position: { X: 10, Y: 20 }, Size: { Width: 150, Height: 50 }, Ports: [] },
+                { ID: 'b', PageID: 'p1', LayerID: 'l1', GroupID: 'g1', Kind: 'manual-operation', Label: pathLabel, Position: { X: 220, Y: 20 }, Size: { Width: 150, Height: 50 }, Ports: [] },
+            ],
+            Edges: [{ ID: 'e1', PageID: 'p1', LayerID: 'l1', SourceNodeID: 'a', TargetNodeID: 'b', Label: pathLabel, EndMarker: 'arrow' }],
+        };
+        const flowOut = ExportMermaidFlowchart(flowDoc, { Format: 'mermaid', Strict: true });
+        const flowText = DecodeDiagramUtf8(flowOut.Bytes);
+        await expect(mermaid.parse(flowText)).resolves.toBeTruthy();
+        const flowRe = ImportMermaidFlowchart(flowText);
+        expect(flowRe.Document.Groups[0]?.Label).toBe(pathLabel);
+        expect(flowRe.Document.Nodes.find((n) => n.ID === 'a')?.Label).toBe(pathLabel);
+        expect(flowRe.Document.Nodes.find((n) => n.ID === 'b')?.Label).toBe(pathLabel);
+        expect(flowRe.Document.Edges[0]?.Label).toBe(pathLabel);
+
+        // Raw hand-authored flowchart label ending in backslash also imports cleanly
+        const rawFlow = ImportMermaidFlowchart('flowchart LR\n    a["C:\\Forms\\"] -->|"Dir\\"| b["ok"]');
+        expect(rawFlow.Document.Nodes.find((n) => n.ID === 'a')?.Label).toBe(pathLabel);
+        expect(rawFlow.Document.Edges[0]?.Label).toBe('Dir\\');
+
+        // 2. State diagram (state label + composite label + transition label ending in backslash)
+        const stateDoc: DiagramDocument = {
+            SchemaVersion: DIAGRAM_SCHEMA_VERSION,
+            ID: 'icf-state-bs',
+            Title: 'ICF Backslash State',
+            Pages: [{ ID: 'p1', Name: 'P1', Order: 0 }],
+            Layers: [{ ID: 'l1', PageID: 'p1', Name: 'L1', Order: 0, Visible: true, Locked: false }],
+            Groups: [],
+            Nodes: [
+                { ID: 's1', PageID: 'p1', LayerID: 'l1', Kind: 'process', Label: pathLabel, Position: { X: 0, Y: 0 }, Size: { Width: 150, Height: 50 }, Ports: [] },
+                { ID: 's2', PageID: 'p1', LayerID: 'l1', Kind: 'process', Label: 'Done', Position: { X: 200, Y: 0 }, Size: { Width: 120, Height: 50 }, Ports: [] },
+            ],
+            Edges: [{ ID: 't1', PageID: 'p1', LayerID: 'l1', SourceNodeID: 's1', TargetNodeID: 's2', Label: pathLabel }],
+            SemanticModel: { Kind: 'state', States: { s1: { Kind: 'state' }, s2: { Kind: 'state' } }, Transitions: ['t1'] },
+        };
+        const stateOut = ExportMermaidStateDiagram(stateDoc, { Format: 'mermaid', Strict: true });
+        const stateText = DecodeDiagramUtf8(stateOut.Bytes);
+        await expect(mermaid.parse(stateText)).resolves.toBeTruthy();
+        const stateRe = ImportMermaidStateDiagram(stateText);
+        expect(stateRe.Document.Nodes.find((n) => n.ID === 's1')?.Label).toBe(pathLabel);
+        expect(stateRe.Document.Edges[0]?.Label).toBe(pathLabel);
+
+        // Raw hand-authored state label ending in backslash also imports cleanly
+        const rawState = ImportMermaidStateDiagram('stateDiagram\n    state "C:\\Forms\\" as s1\n    s1 --> s2');
+        expect(rawState.Document.Nodes.find((n) => n.ID === 's1')?.Label).toBe(pathLabel);
+    });
+
+    it('F-6 & F-7: enforces statement budget on 1,000,000 semicolon statements without RangeError and rejects reserved identifiers with located DiagramFormatError', () => {
+        // F-6 exact repro: 'flowchart LR' + 1,000,000 'A;' statements (2,000,013 bytes)
+        const stmtBomb = `flowchart LR\n${'A;'.repeat(1_000_000)}`;
+        let stmtErr: unknown;
+        const t0 = performance.now();
+        try { ImportMermaidFlowchart(stmtBomb); } catch (e) { stmtErr = e; }
+        expect(performance.now() - t0).toBeLessThan(1500);
+        expect((stmtErr as { name?: string }).name).toBe('DiagramFormatError');
+        expect((stmtErr as { Code?: string }).Code).toBe('MERMAID_STATEMENT_LIMIT_EXCEEDED');
+
+        // F-7: reserved JS prototype identifiers fail with located DiagramFormatError
+        for (const [fn, src] of [
+            [ImportMermaidFlowchart, 'flowchart LR\n    __proto__ --> B'],
+            [ImportMermaidFlowchart, 'flowchart LR\n    subgraph constructor\n        A\n    end'],
+            [ImportMermaidStateDiagram, 'stateDiagram\n    [*] --> prototype'],
+        ] as const) {
+            let err: unknown;
+            try { fn(src); } catch (e) { err = e; }
+            expect((err as { name?: string }).name).toBe('DiagramFormatError');
+            expect((err as { Code?: string }).Code).toBe('MERMAID_FORBIDDEN_IDENTIFIER');
+            expect((err as { Format?: string }).Format).toBe('mermaid');
+            expect((err as { Location?: { Line?: number } }).Location?.Line).toBe(2);
+        }
+    });
 });

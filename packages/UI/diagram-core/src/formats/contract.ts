@@ -3,8 +3,8 @@
  * and linear-time sanitization helpers for `@memberjunction/diagram-core/formats`.
  */
 import type { DiagramSvgExportTheme } from '../export.js';
-import { CanonicalDiagramKey, DiagramIdSet } from '../ids.js';
-import { CheckDiagramColor } from '../model-validation.js';
+import { CanonicalDiagramKey, DiagramIdSet, DiagramModelError } from '../ids.js';
+import { CheckDiagramColor, NormalizeDiagramDocument } from '../model-validation.js';
 import type { DiagramAnnotation, DiagramDocument, DiagramEdge, DiagramGroup, DiagramNode } from '../types.js';
 import type { DiagramArchivePort } from './archive-port.js';
 import type { DiagramFormatLimits } from './limits.js';
@@ -17,6 +17,8 @@ export interface DiagramFormatDiagnostic { Code: string; Message: string; PageID
 export interface DiagramAbortSignalLike { readonly aborted: boolean; }
 
 export class DiagramFormatError extends Error {
+    public readonly RawMessage: string;
+
     public constructor(
         public readonly Code: string,
         message: string,
@@ -24,6 +26,7 @@ export class DiagramFormatError extends Error {
         public readonly Format?: DiagramFormatId,
     ) {
         super(formatErrorMessage(Code, message, Location));
+        this.RawMessage = message;
         this.name = 'DiagramFormatError';
     }
 }
@@ -97,7 +100,107 @@ export const CONCRETE_EXPORT_PALETTE: Readonly<DiagramSvgExportTheme> = Object.f
 });
 
 const UNRESOLVED_COLOR_RE = /\bvar\s*\(|\bcurrentcolor\b|\burl\s*\(|\bexpression\s*\(/i;
-const FORBIDDEN_JSON_KEYS: ReadonlySet<string> = new Set(['__proto__', 'constructor', 'prototype']);
+export const FORBIDDEN_DIAGRAM_IDENTIFIERS: ReadonlySet<string> = new Set(['__proto__', 'constructor', 'prototype']);
+const FORBIDDEN_JSON_KEYS: ReadonlySet<string> = FORBIDDEN_DIAGRAM_IDENTIFIERS;
+
+export function IsForbiddenDiagramIdentifier(rawId: string): boolean {
+    return FORBIDDEN_DIAGRAM_IDENTIFIERS.has(rawId.trim());
+}
+
+export function AssertSafeFormatIdentifier(
+    rawId: string,
+    format: DiagramFormatId,
+    location?: DiagramFormatLocation,
+    code = 'FORBIDDEN_IDENTIFIER',
+): string {
+    const trimmed = rawId.trim();
+    if (!trimmed || FORBIDDEN_DIAGRAM_IDENTIFIERS.has(trimmed)) {
+        FailFormat(code, `Reserved or invalid identifier '${rawId}' is forbidden.`, format, location);
+    }
+    return trimmed;
+}
+
+/** Converts a native `DiagramModelError` into a located `DiagramFormatError` carrying format context. */
+export function WrapDiagramModelError(
+    error: DiagramModelError,
+    format: DiagramFormatId,
+    fileName?: string,
+    location?: DiagramFormatLocation,
+): DiagramFormatError {
+    const offsetMatch = /\bat offset (\d+)\b/.exec(error.message);
+    const parsedOffset = offsetMatch ? Number.parseInt(offsetMatch[1]!, 10) : undefined;
+    const mergedLoc: DiagramFormatLocation | undefined =
+        location || fileName || parsedOffset !== undefined
+            ? {
+                  ...(fileName ? { File: fileName } : {}),
+                  ...(location ?? {}),
+                  ...(parsedOffset !== undefined && location?.Offset === undefined ? { Offset: parsedOffset } : {}),
+              }
+            : undefined;
+    let code = 'DIAGRAM_MODEL_INVALID';
+    if (format === 'json' && error.message.includes('duplicate JSON key')) code = 'JSON_DUPLICATE_KEY';
+    else if (format === 'json' && error.message.includes('Invalid diagram JSON')) code = 'JSON_SYNTAX_ERROR';
+    else if (error.Code === 'invalid-schema-version') code = 'INVALID_SCHEMA_VERSION';
+    return new DiagramFormatError(code, error.message, mergedLoc, format);
+}
+
+/** Ensures any `DiagramModelError` or untagged `DiagramFormatError` carries the owning format and location. */
+export function EnsureDiagramFormatError(
+    error: unknown,
+    format: DiagramFormatId,
+    fileName?: string,
+    location?: DiagramFormatLocation,
+): unknown {
+    if (error instanceof DiagramFormatError) {
+        if (error.Format && (error.Location || !location)) return error;
+        return new DiagramFormatError(
+            error.Code,
+            error.RawMessage,
+            error.Location ?? location ?? (fileName ? { File: fileName } : undefined),
+            error.Format ?? format,
+        );
+    }
+    if (error instanceof DiagramModelError) {
+        return WrapDiagramModelError(error, format, fileName, location);
+    }
+    return error;
+}
+
+/** Normalizes an imported document into wire order while wrapping any `DiagramModelError` into a typed `DiagramFormatError`. */
+export function NormalizeImportedDocument(
+    rawDoc: DiagramDocument,
+    format: DiagramFormatId,
+    fileName?: string,
+    maxTokens?: number,
+): DiagramDocument {
+    try {
+        return NormalizeDiagramDocument(rawDoc, { wire: true, maxTokens });
+    } catch (error) {
+        throw EnsureDiagramFormatError(error, format, fileName);
+    }
+}
+
+/** Replaces unpaired UTF-16 surrogates with U+FFFD while preserving valid supplementary pairs. */
+export function SanitizeLoneSurrogates(text: string): string {
+    let out = '';
+    let last = 0;
+    for (let i = 0; i < text.length; i++) {
+        const code = text.charCodeAt(i);
+        if (code >= 0xd800 && code <= 0xdbff) {
+            const next = i + 1 < text.length ? text.charCodeAt(i + 1) : 0;
+            if (next >= 0xdc00 && next <= 0xdfff) {
+                i++;
+                continue;
+            }
+            out += text.slice(last, i) + '\uFFFD';
+            last = i + 1;
+        } else if (code >= 0xdc00 && code <= 0xdfff) {
+            out += text.slice(last, i) + '\uFFFD';
+            last = i + 1;
+        }
+    }
+    return last === 0 ? text : out + text.slice(last);
+}
 
 export function AssertFormatNotAborted(signal?: DiagramAbortSignalLike, format?: DiagramFormatId): void {
     if (signal?.aborted) FailFormat('ABORTED', 'Diagram format operation was cancelled.', format);
@@ -188,8 +291,9 @@ export function BumpImportedElements(
 export function EncodeDiagramUtf8(text: string): Uint8Array {
     const out: number[] = [];
     for (let i = 0; i < text.length; i++) {
-        const cp = text.codePointAt(i)!;
+        let cp = text.codePointAt(i)!;
         if (cp > 0xffff) i++;
+        else if (cp >= 0xd800 && cp <= 0xdfff) cp = 0xfffd; // Replace lone UTF-16 surrogates with U+FFFD per UTF-8 spec
         if (cp <= 0x7f) out.push(cp);
         else if (cp <= 0x7ff) out.push(0xc0 | (cp >> 6), 0x80 | (cp & 0x3f));
         else if (cp <= 0xffff) out.push(0xe0 | (cp >> 12), 0x80 | ((cp >> 6) & 0x3f), 0x80 | (cp & 0x3f));
@@ -311,7 +415,7 @@ function decodeB64Char(input: string, index: number, file?: string): number {
 }
 
 export function EscapeFormatXml(raw: string): string {
-    return String(raw ?? '')
+    return SanitizeLoneSurrogates(String(raw ?? ''))
         .replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\ufffe\uffff]/g, '')
         .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&apos;');
 }
@@ -505,11 +609,21 @@ export function CollectUnemittedNodeFieldLosses(
 }
 
 /** Records honest loss diagnostics for rich DiagramGroup, DiagramEdge, and DiagramAnnotation fields omitted by foreign writers. */
-export function CollectUnemittedGroupFieldLosses(group: DiagramGroup, pageId: string, codePrefix: string, losses: DiagramFormatDiagnostic[]): void {
+export function CollectUnemittedGroupFieldLosses(
+    group: DiagramGroup,
+    pageId: string,
+    codePrefix: string,
+    losses: DiagramFormatDiagnostic[],
+    options: { IncludeAccentColor?: boolean } = {},
+): void {
     const dropped: string[] = [];
     if (group.Subtitle?.trim()) dropped.push('Subtitle');
     if (group.Locked === true) dropped.push('Locked');
     if (group.Collapsed === true) dropped.push('Collapsed');
+    if (group.Orientation) dropped.push('Orientation');
+    if (options.IncludeAccentColor && group.AccentColor?.trim()) dropped.push('AccentColor');
+    if (group.Padding !== undefined) dropped.push('Padding');
+    if (group.HeaderHeight !== undefined) dropped.push('HeaderHeight');
     if (dropped.length > 0) {
         losses.push({
             Code: `${codePrefix}_GROUP_METADATA_LOST`,

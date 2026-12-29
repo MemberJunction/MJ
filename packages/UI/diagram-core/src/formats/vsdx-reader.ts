@@ -2,7 +2,6 @@
  * OPC `.vsdx` drawing package reader (§3.2, PR1-S10).
  */
 import { DiagramIdsEqual } from '../ids.js';
-import { NormalizeDiagramDocument } from '../model-validation.js';
 import {
     DIAGRAM_SCHEMA_VERSION,
     type DiagramCardinality,
@@ -22,6 +21,7 @@ import {
     BumpImportedElements,
     FailFormat,
     FormatIdAllocator,
+    NormalizeImportedDocument,
     RoundFormatPx,
     SanitizeFormatId,
     type DiagramAbortSignalLike,
@@ -63,11 +63,12 @@ interface ConnectRecord { FromSheet: string; FromCell: string; ToSheet: string; 
 interface PageState {
     PageID: string; PageHeightInches: number; LayerByIx: Map<string, string>; DefaultLayerID: string;
     NodeByShapeId: Map<string, DiagramNode>; IdAlloc: FormatIdAllocator;
-    Connectors: Array<{ Shape: ParsedDrawingShape; Transform: DrawingAffineTransform; LayerID: string }>;
+    Connectors: Array<{ Shape: ParsedDrawingShape; Transform: DrawingAffineTransform; LayerID: string; ZIndex: number }>;
     Nodes: DiagramNode[]; Groups: DiagramGroup[]; Edges: DiagramEdge[];
     Warnings: DiagramFormatDiagnostic[]; Losses: DiagramFormatDiagnostic[];
     TotalElements: { Count: number }; ExpansionBudget: DrawingExpansionBudget;
     Masters: ReadonlyMap<string, DrawingMasterDefinition>; Limits: Readonly<DiagramFormatLimits>;
+    NextZIndex: number;
     Signal?: DiagramAbortSignalLike;
 }
 
@@ -106,8 +107,8 @@ export function ImportVsdxDiagram(bytes: Uint8Array, options: DiagramImportOptio
         const pageH = Math.max(1, ReadDrawingNumericCell(pageCells, 'PageHeight', DEFAULT_PAGE_HEIGHT_INCHES));
         pages.push({ ID: pageId, Name: pageName, Order: idx, Size: { Width: Math.round(pageW * DRAWING_PX_PER_INCH), Height: Math.round(pageH * DRAWING_PX_PER_INCH) } });
 
-        const pageLayerRes = parsePageLayers(pageSheet, pageId, idAlloc);
-        layers.push(...pageLayerRes.Layers);
+        const pageLayerRes = parsePageLayers(pageSheet, pageId, idAlloc, totalElements, limits);
+        for (const layer of pageLayerRes.Layers) layers.push(layer);
         const relEl = FindXmlChild(pageEl, 'Rel', DRAWING_XML_NAMESPACE);
         const relId = relEl ? GetXmlAttribute(relEl, 'id', OFFICE_DOC_RELS_NAMESPACE)?.trim() : undefined;
         const pagePartPath = relId ? pkg.ResolveTargetById(pagesPart, relId) : undefined;
@@ -120,12 +121,12 @@ export function ImportVsdxDiagram(bytes: Uint8Array, options: DiagramImportOptio
             PageID: pageId, PageHeightInches: pageH, LayerByIx: pageLayerRes.LayerByIx, DefaultLayerID: pageLayerRes.DefaultLayerID,
             NodeByShapeId: new Map(), IdAlloc: idAlloc, Connectors: [], Nodes: [], Groups: [], Edges: [],
             Warnings: warnings, Losses: losses, TotalElements: totalElements, ExpansionBudget: expansionBudget,
-            Masters: masters, Limits: limits, Signal: options.Signal,
+            Masters: masters, Limits: limits, NextZIndex: 0, Signal: options.Signal,
         };
         extractPageContents(pageContentXml, state);
-        allNodes.push(...state.Nodes);
-        allGroups.push(...state.Groups);
-        allEdges.push(...state.Edges);
+        for (const n of state.Nodes) allNodes.push(n);
+        for (const g of state.Groups) allGroups.push(g);
+        for (const e of state.Edges) allEdges.push(e);
     }
 
     const rawDoc: DiagramDocument = {
@@ -133,7 +134,7 @@ export function ImportVsdxDiagram(bytes: Uint8Array, options: DiagramImportOptio
         Title: title, Direction: 'horizontal', DefaultRouting: 'orthogonal',
         Pages: pages, Layers: layers, Nodes: allNodes, Edges: allEdges, Groups: allGroups,
     };
-    return { Document: NormalizeDiagramDocument(rawDoc, { wire: true }), Format: 'vsdx', Warnings: warnings, Losses: losses };
+    return { Document: NormalizeImportedDocument(rawDoc, 'vsdx', options.FileName), Format: 'vsdx', Warnings: warnings, Losses: losses };
 }
 
 function extractDocumentTitle(docXml: StrictXmlElement, fileName?: string): string {
@@ -181,12 +182,19 @@ function readDirectCells(container: StrictXmlElement | undefined): Map<string, s
     return map;
 }
 
-function parsePageLayers(pageSheet: StrictXmlElement | undefined, pageId: string, idAlloc: FormatIdAllocator): { Layers: DiagramLayer[]; LayerByIx: Map<string, string>; DefaultLayerID: string } {
+function parsePageLayers(
+    pageSheet: StrictXmlElement | undefined,
+    pageId: string,
+    idAlloc: FormatIdAllocator,
+    totalElements: { Count: number },
+    limits: Readonly<DiagramFormatLimits>,
+): { Layers: DiagramLayer[]; LayerByIx: Map<string, string>; DefaultLayerID: string } {
     const out: DiagramLayer[] = [], layerByIx = new Map<string, string>();
     if (pageSheet) {
         for (const sec of FindXmlChildren(pageSheet, 'Section', DRAWING_XML_NAMESPACE)) {
             if (GetXmlAttribute(sec, 'N')?.trim() !== 'Layer') continue;
             for (const row of FindXmlChildren(sec, 'Row', DRAWING_XML_NAMESPACE)) {
+                BumpImportedElements(totalElements, limits, 'vsdx', row.Location);
                 const ix = GetXmlAttribute(row, 'IX')?.trim() ?? String(out.length);
                 const rc = readDirectCells(row);
                 const layerId = idAlloc.Allocate(`${pageId}-layer-${ix}`, `${pageId}-layer`);
@@ -244,9 +252,11 @@ function processShape(
     }
     const firstIx = shape.Cells.get('LayerMember')?.split(';')[0]?.trim();
     const layerId = parentLayerId ?? (firstIx ? state.LayerByIx.get(firstIx) : undefined) ?? state.DefaultLayerID;
-    const isConn = !(shape.Type === 'Group' && shape.Children.length > 0) && (connectedFrom.has(shape.ID) || shape.Cells.get('ObjType') === '2' || (shape.Cells.has('BeginX') && shape.Cells.has('EndX')));
+    const classifiedKind = ClassifyDrawingShapeKind(shape, masterName);
+    const isGroupShape = shape.Type === 'Group' && (shape.Children.length > 0 || classifiedKind === 'group' || classifiedKind === 'swimlane');
+    const isConn = !isGroupShape && (connectedFrom.has(shape.ID) || shape.Cells.get('ObjType') === '2' || (shape.Cells.has('BeginX') && shape.Cells.has('EndX')));
     BumpImportedElements(state.TotalElements, state.Limits, 'vsdx');
-    if (isConn) { state.Connectors.push({ Shape: shape, Transform: parentTransform, LayerID: layerId }); return; }
+    if (isConn) { state.Connectors.push({ Shape: shape, Transform: parentTransform, LayerID: layerId, ZIndex: state.NextZIndex++ }); return; }
     const localTransform = ComposeShapeLocalTransform(parentTransform, shape.Cells);
     const widthIn = Math.max(0.05, ReadDrawingNumericCell(shape.Cells, 'Width', 1.5));
     const heightIn = Math.max(0.05, ReadDrawingNumericCell(shape.Cells, 'Height', 0.75));
@@ -256,6 +266,22 @@ function processShape(
 
     if (shape.HasApproximatedGeometry) state.Warnings.push({ Code: 'VSDX_APPROXIMATED_GEOMETRY', Message: `Shape '${elementId}' uses curved/NURBS geometry approximated to standard stencil bounds.`, PageID: state.PageID, ElementID: elementId });
     if (shape.HasUnsupportedEffect) state.Warnings.push({ Code: 'VSDX_UNSUPPORTED_EFFECT', Message: `Shape '${elementId}' shadow or gradient effect was omitted.`, PageID: state.PageID, ElementID: elementId });
+    if ((shape.UnresolvedConnectionCount ?? 0) > 0) {
+        state.Losses.push({
+            Code: 'VSDX_UNRESOLVED_CONNECTION_POINT',
+            Message: `Shape '${elementId}' has ${shape.UnresolvedConnectionCount} connection row(s) with unresolved X/Y coordinates after master merge.`,
+            PageID: state.PageID,
+            ElementID: elementId,
+        });
+    }
+    if ((shape.UnresolvedGeometryCount ?? 0) > 0) {
+        state.Losses.push({
+            Code: 'VSDX_UNRESOLVED_GEOMETRY_ROW',
+            Message: `Shape '${elementId}' has ${shape.UnresolvedGeometryCount} geometry row(s) with unresolved X/Y coordinates after master merge.`,
+            PageID: state.PageID,
+            ElementID: elementId,
+        });
+    }
     if (HasDrawingRotationOrFlip(localTransform)) {
         state.Warnings.push({
             Code: 'VSDX_SHAPE_TRANSFORM_APPROXIMATED',
@@ -265,10 +291,10 @@ function processShape(
         });
     }
 
-    if (shape.Type === 'Group' && shape.Children.length > 0) {
-        const kind = ClassifyDrawingShapeKind(shape, masterName) === 'swimlane' ? 'swimlane' : 'group';
+    if (isGroupShape) {
+        const kind = classifiedKind === 'swimlane' ? 'swimlane' : 'group';
         state.Groups.push({
-            ID: elementId, PageID: state.PageID, LayerID: layerId, Kind: kind, Label: shape.Text || shape.Name || 'Group',
+            ID: elementId, PageID: state.PageID, LayerID: layerId, ZIndex: state.NextZIndex++, Kind: kind, Label: shape.Text || shape.Name || 'Group',
             Position: { X: rect.X, Y: rect.Y }, Size: { Width: rect.Width, Height: rect.Height },
             ...(parentGroupId ? { ParentGroupID: parentGroupId } : {}), ...(accent ? { AccentColor: accent } : {}),
         });
@@ -276,13 +302,13 @@ function processShape(
         return;
     }
 
-    let kind = ClassifyDrawingShapeKind(shape, masterName);
+    let kind = classifiedKind;
     if (kind === 'page-reference') {
         kind = 'process';
         state.Losses.push({ Code: 'VSDX_UNLINKED_PAGE_REFERENCE', Message: `Off-page shape '${elementId}' had no valid cross-page target and was imported as 'process'.`, PageID: state.PageID, ElementID: elementId });
     }
     const node: DiagramNode = {
-        ID: elementId, PageID: state.PageID, LayerID: layerId, Kind: kind,
+        ID: elementId, PageID: state.PageID, LayerID: layerId, ZIndex: state.NextZIndex++, Kind: kind,
         Label: shape.Text || shape.Name || 'Shape', Position: { X: rect.X, Y: rect.Y }, Size: { Width: rect.Width, Height: rect.Height },
         Ports: BuildPortsFromConnectionPoints(elementId, shape.ConnectionPoints, widthIn, heightIn, localTransform, state.PageHeightInches, rect),
         ...(parentGroupId ? { GroupID: parentGroupId } : {}), ...(accent ? { AccentColor: accent } : {}),
@@ -310,6 +336,14 @@ function buildConnectors(connects: readonly ConnectRecord[], state: PageState): 
             continue;
         }
         const edgeId = state.IdAlloc.Allocate(`${state.PageID}-e-${shape.ID || String(state.TotalElements.Count)}`, `${state.PageID}-e`);
+        if ((shape.UnresolvedGeometryCount ?? 0) > 0) {
+            state.Losses.push({
+                Code: 'VSDX_UNRESOLVED_GEOMETRY_ROW',
+                Message: `Connector '${edgeId}' has ${shape.UnresolvedGeometryCount} geometry row(s) with unresolved X/Y coordinates after master merge.`,
+                PageID: state.PageID,
+                ElementID: edgeId,
+            });
+        }
         const sourcePortId = resolveGluedPortId(src, beginConn?.ToCell, state, edgeId);
         const targetPortId = resolveGluedPortId(tgt, endConn?.ToCell, state, edgeId);
         const waypoints = extractConnectorWaypoints(shape, item.Transform, state.PageHeightInches);
@@ -321,7 +355,7 @@ function buildConnectors(connects: readonly ConnectRecord[], state: PageState): 
         const startArrow = mapDrawingArrow(shape.Cells.get('BeginArrow'));
         const endArrow = mapDrawingArrow(shape.Cells.get('EndArrow'));
         state.Edges.push({
-            ID: edgeId, PageID: state.PageID, LayerID: item.LayerID, SourceNodeID: src.ID, TargetNodeID: tgt.ID,
+            ID: edgeId, PageID: state.PageID, LayerID: item.LayerID, ZIndex: item.ZIndex, SourceNodeID: src.ID, TargetNodeID: tgt.ID,
             ...(sourcePortId ? { SourcePortID: sourcePortId } : {}), ...(targetPortId ? { TargetPortID: targetPortId } : {}),
             ...(shape.Text ? { Label: shape.Text } : {}), ...(routing ? { Routing: routing } : {}),
             ...(lineStyle ? { LineStyle: lineStyle } : {}), ...(strokeWidth ? { StrokeWidth: strokeWidth } : {}),
@@ -353,12 +387,18 @@ function resolveGluedPortId(node: DiagramNode, toCell: string | undefined, state
 
 function extractConnectorWaypoints(shape: ParsedDrawingShape, parentTransform: Readonly<DrawingAffineTransform>, pageH: number): DiagramPoint[] {
     if (shape.GeometryRows.length <= 2) return [];
+    const primarySection = shape.GeometryRows[0]!.SectionIx ?? '0';
+    const sectionRows = shape.GeometryRows.filter((r) => (r.SectionIx ?? '0') === primarySection);
+    if (sectionRows.length <= 2) return [];
     const beginX = ReadDrawingNumericCell(shape.Cells, 'BeginX', 0), beginY = ReadDrawingNumericCell(shape.Cells, 'BeginY', 0);
     const w = ReadDrawingNumericCell(shape.Cells, 'Width', 1), h = ReadDrawingNumericCell(shape.Cells, 'Height', 1);
-    return shape.GeometryRows.slice(1, -1).map((r) => {
+    const out: DiagramPoint[] = [];
+    for (const r of sectionRows.slice(1, -1)) {
+        if (r.X === undefined || r.Y === undefined) continue;
         const pt = ApplyDrawingTransform(parentTransform, beginX + (r.Relative ? r.X * w : r.X), beginY + (r.Relative ? r.Y * h : r.Y));
-        return DrawingInchesToCanvasPoint(pt.X, pt.Y, pageH);
-    });
+        out.push(DrawingInchesToCanvasPoint(pt.X, pt.Y, pageH));
+    }
+    return out;
 }
 
 function mapDrawingLinePattern(raw: string | undefined): DiagramEdgeLineStyle | undefined {

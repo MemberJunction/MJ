@@ -607,4 +607,139 @@ describe('PR1-S15: Mermaid sequence, class, and ER dialects', () => {
         checks = 0;
         expect(() => ImportMermaidSequenceDiagram('sequenceDiagram\nA->>B: 1\nB->>C: 2\nC->>D: 3\nD->>E: 4', { Signal: flipAfterScan })).toThrow(/ABORTED/);
     });
+
+    it('F-2: parses class headers strictly (empty {}, single-line bodies, :::style loss, and located errors on trailing text)', () => {
+        // 1. Empty braces 'class Shape{}' + inheritance creates 2 nodes, no phantom 'Shape{}'
+        const emptyBody = ImportMermaidClassDiagram('classDiagram\n    class Shape{}\n    Shape <|-- Circle');
+        expect(emptyBody.Document.Nodes.map((n) => n.ID).sort()).toEqual(['Circle', 'Shape']);
+        expect(emptyBody.Document.Edges).toHaveLength(1);
+        expect(emptyBody.Losses).toHaveLength(0);
+
+        // 2. Single-line body 'class Shape{ +int id }' parses member cleanly with no phantom 'Shape{'
+        const singleLine = ImportMermaidClassDiagram('classDiagram\n    class Shape{ +int id }');
+        expect(singleLine.Document.Nodes.map((n) => n.ID)).toEqual(['Shape']);
+        if (singleLine.Document.SemanticModel?.Kind === 'class') {
+            expect(singleLine.Document.SemanticModel.Classes['Shape']).toEqual([
+                { Name: 'id', Type: 'int', Method: false, Visibility: '+' },
+            ]);
+        }
+
+        // 3. Multi-member single-line body with label and :::style suffix
+        const richSingle = ImportMermaidClassDiagram('classDiagram\n    class Shape["ICF Shape"]:::hot { +int id; -string code }');
+        expect(richSingle.Document.Nodes.map((n) => n.ID)).toEqual(['Shape']);
+        expect(richSingle.Document.Nodes[0]?.Label).toBe('ICF Shape');
+        expect(richSingle.Losses.some((l) => l.Code === 'MERMAID_CLASS_STYLE_OMITTED' && l.ElementID === 'Shape')).toBe(true);
+        if (richSingle.Document.SemanticModel?.Kind === 'class') {
+            expect(richSingle.Document.SemanticModel.Classes['Shape']).toHaveLength(2);
+        }
+
+        // 4. Bare 'class Shape:::hot' strips style, creates only 'Shape', and records loss
+        const styled = ImportMermaidClassDiagram('classDiagram\n    class Shape:::hot');
+        expect(styled.Document.Nodes.map((n) => n.ID)).toEqual(['Shape']);
+        expect(styled.Losses.some((l) => l.Code === 'MERMAID_CLASS_STYLE_OMITTED' && l.ElementID === 'Shape')).toBe(true);
+
+        // 5. Trailing garbage, unclosed single-line body, empty style suffix, and invalid IDs throw located DiagramFormatError
+        for (const bad of [
+            'classDiagram\n    class Shape trailing',
+            'classDiagram\n    class Shape { +int id } extra',
+            'classDiagram\n    class Shape { +int id',
+            'classDiagram\n    class Shape:::',
+            'classDiagram\n    class 123Bad',
+        ]) {
+            let err: unknown;
+            try { ImportMermaidClassDiagram(bad); } catch (e) { err = e; }
+            expect((err as { name?: string }).name).toBe('DiagramFormatError');
+            expect((err as { Format?: string }).Format).toBe('mermaid');
+            expect((err as { Location?: { Line?: number } }).Location?.Line).toBe(2);
+        }
+    });
+
+    it('F-3: round-trips trailing backslashes in sequence, class, and ER diagrams under Strict and validates with real Mermaid parser', async () => {
+        const mermaid = await loadRealMermaidParser();
+        const pathLabel = 'C:\\Forms\\';
+
+        // 1. Sequence diagram
+        const seqDoc: DiagramDocument = {
+            SchemaVersion: DIAGRAM_SCHEMA_VERSION,
+            ID: 'icf-seq-bs',
+            Title: 'ICF Seq Backslash',
+            Pages: [{ ID: 'p1', Name: 'P1', Order: 0 }],
+            Layers: [{ ID: 'l1', PageID: 'p1', Name: 'L1', Order: 0, Visible: true, Locked: false }],
+            Groups: [],
+            Nodes: [
+                { ID: 'A', PageID: 'p1', LayerID: 'l1', Kind: 'lifeline', Label: pathLabel, Position: { X: 0, Y: 0 }, Size: { Width: 140, Height: 200 }, Ports: [] },
+                { ID: 'B', PageID: 'p1', LayerID: 'l1', Kind: 'lifeline', Label: 'Jury', Position: { X: 220, Y: 0 }, Size: { Width: 140, Height: 200 }, Ports: [] },
+            ],
+            Edges: [{ ID: 'm1', PageID: 'p1', LayerID: 'l1', SourceNodeID: 'A', TargetNodeID: 'B', Label: pathLabel, EndMarker: 'arrow' }],
+            SemanticModel: { Kind: 'sequence', Participants: ['A', 'B'], Events: [{ Kind: 'call', EdgeID: 'm1' }] },
+        };
+        const seqOut = ExportMermaidSequenceDiagram(seqDoc, { Format: 'mermaid', Strict: true });
+        const seqText = DecodeDiagramUtf8(seqOut.Bytes);
+        await expect(mermaid.parse(seqText)).resolves.toBeTruthy();
+        const seqRe = ImportMermaidSequenceDiagram(seqText);
+        expect(seqRe.Document.Nodes.find((n) => n.ID === 'A')?.Label).toBe(pathLabel);
+        expect(seqRe.Document.Edges[0]?.Label).toBe(pathLabel);
+
+        // 2. Class diagram
+        const classDoc: DiagramDocument = {
+            SchemaVersion: DIAGRAM_SCHEMA_VERSION,
+            ID: 'icf-class-bs',
+            Title: 'ICF Class Backslash',
+            Pages: [{ ID: 'p1', Name: 'P1', Order: 0 }],
+            Layers: [{ ID: 'l1', PageID: 'p1', Name: 'L1', Order: 0, Visible: true, Locked: false }],
+            Groups: [],
+            Nodes: [
+                { ID: 'Form', PageID: 'p1', LayerID: 'l1', Kind: 'table', Label: pathLabel, Position: { X: 0, Y: 0 }, Size: { Width: 200, Height: 80 }, Ports: [] },
+                { ID: 'Batch', PageID: 'p1', LayerID: 'l1', Kind: 'table', Label: 'Batch', Position: { X: 260, Y: 0 }, Size: { Width: 200, Height: 80 }, Ports: [] },
+            ],
+            Edges: [{ ID: 'r1', PageID: 'p1', LayerID: 'l1', SourceNodeID: 'Form', TargetNodeID: 'Batch', Label: pathLabel, EndMarker: 'arrow' }],
+            SemanticModel: { Kind: 'class', Classes: { Form: [], Batch: [] }, Relationships: { r1: 'association' } },
+        };
+        const classOut = ExportMermaidClassDiagram(classDoc, { Format: 'mermaid', Strict: true });
+        const classText = DecodeDiagramUtf8(classOut.Bytes);
+        await expect(mermaid.parse(classText)).resolves.toBeTruthy();
+        const classRe = ImportMermaidClassDiagram(classText);
+        expect(classRe.Document.Nodes.find((n) => n.ID === 'Form')?.Label).toBe(pathLabel);
+        expect(classRe.Document.Edges[0]?.Label).toBe(pathLabel);
+
+        // 3. ER diagram
+        const erDoc: DiagramDocument = {
+            SchemaVersion: DIAGRAM_SCHEMA_VERSION,
+            ID: 'icf-er-bs',
+            Title: 'ICF ER Backslash',
+            Pages: [{ ID: 'p1', Name: 'P1', Order: 0 }],
+            Layers: [{ ID: 'l1', PageID: 'p1', Name: 'L1', Order: 0, Visible: true, Locked: false }],
+            Groups: [],
+            Nodes: [
+                { ID: 'DOC', PageID: 'p1', LayerID: 'l1', Kind: 'table', Label: pathLabel, Position: { X: 0, Y: 0 }, Size: { Width: 200, Height: 80 }, Ports: [] },
+                { ID: 'LOT', PageID: 'p1', LayerID: 'l1', Kind: 'table', Label: 'LOT', Position: { X: 260, Y: 0 }, Size: { Width: 200, Height: 80 }, Ports: [] },
+            ],
+            Edges: [{ ID: 'e1', PageID: 'p1', LayerID: 'l1', SourceNodeID: 'DOC', TargetNodeID: 'LOT', Label: pathLabel, SourceCardinality: 'one', TargetCardinality: 'zero-or-many' }],
+            SemanticModel: { Kind: 'er', Entities: { DOC: [{ Name: 'id', Type: 'uuid', PK: true }], LOT: [] } },
+        };
+        const erOut = ExportMermaidErDiagram(erDoc, { Format: 'mermaid', Strict: true });
+        const erText = DecodeDiagramUtf8(erOut.Bytes);
+        await expect(mermaid.parse(erText)).resolves.toBeTruthy();
+        const erRe = ImportMermaidErDiagram(erText);
+        expect(erRe.Document.Nodes.find((n) => n.ID === 'DOC')?.Label).toBe(pathLabel);
+        expect(erRe.Document.Edges[0]?.Label).toBe(pathLabel);
+    });
+
+    it('F-7: rejects reserved identifiers (__proto__, constructor, prototype) in class, ER, and sequence with located DiagramFormatError', () => {
+        for (const [fn, src] of [
+            [ImportMermaidClassDiagram, 'classDiagram\n    class __proto__'],
+            [ImportMermaidClassDiagram, 'classDiagram\n    class constructor'],
+            [ImportMermaidClassDiagram, 'classDiagram\n    __proto__ --> Child'],
+            [ImportMermaidErDiagram, 'erDiagram\n    __proto__ {\n        int id\n    }'],
+            [ImportMermaidErDiagram, 'erDiagram\n    constructor ||--o{ MEMBER : "links"'],
+            [ImportMermaidSequenceDiagram, 'sequenceDiagram\n    participant constructor'],
+        ] as const) {
+            let err: unknown;
+            try { fn(src); } catch (e) { err = e; }
+            expect((err as { name?: string }).name).toBe('DiagramFormatError');
+            expect((err as { Code?: string }).Code).toBe('MERMAID_FORBIDDEN_IDENTIFIER');
+            expect((err as { Format?: string }).Format).toBe('mermaid');
+            expect((err as { Location?: { Line?: number } }).Location?.Line).toBe(2);
+        }
+    });
 });
