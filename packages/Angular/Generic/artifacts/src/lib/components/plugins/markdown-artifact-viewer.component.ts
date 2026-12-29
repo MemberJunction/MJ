@@ -2303,6 +2303,9 @@ interface DocsInlineToken {
                                   [RefreshTrigger]="RefreshGeneration(execResult)"
                                   (LiveDataCompleted)="OnViewerCompleted(execResult, $event)"
                                   [Provider]="Provider"
+                                  [HostArtifactID]="artifactVersion.ArtifactID || null"
+                                  [PageID]="seg.Descriptor.PageID || null"
+                                  [ArtifactTypeName]="seg.Descriptor.ArtifactType || execResult.ArtifactType || null"
                                   [Spec]="GetEmbedSpecForBlock(seg.Descriptor, execResult)"
                                   [EntityName]="seg.Descriptor.EntityName || execResult.EntityName || null"
                                   [ExtraFilter]="seg.Descriptor.ExtraFilter || null"
@@ -14634,6 +14637,7 @@ export class MarkdownArtifactViewerComponent
         EmbedDisplayMode: targetDisplayMode,
       };
     } else if (spec.SourceKind === 'artifact') {
+      const isWorkflow = (event.ArtifactTypeName ?? '').trim().toLowerCase() === 'workflow';
       descriptor = {
         BlockID: blockId,
         Kind: 'Artifact',
@@ -14642,7 +14646,8 @@ export class MarkdownArtifactViewerComponent
         ArtifactID: spec.TargetId,
         ArtifactType: event.ArtifactTypeName || 'Artifact',
         VersionID: spec.VersionId ?? null,
-        EmbedMode: 'Link',
+        ...(event.PageID ? { PageID: event.PageID } : isWorkflow ? { PageID: 'flow' } : {}),
+        EmbedMode: isWorkflow ? 'Link' : (event.EmbedMode ?? 'Link'),
         EmbedDisplayMode: targetDisplayMode,
       };
     } else {

@@ -1946,6 +1946,10 @@ export interface SpreadsheetEmbeddedArtifactSpec {
     ViewTypeOverride?: string | null;
     /** Visual presentation mode (`'live' | 'card' | 'snapshot'`). */
     DisplayMode?: 'live' | 'card' | 'snapshot';
+    /** Optional selected/pinned page ID for Diagram embeds (or `'flow'` for Workflow, §2.7.1). */
+    PageID?: string;
+    /** OLE embedding mode (`'Link'` standalone or `'Inline'` delegated child, §2.7.1). */
+    EmbedMode?: 'Link' | 'Inline';
     /** Optional frozen snapshot payload when `DisplayMode === 'snapshot'`. */
     FrozenSnapshot?: FrozenBlockSnapshot | null;
 }
@@ -3134,14 +3138,16 @@ export class SpreadsheetEngine {
     }
 
     private projectFrozenSnapshotForViewer(
-        spec: Pick<DocumentBlockSpec, 'Kind' | 'EntityName' | 'ViewID' | 'FrozenSnapshot'>,
+        spec: Pick<DocumentBlockSpec, 'Kind' | 'EntityName' | 'ViewID' | 'FrozenSnapshot'> &
+            Partial<Pick<DocumentBlockSpec, 'BlockID' | 'ArtifactID' | 'ArtifactType' | 'VersionID' | 'PageID'>>,
         viewerUser: SpreadsheetHostUser | null | undefined,
-        provider?: SpreadsheetHostProvider | null
+        provider?: SpreadsheetHostProvider | null,
+        hostArtifactId?: string | null
     ) {
         if (this.hostAdapter?.ProjectFrozenSnapshotForViewer) {
-            return this.hostAdapter.ProjectFrozenSnapshotForViewer(spec, viewerUser, provider);
+            return this.hostAdapter.ProjectFrozenSnapshotForViewer(spec, viewerUser, provider, hostArtifactId);
         }
-        return DefaultProjectFrozenSnapshotForViewer(spec);
+        return DefaultProjectFrozenSnapshotForViewer(spec, viewerUser, provider, hostArtifactId);
     }
 
     /** Clears the viewer-scoped `=MJ.QUERY` / `=MJ.VIEW` result cache. */
@@ -15214,18 +15220,16 @@ export class SpreadsheetEngine {
                     continue;
                 }
                 const origSnap = table.FrozenSnapshot;
-                const failClosedSnapshot = (): FrozenBlockSnapshot => {
-                    const scrubbed: FrozenBlockSnapshot = {
-                        ...origSnap,
-                        Columns: [],
-                        Rows: [],
-                        TotalRowCount: 0
-                    };
-                    if ('ArtifactContentSnapshot' in scrubbed) {
-                        delete scrubbed.ArtifactContentSnapshot;
-                    }
-                    return scrubbed;
-                };
+                const failClosedSnapshot = (): FrozenBlockSnapshot => ({
+                    FrozenAt: origSnap.FrozenAt,
+                    FrozenByUserID: origSnap.FrozenByUserID,
+                    FrozenByUserName: origSnap.FrozenByUserName,
+                    Columns: [],
+                    Rows: [],
+                    TotalRowCount: 0,
+                    ArtifactContentSnapshot: '',
+                    SecurityWarningAcknowledged: origSnap.SecurityWarningAcknowledged === true
+                });
 
                 const verification = this.verifyFrozenLiveTableSnapshot(table, options);
                 if (!verification.Valid) {
@@ -15236,13 +15240,15 @@ export class SpreadsheetEngine {
 
                 const projection = this.projectFrozenSnapshotForViewer(
                     {
+                        BlockID: table.TableID,
                         Kind: table.SourceType,
                         EntityName: table.EntityName,
                         ViewID: table.ViewID,
                         FrozenSnapshot: origSnap
                     },
                     options?.ContextUser ?? null,
-                    options?.Provider
+                    options?.Provider,
+                    options?.HostArtifactID
                 );
                 if (!projection.Allowed || !projection.Snapshot) {
                     table.FrozenSnapshot = failClosedSnapshot();

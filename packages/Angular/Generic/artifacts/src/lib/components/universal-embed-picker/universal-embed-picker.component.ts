@@ -64,6 +64,10 @@ export interface UniversalEmbedSelectionEvent {
   ArtifactTypeName?: string;
   QueryName?: string;
   ComponentName?: string;
+  /** Optional Diagram page selector (`'flow'` for Workflow embeds, §2.7.1). */
+  PageID?: string;
+  /** OLE embed mode (`'Link'` standalone or `'Inline'` delegated child; Workflow always uses `'Link'`, §2.7.1). */
+  EmbedMode?: 'Link' | 'Inline';
 }
 
 /** Maximum catalog rows fetched per source category when opening the universal picker. */
@@ -116,6 +120,8 @@ export class UniversalEmbedPickerComponent extends BaseAngularComponent implemen
   public SelectedItem: UniversalEmbedCatalogItem | null = null;
   public SelectedDisplayMode: EmbedDisplayMode = 'live';
   public SelectedViewTypeOverride: BuiltInViewTypeName | '' = '';
+  public SelectedPageID = '';
+  public SelectedEmbedMode: 'Link' | 'Inline' = 'Link';
   public CustomTitle = '';
   public IsLoading = false;
   public LoadError: string | null = null;
@@ -267,8 +273,26 @@ export class UniversalEmbedPickerComponent extends BaseAngularComponent implemen
   public SelectItem(item: UniversalEmbedCatalogItem): void {
     this.SelectedItem = item;
     this.SelectedViewTypeOverride = '';
+    this.SelectedPageID = this.isWorkflowItem(item) ? 'flow' : '';
+    this.SelectedEmbedMode = 'Link';
     this.CustomTitle = '';
     this.cdr.markForCheck();
+  }
+
+  public get IsSelectedDiagram(): boolean {
+    return this.isDiagramItem(this.SelectedItem);
+  }
+
+  public get IsSelectedWorkflow(): boolean {
+    return this.isWorkflowItem(this.SelectedItem);
+  }
+
+  private isDiagramItem(item: UniversalEmbedCatalogItem | null): boolean {
+    return item?.SourceKind === 'artifact' && (item.ArtifactTypeName ?? '').trim().toLowerCase() === 'diagram';
+  }
+
+  private isWorkflowItem(item: UniversalEmbedCatalogItem | null): boolean {
+    return item?.SourceKind === 'artifact' && (item.ArtifactTypeName ?? '').trim().toLowerCase() === 'workflow';
   }
 
   public SelectDisplayMode(mode: EmbedDisplayMode): void {
@@ -313,6 +337,11 @@ export class UniversalEmbedPickerComponent extends BaseAngularComponent implemen
       RefreshPolicy: this.SelectedDisplayMode === 'snapshot' ? 'manual' : 'on_open',
     };
 
+    const isWorkflow = this.isWorkflowItem(item);
+    const isDiagram = this.isDiagramItem(item);
+    const resolvedPageId = isWorkflow ? 'flow' : isDiagram ? (this.SelectedPageID.trim() || undefined) : undefined;
+    const resolvedEmbedMode: 'Link' | 'Inline' = isWorkflow ? 'Link' : this.SelectedEmbedMode;
+
     this.EmbedSelected.emit({
       Spec: spec,
       Label: this.CustomTitle.trim() || item.Title,
@@ -324,6 +353,8 @@ export class UniversalEmbedPickerComponent extends BaseAngularComponent implemen
       ArtifactTypeName: item.ArtifactTypeName,
       QueryName: item.QueryName,
       ComponentName: item.ComponentName,
+      ...(resolvedPageId ? { PageID: resolvedPageId } : {}),
+      ...(item.SourceKind === 'artifact' ? { EmbedMode: resolvedEmbedMode } : {}),
     });
   }
 
@@ -476,6 +507,8 @@ export class UniversalEmbedPickerComponent extends BaseAngularComponent implemen
     this.SelectedViewTypeFilter = 'All';
     this.SelectedDisplayMode = 'live';
     this.SelectedViewTypeOverride = '';
+    this.SelectedPageID = '';
+    this.SelectedEmbedMode = 'Link';
     this.CustomTitle = '';
     this.ActiveTab =
       this._allowedTabs && this._allowedTabs.length > 0 && !this._allowedTabs.includes(this._initialTab)
@@ -572,11 +605,15 @@ export class UniversalEmbedPickerComponent extends BaseAngularComponent implemen
           ? 'fa-solid fa-file-excel'
           : isComponent
             ? 'fa-solid fa-bolt'
-            : lower.includes('slide') || lower.includes('present')
-              ? 'fa-solid fa-display'
-              : lower.includes('whiteboard')
-                ? 'fa-solid fa-chalkboard'
-                : 'fa-solid fa-file-lines',
+            : lower === 'diagram'
+              ? 'fa-solid fa-shapes'
+              : lower === 'workflow'
+                ? 'fa-solid fa-diagram-project'
+                : lower.includes('slide') || lower.includes('present')
+                  ? 'fa-solid fa-display'
+                  : lower.includes('whiteboard')
+                    ? 'fa-solid fa-chalkboard'
+                    : 'fa-solid fa-file-lines',
         Badge: typeName,
         ArtifactTypeName: typeName,
       });

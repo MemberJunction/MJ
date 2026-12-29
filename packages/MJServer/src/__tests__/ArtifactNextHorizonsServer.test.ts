@@ -1534,4 +1534,126 @@ describe('MJServer Next Horizons Operations & Lock Enforcement', () => {
         zsetMembers.set('node-peer-live', Date.now() + 30_000);
         expect(await relaySelf.HasRoomPeers('room-1')).toBe(true);
     });
+
+    it('PR1-S22 (§2.7.4): enforces host-bound frozen Diagram/Workflow projection, blanks denied snapshots, and rejects tampered scenes on export', async () => {
+        const testSecret = 'icf-mjserver-frozen-hmac-secret-at-least-32-utf8-bytes-2026!';
+        DocumentLiveBlockEngine.Instance.SetSigningSecret(testSecret);
+        vi.spyOn(ArtifactPermissionEngine.Instance, 'ResolvePermissions').mockResolvedValue({
+            CanRead: true,
+            CanEdit: true,
+            CanDelete: false,
+            CanShare: false,
+            Source: 'Owner',
+        });
+
+        const wfId = '66666666-6666-4666-8666-666666666666';
+        const wfVerId = '77777777-7777-4777-8777-777777777777';
+        const wfDraftJson = JSON.stringify({
+            SchemaVersion: 1,
+            Kind: 'Flow',
+            Revision: 1,
+            Agent: { Name: 'ICF Board Motion Review', Description: 'SENTINEL_SERVER_DESC' },
+            Base: {},
+            ActionsByID: {},
+            PromptsByID: {},
+            SubAgentsByID: {},
+            TriggersByID: {},
+            Notifications: null,
+            FixtureRefsByStepID: {},
+            StepsByID: {
+                's-1': {
+                    Name: 'Motion Intake',
+                    StepType: 'Human',
+                    StartingStep: true,
+                    Sequence: 1,
+                    PositionX: 80,
+                    PositionY: 60,
+                    Width: 220,
+                    Height: 80,
+                    PromptText: 'SENTINEL_SERVER_PROMPT',
+                    ActionInputMapping: { secret: 'SENTINEL_SERVER_INPUT' },
+                    ActionOutputMapping: { out: 'SENTINEL_SERVER_OUTPUT' },
+                },
+                's-2': {
+                    Name: 'Record Outcome',
+                    StepType: 'Human',
+                    StartingStep: false,
+                    Sequence: 2,
+                    PositionX: 80,
+                    PositionY: 220,
+                    Width: 220,
+                    Height: 80,
+                },
+            },
+            PathsByID: {
+                'p-1': {
+                    OriginStepID: 's-1',
+                    DestinationStepID: 's-2',
+                    Priority: 1,
+                    Sequence: 1,
+                    Condition: 'SENTINEL_SERVER_CONDITION',
+                },
+            },
+        });
+
+        const serverProvider = {
+            RunView: vi.fn(async (params: { EntityName: string }) => {
+                if (params.EntityName === 'MJ: Artifacts') {
+                    return { Success: true, Results: [{ ID: wfId, Name: 'ICF Board Motion Review', Type: 'Workflow', UserID: OWNER_ID }] };
+                }
+                if (params.EntityName === 'MJ: Artifact Versions') {
+                    return {
+                        Success: true,
+                        Results: [{ ID: wfVerId, ArtifactID: wfId, VersionNumber: 1, ContentMode: 'Text', Content: wfDraftJson, Configuration: null }],
+                    };
+                }
+                return { Success: true, Results: [] };
+            }),
+            RunViews: vi.fn(async (batch: Array<{ EntityName: string }>) =>
+                Promise.all(batch.map((p) => (serverProvider.RunView as (x: { EntityName: string }) => Promise<unknown>)(p))),
+            ),
+            EntityByName: () => undefined,
+        } as unknown as IMetadataProvider;
+        vi.spyOn(RunView, 'FromMetadataProvider').mockReturnValue(serverProvider as unknown as RunView);
+
+        const freeze = await DocumentLiveBlockEngine.Instance.FreezeBlock(
+            {
+                BlockID: 'srv-wf-blk',
+                Kind: 'Artifact',
+                Mode: 'Live',
+                ArtifactID: wfId,
+                ArtifactType: 'Workflow',
+                EmbedMode: 'Link',
+            },
+            OWNER_USER,
+            true,
+            serverProvider,
+            testSecret,
+            ARTIFACT_ID,
+        );
+        expect(freeze.Success).toBe(true);
+        const frozenSpec = freeze.UpdatedSpec!;
+        expect(JSON.stringify(frozenSpec)).not.toContain('SENTINEL_SERVER_');
+        expect(JSON.stringify(frozenSpec)).toContain('Motion Intake');
+
+        // Export projection succeeds with matching hostArtifactId, and blocks with mismatched hostArtifactId
+        const md = `# ICF Briefing\n\n${DocumentLiveBlockEngine.Instance.SerializeBlockToMarkdownDirective(frozenSpec)}`;
+        const exportedOk = DocumentLiveBlockEngine.Instance.ProjectMarkdownForExport(md, EDITOR_USER, serverProvider, ARTIFACT_ID);
+        expect(exportedOk).toContain('Motion Intake');
+        expect(exportedOk).not.toContain('Unverified frozen snapshot');
+
+        const exportedWrongHost = DocumentLiveBlockEngine.Instance.ProjectMarkdownForExport(
+            md,
+            EDITOR_USER,
+            serverProvider,
+            '99999999-9999-4999-8999-999999999999',
+        );
+        expect(exportedWrongHost).toContain('Unverified frozen snapshot');
+        expect(exportedWrongHost).not.toContain('Motion Intake');
+
+        // Missing hostArtifactId fails closed on direct ProjectFrozenSnapshotForViewer
+        const deniedNoHost = DocumentLiveBlockEngine.Instance.ProjectFrozenSnapshotForViewer(frozenSpec, EDITOR_USER, serverProvider);
+        expect(deniedNoHost.Allowed).toBe(false);
+        expect(deniedNoHost.Snapshot?.ArtifactContentSnapshot).toBe('');
+    });
 });

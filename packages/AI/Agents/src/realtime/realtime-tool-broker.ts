@@ -161,9 +161,11 @@ function buildFallbackInteractiveSurfaceFraming(
             `When a channel note lists interactive channels you can use, 'ContextTool' also addresses ONE of ` +
             `them: add "target": { "channel": "<channel name>" } and use that channel's action names (for example, ` +
             `in 'ArtifactWorkspace' call ContextTool with action 'open' and params { "artifactId": "<id>" } or ` +
-            `{ "name": "<title>" }; call action 'navigate_to_anchor' with params { "artifactId"?: "<id>", ` +
+            `{ "name": "<title>" } to display a Doc, Spreadsheet, Presentation, Diagram, Workflow, or Whiteboard; ` +
+            `call action 'navigate_to_anchor' with params { "artifactId"?: "<id>", ` +
             `"sheet"?: "<sheet>", "range"?: "<A1:D10>", "heading"?: "<section>", "blockId"?: "<id>", ` +
-            `"slideNumber"?: <1-based n>, "elementId"?: "<id>", "highlightMs"?: <ms> } to jump the user's viewer straight to a cell, section, slide, ` +
+            `"slideNumber"?: <1-based n>, "pageId"?: "<pageId>", "elementKind"?: "node" | "edge" | "group" | "annotation" | "canvas", ` +
+            `"elementId"?: "<id>", "point"?: { "x": <n>, "y": <n> }, "highlightMs"?: <ms> } to jump the user's viewer straight to a cell, section, slide, diagram page, ` +
             `or element; and call action 'set_view_mode' with params { "artifactId"?: "<id>", "mode": "edit" | "suggest" | "diff" | "present" } to ` +
             `switch viewer mode. Watch 'selection_changed' context events to see what the user highlighted).`;
     }

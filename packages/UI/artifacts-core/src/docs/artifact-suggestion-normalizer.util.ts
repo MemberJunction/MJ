@@ -8,9 +8,9 @@
 import type { DocumentSuggestionItem } from '../collab/collab-types.js';
 
 /**
- * Canonical suggestion domains supported across Docs, Sheets, and Slides (`NW-3`).
+ * Canonical suggestion domains supported across Docs, Sheets, Slides, Diagrams, and Workflows (`NW-3`, §2.6).
  */
-export type ArtifactSuggestionDomain = 'document' | 'spreadsheet' | 'slides';
+export type ArtifactSuggestionDomain = 'document' | 'spreadsheet' | 'slides' | 'diagram' | 'workflow';
 
 /**
  * Canonical review status values persisted in `Configuration.suggestions` and `Y.Map('suggestions')`.
@@ -33,6 +33,9 @@ export interface ArtifactSuggestionAnchor {
   slideNumber?: number;
   elementId?: string;
   regionId?: string;
+  pageId?: string;
+  elementKind?: 'node' | 'edge' | 'group' | 'annotation' | 'canvas';
+  point?: { X: number; Y: number };
 }
 
 /**
@@ -433,11 +436,20 @@ export function BuildCanonicalSlideSuggestionRecord(
 }
 
 function inferSuggestionDomain(record: ArtifactSuggestionRecord): ArtifactSuggestionDomain {
-  if (record.Domain === 'document' || record.Domain === 'spreadsheet' || record.Domain === 'slides') {
+  if (
+    record.Domain === 'document' ||
+    record.Domain === 'spreadsheet' ||
+    record.Domain === 'slides' ||
+    record.Domain === 'diagram' ||
+    record.Domain === 'workflow'
+  ) {
     return record.Domain;
   }
   if (record.Anchor?.domain) {
     return record.Anchor.domain;
+  }
+  if (record.Anchor?.pageId || record.Anchor?.elementKind) {
+    return 'diagram';
   }
   if (
     record.SlideID ||

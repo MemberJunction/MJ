@@ -1709,6 +1709,8 @@ export interface ResolvedSheetsToolbarItem {
                           @if (IsUniversalFrameEmbed(emb)) {
                             <mj-artifact-embed-frame
                               [Provider]="Provider"
+                              [HostArtifactID]="artifactVersion.ArtifactID || null"
+                              [PageID]="emb.PageID || null"
                               [Spec]="GetEmbedSpecForSheetEmbed(emb)"
                               [EntityName]="emb.EntityName || null"
                               [ArtifactTypeName]="emb.ArtifactTypeName || null"
@@ -11610,11 +11612,13 @@ export class SpreadsheetArtifactViewerComponent
       AnchorCell: this.ActiveCellAddress,
       WidthPx: 560,
       HeightPx: 380,
-      AllowInlineEdit: true,
+      AllowInlineEdit: (event.ArtifactTypeName ?? '').trim().toLowerCase() !== 'workflow',
       SourceKind: spec.SourceKind,
       TargetID: spec.TargetId,
       EntityName: event.EntityName,
       ViewTypeOverride: spec.ViewTypeOverride ?? null,
+      ...(event.PageID ? { PageID: event.PageID } : (event.ArtifactTypeName ?? '').trim().toLowerCase() === 'workflow' ? { PageID: 'flow' } : {}),
+      ...(event.EmbedMode ? { EmbedMode: (event.ArtifactTypeName ?? '').trim().toLowerCase() === 'workflow' ? 'Link' : event.EmbedMode } : {}),
       DisplayMode: targetDisplayMode === 'snapshot' ? 'live' : targetDisplayMode,
     };
 

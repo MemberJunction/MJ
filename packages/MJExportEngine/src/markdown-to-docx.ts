@@ -5,7 +5,13 @@
  */
 
 import type * as DocxModule from 'docx';
+import { IsProtectedDiagramArtifactBlock } from '@memberjunction/artifacts-core';
 import type { DocumentBlockExecutionResult, DocumentBlockSpec } from '@memberjunction/core-entities';
+import {
+  BuildLabeledDiagramStructuralFallback,
+  BuildOoxmlSvgFallbackPng,
+  ResolveProtectedDiagramEmbedForExport,
+} from './diagram-embed-export.js';
 import { IsVisualDiagramOrChartBlock, RasterizeBlockDiagramToPng } from './diagram-png-encoder';
 import { IsHtmlCommentLine } from './markdown-export';
 import {
@@ -123,7 +129,50 @@ async function buildBlockChildren(docx: Docx, block: DocumentBlockSpec, resolve:
     }),
   ];
   if (Issue) children.push(new Paragraph({ text: Issue.Message }));
-  if (Result) {
+  if (IsProtectedDiagramArtifactBlock(block)) {
+    const resolved = ResolveProtectedDiagramEmbedForExport(safe, Result, {
+      HostArtifactID: options?.HostArtifactID,
+      Strict: options?.Strict,
+      VerifyFrozenSnapshot: options?.VerifyFrozenSnapshot,
+    });
+    if (resolved.SvgMarkup && docx.ImageRun) {
+      const svgBytes = new TextEncoder().encode(resolved.SvgMarkup);
+      const fallbackPng = BuildOoxmlSvgFallbackPng();
+      children.push(
+        new Paragraph({
+          children: [
+            new docx.ImageRun({
+              type: 'svg',
+              data: svgBytes,
+              fallback: {
+                type: 'png',
+                data: fallbackPng,
+              },
+              transformation: { width: BLOCK_PICTURE_WIDTH, height: BLOCK_PICTURE_HEIGHT },
+            }),
+          ],
+          spacing: { before: 80, after: 80 },
+        }),
+      );
+      for (const summaryLine of resolved.SummaryLines) {
+        children.push(
+          new Paragraph({
+            children: [new TextRun({ text: sanitizeXmlText(summaryLine), italics: true })],
+            spacing: { after: 60 },
+          }),
+        );
+      }
+    } else if (resolved.Scene) {
+      const fallback = BuildLabeledDiagramStructuralFallback(resolved, 'docx', safe);
+      children.push(new Paragraph({ children: [new TextRun({ text: sanitizeXmlText(fallback.Heading), bold: true })] }));
+      for (const line of fallback.Lines) {
+        children.push(new Paragraph({ text: sanitizeXmlText(line) }));
+      }
+      children.push(new Paragraph({ children: [new TextRun({ text: sanitizeXmlText(fallback.Warning), italics: true })] }));
+    } else if (!Issue && resolved.BlockedReason) {
+      children.push(new Paragraph({ text: sanitizeXmlText(resolved.BlockedReason) }));
+    }
+  } else if (Result) {
     const picture = await buildBlockPicture(docx, safe, Result, options);
     if (picture) children.push(picture);
   }

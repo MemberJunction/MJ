@@ -13,6 +13,8 @@ export const COLLABORATIVE_ARTIFACT_TYPES: ReadonlySet<string> = new Set([
   'presentation',
   'whiteboard diagram',
   'whiteboard',
+  'diagram',
+  'workflow',
 ]);
 
 export const COLLABORATIVE_ARTIFACT_DRIVERS: ReadonlySet<string> = new Set([
@@ -20,6 +22,8 @@ export const COLLABORATIVE_ARTIFACT_DRIVERS: ReadonlySet<string> = new Set([
   'spreadsheetartifactviewerplugin',
   'slidedeckartifactviewerplugin',
   'whiteboardartifactviewerplugin',
+  'diagramartifactviewerplugin',
+  'workflowartifactviewerplugin',
 ]);
 
 /**
@@ -53,7 +57,15 @@ export function IsComponentArtifactDescriptor(
   return normalizedType === 'component' || normalizedDriver === 'componentartifactviewerplugin';
 }
 
-export type ArtifactSelectionDomain = 'document' | 'spreadsheet' | 'slides' | 'whiteboard';
+export type ArtifactSelectionDomain =
+  | 'document'
+  | 'spreadsheet'
+  | 'slides'
+  | 'whiteboard'
+  | 'diagram'
+  | 'workflow';
+
+export type DiagramSelectionElementKind = 'node' | 'edge' | 'group' | 'annotation' | 'canvas';
 
 export interface ArtifactSelectionAnchor {
   domain: ArtifactSelectionDomain;
@@ -65,6 +77,9 @@ export interface ArtifactSelectionAnchor {
   slideNumber?: number;
   slideId?: string;
   elementId?: string;
+  pageId?: string;
+  elementKind?: DiagramSelectionElementKind;
+  point?: { x: number; y: number };
 }
 
 export interface ArtifactSelectionDelta {
@@ -82,6 +97,9 @@ export interface ArtifactViewerNavigationAnchor {
   SlideNumber?: number;
   SlideID?: string;
   ElementID?: string;
+  PageID?: string;
+  ElementKind?: DiagramSelectionElementKind;
+  Point?: { X: number; Y: number };
   Heading?: string;
   BlockID?: string;
   HighlightMs?: number;

@@ -1482,6 +1482,8 @@ export interface ResolvedSlidesToolbarItem {
                                       } @else {
                                         <mj-artifact-embed-frame
                                           [Provider]="Provider"
+                                          [HostArtifactID]="artifactVersion.ArtifactID || null"
+                                          [PageID]="block.PageID || null"
                                           [Spec]="GetEmbedSpecForSlideBlock(block, placement.ContentBounds.Height)"
                                           [EntityName]="block.EntityName || null"
                                           [ExtraFilter]="block.ExtraFilter || null"
@@ -8460,6 +8462,7 @@ export class SlideDeckArtifactViewerComponent
         EmbedDisplayMode: targetDisplayMode,
       };
     } else if (spec.SourceKind === 'artifact') {
+      const isWorkflow = (event.ArtifactTypeName ?? '').trim().toLowerCase() === 'workflow';
       blockSpec = {
         BlockID: blockId,
         Kind: 'Artifact',
@@ -8468,7 +8471,8 @@ export class SlideDeckArtifactViewerComponent
         ArtifactID: spec.TargetId,
         ArtifactType: event.ArtifactTypeName || 'Artifact',
         VersionID: spec.VersionId ?? null,
-        EmbedMode: 'Link',
+        ...(event.PageID ? { PageID: event.PageID } : isWorkflow ? { PageID: 'flow' } : {}),
+        EmbedMode: isWorkflow ? 'Link' : (event.EmbedMode ?? 'Link'),
         EmbedDisplayMode: targetDisplayMode,
       };
     } else {

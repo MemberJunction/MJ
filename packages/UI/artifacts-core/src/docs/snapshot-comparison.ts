@@ -1,4 +1,8 @@
 import type { BlockRecord, FrozenBlockSnapshot } from './document-blocks.js';
+import {
+    ValidateProjectedFrozenDiagramScene,
+    type ProjectedFrozenDiagramScene,
+} from '../diagram/project-for-freeze.js';
 
 type SnapshotData = Pick<FrozenBlockSnapshot, 'Rows' | 'Columns' | 'TotalRowCount'>;
 
@@ -111,4 +115,85 @@ export function CompareSnapshotRows(frozen: SnapshotData, live: SnapshotData, pr
         sample('removed', key, 'Absent from current results.');
     }
     return result;
+}
+
+/** Safe structural comparison between two already-projected frozen/live Diagram or Workflow scenes (§2.7.3). */
+export interface DiagramSceneComparison {
+    Valid: boolean;
+    SourceTypeChanged: boolean;
+    PageChanged: boolean;
+    VersionChanged: boolean;
+    AddedNodes: number;
+    RemovedNodes: number;
+    ModifiedNodes: number;
+    AddedEdges: number;
+    RemovedEdges: number;
+    AddedGroups: number;
+    RemovedGroups: number;
+    CardMaskDelta: number;
+    ErrorMessage?: string;
+}
+
+/**
+ * Compares two validated `ProjectedFrozenDiagramScene` payloads structurally without ever
+ * accessing unprojected raw source documents or live KPI card results (§2.7.3).
+ */
+export function CompareDiagramFrozenScenes(
+    frozenScene: string | ProjectedFrozenDiagramScene | null | undefined,
+    liveScene: string | ProjectedFrozenDiagramScene | null | undefined,
+): DiagramSceneComparison {
+    const empty: DiagramSceneComparison = {
+        Valid: false,
+        SourceTypeChanged: false,
+        PageChanged: false,
+        VersionChanged: false,
+        AddedNodes: 0,
+        RemovedNodes: 0,
+        ModifiedNodes: 0,
+        AddedEdges: 0,
+        RemovedEdges: 0,
+        AddedGroups: 0,
+        RemovedGroups: 0,
+        CardMaskDelta: 0,
+    };
+    const left = ValidateProjectedFrozenDiagramScene(frozenScene);
+    if (!left.Valid || !left.Scene) {
+        return { ...empty, ErrorMessage: left.ErrorMessage ?? 'Frozen scene is invalid.' };
+    }
+    const right = ValidateProjectedFrozenDiagramScene(liveScene);
+    if (!right.Valid || !right.Scene) {
+        return { ...empty, ErrorMessage: right.ErrorMessage ?? 'Live scene is invalid.' };
+    }
+    const f = left.Scene;
+    const l = right.Scene;
+    const frozenNodes = new Map(f.Nodes.map((n) => [n.SceneID, n]));
+    const liveNodes = new Map(l.Nodes.map((n) => [n.SceneID, n]));
+    let addedNodes = 0;
+    let removedNodes = 0;
+    let modifiedNodes = 0;
+    for (const [id, node] of liveNodes) {
+        const prev = frozenNodes.get(id);
+        if (!prev) {
+            addedNodes++;
+        } else if (prev.Label !== node.Label || prev.Kind !== node.Kind || JSON.stringify(prev.Bounds) !== JSON.stringify(node.Bounds)) {
+            modifiedNodes++;
+        }
+    }
+    for (const id of frozenNodes.keys()) {
+        if (!liveNodes.has(id)) removedNodes++;
+    }
+    return {
+        Valid: true,
+        SourceTypeChanged: f.SourceType !== l.SourceType,
+        PageChanged: f.PageID !== l.PageID,
+        VersionChanged: f.SourceVersionID !== l.SourceVersionID,
+        AddedNodes: addedNodes,
+        RemovedNodes: removedNodes,
+        ModifiedNodes: modifiedNodes,
+        AddedEdges: Math.max(0, l.Edges.length - f.Edges.length),
+        RemovedEdges: Math.max(0, f.Edges.length - l.Edges.length),
+        AddedGroups: Math.max(0, l.Groups.length - f.Groups.length),
+        RemovedGroups: Math.max(0, f.Groups.length - l.Groups.length),
+        CardMaskDelta: l.CardMasks.length - f.CardMasks.length,
+    };
 }

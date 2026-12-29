@@ -204,6 +204,38 @@
               </div>
             }
 
+            @if (IsSelectedDiagram) {
+              <div class="mj-embed-picker__field">
+                <label class="mj-embed-picker__label" for="mj-embed-page-id">Diagram Page ID (optional)</label>
+                <input
+                  id="mj-embed-page-id"
+                  type="text"
+                  class="mj-embed-picker__input"
+                  placeholder="Default first page"
+                  data-testid="embed-picker-diagram-page"
+                  [(ngModel)]="SelectedPageID"
+                />
+              </div>
+              <div class="mj-embed-picker__field">
+                <label class="mj-embed-picker__label" for="mj-embed-ole-mode">Embed Mode</label>
+                <select
+                  id="mj-embed-ole-mode"
+                  class="mj-embed-picker__input"
+                  data-testid="embed-picker-embed-mode"
+                  [(ngModel)]="SelectedEmbedMode"
+                >
+                  <option value="Link">Linked (tracks live source)</option>
+                  <option value="Inline">Inline delegated copy</option>
+                </select>
+              </div>
+            }
+
+            @if (IsSelectedWorkflow) {
+              <p class="mj-embed-picker__preview-desc" data-testid="embed-picker-workflow-readonly-note">
+                Workflow embeds render as a safe read-only visual preview (page <code>flow</code>) with an Open in Studio link.
+              </p>
+            }
+
             <div class="mj-embed-picker__field">
               <label class="mj-embed-picker__label" for="mj-embed-title-override">Custom Title (optional)</label>
               <input

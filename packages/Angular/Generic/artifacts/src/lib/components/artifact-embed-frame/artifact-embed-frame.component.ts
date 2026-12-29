@@ -11,6 +11,15 @@ import {
   ViewChild,
   inject,
 } from '@angular/core';
+import { DomSanitizer, type SafeHtml } from '@angular/platform-browser';
+import {
+  IsProtectedDiagramArtifactBlock,
+  IsProtectedDiagramLeafType,
+  RenderProjectedFrozenSceneToSvg,
+  ValidateProjectedFrozenDiagramScene,
+  type ProjectedFrozenDiagramScene,
+} from '@memberjunction/artifacts-core';
+import { SanitizeSvgForSandboxedFrame } from '@memberjunction/artifacts-core/dom';
 import { PivotAggregatorEngine as DisplayPivotAggregator } from '@memberjunction/display-core';
 import { MJChartController, MJPivotController } from '@memberjunction/display-core/dom';
 import { BaseAngularComponent } from '@memberjunction/ng-base-types';
@@ -122,6 +131,9 @@ const MAX_FROZEN_PIVOT_COLUMNS = 6; // Prevents horizontal overflow in compact e
 /** Maximum displayed pivot rows in a compact frozen pivot preview. */
 const MAX_FROZEN_PIVOT_ROWS = 10; // Bounds DOM size for compact frozen pivot thumbnails
 
+/** Default timeout (ms) guarding live embedded artifact fetches against hung network/provider calls (§2.7). */
+const DEFAULT_EMBED_LIVE_TIMEOUT_MS = 15_000; // 15s fallback live embed timeout before surfacing a retryable error
+
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 type RawDisplayStateRecord = Record<string, unknown>;
@@ -152,6 +164,7 @@ interface DisplayStateEntry {
 })
 export class ArtifactEmbedFrameComponent extends BaseAngularComponent implements OnInit, OnDestroy {
   private readonly cdr = inject(ChangeDetectorRef);
+  private readonly sanitizer = inject(DomSanitizer);
   private readonly parentAncestors = inject(MJ_EMBEDDED_ARTIFACT_ANCESTORS, {
     optional: true,
     skipSelf: true,
@@ -176,6 +189,9 @@ export class ArtifactEmbedFrameComponent extends BaseAngularComponent implements
   private _showHeader = true;
   private _compact = false;
   private _ancestorArtifactIDs: ReadonlySet<string> | null = null;
+  private _hostArtifactID: string | null = null;
+  private _pageID: string | null = null;
+  private _liveLoadTimeoutMs = DEFAULT_EMBED_LIVE_TIMEOUT_MS;
   private _queryParameters: BlockRecord | null = null;
   private _serializedQueryParams = '';
   private _effectiveQueryParameters: QueryParameterValues | null = null;
@@ -187,6 +203,8 @@ export class ArtifactEmbedFrameComponent extends BaseAngularComponent implements
   private cachedProjectedSnapKey = '';
   private cachedProjectedSnap: FrozenBlockSnapshot | null = null;
   private cachedSnapshotProjectionError: string | null = null;
+  private cachedFrozenDiagramScene: ProjectedFrozenDiagramScene | null = null;
+  private cachedFrozenDiagramSvgHtml: SafeHtml | null = null;
   private cachedChildAncestorsKey = '';
   private cachedChildAncestors: ReadonlySet<string> = new Set<string>();
 
@@ -431,6 +449,45 @@ export class ArtifactEmbedFrameComponent extends BaseAngularComponent implements
   }
 
   @Input()
+  get HostArtifactID(): string | null {
+    return this._hostArtifactID;
+  }
+  set HostArtifactID(value: string | null) {
+    const next = value?.trim() || null;
+    if (this._hostArtifactID !== next) {
+      this._hostArtifactID = next;
+      this.invalidateSnapshotProjectionCache();
+      this.cdr.markForCheck();
+    }
+  }
+
+  @Input()
+  get PageID(): string | null {
+    return this._pageID;
+  }
+  set PageID(value: string | null) {
+    const next = value?.trim() || null;
+    if (this._pageID !== next) {
+      this._pageID = next;
+      this.invalidateSnapshotProjectionCache();
+      if (this.initialized) {
+        this.loadTargetIfNeeded();
+      }
+      this.cdr.markForCheck();
+    }
+  }
+
+  @Input()
+  get LiveLoadTimeoutMs(): number {
+    return this._liveLoadTimeoutMs;
+  }
+  set LiveLoadTimeoutMs(value: number) {
+    if (typeof value === 'number' && Number.isFinite(value) && value > 0) {
+      this._liveLoadTimeoutMs = value;
+    }
+  }
+
+  @Input()
   get AncestorArtifactIDs(): ReadonlySet<string> | null {
     return this._ancestorArtifactIDs;
   }
@@ -546,6 +603,59 @@ export class ArtifactEmbedFrameComponent extends BaseAngularComponent implements
     return this.ResolvedViewTypeID ?? this._viewEntity?.ViewTypeID ?? this.EffectiveFrozenSnapshot?.ViewTypeID ?? null;
   }
 
+  /** Verified, sanitized SVG markup for a frozen Diagram or Workflow scene (zero source requests, §2.7.3). */
+  public get FrozenDiagramSvgHtml(): SafeHtml | null {
+    this.ensureSnapshotProjected();
+    return this.cachedFrozenDiagramSvgHtml;
+  }
+
+  /** Validated closed scene DTO for a frozen Diagram or Workflow embed, or `null` when unavailable/unverified. */
+  public get FrozenDiagramScene(): ProjectedFrozenDiagramScene | null {
+    this.ensureSnapshotProjected();
+    return this.cachedFrozenDiagramScene;
+  }
+
+  /** True when the embedded artifact is a `Workflow` (strictly read-only visual preview + Open in Studio, §2.7.1). */
+  public get IsWorkflowArtifactSource(): boolean {
+    const t = (
+      this.ResolvedArtifactTypeName ||
+      this._artifactTypeName ||
+      this._frozenSnapshot?.ArtifactTypeSnapshot ||
+      ''
+    )
+      .trim()
+      .toLowerCase();
+    return this.IsArtifactSource && t === 'workflow';
+  }
+
+  /** True when the embedded artifact is a `Diagram` leaf type. */
+  public get IsDiagramArtifactSource(): boolean {
+    const t = (
+      this.ResolvedArtifactTypeName ||
+      this._artifactTypeName ||
+      this._frozenSnapshot?.ArtifactTypeSnapshot ||
+      ''
+    )
+      .trim()
+      .toLowerCase();
+    return this.IsArtifactSource && t === 'diagram';
+  }
+
+  /** True when this embed targets a protected `Diagram` or `Workflow` leaf type. */
+  public get IsProtectedDiagramOrWorkflowSource(): boolean {
+    return (
+      this.IsDiagramArtifactSource ||
+      this.IsWorkflowArtifactSource ||
+      IsProtectedDiagramLeafType(this._artifactTypeName) ||
+      IsProtectedDiagramLeafType(this._frozenSnapshot?.ArtifactTypeSnapshot)
+    );
+  }
+
+  /** Effective read-only flag for nested plugin viewers: Workflows are NEVER editable inside embeds (§2.7.1). */
+  public get EffectiveArtifactViewerReadOnly(): boolean {
+    return !this.Editable || this.IsWorkflowArtifactSource;
+  }
+
   /** Display title rendered in the calm chrome header. */
   public get HeaderTitle(): string {
     const snap = this.EffectiveFrozenSnapshot;
@@ -576,6 +686,8 @@ export class ArtifactEmbedFrameComponent extends BaseAngularComponent implements
     }
     if (kind === 'dashboard_part') return 'fa-solid fa-gauge';
     const artType = (this.ResolvedArtifactTypeName || this._artifactTypeName || '').toLowerCase();
+    if (artType === 'diagram') return 'fa-solid fa-shapes';
+    if (artType === 'workflow') return 'fa-solid fa-diagram-project';
     if (artType.includes('sheet') || artType.includes('excel')) return 'fa-solid fa-file-excel';
     if (artType.includes('slide') || artType.includes('present')) return 'fa-solid fa-display';
     if (artType.includes('whiteboard')) return 'fa-solid fa-chalkboard';
@@ -1345,11 +1457,13 @@ export class ArtifactEmbedFrameComponent extends BaseAngularComponent implements
       return;
     }
     const user = provider.CurrentUser;
-    const perms = await ArtifactPermissionEngine.Instance.ResolvePermissions(provider, this._spec.TargetId, user);
+    const permPromise = ArtifactPermissionEngine.Instance.ResolvePermissions(provider, this._spec.TargetId, user);
+    const perms = await this.raceWithTimeout(permPromise, 'Timed out checking permissions for embedded artifact.');
     if (gen !== this.loadGeneration || this.destroyed) {
       return;
     }
     if (!perms.CanRead) {
+      this.ResolvedArtifactVersion = null;
       this.AccessDenied = true;
       this.ErrorMessage = perms.Reason || 'You do not have permission to view this embedded artifact.';
       return;
@@ -1361,24 +1475,27 @@ export class ArtifactEmbedFrameComponent extends BaseAngularComponent implements
       ? `ArtifactID='${safeId}' AND ID='${EscapeSQLString(this._spec.VersionId)}'`
       : `ArtifactID='${safeId}'`;
 
-    const [artRes, verRes] = await rv.RunViews(
-      [
-        {
-          EntityName: 'MJ: Artifacts',
-          ExtraFilter: `ID='${safeId}'`,
-          Fields: ['ID', 'Name', 'Type'],
-          MaxRows: 1,
-          ResultType: 'simple',
-        },
-        {
-          EntityName: 'MJ: Artifact Versions',
-          ExtraFilter: versionFilter,
-          OrderBy: 'VersionNumber DESC',
-          MaxRows: 1,
-          ResultType: 'entity_object',
-        },
-      ],
-      user,
+    const [artRes, verRes] = await this.raceWithTimeout(
+      rv.RunViews(
+        [
+          {
+            EntityName: 'MJ: Artifacts',
+            ExtraFilter: `ID='${safeId}'`,
+            Fields: ['ID', 'Name', 'Type'],
+            MaxRows: 1,
+            ResultType: 'simple',
+          },
+          {
+            EntityName: 'MJ: Artifact Versions',
+            ExtraFilter: versionFilter,
+            OrderBy: 'VersionNumber DESC',
+            MaxRows: 1,
+            ResultType: 'entity_object',
+          },
+        ],
+        user,
+      ),
+      'Timed out loading embedded artifact content.',
     );
     if (gen !== this.loadGeneration || this.destroyed) {
       return;
@@ -1387,6 +1504,7 @@ export class ArtifactEmbedFrameComponent extends BaseAngularComponent implements
     const artRow = artRes.Results?.[0] as { ID: string; Name?: string; Type?: string } | undefined;
     const verEntity = verRes.Results?.[0] as MJArtifactVersionEntity | undefined;
     if (!artRow || !verEntity) {
+      this.ResolvedArtifactVersion = null;
       this.ErrorMessage = 'Embedded artifact or version was not found.';
       return;
     }
@@ -1395,6 +1513,21 @@ export class ArtifactEmbedFrameComponent extends BaseAngularComponent implements
     this.ResolvedArtifactTypeName = artRow.Type || this._artifactTypeName || 'Artifact';
     this.ResolvedVersionNumber = verEntity.VersionNumber ?? null;
     this.ResolvedArtifactVersion = verEntity;
+  }
+
+  private raceWithTimeout<T>(promise: Promise<T>, message: string): Promise<T> {
+    const ms = this._liveLoadTimeoutMs;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    return Promise.race([
+      promise,
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error(message)), ms);
+      }),
+    ]).finally(() => {
+      if (timer !== null) {
+        clearTimeout(timer);
+      }
+    });
   }
 
   /**
@@ -1511,7 +1644,17 @@ export class ArtifactEmbedFrameComponent extends BaseAngularComponent implements
     const entity = entityName && snap ? provider?.EntityByName?.(entityName) : undefined;
     const denied = entity?.FieldLevelSecurityApplies && user ? [...entity.GetDeniedReadFields(user)] : [];
     const key = JSON.stringify([
-      this._entityName, this._spec?.SourceKind, this._spec?.TargetId, user?.ID, entity?.Name, denied,
+      this._entityName,
+      this._spec?.SourceKind,
+      this._spec?.TargetId,
+      this._spec?.VersionId,
+      this._pageID,
+      this._hostArtifactID,
+      this._artifactTypeName,
+      this._snapshotVerified,
+      user?.ID,
+      entity?.Name,
+      denied,
     ]);
 
     if (key === this.cachedProjectedSnapKey && provider === this.projectedProvider) {
@@ -1520,9 +1663,59 @@ export class ArtifactEmbedFrameComponent extends BaseAngularComponent implements
     this.projectedProvider = provider;
     this.cachedProjectedSnapKey = key;
     this.projectionGeneration++;
+    this.cachedFrozenDiagramScene = null;
+    this.cachedFrozenDiagramSvgHtml = null;
 
     if (!snap) {
       this.cachedProjectedSnap = null;
+      this.cachedSnapshotProjectionError = null;
+      return;
+    }
+
+    const isProtectedDiagram = IsProtectedDiagramArtifactBlock({
+      Kind: this.IsArtifactSource ? 'Artifact' : 'EntityView',
+      ArtifactType: this._artifactTypeName ?? snap.ArtifactTypeSnapshot ?? undefined,
+      FrozenSnapshot: snap,
+    });
+    if (isProtectedDiagram) {
+      // Never treat browser-side parse as proof: require server verification (`SnapshotVerified === true`)
+      // and valid closed projected scene matching pinned outer selectors (§2.7.3).
+      if (this._snapshotVerified !== true) {
+        this.cachedProjectedSnap = null;
+        this.cachedSnapshotProjectionError =
+          'Frozen Diagram/Workflow snapshot requires server HMAC verification before rendering.';
+        return;
+      }
+      if (!this._hostArtifactID) {
+        this.cachedProjectedSnap = null;
+        this.cachedSnapshotProjectionError =
+          'Host artifact binding is required to display a frozen Diagram or Workflow snapshot.';
+        return;
+      }
+      const sceneValidation = ValidateProjectedFrozenDiagramScene(snap.ArtifactContentSnapshot, {
+        SourceType: snap.ArtifactTypeSnapshot === 'Workflow' ? 'Workflow' : 'Diagram',
+        SourceArtifactID: this._spec?.TargetId || undefined,
+        SourceVersionID: this._spec?.VersionId || undefined,
+        PageID: this._pageID || undefined,
+      });
+      if (!sceneValidation.Valid || !sceneValidation.Scene) {
+        this.cachedProjectedSnap = null;
+        this.cachedSnapshotProjectionError =
+          sceneValidation.ErrorMessage ?? 'Frozen Diagram/Workflow scene is invalid or unprojected and requires authorized refreeze.';
+        return;
+      }
+      this.cachedProjectedSnap = {
+        ...snap,
+        Columns: [],
+        Rows: [],
+        TotalRowCount: 0,
+        ArtifactContentSnapshot: JSON.stringify(sceneValidation.Scene),
+      };
+      this.cachedFrozenDiagramScene = sceneValidation.Scene;
+      const safeSvg = SanitizeSvgForSandboxedFrame(
+        RenderProjectedFrozenSceneToSvg(sceneValidation.Scene, { IncludeDimensions: false }),
+      );
+      this.cachedFrozenDiagramSvgHtml = this.sanitizer.bypassSecurityTrustHtml(safeSvg);
       this.cachedSnapshotProjectionError = null;
       return;
     }
@@ -1543,6 +1736,7 @@ export class ArtifactEmbedFrameComponent extends BaseAngularComponent implements
       },
       user,
       provider,
+      this._hostArtifactID,
     );
     this.cachedProjectedSnap = projection.Snapshot;
     this.cachedSnapshotProjectionError = projection.Allowed

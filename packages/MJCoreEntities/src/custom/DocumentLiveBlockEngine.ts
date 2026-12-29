@@ -34,10 +34,13 @@ import {
     DecodeDocumentUtf8Fallback as CoreDecodeDocumentUtf8Fallback,
     EncodeDocumentUtf8Fallback as CoreEncodeDocumentUtf8Fallback,
     GetFrozenSnapshotSigningSecret,
+    IsProtectedDiagramArtifactBlock,
     NormalizeFrozenSnapshotIdentityBinding as CoreNormalizeFrozenSnapshotIdentityBinding,
+    NormalizeProtectedDiagramLeafType,
     ParseArtifactCommentAnchor as CoreParseArtifactCommentAnchor,
     ParseDocumentBlocks as CoreParseDocumentBlocks,
     ParseDocumentLocks as CoreParseDocumentLocks,
+    ProjectDiagramForFreeze,
     ReplaceDocumentBlock as CoreReplaceDocumentBlock,
     ProjectMarkdownFrozenBlocks,
     DocumentBlockSourceFingerprint,
@@ -51,6 +54,8 @@ import {
     UnfreezeDocumentBlock as CoreUnfreezeDocumentBlock,
     ValidateDocumentEditAgainstLocks as CoreValidateDocumentEditAgainstLocks,
     ValidateFrozenBlockSnapshot as CoreValidateFrozenBlockSnapshot,
+    VerifyProtectedDiagramFrozenBlock,
+    WORKFLOW_CANONICAL_PAGE_ID,
     type ArtifactCommentAnchor as CoreArtifactCommentAnchor,
     type ArtifactCommentAnchorDomain as CoreArtifactCommentAnchorDomain,
     type ArtifactEmbedMode as CoreArtifactEmbedMode,
@@ -79,6 +84,11 @@ import {
     type SpreadsheetXlsxWorkbookExtractorFn as CoreSpreadsheetXlsxWorkbookExtractorFn,
 } from '@memberjunction/artifacts-core';
 import { ArtifactPermissionEngine } from './ArtifactPermissionDelegate';
+import {
+    BuildRedactedDeniedSnapshot,
+    BuildSignedFrozenDiagramBlockSpec,
+    VerifyAndProjectProtectedDiagramSnapshot,
+} from './diagram-block-projection';
 import { QueryEngine } from '../engines/QueryEngine';
 import type { MJQueryEntityExtended } from './MJQueryEntityExtended';
 
@@ -810,27 +820,79 @@ export class ArtifactDocumentBlock extends BaseDocumentBlock {
             user
         );
 
-        const artifactRow = (artifactRes.Results?.[0] as { ID: string; Name: string; Type: string } | undefined) ?? null;
+        const artifactRow =
+            artifactRes.Success
+                ? ((artifactRes.Results?.[0] as { ID: string; Name: string; Type: string } | undefined) ?? null)
+                : null;
         const versionRow =
-            (versionRes.Results?.[0] as
-                | {
-                      ID: string;
-                      VersionNumber: number;
-                      ContentMode?: string | null;
-                      FileID?: string | null;
-                      Content?: string | null;
-                      Configuration?: string | null;
-                  }
-                | undefined) ?? null;
+            versionRes.Success
+                ? ((versionRes.Results?.[0] as
+                      | {
+                            ID: string;
+                            ArtifactID?: string;
+                            VersionNumber: number;
+                            ContentMode?: string | null;
+                            FileID?: string | null;
+                            Content?: string | null;
+                            Configuration?: string | null;
+                        }
+                      | undefined) ?? null)
+                : null;
+
+        if (!artifactRes.Success || !versionRes.Success) {
+            return buildErrorResult(spec, 'Failed to query embedded artifact or version metadata.');
+        }
 
         if (!artifactRow) {
             return buildErrorResult(spec, `Embedded artifact '${spec.ArtifactID}' was not found.`);
         }
 
-        const resolvedType = artifactRow.Type || spec.ArtifactType || '';
-        let resolvedContent = versionRow?.Content ?? '';
+        if (!versionRow || (versionRow.ArtifactID && !UUIDsEqual(versionRow.ArtifactID, artifactRow.ID))) {
+            return buildErrorResult(spec, `Requested version for embedded artifact '${spec.ArtifactID}' was not found.`);
+        }
+
+        const resolvedType = artifactRow.Type || '';
+        const protectedLeaf = NormalizeProtectedDiagramLeafType(resolvedType);
+        if (protectedLeaf) {
+            const rawContent = versionRow.Content ?? '';
+            if (!rawContent.trim()) {
+                return buildErrorResult(spec, `Embedded ${protectedLeaf} version has no content to render.`);
+            }
+            const pageId = protectedLeaf === 'Workflow' ? WORKFLOW_CANONICAL_PAGE_ID : spec.PageID;
+            try {
+                const safeScene = ProjectDiagramForFreeze(rawContent, {
+                    SourceType: protectedLeaf,
+                    SourceArtifactID: artifactRow.ID,
+                    SourceVersionID: versionRow.ID,
+                    PageID: pageId,
+                    Title: spec.Title || artifactRow.Name,
+                });
+                return {
+                    BlockID: spec.BlockID,
+                    Kind: spec.Kind,
+                    Mode: 'Live',
+                    Success: true,
+                    Columns: [],
+                    Rows: [],
+                    TotalRowCount: 0,
+                    ArtifactContent: JSON.stringify(safeScene),
+                    ArtifactType: protectedLeaf,
+                    ArtifactName: artifactRow.Name,
+                    ArtifactVersionNumber: versionRow.VersionNumber ?? 1,
+                    CanEditArtifact: protectedLeaf === 'Diagram' && perms.CanEdit && !spec.VersionID,
+                };
+            } catch (err) {
+                return buildErrorResult(
+                    spec,
+                    err instanceof Error ? err.message : `Embedded ${protectedLeaf} failed safe visual projection.`,
+                );
+            }
+        }
+
+        const resolvedNonProtectedType = resolvedType || spec.ArtifactType || '';
+        let resolvedContent = versionRow.Content ?? '';
         let skipChartReEvaluate = false;
-        if (versionRow?.ContentMode === 'File' && !resolvedContent) {
+        if (versionRow.ContentMode === 'File' && !resolvedContent) {
             const fileBytes = versionRow.FileID
                 ? await DocumentLiveBlockEngine.Instance.LoadArtifactFileBytes(versionRow.FileID, user, provider)
                 : null;
@@ -859,7 +921,7 @@ export class ArtifactDocumentBlock extends BaseDocumentBlock {
                         Rows: dataset.Rows,
                         TotalRowCount: dataset.Rows.length,
                         ArtifactContent: slicedPayload,
-                        ArtifactType: resolvedType,
+                        ArtifactType: resolvedNonProtectedType,
                         ArtifactName: artifactRow.Name,
                         ArtifactVersionNumber: versionRow.VersionNumber ?? 1,
                         CanEditArtifact: perms.CanEdit && !spec.VersionID
@@ -885,7 +947,7 @@ export class ArtifactDocumentBlock extends BaseDocumentBlock {
                     Columns: [],
                     Rows: [],
                     TotalRowCount: 0,
-                    ArtifactType: resolvedType,
+                    ArtifactType: resolvedNonProtectedType,
                     ArtifactName: artifactRow.Name,
                     ArtifactVersionNumber: versionRow.VersionNumber ?? 1,
                     CanEditArtifact: perms.CanEdit && !spec.VersionID
@@ -895,14 +957,14 @@ export class ArtifactDocumentBlock extends BaseDocumentBlock {
 
         if (spec.EmbedMode === 'Inline') {
             const result = await ResolveInlineDocumentArtifactIsolated(
-                new CoreSpreadsheetEngine(), { ...spec, ArtifactType: resolvedType }, resolvedContent, versionRow?.Configuration
+                new CoreSpreadsheetEngine(), { ...spec, ArtifactType: resolvedNonProtectedType }, resolvedContent, versionRow.Configuration, versionRow.ID
             );
             return {
                 ...result,
                 ArtifactContent: result.Success && (spec.SheetChartID || spec.SheetRange)
                     ? this.serializeSpreadsheetSlice(spec, result) : result.ArtifactContent,
                 ArtifactName: artifactRow.Name,
-                ArtifactVersionNumber: versionRow?.VersionNumber ?? 1,
+                ArtifactVersionNumber: versionRow.VersionNumber ?? 1,
                 CanEditArtifact: perms.CanEdit && !spec.VersionID
             };
         }
@@ -910,7 +972,7 @@ export class ArtifactDocumentBlock extends BaseDocumentBlock {
         if (spec.SheetChartID || spec.SheetRange) {
             const dataset = await DocumentLiveBlockEngine.Instance.ExtractSpreadsheetChartDatasetAsync(
                 resolvedContent,
-                versionRow?.Configuration ?? null,
+                versionRow.Configuration ?? null,
                 spec.SheetID,
                 spec.SheetChartID,
                 spec.SheetRange,
@@ -932,9 +994,9 @@ export class ArtifactDocumentBlock extends BaseDocumentBlock {
                 Rows: dataset.Rows,
                 TotalRowCount: dataset.Rows.length,
                 ArtifactContent: slicedPayload,
-                ArtifactType: resolvedType,
+                ArtifactType: resolvedNonProtectedType,
                 ArtifactName: artifactRow.Name,
-                ArtifactVersionNumber: versionRow?.VersionNumber ?? 1,
+                ArtifactVersionNumber: versionRow.VersionNumber ?? 1,
                 CanEditArtifact: perms.CanEdit && !spec.VersionID
             };
         }
@@ -955,14 +1017,14 @@ export class ArtifactDocumentBlock extends BaseDocumentBlock {
                     ArtifactID: artifactRow.ID,
                     Name: artifactRow.Name,
                     Type: artifactRow.Type,
-                    VersionNumber: versionRow?.VersionNumber ?? 1
+                    VersionNumber: versionRow.VersionNumber ?? 1
                 }
             ],
             TotalRowCount: 1,
-            ArtifactContent: versionRow?.Content ?? '',
-            ArtifactType: artifactRow.Type || spec.ArtifactType,
+            ArtifactContent: versionRow.Content ?? '',
+            ArtifactType: resolvedNonProtectedType,
             ArtifactName: artifactRow.Name,
-            ArtifactVersionNumber: versionRow?.VersionNumber ?? 1,
+            ArtifactVersionNumber: versionRow.VersionNumber ?? 1,
             CanEditArtifact: perms.CanEdit && !spec.VersionID
         };
     }
@@ -1239,13 +1301,14 @@ export class DocumentLiveBlockEngine extends BaseSingleton<DocumentLiveBlockEngi
         spec: DocumentBlockSpec,
         user: UserInfo,
         provider?: IMetadataProvider | null,
-        serverParameters?: BlockRecord
+        serverParameters?: BlockRecord,
+        hostArtifactId?: string | null
     ): Promise<DocumentBlockExecutionResult> {
         if (!user) {
             return buildErrorResult(spec, 'Authenticated user context is required to execute a block.');
         }
         if (spec.Mode === 'Frozen') {
-            return buildFrozenExecutionResult(spec, provider ?? Metadata.Provider, user);
+            return buildFrozenExecutionResult(spec, provider ?? Metadata.Provider, user, hostArtifactId);
         }
         const activeProvider = provider ?? Metadata.Provider;
         if (!activeProvider) {
@@ -1262,10 +1325,13 @@ export class DocumentLiveBlockEngine extends BaseSingleton<DocumentLiveBlockEngi
     }
 
     /**
-     * Freezes a live block into a point-in-time snapshot (`Mode = 'Frozen'`, `O5`).
+     * Freezes a live block into a point-in-time snapshot (`Mode = 'Frozen'`, `O5`, §2.7.2).
      *
      * Requires `acknowledgeSecurityWarning === true` to confirm the user accepted the modal
      * warning that freezing bakes their currently visible rows into the artifact.
+     * For protected `Diagram` and `Workflow` artifacts, resolves the authoritative leaf and
+     * persisted version once as `user`, calls `ProjectDiagramForFreeze()` BEFORE HMAC signing,
+     * masks every KPI card, and requires a trusted `hostArtifactId`.
      */
     public async FreezeBlock(
         spec: DocumentBlockSpec,
@@ -1283,8 +1349,22 @@ export class DocumentLiveBlockEngine extends BaseSingleton<DocumentLiveBlockEngi
             };
         }
 
+        const activeProvider = provider ?? Metadata.Provider;
+        if (spec.Kind === 'Artifact') {
+            const protectedFreeze = await this.tryFreezeProtectedArtifactBlock(
+                spec,
+                user,
+                activeProvider,
+                signingSecret,
+                hostArtifactId,
+            );
+            if (protectedFreeze) {
+                return protectedFreeze;
+            }
+        }
+
         const liveSpec: DocumentBlockSpec = { ...spec, Mode: 'Live' };
-        const result = await this.ExecuteBlock(liveSpec, user, provider);
+        const result = await this.ExecuteBlock(liveSpec, user, activeProvider, undefined, hostArtifactId);
         if (!result.Success) {
             return {
                 Success: false,
@@ -1349,6 +1429,88 @@ export class DocumentLiveBlockEngine extends BaseSingleton<DocumentLiveBlockEngi
                 FrozenSnapshot: snapshot
             }
         };
+    }
+
+    private async tryFreezeProtectedArtifactBlock(
+        spec: DocumentBlockSpec,
+        user: UserInfo,
+        provider: IMetadataProvider | null | undefined,
+        signingSecret: string | undefined,
+        hostArtifactId: string | null | undefined,
+    ): Promise<{ Success: boolean; UpdatedSpec?: DocumentBlockSpec; ErrorMessage?: string } | null> {
+        if (!user || !provider) {
+            return IsProtectedDiagramArtifactBlock(spec)
+                ? { Success: false, ErrorMessage: 'Authenticated user and metadata provider are required to freeze a protected embed.' }
+                : null;
+        }
+        const sourceId = spec.ArtifactID?.trim();
+        if (!sourceId) {
+            return { Success: false, ErrorMessage: 'Artifact block requires an ArtifactID.' };
+        }
+        const perms = await ArtifactPermissionEngine.Instance.ResolvePermissions(provider, sourceId, user);
+        if (!perms.CanRead) {
+            return { Success: false, ErrorMessage: perms.Reason || 'Access denied reading embedded artifact for freeze.' };
+        }
+
+        const rv = RunView.FromMetadataProvider(provider);
+        const safeArtifactId = EscapeSQLString(sourceId);
+        const versionFilter = spec.VersionID
+            ? `ArtifactID='${safeArtifactId}' AND ID='${EscapeSQLString(spec.VersionID)}'`
+            : `ArtifactID='${safeArtifactId}'`;
+        const [artifactRes, versionRes] = await rv.RunViews(
+            [
+                {
+                    EntityName: 'MJ: Artifacts',
+                    ExtraFilter: `ID='${safeArtifactId}'`,
+                    Fields: ['ID', 'Name', 'Type'],
+                    MaxRows: 1,
+                    SkipTotalRowCount: true,
+                    ResultType: 'simple',
+                },
+                {
+                    EntityName: 'MJ: Artifact Versions',
+                    ExtraFilter: versionFilter,
+                    OrderBy: 'VersionNumber DESC',
+                    Fields: ['ID', 'ArtifactID', 'VersionNumber', 'ContentMode', 'Content'],
+                    MaxRows: 1,
+                    SkipTotalRowCount: true,
+                    ResultType: 'simple',
+                },
+            ],
+            user,
+        );
+        if (!artifactRes.Success || !versionRes.Success) {
+            return { Success: false, ErrorMessage: 'Failed to resolve embedded artifact or version for freeze.' };
+        }
+        const artifactRow = (artifactRes.Results?.[0] as { ID: string; Name: string; Type: string } | undefined) ?? null;
+        const versionRow = (versionRes.Results?.[0] as { ID: string; ArtifactID?: string; VersionNumber: number; Content?: string | null } | undefined) ?? null;
+        if (!artifactRow) {
+            return { Success: false, ErrorMessage: `Embedded artifact '${sourceId}' was not found.` };
+        }
+        const authoritativeLeaf = NormalizeProtectedDiagramLeafType(artifactRow.Type);
+        if (!authoritativeLeaf) {
+            if (IsProtectedDiagramArtifactBlock(spec)) {
+                return {
+                    Success: false,
+                    ErrorMessage: `Artifact '${sourceId}' has authoritative type '${artifactRow.Type}', not a protected Diagram or Workflow.`,
+                };
+            }
+            return null;
+        }
+        if (!versionRow || (versionRow.ArtifactID && !UUIDsEqual(versionRow.ArtifactID, artifactRow.ID))) {
+            return { Success: false, ErrorMessage: `Persisted version for ${authoritativeLeaf} '${sourceId}' was not found.` };
+        }
+        return BuildSignedFrozenDiagramBlockSpec({
+            Spec: spec,
+            AuthoritativeLeaf: authoritativeLeaf,
+            RawSourceContent: versionRow.Content ?? '',
+            ResolvedArtifactID: artifactRow.ID,
+            ResolvedArtifactName: artifactRow.Name,
+            ResolvedVersionID: versionRow.ID,
+            ActorUser: user,
+            HostArtifactID: hostArtifactId,
+            SigningSecret: signingSecret,
+        });
     }
 
     /**
@@ -1498,10 +1660,15 @@ export class DocumentLiveBlockEngine extends BaseSingleton<DocumentLiveBlockEngi
         user: UserInfo, provider: IMetadataProvider, hostArtifactId: string
     ): DocumentExportDataOptions {
         return {
-            VerifyFrozenSnapshot: spec => ValidateFrozenBlockSnapshot(
-                spec.FrozenSnapshot, undefined, BuildBlockIdentityBinding(spec, hostArtifactId)
-            ).Valid,
-            ProjectFrozenSnapshot: spec => this.ProjectFrozenSnapshotForViewer(spec, user, provider)
+            VerifyFrozenSnapshot: spec =>
+                IsProtectedDiagramArtifactBlock(spec)
+                    ? VerifyProtectedDiagramFrozenBlock(spec, hostArtifactId).Valid
+                    : ValidateFrozenBlockSnapshot(
+                          spec.FrozenSnapshot,
+                          undefined,
+                          BuildBlockIdentityBinding(spec, hostArtifactId)
+                      ).Valid,
+            ProjectFrozenSnapshot: spec => this.ProjectFrozenSnapshotForViewer(spec, user, provider, hostArtifactId)
         };
     }
 
@@ -1516,13 +1683,16 @@ export class DocumentLiveBlockEngine extends BaseSingleton<DocumentLiveBlockEngi
     /**
      * Projects a frozen snapshot's columns and rows through viewer-scoped FLS.
      * Resolves entity metadata exclusively from authenticated snapshot identity (name or binding),
-     * rejects conflicting outer metadata, and fails closed (returning empty `Columns` and `Rows`)
-     * whenever FLS projection cannot be established for an entity-backed block.
+     * rejects conflicting outer metadata, enforces host-bound verification on protected Diagram and
+     * Workflow scenes, and fails closed with a freshly redacted shell (`ArtifactContentSnapshot: ''`)
+     * on EVERY denied branch (§2.7.3).
      */
     public ProjectFrozenSnapshotForViewer(
-        spec: Pick<DocumentBlockSpec, 'Kind' | 'EntityName' | 'ViewID' | 'FrozenSnapshot'>,
+        spec: Pick<DocumentBlockSpec, 'Kind' | 'EntityName' | 'ViewID' | 'FrozenSnapshot'> &
+            Partial<Pick<DocumentBlockSpec, 'BlockID' | 'ArtifactID' | 'ArtifactType' | 'VersionID' | 'PageID'>>,
         viewerUser: UserInfo | null | undefined,
-        provider?: IMetadataProvider | null
+        provider?: IMetadataProvider | null,
+        hostArtifactId?: string | null
     ): FrozenSnapshotViewerProjection {
         const snap = spec.FrozenSnapshot;
         if (!snap) {
@@ -1534,17 +1704,15 @@ export class DocumentLiveBlockEngine extends BaseSingleton<DocumentLiveBlockEngi
                 ErrorMessage: 'Frozen block is missing a valid FrozenSnapshot payload.'
             };
         }
+        if (IsProtectedDiagramArtifactBlock(spec)) {
+            return VerifyAndProjectProtectedDiagramSnapshot(spec, hostArtifactId);
+        }
         const activeProvider = provider ?? Metadata.Provider;
         const projected = scrubFrozenSnapshotForViewer(snap, spec, activeProvider, viewerUser ?? undefined);
         if (!projected.Allowed) {
             return {
                 Allowed: false,
-                Snapshot: {
-                    ...snap,
-                    Columns: [],
-                    Rows: [],
-                    TotalRowCount: 0
-                },
+                Snapshot: BuildRedactedDeniedSnapshot(snap),
                 Columns: [],
                 Rows: [],
                 ErrorMessage: projected.ErrorMessage
@@ -2127,12 +2295,64 @@ function scrubFrozenSnapshotForViewer(
 function buildFrozenExecutionResult(
     spec: DocumentBlockSpec,
     provider?: IMetadataProvider | null,
-    user?: UserInfo
+    user?: UserInfo,
+    hostArtifactId?: string | null
 ): DocumentBlockExecutionResult {
+    if (IsProtectedDiagramArtifactBlock(spec)) {
+        const protectedCheck = VerifyProtectedDiagramFrozenBlock(spec, hostArtifactId);
+        if (!protectedCheck.Valid || !protectedCheck.SnapshotVerified || !protectedCheck.Scene || !spec.FrozenSnapshot) {
+            return {
+                BlockID: spec.BlockID,
+                Kind: spec.Kind,
+                Mode: 'Frozen',
+                Success: false,
+                AccessDenied: true,
+                ErrorMessage: protectedCheck.ErrorMessage ?? 'Frozen Diagram/Workflow snapshot verification failed.',
+                Columns: [],
+                Rows: [],
+                TotalRowCount: 0,
+                ArtifactContent: ''
+            };
+        }
+        const snap = spec.FrozenSnapshot;
+        const frozenByUserName = snap.FrozenByUserName || snap.FrozenByUserID;
+        const snapshotCacheKey = BuildFrozenSnapshotCacheKey(
+            { ...spec, ViewerUserID: user?.ID },
+            hostArtifactId
+        );
+        return {
+            BlockID: spec.BlockID,
+            Kind: spec.Kind,
+            Mode: 'Frozen',
+            Success: true,
+            Columns: [],
+            Rows: [],
+            TotalRowCount: 0,
+            EmbedDisplayMode: 'snapshot',
+            ArtifactContent: JSON.stringify(protectedCheck.Scene),
+            ArtifactType: protectedCheck.Scene.SourceType,
+            CanEditArtifact: false,
+            FrozenMetadata: {
+                FrozenAt: snap.FrozenAt,
+                FrozenByUserID: snap.FrozenByUserID,
+                FrozenByUserName: frozenByUserName,
+                SnapshotVerified: true
+            },
+            FrozenSnapshot: {
+                SnapshotVerified: true,
+                FrozenAt: snap.FrozenAt,
+                FrozenByUserID: snap.FrozenByUserID,
+                FrozenByUserName: frozenByUserName,
+                SnapshotContentHash: snap.SnapshotContentHash,
+                SnapshotCacheKey: snapshotCacheKey
+            }
+        };
+    }
+
     const validation = ValidateFrozenBlockSnapshot(
         spec.FrozenSnapshot,
         undefined,
-        BuildBlockIdentityBinding(spec)
+        BuildBlockIdentityBinding(spec, hostArtifactId)
     );
     if (!validation.Valid || !spec.FrozenSnapshot) {
         return {
@@ -2143,7 +2363,8 @@ function buildFrozenExecutionResult(
             ErrorMessage: validation.ErrorMessage ?? 'Invalid FrozenSnapshot.',
             Columns: [],
             Rows: [],
-            TotalRowCount: 0
+            TotalRowCount: 0,
+            ArtifactContent: ''
         };
     }
 
@@ -2159,7 +2380,8 @@ function buildFrozenExecutionResult(
             ErrorMessage: projection.ErrorMessage ?? 'Cannot enforce field-level security on frozen snapshot.',
             Columns: [],
             Rows: [],
-            TotalRowCount: 0
+            TotalRowCount: 0,
+            ArtifactContent: ''
         };
     }
     const { Columns: safeColumns, Rows: safeRows } = projection;
@@ -2172,7 +2394,7 @@ function buildFrozenExecutionResult(
     const displayState = snap.DisplayState !== undefined ? snap.DisplayState : spec.DisplayState;
     const viewTypeOverride = snap.ViewTypeOverride !== undefined ? snap.ViewTypeOverride : spec.ViewTypeOverride;
     const embedDisplayMode = snap.EmbedDisplayMode ?? spec.EmbedDisplayMode ?? 'snapshot';
-    const snapshotCacheKey = BuildFrozenSnapshotCacheKey(spec);
+    const snapshotCacheKey = BuildFrozenSnapshotCacheKey(spec, hostArtifactId);
 
     return {
         BlockID: spec.BlockID,

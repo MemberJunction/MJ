@@ -11,7 +11,12 @@ import {
 } from '@memberjunction/core-entities';
 import { IsVisualDiagramOrChartBlock, RasterizeBlockDiagramToPng } from './diagram-png-encoder';
 import {
+  AugmentPptxWithVerifiedDiagramVectors,
+  ResolveProtectedDiagramEmbedForExport,
+} from './diagram-embed-export.js';
+import {
   AugmentPptxWithRasterMedia,
+  IsProtectedDiagramArtifactBlock,
   PrepareSlideDeckForExport,
   ResolveDeckAssetsForPptx, UnresolvedPptxAssetWarnings, type SlideDeckAssetOptions,
   IndexSlideBlockOccurrences, MapSlideRegionBlocks, SlideBlockResult,
@@ -46,6 +51,8 @@ export interface SlideDeckPptxOptions extends SlideDeckAssetOptions {
   Provider?: SlideDeckPptxExportOptions['Provider'];
   /** Host artifact ID forwarded to `SlideDeckEngine.ExportDeckToPptxBytes` for snapshot provenance validation. */
   HostArtifactID?: SlideDeckPptxExportOptions['HostArtifactID'];
+  /** Refuse export when a protected Diagram/Workflow snapshot fails verification. */
+  Strict?: boolean;
 }
 
 /** Result of a `.pptx` export of a slide deck. */
@@ -81,6 +88,8 @@ export interface PrintableSlideDeckOptions {
   Provider?: SlideDeckPptxExportOptions['Provider'];
   /** Host artifact ID forwarded to `SlideDeckEngine.ExportDeckToPptxBytes` for snapshot provenance validation. */
   HostArtifactID?: SlideDeckPptxExportOptions['HostArtifactID'];
+  /** Refuse export when a protected Diagram/Workflow snapshot fails verification. */
+  Strict?: boolean;
 }
 
 /** The parts of the printable deck document: its title, its print CSS and its body markup. */
@@ -130,13 +139,29 @@ function packageSlides(
     ...verification,
     IncludeHiddenSlides: includeHidden,
   });
-  const bytes = AugmentPptxWithRasterMedia(engineBytes, slides, expanded, blockResultsByBlockId, {
+  const rasterBytes = AugmentPptxWithRasterMedia(engineBytes, slides, expanded, blockResultsByBlockId, {
     ...verification,
     RasterizedImagesByBlockId: options?.RasterizedImagesByBlockId,
     RasterizeVisualBlock: (block, theme, result) =>
       IsVisualDiagramOrChartBlock(block) ? RasterizeBlockDiagramToPng(block, theme, result) : null,
   });
-  return { Bytes: bytes, Warnings: warnings, FrozenDeck: frozenDeck, SlideCount: slides.length, FrozenBlockCount: frozenBlockCount };
+  const vectorAugmented = AugmentPptxWithVerifiedDiagramVectors(
+    rasterBytes,
+    slides,
+    expanded,
+    blockResultsByBlockId,
+    {
+      HostArtifactID: options?.HostArtifactID,
+      Strict: options?.Strict,
+    },
+  );
+  return {
+    Bytes: vectorAugmented.Bytes,
+    Warnings: [...warnings, ...vectorAugmented.Warnings],
+    FrozenDeck: frozenDeck,
+    SlideCount: slides.length,
+    FrozenBlockCount: frozenBlockCount,
+  };
 }
 
 /** Freeze once and share the same viewer and provenance with every export path. */
@@ -182,7 +207,36 @@ export function BuildPrintableSlideDeckParts(
   options?: PrintableSlideDeckOptions,
 ): PrintableSlideDeckParts {
   const { frozenDeck, verification } = prepareExport(deck, blockResultsByBlockId, options);
-  return BuildScenePrintParts(frozenDeck, options?.IncludeSpeakerNotes ?? false, verification.PreProjectedBlockIds, verification);
+  const parts = BuildScenePrintParts(frozenDeck, options?.IncludeSpeakerNotes ?? false, verification.PreProjectedBlockIds, verification);
+  const vectorFigures: string[] = [];
+  for (const slide of frozenDeck.Slides) {
+    if (slide.Hidden) continue;
+    for (const region of slide.Regions) {
+      if (region.Kind !== 'mj-block' || !region.BlockSpec || !IsProtectedDiagramArtifactBlock(region.BlockSpec)) {
+        continue;
+      }
+      const result = blockResultsByBlockId.get(region.BlockSpec.BlockID);
+      const resolved = ResolveProtectedDiagramEmbedForExport(region.BlockSpec, result, {
+        HostArtifactID: options?.HostArtifactID,
+      });
+      if (resolved.SvgMarkup) {
+        const caption = escapeHtml(resolved.SummaryLines.join(' · '));
+        vectorFigures.push(
+          `<figure class="mj-slide-diagram-vector" data-block-id="${escapeHtml(region.BlockSpec.BlockID)}" role="img" aria-label="${escapeHtml(region.BlockSpec.Title || region.Label)}">` +
+          `${resolved.SvgMarkup}` +
+          (caption ? `<figcaption>${caption}</figcaption>` : '') +
+          `</figure>`,
+        );
+      }
+    }
+  }
+  if (vectorFigures.length === 0) {
+    return parts;
+  }
+  return {
+    ...parts,
+    BodyHtml: `${parts.BodyHtml}\n<section class="mj-slide-diagram-vectors">${vectorFigures.join('\n')}</section>`,
+  };
 }
 
 function escapeHtml(text: string): string {

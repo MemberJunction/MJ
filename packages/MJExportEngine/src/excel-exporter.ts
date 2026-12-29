@@ -1,5 +1,17 @@
 import ExcelJS from 'exceljs';
+import {
+  IsProtectedDiagramArtifactBlock,
+  type DocumentBlockExecutionResult,
+  type DocumentBlockSpec,
+  type FrozenBlockSnapshot,
+  type SpreadsheetEmbeddedArtifactSpec,
+} from '@memberjunction/artifacts-core';
 import { BaseExporter } from './base-exporter.js';
+import {
+  BuildLabeledDiagramStructuralFallback,
+  ResolveProtectedDiagramEmbedForExport,
+  type DiagramEmbedFidelityLoss,
+} from './diagram-embed-export.js';
 import {
   ExportOptions,
   ExportResult,
@@ -1018,4 +1030,172 @@ export class ExcelExporter extends BaseExporter {
     }
     return result;
   }
+}
+
+/** Worksheet embedded Diagram/Workflow descriptor optionally carrying a frozen snapshot payload. */
+export interface ExcelEmbeddedDiagramDescriptor extends SpreadsheetEmbeddedArtifactSpec {
+  /** Optional frozen snapshot bound to the host workbook artifact. */
+  FrozenSnapshot?: FrozenBlockSnapshot;
+}
+
+/** Input sheet definition pairing tabular cells with anchored embedded Diagram/Workflow artifacts. */
+export interface ExcelSheetWithDiagramsInput {
+  Sheet: SheetDefinition;
+  EmbeddedArtifacts?: ReadonlyArray<ExcelEmbeddedDiagramDescriptor>;
+}
+
+/** Options controlling protected Diagram/Workflow verification and fallback policy during `.xlsx` export. */
+export interface ExcelDiagramExportOptions {
+  /** Trusted host spreadsheet artifact ID required to verify frozen Diagram/Workflow snapshots. */
+  HostArtifactID?: string | null;
+  /** Authorized viewer live execution results keyed by `EmbedID`. */
+  LiveResultsByEmbedId?: ReadonlyMap<string, DocumentBlockExecutionResult>;
+  /** Refuse export when a frozen snapshot is unverified or when vector SVG cannot be embedded natively. */
+  Strict?: boolean;
+  /** Permit explicit labeled structural fallback inside `.xlsx` even when `Strict: true`. */
+  AllowLabeledFallback?: boolean;
+  /** Optional workbook file name without extension. */
+  FileName?: string;
+}
+
+/** Result of exporting a workbook containing anchored Diagram/Workflow embeds. */
+export interface ExcelDiagramExportResult {
+  Success: boolean;
+  Bytes: Uint8Array;
+  Warnings: string[];
+  Losses: DiagramEmbedFidelityLoss[];
+  /** Verified standalone vector SVG markup keyed by `EmbedID` for companion or vector-capable consumers. */
+  DiagramSvgsByEmbedId: Record<string, string>;
+}
+
+/**
+ * Exports sheets to an `.xlsx` workbook while verifying protected Diagram/Workflow embeds FIRST,
+ * anchoring an explicit labeled structural summary at each embed's `AnchorCell` (with explicit
+ * fidelity loss diagnostics because ExcelJS natively embeds raster images only), and returning
+ * the verified standalone SVG markup for each authorized embed.
+ */
+export async function ExportWorkbookWithDiagramEmbeds(
+  sheets: ReadonlyArray<ExcelSheetWithDiagramsInput>,
+  options?: ExcelDiagramExportOptions,
+): Promise<ExcelDiagramExportResult> {
+  const warnings: string[] = [];
+  const losses: DiagramEmbedFidelityLoss[] = [];
+  const diagramSvgsByEmbedId: Record<string, string> = {};
+
+  const exporter = new ExcelExporter({
+    fileName: options?.FileName ?? 'workbook',
+    sheets: sheets.map((item) => item.Sheet),
+  });
+  const baseResult = await exporter.export([]);
+  if (!baseResult.success || !baseResult.data) {
+    throw new Error(baseResult.error || 'Failed to build base Excel workbook.');
+  }
+
+  const workbook = new ExcelJS.Workbook();
+  const baseBuffer = new ArrayBuffer(baseResult.data.byteLength);
+  new Uint8Array(baseBuffer).set(baseResult.data);
+  await workbook.xlsx.load(baseBuffer);
+
+  for (const sheetInput of sheets) {
+    const embeds = sheetInput.EmbeddedArtifacts ?? [];
+    if (embeds.length === 0) {
+      continue;
+    }
+    const worksheet = workbook.getWorksheet(sheetInput.Sheet.name);
+    if (!worksheet) {
+      continue;
+    }
+
+    for (const embed of embeds) {
+      const blockSpec: DocumentBlockSpec = {
+        BlockID: embed.EmbedID,
+        Kind: 'Artifact',
+        Mode: embed.FrozenSnapshot ? 'Frozen' : 'Live',
+        Title: embed.Title,
+        ArtifactID: embed.ArtifactID,
+        ArtifactType: embed.ArtifactTypeName,
+        VersionID: embed.ArtifactVersionID ?? null,
+        PageID: embed.PageID ?? null,
+        EmbedMode: embed.EmbedMode ?? (embed.AllowInlineEdit ? 'Inline' : 'Link'),
+        FrozenSnapshot: embed.FrozenSnapshot,
+      };
+      if (!IsProtectedDiagramArtifactBlock(blockSpec)) {
+        continue;
+      }
+
+      const liveResult = options?.LiveResultsByEmbedId?.get(embed.EmbedID);
+      const resolution = ResolveProtectedDiagramEmbedForExport(blockSpec, liveResult, {
+        HostArtifactID: options?.HostArtifactID,
+        Strict: options?.Strict,
+      });
+      warnings.push(...resolution.Warnings);
+      losses.push(...resolution.Losses);
+
+      const anchor = parseA1AnchorCell(embed.AnchorCell);
+      if (resolution.Status === 'unverified-blocked') {
+        if (options?.Strict) {
+          throw new Error(
+            resolution.BlockedReason ||
+            `Unverified frozen Diagram/Workflow embed "${embed.EmbedID}" blocked in strict Excel export.`,
+          );
+        }
+        worksheet.getCell(anchor.Row, anchor.Col).value = '[Unverified Diagram Snapshot — Access Blocked]';
+        continue;
+      }
+
+      if (resolution.Status === 'restricted' || !resolution.SvgMarkup || !resolution.Scene) {
+        worksheet.getCell(anchor.Row, anchor.Col).value =
+          resolution.BlockedReason || `[Restricted ${embed.ArtifactTypeName} Embed]`;
+        continue;
+      }
+
+      diagramSvgsByEmbedId[embed.EmbedID] = resolution.SvgMarkup;
+      const fallback = BuildLabeledDiagramStructuralFallback(resolution, 'xlsx', blockSpec);
+      warnings.push(fallback.Warning);
+      losses.push(fallback.Loss);
+
+      if (options?.Strict && !options?.AllowLabeledFallback) {
+        throw new Error(
+          `Strict Excel export refused lossy diagram fallback for "${embed.Title}" (${fallback.Loss.Code}).`,
+        );
+      }
+
+      const lines = [
+        fallback.Heading,
+        `Anchor: ${embed.AnchorCell} (${embed.WidthPx}x${embed.HeightPx}px)`,
+        ...fallback.Lines,
+        fallback.Warning,
+      ];
+      lines.forEach((line, idx) => {
+        const cell = worksheet.getCell(anchor.Row + idx, anchor.Col);
+        cell.value = line;
+        if (idx === 0) {
+          cell.font = { bold: true };
+        }
+      });
+    }
+  }
+
+  const outBuffer = await workbook.xlsx.writeBuffer();
+  return {
+    Success: true,
+    Bytes: new Uint8Array(outBuffer as ArrayBuffer),
+    Warnings: warnings,
+    Losses: losses,
+    DiagramSvgsByEmbedId: diagramSvgsByEmbedId,
+  };
+}
+
+function parseA1AnchorCell(anchorCell: string): { Col: number; Row: number } {
+  const match = /^([A-Za-z]+)(\d+)$/.exec((anchorCell || '').trim());
+  if (!match) {
+    return { Col: 1, Row: 1 };
+  }
+  const letters = match[1].toUpperCase();
+  let col = 0;
+  for (let i = 0; i < letters.length; i++) {
+    col = col * 26 + (letters.charCodeAt(i) - 64);
+  }
+  const row = Math.max(1, parseInt(match[2], 10));
+  return { Col: Math.max(1, col), Row: row };
 }

@@ -26,6 +26,7 @@ import {
     BuildBlockIdentityBinding,
     BuildFrozenSnapshotCacheKey,
     HasValidBlockIdentity,
+    IsProtectedDiagramArtifactBlock,
     ComputeFrozenSnapshotHash,
     DocumentBlockExecutionResult,
     DocumentBlockSpec,
@@ -34,7 +35,8 @@ import {
     ParseDocumentBlocks,
     ReplaceDocumentBlock,
     SerializeDocumentBlock,
-    ValidateFrozenBlockSnapshot
+    ValidateFrozenBlockSnapshot,
+    VerifyProtectedDiagramFrozenBlock
 } from '../docs/document-blocks.js';
 import {
     ExportDeckToPptxBytesInternal,
@@ -2997,17 +2999,29 @@ export function VerifyAndProjectFrozenBlockForExport(
     // A guest grant cannot identify two same-ID directives within a region.
     const canonical = BuildFrozenSnapshotCacheKey(block, host);
     if (options?.RestrictedBlockIds?.has(occurrence)) return { ...refused, Verified: true };
-    const approved = host
-        ? options?.VerifiedSnapshotKeys?.has(canonical)
-        : options?.VerifiedBlockIds || options?.VerifiedSnapshotKeys
-            ? options.VerifiedBlockIds?.has(occurrence) && IsUniqueSlideBlock(slide, region, block)
-            : ValidateFrozenBlockSnapshot(rawSnap, undefined, BuildBlockIdentityBinding(block)).Valid;
+    const isProtectedDiagram = IsProtectedDiagramArtifactBlock(block);
+    const isInMemoryFrozenLiveBlock = Boolean(
+        options?.PreProjectedBlockIds?.has(occurrence) &&
+        options?.VerifiedBlockIds?.has(occurrence) &&
+        !options.ContextUser && !options.Provider && !options.ProjectFrozenSnapshotForViewer
+    );
+    if (isProtectedDiagram && !host && !isInMemoryFrozenLiveBlock) {
+        return refused;
+    }
+    const approved = isProtectedDiagram
+        ? isInMemoryFrozenLiveBlock || Boolean(options?.VerifiedSnapshotKeys?.has(canonical)) || VerifyProtectedDiagramFrozenBlock(block, host).Valid
+        : host
+            ? options?.VerifiedSnapshotKeys?.has(canonical)
+            : options?.VerifiedBlockIds || options?.VerifiedSnapshotKeys
+                ? options.VerifiedBlockIds?.has(occurrence) && IsUniqueSlideBlock(slide, region, block)
+                : ValidateFrozenBlockSnapshot(rawSnap, undefined, BuildBlockIdentityBinding(block)).Valid;
     if (!approved) return refused;
     if (options?.ProjectedSnapshotKeys?.has(`${occurrence}:${canonical}`)) {
         return { HasSnapshot: true, Verified: true, FlsAllowed: true,
             FlsScrubbedColumns: !!options.ScrubbedBlockIds?.has(occurrence), Snapshot: rawSnap };
     }
     const skipOfflineLiveProjection = Boolean(
+        (!isProtectedDiagram || isInMemoryFrozenLiveBlock) &&
         options?.PreProjectedBlockIds?.has(occurrence) && !options.ContextUser && !options.Provider && !options.ProjectFrozenSnapshotForViewer
     );
     if (skipOfflineLiveProjection) {
@@ -3018,7 +3032,8 @@ export function VerifyAndProjectFrozenBlockForExport(
         block,
         options?.ContextUser ?? null,
         options?.Provider,
-        options?.HostAdapter
+        options?.HostAdapter,
+        host
     );
     if (!flsProjection.Allowed || !flsProjection.Snapshot) {
         return { HasSnapshot: true, Verified: true, FlsAllowed: false, FlsScrubbedColumns: false };

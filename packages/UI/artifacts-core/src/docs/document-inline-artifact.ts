@@ -1,6 +1,11 @@
 import { ParseDocumentWhiteboard } from './document-whiteboard.js';
 import type { DocumentBlockExecutionResult, DocumentBlockSpec } from './document-blocks.js';
 import { DocumentBlockSourceFingerprint } from './document-binding.js';
+import {
+    NormalizeProtectedDiagramLeafType,
+    ProjectDiagramForFreeze,
+    WORKFLOW_CANONICAL_PAGE_ID,
+} from '../diagram/project-for-freeze.js';
 import { ColumnIndexToLetter, MAX_IMPORT_WORKBOOK_CELLS, ParseRangeAddress, type SpreadsheetEngine, type WorkbookSpec, type WorksheetSpec } from '../sheets/spreadsheet-engine.js';
 
 type Table = Pick<DocumentBlockExecutionResult, 'Columns' | 'Rows' | 'ArtifactChartType'>;
@@ -56,7 +61,59 @@ function isInlineWorkbook(spec: DocumentBlockSpec): boolean {
         && Boolean(spec.SheetRange || spec.SheetChartID || /sheet|excel|workbook/i.test(spec.ArtifactType ?? ''));
 }
 
-function inlineResult(spec: DocumentBlockSpec, content: string, table?: Table): DocumentBlockExecutionResult {
+function resolveInlineProtectedDiagram(
+    spec: DocumentBlockSpec,
+    content: string,
+    resolvedVersionId?: string | null,
+): DocumentBlockExecutionResult | null {
+    const leaf = NormalizeProtectedDiagramLeafType(spec.ArtifactType);
+    if (!leaf || spec.Mode !== 'Live' || spec.Kind !== 'Artifact' || spec.EmbedMode !== 'Inline') {
+        return null;
+    }
+    const base: DocumentBlockExecutionResult = {
+        BlockID: spec.BlockID,
+        Kind: spec.Kind,
+        Mode: spec.Mode,
+        Success: false,
+        Columns: [],
+        Rows: [],
+        TotalRowCount: 0,
+        ArtifactType: leaf,
+        DescriptorFingerprint: DocumentBlockSourceFingerprint(spec),
+    };
+    const artifactId = spec.ArtifactID?.trim();
+    if (!artifactId || !content || !content.trim()) {
+        return { ...base, ErrorMessage: `Invalid or unavailable inline ${leaf} content.` };
+    }
+    const versionId = (resolvedVersionId ?? spec.VersionID ?? artifactId).trim();
+    try {
+        const scene = ProjectDiagramForFreeze(content, {
+            SourceType: leaf,
+            SourceArtifactID: artifactId,
+            SourceVersionID: versionId,
+            PageID: leaf === 'Workflow' ? WORKFLOW_CANONICAL_PAGE_ID : spec.PageID,
+            Title: spec.Title,
+        });
+        return {
+            ...base,
+            Success: true,
+            ArtifactContent: JSON.stringify(scene),
+            ArtifactType: leaf,
+        };
+    } catch (err) {
+        return {
+            ...base,
+            ErrorMessage: err instanceof Error ? err.message : `Invalid inline ${leaf} content or page selection.`,
+        };
+    }
+}
+
+function inlineResult(
+    spec: DocumentBlockSpec,
+    content: string,
+    table?: Table,
+    resolvedVersionId?: string | null,
+): DocumentBlockExecutionResult {
     const base: DocumentBlockExecutionResult = {
         BlockID: spec.BlockID, Kind: spec.Kind, Mode: spec.Mode, Success: false, Columns: [], Rows: [], TotalRowCount: 0,
         ArtifactType: spec.ArtifactType, DescriptorFingerprint: DocumentBlockSourceFingerprint(spec),
@@ -66,33 +123,45 @@ function inlineResult(spec: DocumentBlockSpec, content: string, table?: Table): 
         && spec.ArtifactType?.trim().toLowerCase() === 'whiteboard' && ParseDocumentWhiteboard(content)) {
         return { ...base, Success: true, ArtifactContent: content };
     }
+    const protectedDiagram = resolveInlineProtectedDiagram(spec, content, resolvedVersionId);
+    if (protectedDiagram) {
+        return protectedDiagram;
+    }
     return { ...base, ErrorMessage: 'Invalid or unavailable inline artifact content or selection.' };
 }
 
 /** Capture a live inline artifact only after the host selected a version authorized for this viewer. */
 export function ResolveInlineDocumentArtifact(
-    engine: SpreadsheetEngine, spec: DocumentBlockSpec, content: string, configuration?: string | null,
+    engine: SpreadsheetEngine,
+    spec: DocumentBlockSpec,
+    content: string,
+    configuration?: string | null,
+    resolvedVersionId?: string | null,
 ): DocumentBlockExecutionResult {
-    if (!isInlineWorkbook(spec)) return inlineResult(spec, content);
+    if (!isInlineWorkbook(spec)) return inlineResult(spec, content, undefined, resolvedVersionId);
     try {
         const workbook = detachedWorkbook(engine, engine.ParseWorkbook(content, configuration, nativeWorkbookOptions));
         engine.EvaluateWorkbook(workbook);
-        return inlineResult(spec, content, workbookTable(engine, spec, workbook));
+        return inlineResult(spec, content, workbookTable(engine, spec, workbook), resolvedVersionId);
     } catch {
-        return inlineResult(spec, '');
+        return inlineResult(spec, '', undefined, resolvedVersionId);
     }
 }
 
 /** Apply the same native checks and projection while keeping server import and evaluation in the worker. */
 export async function ResolveInlineDocumentArtifactIsolated(
-    engine: SpreadsheetEngine, spec: DocumentBlockSpec, content: string, configuration?: string | null,
+    engine: SpreadsheetEngine,
+    spec: DocumentBlockSpec,
+    content: string,
+    configuration?: string | null,
+    resolvedVersionId?: string | null,
 ): Promise<DocumentBlockExecutionResult> {
-    if (!isInlineWorkbook(spec)) return inlineResult(spec, content);
+    if (!isInlineWorkbook(spec)) return inlineResult(spec, content, undefined, resolvedVersionId);
     try {
         const workbook = detachedWorkbook(engine, await engine.ParseWorkbookIsolated(content, configuration, nativeWorkbookOptions));
         await engine.EvaluateWorkbookIsolated(workbook);
-        return inlineResult(spec, content, workbookTable(engine, spec, workbook));
+        return inlineResult(spec, content, workbookTable(engine, spec, workbook), resolvedVersionId);
     } catch {
-        return inlineResult(spec, '');
+        return inlineResult(spec, '', undefined, resolvedVersionId);
     }
 }

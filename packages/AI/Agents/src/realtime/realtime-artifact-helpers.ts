@@ -1,5 +1,6 @@
 import { IMetadataProvider, LogError, UserInfo } from '@memberjunction/core';
 import { ArtifactMetadataEngine, MJArtifactEntity } from '@memberjunction/core-entities';
+import { IsProtectedDiagramLeafType, ResolveLeafFallbackDriverClass } from '@memberjunction/artifacts-core';
 import { ActionParam } from '@memberjunction/actions-base';
 import { ExecuteAgentResult } from '@memberjunction/ai-core-plus';
 import { NormalizeUUID } from '@memberjunction/global';
@@ -20,13 +21,18 @@ function normalizeActionName(name: string): string {
 }
 
 function resolveDriverClass(typeName?: string, explicitDriverClass?: string): string | undefined {
-    if (explicitDriverClass) {
-        return explicitDriverClass;
+    const trimmedExplicit = explicitDriverClass?.trim();
+    if (trimmedExplicit) {
+        return trimmedExplicit;
     }
     if (!typeName) {
         return undefined;
     }
-    return ArtifactMetadataEngine.Instance.FindArtifactType(typeName)?.DriverClass ?? undefined;
+    const fromMetadata = ArtifactMetadataEngine.Instance.FindArtifactType(typeName)?.DriverClass?.trim();
+    if (fromMetadata) {
+        return fromMetadata;
+    }
+    return IsProtectedDiagramLeafType(typeName) ? (ResolveLeafFallbackDriverClass(typeName) ?? undefined) : undefined;
 }
 
 /**
