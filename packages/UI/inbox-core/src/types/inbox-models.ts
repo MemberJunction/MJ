@@ -44,6 +44,11 @@ export type InboxUISlotName = 'TopBannerSlot' | 'InlineThreadSlot' | 'RightRailS
 /** Thread action verbs supported by the workspace. */
 export type InboxThreadActionKind = 'MarkRead' | 'MarkUnread' | 'Archive' | 'Reopen' | 'Snooze' | 'Star' | 'Unstar';
 
+/** Optional metadata passed alongside a thread action (e.g. explicit Snooze target timestamp). */
+export interface InboxThreadActionOptions {
+  SnoozedUntil?: string | null;
+}
+
 /** Feedback verbs on deterministic entity links. */
 export type InboxLinkFeedbackKind = 'Confirm' | 'Dismiss' | 'Correct';
 
@@ -358,6 +363,8 @@ export interface InboxAttachmentContentResult {
   ContentType?: string;
   Base64Content?: string;
   SizeBytes?: number;
+  /** Strictly validated `https://` URL when the attachment is a cloud reference (e.g. Teams SharePoint/OneDrive). */
+  ExternalUrl?: string;
   ErrorMessage?: string | null;
 }
 
@@ -434,8 +441,10 @@ export interface InboxTriageThreadResult {
 export type InboxNavMode = 'full' | 'slim' | 'hidden';
 export type InboxThreadViewMode = 'classic' | 'timeline';
 export type InboxHtmlEmailCanvasMode = 'match-theme' | 'light-paper';
+/** Outlook-style auto-mark-read preference persisted via `UserInfoEngine`. */
+export type InboxAutoMarkReadMode = 'on-open' | 'on-selection-change' | 'manual';
 
-/** Persisted multi-pane layout dimensions and collapse flags (stored via `UserInfoEngine`). */
+/** Persisted multi-pane layout dimensions, reading, and privacy flags (stored via `UserInfoEngine`). */
 export interface InboxWorkspaceLayoutPrefs {
   NavWidth: number;
   ListWidth: number;
@@ -458,6 +467,10 @@ export interface InboxWorkspaceLayoutPrefs {
   SyncTagsToSourceDefault?: boolean;
   /** User default for stamping invisible MJ correlation IDs onto source messages (default true). */
   WriteCorrelationIdToSourceDefault?: boolean;
+  /** Outlook-style auto-mark-read mode (`on-open` default, `on-selection-change`, or `manual`). */
+  AutoMarkReadMode?: InboxAutoMarkReadMode;
+  /** External sender addresses or domains trusted to auto-load remote HTML images (non-forwarded). */
+  TrustedImageSenders?: string[];
 }
 
 /** Default Undo Send delay in seconds (0 = send immediately). */
@@ -525,6 +538,15 @@ export function NormalizeInboxLayoutPrefs(
       : previous?.AutoSyncIntervalSeconds ?? DEFAULT_INBOX_AUTO_SYNC_INTERVAL_SECONDS;
   const syncTagsDef = raw?.SyncTagsToSourceDefault ?? raw?.syncTagsToSourceDefault;
   const writeCorrDef = raw?.WriteCorrelationIdToSourceDefault ?? raw?.writeCorrelationIdToSourceDefault;
+  const rawAutoMark = raw?.AutoMarkReadMode ?? raw?.autoMarkReadMode;
+  const autoMarkReadMode: InboxAutoMarkReadMode =
+    rawAutoMark === 'on-open' || rawAutoMark === 'on-selection-change' || rawAutoMark === 'manual'
+      ? rawAutoMark
+      : previous?.AutoMarkReadMode ?? 'on-open';
+  const rawTrusted = raw?.TrustedImageSenders ?? raw?.trustedImageSenders;
+  const trustedImageSenders = Array.isArray(rawTrusted)
+    ? normalizeTrustedSenderList(rawTrusted)
+    : [...(previous?.TrustedImageSenders ?? [])];
   return {
     NavMode: navMode,
     NavCollapsed: navMode === 'hidden',
@@ -547,7 +569,22 @@ export function NormalizeInboxLayoutPrefs(
       typeof syncTagsDef === 'boolean' ? syncTagsDef : previous?.SyncTagsToSourceDefault ?? true,
     WriteCorrelationIdToSourceDefault:
       typeof writeCorrDef === 'boolean' ? writeCorrDef : previous?.WriteCorrelationIdToSourceDefault ?? true,
+    AutoMarkReadMode: autoMarkReadMode,
+    TrustedImageSenders: trustedImageSenders,
   };
+}
+
+function normalizeTrustedSenderList(values: ReadonlyArray<unknown>): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const item of values) {
+    if (typeof item !== 'string') continue;
+    const cleaned = item.trim().toLowerCase();
+    if (!cleaned || /\s/.test(cleaned) || seen.has(cleaned)) continue;
+    seen.add(cleaned);
+    out.push(cleaned);
+  }
+  return out;
 }
 
 /** `MJ: User Settings` key storing unified personal Inbox preferences (layout, sending, sync, triage). */
@@ -587,6 +624,12 @@ export interface InboxUserSettings {
     SmartOverrideInstructions?: string;
     PreferredSmartPromptID?: string;
   };
+  Reading: {
+    AutoMarkReadMode: InboxAutoMarkReadMode;
+  };
+  Privacy: {
+    TrustedImageSenders: string[];
+  };
 }
 
 /** Maximum character length for personal AI Triage steering instructions. */
@@ -618,6 +661,12 @@ export const DEFAULT_INBOX_USER_SETTINGS: Readonly<InboxUserSettings> = Object.f
     SteeringInstructions: '',
     EnableSmartModelOverride: false,
   }),
+  Reading: Object.freeze({
+    AutoMarkReadMode: 'on-open' as InboxAutoMarkReadMode,
+  }),
+  Privacy: Object.freeze({
+    TrustedImageSenders: [] as string[],
+  }),
 });
 
 /**
@@ -635,6 +684,8 @@ export function ParseInboxUserSettings(
     Sending: { ...DEFAULT_INBOX_USER_SETTINGS.Sending },
     Sync: { ...DEFAULT_INBOX_USER_SETTINGS.Sync },
     Triage: { ...DEFAULT_INBOX_USER_SETTINGS.Triage },
+    Reading: { ...DEFAULT_INBOX_USER_SETTINGS.Reading },
+    Privacy: { TrustedImageSenders: [...DEFAULT_INBOX_USER_SETTINGS.Privacy.TrustedImageSenders] },
   };
 
   if (raw && raw.trim()) {
@@ -716,6 +767,17 @@ export function ParseInboxUserSettings(
             base.Triage.PreferredSmartPromptID = triage['PreferredSmartPromptID'].trim();
           }
         }
+        const reading = parsed['Reading'] as Record<string, unknown> | undefined;
+        if (reading && typeof reading === 'object') {
+          const modeVal = reading['AutoMarkReadMode'];
+          if (modeVal === 'on-open' || modeVal === 'on-selection-change' || modeVal === 'manual') {
+            base.Reading.AutoMarkReadMode = modeVal;
+          }
+        }
+        const privacy = parsed['Privacy'] as Record<string, unknown> | undefined;
+        if (privacy && typeof privacy === 'object' && Array.isArray(privacy['TrustedImageSenders'])) {
+          base.Privacy.TrustedImageSenders = normalizeTrustedSenderList(privacy['TrustedImageSenders']);
+        }
         return base;
       }
     } catch {
@@ -784,6 +846,8 @@ export function InboxUserSettingsToLayoutPrefs(
     AutoSyncIntervalSeconds: settings.Sync.AutoSyncIntervalSeconds,
     SyncTagsToSourceDefault: settings.Sync.SyncTagsToSource,
     WriteCorrelationIdToSourceDefault: settings.Sync.WriteCorrelationIdToSource,
+    AutoMarkReadMode: settings.Reading.AutoMarkReadMode,
+    TrustedImageSenders: [...settings.Privacy.TrustedImageSenders],
   });
 }
 
@@ -813,6 +877,15 @@ export function ApplyLayoutPrefsToInboxUserSettings(
       AutoSyncIntervalSeconds: prefs.AutoSyncIntervalSeconds ?? DEFAULT_INBOX_AUTO_SYNC_INTERVAL_SECONDS,
       SyncTagsToSource: prefs.SyncTagsToSourceDefault ?? current.Sync.SyncTagsToSource,
       WriteCorrelationIdToSource: prefs.WriteCorrelationIdToSourceDefault ?? current.Sync.WriteCorrelationIdToSource,
+    },
+    Reading: {
+      AutoMarkReadMode: prefs.AutoMarkReadMode ?? current.Reading.AutoMarkReadMode,
+    },
+    Privacy: {
+      TrustedImageSenders:
+        prefs.TrustedImageSenders !== undefined
+          ? normalizeTrustedSenderList(prefs.TrustedImageSenders)
+          : [...current.Privacy.TrustedImageSenders],
     },
   };
 }
@@ -928,6 +1001,9 @@ export interface InboxRecordPreviewSaveResult {
   Preview?: RecordPreviewData | null;
 }
 
+/** Source classification for an Inbox attachment. */
+export type InboxAttachmentKind = 'File' | 'Reference' | 'HostedImage' | 'Card';
+
 /** Attachment descriptor shown on a message or composer. */
 export interface InboxAttachmentModel {
   ID: string;
@@ -935,6 +1011,8 @@ export interface InboxAttachmentModel {
   ContentType: string;
   SizeBytes: number;
   IsInline?: boolean;
+  /** Normalized MIME `Content-ID` (without surrounding `< >`) for inline `cid:` image resolution. */
+  ContentID?: string | null;
   ContentBase64?: string;
   /**
    * When an attachment's bytes are stored server-side on an existing draft/cancelled message
@@ -943,6 +1021,14 @@ export interface InboxAttachmentModel {
    */
   StoredOnDraftMessageID?: string | null;
   ScanStatus?: 'Clean' | 'Pending' | 'Blocked' | 'Not Scanned';
+  /** Strictly validated `https://` URL for cloud-hosted reference attachments (e.g. Teams SharePoint/OneDrive). */
+  ExternalUrl?: string | null;
+  /** Strictly validated `https://` thumbnail preview URL when provided by the channel. */
+  ThumbnailUrl?: string | null;
+  /** Distinguishes binary file attachments from cloud reference links, hosted inline images, or cards. */
+  AttachmentKind?: InboxAttachmentKind | null;
+  /** Human-friendly cloud source label (e.g. `'SharePoint'`, `'OneDrive'`, `'Teams'`). */
+  SourceLabel?: string | null;
 }
 
 /** Individual channel source kind for multi-source threads and messages. */
@@ -1020,6 +1106,17 @@ export interface InboxThreadModel extends InboxRecordSources {
   Snippet: string;
   SenderName: string;
   SenderAddress: string;
+  /** Direction of the latest non-draft message driving `Snippet` (`'Inbound' | 'Outbound'`). */
+  LastMessageDirection?: 'Inbound' | 'Outbound' | null;
+  /** Display name of the sender of the latest non-draft message driving `Snippet`. */
+  LastMessageSenderName?: string | null;
+  /** Address/UPN of the sender of the latest non-draft message driving `Snippet`. */
+  LastMessageSenderAddress?: string | null;
+  /**
+   * Authoritative flag indicating whether the latest committed message was authored by the
+   * signed-in user (prevents `OrgShared` teammate replies from being labeled `"You: "`).
+   */
+  LastMessageIsCurrentUser?: boolean | null;
   Participants: InboxParticipantModel[];
   LastActivityAt: string;
   Status: InboxThreadStatus;

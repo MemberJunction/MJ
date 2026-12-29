@@ -36,6 +36,8 @@ import { type MemoryToolCall } from '../../MemoryToolManager';
 import type { MemoryWriteRequest } from '../../MemoryWriteManager';
 import { CompactAnsweredToolCallArguments, type NativeToolResult } from '../../native-tools/tool-result-turns';
 import { SafeResolveEffectiveAgentProperties } from '../AgentHelperResolver';
+import { GetProviderScopedAIEngine, IsEngineBoundToProvider, ResolveSecondaryProviderPromptIsolation } from '../../learning/CanonLearningPromptUtils';
+import { ExecutePromptWithSecondaryIsolation } from '../../learning/CanonProviderSecondaryTemplate';
 import type { PayloadChangeResultSummary } from '../../PayloadManager';
 import { BuildPipelineToolDocsAsync, type PipelineExecutionResult, type PipelineStage } from '../../pipeline';
 import { ApplyScopedPromptConfig, ScopedPromptConfigResolver } from '../../scoped-prompt-config-resolver';
@@ -225,9 +227,8 @@ export class AgentPromptExecutionHelper {
         }
 
         const effectiveModelSelectionMode =
-            typeof AIEngine.Instance.ResolveEffectiveAgentProperties === 'function'
-                ? AIEngine.Instance.ResolveEffectiveAgentProperties(params.agent).ModelSelectionMode
-                : params.agent.ModelSelectionMode;
+            SafeResolveEffectiveAgentProperties(params.agent, false, params.provider || ctx.ActiveProvider, params.contextUser)?.ModelSelectionMode ??
+            params.agent.ModelSelectionMode;
         if (effectiveModelSelectionMode === 'Agent') {
             promptParams.modelSelectionPrompt = childPrompt;
             ctx.Hooks.LogStatus(`🎯 Agent '${params.agent.Name}' configured to use its own prompt for model selection`, true, params);
@@ -262,12 +263,9 @@ export class AgentPromptExecutionHelper {
             const configResolver =
                 MJGlobal.Instance.ClassFactory.CreateInstance<ScopedPromptConfigResolver>(ScopedPromptConfigResolver) ??
                 new ScopedPromptConfigResolver();
-            ApplyScopedPromptConfig(
-                configResolver,
-                scopedConfigPromptId,
-                ctx.ActionPolicyHelper.ScopedPromptConfigScope(ctx, params),
-                promptParams
-            );
+            const cfgProvider = promptParams.provider;
+            const scopedConfigs = cfgProvider && !IsEngineBoundToProvider(AIEngine.Instance, cfgProvider) ? (GetProviderScopedAIEngine(cfgProvider, params.contextUser).ScopedPromptConfigs ?? []) : undefined;
+            ApplyScopedPromptConfig(configResolver, scopedConfigPromptId, ctx.ActionPolicyHelper.ScopedPromptConfigScope(ctx, params), promptParams, scopedConfigs);
         }
 
         return promptParams;
@@ -326,11 +324,9 @@ export class AgentPromptExecutionHelper {
     }
 
     public async ExecutePrompt(ctx: AgentRunContext, promptParams: AIPromptParams): Promise<AIPromptRunResult> {
-        const newParams = {
-            ...promptParams,
-            attemptJSONRepair: true,
-        };
-        return await ctx.PromptRunner.ExecutePrompt(newParams);
+        const newParams = Object.assign(Object.create(Object.getPrototypeOf(promptParams) as object), promptParams, { attemptJSONRepair: true }) as AIPromptParams;
+        if (!newParams.provider && ctx.ProviderToUse) newParams.provider = ctx.ProviderToUse;
+        return ExecutePromptWithSecondaryIsolation({ Runner: ctx.PromptRunner, Params: newParams, ResolveIsolation: ResolveSecondaryProviderPromptIsolation });
     }
 
     public async DetermineNextStep<P>(

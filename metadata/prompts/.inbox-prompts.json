@@ -2,13 +2,13 @@
   {
     "fields": {
       "Name": "Inbox: Categorize & Prioritize Message",
-      "Description": "Swappable fast AI prompt that classifies an Inbox thread into an active MJ: Inbox Categories row, assigns TriagePriority, produces a concise summary, and suggests tags. Bypassed ($0) when EnableAITriage is false.",
+      "Description": "Swappable Tier 3 Smart General LLM prompt that classifies an Inbox thread into an active MJ: Inbox Categories row, assigns TriagePriority, produces a concise summary, and suggests tags. Invoked on Tier 2 Decision escalation (low confidence, VIP/urgent, ambiguity, user steering, manual re-triage, or Decision failover) and bypassed ($0) when EnableAITriage is false.",
       "TypeID": "@lookup:MJ: AI Prompt Types.Name=Chat",
       "TemplateText": "@file:templates/inbox/inbox-categorize-prioritize.template.md",
       "Status": "Active",
       "ResponseFormat": "JSON",
-      "SelectionStrategy": "Specific",
-      "PowerPreference": "Lowest",
+      "SelectionStrategy": "ByPower",
+      "PowerPreference": "Balanced",
       "ParallelizationMode": "None",
       "MaxRetries": 3,
       "RetryDelayMS": 2000,

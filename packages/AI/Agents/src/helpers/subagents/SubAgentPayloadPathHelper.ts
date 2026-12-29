@@ -19,21 +19,52 @@ import {
     type ExecuteAgentParams,
     type MJAIAgentEntityExtended,
 } from '@memberjunction/ai-core-plus';
+import { type EffectiveAgentProperties } from '@memberjunction/ai-engine-base';
 import { AIEngine } from '@memberjunction/aiengine';
 import { UUIDsEqual } from '@memberjunction/global';
-import { SafeResolveEffectiveAgentProperties } from '../AgentHelperResolver';
+import {
+    GetProviderScopedAIEngine,
+    IsEngineBoundToProvider,
+    ResolveProviderScopedEffectiveAgentProperties,
+} from '../../learning/CanonProviderCatalogCache';
+import type { ProviderScopedEffectiveAgentProperties } from '../../learning/CanonProviderAgentCascade';
 import type { AgentRunContext } from '../AgentRunContext';
 
-function resolveSubAgentPayloadChainNodes(subAgentEntity: MJAIAgentEntityExtended): MJAIAgentEntityExtended[] {
-    if (subAgentEntity.BaseAgentID && typeof AIEngine.Instance?.GetAgentInheritanceChain === 'function') {
-        const ancestors = AIEngine.Instance.GetAgentInheritanceChain(subAgentEntity.BaseAgentID).filter(
-            (a) => !UUIDsEqual(a.ID, subAgentEntity.ID)
-        );
-        if (ancestors.length > 0) {
-            return [...ancestors, subAgentEntity];
+function resolveSubAgentPayloadChainNodes(
+    subAgentEntity: MJAIAgentEntityExtended,
+    ctx: AgentRunContext,
+    params: ExecuteAgentParams,
+): { readonly Nodes: MJAIAgentEntityExtended[]; readonly MissingSecondaryAncestor: boolean } {
+    const activeProvider = params.provider ?? ctx?.ProviderToUse ?? ctx?.ActiveProvider;
+    const isSecondary = Boolean(activeProvider && !IsEngineBoundToProvider(AIEngine.Instance, activeProvider));
+    if (subAgentEntity.BaseAgentID) {
+        if (isSecondary) {
+            const scoped = GetProviderScopedAIEngine(activeProvider, params.contextUser);
+            const fullChain = scoped.GetAgentInheritanceChain?.(subAgentEntity.BaseAgentID) ?? [];
+            const ancestors = (fullChain as MJAIAgentEntityExtended[]).filter((a) => !UUIDsEqual(a.ID, subAgentEntity.ID));
+            const rootAncestor = ancestors[0];
+            // Astra R14-H3 / R15-H3: A derived sub-agent whose immediate parent OR any higher
+            // grandparent ancestor is missing or cyclic in the secondary catalog MUST fail closed
+            // (`[]`) instead of broadening payload access to ['*']!
+            const hasCompleteChain =
+                ancestors.length > 0 &&
+                !rootAncestor?.BaseAgentID?.trim() &&
+                fullChain.length === ancestors.length;
+            if (hasCompleteChain) {
+                return { Nodes: [...ancestors, subAgentEntity], MissingSecondaryAncestor: false };
+            }
+            return { Nodes: [subAgentEntity], MissingSecondaryAncestor: true };
+        }
+        if (typeof AIEngine.Instance?.GetAgentInheritanceChain === 'function') {
+            const ancestors = AIEngine.Instance.GetAgentInheritanceChain(subAgentEntity.BaseAgentID).filter(
+                (a) => !UUIDsEqual(a.ID, subAgentEntity.ID)
+            );
+            if (ancestors.length > 0) {
+                return { Nodes: [...ancestors, subAgentEntity], MissingSecondaryAncestor: false };
+            }
         }
     }
-    return [subAgentEntity];
+    return { Nodes: [subAgentEntity], MissingSecondaryAncestor: false };
 }
 
 function parseLegacyPathArray(raw: string): string[] {
@@ -64,7 +95,7 @@ function logPayloadPathParseError<SC>(
     params: ExecuteAgentParams,
     subAgentEntity: MJAIAgentEntityExtended,
     subAgentRequest: AgentSubAgentRequest<SC>,
-    effectivePayload: ReturnType<typeof SafeResolveEffectiveAgentProperties>,
+    effectivePayload: ProviderScopedEffectiveAgentProperties | EffectiveAgentProperties | null,
     parseError: unknown
 ): void {
     const errMsg = parseError instanceof Error ? parseError.message : String(parseError);
@@ -86,7 +117,7 @@ function resolveDerivedDirectionPaths<SC>(
     subAgentEntity: MJAIAgentEntityExtended,
     subAgentRequest: AgentSubAgentRequest<SC>,
     chainNodes: readonly MJAIAgentEntityExtended[],
-    effectivePayload: ReturnType<typeof SafeResolveEffectiveAgentProperties>,
+    effectivePayload: ProviderScopedEffectiveAgentProperties | EffectiveAgentProperties | null,
     direction: 'downstream' | 'upstream'
 ): string[] {
     const effectivePaths =
@@ -124,10 +155,22 @@ export function ComputeSubAgentUpstreamDownstreamPaths<SC = unknown>(
     subAgentEntity: MJAIAgentEntityExtended,
     subAgentRequest: AgentSubAgentRequest<SC>
 ): { downstreamPaths: string[]; upstreamPaths: string[] } {
-    const effectivePayload = SafeResolveEffectiveAgentProperties(subAgentEntity);
+    const activeProvider = params.provider ?? ctx?.ProviderToUse ?? ctx?.ActiveProvider;
+    const effectivePayload = ResolveProviderScopedEffectiveAgentProperties(subAgentEntity, activeProvider, params.contextUser);
 
     if (subAgentEntity.BaseAgentID) {
-        const chainNodes = resolveSubAgentPayloadChainNodes(subAgentEntity);
+        const { Nodes: chainNodes, MissingSecondaryAncestor } = resolveSubAgentPayloadChainNodes(subAgentEntity, ctx, params);
+        if (MissingSecondaryAncestor) {
+            logPayloadPathParseError(
+                ctx,
+                params,
+                subAgentEntity,
+                subAgentRequest,
+                effectivePayload,
+                new Error(`BaseAgentID '${subAgentEntity.BaseAgentID}' not found in secondary provider catalog; failing closed to empty payload paths.`),
+            );
+            return { downstreamPaths: [], upstreamPaths: [] };
+        }
         const downstreamPaths = resolveDerivedDirectionPaths(
             ctx,
             params,

@@ -148,14 +148,17 @@ async function loadChildren(store: WorkflowDraftStore, catalog: WorkflowCatalog,
 
 async function simulate(
     store: WorkflowDraftStore,
-    artifactID: string,
+    artifactID: string | null,
     draft: WorkflowDraftDocument,
-    options: WorkflowPreviewOptions
+    options: WorkflowPreviewOptions,
+    preloadedCatalog?: WorkflowCatalog
 ): Promise<WorkflowPreviewOutput> {
     const { Spec } = WorkflowDraftToAgentSpec(draft);
-    const catalog = await store.Catalog();
-    const link = await store.Link('ArtifactID', artifactID);
-    if (link) catalog.Agent(link.RecordID, 'Preview');
+    const catalog = preloadedCatalog ?? (await store.Catalog());
+    if (artifactID) {
+        const link = await store.Link('ArtifactID', artifactID);
+        if (link) catalog.Agent(link.RecordID, 'Preview');
+    }
     for (const key of Object.keys(draft.FixtureRefsByStepID)) {
         if (options.TestStepID && !UUIDsEqual(options.TestStepID, key)) continue;
         const stepLabel = draft.StepsByID[key]?.Name?.trim() || key;
@@ -192,6 +195,13 @@ export class WorkflowPreviewServerOperation extends BaseRemotableOperation<Workf
     ): Promise<WorkflowPreviewOutput> {
         CheckPreviewBudget(input.MaxBudgetUSD);
         const store = new WorkflowDraftStore(provider, user);
+        if (!input.ArtifactID && input.AgentID) {
+            const catalog = await store.Catalog();
+            const agent = catalog.Agent(input.AgentID, input.AllowAIExecution === true ? 'Edit' : 'Preview');
+            const live = await store.Live(agent.ID);
+            return simulate(store, null, live.Draft, input, catalog);
+        }
+        if (!input.ArtifactID) throw new Error('A workflow ArtifactID or AgentID is required for preview.');
         const version = await store.Read(input.ArtifactID, input.AllowAIExecution === true ? 'Edit' : 'Preview');
         if (input.ArtifactVersionID && !UUIDsEqual(input.ArtifactVersionID, version.ArtifactVersionID))
             throw new Error('Preview version changed.');
@@ -203,6 +213,9 @@ RegisterWorkflowToolRuntimeHost({
     async OpenDraft(input, user, provider) {
         const result = await new WorkflowOpenDraftServerOperation().Execute(input, { user, provider });
         if (!result.Success || !result.Output) throw new Error(result.ErrorMessage || 'Cannot open workflow draft.');
+        if (result.Output.ReadOnly || !result.Output.ArtifactID) {
+            throw new Error('Insufficient workflow permissions for Edit.');
+        }
         return result.Output;
     },
     async Preview(request) {

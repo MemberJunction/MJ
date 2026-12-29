@@ -61,6 +61,7 @@ import {
   type AgentAccessibleInboxAccountsResult,
   type InboxAgentBindingDenial,
 } from '../engine/inbox-agent-binding-gate.js';
+import { MatchActiveInboxTriageWorkflowScope } from './inbox-server-scope.js';
 
 /** Personal Inbox entities guarded at the Entity & RunView layer whenever an agent is active. */
 export const INBOX_AGENT_BINDING_PROTECTED_ENTITIES = Object.freeze([
@@ -116,10 +117,22 @@ export class AgentInboxBindingError extends Error {
   }
 }
 
+/**
+ * Narrow thread-level allowance granted strictly when an authorized Inbox triage workflow runs on
+ * a shared thread whose `AccountID` is owned by another user while the current user also has
+ * unbound connected accounts (Opus R5-H3). Authorizes ONLY `ThreadID` (and read-only lookup of
+ * `AccountID`) — NEVER other threads on `AccountID` and NEVER the user's unbound accounts.
+ */
+export interface AuthorizedSharedThreadScope {
+  readonly AccountID: string;
+  readonly ThreadID: string;
+}
+
 interface StoredPreRunViewDecision {
   readonly EntityName: InboxAgentBindingProtectedEntityName;
   readonly Frame: AgentExecutionContextFrame;
   readonly Access: AgentAccessibleInboxAccountsResult;
+  readonly AuthorizedSharedThread: AuthorizedSharedThreadScope | null;
   readonly User: UserInfo;
   readonly Provider: IMetadataProvider;
 }
@@ -213,7 +226,7 @@ function canUserAccessInboxAccountRow(
   if (account.AccountScope === 'Personal') {
     return false;
   }
-  if (user.Type === 'Owner') {
+  if (user.IsOwner) {
     return true;
   }
   const policy = parsePolicyJson(account.SyncPolicyJSON);
@@ -550,37 +563,84 @@ function findExplicitlyTargetedUnboundAccountId(
   return null;
 }
 
+function matchesSharedThreadScope(
+  entityName: InboxAgentBindingProtectedEntityName,
+  row: unknown,
+  sharedScope: AuthorizedSharedThreadScope | null,
+  forWrite: boolean,
+): boolean {
+  if (!sharedScope) {
+    return false;
+  }
+  if (entityName === 'MJ: Inbox Accounts') {
+    if (forWrite) {
+      return false;
+    }
+    const id = extractRowStringField(row, 'ID');
+    return Boolean(id && UUIDsEqual(id, sharedScope.AccountID));
+  }
+  if (entityName === 'MJ: Inbox Threads') {
+    const id = extractRowStringField(row, 'ID');
+    return Boolean(id && UUIDsEqual(id, sharedScope.ThreadID));
+  }
+  if (entityName === 'MJ: Inbox Messages' || entityName === 'MJ: Inbox Entity Links') {
+    const threadId = extractRowStringField(row, 'ThreadID');
+    return Boolean(threadId && UUIDsEqual(threadId, sharedScope.ThreadID));
+  }
+  return false;
+}
+
 function buildAccountScopeSqlPredicate(
   entityName: InboxAgentBindingProtectedEntityName,
   provider: IMetadataProvider,
   accessibleIds: UUIDSet,
+  sharedScope: AuthorizedSharedThreadScope | null = null,
 ): string | null {
   if (entityName === 'MJ: Inbox Rules') {
     return null;
   }
   const ids = [...accessibleIds];
-  if (ids.length === 0) {
-    return '1 = 0';
-  }
-  const inList = ids.map((id) => `'${EscapeSQLString(id)}'`).join(', ');
   if (entityName === 'MJ: Inbox Accounts') {
+    const accountIds = sharedScope ? [...new UUIDSet([...ids, sharedScope.AccountID])] : ids;
+    if (accountIds.length === 0) {
+      return '1 = 0';
+    }
+    const inList = accountIds.map((id) => `'${EscapeSQLString(id)}'`).join(', ');
     return `${quoteSqlColumn(provider, 'ID')} IN (${inList})`;
   }
-  if (entityName === 'MJ: Inbox Threads' || entityName === 'MJ: Inbox Messages') {
-    return `${quoteSqlColumn(provider, 'AccountID')} IN (${inList})`;
-  }
-  // MJ: Inbox Entity Links links via ThreadID -> vwInboxThreads.AccountID
-  if (provider instanceof DatabaseProviderBase) {
-    const threadsEntity = provider.EntityByName('MJ: Inbox Threads');
-    if (threadsEntity?.SchemaName && threadsEntity?.BaseView) {
-      const threadIdCol = quoteSqlColumn(provider, 'ThreadID');
-      const idCol = quoteSqlColumn(provider, 'ID');
-      const accountIdCol = quoteSqlColumn(provider, 'AccountID');
-      const threadsView = provider.QuoteSchemaAndView(threadsEntity.SchemaName, threadsEntity.BaseView);
-      return `${threadIdCol} IN (SELECT ${idCol} FROM ${threadsView} WHERE ${accountIdCol} IN (${inList}))`;
+  const clauses: string[] = [];
+  if (ids.length > 0) {
+    const inList = ids.map((id) => `'${EscapeSQLString(id)}'`).join(', ');
+    if (entityName === 'MJ: Inbox Threads' || entityName === 'MJ: Inbox Messages') {
+      clauses.push(`${quoteSqlColumn(provider, 'AccountID')} IN (${inList})`);
+    } else if (provider instanceof DatabaseProviderBase) {
+      // MJ: Inbox Entity Links links via ThreadID -> vwInboxThreads.AccountID
+      const threadsEntity = provider.EntityByName('MJ: Inbox Threads');
+      if (threadsEntity?.SchemaName && threadsEntity?.BaseView) {
+        const threadIdCol = quoteSqlColumn(provider, 'ThreadID');
+        const idCol = quoteSqlColumn(provider, 'ID');
+        const accountIdCol = quoteSqlColumn(provider, 'AccountID');
+        const threadsView = provider.QuoteSchemaAndView(threadsEntity.SchemaName, threadsEntity.BaseView);
+        clauses.push(`${threadIdCol} IN (SELECT ${idCol} FROM ${threadsView} WHERE ${accountIdCol} IN (${inList}))`);
+      } else {
+        return null;
+      }
+    } else {
+      return null;
     }
   }
-  return null;
+  if (sharedScope) {
+    const safeThreadId = EscapeSQLString(sharedScope.ThreadID);
+    if (entityName === 'MJ: Inbox Threads') {
+      clauses.push(`${quoteSqlColumn(provider, 'ID')} = '${safeThreadId}'`);
+    } else if (entityName === 'MJ: Inbox Messages' || entityName === 'MJ: Inbox Entity Links') {
+      clauses.push(`${quoteSqlColumn(provider, 'ThreadID')} = '${safeThreadId}'`);
+    }
+  }
+  if (clauses.length === 0) {
+    return '1 = 0';
+  }
+  return clauses.length === 1 ? clauses[0] : `(${clauses.join(' OR ')})`;
 }
 
 /**
@@ -599,6 +659,7 @@ export async function EvaluateActiveAgentInboxAccess(
       readonly Enforced: true;
       readonly Frame: AgentExecutionContextFrame;
       readonly Access: AgentAccessibleInboxAccountsResult;
+      readonly AuthorizedSharedThread: AuthorizedSharedThreadScope | null;
       readonly User: UserInfo;
       readonly Provider: IMetadataProvider;
     }
@@ -627,7 +688,30 @@ export async function EvaluateActiveAgentInboxAccess(
     });
   }
 
-  const access = await resolveGuardInboxAccess(effectiveProvider, effectiveUser, frame, entityName);
+  const matchedWorkflowScope = MatchActiveInboxTriageWorkflowScope({
+    AgentID: frame.AgentID,
+    UserID: effectiveUser.ID,
+    Provider: effectiveProvider,
+  });
+  const canMemoizeOnScope = Boolean(matchedWorkflowScope);
+  const memoizedAccess = canMemoizeOnScope ? matchedWorkflowScope?.State.MemoizedGuardAccess : undefined;
+
+  let access: AgentAccessibleInboxAccountsResult;
+  let authorizedSharedThread: AuthorizedSharedThreadScope | null;
+  if (memoizedAccess) {
+    access = memoizedAccess;
+    authorizedSharedThread = matchedWorkflowScope?.State.MemoizedGuardSharedThread ?? null;
+  } else {
+    const rawAccess = await resolveGuardInboxAccess(effectiveProvider, effectiveUser, frame, entityName);
+    const narrowed = applyNarrowTriageWorkflowScopeGrant(rawAccess, frame, effectiveUser, effectiveProvider);
+    access = narrowed.Access;
+    authorizedSharedThread = narrowed.AuthorizedSharedThread;
+    if (canMemoizeOnScope && matchedWorkflowScope && !access.FailClosedAllConnectedUnbound) {
+      matchedWorkflowScope.State.MemoizedGuardAccess = access;
+      matchedWorkflowScope.State.MemoizedGuardSharedThread = authorizedSharedThread;
+    }
+  }
+
   if (access.FailClosedAllConnectedUnbound) {
     throw new AgentInboxBindingError({
       AgentID: frame.AgentID,
@@ -641,8 +725,98 @@ export async function EvaluateActiveAgentInboxAccess(
     Enforced: true,
     Frame: frame,
     Access: access,
+    AuthorizedSharedThread: authorizedSharedThread,
     User: effectiveUser,
     Provider: effectiveProvider,
+  };
+}
+
+/**
+ * When executing inside a server-minted {@link InboxTriageWorkflowScopeFrame} whose
+ * `(WorkflowAgentID, UserID, Provider)` matches the active agent frame (Astra R5-H4),
+ * permits ONLY the single authorized triage target while keeping every unbound connected account
+ * of `effectiveUser` strictly blocked fail-closed by `#8324` (Opus R5-H3):
+ * - User's own connected account -> promotes ONLY `scope.AccountID` into `AccessibleAccounts`.
+ * - User's own non-connected account (`MJ Collaboration` / `Org Shared`, already in
+ *   `AccessibleAccountIDs`) -> clears `FailClosedAllConnectedUnbound` while keeping unbound
+ *   connected accounts strictly blocked.
+ * - Shared thread owned by another user (`scope.AccountID` not in `AllUserAccounts`) -> clears
+ *   `FailClosedAllConnectedUnbound` and returns a thread-scoped `AuthorizedSharedThread` grant
+ *   covering ONLY `scope.ThreadID` (never adding the sharer's entire account to `AccessibleAccountIDs`).
+ */
+function applyNarrowTriageWorkflowScopeGrant(
+  access: AgentAccessibleInboxAccountsResult,
+  frame: AgentExecutionContextFrame,
+  effectiveUser: UserInfo,
+  effectiveProvider: IMetadataProvider,
+): {
+  readonly Access: AgentAccessibleInboxAccountsResult;
+  readonly AuthorizedSharedThread: AuthorizedSharedThreadScope | null;
+} {
+  const scope = MatchActiveInboxTriageWorkflowScope({
+    AgentID: frame.AgentID,
+    UserID: effectiveUser.ID,
+    Provider: effectiveProvider,
+  });
+  if (!scope) {
+    return { Access: access, AuthorizedSharedThread: null };
+  }
+  const targetAccount = access.AllUserAccounts.find((a) => UUIDsEqual(a.ID, scope.AccountID));
+  if (!targetAccount) {
+    // Shared thread whose AccountID belongs to another user (InboxService loaded and authorized the
+    // thread access for this user before minting the triage workflow scope). Clear the global
+    // fail-closed lock while scoping access strictly to scope.ThreadID.
+    return {
+      Access: {
+        ...access,
+        FailClosedAllConnectedUnbound: false,
+        BindingDenial: null,
+      },
+      AuthorizedSharedThread: {
+        AccountID: scope.AccountID,
+        ThreadID: scope.ThreadID,
+      },
+    };
+  }
+  if (access.AccessibleAccountIDs.Has(targetAccount.ID)) {
+    // Auto-provisioned MJ Collaboration or Org Shared mailbox (already accessible without OAuth binding):
+    // clear global fail-closed lock while leaving the user's unbound connected accounts strictly blocked.
+    return {
+      Access: {
+        ...access,
+        FailClosedAllConnectedUnbound: false,
+        BindingDenial: null,
+      },
+      AuthorizedSharedThread: null,
+    };
+  }
+
+  const nextAccessible = [...access.AccessibleAccounts, targetAccount];
+  const nextAccessibleIds = new UUIDSet([...access.AccessibleAccountIDs, targetAccount.ID]);
+  const nextBoundConnectedIds = new UUIDSet([...access.BoundConnectedAccountIDs]);
+  if (targetAccount.UserConnectedAccountID?.trim()) {
+    nextBoundConnectedIds.Add(targetAccount.UserConnectedAccountID.trim());
+  }
+  const nextUnbound = access.UnboundConnectedAccounts.filter(
+    (h) => !UUIDsEqual(h.AccountID, targetAccount.ID),
+  );
+  const nextBoundCount =
+    targetAccount.UserConnectedAccountID?.trim()
+      ? access.BoundConnectedAccountCount + 1
+      : access.BoundConnectedAccountCount;
+
+  return {
+    Access: {
+      ...access,
+      AccessibleAccounts: nextAccessible,
+      AccessibleAccountIDs: nextAccessibleIds,
+      BoundConnectedAccountIDs: nextBoundConnectedIds,
+      UnboundConnectedAccounts: nextUnbound,
+      BoundConnectedAccountCount: nextBoundCount,
+      FailClosedAllConnectedUnbound: false,
+      BindingDenial: null,
+    },
+    AuthorizedSharedThread: null,
   };
 }
 
@@ -676,6 +850,10 @@ export async function EnforceAgentInboxDirectLoad(
   }
 
   if (evalResult.Access.UnboundConnectedAccounts.length === 0 || entityName === 'MJ: Inbox Rules') {
+    return true;
+  }
+
+  if (matchesSharedThreadScope(entityName, entity, evalResult.AuthorizedSharedThread, false)) {
     return true;
   }
 
@@ -715,6 +893,9 @@ export async function EnforceAgentInboxDirectWrite(
     return;
   }
   if (evalResult.Access.UnboundConnectedAccounts.length === 0 || entityName === 'MJ: Inbox Rules') {
+    return;
+  }
+  if (matchesSharedThreadScope(entityName, entity, evalResult.AuthorizedSharedThread, true)) {
     return;
   }
   const recordAccountId = await resolveRecordAccountId(
@@ -804,6 +985,7 @@ export const InboxAgentBindingPreRunViewHook: PreRunViewHook = async (
       protectedEntity,
       evalResult.Provider,
       evalResult.Access.AccessibleAccountIDs,
+      evalResult.AuthorizedSharedThread,
     );
     if (predicate) {
       nextParams = AttachServerSecurityPredicate(params, predicate);
@@ -814,6 +996,7 @@ export const InboxAgentBindingPreRunViewHook: PreRunViewHook = async (
     EntityName: protectedEntity,
     Frame: evalResult.Frame,
     Access: evalResult.Access,
+    AuthorizedSharedThread: evalResult.AuthorizedSharedThread,
     User: evalResult.User,
     Provider: evalResult.Provider,
   };
@@ -866,6 +1049,7 @@ export const InboxAgentBindingPostRunViewHook: PostRunViewHook = async (
       EntityName: protectedEntity,
       Frame: evalResult.Frame,
       Access: evalResult.Access,
+      AuthorizedSharedThread: evalResult.AuthorizedSharedThread,
       User: evalResult.User,
       Provider: evalResult.Provider,
     };
@@ -885,6 +1069,7 @@ export const InboxAgentBindingPostRunViewHook: PostRunViewHook = async (
     decision.EntityName,
     results.Results,
     decision.Access.AccessibleAccountIDs,
+    decision.AuthorizedSharedThread,
     decision.Provider,
     decision.User,
   );
@@ -903,6 +1088,7 @@ async function filterRowsByAccessibleAccounts(
   entityName: InboxAgentBindingProtectedEntityName,
   rows: readonly unknown[],
   accessibleAccountIds: UUIDSet,
+  sharedScope: AuthorizedSharedThreadScope | null,
   provider: IMetadataProvider,
   user: UserInfo,
 ): Promise<unknown[]> {
@@ -912,6 +1098,9 @@ async function filterRowsByAccessibleAccounts(
       .filter((id): id is string => Boolean(id));
     const accountByThreadId = await resolveThreadAccountIdsBatch(provider, user, threadIds);
     return rows.filter((row) => {
+      if (matchesSharedThreadScope(entityName, row, sharedScope, false)) {
+        return true;
+      }
       const threadId = extractRowStringField(row, 'ThreadID');
       const accountId = threadId ? accountByThreadId.Get(threadId) : undefined;
       return Boolean(accountId && accessibleAccountIds.Has(accountId));
@@ -920,6 +1109,9 @@ async function filterRowsByAccessibleAccounts(
 
   const accountField = entityName === 'MJ: Inbox Accounts' ? 'ID' : 'AccountID';
   return rows.filter((row) => {
+    if (matchesSharedThreadScope(entityName, row, sharedScope, false)) {
+      return true;
+    }
     const accountId = extractRowStringField(row, accountField);
     return Boolean(accountId && accessibleAccountIds.Has(accountId));
   });
@@ -941,6 +1133,9 @@ export function RegisterInboxAgentBindingEntityGuard(): void {
           return true;
         }
         if (evalResult.Access.UnboundConnectedAccounts.length === 0 || entityName === 'MJ: Inbox Rules') {
+          return true;
+        }
+        if (matchesSharedThreadScope(entityName, record, evalResult.AuthorizedSharedThread, false)) {
           return true;
         }
         const recordAccountId = await resolveRecordAccountId(

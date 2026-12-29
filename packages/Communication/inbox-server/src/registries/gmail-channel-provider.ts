@@ -20,6 +20,7 @@ import {
   InboxChannelError,
   ParseAccountSourceSyncOptions,
   PersistNormalizedSyncItems,
+  ReconcileExistingMessagesReadState,
   StripHtmlToPlainText,
   type InboxAccountFolderInfo,
   type InboxAttachmentContentResult,
@@ -34,6 +35,7 @@ import {
   type InboxExecuteProviderActionResult,
   type InboxGetSourceTagsInput,
   type InboxGetSourceTagsResult,
+  type InboxMessageReadStateUpdate,
   type InboxOutboundAttachment,
   type InboxSetSourceTagsInput,
   type InboxSetSourceTagsResult,
@@ -57,6 +59,9 @@ const GMAIL_MAX_SYNC_PAGES = 100; // Guards against runaway pagination tokens on
 
 /** Maximum pages walked during an incremental `history.list` pass. */
 const GMAIL_MAX_HISTORY_PAGES = 100; // Bounds incremental history traversal per sync invocation
+
+/** Concurrent `messages.get(minimal)` fetches per batch when reconciling Gmail UNREAD history events. */
+const GMAIL_READ_RECONCILE_CONCURRENCY = 10; // Bounds concurrent Gmail REST calls while keeping bulk read-state sync fast
 
 /** RFC 2045 maximum line length for MIME base64-encoded body and attachment chunks. */
 const MIME_BASE64_LINE_LENGTH = 76; // RFC 2045 section 6.8 base64 line width
@@ -202,9 +207,16 @@ interface GmailHistoryMessageAdded {
   message?: GmailMessageStub & { labelIds?: string[] };
 }
 
+interface GmailHistoryLabelChange {
+  message?: GmailMessageStub & { labelIds?: string[] };
+  labelIds?: string[];
+}
+
 interface GmailHistoryRecord {
   id?: string;
   messagesAdded?: GmailHistoryMessageAdded[];
+  labelsAdded?: GmailHistoryLabelChange[];
+  labelsRemoved?: GmailHistoryLabelChange[];
 }
 
 interface GmailHistoryListResponse {
@@ -484,8 +496,21 @@ function getGmailHeaderValue(headers: ReadonlyArray<GmailMessageHeader> | undefi
   return null;
 }
 
+function normalizeGmailContentId(raw: string | null | undefined): string {
+  if (!raw) return '';
+  let cleaned = raw.trim();
+  if (/^cid:/i.test(cleaned)) {
+    cleaned = cleaned.slice(4).trim();
+  }
+  if (cleaned.startsWith('<') && cleaned.endsWith('>')) {
+    cleaned = cleaned.slice(1, -1).trim();
+  }
+  return cleaned.toLowerCase();
+}
+
 /**
- * Recursively extract `text/plain`, `text/html`, and downloadable attachment metadata from a Gmail MIME tree.
+ * Recursively extract `text/plain`, `text/html`, downloadable attachments, and inline `cid:`
+ * image metadata from a Gmail MIME tree.
  */
 export function ExtractGmailMimeContent(payload: GmailMessagePart | undefined): {
   PlainText: string;
@@ -502,16 +527,21 @@ export function ExtractGmailMimeContent(payload: GmailMessagePart | undefined): 
     const filename = (part.filename ?? '').trim();
     const disposition = (getGmailHeaderValue(part.headers, 'Content-Disposition') ?? '').toLowerCase();
     const contentId = getGmailHeaderValue(part.headers, 'Content-ID');
+    const normalizedCid = normalizeGmailContentId(contentId);
     const isAttachmentDisposition = disposition.startsWith('attachment');
-    const isPureInline = disposition.startsWith('inline') && Boolean(contentId) && !isAttachmentDisposition;
+    const isPureInline =
+      !isAttachmentDisposition &&
+      Boolean(normalizedCid) &&
+      (disposition.startsWith('inline') || mimeType.startsWith('image/'));
 
-    if (filename && part.body?.attachmentId && !isPureInline) {
+    if (part.body?.attachmentId && (filename || isPureInline)) {
       attachments.push({
         ID: part.body.attachmentId,
-        FileName: DecodeRfc2047EncodedWords(filename),
+        FileName: filename ? DecodeRfc2047EncodedWords(filename) : normalizedCid || 'inline-image',
         ContentType: mimeType || 'application/octet-stream',
         SizeBytes: typeof part.body.size === 'number' && part.body.size >= 0 ? part.body.size : 0,
-        IsInline: false,
+        IsInline: isPureInline,
+        ...(normalizedCid ? { ContentID: normalizedCid } : {}),
       });
     } else if (!filename && !isAttachmentDisposition && part.body?.data) {
       if (mimeType === 'text/plain') {
@@ -1130,17 +1160,24 @@ export class GmailOAuthInboxProvider extends AudienceAwareChannelProviderBase {
   private async listMessageIdsIncremental(
     accessToken: string,
     startHistoryId: string,
-  ): Promise<{ Expired: boolean; MessageIds: string[]; LatestHistoryId: string | null }> {
+  ): Promise<{
+    Expired: boolean;
+    MessageIds: string[];
+    ReadStateChangedMessageIds: string[];
+    LatestHistoryId: string | null;
+  }> {
     const collected: string[] = [];
     const seen = new Set<string>();
+    const readChanged: string[] = [];
+    const seenReadChanged = new Set<string>();
     let latestHistoryId: string | null = startHistoryId;
     let pageToken: string | undefined;
 
     for (let page = 0; page < GMAIL_MAX_HISTORY_PAGES; page++) {
-      const query = new URLSearchParams({
-        startHistoryId,
-        historyTypes: 'messageAdded',
-      });
+      const query = new URLSearchParams({ startHistoryId });
+      query.append('historyTypes', 'messageAdded');
+      query.append('historyTypes', 'labelAdded');
+      query.append('historyTypes', 'labelRemoved');
       if (pageToken) {
         query.set('pageToken', pageToken);
       }
@@ -1153,7 +1190,7 @@ export class GmailOAuthInboxProvider extends AudienceAwareChannelProviderBase {
         );
       } catch (err) {
         if (isGmailHttpError(err) && err.StatusCode === 404) {
-          return { Expired: true, MessageIds: [], LatestHistoryId: null };
+          return { Expired: true, MessageIds: [], ReadStateChangedMessageIds: [], LatestHistoryId: null };
         }
         throw err;
       }
@@ -1167,6 +1204,16 @@ export class GmailOAuthInboxProvider extends AudienceAwareChannelProviderBase {
             collected.push(id);
           }
         }
+        for (const labelChange of [...(record.labelsAdded ?? []), ...(record.labelsRemoved ?? [])]) {
+          const id = labelChange.message?.id;
+          const touchedUnread = Array.isArray(labelChange.labelIds)
+            ? labelChange.labelIds.includes('UNREAD')
+            : false;
+          if (id && touchedUnread && !seenReadChanged.has(id)) {
+            seenReadChanged.add(id);
+            readChanged.push(id);
+          }
+        }
       }
       if (!resp.nextPageToken) {
         break;
@@ -1177,6 +1224,7 @@ export class GmailOAuthInboxProvider extends AudienceAwareChannelProviderBase {
     return {
       Expired: false,
       MessageIds: collected,
+      ReadStateChangedMessageIds: readChanged.filter((id) => !seen.has(id)),
       LatestHistoryId: latestHistoryId,
     };
   }
@@ -1223,11 +1271,15 @@ export class GmailOAuthInboxProvider extends AudienceAwareChannelProviderBase {
 
     const extracted = ExtractGmailMimeContent(msg.payload);
     const plainBody = extracted.PlainText || (msg.snippet ?? '');
+    const hasSentLabel = labelIds.includes('SENT');
+    const isUnreadWithoutSent = !hasSentLabel && labelIds.includes('UNREAD');
+    // Unread mail sitting in Gmail without the SENT label (e.g. forged From or website contact form)
+    // must remain Inbound and unread rather than being misclassified as Outbound / "You: ".
     const isOutbound =
-      labelIds.includes('SENT') ||
-      (senderAddress.length > 0 && senderAddress.toLowerCase() === mailbox.toLowerCase());
-    const isRead = isOutbound ? true : !labelIds.includes('UNREAD');
-    const isArchived = !labelIds.includes('INBOX') && !labelIds.includes('SENT');
+      hasSentLabel ||
+      (!isUnreadWithoutSent && senderAddress.length > 0 && senderAddress.toLowerCase() === mailbox.toLowerCase());
+    const isRead = hasSentLabel ? true : !labelIds.includes('UNREAD');
+    const isArchived = !labelIds.includes('INBOX') && !hasSentLabel;
 
     const sourceTags: string[] = [];
     const seenTags = new Set<string>();
@@ -1259,7 +1311,9 @@ export class GmailOAuthInboxProvider extends AudienceAwareChannelProviderBase {
       SentAt: isOutbound ? receivedAt : null,
       ReceivedAt: receivedAt,
       IsRead: isRead,
+      HasExplicitReadState: true,
       IsArchived: isArchived,
+      OutboundVerified: hasSentLabel,
       ...(sourceTags.length > 0 ? { SourceTags: sourceTags } : {}),
       CursorTimestampMs: receivedAt.getTime(),
     };
@@ -1283,6 +1337,7 @@ export class GmailOAuthInboxProvider extends AudienceAwareChannelProviderBase {
     const parsedCursor = parseGmailCursor(ctx.Account.SyncCursorJSON, forceFullSync);
 
     let messageIds: string[] = [];
+    let readStateChangedIds: string[] = [];
     let latestHistoryId: string | null = parsedCursor.HistoryId;
     let usedIncremental = false;
 
@@ -1292,6 +1347,7 @@ export class GmailOAuthInboxProvider extends AudienceAwareChannelProviderBase {
         if (!inc.Expired) {
           usedIncremental = true;
           messageIds = inc.MessageIds;
+          readStateChangedIds = inc.ReadStateChangedMessageIds;
           latestHistoryId = maxNumericHistoryId(latestHistoryId, inc.LatestHistoryId);
         }
       }
@@ -1335,7 +1391,54 @@ export class GmailOAuthInboxProvider extends AudienceAwareChannelProviderBase {
     items.sort((a, b) => (a.CursorTimestampMs ?? 0) - (b.CursorTimestampMs ?? 0));
 
     const persisted = await PersistNormalizedSyncItems(ctx, items, 'GmailOAuthInboxProvider.SyncAccount');
-    const historyToPersist = persisted.ErrorMessage ? parsedCursor.HistoryId : latestHistoryId;
+
+    let readStateReconcileFailed = false;
+    if (readStateChangedIds.length > 0) {
+      const readUpdates: InboxMessageReadStateUpdate[] = [];
+      for (let i = 0; i < readStateChangedIds.length; i += GMAIL_READ_RECONCILE_CONCURRENCY) {
+        const batch = readStateChangedIds.slice(i, i + GMAIL_READ_RECONCILE_CONCURRENCY);
+        const batchResults = await Promise.all(
+          batch.map(async (msgId) => {
+            try {
+              const minimal = await gmailFetchJson<GmailMessageResource>(
+                AccessToken,
+                `/messages/${encodeURIComponent(msgId)}?format=minimal`,
+                'messages.get(minimal)',
+              );
+              return { Ok: true as const, MsgId: msgId, Minimal: minimal };
+            } catch (err) {
+              if (isGmailHttpError(err) && err.StatusCode === 404) {
+                return { Ok: true as const, MsgId: msgId, Minimal: null };
+              }
+              LogError(
+                `GmailOAuthInboxProvider read-state reconcile warning for '${msgId}' (cursor held for retry): ${err instanceof Error ? err.message : String(err)}`,
+              );
+              return { Ok: false as const, MsgId: msgId, Minimal: null };
+            }
+          }),
+        );
+        for (const item of batchResults) {
+          if (!item.Ok) {
+            readStateReconcileFailed = true;
+            continue;
+          }
+          if (!item.Minimal) continue;
+          latestHistoryId = maxNumericHistoryId(latestHistoryId, item.Minimal.historyId);
+          const labels = item.Minimal.labelIds ?? [];
+          if (labels.some((id) => GMAIL_EXCLUDED_SYSTEM_LABELS.has(id.toUpperCase()))) {
+            continue;
+          }
+          const isRead = labels.includes('SENT') ? true : !labels.includes('UNREAD');
+          readUpdates.push({ ProviderMessageID: item.MsgId, IsRead: isRead });
+        }
+      }
+      if (readUpdates.length > 0) {
+        await ReconcileExistingMessagesReadState(ctx, readUpdates);
+      }
+    }
+
+    const historyToPersist =
+      persisted.ErrorMessage || readStateReconcileFailed ? parsedCursor.HistoryId : latestHistoryId;
     return {
       ...persisted,
       NextCursorJSON: mergeHistoryIdIntoCursorJson(persisted.NextCursorJSON, historyToPersist),
@@ -1566,6 +1669,90 @@ export class GmailOAuthInboxProvider extends AudienceAwareChannelProviderBase {
         Base64Content: base64Content,
         SizeBytes: byteLength,
       };
+    } catch (err) {
+      return {
+        Success: false,
+        ErrorMessage: err instanceof Error ? err.message : String(err),
+      };
+    }
+  }
+
+  public override async ResolveInlineAttachmentByContentID(
+    ctx: InboxChannelProviderContext,
+    input: { ProviderMessageID: string; ContentID: string },
+  ): Promise<InboxAttachmentContentResult> {
+    const targetCid = normalizeGmailContentId(input.ContentID);
+    if (!targetCid) {
+      return { Success: false, ErrorMessage: 'ContentID is required.' };
+    }
+    let auth: GmailResolvedAuth;
+    try {
+      auth = await this.resolveGmailAuth(ctx);
+    } catch (err) {
+      return {
+        Success: false,
+        ErrorMessage: err instanceof Error ? err.message : String(err),
+      };
+    }
+    try {
+      const msg = await gmailFetchJson<GmailMessageResource>(
+        auth.AccessToken,
+        `/messages/${encodeURIComponent(input.ProviderMessageID)}?format=full`,
+        'messages.get',
+      );
+      const findMatchingPart = (part: GmailMessagePart | undefined): GmailMessagePart | null => {
+        if (!part) return null;
+        const cid = normalizeGmailContentId(getGmailHeaderValue(part.headers, 'Content-ID'));
+        const hasPayload = Boolean(part.body?.data || part.body?.attachmentId);
+        if (cid && cid === targetCid && hasPayload) {
+          return part;
+        }
+        if (Array.isArray(part.parts)) {
+          for (const child of part.parts) {
+            const hit = findMatchingPart(child);
+            if (hit) return hit;
+          }
+        }
+        return null;
+      };
+      const matchedPart = findMatchingPart(msg?.payload);
+      if (!matchedPart) {
+        return { Success: false, ErrorMessage: `Inline attachment '${targetCid}' not found on message.` };
+      }
+      const mimeType = (matchedPart.mimeType ?? '').toLowerCase().trim() || 'application/octet-stream';
+      const fileName = matchedPart.filename?.trim()
+        ? DecodeRfc2047EncodedWords(matchedPart.filename.trim())
+        : targetCid;
+      if (matchedPart.body?.data) {
+        const base64Content = ConvertGmailBase64UrlToBase64(matchedPart.body.data);
+        return {
+          Success: true,
+          Name: fileName,
+          ContentType: mimeType,
+          Base64Content: base64Content,
+          SizeBytes:
+            typeof matchedPart.body.size === 'number' && matchedPart.body.size >= 0
+              ? matchedPart.body.size
+              : Buffer.from(base64Content, 'base64').byteLength,
+        };
+      }
+      if (matchedPart.body?.attachmentId) {
+        const fetched = await this.GetAttachmentContent(ctx, {
+          ProviderMessageID: input.ProviderMessageID,
+          AttachmentID: matchedPart.body.attachmentId,
+        });
+        return fetched.Success
+          ? {
+              ...fetched,
+              Name: fetched.Name && fetched.Name !== 'attachment' ? fetched.Name : fileName,
+              ContentType:
+                fetched.ContentType && fetched.ContentType !== 'application/octet-stream'
+                  ? fetched.ContentType
+                  : mimeType,
+            }
+          : fetched;
+      }
+      return { Success: false, ErrorMessage: 'Inline attachment part contains no bytes.' };
     } catch (err) {
       return {
         Success: false,

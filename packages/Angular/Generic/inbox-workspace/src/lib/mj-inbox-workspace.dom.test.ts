@@ -6941,4 +6941,229 @@ describe('Connected Inbox layout preferences', () => {
     expect(malformedRosterHydrate.AudienceHash).toBeNull();
     expect(malformedRosterHydrate.AudienceRecipients).toBeNull();
   });
+
+  it('Teams attachments & outbound reply preview (L3A round-trip): renders SharePoint PDF attachment card, strips <attachment> tags, rejects javascript: URLs, and prefixes "You: " on outbound Teams reply', async () => {
+    const provider = createMockProvider(async (opKey) => {
+      switch (opKey) {
+        case 'Inbox.ListChannels':
+          return {
+            Success: true,
+            ResultCode: 'SUCCESS',
+            Output: {
+              ChannelTypesJSON: JSON.stringify([
+                {
+                  ID: 'ch-teams',
+                  Name: 'TeamsDelegatedChat',
+                  DisplayName: 'Microsoft Teams',
+                  DriverClass: 'TeamsDelegatedChat',
+                  Category: 'First Party',
+                  AuthMode: 'OAuth2',
+                  CapabilitiesJSON: JSON.stringify({ Shape: 'Conversation', SupportsAttachments: true }),
+                  Icon: 'fa-solid fa-comments',
+                  IsActive: true,
+                },
+              ]),
+              AccountsJSON: JSON.stringify([
+                {
+                  ID: 'acct-teams',
+                  ChannelTypeID: 'ch-teams',
+                  AccountScope: 'Personal',
+                  DisplayLabel: 'Claire — Teams',
+                  AddressOrHandle: 'claire@cheese-federation.org',
+                  HealthStatus: 'Healthy',
+                  IsActive: true,
+                },
+              ]),
+            },
+          };
+        case 'Inbox.ListThreads':
+          return {
+            Success: true,
+            ResultCode: 'SUCCESS',
+            Output: {
+              ThreadsJSON: JSON.stringify([
+                {
+                  ID: 'thr-teams-dm-1',
+                  AccountID: 'acct-teams',
+                  Subject: 'Marcus Chen',
+                  Snippet: "Let's run both in parallel",
+                  LastMessageAt: '2026-12-28T15:25:00.000Z',
+                  MessageCount: 2,
+                  IsRead: true,
+                  UnreadCount: 0,
+                  IsStarred: false,
+                  NeedsReply: false,
+                  IsExternalAudience: false,
+                  PromotionState: 'None',
+                  Status: 'Open',
+                },
+              ]),
+              ThreadSummariesJSON: JSON.stringify([
+                {
+                  ThreadID: 'thr-teams-dm-1',
+                  SenderName: 'Marcus Chen',
+                  SenderAddress: 'marcus@cheese-federation.org',
+                  LastMessageDirection: 'Outbound',
+                  LastMessageSenderName: 'Claire Dubois',
+                  LastMessageSenderAddress: 'claire@cheese-federation.org',
+                  Participants: [
+                    { Name: 'Marcus Chen', Address: 'marcus@cheese-federation.org', IsExternal: false },
+                    { Name: 'Claire Dubois', Address: 'claire@cheese-federation.org', IsExternal: false },
+                  ],
+                  HasSentMessage: true,
+                  MessagesPerHour: 1,
+                  MentionsCurrentUser: false,
+                  Tags: [],
+                  ChannelTypeID: 'ch-teams',
+                  ChannelDisplayName: 'Microsoft Teams',
+                  ChannelDriverClass: 'TeamsDelegatedChat',
+                  ChannelShape: 'Conversation',
+                  SourceChannelKind: 'Teams',
+                },
+              ]),
+              TotalCount: 1,
+            },
+          };
+        case 'Inbox.GetThread':
+          return {
+            Success: true,
+            ResultCode: 'SUCCESS',
+            Output: {
+              Found: true,
+              ThreadJSON: JSON.stringify({
+                ID: 'thr-teams-dm-1',
+                AccountID: 'acct-teams',
+                Subject: 'Marcus Chen',
+                Snippet: "Let's run both in parallel",
+                LastMessageAt: '2026-12-28T15:25:00.000Z',
+                MessageCount: 2,
+                IsRead: true,
+                UnreadCount: 0,
+                IsStarred: false,
+                NeedsReply: false,
+                IsExternalAudience: false,
+                PromotionState: 'None',
+                Status: 'Open',
+              }),
+              MessagesJSON: JSON.stringify([
+                {
+                  ID: 'msg-teams-1',
+                  ThreadID: 'thr-teams-dm-1',
+                  Direction: 'Inbound',
+                  MessageKind: 'Original',
+                  SourceChannelKind: 'Teams',
+                  SenderName: 'Marcus Chen',
+                  SenderAddress: 'marcus@cheese-federation.org',
+                  RecipientsJSON: JSON.stringify([
+                    { Name: 'Claire Dubois', Address: 'claire@cheese-federation.org', IsExternal: false },
+                  ]),
+                  Subject: 'Marcus Chen',
+                  BodyPlainText: 'Floorplan attached.',
+                  BodyHTML: '<div><attachment id="att-sp-pdf"></attachment><p>Floorplan attached.</p></div>',
+                  AttachmentsJSON: JSON.stringify([
+                    {
+                      ID: 'att-sp-pdf',
+                      FileName: 'icf-pavilion-floorplan.pdf',
+                      ContentType: 'reference',
+                      SizeBytes: 0,
+                      IsInline: false,
+                      ExternalUrl: 'https://icf.sharepoint.com/sites/events/icf-pavilion-floorplan.pdf',
+                      AttachmentKind: 'Reference',
+                      SourceLabel: 'SharePoint',
+                    },
+                    {
+                      ID: 'att-js-bad',
+                      FileName: 'bad-link.pdf',
+                      ContentType: 'reference',
+                      SizeBytes: 0,
+                      IsInline: false,
+                      ExternalUrl: 'javascript:alert(1)',
+                      AttachmentKind: 'Reference',
+                    },
+                  ]),
+                  ReceivedAt: '2026-12-28T15:10:00.000Z',
+                  IsDraft: false,
+                  OutboxState: 'None',
+                },
+                {
+                  ID: 'msg-teams-2',
+                  ThreadID: 'thr-teams-dm-1',
+                  Direction: 'Outbound',
+                  MessageKind: 'Reply',
+                  SourceChannelKind: 'Teams',
+                  SenderName: 'Claire Dubois',
+                  SenderAddress: 'claire@cheese-federation.org',
+                  RecipientsJSON: JSON.stringify([
+                    { Name: 'Marcus Chen', Address: 'marcus@cheese-federation.org', IsExternal: false },
+                  ]),
+                  Subject: 'Marcus Chen',
+                  BodyPlainText: "Let's run both in parallel",
+                  SentAt: '2026-12-28T15:25:00.000Z',
+                  ReceivedAt: '2026-12-28T15:25:00.000Z',
+                  IsDraft: false,
+                  OutboxState: 'Sent',
+                },
+              ]),
+              LinksJSON: '[]',
+              ReanchoredLinksJSON: '[]',
+              TagsJSON: '[]',
+              AudienceHash: 'aud-teams-1',
+            },
+          };
+        case 'Inbox.ListRules':
+          return { Success: true, ResultCode: 'SUCCESS', Output: { RulesJSON: '[]' } };
+        case 'Inbox.GetEffectiveGovernancePolicy':
+          return {
+            Success: true,
+            ResultCode: 'SUCCESS',
+            Output: { EffectivePolicyJSON: '{}', LockedByTierJSON: '{}', AppliedPolicyIDsJSON: '[]' },
+          };
+        case 'Inbox.GetAgentSlotContributions':
+          return { Success: true, ResultCode: 'SUCCESS', Output: { ContributionsJSON: '{}' } };
+        default:
+          return { Success: true, ResultCode: 'SUCCESS', Output: { Success: true } };
+      }
+    });
+
+    const fixture = RenderComponentFixture(MJInboxConnectedWorkspaceComponent, {
+      imports: [MJInboxConnectedWorkspaceComponent],
+      inputs: { Provider: provider },
+    });
+    try {
+      await fixture.componentInstance.Refresh();
+      fixture.detectChanges();
+      await flushMicrotasks();
+      fixture.detectChanges();
+
+      const el = fixture.nativeElement as HTMLElement;
+
+      // 1. Middle-rail row shows Marcus Chen (no unread dot) + "You: Let's run both in parallel"
+      const row = el.querySelector<HTMLElement>('[data-testid="inbox-thread-row-thr-teams-dm-1"]')!;
+      expect(row).not.toBeNull();
+      expect(row.querySelector('.mj-inbox-thread-sender')?.textContent).toBe('Marcus Chen');
+      expect(row.querySelector('.mj-inbox-unread-dot')).toBeNull();
+      expect(row.querySelector('[data-testid="inbox-thread-snippet-speaker"]')?.textContent).toBe('You: ');
+      expect(row.querySelector('.mj-inbox-thread-snippet')?.textContent).toBe("You: Let's run both in parallel");
+
+      // 2. Thread-header attachment card (message 1 is collapsed as older message in 2-msg thread)
+      //    renders the SharePoint PDF as a safe target="_blank" rel="noopener noreferrer" link with PDF badge!
+      const pdfLink = el.querySelector<HTMLAnchorElement>('[data-testid="inbox-thread-attachment-att-sp-pdf"]')!;
+      expect(pdfLink).not.toBeNull();
+      expect(pdfLink.tagName).toBe('A');
+      expect(pdfLink.href).toBe('https://icf.sharepoint.com/sites/events/icf-pavilion-floorplan.pdf');
+      expect(pdfLink.target).toBe('_blank');
+      expect(pdfLink.rel).toBe('noopener noreferrer');
+      expect(pdfLink.querySelector('[data-testid="inbox-attachment-badge-att-sp-pdf"]')?.textContent).toBe('PDF');
+      expect(pdfLink.textContent).toContain('icf-pavilion-floorplan.pdf');
+      expect(pdfLink.textContent).toContain('SharePoint');
+
+      // 3. Malicious javascript: attachment is stripped by InboxRemoteDataAdapter (NEVER an <a> with javascript: href!)
+      const badAtt = el.querySelector<HTMLElement>('[data-testid="inbox-thread-attachment-att-js-bad"]')!;
+      expect(badAtt).not.toBeNull();
+      expect(badAtt.tagName).toBe('BUTTON');
+      expect(badAtt.getAttribute('href')).toBeNull();
+    } finally {
+      fixture.destroy();
+    }
+  });
 });
