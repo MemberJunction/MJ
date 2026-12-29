@@ -19,11 +19,16 @@ import {
     BuildDiagramShapePaths,
     ClipPolylineToRect,
     ClipRectToBounds,
+    ComputeDiagramMarkerClipRadius,
+    ComputeDiagramMarkerScale,
+    ComputeDiagramPathsBounds,
     ComputeShapeContentBoxes,
     IsRectInsideBounds,
     LayoutDiagramText,
+    MARKER_CLIP_RADIUS_PX,
     MeasureDiagramTextWidth,
     ResolveEffectiveMarkerKind,
+    TrimDiagramEdgePath,
 } from '../scene-geometry.js';
 import {
     AssertConcreteCssColor,
@@ -2144,5 +2149,348 @@ describe('BuildDiagramScene end-to-end invariants (§3.3, §2.7.2)', () => {
         expect(() => ValidateDiagramFontStack('Georgia')).toThrow(/portable fallback/i);
         expect(() => ValidateDiagramFontStack('JetBrains Mono')).toThrow(/portable fallback/i);
         expect(() => ValidateDiagramFontStack('Courier New')).not.toThrow();
+    });
+
+    it('derives node backdrops from painted groups and lower-z nodes across light, dark, and brand themes with opaque text backing on mixed backdrops (Cycle 5 F-1)', () => {
+        const brandTheme = ResolveDiagramExportTheme({
+            Appearance: 'light',
+            BrandTheme: { BackgroundColor: '#101820', SurfaceColor: '#ffffff' },
+        });
+        const cases: ReadonlyArray<{ Name: string; Theme: DiagramResolvedTheme; PageBgToken?: string }> = [
+            { Name: 'light', Theme: LIGHT_DIAGRAM_THEME, PageBgToken: '--mj-text-primary' },
+            { Name: 'dark', Theme: DARK_DIAGRAM_THEME, PageBgToken: '--mj-text-primary' },
+            { Name: 'brand', Theme: brandTheme, PageBgToken: undefined },
+        ];
+
+        for (const tc of cases) {
+            const doc: DiagramDocument = {
+                SchemaVersion: 2,
+                ID: `node-geom-backdrop-${tc.Name}`,
+                Pages: [{ ID: 'p1', Name: 'Main', Order: 0, ...(tc.PageBgToken ? { BackgroundToken: tc.PageBgToken } : {}) }],
+                Layers: [{ ID: 'l1', PageID: 'p1', Name: 'Base', Order: 0, Visible: true, Locked: false }],
+                Groups: [
+                    {
+                        ID: 'g', Kind: 'swimlane', Label: 'Operations', HeaderHeight: 110,
+                        PageID: 'p1', LayerID: 'l1', Position: { X: 20, Y: 20 }, Size: { Width: 460, Height: 300 },
+                    },
+                ],
+                Nodes: [
+                    // 1. GroupID set to 'g', but positioned OUTSIDE the swimlane on the page background
+                    {
+                        ID: 'a-outside-with-gid', Kind: 'actor', Label: 'Dragged Out', Subtitle: 'Stale GroupID',
+                        PageID: 'p1', LayerID: 'l1', GroupID: 'g',
+                        Position: { X: 540, Y: 60 }, Size: { Width: 110, Height: 120 }, Ports: [],
+                    },
+                    // 2. Positioned INSIDE the swimlane body with NO GroupID
+                    {
+                        ID: 'a-inside-no-gid', Kind: 'actor', Label: 'Dragged In', Subtitle: 'No GroupID',
+                        PageID: 'p1', LayerID: 'l1',
+                        Position: { X: 40, Y: 160 }, Size: { Width: 110, Height: 120 }, Ports: [],
+                    },
+                    // 3. Positioned OVER the group header (completely inside HeaderBounds)
+                    {
+                        ID: 'a-over-header', Kind: 'actor', Label: 'Header Actor', Subtitle: 'In Strip',
+                        PageID: 'p1', LayerID: 'l1',
+                        Position: { X: 200, Y: 25 }, Size: { Width: 110, Height: 95 }, Ports: [],
+                    },
+                    // 4. Lower-z filled node on the page background, plus higher-z actor completely inside it
+                    {
+                        ID: 'n-lower-filled', Kind: 'process', Label: 'Container Card',
+                        PageID: 'p1', LayerID: 'l1', ZIndex: 0,
+                        Position: { X: 540, Y: 220 }, Size: { Width: 240, Height: 180 }, Ports: [],
+                    },
+                    {
+                        ID: 'a-over-lower-node', Kind: 'actor', Label: 'Layered Actor', Subtitle: 'Over Filled',
+                        PageID: 'p1', LayerID: 'l1', ZIndex: 2,
+                        Position: { X: 600, Y: 240 }, Size: { Width: 120, Height: 130 }, Ports: [],
+                    },
+                    // 5. Higher-z filled node painted OVER a lower-z actor must NOT alter the lower-z actor's backdrop
+                    {
+                        ID: 'a-under-higher-node', Kind: 'actor', Label: 'Under Actor', Subtitle: 'Lower Z',
+                        PageID: 'p1', LayerID: 'l1', ZIndex: 0,
+                        Position: { X: 940, Y: 240 }, Size: { Width: 120, Height: 130 }, Ports: [],
+                    },
+                    {
+                        ID: 'n-higher-filled', Kind: 'process', Label: 'Overlay Card',
+                        PageID: 'p1', LayerID: 'l1', ZIndex: 5,
+                        Position: { X: 920, Y: 220 }, Size: { Width: 180, Height: 170 }, Ports: [],
+                    },
+                    // 6. Actor straddling swimlane body and contrasting page background -> opaque text backing
+                    {
+                        ID: 'a-straddle', Kind: 'actor', Label: 'Border Actor', Subtitle: 'Mixed Bg',
+                        PageID: 'p1', LayerID: 'l1',
+                        Position: { X: 430, Y: 160 }, Size: { Width: 110, Height: 120 }, Ports: [],
+                    },
+                    // 7. Actor straddling lower-z filled node and contrasting page background -> opaque text backing + >= 3:1 strokes
+                    {
+                        ID: 'a-straddle-node', Kind: 'actor', Label: 'Edge Actor', Subtitle: 'Half Card',
+                        PageID: 'p1', LayerID: 'l1', ZIndex: 2,
+                        Position: { X: 730, Y: 240 }, Size: { Width: 110, Height: 120 }, Ports: [],
+                    },
+                    // 8. Outline-accent shape with stale GroupID outside swimlane checks page background, not swimlane
+                    {
+                        ID: 'd-outside-with-gid', Kind: 'decision', Label: 'Gate', AccentColor: tc.Theme.TextPrimary,
+                        PageID: 'p1', LayerID: 'l1', GroupID: 'g',
+                        Position: { X: 700, Y: 60 }, Size: { Width: 130, Height: 80 }, Ports: [],
+                    },
+                ],
+                Edges: [],
+            };
+
+            const scene = BuildDiagramScene(doc, 'p1', tc.Theme);
+            assertNoCssExpressionsInScene(scene);
+
+            const grp = scene.Groups[0]!;
+            const grpRawBody = grp.Paths[0]!.Fill;
+            const grpCompBody = MixDiagramColors(grpRawBody, scene.Background, grp.Paths[0]!.FillOpacity ?? 1);
+            const grpHeaderFill = grp.Paths[1]!.Fill;
+            const byId = (id: string) => scene.Nodes.find((n) => n.ID === id)!;
+
+            // (a) GroupID set, outside swimlane -> contrasts against page background
+            const outside = byId('a-outside-with-gid');
+            expect(outside.Paths).toHaveLength(2);
+            expect(ComputeDiagramContrastRatio(outside.TextRuns[0]!.Color, scene.Background), `${tc.Name} outside label`).toBeGreaterThanOrEqual(MIN_TEXT_CONTRAST_RATIO);
+            expect(ComputeDiagramContrastRatio(outside.SubtitleRuns[0]!.Color, scene.Background), `${tc.Name} outside subtitle`).toBeGreaterThanOrEqual(MIN_TEXT_CONTRAST_RATIO);
+            for (const p of outside.Paths) {
+                expect(ComputeDiagramContrastRatio(p.Stroke, scene.Background), `${tc.Name} outside stroke`).toBeGreaterThanOrEqual(MIN_GRAPHICAL_CONTRAST_RATIO);
+            }
+
+            // (b)/(c)/(d) Inside swimlane body without GroupID -> contrasts against both raw & composited swimlane body
+            const inside = byId('a-inside-no-gid');
+            expect(inside.Paths).toHaveLength(2);
+            for (const bg of [grpRawBody, grpCompBody]) {
+                expect(ComputeDiagramContrastRatio(inside.TextRuns[0]!.Color, bg), `${tc.Name} inside label`).toBeGreaterThanOrEqual(MIN_TEXT_CONTRAST_RATIO);
+                expect(ComputeDiagramContrastRatio(inside.SubtitleRuns[0]!.Color, bg), `${tc.Name} inside subtitle`).toBeGreaterThanOrEqual(MIN_TEXT_CONTRAST_RATIO);
+                for (const p of inside.Paths) {
+                    expect(ComputeDiagramContrastRatio(p.Stroke, bg), `${tc.Name} inside stroke`).toBeGreaterThanOrEqual(MIN_GRAPHICAL_CONTRAST_RATIO);
+                }
+            }
+
+            // Over group header -> contrasts against headerFill
+            const overHeader = byId('a-over-header');
+            expect(overHeader.Paths).toHaveLength(2);
+            expect(ComputeDiagramContrastRatio(overHeader.TextRuns[0]!.Color, grpHeaderFill), `${tc.Name} header label`).toBeGreaterThanOrEqual(MIN_TEXT_CONTRAST_RATIO);
+            expect(ComputeDiagramContrastRatio(overHeader.SubtitleRuns[0]!.Color, grpHeaderFill), `${tc.Name} header subtitle`).toBeGreaterThanOrEqual(MIN_TEXT_CONTRAST_RATIO);
+            for (const p of overHeader.Paths) {
+                expect(ComputeDiagramContrastRatio(p.Stroke, grpHeaderFill), `${tc.Name} header stroke`).toBeGreaterThanOrEqual(MIN_GRAPHICAL_CONTRAST_RATIO);
+            }
+
+            // Over lower-z filled node -> contrasts against lower-z node fill (not occluded page background)
+            const lowerNode = byId('n-lower-filled');
+            const lowerFill = lowerNode.Paths[0]!.Fill;
+            const overLower = byId('a-over-lower-node');
+            expect(overLower.Paths).toHaveLength(2);
+            expect(ComputeDiagramContrastRatio(overLower.TextRuns[0]!.Color, lowerFill), `${tc.Name} lower-z label`).toBeGreaterThanOrEqual(MIN_TEXT_CONTRAST_RATIO);
+            expect(ComputeDiagramContrastRatio(overLower.SubtitleRuns[0]!.Color, lowerFill), `${tc.Name} lower-z subtitle`).toBeGreaterThanOrEqual(MIN_TEXT_CONTRAST_RATIO);
+            for (const p of overLower.Paths) {
+                expect(ComputeDiagramContrastRatio(p.Stroke, lowerFill), `${tc.Name} lower-z stroke`).toBeGreaterThanOrEqual(MIN_GRAPHICAL_CONTRAST_RATIO);
+            }
+
+            // Lower-z actor underneath a higher-z filled node still contrasts against page background
+            const underHigher = byId('a-under-higher-node');
+            expect(ComputeDiagramContrastRatio(underHigher.TextRuns[0]!.Color, scene.Background), `${tc.Name} under-higher label`).toBeGreaterThanOrEqual(MIN_TEXT_CONTRAST_RATIO);
+            for (const p of underHigher.Paths) {
+                expect(ComputeDiagramContrastRatio(p.Stroke, scene.Background), `${tc.Name} under-higher stroke`).toBeGreaterThanOrEqual(MIN_GRAPHICAL_CONTRAST_RATIO);
+            }
+
+            // Straddling swimlane body and contrasting page background -> opaque backing added for text
+            const straddle = byId('a-straddle');
+            expect(straddle.Paths).toHaveLength(3);
+            const backing = straddle.Paths[2]!;
+            expect(backing.Fill).toMatch(HEX_COLOR_RE);
+            expect(backing.FillOpacity).toBeUndefined();
+            expect(ComputeDiagramContrastRatio(straddle.TextRuns[0]!.Color, backing.Fill), `${tc.Name} straddle label vs backing`).toBeGreaterThanOrEqual(MIN_TEXT_CONTRAST_RATIO);
+            expect(ComputeDiagramContrastRatio(straddle.SubtitleRuns[0]!.Color, backing.Fill), `${tc.Name} straddle sub vs backing`).toBeGreaterThanOrEqual(MIN_TEXT_CONTRAST_RATIO);
+            const straddleBgs = [scene.Background, grpRawBody, grpCompBody];
+            const maxSpanContrast = Math.max(
+                ...straddleBgs.flatMap((a) => straddleBgs.map((b) => ComputeDiagramContrastRatio(a, b))),
+            );
+            // Mathematical ceiling for any single ink spanning two backdrops is sqrt(contrast(bgA, bgB))
+            const minSpanStroke = Math.min(
+                MIN_GRAPHICAL_CONTRAST_RATIO,
+                Math.sqrt(Math.min(...straddleBgs.map((bg) => Math.max(...straddleBgs.map((other) => ComputeDiagramContrastRatio(bg, other)))))) - 0.05,
+            );
+            expect(maxSpanContrast).toBeGreaterThan(MIN_GRAPHICAL_CONTRAST_RATIO);
+            for (const bg of straddleBgs) {
+                expect(ComputeDiagramContrastRatio(straddle.Paths[0]!.Stroke, bg), `${tc.Name} straddle stroke vs ${bg}`).toBeGreaterThanOrEqual(
+                    tc.Name === 'dark' ? minSpanStroke : MIN_GRAPHICAL_CONTRAST_RATIO,
+                );
+                expect(ComputeDiagramContrastRatio(backing.Stroke, bg), `${tc.Name} straddle backing border vs ${bg}`).toBeGreaterThanOrEqual(
+                    tc.Name === 'dark' ? minSpanStroke : MIN_GRAPHICAL_CONTRAST_RATIO,
+                );
+            }
+
+            // Straddling lower-z filled node and contrasting page -> opaque backing + >= 3:1 strokes in light, dark, and brand
+            const straddleNode = byId('a-straddle-node');
+            expect(straddleNode.Paths).toHaveLength(3);
+            const nodeBacking = straddleNode.Paths[2]!;
+            expect(ComputeDiagramContrastRatio(straddleNode.TextRuns[0]!.Color, nodeBacking.Fill), `${tc.Name} straddle-node label`).toBeGreaterThanOrEqual(MIN_TEXT_CONTRAST_RATIO);
+            for (const bg of [scene.Background, lowerFill]) {
+                expect(ComputeDiagramContrastRatio(straddleNode.Paths[0]!.Stroke, bg), `${tc.Name} straddle-node stroke vs ${bg}`).toBeGreaterThanOrEqual(MIN_GRAPHICAL_CONTRAST_RATIO);
+                expect(ComputeDiagramContrastRatio(nodeBacking.Stroke, bg), `${tc.Name} straddle-node backing border vs ${bg}`).toBeGreaterThanOrEqual(MIN_GRAPHICAL_CONTRAST_RATIO);
+            }
+
+            // Outline-accent shape outside its GroupID contrasts against actual page background AND own fill
+            const decision = byId('d-outside-with-gid');
+            expect(ComputeDiagramContrastRatio(decision.Paths[0]!.Stroke, scene.Background), `${tc.Name} decision vs page`).toBeGreaterThanOrEqual(MIN_GRAPHICAL_CONTRAST_RATIO);
+            expect(ComputeDiagramContrastRatio(decision.Paths[0]!.Stroke, decision.Paths[0]!.Fill), `${tc.Name} decision vs fill`).toBeGreaterThanOrEqual(MIN_GRAPHICAL_CONTRAST_RATIO);
+        }
+    });
+
+    it('scales marker geometry with StrokeWidth, trims line paths to marker bases, and expands clip radius and route bounds (Cycle 5 F-2)', () => {
+        expect(ComputeDiagramMarkerScale(1)).toBe(1);
+        expect(ComputeDiagramMarkerScale(2)).toBe(1);
+        expect(ComputeDiagramMarkerScale(4)).toBe(2);
+        expect(ComputeDiagramMarkerScale(12)).toBe(6);
+        expect(ComputeDiagramMarkerClipRadius(2)).toBe(MARKER_CLIP_RADIUS_PX);
+        expect(ComputeDiagramMarkerClipRadius(4)).toBe(MARKER_CLIP_RADIUS_PX * 2);
+        expect(ComputeDiagramMarkerClipRadius(12)).toBe(MARKER_CLIP_RADIUS_PX * 6);
+
+        // 1. Direct marker scaling & base trim at StrokeWidth 2, 4, and 12 across all marker kinds
+        for (const sw of [2, 4, 12]) {
+            const scale = sw / 2;
+            const arrow = BuildDiagramMarkerGeometry('arrow', 'end', { X: 400, Y: 45 }, { X: 100, Y: 45 }, '#334155', '#ffffff', sw)!;
+            expect(arrow.Scale).toBe(scale);
+            expect(arrow.TrimDistance).toBe(10 * scale);
+            expect(arrow.Base).toEqual({ X: 400 - 10 * scale, Y: 45 });
+            expect(arrow.Paths[0]!.PathD).toBe(`M ${400 - 10 * scale} ${45 - 4.5 * scale} L 400 45 L ${400 - 10 * scale} ${45 + 4.5 * scale} Z`);
+            const arrowBox = ComputeDiagramPathsBounds(arrow.Paths)!;
+            expect(arrowBox.Height).toBeGreaterThan(sw);
+            expect(arrowBox.Width).toBe(10 * scale);
+
+            for (const kind of ALL_MARKERS) {
+                const m = BuildDiagramMarkerGeometry(kind, 'end', { X: 400, Y: 45 }, { X: 100, Y: 45 }, '#334155', '#ffffff', sw)!;
+                expect(m.Scale).toBe(scale);
+                const box = ComputeDiagramPathsBounds(m.Paths)!;
+                expect(box.Height, `${kind} at sw=${sw} must remain wider than stroke`).toBeGreaterThan(sw);
+            }
+        }
+
+        // 2. Scene edges at StrokeWidth 2, 4, and 12: arrow, hollow markers, dual markers, orthogonal, and curved
+        const doc: DiagramDocument = {
+            SchemaVersion: 2,
+            ID: 'thick-markers-f2',
+            Nodes: [
+                { ID: 'a1', Kind: 'process', Label: 'A1', Position: { X: 0, Y: 25 }, Size: { Width: 100, Height: 40 }, Ports: [{ ID: 'o', Direction: 'output', Side: 'right' }] },
+                { ID: 'b1', Kind: 'process', Label: 'B1', Position: { X: 400, Y: 25 }, Size: { Width: 100, Height: 40 }, Ports: [{ ID: 'i', Direction: 'input', Side: 'left' }] },
+                { ID: 'a2', Kind: 'process', Label: 'A2', Position: { X: 0, Y: 145 }, Size: { Width: 100, Height: 40 }, Ports: [{ ID: 'o', Direction: 'output', Side: 'right' }] },
+                { ID: 'b2', Kind: 'process', Label: 'B2', Position: { X: 400, Y: 145 }, Size: { Width: 100, Height: 40 }, Ports: [{ ID: 'i', Direction: 'input', Side: 'left' }] },
+                { ID: 'a3', Kind: 'process', Label: 'A3', Position: { X: 0, Y: 265 }, Size: { Width: 100, Height: 40 }, Ports: [{ ID: 'o', Direction: 'output', Side: 'right' }] },
+                { ID: 'b3', Kind: 'process', Label: 'B3', Position: { X: 400, Y: 265 }, Size: { Width: 100, Height: 40 }, Ports: [{ ID: 'i', Direction: 'input', Side: 'left' }] },
+                { ID: 'a4', Kind: 'process', Label: 'A4', Position: { X: 0, Y: 400 }, Size: { Width: 100, Height: 40 }, Ports: [{ ID: 'o', Direction: 'output', Side: 'right' }] },
+                { ID: 'b4', Kind: 'process', Label: 'B4', Position: { X: 400, Y: 500 }, Size: { Width: 100, Height: 40 }, Ports: [{ ID: 'i', Direction: 'input', Side: 'left' }] },
+                { ID: 'a5', Kind: 'process', Label: 'A5', Position: { X: 0, Y: 600 }, Size: { Width: 100, Height: 40 }, Ports: [{ ID: 'o', Direction: 'output', Side: 'right' }] },
+                { ID: 'b5', Kind: 'process', Label: 'B5', Position: { X: 140, Y: 600 }, Size: { Width: 100, Height: 40 }, Ports: [{ ID: 'i', Direction: 'input', Side: 'left' }] },
+            ],
+            Edges: [
+                { ID: 'e-sw2', SourceNodeID: 'a1', SourcePortID: 'o', TargetNodeID: 'b1', TargetPortID: 'i', Routing: 'straight', StrokeWidth: 2, EndMarker: 'arrow' },
+                { ID: 'e-sw4', SourceNodeID: 'a2', SourcePortID: 'o', TargetNodeID: 'b2', TargetPortID: 'i', Routing: 'straight', StrokeWidth: 4, StartMarker: 'open-diamond', EndMarker: 'open-triangle' },
+                { ID: 'e-sw12', SourceNodeID: 'a3', SourcePortID: 'o', TargetNodeID: 'b3', TargetPortID: 'i', Routing: 'straight', StrokeWidth: 12, EndMarker: 'arrow' },
+                { ID: 'e-curved12', SourceNodeID: 'a4', SourcePortID: 'o', TargetNodeID: 'b4', TargetPortID: 'i', Routing: 'curved', StrokeWidth: 12, StartMarker: 'open-diamond', EndMarker: 'arrow' },
+                { ID: 'e-short12', SourceNodeID: 'a5', SourcePortID: 'o', TargetNodeID: 'b5', TargetPortID: 'i', Routing: 'straight', StrokeWidth: 12, EndMarker: 'arrow' },
+            ],
+            Groups: [],
+        };
+
+        const scene = BuildDiagramScene(doc, undefined, undefined, { Padding: 0 });
+        const edge = (id: string) => scene.Edges.find((e) => e.ID === id)!;
+
+        // StrokeWidth 2: 10x9 arrow, trimmed LinePathD ends at x=390
+        const e2 = edge('e-sw2');
+        expect(e2.PathD).toBe('M 100 45 L 400 45');
+        expect(e2.LinePathD).toBe('M 100 45 L 390 45');
+        expect(e2.LinePoints[e2.LinePoints.length - 1]).toEqual({ X: 390, Y: 45 });
+        expect(e2.EndMarker!.Base).toEqual({ X: 390, Y: 45 });
+        expect(e2.EndMarker!.Paths[0]!.PathD).toBe('M 390 40.5 L 400 45 L 390 49.5 Z');
+
+        // StrokeWidth 4 with hollow start (open-diamond: 12*2=24) & hollow end (open-triangle: 11*2=22)
+        const e4 = edge('e-sw4');
+        expect(e4.StartMarker!.Scale).toBe(2);
+        expect(e4.StartMarker!.TrimDistance).toBe(24);
+        expect(e4.EndMarker!.Scale).toBe(2);
+        expect(e4.EndMarker!.TrimDistance).toBe(22);
+        expect(e4.LinePathD).toBe('M 124 165 L 378 165');
+        expect(e4.Bounds.MinY).toBeLessThanOrEqual(165 - 11);
+        expect(e4.Bounds.MaxY).toBeGreaterThanOrEqual(165 + 11);
+
+        // StrokeWidth 12: 60x54 arrow, LinePathD ends at x=340, route Bounds cover [258, 312]
+        const e12 = edge('e-sw12');
+        expect(e12.EndMarker!.Scale).toBe(6);
+        expect(e12.EndMarker!.TrimDistance).toBe(60);
+        expect(e12.EndMarker!.Paths[0]!.PathD).toBe('M 340 258 L 400 285 L 340 312 Z');
+        expect(e12.LinePathD).toBe('M 100 285 L 340 285');
+        expect(e12.Bounds.MinY).toBeLessThanOrEqual(258);
+        expect(e12.Bounds.MaxY).toBeGreaterThanOrEqual(312);
+
+        // Curved edge at StrokeWidth 12 trims BOTH cubic ends cleanly without NaN
+        const eCurved = edge('e-curved12');
+        expect(eCurved.LinePathD).toMatch(/^M .+ C /);
+        expect(eCurved.LinePathD).not.toMatch(/NaN|Infinity/);
+        expect(eCurved.LinePoints[0]!.X).toBeGreaterThan(100);
+        expect(eCurved.LinePoints[eCurved.LinePoints.length - 1]!.X).toBeLessThan(400);
+        expect(eCurved.ClippedLineSegments.length).toBeGreaterThan(0);
+
+        // Very short 40px edge with 60px arrow degrades cleanly to empty LinePathD
+        const eShort = edge('e-short12');
+        expect(eShort.LinePathD).toBe('');
+        expect(eShort.LinePoints).toEqual([]);
+        expect(eShort.ClippedLineSegments).toEqual([]);
+        expect(eShort.EndMarker).toBeDefined();
+
+        // 3. Unbounded page ContentBounds & ViewBox expand to enclose thick StrokeWidth=12 arrowhead protruding outside short nodes
+        const unboundedDoc: DiagramDocument = {
+            SchemaVersion: 2,
+            ID: 'thick-unbounded-bounds',
+            Nodes: [
+                { ID: 'n1', Kind: 'process', Label: 'N1', Position: { X: 0, Y: 0 }, Size: { Width: 100, Height: 40 }, Ports: [{ ID: 'o', Direction: 'output', Side: 'right' }] },
+                { ID: 'n2', Kind: 'process', Label: 'N2', Position: { X: 300, Y: 0 }, Size: { Width: 100, Height: 40 }, Ports: [{ ID: 'i', Direction: 'input', Side: 'left' }] },
+            ],
+            Edges: [{ ID: 'e-top', SourceNodeID: 'n1', SourcePortID: 'o', TargetNodeID: 'n2', TargetPortID: 'i', Routing: 'straight', StrokeWidth: 12, EndMarker: 'arrow' }],
+            Groups: [],
+        };
+        const unboundedScene = BuildDiagramScene(unboundedDoc, undefined, undefined, { Padding: 0 });
+        expect(unboundedScene.Edges[0]!.Bounds.MinY).toBe(-7);
+        expect(unboundedScene.Edges[0]!.Bounds.MaxY).toBe(47);
+        expect(unboundedScene.ContentBounds.MinY).toBe(-7);
+        expect(unboundedScene.ContentBounds.MaxY).toBe(47);
+        expect(unboundedScene.ViewBox.Y).toBe(-7);
+        expect(unboundedScene.ViewBox.Y + unboundedScene.ViewBox.Height).toBe(47);
+
+        // 4. Explicit page clipping retains a thick marker whose tip is off-page at x=540 but whose wings reach x=480 inside the 500px page,
+        //    culls the same tip at StrokeWidth=2 ([530,540]) and at x=580 for StrokeWidth=12 ([520,580]), and retains edges whose thick marker enters from below.
+        const clippedDoc: DiagramDocument = {
+            SchemaVersion: 2,
+            ID: 'thick-marker-clip',
+            Pages: [{ ID: 'p1', Name: 'Clip', Order: 0, Size: { Width: 500, Height: 400 } }],
+            Layers: [{ ID: 'l1', PageID: 'p1', Name: 'Base', Order: 0, Visible: true, Locked: false }],
+            Nodes: [
+                { ID: 's1', Kind: 'process', Label: 'S1', PageID: 'p1', LayerID: 'l1', Position: { X: 260, Y: 80 }, Size: { Width: 100, Height: 40 }, Ports: [{ ID: 'o', Direction: 'output', Side: 'right' }] },
+                { ID: 't540', Kind: 'process', Label: 'T540', PageID: 'p1', LayerID: 'l1', Position: { X: 540, Y: 80 }, Size: { Width: 100, Height: 40 }, Ports: [{ ID: 'i', Direction: 'input', Side: 'left' }] },
+                { ID: 't580', Kind: 'process', Label: 'T580', PageID: 'p1', LayerID: 'l1', Position: { X: 580, Y: 180 }, Size: { Width: 100, Height: 40 }, Ports: [{ ID: 'i', Direction: 'input', Side: 'left' }] },
+                { ID: 's-below', Kind: 'process', Label: 'SB', PageID: 'p1', LayerID: 'l1', Position: { X: 40, Y: 395 }, Size: { Width: 100, Height: 40 }, Ports: [{ ID: 'o', Direction: 'output', Side: 'right' }] },
+                { ID: 't-below', Kind: 'process', Label: 'TB', PageID: 'p1', LayerID: 'l1', Position: { X: 300, Y: 395 }, Size: { Width: 100, Height: 40 }, Ports: [{ ID: 'i', Direction: 'input', Side: 'left' }] },
+            ],
+            Edges: [
+                { ID: 'e-540-sw2', PageID: 'p1', LayerID: 'l1', SourceNodeID: 's1', SourcePortID: 'o', TargetNodeID: 't540', TargetPortID: 'i', Routing: 'straight', StrokeWidth: 2, EndMarker: 'arrow' },
+                { ID: 'e-540-sw12', PageID: 'p1', LayerID: 'l1', SourceNodeID: 's1', SourcePortID: 'o', TargetNodeID: 't540', TargetPortID: 'i', Routing: 'straight', StrokeWidth: 12, EndMarker: 'arrow' },
+                { ID: 'e-580-sw12', PageID: 'p1', LayerID: 'l1', SourceNodeID: 's1', SourcePortID: 'o', TargetNodeID: 't580', TargetPortID: 'i', Routing: 'straight', StrokeWidth: 12, EndMarker: 'arrow' },
+                { ID: 'e-below-sw12', PageID: 'p1', LayerID: 'l1', SourceNodeID: 's-below', SourcePortID: 'o', TargetNodeID: 't-below', TargetPortID: 'i', Routing: 'straight', StrokeWidth: 12, EndMarker: 'arrow' },
+            ],
+            Groups: [],
+        };
+        const clippedScene = BuildDiagramScene(clippedDoc, 'p1');
+        const cEdge = (id: string) => clippedScene.Edges.find((e) => e.ID === id);
+        expect(cEdge('e-540-sw2')!.EndMarker).toBeUndefined();
+        expect(cEdge('e-540-sw12')!.EndMarker).toBeDefined();
+        expect(cEdge('e-540-sw12')!.ClippedLineSegments[0]![1]).toEqual({ X: 480, Y: 100 });
+        expect(cEdge('e-580-sw12')!.EndMarker).toBeUndefined();
+        expect(cEdge('e-below-sw12')).toBeDefined();
+        expect(cEdge('e-below-sw12')!.EndMarker).toBeDefined();
+        expect(cEdge('e-below-sw12')!.Bounds.MinY).toBe(388);
+
+        // 5. Orthogonal rounded-elbow path trimming preserves Q corners cleanly
+        const orthoTrim = TrimDiagramEdgePath('M 100 45 L 240 45 Q 250 45 250 55 L 250 135 Q 250 145 260 145 L 400 145', [], 0, 60);
+        expect(orthoTrim.PathD).toBe('M 100 45 L 240 45 Q 250 45 250 55 L 250 135 Q 250 145 260 145 L 340 145');
+        expect(orthoTrim.Points[orthoTrim.Points.length - 1]).toEqual({ X: 340, Y: 145 });
     });
 });

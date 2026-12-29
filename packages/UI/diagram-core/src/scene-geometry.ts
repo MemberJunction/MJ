@@ -35,6 +35,9 @@ export interface DiagramSceneMarker {
     Kind: Exclude<DiagramMarkerKind, 'none'>;
     End: 'start' | 'end';
     Tip: DiagramPoint;
+    Base: DiagramPoint;
+    Scale: number;
+    TrimDistance: number;
     AngleRad: number;
     Paths: readonly DiagramScenePath[];
 }
@@ -62,6 +65,10 @@ export interface DiagramTextLayoutResult {
 export const MIN_CARD_SLOT_WIDTH_PX = 24;
 /** Minimum safe height (px) for mounting a card slot inside a shape. */
 export const MIN_CARD_SLOT_HEIGHT_PX = 18;
+/** Default edge stroke width (px) above which marker geometry scales proportionally. */
+export const DEFAULT_EDGE_STROKE_WIDTH_PX = 2;
+/** Base half-box margin (px) around marker tips at the default stroke width. */
+export const MARKER_CLIP_RADIUS_PX = 18;
 const MIN_CARD_HEADER_HEIGHT_PX = 16; // Minimum label header height (px) retained above a mounted card slot.
 const CARD_SLOT_GAP_PX = 4; // Vertical separation (px) between shape label header and card slot.
 const DOCUMENT_WAVE_CREST_RATIO = 0.79; // Analytical Bézier crest of document bottom wave (0.86 - 0.24/(2*sqrt(3)) ≈ 0.7907).
@@ -69,6 +76,7 @@ const BEZIER_CIRCLE_KAPPA = 0.5522847498; // Standard 4-segment cubic Bézier ci
 const DEFAULT_LINE_HEIGHT_RATIO = 1.3; // Multi-line vertical rhythm for wrapped diagram labels.
 const BASELINE_ASCENT_RATIO = 0.78; // Ascent fraction from line top to SVG/PDF/Canvas baseline.
 const MIN_TANGENT_DISTANCE_PX = 0.01; // Minimum segment span preventing degenerate marker angles.
+const CURVE_TRIM_SAMPLES = 32; // Uniform chord-length samples for accurate De Casteljau Bézier endpoint trimming.
 const r2 = (n: number): number => Math.round(n * 100) / 100;
 const ceil2 = (n: number): number => Math.ceil(n * 100 - 1e-9) / 100;
 const floor2 = (n: number): number => Math.floor(n * 100 + 1e-9) / 100;
@@ -567,6 +575,30 @@ export function ResolveEffectiveMarkerKind(
     return base === 'arrow' || base === 'none' ? (cardinality ?? base) : base;
 }
 
+/** Computes the proportional marker scale factor (`>= 1`) for an edge stroke width. */
+export function ComputeDiagramMarkerScale(strokeWidth: number): number {
+    if (!Number.isFinite(strokeWidth) || strokeWidth <= DEFAULT_EDGE_STROKE_WIDTH_PX) return 1;
+    return strokeWidth / DEFAULT_EDGE_STROKE_WIDTH_PX;
+}
+
+/** Computes the scaled marker clip radius (px) for an edge stroke width. */
+export function ComputeDiagramMarkerClipRadius(strokeWidth: number): number {
+    return Math.ceil(MARKER_CLIP_RADIUS_PX * ComputeDiagramMarkerScale(strokeWidth));
+}
+
+function markerBaseTrimUnits(kind: Exclude<DiagramMarkerKind, 'none'>): number {
+    switch (kind) {
+        case 'arrow': return 10;
+        case 'open-arrow': return 1;
+        case 'diamond':
+        case 'open-diamond': return 12;
+        case 'triangle':
+        case 'open-triangle': return 11;
+        case 'circle': return 8;
+        default: return 0;
+    }
+}
+
 /** Computes world-space transformed paths for an edge endpoint marker oriented along its route tangent. */
 export function BuildDiagramMarkerGeometry(
     kind: DiagramMarkerKind,
@@ -581,9 +613,15 @@ export function BuildDiagramMarkerGeometry(
     const dx = tip.X - adjacent.X;
     const dy = tip.Y - adjacent.Y;
     const angle = Math.hypot(dx, dy) > MIN_TANGENT_DISTANCE_PX ? Math.atan2(dy, dx) : end === 'end' ? 0 : Math.PI;
-    const cos = Math.cos(angle), sin = Math.sin(angle), sw = Math.max(1.4, strokeWidth);
-    const pt = (u: number, v: number): string => `${r2(tip.X + u * cos - v * sin)} ${r2(tip.Y + u * sin + v * cos)}`;
-    const circ = (u: number, rad: number): string => BuildEllipsePath(tip.X + u * cos, tip.Y + u * sin, rad, rad);
+    const cos = Math.cos(angle), sin = Math.sin(angle);
+    const scale = ComputeDiagramMarkerScale(strokeWidth);
+    const sw = Math.max(1.4, strokeWidth);
+    const pt = (u: number, v: number): string => {
+        const su = u * scale, sv = v * scale;
+        return `${r2(tip.X + su * cos - sv * sin)} ${r2(tip.Y + su * sin + sv * cos)}`;
+    };
+    const circ = (u: number, rad: number): string =>
+        BuildEllipsePath(tip.X + u * scale * cos, tip.Y + u * scale * sin, rad * scale, rad * scale);
     const paths: DiagramScenePath[] = [];
     const crow = () =>
         paths.push(sp(`M ${pt(-9, 0)} L ${pt(0, -5)} M ${pt(-9, 0)} L ${pt(0, 5)}`, 'none', strokeColor, sw, { StrokeLinecap: 'round' }));
@@ -592,9 +630,9 @@ export function BuildDiagramMarkerGeometry(
     } else if (kind === 'open-arrow') {
         paths.push(sp(`M ${pt(-9, -4.5)} L ${pt(-1, 0)} L ${pt(-9, 4.5)}`, 'none', strokeColor, sw, { StrokeLinecap: 'round', StrokeLinejoin: 'round' }));
     } else if (kind === 'diamond' || kind === 'open-diamond') {
-        paths.push(sp(`M ${pt(0, 0)} L ${pt(-6, -4)} L ${pt(-12, 0)} L ${pt(-6, 4)} Z`, kind === 'diamond' ? strokeColor : surfaceFill, strokeColor, sw));
+        paths.push(sp(`M ${pt(0, 0)} L ${pt(-6, -4)} L ${pt(-12, 0)} L ${pt(-6, 4)} Z`, kind === 'diamond' ? strokeColor : surfaceFill, strokeColor, sw, { StrokeLinejoin: 'round' }));
     } else if (kind === 'triangle' || kind === 'open-triangle') {
-        paths.push(sp(`M ${pt(0, 0)} L ${pt(-11, -4.5)} L ${pt(-11, 4.5)} Z`, kind === 'triangle' ? strokeColor : surfaceFill, strokeColor, sw));
+        paths.push(sp(`M ${pt(0, 0)} L ${pt(-11, -4.5)} L ${pt(-11, 4.5)} Z`, kind === 'triangle' ? strokeColor : surfaceFill, strokeColor, sw, { StrokeLinejoin: 'round' }));
     } else if (kind === 'circle') {
         paths.push(sp(circ(-4.5, 3.8), strokeColor, 'none', 0));
     } else if (kind === 'crow-foot') {
@@ -611,7 +649,205 @@ export function BuildDiagramMarkerGeometry(
         crow();
         paths.push(sp(circ(-13, 3.2), surfaceFill, strokeColor, sw));
     }
-    return { Kind: kind, End: end, Tip: { X: r2(tip.X), Y: r2(tip.Y) }, AngleRad: r2(angle), Paths: paths };
+    const trimDistance = r2(markerBaseTrimUnits(kind) * scale);
+    const base: DiagramPoint = { X: r2(tip.X - trimDistance * cos), Y: r2(tip.Y - trimDistance * sin) };
+    return {
+        Kind: kind, End: end, Tip: { X: r2(tip.X), Y: r2(tip.Y) }, Base: base,
+        Scale: r2(scale), TrimDistance: trimDistance, AngleRad: r2(angle), Paths: paths,
+    };
+}
+
+/** Computes a tight world-space bounding box over `M/L/C/Q` scene paths including stroke half-width. */
+export function ComputeDiagramPathsBounds(paths: readonly DiagramScenePath[]): DiagramRect | null {
+    let minX = Number.POSITIVE_INFINITY, minY = Number.POSITIVE_INFINITY;
+    let maxX = Number.NEGATIVE_INFINITY, maxY = Number.NEGATIVE_INFINITY;
+    for (const p of paths) {
+        const nums = p.PathD.match(/-?\d+(?:\.\d+)?/g);
+        if (!nums || nums.length < 2) continue;
+        const pad = p.Stroke !== 'none' && p.StrokeWidth > 0 ? p.StrokeWidth / 2 : 0;
+        for (let i = 0; i + 1 < nums.length; i += 2) {
+            const x = Number(nums[i]!);
+            const y = Number(nums[i + 1]!);
+            minX = Math.min(minX, x - pad);
+            minY = Math.min(minY, y - pad);
+            maxX = Math.max(maxX, x + pad);
+            maxY = Math.max(maxY, y + pad);
+        }
+    }
+    if (!Number.isFinite(minX)) return null;
+    return { X: r2(minX), Y: r2(minY), Width: r2(Math.max(0, maxX - minX)), Height: r2(Math.max(0, maxY - minY)) };
+}
+
+type EdgePathSegment =
+    | { Kind: 'L'; P0: DiagramPoint; P1: DiagramPoint }
+    | { Kind: 'Q'; P0: DiagramPoint; C: DiagramPoint; P1: DiagramPoint }
+    | { Kind: 'C'; P0: DiagramPoint; C1: DiagramPoint; C2: DiagramPoint; P1: DiagramPoint };
+
+const lerpPt = (a: DiagramPoint, b: DiagramPoint, t: number): DiagramPoint => ({
+    X: a.X + (b.X - a.X) * t,
+    Y: a.Y + (b.Y - a.Y) * t,
+});
+
+function evalEdgeSegment(seg: EdgePathSegment, t: number): DiagramPoint {
+    if (seg.Kind === 'L') return lerpPt(seg.P0, seg.P1, t);
+    const mt = 1 - t;
+    if (seg.Kind === 'Q') {
+        return {
+            X: mt * mt * seg.P0.X + 2 * mt * t * seg.C.X + t * t * seg.P1.X,
+            Y: mt * mt * seg.P0.Y + 2 * mt * t * seg.C.Y + t * t * seg.P1.Y,
+        };
+    }
+    return {
+        X: mt ** 3 * seg.P0.X + 3 * mt ** 2 * t * seg.C1.X + 3 * mt * t ** 2 * seg.C2.X + t ** 3 * seg.P1.X,
+        Y: mt ** 3 * seg.P0.Y + 3 * mt ** 2 * t * seg.C1.Y + 3 * mt * t ** 2 * seg.C2.Y + t ** 3 * seg.P1.Y,
+    };
+}
+
+function parseEdgePathSegments(pathD: string): EdgePathSegment[] {
+    const tokens = pathD.match(/[MLQC]|-?\d+(?:\.\d+)?/g);
+    if (!tokens) return [];
+    const segs: EdgePathSegment[] = [];
+    let i = 0;
+    let cur: DiagramPoint = { X: 0, Y: 0 };
+    const nextPt = (): DiagramPoint => ({ X: Number(tokens[i++]!), Y: Number(tokens[i++]!) });
+    while (i < tokens.length) {
+        const cmd = tokens[i++]!;
+        if (cmd === 'M') {
+            cur = nextPt();
+        } else if (cmd === 'L') {
+            const p1 = nextPt();
+            segs.push({ Kind: 'L', P0: cur, P1: p1 });
+            cur = p1;
+        } else if (cmd === 'Q') {
+            const c = nextPt(), p1 = nextPt();
+            segs.push({ Kind: 'Q', P0: cur, C: c, P1: p1 });
+            cur = p1;
+        } else if (cmd === 'C') {
+            const c1 = nextPt(), c2 = nextPt(), p1 = nextPt();
+            segs.push({ Kind: 'C', P0: cur, C1: c1, C2: c2, P1: p1 });
+            cur = p1;
+        }
+    }
+    return segs;
+}
+
+function measureSegmentCumLengths(seg: EdgePathSegment): number[] {
+    if (seg.Kind === 'L') return [0, Math.hypot(seg.P1.X - seg.P0.X, seg.P1.Y - seg.P0.Y)];
+    const lens = [0];
+    let prev = seg.P0;
+    let total = 0;
+    for (let s = 1; s <= CURVE_TRIM_SAMPLES; s++) {
+        const pt = evalEdgeSegment(seg, s / CURVE_TRIM_SAMPLES);
+        total += Math.hypot(pt.X - prev.X, pt.Y - prev.Y);
+        lens.push(total);
+        prev = pt;
+    }
+    return lens;
+}
+
+function splitSegmentSuffixAtDistance(seg: EdgePathSegment, dist: number, cumLens: readonly number[]): EdgePathSegment {
+    const total = cumLens[cumLens.length - 1]!;
+    if (dist <= 0 || total <= 1e-9) return seg;
+    let t = 1;
+    if (seg.Kind === 'L') {
+        t = Math.max(0, Math.min(1, dist / total));
+        return { Kind: 'L', P0: lerpPt(seg.P0, seg.P1, t), P1: seg.P1 };
+    }
+    const steps = cumLens.length - 1;
+    for (let s = 0; s < steps; s++) {
+        if (cumLens[s + 1]! >= dist) {
+            const span = cumLens[s + 1]! - cumLens[s]!;
+            const frac = span > 1e-9 ? (dist - cumLens[s]!) / span : 0;
+            t = (s + frac) / steps;
+            break;
+        }
+    }
+    if (seg.Kind === 'Q') {
+        const a = lerpPt(seg.P0, seg.C, t), b = lerpPt(seg.C, seg.P1, t);
+        return { Kind: 'Q', P0: lerpPt(a, b, t), C: b, P1: seg.P1 };
+    }
+    const a = lerpPt(seg.P0, seg.C1, t), b = lerpPt(seg.C1, seg.C2, t), c = lerpPt(seg.C2, seg.P1, t);
+    const d = lerpPt(a, b, t), e = lerpPt(b, c, t);
+    return { Kind: 'C', P0: lerpPt(d, e, t), C1: e, C2: c, P1: seg.P1 };
+}
+
+function reverseEdgeSegments(segs: readonly EdgePathSegment[]): EdgePathSegment[] {
+    const out: EdgePathSegment[] = [];
+    for (let i = segs.length - 1; i >= 0; i--) {
+        const s = segs[i]!;
+        if (s.Kind === 'L') out.push({ Kind: 'L', P0: s.P1, P1: s.P0 });
+        else if (s.Kind === 'Q') out.push({ Kind: 'Q', P0: s.P1, C: s.C, P1: s.P0 });
+        else out.push({ Kind: 'C', P0: s.P1, C1: s.C2, C2: s.C1, P1: s.P0 });
+    }
+    return out;
+}
+
+function trimEdgeSegmentsStart(segs: readonly EdgePathSegment[], trimDist: number): EdgePathSegment[] {
+    let rem = trimDist;
+    for (let i = 0; i < segs.length; i++) {
+        const seg = segs[i]!;
+        const lens = measureSegmentCumLengths(seg);
+        const len = lens[lens.length - 1]!;
+        if (rem >= len - 1e-6) {
+            rem -= len;
+            continue;
+        }
+        const trimmed = rem > 1e-6 ? splitSegmentSuffixAtDistance(seg, rem, lens) : seg;
+        return [trimmed, ...segs.slice(i + 1)];
+    }
+    return [];
+}
+
+function formatEdgeSegments(segs: readonly EdgePathSegment[]): { PathD: string; Points: DiagramPoint[] } {
+    if (segs.length === 0) return { PathD: '', Points: [] };
+    const first = segs[0]!;
+    const p0: DiagramPoint = { X: r2(first.P0.X), Y: r2(first.P0.Y) };
+    const cmds: string[] = [`M ${p0.X} ${p0.Y}`];
+    const pts: DiagramPoint[] = [p0];
+    for (const seg of segs) {
+        const endPt: DiagramPoint = { X: r2(seg.P1.X), Y: r2(seg.P1.Y) };
+        if (seg.Kind === 'L') {
+            cmds.push(`L ${endPt.X} ${endPt.Y}`);
+        } else if (seg.Kind === 'Q') {
+            cmds.push(`Q ${r2(seg.C.X)} ${r2(seg.C.Y)} ${endPt.X} ${endPt.Y}`);
+        } else {
+            cmds.push(`C ${r2(seg.C1.X)} ${r2(seg.C1.Y)}, ${r2(seg.C2.X)} ${r2(seg.C2.Y)}, ${endPt.X} ${endPt.Y}`);
+            const mid = evalEdgeSegment(seg, 0.5);
+            pts.push({ X: r2(mid.X), Y: r2(mid.Y) });
+        }
+        const prev = pts[pts.length - 1]!;
+        if (prev.X !== endPt.X || prev.Y !== endPt.Y) pts.push(endPt);
+    }
+    return { PathD: cmds.join(' '), Points: pts };
+}
+
+/**
+ * Trims world-space `M/L/Q/C` edge stroke geometry at start and/or end by arc length
+ * so thick lines meet filled and hollow marker bases cleanly without blunting tips.
+ */
+export function TrimDiagramEdgePath(
+    pathD: string,
+    fallbackPoints: readonly DiagramPoint[],
+    trimStart: number,
+    trimEnd: number,
+): { PathD: string; Points: DiagramPoint[]; Cubic?: readonly [DiagramPoint, DiagramPoint, DiagramPoint, DiagramPoint] } {
+    if (trimStart <= 0 && trimEnd <= 0) {
+        return { PathD: pathD, Points: fallbackPoints.map((p) => ({ X: p.X, Y: p.Y })) };
+    }
+    let segs = parseEdgePathSegments(pathD);
+    if (trimStart > 0) segs = trimEdgeSegmentsStart(segs, trimStart);
+    if (trimEnd > 0 && segs.length > 0) segs = reverseEdgeSegments(trimEdgeSegmentsStart(reverseEdgeSegments(segs), trimEnd));
+    const formatted = formatEdgeSegments(segs);
+    const cubic =
+        segs.length === 1 && segs[0]!.Kind === 'C'
+            ? ([
+                  { X: r2(segs[0]!.P0.X), Y: r2(segs[0]!.P0.Y) },
+                  { X: r2(segs[0]!.C1.X), Y: r2(segs[0]!.C1.Y) },
+                  { X: r2(segs[0]!.C2.X), Y: r2(segs[0]!.C2.Y) },
+                  { X: r2(segs[0]!.P1.X), Y: r2(segs[0]!.P1.Y) },
+              ] as const)
+            : undefined;
+    return cubic ? { ...formatted, Cubic: cubic } : formatted;
 }
 
 /** Returns the intersection of `rect` with `clip`, or `null` when disjoint. */
