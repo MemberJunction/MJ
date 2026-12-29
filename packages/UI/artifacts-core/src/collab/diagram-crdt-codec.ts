@@ -1263,10 +1263,95 @@ function captureSafeRowSnapshot(child: unknown): Record<string, unknown> | null 
     return errors.length === 0 ? record : null;
 }
 
+function isTrackedUndoDeletionTransaction(undoManager: Y.UndoManager, tr: Y.Transaction): boolean {
+    if (!tr.local) return false;
+    const origin = tr.origin;
+    if (origin === undoManager) return true;
+    if (undoManager.trackedOrigins.has(origin)) return true;
+    if (origin !== null && origin !== undefined && typeof origin === 'object') {
+        return undoManager.trackedOrigins.has(origin.constructor);
+    }
+    return false;
+}
+
+function createCollectionRootUndoObserver(
+    rootName: (typeof DIAGRAM_COLLECTION_ROOT_NAMES)[number],
+    root: Y.Map<unknown>,
+    rootCache: Map<string, Record<string, unknown>>,
+    undoManager: Y.UndoManager,
+    pendingDeleted: CapturedDeletedDiagramRow[]
+): (events: Y.YEvent<Y.AbstractType<unknown>>[], tr: Y.Transaction) => void {
+    return (events, tr): void => {
+        const shouldCapture = isTrackedUndoDeletionTransaction(undoManager, tr);
+        for (const ev of events) {
+            if (ev.target === root && ev instanceof Y.YMapEvent) {
+                ev.changes.keys.forEach((change, key) => {
+                    if (change.action === 'delete' || change.action === 'update') {
+                        const prevSnap = rootCache.get(key);
+                        if (shouldCapture && prevSnap) {
+                            pendingDeleted.push({ RootName: rootName, Key: key, Snapshot: CloneDiagramValue(prevSnap) });
+                        }
+                    }
+                    if (change.action === 'delete') {
+                        rootCache.delete(key);
+                    } else {
+                        const nextSnap = captureSafeRowSnapshot(root.get(key));
+                        if (nextSnap) rootCache.set(key, nextSnap);
+                        else rootCache.delete(key);
+                    }
+                });
+            } else if (ev.path.length >= 1 && typeof ev.path[0] === 'string') {
+                const key = ev.path[0];
+                const nextSnap = captureSafeRowSnapshot(root.get(key));
+                if (nextSnap) rootCache.set(key, nextSnap);
+            }
+        }
+    };
+}
+
+function attachDeletedRowsToStackItem(
+    stackItem: { meta: Map<unknown, unknown> },
+    pendingDeleted: CapturedDeletedDiagramRow[]
+): void {
+    if (pendingDeleted.length === 0) return;
+    const existing = (stackItem.meta.get(UNDO_DELETED_ROWS_META_KEY) as CapturedDeletedDiagramRow[] | undefined) ?? [];
+    const mergedByTarget = new Map<string, CapturedDeletedDiagramRow>();
+    for (const item of existing) mergedByTarget.set(`${item.RootName}:${item.Key}`, item);
+    for (const item of pendingDeleted) {
+        const targetKey = `${item.RootName}:${item.Key}`;
+        if (!mergedByTarget.has(targetKey)) mergedByTarget.set(targetKey, item);
+    }
+    stackItem.meta.set(UNDO_DELETED_ROWS_META_KEY, Array.from(mergedByTarget.values()));
+    pendingDeleted.length = 0;
+}
+
+function replayMissingRestoredRowFields(doc: Y.Doc, savedRows: readonly CapturedDeletedDiagramRow[]): void {
+    const missingFieldsToReplay: Array<{ map: Y.Map<unknown>; field: string; value: unknown }> = [];
+    for (const entry of savedRows) {
+        const restored = doc.getMap<unknown>(entry.RootName).get(entry.Key);
+        if (!(restored instanceof Y.Map)) continue;
+        for (const [field, value] of Object.entries(entry.Snapshot)) {
+            if (!UNSAFE_KEYS.has(field) && value !== undefined && !restored.has(field)) {
+                missingFieldsToReplay.push({ map: restored, field, value });
+            }
+        }
+    }
+    if (missingFieldsToReplay.length === 0) return;
+    doc.transact(() => {
+        for (const item of missingFieldsToReplay) {
+            if (!item.map.has(item.field)) {
+                item.map.set(item.field, cloneAtomic(item.value));
+            }
+        }
+    }, DIAGRAM_UNDO_REPAIR_ORIGIN);
+}
+
 /**
- * Guards Diagram selective undo against Yjs concurrent-edit-vs-delete field loss:
- * captures pre-delete plain snapshots of locally deleted rows and replays any missing required
- * fields onto restored child `Y.Map`s during undo without polluting the undo/redo stack.
+ * Guards Diagram selective undo/redo against Yjs concurrent-edit-vs-delete field loss:
+ * captures pre-delete plain snapshots of rows deleted by tracked local edits or by this
+ * `UndoManager` (e.g. undo of a create or redo of a delete), attaches them to the resulting
+ * undo/redo stack item while keeping remote peer deletes excluded, and replays any missing
+ * fields onto restored child `Y.Map`s on undo or redo without polluting the undo/redo stack.
  */
 export function AttachDiagramUndoRowGuard(doc: Y.Doc, undoManager: Y.UndoManager): () => void {
     const liveSnapshots = new Map<string, Map<string, Record<string, unknown>>>();
@@ -1281,83 +1366,34 @@ export function AttachDiagramUndoRowGuard(doc: Y.Doc, undoManager: Y.UndoManager
             if (snap) rootCache.set(key, snap);
         });
         liveSnapshots.set(rootName, rootCache);
-
-        const observer = (events: Y.YEvent<Y.AbstractType<unknown>>[], tr: Y.Transaction): void => {
-            for (const ev of events) {
-                if (ev.target === root && ev instanceof Y.YMapEvent) {
-                    ev.changes.keys.forEach((change, key) => {
-                        if (change.action === 'delete') {
-                            const prevSnap = rootCache.get(key);
-                            if (tr.origin === 'local' && prevSnap) {
-                                pendingDeleted.push({ RootName: rootName, Key: key, Snapshot: CloneDiagramValue(prevSnap) });
-                            }
-                            rootCache.delete(key);
-                        } else {
-                            const nextSnap = captureSafeRowSnapshot(root.get(key));
-                            if (nextSnap) rootCache.set(key, nextSnap);
-                            else rootCache.delete(key);
-                        }
-                    });
-                } else if (ev.path.length >= 1 && typeof ev.path[0] === 'string') {
-                    const key = ev.path[0];
-                    const nextSnap = captureSafeRowSnapshot(root.get(key));
-                    if (nextSnap) rootCache.set(key, nextSnap);
-                }
-            }
-        };
+        const observer = createCollectionRootUndoObserver(rootName, root, rootCache, undoManager, pendingDeleted);
         root.observeDeep(observer);
         observers.push({ root, fn: observer });
     }
 
     const onStackItemCaptured = (event: { stackItem: { meta: Map<unknown, unknown> }; type: 'undo' | 'redo' }): void => {
-        if (event.type !== 'undo' || pendingDeleted.length === 0) return;
-        const existing = (event.stackItem.meta.get(UNDO_DELETED_ROWS_META_KEY) as CapturedDeletedDiagramRow[] | undefined) ?? [];
-        const mergedByTarget = new Map<string, CapturedDeletedDiagramRow>();
-        for (const item of existing) mergedByTarget.set(`${item.RootName}:${item.Key}`, item);
-        for (const item of pendingDeleted) mergedByTarget.set(`${item.RootName}:${item.Key}`, item);
-        event.stackItem.meta.set(UNDO_DELETED_ROWS_META_KEY, Array.from(mergedByTarget.values()));
-        pendingDeleted.length = 0;
-    };
-
-    const onStackCleared = (): void => {
-        pendingDeleted.length = 0;
+        attachDeletedRowsToStackItem(event.stackItem, pendingDeleted);
     };
 
     const onStackItemPopped = (event: { stackItem: { meta: Map<unknown, unknown> }; type: 'undo' | 'redo' }): void => {
-        if (event.type !== 'undo') return;
         const savedRows = event.stackItem.meta.get(UNDO_DELETED_ROWS_META_KEY) as CapturedDeletedDiagramRow[] | undefined;
         if (!savedRows || savedRows.length === 0) return;
-
-        const missingFieldsToReplay: Array<{ map: Y.Map<unknown>; field: string; value: unknown }> = [];
-        for (const entry of savedRows) {
-            const restored = doc.getMap<unknown>(entry.RootName).get(entry.Key);
-            if (!(restored instanceof Y.Map)) continue;
-            for (const [field, value] of Object.entries(entry.Snapshot)) {
-                if (!UNSAFE_KEYS.has(field) && value !== undefined && !restored.has(field)) {
-                    missingFieldsToReplay.push({ map: restored, field, value });
-                }
-            }
-        }
-        if (missingFieldsToReplay.length > 0) {
-            doc.transact(() => {
-                for (const item of missingFieldsToReplay) {
-                    if (!item.map.has(item.field)) {
-                        item.map.set(item.field, cloneAtomic(item.value));
-                    }
-                }
-            }, DIAGRAM_UNDO_REPAIR_ORIGIN);
-        }
+        replayMissingRestoredRowFields(doc, savedRows);
     };
 
+    const onAfterTransactionCleanup = (): void => {
+        pendingDeleted.length = 0;
+    };
+
+    doc.on('afterTransactionCleanup', onAfterTransactionCleanup);
     undoManager.on('stack-item-added', onStackItemCaptured);
     undoManager.on('stack-item-updated', onStackItemCaptured);
-    undoManager.on('stack-cleared', onStackCleared);
     undoManager.on('stack-item-popped', onStackItemPopped);
 
     return () => {
+        doc.off('afterTransactionCleanup', onAfterTransactionCleanup);
         undoManager.off('stack-item-added', onStackItemCaptured);
         undoManager.off('stack-item-updated', onStackItemCaptured);
-        undoManager.off('stack-cleared', onStackCleared);
         undoManager.off('stack-item-popped', onStackItemPopped);
         for (const { root, fn } of observers) root.unobserveDeep(fn);
         liveSnapshots.clear();

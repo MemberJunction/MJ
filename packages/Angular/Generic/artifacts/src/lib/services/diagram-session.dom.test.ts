@@ -800,4 +800,153 @@ describe('PR1-S27: Diagram browser session, ticket negotiation, selective undo, 
         rawSession.Destroy();
         throwingSession.Destroy();
     });
+
+    it('preserves complete Diagram rows across create/undo/redo and delete/undo/redo/undo with concurrent peer edits in two-client DocumentCollaborationSession (Repair F-1)', () => {
+        const toBase64 = (bytes: Uint8Array): string => btoa(Array.from(bytes, (b) => String.fromCharCode(b)).join(''));
+        const syncSessions = (a: DocumentCollaborationSession, b: DocumentCollaborationSession): void => {
+            const deltaAtoB = Y.encodeStateAsUpdate(a.YDoc, Y.encodeStateVector(b.YDoc));
+            const deltaBtoA = Y.encodeStateAsUpdate(b.YDoc, Y.encodeStateVector(a.YDoc));
+            Y.applyUpdate(b.YDoc, deltaAtoB, 'remote');
+            Y.applyUpdate(a.YDoc, deltaBtoA, 'remote');
+        };
+
+        const createPair = (tag: string) => {
+            const base = createIcfDiagram();
+            base.Nodes.push({
+                ID: 'n-awards',
+                Kind: 'process',
+                Label: 'Awards Ceremony',
+                Position: { X: 360, Y: 40 },
+                Size: { Width: 180, Height: 60 },
+                Ports: [],
+                PageID: 'page-1',
+                LayerID: 'layer-1',
+            });
+            const sessionA = service.CreateSession(
+                `art-icf-f1-a-${tag}`,
+                ExportDiagramToJson(base, false),
+                { id: 'u-claire', name: 'Claire Dubois' },
+                true,
+                false,
+                'diagram',
+            );
+            const sessionB = service.CreateSession(
+                `art-icf-f1-b-${tag}`,
+                ExportDiagramToJson(base, false),
+                { id: 'u-peer', name: 'ICF Peer' },
+                true,
+                false,
+                'diagram',
+            );
+            sessionB.ApplyRoomReset(toBase64(Y.encodeStateAsUpdate(sessionA.YDoc)));
+            const ctrlA = new DiagramSessionController(sessionA);
+            const ctrlB = new DiagramSessionController(sessionB);
+            const cleanup = (): void => {
+                ctrlA.Dispose();
+                ctrlB.Dispose();
+                sessionA.Destroy();
+                sessionB.Destroy();
+            };
+            return { sessionA, sessionB, ctrlA, ctrlB, cleanup };
+        };
+
+        // 1. Create node + edge via CommitGesture -> sync -> A.Undo() while B concurrently edits Position/Size/Label & edge TargetNodeID -> sync -> A.Redo() -> sync
+        {
+            const { sessionA, sessionB, ctrlA, ctrlB, cleanup } = createPair('create-undo-redo');
+            const start = ctrlA.ReadMaterialized()!.Document;
+            const withNew = CloneDiagramValue(start);
+            withNew.Nodes.push({
+                ID: 'n-cellar',
+                Kind: 'process',
+                Label: 'Cellar Inspection',
+                Position: { X: 400, Y: 300 },
+                Size: { Width: 200, Height: 75 },
+                Ports: [],
+                PageID: 'page-1',
+                LayerID: 'layer-1',
+            });
+            withNew.Edges.push({
+                ID: 'e-cellar',
+                SourceNodeID: 'n-intake',
+                TargetNodeID: 'n-cellar',
+                Label: 'To Cellar',
+                PageID: 'page-1',
+                LayerID: 'layer-1',
+            });
+            sessionA.StopUndoCapture();
+            expect(ctrlA.CommitGesture(withNew, start)).toBe(true);
+            sessionA.StopUndoCapture();
+            syncSessions(sessionA, sessionB);
+
+            // A undoes creation while B concurrently moves/resizes/renames n-cellar and retargets e-cellar
+            expect(sessionA.Undo()).toBe(true);
+            sessionB.YDoc.transact(() => {
+                const nodeRow = sessionB.YDoc.getMap<Y.Map<unknown>>('nodes').get('n-cellar')!;
+                nodeRow.set('Position', { X: 777, Y: 555 });
+                nodeRow.set('Size', { Width: 350, Height: 140 });
+                nodeRow.set('Label', 'Peer Cellar');
+                sessionB.YDoc.getMap<Y.Map<unknown>>('edges').get('e-cellar')!.set('TargetNodeID', 'n-awards');
+            }, 'local');
+            syncSessions(sessionA, sessionB);
+
+            expect(sessionA.Redo()).toBe(true);
+            syncSessions(sessionA, sessionB);
+
+            for (const [ctrl, sess] of [[ctrlA, sessionA], [ctrlB, sessionB]] as const) {
+                const mat = ctrl.ReadMaterialized()!;
+                expect(mat.Diagnostics.filter((d) => d.Code === 'incomplete-row-repaired' || d.Code === 'orphan-edge-suppressed')).toHaveLength(0);
+                const node = mat.Document.Nodes.find((n) => n.ID === 'n-cellar')!;
+                expect(node.Position).toEqual({ X: 400, Y: 300 });
+                expect(node.Size).toEqual({ Width: 200, Height: 75 });
+                expect(node.Label).toBe('Cellar Inspection');
+                const edge = mat.Document.Edges.find((e) => e.ID === 'e-cellar')!;
+                expect(edge.SourceNodeID).toBe('n-intake');
+                expect(edge.TargetNodeID).toBe('n-cellar');
+                expect(sess.YDoc.getMap<Y.Map<unknown>>('nodes').get('n-cellar')?.has('Position')).toBe(true);
+                expect(sess.YDoc.getMap<Y.Map<unknown>>('edges').get('e-cellar')?.has('TargetNodeID')).toBe(true);
+            }
+            cleanup();
+        }
+
+        // 2. Delete -> Undo -> Sync -> Redo (concurrent peer edit to node & edge) -> Sync -> Undo
+        {
+            const { sessionA, sessionB, ctrlA, ctrlB, cleanup } = createPair('delete-undo-redo-undo');
+            sessionA.StopUndoCapture();
+            sessionA.YDoc.transact(() => {
+                sessionA.YDoc.getMap('nodes').delete('n-intake');
+                sessionA.YDoc.getMap('edges').delete('e-1');
+            }, 'local');
+            sessionA.StopUndoCapture();
+            expect(sessionA.Undo()).toBe(true);
+            syncSessions(sessionA, sessionB);
+
+            expect(sessionA.Redo()).toBe(true);
+            sessionB.YDoc.transact(() => {
+                const nodeRow = sessionB.YDoc.getMap<Y.Map<unknown>>('nodes').get('n-intake')!;
+                nodeRow.set('Position', { X: 820, Y: 540 });
+                nodeRow.set('Size', { Width: 310, Height: 110 });
+                nodeRow.set('Label', 'Peer Renamed Intake');
+                sessionB.YDoc.getMap<Y.Map<unknown>>('edges').get('e-1')!.set('TargetNodeID', 'n-awards');
+            }, 'local');
+            syncSessions(sessionA, sessionB);
+
+            expect(sessionA.Undo()).toBe(true);
+            syncSessions(sessionA, sessionB);
+
+            for (const [ctrl, sess] of [[ctrlA, sessionA], [ctrlB, sessionB]] as const) {
+                const mat = ctrl.ReadMaterialized()!;
+                expect(mat.Diagnostics.filter((d) => d.Code === 'incomplete-row-repaired' || d.Code === 'orphan-edge-suppressed')).toHaveLength(0);
+                const node = mat.Document.Nodes.find((n) => n.ID === 'n-intake')!;
+                expect(node.Position).toEqual({ X: 100, Y: 40 });
+                expect(node.Size).toEqual({ Width: 180, Height: 60 });
+                expect(node.Label).toBe('Flight Intake');
+                const edge = mat.Document.Edges.find((e) => e.ID === 'e-1')!;
+                expect(edge.SourceNodeID).toBe('n-intake');
+                expect(edge.TargetNodeID).toBe('n-jury');
+                expect(sess.YDoc.getMap<Y.Map<unknown>>('nodes').get('n-intake')?.has('Position')).toBe(true);
+                expect(sess.YDoc.getMap<Y.Map<unknown>>('edges').get('e-1')?.has('TargetNodeID')).toBe(true);
+            }
+            cleanup();
+        }
+    });
 });

@@ -1480,4 +1480,327 @@ describe('diagram-crdt-codec (shared L0 single source of truth in @memberjunctio
         expect(ReconstructDiagramJsonFromCrdt(badSemanticDoc)).toBeNull();
         badSemanticDoc.destroy();
     });
+
+    it('protects create/undo/redo and delete/undo/redo/undo against concurrent peer edits to Position, Size, Label, and edge endpoints while excluding remote deletes (Repair F-1)', () => {
+        const syncBoth = (a: Y.Doc, b: Y.Doc): void => {
+            const deltaAtoB = Y.encodeStateAsUpdate(a, Y.encodeStateVector(b));
+            const deltaBtoA = Y.encodeStateAsUpdate(b, Y.encodeStateVector(a));
+            Y.applyUpdate(b, deltaAtoB, 'remote');
+            Y.applyUpdate(a, deltaBtoA, 'remote');
+        };
+
+        const createSeededPair = () => {
+            const base = createIcfSampleDiagram();
+            base.Nodes.push({
+                ID: 'n-awards',
+                Kind: 'process',
+                Label: 'Awards Gala',
+                Position: { X: 380, Y: 40 },
+                Size: { Width: 180, Height: 60 },
+                Ports: [],
+                PageID: 'page-1',
+                LayerID: 'layer-open',
+            });
+            const docA = new Y.Doc();
+            PopulateDiagramCrdt(docA, base, { Origin: 'seed' });
+            const docB = new Y.Doc();
+            Y.applyUpdate(docB, Y.encodeStateAsUpdate(docA), 'remote');
+
+            const undoA = new Y.UndoManager(
+                DIAGRAM_CONTENT_ROOT_NAMES.map((r) => docA.getMap<unknown>(r)),
+                { trackedOrigins: new Set(['local']), captureTimeout: 0 },
+            );
+            const undoB = new Y.UndoManager(
+                DIAGRAM_CONTENT_ROOT_NAMES.map((r) => docB.getMap<unknown>(r)),
+                { trackedOrigins: new Set(['local']), captureTimeout: 0 },
+            );
+            const disposeA = AttachDiagramUndoRowGuard(docA, undoA);
+            const disposeB = AttachDiagramUndoRowGuard(docB, undoB);
+
+            const cleanup = (): void => {
+                disposeA();
+                disposeB();
+                undoA.destroy();
+                undoB.destroy();
+                docA.destroy();
+                docB.destroy();
+            };
+            return { docA, docB, undoA, undoB, cleanup };
+        };
+
+        // 1. Create -> Sync -> Undo (concurrent peer edit) -> Sync -> Redo for Position, Size, and Label
+        const nodeFieldCases: Array<{
+            name: string;
+            peerEdit: (row: Y.Map<unknown>) => void;
+            assertField: (node: DiagramDocument['Nodes'][number], raw: Y.Map<unknown>) => void;
+        }> = [
+            {
+                name: 'Position',
+                peerEdit: (row) => row.set('Position', { X: 777, Y: 555 }),
+                assertField: (node, raw) => {
+                    expect(raw.has('Position')).toBe(true);
+                    expect(node.Position).toEqual({ X: 400, Y: 300 });
+                },
+            },
+            {
+                name: 'Size',
+                peerEdit: (row) => row.set('Size', { Width: 440, Height: 150 }),
+                assertField: (node, raw) => {
+                    expect(raw.has('Size')).toBe(true);
+                    expect(node.Size).toEqual({ Width: 210, Height: 84 });
+                },
+            },
+            {
+                name: 'Label',
+                peerEdit: (row) => row.set('Label', 'Peer Overwritten Tasting'),
+                assertField: (node, raw) => {
+                    expect(raw.has('Label')).toBe(true);
+                    expect(node.Label).toBe('Claire Tasting Station');
+                },
+            },
+        ];
+
+        for (const tc of nodeFieldCases) {
+            const { docA, docB, undoA, cleanup } = createSeededPair();
+            // A creates n-created and syncs to B
+            docA.transact(() => {
+                const row = new Y.Map<unknown>();
+                row.set('ID', 'n-created');
+                row.set('Kind', 'process');
+                row.set('Label', 'Claire Tasting Station');
+                row.set('Position', { X: 400, Y: 300 });
+                row.set('Size', { Width: 210, Height: 84 });
+                row.set('Ports', []);
+                row.set('PageID', 'page-1');
+                row.set('LayerID', 'layer-open');
+                docA.getMap<Y.Map<unknown>>(DIAGRAM_NODES_MAP).set('n-created', row);
+            }, 'local');
+            syncBoth(docA, docB);
+
+            // A undoes create while B concurrently edits the target field
+            expect(undoA.undo()).not.toBeNull();
+            docB.transact(() => {
+                tc.peerEdit(docB.getMap<Y.Map<unknown>>(DIAGRAM_NODES_MAP).get('n-created')!);
+            }, 'local');
+
+            // Sync both replicas, then A redoes create, then sync again
+            syncBoth(docA, docB);
+            expect(undoA.redo()).not.toBeNull();
+            syncBoth(docA, docB);
+
+            for (const replica of [docA, docB]) {
+                const raw = replica.getMap<Y.Map<unknown>>(DIAGRAM_NODES_MAP).get('n-created')!;
+                expect(raw).toBeInstanceOf(Y.Map);
+                const mat = ReadDiagramFromCrdt(replica)!;
+                expect(mat.Diagnostics.filter((d) => d.Code === 'incomplete-row-repaired')).toHaveLength(0);
+                expect(ValidateDiagramCrdt(replica).Valid).toBe(true);
+                const node = mat.Document.Nodes.find((n) => n.ID === 'n-created')!;
+                expect(node, `${tc.name}: node must exist after create/undo/redo`).toBeDefined();
+                tc.assertField(node, raw);
+            }
+            cleanup();
+        }
+
+        // 2. Create -> Sync -> Undo (concurrent peer edge endpoint retarget) -> Sync -> Redo
+        for (const endpointField of ['TargetNodeID', 'SourceNodeID'] as const) {
+            const { docA, docB, undoA, cleanup } = createSeededPair();
+            docA.transact(() => {
+                const edge = new Y.Map<unknown>();
+                edge.set('ID', 'e-created');
+                edge.set('SourceNodeID', 'n-intake');
+                edge.set('TargetNodeID', 'n-panel');
+                edge.set('Label', 'Jury Handoff');
+                edge.set('PageID', 'page-1');
+                edge.set('LayerID', 'layer-open');
+                docA.getMap<Y.Map<unknown>>(DIAGRAM_EDGES_MAP).set('e-created', edge);
+            }, 'local');
+            syncBoth(docA, docB);
+
+            expect(undoA.undo()).not.toBeNull();
+            docB.transact(() => {
+                docB.getMap<Y.Map<unknown>>(DIAGRAM_EDGES_MAP).get('e-created')!.set(endpointField, 'n-awards');
+            }, 'local');
+            syncBoth(docA, docB);
+
+            expect(undoA.redo()).not.toBeNull();
+            syncBoth(docA, docB);
+
+            for (const replica of [docA, docB]) {
+                const raw = replica.getMap<Y.Map<unknown>>(DIAGRAM_EDGES_MAP).get('e-created')!;
+                expect(raw.has('SourceNodeID')).toBe(true);
+                expect(raw.has('TargetNodeID')).toBe(true);
+                const mat = ReadDiagramFromCrdt(replica)!;
+                expect(mat.Diagnostics.filter((d) => d.Code === 'orphan-edge-suppressed' || d.Code === 'incomplete-row-repaired')).toHaveLength(0);
+                expect(ValidateDiagramCrdt(replica).Valid).toBe(true);
+                const restored = mat.Document.Edges.find((e) => e.ID === 'e-created')!;
+                expect(restored).toBeDefined();
+                expect(restored.SourceNodeID).toBe('n-intake');
+                expect(restored.TargetNodeID).toBe('n-panel');
+            }
+            cleanup();
+        }
+
+        // 3. Delete -> Undo -> Sync -> Redo (concurrent peer edit) -> Sync -> Undo for Position, Size, Label
+        const deleteCases: Array<{
+            name: string;
+            peerEdit: (row: Y.Map<unknown>) => void;
+            assertField: (node: DiagramDocument['Nodes'][number], raw: Y.Map<unknown>) => void;
+        }> = [
+            {
+                name: 'Position',
+                peerEdit: (row) => row.set('Position', { X: 810, Y: 620 }),
+                assertField: (node, raw) => {
+                    expect(raw.has('Position')).toBe(true);
+                    expect(node.Position).toEqual({ X: 80, Y: 40 });
+                },
+            },
+            {
+                name: 'Size',
+                peerEdit: (row) => row.set('Size', { Width: 390, Height: 120 }),
+                assertField: (node, raw) => {
+                    expect(raw.has('Size')).toBe(true);
+                    expect(node.Size).toEqual({ Width: 200, Height: 60 });
+                },
+            },
+            {
+                name: 'Label',
+                peerEdit: (row) => row.set('Label', 'Peer Changed Intake'),
+                assertField: (node, raw) => {
+                    expect(raw.has('Label')).toBe(true);
+                    expect(node.Label).toBe('Flight Intake');
+                },
+            },
+        ];
+
+        for (const tc of deleteCases) {
+            const { docA, docB, undoA, cleanup } = createSeededPair();
+            // A deletes n-intake, undoes (restoring n-intake), syncs to B
+            docA.transact(() => {
+                docA.getMap(DIAGRAM_NODES_MAP).delete('n-intake');
+            }, 'local');
+            expect(undoA.undo()).not.toBeNull();
+            syncBoth(docA, docB);
+
+            // A redoes (deleting n-intake again) while B concurrently edits n-intake
+            expect(undoA.redo()).not.toBeNull();
+            docB.transact(() => {
+                tc.peerEdit(docB.getMap<Y.Map<unknown>>(DIAGRAM_NODES_MAP).get('n-intake')!);
+            }, 'local');
+            syncBoth(docA, docB);
+
+            // A undoes again -> must restore n-intake with complete row on BOTH replicas
+            expect(undoA.undo()).not.toBeNull();
+            syncBoth(docA, docB);
+
+            for (const replica of [docA, docB]) {
+                const raw = replica.getMap<Y.Map<unknown>>(DIAGRAM_NODES_MAP).get('n-intake')!;
+                expect(raw).toBeInstanceOf(Y.Map);
+                const mat = ReadDiagramFromCrdt(replica)!;
+                expect(mat.Diagnostics.filter((d) => d.Code === 'incomplete-row-repaired')).toHaveLength(0);
+                expect(ValidateDiagramCrdt(replica).Valid).toBe(true);
+                const node = mat.Document.Nodes.find((n) => n.ID === 'n-intake')!;
+                expect(node, `${tc.name}: node must exist after delete/undo/redo/undo`).toBeDefined();
+                tc.assertField(node, raw);
+            }
+            cleanup();
+        }
+
+        // 4. Delete -> Undo -> Sync -> Redo (concurrent peer edge endpoint edit) -> Sync -> Undo
+        for (const endpointField of ['TargetNodeID', 'SourceNodeID'] as const) {
+            const { docA, docB, undoA, cleanup } = createSeededPair();
+            docA.transact(() => {
+                docA.getMap(DIAGRAM_EDGES_MAP).delete('e-1');
+            }, 'local');
+            expect(undoA.undo()).not.toBeNull();
+            syncBoth(docA, docB);
+
+            expect(undoA.redo()).not.toBeNull();
+            docB.transact(() => {
+                docB.getMap<Y.Map<unknown>>(DIAGRAM_EDGES_MAP).get('e-1')!.set(endpointField, 'n-awards');
+            }, 'local');
+            syncBoth(docA, docB);
+
+            expect(undoA.undo()).not.toBeNull();
+            syncBoth(docA, docB);
+
+            for (const replica of [docA, docB]) {
+                const raw = replica.getMap<Y.Map<unknown>>(DIAGRAM_EDGES_MAP).get('e-1')!;
+                expect(raw.has('SourceNodeID')).toBe(true);
+                expect(raw.has('TargetNodeID')).toBe(true);
+                const mat = ReadDiagramFromCrdt(replica)!;
+                expect(mat.Diagnostics.filter((d) => d.Code === 'orphan-edge-suppressed' || d.Code === 'incomplete-row-repaired')).toHaveLength(0);
+                const restored = mat.Document.Edges.find((e) => e.ID === 'e-1')!;
+                expect(restored.SourceNodeID).toBe('n-intake');
+                expect(restored.TargetNodeID).toBe('n-panel');
+            }
+            cleanup();
+        }
+
+        // 5. Multi-round concurrent ping-pong: delete/concurrent-move/undo (repaired) -> sync -> redo/concurrent-move/undo
+        {
+            const { docA, docB, undoA, cleanup } = createSeededPair();
+            docA.transact(() => { docA.getMap(DIAGRAM_NODES_MAP).delete('n-intake'); }, 'local');
+            docB.transact(() => { docB.getMap<Y.Map<unknown>>(DIAGRAM_NODES_MAP).get('n-intake')!.set('Position', { X: 511, Y: 211 }); }, 'local');
+            syncBoth(docA, docB);
+            expect(undoA.undo()).not.toBeNull();
+            syncBoth(docA, docB);
+            expect(ReadDiagramFromCrdt(docB)!.Document.Nodes.find((n) => n.ID === 'n-intake')?.Position).toEqual({ X: 80, Y: 40 });
+
+            // Round 2: redo concurrent with another peer move -> sync -> undo again
+            expect(undoA.redo()).not.toBeNull();
+            docB.transact(() => { docB.getMap<Y.Map<unknown>>(DIAGRAM_NODES_MAP).get('n-intake')!.set('Position', { X: 911, Y: 411 }); }, 'local');
+            syncBoth(docA, docB);
+            expect(undoA.undo()).not.toBeNull();
+            syncBoth(docA, docB);
+
+            for (const replica of [docA, docB]) {
+                expect(replica.getMap<Y.Map<unknown>>(DIAGRAM_NODES_MAP).get('n-intake')?.has('Position')).toBe(true);
+                const mat = ReadDiagramFromCrdt(replica)!;
+                expect(mat.Diagnostics.filter((d) => d.Code === 'incomplete-row-repaired')).toHaveLength(0);
+                expect(mat.Document.Nodes.find((n) => n.ID === 'n-intake')?.Position).toEqual({ X: 80, Y: 40 });
+            }
+            cleanup();
+        }
+
+        // 6. Remote deletes remain excluded, AND a local delete while redoStack is non-empty still captures & repairs
+        {
+            const { docA, docB, undoA, cleanup } = createSeededPair();
+            // Build a non-empty redoStack on A first
+            docA.transact(() => {
+                docA.getMap<Y.Map<unknown>>(DIAGRAM_NODES_MAP).get('n-awards')!.set('Label', 'Awards Gala Draft');
+            }, 'local');
+            expect(undoA.undo()).not.toBeNull();
+            expect(undoA.canRedo()).toBe(true);
+
+            // Remote peer B deletes n-panel and syncs to A (must NOT be captured by A's undo guard)
+            docB.transact(() => {
+                docB.getMap(DIAGRAM_NODES_MAP).delete('n-panel');
+            }, 'local');
+            syncBoth(docA, docB);
+            expect(docA.getMap(DIAGRAM_NODES_MAP).has('n-panel')).toBe(false);
+
+            // Now A deletes n-intake locally WHILE redoStack is non-empty (triggers Yjs clear(false, true) before stack-item-added!)
+            // Concurrently B moves n-intake
+            docB.transact(() => {
+                docB.getMap<Y.Map<unknown>>(DIAGRAM_NODES_MAP).get('n-intake')!.set('Position', { X: 699, Y: 399 });
+            }, 'local');
+            docA.transact(() => {
+                docA.getMap(DIAGRAM_NODES_MAP).delete('n-intake');
+            }, 'local');
+            syncBoth(docA, docB);
+
+            // A undoes -> n-intake is restored completely (Position intact!), while remote-deleted n-panel stays deleted
+            expect(undoA.undo()).not.toBeNull();
+            syncBoth(docA, docB);
+            expect(docA.getMap(DIAGRAM_NODES_MAP).has('n-panel')).toBe(false);
+            expect(docB.getMap(DIAGRAM_NODES_MAP).has('n-panel')).toBe(false);
+            for (const replica of [docA, docB]) {
+                expect(replica.getMap<Y.Map<unknown>>(DIAGRAM_NODES_MAP).get('n-intake')?.has('Position')).toBe(true);
+                const mat = ReadDiagramFromCrdt(replica)!;
+                expect(mat.Diagnostics.filter((d) => d.Code === 'incomplete-row-repaired')).toHaveLength(0);
+                expect(mat.Document.Nodes.find((n) => n.ID === 'n-intake')?.Position).toEqual({ X: 80, Y: 40 });
+            }
+            cleanup();
+        }
+    });
 });
