@@ -91,11 +91,13 @@ import {
 import {
     ApplyDiagramCompactionCleanup,
     ComputeSuggestionTargetHash,
+    DeriveStoredDiagramCandidate,
     DeriveStoredWorkflowCandidate,
     ExecuteServerReviewTransactionOnDoc,
     ExtractStoredDiagramOperations,
     ExtractSuggestionTargetAnchor,
     HydrateDiagramWorkingState,
+    InspectStoredDiagramOperations,
     SeedDiagramDoc,
     SERVER_REVIEW_ORIGIN,
     WriteServerCommentInvalidation,
@@ -3001,10 +3003,6 @@ export class ArtifactCollaborationServer extends BaseSingleton<ArtifactCollabora
     }
 
     /**
-     * Authoritatively restores an artifact room or persisted working state to a previously saved version (`R9-2`).
-     * Hydrates the room if active or persisted, applies the restore snapshot, flushes working state immediately,
-     * and broadcasts a version-saved relay message with `isRestore: true` to peer replica nodes.
-    /**
      * Executes an atomic server-side suggestion review transaction (`accept` or `reject`) inside
      * the target room's serialized mutation lock (§2.4.1, §2.6). Ensures stale revisions, replays,
      * and simultaneous reviewer races are handled deterministically without client write access
@@ -3183,11 +3181,33 @@ export class ArtifactCollaborationServer extends BaseSingleton<ArtifactCollabora
             const recordToStore: Record<string, ArtifactJsonValue> = { ...params.SuggestionRecord, SuggestionID: suggestionId };
 
             if (room!.RoomKind === 'workflow') {
-                // F-5: Run the exact same candidate derivation that accept uses so proposals can never
-                // persist a replacement (e.g. plain text or bare {Position,Size}) that accept refuses.
+                // F-5/F-6: Run the exact same candidate derivation that accept uses so proposals can never
+                // persist a replacement (e.g. plain text, bare {Position,Size}, or malformed overlay) that accept refuses.
                 const wfCandidate = DeriveStoredWorkflowCandidate(liveContentSnapshot, recordToStore);
                 if (!wfCandidate.DraftJson) {
                     failureReason = wfCandidate.Error || 'Invalid Workflow visual suggestion replacement.';
+                    return;
+                }
+            }
+
+            if (room!.RoomKind === 'diagram') {
+                // F-5: Validate operation shape and run the exact same Diagram candidate derivation that
+                // accept uses so nonempty delete-page/delete-layer, unknown GroupID, unsupported properties,
+                // and malformed operations are rejected at proposal time instead of stored.
+                const opInspection = InspectStoredDiagramOperations(recordToStore);
+                if (opInspection.Error) {
+                    failureReason = opInspection.Error;
+                    return;
+                }
+                const diagCandidate = DeriveStoredDiagramCandidate(
+                    room!.Doc,
+                    liveContentSnapshot,
+                    recordToStore,
+                    ExtractSuggestionTargetAnchor(recordToStore['Anchor']),
+                    opInspection.Operations
+                );
+                if (!diagCandidate.Doc) {
+                    failureReason = diagCandidate.Error || 'Invalid Diagram suggestion replacement.';
                     return;
                 }
             }
@@ -3437,7 +3457,9 @@ export class ArtifactCollaborationServer extends BaseSingleton<ArtifactCollabora
     }
 
     /**
-     * Authoritatively restores a saved version into an active collaboration room.
+     * Authoritatively restores an artifact room or persisted working state to a previously saved version (`R9-2`).
+     * Hydrates the room if active or persisted, applies the restore snapshot, flushes working state immediately,
+     * and broadcasts a version-saved relay message with `isRestore: true` to peer replica nodes.
      */
     public async RestoreToSavedVersion(
         artifactId: string,

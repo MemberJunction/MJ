@@ -23,9 +23,10 @@ import { BuildRoomCapabilities, COLLAB_SUGGESTIONS_ROOT, type ArtifactRoomKind }
 import {
     ComputeCanonicalRevisionHash,
     ComputeSuggestionTargetHash,
+    DeriveStoredWorkflowCandidate,
     SERVER_REPAIR_ORIGIN,
 } from '../collaboration/diagram-room-compaction.js';
-import { DIAGRAM_NODES_MAP, ReconstructDiagramJsonFromCrdt } from '../collaboration/diagram-room-state.js';
+import { DIAGRAM_EDGES_MAP, DIAGRAM_GROUPS_MAP, DIAGRAM_NODES_MAP, ReconstructDiagramJsonFromCrdt } from '../collaboration/diagram-room-state.js';
 
 vi.mock('../config.js', () => ({ configInfo: { apiBasePath: '/', cors: { allowedOrigins: ['*'] } } }));
 vi.mock('../context.js', () => ({ getUserPayload: vi.fn(async () => null) }));
@@ -1172,5 +1173,258 @@ describe('PR1-S26: Diagram room lifecycle, ticket capabilities, cold mutation, c
         };
         expect(liveWf.VisualNodesByID['step-1'].Position).toEqual({ X: 180, Y: 80 });
         expect(liveWf.VisualNodesByID['step-2'].Position).toEqual({ X: 999, Y: 999 });
+    });
+
+    it('returns STALE_REVISION for delete-group with DeleteMembers:true when a member, incident edge, or child group is added after proposal (Repair F-1)', async () => {
+        const groupedBase = makeBaseDiagram();
+        groupedBase.Groups = [
+            { ID: 'grp-tasting', Kind: 'group', Label: 'Tasting Panel', Position: { X: 40, Y: 20 }, Size: { Width: 280, Height: 260 }, PageID: 'page-1', LayerID: 'layer-1' },
+        ];
+        groupedBase.Nodes[0]!.GroupID = 'grp-tasting';
+        groupedBase.Nodes.push({
+            ID: 'n-outside',
+            Kind: 'process',
+            Label: 'Public Press Release',
+            Position: { X: 420, Y: 120 },
+            Size: { Width: 200, Height: 60 },
+            Ports: [],
+            PageID: 'page-1',
+            LayerID: 'layer-1',
+        });
+
+        const artId = 'bb110000-0000-4000-8000-000000000011';
+        const db = createInMemoryStorage(ExportDiagramToJson(groupedBase, false), undefined, null, { artifactId: artId });
+        server.SetMetadataProviderOverride(db.provider);
+        const room = await server.GetOrCreateRoom(artId, ownerUser, db.provider);
+
+        const deleteGroupPayload = JSON.stringify({ Kind: 'delete-group', GroupID: 'grp-tasting', DeleteMembers: true });
+        const proposeDeleteGroup = (id: string) =>
+            server.ApplyServerSuggestionProposal({
+                ArtifactID: artId,
+                User: readOnlyUser,
+                Provider: db.provider,
+                SuggestionRecord: {
+                    SuggestionID: id,
+                    Domain: 'diagram',
+                    ArtifactID: artId,
+                    Anchor: { domain: 'diagram', pageId: 'page-1', kind: 'group', elementId: 'grp-tasting' },
+                    Status: 'Pending',
+                    OriginalSlice: 'Tasting Panel',
+                    ProposedReplacement: deleteGroupPayload,
+                },
+            });
+
+        // Case 1: Propose delete-group -> concurrently add node 'n-z' into 'grp-tasting' -> accept MUST return STALE_REVISION!
+        expect((await proposeDeleteGroup('sugg-dg-member')).Success).toBe(true);
+        room!.Doc.transact(() => {
+            const zMap = new Y.Map<unknown>();
+            zMap.set('ID', 'n-z');
+            zMap.set('Kind', 'process');
+            zMap.set('Label', 'Newly Added Member');
+            zMap.set('Position', { X: 100, Y: 120 });
+            zMap.set('Size', { Width: 180, Height: 60 });
+            zMap.set('Ports', []);
+            zMap.set('PageID', 'page-1');
+            zMap.set('LayerID', 'layer-1');
+            zMap.set('GroupID', 'grp-tasting');
+            room!.Doc.getMap<Y.Map<unknown>>(DIAGRAM_NODES_MAP).set('n-z', zMap);
+        }, 'remote');
+
+        const acceptAfterMember = await server.ApplyServerReviewTransaction({
+            ArtifactID: artId,
+            SuggestionID: 'sugg-dg-member',
+            Decision: 'accept',
+            User: ownerUser,
+            Provider: db.provider,
+        });
+        expect(acceptAfterMember.Success).toBe(false);
+        expect(acceptAfterMember.ErrorCode).toBe('STALE_REVISION');
+        expect(ImportDiagramFromJson(ReconstructDiagramJsonFromCrdt(room!.Doc)!).Nodes.some((n) => n.ID === 'n-z')).toBe(true);
+
+        // Case 2: Propose delete-group (now seeing n-evidence & n-z) -> concurrently add an incident edge to n-z -> accept MUST return STALE_REVISION!
+        expect((await proposeDeleteGroup('sugg-dg-edge')).Success).toBe(true);
+        room!.Doc.transact(() => {
+            const edgeMap = new Y.Map<unknown>();
+            edgeMap.set('ID', 'e-new-incident');
+            edgeMap.set('SourceNodeID', 'n-z');
+            edgeMap.set('TargetNodeID', 'n-outside');
+            edgeMap.set('Label', 'Publish');
+            edgeMap.set('PageID', 'page-1');
+            edgeMap.set('LayerID', 'layer-1');
+            room!.Doc.getMap<Y.Map<unknown>>(DIAGRAM_EDGES_MAP).set('e-new-incident', edgeMap);
+        }, 'remote');
+
+        const acceptAfterEdge = await server.ApplyServerReviewTransaction({
+            ArtifactID: artId,
+            SuggestionID: 'sugg-dg-edge',
+            Decision: 'accept',
+            User: ownerUser,
+            Provider: db.provider,
+        });
+        expect(acceptAfterEdge.Success).toBe(false);
+        expect(acceptAfterEdge.ErrorCode).toBe('STALE_REVISION');
+        expect(ImportDiagramFromJson(ReconstructDiagramJsonFromCrdt(room!.Doc)!).Edges.some((e) => e.ID === 'e-new-incident')).toBe(true);
+
+        // Case 3: Propose delete-group -> concurrently add a child group under 'grp-tasting' -> accept MUST return STALE_REVISION!
+        expect((await proposeDeleteGroup('sugg-dg-child-group')).Success).toBe(true);
+        room!.Doc.transact(() => {
+            const cgMap = new Y.Map<unknown>();
+            cgMap.set('ID', 'grp-child');
+            cgMap.set('Kind', 'group');
+            cgMap.set('Label', 'Sub-Committee');
+            cgMap.set('Position', { X: 60, Y: 60 });
+            cgMap.set('Size', { Width: 160, Height: 120 });
+            cgMap.set('PageID', 'page-1');
+            cgMap.set('LayerID', 'layer-1');
+            cgMap.set('ParentGroupID', 'grp-tasting');
+            room!.Doc.getMap<Y.Map<unknown>>(DIAGRAM_GROUPS_MAP).set('grp-child', cgMap);
+        }, 'remote');
+
+        const acceptAfterChildGroup = await server.ApplyServerReviewTransaction({
+            ArtifactID: artId,
+            SuggestionID: 'sugg-dg-child-group',
+            Decision: 'accept',
+            User: ownerUser,
+            Provider: db.provider,
+        });
+        expect(acceptAfterChildGroup.Success).toBe(false);
+        expect(acceptAfterChildGroup.ErrorCode).toBe('STALE_REVISION');
+
+        // Case 4: Propose delete-group -> edit an UNRELATED node ('n-outside') -> accept SUCCEEDS cleanly and lifts child group!
+        expect((await proposeDeleteGroup('sugg-dg-unrelated-ok')).Success).toBe(true);
+        room!.Doc.transact(() => {
+            room!.Doc.getMap<Y.Map<unknown>>(DIAGRAM_NODES_MAP).get('n-outside')!.set('Label', 'Public Press Release v2');
+        }, 'remote');
+
+        const acceptUnrelated = await server.ApplyServerReviewTransaction({
+            ArtifactID: artId,
+            SuggestionID: 'sugg-dg-unrelated-ok',
+            Decision: 'accept',
+            User: ownerUser,
+            Provider: db.provider,
+        });
+        expect(acceptUnrelated.Success).toBe(true);
+        const finalDoc = ImportDiagramFromJson(acceptUnrelated.UpdatedContent!);
+        expect(finalDoc.Groups.find((g) => g.ID === 'grp-tasting')).toBeUndefined();
+        expect(finalDoc.Groups.find((g) => g.ID === 'grp-child')?.ParentGroupID).toBeNull();
+        expect(finalDoc.Nodes.find((n) => n.ID === 'n-z')).toBeUndefined();
+        expect(finalDoc.Nodes.find((n) => n.ID === 'n-outside')?.Label).toBe('Public Press Release v2');
+    });
+
+    it('rejects un-acceptable Diagram suggestions at proposal time without storing or throwing TypeError (Repair F-5)', async () => {
+        const multiPageDiagram = makeBaseDiagram();
+        multiPageDiagram.Pages!.push({ ID: 'page-2', Name: 'Appendix', Order: 1 });
+        multiPageDiagram.Layers!.push(
+            { ID: 'layer-2', PageID: 'page-1', Name: 'Overlay', Order: 1, Visible: true, Locked: false },
+            { ID: 'layer-p2', PageID: 'page-2', Name: 'Appendix Main', Order: 0, Visible: true, Locked: false }
+        );
+        const artId = 'bb120000-0000-4000-8000-000000000012';
+        const db = createInMemoryStorage(ExportDiagramToJson(multiPageDiagram, false), undefined, null, { artifactId: artId });
+        server.SetMetadataProviderOverride(db.provider);
+
+        const badCases: Array<{ id: string; replacement: string; anchor?: Record<string, string>; label: string }> = [
+            {
+                id: 'sugg-nonempty-page',
+                label: 'nonempty delete-page',
+                replacement: JSON.stringify({ Kind: 'delete-page', PageID: 'page-1' }),
+            },
+            {
+                id: 'sugg-nonempty-layer',
+                label: 'nonempty delete-layer',
+                replacement: JSON.stringify({ Kind: 'delete-layer', LayerID: 'layer-1' }),
+            },
+            {
+                id: 'sugg-unknown-group-patch',
+                label: 'unknown GroupID in element patch',
+                anchor: { domain: 'diagram', pageId: 'page-1', kind: 'node', elementId: 'n-evidence' },
+                replacement: JSON.stringify({ GroupID: 'nonexistent-group' }),
+            },
+            {
+                id: 'sugg-unsupported-prop',
+                label: 'unsupported property in element patch',
+                anchor: { domain: 'diagram', pageId: 'page-1', kind: 'node', elementId: 'n-evidence' },
+                replacement: JSON.stringify({ UnsupportedField: 'boom' }),
+            },
+            {
+                id: 'sugg-bare-upsert-node',
+                label: 'bare {Kind:upsert-node} missing Node payload',
+                replacement: JSON.stringify({ Kind: 'upsert-node' }),
+            },
+            {
+                id: 'sugg-malformed-op-array',
+                label: 'array containing malformed operation',
+                replacement: JSON.stringify([{ Kind: 'delete-node' }]),
+            },
+        ];
+
+        for (const tc of badCases) {
+            const res = await server.ApplyServerSuggestionProposal({
+                ArtifactID: artId,
+                User: readOnlyUser,
+                Provider: db.provider,
+                SuggestionRecord: {
+                    SuggestionID: tc.id,
+                    Domain: 'diagram',
+                    ArtifactID: artId,
+                    ...(tc.anchor ? { Anchor: tc.anchor } : {}),
+                    Status: 'Pending',
+                    OriginalSlice: 'Evidence Register',
+                    ProposedReplacement: tc.replacement,
+                },
+            });
+            expect(res.Success, `Proposal '${tc.label}' must be rejected`).toBe(false);
+            expect(typeof res.ErrorMessage).toBe('string');
+        }
+        // None of the invalid suggestions should have been persisted
+        expect(db.versions[0]!.Configuration).toBeNull();
+    });
+
+    it('rejects malformed Workflow visual overlay values, non-object rows, unknown properties, and nonexistent IDs at proposal and accept (Repair F-6)', async () => {
+        const wfId = 'bb130000-0000-4000-8000-000000000013';
+        const wfJson = makeBaseWorkflowJson(true);
+        const db = createInMemoryStorage(wfJson, undefined, null, { artifactId: wfId, artifactType: 'Workflow' });
+        server.SetMetadataProviderOverride(db.provider);
+
+        const badWorkflowPayloads: Array<{ label: string; payload: unknown }> = [
+            { label: 'string Position', payload: { VisualNodesByID: { 'step-1': { Position: 'nowhere' } } } },
+            { label: 'primitive numeric row', payload: { VisualNodesByID: { 'step-1': 42 } } },
+            { label: 'nonexistent step ghost', payload: { VisualNodesByID: { ghost: { Position: { X: 10, Y: 20 }, Size: { Width: 200, Height: 60 } } } } },
+            { label: 'non-positive Size Width', payload: { VisualNodesByID: { 'step-1': { Size: { Width: 0, Height: 60 } } } } },
+            { label: 'unknown node overlay property', payload: { VisualNodesByID: { 'step-1': { Position: { X: 10, Y: 20 }, HackedFlag: true } } } },
+            { label: 'nonexistent path ID in VisualEdgesByID', payload: { VisualEdgesByID: { 'ghost-path': { Routing: 'orthogonal' } } } },
+            { label: 'nonexistent GroupID on visual node', payload: { VisualNodesByID: { 'step-1': { GroupID: 'missing-group' } } } },
+            { label: 'invalid VisualSettings Direction', payload: { VisualSettings: { Direction: 'DIAGONAL' } } },
+            { label: 'unknown VisualSettings property', payload: { VisualSettings: { Direction: 'TB', Extra: 1 } } },
+            { label: 'mismatched group ID in VisualGroupsByID', payload: { VisualGroupsByID: { 'g-1': { ID: 'g-other', Kind: 'group', Label: 'Zone', Position: { X: 0, Y: 0 }, Size: { Width: 200, Height: 120 } } } } },
+        ];
+
+        for (const [idx, tc] of badWorkflowPayloads.entries()) {
+            const raw = JSON.stringify(tc.payload);
+            const derived = DeriveStoredWorkflowCandidate(wfJson, { ProposedReplacement: raw });
+            expect(derived.DraftJson, `DeriveStoredWorkflowCandidate must reject '${tc.label}'`).toBeUndefined();
+            expect(typeof derived.Error).toBe('string');
+
+            const proposed = await server.ApplyServerSuggestionProposal({
+                ArtifactID: wfId,
+                User: readOnlyUser,
+                Provider: db.provider,
+                SuggestionRecord: {
+                    SuggestionID: `wf-bad-${idx}`,
+                    Domain: 'workflow',
+                    ArtifactID: wfId,
+                    Status: 'Pending',
+                    ProposedReplacement: raw,
+                },
+            });
+            expect(proposed.Success, `ApplyServerSuggestionProposal must reject '${tc.label}'`).toBe(false);
+        }
+
+        // Full-draft replacement carrying malformed VisualNodesByID must also be rejected!
+        const badFullDraft = JSON.parse(wfJson) as Record<string, unknown>;
+        badFullDraft['VisualNodesByID'] = { ghost: { Position: { X: 10, Y: 20 } } };
+        expect(
+            DeriveStoredWorkflowCandidate(wfJson, { ProposedReplacement: JSON.stringify(badFullDraft) }).DraftJson
+        ).toBeUndefined();
+        expect(db.versions[0]!.Configuration).toBeNull();
     });
 });

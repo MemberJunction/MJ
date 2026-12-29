@@ -24,6 +24,7 @@ import {
 import { WriteServerCommentInvalidation } from '../collaboration/diagram-room-compaction.js';
 import {
     ApplyDiagramOperationsToCrdt,
+    DIAGRAM_CONTENT_ROOT_NAMES,
     DIAGRAM_NODES_MAP,
     HasDiagramCrdtContent,
     MaterializeDiagram,
@@ -844,5 +845,138 @@ describe('PR1-S25: Leaf RoomKind resolution and protected Yjs root validation', 
         ]) {
             d.destroy();
         }
+    });
+
+    it('accepts two-client undo-of-delete after concurrent Position, Label, or Size edit with deterministic read-time repair while still rejecting wrong-typed fields (Repair F-2)', () => {
+        const cases: Array<{
+            Name: string;
+            PeerMutate: (nodeMap: Y.Map<unknown>) => void;
+            MissingField: 'Position' | 'Label' | 'Size';
+        }> = [
+            {
+                Name: 'concurrent move (Position)',
+                PeerMutate: (m) => m.set('Position', { X: 420, Y: 280 }),
+                MissingField: 'Position',
+            },
+            {
+                Name: 'concurrent rename (Label)',
+                PeerMutate: (m) => m.set('Label', 'Flight Intake — Peer Renamed'),
+                MissingField: 'Label',
+            },
+            {
+                Name: 'concurrent resize (Size)',
+                PeerMutate: (m) => m.set('Size', { Width: 320, Height: 96 }),
+                MissingField: 'Size',
+            },
+        ];
+
+        for (const tc of cases) {
+            const roomDoc = new Y.Doc();
+            PopulateDiagramCrdt(roomDoc, createIcfDiagram(), { origin: 'seed' });
+
+            const clientA = new Y.Doc();
+            const clientB = new Y.Doc();
+            Y.applyUpdate(clientA, Y.encodeStateAsUpdate(roomDoc));
+            Y.applyUpdate(clientB, Y.encodeStateAsUpdate(roomDoc));
+
+            // Raw Y.UndoManager on the seven Diagram roots (origin 'local', captureTimeout 0)
+            const undoA = new Y.UndoManager(
+                DIAGRAM_CONTENT_ROOT_NAMES.map((rootName) => clientA.getMap<unknown>(rootName)),
+                { trackedOrigins: new Set(['local']), captureTimeout: 0 }
+            );
+
+            // 1. B edits node-intake and syncs to server
+            clientB.transact(() => {
+                tc.PeerMutate(clientB.getMap<Y.Map<unknown>>(DIAGRAM_NODES_MAP).get('node-intake')!);
+            }, 'local');
+            const bDelta = Y.encodeStateAsUpdate(clientB, Y.encodeStateVector(roomDoc));
+            expect(
+                ValidateIncomingRoomUpdate({
+                    RoomKind: 'diagram',
+                    RoomDoc: roomDoc,
+                    HasActiveLocks: true,
+                    CurrentContent: ReconstructDiagramJsonFromCrdt(roomDoc)!,
+                    IncomingUpdateBytes: bDelta,
+                    ActorUserID: 'claire-b',
+                    IsOwner: false,
+                    ExtractContent: (d) => ReconstructDiagramJsonFromCrdt(d) ?? '',
+                }).Allowed,
+                `${tc.Name}: peer update must be allowed`
+            ).toBe(true);
+            Y.applyUpdate(roomDoc, bDelta, 'remote');
+
+            // 2. A (not yet having B's edit) deletes node-intake
+            clientA.transact(() => {
+                clientA.getMap<Y.Map<unknown>>(DIAGRAM_NODES_MAP).delete('node-intake');
+            }, 'local');
+
+            // 3. A receives B's update
+            Y.applyUpdate(clientA, bDelta, 'remote');
+
+            // 4. A undoes the delete (raw Y.UndoManager omits the concurrently-overwritten field)
+            expect(undoA.undo()).not.toBeNull();
+            expect(clientA.getMap<Y.Map<unknown>>(DIAGRAM_NODES_MAP).get('node-intake')?.has(tc.MissingField)).toBe(false);
+
+            // 5. A syncs to server -> MUST be allowed (no rejection / read-only / room reset!)
+            const aDelta = Y.encodeStateAsUpdate(clientA, Y.encodeStateVector(roomDoc));
+            const svBefore = Y.encodeStateVector(roomDoc);
+            const validation = ValidateIncomingRoomUpdate({
+                RoomKind: 'diagram',
+                RoomDoc: roomDoc,
+                HasActiveLocks: true,
+                CurrentContent: ReconstructDiagramJsonFromCrdt(roomDoc)!,
+                IncomingUpdateBytes: aDelta,
+                ActorUserID: 'claire-a',
+                IsOwner: false,
+                ExtractContent: (d) => ReconstructDiagramJsonFromCrdt(d) ?? '',
+            });
+            expect(validation.Allowed, `${tc.Name}: undo sync rejected with ${validation.Reason}`).toBe(true);
+            expect(Y.encodeStateVector(roomDoc)).toEqual(svBefore);
+
+            Y.applyUpdate(roomDoc, aDelta, 'remote');
+            const validated = ValidateDiagramCrdt(roomDoc);
+            expect(validated.Valid).toBe(true);
+            expect(validated.Materialized?.NeedsCompactionCleanup).toBe(true);
+            expect(
+                validated.Materialized?.Diagnostics.some(
+                    (d) => d.Code === 'incomplete-row-repaired' && d.ElementID === 'node-intake'
+                )
+            ).toBe(true);
+            const restoredNode = validated.Materialized?.Document.Nodes.find((n) => n.ID === 'node-intake');
+            expect(restoredNode).toBeDefined();
+            expect(restoredNode?.Position).toBeDefined();
+            expect(restoredNode?.Size).toBeDefined();
+            expect(typeof restoredNode?.Label).toBe('string');
+
+            undoA.destroy();
+            clientA.destroy();
+            clientB.destroy();
+            roomDoc.destroy();
+        }
+
+        // Negative check: genuinely wrong-typed fields (Position: 'nowhere', Size: {Width: -5}, Label: 42) are STILL rejected!
+        const strictDoc = new Y.Doc();
+        PopulateDiagramCrdt(strictDoc, createIcfDiagram(), { origin: 'seed' });
+        const currentJson = ReconstructDiagramJsonFromCrdt(strictDoc)!;
+        for (const badMutate of [
+            (c: Y.Doc) => c.getMap<Y.Map<unknown>>(DIAGRAM_NODES_MAP).get('node-intake')!.set('Position', 'nowhere'),
+            (c: Y.Doc) => c.getMap<Y.Map<unknown>>(DIAGRAM_NODES_MAP).get('node-intake')!.set('Size', { Width: -10, Height: 60 }),
+            (c: Y.Doc) => c.getMap<Y.Map<unknown>>(DIAGRAM_NODES_MAP).get('node-intake')!.set('Label', 42),
+        ]) {
+            const badDelta = makeDeltaFromBase(strictDoc, badMutate);
+            expect(
+                ValidateIncomingRoomUpdate({
+                    RoomKind: 'diagram',
+                    RoomDoc: strictDoc,
+                    HasActiveLocks: true,
+                    CurrentContent: currentJson,
+                    IncomingUpdateBytes: badDelta,
+                    ActorUserID: 'attacker',
+                    IsOwner: true,
+                    ExtractContent: (d) => ReconstructDiagramJsonFromCrdt(d) ?? '',
+                }).Allowed
+            ).toBe(false);
+        }
+        strictDoc.destroy();
     });
 });

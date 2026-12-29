@@ -7,7 +7,19 @@ import {
     GovernedArtifactService,
     ResolvePresenceDomain
 } from '@memberjunction/ai-agents';
-import type { ArtifactJsonValue, ExecuteAgentResult, MJAIAgentEntityExtended } from '@memberjunction/ai-core-plus';
+import {
+    AreWorkflowDraftContentsEqual,
+    ParseWorkflowDraftContent,
+    type ArtifactJsonValue,
+    type ExecuteAgentResult,
+    type MJAIAgentEntityExtended
+} from '@memberjunction/ai-core-plus';
+import {
+    DiagramIdsEqual,
+    ExportDiagramToJson,
+    ImportDiagramFromJson,
+    type DiagramDocument
+} from '@memberjunction/diagram-core';
 import { AIEngineBase } from '@memberjunction/ai-engine-base';
 import { IMetadataProvider, IsUniqueViolation, LogError, Metadata, RunView, UserInfo } from '@memberjunction/core';
 import { UserCache } from '@memberjunction/generic-database-provider';
@@ -53,7 +65,12 @@ import {
 } from '../collaboration/artifact-room-kind.js';
 import {
     ComputeSuggestionTargetHash,
+    DeriveStoredDiagramCandidate,
+    DeriveStoredWorkflowCandidate,
 } from '../collaboration/diagram-room-compaction.js';
+import {
+    AreDiagramDocumentsCanonicallyEqual,
+} from '../collaboration/diagram-room-state.js';
 import {
     AuthorizeVisualReviewAction,
     BuildSafeVisualMentionContext,
@@ -1011,25 +1028,6 @@ export class DocumentCollaborationResolver extends ResolverBase {
             provider
         );
 
-        if (normalizedMode === 'edit') {
-            if (!trimmedQuote) {
-                return {
-                    Success: false,
-                    AgentHandle: normalizedHandle,
-                    AgentMode: normalizedMode,
-                    ErrorMessage: 'Edit mode requires a non-empty anchored quote to replace.'
-                };
-            }
-            if (!currentContent.includes(trimmedQuote)) {
-                return {
-                    Success: false,
-                    AgentHandle: normalizedHandle,
-                    AgentMode: normalizedMode,
-                    ErrorMessage: 'Anchored quote was not found in the current document content.'
-                };
-            }
-        }
-
         const artifactsEntityInfo =
             typeof provider.EntityByName === 'function' ? provider.EntityByName('MJ: Artifacts') : undefined;
         const linkedEntityFilter = artifactsEntityInfo
@@ -1037,13 +1035,14 @@ export class DocumentCollaborationResolver extends ResolverBase {
             : '';
 
         let matchedAnchorMetadataRaw: string | null | undefined;
+        let matchedAnchorKeyRaw: string | null | undefined;
         if (normalizedConversationId.length > 0) {
             const rv = RunView.FromMetadataProvider(provider);
-            const threadCheck = await rv.RunView<{ ID: string; AnchorMetadata?: string | null }>(
+            const threadCheck = await rv.RunView<{ ID: string; AnchorMetadata?: string | null; AnchorKey?: string | null }>(
                 {
                     EntityName: 'MJ: Conversations',
                     ExtraFilter: `ID='${EscapeSQLString(normalizedConversationId)}' AND LinkedRecordID='${EscapeSQLString(normalizedArtifactId)}'${linkedEntityFilter} AND AnchorType IS NOT NULL`,
-                    Fields: ['ID', 'AnchorMetadata'],
+                    Fields: ['ID', 'AnchorMetadata', 'AnchorKey'],
                     MaxRows: 1,
                     SkipTotalRowCount: true,
                     ResultType: 'simple'
@@ -1062,6 +1061,59 @@ export class DocumentCollaborationResolver extends ResolverBase {
                 };
             }
             matchedAnchorMetadataRaw = matchedThread.AnchorMetadata;
+            matchedAnchorKeyRaw = matchedThread.AnchorKey;
+        }
+
+        const resolvedMentionDomain = await this.resolveSuggestionDomain(
+            provider,
+            user,
+            normalizedArtifactId,
+            matchedAnchorMetadataRaw
+        );
+        const parsedVisualAnchor =
+            resolvedMentionDomain === 'diagram' || resolvedMentionDomain === 'workflow'
+                ? this.parseVisualReviewAnchor(
+                      resolvedMentionDomain,
+                      matchedAnchorMetadataRaw,
+                      trimmedQuote,
+                      matchedAnchorKeyRaw
+                  )
+                : null;
+
+        if (normalizedMode === 'edit') {
+            if (resolvedMentionDomain === 'diagram' || resolvedMentionDomain === 'workflow') {
+                const visualPreconditionErr = this.validateVisualEditPrecondition(
+                    resolvedMentionDomain,
+                    currentContent,
+                    parsedVisualAnchor,
+                    trimmedQuote
+                );
+                if (visualPreconditionErr) {
+                    return {
+                        Success: false,
+                        AgentHandle: normalizedHandle,
+                        AgentMode: normalizedMode,
+                        ErrorMessage: visualPreconditionErr
+                    };
+                }
+            } else {
+                if (!trimmedQuote) {
+                    return {
+                        Success: false,
+                        AgentHandle: normalizedHandle,
+                        AgentMode: normalizedMode,
+                        ErrorMessage: 'Edit mode requires a non-empty anchored quote to replace.'
+                    };
+                }
+                if (!currentContent.includes(trimmedQuote)) {
+                    return {
+                        Success: false,
+                        AgentHandle: normalizedHandle,
+                        AgentMode: normalizedMode,
+                        ErrorMessage: 'Anchored quote was not found in the current document content.'
+                    };
+                }
+            }
         }
 
         const resolvedAgent = await this.resolveAgentByHandle(normalizedHandle, user, provider);
@@ -1088,18 +1140,7 @@ export class DocumentCollaborationResolver extends ResolverBase {
               }
             | string;
         let mentionContentForAgent = currentContent;
-        const resolvedMentionDomain = await this.resolveSuggestionDomain(
-            provider,
-            user,
-            normalizedArtifactId,
-            matchedAnchorMetadataRaw
-        );
         if (resolvedMentionDomain === 'diagram' || resolvedMentionDomain === 'workflow') {
-            const parsedVisualAnchor = this.parseVisualReviewAnchor(
-                resolvedMentionDomain,
-                matchedAnchorMetadataRaw,
-                trimmedQuote
-            );
             const safeContext = BuildSafeVisualMentionContext({
                 RoomKind: resolvedMentionDomain,
                 CurrentContent: currentContent,
@@ -1157,7 +1198,74 @@ export class DocumentCollaborationResolver extends ResolverBase {
             let nextContent: string | null = null;
             let editTargetToken: string | undefined;
 
-            if (typeof proposedFullContent === 'string' && proposedFullContent.trim().length > 0 && !proposedReplacement) {
+            if (resolvedMentionDomain === 'diagram' || resolvedMentionDomain === 'workflow') {
+                // F-4: Never splice text into serialized Diagram/Workflow JSON. Route both
+                // `replacement` and `updatedContent` through the exact structured derivation
+                // functions used by suggestion acceptance (enforcing anchor ElementID, JSON
+                // escaping, and Workflow visual-only + overlay schema rules).
+                const visualEdit = this.deriveVisualAgentEditContent(
+                    resolvedMentionDomain,
+                    currentContent,
+                    parsedVisualAnchor,
+                    trimmedQuote,
+                    proposedReplacement,
+                    proposedFullContent
+                );
+                if (visualEdit.NoChange) {
+                    const noopReply = extracted.Reply || 'No changes were needed for the document.';
+                    await this.persistAnchoredAgentReplyIfThreadExists(
+                        provider,
+                        user,
+                        normalizedArtifactId,
+                        trimmedQuote,
+                        agent.ID,
+                        noopReply,
+                        normalizedConversationId || undefined
+                    );
+                    return {
+                        Success: true,
+                        AgentHandle: normalizedHandle,
+                        AgentMode: normalizedMode,
+                        ReplyBody: noopReply,
+                        UpdatedContent: currentContent
+                    };
+                }
+                if (visualEdit.MissingCandidate) {
+                    const plainTextReply = (extracted.Reply ?? '').trim();
+                    if (plainTextReply.length > 0) {
+                        await this.persistAnchoredAgentReplyIfThreadExists(
+                            provider,
+                            user,
+                            normalizedArtifactId,
+                            trimmedQuote,
+                            agent.ID,
+                            plainTextReply,
+                            normalizedConversationId || undefined
+                        );
+                        return {
+                            Success: true,
+                            AgentHandle: normalizedHandle,
+                            AgentMode: normalizedMode,
+                            ReplyBody: plainTextReply
+                        };
+                    }
+                    return {
+                        Success: false,
+                        AgentHandle: normalizedHandle,
+                        AgentMode: normalizedMode,
+                        ErrorMessage: `AI agent '@${agent.Name}' did not produce a valid edit for the anchored element.`
+                    };
+                }
+                if (visualEdit.Error || !visualEdit.NextContent) {
+                    return {
+                        Success: false,
+                        AgentHandle: normalizedHandle,
+                        AgentMode: normalizedMode,
+                        ErrorMessage: visualEdit.Error || `AI agent '@${agent.Name}' produced an invalid ${resolvedMentionDomain} edit.`
+                    };
+                }
+                nextContent = visualEdit.NextContent;
+            } else if (typeof proposedFullContent === 'string' && proposedFullContent.trim().length > 0 && !proposedReplacement) {
                 if (proposedFullContent === currentContent) {
                     const noopReply = extracted.Reply || 'No changes were needed for the document.';
                     await this.persistAnchoredAgentReplyIfThreadExists(
@@ -1263,7 +1371,7 @@ export class DocumentCollaborationResolver extends ResolverBase {
                     Success: false,
                     AgentHandle: normalizedHandle,
                     AgentMode: normalizedMode,
-                    ErrorMessage: 'Failed to apply agent edit to collaboration room.'
+                    ErrorMessage: mutated.ErrorMessage || 'Failed to apply agent edit to collaboration room.'
                 };
             }
             const resolvedMergedContent = mutated.MergedContent ?? nextContent;
@@ -1363,7 +1471,8 @@ export class DocumentCollaborationResolver extends ResolverBase {
                     proposedReplacement,
                     rationale: finalReply,
                     agentName: agent.Name ?? normalizedHandle,
-                    rawAnchorMetadata: matchedAnchorMetadataRaw
+                    rawAnchorMetadata: matchedAnchorMetadataRaw,
+                    rawAnchorKey: matchedAnchorKeyRaw
                 });
                 if (!proposalRes.Success) {
                     return {
@@ -1511,6 +1620,9 @@ export class DocumentCollaborationResolver extends ResolverBase {
         } else if (domain === 'diagram' && mode === 'suggest') {
             modeGuidance =
                 'Respond with a JSON object {"reply": "<rationale for suggestion>", "replacement": "<replacement label text for the anchored element, a JSON patch object for mutable element fields, a typed DiagramCrdtOperation or array of operations, or a canonical DiagramDocument JSON string>"}.';
+        } else if (domain === 'diagram' && mode === 'edit') {
+            modeGuidance =
+                'Respond with a JSON object {"reply": "<short explanation>", "replacement": "<replacement label text for the anchored element, a JSON patch object for mutable element fields, a typed DiagramCrdtOperation or array of operations, or a canonical DiagramDocument JSON string>"}.';
         } else {
             modeGuidance =
                 mode === 'edit'
@@ -1833,6 +1945,103 @@ export class DocumentCollaborationResolver extends ResolverBase {
         }
     }
 
+    private validateVisualEditPrecondition(
+        domain: 'diagram' | 'workflow',
+        currentContent: string,
+        anchor: VisualReviewAnchor | null,
+        trimmedQuote: string
+    ): string | null {
+        if (!anchor && !trimmedQuote) {
+            return 'Edit mode requires a visual anchor or non-empty anchored quote.';
+        }
+        if (domain === 'diagram') {
+            let doc: DiagramDocument;
+            try {
+                doc = ImportDiagramFromJson(currentContent);
+            } catch {
+                return 'Current Diagram content is invalid.';
+            }
+            if (anchor?.ElementID && anchor.Kind !== 'canvas' && anchor.ElementID !== 'root') {
+                const list: ReadonlyArray<{ ID: string }> =
+                    anchor.Kind === 'node'
+                        ? doc.Nodes
+                        : anchor.Kind === 'edge'
+                          ? doc.Edges
+                          : anchor.Kind === 'group'
+                            ? doc.Groups
+                            : (doc.Annotations ?? []);
+                if (!list.some((item) => DiagramIdsEqual(item.ID, anchor.ElementID))) {
+                    return `Anchored ${anchor.Kind} '${anchor.ElementID}' was not found in the current diagram.`;
+                }
+            }
+            return null;
+        }
+        const draft = ParseWorkflowDraftContent(currentContent);
+        if (!draft) {
+            return 'Current Workflow draft content is invalid.';
+        }
+        if (anchor?.ElementID && anchor.Kind !== 'canvas' && anchor.ElementID !== 'root') {
+            if (anchor.Kind === 'node') {
+                const steps = Object.keys(draft.StepsByID ?? {});
+                if (!steps.some((k) => DiagramIdsEqual(k, anchor.ElementID))) {
+                    return `Anchored step '${anchor.ElementID}' was not found in the current workflow draft.`;
+                }
+            } else if (anchor.Kind === 'edge') {
+                const paths = Object.keys(draft.PathsByID ?? {});
+                if (!paths.some((k) => DiagramIdsEqual(k, anchor.ElementID))) {
+                    return `Anchored path '${anchor.ElementID}' was not found in the current workflow draft.`;
+                }
+            }
+        }
+        return null;
+    }
+
+    private deriveVisualAgentEditContent(
+        domain: 'diagram' | 'workflow',
+        currentContent: string,
+        anchor: VisualReviewAnchor | null,
+        trimmedQuote: string,
+        proposedReplacement?: string,
+        proposedFullContent?: string
+    ): { NextContent?: string; NoChange?: boolean; MissingCandidate?: boolean; Error?: string } {
+        const rawCandidate =
+            typeof proposedReplacement === 'string' && proposedReplacement.trim().length > 0
+                ? proposedReplacement
+                : typeof proposedFullContent === 'string' && proposedFullContent.trim().length > 0
+                  ? proposedFullContent
+                  : '';
+        if (!rawCandidate) {
+            return { MissingCandidate: true };
+        }
+        if (domain === 'diagram') {
+            const derived = DeriveStoredDiagramCandidate(
+                null,
+                currentContent,
+                { OriginalSlice: trimmedQuote, ProposedReplacement: rawCandidate },
+                anchor
+            );
+            if (!derived.Doc) {
+                return { Error: derived.Error || 'Invalid Diagram edit produced by AI agent.' };
+            }
+            const nextJson = ExportDiagramToJson(derived.Doc, false);
+            if (AreDiagramDocumentsCanonicallyEqual(currentContent, nextJson)) {
+                return { NoChange: true };
+            }
+            return { NextContent: nextJson };
+        }
+        const wfDerived = DeriveStoredWorkflowCandidate(currentContent, {
+            OriginalSlice: trimmedQuote,
+            ProposedReplacement: rawCandidate
+        });
+        if (!wfDerived.DraftJson) {
+            return { Error: wfDerived.Error || 'Invalid Workflow visual edit produced by AI agent.' };
+        }
+        if (AreWorkflowDraftContentsEqual(currentContent, wfDerived.DraftJson)) {
+            return { NoChange: true };
+        }
+        return { NextContent: wfDerived.DraftJson };
+    }
+
     private async persistStructuredSuggestion(
         provider: IMetadataProvider,
         user: UserInfo,
@@ -1844,6 +2053,7 @@ export class DocumentCollaborationResolver extends ResolverBase {
             rationale: string;
             agentName: string;
             rawAnchorMetadata?: string | null;
+            rawAnchorKey?: string | null;
         }
     ): Promise<{ Success: boolean; SuggestionID?: string; ErrorMessage?: string }> {
         try {
@@ -1940,8 +2150,15 @@ export class DocumentCollaborationResolver extends ResolverBase {
     private parseVisualReviewAnchor(
         domain: 'diagram' | 'workflow',
         rawAnchorMetadata?: string | null,
-        quote?: string
+        quote?: string,
+        rawAnchorKey?: string | null
     ): VisualReviewAnchor | null {
+        if (rawAnchorKey && rawAnchorKey.trim()) {
+            const verifiedFromKey = DecodeAndVerifyDiagramDocBlockAnchor(rawAnchorKey, rawAnchorMetadata);
+            if (verifiedFromKey) {
+                return quote && !verifiedFromKey.Quote ? { ...verifiedFromKey, Quote: quote } : verifiedFromKey;
+            }
+        }
         if (!rawAnchorMetadata || !rawAnchorMetadata.trim()) {
             return null;
         }
@@ -2053,13 +2270,15 @@ export class DocumentCollaborationResolver extends ResolverBase {
             rationale: string;
             agentName: string;
             rawAnchorMetadata?: string | null;
+            rawAnchorKey?: string | null;
         }
     ): Record<string, ArtifactJsonValue> {
         if (domain === 'diagram' || domain === 'workflow') {
             const anchor: VisualReviewAnchor = this.parseVisualReviewAnchor(
                 domain,
                 params.rawAnchorMetadata,
-                params.anchorQuote
+                params.anchorQuote,
+                params.rawAnchorKey
             ) ?? {
                 Domain: domain,
                 PageID: domain === 'workflow' ? 'flow' : 'page',

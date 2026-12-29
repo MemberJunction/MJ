@@ -45,7 +45,16 @@ export const DIAGRAM_CONTENT_ROOT_NAMES = [
 export type DiagramContentRootName = (typeof DIAGRAM_CONTENT_ROOT_NAMES)[number];
 
 const MAX_DIAGRAM_CRDT_ELEMENTS = 10_000; // Matches diagram-core native element budget before routing/layout
+const DEFAULT_REPAIRED_NODE_WIDTH = 180; // Deterministic fallback width for incomplete Yjs undo node rows
+const DEFAULT_REPAIRED_NODE_HEIGHT = 60; // Deterministic fallback height for incomplete Yjs undo node rows
+const DEFAULT_REPAIRED_GROUP_WIDTH = 240; // Deterministic fallback width for incomplete Yjs undo group rows
+const DEFAULT_REPAIRED_GROUP_HEIGHT = 160; // Deterministic fallback height for incomplete Yjs undo group rows
+const DEFAULT_REPAIRED_ANNOTATION_WIDTH = 180; // Deterministic fallback width for incomplete Yjs undo annotation rows
+const DEFAULT_REPAIRED_ANNOTATION_HEIGHT = 80; // Deterministic fallback height for incomplete Yjs undo annotation rows
 const UNSAFE_KEYS = new Set<string>(['__proto__', 'constructor', 'prototype']);
+const ALLOWED_SET_META_KEYS = new Set<string>([
+    'Title', 'Description', 'Direction', 'DefaultRouting', 'GridSize', 'Theme', 'Preset', 'SemanticModel', 'Metadata',
+]);
 const ATOMIC_STRING_FIELDS = new Set<string>([
     'ID', 'Title', 'Description', 'Name', 'Label', 'Subtitle', 'Text', 'StatusMessage', 'Kind', 'Type',
     'Icon', 'AccentColor', 'Color', 'PageID', 'LayerID', 'GroupID', 'ParentGroupID', 'SourceNodeID',
@@ -62,7 +71,8 @@ export interface DiagramRepairDiagnostic {
         | 'group-cycle-broken'
         | 'placement-repaired'
         | 'default-page-synthesized'
-        | 'default-layer-synthesized';
+        | 'default-layer-synthesized'
+        | 'incomplete-row-repaired';
     ElementID: string;
     Message: string;
 }
@@ -180,19 +190,19 @@ function syncRecordIntoYMap(
     for (const [key, rawValue] of Object.entries(nextRecord)) {
         if (rawValue === undefined || UNSAFE_KEYS.has(key)) continue;
         nextKeys.add(key);
-        const currentValue = targetMap.get(key);
-        const baselineValue = baselineRecord?.[key];
-        if (preserveConcurrent && baselineRecord && valuesCanonicallyEqual(baselineValue, rawValue) && !valuesCanonicallyEqual(currentValue, baselineValue)) {
+        if (preserveConcurrent && baselineRecord && valuesCanonicallyEqual(baselineRecord[key], rawValue)) {
             continue;
         }
-        if (!valuesCanonicallyEqual(currentValue, rawValue)) {
+        if (!valuesCanonicallyEqual(targetMap.get(key), rawValue)) {
             targetMap.set(key, cloneAtomic(rawValue));
             changed = true;
         }
     }
     for (const existingKey of Array.from(targetMap.keys())) {
         if (nextKeys.has(existingKey)) continue;
-        if (preserveConcurrent && baselineRecord && !(existingKey in baselineRecord)) continue;
+        if (preserveConcurrent && baselineRecord && (!(existingKey in baselineRecord) || baselineRecord[existingKey] === undefined)) {
+            continue;
+        }
         targetMap.delete(existingKey);
         changed = true;
     }
@@ -219,13 +229,20 @@ function syncCollectionMap<TItem extends { ID: string }>(
         if (!key) continue;
         nextKeys.add(key);
         const record = item as unknown as Record<string, unknown>;
+        const baselineRecord = baselineByKey.get(key) ?? null;
+        if (preserveConcurrent && baselineRecord && valuesCanonicallyEqual(baselineRecord, record)) {
+            continue;
+        }
         let childMap = rootMap.get(key);
         if (!(childMap instanceof Y.Map)) {
+            if (preserveConcurrent && baselineRecord) {
+                continue;
+            }
             childMap = new Y.Map<unknown>();
             rootMap.set(key, childMap);
             syncRecordIntoYMap(childMap, record, null, false);
             changed = true;
-        } else if (syncRecordIntoYMap(childMap, record, baselineByKey.get(key) ?? null, preserveConcurrent)) {
+        } else if (syncRecordIntoYMap(childMap, record, baselineRecord, preserveConcurrent)) {
             changed = true;
         }
     }
@@ -266,12 +283,12 @@ export function PopulateDiagramCrdt(
     const preserve = options?.preserveConcurrentAdditions === true && baseline !== null;
     const apply = (): void => {
         syncRecordIntoYMap(doc.getMap<unknown>(DIAGRAM_META_MAP), extractDiagramMetaRecord(parsed), baseline ? extractDiagramMetaRecord(baseline) : null, preserve);
-        syncCollectionMap(doc, DIAGRAM_PAGES_MAP, parsed.Pages ?? [], baseline?.Pages ?? null, preserve);
-        syncCollectionMap(doc, DIAGRAM_LAYERS_MAP, parsed.Layers ?? [], baseline?.Layers ?? null, preserve);
-        syncCollectionMap(doc, DIAGRAM_NODES_MAP, parsed.Nodes, baseline?.Nodes ?? null, preserve);
-        syncCollectionMap(doc, DIAGRAM_EDGES_MAP, parsed.Edges, baseline?.Edges ?? null, preserve);
-        syncCollectionMap(doc, DIAGRAM_GROUPS_MAP, parsed.Groups, baseline?.Groups ?? null, preserve);
-        syncCollectionMap(doc, DIAGRAM_ANNOTATIONS_MAP, parsed.Annotations ?? [], baseline?.Annotations ?? null, preserve);
+        syncCollectionMap(doc, DIAGRAM_PAGES_MAP, parsed.Pages ?? [], baseline ? (baseline.Pages ?? []) : null, preserve);
+        syncCollectionMap(doc, DIAGRAM_LAYERS_MAP, parsed.Layers ?? [], baseline ? (baseline.Layers ?? []) : null, preserve);
+        syncCollectionMap(doc, DIAGRAM_NODES_MAP, parsed.Nodes, baseline ? baseline.Nodes : null, preserve);
+        syncCollectionMap(doc, DIAGRAM_EDGES_MAP, parsed.Edges, baseline ? baseline.Edges : null, preserve);
+        syncCollectionMap(doc, DIAGRAM_GROUPS_MAP, parsed.Groups, baseline ? baseline.Groups : null, preserve);
+        syncCollectionMap(doc, DIAGRAM_ANNOTATIONS_MAP, parsed.Annotations ?? [], baseline ? (baseline.Annotations ?? []) : null, preserve);
     };
     if (options?.origin !== undefined) doc.transact(apply, options.origin);
     else apply();
@@ -416,6 +433,67 @@ function indexByDiagramId<T extends { ID: string }>(items: readonly T[]): Diagra
     return map;
 }
 
+function recordIncompleteRepair(diagnostics: DiagramRepairDiagnostic[], elementId: string, field: string): void {
+    diagnostics.push({
+        Code: 'incomplete-row-repaired',
+        ElementID: elementId,
+        Message: `Filled missing '${field}' on '${elementId}' with deterministic read-time fallback.`,
+    });
+}
+
+function repairIncompletePageRow(page: DiagramPage, diagnostics: DiagramRepairDiagnostic[]): DiagramPage {
+    const rec = page as unknown as Record<string, unknown>;
+    if (rec['Name'] === undefined) { rec['Name'] = 'Page'; recordIncompleteRepair(diagnostics, page.ID, 'Name'); }
+    if (rec['Order'] === undefined) { rec['Order'] = 0; recordIncompleteRepair(diagnostics, page.ID, 'Order'); }
+    return page;
+}
+
+function repairIncompleteLayerRow(layer: DiagramLayer, diagnostics: DiagramRepairDiagnostic[]): DiagramLayer {
+    const rec = layer as unknown as Record<string, unknown>;
+    if (rec['Name'] === undefined) { rec['Name'] = 'Layer'; recordIncompleteRepair(diagnostics, layer.ID, 'Name'); }
+    if (rec['Order'] === undefined) { rec['Order'] = 0; recordIncompleteRepair(diagnostics, layer.ID, 'Order'); }
+    if (rec['Visible'] === undefined) { rec['Visible'] = true; recordIncompleteRepair(diagnostics, layer.ID, 'Visible'); }
+    if (rec['Locked'] === undefined) { rec['Locked'] = false; recordIncompleteRepair(diagnostics, layer.ID, 'Locked'); }
+    return layer;
+}
+
+function repairIncompleteGroupRow(group: DiagramGroup, diagnostics: DiagramRepairDiagnostic[]): DiagramGroup {
+    const rec = group as unknown as Record<string, unknown>;
+    if (rec['Kind'] === undefined) { rec['Kind'] = 'group'; recordIncompleteRepair(diagnostics, group.ID, 'Kind'); }
+    if (rec['Label'] === undefined) { rec['Label'] = ''; recordIncompleteRepair(diagnostics, group.ID, 'Label'); }
+    if (rec['Position'] === undefined) { rec['Position'] = { X: 0, Y: 0 }; recordIncompleteRepair(diagnostics, group.ID, 'Position'); }
+    if (rec['Size'] === undefined) {
+        rec['Size'] = { Width: DEFAULT_REPAIRED_GROUP_WIDTH, Height: DEFAULT_REPAIRED_GROUP_HEIGHT };
+        recordIncompleteRepair(diagnostics, group.ID, 'Size');
+    }
+    return group;
+}
+
+function repairIncompleteNodeRow(node: DiagramNode, diagnostics: DiagramRepairDiagnostic[]): DiagramNode {
+    const rec = node as unknown as Record<string, unknown>;
+    if (rec['Kind'] === undefined) { rec['Kind'] = 'process'; recordIncompleteRepair(diagnostics, node.ID, 'Kind'); }
+    if (rec['Label'] === undefined) { rec['Label'] = ''; recordIncompleteRepair(diagnostics, node.ID, 'Label'); }
+    if (rec['Position'] === undefined) { rec['Position'] = { X: 0, Y: 0 }; recordIncompleteRepair(diagnostics, node.ID, 'Position'); }
+    if (rec['Size'] === undefined) {
+        rec['Size'] = { Width: DEFAULT_REPAIRED_NODE_WIDTH, Height: DEFAULT_REPAIRED_NODE_HEIGHT };
+        recordIncompleteRepair(diagnostics, node.ID, 'Size');
+    }
+    if (rec['Ports'] === undefined) { rec['Ports'] = []; recordIncompleteRepair(diagnostics, node.ID, 'Ports'); }
+    return node;
+}
+
+function repairIncompleteAnnotationRow(ann: DiagramAnnotation, diagnostics: DiagramRepairDiagnostic[]): DiagramAnnotation {
+    const rec = ann as unknown as Record<string, unknown>;
+    if (rec['Kind'] === undefined) { rec['Kind'] = 'sticky'; recordIncompleteRepair(diagnostics, ann.ID, 'Kind'); }
+    if (rec['Text'] === undefined) { rec['Text'] = ''; recordIncompleteRepair(diagnostics, ann.ID, 'Text'); }
+    if (rec['Position'] === undefined) { rec['Position'] = { X: 0, Y: 0 }; recordIncompleteRepair(diagnostics, ann.ID, 'Position'); }
+    if (rec['Size'] === undefined) {
+        rec['Size'] = { Width: DEFAULT_REPAIRED_ANNOTATION_WIDTH, Height: DEFAULT_REPAIRED_ANNOTATION_HEIGHT };
+        recordIncompleteRepair(diagnostics, ann.ID, 'Size');
+    }
+    return ann;
+}
+
 /** Pure, deterministic read-time materializer for concurrent Diagram CRDT state (§2.4.2). Never mutates `doc`. */
 export function MaterializeDiagram(raw: RawDiagramCrdtSnapshot): MaterializedDiagramResult {
     const diagnostics: DiagramRepairDiagnostic[] = [];
@@ -425,7 +503,7 @@ export function MaterializeDiagram(raw: RawDiagramCrdtSnapshot): MaterializedDia
         ...raw.Nodes.map((n) => n.ID), ...raw.Edges.map((e) => e.ID), ...raw.Annotations.map((a) => a.ID),
     ]);
 
-    const pages = sortByOrder(raw.Pages.map((p) => CloneDiagramValue(p)));
+    const pages = sortByOrder(raw.Pages.map((p) => repairIncompletePageRow(CloneDiagramValue(p), diagnostics)));
     if (pages.length === 0) {
         const id = allocateFreshId('page', usedIds, docId);
         pages.push({ ID: id, Name: 'Page 1', Order: 0 });
@@ -434,7 +512,7 @@ export function MaterializeDiagram(raw: RawDiagramCrdtSnapshot): MaterializedDia
     const pageSet = new DiagramIdSet(pages.map((p) => p.ID));
     const fallbackPageId = pages[0]!.ID;
 
-    const layers = sortByOrder(raw.Layers.map((l) => CloneDiagramValue(l)));
+    const layers = sortByOrder(raw.Layers.map((l) => repairIncompleteLayerRow(CloneDiagramValue(l), diagnostics)));
     for (const layer of layers) {
         if (!pageSet.Has(layer.PageID)) {
             diagnostics.push({ Code: 'placement-repaired', ElementID: layer.ID, Message: `Moved layer '${layer.ID}' to '${fallbackPageId}'.` });
@@ -466,7 +544,7 @@ export function MaterializeDiagram(raw: RawDiagramCrdtSnapshot): MaterializedDia
         item.LayerID = targetLayer.ID;
     };
 
-    const groups = sortByZ(raw.Groups.map((g) => CloneDiagramValue(g)));
+    const groups = sortByZ(raw.Groups.map((g) => repairIncompleteGroupRow(CloneDiagramValue(g), diagnostics)));
     for (const g of groups) repairPlace(g);
     breakGroupCyclesDeterministically(groups, diagnostics);
     const groupById = indexByDiagramId(groups);
@@ -480,7 +558,7 @@ export function MaterializeDiagram(raw: RawDiagramCrdtSnapshot): MaterializedDia
         }
     }
 
-    const nodes = sortByZ(raw.Nodes.map((n) => CloneDiagramValue(n)));
+    const nodes = sortByZ(raw.Nodes.map((n) => repairIncompleteNodeRow(CloneDiagramValue(n), diagnostics)));
     const nodeById = new DiagramIdMap<DiagramNode>();
     for (const n of nodes) {
         repairPlace(n);
@@ -500,8 +578,8 @@ export function MaterializeDiagram(raw: RawDiagramCrdtSnapshot): MaterializedDia
 
     const edges: DiagramEdge[] = [];
     for (const e of sortByZ(raw.Edges.map((edge) => CloneDiagramValue(edge)))) {
-        const src = nodeById.Get(e.SourceNodeID);
-        const tgt = nodeById.Get(e.TargetNodeID);
+        const src = typeof e.SourceNodeID === 'string' ? nodeById.Get(e.SourceNodeID) : undefined;
+        const tgt = typeof e.TargetNodeID === 'string' ? nodeById.Get(e.TargetNodeID) : undefined;
         if (!src || !tgt || !DiagramIdsEqual(src.PageID, tgt.PageID)) {
             diagnostics.push({ Code: 'orphan-edge-suppressed', ElementID: e.ID, Message: `Suppressed orphan edge '${e.ID}'.` });
             continue;
@@ -516,7 +594,7 @@ export function MaterializeDiagram(raw: RawDiagramCrdtSnapshot): MaterializedDia
         edges.push(e);
     }
     const edgeSet = new DiagramIdSet(edges.map((e) => e.ID));
-    const annotations = sortByZ(raw.Annotations.map((a) => CloneDiagramValue(a)));
+    const annotations = sortByZ(raw.Annotations.map((a) => repairIncompleteAnnotationRow(CloneDiagramValue(a), diagnostics)));
     const annSet = new DiagramIdSet(annotations.map((a) => a.ID));
     for (const ann of annotations) {
         repairPlace(ann);
@@ -639,19 +717,133 @@ export function ComputeDiagramContentChanges(before: DiagramDocument, after: Dia
     };
 }
 
+function hasNonEmptyId(value: unknown): value is string {
+    return typeof value === 'string' && value.trim().length > 0 && !UNSAFE_KEYS.has(value.trim());
+}
+
+function validateAllowedOpKeys(rec: Record<string, unknown>, allowed: readonly string[], kind: string): string | null {
+    for (const k of Object.keys(rec)) {
+        if (UNSAFE_KEYS.has(k) || !allowed.includes(k)) {
+            return `Diagram operation '${kind}' has unsupported property '${k}'.`;
+        }
+    }
+    return null;
+}
+
+/** Validates both `Kind` and structural payload shape of a {@link DiagramCrdtOperation} (F-5). */
+export function ValidateDiagramCrdtOperationShape(value: unknown): { Valid: boolean; Error?: string } {
+    if (!isPlainRecord(value)) return { Valid: false, Error: 'Diagram operation must be a JSON object.' };
+    const kind = value['Kind'];
+    if (typeof kind !== 'string') return { Valid: false, Error: 'Diagram operation requires a string Kind.' };
+    const checkEntityPayload = (field: string, allowedKeys: readonly string[], extraCheck?: (obj: Record<string, unknown>) => string | null): { Valid: boolean; Error?: string } => {
+        const keyErr = validateAllowedOpKeys(value, allowedKeys, kind);
+        if (keyErr) return { Valid: false, Error: keyErr };
+        const payload = value[field];
+        if (!isPlainRecord(payload) || !hasNonEmptyId(payload['ID'])) {
+            return { Valid: false, Error: `Diagram operation '${kind}' requires a '${field}' object with a non-empty string 'ID'.` };
+        }
+        const extra = extraCheck?.(payload);
+        return extra ? { Valid: false, Error: extra } : { Valid: true };
+    };
+    const checkDeleteId = (field: string, allowedKeys: readonly string[], boolField?: string): { Valid: boolean; Error?: string } => {
+        const keyErr = validateAllowedOpKeys(value, allowedKeys, kind);
+        if (keyErr) return { Valid: false, Error: keyErr };
+        if (!hasNonEmptyId(value[field])) {
+            return { Valid: false, Error: `Diagram operation '${kind}' requires a non-empty string '${field}'.` };
+        }
+        if (boolField && value[boolField] !== undefined && typeof value[boolField] !== 'boolean') {
+            return { Valid: false, Error: `Diagram operation '${kind}' field '${boolField}' must be a boolean.` };
+        }
+        return { Valid: true };
+    };
+    switch (kind) {
+        case 'set-meta': {
+            const keyErr = validateAllowedOpKeys(value, ['Kind', 'Changes'], kind);
+            if (keyErr) return { Valid: false, Error: keyErr };
+            if (!isPlainRecord(value['Changes'])) return { Valid: false, Error: "Diagram operation 'set-meta' requires a 'Changes' object." };
+            for (const ck of Object.keys(value['Changes'])) {
+                if (UNSAFE_KEYS.has(ck) || !ALLOWED_SET_META_KEYS.has(ck)) {
+                    return { Valid: false, Error: `Diagram operation 'set-meta' has unsupported metadata field '${ck}'.` };
+                }
+            }
+            return { Valid: true };
+        }
+        case 'upsert-page': return checkEntityPayload('Page', ['Kind', 'Page']);
+        case 'delete-page': return checkDeleteId('PageID', ['Kind', 'PageID']);
+        case 'upsert-layer': return checkEntityPayload('Layer', ['Kind', 'Layer']);
+        case 'delete-layer': return checkDeleteId('LayerID', ['Kind', 'LayerID']);
+        case 'upsert-node': return checkEntityPayload('Node', ['Kind', 'Node']);
+        case 'delete-node': return checkDeleteId('NodeID', ['Kind', 'NodeID', 'CascadeEdges'], 'CascadeEdges');
+        case 'upsert-edge':
+            return checkEntityPayload('Edge', ['Kind', 'Edge'], (edge) =>
+                hasNonEmptyId(edge['SourceNodeID']) && hasNonEmptyId(edge['TargetNodeID'])
+                    ? null
+                    : "Diagram operation 'upsert-edge' requires non-empty string 'SourceNodeID' and 'TargetNodeID'."
+            );
+        case 'delete-edge': return checkDeleteId('EdgeID', ['Kind', 'EdgeID']);
+        case 'upsert-group': return checkEntityPayload('Group', ['Kind', 'Group']);
+        case 'delete-group': return checkDeleteId('GroupID', ['Kind', 'GroupID', 'DeleteMembers'], 'DeleteMembers');
+        case 'upsert-annotation': return checkEntityPayload('Annotation', ['Kind', 'Annotation']);
+        case 'delete-annotation': return checkDeleteId('AnnotationID', ['Kind', 'AnnotationID']);
+        default: return { Valid: false, Error: `Unsupported diagram operation kind '${kind}'.` };
+    }
+}
+
 function upsertById<T extends { ID: string }>(items: T[], item: T): void {
     const idx = items.findIndex((existing) => DiagramIdsEqual(existing.ID, item.ID));
     if (idx >= 0) items[idx] = item;
     else items.push(item);
 }
 
+function applyDeletePageOp(doc: DiagramDocument, pageId: string): void {
+    const pages = doc.Pages ?? [];
+    if (!pages.some((p) => DiagramIdsEqual(p.ID, pageId))) {
+        throw new Error(`Page '${pageId}' does not exist.`);
+    }
+    if (pages.length <= 1) {
+        throw new Error('Cannot delete the last page of a diagram.');
+    }
+    const hasMembers =
+        (doc.Layers ?? []).some((l) => DiagramIdsEqual(l.PageID, pageId)) ||
+        doc.Nodes.some((n) => DiagramIdsEqual(n.PageID, pageId) || DiagramIdsEqual(n.TargetPageID, pageId)) ||
+        doc.Edges.some((e) => DiagramIdsEqual(e.PageID, pageId)) ||
+        doc.Groups.some((g) => DiagramIdsEqual(g.PageID, pageId)) ||
+        (doc.Annotations ?? []).some((a) => DiagramIdsEqual(a.PageID, pageId) || (a.Anchor && DiagramIdsEqual(a.Anchor.PageID, pageId)));
+    if (hasMembers) {
+        throw new Error(`Cannot delete nonempty page '${pageId}'.`);
+    }
+    doc.Pages = pages.filter((p) => !DiagramIdsEqual(p.ID, pageId));
+}
+
+function applyDeleteLayerOp(doc: DiagramDocument, layerId: string): void {
+    const layers = doc.Layers ?? [];
+    const target = layers.find((l) => DiagramIdsEqual(l.ID, layerId));
+    if (!target) {
+        throw new Error(`Layer '${layerId}' does not exist.`);
+    }
+    if (layers.filter((l) => DiagramIdsEqual(l.PageID, target.PageID)).length <= 1) {
+        throw new Error(`Cannot delete the last layer of page '${target.PageID}'.`);
+    }
+    const hasMembers =
+        doc.Nodes.some((n) => DiagramIdsEqual(n.LayerID, layerId)) ||
+        doc.Edges.some((e) => DiagramIdsEqual(e.LayerID, layerId)) ||
+        doc.Groups.some((g) => DiagramIdsEqual(g.LayerID, layerId)) ||
+        (doc.Annotations ?? []).some((a) => DiagramIdsEqual(a.LayerID, layerId));
+    if (hasMembers) {
+        throw new Error(`Cannot delete nonempty layer '${layerId}'.`);
+    }
+    doc.Layers = layers.filter((l) => !DiagramIdsEqual(l.ID, layerId));
+}
+
 function applySingleOp(doc: DiagramDocument, op: DiagramCrdtOperation): void {
+    const shapeCheck = ValidateDiagramCrdtOperationShape(op);
+    if (!shapeCheck.Valid) throw new Error(shapeCheck.Error ?? 'Invalid diagram operation.');
     switch (op.Kind) {
         case 'set-meta': Object.assign(doc, CloneDiagramValue(op.Changes)); return;
         case 'upsert-page': doc.Pages ??= []; upsertById(doc.Pages, CloneDiagramValue(op.Page)); return;
-        case 'delete-page': doc.Pages = (doc.Pages ?? []).filter((p) => !DiagramIdsEqual(p.ID, op.PageID)); return;
+        case 'delete-page': applyDeletePageOp(doc, op.PageID); return;
         case 'upsert-layer': doc.Layers ??= []; upsertById(doc.Layers, CloneDiagramValue(op.Layer)); return;
-        case 'delete-layer': doc.Layers = (doc.Layers ?? []).filter((l) => !DiagramIdsEqual(l.ID, op.LayerID)); return;
+        case 'delete-layer': applyDeleteLayerOp(doc, op.LayerID); return;
         case 'upsert-node': upsertById(doc.Nodes, CloneDiagramValue(op.Node)); return;
         case 'delete-node':
             doc.Nodes = doc.Nodes.filter((n) => !DiagramIdsEqual(n.ID, op.NodeID));
@@ -668,8 +860,8 @@ function applySingleOp(doc: DiagramDocument, op: DiagramCrdtOperation): void {
                 doc.Edges = doc.Edges.filter((e) => !memberIds.Has(e.SourceNodeID) && !memberIds.Has(e.TargetNodeID));
             } else {
                 for (const n of doc.Nodes) if (DiagramIdsEqual(n.GroupID, op.GroupID)) n.GroupID = null;
-                for (const g of doc.Groups) if (DiagramIdsEqual(g.ParentGroupID, op.GroupID)) g.ParentGroupID = null;
             }
+            for (const g of doc.Groups) if (DiagramIdsEqual(g.ParentGroupID, op.GroupID)) g.ParentGroupID = null;
             return;
         case 'upsert-annotation': doc.Annotations ??= []; upsertById(doc.Annotations, CloneDiagramValue(op.Annotation)); return;
         case 'delete-annotation': doc.Annotations = (doc.Annotations ?? []).filter((a) => !DiagramIdsEqual(a.ID, op.AnnotationID)); return;

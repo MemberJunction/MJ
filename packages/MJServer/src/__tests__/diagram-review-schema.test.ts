@@ -71,6 +71,7 @@ function makeWorkflowDraft(withVisuals: boolean): string {
 
 function buildInMemoryProvider(options: {
     artifacts: Record<string, { Type: string; Content: string; Configuration?: string | null }>;
+    conversations?: Record<string, { ID: string; LinkedRecordID: string; AnchorMetadata?: string | null; AnchorKey?: string | null }>;
     failVersionSave?: boolean;
 }) {
     const workingStates = new Map<string, string>();
@@ -93,6 +94,13 @@ function buildInMemoryProvider(options: {
 
     const query = (req: RunViewParams) => {
         const artId = extractArtifactId(req.ExtraFilter);
+        if (req.EntityName === 'MJ: Conversations') {
+            const filterStr = typeof req.ExtraFilter === 'string' ? req.ExtraFilter.toLowerCase() : '';
+            const matches = Object.values(options.conversations ?? {}).filter((c) =>
+                filterStr.includes(c.ID.toLowerCase())
+            );
+            return { Success: true, Results: matches };
+        }
         if (req.EntityName === 'MJ: Artifacts') {
             const art = artId ? options.artifacts[artId] : undefined;
             return { Success: true, Results: art ? [{ ID: artId, Type: art.Type, UserID: claireOwner.ID }] : [] };
@@ -756,5 +764,217 @@ describe('GraphQL schema-level tests for ReviewArtifactSuggestion (F-3), Workflo
         expect((diagOpAccept.data?.['ReviewArtifactSuggestion'] as { Success: boolean; Status?: string }).Success).toBe(true);
         expect((diagOpAccept.data?.['ReviewArtifactSuggestion'] as { Status?: string }).Status).toBe('Accepted');
         expect(ImportDiagramFromJson(diagDb.versionsByArtifact.get(DIAGRAM_ID)!.slice(-1)[0]!.Content).Nodes.find((n) => n.ID === 'n-panel')).toBeUndefined();
+    });
+
+    it('routes Diagram and Workflow agent edit mode through structured derivation (duplicate labels, labels with quotes, valid Workflow patch, and executable updatedContent denial) (Repair F-4, F-5)', async () => {
+        vi.spyOn(AIEngineBase, 'GetProviderInstance').mockReturnValue({
+            Config: vi.fn().mockResolvedValue(undefined),
+            Agents: [{ ID: 'agent-icf-editor', Name: 'ICFEditorAgent', Status: 'Active' }],
+            CanUserRunAgent: vi.fn().mockResolvedValue(true),
+        } as unknown as AIEngineBase);
+
+        const MENTION_MUTATION = `
+            mutation MentionEdit(
+                $artifactId: String!
+                $agentHandle: String!
+                $agentMode: String!
+                $commentBody: String!
+                $anchorQuote: String
+                $conversationId: String
+            ) {
+                ExecuteAnchoredCommentAgentMention(
+                    artifactId: $artifactId
+                    agentHandle: $agentHandle
+                    agentMode: $agentMode
+                    commentBody: $commentBody
+                    anchorQuote: $anchorQuote
+                    conversationId: $conversationId
+                ) {
+                    Success
+                    ReplyBody
+                    UpdatedContent
+                    ErrorMessage
+                }
+            }
+        `;
+
+        // Diagram with duplicate labels ('Review' on n-final FIRST and n-intake SECOND) plus a quoted label node
+        const dupAndQuotedDiagram: DiagramDocument = {
+            SchemaVersion: 2,
+            ID: 'icf-edit-diagram',
+            Title: 'ICF Judging Pipeline',
+            Direction: 'vertical',
+            Pages: [{ ID: 'page-1', Name: 'Main', Order: 0 }],
+            Layers: [{ ID: 'layer-1', PageID: 'page-1', Name: 'Default', Order: 0, Visible: true, Locked: false }],
+            Nodes: [
+                { ID: 'n-final', Kind: 'process', Label: 'Review', Position: { X: 80, Y: 40 }, Size: { Width: 200, Height: 60 }, Ports: [], PageID: 'page-1', LayerID: 'layer-1' },
+                { ID: 'n-intake', Kind: 'process', Label: 'Review', Position: { X: 80, Y: 160 }, Size: { Width: 200, Height: 60 }, Ports: [], PageID: 'page-1', LayerID: 'layer-1' },
+                { ID: 'n-quoted', Kind: 'process', Label: 'Review "Final" Draft', Position: { X: 80, Y: 280 }, Size: { Width: 220, Height: 60 }, Ports: [], PageID: 'page-1', LayerID: 'layer-1' },
+            ],
+            Edges: [],
+            Groups: [],
+        };
+        const convIntakeId = 'cc110000-1111-4111-8111-111111111111';
+        const convQuotedId = 'cc220000-2222-4222-8222-222222222222';
+        const convWfStepId = 'cc330000-3333-4333-8333-333333333333';
+
+        const db = buildInMemoryProvider({
+            artifacts: {
+                [DIAGRAM_ID]: { Type: 'Diagram', Content: ExportDiagramToJson(dupAndQuotedDiagram, false) },
+                [WORKFLOW_VISUAL_ID]: { Type: 'Workflow', Content: makeWorkflowDraft(true) },
+            },
+            conversations: {
+                [convIntakeId]: {
+                    ID: convIntakeId,
+                    LinkedRecordID: DIAGRAM_ID,
+                    AnchorMetadata: JSON.stringify({ Domain: 'diagram', PageID: 'page-1', Kind: 'node', ElementID: 'n-intake', Quote: 'Review' }),
+                },
+                [convQuotedId]: {
+                    ID: convQuotedId,
+                    LinkedRecordID: DIAGRAM_ID,
+                    AnchorMetadata: JSON.stringify({ Domain: 'diagram', PageID: 'page-1', Kind: 'node', ElementID: 'n-quoted', Quote: 'Review "Final" Draft' }),
+                },
+                [convWfStepId]: {
+                    ID: convWfStepId,
+                    LinkedRecordID: WORKFLOW_VISUAL_ID,
+                    AnchorMetadata: JSON.stringify({ Domain: 'workflow', PageID: 'flow', Kind: 'node', ElementID: 'step-1', Quote: 'Renewal Check' }),
+                },
+            },
+        });
+        ArtifactCollaborationServer.Instance.SetMetadataProviderOverride(db.provider);
+
+        const runAgentSpy = vi.spyOn(AgentRunner.prototype, 'RunAgent');
+
+        // 1. Duplicate labels: anchor on n-intake MUST update ONLY n-intake, leaving n-final as 'Review'
+        runAgentSpy.mockResolvedValueOnce({
+            success: true,
+            payload: { reply: 'Clarified intake review step.', replacement: 'Intake Screening' },
+            agentRun: { ID: 'run-edit-dup', Status: 'Completed' },
+        } as never);
+        const dupRes = await graphql({
+            schema,
+            source: MENTION_MUTATION,
+            variableValues: {
+                artifactId: DIAGRAM_ID,
+                agentHandle: 'ICFEditorAgent',
+                agentMode: 'edit',
+                commentBody: '@ICFEditorAgent rename this review step to Intake Screening',
+                anchorQuote: 'Review',
+                conversationId: convIntakeId,
+            },
+            contextValue: makeContext(claireOwner, db.provider),
+        });
+        expect(dupRes.errors).toBeUndefined();
+        const dupPayload = dupRes.data?.['ExecuteAnchoredCommentAgentMention'] as { Success: boolean; UpdatedContent?: string; ErrorMessage?: string };
+        expect(dupPayload.Success, dupPayload.ErrorMessage).toBe(true);
+        const afterDup = ImportDiagramFromJson(dupPayload.UpdatedContent!);
+        expect(afterDup.Nodes.find((n) => n.ID === 'n-final')?.Label).toBe('Review');
+        expect(afterDup.Nodes.find((n) => n.ID === 'n-intake')?.Label).toBe('Intake Screening');
+
+        // 2. Label containing quotes: Review "Final" Draft -> Approved "Final" Draft (valid JSON, no raw substring failure!)
+        runAgentSpy.mockResolvedValueOnce({
+            success: true,
+            payload: { reply: 'Updated quoted label.', replacement: 'Approved "Final" Draft' },
+            agentRun: { ID: 'run-edit-quote', Status: 'Completed' },
+        } as never);
+        const quoteRes = await graphql({
+            schema,
+            source: MENTION_MUTATION,
+            variableValues: {
+                artifactId: DIAGRAM_ID,
+                agentHandle: 'ICFEditorAgent',
+                agentMode: 'edit',
+                commentBody: '@ICFEditorAgent mark final draft approved',
+                anchorQuote: 'Review "Final" Draft',
+                conversationId: convQuotedId,
+            },
+            contextValue: makeContext(claireOwner, db.provider),
+        });
+        expect(quoteRes.errors).toBeUndefined();
+        const quotePayload = quoteRes.data?.['ExecuteAnchoredCommentAgentMention'] as { Success: boolean; UpdatedContent?: string; ErrorMessage?: string };
+        expect(quotePayload.Success, quotePayload.ErrorMessage).toBe(true);
+        const afterQuote = ImportDiagramFromJson(quotePayload.UpdatedContent!);
+        expect(afterQuote.Nodes.find((n) => n.ID === 'n-quoted')?.Label).toBe('Approved "Final" Draft');
+
+        // 3. Workflow edit mode with valid visual-overlay JSON patch -> applies cleanly without splicing into JSON!
+        runAgentSpy.mockResolvedValueOnce({
+            success: true,
+            payload: {
+                reply: 'Aligned step-1 visually.',
+                replacement: JSON.stringify({ VisualNodesByID: { 'step-1': { Position: { X: 280, Y: 140 }, Size: { Width: 220, Height: 72 } } } }),
+            },
+            agentRun: { ID: 'run-edit-wf-ok', Status: 'Completed' },
+        } as never);
+        const wfOkRes = await graphql({
+            schema,
+            source: MENTION_MUTATION,
+            variableValues: {
+                artifactId: WORKFLOW_VISUAL_ID,
+                agentHandle: 'ICFEditorAgent',
+                agentMode: 'edit',
+                commentBody: '@ICFEditorAgent align Renewal Check to 280,140',
+                anchorQuote: 'Renewal Check',
+                conversationId: convWfStepId,
+            },
+            contextValue: makeContext(claireOwner, db.provider),
+        });
+        expect(wfOkRes.errors).toBeUndefined();
+        const wfOkPayload = wfOkRes.data?.['ExecuteAnchoredCommentAgentMention'] as { Success: boolean; UpdatedContent?: string; ErrorMessage?: string };
+        expect(wfOkPayload.Success, wfOkPayload.ErrorMessage).toBe(true);
+        const wfAfter = JSON.parse(wfOkPayload.UpdatedContent!) as {
+            StepsByID: Record<string, { Name: string }>;
+            VisualNodesByID: Record<string, { Position: { X: number; Y: number } }>;
+        };
+        expect(wfAfter.VisualNodesByID['step-1'].Position).toEqual({ X: 280, Y: 140 });
+        expect(wfAfter.StepsByID['step-1'].Name).toBe('Renewal Check');
+
+        // 4. Workflow edit mode via `updatedContent` attempting to mutate executable step Name MUST be rejected!
+        const mutatedExecDraft = JSON.parse(wfOkPayload.UpdatedContent!) as Record<string, unknown>;
+        (mutatedExecDraft['StepsByID'] as Record<string, { Name: string }>)['step-1'].Name = 'Hacked Executable Step';
+        runAgentSpy.mockResolvedValueOnce({
+            success: true,
+            payload: { reply: 'Changed executable step.', updatedContent: JSON.stringify(mutatedExecDraft) },
+            agentRun: { ID: 'run-edit-wf-exec', Status: 'Completed' },
+        } as never);
+        const wfDeniedRes = await graphql({
+            schema,
+            source: MENTION_MUTATION,
+            variableValues: {
+                artifactId: WORKFLOW_VISUAL_ID,
+                agentHandle: 'ICFEditorAgent',
+                agentMode: 'edit',
+                commentBody: '@ICFEditorAgent rename executable step',
+                anchorQuote: 'Renewal Check',
+                conversationId: convWfStepId,
+            },
+            contextValue: makeContext(claireOwner, db.provider),
+        });
+        expect(wfDeniedRes.errors).toBeUndefined();
+        const wfDeniedPayload = wfDeniedRes.data?.['ExecuteAnchoredCommentAgentMention'] as { Success: boolean; ErrorMessage?: string };
+        expect(wfDeniedPayload.Success).toBe(false);
+        expect(wfDeniedPayload.ErrorMessage).toMatch(/cannot mutate executable/i);
+
+        // 5. Diagram suggest mode with bare {Kind:'upsert-node'} fails cleanly without throwing TypeError (Repair F-5)
+        runAgentSpy.mockResolvedValueOnce({
+            success: true,
+            payload: { reply: 'Add node.', replacement: JSON.stringify({ Kind: 'upsert-node' }) },
+            agentRun: { ID: 'run-sugg-bad-op', Status: 'Completed' },
+        } as never);
+        const badOpRes = await graphql({
+            schema,
+            source: MENTION_MUTATION,
+            variableValues: {
+                artifactId: DIAGRAM_ID,
+                agentHandle: 'ICFEditorAgent',
+                agentMode: 'suggest',
+                commentBody: '@ICFEditorAgent add a node',
+                anchorQuote: 'Review',
+            },
+            contextValue: makeContext(icfCommenter, db.provider),
+        });
+        expect(badOpRes.errors).toBeUndefined();
+        const badOpPayload = badOpRes.data?.['ExecuteAnchoredCommentAgentMention'] as { Success: boolean; ErrorMessage?: string };
+        expect(badOpPayload.Success).toBe(false);
+        expect(badOpPayload.ErrorMessage).toMatch(/upsert-node/i);
     });
 });

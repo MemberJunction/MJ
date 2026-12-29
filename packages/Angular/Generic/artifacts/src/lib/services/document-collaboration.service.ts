@@ -9,10 +9,12 @@ import {
   type DiagramDocument,
 } from '@memberjunction/diagram-core';
 import {
+  AttachDiagramUndoRowGuard,
   DIAGRAM_BROWSER_ROOT_NAMES,
   DIAGRAM_COMMENTS_SIGNAL_ROOT,
   HasDiagramRootsInYDoc,
   IsDiagramJsonPayload,
+  MaterializeDiagramFromYDoc,
   PopulateDiagramRootsInYDoc,
   ReconstructDiagramJsonFromYDoc,
   type BrowserCollaborationCapabilities,
@@ -1099,6 +1101,7 @@ export class DocumentCollaborationSession {
   private readonly canUndo$ = new BehaviorSubject<boolean>(false);
   private readonly canRedo$ = new BehaviorSubject<boolean>(false);
   private undoManager: Y.UndoManager | null = null;
+  private disposeDiagramUndoGuard: (() => void) | null = null;
   private readonly undoStateListener = (): void => {
     this.syncUndoRedoSubjects();
   };
@@ -1651,6 +1654,9 @@ export class DocumentCollaborationSession {
       trackedOrigins: new Set<string>(['local']),
       captureTimeout: 500,
     });
+    if (this.roomKind === 'diagram') {
+      this.disposeDiagramUndoGuard = AttachDiagramUndoRowGuard(doc, this.undoManager);
+    }
     this.undoManager.on('stack-item-added', this.undoStateListener);
     this.undoManager.on('stack-item-popped', this.undoStateListener);
     this.undoManager.on('stack-cleared', this.undoStateListener);
@@ -1658,6 +1664,10 @@ export class DocumentCollaborationSession {
   }
 
   private destroyUndoManager(): void {
+    if (this.disposeDiagramUndoGuard) {
+      this.disposeDiagramUndoGuard();
+      this.disposeDiagramUndoGuard = null;
+    }
     if (this.undoManager) {
       this.undoManager.off('stack-item-added', this.undoStateListener);
       this.undoManager.off('stack-item-popped', this.undoStateListener);
@@ -2081,9 +2091,11 @@ export class DocumentCollaborationSession {
 
   /**
    * Commits a validated `DiagramDocument` into the seven keyed `Y.Map` roots in ONE `'local'`
-   * Yjs transaction without touching `Y.Text('content')` (§2.4.1–2.4.2).
+   * Yjs transaction without touching `Y.Text('content')` (§2.4.1–2.4.2). Diffs against
+   * `baselineDoc` (or the current materialized document) so concurrent remote edits and
+   * materialization-suppressed raw rows (such as retained orphan edges) are preserved (F-3).
    */
-  public CommitDiagramDocument(nextDoc: DiagramDocument): boolean {
+  public CommitDiagramDocument(nextDoc: DiagramDocument, baselineDoc?: DiagramDocument | null): boolean {
     if (!this.CanMutateDocument || this.applyingRemote) {
       return false;
     }
@@ -2097,8 +2109,16 @@ export class DocumentCollaborationSession {
       this.roomKind = 'diagram';
       this.initUndoManager(this.Doc);
     }
+    const effectiveBaseline =
+      baselineDoc !== undefined
+        ? baselineDoc
+        : (MaterializeDiagramFromYDoc(this.Doc)?.Document ?? null);
     this.seededInDoc = true;
-    return PopulateDiagramRootsInYDoc(this.Doc, validatedJson, 'local');
+    return PopulateDiagramRootsInYDoc(this.Doc, validatedJson, {
+      Origin: 'local',
+      BaselineDocument: effectiveBaseline,
+      PreserveConcurrentAdditions: effectiveBaseline !== null,
+    });
   }
 
   /** Workflow & Diagram fields live in shared maps, so two edits never splice overlapping serialized JSON. */
@@ -2109,7 +2129,12 @@ export class DocumentCollaborationSession {
     newMarkdown = SanitizeSpreadsheetContent(newMarkdown);
     if (this.roomKind === 'diagram') {
       this.seededInDoc = true;
-      const applied = PopulateDiagramRootsInYDoc(this.Doc, newMarkdown, 'local');
+      const currentBaseline = MaterializeDiagramFromYDoc(this.Doc)?.Document ?? null;
+      const applied = PopulateDiagramRootsInYDoc(this.Doc, newMarkdown, {
+        Origin: 'local',
+        BaselineDocument: currentBaseline,
+        PreserveConcurrentAdditions: currentBaseline !== null,
+      });
       if (!applied) {
         throw new Error('Invalid Diagram document content.');
       }

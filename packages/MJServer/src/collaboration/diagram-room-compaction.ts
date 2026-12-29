@@ -4,6 +4,7 @@ import { ValidateArtifactContentMutationAgainstLocks } from '@memberjunction/cor
 import {
     CanonicalDiagramKey,
     CloneDiagramValue,
+    DiagramIdSet,
     DiagramIdsEqual,
     ExportDiagramToJson,
     ImportDiagramFromJson,
@@ -33,6 +34,7 @@ import {
     ReadDiagramFromCrdt,
     ReconstructDiagramJsonFromCrdt,
     ValidateDiagramCrdt,
+    ValidateDiagramCrdtOperationShape,
     ValidateDiagramMutationAgainstLocks,
     type DiagramCrdtOperation,
     type DiagramRepairDiagnostic,
@@ -50,6 +52,22 @@ const DIAGRAM_OP_KINDS = new Set<string>([
 
 const WORKFLOW_VISUAL_ONLY_ALLOWED_KEYS = new Set<string>(['Revision', ...WORKFLOW_VISUAL_ROOT_KEYS]);
 const UNSAFE_PATCH_KEYS = new Set<string>(['__proto__', 'constructor', 'prototype']);
+const WORKFLOW_VISUAL_NODE_KEYS = new Set<string>(['Position', 'Size', 'GroupID', 'Shape', 'Collapsed', 'AccentToken']);
+const WORKFLOW_VISUAL_EDGE_KEYS = new Set<string>(['Routing', 'Waypoints', 'LabelPlacement']);
+const WORKFLOW_VISUAL_GROUP_KEYS = new Set<string>(['ID', 'Kind', 'Label', 'Position', 'Size', 'ParentGroupID', 'Orientation', 'AccentToken']);
+const WORKFLOW_VISUAL_ANNOTATION_KEYS = new Set<string>(['ID', 'Kind', 'Text', 'Position', 'Size', 'Anchor', 'Tone']);
+const WORKFLOW_VISUAL_SETTINGS_KEYS = new Set<string>(['Direction', 'Theme', 'SchemaVersion']);
+const WORKFLOW_VISUAL_THEME_KEYS = new Set<string>(['BrandKitID', 'BrandKitVersionID', 'PresetID', 'Appearance', 'Tokens']);
+const WORKFLOW_VISUAL_THEME_TOKEN_KEYS = new Set<string>([
+    'Background', 'Surface', 'SurfaceCard', 'Border', 'BorderStrong', 'TextPrimary', 'TextSecondary', 'Accent', 'EdgeStroke',
+]);
+const WORKFLOW_ALLOWED_SHAPES = new Set<string>([
+    'process', 'decision', 'start-end', 'database', 'note', 'swimlane', 'group', 'subprocess', 'data',
+    'document', 'actor', 'manual-operation', 'sticky', 'callout', 'page-reference', 'lifeline', 'table', 'card', 'custom',
+]);
+const WORKFLOW_ALLOWED_ROUTINGS = new Set<string>(['orthogonal', 'curved', 'straight']);
+const WORKFLOW_ALLOWED_TONES = new Set<string>(['neutral', 'brand', 'success', 'warning', 'error', 'info']);
+const MAX_WORKFLOW_GROUP_CYCLE_DEPTH = 64; // Bounds parent-group cycle walks in workflow visual overlays
 
 export interface DiagramCompactionCleanupResult {
     Cleaned: boolean;
@@ -145,6 +163,10 @@ function isFullDiagramJson(raw: string | null | undefined): boolean {
 }
 
 function isDiagramCrdtOp(value: unknown): value is DiagramCrdtOperation {
+    return ValidateDiagramCrdtOperationShape(value).Valid;
+}
+
+function looksLikeDiagramOpCandidate(value: unknown): boolean {
     if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
     const kind = (value as Record<string, unknown>)['Kind'];
     return typeof kind === 'string' && DIAGRAM_OP_KINDS.has(kind);
@@ -179,34 +201,66 @@ export function ExtractSuggestionTargetAnchor(rawAnchor: unknown): SuggestionTar
     return Object.keys(anchor).length > 0 ? anchor : null;
 }
 
-function parseDiagramOperationsFromReplacement(raw: string | null | undefined): DiagramCrdtOperation[] | null {
+function inspectDiagramOperationsFromReplacement(
+    raw: string | null | undefined
+): { Operations: DiagramCrdtOperation[] | null; Error?: string } {
     const trimmed = typeof raw === 'string' ? raw.trim() : '';
-    if (!trimmed.startsWith('[') && !trimmed.startsWith('{')) return null;
+    if (!trimmed.startsWith('[') && !trimmed.startsWith('{')) return { Operations: null };
     try {
         const parsed = JSON.parse(trimmed) as unknown;
-        if (Array.isArray(parsed) && parsed.length > 0 && parsed.every(isDiagramCrdtOp)) {
-            return parsed;
+        if (Array.isArray(parsed)) {
+            if (parsed.length === 0) return { Operations: null, Error: 'Diagram operations array cannot be empty.' };
+            const ops: DiagramCrdtOperation[] = [];
+            for (const item of parsed) {
+                const check = ValidateDiagramCrdtOperationShape(item);
+                if (!check.Valid) return { Operations: null, Error: check.Error ?? 'Invalid diagram operation in array.' };
+                ops.push(item as DiagramCrdtOperation);
+            }
+            return { Operations: ops };
         }
-        if (isDiagramCrdtOp(parsed)) {
-            return [parsed];
+        if (looksLikeDiagramOpCandidate(parsed)) {
+            const check = ValidateDiagramCrdtOperationShape(parsed);
+            if (!check.Valid) return { Operations: null, Error: check.Error ?? 'Invalid diagram operation payload.' };
+            return { Operations: [parsed as DiagramCrdtOperation] };
         }
     } catch {
         // Not an operation JSON payload
     }
-    return null;
+    return { Operations: null };
+}
+
+function parseDiagramOperationsFromReplacement(raw: string | null | undefined): DiagramCrdtOperation[] | null {
+    return inspectDiagramOperationsFromReplacement(raw).Operations;
+}
+
+/**
+ * Inspects stored Diagram CRDT operations on a suggestion record or its `ProposedReplacement`,
+ * surfacing shape validation errors (e.g., bare `{Kind:'upsert-node'}`) instead of silently
+ * falling through or throwing `TypeError` (F-3, F-5).
+ */
+export function InspectStoredDiagramOperations(
+    target: Record<string, ArtifactJsonValue>
+): { Operations: DiagramCrdtOperation[] | null; Error?: string } {
+    for (const key of ['DiagramOperations', 'ProposedOperations', 'Operations'] as const) {
+        const candidate = target[key];
+        if (candidate === undefined || candidate === null) continue;
+        if (!Array.isArray(candidate) || candidate.length === 0) {
+            return { Operations: null, Error: `Suggestion field '${key}' must be a non-empty array of Diagram operations.` };
+        }
+        for (const item of candidate) {
+            const check = ValidateDiagramCrdtOperationShape(item);
+            if (!check.Valid) return { Operations: null, Error: check.Error ?? `Invalid operation in '${key}'.` };
+        }
+        return { Operations: candidate as unknown as DiagramCrdtOperation[] };
+    }
+    return inspectDiagramOperationsFromReplacement(
+        typeof target['ProposedReplacement'] === 'string' ? target['ProposedReplacement'] : null
+    );
 }
 
 /** Extracts validated typed Diagram CRDT operations from a suggestion record or its `ProposedReplacement` (F-3). */
 export function ExtractStoredDiagramOperations(target: Record<string, ArtifactJsonValue>): DiagramCrdtOperation[] | null {
-    for (const key of ['DiagramOperations', 'ProposedOperations', 'Operations'] as const) {
-        const candidate = target[key];
-        if (Array.isArray(candidate) && candidate.length > 0 && candidate.every(isDiagramCrdtOp)) {
-            return candidate as unknown as DiagramCrdtOperation[];
-        }
-    }
-    return parseDiagramOperationsFromReplacement(
-        typeof target['ProposedReplacement'] === 'string' ? target['ProposedReplacement'] : null
-    );
+    return InspectStoredDiagramOperations(target).Operations;
 }
 
 /** Validates that a Workflow suggestion only modifies visual overlay properties, never executable fields (§2.6, §4.3). */
@@ -350,6 +404,7 @@ function collectDiagramOpsTargetSnapshot(
         else if (kind === 'annotation') targets[key] = (doc.Annotations ?? []).find((a) => DiagramIdsEqual(a.ID, id)) ?? null;
     };
     for (const op of operations) {
+        if (!isDiagramCrdtOp(op)) continue;
         switch (op.Kind) {
             case 'set-meta':
                 targets['meta'] = {
@@ -363,16 +418,20 @@ function collectDiagramOpsTargetSnapshot(
             case 'upsert-layer': addElement('layer', op.Layer.ID); break;
             case 'delete-layer': addElement('layer', op.LayerID); break;
             case 'upsert-node': addElement('node', op.Node.ID); break;
-            case 'delete-node':
+            case 'delete-node': {
                 addElement('node', op.NodeID);
                 if (op.CascadeEdges !== false) {
+                    const incidentEdgeIds: string[] = [];
                     for (const e of doc.Edges) {
                         if (DiagramIdsEqual(e.SourceNodeID, op.NodeID) || DiagramIdsEqual(e.TargetNodeID, op.NodeID)) {
                             addElement('edge', e.ID);
+                            incidentEdgeIds.push(CanonicalDiagramKey(e.ID));
                         }
                     }
+                    targets[`delete-node-edges:${CanonicalDiagramKey(op.NodeID)}`] = incidentEdgeIds.sort();
                 }
                 break;
+            }
             case 'upsert-edge':
                 addElement('edge', op.Edge.ID);
                 addElement('node', op.Edge.SourceNodeID);
@@ -380,7 +439,26 @@ function collectDiagramOpsTargetSnapshot(
                 break;
             case 'delete-edge': addElement('edge', op.EdgeID); break;
             case 'upsert-group': addElement('group', op.Group.ID); break;
-            case 'delete-group': addElement('group', op.GroupID); break;
+            case 'delete-group': {
+                addElement('group', op.GroupID);
+                if (op.DeleteMembers) {
+                    const memberNodes = doc.Nodes.filter((n) => DiagramIdsEqual(n.GroupID, op.GroupID));
+                    const memberIdSet = new DiagramIdSet(memberNodes.map((n) => n.ID));
+                    const incidentEdges = doc.Edges.filter(
+                        (e) => memberIdSet.Has(e.SourceNodeID) || memberIdSet.Has(e.TargetNodeID)
+                    );
+                    const childGroups = doc.Groups.filter((g) => DiagramIdsEqual(g.ParentGroupID, op.GroupID));
+                    for (const member of memberNodes) addElement('node', member.ID);
+                    for (const edge of incidentEdges) addElement('edge', edge.ID);
+                    for (const childGroup of childGroups) addElement('group', childGroup.ID);
+                    targets[`delete-group-members:${CanonicalDiagramKey(op.GroupID)}`] = {
+                        MemberNodeIDs: memberNodes.map((n) => CanonicalDiagramKey(n.ID)).sort(),
+                        IncidentEdgeIDs: incidentEdges.map((e) => CanonicalDiagramKey(e.ID)).sort(),
+                        ChildGroupIDs: childGroups.map((g) => CanonicalDiagramKey(g.ID)).sort(),
+                    };
+                }
+                break;
+            }
             case 'upsert-annotation': addElement('annotation', op.Annotation.ID); break;
             case 'delete-annotation': addElement('annotation', op.AnnotationID); break;
         }
@@ -642,18 +720,38 @@ function applyStringSliceToDiagramElement(
     return { Ok: false, Stale: true, Error: 'Target element text changed since the suggestion was created.' };
 }
 
-function deriveStoredDiagramCandidate(
-    doc: Y.Doc,
+export interface DiagramCandidateDerivationResult {
+    Doc?: DiagramDocument;
+    ErrorCode?: 'STALE_REVISION' | 'INVALID_CONTENT';
+    Error?: string;
+}
+
+/**
+ * Shared candidate derivation & validation for Diagram suggestions and agent edits used at
+ * proposal time (`ApplyServerSuggestionProposal`), acceptance time (`ExecuteServerReviewTransactionOnDoc`),
+ * and anchored edit mode (`ExecuteAnchoredCommentAgentMention`) (F-4, F-5).
+ */
+export function DeriveStoredDiagramCandidate(
+    doc: Y.Doc | null,
     liveContent: string,
     target: Record<string, ArtifactJsonValue>,
     anchor: SuggestionTargetAnchor | null,
-    storedOps: readonly DiagramCrdtOperation[] | null
-): { Doc?: DiagramDocument; ErrorCode?: 'STALE_REVISION' | 'INVALID_CONTENT'; Error?: string } {
-    if (storedOps && storedOps.length > 0) {
+    storedOps?: readonly DiagramCrdtOperation[] | null
+): DiagramCandidateDerivationResult {
+    const inspected = storedOps !== undefined ? { Operations: storedOps ? [...storedOps] : null } : InspectStoredDiagramOperations(target);
+    if (inspected.Error) {
+        return { ErrorCode: 'INVALID_CONTENT', Error: inspected.Error };
+    }
+    const effectiveOps = inspected.Operations;
+    if (effectiveOps && effectiveOps.length > 0) {
         const candidateDoc = new Y.Doc();
         try {
-            Y.applyUpdate(candidateDoc, Y.encodeStateAsUpdate(doc));
-            const opRes = ApplyDiagramOperationsToCrdt(candidateDoc, storedOps, SERVER_REVIEW_ORIGIN);
+            if (doc && HasDiagramCrdtContent(doc)) {
+                Y.applyUpdate(candidateDoc, Y.encodeStateAsUpdate(doc));
+            } else if (!SeedDiagramDoc(candidateDoc, liveContent, 'seed')) {
+                return { ErrorCode: 'INVALID_CONTENT', Error: 'Live Diagram state could not be loaded for operation derivation.' };
+            }
+            const opRes = ApplyDiagramOperationsToCrdt(candidateDoc, effectiveOps, SERVER_REVIEW_ORIGIN);
             if (!opRes.Applied) return { ErrorCode: 'INVALID_CONTENT', Error: opRes.ErrorMessage ?? 'Failed to apply stored diagram operations.' };
             const materialized = ReadDiagramFromCrdt(candidateDoc);
             return materialized ? { Doc: materialized.Document } : { ErrorCode: 'INVALID_CONTENT', Error: 'Stored diagram operations produced invalid state.' };
@@ -676,7 +774,7 @@ function deriveStoredDiagramCandidate(
         }
     }
 
-    const liveDoc = ReadDiagramFromCrdt(doc)?.Document ?? parseCanonicalDiagram(liveContent);
+    const liveDoc = (doc ? ReadDiagramFromCrdt(doc)?.Document : null) ?? parseCanonicalDiagram(liveContent);
     if (!liveDoc) return { ErrorCode: 'INVALID_CONTENT', Error: 'Live Diagram state could not be read.' };
     const candidate = CloneDiagramValue(liveDoc);
     const originalSlice = typeof target['OriginalSlice'] === 'string' ? target['OriginalSlice'] : '';
@@ -785,10 +883,316 @@ function findMatchingObjectKey(obj: Record<string, unknown>, targetKey: string):
     return null;
 }
 
+function isPlainObjectRecord(value: unknown): value is Record<string, unknown> {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+    for (const k of Object.keys(value as Record<string, unknown>)) {
+        if (UNSAFE_PATCH_KEYS.has(k)) return false;
+    }
+    return true;
+}
+
+function validateUnknownKeys(obj: Record<string, unknown>, allowed: ReadonlySet<string>, path: string): string | null {
+    for (const k of Object.keys(obj)) {
+        if (UNSAFE_PATCH_KEYS.has(k) || !allowed.has(k)) {
+            return `Unknown property '${k}' in Workflow visual overlay at ${path}.`;
+        }
+    }
+    return null;
+}
+
+function validateWorkflowPoint(value: unknown, path: string): string | null {
+    if (!isPlainObjectRecord(value)) return `${path} must be an object with finite X and Y coordinates.`;
+    const keyErr = validateUnknownKeys(value, new Set(['X', 'Y']), path);
+    if (keyErr) return keyErr;
+    if (typeof value['X'] !== 'number' || !Number.isFinite(value['X']) || typeof value['Y'] !== 'number' || !Number.isFinite(value['Y'])) {
+        return `${path} requires finite numeric X and Y coordinates.`;
+    }
+    return null;
+}
+
+function validateWorkflowSize(value: unknown, path: string): string | null {
+    if (!isPlainObjectRecord(value)) return `${path} must be an object with finite positive Width and Height.`;
+    const keyErr = validateUnknownKeys(value, new Set(['Width', 'Height']), path);
+    if (keyErr) return keyErr;
+    if (
+        typeof value['Width'] !== 'number' || !Number.isFinite(value['Width']) || value['Width'] <= 0 ||
+        typeof value['Height'] !== 'number' || !Number.isFinite(value['Height']) || value['Height'] <= 0
+    ) {
+        return `${path} requires finite positive Width and Height values.`;
+    }
+    return null;
+}
+
+function validateWorkflowTokenString(value: unknown, path: string): string | null {
+    if (typeof value !== 'string' || !value.trim() || /[\x00-\x1f\x7f<>]|^\s*(?:javascript|vbscript|data):/i.test(value)) {
+        return `${path} must be a non-empty safe token string.`;
+    }
+    return null;
+}
+
+function validateWorkflowVisualGroups(groupsRaw: unknown): { Error?: string; GroupKeys: Record<string, unknown> } {
+    if (groupsRaw === undefined || groupsRaw === null) return { GroupKeys: {} };
+    if (!isPlainObjectRecord(groupsRaw)) return { Error: 'VisualGroupsByID must be an object.', GroupKeys: {} };
+    for (const [groupKey, row] of Object.entries(groupsRaw)) {
+        const path = `VisualGroupsByID[${groupKey}]`;
+        if (!groupKey.trim() || UNSAFE_PATCH_KEYS.has(groupKey)) return { Error: `Invalid group key '${groupKey}'.`, GroupKeys: {} };
+        if (!isPlainObjectRecord(row)) return { Error: `${path} must be an object row.`, GroupKeys: {} };
+        const keyErr = validateUnknownKeys(row, WORKFLOW_VISUAL_GROUP_KEYS, path);
+        if (keyErr) return { Error: keyErr, GroupKeys: {} };
+        if (typeof row['ID'] !== 'string' || !row['ID'].trim() || !DiagramIdsEqual(row['ID'], groupKey)) {
+            return { Error: `${path}.ID must match its group key '${groupKey}'.`, GroupKeys: {} };
+        }
+        if (row['Kind'] !== 'group' && row['Kind'] !== 'swimlane') return { Error: `${path}.Kind must be 'group' or 'swimlane'.`, GroupKeys: {} };
+        if (typeof row['Label'] !== 'string') return { Error: `${path}.Label must be a string.`, GroupKeys: {} };
+        const posErr = validateWorkflowPoint(row['Position'], `${path}.Position`);
+        if (posErr) return { Error: posErr, GroupKeys: {} };
+        const sizeErr = validateWorkflowSize(row['Size'], `${path}.Size`);
+        if (sizeErr) return { Error: sizeErr, GroupKeys: {} };
+        if (row['ParentGroupID'] !== undefined && row['ParentGroupID'] !== null) {
+            if (typeof row['ParentGroupID'] !== 'string' || !findMatchingObjectKey(groupsRaw, row['ParentGroupID'])) {
+                return { Error: `${path}.ParentGroupID references nonexistent group '${String(row['ParentGroupID'])}'.`, GroupKeys: {} };
+            }
+        }
+        if (row['Orientation'] !== undefined && row['Orientation'] !== 'horizontal' && row['Orientation'] !== 'vertical') {
+            return { Error: `${path}.Orientation must be 'horizontal' or 'vertical'.`, GroupKeys: {} };
+        }
+        if (row['AccentToken'] !== undefined) {
+            const tokErr = validateWorkflowTokenString(row['AccentToken'], `${path}.AccentToken`);
+            if (tokErr) return { Error: tokErr, GroupKeys: {} };
+        }
+    }
+    for (const startKey of Object.keys(groupsRaw)) {
+        const seen = new Set<string>();
+        let cursor: string | null = startKey;
+        for (let depth = 0; cursor && depth <= MAX_WORKFLOW_GROUP_CYCLE_DEPTH; depth++) {
+            const canon = CanonicalDiagramKey(cursor);
+            if (seen.has(canon)) return { Error: `VisualGroupsByID has a cyclic ParentGroupID chain at '${cursor}'.`, GroupKeys: {} };
+            seen.add(canon);
+            const row = groupsRaw[cursor] as Record<string, unknown> | undefined;
+            const parentId = typeof row?.['ParentGroupID'] === 'string' ? row['ParentGroupID'] : null;
+            cursor = parentId ? findMatchingObjectKey(groupsRaw, parentId) : null;
+        }
+    }
+    return { GroupKeys: groupsRaw };
+}
+
+function validateWorkflowVisualNodes(
+    nodesRaw: unknown,
+    stepsById: Record<string, unknown>,
+    groupsById: Record<string, unknown>
+): string | null {
+    if (nodesRaw === undefined || nodesRaw === null) return null;
+    if (!isPlainObjectRecord(nodesRaw)) return 'VisualNodesByID must be an object.';
+    for (const [stepKey, row] of Object.entries(nodesRaw)) {
+        const path = `VisualNodesByID[${stepKey}]`;
+        if (!findMatchingObjectKey(stepsById, stepKey)) return `${path} references nonexistent step '${stepKey}'.`;
+        if (!isPlainObjectRecord(row)) return `${path} must be an object row.`;
+        const keyErr = validateUnknownKeys(row, WORKFLOW_VISUAL_NODE_KEYS, path);
+        if (keyErr) return keyErr;
+        if (row['Position'] !== undefined) {
+            const err = validateWorkflowPoint(row['Position'], `${path}.Position`);
+            if (err) return err;
+        }
+        if (row['Size'] !== undefined) {
+            const err = validateWorkflowSize(row['Size'], `${path}.Size`);
+            if (err) return err;
+        }
+        if (row['GroupID'] !== undefined && row['GroupID'] !== null) {
+            if (typeof row['GroupID'] !== 'string' || !findMatchingObjectKey(groupsById, row['GroupID'])) {
+                return `${path}.GroupID references nonexistent visual group '${String(row['GroupID'])}'.`;
+            }
+        }
+        if (row['Shape'] !== undefined && (typeof row['Shape'] !== 'string' || !WORKFLOW_ALLOWED_SHAPES.has(row['Shape']))) {
+            return `${path}.Shape must be a supported shape kind.`;
+        }
+        if (row['Collapsed'] !== undefined && typeof row['Collapsed'] !== 'boolean') {
+            return `${path}.Collapsed must be a boolean.`;
+        }
+        if (row['AccentToken'] !== undefined) {
+            const err = validateWorkflowTokenString(row['AccentToken'], `${path}.AccentToken`);
+            if (err) return err;
+        }
+    }
+    return null;
+}
+
+function validateWorkflowVisualEdges(edgesRaw: unknown, pathsById: Record<string, unknown>): string | null {
+    if (edgesRaw === undefined || edgesRaw === null) return null;
+    if (!isPlainObjectRecord(edgesRaw)) return 'VisualEdgesByID must be an object.';
+    for (const [pathKey, row] of Object.entries(edgesRaw)) {
+        const path = `VisualEdgesByID[${pathKey}]`;
+        if (!findMatchingObjectKey(pathsById, pathKey)) return `${path} references nonexistent path '${pathKey}'.`;
+        if (!isPlainObjectRecord(row)) return `${path} must be an object row.`;
+        const keyErr = validateUnknownKeys(row, WORKFLOW_VISUAL_EDGE_KEYS, path);
+        if (keyErr) return keyErr;
+        if (row['Routing'] !== undefined && (typeof row['Routing'] !== 'string' || !WORKFLOW_ALLOWED_ROUTINGS.has(row['Routing']))) {
+            return `${path}.Routing must be 'orthogonal', 'curved', or 'straight'.`;
+        }
+        if (row['Waypoints'] !== undefined) {
+            if (!Array.isArray(row['Waypoints'])) return `${path}.Waypoints must be an array of points.`;
+            for (let i = 0; i < row['Waypoints'].length; i++) {
+                const err = validateWorkflowPoint(row['Waypoints'][i], `${path}.Waypoints[${i}]`);
+                if (err) return err;
+            }
+        }
+        if (row['LabelPlacement'] !== undefined) {
+            const err = validateWorkflowPoint(row['LabelPlacement'], `${path}.LabelPlacement`);
+            if (err) return err;
+        }
+    }
+    return null;
+}
+
+function validateWorkflowVisualAnnotations(
+    annsRaw: unknown,
+    stepsById: Record<string, unknown>,
+    pathsById: Record<string, unknown>,
+    groupsById: Record<string, unknown>
+): string | null {
+    if (annsRaw === undefined || annsRaw === null) return null;
+    if (!isPlainObjectRecord(annsRaw)) return 'VisualAnnotationsByID must be an object.';
+    for (const [annKey, row] of Object.entries(annsRaw)) {
+        const path = `VisualAnnotationsByID[${annKey}]`;
+        if (!annKey.trim() || UNSAFE_PATCH_KEYS.has(annKey)) return `Invalid annotation key '${annKey}'.`;
+        if (!isPlainObjectRecord(row)) return `${path} must be an object row.`;
+        const keyErr = validateUnknownKeys(row, WORKFLOW_VISUAL_ANNOTATION_KEYS, path);
+        if (keyErr) return keyErr;
+        if (typeof row['ID'] !== 'string' || !row['ID'].trim() || !DiagramIdsEqual(row['ID'], annKey)) {
+            return `${path}.ID must match its annotation key '${annKey}'.`;
+        }
+        if (row['Kind'] !== 'sticky' && row['Kind'] !== 'callout' && row['Kind'] !== 'label') {
+            return `${path}.Kind must be 'sticky', 'callout', or 'label'.`;
+        }
+        if (typeof row['Text'] !== 'string') return `${path}.Text must be a string.`;
+        const posErr = validateWorkflowPoint(row['Position'], `${path}.Position`);
+        if (posErr) return posErr;
+        const sizeErr = validateWorkflowSize(row['Size'], `${path}.Size`);
+        if (sizeErr) return sizeErr;
+        if (row['Tone'] !== undefined && (typeof row['Tone'] !== 'string' || !WORKFLOW_ALLOWED_TONES.has(row['Tone']))) {
+            return `${path}.Tone must be a valid semantic tone.`;
+        }
+        if (row['Anchor'] !== undefined) {
+            const anchorVal = row['Anchor'];
+            if (!isPlainObjectRecord(anchorVal)) return `${path}.Anchor must be an object.`;
+            if (anchorVal['PageID'] !== 'flow') return `${path}.Anchor.PageID must be 'flow'.`;
+            if (anchorVal['Kind'] === 'canvas') {
+                const aKeyErr = validateUnknownKeys(anchorVal, new Set(['Kind', 'PageID', 'Point']), `${path}.Anchor`);
+                if (aKeyErr) return aKeyErr;
+                const ptErr = validateWorkflowPoint(anchorVal['Point'], `${path}.Anchor.Point`);
+                if (ptErr) return ptErr;
+            } else if (
+                anchorVal['Kind'] === 'node' || anchorVal['Kind'] === 'edge' ||
+                anchorVal['Kind'] === 'group' || anchorVal['Kind'] === 'annotation'
+            ) {
+                const aKeyErr = validateUnknownKeys(anchorVal, new Set(['Kind', 'PageID', 'ElementID']), `${path}.Anchor`);
+                if (aKeyErr) return aKeyErr;
+                const elemId = anchorVal['ElementID'];
+                if (typeof elemId !== 'string' || !elemId.trim()) return `${path}.Anchor.ElementID must be a non-empty string.`;
+                const exists =
+                    anchorVal['Kind'] === 'node'
+                        ? Boolean(findMatchingObjectKey(stepsById, elemId))
+                        : anchorVal['Kind'] === 'edge'
+                          ? Boolean(findMatchingObjectKey(pathsById, elemId))
+                          : anchorVal['Kind'] === 'group'
+                            ? Boolean(findMatchingObjectKey(groupsById, elemId))
+                            : !DiagramIdsEqual(elemId, annKey) && Boolean(findMatchingObjectKey(annsRaw, elemId));
+                if (!exists) return `${path}.Anchor.ElementID references nonexistent ${anchorVal['Kind']} '${elemId}'.`;
+            } else {
+                return `${path}.Anchor.Kind must be 'node', 'edge', 'group', 'annotation', or 'canvas'.`;
+            }
+        }
+    }
+    return null;
+}
+
+function validateWorkflowVisualSettings(settingsRaw: unknown): string | null {
+    if (settingsRaw === undefined || settingsRaw === null) return null;
+    if (!isPlainObjectRecord(settingsRaw)) return 'VisualSettings must be an object.';
+    const keyErr = validateUnknownKeys(settingsRaw, WORKFLOW_VISUAL_SETTINGS_KEYS, 'VisualSettings');
+    if (keyErr) return keyErr;
+    if (settingsRaw['Direction'] !== undefined && settingsRaw['Direction'] !== 'TB' && settingsRaw['Direction'] !== 'LR') {
+        return "VisualSettings.Direction must be 'TB' or 'LR'.";
+    }
+    if (settingsRaw['SchemaVersion'] !== undefined && settingsRaw['SchemaVersion'] !== 1) {
+        return 'VisualSettings.SchemaVersion must be integer 1.';
+    }
+    if (settingsRaw['Theme'] !== undefined) {
+        const theme = settingsRaw['Theme'];
+        if (!isPlainObjectRecord(theme)) return 'VisualSettings.Theme must be an object.';
+        const themeKeyErr = validateUnknownKeys(theme, WORKFLOW_VISUAL_THEME_KEYS, 'VisualSettings.Theme');
+        if (themeKeyErr) return themeKeyErr;
+        if (theme['Appearance'] !== undefined && theme['Appearance'] !== 'system' && theme['Appearance'] !== 'light' && theme['Appearance'] !== 'dark') {
+            return "VisualSettings.Theme.Appearance must be 'system', 'light', or 'dark'.";
+        }
+        for (const idKey of ['BrandKitID', 'BrandKitVersionID', 'PresetID'] as const) {
+            if (theme[idKey] !== undefined && (typeof theme[idKey] !== 'string' || !theme[idKey].trim())) {
+                return `VisualSettings.Theme.${idKey} must be a non-empty string.`;
+            }
+        }
+        if (theme['Tokens'] !== undefined) {
+            const tokens = theme['Tokens'];
+            if (!isPlainObjectRecord(tokens)) return 'VisualSettings.Theme.Tokens must be an object.';
+            const tokKeyErr = validateUnknownKeys(tokens, WORKFLOW_VISUAL_THEME_TOKEN_KEYS, 'VisualSettings.Theme.Tokens');
+            if (tokKeyErr) return tokKeyErr;
+            for (const [tk, tv] of Object.entries(tokens)) {
+                const tvErr = validateWorkflowTokenString(tv, `VisualSettings.Theme.Tokens.${tk}`);
+                if (tvErr) return tvErr;
+            }
+        }
+    }
+    return null;
+}
+
+function validateWorkflowVisualOverlayDraft(draft: Record<string, unknown>): string | null {
+    const stepsById = isPlainObjectRecord(draft['StepsByID']) ? draft['StepsByID'] : {};
+    const pathsById = isPlainObjectRecord(draft['PathsByID']) ? draft['PathsByID'] : {};
+    const groupsCheck = validateWorkflowVisualGroups(draft['VisualGroupsByID']);
+    if (groupsCheck.Error) return groupsCheck.Error;
+    const nodesErr = validateWorkflowVisualNodes(draft['VisualNodesByID'], stepsById, groupsCheck.GroupKeys);
+    if (nodesErr) return nodesErr;
+    const edgesErr = validateWorkflowVisualEdges(draft['VisualEdgesByID'], pathsById);
+    if (edgesErr) return edgesErr;
+    const annsErr = validateWorkflowVisualAnnotations(draft['VisualAnnotationsByID'], stepsById, pathsById, groupsCheck.GroupKeys);
+    if (annsErr) return annsErr;
+    return validateWorkflowVisualSettings(draft['VisualSettings']);
+}
+
+function validateWorkflowPatchDeletions(
+    liveDraft: Record<string, unknown>,
+    patch: Record<string, Record<string, unknown>>
+): string | null {
+    const stepsById = isPlainObjectRecord(liveDraft['StepsByID']) ? liveDraft['StepsByID'] : {};
+    const pathsById = isPlainObjectRecord(liveDraft['PathsByID']) ? liveDraft['PathsByID'] : {};
+    for (const [sectionKey, incoming] of Object.entries(patch)) {
+        if (sectionKey === 'VisualSettings') {
+            for (const entryKey of Object.keys(incoming)) {
+                if (!WORKFLOW_VISUAL_SETTINGS_KEYS.has(entryKey)) {
+                    return `Unknown property '${entryKey}' in Workflow visual overlay at VisualSettings.`;
+                }
+            }
+            continue;
+        }
+        const existingSection = isPlainObjectRecord(liveDraft[sectionKey]) ? liveDraft[sectionKey] : {};
+        for (const [entryKey, entryVal] of Object.entries(incoming)) {
+            if (entryVal !== null) continue;
+            if (sectionKey === 'VisualNodesByID' && !findMatchingObjectKey(stepsById, entryKey) && !findMatchingObjectKey(existingSection, entryKey)) {
+                return `VisualNodesByID[${entryKey}] references nonexistent step '${entryKey}'.`;
+            }
+            if (sectionKey === 'VisualEdgesByID' && !findMatchingObjectKey(pathsById, entryKey) && !findMatchingObjectKey(existingSection, entryKey)) {
+                return `VisualEdgesByID[${entryKey}] references nonexistent path '${entryKey}'.`;
+            }
+            if ((sectionKey === 'VisualGroupsByID' || sectionKey === 'VisualAnnotationsByID') && !findMatchingObjectKey(existingSection, entryKey)) {
+                return `${sectionKey}[${entryKey}] cannot delete nonexistent entry '${entryKey}'.`;
+            }
+        }
+    }
+    return null;
+}
+
 /**
  * Shared candidate derivation & validation for Workflow visual suggestions used at BOTH proposal
  * time (`ApplyServerSuggestionProposal`) and acceptance time (`ExecuteServerReviewTransactionOnDoc`)
- * so proposals never store a replacement that acceptance would refuse (F-4, F-5).
+ * so proposals never store a replacement that acceptance would refuse (F-4, F-5, F-6).
  */
 export function DeriveStoredWorkflowCandidate(
     liveContent: string,
@@ -801,15 +1205,21 @@ export function DeriveStoredWorkflowCandidate(
     const liveDraft = ParseWorkflowDraftContent(liveContent);
     if (!liveDraft) return { Error: 'Live Workflow draft is invalid.' };
 
-    if (ParseWorkflowDraftContent(storedReplacement)) {
+    const parsedFullReplacement = ParseWorkflowDraftContent(storedReplacement);
+    if (parsedFullReplacement) {
         const wfCheck = ValidateWorkflowVisualOnlyDraftMutation(liveContent, storedReplacement);
-        return wfCheck.Valid ? { DraftJson: storedReplacement } : { Error: wfCheck.Reason };
+        if (!wfCheck.Valid) return { Error: wfCheck.Reason };
+        const visualErr = validateWorkflowVisualOverlayDraft(parsedFullReplacement as unknown as Record<string, unknown>);
+        return visualErr ? { Error: visualErr } : { DraftJson: storedReplacement };
     }
 
     const parsedPatch = parseWorkflowVisualPatch(storedReplacement);
     if (!parsedPatch.Patch) {
         return { Error: parsedPatch.Error ?? 'Workflow visual suggestions must contain a validated visual overlay or visual-only draft.' };
     }
+
+    const deletionErr = validateWorkflowPatchDeletions(liveDraft as unknown as Record<string, unknown>, parsedPatch.Patch);
+    if (deletionErr) return { Error: deletionErr };
 
     const merged = structuredClone(liveDraft) as unknown as Record<string, unknown>;
     for (const [sectionKey, incoming] of Object.entries(parsedPatch.Patch)) {
@@ -824,6 +1234,9 @@ export function DeriveStoredWorkflowCandidate(
         }
         merged[sectionKey] = existingSection;
     }
+    const visualErr = validateWorkflowVisualOverlayDraft(merged);
+    if (visualErr) return { Error: visualErr };
+
     const candidateJson = JSON.stringify(merged);
     if (!ParseWorkflowDraftContent(candidateJson)) {
         return { Error: 'Derived Workflow visual patch failed draft validation.' };
@@ -1051,7 +1464,11 @@ export function ExecuteServerReviewTransactionOnDoc(
     }
 
     const parsedAnchor = ExtractSuggestionTargetAnchor(target['Anchor']);
-    const storedOps = request.RoomKind === 'diagram' ? ExtractStoredDiagramOperations(target) : null;
+    const inspectedOps = request.RoomKind === 'diagram' ? InspectStoredDiagramOperations(target) : { Operations: null };
+    if (inspectedOps.Error) {
+        return { Success: false, ErrorCode: 'INVALID_CONTENT', ErrorMessage: inspectedOps.Error };
+    }
+    const storedOps = inspectedOps.Operations;
     const storedReplacement = typeof target['ProposedReplacement'] === 'string' ? target['ProposedReplacement'] : null;
     const storedOriginalSlice = typeof target['OriginalSlice'] === 'string' ? target['OriginalSlice'] : null;
     const liveTargetHash = ComputeSuggestionTargetHash(request.RoomKind, liveContent, {
@@ -1091,7 +1508,7 @@ export function ExecuteServerReviewTransactionOnDoc(
     }
 
     if (request.RoomKind === 'diagram') {
-        const candidate = deriveStoredDiagramCandidate(doc, liveContent, target, parsedAnchor, storedOps);
+        const candidate = DeriveStoredDiagramCandidate(doc, liveContent, target, parsedAnchor, storedOps);
         if (!candidate.Doc) {
             return { Success: false, ErrorCode: candidate.ErrorCode ?? 'INVALID_CONTENT', ErrorMessage: candidate.Error };
         }

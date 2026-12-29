@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import * as Y from 'yjs';
 import type { IMetadataProvider } from '@memberjunction/core';
-import { ExportDiagramToJson, ImportDiagramFromJson, type DiagramDocument } from '@memberjunction/diagram-core';
+import { CloneDiagramValue, ExportDiagramToJson, ImportDiagramFromJson, type DiagramDocument } from '@memberjunction/diagram-core';
 import { WORKFLOW_DRAFT_MAP, type WorkflowMapValue } from '@memberjunction/ai-core-plus';
 import { COLLAB_BROWSER_PROTOCOL_VERSION, DocumentCollaborationService, REVIEW_ARTIFACT_SUGGESTION_MUTATION } from './document-collaboration.service';
 import {
@@ -258,5 +258,230 @@ describe('PR1-S27: Diagram browser session, ticket negotiation, selective undo, 
         expect(wfSession.YDoc.getMap<string>('suggestions').has('wf-sugg-1')).toBe(true);
         expect(wfSession.YDoc.getMap<WorkflowMapValue>(WORKFLOW_DRAFT_MAP).size).toBeGreaterThan(0);
         wfSession.Destroy();
+    });
+
+    it('preserves concurrent remote additions, renames, deletions, and retained orphan edges across CommitGesture (Repair F-3)', () => {
+        // Sequence 1: A reads document at drag start -> B adds node 'n-awards' and renames 'n-jury' -> A drops 'n-intake'
+        const sessionA = service.CreateSession(
+            'art-icf-f3-seq1',
+            ExportDiagramToJson(createIcfDiagram(), false),
+            { id: 'u-claire', name: 'Claire Dubois' },
+            true,
+            false,
+            'diagram',
+        );
+        const controllerA = new DiagramSessionController(sessionA);
+        const docB = new Y.Doc();
+        Y.applyUpdate(docB, Y.encodeStateAsUpdate(sessionA.YDoc));
+
+        const startDoc = controllerA.ReadMaterialized()!.Document;
+
+        // B adds node 'n-awards' and renames 'n-jury'
+        docB.transact(() => {
+            const nodesB = docB.getMap<Y.Map<unknown>>('nodes');
+            const newNode = new Y.Map<unknown>();
+            newNode.set('ID', 'n-awards');
+            newNode.set('Kind', 'process');
+            newNode.set('Label', 'ICF Awards Ceremony');
+            newNode.set('Position', { X: 360, Y: 180 });
+            newNode.set('Size', { Width: 200, Height: 60 });
+            newNode.set('Ports', []);
+            newNode.set('PageID', 'page-1');
+            newNode.set('LayerID', 'layer-1');
+            nodesB.set('n-awards', newNode);
+            nodesB.get('n-jury')!.set('Label', 'Jury Review — Finalized by Peer');
+            // Also add an annotation when baseline had zero annotations (`Annotations === undefined`)
+            const newAnn = new Y.Map<unknown>();
+            newAnn.set('ID', 'ann-peer-note');
+            newAnn.set('Kind', 'sticky');
+            newAnn.set('Text', 'Verify ICF cold-chain logs');
+            newAnn.set('Position', { X: 40, Y: 220 });
+            newAnn.set('Size', { Width: 180, Height: 80 });
+            newAnn.set('PageID', 'page-1');
+            newAnn.set('LayerID', 'layer-1');
+            docB.getMap<Y.Map<unknown>>('annotations').set('ann-peer-note', newAnn);
+        }, 'local');
+        Y.applyUpdate(sessionA.YDoc, Y.encodeStateAsUpdate(docB, Y.encodeStateVector(sessionA.YDoc)), 'remote');
+
+        // A commits drag of n-intake from stale startDoc (both explicit baseline and automatic cached baseline)
+        const movedDoc = CloneDiagramValue(startDoc);
+        movedDoc.Nodes.find((n) => n.ID === 'n-intake')!.Position = { X: 260, Y: 95 };
+        const updates: Uint8Array[] = [];
+        sessionA.YDoc.on('update', (u) => updates.push(u));
+        expect(controllerA.CommitGesture(movedDoc, startDoc)).toBe(true);
+        expect(updates).toHaveLength(1);
+
+        // Sync back to B and assert convergence on both peers (including peer's newly added annotation)
+        Y.applyUpdate(docB, Y.encodeStateAsUpdate(sessionA.YDoc, Y.encodeStateVector(docB)), 'remote');
+        for (const converged of [controllerA.ReadMaterialized()!.Document, MaterializeDiagramFromYDoc(docB)!.Document]) {
+            expect(converged.Nodes.find((n) => n.ID === 'n-intake')?.Position).toEqual({ X: 260, Y: 95 });
+            expect(converged.Nodes.find((n) => n.ID === 'n-awards')?.Label).toBe('ICF Awards Ceremony');
+            expect(converged.Nodes.find((n) => n.ID === 'n-jury')?.Label).toBe('Jury Review — Finalized by Peer');
+            expect(converged.Annotations?.find((a) => a.ID === 'ann-peer-note')?.Text).toBe('Verify ICF cold-chain logs');
+        }
+
+        // Also test 1-arg CommitGesture (using cached ReadMaterialized baseline) when B deletes an unrelated node while A drags
+        const startDoc2 = controllerA.ReadMaterialized()!.Document;
+        docB.transact(() => { docB.getMap('nodes').delete('n-awards'); }, 'local');
+        Y.applyUpdate(sessionA.YDoc, Y.encodeStateAsUpdate(docB, Y.encodeStateVector(sessionA.YDoc)), 'remote');
+        const movedDoc2 = CloneDiagramValue(startDoc2);
+        movedDoc2.Nodes.find((n) => n.ID === 'n-intake')!.Position = { X: 310, Y: 115 };
+        expect(controllerA.CommitGesture(movedDoc2)).toBe(true);
+        expect(controllerA.ReadMaterialized()!.Document.Nodes.find((n) => n.ID === 'n-awards')).toBeUndefined();
+        expect(controllerA.ReadMaterialized()!.Document.Nodes.find((n) => n.ID === 'n-intake')?.Position).toEqual({ X: 310, Y: 115 });
+
+        controllerA.Dispose();
+        sessionA.Destroy();
+        docB.destroy();
+
+        // Sequence 2: B deletes node 'n-jury' (hiding edge 'e-1') -> A commits unrelated label edit on 'n-third' -> raw edge 'e-1' is preserved -> B undoes restoring both 'n-jury' AND 'e-1'!
+        const threeNodeDoc = createIcfDiagram();
+        threeNodeDoc.Nodes.push({
+            ID: 'n-third',
+            Kind: 'process',
+            Label: 'Archival',
+            Position: { X: 340, Y: 40 },
+            Size: { Width: 180, Height: 60 },
+            Ports: [],
+            PageID: 'page-1',
+            LayerID: 'layer-1',
+        });
+        const sessionPeerA = service.CreateSession('art-icf-f3-seq2-a', ExportDiagramToJson(threeNodeDoc, false), { id: 'u-a', name: 'Claire Dubois' }, true, false, 'diagram');
+        const sessionPeerB = service.CreateSession('art-icf-f3-seq2-b', ExportDiagramToJson(threeNodeDoc, false), { id: 'u-b', name: 'ICF Peer' }, true, false, 'diagram');
+        // Synchronize B to A's seeded document so both share exact initial clocks
+        sessionPeerB.ApplyRoomReset(btoa(Array.from(Y.encodeStateAsUpdate(sessionPeerA.YDoc), (b) => String.fromCharCode(b)).join('')));
+        const ctrlA = new DiagramSessionController(sessionPeerA);
+
+        // B deletes 'n-jury' locally (edges map retains raw 'e-1')
+        sessionPeerB.StopUndoCapture();
+        sessionPeerB.YDoc.transact(() => { sessionPeerB.YDoc.getMap('nodes').delete('n-jury'); }, 'local');
+        sessionPeerB.StopUndoCapture();
+        Y.applyUpdate(sessionPeerA.YDoc, Y.encodeStateAsUpdate(sessionPeerB.YDoc, Y.encodeStateVector(sessionPeerA.YDoc)), 'remote');
+
+        // A sees 'e-1' suppressed in materialized doc, but raw 'e-1' is still in Y.Map('edges')
+        const materializedAtA = ctrlA.ReadMaterialized()!.Document;
+        expect(materializedAtA.Edges).toHaveLength(0);
+        expect(sessionPeerA.YDoc.getMap('edges').has('e-1')).toBe(true);
+
+        // A edits unrelated node 'n-third' from materialized doc and commits gesture
+        const editedAtA = CloneDiagramValue(materializedAtA);
+        editedAtA.Nodes.find((n) => n.ID === 'n-third')!.Label = 'Archival — Verified';
+        expect(ctrlA.CommitGesture(editedAtA, materializedAtA)).toBe(true);
+        expect(sessionPeerA.YDoc.getMap('edges').has('e-1')).toBe(true);
+
+        // Sync A's edit to B, then B undoes deleting 'n-jury'
+        Y.applyUpdate(sessionPeerB.YDoc, Y.encodeStateAsUpdate(sessionPeerA.YDoc, Y.encodeStateVector(sessionPeerB.YDoc)), 'remote');
+        expect(sessionPeerB.Undo()).toBe(true);
+        Y.applyUpdate(sessionPeerA.YDoc, Y.encodeStateAsUpdate(sessionPeerB.YDoc, Y.encodeStateVector(sessionPeerA.YDoc)), 'remote');
+
+        const restoredAtA = ctrlA.ReadMaterialized()!.Document;
+        expect(restoredAtA.Nodes.find((n) => n.ID === 'n-jury')).toBeDefined();
+        expect(restoredAtA.Edges.find((e) => e.ID === 'e-1')).toBeDefined();
+        expect(restoredAtA.Nodes.find((n) => n.ID === 'n-third')?.Label).toBe('Archival — Verified');
+
+        ctrlA.Dispose();
+        sessionPeerA.Destroy();
+        sessionPeerB.Destroy();
+    });
+
+    it('restores complete row fields (Position, Label, Size) when undoing a delete after concurrent peer edits in Diagram session (Repair F-2)', () => {
+        const edits: Array<{ name: string; peerEdit: (m: Y.Map<unknown>) => void; verify: (n: DiagramDocument['Nodes'][number]) => void }> = [
+            {
+                name: 'Position',
+                peerEdit: (m) => m.set('Position', { X: 500, Y: 300 }),
+                verify: (n) => expect(n.Position).toEqual({ X: 100, Y: 40 }),
+            },
+            {
+                name: 'Label',
+                peerEdit: (m) => m.set('Label', 'Peer Renamed Intake'),
+                verify: (n) => expect(n.Label).toBe('Flight Intake'),
+            },
+            {
+                name: 'Size',
+                peerEdit: (m) => m.set('Size', { Width: 340, Height: 90 }),
+                verify: (n) => expect(n.Size).toEqual({ Width: 180, Height: 60 }),
+            },
+        ];
+
+        for (const tc of edits) {
+            const sessionA = service.CreateSession(
+                `art-icf-f2-${tc.name}`,
+                ExportDiagramToJson(createIcfDiagram(), false),
+                { id: 'u-a', name: 'Claire Dubois' },
+                true,
+                false,
+                'diagram',
+            );
+            const peerB = new Y.Doc();
+            Y.applyUpdate(peerB, Y.encodeStateAsUpdate(sessionA.YDoc));
+
+            // Peer B edits node 'n-intake'
+            peerB.transact(() => {
+                tc.peerEdit(peerB.getMap<Y.Map<unknown>>('nodes').get('n-intake')!);
+            }, 'local');
+            const bDelta = Y.encodeStateAsUpdate(peerB, Y.encodeStateVector(sessionA.YDoc));
+
+            // A deletes 'n-intake' before seeing B's edit
+            sessionA.StopUndoCapture();
+            sessionA.YDoc.transact(() => { sessionA.YDoc.getMap('nodes').delete('n-intake'); }, 'local');
+            sessionA.StopUndoCapture();
+
+            // A receives B's edit, then undoes
+            Y.applyUpdate(sessionA.YDoc, bDelta, 'remote');
+            expect(sessionA.Undo()).toBe(true);
+
+            const restoredMap = sessionA.YDoc.getMap<Y.Map<unknown>>('nodes').get('n-intake')!;
+            expect(restoredMap.has('Position')).toBe(true);
+            expect(restoredMap.has('Label')).toBe(true);
+            expect(restoredMap.has('Size')).toBe(true);
+            const materialized = MaterializeDiagramFromYDoc(sessionA.YDoc)!;
+            const restoredNode = materialized.Document.Nodes.find((n) => n.ID === 'n-intake')!;
+            tc.verify(restoredNode);
+
+            // Redo deletes the restored node cleanly; second undo restores it complete again
+            expect(sessionA.Redo()).toBe(true);
+            expect(sessionA.YDoc.getMap('nodes').has('n-intake')).toBe(false);
+            expect(sessionA.Undo()).toBe(true);
+            expect(sessionA.YDoc.getMap<Y.Map<unknown>>('nodes').get('n-intake')?.has(tc.name)).toBe(true);
+
+            peerB.destroy();
+            sessionA.Destroy();
+        }
+
+        // Merged-capture-window case: two rapid local deletes within 500ms captureTimeout merge via stack-item-updated
+        const sessionMerged = service.CreateSession(
+            'art-icf-f2-merged',
+            ExportDiagramToJson(createIcfDiagram(), false),
+            { id: 'u-a', name: 'Claire Dubois' },
+            true,
+            false,
+            'diagram',
+        );
+        const peerMerged = new Y.Doc();
+        Y.applyUpdate(peerMerged, Y.encodeStateAsUpdate(sessionMerged.YDoc));
+        peerMerged.transact(() => {
+            peerMerged.getMap<Y.Map<unknown>>('nodes').get('n-intake')!.set('Position', { X: 510, Y: 310 });
+            peerMerged.getMap<Y.Map<unknown>>('nodes').get('n-jury')!.set('Label', 'Peer Updated Jury');
+        }, 'local');
+        const mergedPeerDelta = Y.encodeStateAsUpdate(peerMerged, Y.encodeStateVector(sessionMerged.YDoc));
+
+        // Two rapid local deletes WITHOUT StopUndoCapture() between them -> merged into one undo item via stack-item-updated
+        sessionMerged.StopUndoCapture();
+        sessionMerged.YDoc.transact(() => { sessionMerged.YDoc.getMap('nodes').delete('n-intake'); }, 'local');
+        sessionMerged.YDoc.transact(() => { sessionMerged.YDoc.getMap('nodes').delete('n-jury'); }, 'local');
+        sessionMerged.StopUndoCapture();
+
+        Y.applyUpdate(sessionMerged.YDoc, mergedPeerDelta, 'remote');
+        expect(sessionMerged.Undo()).toBe(true);
+        const restoredIntake = sessionMerged.YDoc.getMap<Y.Map<unknown>>('nodes').get('n-intake');
+        const restoredJury = sessionMerged.YDoc.getMap<Y.Map<unknown>>('nodes').get('n-jury');
+        expect(restoredIntake?.has('Position')).toBe(true);
+        expect(restoredJury?.has('Label')).toBe(true);
+        const mergedMat = MaterializeDiagramFromYDoc(sessionMerged.YDoc)!;
+        expect(mergedMat.Document.Nodes.find((n) => n.ID === 'n-intake')?.Position).toEqual({ X: 100, Y: 40 });
+        expect(mergedMat.Document.Nodes.find((n) => n.ID === 'n-jury')?.Label).toBe('Jury Review');
+
+        peerMerged.destroy();
+        sessionMerged.Destroy();
     });
 });
