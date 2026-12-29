@@ -169,7 +169,7 @@ describe('Inbox Wave 3 Server Deliverables (OneDrive Shares, Capabilities, ViewC
     expect(requestedUrls[1]).not.toContain('?format=pdf');
     expect(xlsxRes?.Base64Content).toBeTruthy();
 
-    // 3. 403 surfaces informative Files.Read FallbackReason while keeping ExternalUrl
+    // 3. 403 surfaces informative Files.Read.All FallbackReason while keeping ExternalUrl
     const forbiddenUrl = 'https://icf01-my.sharepoint.com/personal/elena/Documents/denied-share.pdf';
     // encodeGraphShareUrlId encodes the URL, so mock HTTP 403 explicitly
     globalThis.fetch = vi.fn(async () => new Response('Forbidden', { status: 403 })) as typeof fetch;
@@ -183,7 +183,7 @@ describe('Inbox Wave 3 Server Deliverables (OneDrive Shares, Capabilities, ViewC
     expect(deniedRes?.Success).toBe(true);
     expect(deniedRes?.Base64Content).toBeUndefined();
     expect(deniedRes?.ExternalUrl).toBe(forbiddenUrl);
-    expect(deniedRes?.FallbackReason).toMatch(/Files\.Read/i);
+    expect(deniedRes?.FallbackReason).toContain('Files.Read.All');
 
     // 4. Redirect to non-Microsoft host is rejected cleanly
     globalThis.fetch = vi.fn(async () =>

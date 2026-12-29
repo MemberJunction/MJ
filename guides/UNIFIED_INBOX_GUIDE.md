@@ -63,11 +63,19 @@ flowchart LR
 
 Each channel implements `BaseInboxChannelProvider` (registered via `@RegisterClass`) and binds to a user's delegated OAuth or virtual account in `MJ: User Connected Accounts`:
 
-- **Microsoft 365 Outlook & Microsoft Teams** — delegated Microsoft Graph scopes (`User.ReadBasic.All` baseline plus optional shared-mailbox and Teams chat scopes), channel-native HTML delivery so bullet lists, quotes, and links render cleanly in Teams and Outlook instead of collapsing to flat text.
-- **Gmail (`GmailOAuth`)** — incremental history sync, label write-back, and HTML/MIME outbound formatting.
+- **Microsoft 365 Outlook & Microsoft Teams** — delegated Microsoft Graph scopes (`User.ReadBasic.All` and `Files.Read.All` baseline plus optional shared-mailbox and Teams chat scopes), channel-native HTML delivery so bullet lists, quotes, and links render cleanly in Teams and Outlook instead of collapsing to flat text, and deterministic email side-branch splitting.
+- **Gmail (`GmailOAuth`)** — incremental history sync, label write-back, HTML/MIME outbound formatting, and deterministic email side-branch splitting.
 - **Slack** — workspace channels, DMs, thread grouping, and Block Kit / mrkdwn conversion.
 - **MJ Collaboration Spaces (`MJCollaboration`)** — native virtual accounts surfacing internal MJ Collaboration Spaces side-by-side with external mail and chat.
 - **Local Multi-Source Fixtures (`LocalJsonMultiSource`)** — deterministic disk-backed multi-channel fixtures (`MJ_MOCK_COMM_DIR`) for offline demos and integration tests.
+
+### Privacy-Preserving Email Thread Fork & Side-Branch Splitting (`inbox-email-branching.ts`)
+
+Exchange (`conversationId`) and Gmail (`threadId`) intentionally share a single root conversation ID across forwards and private side-branches — which would otherwise lump a private 3-person forwarded sub-thread into a 7-person group thread and risk replying to the wrong audience. During email ingestion (`PersistNormalizedSyncItems`), Unified Inbox runs a deterministic, provider-agnostic partitioner (`packages/Communication/inbox-server/src/registries/inbox-email-branching.ts`):
+
+- **Canonical Participant Cohort** — Computes sorted lowercased unique `from ∪ to ∪ cc` addresses (`ComputeCanonicalParticipantCohort`, stripping display names and excluding BCC).
+- **Automatic Side-Branch Isolation** — Forks a message onto `${baseConversationId}::branch:${hash}` whenever an explicit forward (`Fwd:` / `Fw:`) changes the participant cohort OR whenever a reply drops participants from an existing multi-party branch (preserving `In-Reply-To` / `References` parent branch inheritance and legitimate single-branch CC additions with zero dropped recipients).
+- **Safe Upstream Reply Dispatch** — Both `OutlookGraphInboxProvider` and `GmailOAuthInboxProvider` strip `::branch:...` (`StripEmailThreadBranchSuffix`) before invoking Microsoft Graph or Gmail APIs, preserve the branch `ProviderThreadID` on the persisted receipt (`PreserveEmailBranchThreadIdOnReceipt`), and derive reply recipients strictly from that branch's messages so main-thread audiences never leak into private side-branches.
 
 ### Zero-Flash Sync Diffing
 
@@ -210,20 +218,23 @@ Both the inline Reply composer (`MJInboxComposerController`) and the New Message
 
 - **Toolbar & Live Inline Markdown Shortcuts** — Bold (`Cmd/Ctrl+B` or `**bold**`), Italic (`Cmd/Ctrl+I` or `*italic*`), Underline (`Cmd/Ctrl+U`), Strikethrough, Inline Code (`` `code` `` → `<code>`), Fenced Code Blocks (```` ```code``` ```` → `<pre><code>`), Bulleted List, Numbered List, Blockquote, Inline Link Popover (`Cmd/Ctrl+K`), Clear Formatting, and `Cmd/Ctrl+Enter` send.
 - **Dual Output & Outbound HTML Normalization** — Emits sanitized `BodyHTML` alongside clean `BodyPlainText`. Both client submission (`NormalizeOutboundInboxHtml`) and server dispatch convert any remaining literal backtick spans or fenced blocks into semantic `<code>` / `<pre><code>` markup so our rendered bubbles and Microsoft Teams/Outlook/Gmail recipients display formatted code cleanly.
-- **Tight Email Framing & Compact Queued Cards** — Outlook HTML emails strip trailing empty spacers (`TrimTrailingEmptyHtmlSpacers`), ignore blocked/pending/1x1 tracking images and single-column layout wrapper tables when sizing sandboxed iframes, and render queued undo-window cards compactly without excess blank padding.
+- **Tight Email Framing, Wide-Screen Chat Reading Lane & Non-Overlapping Undo** — Outlook HTML emails remain full-width and strip trailing empty spacers (`TrimTrailingEmptyHtmlSpacers`). Chat-stream threads (`Teams`, `Slack`, `MJ Collaboration`) right-align outgoing bubbles cleanly on narrow screens (`<= 960px`) and cap the chat lane at `max-width: 960px` (left-aligned within the reading pane) on wide screens (`> 960px`) so outgoing bubbles sit comfortably indented rather than flung across ultrawide monitors. Floating 10-second Server Undo toasts anchor bottom-left (never overlapping message bubbles or the composer), paired with an inline **`Undo`** button directly inside every Queued message's status banner.
+- **⌘K Deep-Link Thread List Auto-Scroll & Highlight** — Opening a deep-linked `?thread=<id>` (from Explorer `⌘K` Universal Search or a direct URL) automatically releases conflicting custom/unread filters, fetches off-page threads on demand (`FetchThreadByID`), renders them in the middle thread list, and smoothly centers and highlights the active row (`scrollIntoView({ block: 'center', behavior: 'smooth' })`).
 - **AI Draft Preservation** — Supports AI draft insertion (`SetDraftBody` / `InsertDraftText`) and retains in-progress drafts across reply/reply-all/forward mode switches.
 
 ![WYSIWYG rich composer with formatting toolbar and inline reply controls](images/unified-inbox/03-wysiwyg-rich-composer-and-views.png)
 
-### Teams-Style Document Thumbnail Cards & Slide-In Side-by-Side Preview Pane
+### Teams-Style Document Thumbnail Cards & Full-Width Slide-In Preview Pane (`⤢` / `⤡` / `Esc`)
 
-Attachment cards in both chat bubbles and email threads render as rich document cards (`.mj-inbox-att-doc-card`) with file-type badges, cloud source pills, and lazy raster thumbnails fetched via `Inbox.GetAttachmentContent` (`Variant: 'thumbnail'`) backed by Microsoft Graph DriveItem `/thumbnails` (for SharePoint/OneDrive files) and bounded raster image thumbnails in a per-user `UserScopedCacheKey` LRU server cache (`InboxAttachmentThumbnailCache`).
+Attachment cards in both chat bubbles and email threads render as rich document cards (`.mj-inbox-att-doc-card`) with file-type badges, cloud source pills, and lazy raster thumbnails fetched via `Inbox.GetAttachmentContent` (`Variant: 'thumbnail'`) backed by Microsoft Graph DriveItem `/thumbnails` (for SharePoint/OneDrive files via `Files.Read.All`) and bounded raster image thumbnails in a per-user `UserScopedCacheKey` LRU server cache (`InboxAttachmentThumbnailCache`).
 
-Clicking any attachment opens a **resizable slide-in side-by-side Document Preview Pane** alongside the conversation (auto-hiding and restoring the Inspector rail), complete with open-in-source link, download, print, zoom, and `Esc` close:
+Clicking any attachment opens a **resizable slide-in side-by-side Document Preview Pane** alongside the conversation (auto-hiding and restoring the Inspector rail), complete with open-in-source link, download, print, zoom, and **`⤢` Expand / `⤡` Back to Split View**:
 
+- **True Full-Width Takeover (`⤢` / `⤡` / `Esc`)** — Clicking **`Expand`** expands the Document Preview Pane to take over **100% of the message reading workspace** while keeping the top header bar and thread list visible (automatically rescaling PDF.js fit-width canvases). Clicking **`Back to Split View`** or pressing **`Esc`** once snaps cleanly back to normal side-by-side split width; pressing **`Esc`** again closes the preview pane.
 - **Images (incl. SVG)** — Rendered strictly via safe `<img>` data URLs (never inline SVG DOM injection).
-- **PDF** — Rendered inside a tracked `Blob` URL within a sandboxed `<iframe sandbox="" referrerpolicy="no-referrer">` plus 1-click download.
-- **Text / CSV / JSON / Markdown / Code** — Decoded via `TextDecoder` into `<pre><code>.textContent` (zero `innerHTML`).
+- **PDF & Office-to-PDF Conversion** — Verified `%PDF-` bytes render through a HiDPI PDF.js canvas viewer (with page navigation, zoom controls, and fit-width scaling) plus an unsandboxed `blob:` iframe fallback and 1-click download. Shared OneDrive/SharePoint `.docx`/`.pptx` files leverage Graph `/shares/u!{encoded}/driveItem/content?format=pdf` when `Files.Read.All` is granted, surfacing a clear fallback notice and direct external link when permission is absent.
+- **Spreadsheets (`.xlsx`, `.xls`, `.csv`, `.tsv`)** — Parsed safely into a bounded multi-sheet tabular grid with sticky column headers.
+- **Text / JSON / Markdown / Code** — Decoded via `TextDecoder` into `<pre><code>.textContent` (zero `innerHTML`).
 - **DOCX** — Zero-dependency bounded ZIP XML text preview with clean download fallback for binary Office archives.
 
 ### Outlook Attachment Reliability, Reactions, Linger-to-Read & Sync Lookback Governance

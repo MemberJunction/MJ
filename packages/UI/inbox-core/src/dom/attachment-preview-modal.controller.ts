@@ -221,11 +221,29 @@ export class MJInboxAttachmentPreviewModalController {
   }
 
   public Update(next: Partial<InboxAttachmentPreviewModalControllerOptions>): void {
+    const prevExpanded = Boolean(this.options.IsExpandedWidth);
     this.options = { ...this.options, ...next };
     if (next.IsOpen === false) {
       this.Close();
     } else {
       this.Render();
+      if (
+        next.IsExpandedWidth !== undefined &&
+        Boolean(next.IsExpandedWidth) !== prevExpanded &&
+        this.pdfMode === 'canvas' &&
+        this.pdfDoc &&
+        this.pdfFitWidth
+      ) {
+        const seq = this.openSeq;
+        const raf = this.container?.ownerDocument.defaultView?.requestAnimationFrame;
+        if (typeof raf === 'function') {
+          raf(() => {
+            void this.renderActivePdfCanvasPage(seq);
+          });
+        } else {
+          void this.renderActivePdfCanvasPage(seq);
+        }
+      }
     }
   }
 
@@ -355,9 +373,15 @@ export class MJInboxAttachmentPreviewModalController {
 
     if (this.isPaneMode() || !this.isNativeModalOpen) {
       this.contentListeners.Add(doc, 'keydown', (evt) => {
-        if ((evt as KeyboardEvent).key === 'Escape' && this.options.IsOpen) {
-          evt.preventDefault();
-          evt.stopPropagation();
+        const keyEvt = evt as KeyboardEvent;
+        if (keyEvt.defaultPrevented) return;
+        if (keyEvt.key === 'Escape' && this.options.IsOpen) {
+          keyEvt.preventDefault();
+          keyEvt.stopPropagation();
+          if (this.isPaneMode() && this.options.IsExpandedWidth && this.options.OnToggleExpandedWidth) {
+            this.options.OnToggleExpandedWidth();
+            return;
+          }
           this.Close();
         }
       });
@@ -876,13 +900,35 @@ export class MJInboxAttachmentPreviewModalController {
     }
 
     if (this.isPaneMode() && this.options.OnToggleExpandedWidth) {
-      const expandBtn = CreateInboxIconButton(
+      const isExpanded = Boolean(this.options.IsExpandedWidth);
+      const expandBtn = CreateBtn(
         doc,
-        this.options.IsExpandedWidth ? 'fa-solid fa-down-left-and-up-right-to-center' : 'fa-solid fa-up-right-and-down-left-from-center',
-        this.options.IsExpandedWidth ? 'Restore preview width' : 'Expand preview width',
+        isExpanded
+          ? 'mj-inbox-btn-secondary mj-inbox-att-preview-expand-btn'
+          : 'mj-inbox-btn-subtle mj-inbox-att-preview-expand-btn',
+        '',
         'inbox-att-preview-expand',
       );
-      expandBtn.setAttribute('aria-pressed', String(Boolean(this.options.IsExpandedWidth)));
+      expandBtn.setAttribute('aria-pressed', String(isExpanded));
+      expandBtn.setAttribute(
+        'aria-label',
+        isExpanded ? 'Collapse to side-by-side split view' : 'Expand preview to full width',
+      );
+      expandBtn.title = isExpanded
+        ? 'Back to split view (Esc)'
+        : 'Expand preview to full reading width';
+      const expandIcon = CreateEl(
+        doc,
+        'i',
+        isExpanded
+          ? 'fa-solid fa-down-left-and-up-right-to-center'
+          : 'fa-solid fa-up-right-and-down-left-from-center',
+      );
+      expandIcon.setAttribute('aria-hidden', 'true');
+      expandBtn.append(
+        expandIcon,
+        doc.createTextNode(isExpanded ? 'Back to Split View' : 'Expand'),
+      );
       this.contentListeners.Add(expandBtn, 'click', () => {
         this.options.OnToggleExpandedWidth?.();
       });
