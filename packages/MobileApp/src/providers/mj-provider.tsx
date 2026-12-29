@@ -126,7 +126,7 @@ class MobileGraphQLDataProvider extends GraphQLDataProvider {
         return GetMobileLocalStorageProvider();
     }
 
-    /** Saves the metadata snapshot, except between sign-out and the next sign-in (see {@link stopMetadataSaves}). */
+    /** Saves the metadata snapshot, except from sign-out until the next sign-in completes (see {@link stopMetadataSaves}). */
     public override async SaveLocalMetadataToStorage(): Promise<void> {
         if (!metadataSavesAllowed) {
             return;
@@ -141,7 +141,11 @@ class MobileGraphQLDataProvider extends GraphQLDataProvider {
     }
 }
 
-/** False from sign-out until the next sign-in starts. */
+/**
+ * False from sign-out until the next sign-in completes. Until then the metadata in memory can still be the
+ * signed-out session's. This is not per provider because there is only one: `new MobileGraphQLDataProvider()`
+ * returns the existing `GraphQLDataProvider` singleton.
+ */
 let metadataSavesAllowed = true;
 const metadataSavesInProgress = new Set<Promise<void>>();
 
@@ -153,6 +157,15 @@ async function stopMetadataSaves(provider: MobileGraphQLDataProvider | null): Pr
     metadataSavesAllowed = false;
     provider?.CancelPendingMetadataStorageSave();
     await Promise.allSettled(metadataSavesInProgress);
+}
+
+/** Lets a completed sign-in save its metadata again, and saves what was held back while it was signing in. */
+function resumeMetadataSaves(provider: MobileGraphQLDataProvider): void {
+    if (metadataSavesAllowed) {
+        return;
+    }
+    metadataSavesAllowed = true;
+    provider.ScheduleSaveLocalMetadataToStorage();
 }
 
 let mobileGraphQLProviderSingleton: MobileGraphQLDataProvider | null = null;
@@ -182,6 +195,7 @@ export function ResetLastCompletedBootIdentityForTesting(): void {
     lastCompletedBootIdentity = null;
     lastAttemptedBootIdentity = null;
     processStateDirty = false;
+    metadataSavesAllowed = true;
     mobileGraphQLProviderSingleton = null;
 }
 
@@ -434,9 +448,7 @@ async function reloadLoadedEnginesForSwitch(
     }
 }
 
-/** The provider for a sign-in that is starting, which may save its metadata again. */
 function getMobileGraphQLProvider(): MobileGraphQLDataProvider {
-    metadataSavesAllowed = true;
     if (!mobileGraphQLProviderSingleton) {
         mobileGraphQLProviderSingleton = new MobileGraphQLDataProvider();
     }
@@ -927,6 +939,7 @@ export function MJProviderRoot({ children }: { children: ReactNode }) {
             lastAttemptedBootIdentity = lastCompletedBootIdentity;
             processStateDirty = false;
             sessionEstablished = true;
+            resumeMetadataSaves(mobileProvider);
 
             const activeAuthTokenGetter = async (): Promise<string | null> => {
                 if (!canSessionRefresh()) {

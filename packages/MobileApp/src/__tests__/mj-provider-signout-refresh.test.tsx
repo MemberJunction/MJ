@@ -103,6 +103,7 @@ vi.mock('@memberjunction/graphql-dataprovider', () => {
     class MockGraphQLDataProvider {
         public CurrentUser = { ID: 'user-1', Name: 'Alex Member' };
         public CancelPendingMetadataStorageSave = vi.fn();
+        public ScheduleSaveLocalMetadataToStorage = vi.fn();
         public disposeWebSocketResources = vi.fn();
         public ResetCacheSequenceState = vi.fn();
         public ExecuteGQL = vi.fn(async () => ({}));
