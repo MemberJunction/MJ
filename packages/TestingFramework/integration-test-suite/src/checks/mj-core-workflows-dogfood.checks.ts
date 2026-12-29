@@ -683,6 +683,10 @@ async function createDisposableTestPrincipal(
     tracker.Cleanups.push(async () => {
         await ExecDialectSQL(
             ctx,
+            `DELETE FROM ${QuoteTable(ctx, 'UserNotification')} WHERE ${QuoteIdent(ctx, 'UserID')} = '${EscapeSQLString(userId)}'`,
+        );
+        await ExecDialectSQL(
+            ctx,
             `DELETE FROM ${QuoteTable(ctx, 'AuditLog')} WHERE ${QuoteIdent(ctx, 'UserID')} = '${EscapeSQLString(userId)}'`,
         );
         await DeleteRecordChangesForUser(ctx, userId);
@@ -827,11 +831,12 @@ async function runWF3RealDryRunExecution(ctx: IntegrationCheckContext): Promise<
         });
         await AIEngine.Instance.Config(true, ctx.User, ctx.Provider);
 
-        // Astra R3-C2 / Opus R3-M2: Run WF3 under a dedicated disposable Owner principal so every
-        // generated AgentRun and ActionExecutionLog is positively owned by this test alone.
+        // Astra R3-C2 / Opus R3-M2: Run WF3 under a dedicated disposable Developer+Integration principal
+        // (Type='User' so teardown never trips MJUserEntityServer's last-non-system-Owner delete guard
+        // on clean-room CI databases where only the System Owner exists).
         const wf3Owner = await createDisposableTestPrincipal(ctx, tracker, {
             tag: `wf3-owner-${suffix}`,
-            type: 'Owner',
+            type: 'User',
             roleNames: ['Developer', 'Integration', 'UI'],
         });
         const explicitLogIds: string[] = [];
@@ -955,7 +960,7 @@ async function runWF4SecurityAndGovernanceEnforcement(ctx: IntegrationCheckConte
         });
         const wf4Owner = await createDisposableTestPrincipal(ctx, tracker, {
             tag: `wf4-owner-${suffix}`,
-            type: 'Owner',
+            type: 'User',
             roleNames: ['Developer', 'Integration', 'UI'],
         });
         const trackedLogIds: string[] = [];
