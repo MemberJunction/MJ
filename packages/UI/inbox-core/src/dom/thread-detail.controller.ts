@@ -8,7 +8,11 @@
 
 import {
   ClassifyAttachmentForPreview,
+  InferAttachmentSourceLabel,
+  ResolveAttachmentFileTypeBadge,
+  ValidateSafeHttpsUrl,
 } from '../engines/attachment-preview.engine.js';
+import { HasVisibleHtmlContent } from '../engines/message-format.engine.js';
 import {
   CoalesceInboxConnectedRecords,
   CollectInboxRecordLinks,
@@ -22,6 +26,10 @@ import {
 } from '../engines/chat-stream.engine.js';
 import { ComputeInboxThreadDetailFingerprint } from '../engines/fingerprint.engine.js';
 import { IsChatChannelThread, IsUuidIdentifier } from '../engines/compose-reply.engine.js';
+import {
+  ApplyOptimisticReactionToggle,
+  ResolveEffectiveReactionCapabilities,
+} from '../engines/reactions.engine.js';
 import { RenderChatStreamList } from './chat-stream-renderer.js';
 import { InboxConnectedRecords } from './connected-records.js';
 import {
@@ -96,6 +104,7 @@ import {
 } from './dom-helpers.js';
 import { MJInboxAttachmentPreviewModalController } from './attachment-preview-modal.controller.js';
 import { MJInboxMessageActionPopoverController } from './message-action-popover.controller.js';
+import { BuildMessageReactionsBar } from './reaction-bar.js';
 import { InboxRecordPreviewHost, type InboxLinkFeedbackExecutionResult } from './record-preview-host.js';
 
 /** Configuration passed into {@link MJInboxThreadDetailController}. */
@@ -242,6 +251,10 @@ export class MJInboxThreadDetailController {
   /** Optimistic local overrides for message reactions keyed by lowercase message ID. */
   private readonly optimisticReactionsByMsgId = new Map<string, InboxMessageReactionModel[]>();
   private readonly pendingReactionKeys = new Set<string>();
+  /** Inline rollback error notices keyed by lowercase message ID. */
+  private readonly reactionErrorByMsgId = new Map<string, string>();
+  /** Message ID whose unrestricted "+ more reactions" popover is currently open. */
+  private openMoreReactionsMsgId: string | null = null;
   private lastRenderedThreadId: string | null = null;
   private lastDetailRenderFingerprint: string | null = null;
   private lastInspectorHost: HTMLElement | null = null;
@@ -366,6 +379,8 @@ export class MJInboxThreadDetailController {
       this.clearPerMessageOffersCache();
       this.actionPopoverCtrl?.Close(true);
       this.optimisticReactionsByMsgId.clear();
+      this.reactionErrorByMsgId.clear();
+      this.openMoreReactionsMsgId = null;
     }
     const nextOffersCacheSig = this.computePerMessageOffersCacheSignature();
     if (nextOffersCacheSig !== this.messageOffersCacheSignature) {
@@ -442,6 +457,8 @@ export class MJInboxThreadDetailController {
         ]),
       ]),
       this.openMessageActionsMenuId ?? '',
+      this.openMoreReactionsMsgId ?? '',
+      [...this.reactionErrorByMsgId.entries()],
       this.loadingMessageOffersId ?? '',
       this.messageOffersByMsgId.size,
       isDarkTheme,
@@ -757,6 +774,10 @@ export class MJInboxThreadDetailController {
     this.actionPopoverHost?.remove();
     this.actionPopoverHost = null;
     this.openMessageActionsMenuId = null;
+    this.openMoreReactionsMsgId = null;
+    this.reactionErrorByMsgId.clear();
+    this.optimisticReactionsByMsgId.clear();
+    this.pendingReactionKeys.clear();
     this.railDiscrepanciesExpanded = false;
     this.clearPendingDiscrepancyFocus();
     this.clearPerMessageOffersCache();
@@ -2660,10 +2681,24 @@ export class MJInboxThreadDetailController {
       },
       BuildMessageActionsDropdown: (message) =>
         this.buildMessageActionsDropdown(doc, thread, message, offers),
-      IsReactionCapable: this.isReactionCapableThread(thread),
+      IsReactionCapable: ResolveEffectiveReactionCapabilities(thread).Supported,
+      ReactionCapabilities: ResolveEffectiveReactionCapabilities(thread),
+      OpenMoreReactionsMsgId: this.openMoreReactionsMsgId,
       GetEffectiveReactions: (message) => this.getEffectiveReactions(message),
+      GetReactionError: (messageID) => this.reactionErrorByMsgId.get(messageID.toLowerCase()) ?? null,
       OnToggleReaction: (message, reactionType, emoji, action) => {
         void this.handleToggleReaction(message, reactionType, emoji, action);
+      },
+      OnToggleMoreReactionsPicker: (messageID) => {
+        this.openMoreReactionsMsgId = InboxIdsEqual(this.openMoreReactionsMsgId, messageID)
+          ? null
+          : messageID;
+        this.Render();
+      },
+      OnDismissReactionError: (messageID) => {
+        if (this.reactionErrorByMsgId.delete(messageID.toLowerCase())) {
+          this.Render();
+        }
       },
       BindEntityTrigger: (btn, link) => {
         this.previewHost?.BindTrigger(btn, link, 'inline', this.listeners);
@@ -3019,10 +3054,11 @@ export class MJInboxThreadDetailController {
         (!l.MessageID || InboxIdsEqual(l.MessageID, message.ID)),
     );
 
-    // Render rich sanitized HTML by default when BodyHTML exists, or clean typography +
+    // Render rich sanitized HTML by default when BodyHTML has visible content, or clean typography +
     // inline smart entity links + auto-collapsed quoted replies when viewing plain text.
     let inlineQuotedText: string | null = null;
-    if (showHtml && message.BodyHTML) {
+    const hasVisibleHtml = Boolean(showHtml && message.BodyHTML && HasVisibleHtmlContent(message.BodyHTML));
+    if (hasVisibleHtml && message.BodyHTML) {
       card.appendChild(
         CreateSandboxedHtmlFrame(doc, message.BodyHTML, `Message from ${message.SenderName}`, {
           IsDarkTheme: isDarkTheme,
@@ -3033,9 +3069,12 @@ export class MJInboxThreadDetailController {
       const segments = SplitPlainTextBodySegments(message.BodyPlainText || '');
       inlineQuotedText = segments.QuotedText;
 
-      const body = CreateEl(doc, 'div', 'mj-inbox-msg-body');
-      this.appendBodyWithEntityLinks(doc, body, segments.MainBody, activeLinks, 0);
-      card.appendChild(body);
+      const hasVisibleAttachments = (message.Attachments ?? []).some((a) => a.IsInline !== true);
+      if (segments.MainBody.trim().length > 0 || !hasVisibleAttachments) {
+        const body = CreateEl(doc, 'div', 'mj-inbox-msg-body');
+        this.appendBodyWithEntityLinks(doc, body, segments.MainBody, activeLinks, 0);
+        card.appendChild(body);
+      }
 
       if (segments.Signature) {
         const sigEl = CreateEl(doc, 'div', 'mj-inbox-msg-signature');
@@ -3077,7 +3116,8 @@ export class MJInboxThreadDetailController {
       card.appendChild(quoteWrap);
     }
 
-    if (message.Attachments && message.Attachments.length > 0) {
+    const visibleAttachments = (message.Attachments ?? []).filter((a) => a.IsInline !== true);
+    if (visibleAttachments.length > 0) {
       card.appendChild(this.buildAttachmentsRow(doc, message));
     }
 
@@ -3087,17 +3127,6 @@ export class MJInboxThreadDetailController {
     }
 
     return card;
-  }
-
-  private isReactionCapableThread(thread: InboxThreadModel): boolean {
-    if (thread.SupportsReactions === true) return true;
-    return (
-      thread.SourceChannelKind === 'Teams' ||
-      thread.SourceChannelKind === 'Slack' ||
-      thread.SourceChannelKind === 'Collaboration' ||
-      thread.ChannelDriverClass === 'TeamsDelegatedChat' ||
-      thread.ChannelDriverClass === 'MJCollaboration'
-    );
   }
 
   private getEffectiveReactions(message: InboxMessageModel): InboxMessageReactionModel[] {
@@ -3111,117 +3140,29 @@ export class MJInboxThreadDetailController {
     thread: InboxThreadModel,
     message: InboxMessageModel,
   ): HTMLElement | null {
-    const canReact = this.isReactionCapableThread(thread) && !message.IsDraft;
-    const reactions = this.getEffectiveReactions(message);
-    if (!canReact && reactions.length === 0) {
-      return null;
-    }
-
-    const bar = CreateEl(doc, 'div', 'mj-inbox-reactions-bar');
-    bar.dataset['testid'] = `inbox-msg-reactions-${message.ID}`;
-
-    for (const r of reactions) {
-      if (r.Count <= 0) continue;
-      const pill = doc.createElement('button');
-      pill.type = 'button';
-      pill.className = 'mj-inbox-reaction-pill';
-      pill.dataset['reacted'] = String(Boolean(r.ReactedByMe));
-      pill.dataset['reactionType'] = r.ReactionType;
-      pill.dataset['testid'] = `inbox-reaction-pill-${message.ID}-${r.ReactionType}`;
-      pill.setAttribute('aria-pressed', String(Boolean(r.ReactedByMe)));
-      const names = r.Users.map((u) => u.Name).filter(Boolean);
-      pill.title = names.length > 0 ? names.join(', ') : r.Emoji;
-      pill.append(
-        CreateEl(doc, 'span', 'mj-inbox-reaction-emoji', r.Emoji),
-        CreateEl(doc, 'span', 'mj-inbox-reaction-count', String(r.Count)),
-      );
-      if (canReact) {
-        this.listeners.Add(pill, 'click', () => {
-          void this.handleToggleReaction(message, r.ReactionType, r.Emoji, r.ReactedByMe ? 'remove' : 'add');
-        });
-      } else {
-        pill.disabled = true;
-      }
-      bar.appendChild(pill);
-    }
-
-    if (canReact) {
-      const quickOptions: ReadonlyArray<{ Emoji: string; ReactionType: string; Label: string }> = [
-        { Emoji: '👍', ReactionType: 'like', Label: 'Thumbs up' },
-        { Emoji: '❤️', ReactionType: 'heart', Label: 'Heart' },
-        { Emoji: '😂', ReactionType: 'laugh', Label: 'Laugh' },
-        { Emoji: '😮', ReactionType: 'surprised', Label: 'Surprised' },
-        { Emoji: '🎉', ReactionType: '🎉', Label: 'Celebrate' },
-      ];
-      const picker = CreateEl(doc, 'div', 'mj-inbox-quick-react-picker');
-      picker.dataset['testid'] = `inbox-msg-quick-react-${message.ID}`;
-      picker.setAttribute('role', 'group');
-      picker.setAttribute('aria-label', 'Quick reactions');
-
-      for (const opt of quickOptions) {
-        const existing = reactions.find(
-          (r) => r.ReactionType.toLowerCase() === opt.ReactionType.toLowerCase() || r.Emoji === opt.Emoji,
-        );
-        const btn = doc.createElement('button');
-        btn.type = 'button';
-        btn.className = 'mj-inbox-quick-react-btn';
-        btn.textContent = opt.Emoji;
-        btn.title = existing?.ReactedByMe ? `Remove ${opt.Label}` : `React with ${opt.Label}`;
-        btn.setAttribute('aria-label', btn.title);
-        btn.dataset['testid'] = `inbox-quick-react-${message.ID}-${opt.ReactionType}`;
-        this.listeners.Add(btn, 'click', () => {
-          void this.handleToggleReaction(
-            message,
-            opt.ReactionType,
-            opt.Emoji,
-            existing?.ReactedByMe ? 'remove' : 'add',
-          );
-        });
-        picker.appendChild(btn);
-      }
-      bar.appendChild(picker);
-    }
-
-    return bar;
-  }
-
-  private applyOptimisticReaction(
-    current: ReadonlyArray<InboxMessageReactionModel>,
-    reactionType: string,
-    emoji: string,
-    action: 'add' | 'remove',
-  ): InboxMessageReactionModel[] {
-    const typeLower = reactionType.trim().toLowerCase();
-    const out: InboxMessageReactionModel[] = [];
-    let matched = false;
-    for (const item of current) {
-      const isSame = item.ReactionType.trim().toLowerCase() === typeLower || item.Emoji === emoji;
-      if (!isSame) {
-        out.push({ ...item, Users: item.Users.map((u) => ({ ...u })) });
-        continue;
-      }
-      matched = true;
-      if (action === 'add') {
-        const alreadyMe = item.ReactedByMe;
-        const users = alreadyMe ? item.Users.map((u) => ({ ...u })) : [...item.Users.map((u) => ({ ...u })), { Name: 'You' }];
-        out.push({ ...item, Count: alreadyMe ? item.Count : item.Count + 1, Users: users, ReactedByMe: true });
-      } else {
-        const nextCount = Math.max(0, item.Count - (item.ReactedByMe ? 1 : 0));
-        if (nextCount > 0) {
-          out.push({ ...item, Count: nextCount, Users: item.Users.filter((u) => u.Name !== 'You'), ReactedByMe: false });
+    const caps = ResolveEffectiveReactionCapabilities(thread);
+    const msgKey = message.ID.toLowerCase();
+    return BuildMessageReactionsBar({
+      Document: doc,
+      Listeners: this.listeners,
+      Message: message,
+      Capabilities: caps,
+      Reactions: this.getEffectiveReactions(message),
+      IsMorePickerOpen: InboxIdsEqual(this.openMoreReactionsMsgId, message.ID),
+      InlineErrorMessage: this.reactionErrorByMsgId.get(msgKey) ?? null,
+      OnToggleReaction: (msg, reactionType, emoji, action) => {
+        void this.handleToggleReaction(msg, reactionType, emoji, action);
+      },
+      OnToggleMorePicker: (messageID) => {
+        this.openMoreReactionsMsgId = InboxIdsEqual(this.openMoreReactionsMsgId, messageID) ? null : messageID;
+        this.Render();
+      },
+      OnDismissError: (messageID) => {
+        if (this.reactionErrorByMsgId.delete(messageID.toLowerCase())) {
+          this.Render();
         }
-      }
-    }
-    if (!matched && action === 'add') {
-      out.push({
-        Emoji: emoji,
-        ReactionType: reactionType,
-        Count: 1,
-        Users: [{ Name: 'You' }],
-        ReactedByMe: true,
-      });
-    }
-    return out;
+      },
+    });
   }
 
   private async handleToggleReaction(
@@ -3230,18 +3171,26 @@ export class MJInboxThreadDetailController {
     emoji: string,
     action: 'add' | 'remove',
   ): Promise<void> {
+    const caps = ResolveEffectiveReactionCapabilities(this.options.Thread);
+    if (!caps.Supported || (action === 'remove' && caps.SupportsRemove === false)) {
+      return;
+    }
     const msgKey = message.ID.toLowerCase();
-    const pendingKey = `${msgKey}::${reactionType.toLowerCase()}`;
-    if (this.pendingReactionKeys.has(pendingKey)) return;
+    // Serialize per message (not per emoji) so rapid consecutive clicks cannot corrupt rollback snapshots (M2).
+    if (this.pendingReactionKeys.has(msgKey)) return;
 
     const prev = this.getEffectiveReactions(message);
-    const optimistic = this.applyOptimisticReaction(prev, reactionType, emoji, action);
+    const optimistic = ApplyOptimisticReactionToggle(prev, reactionType, emoji, action, {
+      MaxPerMessagePerUser: caps.MaxPerMessagePerUser,
+    });
     this.optimisticReactionsByMsgId.set(msgKey, optimistic);
-    this.pendingReactionKeys.add(pendingKey);
+    this.reactionErrorByMsgId.delete(msgKey);
+    this.openMoreReactionsMsgId = null;
+    this.pendingReactionKeys.add(msgKey);
     this.Render();
 
     if (!this.options.OnToggleMessageReaction) {
-      this.pendingReactionKeys.delete(pendingKey);
+      this.pendingReactionKeys.delete(msgKey);
       return;
     }
 
@@ -3253,21 +3202,25 @@ export class MJInboxThreadDetailController {
       });
       if (this.isDestroyed) return;
       if (res.Success) {
+        this.reactionErrorByMsgId.delete(msgKey);
         if (Array.isArray(res.Reactions)) {
           this.optimisticReactionsByMsgId.set(msgKey, res.Reactions);
         }
       } else {
-        // Rollback on failure & surface actionable error toast (e.g. missing ChatMessage.Send)
+        const errMessage = res.ErrorMessage || 'Unable to update reaction.';
         this.optimisticReactionsByMsgId.set(msgKey, [...prev]);
-        this.options.OnNotifyError?.(res.ErrorMessage || 'Unable to update reaction.');
+        this.reactionErrorByMsgId.set(msgKey, errMessage);
+        this.options.OnNotifyError?.(errMessage);
       }
     } catch (err) {
       if (!this.isDestroyed) {
+        const errMessage = err instanceof Error ? err.message : String(err);
         this.optimisticReactionsByMsgId.set(msgKey, [...prev]);
-        this.options.OnNotifyError?.(err instanceof Error ? err.message : String(err));
+        this.reactionErrorByMsgId.set(msgKey, errMessage);
+        this.options.OnNotifyError?.(errMessage);
       }
     } finally {
-      this.pendingReactionKeys.delete(pendingKey);
+      this.pendingReactionKeys.delete(msgKey);
       if (!this.isDestroyed && this.container) {
         this.Render();
       }
@@ -3277,7 +3230,8 @@ export class MJInboxThreadDetailController {
   private buildAttachmentsRow(doc: Document, message: InboxMessageModel): HTMLElement {
     const attRow = CreateEl(doc, 'div', 'mj-inbox-attachments-row');
     attRow.dataset['testid'] = `inbox-msg-attachments-${message.ID}`;
-    for (const att of message.Attachments ?? []) {
+    const visible = (message.Attachments ?? []).filter((a) => a.IsInline !== true);
+    for (const att of visible) {
       attRow.appendChild(
         this.buildAttachmentChip(doc, message, att, `inbox-msg-attachment-${att.ID}`),
       );
@@ -3290,29 +3244,36 @@ export class MJInboxThreadDetailController {
     message: InboxMessageModel,
     att: InboxAttachmentModel,
     testId: string,
-  ): HTMLButtonElement {
+  ): HTMLElement {
+    const safeExternalUrl = ValidateSafeHttpsUrl(att.ExternalUrl);
+    const isExternalReference =
+      Boolean(safeExternalUrl) &&
+      !att.ContentBase64 &&
+      (att.AttachmentKind === 'Reference' || !this.options.OnGetAttachmentContent);
+
+    const badge = ResolveAttachmentFileTypeBadge(att.FileName, att.ContentType);
+    const sourceLabel =
+      (att.SourceLabel && att.SourceLabel.trim()) ||
+      (safeExternalUrl ? InferAttachmentSourceLabel(safeExternalUrl) : undefined) ||
+      null;
+    const sizeText = att.SizeBytes > 0 ? FormatAttachmentSize(att.SizeBytes) : null;
+    const metaText = [sourceLabel, sizeText, att.ScanStatus ?? null].filter(Boolean).join(' · ');
+
+    if (isExternalReference && safeExternalUrl) {
+      return this.buildExternalReferenceAttachmentCard(doc, att, safeExternalUrl, badge, sourceLabel, metaText, testId);
+    }
+
     const dlKey = `${message.ID.toLowerCase()}:${att.ID.toLowerCase()}`;
     const isDownloading = this.downloadingAttachmentKeys.has(dlKey);
-    const canDownload = Boolean(att.ContentBase64 || this.options.OnGetAttachmentContent);
+    const canDownload = Boolean(att.ContentBase64 || this.options.OnGetAttachmentContent || safeExternalUrl);
 
-    const chip = CreateBtn(doc, 'mj-inbox-attachment-chip', '', testId);
+    const chip = CreateBtn(doc, 'mj-inbox-attachment-chip mj-inbox-attachment-card', '', testId);
+    chip.dataset['attachmentKind'] = (att.AttachmentKind ?? 'File').toLowerCase();
     chip.disabled = !canDownload || isDownloading;
-    chip.title = canDownload
-      ? `Preview ${att.FileName} (${FormatAttachmentSize(att.SizeBytes)})`
-      : `${att.FileName} (${FormatAttachmentSize(att.SizeBytes)})`;
+    const detailHint = metaText ? ` (${metaText})` : '';
+    chip.title = canDownload ? `Preview ${att.FileName}${detailHint}` : `${att.FileName}${detailHint}`;
 
-    const fileIcon = CreateEl(
-      doc,
-      'i',
-      isDownloading ? 'fa-solid fa-circle-notch fa-spin' : this.resolveAttachmentIcon(att),
-    );
-    fileIcon.setAttribute('aria-hidden', 'true');
-    const nameSpan = CreateEl(doc, 'span', 'mj-inbox-attachment-name', att.FileName);
-    const metaText = [FormatAttachmentSize(att.SizeBytes), att.ScanStatus ?? null]
-      .filter(Boolean)
-      .join(' · ');
-    const metaSpan = CreateEl(doc, 'span', 'mj-inbox-attachment-meta', metaText);
-    chip.append(fileIcon, nameSpan, metaSpan);
+    this.populateAttachmentCardContent(doc, chip, att, badge, metaText, isDownloading, false);
 
     if (canDownload) {
       this.listeners.Add(chip, 'click', () => {
@@ -3320,6 +3281,69 @@ export class MJInboxThreadDetailController {
       });
     }
     return chip;
+  }
+
+  private buildExternalReferenceAttachmentCard(
+    doc: Document,
+    att: InboxAttachmentModel,
+    safeExternalUrl: string,
+    badge: ReturnType<typeof ResolveAttachmentFileTypeBadge>,
+    sourceLabel: string | null,
+    metaText: string,
+    testId: string,
+  ): HTMLAnchorElement {
+    const link = doc.createElement('a');
+    link.className = 'mj-inbox-attachment-chip mj-inbox-attachment-card';
+    link.href = safeExternalUrl;
+    link.target = '_blank';
+    link.rel = 'noopener noreferrer';
+    link.dataset['testid'] = testId;
+    link.dataset['attachmentKind'] = 'reference';
+    const openTarget = sourceLabel ? ` in ${sourceLabel}` : '';
+    link.title = `Open ${att.FileName}${openTarget} (opens in new tab)`;
+    link.setAttribute('aria-label', `Open ${att.FileName}${openTarget} (opens in new tab)`);
+    this.populateAttachmentCardContent(doc, link, att, badge, metaText || 'External file', false, true);
+    return link;
+  }
+
+  private populateAttachmentCardContent(
+    doc: Document,
+    host: HTMLElement,
+    att: InboxAttachmentModel,
+    badge: ReturnType<typeof ResolveAttachmentFileTypeBadge>,
+    metaText: string,
+    isDownloading: boolean,
+    isExternalOpen: boolean,
+  ): void {
+    const badgeEl = CreateEl(doc, 'span', 'mj-inbox-attachment-badge');
+    badgeEl.dataset['fileTone'] = badge.Tone;
+    badgeEl.dataset['testid'] = `inbox-attachment-badge-${att.ID}`;
+    badgeEl.setAttribute('aria-hidden', 'true');
+    if (isDownloading) {
+      badgeEl.appendChild(CreateEl(doc, 'i', 'fa-solid fa-circle-notch fa-spin'));
+    } else {
+      badgeEl.textContent = badge.Label;
+    }
+
+    const infoEl = CreateEl(doc, 'span', 'mj-inbox-attachment-info');
+    const nameSpan = CreateEl(doc, 'span', 'mj-inbox-attachment-name', att.FileName);
+    infoEl.appendChild(nameSpan);
+    if (metaText) {
+      infoEl.appendChild(CreateEl(doc, 'span', 'mj-inbox-attachment-meta', metaText));
+    }
+
+    const actionEl = CreateEl(doc, 'span', 'mj-inbox-attachment-action');
+    actionEl.setAttribute('aria-hidden', 'true');
+    if (isExternalOpen) {
+      actionEl.append(
+        CreateEl(doc, 'span', 'mj-inbox-attachment-action-label', 'Open'),
+        CreateEl(doc, 'i', 'fa-solid fa-arrow-up-right-from-square'),
+      );
+    } else {
+      actionEl.appendChild(CreateEl(doc, 'i', this.resolveAttachmentIcon(att)));
+    }
+
+    host.append(badgeEl, infoEl, actionEl);
   }
 
   private resolveAttachmentIcon(att: InboxAttachmentModel): string {

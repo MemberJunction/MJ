@@ -158,10 +158,31 @@ export class InboxListChannelsServerOperation extends InboxListChannelsOperation
     provider: IMetadataProvider,
     user: UserInfo,
   ): Promise<InboxListChannelsOutput> {
-    const data = await getSharedInboxService().ListChannels(provider, user, Boolean(input.IncludeInactive));
-    return {
+    const service = getSharedInboxService();
+    const data = await service.ListChannels(provider, user, Boolean(input.IncludeInactive));
+    const enrichedChannelTypes = data.ChannelTypes.map((c) => {
       // fls-guard: loaded as the caller; width follows its user
-      ChannelTypesJSON: JSON.stringify(data.ChannelTypes.map((c) => c.GetAll())),
+      const row = { ...c.GetAll() };
+      const liveReactionCaps = service.ResolveChannelTypeReactionCapabilities(c);
+      let parsedCaps: Record<string, unknown> = {};
+      if (typeof row['CapabilitiesJSON'] === 'string' && row['CapabilitiesJSON'].trim()) {
+        try {
+          const parsed: unknown = JSON.parse(row['CapabilitiesJSON']);
+          if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+            parsedCaps = { ...(parsed as Record<string, unknown>) };
+          }
+        } catch {
+          parsedCaps = {};
+        }
+      }
+      parsedCaps['SupportsReactions'] = liveReactionCaps.Default.Supported;
+      parsedCaps['ReactionCapabilities'] = liveReactionCaps.Default;
+      parsedCaps['ReactionCapabilitiesByChannel'] = liveReactionCaps.ByChannel;
+      row['CapabilitiesJSON'] = JSON.stringify(parsedCaps);
+      return row;
+    });
+    return {
+      ChannelTypesJSON: JSON.stringify(enrichedChannelTypes),
       // fls-guard: loaded as the caller; width follows its user
       AccountsJSON: JSON.stringify(data.Accounts.map((a) => a.GetAll())),
       // fls-guard: loaded as the caller; width follows its user
@@ -206,6 +227,7 @@ export class InboxListThreadsServerOperation extends InboxListThreadsOperation {
 export interface InboxGetThreadOutputWithAudience extends InboxGetThreadOutput {
   FrontDoorContextJSON?: string;
   AudienceRecipientsJSON?: string;
+  ReactionCapabilitiesJSON?: string;
 }
 
 /** Typed extension of {@link InboxPreviewAudienceInput} carrying an optional caller-owned draft ID (R5-L2). */
@@ -259,6 +281,9 @@ export class InboxGetThreadServerOperation extends InboxGetThreadOperation {
       ReanchoredLinksJSON: JSON.stringify(res.ReanchoredLinks),
       TagsJSON: JSON.stringify(res.Tags),
       AudienceHash: res.AudienceHash ?? undefined,
+      ...(res.ReactionCapabilities
+        ? { ReactionCapabilitiesJSON: JSON.stringify(res.ReactionCapabilities) }
+        : {}),
       ...(res.AudienceRecipients && res.AudienceRecipients.length > 0
         ? { AudienceRecipientsJSON: JSON.stringify(res.AudienceRecipients) }
         : {}),
@@ -912,6 +937,7 @@ export interface InboxGetAttachmentContentOutput {
   ContentType?: string;
   Base64Content?: string;
   SizeBytes?: number;
+  ExternalUrl?: string;
   ErrorMessage?: string;
 }
 

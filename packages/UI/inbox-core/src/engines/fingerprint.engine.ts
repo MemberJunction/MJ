@@ -76,7 +76,7 @@ function projectEntityLinks(
 
 function projectAttachments(
   attachments: ReadonlyArray<InboxAttachmentModel> | undefined,
-): ReadonlyArray<readonly [string, string, string, number, boolean, string, string, number]> {
+): ReadonlyArray<readonly [string, string, string, number, boolean, string, string, number, string, string, string, string]> {
   if (!attachments || attachments.length === 0) return [];
   return attachments.map((a) => [
     normalizeIdKey(a.ID),
@@ -87,6 +87,10 @@ function projectAttachments(
     a.ScanStatus ?? '',
     normalizeIdKey(a.StoredOnDraftMessageID),
     a.ContentBase64 ? a.ContentBase64.length : 0,
+    a.ExternalUrl ?? '',
+    a.ThumbnailUrl ?? '',
+    a.AttachmentKind ?? '',
+    a.SourceLabel ?? '',
   ]);
 }
 
@@ -126,6 +130,10 @@ export function ComputeInboxThreadRowFingerprint(
     normalizeIdKey(thread.AccountID),
     thread.SenderName,
     thread.SenderAddress,
+    thread.LastMessageDirection ?? '',
+    thread.LastMessageSenderName ?? '',
+    thread.LastMessageSenderAddress ?? '',
+    thread.LastMessageIsCurrentUser ?? '',
     avatarLookupParticipants,
     thread.IsRead,
     thread.UnreadCount ?? 0,
@@ -204,6 +212,10 @@ export function ComputeInboxThreadSummaryFingerprint(thread: InboxThreadModel): 
     thread.Snippet,
     thread.SenderName,
     thread.SenderAddress,
+    thread.LastMessageDirection ?? '',
+    thread.LastMessageSenderName ?? '',
+    thread.LastMessageSenderAddress ?? '',
+    thread.LastMessageIsCurrentUser ?? '',
     projectParticipants(thread.Participants),
     thread.LastActivityAt,
     thread.Status,
@@ -226,6 +238,14 @@ export function ComputeInboxThreadSummaryFingerprint(thread: InboxThreadModel): 
     normalizeIdKey(thread.TriagePromptRunID),
     thread.TriageProvenance ? hashTextPayload(JSON.stringify(thread.TriageProvenance)) : '',
     Boolean(thread.SupportsReactions),
+    thread.ReactionCapabilities
+      ? [
+          thread.ReactionCapabilities.Supported,
+          thread.ReactionCapabilities.AllowedEmojis ?? null,
+          thread.ReactionCapabilities.SupportsRemove ?? true,
+          thread.ReactionCapabilities.MaxPerMessagePerUser ?? null,
+        ]
+      : null,
     thread.PromotionState ?? 'None',
     Boolean(thread.IsHydrated),
     thread.HydrationError ?? '',

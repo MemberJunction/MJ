@@ -60,7 +60,10 @@ import {
 import {
   BuildEffectiveInternalDomains,
   CreateFailClosedGovernancePolicy,
+  InferAttachmentMimeType,
+  InferAttachmentSourceLabel,
   IsEligibleReplyAnchorMessage,
+  ValidateSafeHttpsUrl,
   type InboxAccountFolderModel,
   type InboxAccountFoldersResult,
   type InboxAccountHealth,
@@ -71,10 +74,12 @@ import {
   type InboxCategoryOptionModel,
   type InboxAttachSubmission,
   type InboxAttachmentContentResult,
+  type InboxAttachmentKind,
   type InboxAttachmentModel,
   type InboxAudiencePreviewRequest,
   type InboxAudiencePreviewResult,
   type InboxChannelCategory,
+  type InboxChannelType,
   type InboxChannelTypeModel,
   type InboxComposeSubmission,
   type InboxConfirmSenderCandidateRequest,
@@ -113,6 +118,9 @@ import {
   type InboxPromotionTargetModel,
   type InboxPromptOptionModel,
   type InboxProviderActionDescriptorModel,
+  type InboxReactionCapabilities,
+  NormalizeReactionCapabilities,
+  UNSUPPORTED_REACTION_CAPABILITIES,
   type InboxRecipientCandidate,
   type InboxRecordTimelineItem,
   type InboxReplySubmission,
@@ -240,6 +248,10 @@ export interface InboxThreadSummaryRow {
   ThreadID: string;
   SenderName: string;
   SenderAddress: string;
+  LastMessageDirection?: 'Inbound' | 'Outbound';
+  LastMessageSenderName?: string;
+  LastMessageSenderAddress?: string;
+  LastMessageIsCurrentUser?: boolean;
   Participants: Array<{
     Name?: string;
     Address: string;
@@ -256,6 +268,7 @@ export interface InboxThreadSummaryRow {
   ChannelCategory?: MJInboxChannelTypeEntity['Category'];
   ChannelShape?: 'Mail' | 'Conversation' | 'Ticket';
   SourceChannelKind?: MJInboxMessageEntity['SourceChannelKind'];
+  ReactionCapabilities?: InboxReactionCapabilities;
 }
 
 /** JSON-serialized shape of `MJ: Inbox Messages` returned by `Inbox.GetThread`. */
@@ -392,6 +405,8 @@ interface ParsedCapabilities {
   CachePolicy?: string;
   ExternalAudienceAware?: boolean;
   SupportsReactions?: boolean;
+  ReactionCapabilities?: unknown;
+  ReactionCapabilitiesByChannel?: Record<string, unknown>;
   SupportsSourceTags?: boolean;
   SupportsSourceCorrelationMetadata?: boolean;
   DeclaredActions?: InboxProviderActionDescriptorModel[];
@@ -926,6 +941,7 @@ class InboxGetAttachmentContentClientOperation extends BaseRemotableOperation<
     ContentType?: string;
     Base64Content?: string;
     SizeBytes?: number;
+    ExternalUrl?: string;
     ErrorMessage?: string;
   }
 > {
@@ -1281,6 +1297,10 @@ export function ScrubRevokedThreadState(
     ...thread,
     Subject: '',
     Snippet: '',
+    LastMessageDirection: null,
+    LastMessageSenderName: null,
+    LastMessageSenderAddress: null,
+    LastMessageIsCurrentUser: null,
     TriageSummary: null,
     TriageProvenance: null,
     TriageCategoryName: null,
@@ -1517,6 +1537,10 @@ export class InboxRemoteDataAdapter {
         ...thread,
         Subject: '',
         Snippet: '',
+        LastMessageDirection: undefined,
+        LastMessageSenderName: undefined,
+        LastMessageSenderAddress: undefined,
+        LastMessageIsCurrentUser: undefined,
         TriageSummary: null,
         TriageProvenance: null,
         TriageCategoryName: null,
@@ -1812,6 +1836,7 @@ export class InboxRemoteDataAdapter {
       ContentType: res.Output.ContentType,
       Base64Content: res.Output.Base64Content,
       SizeBytes: res.Output.SizeBytes,
+      ...(res.Output.ExternalUrl ? { ExternalUrl: ValidateSafeHttpsUrl(res.Output.ExternalUrl) } : {}),
       ErrorMessage: res.Output.ErrorMessage ?? null,
     };
   }
@@ -3358,6 +3383,7 @@ export class InboxRemoteDataAdapter {
       ReanchoredLinksJSON?: string;
       TagsJSON?: string;
       AudienceHash?: string;
+      ReactionCapabilitiesJSON?: string;
       AudienceRecipientsJSON?: string;
     },
     accounts: ReadonlyArray<InboxAccountModel>,
@@ -3446,15 +3472,32 @@ export class InboxRemoteDataAdapter {
 
     const entityLinks = rawLinks.map((l) => this.mapEntityLinkRow(l, reanchoredByLinkId.Get(l.ID)));
     const account = accounts.find((a) => UUIDsEqual(a.ID, thread.AccountID));
-    const selfAddress = (account?.AddressOrHandle ?? this.provider.CurrentUser?.Email ?? '')
+    const isOrgShared = account?.AccountScope === 'OrgShared';
+    const selfAddress = (
+      isOrgShared
+        ? (this.provider.CurrentUser?.Email ?? '')
+        : (account?.AddressOrHandle ?? this.provider.CurrentUser?.Email ?? '')
+    )
       .trim()
       .toLowerCase();
+    const sendAuthorizedByMsgId = new UUIDMap<string>();
+    for (const rawMsg of rawMessages) {
+      const authId = (rawMsg as { SendAuthorizedByUserID?: string | null }).SendAuthorizedByUserID;
+      if (rawMsg.ID && typeof authId === 'string' && authId.trim()) {
+        sendAuthorizedByMsgId.Set(rawMsg.ID, authId.trim());
+      }
+    }
 
     const derived = this.deriveThreadMetadataFromMessages(
       messages,
       selfAddress,
       internalDomains,
       thread,
+      {
+        IsOrgShared: isOrgShared,
+        CurrentUserID: this.provider.CurrentUser?.ID ?? null,
+        SendAuthorizedByMsgId: sendAuthorizedByMsgId,
+      },
     );
     const resolvedSourceKind = resolveThreadSourceChannelKind(
       thread.SourceChannelKind,
@@ -3467,11 +3510,28 @@ export class InboxRemoteDataAdapter {
       thread.ChannelDriverClass,
       resolvedSourceKind,
     );
+    const hydratedReactionCaps =
+      typeof output.ReactionCapabilitiesJSON === 'string' && output.ReactionCapabilitiesJSON.trim()
+        ? NormalizeReactionCapabilities(
+            safeParseRecord<Record<string, unknown> | null>(output.ReactionCapabilitiesJSON, null),
+          )
+        : null;
+    const effectiveReactionCaps =
+      hydratedReactionCaps ??
+      (resolvedSourceKind ? account?.ReactionCapabilitiesByChannel?.[resolvedSourceKind] : undefined) ??
+      thread.ReactionCapabilities ??
+      account?.ReactionCapabilities;
 
     return {
       ...thread,
       ChannelDisplayName: resolvedChannelDisplayName,
       SourceChannelKind: resolvedSourceKind,
+      ...(effectiveReactionCaps
+        ? {
+            ReactionCapabilities: effectiveReactionCaps,
+            SupportsReactions: effectiveReactionCaps.Supported,
+          }
+        : {}),
       Subject: rawThread && 'Subject' in rawThread ? (rawThread.Subject ?? '') : thread.Subject,
       Snippet: rawThread && 'Snippet' in rawThread ? (rawThread.Snippet ?? '') : thread.Snippet,
       LastActivityAt: rawThread?.LastMessageAt
@@ -3479,6 +3539,12 @@ export class InboxRemoteDataAdapter {
         : thread.LastActivityAt,
       Status: rawThread?.Status ? MapThreadStatus(rawThread.Status) : thread.Status,
       IsRead: rawThread ? Boolean(rawThread.IsRead) : thread.IsRead,
+      UnreadCount:
+        rawThread && typeof rawThread.UnreadCount === 'number'
+          ? rawThread.UnreadCount
+          : rawThread?.IsRead
+            ? 0
+            : thread.UnreadCount,
       IsStarred: rawThread ? Boolean(rawThread.IsStarred) : thread.IsStarred,
       NeedsReply: rawThread ? Boolean(rawThread.NeedsReply) : thread.NeedsReply,
       IsExternalAudience: rawThread ? Boolean(rawThread.IsExternalAudience) : thread.IsExternalAudience,
@@ -3491,6 +3557,10 @@ export class InboxRemoteDataAdapter {
       MessageCount: rawThread?.MessageCount ?? (messages.length || thread.MessageCount),
       SenderName: derived.SenderName,
       SenderAddress: derived.SenderAddress,
+      LastMessageDirection: derived.LastMessageDirection,
+      LastMessageSenderName: derived.LastMessageSenderName,
+      LastMessageSenderAddress: derived.LastMessageSenderAddress,
+      LastMessageIsCurrentUser: derived.LastMessageIsCurrentUser,
       Participants: persistedChatParticipants.length > 0 ? persistedChatParticipants : derived.Participants,
       HasSentMessage: derived.HasSentMessage,
       MessagesPerHour: derived.MessagesPerHour,
@@ -3510,9 +3580,18 @@ export class InboxRemoteDataAdapter {
     selfAddressLower: string,
     internalDomains: ReadonlyArray<string>,
     fallback: InboxThreadModel,
+    ownership?: {
+      IsOrgShared: boolean;
+      CurrentUserID: string | null;
+      SendAuthorizedByMsgId: UUIDMap<string>;
+    },
   ): {
     SenderName: string;
     SenderAddress: string;
+    LastMessageDirection: 'Inbound' | 'Outbound' | null;
+    LastMessageSenderName: string | null;
+    LastMessageSenderAddress: string | null;
+    LastMessageIsCurrentUser: boolean | null;
     Participants: InboxParticipantModel[];
     HasSentMessage: boolean;
     MessagesPerHour: number;
@@ -3522,6 +3601,10 @@ export class InboxRemoteDataAdapter {
       return {
         SenderName: fallback.SenderName,
         SenderAddress: fallback.SenderAddress,
+        LastMessageDirection: fallback.LastMessageDirection ?? null,
+        LastMessageSenderName: fallback.LastMessageSenderName ?? null,
+        LastMessageSenderAddress: fallback.LastMessageSenderAddress ?? null,
+        LastMessageIsCurrentUser: fallback.LastMessageIsCurrentUser ?? null,
         // R4-M10: On a hydrated thread with 0 messages, never fall back to potentially stale or
         // BCC-contaminated summary participants.
         Participants: [],
@@ -3537,11 +3620,35 @@ export class InboxRemoteDataAdapter {
     );
     const eligibleMessages = messages.filter(IsEligibleReplyAnchorMessage);
     const latestEligibleInbound = [...eligibleMessages].reverse().find((m) => m.Direction === 'Inbound');
+    const latestAny = nonDrafts[nonDrafts.length - 1] ?? messages[messages.length - 1]!;
+    // Match server-side Snippet semantics: queued/sending/failed/pending-approval replies have not updated
+    // thread.Snippet yet, so attribution must reflect the latest committed ('None' | 'Sent') message.
+    const committedMsgs = nonDrafts.filter(
+      (m) => m.OutboxState === undefined || m.OutboxState === 'None' || m.OutboxState === 'Sent',
+    );
+    const latestCommitted =
+      committedMsgs[committedMsgs.length - 1] ??
+      latestEligibleInbound ??
+      eligibleMessages[eligibleMessages.length - 1] ??
+      latestAny;
     const primaryMsg =
       latestEligibleInbound ??
       eligibleMessages[eligibleMessages.length - 1] ??
-      nonDrafts[nonDrafts.length - 1] ??
-      messages[messages.length - 1]!;
+      latestAny;
+    const latestSenderAddr = (latestCommitted.SenderAddress ?? '').trim();
+    const latestMatchesSelf =
+      selfAddressLower.length > 0 && latestSenderAddr.toLowerCase() === selfAddressLower;
+    const lastMessageDirection: 'Inbound' | 'Outbound' =
+      latestCommitted.Direction === 'Outbound' || latestMatchesSelf ? 'Outbound' : 'Inbound';
+    const isOrgShared = Boolean(ownership?.IsOrgShared);
+    const authorizedBy = ownership?.SendAuthorizedByMsgId.Get(latestCommitted.ID) ?? null;
+    const lastMessageIsCurrentUser = isOrgShared
+      ? lastMessageDirection === 'Outbound' &&
+        (Boolean(authorizedBy && ownership?.CurrentUserID && UUIDsEqual(authorizedBy, ownership.CurrentUserID)) ||
+          latestMatchesSelf)
+      : lastMessageDirection === 'Outbound';
+    const lastMessageSenderName = latestCommitted.SenderName || latestSenderAddr || null;
+    const lastMessageSenderAddress = latestSenderAddr || null;
 
     const participantMap = new Map<string, InboxParticipantModel>();
     const addParticipant = (p: InboxParticipantModel) => {
@@ -3613,6 +3720,10 @@ export class InboxRemoteDataAdapter {
     return {
       SenderName: primaryMsg.SenderName || primaryMsg.SenderAddress || fallback.SenderName,
       SenderAddress: primaryMsg.SenderAddress || fallback.SenderAddress,
+      LastMessageDirection: lastMessageDirection,
+      LastMessageSenderName: lastMessageSenderName,
+      LastMessageSenderAddress: lastMessageSenderAddress,
+      LastMessageIsCurrentUser: lastMessageIsCurrentUser,
       Participants:
         eligibleMessages.length > 0
           ? Array.from(participantMap.values())
@@ -3870,6 +3981,27 @@ export class InboxRemoteDataAdapter {
       row.DriverClass === 'SharedMailbox' ||
       row.DriverClass === 'LocalJsonMultiSource';
 
+    const parsedReactionCaps = NormalizeReactionCapabilities(caps.ReactionCapabilities);
+    let parsedReactionCapsByChannel:
+      | Partial<Record<InboxChannelType, InboxReactionCapabilities>>
+      | undefined;
+    if (
+      caps.ReactionCapabilitiesByChannel &&
+      typeof caps.ReactionCapabilitiesByChannel === 'object' &&
+      !Array.isArray(caps.ReactionCapabilitiesByChannel)
+    ) {
+      const map: Partial<Record<InboxChannelType, InboxReactionCapabilities>> = {};
+      for (const [key, value] of Object.entries(caps.ReactionCapabilitiesByChannel)) {
+        const normalized = NormalizeReactionCapabilities(value);
+        if (normalized) {
+          map[key as InboxChannelType] = normalized;
+        }
+      }
+      if (Object.keys(map).length > 0) {
+        parsedReactionCapsByChannel = map;
+      }
+    }
+
     return {
       ID: row.ID,
       Name: row.Name,
@@ -3888,7 +4020,17 @@ export class InboxRemoteDataAdapter {
         ReadStateMode: readStateMode,
         CachePolicy: caps.CachePolicy === 'NoCache' ? 'NoCache' : 'EncryptedBodyCache',
         ExternalAudienceAware: caps.ExternalAudienceAware ?? true,
-        ...(typeof caps.SupportsReactions === 'boolean' ? { SupportsReactions: caps.SupportsReactions } : {}),
+        ...(parsedReactionCaps
+          ? {
+              SupportsReactions: parsedReactionCaps.Supported,
+              ReactionCapabilities: parsedReactionCaps,
+            }
+          : typeof caps.SupportsReactions === 'boolean'
+            ? { SupportsReactions: caps.SupportsReactions }
+            : {}),
+        ...(parsedReactionCapsByChannel
+          ? { ReactionCapabilitiesByChannel: parsedReactionCapsByChannel }
+          : {}),
         SupportsSourceTags:
           typeof caps.SupportsSourceTags === 'boolean' ? caps.SupportsSourceTags : defaultSourceSyncCapable,
         SupportsSourceCorrelationMetadata:
@@ -3971,6 +4113,12 @@ export class InboxRemoteDataAdapter {
       IsActive: Boolean(row.IsActive),
       SyncTagsToSource: syncTagsToSource,
       WriteCorrelationIdToSource: writeCorrelationIdToSource,
+      ...(ch?.Capabilities.ReactionCapabilities
+        ? { ReactionCapabilities: ch.Capabilities.ReactionCapabilities }
+        : {}),
+      ...(ch?.Capabilities.ReactionCapabilitiesByChannel
+        ? { ReactionCapabilitiesByChannel: ch.Capabilities.ReactionCapabilitiesByChannel }
+        : {}),
       ...(rawGroupLabel ? { GroupLabel: rawGroupLabel } : {}),
       ...(includedFolders && includedFolders.length > 0 ? { IncludedFolders: includedFolders } : {}),
     };
@@ -4022,6 +4170,11 @@ export class InboxRemoteDataAdapter {
       Snippet: row.Snippet ?? '',
       SenderName: summary?.SenderName || summary?.SenderAddress || '(Sender loading...)',
       SenderAddress: summary?.SenderAddress ?? '',
+      LastMessageDirection: summary?.LastMessageDirection ?? null,
+      LastMessageSenderName: summary?.LastMessageSenderName ?? null,
+      LastMessageSenderAddress: summary?.LastMessageSenderAddress ?? null,
+      LastMessageIsCurrentUser:
+        typeof summary?.LastMessageIsCurrentUser === 'boolean' ? summary.LastMessageIsCurrentUser : null,
       Participants: participants,
       LastActivityAt: toIsoString(row.LastMessageAt ?? row.__mj_UpdatedAt, new Date().toISOString()),
       Status: MapThreadStatus(row.Status),
@@ -4041,13 +4194,19 @@ export class InboxRemoteDataAdapter {
       TriageCategoryName: row.TriageCategory ?? null,
       TriageSummary: row.TriageSummary ?? null,
       TriagePromptRunID: row.TriagePromptRunID ?? null,
-      SupportsReactions:
-        Boolean(ch?.Capabilities.SupportsReactions) ||
-        sourceChannelKind === 'Teams' ||
-        sourceChannelKind === 'Slack' ||
-        sourceChannelKind === 'Collaboration' ||
-        channelDriverClass === 'TeamsDelegatedChat' ||
-        channelDriverClass === 'MJCollaboration',
+      ...(() => {
+        const resolvedReactionCaps =
+          NormalizeReactionCapabilities(summary?.ReactionCapabilities) ??
+          (sourceChannelKind ? ch?.Capabilities.ReactionCapabilitiesByChannel?.[sourceChannelKind] : undefined) ??
+          ch?.Capabilities.ReactionCapabilities ??
+          (ch?.Capabilities.SupportsReactions === true
+            ? { Supported: true, AllowedEmojis: null, SupportsRemove: true }
+            : { ...UNSUPPORTED_REACTION_CAPABILITIES });
+        return {
+          ReactionCapabilities: resolvedReactionCaps,
+          SupportsReactions: resolvedReactionCaps.Supported,
+        };
+      })(),
       PromotionState: row.PromotionState ?? 'None',
       EntityLinks: [],
       Messages: [],
@@ -4070,6 +4229,12 @@ export class InboxRemoteDataAdapter {
       IsInline?: boolean;
       isInline?: boolean;
       ScanStatus?: 'Clean' | 'Pending' | 'Blocked' | 'Not Scanned';
+      ExternalUrl?: string;
+      contentUrl?: string;
+      ThumbnailUrl?: string;
+      thumbnailUrl?: string;
+      AttachmentKind?: InboxAttachmentKind;
+      SourceLabel?: string;
     }>(row.AttachmentsJSON);
     const recipients: InboxParticipantModel[] = safeParseArray<unknown>(
       row.RecipientsJSON,
@@ -4141,20 +4306,32 @@ export class InboxRemoteDataAdapter {
       IsDraft: Boolean(row.IsDraft),
       Attachments: rawAttachments
         .filter((a) => Boolean(a.FileName || a.Name || a.name) && a.IsInline !== true && a.isInline !== true)
-        .map((a, idx) => ({
-          ID: a.ID ?? a.id ?? `${row.ID}-att-${idx}`,
-          FileName: (a.FileName ?? a.Name ?? a.name)!,
-          ContentType: a.ContentType ?? a.contentType ?? 'application/octet-stream',
-          SizeBytes:
-            typeof a.SizeBytes === 'number'
-              ? a.SizeBytes
-              : typeof a.size === 'number'
-                ? a.size
-                : 0,
-          IsInline: false,
-          ...(hasServerStoredDraftAttachments ? { StoredOnDraftMessageID: row.ID } : {}),
-          ScanStatus: a.ScanStatus,
-        })),
+        .map((a, idx) => {
+          const fileName = (a.FileName ?? a.Name ?? a.name)!;
+          const safeExternalUrl = ValidateSafeHttpsUrl(a.ExternalUrl ?? a.contentUrl);
+          const safeThumbnailUrl = ValidateSafeHttpsUrl(a.ThumbnailUrl ?? a.thumbnailUrl);
+          const sourceLabel =
+            (typeof a.SourceLabel === 'string' && a.SourceLabel.trim()) ||
+            (safeExternalUrl ? InferAttachmentSourceLabel(safeExternalUrl) : undefined);
+          return {
+            ID: a.ID ?? a.id ?? `${row.ID}-att-${idx}`,
+            FileName: fileName,
+            ContentType: InferAttachmentMimeType(fileName, a.ContentType ?? a.contentType),
+            SizeBytes:
+              typeof a.SizeBytes === 'number'
+                ? a.SizeBytes
+                : typeof a.size === 'number'
+                  ? a.size
+                  : 0,
+            IsInline: false,
+            ...(hasServerStoredDraftAttachments ? { StoredOnDraftMessageID: row.ID } : {}),
+            ScanStatus: a.ScanStatus,
+            ...(safeExternalUrl ? { ExternalUrl: safeExternalUrl } : {}),
+            ...(safeThumbnailUrl ? { ThumbnailUrl: safeThumbnailUrl } : {}),
+            ...(a.AttachmentKind ? { AttachmentKind: a.AttachmentKind } : {}),
+            ...(sourceLabel ? { SourceLabel: sourceLabel } : {}),
+          };
+        }),
       ...(reactions.length > 0 ? { Reactions: reactions } : {}),
     };
   }
