@@ -34,4 +34,11 @@ export {
   MJInboxRecordTimelineComponent,
   TimelineThreadOpenRequestedEventArgs,
 } from './lib/mj-inbox-record-timeline.component';
+export {
+  BuildInboxViewCacheKey,
+  INBOX_PREFETCH_PAGE_SIZE,
+  InboxEngine,
+  type InboxCachedViewSnapshot,
+  type InboxPrefetchedPage,
+} from './lib/inbox-engine';
 export type { InboxDocumentUrlProvider } from './lib/inbox-document-preview';

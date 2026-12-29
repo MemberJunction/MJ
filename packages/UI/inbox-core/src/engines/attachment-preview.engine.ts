@@ -5,7 +5,7 @@
  */
 
 /** High-level safe preview renderer category for an attachment. */
-export type InboxAttachmentPreviewKind = 'image' | 'pdf' | 'text' | 'docx' | 'unsupported';
+export type InboxAttachmentPreviewKind = 'image' | 'pdf' | 'spreadsheet' | 'text' | 'docx' | 'unsupported';
 
 /** Semantic badge tone key for file-type badges in attachment cards. */
 export type InboxAttachmentBadgeTone = 'pdf' | 'doc' | 'xls' | 'ppt' | 'img' | 'file';
@@ -82,10 +82,21 @@ const IMAGE_EXT_TO_MIME: Readonly<Record<string, string>> = {
   avif: 'image/avif',
 };
 
+const SPREADSHEET_EXTENSIONS = new Set<string>(['xlsx', 'xls', 'csv', 'tsv']);
+
+const SPREADSHEET_MIME_SET = new Set<string>([
+  'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  'application/vnd.ms-excel',
+  'application/msexcel',
+  'application/x-excel',
+  'application/x-msexcel',
+  'text/csv',
+  'application/csv',
+  'text/tab-separated-values',
+]);
+
 const TEXT_EXTENSIONS = new Set<string>([
   'txt',
-  'csv',
-  'tsv',
   'json',
   'md',
   'markdown',
@@ -344,6 +355,25 @@ export function ClassifyAttachmentForPreview(
     };
   }
 
+  if (
+    SPREADSHEET_MIME_SET.has(rawMime) ||
+    rawMime.includes('spreadsheet') ||
+    rawMime.includes('excel') ||
+    SPREADSHEET_EXTENSIONS.has(ext)
+  ) {
+    const resolvedSheetMime =
+      rawMime === 'application/octet-stream' ? (EXTENSION_TO_MIME[ext] ?? 'application/vnd.ms-excel') : rawMime;
+    return {
+      Kind: 'spreadsheet',
+      NormalizedContentType: resolvedSheetMime,
+      FileExtension: ext || 'xlsx',
+      IconClass: 'fa-regular fa-file-excel',
+      KindLabel: ext === 'csv' ? 'CSV' : ext === 'tsv' ? 'TSV' : 'Spreadsheet',
+      CanPrint: true,
+      IsJson: false,
+    };
+  }
+
   if (rawMime === DOCX_MIME || ext === 'docx') {
     return {
       Kind: 'docx',
@@ -385,6 +415,28 @@ export function ClassifyAttachmentForPreview(
     CanPrint: false,
     IsJson: false,
   };
+}
+
+/**
+ * Verify that raw bytes contain a valid `%PDF-` header signature within the first 1024 bytes
+ * (per PDF 1.7 / ISO 32000-1 spec), ensuring non-PDF HTML/script payloads are never loaded
+ * into an unsandboxed PDF viewer frame.
+ */
+export function IsValidPdfBytes(bytes: Uint8Array): boolean {
+  if (!bytes || bytes.byteLength < 5) return false;
+  const searchLimit = Math.min(bytes.byteLength - 4, 1024);
+  for (let i = 0; i < searchLimit; i++) {
+    if (
+      bytes[i] === 0x25 && // %
+      bytes[i + 1] === 0x50 && // P
+      bytes[i + 2] === 0x44 && // D
+      bytes[i + 3] === 0x46 && // F
+      bytes[i + 4] === 0x2d // -
+    ) {
+      return true;
+    }
+  }
+  return false;
 }
 
 /** Decode a Base64 string into raw bytes cleanly across browser, jsdom, and Node runtimes. */

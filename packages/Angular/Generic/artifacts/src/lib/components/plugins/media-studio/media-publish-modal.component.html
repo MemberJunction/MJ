@@ -7,7 +7,10 @@
     (Close)="OnCancel()"
   >
     <div class="mpub-modal" data-testid="media-publish-modal">
-      @if (AllowAudioCutToggle) {
+      @if (PageResult) {
+        <mj-artifact-page-links [Result]="PageResult" />
+      } @else {
+      @if (AllowAudioCutToggle && !PageRetry && !IsPublishing) {
         <div class="mpub-kind-toggle" role="group" aria-label="Publish output format">
           <button
             type="button"
@@ -40,6 +43,7 @@
           id="mpub-title-input"
           type="text"
           class="mpub-input"
+          [disabled]="PageRetry || IsPublishing"
           [(ngModel)]="DraftTitle"
           placeholder="Enter a title for the published artifact..."
           data-testid="publish-title-input"
@@ -52,6 +56,7 @@
           id="mpub-desc-input"
           type="text"
           class="mpub-input"
+          [disabled]="PageRetry || IsPublishing"
           [(ngModel)]="DraftDescription"
           placeholder="Summary for downstream Docs, Slides, and Library consumers..."
           data-testid="publish-description-input"
@@ -126,12 +131,27 @@
         </mj-alert>
       }
 
+      @if (Provider) {
+        <label class="mpub-page-toggle">
+          <input type="checkbox" [ngModel]="!!PageDraft" (ngModelChange)="TogglePage($event)"
+                 [disabled]="IsPublishing || PageRetry" data-testid="publish-also-page" />
+          Also Publish to MJ Page
+        </label>
+        @if (PageDraft) {
+          <mj-artifact-page-options [Provider]="Provider" [Draft]="PageDraft" [Busy]="IsPublishing"
+            [Media]="meta.TargetKind !== 'Image'" [ContainsRestrictedData]="meta.ContainsRestrictedData" />
+        }
+      }
       @if (ErrorMessage) {
         <mj-alert Variant="error" data-testid="publish-error-alert">{{ ErrorMessage }}</mj-alert>
+      }
       }
     </div>
 
     <mj-dialog-actions>
+      @if (PageResult) {
+        <button type="button" mjButton variant="primary" (click)="OnCancel()">Done</button>
+      } @else {
       <button
         type="button"
         mjButton
@@ -158,6 +178,7 @@
       >
         Cancel
       </button>
+      }
     </mj-dialog-actions>
   </mj-dialog>
 }

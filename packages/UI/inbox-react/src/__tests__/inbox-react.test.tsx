@@ -228,4 +228,65 @@ describe('@memberjunction/inbox-react (L1R wrappers over @memberjunction/inbox-c
     expect(getByTestId('inbox-inspector').hidden).toBe(false);
     expect(change).toHaveBeenCalledTimes(2);
   });
+
+  it('supports Wave 3.5 L1R parity: full-width preview expand/Esc collapse, inline Queued Undo, and deep-link scrollIntoView', () => {
+    const scrollSpy = vi.fn();
+    HTMLElement.prototype.scrollIntoView = scrollSpy;
+    const cancelSpy = vi.fn(async () => true);
+
+    const data = makeData();
+    data.Threads[0]!.Messages[0]!.Attachments = [
+      {
+        ID: 'att-react-1',
+        FileName: 'icf-brief.txt',
+        ContentType: 'text/plain',
+        SizeBytes: 32,
+        ContentBase64: Buffer.from('ICF React parity preview content', 'utf8').toString('base64'),
+      },
+    ];
+    data.Threads[0]!.Messages.push({
+      ID: 'm-queued-react',
+      ThreadID: 't-1',
+      MessageKind: 'Reply',
+      Direction: 'Outbound',
+      SenderName: 'User',
+      SenderAddress: 'user@acme.internal',
+      Recipients: [{ Name: 'Maya Chen', Address: 'maya@acme.internal', Role: 'To', IsExternal: false }],
+      Subject: 'Re: Board Packet Review',
+      BodyPlainText: 'Queued reply in React L1R',
+      SentOrReceivedAt: '2026-12-25T09:05:00.000Z',
+      IsExternalAudience: false,
+      OutboxState: 'Queued',
+    });
+    data.InitialThreadID = 't-1';
+
+    const { container, getByTestId } = render(
+      <MJInboxWorkspace Data={data} Callbacks={{ OnCancelUndoOutbox: cancelSpy }} />,
+    );
+
+    // Deep-link initial thread auto-scrolled & highlighted
+    expect(scrollSpy).toHaveBeenCalledWith({ block: 'center', behavior: 'smooth' });
+
+    // Inline Queued [Undo] button cancels cleanly
+    const inlineUndo = getByTestId('inbox-queued-undo-m-queued-react');
+    fireEvent.click(inlineUndo);
+    expect(cancelSpy).toHaveBeenCalledWith('m-queued-react');
+
+    // Expand first message (older message in 2-message email thread) -> open attachment preview -> expand to full width -> Esc collapses back to split view
+    const collapsedBar = container.querySelector<HTMLButtonElement>('[data-testid="inbox-msg-collapsed-m-1"]');
+    if (collapsedBar) {
+      fireEvent.click(collapsedBar);
+    }
+    const attCard = container.querySelector<HTMLButtonElement>('.mj-inbox-att-doc-card');
+    expect(attCard).not.toBeNull();
+    fireEvent.click(attCard!);
+    const expandBtn = getByTestId('inbox-att-preview-expand');
+    fireEvent.click(expandBtn);
+    expect(container.querySelector<HTMLElement>('.mj-inbox-att-preview-host')?.dataset['expanded']).toBe('true');
+    expect(container.querySelector<HTMLElement>('.mj-inbox-reader-pane')?.hidden).toBe(true);
+
+    fireEvent.keyDown(document, { key: 'Escape' });
+    expect(container.querySelector<HTMLElement>('.mj-inbox-att-preview-host')?.dataset['expanded']).toBe('false');
+    expect(container.querySelector<HTMLElement>('.mj-inbox-reader-pane')?.hidden).toBe(false);
+  });
 });

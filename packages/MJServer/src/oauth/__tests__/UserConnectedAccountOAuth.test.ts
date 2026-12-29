@@ -2811,13 +2811,14 @@ describe('Incremental OAuth Consent (requestedScopes)', () => {
         // (Entra ID v2 honors admin consent and only prompts when a scope truly lacks consent)
         const expandedConnect = await service.StartConnectFlow('microsoft365', aliceUser, {
             Origin: 'http://localhost:4201',
-            Scopes: 'openid profile email offline_access User.Read Mail.ReadWrite Team.ReadBasic.All Channel.ReadBasic.All ChannelMessage.Read.All Chat.Read OnlineMeetings.ReadWrite OnlineMeetingTranscript.Read.All',
+            Scopes: 'openid profile email offline_access User.Read Mail.ReadWrite Files.Read.All Team.ReadBasic.All Channel.ReadBasic.All ChannelMessage.Read.All Chat.Read OnlineMeetings.ReadWrite OnlineMeetingTranscript.Read.All',
         });
         const expandedUrl = new URL(expandedConnect.AuthorizeUrl);
         expect(expandedUrl.searchParams.get('prompt')).toBe('select_account');
         const expandedScopeTokens = (expandedUrl.searchParams.get('scope') ?? '').split(' ');
         expect(expandedScopeTokens).toEqual(
             expect.arrayContaining([
+                'Files.Read.All',
                 'Team.ReadBasic.All',
                 'Channel.ReadBasic.All',
                 'ChannelMessage.Read.All',

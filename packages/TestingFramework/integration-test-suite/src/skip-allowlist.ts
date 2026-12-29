@@ -34,6 +34,12 @@ import { IntegrationCheckRegistry, type AllowedSkip } from '@memberjunction/test
 
 export const SKIP_ALLOWLIST: readonly AllowedSkip[] = [
     {
+        CheckId: 'docs-slides-sheets-library-client.DSLC16',
+        Gate: 'fixture',
+        Transport: 'client',
+        Reason: 'The stock test database has no streaming storage account or dedicated published output for MJ_IT_GUEST_MEDIA_VERSION_ID.'
+    },
+    {
         CheckId: 'graphql-fls-sqli-xss-pen-it.FS5',
         Gate: 'credentials',
         Reason: 'Needs a read-only database login: the MJAPI read-only connection (DB_READ_ONLY_USERNAME / DB_READ_ONLY_PASSWORD) is not configured on the deterministic lane.'

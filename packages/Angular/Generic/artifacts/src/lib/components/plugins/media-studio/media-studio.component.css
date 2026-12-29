@@ -368,6 +368,14 @@
   color: var(--mj-text-muted);
 }
 
+.ms-stage-cta-row {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--mj-space-2);
+  margin-top: var(--mj-space-2);
+}
+
 .ms-region-pin {
   position: absolute;
   transform: translate(-50%, -50%);

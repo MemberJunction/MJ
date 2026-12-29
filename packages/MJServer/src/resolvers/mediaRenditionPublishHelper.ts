@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { IMetadataProvider, LogError, RunView, UserInfo } from '@memberjunction/core';
 import {
     ArtifactPermissionEngine,
+    IsPageEmbedRecipeKey,
     MJArtifactEntity,
     MJArtifactRenditionEntity,
     MJArtifactVersionEntity,
@@ -12,7 +13,7 @@ import {
     type RenditionDataPolicy,
 } from '@memberjunction/core-entities';
 import { UserCache } from '@memberjunction/generic-database-provider';
-import { EscapeSQLString, IsValidUUID, UUIDsEqual } from '@memberjunction/global';
+import { EscapeSQLString, IsValidUUID, NormalizeUUID, UUIDsEqual } from '@memberjunction/global';
 
 export type ServerMediaPublishTargetKind = 'Image' | 'Video' | 'Audio';
 
@@ -58,6 +59,19 @@ const TARGET_TYPE_ID_BY_KIND: Record<ServerMediaPublishTargetKind, string> = {
 };
 
 const ALLOWED_TARGET_KINDS = new Set<ServerMediaPublishTargetKind>(['Image', 'Video', 'Audio']);
+
+/** Preserve governance on republish, but only reuse file metadata for the same bytes. */
+function copyPublishedCut(previous: MJArtifactRenditionEntity, next: MJArtifactRenditionEntity, fileID: string): void {
+    next.ContainsRestrictedData = previous.ContainsRestrictedData;
+    next.DataPolicyJSON = previous.DataPolicyJSON;
+    if (!UUIDsEqual(previous.FileID, fileID)) return;
+    next.EvidenceJSON = previous.EvidenceJSON;
+    next.Width = previous.Width;
+    next.Height = previous.Height;
+    next.DurationSeconds = previous.DurationSeconds;
+    next.SizeBytes = previous.SizeBytes;
+    next.EstimatedCost = previous.EstimatedCost;
+}
 
 function sanitizeFileName(title: string, format: string): string {
     const raw = title
@@ -188,6 +202,9 @@ export async function ExecuteServerPublishMediaRendition(
         };
     }
     const recipeKey = input.RecipeKey?.trim();
+    if (IsPageEmbedRecipeKey(recipeKey)) {
+        return { Success: false, ErrorMessage: 'Reserved rendition recipe.', TargetKind: targetKind, Title: cleanTitle };
+    }
     if (!recipeKey || recipeKey.length > 128) {
         return {
             Success: false,
@@ -301,6 +318,7 @@ export async function ExecuteServerPublishMediaRendition(
         ID: string;
         SourceArtifactVersionID?: string | null;
         FileID?: string | null;
+        RecipeKey: string;
         OutputArtifactVersionID?: string | null;
         ContainsRestrictedData?: boolean;
         DataPolicyJSON?: string | null;
@@ -308,8 +326,11 @@ export async function ExecuteServerPublishMediaRendition(
         {
             EntityName: 'MJ: Artifact Renditions',
             ExtraFilter: rendFilter,
-            Fields: ['ID', 'SourceArtifactVersionID', 'FileID', 'OutputArtifactVersionID', 'ContainsRestrictedData', 'DataPolicyJSON'],
-            MaxRows: 5,
+            BypassCache: true,
+            Fields: ['ID', 'RecipeKey', 'SourceArtifactVersionID', 'FileID', 'OutputArtifactVersionID', 'ContainsRestrictedData', 'DataPolicyJSON'],
+            OrderBy: '__mj_CreatedAt DESC',
+            // A prior restricted cut must still participate in policy checks after repeated publications.
+            IgnoreMaxRows: true,
             ResultType: 'simple',
         },
         systemUser,
@@ -324,6 +345,9 @@ export async function ExecuteServerPublishMediaRendition(
     }
     const existingRendRows = existingRendRes.Results ?? [];
     const existingRend = existingRendRows[0] ?? null;
+    if (IsPageEmbedRecipeKey(existingRend?.RecipeKey)) {
+        return { Success: false, ErrorMessage: 'Reserved rendition recipe.', TargetKind: targetKind, Title: cleanTitle };
+    }
     // Pass2-H1: If caller supplied an explicit RenditionID, verify it exists, belongs to
     // SourceArtifactVersionID, and (if already bound to a FileID) matches SourceFileID!
     if (input.RenditionID && IsValidUUID(input.RenditionID)) {
@@ -513,10 +537,10 @@ export async function ExecuteServerPublishMediaRendition(
 
         // 5. Upsert MJ: Artifact Renditions as SystemUser with RequestedByUserID = caller.ID (H3)
         //    MJArtifactRenditionEntityServer resolves RequestedByUserID as the effective actor and enforces full entitlement checks!
-        const rend = await provider.GetEntityObject<MJArtifactRenditionEntity>('MJ: Artifact Renditions', systemUser);
+        let rend = await provider.GetEntityObject<MJArtifactRenditionEntity>('MJ: Artifact Renditions', systemUser);
         if (existingRend?.ID) {
             const loaded = await rend.Load(existingRend.ID);
-            if (!loaded) {
+            if (!loaded || IsPageEmbedRecipeKey(rend.RecipeKey)) {
                 await rollback();
                 return {
                     Success: false,
@@ -534,13 +558,20 @@ export async function ExecuteServerPublishMediaRendition(
                 EvidenceJSON: rend.EvidenceJSON ?? null,
                 CompletedAt: rend.CompletedAt ?? null,
             };
-        } else {
+        }
+        // Published output bindings are immutable. An older Page or guest grant can still be serving that version.
+        const pinned = existingRend && rend.Status === 'Published' && !!rend.OutputArtifactVersionID &&
+            !UUIDsEqual(rend.OutputArtifactVersionID, ver.ID);
+        if (!existingRend || pinned) {
+            const previous = pinned ? rend : null;
+            if (previous) rend = await provider.GetEntityObject<MJArtifactRenditionEntity>('MJ: Artifact Renditions', systemUser);
             rend.NewRecord();
-            rend.SourceArtifactVersionID = input.SourceArtifactVersionID;
-            rend.RecipeKey = recipeKey;
+            rend.SourceArtifactVersionID = previous?.SourceArtifactVersionID ?? input.SourceArtifactVersionID;
+            rend.RecipeKey = previous?.RecipeKey ?? recipeKey;
             rend.InputDigest = createHash('sha256')
-                .update(`${input.SourceArtifactVersionID}:${recipeKey}:${input.SourceFileID}`)
+                .update([NormalizeUUID(rend.SourceArtifactVersionID), rend.RecipeKey, NormalizeUUID(input.SourceFileID), NormalizeUUID(ver.ID)].join(':'))
                 .digest('hex');
+            if (previous) copyPublishedCut(previous, rend, input.SourceFileID);
             rend.MediaKind = targetKind;
             rend.Format = input.Format?.trim() || 'bin';
         }
@@ -573,7 +604,7 @@ export async function ExecuteServerPublishMediaRendition(
                 Title: cleanTitle,
             };
         }
-        if (existingRend?.ID) {
+        if (existingRend && !pinned) {
             updatedRendition = rend;
         } else {
             createdRendition = rend;

@@ -1,6 +1,6 @@
 import type { IPageSpec } from '../types.js';
 
-/** A spec that uses every one of the 12 core blocks (canonical names and aliases mixed). */
+/** A spec that uses every one of the 13 core blocks (canonical names and aliases mixed). */
 export function BuildAllBlocksSpec(): IPageSpec {
     return {
         SchemaVersion: 1,
@@ -17,6 +17,7 @@ export function BuildAllBlocksSpec(): IPageSpec {
             { ID: 'checkout', Type: 'CheckoutEmbed', Props: { CheckoutKey: 'pk_live_checkout1', Src: 'https://evil.example.net/steal.js' } },
             { ID: 'widget', Type: 'WidgetEmbed', Props: { WidgetKey: 'pk_live_widget1' } },
             { ID: 'custom', Type: 'CustomIsland', Props: { Component: 'x-countdown', Src: '/islands/countdown.js', Height: 240, Config: { Target: '2027-05-01' } } },
+            { ID: 'library', Type: 'LibraryArtifact', Props: { ArtifactID: '80274359-cc39-4728-ab90-455732579507', VersionID: '467f6d38-d31f-499a-8792-b2e748374833', Audience: 'Public' } },
             { ID: 'footer', Type: 'SiteFooter', Props: { Text: 'See you there', LegalName: 'Harbor Society Inc.', Links: [{ Label: 'Privacy', Href: '/privacy' }] } },
         ],
         VariantOverrides: {

@@ -15,10 +15,11 @@
  */
 
 import {
-    Component, Input, ChangeDetectionStrategy, ChangeDetectorRef, inject,
+    Component, Input, Output, EventEmitter, ChangeDetectionStrategy, ChangeDetectorRef, inject,
 } from '@angular/core';
 import { Metadata } from '@memberjunction/core';
 import type { ERDNode, ERDField } from '@memberjunction/ng-entity-relationship-diagram';
+import { BuildErdDiagramDocumentFromCapture, type DiagramDocument, type ErdCaptureNodeInput, type ErdForeignKey } from '@memberjunction/diagram-core';
 import type { ColumnSpec, EntityTableSpec, ForeignKeySpec } from '../../database-designer.types.js';
 
 /** Which tab is currently active. */
@@ -66,6 +67,9 @@ export class DatabasePreviewPaneComponent {
 
     // ─── View state ────────────────────────────────────────────────────────
 
+    @Input() public ShowSaveAsEditableDiagram = true;
+    @Output() public SaveAsEditableDiagramRequested = new EventEmitter<DiagramDocument>();
+
     public ActiveTab: PreviewTab = 'diagram';
 
     public ErdNodes: ERDNode[] = [];
@@ -84,6 +88,52 @@ export class DatabasePreviewPaneComponent {
     public readonly ErdConfig = { showAllFields: true, maxNodeHeight: 520 } as const;
 
     // ─── Tab handler ───────────────────────────────────────────────────────
+
+    public OnSaveAsEditableDiagramClick(): void {
+        if (this.ErdNodes.length === 0) return;
+        const nodes: ErdCaptureNodeInput[] = this.ErdNodes.map((n) => ({
+            EntityID: n.id,
+            EntityName: n.name,
+            SchemaName: n.schemaName || 'dbo',
+            Fields: n.fields.map((f, idx) => ({
+                FieldID: f.id || `${n.id}:${f.name}`,
+                Name: f.name,
+                Type: f.type || 'nvarchar',
+                Ordinal: idx + 1,
+                Nullable: Boolean(f.allowsNull),
+                PrimaryKey: Boolean(f.isPrimaryKey),
+                Visible: true,
+            })),
+        }));
+        const nodeIdSet = new Set(this.ErdNodes.map((n) => n.id));
+        const fks: ErdForeignKey[] = [];
+        for (const n of this.ErdNodes) {
+            for (const f of n.fields) {
+                if (!f.relatedNodeId || !nodeIdSet.has(f.relatedNodeId)) continue;
+                const parent = this.ErdNodes.find((p) => p.id === f.relatedNodeId);
+                const parentPk = parent?.fields.find((pf) => pf.isPrimaryKey) ?? parent?.fields[0];
+                if (!parent || !parentPk) continue;
+                fks.push({
+                    RelationshipID: `${n.id}:${f.id || f.name}->${parent.id}:${parentPk.id || parentPk.name}`,
+                    Name: f.name,
+                    ChildEntityID: n.id,
+                    ParentEntityID: parent.id,
+                    Pairs: [{ ChildFieldID: f.id || `${n.id}:${f.name}`, ParentFieldID: parentPk.id || `${parent.id}:${parentPk.name}` }],
+                    Optional: Boolean(f.allowsNull),
+                    Unique: false,
+                });
+            }
+        }
+        const titleBase = this._tableDefinition.EntityName || this._tableDefinition.TableName || 'Database Designer';
+        const doc = BuildErdDiagramDocumentFromCapture({
+            Title: `${titleBase} — Editable ERD`,
+            CapturedAt: new Date().toISOString(),
+            SourceOrigin: 'database-designer',
+            Nodes: nodes,
+            ForeignKeys: fks,
+        });
+        this.SaveAsEditableDiagramRequested.emit(doc);
+    }
 
     public SelectTab(tab: PreviewTab): void {
         this.ActiveTab = tab;

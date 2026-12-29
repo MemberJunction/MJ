@@ -67,16 +67,45 @@ export interface InboxReactionCapabilities {
   MaxPerMessagePerUser?: number;
 }
 
+/** Provider conversation presentation & reply model. */
+export type InboxConversationModel = 'email-threaded' | 'chat-stream' | 'channel-threaded';
+
+/** Provider-supported reply capability verbs. */
+export type InboxReplyCapabilityMode = 'reply' | 'reply-all' | 'forward';
+
+/** User preference for default reply mode on multi-recipient email threads. */
+export type InboxDefaultEmailReplyMode = 'reply' | 'reply-all';
+
+/** Reading pane horizontal layout preference persisted per user (`'full'` default). */
+export type InboxReadingPaneWidthMode = 'full' | 'focused';
+
+/** Thread list re-sort behavior when the signed-in user sends a reply (`'chat-only'` default). */
+export type InboxBumpOnOwnReplyMode = 'chat-only' | 'always' | 'never';
+
 /** Channel capability contract shared between L0/L1 UI and hosts. */
 export interface InboxChannelCapabilitiesModel {
   Shape: 'Mail' | 'Conversation' | 'Ticket';
+  /** Provider conversation presentation model driving thread layout and composer ergonomics. */
+  ConversationModel?: InboxConversationModel;
+  /** Ordered reply verbs supported by this provider (e.g. `['reply', 'reply-all', 'forward']` vs `['reply']`). */
+  SupportedReplyModes?: ReadonlyArray<InboxReplyCapabilityMode>;
+  /** Whether users may edit To/CC/BCC recipients in the inline reply composer. */
+  SupportsRecipientEditing?: boolean;
+  /** Whether users may edit the conversation subject line. */
+  SupportsSubjectEditing?: boolean;
   SupportsRichHtml: boolean;
   SupportsThreads: boolean;
   SupportsAttachments: boolean;
+  /** Whether the channel supports calendar/meeting invite cards and RSVP actions. */
+  SupportsCalendar?: boolean;
+  /** Whether the channel supports quoting an individual message into the reply composer. */
+  SupportsQuoteReply?: boolean;
   ReadStateMode: 'Bidirectional' | 'SourceToMJ' | 'LocalOnly';
   CachePolicy: 'NoCache' | 'EncryptedBodyCache';
   ExternalAudienceAware: boolean;
   SupportsReactions?: boolean;
+  /** Ordered quick emoji palette supported by the provider (empty when `!SupportsReactions`). */
+  ReactionPalette?: ReadonlyArray<string>;
   /** Provider-driven emoji reaction capabilities for this channel type. */
   ReactionCapabilities?: InboxReactionCapabilities;
   /** Optional per-source-channel reaction capabilities for multi-source channel providers. */
@@ -372,6 +401,10 @@ export interface InboxAttachmentContentResult {
   SizeBytes?: number;
   /** Strictly validated `https://` URL when the attachment is a cloud reference (e.g. Teams SharePoint/OneDrive). */
   ExternalUrl?: string;
+  /** Informative non-fatal explanation surfaced when inline bytes couldn't be proxied (e.g. missing Files.Read.All scope). */
+  FallbackReason?: string | null;
+  /** Original MIME type when the server converted an Office document to PDF for inline preview. */
+  PreviewConvertedFrom?: string | null;
   ErrorMessage?: string | null;
 }
 
@@ -485,6 +518,14 @@ export interface InboxWorkspaceLayoutPrefs {
   PreviewPaneWidth?: number;
   /** External sender addresses or domains trusted to auto-load remote HTML images (non-forwarded). */
   TrustedImageSenders?: string[];
+  /** Default reply mode pre-selected on multi-recipient email-threaded messages (`'reply'` default). */
+  DefaultEmailReplyMode?: InboxDefaultEmailReplyMode;
+  /** Whether email-threaded conversations keep the full reply composer expanded at the bottom (default `false`). */
+  AlwaysShowEmailComposer?: boolean;
+  /** Reading pane horizontal measure (`'full'` fluid 100% default, or `'focused'` centered 860px). */
+  ReadingPaneWidth?: InboxReadingPaneWidthMode;
+  /** Whether sending your own reply bumps the thread to the top (`'chat-only'` default, `'always'`, or `'never'`). */
+  BumpOnOwnReply?: InboxBumpOnOwnReplyMode;
 }
 
 /** Default Undo Send delay in seconds (0 = send immediately). */
@@ -589,6 +630,26 @@ export function NormalizeInboxLayoutPrefs(
   const trustedImageSenders = Array.isArray(rawTrusted)
     ? normalizeTrustedSenderList(rawTrusted)
     : [...(previous?.TrustedImageSenders ?? [])];
+  const rawDefaultEmailReplyMode = raw?.DefaultEmailReplyMode ?? raw?.defaultEmailReplyMode;
+  const defaultEmailReplyMode: InboxDefaultEmailReplyMode =
+    rawDefaultEmailReplyMode === 'reply' || rawDefaultEmailReplyMode === 'reply-all'
+      ? rawDefaultEmailReplyMode
+      : previous?.DefaultEmailReplyMode ?? 'reply';
+  const rawAlwaysShowEmailComposer = raw?.AlwaysShowEmailComposer ?? raw?.alwaysShowEmailComposer;
+  const alwaysShowEmailComposer =
+    typeof rawAlwaysShowEmailComposer === 'boolean'
+      ? rawAlwaysShowEmailComposer
+      : previous?.AlwaysShowEmailComposer ?? false;
+  const rawReadingPaneWidth = raw?.ReadingPaneWidth ?? raw?.readingPaneWidth;
+  const readingPaneWidth: InboxReadingPaneWidthMode =
+    rawReadingPaneWidth === 'full' || rawReadingPaneWidth === 'focused'
+      ? rawReadingPaneWidth
+      : previous?.ReadingPaneWidth ?? 'full';
+  const rawBumpOnOwnReply = raw?.BumpOnOwnReply ?? raw?.bumpOnOwnReply;
+  const bumpOnOwnReply: InboxBumpOnOwnReplyMode =
+    rawBumpOnOwnReply === 'chat-only' || rawBumpOnOwnReply === 'always' || rawBumpOnOwnReply === 'never'
+      ? rawBumpOnOwnReply
+      : previous?.BumpOnOwnReply ?? 'chat-only';
   return {
     NavMode: navMode,
     NavCollapsed: navMode === 'hidden',
@@ -615,6 +676,10 @@ export function NormalizeInboxLayoutPrefs(
     AutoMarkReadMode: autoMarkReadMode,
     AutoMarkReadDelaySeconds: autoMarkReadDelaySeconds,
     TrustedImageSenders: trustedImageSenders,
+    DefaultEmailReplyMode: defaultEmailReplyMode,
+    AlwaysShowEmailComposer: alwaysShowEmailComposer,
+    ReadingPaneWidth: readingPaneWidth,
+    BumpOnOwnReply: bumpOnOwnReply,
   };
 }
 
@@ -653,10 +718,14 @@ export interface InboxUserSettings {
     ThreadViewStyle: 'classic' | 'timeline';
     Density: 'comfortable' | 'compact';
     EmailBackground: 'theme' | 'light';
+    ReadingPaneWidth: InboxReadingPaneWidthMode;
+    BumpOnOwnReply: InboxBumpOnOwnReplyMode;
   };
   Sending: {
     ConfirmExternalSend: boolean;
     UndoSendDelaySeconds: number;
+    DefaultEmailReplyMode: InboxDefaultEmailReplyMode;
+    AlwaysShowEmailComposer: boolean;
   };
   Sync: {
     AutoSyncIntervalSeconds: number;
@@ -694,10 +763,14 @@ export const DEFAULT_INBOX_USER_SETTINGS: Readonly<InboxUserSettings> = Object.f
     ThreadViewStyle: 'classic',
     Density: 'comfortable',
     EmailBackground: 'theme',
+    ReadingPaneWidth: 'full' as InboxReadingPaneWidthMode,
+    BumpOnOwnReply: 'chat-only' as InboxBumpOnOwnReplyMode,
   }),
   Sending: Object.freeze({
     ConfirmExternalSend: false,
     UndoSendDelaySeconds: DEFAULT_INBOX_UNDO_SEND_DELAY_SECONDS,
+    DefaultEmailReplyMode: 'reply' as InboxDefaultEmailReplyMode,
+    AlwaysShowEmailComposer: false,
   }),
   Sync: Object.freeze({
     AutoSyncIntervalSeconds: DEFAULT_INBOX_AUTO_SYNC_INTERVAL_SECONDS,
@@ -781,6 +854,16 @@ export function ParseInboxUserSettings(
           if (layout['EmailBackground'] === 'theme' || layout['EmailBackground'] === 'light') {
             base.Layout.EmailBackground = layout['EmailBackground'];
           }
+          if (layout['ReadingPaneWidth'] === 'full' || layout['ReadingPaneWidth'] === 'focused') {
+            base.Layout.ReadingPaneWidth = layout['ReadingPaneWidth'];
+          }
+          if (
+            layout['BumpOnOwnReply'] === 'chat-only' ||
+            layout['BumpOnOwnReply'] === 'always' ||
+            layout['BumpOnOwnReply'] === 'never'
+          ) {
+            base.Layout.BumpOnOwnReply = layout['BumpOnOwnReply'];
+          }
         }
         const sending = parsed['Sending'] as Record<string, unknown> | undefined;
         if (sending && typeof sending === 'object') {
@@ -791,6 +874,12 @@ export function ParseInboxUserSettings(
             base.Sending.UndoSendDelaySeconds = Math.round(
               Math.max(0, Math.min(MAX_INBOX_UNDO_SEND_DELAY_SECONDS, sending['UndoSendDelaySeconds'])),
             );
+          }
+          if (sending['DefaultEmailReplyMode'] === 'reply' || sending['DefaultEmailReplyMode'] === 'reply-all') {
+            base.Sending.DefaultEmailReplyMode = sending['DefaultEmailReplyMode'];
+          }
+          if (typeof sending['AlwaysShowEmailComposer'] === 'boolean') {
+            base.Sending.AlwaysShowEmailComposer = sending['AlwaysShowEmailComposer'];
           }
         }
         const sync = parsed['Sync'] as Record<string, unknown> | undefined;
@@ -859,10 +948,14 @@ export function ParseInboxUserSettings(
         ThreadViewStyle: normalizedLegacy.ThreadViewMode,
         Density: normalizedLegacy.Density,
         EmailBackground: normalizedLegacy.HtmlEmailCanvasMode === 'light-paper' ? 'light' : 'theme',
+        ReadingPaneWidth: normalizedLegacy.ReadingPaneWidth ?? 'full',
+        BumpOnOwnReply: normalizedLegacy.BumpOnOwnReply ?? 'chat-only',
       };
       base.Sending = {
         ConfirmExternalSend: Boolean(normalizedLegacy.RequireExternalConfirmation),
         UndoSendDelaySeconds: normalizedLegacy.UndoSendDelaySeconds ?? DEFAULT_INBOX_UNDO_SEND_DELAY_SECONDS,
+        DefaultEmailReplyMode: normalizedLegacy.DefaultEmailReplyMode ?? 'reply',
+        AlwaysShowEmailComposer: normalizedLegacy.AlwaysShowEmailComposer ?? false,
       };
       base.Sync = {
         AutoSyncIntervalSeconds: normalizedLegacy.AutoSyncIntervalSeconds ?? DEFAULT_INBOX_AUTO_SYNC_INTERVAL_SECONDS,
@@ -905,6 +998,10 @@ export function InboxUserSettingsToLayoutPrefs(
     HtmlEmailCanvasMode: settings.Layout.EmailBackground === 'light' ? 'light-paper' : 'match-theme',
     RequireExternalConfirmation: settings.Sending.ConfirmExternalSend,
     UndoSendDelaySeconds: settings.Sending.UndoSendDelaySeconds,
+    DefaultEmailReplyMode: settings.Sending.DefaultEmailReplyMode,
+    AlwaysShowEmailComposer: settings.Sending.AlwaysShowEmailComposer,
+    ReadingPaneWidth: settings.Layout.ReadingPaneWidth,
+    BumpOnOwnReply: settings.Layout.BumpOnOwnReply,
     AutoSyncIntervalSeconds: settings.Sync.AutoSyncIntervalSeconds,
     SyncTagsToSourceDefault: settings.Sync.SyncTagsToSource,
     WriteCorrelationIdToSourceDefault: settings.Sync.WriteCorrelationIdToSource,
@@ -932,10 +1029,15 @@ export function ApplyLayoutPrefsToInboxUserSettings(
       ThreadViewStyle: prefs.ThreadViewMode,
       Density: prefs.Density,
       EmailBackground: prefs.HtmlEmailCanvasMode === 'light-paper' ? 'light' : 'theme',
+      ReadingPaneWidth: prefs.ReadingPaneWidth ?? current.Layout.ReadingPaneWidth,
+      BumpOnOwnReply: prefs.BumpOnOwnReply ?? current.Layout.BumpOnOwnReply,
     },
     Sending: {
       ConfirmExternalSend: Boolean(prefs.RequireExternalConfirmation),
       UndoSendDelaySeconds: prefs.UndoSendDelaySeconds ?? DEFAULT_INBOX_UNDO_SEND_DELAY_SECONDS,
+      DefaultEmailReplyMode: prefs.DefaultEmailReplyMode ?? current.Sending.DefaultEmailReplyMode,
+      AlwaysShowEmailComposer:
+        prefs.AlwaysShowEmailComposer ?? current.Sending.AlwaysShowEmailComposer,
     },
     Sync: {
       AutoSyncIntervalSeconds: prefs.AutoSyncIntervalSeconds ?? DEFAULT_INBOX_AUTO_SYNC_INTERVAL_SECONDS,
@@ -1286,6 +1388,8 @@ export interface InboxThreadModel extends InboxRecordSources {
   SenderAddress: string;
   /** Direction of the latest non-draft message driving `Snippet` (`'Inbound' | 'Outbound'`). */
   LastMessageDirection?: 'Inbound' | 'Outbound' | null;
+  /** ISO timestamp of the latest inbound non-draft message (used by `BumpOnOwnReply` sorting). */
+  LastInboundAt?: string | null;
   /** Display name of the sender of the latest non-draft message driving `Snippet`. */
   LastMessageSenderName?: string | null;
   /** Address/UPN of the sender of the latest non-draft message driving `Snippet`. */
@@ -1318,6 +1422,10 @@ export interface InboxThreadModel extends InboxRecordSources {
   TriagePromptRunID?: string | null;
   TriageProvenance?: InboxTriageProvenanceModel | null;
   SupportsReactions?: boolean;
+  /** Server-authoritative provider capability metadata for this thread (zero hardcoded vendor UI branches). */
+  Capabilities?: InboxChannelCapabilitiesModel | null;
+  /** Optional provider-supplied chat/channel icon URL (e.g. Teams channel or group icon). */
+  ChannelIconUrl?: string | null;
   /** Server-authoritative reaction capabilities for this thread's provider and channel type. */
   ReactionCapabilities?: InboxReactionCapabilities;
   PromotionState?: 'None' | 'Private Link' | 'Shared Snapshot';
@@ -1883,10 +1991,26 @@ export interface InboxExecuteMessageActionResult {
   CreatedRecordID?: string | null;
 }
 
+/** Authoritative per-view badge counts (independent of the currently loaded view slice). */
+export interface InboxWorkspaceViewCounts {
+  Inbox: number;
+  NeedsReply: number;
+  Starred: number;
+  Snoozed: number;
+  Archive: number;
+  Sent: number;
+  /** Optional per-custom-view counts keyed by lowercase `MJ: User Views.ID`. */
+  CustomViews?: Record<string, number>;
+}
+
 /** Complete input state passed into `MJInboxWorkspaceController`. */
 export interface InboxWorkspaceData {
   Threads: InboxThreadModel[];
   TotalThreadCount?: number;
+  /** Authoritative independent per-view counts scoped to the active account/channel filter. */
+  ViewCounts?: InboxWorkspaceViewCounts | null;
+  /** True while an incremental page load is actively fetching from the server. */
+  IsLoadingMoreThreads?: boolean;
   ChannelTypes: InboxChannelTypeModel[];
   Accounts: InboxAccountModel[];
   Rules: InboxRuleModel[];

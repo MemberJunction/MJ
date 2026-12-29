@@ -1,0 +1,252 @@
+/**
+ * Pure L0 Provider-Metadata-Driven Channel Capabilities Engine.
+ * Eliminates hardcoded channel/provider UI branches (`channelType === 'Teams' | 'Outlook'`)
+ * by resolving every conversation behavior strictly from provider capability metadata.
+ */
+
+import type {
+  InboxChannelCapabilitiesModel,
+  InboxChannelTypeModel,
+  InboxConversationModel,
+  InboxReactionCapabilities,
+  InboxReplyCapabilityMode,
+  InboxThreadModel,
+} from '../types/inbox-models.js';
+import {
+  DEFAULT_UNRESTRICTED_QUICK_EMOJIS,
+  NormalizeReactionCapabilities,
+} from './reactions.engine.js';
+
+/** Complete, non-optional provider capability contract resolved for a thread or channel. */
+export interface ResolvedInboxChannelCapabilities {
+  ConversationModel: InboxConversationModel;
+  SupportedReplyModes: ReadonlyArray<InboxReplyCapabilityMode>;
+  SupportsRecipientEditing: boolean;
+  SupportsSubjectEditing: boolean;
+  SupportsReactions: boolean;
+  ReactionPalette: ReadonlyArray<string>;
+  SupportsQuoteReply: boolean;
+  SupportsCalendar: boolean;
+  SupportsRichHtml: boolean;
+  SupportsThreads: boolean;
+  SupportsAttachments: boolean;
+  ExternalAudienceAware: boolean;
+  ReactionCapabilities: InboxReactionCapabilities;
+}
+
+const DEFAULT_EMAIL_REPLY_MODES: ReadonlyArray<InboxReplyCapabilityMode> = Object.freeze([
+  'reply',
+  'reply-all',
+  'forward',
+]);
+
+const DEFAULT_CHAT_REPLY_MODES: ReadonlyArray<InboxReplyCapabilityMode> = Object.freeze(['reply']);
+
+function normalizeSupportedReplyModes(
+  raw: ReadonlyArray<string> | undefined,
+  fallback: ReadonlyArray<InboxReplyCapabilityMode>,
+): ReadonlyArray<InboxReplyCapabilityMode> {
+  if (!Array.isArray(raw) || raw.length === 0) {
+    return fallback;
+  }
+  const seen = new Set<InboxReplyCapabilityMode>();
+  const out: InboxReplyCapabilityMode[] = [];
+  for (const item of raw) {
+    const cleaned = item.trim().toLowerCase();
+    if (cleaned === 'reply' && !seen.has('reply')) {
+      seen.add('reply');
+      out.push('reply');
+    } else if ((cleaned === 'reply-all' || cleaned === 'replyall') && !seen.has('reply-all')) {
+      seen.add('reply-all');
+      out.push('reply-all');
+    } else if (cleaned === 'forward' && !seen.has('forward')) {
+      seen.add('forward');
+      out.push('forward');
+    }
+  }
+  return out.length > 0 ? out : fallback;
+}
+
+function normalizeConversationModel(
+  raw: unknown,
+  shape: 'Mail' | 'Conversation' | 'Ticket',
+): InboxConversationModel {
+  if (raw === 'email-threaded' || raw === 'chat-stream' || raw === 'channel-threaded') {
+    return raw;
+  }
+  return shape === 'Conversation' ? 'chat-stream' : 'email-threaded';
+}
+
+/**
+ * Resolve complete provider capabilities strictly from capability metadata.
+ * Reads `caps` (from `MJ: Inbox Channel Types.CapabilitiesJSON` or per-thread provider metadata)
+ * with shape-based defaults ONLY when legacy fixtures omit the newer Wave 3 fields.
+ */
+export function ResolveChannelCapabilities(
+  caps: Partial<InboxChannelCapabilitiesModel> | null | undefined,
+  shapeFallback: 'Mail' | 'Conversation' | 'Ticket' = 'Mail',
+): ResolvedInboxChannelCapabilities {
+  const shape = caps?.Shape ?? shapeFallback;
+  const conversationModel = normalizeConversationModel(caps?.ConversationModel, shape);
+  const isChatLike =
+    conversationModel === 'chat-stream' || conversationModel === 'channel-threaded';
+
+  const supportedReplyModes = normalizeSupportedReplyModes(
+    caps?.SupportedReplyModes,
+    isChatLike ? DEFAULT_CHAT_REPLY_MODES : DEFAULT_EMAIL_REPLY_MODES,
+  );
+  const supportsRecipientEditing =
+    typeof caps?.SupportsRecipientEditing === 'boolean'
+      ? caps.SupportsRecipientEditing
+      : !isChatLike;
+  const supportsSubjectEditing =
+    typeof caps?.SupportsSubjectEditing === 'boolean'
+      ? caps.SupportsSubjectEditing
+      : !isChatLike;
+
+  const normalizedReactionCaps = caps?.ReactionCapabilities
+    ? NormalizeReactionCapabilities(caps.ReactionCapabilities)
+    : null;
+  const supportsReactions =
+    typeof caps?.SupportsReactions === 'boolean'
+      ? caps.SupportsReactions
+      : Boolean(normalizedReactionCaps?.Supported);
+
+  let reactionPalette: ReadonlyArray<string> = [];
+  if (supportsReactions) {
+    if (Array.isArray(caps?.ReactionPalette) && caps.ReactionPalette.length > 0) {
+      reactionPalette = caps.ReactionPalette.filter(
+        (e): e is string => typeof e === 'string' && e.trim().length > 0,
+      );
+    } else if (
+      normalizedReactionCaps?.AllowedEmojis &&
+      normalizedReactionCaps.AllowedEmojis.length > 0
+    ) {
+      reactionPalette = normalizedReactionCaps.AllowedEmojis;
+    } else {
+      reactionPalette = DEFAULT_UNRESTRICTED_QUICK_EMOJIS;
+    }
+  }
+
+  const effectiveReactionCapabilities: InboxReactionCapabilities = supportsReactions
+    ? {
+        Supported: true,
+        AllowedEmojis:
+          normalizedReactionCaps && normalizedReactionCaps.AllowedEmojis !== undefined
+            ? normalizedReactionCaps.AllowedEmojis
+            : Array.isArray(caps?.ReactionPalette) && caps.ReactionPalette.length > 0
+              ? [...reactionPalette]
+              : null,
+        SupportsRemove: normalizedReactionCaps?.SupportsRemove ?? true,
+        ...(normalizedReactionCaps?.MaxPerMessagePerUser !== undefined
+          ? { MaxPerMessagePerUser: normalizedReactionCaps.MaxPerMessagePerUser }
+          : {}),
+      }
+    : {
+        Supported: false,
+        AllowedEmojis: null,
+        SupportsRemove: false,
+      };
+
+  const supportsQuoteReply =
+    typeof caps?.SupportsQuoteReply === 'boolean' ? caps.SupportsQuoteReply : true;
+  const supportsCalendar =
+    typeof caps?.SupportsCalendar === 'boolean' ? caps.SupportsCalendar : shape === 'Mail';
+
+  return {
+    ConversationModel: conversationModel,
+    SupportedReplyModes: supportedReplyModes,
+    SupportsRecipientEditing: supportsRecipientEditing,
+    SupportsSubjectEditing: supportsSubjectEditing,
+    SupportsReactions: supportsReactions,
+    ReactionPalette: reactionPalette,
+    SupportsQuoteReply: supportsQuoteReply,
+    SupportsCalendar: supportsCalendar,
+    SupportsRichHtml: caps?.SupportsRichHtml ?? true,
+    SupportsThreads: caps?.SupportsThreads ?? true,
+    SupportsAttachments: caps?.SupportsAttachments ?? !isChatLike,
+    ExternalAudienceAware: caps?.ExternalAudienceAware ?? true,
+    ReactionCapabilities: effectiveReactionCapabilities,
+  };
+}
+
+/**
+ * Resolve the authoritative provider capabilities for a specific thread from
+ * `thread.Capabilities` (stamped by the provider/adapter) or matching `channelTypes` metadata,
+ * with zero hardcoded provider/vendor name branches.
+ */
+export function ResolveThreadCapabilities(
+  thread:
+    | (Pick<InboxThreadModel, 'ChannelShape'> & {
+        ChannelTypeID?: string | null;
+        Capabilities?: Partial<InboxChannelCapabilitiesModel> | null;
+        SupportsReactions?: boolean;
+        ReactionCapabilities?: InboxReactionCapabilities;
+      })
+    | null
+    | undefined,
+  channelTypes?: ReadonlyArray<InboxChannelTypeModel>,
+): ResolvedInboxChannelCapabilities {
+  if (!thread) {
+    return ResolveChannelCapabilities(null, 'Mail');
+  }
+  const matchedChannel =
+    !thread.Capabilities && channelTypes && thread.ChannelTypeID
+      ? channelTypes.find(
+          (c) => c.ID.trim().toLowerCase() === thread.ChannelTypeID!.trim().toLowerCase(),
+        )
+      : undefined;
+  const sourceCaps = thread.Capabilities ?? matchedChannel?.Capabilities ?? null;
+  const mergedReactionCaps =
+    thread.ReactionCapabilities ?? sourceCaps?.ReactionCapabilities ?? undefined;
+  const mergedSupportsReactions =
+    typeof thread.Capabilities?.SupportsReactions === 'boolean'
+      ? thread.Capabilities.SupportsReactions
+      : typeof thread.ReactionCapabilities?.Supported === 'boolean'
+        ? thread.ReactionCapabilities.Supported
+        : typeof thread.SupportsReactions === 'boolean'
+          ? thread.SupportsReactions
+          : sourceCaps?.SupportsReactions;
+
+  return ResolveChannelCapabilities(
+    {
+      ...sourceCaps,
+      Shape: sourceCaps?.Shape ?? thread.ChannelShape,
+      ...(mergedSupportsReactions !== undefined
+        ? { SupportsReactions: mergedSupportsReactions }
+        : {}),
+      ...(mergedReactionCaps !== undefined ? { ReactionCapabilities: mergedReactionCaps } : {}),
+    },
+    thread.ChannelShape,
+  );
+}
+
+/** Return `true` when provider capabilities declare a stream/chat conversation model rather than threaded email. */
+export function IsChatConversationModel(
+  caps: Pick<ResolvedInboxChannelCapabilities, 'ConversationModel'> | null | undefined,
+): boolean {
+  if (!caps) return false;
+  return caps.ConversationModel === 'chat-stream' || caps.ConversationModel === 'channel-threaded';
+}
+
+/** Map a composer UI mode (`'reply' | 'replyAll' | 'forward'`) to its capability key (`'reply' | 'reply-all' | 'forward'`). */
+export function ToCapabilityReplyMode(
+  mode: 'reply' | 'replyAll' | 'forward',
+): InboxReplyCapabilityMode {
+  return mode === 'replyAll' ? 'reply-all' : mode;
+}
+
+/** Map a capability reply mode (`'reply' | 'reply-all' | 'forward'`) to its composer UI mode (`'reply' | 'replyAll' | 'forward'`). */
+export function FromCapabilityReplyMode(
+  mode: InboxReplyCapabilityMode,
+): 'reply' | 'replyAll' | 'forward' {
+  return mode === 'reply-all' ? 'replyAll' : mode;
+}
+
+/** Check whether a composer reply mode is supported by the thread's provider capabilities. */
+export function IsReplyModeSupported(
+  caps: Pick<ResolvedInboxChannelCapabilities, 'SupportedReplyModes'>,
+  mode: 'reply' | 'replyAll' | 'forward',
+): boolean {
+  return caps.SupportedReplyModes.includes(ToCapabilityReplyMode(mode));
+}

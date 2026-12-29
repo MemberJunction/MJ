@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { IMetadataProvider, RunViewParams, UserInfo } from '@memberjunction/core';
-import { BrandKitEngine, MJPageEntity, MJPageVersionEntity } from '@memberjunction/core-entities';
+import { BrandKitEngine, type CapturePageArtifactSnapshotsInput, MJPageEntity, MJPageVersionEntity } from '@memberjunction/core-entities';
 import { CreateFakeProvider } from '@memberjunction/ng-test-utils';
 import { NormalizeUUID } from '@memberjunction/global';
 import { ParseAndSanitizePageSpec } from '@memberjunction/public-pages-core';
@@ -171,6 +171,44 @@ const NO_BRAND = async (): Promise<BrandKitPinResult> => ({ Success: true, Brand
 describe('PublishPageVersionDirect (H3 fallback publish)', () => {
     afterEach(() => {
         vi.restoreAllMocks();
+    });
+
+    const artifactSpec = JSON.stringify({
+        SchemaVersion: 1, Blocks: [], VariantOverrides: { B: { ReplaceBlocks: [{
+            ID: 'report', Type: 'ArtifactEmbed', Props: { ArtifactID: '76120bbc-33a2-4e46-b472-8dc35cf2ee06',
+                VersionID: '525a31f7-4577-4c41-be3a-b5ce29568bff', Audience: 'Public' },
+        }] } },
+    });
+
+    it('captures replacement artifacts before any write and releases the shared lock during capture', async () => {
+        const s = scenario({ Draft: { SpecJSON: artifactSpec } });
+        const route = vi.fn(async (_key: string, input: CapturePageArtifactSnapshotsInput) =>
+            WithPagePublishLock(input.PageID, async () => {
+                expect(s.Journal.Entries).toEqual([]);
+                return { Success: true, Output: { Success: true, ...input, SpecDigest: input.ExpectedSpecDigest, CapturedBlockIDs: ['report'] } };
+            }));
+        Object.assign(s.Provider, { RouteOperation: route });
+        const result = await PublishPageVersionDirect(s.Provider, USER, PAGE_ID, DRAFT_ID, { BrandKitPinResolver: NO_BRAND });
+        expect(result).toMatchObject({ Success: true, PublishedVersionID: DRAFT_ID });
+        expect(route).toHaveBeenCalledTimes(1);
+        expect(s.Journal.Entries[0]).toBe('version 2 -> Published');
+    });
+
+    it.each(['denied', 'changed', 'repointed'])('keeps the draft and the previous live pointer on %s capture', async issue => {
+        const s = scenario({ Draft: { SpecJSON: artifactSpec } });
+        const route = vi.fn(async (_key: string, input: CapturePageArtifactSnapshotsInput) => {
+            if (issue === 'repointed') s.Page.CurrentPublishedVersionID = LEGACY_ID;
+            if (issue === 'changed') s.Draft.SpecJSON = VALID_SPEC;
+            return { Success: issue !== 'denied', Output: { Success: true, ...input, SpecDigest: input.ExpectedSpecDigest, CapturedBlockIDs: ['report'] } };
+        });
+        Object.assign(s.Provider, { RouteOperation: route });
+        const result = await PublishPageVersionDirect(s.Provider, USER, PAGE_ID, DRAFT_ID, { BrandKitPinResolver: NO_BRAND });
+        expect(result.Success).toBe(false);
+        expect(route).toHaveBeenCalledTimes(1);
+        if (issue !== 'denied') expect(result.ResultCode).toBe(PUBLISH_STALE_CODE);
+        expect(s.Draft.PersistedStatus).toBe('Draft');
+        expect(s.Page.PersistedCurrentPublishedVersionID).toBe(LIVE_ID);
+        expect(s.Journal.Entries).toEqual([]);
     });
 
     it('publishes the draft, points the page at it, THEN supersedes the prior version', async () => {

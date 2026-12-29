@@ -100,7 +100,8 @@
       <as-split-area [size]="45" [minSize]="25">
         <mj-database-preview-pane
           class="wizard-preview"
-          [TableDefinition]="(WizardState.tableDefinition$ | async) ?? {}">
+          [TableDefinition]="(WizardState.tableDefinition$ | async) ?? {}"
+          (SaveAsEditableDiagramRequested)="OnSaveAsEditableDiagram($event)">
         </mj-database-preview-pane>
       </as-split-area>
 

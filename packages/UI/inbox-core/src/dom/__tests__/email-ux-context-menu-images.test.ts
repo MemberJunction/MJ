@@ -306,7 +306,9 @@ describe('Inbox Email UX, Smart Image Privacy, Context Menus, Auto-Mark-Read & C
     expect(line2).not.toBeNull();
     expect(line2?.textContent).toContain('Outlook');
     expect(line2?.textContent).toContain('1 message');
-    expect(line2?.querySelector('[data-testid="inbox-thread-add-tag-btn"]')).not.toBeNull();
+    // Thread already has ['Renewal'], so subtle inline `+` sits next to the tag pill on line 1 (and line 2 has zero tag chrome)
+    expect(line1?.querySelector('[data-testid="inbox-thread-add-tag-btn"]')).not.toBeNull();
+    expect(line2?.querySelector('[data-testid="inbox-thread-add-tag-btn"]')).toBeNull();
 
     // Switch to Teams group chat -> participant strip IS preserved
     host.querySelector<HTMLButtonElement>('[data-testid="inbox-thread-row-thread-teams-1"]')!.click();
@@ -733,7 +735,7 @@ describe('Inbox Email UX, Smart Image Privacy, Context Menus, Auto-Mark-Read & C
     ctrl = new MJInboxWorkspaceController({
       Data: makeWorkspaceData([multiThread]),
       CurrentUserAddress: 'claire@cheese-federation.org',
-      LayoutPrefs: { AutoMarkReadMode: 'manual' },
+      LayoutPrefs: { AutoMarkReadMode: 'manual', AlwaysShowEmailComposer: true },
       Callbacks: { OnPreviewAudience: previewSpy },
     });
     ctrl.Mount(host);
