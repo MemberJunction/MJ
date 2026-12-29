@@ -619,7 +619,121 @@ export interface InboxAttachmentContentResult {
   SizeBytes?: number;
   /** Strictly validated `https://` URL for cloud-hosted reference attachments when binary download is unavailable. */
   ExternalUrl?: string;
+  /** Informative explanation surfaced when server-side inline preview fell back to external link (e.g. missing Files.Read scope). */
+  FallbackReason?: string;
+  /** Original file extension/format when the server converted an Office document to PDF (`?format=pdf`) for inline preview. */
+  PreviewConvertedFrom?: string;
   ErrorMessage?: string;
+}
+
+/** Conversation interaction paradigm declared by a channel provider (zero hardcoded vendor UI branches). */
+export type InboxProviderConversationModel = 'email-threaded' | 'chat-stream' | 'channel-threaded';
+
+/** Supported reply modes declared by a channel provider. */
+export type InboxProviderReplyMode = 'reply' | 'reply-all' | 'forward';
+
+const GENERIC_ACCOUNT_LABELS: ReadonlySet<string> = new Set([
+  'outlook',
+  'teams',
+  'microsoft teams',
+  'microsoft outlook',
+  'gmail',
+  'slack',
+  'email',
+  'mail',
+  'inbox',
+  'personal',
+  'shared mailbox',
+  'mj collaboration',
+  'collaboration',
+  'localjsonmultisource',
+]);
+
+/**
+ * Resolve the authoritative sender display name for an outbound message, reply, or draft.
+ * - When the connected account represents an `Org Shared` mailbox OR a different email/identity
+ *   than `user.Email` (for example, an authenticated `"Camille Laurent"` M365 mailbox linked under
+ *   a local QA user `"QA Owner <qa-owner@icf.example>"`), strictly prefers the connected
+ *   account's cleaned `DisplayLabel` (stripping trailing `" — Teams"` / `" — Outlook"` / `"(email)"`)
+ *   or `AddressOrHandle` so an unrelated `MJ: Users.Name` never leaks onto outbound messages.
+ * - When the connected personal account's `AddressOrHandle` matches `user.Email`, prefers `user.Name`
+ *   so an arbitrary account nickname like `"Alice Work"` does not override the user's real full name.
+ */
+const TRAILING_CHANNEL_LABEL_SUFFIXES: ReadonlyArray<string> = [
+  'teams',
+  'outlook',
+  'gmail',
+  'slack',
+  'mail',
+  'email',
+  'calendar',
+  'chat',
+  'inbox',
+  'shared mailbox',
+  'collaboration',
+];
+
+function stripTrailingAccountDecorations(rawLabel: string): string {
+  let cleaned = rawLabel.trim();
+  // Strip trailing parenthetical email annotation, e.g. "Marco Bellini (marco@example.com)" in O(n).
+  if (cleaned.endsWith(')')) {
+    const openIdx = cleaned.lastIndexOf('(');
+    if (openIdx > 0) {
+      const inner = cleaned.slice(openIdx + 1, -1);
+      if (inner.includes('@') && !inner.includes('(') && !inner.includes(')')) {
+        cleaned = cleaned.slice(0, openIdx).trimEnd();
+      }
+    }
+  }
+  // Strip trailing channel suffix separated by dash/em-dash/en-dash, e.g. "Elena Rossi — Teams" in O(n).
+  const lower = cleaned.toLowerCase();
+  for (const suffix of TRAILING_CHANNEL_LABEL_SUFFIXES) {
+    if (lower.endsWith(suffix)) {
+      const beforeSuffix = cleaned.slice(0, cleaned.length - suffix.length).trimEnd();
+      const lastChar = beforeSuffix.slice(-1);
+      if (lastChar === '—' || lastChar === '–' || lastChar === '-') {
+        const candidate = beforeSuffix.slice(0, -1).trimEnd();
+        if (candidate.length > 0) {
+          cleaned = candidate;
+          break;
+        }
+      }
+    }
+  }
+  return cleaned.trim();
+}
+
+export function ResolveOutboundSenderDisplayName(
+  account: Pick<MJInboxAccountEntity, 'DisplayLabel' | 'AddressOrHandle' | 'AccountScope'> | null | undefined,
+  user: Pick<UserInfo, 'Name' | 'Email'> | null | undefined,
+): string {
+  const accountAddr = (account?.AddressOrHandle ?? '').trim();
+  const userEmail = (user?.Email ?? '').trim();
+  const userName = (user?.Name ?? '').trim();
+  const isOrgShared = account?.AccountScope === 'Org Shared';
+  const samePersonalIdentity =
+    !isOrgShared &&
+    Boolean(accountAddr) &&
+    Boolean(userEmail) &&
+    accountAddr.toLowerCase() === userEmail.toLowerCase();
+
+  if (samePersonalIdentity && userName) {
+    return userName;
+  }
+
+  const rawLabel = (account?.DisplayLabel ?? '').trim();
+  if (rawLabel) {
+    const cleaned = stripTrailingAccountDecorations(rawLabel);
+    if (cleaned && !GENERIC_ACCOUNT_LABELS.has(cleaned.toLowerCase())) {
+      return cleaned;
+    }
+  }
+
+  if (accountAddr && !IsUuidIdentifier(accountAddr) && !samePersonalIdentity) {
+    return accountAddr;
+  }
+
+  return userName || accountAddr || userEmail || 'Me';
 }
 
 /** Normalized mail folder descriptor returned by {@link BaseInboxChannelProvider.ListAccountFolders}. */
@@ -730,6 +844,18 @@ export function TruncateToEntityFieldMaxLength(
  */
 export interface InboxChannelCapabilities {
   Shape: 'Mail' | 'Conversation' | 'Ticket';
+  /** Authoritative conversation rendering & reply model for zero-branch client UI. */
+  ConversationModel?: InboxProviderConversationModel;
+  /** Reply modes supported by this provider (`reply`, `reply-all`, `forward`). */
+  SupportedReplyModes?: ReadonlyArray<InboxProviderReplyMode>;
+  /** Whether users can edit To/CC/BCC recipients inline in the reply composer. */
+  SupportsRecipientEditing?: boolean;
+  /** Whether users can edit the thread/message subject inline. */
+  SupportsSubjectEditing?: boolean;
+  /** Default quick-reaction emoji palette rendered in hover toolbars when `SupportsReactions` is true. */
+  ReactionPalette?: ReadonlyArray<string>;
+  /** Whether users can quote-reply individual messages. */
+  SupportsQuoteReply?: boolean;
   SupportsRichHtml: boolean;
   SupportsThreads: boolean;
   ReadState:
@@ -3981,6 +4107,12 @@ export class OutlookGraphInboxProvider extends AudienceAwareChannelProviderBase 
   public readonly DriverClass = 'OutlookGraph';
   public readonly Capabilities: InboxChannelCapabilities = {
     Shape: 'Mail',
+    ConversationModel: 'email-threaded',
+    SupportedReplyModes: ['reply', 'reply-all', 'forward'],
+    SupportsRecipientEditing: true,
+    SupportsSubjectEditing: true,
+    ReactionPalette: [],
+    SupportsQuoteReply: true,
     SupportsRichHtml: true,
     SupportsThreads: true,
     ReadState: { Granularity: 'Message', Bidirectional: true },
@@ -4044,7 +4176,7 @@ export class OutlookGraphInboxProvider extends AudienceAwareChannelProviderBase 
       includedFolders,
       ctx.Account.AccountScope === 'Org Shared'
         ? (ctx.Account.DisplayLabel || mailbox)
-        : ctx.Principal.ContextUser.Name,
+        : ResolveOutboundSenderDisplayName(ctx.Account, ctx.Principal.ContextUser),
       ctx.Account.AccountScope === 'Org Shared',
     );
     const isSharedMailbox = ctx.Account.AccountScope === 'Org Shared';
@@ -5322,10 +5454,27 @@ async function outlookGetAttachmentContent(
     if (!payload.contentBytes) {
       const safeExternalUrl = ValidateSafeHttpsUrl(payload.sourceUrl ?? input.Attachment?.ExternalUrl);
       if (safeExternalUrl) {
+        const resolvedName = payload.name || input.Attachment?.FileName || 'attachment';
+        const resolvedType = InferAttachmentMimeType(
+          resolvedName,
+          payload.contentType || input.Attachment?.ContentType || 'application/octet-stream',
+        );
+        if (isMicrosoftCloudDriveHost(safeExternalUrl)) {
+          const driveResolved = await FetchMicrosoftGraphDriveReferenceContent(
+            delegatedToken,
+            safeExternalUrl,
+            resolvedName,
+            resolvedType,
+            typeof payload.size === 'number' ? payload.size : (input.Attachment?.SizeBytes ?? 0),
+          );
+          if (driveResolved) {
+            return driveResolved;
+          }
+        }
         return {
           Success: true,
-          Name: payload.name || input.Attachment?.FileName || 'attachment',
-          ContentType: payload.contentType || input.Attachment?.ContentType || 'application/octet-stream',
+          Name: resolvedName,
+          ContentType: resolvedType,
           SizeBytes: typeof payload.size === 'number' ? payload.size : input.Attachment?.SizeBytes ?? 0,
           ExternalUrl: safeExternalUrl,
         };
@@ -7149,6 +7298,182 @@ function encodeGraphShareUrlId(safeHttpsUrl: string): string {
   return `u!${b64url}`;
 }
 
+/** Maximum allowlisted redirect hops followed when downloading pre-signed SharePoint/OneDrive files. */
+const MAX_DRIVE_DOWNLOAD_REDIRECT_HOPS = 3; // covers Graph -> SharePoint _layouts/15/download.aspx -> CDN blob redirects without loops
+
+const GRAPH_PDF_CONVERTIBLE_EXTENSIONS: ReadonlySet<string> = new Set([
+  'docx',
+  'doc',
+  'pptx',
+  'ppt',
+  'rtf',
+  'odt',
+  'odp',
+]);
+
+const GRAPH_PDF_CONVERTIBLE_MIMES: ReadonlySet<string> = new Set([
+  'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  'application/msword',
+  'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+  'application/vnd.ms-powerpoint',
+  'application/rtf',
+  'application/vnd.oasis.opendocument.text',
+  'application/vnd.oasis.opendocument.presentation',
+]);
+
+function extractConvertibleOfficeExt(fileName: string, contentType: string): string | null {
+  const dotIdx = fileName.lastIndexOf('.');
+  if (dotIdx > 0 && dotIdx < fileName.length - 1) {
+    const ext = fileName.slice(dotIdx + 1).toLowerCase();
+    if (GRAPH_PDF_CONVERTIBLE_EXTENSIONS.has(ext)) {
+      return ext;
+    }
+  }
+  const normalizedMime = (contentType || '').split(';')[0]?.trim().toLowerCase() ?? '';
+  if (GRAPH_PDF_CONVERTIBLE_MIMES.has(normalizedMime)) {
+    if (normalizedMime.includes('presentation') || normalizedMime.includes('powerpoint')) return 'pptx';
+    if (normalizedMime.includes('word')) return 'docx';
+    return 'doc';
+  }
+  return null;
+}
+
+async function followSafeMicrosoftDownloadRedirects(
+  initialLocationHeader: string | null,
+  timeoutMs: number,
+): Promise<Response | null> {
+  let nextLocation = initialLocationHeader;
+  for (let hop = 0; hop < MAX_DRIVE_DOWNLOAD_REDIRECT_HOPS; hop++) {
+    const safeLocation = ValidateSafeHttpsUrl(nextLocation);
+    if (!safeLocation || !isMicrosoftDownloadRedirectHost(safeLocation)) {
+      return null;
+    }
+    // NEVER forward Bearer Authorization headers to pre-signed SharePoint/OneDrive CDN redirects.
+    const hopRes = await fetch(safeLocation, {
+      method: 'GET',
+      redirect: 'manual',
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+    if (hopRes.status >= 300 && hopRes.status < 400) {
+      nextLocation = hopRes.headers.get('location');
+      await hopRes.body?.cancel().catch(() => undefined);
+      continue;
+    }
+    return hopRes.ok ? hopRes : null;
+  }
+  return null;
+}
+
+/**
+ * Resolve a OneDrive or SharePoint reference attachment URL server-side via Microsoft Graph
+ * `/shares/u!{base64url}/driveItem/content` (using `?format=pdf` for Word/PowerPoint documents
+ * while downloading PDFs, Excel/CSV spreadsheets, images, and text files directly).
+ *
+ * Strictly enforces:
+ * - Host allowlist (`*.sharepoint.com`, `sharepoint.com`, `onedrive.live.com`, `*.onedrive.live.com`, `1drv.ms`)
+ * - Allowlisted Microsoft-only redirect validation (never leaks OAuth bearer tokens to redirect hops)
+ * - Bounded response body size (`MAX_TEAMS_ATTACHMENT_DOWNLOAD_BYTES`)
+ * - Clean `FallbackReason` on HTTP 401/403 (missing `Files.Read` scope) while preserving `ExternalUrl`
+ */
+export async function FetchMicrosoftGraphDriveReferenceContent(
+  accessToken: string,
+  safeExternalUrl: string,
+  fallbackName: string,
+  fallbackType: string,
+  fallbackSizeBytes = 0,
+): Promise<InboxAttachmentContentResult | null> {
+  if (!isMicrosoftCloudDriveHost(safeExternalUrl)) {
+    return null;
+  }
+  const shareId = encodeGraphShareUrlId(safeExternalUrl);
+  const baseContentUrl = `${GRAPH_V1_BASE_URL}/shares/${encodeURIComponent(shareId)}/driveItem/content`;
+  const convertibleExt = extractConvertibleOfficeExt(fallbackName, fallbackType);
+
+  const attemptUrls: Array<{ Url: string; ConvertedFrom: string | null }> = convertibleExt
+    ? [
+        { Url: `${baseContentUrl}?format=pdf`, ConvertedFrom: convertibleExt },
+        { Url: baseContentUrl, ConvertedFrom: null },
+      ]
+    : [{ Url: baseContentUrl, ConvertedFrom: null }];
+
+  let sawPermissionDenied = false;
+
+  for (const attempt of attemptUrls) {
+    try {
+      const shareRes = await fetch(attempt.Url, {
+        method: 'GET',
+        headers: { Authorization: `Bearer ${accessToken}` },
+        redirect: 'manual',
+        signal: AbortSignal.timeout(TEAMS_ATTACHMENT_DOWNLOAD_TIMEOUT_MS),
+      });
+
+      if (shareRes.status === 401 || shareRes.status === 403) {
+        sawPermissionDenied = true;
+        await shareRes.body?.cancel().catch(() => undefined);
+        break;
+      }
+
+      const contentRes =
+        shareRes.status >= 300 && shareRes.status < 400
+          ? await followSafeMicrosoftDownloadRedirects(
+              shareRes.headers.get('location'),
+              TEAMS_ATTACHMENT_DOWNLOAD_TIMEOUT_MS,
+            )
+          : shareRes.ok
+            ? shareRes
+            : null;
+
+      if (!contentRes) {
+        await shareRes.body?.cancel().catch(() => undefined);
+        continue;
+      }
+
+      const buf = await readBoundedResponseBuffer(contentRes, MAX_TEAMS_ATTACHMENT_DOWNLOAD_BYTES);
+      if (!buf || buf.byteLength === 0) {
+        continue;
+      }
+
+      if (attempt.ConvertedFrom) {
+        // Verify Graph actually returned PDF bytes (%PDF-) on ?format=pdf; otherwise fall back to raw content.
+        const isPdfMagic = buf.byteLength >= 5 && buf.subarray(0, 5).toString('ascii') === '%PDF-';
+        if (!isPdfMagic) {
+          continue;
+        }
+      }
+
+      const dlMime = contentRes.headers.get('content-type')?.split(';')[0]?.trim();
+      const effectiveMime = attempt.ConvertedFrom
+        ? 'application/pdf'
+        : InferAttachmentMimeType(fallbackName, dlMime || fallbackType);
+
+      return {
+        Success: true,
+        Name: fallbackName,
+        ContentType: effectiveMime,
+        Base64Content: buf.toString('base64'),
+        SizeBytes: buf.byteLength,
+        ExternalUrl: safeExternalUrl,
+        ...(attempt.ConvertedFrom ? { PreviewConvertedFrom: attempt.ConvertedFrom } : {}),
+      };
+    } catch {
+      // Try next attempt or fall back cleanly to ExternalUrl
+    }
+  }
+
+  if (sawPermissionDenied) {
+    return {
+      Success: true,
+      Name: fallbackName,
+      ContentType: fallbackType,
+      SizeBytes: fallbackSizeBytes,
+      ExternalUrl: safeExternalUrl,
+      FallbackReason:
+        'Inline preview requires Microsoft 365 file access permission (Files.Read). Reconnect your Microsoft 365 account or open the file directly in OneDrive.',
+    };
+  }
+  return null;
+}
+
 async function readBoundedResponseBuffer(
   res: Response,
   maxBytes: number,
@@ -7470,6 +7795,12 @@ export class TeamsDelegatedChatInboxProvider extends AudienceAwareChannelProvide
   public readonly DriverClass = 'TeamsDelegatedChat';
   public readonly Capabilities: InboxChannelCapabilities = {
     Shape: 'Conversation',
+    ConversationModel: 'chat-stream',
+    SupportedReplyModes: ['reply'],
+    SupportsRecipientEditing: false,
+    SupportsSubjectEditing: false,
+    ReactionPalette: [...TEAMS_ALLOWED_EMOJIS],
+    SupportsQuoteReply: true,
     SupportsRichHtml: true,
     SupportsThreads: true,
     ReadState: { Granularity: 'Chat', ToSource: 'Supported', FromSource: 'Poll' },
@@ -7551,7 +7882,7 @@ export class TeamsDelegatedChatInboxProvider extends AudienceAwareChannelProvide
     if (!chatId) {
       return null;
     }
-    const selfName = (ctx.Principal.ContextUser.Name ?? '').trim();
+    const selfName = ResolveOutboundSenderDisplayName(ctx.Account, ctx.Principal.ContextUser);
     const accountEmail = (ctx.Account.AddressOrHandle ?? ctx.Principal.ContextUser.Email ?? '').trim();
 
     let participants: InboxThreadParticipantRecord[] = [];
@@ -7910,12 +8241,13 @@ export class TeamsDelegatedChatInboxProvider extends AudienceAwareChannelProvide
       const cleaned = (candidate ?? '').trim().toLowerCase();
       if (cleaned) selfEmails.add(cleaned);
     }
+    const resolvedAccountDisplayName = ResolveOutboundSenderDisplayName(ctx.Account, ctx.Principal.ContextUser);
     const selfNames = new Set<string>();
-    for (const candidate of [ctx.Principal.ContextUser.Name, meProfile.DisplayName]) {
+    for (const candidate of [ctx.Principal.ContextUser.Name, meProfile.DisplayName, resolvedAccountDisplayName]) {
       const cleaned = (candidate ?? '').trim().toLowerCase();
       if (cleaned) selfNames.add(cleaned);
     }
-    const selfName = (meProfile.DisplayName || ctx.Principal.ContextUser.Name || '').trim();
+    const selfName = (meProfile.DisplayName || resolvedAccountDisplayName || '').trim();
     const selfNameLower = selfName.toLowerCase();
     const primarySelfEmail = userEmail || meProfile.Emails[0] || '';
     const selfEmailDomain = extractEmailDomain(primarySelfEmail);
@@ -8216,6 +8548,7 @@ export class TeamsDelegatedChatInboxProvider extends AudienceAwareChannelProvide
         safeExternalUrl,
         fallbackName,
         fallbackType,
+        attMeta?.SizeBytes ?? 0,
       );
       if (downloaded) {
         return downloaded;
@@ -8312,56 +8645,21 @@ export class TeamsDelegatedChatInboxProvider extends AudienceAwareChannelProvide
     safeExternalUrl: string,
     fallbackName: string,
     fallbackType: string,
+    fallbackSizeBytes = 0,
   ): Promise<InboxAttachmentContentResult | null> {
     try {
       const { accessToken } = await resolveTeamsDelegatedToken(ctx);
-      const shareId = encodeGraphShareUrlId(safeExternalUrl);
-      const sharesUrl = `${GRAPH_V1_BASE_URL}/shares/${encodeURIComponent(shareId)}/driveItem/content`;
-      const shareRes = await fetch(sharesUrl, {
-        method: 'GET',
-        headers: { Authorization: `Bearer ${accessToken}` },
-        redirect: 'manual',
-        signal: AbortSignal.timeout(TEAMS_ATTACHMENT_DOWNLOAD_TIMEOUT_MS),
-      });
-      const contentRes =
-        shareRes.status >= 300 && shareRes.status < 400
-          ? await this.followSafePreSignedDownloadRedirect(shareRes.headers.get('location'))
-          : shareRes.ok
-            ? shareRes
-            : null;
-      if (!contentRes) {
-        return null;
-      }
-      const buf = await readBoundedResponseBuffer(contentRes, MAX_TEAMS_ATTACHMENT_DOWNLOAD_BYTES);
-      if (!buf) {
-        return null;
-      }
-      const dlMime = contentRes.headers.get('content-type')?.split(';')[0]?.trim();
-      return {
-        Success: true,
-        Name: fallbackName,
-        ContentType: InferAttachmentMimeType(fallbackName, dlMime || fallbackType),
-        Base64Content: buf.toString('base64'),
-        SizeBytes: buf.byteLength,
-        ExternalUrl: safeExternalUrl,
-      };
+      return await FetchMicrosoftGraphDriveReferenceContent(
+        accessToken,
+        safeExternalUrl,
+        fallbackName,
+        fallbackType,
+        fallbackSizeBytes,
+      );
     } catch {
       // Non-fatal: fall back cleanly to safe ExternalUrl so users can open directly in SharePoint/OneDrive.
       return null;
     }
-  }
-
-  private async followSafePreSignedDownloadRedirect(locationHeader: string | null): Promise<Response | null> {
-    const location = ValidateSafeHttpsUrl(locationHeader);
-    if (!location || !isMicrosoftDownloadRedirectHost(location)) {
-      return null;
-    }
-    const downloadRes = await fetch(location, {
-      method: 'GET',
-      redirect: 'error',
-      signal: AbortSignal.timeout(TEAMS_ATTACHMENT_DOWNLOAD_TIMEOUT_MS),
-    });
-    return downloadRes.ok ? downloadRes : null;
   }
 
   private extractTeamsChatAndMessageIds(
@@ -8435,7 +8733,7 @@ export class TeamsDelegatedChatInboxProvider extends AudienceAwareChannelProvide
           'Definite',
         );
       }
-      const selfName = (ctx.Principal.ContextUser.Name ?? '').trim();
+      const selfName = ResolveOutboundSenderDisplayName(ctx.Account, ctx.Principal.ContextUser);
       const accountEmail = (userEmail || ctx.Account.AddressOrHandle || ctx.Principal.ContextUser.Email || '').trim();
       const built = buildTeamsChatParticipants(liveMembers, accountEmail, selfName, ctx.InternalDomains ?? []);
       const liveRecipients = this.buildRecipientsFromChatParticipants(built.Participants, accountEmail);
@@ -8653,7 +8951,7 @@ export class TeamsDelegatedChatInboxProvider extends AudienceAwareChannelProvide
         const built = buildTeamsChatParticipants(
           Array.isArray(membersResp.value) ? membersResp.value : [],
           userEmail,
-          (ctx.Principal.ContextUser.Name ?? '').trim(),
+          ResolveOutboundSenderDisplayName(ctx.Account, ctx.Principal.ContextUser),
           ctx.InternalDomains ?? [],
         );
         if (!userId && built.SelfUserId) {
@@ -8960,6 +9258,12 @@ export class MJCollaborationInboxProvider extends AudienceAwareChannelProviderBa
   public readonly DriverClass = 'MJCollaboration';
   public readonly Capabilities: InboxChannelCapabilities = {
     Shape: 'Conversation',
+    ConversationModel: 'chat-stream',
+    SupportedReplyModes: ['reply'],
+    SupportsRecipientEditing: false,
+    SupportsSubjectEditing: false,
+    ReactionPalette: ['👍', '❤️', '😂', '🎉', '👀', '🙏'],
+    SupportsQuoteReply: true,
     SupportsRichHtml: true,
     SupportsThreads: true,
     ReadState: { Granularity: 'Cursor', Bidirectional: true, CanRewind: true },
@@ -10379,6 +10683,12 @@ export class SharedMailboxInboxProvider extends AudienceAwareChannelProviderBase
   public readonly DriverClass = 'SharedMailbox';
   public readonly Capabilities: InboxChannelCapabilities = {
     Shape: 'Mail',
+    ConversationModel: 'email-threaded',
+    SupportedReplyModes: ['reply', 'reply-all', 'forward'],
+    SupportsRecipientEditing: true,
+    SupportsSubjectEditing: true,
+    ReactionPalette: [],
+    SupportsQuoteReply: true,
     SupportsRichHtml: true,
     SupportsThreads: true,
     ReadState: { Granularity: 'Message', Bidirectional: true },

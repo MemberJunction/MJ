@@ -437,6 +437,104 @@ export class MJInboxRulesController {
       ]),
     );
 
+    const defaultReplyMode = prefs.DefaultEmailReplyMode ?? 'reply';
+    list.appendChild(
+      this.buildSegmentedPrefRow(
+        doc,
+        'Default Email Reply Mode',
+        'Pre-select Reply or Reply All when responding to multi-recipient email threads.',
+        [
+          {
+            Label: 'Reply',
+            Active: defaultReplyMode === 'reply',
+            TestId: 'inbox-pref-default-reply-reply',
+            OnClick: () => this.options.OnLayoutChange?.({ DefaultEmailReplyMode: 'reply' }),
+          },
+          {
+            Label: 'Reply All',
+            Active: defaultReplyMode === 'reply-all',
+            TestId: 'inbox-pref-default-reply-all',
+            OnClick: () => this.options.OnLayoutChange?.({ DefaultEmailReplyMode: 'reply-all' }),
+          },
+        ],
+      ),
+    );
+
+    const alwaysShowEmailComposer = Boolean(prefs.AlwaysShowEmailComposer);
+    list.appendChild(
+      this.buildSegmentedPrefRow(
+        doc,
+        'Email Reply Composer',
+        'Show a compact bottom action bar until you click Reply, or keep the full email composer open.',
+        [
+          {
+            Label: 'Compact Action Bar',
+            Active: !alwaysShowEmailComposer,
+            TestId: 'inbox-pref-email-composer-collapsed',
+            OnClick: () => this.options.OnLayoutChange?.({ AlwaysShowEmailComposer: false }),
+          },
+          {
+            Label: 'Always Expanded',
+            Active: alwaysShowEmailComposer,
+            TestId: 'inbox-pref-email-composer-always',
+            OnClick: () => this.options.OnLayoutChange?.({ AlwaysShowEmailComposer: true }),
+          },
+        ],
+      ),
+    );
+
+    const readingPaneWidth = prefs.ReadingPaneWidth ?? 'full';
+    list.appendChild(
+      this.buildSegmentedPrefRow(
+        doc,
+        'Reading Pane Width',
+        'Use full available width with balanced padding (default), or center conversations in a focused 860px column.',
+        [
+          {
+            Label: 'Full Width',
+            Active: readingPaneWidth === 'full',
+            TestId: 'inbox-pref-reading-width-full',
+            OnClick: () => this.options.OnLayoutChange?.({ ReadingPaneWidth: 'full' }),
+          },
+          {
+            Label: 'Focused (860px)',
+            Active: readingPaneWidth === 'focused',
+            TestId: 'inbox-pref-reading-width-focused',
+            OnClick: () => this.options.OnLayoutChange?.({ ReadingPaneWidth: 'focused' }),
+          },
+        ],
+      ),
+    );
+
+    const bumpOnOwnReply = prefs.BumpOnOwnReply ?? 'chat-only';
+    list.appendChild(
+      this.buildSegmentedPrefRow(
+        doc,
+        'Bump Thread on My Reply',
+        'Move conversations to the top when you reply — chats only (default), all channels, or never.',
+        [
+          {
+            Label: 'Chats Only',
+            Active: bumpOnOwnReply === 'chat-only',
+            TestId: 'inbox-pref-bump-reply-chat-only',
+            OnClick: () => this.options.OnLayoutChange?.({ BumpOnOwnReply: 'chat-only' }),
+          },
+          {
+            Label: 'Always',
+            Active: bumpOnOwnReply === 'always',
+            TestId: 'inbox-pref-bump-reply-always',
+            OnClick: () => this.options.OnLayoutChange?.({ BumpOnOwnReply: 'always' }),
+          },
+          {
+            Label: 'Never',
+            Active: bumpOnOwnReply === 'never',
+            TestId: 'inbox-pref-bump-reply-never',
+            OnClick: () => this.options.OnLayoutChange?.({ BumpOnOwnReply: 'never' }),
+          },
+        ],
+      ),
+    );
+
     const extLocked = IsGovernanceFieldLocked(this.options.Governance, 'RequireExternalSendConfirm');
     const reqExt = extLocked
       ? true

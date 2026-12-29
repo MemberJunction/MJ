@@ -4,11 +4,17 @@
  */
 
 import type {
+  InboxBumpOnOwnReplyMode,
+  InboxChannelTypeModel,
   InboxDensity,
   InboxMessageModel,
   InboxThreadModel,
   InboxViewKey,
 } from '../types/inbox-models.js';
+import {
+  IsChatConversationModel,
+  ResolveThreadCapabilities,
+} from './channel-capabilities.engine.js';
 
 /**
  * Return `true` when `message` represents a real received or sent message — excluding
@@ -173,10 +179,55 @@ export function ThreadMatchesView(thread: InboxThreadModel, view: InboxViewKey):
   }
 }
 
+/**
+ * Resolve the effective sort timestamp (epoch ms) for a thread honoring `BumpOnOwnReply`
+ * strictly via provider `ConversationModel` metadata (zero hardcoded vendor checks).
+ */
+export function ResolveThreadSortTimestampMs(
+  thread: InboxThreadModel,
+  bumpOnOwnReply: InboxBumpOnOwnReplyMode = 'chat-only',
+  channelTypes?: ReadonlyArray<InboxChannelTypeModel>,
+): number {
+  const lastActivityMs = Date.parse(thread.LastActivityAt);
+  const safeActivityMs = Number.isFinite(lastActivityMs) ? lastActivityMs : 0;
+
+  if (bumpOnOwnReply === 'always') {
+    return safeActivityMs;
+  }
+
+  if (bumpOnOwnReply === 'chat-only') {
+    const caps = ResolveThreadCapabilities(thread, channelTypes);
+    if (IsChatConversationModel(caps)) {
+      return safeActivityMs;
+    }
+  }
+
+  // Prefer authoritative server LastInboundAt, else scan hydrated inbound non-draft messages.
+  if (thread.LastInboundAt) {
+    const inboundMs = Date.parse(thread.LastInboundAt);
+    if (Number.isFinite(inboundMs)) {
+      return inboundMs;
+    }
+  }
+  let latestInboundMs = Number.NaN;
+  for (const msg of thread.Messages ?? []) {
+    if (!IsRealInboxMessage(msg) || msg.Direction !== 'Inbound') continue;
+    const ms = Date.parse(msg.SentOrReceivedAt);
+    if (Number.isFinite(ms) && (Number.isNaN(latestInboundMs) || ms > latestInboundMs)) {
+      latestInboundMs = ms;
+    }
+  }
+  return Number.isFinite(latestInboundMs) ? latestInboundMs : safeActivityMs;
+}
+
 /** Filter and sort threads for the current stream state. */
 export function SelectVisibleThreads(
   threads: ReadonlyArray<InboxThreadModel>,
   state: InboxStreamFilterState,
+  options?: {
+    BumpOnOwnReply?: InboxBumpOnOwnReplyMode;
+    ChannelTypes?: ReadonlyArray<InboxChannelTypeModel>;
+  },
 ): InboxThreadModel[] {
   const isCustomServerView = Boolean(state.ActiveUserViewID && state.ActiveUserViewIsCustom);
   const filtered = threads.filter((thread) => {
@@ -198,7 +249,13 @@ export function SelectVisibleThreads(
   if (isCustomServerView) {
     return filtered;
   }
-  return filtered.sort((a, b) => Date.parse(b.LastActivityAt) - Date.parse(a.LastActivityAt));
+  const bumpMode = options?.BumpOnOwnReply ?? 'chat-only';
+  const channelTypes = options?.ChannelTypes;
+  return filtered.sort(
+    (a, b) =>
+      ResolveThreadSortTimestampMs(b, bumpMode, channelTypes) -
+      ResolveThreadSortTimestampMs(a, bumpMode, channelTypes),
+  );
 }
 
 /** Compute per-view badge counts for the left navigation rail. */
@@ -220,6 +277,31 @@ export function ComputeViewCounts(threads: ReadonlyArray<InboxThreadModel>): Inb
     if (ThreadMatchesView(thread, 'sent')) counts.Sent++;
   }
   return counts;
+}
+
+/**
+ * Incrementally update authoritative per-view badge counts when a single thread transitions
+ * from `prevThread` to `nextThread` (e.g. Archive, Reopen, Snooze, Star, Unstar, Triage, Reply).
+ * Preserves counts of all other views independently of which view slice is currently displayed.
+ */
+export function ApplyThreadMutationToViewCounts(
+  counts: InboxViewCounts,
+  prevThread: InboxThreadModel | null | undefined,
+  nextThread: InboxThreadModel | null | undefined,
+): InboxViewCounts {
+  const delta = (view: InboxViewKey): number => {
+    const before = prevThread ? (ThreadMatchesView(prevThread, view) ? 1 : 0) : 0;
+    const after = nextThread ? (ThreadMatchesView(nextThread, view) ? 1 : 0) : 0;
+    return after - before;
+  };
+  return {
+    Inbox: Math.max(0, counts.Inbox + delta('inbox')),
+    NeedsReply: Math.max(0, counts.NeedsReply + delta('needsReply')),
+    Starred: Math.max(0, counts.Starred + delta('starred')),
+    Snoozed: Math.max(0, counts.Snoozed + delta('snoozed')),
+    Archive: Math.max(0, counts.Archive + delta('archive')),
+    Sent: Math.max(0, counts.Sent + delta('sent')),
+  };
 }
 
 /** Resolve next or previous thread ID for `j` / `k` keyboard navigation. */

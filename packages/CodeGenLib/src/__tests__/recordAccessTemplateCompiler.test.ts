@@ -10,7 +10,7 @@ import {
 } from '@memberjunction/generic-database-provider';
 import { PostgreSQLRLSEnforcementDriver } from '@memberjunction/postgresql-dataprovider';
 import { SQLServerRLSEnforcementDriver } from '@memberjunction/sqlserver-dataprovider';
-import type { EntityAccessPolicyInput } from '@memberjunction/core-entities-server';
+import { ScreenRoleRowFilterText, type EntityAccessPolicyInput } from '@memberjunction/core-entities-server';
 import {
     BuildLegacyRowFilterTargetsFromEntities,
     CheckLivePolymorphicAttachmentTemplates,
@@ -20,6 +20,8 @@ import {
     VerifyLiveAnchorCutover,
     VerifyPolymorphicAttachmentTemplate,
     type PolymorphicAttachmentFilterSpec,
+    type PolymorphicLinkHop,
+    type PolymorphicLinkPath,
 } from '../Database/recordAccessTemplateCompiler';
 
 const USER_ENTITY_ID = '99999999-0000-4000-8000-000000000001';
@@ -1436,6 +1438,177 @@ describe('recordAccessTemplateCompiler', () => {
         expect(cutoverBlocked.UncoveredTemplates[0].MissingLegacyEntityNames).toContain('Caliber Deals');
     });
 
+    describe('LinkPaths', () => {
+        const ARTIFACT_ENTITY_ID = 'eeeeeeee-1111-4111-8111-1111111111f1';
+        const PG_ARTIFACT_ENTITY_ID = 'eeeeeeee-1111-4111-8111-1111111111f2';
+        const RENDITION_ENTITY_ID = 'eeeeeeee-1111-4111-8111-1111111111f5';
+        const PG_RENDITION_ENTITY_ID = 'eeeeeeee-1111-4111-8111-1111111111f6';
+        const RENDITION_FILTER_ID = 'eeeeeeee-1111-4111-8111-1111111111f7';
+        const versionPath: PolymorphicLinkPath = {
+            Hops: [{ SchemaName: '__mj', TableName: 'ArtifactVersion', Alias: 'av_f', MatchColumn: 'FileID', NextColumns: ['ArtifactID'] }],
+        };
+        const linkHop: PolymorphicLinkHop = {
+            SchemaName: '__mj',
+            TableName: 'FileEntityRecordLink',
+            Alias: 'ferl_f',
+            MatchColumn: 'FileID',
+            NextColumns: ['RecordUUID'],
+            FilterColumn: 'EntityID',
+            FilterUUID: ARTIFACT_ENTITY_ID,
+            PostgresFilterUUID: PG_ARTIFACT_ENTITY_ID,
+        };
+        const gatedPath: PolymorphicLinkPath = {
+            Hops: [
+                { ...linkHop, Alias: 'ferl_r', FilterUUID: RENDITION_ENTITY_ID, PostgresFilterUUID: PG_RENDITION_ENTITY_ID },
+                {
+                    SchemaName: '__mj',
+                    TableName: 'ArtifactRendition',
+                    Alias: 'ar_r',
+                    MatchColumn: 'ID',
+                    NextColumns: ['SourceArtifactVersionID', 'OutputArtifactVersionID'],
+                },
+                { SchemaName: '__mj', TableName: 'ArtifactVersion', Alias: 'av_r', MatchColumn: 'ID', NextColumns: ['ArtifactID'] },
+            ],
+            RoleGate: { EntityID: RENDITION_ENTITY_ID, PostgresEntityID: PG_RENDITION_ENTITY_ID, ReadRLSFilterID: RENDITION_FILTER_ID },
+        };
+        const allPaths = [versionPath, { Hops: [linkHop] }, gatedPath];
+        const linkTable = {
+            LinkTableSchema: '__mj',
+            LinkTableName: 'ArtifactLink',
+            LinkFKColumn: 'ArtifactID',
+            TargetEntityIDColumn: 'EntityID',
+            TargetRecordIDColumn: 'RecordID',
+            TargetRecordUUIDColumn: 'RecordUUID',
+        };
+        type NestedBranch = Extract<NonNullable<PolymorphicAttachmentFilterSpec['ExtraAccessBranches']>[number], { Kind: 'NestedAttachmentTarget' }>;
+        const fileSpec = (overrides: Partial<NestedBranch>): PolymorphicAttachmentFilterSpec => ({
+            ...linkTable,
+            AnchorEntityID: 'eeeeeeee-1111-4111-8111-1111111111f3',
+            AnchorTableName: 'File',
+            LinkTableName: 'FileEntityRecordLink',
+            LinkFKColumn: 'FileID',
+            ExtraAccessBranches: [
+                {
+                    Kind: 'NestedAttachmentTarget',
+                    OuterMatchColumn: 'ID',
+                    TargetSchema: '__mj',
+                    TargetTable: 'Artifact',
+                    TargetAlias: 'a_f',
+                    TargetPKColumn: 'ID',
+                    LinkPaths: allPaths,
+                    TargetSpec: { ...linkTable, AnchorEntityID: ARTIFACT_ENTITY_ID },
+                    ...overrides,
+                },
+            ],
+        });
+        const storedFilter = (generated: ReturnType<typeof GeneratePolymorphicAttachmentFilter>, platformVariants: string): RowLevelSecurityFilterInfo =>
+            new RowLevelSecurityFilterInfo({
+                ID: '4a10f2e1-6c11-4a10-9f11-1111111100f4',
+                Name: 'Link paths',
+                FilterText: generated.SqlServerFilterText,
+                PlatformVariants: platformVariants,
+            });
+
+        const grantReads = (sql: string): number => sql.split('RecordAccessGrant').length - 1;
+
+        it('writes the target rule once on PostgreSQL, however many paths there are', () => {
+            const combined = GeneratePolymorphicAttachmentFilter(fileSpec({})).PostgresFilterText;
+            const single = GeneratePolymorphicAttachmentFilter(fileSpec({ LinkPaths: [versionPath] })).PostgresFilterText;
+
+            expect(combined).toContain(
+                `FROM (SELECT COALESCE(av_f_rows."OuterID", ferl_f_rows."OuterID", ferl_r_rows."OuterID") AS "OuterID",` +
+                    ` COALESCE(av_f_rows."TargetID", ferl_f_rows."TargetID", ferl_r_rows."TargetID") AS "TargetID"` +
+                    ` FROM (SELECT av_f."FileID" AS "OuterID", av_f."ArtifactID" AS "TargetID" FROM "__mj"."ArtifactVersion" AS av_f WHERE av_f."FileID" IS NOT NULL) AS av_f_rows` +
+                    ` FULL JOIN (SELECT ferl_f."FileID" AS "OuterID", ferl_f."RecordUUID" AS "TargetID" FROM "__mj"."FileEntityRecordLink" AS ferl_f` +
+                    ` WHERE ferl_f."FileID" IS NOT NULL AND ferl_f."EntityID" = '${PG_ARTIFACT_ENTITY_ID.toUpperCase()}') AS ferl_f_rows ON 1 = 0` +
+                    ` FULL JOIN (SELECT ferl_r."FileID" AS "OuterID", av_r."ArtifactID" AS "TargetID" FROM "__mj"."FileEntityRecordLink" AS ferl_r` +
+                    ` INNER JOIN "__mj"."ArtifactRendition" AS ar_r ON ar_r."ID" = ferl_r."RecordUUID"` +
+                    ` INNER JOIN "__mj"."ArtifactVersion" AS av_r ON av_r."ID" IN (ar_r."SourceArtifactVersionID", ar_r."OutputArtifactVersionID")` +
+                    ` WHERE ferl_r."FileID" IS NOT NULL AND ferl_r."EntityID" = '${PG_RENDITION_ENTITY_ID.toUpperCase()}'`
+            );
+            expect(combined).toContain(`AS ferl_r_rows ON 1 = 0) AS a_f_link INNER JOIN "__mj"."Artifact" AS a_f ON a_f."ID" = a_f_link."TargetID"`);
+            expect(grantReads(combined)).toBe(grantReads(single));
+        });
+
+        it('writes one branch per path on SQL Server, the same as separate branches', () => {
+            const combined = GeneratePolymorphicAttachmentFilter(fileSpec({})).SqlServerFilterText;
+            const [branch] = fileSpec({}).ExtraAccessBranches as NestedBranch[];
+            const separate = GeneratePolymorphicAttachmentFilter({
+                ...fileSpec({}),
+                ExtraAccessBranches: allPaths.map((path) => ({ ...branch, LinkPaths: [path] })),
+            }).SqlServerFilterText;
+
+            expect(combined).toBe(separate);
+            expect(combined).not.toContain('FULL JOIN');
+            expect(combined).toContain(`[ferl_f].[EntityID] = '${ARTIFACT_ENTITY_ID.toUpperCase()}'`);
+        });
+
+        it('applies the role gate with the same conditions as a LegacyRowFilterTargets entry', () => {
+            const gated = GeneratePolymorphicAttachmentFilter(fileSpec({ LinkPaths: [gatedPath] }));
+            const legacy = GeneratePolymorphicAttachmentFilter({
+                ...fileSpec({ LinkPaths: [versionPath] }),
+                LegacyRowFilterTargets: [
+                    {
+                        EntityID: RENDITION_ENTITY_ID,
+                        PostgresEntityID: PG_RENDITION_ENTITY_ID,
+                        SchemaName: '__mj',
+                        BaseTable: 'ArtifactRendition',
+                        PrimaryKeyColumn: 'ID',
+                        CheckEntityPermissions: true,
+                        RoleFilters: [{ FilterID: RENDITION_FILTER_ID, SqlServerReadFilterSQL: '1 = 1', PostgresReadFilterSQL: '1 = 1' }],
+                    },
+                ],
+            });
+            const pgEntity = `'${PG_RENDITION_ENTITY_ID.toUpperCase()}'`;
+            // From the first "no role denies" test to the end of the "a role allows" test, minus names.
+            const gateSql = gated.PostgresFilterText.slice(gated.PostgresFilterText.indexOf('NOT EXISTS (SELECT 1 FROM "__mj"."EntityPermission" AS epd_g'));
+            const legacySql = legacy.PostgresFilterText.slice(legacy.PostgresFilterText.indexOf('NOT EXISTS (SELECT 1 FROM "__mj"."EntityPermission" AS epd_l'));
+            const shared = legacySql.slice(0, legacySql.indexOf(`<> 'Deny')`) + `<> 'Deny')`.length);
+
+            expect(shared.length).toBeGreaterThan(300);
+            expect(gateSql.startsWith(shared.replaceAll('al."EntityID"', pgEntity).replaceAll('_l.', '_g.').replaceAll('_l ', '_g '))).toBe(true);
+            expect(gated.PostgresFilterText).toContain(
+                `EXISTS (SELECT 1 FROM "__mj"."Entity" AS te_g WHERE te_g."ID" = ${pgEntity} AND te_g."RecordAccessModel" = 'LegacyRowFilter')`
+            );
+            expect(gated.PostgresFilterText).toContain(`ep_g."ReadRLSFilterID" = '${RENDITION_FILTER_ID.toUpperCase()}'`);
+            expect(gated.SqlServerFilterText).toContain(`[ep_g].[EntityID] = '${RENDITION_ENTITY_ID.toUpperCase()}'`);
+        });
+
+        it('generates filters that the save-time screen accepts', () => {
+            const generated = GeneratePolymorphicAttachmentFilter(fileSpec({}));
+            expect(ScreenRoleRowFilterText(generated.SqlServerFilterText)).toEqual([]);
+            expect(ScreenRoleRowFilterText(generated.PostgresFilterText)).toEqual([]);
+        });
+
+        it('keeps the paths and their role gate when a stored template is read back', () => {
+            const generated = GeneratePolymorphicAttachmentFilter(fileSpec({}));
+            expect(CheckPolymorphicAttachmentTemplates([storedFilter(generated, generated.PlatformVariantsJSON)]).Healthy).toBe(true);
+        });
+
+        it('reports a stored template whose role gate was removed or damaged', () => {
+            const generated = GeneratePolymorphicAttachmentFilter(fileSpec({}));
+            const damaged = generated.PlatformVariantsJSON.replace(`"ReadRLSFilterID":"${RENDITION_FILTER_ID.toUpperCase()}"`, '"ReadRLSFilterID":7');
+            expect(damaged).not.toBe(generated.PlatformVariantsJSON);
+            expect(CheckPolymorphicAttachmentTemplates([storedFilter(generated, damaged)]).Healthy).toBe(false);
+        });
+
+        it('refuses paths it cannot combine or that are not safe', () => {
+            const generate = (overrides: Partial<NestedBranch>) => () => GeneratePolymorphicAttachmentFilter(fileSpec(overrides));
+            expect(generate({ DirectMatchColumns: ['FileID'] })).toThrow(/LinkPaths cannot be combined/);
+            expect(generate({ LinkPaths: [] })).toThrow(/at least one match\/join path/);
+            expect(generate({ LinkPaths: [{ Hops: [] }] })).toThrow(/LinkPaths\[0\]\.Hops must contain at least one hop/);
+            expect(generate({ LinkPaths: [{ Hops: [{ ...linkHop, NextColumns: [] }] }] })).toThrow(/NextColumns must name exactly one column/);
+            expect(generate({ LinkPaths: [{ Hops: [{ ...linkHop, NextColumns: ['RecordUUID', 'EntityID'] }] }] })).toThrow(/exactly one column/);
+            expect(generate({ LinkPaths: [{ Hops: [{ ...linkHop, NextColumns: ['a; DROP'] }] }] })).toThrow();
+            expect(generate({ LinkPaths: [{ Hops: [{ ...linkHop, FilterUUID: 'nope' }] }] })).toThrow(/LinkPaths\[0\]\.Hops\[0\]\.FilterUUID/);
+            expect(generate({ LinkPaths: [{ Hops: [{ ...linkHop, FilterColumn: null }] }] })).toThrow(/must both be set/);
+            expect(generate({ LinkPaths: [{ Hops: [{ ...linkHop, TableName: 'x]; DROP' }] }] })).toThrow();
+            expect(generate({ LinkPaths: [{ ...gatedPath, RoleGate: { ...gatedPath.RoleGate!, ReadRLSFilterID: 'nope' } }] })).toThrow(
+                /RoleGate\.ReadRLSFilterID/
+            );
+        });
+    });
+
     it('supports Operation Update/Delete/Share (omitting DeferDelegate on non-Read), Mode=CreateOwnOrEditableDelegate, multi-FK CatalogReadCheck, and stable Read hashes', () => {
         const allEntities = buildCatalogEntities();
         const extraEntities: EntityInfo[] = [
@@ -2056,9 +2229,13 @@ describe('recordAccessTemplateCompiler', () => {
         //    and via FileEntityRecordLink targeting MJ: Artifact Renditions (81E9FF8B-4569-43C5-ADC9-55C24988FEB5)
         //    with collection, containment, and delegate parity.
         expect(filesRec.fields.FilterText).toContain('81E9FF8B-4569-43C5-ADC9-55C24988FEB5');
-        expect(filesRec.fields.FilterText).toContain('[ar_out_f]');
+        expect(filesRec.fields.FilterText).toContain('ON [av_rn_f].[ID] IN ([rn_f].[SourceArtifactVersionID], [rn_f].[OutputArtifactVersionID])');
+        expect(filesRec.fields.FilterText).toContain('ON [av_ferl_f].[ID] IN ([rn_ferl_f].[SourceArtifactVersionID], [rn_ferl_f].[OutputArtifactVersionID])');
         expect(filesPg).toContain('81E9FF8B-4569-43C5-ADC9-55C24988FEB5');
-        expect(filesPg).toContain('ar_out_f');
+        expect(filesPg).toContain('ON av_rn_f."ID" IN (rn_f."SourceArtifactVersionID", rn_f."OutputArtifactVersionID")');
+        expect(filesPg).toContain('ON av_ferl_f."ID" IN (rn_ferl_f."SourceArtifactVersionID", rn_ferl_f."OutputArtifactVersionID")');
+        // PostgreSQL compiles the whole filter into one function with a size limit, so the artifact rule must appear once.
+        expect(filesPg.match(/"__mj"\."Artifact" (AS )?\w+/g)).toEqual(['"__mj"."Artifact" AS a_f']);
 
         // 4. Validate SQL safety and Native/Native RLS classification against the production entity snapshot
         const { SQLExpressionValidator } = await import('@memberjunction/global');
