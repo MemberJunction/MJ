@@ -2,9 +2,9 @@
   "fields": {
     "TypeID": "@lookup:MJ: Test Types.Name=Computer Use",
     "Name": "REG-MJ-0215 - Video Studio Brand Kits Load",
-    "Description": "Verifies the Video Studio Brand Kits resource loads cleanly.",
-    "InputDefinition": "{\n  \"goal\": \"Open Video Studio and switch to the Brand Kits tab. Wait until brand kit cards or a clean empty state finish loading. Pages can take 10-30s to load — wait, do not navigate away.\",\n  \"startUrl\": \"http://localhost:4200/app/video-studio\",\n  \"allowedDomains\": [\n    \"localhost\"\n  ],\n  \"auth\": {\n    \"bindings\": [\n      {\n        \"domains\": [\n          \"localhost\"\n        ],\n        \"method\": {\n          \"Type\": \"APIKey\",\n          \"Key\": \"cu-reg-mj-0215@regression.test\",\n          \"HeaderName\": \"X-MJ-Dev-User\"\n        }\n      }\n    ]\n  }\n}",
-    "ExpectedOutcomes": "{\n  \"goalCompleted\": true,\n  \"finalUrlPattern\": \"^http://localhost:4200(?!/login|/callback)\",\n  \"minConfidence\": 0.7,\n  \"maxSteps\": 20,\n  \"judgeValidationCriteria\": [\n    \"Video Studio Brand Kits view renders cleanly without error overlays\",\n    \"No error messages, blank screens, or crash pages\"\n  ]\n}",
+    "Description": "Verifies the Media Studio Brand Kits resource loads cleanly.",
+    "InputDefinition": "{\n  \"goal\": \"Open Media Studio and switch to the Brand Kits tab. Wait until brand kit cards or a clean empty state finish loading. Pages can take 10-30s to load — wait, do not navigate away.\",\n  \"startUrl\": \"http://localhost:4200/app/media-studio\",\n  \"allowedDomains\": [\n    \"localhost\"\n  ],\n  \"auth\": {\n    \"bindings\": [\n      {\n        \"domains\": [\n          \"localhost\"\n        ],\n        \"method\": {\n          \"Type\": \"APIKey\",\n          \"Key\": \"cu-reg-mj-0215@regression.test\",\n          \"HeaderName\": \"X-MJ-Dev-User\"\n        }\n      }\n    ]\n  }\n}",
+    "ExpectedOutcomes": "{\n  \"goalCompleted\": true,\n  \"finalUrlPattern\": \"^http://localhost:4200(?!/login|/callback)\",\n  \"minConfidence\": 0.7,\n  \"maxSteps\": 20,\n  \"judgeValidationCriteria\": [\n    \"Media Studio Brand Kits view renders cleanly without error overlays\",\n    \"No error messages, blank screens, or crash pages\"\n  ]\n}",
     "Configuration": {
       "headless": true,
       "maxSteps": 20,

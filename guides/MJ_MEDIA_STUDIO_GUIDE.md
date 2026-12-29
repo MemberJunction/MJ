@@ -73,7 +73,7 @@ Defined in `@memberjunction/artifacts-core` (`packages/UI/artifacts-core/src/med
 
 ## 4. Brand Kit Resolution Policy (`0 / 1 / N / Pinned`)
 
-`ResolveMediaBrandKitPolicy` (`packages/UI/artifacts-core/src/media/brand-kit-policy.ts`) governs Brand Kit selection consistently across `MediaToolLibrary`, `ImageProductionEngine`, Video Studio, and `<mj-media-studio>`:
+`ResolveMediaBrandKitPolicy` (`packages/UI/artifacts-core/src/media/brand-kit-policy.ts`) governs Brand Kit selection consistently across `MediaToolLibrary`, `ImageProductionEngine`, Media Studio, and `<mj-media-studio>`:
 
 1. **Pinned (`BrandKitID` set on project)**: Always honors the pinned Brand Kit (fail-closed if missing or inaccessible).
 2. **Single Active Kit (`1` kit available)**: Auto-applies the organization's active Brand Kit without blocking the user.
@@ -114,7 +114,8 @@ Following MJ's `L0 -> L1 -> L2 -> L3` UI layering (`guides/UI_LAYERING_GUIDE.md`
 - **L0 (`@memberjunction/artifacts-core`)**: Pure `MediaProjectSpec`, `OrderKey`, `ComputeMediaMasterTimeline`, `ResolveMediaBrandKitPolicy`, Yjs codec, and validator.
 - **L1 (`@memberjunction/ng-media-player`)**: `<mj-storage-media-player>` and waveform/caption playback primitives backed by authenticated `MJ: Files` streams.
 - **L2 (`@memberjunction/ng-artifacts`)**: Reusable `<mj-media-studio>` workspace + `MediaStudioViewerPlugin` + `MediaProductionArtifactPreviewComponent` (zero `@angular/router` imports, 100% `--mj-*` design tokens, `mjButton`, `OnPush`). `VideoProductionViewerPlugin` delegates cleanly to `MediaStudioViewerPlugin`.
-- **L3 (`@memberjunction/ng-dashboards` & `@memberjunction/ng-explorer-core`)**: Video Studio Explorer dashboard (`VideoStudioProductionsResourceComponent`) converges directly onto `<mj-media-studio>`, listing and filtering Image, Video, and Audio productions; `ArtifactNavigationAnchor` deep-links to `TimelineRange` and `ImageRegion` anchors; `ArtifactWorkspace` supports real-time agent co-editing on Media artifacts.
+  - **1-Click Render CTA & Truthful Status Badges**: Unrendered productions display a truthful **`Draft`** status badge (never `'Rendered'` until a real playable `MJ: Files` rendition or inline track exists) alongside a prominent, primary-leftmost **`▶ Render Video` / `▶ Render Audio` / `✨ Generate Image`** CTA inside the empty stage and studio header. Inside the **Media Studio** app (`/app/media-studio`), clicking Render dispatches directly to the Media Studio copilot/render pipeline; inside **Library**, clicking **`▶ Render in Media Studio`** flushes brief edits and opens **Media Studio** at `/app/media-studio?production=<id>&produce=1`.
+- **L3 (`@memberjunction/ng-dashboards` & `@memberjunction/ng-explorer-core`)**: The **Media Studio** Explorer application (`Path: 'media-studio'`, `VideoStudioProductionsResourceComponent`) converges directly onto `<mj-media-studio>`, listing and filtering Image, Video, and Audio productions; `ArtifactNavigationAnchor` deep-links to `TimelineRange` and `ImageRegion` anchors; `ArtifactWorkspace` supports real-time agent co-editing on Media artifacts.
 - **Bidirectional Docs/Slides Interop**: Playable Video/Audio clips and Image Production variants embed directly inside **MJ Docs** and **MJ Slides**, while Docs/Slides/Sheets/Queries feed into Media scenes as governed `SourcesById` and `DataBindingsById`.
 
 ![Governed 1-Click Publish modal and MJ: Artifact Renditions panel showing MJ: Files storage links and Brand Kit status](./images/media-studio/05-publish-renditions-modal.png)

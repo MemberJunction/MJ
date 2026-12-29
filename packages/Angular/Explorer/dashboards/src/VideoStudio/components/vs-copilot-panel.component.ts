@@ -44,9 +44,9 @@ import { VSSetupHealthCardComponent } from './vs-setup-health-card.component';
 /** Canonical AI agent name for the Video Studio orchestrator. */
 export const VIDEO_STUDIO_AGENT_NAME = 'Video Studio';
 
-/** User-facing message rendered when the Video Studio agent is missing or inaccessible. */
+/** User-facing message rendered when the Media Studio agent is missing or inaccessible. */
 export const VIDEO_STUDIO_AGENT_MISSING_MESSAGE =
-  "Video Studio isn't installed or you can't run it";
+  "Media Studio isn't installed or you can't run it";
 
 export interface VSCopilotConversationCreatedEvent {
   conversation: MJConversationEntity;
@@ -125,7 +125,7 @@ export class VSCopilotPanelComponent
   @Input() PendingArtifactId: string | null = null;
   @Input() PendingArtifactVersionNumber: number | null = null;
   @Input() AppContext: Record<string, unknown> | null = null;
-  @Input() HeaderTitle = 'Video Studio';
+  @Input() HeaderTitle = 'Media Studio';
   @Input() ShowCloseButton = false;
   @Input() SetupHealthResult: VideoStudioSetupHealthOutput | null = null;
 
