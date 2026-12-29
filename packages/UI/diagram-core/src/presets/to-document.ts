@@ -3,7 +3,7 @@
  * into editable, normalized `DiagramDocument` models by reusing the exact layout
  * coordinates from `ComputeDeclarativeDiagramLayout` (§3.4).
  */
-import { CanonicalDiagramKey } from '../ids.js';
+import { CanonicalDiagramKey, DiagramIdsEqual } from '../ids.js';
 import { NormalizeDiagramDocument } from '../model-validation.js';
 import type {
     DiagramAnnotation,
@@ -14,11 +14,17 @@ import type {
     DiagramGroup,
     DiagramNode,
     DiagramNodeStatus,
+    DiagramPoint,
     DiagramSemanticModel,
     DiagramSequenceEvent,
     DiagramShapeKind,
+    DiagramSide,
 } from '../types.js';
-import { ComputeDeclarativeDiagramLayout, type DeclarativeLayoutOutput } from './declarative-renderer.js';
+import {
+    ComputeDeclarativeDiagramLayout,
+    type DeclarativeLayoutOutput,
+    type DeclarativeRoutedEdge,
+} from './declarative-renderer.js';
 import type {
     DeclarativeDiagramCard,
     DeclarativeDiagramCardTone,
@@ -34,6 +40,10 @@ const CALLOUT_CARD_HEIGHT_PX = 82; // Provides breathing room for title and summ
 const CALLOUT_CARD_GAP_PX = 16; // Matches 16px card gutter in declarative-renderer.ts.
 /** Left margin (px) for summary callout rows below the diagram. */
 const CALLOUT_LEFT_MARGIN_PX = 24; // Matches declarative-renderer LEFT margin.
+/** Horizontal loop protrusion (px) for sequence self-messages matching declarative-renderer (42 - 6). */
+const SEQUENCE_SELF_LOOP_OFFSET_PX = 36; // Preserves self-message loop clearance off the lifeline border.
+/** Vertical return drop (px) for sequence self-messages matching declarative-renderer. */
+const SEQUENCE_SELF_LOOP_HEIGHT_PX = 16; // Matches the 16px vertical leg in declarative-renderer sequence self-loops.
 
 /** Options for `DeclarativeSpecToDiagramDocument`. */
 export interface DeclarativePresetDocumentOptions {
@@ -174,24 +184,109 @@ function buildNodesFromLayout(
             Size: { Width: Math.round(pos.Width), Height: height },
             GroupID: groupID,
             Badges: badges.length > 0 ? badges : undefined,
-            Ports: [
-                { ID: `${nodeID}-in`, Direction: 'input', Side: 'left', Multiple: true },
-                { ID: `${nodeID}-out`, Direction: 'output', Side: 'right', Multiple: true },
-            ],
+            Ports:
+                spec.kind === 'sequence'
+                    ? []
+                    : [
+                          { ID: `${nodeID}-in`, Direction: 'input', Side: 'left', Multiple: true },
+                          { ID: `${nodeID}-out`, Direction: 'output', Side: 'right', Multiple: true },
+                      ],
         };
     });
+}
+
+function computeLifelineOffsetRatio(node: DiagramNode, y: number): number {
+    const span = Math.max(1, node.Size.Height);
+    return Math.max(0, Math.min(1, (y - node.Position.Y) / span));
+}
+
+function resolveSequenceMessageGeometry(
+    edge: DeclarativeRoutedEdge,
+    idx: number,
+    srcNode: DiagramNode,
+    tgtNode: DiagramNode,
+): {
+    SourcePortID: string;
+    TargetPortID: string;
+    SourceSide: DiagramSide;
+    TargetSide: DiagramSide;
+    Waypoints?: DiagramPoint[];
+} {
+    const y = edge.MessageY ?? (edge.LabelY !== undefined ? edge.LabelY + 8 : Math.round(srcNode.Position.Y + srcNode.Size.Height / 2));
+    const isSelf = DiagramIdsEqual(srcNode.ID, tgtNode.ID);
+    const srcPortID = `${srcNode.ID}-msg-${idx}-out`;
+    const tgtPortID = `${tgtNode.ID}-msg-${idx}-in`;
+
+    if (isSelf) {
+        const returnY = y + SEQUENCE_SELF_LOOP_HEIGHT_PX;
+        srcNode.Ports.push({
+            ID: srcPortID,
+            Direction: 'output',
+            Side: 'right',
+            OffsetRatio: computeLifelineOffsetRatio(srcNode, y),
+            Multiple: true,
+        });
+        tgtNode.Ports.push({
+            ID: tgtPortID,
+            Direction: 'input',
+            Side: 'right',
+            OffsetRatio: computeLifelineOffsetRatio(tgtNode, returnY),
+            Multiple: true,
+        });
+        const loopRightX = Math.round(srcNode.Position.X + srcNode.Size.Width + SEQUENCE_SELF_LOOP_OFFSET_PX);
+        return {
+            SourcePortID: srcPortID,
+            TargetPortID: tgtPortID,
+            SourceSide: 'right',
+            TargetSide: 'right',
+            Waypoints: [
+                { X: loopRightX, Y: y },
+                { X: loopRightX, Y: returnY },
+            ],
+        };
+    }
+
+    const srcCenterX = srcNode.Position.X + srcNode.Size.Width / 2;
+    const tgtCenterX = tgtNode.Position.X + tgtNode.Size.Width / 2;
+    const forward = tgtCenterX >= srcCenterX;
+    const srcSide: DiagramSide = forward ? 'right' : 'left';
+    const tgtSide: DiagramSide = forward ? 'left' : 'right';
+
+    srcNode.Ports.push({
+        ID: srcPortID,
+        Direction: 'output',
+        Side: srcSide,
+        OffsetRatio: computeLifelineOffsetRatio(srcNode, y),
+        Multiple: true,
+    });
+    tgtNode.Ports.push({
+        ID: tgtPortID,
+        Direction: 'input',
+        Side: tgtSide,
+        OffsetRatio: computeLifelineOffsetRatio(tgtNode, y),
+        Multiple: true,
+    });
+
+    return {
+        SourcePortID: srcPortID,
+        TargetPortID: tgtPortID,
+        SourceSide: srcSide,
+        TargetSide: tgtSide,
+    };
 }
 
 function buildEdgesFromLayout(
     spec: DeclarativeDiagramSpec,
     layout: DeclarativeLayoutOutput,
+    nodes: DiagramNode[],
     pageID: string,
     layerID: string,
     usedIDs: Set<string>,
     nodeIdMap: Map<string, string>,
     edgeIdMap: Map<string, string>,
 ): DiagramEdge[] {
-    return layout.Edges.map((edge, idx) => {
+    const nodeById = new Map<string, DiagramNode>(nodes.map((n) => [n.ID, n]));
+    const edges: DiagramEdge[] = layout.Edges.map((edge, idx): DiagramEdge => {
         const edgeID = allocateUniqueId(edge.id, 'edge', usedIDs);
         edgeIdMap.set(edge.id, edgeID);
         const srcID = nodeIdMap.get(edge.from)!;
@@ -200,6 +295,11 @@ function buildEdgesFromLayout(
         const isDashed = role === 'error' || role === 'return' || role === 'conditional';
         const color = role === 'error' ? 'var(--mj-status-error)' : edge.IsMain ? 'var(--mj-brand-primary)' : undefined;
 
+        const seqGeom =
+            spec.kind === 'sequence'
+                ? resolveSequenceMessageGeometry(edge, idx, nodeById.get(srcID)!, nodeById.get(tgtID)!)
+                : undefined;
+
         return {
             ID: edgeID,
             PageID: pageID,
@@ -207,6 +307,11 @@ function buildEdgesFromLayout(
             ZIndex: idx,
             SourceNodeID: srcID,
             TargetNodeID: tgtID,
+            ...(seqGeom?.SourcePortID ? { SourcePortID: seqGeom.SourcePortID } : {}),
+            ...(seqGeom?.TargetPortID ? { TargetPortID: seqGeom.TargetPortID } : {}),
+            ...(seqGeom?.SourceSide ? { SourceSide: seqGeom.SourceSide } : {}),
+            ...(seqGeom?.TargetSide ? { TargetSide: seqGeom.TargetSide } : {}),
+            ...(seqGeom?.Waypoints ? { Waypoints: seqGeom.Waypoints } : {}),
             Label: edge.label,
             LabelDetail: edge.data,
             Routing: spec.kind === 'sequence' ? 'straight' : 'orthogonal',
@@ -216,6 +321,19 @@ function buildEdgesFromLayout(
             EndMarker: role === 'return' ? 'open-arrow' : 'arrow',
         };
     });
+
+    if (spec.kind === 'sequence') {
+        for (const node of nodes) {
+            if (node.Ports.length === 0) {
+                node.Ports.push(
+                    { ID: `${node.ID}-in`, Direction: 'input', Side: 'left', Multiple: true },
+                    { ID: `${node.ID}-out`, Direction: 'output', Side: 'right', Multiple: true },
+                );
+            }
+        }
+    }
+
+    return edges;
 }
 
 function buildCalloutAnnotations(
@@ -316,7 +434,7 @@ export function DeclarativeSpecToDiagramDocument(
 
     const groups = buildGroupsFromLayout(spec, layout, pageID, layerID, usedIDs, laneIdMap);
     const nodes = buildNodesFromLayout(spec, layout, pageID, layerID, usedIDs, laneIdMap, nodeIdMap);
-    const edges = buildEdgesFromLayout(spec, layout, pageID, layerID, usedIDs, nodeIdMap, edgeIdMap);
+    const edges = buildEdgesFromLayout(spec, layout, nodes, pageID, layerID, usedIDs, nodeIdMap, edgeIdMap);
     const annotations = buildCalloutAnnotations(spec.cards ?? [], layout, pageID, layerID, usedIDs, nodeIdMap);
     const semanticModel = buildPresetSemanticModel(spec, layout, nodeIdMap, edgeIdMap);
 

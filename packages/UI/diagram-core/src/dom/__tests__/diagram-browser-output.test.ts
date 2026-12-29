@@ -3,8 +3,10 @@ import { describe, expect, it, vi } from 'vitest';
 import * as RootDiagramCore from '../../index.js';
 import {
     BuildDiagramScene,
-    ComputeHierarchicalLayout,
+    ComputeDiagramRoutes,
     DARK_DIAGRAM_THEME,
+    DiagramDocumentStore,
+    EstimateDiagramEdgeLabelSize,
     LIGHT_DIAGRAM_THEME,
     type DiagramDocument,
 } from '../../index.js';
@@ -183,7 +185,7 @@ class MockLayoutWorker implements DiagramLayoutWorkerLike {
 }
 
 describe('PR1-S08: pure L0 layout-job, browser-only Canvas 2D PNG, and cancellable worker client', () => {
-    it('strips opaque Data/Card payloads in BuildDiagramLayoutJobRequest and matches synchronous layout geometry', () => {
+    it('strips opaque Data/Card payloads in BuildDiagramLayoutJobRequest and matches DiagramDocumentStore.PreviewAutoLayout geometry', () => {
         const doc = createIcfSampleDoc(4);
         const req = BuildDiagramLayoutJobRequest(doc, {
             JobID: 'job-1',
@@ -198,25 +200,225 @@ describe('PR1-S08: pure L0 layout-job, browser-only Canvas 2D PNG, and cancellab
         expect(serialized).not.toContain('do-not-transfer');
 
         const jobResult = ExecuteDiagramLayoutJob(req, 'worker');
-        const syncLayout = ComputeHierarchicalLayout(
-            req.Nodes.map((n) => ({ ID: n.ID, Size: n.Size })),
-            req.Edges.map((e) => ({ SourceNodeID: e.SourceNodeID, TargetNodeID: e.TargetNodeID, Label: e.Label })),
-            { Direction: req.Direction },
-        );
+        const applied = ApplyDiagramLayoutJobResult(doc, jobResult);
+        const syncExpected = new DiagramDocumentStore(doc).PreviewAutoLayout({ Direction: 'horizontal' });
 
-        // Unlocked nodes match synchronous hierarchical layout identically; locked node stays fixed
-        for (const n of req.Nodes) {
-            if (n.Locked) {
-                expect(jobResult.NodePositions[n.ID]).toEqual(n.Position);
-            } else {
-                expect(jobResult.NodePositions[n.ID]).toEqual(syncLayout.Positions.get(n.ID));
+        expect(applied.Direction).toBe(syncExpected.Direction);
+        for (const expectedNode of syncExpected.Nodes) {
+            const actualNode = applied.Nodes.find((n) => n.ID === expectedNode.ID)!;
+            expect(actualNode.Position).toEqual(expectedNode.Position);
+            expect(actualNode.Ports).toEqual(expectedNode.Ports);
+        }
+        expect(applied.Nodes[3]!.Position).toEqual(doc.Nodes[3]!.Position); // locked layer untouched
+        expect(Object.keys(jobResult.Routes)).toHaveLength(3);
+    });
+
+    it('F-1 parity: matches PreviewAutoLayout for locked nodes, locked layers, groups, and both layout directions without overlaps', () => {
+        // Exact F-1 scenario: locked node b at (300, 60) with movable a, c, d, plus locked-layer node & nested groups
+        const buildScenarioDoc = (lockedViaLayer: boolean): DiagramDocument => ({
+            ID: 'icf-f1-parity-doc',
+            Title: 'ICF Parity Check',
+            Direction: 'horizontal',
+            DefaultRouting: 'orthogonal',
+            Pages: [{ ID: 'p1', Name: 'Main', Order: 0 }],
+            Layers: [
+                { ID: 'l-main', PageID: 'p1', Name: 'Main', Order: 0, Visible: true, Locked: false },
+                { ID: 'l-locked', PageID: 'p1', Name: 'Locked', Order: 1, Visible: true, Locked: true },
+            ],
+            Groups: [
+                {
+                    ID: 'g-outer',
+                    PageID: 'p1',
+                    LayerID: 'l-main',
+                    Kind: 'swimlane',
+                    Label: 'Outer Phase',
+                    Position: { X: 0, Y: 0 },
+                    Size: { Width: 300, Height: 200 },
+                },
+                {
+                    ID: 'g-inner',
+                    PageID: 'p1',
+                    LayerID: 'l-main',
+                    Kind: 'group',
+                    Label: 'Inner Group',
+                    ParentGroupID: 'g-outer',
+                    Position: { X: 10, Y: 40 },
+                    Size: { Width: 260, Height: 140 },
+                },
+                {
+                    ID: 'g-collapsed',
+                    PageID: 'p1',
+                    LayerID: 'l-main',
+                    Kind: 'group',
+                    Label: 'Collapsed Group',
+                    Collapsed: true,
+                    Position: { X: 700, Y: 500 },
+                    Size: { Width: 240, Height: 160 },
+                },
+            ],
+            Nodes: [
+                {
+                    ID: 'a',
+                    PageID: 'p1',
+                    LayerID: 'l-main',
+                    Kind: 'start-end',
+                    Label: 'Intake',
+                    Position: { X: 20, Y: 20 },
+                    Size: { Width: 160, Height: 80 },
+                    GroupID: 'g-inner',
+                    Ports: [
+                        { ID: 'a-in', Direction: 'input', Side: 'left', Multiple: true },
+                        { ID: 'a-out', Direction: 'output', Side: 'right', Multiple: true },
+                    ],
+                },
+                {
+                    ID: 'b',
+                    PageID: 'p1',
+                    LayerID: lockedViaLayer ? 'l-locked' : 'l-main',
+                    Kind: 'database',
+                    Label: 'Locked Reference',
+                    Locked: !lockedViaLayer,
+                    Position: { X: 300, Y: 60 },
+                    Size: { Width: 180, Height: 80 },
+                    Ports: [
+                        { ID: 'b-in', Direction: 'input', Side: 'left', Multiple: true },
+                        { ID: 'b-out', Direction: 'output', Side: 'right', Multiple: true },
+                    ],
+                },
+                {
+                    ID: 'c',
+                    PageID: 'p1',
+                    LayerID: 'l-main',
+                    Kind: 'process',
+                    Label: 'Claire Review',
+                    Position: { X: 40, Y: 40 },
+                    Size: { Width: 160, Height: 80 },
+                    GroupID: 'g-inner',
+                    Ports: [
+                        { ID: 'c-in', Direction: 'input', Side: 'left', Multiple: true },
+                        { ID: 'c-out', Direction: 'output', Side: 'right', Multiple: true },
+                    ],
+                },
+                {
+                    ID: 'd',
+                    PageID: 'p1',
+                    LayerID: 'l-main',
+                    Kind: 'process',
+                    Label: 'Board Tally',
+                    Position: { X: 60, Y: 60 },
+                    Size: { Width: 160, Height: 80 },
+                    GroupID: 'g-outer',
+                    Ports: [
+                        { ID: 'd-in', Direction: 'input', Side: 'left', Multiple: true },
+                        { ID: 'd-out', Direction: 'output', Side: 'right', Multiple: true },
+                    ],
+                },
+            ],
+            Edges: [
+                {
+                    ID: 'e-ac',
+                    PageID: 'p1',
+                    LayerID: 'l-main',
+                    SourceNodeID: 'a',
+                    SourcePortID: 'a-out',
+                    SourceSide: 'right',
+                    TargetNodeID: 'c',
+                    TargetPortID: 'c-in',
+                    TargetSide: 'left',
+                    Label: 'Submit',
+                },
+                {
+                    ID: 'e-cd',
+                    PageID: 'p1',
+                    LayerID: 'l-main',
+                    SourceNodeID: 'c',
+                    SourceSide: 'right',
+                    TargetNodeID: 'd',
+                    TargetSide: 'left',
+                    Label: 'Approve',
+                },
+                {
+                    ID: 'e-ab',
+                    PageID: 'p1',
+                    LayerID: 'l-main',
+                    SourceNodeID: 'a',
+                    SourcePortID: 'a-out',
+                    TargetNodeID: 'b',
+                    TargetPortID: 'b-in',
+                },
+            ],
+        });
+
+        for (const lockedViaLayer of [false, true]) {
+            for (const dir of ['horizontal', 'vertical'] as const) {
+                const doc = buildScenarioDoc(lockedViaLayer);
+                const syncDoc = new DiagramDocumentStore(doc).PreviewAutoLayout({ Direction: dir });
+
+                const req = BuildDiagramLayoutJobRequest(doc, {
+                    JobID: `parity-${lockedViaLayer ? 'layer' : 'node'}-${dir}`,
+                    Revision: 1,
+                    Kind: 'layout-and-route',
+                    PageID: 'p1',
+                    Direction: dir,
+                });
+                const jobResult = ExecuteDiagramLayoutJob(req, 'worker');
+                const appliedDoc = ApplyDiagramLayoutJobResult(doc, jobResult);
+
+                expect(appliedDoc.Direction).toBe(dir);
+                expect(appliedDoc.Direction).toBe(syncDoc.Direction);
+
+                // Every node's position and ports must match PreviewAutoLayout exactly
+                for (const syncNode of syncDoc.Nodes) {
+                    const actualNode = appliedDoc.Nodes.find((n) => n.ID === syncNode.ID)!;
+                    expect(actualNode.Position).toEqual(syncNode.Position);
+                    expect(actualNode.Ports).toEqual(syncNode.Ports);
+                }
+
+                // Locked obstacle b must not overlap any movable node
+                const bNode = appliedDoc.Nodes.find((n) => n.ID === 'b')!;
+                expect(bNode.Position).toEqual({ X: 300, Y: 60 });
+                for (const mID of ['a', 'c', 'd']) {
+                    const m = appliedDoc.Nodes.find((n) => n.ID === mID)!;
+                    const overlaps =
+                        m.Position.X < bNode.Position.X + bNode.Size.Width &&
+                        m.Position.X + m.Size.Width > bNode.Position.X &&
+                        m.Position.Y < bNode.Position.Y + bNode.Size.Height &&
+                        m.Position.Y + m.Size.Height > bNode.Position.Y;
+                    expect(overlaps, `${mID} overlapped locked b (${dir}, layer=${lockedViaLayer})`).toBe(false);
+                }
+
+                // Every edge's normalized sides must match PreviewAutoLayout
+                for (const syncEdge of syncDoc.Edges) {
+                    const actualEdge = appliedDoc.Edges.find((e) => e.ID === syncEdge.ID)!;
+                    expect(actualEdge.SourceSide).toBe(syncEdge.SourceSide);
+                    expect(actualEdge.TargetSide).toBe(syncEdge.TargetSide);
+                }
+
+                // Every group's bounds (including nested & collapsed preservation) must match PreviewAutoLayout
+                for (const syncGroup of syncDoc.Groups) {
+                    const actualGroup = appliedDoc.Groups.find((g) => g.ID === syncGroup.ID)!;
+                    expect(actualGroup.Position).toEqual(syncGroup.Position);
+                    expect(actualGroup.Size).toEqual(syncGroup.Size);
+                }
+
+                // Vertical ports specifically flip to top/bottom on unlocked nodes while locked b stays left/right
+                if (dir === 'vertical') {
+                    const cNode = appliedDoc.Nodes.find((n) => n.ID === 'c')!;
+                    expect(cNode.Ports.map((p) => p.Side)).toEqual(['top', 'bottom']);
+                    expect(bNode.Ports.map((p) => p.Side)).toEqual(['left', 'right']);
+                }
+
+                // Layout-and-route output routes match ComputeDiagramRoutes on the post-layout document
+                const syncRoutes = ComputeDiagramRoutes(syncDoc, {
+                    DefaultDirection: dir,
+                    DefaultRouting: syncDoc.DefaultRouting,
+                    EstimateLabelSize: EstimateDiagramEdgeLabelSize,
+                });
+                for (const e of syncDoc.Edges) {
+                    expect(jobResult.Routes[e.ID]?.PathD).toBe(syncRoutes.Get(e.ID)?.PathD);
+                }
             }
         }
-        expect(Object.keys(jobResult.Routes)).toHaveLength(3);
-
-        const applied = ApplyDiagramLayoutJobResult(doc, jobResult);
-        expect(applied.Nodes[3]!.Position).toEqual(doc.Nodes[3]!.Position); // locked layer untouched
-        expect(applied.Nodes[1]!.Position).toEqual(jobResult.NodePositions['icf-n-1']);
     });
 
     it('exports @2x browser PNG with accented labels, contrasting light/dark themes, transparent mode, and buffer release', async () => {
@@ -382,5 +584,90 @@ describe('PR1-S08: pure L0 layout-job, browser-only Canvas 2D PNG, and cancellab
 
         client.Dispose();
         crashClient.Dispose();
+    });
+
+    it('F-8: honors AbortSignal after a worker crash falls back to progressive local routing', async () => {
+        // Build a 100-edge route job spanning multiple progressive batches
+        const nodes = [
+            { ID: 'n-src', PageID: 'p1', LayerID: 'l1', Kind: 'process' as const, Label: 'Intake', Position: { X: 40, Y: 100 }, Size: { Width: 180, Height: 80 }, Ports: [] },
+            { ID: 'n-tgt', PageID: 'p1', LayerID: 'l1', Kind: 'process' as const, Label: 'Archive', Position: { X: 460, Y: 100 }, Size: { Width: 180, Height: 80 }, Ports: [] },
+        ];
+        const edges = Array.from({ length: 100 }, (_, i) => ({
+            ID: `e-${i}`,
+            PageID: 'p1',
+            LayerID: 'l1',
+            SourceNodeID: 'n-src',
+            TargetNodeID: 'n-tgt',
+            Label: `Route ${i}`,
+        }));
+        const doc: DiagramDocument = {
+            ID: 'icf-crash-abort-doc',
+            Direction: 'horizontal',
+            DefaultRouting: 'orthogonal',
+            Pages: [{ ID: 'p1', Name: 'Main', Order: 0 }],
+            Layers: [{ ID: 'l1', PageID: 'p1', Name: 'Main', Order: 0, Visible: true, Locked: false }],
+            Groups: [],
+            Nodes: nodes,
+            Edges: edges,
+        };
+        const req = BuildDiagramLayoutJobRequest(doc, { JobID: 'crash-abort-100', Revision: 1, Kind: 'route' });
+        const crashWorker = new MockLayoutWorker();
+        const abortController = new AbortController();
+        const client = new DiagramLayoutWorkerClient({
+            WorkerFactory: () => crashWorker,
+            RouteBatchSize: 32,
+        });
+
+        const promise = client.RunJob(req, { Signal: abortController.signal });
+        // Worker crashes mid-job -> falls back to progressive local routing; abort immediately after crash
+        crashWorker.EmitError();
+        abortController.abort();
+
+        await expect(promise).rejects.toMatchObject({
+            name: 'DiagramLayoutJobCancelledError',
+            Code: 'CANCELLED',
+            JobID: 'crash-abort-100',
+        });
+        client.Dispose();
+    });
+
+    it('F-9: progressive route fallback carries occupied label rectangles across batches identically to single-pass routing', async () => {
+        // 40 labelled parallel edges with default batch size of 32 (2 batches: 32 + 8)
+        const doc: DiagramDocument = {
+            ID: 'icf-parallel-labels-doc',
+            Direction: 'horizontal',
+            DefaultRouting: 'orthogonal',
+            Pages: [{ ID: 'p1', Name: 'Main', Order: 0 }],
+            Layers: [{ ID: 'l1', PageID: 'p1', Name: 'Main', Order: 0, Visible: true, Locked: false }],
+            Groups: [],
+            Nodes: [
+                { ID: 'n-a', PageID: 'p1', LayerID: 'l1', Kind: 'process', Label: 'ICF Intake', Position: { X: 40, Y: 120 }, Size: { Width: 180, Height: 90 }, Ports: [] },
+                { ID: 'n-b', PageID: 'p1', LayerID: 'l1', Kind: 'process', Label: 'ICF Jury', Position: { X: 520, Y: 120 }, Size: { Width: 180, Height: 90 }, Ports: [] },
+            ],
+            Edges: Array.from({ length: 40 }, (_, i) => ({
+                ID: `pe-${i}`,
+                PageID: 'p1',
+                LayerID: 'l1',
+                SourceNodeID: 'n-a',
+                TargetNodeID: 'n-b',
+                Label: `Batch Label ${i + 1}`,
+            })),
+        };
+        const req = BuildDiagramLayoutJobRequest(doc, { JobID: 'batch-parity-40', Revision: 1, Kind: 'route' });
+        const singlePass = ExecuteDiagramLayoutJob(req, 'worker');
+
+        const client = new DiagramLayoutWorkerClient({
+            WorkerFactory: null,
+            RouteBatchSize: 32,
+        });
+        const progressive = await client.RunJob(req);
+
+        expect(progressive.Metrics.ExecutionMode).toBe('progressive-fallback');
+        expect(Object.keys(progressive.Routes)).toHaveLength(40);
+        for (let i = 0; i < 40; i++) {
+            const id = `pe-${i}`;
+            expect(progressive.Routes[id], `route ${id} diverged across batch boundary`).toEqual(singlePass.Routes[id]);
+        }
+        client.Dispose();
     });
 });

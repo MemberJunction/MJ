@@ -16,6 +16,7 @@ import {
     type DiagramLayoutWorkerMessage,
     type DiagramLayoutWorkerResponse,
 } from '../layout-job.js';
+import type { DiagramRect } from '../types.js';
 
 /** Default bounded node threshold for automatic synchronous layout fallback when no worker is available (§5.2). */
 export const DEFAULT_MAX_SYNC_FALLBACK_NODES = 120; // Small graphs finish synchronously without blocking the UI frame.
@@ -111,6 +112,7 @@ export interface DiagramRunJobOptions {
 interface PendingWorkerJob {
     Request: DiagramLayoutJobRequest;
     AllowLargeSyncFallback: boolean;
+    Signal?: AbortSignal;
     Resolve: (result: DiagramLayoutJobResult) => void;
     Reject: (error: unknown) => void;
     AbortCleanup?: () => void;
@@ -233,6 +235,7 @@ export class DiagramLayoutWorkerClient {
             const pending: PendingWorkerJob = {
                 Request: request,
                 AllowLargeSyncFallback: Boolean(options.AllowLargeSyncFallback),
+                Signal: options.Signal,
                 Resolve: resolve,
                 Reject: reject,
             };
@@ -310,14 +313,36 @@ export class DiagramLayoutWorkerClient {
         if (!job) return;
         this.activeJob = null;
         job.AbortCleanup?.();
+        if (this.disposed || job.Signal?.aborted || job.Request.Revision < this.latestRevision) {
+            job.Reject(
+                new DiagramLayoutJobCancelledError(
+                    'CANCELLED',
+                    job.Request.JobID,
+                    job.Request.Revision,
+                    'Layout job canceled before fallback execution.',
+                ),
+            );
+            return;
+        }
         // Recover deterministically via honest fallback if the worker crashed mid-job.
-        this.runFallback(job.Request, { AllowLargeSyncFallback: job.AllowLargeSyncFallback }).then(job.Resolve, job.Reject);
+        this.runFallback(job.Request, {
+            AllowLargeSyncFallback: job.AllowLargeSyncFallback,
+            Signal: job.Signal,
+        }).then(job.Resolve, job.Reject);
     }
 
     private async runFallback(
         request: DiagramLayoutJobRequest,
         options: DiagramRunJobOptions,
     ): Promise<DiagramLayoutJobResult> {
+        if (this.disposed || options.Signal?.aborted) {
+            throw new DiagramLayoutJobCancelledError(
+                'CANCELLED',
+                request.JobID,
+                request.Revision,
+                'Layout job aborted via AbortSignal.',
+            );
+        }
         if (request.Kind === 'route') {
             return this.runProgressiveRouteFallback(request, options.Signal);
         }
@@ -325,6 +350,28 @@ export class DiagramLayoutWorkerClient {
             throw new DiagramLayoutFallbackRequiredError(request.Nodes.length, this.maxSyncFallbackNodes);
         }
         return ExecuteDiagramLayoutJob(request, 'sync-fallback');
+    }
+
+    private waitForNextBatch(signal?: AbortSignal): Promise<void> {
+        return new Promise<void>((resolve) => {
+            if (!signal) {
+                this.scheduleBatch(resolve);
+                return;
+            }
+            let settled = false;
+            const finish = (): void => {
+                if (settled) return;
+                settled = true;
+                signal.removeEventListener('abort', finish);
+                resolve();
+            };
+            if (signal.aborted) {
+                finish();
+                return;
+            }
+            signal.addEventListener('abort', finish, { once: true });
+            this.scheduleBatch(finish);
+        });
     }
 
     private async runProgressiveRouteFallback(
@@ -337,58 +384,74 @@ export class DiagramLayoutWorkerClient {
         for (const n of request.Nodes) nodePositions[n.ID] = { X: n.Position.X, Y: n.Position.Y };
 
         const allRoutes: Record<string, DiagramLayoutJobRouteResult> = {};
+        let occupiedLabelRects: DiagramRect[] = [];
         let degradedCount = 0;
         const total = request.Edges.length;
 
-        for (let offset = 0; offset < total; offset += this.routeBatchSize) {
-            if (
-                this.disposed ||
-                signal?.aborted ||
-                this.activeFallbackJobID !== request.JobID ||
-                request.Revision < this.latestRevision
-            ) {
+        try {
+            for (let offset = 0; offset < total; offset += this.routeBatchSize) {
+                if (
+                    this.disposed ||
+                    signal?.aborted ||
+                    this.activeFallbackJobID !== request.JobID ||
+                    request.Revision < this.latestRevision
+                ) {
+                    throw new DiagramLayoutJobCancelledError(
+                        'CANCELLED',
+                        request.JobID,
+                        request.Revision,
+                        'Progressive route fallback canceled.',
+                    );
+                }
+                const batch = ExecuteDiagramRouteBatch(
+                    request,
+                    nodePositions,
+                    offset,
+                    this.routeBatchSize,
+                    occupiedLabelRects,
+                );
+                occupiedLabelRects = batch.OccupiedLabelRects;
+                Object.assign(allRoutes, batch.Routes);
+                degradedCount += batch.DegradedCount;
+                const completed = Math.min(total, offset + this.routeBatchSize);
+                this.onProgress?.({ JobID: request.JobID, Revision: request.Revision, Completed: completed, Total: total });
+                if (completed < total) {
+                    await this.waitForNextBatch(signal);
+                }
+            }
+
+            if (this.disposed || signal?.aborted || this.activeFallbackJobID !== request.JobID || request.Revision < this.latestRevision) {
                 throw new DiagramLayoutJobCancelledError(
                     'CANCELLED',
                     request.JobID,
                     request.Revision,
-                    'Progressive route fallback canceled.',
+                    'Progressive route fallback superseded before completion.',
                 );
             }
-            const batch = ExecuteDiagramRouteBatch(request, nodePositions, offset, this.routeBatchSize);
-            Object.assign(allRoutes, batch.Routes);
-            degradedCount += batch.DegradedCount;
-            const completed = Math.min(total, offset + this.routeBatchSize);
-            this.onProgress?.({ JobID: request.JobID, Revision: request.Revision, Completed: completed, Total: total });
-            if (completed < total) {
-                await new Promise<void>((resolve) => this.scheduleBatch(resolve));
+            return {
+                JobID: request.JobID,
+                Revision: request.Revision,
+                DocumentID: request.DocumentID,
+                PageID: request.PageID,
+                ...(request.LayerID !== undefined ? { LayerID: request.LayerID } : {}),
+                Kind: request.Kind,
+                Direction: request.Direction,
+                NodePositions: nodePositions,
+                GroupBounds: {},
+                Routes: allRoutes,
+                Metrics: {
+                    ExecutionMode: 'progressive-fallback',
+                    DurationMs: Math.max(0, Date.now() - startMs),
+                    NodeCount: request.Nodes.length,
+                    EdgeCount: request.Edges.length,
+                    DegradedRouteCount: degradedCount,
+                },
+            };
+        } finally {
+            if (this.activeFallbackJobID === request.JobID) {
+                this.activeFallbackJobID = null;
             }
         }
-
-        if (this.disposed || signal?.aborted || this.activeFallbackJobID !== request.JobID || request.Revision < this.latestRevision) {
-            throw new DiagramLayoutJobCancelledError(
-                'CANCELLED',
-                request.JobID,
-                request.Revision,
-                'Progressive route fallback superseded before completion.',
-            );
-        }
-        this.activeFallbackJobID = null;
-        return {
-            JobID: request.JobID,
-            Revision: request.Revision,
-            DocumentID: request.DocumentID,
-            PageID: request.PageID,
-            NodePositions: nodePositions,
-            GroupBounds: {},
-            Routes: allRoutes,
-            Metrics: {
-                ExecutionMode: 'progressive-fallback',
-                DurationMs: Math.max(0, Date.now() - startMs),
-                NodeCount: request.Nodes.length,
-                EdgeCount: request.Edges.length,
-                DegradedRouteCount: degradedCount,
-            },
-        };
     }
 
     private cancelActiveJob(reason: string): void {

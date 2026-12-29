@@ -4,6 +4,7 @@
  */
 import type {
     DiagramAlignment,
+    DiagramCard,
     DiagramDistributionAxis,
     DiagramEdgeRouting,
     DiagramLayoutDirection,
@@ -26,6 +27,10 @@ export interface DiagramStencilDefinition {
     DefaultSize: DiagramSize;
     AccentColor?: string;
     Description?: string;
+    /** Optional target page ID for `'page-reference'` stencils configured by a host palette. */
+    DefaultTargetPageID?: string;
+    /** Optional validated card reference for `'card'` stencils configured by a host palette. */
+    DefaultCard?: DiagramCard;
 }
 
 /** Computes a collision-free unique stencil key (disjoint namespaces for explicit IDs vs positional fallbacks). */
@@ -124,13 +129,6 @@ export const DEFAULT_DIAGRAM_STENCILS: readonly DiagramStencilDefinition[] = [
         AccentColor: 'var(--mj-status-info)',
     },
     {
-        Kind: 'page-reference',
-        Label: 'Page Link',
-        DefaultLabel: 'Go to Page',
-        DefaultSize: { Width: 164, Height: 84 },
-        AccentColor: 'var(--mj-brand-primary)',
-    },
-    {
         Kind: 'lifeline',
         Label: 'Lifeline',
         DefaultLabel: 'Participant',
@@ -142,13 +140,6 @@ export const DEFAULT_DIAGRAM_STENCILS: readonly DiagramStencilDefinition[] = [
         Label: 'Table',
         DefaultLabel: 'Entity Table',
         DefaultSize: { Width: 220, Height: 140 },
-        AccentColor: 'var(--mj-brand-primary)',
-    },
-    {
-        Kind: 'card',
-        Label: 'Data Card',
-        DefaultLabel: 'Metric Card',
-        DefaultSize: { Width: 220, Height: 132 },
         AccentColor: 'var(--mj-brand-primary)',
     },
     {

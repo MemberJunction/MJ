@@ -2,12 +2,15 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
     BuildDiagramScene,
+    ExportDiagramSceneToSvg,
     LIGHT_DIAGRAM_THEME,
     RESTRICTED_CARD_PLACEHOLDER_LABEL,
+    ValidateDiagramDocument,
     type DiagramDocument,
     type DiagramShapeKind,
 } from '../../index.js';
 import { MJDiagramCanvasController } from '../diagram-canvas-controller.js';
+import { DEFAULT_DIAGRAM_STENCILS, type DiagramStencilDefinition } from '../toolbar-palette-renderer.js';
 
 function createPointerEvent(type: string, init: Partial<PointerEventInit> = {}): PointerEvent {
     const EvCtor = typeof PointerEvent !== 'undefined' ? PointerEvent : MouseEvent;
@@ -433,6 +436,413 @@ describe('PR1-S07: complete stencils, layers, multi-page isolation, annotations,
         const toggleHidden = ctrl.SetLayerVisibility('layer-p1-hidden', true);
         expect(toggleHidden.Success).toBe(true);
         expect(host.querySelector('[data-node-id="n-hidden"]')).not.toBeNull();
+
+        ctrl.Destroy();
+        host.remove();
+    });
+
+    it('F-3: activates every default palette stencil without errors, exports cleanly, and pre-validates unconfigured host stencils', () => {
+        const singlePageDoc: DiagramDocument = {
+            ID: 'icf-all-default-stencils',
+            Title: 'ICF Palette Test',
+            Direction: 'horizontal',
+            DefaultRouting: 'orthogonal',
+            Pages: [{ ID: 'p1', Name: 'Main', Order: 0 }],
+            Layers: [{ ID: 'l1', PageID: 'p1', Name: 'Main', Order: 0, Visible: true, Locked: false }],
+            Groups: [],
+            Nodes: [],
+            Edges: [],
+        };
+
+        const host = document.createElement('div');
+        document.body.appendChild(host);
+        const ctrl = new MJDiagramCanvasController(host, { Document: singlePageDoc, AutoFitOnMount: false });
+
+        const buttons = Array.from(host.querySelectorAll<HTMLButtonElement>('.mj-diagram-palette button[data-stencil-key]'));
+        expect(buttons).toHaveLength(DEFAULT_DIAGRAM_STENCILS.length);
+
+        let expectedNodes = 0;
+        let expectedGroups = 0;
+        for (const btn of buttons) {
+            const kind = btn.dataset['stencilKind'];
+            if (kind === 'swimlane' || kind === 'group') expectedGroups++;
+            else expectedNodes++;
+            expect(() => btn.click()).not.toThrow();
+        }
+
+        expect(ctrl.Document.Nodes).toHaveLength(expectedNodes);
+        expect(ctrl.Document.Groups).toHaveLength(expectedGroups);
+        expect(ValidateDiagramDocument(ctrl.Document)).toEqual([]);
+
+        // Export paths succeed on the full palette result
+        expect(ctrl.ExportJson()).toContain('icf-all-default-stencils');
+        expect(ctrl.ExportSvg()).toContain('<svg');
+        expect(ExportDiagramSceneToSvg(ctrl.Document, { PageID: 'p1', Theme: LIGHT_DIAGRAM_THEME })).toContain('<svg');
+        ctrl.Destroy();
+
+        // Unconfigured host-dependent stencils (page-reference on 1-page doc, card without card config)
+        // must fail pre-validation cleanly without throwing or emitting BeforeNodeAdd in Controlled or Uncontrolled mode.
+        const hostDependentStencils: DiagramStencilDefinition[] = [
+            { Kind: 'page-reference', Label: 'Page Link', DefaultLabel: 'Go to Page', DefaultSize: { Width: 164, Height: 84 } },
+            { Kind: 'card', Label: 'Data Card', DefaultLabel: 'Metric Card', DefaultSize: { Width: 220, Height: 132 } },
+        ];
+        for (const controlled of [false, true]) {
+            const beforeAddSpy = vi.fn();
+            const customCtrl = new MJDiagramCanvasController(host, {
+                Document: singlePageDoc,
+                Controlled: controlled,
+                Stencils: hostDependentStencils,
+                AutoFitOnMount: false,
+            });
+            customCtrl.On('BeforeNodeAdd', beforeAddSpy);
+            const customBtns = Array.from(host.querySelectorAll<HTMLButtonElement>('.mj-diagram-palette button[data-stencil-key]'));
+            expect(customBtns).toHaveLength(2);
+            for (const btn of customBtns) {
+                expect(() => btn.click()).not.toThrow();
+            }
+            expect(beforeAddSpy).not.toHaveBeenCalled();
+            expect(customCtrl.Document.Nodes).toHaveLength(0);
+            customCtrl.Destroy();
+        }
+
+        // Configured page-reference (2-page doc) and card (DefaultCard) succeed cleanly and validate
+        const configuredStencils: DiagramStencilDefinition[] = [
+            { Kind: 'page-reference', Label: 'Page Link', DefaultLabel: 'To Jury', DefaultSize: { Width: 164, Height: 84 } },
+            {
+                Kind: 'card',
+                Label: 'Data Card',
+                DefaultLabel: 'ICF Retention',
+                DefaultSize: { Width: 220, Height: 132 },
+                DefaultCard: { Kind: 'EntityView', ViewID: 'icf-view-1', EntityName: 'ICF: Members', Display: 'kpi' },
+            },
+        ];
+        const multiCtrl = new MJDiagramCanvasController(host, {
+            Document: createIcfAuthoringDocument(),
+            Stencils: configuredStencils,
+            AutoFitOnMount: false,
+        });
+        const startCount = multiCtrl.Document.Nodes.length;
+        for (const btn of Array.from(host.querySelectorAll<HTMLButtonElement>('.mj-diagram-palette button[data-stencil-key]'))) {
+            btn.click();
+        }
+        expect(multiCtrl.Document.Nodes).toHaveLength(startCount + 2);
+        expect(ValidateDiagramDocument(multiCtrl.Document)).toEqual([]);
+        const exportedSvg = ExportDiagramSceneToSvg(multiCtrl.Document, { PageID: 'page-1', Theme: LIGHT_DIAGRAM_THEME });
+        expect(exportedSvg).toContain(RESTRICTED_CARD_PLACEHOLDER_LABEL);
+        expect(exportedSvg).not.toContain('icf-view-1');
+        multiCtrl.Destroy();
+        host.remove();
+    });
+
+    it('F-4: revalidates ActivePageID and emits PageChanged on undo of add_page and redo of delete_page', () => {
+        const onePageDoc: DiagramDocument = {
+            ID: 'icf-page-history-doc',
+            Title: 'ICF Page History',
+            Direction: 'horizontal',
+            DefaultRouting: 'orthogonal',
+            Pages: [{ ID: 'p1', Name: 'Page 1', Order: 0 }],
+            Layers: [{ ID: 'l1', PageID: 'p1', Name: 'Main', Order: 0, Visible: true, Locked: false }],
+            Groups: [],
+            Nodes: [
+                {
+                    ID: 'n-p1',
+                    PageID: 'p1',
+                    LayerID: 'l1',
+                    Kind: 'process',
+                    Label: 'Page 1 Shape',
+                    Position: { X: 40, Y: 40 },
+                    Size: { Width: 180, Height: 80 },
+                    Ports: [],
+                },
+            ],
+            Edges: [],
+        };
+
+        const host = document.createElement('div');
+        document.body.appendChild(host);
+        const ctrl = new MJDiagramCanvasController(host, { Document: onePageDoc, AutoFitOnMount: false });
+        const pageChanges: Array<{ PageID: string; PreviousPageID: string }> = [];
+        ctrl.On('PageChanged', (e) => pageChanges.push({ PageID: e.PageID, PreviousPageID: e.PreviousPageID }));
+
+        // 1. Undo of add_page while viewing the newly added page
+        const addRes = ctrl.DispatchOperations([
+            {
+                Type: 'add_page',
+                Page: { ID: 'p2', Name: 'Page 2', Order: 1 },
+                DefaultLayer: { ID: 'l2', Name: 'Main', Order: 0, Visible: true, Locked: false },
+            },
+        ]);
+        expect(addRes.Success).toBe(true);
+        expect(ctrl.SetActivePage('p2')).toBe(true);
+        expect(ctrl.ActivePageID).toBe('p2');
+        pageChanges.length = 0;
+
+        expect(ctrl.Undo()).toBe(true);
+        expect(ctrl.GetPages().map((p) => p.ID)).toEqual(['p1']);
+        expect(ctrl.ActivePageID).toBe('p1');
+        expect(pageChanges).toEqual([{ PageID: 'p1', PreviousPageID: 'p2' }]);
+        expect(host.querySelector('[data-node-id="n-p1"]')).not.toBeNull();
+
+        // Palette click works immediately on restored p1
+        const processBtn = host.querySelector<HTMLButtonElement>('.mj-diagram-palette button[data-stencil-kind="process"]')!;
+        processBtn.click();
+        expect(ctrl.Document.Nodes.filter((n) => n.PageID === 'p1')).toHaveLength(2);
+
+        // 2. Redo of delete_page while viewing the page about to be deleted again
+        const addRes2 = ctrl.DispatchOperations([
+            {
+                Type: 'add_page',
+                Page: { ID: 'p3', Name: 'Page 3', Order: 1 },
+                DefaultLayer: { ID: 'l3', Name: 'Main', Order: 0, Visible: true, Locked: false },
+            },
+        ]);
+        expect(addRes2.Success).toBe(true);
+        const delRes = ctrl.DispatchOperations([{ Type: 'delete_page', PageID: 'p3' }]);
+        expect(delRes.Success).toBe(true);
+        expect(ctrl.Undo()).toBe(true);
+        expect(ctrl.SetActivePage('p3')).toBe(true);
+        expect(ctrl.ActivePageID).toBe('p3');
+        pageChanges.length = 0;
+
+        expect(ctrl.Redo()).toBe(true);
+        expect(ctrl.GetPages().map((p) => p.ID)).toEqual(['p1']);
+        expect(ctrl.ActivePageID).toBe('p1');
+        expect(pageChanges).toEqual([{ PageID: 'p1', PreviousPageID: 'p3' }]);
+        expect(host.querySelector('[data-node-id="n-p1"]')).not.toBeNull();
+
+        // Palette click still works after redo of delete_page
+        const beforeClickCount = ctrl.Document.Nodes.length;
+        processBtn.click();
+        expect(ctrl.Document.Nodes).toHaveLength(beforeClickCount + 1);
+
+        ctrl.Destroy();
+        host.remove();
+    });
+
+    it('F-5: UpdateOptions({ ActivePageID }) clears selection, aborts gestures, emits PageChanged, and protects hidden page shapes from Delete', () => {
+        const host = document.createElement('div');
+        document.body.appendChild(host);
+        const ctrl = new MJDiagramCanvasController(host, {
+            Document: createIcfAuthoringDocument(),
+            AutoFitOnMount: false,
+        });
+        const pageChanges: Array<{ PageID: string; PreviousPageID: string }> = [];
+        ctrl.On('PageChanged', (e) => pageChanges.push({ PageID: e.PageID, PreviousPageID: e.PreviousPageID }));
+
+        expect(ctrl.Select({ NodeIDs: ['n-editable-1'] })).toBe(true);
+        expect(ctrl.Selection.NodeIDs).toEqual(['n-editable-1']);
+
+        ctrl.UpdateOptions({ ActivePageID: 'page-2' });
+
+        expect(ctrl.ActivePageID).toBe('page-2');
+        expect(ctrl.Selection.NodeIDs).toEqual([]);
+        expect(pageChanges).toEqual([{ PageID: 'page-2', PreviousPageID: 'page-1' }]);
+        expect(host.querySelector('[data-node-id="n-p2-a"]')).not.toBeNull();
+        expect(host.querySelector('[data-node-id="n-editable-1"]')).toBeNull();
+
+        // DeleteSelected must NOT delete n-editable-1 on the hidden page
+        expect(ctrl.DeleteSelected()).toBe(false);
+        expect(ctrl.Document.Nodes.some((n) => n.ID === 'n-editable-1')).toBe(true);
+        expect(ctrl.Document.Nodes.some((n) => n.ID === 'n-p2-a')).toBe(true);
+
+        ctrl.Destroy();
+        host.remove();
+    });
+
+    it('F-6: remaps pasted elements to the active page after switching pages and rejects paste when active page has no editable layer', () => {
+        const doc = createIcfAuthoringDocument();
+        doc.Pages!.push({ ID: 'page-locked', Name: 'Locked Only', Order: 2 });
+        doc.Layers!.push({ ID: 'layer-locked-only', PageID: 'page-locked', Name: 'ReadOnly', Order: 0, Visible: true, Locked: true });
+
+        const host = document.createElement('div');
+        document.body.appendChild(host);
+        const ctrl = new MJDiagramCanvasController(host, { Document: doc, AutoFitOnMount: false });
+        const root = host.querySelector<HTMLElement>('.mj-diagram-root')!;
+
+        // Select and copy n-editable-1 on page-1
+        expect(ctrl.Select({ NodeIDs: ['n-editable-1'] })).toBe(true);
+        root.dispatchEvent(new KeyboardEvent('keydown', { key: 'c', ctrlKey: true, bubbles: true }));
+
+        // Switch to page-2 and paste
+        const p1CountBefore = ctrl.Document.Nodes.filter((n) => n.PageID === 'page-1').length;
+        const p2CountBefore = ctrl.Document.Nodes.filter((n) => n.PageID === 'page-2').length;
+        expect(ctrl.SetActivePage('page-2')).toBe(true);
+        root.dispatchEvent(new KeyboardEvent('keydown', { key: 'v', ctrlKey: true, bubbles: true }));
+
+        // New copy lands on page-2's editable layer, renders visibly, and is selected
+        expect(ctrl.Document.Nodes.filter((n) => n.PageID === 'page-1')).toHaveLength(p1CountBefore);
+        const p2NodesAfter = ctrl.Document.Nodes.filter((n) => n.PageID === 'page-2');
+        expect(p2NodesAfter).toHaveLength(p2CountBefore + 1);
+        expect(ctrl.Selection.NodeIDs).toHaveLength(1);
+        const pastedID = ctrl.Selection.NodeIDs[0]!;
+        const pastedNode = ctrl.Document.Nodes.find((n) => n.ID === pastedID)!;
+        expect(pastedNode.PageID).toBe('page-2');
+        expect(pastedNode.LayerID).toBe('layer-p2-main');
+        expect(host.querySelector(`[data-node-id="${pastedID}"]`)).not.toBeNull();
+
+        // Switch to page-locked (no editable layer) and attempt paste -> rejected with announcement
+        const totalBeforeLockedPaste = ctrl.Document.Nodes.length;
+        expect(ctrl.SetActivePage('page-locked')).toBe(true);
+        root.dispatchEvent(new KeyboardEvent('keydown', { key: 'v', ctrlKey: true, bubbles: true }));
+        expect(ctrl.Document.Nodes).toHaveLength(totalBeforeLockedPaste);
+        const liveRegion = host.querySelector<HTMLElement>('.mj-diagram-sr-only')!;
+        expect(liveRegion.textContent).toMatch(/cannot paste/i);
+
+        ctrl.Destroy();
+        host.remove();
+    });
+
+    it('F-7: DOM canvas matches BuildDiagramScene edge parity for collapsed, nested, and cross-group collapsed connectors', () => {
+        const collapsedDoc: DiagramDocument = {
+            ID: 'icf-collapsed-parity',
+            Title: 'ICF Collapsed Group Parity',
+            Direction: 'horizontal',
+            DefaultRouting: 'orthogonal',
+            Pages: [{ ID: 'p1', Name: 'Main', Order: 0 }],
+            Layers: [{ ID: 'l1', PageID: 'p1', Name: 'Main', Order: 0, Visible: true, Locked: false }],
+            Groups: [
+                {
+                    ID: 'g-outer',
+                    PageID: 'p1',
+                    LayerID: 'l1',
+                    Kind: 'swimlane',
+                    Label: 'Outer Collapsed',
+                    Collapsed: true,
+                    Position: { X: 40, Y: 40 },
+                    Size: { Width: 300, Height: 220 },
+                },
+                {
+                    ID: 'g-inner',
+                    PageID: 'p1',
+                    LayerID: 'l1',
+                    Kind: 'group',
+                    Label: 'Nested Inner',
+                    ParentGroupID: 'g-outer',
+                    Position: { X: 60, Y: 90 },
+                    Size: { Width: 220, Height: 140 },
+                },
+                {
+                    ID: 'g-other',
+                    PageID: 'p1',
+                    LayerID: 'l1',
+                    Kind: 'group',
+                    Label: 'Other Collapsed',
+                    Collapsed: true,
+                    Position: { X: 460, Y: 220 },
+                    Size: { Width: 220, Height: 140 },
+                },
+            ],
+            Nodes: [
+                {
+                    ID: 'a',
+                    PageID: 'p1',
+                    LayerID: 'l1',
+                    Kind: 'process',
+                    Label: 'Nested Node A',
+                    GroupID: 'g-inner',
+                    Position: { X: 80, Y: 130 },
+                    Size: { Width: 160, Height: 70 },
+                    Ports: [{ ID: 'a-out', Direction: 'output', Side: 'right', Multiple: true }],
+                },
+                {
+                    ID: 'a2',
+                    PageID: 'p1',
+                    LayerID: 'l1',
+                    Kind: 'process',
+                    Label: 'Sibling Inside Outer',
+                    GroupID: 'g-outer',
+                    Position: { X: 80, Y: 210 },
+                    Size: { Width: 160, Height: 60 },
+                    Ports: [{ ID: 'a2-in', Direction: 'input', Side: 'left', Multiple: true }],
+                },
+                {
+                    ID: 'b',
+                    PageID: 'p1',
+                    LayerID: 'l1',
+                    Kind: 'process',
+                    Label: 'Visible External B',
+                    Position: { X: 460, Y: 40 },
+                    Size: { Width: 180, Height: 76 },
+                    Ports: [{ ID: 'b-in', Direction: 'input', Side: 'left', Multiple: true }],
+                },
+                {
+                    ID: 'c',
+                    PageID: 'p1',
+                    LayerID: 'l1',
+                    Kind: 'process',
+                    Label: 'Collapsed Other C',
+                    GroupID: 'g-other',
+                    Position: { X: 480, Y: 260 },
+                    Size: { Width: 160, Height: 70 },
+                    Ports: [{ ID: 'c-in', Direction: 'input', Side: 'left', Multiple: true }],
+                },
+            ],
+            Edges: [
+                {
+                    ID: 'e-internal',
+                    PageID: 'p1',
+                    LayerID: 'l1',
+                    SourceNodeID: 'a',
+                    SourcePortID: 'a-out',
+                    TargetNodeID: 'a2',
+                    TargetPortID: 'a2-in',
+                },
+                {
+                    ID: 'e-nested-to-external',
+                    PageID: 'p1',
+                    LayerID: 'l1',
+                    SourceNodeID: 'a',
+                    SourcePortID: 'a-out',
+                    TargetNodeID: 'b',
+                    TargetPortID: 'b-in',
+                },
+                {
+                    ID: 'e-cross-collapsed',
+                    PageID: 'p1',
+                    LayerID: 'l1',
+                    SourceNodeID: 'a',
+                    SourcePortID: 'a-out',
+                    TargetNodeID: 'c',
+                    TargetPortID: 'c-in',
+                },
+            ],
+        };
+
+        const host = document.createElement('div');
+        document.body.appendChild(host);
+        const ctrl = new MJDiagramCanvasController(host, { Document: collapsedDoc, AutoFitOnMount: false });
+        const scene = BuildDiagramScene(collapsedDoc, 'p1', LIGHT_DIAGRAM_THEME);
+
+        const domEdgeGroups = Array.from(host.querySelectorAll<SVGGElement>('.mj-diagram-edge-group[data-edge-id]'));
+        const domEdgeIDs = domEdgeGroups.map((g) => g.getAttribute('data-edge-id')).sort();
+        const sceneEdgeIDs = scene.Edges.map((e) => e.ID).sort();
+
+        // Internal edge hidden in both; nested->external and cross-collapsed edges rendered in both
+        expect(sceneEdgeIDs).toEqual(['e-cross-collapsed', 'e-nested-to-external']);
+        expect(domEdgeIDs).toEqual(sceneEdgeIDs);
+
+        // Exact PathD geometry parity between DOM and BuildDiagramScene
+        for (const sceneEdge of scene.Edges) {
+            const pathEl = host.querySelector<SVGPathElement>(
+                `.mj-diagram-edge-group[data-edge-id="${sceneEdge.ID}"] path.mj-diagram-edge-path`,
+            );
+            expect(pathEl, `missing DOM path for ${sceneEdge.ID}`).not.toBeNull();
+            expect(pathEl!.getAttribute('d')).toBe(sceneEdge.PathD);
+        }
+
+        // Expanding g-outer restores internal edge and re-anchors nested edge to node a in both DOM and scene
+        expect(ctrl.ToggleGroupCollapse('g-outer')).toBe(true);
+        const expandedScene = BuildDiagramScene(ctrl.Document, 'p1', LIGHT_DIAGRAM_THEME);
+        const expandedDomIDs = Array.from(host.querySelectorAll<SVGGElement>('.mj-diagram-edge-group[data-edge-id]'))
+            .map((g) => g.getAttribute('data-edge-id'))
+            .sort();
+        expect(expandedDomIDs).toEqual(expandedScene.Edges.map((e) => e.ID).sort());
+        for (const sceneEdge of expandedScene.Edges) {
+            const pathEl = host.querySelector<SVGPathElement>(
+                `.mj-diagram-edge-group[data-edge-id="${sceneEdge.ID}"] path.mj-diagram-edge-path`,
+            );
+            expect(pathEl!.getAttribute('d')).toBe(sceneEdge.PathD);
+        }
 
         ctrl.Destroy();
         host.remove();

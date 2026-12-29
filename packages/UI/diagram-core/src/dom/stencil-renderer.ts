@@ -5,6 +5,7 @@
  */
 import { CanonicalDiagramKey, DiagramIdMap, DiagramIdSet } from '../ids.js';
 import { ComputeDiagramPortPlacements } from '../routing.js';
+import { ComputeDiagramGroupHeaderHeight } from '../scene.js';
 import type { DiagramGroup, DiagramLayoutDirection, DiagramNode } from '../types.js';
 import { CreateHtmlElement } from './dom-helpers.js';
 import {
@@ -120,7 +121,7 @@ function updateGroupElement(
     const locked = Boolean(group.Locked || options.LockedLayerIDs?.Has(group.LayerID));
     const collapsed = Boolean(group.Collapsed);
     const orientation = group.Orientation ?? 'horizontal';
-    const headerHeight = group.HeaderHeight ?? 36;
+    const headerHeight = ComputeDiagramGroupHeaderHeight(group);
 
     el.className = [
         'mj-diagram-group',

@@ -176,4 +176,99 @@ describe('PR1-S17: @memberjunction/diagram-core/presets editable conversions', (
             }
         },
     );
+
+    it('F-2: preserves distinct ordered sequence message Y rows, return directions, and self-message loops matching declarative layout', () => {
+        const sixMessageFixture = {
+            kind: 'sequence',
+            title: 'ICF Six-Message Committee Sequence',
+            participants: [
+                { id: 'sponsor', label: 'Artisan Sponsor', sublabel: 'partner' },
+                { id: 'desk', label: 'ICF Desk', sublabel: 'Claire Dubois' },
+                { id: 'board', label: 'Board Chair', sublabel: 'approval' },
+            ],
+            phases: [
+                { id: 'intake', label: 'Intake', fromMessage: 0, toMessage: 2 },
+                { id: 'approval', label: 'Approval', fromMessage: 3, toMessage: 5 },
+            ],
+            messages: [
+                { from: 'sponsor', to: 'desk', label: 'submit package', role: 'emphasis' },
+                { from: 'desk', to: 'desk', label: 'validate blind code', role: 'default' },
+                { from: 'desk', to: 'sponsor', label: 'acknowledge receipt', role: 'return' },
+                { from: 'desk', to: 'board', label: 'request brand review', role: 'emphasis' },
+                { from: 'board', to: 'desk', label: 'approve draft terms', role: 'return' },
+                { from: 'desk', to: 'sponsor', label: 'deliver final confirmation', role: 'return' },
+            ],
+        };
+
+        const validation = ValidateDeclarativeDiagramSpec(sixMessageFixture);
+        expect(validation.Valid).toBe(true);
+        if (!validation.Valid) throw new Error(JSON.stringify(validation.Diagnostics));
+
+        const layout = ComputeDeclarativeDiagramLayout(validation.Spec);
+        const doc = DeclarativeSpecToDiagramDocument(validation.Spec);
+        expect(ValidateDiagramDocument(doc)).toEqual([]);
+
+        const scene = BuildDiagramScene(doc, doc.Pages![0]!.ID, LIGHT_DIAGRAM_THEME);
+        expect(scene.Edges).toHaveLength(6);
+
+        // 1. Every message sits on its distinct, strictly ordered declarative Y row (168, 220, 272, 324, 376, 428)
+        const expectedYs = layout.Edges.map((e) => e.MessageY!);
+        expect(expectedYs).toEqual([168, 220, 272, 324, 376, 428]);
+
+        const actualStartYs = scene.Edges.map((e) => e.Points[0]!.Y);
+        expect(actualStartYs).toEqual(expectedYs);
+        for (let i = 1; i < actualStartYs.length; i++) {
+            expect(actualStartYs[i]!).toBeGreaterThan(actualStartYs[i - 1]!);
+        }
+
+        const nodeById = new Map(doc.Nodes.map((n) => [n.ID, n]));
+
+        // 2. Forward messages leave source RIGHT border and enter target LEFT border
+        for (const forwardIdx of [0, 3]) {
+            const edge = scene.Edges[forwardIdx]!;
+            const src = nodeById.get(edge.SourceNodeID)!;
+            const tgt = nodeById.get(edge.TargetNodeID)!;
+            expect(edge.Points[0]!.X).toBe(src.Position.X + src.Size.Width);
+            expect(edge.Points[edge.Points.length - 1]!.X).toBe(tgt.Position.X);
+            expect(edge.Points[0]!.Y).toBe(expectedYs[forwardIdx]);
+            expect(edge.Points[edge.Points.length - 1]!.Y).toBe(expectedYs[forwardIdx]);
+        }
+
+        // 3. Return (right-to-left) messages leave source LEFT border and enter target RIGHT border
+        for (const returnIdx of [2, 4, 5]) {
+            const edge = scene.Edges[returnIdx]!;
+            const src = nodeById.get(edge.SourceNodeID)!;
+            const tgt = nodeById.get(edge.TargetNodeID)!;
+            expect(edge.Points[0]!.X).toBe(src.Position.X);
+            expect(edge.Points[edge.Points.length - 1]!.X).toBe(tgt.Position.X + tgt.Size.Width);
+            expect(edge.Points[0]!.X).toBeGreaterThan(edge.Points[edge.Points.length - 1]!.X);
+            expect(edge.Points[0]!.Y).toBe(expectedYs[returnIdx]);
+            expect(edge.Points[edge.Points.length - 1]!.Y).toBe(expectedYs[returnIdx]);
+        }
+
+        // 4. Self-message forms a 4-point rectangular loop off the right border of its lifeline
+        const selfEdge = scene.Edges[1]!;
+        const selfNode = nodeById.get(selfEdge.SourceNodeID)!;
+        const selfRightX = selfNode.Position.X + selfNode.Size.Width;
+        expect(selfEdge.Points).toHaveLength(4);
+        expect(selfEdge.Points[0]).toEqual({ X: selfRightX, Y: 220 });
+        expect(selfEdge.Points[1]!.X).toBeGreaterThan(selfRightX);
+        expect(selfEdge.Points[1]!.Y).toBe(220);
+        expect(selfEdge.Points[2]!.X).toBe(selfEdge.Points[1]!.X);
+        expect(selfEdge.Points[2]!.Y).toBe(236);
+        expect(selfEdge.Points[3]).toEqual({ X: selfRightX, Y: 236 });
+
+        // 5. No two sequence message label bounding boxes overlap
+        const labelRects = scene.Edges.map((e) => e.LabelBounds!);
+        for (let i = 0; i < labelRects.length; i++) {
+            expect(labelRects[i]).toBeDefined();
+            for (let j = i + 1; j < labelRects.length; j++) {
+                const a = labelRects[i]!;
+                const b = labelRects[j]!;
+                const overlaps =
+                    a.X < b.X + b.Width && a.X + a.Width > b.X && a.Y < b.Y + b.Height && a.Y + a.Height > b.Y;
+                expect(overlaps, `message ${i} label overlapped message ${j} label`).toBe(false);
+            }
+        }
+    });
 });

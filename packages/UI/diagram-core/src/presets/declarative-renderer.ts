@@ -87,6 +87,8 @@ export interface DeclarativeRoutedEdge extends DeclarativeDiagramEdge {
     Anchor?: 'start' | 'middle' | 'end';
     IsMain?: boolean;
     Order?: number;
+    /** Exact horizontal row Y coordinate computed for sequence diagram messages. */
+    MessageY?: number;
 }
 
 /** Complete deterministic layout output shared by SVG rendering and editable preset conversion. */
@@ -422,6 +424,7 @@ function routeSequenceMessages(
             Anchor: self ? 'start' : 'middle',
             IsMain: e.role !== 'conditional',
             Order: i,
+            MessageY: y,
             label: e.label ? `${stepBadge}${e.label}` : `${stepBadge}${e.from} → ${e.to}`,
         };
     });

@@ -8,9 +8,9 @@
  */
 import { CanonicalDiagramKey, CloneDiagramValue, DiagramIdMap, DiagramIdSet, DiagramIdsEqual } from './ids.js';
 import {
-    AutoSizeDiagramGroups,
-    ComputeHierarchicalLayout,
+    AutoLayoutDiagramDocument,
     EstimateDiagramEdgeLabelSize,
+    NormalizeNodePortsForDirection,
     type DiagramHierarchicalLayoutOptions,
 } from './layout.js';
 import { EditableDiagramLayers, NormalizeDiagramDocument } from './model-validation.js';
@@ -59,6 +59,7 @@ export interface DiagramLayoutJobEdge {
     Waypoints?: readonly DiagramPoint[];
     Label?: string;
     MeasuredLabelSize?: DiagramSize;
+    Locked?: boolean;
 }
 
 /** Sanitized group geometry transferred into a layout/routing worker. */
@@ -69,6 +70,7 @@ export interface DiagramLayoutJobGroup {
     Size: DiagramSize;
     ParentGroupID?: string | null;
     Locked?: boolean;
+    Collapsed?: boolean;
     Padding?: number;
     HeaderHeight?: number;
 }
@@ -108,13 +110,24 @@ export interface DiagramLayoutJobMetrics {
     DegradedRouteCount: number;
 }
 
+/** Edge attachment sides normalized by a directional layout job. */
+export interface DiagramLayoutJobEdgeSides {
+    SourceSide?: DiagramSide;
+    TargetSide?: DiagramSide;
+}
+
 /** Structured-clone-safe job result returned from a Web Worker or local executor. */
 export interface DiagramLayoutJobResult {
     JobID: string;
     Revision: number;
     DocumentID: string;
     PageID?: string;
+    LayerID?: string;
+    Kind?: DiagramLayoutJobKind;
+    Direction?: DiagramLayoutDirection;
     NodePositions: Readonly<Record<string, DiagramPoint>>;
+    NodePorts?: Readonly<Record<string, readonly DiagramPort[]>>;
+    EdgeSides?: Readonly<Record<string, DiagramLayoutJobEdgeSides>>;
     GroupBounds: Readonly<Record<string, DiagramRect>>;
     Routes: Readonly<Record<string, DiagramLayoutJobRouteResult>>;
     Metrics: DiagramLayoutJobMetrics;
@@ -213,6 +226,7 @@ export function BuildDiagramLayoutJobRequest(
     for (const e of normalized.Edges) {
         if (!DiagramIdsEqual(e.PageID, targetPageID) || !visibleLayers.Has(e.LayerID)) continue;
         if (!includedNodeIDs.Has(e.SourceNodeID) || !includedNodeIDs.Has(e.TargetNodeID)) continue;
+        const outsideLayerScope = options.LayerID !== undefined && !DiagramIdsEqual(e.LayerID, options.LayerID);
         edges.push({
             ID: e.ID,
             SourceNodeID: e.SourceNodeID,
@@ -225,6 +239,7 @@ export function BuildDiagramLayoutJobRequest(
             Waypoints: e.Waypoints?.map((wp) => ({ X: wp.X, Y: wp.Y })),
             Label: e.Label,
             MeasuredLabelSize: e.Label ? EstimateDiagramEdgeLabelSize(e.Label) : undefined,
+            Locked: Boolean(lockedLayers.Has(e.LayerID) || outsideLayerScope),
         });
     }
 
@@ -239,6 +254,7 @@ export function BuildDiagramLayoutJobRequest(
             Size: { Width: g.Size.Width, Height: g.Size.Height },
             ParentGroupID: g.ParentGroupID ?? null,
             Locked: Boolean(g.Locked || lockedLayers.Has(g.LayerID) || outsideLayerScope),
+            Collapsed: g.Collapsed,
             Padding: g.Padding,
             HeaderHeight: g.HeaderHeight,
         });
@@ -312,6 +328,7 @@ export function ValidateDiagramLayoutJobRequest(raw: unknown): DiagramLayoutJobR
 function buildSyntheticNodesAndGroups(
     request: DiagramLayoutJobRequest,
     nodePositions: Readonly<Record<string, DiagramPoint>>,
+    nodePorts?: Readonly<Record<string, readonly DiagramPort[]>>,
 ): { Nodes: DiagramNode[]; Groups: DiagramGroup[] } {
     const nodes: DiagramNode[] = request.Nodes.map((n) => ({
         ID: n.ID,
@@ -319,7 +336,7 @@ function buildSyntheticNodesAndGroups(
         Label: '',
         Position: nodePositions[n.ID] ? { ...nodePositions[n.ID]! } : { ...n.Position },
         Size: { ...n.Size },
-        Ports: n.Ports.map((p) => ({ ...p })),
+        Ports: (nodePorts?.[n.ID] ?? n.Ports).map((p) => ({ ...p })),
         GroupID: n.GroupID ?? null,
         Locked: n.Locked,
     }));
@@ -331,25 +348,33 @@ function buildSyntheticNodesAndGroups(
         Size: { ...g.Size },
         ParentGroupID: g.ParentGroupID ?? null,
         Locked: g.Locked,
+        Collapsed: g.Collapsed,
         Padding: g.Padding,
         HeaderHeight: g.HeaderHeight,
     }));
     return { Nodes: nodes, Groups: groups };
 }
 
-function buildSyntheticEdges(edges: readonly DiagramLayoutJobEdge[]): DiagramEdge[] {
-    return edges.map((e) => ({
-        ID: e.ID,
-        SourceNodeID: e.SourceNodeID,
-        SourcePortID: e.SourcePortID,
-        SourceSide: e.SourceSide,
-        TargetNodeID: e.TargetNodeID,
-        TargetPortID: e.TargetPortID,
-        TargetSide: e.TargetSide,
-        Routing: e.Routing,
-        Waypoints: e.Waypoints?.map((wp) => ({ ...wp })),
-        Label: e.Label,
-    }));
+function buildSyntheticEdges(
+    edges: readonly DiagramLayoutJobEdge[],
+    edgeSides?: Readonly<Record<string, DiagramLayoutJobEdgeSides>>,
+): DiagramEdge[] {
+    return edges.map((e) => {
+        const hasSideOverride = edgeSides !== undefined && Object.prototype.hasOwnProperty.call(edgeSides, e.ID);
+        const sideOverride = hasSideOverride ? edgeSides[e.ID] : undefined;
+        return {
+            ID: e.ID,
+            SourceNodeID: e.SourceNodeID,
+            SourcePortID: e.SourcePortID,
+            SourceSide: hasSideOverride ? sideOverride?.SourceSide : e.SourceSide,
+            TargetNodeID: e.TargetNodeID,
+            TargetPortID: e.TargetPortID,
+            TargetSide: hasSideOverride ? sideOverride?.TargetSide : e.TargetSide,
+            Routing: e.Routing,
+            Waypoints: e.Waypoints?.map((wp) => ({ ...wp })),
+            Label: e.Label,
+        };
+    });
 }
 
 function serializeRouteMap(
@@ -374,9 +399,62 @@ function serializeRouteMap(
     return { Serialized: out, DegradedCount: degradedCount };
 }
 
+function runSinglePageLayoutForJob(request: DiagramLayoutJobRequest): {
+    NodePositions: Record<string, DiagramPoint>;
+    NodePorts: Record<string, DiagramPort[]>;
+    EdgeSides: Record<string, DiagramLayoutJobEdgeSides>;
+    GroupBounds: Record<string, DiagramRect>;
+} {
+    const initialPositions: Record<string, DiagramPoint> = {};
+    for (const n of request.Nodes) initialPositions[n.ID] = { X: n.Position.X, Y: n.Position.Y };
+
+    const { Nodes, Groups } = buildSyntheticNodesAndGroups(request, initialPositions);
+    const editableEdges = request.Edges.filter((e) => !e.Locked);
+    const syntheticDoc: DiagramDocument = {
+        ID: request.DocumentID,
+        Direction: request.Direction,
+        DefaultRouting: request.DefaultRouting,
+        Nodes,
+        Edges: buildSyntheticEdges(editableEdges),
+        Groups,
+    };
+
+    // Delegate to the exact single-page algorithm used by DiagramDocumentStore.PreviewAutoLayout
+    // so locked-obstacle shifts, port normalization, edge-side updates, and group auto-sizing match identically.
+    const laid = AutoLayoutDiagramDocument(syntheticDoc, {
+        ...request.Options,
+        Direction: request.Direction,
+    });
+
+    const nodePositions: Record<string, DiagramPoint> = {};
+    const nodePorts: Record<string, DiagramPort[]> = {};
+    for (const n of laid.Nodes) {
+        nodePositions[n.ID] = { X: n.Position.X, Y: n.Position.Y };
+        if (!n.Locked) {
+            nodePorts[n.ID] = n.Ports.map((p) => ({ ...p }));
+        }
+    }
+
+    const edgeSides: Record<string, DiagramLayoutJobEdgeSides> = {};
+    for (const e of laid.Edges) {
+        edgeSides[e.ID] = {
+            ...(e.SourceSide !== undefined ? { SourceSide: e.SourceSide } : {}),
+            ...(e.TargetSide !== undefined ? { TargetSide: e.TargetSide } : {}),
+        };
+    }
+
+    const groupBounds: Record<string, DiagramRect> = {};
+    for (const g of laid.Groups) {
+        if (g.Locked || g.Collapsed) continue;
+        groupBounds[g.ID] = { X: g.Position.X, Y: g.Position.Y, Width: g.Size.Width, Height: g.Size.Height };
+    }
+
+    return { NodePositions: nodePositions, NodePorts: nodePorts, EdgeSides: edgeSides, GroupBounds: groupBounds };
+}
+
 /**
  * Pure deterministic layout/routing job executor runnable inside a Web Worker or
- * synchronous fallback. Produces identical geometry to `ComputeHierarchicalLayout`
+ * synchronous fallback. Produces identical geometry to `DiagramDocumentStore.PreviewAutoLayout`
  * and `ComputeDiagramRoutes`.
  */
 export function ExecuteDiagramLayoutJob(
@@ -385,36 +463,39 @@ export function ExecuteDiagramLayoutJob(
 ): DiagramLayoutJobResult {
     const request = ValidateDiagramLayoutJobRequest(rawRequest);
     const startMs = Date.now();
-    const nodePositions: Record<string, DiagramPoint> = {};
-    const groupBounds: Record<string, DiagramRect> = {};
+    let nodePositions: Record<string, DiagramPoint> = {};
+    let nodePorts: Record<string, DiagramPort[]> | undefined;
+    let edgeSides: Record<string, DiagramLayoutJobEdgeSides> | undefined;
+    let groupBounds: Record<string, DiagramRect> = {};
 
     for (const n of request.Nodes) {
         nodePositions[n.ID] = { X: n.Position.X, Y: n.Position.Y };
     }
 
     if (request.Kind === 'layout' || request.Kind === 'layout-and-route') {
-        const layoutResult = ComputeHierarchicalLayout(
-            request.Nodes.map((n) => ({ ID: n.ID, Size: n.Size })),
-            request.Edges.map((e) => ({ SourceNodeID: e.SourceNodeID, TargetNodeID: e.TargetNodeID, Label: e.Label })),
-            { ...request.Options, Direction: request.Direction },
-        );
-        for (const n of request.Nodes) {
-            if (n.Locked) continue;
-            const pos = layoutResult.Positions.get(n.ID);
-            if (pos) nodePositions[n.ID] = { X: pos.X, Y: pos.Y };
-        }
-        const { Nodes, Groups } = buildSyntheticNodesAndGroups(request, nodePositions);
-        const sizedGroups = AutoSizeDiagramGroups({ Nodes, Groups });
-        for (const g of sizedGroups) {
-            if (g.Locked) continue;
-            groupBounds[g.ID] = { X: g.Position.X, Y: g.Position.Y, Width: g.Size.Width, Height: g.Size.Height };
-        }
+        const laid = runSinglePageLayoutForJob(request);
+        nodePositions = laid.NodePositions;
+        nodePorts = laid.NodePorts;
+        edgeSides = laid.EdgeSides;
+        groupBounds = laid.GroupBounds;
     }
 
     let routes: Record<string, DiagramLayoutJobRouteResult> = {};
     let degradedCount = 0;
     if (request.Kind === 'route' || request.Kind === 'layout-and-route') {
-        const batch = ExecuteDiagramRouteBatch(request, nodePositions, 0, request.Edges.length);
+        const routeRequest: DiagramLayoutJobRequest =
+            nodePorts || edgeSides
+                ? {
+                      ...request,
+                      Nodes: request.Nodes.map((n) => (nodePorts?.[n.ID] ? { ...n, Ports: nodePorts[n.ID]! } : n)),
+                      Edges: request.Edges.map((e) => {
+                          if (!edgeSides || !Object.prototype.hasOwnProperty.call(edgeSides, e.ID)) return e;
+                          const sides = edgeSides[e.ID]!;
+                          return { ...e, SourceSide: sides.SourceSide, TargetSide: sides.TargetSide };
+                      }),
+                  }
+                : request;
+        const batch = ExecuteDiagramRouteBatch(routeRequest, nodePositions, 0, routeRequest.Edges.length);
         routes = batch.Routes;
         degradedCount = batch.DegradedCount;
     }
@@ -424,7 +505,12 @@ export function ExecuteDiagramLayoutJob(
         Revision: request.Revision,
         DocumentID: request.DocumentID,
         PageID: request.PageID,
+        ...(request.LayerID !== undefined ? { LayerID: request.LayerID } : {}),
+        Kind: request.Kind,
+        Direction: request.Direction,
         NodePositions: nodePositions,
+        ...(nodePorts ? { NodePorts: nodePorts } : {}),
+        ...(edgeSides ? { EdgeSides: edgeSides } : {}),
         GroupBounds: groupBounds,
         Routes: routes,
         Metrics: {
@@ -439,16 +525,19 @@ export function ExecuteDiagramLayoutJob(
 
 /**
  * Computes routes for a bounded slice of `request.Edges` against all page node
- * obstacles, enabling progressive chunked routing in no-worker fallback mode.
+ * obstacles, carrying occupied label rectangles across batches so progressive
+ * fallback produces identical routes to a single-pass route calculation.
  */
 export function ExecuteDiagramRouteBatch(
     request: DiagramLayoutJobRequest,
     nodePositions: Readonly<Record<string, DiagramPoint>>,
     startIndex: number,
     batchSize: number,
-): { Routes: Record<string, DiagramLayoutJobRouteResult>; DegradedCount: number } {
+    occupiedLabelRects: readonly DiagramRect[] = [],
+): { Routes: Record<string, DiagramLayoutJobRouteResult>; DegradedCount: number; OccupiedLabelRects: DiagramRect[] } {
+    const nextOccupied = occupiedLabelRects.map((r) => ({ ...r }));
     const sliceEdges = request.Edges.slice(startIndex, startIndex + batchSize);
-    if (sliceEdges.length === 0) return { Routes: {}, DegradedCount: 0 };
+    if (sliceEdges.length === 0) return { Routes: {}, DegradedCount: 0, OccupiedLabelRects: nextOccupied };
     const { Nodes } = buildSyntheticNodesAndGroups(request, nodePositions);
     const labelSizeByText = new Map<string, DiagramSize>();
     for (const edge of sliceEdges) {
@@ -466,16 +555,24 @@ export function ExecuteDiagramRouteBatch(
         {
             DefaultDirection: request.Direction,
             DefaultRouting: request.DefaultRouting,
+            InitialOccupiedLabelRects: nextOccupied,
             EstimateLabelSize: (label) => (label ? (labelSizeByText.get(label) ?? EstimateDiagramEdgeLabelSize(label)) : { Width: 0, Height: 0 }),
         },
     );
+    for (const edge of sliceEdges) {
+        const routed = routeMap.Get(edge.ID);
+        if (routed && edge.Label) {
+            nextOccupied.push({ ...routed.LabelRect });
+        }
+    }
     const { Serialized, DegradedCount } = serializeRouteMap(routeMap, sliceEdges);
-    return { Routes: Serialized, DegradedCount };
+    return { Routes: Serialized, DegradedCount, OccupiedLabelRects: nextOccupied };
 }
 
 /**
  * Applies a completed `DiagramLayoutJobResult` onto a cloned `DiagramDocument`,
- * strictly respecting node locks and locked layers.
+ * strictly respecting node/group locks, collapsed groups, locked layers, page/layer scope,
+ * layout direction, port normalization, and edge-side updates.
  */
 export function ApplyDiagramLayoutJobResult(
     doc: DiagramDocument,
@@ -485,10 +582,26 @@ export function ApplyDiagramLayoutJobResult(
     if (!DiagramIdsEqual(normalized.ID, result.DocumentID)) {
         throw new Error(`Layout job result DocumentID "${result.DocumentID}" does not match "${normalized.ID}"`);
     }
+    if (result.Kind === 'route') {
+        return CloneDiagramValue(normalized);
+    }
+
     const editable = EditableDiagramLayers(normalized);
     const posByKey = new Map<string, DiagramPoint>();
     for (const [id, pt] of Object.entries(result.NodePositions)) {
         posByKey.set(CanonicalDiagramKey(id), { X: Math.round(pt.X), Y: Math.round(pt.Y) });
+    }
+    const portsByKey = new Map<string, DiagramPort[]>();
+    if (result.NodePorts) {
+        for (const [id, ports] of Object.entries(result.NodePorts)) {
+            portsByKey.set(CanonicalDiagramKey(id), ports.map((p) => ({ ...p })));
+        }
+    }
+    const edgeSidesByKey = new Map<string, DiagramLayoutJobEdgeSides>();
+    if (result.EdgeSides) {
+        for (const [id, sides] of Object.entries(result.EdgeSides)) {
+            edgeSidesByKey.set(CanonicalDiagramKey(id), { ...sides });
+        }
     }
     const groupByKey = new Map<string, DiagramRect>();
     for (const [id, rect] of Object.entries(result.GroupBounds)) {
@@ -500,16 +613,37 @@ export function ApplyDiagramLayoutJobResult(
         });
     }
 
+    const inScope = (pageID: string | undefined, layerID: string | undefined): boolean =>
+        (!result.PageID || DiagramIdsEqual(pageID, result.PageID)) &&
+        (!result.LayerID || DiagramIdsEqual(layerID, result.LayerID));
+
     const cloned = CloneDiagramValue(normalized);
+    if (result.Direction && !result.LayerID) {
+        cloned.Direction = result.Direction;
+    }
     cloned.Nodes = cloned.Nodes.map((n) => {
-        if (n.Locked || !editable.Has(n.LayerID)) return n;
-        if (result.PageID && !DiagramIdsEqual(n.PageID, result.PageID)) return n;
-        const pt = posByKey.get(CanonicalDiagramKey(n.ID));
-        return pt ? { ...n, Position: pt } : n;
+        if (n.Locked || !editable.Has(n.LayerID) || !inScope(n.PageID, n.LayerID)) return n;
+        const key = CanonicalDiagramKey(n.ID);
+        const pt = posByKey.get(key);
+        const explicitPorts = portsByKey.get(key);
+        const nextPorts = explicitPorts ?? (result.Direction ? NormalizeNodePortsForDirection(n.Ports, result.Direction) : n.Ports);
+        return pt || explicitPorts || result.Direction
+            ? { ...n, Position: pt ?? n.Position, Ports: nextPorts }
+            : n;
+    });
+    cloned.Edges = cloned.Edges.map((e) => {
+        if (!editable.Has(e.LayerID) || !inScope(e.PageID, e.LayerID)) return e;
+        const sideUpdate = edgeSidesByKey.get(CanonicalDiagramKey(e.ID));
+        if (!sideUpdate) return e;
+        const nextEdge: DiagramEdge = { ...e };
+        if (sideUpdate.SourceSide !== undefined) nextEdge.SourceSide = sideUpdate.SourceSide;
+        else delete nextEdge.SourceSide;
+        if (sideUpdate.TargetSide !== undefined) nextEdge.TargetSide = sideUpdate.TargetSide;
+        else delete nextEdge.TargetSide;
+        return nextEdge;
     });
     cloned.Groups = cloned.Groups.map((g) => {
-        if (g.Locked || !editable.Has(g.LayerID)) return g;
-        if (result.PageID && !DiagramIdsEqual(g.PageID, result.PageID)) return g;
+        if (g.Locked || g.Collapsed || !editable.Has(g.LayerID) || !inScope(g.PageID, g.LayerID)) return g;
         const rect = groupByKey.get(CanonicalDiagramKey(g.ID));
         return rect ? { ...g, Position: { X: rect.X, Y: rect.Y }, Size: { Width: rect.Width, Height: rect.Height } } : g;
     });
