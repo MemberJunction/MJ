@@ -6,7 +6,7 @@
 "@memberjunction/core-actions": minor
 ---
 
-Enforce database query execution grounding across `QueryBuilderAgent` (including `Query Strategist`), the shared `CheckAdhocSQL` action gate, and agent prompts/skills so agents cannot fabricate query rows or run synthetic zero-relation `VALUES` / literal-only SQL when database queries fail or return zero rows:
+Block zero-relation synthetic SQL across all agents and enforce database query execution grounding on `QueryBuilderAgent` (including `Query Strategist`) and shared agent prompts/skills so agents cannot run fabricated `VALUES` / literal-only SQL or emit ungrounded Data Artifact rows when database queries fail or return zero rows:
 
 - Add `ClientClauseScreen.IsZeroRelationSyntheticSelect` to detect zero-relation literal, standalone `VALUES`, `AS [NOT] MATERIALIZED` CTE `VALUES`, and literal row-generator (`OPENJSON`, `generate_series`, `unnest`, etc.) SELECT statements across SQL Server and PostgreSQL while permitting legitimate `VALUES` joins against real views, user table-valued functions, scalar `FROM` expressions (`EXTRACT`/`TRIM`/`SUBSTRING`), and real `{{query:"..."}}` composition macros in relation slots.
 - Enforce `IsZeroRelationSyntheticSelect` inside `CheckAdhocSQL` (`@memberjunction/core-actions`) so `Run Ad-hoc Query` and `Create List From Query` block zero-relation synthetic SQL for every agent (including Sage, Research Agent, and skill-based callers).
