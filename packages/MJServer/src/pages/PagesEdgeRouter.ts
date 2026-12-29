@@ -663,7 +663,7 @@ export class PagesEdgeRouter {
         });
         const base = this.apiBasePath;
         const html = base && doc.HasMediaArtifactEmbeds ? doc.Html.replaceAll('src="' + PAGES_MOUNT_PATH + '/_media/',
-            'src="' + base + PAGES_MOUNT_PATH + '/_media/') : doc.Html;
+            () => 'src="' + base + PAGES_MOUNT_PATH + '/_media/') : doc.Html;
         // The same document can be compressed differently in transit.
         if (doc.CspMode === 'hash') return { Html: html, Csp: doc.ContentSecurityPolicy, ETag: 'W/"mjpage-' + SnapshotDigest(html) + '"' };
         const beaconOrigin = NormalizeCspOrigin(this.beaconURL);
