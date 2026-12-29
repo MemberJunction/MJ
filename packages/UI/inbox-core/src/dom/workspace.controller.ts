@@ -1071,6 +1071,8 @@ export class MJInboxWorkspaceController {
     root.appendChild(viewsModalHost);
     this.viewsModalCtrl = new MJInboxUserViewsModalController({
       Views: this.data.UserViews ?? [],
+      ActiveViewID: this.streamState.ActiveUserViewID ?? null,
+      Categories: this.data.Categories ?? [],
       OnSaveUserView: (req) => this.handleSaveUserView(req),
       OnDeleteUserView: (id) => this.handleDeleteUserView(id),
       OnSelectUserView: (view) => this.selectUserView(view),
@@ -1456,6 +1458,8 @@ export class MJInboxWorkspaceController {
 
     this.viewsModalCtrl?.Update({
       Views: this.data.UserViews ?? [],
+      ActiveViewID: this.streamState.ActiveUserViewID ?? null,
+      Categories: this.data.Categories ?? [],
     });
 
     this.rulesCtrl?.Update({
@@ -1822,7 +1826,7 @@ export class MJInboxWorkspaceController {
       const advBtn = CreateInboxIconButton(
         doc,
         'fa-solid fa-sliders',
-        'Advanced — Manage / Create Custom Views',
+        'Manage Custom Views',
         'inbox-views-advanced-btn',
       );
       this.railListeners.Add(advBtn, 'click', () => this.OpenAdvancedViewsModal());

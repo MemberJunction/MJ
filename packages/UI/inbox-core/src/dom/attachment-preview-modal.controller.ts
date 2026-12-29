@@ -541,20 +541,15 @@ export class MJInboxAttachmentPreviewModalController {
     const actions = CreateEl(doc, 'div', 'mj-inbox-att-preview-actions');
     const ready = !this.isLoading && !this.errorMessage && this.rawBytes !== null;
 
-    if (ready && descriptor.Kind === 'image' && this.imageDataUrl) {
-      const zoomBtn = CreateBtn(
-        doc,
-        'mj-inbox-btn-subtle',
-        this.imageZoomMode === 'fit' ? '100%' : 'Fit',
-        'inbox-att-preview-zoom',
-      );
-      zoomBtn.setAttribute('aria-pressed', String(this.imageZoomMode === 'actual'));
-      zoomBtn.title = this.imageZoomMode === 'fit' ? 'View actual size' : 'Fit image to modal';
-      this.contentListeners.Add(zoomBtn, 'click', () => {
-        this.imageZoomMode = this.imageZoomMode === 'fit' ? 'actual' : 'fit';
-        this.Render();
-      });
-      actions.appendChild(zoomBtn);
+    // MJ Convention: Primary action button sits leftmost before secondary actions and Close.
+    if (ready || !this.externalReferenceUrl) {
+      const downloadBtn = CreateBtn(doc, 'mj-inbox-btn-primary', '', 'inbox-att-preview-download');
+      const dlIcon = CreateEl(doc, 'i', 'fa-solid fa-download');
+      dlIcon.setAttribute('aria-hidden', 'true');
+      downloadBtn.append(dlIcon, doc.createTextNode('Download'));
+      downloadBtn.disabled = !ready;
+      this.contentListeners.Add(downloadBtn, 'click', () => this.triggerDownload(doc));
+      actions.appendChild(downloadBtn);
     }
 
     if (this.externalReferenceUrl) {
@@ -571,16 +566,6 @@ export class MJInboxAttachmentPreviewModalController {
       actions.appendChild(openExt);
     }
 
-    if (ready || !this.externalReferenceUrl) {
-      const downloadBtn = CreateBtn(doc, 'mj-inbox-btn-primary', '', 'inbox-att-preview-download');
-      const dlIcon = CreateEl(doc, 'i', 'fa-solid fa-download');
-      dlIcon.setAttribute('aria-hidden', 'true');
-      downloadBtn.append(dlIcon, doc.createTextNode('Download'));
-      downloadBtn.disabled = !ready;
-      this.contentListeners.Add(downloadBtn, 'click', () => this.triggerDownload(doc));
-      actions.appendChild(downloadBtn);
-    }
-
     if (this.canPrintCurrentPreview(descriptor, ready)) {
       const printBtn = CreateBtn(doc, 'mj-inbox-btn-secondary', '', 'inbox-att-preview-print');
       const printIcon = CreateEl(doc, 'i', 'fa-solid fa-print');
@@ -588,6 +573,22 @@ export class MJInboxAttachmentPreviewModalController {
       printBtn.append(printIcon, doc.createTextNode('Print'));
       this.contentListeners.Add(printBtn, 'click', () => this.triggerPrint(doc));
       actions.appendChild(printBtn);
+    }
+
+    if (ready && descriptor.Kind === 'image' && this.imageDataUrl) {
+      const zoomBtn = CreateBtn(
+        doc,
+        'mj-inbox-btn-subtle',
+        this.imageZoomMode === 'fit' ? '100%' : 'Fit',
+        'inbox-att-preview-zoom',
+      );
+      zoomBtn.setAttribute('aria-pressed', String(this.imageZoomMode === 'actual'));
+      zoomBtn.title = this.imageZoomMode === 'fit' ? 'View actual size' : 'Fit image to modal';
+      this.contentListeners.Add(zoomBtn, 'click', () => {
+        this.imageZoomMode = this.imageZoomMode === 'fit' ? 'actual' : 'fit';
+        this.Render();
+      });
+      actions.appendChild(zoomBtn);
     }
 
     const closeBtn = CreateInboxIconButton(
