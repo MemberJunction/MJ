@@ -100,6 +100,7 @@ export class FlatFileImportWizardComponent
       ID: integration.ID,
       Name: integration.Name,
       IntegrationID: integration.IntegrationID ?? null,
+      IntegrationClassName: integration.DriverClassName ?? null,
       IntegrationTypeName: integration.Integration ?? null,
       IsActive: integration.IsActive !== false,
       Configuration: integration.Configuration,
@@ -119,19 +120,16 @@ export class FlatFileImportWizardComponent
             Boolean(run.CompanyIntegrationID) &&
             UUIDsEqual(run.CompanyIntegrationID, companyIntegrationID)
         )
-      : runs.filter(run => {
-          const typeLower = (run.IntegrationType ?? '').trim().toLowerCase();
-          return !typeLower || typeLower === 'flat file import';
-        });
+      : runs.filter(run => (run.IntegrationType ?? '').trim().toLowerCase() === 'flat file import');
     return filtered.map(run => {
       const typeLower = (run.IntegrationType ?? '').trim().toLowerCase();
-      const isFlatFile = !typeLower || typeLower === 'flat file import';
+      const isFlatFile = typeLower === 'flat file import';
       return {
         RunID: run.RunID,
         CompanyIntegrationID: run.CompanyIntegrationID,
         IntegrationName: run.IntegrationName,
         Status: run.Status,
-        StatusColor: mapActivityColor(run.StatusColor),
+        StatusColor: mapActivityColor(run.Status, run.StatusColor),
         TotalRecords: run.TotalRecords,
         RelativeTime: run.RelativeTime,
         RunByUser: run.RunByUser,
@@ -233,12 +231,20 @@ export class FlatFileImportWizardComponent
           'Invalid surface. Expected one of: Overview, Connections, Activity, Schedules, ConnectorAnalytics, FlatFileImport.',
       };
     }
-    const tabId = await this.navigationService.OpenNavItemByName(NavLabelForSurface(surface));
+    const tabId = await this.navigationService.OpenNavItemByName(
+      NavLabelForSurface(surface),
+      surface === 'ConnectorAnalytics' ? { queryParams: { view: 'telemetry' } } : undefined
+    );
     return tabId ? { Success: true } : { Success: false, ErrorMessage: `Could not open the "${surface}" surface.` };
   }
 }
 
-function mapActivityColor(color: 'amber' | 'green' | 'red' | 'gray'): FlatFileRecentRunSummary['StatusColor'] {
+function mapActivityColor(
+  status: string,
+  color: 'amber' | 'green' | 'red' | 'gray'
+): FlatFileRecentRunSummary['StatusColor'] {
+  const lower = status.trim().toLowerCase();
+  if (lower.includes('progress') || lower.includes('running')) return 'info';
   if (color === 'green') return 'success';
   if (color === 'red') return 'error';
   if (color === 'amber') return 'warning';

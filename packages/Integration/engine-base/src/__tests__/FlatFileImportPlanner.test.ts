@@ -8,6 +8,7 @@ import {
 import {
     BuildAiColumnMappingPromptPayload,
     BuildEntityDescriptorFromEntityInfo,
+    BuildFlatFileRunActionParams,
     BuildFlatFileSheetKey,
     CoerceFlatFileValueForSqlType,
     ComputeEntityLoadOrder,
@@ -100,7 +101,7 @@ function createCommerceEntities(): FlatFileEntityDescriptor[] {
 }
 
 function buildWorkbookFromRows(
-    sheetsData: Array<{ Name: string; Rows: Array<Array<string | number | boolean>> }>
+    sheetsData: Array<{ Name: string; Rows: Array<Array<string | number | boolean | null>> }>
 ): WorkbookSpec {
     const wb = SpreadsheetEngine.Instance.CreateEmptyWorkbook(
         'Test Workbook',
@@ -1387,7 +1388,7 @@ describe('Layout Fingerprints, Heuristics & AI Suggestion Validation', () => {
                 { Name: 'FullName', DisplayName: 'Full Name', Type: 'nvarchar', AllowsNull: false, HasDefaultValue: false, IsPrimaryKey: false, AutoIncrement: false, ReadOnly: false, IsVirtual: false, MaxLength: 100, Status: 'Active' },
                 { Name: 'ParentTier', DisplayName: 'Parent Tier', Type: 'nvarchar', AllowsNull: true, HasDefaultValue: false, IsPrimaryKey: false, AutoIncrement: false, ReadOnly: false, IsVirtual: false, MaxLength: 50, Status: 'Active' },
             ] as EntityFieldInfo[],
-        } as EntityInfo;
+        } as unknown as EntityInfo;
         const childDesc = BuildEntityDescriptorFromEntityInfo(childEntityStub);
         expect(childDesc.Fields.find(f => f.Name === 'FullName')?.IsReadOnly).toBe(false);
         expect(childDesc.Fields.find(f => f.Name === 'ParentTier')?.IsReadOnly).toBe(false);
@@ -1902,6 +1903,7 @@ describe('Layout Fingerprints, Heuristics & AI Suggestion Validation', () => {
             Version: '1.0',
             LayoutFingerprintHash: 'fp-scale',
             Name: 'Scaled Split',
+            RejectOnValidationError: true,
             EntitySlices: [{
                 SliceID: 's-line',
                 SourceFileName: 'lines.csv',
@@ -1951,6 +1953,7 @@ describe('Layout Fingerprints, Heuristics & AI Suggestion Validation', () => {
             Version: '1.0',
             LayoutFingerprintHash: 'fp-rx',
             Name: 'Regex Test',
+            RejectOnValidationError: true,
             EntitySlices: [{
                 SliceID: 's1',
                 SourceFileName: 'rx.csv',
@@ -2000,6 +2003,7 @@ describe('Layout Fingerprints, Heuristics & AI Suggestion Validation', () => {
             Version: '1.0',
             LayoutFingerprintHash: 'fp-cap',
             Name: 'Cap Test',
+            RejectOnValidationError: true,
             EntitySlices: [{
                 SliceID: 's1',
                 SourceFileName: 'bad.csv',
@@ -2032,6 +2036,7 @@ describe('Layout Fingerprints, Heuristics & AI Suggestion Validation', () => {
             Version: '1.0',
             LayoutFingerprintHash: 'fp-defer',
             Name: 'Orders Only',
+            RejectOnValidationError: true,
             EntitySlices: [{
                 SliceID: 's-ord',
                 SourceFileName: 'orders.csv',
@@ -2056,5 +2061,272 @@ describe('Layout Fingerprints, Heuristics & AI Suggestion Validation', () => {
         });
         expect(deferredPlan.DryRun.IsValid).toBe(true);
         expect(deferredPlan.DryRun.Issues.some(i => i.Code === 'DEFERRED_PARENT_REFERENCE_CHECK' && i.Severity === 'warning')).toBe(true);
+    });
+
+    it('gates SQL Scale to decimal/numeric, preserves float/money/scientific precision with exact BigInt conservation, and avoids -0', () => {
+        const entity: FlatFileEntityDescriptor = {
+            ID: '10000000-0000-4000-8000-000000000096',
+            Name: 'LedgerRows',
+            Fields: [
+                { Name: 'ID', Type: 'uniqueidentifier', AllowsNull: false, HasDefault: true, IsPrimaryKey: true },
+                { Name: 'Code', Type: 'nvarchar', AllowsNull: false, HasDefault: false, IsPrimaryKey: false },
+                // Live SQL Server metadata reports Scale=0 on float and Scale=4 on money
+                { Name: 'FloatAmt', Type: 'float', Precision: 53, Scale: 0, AllowsNull: true, HasDefault: false, IsPrimaryKey: false },
+                { Name: 'MoneyAmt', Type: 'money', Precision: 19, Scale: 4, AllowsNull: true, HasDefault: false, IsPrimaryKey: false },
+                { Name: 'SciAmt', Type: 'float', Precision: 53, Scale: 0, AllowsNull: true, HasDefault: false, IsPrimaryKey: false },
+                { Name: 'BigDec', Type: 'decimal', Precision: 18, Scale: 6, AllowsNull: true, HasDefault: false, IsPrimaryKey: false },
+            ],
+        };
+        const spec: FlatFileMappingSpec = {
+            Version: '1.0',
+            LayoutFingerprintHash: 'fp-sql-scale',
+            Name: 'SQL Scale Split',
+            RejectOnValidationError: true,
+            EntitySlices: [{
+                SliceID: 's-ledger',
+                SourceFileName: 'ledger.csv',
+                SourceSheetName: 'ledger',
+                TargetEntityName: 'LedgerRows',
+                ExternalKeyColumns: ['Code'],
+                FieldMappings: [
+                    { SourceColumn: 'Code', DestinationField: 'Code' },
+                    { SourceColumn: 'FloatAmt', DestinationField: 'FloatAmt' },
+                    { SourceColumn: 'MoneyAmt', DestinationField: 'MoneyAmt' },
+                    { SourceColumn: 'SciAmt', DestinationField: 'SciAmt' },
+                    { SourceColumn: 'BigDec', DestinationField: 'BigDec' },
+                ],
+                RowExpansion: {
+                    QuantityColumn: 'Qty',
+                    SplitAmountColumns: ['FloatAmt', 'MoneyAmt', 'SciAmt', 'BigDec'],
+                },
+            }],
+        };
+        const sheet = ParseDelimitedText(
+            'Code,Qty,FloatAmt,MoneyAmt,SciAmt,BigDec\nL1,3,10.00,10.00,1.5e-5,10000000000\nL2,1,-0.001,-0.001,-0.001,-0.0000001\n',
+            { FileName: 'ledger.csv', SheetName: 'ledger' }
+        );
+        const plan = SplitAndLinkRows([sheet], spec, [entity]);
+        const rows = plan.PlannedByEntity.get('LedgerRows') ?? [];
+        const l1 = rows.filter(r => r.ExternalID.startsWith('L1#'));
+        expect(l1.map(r => r.Fields['FloatAmt'])).toEqual([3.34, 3.33, 3.33]);
+        expect(l1.map(r => r.Fields['MoneyAmt'])).toEqual([3.34, 3.33, 3.33]);
+        expect(l1.map(r => r.Fields['SciAmt'])).toEqual([0.000005, 0.000005, 0.000005]);
+        // Exact BigInt conservation at 10_000_000_000 scale 6
+        expect(l1.map(r => r.Fields['BigDec'])).toEqual([3333333333.333334, 3333333333.333333, 3333333333.333333]);
+        const l2 = rows.find(r => r.ExternalID === 'L2#1')!;
+        expect(Object.is(l2.Fields['MoneyAmt'], -0)).toBe(false);
+        expect(l2.Fields['MoneyAmt']).toBe(0);
+    });
+
+    it('blocks ReDoS bypasses, masks PII in duplicate/range/transform errors, and prioritizes errors ahead of warnings under cap', () => {
+        const sheet = ParseDelimitedText(
+            'Code,Name,Qty\nsecret.user@example.com,foo,1\nsecret.user@example.com,bar,9999999999\n',
+            { FileName: 'sec.csv', SheetName: 'sec' }
+        );
+        const entity: FlatFileEntityDescriptor = {
+            ID: '10000000-0000-4000-8000-000000000095',
+            Name: 'SecureItems',
+            Fields: [
+                { Name: 'ID', Type: 'uniqueidentifier', AllowsNull: false, HasDefault: true, IsPrimaryKey: true },
+                { Name: 'Code', Type: 'nvarchar', AllowsNull: false, HasDefault: false, IsPrimaryKey: false },
+                { Name: 'Name', Type: 'nvarchar', AllowsNull: false, HasDefault: false, IsPrimaryKey: false },
+                { Name: 'Qty', Type: 'smallint', AllowsNull: false, HasDefault: false, IsPrimaryKey: false },
+            ],
+        };
+        const makeRxSpec = (pattern: string, flags: unknown = 'g'): FlatFileMappingSpec => ({
+            Version: '1.0',
+            LayoutFingerprintHash: 'fp-redos',
+            Name: 'ReDoS Check',
+            RejectOnValidationError: true,
+            EntitySlices: [{
+                SliceID: 's1',
+                SourceFileName: 'sec.csv',
+                SourceSheetName: 'sec',
+                TargetEntityName: 'SecureItems',
+                ExternalKeyColumns: ['Code'],
+                FieldMappings: [
+                    { SourceColumn: 'Code', DestinationField: 'Code' },
+                    {
+                        SourceColumn: 'Name',
+                        DestinationField: 'Name',
+                        TransformPipelineJson: JSON.stringify([
+                            { Type: 'regex', Config: { Pattern: pattern, Replacement: '', Flags: flags } },
+                        ]),
+                    },
+                    { SourceColumn: 'Qty', DestinationField: 'Qty' },
+                ],
+            }],
+        });
+
+        for (const evil of [
+            '((a|aa))+$',
+            '(a?a)+$',
+            '(a{0,1}a)+$',
+            '((?<g>a)\\k<g>?)+$',
+            'a+a+a+a+a+a+a+a+!$',
+            '.*.*.*.*.*.*!$',
+            '(?=a+)b',
+        ]) {
+            const p = SplitAndLinkRows([sheet], makeRxSpec(evil), [entity]);
+            expect(p.DryRun.Issues.some(i => i.Code === 'INVALID_TRANSFORM_PIPELINE'), `Expected ReDoS rejection for ${evil}`).toBe(true);
+        }
+        // Non-string Flags rejected
+        expect(
+            SplitAndLinkRows([sheet], makeRxSpec('[a-z]+', 123), [entity]).DryRun.Issues.some(i => i.Code === 'INVALID_TRANSFORM_PIPELINE')
+        ).toBe(true);
+
+        // PII masked in DUPLICATE_EXTERNAL_KEY and smallint range error
+        const piiPlan = SplitAndLinkRows([sheet], makeRxSpec('[^a-z]+'), [entity]);
+        const dupIssue = piiPlan.DryRun.Issues.find(i => i.Code === 'DUPLICATE_EXTERNAL_KEY');
+        expect(dupIssue).toBeDefined();
+        expect(dupIssue!.Message).not.toContain('secret.user@example.com');
+        const rangeIssue = piiPlan.DryRun.Issues.find(i => i.Code === 'INVALID_FIELD_TYPE');
+        expect(rangeIssue).toBeDefined();
+        expect(rangeIssue!.Message).not.toContain('9999999999');
+
+        // 3-bucket cap keeps non-structural errors ahead of warnings
+        const warnRows = ['OrderNum,CustEmail,OrderDate,TotalAmount'];
+        for (let i = 0; i < 20; i++) {
+            warnRows.push(`O-${i},missing${i}@example.com,not-a-date,25.00`);
+        }
+        const warnSheet = ParseDelimitedText(warnRows.join('\n'), { FileName: 'o.csv', SheetName: 'o' });
+        const deferSpec: FlatFileMappingSpec = {
+            Version: '1.0',
+            LayoutFingerprintHash: 'fp-order-cap',
+            Name: 'Order Cap',
+            RejectOnValidationError: true,
+            EntitySlices: [{
+                SliceID: 's-o',
+                SourceFileName: 'o.csv',
+                SourceSheetName: 'o',
+                TargetEntityName: 'Orders',
+                ExternalKeyColumns: ['OrderNum'],
+                FieldMappings: [
+                    { SourceColumn: 'OrderDate', DestinationField: 'OrderDate' },
+                    { SourceColumn: 'TotalAmount', DestinationField: 'TotalAmount' },
+                ],
+                ReferenceMappings: [
+                    { DestinationField: 'CustomerID', ParentEntityName: 'Customers', SourceParentKeyColumn: 'CustEmail', IsRequired: true },
+                ],
+            }],
+        };
+        const capped = SplitAndLinkRows([warnSheet], deferSpec, createCommerceEntities(), undefined, {
+            MaxIssues: 5,
+            DeferMissingExternalParents: true,
+        });
+        expect(capped.DryRun.ErrorCount).toBe(20);
+        expect(capped.DryRun.WarningCount).toBe(20);
+        expect(capped.DryRun.Issues).toHaveLength(5);
+        expect(capped.DryRun.Issues.every(i => i.Severity === 'error')).toBe(true);
+    });
+
+    it('enforces delimited column DoS cap, walks full 3-level IS-A PK chain, marks non-IS-A virtual read-only, and preserves MappingSpec.SaveLayoutForReuse', () => {
+        // Wide delimited column bomb rejected before profiling
+        expect(() => ParseDelimitedText(`${','.repeat(2100)}\n1`)).toThrow(/column count/i);
+
+        // 3-level IS-A hierarchy with integer AutoIncrement root PK -> leaf PK is read-only
+        const rootId = '10000000-0000-4000-8000-000000000001';
+        const midId = '10000000-0000-4000-8000-000000000002';
+        const leafId = '10000000-0000-4000-8000-000000000003';
+        const rootEntity = {
+            ID: rootId,
+            Name: 'Products',
+            Fields: [{ Name: 'ID', Type: 'int', IsPrimaryKey: true, AutoIncrement: true, HasDefaultValue: false, ReadOnly: true }],
+        } as unknown as EntityInfo;
+        const midEntity = {
+            ID: midId,
+            Name: 'Meetings',
+            ParentID: rootId,
+            Fields: [{ Name: 'ID', Type: 'int', IsPrimaryKey: true, AutoIncrement: false, HasDefaultValue: false, ReadOnly: true, RelatedEntityID: rootId, RelatedEntityFieldName: 'ID' }],
+        } as unknown as EntityInfo;
+        const leafEntity = {
+            ID: leafId,
+            Name: 'Webinars',
+            DisplayName: 'Webinars',
+            SchemaName: 'dbo',
+            IsChildType: true,
+            ParentID: midId,
+            ParentChain: [midEntity, rootEntity],
+            Fields: [
+                { Name: 'ID', DisplayName: 'ID', Type: 'int', AllowsNull: false, HasDefaultValue: false, IsPrimaryKey: true, AutoIncrement: false, ReadOnly: true, IsVirtual: false, RelatedEntityID: midId, RelatedEntityFieldName: 'ID', MaxLength: 4, Status: 'Active' },
+                { Name: 'Title', DisplayName: 'Title', Type: 'nvarchar', AllowsNull: false, HasDefaultValue: false, IsPrimaryKey: false, AutoIncrement: false, ReadOnly: false, IsVirtual: false, MaxLength: 200, Status: 'Active' },
+            ],
+            AllParentFields: [],
+        } as unknown as EntityInfo;
+        const leafDesc = BuildEntityDescriptorFromEntityInfo(leafEntity);
+        expect(leafDesc.Fields.find(f => f.Name === 'ID')?.IsReadOnly).toBe(true);
+
+        // Non-IS-A virtual field with ReadOnly=false is treated as read-only
+        const plainEntity = {
+            ID: '10000000-0000-4000-8000-000000000004',
+            Name: 'PlainView',
+            DisplayName: 'PlainView',
+            SchemaName: 'dbo',
+            IsChildType: false,
+            Fields: [
+                { Name: 'ID', DisplayName: 'ID', Type: 'uniqueidentifier', AllowsNull: false, HasDefaultValue: true, IsPrimaryKey: true, AutoIncrement: false, ReadOnly: true, IsVirtual: false, MaxLength: 16, Status: 'Active' },
+                { Name: 'ComputedLabel', DisplayName: 'Computed', Type: 'nvarchar', AllowsNull: false, HasDefaultValue: false, IsPrimaryKey: false, AutoIncrement: false, ReadOnly: false, IsVirtual: true, MaxLength: 200, Status: 'Active' },
+            ],
+        } as unknown as EntityInfo;
+        const plainDesc = BuildEntityDescriptorFromEntityInfo(plainEntity);
+        expect(plainDesc.Fields.find(f => f.Name === 'ComputedLabel')?.IsReadOnly).toBe(true);
+
+        // BuildFlatFileRunActionParams preserves MappingSpec.SaveLayoutForReuse=true when top-level SaveLayoutForReuse is omitted
+        const runParams = BuildFlatFileRunActionParams({
+            CompanyIntegrationID: rootId,
+            Files: [{ FileName: 'a.csv', ContentText: 'Code\n1' }],
+            MappingSpec: {
+                Version: '1.0',
+                LayoutFingerprintHash: 'fp',
+                Name: 'Saved',
+                SaveLayoutForReuse: true,
+                RejectOnValidationError: true,
+                EntitySlices: [],
+            },
+        });
+        expect(runParams.find(p => p.Name === 'SaveLayoutForReuse')?.Value).toBe('true');
+
+        // Hybrid multi-entity upload defers missing DB parents when DeferMissingExternalParents is enabled
+        const hybridCust = ParseDelimitedText('CustEmail,FirstName,LastName\nnew@example.com,New,Cust\n', { FileName: 'c.csv', SheetName: 'c' });
+        const hybridOrd = ParseDelimitedText('OrderNum,CustEmail,OrderDate,TotalAmount\nO1,existing@example.com,2026-01-01,10.00\n', { FileName: 'o.csv', SheetName: 'o' });
+        const hybridSpec: FlatFileMappingSpec = {
+            Version: '1.0',
+            LayoutFingerprintHash: 'fp-hybrid',
+            Name: 'Hybrid',
+            RejectOnValidationError: true,
+            EntitySlices: [
+                {
+                    SliceID: 's-c',
+                    SourceFileName: 'c.csv',
+                    SourceSheetName: 'c',
+                    TargetEntityName: 'Customers',
+                    ExternalKeyColumns: ['CustEmail'],
+                    FieldMappings: [
+                        { SourceColumn: 'CustEmail', DestinationField: 'Email' },
+                        { SourceColumn: 'FirstName', DestinationField: 'FirstName' },
+                        { SourceColumn: 'LastName', DestinationField: 'LastName' },
+                    ],
+                },
+                {
+                    SliceID: 's-o',
+                    SourceFileName: 'o.csv',
+                    SourceSheetName: 'o',
+                    TargetEntityName: 'Orders',
+                    ExternalKeyColumns: ['OrderNum'],
+                    FieldMappings: [
+                        { SourceColumn: 'OrderDate', DestinationField: 'OrderDate' },
+                        { SourceColumn: 'TotalAmount', DestinationField: 'TotalAmount' },
+                    ],
+                    ReferenceMappings: [
+                        { DestinationField: 'CustomerID', ParentEntityName: 'Customers', SourceParentKeyColumn: 'CustEmail', IsRequired: true },
+                    ],
+                },
+            ],
+        };
+        const hybridDeferred = SplitAndLinkRows([hybridCust, hybridOrd], hybridSpec, createCommerceEntities(), undefined, {
+            DeferMissingExternalParents: true,
+        });
+        expect(hybridDeferred.DryRun.IsValid).toBe(true);
+        expect(hybridDeferred.DryRun.Issues.some(i => i.Code === 'DEFERRED_PARENT_REFERENCE_CHECK')).toBe(true);
     });
 });

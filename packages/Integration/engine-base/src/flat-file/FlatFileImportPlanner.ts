@@ -57,6 +57,12 @@ const MAX_REGEX_TRANSFORM_PATTERN_LENGTH = 256;
 /** Maximum quantifier repetition count permitted in user-supplied regex field transforms. */
 const MAX_REGEX_QUANTIFIER_BOUND = 100;
 
+/** Maximum unbounded quantifiers (`*`, `+`, `{m,}`) permitted in a single regex alternation branch. */
+const MAX_REGEX_UNBOUNDED_QUANTIFIERS_PER_BRANCH = 2;
+
+/** Maximum decimal scale supported for exact BigInt proportional amount splitting. */
+const MAX_SPLIT_SCALE = 12;
+
 /**
  * Pre-flight validation error codes that indicate structural, schema, identity, or referential integrity
  * failures. Server-side `FlatFileImportOrchestrator.ExecuteImport` enforces these unconditionally
@@ -77,6 +83,7 @@ export const STRUCTURAL_VALIDATION_ISSUE_CODES: ReadonlySet<string> = new Set([
     'MISSING_REQUIRED_REFERENCE',
     'SELF_REFERENCE_CYCLE',
     'INVALID_EXPANSION_QUANTITY',
+    'INVALID_EXPANSION_SUFFIX',
     'EXPANSION_LIMIT_EXCEEDED',
     'EXPANSION_TOTAL_LIMIT_EXCEEDED',
     'INVALID_SPLIT_AMOUNT',
@@ -269,13 +276,15 @@ export function ExpandGroupedRows(
     hasHeaderRow: boolean = true,
     rowSourceNumbers?: readonly number[],
     entityName?: string,
-    scaleByColumn?: ReadonlyMap<string, number>
+    scaleByColumn?: ReadonlyMap<string, number>,
+    maxTotalExpandedRows: number = MAX_TOTAL_EXPANDED_ROWS
 ): FlatFileExpandedRowsResult {
     const rawMax = rule.MaxExpansionPerRow;
     const maxExpansion =
         rawMax !== undefined && Number.isFinite(rawMax) && rawMax >= 1
             ? Math.floor(rawMax)
             : DEFAULT_MAX_EXPANSION_PER_ROW;
+    const effectiveTotalCap = Math.max(0, Math.min(MAX_TOTAL_EXPANDED_ROWS, Math.floor(maxTotalExpandedRows)));
     const trimmedSeqField = rule.SequenceFieldName?.trim();
     const outputRows: FlatFileExpandedWorkingRow[] = [];
     const issues: FlatFileValidationIssue[] = [];
@@ -302,7 +311,7 @@ export function ExpandGroupedRows(
         }
 
         const quantity = qtyResult.Quantity;
-        if (outputRows.length + quantity > MAX_TOTAL_EXPANDED_ROWS) {
+        if (outputRows.length + quantity > effectiveTotalCap) {
             issues.push({
                 Severity: 'error',
                 Code: 'EXPANSION_TOTAL_LIMIT_EXCEEDED',
@@ -442,6 +451,43 @@ export function SplitAndLinkRows(
     const countedSheets = new Set<string>();
 
     const slicesByEntity = groupSlicesByEntity(mappingSpec.EntitySlices);
+    const expandedEntityNamesLower = new Set<string>();
+    for (const slice of mappingSpec.EntitySlices) {
+        if (slice.RowExpansion) {
+            expandedEntityNamesLower.add(slice.TargetEntityName.trim().toLowerCase());
+            const suffixFormat = slice.RowExpansion.ExternalIdSuffixFormat;
+            if (suffixFormat !== undefined && (suffixFormat.includes('|') || suffixFormat.includes('\\'))) {
+                priorIssues.push({
+                    Severity: 'error',
+                    Code: 'INVALID_EXPANSION_SUFFIX',
+                    Message: `RowExpansion.ExternalIdSuffixFormat for entity '${slice.TargetEntityName}' cannot contain '|' or '\\' delimiter characters.`,
+                    FileName: slice.SourceFileName,
+                    SheetName: slice.SourceSheetName,
+                    RowNumber: 0,
+                    EntityName: slice.TargetEntityName,
+                });
+            }
+        }
+    }
+    for (const slice of mappingSpec.EntitySlices) {
+        for (const ref of slice.ReferenceMappings ?? []) {
+            if (expandedEntityNamesLower.has(ref.ParentEntityName.trim().toLowerCase())) {
+                priorIssues.push({
+                    Severity: 'warning',
+                    Code: 'EXPANDED_PARENT_REFERENCE_WARNING',
+                    Message: `Reference '${slice.TargetEntityName}.${ref.DestinationField}' targets expanded parent '${ref.ParentEntityName}'. Expanded parents receive suffixed external IDs (e.g. 'KEY#1'); ensure '${ref.SourceParentKeyColumn}' supplies the suffixed parent key.`,
+                    FileName: slice.SourceFileName,
+                    SheetName: slice.SourceSheetName,
+                    RowNumber: 0,
+                    ColumnName: ref.SourceParentKeyColumn,
+                    EntityName: slice.TargetEntityName,
+                    FieldName: ref.DestinationField,
+                });
+            }
+        }
+    }
+
+    let remainingExpandedBudget = MAX_TOTAL_EXPANDED_ROWS;
 
     for (const layerEntry of loadOrder.Layers) {
         const entitySlices = slicesByEntity.get(layerEntry.EntityName.toLowerCase()) ?? [];
@@ -477,8 +523,10 @@ export function SplitAndLinkRows(
                 layerEntry.EntityID,
                 shouldDedup,
                 seenKeysForDedup,
-                effectiveEntityByNameLower.get(layerEntry.EntityName.toLowerCase())
+                effectiveEntityByNameLower.get(layerEntry.EntityName.toLowerCase()),
+                remainingExpandedBudget
             );
+            remainingExpandedBudget = Math.max(0, remainingExpandedBudget - sliceOutcome.WorkingRowCount);
             entityRecords.push(...sliceOutcome.Records);
             expandedRecordCount += sliceOutcome.ExpandedRecordCount;
             deduplicatedCount += sliceOutcome.DeduplicatedCount;
@@ -533,12 +581,6 @@ export function RunPreflightValidation(
     }
 
     const availableParentKeys = seedAvailableParentKeys(existingParentKeysByEntity);
-    const inBatchEntityNamesLower = new Set<string>();
-    for (const [entName, recs] of plan.PlannedByEntity.entries()) {
-        if (recs.length > 0) {
-            inBatchEntityNamesLower.add(entName.toLowerCase());
-        }
-    }
     const deferMissingExternalParents = Boolean(options?.DeferMissingExternalParents);
     const slicesByEntity = groupSlicesByEntity(plan.MappingSpec.EntitySlices);
     const perEntityCounts: FlatFilePerEntityDryRunCount[] = [];
@@ -584,7 +626,7 @@ export function RunPreflightValidation(
             entitySlices,
             availableParentKeys,
             issues,
-            deferMissingExternalParents ? inBatchEntityNamesLower : undefined
+            deferMissingExternalParents
         );
 
         if (isSelfRef) {
@@ -613,17 +655,20 @@ export function RunPreflightValidation(
     let boundedIssues = issues;
     let truncatedIssueCount: number | undefined;
     if (issues.length > maxIssues) {
-        // Keep structural errors prioritized inside the capped window so HasStructuralValidationErrors never misses them.
+        // Keep structural errors first, then non-structural errors, then warnings so warnings never evict real errors.
         const structuralErrors: FlatFileValidationIssue[] = [];
-        const otherIssues: FlatFileValidationIssue[] = [];
+        const otherErrors: FlatFileValidationIssue[] = [];
+        const warnings: FlatFileValidationIssue[] = [];
         for (const issue of issues) {
             if (issue.Severity === 'error' && STRUCTURAL_VALIDATION_ISSUE_CODES.has(issue.Code)) {
                 structuralErrors.push(issue);
+            } else if (issue.Severity === 'error') {
+                otherErrors.push(issue);
             } else {
-                otherIssues.push(issue);
+                warnings.push(issue);
             }
         }
-        const prioritized = [...structuralErrors, ...otherIssues];
+        const prioritized = [...structuralErrors, ...otherErrors, ...warnings];
         boundedIssues = prioritized.slice(0, maxIssues);
         truncatedIssueCount = issues.length - boundedIssues.length;
     }
@@ -1151,7 +1196,7 @@ function parseExpansionQuantity(raw: FlatFileCellValue | undefined, maxExpansion
         return {
             Valid: false,
             Code: 'EXPANSION_LIMIT_EXCEEDED',
-            Message: `Row expansion quantity ${num} exceeds maximum allowed per row (${maxExpansion}).`,
+            Message: `Row expansion quantity '${formatCellValueForIssue(num)}' exceeds maximum allowed per row (${maxExpansion}).`,
         };
     }
 
@@ -1199,7 +1244,11 @@ function computeProportionalSplits(
             continue;
         }
 
-        const explicitScale = scaleByColumn?.get(col.toLowerCase());
+        const explicitScale = scaleByColumn?.get(col.trim().toLowerCase());
+        if (quantity === 1 && explicitScale === undefined) {
+            splits.set(col, [numeric === 0 ? 0 : numeric]);
+            continue;
+        }
         const scale =
             explicitScale !== undefined
                 ? explicitScale
@@ -1213,45 +1262,126 @@ function computeProportionalSplits(
 function countDecimalPlaces(numeric: number, raw: FlatFileCellValue): number {
     if (typeof raw === 'string') {
         const cleaned = raw.trim().replaceAll(',', '');
-        const dotIdx = cleaned.indexOf('.');
-        if (dotIdx !== -1) {
-            let digits = 0;
-            for (let i = dotIdx + 1; i < cleaned.length; i++) {
-                const code = cleaned.charCodeAt(i);
-                if (code >= 48 && code <= 57) {
-                    digits++;
-                } else {
-                    break;
-                }
-            }
-            return Math.min(6, digits);
+        const fromRaw = countDecimalPlacesFromDecimalString(cleaned);
+        if (fromRaw !== null) {
+            return Math.min(MAX_SPLIT_SCALE, fromRaw);
         }
     }
-    const text = numeric.toString();
-    const dotIdx = text.indexOf('.');
-    if (dotIdx === -1 || text.includes('e') || text.includes('E')) {
+    const fromNum = countDecimalPlacesFromDecimalString(numeric.toString());
+    return Math.min(MAX_SPLIT_SCALE, fromNum ?? 0);
+}
+
+function countDecimalPlacesFromDecimalString(text: string): number | null {
+    // Strip optional leading currency/sign/parentheses formatting.
+    let s = text.trim();
+    if (s.startsWith('(') && s.endsWith(')') && s.length > 2) {
+        s = s.slice(1, -1).trim();
+    }
+    if (s.startsWith('+') || s.startsWith('-')) {
+        s = s.slice(1).trim();
+    }
+    while (s.length > 0 && !isAsciiDigitCode(s.charCodeAt(0)) && s[0] !== '.') {
+        s = s.slice(1);
+    }
+    if (s.length === 0) {
+        return null;
+    }
+
+    const expIdx = s.search(/[eE]/);
+    const mantissa = expIdx === -1 ? s : s.slice(0, expIdx);
+    let exponent = 0;
+    if (expIdx !== -1) {
+        const expText = s.slice(expIdx + 1).trim();
+        const parsedExp = Number.parseInt(expText, 10);
+        if (!Number.isFinite(parsedExp)) {
+            return null;
+        }
+        exponent = parsedExp;
+    }
+
+    const dotIdx = mantissa.indexOf('.');
+    let fracDigits = 0;
+    if (dotIdx !== -1) {
+        for (let i = dotIdx + 1; i < mantissa.length; i++) {
+            if (isAsciiDigitCode(mantissa.charCodeAt(i))) {
+                fracDigits++;
+            } else {
+                break;
+            }
+        }
+    }
+    return Math.max(0, fracDigits - exponent);
+}
+
+function toExactScaledBigInt(absAmount: number, scale: number): bigint {
+    if (absAmount === 0) {
+        return 0n;
+    }
+    const expStr = absAmount.toExponential();
+    const eIdx = expStr.indexOf('e');
+    const mantissa = expStr.slice(0, eIdx);
+    const exp = Number.parseInt(expStr.slice(eIdx + 1), 10);
+    const dotIdx = mantissa.indexOf('.');
+    const fracLen = dotIdx === -1 ? 0 : mantissa.length - dotIdx - 1;
+    const digits = dotIdx === -1 ? mantissa : mantissa.slice(0, dotIdx) + mantissa.slice(dotIdx + 1);
+    const shift = exp - fracLen + scale;
+    const base = BigInt(digits);
+    if (shift >= 0) {
+        return base * 10n ** BigInt(shift);
+    }
+    const negShift = -shift;
+    if (negShift > digits.length + 1) {
+        return 0n;
+    }
+    const divisor = 10n ** BigInt(negShift);
+    return (base + divisor / 2n) / divisor;
+}
+
+function scaledBigIntToNumber(units: bigint, scale: number): number {
+    if (units === 0n) {
         return 0;
     }
-    return Math.min(6, text.length - dotIdx - 1);
+    const negative = units < 0n;
+    const absStr = (negative ? -units : units).toString();
+    let decimalStr: string;
+    if (scale === 0) {
+        decimalStr = absStr;
+    } else if (absStr.length <= scale) {
+        decimalStr = `0.${'0'.repeat(scale - absStr.length)}${absStr}`;
+    } else {
+        const splitAt = absStr.length - scale;
+        decimalStr = `${absStr.slice(0, splitAt)}.${absStr.slice(splitAt)}`;
+    }
+    const value = Number(negative ? `-${decimalStr}` : decimalStr);
+    return value === 0 ? 0 : value;
 }
 
 function splitAmountProportionally(totalAmount: number, quantity: number, scale: number = 2): number[] {
-    const clampedScale = Math.max(0, Math.min(6, Math.floor(Number.isFinite(scale) ? scale : 2)));
-    const factor = 10 ** clampedScale;
-    const sign = totalAmount < 0 ? -1 : 1;
-    const totalUnits = sign * Math.round(Number((Math.abs(totalAmount) * factor).toPrecision(15)));
-    if (quantity === 1) {
-        return [totalUnits / factor];
+    const clampedScale = Math.max(0, Math.min(MAX_SPLIT_SCALE, Math.floor(Number.isFinite(scale) ? scale : 2)));
+    const absTotal = Math.abs(totalAmount);
+    if (!Number.isFinite(absTotal)) {
+        return Array.from({ length: quantity }, () => 0);
     }
-    const baseUnits = Math.trunc(totalUnits / quantity);
-    const remainder = totalUnits - baseUnits * quantity;
-    const step = remainder >= 0 ? 1 : -1;
-    const absRemainder = Math.abs(remainder);
+    // Guard against absurd float exponents (> 1e200) where 10n ** 200n would waste work.
+    if (absTotal >= 1e200) {
+        const each = totalAmount / quantity;
+        return Array.from({ length: quantity }, () => (each === 0 ? 0 : each));
+    }
+    const sign = totalAmount < 0 ? -1n : 1n;
+    const totalUnits = sign * toExactScaledBigInt(absTotal, clampedScale);
+    if (quantity === 1) {
+        return [scaledBigIntToNumber(totalUnits, clampedScale)];
+    }
+    const qtyBig = BigInt(quantity);
+    const baseUnits = totalUnits / qtyBig;
+    const remainder = totalUnits - baseUnits * qtyBig;
+    const step = remainder >= 0n ? 1n : -1n;
+    const absRemainder = Number(remainder >= 0n ? remainder : -remainder);
 
     const out: number[] = [];
     for (let i = 0; i < quantity; i++) {
-        const units = baseUnits + (i < absRemainder ? step : 0);
-        out.push(units / factor);
+        const units = baseUnits + (i < absRemainder ? step : 0n);
+        out.push(scaledBigIntToNumber(units, clampedScale));
     }
     return out;
 }
@@ -1497,9 +1627,11 @@ function materializeSliceRecords(
     entityId: string,
     deduplicate: boolean,
     seenKeysForDedup: Set<string>,
-    entityDesc?: FlatFileEntityDescriptor
+    entityDesc?: FlatFileEntityDescriptor,
+    remainingExpandedBudget: number = MAX_TOTAL_EXPANDED_ROWS
 ): {
     Records: FlatFilePlannedEntityRecord[];
+    WorkingRowCount: number;
     ExpandedRecordCount: number;
     DeduplicatedCount: number;
     Issues: FlatFileValidationIssue[];
@@ -1515,25 +1647,46 @@ function materializeSliceRecords(
     const splitScaleByColumn = buildSplitScaleByColumn(slice, fieldByNameLower);
     const hasHeaderRow = sheet.HasHeaderRow !== false;
     const rowOffset = hasHeaderRow ? 2 : 1;
-    const working: FlatFileExpandedRowsResult = slice.RowExpansion
-        ? ExpandGroupedRows(
-              sheet.Rows,
-              slice.RowExpansion,
-              sheet.FileName,
-              sheet.SheetName,
-              hasHeaderRow,
-              sheet.RowSourceNumbers,
-              canonicalEntityName,
-              splitScaleByColumn
-          )
-        : {
-              Rows: sheet.Rows.map((values, idx): FlatFileExpandedWorkingRow => ({
-                  SourceRowNumber: sheet.RowSourceNumbers?.[idx] ?? (idx + rowOffset),
-                  Values: values,
-              })),
-              ExpandedRecordCount: 0,
-              Issues: [],
-          };
+    let working: FlatFileExpandedRowsResult;
+    if (slice.RowExpansion) {
+        working = ExpandGroupedRows(
+            sheet.Rows,
+            slice.RowExpansion,
+            sheet.FileName,
+            sheet.SheetName,
+            hasHeaderRow,
+            sheet.RowSourceNumbers,
+            canonicalEntityName,
+            splitScaleByColumn,
+            remainingExpandedBudget
+        );
+    } else if (sheet.Rows.length > remainingExpandedBudget) {
+        working = {
+            Rows: sheet.Rows.slice(0, remainingExpandedBudget).map((values, idx): FlatFileExpandedWorkingRow => ({
+                SourceRowNumber: sheet.RowSourceNumbers?.[idx] ?? (idx + rowOffset),
+                Values: values,
+            })),
+            ExpandedRecordCount: 0,
+            Issues: [{
+                Severity: 'error',
+                Code: 'EXPANSION_TOTAL_LIMIT_EXCEEDED',
+                Message: `Total planned row count across all slices exceeds maximum allowed (${MAX_TOTAL_EXPANDED_ROWS.toLocaleString()}).`,
+                FileName: sheet.FileName,
+                SheetName: sheet.SheetName,
+                RowNumber: sheet.RowSourceNumbers?.[remainingExpandedBudget] ?? (remainingExpandedBudget + rowOffset),
+                EntityName: canonicalEntityName,
+            }],
+        };
+    } else {
+        working = {
+            Rows: sheet.Rows.map((values, idx): FlatFileExpandedWorkingRow => ({
+                SourceRowNumber: sheet.RowSourceNumbers?.[idx] ?? (idx + rowOffset),
+                Values: values,
+            })),
+            ExpandedRecordCount: 0,
+            Issues: [],
+        };
+    }
     sliceIssues.push(...working.Issues);
 
     const records: FlatFilePlannedEntityRecord[] = [];
@@ -1579,6 +1732,7 @@ function materializeSliceRecords(
 
     return {
         Records: records,
+        WorkingRowCount: working.Rows.length,
         ExpandedRecordCount: working.ExpandedRecordCount,
         DeduplicatedCount: deduplicatedCount,
         Issues: sliceIssues,
@@ -1644,7 +1798,7 @@ function extractPlannedFields(
                 issues.push({
                     Severity: 'error',
                     Code: 'TRANSFORM_PIPELINE_ERROR',
-                    Message: `Transform pipeline failed for '${canonicalEntityName}.${fm.DestinationField}' at row ${workingRow.SourceRowNumber}: ${err instanceof Error ? err.message : String(err)}`,
+                    Message: `Transform pipeline failed for '${canonicalEntityName}.${fm.DestinationField}' at row ${workingRow.SourceRowNumber}: ${formatCellValueForIssue(err instanceof Error ? err.message : String(err))}`,
                     FileName: fileName,
                     SheetName: sheetName,
                     RowNumber: workingRow.SourceRowNumber,
@@ -1757,7 +1911,7 @@ function validateEntityRecords(
     entitySlices: readonly FlatFileEntitySliceSpec[],
     availableParentKeys: ReadonlyMap<string, ReadonlySet<string>>,
     issues: FlatFileValidationIssue[],
-    deferExternalParentsInBatchLower?: ReadonlySet<string>
+    deferMissingExternalParents: boolean = false
 ): void {
     const fieldByNameLower = new Map<string, FlatFileEntityFieldDescriptor>();
     const requiredFields: FlatFileEntityFieldDescriptor[] = [];
@@ -1890,7 +2044,7 @@ function validateEntityRecords(
             slice,
             availableParentKeys,
             issues,
-            deferExternalParentsInBatchLower
+            deferMissingExternalParents
         );
     }
 }
@@ -2017,8 +2171,8 @@ function detectSelfReferencingRowCycles(
                 Severity: 'error',
                 Code: 'SELF_REFERENCE_CYCLE',
                 Message: selfLoops.has(key)
-                    ? `Self-referencing loop on '${entityName}' at row ${rec.SourceRowNumber}: record '${rec.ExternalID}' references itself before existing in the database.`
-                    : `Self-referencing cycle on '${entityName}' at row ${rec.SourceRowNumber}: record '${rec.ExternalID}' participates in or depends on a parent-reference cycle.`,
+                    ? `Self-referencing loop on '${entityName}' at row ${rec.SourceRowNumber}: record '${formatCellValueForIssue(rec.ExternalID)}' references itself before existing in the database.`
+                    : `Self-referencing cycle on '${entityName}' at row ${rec.SourceRowNumber}: record '${formatCellValueForIssue(rec.ExternalID)}' participates in or depends on a parent-reference cycle.`,
                 FileName: rec.SourceFileName,
                 SheetName: rec.SourceSheetName,
                 RowNumber: rec.SourceRowNumber,
@@ -2068,7 +2222,7 @@ function validateExternalKeyOnRecord(
         issues.push({
             Severity: 'error',
             Code: 'DUPLICATE_EXTERNAL_KEY',
-            Message: `Duplicate external key '${key}' for entity '${record.EntityName}' at row ${record.SourceRowNumber}.`,
+            Message: `Duplicate external key '${formatCellValueForIssue(key)}' for entity '${record.EntityName}' at row ${record.SourceRowNumber}.`,
             FileName: record.SourceFileName,
             SheetName: record.SourceSheetName,
             RowNumber: record.SourceRowNumber,
@@ -2244,7 +2398,7 @@ function validateParentReferencesOnRecord(
     slice: FlatFileEntitySliceSpec | undefined,
     availableParentKeys: ReadonlyMap<string, ReadonlySet<string>>,
     issues: FlatFileValidationIssue[],
-    deferExternalParentsInBatchLower?: ReadonlySet<string>
+    deferMissingExternalParents: boolean = false
 ): void {
     for (const ref of slice?.ReferenceMappings ?? []) {
         const presentRef = getOwnProp(record.ParentReferences, ref.DestinationField);
@@ -2268,9 +2422,7 @@ function validateParentReferencesOnRecord(
         const parentLower = presentRef.ParentEntityName.toLowerCase();
         const parentSet = availableParentKeys.get(parentLower);
         if (!parentSet || !parentSet.has(presentRef.ParentExternalID.toLowerCase())) {
-            const canDefer =
-                deferExternalParentsInBatchLower !== undefined &&
-                !deferExternalParentsInBatchLower.has(parentLower);
+            const canDefer = deferMissingExternalParents;
             issues.push({
                 Severity: canDefer ? 'warning' : 'error',
                 Code: canDefer ? 'DEFERRED_PARENT_REFERENCE_CHECK' : 'DANGLING_PARENT_REFERENCE',
@@ -2408,7 +2560,7 @@ function checkValueMatchesFieldType(
         let bigVal: bigint | null = null;
         if (typeof value === 'number') {
             if (!Number.isInteger(value) || !Number.isFinite(value)) {
-                return `value '${value}' is not a valid integer.`;
+                return `value '${formatCellValueForIssue(value)}' is not a valid integer.`;
             }
             bigVal = BigInt(value);
         } else {
@@ -2419,7 +2571,7 @@ function checkValueMatchesFieldType(
         }
         const minBigInt = typeLower === 'bigserial' ? 1n : SQL_BIGINT_MIN;
         if (bigVal < minBigInt || bigVal > SQL_BIGINT_MAX) {
-            return `value '${bigVal.toString()}' is out of range for ${field.Type}.`;
+            return `value '${formatCellValueForIssue(bigVal.toString())}' is out of range for ${field.Type}.`;
         }
         return null;
     }
@@ -2428,7 +2580,7 @@ function checkValueMatchesFieldType(
         let intVal: number;
         if (typeof value === 'number') {
             if (!Number.isInteger(value)) {
-                return `value '${value}' is not a valid integer.`;
+                return `value '${formatCellValueForIssue(value)}' is not a valid integer.`;
             }
             intVal = value;
         } else {
@@ -2440,7 +2592,7 @@ function checkValueMatchesFieldType(
         }
         const bounds = SQL_INT_BOUNDS.get(typeLower);
         if (bounds && (intVal < bounds[0] || intVal > bounds[1])) {
-            return `value '${intVal}' is out of range for ${field.Type} (${bounds[0]}..${bounds[1]}).`;
+            return `value '${formatCellValueForIssue(intVal)}' is out of range for ${field.Type} (${bounds[0]}..${bounds[1]}).`;
         }
         return null;
     }
@@ -2449,7 +2601,7 @@ function checkValueMatchesFieldType(
         let numVal: number;
         if (typeof value === 'number') {
             if (!Number.isFinite(value)) {
-                return `value '${value}' is not a finite number.`;
+                return `value '${formatCellValueForIssue(value)}' is not a finite number.`;
             }
             numVal = value;
         } else {
@@ -2508,13 +2660,13 @@ function checkNumericSqlBounds(
 ): string | null {
     const absVal = Math.abs(numVal);
     if (typeLower === 'smallmoney' && absVal > SQL_SMALLMONEY_MAX) {
-        return `value '${numVal}' is out of range for ${field.Type} (±${SQL_SMALLMONEY_MAX}).`;
+        return `value '${formatCellValueForIssue(rawText ?? numVal)}' is out of range for ${field.Type} (±${SQL_SMALLMONEY_MAX}).`;
     }
     if (typeLower === 'money' && absVal > SQL_MONEY_MAX) {
-        return `value '${numVal}' is out of range for ${field.Type} (±${SQL_MONEY_MAX}).`;
+        return `value '${formatCellValueForIssue(rawText ?? numVal)}' is out of range for ${field.Type} (±${SQL_MONEY_MAX}).`;
     }
     if ((typeLower === 'real' || typeLower === 'float4') && absVal > SQL_REAL_MAX) {
-        return `value '${numVal}' is out of range for ${field.Type}.`;
+        return `value '${formatCellValueForIssue(rawText ?? numVal)}' is out of range for ${field.Type}.`;
     }
     if (
         (typeLower === 'decimal' || typeLower === 'numeric') &&
@@ -2527,7 +2679,7 @@ function checkNumericSqlBounds(
         if (maxIntDigits >= 0) {
             const observedIntDigits = countIntegerDigitsForDecimalCheck(numVal, rawText);
             if (observedIntDigits > maxIntDigits) {
-                return `value '${rawText ?? numVal}' exceeds ${field.Type}(${field.Precision},${scale}) integer digit capacity (${maxIntDigits} digit${maxIntDigits === 1 ? '' : 's'}).`;
+                return `value '${formatCellValueForIssue(rawText ?? numVal)}' exceeds ${field.Type}(${field.Precision},${scale}) integer digit capacity (${maxIntDigits} digit${maxIntDigits === 1 ? '' : 's'}).`;
             }
         }
     }
@@ -3864,7 +4016,10 @@ function formatCellValueForIssue(value: unknown): string {
 
 /**
  * Derives per-column decimal scale for `RowExpansion.SplitAmountColumns` from mapped destination
- * field metadata (`Scale`, defaulting to 0 for integer types and 2 for currency/unscaled numeric fields).
+ * field metadata: only honors `Scale` on `decimal`/`numeric` columns (since live SQL Server metadata
+ * stores `Scale = 0` on `float`/`real`/`nvarchar` and `Scale = 4` on `money`), maps integer types to
+ * `0` and `money`/`smallmoney` to `2`, and leaves floating-point/string columns unpinned so
+ * `countDecimalPlaces` preserves their input precision.
  */
 function buildSplitScaleByColumn(
     slice: FlatFileEntitySliceSpec,
@@ -3875,8 +4030,11 @@ function buildSplitScaleByColumn(
     if (splitCols.length === 0) {
         return scales;
     }
-    const splitLowerSet = new Set(splitCols.map(c => c.toLowerCase()));
+    const splitLowerSet = new Set(splitCols.map(c => c.trim().toLowerCase()));
     for (const fm of slice.FieldMappings) {
+        if (fm.TransformPipelineJson && fm.TransformPipelineJson.trim().length > 0) {
+            continue;
+        }
         const srcLower = fm.SourceColumn.trim().toLowerCase();
         if (!splitLowerSet.has(srcLower)) {
             continue;
@@ -3885,15 +4043,20 @@ function buildSplitScaleByColumn(
         if (!field) {
             continue;
         }
-        if (typeof field.Scale === 'number' && Number.isFinite(field.Scale) && field.Scale >= 0) {
-            scales.set(srcLower, Math.floor(field.Scale));
-        } else {
-            const typeLower = field.Type.trim().toLowerCase();
-            if (isIntegerSqlType(typeLower) || isBigIntSqlType(typeLower)) {
-                scales.set(srcLower, 0);
-            } else if (typeLower === 'money' || typeLower === 'smallmoney') {
-                scales.set(srcLower, 2);
+        const typeLower = field.Type.trim().toLowerCase();
+        let candidateScale: number | undefined;
+        if (typeLower === 'decimal' || typeLower === 'numeric') {
+            if (typeof field.Scale === 'number' && Number.isFinite(field.Scale) && field.Scale >= 0) {
+                candidateScale = Math.floor(field.Scale);
             }
+        } else if (isIntegerSqlType(typeLower) || isBigIntSqlType(typeLower)) {
+            candidateScale = 0;
+        } else if (typeLower === 'money' || typeLower === 'smallmoney') {
+            candidateScale = 2;
+        }
+        if (candidateScale !== undefined) {
+            const existing = scales.get(srcLower);
+            scales.set(srcLower, existing === undefined ? candidateScale : Math.max(existing, candidateScale));
         }
     }
     return scales;
@@ -3919,6 +4082,9 @@ function findUnsafeRegexTransformError(steps: readonly Record<string, unknown>[]
         if (pattern.length === 0) {
             return `step ${i} has an empty regex Pattern.`;
         }
+        if (cfg['Flags'] !== undefined && cfg['Flags'] !== null && typeof cfg['Flags'] !== 'string') {
+            return `step ${i} has a non-string regex Flags value.`;
+        }
         const flags = typeof cfg['Flags'] === 'string' ? cfg['Flags'] : '';
         const err = validateSafeRegexPattern(pattern, flags);
         if (err) {
@@ -3932,6 +4098,7 @@ interface RegexGroupSummary {
     HasQuantifier: boolean;
     HasAlternation: boolean;
     HasBackref: boolean;
+    UnboundedInBranch: number;
 }
 
 function validateSafeRegexPattern(pattern: string, flags: string): string | null {
@@ -3946,16 +4113,37 @@ function validateSafeRegexPattern(pattern: string, flags: string): string | null
     }
 
     const groupStack: RegexGroupSummary[] = [];
+    let topUnboundedInBranch = 0;
     let inCharClass = false;
     let escaped = false;
     let prevWasGroupClose = false;
+    let prevWasBackref = false;
+    let prevWasUnboundedAtom = false;
     let lastClosedGroup: RegexGroupSummary | null = null;
 
     for (let i = 0; i < pattern.length; i++) {
         const ch = pattern[i];
         if (escaped) {
-            if (ch >= '1' && ch <= '9' && groupStack.length > 0) {
-                groupStack[groupStack.length - 1].HasBackref = true;
+            if (!inCharClass) {
+                if (ch >= '1' && ch <= '9') {
+                    prevWasBackref = true;
+                    if (groupStack.length > 0) {
+                        groupStack[groupStack.length - 1].HasBackref = true;
+                    }
+                } else if (ch === 'k' && pattern[i + 1] === '<') {
+                    const closeAngle = pattern.indexOf('>', i + 2);
+                    if (closeAngle !== -1) {
+                        i = closeAngle;
+                        prevWasBackref = true;
+                        if (groupStack.length > 0) {
+                            groupStack[groupStack.length - 1].HasBackref = true;
+                        }
+                    } else {
+                        prevWasBackref = false;
+                    }
+                } else {
+                    prevWasBackref = false;
+                }
             }
             escaped = false;
             prevWasGroupClose = false;
@@ -3965,6 +4153,7 @@ function validateSafeRegexPattern(pattern: string, flags: string): string | null
         if (ch === '\\') {
             escaped = true;
             prevWasGroupClose = false;
+            prevWasBackref = false;
             lastClosedGroup = null;
             continue;
         }
@@ -3977,12 +4166,21 @@ function validateSafeRegexPattern(pattern: string, flags: string): string | null
         if (ch === '[') {
             inCharClass = true;
             prevWasGroupClose = false;
+            prevWasBackref = false;
             lastClosedGroup = null;
             continue;
         }
         if (ch === '(') {
-            groupStack.push({ HasQuantifier: false, HasAlternation: false, HasBackref: false });
+            if (pattern[i + 1] === '?') {
+                const next = pattern[i + 2];
+                if (next === '=' || next === '!' || (next === '<' && (pattern[i + 3] === '=' || pattern[i + 3] === '!'))) {
+                    return 'lookahead and lookbehind assertions are not permitted in regex transforms.';
+                }
+            }
+            groupStack.push({ HasQuantifier: false, HasAlternation: false, HasBackref: false, UnboundedInBranch: 0 });
             prevWasGroupClose = false;
+            prevWasBackref = false;
+            prevWasUnboundedAtom = false;
             lastClosedGroup = null;
             continue;
         }
@@ -3991,38 +4189,60 @@ function validateSafeRegexPattern(pattern: string, flags: string): string | null
             if (closed && groupStack.length > 0) {
                 const parent = groupStack[groupStack.length - 1];
                 parent.HasQuantifier = parent.HasQuantifier || closed.HasQuantifier;
+                parent.HasAlternation = parent.HasAlternation || closed.HasAlternation;
                 parent.HasBackref = parent.HasBackref || closed.HasBackref;
             }
             lastClosedGroup = closed;
             prevWasGroupClose = true;
+            prevWasBackref = false;
+            prevWasUnboundedAtom = false;
             continue;
         }
         if (ch === '|') {
             if (groupStack.length > 0) {
-                groupStack[groupStack.length - 1].HasAlternation = true;
+                const top = groupStack[groupStack.length - 1];
+                top.HasAlternation = true;
+                top.UnboundedInBranch = 0;
+            } else {
+                topUnboundedInBranch = 0;
             }
             prevWasGroupClose = false;
+            prevWasBackref = false;
+            prevWasUnboundedAtom = false;
             lastClosedGroup = null;
             continue;
         }
 
-        let isQuantifier = false;
+        let isRepeatableQuantifier = false;
+        let isVariableLengthQuantifier = false;
+        let isUnboundedQuantifier = false;
         let nextIndex = i;
         if (ch === '+' || ch === '*') {
-            isQuantifier = true;
+            isRepeatableQuantifier = true;
+            isVariableLengthQuantifier = true;
+            isUnboundedQuantifier = true;
+        } else if (ch === '?') {
+            // Optional quantifier (`a?`) makes an enclosing group variable-length (blocks `(a?a)+` Fibonacci ReDoS).
+            // Note: lazy modifier (`*?`, `+?`, `{m,n}?`) follows an already-consumed quantifier and is handled on next char.
+            isVariableLengthQuantifier = true;
         } else if (ch === '{') {
             const parsedBound = parseRegexCurlyQuantifier(pattern, i);
             if (parsedBound) {
                 if (parsedBound.TooLarge) {
                     return `quantifier bound exceeds maximum allowed (${MAX_REGEX_QUANTIFIER_BOUND}).`;
                 }
-                isQuantifier = parsedBound.IsRepeatable;
+                isRepeatableQuantifier = parsedBound.IsRepeatable;
+                isVariableLengthQuantifier = parsedBound.IsVariableLength;
+                isUnboundedQuantifier = parsedBound.IsUnbounded;
                 nextIndex = parsedBound.CloseIndex;
             }
         }
 
-        if (isQuantifier) {
-            if (prevWasGroupClose && lastClosedGroup) {
+        if (isRepeatableQuantifier || isVariableLengthQuantifier) {
+            if (prevWasBackref && isRepeatableQuantifier) {
+                return 'quantified backreferences are not permitted.';
+            }
+            if (prevWasGroupClose && lastClosedGroup && isRepeatableQuantifier) {
                 if (lastClosedGroup.HasQuantifier) {
                     return 'nested quantifiers inside a repeated group are not permitted.';
                 }
@@ -4033,16 +4253,51 @@ function validateSafeRegexPattern(pattern: string, flags: string): string | null
                     return 'backreferences inside repeated groups are not permitted.';
                 }
             }
+            if (isUnboundedQuantifier) {
+                if (prevWasUnboundedAtom) {
+                    return 'consecutive unbounded quantifiers are not permitted.';
+                }
+                if (groupStack.length > 0) {
+                    const top = groupStack[groupStack.length - 1];
+                    top.UnboundedInBranch++;
+                    if (top.UnboundedInBranch > MAX_REGEX_UNBOUNDED_QUANTIFIERS_PER_BRANCH) {
+                        return `too many unbounded quantifiers in one branch (max ${MAX_REGEX_UNBOUNDED_QUANTIFIERS_PER_BRANCH}).`;
+                    }
+                } else {
+                    topUnboundedInBranch++;
+                    if (topUnboundedInBranch > MAX_REGEX_UNBOUNDED_QUANTIFIERS_PER_BRANCH) {
+                        return `too many unbounded quantifiers in one branch (max ${MAX_REGEX_UNBOUNDED_QUANTIFIERS_PER_BRANCH}).`;
+                    }
+                }
+            }
             if (groupStack.length > 0) {
                 groupStack[groupStack.length - 1].HasQuantifier = true;
             }
+            // Skip optional lazy modifier (`*?`, `+?`, `{m,n}?`, `??`) so it isn't double-counted.
+            if (nextIndex + 1 < pattern.length && pattern[nextIndex + 1] === '?') {
+                nextIndex++;
+            }
             i = nextIndex;
             prevWasGroupClose = false;
+            prevWasBackref = false;
+            prevWasUnboundedAtom = isUnboundedQuantifier;
             lastClosedGroup = null;
             continue;
         }
 
+        // Only clear consecutive-unbounded tracking when a literal separator that is NOT itself quantified is seen
+        // (we keep prevWasUnboundedAtom true across the single atom that might immediately receive `*`/`+`, and clear
+        // it once a non-quantified atom finishes). Wait: to detect `a+a+` cleanly, track `prevQuantifierWasUnbounded`
+        // across one atom: `a` -> `+` (sets unbounded) -> `a` (next char `+` sees unbounded!) -> `b` (no quantifier, clears).
+        if (prevWasUnboundedAtom) {
+            const nextCh = pattern[i + 1];
+            const nextIsUnbounded = nextCh === '+' || nextCh === '*' || (nextCh === '{' && Boolean(parseRegexCurlyQuantifier(pattern, i + 1)?.IsUnbounded));
+            if (!nextIsUnbounded) {
+                prevWasUnboundedAtom = false;
+            }
+        }
         prevWasGroupClose = false;
+        prevWasBackref = false;
         lastClosedGroup = null;
     }
 
@@ -4058,7 +4313,7 @@ function validateSafeRegexPattern(pattern: string, flags: string): string | null
 function parseRegexCurlyQuantifier(
     pattern: string,
     openIndex: number
-): { CloseIndex: number; IsRepeatable: boolean; TooLarge: boolean } | null {
+): { CloseIndex: number; IsRepeatable: boolean; IsVariableLength: boolean; IsUnbounded: boolean; TooLarge: boolean } | null {
     const closeIdx = pattern.indexOf('}', openIndex + 1);
     if (closeIdx === -1) {
         return null;
@@ -4077,6 +4332,8 @@ function parseRegexCurlyQuantifier(
         return {
             CloseIndex: closeIdx,
             IsRepeatable: minVal > 1,
+            IsVariableLength: minVal > 1,
+            IsUnbounded: false,
             TooLarge: minVal > MAX_REGEX_QUANTIFIER_BOUND,
         };
     }
@@ -4085,6 +4342,8 @@ function parseRegexCurlyQuantifier(
         return {
             CloseIndex: closeIdx,
             IsRepeatable: true,
+            IsVariableLength: true,
+            IsUnbounded: true,
             TooLarge: minVal > MAX_REGEX_QUANTIFIER_BOUND,
         };
     }
@@ -4095,6 +4354,8 @@ function parseRegexCurlyQuantifier(
     return {
         CloseIndex: closeIdx,
         IsRepeatable: maxVal > 1,
+        IsVariableLength: maxVal > 1 || minVal !== maxVal,
+        IsUnbounded: false,
         TooLarge: minVal > MAX_REGEX_QUANTIFIER_BOUND || maxVal > MAX_REGEX_QUANTIFIER_BOUND,
     };
 }

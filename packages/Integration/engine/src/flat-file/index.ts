@@ -15,6 +15,8 @@ export {
     MAX_SAVED_FLAT_FILE_LAYOUTS,
     FlatFileConcurrentRunError,
     FlatFileRetryValidationError,
+    FlatFileImportCancelledError,
+    FlatFileRunOwnershipLostError,
     ComputeFlatFileExternalKeySignature,
     ComputeFlatFileMappingSignature,
     ReadSavedFlatFileLayouts,

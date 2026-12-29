@@ -16,9 +16,11 @@ import {
 } from '@memberjunction/storage';
 import {
     FlatFileConcurrentRunError,
+    FlatFileImportCancelledError,
     FlatFileImportOrchestrator,
     FlatFileIntegrationConnector,
     FlatFileRetryValidationError,
+    FlatFileRunOwnershipLostError,
     type FlatFileImportRequest,
     type FlatFileImportResult,
     type FlatFilePreviewResult,
@@ -37,6 +39,7 @@ import {
     CreateMJFlatFileAiSuggestionProvider,
     FLAT_FILE_COLUMN_MAPPING_PROMPT_NAME,
     FLAT_FILE_INTEGRATION_ID,
+    FlatFileAccessDeniedError,
     ResolveStoredFlatFileInputs,
     type FlatFileStoredContentLoader,
 } from '../FlatFileActionRuntimeAdapters.js';
@@ -1291,6 +1294,179 @@ describe('Flat-File Import MJ Actions', () => {
 
             // 4. Module load registers a default FileStorageEngine loader on FlatFileIntegrationConnector
             expect(FlatFileIntegrationConnector.GetDefaultContentLoader()).toBeTypeOf('function');
+        });
+
+        it('covers Pass 8 fixes: default/transform SourceColumn="", MappingSpec cardinality caps, XLSX ContentText rejection, DriverClassName short-circuit + Load permission mapping, retry allowlist/ConfigData/RunType, Google Sheets GetObject export, and exact error classification', async () => {
+            // 1. ParseMappingSpecJsonParam accepts SourceColumn='' when DefaultValue or TransformPipelineJson is supplied
+            const defaultOnlySpec = ParseMappingSpecJsonParam(
+                JSON.stringify({
+                    Version: '1.0',
+                    EntitySlices: [{
+                        TargetEntityName: 'Customers',
+                        ExternalKeyColumns: ['Email'],
+                        FieldMappings: [
+                            { SourceColumn: '', DestinationField: 'Status', DefaultValue: 'Active' },
+                            { SourceColumn: '', DestinationField: 'FullName', TransformPipelineJson: JSON.stringify([{ Type: 'combine', Config: { SourceFields: ['First', 'Last'], Separator: ' ' } }]) },
+                        ],
+                    }],
+                })
+            );
+            expect(defaultOnlySpec.ErrorMessage).toBeUndefined();
+            expect(defaultOnlySpec.MappingSpec?.EntitySlices[0].FieldMappings).toHaveLength(2);
+
+            // Empty SourceColumn with neither DefaultValue nor TransformPipelineJson is rejected
+            const emptyMappingSpec = ParseMappingSpecJsonParam(
+                JSON.stringify({
+                    Version: '1.0',
+                    EntitySlices: [{
+                        TargetEntityName: 'Customers',
+                        FieldMappings: [{ SourceColumn: '', DestinationField: 'Status' }],
+                    }],
+                })
+            );
+            expect(emptyMappingSpec.ErrorMessage).toMatch(/DefaultValue|TransformPipelineJson/i);
+
+            // MappingSpec cardinality caps
+            const tooManySlices = ParseMappingSpecJsonParam(
+                JSON.stringify({
+                    Version: '1.0',
+                    EntitySlices: Array.from({ length: 51 }, (_, i) => ({ TargetEntityName: `E${i}` })),
+                })
+            );
+            expect(tooManySlices.ErrorMessage).toMatch(/exceeding the maximum of 50/i);
+
+            const tooManyKeys = ParseMappingSpecJsonParam(
+                JSON.stringify({
+                    Version: '1.0',
+                    EntitySlices: [{
+                        TargetEntityName: 'Customers',
+                        ExternalKeyColumns: Array.from({ length: 21 }, (_, i) => `K${i}`),
+                    }],
+                })
+            );
+            expect(tooManyKeys.ErrorMessage).toMatch(/ExternalKeyColumns.*exceeding/i);
+
+            // 2. ParseFilesJsonParam rejects .xlsx supplying only ContentText
+            const xlsxTextOnly = ParseFilesJsonParam(
+                JSON.stringify([{ FileName: 'orders.xlsx', ContentText: 'not-a-zip' }])
+            );
+            expect(xlsxTextOnly.ErrorMessage).toMatch(/XLSX workbook.*ContentBase64/i);
+
+            // 3. AssertCompanyIntegrationIsFlatFile uses DriverClassName without loading MJ: Integrations, and maps Load permission throws to FlatFileAccessDeniedError
+            const getEntitySpy = vi.fn(async (name: string) => {
+                if (name === 'MJ: Company Integrations') {
+                    return {
+                        ID: VALID_COMPANY_INTEGRATION_ID,
+                        IntegrationID: '99999999-9999-4999-8999-999999999999',
+                        DriverClassName: 'FlatFileIntegrationConnector',
+                        IsActive: true,
+                        Load: vi.fn(async () => true),
+                    };
+                }
+                throw new Error('Should not have loaded MJ: Integrations when DriverClassName already matched');
+            });
+            await expect(
+                AssertCompanyIntegrationIsFlatFile(
+                    VALID_COMPANY_INTEGRATION_ID,
+                    makeTestUser(),
+                    { Entities: [], GetEntityObject: getEntitySpy } as unknown as IMetadataProvider
+                )
+            ).resolves.toBeUndefined();
+            expect(getEntitySpy).toHaveBeenCalledTimes(1);
+
+            const permDeniedMd = {
+                Entities: [],
+                GetEntityObject: vi.fn(async () => ({
+                    Load: vi.fn(async () => {
+                        throw new Error("User 'alice@example.com' Does NOT have permission to read MJ: Company Integrations");
+                    }),
+                })),
+            } as unknown as IMetadataProvider;
+            await expect(
+                AssertCompanyIntegrationIsFlatFile(VALID_COMPANY_INTEGRATION_ID, makeTestUser(), permDeniedMd)
+            ).rejects.toBeInstanceOf(FlatFileAccessDeniedError);
+
+            // 4. AssertRetryRunBelongsToIntegration enforces allowlist, valid ConfigData, and flat-file-direct RunType
+            const makeRunMd = (status: string, configData: string | null) =>
+                ({
+                    Entities: [],
+                    GetEntityObject: vi.fn(async () => ({
+                        CompanyIntegrationID: VALID_COMPANY_INTEGRATION_ID,
+                        Status: status,
+                        ConfigData: configData,
+                        Load: vi.fn(async () => true),
+                    })),
+                }) as unknown as IMetadataProvider;
+
+            await expect(
+                AssertRetryRunBelongsToIntegration('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', VALID_COMPANY_INTEGRATION_ID, makeTestUser(), makeRunMd('Partial', null))
+            ).rejects.toThrow(/Only Failed or Cancelled/i);
+            await expect(
+                AssertRetryRunBelongsToIntegration('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', VALID_COMPANY_INTEGRATION_ID, makeTestUser(), makeRunMd('Failed', '{broken'))
+            ).rejects.toThrow(/malformed ConfigData/i);
+            await expect(
+                AssertRetryRunBelongsToIntegration('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', VALID_COMPANY_INTEGRATION_ID, makeTestUser(), makeRunMd('Failed', JSON.stringify({ RunType: 'connector-sync' })))
+            ).rejects.toThrow(/not a direct flat-file import run/i);
+
+            // 5. Google Workspace spreadsheet routes through GetObject (not GetObjectStream) with ZIP magic -> Format='xlsx'
+            vi.spyOn(FileStorageEngine.Instance, 'Config').mockResolvedValue(undefined);
+            vi.spyOn(FileStorageEngine.Instance, 'ResolveStorageAccount').mockReturnValue({
+                account: { ID: VALID_STORAGE_ACCOUNT_ID, Name: 'Drive', ProviderID: VALID_STORAGE_PROVIDER_ID },
+                provider: { ID: VALID_STORAGE_PROVIDER_ID, IsActive: true },
+            } as unknown as ReturnType<typeof FileStorageEngine.Instance.ResolveStorageAccount>);
+            vi.spyOn(StorageAccessEvaluator.Instance, 'AssertAccountAccess').mockResolvedValue(undefined);
+            vi.spyOn(StorageAccessEvaluator.Instance, 'AssertTrackedObjectsReadable').mockResolvedValue(undefined);
+            const gdriveFakeDriver = {
+                SupportsStreaming: true,
+                GetObjectMetadata: vi.fn(async () => ({
+                    size: 0,
+                    isDirectory: false,
+                    contentType: 'application/vnd.google-apps.spreadsheet',
+                })),
+                GetObjectStream: vi.fn(async () => {
+                    throw new Error('Use GetObject (which exports it) instead');
+                }),
+                GetObject: vi.fn(async () => Buffer.from([0x50, 0x4b, 0x03, 0x04, 0x14, 0x00])),
+            };
+            vi.spyOn(FileStorageEngine.Instance, 'GetDriver').mockResolvedValue(
+                gdriveFakeDriver as unknown as Awaited<ReturnType<typeof FileStorageEngine.Instance.GetDriver>>
+            );
+            const resolvedGsheet = await ResolveStoredFlatFileInputs(
+                [{ FileName: 'Q1 Budget', StoragePath: 'Finance/Q1 Budget', StorageAccountID: VALID_STORAGE_ACCOUNT_ID }],
+                makeTestUser()
+            );
+            expect(gdriveFakeDriver.GetObject).toHaveBeenCalledTimes(1);
+            expect(gdriveFakeDriver.GetObjectStream).not.toHaveBeenCalled();
+            expect(resolvedGsheet[0].Format).toBe('xlsx');
+            expect(resolvedGsheet[0].ContentBytes?.[0]).toBe(0x50);
+
+            // 6. ClassifyFlatFileActionError: permission sanitization, delimited cap -> INVALID_PARAMETER, class-based cancellation (never masking DB 'aborted' error)
+            const permErr = ClassifyFlatFileActionError(
+                new Error("User 'secret@corp.com' Does NOT have permission to read Customers"),
+                'Test'
+            );
+            expect(permErr.ResultCode).toBe('ACCESS_DENIED');
+            expect(permErr.Message).not.toContain('secret@corp.com');
+
+            expect(
+                ClassifyFlatFileActionError(
+                    new Error('Delimited file exceeds maximum allowed rows (250000).'),
+                    'Test'
+                ).ResultCode
+            ).toBe('INVALID_PARAMETER');
+
+            expect(
+                ClassifyFlatFileActionError(new FlatFileImportCancelledError(), 'Test').Message
+            ).toMatch(/was cancelled/i);
+            expect(
+                ClassifyFlatFileActionError(new FlatFileRunOwnershipLostError(), 'Test').Message
+            ).toMatch(/lost its active run lease/i);
+            const dbAbort = ClassifyFlatFileActionError(
+                new Error('Transaction aborted due to deadlock victim on SQL Server'),
+                'Test'
+            );
+            expect(dbAbort.ResultCode).toBe('UNEXPECTED_ERROR');
+            expect(dbAbort.Message).not.toMatch(/was cancelled/i);
         });
     });
 });

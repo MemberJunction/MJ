@@ -383,11 +383,21 @@ export class FlatFileIntegrationConnector extends BaseIntegrationConnector {
             );
         }
 
+        const isZipMagic =
+            contentBytes !== undefined &&
+            contentBytes.length >= 4 &&
+            contentBytes[0] === 0x50 &&
+            contentBytes[1] === 0x4b &&
+            contentBytes[2] === 0x03 &&
+            contentBytes[3] === 0x04;
+        const resolvedFormat: FlatFileFormat | undefined =
+            descriptor.Format ?? (isZipMagic ? 'xlsx' : undefined);
+
         return {
             FileName: descriptor.FileName,
             ContentText: contentText,
             ContentBytes: contentBytes,
-            Format: descriptor.Format,
+            Format: resolvedFormat,
             Delimiter: descriptor.Delimiter,
             SheetName: descriptor.SheetName,
             HasHeaderRow: descriptor.HasHeaderRow,

@@ -16,9 +16,12 @@ import { AIPromptParams, type MJAIPromptEntityExtended } from '@memberjunction/a
 import { AIPromptRunner } from '@memberjunction/ai-prompts';
 import { AIEngine } from '@memberjunction/aiengine';
 import {
+    FLAT_FILE_DIRECT_RUN_TYPE,
     FlatFileConcurrentRunError,
+    FlatFileImportCancelledError,
     FlatFileIntegrationConnector,
     FlatFileRetryValidationError,
+    FlatFileRunOwnershipLostError,
     type FlatFileAiSuggestionProvider,
     type FlatFileInputFile,
     type FlatFileSourceDescriptor,
@@ -62,6 +65,15 @@ export class FlatFileInvalidInputError extends Error {
     }
 }
 
+function isEntityPermissionErrorMessage(message: string): boolean {
+    const lower = message.toLowerCase();
+    return (
+        lower.includes('does not have permission to') ||
+        lower.includes('does not have read permission') ||
+        lower.includes('lacks permission')
+    );
+}
+
 /**
  * Classifies an error caught by a flat-file action into its documented ResultCode and safe caller message,
  * logging full details server-side for genuinely unexpected failures without leaking raw driver internals.
@@ -76,14 +88,17 @@ export function ClassifyFlatFileActionError(
         error instanceof StorageAccountAccessDeniedError ||
         error instanceof TrackedFileAccessDeniedError ||
         error instanceof FlatFileAccessDeniedError ||
-        rawMessage.startsWith('Access denied:')
+        rawMessage.startsWith('Access denied:') ||
+        isEntityPermissionErrorMessage(rawMessage)
     ) {
         return {
             ResultCode: 'ACCESS_DENIED',
             Message:
                 error instanceof StorageAccountAccessDeniedError || error instanceof TrackedFileAccessDeniedError
                     ? 'Access denied to the requested file storage account or file.'
-                    : rawMessage,
+                    : isEntityPermissionErrorMessage(rawMessage) && !rawMessage.startsWith('Access denied:')
+                      ? 'Access denied: insufficient permissions to access the requested resource.'
+                      : rawMessage,
         };
     }
 
@@ -93,9 +108,12 @@ export function ClassifyFlatFileActionError(
         (error instanceof FlatFileInvalidInputError && !(error instanceof BoundedDownloadAbortError && error.IsCancelled)) ||
         rawMessage.startsWith('Malformed delimited file:') ||
         rawMessage.startsWith('Invalid delimited text delimiter') ||
+        rawMessage.startsWith('XLSX workbook') ||
+        rawMessage.startsWith('Failed to parse XLSX') ||
+        rawMessage.includes('End of central directory') ||
         rawMessage.includes('exceeds the maximum allowed size') ||
         rawMessage.includes('exceeds the remaining allowed payload budget') ||
-        rawMessage.includes('exceeds maximum allowed limit') ||
+        rawMessage.includes('exceeds maximum allowed') ||
         rawMessage.includes('exceeds maximum compressed XLSX size') ||
         rawMessage.includes('exceeding the safe in-memory grid limit')
     ) {
@@ -105,14 +123,27 @@ export function ClassifyFlatFileActionError(
         };
     }
 
-    LogError(`[${actionLabel}] Unexpected error: ${rawMessage}`);
-    const lower = rawMessage.toLowerCase();
-    if (lower.includes('cancel') || lower.includes('abort')) {
+    if (
+        error instanceof FlatFileImportCancelledError ||
+        (error instanceof BoundedDownloadAbortError && error.IsCancelled) ||
+        (error instanceof Error && error.name === 'AbortError')
+    ) {
+        LogError(`[${actionLabel}] Cancelled: ${rawMessage}`);
         return {
             ResultCode: 'UNEXPECTED_ERROR',
             Message: 'The flat file import operation was cancelled.',
         };
     }
+
+    if (error instanceof FlatFileRunOwnershipLostError) {
+        LogError(`[${actionLabel}] Run ownership lost: ${rawMessage}`);
+        return {
+            ResultCode: 'UNEXPECTED_ERROR',
+            Message: 'The flat file import lost its active run lease before completion. Check run history before retrying.',
+        };
+    }
+
+    LogError(`[${actionLabel}] Unexpected error: ${rawMessage}`);
     return {
         ResultCode: 'UNEXPECTED_ERROR',
         Message: 'An unexpected error occurred while processing the flat file import. Check server logs for details.',
@@ -149,6 +180,22 @@ export interface FlatFileAiPromptProviderOptions {
     CancellationToken?: AbortSignal;
 }
 
+async function loadEntitySafely(
+    entity: { Load(id: string): Promise<boolean> },
+    id: string,
+    deniedMessage: string
+): Promise<boolean> {
+    try {
+        return await entity.Load(id);
+    } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        if (isEntityPermissionErrorMessage(msg)) {
+            throw new FlatFileAccessDeniedError(deniedMessage);
+        }
+        throw err;
+    }
+}
+
 /**
  * Verifies that `companyIntegrationID` exists, is active (when `requireActive` is true), is
  * readable by `contextUser`, and belongs to the canonical Flat File Import integration so callers
@@ -165,7 +212,11 @@ export async function AssertCompanyIntegrationIsFlatFile(
     if (!ci) {
         throw new Error(`Could not verify Company Integration '${companyIntegrationID}'.`);
     }
-    const loaded = await ci.Load(companyIntegrationID);
+    const loaded = await loadEntitySafely(
+        ci,
+        companyIntegrationID,
+        `Company Integration '${companyIntegrationID}' was not found or is not accessible.`
+    );
     if (!loaded) {
         throw new FlatFileAccessDeniedError(
             `Company Integration '${companyIntegrationID}' was not found or is not accessible.`
@@ -181,9 +232,21 @@ export async function AssertCompanyIntegrationIsFlatFile(
         return;
     }
 
-    if (ci.IntegrationID) {
+    const driverClassLower = (ci.DriverClassName ?? '').trim().toLowerCase();
+    if (driverClassLower === 'flatfileintegrationconnector') {
+        return;
+    }
+
+    if (!driverClassLower && ci.IntegrationID) {
         const integration = await md.GetEntityObject<MJIntegrationEntity>('MJ: Integrations', contextUser);
-        if (integration && (await integration.Load(ci.IntegrationID))) {
+        if (
+            integration &&
+            (await loadEntitySafely(
+                integration,
+                ci.IntegrationID,
+                `Company Integration '${companyIntegrationID}' is not accessible.`
+            ))
+        ) {
             const classLower = (integration.ClassName ?? '').trim().toLowerCase();
             if (classLower === 'flatfileintegrationconnector') {
                 return;
@@ -198,8 +261,8 @@ export async function AssertCompanyIntegrationIsFlatFile(
 
 /**
  * Verifies that `retryOfRunID` exists, is readable by `contextUser`, belongs to
- * `companyIntegrationID`, is in a retryable terminal status (rejecting `In Progress`, `Queued`,
- * `Pending`, and `Success`), and did not change `ExternalKeyColumns` relative to the prior run.
+ * `companyIntegrationID`, is in a retryable terminal status (`Failed` or `Cancelled`), has valid
+ * flat-file `ConfigData`, and did not change `ExternalKeyColumns` relative to the prior run.
  */
 export async function AssertRetryRunBelongsToIntegration(
     retryOfRunID: string,
@@ -216,7 +279,11 @@ export async function AssertRetryRunBelongsToIntegration(
     if (!run) {
         throw new FlatFileAccessDeniedError(`Could not verify RetryOfRunID '${retryOfRunID}'.`);
     }
-    const loaded = await run.Load(retryOfRunID);
+    const loaded = await loadEntitySafely(
+        run,
+        retryOfRunID,
+        `RetryOfRunID '${retryOfRunID}' was not found or is not accessible.`
+    );
     if (!loaded) {
         throw new FlatFileAccessDeniedError(
             `RetryOfRunID '${retryOfRunID}' was not found or is not accessible.`
@@ -228,34 +295,45 @@ export async function AssertRetryRunBelongsToIntegration(
         );
     }
     const statusLower = (run.Status ?? '').trim().toLowerCase();
-    if (
-        statusLower === 'in progress' ||
-        statusLower === 'queued' ||
-        statusLower === 'pending' ||
-        statusLower === 'success'
-    ) {
+    if (statusLower !== 'failed' && statusLower !== 'cancelled' && statusLower !== 'canceled') {
         throw new FlatFileRetryValidationError(
             retryOfRunID,
-            `RetryOfRunID '${retryOfRunID}' has status '${run.Status}' and cannot be retried. Only failed, cancelled, or partially errored runs can be retried.`
+            `RetryOfRunID '${retryOfRunID}' has status '${run.Status}' and cannot be retried. Only Failed or Cancelled runs can be retried.`
         );
     }
-    if (expectedExternalKeySignature && run.ConfigData) {
+    if (run.ConfigData && run.ConfigData.trim().length > 0) {
+        let parsed: unknown;
         try {
-            const parsed = JSON.parse(run.ConfigData) as Record<string, unknown>;
-            const priorSig =
-                typeof parsed['ExternalKeySignature'] === 'string'
-                    ? parsed['ExternalKeySignature']
-                    : null;
-            if (priorSig && priorSig !== expectedExternalKeySignature) {
-                throw new FlatFileRetryValidationError(
-                    retryOfRunID,
-                    `Retry mapping changed ExternalKeyColumns or row-expansion suffix relative to run '${retryOfRunID}'. Restore the original key columns or run a fresh import to avoid duplicate records.`
-                );
-            }
-        } catch (err) {
-            if (err instanceof FlatFileRetryValidationError) {
-                throw err;
-            }
+            parsed = JSON.parse(run.ConfigData);
+        } catch {
+            throw new FlatFileRetryValidationError(
+                retryOfRunID,
+                `RetryOfRunID '${retryOfRunID}' has malformed ConfigData metadata and cannot be safely retried.`
+            );
+        }
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+            throw new FlatFileRetryValidationError(
+                retryOfRunID,
+                `RetryOfRunID '${retryOfRunID}' has invalid ConfigData metadata and cannot be safely retried.`
+            );
+        }
+        const obj = parsed as Record<string, unknown>;
+        const runType = typeof obj['RunType'] === 'string' ? obj['RunType'].trim() : '';
+        if (runType.length > 0 && runType !== FLAT_FILE_DIRECT_RUN_TYPE) {
+            throw new FlatFileRetryValidationError(
+                retryOfRunID,
+                `RetryOfRunID '${retryOfRunID}' is not a direct flat-file import run (RunType='${runType}') and cannot be retried via flat-file import.`
+            );
+        }
+        const priorSig =
+            typeof obj['ExternalKeySignature'] === 'string'
+                ? obj['ExternalKeySignature']
+                : null;
+        if (expectedExternalKeySignature && priorSig && priorSig !== expectedExternalKeySignature) {
+            throw new FlatFileRetryValidationError(
+                retryOfRunID,
+                `Retry mapping changed ExternalKeyColumns or row-expansion suffix relative to run '${retryOfRunID}'. Restore the original key columns or run a fresh import to avoid duplicate records.`
+            );
         }
     }
 }
@@ -337,7 +415,7 @@ export function CreateMJFileStorageContentLoader(
     const maxFileBytes = options?.MaxFileBytes ?? DEFAULT_MAX_STORED_FILE_BYTES;
     return async (source: FlatFileSourceDescriptor, contextUser: UserInfo) => {
         if (options?.AbortSignal?.aborted) {
-            throw new Error('Flat file storage download was cancelled.');
+            throw new FlatFileImportCancelledError('Flat file storage download was cancelled.');
         }
         const storagePath = (source.StoragePath ?? '').trim();
         if (!storagePath) {
@@ -380,7 +458,6 @@ export function CreateMJFileStorageContentLoader(
             source.Format === 'xlsx' ||
             source.FileName.trim().toLowerCase().endsWith('.xlsx') ||
             lowerPath.endsWith('.xlsx');
-        const effectiveMaxFileBytes = declaredXlsx ? Math.min(maxFileBytes, MAX_STORED_XLSX_BYTES) : maxFileBytes;
 
         let metaSize: number | undefined;
         let metaContentType: string | undefined;
@@ -404,11 +481,18 @@ export function CreateMJFileStorageContentLoader(
                 }
                 // Proceed to bounded streaming download so drivers lacking HEAD metadata surface their canonical error.
             }
-            if (metaSize !== undefined && metaSize > effectiveMaxFileBytes) {
-                throw new FlatFileInvalidInputError(
-                    `Flat file '${source.FileName}' (${metaSize} bytes) exceeds the maximum allowed size (${effectiveMaxFileBytes} bytes).`
-                );
-            }
+        }
+
+        const isGoogleSheetExport = metaContentType === 'application/vnd.google-apps.spreadsheet';
+        const effectiveMaxFileBytes =
+            declaredXlsx || isGoogleSheetExport
+                ? Math.min(maxFileBytes, MAX_STORED_XLSX_BYTES)
+                : maxFileBytes;
+
+        if (metaSize !== undefined && metaSize > effectiveMaxFileBytes) {
+            throw new FlatFileInvalidInputError(
+                `Flat file '${source.FileName}' (${metaSize} bytes) exceeds the maximum allowed size (${effectiveMaxFileBytes} bytes).`
+            );
         }
 
         const bytes = await downloadBoundedStorageBytes(
@@ -417,9 +501,9 @@ export function CreateMJFileStorageContentLoader(
             source.FileName,
             metaSize,
             effectiveMaxFileBytes,
-            options?.AbortSignal
+            options?.AbortSignal,
+            isGoogleSheetExport
         );
-        const isGoogleSheetExport = metaContentType === 'application/vnd.google-apps.spreadsheet';
         const hasZipMagic =
             bytes.byteLength >= 4 &&
             bytes[0] === 0x50 &&
@@ -472,7 +556,7 @@ export async function ResolveStoredFlatFileInputs(
     const resolved: FlatFileInputFile[] = [];
     for (const file of files) {
         if (loaderOptions?.AbortSignal?.aborted) {
-            throw new Error('Flat file storage resolution was cancelled.');
+            throw new FlatFileImportCancelledError('Flat file storage resolution was cancelled.');
         }
         if (file.ContentText !== undefined || file.ContentBase64 !== undefined || file.ContentBytes) {
             resolved.push(file);
@@ -741,10 +825,26 @@ async function downloadBoundedStorageBytes(
     fileName: string,
     metaSize: number | undefined,
     maxFileBytes: number,
-    abortSignal?: AbortSignal
+    abortSignal?: AbortSignal,
+    isGoogleSheetExport: boolean = false
 ): Promise<Uint8Array> {
     if (abortSignal?.aborted) {
         throw new BoundedDownloadAbortError('Flat file storage download was cancelled.', true);
+    }
+
+    // Google Workspace native spreadsheets (application/vnd.google-apps.spreadsheet) cannot be read via
+    // GetObjectStream — GoogleDriveFileStorage requires GetObject (which exports to XLSX bytes).
+    if (isGoogleSheetExport) {
+        const buffer = await driver.GetObject({ fullPath: storagePath });
+        if (abortSignal?.aborted) {
+            throw new BoundedDownloadAbortError('Flat file storage download was cancelled.', true);
+        }
+        if (buffer.byteLength > maxFileBytes) {
+            throw new FlatFileInvalidInputError(
+                `Flat file '${fileName}' (${buffer.byteLength} bytes) exceeds the maximum allowed size (${maxFileBytes} bytes).`
+            );
+        }
+        return new Uint8Array(buffer.buffer, buffer.byteOffset, buffer.byteLength);
     }
 
     if (driver.SupportsStreaming && typeof driver.GetObjectStream === 'function') {

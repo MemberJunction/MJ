@@ -288,6 +288,12 @@ export function ReadSavedLayoutsFromConfig(
   return layouts;
 }
 
+/** Sanitizes a SliceID into a DOM-safe identifier fragment (alphanumeric, '-', '_'). */
+function sanitizeSliceId(rawId: string, fallback: string): string {
+  const cleaned = rawId.trim().replace(/[^a-zA-Z0-9_-]+/g, '-').replace(/^-+|-+$/g, '');
+  return cleaned.length > 0 ? cleaned : fallback;
+}
+
 /** Hydrates editable UI slices from a matched saved layout, rebinding sheet names and header casing. */
 export function BuildEditableSlicesFromSavedLayout(
   layout: FlatFileSavedLayout,
@@ -296,6 +302,7 @@ export function BuildEditableSlicesFromSavedLayout(
 ): FlatFileEditableSlice[] {
   const sheetAssignments = ResolveSavedLayoutSheetAssignments(layout, sheets);
   const slices: FlatFileEditableSlice[] = [];
+  const usedSliceIds = new Set<string>();
   for (let index = 0; index < layout.MappingSpec.EntitySlices.length; index++) {
     const savedSlice = layout.MappingSpec.EntitySlices[index];
     const entity = findEntityDescriptor(entities, savedSlice.TargetEntityName, savedSlice.TargetEntityID);
@@ -321,8 +328,16 @@ export function BuildEditableSlicesFromSavedLayout(
     }));
     const expansion = savedSlice.RowExpansion;
 
+    const baseId = sanitizeSliceId(savedSlice.SliceID || '', `slice-${index + 1}`);
+    let uniqueSliceId = baseId;
+    let suffix = 2;
+    while (usedSliceIds.has(uniqueSliceId)) {
+      uniqueSliceId = `${baseId}-${suffix++}`;
+    }
+    usedSliceIds.add(uniqueSliceId);
+
     slices.push({
-      SliceID: savedSlice.SliceID || `slice-${index + 1}`,
+      SliceID: uniqueSliceId,
       SourceFileName: sheet ? sheet.FileName : savedSlice.SourceFileName,
       SourceSheetName: sheet ? sheet.SheetName : savedSlice.SourceSheetName,
       TargetEntityName: entity?.Name ?? savedSlice.TargetEntityName,

@@ -20,6 +20,18 @@ const MAX_XLSX_COMPRESSED_BYTES = 15 * 1024 * 1024;
 /** Maximum allowed per-row expansion limit accepted from action callers. */
 const MAX_ALLOWED_EXPANSION_PER_ROW = 10_000;
 
+/** Maximum entity slices permitted in a single MappingSpecJSON request. */
+const MAX_ENTITY_SLICES_PER_SPEC = 50;
+
+/** Maximum field mappings permitted per entity slice in MappingSpecJSON. */
+const MAX_FIELD_MAPPINGS_PER_SLICE = 500;
+
+/** Maximum reference mappings permitted per entity slice in MappingSpecJSON. */
+const MAX_REFERENCE_MAPPINGS_PER_SLICE = 100;
+
+/** Maximum external key columns permitted per entity slice in MappingSpecJSON. */
+const MAX_EXTERNAL_KEY_COLUMNS_PER_SLICE = 20;
+
 /**
  * Validates whether a string is a canonical 36-character UUID using `@memberjunction/global`.
  */
@@ -181,6 +193,11 @@ export function ParseMappingSpecJsonParam(
                 "Parameter 'MappingSpecJSON' must include Version '1.0' and a non-empty EntitySlices array.",
         };
     }
+    if (obj['EntitySlices'].length > MAX_ENTITY_SLICES_PER_SPEC) {
+        return {
+            ErrorMessage: `Parameter 'MappingSpecJSON' contains ${obj['EntitySlices'].length} entity slices, exceeding the maximum of ${MAX_ENTITY_SLICES_PER_SPEC}.`,
+        };
+    }
 
     const slices: ActionMappingSpec['EntitySlices'] = [];
     for (let i = 0; i < obj['EntitySlices'].length; i++) {
@@ -321,6 +338,30 @@ function parseSingleInputFile(
         };
     }
 
+    let format: FlatFileInputFile['Format'];
+    const rawFmt = obj['Format'];
+    if (rawFmt !== undefined && rawFmt !== null && rawFmt !== '') {
+        if (typeof rawFmt !== 'string') {
+            return {
+                ErrorMessage: `FilesJSON[${index}] ('${fileName}') Format must be 'csv', 'tsv', or 'xlsx'.`,
+            };
+        }
+        const normalizedFmt = rawFmt.trim().toLowerCase();
+        if (normalizedFmt !== 'csv' && normalizedFmt !== 'tsv' && normalizedFmt !== 'xlsx') {
+            return {
+                ErrorMessage: `FilesJSON[${index}] ('${fileName}') has unsupported Format '${rawFmt}'. Expected 'csv', 'tsv', or 'xlsx'.`,
+            };
+        }
+        format = normalizedFmt;
+    }
+
+    const isXlsx = format === 'xlsx' || fileName.toLowerCase().endsWith('.xlsx');
+    if (isXlsx && contentBase64 === undefined && storagePath === undefined) {
+        return {
+            ErrorMessage: `FilesJSON[${index}] ('${fileName}') is an XLSX workbook and must supply binary 'ContentBase64' or 'StoragePath', not 'ContentText'.`,
+        };
+    }
+
     if (contentText !== undefined && contentText.length > MAX_INLINE_FILE_PAYLOAD_CHARS) {
         return {
             ErrorMessage: `FilesJSON[${index}] ('${fileName}') ContentText exceeds maximum inline size (${MAX_INLINE_FILE_PAYLOAD_CHARS} characters). Upload to MJ File Storage and pass StoragePath.`,
@@ -338,8 +379,6 @@ function parseSingleInputFile(
                 ErrorMessage: `FilesJSON[${index}] ('${fileName}') contains invalid base64 in 'ContentBase64'.`,
             };
         }
-        const rawFmtLower = typeof obj['Format'] === 'string' ? obj['Format'].trim().toLowerCase() : '';
-        const isXlsx = rawFmtLower === 'xlsx' || fileName.toLowerCase().endsWith('.xlsx');
         if (isXlsx) {
             const decodedEstBytes = Math.ceil((contentBase64.replace(/\s+/g, '').length * 3) / 4);
             if (decodedEstBytes > MAX_XLSX_COMPRESSED_BYTES) {
@@ -354,23 +393,6 @@ function parseSingleInputFile(
         return {
             ErrorMessage: `FilesJSON[${index}] ('${fileName}') has invalid UUID in 'StorageAccountID'.`,
         };
-    }
-
-    let format: FlatFileInputFile['Format'];
-    const rawFmt = obj['Format'];
-    if (rawFmt !== undefined && rawFmt !== null && rawFmt !== '') {
-        if (typeof rawFmt !== 'string') {
-            return {
-                ErrorMessage: `FilesJSON[${index}] ('${fileName}') Format must be 'csv', 'tsv', or 'xlsx'.`,
-            };
-        }
-        const normalizedFmt = rawFmt.trim().toLowerCase();
-        if (normalizedFmt !== 'csv' && normalizedFmt !== 'tsv' && normalizedFmt !== 'xlsx') {
-            return {
-                ErrorMessage: `FilesJSON[${index}] ('${fileName}') has unsupported Format '${rawFmt}'. Expected 'csv', 'tsv', or 'xlsx'.`,
-            };
-        }
-        format = normalizedFmt;
     }
 
     return {
@@ -424,6 +446,11 @@ function parseSliceEntry(
     const extKeyCols = Array.isArray(s['ExternalKeyColumns'])
         ? (s['ExternalKeyColumns'] as string[])
         : [];
+    if (extKeyCols.length > MAX_EXTERNAL_KEY_COLUMNS_PER_SLICE) {
+        return {
+            ErrorMessage: `MappingSpecJSON.EntitySlices[${index}].ExternalKeyColumns contains ${extKeyCols.length} entries, exceeding the maximum of ${MAX_EXTERNAL_KEY_COLUMNS_PER_SLICE}.`,
+        };
+    }
     const fieldMappings = parseFieldMappingsArray(s['FieldMappings'], index);
     if (fieldMappings.ErrorMessage) {
         return { ErrorMessage: fieldMappings.ErrorMessage };
@@ -506,6 +533,11 @@ function parseFieldMappingsArray(
     if (!Array.isArray(raw)) {
         return { ErrorMessage: `MappingSpecJSON.EntitySlices[${sliceIndex}].FieldMappings must be an array.` };
     }
+    if (raw.length > MAX_FIELD_MAPPINGS_PER_SLICE) {
+        return {
+            ErrorMessage: `MappingSpecJSON.EntitySlices[${sliceIndex}].FieldMappings contains ${raw.length} entries, exceeding the maximum of ${MAX_FIELD_MAPPINGS_PER_SLICE}.`,
+        };
+    }
     const out: ActionMappingSpec['EntitySlices'][number]['FieldMappings'] = [];
     for (let i = 0; i < raw.length; i++) {
         const item = raw[i];
@@ -515,12 +547,11 @@ function parseFieldMappingsArray(
         const f = item as Record<string, unknown>;
         if (
             typeof f['SourceColumn'] !== 'string' ||
-            f['SourceColumn'].trim().length === 0 ||
             typeof f['DestinationField'] !== 'string' ||
             f['DestinationField'].trim().length === 0
         ) {
             return {
-                ErrorMessage: `MappingSpecJSON.EntitySlices[${sliceIndex}].FieldMappings[${i}] requires non-empty string 'SourceColumn' and 'DestinationField'.`,
+                ErrorMessage: `MappingSpecJSON.EntitySlices[${sliceIndex}].FieldMappings[${i}] requires string 'SourceColumn' and non-empty string 'DestinationField'.`,
             };
         }
         let transformPipelineJson: string | null = null;
@@ -548,6 +579,12 @@ function parseFieldMappingsArray(
                 transformPipelineJson = trimmedPipeline;
             }
         }
+        const defaultValue = typeof f['DefaultValue'] === 'string' ? f['DefaultValue'] : null;
+        if (f['SourceColumn'].trim().length === 0 && defaultValue === null && transformPipelineJson === null) {
+            return {
+                ErrorMessage: `MappingSpecJSON.EntitySlices[${sliceIndex}].FieldMappings[${i}] requires non-empty 'SourceColumn' unless 'DefaultValue' or 'TransformPipelineJson' is supplied.`,
+            };
+        }
         const rawSource = f['Source'];
         const source =
             rawSource === 'saved-layout' ||
@@ -561,7 +598,7 @@ function parseFieldMappingsArray(
             DestinationField: f['DestinationField'],
             TransformPipelineJson: transformPipelineJson,
             IsKeyField: typeof f['IsKeyField'] === 'boolean' ? f['IsKeyField'] : undefined,
-            DefaultValue: typeof f['DefaultValue'] === 'string' ? f['DefaultValue'] : null,
+            DefaultValue: defaultValue,
             Confidence: typeof f['Confidence'] === 'number' ? f['Confidence'] : undefined,
             Rationale: typeof f['Rationale'] === 'string' ? f['Rationale'] : undefined,
             Source: source,
@@ -579,6 +616,11 @@ function parseReferenceMappingsArray(
     }
     if (!Array.isArray(raw)) {
         return { ErrorMessage: `MappingSpecJSON.EntitySlices[${sliceIndex}].ReferenceMappings must be an array.` };
+    }
+    if (raw.length > MAX_REFERENCE_MAPPINGS_PER_SLICE) {
+        return {
+            ErrorMessage: `MappingSpecJSON.EntitySlices[${sliceIndex}].ReferenceMappings contains ${raw.length} entries, exceeding the maximum of ${MAX_REFERENCE_MAPPINGS_PER_SLICE}.`,
+        };
     }
     const out: NonNullable<ActionMappingSpec['EntitySlices'][number]['ReferenceMappings']> = [];
     for (let i = 0; i < raw.length; i++) {

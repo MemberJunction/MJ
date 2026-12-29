@@ -82,8 +82,11 @@ export function BuildFlatFileRunActionParams(
         { Name: 'FilesJSON', Value: JSON.stringify(request.Files), Type: 'Input' },
         { Name: 'MappingSpecJSON', Value: JSON.stringify(request.MappingSpec), Type: 'Input' },
         { Name: 'DryRunOnly', Value: request.DryRunOnly ? 'true' : 'false', Type: 'Input' },
-        { Name: 'SaveLayoutForReuse', Value: request.SaveLayoutForReuse ? 'true' : 'false', Type: 'Input' },
     ];
+    const saveLayout = request.SaveLayoutForReuse ?? request.MappingSpec.SaveLayoutForReuse;
+    if (saveLayout !== undefined) {
+        params.push({ Name: 'SaveLayoutForReuse', Value: saveLayout ? 'true' : 'false', Type: 'Input' });
+    }
     if (request.RetryOfRunID) {
         params.push({ Name: 'RetryOfRunID', Value: request.RetryOfRunID, Type: 'Input' });
     }

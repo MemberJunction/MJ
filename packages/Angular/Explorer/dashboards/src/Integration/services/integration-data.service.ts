@@ -482,9 +482,13 @@ export class IntegrationDataService {
     companyIntegrationID?: string | null,
     integrationName?: string | null
   ): Promise<ActivityFeedItem[]> {
+    const trimmedCI = companyIntegrationID?.trim() || null;
+    if (trimmedCI && !IsValidUUID(trimmedCI)) {
+      throw new Error(`Invalid CompanyIntegrationID '${trimmedCI}' supplied to LoadRecentRuns.`);
+    }
     const rv = this.createRunView(provider);
-    const extraFilter = companyIntegrationID
-      ? `CompanyIntegrationID='${EscapeSQLString(companyIntegrationID)}'`
+    const extraFilter = trimmedCI
+      ? `CompanyIntegrationID='${EscapeSQLString(trimmedCI)}'`
       : integrationName
         ? `Integration='${EscapeSQLString(integrationName)}'`
         : '';
@@ -1455,8 +1459,16 @@ export class IntegrationDataService {
     return counts;
   }
 
+  private readonly actionIdCacheByProvider = new WeakMap<IMetadataProvider, Map<string, string>>();
+
   private async lookupActionID(actionName: string, provider?: IMetadataProvider | null): Promise<string | null> {
-    const rv = RunView.FromMetadataProvider(provider ?? this.Provider);
+    const effective = provider ?? this.Provider;
+    const key = actionName.toLowerCase();
+    const cached = this.actionIdCacheByProvider.get(effective)?.get(key);
+    if (cached) {
+      return cached;
+    }
+    const rv = RunView.FromMetadataProvider(effective);
     const escaped = EscapeSQLString(actionName);
     const result = await rv.RunView<{ ID: string }>({
       EntityName: 'MJ: Actions',
@@ -1466,7 +1478,16 @@ export class IntegrationDataService {
       SkipTotalRowCount: true,
       ResultType: 'simple'
     });
-    return result.Results.length > 0 ? result.Results[0].ID : null;
+    const foundID = result.Success && result.Results && result.Results.length > 0 ? result.Results[0].ID : null;
+    if (foundID) {
+      let providerCache = this.actionIdCacheByProvider.get(effective);
+      if (!providerCache) {
+        providerCache = new Map<string, string>();
+        this.actionIdCacheByProvider.set(effective, providerCache);
+      }
+      providerCache.set(key, foundID);
+    }
+    return foundID;
   }
 
   private getIntegrationClient(): GraphQLIntegrationClient {

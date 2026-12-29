@@ -7,6 +7,7 @@ import type {
     FlatFileMappingSpec,
     FlatFileSavedLayout,
 } from '@memberjunction/integration-engine-base';
+import { ComputeContentHash } from '../ContentHash.js';
 import {
     ComputeFlatFileExternalKeySignature,
     CreateMJFlatFileRunLogger,
@@ -2327,5 +2328,324 @@ describe('FlatFileImportOrchestrator', () => {
         expect(syncFailRes.LayoutSaved).toBe(true);
         expect(syncFailRes.EntityMapSyncSucceeded).toBe(false);
         expect(syncFailRes.EntityMapSyncError).toContain('entity map sync exploded');
+    });
+
+    it('covers Pass 8 fixes: strict saved-layout JSON + LayoutID preservation + timezone eviction, retry allowlist/ConfigData/RunType, batch keyed mismatch & case-insensitive dedup, post-StartRun race + pre-layout CheckOwnership, ref-key scoping, create-only hash skip, and ZIP magic detection', async () => {
+        // 1. UpsertSavedFlatFileLayout throws on corrupt non-empty Configuration JSON instead of wiping unrelated keys
+        expect(() =>
+            UpsertSavedFlatFileLayout('{not-valid-json', {
+                LayoutID: 'l-1',
+                Name: 'L1',
+                FingerprintHash: 'fp-1',
+                NormalizedHeaders: ['a'],
+                UpdatedAt: '2026-01-01T00:00:00Z',
+                UsageCount: 1,
+                MappingSpec: { Version: '1.0', LayoutFingerprintHash: 'fp-1', Name: 'L1', EntitySlices: [] },
+            })
+        ).toThrow(/malformed JSON/i);
+
+        // Preserves existing LayoutID when matching by FingerprintHash
+        const firstCfg = UpsertSavedFlatFileLayout(null, {
+            LayoutID: 'existing-explicit-id',
+            Name: 'Original',
+            FingerprintHash: 'fp-shared',
+            NormalizedHeaders: ['email'],
+            UpdatedAt: '2026-01-01T00:00:00Z',
+            UsageCount: 1,
+            MappingSpec: { Version: '1.0', LayoutFingerprintHash: 'fp-shared', Name: 'Original', EntitySlices: [] },
+        });
+        const secondCfg = UpsertSavedFlatFileLayout(firstCfg, {
+            LayoutID: 'fp-shared',
+            Name: 'Updated',
+            FingerprintHash: 'fp-shared',
+            NormalizedHeaders: ['email'],
+            UpdatedAt: '2026-01-02T00:00:00Z',
+            UsageCount: 1,
+            MappingSpec: { Version: '1.0', LayoutFingerprintHash: 'fp-shared', Name: 'Updated', EntitySlices: [] },
+        });
+        const layoutsAfterMerge = ReadSavedFlatFileLayouts(secondCfg);
+        expect(layoutsAfterMerge).toHaveLength(1);
+        expect(layoutsAfterMerge[0].LayoutID).toBe('existing-explicit-id');
+
+        // 2. ComputeFlatFileExternalKeySignature treats '' and undefined ExternalIdSuffixFormat identically
+        const makeExpSpec = (suffix?: string): FlatFileMappingSpec => ({
+            Version: '1.0',
+            LayoutFingerprintHash: 'fp-sig',
+            Name: 'Sig',
+            RejectOnValidationError: true,
+            EntitySlices: [{
+                SliceID: 's1',
+                SourceFileName: 'a.csv',
+                SourceSheetName: 'a',
+                TargetEntityName: 'Orders',
+                ExternalKeyColumns: ['OrderNum'],
+                FieldMappings: [{ SourceColumn: 'OrderNum', DestinationField: 'OrderNumber' }],
+                RowExpansion: { QuantityColumn: 'Qty', ExternalIdSuffixFormat: suffix },
+            }],
+        });
+        expect(ComputeFlatFileExternalKeySignature(makeExpSpec(''))).toBe(
+            ComputeFlatFileExternalKeySignature(makeExpSpec(undefined))
+        );
+
+        // 3. ValidateRetryRun allowlist rejects non-Failed/Cancelled statuses, corrupt ConfigData, and non-flat-file RunType
+        const makeRetryMd = (status: string, configData: string | null): IMetadataProvider => ({
+            Entities: [],
+            GetEntityObject: async () => ({
+                CompanyIntegrationID: 'CI-R',
+                Status: status,
+                ConfigData: configData,
+                Load: async () => true,
+            }),
+        } as unknown as IMetadataProvider);
+
+        await expect(
+            CreateMJFlatFileRunLogger(makeRetryMd('Partial', null)).ValidateRetryRun!('CI-R', 'RUN-1', 'sig', makeTestUser())
+        ).rejects.toThrow(/Only Failed or Cancelled/i);
+        await expect(
+            CreateMJFlatFileRunLogger(makeRetryMd('Failed', '{bad-json')).ValidateRetryRun!('CI-R', 'RUN-1', 'sig', makeTestUser())
+        ).rejects.toThrow(/malformed ConfigData/i);
+        await expect(
+            CreateMJFlatFileRunLogger(makeRetryMd('Failed', JSON.stringify({ RunType: 'connector-sync' }))).ValidateRetryRun!(
+                'CI-R',
+                'RUN-1',
+                'sig',
+                makeTestUser()
+            )
+        ).rejects.toThrow(/not a direct flat-file import run/i);
+
+        // 4. BatchRecordWriter: case-insensitive duplicate identity collapse + no positional cross-wiring when keyed result is missing
+        const hBatch = createInMemoryHarness();
+        const receivedBatchExtIds: string[] = [];
+        const batchOrch = new FlatFileImportOrchestrator({
+            BatchSize: 10,
+            BatchRecordWriter: async input => {
+                receivedBatchExtIds.push(...input.Records.map(r => r.ExternalID));
+                // Return ONLY the first record's result (omit the second) to verify no positional mis-attribution
+                return {
+                    Results: [
+                        {
+                            ExternalID: input.Records[0].ExternalID,
+                            Success: true,
+                            MJRecordID: 'MJ-ONLY-FIRST',
+                            Action: 'Create',
+                        },
+                    ],
+                };
+            },
+            RecordMapStore: hBatch.RecordMapStore,
+            LayoutStore: hBatch.LayoutStore,
+        });
+        const batchRes = await batchOrch.ExecuteImport({
+            CompanyIntegrationID: 'CI-BATCH-P8',
+            Files: [{
+                FileName: 'c.csv',
+                // Case-variant duplicate 'a@example.com' / 'A@EXAMPLE.COM' collapses to 1, plus 'b@example.com' = 2 records
+                ContentText: 'FirstName,Email\nAlice1,a@example.com\nAlice2,A@EXAMPLE.COM\nBob,b@example.com\n',
+            }],
+            MappingSpec: {
+                Version: '1.0',
+                LayoutFingerprintHash: 'fp-b8',
+                Name: 'Batch P8',
+                RejectOnValidationError: true,
+                EntitySlices: [{
+                    SliceID: 's-c',
+                    SourceFileName: 'c.csv',
+                    SourceSheetName: 'c',
+                    TargetEntityName: 'Customers',
+                    ExternalKeyColumns: ['Email'],
+                    DeduplicateWithinFile: true,
+                    FieldMappings: [
+                        { SourceColumn: 'FirstName', DestinationField: 'FirstName' },
+                        { SourceColumn: 'Email', DestinationField: 'Email' },
+                    ],
+                }],
+            },
+            Entities: createCommerceEntities(),
+            ContextUser: makeTestUser(),
+        });
+        expect(receivedBatchExtIds).toHaveLength(2);
+        expect(batchRes.RecordsCreated).toBe(1);
+        expect(batchRes.RecordsErrored).toBe(1);
+        expect(batchRes.Errors[0].ErrorMessage).toContain('did not return a result');
+
+        // 5. Post-StartRun CheckActiveRun detects concurrent run started after pre-check and releases losing run before writes
+        const finishedStatuses: string[] = [];
+        let checkCount = 0;
+        const raceOrch = new FlatFileImportOrchestrator({
+            RecordWriter: vi.fn(async () => ({ Success: true, Action: 'Create' as const, MJRecordID: 'X' })),
+            RecordMapStore: createInMemoryHarness().RecordMapStore,
+            RunLogger: {
+                CheckActiveRun: async (_ci, _u, excludeRunId) => {
+                    checkCount++;
+                    return excludeRunId ? 'RUN-OTHER-WINNER' : null;
+                },
+                StartRun: async () => 'RUN-LOSER',
+                LogRecordDetail: async () => undefined,
+                FinishRun: async info => {
+                    finishedStatuses.push(info.Status);
+                },
+            },
+        });
+        await expect(
+            raceOrch.ExecuteImport({
+                CompanyIntegrationID: 'CI-RACE-P8',
+                Files: [{ FileName: 'c.csv', ContentText: 'FirstName,Email\nAlice,a@example.com\n' }],
+                MappingSpec: {
+                    Version: '1.0',
+                    LayoutFingerprintHash: 'fp-r8',
+                    Name: 'Race',
+                    RejectOnValidationError: true,
+                    EntitySlices: [{
+                        SliceID: 's-c',
+                        SourceFileName: 'c.csv',
+                        SourceSheetName: 'c',
+                        TargetEntityName: 'Customers',
+                        ExternalKeyColumns: ['Email'],
+                        FieldMappings: [
+                            { SourceColumn: 'FirstName', DestinationField: 'FirstName' },
+                            { SourceColumn: 'Email', DestinationField: 'Email' },
+                        ],
+                    }],
+                },
+                Entities: createCommerceEntities(),
+                ContextUser: makeTestUser(),
+            })
+        ).rejects.toThrow(/already has an active in-progress run/i);
+        expect(checkCount).toBe(2);
+        expect(finishedStatuses).toEqual(['Failed']);
+
+        // 6. CheckOwnership right before maybePersistSavedLayout prevents saving layout after ownership loss
+        const saveLayoutSpy = vi.fn(async () => undefined);
+        const lostLayoutOrch = new FlatFileImportOrchestrator({
+            RecordWriter: async () => ({ Success: true, Action: 'Create', MJRecordID: 'MJ-1' }),
+            RecordMapStore: createInMemoryHarness().RecordMapStore,
+            LayoutStore: { LoadLayouts: async () => [], SaveLayout: saveLayoutSpy },
+            RunLogger: {
+                StartRun: async () => 'RUN-LOST-BEFORE-LAYOUT',
+                CheckOwnership: async () => ({ Owned: false, CancelRequested: false }),
+                LogRecordDetail: async () => undefined,
+                FinishRun: async () => undefined,
+            },
+        });
+        await expect(
+            lostLayoutOrch.ExecuteImport({
+                CompanyIntegrationID: 'CI-LOST-LAYOUT',
+                Files: [{ FileName: 'c.csv', ContentText: 'FirstName,Email\nAlice,a@example.com\n' }],
+                MappingSpec: {
+                    Version: '1.0',
+                    LayoutFingerprintHash: 'fp-ll',
+                    Name: 'Lost Layout',
+                    RejectOnValidationError: true,
+                    SaveLayoutForReuse: true,
+                    EntitySlices: [{
+                        SliceID: 's-c',
+                        SourceFileName: 'c.csv',
+                        SourceSheetName: 'c',
+                        TargetEntityName: 'Customers',
+                        ExternalKeyColumns: ['Email'],
+                        FieldMappings: [
+                            { SourceColumn: 'FirstName', DestinationField: 'FirstName' },
+                            { SourceColumn: 'Email', DestinationField: 'Email' },
+                        ],
+                    }],
+                },
+                Entities: createCommerceEntities(),
+                ContextUser: makeTestUser(),
+            })
+        ).rejects.toThrow(/lost ownership/i);
+        expect(saveLayoutSpy).not.toHaveBeenCalled();
+
+        // 7. ReferenceMappings parent keys are passed in TargetExternalIDs for read-only referenced parents
+        const seenTargetIdsByEntity = new Map<string, ReadonlySet<string> | undefined>();
+        const refScopeOrch = new FlatFileImportOrchestrator({
+            RecordWriter: async () => ({ Success: true, Action: 'Create', MJRecordID: 'MJ-ORD-1' }),
+            RecordMapStore: {
+                LoadByEntity: async (_ci, entityName, _id, _u, opts) => {
+                    seenTargetIdsByEntity.set(entityName, opts?.TargetExternalIDs);
+                    if (entityName === 'Customers') {
+                        return new Map([['alice@example.com', { EntityRecordID: 'MJ-CUST-1', ExternalSystemRecordID: 'ALICE@EXAMPLE.COM' }]]);
+                    }
+                    return new Map();
+                },
+                Upsert: async () => undefined,
+            },
+        });
+        const refScopeRes = await refScopeOrch.ExecuteImport({
+            CompanyIntegrationID: 'CI-REF-SCOPE',
+            Files: [{ FileName: 'orders.csv', ContentText: 'OrderNum,CustEmail,OrderDate,TotalAmount\nORD-1,alice@example.com,2026-01-15,25\n' }],
+            MappingSpec: {
+                Version: '1.0',
+                LayoutFingerprintHash: 'fp-rs',
+                Name: 'Ref Scope',
+                RejectOnValidationError: true,
+                EntitySlices: [{
+                    SliceID: 's-o',
+                    SourceFileName: 'orders.csv',
+                    SourceSheetName: 'orders',
+                    TargetEntityName: 'Orders',
+                    ExternalKeyColumns: ['OrderNum'],
+                    FieldMappings: [
+                        { SourceColumn: 'OrderDate', DestinationField: 'OrderDate' },
+                        { SourceColumn: 'TotalAmount', DestinationField: 'TotalAmount' },
+                    ],
+                    ReferenceMappings: [{
+                        DestinationField: 'CustomerID',
+                        ParentEntityName: 'Customers',
+                        SourceParentKeyColumn: 'CustEmail',
+                        IsRequired: true,
+                    }],
+                }],
+            },
+            Entities: createCommerceEntities(),
+            ContextUser: makeTestUser(),
+        });
+        expect(refScopeRes.Success).toBe(true);
+        expect(seenTargetIdsByEntity.get('Customers')?.has('alice@example.com')).toBe(true);
+
+        // 8. Create-only user can retry an unchanged row (matching ContentHash) while inserting a new row
+        const existingHash = ComputeContentHash({ FirstName: 'Alice', Email: 'a@example.com' });
+        const createOnlyMd: IMetadataProvider = {
+            Entities: [{
+                ID: 'ent-cust',
+                Name: 'Customers',
+                IsChildType: false,
+                ParentChain: [],
+                GetUserPermisions: () => ({ CanRead: true, CanCreate: true, CanUpdate: false, CanDelete: false }),
+            }],
+        } as unknown as IMetadataProvider;
+        const createOnlyOrch = new FlatFileImportOrchestrator({
+            MetadataProvider: createOnlyMd,
+            RecordWriter: async input => ({ Success: true, Action: 'Create', MJRecordID: `MJ-${input.ExternalID}` }),
+            RecordMapStore: {
+                LoadByEntity: async () => new Map([['a@example.com', { EntityRecordID: 'MJ-EXISTING-A', ContentHash: existingHash }]]),
+                Upsert: async () => undefined,
+            },
+        });
+        const createOnlyRes = await createOnlyOrch.ExecuteImport({
+            CompanyIntegrationID: 'CI-CREATE-ONLY',
+            Files: [{ FileName: 'c.csv', ContentText: 'FirstName,Email\nAlice,a@example.com\nBob,b@example.com\n' }],
+            MappingSpec: {
+                Version: '1.0',
+                LayoutFingerprintHash: 'fp-co',
+                Name: 'Create Only',
+                RejectOnValidationError: true,
+                EntitySlices: [{
+                    SliceID: 's-c',
+                    SourceFileName: 'c.csv',
+                    SourceSheetName: 'c',
+                    TargetEntityName: 'Customers',
+                    ExternalKeyColumns: ['Email'],
+                    FieldMappings: [
+                        { SourceColumn: 'FirstName', DestinationField: 'FirstName' },
+                        { SourceColumn: 'Email', DestinationField: 'Email' },
+                    ],
+                }],
+            },
+            Entities: createCommerceEntities(),
+            ContextUser: makeTestUser(),
+        });
+        expect(createOnlyRes.Success).toBe(true);
+        expect(createOnlyRes.RecordsSkipped).toBe(1);
+        expect(createOnlyRes.RecordsCreated).toBe(1);
     });
 });

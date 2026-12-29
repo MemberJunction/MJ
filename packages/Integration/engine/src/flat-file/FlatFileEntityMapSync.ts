@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import {
     DatabaseProviderBase,
     Metadata,
@@ -127,11 +128,31 @@ export async function SyncFlatFileLayoutToEntityMaps(
             entityMapKey = buildEntityMapKey(externalObjectName, entityInfo.ID);
             existingMap = existingMapsByKey.get(entityMapKey);
 
-            // Never overwrite an active non-flat-file EntityMap OR any EntityMap (active or inactive) owned by another flat-file layout.
-            if (existingMap && isOccupiedByDifferentOwner(existingMap, layout)) {
+            // Never overwrite a non-flat-file EntityMap (active or configured) OR any EntityMap
+            // (active or inactive) owned by another flat-file layout, or a slot already claimed in this sync.
+            if (
+                activeEntityMapKeys.has(entityMapKey) ||
+                (existingMap && isOccupiedByDifferentOwner(existingMap, layout))
+            ) {
                 externalObjectName = clampExternalObjectName(baseObjectName, layoutSuffix);
                 entityMapKey = buildEntityMapKey(externalObjectName, entityInfo.ID);
                 existingMap = existingMapsByKey.get(entityMapKey);
+
+                let attempt = 1;
+                while (
+                    activeEntityMapKeys.has(entityMapKey) ||
+                    (existingMap && isOccupiedByDifferentOwner(existingMap, layout))
+                ) {
+                    const disambigHash = createHash('sha256')
+                        .update(`${layout.LayoutID}:${slice.SliceID}:${i}:${attempt}`)
+                        .digest('hex')
+                        .slice(0, 12);
+                    const retrySuffix = `${collidesWithinLayout ? sliceSuffix : ''}::${disambigHash}`;
+                    externalObjectName = clampExternalObjectName(baseObjectName, retrySuffix);
+                    entityMapKey = buildEntityMapKey(externalObjectName, entityInfo.ID);
+                    existingMap = existingMapsByKey.get(entityMapKey);
+                    attempt++;
+                }
             }
         }
 
@@ -271,9 +292,12 @@ function isOccupiedByDifferentOwner(
     layout: FlatFileSavedLayout
 ): boolean {
     const ownership = parseFlatFileMapOwnership(entityMap);
-    // Preserve active non-flat-file (manual/connector) EntityMaps rather than overwriting their configuration/FieldMaps.
+    // Preserve non-flat-file (manual/connector) EntityMaps when active OR carrying configuration
+    // (e.g. a temporarily paused manual map) rather than overwriting their configuration/FieldMaps.
     if (!ownership.IsFlatFile) {
-        return entityMap.Status !== 'Inactive';
+        const hasNonEmptyConfig =
+            typeof entityMap.Configuration === 'string' && entityMap.Configuration.trim().length > 0;
+        return entityMap.Status !== 'Inactive' || hasNonEmptyConfig;
     }
     if (!ownership.LayoutID && !ownership.FingerprintHash) {
         return false;

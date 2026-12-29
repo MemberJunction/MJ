@@ -7,7 +7,7 @@ import {
   type IRunViewProvider,
   type RunViewParams,
 } from '@memberjunction/core';
-import { EscapeSQLString, UUIDMap } from '@memberjunction/global';
+import { EscapeSQLString, IsValidUUID, UUIDMap } from '@memberjunction/global';
 import { GraphQLActionClient, GraphQLDataProvider } from '@memberjunction/graphql-dataprovider';
 import {
   BuildFailedFlatFileImportOutcome,
@@ -37,6 +37,7 @@ interface SimpleCompanyIntegrationRow {
   Name?: string | null;
   IntegrationID?: string | null;
   Integration?: string | null;
+  DriverClassName?: string | null;
   IsActive?: boolean | null;
   Configuration?: string | null;
 }
@@ -75,7 +76,7 @@ export class FlatFileImportClientService {
     const rv = new RunView(this.asRunViewProvider(provider));
     const res = await rv.RunView<SimpleCompanyIntegrationRow>({
       EntityName: 'MJ: Company Integrations',
-      Fields: ['ID', 'Name', 'IntegrationID', 'Integration', 'IsActive', 'Configuration'],
+      Fields: ['ID', 'Name', 'IntegrationID', 'Integration', 'DriverClassName', 'IsActive', 'Configuration'],
       OrderBy: 'Name ASC',
       ResultType: 'simple',
     });
@@ -89,6 +90,7 @@ export class FlatFileImportClientService {
       ID: row.ID,
       Name: (row.Name ?? row.Integration ?? row.ID).trim(),
       IntegrationID: row.IntegrationID ?? null,
+      IntegrationClassName: row.DriverClassName ?? null,
       IntegrationTypeName: row.Integration ?? null,
       IsActive: row.IsActive !== false,
       Configuration: row.Configuration ?? null,
@@ -100,9 +102,13 @@ export class FlatFileImportClientService {
     companyIntegrationID?: string | null,
     provider?: IMetadataProvider | null
   ): Promise<FlatFileRecentRunSummary[]> {
+    const trimmedCI = companyIntegrationID?.trim() || null;
+    if (trimmedCI && !IsValidUUID(trimmedCI)) {
+      throw new Error(`Invalid CompanyIntegrationID '${trimmedCI}' supplied to LoadRecentRuns.`);
+    }
     const rv = new RunView(this.asRunViewProvider(provider));
-    const filter = companyIntegrationID
-      ? `CompanyIntegrationID='${EscapeSQLString(companyIntegrationID)}'`
+    const filter = trimmedCI
+      ? `CompanyIntegrationID='${EscapeSQLString(trimmedCI)}'`
       : `Integration='Flat File Import'`;
     const res = await rv.RunView<SimpleCompanyIntegrationRunRow>({
       EntityName: 'MJ: Company Integration Runs',
@@ -121,7 +127,7 @@ export class FlatFileImportClientService {
     return res.Results.map(row => {
       const status = (row.Status ?? 'Unknown').trim();
       const integrationType = (row.Integration ?? '').trim().toLowerCase();
-      const isFlatFile = !integrationType || integrationType === 'flat file import';
+      const isFlatFile = integrationType === 'flat file import';
       return {
         RunID: row.ID,
         CompanyIntegrationID: row.CompanyIntegrationID ?? undefined,
@@ -286,10 +292,13 @@ export class FlatFileImportClientService {
       Fields: ['ID', 'Name'],
       ExtraFilter: `Name='${escaped}' AND Status='Active'`,
       MaxRows: 1,
+      SkipTotalRowCount: true,
       ResultType: 'simple',
     });
     const foundID = res.Success && res.Results && res.Results.length > 0 ? res.Results[0].ID : null;
     if (foundID) {
+      // Re-read after await so concurrent cold-cache lookups share one Map instead of overwriting each other.
+      providerCache = this.actionIdCacheByProvider.get(provider);
       if (!providerCache) {
         providerCache = new Map<string, string>();
         this.actionIdCacheByProvider.set(provider, providerCache);

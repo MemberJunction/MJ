@@ -782,4 +782,63 @@ describe('SyncFlatFileLayoutToEntityMaps', () => {
             )
         ).toBe(true);
     });
+
+    it('preserves inactive configured non-flat-file EntityMaps and retries disambiguation when the layoutSuffix slot is also occupied', async () => {
+        const harness = createFakeMetadataAndRunView();
+        const pausedManualMap = {
+            ID: 'EM-PAUSED-MANUAL',
+            CompanyIntegrationID: '11111111-1111-4111-8111-111111111111',
+            ExternalObjectName: 'customers.csv::customers',
+            EntityID: '11111111-1111-4111-8111-111111111111',
+            Status: 'Inactive',
+            SyncEnabled: false,
+            Configuration: JSON.stringify({ CustomManualRule: 'keep-me' }),
+            LatestResult: { CompleteMessage: '' },
+            Save: vi.fn(async () => true),
+        };
+        const collidingPrefixMap = {
+            ID: 'EM-PREFIX-COLLISION',
+            CompanyIntegrationID: '11111111-1111-4111-8111-111111111111',
+            ExternalObjectName: 'customers.csv::customers::layout-customers-v1',
+            EntityID: '11111111-1111-4111-8111-111111111111',
+            Status: 'Active',
+            SyncEnabled: false,
+            Configuration: JSON.stringify({
+                FlatFileSliceID: 'other-slice',
+                LayoutID: 'layout-customers-v1-OTHER-LONG-ID',
+                LayoutFingerprintHash: 'fp-other',
+            }),
+            LatestResult: { CompleteMessage: '' },
+            Save: vi.fn(async () => true),
+        };
+
+        const rvProvider: IRunViewProvider = {
+            RunView: async <T = Record<string, unknown>>(params: RunViewParams): Promise<RunViewResult<T>> => ({
+                Success: true,
+                ErrorMessage: '',
+                Results: (params.EntityName === 'MJ: Company Integration Entity Maps'
+                    ? [pausedManualMap, collidingPrefixMap]
+                    : []) as T[],
+                TotalRowCount: 2,
+                ExecutionTime: 1,
+                RowCount: 2,
+                UserViewRunID: '',
+            }),
+            RunViews: async () => [],
+        };
+
+        await SyncFlatFileLayoutToEntityMaps(
+            '11111111-1111-4111-8111-111111111111',
+            createSampleLayout(),
+            makeTestUser(),
+            harness.mdProvider,
+            rvProvider
+        );
+
+        expect(pausedManualMap.Save).not.toHaveBeenCalled();
+        expect(collidingPrefixMap.Save).not.toHaveBeenCalled();
+        expect(harness.createdEntityMaps).toHaveLength(1);
+        expect(harness.createdEntityMaps[0].ExternalObjectName).not.toBe('customers.csv::customers');
+        expect(harness.createdEntityMaps[0].ExternalObjectName).not.toBe('customers.csv::customers::layout-customers-v1');
+    });
 });

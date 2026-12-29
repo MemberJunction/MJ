@@ -242,5 +242,58 @@ describe('FlatFileImportWizardComponent (Explorer L3 Host DOM)', () => {
       'AAAAAAAA-AAAA-4AAA-8AAA-AAAAAAAAAAAA'
     );
     expect(dataService.LoadIntegrationSummaries).not.toHaveBeenCalled();
+
+    // Pass 8: blank IntegrationType fails closed (CanRetry=false), In Progress maps to 'info', DriverClassName maps to IntegrationClassName, and ConnectorAnalytics passes { queryParams: { view: 'telemetry' } }
+    dataService.LoadCompanyIntegrations.mockResolvedValueOnce([
+      {
+        ID: 'CI-CUSTOM-1',
+        Name: 'Custom Flat File',
+        Integration: 'Custom Label',
+        DriverClassName: 'FlatFileIntegrationConnector',
+        IsActive: true,
+        Configuration: null,
+      },
+    ]);
+    const options = await host.LoadIntegrationsCallback(false);
+    expect(options[0].IntegrationClassName).toBe('FlatFileIntegrationConnector');
+
+    dataService.LoadRecentRuns.mockResolvedValueOnce([
+      {
+        RunID: 'RUN-BLANK-TYPE',
+        CompanyIntegrationID: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+        IntegrationType: '',
+        IntegrationName: 'Unknown',
+        Status: 'Failed',
+        StatusColor: 'red',
+        StartedAt: '2026-12-16T10:10:00Z',
+        RelativeTime: '50m ago',
+        TotalRecords: 1,
+        RunByUser: 'Alex Rivera',
+      },
+      {
+        RunID: 'RUN-IN-PROGRESS',
+        CompanyIntegrationID: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+        IntegrationType: 'Flat File Import',
+        IntegrationName: 'Flat File Import',
+        Status: 'In Progress',
+        StatusColor: 'amber',
+        StartedAt: '2026-12-16T10:12:00Z',
+        RelativeTime: '48m ago',
+        TotalRecords: 3,
+        RunByUser: 'Alex Rivera',
+      },
+    ]);
+    const scopedMixed = await host.LoadRecentRunsCallback(20, 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa');
+    expect(scopedMixed.find(r => r.RunID === 'RUN-BLANK-TYPE')?.CanRetry).toBe(false);
+    expect(scopedMixed.find(r => r.RunID === 'RUN-IN-PROGRESS')?.StatusColor).toBe('info');
+
+    const registeredTools = navigation.SetAgentClientTools.mock.calls.at(-1)?.[1] as Array<{
+      Name: string;
+      Handler: (p: Record<string, unknown>) => Promise<{ Success: boolean }>;
+    }>;
+    const switchTool = registeredTools.find(t => t.Name === 'SwitchIntegrationSurface');
+    expect(switchTool).toBeDefined();
+    await switchTool!.Handler({ surface: 'ConnectorAnalytics' });
+    expect(navigation.OpenNavItemByName).toHaveBeenCalledWith('Activity', { queryParams: { view: 'telemetry' } });
   });
 });

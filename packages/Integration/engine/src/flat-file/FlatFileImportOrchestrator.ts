@@ -123,16 +123,19 @@ export class FlatFileRetryValidationError extends Error {
     }
 }
 
-/** Internal sentinel error thrown when a flat-file import is aborted via AbortSignal or CancelRequestedAt. */
-class FlatFileImportCancelledError extends Error {
+/** Number of rows between periodic ownership boundary checks on the per-row write path. */
+const PER_ROW_OWNERSHIP_CHECK_INTERVAL = 50;
+
+/** Sentinel error thrown when a flat-file import is aborted via AbortSignal or CancelRequestedAt. */
+export class FlatFileImportCancelledError extends Error {
     constructor(message: string = 'Flat file import was cancelled.') {
         super(message);
         this.name = 'FlatFileImportCancelledError';
     }
 }
 
-/** Internal sentinel error thrown when a flat-file run loses DB ownership lease to another worker/orphan sweep. */
-class FlatFileRunOwnershipLostError extends Error {
+/** Sentinel error thrown when a flat-file run loses DB ownership lease to another worker/orphan sweep. */
+export class FlatFileRunOwnershipLostError extends Error {
     constructor(message: string = 'Flat file import lost ownership lease; stopping writes without clobbering run state.') {
         super(message);
         this.name = 'FlatFileRunOwnershipLostError';
@@ -262,6 +265,8 @@ export interface FlatFileExistingRecordMapEntry {
     EntityRecordID: string;
     /** Optional SHA-256 content hash from the last successful write. */
     ContentHash?: string;
+    /** Canonical stored ExternalSystemRecordID casing from the database (preserves exact match on case-sensitive collations like PostgreSQL). */
+    ExternalSystemRecordID?: string;
 }
 
 /**
@@ -310,7 +315,8 @@ export interface FlatFileRunLogger {
      */
     CheckActiveRun?(
         companyIntegrationID: string,
-        contextUser: UserInfo
+        contextUser: UserInfo,
+        excludeRunID?: string
     ): Promise<string | null>;
     /**
      * Optional retry validator: verifies `retryOfRunID` exists, belongs to `companyIntegrationID`,
@@ -375,12 +381,12 @@ export interface FlatFileRunLogger {
 export interface FlatFileLayoutStore {
     /** Loads all saved flat-file layouts for a CompanyIntegration. */
     LoadLayouts(companyIntegrationID: string, contextUser: UserInfo): Promise<FlatFileSavedLayout[]>;
-    /** Upserts a saved flat-file layout on a CompanyIntegration. */
+    /** Upserts a saved flat-file layout on a CompanyIntegration, optionally returning the resolved persisted layout (preserving canonical LayoutID). */
     SaveLayout(
         companyIntegrationID: string,
         layout: FlatFileSavedLayout,
         contextUser: UserInfo
-    ): Promise<void>;
+    ): Promise<FlatFileSavedLayout | void>;
 }
 
 /**
@@ -587,6 +593,18 @@ function readSavedFlatFileLayoutsInternal(
     return layouts;
 }
 
+function compareOrdinal(a: string, b: string): number {
+    return a < b ? -1 : a > b ? 1 : 0;
+}
+
+function parseTimestampMs(iso: string | undefined): number {
+    if (!iso) {
+        return Number.NEGATIVE_INFINITY;
+    }
+    const ms = Date.parse(iso);
+    return Number.isNaN(ms) ? Number.NEGATIVE_INFINITY : ms;
+}
+
 /**
  * Computes a deterministic SHA-256 signature of a mapping specification's external key definitions
  * (`TargetEntityName -> ExternalKeyColumns + RowExpansion suffix`) so retries detect key-column drift
@@ -597,9 +615,14 @@ export function ComputeFlatFileExternalKeySignature(spec: FlatFileMappingSpec): 
         .map(s => ({
             Entity: s.TargetEntityName.trim().toLowerCase(),
             Keys: s.ExternalKeyColumns.map(k => k.trim().toLowerCase()),
-            Suffix: s.RowExpansion ? (s.RowExpansion.ExternalIdSuffixFormat ?? '#{n}') : null,
+            Suffix: s.RowExpansion ? (s.RowExpansion.ExternalIdSuffixFormat || '#{n}') : null,
         }))
-        .sort((a, b) => a.Entity.localeCompare(b.Entity) || a.Keys.join('|').localeCompare(b.Keys.join('|')));
+        .sort(
+            (a, b) =>
+                compareOrdinal(a.Entity, b.Entity) ||
+                compareOrdinal(JSON.stringify(a.Keys), JSON.stringify(b.Keys)) ||
+                compareOrdinal(a.Suffix ?? '', b.Suffix ?? '')
+        );
     return createHash('sha256').update(JSON.stringify(normalized)).digest('hex').slice(0, 32);
 }
 
@@ -617,28 +640,45 @@ export function ComputeFlatFileMappingSignature(spec: FlatFileMappingSpec): stri
                 Dst: f.DestinationField.trim().toLowerCase(),
                 Def: f.DefaultValue ?? null,
                 Tx: f.TransformPipelineJson ?? null,
-            })).sort((a, b) => a.Dst.localeCompare(b.Dst) || a.Src.localeCompare(b.Src)),
+            })).sort(
+                (a, b) =>
+                    compareOrdinal(a.Dst, b.Dst) ||
+                    compareOrdinal(a.Src, b.Src) ||
+                    compareOrdinal(a.Def ?? '', b.Def ?? '') ||
+                    compareOrdinal(a.Tx ?? '', b.Tx ?? '')
+            ),
             Refs: (s.ReferenceMappings ?? []).map(r => ({
                 Dst: r.DestinationField.trim().toLowerCase(),
                 Parent: r.ParentEntityName.trim().toLowerCase(),
                 Col: r.SourceParentKeyColumn.trim().toLowerCase(),
-            })).sort((a, b) => a.Dst.localeCompare(b.Dst)),
-            Expansion: s.RowExpansion ?? null,
+            })).sort(
+                (a, b) =>
+                    compareOrdinal(a.Dst, b.Dst) ||
+                    compareOrdinal(a.Parent, b.Parent) ||
+                    compareOrdinal(a.Col, b.Col)
+            ),
+            Expansion: s.RowExpansion
+                ? {
+                      ...s.RowExpansion,
+                      ExternalIdSuffixFormat: s.RowExpansion.ExternalIdSuffixFormat || '#{n}',
+                  }
+                : null,
         }))
-        .sort((a, b) => a.Entity.localeCompare(b.Entity));
+        .sort(
+            (a, b) =>
+                compareOrdinal(a.Entity, b.Entity) ||
+                compareOrdinal(JSON.stringify(a.Keys), JSON.stringify(b.Keys)) ||
+                compareOrdinal(JSON.stringify(a.Fields), JSON.stringify(b.Fields)) ||
+                compareOrdinal(JSON.stringify(a.Refs), JSON.stringify(b.Refs))
+        );
     return createHash('sha256').update(JSON.stringify(normalized)).digest('hex').slice(0, 32);
 }
 
-/**
- * Upserts a {@link FlatFileSavedLayout} into a `CompanyIntegration.Configuration` JSON string,
- * matching by `LayoutID` or `FingerprintHash` while preserving all unrelated configuration keys
- * and bounding total retained layouts to {@link MAX_SAVED_FLAT_FILE_LAYOUTS}.
- */
-export function UpsertSavedFlatFileLayout(
+function upsertSavedFlatFileLayoutInternal(
     configJson: string | null | undefined,
     savedLayout: FlatFileSavedLayout
-): string {
-    const configObj = parseConfigObject(configJson);
+): { ConfigJson: string; PersistedLayout: FlatFileSavedLayout } {
+    const configObj = parseConfigObjectStrict(configJson);
     const existing = readSavedFlatFileLayoutsInternal(configJson, true);
     let matchIdx = existing.findIndex(entry => identifiersEqual(entry.LayoutID, savedLayout.LayoutID));
     if (matchIdx < 0 && savedLayout.FingerprintHash.length > 0 && !isMultiSheetLayout(savedLayout)) {
@@ -654,37 +694,56 @@ export function UpsertSavedFlatFileLayout(
     }
 
     const updatedList = [...existing];
+    let persistedLayout: FlatFileSavedLayout;
     if (matchIdx >= 0) {
         const prev = updatedList[matchIdx];
-        updatedList[matchIdx] = {
+        persistedLayout = {
             ...savedLayout,
-            LayoutID: savedLayout.LayoutID || prev.LayoutID,
+            LayoutID: prev.LayoutID || savedLayout.LayoutID,
             UsageCount: Math.max(savedLayout.UsageCount, prev.UsageCount + 1),
             UpdatedAt: savedLayout.UpdatedAt || new Date().toISOString(),
             CreatedByUserID: prev.CreatedByUserID ?? savedLayout.CreatedByUserID,
             UpdatedByUserID: savedLayout.UpdatedByUserID ?? prev.UpdatedByUserID,
         };
+        updatedList[matchIdx] = persistedLayout;
     } else {
-        updatedList.push({
+        persistedLayout = {
             ...savedLayout,
             UsageCount: Math.max(1, savedLayout.UsageCount || 1),
             UpdatedAt: savedLayout.UpdatedAt || new Date().toISOString(),
-        });
+        };
+        updatedList.push(persistedLayout);
     }
 
     // Cap saved layout growth to MAX_SAVED_FLAT_FILE_LAYOUTS by evicting oldest UpdatedAt entries.
     if (updatedList.length > MAX_SAVED_FLAT_FILE_LAYOUTS) {
-        const targetId = (matchIdx >= 0 ? updatedList[matchIdx].LayoutID : savedLayout.LayoutID).toLowerCase();
+        const targetId = persistedLayout.LayoutID.toLowerCase();
         updatedList.sort((a, b) => {
             if (a.LayoutID.toLowerCase() === targetId) return -1;
             if (b.LayoutID.toLowerCase() === targetId) return 1;
-            return (b.UpdatedAt || '').localeCompare(a.UpdatedAt || '');
+            const timeDiff = parseTimestampMs(b.UpdatedAt) - parseTimestampMs(a.UpdatedAt);
+            if (timeDiff !== 0) {
+                return timeDiff;
+            }
+            return compareOrdinal(a.LayoutID.toLowerCase(), b.LayoutID.toLowerCase());
         });
         updatedList.length = MAX_SAVED_FLAT_FILE_LAYOUTS;
     }
 
     configObj[FLAT_FILE_SAVED_LAYOUTS_CONFIG_KEY] = updatedList;
-    return JSON.stringify(configObj);
+    return { ConfigJson: JSON.stringify(configObj), PersistedLayout: persistedLayout };
+}
+
+/**
+ * Upserts a {@link FlatFileSavedLayout} into a `CompanyIntegration.Configuration` JSON string,
+ * matching by `LayoutID` or `FingerprintHash` while preserving all unrelated configuration keys
+ * and bounding total retained layouts to {@link MAX_SAVED_FLAT_FILE_LAYOUTS}.
+ */
+export function UpsertSavedFlatFileLayout(
+    configJson: string | null | undefined,
+    savedLayout: FlatFileSavedLayout
+): string {
+    return upsertSavedFlatFileLayoutInternal(configJson, savedLayout).ConfigJson;
 }
 
 /**
@@ -778,6 +837,7 @@ export class FlatFileImportOrchestrator {
         const existingKeys = await this.loadExistingParentKeysForPreview(
             request,
             effectiveSpec,
+            sheets,
             effectiveEntities
         );
         const plan = SplitAndLinkRows(sheets, effectiveSpec, effectiveEntities, existingKeys);
@@ -874,7 +934,13 @@ export class FlatFileImportOrchestrator {
                 });
             }
 
-            this.assertOperationLevelPermissions(plan, recordMapsByEntity, request.ContextUser);
+            this.assertOperationLevelPermissions(
+                plan,
+                request.MappingSpec,
+                entityByNameLower,
+                recordMapsByEntity,
+                request.ContextUser
+            );
 
             return await this.executePlannedLayers(
                 request,
@@ -893,6 +959,8 @@ export class FlatFileImportOrchestrator {
 
     private assertOperationLevelPermissions(
         plan: FlatFileImportPlan,
+        mappingSpec: FlatFileMappingSpec,
+        entityByNameLower: ReadonlyMap<string, FlatFileEntityDescriptor>,
         recordMapsByEntity: ReadonlyMap<string, ReadonlyMap<string, FlatFileExistingRecordMapEntry>>,
         contextUser: UserInfo
     ): void {
@@ -904,26 +972,23 @@ export class FlatFileImportOrchestrator {
         for (const ent of provider.Entities) {
             liveByLower.set(ent.Name.toLowerCase(), ent);
         }
+        const slicesById = new Map<string, FlatFileEntitySliceSpec>();
+        for (const slice of mappingSpec.EntitySlices) {
+            slicesById.set(slice.SliceID, slice);
+        }
+
         for (const [entityName, records] of plan.PlannedByEntity.entries()) {
             if (records.length === 0) continue;
             const liveEntity = liveByLower.get(entityName.toLowerCase());
             if (!liveEntity) continue;
-            const entityMap = recordMapsByEntity.get(entityName.toLowerCase());
-            let needsCreate = false;
-            let needsUpdate = false;
-            for (const rec of records) {
-                const key = rec.ExternalID.trim().toLowerCase();
-                if (key.length > 0 && entityMap?.has(key)) {
-                    needsUpdate = true;
-                } else {
-                    needsCreate = true;
-                }
-                if (needsCreate && needsUpdate) break;
-            }
+
             const chain: EntityInfo[] = [liveEntity];
             if (liveEntity.IsChildType && Array.isArray(liveEntity.ParentChain)) {
                 chain.push(...liveEntity.ParentChain);
             }
+
+            let missingCreateOn: string | null = null;
+            let missingUpdateOn: string | null = null;
             for (const item of chain) {
                 if (typeof item.GetUserPermisions !== 'function') {
                     if (provider instanceof DatabaseProviderBase) {
@@ -934,17 +999,90 @@ export class FlatFileImportOrchestrator {
                     continue;
                 }
                 const perms = item.GetUserPermisions(contextUser);
-                if (needsCreate && !perms?.CanCreate) {
-                    throw new Error(
-                        `Access denied: user lacks Create permission on '${item.Name}' required to insert new records.`
-                    );
+                if (!perms?.CanCreate && !missingCreateOn) {
+                    missingCreateOn = item.Name;
                 }
-                if (needsUpdate && !perms?.CanUpdate) {
-                    throw new Error(
-                        `Access denied: user lacks Update permission on '${item.Name}' required to update existing mapped records.`
-                    );
+                if (!perms?.CanUpdate && !missingUpdateOn) {
+                    missingUpdateOn = item.Name;
                 }
             }
+            if (!missingCreateOn && !missingUpdateOn) {
+                continue;
+            }
+
+            const entityMap = recordMapsByEntity.get(entityName.toLowerCase());
+            const entityDesc = entityByNameLower.get(entityName.toLowerCase());
+            let needsCreate = false;
+            let needsUpdate = false;
+            for (const rec of records) {
+                const key = rec.ExternalID.trim().toLowerCase();
+                const existing = key.length > 0 ? entityMap?.get(key) : undefined;
+                if (existing) {
+                    if (
+                        missingUpdateOn &&
+                        existing.ContentHash !== undefined &&
+                        this.isPlannedRecordUnchangedByContentHash(
+                            entityName,
+                            entityDesc,
+                            slicesById.get(rec.SliceID ?? ''),
+                            rec,
+                            recordMapsByEntity,
+                            existing.ContentHash
+                        )
+                    ) {
+                        continue;
+                    }
+                    needsUpdate = true;
+                } else {
+                    needsCreate = true;
+                }
+                if ((needsCreate && missingCreateOn) || (needsUpdate && missingUpdateOn)) {
+                    break;
+                }
+            }
+            if (needsCreate && missingCreateOn) {
+                throw new Error(
+                    `Access denied: user lacks Create permission on '${missingCreateOn}' required to insert new records.`
+                );
+            }
+            if (needsUpdate && missingUpdateOn) {
+                throw new Error(
+                    `Access denied: user lacks Update permission on '${missingUpdateOn}' required to update existing mapped records.`
+                );
+            }
+        }
+    }
+
+    private isPlannedRecordUnchangedByContentHash(
+        entityName: string,
+        entityDesc: FlatFileEntityDescriptor | undefined,
+        slice: FlatFileEntitySliceSpec | undefined,
+        planned: FlatFilePlannedEntityRecord,
+        recordMapsByEntity: ReadonlyMap<string, ReadonlyMap<string, FlatFileExistingRecordMapEntry>>,
+        existingHash: string
+    ): boolean {
+        try {
+            const fieldMaps = buildFieldMapsForSlice(slice);
+            const refFieldNames = collectReferenceFieldNames(slice);
+            const refFieldNamesLower = new Set(refFieldNames.map(f => f.toLowerCase()));
+            const extRec = buildExternalRecordFromPlanned(planned);
+            const mappedList = this.fieldMappingEngine.Apply([extRec], fieldMaps, entityName);
+            const mapped = mappedList[0];
+            if (!mapped) {
+                return false;
+            }
+            applyDefaultsAndReferencesToMappedRecord(planned, mapped, slice);
+            coerceMappedFieldsForEntity(mapped.MappedFields, entityDesc, refFieldNamesLower);
+            if (refFieldNames.length > 0) {
+                const refLookups = buildReferenceLookupsForSlice(slice, recordMapsByEntity);
+                const resolution = ApplyResolvedReferences([mapped], refFieldNames, refLookups);
+                if (resolution.Unresolved.length > 0) {
+                    return false;
+                }
+            }
+            return ComputeContentHash(mapped.MappedFields) === existingHash;
+        } catch {
+            return false;
         }
     }
 
@@ -1010,6 +1148,68 @@ export class FlatFileImportOrchestrator {
         const liveTotals = { Processed: 0, Created: 0, Updated: 0, Skipped: 0, Errored: 0 };
         let runFinished = false;
         let lastLeaseRenewalMs = Date.now();
+        let rowsSinceOwnershipCheck = 0;
+
+        // Post-claim cross-process race re-check: closes the TOCTOU window where two processes
+        // concurrently pass pre-StartRun CheckActiveRun and both insert/claim a run row.
+        if (runId && runLogger?.CheckActiveRun) {
+            const conflictingRunId = await runLogger.CheckActiveRun(
+                request.CompanyIntegrationID,
+                request.ContextUser,
+                runId
+            );
+            if (conflictingRunId && !identifiersEqual(conflictingRunId, runId)) {
+                runFinished = true;
+                try {
+                    await runLogger.FinishRun(
+                        {
+                            RunID: runId,
+                            Status: 'Failed',
+                            TotalRecords: 0,
+                            Comments: `Stopped before writes: concurrent active run '${conflictingRunId}' detected.`,
+                            ErrorLog: null,
+                        },
+                        request.ContextUser
+                    );
+                } catch (cleanupErr) {
+                    LogError(
+                        `[FlatFileImportOrchestrator] Failed to release losing concurrent run '${runId}': ${
+                            cleanupErr instanceof Error ? cleanupErr.message : String(cleanupErr)
+                        }`
+                    );
+                }
+                throw new FlatFileConcurrentRunError(
+                    request.CompanyIntegrationID,
+                    `Company Integration '${request.CompanyIntegrationID}' already has an active in-progress run ('${conflictingRunId}'). Wait for it to finish or cancel it before starting another import.`,
+                    conflictingRunId
+                );
+            }
+        }
+
+        const checkOwnershipBoundary = async (force: boolean = false): Promise<void> => {
+            if (!runId || !runLogger?.CheckOwnership) {
+                return;
+            }
+            if (!force) {
+                rowsSinceOwnershipCheck++;
+                if (rowsSinceOwnershipCheck < PER_ROW_OWNERSHIP_CHECK_INTERVAL) {
+                    return;
+                }
+            }
+            rowsSinceOwnershipCheck = 0;
+            const boundary = await runLogger.CheckOwnership(runId, request.ContextUser);
+            if (!boundary.Owned) {
+                throw new FlatFileRunOwnershipLostError(
+                    `Run '${runId}' lost ownership; stopping remaining writes.`
+                );
+            }
+            if (boundary.CancelRequested) {
+                throw new FlatFileImportCancelledError(
+                    `Run '${runId}' was cancelled via CancelRequestedAt.`
+                );
+            }
+        };
+
         const maybeRenewLease = async (): Promise<void> => {
             if (!runLogger?.RenewLease || !runId) {
                 return;
@@ -1018,7 +1218,6 @@ export class FlatFileImportOrchestrator {
             if (now - lastLeaseRenewalMs < FLAT_FILE_LEASE_RENEWAL_INTERVAL_MS) {
                 return;
             }
-            lastLeaseRenewalMs = now;
             let leaseResult: void | { OwnershipLost?: boolean; CancelRequested?: boolean };
             try {
                 leaseResult = await runLogger.RenewLease(runId, request.ContextUser);
@@ -1030,9 +1229,10 @@ export class FlatFileImportOrchestrator {
                 );
                 return;
             }
+            lastLeaseRenewalMs = now;
             if (leaseResult && typeof leaseResult === 'object' && leaseResult.OwnershipLost) {
                 throw new FlatFileRunOwnershipLostError(
-                    `Run '${runId}' lost its lease or is no longer In Progress; aborting remaining writes.`
+                    `Run '${runId}' lost its lease or is no longer In Progress; stopping remaining writes.`
                 );
             }
             if (leaseResult && typeof leaseResult === 'object' && leaseResult.CancelRequested) {
@@ -1061,13 +1261,16 @@ export class FlatFileImportOrchestrator {
                     runId,
                     errors,
                     liveTotals,
-                    maybeRenewLease
+                    maybeRenewLease,
+                    checkOwnershipBoundary
                 );
 
                 entityResults.push(layerOutcome);
             }
 
             const success = liveTotals.Errored === 0;
+            // Verify ownership right before saving layout/syncing EntityMaps so a lost-lease run never mutates configuration.
+            await checkOwnershipBoundary(true);
             const layoutOutcome = await this.maybePersistSavedLayout(request, sheets, success);
 
             if (runLogger && runId) {
@@ -1166,7 +1369,8 @@ export class FlatFileImportOrchestrator {
         runId: string | undefined,
         errors: FlatFileImportRecordError[],
         liveTotals: { Processed: number; Created: number; Updated: number; Skipped: number; Errored: number },
-        maybeRenewLease: () => Promise<void>
+        maybeRenewLease: () => Promise<void>,
+        checkOwnershipBoundary: (force?: boolean) => Promise<void>
     ): Promise<FlatFileEntityImportResult> {
         const result: FlatFileEntityImportResult = {
             EntityName: entityName,
@@ -1210,7 +1414,8 @@ export class FlatFileImportOrchestrator {
                 result,
                 errors,
                 liveTotals,
-                maybeRenewLease
+                maybeRenewLease,
+                checkOwnershipBoundary
             );
             result.Success = result.RecordsErrored === 0;
             return result;
@@ -1231,7 +1436,8 @@ export class FlatFileImportOrchestrator {
                 result,
                 errors,
                 liveTotals,
-                maybeRenewLease
+                maybeRenewLease,
+                checkOwnershipBoundary
             );
         }
 
@@ -1290,7 +1496,8 @@ export class FlatFileImportOrchestrator {
         result: FlatFileEntityImportResult,
         errors: FlatFileImportRecordError[],
         liveTotals: { Processed: number; Created: number; Updated: number; Skipped: number; Errored: number },
-        maybeRenewLease: () => Promise<void>
+        maybeRenewLease: () => Promise<void>,
+        checkOwnershipBoundary: (force?: boolean) => Promise<void>
     ): Promise<void> {
         interface SelfRefWorkItem {
             Planned: FlatFilePlannedEntityRecord;
@@ -1379,7 +1586,8 @@ export class FlatFileImportOrchestrator {
                 result,
                 errors,
                 liveTotals,
-                maybeRenewLease
+                maybeRenewLease,
+                checkOwnershipBoundary
             );
             if (written) {
                 sharedSelfLookup.set(written.ExtKeyLower, written.MJRecordID);
@@ -1400,7 +1608,8 @@ export class FlatFileImportOrchestrator {
         result: FlatFileEntityImportResult,
         errors: FlatFileImportRecordError[],
         liveTotals: { Processed: number; Created: number; Updated: number; Skipped: number; Errored: number },
-        maybeRenewLease: () => Promise<void>
+        maybeRenewLease: () => Promise<void>,
+        checkOwnershipBoundary: (force?: boolean) => Promise<void>
     ): Promise<void> {
         const pairs = this.mapSliceRecordsSafely(entityName, entityDesc, slice, sliceRecords, result, errors, liveTotals);
         if (pairs.length === 0) {
@@ -1416,14 +1625,14 @@ export class FlatFileImportOrchestrator {
         }
 
         const mappedRecords = pairs.map(p => p.Mapped);
-        // Collapse within-slice duplicate external identities deterministically (last-wins) via MJ's shared BatchIdentity helper.
+        // Collapse within-slice duplicate external identities deterministically (case-insensitive, last-wins) via MJ's shared BatchIdentity helper.
         const keyedMapped = mappedRecords.filter(m => m.ExternalRecord.ExternalID.trim().length > 0);
         const unkeyedMapped = mappedRecords.filter(m => m.ExternalRecord.ExternalID.trim().length === 0);
         const dedupedMapped =
             keyedMapped.length > 1
                 ? [
                       ...CollapseDuplicateIdentities(
-                          keyedMapped.map(m => ({ ExternalID: m.ExternalRecord.ExternalID, Record: m }))
+                          keyedMapped.map(m => ({ ExternalID: m.ExternalRecord.ExternalID.trim().toLowerCase(), Record: m }))
                       ).Records.map(entry => entry.Record),
                       ...unkeyedMapped,
                   ]
@@ -1465,7 +1674,8 @@ export class FlatFileImportOrchestrator {
                 result,
                 errors,
                 liveTotals,
-                maybeRenewLease
+                maybeRenewLease,
+                checkOwnershipBoundary
             );
             return;
         }
@@ -1484,7 +1694,8 @@ export class FlatFileImportOrchestrator {
                 result,
                 errors,
                 liveTotals,
-                maybeRenewLease
+                maybeRenewLease,
+                checkOwnershipBoundary
             );
         }
     }
@@ -1500,7 +1711,8 @@ export class FlatFileImportOrchestrator {
         result: FlatFileEntityImportResult,
         errors: FlatFileImportRecordError[],
         liveTotals: { Processed: number; Created: number; Updated: number; Skipped: number; Errored: number },
-        maybeRenewLease: () => Promise<void>
+        maybeRenewLease: () => Promise<void>,
+        checkOwnershipBoundary: (force?: boolean) => Promise<void>
     ): Promise<void> {
         const writer = this.batchRecordWriter;
         if (!writer) {
@@ -1524,10 +1736,9 @@ export class FlatFileImportOrchestrator {
             const contentHash = ComputeContentHash(mapped.MappedFields);
             const existing = hasExternalKey ? entityMap.get(extKeyLower) : undefined;
 
-            result.RecordsProcessed++;
-            liveTotals.Processed++;
-
             if (existing !== undefined && existing.ContentHash !== undefined && existing.ContentHash === contentHash) {
+                result.RecordsProcessed++;
+                liveTotals.Processed++;
                 result.RecordsSkipped++;
                 liveTotals.Skipped++;
                 continue;
@@ -1580,19 +1791,7 @@ export class FlatFileImportOrchestrator {
         for (let offset = 0; offset < pendingToWrite.length; offset += this.batchSize) {
             throwIfAborted(request.AbortSignal);
             await maybeRenewLease();
-            if (runId && this.runLogger?.CheckOwnership) {
-                const boundary = await this.runLogger.CheckOwnership(runId, request.ContextUser);
-                if (!boundary.Owned) {
-                    throw new FlatFileRunOwnershipLostError(
-                        `Run '${runId}' lost ownership before batch offset ${offset}; stopping writes.`
-                    );
-                }
-                if (boundary.CancelRequested) {
-                    throw new FlatFileImportCancelledError(
-                        `Run '${runId}' was cancelled via CancelRequestedAt.`
-                    );
-                }
-            }
+            await checkOwnershipBoundary(true);
 
             const chunk = pendingToWrite.slice(offset, offset + this.batchSize);
             let batchOutcome: FlatFileBatchWriteResult;
@@ -1607,6 +1806,8 @@ export class FlatFileImportOrchestrator {
             } catch (err) {
                 const msg = err instanceof Error ? err.message : String(err);
                 for (const item of chunk) {
+                    result.RecordsProcessed++;
+                    liveTotals.Processed++;
                     result.RecordsErrored++;
                     liveTotals.Errored++;
                     errors.push({
@@ -1629,9 +1830,14 @@ export class FlatFileImportOrchestrator {
 
             for (let i = 0; i < chunk.length; i++) {
                 const item = chunk[i];
-                const writeResult =
-                    (item.HasExternalKey ? resultByExtLower.get(item.ExtKeyLower) : undefined) ??
-                    batchOutcome.Results[i];
+                result.RecordsProcessed++;
+                liveTotals.Processed++;
+
+                // Never fall back to positional indexing for keyed items — a shorter/reordered Results array
+                // would cross-wire one record's MJRecordID onto a different ExternalID!
+                const writeResult = item.HasExternalKey
+                    ? resultByExtLower.get(item.ExtKeyLower)
+                    : batchOutcome.Results[i];
                 const sourceRowNumber = item.Planned?.SourceRowNumber ?? 0;
 
                 if (!writeResult || !writeResult.Success || !writeResult.MJRecordID) {
@@ -1644,7 +1850,9 @@ export class FlatFileImportOrchestrator {
                         ErrorCode: 'WRITE_ERROR',
                         ErrorMessage:
                             writeResult?.ErrorMessage ??
-                            `Failed to save ${entityName} record '${item.WriteInput.ExternalID}'.`,
+                            (item.HasExternalKey && !writeResult
+                                ? `Batch writer did not return a result for ${entityName} ExternalID '${item.WriteInput.ExternalID}'.`
+                                : `Failed to save ${entityName} record '${item.WriteInput.ExternalID}'.`),
                     });
                     if (runId) {
                         await this.safeLogRecordDetail(
@@ -1670,11 +1878,12 @@ export class FlatFileImportOrchestrator {
                         item.Existing !== undefined &&
                         recordIdsMatch(item.Existing.EntityRecordID, writeResult.MJRecordID)
                     );
+                const canonicalExternalId = item.Existing?.ExternalSystemRecordID ?? item.WriteInput.ExternalID;
 
                 if (needsMapUpsert && mapBatch) {
                     mapBatch.Queue({
                         EntityID: entityId,
-                        ExternalID: item.WriteInput.ExternalID,
+                        ExternalID: canonicalExternalId,
                         EntityRecordID: writeResult.MJRecordID,
                         Origin: writeResult.Action === 'Create' ? 'Created' : 'Adopted',
                     });
@@ -1690,7 +1899,7 @@ export class FlatFileImportOrchestrator {
                                 CompanyIntegrationID: request.CompanyIntegrationID,
                                 EntityID: entityId,
                                 EntityName: entityName,
-                                ExternalSystemRecordID: item.WriteInput.ExternalID,
+                                ExternalSystemRecordID: canonicalExternalId,
                                 EntityRecordID: writeResult.MJRecordID,
                                 ContentHash: item.WriteInput.ContentHash,
                                 Origin: writeResult.Action === 'Create' ? 'Created' : 'Adopted',
@@ -1716,6 +1925,7 @@ export class FlatFileImportOrchestrator {
                         entityMap,
                         item.HasExternalKey,
                         item.ExtKeyLower,
+                        canonicalExternalId,
                         writeResult,
                         item.WriteInput.ContentHash,
                         result,
@@ -1766,6 +1976,7 @@ export class FlatFileImportOrchestrator {
                             entityMap,
                             pair.Entry.HasExternalKey,
                             extLower,
+                            pair.Entry.Existing?.ExternalSystemRecordID ?? pair.Entry.WriteInput.ExternalID,
                             pair.WriteResult,
                             pair.Entry.WriteInput.ContentHash,
                             result,
@@ -1799,6 +2010,7 @@ export class FlatFileImportOrchestrator {
         entityMap: Map<string, FlatFileExistingRecordMapEntry>,
         hasExternalKey: boolean,
         extKeyLower: string,
+        canonicalExternalId: string,
         writeResult: FlatFileRecordWriteResult,
         contentHash: string,
         result: FlatFileEntityImportResult,
@@ -1818,6 +2030,7 @@ export class FlatFileImportOrchestrator {
             entityMap.set(extKeyLower, {
                 EntityRecordID: writeResult.MJRecordID,
                 ContentHash: contentHash,
+                ExternalSystemRecordID: canonicalExternalId,
             });
         }
     }
@@ -1902,15 +2115,18 @@ export class FlatFileImportOrchestrator {
         result: FlatFileEntityImportResult,
         errors: FlatFileImportRecordError[],
         liveTotals: { Processed: number; Created: number; Updated: number; Skipped: number; Errored: number },
-        maybeRenewLease: () => Promise<void>
+        maybeRenewLease: () => Promise<void>,
+        checkOwnershipBoundary: (force?: boolean) => Promise<void>
     ): Promise<{ ExtKeyLower: string; MJRecordID: string } | null> {
         await maybeRenewLease();
+        await checkOwnershipBoundary(false);
 
         const externalId = mapped.ExternalRecord.ExternalID;
         const extKeyLower = externalId.trim().toLowerCase();
         const hasExternalKey = extKeyLower.length > 0;
         const contentHash = ComputeContentHash(mapped.MappedFields);
         const existing = hasExternalKey ? entityMap.get(extKeyLower) : undefined;
+        const canonicalExternalId = existing?.ExternalSystemRecordID ?? externalId;
 
         result.RecordsProcessed++;
         liveTotals.Processed++;
@@ -2010,7 +2226,7 @@ export class FlatFileImportOrchestrator {
                         CompanyIntegrationID: request.CompanyIntegrationID,
                         EntityID: entityId,
                         EntityName: entityName,
-                        ExternalSystemRecordID: externalId,
+                        ExternalSystemRecordID: canonicalExternalId,
                         EntityRecordID: writeResult.MJRecordID,
                         ContentHash: contentHash,
                         Origin: writeResult.Action === 'Create' ? 'Created' : 'Adopted',
@@ -2050,6 +2266,7 @@ export class FlatFileImportOrchestrator {
                 entityMap.set(extKeyLower, {
                     EntityRecordID: writeResult.MJRecordID,
                     ContentHash: contentHash,
+                    ExternalSystemRecordID: canonicalExternalId,
                 });
                 writtenEntry = { ExtKeyLower: extKeyLower, MJRecordID: writeResult.MJRecordID };
             }
@@ -2101,9 +2318,11 @@ export class FlatFileImportOrchestrator {
         }
 
         if (explicitEntities && explicitEntities.length > 0) {
-            if (contextUser && this.metadataProvider && Array.isArray(this.metadataProvider.Entities)) {
+            const provider = this.metadataProvider ?? Metadata.Provider;
+            if (contextUser && provider && Array.isArray(provider.Entities)) {
+                const failClosed = provider instanceof DatabaseProviderBase;
                 const liveByLower = new Map<string, EntityInfo>();
-                for (const ent of this.metadataProvider.Entities) {
+                for (const ent of provider.Entities) {
                     liveByLower.set(ent.Name.toLowerCase(), ent);
                 }
                 return explicitEntities.filter(desc => {
@@ -2113,7 +2332,7 @@ export class FlatFileImportOrchestrator {
                     }
                     const lower = liveEntity.Name.toLowerCase();
                     const needsWrite = mode === 'execute' && writeTargetNamesLower.has(lower);
-                    const check = checkEntityAndAncestorPermissions(liveEntity, contextUser, needsWrite);
+                    const check = checkEntityAndAncestorPermissions(liveEntity, contextUser, needsWrite, failClosed);
                     if (!check.Allowed) {
                         if (mode === 'execute' && (needsWrite || referencedParentNamesLower.has(lower))) {
                             throw new Error(check.Reason);
@@ -2130,6 +2349,7 @@ export class FlatFileImportOrchestrator {
         if (!provider || !Array.isArray(provider.Entities)) {
             return [];
         }
+        const failClosed = provider instanceof DatabaseProviderBase;
 
         const requestedNames = new Set<string>();
         for (const name of targetEntityNames ?? []) {
@@ -2154,10 +2374,10 @@ export class FlatFileImportOrchestrator {
             matched = matched.filter(e => {
                 const lower = e.Name.toLowerCase();
                 if (requestedNames.size === 0) {
-                    return checkEntityAndAncestorPermissions(e, contextUser, true).Allowed;
+                    return checkEntityAndAncestorPermissions(e, contextUser, true, failClosed).Allowed;
                 }
                 const needsWrite = mode === 'execute' && writeTargetNamesLower.has(lower);
-                const check = checkEntityAndAncestorPermissions(e, contextUser, needsWrite);
+                const check = checkEntityAndAncestorPermissions(e, contextUser, needsWrite, failClosed);
                 if (!check.Allowed) {
                     if (mode === 'execute' && (needsWrite || referencedParentNamesLower.has(lower))) {
                         throw new Error(check.Reason);
@@ -2255,6 +2475,7 @@ export class FlatFileImportOrchestrator {
     private async loadExistingParentKeysForPreview(
         request: FlatFilePreviewRequest,
         spec: FlatFileMappingSpec,
+        sheets: readonly FlatFileParsedSheet[],
         entities: readonly FlatFileEntityDescriptor[]
     ): Promise<Map<string, Set<string>>> {
         const merged = new Map<string, Set<string>>();
@@ -2273,6 +2494,7 @@ export class FlatFileImportOrchestrator {
         }
 
         const entityByNameLower = indexEntityDescriptorsByName(entities);
+        const targetExternalIdsByEntity = collectBatchExternalIdsByEntity(spec, sheets);
         const parentNames = collectReferencedParentEntityNames(spec);
         for (const parentName of parentNames) {
             const lower = parentName.toLowerCase();
@@ -2282,7 +2504,10 @@ export class FlatFileImportOrchestrator {
                 desc?.Name ?? parentName,
                 desc?.ID,
                 request.ContextUser,
-                { SkipContentHashHydration: true }
+                {
+                    SkipContentHashHydration: true,
+                    TargetExternalIDs: targetExternalIdsByEntity.get(lower),
+                }
             );
             const set = merged.get(lower) ?? new Set<string>();
             for (const extKey of existing.keys()) {
@@ -2324,7 +2549,7 @@ export class FlatFileImportOrchestrator {
                 contextUser,
                 {
                     SkipContentHashHydration: dryRunOnly || !isWriteTarget,
-                    TargetExternalIDs: isWriteTarget ? targetExternalIdsByEntity.get(lower) : undefined,
+                    TargetExternalIDs: targetExternalIdsByEntity.get(lower),
                 }
             );
             result.set(lower, loaded);
@@ -2367,8 +2592,12 @@ export class FlatFileImportOrchestrator {
             CreatedByUserID: request.ContextUser.ID,
             UpdatedByUserID: request.ContextUser.ID,
         };
+        let persistedLayout = layout;
         try {
-            await this.layoutStore.SaveLayout(request.CompanyIntegrationID, layout, request.ContextUser);
+            const saved = await this.layoutStore.SaveLayout(request.CompanyIntegrationID, layout, request.ContextUser);
+            if (saved) {
+                persistedLayout = saved;
+            }
         } catch (err) {
             LogError(
                 `[FlatFileImportOrchestrator] Import succeeded, but failed to persist saved layout '${layout.Name}': ${
@@ -2391,7 +2620,7 @@ export class FlatFileImportOrchestrator {
                 : undefined);
         if (syncTarget) {
             try {
-                await syncTarget(request.CompanyIntegrationID, layout, request.ContextUser);
+                await syncTarget(request.CompanyIntegrationID, persistedLayout, request.ContextUser);
                 return { LayoutSaved: true, EntityMapSyncSucceeded: true };
             } catch (err) {
                 const syncMsg = err instanceof Error ? err.message : String(err);
@@ -2460,18 +2689,19 @@ export class FlatFileImportOrchestrator {
             entity.SetMany({ [CONTENT_HASH_COLUMN]: input.ContentHash }, false);
         }
 
-        // Atomic record + record-map write via TransactionGroup when using default persistence on a
-        // DatabaseProviderBase and the entity PK is known pre-Submit (i.e. not a single auto-increment PK).
+        // Atomic record + record-map write via DatabaseProviderBase.BeginEntityTransaction() when using default
+        // persistence on a live DatabaseProviderBase. Unlike TransactionGroup, BeginEntityTransaction supports
+        // IS-A child chains (savepoint nesting), HasCompanions entities, auto-increment PKs, and composite PKs
+        // atomically across both SQL Server and PostgreSQL.
         const dbProvider = !this.hasCustomRecordMapStore
             ? resolveDatabaseProvider(this.metadataProvider, this.runViewProvider)
             : null;
         const canAtomicMapWrite =
             Boolean(dbProvider) &&
-            typeof dbProvider?.CreateTransactionGroup === 'function' &&
+            typeof dbProvider?.BeginEntityTransaction === 'function' &&
             Boolean(input.CompanyIntegrationID) &&
             Boolean(input.EntityID) &&
-            input.ExternalID.trim().length > 0 &&
-            !hasSingleAutoIncrementPrimaryKey(entity);
+            input.ExternalID.trim().length > 0;
 
         if (canAtomicMapWrite && dbProvider && input.CompanyIntegrationID && input.EntityID) {
             const atomicResult = await this.writeEntityAndRecordMapAtomically(
@@ -2513,92 +2743,97 @@ export class FlatFileImportOrchestrator {
     ): Promise<FlatFileRecordWriteResult | null> {
         const companyIntegrationID = input.CompanyIntegrationID!;
         const entityID = input.EntityID!;
-        const rv = new RunView(resolveRunViewProvider(this.runViewProvider, this.metadataProvider));
-        const filter = buildSingleRecordMapFilter(dbProvider, companyIntegrationID, entityID, input.ExternalID);
-        const existingMapView = await rv.RunView<MJCompanyIntegrationRecordMapEntity>(
-            {
-                EntityName: 'MJ: Company Integration Record Maps',
-                ExtraFilter: filter,
-                MaxRows: 1,
-                ResultType: 'entity_object',
-                BypassCache: true,
-            },
-            input.ContextUser
-        );
-        if (!existingMapView.Success) {
+        const txScope = await dbProvider.BeginEntityTransaction();
+        try {
+            const savedEntity = await entity.Save();
+            if (!savedEntity) {
+                await txScope.Rollback();
+                const detail = entity.LatestResult?.CompleteMessage ?? 'Entity validation/save failed.';
+                return {
+                    Success: false,
+                    Action: isUpdate ? 'Update' : 'Create',
+                    ErrorMessage: detail,
+                };
+            }
+
+            const recordId = serializeEntityRecordId(entity, input.ExistingMJRecordID);
+            if (!recordId) {
+                await txScope.Rollback();
+                return {
+                    Success: false,
+                    Action: isUpdate ? 'Update' : 'Create',
+                    ErrorMessage: `Entity '${input.EntityName}' saved without a serializable primary key.`,
+                };
+            }
+
+            const rv = new RunView(resolveRunViewProvider(this.runViewProvider, this.metadataProvider));
+            const filter = buildSingleRecordMapFilter(dbProvider, companyIntegrationID, entityID, input.ExternalID);
+            const existingMapView = await rv.RunView<MJCompanyIntegrationRecordMapEntity>(
+                {
+                    EntityName: 'MJ: Company Integration Record Maps',
+                    ExtraFilter: filter,
+                    MaxRows: 1,
+                    SkipTotalRowCount: true,
+                    ResultType: 'entity_object',
+                    BypassCache: true,
+                },
+                input.ContextUser
+            );
+            if (!existingMapView.Success) {
+                await txScope.Rollback();
+                return {
+                    Success: false,
+                    Action: isUpdate ? 'Update' : 'Create',
+                    ErrorMessage: `Failed to query record map inside atomic transaction: ${existingMapView.ErrorMessage ?? 'unknown error'}`,
+                };
+            }
+
+            const mapEntity =
+                existingMapView.Results.length > 0
+                    ? existingMapView.Results[0]
+                    : await md.GetEntityObject<MJCompanyIntegrationRecordMapEntity>(
+                          'MJ: Company Integration Record Maps',
+                          input.ContextUser
+                      );
+            if (!mapEntity) {
+                await txScope.Rollback();
+                return {
+                    Success: false,
+                    Action: isUpdate ? 'Update' : 'Create',
+                    ErrorMessage: `Could not instantiate 'MJ: Company Integration Record Maps' inside atomic transaction.`,
+                };
+            }
+
+            if (existingMapView.Results.length === 0) {
+                mapEntity.CompanyIntegrationID = companyIntegrationID;
+                mapEntity.EntityID = entityID;
+                mapEntity.ExternalSystemRecordID = input.ExternalID;
+                mapEntity.Origin = isUpdate ? 'Adopted' : 'Created';
+            }
+            mapEntity.EntityRecordID = recordId;
+
+            const savedMap = await mapEntity.Save();
+            if (!savedMap) {
+                await txScope.Rollback();
+                const detail = mapEntity.LatestResult?.CompleteMessage ?? 'Record map save failed.';
+                return {
+                    Success: false,
+                    Action: isUpdate ? 'Update' : 'Create',
+                    ErrorMessage: detail,
+                };
+            }
+
+            await txScope.Commit();
             return {
-                Success: false,
+                Success: true,
+                MJRecordID: recordId,
                 Action: isUpdate ? 'Update' : 'Create',
-                ErrorMessage: `Failed to query record map before atomic save: ${existingMapView.ErrorMessage ?? 'unknown error'}`,
+                RecordMapPersisted: true,
             };
+        } catch (err) {
+            await txScope.Rollback();
+            throw err;
         }
-
-        const mapEntity =
-            existingMapView.Results.length > 0
-                ? existingMapView.Results[0]
-                : await md.GetEntityObject<MJCompanyIntegrationRecordMapEntity>(
-                      'MJ: Company Integration Record Maps',
-                      input.ContextUser
-                  );
-        if (!mapEntity) {
-            return null;
-        }
-
-        const tg = await dbProvider.CreateTransactionGroup();
-        entity.TransactionGroup = tg;
-        const queuedEntity = await entity.Save();
-        if (!queuedEntity) {
-            const detail = entity.LatestResult?.CompleteMessage ?? 'Entity validation/save failed.';
-            return {
-                Success: false,
-                Action: isUpdate ? 'Update' : 'Create',
-                ErrorMessage: detail,
-            };
-        }
-
-        const recordId = serializeEntityRecordId(entity, input.ExistingMJRecordID);
-        if (!recordId) {
-            return null;
-        }
-
-        if (existingMapView.Results.length === 0) {
-            mapEntity.CompanyIntegrationID = companyIntegrationID;
-            mapEntity.EntityID = entityID;
-            mapEntity.ExternalSystemRecordID = input.ExternalID;
-            mapEntity.Origin = isUpdate ? 'Adopted' : 'Created';
-        }
-        mapEntity.EntityRecordID = recordId;
-        mapEntity.TransactionGroup = tg;
-        const queuedMap = await mapEntity.Save();
-        if (!queuedMap) {
-            const detail = mapEntity.LatestResult?.CompleteMessage ?? 'Record map validation failed.';
-            return {
-                Success: false,
-                Action: isUpdate ? 'Update' : 'Create',
-                ErrorMessage: detail,
-            };
-        }
-
-        const committed = await tg.Submit();
-        if (!committed) {
-            const detail =
-                entity.LatestResult?.CompleteMessage ||
-                mapEntity.LatestResult?.CompleteMessage ||
-                'Atomic TransactionGroup commit failed for entity and record map.';
-            return {
-                Success: false,
-                Action: isUpdate ? 'Update' : 'Create',
-                ErrorMessage: detail,
-            };
-        }
-
-        const finalRecordId = serializeEntityRecordId(entity, recordId);
-        return {
-            Success: true,
-            MJRecordID: finalRecordId,
-            Action: isUpdate ? 'Update' : 'Create',
-            RecordMapPersisted: true,
-        };
     }
 
     private createDefaultRecordMapStore(): FlatFileRecordMapStore {
@@ -2611,25 +2846,55 @@ export class FlatFileImportOrchestrator {
                 const dbProvider = resolveDatabaseProvider(this.metadataProvider, this.runViewProvider);
                 const rv = new RunView(resolveRunViewProvider(this.runViewProvider, this.metadataProvider));
 
-                // When scoped external IDs are known and fit within RecordMapBatch's chunk ceiling,
-                // read only the needed map rows in bounded chunks instead of scanning the entire table.
+                // When scoped external IDs are known and empty, no existing rows can match — avoid a full-table scan.
                 const targetIds = options?.TargetExternalIDs ? Array.from(options.TargetExternalIDs) : null;
+                if (targetIds && targetIds.length === 0) {
+                    return map;
+                }
+
+                // When scoped external IDs fit within RecordMapBatch's chunk ceiling, read only the needed map
+                // rows in bounded chunks instead of scanning the entire table.
                 if (
                     dbProvider &&
                     targetIds &&
                     targetIds.length > 0 &&
                     targetIds.length <= RecordMapBatch.CHUNK_SIZE_CEILING
                 ) {
+                    const isPostgres = dbProvider.Dialect.PlatformKey === 'postgresql';
+                    const q = dbProvider.Dialect;
+                    const baseFilter = isPostgres
+                        ? buildRecordMapFilter(dbProvider, companyIntegrationID, entityID)
+                        : '';
+
                     for (let i = 0; i < targetIds.length; i += RecordMapBatch.ChunkSize) {
                         const chunk = targetIds.slice(i, i + RecordMapBatch.ChunkSize);
-                        const chunkRes = await RecordMapBatch.ReadChunk(
-                            rv,
-                            dbProvider.Dialect,
-                            companyIntegrationID,
-                            entityID,
-                            chunk,
-                            contextUser
-                        );
+                        const chunkRes = isPostgres
+                            ? await rv.RunView<{
+                                  ID: string;
+                                  ExternalSystemRecordID: string;
+                                  EntityRecordID: string;
+                              }>(
+                                  {
+                                      EntityName: 'MJ: Company Integration Record Maps',
+                                      ExtraFilter:
+                                          `${baseFilter} AND LOWER(${q.QuoteIdentifier('ExternalSystemRecordID')}) IN ` +
+                                          `(${chunk.map(id => QuoteTextLiteral(id.toLowerCase(), q)).join(',')})`,
+                                      Fields: ['ID', 'ExternalSystemRecordID', 'EntityRecordID'],
+                                      IgnoreMaxRows: true,
+                                      SkipTotalRowCount: true,
+                                      ResultType: 'simple',
+                                      BypassCache: true,
+                                  },
+                                  contextUser
+                              )
+                            : await RecordMapBatch.ReadChunk(
+                                  rv,
+                                  q,
+                                  companyIntegrationID,
+                                  entityID,
+                                  chunk,
+                                  contextUser
+                              );
                         if (!chunkRes.Success) {
                             throw new Error(
                                 `Failed to load record maps: ${chunkRes.ErrorMessage ?? 'unknown error'}`
@@ -2638,7 +2903,10 @@ export class FlatFileImportOrchestrator {
                         for (const row of chunkRes.Results) {
                             const key = row.ExternalSystemRecordID.trim().toLowerCase();
                             if (key.length > 0 && !map.has(key)) {
-                                map.set(key, { EntityRecordID: row.EntityRecordID });
+                                map.set(key, {
+                                    EntityRecordID: row.EntityRecordID,
+                                    ExternalSystemRecordID: row.ExternalSystemRecordID,
+                                });
                             }
                         }
                     }
@@ -2657,6 +2925,7 @@ export class FlatFileImportOrchestrator {
                                 Fields: ['ExternalSystemRecordID', 'EntityRecordID'],
                                 StartRow: startRow,
                                 MaxRows: RECORD_MAP_LOAD_PAGE_SIZE,
+                                SkipTotalRowCount: true,
                                 ResultType: 'simple',
                                 BypassCache: true,
                             },
@@ -2672,6 +2941,7 @@ export class FlatFileImportOrchestrator {
                             if (key.length > 0 && !map.has(key)) {
                                 map.set(key, {
                                     EntityRecordID: row.EntityRecordID,
+                                    ExternalSystemRecordID: row.ExternalSystemRecordID,
                                 });
                             }
                         }
@@ -2771,6 +3041,7 @@ export class FlatFileImportOrchestrator {
                 return ReadSavedFlatFileLayouts(ci.Configuration);
             },
             SaveLayout: async (companyIntegrationID, layout, contextUser) => {
+                let persistedLayout = layout;
                 await runSerializedByKey(layoutSaveQueues, companyIntegrationID.toLowerCase(), async () => {
                     const md = this.metadataProvider ?? new Metadata();
                     const ci = await md.GetEntityObject<MJCompanyIntegrationEntity>(
@@ -2784,14 +3055,17 @@ export class FlatFileImportOrchestrator {
                     if (!loaded) {
                         throw new Error(`CompanyIntegration '${companyIntegrationID}' could not be loaded to save layout.`);
                     }
-                    ci.Configuration = UpsertSavedFlatFileLayout(ci.Configuration, layout);
+                    const upserted = upsertSavedFlatFileLayoutInternal(ci.Configuration, layout);
+                    ci.Configuration = upserted.ConfigJson;
                     const saved = await ci.Save();
                     if (!saved) {
                         throw new Error(
                             `Failed to save flat-file layout on CompanyIntegration: ${ci.LatestResult?.CompleteMessage ?? 'unknown error'}`
                         );
                     }
+                    persistedLayout = upserted.PersistedLayout;
                 });
+                return persistedLayout;
             },
         };
     }
@@ -2809,45 +3083,96 @@ export function CreateMJFlatFileRunLogger(
 ): FlatFileRunLogger {
     const ownerTokenByRunId = new Map<string, string>();
     const ownershipByRunId = new Map<string, RunOwnershipService>();
+    const lostRuns = new Set<string>();
+    const cancelledRuns = new Set<string>();
     const leaseMinutes = Math.max(
         RunOwnershipService.DEFAULT_LEASE_MINUTES,
         Math.ceil(FLAT_FILE_RUN_LEASE_MS / 60_000)
     );
 
     const resolveDbProvider = (): DatabaseProviderBase | null => {
-        const candidate = provider ?? Metadata.Provider;
-        return candidate instanceof DatabaseProviderBase ? candidate : null;
+        return resolveDatabaseProvider(provider, runViewProvider) ?? null;
+    };
+
+    const cleanupRunOwnership = (runID: string): void => {
+        const ownership = ownershipByRunId.get(runID);
+        ownership?.StopHeartbeat();
+        ownershipByRunId.delete(runID);
+        ownerTokenByRunId.delete(runID);
+        lostRuns.delete(runID);
+        cancelledRuns.delete(runID);
     };
 
     return {
-        CheckActiveRun: async (companyIntegrationID, contextUser) => {
+        CheckActiveRun: async (companyIntegrationID, contextUser, excludeRunID) => {
             const rvProvider = resolveRunViewProvider(runViewProvider, provider);
-            if (!rvProvider && !resolveDbProvider()) {
+            const dbProv = resolveDbProvider();
+            if (!rvProvider && !dbProv) {
                 return null;
             }
             const rv = new RunView(rvProvider);
-            const dbProv = resolveDbProvider();
             const ciCol = dbProv ? dbProv.Dialect.QuoteIdentifier('CompanyIntegrationID') : 'CompanyIntegrationID';
             const statusCol = dbProv ? dbProv.Dialect.QuoteIdentifier('Status') : 'Status';
-            const ciLit = QuoteTextLiteral(companyIntegrationID, dbProv?.Dialect);
-            const res = await rv.RunView<{ ID: string; LeaseExpiresAt?: string | Date | null }>(
+            const ciLit = dbProv
+                ? dbProv.Dialect.QuoteStringLiteral(companyIntegrationID)
+                : `'${EscapeSQLString(companyIntegrationID)}'`;
+            const idCol = dbProv ? dbProv.Dialect.QuoteIdentifier('ID') : 'ID';
+            const excludeClause =
+                excludeRunID && excludeRunID.trim().length > 0
+                    ? ` AND ${idCol} <> ${
+                          dbProv
+                              ? dbProv.Dialect.QuoteStringLiteral(excludeRunID)
+                              : `'${EscapeSQLString(excludeRunID)}'`
+                      }`
+                    : '';
+
+            let extraFilter: string;
+            if (dbProv) {
+                const ownerCol = dbProv.Dialect.QuoteIdentifier('OwnerToken');
+                const leaseCol = dbProv.Dialect.QuoteIdentifier('LeaseExpiresAt');
+                extraFilter =
+                    `${ciCol} = ${ciLit} AND ${statusCol} = 'In Progress'` +
+                    ` AND ${ownerCol} IS NOT NULL AND ${leaseCol} IS NOT NULL` +
+                    ` AND ${leaseCol} >= ${dbProv.Dialect.CurrentTimestampUTC()}${excludeClause}`;
+            } else {
+                extraFilter = `${ciCol} = ${ciLit} AND ${statusCol} = 'In Progress'${excludeClause}`;
+            }
+
+            const res = await rv.RunView<{
+                ID: string;
+                OwnerToken?: string | null;
+                LeaseExpiresAt?: string | Date | null;
+            }>(
                 {
                     EntityName: 'MJ: Company Integration Runs',
-                    ExtraFilter: `${ciCol} = ${ciLit} AND ${statusCol} = 'In Progress'`,
+                    ExtraFilter: extraFilter,
                     OrderBy: 'StartedAt DESC',
-                    Fields: ['ID', 'LeaseExpiresAt'],
-                    MaxRows: 5,
+                    Fields: ['ID', 'OwnerToken', 'LeaseExpiresAt'],
+                    MaxRows: dbProv ? 1 : 25,
+                    SkipTotalRowCount: true,
                     ResultType: 'simple',
                     BypassCache: true,
                 },
                 contextUser
             );
             if (!res.Success) {
-                return null;
+                throw new Error(
+                    `Failed to verify active integration runs for '${companyIntegrationID}': ${res.ErrorMessage ?? 'unknown error'}`
+                );
+            }
+            if (dbProv) {
+                return res.Results[0]?.ID ?? null;
             }
             const nowMs = Date.now();
             for (const row of res.Results) {
-                if (row.LeaseExpiresAt == null || new Date(row.LeaseExpiresAt).getTime() >= nowMs) {
+                if (excludeRunID && identifiersEqual(row.ID, excludeRunID)) {
+                    continue;
+                }
+                if (
+                    row.OwnerToken != null &&
+                    row.LeaseExpiresAt != null &&
+                    new Date(row.LeaseExpiresAt).getTime() >= nowMs
+                ) {
                     return row.ID;
                 }
             }
@@ -2873,34 +3198,45 @@ export function CreateMJFlatFileRunLogger(
                 );
             }
             const statusLower = (run.Status ?? '').trim().toLowerCase();
-            if (
-                statusLower === 'in progress' ||
-                statusLower === 'queued' ||
-                statusLower === 'pending' ||
-                statusLower === 'success'
-            ) {
+            if (statusLower !== 'failed' && statusLower !== 'cancelled' && statusLower !== 'canceled') {
                 throw new FlatFileRetryValidationError(
                     retryOfRunID,
-                    `Run '${retryOfRunID}' has status '${run.Status}' and cannot be retried. Only failed, cancelled, or partially errored runs can be retried.`
+                    `Run '${retryOfRunID}' has status '${run.Status}' and cannot be retried. Only Failed or Cancelled runs can be retried.`
                 );
             }
-            if (run.ConfigData && externalKeySignature) {
+            if (run.ConfigData && run.ConfigData.trim().length > 0) {
+                let parsed: unknown;
                 try {
-                    const parsed = JSON.parse(run.ConfigData) as Record<string, unknown>;
-                    const priorKeySig =
-                        typeof parsed['ExternalKeySignature'] === 'string'
-                            ? parsed['ExternalKeySignature']
-                            : null;
-                    if (priorKeySig && priorKeySig !== externalKeySignature) {
-                        throw new FlatFileRetryValidationError(
-                            retryOfRunID,
-                            `Retry mapping changed ExternalKeyColumns or row-expansion suffix relative to run '${retryOfRunID}'. Restore the original key columns or run a fresh import to avoid duplicate records.`
-                        );
-                    }
-                } catch (err) {
-                    if (err instanceof FlatFileRetryValidationError) {
-                        throw err;
-                    }
+                    parsed = JSON.parse(run.ConfigData);
+                } catch {
+                    throw new FlatFileRetryValidationError(
+                        retryOfRunID,
+                        `Retry run '${retryOfRunID}' has malformed ConfigData metadata and cannot be safely retried.`
+                    );
+                }
+                if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+                    throw new FlatFileRetryValidationError(
+                        retryOfRunID,
+                        `Retry run '${retryOfRunID}' has invalid ConfigData metadata and cannot be safely retried.`
+                    );
+                }
+                const obj = parsed as Record<string, unknown>;
+                const runType = typeof obj['RunType'] === 'string' ? obj['RunType'].trim() : '';
+                if (runType.length > 0 && runType !== FLAT_FILE_DIRECT_RUN_TYPE) {
+                    throw new FlatFileRetryValidationError(
+                        retryOfRunID,
+                        `Run '${retryOfRunID}' is not a direct flat-file import run (RunType='${runType}') and cannot be retried via flat-file import.`
+                    );
+                }
+                const priorKeySig =
+                    typeof obj['ExternalKeySignature'] === 'string'
+                        ? obj['ExternalKeySignature']
+                        : null;
+                if (externalKeySignature && priorKeySig && priorKeySig !== externalKeySignature) {
+                    throw new FlatFileRetryValidationError(
+                        retryOfRunID,
+                        `Retry mapping changed ExternalKeyColumns or row-expansion suffix relative to run '${retryOfRunID}'. Restore the original key columns or run a fresh import to avoid duplicate records.`
+                    );
                 }
             }
         },
@@ -2941,14 +3277,40 @@ export function CreateMJFlatFileRunLogger(
                     );
                 }
                 const ownership = new RunOwnershipService(dbProv, run.ID, leaseMinutes, contextUser);
-                const claimed = await ownership.Claim();
+                let claimed = false;
+                let claimErr: unknown;
+                try {
+                    claimed = await ownership.Claim();
+                } catch (err) {
+                    claimErr = err;
+                }
                 if (!claimed) {
+                    // Best-effort mark the unclaimed run Failed so it does not linger in 'In Progress' state.
+                    try {
+                        run.Status = 'Failed';
+                        run.EndedAt = new Date();
+                        run.Comments = 'Failed to acquire atomic run ownership lease on startup.';
+                        await run.Save();
+                    } catch {
+                        // Best-effort cleanup only.
+                    }
+                    if (claimErr) {
+                        throw claimErr;
+                    }
                     throw new FlatFileRunOwnershipLostError(
                         `Failed to atomically claim newly created run '${run.ID}' via RunOwnershipService.`
                     );
                 }
                 ownershipByRunId.set(run.ID, ownership);
                 ownerTokenByRunId.set(run.ID, ownership.OwnerToken);
+                ownership.StartHeartbeat({
+                    onLost: () => {
+                        lostRuns.add(run.ID);
+                    },
+                    onCancelRequested: () => {
+                        cancelledRuns.add(run.ID);
+                    },
+                });
                 return run.ID;
             }
 
@@ -2966,16 +3328,22 @@ export function CreateMJFlatFileRunLogger(
             return run.ID;
         },
         RenewLease: async (runID, contextUser) => {
+            if (lostRuns.has(runID)) {
+                cleanupRunOwnership(runID);
+                return { OwnershipLost: true };
+            }
+            if (cancelledRuns.has(runID)) {
+                return { CancelRequested: true };
+            }
             const ownership = ownershipByRunId.get(runID);
             if (ownership) {
                 const res = await ownership.Renew();
                 if (!res.Renewed) {
-                    ownership.StopHeartbeat();
-                    ownershipByRunId.delete(runID);
-                    ownerTokenByRunId.delete(runID);
+                    cleanupRunOwnership(runID);
                     return { OwnershipLost: true };
                 }
                 if (res.CancelRequested) {
+                    cancelledRuns.add(runID);
                     return { CancelRequested: true };
                 }
                 return undefined;
@@ -3013,9 +3381,22 @@ export function CreateMJFlatFileRunLogger(
             return undefined;
         },
         CheckOwnership: async (runID, _contextUser) => {
+            if (lostRuns.has(runID)) {
+                cleanupRunOwnership(runID);
+                return { Owned: false, CancelRequested: false };
+            }
+            if (cancelledRuns.has(runID)) {
+                return { Owned: true, CancelRequested: true };
+            }
             const ownership = ownershipByRunId.get(runID);
             if (ownership) {
-                return ownership.CheckBoundary();
+                const boundary = await ownership.CheckBoundary();
+                if (!boundary.Owned) {
+                    cleanupRunOwnership(runID);
+                } else if (boundary.CancelRequested) {
+                    cancelledRuns.add(runID);
+                }
+                return boundary;
             }
             return { Owned: true, CancelRequested: false };
         },
@@ -3054,24 +3435,36 @@ export function CreateMJFlatFileRunLogger(
             try {
                 if (ownership) {
                     ownership.StopHeartbeat();
-                    const boundary = await ownership.CheckBoundary();
-                    if (!boundary.Owned) {
-                        LogError(
-                            `[FlatFileImportOrchestrator] Skipping FinishRun for '${info.RunID}' because RunOwnershipService fence check failed.`
+                    const dbProv = resolveDbProvider();
+                    if (dbProv && ownership.FenceToken != null) {
+                        // Fenced single-statement metrics write: never clobbers OwnerToken/FenceToken or
+                        // a reclaimed run row even if another worker reclaimed between CheckBoundary and Release.
+                        const d = dbProv.Dialect;
+                        const schema = d.QuoteIdentifier(dbProv.MJCoreSchemaName);
+                        const table = d.QuoteIdentifier('CompanyIntegrationRun');
+                        const ph = (i: number) => dbProv.BuildParameterPlaceholder(i);
+                        await dbProv.ExecuteSQL(
+                            `UPDATE ${schema}.${table} SET ` +
+                                `${d.QuoteIdentifier('TotalRecords')} = ${ph(0)}, ` +
+                                `${d.QuoteIdentifier('Comments')} = ${ph(1)}, ` +
+                                `${d.QuoteIdentifier('ErrorLog')} = ${ph(2)} ` +
+                                `WHERE ${d.QuoteIdentifier('ID')} = ${ph(3)} ` +
+                                `AND ${d.QuoteIdentifier('OwnerToken')} = ${ph(4)} ` +
+                                `AND ${d.QuoteIdentifier('FenceToken')} = ${ph(5)}`,
+                            [
+                                info.TotalRecords,
+                                info.Comments,
+                                info.ErrorLog ?? null,
+                                info.RunID,
+                                ownership.OwnerToken,
+                                ownership.FenceToken,
+                            ],
+                            {
+                                isMutation: true,
+                                description: 'CompanyIntegrationRun final metrics write (ownership-guarded)',
+                            },
+                            contextUser
                         );
-                        return;
-                    }
-                    const md = provider ?? new Metadata();
-                    const run = await md.GetEntityObject<MJCompanyIntegrationRunEntity>(
-                        'MJ: Company Integration Runs',
-                        contextUser
-                    );
-                    if (run && (await run.Load(info.RunID))) {
-                        run.TotalRecords = info.TotalRecords;
-                        run.Comments = info.Comments;
-                        run.ErrorLog = info.ErrorLog ?? null;
-                        ownership.SyncEntityOwnershipFields(run);
-                        await run.Save();
                     }
                     const released = await ownership.Release(info.Status);
                     if (!released) {
@@ -3119,24 +3512,35 @@ export function CreateMJFlatFileRunLogger(
                     throw new Error(msg);
                 }
             } finally {
-                ownership?.StopHeartbeat();
-                ownershipByRunId.delete(info.RunID);
-                ownerTokenByRunId.delete(info.RunID);
+                cleanupRunOwnership(info.RunID);
             }
         },
     };
 }
 
-/**
- * Returns true when an entity's primary key is a single server-assigned auto-increment column
- * (the one shape whose key is unavailable before `TransactionGroup.Submit()`).
- */
-function hasSingleAutoIncrementPrimaryKey(entity: BaseEntity): boolean {
-    const pks = entity.EntityInfo?.PrimaryKeys;
-    return Array.isArray(pks) && pks.length === 1 && pks[0].AutoIncrement === true;
-}
-
 // ─── Internal Helpers ────────────────────────────────────────────────
+
+function parseConfigObjectStrict(configJson: string | null | undefined): Record<string, unknown> {
+    if (!configJson || configJson.trim().length === 0) {
+        return {};
+    }
+    let parsed: unknown;
+    try {
+        parsed = JSON.parse(configJson);
+    } catch (err) {
+        throw new Error(
+            `Cannot upsert flat-file saved layout: CompanyIntegration.Configuration contains malformed JSON (${
+                err instanceof Error ? err.message : String(err)
+            }).`
+        );
+    }
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        throw new Error(
+            'Cannot upsert flat-file saved layout: CompanyIntegration.Configuration must be a JSON object.'
+        );
+    }
+    return { ...(parsed as Record<string, unknown>) };
+}
 
 function parseConfigObject(configJson: string | null | undefined): Record<string, unknown> {
     if (!configJson || configJson.trim().length === 0) {
@@ -3361,7 +3765,8 @@ async function parseAllInputFiles(
 function checkEntityAndAncestorPermissions(
     entity: EntityInfo,
     contextUser: UserInfo,
-    requireWrite: boolean
+    requireWrite: boolean,
+    failClosedOnMissingPermissions: boolean = false
 ): { Allowed: boolean; Reason: string } {
     const chain: EntityInfo[] = [entity];
     if (entity.IsChildType && Array.isArray(entity.ParentChain)) {
@@ -3369,6 +3774,12 @@ function checkEntityAndAncestorPermissions(
     }
     for (const item of chain) {
         if (typeof item.GetUserPermisions !== 'function') {
+            if (failClosedOnMissingPermissions) {
+                return {
+                    Allowed: false,
+                    Reason: `Access denied: unable to verify permissions for entity '${item.Name}'.`,
+                };
+            }
             continue;
         }
         const perms = item.GetUserPermisions(contextUser);
@@ -3862,6 +4273,7 @@ function collectBatchExternalIdsByEntity(
     sheets: readonly FlatFileParsedSheet[]
 ): Map<string, Set<string>> {
     const result = new Map<string, Set<string>>();
+    const unscopedEntitiesLower = new Set<string>();
     const sheetsByKey = new Map<string, FlatFileParsedSheet>();
     for (const sheet of sheets) {
         sheetsByKey.set(BuildFlatFileSheetKey(sheet.FileName, sheet.SheetName), sheet);
@@ -3883,6 +4295,7 @@ function collectBatchExternalIdsByEntity(
             return sheet !== undefined;
         });
         if (!canNarrow) {
+            unscopedEntitiesLower.add(entityLower);
             continue;
         }
         const keys = new Set<string>();
@@ -3907,6 +4320,42 @@ function collectBatchExternalIdsByEntity(
         }
         result.set(entityLower, keys);
     }
+
+    // Union parent external keys referenced via ReferenceMappings (covers both self-referencing entities
+    // referencing pre-existing parents and read-only parent entities not present as write-target slices).
+    for (const slice of spec.EntitySlices) {
+        const refs = slice.ReferenceMappings ?? [];
+        if (refs.length === 0) {
+            continue;
+        }
+        const sheet = sheetsByKey.get(BuildFlatFileSheetKey(slice.SourceFileName, slice.SourceSheetName));
+        for (const ref of refs) {
+            const parentLower = ref.ParentEntityName.trim().toLowerCase();
+            if (!parentLower) {
+                continue;
+            }
+            if (!sheet) {
+                unscopedEntitiesLower.add(parentLower);
+                result.delete(parentLower);
+                continue;
+            }
+            if (unscopedEntitiesLower.has(parentLower)) {
+                continue;
+            }
+            const keys = result.get(parentLower) ?? new Set<string>();
+            for (const row of sheet.Rows) {
+                const raw = Object.prototype.hasOwnProperty.call(row, ref.SourceParentKeyColumn)
+                    ? row[ref.SourceParentKeyColumn]
+                    : undefined;
+                const trimmed = raw === null || raw === undefined ? '' : String(raw).trim();
+                if (trimmed.length > 0) {
+                    keys.add(FormatEscapedCompositeKey([trimmed]).toLowerCase());
+                }
+            }
+            result.set(parentLower, keys);
+        }
+    }
+
     return result;
 }
 

@@ -1657,4 +1657,133 @@ describe('FlatFileImportWizardWidgetComponent (DOM)', () => {
     fixture.detectChanges();
     expect(instance.ValidationFilter).toBe('all');
   });
+
+  it('covers Pass 8 UI fixes: exact chip counts & truncation notices, dedicated DeferredParentValidationNotice, ManuallyCleared reset on entity switch, null/Step-3 CompanyIntegrationID reactivity, canonical UUID selection, SliceID dedup/sanitization, and non-flat-file run cross-check', async () => {
+    const CI_UPPER = 'AAAAAAAA-AAAA-4AAA-8AAA-AAAAAAAAAAAA';
+    const CI_OTHER = 'BBBBBBBB-BBBB-4BBB-8BBB-BBBBBBBBBBBB';
+    const CI_NON_FF = 'CCCCCCCC-CCCC-4CCC-8CCC-CCCCCCCCCCCC';
+    const { fixture, instance } = await renderWidget({
+      integrations: [
+        { ID: CI_UPPER, Name: 'CSV One', IntegrationID: FLAT_FILE_INTEGRATION_ID, IsActive: true, Configuration: null },
+        { ID: CI_OTHER, Name: 'CSV Two', IntegrationID: FLAT_FILE_INTEGRATION_ID, IsActive: true, Configuration: null },
+        { ID: CI_NON_FF, Name: 'Salesforce Prod', IntegrationID: '99999999-9999-4999-8999-999999999999', IsActive: true, Configuration: null },
+      ],
+    });
+    instance.LoadExistingParentKeysFn = async () => {
+      throw new Error('simulated parent lookup outage');
+    };
+
+    // 1. SelectIntegration canonicalizes lowercase UUID to match option casing in Summaries
+    instance.SelectIntegration(CI_UPPER.toLowerCase());
+    expect(instance.SelectedIntegrationID).toBe(CI_UPPER);
+
+    // 2. IsRunRetryable rejects non-flat-file connection runs even if CanRetry was omitted
+    expect(
+      instance.IsRunRetryable({
+        RunID: 'RUN-SF-1',
+        CompanyIntegrationID: CI_NON_FF,
+        IntegrationName: 'Salesforce Prod',
+        Status: 'Failed',
+        StatusColor: 'error',
+        TotalRecords: 5,
+        RelativeTime: '1m ago',
+        RunByUser: 'Admin',
+      })
+    ).toBe(false);
+
+    // 3. OnSliceEntityChange clears ManuallyCleared on column mappings
+    instance.HandleParsedFiles([
+      { FileName: 'orders.csv', ContentText: 'OrderNumber,CustomerCode,TotalAmount\nORD-1,C1,10.00' },
+    ]);
+    const slice = instance.EditableSlices[0];
+    instance.OnColumnDestinationChange(slice, slice.ColumnMappings[0], '');
+    expect(slice.ColumnMappings[0].ManuallyCleared).toBe(true);
+    instance.OnSliceEntityChange(slice, 'Customers');
+    expect(slice.ColumnMappings[0].ManuallyCleared).toBe(false);
+
+    // 4. Dedicated DeferredParentValidationNotice renders in Step 3 even when InfoBanner is already occupied
+    instance.OnSliceEntityChange(slice, 'Orders');
+    slice.ReferenceMappings = [
+      { DestinationField: 'CustomerID', ParentEntityName: 'Customers', SourceParentKeyColumn: 'CustomerCode', IsRequired: true },
+    ];
+    instance.InfoBanner = 'Existing AI suggestion notice';
+    instance.GoToStep(3);
+    await new Promise(resolve => setTimeout(resolve, 0));
+    fixture.detectChanges();
+    expect(instance.DeferredParentValidationNotice).toMatch(/server will re-validate/i);
+    expect(Query(fixture, '[data-banner="deferred-parent-validation"]')).not.toBeNull();
+    expect(instance.InfoBanner).toBe('Existing AI suggestion notice');
+
+    // 5. Exact All chip count & truncation notice when TruncatedIssueCount > 0 (including empty filtered bucket)
+    instance.DryRunReport = {
+      IsValid: false,
+      TotalInputRows: 500,
+      TotalPlannedRecords: 500,
+      ExpandedRecordCount: 0,
+      DeduplicatedCount: 0,
+      ErrorCount: 120,
+      WarningCount: 40,
+      TruncatedIssueCount: 150,
+      LoadOrder: instance.LoadOrder,
+      PerEntityCounts: [{ EntityName: 'Orders', Layer: 0, RecordCount: 500, ErrorCount: 120 }],
+      Issues: [
+        {
+          Severity: 'error',
+          Code: 'MISSING_REQUIRED_FIELD',
+          Message: 'Missing field',
+          FileName: 'orders.csv',
+          SheetName: 'orders',
+          RowNumber: 2,
+          EntityName: 'Orders',
+        },
+      ],
+    };
+    instance.SetValidationFilter('all');
+    fixture.detectChanges();
+    expect(instance.TotalDryRunIssueCount).toBe(160);
+    const allChipCount = Query(fixture, 'mj-filter-chip .mj-filter-chip-count')?.textContent?.trim();
+    expect(allChipCount).toContain('160');
+    expect(Query(fixture, '[data-notice="issues-truncated"]')?.textContent).toContain('150 omitted');
+
+    instance.SetValidationFilter('warning');
+    fixture.detectChanges();
+    expect(Query(fixture, '[data-notice="issues-truncated"]')?.textContent).toContain('40 matching issue(s) were omitted');
+
+    // 6. Reactive @Input() CompanyIntegrationID on Step 3 re-runs preflight instead of blanking Step 3, and setting null clears SelectedIntegrationID
+    instance.CompanyIntegrationID = CI_OTHER;
+    fixture.detectChanges();
+    expect(instance.SelectedIntegrationID).toBe(CI_OTHER);
+    expect(instance.DryRunReport).not.toBeNull();
+
+    instance.CompanyIntegrationID = null;
+    fixture.detectChanges();
+    expect(instance.SelectedIntegrationID).toBeNull();
+
+    // 7. BuildEditableSlicesFromSavedLayout sanitizes and deduplicates SliceIDs
+    const dupSlices = BuildEditableSlicesFromSavedLayout(
+      {
+        LayoutID: 'lay-dup',
+        Name: 'Dup SliceIDs',
+        FingerprintHash: 'fp-1',
+        NormalizedHeaders: ['ordernumber'],
+        UpdatedAt: '2026-01-01T00:00:00Z',
+        UsageCount: 1,
+        MappingSpec: {
+          Version: '1.0',
+          LayoutFingerprintHash: 'fp-1',
+          Name: 'Dup SliceIDs',
+          RejectOnValidationError: true,
+          EntitySlices: [
+            { SliceID: 'bad slice/id!', SourceFileName: 'orders.csv', SourceSheetName: 'orders', TargetEntityName: 'Orders', ExternalKeyColumns: ['OrderNumber'], FieldMappings: [] },
+            { SliceID: 'bad slice/id!', SourceFileName: 'orders.csv', SourceSheetName: 'orders', TargetEntityName: 'Orders', ExternalKeyColumns: ['OrderNumber'], FieldMappings: [] },
+          ],
+        },
+      },
+      instance.ParsedSheets,
+      instance.AvailableEntities
+    );
+    expect(dupSlices).toHaveLength(2);
+    expect(dupSlices[0].SliceID).toBe('bad-slice-id');
+    expect(dupSlices[1].SliceID).toBe('bad-slice-id-2');
+  });
 });

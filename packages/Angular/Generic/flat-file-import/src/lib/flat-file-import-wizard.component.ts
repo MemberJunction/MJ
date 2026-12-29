@@ -110,6 +110,9 @@ const EMPTY_LOAD_ORDER: FlatFileLoadOrderResult = {
   SelfReferencingEntities: [],
 };
 
+/** Shared empty field array returned when an entity descriptor cannot be resolved, avoiding per-CD allocations. */
+const EMPTY_ENTITY_FIELDS: FlatFileEntityFieldDescriptor[] = [];
+
 /** Ordered metadata describing the four visible wizard steps. */
 export interface FlatFileStepDefinition {
   Step: FlatFileWizardStep;
@@ -161,16 +164,36 @@ export class FlatFileImportWizardWidgetComponent extends BaseAngularComponent im
     const normalized = value && value.trim().length > 0 ? value.trim() : null;
     const changed = !UUIDsEqual(this._companyIntegrationID, normalized);
     this._companyIntegrationID = normalized;
-    if (this.hasInitialized && changed) {
-      this.applyInitialIntegrationSelection(normalized ?? undefined);
+    if (this.hasInitialized && changed && !this.IsImporting) {
+      this.cancelInFlightAiSuggestions();
+      if (normalized === null) {
+        this.SelectedIntegrationID = null;
+        this.refreshSavedLayoutsForSelection();
+      } else {
+        this.applyInitialIntegrationSelection(normalized);
+      }
+      if (this.ActiveRetryRunID) {
+        const targetRun = this.RecentRuns.find(r => UUIDsEqual(r.RunID, this.ActiveRetryRunID));
+        if (
+          !this.SelectedIntegrationID ||
+          (targetRun?.CompanyIntegrationID && !UUIDsEqual(targetRun.CompanyIntegrationID, this.SelectedIntegrationID))
+        ) {
+          this.clearQueuedRetryState();
+        }
+      }
       this.invalidateExistingParentKeys();
       if (this.ParsedSheets.length > 0) {
-        if (this.hasUserCustomizedSlices()) {
+        if (this.hasExplicitUserEdits()) {
           this.refreshMatchedSavedLayoutMetadataOnly();
         } else {
           this.recomputeSuggestionsAndSlices();
         }
-        this.invalidateDryRunState();
+        if (this.CurrentStep === 3) {
+          this.RunPreflightCheck();
+          void this.loadExistingParentKeysAndRevalidate();
+        } else {
+          this.invalidateDryRunState();
+        }
       }
       if (!this.ShowIntegrationPicker) {
         void this.RefreshHistory();
@@ -253,6 +276,8 @@ export class FlatFileImportWizardWidgetComponent extends BaseAngularComponent im
   public ErrorMessage: string | null = null;
   public InfoBanner: string | null = null;
   public RetryBanner: string | null = null;
+  /** Non-dismissed Step 3 warning displayed when browser parent-key verification was deferred to the server. */
+  public DeferredParentValidationNotice: string | null = null;
   public readonly MaxDisplayedIssues = MAX_DISPLAYED_VALIDATION_ISSUES;
 
   // Integration & metadata state
@@ -297,6 +322,7 @@ export class FlatFileImportWizardWidgetComponent extends BaseAngularComponent im
   private uploadGeneration = 0;
   private aiSuggestionGeneration = 0;
   private parentKeysGeneration = 0;
+  private historyGeneration = 0;
   private matchedSavedLayoutSheetKeys = new Set<string>();
   private existingParentKeysByEntity = new Map<string, Set<string>>();
   private existingParentKeysIntegrationID: string | null = null;
@@ -406,23 +432,36 @@ export class FlatFileImportWizardWidgetComponent extends BaseAngularComponent im
   }
 
   async RefreshHistory(): Promise<void> {
+    const reqGen = ++this.historyGeneration;
     try {
       const filterId = this.ShowIntegrationPicker ? null : this.SelectedIntegrationID;
-      this.RecentRuns = this.LoadRecentRunsFn
+      const runs = this.LoadRecentRunsFn
         ? await this.LoadRecentRunsFn(DEFAULT_HISTORY_LIMIT, filterId)
         : await this.clientService.LoadRecentRuns(DEFAULT_HISTORY_LIMIT, filterId, this.effectiveProvider);
+      if (this.isDestroyed || reqGen !== this.historyGeneration) {
+        return;
+      }
+      this.RecentRuns = runs;
     } catch (err) {
+      if (this.isDestroyed || reqGen !== this.historyGeneration) {
+        return;
+      }
       const message = err instanceof Error ? err.message : String(err);
       this.ErrorMessage = `Could not refresh import history: ${message}`;
     } finally {
-      this.safeDetectChanges();
-      this.emitStateChanged();
+      if (reqGen === this.historyGeneration) {
+        this.safeDetectChanges();
+        this.emitStateChanged();
+      }
     }
   }
 
   public SelectIntegration(integrationID: string | null): void {
     if (this.IsImporting) return;
-    const nextID = integrationID && integrationID.trim().length > 0 ? integrationID : null;
+    const trimmed = integrationID && integrationID.trim().length > 0 ? integrationID.trim() : null;
+    // Canonicalize casing against Summaries so <mj-dropdown> value matches exact option ID casing across SQL Server / PostgreSQL.
+    const matched = trimmed ? this.Summaries.find(s => UUIDsEqual(s.ID, trimmed)) : undefined;
+    const nextID = matched?.ID ?? trimmed;
     const changed = !UUIDsEqual(this.SelectedIntegrationID, nextID);
     this.SelectedIntegrationID = nextID;
     this.cancelInFlightAiSuggestions();
@@ -476,7 +515,14 @@ export class FlatFileImportWizardWidgetComponent extends BaseAngularComponent im
       this.cachedAvailableIntegrations.length === next.length &&
       this.cachedAvailableIntegrations.every(
         (item, idx) =>
-          UUIDsEqual(item.ID, next[idx].ID) && item.Name === next[idx].Name && item.IsActive === next[idx].IsActive
+          UUIDsEqual(item.ID, next[idx].ID) &&
+          item.ID.localeCompare(next[idx].ID) === 0 &&
+          item.Name === next[idx].Name &&
+          item.IsActive === next[idx].IsActive &&
+          item.Configuration === next[idx].Configuration &&
+          UUIDsEqual(item.IntegrationID ?? null, next[idx].IntegrationID ?? null) &&
+          item.IntegrationClassName === next[idx].IntegrationClassName &&
+          item.IntegrationTypeName === next[idx].IntegrationTypeName
       )
     ) {
       return this.cachedAvailableIntegrations;
@@ -1089,7 +1135,7 @@ export class FlatFileImportWizardWidgetComponent extends BaseAngularComponent im
     const cached = this.entityFieldsCache.get(cacheKey);
     if (cached) return cached;
     const entity = this.findEntityByName(entityName);
-    if (!entity) return [];
+    if (!entity) return EMPTY_ENTITY_FIELDS;
     const fields = entity.Fields.filter(f => {
       if (f.IsReadOnly || f.Name.startsWith('__mj')) return false;
       if (f.IsPrimaryKey) {
@@ -1114,7 +1160,7 @@ export class FlatFileImportWizardWidgetComponent extends BaseAngularComponent im
     const cached = this.referenceFieldOptionsCache.get(cacheKey);
     if (cached) return cached;
     const entity = this.findEntityByName(entityName);
-    if (!entity) return [];
+    if (!entity) return EMPTY_ENTITY_FIELDS;
     const fields = entity.Fields.filter(f => Boolean(f.RelatedEntityName));
     this.referenceFieldOptionsCache.set(cacheKey, fields);
     return fields;
@@ -1238,6 +1284,7 @@ export class FlatFileImportWizardWidgetComponent extends BaseAngularComponent im
       this.existingParentKeysIntegrationID = ciId;
       this.existingParentKeysSignature = signature;
       this.deferMissingExternalParentsToServer = false;
+      this.DeferredParentValidationNotice = null;
       return;
     }
     // Never fall back to an unbounded full-table record-map download in the browser when referenced keys
@@ -1247,10 +1294,8 @@ export class FlatFileImportWizardWidgetComponent extends BaseAngularComponent im
       this.existingParentKeysIntegrationID = ciId;
       this.existingParentKeysSignature = signature;
       this.deferMissingExternalParentsToServer = true;
-      if (!this.InfoBanner) {
-        this.InfoBanner =
-          `This upload references ${totalReferencedKeys.toLocaleString()} parent keys (above the browser preview limit of ${MAX_SCOPED_PARENT_KEYS.toLocaleString()}); the server will validate all parent references before writing.`;
-      }
+      this.DeferredParentValidationNotice =
+        `This upload references ${totalReferencedKeys.toLocaleString()} parent keys (above the browser preview limit of ${MAX_SCOPED_PARENT_KEYS.toLocaleString()}); the server will validate all parent references before writing.`;
       this.RunPreflightCheck();
       return;
     }
@@ -1275,6 +1320,7 @@ export class FlatFileImportWizardWidgetComponent extends BaseAngularComponent im
       this.existingParentKeysIntegrationID = ciId;
       this.existingParentKeysSignature = signature;
       this.deferMissingExternalParentsToServer = false;
+      this.DeferredParentValidationNotice = null;
       this.RunPreflightCheck();
     } catch {
       if (
@@ -1289,10 +1335,8 @@ export class FlatFileImportWizardWidgetComponent extends BaseAngularComponent im
       this.existingParentKeysIntegrationID = null;
       this.existingParentKeysSignature = '';
       this.deferMissingExternalParentsToServer = true;
-      if (!this.InfoBanner) {
-        this.InfoBanner =
-          'Could not load previously imported parent keys; the server will re-validate parent references before writing.';
-      }
+      this.DeferredParentValidationNotice =
+        'Could not load previously imported parent keys; the server will re-validate parent references before writing.';
       this.RunPreflightCheck();
     }
   }
@@ -1363,6 +1407,19 @@ export class FlatFileImportWizardWidgetComponent extends BaseAngularComponent im
   public SetValidationFilter(filter: FlatFileValidationFilter): void {
     this.ValidationFilter = filter;
     this.safeDetectChanges();
+  }
+
+  public get TotalDryRunIssueCount(): number {
+    return this.DryRunReport
+      ? this.DryRunReport.ErrorCount + this.DryRunReport.WarningCount
+      : 0;
+  }
+
+  public GetMatchingFilterTotalCount(): number {
+    if (!this.DryRunReport) return 0;
+    if (this.ValidationFilter === 'error') return this.DryRunReport.ErrorCount;
+    if (this.ValidationFilter === 'warning') return this.DryRunReport.WarningCount;
+    return this.TotalDryRunIssueCount;
   }
 
   public GetFilteredIssues(): FlatFileValidationIssue[] {
@@ -1545,6 +1602,12 @@ export class FlatFileImportWizardWidgetComponent extends BaseAngularComponent im
   }
 
   public IsRunRetryable(run: FlatFileRecentRunSummary): boolean {
+    if (run.CompanyIntegrationID && this.Summaries.length > 0) {
+      const summary = this.Summaries.find(s => UUIDsEqual(s.ID, run.CompanyIntegrationID));
+      if (summary && !isFlatFileSummary(summary, this.Summaries)) {
+        return false;
+      }
+    }
     if (run.CanRetry !== undefined) {
       return run.CanRetry;
     }
@@ -1555,8 +1618,10 @@ export class FlatFileImportWizardWidgetComponent extends BaseAngularComponent im
     this.ClearAllFiles();
     this.LastImportResult = null;
     this.ActiveRetryRunID = null;
+    this.ActiveRetryIntegrationID = null;
     this.RetryBanner = null;
     this.InfoBanner = null;
+    this.DeferredParentValidationNotice = null;
     this.ErrorMessage = null;
     this.CurrentStep = 1;
     this.safeDetectChanges();
@@ -1899,6 +1964,7 @@ export class FlatFileImportWizardWidgetComponent extends BaseAngularComponent im
     this.existingParentKeysIntegrationID = null;
     this.existingParentKeysSignature = '';
     this.deferMissingExternalParentsToServer = false;
+    this.DeferredParentValidationNotice = null;
   }
 
   private refreshMatchedSavedLayoutMetadataOnly(): void {
@@ -1976,6 +2042,7 @@ export class FlatFileImportWizardWidgetComponent extends BaseAngularComponent im
         mapping.Rationale = undefined;
         mapping.TransformPipelineJson = null;
         mapping.DefaultValue = null;
+        mapping.ManuallyCleared = false;
         mapping.BadgeKind = 'unmapped';
       }
       return;
@@ -1994,6 +2061,7 @@ export class FlatFileImportWizardWidgetComponent extends BaseAngularComponent im
     for (const mapping of slice.ColumnMappings) {
       mapping.TransformPipelineJson = null;
       mapping.DefaultValue = null;
+      mapping.ManuallyCleared = false;
       const hit = byCol.get(mapping.SourceColumn);
       if (hit) {
         mapping.DestinationField = hit.SuggestedFieldName;
@@ -2010,12 +2078,23 @@ export class FlatFileImportWizardWidgetComponent extends BaseAngularComponent im
   }
 
   private recomputeLoadOrder(): void {
+    this.pruneAvailableParentEntitiesCache();
     const selected = this.collectSelectedEntityDescriptors();
     if (selected.length === 0) {
       this.LoadOrder = EMPTY_LOAD_ORDER;
       return;
     }
     this.LoadOrder = ComputeEntityLoadOrder(selected);
+  }
+
+  private pruneAvailableParentEntitiesCache(): void {
+    if (this.availableParentEntitiesCache.size === 0) return;
+    const liveIds = new Set(this.EditableSlices.map(s => s.SliceID));
+    for (const key of Array.from(this.availableParentEntitiesCache.keys())) {
+      if (!liveIds.has(key)) {
+        this.availableParentEntitiesCache.delete(key);
+      }
+    }
   }
 
   private collectSelectedEntityDescriptors(): FlatFileEntityDescriptor[] {

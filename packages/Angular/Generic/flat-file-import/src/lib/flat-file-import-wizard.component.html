@@ -635,6 +635,16 @@
                 </mj-alert>
               }
 
+              @if (DeferredParentValidationNotice) {
+                <div data-banner="deferred-parent-validation">
+                  <mj-alert
+                    Variant="warning"
+                    Title="Parent Reference Validation Deferred"
+                    [Message]="DeferredParentValidationNotice">
+                  </mj-alert>
+                </div>
+              }
+
               @if (RejectOnValidationError && !DryRunReport.IsValid) {
                 <div data-banner="preflight-blocked">
                   <mj-alert
@@ -645,9 +655,11 @@
                 </div>
               } @else if (DryRunReport.IsValid) {
                 <mj-alert
-                  Variant="success"
-                  Title="Pre-Flight Check Passed"
-                  [Message]="DryRunReport.TotalPlannedRecords + ' record(s) validated across ' + DryRunReport.PerEntityCounts.length + ' entity layer(s). Ready to import.'">
+                  [Variant]="DeferredParentValidationNotice ? 'info' : 'success'"
+                  [Title]="DeferredParentValidationNotice ? 'Local Pre-Flight Passed (Server Validation Pending)' : 'Pre-Flight Check Passed'"
+                  [Message]="DeferredParentValidationNotice
+                    ? (DryRunReport.TotalPlannedRecords + ' record(s) validated locally across ' + DryRunReport.PerEntityCounts.length + ' entity layer(s). The server will verify parent references before writing.')
+                    : (DryRunReport.TotalPlannedRecords + ' record(s) validated across ' + DryRunReport.PerEntityCounts.length + ' entity layer(s). Ready to import.')">
                 </mj-alert>
               }
 
@@ -687,12 +699,12 @@
               <div class="rb">
                 <h3 class="t">
                   <i class="fa-solid fa-clipboard-check" aria-hidden="true"></i>
-                  Validation Issues ({{ DryRunReport.Issues.length }})
+                  Validation Issues ({{ TotalDryRunIssueCount | number }})
                 </h3>
                 <div class="r" role="group" aria-label="Filter validation issues">
                   <mj-filter-chip
                     Label="All"
-                    [Count]="DryRunReport.Issues.length"
+                    [Count]="TotalDryRunIssueCount"
                     [Active]="ValidationFilter === 'all'"
                     (Clicked)="SetValidationFilter('all')">
                   </mj-filter-chip>
@@ -712,11 +724,17 @@
               </div>
 
               @if (GetFilteredIssues().length === 0) {
-                <p class="hint">No validation issues match the selected filter.</p>
-              } @else {
-                @if (GetFilteredIssues().length > MaxDisplayedIssues) {
+                @if (GetMatchingFilterTotalCount() > 0 && (DryRunReport.TruncatedIssueCount ?? 0) > 0) {
                   <p class="hint" data-notice="issues-truncated">
-                    Showing first {{ MaxDisplayedIssues | number }} of {{ GetFilteredIssues().length | number }} matching issues.
+                    {{ GetMatchingFilterTotalCount() | number }} matching issue(s) were omitted because the pre-flight report reached its maximum retained issue limit ({{ DryRunReport.TruncatedIssueCount | number }} total truncated).
+                  </p>
+                } @else {
+                  <p class="hint">No validation issues match the selected filter.</p>
+                }
+              } @else {
+                @if (GetFilteredIssues().length > MaxDisplayedIssues || (DryRunReport.TruncatedIssueCount ?? 0) > 0) {
+                  <p class="hint" data-notice="issues-truncated">
+                    Showing {{ GetVisibleIssues().length | number }} of {{ GetMatchingFilterTotalCount() | number }} matching issue(s)@if ((DryRunReport.TruncatedIssueCount ?? 0) > 0) { ({{ DryRunReport.TruncatedIssueCount | number }} omitted due to report issue cap)}.
                   </p>
                 }
                 <div class="c8" data-list="validation-issues">
