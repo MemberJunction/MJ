@@ -1609,7 +1609,7 @@ import {
     WorkSurfacePollScheduledJob,
 } from '@memberjunction/scheduling-engine';
 
-// @memberjunction/core-entities-server (172 classes)
+// @memberjunction/core-entities-server (173 classes)
 import {
     AgentChannelConversationDriver,
     CanonFingerprintRecorderServer,
@@ -1691,6 +1691,7 @@ import {
     MJEntityAlternateBaseViewEntityServer,
     MJEntityDocumentEntityServer,
     MJEntityEntityServer,
+    MJEntityFieldEntityServer,
     MJEntityFieldPermissionEntityServer,
     MJEntityFormContributionEntityServer,
     MJEntityFormOverrideEntityServer,
@@ -3659,6 +3660,7 @@ const CLASS_REGISTRATIONS_6: any[] = [
     MJEntityAlternateBaseViewEntityServer,
     MJEntityDocumentEntityServer,
     MJEntityEntityServer,
+    MJEntityFieldEntityServer,
     MJEntityFieldPermissionEntityServer,
     MJEntityFormContributionEntityServer,
     MJEntityFormOverrideEntityServer,
@@ -3720,11 +3722,11 @@ const CLASS_REGISTRATIONS_6: any[] = [
     MJSearchScopeEntityServer,
     MJSearchScopeGraphEntityServer,
     MJSplitTestEntityServer,
-    MJSplitTestGoalEntityServer,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_7: any[] = [
+    MJSplitTestGoalEntityServer,
     MJSplitTestSnapshotEntityServer,
     MJSplitTestVariantEntityServer,
     MJTagEntityServer,
@@ -3924,11 +3926,11 @@ const CLASS_REGISTRATIONS_7: any[] = [
     ListMyPendingApprovalsAction,
     ListObjectsAction,
     ListStorageAccountsAction,
-    ListUserViewsAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_8: any[] = [
+    ListUserViewsAction,
     ListWorkspaceArtifactsAction,
     LoadAgentSpecAction,
     LoopAction,
@@ -4128,11 +4130,11 @@ const CLASS_REGISTRATIONS_8: any[] = [
     SnoozeOrArchiveInboxThreadAction,
     TeamsDelegatedChatInboxProvider,
     CreateScheduledJobAction,
-    DeleteScheduledJobAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_9: any[] = [
+    DeleteScheduledJobAction,
     ExecuteScheduledJobNowAction,
     GetScheduledJobStatisticsAction,
     QueryScheduledJobsAction,
@@ -4246,7 +4248,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 1893;
+export const CLASS_REGISTRATIONS_COUNT = 1894;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [

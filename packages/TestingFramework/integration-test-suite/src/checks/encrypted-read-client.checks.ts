@@ -1,13 +1,16 @@
 /**
  * Encrypted field read over the wire (IT160, client transport, mutating).
  *
- * `MJ: Credentials.Values` is encrypted at rest with `AllowDecryptInAPI` on, so a GraphQL caller
- * must receive plaintext on `Load`, on a first `RunView` (cache miss), on a repeated `RunView`
- * (server cache hit, materialized from the stored ciphertext), and the value must survive an
- * update that touches only a plain field.
+ * `MJ: Credentials.Values` is a protected secret (`IsProtectedEncryptedField`), so a GraphQL caller
+ * must receive only the masked placeholder, never plaintext or ciphertext: on `Load`, on a first
+ * `RunView` (cache miss), and on a repeated `RunView` (server cache hit, materialized from the stored
+ * ciphertext). An update that touches only a plain field must leave a stored value in place. That the
+ * kept value still decrypts is not visible from this transport; the server-side IT161 covers reads
+ * of the plaintext, and the provider's unit tests cover a save that carries the placeholder.
  */
 import { RunView } from '@memberjunction/core';
 import type { RunViewParams } from '@memberjunction/core';
+import { ENCRYPTED_SENTINEL } from '@memberjunction/global';
 import { MJCredentialEntity } from '@memberjunction/core-entities';
 import { Assert, AssertEqual, IntegrationCheckRegistry, SkipCheck } from '@memberjunction/testing-integration';
 import type { IntegrationCheckContext, NamedCheck } from '@memberjunction/testing-integration';
@@ -18,7 +21,6 @@ const ENTITY = 'MJ: Credentials';
 
 interface EncryptedReadFixture {
     RecordID: string;
-    Secret: string;
 }
 
 let fixture: EncryptedReadFixture | undefined;
@@ -71,7 +73,7 @@ IntegrationCheckRegistry.Instance.RegisterLifecycle(BUNDLE, {
             Assert(skipReason != null, `fixture create failed: ${message}`);
             return;
         }
-        fixture = { RecordID: credential.ID, Secret: secret };
+        fixture = { RecordID: credential.ID };
     },
     Teardown: async (ctx: IntegrationCheckContext) => {
         const f = fixture;
@@ -87,26 +89,26 @@ IntegrationCheckRegistry.Instance.RegisterLifecycle(BUNDLE, {
     }
 });
 
-async function checkEr1LoadReturnsPlaintext(ctx: IntegrationCheckContext): Promise<void> {
+async function checkEr1LoadReturnsPlaceholder(ctx: IntegrationCheckContext): Promise<void> {
     const f = fx();
     const entity = await loadCredential(ctx, f.RecordID);
-    AssertEqual(entity.Values, f.Secret, 'ER1: Values after Load over GraphQL');
+    AssertEqual(entity.Values, ENCRYPTED_SENTINEL, 'ER1: Values after Load over GraphQL');
 }
 
-async function checkEr2RunViewMissReturnsPlaintext(ctx: IntegrationCheckContext): Promise<void> {
+async function checkEr2RunViewMissReturnsPlaceholder(ctx: IntegrationCheckContext): Promise<void> {
     const f = fx();
     const result = await RunView.FromMetadataProvider(ctx.Provider).RunView<{ Values: string }>(readParams(f.RecordID), ctx.User);
     Assert(result.Success && result.Results.length === 1, `ER2: RunView failed: ${result.ErrorMessage ?? 'no row'}`);
-    AssertEqual(result.Results[0].Values, f.Secret, 'ER2: Values on the first RunView');
+    AssertEqual(result.Results[0].Values, ENCRYPTED_SENTINEL, 'ER2: Values on the first RunView');
 }
 
-async function checkEr3RunViewRepeatReturnsPlaintext(ctx: IntegrationCheckContext): Promise<void> {
+async function checkEr3RunViewRepeatReturnsPlaceholder(ctx: IntegrationCheckContext): Promise<void> {
     const f = fx();
     const rv = RunView.FromMetadataProvider(ctx.Provider);
     await rv.RunView<{ Values: string }>(readParams(f.RecordID), ctx.User);
     const result = await rv.RunView<{ Values: string }>(readParams(f.RecordID), ctx.User);
     Assert(result.Success && result.Results.length === 1, `ER3: RunView failed: ${result.ErrorMessage ?? 'no row'}`);
-    AssertEqual(result.Results[0].Values, f.Secret, 'ER3: Values on the repeated RunView (server cache hit)');
+    AssertEqual(result.Results[0].Values, ENCRYPTED_SENTINEL, 'ER3: Values on the repeated RunView (server cache hit)');
 }
 
 async function checkEr4UnrelatedUpdateKeepsEncryptedValue(ctx: IntegrationCheckContext): Promise<void> {
@@ -115,14 +117,14 @@ async function checkEr4UnrelatedUpdateKeepsEncryptedValue(ctx: IntegrationCheckC
     entity.Description = 'it149 touched';
     Assert(await entity.Save(), `ER4: save failed: ${entity.LatestResult?.CompleteMessage ?? ''}`);
     const again = await loadCredential(ctx, f.RecordID);
-    AssertEqual(again.Values, f.Secret, 'ER4: Values after a save that touched only Description');
+    AssertEqual(again.Values, ENCRYPTED_SENTINEL, 'ER4: Values after a save that touched only Description');
 }
 
 export const EncryptedReadClientChecks: NamedCheck[] = [
-    { Id: `${BUNDLE}.ER1`, Name: 'ER1: Load over GraphQL returns the decrypted value', Fn: checkEr1LoadReturnsPlaintext, RequiresMutation: true },
-    { Id: `${BUNDLE}.ER2`, Name: 'ER2: a first RunView over GraphQL returns the decrypted value', Fn: checkEr2RunViewMissReturnsPlaintext, RequiresMutation: true },
-    { Id: `${BUNDLE}.ER3`, Name: 'ER3: a repeated RunView (server cache hit) returns the decrypted value', Fn: checkEr3RunViewRepeatReturnsPlaintext, RequiresMutation: true },
-    { Id: `${BUNDLE}.ER4`, Name: 'ER4: an update of a plain field keeps the encrypted value intact', Fn: checkEr4UnrelatedUpdateKeepsEncryptedValue, RequiresMutation: true }
+    { Id: `${BUNDLE}.ER1`, Name: 'ER1: Load over GraphQL returns only the masked placeholder', Fn: checkEr1LoadReturnsPlaceholder, RequiresMutation: true },
+    { Id: `${BUNDLE}.ER2`, Name: 'ER2: a first RunView over GraphQL returns only the masked placeholder', Fn: checkEr2RunViewMissReturnsPlaceholder, RequiresMutation: true },
+    { Id: `${BUNDLE}.ER3`, Name: 'ER3: a repeated RunView (server cache hit) returns only the masked placeholder', Fn: checkEr3RunViewRepeatReturnsPlaceholder, RequiresMutation: true },
+    { Id: `${BUNDLE}.ER4`, Name: 'ER4: an update of a plain field leaves a stored encrypted value in place', Fn: checkEr4UnrelatedUpdateKeepsEncryptedValue, RequiresMutation: true }
 ];
 
 for (const check of EncryptedReadClientChecks) {

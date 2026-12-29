@@ -2,10 +2,10 @@
   "fields": {
     "TypeID": "@lookup:MJ: Test Types.Name=Integration Test",
     "Name": "IT160 - Encrypted Field Read over GraphQL",
-    "Description": "MJ: Credentials.Values is encrypted at rest with AllowDecryptInAPI on. ER1 Load over GraphQL returns plaintext; ER2 a first RunView returns plaintext; ER3 a repeated RunView (server cache hit) returns plaintext; ER4 an update of a plain field keeps the encrypted value intact. Mutating; self-cleaning.",
+    "Description": "MJ: Credentials.Values is a protected secret that no API returns. ER1 Load over GraphQL returns only the masked placeholder; ER2 a first RunView returns only the placeholder; ER3 a repeated RunView (server cache hit) returns only the placeholder; ER4 an update of a plain field leaves a stored value in place. Mutating; self-cleaning.",
     "InputDefinition": {},
     "ExpectedOutcomes": {
-      "summary": "A wire caller always receives the decrypted value, including from the server cache, and unrelated updates do not disturb it."
+      "summary": "A wire caller never receives the decrypted value or its ciphertext, including from the server cache, and unrelated updates do not clear it."
     },
     "Configuration": {
       "tier": "deterministic",
