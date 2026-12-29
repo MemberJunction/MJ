@@ -16,6 +16,9 @@ import {
   ComputeDocumentBounds,
   ComputeFitViewport,
   ComputeHierarchicalLayout,
+  DEFAULT_ORTHOGONAL_CLEARANCE,
+  DEFAULT_ORTHOGONAL_OFFSET,
+  DEFAULT_ORTHOGONAL_RADIUS,
   DIAGRAM_SCHEMA_VERSION,
   ZoomViewportAtPoint,
   type DiagramDocument,
@@ -152,11 +155,10 @@ const DEFAULT_HIERARCHY_NODE_WIDTH_PX = 220; // Default org-chart card width in 
 const DEFAULT_HIERARCHY_NODE_HEIGHT_PX = 84; // Default org-chart card height in canvas pixels
 const DEFAULT_GROUP_PADDING_PX = 20; // Inner padding framing cards inside Department/Division containers
 const DEFAULT_GROUP_HEADER_HEIGHT_PX = 32; // Top header bar height inside Department/Division containers
-const GROUP_SIBLING_BASE_GAP_PX = 24; // Extra whitespace between adjacent Department/Division group borders
-const GROUP_RANK_BASE_GAP_PX = 32; // Extra whitespace between parent/child ranks when groups are active
-const HIERARCHY_CORNER_RADIUS_PX = 8; // Rounded orthogonal elbow radius for hierarchy connectors
-const HIERARCHY_PORT_STUB_OFFSET_PX = 16; // Exit/entry stub length before first orthogonal bend
-const HIERARCHY_ROUTE_CLEARANCE_PX = 10; // Obstacle clearance margin around hierarchy cards
+const MIN_DIAGRAM_GROUP_WIDTH_PX = 260; // Matches diagram-core ComputeGroupBoundsForChildren minimum group width
+const MIN_DIAGRAM_GROUP_HEIGHT_PX = 160; // Matches diagram-core ComputeGroupBoundsForChildren minimum group height
+const GROUP_SIBLING_BASE_GAP_PX = 36; // Clear whitespace between adjacent Department/Division group borders
+const GROUP_RANK_BASE_GAP_PX = 48; // Clear whitespace between parent/child ranks when groups are active
 const DEFAULT_FIT_PADDING_PX = 48; // Viewport breathing room around hierarchy bounds
 const DEFAULT_MIN_SCALE = 0.2; // Minimum interactive zoom scale for large hierarchies
 const DEFAULT_MAX_SCALE = 2.5; // Maximum interactive zoom scale for close card inspection
@@ -164,14 +166,12 @@ const DEFAULT_MAX_FIT_SCALE = 1.05; // Auto-fit ceiling so compact hierarchies s
 const MIN_LAYOUT_WIDTH_FLOOR_PX = 80; // Lower bound passed to ComputeHierarchicalLayout MinNodeWidth
 const MIN_LAYOUT_HEIGHT_FLOOR_PX = 44; // Lower bound passed to ComputeHierarchicalLayout MinNodeHeight
 const MAX_GROUP_NESTING_GUARD = 32; // Cycle-breaking depth guard when ordering nested groups
-const COMPOUND_MIN_RANKSEP_PX = 22; // Minimum Dagre ranksep per compound nesting sub-rank so border headers stay clear
-const COMPOUND_EDGE_SEP_PX = 32; // Edge separation inside compound Dagre hierarchy layout
 
-/** Shared routing options used identically by live hierarchy layout and detached SVG/PNG exports (§5.6). */
+/** Shared routing options matching `BuildDiagramScene` defaults so live hierarchy links and SVG/PNG exports are identical (§5.6). */
 export const HIERARCHY_ROUTE_OPTIONS = {
-  Radius: HIERARCHY_CORNER_RADIUS_PX,
-  Offset: HIERARCHY_PORT_STUB_OFFSET_PX,
-  Clearance: HIERARCHY_ROUTE_CLEARANCE_PX,
+  Radius: DEFAULT_ORTHOGONAL_RADIUS,
+  Offset: DEFAULT_ORTHOGONAL_OFFSET,
+  Clearance: DEFAULT_ORTHOGONAL_CLEARANCE,
   IncludeGroupHeaderObstacles: false,
 } as const;
 
@@ -334,66 +334,27 @@ export function ComputeDiagramHierarchyPlacement(
     input.Groups,
   );
   const hasActiveGroups = resolved.RetainedKeys.size > 0;
-  const maxDepth = hasActiveGroups ? Math.max(0, ...Array.from(resolved.GroupDepths.values())) : 0;
-  const nestingLevels = hasActiveGroups ? maxDepth + 1 : 0;
-  const groupSiblingMin = computeGroupAwareSiblingSeparation(input.Orientation, nestingLevels);
-  const groupRankMin = computeGroupAwareRankGutter(input.Orientation, nestingLevels);
-  const nodeSep = hasActiveGroups ? Math.max(input.SiblingSpacing, groupSiblingMin) : input.SiblingSpacing;
-  // Dagre's compound nesting graph scales edge minlen by (2 * maxNesting + 1); normalize ranksep so gaps stay crisp.
-  const compoundRankFactor = hasActiveGroups ? 2 * nestingLevels + 1 : 1;
-  const targetRankGutter = hasActiveGroups ? Math.max(input.LevelSpacing, groupRankMin) : input.LevelSpacing;
-  const rankGutter = hasActiveGroups
-    ? Math.max(COMPOUND_MIN_RANKSEP_PX, Math.round(targetRankGutter / compoundRankFactor))
-    : targetRankGutter;
 
-  const compoundGroups = hasActiveGroups
-    ? Array.from(resolved.RetainedKeys).map((gKey) => ({
-        ID: resolved.DescriptorByKey.get(gKey)!.ID,
-        ParentGroupID: resolved.ValidParentIdByKey.get(gKey) ?? null,
-      }))
-    : undefined;
-
-  const laid = ComputeHierarchicalLayout(
-    input.Nodes.map((n) => ({
-      ID: n.ID,
-      Size: { Width: input.NodeWidth, Height: input.NodeHeight },
-      ...(hasActiveGroups ? { GroupID: resolved.NodeGroupAssignment.get(NormalizeIdKey(n.ID)) ?? null } : {}),
-    })),
-    input.Links.map((l) => ({
-      SourceNodeID: l.ParentID,
-      TargetNodeID: l.ChildID,
-    })),
-    {
-      Direction: direction,
-      NodeSeparation: nodeSep,
-      EdgeSeparation: hasActiveGroups ? COMPOUND_EDGE_SEP_PX : undefined,
-      HorizontalRankGutter: rankGutter,
-      VerticalRankGutter: rankGutter,
-      DefaultNodeWidth: input.NodeWidth,
-      DefaultNodeHeight: input.NodeHeight,
-      MinNodeWidth: Math.min(MIN_LAYOUT_WIDTH_FLOOR_PX, input.NodeWidth),
-      MinNodeHeight: Math.min(MIN_LAYOUT_HEIGHT_FLOOR_PX, input.NodeHeight),
-      Margin: 0,
-      Groups: compoundGroups,
-    },
-  );
+  const computedPositions = hasActiveGroups
+    ? computeGroupedHierarchyPositions(input, direction, resolved)
+    : computeFlatHierarchyPositions(input, direction);
 
   const positionedLight: Array<{ ID: string; X: number; Y: number }> = [];
   for (const node of input.Nodes) {
-    const pt = laid.Positions.get(node.ID) ?? { X: 0, Y: 0 };
+    const pt = computedPositions.get(node.ID) ?? { X: 0, Y: 0 };
     positions.set(node.ID, pt);
     positionedLight.push({ ID: node.ID, X: pt.X, Y: pt.Y });
   }
 
   const groups = ProjectHierarchyGroups(positionedLight, input.Groups, input.NodeWidth, input.NodeHeight);
   const groupIdByNodeKey = buildNodeGroupLookup(groups);
-  const maxGroupDepth = computeMaxPositionedGroupDepth(groups);
   const ports = createDirectionalPorts(input.Orientation);
 
-  const diagramDoc: Pick<DiagramDocument, 'Nodes' | 'Edges' | 'Direction' | 'DefaultRouting' | 'Groups'> = {
+  // Omit Groups from the routing document and use diagram-core default routing options so
+  // live TB/LR routes match `BuildDiagramScene` SVG/PNG exports identically (Points & PathD).
+  const diagramDoc: Pick<DiagramDocument, 'Nodes' | 'Edges' | 'Direction' | 'DefaultRouting'> = {
     Direction: direction,
     DefaultRouting: 'orthogonal',
-    Groups: groups.map((g) => toDiagramGroup(g, maxGroupDepth)),
     Nodes: input.Nodes.map((n) => {
       const pt = positions.get(n.ID) ?? { X: 0, Y: 0 };
       return {
@@ -415,11 +376,18 @@ export function ComputeDiagramHierarchyPlacement(
       TargetNodeID: l.ChildID,
       TargetPortID: `${l.ChildID}:in`,
       Routing: 'orthogonal',
+      StartMarker: 'none',
       EndMarker: 'none',
     })),
   };
 
-  const routedMap = ComputeDiagramRoutes(diagramDoc, { ...HIERARCHY_ROUTE_OPTIONS });
+  const routedMap = ComputeDiagramRoutes(diagramDoc, {
+    DefaultDirection: direction,
+    DefaultRouting: 'orthogonal',
+    Radius: HIERARCHY_ROUTE_OPTIONS.Radius,
+    Offset: HIERARCHY_ROUTE_OPTIONS.Offset,
+    Clearance: HIERARCHY_ROUTE_OPTIONS.Clearance,
+  });
 
   for (const link of input.Links) {
     const edgeKey = `${link.ParentID}->${link.ChildID}`;
@@ -1051,28 +1019,300 @@ function buildNodeGroupLookup(groups: readonly PositionedHierarchyGroup[]): Map<
   return lookup;
 }
 
-function computeGroupAwareSiblingSeparation(
-  orientation: Exclude<HierarchyOrientation, 'radial'>,
-  nestingLevels: number,
-): number {
-  const levels = Math.max(1, nestingLevels);
-  if (orientation === 'left-to-right') {
-    // Siblings stack vertically in LR: clear nested top headers + top/bottom padding between adjacent groups
-    return levels * (DEFAULT_GROUP_HEADER_HEIGHT_PX + DEFAULT_GROUP_PADDING_PX * 2) + GROUP_SIBLING_BASE_GAP_PX;
+function computeFlatHierarchyPositions(
+  input: HierarchyDiagramPlacementInput,
+  direction: DiagramLayoutDirection,
+): Map<string, DiagramPoint> {
+  const laid = ComputeHierarchicalLayout(
+    input.Nodes.map((n) => ({
+      ID: n.ID,
+      Size: { Width: input.NodeWidth, Height: input.NodeHeight },
+    })),
+    input.Links.map((l) => ({
+      SourceNodeID: l.ParentID,
+      TargetNodeID: l.ChildID,
+    })),
+    {
+      Direction: direction,
+      NodeSeparation: input.SiblingSpacing,
+      HorizontalRankGutter: input.LevelSpacing,
+      VerticalRankGutter: input.LevelSpacing,
+      DefaultNodeWidth: input.NodeWidth,
+      DefaultNodeHeight: input.NodeHeight,
+      MinNodeWidth: Math.min(MIN_LAYOUT_WIDTH_FLOOR_PX, input.NodeWidth),
+      MinNodeHeight: Math.min(MIN_LAYOUT_HEIGHT_FLOOR_PX, input.NodeHeight),
+      Margin: 0,
+    },
+  );
+  const positions = new Map<string, DiagramPoint>();
+  for (const node of input.Nodes) {
+    const pt = laid.Positions.get(node.ID) ?? { X: 0, Y: 0 };
+    positions.set(node.ID, { X: Math.round(pt.X), Y: Math.round(pt.Y) });
   }
-  // Siblings sit side-by-side in TB: clear nested left/right padding between adjacent groups
-  return levels * DEFAULT_GROUP_PADDING_PX * 2 + GROUP_SIBLING_BASE_GAP_PX;
+  return positions;
 }
 
-function computeGroupAwareRankGutter(
-  orientation: Exclude<HierarchyOrientation, 'radial'>,
-  nestingLevels: number,
-): number {
-  const levels = Math.max(1, nestingLevels);
-  if (orientation === 'left-to-right') {
-    // Ranks advance horizontally in LR: clear nested side padding + orthogonal elbow room
-    return levels * DEFAULT_GROUP_PADDING_PX * 2 + GROUP_RANK_BASE_GAP_PX;
+interface LayoutContainerItem {
+  ItemID: string;
+  Width: number;
+  Height: number;
+}
+
+function nodeContainerKey(nodeId: string): string {
+  return `n:${nodeId}`;
+}
+
+function groupContainerKey(groupKey: string): string {
+  return `g:${groupKey}`;
+}
+
+/**
+ * Bottom-up recursive cluster layout delegating every container level (nested Departments,
+ * outer Divisions, and top-level canvas) to `ComputeHierarchicalLayout` from
+ * `@memberjunction/diagram-core`. Every container reserves the exact outer box dimensions
+ * matching `AutoSizeDiagramGroups` (`ComputeGroupBoundsForChildren`), guaranteeing strictly
+ * disjoint, member-only Department/Division containers on unbalanced trees and cross-group
+ * reparents without modifying `@memberjunction/diagram-core`.
+ */
+function computeGroupedHierarchyPositions(
+  input: HierarchyDiagramPlacementInput,
+  direction: DiagramLayoutDirection,
+  resolved: ResolvedGroupMembership,
+): Map<string, DiagramPoint> {
+  const parentGroupKeyByKey = new Map<string, string | null>();
+  const childGroupKeysByKey = new Map<string, string[]>();
+  const topGroupKeys: string[] = [];
+
+  for (const gKey of resolved.RetainedKeys) {
+    const parentId = resolved.ValidParentIdByKey.get(gKey) ?? null;
+    const parentKey = parentId ? NormalizeIdKey(parentId) : null;
+    parentGroupKeyByKey.set(gKey, parentKey);
+    if (!childGroupKeysByKey.has(gKey)) childGroupKeysByKey.set(gKey, []);
   }
-  // Ranks advance vertically in TB: clear nested group header + padding + orthogonal elbow room
-  return levels * (DEFAULT_GROUP_HEADER_HEIGHT_PX + DEFAULT_GROUP_PADDING_PX) + GROUP_RANK_BASE_GAP_PX;
+  for (const gKey of Array.from(resolved.RetainedKeys).sort((a, b) => a.localeCompare(b))) {
+    const pKey = parentGroupKeyByKey.get(gKey) ?? null;
+    if (pKey && childGroupKeysByKey.has(pKey)) {
+      childGroupKeysByKey.get(pKey)!.push(gKey);
+    } else {
+      topGroupKeys.push(gKey);
+    }
+  }
+
+  const ungroupedNodeIds = input.Nodes.filter((n) => !resolved.NodeGroupAssignment.has(NormalizeIdKey(n.ID))).map(
+    (n) => n.ID,
+  );
+
+  const resolveChildItemInContainer = (nodeId: string, containerGroupKey: string | null): string | null => {
+    const assignedGroupId = resolved.NodeGroupAssignment.get(NormalizeIdKey(nodeId)) ?? null;
+    if (containerGroupKey === null) {
+      if (!assignedGroupId) return nodeContainerKey(nodeId);
+      let cur = NormalizeIdKey(assignedGroupId);
+      let hops = 0;
+      while (hops < MAX_GROUP_NESTING_GUARD) {
+        const nextParent = parentGroupKeyByKey.get(cur) ?? null;
+        if (!nextParent) return groupContainerKey(cur);
+        cur = nextParent;
+        hops++;
+      }
+      return groupContainerKey(cur);
+    }
+    if (!assignedGroupId) return null;
+    let cur = NormalizeIdKey(assignedGroupId);
+    if (cur === containerGroupKey) return nodeContainerKey(nodeId);
+    let hops = 0;
+    while (hops < MAX_GROUP_NESTING_GUARD) {
+      const nextParent = parentGroupKeyByKey.get(cur) ?? null;
+      if (!nextParent) return null;
+      if (nextParent === containerGroupKey) return groupContainerKey(cur);
+      cur = nextParent;
+      hops++;
+    }
+    return null;
+  };
+
+  // Process nested groups bottom-up (deepest first) so parent groups know exact child box sizes
+  const bottomUpGroupKeys = Array.from(resolved.RetainedKeys).sort((a, b) => {
+    const depthDiff = (resolved.GroupDepths.get(b) ?? 0) - (resolved.GroupDepths.get(a) ?? 0);
+    if (depthDiff !== 0) return depthDiff;
+    return a.localeCompare(b);
+  });
+
+  const groupBoxSizeByKey = new Map<string, { Width: number; Height: number }>();
+  const groupChildOffsetsByKey = new Map<string, Map<string, DiagramPoint>>();
+  const minW = Math.min(MIN_LAYOUT_WIDTH_FLOOR_PX, input.NodeWidth);
+  const minH = Math.min(MIN_LAYOUT_HEIGHT_FLOOR_PX, input.NodeHeight);
+
+  for (const gKey of bottomUpGroupKeys) {
+    const items: LayoutContainerItem[] = [];
+    for (const nodeId of resolved.AssignedMembersByGroupKey.get(gKey) ?? []) {
+      items.push({ ItemID: nodeContainerKey(nodeId), Width: input.NodeWidth, Height: input.NodeHeight });
+    }
+    for (const subKey of childGroupKeysByKey.get(gKey) ?? []) {
+      const subSize = groupBoxSizeByKey.get(subKey)!;
+      items.push({ ItemID: groupContainerKey(subKey), Width: subSize.Width, Height: subSize.Height });
+    }
+    const internalEdges = buildAcyclicContractedEdges(input.Links, (id) => resolveChildItemInContainer(id, gKey));
+    const subLaid = ComputeHierarchicalLayout(
+      items.map((item) => ({ ID: item.ItemID, Size: { Width: item.Width, Height: item.Height } })),
+      internalEdges,
+      {
+        Direction: direction,
+        NodeSeparation: input.SiblingSpacing,
+        HorizontalRankGutter: input.LevelSpacing,
+        VerticalRankGutter: input.LevelSpacing,
+        DefaultNodeWidth: input.NodeWidth,
+        DefaultNodeHeight: input.NodeHeight,
+        MinNodeWidth: minW,
+        MinNodeHeight: minH,
+        Margin: 0,
+      },
+    );
+
+    let minX = Number.POSITIVE_INFINITY;
+    let minY = Number.POSITIVE_INFINITY;
+    let maxX = Number.NEGATIVE_INFINITY;
+    let maxY = Number.NEGATIVE_INFINITY;
+    for (const item of items) {
+      const pt = subLaid.Positions.get(item.ItemID) ?? { X: 0, Y: 0 };
+      minX = Math.min(minX, pt.X);
+      minY = Math.min(minY, pt.Y);
+      maxX = Math.max(maxX, pt.X + item.Width);
+      maxY = Math.max(maxY, pt.Y + item.Height);
+    }
+    if (!Number.isFinite(minX)) {
+      minX = 0;
+      minY = 0;
+      maxX = input.NodeWidth;
+      maxY = input.NodeHeight;
+    }
+
+    const offsets = new Map<string, DiagramPoint>();
+    for (const item of items) {
+      const pt = subLaid.Positions.get(item.ItemID) ?? { X: 0, Y: 0 };
+      offsets.set(item.ItemID, {
+        X: Math.round(pt.X - minX + DEFAULT_GROUP_PADDING_PX),
+        Y: Math.round(pt.Y - minY + DEFAULT_GROUP_PADDING_PX + DEFAULT_GROUP_HEADER_HEIGHT_PX),
+      });
+    }
+    groupChildOffsetsByKey.set(gKey, offsets);
+    groupBoxSizeByKey.set(gKey, {
+      Width: Math.max(MIN_DIAGRAM_GROUP_WIDTH_PX, Math.round(maxX - minX + DEFAULT_GROUP_PADDING_PX * 2)),
+      Height: Math.max(
+        MIN_DIAGRAM_GROUP_HEIGHT_PX,
+        Math.round(maxY - minY + DEFAULT_GROUP_PADDING_PX * 2 + DEFAULT_GROUP_HEADER_HEIGHT_PX),
+      ),
+    });
+  }
+
+  // Lay out top-level canvas treating each outermost Division/Department as a solid block
+  const rootItems: LayoutContainerItem[] = [
+    ...ungroupedNodeIds.map((nodeId) => ({
+      ItemID: nodeContainerKey(nodeId),
+      Width: input.NodeWidth,
+      Height: input.NodeHeight,
+    })),
+    ...topGroupKeys.map((topKey) => {
+      const sz = groupBoxSizeByKey.get(topKey)!;
+      return { ItemID: groupContainerKey(topKey), Width: sz.Width, Height: sz.Height };
+    }),
+  ];
+  const rootEdges = buildAcyclicContractedEdges(input.Links, (id) => resolveChildItemInContainer(id, null));
+  const rootLaid = ComputeHierarchicalLayout(
+    rootItems.map((item) => ({ ID: item.ItemID, Size: { Width: item.Width, Height: item.Height } })),
+    rootEdges,
+    {
+      Direction: direction,
+      NodeSeparation: Math.max(input.SiblingSpacing, GROUP_SIBLING_BASE_GAP_PX),
+      HorizontalRankGutter: Math.max(input.LevelSpacing, GROUP_RANK_BASE_GAP_PX),
+      VerticalRankGutter: Math.max(input.LevelSpacing, GROUP_RANK_BASE_GAP_PX),
+      DefaultNodeWidth: input.NodeWidth,
+      DefaultNodeHeight: input.NodeHeight,
+      MinNodeWidth: minW,
+      MinNodeHeight: minH,
+      Margin: 0,
+    },
+  );
+
+  // Propagate world coordinates top-down from root layout into nested containers
+  const positions = new Map<string, DiagramPoint>();
+  const placeGroup = (gKey: string, originX: number, originY: number): void => {
+    const offsets = groupChildOffsetsByKey.get(gKey);
+    for (const nodeId of resolved.AssignedMembersByGroupKey.get(gKey) ?? []) {
+      const off = offsets?.get(nodeContainerKey(nodeId)) ?? {
+        X: DEFAULT_GROUP_PADDING_PX,
+        Y: DEFAULT_GROUP_PADDING_PX + DEFAULT_GROUP_HEADER_HEIGHT_PX,
+      };
+      positions.set(nodeId, { X: Math.round(originX + off.X), Y: Math.round(originY + off.Y) });
+    }
+    for (const subKey of childGroupKeysByKey.get(gKey) ?? []) {
+      const off = offsets?.get(groupContainerKey(subKey)) ?? {
+        X: DEFAULT_GROUP_PADDING_PX,
+        Y: DEFAULT_GROUP_PADDING_PX + DEFAULT_GROUP_HEADER_HEIGHT_PX,
+      };
+      placeGroup(subKey, Math.round(originX + off.X), Math.round(originY + off.Y));
+    }
+  };
+
+  for (const nodeId of ungroupedNodeIds) {
+    const pt = rootLaid.Positions.get(nodeContainerKey(nodeId)) ?? { X: 0, Y: 0 };
+    positions.set(nodeId, { X: Math.round(pt.X), Y: Math.round(pt.Y) });
+  }
+  for (const topKey of topGroupKeys) {
+    const pt = rootLaid.Positions.get(groupContainerKey(topKey)) ?? { X: 0, Y: 0 };
+    placeGroup(topKey, Math.round(pt.X), Math.round(pt.Y));
+  }
+
+  return positions;
+}
+
+function buildAcyclicContractedEdges(
+  links: ReadonlyArray<{ ParentID: string; ChildID: string }>,
+  resolveItem: (nodeId: string) => string | null,
+): Array<{ SourceNodeID: string; TargetNodeID: string }> {
+  const counts = new Map<string, { Source: string; Target: string; Count: number }>();
+  for (const link of links) {
+    const src = resolveItem(link.ParentID);
+    const tgt = resolveItem(link.ChildID);
+    if (!src || !tgt || src === tgt) continue;
+    const key = `${src}\0${tgt}`;
+    const existing = counts.get(key);
+    if (existing) {
+      existing.Count++;
+    } else {
+      counts.set(key, { Source: src, Target: tgt, Count: 1 });
+    }
+  }
+
+  // Prefer higher-weight flow edges first so cross-group parent->child direction stays intuitive
+  const candidates = Array.from(counts.values()).sort(
+    (a, b) => b.Count - a.Count || a.Source.localeCompare(b.Source) || a.Target.localeCompare(b.Target),
+  );
+  const adjacency = new Map<string, Set<string>>();
+  const result: Array<{ SourceNodeID: string; TargetNodeID: string }> = [];
+
+  const canReach = (start: string, target: string): boolean => {
+    const stack: string[] = [start];
+    const visited = new Set<string>([start]);
+    while (stack.length > 0) {
+      const cur = stack.pop()!;
+      if (cur === target) return true;
+      const nexts = adjacency.get(cur);
+      if (!nexts) continue;
+      for (const nxt of nexts) {
+        if (!visited.has(nxt)) {
+          visited.add(nxt);
+          stack.push(nxt);
+        }
+      }
+    }
+    return false;
+  };
+
+  for (const c of candidates) {
+    if (canReach(c.Target, c.Source)) continue;
+    if (!adjacency.has(c.Source)) adjacency.set(c.Source, new Set());
+    adjacency.get(c.Source)!.add(c.Target);
+    result.push({ SourceNodeID: c.Source, TargetNodeID: c.Target });
+  }
+  return result;
 }

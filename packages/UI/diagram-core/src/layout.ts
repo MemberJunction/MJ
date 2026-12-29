@@ -70,14 +70,6 @@ const MAX_GROUP_NESTING_DEPTH = 32;
 export interface DiagramLayoutNodeInput {
     ID: string;
     Size?: Partial<DiagramSize>;
-    /** Optional explicit group ID for compound/cluster hierarchical layout. */
-    GroupID?: string | null;
-}
-
-/** Minimal group descriptor accepted by `ComputeHierarchicalLayout` for compound layout. */
-export interface DiagramLayoutGroupInput {
-    ID: string;
-    ParentGroupID?: string | null;
 }
 
 /** Minimal edge shape accepted by `ComputeHierarchicalLayout`. */
@@ -92,7 +84,6 @@ export interface DiagramHierarchicalLayoutOptions {
     Direction?: DiagramLayoutDirection;
     MeasuredSizes?: DiagramNodeSizeLookup;
     NodeSeparation?: number;
-    EdgeSeparation?: number;
     HorizontalRankGutter?: number;
     VerticalRankGutter?: number;
     MinNodeWidth?: number;
@@ -100,8 +91,6 @@ export interface DiagramHierarchicalLayoutOptions {
     DefaultNodeWidth?: number;
     DefaultNodeHeight?: number;
     Margin?: number;
-    /** Optional explicit group hierarchy enabling compound cluster placement in Dagre. */
-    Groups?: readonly DiagramLayoutGroupInput[];
 }
 
 /** Optional tuning overrides and v2 page/layer scope filters for `AutoLayoutDiagramDocument`. */
@@ -165,7 +154,6 @@ export function ComputeHierarchicalLayout(
 
     const canonicalToOriginalID = new Map<string, string>();
     const sizeByKey = new Map<string, DiagramSize>();
-    const nodeGroupKeyByNodeKey = new Map<string, string>();
 
     for (const node of nodes) {
         const key = CanonicalDiagramKey(node.ID);
@@ -176,24 +164,33 @@ export function ComputeHierarchicalLayout(
             Width: Math.max(minW, measured?.Width ?? node.Size?.Width ?? defaultW),
             Height: Math.max(minH, measured?.Height ?? node.Size?.Height ?? defaultH),
         });
-        const grpKey = node.GroupID ? CanonicalDiagramKey(node.GroupID) : '';
-        if (grpKey) nodeGroupKeyByNodeKey.set(key, grpKey);
     }
 
-    const { graph, dagreIdByKey } = buildDagreLayoutGraph(
-        sizeByKey,
-        nodeGroupKeyByNodeKey,
-        edges,
-        options?.Groups,
-        {
-            rankdir: isHoriz ? 'LR' : 'TB',
-            nodesep: nodeSep,
-            ranksep: baseRankSep,
-            edgesep: options?.EdgeSeparation ?? 36,
-            marginx: margin,
-            marginy: margin,
-        },
-    );
+    const graph = new dagre.graphlib.Graph();
+    graph.setGraph({
+        rankdir: isHoriz ? 'LR' : 'TB',
+        nodesep: nodeSep,
+        ranksep: baseRankSep,
+        edgesep: 36,
+        marginx: margin,
+        marginy: margin,
+    });
+    graph.setDefaultEdgeLabel(() => ({}));
+
+    // Prefix internal Dagre keys so valid opaque IDs like "constructor" or "__proto__" never collide with JS Object.prototype
+    const dagreIdByKey = new Map<string, string>();
+    let dagreIdx = 0;
+    for (const [key, sz] of sizeByKey.entries()) {
+        const safeDagreId = `dg_${dagreIdx++}`;
+        dagreIdByKey.set(key, safeDagreId);
+        graph.setNode(safeDagreId, { width: sz.Width, height: sz.Height });
+    }
+    for (const edge of edges) {
+        const srcDagre = dagreIdByKey.get(CanonicalDiagramKey(edge.SourceNodeID));
+        const tgtDagre = dagreIdByKey.get(CanonicalDiagramKey(edge.TargetNodeID));
+        if (!srcDagre || !tgtDagre) continue;
+        graph.setEdge(srcDagre, tgtDagre);
+    }
 
     dagre.layout(graph);
 
@@ -216,120 +213,6 @@ export function ComputeHierarchicalLayout(
         if (pos) positions.set(originalID, pos);
     }
     return { Positions: positions };
-}
-
-function buildDagreLayoutGraph(
-    sizeByKey: ReadonlyMap<string, DiagramSize>,
-    nodeGroupKeyByNodeKey: ReadonlyMap<string, string>,
-    edges: readonly DiagramLayoutEdgeInput[],
-    groups: readonly DiagramLayoutGroupInput[] | undefined,
-    graphConfig: { rankdir: 'LR' | 'TB'; nodesep: number; ranksep: number; edgesep: number; marginx: number; marginy: number },
-): { graph: dagre.graphlib.Graph; dagreIdByKey: Map<string, string> } {
-    const retainedGroups = collectRetainedCompoundGroups(groups, nodeGroupKeyByNodeKey);
-    const useCompound = retainedGroups.size > 0;
-    const graph = useCompound ? new dagre.graphlib.Graph({ compound: true }) : new dagre.graphlib.Graph();
-    graph.setGraph(useCompound ? { ...graphConfig, ranker: 'tight-tree' } : graphConfig);
-    graph.setDefaultEdgeLabel(() => ({}));
-
-    // Prefix internal Dagre keys so valid opaque IDs like "constructor" or "__proto__" never collide with JS Object.prototype
-    const dagreIdByKey = new Map<string, string>();
-    let dagreIdx = 0;
-    for (const [key, sz] of sizeByKey.entries()) {
-        const safeDagreId = `dg_${dagreIdx++}`;
-        dagreIdByKey.set(key, safeDagreId);
-        graph.setNode(safeDagreId, { width: sz.Width, height: sz.Height });
-    }
-    if (useCompound) {
-        wireCompoundGroups(graph, retainedGroups, nodeGroupKeyByNodeKey, dagreIdByKey);
-    }
-    for (const edge of edges) {
-        const srcDagre = dagreIdByKey.get(CanonicalDiagramKey(edge.SourceNodeID));
-        const tgtDagre = dagreIdByKey.get(CanonicalDiagramKey(edge.TargetNodeID));
-        if (!srcDagre || !tgtDagre) continue;
-        graph.setEdge(srcDagre, tgtDagre);
-    }
-    return { graph, dagreIdByKey };
-}
-
-function collectRetainedCompoundGroups(
-    groups: readonly DiagramLayoutGroupInput[] | undefined,
-    nodeGroupKeyByNodeKey: ReadonlyMap<string, string>,
-): Map<string, string | null> {
-    const result = new Map<string, string | null>();
-    if (!groups || groups.length === 0 || nodeGroupKeyByNodeKey.size === 0) return result;
-
-    const parentByKey = new Map<string, string | null>();
-    for (const g of groups) {
-        const key = CanonicalDiagramKey(g.ID);
-        if (!key || parentByKey.has(key)) continue;
-        const pKey = g.ParentGroupID ? CanonicalDiagramKey(g.ParentGroupID) : '';
-        parentByKey.set(key, pKey || null);
-    }
-    const retained = new Set<string>();
-    for (const grpKey of nodeGroupKeyByNodeKey.values()) {
-        if (parentByKey.has(grpKey)) retained.add(grpKey);
-    }
-    let added = true;
-    while (added) {
-        added = false;
-        for (const key of Array.from(retained)) {
-            const pKey = parentByKey.get(key);
-            if (pKey && parentByKey.has(pKey) && !retained.has(pKey) && !wouldLayoutGroupCycle(parentByKey, key, pKey)) {
-                retained.add(pKey);
-                added = true;
-            }
-        }
-    }
-    for (const key of retained) {
-        const pKey = parentByKey.get(key) ?? null;
-        const validParent = pKey && retained.has(pKey) && !wouldLayoutGroupCycle(parentByKey, key, pKey) ? pKey : null;
-        result.set(key, validParent);
-    }
-    return result;
-}
-
-function wouldLayoutGroupCycle(
-    parentByKey: ReadonlyMap<string, string | null>,
-    childKey: string,
-    candidateParentKey: string,
-): boolean {
-    if (childKey === candidateParentKey) return true;
-    let cur: string | null = candidateParentKey;
-    const seen = new Set<string>([childKey]);
-    let hops = 0;
-    while (cur && hops < MAX_GROUP_NESTING_DEPTH) {
-        if (seen.has(cur)) return true;
-        seen.add(cur);
-        cur = parentByKey.get(cur) ?? null;
-        hops++;
-    }
-    return false;
-}
-
-function wireCompoundGroups(
-    graph: dagre.graphlib.Graph,
-    retainedGroups: ReadonlyMap<string, string | null>,
-    nodeGroupKeyByNodeKey: ReadonlyMap<string, string>,
-    dagreIdByKey: ReadonlyMap<string, string>,
-): void {
-    const grpDagreByKey = new Map<string, string>();
-    let grpIdx = 0;
-    for (const grpKey of retainedGroups.keys()) {
-        const safeGrpId = `grp_${grpIdx++}`;
-        grpDagreByKey.set(grpKey, safeGrpId);
-        graph.setNode(safeGrpId, {});
-    }
-    for (const [grpKey, parentKey] of retainedGroups.entries()) {
-        if (!parentKey) continue;
-        const childId = grpDagreByKey.get(grpKey);
-        const parentId = grpDagreByKey.get(parentKey);
-        if (childId && parentId) graph.setParent(childId, parentId);
-    }
-    for (const [nodeKey, grpKey] of nodeGroupKeyByNodeKey.entries()) {
-        const nodeId = dagreIdByKey.get(nodeKey);
-        const grpId = grpDagreByKey.get(grpKey);
-        if (nodeId && grpId) graph.setParent(nodeId, grpId);
-    }
 }
 
 interface RankCluster {

@@ -25,7 +25,6 @@ import {
 } from '@memberjunction/diagram-core/dom';
 import {
   BuildHierarchyDiagramDocument,
-  HIERARCHY_ROUTE_OPTIONS,
   type HierarchyDiagramDocumentOptions,
   type HierarchyDiagramLayoutLike,
 } from '../engines/diagram-hierarchy.js';
@@ -103,10 +102,6 @@ export function BuildHierarchyExportScene(
   const document = BuildHierarchyDiagramDocument(layout, options);
   const scene = BuildDiagramScene(document, undefined, theme, {
     Padding: options?.Padding ?? DEFAULT_EXPORT_PADDING_PX,
-    RouteRadius: HIERARCHY_ROUTE_OPTIONS.Radius,
-    RouteOffset: HIERARCHY_ROUTE_OPTIONS.Offset,
-    RouteClearance: HIERARCHY_ROUTE_OPTIONS.Clearance,
-    IncludeGroupHeaderObstacles: HIERARCHY_ROUTE_OPTIONS.IncludeGroupHeaderObstacles,
   });
   return { Scene: scene, Document: document, Theme: theme };
 }
