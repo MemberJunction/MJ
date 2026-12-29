@@ -95,6 +95,10 @@ class TestPermissionProvider extends GenericDatabaseProviderTestBase {
         this.ValidateQueryForExecution(query, contextUser);
     }
 
+    public testValidateRenderedQueryForExecution(query: MJQueryEntityExtended, renderedSQL: string, contextUser?: UserInfo): { NeedsColumnFiltering: boolean } {
+        return this.ValidateRenderedQueryForExecution(query, renderedSQL, contextUser);
+    }
+
     public testInternalRunQuery(params: RunQueryParams, contextUser?: UserInfo): Promise<RunQueryResult> {
         return this.InternalRunQuery(params, contextUser);
     }
@@ -394,6 +398,14 @@ describe('Query Entity Permission Validation', () => {
 
             expect(() => provider.testValidateQueryForExecution(query))
                 .toThrow('User not found in metadata and no contextUser provided to RunQuery()');
+        });
+
+        it('should refuse the rendered-SQL check when no user resolves', () => {
+            const query = makeQueryInfo({ SQL: 'SELECT 1' });
+
+            expect(() => provider.testValidateRenderedQueryForExecution(query, 'SELECT 1'))
+                .toThrow('User not found in metadata and no contextUser provided to RunQuery()');
+            expect(query.UserCanRunRenderedSQL).not.toHaveBeenCalled();
         });
 
         it('should check the ambient session user when no contextUser is provided', () => {

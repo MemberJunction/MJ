@@ -3,6 +3,7 @@ import { BehaviorSubject, Observable, Subject } from 'rxjs';
 import { debounceTime } from 'rxjs/operators';
 import { EntitySaveOptions, Metadata, IMetadataProvider, LogError, LogStatus, PermissionConstrainedError, IsSharedAnonymousUserID } from '@memberjunction/core';
 import { UserInfoEngine, MJWorkspaceEntity } from '@memberjunction/core-entities';
+import { GetMagicLinkSessionScope } from '@memberjunction/ng-auth-services/preload';
 import {
   WorkspaceConfiguration,
   WorkspaceTab,
@@ -77,11 +78,12 @@ export class WorkspaceStateManager {
   public Journal: WorkspaceJournal = new WorkspaceJournal(BrowserWorkspaceJournalStorage);
 
   /**
-   * The journal used instead of {@link Journal} for a shared anonymous session: tab-scoped, so
-   * visitors who share the Anonymous user ID in one browser never see each other's tabs.
+   * The journal used instead of {@link Journal} for a shared anonymous session: kept in the
+   * browser tab and keyed by the tab's magic-link session, so visitors who share the Anonymous user
+   * ID never see each other's tabs, including a second visitor who signs in later in the same tab.
    * Replaceable for tests.
    */
-  public SharedUserJournal: WorkspaceJournal = new WorkspaceJournal(BrowserSessionWorkspaceJournalStorage);
+  public SharedUserJournal: WorkspaceJournal = new WorkspaceJournal(BrowserSessionWorkspaceJournalStorage, GetMagicLinkSessionScope);
 
   /**
    * True when the signed-in user is the shared Anonymous principal every anonymous magic-link

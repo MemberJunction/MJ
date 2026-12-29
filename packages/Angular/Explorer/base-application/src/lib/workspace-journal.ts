@@ -140,18 +140,28 @@ export class WorkspaceJournal {
     /**
      * @param getStorage resolves the storage lazily on each call, so a missing or throwing
      *   `localStorage` is handled per call rather than at construction.
+     * @param getScope optional, also resolved on each call: narrows the snapshot to one session of
+     *   the user (see {@link KeyFor}), for a user ID that several people share.
      */
-    constructor(private readonly getStorage: () => WorkspaceJournalStorage | null) {}
+    constructor(
+        private readonly getStorage: () => WorkspaceJournalStorage | null,
+        private readonly getScope: () => string | null = () => null
+    ) {}
 
-    /** The storage key for a user's snapshot. */
-    public static KeyFor(userId: string): string {
-        return `${WorkspaceJournal.keyPrefix}${userId.toLowerCase()}`;
+    /** The storage key for a user's snapshot, narrowed to `scope` when one is given. */
+    public static KeyFor(userId: string, scope: string | null = null): string {
+        const base = `${WorkspaceJournal.keyPrefix}${userId.toLowerCase()}`;
+        return scope ? `${base}.${scope}` : base;
+    }
+
+    private keyFor(userId: string): string {
+        return WorkspaceJournal.KeyFor(userId, this.getScope());
     }
 
     /** Writes (replaces) the user's snapshot. Silently does nothing when storage is unavailable. */
     public Write(entry: WorkspaceJournalEntry): void {
         try {
-            this.getStorage()?.setItem(WorkspaceJournal.KeyFor(entry.UserID), JSON.stringify(entry));
+            this.getStorage()?.setItem(this.keyFor(entry.UserID), JSON.stringify(entry));
         } catch {
             // Quota exceeded / storage blocked: the debounced database save still runs.
         }
@@ -160,7 +170,7 @@ export class WorkspaceJournal {
     /** Reads the user's snapshot, or null when absent, unreadable, or of another format version. */
     public Read(userId: string): WorkspaceJournalEntry | null {
         try {
-            const raw = this.getStorage()?.getItem(WorkspaceJournal.KeyFor(userId));
+            const raw = this.getStorage()?.getItem(this.keyFor(userId));
             if (!raw) {
                 return null;
             }
@@ -180,7 +190,7 @@ export class WorkspaceJournal {
     /** Removes the user's snapshot. */
     public Clear(userId: string): void {
         try {
-            this.getStorage()?.removeItem(WorkspaceJournal.KeyFor(userId));
+            this.getStorage()?.removeItem(this.keyFor(userId));
         } catch {
             // ignore — see Write
         }
