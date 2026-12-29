@@ -60,6 +60,11 @@ const INBOX_TRIAGE_PLAN_SNAPSHOTS_SETTING_KEY = 'Inbox/TriagePlanSnapshots';
 /** Global event code raised on `MJGlobal` when a space/source permission grant is revoked. */
 const INBOX_SPACE_GRANT_REVOKED_EVENT_CODE = 'MJ:Inbox:SpaceGrantRevoked';
 import type { InboxWorkspaceControllerCallbacks } from '@memberjunction/inbox-core/dom';
+import {
+  MJConnectAccountDialogComponent,
+  type ConnectDialogAccountConnectedEvent,
+  type SavePostConnectBindingsResult,
+} from '@memberjunction/ng-connected-accounts';
 import { MJInboxWorkspaceComponent } from '@memberjunction/ng-inbox';
 import { INBOX_PREFETCH_PAGE_SIZE, InboxEngine } from './inbox-engine';
 import {
@@ -79,7 +84,7 @@ import {
 @Component({
   standalone: true,
   selector: 'mj-inbox-connected-workspace',
-  imports: [MJInboxWorkspaceComponent],
+  imports: [MJInboxWorkspaceComponent, MJConnectAccountDialogComponent],
   host: {
     'data-mj-ui-layer': 'L3A',
     'data-mj-ui-name': 'mj-inbox-connected-workspace',
@@ -95,7 +100,18 @@ import {
       [OutboxSettlementRetryDelayMs]="OutboxSettlementRetryDelayMs"
       (RecordOpenRequested)="RecordOpenRequested.emit($event)"
       (OpenConnectedAccountsRequested)="OpenConnectedAccountsRequested.emit($event)"
+      (ConnectAccountRequested)="OpenConnectAccountDialog()"
       (ViewStateChanged)="OnWorkspaceViewStateChanged($event)"
+    />
+    <mj-connect-account-dialog
+      [Visible]="ConnectAccountDialogVisible"
+      [Provider]="ProviderToUse"
+      [DefaultEnableInboxChannels]="true"
+      [ShowOpenFullBindings]="false"
+      [PreferredCategories]="ConnectDialogPreferredCategories"
+      (Closed)="OnConnectAccountDialogClosed()"
+      (AccountConnected)="OnConnectedAccountCreatedInInbox($event)"
+      (BindingsSaved)="OnConnectAccountBindingsSaved($event)"
     />
   `,
   changeDetection: ChangeDetectionStrategy.OnPush,
@@ -170,6 +186,9 @@ export class MJInboxConnectedWorkspaceComponent
     JSON.stringify(DEFAULT_INBOX_USER_SETTINGS),
   );
   public LoadError: string | null = null;
+  public ConnectAccountDialogVisible = false;
+  public readonly ConnectDialogPreferredCategories: readonly string[] = ['Communication', 'Productivity'];
+  private pendingConnectedAccountRefresh = false;
   @Input() public OutboxSettlementRetryDelayMs?: number;
 
   public get CurrentUserEmail(): string | null {
@@ -226,6 +245,56 @@ export class MJInboxConnectedWorkspaceComponent
   @Output() public readonly ViewStateChanged = new EventEmitter<InboxViewStateChangedEventArgs>();
   @Output() public readonly WorkspaceLoaded = new EventEmitter<InboxWorkspaceData>();
   @Output() public readonly Notification = new EventEmitter<InboxWorkspaceNotificationEvent>();
+
+  public OpenConnectAccountDialog(): void {
+    this.ConnectAccountDialogVisible = true;
+    this.pendingConnectedAccountRefresh = false;
+    this.cdr.markForCheck();
+  }
+
+  public OnConnectAccountDialogClosed(): void {
+    const needsRefresh = this.pendingConnectedAccountRefresh;
+    this.ConnectAccountDialogVisible = false;
+    this.pendingConnectedAccountRefresh = false;
+    this.cdr.markForCheck();
+    if (needsRefresh) {
+      void this.Refresh();
+    }
+  }
+
+  public OnConnectedAccountCreatedInInbox(_event: ConnectDialogAccountConnectedEvent): void {
+    this.pendingConnectedAccountRefresh = true;
+  }
+
+  public async OnConnectAccountBindingsSaved(result: SavePostConnectBindingsResult): Promise<void> {
+    this.ConnectAccountDialogVisible = false;
+    this.pendingConnectedAccountRefresh = false;
+    this.cdr.markForCheck();
+
+    const channelSummary =
+      result.EnabledChannelNames.length > 0
+        ? `Enabled ${result.EnabledChannelNames.join(' & ')} in Unified Inbox.`
+        : 'Saved connected account access settings.';
+    this.Notification.emit({ Message: channelSummary, Style: 'success' });
+
+    await this.Refresh();
+    const provider = this.resolveProvider();
+    if (!provider || this.isDestroyed || result.EnabledInboxAccountIds.length === 0) {
+      return;
+    }
+    const adapter = new InboxRemoteDataAdapter(provider);
+    for (const accountId of result.EnabledInboxAccountIds) {
+      if (this.isDestroyed) break;
+      try {
+        await adapter.SyncAccount(accountId);
+      } catch {
+        // Non-fatal: periodic/manual sync can retry transient provider errors.
+      }
+    }
+    if (!this.isDestroyed) {
+      await this.refreshWorkspaceInPlace();
+    }
+  }
 
   public async ngOnInit(): Promise<void> {
     this.WorkspaceCallbacks = this.buildCallbacks();
@@ -1327,6 +1396,13 @@ export class MJInboxConnectedWorkspaceComponent
     const viewSeq = this.viewQuerySeq;
     const revEpoch = this.hydrationRevocationEpoch;
 
+    // Only flag LoadingThreadID when the thread has no hydrated messages yet (0ms cached hits skip this path).
+    const showLoadingState = !existing || (!existing.IsHydrated && existing.Messages.length === 0);
+    if (showLoadingState) {
+      this.WorkspaceData = { ...this.WorkspaceData, LoadingThreadID: threadID };
+      this.cdr.markForCheck();
+    }
+
     const run = this.executeThreadHydration(provider, threadID, existing ?? null, seq, viewSeq, revEpoch);
     this.activeHydrations.Set(threadID, run);
     try {
@@ -1334,6 +1410,14 @@ export class MJInboxConnectedWorkspaceComponent
     } finally {
       if (this.activeHydrations.Get(threadID) === run) {
         this.activeHydrations.Delete(threadID);
+      }
+      if (
+        !this.isDestroyed &&
+        this.WorkspaceData.LoadingThreadID &&
+        UUIDsEqual(this.WorkspaceData.LoadingThreadID, threadID)
+      ) {
+        this.WorkspaceData = { ...this.WorkspaceData, LoadingThreadID: null };
+        this.cdr.markForCheck();
       }
     }
   }
@@ -1971,6 +2055,9 @@ export class MJInboxConnectedWorkspaceComponent
           if (res.MessageID && affectedThreadId) {
             this.outboxThreadByMessageId.Set(res.MessageID, affectedThreadId);
           }
+          if (res.OutboxState === 'Queued' && affectedThreadId) {
+            this.activeSelectedThreadID = affectedThreadId;
+          }
           void this.refreshAfterOutboundMutation(affectedThreadId);
         }
         return res;
@@ -2079,10 +2166,11 @@ export class MJInboxConnectedWorkspaceComponent
         return res;
       },
       OnSearchPromotionTargets: (query) => getAdapter().SearchPromotionTargets(query),
-      OnSearchRecipients: (query) =>
+      OnSearchRecipients: (query, accountID) =>
         getAdapter().SearchRecipientCandidates(
           query,
           this.WorkspaceData.Governance.EffectivePolicy.InternalDomains,
+          accountID,
         ),
       OnSaveRule: async (rule) => {
         const res = await getAdapter().SaveRule(rule);
@@ -2474,6 +2562,7 @@ export class MJInboxConnectedWorkspaceComponent
         }
         return res;
       },
+      OnConnectAccountRequested: () => this.OpenConnectAccountDialog(),
       // Intentionally omit OnRegisterDownstreamPlugin so the Channel Registry hides the unpersisted registration tab (F-16).
     };
   }

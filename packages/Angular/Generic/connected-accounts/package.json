@@ -32,7 +32,8 @@
   },
   "peerDependencies": {
     "@angular/common": "^21.2.22",
-    "@angular/core": "^21.2.22"
+    "@angular/core": "^21.2.22",
+    "@angular/forms": "^21.2.22"
   },
   "dependencies": {
     "@memberjunction/ai-core-plus": "6.3.0-edge.7",
