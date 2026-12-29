@@ -12,7 +12,9 @@ import {
     NormalizeDiagramLayoutDirection, SnapPointToGrid, type DiagramHierarchicalLayoutOptions,
 } from './layout.js';
 import { PruneDiagramSemanticModel } from './materialize.js';
-import { CompareDiagramOrder, DiagramWireSnapshot, NormalizeDiagramDocument, ValidateDiagramDocument } from './model-validation.js';
+import {
+    CompareDiagramOrder, DiagramPaintComparator, DiagramWireSnapshot, NormalizeDiagramDocument, ValidateDiagramDocument,
+} from './model-validation.js';
 import type {
     DiagramAlignment, DiagramAnchor, DiagramAnnotation, DiagramCard, DiagramDistributionAxis, DiagramDocument,
     DiagramEdge, DiagramGroup, DiagramLayer, DiagramLayoutDirection, DiagramNode, DiagramPage, DiagramPoint,
@@ -71,7 +73,7 @@ export type DiagramOperation =
       }
     | {
           Type: 'auto_layout'; PageID?: string; LayerID?: string; Direction?: DiagramLayoutDirection | 'TB' | 'LR';
-          Options?: Omit<DiagramHierarchicalLayoutOptions, 'Direction' | 'PageID' | 'LayerID'>;
+          Options?: Omit<DiagramHierarchicalLayoutOptions, 'Direction'>;
       }
     | { Type: 'align_nodes'; NodeIDs: string[]; Alignment: DiagramAlignment }
     | { Type: 'distribute_nodes'; NodeIDs: string[]; Axis: DiagramDistributionAxis }
@@ -140,6 +142,11 @@ interface GlobalWithStructuredClone { structuredClone?: <T>(value: T) => T; }
 const candidateMeta = new WeakMap<DiagramOperationCandidate, CandidateMeta>();
 const ALLOWED_ALIGNMENTS = new Set<string>(['left', 'center-x', 'right', 'top', 'center-y', 'bottom']);
 const ALLOWED_AXES = new Set<string>(['horizontal', 'vertical']);
+const LAYOUT_OPTION_KEYS = new Set([
+    'MeasuredSizes', 'NodeSeparation', 'HorizontalRankGutter', 'VerticalRankGutter',
+    'MinNodeWidth', 'MinNodeHeight', 'DefaultNodeWidth', 'DefaultNodeHeight', 'Margin',
+]);
+const FORBIDDEN_LAYOUT_OPTION_KEYS = new Set(['Direction', 'PageID', 'LayerID']);
 const FLOAT64_SCRATCH = new Float64Array(1);
 const UINT32_SCRATCH = new Uint32Array(FLOAT64_SCRATCH.buffer);
 const UNSAFE = new Set(['__proto__', 'constructor', 'prototype']);
@@ -1256,36 +1263,82 @@ function applyCardOp(stage: OpStage, op: Extract<DiagramOperation, { Type: 'upse
     return prior ? [{ Type: 'upsert_card', ...sel, Card: prior }] : [];
 }
 
+type RelocatableItem = { ID: string; PageID?: string; LayerID?: string; ZIndex?: number };
+type RelocateEntry = {
+    item: RelocatableItem;
+    rank: number;
+    type: 'update_group' | 'update_edge' | 'update_node' | 'update_annotation';
+};
+
+function computeRelocatedZIndices(
+    count: number,
+    destItems: readonly RelocatableItem[],
+    placement: 'above' | 'below',
+): number[] {
+    const zValues = new Array<number>(count);
+    if (placement === 'below' && destItems.length > 0) {
+        let cursor = Infinity;
+        for (const item of destItems) cursor = Math.min(cursor, item.ZIndex ?? 0);
+        for (let i = count - 1; i >= 0; i--) {
+            const next = cursor - Math.max(1, Math.abs(cursor) * Number.EPSILON);
+            if (!Number.isFinite(next) || next >= cursor) fail('invalid-operation', 'Cannot rebase ZIndex below destination layer range');
+            zValues[i] = next;
+            cursor = next;
+        }
+        return zValues;
+    }
+    let cursor = destItems.length > 0 ? -Infinity : -1;
+    for (const item of destItems) cursor = Math.max(cursor, item.ZIndex ?? 0);
+    for (let i = 0; i < count; i++) {
+        const next = cursor + Math.max(1, Math.abs(cursor) * Number.EPSILON);
+        if (!Number.isFinite(next) || next <= cursor) fail('invalid-operation', 'Cannot rebase ZIndex above destination layer range');
+        zValues[i] = next;
+        cursor = next;
+    }
+    return zValues;
+}
+
 function relocateItems(
     stage: OpStage,
     match: (item: { PageID?: string; LayerID?: string }) => boolean,
-    dest: { PageID?: string; LayerID: string },
+    dest: { PageID?: string; LayerID: string; Placement: 'above' | 'below' },
+    orderedLayers: DiagramLayer[],
 ): DiagramOperation[] {
     const groups = stage.doc.Groups.filter(match);
-    const nodes = stage.doc.Nodes.filter(match);
     const edges = stage.doc.Edges.filter(match);
+    const nodes = stage.doc.Nodes.filter(match);
     const notes = (stage.doc.Annotations ?? []).filter(match);
     for (const item of [...groups, ...nodes, ...notes]) assertMutable(stage, item);
     for (const e of edges) assertLayerUnlocked(stage, e.LayerID, e.ID);
+    const moved: RelocateEntry[] = [
+        ...groups.map((item): RelocateEntry => ({ item, rank: 0, type: 'update_group' })),
+        ...edges.map((item): RelocateEntry => ({ item, rank: 1, type: 'update_edge' })),
+        ...nodes.map((item): RelocateEntry => ({ item, rank: 2, type: 'update_node' })),
+        ...notes.map((item): RelocateEntry => ({ item, rank: 3, type: 'update_annotation' })),
+    ];
+    if (moved.length === 0) return [];
+    moved.sort(DiagramPaintComparator(orderedLayers));
+    const destItems = [
+        ...stage.doc.Groups, ...stage.doc.Edges, ...stage.doc.Nodes, ...(stage.doc.Annotations ?? []),
+    ].filter((item) => !match(item) && DiagramIdsEqual(item.LayerID, dest.LayerID));
+    const nextZ = computeRelocatedZIndices(moved.length, destItems, dest.Placement);
     const restores: DiagramOperation[] = [];
-    const move = <T extends { ID: string; PageID?: string; LayerID?: string }>(
-        items: T[], type: 'update_group' | 'update_node' | 'update_edge' | 'update_annotation',
-    ) => {
-        for (const item of items) {
-            const changes: Record<string, unknown> = { LayerID: item.LayerID, ...(dest.PageID && { PageID: item.PageID }) };
-            if (type === 'update_annotation' && dest.PageID) {
-                const a = item as unknown as DiagramAnnotation;
-                if (a.Anchor) { changes.Anchor = CloneDiagramValue(a.Anchor); a.Anchor.PageID = dest.PageID; }
-            }
-            restores.push(makeUpdateOp(type, item.ID, changes, []));
-            if (dest.PageID) item.PageID = dest.PageID;
-            item.LayerID = dest.LayerID;
+    for (let i = 0; i < moved.length; i++) {
+        const { item, type } = moved[i]!;
+        const z = nextZ[i]!;
+        const changes: Record<string, unknown> = { LayerID: item.LayerID, ...(dest.PageID && { PageID: item.PageID }) };
+        const clear: string[] = [];
+        if (item.ZIndex === undefined) clear.push('ZIndex');
+        else if (item.ZIndex !== z) changes.ZIndex = item.ZIndex;
+        if (type === 'update_annotation' && dest.PageID) {
+            const a = item as unknown as DiagramAnnotation;
+            if (a.Anchor) { changes.Anchor = CloneDiagramValue(a.Anchor); a.Anchor.PageID = dest.PageID; }
         }
-    };
-    move(groups, 'update_group');
-    move(nodes, 'update_node');
-    move(edges, 'update_edge');
-    move(notes, 'update_annotation');
+        restores.push(makeUpdateOp(type, item.ID, changes, clear));
+        if (dest.PageID) item.PageID = dest.PageID;
+        item.LayerID = dest.LayerID;
+        item.ZIndex = z;
+    }
     return restores;
 }
 
@@ -1334,8 +1387,10 @@ function applyPageOp(stage: OpStage, op: Extract<DiagramOperation, { Type: 'add_
     const hasContent = [...stage.doc.Nodes, ...stage.doc.Edges, ...stage.doc.Groups, ...(stage.doc.Annotations ?? [])].some(onPage);
     const extRefs = stage.doc.Nodes.filter((n) => !onPage(n) && n.Kind === 'page-reference' && DiagramIdsEqual(n.TargetPageID, page.ID));
     const restores: DiagramOperation[] = [];
-    if (hasContent || op.MoveToPageID) {
-        if (!op.MoveToPageID) fail('nonempty-page', `Cannot delete nonempty page "${page.ID}" without MoveToPageID`);
+    if (op.MoveToPageID !== undefined && !validId(op.MoveToPageID)) fail('invalid-operation', `Invalid MoveToPageID "${String(op.MoveToPageID)}"`);
+    if (op.MoveToLayerID !== undefined && !validId(op.MoveToLayerID)) fail('invalid-operation', `Invalid MoveToLayerID "${String(op.MoveToLayerID)}"`);
+    if (hasContent || op.MoveToPageID !== undefined) {
+        if (op.MoveToPageID === undefined) fail('nonempty-page', `Cannot delete nonempty page "${page.ID}" without MoveToPageID`);
         const destPageID = ref(stage, op.MoveToPageID);
         if (DiagramIdsEqual(destPageID, page.ID)) fail('invalid-placement', 'Cannot relocate page onto itself');
         const dest = resolvePlacement(stage, destPageID, optRef(stage, op.MoveToLayerID) ?? undefined);
@@ -1344,7 +1399,8 @@ function applyPageOp(stage: OpStage, op: Extract<DiagramOperation, { Type: 'add_
                 fail('invalid-reference', `Page reference "${n.ID}" would target its own page`);
             }
         }
-        restores.push(...relocateItems(stage, onPage, dest));
+        const orderedLayers = stage.doc.Layers!.slice().sort(CompareDiagramOrder);
+        restores.push(...relocateItems(stage, onPage, { ...dest, Placement: 'above' }, orderedLayers));
         for (const r of extRefs) {
             if (DiagramIdsEqual(r.PageID, dest.PageID)) fail('invalid-reference', `Page reference "${r.ID}" would target its own page`);
             assertMutable(stage, r);
@@ -1397,13 +1453,17 @@ function applyLayerOp(stage: OpStage, op: Extract<DiagramOperation, { Type: 'ups
     if (stage.doc.Layers!.filter((l) => DiagramIdsEqual(l.PageID, layer.PageID)).length <= 1) fail('last-layer', 'Cannot delete last layer on page');
     const onLayer = (item: { LayerID?: string }) => DiagramIdsEqual(item.LayerID, layer.ID);
     const restores: DiagramOperation[] = [];
+    if (op.MoveToLayerID !== undefined && !validId(op.MoveToLayerID)) fail('invalid-operation', `Invalid MoveToLayerID "${String(op.MoveToLayerID)}"`);
     if ([...stage.doc.Nodes, ...stage.doc.Edges, ...stage.doc.Groups, ...(stage.doc.Annotations ?? [])].some(onLayer)) {
-        if (!op.MoveToLayerID) fail('nonempty-layer', `Cannot delete nonempty layer "${layer.ID}" without MoveToLayerID`);
+        if (op.MoveToLayerID === undefined) fail('nonempty-layer', `Cannot delete nonempty layer "${layer.ID}" without MoveToLayerID`);
         const destID = ref(stage, op.MoveToLayerID);
         if (DiagramIdsEqual(destID, layer.ID)) fail('invalid-placement', 'Cannot relocate layer onto itself');
         const dest = assertLayerUnlocked(stage, destID, 'destination layer');
         if (!DiagramIdsEqual(dest.PageID, layer.PageID)) fail('invalid-placement', 'MoveToLayerID must belong to the same page');
-        restores.push(...relocateItems(stage, onLayer, { LayerID: dest.ID }));
+        const orderedLayers = stage.doc.Layers!.slice().sort(CompareDiagramOrder);
+        const srcOrder = orderedLayers.findIndex((l) => DiagramIdsEqual(l.ID, layer.ID));
+        const destOrder = orderedLayers.findIndex((l) => DiagramIdsEqual(l.ID, dest.ID));
+        restores.push(...relocateItems(stage, onLayer, { LayerID: dest.ID, Placement: srcOrder < destOrder ? 'below' : 'above' }, orderedLayers));
     }
     const saved = CloneDiagramValue(layer);
     removeIndexedItem(stage, stage.doc.Layers!, stage.layersById, layer);
@@ -1517,32 +1577,62 @@ function cascadeGroupMove(
     }
 }
 
+function parseOptionalScopeId(stage: OpStage, raw: unknown, opType: string, field: 'PageID' | 'LayerID'): string | undefined {
+    if (raw === undefined) return undefined;
+    if (!validId(raw)) fail('invalid-operation', `Invalid ${opType} ${field} "${String(raw)}"`);
+    return ref(stage, raw);
+}
+
+function parseLayoutOptions(raw: unknown): Omit<DiagramHierarchicalLayoutOptions, 'Direction'> | undefined {
+    if (raw === undefined) return undefined;
+    if (!isRecord(raw)) fail('invalid-operation', 'auto_layout Options must be a plain object');
+    const parsed: Record<string, unknown> = {};
+    for (const key of Object.keys(raw)) {
+        if (UNSAFE.has(key)) fail('invalid-operation', `Unsafe property "${key}"`);
+        if (FORBIDDEN_LAYOUT_OPTION_KEYS.has(key)) {
+            fail('invalid-operation', `auto_layout Options cannot specify "${key}"; pass it on the operation`);
+        }
+        if (!LAYOUT_OPTION_KEYS.has(key)) fail('invalid-operation', `Unsupported auto_layout option "${key}"`);
+        const value = raw[key];
+        if (value === undefined) continue;
+        if (key === 'MeasuredSizes') {
+            if (!isRecord(value) || typeof value.Get !== 'function') fail('invalid-operation', 'Invalid auto_layout option "MeasuredSizes"');
+            parsed[key] = value;
+        } else {
+            if (typeof value !== 'number' || !Number.isFinite(value)) fail('invalid-operation', `Invalid auto_layout option "${key}"`);
+            parsed[key] = value;
+        }
+    }
+    return parsed as Omit<DiagramHierarchicalLayoutOptions, 'Direction'>;
+}
+
 function applyLayoutOp(
     stage: OpStage,
     op: Extract<DiagramOperation, { Type: 'auto_layout' | 'align_nodes' | 'distribute_nodes' | 'auto_size_groups' }>,
 ): DiagramOperation[] {
     if (op.Type === 'auto_layout' || op.Type === 'auto_size_groups') {
         let direction: DiagramLayoutDirection | undefined;
+        let layoutOptions: Omit<DiagramHierarchicalLayoutOptions, 'Direction'> | undefined;
         if (op.Type === 'auto_layout') {
             if (op.Direction !== undefined) {
                 direction = NormalizeDiagramLayoutDirection(op.Direction);
                 if (!direction) fail('invalid-operation', `Invalid auto_layout Direction "${String(op.Direction)}"`);
             }
-            if (op.Options !== undefined && !isRecord(op.Options)) fail('invalid-operation', 'auto_layout Options must be a plain object');
+            layoutOptions = parseLayoutOptions(op.Options);
         } else if (op.GroupIDs !== undefined && !Array.isArray(op.GroupIDs)) {
             fail('invalid-operation', 'GroupIDs must be an array');
         }
-        const pageID = op.PageID ? ref(stage, op.PageID) : undefined;
-        const layerID = op.LayerID ? ref(stage, op.LayerID) : undefined;
-        if (pageID && !stage.pagesById.Has(pageID)) fail('not-found', `Page "${pageID}" not found`);
-        if (layerID) {
+        const pageID = parseOptionalScopeId(stage, op.PageID, op.Type, 'PageID');
+        const layerID = parseOptionalScopeId(stage, op.LayerID, op.Type, 'LayerID');
+        if (pageID !== undefined && !stage.pagesById.Has(pageID)) fail('not-found', `Page "${pageID}" not found`);
+        if (layerID !== undefined) {
             const l = assertLayerUnlocked(stage, layerID, op.Type);
-            if (pageID && !DiagramIdsEqual(l.PageID, pageID)) fail('invalid-placement', 'LayerID does not belong to PageID');
+            if (pageID !== undefined && !DiagramIdsEqual(l.PageID, pageID)) fail('invalid-placement', 'LayerID does not belong to PageID');
         }
         const before = cloneNormalizedDoc(stage.doc);
         if (op.Type === 'auto_layout') {
             stage.doc = AutoLayoutDiagramDocument(stage.doc, {
-                ...op.Options, Direction: direction, PageID: pageID, LayerID: layerID,
+                ...layoutOptions, Direction: direction, PageID: pageID, LayerID: layerID,
             });
             syncStageIndexes(stage);
         } else {

@@ -91,6 +91,10 @@ export interface DiagramHierarchicalLayoutOptions {
     DefaultNodeWidth?: number;
     DefaultNodeHeight?: number;
     Margin?: number;
+}
+
+/** Optional tuning overrides and v2 page/layer scope filters for `AutoLayoutDiagramDocument`. */
+export interface DiagramDocumentLayoutOptions extends DiagramHierarchicalLayoutOptions {
     /** Optional page filter when laying out a multi-page v2 document. */
     PageID?: string;
     /** Optional layer filter when laying out a multi-layer v2 document. */
@@ -538,8 +542,8 @@ export function AutoSizeDiagramGroups(
     for (const group of ordered) {
         if (group.Locked || group.Collapsed) continue;
         if (editableLayers && group.LayerID && !editableLayers.Has(group.LayerID)) continue;
-        if (scope?.PageID && !DiagramIdsEqual(group.PageID, scope.PageID)) continue;
-        if (scope?.LayerID && !DiagramIdsEqual(group.LayerID, scope.LayerID)) continue;
+        if (scope?.PageID !== undefined && !DiagramIdsEqual(group.PageID, scope.PageID)) continue;
+        if (scope?.LayerID !== undefined && !DiagramIdsEqual(group.LayerID, scope.LayerID)) continue;
         if (scope?.GroupIDs && !scope.GroupIDs.Has(group.ID)) continue;
         const groupKey = CanonicalDiagramKey(group.ID);
         const childRects: DiagramRect[] = [];
@@ -595,17 +599,28 @@ export function NormalizeNodePortsForDirection<T extends { Direction: 'input' | 
  * Applies hierarchical auto-layout and group auto-sizing to a document.
  * Preserves locked nodes/layers and lays out v2 pages independently.
  */
-export function AutoLayoutDiagramDocument(doc: DiagramDocument, options?: DiagramHierarchicalLayoutOptions): DiagramDocument {
-    return doc.Pages?.length && doc.Layers?.length ? autoLayoutPagedDocument(doc, options) : autoLayoutSinglePage(doc, options);
+export function AutoLayoutDiagramDocument(doc: DiagramDocument, options?: DiagramDocumentLayoutOptions): DiagramDocument {
+    if (doc.Pages?.length && doc.Layers?.length) {
+        return autoLayoutPagedDocument(doc, options);
+    }
+    if (options?.PageID !== undefined || options?.LayerID !== undefined) {
+        return CloneDiagramValue(doc);
+    }
+    return autoLayoutSinglePage(doc, options);
 }
 
-function autoLayoutPagedDocument(doc: DiagramDocument, options?: DiagramHierarchicalLayoutOptions): DiagramDocument {
+function autoLayoutPagedDocument(doc: DiagramDocument, options?: DiagramDocumentLayoutOptions): DiagramDocument {
     const currentDirection = doc.Direction ?? 'horizontal';
     const direction = options?.Direction ?? currentDirection;
-    const isScoped = Boolean(options?.PageID || options?.LayerID);
-    const requestedLayer = options?.LayerID ? doc.Layers!.find((l) => DiagramIdsEqual(l.ID, options.LayerID)) : undefined;
-    const targetPageID = options?.PageID ?? requestedLayer?.PageID;
-    const targetPages = targetPageID ? doc.Pages!.filter((p) => DiagramIdsEqual(p.ID, targetPageID)) : doc.Pages!;
+    const hasPageFilter = options?.PageID !== undefined;
+    const hasLayerFilter = options?.LayerID !== undefined;
+    const isScoped = hasPageFilter || hasLayerFilter;
+    const requestedLayer = hasLayerFilter ? doc.Layers!.find((l) => DiagramIdsEqual(l.ID, options!.LayerID)) : undefined;
+    const targetPageID = hasPageFilter ? options!.PageID : requestedLayer?.PageID;
+    const targetPages = isScoped
+        ? (targetPageID !== undefined ? doc.Pages!.filter((p) => DiagramIdsEqual(p.ID, targetPageID)) : [])
+        : doc.Pages!;
+    const { PageID: _pageID, LayerID: _layerID, ...singlePageOptions } = options ?? {};
     const laidNodes = new DiagramIdMap<DiagramNode>(), laidEdges = new DiagramIdMap<DiagramEdge>(), laidGroups = new DiagramIdMap<DiagramGroup>();
     const setOmittedEdgeSides = isScoped && direction !== currentDirection;
     let hasEditableTargets = false;
@@ -613,7 +628,7 @@ function autoLayoutPagedDocument(doc: DiagramDocument, options?: DiagramHierarch
         const pageLayers = doc.Layers!.filter((l) => DiagramIdsEqual(l.PageID, page.ID));
         const editable = new DiagramIdSet(
             pageLayers
-                .filter((l) => l.Visible && !l.Locked && (!options?.LayerID || DiagramIdsEqual(l.ID, options.LayerID)))
+                .filter((l) => l.Visible && !l.Locked && (!hasLayerFilter || DiagramIdsEqual(l.ID, options!.LayerID)))
                 .map((l) => l.ID),
         );
         if (editable.Size === 0) continue;
@@ -632,7 +647,7 @@ function autoLayoutPagedDocument(doc: DiagramDocument, options?: DiagramHierarch
                 Groups: subGroups,
                 Edges: doc.Edges.filter((e) => DiagramIdsEqual(e.PageID, page.ID)),
             },
-            { ...options, Direction: direction, PageID: undefined, LayerID: undefined },
+            { ...singlePageOptions, Direction: direction },
             setOmittedEdgeSides,
         );
         for (const n of laid.Nodes) if (editable.Has(n.LayerID)) laidNodes.Set(n.ID, n);

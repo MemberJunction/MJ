@@ -1,8 +1,15 @@
+import path from 'node:path';
+import ts from 'typescript';
 import { describe, expect, it } from 'vitest';
 import { CanonicalDiagramKey, CloneDiagramValue, ComputeDiagramRoutes, DiagramDocumentStore, ValidateDiagramDocument } from '../index.js';
-import { AutoLayoutDiagramDocument, AutoSizeDiagramGroups, NormalizeDiagramLayoutDirection } from '../layout.js';
+import {
+    AutoLayoutDiagramDocument,
+    AutoSizeDiagramGroups,
+    NormalizeDiagramLayoutDirection,
+    type DiagramDocumentLayoutOptions,
+} from '../layout.js';
 import { MaterializeDiagram } from '../materialize.js';
-import { NormalizeDiagramDocument } from '../model-validation.js';
+import { CompareDiagramOrder, DiagramPaintComparator, NormalizeDiagramDocument } from '../model-validation.js';
 import {
     ApplyDiagramInverse,
     ApplyDiagramOperation,
@@ -111,7 +118,7 @@ function expectSuccess(res: ReturnType<typeof ApplyDiagramOperations>): DiagramO
     return res;
 }
 
-function assertExactUndo(doc: DiagramDocument, candidate: DiagramOperationCandidate): void {
+function assertExactUndo(doc: DiagramDocument, candidate: DiagramOperationCandidate): DiagramDocument {
     const baseRev = ComputeDiagramRevision(doc);
     expect(candidate.BaseRevision).toBe(baseRev);
     const serializedInverse = JSON.parse(JSON.stringify(candidate.Inverse)) as DiagramOperation[];
@@ -122,6 +129,7 @@ function assertExactUndo(doc: DiagramDocument, candidate: DiagramOperationCandid
     );
     expect(undone.Revision).toBe(baseRev);
     expect(ValidateDiagramDocument(undone.Document)).toEqual([]);
+    return undone.Document;
 }
 
 describe('ComputeDiagramRevision & Two-Phase Atomic Commit', () => {
@@ -2641,5 +2649,409 @@ describe('Regression Coverage: Cycle 6 Repair Findings (F-1, F-2, F-3)', () => {
             Entities: { n1: [{ Name: 'Keep', Type: 'int' }] },
         });
         assertExactUndo(doc, addThenDeleteRes);
+    });
+});
+
+describe('Regression Coverage: Cycle 7 Layout Scope Types, Relocation Paint Order, and Strict Layout Op Validation (F-1, F-2, F-3)', () => {
+    function paintOrderOnPage(doc: DiagramDocument, pageID: string): string[] {
+        const layers = (doc.Layers ?? []).slice().sort(CompareDiagramOrder);
+        const cmp = DiagramPaintComparator(layers);
+        const onPage = (item: { PageID?: string }): boolean => item.PageID === pageID;
+        return [
+            ...doc.Groups.filter(onPage).map((item) => ({ item, rank: 0 })),
+            ...doc.Edges.filter(onPage).map((item) => ({ item, rank: 1 })),
+            ...doc.Nodes.filter(onPage).map((item) => ({ item, rank: 2 })),
+            ...(doc.Annotations ?? []).filter(onPage).map((item) => ({ item, rank: 3 })),
+        ]
+            .sort(cmp)
+            .map(({ item }) => item.ID);
+    }
+
+    it('F-1: restricts PageID/LayerID to DiagramDocumentLayoutOptions on AutoLayoutDiagramDocument and rejects them on store/hierarchical options', () => {
+        // 1. Compile-time contract verification against the real TypeScript sources
+        const pkgDir = path.resolve(process.cwd(), 'src').endsWith(path.join('diagram-core', 'src'))
+            ? process.cwd()
+            : path.resolve(process.cwd(), 'packages/UI/diagram-core');
+        const configPath = path.join(pkgDir, 'tsconfig.json');
+        const parsed = ts.readConfigFile(configPath, ts.sys.readFile);
+        expect(parsed.error).toBeUndefined();
+        const config = ts.parseJsonConfigFileContent(parsed.config, ts.sys, pkgDir);
+        const probePath = path.join(pkgDir, 'src', '__typecheck_f1_probe__.ts');
+        const probeSource = `
+import {
+    AutoLayoutDiagramDocument,
+    ComputeHierarchicalLayout,
+    DiagramDocumentStore,
+    type DiagramDocument,
+    type DiagramDocumentLayoutOptions,
+} from './index.js';
+
+declare const doc: DiagramDocument;
+declare const store: DiagramDocumentStore;
+
+// Valid: DiagramDocumentLayoutOptions on AutoLayoutDiagramDocument
+const scopedOpts: DiagramDocumentLayoutOptions = { PageID: 'p2', LayerID: 'l2', Direction: 'vertical' };
+AutoLayoutDiagramDocument(doc, scopedOpts);
+AutoLayoutDiagramDocument(doc, { PageID: 'p2', Direction: 'vertical' });
+AutoLayoutDiagramDocument(doc, { LayerID: 'l2' });
+
+// Invalid: PageID/LayerID must NOT be accepted on DiagramDocumentStore or ComputeHierarchicalLayout
+store.ApplyAutoLayout({ PageID: 'p2', Direction: 'vertical' });
+store.PreviewAutoLayout({ LayerID: 'l1' });
+ComputeHierarchicalLayout([], [], { PageID: 'p2' });
+ComputeHierarchicalLayout([], [], { LayerID: 'l1' });
+`;
+        const baseHost = ts.createCompilerHost(config.options);
+        const host: ts.CompilerHost = {
+            ...baseHost,
+            fileExists: (fileName) => fileName === probePath || baseHost.fileExists(fileName),
+            readFile: (fileName) => (fileName === probePath ? probeSource : baseHost.readFile(fileName)),
+            getSourceFile: (fileName, languageVersion, onError, shouldCreate) =>
+                fileName === probePath
+                    ? ts.createSourceFile(fileName, probeSource, languageVersion)
+                    : baseHost.getSourceFile(fileName, languageVersion, onError, shouldCreate),
+        };
+        const program = ts.createProgram([probePath], { ...config.options, noEmit: true }, host);
+        const probeDiags = ts
+            .getPreEmitDiagnostics(program, program.getSourceFile(probePath))
+            .map((d) => ({
+                code: d.code,
+                line: d.file && d.start !== undefined ? d.file.getLineAndCharacterOfPosition(d.start).line + 1 : -1,
+                message: ts.flattenDiagnosticMessageText(d.messageText, ' '),
+            }));
+        expect(probeDiags).toHaveLength(4);
+        expect(probeDiags.every((d) => d.code === 2353)).toBe(true);
+        expect(probeDiags.map((d) => d.message)).toEqual([
+            expect.stringContaining("'PageID'"),
+            expect.stringContaining("'LayerID'"),
+            expect.stringContaining("'PageID'"),
+            expect.stringContaining("'LayerID'"),
+        ]);
+
+        // 2. Runtime behavior of AutoLayoutDiagramDocument with DiagramDocumentLayoutOptions
+        const multiPageDoc: DiagramDocument = {
+            SchemaVersion: 2,
+            ID: 'f1-doc',
+            Direction: 'horizontal',
+            DefaultRouting: 'orthogonal',
+            Pages: [
+                { ID: 'p1', Name: 'Page 1', Order: 0 },
+                { ID: 'p2', Name: 'Page 2', Order: 1 },
+            ],
+            Layers: [
+                { ID: 'l1', PageID: 'p1', Name: 'L1', Order: 0, Visible: true, Locked: false },
+                { ID: 'l2', PageID: 'p2', Name: 'L2', Order: 0, Visible: true, Locked: false },
+            ],
+            Groups: [],
+            Nodes: [
+                makeNode('a', { PageID: 'p1', LayerID: 'l1', Position: { X: 777, Y: 333 } }),
+                makeNode('b', { PageID: 'p1', LayerID: 'l1', Position: { X: 555, Y: 111 } }),
+                makeNode('c', { PageID: 'p2', LayerID: 'l2', Position: { X: 900, Y: 400 } }),
+                makeNode('e', { PageID: 'p2', LayerID: 'l2', Position: { X: 100, Y: 400 } }),
+            ],
+            Edges: [
+                makeEdge('e1', 'a', 'b', { PageID: 'p1', LayerID: 'l1' }),
+                makeEdge('e2', 'c', 'e', { PageID: 'p2', LayerID: 'l2' }),
+            ],
+        };
+        const opts: DiagramDocumentLayoutOptions = { PageID: 'p2', Direction: 'vertical' };
+        const laidP2 = AutoLayoutDiagramDocument(multiPageDoc, opts);
+        expect(laidP2.Direction).toBe('horizontal');
+        expect(laidP2.Nodes.find((n) => n.ID === 'a')?.Position).toEqual({ X: 777, Y: 333 });
+        expect(laidP2.Nodes.find((n) => n.ID === 'b')?.Position).toEqual({ X: 555, Y: 111 });
+        const nodeC = laidP2.Nodes.find((n) => n.ID === 'c')!;
+        const nodeE = laidP2.Nodes.find((n) => n.ID === 'e')!;
+        expect(nodeE.Position.Y).toBeGreaterThan(nodeC.Position.Y);
+
+        // Blank scope strings or pageless doc with scope filters leave the document untouched
+        expect(AutoLayoutDiagramDocument(multiPageDoc, { PageID: '', Direction: 'vertical' })).toEqual(multiPageDoc);
+        expect(AutoLayoutDiagramDocument(multiPageDoc, { LayerID: '', Direction: 'vertical' })).toEqual(multiPageDoc);
+        const pagelessDoc: DiagramDocument = {
+            ID: 'f1-pageless',
+            Direction: 'horizontal',
+            Nodes: [makeNode('a', { PageID: undefined, LayerID: undefined, Position: { X: 777, Y: 333 } })],
+            Edges: [],
+            Groups: [],
+        };
+        const pagelessLaid = AutoLayoutDiagramDocument(pagelessDoc, { PageID: 'p2', Direction: 'vertical' });
+        expect(pagelessLaid.Direction).toBe('horizontal');
+        expect(pagelessLaid.Nodes[0]?.Position).toEqual({ X: 777, Y: 333 });
+        expect(pagelessLaid).toEqual(CloneDiagramValue(pagelessDoc));
+    });
+
+    it('F-2: preserves paint order on delete_layer and delete_page with and without explicit ZIndex, both above and below destination content, with exact undo', () => {
+        // 1. delete_layer merging higher layer into lower layer WITH explicit ZIndex
+        const layerExplicitDoc: DiagramDocument = {
+            SchemaVersion: 2,
+            ID: 'f2-layer-explicit',
+            Direction: 'horizontal',
+            DefaultRouting: 'orthogonal',
+            Pages: [{ ID: 'p1', Name: 'Page 1', Order: 0 }],
+            Layers: [
+                { ID: 'l0', PageID: 'p1', Name: 'Low', Order: 0, Visible: true, Locked: false },
+                { ID: 'l1', PageID: 'p1', Name: 'Top', Order: 1, Visible: true, Locked: false },
+            ],
+            Groups: [],
+            Nodes: [
+                makeNode('low', { PageID: 'p1', LayerID: 'l0', ZIndex: 10 }),
+                makeNode('top', { PageID: 'p1', LayerID: 'l1', ZIndex: 0 }),
+                makeNode('top-2', { PageID: 'p1', LayerID: 'l1', ZIndex: 5 }),
+            ],
+            Edges: [],
+        };
+        expect(paintOrderOnPage(layerExplicitDoc, 'p1')).toEqual(['low', 'top', 'top-2']);
+
+        const mergeTopIntoLow = expectSuccess(
+            ApplyDiagramOperation(layerExplicitDoc, { Type: 'delete_layer', LayerID: 'l1', MoveToLayerID: 'l0' }),
+        );
+        expect(paintOrderOnPage(mergeTopIntoLow.Document, 'p1')).toEqual(['low', 'top', 'top-2']);
+        expect(mergeTopIntoLow.Inverse).toContainEqual(
+            expect.objectContaining({ Type: 'update_node', NodeID: 'top', Changes: { LayerID: 'l1', ZIndex: 0 } }),
+        );
+        assertExactUndo(layerExplicitDoc, mergeTopIntoLow);
+
+        // 2. delete_layer merging LOWER layer into HIGHER layer WITH explicit ZIndex (low stays below top)
+        const mergeLowIntoTop = expectSuccess(
+            ApplyDiagramOperation(layerExplicitDoc, { Type: 'delete_layer', LayerID: 'l0', MoveToLayerID: 'l1' }),
+        );
+        expect(paintOrderOnPage(mergeLowIntoTop.Document, 'p1')).toEqual(['low', 'top', 'top-2']);
+        assertExactUndo(layerExplicitDoc, mergeLowIntoTop);
+
+        // 3. delete_layer WITHOUT explicit ZIndex (canonical ID tie-break would invert z-low < a-top without rebasing)
+        const layerImplicitDoc: DiagramDocument = {
+            SchemaVersion: 2,
+            ID: 'f2-layer-implicit',
+            Direction: 'horizontal',
+            DefaultRouting: 'orthogonal',
+            Pages: [{ ID: 'p1', Name: 'Page 1', Order: 0 }],
+            Layers: [
+                { ID: 'l0', PageID: 'p1', Name: 'Low', Order: 0, Visible: true, Locked: false },
+                { ID: 'l1', PageID: 'p1', Name: 'Top', Order: 1, Visible: true, Locked: false },
+            ],
+            Groups: [],
+            Nodes: [
+                makeNode('z-low', { PageID: 'p1', LayerID: 'l0' }),
+                makeNode('a-top', { PageID: 'p1', LayerID: 'l1' }),
+            ],
+            Edges: [],
+        };
+        expect(paintOrderOnPage(layerImplicitDoc, 'p1')).toEqual(['z-low', 'a-top']);
+
+        const mergeImplicitTopIntoLow = expectSuccess(
+            ApplyDiagramOperation(layerImplicitDoc, { Type: 'delete_layer', LayerID: 'l1', MoveToLayerID: 'l0' }),
+        );
+        expect(paintOrderOnPage(mergeImplicitTopIntoLow.Document, 'p1')).toEqual(['z-low', 'a-top']);
+        expect(mergeImplicitTopIntoLow.Inverse).toContainEqual(
+            expect.objectContaining({ Type: 'update_node', NodeID: 'a-top', Changes: { LayerID: 'l1' }, Clear: ['ZIndex'] }),
+        );
+        const undoneImplicitTop = assertExactUndo(layerImplicitDoc, mergeImplicitTopIntoLow);
+        expect(undoneImplicitTop.Nodes.find((n) => n.ID === 'a-top')?.ZIndex).toBeUndefined();
+
+        const mergeImplicitLowIntoTop = expectSuccess(
+            ApplyDiagramOperation(layerImplicitDoc, { Type: 'delete_layer', LayerID: 'l0', MoveToLayerID: 'l1' }),
+        );
+        expect(paintOrderOnPage(mergeImplicitLowIntoTop.Document, 'p1')).toEqual(['z-low', 'a-top']);
+        const undoneImplicitLow = assertExactUndo(layerImplicitDoc, mergeImplicitLowIntoTop);
+        expect(undoneImplicitLow.Nodes.find((n) => n.ID === 'z-low')?.ZIndex).toBeUndefined();
+
+        // Destination layer with a locked node still accepts merge from below without mutating the locked node
+        const destLockedNodeDoc: DiagramDocument = {
+            ...layerExplicitDoc,
+            ID: 'f2-dest-locked-node',
+            Nodes: [
+                makeNode('low', { PageID: 'p1', LayerID: 'l0', ZIndex: 10 }),
+                makeNode('top-locked', { PageID: 'p1', LayerID: 'l1', ZIndex: 0, Locked: true }),
+            ],
+        };
+        const mergeBelowLocked = expectSuccess(
+            ApplyDiagramOperation(destLockedNodeDoc, { Type: 'delete_layer', LayerID: 'l0', MoveToLayerID: 'l1' }),
+        );
+        expect(paintOrderOnPage(mergeBelowLocked.Document, 'p1')).toEqual(['low', 'top-locked']);
+        expect(mergeBelowLocked.Document.Nodes.find((n) => n.ID === 'top-locked')?.ZIndex).toBe(0);
+        assertExactUndo(destLockedNodeDoc, mergeBelowLocked);
+
+        // Multi-op batch reordering layer above another before delete_layer respects updated layer order
+        const reorderedMerge = expectSuccess(
+            ApplyDiagramOperations(layerExplicitDoc, [
+                { Type: 'upsert_layer', Layer: { ID: 'l0', PageID: 'p1', Name: 'Now Top', Order: 5, Visible: true, Locked: false } },
+                { Type: 'delete_layer', LayerID: 'l1', MoveToLayerID: 'l0' },
+            ]),
+        );
+        expect(paintOrderOnPage(reorderedMerge.Document, 'p1')).toEqual(['top', 'top-2', 'low']);
+        assertExactUndo(layerExplicitDoc, reorderedMerge);
+
+        // 4. delete_page merging two layers WITH explicit ZIndex (across groups, edges, nodes, annotations) onto nonempty destination
+        const pageExplicitDoc: DiagramDocument = {
+            SchemaVersion: 2,
+            ID: 'f2-page-explicit',
+            Direction: 'horizontal',
+            DefaultRouting: 'orthogonal',
+            Pages: [
+                { ID: 'p1', Name: 'Page 1', Order: 0 },
+                { ID: 'p2', Name: 'Page 2', Order: 1 },
+            ],
+            Layers: [
+                { ID: 'l1a', PageID: 'p1', Name: 'P1 Low', Order: 0, Visible: true, Locked: false },
+                { ID: 'l1b', PageID: 'p1', Name: 'P1 Top', Order: 1, Visible: true, Locked: false },
+                { ID: 'l2', PageID: 'p2', Name: 'P2 Base', Order: 0, Visible: true, Locked: false },
+            ],
+            Groups: [makeGroup('g-low', { PageID: 'p1', LayerID: 'l1a', ZIndex: 12 })],
+            Nodes: [
+                makeNode('low', { PageID: 'p1', LayerID: 'l1a', ZIndex: 10 }),
+                makeNode('top', { PageID: 'p1', LayerID: 'l1b', ZIndex: 0 }),
+                makeNode('p2-existing', { PageID: 'p2', LayerID: 'l2', ZIndex: 50 }),
+            ],
+            Edges: [makeEdge('e-top', 'low', 'top', { PageID: 'p1', LayerID: 'l1b', ZIndex: 0 })],
+            Annotations: [makeNote('a-top', { PageID: 'p1', LayerID: 'l1b', ZIndex: 0 })],
+        };
+        const beforeP1Order = paintOrderOnPage(pageExplicitDoc, 'p1');
+        expect(beforeP1Order).toEqual(['low', 'g-low', 'e-top', 'top', 'a-top']);
+
+        const deletedPageExplicit = expectSuccess(
+            ApplyDiagramOperation(pageExplicitDoc, { Type: 'delete_page', PageID: 'p1', MoveToPageID: 'p2', MoveToLayerID: 'l2' }),
+        );
+        expect(paintOrderOnPage(deletedPageExplicit.Document, 'p2')).toEqual(['p2-existing', ...beforeP1Order]);
+        assertExactUndo(pageExplicitDoc, deletedPageExplicit);
+
+        // 5. delete_page merging two layers WITHOUT explicit ZIndex (both nonempty and empty destination)
+        const pageImplicitDoc: DiagramDocument = {
+            SchemaVersion: 2,
+            ID: 'f2-page-implicit',
+            Direction: 'horizontal',
+            DefaultRouting: 'orthogonal',
+            Pages: [
+                { ID: 'p1', Name: 'Page 1', Order: 0 },
+                { ID: 'p2', Name: 'Page 2', Order: 1 },
+            ],
+            Layers: [
+                { ID: 'l1a', PageID: 'p1', Name: 'P1 Low', Order: 0, Visible: true, Locked: false },
+                { ID: 'l1b', PageID: 'p1', Name: 'P1 Top', Order: 1, Visible: true, Locked: false },
+                { ID: 'l2', PageID: 'p2', Name: 'P2 Base', Order: 0, Visible: true, Locked: false },
+            ],
+            Groups: [],
+            Nodes: [
+                makeNode('z-low', { PageID: 'p1', LayerID: 'l1a' }),
+                makeNode('a-top', { PageID: 'p1', LayerID: 'l1b' }),
+                makeNode('m-dest', { PageID: 'p2', LayerID: 'l2' }),
+            ],
+            Edges: [],
+        };
+        expect(paintOrderOnPage(pageImplicitDoc, 'p1')).toEqual(['z-low', 'a-top']);
+        const deletedPageImplicit = expectSuccess(
+            ApplyDiagramOperation(pageImplicitDoc, { Type: 'delete_page', PageID: 'p1', MoveToPageID: 'p2', MoveToLayerID: 'l2' }),
+        );
+        expect(paintOrderOnPage(deletedPageImplicit.Document, 'p2')).toEqual(['m-dest', 'z-low', 'a-top']);
+        const undonePageImplicit = assertExactUndo(pageImplicitDoc, deletedPageImplicit);
+        expect(undonePageImplicit.Nodes.find((n) => n.ID === 'z-low')?.ZIndex).toBeUndefined();
+        expect(undonePageImplicit.Nodes.find((n) => n.ID === 'a-top')?.ZIndex).toBeUndefined();
+
+        const pageImplicitEmptyDest: DiagramDocument = {
+            ...pageImplicitDoc,
+            ID: 'f2-page-implicit-empty',
+            Nodes: pageImplicitDoc.Nodes.filter((n) => n.PageID === 'p1'),
+        };
+        const deletedIntoEmpty = expectSuccess(
+            ApplyDiagramOperation(pageImplicitEmptyDest, { Type: 'delete_page', PageID: 'p1', MoveToPageID: 'p2', MoveToLayerID: 'l2' }),
+        );
+        expect(paintOrderOnPage(deletedIntoEmpty.Document, 'p2')).toEqual(['z-low', 'a-top']);
+        assertExactUndo(pageImplicitEmptyDest, deletedIntoEmpty);
+    });
+
+    it('F-3: rejects blank/non-string PageID/LayerID on auto_layout and auto_size_groups and rejects Direction/PageID/LayerID inside Options', () => {
+        const doc: DiagramDocument = {
+            SchemaVersion: 2,
+            ID: 'f3-doc',
+            Direction: 'horizontal',
+            DefaultRouting: 'orthogonal',
+            Pages: [
+                { ID: 'p1', Name: 'Page 1', Order: 0 },
+                { ID: 'p2', Name: 'Page 2', Order: 1 },
+            ],
+            Layers: [
+                { ID: 'l1', PageID: 'p1', Name: 'L1', Order: 0, Visible: true, Locked: false },
+                { ID: 'l2', PageID: 'p2', Name: 'L2', Order: 0, Visible: true, Locked: false },
+            ],
+            Groups: [
+                makeGroup('g1', { PageID: 'p1', LayerID: 'l1', Position: { X: 10, Y: 10 }, Size: { Width: 800, Height: 600 } }),
+                makeGroup('g2', { PageID: 'p2', LayerID: 'l2', Position: { X: 10, Y: 10 }, Size: { Width: 800, Height: 600 } }),
+            ],
+            Nodes: [
+                makeNode('a', { PageID: 'p1', LayerID: 'l1', GroupID: 'g1', Position: { X: 777, Y: 333 } }),
+                makeNode('b', { PageID: 'p1', LayerID: 'l1', GroupID: 'g1', Position: { X: 555, Y: 111 } }),
+                makeNode('c', { PageID: 'p2', LayerID: 'l2', GroupID: 'g2', Position: { X: 888, Y: 444 } }),
+                makeNode('d', { PageID: 'p2', LayerID: 'l2', GroupID: 'g2', Position: { X: 666, Y: 222 } }),
+            ],
+            Edges: [
+                makeEdge('e1', 'a', 'b', { PageID: 'p1', LayerID: 'l1' }),
+                makeEdge('e2', 'c', 'd', { PageID: 'p2', LayerID: 'l2' }),
+            ],
+        };
+        const originalSnapshot = CloneDiagramValue(doc);
+        const baseRevision = ComputeDiagramRevision(doc);
+
+        const invalidOps: DiagramOperation[] = [
+            { Type: 'auto_layout', PageID: '' },
+            { Type: 'auto_layout', PageID: '   ' },
+            { Type: 'auto_layout', PageID: null } as unknown as DiagramOperation,
+            { Type: 'auto_layout', PageID: 123 } as unknown as DiagramOperation,
+            { Type: 'auto_layout', LayerID: '' },
+            { Type: 'auto_layout', LayerID: '  ' },
+            { Type: 'auto_layout', LayerID: false } as unknown as DiagramOperation,
+            { Type: 'auto_layout', Options: { PageID: 'p2' } } as unknown as DiagramOperation,
+            { Type: 'auto_layout', Options: { LayerID: 'l2' } } as unknown as DiagramOperation,
+            { Type: 'auto_layout', Options: { Direction: 'vertical' } } as unknown as DiagramOperation,
+            { Type: 'auto_layout', Options: { Direction: 'TB' } } as unknown as DiagramOperation,
+            { Type: 'auto_layout', Options: { PageID: undefined } } as unknown as DiagramOperation,
+            { Type: 'auto_layout', Options: { UnknownOption: 42 } } as unknown as DiagramOperation,
+            { Type: 'auto_layout', Options: { NodeSeparation: Number.NaN } },
+            { Type: 'auto_size_groups', PageID: '' },
+            { Type: 'auto_size_groups', PageID: '   ' },
+            { Type: 'auto_size_groups', PageID: null } as unknown as DiagramOperation,
+            { Type: 'auto_size_groups', LayerID: '' },
+            { Type: 'auto_size_groups', LayerID: '  ' },
+            { Type: 'auto_size_groups', LayerID: 42 } as unknown as DiagramOperation,
+        ];
+
+        for (const op of invalidOps) {
+            const res = ApplyDiagramOperation(doc, op);
+            expect(res).toMatchObject({
+                Success: false,
+                Code: 'invalid-operation',
+                FailedIndex: 0,
+                Revision: baseRevision,
+            });
+            expect(doc).toEqual(originalSnapshot);
+            expect(ComputeDiagramRevision(doc)).toBe(baseRevision);
+        }
+
+        // Atomic batch rollback: valid earlier op is discarded when an invalid auto_layout follows
+        const batchFail = ApplyDiagramOperations(doc, [
+            { Type: 'add_node', Node: { Label: 'Temp', Position: { X: 50, Y: 50 }, Size: { Width: 120, Height: 60 } } },
+            { Type: 'auto_layout', Options: { PageID: 'p2' } } as unknown as DiagramOperation,
+        ]);
+        expect(batchFail).toMatchObject({
+            Success: false,
+            Code: 'invalid-operation',
+            FailedIndex: 1,
+            Revision: baseRevision,
+        });
+        expect(doc).toEqual(originalSnapshot);
+
+        // Valid tuning Options + top-level scope still succeed and undo cleanly
+        const validScoped = expectSuccess(
+            ApplyDiagramOperation(doc, {
+                Type: 'auto_layout',
+                PageID: 'p2',
+                Direction: 'vertical',
+                Options: { NodeSeparation: 140, Margin: 32 },
+            }),
+        );
+        expect(validScoped.Document.Nodes.find((n) => n.ID === 'a')?.Position).toEqual({ X: 777, Y: 333 });
+        expect(validScoped.Document.Nodes.find((n) => n.ID === 'b')?.Position).toEqual({ X: 555, Y: 111 });
+        assertExactUndo(doc, validScoped);
+
+        // Direct AutoSizeDiagramGroups with blank scope strings leaves groups unchanged
+        expect(AutoSizeDiagramGroups(doc, undefined, { PageID: '' })).toEqual(doc.Groups);
+        expect(AutoSizeDiagramGroups(doc, undefined, { LayerID: '' })).toEqual(doc.Groups);
     });
 });
