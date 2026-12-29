@@ -1,5 +1,5 @@
 import { AIErrorInfo, BaseLLM, BaseModel, BaseResult, ChatParams, ChatMessage, ChatMessageRole,
-         ParallelChatCompletionsCallbacks, GetAIAPIKey,
+         ParallelChatCompletionsCallbacks, GetAIAPIKey, FormatCredentialValuesForAIDriver,
          EmbedTextResult,
          EmbedTextParams,
          EmbedContentParams,
@@ -1250,7 +1250,10 @@ export class AIEngine extends BaseSingleton<AIEngine> implements IStartupSink {
                             contextUser,
                             subsystem: 'AIEngine',
                         });
-                        return JSON.stringify(resolved.values);
+                        const formatted = FormatCredentialValuesForAIDriver(resolved.values);
+                        if (formatted) {
+                            return formatted;
+                        }
                     }
                 }
             }
@@ -1278,7 +1281,10 @@ export class AIEngine extends BaseSingleton<AIEngine> implements IStartupSink {
                     contextUser,
                     subsystem: 'AIEngine',
                 });
-                return JSON.stringify(resolved.values);
+                const formatted = FormatCredentialValuesForAIDriver(resolved.values);
+                if (formatted) {
+                    return formatted;
+                }
             } catch {
                 continue;
             }

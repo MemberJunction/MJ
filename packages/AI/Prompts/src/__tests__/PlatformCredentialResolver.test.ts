@@ -18,6 +18,7 @@ interface FakeCredential {
     CredentialTypeID?: string;
     Expired?: boolean;
     Throws?: boolean;
+    Values?: Record<string, string>;
 }
 
 const h = vi.hoisted(() => {
@@ -32,7 +33,7 @@ const h = vi.hoisted(() => {
         if (credential?.Throws) {
             throw new Error(`decrypt failed for ${options.credentialId}`);
         }
-        return { values: { apiKey: `key-of-${options.credentialId}` } };
+        return { values: credential?.Values ?? { apiKey: `key-of-${options.credentialId}` } };
     });
     return { state, getCredential };
 });
@@ -77,7 +78,7 @@ function bind(type: 'PromptModel' | 'ModelVendor' | 'Vendor', target: string, ..
     h.state.bindings.set(`${type}:${target}`, credentialIDs);
 }
 
-const valueOf = (id: string): string => JSON.stringify({ apiKey: `key-of-${id}` });
+const valueOf = (id: string): string => `key-of-${id}`;
 
 describe('ResolvePlatformAICredential', () => {
     beforeEach(() => {
@@ -158,6 +159,31 @@ describe('ResolvePlatformAICredential', () => {
         expect(quiet.Status).not.toHaveBeenCalled();
         expect(vi.mocked(verbose.Status).mock.calls.some(([m]) => m.includes('name-c-v'))).toBe(true);
         expect(vi.mocked(verbose.Status).mock.calls.some(([m]) => m.includes('key-of'))).toBe(false);
+    });
+
+    it('unwraps single-field API Key credentials to the bare key while preserving multi-field JSON', async () => {
+        credential('c-single', { Values: { apiKey: 'AIza-bare-key' } });
+        credential('c-multi', { Values: { apiKey: 'sk-1', endpoint: 'https://proxy.example.test/v1' } });
+        credential('c-gcp', { Values: { project: 'my-proj', location: 'us-central1' } });
+        bind('Vendor', 'v-single', 'c-single');
+        bind('Vendor', 'v-multi', 'c-multi');
+        bind('Vendor', 'v-gcp', 'c-gcp');
+
+        expect(await ResolvePlatformAICredential({ Subsystem: 'Test', VendorID: 'v-single' })).toBe('AIza-bare-key');
+        expect(await ResolvePlatformAICredential({ Subsystem: 'Test', VendorID: 'v-multi' })).toBe(
+            JSON.stringify({ apiKey: 'sk-1', endpoint: 'https://proxy.example.test/v1' })
+        );
+        expect(await ResolvePlatformAICredential({ Subsystem: 'Test', VendorID: 'v-gcp' })).toBe(
+            JSON.stringify({ project: 'my-proj', location: 'us-central1' })
+        );
+    });
+
+    it('fails over past a credential whose resolved values are empty', async () => {
+        credential('c-empty', { Values: { apiKey: '   ' } });
+        credential('c-good');
+        bind('Vendor', 'v1', 'c-empty', 'c-good');
+
+        expect(await ResolvePlatformAICredential({ Subsystem: 'Test', VendorID: 'v1' })).toBe(valueOf('c-good'));
     });
 });
 

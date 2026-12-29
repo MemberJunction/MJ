@@ -48,6 +48,7 @@ import {
   ErrorAnalyzer,
   AIErrorInfo,
   GetAIAPIKey,
+  FormatCredentialValuesForAIDriver,
   CredentialScopeAllows,
   AIPromptConfiguration,
   ModelUsage,
@@ -584,7 +585,7 @@ export abstract class BaseModelRunner {
       this.logStatus(`   🔐 Using credential from ${source}: "${credential.Name}"`, true, params);
     }
 
-    return JSON.stringify(resolved.values);
+    return FormatCredentialValuesForAIDriver(resolved.values);
   }
 
   /** Sub-integer priority decrement per vendor rank slot so ranked vendors stay strictly inside a single model's integer priority band. */
