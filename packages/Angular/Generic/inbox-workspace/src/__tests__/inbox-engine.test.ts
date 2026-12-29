@@ -16,7 +16,7 @@ function makeThread(id: string, overrides: Partial<InboxThreadModel> = {}): Inbo
     ChannelTypeID: 'ch-teams',
     ChannelDisplayName: 'Teams',
     ChannelDriverClass: 'TeamsDelegatedChat',
-    ChannelCategory: 'Team Chat',
+    ChannelCategory: 'FirstParty',
     ChannelShape: 'Conversation',
     Subject: `ICF Thread ${id}`,
     Snippet: 'Hello federation team.',

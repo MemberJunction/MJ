@@ -2401,7 +2401,7 @@ describe('MJInboxConnectedWorkspaceComponent', () => {
     const { InboxRemoteDataAdapter } = await import('./inbox-remote-adapter');
     const adapter = new InboxRemoteDataAdapter(provider);
 
-    const customSnooze = '2026-12-29T15:00:00.000Z';
+    const customSnooze = new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString();
     const snoozeOk = await adapter.ApplyThreadAction(
       '11111111-0000-4000-8000-000000000099',
       'Snooze',
