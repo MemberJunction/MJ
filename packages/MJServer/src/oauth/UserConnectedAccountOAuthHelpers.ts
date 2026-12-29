@@ -201,6 +201,7 @@ export const CANONICAL_PROVIDER_SCOPE_ALLOWLIST: Readonly<Record<string, readonl
         'Mail.Send.Shared',
         'Calendars.Read',
         'Calendars.ReadWrite',
+        'Files.Read.All',
         'OnlineMeetings.Read',
         'OnlineMeetings.ReadWrite',
         'OnlineMeetingTranscript.Read.All',

@@ -15,6 +15,11 @@ import type { MJInboxAccountEntity } from '@memberjunction/core-entities';
 import { type InboxRecipient } from '../crypto/inbox-crypto.js';
 import { IsPlaceholderProviderMessageId } from '../entities/inbox-server-scope.js';
 import {
+  ParseEmailReferencesHeader,
+  PreserveEmailBranchThreadIdOnReceipt,
+  StripEmailThreadBranchSuffix,
+} from './inbox-email-branching.js';
+import {
   AudienceAwareChannelProviderBase,
   BaseInboxChannelProvider,
   ClassifyProviderFailureKind,
@@ -1343,6 +1348,8 @@ export class GmailOAuthInboxProvider extends AudienceAwareChannelProviderBase {
     const subject = decodedSubject || '(No Subject)';
 
     const internetMessageId = getGmailHeaderValue(headers, 'Message-ID')?.trim() || null;
+    const inReplyTo = getGmailHeaderValue(headers, 'In-Reply-To')?.trim() || null;
+    const references = ParseEmailReferencesHeader(getGmailHeaderValue(headers, 'References'));
     const dateRaw = getGmailHeaderValue(headers, 'Date');
     const parsedHeaderDate = dateRaw ? new Date(dateRaw) : null;
     const internalMs = msg.internalDate && /^\d+$/.test(msg.internalDate) ? Number(msg.internalDate) : Number.NaN;
@@ -1382,6 +1389,8 @@ export class GmailOAuthInboxProvider extends AudienceAwareChannelProviderBase {
       ProviderThreadID: msg.threadId?.trim() || msg.id,
       ProviderMessageID: msg.id,
       InternetMessageID: internetMessageId,
+      InReplyTo: inReplyTo,
+      References: references.length > 0 ? references : null,
       SourceChannelKind: 'Email',
       Direction: isOutbound ? 'Outbound' : 'Inbound',
       SenderName: senderName,
@@ -1654,7 +1663,8 @@ export class GmailOAuthInboxProvider extends AudienceAwareChannelProviderBase {
 
     const rawBase64Url = EncodeBufferToGmailBase64Url(Buffer.from(RawMessage, 'utf8'));
     const rawThreadId = input.ThreadProviderID?.trim();
-    const threadId = rawThreadId && !IsPlaceholderProviderMessageId(rawThreadId) ? rawThreadId : undefined;
+    const baseThreadId = StripEmailThreadBranchSuffix(rawThreadId);
+    const threadId = baseThreadId && !IsPlaceholderProviderMessageId(baseThreadId) ? baseThreadId : undefined;
 
     let sent: GmailSendResponse;
     try {
@@ -1679,7 +1689,11 @@ export class GmailOAuthInboxProvider extends AudienceAwareChannelProviderBase {
 
     return {
       ProviderMessageID: sent.id,
-      ProviderThreadID: sent.threadId?.trim() || threadId || sent.id,
+      ProviderThreadID: PreserveEmailBranchThreadIdOnReceipt(
+        input.ThreadProviderID,
+        sent.threadId,
+        threadId || sent.id,
+      ),
       InternetMessageID,
       SentAt: new Date().toISOString(),
     };
