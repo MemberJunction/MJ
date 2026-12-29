@@ -220,6 +220,7 @@ export class MJInboxComposerController {
   private editorHandle: InboxRichEditorHandle | null = null;
   private isDestroyed = false;
   private pendingToInputValue = '';
+  private pendingCcInputValue = '';
   private chatToolbarOpen = false;
   private restoreFocusAfterSendThreadId: string | null = null;
   private endResizeDrag?: () => void;
@@ -252,6 +253,7 @@ export class MJInboxComposerController {
         this.draftsByThread.set(prevKey, this.draft);
       }
       this.pendingToInputValue = '';
+      this.pendingCcInputValue = '';
       this.chatToolbarOpen = false;
       const syncOutcome = this.syncThread(
         nextThread,
@@ -334,6 +336,8 @@ export class MJInboxComposerController {
     }
 
     this.invalidatePendingPreviews();
+    this.pendingToInputValue = '';
+    this.pendingCcInputValue = '';
     this.userEditedRecipientsByThread.delete(activeKey);
     this.pendingRefusalRefreshByThread.delete(activeKey);
     this.draftRequestSeqByThread.set(
@@ -673,6 +677,9 @@ export class MJInboxComposerController {
 
     card.appendChild(this.buildRouteBar(doc, draft));
     card.appendChild(this.buildEditableRecipientBar(doc, draft));
+    if (draft.Mode === 'replyAll' || draft.CC.length > 0) {
+      card.appendChild(this.buildEditableCcBar(doc, draft));
+    }
 
     if (validation.RequiresExternalAck) {
       card.appendChild(this.buildExternalGuardrail(doc, draft, validation.ExternalRecipients.length));
@@ -1927,16 +1934,17 @@ export class MJInboxComposerController {
       const btn = CreateBtn(doc, 'mj-inbox-mode-tab', m.Label, `inbox-composer-mode-${m.Key}`);
       btn.setAttribute('aria-pressed', String(draft.Mode === m.Key));
       btn.disabled = sending;
+      // Prevent blur->change on To:/Cc:/Forward inputs from synchronously tearing down the button before click completes.
+      this.listeners.Add(btn, 'mousedown', (evt) => {
+        if (!btn.disabled) {
+          evt.preventDefault();
+        }
+      });
       this.listeners.Add(btn, 'click', () => this.SetMode(m.Key));
       modeTabs.appendChild(btn);
     }
 
     const rightControls = CreateEl(doc, 'div', 'mj-inbox-composer-bar-right');
-    if (draft.CC.length > 0) {
-      rightControls.appendChild(
-        CreateEl(doc, 'span', 'mj-inbox-rail-item-sub', `CC: ${draft.CC.map((r) => r.Address).join(', ')}`),
-      );
-    }
     if (draft.BCC.length > 0) {
       rightControls.appendChild(
         CreateEl(doc, 'span', 'mj-inbox-rail-item-sub', `BCC: ${draft.BCC.map((r) => r.Address).join(', ')}`),
@@ -2103,6 +2111,129 @@ export class MJInboxComposerController {
       }
     });
     bar.appendChild(input);
+    return bar;
+  }
+
+  private buildEditableCcBar(doc: Document, draft: InboxComposerDraftState): HTMLElement {
+    const bar = CreateEl(doc, 'div', 'mj-inbox-composer-bar mj-inbox-to-editor mj-inbox-cc-editor');
+    bar.dataset['testid'] = 'inbox-composer-cc-editor';
+    bar.appendChild(CreateEl(doc, 'span', 'mj-inbox-to-label', 'Cc:'));
+
+    const sending = this.isActiveThreadSending();
+    const chipsWrap = CreateEl(doc, 'div', 'mj-inbox-to-chips');
+    for (const rec of draft.CC) {
+      const chip = CreateEl(doc, 'span', 'mj-inbox-recipient-chip');
+      chip.dataset['testid'] = `inbox-composer-cc-chip-${rec.Address.toLowerCase()}`;
+      chip.appendChild(CreateEl(doc, 'span', undefined, rec.Address));
+      const removeBtn = CreateBtn(doc, 'mj-inbox-recipient-chip-remove', '×');
+      removeBtn.setAttribute('aria-label', `Remove CC ${rec.Address}`);
+      removeBtn.disabled = sending;
+      this.listeners.Add(removeBtn, 'click', () => {
+        if (!this.draft) return;
+        this.markActiveRecipientsEdited();
+        this.draft = {
+          ...this.draft,
+          CC: this.draft.CC.filter(
+            (r) => r.Address.trim().toLowerCase() !== rec.Address.trim().toLowerCase(),
+          ),
+          ExternalAcknowledged: false,
+          ServerAudienceHash: null,
+          ServerRequiresExternalConfirmation: false,
+        };
+        this.saveActiveDraft();
+        this.Render();
+        if (this.draft.To.length + this.draft.CC.length + this.draft.BCC.length > 0) {
+          void this.refreshAudiencePreview();
+        }
+      });
+      chip.appendChild(removeBtn);
+      chipsWrap.appendChild(chip);
+    }
+
+    const input = doc.createElement('input');
+    input.type = 'text';
+    input.className = 'mj-inbox-to-input';
+    input.placeholder = draft.CC.length === 0 ? 'Add Cc recipient...' : 'Add Cc...';
+    input.dataset['testid'] = 'inbox-composer-cc-input';
+    input.value = this.pendingCcInputValue;
+    input.disabled = sending;
+
+    const commitCcInput = (restoreFocus: boolean): void => {
+      const raw = input.value.trim();
+      this.pendingCcInputValue = '';
+      if (!raw || !this.draft) return;
+      const parsed = ParseRecipientInput(
+        raw,
+        'CC',
+        this.options.Governance.EffectivePolicy.InternalDomains,
+        this.draft.AccountAddress ?? this.options.AccountAddress,
+      );
+      if (parsed.length === 0) return;
+      const existingKeys = new Set([
+        ...this.draft.To.map((r) => r.Address.trim().toLowerCase()),
+        ...this.draft.CC.map((r) => r.Address.trim().toLowerCase()),
+      ]);
+      const added: typeof parsed = [];
+      for (const r of parsed) {
+        const key = r.Address.trim().toLowerCase();
+        if (!key || existingKeys.has(key)) continue;
+        existingKeys.add(key);
+        added.push(r);
+      }
+      if (added.length === 0) {
+        input.value = '';
+        return;
+      }
+      this.markActiveRecipientsEdited();
+      this.draft = {
+        ...this.draft,
+        CC: [...this.draft.CC, ...added],
+        ExternalAcknowledged: false,
+        ServerAudienceHash: null,
+        ServerRequiresExternalConfirmation: false,
+      };
+      this.saveActiveDraft();
+      this.Render();
+      if (restoreFocus) {
+        this.container
+          ?.querySelector<HTMLInputElement>('[data-testid="inbox-composer-cc-input"]')
+          ?.focus();
+      }
+      void this.refreshAudiencePreview();
+    };
+
+    this.listeners.Add(input, 'input', () => {
+      this.pendingCcInputValue = input.value;
+    });
+    this.listeners.Add(input, 'keydown', (evt) => {
+      const keyEvt = evt as KeyboardEvent;
+      if (keyEvt.key === 'Enter' || keyEvt.key === ',' || keyEvt.key === ';') {
+        if (input.value.trim()) {
+          keyEvt.preventDefault();
+          commitCcInput(true);
+        }
+      } else if (keyEvt.key === 'Backspace' && !input.value && this.draft && this.draft.CC.length > 0) {
+        this.markActiveRecipientsEdited();
+        this.draft = {
+          ...this.draft,
+          CC: this.draft.CC.slice(0, -1),
+          ExternalAcknowledged: false,
+          ServerAudienceHash: null,
+          ServerRequiresExternalConfirmation: false,
+        };
+        this.saveActiveDraft();
+        this.Render();
+        this.container
+          ?.querySelector<HTMLInputElement>('[data-testid="inbox-composer-cc-input"]')
+          ?.focus();
+        if (this.draft.To.length + this.draft.CC.length + this.draft.BCC.length > 0) {
+          void this.refreshAudiencePreview();
+        }
+      }
+    });
+    this.listeners.Add(input, 'change', () => commitCcInput(false));
+    chipsWrap.appendChild(input);
+    bar.appendChild(chipsWrap);
     return bar;
   }
 
@@ -2445,6 +2576,30 @@ export class MJInboxComposerController {
           this.draft = {
             ...this.draft,
             To: [...this.draft.To, ...added],
+            ExternalAcknowledged: false,
+            ServerAudienceHash: null,
+            ServerRequiresExternalConfirmation: false,
+          };
+          this.saveActiveDraft();
+        }
+      }
+    }
+    if (this.pendingCcInputValue.trim() && this.draft.Mode !== 'forward') {
+      const parsedCc = ParseRecipientInput(
+        this.pendingCcInputValue,
+        'CC',
+        this.options.Governance.EffectivePolicy.InternalDomains,
+        this.draft.AccountAddress ?? this.options.AccountAddress,
+      );
+      this.pendingCcInputValue = '';
+      if (parsedCc.length > 0) {
+        const existingCcKeys = new Set(this.draft.CC.map((r) => r.Address.trim().toLowerCase()));
+        const addedCc = parsedCc.filter((r) => !existingCcKeys.has(r.Address.trim().toLowerCase()));
+        if (addedCc.length > 0) {
+          this.markActiveRecipientsEdited();
+          this.draft = {
+            ...this.draft,
+            CC: [...this.draft.CC, ...addedCc],
             ExternalAcknowledged: false,
             ServerAudienceHash: null,
             ServerRequiresExternalConfirmation: false,
