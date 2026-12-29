@@ -12,6 +12,7 @@
 import type { DiagramViewport } from '@memberjunction/diagram-core';
 import type { DiagramPngExportOptions } from '@memberjunction/diagram-core/dom';
 import {
+  AreHierarchyGroupDescriptorsEqual,
   BuildRadialHierarchyLinkPath,
   CenterHierarchyViewportOnNode,
   ComputeHierarchyFitViewport,
@@ -61,7 +62,9 @@ import {
   type DisplayExportFormat,
 } from './dom-events.js';
 import {
+  BuildHierarchyExportFileName,
   BuildHierarchyExportScene,
+  DownloadHierarchyExportFile,
   ExportHierarchyAsPng,
   ExportHierarchyAsSvg,
   ResolveHierarchyExportTheme,
@@ -71,7 +74,9 @@ import {
 } from './hierarchy-export.js';
 
 export {
+  BuildHierarchyExportFileName,
   BuildHierarchyExportScene,
+  DownloadHierarchyExportFile,
   ExportHierarchyAsPng,
   ExportHierarchyAsSvg,
   ResolveHierarchyExportTheme,
@@ -105,6 +110,9 @@ export interface HierarchyEventMap extends BaseDisplayEventMap<HierarchyControll
   AfterNodeSelect: AfterNodeSelectEventArgs;
 }
 
+/** Reason describing why the hierarchy viewport changed. */
+export type HierarchyViewportChangeReason = 'pan' | 'zoom' | 'fit' | 'programmatic';
+
 /** Construction options for {@link MJHierarchyController}. */
 export interface MJHierarchyControllerOptions extends BaseDisplayControllerOptions<HierarchyViewConfigSpec> {
   Slots?: Partial<HierarchySlotHooks>;
@@ -122,6 +130,8 @@ export interface MJHierarchyControllerOptions extends BaseDisplayControllerOptio
   OnExportAction?: (format: 'svg' | 'png') => void;
   /** Optional callback invoked when toolbar orientation switches. */
   OnOrientationAction?: (previous: HierarchyOrientation, next: HierarchyOrientation) => void;
+  /** Optional callback invoked whenever pan, zoom, fit, or programmatic viewport transforms complete. */
+  OnViewportChange?: (viewport: DiagramViewport, reason: HierarchyViewportChangeReason) => void;
 }
 
 const DEFAULT_NODE_W = 220; // Rich HTML node card width inside <foreignObject>
@@ -184,6 +194,7 @@ export class MJHierarchyController extends BaseDisplayController<
   private radialStepPx: number | undefined;
   private onExportAction?: (format: 'svg' | 'png') => void;
   private onOrientationAction?: (previous: HierarchyOrientation, next: HierarchyOrientation) => void;
+  private onViewportChange?: (viewport: DiagramViewport, reason: HierarchyViewportChangeReason) => void;
 
   private lastLayout: HierarchyLayoutResult | null = null;
   private draggingNodeId: string | null = null;
@@ -196,6 +207,7 @@ export class MJHierarchyController extends BaseDisplayController<
   private viewport: DiagramViewport = { X: 0, Y: 0, Scale: 1 };
   private hasAppliedInitialFit: boolean = false;
   private panPointerId: number | null = null;
+  private panMoved: boolean = false;
   private panStartClientX: number = 0;
   private panStartClientY: number = 0;
   private panOriginX: number = 0;
@@ -214,6 +226,7 @@ export class MJHierarchyController extends BaseDisplayController<
     this.radialStepPx = options.RadialStepPx;
     this.onExportAction = options.OnExportAction;
     this.onOrientationAction = options.OnOrientationAction;
+    this.onViewportChange = options.OnViewportChange;
     this.MountIfProvided(options.Container);
   }
 
@@ -255,8 +268,17 @@ export class MJHierarchyController extends BaseDisplayController<
 
   /** Updates explicit host-supplied Department/Division group descriptors without mutating selection or focus. */
   public SetGroups(groups: readonly HierarchyGroupDescriptor[]): void {
-    this.groupDescriptors = Array.isArray(groups) ? [...groups] : [];
+    const next = Array.isArray(groups) ? [...groups] : [];
+    if (AreHierarchyGroupDescriptorsEqual(this.groupDescriptors, next)) {
+      return;
+    }
+    this.groupDescriptors = next;
     if (this.IsMounted) this.Refresh();
+  }
+
+  /** Announces a status or error message through the shared WCAG live-region announcer. */
+  public AnnounceStatus(message: string, politeness: 'polite' | 'assertive' = 'polite'): void {
+    this.Announce(message, politeness);
   }
 
   /** Updates toolbar chrome visibility and radial spacing options. */
@@ -267,6 +289,7 @@ export class MJHierarchyController extends BaseDisplayController<
     RadialStepPx?: number;
     OnExportAction?: (format: 'svg' | 'png') => void;
     OnOrientationAction?: (previous: HierarchyOrientation, next: HierarchyOrientation) => void;
+    OnViewportChange?: (viewport: DiagramViewport, reason: HierarchyViewportChangeReason) => void;
   }): void {
     if (options.ShowExportActions !== undefined) this.showExportActions = options.ShowExportActions;
     if (options.ShowToolbar !== undefined) this.showToolbar = options.ShowToolbar;
@@ -274,6 +297,7 @@ export class MJHierarchyController extends BaseDisplayController<
     if (options.RadialStepPx !== undefined) this.radialStepPx = options.RadialStepPx;
     if (options.OnExportAction !== undefined) this.onExportAction = options.OnExportAction;
     if (options.OnOrientationAction !== undefined) this.onOrientationAction = options.OnOrientationAction;
+    if (options.OnViewportChange !== undefined) this.onViewportChange = options.OnViewportChange;
   }
 
   /** Sets the real-time path search query (auto-expanding matching ancestors). */
@@ -423,7 +447,7 @@ export class MJHierarchyController extends BaseDisplayController<
     const clampedScale = Math.max(MIN_ZOOM_SCALE, Math.min(MAX_ZOOM_SCALE, next.Scale));
     const normalized: DiagramViewport = { X: next.X, Y: next.Y, Scale: clampedScale };
     this.hasAppliedInitialFit = true;
-    this.applyViewport(normalized, emitEvent);
+    this.applyViewport(normalized, emitEvent, 'programmatic');
   }
 
   /** Sets the zoom scale around the canvas center via `@memberjunction/diagram-core`. */
@@ -437,7 +461,7 @@ export class MJHierarchyController extends BaseDisplayController<
       MAX_ZOOM_SCALE,
     );
     this.hasAppliedInitialFit = true;
-    this.applyViewport(next, emitEvent);
+    this.applyViewport(next, emitEvent, 'zoom');
     return { ...this.viewport };
   }
 
@@ -450,7 +474,7 @@ export class MJHierarchyController extends BaseDisplayController<
     const nodeH = this.config.nodeHeight ?? DEFAULT_NODE_H;
     const next = CenterHierarchyViewportOnNode(node, nodeW, nodeH, Width, Height, this.viewport.Scale);
     this.hasAppliedInitialFit = true;
-    this.applyViewport(next, false);
+    this.applyViewport(next, false, 'programmatic');
     return true;
   }
 
@@ -470,7 +494,7 @@ export class MJHierarchyController extends BaseDisplayController<
     });
     if (!fitted) return null;
     this.hasAppliedInitialFit = true;
-    this.applyViewport(fitted, emitEvent);
+    this.applyViewport(fitted, emitEvent, 'fit');
     return { ...this.viewport };
   }
 
@@ -502,6 +526,62 @@ export class MJHierarchyController extends BaseDisplayController<
       RootElement: this.rootElement,
       ...options,
     });
+  }
+
+  /**
+   * Exports and downloads the active hierarchy as a named SVG or PNG file via the
+   * shared L1 download helper, announcing failures assertively instead of swallowing them.
+   */
+  public async DownloadExport(format: 'svg' | 'png', fileName?: string): Promise<boolean> {
+    if (this.destroyed || !this.lastLayout) {
+      this.Announce(`${format.toUpperCase()} export failed: no hierarchy layout is available.`, 'assertive');
+      return false;
+    }
+    const targetName = fileName ?? BuildHierarchyExportFileName(this.ariaLabel, format);
+    const doc = this.rootElement?.ownerDocument;
+    if (format === 'svg') {
+      const before = new BeforeExportEventArgs(this, 'svg');
+      if (!this.EmitBefore('BeforeExport', before)) return false;
+      try {
+        const exported = this.ExportSvg();
+        const svg = exported?.Svg ?? '';
+        if (!svg) {
+          this.Announce('SVG export failed: empty SVG output.', 'assertive');
+          return false;
+        }
+        this.EmitAfter('AfterExport', new AfterExportEventArgs(this, 'svg', svg.length));
+        const downloaded = DownloadHierarchyExportFile(svg, 'image/svg+xml;charset=utf-8', targetName, doc);
+        if (!downloaded) {
+          this.Announce('SVG export failed: browser download API is unavailable.', 'assertive');
+          return false;
+        }
+        this.Announce(`Downloaded ${targetName} (${this.lastLayout.Nodes.length} hierarchy nodes).`);
+        return true;
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        this.Announce(`SVG export failed: ${msg}`, 'assertive');
+        return false;
+      }
+    }
+
+    try {
+      const png = await this.ExportPng();
+      if (!png || png.Bytes.byteLength === 0) {
+        this.Announce('PNG export failed: empty PNG output.', 'assertive');
+        return false;
+      }
+      const downloaded = DownloadHierarchyExportFile(png.Blob, png.MimeType, targetName, doc);
+      if (!downloaded) {
+        this.Announce('PNG export failed: browser download API is unavailable.', 'assertive');
+        return false;
+      }
+      this.Announce(`Downloaded ${targetName} (${png.Width}×${png.Height}).`);
+      return true;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      this.Announce(`PNG export failed: ${msg}`, 'assertive');
+      return false;
+    }
   }
 
   public override Export(format: DisplayExportFormat): string {
@@ -582,6 +662,7 @@ export class MJHierarchyController extends BaseDisplayController<
 
   protected override CleanupBeforeRender(): void {
     this.panPointerId = null;
+    this.panMoved = false;
     this.svgEl = null;
     this.zoomLayerEl = null;
     this.canvasHostEl = null;
@@ -873,6 +954,7 @@ export class MJHierarchyController extends BaseDisplayController<
       const target = pe.target as Element | null;
       if (target?.closest('.mj-node-card, button, input, select, a')) return;
       this.panPointerId = pe.pointerId;
+      this.panMoved = false;
       this.panStartClientX = pe.clientX;
       this.panStartClientY = pe.clientY;
       this.panOriginX = this.viewport.X;
@@ -889,6 +971,9 @@ export class MJHierarchyController extends BaseDisplayController<
       if (this.panPointerId === null || pe.pointerId !== this.panPointerId) return;
       const dx = pe.clientX - this.panStartClientX;
       const dy = pe.clientY - this.panStartClientY;
+      if (dx !== 0 || dy !== 0) {
+        this.panMoved = true;
+      }
       this.viewport = {
         X: this.panOriginX + dx,
         Y: this.panOriginY + dy,
@@ -901,11 +986,16 @@ export class MJHierarchyController extends BaseDisplayController<
     const endPan = (ev: Event): void => {
       const pe = ev as PointerEvent;
       if (this.panPointerId === null || pe.pointerId !== this.panPointerId) return;
+      const didMove = this.panMoved;
       this.panPointerId = null;
+      this.panMoved = false;
       try {
         svg.releasePointerCapture?.(pe.pointerId);
       } catch {
         // Ignore in jsdom
+      }
+      if (didMove) {
+        this.onViewportChange?.(this.Viewport, 'pan');
       }
     };
     this.Listen(svg, 'pointerup', endPan);
@@ -930,7 +1020,7 @@ export class MJHierarchyController extends BaseDisplayController<
           MAX_ZOOM_SCALE,
         );
         this.hasAppliedInitialFit = true;
-        this.applyViewport(next, true);
+        this.applyViewport(next, true, 'zoom');
       },
       { passive: false },
     );
@@ -1138,12 +1228,8 @@ export class MJHierarchyController extends BaseDisplayController<
       this.Listen(btn, 'click', () => {
         if (this.onExportAction) {
           this.onExportAction(eb.Format);
-        } else if (eb.Format === 'svg') {
-          this.Export('svg');
         } else {
-          void this.ExportPng().catch(() => {
-            this.Announce('PNG export requires a browser Canvas 2D surface.');
-          });
+          void this.DownloadExport(eb.Format);
         }
       });
       actions.appendChild(btn);
@@ -1353,7 +1439,11 @@ export class MJHierarchyController extends BaseDisplayController<
     return `M ${sx.toFixed(1)} ${sy.toFixed(1)} L ${sx.toFixed(1)} ${my.toFixed(1)} L ${tx.toFixed(1)} ${my.toFixed(1)} L ${tx.toFixed(1)} ${ty.toFixed(1)}`;
   }
 
-  private applyViewport(next: DiagramViewport, emitEvent: boolean): void {
+  private applyViewport(
+    next: DiagramViewport,
+    emitEvent: boolean,
+    reason: HierarchyViewportChangeReason = 'programmatic',
+  ): void {
     const previousScale = this.viewport.Scale;
     if (emitEvent) {
       const before = new BeforeViewportChangeEventArgs(this, previousScale, next.Scale);
@@ -1362,6 +1452,7 @@ export class MJHierarchyController extends BaseDisplayController<
     this.viewport = { X: next.X, Y: next.Y, Scale: next.Scale };
     this.zoom = next.Scale;
     this.applyViewportTransformToDom();
+    this.onViewportChange?.(this.Viewport, reason);
     if (emitEvent) {
       this.EmitAfter('AfterViewportChange', new AfterViewportChangeEventArgs(this, next.Scale));
     }

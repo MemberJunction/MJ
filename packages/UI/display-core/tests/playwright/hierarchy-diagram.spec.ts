@@ -135,17 +135,26 @@ test('renders Department/Division groups, orthogonal routes, viewport zoom, SVG/
   const exportMetrics = await page.evaluate(async () => {
     const ctrl = (window as unknown as {
       __ctrl: {
+        Layout: { Links: Array<{ ParentID: string; ChildID: string; PathD?: string }> } | null;
         ExportSvg: () => { Svg: string; Width: number; Height: number } | null;
         ExportPng: () => Promise<{ Width: number; Height: number; Bytes: Uint8Array } | null>;
       };
     }).__ctrl;
     const svg = ctrl.ExportSvg();
     const png = await ctrl.ExportPng();
+    const links = ctrl.Layout?.Links ?? [];
+    const allEdgesMatch = links.every((l) => Boolean(l.PathD && svg?.Svg.includes(`d="${l.PathD}"`)));
+    const divBeforeDept =
+      svg != null &&
+      svg.Svg.indexOf('data-group-id="div-competitions"') >= 0 &&
+      svg.Svg.indexOf('data-group-id="div-competitions"') < svg.Svg.indexOf('data-group-id="dept-judging"');
     return {
       hasSvg: Boolean(svg?.Svg.includes('<svg')),
       svgHasVar: Boolean(svg?.Svg.includes('var(--')),
       svgWidth: svg?.Width ?? 0,
       svgHeight: svg?.Height ?? 0,
+      allEdgesMatch,
+      divBeforeDept,
       pngWidth: png?.Width ?? 0,
       pngHeight: png?.Height ?? 0,
       pngMagicOk: Boolean(png && png.Bytes[0] === 0x89 && png.Bytes[1] === 0x50 && png.Bytes[2] === 0x4e && png.Bytes[3] === 0x47),
@@ -154,6 +163,8 @@ test('renders Department/Division groups, orthogonal routes, viewport zoom, SVG/
 
   expect(exportMetrics.hasSvg).toBe(true);
   expect(exportMetrics.svgHasVar).toBe(false);
+  expect(exportMetrics.allEdgesMatch).toBe(true);
+  expect(exportMetrics.divBeforeDept).toBe(true);
   expect(exportMetrics.pngMagicOk).toBe(true);
   expect(exportMetrics.pngWidth).toBe(Math.ceil(exportMetrics.svgWidth * 2));
   expect(exportMetrics.pngHeight).toBe(Math.ceil(exportMetrics.svgHeight * 2));

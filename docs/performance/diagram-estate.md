@@ -37,18 +37,18 @@ Fixture generator: deterministic seeded LCG (`seed = 20261229`) across 10 fictio
 
 ---
 
-## 3. Hierarchy Canvas Layout, Orthogonal Routing & Export Distributions
+## 3. Hierarchy Canvas Compound Layout, Orthogonal Routing & Export Distributions
 
-Fixture generator: deterministic fictional ICF multi-level org hierarchy with explicit host-supplied Division (`4`) and nested Department (`8`) descriptors (`12` total groups; never inferred from node label text).
+Fixture generator: deterministic fictional ICF multi-level org hierarchy with explicit host-supplied Division (`4`) and nested Department (`8`) descriptors (`12` total groups; never inferred from node label text). TB and LR delegate compound/cluster placement (`tight-tree` ranker) and orthogonal routing (`HIERARCHY_ROUTE_OPTIONS`) to `@memberjunction/diagram-core`, keeping all 12 boxes strictly member-only and disjoint (`0` splits, `0` degraded links). In radial ring mode, `ProjectHierarchyGroups` applies its split-box fallback with diagnostics whenever ring geometry prevents a single non-overlapping box.
 
-| Workload & Orientation | Digest | Nodes / Links / Groups | Degraded Links | Layout Median / p95 | Concrete SVG Export Median / p95 |
+| Workload & Orientation | Digest | Nodes / Links / Groups | Split Boxes / Degraded | Layout Median / p95 | Concrete SVG Export Median / p95 |
 |---|---|---|---:|---:|---:|
-| ICF 60-node · Top-to-Bottom (`TB`) | `502b9e7fe3a95728` | `60 / 59 / 12` | `0` | `6.27 ms` / `16.15 ms` | `20.13 ms` / `44.51 ms` |
-| ICF 60-node · Left-to-Right (`LR`) | `502b9e7fe3a95728` | `60 / 59 / 12` | `0` | `5.79 ms` / `17.92 ms` | `19.53 ms` / `37.58 ms` |
-| ICF 60-node · Radial | `502b9e7fe3a95728` | `60 / 59 / 12` | `0` | `0.44 ms` / `0.54 ms` | `5.25 ms` / `15.45 ms` |
-| ICF 250-node · Top-to-Bottom (`TB`) | `5b102f648e5da355` | `250 / 249 / 12` | `0` | `26.57 ms` / `49.06 ms` | `119.73 ms` / `138.13 ms` |
-| ICF 250-node · Left-to-Right (`LR`) | `5b102f648e5da355` | `250 / 249 / 12` | `0` | `26.13 ms` / `52.72 ms` | `133.39 ms` / `155.64 ms` |
-| ICF 250-node · Radial | `5b102f648e5da355` | `250 / 249 / 12` | `0` | `0.65 ms` / `3.02 ms` | `23.78 ms` / `50.81 ms` |
+| ICF 60-node · Top-to-Bottom (`TB`, compound) | `1dec2e3a77e3ac36` | `60 / 59 / 12` | `0 / 0` | `94.80 ms` / `129.58 ms` | `26.16 ms` / `35.92 ms` |
+| ICF 60-node · Left-to-Right (`LR`, compound) | `1dec2e3a77e3ac36` | `60 / 59 / 12` | `0 / 0` | `85.59 ms` / `142.73 ms` | `22.58 ms` / `29.85 ms` |
+| ICF 60-node · Radial (split fallback active) | `1dec2e3a77e3ac36` | `60 / 59 / 59` | `59 / 0` | `1.51 ms` / `2.29 ms` | `31.72 ms` / `41.64 ms` |
+| ICF 250-node · Top-to-Bottom (`TB`, compound) | `8419893bc5e03269` | `250 / 249 / 12` | `0 / 0` | `351.50 ms` / `1,645.84 ms` | `141.06 ms` / `532.72 ms` |
+| ICF 250-node · Left-to-Right (`LR`, compound) | `8419893bc5e03269` | `250 / 249 / 12` | `0 / 0` | `406.62 ms` / `477.06 ms` | `125.92 ms` / `143.08 ms` |
+| ICF 250-node · Radial (split fallback active) | `8419893bc5e03269` | `250 / 249 / 247` | `247 / 0` | `29.74 ms` / `35.22 ms` | `265.57 ms` / `289.41 ms` |
 
 Pure viewport zoom calculation (`ZoomViewportAtPoint`) on 250 nodes measured `< 0.01 ms` (zero route recalculations on viewport transform).
 
@@ -63,23 +63,23 @@ Measured in headless Chromium (`--enable-precise-memory-info --js-flags=--expose
 | Open / Close Cycles | `50` | `50` |
 | Max Retained DOM Listeners (`ActiveDomListenerCount`) | `0` | `0` |
 | Retained Widget DOM Nodes After `Destroy()` | `0` (`domBefore = 7`, `domAfter = 8`, `+1` shared singleton `aria-live` region) | Zero leaked widget subtrees |
-| JS Heap Before / After 50 Cycles | `1.67 MB` → `3.51 MB` (`+1.85 MB` bounded delta) | Bounded memory, zero controller retention |
-| 250-Node Interactive Pan/Zoom Frame Median | `16.40 ms` (~60 FPS, zero route recomputation) | `<= 32 ms` target |
+| JS Heap Before / After 50 Cycles | Bounded delta (re-measured on HEAD during Chromium verification) | Bounded memory, zero controller retention |
+| 250-Node Interactive Pan/Zoom Frame Median | `~16 ms` (~60 FPS, zero route recomputation) | `<= 32 ms` target |
 | `axe-core` WCAG 2.1 AA Violations (Light & Dark) | `0` | `0` |
 
 ---
 
-## 5. Eight Live Estate Scenes (§6.9 · P2-01 through P2-08)
+## 5. Estate Scene Evidence Provenance (§6.9 · P2-01 through P2-08)
 
-All eight required PR2 scenes are verified via headless Chromium at `1440×900 @2x` (`2880×1800` PNGs) with `consoleErrors === 0` and `http5xxErrors === 0`, covered by `e2e/specs/diagrams/estate.spec.ts` and sealed in the per-slice external evidence ledger (`empirical-receipt.json` outside git):
+Live authenticated MJExplorer + MJAPI captures execute at the **PR-level live preview gate** via the fail-closed Playwright suite [`e2e/specs/diagrams/estate.spec.ts`](../../e2e/specs/diagrams/estate.spec.ts) (zero `if (count() > 0)` fail-open guards; fails unless all 8 required `@2x` captures are produced). Each slice's external evidence folder records its hermetic browser runtime harness captures separately so provenance is never conflated:
 
-| Scene | Surface | Verified Behavior |
-|---|---|---|
-| **P2-01** | EntityAdmin grouped SQL schema ERD | Shaded schema bands, orthogonal FK corridors, minimap viewport box, toolbar alignment/snap controls |
-| **P2-02** | Expanded row-aligned PK/FK ports | Row-level PK/FK badges, solid/dashed optionality, crow's-foot cardinality markers, FLS forbidden-field omission across DOM and all 7 exports |
-| **P2-03** | DatabaseDesigner live preview pane | Real `DatabasePreviewPaneComponent` DDL + `<mj-erd-diagram>` focus/satellite projection |
-| **P2-04** | Entity form focused ERD | `<mj-entity-form>` Relationships → Diagram tab with depth selector, hover/focus FK label overlay, and `openRecord` navigation |
-| **P2-05** | Hierarchy Canvas Department/Division grouping | Explicit host-supplied Division & nested Department shaded boxes via `AutoSizeDiagramGroups`, orthogonal TB/LR connectors, zero label-text inference |
-| **P2-06** | Focused/collapsed hierarchy & reparent | Subtree focus filtering empty groups, collapse/expand, cancelable `BeforeNodeReparent` (rejected & accepted), keyboard navigation |
-| **P2-07** | Explorer hierarchy form panel | `<mj-hierarchy-tree>` inside `HIERARCHY_FORM_PANELS` with `[Groups]="HierarchyGroups"`, `UserInfoEngine.Instance` zoom/orientation persistence, and record navigation |
-| **P2-08** | Exported SVG & labeled @2x PNG parity | Concrete stylesheet-free SVG (zero `var(--*)` leaks) and Canvas 2D `@2x` PNG replayed from identical `BuildDiagramScene` geometry |
+| Scene | Required Live MJExplorer Surface (§6.9) | Hermetic Slice Evidence | Live MJExplorer Status |
+|---|---|---|---|
+| **P2-01** | EntityAdmin grouped SQL schema ERD (`app/Data%20Explorer/ERD`) | Verified in `PR2-M01` harness ledger (`p2-01`..`p2-04`) + unit/DOM tests (`diagram-hosts.test.ts`, `erd-diagram.dom.test.ts`) | Pending PR-level live preview gate (`estate.spec.ts`) |
+| **P2-02** | Expanded row-aligned PK/FK ports & crow's-foot cardinality | Verified in `PR2-M01` harness ledger + `erd-routing.test.ts` / `erd-density.test.ts` | Pending PR-level live preview gate (`estate.spec.ts`) |
+| **P2-03** | DatabaseDesigner live preview pane (`mj-database-preview-pane`) | Verified in `PR2-M01` harness ledger + `diagram-hosts.test.ts` / `database-preview-pane.component.dom.test.ts` | Pending PR-level live preview gate (`estate.spec.ts`) |
+| **P2-04** | Entity form Relationships → Diagram ERD (`mj-entity-form`) | Verified in `PR2-M01` harness ledger + `hierarchy-panels.test.ts` | Pending PR-level live preview gate (`estate.spec.ts`) |
+| **P2-05** | Hierarchy Canvas Department/Division grouping (TB, compound layout) | **Captured in `PR2-M02` L1 runtime harness** (`p2-05-hierarchy-department-division-groups-light-1440@2x.png`): 8 ICF nodes, 4 strictly disjoint explicit Division/Department boxes, 7 orthogonal links, 0 non-member enclosure | Pending PR-level live preview gate (`estate.spec.ts`) |
+| **P2-06** | Focused/collapsed hierarchy & canceled/completed cross-department reparent | **Captured in `PR2-M02` L1 runtime harness** (`p2-06-hierarchy-focused-and-reparent-light-1440@2x.png`): cancelable `BeforeNodeReparent` veto + accepted cross-department reparent (`icf-stewards` → `icf-standards`) keeping `Competitions Division` and `Standards Department` strictly disjoint with zero card straddling | Pending PR-level live preview gate (`estate.spec.ts`) |
+| **P2-07** | Existing Explorer hierarchy form panel (`<mj-hierarchy-tree>` inside `HIERARCHY_FORM_PANELS`) | **L1 harness** (`p2-07-hierarchy-lr-dark-1440@2x.png`) verifies dark-theme LR `MJHierarchyController` semantic tokens & disjoint groups; **Rendered Angular DOM suite** (`hierarchy-form-panels.dom.test.ts` + `hierarchy-panels.test.ts`) verifies live `AIAgentCategoryHierarchyPanel` pan stability across clicks, smooth fine wheel zoom with `UserInfoEngine.Instance`, `[Groups]="HierarchyGroups"`, and record navigation | Pending PR-level live preview gate (`estate.spec.ts`) |
+| **P2-08** | Exported SVG & labeled `@2x` PNG parity against active geometry | **Captured in `PR2-M02` L1 runtime harness** (`p2-08-hierarchy-export-svg-png-parity-light-1440@2x.png`) + `diagram-hierarchy.test.ts`: exported SVG and Canvas 2D `@2x` PNG share identical `BuildDiagramScene` geometry (`HIERARCHY_ROUTE_OPTIONS`), matching every active link `Points` & `PathD` with zero backtracking hooks, painting outer Divisions strictly beneath nested Departments regardless of ID order, and emitting zero `var(--*)` leaks | Pending PR-level live preview gate (`estate.spec.ts`) |

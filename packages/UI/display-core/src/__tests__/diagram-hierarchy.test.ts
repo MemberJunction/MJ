@@ -322,4 +322,285 @@ describe('Hierarchy Diagram-Core Delegation (PR2-S05)', () => {
     ctrl.Destroy();
     expect(ctrl.ActiveDomListenerCount).toBe(0);
   });
+
+  it('F-3: exported SVG and PNG scene edges match active TB and LR layout link points and paths identically (with and without groups)', () => {
+    for (const orientation of ['top-to-bottom', 'left-to-right'] as const) {
+      for (const groups of [undefined, ICF_EXPLICIT_GROUPS] as const) {
+        const layout = HierarchyLayoutEngine.BuildLayout(ICF_ORG_NODES, {
+          Orientation: orientation,
+          Groups: groups,
+        });
+        const exported = ExportHierarchyAsSvg(layout, { Title: 'ICF Parity', Appearance: 'light' });
+        expect(exported.Scene.Edges).toHaveLength(layout.Links.length);
+
+        for (const link of layout.Links) {
+          const edgeKey = `${link.ParentID}->${link.ChildID}`;
+          const sceneEdge = exported.Scene.Edges.find((e) => e.ID === edgeKey);
+          expect(sceneEdge).toBeDefined();
+          expect(sceneEdge!.Points).toEqual(link.Points);
+          expect(sceneEdge!.PathD).toBe(link.PathD);
+        }
+      }
+    }
+  });
+
+  it('F-4: paints parent Divisions before nested Departments in both SVG and PNG even when child ID sorts before parent ID', async () => {
+    const cases: ReadonlyArray<{ Name: string; Groups: HierarchyGroupDescriptor[]; DivLabel: string; DeptLabel: string; DivID: string; DeptID: string }> = [
+      {
+        Name: 'dept-judging < div-competitions',
+        Groups: ICF_EXPLICIT_GROUPS,
+        DivLabel: 'Competitions Division',
+        DeptLabel: 'Judging Department',
+        DivID: 'div-competitions',
+        DeptID: 'dept-judging',
+      },
+      {
+        Name: 'dept-j < zz-comp',
+        Groups: [
+          { ID: 'zz-comp', Label: 'Competitions Division', Kind: 'division', MemberNodeIds: ['icf-cup'] },
+          { ID: 'dept-j', Label: 'Judging Department', Kind: 'department', ParentGroupID: 'zz-comp', MemberNodeIds: ['icf-jury', 'icf-stewards'] },
+        ],
+        DivLabel: 'Competitions Division',
+        DeptLabel: 'Judging Department',
+        DivID: 'zz-comp',
+        DeptID: 'dept-j',
+      },
+    ];
+
+    for (const c of cases) {
+      const layout = HierarchyLayoutEngine.BuildLayout(ICF_ORG_NODES, {
+        Orientation: 'top-to-bottom',
+        Groups: c.Groups,
+      });
+      const svgRes = ExportHierarchyAsSvg(layout, { Title: c.Name, Appearance: 'light' });
+      const paintIds = svgRes.Scene.PaintOrder.map((p) => `${p.Kind}:${p.ID}`);
+      const divIdx = paintIds.indexOf(`group:${c.DivID}`);
+      const deptIdx = paintIds.indexOf(`group:${c.DeptID}`);
+      const firstEdgeIdx = paintIds.findIndex((p) => p.startsWith('edge:'));
+      const firstNodeIdx = paintIds.findIndex((p) => p.startsWith('node:'));
+      expect(divIdx).toBeGreaterThanOrEqual(0);
+      expect(deptIdx).toBeGreaterThan(divIdx);
+      expect(firstEdgeIdx).toBeGreaterThan(deptIdx);
+      expect(firstNodeIdx).toBeGreaterThan(firstEdgeIdx);
+
+      // SVG markup paint order: outer Division appears before nested Department
+      expect(svgRes.Svg.indexOf(`data-group-id="${c.DivID}"`)).toBeLessThan(
+        svgRes.Svg.indexOf(`data-group-id="${c.DeptID}"`),
+      );
+      expect(svgRes.Svg.indexOf(c.DivLabel)).toBeLessThan(svgRes.Svg.indexOf(c.DeptLabel));
+
+      // PNG Canvas 2D draw order: outer Division text drawn before nested Department text
+      const drawTexts: string[] = [];
+      const mockCtx = {
+        save: () => undefined, restore: () => undefined, scale: () => undefined, translate: () => undefined,
+        beginPath: () => undefined, closePath: () => undefined, moveTo: () => undefined, lineTo: () => undefined,
+        bezierCurveTo: () => undefined, quadraticCurveTo: () => undefined, rect: () => undefined, clip: () => undefined,
+        fill: () => undefined, stroke: () => undefined, fillRect: () => undefined, setLineDash: () => undefined,
+        fillText: (text: string) => drawTexts.push(text),
+        fillStyle: '#000', strokeStyle: '#000', lineWidth: 1, lineCap: 'butt' as CanvasLineCap,
+        lineJoin: 'miter' as CanvasLineJoin, globalAlpha: 1, font: '12px sans-serif',
+        textAlign: 'left' as CanvasTextAlign, textBaseline: 'alphabetic' as CanvasTextBaseline,
+      };
+      const fakePng = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+      await ExportHierarchyAsPng(layout, {
+        Title: c.Name,
+        Appearance: 'light',
+        Scale: 2,
+        FontsReady: async () => true,
+        CreateCanvas: (w, h) => ({
+          width: w,
+          height: h,
+          getContext: () => mockCtx,
+          convertToBlob: async () => new Blob([fakePng], { type: 'image/png' }),
+        }),
+      });
+      const divTextIdx = drawTexts.findIndex((t) => t.includes(c.DivLabel));
+      const deptTextIdx = drawTexts.findIndex((t) => t.includes(c.DeptLabel));
+      expect(divTextIdx).toBeGreaterThanOrEqual(0);
+      expect(deptTextIdx).toBeGreaterThan(divTextIdx);
+    }
+  });
+
+  it('F-5: keeps Department/Division boxes strictly member-only and disjoint on unbalanced trees, leaf siblings beside wide departments, and cross-department reparents in TB and LR', () => {
+    const overlaps = (
+      a: { X: number; Y: number; Width: number; Height: number },
+      b: { X: number; Y: number; Width: number; Height: number },
+    ): boolean => a.X < b.X + b.Width && a.X + a.Width > b.X && a.Y < b.Y + b.Height && a.Y + a.Height > b.Y;
+
+    const assertGroupIntegrity = (
+      layout: ReturnType<typeof HierarchyLayoutEngine.BuildLayout>,
+      nodeW = 220,
+      nodeH = 84,
+    ): void => {
+      const byId = new Map(layout.Groups.map((g) => [g.ID, g]));
+      const isAnc = (ancId: string, descId: string): boolean => {
+        let cur = byId.get(descId)?.ParentGroupID ?? null;
+        while (cur) {
+          if (cur === ancId) return true;
+          cur = byId.get(cur)?.ParentGroupID ?? null;
+        }
+        return false;
+      };
+      for (const g of layout.Groups) {
+        const gRect = { X: g.X, Y: g.Y, Width: g.Width, Height: g.Height };
+        const fullMembers = new Set<string>(g.MemberNodeIds);
+        for (const other of layout.Groups) {
+          if (other.ID !== g.ID && isAnc(g.ID, other.ID)) {
+            for (const m of other.MemberNodeIds) fullMembers.add(m);
+          }
+        }
+        // Every non-member node must sit strictly outside this group's rectangle
+        for (const n of layout.Nodes) {
+          if (fullMembers.has(n.ID)) continue;
+          expect(overlaps(gRect, { X: n.X, Y: n.Y, Width: nodeW, Height: nodeH })).toBe(false);
+        }
+        // Unrelated groups must never overlap each other
+        for (const other of layout.Groups) {
+          if (other.ID === g.ID || isAnc(g.ID, other.ID) || isAnc(other.ID, g.ID)) continue;
+          expect(overlaps(gRect, { X: other.X, Y: other.Y, Width: other.Width, Height: other.Height })).toBe(false);
+        }
+      }
+    };
+
+    // Unbalanced tree: wide 5-child Judging dept + ungrouped Legal leaf + Press dept
+    const unbalancedNodes: HierarchyNodeInput[] = [
+      { ID: 'board', Name: 'ICF Board', ParentID: null },
+      { ID: 'judging', Name: 'A Judging', ParentID: 'board' },
+      { ID: 'j1', Name: 'Panel 1', ParentID: 'judging' },
+      { ID: 'j2', Name: 'Panel 2', ParentID: 'judging' },
+      { ID: 'j3', Name: 'Panel 3', ParentID: 'judging' },
+      { ID: 'j4', Name: 'Panel 4', ParentID: 'judging' },
+      { ID: 'j5', Name: 'Panel 5', ParentID: 'judging' },
+      { ID: 'legal', Name: 'B Legal', ParentID: 'board' },
+      { ID: 'press', Name: 'C Press', ParentID: 'board' },
+    ];
+    const judgingOnly: HierarchyGroupDescriptor[] = [
+      { ID: 'dept-judging', Label: 'Judging Department', Kind: 'department', MemberNodeIds: ['judging', 'j1', 'j2', 'j3', 'j4', 'j5'] },
+    ];
+    const judgingAndPress: HierarchyGroupDescriptor[] = [
+      ...judgingOnly,
+      { ID: 'dept-press', Label: 'Press Department', Kind: 'department', MemberNodeIds: ['press'] },
+    ];
+
+    // Cross-department post-reparent: icf-stewards moved under icf-standards while still in dept-judging
+    const reparentedNodes = ICF_ORG_NODES.map((n) =>
+      n.ID === 'icf-stewards' ? { ...n, ParentID: 'icf-standards' } : n,
+    );
+
+    for (const orientation of ['top-to-bottom', 'left-to-right'] as const) {
+      assertGroupIntegrity(HierarchyLayoutEngine.BuildLayout(unbalancedNodes, { Orientation: orientation, Groups: judgingOnly }));
+      assertGroupIntegrity(HierarchyLayoutEngine.BuildLayout(unbalancedNodes, { Orientation: orientation, Groups: judgingAndPress }));
+      assertGroupIntegrity(HierarchyLayoutEngine.BuildLayout(reparentedNodes, { Orientation: orientation, Groups: ICF_EXPLICIT_GROUPS }));
+    }
+
+    // Direct ProjectHierarchyGroups fallback: interleaved positions trigger split-box fallback with diagnostic
+    const interleaved = [
+      { ID: 'm1', X: 0, Y: 0 },
+      { ID: 'outsider', X: 300, Y: 0 },
+      { ID: 'm2', X: 600, Y: 0 },
+    ];
+    const split = ProjectHierarchyGroups(
+      interleaved,
+      [{ ID: 'dept-split', Label: 'Split Dept', Kind: 'department', MemberNodeIds: ['m1', 'm2'] }],
+      220,
+      84,
+    );
+    expect(split.length).toBe(2);
+    expect(split.every((g) => g.IsSplit === true && g.SplitFromGroupID === 'dept-split' && Boolean(g.Diagnostic))).toBe(true);
+    for (const part of split) {
+      expect(overlaps({ X: part.X, Y: part.Y, Width: part.Width, Height: part.Height }, { X: 300, Y: 0, Width: 220, Height: 84 })).toBe(false);
+    }
+  });
+
+  it('F-1, F-2, F-6 (L1 controller): SetGroups no-ops on identical descriptors, pan notifies OnViewportChange without AfterViewportChange, and default toolbar exports download & announce errors', async () => {
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const viewportNotifications: Array<{ X: number; Y: number; Reason: string }> = [];
+    let afterViewportCount = 0;
+    let afterRefreshCount = 0;
+
+    const ctrl = new MJHierarchyController({
+      Container: host,
+      AriaLabel: 'ICF Org Chart',
+      Records: ICF_ORG_NODES.map((n) => ({ ...n })),
+      Groups: ICF_EXPLICIT_GROUPS,
+      OnViewportChange: (vp, reason) => viewportNotifications.push({ X: vp.X, Y: vp.Y, Reason: reason }),
+    });
+    ctrl.On('AfterViewportChange', () => {
+      afterViewportCount++;
+    });
+    ctrl.On('AfterRefresh', () => {
+      afterRefreshCount++;
+    });
+
+    // F-1: SetGroups with structurally equal array does NOT rebuild DOM cards
+    const cardBefore = host.querySelector('[data-node-id="icf-board"]');
+    ctrl.SetGroups(ICF_EXPLICIT_GROUPS.map((g) => ({ ...g, MemberNodeIds: [...g.MemberNodeIds] })));
+    expect(afterRefreshCount).toBe(0);
+    expect(host.querySelector('[data-node-id="icf-board"]')).toBe(cardBefore);
+
+    // F-6: Pointer drag pan updates viewport and fires OnViewportChange('pan') with 0 AfterViewportChange events
+    const svg = host.querySelector('svg.mj-hc-svg')!;
+    const vpBeforePan = ctrl.Viewport;
+    viewportNotifications.length = 0;
+    const mkPtr = (type: string, x: number, y: number): Event => {
+      const ev = new MouseEvent(type, { bubbles: true, button: 0, clientX: x, clientY: y });
+      Object.defineProperty(ev, 'pointerId', { value: 1 });
+      return ev;
+    };
+    svg.dispatchEvent(mkPtr('pointerdown', 100, 100));
+    svg.dispatchEvent(mkPtr('pointermove', 250, 180));
+    svg.dispatchEvent(mkPtr('pointerup', 250, 180));
+    expect(ctrl.Viewport.X).toBeCloseTo(vpBeforePan.X + 150, 2);
+    expect(ctrl.Viewport.Y).toBeCloseTo(vpBeforePan.Y + 80, 2);
+    expect(afterViewportCount).toBe(0);
+    expect(viewportNotifications).toEqual([{ X: vpBeforePan.X + 150, Y: vpBeforePan.Y + 80, Reason: 'pan' }]);
+
+    // F-2: Default L1 toolbar SVG button triggers named download and revokes object URL
+    const createdBlobs: Blob[] = [];
+    const revokedUrls: string[] = [];
+    const clickedDownloads: string[] = [];
+    const origCreate = URL.createObjectURL;
+    const origRevoke = URL.revokeObjectURL;
+    URL.createObjectURL = vi.fn((blob: Blob) => {
+      createdBlobs.push(blob);
+      return `blob:mock-${createdBlobs.length}`;
+    });
+    URL.revokeObjectURL = vi.fn((url: string) => {
+      revokedUrls.push(url);
+    });
+    const clickSpy = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function (this: HTMLAnchorElement) {
+      clickedDownloads.push(this.download);
+    });
+
+    try {
+      host.querySelector<HTMLButtonElement>('[data-mj-export="svg"]')?.click();
+      await Promise.resolve();
+      expect(clickedDownloads).toEqual(['icf-org-chart.svg']);
+      expect(createdBlobs).toHaveLength(1);
+      expect(createdBlobs[0]!.size).toBeGreaterThan(100);
+      expect(revokedUrls).toEqual(['blob:mock-1']);
+
+      // Canceled BeforeExport suppresses download
+      const cancelExport = (e: { Cancel: boolean }): void => {
+        e.Cancel = true;
+      };
+      ctrl.On('BeforeExport', cancelExport);
+      host.querySelector<HTMLButtonElement>('[data-mj-export="svg"]')?.click();
+      await Promise.resolve();
+      expect(clickedDownloads).toEqual(['icf-org-chart.svg']);
+      ctrl.Off('BeforeExport', cancelExport);
+
+      // PNG failure in jsdom announces failure assertively rather than silently swallowing
+      const announceSpy = vi.spyOn(ctrl as unknown as { Announce: (m: string, p?: string) => void }, 'Announce');
+      const pngOk = await ctrl.DownloadExport('png');
+      expect(pngOk).toBe(false);
+      expect(announceSpy).toHaveBeenCalledWith(expect.stringContaining('PNG export failed'), 'assertive');
+    } finally {
+      clickSpy.mockRestore();
+      URL.createObjectURL = origCreate;
+      URL.revokeObjectURL = origRevoke;
+      ctrl.Destroy();
+    }
+  });
 });

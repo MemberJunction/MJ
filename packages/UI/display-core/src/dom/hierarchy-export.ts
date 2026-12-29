@@ -25,6 +25,7 @@ import {
 } from '@memberjunction/diagram-core/dom';
 import {
   BuildHierarchyDiagramDocument,
+  HIERARCHY_ROUTE_OPTIONS,
   type HierarchyDiagramDocumentOptions,
   type HierarchyDiagramLayoutLike,
 } from '../engines/diagram-hierarchy.js';
@@ -102,8 +103,64 @@ export function BuildHierarchyExportScene(
   const document = BuildHierarchyDiagramDocument(layout, options);
   const scene = BuildDiagramScene(document, undefined, theme, {
     Padding: options?.Padding ?? DEFAULT_EXPORT_PADDING_PX,
+    RouteRadius: HIERARCHY_ROUTE_OPTIONS.Radius,
+    RouteOffset: HIERARCHY_ROUTE_OPTIONS.Offset,
+    RouteClearance: HIERARCHY_ROUTE_OPTIONS.Clearance,
+    IncludeGroupHeaderObstacles: HIERARCHY_ROUTE_OPTIONS.IncludeGroupHeaderObstacles,
   });
   return { Scene: scene, Document: document, Theme: theme };
+}
+
+/** Builds a clean download filename for an exported hierarchy SVG or PNG asset. */
+export function BuildHierarchyExportFileName(title: string | undefined, format: 'svg' | 'png'): string {
+  const stem = (title ?? '')
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '');
+  const safeStem = stem.length > 0 ? stem : 'hierarchy-diagram';
+  return `${safeStem}.${format}`;
+}
+
+/**
+ * Triggers a browser file download for an exported hierarchy SVG/PNG payload and
+ * revokes the temporary object URL deterministically.
+ */
+export function DownloadHierarchyExportFile(
+  content: string | Blob | Uint8Array,
+  mimeType: string,
+  fileName: string,
+  targetDocument?: Document | null,
+): boolean {
+  const doc = targetDocument ?? (typeof document !== 'undefined' ? document : null);
+  if (!doc?.body || typeof URL === 'undefined' || typeof URL.createObjectURL !== 'function') {
+    return false;
+  }
+  let blob: Blob;
+  if (content instanceof Blob) {
+    blob = content;
+  } else if (content instanceof Uint8Array) {
+    const copy = new Uint8Array(content.byteLength);
+    copy.set(content);
+    blob = new Blob([copy.buffer], { type: mimeType });
+  } else {
+    blob = new Blob([content], { type: mimeType });
+  }
+  const objectUrl = URL.createObjectURL(blob);
+  const anchor = doc.createElement('a');
+  anchor.href = objectUrl;
+  anchor.download = fileName;
+  anchor.style.display = 'none';
+  try {
+    doc.body.appendChild(anchor);
+    anchor.click();
+    return true;
+  } finally {
+    anchor.remove();
+    if (typeof URL.revokeObjectURL === 'function') {
+      URL.revokeObjectURL(objectUrl);
+    }
+  }
 }
 
 /**

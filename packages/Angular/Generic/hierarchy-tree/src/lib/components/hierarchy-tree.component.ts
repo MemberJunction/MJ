@@ -13,7 +13,10 @@ import {
 } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { CompositeKey, EntityInfo, KeyValuePair, RunView } from '@memberjunction/core';
-import type { HierarchyGroupDescriptor } from '@memberjunction/display-core';
+import {
+  AreHierarchyGroupDescriptorsEqual,
+  type HierarchyGroupDescriptor,
+} from '@memberjunction/display-core';
 import { NormalizeUUID, UUIDsEqual } from '@memberjunction/global';
 import { BaseAngularComponent } from '@memberjunction/ng-base-types';
 import { FormNavigationEvent, RecordNavigationEvent } from '@memberjunction/ng-base-forms';
@@ -44,6 +47,8 @@ import {
   NodeActionEvent,
   ReparentEvent,
 } from '../events/hierarchy-tree.events';
+
+const ZOOM_PERSIST_EPSILON = 0.0051; // Absorbs 2-decimal toFixed(2) persistence rounding without stalling fine wheel zoom
 
 /**
  * Thin L2A MemberJunction wrapper over pure L1A `<mj-hierarchy-canvas>` (`@memberjunction/ng-hierarchy-canvas`).
@@ -88,7 +93,11 @@ export class HierarchyTreeComponent extends BaseAngularComponent implements OnIn
     return this.groups;
   }
   public set Groups(value: HierarchyGroupDescriptor[] | undefined) {
-    this.groups = Array.isArray(value) ? [...value] : [];
+    const next = Array.isArray(value) ? [...value] : [];
+    if (AreHierarchyGroupDescriptorsEqual(this.groups, next)) {
+      return;
+    }
+    this.groups = next;
     if (this.Canvas) {
       this.Canvas.Groups = this.groups;
     }
@@ -172,7 +181,9 @@ export class HierarchyTreeComponent extends BaseAngularComponent implements OnIn
     } else if (changes['FocusRecordID'] && !changes['FocusRecordID'].isFirstChange()) {
       this.SetFocusRoot(this.FocusRecordID);
     } else if (changes['ZoomLevel'] && !changes['ZoomLevel'].isFirstChange() && this.ZoomLevel !== undefined) {
-      this.Canvas?.SetZoomLevel(this.ZoomLevel, false);
+      if (this.Canvas && Math.abs(this.ZoomLevel - this.Canvas.ZoomLevel) > ZOOM_PERSIST_EPSILON) {
+        this.Canvas.SetZoomLevel(this.ZoomLevel, false);
+      }
     }
   }
 

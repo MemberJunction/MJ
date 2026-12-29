@@ -16,6 +16,7 @@ import {
   inject,
 } from '@angular/core';
 import {
+  AreHierarchyGroupDescriptorsEqual,
   HierarchyLayoutEngine,
   type DisplayRecord,
   type HierarchyGroupDescriptor,
@@ -25,6 +26,8 @@ import {
   type PositionedHierarchyNode,
 } from '@memberjunction/display-core';
 import {
+  BuildHierarchyExportFileName,
+  DownloadHierarchyExportFile,
   MJHierarchyController,
   type HierarchySlotHooks,
 } from '@memberjunction/display-core/dom';
@@ -67,6 +70,7 @@ const DEFAULT_RADIAL_STEP_PX = 160; // Radial ring step distance in radial mode
 const MIN_ZOOM = 0.2; // Minimum allowed canvas zoom scale
 const MAX_ZOOM = 2.5; // Maximum allowed canvas zoom scale
 const ZOOM_STEP = 1.25; // Multiplicative step for ZoomIn / ZoomOut
+const ZOOM_PERSIST_EPSILON = 0.0051; // Absorbs 2-decimal toFixed(2) persistence rounding (<= 0.005) without stalling fine wheel zoom
 
 function idsMatch(a: string | null | undefined, b: string | null | undefined): boolean {
   if (a == null && b == null) return true;
@@ -184,8 +188,15 @@ export class HierarchyCanvasComponent<TData = Record<string, unknown>> implement
     return this.groups;
   }
   public set Groups(value: HierarchyCanvasGroup[]) {
-    this.groups = Array.isArray(value) ? [...value] : [];
+    const next = Array.isArray(value) ? [...value] : [];
+    if (AreHierarchyGroupDescriptorsEqual(this.groups, next)) {
+      return;
+    }
+    this.groups = next;
     if (this.controller && !this.syncingFromController) {
+      if (this.hasCompletedInitialFit) {
+        this.mirrorControllerViewport();
+      }
       this.controller.SetGroups(this.toGroupDescriptors());
       this.mirrorControllerLayout();
       this.applySavedTransformIfInitialized();
@@ -235,7 +246,11 @@ export class HierarchyCanvasComponent<TData = Record<string, unknown>> implement
   public set ZoomLevel(value: number | undefined) {
     if (typeof value === 'number' && Number.isFinite(value)) {
       this.hasExplicitZoomInput = true;
-      this.SetZoomLevel(value, false);
+      const clamped = Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, value));
+      if (this.controller && Math.abs(clamped - this.controller.Viewport.Scale) <= ZOOM_PERSIST_EPSILON) {
+        return;
+      }
+      this.SetZoomLevel(clamped, false);
     }
   }
 
@@ -615,6 +630,7 @@ export class HierarchyCanvasComponent<TData = Record<string, unknown>> implement
       RadialStepPx: this.radialStepPx,
       OnExportAction: (format) => this.handleControllerExportAction(format),
       OnOrientationAction: (prev, next) => this.handleControllerOrientationAction(prev, next),
+      OnViewportChange: (vp) => this.handleControllerViewportChange(vp),
       Config: this.buildControllerConfig(),
       Slots: this.buildSlotHooks(),
     });
@@ -803,20 +819,20 @@ export class HierarchyCanvasComponent<TData = Record<string, unknown>> implement
 
   public SetZoomLevel(scale: number, emit: boolean = true): void {
     const clamped = Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, scale));
-    this.zoomLevel = clamped;
     if (this.controller) {
       this.syncingFromController = true;
       try {
-        this.controller.SetViewport({ X: this.panX, Y: this.panY, Scale: clamped }, false);
+        this.controller.SetZoomLevel(clamped, false);
         this.mirrorControllerViewport();
       } finally {
         this.syncingFromController = false;
       }
     } else {
+      this.zoomLevel = clamped;
       this.CanvasTransform = `translate(${this.panX.toFixed(1)}, ${this.panY.toFixed(1)}) scale(${clamped.toFixed(3)})`;
     }
     if (emit) {
-      this.ZoomChange.emit(clamped);
+      this.ZoomChange.emit(this.zoomLevel);
     }
     this.cdr.markForCheck();
   }
@@ -910,14 +926,15 @@ export class HierarchyCanvasComponent<TData = Record<string, unknown>> implement
   }
 
   public GetState(): HierarchyCanvasState {
+    const liveViewport = this.controller?.Viewport;
     return {
       Orientation: this.orientation,
       FocusNodeId: this.focusNodeId,
       SelectedNodeId: this.selectedNodeId,
       CollapsedNodeIds: Array.from(this.collapsedIds),
-      ZoomLevel: this.zoomLevel,
-      PanX: this.panX,
-      PanY: this.panY,
+      ZoomLevel: liveViewport ? liveViewport.Scale : this.zoomLevel,
+      PanX: liveViewport ? liveViewport.X : this.panX,
+      PanY: liveViewport ? liveViewport.Y : this.panY,
       SearchQuery: this.searchQuery,
     };
   }
@@ -928,11 +945,15 @@ export class HierarchyCanvasComponent<TData = Record<string, unknown>> implement
     if (state.SelectedNodeId !== undefined) this.selectedNodeId = state.SelectedNodeId;
     if (state.CollapsedNodeIds) this.collapsedIds = new Set(state.CollapsedNodeIds);
     if (state.SearchQuery !== undefined) this.searchQuery = state.SearchQuery;
-    if (state.PanX !== undefined) this.panX = state.PanX;
-    if (state.PanY !== undefined) this.panY = state.PanY;
-    if (state.ZoomLevel !== undefined) this.zoomLevel = state.ZoomLevel;
+    const liveViewport = this.controller?.Viewport;
+    const targetPanX = state.PanX ?? liveViewport?.X ?? this.panX;
+    const targetPanY = state.PanY ?? liveViewport?.Y ?? this.panY;
+    const targetZoom = state.ZoomLevel ?? liveViewport?.Scale ?? this.zoomLevel;
+    this.panX = targetPanX;
+    this.panY = targetPanY;
+    this.zoomLevel = targetZoom;
     this.syncController();
-    this.applyViewportToController(this.panX, this.panY, this.zoomLevel);
+    this.applyViewportToController(targetPanX, targetPanY, targetZoom);
     this.cdr.markForCheck();
   }
 
@@ -1008,6 +1029,9 @@ export class HierarchyCanvasComponent<TData = Record<string, unknown>> implement
 
   private syncController(): void {
     if (!this.controller) return;
+    if (this.hasCompletedInitialFit) {
+      this.mirrorControllerViewport();
+    }
     this.clearEmbeddedViews();
     this.nodeInputMap.clear();
 
@@ -1031,6 +1055,7 @@ export class HierarchyCanvasComponent<TData = Record<string, unknown>> implement
       RadialStepPx: this.radialStepPx,
       OnExportAction: (format) => this.handleControllerExportAction(format),
       OnOrientationAction: (prev, next) => this.handleControllerOrientationAction(prev, next),
+      OnViewportChange: (vp) => this.handleControllerViewportChange(vp),
     });
 
     this.syncingFromController = true;
@@ -1245,13 +1270,53 @@ export class HierarchyCanvasComponent<TData = Record<string, unknown>> implement
     const evt = new HierarchyExportRequestedEventArgs(this, format);
     this.ExportRequested.emit(evt);
     if (evt.Cancel) return;
+    const doc = this.l1HostRef?.nativeElement?.ownerDocument;
+    const fileName = BuildHierarchyExportFileName(this.ariaLabel, format);
     if (format === 'svg') {
-      this.ExportAsSVG();
-    } else {
-      void this.ExportAsPNG().catch(() => {
-        // Ignore browser-only PNG rejection in non-canvas environments
-      });
+      try {
+        const svg = this.ExportAsSVG();
+        if (!svg) {
+          this.controller?.AnnounceStatus('SVG export failed: no hierarchy content available.', 'assertive');
+          return;
+        }
+        const ok = DownloadHierarchyExportFile(svg, 'image/svg+xml;charset=utf-8', fileName, doc);
+        this.controller?.AnnounceStatus(
+          ok ? `Downloaded ${fileName}.` : 'SVG export failed: browser download API is unavailable.',
+          ok ? 'polite' : 'assertive',
+        );
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        this.controller?.AnnounceStatus(`SVG export failed: ${msg}`, 'assertive');
+      }
+      return;
     }
+
+    void this.ExportAsPNG()
+      .then((result) => {
+        if (!result || result.Bytes.byteLength === 0) {
+          this.controller?.AnnounceStatus('PNG export failed: empty PNG output.', 'assertive');
+          return;
+        }
+        const ok = DownloadHierarchyExportFile(result.Blob, result.MimeType, fileName, doc);
+        this.controller?.AnnounceStatus(
+          ok ? `Downloaded ${fileName}.` : 'PNG export failed: browser download API is unavailable.',
+          ok ? 'polite' : 'assertive',
+        );
+      })
+      .catch((err: unknown) => {
+        const msg = err instanceof Error ? err.message : String(err);
+        this.controller?.AnnounceStatus(`PNG export failed: ${msg}`, 'assertive');
+      });
+  }
+
+  private handleControllerViewportChange(vp: { X: number; Y: number; Scale: number }): void {
+    if (this.syncingFromController || !this.hasCompletedInitialFit) return;
+    this.panX = vp.X;
+    this.panY = vp.Y;
+    this.zoomLevel = vp.Scale;
+    this.CanvasTransform =
+      this.controller?.CanvasTransform ??
+      `translate(${vp.X.toFixed(1)}, ${vp.Y.toFixed(1)}) scale(${vp.Scale.toFixed(3)})`;
   }
 
   private handleControllerOrientationAction(

@@ -1,5 +1,9 @@
 import { ChangeDetectionStrategy, Component, Input, ViewChild } from '@angular/core';
-import type { DisplayRecord, HierarchyViewConfigSpec } from '@memberjunction/display-core';
+import {
+  AreHierarchyGroupDescriptorsEqual,
+  type DisplayRecord,
+  type HierarchyViewConfigSpec,
+} from '@memberjunction/display-core';
 import {
   HierarchyCanvasComponent,
   type AfterHierarchyNodeSelectEventArgs,
@@ -61,7 +65,9 @@ export class HierarchyDataRendererComponent extends BaseDataRendererComponent<Hi
     return this.groups;
   }
   public set Groups(value: HierarchyCanvasGroup[] | undefined) {
-    this.groups = Array.isArray(value) ? [...value] : [];
+    const next = Array.isArray(value) ? [...value] : [];
+    if (AreHierarchyGroupDescriptorsEqual(this.groups, next)) return;
+    this.groups = next;
   }
 
   public Nodes: HierarchyCanvasNode<DisplayRecord>[] = [];

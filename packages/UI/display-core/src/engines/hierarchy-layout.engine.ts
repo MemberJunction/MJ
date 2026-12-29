@@ -14,12 +14,14 @@ import type { DiagramPoint } from '@memberjunction/diagram-core';
 import type { HierarchyOrientation } from '../types/display-config.js';
 import { IdsEqual } from '../utils/id-compare.util.js';
 import {
+  AreHierarchyGroupDescriptorsEqual,
   BuildHierarchyDiagramDocument,
   BuildRadialHierarchyLinkPath,
   CenterHierarchyViewportOnNode,
   ComputeDiagramHierarchyPlacement,
   ComputeHierarchyFitViewport,
   FormatDiagramViewportTransform,
+  HIERARCHY_ROUTE_OPTIONS,
   ProjectHierarchyGroups,
   ResolveHierarchyGroupAccent,
   ZoomHierarchyViewportAtPoint,
@@ -31,12 +33,14 @@ import {
 } from './diagram-hierarchy.js';
 
 export {
+  AreHierarchyGroupDescriptorsEqual,
   BuildHierarchyDiagramDocument,
   BuildRadialHierarchyLinkPath,
   CenterHierarchyViewportOnNode,
   ComputeDiagramHierarchyPlacement,
   ComputeHierarchyFitViewport,
   FormatDiagramViewportTransform,
+  HIERARCHY_ROUTE_OPTIONS,
   ProjectHierarchyGroups,
   ResolveHierarchyGroupAccent,
   ZoomHierarchyViewportAtPoint,

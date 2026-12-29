@@ -275,6 +275,14 @@ export interface BuildDiagramSceneOptions {
     MeasuredSizes?: DiagramNodeSizeLookup;
     RouteCache?: DiagramRouteCache;
     OmittedSideDefaults?: DiagramOmittedSideDefaults;
+    /** Optional corner radius (px) forwarded to `ComputeDiagramRoutes` so exports match live routes. */
+    RouteRadius?: number;
+    /** Optional port stub offset (px) forwarded to `ComputeDiagramRoutes` so exports match live routes. */
+    RouteOffset?: number;
+    /** Optional obstacle clearance (px) forwarded to `ComputeDiagramRoutes` so exports match live routes. */
+    RouteClearance?: number;
+    /** Optional header-obstacle flag forwarded to `ComputeDiagramRoutes`. */
+    IncludeGroupHeaderObstacles?: boolean;
 }
 
 export interface DiagramScene {
@@ -2175,6 +2183,12 @@ export function BuildDiagramScene(
             MeasuredSizes: options?.MeasuredSizes, DefaultDirection: flowDir, DefaultRouting: defaultRouting,
             EstimateLabelSize: (label) => measureEdgeLabelSize(label, theme, fontMetrics.BodyIsMono),
             Cache: options?.RouteCache, OmittedSideDefaults: options?.OmittedSideDefaults,
+            ...(options?.RouteRadius !== undefined ? { Radius: options.RouteRadius } : {}),
+            ...(options?.RouteOffset !== undefined ? { Offset: options.RouteOffset } : {}),
+            ...(options?.RouteClearance !== undefined ? { Clearance: options.RouteClearance } : {}),
+            ...(options?.IncludeGroupHeaderObstacles !== undefined
+                ? { IncludeGroupHeaderObstacles: options.IncludeGroupHeaderObstacles }
+                : {}),
         },
     );
     const edgeBoundsMap = new DiagramIdMap<DiagramBounds>();

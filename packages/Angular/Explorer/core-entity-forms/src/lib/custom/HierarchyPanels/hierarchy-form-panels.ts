@@ -1,7 +1,10 @@
 import { Component, ChangeDetectionStrategy, Directive } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { BaseEntity } from '@memberjunction/core';
-import type { HierarchyGroupDescriptor } from '@memberjunction/display-core';
+import {
+  AreHierarchyGroupDescriptorsEqual,
+  type HierarchyGroupDescriptor,
+} from '@memberjunction/display-core';
 import { RegisterClassEx } from '@memberjunction/global';
 import { BaseFormPanel, BaseFormsModule, FormNavigationEvent } from '@memberjunction/ng-base-forms';
 import {
@@ -32,6 +35,9 @@ const HIERARCHY_PANEL_STYLES = [
   `:host { display: flex; flex-direction: column; width: 100%; height: 100%; min-height: 640px; min-height: calc(100vh - 280px); flex: 1; margin-bottom: 20px; }`,
 ];
 
+const EMPTY_HIERARCHY_GROUPS: HierarchyGroupDescriptor[] = [];
+Object.freeze(EMPTY_HIERARCHY_GROUPS);
+
 /**
  * Shared base class for all 15 hierarchy entity form panels.
  * Wires the upgraded upstream L2A `<mj-hierarchy-tree>` (backed by pure L1A
@@ -42,25 +48,43 @@ const HIERARCHY_PANEL_STYLES = [
 export abstract class BaseHierarchyFormPanel<TRecord extends BaseEntity> extends BaseFormPanel<TRecord> {
   private cachedTreeConfig: HierarchyTreeConfig | null = null;
   private cachedRecordId: string | null = null;
-  private explicitGroups: HierarchyGroupDescriptor[] = [];
+  private cachedBuiltGroups: HierarchyGroupDescriptor[] | null = null;
+  private cachedGroupsRecordId: string | null = null;
+  private cachedInitialZoomLevel: number | undefined = undefined;
+  private cachedZoomRecordId: string | null = null;
+  private hasLoadedInitialZoom = false;
+  private explicitGroups: HierarchyGroupDescriptor[] = EMPTY_HIERARCHY_GROUPS;
 
   /** Explicit host-supplied Department/Division group descriptors (never inferred from label text). */
   public get HierarchyGroups(): HierarchyGroupDescriptor[] {
-    return this.explicitGroups.length > 0 ? this.explicitGroups : this.BuildHierarchyGroups();
+    if (this.explicitGroups.length > 0) {
+      return this.explicitGroups;
+    }
+    const recId = this.currentRecordKey();
+    if (this.cachedBuiltGroups === null || this.cachedGroupsRecordId !== recId) {
+      this.cachedGroupsRecordId = recId;
+      const built = this.BuildHierarchyGroups();
+      this.cachedBuiltGroups = built.length > 0 ? built : EMPTY_HIERARCHY_GROUPS;
+    }
+    return this.cachedBuiltGroups;
   }
 
   /** Binds explicit Department/Division group descriptors onto the embedded `<mj-hierarchy-tree>`. */
   public SetExplicitGroups(groups: readonly HierarchyGroupDescriptor[]): void {
-    this.explicitGroups = Array.isArray(groups) ? [...groups] : [];
+    const next = Array.isArray(groups) && groups.length > 0 ? [...groups] : EMPTY_HIERARCHY_GROUPS;
+    if (AreHierarchyGroupDescriptorsEqual(this.explicitGroups, next)) {
+      return;
+    }
+    this.explicitGroups = next;
   }
 
   /** Protected extension point for subclasses with explicit domain group metadata. */
   protected BuildHierarchyGroups(): HierarchyGroupDescriptor[] {
-    return [];
+    return EMPTY_HIERARCHY_GROUPS;
   }
 
   public get treeConfig(): HierarchyTreeConfig {
-    const recId = this.Record?.PrimaryKey ? this.Record.PrimaryKey.ToString() : null;
+    const recId = this.currentRecordKey();
     if (!this.cachedTreeConfig || this.cachedRecordId !== recId) {
       this.cachedRecordId = recId;
       this.cachedTreeConfig = {
@@ -85,9 +109,17 @@ export abstract class BaseHierarchyFormPanel<TRecord extends BaseEntity> extends
     return `mj.hierarchyTree.orientation.${sanitized}`;
   }
 
+  /** Reads persisted zoom once per record so live wheel/trackpad zoom never feeds rounded values back into the canvas. */
   public get persistedZoomLevel(): number | undefined {
-    const raw = UserInfoEngine.Instance.GetSetting(this.settingKey);
-    return raw ? parseFloat(raw) : undefined;
+    const recId = this.currentRecordKey();
+    if (!this.hasLoadedInitialZoom || this.cachedZoomRecordId !== recId) {
+      this.cachedZoomRecordId = recId;
+      this.hasLoadedInitialZoom = true;
+      const raw = UserInfoEngine.Instance.GetSetting(this.settingKey);
+      const parsed = raw ? parseFloat(raw) : NaN;
+      this.cachedInitialZoomLevel = Number.isFinite(parsed) ? parsed : undefined;
+    }
+    return this.cachedInitialZoomLevel;
   }
 
   public get persistedOrientation(): HierarchyTreeOrientation {
@@ -113,6 +145,10 @@ export abstract class BaseHierarchyFormPanel<TRecord extends BaseEntity> extends
     if (this.FormComponent?.OnFormNavigate) {
       this.FormComponent.OnFormNavigate(event);
     }
+  }
+
+  private currentRecordKey(): string | null {
+    return this.Record?.PrimaryKey ? this.Record.PrimaryKey.ToString() : null;
   }
 }
 
