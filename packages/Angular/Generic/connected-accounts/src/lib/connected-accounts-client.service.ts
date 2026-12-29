@@ -10,6 +10,9 @@ import {
     type BindingTargetDescriptor,
     type ConnectedAccountDescriptor,
     type ConnectedAccountScopeItem,
+    type InboxAccountLite,
+    type InboxChannelTypeLite,
+    type PostConnectBindingsSubmission,
     type TargetBindingState,
     type BatchCommitResult,
 } from '@memberjunction/connected-accounts-core';
@@ -17,19 +20,33 @@ import {
     ResolveMJAPIURL,
     RunView,
     type IMetadataProvider,
+    type RunViewParams,
 } from '@memberjunction/core';
-import type {
-    MJAIAgentEntity,
-    MJApplicationEntity,
-    MJUserConnectedAccountBindingEntity,
-    MJUserConnectedAccountEntity,
-    MJUserConnectedAccountTypeEntity,
+import {
+    ValidateConnectedAccountIconClass,
+    ValidateConnectedAccountLogoUrl,
+    type ConnectedAccountAuthFlow,
+    type ConnectedAccountFieldSchema,
+    type ConnectedAccountOAuthConfig,
+    type ConnectedAccountScopeOption,
+    type ConnectedAccountTypeCategory,
+    type ConnectedAccountTypeStatus,
+    type MJAIAgentEntity,
+    type MJApplicationEntity,
+    type MJInboxAccountEntity,
+    type MJInboxChannelTypeEntity,
+    type MJUserConnectedAccountBindingEntity,
+    type MJUserConnectedAccountEntity,
+    type MJUserConnectedAccountTypeEntity,
 } from '@memberjunction/core-entities';
 import {
     EscapeSQLString,
     IndexByUUID,
     NormalizeUUID,
+    SafeJSONParse,
     TrimTrailingSlashes,
+    UUIDMap,
+    UUIDSet,
     UUIDsEqual,
 } from '@memberjunction/global';
 import { GraphQLDataProvider } from '@memberjunction/graphql-dataprovider';
@@ -58,9 +75,65 @@ export interface ConnectedAccountsApiConnection {
 /** Result returned by {@link ConnectedAccountsClientService.RunOAuthPopupFlow}. */
 export interface ConnectedAccountOAuthPopupResult {
     Success: boolean;
+    Cancelled?: boolean;
     ConnectedAccountId?: string | null;
     ExternalEmail?: string | null;
     ErrorMessage?: string;
+}
+
+/** Catalog item for one connected account type used by `<mj-connect-account-dialog>`. */
+export interface ConnectDialogAccountTypeItem {
+    TypeId: string;
+    Name: string;
+    Code: string;
+    Category: ConnectedAccountTypeCategory;
+    Description: string | null;
+    IconClass: string | null;
+    LogoURL: string | null;
+    AuthFlow: ConnectedAccountAuthFlow;
+    AllowMultiplePerUser: boolean;
+    EnabledForOrg: boolean;
+    PolicyAllowed?: boolean;
+    PolicyBlockedReason?: string | null;
+    Configured: boolean;
+    Available: boolean;
+    FieldSchema: ConnectedAccountFieldSchema | null;
+    DefaultScopes?: readonly string[];
+    AvailableScopes: readonly ConnectedAccountScopeOption[];
+    Status: ConnectedAccountTypeStatus;
+}
+
+/** Bindable AI Agent or Application target descriptor for `<mj-connect-account-dialog>`. */
+export interface ConnectDialogTargetOption {
+    EntityName: 'MJ: AI Agents' | 'MJ: Applications';
+    EntityID: string;
+    RecordID: string;
+    Name: string;
+    Subtitle: string | null;
+    IconClass: string;
+    IsPersonal?: boolean;
+    OwnerUserID?: string | null;
+}
+
+/** Complete catalog loaded by {@link ConnectedAccountsClientService.LoadConnectDialogCatalog}. */
+export interface ConnectDialogCatalogData {
+    AccountTypes: ConnectDialogAccountTypeItem[];
+    ConnectedAccounts: MJUserConnectedAccountEntity[];
+    AccountBindings: MJUserConnectedAccountBindingEntity[];
+    AgentTargets: ConnectDialogTargetOption[];
+    ApplicationTargets: ConnectDialogTargetOption[];
+    InboxChannelTypes: InboxChannelTypeLite[];
+    InboxAccounts: InboxAccountLite[];
+}
+
+/** Result returned by {@link ConnectedAccountsClientService.SavePostConnectBindings}. */
+export interface SavePostConnectBindingsResult {
+    Success: boolean;
+    EnabledInboxAccountIds: string[];
+    EnabledChannelNames: string[];
+    UpdatedAgentBindingCount: number;
+    UpdatedAppBindingCount: number;
+    ErrorMessage?: string | null;
 }
 
 /** Result returned by {@link ConnectedAccountsClientService.SaveBinding}. */
@@ -82,7 +155,15 @@ interface ProviderAvailabilityDto {
     typeId?: string;
     code?: string;
     enabledForOrg?: boolean;
-    availableScopes?: Array<{ scope?: string; label?: string; description?: string }>;
+    policyAllowed?: boolean;
+    policyBlockedReason?: string | null;
+    configured?: boolean;
+    available?: boolean;
+    iconClass?: string | null;
+    logoUrl?: string | null;
+    fieldSchema?: ConnectedAccountFieldSchema | null;
+    defaultScopes?: string | null;
+    availableScopes?: ConnectedAccountScopeOption[];
 }
 
 interface OAuthStartResponseDto {
@@ -505,6 +586,277 @@ export class ConnectedAccountsClientService {
     }
 
     /**
+     * Batch-loads everything `<mj-connect-account-dialog>` needs in one round-trip:
+     * org-enabled connector types, user's connected accounts, bindings, AI Agents, Applications,
+     * and (when Inbox is installed) active `MJ: Inbox Channel Types` + caller's `MJ: Inbox Accounts`.
+     */
+    public async LoadConnectDialogCatalog(
+        provider: IMetadataProvider
+    ): Promise<ConnectDialogCatalogData> {
+        const userId = provider.CurrentUser?.ID?.trim() ?? '';
+        const ownerFilter = userId ? `UserID='${EscapeSQLString(userId)}'` : '1=0';
+        const inboxOwnerFilter = userId ? `OwnerUserID='${EscapeSQLString(userId)}'` : '1=0';
+        const hasInboxChannels = Boolean(provider.EntityByName('MJ: Inbox Channel Types'));
+        const hasInboxAccounts = Boolean(provider.EntityByName('MJ: Inbox Accounts'));
+        const aiAgentsEntityId = provider.EntityByName('MJ: AI Agents')?.ID ?? '';
+        const appsEntityId = provider.EntityByName('MJ: Applications')?.ID ?? '';
+
+        const queries: RunViewParams[] = [
+            {
+                EntityName: 'MJ: User Connected Account Types',
+                ExtraFilter: `Status='Active'`,
+                OrderBy: 'Category ASC, Name ASC',
+                ResultType: 'entity_object',
+            },
+            {
+                EntityName: 'MJ: User Connected Accounts',
+                ExtraFilter: ownerFilter,
+                OrderBy: 'Type ASC, Label ASC',
+                ResultType: 'entity_object',
+            },
+            {
+                EntityName: 'MJ: User Connected Account Bindings',
+                ExtraFilter: ownerFilter,
+                ResultType: 'entity_object',
+            },
+            {
+                EntityName: 'MJ: AI Agents',
+                ExtraFilter: `Status='Active'`,
+                OrderBy: 'Name ASC',
+                Fields: ['ID', 'Name', 'Description', 'OwnerUserID', 'IconClass'],
+                ResultType: 'simple',
+            },
+            {
+                EntityName: 'MJ: Applications',
+                OrderBy: 'Name ASC',
+                Fields: ['ID', 'Name', 'Description', 'Icon'],
+                ResultType: 'simple',
+            },
+        ];
+        const inboxChannelIdx = hasInboxChannels ? queries.length : -1;
+        if (hasInboxChannels) {
+            queries.push({
+                EntityName: 'MJ: Inbox Channel Types',
+                ExtraFilter: 'IsActive = 1',
+                OrderBy: 'DisplayName ASC',
+                Fields: ['ID', 'Name', 'DisplayName', 'DriverClass', 'Description', 'Icon', 'UserConnectedAccountTypeID', 'IsActive'],
+                ResultType: 'simple',
+            });
+        }
+        const inboxAcctIdx = hasInboxAccounts ? queries.length : -1;
+        if (hasInboxAccounts) {
+            queries.push({
+                EntityName: 'MJ: Inbox Accounts',
+                ExtraFilter: inboxOwnerFilter,
+                Fields: ['ID', 'ChannelTypeID', 'UserConnectedAccountID', 'DisplayLabel', 'AddressOrHandle', 'IsActive'],
+                ResultType: 'simple',
+            });
+        }
+
+        const rv = RunView.FromMetadataProvider(provider);
+        const [viewResults, availabilityMap] = await Promise.all([
+            rv.RunViews(queries),
+            this.fetchAllProviderAvailability(provider),
+        ]);
+
+        const typeRows = (viewResults[0]?.Success ? viewResults[0].Results : []) as MJUserConnectedAccountTypeEntity[];
+        const connectedAccounts = (viewResults[1]?.Success ? viewResults[1].Results : []) as MJUserConnectedAccountEntity[];
+        const accountBindings = (viewResults[2]?.Success ? viewResults[2].Results : []) as MJUserConnectedAccountBindingEntity[];
+        const agentRows = (viewResults[3]?.Success ? viewResults[3].Results : []) as Array<Pick<MJAIAgentEntity, 'ID' | 'Name' | 'Description' | 'OwnerUserID' | 'IconClass'>>;
+        const appRows = (viewResults[4]?.Success ? viewResults[4].Results : []) as Array<Pick<MJApplicationEntity, 'ID' | 'Name' | 'Description' | 'Icon'>>;
+        const inboxChannelRows =
+            inboxChannelIdx >= 0 && viewResults[inboxChannelIdx]?.Success
+                ? (viewResults[inboxChannelIdx]!.Results as Array<Pick<MJInboxChannelTypeEntity, 'ID' | 'Name' | 'DisplayName' | 'DriverClass' | 'Description' | 'Icon' | 'UserConnectedAccountTypeID' | 'IsActive'>>)
+                : [];
+        const inboxAccountRows =
+            inboxAcctIdx >= 0 && viewResults[inboxAcctIdx]?.Success
+                ? (viewResults[inboxAcctIdx]!.Results as Array<Pick<MJInboxAccountEntity, 'ID' | 'ChannelTypeID' | 'UserConnectedAccountID' | 'DisplayLabel' | 'AddressOrHandle' | 'IsActive'>>)
+                : [];
+
+        const accountTypes = typeRows.map((entity) =>
+            this.mapTypeEntityToCatalogItem(entity, availabilityMap.Get(entity.ID) ?? null)
+        );
+        const agentTargets: ConnectDialogTargetOption[] = agentRows.map((a) => ({
+            EntityName: 'MJ: AI Agents',
+            EntityID: aiAgentsEntityId,
+            RecordID: a.ID,
+            Name: a.Name || 'AI Agent',
+            Subtitle: a.Description?.trim() || (a.OwnerUserID ? 'Personal agent' : 'Shared agent'),
+            IconClass: sanitizeSafeIconClass(a.IconClass, 'fa-solid fa-robot'),
+            IsPersonal: Boolean(a.OwnerUserID && userId && UUIDsEqual(a.OwnerUserID, userId)),
+            OwnerUserID: a.OwnerUserID ?? null,
+        }));
+        const applicationTargets: ConnectDialogTargetOption[] = appRows.map((app) => ({
+            EntityName: 'MJ: Applications',
+            EntityID: appsEntityId,
+            RecordID: app.ID,
+            Name: app.Name,
+            Subtitle: app.Description?.trim() || null,
+            IconClass: sanitizeSafeIconClass(app.Icon, 'fa-solid fa-layer-group'),
+        }));
+
+        return {
+            AccountTypes: accountTypes,
+            ConnectedAccounts: connectedAccounts,
+            AccountBindings: accountBindings,
+            AgentTargets: agentTargets,
+            ApplicationTargets: applicationTargets,
+            InboxChannelTypes: inboxChannelRows.map((ct) => ({
+                ID: ct.ID,
+                Name: ct.Name,
+                DisplayName: ct.DisplayName || ct.Name,
+                DriverClass: ct.DriverClass,
+                Description: ct.Description ?? null,
+                Icon: ct.Icon ?? null,
+                UserConnectedAccountTypeID: ct.UserConnectedAccountTypeID ?? null,
+                IsActive: Boolean(ct.IsActive),
+            })),
+            InboxAccounts: inboxAccountRows.map((acc) => ({
+                ID: acc.ID,
+                ChannelTypeID: acc.ChannelTypeID,
+                UserConnectedAccountID: acc.UserConnectedAccountID ?? null,
+                DisplayLabel: acc.DisplayLabel,
+                AddressOrHandle: acc.AddressOrHandle ?? null,
+                IsActive: Boolean(acc.IsActive),
+            })),
+        };
+    }
+
+    /** Submits API key / PAT credentials via `POST /oauth/connected-accounts/:typeCode/connect-secret`. */
+    public async SubmitSecretConnection(
+        provider: IMetadataProvider,
+        args: {
+            ProviderCode: string;
+            ProviderName: string;
+            Fields: Record<string, string>;
+            Label?: string | null;
+            AccountId?: string | null;
+        }
+    ): Promise<ConnectedAccountOAuthPopupResult> {
+        const conn = this.ResolveApiConnection(provider);
+        if (!conn) {
+            return { Success: false, ErrorMessage: 'API connection is unavailable.' };
+        }
+        try {
+            const resp = await fetch(
+                `${conn.BaseUrl}/oauth/connected-accounts/${encodeURIComponent(args.ProviderCode)}/connect-secret`,
+                {
+                    method: 'POST',
+                    credentials: 'include',
+                    headers: {
+                        Authorization: `Bearer ${conn.Token}`,
+                        'Content-Type': 'application/json',
+                        Accept: 'application/json',
+                    },
+                    body: JSON.stringify({
+                        fields: args.Fields,
+                        label: args.Label?.trim() || null,
+                        accountId: args.AccountId ?? null,
+                    }),
+                }
+            );
+            const data = (await resp.json().catch(() => null)) as OAuthCompleteResponseDto | null;
+            if (!resp.ok || data?.success !== true) {
+                return {
+                    Success: false,
+                    ErrorMessage:
+                        data?.errorMessage ||
+                        data?.error ||
+                        `Unable to connect ${args.ProviderName} (${resp.status}).`,
+                };
+            }
+            return {
+                Success: true,
+                ConnectedAccountId: data.connectedAccountId ?? null,
+                ExternalEmail: data.externalEmail ?? null,
+            };
+        } catch (err) {
+            return {
+                Success: false,
+                ErrorMessage: err instanceof Error ? err.message : `Unable to connect ${args.ProviderName}.`,
+            };
+        }
+    }
+
+    /**
+     * Persists post-connect selections from Step 3 of `<mj-connect-account-dialog>`:
+     * 1. Creates or enables/disables `MJ: Inbox Accounts` records for checked/unchecked Unified Inbox channels.
+     * 2. Creates or removes `MJ: User Connected Account Bindings` for toggled Applications and AI Agents.
+     * Checks every `Save()` / `Delete()` return value and reports clear errors on failure.
+     */
+    public async SavePostConnectBindings(
+        provider: IMetadataProvider,
+        account: MJUserConnectedAccountEntity,
+        submission: PostConnectBindingsSubmission,
+        existingBindings: readonly MJUserConnectedAccountBindingEntity[]
+    ): Promise<SavePostConnectBindingsResult> {
+        const currentUser = provider.CurrentUser;
+        if (!currentUser?.ID) {
+            return {
+                Success: false,
+                EnabledInboxAccountIds: [],
+                EnabledChannelNames: [],
+                UpdatedAgentBindingCount: 0,
+                UpdatedAppBindingCount: 0,
+                ErrorMessage: 'Current user session unavailable.',
+            };
+        }
+
+        const inboxOutcome = await this.persistInboxChannelSelections(
+            provider,
+            currentUser,
+            account,
+            submission
+        );
+        if (inboxOutcome.ErrorMessage) {
+            return {
+                Success: false,
+                EnabledInboxAccountIds: inboxOutcome.EnabledInboxAccountIds,
+                EnabledChannelNames: inboxOutcome.EnabledChannelNames,
+                UpdatedAgentBindingCount: 0,
+                UpdatedAppBindingCount: 0,
+                ErrorMessage: inboxOutcome.ErrorMessage,
+            };
+        }
+
+        const appResult = await this.syncTargetBindingsForEntity(
+            provider,
+            currentUser,
+            account.ID,
+            'MJ: Applications',
+            submission.SelectedApplicationIds,
+            existingBindings
+        );
+        if (appResult.ErrorMessage) {
+            return {
+                Success: false,
+                EnabledInboxAccountIds: inboxOutcome.EnabledInboxAccountIds,
+                EnabledChannelNames: inboxOutcome.EnabledChannelNames,
+                UpdatedAgentBindingCount: 0,
+                UpdatedAppBindingCount: appResult.ChangedCount,
+                ErrorMessage: appResult.ErrorMessage,
+            };
+        }
+
+        const agentResult = await this.syncTargetBindingsForEntity(
+            provider,
+            currentUser,
+            account.ID,
+            'MJ: AI Agents',
+            submission.SelectedAgentIds,
+            existingBindings
+        );
+        return {
+            Success: !agentResult.ErrorMessage,
+            EnabledInboxAccountIds: inboxOutcome.EnabledInboxAccountIds,
+            EnabledChannelNames: inboxOutcome.EnabledChannelNames,
+            UpdatedAgentBindingCount: agentResult.ChangedCount,
+            UpdatedAppBindingCount: appResult.ChangedCount,
+            ErrorMessage: agentResult.ErrorMessage,
+        };
+    }
+
+    /**
      * Runs the hardened synchronous PKCE popup OAuth flow:
      * 1. Opens `about:blank` synchronously inside the user's click event
      * 2. Calls `POST /oauth/connected-accounts/:typeCode/start`
@@ -517,6 +869,7 @@ export class ConnectedAccountsClientService {
         args: {
             ProviderCode: string;
             AccountId?: string | null;
+            Scopes?: string | null;
             RequestedScopes?: readonly string[];
             Label?: string | null;
         }
@@ -547,6 +900,11 @@ export class ConnectedAccountsClientService {
         }
 
         try {
+            const scopesString =
+                args.Scopes?.trim() ||
+                (args.RequestedScopes && args.RequestedScopes.length > 0
+                    ? args.RequestedScopes.join(' ')
+                    : null);
             const startResp = await fetch(
                 `${conn.BaseUrl}/oauth/connected-accounts/${encodeURIComponent(args.ProviderCode)}/start`,
                 {
@@ -561,6 +919,7 @@ export class ConnectedAccountsClientService {
                         origin: window.location.origin,
                         accountId: args.AccountId ?? null,
                         label: args.Label ?? null,
+                        ...(scopesString ? { scopes: scopesString } : {}),
                         ...(args.RequestedScopes && args.RequestedScopes.length > 0
                             ? { requestedScopes: [...args.RequestedScopes] }
                             : {}),
@@ -798,6 +1157,266 @@ export class ConnectedAccountsClientService {
         };
     }
 
+    private async persistInboxChannelSelections(
+        provider: IMetadataProvider,
+        currentUser: NonNullable<IMetadataProvider['CurrentUser']>,
+        account: MJUserConnectedAccountEntity,
+        submission: PostConnectBindingsSubmission
+    ): Promise<{
+        EnabledInboxAccountIds: string[];
+        EnabledChannelNames: string[];
+        ErrorMessage: string | null;
+    }> {
+        const enabledIds: string[] = [];
+        const enabledNames: string[] = [];
+        if (submission.InboxChannelSelections.length === 0 || !provider.EntityByName('MJ: Inbox Accounts')) {
+            return { EnabledInboxAccountIds: enabledIds, EnabledChannelNames: enabledNames, ErrorMessage: null };
+        }
+
+        const rv = RunView.FromMetadataProvider(provider);
+        const existingRes = await rv.RunView<MJInboxAccountEntity>({
+            EntityName: 'MJ: Inbox Accounts',
+            ExtraFilter: `OwnerUserID='${EscapeSQLString(currentUser.ID)}' AND UserConnectedAccountID='${EscapeSQLString(account.ID)}'`,
+            ResultType: 'entity_object',
+        });
+        if (!existingRes.Success) {
+            return {
+                EnabledInboxAccountIds: enabledIds,
+                EnabledChannelNames: enabledNames,
+                ErrorMessage: existingRes.ErrorMessage || 'Failed to load existing Inbox accounts.',
+            };
+        }
+
+        const existingByChannel = new UUIDMap<MJInboxAccountEntity>();
+        for (const row of existingRes.Results) {
+            existingByChannel.Set(row.ChannelTypeID, row);
+        }
+
+        for (const ch of submission.InboxChannelSelections) {
+            const existing = existingByChannel.Get(ch.ChannelTypeId);
+            if (existing) {
+                const needsUpdate = existing.IsActive !== ch.Enabled || (ch.Enabled && existing.HealthStatus !== 'Healthy');
+                if (needsUpdate) {
+                    existing.IsActive = ch.Enabled;
+                    if (ch.Enabled) {
+                        existing.HealthStatus = 'Healthy';
+                    }
+                    const saved = await existing.Save();
+                    if (!saved) {
+                        return {
+                            EnabledInboxAccountIds: enabledIds,
+                            EnabledChannelNames: enabledNames,
+                            ErrorMessage:
+                                existing.LatestResult?.CompleteMessage ||
+                                `Failed to update ${ch.DisplayName} Inbox account.`,
+                        };
+                    }
+                }
+                if (ch.Enabled) {
+                    enabledIds.push(existing.ID);
+                    enabledNames.push(ch.DisplayName);
+                }
+                continue;
+            }
+
+            const newAcct = await provider.GetEntityObject<MJInboxAccountEntity>(
+                'MJ: Inbox Accounts',
+                currentUser
+            );
+            newAcct.ChannelTypeID = ch.ChannelTypeId;
+            newAcct.OwnerUserID = currentUser.ID;
+            newAcct.UserConnectedAccountID = account.ID;
+            newAcct.AccountScope = 'Personal';
+            const baseLabel =
+                account.Label?.trim() ||
+                account.DisplayName?.trim() ||
+                account.ExternalEmail?.trim() ||
+                currentUser.Email;
+            newAcct.DisplayLabel =
+                ch.DriverClass === 'TeamsDelegatedChat'
+                    ? `${baseLabel} — Teams`
+                    : baseLabel || `${ch.DisplayName} (${account.ExternalEmail ?? currentUser.Email})`;
+            newAcct.AddressOrHandle = account.ExternalEmail?.trim() || currentUser.Email;
+            if (ch.DriverClass === 'OutlookGraph') {
+                newAcct.SyncPolicyJSON = JSON.stringify({ includedFolders: ['Inbox'] });
+            } else if (ch.DriverClass === 'GmailOAuth') {
+                newAcct.SyncPolicyJSON = JSON.stringify({ includedFolders: ['INBOX'] });
+            }
+            newAcct.HealthStatus = 'Healthy';
+            newAcct.IsActive = ch.Enabled;
+            const saved = await newAcct.Save();
+            if (!saved) {
+                return {
+                    EnabledInboxAccountIds: enabledIds,
+                    EnabledChannelNames: enabledNames,
+                    ErrorMessage:
+                        newAcct.LatestResult?.CompleteMessage ||
+                        `Failed to create ${ch.DisplayName} Inbox account.`,
+                };
+            }
+            if (ch.Enabled) {
+                enabledIds.push(newAcct.ID);
+                enabledNames.push(ch.DisplayName);
+            }
+        }
+
+        return { EnabledInboxAccountIds: enabledIds, EnabledChannelNames: enabledNames, ErrorMessage: null };
+    }
+
+    private async syncTargetBindingsForEntity(
+        provider: IMetadataProvider,
+        currentUser: NonNullable<IMetadataProvider['CurrentUser']>,
+        accountId: string,
+        targetEntityName: 'MJ: AI Agents' | 'MJ: Applications',
+        selectedRecordIds: readonly string[],
+        existingBindings: readonly MJUserConnectedAccountBindingEntity[]
+    ): Promise<{ ChangedCount: number; ErrorMessage: string | null }> {
+        const targetEntityId = provider.EntityByName(targetEntityName)?.ID ?? null;
+        if (!targetEntityId) {
+            return { ChangedCount: 0, ErrorMessage: null };
+        }
+        const selectedSet = new UUIDSet(selectedRecordIds);
+        const matchingBindings = existingBindings.filter(
+            (b) =>
+                UUIDsEqual(b.UserConnectedAccountID, accountId) &&
+                UUIDsEqual(b.TargetEntityID, targetEntityId)
+        );
+        const existingByTarget = new UUIDMap<MJUserConnectedAccountBindingEntity>();
+        for (const b of matchingBindings) {
+            existingByTarget.Set(b.TargetRecordID, b);
+        }
+
+        let changedCount = 0;
+
+        for (const recordId of selectedRecordIds) {
+            const existing = existingByTarget.Get(recordId);
+            if (existing) {
+                if (!existing.IsEnabled) {
+                    existing.IsEnabled = true;
+                    const saved = await existing.Save();
+                    if (!saved) {
+                        return {
+                            ChangedCount: changedCount,
+                            ErrorMessage: existing.LatestResult?.CompleteMessage || 'Failed to enable binding.',
+                        };
+                    }
+                    changedCount++;
+                }
+                continue;
+            }
+            const created = await provider.GetEntityObject<MJUserConnectedAccountBindingEntity>(
+                'MJ: User Connected Account Bindings',
+                currentUser
+            );
+            created.UserConnectedAccountID = accountId;
+            created.UserID = currentUser.ID;
+            created.TargetEntityID = targetEntityId;
+            created.TargetRecordID = recordId;
+            created.IsEnabled = true;
+            created.AllowedScopesJSON = null;
+            const saved = await created.Save();
+            if (!saved) {
+                return {
+                    ChangedCount: changedCount,
+                    ErrorMessage: created.LatestResult?.CompleteMessage || 'Failed to create binding.',
+                };
+            }
+            changedCount++;
+        }
+
+        for (const existing of matchingBindings) {
+            if (!selectedSet.Has(existing.TargetRecordID)) {
+                const deleted = await existing.Delete();
+                if (!deleted) {
+                    return {
+                        ChangedCount: changedCount,
+                        ErrorMessage: existing.LatestResult?.CompleteMessage || 'Failed to remove binding.',
+                    };
+                }
+                changedCount++;
+            }
+        }
+
+        return { ChangedCount: changedCount, ErrorMessage: null };
+    }
+
+    private async fetchAllProviderAvailability(
+        provider: IMetadataProvider
+    ): Promise<UUIDMap<ProviderAvailabilityDto>> {
+        const map = new UUIDMap<ProviderAvailabilityDto>();
+        const conn = this.ResolveApiConnection(provider);
+        if (!conn || typeof fetch !== 'function') {
+            return map;
+        }
+        try {
+            const resp = await fetch(`${conn.BaseUrl}/oauth/connected-accounts/providers`, {
+                method: 'GET',
+                credentials: 'include',
+                headers: { Authorization: `Bearer ${conn.Token}`, Accept: 'application/json' },
+            });
+            if (!resp.ok) {
+                return map;
+            }
+            const body = (await resp.json()) as { providers?: ProviderAvailabilityDto[] } | null;
+            for (const item of body?.providers ?? []) {
+                if (item.typeId) {
+                    map.Set(item.typeId, item);
+                }
+            }
+        } catch {
+            // Fall back cleanly to entity metadata when availability endpoint is unreachable.
+        }
+        return map;
+    }
+
+    private mapTypeEntityToCatalogItem(
+        entity: MJUserConnectedAccountTypeEntity,
+        server: ProviderAvailabilityDto | null
+    ): ConnectDialogAccountTypeItem {
+        const oauthCfg = entity.OAuthConfigJSON
+            ? SafeJSONParse<ConnectedAccountOAuthConfig>(entity.OAuthConfigJSON) ?? null
+            : null;
+        const fieldSchema =
+            server?.fieldSchema ??
+            (entity.FieldSchemaJSON
+                ? SafeJSONParse<ConnectedAccountFieldSchema>(entity.FieldSchemaJSON) ?? null
+                : null);
+        const rawDefaultScopes = server?.defaultScopes ?? oauthCfg?.defaultScopes ?? '';
+        const defaultScopes = rawDefaultScopes
+            ? rawDefaultScopes
+                  .split(/[\s,]+/)
+                  .map((s) => s.trim())
+                  .filter(Boolean)
+            : [];
+        const availableScopes =
+            server?.availableScopes ?? oauthCfg?.availableScopes ?? fieldSchema?.availableScopes ?? [];
+        const enabledForOrg = server?.enabledForOrg ?? Boolean(entity.IsEnabledForOrg);
+        const policyAllowed = server?.policyAllowed ?? true;
+        const isSecret = entity.AuthFlow === 'API Key' || entity.AuthFlow === 'Personal Access Token';
+        const configured = server?.configured ?? (isSecret ? Boolean(fieldSchema?.fields?.length) : false);
+        const available = server?.available ?? (enabledForOrg && policyAllowed && configured);
+        return {
+            TypeId: entity.ID,
+            Name: entity.Name,
+            Code: entity.Code,
+            Category: entity.Category,
+            Description: entity.Description ?? null,
+            IconClass: sanitizeSafeIconClass(entity.IconClass ?? server?.iconClass, 'fa-solid fa-plug'),
+            LogoURL: sanitizeSafeLogoUrl(entity.LogoURL ?? server?.logoUrl),
+            AuthFlow: entity.AuthFlow,
+            AllowMultiplePerUser: Boolean(entity.AllowMultiplePerUser),
+            EnabledForOrg: enabledForOrg,
+            PolicyAllowed: policyAllowed,
+            PolicyBlockedReason: server?.policyBlockedReason ?? null,
+            Configured: configured,
+            Available: available,
+            FieldSchema: fieldSchema,
+            DefaultScopes: defaultScopes,
+            AvailableScopes: availableScopes,
+            Status: entity.Status,
+        };
+    }
+
     private async fetchProviderAvailability(
         provider: IMetadataProvider,
         providerCode: string
@@ -907,6 +1526,13 @@ export class ConnectedAccountsClientService {
                 if (!payload || payload.type !== 'mj-connected-account-oauth-complete') {
                     return;
                 }
+                if (
+                    args.ProviderCode &&
+                    ((payload.typeCode && payload.typeCode.toLowerCase() !== args.ProviderCode.toLowerCase()) ||
+                        (payload.slug && payload.slug.toLowerCase() !== args.ProviderCode.toLowerCase()))
+                ) {
+                    return;
+                }
                 cleanup();
                 if (payload.status === 'error') {
                     finish({ Success: false, ErrorMessage: payload.error || 'OAuth authorization was denied.' });
@@ -927,10 +1553,18 @@ export class ConnectedAccountsClientService {
             pollTimer = setInterval(() => {
                 try {
                     if (args.Popup.closed) {
-                        finish({ Success: false, ErrorMessage: 'Authorization window was closed before completing.' });
+                        finish({
+                            Success: false,
+                            Cancelled: true,
+                            ErrorMessage: 'Authorization window was closed before completing.',
+                        });
                     }
                 } catch {
-                    finish({ Success: false, ErrorMessage: 'Authorization window closed unexpectedly.' });
+                    finish({
+                        Success: false,
+                        Cancelled: true,
+                        ErrorMessage: 'Authorization window closed unexpectedly.',
+                    });
                 }
             }, OAUTH_POPUP_POLL_MS);
 
@@ -977,4 +1611,20 @@ export class ConnectedAccountsClientService {
             };
         }
     }
+}
+
+function sanitizeSafeIconClass(raw: string | null | undefined, fallback: string): string {
+    const trimmed = (raw ?? '').trim();
+    if (!trimmed) {
+        return fallback;
+    }
+    return ValidateConnectedAccountIconClass(trimmed) === null ? trimmed : fallback;
+}
+
+function sanitizeSafeLogoUrl(raw: string | null | undefined): string | null {
+    const trimmed = (raw ?? '').trim();
+    if (!trimmed) {
+        return null;
+    }
+    return ValidateConnectedAccountLogoUrl(trimmed) === null ? trimmed : null;
 }

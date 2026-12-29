@@ -1055,10 +1055,12 @@ describe('Entity-Layer Agent Inbox Binding Guard (unbypassable across Load, RunV
       expect(m365).toBeDefined();
       const defaultTokens = (m365?.fields.OAuthConfigJSON?.defaultScopes ?? '').split(/\s+/);
       expect(defaultTokens).toContain('User.ReadBasic.All');
+      expect(defaultTokens).toContain('Files.Read.All');
 
       const available = m365?.fields.OAuthConfigJSON?.availableScopes ?? [];
       const byScope = new Map(available.map((s) => [s.scope, s]));
       expect(byScope.get('User.ReadBasic.All')?.label).toBe('Colleague Profiles & Photos');
+      expect(byScope.get('Files.Read.All')?.label).toBe('OneDrive & SharePoint Files (Read)');
       expect(byScope.get('Mail.ReadWrite.Shared')?.label).toBe('Shared Mailboxes (Read & Organize)');
       expect(byScope.get('Mail.Send.Shared')?.label).toBe('Shared Mailboxes (Send)');
       expect(byScope.get('Chat.ReadWrite')?.label).toBe('Teams Chats & DMs (Full Read/Write)');

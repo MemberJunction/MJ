@@ -19,7 +19,7 @@
 } @else {
   <mj-media-player
     [Tracks]="ResolvedTracks"
-    [Transcript]="Transcript"
+    [Transcript]="EffectiveTranscript"
     [ShowTranscript]="ShowTranscript"
     [ShowTranscriptToggle]="ShowTranscriptToggle"
     [ShowSpeedControl]="ShowSpeedControl"
@@ -32,6 +32,9 @@
     [Autoplay]="Autoplay"
     [StartAtMs]="EffectiveStartAtMs"
     [TranscriptPosition]="TranscriptPosition"
+    (TimeUpdate)="TimeUpdate.emit($event)"
+    (DurationChange)="DurationChange.emit($event)"
+    (CueClicked)="CueClicked.emit($event)"
     (MediaError)="OnPlayerMediaError($event)"
     (CaptionsError)="OnPlayerCaptionsError()"
   ></mj-media-player>

@@ -70,6 +70,7 @@ import type {
     RLSLiveEnforcementState,
     RLSLiveIntrospectionOptions,
 } from '@memberjunction/generic-database-provider';
+import { WithRLSDigestSearchPath } from './rlsDigestSearchPath.js';
 import { BuildPostgreSQLDeclaredRelationReferencesSQL } from './declaredRelationReferenceSQL.js';
 import {
     DescribeCatalogParameters, DescribeWrapperSQL, FieldDescriptionOf, MapPostgreSQLDescribeFields, POSTGRESQL_DESCRIBE_CATALOG_SQL, POSTGRESQL_DESCRIBE_TIMEOUT_MS,
@@ -319,7 +320,7 @@ export class PostgreSQLDataProvider extends GenericDatabaseProvider implements I
             live_expr_md5?: string | null;
             comment: string | null;
         }>(
-            `SELECT
+            WithRLSDigestSearchPath(`SELECT
                 n.nspname AS schema_name,
                 c.relname AS table_name,
                 c.relrowsecurity AS rls_enabled,
@@ -346,7 +347,7 @@ export class PostgreSQLDataProvider extends GenericDatabaseProvider implements I
              FROM pg_catalog.pg_policy p
              INNER JOIN pg_catalog.pg_class c ON c.oid = p.polrelid
              INNER JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
-             WHERE p.polname LIKE 'pol_rls_%'`
+             WHERE p.polname LIKE 'pol_rls_%'`)
         );
         const policyCmdsByTable = new Map<string, Set<string>>();
         const tablesWithNativeReadPolicy = new Set<string>();
@@ -598,7 +599,7 @@ export class PostgreSQLDataProvider extends GenericDatabaseProvider implements I
             live_view_md5?: string | null;
             reloptions?: string[] | string | null;
         }>(
-            `SELECT
+            WithRLSDigestSearchPath(`SELECT
                 n.nspname AS schema_name,
                 c.relname AS view_name,
                 pg_catalog.obj_description(c.oid, 'pg_class') AS comment,
@@ -615,7 +616,7 @@ export class PostgreSQLDataProvider extends GenericDatabaseProvider implements I
                    WHERE u.relnamespace = c.relnamespace
                      AND u.relkind = 'v'
                      AND u.relname = c.relname || '_Unfiltered'
-               )`
+               )`)
         );
         for (const row of viewRows ?? []) {
             const key = `${row.schema_name.toLowerCase()}.${row.view_name.toLowerCase()}`;

@@ -30,6 +30,7 @@ import {
     type WorkflowBudgetDimension,
 } from '@memberjunction/ai-core-plus';
 import { ComputeTotalPausedMs } from './BudgetEnforcementGuard';
+import { DEFAULT_ABSOLUTE_MAX_PAYLOAD_BYTES, PayloadSizeGuard } from './payload-size-guard';
 
 /**
  * The six denormalized token and cost figures rolled up from an agent run's steps.
@@ -54,7 +55,7 @@ export interface AgentRunTokenStats {
 /**
  * Guardrail breach dimension.
  */
-export type AgentGuardrailLimitType = 'cost' | 'tokens' | 'iterations' | 'time';
+export type AgentGuardrailLimitType = 'cost' | 'tokens' | 'iterations' | 'time' | 'payload';
 
 /**
  * Result of evaluating per-run or root-tree execution guardrails.
@@ -102,6 +103,10 @@ export interface AgentGuardrailEvaluationInput {
     EffectiveBudgets?: MJLimitsBudgetsConfig | null;
     /** Optional ancestor-clamped `MaxIterationsPerRun` (minimum finite positive value across the `BaseAgentID` chain). */
     EffectiveMaxIterationsPerRun?: number | null;
+    /** Optional current step payload to evaluate against per-run and tree byte ceilings. */
+    CurrentPayload?: unknown;
+    /** Optional fallback default payload ceiling (defaults to DEFAULT_ABSOLUTE_MAX_PAYLOAD_BYTES). */
+    DefaultMaxPayloadBytes?: number;
     PausedIntervals?: readonly BudgetPausedInterval[];
     NowMs?: number;
     /**
@@ -268,6 +273,7 @@ export class AgentTreeBudgetTracker {
             MaxTreeTokens: effectiveParams?.maxTreeTokens,
             MaxTreeCost: effectiveParams?.maxTreeCost,
             MaxTreeDurationMs: effectiveParams?.maxTreeDurationMs,
+            MaxTreePayloadBytes: effectiveParams?.maxTreePayloadBytes,
             WorkflowMaxCostUsd: effectiveParams?.workflowMaxCostUsd,
             WorkflowMaxDurationMs: effectiveParams?.workflowMaxDurationMs,
             WorkflowStartedAtMs: effectiveParams?.workflowStartedAtMs,
@@ -388,6 +394,61 @@ export class AgentTreeBudgetTracker {
      * `MaxTokensPerRun`, `MaxIterationsPerRun`, `MaxTimePerRun`, validation retries)
      * followed by the shared cumulative root-tree budget.
      */
+    /**
+     * Evaluates per-run and tree payload byte ceilings against `currentPayload` (or `params.payload`),
+     * updating `budget.peakPayloadBytes` and stamping any tree payload breach deterministically.
+     */
+    public EvaluatePayloadGuardrail(
+        params: ExecuteAgentParams,
+        budget: AgentTreeBudget,
+        currentPayload?: unknown,
+        defaultMaxPayloadBytes: number = DEFAULT_ABSOLUTE_MAX_PAYLOAD_BYTES,
+        nowMs: number = Date.now(),
+        attribution?: WorkflowBudgetAttributionContext
+    ): AgentGuardrailCheckResult {
+        const effectivePayload = currentPayload !== undefined ? currentPayload : params.payload;
+        const perRunLimit = params.maxPayloadBytes ?? defaultMaxPayloadBytes;
+        const treeLimit = budget.maxTreePayloadBytes;
+        const hasValidTreeLimit =
+            typeof treeLimit === 'number' && Number.isFinite(treeLimit) && treeLimit >= 0;
+
+        const runEval = PayloadSizeGuard.Evaluate(effectivePayload, perRunLimit, 'run');
+        let observedBytes = runEval.currentBytes;
+
+        if (
+            hasValidTreeLimit &&
+            !runEval.unmeasurable &&
+            runEval.isLowerBound &&
+            treeLimit > perRunLimit
+        ) {
+            const treeMeasure = PayloadSizeGuard.MeasureBounded(effectivePayload, treeLimit);
+            observedBytes = treeMeasure.Unmeasurable ? Number.POSITIVE_INFINITY : treeMeasure.Bytes;
+        }
+
+        if (observedBytes > (budget.peakPayloadBytes ?? 0)) {
+            budget.peakPayloadBytes = observedBytes;
+        }
+
+        if (hasValidTreeLimit && (budget.peakPayloadBytes ?? 0) >= treeLimit) {
+            const treeCheck = this.CheckTreeBudgetLimit(budget, nowMs, attribution);
+            if (!runEval.exceeded && treeCheck.Exceeded) {
+                return treeCheck;
+            }
+        }
+
+        if (runEval.exceeded) {
+            return {
+                Exceeded: true,
+                Type: 'payload',
+                Limit: runEval.limitBytes,
+                Current: runEval.currentBytes,
+                Reason: runEval.reason,
+            };
+        }
+
+        return { Exceeded: false };
+    }
+
     public CheckRunAndTreeGuardrails(input: AgentGuardrailEvaluationInput): {
         Result: AgentGuardrailCheckResult;
         Budget: AgentTreeBudget;
@@ -421,6 +482,22 @@ export class AgentTreeBudgetTracker {
             return { Result: perRunCheck, Budget: budget };
         }
 
+        const payloadCheck = this.EvaluatePayloadGuardrail(
+            params,
+            budget,
+            input.CurrentPayload,
+            input.DefaultMaxPayloadBytes ?? DEFAULT_ABSOLUTE_MAX_PAYLOAD_BYTES,
+            nowMs,
+            {
+                SourceScope: 'AgentTree',
+                AgentName: params.agent?.Name,
+                RunID: agentRun?.ID,
+            }
+        );
+        if (payloadCheck.Exceeded) {
+            return { Result: payloadCheck, Budget: budget };
+        }
+
         this.SyncRunFloorIntoTreeBudget(budget, agentRun);
         const treeCheck = input.CheckTreeBudgetLimitFn
             ? this.FromLegacyGuardrailVerdict(input.CheckTreeBudgetLimitFn(params))
@@ -442,6 +519,7 @@ export class AgentTreeBudgetTracker {
             ...(result.Limit !== undefined ? { limit: result.Limit } : {}),
             ...(result.Current !== undefined ? { current: result.Current } : {}),
             ...(result.Reason !== undefined ? { reason: result.Reason } : {}),
+            ...(result.Diagnostic !== undefined ? { diagnostic: result.Diagnostic } : {}),
         };
     }
 
@@ -459,6 +537,7 @@ export class AgentTreeBudgetTracker {
             ...(verdict.limit !== undefined ? { Limit: verdict.limit } : {}),
             ...(verdict.current !== undefined ? { Current: verdict.current } : {}),
             ...(verdict.reason !== undefined ? { Reason: verdict.reason } : {}),
+            ...(verdict.diagnostic !== undefined ? { Diagnostic: verdict.diagnostic } : {}),
         };
     }
 
@@ -476,8 +555,11 @@ export class AgentTreeBudgetTracker {
         if (!budget) {
             return;
         }
-        budget.breachedReason = undefined;
-        budget.breachDiagnostic = undefined;
+        const preservePayloadBreach = budget.breachDiagnostic?.Dimension === 'PayloadBytes';
+        if (!preservePayloadBreach) {
+            budget.breachedReason = undefined;
+            budget.breachDiagnostic = undefined;
+        }
 
         const isPositiveFinite = (value: number | null | undefined): value is number =>
             typeof value === 'number' && Number.isFinite(value) && value > 0;
@@ -578,7 +660,7 @@ export class AgentTreeBudgetTracker {
         if (budget.maxTreeTokens !== undefined) {
             budget.maxTreeTokens = raiseTokenCap(budget.maxTreeTokens);
         }
-        if (budget.abortController?.signal.aborted) {
+        if (!preservePayloadBreach && budget.abortController?.signal.aborted) {
             budget.abortController = new AbortController();
         }
     }
@@ -609,6 +691,8 @@ export class AgentTreeBudgetTracker {
                 return 'tokens';
             case 'Steps':
                 return 'iterations';
+            case 'PayloadBytes':
+                return 'payload';
         }
     }
 

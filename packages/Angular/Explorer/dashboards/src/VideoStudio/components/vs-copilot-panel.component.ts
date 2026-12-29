@@ -44,9 +44,9 @@ import { VSSetupHealthCardComponent } from './vs-setup-health-card.component';
 /** Canonical AI agent name for the Video Studio orchestrator. */
 export const VIDEO_STUDIO_AGENT_NAME = 'Video Studio';
 
-/** User-facing message rendered when the Video Studio agent is missing or inaccessible. */
+/** User-facing message rendered when the Media Studio agent is missing or inaccessible. */
 export const VIDEO_STUDIO_AGENT_MISSING_MESSAGE =
-  "Video Studio isn't installed or you can't run it";
+  "Media Studio isn't installed or you can't run it";
 
 export interface VSCopilotConversationCreatedEvent {
   conversation: MJConversationEntity;
@@ -98,6 +98,7 @@ export class VSCopilotPanelComponent
   implements OnInit, OnChanges
 {
   private _conversationId: string | null = null;
+  private _composerDraft: string | null = null;
 
   @Input() CurrentUser: UserInfo | null = null;
   @Input() EnvironmentId: string = MJEnvironmentEntityExtended.DefaultEnvironmentID;
@@ -111,10 +112,20 @@ export class VSCopilotPanelComponent
     return this._conversationId;
   }
   @Input() PendingMessage: string | null = null;
+  @Input()
+  set ComposerDraft(value: string | null) {
+    if (value !== this._composerDraft) {
+      this._composerDraft = value;
+      this.cdr.markForCheck();
+    }
+  }
+  get ComposerDraft(): string | null {
+    return this._composerDraft;
+  }
   @Input() PendingArtifactId: string | null = null;
   @Input() PendingArtifactVersionNumber: number | null = null;
   @Input() AppContext: Record<string, unknown> | null = null;
-  @Input() HeaderTitle = 'Video Studio';
+  @Input() HeaderTitle = 'Media Studio';
   @Input() ShowCloseButton = false;
   @Input() SetupHealthResult: VideoStudioSetupHealthOutput | null = null;
 
@@ -130,6 +141,7 @@ export class VSCopilotPanelComponent
 
   @Output() ConversationCreated = new EventEmitter<VSCopilotConversationCreatedEvent>();
   @Output() PendingMessageConsumed = new EventEmitter<void>();
+  @Output() ComposerDraftConsumed = new EventEmitter<void>();
   @Output() PendingArtifactConsumed = new EventEmitter<void>();
   @Output() NavigationRequest = new EventEmitter<NavigationRequest>();
   @Output() CloseRequested = new EventEmitter<void>();
@@ -147,7 +159,6 @@ export class VSCopilotPanelComponent
   public AgentMissing = false;
   public ActiveConversation: MJConversationEntity | null = null;
   public ChatIsNewConversation = true;
-  public ComposerDraft: string | null = null;
   public IsBriefCollapsed = true;
   public BriefSummaryLine = '';
   public IsCheckingSetupHealth = false;
@@ -319,7 +330,8 @@ export class VSCopilotPanelComponent
   }
 
   public OnComposerDraftConsumed(): void {
-    this.ComposerDraft = null;
+    this._composerDraft = null;
+    this.ComposerDraftConsumed.emit();
     this.cdr.markForCheck();
   }
 

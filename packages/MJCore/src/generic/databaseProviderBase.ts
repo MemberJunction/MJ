@@ -279,6 +279,11 @@ export abstract class DatabaseProviderBase extends ProviderBase {
         return DatabaseProviderBase.sanitizeConnectionKeyValues(trimmed);
     }
 
+    /** The database without the login, so every login on one database counts as the same backend. */
+    public override get BackendIdentifier(): string {
+        return this.GetSafeConnectionIdentifier();
+    }
+
     private static sanitizeConnectionUri(uri: string): string {
         const schemeSep = uri.indexOf('://');
         const scheme = uri.slice(0, schemeSep + 3);

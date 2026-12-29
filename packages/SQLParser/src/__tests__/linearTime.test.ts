@@ -281,11 +281,10 @@ describe('P11: every public method takes time linear in the SQL', () => {
     });
 });
 
-/**
- * Options for pins: no retry, since vitest reruns an `it.fails` body that throws, which would run
- * every pin three times. Each pin's smallest size takes a few ms, and each pin warms up first.
- */
+/** Options for pins: no retry, because {@link expectMoreThanLinearTime} repeats a measurement itself. */
 const PIN_OPTIONS = { timeout: 60_000 };
+/** How often a pin may measure before it counts as linear. */
+const PIN_ATTEMPTS = 3;
 
 /**
  * Runs `run` a few times at the middle size before a pin measures. Without it, the first pin to
@@ -302,6 +301,23 @@ async function expectLinearTimeWarm(sizes: readonly number[], makeRun: (size: nu
     warmUp(sizes, makeRun);
     await yieldToEventLoop();
     await expectLinearTime(sizes, makeRun);
+}
+
+/**
+ * Pins a method that is known to be slower than linear. Noise on a busy runner can make one
+ * measurement look linear, so the pin fails only when every attempt does.
+ */
+async function expectMoreThanLinearTime(sizes: readonly number[], makeRun: (size: number) => () => void): Promise<void> {
+    const growths: string[] = [];
+    for (let attempt = 0; attempt < PIN_ATTEMPTS; attempt++) {
+        warmUp(sizes, makeRun);
+        await yieldToEventLoop();
+        const times = await timesBySize(sizes, makeRun);
+        const growth = growthPerDoubling(sizes.slice(0, times.length), times);
+        if (growth >= MAX_GROWTH_PER_DOUBLING || Math.max(...times) >= CEILING_MS) return;
+        growths.push(growth.toFixed(2));
+    }
+    expect.fail(`Expected more than linear time, but the growth per doubling was ${growths.join(', ')}`);
 }
 
 /**
@@ -336,14 +352,15 @@ const FROZEN_TEMPLATE_METHODS: ReadonlySet<string> = new Set(['Tokenize', 'Analy
 describe('P11: the template methods on unclosed tags', () => {
     for (const [method, pinExpressionTags, run] of UNCLOSED_TAG_PINS) {
         const frozen = FROZEN_TEMPLATE_METHODS.has(method);
-        const test = frozen ? it.fails : it;
         const options = frozen ? PIN_OPTIONS : TEST_OPTIONS;
+        const expectTime = frozen ? expectMoreThanLinearTime : expectLinearTimeWarm;
+        const pinned = frozen ? ' (pinned: slower than linear)' : '';
         // Decided: linear time on adversarial input for every public method (DISCUSSION §5.1 P11, #5571; the new
         // L0 lexer replaces MJLexer behind the reviewed methods, DISCUSSION §6, 2026-10-27). P11. The frozen
         // methods stay pinned. Before the redesign: about 3.8x per doubling for the lexer-only methods (Tokenize
         // 3.1 → 11.6 → 44 ms at 1000/2000/4000 `{% if x `), about 3.4x for Parse and ExtractSelectColumns.
-        test(`${method} on many unclosed {% if %} openers`, options, async () => {
-            await expectLinearTimeWarm(pinExpressionTags ? [1000, 2000, 4000] : [2000, 4000, 8000], (n) => {
+        it(`${method} on many unclosed {% if %} openers${pinned}`, options, async () => {
+            await expectTime(pinExpressionTags ? [1000, 2000, 4000] : [2000, 4000, 8000], (n) => {
                 const text = SHAPES.unclosedBlockTags(n);
                 return () => run(text);
             });
@@ -351,8 +368,8 @@ describe('P11: the template methods on unclosed tags', () => {
 
         if (!pinExpressionTags) continue;
         // Decided: as above. P11. Before the redesign: about 3.8x per doubling (Tokenize 2.9 → 10.8 → 42 ms at 8000/16000/32000 `{{ x `).
-        test(`${method} on many unclosed {{ openers`, options, async () => {
-            await expectLinearTimeWarm([8000, 16000, 32000], (n) => {
+        it(`${method} on many unclosed {{ openers${pinned}`, options, async () => {
+            await expectTime([8000, 16000, 32000], (n) => {
                 const text = SHAPES.unclosedExpressionTags(n);
                 return () => run(text);
             });

@@ -49,6 +49,7 @@ type InboxEntityLinkProjection = Pick<
     | 'TargetEntity'
     | 'TargetRecordID'
     | 'TargetDisplayName'
+    | 'Resolver'
     | 'LinkKind'
     | 'State'
     | 'Confidence'
@@ -135,6 +136,7 @@ export class InboxEntityLinkEdgeProvider extends BaseGraphEdgeProvider<InboxEnti
                     'TargetEntity',
                     'TargetRecordID',
                     'TargetDisplayName',
+                    'Resolver',
                     'LinkKind',
                     'State',
                     'Confidence',
@@ -156,7 +158,8 @@ export class InboxEntityLinkEdgeProvider extends BaseGraphEdgeProvider<InboxEnti
         // R2-H8: Unconditionally validate originating Inbox thread access, DeletionState, AND live
         // Inbox Account authorization under ctx.User (owner or active Org Shared AuthorizedUserIDs)
         // so links from revoked, deleted, or unauthorized accounts never project into Personal Graph.
-        let authorizedRows = runResult.Results.filter((r) => Boolean(r.ThreadID?.trim()));
+        // Semantic suggestions are private overlays. Confirmations already have a stored typed edge.
+        let authorizedRows = runResult.Results.filter((r) => r.Resolver !== 'SemanticSpan' && Boolean(r.ThreadID?.trim()));
         if (authorizedRows.length > 0) {
             const distinctThreadIds = Array.from(
                 new Set(authorizedRows.map((r) => r.ThreadID!.trim())),

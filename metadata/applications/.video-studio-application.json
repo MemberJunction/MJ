@@ -1,8 +1,9 @@
 [
   {
     "fields": {
-      "Name": "Video Studio",
-      "Description": "AI-powered video production workspace for creating, styling, storyboarding, and rendering brand-compliant videos. Manage video productions, brand kits, and reusable video archetypes in one integrated studio.",
+      "Name": "Media Studio",
+      "Path": "media-studio",
+      "Description": "AI-powered media production workspace for creating, styling, storyboarding, and rendering brand-compliant videos, audio briefings, and images. Manage media productions, brand kits, and reusable archetypes in one integrated studio.",
       "Icon": "fa-solid fa-clapperboard",
       "DefaultForNewUser": false,
       "Color": "#7c3aed",

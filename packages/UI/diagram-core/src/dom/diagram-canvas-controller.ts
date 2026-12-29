@@ -75,7 +75,7 @@ import { CreateHtmlElement, CreateSvgElement, CreateUniqueDomPrefix } from './do
 import { RenderDiagramEdges } from './edge-layer-renderer.js';
 import { DiagramInteractionManager } from './interaction-manager.js';
 import { MinimapClientPointToCanvasCenter, RenderDiagramMinimap, type DiagramMinimapTransform } from './minimap-renderer.js';
-import { RenderDiagramGroups, RenderDiagramNodes, type DiagramNodeCustomRenderer } from './stencil-renderer.js';
+import { RenderDiagramAnnotations, RenderDiagramGroups, RenderDiagramNodes, type DiagramNodeCustomRenderer } from './stencil-renderer.js';
 import {
     DEFAULT_DIAGRAM_STENCILS,
     GetDiagramStencilKey,
@@ -235,6 +235,7 @@ export class MJDiagramCanvasController {
     private readonly edgesSvgEl: SVGSVGElement;
     private readonly edgeLabelsEl: HTMLElement;
     private readonly nodesLayerEl: HTMLElement;
+    private readonly annotationsLayerEl: HTMLElement;
     private readonly marqueeEl: HTMLElement;
     private readonly minimapEl: HTMLElement;
     private readonly statusBarEl: HTMLElement;
@@ -289,6 +290,7 @@ export class MJDiagramCanvasController {
         this.edgesSvgEl = CreateSvgElement(this.ownerDoc, 'svg', { class: 'mj-diagram-edges-svg' });
         this.edgeLabelsEl = CreateHtmlElement(this.ownerDoc, 'div', 'mj-diagram-edge-labels');
         this.nodesLayerEl = CreateHtmlElement(this.ownerDoc, 'div', 'mj-diagram-nodes-layer');
+        this.annotationsLayerEl = CreateHtmlElement(this.ownerDoc, 'div', 'mj-diagram-annotations-layer');
         this.marqueeEl = CreateHtmlElement(this.ownerDoc, 'div', 'mj-diagram-marquee');
         this.marqueeEl.hidden = true;
         this.minimapEl = CreateHtmlElement(this.ownerDoc, 'div', 'mj-diagram-minimap');
@@ -297,7 +299,7 @@ export class MJDiagramCanvasController {
         this.liveRegionEl.setAttribute('aria-live', 'polite');
         this.liveRegionEl.setAttribute('aria-atomic', 'true');
 
-        this.worldEl.append(this.groupsLayerEl, this.edgesSvgEl, this.edgeLabelsEl, this.nodesLayerEl);
+        this.worldEl.append(this.groupsLayerEl, this.edgesSvgEl, this.edgeLabelsEl, this.nodesLayerEl, this.annotationsLayerEl);
         this.stageEl.append(this.toolbarEl, this.worldEl, this.marqueeEl, this.minimapEl);
         bodyEl.append(this.paletteEl, this.stageEl);
         this.rootEl.append(bodyEl, this.statusBarEl, this.liveRegionEl);
@@ -907,6 +909,7 @@ export class MJDiagramCanvasController {
         });
 
         const routes = this.computeCachedRoutes(doc);
+        RenderDiagramAnnotations(this.ownerDoc, this.annotationsLayerEl, doc.Annotations ?? []);
         RenderDiagramEdges(this.ownerDoc, this.edgesSvgEl, this.edgeLabelsEl, doc.Edges, routes, {
             MarkerPrefix: this.markerPrefix,
             SelectedEdgeIDs: selectedEdges,

@@ -1,8 +1,14 @@
 import { describe, it, expect } from 'vitest';
 import { createHmac } from 'node:crypto';
 import jwt from 'jsonwebtoken';
+import { UserInfo } from '@memberjunction/core';
 import { GetGlobalObjectStore } from '@memberjunction/global';
-import { MediaAccessKeyManager, MEDIA_ACCESS_TOKEN_TYPE } from '../rest/MediaAccessKeys.js';
+import {
+  ComputeMediaSessionContextKey,
+  ExtractMediaAccessSessionContext,
+  MediaAccessKeyManager,
+  MEDIA_ACCESS_TOKEN_TYPE,
+} from '../rest/MediaAccessKeys.js';
 
 /**
  * The manager is a process-wide BaseSingleton whose secret is resolved lazily on first
@@ -111,5 +117,121 @@ describe('MediaAccessKeyManager', () => {
         }
       }
     }
+  });
+
+  it('extracts SessionContext only for scoped or anonymous sessions and round-trips it cleanly through Sign/Verify', () => {
+    const km = MediaAccessKeyManager.Instance;
+
+    // Ordinary named user: no SessionContext emitted so live DB roles always govern re-checks
+    const plainUser = new UserInfo(null, {
+      ID: '11111111-1111-4111-8111-111111111111',
+      Name: 'Claire Dubois',
+      Email: 'claire.dubois@icf.example',
+      IsActive: true,
+      UserRoles: [{ UserID: '11111111-1111-4111-8111-111111111111', RoleID: '44444444-4444-4444-8444-444444444441', Role: 'UI' }],
+    });
+    expect(ExtractMediaAccessSessionContext(plainUser)).toBeUndefined();
+
+    // Anonymous magic-link guest: preserves IsMagicLinkAnonymous, AnonymousVisitorID, SynthesizedRoles, and MagicLinkScope
+    const anonGuest = new UserInfo(null, {
+      ID: '273910DF-28F1-45C1-A8F8-6E9AD8E5F008',
+      Name: 'Anonymous',
+      Email: 'anonymous@icf.example',
+      IsActive: true,
+      UserRoles: [
+        { UserID: '273910DF-28F1-45C1-A8F8-6E9AD8E5F008', RoleID: '44444444-4444-4444-8444-444444444442', Role: 'Guest Reader' },
+        { UserID: '273910DF-28F1-45C1-A8F8-6E9AD8E5F008', RoleID: '44444444-4444-4444-8444-444444444441', Role: 'Media Viewer' },
+      ],
+    });
+    anonGuest.IsMagicLinkAnonymous = true;
+    anonGuest.AnonymousVisitorID = 'sid-guest-alpha';
+    anonGuest.MagicLinkScope = { ResourceType: 'Artifact', ResourceID: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1' };
+
+    const extracted = ExtractMediaAccessSessionContext(anonGuest);
+    expect(extracted).toEqual({
+      IsMagicLinkAnonymous: true,
+      AnonymousVisitorID: 'sid-guest-alpha',
+      SynthesizedRoles: [
+        { RoleID: '44444444-4444-4444-8444-444444444441', Role: 'Media Viewer' },
+        { RoleID: '44444444-4444-4444-8444-444444444442', Role: 'Guest Reader' },
+      ],
+      MagicLinkScope: { ResourceType: 'Artifact', ResourceID: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1' },
+    });
+
+    const { Token } = km.Sign('FILE-ANON', anonGuest.ID, 1, extracted);
+    const verified = km.Verify(Token);
+    expect(verified.Valid).toBe(true);
+    if (verified.Valid) {
+      expect(verified.Claims.SessionContext).toEqual(extracted);
+    }
+
+    // Named user with MagicLinkScope: captures MagicLinkScope but NEVER SynthesizedRoles
+    const scopedNamed = new UserInfo(null, {
+      ID: '11111111-1111-4111-8111-111111111111',
+      Name: 'Claire Dubois',
+      Email: 'claire.dubois@icf.example',
+      IsActive: true,
+      UserRoles: [{ UserID: '11111111-1111-4111-8111-111111111111', RoleID: '44444444-4444-4444-8444-444444444441', Role: 'UI' }],
+    });
+    scopedNamed.MagicLinkScope = { ResourceType: 'Artifact', ResourceID: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa2' };
+    const namedCtx = ExtractMediaAccessSessionContext(scopedNamed);
+    expect(namedCtx).toEqual({
+      MagicLinkScope: { ResourceType: 'Artifact', ResourceID: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa2' },
+    });
+    expect(namedCtx?.SynthesizedRoles).toBeUndefined();
+  });
+
+  it('partitions session cache keys across guests sharing the same userId and rejects malformed SessionContext claims', () => {
+    const keyGuestA = ComputeMediaSessionContextKey({
+      IsMagicLinkAnonymous: true,
+      AnonymousVisitorID: 'sid-guest-a',
+      SynthesizedRoles: [{ RoleID: '44444444-4444-4444-8444-444444444441' }],
+      MagicLinkScope: { ResourceType: 'Artifact', ResourceID: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1' },
+    });
+    const keyGuestB = ComputeMediaSessionContextKey({
+      IsMagicLinkAnonymous: true,
+      AnonymousVisitorID: 'sid-guest-b',
+      SynthesizedRoles: [{ RoleID: '44444444-4444-4444-8444-444444444441' }],
+      MagicLinkScope: { ResourceType: 'Artifact', ResourceID: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa2' },
+    });
+    const keyGuestAUpper = ComputeMediaSessionContextKey({
+      IsMagicLinkAnonymous: true,
+      AnonymousVisitorID: 'SID-GUEST-A',
+      SynthesizedRoles: [{ RoleID: '44444444-4444-4444-8444-444444444441'.toUpperCase() }],
+      MagicLinkScope: { ResourceType: 'artifact', ResourceID: 'AAAAAAAA-AAAA-4AAA-8AAA-AAAAAAAAAAA1' },
+    });
+    expect(keyGuestA).not.toBe(keyGuestB);
+    expect(keyGuestA).toBe(keyGuestAUpper);
+    expect(ComputeMediaSessionContextKey(undefined)).toBe('');
+
+    const store = GetGlobalObjectStore();
+    const secret = store?.['___MEDIA_ACCESS_SECRET___'] as string;
+    const km = MediaAccessKeyManager.Instance;
+
+    // SynthesizedRoles on a non-anonymous token must be rejected
+    const badNamedRoles = jwt.sign(
+      {
+        fileId: 'FILE-BAD',
+        userId: 'USER-1',
+        typ: MEDIA_ACCESS_TOKEN_TYPE,
+        SessionContext: { SynthesizedRoles: [{ RoleID: '44444444-4444-4444-8444-444444444441' }] },
+      },
+      secret,
+      { algorithm: 'HS256', expiresIn: 3600 },
+    );
+    expect(km.Verify(badNamedRoles).Valid).toBe(false);
+
+    // Unknown key in SessionContext must be rejected
+    const badUnknownKey = jwt.sign(
+      {
+        fileId: 'FILE-BAD',
+        userId: 'USER-1',
+        typ: MEDIA_ACCESS_TOKEN_TYPE,
+        SessionContext: { UnknownKey: true },
+      },
+      secret,
+      { algorithm: 'HS256', expiresIn: 3600 },
+    );
+    expect(km.Verify(badUnknownKey).Valid).toBe(false);
   });
 });

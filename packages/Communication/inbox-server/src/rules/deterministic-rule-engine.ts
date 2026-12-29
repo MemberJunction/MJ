@@ -1,3 +1,4 @@
+import { LogError } from '@memberjunction/core';
 import { UUIDsEqual } from '@memberjunction/global';
 import type { ProviderActionSemanticAlias } from '../registries/base-channel-provider.js';
 
@@ -131,6 +132,132 @@ const SCOPE_ORDER: Record<InboxRuleRecord['Scope'], number> = {
   User: 3,
 };
 
+const VALID_RULE_DIRECTIONS = new Set<string>(['Inbound', 'Outbound']);
+/** Maximum snooze duration accepted in `ActionsJSON.SnoozeMinutes` (1 year, prevents Date/SQL overflow — Opus R16-L3). */
+export const MAX_RULE_SNOOZE_MINUTES = 525_600;
+
+const VALID_RULE_PRIORITIES = new Set<string>(['Urgent', 'High', 'Normal', 'Low']);
+
+/**
+ * Validates `ConditionsJSON` and `ActionsJSON` before saving an `MJ: Inbox Rules` row (Opus R15-M15).
+ * Ensures every populated condition/action field has the expected runtime JSON type so malformed
+ * rows cannot crash triage or silently bypass governance.
+ */
+export function ValidateInboxRuleJson(
+  conditionsJson: string,
+  actionsJson: string,
+): { readonly Valid: boolean; readonly ErrorMessage?: string } {
+  const conditions = parsePlainObject(conditionsJson);
+  if (!conditions) {
+    return { Valid: false, ErrorMessage: 'ConditionsJSON must be a valid JSON object.' };
+  }
+  const stringConditionFields = [
+    'SenderDomain',
+    'SenderAddressContains',
+    'RecipientAddressContains',
+    'SubjectContains',
+    'ChannelKind',
+    'AccountID',
+  ] as const;
+  for (const field of stringConditionFields) {
+    const val = conditions[field];
+    if (val !== undefined && val !== null && typeof val !== 'string') {
+      return { Valid: false, ErrorMessage: `ConditionsJSON.${field} must be a string.` };
+    }
+  }
+  for (const field of ['IsExternalAudience', 'HasAttachments'] as const) {
+    const val = conditions[field];
+    if (val !== undefined && val !== null && typeof val !== 'boolean') {
+      return { Valid: false, ErrorMessage: `ConditionsJSON.${field} must be a boolean.` };
+    }
+  }
+  if (
+    conditions['Direction'] !== undefined &&
+    conditions['Direction'] !== null &&
+    (typeof conditions['Direction'] !== 'string' || !VALID_RULE_DIRECTIONS.has(conditions['Direction']))
+  ) {
+    return { Valid: false, ErrorMessage: "ConditionsJSON.Direction must be 'Inbound' or 'Outbound'." };
+  }
+  if (conditions['TargetRoleNames'] !== undefined && conditions['TargetRoleNames'] !== null) {
+    if (
+      !Array.isArray(conditions['TargetRoleNames']) ||
+      !conditions['TargetRoleNames'].every((r) => typeof r === 'string')
+    ) {
+      return { Valid: false, ErrorMessage: 'ConditionsJSON.TargetRoleNames must be an array of strings.' };
+    }
+  }
+
+  const actions = parsePlainObject(actionsJson);
+  if (!actions) {
+    return { Valid: false, ErrorMessage: 'ActionsJSON must be a valid JSON object.' };
+  }
+  for (const field of [
+    'CategoryName',
+    'TriggerActionID',
+    'TriggerAgentID',
+    'SmartOverridePromptID',
+    'SmartOverrideInstructions',
+  ] as const) {
+    const val = actions[field];
+    if (val !== undefined && val !== null && typeof val !== 'string') {
+      return { Valid: false, ErrorMessage: `ActionsJSON.${field} must be a string.` };
+    }
+  }
+  if (
+    actions['Priority'] !== undefined &&
+    actions['Priority'] !== null &&
+    (typeof actions['Priority'] !== 'string' || !VALID_RULE_PRIORITIES.has(actions['Priority']))
+  ) {
+    return { Valid: false, ErrorMessage: "ActionsJSON.Priority must be 'Urgent', 'High', 'Normal', or 'Low'." };
+  }
+  for (const field of ['Archive', 'MarkRead', 'MarkNeedsReply', 'Collapse', 'SkipAITriage'] as const) {
+    const val = actions[field];
+    if (val !== undefined && val !== null && typeof val !== 'boolean') {
+      return { Valid: false, ErrorMessage: `ActionsJSON.${field} must be a boolean.` };
+    }
+  }
+  if (actions['SnoozeMinutes'] !== undefined && actions['SnoozeMinutes'] !== null) {
+    if (
+      typeof actions['SnoozeMinutes'] !== 'number' ||
+      !Number.isFinite(actions['SnoozeMinutes']) ||
+      actions['SnoozeMinutes'] <= 0 ||
+      actions['SnoozeMinutes'] > MAX_RULE_SNOOZE_MINUTES
+    ) {
+      return {
+        Valid: false,
+        ErrorMessage: `ActionsJSON.SnoozeMinutes must be a positive finite number <= ${MAX_RULE_SNOOZE_MINUTES}.`,
+      };
+    }
+  }
+  if (actions['AddTags'] !== undefined && actions['AddTags'] !== null) {
+    if (!Array.isArray(actions['AddTags']) || !actions['AddTags'].every((t) => typeof t === 'string')) {
+      return { Valid: false, ErrorMessage: 'ActionsJSON.AddTags must be an array of strings.' };
+    }
+  }
+  if (actions['ProviderActions'] !== undefined && actions['ProviderActions'] !== null) {
+    if (!Array.isArray(actions['ProviderActions'])) {
+      return { Valid: false, ErrorMessage: 'ActionsJSON.ProviderActions must be an array.' };
+    }
+    for (const spec of actions['ProviderActions']) {
+      if (!spec || typeof spec !== 'object' || Array.isArray(spec)) {
+        return { Valid: false, ErrorMessage: 'Each ActionsJSON.ProviderActions entry must be an object.' };
+      }
+      const rec = spec as Record<string, unknown>;
+      if (rec['ActionKey'] !== undefined && rec['ActionKey'] !== null && typeof rec['ActionKey'] !== 'string') {
+        return { Valid: false, ErrorMessage: 'ActionsJSON.ProviderActions[].ActionKey must be a string.' };
+      }
+      if (
+        rec['SemanticAlias'] !== undefined &&
+        rec['SemanticAlias'] !== null &&
+        typeof rec['SemanticAlias'] !== 'string'
+      ) {
+        return { Valid: false, ErrorMessage: 'ActionsJSON.ProviderActions[].SemanticAlias must be a string.' };
+      }
+    }
+  }
+  return { Valid: true };
+}
+
 /**
  * Evaluates active deterministic `MJ: Inbox Rules` in governance order
  * (`Org Lock -> Org Default -> User`, then `Priority ASC`).
@@ -169,14 +296,22 @@ export function EvaluateDeterministicRules(
   };
 
   for (const rule of ordered) {
-    const conditions = parseJSON<InboxRuleConditions>(rule.ConditionsJSON);
-    const actions = parseJSON<InboxRuleActions>(rule.ActionsJSON);
-    if (!conditions || !actions || !matchesConditions(conditions, input)) {
-      continue;
+    // Opus R15-M15: Isolate each rule's parsing and evaluation in its own try/catch so a single
+    // malformed rule row can NEVER abort triage or skip subsequent Org Lock / Org Default rules!
+    try {
+      const conditions = parseJSON<InboxRuleConditions>(rule.ConditionsJSON);
+      const actions = parseJSON<InboxRuleActions>(rule.ActionsJSON);
+      if (!conditions || !actions || !matchesConditions(conditions, input)) {
+        continue;
+      }
+      result.MatchedRuleIDs.push(rule.ID);
+      result.MatchedRuleNames.push(rule.Name);
+      applyRuleActions(result, rule, actions, rule.Scope === 'Org Lock');
+    } catch (err: unknown) {
+      LogError(
+        `EvaluateDeterministicRules: skipping malformed rule '${rule.Name}' (${rule.ID}): ${err instanceof Error ? err.message : String(err)}`,
+      );
     }
-    result.MatchedRuleIDs.push(rule.ID);
-    result.MatchedRuleNames.push(rule.Name);
-    applyRuleActions(result, rule, actions, rule.Scope === 'Org Lock');
   }
 
   return result;
@@ -186,47 +321,78 @@ function matchesConditions(conditions: InboxRuleConditions, input: InboxRuleEval
   const sender = (input.SenderAddress ?? '').trim().toLowerCase();
   const subject = (input.Subject ?? '').trim().toLowerCase();
 
-  if (conditions.SenderDomain) {
-    const expectedDomain = conditions.SenderDomain.trim().toLowerCase().replace(/^@/, '');
-    if (!sender.endsWith(`@${expectedDomain}`)) {
+  if (conditions.SenderDomain !== undefined && conditions.SenderDomain !== null) {
+    if (typeof conditions.SenderDomain !== 'string') return false;
+    if (conditions.SenderDomain.length > 0) {
+      const expectedDomain = conditions.SenderDomain.trim().toLowerCase().replace(/^@/, '');
+      if (!sender.endsWith(`@${expectedDomain}`)) {
+        return false;
+      }
+    }
+  }
+  if (conditions.SenderAddressContains !== undefined && conditions.SenderAddressContains !== null) {
+    if (typeof conditions.SenderAddressContains !== 'string') return false;
+    if (conditions.SenderAddressContains.length > 0 && !sender.includes(conditions.SenderAddressContains.trim().toLowerCase())) {
       return false;
     }
   }
-  if (conditions.SenderAddressContains && !sender.includes(conditions.SenderAddressContains.trim().toLowerCase())) {
-    return false;
+  if (conditions.RecipientAddressContains !== undefined && conditions.RecipientAddressContains !== null) {
+    if (typeof conditions.RecipientAddressContains !== 'string') return false;
+    if (conditions.RecipientAddressContains.length > 0) {
+      const needle = conditions.RecipientAddressContains.trim().toLowerCase();
+      const recipients = input.RecipientAddresses ?? [];
+      if (!recipients.some((addr) => typeof addr === 'string' && addr.trim().toLowerCase().includes(needle))) {
+        return false;
+      }
+    }
   }
-  if (conditions.RecipientAddressContains) {
-    const needle = conditions.RecipientAddressContains.trim().toLowerCase();
-    const recipients = input.RecipientAddresses ?? [];
-    if (!recipients.some((addr) => addr.trim().toLowerCase().includes(needle))) {
+  if (conditions.SubjectContains !== undefined && conditions.SubjectContains !== null) {
+    if (typeof conditions.SubjectContains !== 'string') return false;
+    if (conditions.SubjectContains.length > 0 && !subject.includes(conditions.SubjectContains.trim().toLowerCase())) {
       return false;
     }
   }
-  if (conditions.SubjectContains && !subject.includes(conditions.SubjectContains.trim().toLowerCase())) {
-    return false;
-  }
-  if (conditions.ChannelKind && (input.ChannelKind ?? '').toLowerCase() !== conditions.ChannelKind.trim().toLowerCase()) {
-    return false;
-  }
-  if (conditions.IsExternalAudience !== undefined && conditions.IsExternalAudience !== input.IsExternalAudience) {
-    return false;
-  }
-  if (conditions.Direction && conditions.Direction !== input.Direction) {
-    return false;
-  }
-  if (conditions.HasAttachments !== undefined && Boolean(input.HasAttachments) !== conditions.HasAttachments) {
-    return false;
-  }
-  if (conditions.AccountID && (!input.AccountID || !UUIDsEqual(conditions.AccountID, input.AccountID))) {
-    return false;
-  }
-  if (Array.isArray(conditions.TargetRoleNames) && conditions.TargetRoleNames.length > 0) {
-    const expectedRoles = new Set(
-      conditions.TargetRoleNames.map((r) => r.trim().toLowerCase()).filter(Boolean),
-    );
-    const callerRoles = (input.UserRoleNames ?? []).map((r) => r.trim().toLowerCase()).filter(Boolean);
-    if (!callerRoles.some((r) => expectedRoles.has(r))) {
+  if (conditions.ChannelKind !== undefined && conditions.ChannelKind !== null) {
+    if (typeof conditions.ChannelKind !== 'string') return false;
+    if (conditions.ChannelKind.length > 0 && (input.ChannelKind ?? '').toLowerCase() !== conditions.ChannelKind.trim().toLowerCase()) {
       return false;
+    }
+  }
+  if (conditions.IsExternalAudience !== undefined && conditions.IsExternalAudience !== null) {
+    if (typeof conditions.IsExternalAudience !== 'boolean' || conditions.IsExternalAudience !== input.IsExternalAudience) {
+      return false;
+    }
+  }
+  if (conditions.Direction !== undefined && conditions.Direction !== null) {
+    if (typeof conditions.Direction !== 'string' || conditions.Direction !== input.Direction) {
+      return false;
+    }
+  }
+  if (conditions.HasAttachments !== undefined && conditions.HasAttachments !== null) {
+    if (typeof conditions.HasAttachments !== 'boolean' || Boolean(input.HasAttachments) !== conditions.HasAttachments) {
+      return false;
+    }
+  }
+  if (conditions.AccountID !== undefined && conditions.AccountID !== null) {
+    if (typeof conditions.AccountID !== 'string') return false;
+    if (conditions.AccountID.length > 0 && (!input.AccountID || !UUIDsEqual(conditions.AccountID, input.AccountID))) {
+      return false;
+    }
+  }
+  if (conditions.TargetRoleNames !== undefined && conditions.TargetRoleNames !== null) {
+    if (!Array.isArray(conditions.TargetRoleNames)) return false;
+    if (conditions.TargetRoleNames.length > 0) {
+      if (!conditions.TargetRoleNames.every((r) => typeof r === 'string')) return false;
+      const expectedRoles = new Set(
+        conditions.TargetRoleNames.map((r) => r.trim().toLowerCase()).filter(Boolean),
+      );
+      const callerRoles = (input.UserRoleNames ?? [])
+        .filter((r): r is string => typeof r === 'string')
+        .map((r) => r.trim().toLowerCase())
+        .filter(Boolean);
+      if (!callerRoles.some((r) => expectedRoles.has(r))) {
+        return false;
+      }
     }
   }
   return true;
@@ -238,13 +404,13 @@ function applyRuleActions(
   actions: InboxRuleActions,
   isOrgLock: boolean,
 ): void {
-  if (actions.CategoryName && target.CategoryName === null) {
+  if (typeof actions.CategoryName === 'string' && actions.CategoryName.trim() && target.CategoryName === null) {
     target.CategoryName = actions.CategoryName;
     if (isOrgLock) {
       target.CategoryLocked = true;
     }
   }
-  if (actions.Priority && target.Priority === null) {
+  if (typeof actions.Priority === 'string' && VALID_RULE_PRIORITIES.has(actions.Priority) && target.Priority === null) {
     target.Priority = actions.Priority;
     if (isOrgLock) {
       target.PriorityLocked = true;
@@ -252,6 +418,7 @@ function applyRuleActions(
   }
   if (Array.isArray(actions.AddTags)) {
     for (const tag of actions.AddTags) {
+      if (typeof tag !== 'string') continue;
       const cleaned = tag.trim();
       if (cleaned && !target.TagsToAdd.includes(cleaned)) {
         target.TagsToAdd.push(cleaned);
@@ -263,21 +430,36 @@ function applyRuleActions(
   if (actions.MarkNeedsReply !== undefined && target.MarkNeedsReply === null) {
     target.MarkNeedsReply = actions.MarkNeedsReply;
   }
-  if (typeof actions.SnoozeMinutes === 'number' && actions.SnoozeMinutes > 0 && target.SnoozeUntil === null) {
-    target.SnoozeUntil = new Date(Date.now() + actions.SnoozeMinutes * 60_000);
+  if (
+    typeof actions.SnoozeMinutes === 'number' &&
+    Number.isFinite(actions.SnoozeMinutes) &&
+    actions.SnoozeMinutes > 0 &&
+    actions.SnoozeMinutes <= MAX_RULE_SNOOZE_MINUTES &&
+    target.SnoozeUntil === null
+  ) {
+    const snoozeMs = Date.now() + actions.SnoozeMinutes * 60_000;
+    const candidate = new Date(snoozeMs);
+    if (Number.isFinite(snoozeMs) && !Number.isNaN(candidate.getTime())) {
+      target.SnoozeUntil = candidate;
+    }
   }
   if (actions.Collapse) target.Collapse = true;
   if (actions.SkipAITriage) target.SkipAITriage = true;
 
   if (Array.isArray(actions.ProviderActions)) {
     for (const spec of actions.ProviderActions) {
-      if (spec && (spec.ActionKey || spec.SemanticAlias)) {
+      if (!spec || typeof spec !== 'object' || Array.isArray(spec)) continue;
+      const actionKey = typeof spec.ActionKey === 'string' ? spec.ActionKey.trim() : '';
+      const semanticAlias = typeof spec.SemanticAlias === 'string' ? spec.SemanticAlias : undefined;
+      if (actionKey || semanticAlias) {
         target.ProviderActions.push({
           RuleID: rule.ID,
           RuleName: rule.Name,
-          ...(spec.ActionKey ? { ActionKey: spec.ActionKey.trim() } : {}),
-          ...(spec.SemanticAlias ? { SemanticAlias: spec.SemanticAlias } : {}),
-          ...(spec.Params ? { Params: { ...spec.Params } } : {}),
+          ...(actionKey ? { ActionKey: actionKey } : {}),
+          ...(semanticAlias ? { SemanticAlias: semanticAlias } : {}),
+          ...(spec.Params && typeof spec.Params === 'object' && !Array.isArray(spec.Params)
+            ? { Params: { ...spec.Params } }
+            : {}),
         });
       }
     }
@@ -314,11 +496,19 @@ function applyRuleActions(
   }
 }
 
-function parseJSON<T>(raw: string): T | null {
+function parsePlainObject(raw: string): Record<string, unknown> | null {
+  if (typeof raw !== 'string') return null;
   try {
     const parsed: unknown = JSON.parse(raw);
-    return parsed && typeof parsed === 'object' ? (parsed as T) : null;
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+      ? (parsed as Record<string, unknown>)
+      : null;
   } catch {
     return null;
   }
+}
+
+function parseJSON<T>(raw: string): T | null {
+  const obj = parsePlainObject(raw);
+  return obj ? (obj as T) : null;
 }

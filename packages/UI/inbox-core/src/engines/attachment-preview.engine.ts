@@ -4,8 +4,28 @@
  * builds XSS-safe image data URLs, and performs bounded zero-dependency DOCX paragraph extraction.
  */
 
+import { BlockExternalEmailImages } from './email-html.engine.js';
+import { DecodeBasicHtmlEntities } from './email-quote.engine.js';
+import { StripDisallowedHtmlLinear } from './message-format.engine.js';
+
 /** High-level safe preview renderer category for an attachment. */
-export type InboxAttachmentPreviewKind = 'image' | 'pdf' | 'text' | 'docx' | 'unsupported';
+export type InboxAttachmentPreviewKind =
+  | 'image'
+  | 'pdf'
+  | 'spreadsheet'
+  | 'html'
+  | 'markdown'
+  | 'text'
+  | 'docx'
+  | 'unsupported';
+
+/**
+ * Strict Content Security Policy injected into every sandboxed HTML attachment preview `srcdoc`:
+ * allows inline CSS styles and inline `data:` images/fonts while blocking ALL scripts, plugins,
+ * frames, forms, and external network tracking requests.
+ */
+export const SANDBOXED_HTML_PREVIEW_CSP =
+  "default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:;";
 
 /** Semantic badge tone key for file-type badges in attachment cards. */
 export type InboxAttachmentBadgeTone = 'pdf' | 'doc' | 'xls' | 'ppt' | 'img' | 'file';
@@ -82,13 +102,25 @@ const IMAGE_EXT_TO_MIME: Readonly<Record<string, string>> = {
   avif: 'image/avif',
 };
 
+const SPREADSHEET_EXTENSIONS = new Set<string>(['xlsx', 'xls', 'csv', 'tsv']);
+
+const SPREADSHEET_MIME_SET = new Set<string>([
+  'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  'application/vnd.ms-excel',
+  'application/msexcel',
+  'application/x-excel',
+  'application/x-msexcel',
+  'text/csv',
+  'application/csv',
+  'text/tab-separated-values',
+]);
+
+const HTML_EXTENSIONS = new Set<string>(['html', 'htm']);
+const MARKDOWN_EXTENSIONS = new Set<string>(['md', 'markdown']);
+
 const TEXT_EXTENSIONS = new Set<string>([
   'txt',
-  'csv',
-  'tsv',
   'json',
-  'md',
-  'markdown',
   'log',
   'xml',
   'yaml',
@@ -110,8 +142,6 @@ const TEXT_EXTENSIONS = new Set<string>([
   'ini',
   'toml',
   'env',
-  'html',
-  'htm',
   'graphql',
   'gql',
   'ics',
@@ -306,9 +336,12 @@ export function NormalizeAttachmentContentType(contentType?: string | null): str
 }
 
 /**
- * Classify an attachment into a safe preview renderer kind (`image`, `pdf`, `text`, `docx`, `unsupported`).
- * HTML attachments (`text/html`, `.html`) intentionally route to `'text'` so untrusted HTML is displayed
- * strictly as plain source text inside `<pre>` with zero script execution.
+ * Classify an attachment into a safe preview renderer kind
+ * (`image`, `pdf`, `spreadsheet`, `html`, `markdown`, `text`, `docx`, `unsupported`).
+ * HTML attachments (`text/html`, `.html`, `.htm`) route to `'html'` for strictly sandboxed
+ * `<iframe sandbox="" srcdoc="...">` preview with strict CSP + `Preview | Source` toggle;
+ * Markdown attachments (`text/markdown`, `.md`, `.markdown`) route to `'markdown'` for
+ * AST-rendered sanitized Markdown preview + `Preview | Source` toggle.
  */
 export function ClassifyAttachmentForPreview(
   fileName: string,
@@ -344,6 +377,25 @@ export function ClassifyAttachmentForPreview(
     };
   }
 
+  if (
+    SPREADSHEET_MIME_SET.has(rawMime) ||
+    rawMime.includes('spreadsheet') ||
+    rawMime.includes('excel') ||
+    SPREADSHEET_EXTENSIONS.has(ext)
+  ) {
+    const resolvedSheetMime =
+      rawMime === 'application/octet-stream' ? (EXTENSION_TO_MIME[ext] ?? 'application/vnd.ms-excel') : rawMime;
+    return {
+      Kind: 'spreadsheet',
+      NormalizedContentType: resolvedSheetMime,
+      FileExtension: ext || 'xlsx',
+      IconClass: 'fa-regular fa-file-excel',
+      KindLabel: ext === 'csv' ? 'CSV' : ext === 'tsv' ? 'TSV' : 'Spreadsheet',
+      CanPrint: true,
+      IsJson: false,
+    };
+  }
+
   if (rawMime === DOCX_MIME || ext === 'docx') {
     return {
       Kind: 'docx',
@@ -351,6 +403,30 @@ export function ClassifyAttachmentForPreview(
       FileExtension: ext || 'docx',
       IconClass: 'fa-regular fa-file-word',
       KindLabel: 'Word Document',
+      CanPrint: true,
+      IsJson: false,
+    };
+  }
+
+  if (rawMime === 'text/html' || rawMime === 'application/xhtml+xml' || HTML_EXTENSIONS.has(ext)) {
+    return {
+      Kind: 'html',
+      NormalizedContentType: 'text/html',
+      FileExtension: ext || 'html',
+      IconClass: 'fa-regular fa-file-code',
+      KindLabel: 'HTML Document',
+      CanPrint: true,
+      IsJson: false,
+    };
+  }
+
+  if (rawMime === 'text/markdown' || rawMime === 'text/x-markdown' || MARKDOWN_EXTENSIONS.has(ext)) {
+    return {
+      Kind: 'markdown',
+      NormalizedContentType: 'text/markdown',
+      FileExtension: ext || 'md',
+      IconClass: 'fa-regular fa-file-lines',
+      KindLabel: 'Markdown',
       CanPrint: true,
       IsJson: false,
     };
@@ -385,6 +461,28 @@ export function ClassifyAttachmentForPreview(
     CanPrint: false,
     IsJson: false,
   };
+}
+
+/**
+ * Verify that raw bytes contain a valid `%PDF-` header signature within the first 1024 bytes
+ * (per PDF 1.7 / ISO 32000-1 spec), ensuring non-PDF HTML/script payloads are never loaded
+ * into an unsandboxed PDF viewer frame.
+ */
+export function IsValidPdfBytes(bytes: Uint8Array): boolean {
+  if (!bytes || bytes.byteLength < 5) return false;
+  const searchLimit = Math.min(bytes.byteLength - 4, 1024);
+  for (let i = 0; i < searchLimit; i++) {
+    if (
+      bytes[i] === 0x25 && // %
+      bytes[i + 1] === 0x50 && // P
+      bytes[i + 2] === 0x44 && // D
+      bytes[i + 3] === 0x46 && // F
+      bytes[i + 4] === 0x2d // -
+    ) {
+      return true;
+    }
+  }
+  return false;
 }
 
 /** Decode a Base64 string into raw bytes cleanly across browser, jsdom, and Node runtimes. */
@@ -724,4 +822,178 @@ function resolveBinaryKindLabel(mime: string, ext: string): string {
     return `${ext.toUpperCase()} File`;
   }
   return 'Attachment';
+}
+
+const HTML_PREVIEW_BLOCK_TAGS = new Set<string>([
+  'script',
+  'noscript',
+  'iframe',
+  'frame',
+  'frameset',
+  'object',
+  'embed',
+  'applet',
+  'base',
+  'portal',
+  'foreignobject',
+  'audio',
+  'video',
+]);
+
+const HTML_PREVIEW_VOID_TAGS = new Set<string>(['link']);
+
+const UNSAFE_HTML_URI_ATTR_RE =
+  /(^|[\s/"'])(href|xlink:href|src|action|formaction|data|srcdoc)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>"']+))/gi;
+
+const SANDBOXED_HTML_CSP_META = `<meta http-equiv="Content-Security-Policy" content="${SANDBOXED_HTML_PREVIEW_CSP}">`;
+
+const SANDBOXED_HTML_BASE_STYLE =
+  '<style>:where(:root){color-scheme:light;}:where(html,body){background-color:#ffffff;color:#111827;}</style>';
+
+const SANDBOXED_HTML_FRAGMENT_STYLE =
+  '<style>:where(:root){color-scheme:light;}:where(html,body){background-color:#ffffff;color:#111827;margin:0;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;line-height:1.6;}:where(body){padding:20px;}</style>';
+
+function isDangerousUriValue(rawValue: string): boolean {
+  const decoded = DecodeBasicHtmlEntities(rawValue);
+  let collapsed = '';
+  for (let i = 0; i < decoded.length; i++) {
+    const code = decoded.charCodeAt(i);
+    if (code > 32) {
+      collapsed += decoded[i]!;
+    }
+  }
+  const lower = collapsed.toLowerCase();
+  return (
+    lower.startsWith('javascript:') ||
+    lower.startsWith('vbscript:') ||
+    lower.startsWith('data:text/html') ||
+    lower.startsWith('data:application/xhtml')
+  );
+}
+
+function stripDangerousHtmlUriAttrs(html: string): string {
+  return html.replace(
+    UNSAFE_HTML_URI_ATTR_RE,
+    (
+      full,
+      leadSep: string,
+      attrName: string,
+      dq: string | undefined,
+      sq: string | undefined,
+      bare: string | undefined,
+    ) => {
+      const lowerAttr = attrName.toLowerCase();
+      const value = (dq ?? sq ?? bare ?? '').trim();
+      if (lowerAttr !== 'srcdoc' && !isDangerousUriValue(value)) {
+        return full;
+      }
+      const prefix = leadSep === '/' ? ' ' : leadSep === '"' || leadSep === "'" ? `${leadSep} ` : leadSep;
+      return `${prefix}data-mj-stripped-${lowerAttr.replace(/[^a-z]/g, '')}="blocked"`;
+    },
+  );
+}
+
+/**
+ * Quote-aware linear scan for the closing `>` of an HTML opening tag so quoted attribute values
+ * containing `>` (e.g. `<head data-x=">">`) never terminate the tag early.
+ */
+function findHtmlTagCloseIndex(html: string, openLtIndex: number): number {
+  let quote: '"' | "'" | null = null;
+  for (let i = openLtIndex + 1; i < html.length; i++) {
+    const ch = html[i]!;
+    if (quote !== null) {
+      if (ch === quote) quote = null;
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+    } else if (ch === '>') {
+      return i;
+    }
+  }
+  return -1;
+}
+
+/**
+ * Find the end index of a top-level opening `<head...>` or `<html...>` tag occurring strictly
+ * before any body/visible elements (linear scan, immune to attribute-quoted decoy tags).
+ */
+function findTopLevelTagEnd(html: string, targetTag: 'head' | 'html'): number {
+  let i = 0;
+  while (i < html.length) {
+    const lt = html.indexOf('<', i);
+    if (lt === -1) return -1;
+    const between = html.slice(i, lt);
+    if (between.trim().length > 0) {
+      return -1;
+    }
+    if (html.startsWith('<!--', lt)) {
+      const commentEnd = html.indexOf('-->', lt + 4);
+      if (commentEnd === -1) return -1;
+      i = commentEnd + 3;
+      continue;
+    }
+    const gt = findHtmlTagCloseIndex(html, lt);
+    if (gt === -1) return -1;
+    const rawTag = html.slice(lt + 1, gt).trim();
+    const tagMatch = /^([!?/]?[a-z][a-z0-9-]*)/i.exec(rawTag);
+    const tagName = tagMatch ? tagMatch[1]!.toLowerCase() : '';
+    if (tagName === targetTag) {
+      return gt + 1;
+    }
+    if (tagName === '!doctype' || (targetTag === 'head' && tagName === 'html')) {
+      i = gt + 1;
+      continue;
+    }
+    return -1;
+  }
+  return -1;
+}
+
+/**
+ * Prepare untrusted HTML attachment source for strictly sandboxed `<iframe sandbox="" srcdoc="...">`
+ * preview:
+ * 1. Strips `<script>`, `<iframe>`, `<frame>`, `<frameset>`, `<object>`, `<embed>`, `<applet>`,
+ *    `<base>`, `<portal>`, `<foreignObject>`, `<audio>`, `<video>`, `<link>`, ALL `<meta http-equiv=...>`,
+ *    inline `on*=` event handlers, `srcdoc=`, and `javascript:`/`vbscript:`/`data:text/html` URI attributes.
+ * 2. Neutralizes external remote image/CSS `url(...)`/`@import` tracking requests (preserving `data:`).
+ * 3. Injects strict CSP `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:;">`
+ *    at the start of `<head>` plus a zero-specificity readable light-canvas fallback style.
+ */
+export function BuildSandboxedHtmlPreviewDocument(rawHtml: string): string {
+  const noNulls = (rawHtml ?? '').replace(/\u0000/g, '');
+  let cleaned = StripDisallowedHtmlLinear(noNulls, {
+    BlockTags: HTML_PREVIEW_BLOCK_TAGS,
+    VoidOrSingleTags: HTML_PREVIEW_VOID_TAGS,
+    StripMetaRefresh: true,
+    StripAllMetaHttpEquiv: true,
+  });
+  cleaned = stripDangerousHtmlUriAttrs(cleaned);
+  cleaned = BlockExternalEmailImages(cleaned).Html;
+
+  const headEnd = findTopLevelTagEnd(cleaned, 'head');
+  if (headEnd !== -1) {
+    return `${cleaned.slice(0, headEnd)}${SANDBOXED_HTML_CSP_META}${SANDBOXED_HTML_BASE_STYLE}${cleaned.slice(headEnd)}`;
+  }
+
+  const htmlEnd = findTopLevelTagEnd(cleaned, 'html');
+  if (htmlEnd !== -1) {
+    return `${cleaned.slice(0, htmlEnd)}<head><meta charset="utf-8">${SANDBOXED_HTML_CSP_META}${SANDBOXED_HTML_BASE_STYLE}</head>${cleaned.slice(htmlEnd)}`;
+  }
+
+  return `<!DOCTYPE html><html><head><meta charset="utf-8">${SANDBOXED_HTML_CSP_META}${SANDBOXED_HTML_FRAGMENT_STYLE}</head><body>${cleaned}</body></html>`;
+}
+
+/** The inline pane holds decoded bytes and a Base64 copy at once. Leave larger documents to the native viewer. */
+export const MAX_INLINE_PREVIEW_BYTES = 10 * 1024 * 1024;
+
+export function CanPreviewInboxDocument(fileName: string, contentType?: string | null, sizeBytes?: number | null): boolean {
+  if (sizeBytes != null && (!Number.isSafeInteger(sizeBytes) || sizeBytes < 0 || sizeBytes > MAX_INLINE_PREVIEW_BYTES)) return false;
+  const mime = InferAttachmentMimeType(fileName, contentType);
+  const { Kind, FileExtension, NormalizedContentType } = ClassifyAttachmentForPreview(fileName, mime);
+  if (/^(?:docx?|xlsx?|pptx?|svg)$/i.test(FileExtension) || mime === 'image/svg+xml') return false;
+  return Kind === 'pdf' || Kind === 'html' || Kind === 'markdown' ||
+    (Kind === 'image' && NormalizedContentType !== 'image/svg+xml') ||
+    (Kind === 'text' && (NormalizedContentType.startsWith('text/') || NormalizedContentType === 'application/json' ||
+      NormalizedContentType.endsWith('+json')));
 }

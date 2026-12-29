@@ -52,6 +52,9 @@ export interface ResolveGuestArtifactSnapshotOutput {
     Configuration?: string;
     /** Server-verified frozen block/table provenance so guest viewers can display trust badges. */
     FrozenProvenance?: GuestFrozenProvenanceItem[];
+    HasGuestMedia?: boolean;
+    MediaKind?: 'Image' | 'Video' | 'Audio';
+    MimeType?: string;
     /** Share expiration ISO timestamp. */
     ExpiresAt?: string;
     /** Always true — external guest views are strictly read-only. */

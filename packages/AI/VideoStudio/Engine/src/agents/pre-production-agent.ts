@@ -22,6 +22,7 @@ import {
 import { GenerateRequestedAssets } from '../generation/generate-assets.js';
 import { FindBrandKitForSpec } from '../generation/generation-policy.js';
 import { RunNarrationPipeline } from '../narration/narration-pipeline.js';
+import { StoredFileNarrationStemCache } from '../narration/narration-stem-cache.js';
 import type {
     FilmDurationBounds,
     NarrationIssue,
@@ -612,6 +613,12 @@ export class VideoStudioPreProductionAgent extends BaseAgent {
 
             const filmBounds = await this.resolveFilmBounds(workingSpec, contextUser);
             const pronunciationNotes = await this.resolvePronunciationNotes(workingSpec, contextUser);
+            const stemCache = new StoredFileNarrationStemCache({
+                ContextUser: contextUser,
+                Provider: this.ProviderToUse,
+                StorageAccountID: storageAccountId,
+                AgentRunID: this.AgentRun?.ID || undefined,
+            });
             const narrationResult = await RunNarrationPipeline(workingSpec, {
                 ...(pronunciationNotes ? { PronunciationNotes: pronunciationNotes } : {}),
                 ContextUser: contextUser,
@@ -624,6 +631,7 @@ export class VideoStudioPreProductionAgent extends BaseAgent {
                 CancellationToken: params.cancellationToken,
                 APIKeys: params.apiKeys,
                 CredentialScope: params.CredentialScope,
+                StemCache: stemCache,
                 RequireDurableStorage: true,
             });
 

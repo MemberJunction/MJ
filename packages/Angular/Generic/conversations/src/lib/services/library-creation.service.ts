@@ -23,14 +23,27 @@ import {
 } from '@memberjunction/core-entities';
 import { EscapeSQLString, UUIDsEqual } from '@memberjunction/global';
 import { GraphQLDataProvider, GraphQLFileStorageClient } from '@memberjunction/graphql-dataprovider';
-import { ArtifactFileService, DocumentImportExportService, SlideDeckExportService } from '@memberjunction/ng-artifacts';
+import {
+  ArtifactFileService,
+  CreateStarterMediaProjectSpec,
+  DocumentImportExportService,
+  SlideDeckExportService,
+  type StarterMediaBriefOptions,
+} from '@memberjunction/ng-artifacts';
 import { CollectionPermissionService } from './collection-permission.service';
 import { GraphQLAttachmentBlobStore } from './graphql-attachment-blob-store';
 
 /**
  * First-class blank artifact starter templates surfaced in the Library Hub & Create dialog.
  */
-export type LibraryStarterKind = 'document' | 'spreadsheet' | 'presentation' | 'query';
+export type LibraryStarterKind =
+  | 'document'
+  | 'spreadsheet'
+  | 'presentation'
+  | 'query'
+  | 'image_production'
+  | 'video_production'
+  | 'audio_production';
 
 /**
  * Export formats supported when publishing a native Library artifact version directly to an external Connected Drive.
@@ -86,6 +99,8 @@ export interface CreateBlankArtifactOptions {
   Kind: LibraryStarterKind;
   Title: string;
   Description?: string;
+  /** Optional creative brief / prompt / Brand Kit / format defaults for Media Production starters. */
+  MediaBrief?: StarterMediaBriefOptions;
   CollectionID?: string | null;
   EnvironmentID?: string;
   CurrentUser: UserInfo;
@@ -247,6 +262,8 @@ export interface CreatedLibraryArtifactResult {
   Version: MJArtifactVersionEntity;
   ArtifactType: MJArtifactTypeEntity;
   CollectionLink: MJCollectionArtifactEntity | null;
+  /** When true, the host Library surface immediately navigates to Video Studio with the production open. */
+  OpenInVideoStudio?: boolean;
 }
 
 const CONVERTIBLE_EXTENSIONS = new Set(['docx', 'md', 'markdown', 'txt', 'xlsx', 'csv', 'sql', 'json']);
@@ -346,6 +363,24 @@ export class LibraryCreationService {
           types.find((t) => t.Name.toLowerCase() === 'sql') ??
           types.find((t) => t.ContentType?.toLowerCase() === 'application/sql')
         );
+      case 'image_production':
+        return (
+          types.find((t) => t.Name.toLowerCase() === 'image production') ??
+          types.find((t) => t.Name.toLowerCase() === 'media') ??
+          types.find((t) => t.DriverClass === 'MediaStudioViewerPlugin')
+        );
+      case 'video_production':
+        return (
+          types.find((t) => t.Name.toLowerCase() === 'video production') ??
+          types.find((t) => t.DriverClass === 'VideoProductionViewerPlugin') ??
+          types.find((t) => t.Name.toLowerCase() === 'media')
+        );
+      case 'audio_production':
+        return (
+          types.find((t) => t.Name.toLowerCase() === 'audio production') ??
+          types.find((t) => t.Name.toLowerCase() === 'media') ??
+          types.find((t) => t.DriverClass === 'MediaStudioViewerPlugin')
+        );
       default: {
         const exhaustiveCheck: never = kind;
         return exhaustiveCheck;
@@ -356,7 +391,11 @@ export class LibraryCreationService {
   /**
    * Generates starter `Content` for a newly created blank native artifact.
    */
-  public BuildStarterContent(kind: LibraryStarterKind, title: string): string {
+  public BuildStarterContent(
+    kind: LibraryStarterKind,
+    title: string,
+    mediaBrief?: StarterMediaBriefOptions,
+  ): string {
     const cleanTitle = title.trim() || this.defaultTitleForStarter(kind);
     switch (kind) {
       case 'document':
@@ -396,6 +435,42 @@ export class LibraryCreationService {
           'ORDER BY __mj_UpdatedAt DESC;',
         ].join('\n');
 
+      case 'image_production':
+        return JSON.stringify(
+          CreateStarterMediaProjectSpec(
+            'image',
+            `media-img-${Date.now().toString(36)}`,
+            cleanTitle,
+            mediaBrief,
+          ),
+          null,
+          2,
+        );
+
+      case 'video_production':
+        return JSON.stringify(
+          CreateStarterMediaProjectSpec(
+            'video',
+            `media-vid-${Date.now().toString(36)}`,
+            cleanTitle,
+            mediaBrief,
+          ),
+          null,
+          2,
+        );
+
+      case 'audio_production':
+        return JSON.stringify(
+          CreateStarterMediaProjectSpec(
+            'audio',
+            `media-aud-${Date.now().toString(36)}`,
+            cleanTitle,
+            mediaBrief,
+          ),
+          null,
+          2,
+        );
+
       default: {
         const exhaustiveCheck: never = kind;
         return exhaustiveCheck;
@@ -404,7 +479,7 @@ export class LibraryCreationService {
   }
 
   /**
-   * Creates a new blank collaborative Document, Spreadsheet, Presentation, or SQL Query in Native Library.
+   * Creates a new blank collaborative Document, Spreadsheet, Presentation, Media Production, or SQL Query in Native Library.
    */
   public async CreateBlankArtifact(
     options: CreateBlankArtifactOptions,
@@ -417,11 +492,13 @@ export class LibraryCreationService {
     }
 
     const cleanTitle = options.Title.trim() || this.defaultTitleForStarter(options.Kind);
-    const content = this.BuildStarterContent(options.Kind, cleanTitle);
+    const content = this.BuildStarterContent(options.Kind, cleanTitle, options.MediaBrief);
+    const resolvedDescription =
+      options.Description?.trim() || options.MediaBrief?.Prompt?.trim() || null;
 
     return this.persistArtifactAndVersion({
       Title: cleanTitle,
-      Description: options.Description?.trim() || null,
+      Description: resolvedDescription,
       ArtifactType: matchedType,
       ContentMode: 'Text',
       Content: content,
@@ -1500,6 +1577,12 @@ export class LibraryCreationService {
         return 'Untitled Presentation';
       case 'query':
         return 'Untitled Data Query';
+      case 'image_production':
+        return 'Untitled Image Production';
+      case 'video_production':
+        return 'Untitled Video Production';
+      case 'audio_production':
+        return 'Untitled Audio Production';
       default: {
         const exhaustiveCheck: never = kind;
         return exhaustiveCheck;

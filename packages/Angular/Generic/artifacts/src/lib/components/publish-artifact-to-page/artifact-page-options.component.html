@@ -1,0 +1,120 @@
+<fieldset [disabled]="Busy" class="page-options">
+  <legend>Page settings</legend>
+  <label class="wide">Destination
+    <select [(ngModel)]="Draft.Destination">
+      <option value="New">Create New Page</option>
+      <option value="Existing">Add to Existing Page</option>
+    </select>
+  </label>
+  @if (Draft.Destination === 'New') {
+    <label>Page name
+      <input type="text" maxlength="200" required [ngModel]="Draft.Name" (ngModelChange)="Draft.ChangeName($event)" />
+    </label>
+    <label>Slug
+      <input type="text" required [maxlength]="MaxSlug" [ngModel]="Draft.Slug" (ngModelChange)="Draft.ChangeSlug($event)"
+             [attr.aria-invalid]="!ValidSlug(Draft.Slug)" />
+    </label>
+    @if (!ValidSlug(Draft.Slug)) {
+      <small class="wide" role="alert">Use lowercase letters and numbers with single hyphens between words.</small>
+    }
+    @if (Domains.length) {
+      <label class="wide">Domain
+        <select [(ngModel)]="Draft.PageDomainID">
+          <option value="">Default domain</option>
+          @for (domain of Domains; track domain.ID) {
+            <option [value]="domain.ID">{{ domain.Hostname }}</option>
+          }
+        </select>
+      </label>
+    }
+  } @else {
+    <label class="wide">Page
+      <select [(ngModel)]="Draft.PageID" required>
+        <option value="">Select a Page</option>
+        @for (page of Pages; track page.ID) {
+          <option [value]="page.ID">{{ page.Name }} /{{ page.Slug }} · {{ page.Status }}</option>
+        }
+      </select>
+    </label>
+    @if (LoadError) {
+      <mj-alert class="wide" Variant="error">Could not load accessible Pages. Check your permissions and reopen this dialog.</mj-alert>
+    } @else {
+      <mj-alert class="wide" Variant="warning">Publishing also releases all other changes in this Page’s draft.</mj-alert>
+    }
+  }
+  <label class="wide">Audience
+    <select [(ngModel)]="Draft.Audience">
+      <option value="Authenticated">Authenticated Only</option>
+      <option value="Public">Public (Anonymous)</option>
+      <option value="Both">Both (Public Snapshot + Open in MJ)</option>
+    </select>
+  </label>
+  @if (Draft.Audience !== 'Authenticated') {
+    <label>Snapshot policy
+      <select [(ngModel)]="Draft.Mode">
+        <option value="Frozen">Frozen at publish</option>
+        <option value="Scheduled">Scheduled</option>
+      </select>
+    </label>
+    @if (Draft.Mode === 'Scheduled') {
+      <label>Refresh frequency
+        <select [(ngModel)]="Draft.Frequency">
+          @for (frequency of ['Hourly', 'Daily', 'Weekly', 'Custom']; track frequency) {
+            <option [value]="frequency">{{ frequency }}</option>
+          }
+        </select>
+      </label>
+      @if (Draft.Frequency === 'Custom') {
+        <label class="wide">Minutes between refreshes ({{ MinMinutes }}–{{ MaxMinutes }})
+          <input type="number" required step="1" [min]="MinMinutes" [max]="MaxMinutes" [(ngModel)]="Draft.Minutes" />
+        </label>
+      }
+    }
+  }
+  <label>Embed chrome
+    <select [(ngModel)]="Draft.Chrome">
+      <option value="content-only">Content-Only</option>
+      <option value="minimal">Minimal</option>
+      <option value="full">Full</option>
+    </select>
+  </label>
+  @if (Media && Draft.Audience !== 'Authenticated') {
+    <div class="wide playback">
+      <label><input type="checkbox" [(ngModel)]="Draft.Playback.AutoplayMuted" /> Autoplay Muted</label>
+      <label><input type="checkbox" [(ngModel)]="Draft.Playback.Loop" /> Loop</label>
+      <label><input type="checkbox" [(ngModel)]="Draft.Playback.ShowControls" /> Show Controls</label>
+    </div>
+  }
+  @if (SupportsSources && Draft.Audience !== 'Authenticated') {
+    <details class="wide">
+      <summary>Approved source columns</summary>
+      <p>For each view or saved query, enter the block path and the fields approved for public release.</p>
+      @for (source of Draft.Sources; track source) {
+        <div class="source-row">
+          <label>Block path<input [(ngModel)]="source.Path" placeholder="orders" required /></label>
+          <label>Columns<input [(ngModel)]="source.Fields" placeholder="Region, Total" required /></label>
+          <button mjButton type="button" variant="flat" size="sm" (click)="Draft.Sources.splice($index, 1)">Remove</button>
+        </div>
+      }
+      @if (!Draft.ApprovedColumns) {
+        <small role="alert">Use a unique path and at least one column for each block.</small>
+      }
+      <button mjButton type="button" variant="outline" size="sm" (click)="Draft.Sources.push({ Path: '', Fields: '' })">
+        Add source
+      </button>
+    </details>
+  }
+  @if (ContainsRestrictedData || Draft.Audience !== 'Authenticated') {
+    <mj-alert class="wide" Variant="warning" data-testid="page-disclosure">
+      @if (ContainsRestrictedData) { This version may contain restricted data. }
+      @if (Draft.Audience !== 'Authenticated') {
+        Anyone can view and save the public snapshot. Confirm you have permission to release this content.
+        @if (Draft.Destination === 'Existing') {
+          If edge caching is enabled, cached HTML may remain visible for up to six minutes after unpublishing.
+        }
+      } @else {
+        Opening the artifact requires sign-in and permission in MJ.
+      }
+    </mj-alert>
+  }
+</fieldset>

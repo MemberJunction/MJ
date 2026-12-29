@@ -153,7 +153,7 @@ describe('MJDiagramCanvasController (L1 Vanilla DOM/SVG)', () => {
         expect(ctrl.Document.Direction).toBe('vertical');
         expect(ctrl.ExportSvg()).toContain('<svg ');
         expect(ctrl.ExportMermaid()).toContain('flowchart TD');
-        expect(JSON.parse(ctrl.ExportJson())).toHaveProperty('SchemaVersion', 1);
+        expect(JSON.parse(ctrl.ExportJson())).toHaveProperty('SchemaVersion', 2);
 
         ctrl.Destroy();
     });

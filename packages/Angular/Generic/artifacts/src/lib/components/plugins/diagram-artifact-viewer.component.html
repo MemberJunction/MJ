@@ -1,0 +1,48 @@
+<div class="mj-diagram-artifact-viewer" [ngClass]="cssClass">
+  @if (ParseError) {
+    <div class="diagram-error-state" role="alert">
+      <i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i>
+      <div class="diagram-error-copy">
+        <strong>Unable to render Diagram artifact</strong>
+        <span>{{ ParseError }}</span>
+      </div>
+    </div>
+  } @else {
+    <mj-diagram-studio
+      [Document]="RenderDocument"
+      [ReadOnly]="EffectiveReadOnly"
+      [Schemas]="AuthorizedSchemas"
+      [SchemaDrift]="SchemaDrift"
+      [LiveMetadataSnapshot]="LiveMetadataSnapshot"
+      [BaseRevision]="BaseRevision"
+      [FlsGuardActive]="FlsGuardActive"
+      [HasLiveBindings]="HasLiveBindings"
+      [FrozenMode]="FrozenMode"
+      [FrozenSnapshotVerified]="FrozenSnapshotVerified"
+      [StatusError]="StatusError"
+      [CanHostUndo]="CanHostUndo"
+      [CanHostRedo]="CanHostRedo"
+      [LiveRecordCount]="LiveRecordCount"
+      [LastSyncedLabel]="LastSyncedLabel"
+      [InspectedRecord]="InspectedRecord"
+      [ParkedDecorationIDs]="ParkedDecorationIDs"
+      [ViewerLabel]="ViewerLabel"
+      (AfterAddSchemaEntities)="OnAfterAddSchemaEntities($event)"
+      (AfterApplySchemaRefresh)="OnAfterApplySchemaRefresh($event)"
+      (AfterExportDiagram)="OnAfterExportDiagram($event)"
+      (OperationsRequested)="OnStudioOperationRequested($event)"
+      (DocumentChanged)="OnStudioDocumentChanged($event)"
+      (ElementActivated)="OnElementActivated($event)"
+      (RecordNavigationRequested)="OnRecordNavigationRequested($event)"
+      (RefreshLiveRequested)="RefreshLiveBindings()"
+      (FrozenModeChangeRequested)="OnFrozenModeChanged($event)"
+      (DismissDriftRequested)="OnDismissDrift()"
+      (ClosePreviewRequested)="OnClosePreview()"
+      (TogglePinRequested)="OnTogglePin($event)"
+      (SnapToParentRequested)="OnSnapToParent($event)"
+      (VisibilityChanged)="OnVisibilityChanged($event)"
+      (UndoRequested)="OnHostUndoRequested()"
+      (RedoRequested)="OnHostRedoRequested()">
+    </mj-diagram-studio>
+  }
+</div>

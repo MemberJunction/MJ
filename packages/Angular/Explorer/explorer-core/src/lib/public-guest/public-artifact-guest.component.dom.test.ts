@@ -2,11 +2,11 @@ import { Component, EventEmitter, Input, Output } from '@angular/core';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { ActivatedRoute } from '@angular/router';
 import { BehaviorSubject } from 'rxjs';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { IMetadataProvider } from '@memberjunction/core';
 import { MJArtifactVersionEntity } from '@memberjunction/core-entities';
 import { GraphQLDataProvider, GraphQLProviderConfigData } from '@memberjunction/graphql-dataprovider';
-import { RenderComponentFixture, Query } from '@memberjunction/ng-test-utils';
+import { Click, RenderComponentFixture, Query } from '@memberjunction/ng-test-utils';
 import {
   BuildPreVerifiedFrozenSnapshotsMap,
   DescribeGuestShareError,
@@ -86,6 +86,24 @@ function makeMockGraphQLProvider(
   return provider;
 }
 
+const guestStream = 'https://media.example.org/mj/media/b8d50b55-d7e7-454b-adfe-452e82206209?token=transient';
+
+function mediaFixture(kind: NonNullable<PublicArtifactGuestShareResult['MediaKind']>, stream: string | null = guestStream) {
+  const provider = Object.create(GraphQLDataProvider.prototype) as GraphQLDataProvider;
+  const config = new GraphQLProviderConfigData('', 'https://graphql.example.org/graphql', '', async () => '');
+  config.MJAPIURL = 'https://media.example.org/mj';
+  Object.defineProperty(provider, 'ConfigData', { value: config });
+  const snapshot = makeValidSharePayload({
+    HasGuestMedia: true, MediaKind: kind, ArtifactTypeName: kind,
+    Content: null, Configuration: null, DriverClass: null,
+  });
+  const request = vi.fn(async (query: string) => query.includes('MintGuestMediaAccessToken')
+    ? { MintGuestMediaAccessToken: { Success: !!stream, Url: stream } }
+    : { ResolveGuestArtifactSnapshot: { ...snapshot } });
+  provider.ExecuteGQL = request;
+  return { provider, request, snapshot };
+}
+
 async function settle(fixture: ComponentFixture<PublicArtifactGuestComponent>): Promise<void> {
   for (let i = 0; i < 6; i++) {
     await Promise.resolve();
@@ -128,9 +146,119 @@ async function renderGuestPage(options: {
 
 describe('PublicArtifactGuestComponent (Magic Link resource-share guest route)', () => {
   afterEach(() => {
+    TestBed.resetTestingModule();
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
-    TestBed.resetTestingModule();
+  });
+
+  describe('invite-bound native media', () => {
+    beforeEach(() => {
+      // jsdom has no playback engine. Observe both browser teardown calls.
+      vi.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(() => {});
+      vi.spyOn(HTMLMediaElement.prototype, 'load').mockImplementation(() => {});
+    });
+
+    it.each([['Image', 'img'], ['Video', 'video'], ['Audio', 'audio']] as const)(
+      'mounts %s from the zero-argument grant, without a plugin or persisted URL',
+      async (kind, tag) => {
+        const { provider, request } = mediaFixture(kind);
+        const fixture = await renderGuestPage({ provider });
+        expect(request).toHaveBeenCalledTimes(2);
+        expect(request).toHaveBeenNthCalledWith(1, expect.stringMatching(/HasGuestMedia\s+MediaKind/), {});
+        expect(request).toHaveBeenNthCalledWith(2, expect.stringMatching(/mutation MintGuestMediaAccessToken\s*\{\s*MintGuestMediaAccessToken\s*\{/), {});
+        const native = Query(fixture, '.guest-media ' + tag)!;
+        expect(native.getAttribute('src')).toBe(guestStream);
+        expect(native.getAttribute(tag === 'img' ? 'alt' : 'aria-label')).toBe('Q4 Executive Strategy');
+        if (tag !== 'img') expect(native.hasAttribute('controls')).toBe(true);
+        if (tag === 'video') expect(native.hasAttribute('playsinline')).toBe(true);
+        expect(Query(fixture, '.stub-plugin-viewer')).toBeNull();
+        expect(fixture.componentInstance.GuestArtifactVersion).toBeNull();
+        expect(JSON.stringify(fixture.componentInstance.Payload)).not.toContain('transient');
+        fixture.destroy();
+        expect(native.hasAttribute('src')).toBe(false);
+        if (tag !== 'img') {
+          expect(HTMLMediaElement.prototype.pause).toHaveBeenCalled();
+          expect(HTMLMediaElement.prototype.load).toHaveBeenCalled();
+        }
+      },
+    );
+
+    it.each(['REVOKED', 'EXPIRED'])('shows %s on initial load without requesting a player', async code => {
+      const { provider, request, snapshot } = mediaFixture('Video');
+      Object.assign(snapshot, { Success: false, Valid: false, ErrorCode: code });
+      const fixture = await renderGuestPage({ provider });
+      expect(request).toHaveBeenCalledTimes(1);
+      expect(fixture.componentInstance.ErrorCode).toBe(code);
+      expect(Query(fixture, '.guest-media')).toBeNull();
+    });
+
+    it.each(['REVOKED', 'EXPIRED'])('clears the player, verifies once and reports %s on stream failure', async code => {
+      const { provider, request, snapshot } = mediaFixture('Audio');
+      const fixture = await renderGuestPage({ provider });
+      Object.assign(snapshot, { Success: false, Valid: false, ErrorCode: code });
+      const audio = Query(fixture, 'audio')!;
+      audio.dispatchEvent(new Event('error'));
+      await settle(fixture);
+      expect(request).toHaveBeenCalledTimes(3);
+      expect(audio.hasAttribute('src')).toBe(false);
+      expect(Query(fixture, '.guest-media')).toBeNull();
+      expect(fixture.componentInstance.GuestMedia).toBeNull();
+      expect(fixture.componentInstance.ErrorCode).toBe(code);
+      expect(Query(fixture, '.guest-error-title')?.textContent?.toUpperCase()).toContain(code);
+    });
+
+    it('handles revocation between verification and token issuance', async () => {
+      const { provider, request, snapshot } = mediaFixture('Video', null);
+      request.mockResolvedValueOnce({ ResolveGuestArtifactSnapshot: { ...snapshot } });
+      Object.assign(snapshot, { Success: false, Valid: false, ErrorCode: 'REVOKED' });
+      const fixture = await renderGuestPage({ provider });
+      await settle(fixture);
+      expect(fixture.componentInstance.ErrorCode).toBe('REVOKED');
+      expect(Query(fixture, 'video')).toBeNull();
+    });
+
+    it('ignores a late grant after a newer verification has revoked access', async () => {
+      const { provider, request, snapshot } = mediaFixture('Video');
+      let issue!: () => void;
+      const pending = new Promise<void>(resolve => { issue = resolve; });
+      request.mockResolvedValueOnce({ ResolveGuestArtifactSnapshot: { ...snapshot } });
+      request.mockImplementationOnce(async () => {
+        await pending;
+        return { MintGuestMediaAccessToken: { Success: true, Url: guestStream } };
+      });
+      const fixture = await renderGuestPage({ provider });
+      expect(request).toHaveBeenCalledTimes(2);
+      Object.assign(snapshot, { Success: false, Valid: false, ErrorCode: 'REVOKED' });
+      await fixture.componentInstance.LoadGuestShare();
+      issue();
+      await settle(fixture);
+      expect(fixture.componentInstance.ErrorCode).toBe('REVOKED');
+      expect(fixture.componentInstance.GuestMedia).toBeNull();
+      expect(Query(fixture, 'video')).toBeNull();
+    });
+
+    it('rejects an unapproved storage URL and never copies it into the error banner', async () => {
+      const { provider, request } = mediaFixture('Image', 'https://storage.example.org/raw?key=private');
+      const fixture = await renderGuestPage({ provider });
+      await settle(fixture);
+      expect(fixture.componentInstance.ErrorCode).toBe('MEDIA_UNAVAILABLE');
+      expect(request).toHaveBeenCalledTimes(3);
+      expect((fixture.nativeElement as HTMLElement).innerHTML).not.toContain('storage.example.org');
+      expect(Query(fixture, 'img')).toBeNull();
+    });
+
+    it('does not loop when the file fails despite the invite remaining valid', async () => {
+      const { provider, request } = mediaFixture('Image');
+      const fixture = await renderGuestPage({ provider });
+      Query(fixture, 'img')!.dispatchEvent(new Event('error'));
+      await settle(fixture);
+      expect(request).toHaveBeenCalledTimes(3);
+      expect(fixture.componentInstance.ErrorCode).toBe('MEDIA_UNAVAILABLE');
+      Click(fixture, '.guest-error-actions button');
+      await settle(fixture);
+      expect(request).toHaveBeenCalledTimes(5);
+      expect(Query(fixture, 'img')?.getAttribute('src')).toBe(guestStream);
+    });
   });
 
   it('strips residual secret keys via SanitizeGuestConfigurationJson', () => {

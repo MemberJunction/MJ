@@ -1,0 +1,187 @@
+.ski-studio {
+    display: flex;
+    flex-direction: column;
+    gap: var(--mj-space-4);
+}
+
+.ski-triggers-card,
+.ski-instructions-card {
+    border-radius: var(--mj-radius-lg);
+    background: var(--mj-bg-surface);
+    border: 1px solid var(--mj-border-default);
+    box-shadow: var(--mj-shadow-sm);
+    overflow: hidden;
+}
+
+.ski-triggers-head,
+.ski-instructions-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--mj-space-3);
+    flex-wrap: wrap;
+    padding: var(--mj-space-3) var(--mj-space-4);
+    background: var(--mj-bg-surface-card);
+    border-bottom: 1px solid var(--mj-border-subtle);
+}
+
+.ski-triggers-title,
+.ski-instructions-title-wrap {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--mj-space-2);
+    flex-wrap: wrap;
+    font-size: var(--mj-text-sm);
+    font-weight: var(--mj-font-bold);
+    color: var(--mj-text-primary);
+}
+
+.ski-triggers-title i,
+.ski-instructions-icon {
+    color: var(--mj-brand-primary);
+}
+
+.ski-triggers-hint {
+    font-size: var(--mj-text-xs);
+    color: var(--mj-text-muted);
+}
+
+.ski-triggers-grid {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: var(--mj-space-3);
+    padding: var(--mj-space-4);
+}
+
+@media (max-width: 960px) {
+    .ski-triggers-grid {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+}
+
+.ski-trigger-field {
+    display: flex;
+    flex-direction: column;
+    gap: var(--mj-space-1-5);
+    min-width: 0;
+}
+
+.ski-field-label {
+    font-size: var(--mj-text-xs);
+    font-weight: var(--mj-font-semibold);
+    text-transform: uppercase;
+    letter-spacing: 0.03em;
+    color: var(--mj-text-muted);
+}
+
+.ski-input {
+    width: 100%;
+    box-sizing: border-box;
+}
+
+.ski-value {
+    font-size: var(--mj-text-sm);
+    font-weight: var(--mj-font-semibold);
+    color: var(--mj-text-primary);
+}
+
+.ski-badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    align-self: flex-start;
+    padding: 3px 10px;
+    border-radius: var(--mj-radius-full);
+    font-size: var(--mj-text-xs);
+    font-weight: var(--mj-font-semibold);
+}
+
+.ski-badge--auto {
+    background: var(--mj-status-warning-bg);
+    color: var(--mj-status-warning-text);
+}
+
+.ski-badge--info {
+    background: var(--mj-status-info-bg);
+    color: var(--mj-status-info-text);
+}
+
+.ski-instructions-title {
+    margin: 0;
+    font-size: var(--mj-text-sm);
+    font-weight: var(--mj-font-bold);
+    color: var(--mj-text-primary);
+}
+
+.ski-metric-chip {
+    padding: 2px 8px;
+    border-radius: var(--mj-radius-full);
+    font-size: 11px;
+    font-weight: var(--mj-font-semibold);
+    background: var(--mj-bg-surface-sunken);
+    color: var(--mj-text-secondary);
+}
+
+.ski-instructions-actions {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--mj-space-2);
+}
+
+.ski-mode-toggle {
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+    padding: 2px;
+    border-radius: var(--mj-radius-md);
+    background: var(--mj-bg-surface-sunken);
+    border: 1px solid var(--mj-border-default);
+}
+
+.ski-toggle-btn {
+    padding: 4px 10px;
+    border: 0;
+    border-radius: var(--mj-radius-sm);
+    background: transparent;
+    color: var(--mj-text-secondary);
+    font-family: inherit;
+    font-size: var(--mj-text-xs);
+    font-weight: var(--mj-font-semibold);
+    cursor: pointer;
+    transition: background var(--mj-transition-base), color var(--mj-transition-base);
+}
+
+.ski-toggle-btn:hover {
+    color: var(--mj-text-primary);
+}
+
+.ski-toggle-btn.active {
+    background: var(--mj-bg-surface);
+    color: var(--mj-brand-primary);
+    box-shadow: var(--mj-shadow-sm);
+}
+
+.ski-instructions-body {
+    padding: var(--mj-space-4);
+}
+
+.ski-markdown-surface {
+    font-size: var(--mj-text-sm);
+    line-height: var(--mj-leading-relaxed);
+    color: var(--mj-text-primary);
+}
+
+.ski-raw-surface {
+    margin: 0;
+    padding: var(--mj-space-4);
+    border-radius: var(--mj-radius-md);
+    border: 1px solid var(--mj-border-subtle);
+    background: var(--mj-bg-surface-sunken);
+    color: var(--mj-text-primary);
+    font-family: monospace;
+    font-size: 12.5px;
+    line-height: 1.55;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    overflow-x: auto;
+}

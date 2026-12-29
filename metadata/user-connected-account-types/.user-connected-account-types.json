@@ -11,7 +11,7 @@
         "authorizeUrl": "https://login.microsoftonline.com/{tenantId}/oauth2/v2.0/authorize",
         "tokenUrl": "https://login.microsoftonline.com/{tenantId}/oauth2/v2.0/token",
         "userInfoUrl": "https://graph.microsoft.com/v1.0/me",
-        "defaultScopes": "openid profile email offline_access User.Read User.ReadBasic.All Mail.ReadWrite Calendars.ReadWrite",
+        "defaultScopes": "openid profile email offline_access User.Read User.ReadBasic.All Mail.ReadWrite Calendars.ReadWrite Files.Read.All",
         "scopeParam": "scope",
         "extraAuthorizeParams": {
           "response_mode": "query",
@@ -83,6 +83,11 @@
             "scope": "Calendars.ReadWrite",
             "label": "Calendar (Read & Write)",
             "description": "Read and schedule Outlook calendar events"
+          },
+          {
+            "scope": "Files.Read.All",
+            "label": "OneDrive & SharePoint Files (Read)",
+            "description": "Preview OneDrive and SharePoint files shared in Outlook emails and Microsoft Teams chats"
           },
           {
             "scope": "OnlineMeetings.ReadWrite",

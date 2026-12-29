@@ -1,5 +1,7 @@
 import { Component, Input, Output, EventEmitter } from '@angular/core';
+import type { IMetadataProvider } from '@memberjunction/core';
 import { MJAIAgentRunStepEntity_AgentSkillInvocation } from '@memberjunction/core-entities';
+import type { FormNavigationEvent } from '@memberjunction/ng-base-forms';
 import { TimelineItem } from './ai-agent-run-timeline.component';
 
 @Component({
@@ -10,6 +12,8 @@ import { TimelineItem } from './ai-agent-run-timeline.component';
 })
 export class AIAgentRunStepNodeComponent {
   @Input() Item!: TimelineItem;
+  /** Optional metadata provider forwarded to `[mjRecordLink]` skill hovercards. */
+  @Input() Provider: IMetadataProvider | null = null;
 
   /** @deprecated Use {@link Item}. */
   @Input() set item(value: TimelineItem) {
@@ -270,6 +274,20 @@ export class AIAgentRunStepNodeComponent {
     const who = inv.ActivationType === 'requested' ? 'requested by the user (/skill mention)' : 'self-activated by the agent';
     const reason = inv.Reason ? ` — ${inv.Reason}` : '';
     return `${inv.SkillName}: ${who}${reason}`;
+  }
+
+  /** Opens the `MJ: AI Skills` record without triggering step-row selection. */
+  public OnSkillChipClick(event: MouseEvent, inv: MJAIAgentRunStepEntity_AgentSkillInvocation): void {
+    event.stopPropagation();
+    if (!inv?.SkillID) return;
+    this.NavigateToEntity.emit({ entityName: 'MJ: AI Skills', recordId: inv.SkillID });
+  }
+
+  /** Handles navigation triggered from the skill hovercard popover ("Open Skill →" or title link). */
+  public OnSkillPopoverNavigate(navEvent: FormNavigationEvent, inv: MJAIAgentRunStepEntity_AgentSkillInvocation): void {
+    const recordId = (navEvent.Kind === 'record' ? navEvent.PrimaryKey?.Values() : null) || inv?.SkillID;
+    if (!recordId) return;
+    this.NavigateToEntity.emit({ entityName: 'MJ: AI Skills', recordId });
   }
 
   GetAdditionalInfo(): string {

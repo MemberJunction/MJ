@@ -155,6 +155,7 @@ describe('ActionEngineServer server-bound hidden scope & receipt shaping', () =>
                 Name: 'Scoped Receipt Action',
                 DriverClass: 'ScopedReceiptAction',
                 Type: 'Custom',
+                Status: 'Active',
             } as MJActionEntityExtended,
             ContextUser: caller,
             SkipActionLog: true,

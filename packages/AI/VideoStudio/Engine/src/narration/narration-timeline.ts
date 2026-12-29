@@ -78,7 +78,8 @@ export type NarrationIssueCode =
     | 'NoWordTimings'
     | 'ClipNotStored'
     | 'CaptionsNotStored'
-    | 'StorageUnavailable';
+    | 'StorageUnavailable'
+    | 'Cancelled';
 
 /**
  * Structured warning or error produced during narration synthesis or timeline fitting.

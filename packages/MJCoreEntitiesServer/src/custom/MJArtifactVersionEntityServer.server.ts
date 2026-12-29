@@ -36,6 +36,7 @@ import {
 import {
     ArtifactExtractor,
     ArtifactPermissionEngine,
+    CheckRestrictedFileIdReuseForArtifacts,
     MakePreParsedWorkbookCacheKey,
     MJArtifactEntity,
     MJArtifactTypeEntity,
@@ -1072,6 +1073,36 @@ export class MJArtifactVersionEntityServer extends MJArtifactVersionEntity {
                                     lockCheck.Reason ?? 'Write rejected: draft update modifies a locked region.'
                                 );
                             }
+                        }
+                    }
+                }
+
+                if (provider.ProviderType === 'Database' && canQueryDb && IsValidUUID(authArtifactId)) {
+                    const rawVersionFileId = this.safeReadStringProp('FileID');
+                    const trimmedVersionFileId = rawVersionFileId ? rawVersionFileId.trim() : '';
+                    const versionFileIdField = this.safeGetField('FileID');
+                    const versionFileIdChanged =
+                        !this.IsSaved || !versionFileIdField || Boolean(versionFileIdField.Dirty);
+                    if (
+                        versionFileIdChanged &&
+                        trimmedVersionFileId.length > 0 &&
+                        IsValidUUID(trimmedVersionFileId)
+                    ) {
+                        const fileReuseGuard = await CheckRestrictedFileIdReuseForArtifacts(
+                            provider,
+                            trimmedVersionFileId,
+                            [authArtifactId],
+                            actor,
+                            {
+                                ContextLabel: `artifact '${authArtifactId}' version`
+                            }
+                        );
+                        if (!fileReuseGuard.Allowed) {
+                            return this.recordPermissionFailure(
+                                saveType,
+                                fileReuseGuard.Reason ??
+                                    'Permission denied: caller is not entitled to attach a restricted rendition FileID to this artifact version.'
+                            );
                         }
                     }
                 }

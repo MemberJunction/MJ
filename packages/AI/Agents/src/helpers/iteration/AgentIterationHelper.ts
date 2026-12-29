@@ -26,6 +26,7 @@ import { BuildConditionScratchpadScope } from '../../ScratchpadManager';
 import { AnswerNativeStepToolCall } from '../actions/NativeStepToolAnswer';
 import { DEFAULT_AGENT_HELPER_KEY } from '../AgentHelperResolver';
 import type { AgentRunContext } from '../AgentRunContext';
+import { EvaluateContextPayloadGuardrail } from '../limits/PayloadGuardrailHelper';
 import type {
     ForEachIterationResult,
     ForEachLoopResults,
@@ -459,6 +460,11 @@ export class AgentIterationHelper extends BaseAgentIterationHelper {
             const tokensDelta = Math.max(0, nowTokens - prevTokensTotal);
             prevTokensTotal = nowTokens;
 
+            const loopPayloadGuard = EvaluateContextPayloadGuardrail(ctx, params, currentPayload);
+            if (loopPayloadGuard.Exceeded) {
+                errors.push({ index: i, message: loopPayloadGuard.Reason ?? 'Maximum payload size limit exceeded' });
+                return { results, errors, finalPayload: undefined };
+            }
             const postPaused = await ctx.Hooks.CheckInlineLoopIterationGovernance({
                 LoopType: 'ForEach',
                 ParentStepID: parentStepId,
@@ -797,6 +803,11 @@ export class AgentIterationHelper extends BaseAgentIterationHelper {
             const tokensDelta = Math.max(0, nowTokens - prevTokensTotal);
             prevTokensTotal = nowTokens;
 
+            const loopPayloadGuard = EvaluateContextPayloadGuardrail(ctx, params, currentPayload);
+            if (loopPayloadGuard.Exceeded) {
+                errors.push({ index: iterationCount - 1, message: loopPayloadGuard.Reason ?? 'Maximum payload size limit exceeded' });
+                return { results, errors, finalPayload: undefined, iterations: iterationCount, conditionError };
+            }
             const postPaused = await ctx.Hooks.CheckInlineLoopIterationGovernance({
                 LoopType: 'While',
                 ParentStepID: parentStepId,
