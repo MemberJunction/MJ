@@ -588,7 +588,7 @@ describe('Inbox Email UX, Smart Image Privacy, Context Menus, Auto-Mark-Read & C
       LastActivityAt: '2026-12-28T12:00:00.000Z',
     });
 
-    // Mode 1: Default 'on-open' (600ms settle + mark-on-leave) + sticky Mark Unread
+    // Mode 1: Default 'on-open' Outlook-style linger (600ms dwell; switching away early cancels timer!) + sticky Mark Unread
     ctrl = new MJInboxWorkspaceController({
       Data: makeWorkspaceData([t1, t2, t3]),
       CurrentUserAddress: 'claire@cheese-federation.org',
@@ -597,10 +597,11 @@ describe('Inbox Email UX, Smart Image Privacy, Context Menus, Auto-Mark-Read & C
     });
     ctrl.Mount(host);
 
-    // Switching from thread-a -> thread-b marks thread-a read immediately on leave, and schedules thread-b for 600ms
+    // Switching from thread-a -> thread-b BEFORE 600ms elapses cancels thread-a's linger timer (thread-a stays unread!)
+    // and schedules thread-b for 600ms.
     host.querySelector<HTMLButtonElement>('[data-testid="inbox-thread-row-thread-b"]')!.click();
     await flushMicrotasks();
-    expect(actionSpy).toHaveBeenCalledWith('thread-a', 'MarkRead');
+    expect(actionSpy).not.toHaveBeenCalledWith('thread-a', 'MarkRead');
     expect(actionSpy).not.toHaveBeenCalledWith('thread-b', 'MarkRead');
 
     // Advance 600ms -> thread-b auto-marks read!
@@ -620,15 +621,22 @@ describe('Inbox Email UX, Smart Image Privacy, Context Menus, Auto-Mark-Read & C
     await flushMicrotasks();
     expect(actionSpy).not.toHaveBeenCalledWith('thread-b', 'MarkRead');
 
-    // Open Settings drawer -> verify Outlook-style Auto-Mark-Read selector & Trusted Image Senders
+    // Open Settings drawer -> verify Outlook-style Auto-Mark-Read mode, Linger Delay presets & Trusted Image Senders
     ctrl.OpenSettings('display');
     expect(host.querySelector('[data-testid="inbox-pref-auto-mark-read-on-open"]')?.getAttribute('aria-pressed')).toBe('true');
+    expect(host.querySelector('[data-testid="inbox-pref-auto-mark-read-delay-row"]')).not.toBeNull();
+    expect(host.querySelector('[data-testid="inbox-pref-auto-mark-read-delay-2"]')?.getAttribute('aria-pressed')).toBe('true');
+    host.querySelector<HTMLButtonElement>('[data-testid="inbox-pref-auto-mark-read-delay-5"]')!.click();
+    expect(layoutChangeSpy).toHaveBeenLastCalledWith(
+      expect.objectContaining({ AutoMarkReadDelaySeconds: 5 }),
+    );
 
-    // Mode 2: 'on-selection-change'
+    // Mode 2: 'on-selection-change' hides the linger delay row
     host.querySelector<HTMLButtonElement>('[data-testid="inbox-pref-auto-mark-read-on-selection-change"]')!.click();
     expect(layoutChangeSpy).toHaveBeenLastCalledWith(
       expect.objectContaining({ AutoMarkReadMode: 'on-selection-change' }),
     );
+    expect(host.querySelector('[data-testid="inbox-pref-auto-mark-read-delay-row"]')).toBeNull();
 
     // Invalid trusted sender entry is rejected with inline error (never persisted!)
     const addSenderInput = host.querySelector<HTMLInputElement>('[data-testid="inbox-trusted-sender-add-input"]')!;

@@ -181,10 +181,16 @@ export class InboxListChannelsServerOperation extends InboxListChannelsOperation
       row['CapabilitiesJSON'] = JSON.stringify(parsedCaps);
       return row;
     });
+    const maxSyncLookbackDays = await service.ResolveMaxSyncLookbackDays(provider, user);
     return {
       ChannelTypesJSON: JSON.stringify(enrichedChannelTypes),
-      // fls-guard: loaded as the caller; width follows its user
-      AccountsJSON: JSON.stringify(data.Accounts.map((a) => a.GetAll())),
+      AccountsJSON: JSON.stringify(
+        data.Accounts.map((a) => ({
+          // fls-guard: loaded as the caller; width follows its user
+          ...a.GetAll(),
+          MaxSyncLookbackDays: maxSyncLookbackDays,
+        })),
+      ),
       // fls-guard: loaded as the caller; width follows its user
       ConnectedAccountsJSON: JSON.stringify(data.ConnectedAccounts.map((u) => u.GetAll())),
     };
@@ -929,6 +935,7 @@ export class InboxGetAgentSlotContributionsServerOperation extends InboxGetAgent
 export interface InboxGetAttachmentContentInput {
   MessageID: string;
   AttachmentID: string;
+  Variant?: 'full' | 'thumbnail';
 }
 
 export interface InboxGetAttachmentContentOutput {
@@ -953,11 +960,16 @@ export class InboxGetAttachmentContentServerOperation extends BaseRemotableOpera
     provider: IMetadataProvider,
     user: UserInfo,
   ): Promise<InboxGetAttachmentContentOutput> {
+    const rawVariant = input.Variant;
+    if (rawVariant !== undefined && rawVariant !== 'full' && rawVariant !== 'thumbnail') {
+      return { Success: false, ErrorMessage: "Variant must be 'full' or 'thumbnail'." };
+    }
     return await getSharedInboxService().GetAttachmentContent(
       provider,
       user,
       input.MessageID,
       input.AttachmentID,
+      rawVariant ?? 'full',
     );
   }
 }
@@ -1002,6 +1014,7 @@ export interface InboxUpdateAccountSyncPolicyInput {
   ResetCursor?: boolean;
   SyncTagsToSource?: boolean;
   WriteCorrelationIdToSource?: boolean;
+  SyncLookbackDays?: number;
 }
 
 export interface InboxUpdateAccountSyncPolicyOutput {
@@ -1011,6 +1024,8 @@ export interface InboxUpdateAccountSyncPolicyOutput {
   IncludedFoldersJSON?: string;
   SyncTagsToSource?: boolean;
   WriteCorrelationIdToSource?: boolean;
+  SyncLookbackDays?: number;
+  MaxSyncLookbackDays?: number;
   ErrorMessage?: string;
 }
 
@@ -1026,6 +1041,16 @@ export class InboxUpdateAccountSyncPolicyServerOperation extends BaseRemotableOp
     provider: IMetadataProvider,
     user: UserInfo,
   ): Promise<InboxUpdateAccountSyncPolicyOutput> {
+    if (
+      input.SyncLookbackDays !== undefined &&
+      (typeof input.SyncLookbackDays !== 'number' || !Number.isFinite(input.SyncLookbackDays) || input.SyncLookbackDays < 1)
+    ) {
+      return {
+        Success: false,
+        AccountID: input.AccountID,
+        ErrorMessage: 'SyncLookbackDays must be a positive number.',
+      };
+    }
     const res = await getSharedInboxService().UpdateAccountSyncPolicy(provider, user, input);
     return {
       Success: res.Success,
@@ -1034,6 +1059,8 @@ export class InboxUpdateAccountSyncPolicyServerOperation extends BaseRemotableOp
       IncludedFoldersJSON: res.IncludedFolders ? JSON.stringify(res.IncludedFolders) : undefined,
       SyncTagsToSource: res.SyncTagsToSource,
       WriteCorrelationIdToSource: res.WriteCorrelationIdToSource,
+      SyncLookbackDays: res.SyncLookbackDays,
+      MaxSyncLookbackDays: res.MaxSyncLookbackDays,
       ErrorMessage: res.ErrorMessage,
     };
   }

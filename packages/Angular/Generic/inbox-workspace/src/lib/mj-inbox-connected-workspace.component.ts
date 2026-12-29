@@ -1828,6 +1828,42 @@ export class MJInboxConnectedWorkspaceComponent
         return res;
       },
       OnSyncAllAccounts: () => this.SyncAllActiveAccounts({ Silent: false }),
+      OnLoadOlderHistory: async (accountID) => {
+        const targets = accountID
+          ? this.WorkspaceData.Accounts.filter((a) => a.IsActive && UUIDsEqual(a.ID, accountID))
+          : this.WorkspaceData.Accounts.filter((a) => a.IsActive && a.DriverClass !== 'MJCollaboration');
+        if (targets.length === 0) {
+          return {
+            Success: true,
+            AccountID: accountID ?? '',
+            SyncedThreads: 0,
+            SyncedMessages: 0,
+          };
+        }
+        let totalThreads = 0;
+        let totalMessages = 0;
+        let firstError: string | null = null;
+        for (const acct of targets) {
+          if (this.isDestroyed) break;
+          const res = await getAdapter().SyncAccount(acct.ID, true);
+          if (res.Success) {
+            totalThreads += res.SyncedThreads;
+            totalMessages += res.SyncedMessages;
+          } else if (!firstError) {
+            firstError = res.ErrorMessage || `Failed to load older history for ${acct.DisplayLabel}.`;
+          }
+        }
+        if (!this.isDestroyed) {
+          await this.refreshWorkspaceInPlace();
+        }
+        return {
+          Success: !firstError,
+          AccountID: accountID ?? targets[0]!.ID,
+          SyncedThreads: totalThreads,
+          SyncedMessages: totalMessages,
+          ErrorMessage: firstError,
+        };
+      },
       OnGetAttachmentContent: async (messageID, attachmentID) => {
         const res = await getAdapter().GetAttachmentContent(messageID, attachmentID);
         if (!res.Success) {
@@ -1837,6 +1873,10 @@ export class MJInboxConnectedWorkspaceComponent
           });
         }
         return res;
+      },
+      OnGetAttachmentThumbnail: async (messageID, attachmentID) => {
+        // Silent best-effort fetch — card gracefully shows illustrated file sheet when thumbnail is unavailable.
+        return getAdapter().GetAttachmentThumbnail(messageID, attachmentID);
       },
       OnListAccountFolders: (accountID) => getAdapter().ListAccountFolders(accountID),
       OnUpdateAccountSyncPolicy: async (request) => {
@@ -1858,6 +1898,14 @@ export class MJInboxConnectedWorkspaceComponent
                     : typeof request.WriteCorrelationIdToSource === 'boolean'
                       ? { WriteCorrelationIdToSource: request.WriteCorrelationIdToSource }
                       : {}),
+                  ...(typeof res.SyncLookbackDays === 'number'
+                    ? { SyncLookbackDays: res.SyncLookbackDays }
+                    : typeof request.SyncLookbackDays === 'number'
+                      ? { SyncLookbackDays: request.SyncLookbackDays }
+                      : {}),
+                  ...(typeof res.MaxSyncLookbackDays === 'number'
+                    ? { MaxSyncLookbackDays: res.MaxSyncLookbackDays }
+                    : {}),
                 }
               : a,
           );

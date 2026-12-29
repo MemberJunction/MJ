@@ -9,6 +9,7 @@ export * from './chat-html-sanitizer.js';
 export * from './thread-list.controller.js';
 export * from './thread-detail.controller.js';
 export * from './composer.controller.js';
+export * from './inline-markdown-shortcuts.js';
 export * from './inbox-rich-editor.js';
 export * from './compose-modal.controller.js';
 export * from './channel-registry.controller.js';
