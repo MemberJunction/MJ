@@ -1,16 +1,17 @@
 <div class="mj-agent-editor">
 
   <!-- ── Toolbar ─────────────────────────────────────────────── -->
+  @if (!CompactChrome) {
   <div class="mj-agent-editor-toolbar" [class.mj-agent-editor-toolbar--editing]="isEditingActive">
     <div class="mj-agent-editor-toolbar-left">
       <!-- Undo / Redo (edit mode only) -->
-      @if (isEditingActive) {
+      @if (isEditingActive && !DraftDocument) {
         <button class="mj-agent-editor-btn"
           [disabled]="!flowEditor?.CanUndo" (click)="flowEditor?.Undo()" title="Undo (Ctrl+Z)">
           <i class="fa-solid fa-rotate-left"></i>
         </button>
       }
-      @if (isEditingActive) {
+      @if (isEditingActive && !DraftDocument) {
         <button class="mj-agent-editor-btn"
           [disabled]="!flowEditor?.CanRedo" (click)="flowEditor?.Redo()" title="Redo (Ctrl+Y)">
           <i class="fa-solid fa-rotate-right"></i>
@@ -60,12 +61,12 @@
 
     <div class="mj-agent-editor-toolbar-right">
       <!-- Status indicators -->
-      @if (ShowSaveControls && hasUnsavedChanges) {
+      @if (!DraftDocument && ShowSaveControls && hasUnsavedChanges) {
         <span class="mj-agent-editor-status mj-agent-editor-status--unsaved">
           <i class="fa-solid fa-circle"></i> Unsaved
         </span>
       }
-      @if (ShowSaveControls && lastSaved) {
+      @if (!DraftDocument && ShowSaveControls && lastSaved) {
         <span class="mj-agent-editor-status">
           Saved {{ lastSaved | date:'shortTime' }}
         </span>
@@ -73,14 +74,14 @@
 
       <!-- Save + Cancel — only when this editor owns persistence. When a host form owns the
            record's save, a Save button here is a SECOND save button for the same record. -->
-      @if (ShowSaveControls && isEditingActive) {
+      @if (!DraftDocument && ShowSaveControls && isEditingActive) {
         <button class="mj-agent-editor-btn mj-agent-editor-btn--primary"
           [disabled]="isSaving || !hasUnsavedChanges" (click)="Save()">
           <i class="fa-solid" [ngClass]="isSaving ? 'fa-spinner fa-spin' : 'fa-floppy-disk'"></i>
           {{ isSaving ? 'Saving...' : 'Save' }}
         </button>
       }
-      @if (ShowSaveControls && fullscreenEditMode && !EditMode) {
+      @if (!DraftDocument && ShowSaveControls && fullscreenEditMode && !EditMode) {
         <button
           class="mj-agent-editor-btn"
           (click)="cancelFullscreenEdit()" title="Cancel editing">
@@ -88,12 +89,12 @@
         </button>
       }
 
-      @if (ShowSaveControls && isEditingActive) {
+      @if (!DraftDocument && ShowSaveControls && isEditingActive) {
         <div class="mj-agent-editor-btn-divider"></div>
       }
 
       <!-- Fullscreen edit toggle (only when parent is NOT in edit mode) -->
-      @if (ShowSaveControls && !EditMode && !fullscreenEditMode && userCanUpdate) {
+      @if (!DraftDocument && ShowSaveControls && !EditMode && !fullscreenEditMode && userCanUpdate) {
         <button
           class="mj-agent-editor-btn mj-agent-editor-btn--edit"
           (click)="toggleFullscreenEditMode()" title="Edit flow">
@@ -102,7 +103,7 @@
       }
 
       <!-- Expand / Close fullscreen -->
-      @if (!FullScreen) {
+      @if (!FullScreen && !DraftDocument) {
         <button class="mj-agent-editor-btn mj-agent-editor-btn--expand"
           (click)="toggleFullScreen()" title="Expand to full screen">
           <i class="fa-solid fa-up-right-and-down-left-from-center"></i> Expand
@@ -116,6 +117,7 @@
       }
     </div>
   </div>
+  }
 
   <!-- ── Loading State ─────────────────────────────────────── -->
   @if (isLoading) {
@@ -145,12 +147,16 @@
         <div class="mj-agent-editor-diagram">
           @if (viewMode === 'split') {
             <div class="mj-agent-editor-split-playbook">
-              <mj-agent-step-list
+              @if (DraftDocument) {
+              <ng-container *ngTemplateOutlet="draftPlaybook"></ng-container>
+            } @else {
+            <mj-agent-step-list
                 [Steps]="steps"
                 [Paths]="paths"
                 [SelectedStepID]="selectedStep?.ID || null"
                 (StepClicked)="onStepClickedInList($event)">
               </mj-agent-step-list>
+            }
             </div>
           }
           <mj-flow-editor #flowEditor
@@ -159,13 +165,15 @@
             [NodeTypes]="nodeTypes"
             [ViewportKey]="AgentID ? 'agent:' + AgentID : null"
             [ReadOnly]="!isEditingActive"
-            [ShowMinimap]="prefShowMinimap"
-            [ShowPalette]="isEditingActive"
+            [ShowMinimap]="effectiveShowMinimap"
+            [ShowPalette]="effectiveShowPalette"
             [ShowGrid]="prefShowGrid"
             [ShowLegend]="prefShowLegend"
-            [ShowStatusBar]="true"
-            [ShowToolbar]="true"
+            [ShowStatusBar]="!CompactChrome"
+            [ShowToolbar]="!CompactChrome"
+            [ToolbarVisibility]="ToolbarVisibility"
             [AutoLayoutDirection]="prefLayoutDirection"
+            [RoutingStyle]="effectiveRoutingStyle"
             (NodeSelected)="onNodeSelected($event)"
             (NodeAdded)="onNodeAdded($event)"
             (NodeRemoved)="onNodeRemoved($event)"
@@ -179,9 +187,11 @@
             (GridToggled)="onGridPrefChanged($event)"
             (MinimapToggled)="onMinimapPrefChanged($event)"
             (LegendToggled)="onLegendPrefChanged($event)"
-            (LayoutDirectionChanged)="onLayoutDirectionPrefChanged($event)">
+            (LayoutDirectionChanged)="onLayoutDirectionPrefChanged($event)"
+            (RoutingStyleChanged)="onRoutingStylePrefChanged($event)">
           </mj-flow-editor>
           <!-- Properties Panel -->
+          @if (!DraftDocument) {
           <div class="mj-agent-editor-properties"
             [class.mj-agent-editor-properties--visible]="showPropertiesPanel">
             <mj-agent-properties-panel
@@ -203,18 +213,24 @@
               (CloseRequested)="onCloseProperties()">
             </mj-agent-properties-panel>
           </div>
+          }
         </div>
       }
       <!-- List View -->
       @if (viewMode === 'list') {
         <div class="mj-agent-editor-list">
-          <mj-agent-step-list
+          @if (DraftDocument) {
+              <ng-container *ngTemplateOutlet="draftPlaybook"></ng-container>
+            } @else {
+            <mj-agent-step-list
             [Steps]="steps"
             [Paths]="paths"
             [SelectedStepID]="selectedStep?.ID || null"
             (StepClicked)="onStepClickedInList($event)">
           </mj-agent-step-list>
+            }
           <!-- Properties Panel in list mode too -->
+          @if (!DraftDocument) {
           <div class="mj-agent-editor-properties"
             [class.mj-agent-editor-properties--visible]="showPropertiesPanel">
             <mj-agent-properties-panel
@@ -236,6 +252,7 @@
               (CloseRequested)="onCloseProperties()">
             </mj-agent-properties-panel>
           </div>
+          }
         </div>
       }
     </div>
@@ -267,3 +284,21 @@
     </div>
   }
 </div>
+
+<ng-template #draftPlaybook>
+  <ol class="mj-draft-playbook">
+    @for (node of nodes; track node.ID) {
+      <li>
+        <button type="button" (click)="onNodeSelected(node)" [class.mj-flow-node-body--presence]="node.AgentPresent">
+          <strong>{{ node.Label }}</strong> · {{ node.Type }}
+          @for (badge of node.Badges; track badge.Label) { <small [style.borderColor]="badge.Color">{{ badge.Value }}</small> }
+        </button>
+        @for (path of connections; track path.ID) {
+          @if (path.SourceNodeID === node.ID) {
+            <button type="button" (click)="onConnectionSelected(path)">↳ {{ path.Label }} → {{ DraftDocument?.StepsByID?.[path.TargetNodeID]?.Name }}</button>
+          }
+        }
+      </li>
+    }
+  </ol>
+</ng-template>

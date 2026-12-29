@@ -464,3 +464,221 @@ describe('RecordSetProcessor: a real run that does not skip refreshes its waterm
         expect(handed).toEqual(['rec-failing']);
     });
 });
+
+describe('WatermarkService.UpdateWatermark — concurrent insert collision recovery', () => {
+    const user = new UserInfo();
+    const recordProcessID = 'rp-race';
+    const entityID = 'entity-race';
+
+    afterEach(() => vi.restoreAllMocks());
+
+    it('recovers from UQ insert collision by re-querying and updating with the newer hash', async () => {
+        // Shared backing table keyed by RecordProcessID|EntityID|RecordID enforcing uniqueness
+        const dbRow: { exists: boolean; Hash: string; LastProcessedAt: Date | null } = {
+            exists: false,
+            Hash: '',
+            LastProcessedAt: null,
+        };
+
+        let w1Queried!: () => void;
+        let w2Queried!: () => void;
+        const bothQueried = Promise.all([
+            new Promise<void>((r) => { w1Queried = r; }),
+            new Promise<void>((r) => { w2Queried = r; }),
+        ]);
+        let initialQueryCount = 0;
+
+        let w1Inserted!: () => void;
+        const w1InsertDone = new Promise<void>((r) => { w1Inserted = r; });
+
+        const makeRowEntity = (isExisting: boolean, label: 'w1' | 'w2' | 'retry') => {
+            const entity = {
+                RecordProcessID: recordProcessID,
+                EntityID: entityID,
+                RecordID: 'rec-1',
+                Hash: isExisting ? dbRow.Hash : '',
+                LastProcessedAt: isExisting ? dbRow.LastProcessedAt : null,
+                LatestResult: { CompleteMessage: '' },
+                NewRecord: vi.fn(),
+                Save: vi.fn(async () => {
+                    if (!isExisting) {
+                        if (label === 'w2') {
+                            await w1InsertDone;
+                        }
+                        if (dbRow.exists) {
+                            entity.LatestResult = { CompleteMessage: 'Violation of UNIQUE KEY constraint UQ_RecordProcessWatermark_Record' };
+                            return false;
+                        }
+                        dbRow.exists = true;
+                        dbRow.Hash = entity.Hash;
+                        dbRow.LastProcessedAt = entity.LastProcessedAt;
+                        if (label === 'w1') {
+                            w1Inserted();
+                        }
+                        return true;
+                    }
+                    dbRow.Hash = entity.Hash;
+                    dbRow.LastProcessedAt = entity.LastProcessedAt;
+                    return true;
+                }),
+            };
+            return entity;
+        };
+
+        vi.spyOn(RunView.prototype, 'RunView').mockImplementation(async () => {
+            if (!dbRow.exists) {
+                initialQueryCount++;
+                if (initialQueryCount === 1) w1Queried();
+                if (initialQueryCount === 2) w2Queried();
+                await bothQueried;
+                return { Success: true, Results: [], RowCount: 0, TotalRowCount: 0, ExecutionTime: 0, ErrorMessage: '' };
+            }
+            return {
+                Success: true,
+                Results: [makeRowEntity(true, 'retry')],
+                RowCount: 1,
+                TotalRowCount: 1,
+                ExecutionTime: 0,
+                ErrorMessage: '',
+            };
+        });
+
+        let created = 0;
+        const provider = {
+            GetEntityObject: vi.fn(async () => {
+                created++;
+                return makeRowEntity(false, created === 1 ? 'w1' : 'w2');
+            }),
+        } as unknown as IMetadataProvider;
+
+        const consoleError = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+
+        await Promise.all([
+            WatermarkService.Instance.UpdateWatermark({
+                RecordProcessID: recordProcessID,
+                EntityID: entityID,
+                RecordID: 'rec-1',
+                BasisHash: 'hash-1',
+                ContextUser: user,
+                Provider: provider,
+            }),
+            WatermarkService.Instance.UpdateWatermark({
+                RecordProcessID: recordProcessID,
+                EntityID: entityID,
+                RecordID: 'rec-1',
+                BasisHash: 'hash-2',
+                ContextUser: user,
+                Provider: provider,
+            }),
+        ]);
+
+        expect(dbRow.exists).toBe(true);
+        expect(dbRow.Hash).toBe('hash-2');
+        expect(consoleError).not.toHaveBeenCalled();
+    });
+
+    it('recovers when a colliding new-record Save throws a unique-constraint error', async () => {
+        const dbRow = { exists: false, Hash: 'hash-existing' };
+        let retrySaved = false;
+
+        vi.spyOn(RunView.prototype, 'RunView').mockImplementation(async () => {
+            if (!dbRow.exists) {
+                // Another writer inserts the row right after our initial lookup
+                dbRow.exists = true;
+                return { Success: true, Results: [], RowCount: 0, TotalRowCount: 0, ExecutionTime: 0, ErrorMessage: '' };
+            }
+            const existing = {
+                RecordProcessID: recordProcessID,
+                EntityID: entityID,
+                RecordID: 'rec-throw',
+                Hash: dbRow.Hash,
+                LastProcessedAt: null as Date | null,
+                Save: vi.fn(async () => {
+                    dbRow.Hash = existing.Hash;
+                    retrySaved = true;
+                    return true;
+                }),
+            };
+            return { Success: true, Results: [existing], RowCount: 1, TotalRowCount: 1, ExecutionTime: 0, ErrorMessage: '' };
+        });
+
+        const provider = {
+            GetEntityObject: vi.fn(async () => ({
+                NewRecord: vi.fn(),
+                Save: vi.fn(async () => {
+                    throw new Error('duplicate key value violates unique constraint "UQ_RecordProcessWatermark_Record"');
+                }),
+            })),
+        } as unknown as IMetadataProvider;
+
+        await WatermarkService.Instance.UpdateWatermark({
+            RecordProcessID: recordProcessID,
+            EntityID: entityID,
+            RecordID: 'rec-throw',
+            BasisHash: 'hash-newer',
+            ContextUser: user,
+            Provider: provider,
+        });
+
+        expect(retrySaved).toBe(true);
+        expect(dbRow.Hash).toBe('hash-newer');
+    });
+
+    it('reads the colliding row from the database, not from the cache', async () => {
+        const saved: string[] = [];
+        const result = (rows: object[]) => ({ Success: true, Results: rows, RowCount: rows.length, TotalRowCount: rows.length, ExecutionTime: 0, ErrorMessage: '' });
+        const existing = { Hash: 'hash-other', LastProcessedAt: null as Date | null, Save: async () => { saved.push(existing.Hash); return true; } };
+        // The cache holds the empty result from before another process inserted the row
+        vi.spyOn(RunView.prototype, 'RunView').mockImplementation(async (params) => result(params.BypassCache ? [existing] : []));
+        const provider = {
+            GetEntityObject: async () => ({ NewRecord: vi.fn(), Save: async () => false, LatestResult: { CompleteMessage: 'UQ_RecordProcessWatermark_Record' } }),
+        } as unknown as IMetadataProvider;
+
+        await WatermarkService.Instance.UpdateWatermark({
+            RecordProcessID: recordProcessID, EntityID: entityID, RecordID: 'rec-cached', BasisHash: 'hash-newer', ContextUser: user, Provider: provider,
+        });
+        expect(saved).toEqual(['hash-newer']);
+    });
+
+    it('deduplicates concurrent watermark writes for duplicate RecordIDs in the same batch', async () => {
+        const updatedKeys: string[] = [];
+        const uuidLower = '5a5a0001-0000-4000-8000-000000000099';
+        const uuidUpper = '5A5A0001-0000-4000-8000-000000000099';
+
+        vi.spyOn(WatermarkService.Instance, 'CheckBatchWatermarks').mockResolvedValue(
+            new Map([
+                [uuidLower, { ShouldSkip: false, BasisHash: 'hash-a' }],
+                [uuidUpper, { ShouldSkip: false, BasisHash: 'hash-b' }],
+            ]),
+        );
+        vi.spyOn(WatermarkService.Instance, 'UpdateWatermark').mockImplementation(async (p) => {
+            updatedKeys.push(`${p.RecordID}:${p.BasisHash}`);
+        });
+
+        const processor: IRecordProcessor = {
+            ProcessRecord: async () => ({ Status: 'Succeeded' }),
+            ProcessBatch: async (records: RecordRef[]) =>
+                new Map(records.map((r) => [r.DeliveryID ?? r.RecordID, { Status: 'Succeeded' as const }])),
+        };
+
+        await RecordSetProcessor.Instance.Process({
+            Source: new ArraySource(
+                [
+                    { EntityID: entityID, RecordID: uuidLower, DeliveryID: 'del-1' },
+                    { EntityID: entityID, RecordID: uuidUpper, DeliveryID: 'del-2' },
+                ],
+                entityID,
+            ),
+            Processor: processor,
+            Tracker: new NoOpTracker(),
+            ContextUser: user,
+            Provider: new EntitiesOnlyProvider([]),
+            RecordProcessID: recordProcessID,
+            EntityID: entityID,
+            BatchSize: 10,
+        });
+
+        expect(updatedKeys).toHaveLength(1);
+        expect(updatedKeys[0]).toBe(`${uuidUpper}:hash-b`);
+    });
+});

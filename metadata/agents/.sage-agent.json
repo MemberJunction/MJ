@@ -31,7 +31,9 @@
         "enableTaskGraphs": true,
         "enableHandoff": true,
         "decisionsEnabled": true,
-        "decisionDiscovery": true
+        "decisionDiscovery": true,
+        "decisionDiscoveryTimeoutMS": 5000,
+        "enableBindingRequests": true
       },
       "RerankerConfiguration": {
         "enabled": true,
@@ -818,7 +820,7 @@
             "ParentID": "@parent:ID",
             "Name": "Form Builder",
             "CategoryID": "@lookup:MJ: AI Agent Categories.Name=Assistant",
-            "Description": "Specialist sub-agent that authors runtime entity forms (Component + EntityFormOverride). Rearchitected as a Designer (LLM, designs the ComponentSpec) + Builder (deterministic code-agent, persists via Create/Modify Interactive Form with a focused lint-fix retry loop). The orchestrator routes Designer→Builder deterministically; the LLM never decides termination, which eliminates the 'polish forever' failure mode of the old loop-style implementation.",
+            "Description": "Specialist sub-agent that authors runtime entity forms (Component + EntityFormOverride). Rearchitected as a Designer (LLM, designs the ComponentSpec) + Builder (deterministic code-agent, persists via Create/Modify Interactive Form with a focused lint-fix retry loop). The orchestrator routes Designer\u2192Builder deterministically; the LLM never decides termination, which eliminates the 'polish forever' failure mode of the old loop-style implementation.",
             "TypeID": "@lookup:MJ: AI Agent Types.Name=Loop",
             "Status": "Active",
             "ExecutionOrder": 0,
@@ -843,7 +845,7 @@
                   "ParentID": "@parent:ID",
                   "Name": "Form Builder - Designer",
                   "CategoryID": "@lookup:MJ: AI Agent Categories.Name=Assistant",
-                  "Description": "LLM-driven design phase for Form Builder. Reads the user request + appContext.ActiveForm and emits a complete ComponentSpec + Intent into payload. Validated structurally via FormBuilderDesignerAgent.validateSuccessNextStep — never calls Create/Modify (the Builder does).",
+                  "Description": "LLM-driven design phase for Form Builder. Reads the user request + appContext.ActiveForm and emits a complete ComponentSpec + Intent into payload. Validated structurally via FormBuilderDesignerAgent.validateSuccessNextStep \u2014 never calls Create/Modify (the Builder does).",
                   "TypeID": "@lookup:MJ: AI Agent Types.Name=Loop",
                   "Status": "Active",
                   "ExecutionOrder": 1,
@@ -946,7 +948,7 @@
                   "ParentID": "@parent:ID",
                   "Name": "Form Builder - Builder",
                   "CategoryID": "@lookup:MJ: AI Agent Categories.Name=Assistant",
-                  "Description": "Code-based agent that persists payload.Spec via Create / Modify Interactive Form. Bypasses the LLM loop entirely (executeAgentInternal override). Runs a focused lint-fix retry loop (max 3 attempts) using the 'Form Builder - Lint Fix' prompt directly via AIPromptRunner — no nested agent run. Always terminates after the first SUCCESS or budget exhaustion.",
+                  "Description": "Code-based agent that persists payload.Spec via Create / Modify Interactive Form. Bypasses the LLM loop entirely (executeAgentInternal override). Runs a focused lint-fix retry loop (max 3 attempts) using the 'Form Builder - Lint Fix' prompt directly via AIPromptRunner \u2014 no nested agent run. Always terminates after the first SUCCESS or budget exhaustion.",
                   "TypeID": "@lookup:MJ: AI Agent Types.Name=Loop",
                   "Status": "Active",
                   "ExecutionOrder": 2,
@@ -1007,7 +1009,7 @@
                   "AgentID": "@parent:ID",
                   "Name": "Draft",
                   "DisplayName": "Draft",
-                  "Description": "Fast / Lower Quality — GPT-OSS-120B @ Cerebras then Gemini 3.5 Flash-Lite. Best for quick iterations like color tweaks or single-field edits.",
+                  "Description": "Fast / Lower Quality \u2014 GPT-OSS-120B @ Cerebras then Gemini 3.5 Flash-Lite. Best for quick iterations like color tweaks or single-field edits.",
                   "AIConfigurationID": "@lookup:MJ: AI Configurations.Name=Fast",
                   "IsDefault": false,
                   "Priority": 1,
@@ -1026,7 +1028,7 @@
                   "AgentID": "@parent:ID",
                   "Name": "Standard",
                   "DisplayName": "Standard",
-                  "Description": "Balanced Quality / Speed — Gemini 4 Hydrogen (Low effort). Default for most form authoring requests.",
+                  "Description": "Balanced Quality / Speed \u2014 Gemini 4 Hydrogen (Low effort). Default for most form authoring requests.",
                   "AIConfigurationID": "@lookup:MJ: AI Configurations.Name=Standard",
                   "IsDefault": true,
                   "Priority": 2,
@@ -1045,7 +1047,7 @@
                   "AgentID": "@parent:ID",
                   "Name": "High",
                   "DisplayName": "High",
-                  "Description": "Highest Quality / Slower — falls through the prompt's full model lineup (Sonnet 5.5, Gemini 4 Hydrogen, etc.). Use for complex multi-section redesigns or when Draft / Standard miss the mark.",
+                  "Description": "Highest Quality / Slower \u2014 falls through the prompt's full model lineup (Sonnet 5.5, Gemini 4 Hydrogen, etc.). Use for complex multi-section redesigns or when Draft / Standard miss the mark.",
                   "AIConfigurationID": "@lookup:MJ: AI Configurations.Name=High Power",
                   "IsDefault": false,
                   "Priority": 3,
@@ -1097,8 +1099,8 @@
       "ID": "3AB78346-897F-4238-AA6A-F10A131CC691"
     },
     "sync": {
-      "lastModified": "2026-12-02T00:02:59.403Z",
-      "checksum": "d6cceb88843ae7feb4e0d093b4ce4ec2135b9ada6bb15619bdaf576b4085c880"
+      "lastModified": "2026-12-23T22:22:59.344Z",
+      "checksum": "7e9a92f9d90cb6c95cfba44014384efe05cf6060ebdfec9baabda1da0fc9ab17"
     }
   }
 ]

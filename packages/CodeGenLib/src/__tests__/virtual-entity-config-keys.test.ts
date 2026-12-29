@@ -158,11 +158,12 @@ describe('virtual entity config keys (manage-metadata)', () => {
          const sql = flat(new TestableVirtualEntities().testPlaceholderSQL(FIELD_ID, ENTITY_ID, 'RegionID', true));
          expect(sql).toContain('INSERT INTO [__mj].[EntityField] (');
          expect(sql).toContain(`(SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [__mj].[EntityField] WHERE [EntityID] = '${ENTITY_ID}')`);
-         expect(sql).toContain("'RegionID', 1, 1, 'int'");
+         // PG-BUG-03 / M3: explicit AllowsNull = 0 prevents NOT NULL PK fields from defaulting to AllowsNull = 1
+         expect(sql).toContain("'RegionID', 1, 1, 0, 'int'");
       });
       it('is not unique when the configured key has several columns', () => {
          const sql = flat(new TestableVirtualEntities().testPlaceholderSQL(FIELD_ID, ENTITY_ID, 'RegionID', false));
-         expect(sql).toContain("'RegionID', 1, 0, 'int'");
+         expect(sql).toContain("'RegionID', 1, 0, 0, 'int'");
       });
       it('escapes a quote in the key column name', () => {
          const sql = flat(new TestableVirtualEntities().testPlaceholderSQL(FIELD_ID, ENTITY_ID, "Odd'Name", true));

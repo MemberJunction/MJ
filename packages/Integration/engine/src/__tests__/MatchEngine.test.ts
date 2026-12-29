@@ -273,6 +273,100 @@ describe('MatchEngine', () => {
         });
     });
 
+    describe('incomplete composite key', () => {
+        const compositeKey = [createKeyFieldMap('org', 'org'), createKeyFieldMap('member', 'member')];
+        const linked = [{ ExternalSystemRecordID: 'ext-1', EntityRecordID: 'linked' }];
+
+        it.each([undefined, null, ''])('does not replace an established link with half a key (missing part is %j)', async member => {
+            mockQueries({ Entity: [{ ID: 'other', org: 'A' }, { ID: 'linked', org: 'A' }], RecordMap: linked });
+
+            const [resolved] = await engine.Resolve(
+                [createMappedRecord({ MappedFields: { org: 'A', member } })], createEntityMap(), compositeKey, mockContextUser,
+            );
+
+            expect(resolved).toMatchObject({ ChangeType: 'Update', MatchedMJRecordID: 'linked' });
+            expect(resolved.AmbiguousMatch).toBeUndefined();
+            expect(queryCount('Contacts')).toBe(0);
+        });
+
+        it.each([0, false])('treats %s as a value, not as a missing key part', async member => {
+            mockQueries({ Entity: [{ ID: 'mj-1', org: 'A', member }], RecordMap: linked });
+
+            const [resolved] = await engine.Resolve(
+                [createMappedRecord({ MappedFields: { org: 'A', member } })], createEntityMap(), compositeKey, mockContextUser,
+            );
+
+            expect(resolved.MatchedMJRecordID).toBe('mj-1');
+            expect(entityCall().ExtraFilter).toContain(`"member" = `);
+        });
+
+        it.each([undefined, null, ''])('does not take a primary key that is %j for a complete one', async ID => {
+            mockQueries({ Entity: [{ ID: '' }], RecordMap: linked });
+
+            const [resolved] = await engine.Resolve(
+                [createMappedRecord({ MappedFields: { ID, org: 'A' } })], createEntityMap(), [], mockContextUser,
+            );
+
+            expect(resolved.MatchedMJRecordID).toBe('linked');
+            expect(queryCount('Contacts')).toBe(0);
+        });
+
+        it.each([0, false])('takes a primary key of %s for a complete one', async ID => {
+            mockQueries({ Entity: [{ ID: String(ID) }], RecordMap: linked });
+
+            const [resolved] = await engine.Resolve(
+                [createMappedRecord({ MappedFields: { ID, org: 'A' } })], createEntityMap(), [], mockContextUser,
+            );
+
+            expect(resolved.MatchedMJRecordID).toBe(String(ID));
+        });
+
+        it('creates rather than adopting a row on half a key when no link exists', async () => {
+            mockQueries({ Entity: [{ ID: 'other', org: 'A' }] });
+
+            const [resolved] = await engine.Resolve(
+                [createMappedRecord({ MappedFields: { org: 'A' } })], createEntityMap(), compositeKey, mockContextUser,
+            );
+
+            expect(resolved).toMatchObject({ ChangeType: 'Create' });
+            expect(resolved.MatchedMJRecordID).toBeUndefined();
+        });
+
+        it('decides per record, so a complete key in the same batch still matches', async () => {
+            mockQueries({ Entity: [{ ID: 'mj-2', org: 'A', member: '2' }], RecordMap: linked });
+
+            const results = await engine.Resolve([
+                createMappedRecord({ MappedFields: { org: 'A' } }),
+                createMappedRecord({ MappedFields: { org: 'A', member: '2' } }, { ExternalID: 'ext-2' }),
+            ], createEntityMap(), compositeKey, mockContextUser);
+
+            expect(results.map(r => r.MatchedMJRecordID)).toEqual(['linked', 'mj-2']);
+        });
+
+        it('does not match on the rest of a key whose other part is push-only', async () => {
+            mockQueries({ Entity: [{ ID: 'other', org: 'A', member: '1' }], RecordMap: linked });
+            const pushOnlyPart = { ...createKeyFieldMap('member', 'member'), Direction: 'DestToSource' as const };
+
+            const [resolved] = await engine.Resolve(
+                [createMappedRecord({ MappedFields: { org: 'A' } })], createEntityMap(),
+                [createKeyFieldMap('org', 'org'), pushOnlyPart], mockContextUser,
+            );
+
+            expect(resolved.MatchedMJRecordID).toBe('linked');
+        });
+
+        it('still matches when a push-only map repeats a key column a pull map supplies', async () => {
+            mockQueries({ Entity: [{ ID: 'mj-1', Email: 'test@example.com' }] });
+            const pushCopy = { ...createKeyFieldMap('email_out', 'Email'), Direction: 'DestToSource' as const };
+
+            const [resolved] = await engine.Resolve(
+                [createMappedRecord()], createEntityMap(), [createKeyFieldMap('Email', 'Email'), pushCopy], mockContextUser,
+            );
+
+            expect(resolved.MatchedMJRecordID).toBe('mj-1');
+        });
+    });
+
     describe('record map fallback', () => {
         it('should fall back to record map when key field match fails', async () => {
             mockQueries({

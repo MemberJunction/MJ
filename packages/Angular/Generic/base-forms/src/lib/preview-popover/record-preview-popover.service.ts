@@ -10,6 +10,7 @@ import {
 } from '@angular/core';
 import { DOCUMENT } from '@angular/common';
 import { CompositeKey, IMetadataProvider, Metadata } from '@memberjunction/core';
+import { RecordPreviewHoverIntentMachine } from '@memberjunction/record-preview-core';
 import { Subscription } from 'rxjs';
 import { FormNavigationEvent } from '../types/navigation-events';
 import {
@@ -48,6 +49,11 @@ export interface RecordPreviewOpenRequest {
     OnBeforeRecordSave?: (event: BeforeRecordPreviewSaveEventArgs) => void;
     /** Callback invoked when the user saves inline Quick Edit changes inside the popover. */
     OnRecordUpdated?: (event: RecordPreviewUpdatedEvent) => void;
+}
+
+interface PendingSave {
+    Before: BeforeRecordPreviewSaveEventArgs;
+    Request: RecordPreviewOpenRequest;
 }
 
 /**
@@ -89,14 +95,17 @@ export class MjRecordPreviewPopoverService implements OnDestroy {
     private currentPopoverType: Type<MjRecordPreviewPopoverComponent> | null = null;
     private popoverSubs: Subscription[] = [];
     private activeRequest: RecordPreviewOpenRequest | null = null;
-    private pendingSourceId: string | null = null;
-    private openTimer: ReturnType<typeof setTimeout> | null = null;
-    private closeTimer: ReturnType<typeof setTimeout> | null = null;
+    private readonly pendingSaveRequests = new Map<string, PendingSave[]>();
+    private readonly intent = new RecordPreviewHoverIntentMachine<RecordPreviewOpenRequest>({
+        OnOpen: request => this.openNow(request),
+        OnClose: () => this.hidePopover(),
+        IsLocked: () => Boolean(this.popoverRef?.instance.IsEditing || this.popoverRef?.instance.IsSavingEdit)
+    });
     private docMouseDownListener: ((event: MouseEvent) => void) | null = null;
 
     /** ID of the source directive/component currently showing or waiting to show the popover. */
     public get ActiveSourceID(): string | null {
-        return this.activeRequest?.SourceID ?? this.pendingSourceId;
+        return this.intent.ActiveSourceID;
     }
 
     /** True when the singleton popover is currently visible. */
@@ -125,69 +134,25 @@ export class MjRecordPreviewPopoverService implements OnDestroy {
      * Schedules opening the record preview popover after the hover-intent delay (default `260ms`).
      */
     public RequestOpen(request: RecordPreviewOpenRequest): void {
-        this.clearCloseTimer();
-        this.clearOpenTimer();
-        this.pendingSourceId = request.SourceID;
-        const delayMs = request.HoverDelayMs ?? 260;
-
-        if (delayMs <= 0) {
-            this.openNow(request);
-            return;
-        }
-
-        this.openTimer = setTimeout(() => {
-            this.openTimer = null;
-            this.openNow(request);
-        }, delayMs);
+        this.intent.RequestOpen(request);
     }
 
     /**
      * Schedules closing the record preview popover after a short grace period (default `180ms`)
      * so the pointer can travel from the link into the popover card.
      */
-    public RequestClose(sourceId?: string, delayMs = 180): void {
-        if (sourceId && this.pendingSourceId === sourceId) {
-            this.clearOpenTimer();
-            this.pendingSourceId = null;
-        }
-        if (sourceId && this.activeRequest && this.activeRequest.SourceID !== sourceId) {
-            return;
-        }
-        // Keep the popover open while the user is actively typing in Quick Edit mode
-        if (this.popoverRef?.instance?.IsEditing || this.popoverRef?.instance?.IsSavingEdit) {
-            return;
-        }
-        this.clearCloseTimer();
-        if (delayMs <= 0) {
-            this.CloseImmediately();
-            return;
-        }
-        this.closeTimer = setTimeout(() => {
-            this.closeTimer = null;
-            if (this.popoverRef?.instance?.IsEditing || this.popoverRef?.instance?.IsSavingEdit) {
-                return;
-            }
-            this.CloseImmediately();
-        }, delayMs);
+    public RequestClose(sourceId?: string, delayMs?: number): void {
+        this.intent.RequestClose(sourceId, delayMs);
     }
 
     /**
      * Immediately hides the record preview popover and cancels any pending hover timers.
      */
     public CloseImmediately(sourceId?: string): void {
-        if (sourceId) {
-            if (this.pendingSourceId === sourceId) {
-                this.clearOpenTimer();
-                this.pendingSourceId = null;
-            }
-            if (this.activeRequest && this.activeRequest.SourceID !== sourceId) {
-                return;
-            }
-        } else {
-            this.clearOpenTimer();
-            this.pendingSourceId = null;
-        }
-        this.clearCloseTimer();
+        this.intent.CloseImmediately(sourceId);
+    }
+
+    private hidePopover(): void {
         this.activeRequest = null;
         if (this.popoverRef) {
             this.popoverRef.instance.Visible = false;
@@ -196,29 +161,33 @@ export class MjRecordPreviewPopoverService implements OnDestroy {
     }
 
     public ngOnDestroy(): void {
-        this.clearOpenTimer();
-        this.clearCloseTimer();
+        this.intent.Destroy();
         this.removeDocumentListener();
         this.destroyPopoverRef();
     }
 
     private destroyPopoverRef(): void {
+        this.pendingSaveRequests.clear();
         for (const sub of this.popoverSubs) {
             sub.unsubscribe();
         }
         this.popoverSubs = [];
         if (this.popoverRef) {
-            this.appRef.detachView(this.popoverRef.hostView);
+            if (!this.popoverRef.hostView.destroyed) {
+                this.appRef.detachView(this.popoverRef.hostView);
+            }
+            const host: HTMLElement = this.popoverRef.location.nativeElement;
             this.popoverRef.destroy();
+            host.remove();
             this.popoverRef = null;
         }
         this.currentPopoverType = null;
     }
 
     private openNow(request: RecordPreviewOpenRequest): void {
-        this.pendingSourceId = null;
         const anchorRect = this.resolveAnchorRect(request);
         if (!anchorRect) {
+            this.CloseImmediately();
             return;
         }
 
@@ -226,6 +195,8 @@ export class MjRecordPreviewPopoverService implements OnDestroy {
         this.activeRequest = request;
 
         const inst = ref.instance;
+        // Apply the complete target before loading so reused overlays never fetch a mixed key.
+        inst.Visible = false;
         inst.Provider = request.Provider ?? null;
         inst.EntityName = request.EntityName;
         inst.RecordID = request.RecordID ?? null;
@@ -241,15 +212,7 @@ export class MjRecordPreviewPopoverService implements OnDestroy {
             if (!request.AnchorElement.isConnected) {
                 return request.AnchorRect ?? null;
             }
-            const r = request.AnchorElement.getBoundingClientRect();
-            return {
-                top: r.top,
-                bottom: r.bottom,
-                left: r.left,
-                right: r.right,
-                width: r.width,
-                height: r.height
-            };
+            return request.AnchorElement.getBoundingClientRect();
         }
         return request.AnchorRect ?? null;
     }
@@ -272,17 +235,18 @@ export class MjRecordPreviewPopoverService implements OnDestroy {
         });
         this.currentPopoverType = resolvedType;
         this.appRef.attachView(ref.hostView);
-        const domElem = (ref.hostView as unknown as { rootNodes: HTMLElement[] }).rootNodes?.[0];
+        const domElem: HTMLElement = ref.location.nativeElement;
         if (domElem && this.doc?.body) {
             this.doc.body.appendChild(domElem);
         }
 
         this.popoverSubs.push(
+            ref.instance.CloseRequested.subscribe(() => this.CloseImmediately()),
             ref.instance.MouseEnterCard.subscribe(() => {
-                this.clearCloseTimer();
+                this.intent.CancelClose();
             }),
             ref.instance.MouseLeaveCard.subscribe(() => {
-                this.RequestClose(undefined, 180);
+                this.RequestClose();
             }),
             ref.instance.Navigate.subscribe((navEvent: FormNavigationEvent) => {
                 const req = this.activeRequest;
@@ -295,21 +259,49 @@ export class MjRecordPreviewPopoverService implements OnDestroy {
             }),
             ref.instance.BeforeQuickEditSave.subscribe((beforeEvent: BeforeRecordPreviewSaveEventArgs) => {
                 const req = this.activeRequest;
-                if (req?.OnBeforeRecordSave) {
-                    req.OnBeforeRecordSave(beforeEvent);
+                req?.OnBeforeRecordSave?.(beforeEvent);
+                if (req && !beforeEvent.Cancel) {
+                    const key = this.targetKey(beforeEvent);
+                    const pending = this.pendingSaveRequests.get(key) ?? [];
+                    pending.push({ Before: beforeEvent, Request: req });
+                    this.pendingSaveRequests.set(key, pending);
                 }
             }),
+            ref.instance.QuickEditSaveSettled.subscribe(beforeEvent => this.removePendingSave(beforeEvent)),
             ref.instance.RecordUpdated.subscribe((updatedEvent: RecordPreviewUpdatedEvent) => {
-                const req = this.activeRequest;
-                if (req?.OnRecordUpdated) {
-                    req.OnRecordUpdated(updatedEvent);
-                }
+                this.takeSaveRequest(updatedEvent)?.OnRecordUpdated?.(updatedEvent);
             })
         );
 
         this.installDocumentListener();
         this.popoverRef = ref;
         return ref;
+    }
+
+    private targetKey(target: Pick<RecordPreviewOpenRequest, 'EntityName' | 'PrimaryKey'>): string {
+        return `${target.EntityName.toLowerCase()}::${target.PrimaryKey.ToConcatenatedString().toLowerCase()}`;
+    }
+
+    private removePendingSave(before: BeforeRecordPreviewSaveEventArgs): RecordPreviewOpenRequest | undefined {
+        const key = this.targetKey(before);
+        const pending = this.pendingSaveRequests.get(key);
+        if (!pending) return;
+        const index = pending.findIndex(save => save.Before === before);
+        if (index < 0) return;
+        const [save] = pending.splice(index, 1);
+        if (!pending.length) this.pendingSaveRequests.delete(key);
+        return save.Request;
+    }
+
+    private takeSaveRequest(event: RecordPreviewUpdatedEvent): RecordPreviewOpenRequest | null {
+        const key = this.targetKey(event);
+        const pending = this.pendingSaveRequests.get(key);
+        if (pending?.length) {
+            // Custom save implementations may emit only the target key. Use request order in that case.
+            const save = pending.find(attempt => attempt.Before.Result === event) ?? pending[0];
+            return this.removePendingSave(save.Before) ?? null;
+        }
+        return this.activeRequest && this.targetKey(this.activeRequest) === key ? this.activeRequest : null;
     }
 
     private installDocumentListener(): void {
@@ -321,7 +313,7 @@ export class MjRecordPreviewPopoverService implements OnDestroy {
                 return;
             }
             const target = event.target as Node | null;
-            const hostEl = (this.popoverRef.hostView as unknown as { rootNodes: HTMLElement[] }).rootNodes?.[0];
+            const hostEl: HTMLElement = this.popoverRef.location.nativeElement;
             if (target && hostEl && hostEl.contains(target)) {
                 return;
             }
@@ -337,20 +329,6 @@ export class MjRecordPreviewPopoverService implements OnDestroy {
         if (this.docMouseDownListener && this.doc) {
             this.doc.removeEventListener('mousedown', this.docMouseDownListener, true);
             this.docMouseDownListener = null;
-        }
-    }
-
-    private clearOpenTimer(): void {
-        if (this.openTimer) {
-            clearTimeout(this.openTimer);
-            this.openTimer = null;
-        }
-    }
-
-    private clearCloseTimer(): void {
-        if (this.closeTimer) {
-            clearTimeout(this.closeTimer);
-            this.closeTimer = null;
         }
     }
 }

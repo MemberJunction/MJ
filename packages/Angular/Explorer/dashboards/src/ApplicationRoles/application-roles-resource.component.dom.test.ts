@@ -147,6 +147,7 @@ async function render(confirmAnswer: boolean, isOwner = true) {
                 provide: NavigationService,
                 useValue: {
                     QueryParamChanged$: EMPTY,
+                    ResourceReattached$: EMPTY,
                     ObserveTabQueryParams: () => EMPTY,
                     IsTabShowingResource: vi.fn(() => true),
                     UpdateTabQueryParams: vi.fn(),

@@ -19,6 +19,7 @@
     "@memberjunction/graph",
     "@memberjunction/graphql-dataprovider",
     "@memberjunction/ng-artifacts",
+    "@memberjunction/ng-workflow-studio",
     "@memberjunction/ng-auth-services",
     "@memberjunction/ng-base-forms",
     "@memberjunction/ng-clustering",
@@ -38,6 +39,7 @@
     "@memberjunction/rubrics-base",
     "@memberjunction/tag-engine-base",
     "@memberjunction/tours-runtime",
-    "rxjs"
+    "rxjs",
+    "@memberjunction/ng-connected-accounts"
   ]
 }

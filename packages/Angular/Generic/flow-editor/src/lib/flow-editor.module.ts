@@ -6,6 +6,7 @@ import { CodeEditorModule } from '@memberjunction/ng-code-editor';
 import { MJAlertComponent, MJEmptyStateComponent, MJAccordionModule } from '@memberjunction/ng-ui-components';
 
 // Generic components
+import { DiagramCanvasComponent } from './components/diagram-canvas.component';
 import { FlowEditorComponent } from './components/flow-editor.component';
 import { FlowNodeComponent } from './components/flow-node.component';
 import { FlowPaletteComponent } from './components/flow-palette.component';
@@ -37,12 +38,14 @@ import { SharedGenericModule } from '@memberjunction/ng-shared-generic';
     FormsModule,
     FFlowModule,
     CodeEditorModule,
+    DiagramCanvasComponent,
     MJEmptyStateComponent,
     MJAlertComponent,
     MJAccordionModule
   ],
   exports: [
     // Generic — for any consumer
+    DiagramCanvasComponent,
     FlowEditorComponent,
     FlowNodeComponent,
     FlowPaletteComponent,

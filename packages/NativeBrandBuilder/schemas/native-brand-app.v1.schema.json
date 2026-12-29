@@ -64,6 +64,21 @@
           "type": "string",
           "enum": ["catalog", "static", "manual"],
           "description": "Pre-auth provider discovery strategy (catalog = GET /auth/providers + /auth/login-screen)."
+        },
+        "explorerUrl": {
+          "type": "string",
+          "format": "uri",
+          "pattern": "^https?://.+",
+          "description": "Optional Option C Desktop MJ Explorer URL (https:// or loopback http://, no credentials/wildcards/query/fragment)."
+        },
+        "allowedExplorerOrigins": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "format": "uri",
+            "pattern": "^https?://.+"
+          },
+          "description": "Optional allowlist of Desktop MJ Explorer origins (https:// or loopback http://). When specified alongside explorerUrl, must include the explorerUrl origin."
         }
       }
     },
@@ -146,6 +161,128 @@
               "minLength": 2,
               "maxLength": 80,
               "description": "Optional Linux freedesktop menu entry Name (defaults to productName)."
+            },
+            "maintainer": {
+              "type": "string",
+              "minLength": 2,
+              "maxLength": 160,
+              "description": "Optional desktop package maintainer contact (e.g. 'More Cheese <ops@morecheese.example>')."
+            },
+            "protocolScheme": {
+              "type": "string",
+              "pattern": "^[a-z][a-z0-9+.-]{1,63}$",
+              "description": "Optional desktop deep-link URL protocol scheme override (defaults to identity.urlScheme)."
+            }
+          }
+        },
+        "browserExtension": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "Optional Browser Extension white-label identity and Decision D3 distribution configuration.",
+          "properties": {
+            "slug": {
+              "type": "string",
+              "pattern": "^[a-z0-9-]{2,40}$"
+            },
+            "shortName": {
+              "type": "string",
+              "minLength": 2,
+              "maxLength": 12
+            },
+            "brandName": {
+              "type": "string",
+              "minLength": 2,
+              "maxLength": 45
+            },
+            "version": {
+              "type": "string",
+              "pattern": "^(?:0|[1-9][0-9]{0,3}|[1-5][0-9]{4}|6[0-4][0-9]{3}|65[0-4][0-9]{2}|655[0-2][0-9]|6553[0-5])(?:\\.(?:0|[1-9][0-9]{0,3}|[1-5][0-9]{4}|6[0-4][0-9]{3}|65[0-4][0-9]{2}|655[0-2][0-9]|6553[0-5])){0,3}$",
+              "description": "Chrome MV3 manifest version (1-4 dot-separated integers between 0 and 65535, not all zero, no prerelease suffix — e.g. 6.3.0 or 6.3.0.1)."
+            },
+            "description": {
+              "type": "string",
+              "minLength": 10,
+              "maxLength": 132
+            },
+            "tagline": {
+              "type": "string",
+              "minLength": 2,
+              "maxLength": 96
+            },
+            "portalDisplayName": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 60
+            },
+            "platformDisplayName": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 60
+            },
+            "assistantDisplayName": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 32
+            },
+            "distributionFlavor": {
+              "type": "string",
+              "enum": ["public-cws", "enterprise-mdm"],
+              "default": "public-cws",
+              "description": "Decision D3 distribution flavor: public-cws (least-privilege store submission) or enterprise-mdm (managed org rollout)."
+            },
+            "allowDebuggerCDP": {
+              "type": "boolean",
+              "default": false,
+              "description": "Whether chrome.debugger CDP permission may be requested (forbidden when distributionFlavor is public-cws)."
+            },
+            "hostPermissions": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1,
+                "pattern": "^(?:<all_urls>|(?:\\*|https?)://(?:\\*|\\*\\.[A-Za-z0-9-]+(?:\\.[A-Za-z0-9-]+)*|\\[[0-9a-fA-F:]+\\]|[A-Za-z0-9-]+(?:\\.[A-Za-z0-9-]+)*)(?::(?:\\*|[1-9][0-9]{0,4}))?/[^\\s#]*)$"
+              },
+              "description": "Chrome MV3 web match patterns (<all_urls> or (*|http|https)://host[:port]/path with explicit path)."
+            },
+            "optionalHostPermissions": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1,
+                "pattern": "^(?:<all_urls>|(?:\\*|https?)://(?:\\*|\\*\\.[A-Za-z0-9-]+(?:\\.[A-Za-z0-9-]+)*|\\[[0-9a-fA-F:]+\\]|[A-Za-z0-9-]+(?:\\.[A-Za-z0-9-]+)*)(?::(?:\\*|[1-9][0-9]{0,4}))?/[^\\s#]*)$"
+              },
+              "description": "Optional Chrome MV3 web match patterns (<all_urls> or (*|http|https)://host[:port]/path with explicit path)."
+            },
+            "externallyConnectableMatches": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1,
+                "pattern": "^(?:<all_urls>|(?:\\*|https?)://(?:\\*|\\*\\.[A-Za-z0-9-]+(?:\\.[A-Za-z0-9-]+)+|\\[[0-9a-fA-F:]+\\]|[A-Za-z0-9-]+(?:\\.[A-Za-z0-9-]+)*)(?::(?:\\*|[1-9][0-9]{0,4}))?/[^\\s#]*)$"
+              },
+              "description": "Chrome MV3 externally_connectable match patterns (explicit path required; single-label wildcards such as https://*.com/* are rejected)."
+            },
+            "blockedDomains": {
+              "type": "array",
+              "items": { "type": "string" }
+            },
+            "enabledContextProviders": {
+              "type": "array",
+              "items": { "type": "string", "minLength": 1, "maxLength": 80 },
+              "description": "Declarative metadata reserved for future context-provider selection; not yet enforced at runtime. Use blockedDomains and hostPermissions/optionalHostPermissions to restrict site access."
+            },
+            "minimumChromeVersion": {
+              "type": "string",
+              "pattern": "^\\d+(?:\\.\\d+)*$"
+            },
+            "firefoxExtensionId": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "safariBundleIdentifier": {
+              "type": "string",
+              "pattern": "^[a-zA-Z][a-zA-Z0-9-]*(\\.[a-zA-Z][a-zA-Z0-9-]*)+$"
             }
           }
         }
@@ -243,24 +380,39 @@
     "capabilities": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["tabs", "desktopControlEnabled", "realtimeVoiceEnabled"],
+      "required": ["tabs", "realtimeVoiceEnabled"],
       "properties": {
         "tabs": {
           "type": "array",
           "minItems": 1,
           "items": {
             "type": "string",
-            "enum": ["home", "chats", "apps", "you", "dashboards", "explorer", "artifacts"]
+            "enum": ["home", "inbox", "chats", "apps", "you", "dashboards", "explorer", "artifacts"]
           },
           "description": "Enabled top-level navigation tabs."
         },
         "desktopControlEnabled": {
           "type": "boolean",
-          "description": "Whether opt-in OS desktop control is enabled for this brand build."
+          "default": false,
+          "description": "Whether opt-in OS desktop control is enabled for this brand build (Decision D1: defaults to false)."
         },
         "realtimeVoiceEnabled": {
           "type": "boolean",
           "description": "Whether LiveKit realtime voice/video calls are enabled."
+        },
+        "appleSignInEnabled": {
+          "type": "boolean",
+          "default": false,
+          "description": "Whether Apple Sign In (Guideline 4.8) is enabled for consumer App Store builds (Decision D2: defaults to false). Enforced at Expo native build time (ios.usesAppleSignIn) and stamped into extra.mjBrand.capabilities; not yet read by Mobile runtime (ReadStampedMobileBrandConfig) or Desktop sanitizers."
+        },
+        "enabledModules": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 80
+          },
+          "description": "Declarative metadata listing planned feature/OpenApp modules for Tier 3 store builds (e.g. MJHome, MJInbox, BizAppsEvents). Stamped into brand-stamped.json and extra.mjBrand.capabilities; not yet enforced at runtime by Mobile (ReadStampedMobileBrandConfig) or Desktop sanitizers."
         },
         "wearables": {
           "type": "object",
@@ -306,6 +458,38 @@
           "type": "string",
           "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$",
           "description": "Optional electron-updater release channel (defaults to 'latest')."
+        }
+      }
+    },
+    "links": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Optional legal, support, documentation, and homepage URLs propagated to Mobile, Desktop, and Browser Extension.",
+      "properties": {
+        "privacyPolicyUrl": {
+          "type": "string",
+          "format": "uri",
+          "pattern": "^https?://.+"
+        },
+        "termsOfServiceUrl": {
+          "type": "string",
+          "format": "uri",
+          "pattern": "^https?://.+"
+        },
+        "supportUrl": {
+          "type": "string",
+          "format": "uri",
+          "pattern": "^https?://.+"
+        },
+        "docsUrl": {
+          "type": "string",
+          "format": "uri",
+          "pattern": "^https?://.+"
+        },
+        "homepageUrl": {
+          "type": "string",
+          "format": "uri",
+          "pattern": "^https?://.+"
         }
       }
     },

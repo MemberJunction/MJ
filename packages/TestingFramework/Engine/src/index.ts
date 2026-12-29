@@ -7,6 +7,7 @@
 
 // Main engine
 export * from './engine/TestEngine';
+export * from './engine/TrialScheduler';
 
 // Base classes
 export * from './drivers/BaseTestDriver';
@@ -18,13 +19,29 @@ export * from './drivers/DecisionEvalDriver';
 export * from './drivers/PinnedDecisionRunner';
 export * from './drivers/RubricCalibrationTestDriver';
 export * from './drivers/RecordedReplayDriver';
+export * from './drivers/PlaywrightTestDriver';
+export * from './drivers/HarborTaskDriver';
 export * from './drivers/calibration';
 
 // Replay & Run Tape
 export * from './replay';
 
+// World Manifest (pure, browser-safe contract; Node IO is in @memberjunction/testing-engine/world-manifest/io)
+export * from './world-manifest';
+
+// Eval Architect, .mjdiag adapter, held-out enforcement, and atomic BoundApprovalRequest
+export * from './eval-architect';
+// Test Promotion
+export * from './promotion';
+
+// MJ Bench composite scoring, Pareto ranking, export, leaderboard, and compare engine
+export * from './mj-bench';
+
 // Remote Operations
 export * from './operations/TestingInspectEvidenceServerOperation';
+export * from './operations/TestingPreviewPromotionServerOperation';
+export * from './operations/TestingApplyProposalServerOperation';
+export * from './operations/TestingForkDecisionServerOperation';
 
 // Oracle interface and implementations
 export * from './oracles/IOracle';
@@ -39,10 +56,12 @@ export * from './oracles/LLMJudgeOracle';
 export * from './oracles/inline-rubric';
 export * from './oracles/promote-criteria';
 export * from './oracles/DecisionJudgeOracle';
+export * from './oracles/DecisionJudgeCalibration';
 export * from './oracles/ExactMatchOracle';
 export * from './oracles/SQLValidatorOracle';
 export * from './oracles/RubricOracle';
 export * from './oracles/rubric-resolution';
+export * from './oracles/judge-diagnostics';
 
 // Types and interfaces
 export * from './types';

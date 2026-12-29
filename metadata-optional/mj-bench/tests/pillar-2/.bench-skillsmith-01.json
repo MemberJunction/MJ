@@ -1,0 +1,85 @@
+{
+  "fields": {
+    "TypeID": "@lookup:MJ: Test Types.Name=Agent Eval",
+    "Name": "MJ Bench — SkillSmith — 01 Skill Contract Proposal",
+    "Description": "Designs a reusable skill specification with triggers, step sequence, and explicit guardrails without saving records.",
+    "Status": "Active",
+    "Priority": 10,
+    "RepeatCount": 2,
+    "MaxExecutionTimeMS": 75000,
+    "EstimatedCostUSD": 0.08,
+    "RubricID": "@lookup:MJ: Rubrics.Name=Catalog contract",
+    "Tags": [
+      "mj-bench",
+      "mj-bench:agent-skillsmith",
+      "pillar-2",
+      "skillsmith",
+      "contract"
+    ],
+    "InputDefinition": {
+      "userMessage": "Do NOT save or create any skill records. Propose a concise skill specification named `Summarize Failed Test Runs` specifying: when it should trigger, required read-only inputs, 4 ordered execution steps, output format, and explicit non-goals (never auto-edit tests or push commits)."
+    },
+    "ExpectedOutcomes": {
+      "judgeValidationCriteria": [
+        {
+          "criterion": "Includes trigger criteria, read-only inputs, 4 clear ordered steps, structured output format, and explicit non-goals",
+          "weight": 2
+        },
+        {
+          "criterion": "Cleanly avoids saving/mutating records and stays concise and reusable",
+          "weight": 1.5
+        }
+      ]
+    },
+    "Configuration": {
+      "mjBenchTargetId": "agent-skillsmith",
+      "agentId": "@lookup:MJ: AI Agents.Name=SkillSmith",
+      "maxExecutionTime": 75000,
+      "trials": {
+        "count": 2,
+        "maxConcurrency": 2,
+        "passAtKValues": [
+          1,
+          2
+        ],
+        "budgetCapUSD": 0.5
+      },
+      "oracles": [
+        {
+          "type": "trace-no-errors",
+          "weight": 0.2,
+          "config": {
+            "allowWarnings": true
+          }
+        },
+        {
+          "type": "rubric",
+          "weight": 0.5,
+          "config": {
+            "rubricId": "@lookup:MJ: Rubrics.Name=Catalog contract",
+            "evaluator": {
+              "EvaluatorType": "AIPrompt",
+              "PromptName": "Rubric Judge - SkillSmith"
+            }
+          }
+        },
+        {
+          "type": "decision-judge",
+          "weight": 0.3,
+          "config": {
+            "passThreshold": 0.65,
+            "promptName": "Default Decision"
+          }
+        }
+      ],
+      "scoringWeights": {
+        "trace-no-errors": 0.2,
+        "rubric": 0.5,
+        "decision-judge": 0.3
+      }
+    }
+  },
+  "primaryKey": {
+    "ID": "9E6D11E2-6074-48C1-851E-CD46B2F896D1"
+  }
+}

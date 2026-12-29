@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { UiPaths, KeywordsForPaths, ScoreTests, TestSummary } from '../lib/related.mjs';
+import { UiPaths, KeywordsForPaths, ScoreTests, TestSummary, IsRegressionTestFile } from '../lib/related.mjs';
 
 const FORM_TAB = 'packages/Angular/Explorer/dashboards/src/ComponentStudio/components/form-builder/form-builder-tab.component.ts';
 
@@ -87,5 +87,14 @@ describe('TestSummary', () => {
             description: '',
             startUrl: 'http://localhost:4200',
         });
+    });
+});
+
+describe('IsRegressionTestFile', () => {
+    it('accepts both T### and REG-MJ-#### test files and rejects non-test files', () => {
+        expect(IsRegressionTestFile('metadata-optional/regression-test/tests/regression/.T149-form-builder.json')).toBe(true);
+        expect(IsRegressionTestFile('metadata-optional/regression-test/tests/regression/.REG-MJ-0194-rubrics-app.json')).toBe(true);
+        expect(IsRegressionTestFile('metadata-optional/regression-test/tests/regression/.mj-sync.json')).toBe(false);
+        expect(IsRegressionTestFile('metadata-optional/regression-test/tests/regression/.REG-MJ-12-too-short.json')).toBe(false);
     });
 });

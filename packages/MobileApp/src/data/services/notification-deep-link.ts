@@ -21,13 +21,19 @@ import {
     type OSNotificationDeepLink,
     type RuntimeValue,
 } from '@memberjunction/interactive-component-types';
+import {
+    MobileModulePluginRegistry,
+    type MobileDeepLinkMatch,
+} from '@/host/BaseMobileModulePlugin';
+import { BuildExpoRouterHrefForPluginMatch } from '@/navigation/plugin-deep-link-matcher';
 
 /** Typed Expo Router navigation destination produced from an OS notification tap. */
 export type MobileDeepLinkTarget =
-    | { readonly Pathname: '/chat/[id]'; readonly Params: { readonly Id: string } }
-    | { readonly Pathname: '/explorer/dashboard/[id]'; readonly Params: { readonly Id: string } }
-    | { readonly Pathname: '/explorer/record/[id]'; readonly Params: { readonly Id: string; readonly Entity?: string } }
-    | { readonly Pathname: '/apps/[appId]'; readonly Params: { readonly AppId: string } };
+    | { readonly IsPluginRoute?: false; readonly Pathname: '/chat/[id]'; readonly Params: { readonly Id: string } }
+    | { readonly IsPluginRoute?: false; readonly Pathname: '/explorer/dashboard/[id]'; readonly Params: { readonly Id: string } }
+    | { readonly IsPluginRoute?: false; readonly Pathname: '/explorer/record/[id]'; readonly Params: { readonly Id: string; readonly Entity?: string } }
+    | { readonly IsPluginRoute?: false; readonly Pathname: '/apps/[appId]'; readonly Params: { readonly AppId: string } }
+    | { readonly IsPluginRoute: true; readonly Pathname: string; readonly Params?: Readonly<Record<string, string>> };
 
 function readStringField(obj: object, key: string): string | undefined {
     const val = Reflect.get(obj, key);
@@ -372,12 +378,24 @@ function resolveFromEntityAndRecord(
     return null;
 }
 
+function buildPluginDeepLinkTarget(match: MobileDeepLinkMatch): MobileDeepLinkTarget {
+    const href = BuildExpoRouterHrefForPluginMatch(match);
+    return {
+        Pathname: href.pathname,
+        ...(href.params ? { Params: href.params } : {}),
+        IsPluginRoute: true,
+    };
+}
+
 /**
  * Resolves a validated {@link OSNotificationDeepLink} into a strongly typed Expo Router
  * {@link MobileDeepLinkTarget}, or `null` if invalid or unrecognized.
+ * Consults built-in companion routes first and falls back to enabled
+ * {@link MobileModulePluginRegistry} deep-link handlers.
  */
 export function ResolveMobileRouteFromDeepLink(
     deepLink: OSNotificationDeepLink | null | undefined,
+    enabledModules?: readonly string[] | null,
 ): MobileDeepLinkTarget | null {
     if (!deepLink || !IsOSNotificationDeepLink(deepLink as RuntimeValue)) {
         return null;
@@ -391,12 +409,20 @@ export function ResolveMobileRouteFromDeepLink(
         const parsed = normalizePathAndQuery(deepLink.Route);
         const target = parsed ? matchPathRoute(parsed, fallbackEntity) : null;
         if (target) return target;
+        const pluginMatch = MobileModulePluginRegistry.Instance.MatchDeepLink(deepLink.Route, enabledModules);
+        if (pluginMatch) {
+            return buildPluginDeepLinkTarget(pluginMatch);
+        }
     }
 
     if (deepLink.Url) {
         const parsed = normalizePathAndQuery(deepLink.Url);
         const target = parsed ? matchPathRoute(parsed, fallbackEntity) : null;
         if (target) return target;
+        const pluginMatch = MobileModulePluginRegistry.Instance.MatchDeepLink(deepLink.Url, enabledModules);
+        if (pluginMatch) {
+            return buildPluginDeepLinkTarget(pluginMatch);
+        }
     }
 
     return resolveFromEntityAndRecord(

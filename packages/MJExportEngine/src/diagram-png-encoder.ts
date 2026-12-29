@@ -1,5 +1,5 @@
+import { ParseChartNumericValue, ParseDocumentWhiteboard, type DocumentWhiteboardElement } from '@memberjunction/artifacts-core';
 import type { DocumentBlockExecutionResult, DocumentBlockSpec } from '@memberjunction/core-entities';
-import { SafeJSONParse } from '@memberjunction/global';
 
 let sharedCrcTable: Uint32Array | null = null;
 
@@ -243,188 +243,11 @@ function drawCircleRgba(
   }
 }
 
-interface ParsedWhiteboardElement {
-  ID: string;
-  Kind: string;
-  Author: string;
-  X: number;
-  Y: number;
-  W: number;
-  H: number;
-  Color?: string;
-  FromItemID?: string | null;
-  ToItemID?: string | null;
-  FromPoint?: { X: number; Y: number } | null;
-  ToPoint?: { X: number; Y: number } | null;
-  Points?: Array<{ X: number; Y: number }>;
-}
-
-interface RawWhiteboardPoint {
-  X?: number;
-  Y?: number;
-  x?: number;
-  y?: number;
-}
-
-interface RawWhiteboardItem {
-  ID?: string;
-  id?: string;
-  Kind?: string;
-  kind?: string;
-  type?: string;
-  Author?: string;
-  author?: string;
-  X?: number;
-  Y?: number;
-  W?: number;
-  H?: number;
-  x?: number;
-  y?: number;
-  w?: number;
-  h?: number;
-  width?: number;
-  height?: number;
-  Color?: string;
-  color?: string;
-  FromItemID?: string | null;
-  ToItemID?: string | null;
-  from?: string | null;
-  to?: string | null;
-  FromPoint?: RawWhiteboardPoint | null;
-  ToPoint?: RawWhiteboardPoint | null;
-  Points?: RawWhiteboardPoint[];
-  points?: RawWhiteboardPoint[];
-}
-
-interface RawWhiteboardPage {
-  ID?: string;
-  id?: string;
-  Items?: RawWhiteboardItem[];
-  items?: RawWhiteboardItem[];
-}
-
-interface RawWhiteboardDoc {
-  ActivePageID?: string;
-  activePageId?: string;
-  Pages?: RawWhiteboardPage[];
-  pages?: RawWhiteboardPage[];
-  Items?: RawWhiteboardItem[];
-  items?: RawWhiteboardItem[];
-  nodes?: RawWhiteboardItem[];
-  edges?: RawWhiteboardItem[];
-}
-
-function normalizeWhiteboardPoint(pt: RawWhiteboardPoint | null | undefined): { X: number; Y: number } | null {
-  if (!pt || typeof pt !== 'object') {
-    return null;
-  }
-  const x = typeof pt.X === 'number' ? pt.X : typeof pt.x === 'number' ? pt.x : NaN;
-  const y = typeof pt.Y === 'number' ? pt.Y : typeof pt.y === 'number' ? pt.y : NaN;
-  return Number.isFinite(x) && Number.isFinite(y) ? { X: x, Y: y } : null;
-}
-
-function parseWhiteboardElements(snapshotJson: string | undefined): ParsedWhiteboardElement[] {
-  if (!snapshotJson || !snapshotJson.trim()) {
-    return [];
-  }
-  const parsed = SafeJSONParse<RawWhiteboardDoc>(snapshotJson);
-  if (!parsed || typeof parsed !== 'object') {
-    return [];
-  }
-
-  let rawItems: RawWhiteboardItem[] = [];
-  const pages = Array.isArray(parsed.Pages) ? parsed.Pages : Array.isArray(parsed.pages) ? parsed.pages : null;
-  if (pages && pages.length > 0) {
-    const activeId = parsed.ActivePageID ?? parsed.activePageId;
-    const activePage =
-      (activeId ? pages.find((p) => (p.ID ?? p.id) === activeId) : undefined) ?? pages[0];
-    if (activePage) {
-      rawItems = Array.isArray(activePage.Items)
-        ? activePage.Items
-        : Array.isArray(activePage.items)
-          ? activePage.items
-          : [];
-    }
-  } else if (Array.isArray(parsed.Items)) {
-    rawItems = parsed.Items;
-  } else if (Array.isArray(parsed.items)) {
-    rawItems = parsed.items;
-  } else if (Array.isArray(parsed.nodes) || Array.isArray(parsed.edges)) {
-    const nodes = (parsed.nodes ?? []).map((n, i) => ({
-      ...n,
-      Kind: n.Kind ?? 'shape',
-      X: typeof n.X === 'number' ? n.X : typeof n.x === 'number' ? n.x : (i % 4) * 180 + 40,
-      Y: typeof n.Y === 'number' ? n.Y : typeof n.y === 'number' ? n.y : Math.floor(i / 4) * 110 + 40,
-      W: typeof n.W === 'number' ? n.W : typeof n.w === 'number' ? n.w : 140,
-      H: typeof n.H === 'number' ? n.H : typeof n.h === 'number' ? n.h : 72,
-    }));
-    const edges = (parsed.edges ?? []).map((e) => ({
-      ...e,
-      Kind: 'connector',
-      FromItemID: e.FromItemID ?? e.from ?? null,
-      ToItemID: e.ToItemID ?? e.to ?? null,
-    }));
-    rawItems = [...nodes, ...edges];
-  }
-
-  const out: ParsedWhiteboardElement[] = [];
-  for (let i = 0; i < rawItems.length; i++) {
-    const item = rawItems[i];
-    if (!item || typeof item !== 'object') {
-      continue;
-    }
-    const kind = String(item.Kind ?? item.kind ?? item.type ?? 'shape').toLowerCase();
-    const x = typeof item.X === 'number' ? item.X : typeof item.x === 'number' ? item.x : 0;
-    const y = typeof item.Y === 'number' ? item.Y : typeof item.y === 'number' ? item.y : 0;
-    const w =
-      typeof item.W === 'number'
-        ? item.W
-        : typeof item.w === 'number'
-          ? item.w
-          : typeof item.width === 'number'
-            ? item.width
-            : kind === 'sticky'
-              ? 180
-              : 140;
-    const h =
-      typeof item.H === 'number'
-        ? item.H
-        : typeof item.h === 'number'
-          ? item.h
-          : typeof item.height === 'number'
-            ? item.height
-            : kind === 'sticky'
-              ? 140
-              : 80;
-    const rawPts = Array.isArray(item.Points) ? item.Points : Array.isArray(item.points) ? item.points : [];
-    const pts = rawPts
-      .map((p) => normalizeWhiteboardPoint(p))
-      .filter((p): p is { X: number; Y: number } => p !== null);
-
-    out.push({
-      ID: String(item.ID ?? item.id ?? `item-${i}`),
-      Kind: kind,
-      Author: String(item.Author ?? item.author ?? 'user').toLowerCase(),
-      X: Number.isFinite(x) ? x : 0,
-      Y: Number.isFinite(y) ? y : 0,
-      W: Number.isFinite(w) && w > 0 ? w : 140,
-      H: Number.isFinite(h) && h > 0 ? h : 80,
-      Color: typeof (item.Color ?? item.color) === 'string' ? (item.Color ?? item.color) : undefined,
-      FromItemID: item.FromItemID ?? item.from ?? null,
-      ToItemID: item.ToItemID ?? item.to ?? null,
-      FromPoint: normalizeWhiteboardPoint(item.FromPoint),
-      ToPoint: normalizeWhiteboardPoint(item.ToPoint),
-      Points: pts,
-    });
-  }
-  return out;
-}
-
 function rasterizeWhiteboardElements(
   rgba: Uint8Array,
   width: number,
   height: number,
-  elements: ParsedWhiteboardElement[],
+  elements: DocumentWhiteboardElement[],
   primaryRgb: [number, number, number],
   accentRgb: [number, number, number],
 ): void {
@@ -445,7 +268,7 @@ function rasterizeWhiteboardElements(
   let minY = Infinity;
   let maxX = -Infinity;
   let maxY = -Infinity;
-  const itemById = new Map<string, ParsedWhiteboardElement>();
+  const itemById = new Map<string, DocumentWhiteboardElement>();
   for (const el of elements) {
     itemById.set(el.ID, el);
     if (el.Kind === 'ink' && el.Points && el.Points.length > 0) {
@@ -576,73 +399,34 @@ const CHART_PALETTE: ReadonlyArray<[number, number, number]> = [
   [239, 68, 68],
 ];
 
+type ChartSeries = Array<number | null>;
+
 function extractRealChartSeries(
   block: DocumentBlockSpec,
   liveResult?: DocumentBlockExecutionResult | null,
-): number[][] {
-  const cols = liveResult?.Columns?.length
-    ? liveResult.Columns
-    : block.FrozenSnapshot?.Columns ?? [];
-  const rows = liveResult?.Rows?.length
-    ? liveResult.Rows
-    : block.FrozenSnapshot?.Rows ?? [];
-  if (rows.length === 0) {
-    return [];
+): ChartSeries[] {
+  if (!liveResult?.Success || liveResult.AccessDenied || !liveResult.Rows.length) return [];
+  const { Rows, Columns } = liveResult;
+  if (block.Kind === 'Artifact' && block.SheetChartID) {
+    // The worksheet extractor already resolved selectors. Its first column is
+    // always the category (even for numeric years), followed by selected metrics.
+    return Columns.slice(1).map(column => Rows.map(row => ParseChartNumericValue(row[column.Name])));
   }
-
-  const rawX = block.Parameters?.['XColumn'] ?? block.Parameters?.['LabelColumn'];
-  const xColLower = typeof rawX === 'string' ? rawX.trim().toLowerCase() : '';
-  const rawY = block.Parameters?.['YColumns'] ?? block.Parameters?.['ValueColumns'];
-  const explicitY = Array.isArray(rawY)
-    ? rawY.filter((c): c is string => typeof c === 'string').map((c) => c.trim()).filter((c) => c.length > 0)
+  const rawX = block.XColumn ?? block.CategoryField ?? block.Parameters?.['XColumn'] ?? block.Parameters?.['LabelColumn'];
+  const category = typeof rawX === 'string' ? rawX.trim().toLowerCase() : '';
+  const rawY = block.YColumns ?? block.ValueFields ?? block.Parameters?.['YColumns'] ?? block.Parameters?.['ValueColumns'];
+  const explicit = Array.isArray(rawY)
+    ? rawY.filter((c): c is string => typeof c === 'string').map(c => c.trim().toLowerCase()).filter(Boolean)
     : [];
-  const candidateCols: string[] = [];
-
-  if (explicitY.length > 0) {
-    for (const yCol of explicitY) {
-      const matched = cols.find((c) => c.Name.toLowerCase() === yCol.toLowerCase())?.Name ?? yCol;
-      candidateCols.push(matched);
-    }
-  } else {
-    const colNames = cols.length > 0 ? cols.map((c) => c.Name) : Object.keys(rows[0] ?? {});
-    for (const name of colNames) {
-      const lower = name.toLowerCase();
-      if (lower === xColLower || lower === 'id' || lower.endsWith('id')) {
-        continue;
-      }
-      const hasNumeric = rows.slice(0, 12).some((row) => {
-        const raw = row[name];
-        return raw !== null && raw !== undefined && raw !== '' && Number.isFinite(Number(raw));
-      });
-      if (hasNumeric) {
-        candidateCols.push(name);
-      }
-    }
-    if (candidateCols.length === 0 && colNames.length > 0) {
-      const fallbackCol = colNames.find((name) => name.toLowerCase() !== xColLower) ?? colNames[0];
-      if (fallbackCol) {
-        candidateCols.push(fallbackCol);
-      }
-    }
-  }
-
-  const sliceRows = rows.slice(0, 12);
-  const series: number[][] = [];
-  for (const colName of candidateCols.slice(0, 4)) {
-    const vals: number[] = [];
-    let hasFinite = false;
-    for (const row of sliceRows) {
-      const num = Number(row[colName]);
-      if (Number.isFinite(num)) {
-        vals.push(num);
-        hasFinite = true;
-      } else {
-        vals.push(0);
-      }
-    }
-    if (hasFinite) {
-      series.push(vals);
-    }
+  const names = new Map(Columns.map(c => [c.Name.toLowerCase(), c.Name]));
+  const candidates = explicit.length ? explicit
+    : [...names.keys()].filter(name => name !== category && !name.endsWith('id'));
+  const series: ChartSeries[] = [];
+  for (const key of candidates) {
+    const name = names.get(key);
+    if (!name) continue;
+    const values = Rows.map(row => ParseChartNumericValue(row[name]));
+    if (values.some(v => v != null)) series.push(values);
   }
   return series;
 }
@@ -652,7 +436,7 @@ function rasterizeChartData(
   width: number,
   height: number,
   block: DocumentBlockSpec,
-  series: number[][],
+  series: ChartSeries[],
   primaryRgb: [number, number, number],
   accentRgb: [number, number, number],
 ): void {
@@ -675,7 +459,10 @@ function rasterizeChartData(
     return;
   }
 
-  const chartType = (block.ChartType ?? 'bar').toLowerCase();
+  const requestedType = (block.ChartType ?? 'bar').toLowerCase();
+  // A pie cannot encode signs. Use the same signed columns as the XLSX writer.
+  const chartType = requestedType === 'pie' && series.some(values => values.some(v => v != null && v < 0))
+    ? 'bar' : requestedType;
   const palette: ReadonlyArray<[number, number, number]> = [
     primaryRgb,
     accentRgb,
@@ -683,7 +470,7 @@ function rasterizeChartData(
   ];
 
   if (chartType === 'pie') {
-    const firstSeries = series[0].map((v) => Math.max(0, Number.isFinite(v) ? v : 0));
+    const firstSeries = series[0].filter((v): v is number => v !== null && v > 0);
     const total = firstSeries.reduce((acc, v) => acc + v, 0);
     if (total <= 0) {
       return;
@@ -732,6 +519,7 @@ function rasterizeChartData(
   let maxVal = 0;
   for (const s of series) {
     for (const v of s) {
+      if (v === null) continue;
       if (v < minVal) minVal = v;
       if (v > maxVal) maxVal = v;
     }
@@ -752,7 +540,7 @@ function rasterizeChartData(
     for (let sIdx = 0; sIdx < series.length; sIdx++) {
       const s = series[sIdx];
       const [sr, sg, sb] = palette[sIdx % palette.length];
-      const pts = s.map((v, idx) => ({
+      const pts = s.map((v, idx) => v == null ? null : ({
         x: pointCount === 1 ? chartLeft + chartW / 2 : chartLeft + 8 + (idx * (chartW - 16)) / (pointCount - 1),
         y: valueToY(v),
       }));
@@ -763,6 +551,7 @@ function rasterizeChartData(
         for (let i = 1; i < pts.length; i++) {
           const p0 = pts[i - 1];
           const p1 = pts[i];
+          if (!p0 || !p1) continue;
           const xStart = Math.round(p0.x);
           const xEnd = Math.round(p1.x);
           for (let px = xStart; px <= xEnd; px++) {
@@ -775,10 +564,11 @@ function rasterizeChartData(
         }
       }
       for (let i = 1; i < pts.length; i++) {
-        drawLineRgba(rgba, width, height, pts[i - 1].x, pts[i - 1].y, pts[i].x, pts[i].y, sr, sg, sb, 2);
+        const from = pts[i - 1], to = pts[i];
+        if (from && to) drawLineRgba(rgba, width, height, from.x, from.y, to.x, to.y, sr, sg, sb, 2);
       }
       for (const p of pts) {
-        drawCircleRgba(rgba, width, height, p.x, p.y, 3, sr, sg, sb);
+        if (p) drawCircleRgba(rgba, width, height, p.x, p.y, 3, sr, sg, sb);
       }
     }
     return;
@@ -788,12 +578,13 @@ function rasterizeChartData(
   const catCount = series[0].length;
   const seriesCount = series.length;
   const groupWidth = chartW / catCount;
-  const barWidth = Math.max(4, Math.floor((groupWidth * 0.72) / seriesCount));
+  const barWidth = (groupWidth * 0.72) / seriesCount;
 
   for (let cIdx = 0; cIdx < catCount; cIdx++) {
     const groupLeft = chartLeft + cIdx * groupWidth + (groupWidth - barWidth * seriesCount) / 2;
     for (let sIdx = 0; sIdx < seriesCount; sIdx++) {
-      const val = series[sIdx][cIdx] ?? 0;
+      const val = series[sIdx][cIdx];
+      if (val == null || val === 0) continue;
       const yVal = valueToY(val);
       const topY = Math.min(yVal, zeroY);
       const h = Math.max(2, Math.abs(zeroY - yVal));
@@ -831,12 +622,16 @@ export function RasterizeBlockDiagramToPng(
 
   const isWhiteboard = (block.ArtifactType ?? '').trim().toLowerCase() === 'whiteboard';
   if (isWhiteboard) {
-    const snapshotJson = liveResult?.ArtifactContent ?? block.FrozenSnapshot?.ArtifactContentSnapshot;
-    const elements = parseWhiteboardElements(snapshotJson);
+    const snapshotJson = liveResult
+      ? liveResult.Success && !liveResult.AccessDenied ? liveResult.ArtifactContent : undefined
+      : block.FrozenSnapshot?.ArtifactContentSnapshot;
+    const elements = ParseDocumentWhiteboard(snapshotJson) ?? [];
     rasterizeWhiteboardElements(rgba, width, height, elements, primaryRgb, accentRgb);
   } else {
     const series = extractRealChartSeries(block, liveResult);
-    rasterizeChartData(rgba, width, height, block, series, primaryRgb, accentRgb);
+    const chart = !block.ChartType && liveResult?.ArtifactChartType
+      ? { ...block, ChartType: liveResult.ArtifactChartType } : block;
+    rasterizeChartData(rgba, width, height, chart, series, primaryRgb, accentRgb);
   }
 
   return EncodeRgbaToPng(width, height, rgba);

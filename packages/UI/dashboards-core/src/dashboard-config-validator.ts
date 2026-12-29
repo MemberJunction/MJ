@@ -3,7 +3,7 @@
  * Pure TypeScript — zero Angular, zero DOM.
  */
 import { PROPERTY_VALUE_TYPES, ValidatePropertyDefault } from '@memberjunction/core';
-import type { DashboardPanel } from './dashboard-types.js';
+import type { DashboardConfig, DashboardPanel } from './dashboard-types.js';
 import {
     DashboardPartInputMapping,
     DashboardPartInterface,
@@ -127,5 +127,23 @@ export function ValidateDashboardBindings(bindings: DashboardBindingsToValidate)
         }
     }
     errors.push(...ValidateDashboardWires(bindings.Wires, bindings.Panels, bindings.Interfaces, bindings.Properties));
+    return errors;
+}
+
+/**
+ * Validates top-level {@link DashboardConfig} settings, including `BoundEntityName` and
+ * declared dashboard `Properties`. Returns an empty array when valid.
+ */
+export function ValidateDashboardConfig(config: Pick<DashboardConfig, 'BoundEntityName' | 'Properties'> | null | undefined): string[] {
+    if (!config) return [];
+    const errors: string[] = [];
+    if (config.BoundEntityName !== undefined && config.BoundEntityName !== null) {
+        if (typeof config.BoundEntityName !== 'string' || config.BoundEntityName.trim().length === 0) {
+            errors.push('BoundEntityName must be a non-empty entity name when specified.');
+        }
+    }
+    if (Array.isArray(config.Properties) && config.Properties.length > 0) {
+        errors.push(...ValidateDashboardProperties(config.Properties));
+    }
     return errors;
 }

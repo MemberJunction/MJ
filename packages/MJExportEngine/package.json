@@ -21,8 +21,10 @@
   },
   "dependencies": {
     "@memberjunction/ai-core-plus": "6.3.0-edge.7",
+    "@memberjunction/artifacts-core": "6.3.0-edge.7",
     "@memberjunction/core-entities": "6.3.0-edge.7",
     "@memberjunction/global": "6.3.0-edge.7",
+    "@memberjunction/pii-protection": "6.3.0-edge.7",
     "docx": "^9.5.1",
     "exceljs": "^4.4.0"
   },

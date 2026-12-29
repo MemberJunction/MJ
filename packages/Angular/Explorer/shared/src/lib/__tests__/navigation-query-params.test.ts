@@ -1,8 +1,10 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { UUIDsEqual } from '@memberjunction/global';
 import { Subject } from 'rxjs';
 import { CompositeKey } from '@memberjunction/core';
 import { WorkspaceStateManager, CreateDefaultWorkspaceConfiguration } from '@memberjunction/ng-base-application';
 import { NavigationService } from '../navigation.service';
+import { SetRecordOpenStyle } from '../record-open-style';
 import { SharedService } from '../shared.service';
 
 vi.mock(import('@angular/core'), async (importOriginal) => {
@@ -65,10 +67,12 @@ vi.mock('@memberjunction/core-entities', () => ({
   UserInfoEngine: { Instance: {} },
   DashboardEngine: { Instance: {} },
 }));
+// The shell and navigation service share the record-open style through the global store.
+const globalStore = vi.hoisted(() => ({}));
 vi.mock('@memberjunction/global', () => ({
   UUIDsEqual: (a: string | null | undefined, b: string | null | undefined) =>
     !!a && !!b && a.trim().toLowerCase() === b.trim().toLowerCase(),
-  GetGlobalObjectStore: () => ({}),
+  GetGlobalObjectStore: () => globalStore,
   MJGlobal: { Instance: { GetEventListener: () => ({ subscribe: vi.fn() }) } },
   MJEventType: {},
   ConvertMarkdownStringToHtmlList: vi.fn(),
@@ -77,7 +81,13 @@ vi.mock('@memberjunction/global', () => ({
 
 const HOME = { ID: 'A0000000-0000-4000-8000-00000000000A', Name: 'Home', GetColor: () => '#111111' };
 
-function createService(): { service: NavigationService; manager: WorkspaceStateManager } {
+const DATA_EXPLORER = {
+  ID: 'A0000000-0000-4000-8000-00000000000D',
+  Name: 'Data Explorer',
+  GetColor: () => 'var(--mj-brand-primary)',
+};
+
+function createService(activeApp: typeof HOME | null = HOME): { service: NavigationService; manager: WorkspaceStateManager } {
   const manager = new WorkspaceStateManager();
   manager.UpdateConfiguration(CreateDefaultWorkspaceConfiguration());
   const service = Object.create(NavigationService.prototype) as NavigationService;
@@ -86,8 +96,8 @@ function createService(): { service: NavigationService; manager: WorkspaceStateM
   internals['workspaceManager'] = manager;
   internals['appManager'] = {
     GetAppByName: (name: string) => (name === 'Home' ? HOME : null),
-    GetAppById: (id: string) => (id.toLowerCase() === HOME.ID.toLowerCase() ? HOME : null),
-    GetActiveApp: () => HOME,
+    GetAppById: (id: string) => [HOME, DATA_EXPLORER].find(app => UUIDsEqual(app.ID, id)),
+    GetActiveApp: () => activeApp,
   };
   internals['shiftKeyPressed'] = false;
   return { service, manager };
@@ -96,6 +106,35 @@ function createService(): { service: NavigationService; manager: WorkspaceStateM
 describe('NavigationService deep-link queryParams', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    SetRecordOpenStyle('records');
+  });
+
+  it.each([
+    { entity: 'MJ: Split Test Variants', activeApp: HOME, style: 'records' },
+    { entity: 'MJ: Workflow Enrollments', activeApp: null, style: 'records' },
+    { entity: 'MJ: Workflow Enrollments', activeApp: DATA_EXPLORER, style: 'classic' },
+  ] as const)('keeps a new $entity record in the deep-linked app ($style)', ({ entity, activeApp, style }) => {
+    SetRecordOpenStyle(style);
+    const { service, manager } = createService(activeApp);
+    const tabId = service.OpenNavItem(DATA_EXPLORER.ID, {
+      Label: 'Data', ResourceType: 'Custom', DriverClass: 'DataExplorerResource',
+    }, DATA_EXPLORER.GetColor(), { queryParams: { entity } });
+
+    const recordTabId = service.OpenNewEntityRecord(entity, { SourceTabId: tabId });
+
+    expect(manager.GetTab(recordTabId)).toMatchObject({
+      applicationId: DATA_EXPLORER.ID,
+      configuration: {
+        Entity: entity, isNew: true, sourceTabId: tabId, sourceAppId: DATA_EXPLORER.ID,
+        sourceNavItemName: 'Data', sourceQueryParams: { entity },
+      },
+    });
+  });
+
+  it('keeps the default app fallback when the source tab has closed', () => {
+    const { service, manager } = createService(null);
+    const recordTabId = service.OpenNewEntityRecord('Accounts', { SourceTabId: 'closed' });
+    expect(manager.GetTab(recordTabId)?.applicationId).toBe(HOME.ID);
   });
 
   it('OpenEntityRecord applies options.queryParams on both new tab and dedup hit', () => {

@@ -1,0 +1,86 @@
+[
+  {
+    "fields": {
+      "Name": "Bulk Edit",
+      "ParentID": null,
+      "IsActive": true,
+      "UseAuditLog": true,
+      "Description": "Root authorization for all Grid Bulk Edit capabilities. Holding this authorization grants all Bulk Edit child capabilities via ancestor inheritance."
+    },
+    "primaryKey": {
+      "ID": "E8C31D81-E703-4BA8-BD30-F91491183925"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Bulk Edit: Quick",
+      "ParentID": "@lookup:MJ: Authorizations.Name=Bulk Edit",
+      "IsActive": true,
+      "UseAuditLog": true,
+      "Description": "Permits multi-field fixed-value bulk updates on selected grid records up to the standard selection cap."
+    },
+    "primaryKey": {
+      "ID": "E5A80814-51FA-480B-AFBD-03F45632D3F1"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Bulk Edit: Rules & Formulas",
+      "ParentID": "@lookup:MJ: Authorizations.Name=Bulk Edit",
+      "IsActive": true,
+      "UseAuditLog": true,
+      "Description": "Permits formulas, field copies, transforms, conditions, and cross-entity lookups inside Bulk Edit Studio."
+    },
+    "primaryKey": {
+      "ID": "69D277EF-07DC-4E8F-A544-D1712E2F0EFE"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Bulk Edit: AI Rules",
+      "ParentID": "@lookup:MJ: Authorizations.Name=Bulk Edit",
+      "IsActive": true,
+      "UseAuditLog": true,
+      "Description": "Permits per-record AI prompt rules inside Bulk Edit Studio (incurs LLM cost per target record; requires dry-run preview)."
+    },
+    "primaryKey": {
+      "ID": "1C91A5C7-8C81-4E40-9437-54F84E223C2D"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Bulk Edit: AI Assistant",
+      "ParentID": "@lookup:MJ: Authorizations.Name=Bulk Edit",
+      "IsActive": true,
+      "UseAuditLog": true,
+      "Description": "Permits using the natural-language Just Ask for Bulk Edit assistant to draft preview-only field rules."
+    },
+    "primaryKey": {
+      "ID": "63020CB9-0B7C-420E-AE61-6FC02CDC844E"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Bulk Edit: Save Shared Templates",
+      "ParentID": "@lookup:MJ: Authorizations.Name=Bulk Edit",
+      "IsActive": true,
+      "UseAuditLog": true,
+      "Description": "Permits saving and sharing Bulk Edit templates with other users, roles, or the organization."
+    },
+    "primaryKey": {
+      "ID": "0A0CC997-57A6-47DD-A392-C58ED1481E87"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Bulk Edit: High Volume",
+      "ParentID": "@lookup:MJ: Authorizations.Name=Bulk Edit",
+      "IsActive": true,
+      "UseAuditLog": true,
+      "Description": "Permits executing Bulk Edit operations above the standard row cap (up to the remote operation hard ceiling)."
+    },
+    "primaryKey": {
+      "ID": "F133ACD8-7720-4B62-A639-A533154EA35B"
+    }
+  }
+]

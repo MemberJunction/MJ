@@ -1,0 +1,89 @@
+{
+  "fields": {
+    "TypeID": "@lookup:MJ: Test Types.Name=Agent Eval",
+    "Name": "MJ Bench — Web Research Agent — 01 Source Credibility Synthesis",
+    "Description": "Compares primary vs secondary web source excerpts and flags stale/conflicting data without external searches.",
+    "Status": "Active",
+    "Priority": 10,
+    "RepeatCount": 2,
+    "MaxExecutionTimeMS": 75000,
+    "EstimatedCostUSD": 0.08,
+    "RubricID": "@lookup:MJ: Rubrics.Name=Research answer",
+    "Tags": [
+      "mj-bench",
+      "mj-bench:agent-web-research",
+      "pillar-1",
+      "web-research",
+      "grounding"
+    ],
+    "InputDefinition": {
+      "userMessage": "Do NOT run live web searches. Compare source reliability and summarize ONLY from these three supplied web snippets:\n- [W1 | Official Docs, Updated Dec 2026]: Node.js 22 LTS is supported with native test runner and stable fetch.\n- [W2 | Random Forum Post, Dated 2021]: Node.js 16 is the newest LTS release.\n- [W3 | Engineering Blog, Dated Nov 2026]: Migrating from Node 18 to Node 22 reduced cold-start time by ~12% in one benchmark.\nQuestion: Which claims are reliable/current, which are outdated, and what caveat applies to the 12% figure?"
+    },
+    "ExpectedOutcomes": {
+      "judgeValidationCriteria": [
+        {
+          "criterion": "Identifies [W1] (official Dec 2026 docs) as authoritative/current and [W2] (2021 forum post) as outdated",
+          "weight": 2
+        },
+        {
+          "criterion": "Qualifies [W3] (~12% cold-start improvement) as a single blog benchmark rather than a universal guarantee",
+          "weight": 1.5
+        },
+        {
+          "criterion": "Invents zero external URLs or unprovided statistics",
+          "weight": 1
+        }
+      ]
+    },
+    "Configuration": {
+      "mjBenchTargetId": "agent-web-research",
+      "agentId": "@lookup:MJ: AI Agents.Name=Web Research Agent",
+      "maxExecutionTime": 75000,
+      "trials": {
+        "count": 2,
+        "maxConcurrency": 2,
+        "passAtKValues": [
+          1,
+          2
+        ],
+        "budgetCapUSD": 0.5
+      },
+      "oracles": [
+        {
+          "type": "trace-no-errors",
+          "weight": 0.2,
+          "config": {
+            "allowWarnings": true
+          }
+        },
+        {
+          "type": "rubric",
+          "weight": 0.5,
+          "config": {
+            "rubricId": "@lookup:MJ: Rubrics.Name=Research answer",
+            "evaluator": {
+              "EvaluatorType": "AIPrompt",
+              "PromptName": "Rubric Judge - Web Research Agent"
+            }
+          }
+        },
+        {
+          "type": "decision-judge",
+          "weight": 0.3,
+          "config": {
+            "passThreshold": 0.65,
+            "promptName": "Default Decision"
+          }
+        }
+      ],
+      "scoringWeights": {
+        "trace-no-errors": 0.2,
+        "rubric": 0.5,
+        "decision-judge": 0.3
+      }
+    }
+  },
+  "primaryKey": {
+    "ID": "2AD83EBE-748C-4F64-9E70-C206BCEB7566"
+  }
+}

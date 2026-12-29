@@ -101,7 +101,7 @@ describe('Next Horizons Batch A–D: Native .docx/.pptx PNG Export & AI Assistan
     const chartSpec: DocumentBlockSpec = {
       BlockID: 'blk-chart-1',
       Kind: 'Artifact',
-      Mode: 'Frozen',
+      Mode: 'Live',
       Title: 'Q4 ARR Chart',
       ArtifactID: 'wb-art-1',
       ArtifactType: 'Excel Spreadsheet',
@@ -110,7 +110,7 @@ describe('Next Horizons Batch A–D: Native .docx/.pptx PNG Export & AI Assistan
     const whiteboardSpec: DocumentBlockSpec = {
       BlockID: 'blk-wb-1',
       Kind: 'Artifact',
-      Mode: 'Frozen',
+      Mode: 'Live',
       Title: 'System Architecture Whiteboard',
       ArtifactID: 'wb-art-2',
       ArtifactType: 'Whiteboard',
@@ -127,7 +127,12 @@ describe('Next Horizons Batch A–D: Native .docx/.pptx PNG Export & AI Assistan
     const docxBytes = await docIoService.ConvertMarkdownToDocxBytes(
       markdown,
       'Executive Brief',
-      undefined,
+      {
+        LiveBlockResults: new Map([chartSpec, whiteboardSpec].map(block => [block.BlockID, {
+          BlockID: block.BlockID, Kind: block.Kind, Mode: block.Mode, Success: true,
+          Columns: [{ Name: 'ARR', DisplayName: 'ARR' }], Rows: [{ ARR: 20 }], TotalRowCount: 1,
+        }])),
+      },
     );
     expect(docxBytes.byteLength).toBeGreaterThan(1000);
 
@@ -162,7 +167,7 @@ describe('Next Horizons Batch A–D: Native .docx/.pptx PNG Export & AI Assistan
     const whiteboardBlock: DocumentBlockSpec = {
       BlockID: 'slide-blk-wb',
       Kind: 'Artifact',
-      Mode: 'Frozen',
+      Mode: 'Live',
       Title: 'Architecture Whiteboard',
       ArtifactID: 'wb-art-1',
       ArtifactType: 'Whiteboard',
@@ -215,6 +220,10 @@ describe('Next Horizons Batch A–D: Native .docx/.pptx PNG Export & AI Assistan
         },
       ],
     ]);
+    resultsMap.set(whiteboardBlock.BlockID, {
+      Success: true, Kind: 'Artifact', Mode: 'Live', BlockID: whiteboardBlock.BlockID,
+      ArtifactType: 'Whiteboard', ArtifactContent: '{"Items":[]}', Columns: [], Rows: [], TotalRowCount: 0,
+    });
     const pkg = slideExportService.ExportToPptxPackage(deck, resultsMap, fakeUser);
     const textEntries = slideExportService.InspectPptxArchiveEntries(pkg.Bytes);
     const binEntries = slideExportService.InspectPptxArchiveBinaryEntries(pkg.Bytes);

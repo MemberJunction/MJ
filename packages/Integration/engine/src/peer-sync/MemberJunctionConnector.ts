@@ -16,6 +16,7 @@ import type {
 import { EscapeSQLString, NormalizeUUID, RegisterClass, UUIDsEqual } from '@memberjunction/global';
 import { RecordMapBatch, type ExistingRecordMap } from '../RecordMapBatch.js';
 import { QuoteTextLiteral } from '../prefetchFilter.js';
+import { HasPullEligibleFieldMaps } from '../FieldMapEligibility.js';
 import {
     BaseIntegrationConnector,
     type ConnectionTestResult,
@@ -420,7 +421,15 @@ export class MemberJunctionConnector extends BaseIntegrationConnector {
 
             const fieldMaps = context.FieldMapsByEntityMapID.get(entityMap.ID) ?? [];
 
-            if (shouldPull) {
+            // No field maps at all means the default same-name mapping, which does pull.
+            const pullWritesNothing = fieldMaps.length > 0 && !HasPullEligibleFieldMaps(fieldMaps);
+            if (shouldPull && pullWritesNothing) {
+                // Fetching anyway would create rows holding only a key, and apply the peer's deletes.
+                console.warn(
+                    `[MemberJunctionConnector] ENTITY_MAP_HAS_NO_PULL_FIELD_MAPS: every active field map of '${entityLabel}' ` +
+                    `is push-only (DestToSource), so its pull was skipped without fetching. Set a field map to SourceToDest or Both to pull it.`
+                );
+            } else if (shouldPull) {
                 const pullOutcome = await this.pullEntityChanges(
                     entityMap,
                     fieldMaps,

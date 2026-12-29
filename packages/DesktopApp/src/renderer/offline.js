@@ -1,9 +1,13 @@
 (() => {
     const CONTROL_CHARS_REGEX = /[\u0000-\u001f\u007f]/;
+    const SAFE_HEX_COLOR_REGEX = /^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6})$/;
+    const brandTitleEl = document.getElementById('offline-brand-title');
+    const headingEl = document.getElementById('offline-heading');
     const diagnosticsEl = document.getElementById('offline-diagnostics');
     const retryBtn = document.getElementById('offline-retry-btn');
     const shellBtn = document.getElementById('offline-shell-btn');
     const themeBtn = document.getElementById('offline-theme-btn');
+    let hydratedBrandName = '';
 
     function rawAuthorityContainsCredentials(rawUrl) {
         const schemeSep = rawUrl.indexOf('://');
@@ -67,10 +71,52 @@
         if (!diagnosticsEl) {
             return;
         }
-        const onlineText = navigator.onLine ? 'OS network online (MJAPI unreachable)' : 'OS network offline';
+        const serverLabel = hydratedBrandName ? `${hydratedBrandName} server` : 'server';
+        const onlineText = navigator.onLine ? `OS network online (${serverLabel} unreachable)` : 'OS network offline';
         const bridge = window.mjDesktopBridge;
         const platformText = bridge ? ` · Desktop ${bridge.Platform} (Bridge v${bridge.BridgeVersion})` : '';
         diagnosticsEl.textContent = `${onlineText}${platformText}`;
+    }
+
+    async function hydrateBrandConfig() {
+        if (typeof fetch !== 'function') {
+            return;
+        }
+        try {
+            const response = await fetch('app://mj-shell/brand-config.json', { method: 'GET' });
+            if (!response.ok) {
+                return;
+            }
+            const cfg = await response.json();
+            if (!cfg || typeof cfg !== 'object') {
+                return;
+            }
+            const rawName =
+                typeof cfg.displayName === 'string' && cfg.displayName.trim().length > 0
+                    ? cfg.displayName.trim()
+                    : typeof cfg.productName === 'string' && cfg.productName.trim().length > 0
+                      ? cfg.productName.trim()
+                      : '';
+            if (rawName) {
+                hydratedBrandName = rawName;
+                document.title = `${rawName} — Offline`;
+                if (brandTitleEl) {
+                    brandTitleEl.textContent = rawName;
+                }
+                if (headingEl) {
+                    headingEl.textContent = `Cannot reach your ${rawName} server`;
+                }
+                updateDiagnostics();
+            }
+            const primary = cfg.themeFallback && typeof cfg.themeFallback.primary === 'string'
+                ? cfg.themeFallback.primary.trim()
+                : '';
+            if (primary && SAFE_HEX_COLOR_REGEX.test(primary)) {
+                document.documentElement.style.setProperty('--mj-brand-primary', primary);
+            }
+        } catch {
+            // Keep brand-neutral offline defaults if brand-config.json is unavailable
+        }
     }
 
     if (window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches) {
@@ -117,4 +163,5 @@
     window.addEventListener('online', updateDiagnostics);
     window.addEventListener('offline', updateDiagnostics);
     updateDiagnostics();
+    void hydrateBrandConfig();
 })();

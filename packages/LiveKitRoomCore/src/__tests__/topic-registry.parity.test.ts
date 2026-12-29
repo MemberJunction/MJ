@@ -68,4 +68,27 @@ describe('LiveKit canonical mj.*/lk.* topic-registry mirror parity & legacy lk-*
       expect(reg.ReadAgentStateAttribute(undefined)).toBeNull();
     }
   });
+
+  it('validates, serializes, and parses mj.callControl L0 call-control messages', () => {
+    expect(coreRegistry.LIVEKIT_CALL_CONTROL_TOPIC).toBe('mj.callControl');
+    expect(coreRegistry.IsCallControlTopic('mj.callControl')).toBe(true);
+    expect(coreRegistry.IsCallControlTopic('mj.chat')).toBe(false);
+    expect(coreRegistry.IsValidCallControlAction('EndVoiceCall')).toBe(true);
+    expect(coreRegistry.IsValidCallControlAction('StopScreenShare')).toBe(true);
+    expect(coreRegistry.IsValidCallControlAction('StopCamera')).toBe(true);
+    expect(coreRegistry.IsValidCallControlAction('UnknownAction')).toBe(false);
+
+    const serialized = coreRegistry.SerializeCallControlMessage({
+      Action: 'EndVoiceCall',
+      Reason: 'User requested hangup',
+      TimestampMs: 1234567890,
+    });
+    expect(coreRegistry.ParseCallControlMessage(serialized)).toEqual({
+      Action: 'EndVoiceCall',
+      Reason: 'User requested hangup',
+      TimestampMs: 1234567890,
+    });
+    expect(coreRegistry.ParseCallControlMessage('{"Action":"Invalid"}')).toBeNull();
+    expect(coreRegistry.ParseCallControlMessage('not-json')).toBeNull();
+  });
 });

@@ -15,6 +15,13 @@ import {
     type GraphPermissionProvider,
 } from '@memberjunction/core-entities';
 import { IsGraphLinkAdminUser } from './MJGraphLinkEntityServer.server';
+import { IsPersonalGraphOwner, IsPersonalUserGraph } from '@memberjunction/core-entities';
+import {
+    PERSONAL_GRAPH_OWNER_ONLY_DENIED_MESSAGE,
+    PERSONAL_GRAPH_SCOPE_UNVERIFIED_DENIED_MESSAGE,
+    ResolveGraphScopeByID,
+    ShouldFailClosedOnUnknownGraphScope,
+} from './personalGraphAgentBindingGuard';
 
 const GRAPH_PERMISSIONS_ENTITY = 'MJ: Graph Permissions';
 const CREATOR_BOOTSTRAP_ALS_KEY = '__MJ_GRAPH_CREATOR_BOOTSTRAP_ALS__';
@@ -176,6 +183,28 @@ export async function CheckGraphApproveAuthorization(
     const hasPermissionsEntity = Boolean(provider?.EntityByName(GRAPH_PERMISSIONS_ENTITY));
     const uniqueIds = collectUniqueGraphIds(graphIds);
 
+    // Personal User-Scoped Graphs are strictly owner-only — NO Owner, Admin, or global Approve bypass,
+    // while the owning user is authorized to manage edges/concepts within their own Personal Graph.
+    if (provider && uniqueIds.length > 0) {
+        const remainingNonPersonal: string[] = [];
+        for (const graphId of uniqueIds) {
+            const resolution = await ResolveGraphScopeByID(provider, graphId, user);
+            if (ShouldFailClosedOnUnknownGraphScope(provider, resolution)) {
+                return PERSONAL_GRAPH_SCOPE_UNVERIFIED_DENIED_MESSAGE;
+            }
+            if (resolution.Status === 'Personal') {
+                if (!IsPersonalGraphOwner(resolution.Scope, user, provider)) {
+                    return PERSONAL_GRAPH_OWNER_ONLY_DENIED_MESSAGE;
+                }
+            } else {
+                remainingNonPersonal.push(graphId);
+            }
+        }
+        if (remainingNonPersonal.length === 0) {
+            return null;
+        }
+    }
+
     // A26 / Finding 362: Explicit user-direct 'None' beats EVERY grant (including global
     // Graph: Approve Edges and Admin roles); only Owner is exempt.
     if (!IsGraphOwnerUser(user) && hasPermissionsEntity && uniqueIds.length > 0) {
@@ -265,11 +294,42 @@ export async function CheckGraphUseAuthorization(
             ValidationErrorType.Failure,
         );
     }
+    const hasPermissionsEntity = Boolean(provider?.EntityByName(GRAPH_PERMISSIONS_ENTITY));
+    const uniqueIds = collectUniqueGraphIds(graphIds);
+
+    // Personal User-Scoped Graphs: strictly owner-only (NO Owner/Admin/global bypass).
+    if (provider && uniqueIds.length > 0) {
+        const remainingNonPersonal: string[] = [];
+        for (const graphId of uniqueIds) {
+            const resolution = await ResolveGraphScopeByID(provider, graphId, user);
+            if (ShouldFailClosedOnUnknownGraphScope(provider, resolution)) {
+                return new ValidationErrorInfo(
+                    'GraphID',
+                    PERSONAL_GRAPH_SCOPE_UNVERIFIED_DENIED_MESSAGE,
+                    graphId,
+                    ValidationErrorType.Failure,
+                );
+            }
+            if (resolution.Status === 'Personal') {
+                if (!IsPersonalGraphOwner(resolution.Scope, user, provider)) {
+                    return new ValidationErrorInfo(
+                        'GraphID',
+                        PERSONAL_GRAPH_OWNER_ONLY_DENIED_MESSAGE,
+                        graphId,
+                        ValidationErrorType.Failure,
+                    );
+                }
+            } else {
+                remainingNonPersonal.push(graphId);
+            }
+        }
+        if (remainingNonPersonal.length === 0) {
+            return null;
+        }
+    }
     if (IsGraphOwnerUser(user)) {
         return null;
     }
-    const hasPermissionsEntity = Boolean(provider?.EntityByName(GRAPH_PERMISSIONS_ENTITY));
-    const uniqueIds = collectUniqueGraphIds(graphIds);
 
     // A26 / Finding 362: check explicit user-direct 'None' FIRST for all non-Owner callers
     // (including Admin roles and global Graph: Approve Edges holders).

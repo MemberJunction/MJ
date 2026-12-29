@@ -1,23 +1,48 @@
 # @memberjunction/viewing-core
 
-Framework-agnostic L0 runtime (`"mjUILayer": "runtime"`) providing query planning, filter AST pill formatting, inline/bulk edit sessions, view-type metadata resolution, workspace draft/preference state, field formatting, and multi-view record projections for MemberJunction entity viewing components.
+> **Layer `L2` (MJ-Aware Headless Viewing Runtime) + Layer `L3` (`./datasources` Source-Bound Data Sources)** — **Framework-agnostic TypeScript.**
+>
+> The brain connecting MemberJunction metadata (`EntityInfo`, `QueryInfo`, `UserViewEntity`, Field-Level Security, and `RunView` / `RunQuery`) to all **13+ display modalities**, **4-channel inbound-FK Master-Detail**, **Form Contribution driver contracts**, and the **Bidirectional View ↔ Query Interoperability Kernel**.
+
+![View to Query Drilldown — People 360 expanded to live Membership Status Query with @PersonID provenance pill](../../../guides/assets/viewing-and-queries/master-detail-people360-query-tab.png)
+
+---
 
 ## Architecture
 
-`@memberjunction/viewing-core` isolates pure TypeScript viewing logic from UI framework runtimes (Angular, React, Web Components). It depends exclusively on `@memberjunction/core`, `@memberjunction/core-entities`, and `@memberjunction/global`, with zero DOM, `@angular/*`, or `react` dependencies.
-
 ```mermaid
-flowchart TB
-    L0["@memberjunction/viewing-core (L0 Runtime)"]
-    Core["@memberjunction/core · @memberjunction/core-entities · @memberjunction/global"]
-    NgViewer["@memberjunction/ng-entity-viewer (L1/L2 Angular)"]
-    Dashboards["@memberjunction/ng-dashboards · @memberjunction/ng-explorer-core · @memberjunction/ng-base-forms"]
+flowchart LR
+    DC["@memberjunction/display-core (L0)\n13 Engines · DisplayConfig · Events"]
+    MJ["@memberjunction/core & core-entities\nEntityInfo · QueryInfo · RunView · RunQuery · FLS"]
 
-    Core --> L0
-    L0 --> NgViewer
-    L0 --> Dashboards
-    NgViewer --> Dashboards
+    subgraph VC["@memberjunction/viewing-core"]
+        SA["Schema Adapters (L2)\nEntitySchemaAdapter · QuerySchemaAdapter · RuntimeSchemaAdapter"]
+        PLAN["Query Planning & Editing (L2)\nViewerQueryPlanner (Columnar + AfterKey) · FilterPillAdapter · GridEditSessionCore"]
+        REL["Master-Detail & Contributions (L2)\nDiscoverInboundRelationships (1:N · Multi-FK · M:N · Polymorphic)\nBaseFormDetailContributionDriver"]
+        INTEROP["View ↔ Query Interop Kernel (L2)\nAnalyzeDatasetGrain (G1a/G1b/G2/G3) · DiscoverDrilldownTargets\nCompileQueryBindings · CompileViewFilterBindings (PlatformSQL)"]
+        DS["./datasources (L3)\nEntityViewDataSource · SavedQueryDataSource · RuntimeDataSource"]
+    end
+
+    DC --> VC
+    MJ --> VC
+    VC --> ANG["Angular L2A / L3A\nng-data-viewer · ng-entity-viewer · ng-query-viewer"]
+    VC --> CS["ComponentSpec Runtime\nreact-runtime · ng-react · React Showcase"]
 ```
+
+---
+
+## Key Modules & Exports
+
+| Area | Key Exports | What It Solves |
+|---|---|---|
+| **Schema Adapters** | `EntitySchemaAdapter`, `QuerySchemaAdapter`, `RuntimeSchemaAdapter`, `IMJDatasetSchema` | Normalizes Entities, Saved Queries, and ad-hoc runtime arrays into one FLS-aware dataset schema |
+| **View ↔ Query Interoperability** | `AnalyzeDatasetGrain`, `DiscoverDrilldownTargets`, `CompileQueryBindings`, `CompileViewFilterBindings`, `ResolveAccessibleQueryDetailConfig`, `GetIncludeNonApprovedDrilldownQueries`, `SetIncludeNonApprovedDrilldownQueries` | Classifies any dataset into `G1a` / `G1b` / `G2` / `G3`, separates sort-invariant Row Identity (`pk` vs `qk:hash`) from Entity Anchors, discovers ranked Views/Queries/Form Panels, and compiles dual-dialect `PlatformSQL` (`sqlserver` + `postgresql`) & `RunQuery` parameters |
+| **4-Channel Inbound FK Discovery** | `DiscoverInboundRelationships`, `ResolveSavedViewDetailConfig` | Discovers 1:N, M:N, Multi-FK OR (`BillToPersonID OR ShipToPersonID`), and Polymorphic (`EntityIDFieldName`) relationships + accessible Saved `MJ: User Views` across all 13 modalities |
+| **Form Contributions Contract** | `BaseFormDetailContributionDriver`, `FORM_DETAIL_CONTRIBUTION_DRIVER_KEY` | Zero-cycle driver seam allowing Grid Master-Detail rows (in both Views and Queries!) to mount compiled `BaseFormPanel`s and metadata form widgets |
+| **Performance & Query Planning** | `ViewerQueryPlanner`, `FilterPillAdapter`, `GridEditSessionCore`, `WorkspaceDraftState` | `WireFormat: 'columnar'`, renderer-scoped field narrowing, `AfterKey` keyset pagination, count-fingerprint memoization, and FLS-guarded inline/bulk editing |
+| **L3 Data Sources (`./datasources`)** | `EntityViewDataSource`, `SavedQueryDataSource`, `RuntimeDataSource`, `IViewingDataSource` | Uniform source-bound execution layer over `RunView`, `RunQuery`, and in-memory data |
+
+---
 
 ## Installation
 
@@ -25,82 +50,53 @@ flowchart TB
 pnpm add @memberjunction/viewing-core
 ```
 
-## Key Modules & APIs
+---
 
-| Module | Primary Exports | Purpose |
-|---|---|---|
-| Query Planning | `ViewerQueryPlanner` | Builds typed `RunViewParams` (`WireFormat: 'columnar'`, FLS `Fields` omission, PK-only `AfterKey` cursor vs `StartRow` fallback), two-path `ViewID` vs dynamic `Filter` AST routing, `CountFingerprint` total-row memoization, and `BuildAggregateParams(...)`. |
-| Filter Pills & AST | `FilterPillAdapter`, `CollectListFilterIds`, `HasExtendedFilterNodes` | Converts structured `CompositeFilterDescriptor` trees (including relative dates, related-entity quantifiers, and list membership filters) into read-only pill badges while suppressing FLS-denied columns. |
-| Inline & Bulk Editing | `GridEditSessionCore`, `BuildEntityFieldEditEligibilityCache`, `SaveInlineCellEdit`, `ExecuteBulkFieldEdit` | Per-session field editability cache combining entity metadata, RLS update checks, and FLS denied-field sets; optimistic-concurrency-aware inline cell saves; batched `TransactionGroup` bulk updates. |
-| Workspace State & Prefs | `WorkspaceDraftState`, `ReadDataExplorerLayoutPrefs`, `WriteDataExplorerLayoutPrefsDebounced` | Immutable dirty tracking for draft filters, column layouts, sorts, aggregates, alternate base views, and view types; bounded layout/density preferences stored via `UserInfoEngine.Instance`. |
-| View Type Registry | `ViewTypeRegistryCore`, `BaseViewTypeMetadataDescriptor` | `BaseEngine` singleton loading `MJ: View Types` metadata and pure row availability resolution (`ResolveAvailableRows`, `PrepareAvailabilityData`). |
-| Multi-View Projections | `KanbanGroupingEngine`, `PivotAggregatorEngine`, `ChartSeriesEngine`, `CalendarPlacement` | Pure projections turning entity record sets into Kanban columns, pivot cross-tabulations, chart series/scatter datasets, and calendar grids with FLS protection and SQL `date` handling. |
-| Formatting & Record Utils | `FieldFormatterCore`, `ColumnLayoutCore`, `CardTemplateEngine`, `HighlightUtil`, `PillColorUtil`, `BuildCompositeKey`, `ComputeFieldsList`, `AggregateField`, `ExportColumnTypeForSQLType` | Date-only-safe formatting, `ColumnFormat`/`ColumnTextStyle` conversion, importance-ranked column layouts, auto-generated card templates, wildcard search highlighting, and composite PK helpers. |
+## Quick Start: Grain Analysis, Drill-Down Discovery & Dual-Dialect Binding
 
-## Usage Examples
+```typescript
+import {
+  QuerySchemaAdapter,
+  AnalyzeDatasetGrain,
+  DiscoverDrilldownTargets,
+  CompileViewFilterBindings,
+} from '@memberjunction/viewing-core';
+import { EntityViewDataSource, SavedQueryDataSource } from '@memberjunction/viewing-core/datasources';
+import { QueryEngine } from '@memberjunction/core-entities';
+import { Metadata } from '@memberjunction/core';
 
-### Planning a Paginated Entity Query
+// 1. Adapt any QueryInfo or EntityInfo into IMJDatasetSchema
+const query = QueryEngine.Instance.Queries.find(q => q.Name === 'Canonical Member Directory')!;
+const schema = QuerySchemaAdapter.FromQuery(query, Metadata.Provider);
 
-```ts
-import { ViewerQueryPlanner } from '@memberjunction/viewing-core';
+// 2. Classify row grain (G1a / G1b / G2 / G3) and extract Entity Anchors
+const grain = AnalyzeDatasetGrain(schema, sampleRows);
+// grain.Grain === 'G1b', grain.EntityAnchors => [{ EntityName: 'MJ_BizApps_Common: People', KeyField: 'PersonID', ... }]
 
-const plan = ViewerQueryPlanner.Plan({
-  EntityInfo: entity,
-  User: currentUser,
-  ViewEntity: activeView,
-  Properties: hostViewProperties,
-  DraftFilter: workspaceState.DraftFilter,
-  HasDraftChanges: workspaceState.HasDraftChanges,
-  SortState: { field: 'UpdatedAt', direction: 'desc' },
-  MaxRows: 50,
-  AfterKey: previousEndKey,
-  PreviousCountFingerprint: lastFingerprint,
-  PreviousTotalRowCount: cachedTotalRows,
+// 3. Discover ranked Views, Parameterized Queries, and Form Contributions (enforcing UserCanRun & FLS)
+const targets = await DiscoverDrilldownTargets({
+  Schema: schema,
+  SampleRows: sampleRows,
+  Provider: Metadata.Provider,
+  ContextUser: Metadata.Provider.CurrentUser,
 });
 
-const rowsResult = await rv.RunView(plan.DataParams);
-```
-
-### Converting Filter AST Nodes into Removable Pills
-
-```ts
-import { FilterPillAdapter, CollectListFilterIds } from '@memberjunction/viewing-core';
-
-const listIds = CollectListFilterIds(filterAst);
-const pills = FilterPillAdapter.ToPills(filterAst, {
-  EntityInfo: entity,
-  User: currentUser,
-  ResolveListName: (id) => listNameLookup.get(id),
+// 4. Compile dual-dialect PlatformSQL ExtraFilter (SQL Server + PostgreSQL) for Row 1
+const compiled = CompileViewFilterBindings({
+  Bindings: targets.RecommendedViews[0].SuggestedBindings,
+  Row: sampleRows[0],
+  Schema: schema,
 });
-
-const updatedAst = FilterPillAdapter.RemovePill(filterAst, pills[0].Path);
 ```
 
-### Checking Inline Edit Eligibility & Saving
+---
 
-```ts
-import { GridEditSessionCore } from '@memberjunction/viewing-core';
+## Related Guides & Packages
 
-const cache = GridEditSessionCore.BuildEligibilityCache(entity, currentUser);
-const check = GridEditSessionCore.CanInlineEditField(cache, 'Status');
-if (check.editable) {
-  const result = await GridEditSessionCore.SaveInlineCellEdit({
-    entityInfo: entity,
-    user: currentUser,
-    eligibilityCache: cache,
-    rowSnapshot: row,
-    fieldName: 'Status',
-    newValue: 'Active',
-    originalValue: row.Status,
-  });
-}
-```
-
-## Layering Invariants
-
-- `"mjUILayer": "runtime"` — no DOM globals required for core execution, and zero `@angular/*` or `react` imports.
-- Structured filters (`CompositeFilterDescriptor` / `CompositeFilter`) are passed as objects on `RunViewParams.Filter` without JSON serialization.
-- Views declaring server-evaluated `Properties`, `CustomWhereClause`, or `SmartFilterEnabled` retain `ViewID` / `ViewEntity` alongside host `Properties`.
-- User layout preferences persist exclusively through `UserInfoEngine.Instance`.
-
-For the full end-to-end architecture across L0, Angular, `ComponentSpec`, and AI agent integration, see [`guides/USER_VIEWS_AND_DATA_EXPLORER_GUIDE.md`](../../../guides/USER_VIEWS_AND_DATA_EXPLORER_GUIDE.md).
+- **[Queries, Query Builder & Bidirectional View ↔ Query Display Guide](../../../guides/QUERIES_AND_DISPLAY_GUIDE.md)** — Deep dive on Four-Grain analysis, Binding Provenance Lattice, and 4-Direction Interoperability
+- **[User Views & Data Explorer Architecture Guide](../../../guides/USER_VIEWS_AND_DATA_EXPLORER_GUIDE.md)** — Full `L0 → L5` Viewing System & Master-Detail architecture
+- **[Viewing Components & `ComponentSpec` API Guide](../../../guides/VIEWING_COMPONENTS_API_GUIDE.md)** — Complete API & TSX/JSX reference
+- [`@memberjunction/display-core`](../display-core/README.md) — L0/L1 Pure Display Core
+- [`@memberjunction/ng-data-viewer`](../../Angular/Generic/data-viewer/README.md) — L2A Angular `<mj-data-viewer>`
+- [`@memberjunction/ng-entity-viewer`](../../Angular/Generic/entity-viewer/README.md) — L3A `<mj-entity-viewer>`
+- [`@memberjunction/ng-query-viewer`](../../Angular/Generic/query-viewer/README.md) — L3A `<mj-query-viewer>`

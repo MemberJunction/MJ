@@ -1,4 +1,4 @@
-import { createElement, type ReactNode } from 'react';
+import { createElement, type ReactNode } from 'react'; // mj-ui-layers-allow: test stub for ./react-native tracer binding
 
 interface PressableStubProps {
   children?: ReactNode;

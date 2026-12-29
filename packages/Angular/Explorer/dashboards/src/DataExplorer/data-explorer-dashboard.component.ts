@@ -1,3 +1,4 @@
+import type { DrilldownNavigateRequest } from '@memberjunction/ng-shared';
 import { Component, OnInit, OnDestroy, AfterViewInit, ChangeDetectorRef, Input, Output, EventEmitter, HostListener, ElementRef, ViewChild, NgZone, inject } from '@angular/core';
 import { DomSanitizer, SafeHtml } from '@angular/platform-browser';
 
@@ -107,6 +108,7 @@ const DATA_EXPLORER_DEFAULT_PAGE_SIZE = 100;
 @Component({
   standalone: false,
   selector: 'mj-data-explorer-dashboard',
+  host: { 'data-mj-ui-layer': 'L5', 'data-mj-ui-name': 'Data Explorer' },
   templateUrl: './data-explorer-dashboard.component.html',
   styleUrls: ['./data-explorer-dashboard.component.css'],
   animations: [
@@ -1266,7 +1268,7 @@ export class DataExplorerDashboardComponent extends BaseDashboard implements OnI
 
   /** Handle the workspace's "create new record" request — route via NavigationService. */
   public OnCreateNewRecordRequested(entity: EntityInfo): void {
-    this.navigationService.OpenNewEntityRecord(entity.Name);
+    this.navigationService.OpenNewEntityRecord(entity.Name, { SourceTabId: this.getTabId() });
   }
 
   /** Clear the Explorer "view modified" flag after the workspace persists/reverts a view. */
@@ -1512,10 +1514,9 @@ export class DataExplorerDashboardComponent extends BaseDashboard implements OnI
    * Handle creating a new record for the current entity
    */
   public OnCreateNewRecord(): void {
-    if (!this.SelectedEntity) return;
-
-    // Use NavigationService to open a new record form
-    this.navigationService.OpenNewEntityRecord(this.SelectedEntity.Name);
+    if (this.SelectedEntity) {
+      this.OnCreateNewRecordRequested(this.SelectedEntity);
+    }
   }
 
   /** @deprecated Use {@link OnCreateNewRecord}. */
@@ -2193,6 +2194,11 @@ export class DataExplorerDashboardComponent extends BaseDashboard implements OnI
       (typeof this.appManager.GetActiveApp === 'function' ? this.appManager.GetActiveApp() : null) ??
       null
     );
+  }
+
+  /** Opens a drill-down target View or Query in a full Explorer tab. */
+  public OnDrilldownNavigateRequested(event: DrilldownNavigateRequest): void {
+    this.navigationService.OpenDrilldownTarget(event);
   }
 
   /** Handles related-record navigation from a plug-in renderer by opening the target record tab. */

@@ -14,3 +14,4 @@ export * from './version.js';
 export { MJStorageIntakeBridge } from './intakeStorageBridge.js';
 export { MJDiagnosticSenderRegistrationEntityServer } from './senderRegistrationEntityServer.js';
 export * from './senderRegistrationOperations.js';
+export * from './piiStage2Scrubber.js';

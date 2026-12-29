@@ -409,8 +409,11 @@ export const Shadow = {
 } as const;
 
 /**
- * Stable color resolver for an agent. Falls back to a neutral slate
- * when no specific mapping is registered.
+ * Stable color resolver for an agent. Known archetypes map to dedicated accent
+ * colors; any other named agent (e.g. "Pepper", "Skip", "Nova") hashes cleanly
+ * across the curated agent identity palette so avatars stay vibrant instead of
+ * defaulting to flat neutral grey. Missing or generic `"Agent"` falls back to
+ * `palette.agentFallback`.
  */
 export function ColorForAgent(
     agentName: string | undefined | null,
@@ -418,12 +421,25 @@ export function ColorForAgent(
 ): string {
     if (!agentName) return palette.agentFallback;
     const key = agentName.trim().toLowerCase();
+    if (!key || key === 'agent') return palette.agentFallback;
     if (key.includes('sage')) return palette.agentDefault;
     if (key.includes('research')) return palette.agentResearch;
     if (key.includes('analyst')) return palette.agentAnalyst;
     if (key.includes('forecast')) return palette.agentForecaster;
     if (key.includes('email')) return palette.agentEmailDrafter;
-    return palette.agentFallback;
+
+    const accents = [
+        palette.agentDefault,
+        palette.agentResearch,
+        palette.agentForecaster,
+        palette.agentAnalyst,
+        palette.agentEmailDrafter,
+    ];
+    let hash = 0;
+    for (let i = 0; i < key.length; i++) {
+        hash = (hash * 31 + key.charCodeAt(i)) >>> 0;
+    }
+    return accents[hash % accents.length];
 }
 
 /** @deprecated Use {@link ColorForAgent}. */

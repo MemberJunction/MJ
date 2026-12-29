@@ -23,6 +23,7 @@ function makeConfig(overrides: Partial<BrowserConfig> = {}): BrowserConfig {
 }
 
 interface MockPage {
+    on: ReturnType<typeof vi.fn>;
     close: ReturnType<typeof vi.fn>;
     setDefaultNavigationTimeout: ReturnType<typeof vi.fn>;
     setDefaultTimeout: ReturnType<typeof vi.fn>;
@@ -50,6 +51,7 @@ beforeEach(() => {
     vi.clearAllMocks();
 
     page = {
+        on: vi.fn(),
         close: vi.fn().mockResolvedValue(undefined),
         setDefaultNavigationTimeout: vi.fn(),
         setDefaultTimeout: vi.fn(),

@@ -476,7 +476,7 @@ describe('DocumentCollaborationService — ticket-authenticated URL resolution, 
 });
 
 describe('Round 4 Punch List (#6779237352) — SlideDeckExportService, Docs C1 @mentions, and Sheets C2 Server Freeze', () => {
-  it('SlideDeckExportService.BuildPrintableDeckHtml preserves quoted CSS font-family names inside <style> while blocking </style>', () => {
+  it('SlideDeckExportService.BuildPrintableDeckHtml preserves quoted CSS font-family names in scene tokens while blocking </style>', () => {
     const exportService = new SlideDeckExportService();
     const deck = SlideDeckEngine.Instance.CreateDefaultDeck('Board Review');
     deck.Theme = {
@@ -486,10 +486,11 @@ describe('Round 4 Punch List (#6779237352) — SlideDeckExportService, Docs C1 @
     };
 
     const html = exportService.BuildPrintableDeckHtml(deck, new Map());
-    expect(html).toContain(`font-family: 'Playfair Display', "Plus Jakarta Sans", Georgia, serif;`);
-    expect(html).toContain(`font-family: 'Inter', system-ui, sans-serif;`);
-    expect(html).not.toContain('&#39;Playfair Display&#39;');
-    expect(html).not.toContain('&quot;Plus Jakarta Sans&quot;');
+    // The canonical renderer writes font stacks into HTML style attributes.
+    const sceneStyle = html.match(/<article[^>]*style="([^"]+)"/)?.[1]
+      .replaceAll('&quot;', '"').replace(/&#(?:39|x27);/g, "'").replaceAll('&apos;', "'");
+    expect(sceneStyle).toContain(`--heading:'Playfair Display', "Plus Jakarta Sans", Georgia, serif;`);
+    expect(sceneStyle).toContain(`--body:'Inter', system-ui, sans-serif;`);
 
     const maliciousDeck = SlideDeckEngine.Instance.CreateDefaultDeck('Breakout Check');
     maliciousDeck.Theme = {

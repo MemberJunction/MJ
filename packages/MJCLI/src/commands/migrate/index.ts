@@ -15,6 +15,7 @@ import { FindAppManifestSchema } from '../../lib/app-manifest-schema';
 import { DEFAULT_MIGRATION_REQUEST_TIMEOUT_MS, MigrationTimeoutHint } from '../../lib/migration-timeout';
 import { RunPgPreflightForConfig } from '../../lib/pg-preflight/run-for-config';
 import { FormatPgPreflightReport, SummarizePgPreflightReport } from '../../lib/pg-preflight/render';
+import { RunWithPostgreSQLMigrationRlsBypassCreate } from '../../lib/pg-rls-bypass-create';
 
 /** Skyway's default history table — matches `@memberjunction/skyway-core`'s config default. */
 const HISTORY_TABLE = 'flyway_schema_history';
@@ -314,7 +315,12 @@ export default class Migrate extends Command {
 
     let result: MigrateResult;
     try {
-      result = await skyway.Migrate();
+      result = await RunWithPostgreSQLMigrationRlsBypassCreate(
+        config,
+        targetSchema,
+        () => skyway.Migrate(),
+        { OnWarn: (msg) => this.warn(msg) },
+      );
     } catch (err: unknown) {
       spinner.fail();
       const message = err instanceof Error ? err.message : String(err);

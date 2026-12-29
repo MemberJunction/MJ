@@ -42,6 +42,7 @@
     "@memberjunction/global": "6.3.0-edge.7",
     "@memberjunction/graphql-dataprovider": "6.3.0-edge.7",
     "@memberjunction/ng-base-types": "6.3.0-edge.7",
+    "@memberjunction/ng-cluster-scatter": "6.3.0-edge.7",
     "@memberjunction/ng-entity-card": "6.3.0-edge.7",
     "@memberjunction/ng-entity-viewer": "6.3.0-edge.7",
     "@memberjunction/viewing-core": "6.3.0-edge.7",
@@ -54,5 +55,5 @@
     "type": "git",
     "url": "https://github.com/MemberJunction/MJ"
   },
-  "mjUILayer": "widgets"
+  "mjUILayer": "L3A"
 }

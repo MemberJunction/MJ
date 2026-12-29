@@ -14,6 +14,7 @@ import {
     IsSevereBrowserFault,
     MergeComputerUseConfig,
     PartitionGatingOracles,
+    ReadPromptModelOverrides,
     ReadReplayRunOverrides,
     ResolveBrowserSession,
     RecordsReplayScript,
@@ -279,6 +280,10 @@ function sig(overrides: Partial<FailureSignals> = {}): FailureSignals {
 describe('classifyFailure', () => {
     it('returns null for a completed run', () => {
         expect(ClassifyFailure(sig({ status: 'Completed' }))).toBeNull();
+    });
+
+    it('classifies a completed run with failed gating oracles as assertion', () => {
+        expect(ClassifyFailure(sig({ status: 'Completed', OraclesFailed: true }))).toBe('assertion');
     });
 
     it('classifies a crash / engine error as infra (highest precedence)', () => {
@@ -554,6 +559,38 @@ describe('ResolveRunValidationCriteria', () => {
     it('rejects a list whose weights are all 0', () => {
         expect(() => ResolveRunValidationCriteria([{ criterion: 'A', weight: 0 }]))
             .toThrow('ExpectedOutcomes.judgeValidationCriteria: Every criterion has weight 0, so none counts toward the score: give at least one a weight above 0');
+    });
+});
+
+describe('ReadPromptModelOverrides', () => {
+    it('ignores blank Compose values and a vendor hint without a model', () => {
+        expect(ReadPromptModelOverrides({
+            CU_MODEL_VENDOR: 'Google', CU_HEAL_MODEL: ' ', CU_CONTROLLER_MODEL: '',
+            CU_CONTROLLER_EFFORT_LEVEL: '', CU_JUDGE_EFFORT_LEVEL: ' ',
+        })).toStrictEqual({});
+    });
+
+    it('trims model names and applies the vendor hint to all three prompts', () => {
+        expect(ReadPromptModelOverrides({
+            CU_CONTROLLER_MODEL: ' Flash Lite ', CU_JUDGE_MODEL: 'flash', CU_HEAL_MODEL: 'Pro',
+            CU_MODEL_VENDOR: ' Google ', CU_CONTROLLER_EFFORT_LEVEL: ' MiNiMal ', CU_JUDGE_EFFORT_LEVEL: ' 25 ',
+        })).toStrictEqual({
+            ControllerPromptModelOverride: { Model: 'Flash Lite', Vendor: 'Google' },
+            JudgePromptModelOverride: { Model: 'flash', Vendor: 'Google' },
+            HealPromptModelOverride: { Model: 'Pro', Vendor: 'Google' },
+            ControllerGeneration: { effortLevel: 'minimal' },
+            JudgeGeneration: { effortLevel: 25 },
+        });
+    });
+
+    it('allows efforts independent of model selection and a model without a vendor', () => {
+        expect(ReadPromptModelOverrides({
+            CU_HEAL_MODEL: 'Flash', CU_CONTROLLER_EFFORT_LEVEL: '0', CU_JUDGE_EFFORT_LEVEL: 'HIGH',
+        })).toStrictEqual({
+            HealPromptModelOverride: { Model: 'Flash' },
+            ControllerGeneration: { effortLevel: 0 },
+            JudgeGeneration: { effortLevel: 'high' },
+        });
     });
 });
 

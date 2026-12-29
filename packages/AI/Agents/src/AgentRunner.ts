@@ -13,18 +13,22 @@
 import { createHash } from 'crypto';
 import { BaseEntity, LogError, LogStatusEx, IsVerboseLoggingEnabled, LogStatus, Metadata, RunView, RunQuery, UserInfo, IMetadataProvider, DatabaseProviderBase, ProviderType } from '@memberjunction/core';
 import { MJGlobal, UUIDsEqual, NormalizeUUID, IsValidUUID, EscapeSQLString, IndexByUUID } from '@memberjunction/global';
+import { MergeAgentInputArtifacts } from './artifact-tools/workflow-draft-tool-handler';
 import { AIEngine } from '@memberjunction/aiengine';
+import { AIPromptRunner } from '@memberjunction/ai-prompts';
+import { AgentPromptExecutionScope, DelegatedPIIScope } from './helpers/AgentPIIScope.js';
 import { ChatMessage } from '@memberjunction/ai';
 import {
     ExecuteAgentResult, ExecuteAgentParams, MediaOutput, FileOutputRef, InputArtifact, ArtifactDirective, ResolvePromptRunUserID,
     WithAgentRunDataTrustApplied, MJAIAgentEntityExtended, MJAIAgentRunEntityExtended, MJAIAgentRunStepEntityExtended,
     AgentHandoffResult, AgentExecutionProgressCallback, AgentExecutionStreamingCallback,
-    CreateWorkflowBudget, SynchronizeWorkflowBudget,
+    CreateWorkflowBudget, SynchronizeWorkflowBudget, AIPromptParams,
 } from '@memberjunction/ai-core-plus';
 import { FormatUserFacingPauseMessage } from './helpers/limits/PauseMessageFormatter';
 import { ResolveConversationAgentPreset, AgentPresetSource } from '@memberjunction/ai-engine-base';
 import { PlanArtifactTarget, IsKnownArtifactBehavior, ArtifactTargetPlan } from './artifact-target-plan';
 import { CheckExistingOutputLinksOnConversationPath, SerializeCanonicalJson } from './artifact-reuse-path';
+import { ResolvePayloadArtifactTypeID, SerializePayloadForArtifactType } from './payload-artifact-extractors';
 import { PersistArtifactWithVersionResilient, RecordArtifactFailureOnDetail, SaveEntityWithTransientRetry } from './artifact-save-retry';
 import { GetArtifactLiveContentReaderHook } from './artifact-presence-locator';
 import { CreateAgentInstance } from './agent-instance';
@@ -772,10 +776,11 @@ export class AgentRunner {
             // on that path (both agent-produced Output and user-attached Input) should
             // be available to the agent via artifact tools.
             // Brand-new conversations created right above have zero prior artifacts, so skip the 3 DB queries.
-            const inputArtifacts = isNewConversation
+            const historyArtifacts = isNewConversation
                 ? []
                 : await this.gatherConversationArtifacts(conversationId, contextUser, params.ConversationHistoryFrom, runBranchId, params.provider);
 
+            const inputArtifacts = MergeAgentInputArtifacts(params.inputArtifacts ?? [], historyArtifacts);
             const turnProvenance = ApplyTurnSourceProvenanceToRun(params.conversationMessages, options);
             const modifiedParams: ExecuteAgentParams<C> = {
                 ...params,
@@ -1503,28 +1508,35 @@ export class AgentRunner {
             const branches = safeBranchId
                 ? await ConversationEngine.LoadBranchesFresh(safeConvId, contextUser, provider)
                 : [];
-            const settled = MJAIAgentRunEntityExtended.SettledStatuses.map(s => `'${s}'`).join(', ');
-            const replyFilter = MJAIAgentRunEntityExtended.BuildReplyOnBranchPathFilter(
-                safeConvId,
-                safeBranchId,
-                branches
-            );
             const rv = RunView.FromMetadataProvider(provider);
-            const result = await rv.RunView<{ ID: string }>(
+            const result = await rv.RunView<{
+                ID: string;
+                Status: MJAIAgentRunEntityExtended['Status'];
+                CancellationReason: MJAIAgentRunEntityExtended['CancellationReason'];
+            }>(
                 {
                     EntityName: 'MJ: AI Agent Runs',
-                    ExtraFilter:
-                        `ConversationID='${safeConvId}' AND Status IN (${settled}) ` +
-                        `AND ParentRunID IS NULL AND AgentID='${safeAgentId}' AND ${replyFilter}`,
+                    ExtraFilter: MJAIAgentRunEntityExtended.BuildStoppedPredecessorFilter(
+                        safeConvId,
+                        safeAgentId,
+                        safeBranchId,
+                        branches
+                    ),
                     OrderBy: '__mj_CreatedAt DESC',
                     MaxRows: 1,
-                    Fields: ['ID'],
+                    SkipTotalRowCount: true,
+                    Fields: ['ID', 'Status', 'CancellationReason'],
                     ResultType: 'simple',
+                    BypassCache: true,
                 },
                 contextUser
             );
-            if (result.Success && result.Results && result.Results.length > 0 && result.Results[0].ID) {
-                return result.Results[0].ID;
+            const priorRun = result.Success ? result.Results?.[0] : undefined;
+            if (
+                priorRun?.ID &&
+                !MJAIAgentRunEntityExtended.IsUserStopped(priorRun.Status, priorRun.CancellationReason)
+            ) {
+                return priorRun.ID;
             }
         } catch (err) {
             LogError(`FollowHandoffs: failed to look up prior run for agent ${targetAgentId}: ${err}`);
@@ -1548,6 +1560,7 @@ export class AgentRunner {
 
         const targetParams: ExecuteAgentParams<C> = {
             agent: targetAgent,
+            ...DelegatedPIIScope(sourceParams, targetAgent, preset?.AIConfigurationID ?? undefined),
             conversationMessages: [
                 { role: 'system', content: briefMsg },
                 ...baseHistory,
@@ -1563,6 +1576,7 @@ export class AgentRunner {
             Audience: sourceParams.Audience,
             data: sourceParams.data,
             TrustReservedRunData: sourceParams.TrustReservedRunData,
+            ...(sourceParams.clientToolOwnerUser ? { clientToolOwnerUser: sourceParams.clientToolOwnerUser } : {}),
             inputArtifacts: sourceParams.inputArtifacts,
             planMode: sourceParams.planMode,
             requestedSkillIDs: sourceParams.requestedSkillIDs,
@@ -1597,10 +1611,13 @@ export class AgentRunner {
         userMessage: string,
         contextUser: UserInfo,
         md: IMetadataProvider,
-        credentials: Pick<ExecuteAgentParams, 'configurationId' | 'apiKeys' | 'CredentialScope'>
+        params: ExecuteAgentParams
     ): () => Promise<void> {
         const initialName = conversation.Name;
-        const naming = this.generateConversationName(userMessage, contextUser, md, credentials);
+        // The new conversation has not yet been attached to the main run's params.
+        const naming = this.generateConversationName(userMessage, contextUser, md, {
+            ...params, conversationId: conversation.ID
+        });
         return async () => {
             // Bounded: a run that failed or was cancelled early must not wait out the whole naming call.
             let timer: ReturnType<typeof setTimeout> | undefined;
@@ -2232,8 +2249,10 @@ export class AgentRunner {
                 }
             }
 
-            // Serialize the payload canonically once — used for both dedup check and version creation
-            const serializedContent = SerializeCanonicalJson(payload);
+            const resolvedArtifactTypeId =
+                artifactTypeId ?? await this.GetArtifactTypeIDForArtifact(artifactId, contextUser, provider);
+            const { SerializedContent: serializedContent, ChartTitle: chartTitle } =
+                SerializePayloadForArtifactType(payload, resolvedArtifactTypeId);
 
             // Identical content creates no new version. Inside a conversation the existing version
             // is linked to this reply instead; outside one there is nothing to link.
@@ -2265,7 +2284,7 @@ export class AgentRunner {
             // Preview plugins match on the version's MIME type; without it their contentType arm never
             // fires for payload artifacts (#4597).
             version.MimeType = await this.ResolvePayloadVersionMimeType(
-                artifactTypeId ?? await this.GetArtifactTypeIDForArtifact(artifactId, contextUser, provider),
+                resolvedArtifactTypeId,
                 contextUser
             );
 
@@ -2281,7 +2300,7 @@ export class AgentRunner {
                 ? (payloadRecord.synthesis as AgentRunnerJsonObject)
                 : undefined;
             const payloadName = AgentRunner.safeDirectiveText(
-                payloadRecord?.title ?? payloadRecord?.name ?? payloadRecord?.savedQueryName ?? reportRecord?.name,
+                payloadRecord?.title ?? payloadRecord?.name ?? payloadRecord?.savedQueryName ?? reportRecord?.name ?? chartTitle,
                 AgentRunner.ARTIFACT_NAME_MAX_LENGTH
             );
             const payloadDescription = AgentRunner.safeDirectiveText(
@@ -2876,9 +2895,17 @@ export class AgentRunner {
             ? (payloadObj.report as AgentRunnerJsonObject)
             : undefined;
         const hasReportHtml = typeof reportObj?.html === 'string' && reportObj.html.trim().length > 0;
-        artifact.TypeID = payloadArtifactTypeID
-            || (agent ? (SafeResolveEffectiveAgentProperties(agent)?.DefaultArtifactTypeID ?? agent.DefaultArtifactTypeID) : undefined)
-            || (hasReportHtml ? AgentRunner.RESEARCH_CONTENT_ARTIFACT_TYPE_ID : AgentRunner.JSON_ARTIFACT_TYPE_ID);
+        const agentDefaultTypeId = agent
+            ? (SafeResolveEffectiveAgentProperties(agent)?.DefaultArtifactTypeID ?? agent.DefaultArtifactTypeID)
+            : undefined;
+        artifact.TypeID = ResolvePayloadArtifactTypeID(
+            payloadObj,
+            payloadArtifactTypeID,
+            agentDefaultTypeId,
+            hasReportHtml,
+            AgentRunner.RESEARCH_CONTENT_ARTIFACT_TYPE_ID,
+            AgentRunner.JSON_ARTIFACT_TYPE_ID
+        );
 
         artifact.UserID = contextUser.ID;
         artifact.EnvironmentID = (contextUser as UserInfoWithEnvironment).EnvironmentID || MJEnvironmentEntityExtended.DefaultEnvironmentID;
@@ -2907,8 +2934,7 @@ export class AgentRunner {
      *
      * @param userMessage - The first user message to base the name on
      * @param contextUser - User context for prompt execution
-     * @param credentials - The run's configuration, runtime keys and credential scope, so naming runs
-     *   on the same credentials as the agent run it names
+     * @param scope - The originating agent's credentials, protection policy and vault scope.
      * @returns Generated conversation name and description, or null if generation failed
      * @private
      */
@@ -2916,16 +2942,10 @@ export class AgentRunner {
         userMessage: string,
         contextUser: UserInfo,
         provider?: IMetadataProvider,
-        credentials?: Pick<ExecuteAgentParams, 'configurationId' | 'apiKeys' | 'CredentialScope'>
+        scope?: ExecuteAgentParams
     ): Promise<{ name: string; description: string } | null> {
         try {
-            // Import AIPromptRunner, AIPromptParams, and AIEngine
-            const { AIPromptRunner } = await import('@memberjunction/ai-prompts');
-            const { AIPromptParams } = await import('@memberjunction/ai-core-plus');
-            const { AIEngine } = await import('@memberjunction/aiengine');
-
-            // Ensure AIEngine is configured
-            await AIEngine.Instance.Config(false, contextUser);
+            await AIEngine.Instance.Config(false, contextUser, provider ?? this._provider);
 
             // Find the "Name Conversation" prompt (same as UI)
             const prompt = AIEngine.Instance.Prompts.find(p => p.Name === 'Name Conversation');
@@ -2936,14 +2956,12 @@ export class AgentRunner {
 
             // Execute the prompt using AIPromptRunner
             const promptParams = new AIPromptParams();
+            if (scope) Object.assign(promptParams, AgentPromptExecutionScope(scope));
             promptParams.prompt = prompt;
             promptParams.contextUser = contextUser;
             promptParams.UserID = ResolvePromptRunUserID({ ContextUser: contextUser }) ?? undefined;
             promptParams.conversationMessages = [{ role: 'user', content: userMessage }];
-            promptParams.provider = provider || this._provider;
-            promptParams.configurationId = credentials?.configurationId;
-            promptParams.apiKeys = credentials?.apiKeys;
-            promptParams.CredentialScope = credentials?.CredentialScope;
+            promptParams.provider = provider ?? scope?.provider ?? this._provider;
 
             const runner = new AIPromptRunner();
             const result = await runner.ExecutePrompt(promptParams);
@@ -2956,7 +2974,7 @@ export class AgentRunner {
 
                 const { name, description } = parsed;
                 if (name) {
-                    LogStatus(`Generated conversation name via AI: "${name}" with description: "${description || ''}"`);
+                    LogStatus('Generated conversation name via AI');
                     return {
                         name,
                         description: description || ''

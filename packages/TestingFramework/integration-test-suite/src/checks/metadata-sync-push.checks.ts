@@ -18,6 +18,9 @@
  *  - MSP11-MSP12: a two-pass record — an earlier folder sets a field, a later folder sets it again.
  *    With the later folder's `overrides` declaration, validation passes and push saves the later
  *    value; without it, or with the folders in the wrong order, validation still reports it.
+ *  - MSP13: pushing the same files again saves nothing (#8322), for the two shapes that used to be
+ *    written on every push: the two-pass record above, and an agent whose file states a legacy column
+ *    together with a `Configuration` that lacks its key.
  *
  * Every push is bounded (`PUSH_TIMEOUT_MS`, MSP3 tighter): a hung push fails its own check, and
  * the driver rolls back the transaction it left open so later bundles start at depth 0 (#5389).
@@ -33,7 +36,7 @@ import * as path from 'node:path';
 import { BaseEngineRegistry, BaseEntity, Metadata, RunView } from '@memberjunction/core';
 import type { UserInfo } from '@memberjunction/core';
 import { EscapeSQLString, UUIDsEqual } from '@memberjunction/global';
-import type { MJActionEntity, MJActionParamEntity, MJAIVendorEntity } from '@memberjunction/core-entities';
+import type { MJActionEntity, MJActionParamEntity, MJAIAgentEntity, MJAIVendorEntity } from '@memberjunction/core-entities';
 import { PushAbortedError, PushService, SyncEngine, ValidationService } from '@memberjunction/metadata-sync';
 import type { PushCallbacks, PushOptions } from '@memberjunction/metadata-sync';
 import { Assert, AssertEqual, IntegrationCheckRegistry } from '@memberjunction/testing-integration';
@@ -299,6 +302,7 @@ IntegrationCheckRegistry.Instance.RegisterLifecycle('metadata-sync-push', {
         await deleteAll<BaseEntity>(ctx, 'MJ: Queries', `Name LIKE '${PREFIX}%'`);
         await deleteAll<MJActionParamEntity>(ctx, 'MJ: Action Params', `Action LIKE '${PREFIX}%'`);
         await deleteAll<MJActionEntity>(ctx, 'MJ: Actions', `Name LIKE '${PREFIX}%'`);
+        await deleteAll<MJAIAgentEntity>(ctx, 'MJ: AI Agents', `Name LIKE '${PREFIX}%'`);
         await deleteAll<MJAIVendorEntity>(ctx, 'MJ: AI Vendors', `Name LIKE '${PREFIX}%'`);
         await deleteAll<BaseEntity>(ctx, 'MJ: Authorizations', `Name LIKE '${PREFIX}%'`);
         if (fixture) {
@@ -662,6 +666,66 @@ async function checkMsp12UndeclaredOrMisorderedOverrideStillFails(ctx: Integrati
     AssertEqual(await countRows(ctx, 'MJ: AI Vendors', `ID='${vendorID}'`), 0, 'MSP12: validation writes nothing');
 }
 
+/** What a write to the row changes: its `__mj_UpdatedAt` and its number of record changes. */
+async function writeMarks(ctx: IntegrationCheckContext, entityName: string, id: string): Promise<string> {
+    const rv = RunView.FromMetadataProvider(ctx.Provider);
+    const result = await rv.RunView<{ __mj_UpdatedAt: Date }>(
+        { EntityName: entityName, ExtraFilter: `ID='${id}'`, Fields: ['ID', '__mj_UpdatedAt'], ResultType: 'simple', BypassCache: true },
+        ctx.User,
+    );
+    Assert(result.Success && result.Results.length === 1, `loading ${entityName} ${id} failed: ${result.ErrorMessage ?? 'no row'}`);
+    const changes = await countRows(ctx, 'MJ: Record Changes', `Entity='${entityName}' AND RecordID LIKE '%${id}%'`);
+    return `updated ${new Date(result.Results[0].__mj_UpdatedAt).toISOString()}, ${changes} record change(s)`;
+}
+
+async function checkMsp13SecondPushSavesNothing(ctx: IntegrationCheckContext): Promise<void> {
+    const f = requireFixture();
+    const vendorID = randomUUID().toUpperCase();
+    const agentID = randomUUID().toUpperCase();
+    const suffix = Date.now();
+    const vendor = (description: string): JsonValue => vendorRecord(vendorID, { Name: `${PREFIX} MSP13 vendor ${suffix}`, Description: description });
+    const dir = writeTree(path.join(f.Root, 'msp13'), [
+        { Name: 'a-draft', Entity: 'MJ: AI Vendors', Files: { '.vendor.json': vendor('MSP draft') } },
+        { Name: 'b-final', Entity: 'MJ: AI Vendors', Overrides: [{ folder: 'a-draft', fields: ['Description'] }], Files: { '.vendor.json': vendor('MSP final') } },
+        {
+            Name: 'c-agents',
+            Entity: 'MJ: AI Agents',
+            Files: {
+                '.agent.json': {
+                    primaryKey: { ID: agentID },
+                    fields: {
+                        Name: `${PREFIX} MSP13 agent ${suffix}`,
+                        Description: 'IT94 legacy column and Configuration',
+                        TypeID: '@lookup:MJ: AI Agent Types.Name=Loop',
+                        Status: 'Disabled',
+                        AllowMemoryWrite: false,
+                        Configuration: { execution: { requirePlanMode: false } },
+                    },
+                },
+            },
+        },
+    ], true);
+    const marks = async (): Promise<string> =>
+        `vendor: ${await writeMarks(ctx, 'MJ: AI Vendors', vendorID)}; agent: ${await writeMarks(ctx, 'MJ: AI Agents', agentID)}`;
+    const push = async (label: string): Promise<void> => {
+        const outcome = await runPush(ctx.User, dir);
+        Assert(outcome.Error === undefined, `MSP13: ${label} push failed: ${outcome.Error instanceof Error ? outcome.Error.message : String(outcome.Error)}`);
+    };
+
+    await push('first');
+    const afterFirst = await marks();
+    await push('second');
+    AssertEqual(await marks(), afterFirst, 'MSP13: the second push of the same files must save nothing');
+    await push('third');
+    AssertEqual(await marks(), afterFirst, 'MSP13: the third push of the same files must save nothing');
+    AssertEqual((await loadVendor(ctx, vendorID))?.Description ?? null, 'MSP final', 'MSP13: the later folder\'s value stays');
+    const agent = await RunView.FromMetadataProvider(ctx.Provider).RunView<MJAIAgentEntity>(
+        { EntityName: 'MJ: AI Agents', ExtraFilter: `ID='${agentID}'`, ResultType: 'entity_object', BypassCache: true },
+        ctx.User,
+    );
+    AssertEqual(agent.Results[0]?.AllowMemoryWrite ?? null, false, 'MSP13: the agent keeps the legacy column value its file states');
+}
+
 export const MetadataSyncPushChecks: NamedCheck[] = [
     {
         Id: 'metadata-sync-push.MSP1',
@@ -733,6 +797,12 @@ export const MetadataSyncPushChecks: NamedCheck[] = [
         Id: 'metadata-sync-push.MSP12',
         Name: 'MSP12: the same second pass without the declaration, or declared against a later folder, fails validation',
         Fn: checkMsp12UndeclaredOrMisorderedOverrideStillFails,
+        RequiresMutation: true,
+    },
+    {
+        Id: 'metadata-sync-push.MSP13',
+        Name: 'MSP13: pushing the same files again saves nothing, for a two-pass record and an agent with legacy columns',
+        Fn: checkMsp13SecondPushSavesNothing,
         RequiresMutation: true,
     },
 ];

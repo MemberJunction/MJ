@@ -5,7 +5,7 @@
  * output's evidence (`MirrorGetModelEvidence`, `predictive-studio-get-model-evidence.output.ts`), and the
  * `PredictiveStudio.SignOffModel` input's leakage flag kind, purpose and decision (`MirrorLeakageFlagKind`,
  * `MirrorSignOffPurpose`, `MirrorSignOffDecision`, `predictive-studio-sign-off-model.input.ts`), and the `MJ: ML Scoring Runs`
- * mirror `IMLScoringRunJsonTypes.ts` (Task M5.9) equal their Core types:
+ * mirror `IMLScoringRunJsonTypes.ts` (Task M5.9) equal their Core types after the listed v2 additions:
  * `fixtures/jsontype-mirrors.ts`, compiled with the TypeScript compiler API under this package's options, has no
  * diagnostics. A drifted mirror (one member changed in
  * memory) fails on exactly the assertion for that type, so the check cannot pass vacuously.
@@ -62,9 +62,17 @@ function failingMirrors(output: string): string[] {
   return [...new Set(found)];
 }
 
-describe('JSONType mirrors equal their Core types', () => {
-  it('compiles with no diagnostics (all twenty-eight mirrors equal Core)', () => {
+describe('JSONType mirrors with the v2 additions equal their Core types', () => {
+  it('compiles with no diagnostics', () => {
     expect(compile()).toBe('');
+  }, 120_000);
+
+  it('rejects drift in the v2 additions when CQR offsets become mandatory', () => {
+    const source = resolve(here, '../trainer-contract.ts');
+    const text = readFileSync(source, 'utf8');
+    const drifted = text.replace('readonly cqrOffset?:', 'readonly cqrOffset:');
+    expect(drifted).not.toBe(text);
+    expect(failingMirrors(compile(new Map([[source, drifted]])))).toEqual(['MirrorCalibrationReport']);
   }, 120_000);
 
   it('fails on exactly the drifted mirror (ML Models: CodeVersion.seed changed)', () => {

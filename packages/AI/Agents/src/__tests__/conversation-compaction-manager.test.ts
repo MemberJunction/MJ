@@ -280,10 +280,16 @@ describe('ConversationCompactionManager', () => {
             const apiKeys = [{ driverClass: 'GeminiLLM', apiKey: 'customer-key' }];
 
             await ConversationCompactionManager.CompactIfNeeded(baseInput({
-                ExecutionScope: { configurationId: 'config-1', apiKeys, CredentialScope: 'RuntimeOnly' }
+                Agent: { ...makeAgent(), ID: 'agent', RedactionModeID: 'mode' },
+                ExecutionScope: { configurationId: 'config-1', apiKeys, CredentialScope: 'RuntimeOnly',
+                    piiPolicy: { Mode: 'Pseudonymize', VaultID: 'vault' } }
             }) as never);
 
             const promptParams = mockExecutePrompt.mock.calls[0][0];
+            expect(promptParams).toMatchObject({
+                conversationId: 'CONV-1', agentId: 'agent', agent: { RedactionModeID: 'mode' },
+                piiPolicy: { Mode: 'Pseudonymize', VaultID: 'vault' }
+            });
             expect(promptParams.configurationId).toBe('config-1');
             expect(promptParams.apiKeys).toBe(apiKeys);
             expect(promptParams.CredentialScope).toBe('RuntimeOnly');

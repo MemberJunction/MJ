@@ -1,3 +1,4 @@
+// @world-module core-mj/livekit-screen-share-annotations
 /**
  * Multi-entity world fixture for Screen Share Audio, contentHint, Host SharePolicy,
  * and normalized 0..1 mj.annotate SVG vector annotations across viewports.

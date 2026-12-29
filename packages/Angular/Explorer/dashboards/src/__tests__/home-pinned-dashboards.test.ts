@@ -8,7 +8,9 @@ import type { MJDashboardEntity } from '@memberjunction/core-entities';
 import type { HomeAppPinnedItem } from '@memberjunction/ng-shared';
 import {
   BuildPinDashboardNames,
+  BuildOtherAccessibleDashboards,
   BuildPinnedDashboards,
+  CanShowInHome,
   DashboardIdOfPin,
   FilterSwitcherDashboards,
   HomeSwitcherDashboard,
@@ -193,5 +195,22 @@ describe('ResolvePinnedDashboardReference', () => {
   it('returns null when no id or name matches', () => {
     expect(ResolvePinnedDashboardReference('Margin', PINNED)).toBeNull();
     expect(ResolvePinnedDashboardReference('   ', PINNED)).toBeNull();
+  });
+});
+
+describe('Entity-bound dashboards excluded from Home', () => {
+  const RECORD_ID = 'D0000000-0000-4000-8000-000000000099';
+  const RECORD_DASHBOARD = {
+    ID: RECORD_ID,
+    Name: 'AI Agent 360',
+    Type: 'Config',
+    UIConfigDetails: JSON.stringify({ BoundEntityName: 'MJ: AI Agents', layoutMode: 'card-grid' }),
+  } as unknown as MJDashboardEntity;
+
+  it('returns false from CanShowInHome and excludes entity-bound dashboards from pinned and accessible Home lists', () => {
+    expect(CanShowInHome(RECORD_DASHBOARD)).toBe(false);
+    expect(BuildPinnedDashboards([dashboardPin('P-REC', RECORD_ID)], [...CACHE, RECORD_DASHBOARD])).toEqual([]);
+    const others = BuildOtherAccessibleDashboards([], [...CACHE, RECORD_DASHBOARD]);
+    expect(others.map(d => d.ID)).not.toContain(RECORD_ID);
   });
 });

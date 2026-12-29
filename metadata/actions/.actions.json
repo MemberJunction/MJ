@@ -2378,7 +2378,7 @@
             "Type": "Input",
             "ValueType": "Scalar",
             "IsArray": false,
-            "Description": "Extract only main content vs full page (default: false)",
+            "Description": "For HTML pages, extract only the main content and strip navigation/boilerplate on both semantic and non-semantic pages via synchronous defuddle (with automatic fallback to the legacy CSS selector cascade). When IncludeMetadata is true, also layers normalized article metadata (author, published, siteName, description) onto raw page metadata (default: false).",
             "IsRequired": false,
             "DefaultValue": "false",
             "ValueSchema": {
@@ -2400,7 +2400,7 @@
             "Type": "Input",
             "ValueType": "Scalar",
             "IsArray": false,
-            "Description": "Include page metadata in response (default: true)",
+            "Description": "Include page/resource metadata in response (e.g. HTML title, meta tags, canonical URL, or format-specific info). For HTML pages with ExtractMainContent: true, also layers normalized article metadata (author, published, siteName, description) from structured tags and defuddle extraction while preserving raw metadata keys (default: true).",
             "IsRequired": false,
             "DefaultValue": "true",
             "ValueSchema": {

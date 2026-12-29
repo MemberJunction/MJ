@@ -1,5 +1,7 @@
+import { ChildPromptsDepthFirst, ClassifyLLMTrustTier, ConfiguredPIIPolicy, PIIEgressError, PIIEgressInterceptor } from './PIIEgressInterceptor.js';
+import { GetPIIAudit } from './PIIPromptMessages.js';
 import { randomUUID } from 'node:crypto';
-import { BaseLLM, ChatParams, ChatResult, ChatMessageRole, ChatMessage, ChatMessageContentBlock, ErrorAnalyzer, AIErrorInfo, ResolveFileInputStrategy, AIPromptConfiguration, EncodeToolTurnsAsText, AIModelConfiguration, CredentialScopeAllows, ResolveEffectiveModelConfiguration, CHAT_FINISH_REASON_MALFORMED_TOOL_CALL, CHAT_FINISH_REASON_UNEXPECTED_TOOL_CALL, type AICredentialScope } from '@memberjunction/ai';
+import { BaseLLM, ChatParams, ChatResult, ChatMessageRole, ChatMessage, ChatMessageContentBlock, ErrorAnalyzer, AIErrorInfo, ResolveFileInputStrategy, AIPromptConfiguration, EncodeToolTurnsAsText, AIModelConfiguration, CredentialScopeAllows, ResolveEffectiveModelConfiguration, CHAT_FINISH_REASON_MALFORMED_TOOL_CALL, CHAT_FINISH_REASON_UNEXPECTED_TOOL_CALL, MayContainJSONPayload, type AICredentialScope } from '@memberjunction/ai';
 import {
   BaseModelRunner,
   type ExecutionBound,
@@ -13,7 +15,7 @@ import { RecordSentPrefixFingerprint, ReplayedReasoningPrefixFingerprint, Withou
 import { ValidationAttempt, AIPromptRunResult, AIModelSelectionInfo, PickPromptExecutionScope, type StrippedMediaAttachment } from '@memberjunction/ai-core-plus';
 import { LogError, LogStatus, IsVerboseLoggingEnabled, Metadata, UserInfo, TelemetryManager, type IMetadataProvider } from '@memberjunction/core';
 import { CleanJSON, RepairJSONEscaping, MJGlobal, JSONValidator, ValidationResult, ValidationErrorInfo, ValidationErrorType, UUIDsEqual, NormalizeUUID } from '@memberjunction/global';
-import { MJAIConfigurationEntity, MJAIVendorEntity, MJTemplateEntityExtended } from '@memberjunction/core-entities';
+import { MJAIConfigurationEntity, MJAIVendorEntity, MJTemplateEntityExtended, type MJTemplateContentEntity } from '@memberjunction/core-entities';
 import { MJAIModelEntityExtended, MJAIPromptEntityExtended, MJAIPromptRunEntityExtended } from "@memberjunction/ai-core-plus";
 import { TemplateEngineServer, type ReferencedVariablesResult } from '@memberjunction/templates';
 import { TemplateRenderResult, type TemplateRenderOptions } from '@memberjunction/templates-base-types';
@@ -22,7 +24,7 @@ import { AIPromptTimeoutError } from './AIPromptTimeoutError';
 import { BuildNoModelFoundMessage, NOT_EVALUATED_REASON } from './no-model-found-message';
 import { ContainsPlaceholderPhrase, ParseManifestEntryMime, TrimSpacesAndTabs } from './linearTextScan';
 import { ResultSelectionConfig, type ExecutionTask, type IParallelExecutionCoordinator } from './ParallelExecution';
-import { AIEngine } from '@memberjunction/aiengine';
+import { AIEngine, CreateRegisteredLLMInstance } from '@memberjunction/aiengine';
 import { AIEngineBase } from '@memberjunction/ai-engine-base';
 import { SystemPlaceholderManager } from '@memberjunction/ai-core-plus';
 import {
@@ -279,6 +281,9 @@ interface ResolvedScalarInferenceParams {
   topLogProbs?: number;
 }
 
+/** A restricted runner declined a template before the engine could evaluate it. */
+export class AIPromptTemplateBlockedError extends Error {}
+
 export class AIPromptRunner extends BaseModelRunner {
   /** The render options a prompt asks for: the prompt caller as the render user, and a raw render when `templateAutoescape` is false. */
   public static RenderOptions(params: AIPromptParams): TemplateRenderOptions {
@@ -307,6 +312,8 @@ export class AIPromptRunner extends BaseModelRunner {
    */
   private static readonly _nativeRerenderers = new WeakMap<AIPromptParams, (data: Record<string, unknown>) => Promise<string>>();
   /** Tracks prompt runs whose input messages and output results must be redacted in `MJ: AI Prompt Runs` (Finding 772). */
+  // Blind samples never get an audit payload. PII-protected runs may receive only a scrubbed snapshot.
+  private static readonly piiRunLogs = new WeakSet<MJAIPromptRunEntityExtended>();
   private static readonly _redactedRunLogs = new WeakSet<MJAIPromptRunEntityExtended>();
   protected static readonly REDACTED_BLIND_LOG_MARKER = '[redacted: blind calibration sample]';
 
@@ -731,7 +738,10 @@ export class AIPromptRunner extends BaseModelRunner {
   }
 
   private async executePromptCore<T = unknown>(params: AIPromptParams, startTime: Date): Promise<AIPromptRunResult<T>> {
-    const promptRun: MJAIPromptRunEntityExtended | null = null;
+    let promptRun: MJAIPromptRunEntityExtended | null = null;
+    const trackPromptRun = (run: MJAIPromptRunEntityExtended): void => {
+      promptRun = run;
+    };
     let telemetryEventId: string | null = null;
 
     try {
@@ -821,6 +831,7 @@ export class AIPromptRunner extends BaseModelRunner {
 
         // Create parent prompt run for the final composed prompt execution
         parentPromptRun = await this.createPromptRun(prompt, selection.model, params, renderedPromptText, startTime, params.override?.vendorId, selection.selectionInfo);
+        trackPromptRun(parentPromptRun);
       } else if (prompt.TemplateID && (!params.conversationMessages || params.templateMessageRole !== 'none')) {
         // Check if we have a system prompt override
         if (params.systemPromptOverride) {
@@ -880,10 +891,10 @@ export class AIPromptRunner extends BaseModelRunner {
       let result: AIPromptRunResult<T>;
       if (shouldUseParallelExecution) {
         // Use parallel execution path — pass full selection through
-        result = await this.executePromptInParallel<T>(prompt, renderedPromptText, params, startTime, parentPromptRun, selection);
+        result = await this.executePromptInParallel<T>(prompt, renderedPromptText, params, startTime, parentPromptRun, selection, trackPromptRun);
       } else {
         // Use traditional single execution path — pass full selection through
-        result = await this.executeSinglePrompt<T>(prompt, renderedPromptText, params, startTime, parentPromptRun, selection);
+        result = await this.executeSinglePrompt<T>(prompt, renderedPromptText, params, startTime, parentPromptRun, selection, trackPromptRun);
       }
 
       // Note: With template composition, we only execute once so no rollup calculations needed
@@ -926,36 +937,24 @@ export class AIPromptRunner extends BaseModelRunner {
 
       const endTime = new Date();
       const executionTimeMS = endTime.getTime() - startTime.getTime();
+      const errorMessage = error instanceof Error ? error.message : String(error);
+      const isCancelled = this.isCancellation(error, params);
 
-      // Update prompt run with error if it was created
+      // Finalize the prompt run on the save queue if one was created before the failure
       if (promptRun) {
         const isRedactedLog = AIPromptRunner._redactedRunLogs.has(promptRun);
-        promptRun.CompletedAt = endTime;
-        promptRun.ExecutionTimeMS = executionTimeMS;
-        promptRun.Success = false;
-        promptRun.Result = isRedactedLog ? AIPromptRunner.REDACTED_BLIND_LOG_MARKER : `ERROR: ${error.message}`;
-        
-        // Set Status and Cancelled based on error type
-        if (error.message.includes('cancelled')) {
-          promptRun.Status = 'Cancelled';
-          promptRun.Cancelled = true;
-          promptRun.CancellationReason = 'user_requested';
-        } else {
-          promptRun.Status = 'Failed';
-          promptRun.ErrorDetails = isRedactedLog ? AIPromptRunner.REDACTED_BLIND_LOG_MARKER : error.message;
-        }
-        
-        const saveResult = await promptRun.Save({ SaveReturnMode: 'datestamps_only' });
-        if (!saveResult) {
-          this.logError(`Failed to save error to AIPromptRun: ${promptRun.LatestResult?.CompleteMessage || 'Unknown error'}`, {
-            category: 'PromptRunSave',
-            metadata: {
-              promptRunId: promptRun.ID,
-              errorMessage: promptRun.LatestResult?.CompleteMessage
-            },
-            maxErrorLength: params.maxErrorLength
-          });
-        }
+        await this.FinalizeRunRecord(promptRun, false, endTime, executionTimeMS, (run) => {
+          run.Result = isRedactedLog ? AIPromptRunner.REDACTED_BLIND_LOG_MARKER : `ERROR: ${errorMessage}`;
+          if (isCancelled) {
+            run.Status = 'Cancelled';
+            run.Cancelled = true;
+            run.CancellationReason = 'user_requested';
+          } else {
+            run.Status = 'Failed';
+            run.ErrorMessage = isRedactedLog ? AIPromptRunner.REDACTED_BLIND_LOG_MARKER : errorMessage;
+            run.ErrorDetails = isRedactedLog ? AIPromptRunner.REDACTED_BLIND_LOG_MARKER : errorMessage;
+          }
+        });
       }
 
       // Classify the error so downstream consumers (e.g., isFatalPromptError) can
@@ -964,13 +963,14 @@ export class AIPromptRunner extends BaseModelRunner {
 
       const errorResult: AIPromptRunResult<T> = {
         success: false,
-        errorMessage: error.message,
+        ...(isCancelled ? { status: 'Cancelled' as const, cancelled: true, cancellationReason: 'user_requested' as const } : {}),
+        errorMessage,
         promptRun,
         executionTimeMS,
         // Preserve the original exception on the ChatResult so typed failures (e.g.
         // AIPromptTimeoutError from an exceeded AIPrompt.TimeoutMS) survive to the caller
         // instead of being flattened into a string.
-        chatResult: { success: false, errorMessage: error.message, errorInfo, exception: error } as ChatResult,
+        chatResult: { success: false, errorMessage, errorInfo, exception: error } as ChatResult,
         tokensUsed: 0,
         combinedTokensUsed: 0
       };
@@ -993,7 +993,8 @@ export class AIPromptRunner extends BaseModelRunner {
     params: AIPromptParams,
     startTime: Date,
     existingPromptRun?: MJAIPromptRunEntityExtended,
-    existingSelection?: ModelSelectionResult
+    existingSelection?: ModelSelectionResult,
+    onPromptRunTracked?: (run: MJAIPromptRunEntityExtended) => void
   ): Promise<AIPromptRunResult<T>> {
     // Check for cancellation before model selection
     if (params.cancellationToken?.aborted) {
@@ -1043,6 +1044,7 @@ export class AIPromptRunner extends BaseModelRunner {
 
     // Use existing prompt run if provided (hierarchical case) or create new one
     const promptRun = existingPromptRun || await this.createPromptRun(prompt, selectedModel, params, renderedPromptText, startTime, params.override?.vendorId, modelSelectionInfo, params.RunType);
+    onPromptRunTracked?.(promptRun);
 
     // Check for cancellation before model execution
     if (params.cancellationToken?.aborted) {
@@ -1140,7 +1142,8 @@ export class AIPromptRunner extends BaseModelRunner {
     params: AIPromptParams,
     startTime: Date,
     existingPromptRun?: MJAIPromptRunEntityExtended,
-    existingSelection?: ModelSelectionResult
+    existingSelection?: ModelSelectionResult,
+    onPromptRunTracked?: (run: MJAIPromptRunEntityExtended) => void
   ): Promise<AIPromptRunResult<T>> {
     // Check for cancellation before starting parallel execution
     if (params.cancellationToken?.aborted) {
@@ -1239,15 +1242,20 @@ export class AIPromptRunner extends BaseModelRunner {
       existingSelection?.selectionInfo,
       'ParallelParent',
     );
+    onPromptRunTracked?.(consolidatedPromptRun);
     consolidatedPromptRun.RunType = 'ParallelParent';
     consolidatedPromptRun.WasSelectedResult = false;
 
-    // Execute tasks in parallel - pass consolidatedPromptRun.ID as parentPromptRunId
+    // Await parent INSERT settlement so child runs never violate FK_AIPromptRun_ParentID
+    await this._promptRunQueue.Settled(consolidatedPromptRun);
+    const parentPromptRunIdForChildren = consolidatedPromptRun.IsSaved === false ? undefined : consolidatedPromptRun.ID;
+
+    // Execute tasks in parallel - pass settled parentPromptRunId when persisted
     const parallelResult = await this.ParallelCoordinator.executeTasksInParallel(
       params,
       executionTasks,
       undefined,
-      consolidatedPromptRun.ID,
+      parentPromptRunIdForChildren,
       params.cancellationToken,
     );
 
@@ -1263,7 +1271,7 @@ export class AIPromptRunner extends BaseModelRunner {
 
     let selectedResult = successfulResults[0]; // Default to first
 
-    // Use result selector if configured - pass consolidatedPromptRun.ID and contextUser
+    // Use result selector if configured - pass settled parentPromptRunId and contextUser
     if (successfulResults.length > 1 && prompt.ResultSelectorPromptID) {
       const selectionConfig: ResultSelectionConfig = {
         method: 'PromptSelector',
@@ -1273,10 +1281,10 @@ export class AIPromptRunner extends BaseModelRunner {
       const aiSelectedResult = await this.ParallelCoordinator.selectBestResult(
         successfulResults,
         selectionConfig,
-        consolidatedPromptRun.ID,
+        parentPromptRunIdForChildren,
         params.cancellationToken,
         params.contextUser,
-        PickPromptExecutionScope(params),
+        this.nestedPromptScope(params),
       );
       if (aiSelectedResult) {
         selectedResult = aiSelectedResult;
@@ -1350,6 +1358,7 @@ export class AIPromptRunner extends BaseModelRunner {
     const isConsolidatedRedacted =
       params.OmitResultAndMessagesInRunLog === true || AIPromptRunner._redactedRunLogs.has(consolidatedPromptRun);
 
+    const audit = AIPromptRunner.piiRunLogs.has(consolidatedPromptRun) ? GetPIIAudit(selectedResult.modelResult) : undefined;
     const applyConsolidatedFields = (): void => {
       consolidatedPromptRun.ModelID = selectedModelId;
       if (selectedVendorId) {
@@ -1359,7 +1368,7 @@ export class AIPromptRunner extends BaseModelRunner {
       consolidatedPromptRun.ExecutionTimeMS = parallelResult.totalExecutionTimeMS;
       // Finding 802: preserve blind-sample redaction on parallel parent consolidated runs.
       consolidatedPromptRun.Result = isConsolidatedRedacted
-        ? AIPromptRunner.REDACTED_BLIND_LOG_MARKER
+        ? audit?.Result ?? AIPromptRunner.REDACTED_BLIND_LOG_MARKER
         : (selectedResult.rawResult || '');
       consolidatedPromptRun.TokensUsed = parallelResult.totalTokensUsed;
 
@@ -1388,7 +1397,7 @@ export class AIPromptRunner extends BaseModelRunner {
 
       // Store the parallel execution summary in the Messages field (redacted for blind samples, Finding 802).
       consolidatedPromptRun.Messages = isConsolidatedRedacted
-        ? JSON.stringify([{ role: 'system', content: AIPromptRunner.REDACTED_BLIND_LOG_MARKER }])
+        ? audit?.Messages ?? JSON.stringify([{ role: 'system', content: AIPromptRunner.REDACTED_BLIND_LOG_MARKER }])
         : storedMessagesJSON;
 
       // For parallel execution, set rollup fields to match totals
@@ -1694,6 +1703,8 @@ export class AIPromptRunner extends BaseModelRunner {
         };
 
       } catch (error) {
+        // Preserve the policy refusal across nested child renders without logging template details.
+        if (error instanceof AIPromptTemplateBlockedError) throw error;
         this.logError(error, {
           category: 'ChildTemplateRendering',
           metadata: {
@@ -1819,7 +1830,7 @@ export class AIPromptRunner extends BaseModelRunner {
       // We already have system placeholders resolved, so we'll render directly.
       const renderedPrompt = await this._templateEngine.RenderTemplate(
         template,
-        template.GetHighestPriorityContent()!,
+        this.contentForRender(template),
         mergedData,
         undefined,
         undefined,
@@ -1833,6 +1844,7 @@ export class AIPromptRunner extends BaseModelRunner {
       return renderedPrompt.Output;
 
     } catch (error) {
+      if (error instanceof AIPromptTemplateBlockedError) throw error;
       this.logError(error, {
         category: 'PromptWithChildTemplatesRendering',
         prompt: prompt,
@@ -2167,6 +2179,19 @@ export class AIPromptRunner extends BaseModelRunner {
     );
   }
 
+  /** Subclasses may reject a template, including its selected content, before evaluation. */
+  protected CanRenderTemplate(_template: MJTemplateEntityExtended, _content: MJTemplateContentEntity): boolean {
+    return true;
+  }
+
+  /** Select and check the same row after all asynchronous data resolution, immediately before rendering. */
+  private contentForRender(template: MJTemplateEntityExtended): MJTemplateContentEntity {
+    const content = template.GetHighestPriorityContent();
+    if (!content) throw new Error(`No content found for template ${template.Name}`);
+    if (!this.CanRenderTemplate(template, content)) throw new AIPromptTemplateBlockedError('Template blocked by the prompt runner.');
+    return content;
+  }
+
   /**
    * Renders the prompt template with provided data
    */
@@ -2175,12 +2200,6 @@ export class AIPromptRunner extends BaseModelRunner {
     params: AIPromptParams
   ): Promise<TemplateRenderResult> {
     try {
-      // Get the highest priority content for the template
-      const templateContent = template.GetHighestPriorityContent();
-      if (!templateContent) {
-        throw new Error(`No content found for template ${template.Name}`);
-      }
-
       // Resolve system placeholders with full params context
       const systemPlaceholders = await SystemPlaceholderManager.resolveAllPlaceholders(params);
 
@@ -2209,8 +2228,9 @@ export class AIPromptRunner extends BaseModelRunner {
       // almost always what the author meant. If real param validation is
       // needed (e.g., catching typos at template-author time), it should
       // live in the authoring tools, not in the runtime render path.
-      return await this._templateEngine.RenderTemplate(template, templateContent, mergedData, true, false, AIPromptRunner.RenderOptions(params));
+      return await this._templateEngine.RenderTemplate(template, this.contentForRender(template), mergedData, true, false, AIPromptRunner.RenderOptions(params));
     } catch (error) {
+      if (error instanceof AIPromptTemplateBlockedError) throw error;
       this.logError(error, {
         category: 'TemplateRendering',
         metadata: {
@@ -2697,6 +2717,28 @@ export class AIPromptRunner extends BaseModelRunner {
     return !AIPromptRunner.TOOL_INELIGIBLE_ERROR_TYPES.includes(errorInfo.errorType);
   }
 
+  private nestedPromptScope(params: AIPromptParams) {
+    const scope = PickPromptExecutionScope(params);
+    const policy = ConfiguredPIIPolicy(params);
+    return policy ? { ...scope, piiPolicy: policy } : scope;
+  }
+
+  /** Include a native assistant prefill in the same detection batch as the message history. */
+  private async protectChatParams(chat: ChatParams, interceptor: PIIEgressInterceptor): Promise<ChatResult | null> {
+    if (interceptor.SkipOutboundScrubbing) return null;
+    const messages = chat.messages.slice();
+    if (chat.assistantPrefill) messages.push({ role: 'assistant', content: chat.assistantPrefill });
+    const output = await interceptor.ScrubOutboundChatMessages(messages);
+    if (output.Blocked) return PIIEgressInterceptor.Failure(output);
+    if (chat.assistantPrefill) {
+      const prefill = output.Messages.pop()?.content;
+      if (typeof prefill !== 'string') throw new PIIEgressError();
+      chat.assistantPrefill = prefill;
+    }
+    chat.messages = output.Messages;
+    return null;
+  }
+
   /**
    * Retries a native call once on today's exact path, with the tool declarations stripped.
    *
@@ -2718,7 +2760,10 @@ export class AIPromptRunner extends BaseModelRunner {
     reason: string,
     params: AIPromptParams,
     renderedPrompt: string,
-    firstRenderedPrompt: string
+    firstRenderedPrompt: string,
+    interceptor?: PIIEgressInterceptor | null,
+    originalMessages?: ChatMessage[],
+    flushStreamingBuffer?: () => void
   ): Promise<ChatResult> {
     console.warn(
       `AIPromptRunner: native tool calling failed on ${model.Name}${vendorId ? ` (vendor ${vendorId})` : ''} ` +
@@ -2742,19 +2787,24 @@ export class AIPromptRunner extends BaseModelRunner {
     // would fail for a second, different reason and the loop would burn its remaining attempts on
     // the same request. Show the retry what the envelope path has always
     // shown: the calls' prose, and each result as an "[Action Result]" user message.
-    chatParams.messages = EncodeToolTurnsAsText(chatParams.messages);
+    chatParams.messages = EncodeToolTurnsAsText(originalMessages ?? chatParams.messages);
     // The prompt was rendered for native tools — no action catalog, "call the tool" wording. With
     // the tools gone, render it for the envelope, so the model can still act.
     const envelopePrompt = await this.rerenderOrKeep(renderedPrompt, params,
       { ...(params.data ?? {}), _NATIVE_TOOL_CALLING: false, _NATIVE_CONTROL_FLOW: 'envelope' });
     chatParams.messages = this.replaceRenderedPrompt(chatParams.messages, renderedPrompt, envelopePrompt);
+    if (interceptor) {
+      const failure = await this.protectChatParams(chatParams, interceptor);
+      if (failure) return failure;
+    }
     const sentPrefix = this.guardReplayedReasoningPrefix(chatParams, params, model);
     // The request is now the fallback, so a throw from it is recorded as one.
     RecordToolCallingMode(chatParams, 'NativeFallback');
-    const fallbackResult = await this.runChatCompletionBounded(llm, chatParams, executionBound);
+    const fallbackResult = await this.runChatCompletionBounded(llm, chatParams, executionBound).finally(flushStreamingBuffer);
     RecordToolCallingMode(fallbackResult, 'NativeFallback');
     RecordSentPrefixFingerprint(fallbackResult, sentPrefix);
     // The prompt run holds the first-rendered prompt; record what this retry sent whenever it differs.
+    if (interceptor) return interceptor.Complete(fallbackResult);
     if (envelopePrompt !== firstRenderedPrompt) {
       this.recordRerenderedMessages(fallbackResult, prompt, params, model, vendorId, envelopePrompt);
     }
@@ -2874,12 +2924,10 @@ export class AIPromptRunner extends BaseModelRunner {
         );
       }
 
-      // Create LLM instance with vendor-specific driver class
+      // Create LLM instance with vendor-specific driver class (fail fast if provider registration is missing)
       const effectiveApiKey = !driverCapabilities.RequiresAPIKey ? (apiKey ?? '') : apiKey;
       const openAICompatibleConfig = this.ResolveOpenAICompatibleConfig(model.ID, vendorId ?? undefined);
-      llm = openAICompatibleConfig
-        ? MJGlobal.Instance.ClassFactory.CreateInstance<BaseLLM>(BaseLLM, driverClass, effectiveApiKey, openAICompatibleConfig)
-        : MJGlobal.Instance.ClassFactory.CreateInstance<BaseLLM>(BaseLLM, driverClass, effectiveApiKey);
+      llm = CreateRegisteredLLMInstance(driverClass, effectiveApiKey, openAICompatibleConfig);
 
       // Prepare chat parameters
       chatParams = new ChatParams();
@@ -3015,6 +3063,19 @@ export class AIPromptRunner extends BaseModelRunner {
       // Apply assistant prefill (native or fallback) based on prompt config and provider support
       this.applyAssistantPrefill(chatParams, prompt, model, vendorId, llm);
 
+      const policy = ConfiguredPIIPolicy(params, prompt);
+      const interceptor = policy ? await PIIEgressInterceptor.Create(
+        params, prompt, ClassifyLLMTrustTier(driverClass,
+          vendorId ? AIEngine.Instance.VendorsByID?.get(NormalizeUUID(vendorId))?.Name : undefined,
+          openAICompatibleConfig?.BaseURL ?? model.Name, policy.VendorTrustTier)
+      ) : null;
+      // Keep the unmodified template solely for matching the envelope replacement on a native retry.
+      const originalMessages = interceptor && chatParams.tools?.length ? chatParams.messages : undefined;
+      if (interceptor) {
+        const failure = await this.protectChatParams(chatParams, interceptor);
+        if (failure) return failure;
+      }
+
       // Streaming: wire the prompt-level onStreaming callback into the LLM call. This is the SINGLE
       // place streaming is configured for prompt execution, so the single-model path and the parallel
       // path (which bridges its per-task callbacks into params.onStreaming) stream through identical
@@ -3024,6 +3085,7 @@ export class AIPromptRunner extends BaseModelRunner {
       let flushStreamingBuffer: (() => void) | undefined;
       if (params.onStreaming) {
         const onStreaming = params.onStreaming;
+        let rehydrator: ReturnType<PIIEgressInterceptor['CreateStreamingRehydrator']>;
         const coalesceIntervalMs = 35;
         let bufferedContent = '';
         let lastEmitMs = 0;
@@ -3044,6 +3106,8 @@ export class AIPromptRunner extends BaseModelRunner {
 
         flushStreamingBuffer = (): void => {
           clearTimer();
+          if (rehydrator?.HoldbackLength) bufferedContent += rehydrator.Flush();
+          rehydrator = undefined;
           if (bufferedContent.length > 0) {
             const pending = bufferedContent;
             bufferedContent = '';
@@ -3055,6 +3119,12 @@ export class AIPromptRunner extends BaseModelRunner {
         chatParams.streaming = true;
         chatParams.streamingCallbacks = {
           OnContent: (chunk: string, isComplete: boolean) => {
+            // A native retry can reload a newer conversation vault after a concurrent tool turn.
+            rehydrator ??= interceptor?.CreateStreamingRehydrator();
+            if (rehydrator) {
+              chunk = rehydrator.Push(chunk) + (isComplete ? rehydrator.Flush() : '');
+              if (!chunk && !isComplete) return;
+            }
             if (isComplete) {
               const combined = bufferedContent + chunk;
               bufferedContent = '';
@@ -3110,7 +3180,8 @@ export class AIPromptRunner extends BaseModelRunner {
         }
         return recordStrippedMedia(await this.retryWithToolsStripped(
           llm, chatParams, executionBound, model, vendorId, prompt,
-          error instanceof Error ? error.message : String(error), params, renderedPrompt, firstRenderedPrompt));
+          error instanceof Error ? error.message : String(error), params, renderedPrompt, firstRenderedPrompt,
+          interceptor, originalMessages, flushStreamingBuffer));
       }
       // Carry the gate's WHOLE decision from the request onto the result, which is what flows back up
       // to the prompt run (mode) and to the agent loop (`toolResults` — the loop answers native
@@ -3129,10 +3200,11 @@ export class AIPromptRunner extends BaseModelRunner {
       if (chatParams.tools?.length && this.isToolSpecificFailure(chatResult)) {
         return recordStrippedMedia(await this.retryWithToolsStripped(
           llm, chatParams, executionBound, model, vendorId, prompt,
-          chatResult.errorMessage || chatResult.statusText || 'unspecified', params, renderedPrompt, firstRenderedPrompt));
+          chatResult.errorMessage || chatResult.statusText || 'unspecified', params, renderedPrompt, firstRenderedPrompt,
+          interceptor, originalMessages, flushStreamingBuffer));
       }
 
-      if (renderedPrompt !== firstRenderedPrompt) {
+      if (!interceptor && renderedPrompt !== firstRenderedPrompt) {
         this.recordRerenderedMessages(chatResult, prompt, params, model, vendorId, renderedPrompt);
       }
       // An empty completion (zero visible text, zero tool calls, and not a rejected tool call) is a
@@ -3147,8 +3219,10 @@ export class AIPromptRunner extends BaseModelRunner {
         chatResult.errorInfo = ErrorAnalyzer.analyzeError(emptyError, driverClass);
       }
       RecordSentPrefixFingerprint(chatResult, sentPrefix);
+      if (interceptor) await interceptor.Complete(chatResult);
       return recordStrippedMedia(chatResult);
     } catch (error) {
+      if (error instanceof PIIEgressError) return PIIEgressInterceptor.Failure();
       // The failover loop builds its own error result from what was thrown; tagging the error with
       // the gate's decision is what lets that result record which tool-calling path this call took.
       const thrownDecision = GetToolCallingDecision(chatParams);
@@ -4341,6 +4415,12 @@ export class AIPromptRunner extends BaseModelRunner {
         // Fall through to CleanJSON extraction
       }
     }
+    // Plain prose (including Markdown links `[text](url)`, checkboxes `- [ ]`, and citations `[1]`)
+    // cannot parse as JSON; avoid invoking CleanJSON here so normal replies do not emit noisy
+    // "No JSON found in the input." warnings.
+    if (!MayContainJSONPayload(trimmed)) {
+      return false;
+    }
     try {
       JSON.parse(CleanJSON(text) ?? text);
       return true;
@@ -4799,7 +4879,7 @@ export class AIPromptRunner extends BaseModelRunner {
         // The repair runs inside the caller's run, so it runs on the caller's user, configuration and
         // credentials — under RuntimeOnly it must not reach a key the caller's prompt could not.
         const repairResult = await this.ExecutePrompt({
-          ...PickPromptExecutionScope(params),
+          ...this.nestedPromptScope(params),
           parentPromptRunId: currentPromptRun.ID,
           prompt: repairPrompt,
           data: {
@@ -5074,7 +5154,13 @@ export class AIPromptRunner extends BaseModelRunner {
     // no rendered system prompt) — otherwise their assembled prompt would never be persisted.
     // Finding 772: when OmitResultAndMessagesInRunLog is set (e.g., D41 blind-sampled Canon review),
     // record this promptRun in _redactedRunLogs and store only a fixed redaction marker in Messages.
-    if (params.OmitResultAndMessagesInRunLog === true) {
+    const protectedRun = !!ConfiguredPIIPolicy(params, prompt);
+    if (protectedRun && !params.OmitResultAndMessagesInRunLog) AIPromptRunner.piiRunLogs.add(promptRun);
+    if (protectedRun || params.OmitResultAndMessagesInRunLog === true) {
+      if (protectedRun) {
+        promptRun.AssistantPrefill = null;
+        promptRun.StopSequences = null;
+      }
       AIPromptRunner._redactedRunLogs.add(promptRun);
       promptRun.Messages = JSON.stringify([{ role: 'system', content: AIPromptRunner.REDACTED_BLIND_LOG_MARKER }]);
     } else {
@@ -5176,21 +5262,12 @@ export class AIPromptRunner extends BaseModelRunner {
     }
   }
 
-  /** The child prompts rendered in a run, depth first: each child prompt, then its own child prompts. */
-  private childPromptsDepthFirst(children: ChildPromptParam[] | undefined): MJAIPromptEntityExtended[] {
-    const prompts: MJAIPromptEntityExtended[] = [];
-    for (const child of children ?? []) {
-      prompts.push(child.childPrompt.prompt, ...this.childPromptsDepthFirst(child.childPrompt.childPrompts));
-    }
-    return prompts;
-  }
-
   /**
    * `TemplateDataCapture` of each prompt in the run, most specific first: the child prompts depth first, then the
    * main prompt. For a Loop or Harness agent, the agent's own prompt is a child prompt of the agent-type system prompt.
    */
   private promptTemplateDataCaptureSettings(prompt: MJAIPromptEntityExtended, params: AIPromptParams): Array<MJAIPromptEntityExtended['TemplateDataCapture']> {
-    return [...this.childPromptsDepthFirst(params.childPrompts).map((child) => child.TemplateDataCapture), prompt.TemplateDataCapture];
+    return [...Array.from(ChildPromptsDepthFirst(params.childPrompts), child => child.TemplateDataCapture), prompt.TemplateDataCapture];
   }
 
   /** Variables read by the prompt's template and by every child prompt template rendered in the same run. */
@@ -5212,7 +5289,7 @@ export class AIPromptRunner extends BaseModelRunner {
       if (!result.Complete) problems.push(`prompt "${promptName}": ${result.Reason ?? 'incomplete analysis'}`);
     };
     addPromptTemplate(prompt.TemplateID, prompt.Name);
-    for (const child of this.childPromptsDepthFirst(params.childPrompts)) {
+    for (const child of ChildPromptsDepthFirst(params.childPrompts)) {
       addPromptTemplate(child.TemplateID, child.Name);
     }
     return problems.length === 0 ? { Names: names, Complete: true } : { Names: names, Complete: false, Reason: problems.join('; ') };
@@ -5317,7 +5394,9 @@ export class AIPromptRunner extends BaseModelRunner {
     }
     
     const isRedactedLog = AIPromptRunner._redactedRunLogs.has(promptRun);
-    promptRun.Result = isRedactedLog ? AIPromptRunner.REDACTED_BLIND_LOG_MARKER : resultToSave;
+    const audit = AIPromptRunner.piiRunLogs.has(promptRun) ? GetPIIAudit(modelResult) : undefined;
+    if (audit) promptRun.Messages = audit.Messages;
+    promptRun.Result = audit?.Result ?? (isRedactedLog ? AIPromptRunner.REDACTED_BLIND_LOG_MARKER : resultToSave);
     if (isRedactedLog && promptRun.ErrorMessage) {
       promptRun.ErrorMessage = AIPromptRunner.REDACTED_BLIND_LOG_MARKER;
     }

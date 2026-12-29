@@ -5,6 +5,9 @@
     } @else if (IsCustomizingPersonal) {
       <mj-stat-badge class="dashboard-editor-badge" Variant="info" Icon="fa-solid fa-sliders" Label="Customizing"></mj-stat-badge>
     }
+    @if (DashboardBoundEntityName; as boundEntity) {
+      <mj-stat-badge class="dashboard-editor-bound-badge" Variant="default" Icon="fa-solid fa-id-card-clip" [Label]="'Record: ' + boundEntity"></mj-stat-badge>
+    }
 
     <div class="dashboard-editor-namewrap">
       @if (!IsEditing) {
@@ -263,6 +266,6 @@
 <!-- Unified Properties & Event Wires Dialog (BOTH Card Grid & Golden Layout) -->
 @if (Dashboard && (IsEditing || IsCustomizingPersonal) && PropertiesDialogOpen) {
   <mj-dashboard-properties-dialog [Visible]="true" [Properties]="DashboardProperties" [Wires]="DashboardWires"
-      [Panels]="PropertiesDialogPanels" [Provider]="Provider"
+      [Panels]="PropertiesDialogPanels" [BoundEntityName]="DashboardBoundEntityName" [AllowBoundEntityEdit]="AllowBoundEntityEdit" [Provider]="Provider"
       (Saved)="OnPropertiesDialogSaved($event)" (Cancelled)="ClosePartDialog()"></mj-dashboard-properties-dialog>
 }

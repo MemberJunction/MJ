@@ -153,6 +153,7 @@ describe('rubric actions', () => {
         expect(records.filters.some(filter => filter.includes("Status='Published'"))).toBe(true);
         expect(result).toEqual({
             evaluationId: 'eval-1',
+            rubricName: 'Writing',
             score: 0.75,
             outcome: 'Passed',
             criteria: [{ key: 'clarity', normalizedScore: 0.75 }],

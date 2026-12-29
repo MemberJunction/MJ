@@ -1,6 +1,8 @@
 import 'reflect-metadata';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import type { PubSubEngine } from 'type-graphql';
+import type * as Agents from '@memberjunction/ai-agents';
+import type * as Prompts from '@memberjunction/ai-prompts';
 
 const { agentRunSpy, executePromptSpy, aiPrompts } = vi.hoisted(() => ({
     agentRunSpy: vi.fn(),
@@ -12,7 +14,9 @@ vi.mock('../config.js', () => ({
     configInfo: {},
 }));
 
-vi.mock('@memberjunction/ai-prompts', () => ({
+vi.mock('@memberjunction/ai-prompts', async importOriginal => ({
+    // Preserve the decision runner and other exports used by the registered workflow operations.
+    ...await importOriginal<typeof Prompts>(),
     AIPromptRunner: class {
         public async ExecutePrompt(params: Record<string, unknown>): Promise<Record<string, unknown>> {
             return executePromptSpy(params);
@@ -20,7 +24,8 @@ vi.mock('@memberjunction/ai-prompts', () => ({
     },
 }));
 
-vi.mock('@memberjunction/ai-agents', () => ({
+vi.mock('@memberjunction/ai-agents', async importOriginal => ({
+    ...await importOriginal<typeof Agents>(),
     AgentRunner: class {
         public async RunAgent(params: Record<string, unknown>): Promise<Record<string, unknown>> {
             return agentRunSpy(params);
@@ -519,6 +524,30 @@ describe('SynthesizeArtifactFromSourcesServerOperation', () => {
         const savedVersion = savedRecords[1].Record;
         const parsedConfig = JSON.parse(String(savedVersion.Configuration ?? '{}')) as Record<string, unknown>;
         expect(parsedConfig.synthesizedFromArtifactIds).toEqual([ART_DOC_ID, ART_SHEET_ID]);
+    });
+
+    it('enforces the no-live-chart preference even when the model returns a known tuple', async () => {
+        const provider = buildMockProvider();
+        const block = {
+            BlockID: 'chart-blk-1', Kind: 'Artifact', Mode: 'Live', ArtifactID: ART_SHEET_ID,
+            SheetID: 'Summary', SheetChartID: 'chart-arr', SheetRange: 'A1:B4',
+        };
+        executePromptSpy.mockResolvedValue({
+            success: true,
+            rawResult: JSON.stringify({ slides: [{ Title: 'Review', Layout: 'ChartAndText',
+                Regions: [{ Kind: 'mj-block', BlockSpec: block }] }] }),
+        });
+        const result = await DispatchRemoteOperationInProcess<
+            SynthesizeArtifactFromSourcesInput, SynthesizeArtifactFromSourcesOutput
+        >(
+            ARTIFACT_SYNTHESIZE_FROM_SOURCES_KEY,
+            { SourceArtifactIds: [ART_SHEET_ID], TargetKind: 'presentation', Title: 'Review',
+                Goal: 'Summarize without linking', LinkChartsAndRanges: false },
+            {}, provider, fakeUser,
+        );
+        expect(result.Success).toBe(true);
+        expect(result.Output?.LinkedChartCount).toBe(0);
+        expect(result.Output?.Warnings.join(' ')).toContain('unverified chart');
     });
 
     it('falls back deterministically when the governed synthesis prompt is missing', async () => {

@@ -55,6 +55,7 @@ export interface DashboardConfig {
     layoutMode?: DashboardLayoutMode; // case-violation-ok-legacy-back-compat: persisted UIConfigDetails JSON schema
     cardGrid?: CardGridLayoutConfig; // case-violation-ok-legacy-back-compat: persisted UIConfigDetails JSON schema
     settings: DashboardSettings; // case-violation-ok-legacy-back-compat: persisted UIConfigDetails JSON schema
+    BoundEntityName?: string;
     Properties?: DashboardProperty[];
     Wires?: DashboardWire[];
 }

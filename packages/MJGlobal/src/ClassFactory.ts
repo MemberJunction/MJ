@@ -194,10 +194,8 @@ export class ClassFactory {
     public async GetRegistrationAsync(baseClass: unknown, key?: string | null): Promise<ClassRegistration | null> {
         let reg = this.GetRegistration(baseClass, key);
         if (!reg && key && this._lazyLoaders.length > 0) {
-            const loaded = await this.tryLazyLoad(baseClass, key);
-            if (loaded) {
-                reg = this.GetRegistration(baseClass, key);
-            }
+            await this.tryLazyLoad(baseClass, key);
+            reg = this.GetRegistration(baseClass, key);
         }
         return reg;
     }
@@ -748,8 +746,8 @@ export class ClassFactory {
         if (!baseClass) return null;
         this.ensureIndexes();
 
-        // Memoized fast path — avoids re-filtering the entire registration list on every call.
-        const cacheKey = `${classBucketKey(baseClass)}|${key == null ? '' : key.trim().toLowerCase()}`;
+        // Memoized fast path with distinct keys for null/undefined vs string keys.
+        const cacheKey = `${classBucketKey(baseClass)}|${key == null ? '<null>' : `k:${key.trim().toLowerCase()}`}`;
         const cached = this._registrationCache.get(cacheKey);
         if (cached !== undefined) return cached; // includes cached `null` (no-registration) results
 

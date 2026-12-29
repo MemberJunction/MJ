@@ -1,0 +1,40 @@
+supported_languages: [en]
+recognizers:
+  - {name: SpacyRecognizer, type: predefined}
+  - {name: DateRecognizer, type: predefined}
+  - {name: EmailRecognizer, type: predefined}
+  - {name: PhoneRecognizer, type: predefined}
+  - {name: IpRecognizer, type: predefined}
+  - {name: CreditCardRecognizer, type: predefined}
+  - {name: IbanRecognizer, type: predefined}
+  - {name: UsBankRecognizer, type: predefined}
+  - {name: AbaRoutingRecognizer, type: predefined}
+  - {name: UsItinRecognizer, type: predefined}
+  - {name: UsSsnRecognizer, type: predefined}
+  - {name: UsPassportRecognizer, type: predefined}
+  - {name: UsLicenseRecognizer, type: predefined}
+  - {name: MedicalLicenseRecognizer, type: predefined}
+  # Requires the transformers extra and a pre-populated blaze999/Medical-NER cache.
+  - name: MedicalNERRecognizer
+    type: predefined
+    supported_entities: [MEDICAL_DISEASE_DISORDER, MEDICAL_MEDICATION]
+  - {name: UsMbiRecognizer, type: predefined}
+  - {name: UsNpiRecognizer, type: predefined}
+  - name: UsHealthInsuranceMemberIdRecognizer
+    type: predefined
+    supported_entity: HEALTH_PLAN_ID
+  # Tune these labeled identifiers against the issuing institution's formats.
+  - name: MedicalRecordNumber
+    type: custom
+    supported_entity: MRN
+    patterns:
+      - name: labeled medical record number
+        regex: '\b(?:MRN|medical record (?:no\.?|number|id))\s*[:#-]?\s*[a-z0-9][a-z0-9-]{3,31}\b'
+        score: 0.85
+  - name: HealthPlanIdentifier
+    type: custom
+    supported_entity: HEALTH_PLAN_ID
+    patterns:
+      - name: labeled health plan or member identifier
+        regex: '\b(?:health plan|subscriber|member)\s+(?:id|number)\s*[:#-]?\s*[a-z0-9][a-z0-9-]{3,31}\b'
+        score: 0.85

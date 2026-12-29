@@ -1,6 +1,8 @@
+import { ConfiguredPIIPolicy } from './PIIEgressInterceptor.js';
+import { GetPIIAudit } from './PIIPromptMessages.js';
 import { LogError, LogStatus, UserInfo } from '@memberjunction/core';
 import { UUIDsEqual, RegisterClass } from '@memberjunction/global';
-import { ChatResult, ChatMessageRole, ChatMessage } from '@memberjunction/ai';
+import { ChatResult, ChatMessageRole, ChatMessage, ErrorAnalyzer } from '@memberjunction/ai';
 import { MJAIPromptEntityExtended, MJAIPromptRunEntityExtended } from '@memberjunction/ai-core-plus';
 import {
   ExecutionTask,
@@ -373,18 +375,21 @@ export class ParallelExecutionCoordinator extends AIPromptRunner implements IPar
       // Check for cancellation before each group
       if (cancellationToken?.aborted) {
         LogStatus(`Group execution cancelled at group ${group.GroupNumber}`);
-        // Create cancelled results for remaining tasks
-        const cancelledResults = group.Tasks.map((task) => ({
-          task,
-          success: false,
-          cancelled: true,
-          errorMessage: 'Task cancelled',
-          executionTimeMS: 0,
-          startTime: new Date(),
-          endTime: new Date(),
-        }));
-        allResults.push(...cancelledResults);
-        break;
+        // Create cancelled results for remaining tasks in this group
+        for (const task of group.Tasks) {
+          const cancelledResult: ExecutionTaskResult = {
+            task,
+            success: false,
+            cancelled: true,
+            errorMessage: 'Task cancelled',
+            executionTimeMS: 0,
+            startTime: new Date(),
+            endTime: new Date(),
+          };
+          allResults.push(cancelledResult);
+          progressTracker?.TaskCompleted(cancelledResult);
+        }
+        continue;
       }
 
       LogStatus(`Executing group ${group.GroupNumber} with ${group.Tasks.length} tasks`);
@@ -428,6 +433,7 @@ export class ParallelExecutionCoordinator extends AIPromptRunner implements IPar
     const results: ExecutionTaskResult[] = [];
     const executing: Array<{
       readonly Index: number;
+      readonly Task: ExecutionTask;
       readonly Promise: Promise<{ readonly Index: number; readonly Result: ExecutionTaskResult }>;
     }> = [];
 
@@ -440,10 +446,10 @@ export class ParallelExecutionCoordinator extends AIPromptRunner implements IPar
       // Check for cancellation
       if (cancellationToken?.aborted) {
         LogStatus(`Task execution cancelled in group ${group.GroupNumber}`);
-        // Cancel remaining tasks
+        // Cancel remaining unstarted tasks
         while (taskIndex < group.Tasks.length) {
           const task = group.Tasks[taskIndex++];
-          results.push({
+          const cancelledResult: ExecutionTaskResult = {
             task,
             success: false,
             cancelled: true,
@@ -451,7 +457,34 @@ export class ParallelExecutionCoordinator extends AIPromptRunner implements IPar
             executionTimeMS: 0,
             startTime: new Date(),
             endTime: new Date(),
-          });
+          };
+          results.push(cancelledResult);
+          progressTracker?.TaskCompleted(cancelledResult);
+        }
+
+        // Drain all in-flight tasks before returning so promises settle and activeTasks is cleared
+        if (executing.length > 0) {
+          const settled = await Promise.allSettled(executing.map((entry) => entry.Promise));
+          for (let i = 0; i < settled.length; i++) {
+            const outcome = settled[i];
+            if (outcome.status === 'fulfilled') {
+              results.push(outcome.value.Result);
+              progressTracker?.TaskCompleted(outcome.value.Result);
+            } else {
+              const failedResult: ExecutionTaskResult = {
+                task: executing[i].Task,
+                success: false,
+                cancelled: true,
+                errorMessage: outcome.reason instanceof Error ? outcome.reason.message : String(outcome.reason),
+                executionTimeMS: 0,
+                startTime: new Date(),
+                endTime: new Date(),
+              };
+              results.push(failedResult);
+              progressTracker?.TaskCompleted(failedResult);
+            }
+          }
+          executing.length = 0;
         }
         break;
       }
@@ -465,7 +498,7 @@ export class ParallelExecutionCoordinator extends AIPromptRunner implements IPar
           Index: mySlot,
           Result,
         }));
-        executing.push({ Index: mySlot, Promise: promise });
+        executing.push({ Index: mySlot, Task: task, Promise: promise });
       }
 
       // Wait for at least one task to complete
@@ -580,7 +613,7 @@ export class ParallelExecutionCoordinator extends AIPromptRunner implements IPar
     const streamCbs = task.streamingConfig?.enabled ? task.streamingConfig.callbacks : undefined;
 
     try {
-      const omitRunLog = params.OmitResultAndMessagesInRunLog === true;
+      const omitRunLog = params.OmitResultAndMessagesInRunLog === true || !!ConfiguredPIIPolicy(params, task.prompt);
       // Create child prompt run log if parent ID is provided
       if (parentPromptRunId) {
         childPromptRun = await this.createChildPromptRun(task, startTime, parentPromptRunId, executionOrder, omitRunLog);
@@ -629,7 +662,8 @@ export class ParallelExecutionCoordinator extends AIPromptRunner implements IPar
 
       // Update child prompt run with results (honoring blind-sample redaction, Finding 802)
       if (childPromptRun) {
-        await this.updateChildPromptRun(childPromptRun, modelResult, endTime, executionTimeMS, params.OmitResultAndMessagesInRunLog === true);
+        await this.updateChildPromptRun(childPromptRun, modelResult, endTime, executionTimeMS, omitRunLog,
+          params.OmitResultAndMessagesInRunLog ? undefined : GetPIIAudit(modelResult));
       }
 
       return {
@@ -651,12 +685,11 @@ export class ParallelExecutionCoordinator extends AIPromptRunner implements IPar
         streamCbs.OnError(error);
       }
 
-      // Check if this was a cancellation error
-      const isCancelled = error.message.includes('cancelled');
+      const isCancelled = task.cancellationToken?.aborted === true || this.IsCallerCancellation(ErrorAnalyzer.analyzeError(error));
 
       // Update child prompt run with error if it exists (honoring blind-sample redaction, Finding 947)
       if (childPromptRun) {
-        const omitRunLog = params.OmitResultAndMessagesInRunLog === true;
+        const omitRunLog = params.OmitResultAndMessagesInRunLog === true || !!ConfiguredPIIPolicy(params, task.prompt);
         childPromptRun.CompletedAt = endTime;
         childPromptRun.ExecutionTimeMS = executionTimeMS;
         childPromptRun.Success = false;
@@ -1117,6 +1150,7 @@ export class ParallelExecutionCoordinator extends AIPromptRunner implements IPar
     endTime: Date,
     executionTimeMS: number,
     omitResultAndMessagesInRunLog: boolean = false,
+    audit?: ReturnType<typeof GetPIIAudit>,
   ): Promise<void> {
     try {
       promptRun.CompletedAt = endTime;
@@ -1162,6 +1196,10 @@ export class ParallelExecutionCoordinator extends AIPromptRunner implements IPar
           : `ERROR: ${modelResult.errorMessage}`;
       }
 
+      if (audit) {
+        promptRun.Messages = audit.Messages;
+        promptRun.Result = audit.Result;
+      }
       const saveResult = await promptRun.Save();
       if (!saveResult) {
         LogError(`Failed to update child AIPromptRun with results: ${promptRun.LatestResult?.Message || 'Unknown error'}`);

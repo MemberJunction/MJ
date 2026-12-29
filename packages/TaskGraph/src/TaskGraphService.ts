@@ -18,6 +18,7 @@
 import { AssignmentRun } from './child-assignment';
 import {
     CODE_FALLBACK_LIMITS,
+    DatabaseProviderBase,
     IMetadataProvider,
     IsTaskGraphIsolationLevel,
     LimitsConfigResolver,
@@ -83,7 +84,13 @@ import { AgentDecisionService } from '@memberjunction/ai-agents';
 import { ResolveRecordsByNameOrToolName } from './resolve-by-tool-name';
 import { HeldDecisionAnswers, type DecisionTaskRow, type TaskStepConfiguration } from './decision-node';
 import { CompensationFromSpec, IsFinallyAction, IsCompensationTask, type SagaExecutionState } from './saga-compensation';
-import { TaskClaimStore, type TaskGraphDebugFieldWrite } from './TaskClaimStore';
+import { TERMINAL_PARENT_STATUSES, TaskClaimStore, type TaskGraphDebugFieldWrite, type TerminalParentStatus } from './TaskClaimStore';
+import {
+    RunUnderEnrollmentLock,
+    TaskGraphParentLockResource,
+    TaskGraphWaitingStepLockResource,
+} from './workflow-enrollment-lock';
+import { WAITING_STEP_MARKER } from './waiting-steps';
 import {
     IsGovernanceDebugPause,
     ParseTaskGraphDebugState,
@@ -92,7 +99,7 @@ import {
     type TaskGraphDebugState,
 } from './debug-state';
 import { KickTaskGraphDispatchers } from './task-graph-kick';
-import { EnvelopeWithCallerAPIKeyScope } from './task-security';
+import { EnvelopeWithCallerAPIKeyScope, EnvelopeWithCallerTenantContext } from './task-security';
 
 /**
  * Normalizes a caller-supplied reinvoke depth to a safe cap seed.
@@ -1032,6 +1039,15 @@ export class TaskGraphService {
      * the submitting server — which is the entire point of Task rows over in-run state (D8).
      */
     public async Submit(submitted: TaskGraphSpec, requestedContext: TaskGraphSubmitContext): Promise<TaskGraphSubmitResult> {
+        // 0-0. Validate the incoming security envelope BEFORE merging caller API-key or tenant scope.
+        //      `MergeTaskSecurityEnvelopes` projects known v1 fields onto a fresh v1 object, so merging
+        //      first would silently coerce an unsupported version (e.g. Version: 2) into v1 and drop
+        //      unrecognized constraints (M6).
+        const incomingEnvelopeRefusal = this.envelopeRefusal(requestedContext.SecurityEnvelope);
+        if (incomingEnvelopeRefusal) {
+            LogError(`[TaskGraphService] "${submitted.workflowName}" was not started: ${incomingEnvelopeRefusal}`);
+            return { Success: false, ErrorMessage: incomingEnvelopeRefusal };
+        }
         // 0-a. The submitter's request-level API-key scope rides in the security envelope. It lives only
         //      on the request's `UserInfo` clone; the dispatcher later resolves the submitter from its ID
         //      alone, so without this every node would run with the user's FULL access. Fail closed:
@@ -1041,9 +1057,17 @@ export class TaskGraphService {
             LogError(`[TaskGraphService] "${submitted.workflowName}" was not started: ${scoped.Refusal}`);
             return { Success: false, ErrorMessage: scoped.Refusal };
         }
-        const context: TaskGraphSubmitContext = scoped.Envelope === requestedContext.SecurityEnvelope
+        // 0-b. Carry the submitting user's request-level TenantContext into the persisted envelope so
+        //      durable execution (including After* entity actions) restores tenant isolation rather than
+        //      running against an unscoped UserCache instance.
+        const tenantScoped = EnvelopeWithCallerTenantContext(scoped.Envelope, requestedContext.ContextUser);
+        if ('Refusal' in tenantScoped) {
+            LogError(`[TaskGraphService] "${submitted.workflowName}" was not started: ${tenantScoped.Refusal}`);
+            return { Success: false, ErrorMessage: tenantScoped.Refusal };
+        }
+        const context: TaskGraphSubmitContext = tenantScoped.Envelope === requestedContext.SecurityEnvelope
             ? requestedContext
-            : { ...requestedContext, SecurityEnvelope: scoped.Envelope };
+            : { ...requestedContext, SecurityEnvelope: tenantScoped.Envelope };
         // 0. The install's default human-task provider, stamped onto every Human step that names none.
         //    Stamped here, once, rather than looked up when the step is reached: the row then records
         //    which provider was used, and a later change to the setting does not reroute a run in flight.
@@ -1280,6 +1304,40 @@ export class TaskGraphService {
         }
     }
 
+    private isTerminalParentStatus(status: string | null | undefined): boolean {
+        if (!status) return false;
+        return status === 'Skipped' || TERMINAL_PARENT_STATUSES.includes(status as TerminalParentStatus);
+    }
+
+    private canUseGuardedClaimStore(provider: IMetadataProvider): boolean {
+        const candidate = provider as unknown as Partial<DatabaseProviderBase>;
+        return typeof candidate.ExecuteSQL === 'function' && Boolean(candidate.Dialect);
+    }
+
+    private async transitionQueuedParentToInProgress(
+        freshParent: MJTaskEntity,
+        effectiveContext: TaskGraphSubmitContext,
+        serviceUser: UserInfo,
+    ): Promise<boolean> {
+        if (this.canUseGuardedClaimStore(effectiveContext.Provider)) {
+            return this.claims.TryUpdateParentProgress(
+                effectiveContext.Provider,
+                freshParent.ID,
+                'In Progress',
+                0,
+                serviceUser,
+            );
+        }
+        if (this.isTerminalParentStatus(freshParent.Status)) {
+            return false;
+        }
+        if (freshParent.Status === 'Pending') {
+            freshParent.Status = 'In Progress';
+            return this.saveAsService(freshParent, 'MJ: Tasks', effectiveContext);
+        }
+        return true;
+    }
+
     /**
      * Idempotently materializes child tasks and dependency edges for a queued graph parent when picked
      * up by a queue worker, preserving workflow `Isolation` and parent metadata.
@@ -1295,6 +1353,15 @@ export class TaskGraphService {
         }
         const meta = ParseTaskGraphParentMetadata(parent.InputPayload);
         const isolation = meta.isolation ?? LimitsConfigResolver.Resolve().Limits.Isolation.DefaultIsolation;
+
+        if (this.isTerminalParentStatus(parent.Status)) {
+            return {
+                Success: false,
+                AlreadyMaterialized: false,
+                Isolation: isolation,
+                ErrorMessage: `Queued parent task '${parentTaskID}' is already terminal ('${parent.Status}') and cannot be materialized.`,
+            };
+        }
 
         const existingChildren = await this.loadChildren(parentTaskID, context, serviceUser);
         if (existingChildren.length > 0) {
@@ -1327,29 +1394,78 @@ export class TaskGraphService {
         if (!promptIDsByName.Success) return { Success: false, ErrorMessage: promptIDsByName.ErrorMessage };
 
         const taskTypeID = await this.ensureTaskType(effectiveContext);
-        await RunInEntityTransaction(
-            asTransactionCapable(effectiveContext.Provider),
-            async () => {
-                const refreshedChildren = await this.loadChildren(parentTaskID, effectiveContext, serviceUser);
-                if (refreshedChildren.length > 0) return;
-                const map = await this.persistChildren(
-                    snapshot.Spec,
-                    parentTaskID,
-                    taskTypeID,
-                    agentIDsByName.Map!,
-                    actionIDsByName.Map!,
-                    promptIDsByName.Map!,
-                    effectiveContext,
-                );
-                await this.persistDependencies(snapshot.Spec, map, effectiveContext);
-                if (parent.Status === 'Pending') {
-                    parent.Status = 'In Progress';
-                    await this.saveAsService(parent, 'MJ: Tasks', effectiveContext);
+        let outcome: { Success: boolean; AlreadyMaterialized?: boolean; Isolation?: TaskGraphIsolationLevel; ErrorMessage?: string } = {
+            Success: true,
+            AlreadyMaterialized: false,
+            Isolation: isolation,
+        };
+        let shouldKick = false;
+
+        await RunUnderEnrollmentLock(
+            effectiveContext.Provider,
+            serviceUser,
+            TaskGraphParentLockResource(parentTaskID),
+            async (lock) => {
+                const runMaterialize = async (): Promise<void> => {
+                    const freshParent = await effectiveContext.Provider.GetEntityObject<MJTaskEntity>('MJ: Tasks', serviceUser);
+                    if (!(await freshParent.Load(parentTaskID))) {
+                        outcome = { Success: false, ErrorMessage: `Queued parent task '${parentTaskID}' not found.` };
+                        return;
+                    }
+                    if (this.isTerminalParentStatus(freshParent.Status)) {
+                        outcome = {
+                            Success: false,
+                            AlreadyMaterialized: false,
+                            Isolation: isolation,
+                            ErrorMessage: `Queued parent task '${parentTaskID}' is already terminal ('${freshParent.Status}') and cannot be materialized.`,
+                        };
+                        return;
+                    }
+                    const refreshedChildren = await this.loadChildren(parentTaskID, effectiveContext, serviceUser);
+                    if (refreshedChildren.length > 0) {
+                        outcome = { Success: true, AlreadyMaterialized: true, Isolation: isolation };
+                        return;
+                    }
+                    if (freshParent.Status === 'Pending') {
+                        const transitioned = await this.transitionQueuedParentToInProgress(
+                            freshParent,
+                            effectiveContext,
+                            serviceUser,
+                        );
+                        if (!transitioned) {
+                            outcome = {
+                                Success: false,
+                                AlreadyMaterialized: false,
+                                Isolation: isolation,
+                                ErrorMessage: `Queued parent task '${parentTaskID}' could not transition to 'In Progress' (already terminal or cancelled).`,
+                            };
+                            return;
+                        }
+                    }
+                    const map = await this.persistChildren(
+                        snapshot.Spec,
+                        parentTaskID,
+                        taskTypeID,
+                        agentIDsByName.Map!,
+                        actionIDsByName.Map!,
+                        promptIDsByName.Map!,
+                        effectiveContext,
+                    );
+                    await this.persistDependencies(snapshot.Spec, map, effectiveContext);
+                    shouldKick = true;
+                };
+
+                if (lock.Transactional) {
+                    await runMaterialize();
+                } else {
+                    await RunInEntityTransaction(asTransactionCapable(effectiveContext.Provider), runMaterialize);
                 }
             },
         );
-        KickTaskGraphDispatchers();
-        return { Success: true, AlreadyMaterialized: false, Isolation: isolation };
+        if (shouldKick) {
+            KickTaskGraphDispatchers();
+        }
+        return outcome;
     }
 
     /**
@@ -1400,21 +1516,37 @@ export class TaskGraphService {
         }
         visited.add(parentTaskID);
         try {
-            const children = await this.loadChildren(parentTaskID, context);
+            let children = await this.loadChildren(parentTaskID, context);
             if (children.length === 0) {
-                const parent = await context.Provider.GetEntityObject<MJTaskEntity>('MJ: Tasks', this.servicePersistenceUser(context));
-                if (await parent.Load(parentTaskID)) {
-                    if (parent.Status === 'Pending' || parent.Status === 'In Progress') {
-                        await TaskGraphCallerNotificationService.Instance.RecordTerminalNotification({
-                            ParentTaskID: parentTaskID,
-                            WorkflowName: parent.Name,
-                            TerminalOutcome: 'Cancelled',
-                            Provider: context.Provider,
-                            ContextUser: context.ContextUser,
-                        });
-                    }
+                const serviceUser = this.servicePersistenceUser(context);
+                let handledEmpty = false;
+                await RunUnderEnrollmentLock(
+                    context.Provider,
+                    serviceUser,
+                    TaskGraphParentLockResource(parentTaskID),
+                    async () => {
+                        children = await this.loadChildren(parentTaskID, context);
+                        if (children.length > 0) {
+                            return;
+                        }
+                        const parent = await context.Provider.GetEntityObject<MJTaskEntity>('MJ: Tasks', serviceUser);
+                        if (await parent.Load(parentTaskID)) {
+                            if (parent.Status === 'Pending' || parent.Status === 'In Progress') {
+                                await TaskGraphCallerNotificationService.Instance.RecordTerminalNotification({
+                                    ParentTaskID: parentTaskID,
+                                    WorkflowName: parent.Name,
+                                    TerminalOutcome: 'Cancelled',
+                                    Provider: context.Provider,
+                                    ContextUser: context.ContextUser,
+                                });
+                            }
+                        }
+                        handledEmpty = true;
+                    },
+                );
+                if (handledEmpty) {
+                    return { Success: true, Cancelled: true, UncancelledTaskNames: [] };
                 }
-                return { Success: true, Cancelled: true, UncancelledTaskNames: [] };
             }
             const uncancelled: string[] = [];
             const settledMeanwhile: string[] = [];
@@ -1425,7 +1557,18 @@ export class TaskGraphService {
                 // the full-row save this replaces overwrote that outcome wholesale.
                 if (IsCompensationTask(child) || IsFinallyAction(child)) continue;
                 if (['Complete', 'Failed', 'Cancelled', 'Skipped'].includes(child.Status)) continue;
-                if (await this.claims.TryCancelTask(context.Provider, child.ID, context.ContextUser)) continue;
+                // An External or ForEach step may have started to wait since `children` was read, so its
+                // type is enough; any other step needs the lock only when it was already waiting.
+                const mayBeWaiting = child.StepType === 'External' || child.StepType === 'ForEach' || child.ClaimedBy === WAITING_STEP_MARKER;
+                const cancelled = mayBeWaiting
+                    ? await RunUnderEnrollmentLock(
+                          context.Provider,
+                          this.servicePersistenceUser(context),
+                          TaskGraphWaitingStepLockResource(child.ID),
+                          () => this.claims.TryCancelTask(context.Provider, child.ID, context.ContextUser),
+                      )
+                    : await this.claims.TryCancelTask(context.Provider, child.ID, context.ContextUser);
+                if (cancelled) continue;
                 // A guarded write that FAILED (refused, connection lost) also returns false — it is not
                 // a lost race (#4575). Read as "settled meanwhile" it reported a cancel as complete
                 // while the child stayed Pending and ran anyway; it is uncancelled, so the caller retries.
@@ -2466,7 +2609,14 @@ export class TaskGraphService {
 
     /** Why the submitted envelope cannot be stored and enforced, or null when it can (or there is none). */
     private envelopeRefusal(envelope: TaskSecurityEnvelope | undefined): string | null {
-        const parsed = ParseTaskSecurityEnvelope(SerializeTaskSecurityEnvelope(envelope));
+        if (envelope === undefined) return null;
+        let serialized: string | null;
+        try {
+            serialized = SerializeTaskSecurityEnvelope(envelope);
+        } catch (e) {
+            return `The task's security envelope cannot be enforced: it cannot be serialized (${e instanceof Error ? e.message : String(e)}).`;
+        }
+        const parsed = ParseTaskSecurityEnvelope(serialized);
         return parsed.Status === 'Invalid' ? parsed.Reason : null;
     }
 

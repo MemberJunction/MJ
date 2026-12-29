@@ -14,6 +14,9 @@ vi.mock('pg', () => ({
                     release: () => undefined,
                 };
             }
+            on() {
+                return this;
+            }
             end() {
                 return state.poolEndImpl();
             }
