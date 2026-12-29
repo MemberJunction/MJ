@@ -6946,7 +6946,7 @@ export abstract class BaseEntity<T = unknown> {
 
             const type: EntityPermissionType = this.IsSaved ? EntityPermissionType.Update : EntityPermissionType.Create;
             const saveSubType = this.IsSaved ? 'update' : 'create';
-            this.CheckPermissions(type, true) // this will throw an error and exit out if we don't have permission
+            this.CheckPermissions(type, true, _options) // this will throw an error and exit out if we don't have permission
             this.CheckFieldLevelUpdatePermissions() // field-level security — throws if a dirty field is not updatable by this user
             this.ApplyFieldLevelCreateSuppression() // field-level security on INSERT — omits fields, never rejects
 
@@ -7954,7 +7954,7 @@ export abstract class BaseEntity<T = unknown> {
      * @param throwError
      * @returns
      */
-    public CheckPermissions(type: EntityPermissionType, throwError: boolean): boolean {
+    public CheckPermissions(type: EntityPermissionType, throwError: boolean, options?: EntitySaveOptions): boolean {
         const u: UserInfo = this.ActiveUser;
         if (!u)
             throw new Error('No user set - either the context user for the entity object must be set, or the Metadata.Provider.CurrentUser must be set'); // global-provider-ok: error message text
@@ -7971,9 +7971,19 @@ export abstract class BaseEntity<T = unknown> {
         }
 
         // first check if the AllowCreateAPI/AllowUpdateAPI/AllowDeleteAPI settings are flipped on for the entity in question
+        // Require explicit ProviderType.Database (never duck-typing ExecuteSQL) to match DatabaseProviderBase.Save.
+        const isExplicitDatabaseProvider = BaseEntity.getProviderType(this.ProviderToUse) === ProviderType.Database;
+        const allowInternalDbCreate =
+            type === EntityPermissionType.Create &&
+            options?.AllowServerInternalCreate === true &&
+            isExplicitDatabaseProvider;
+        const allowInternalDbUpdate =
+            type === EntityPermissionType.Update &&
+            options?.AllowServerInternalUpdate === true &&
+            isExplicitDatabaseProvider;
         switch (type) {
             case EntityPermissionType.Create:
-                if (!this.EntityInfo.AllowCreateAPI) {
+                if (!this.EntityInfo.AllowCreateAPI && !allowInternalDbCreate) {
                     if (throwError)
                         throw new Error(`Create API is disabled for ${this.EntityInfo.Name}`);
                     else
@@ -7981,7 +7991,7 @@ export abstract class BaseEntity<T = unknown> {
                 }
                 break;
             case EntityPermissionType.Update:
-                if (!this.EntityInfo.AllowUpdateAPI) {
+                if (!this.EntityInfo.AllowUpdateAPI && !allowInternalDbUpdate) {
                     if (throwError)
                         throw new Error(`Update API is disabled for ${this.EntityInfo.Name}`);
                     else
@@ -8006,7 +8016,10 @@ export abstract class BaseEntity<T = unknown> {
                 break;
         }
 
-        const permissions = this.EntityInfo.GetUserPermisions(u);
+        const permissions =
+            allowInternalDbCreate || allowInternalDbUpdate
+                ? this.EntityInfo.GetUserRolePermissions(u)
+                : this.EntityInfo.GetUserPermisions(u);
         let bAllowed: boolean = false;
         switch (type) {
             case EntityPermissionType.Create:

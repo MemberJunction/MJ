@@ -18,3 +18,5 @@ export * from './engines/attachment-preview.engine.js';
 export * from './engines/fingerprint.engine.js';
 export * from './engines/message-format.engine.js';
 export * from './engines/email-html.engine.js';
+export * from './engines/reactions.engine.js';
+export * from './engines/chat-stream.engine.js';

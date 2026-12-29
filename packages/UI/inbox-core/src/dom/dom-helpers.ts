@@ -124,35 +124,160 @@ export function ExtractInitials(name: string): string {
   return `${first}${last}`.toUpperCase();
 }
 
-const MIN_SANDBOX_FRAME_HEIGHT_PX = 220; // ensures short emails and signatures remain visible without inner clipping
+const MIN_SANDBOX_FRAME_HEIGHT_PX = 44; // tight floor so 1-line HTML emails render without dead empty box space
 const MAX_SANDBOX_FRAME_HEIGHT_PX = 1600; // generous ceiling for HTML newsletters & rich cards while keeping page scroll usable
-const SANDBOX_LINE_HEIGHT_PX = 23; // matches 14px * 1.6 line-height inside sandboxed email body
-const SANDBOX_FRAME_VERTICAL_PADDING_PX = 52; // accounts for body margins and padding inside iframe
-const SANDBOX_CHARS_PER_LINE = 74; // approximate readable line width inside reader pane
+const SANDBOX_LINE_HEIGHT_PX = 22; // matches 14px * 1.55 line-height inside sandboxed email body
+const SANDBOX_FRAME_VERTICAL_PADDING_PX = 28; // matches 10px top/bottom body padding + 8px vertical breathing room inside iframe
+const SANDBOX_CHARS_PER_LINE = 64; // conservative readable line width inside split-pane reader so wrapped text never clips
 const SANDBOX_IMAGE_HEIGHT_ESTIMATE_PX = 140; // approximate vertical space contributed by embedded inline images
 const SANDBOX_TABLE_ROW_HEIGHT_PX = 30; // approximate vertical space per HTML email layout table row
-const SANDBOX_PARAGRAPH_MARGIN_PX = 10; // accounts for vertical margins between HTML paragraphs/blocks
+const SANDBOX_PARAGRAPH_MARGIN_PX = 10; // accounts for vertical margins between adjacent HTML paragraphs/blocks
+const SANDBOX_HEADING_EXTRA_HEIGHT_PX = 16; // accounts for larger heading font-size and margins on h1-h6
+const SANDBOX_HR_HEIGHT_PX = 26; // accounts for horizontal rule border + top/bottom margin
 
-function estimateSandboxedHtmlHeightPx(rawHtml: string): number {
-  const imgCount = (rawHtml.match(/<\s*img\b/gi) ?? []).length;
-  const trCount = (rawHtml.match(/<\s*tr\b/gi) ?? []).length;
-  const blockCount = (rawHtml.match(/<\/\s*(?:p|div|li|h[1-6]|blockquote)\s*>/gi) ?? []).length;
-  const withBreaks = rawHtml
-    .replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, '')
-    .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, '')
-    .replace(/<\s*br\s*\/?>/gi, '\n')
-    .replace(/<\/\s*(p|div|li|tr|h[1-6]|blockquote|section|article|hr)\s*>/gi, '\n')
-    .replace(/<[^>]+>/g, ' ');
-  const lines = withBreaks.split(/\r?\n/);
+/** Strip HTML comments in linear `O(n)` time so unclosed `<!--` sequences can never backtrack quadratically. */
+function stripHtmlCommentsLinear(html: string): string {
+  let out = '';
+  let pos = 0;
+  while (pos < html.length) {
+    const start = html.indexOf('<!--', pos);
+    if (start < 0) {
+      out += html.slice(pos);
+      break;
+    }
+    out += html.slice(pos, start);
+    const end = html.indexOf('-->', start + 4);
+    if (end < 0) {
+      break;
+    }
+    pos = end + 3;
+  }
+  return out;
+}
+
+/**
+ * Strip a paired HTML tag subtree (`head`, `style`, `script`) in strictly linear `O(n)` time
+ * so repeated unclosed opening tags (`<head><head>...`) can never trigger quadratic regex backtracking.
+ */
+function stripTagSubtreeLinear(html: string, tagName: string): string {
+  const lower = html.toLowerCase();
+  const openNeedle = `<${tagName}`;
+  const closeNeedle = `</${tagName}`;
+  let out = '';
+  let pos = 0;
+  while (pos < html.length) {
+    const start = lower.indexOf(openNeedle, pos);
+    if (start < 0) {
+      out += html.slice(pos);
+      break;
+    }
+    const afterName = lower[start + openNeedle.length] ?? '';
+    // Ensure word boundary after tag name (`<head>`, `<head `, `<head\n`, `<head/`), not `<header>`.
+    if (afterName && !/[\s/>]/.test(afterName)) {
+      out += html.slice(pos, start + openNeedle.length);
+      pos = start + openNeedle.length;
+      continue;
+    }
+    const openEnd = html.indexOf('>', start + openNeedle.length);
+    if (openEnd < 0) {
+      out += html.slice(pos);
+      break;
+    }
+    const closeStart = lower.indexOf(closeNeedle, openEnd + 1);
+    if (closeStart < 0) {
+      // No closing tag exists anywhere in the remainder of the string — stop in strictly O(n) time.
+      out += html.slice(pos);
+      break;
+    }
+    const closeEnd = html.indexOf('>', closeStart + closeNeedle.length);
+    out += html.slice(pos, start);
+    pos = closeEnd < 0 ? html.length : closeEnd + 1;
+  }
+  return out;
+}
+
+/**
+ * Collapse source HTML indentation/newlines into single spaces while keeping `<pre>` blocks intact,
+ * so pretty-printed HTML (e.g. multi-line formatted tables) does not inflate estimated visual line counts.
+ */
+function collapseSourceWhitespaceOutsidePre(html: string): string {
+  const lower = html.toLowerCase();
+  if (!lower.includes('<pre')) {
+    return html.replace(/\s+/g, ' ');
+  }
+  let out = '';
+  let pos = 0;
+  while (pos < html.length) {
+    const preStart = lower.indexOf('<pre', pos);
+    if (preStart < 0) {
+      out += html.slice(pos).replace(/\s+/g, ' ');
+      break;
+    }
+    out += html.slice(pos, preStart).replace(/\s+/g, ' ');
+    const preClose = lower.indexOf('</pre>', preStart);
+    if (preClose < 0) {
+      out += html.slice(preStart);
+      break;
+    }
+    out += html.slice(preStart, preClose + 6);
+    pos = preClose + 6;
+  }
+  return out;
+}
+
+/**
+ * Estimate a tight, non-clipping pixel height for a sandboxed HTML email iframe.
+ * Strips `<head>`, `<style>`, `<script>`, and HTML comments in linear `O(n)` time, collapses
+ * raw HTML source indentation before converting HTML line breaks (`<br>`, `</p>`, `</tr>`, `<hr>`, etc.),
+ * and preserves intentional internal blank lines, headings (`h1`-`h6`), and `<hr>` dividers.
+ */
+export function EstimateSandboxedHtmlHeightPx(rawHtml: string): number {
+  let withoutMetadata = stripHtmlCommentsLinear(rawHtml);
+  withoutMetadata = stripTagSubtreeLinear(withoutMetadata, 'head');
+  withoutMetadata = stripTagSubtreeLinear(withoutMetadata, 'style');
+  withoutMetadata = stripTagSubtreeLinear(withoutMetadata, 'script');
+
+  const imgCount = (withoutMetadata.match(/<\s*img\b/gi) ?? []).length;
+  const trCount = (withoutMetadata.match(/<\s*tr\b/gi) ?? []).length;
+  const headingCount = (withoutMetadata.match(/<\s*h[1-6]\b/gi) ?? []).length;
+  const hrCount = (withoutMetadata.match(/<\s*hr\b/gi) ?? []).length;
+  const normalizedSource = collapseSourceWhitespaceOutsidePre(withoutMetadata);
+  const withBreaks = normalizedSource
+    .replace(/<\s*br\b[^<>]*\/?>/gi, '\n')
+    .replace(/<\/\s*(?:p|div|li|tr|h[1-6]|blockquote|section|article)\s*>/gi, '\n')
+    .replace(/<\s*hr\b[^<>]*\/?>/gi, '\n')
+    .replace(/<[^<>]+>/g, ' ')
+    .replace(/&nbsp;/gi, ' ');
+  const rawLines = withBreaks.split(/\r?\n/);
+
+  // Trim only leading and trailing empty lines; keep internal blank lines so intentional spacers don't clip!
+  let firstNonEmpty = 0;
+  while (firstNonEmpty < rawLines.length && !(rawLines[firstNonEmpty] ?? '').replace(/\s+/g, ' ').trim()) {
+    firstNonEmpty++;
+  }
+  let lastNonEmpty = rawLines.length - 1;
+  while (lastNonEmpty >= firstNonEmpty && !(rawLines[lastNonEmpty] ?? '').replace(/\s+/g, ' ').trim()) {
+    lastNonEmpty--;
+  }
+
   let visualLines = 0;
-  for (const line of lines) {
-    const trimmed = line.replace(/\s+/g, ' ').trim();
+  let nonEmptyBlocks = 0;
+  for (let i = firstNonEmpty; i <= lastNonEmpty; i++) {
+    const trimmed = (rawLines[i] ?? '').replace(/\s+/g, ' ').trim();
     if (trimmed.length > 0) {
+      nonEmptyBlocks++;
       visualLines += Math.ceil(trimmed.length / SANDBOX_CHARS_PER_LINE);
+    } else {
+      // Preserve intentional internal blank line height (e.g. `<br><br>` or `<p>&nbsp;</p>`).
+      visualLines += 1;
     }
   }
+  const blockGaps = Math.max(0, Math.min(nonEmptyBlocks - 1, 40));
   const textHeight =
-    visualLines * SANDBOX_LINE_HEIGHT_PX + Math.min(blockCount, 40) * SANDBOX_PARAGRAPH_MARGIN_PX;
+    visualLines * SANDBOX_LINE_HEIGHT_PX +
+    blockGaps * SANDBOX_PARAGRAPH_MARGIN_PX +
+    Math.min(headingCount, 12) * SANDBOX_HEADING_EXTRA_HEIGHT_PX +
+    Math.min(hrCount, 8) * SANDBOX_HR_HEIGHT_PX;
   const layoutHeight =
     Math.min(trCount, 32) * SANDBOX_TABLE_ROW_HEIGHT_PX +
     Math.min(imgCount, 5) * SANDBOX_IMAGE_HEIGHT_ESTIMATE_PX;
@@ -319,7 +444,6 @@ export function CreateSandboxedHtmlFrame(
   frame.setAttribute('sandbox', 'allow-popups allow-popups-to-escape-sandbox');
   frame.setAttribute('referrerpolicy', 'no-referrer');
   frame.title = title;
-
   const allowExternalImages = options?.AllowExternalImages === true;
   const prepared = PrepareSandboxedEmailHtml(rawHtml, {
     AllowExternalImages: allowExternalImages,
@@ -327,7 +451,7 @@ export function CreateSandboxedHtmlFrame(
   });
   frame.dataset['allowExternalImages'] = String(allowExternalImages);
   frame.dataset['blockedExternalImages'] = String(prepared.BlockedExternalImageCount);
-  frame.style.height = `${estimateSandboxedHtmlHeightPx(prepared.Html)}px`;
+  frame.style.height = `${EstimateSandboxedHtmlHeightPx(prepared.Html)}px`;
 
   const isDarkHost = options?.IsDarkTheme ?? IsDocumentDarkTheme(doc);
   const useDarkSurface = isDarkHost && !options?.ForceLightCanvas;
@@ -348,30 +472,38 @@ export function CreateSandboxedHtmlFrame(
     const border = readHostThemeToken(doc, '--mj-border-default', '#334155');
     const liftedHtml = LiftDarkModeHtmlColors(prepared.Html, text, bg);
     const darkStyle = `<style>
-    html,body{margin:0;padding:0;background:${bg};color:${text};color-scheme:dark;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;font-size:14px;line-height:1.6;-webkit-font-smoothing:antialiased;}
-    body{padding:14px 18px;overflow-wrap:anywhere;word-break:break-word;}
-    a,a:visited{color:${link};text-decoration:underline;text-underline-offset:2px;}
+    html,body{margin:0;padding:0;background:${bg};color:${text};color-scheme:dark;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;font-size:14px;line-height:1.55;-webkit-font-smoothing:antialiased;}
+    body{padding:10px 14px;overflow-wrap:anywhere;word-break:break-word;}
+    body>:first-child{margin-top:0;}
+    body>:last-child{margin-bottom:0;}
+    p{margin:0 0 8px;}
+    p:last-child{margin-bottom:0;}
+    a,a:visited,a *{color:${link} !important;text-decoration:underline;text-underline-offset:2px;}
     img{max-width:100%;height:auto;}
     ${hiddenImageCss}
     table{max-width:100%;border-collapse:collapse;}
     pre,code{white-space:pre-wrap;word-break:break-word;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12.5px;}
-    blockquote{margin:10px 0;padding:4px 0 4px 12px;border-left:3px solid ${border};color:${muted};}
-    hr{border:none;border-top:1px solid ${border};margin:14px 0;}
+    blockquote{margin:8px 0;padding:4px 0 4px 12px;border-left:3px solid ${border};color:${muted};}
+    hr{border:none;border-top:1px solid ${border};margin:12px 0;}
   </style>`;
     frame.srcdoc = `<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="color-scheme" content="dark">${referrerMeta}${baseTag}${cspMeta}${darkStyle}</head><body>${liftedHtml}</body></html>`;
     return frame;
   }
 
   const resetStyle = `<style>
-    html,body{margin:0;padding:0;background:#ffffff;color:#1e293b;color-scheme:light;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;font-size:14px;line-height:1.6;-webkit-font-smoothing:antialiased;}
-    body{padding:16px 20px;overflow-wrap:anywhere;word-break:break-word;}
+    html,body{margin:0;padding:0;background:#ffffff;color:#1e293b;color-scheme:light;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;font-size:14px;line-height:1.55;-webkit-font-smoothing:antialiased;}
+    body{padding:10px 14px;overflow-wrap:anywhere;word-break:break-word;}
+    body>:first-child{margin-top:0;}
+    body>:last-child{margin-bottom:0;}
+    p{margin:0 0 8px;}
+    p:last-child{margin-bottom:0;}
     a{color:#2563eb;text-decoration:underline;text-underline-offset:2px;}
     img{max-width:100%;height:auto;}
     ${hiddenImageCss}
     table{max-width:100%;border-collapse:collapse;}
     pre,code{white-space:pre-wrap;word-break:break-word;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12.5px;}
-    blockquote{margin:10px 0;padding:4px 0 4px 12px;border-left:3px solid #cbd5e1;color:#475569;}
-    hr{border:none;border-top:1px solid #e2e8f0;margin:14px 0;}
+    blockquote{margin:8px 0;padding:4px 0 4px 12px;border-left:3px solid #cbd5e1;color:#475569;}
+    hr{border:none;border-top:1px solid #e2e8f0;margin:12px 0;}
   </style>`;
   frame.srcdoc = `<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="color-scheme" content="light">${referrerMeta}${baseTag}${cspMeta}${resetStyle}</head><body>${prepared.Html}</body></html>`;
   return frame;

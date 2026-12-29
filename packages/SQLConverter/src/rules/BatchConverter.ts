@@ -65,6 +65,12 @@ export interface BatchConverterConfig {
    * that follow. Build it with {@link CollectTSQLBitColumns} from the latest baseline.
    */
   TableColumns?: TableColumnRegistry;
+  /**
+   * When true, omit the unscoped core-metadata boolean seed in the legacy rule context so the
+   * caller can apply schema-qualified core-metadata boolean coercion downstream without coercing
+   * application tables that share a core table name (e.g. `app."Entity"`).
+   */
+  SkipSeedCoreMetadataBooleans?: boolean;
 }
 
 /** Result of batch conversion */
@@ -86,7 +92,12 @@ export function ConvertFile(config: BatchConverterConfig): BatchConverterResult 
   const enablePostProcess = config.EnablePostProcess ?? true;
 
   const stats = CreateConversionStats();
-  const context = CreateConversionContext(sourceDialect, targetDialect, schema);
+  const context = CreateConversionContext(
+    sourceDialect,
+    targetDialect,
+    schema,
+    !config.SkipSeedCoreMetadataBooleans,
+  );
   const groups = CreateOutputGroups();
 
   // Read source

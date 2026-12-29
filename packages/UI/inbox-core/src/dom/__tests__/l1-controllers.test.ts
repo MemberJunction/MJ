@@ -2701,7 +2701,9 @@ describe('L1 Vanilla DOM Inbox Controllers (All 8)', () => {
       const htmlFrames = dualCard.querySelectorAll('iframe');
       expect(htmlFrames).toHaveLength(1);
       expect(htmlFrames[0]!.getAttribute('sandbox')).toBe('allow-popups allow-popups-to-escape-sandbox');
-      expect(Number.parseInt(htmlFrames[0]!.style.height, 10)).toBeGreaterThanOrEqual(220);
+      const frameHeight = Number.parseInt(htmlFrames[0]!.style.height, 10);
+      expect(frameHeight).toBeGreaterThanOrEqual(44);
+      expect(frameHeight).toBeLessThan(180);
       const toggleBtn = dualCard.querySelector<HTMLButtonElement>('[data-testid="inbox-msg-html-toggle-msg-dual"]')!;
       expect(toggleBtn).not.toBeNull();
       expect(toggleBtn.textContent).toBe('Plain Text');

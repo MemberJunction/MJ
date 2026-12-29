@@ -165,6 +165,14 @@ export function ComputeInboxMessageFingerprint(message: InboxMessageModel): stri
     hashTextPayload(message.BodyPlainText),
     hashTextPayload(message.BodyHTML),
     hashTextPayload(message.QuotedText),
+    message.ReplyTo
+      ? [
+          message.ReplyTo.MessageID ?? '',
+          message.ReplyTo.SenderName ?? '',
+          message.ReplyTo.Timestamp ?? '',
+          hashTextPayload(message.ReplyTo.PreviewText),
+        ]
+      : null,
     message.SentOrReceivedAt,
     message.IsExternalAudience,
     message.OutboxState ?? '',
@@ -201,6 +209,7 @@ export function ComputeInboxThreadSummaryFingerprint(thread: InboxThreadModel): 
     thread.LastActivityAt,
     thread.Status,
     thread.IsRead,
+    thread.UnreadCount ?? 0,
     thread.IsStarred,
     thread.NeedsReply,
     thread.IsExternalAudience,
@@ -218,6 +227,14 @@ export function ComputeInboxThreadSummaryFingerprint(thread: InboxThreadModel): 
     normalizeIdKey(thread.TriagePromptRunID),
     thread.TriageProvenance ? hashTextPayload(JSON.stringify(thread.TriageProvenance)) : '',
     Boolean(thread.SupportsReactions),
+    thread.ReactionCapabilities
+      ? [
+          thread.ReactionCapabilities.Supported,
+          thread.ReactionCapabilities.AllowedEmojis ?? null,
+          thread.ReactionCapabilities.SupportsRemove ?? true,
+          thread.ReactionCapabilities.MaxPerMessagePerUser ?? null,
+        ]
+      : null,
     thread.PromotionState ?? 'None',
     Boolean(thread.IsHydrated),
     thread.HydrationError ?? '',

@@ -137,23 +137,42 @@ export function IsUuidIdentifier(value: string | null | undefined): boolean {
   return typeof value === 'string' && UUID_IDENTIFIER_RE.test(value.trim());
 }
 
-/** Determine whether a thread belongs to a chat/conversation channel (Teams, Slack, MJ Collaboration). */
+const EXPLICIT_CHAT_DRIVER_RE = /(?:teams|slack|sms|whatsapp|telegram|imessage|collab)/i;
+const GENERIC_CHAT_LABEL_RE = /(?:teams|slack|sms|\bchat\b|whatsapp|telegram|imessage)/i;
+
+/** Determine whether a thread belongs to a chat/conversation channel (Teams, Slack, SMS, Chat, MJ Collaboration). */
 export function IsChatChannelThread(
-  thread: Pick<InboxThreadModel, 'ChannelShape' | 'ChannelDriverClass' | 'SourceChannelKind'> | null | undefined,
+  thread:
+    | Pick<InboxThreadModel, 'ChannelShape' | 'ChannelDriverClass' | 'SourceChannelKind'> & {
+        ChannelDisplayName?: string | null;
+      }
+    | null
+    | undefined,
 ): boolean {
   if (!thread) return false;
   if (thread.ChannelShape === 'Conversation') return true;
   if (
     thread.SourceChannelKind === 'Teams' ||
     thread.SourceChannelKind === 'Slack' ||
+    thread.SourceChannelKind === 'SMS' ||
+    thread.SourceChannelKind === 'Chat' ||
     thread.SourceChannelKind === 'Collaboration'
   ) {
     return true;
   }
-  return (
+  if (
     thread.ChannelDriverClass === 'TeamsDelegatedChat' ||
-    thread.ChannelDriverClass === 'MJCollaboration'
-  );
+    thread.ChannelDriverClass === 'MJCollaboration' ||
+    EXPLICIT_CHAT_DRIVER_RE.test(thread.ChannelDriverClass ?? '')
+  ) {
+    return true;
+  }
+  if (thread.ChannelShape !== 'Mail' && thread.ChannelShape !== 'Ticket') {
+    if (GENERIC_CHAT_LABEL_RE.test(thread.ChannelDisplayName ?? '')) {
+      return true;
+    }
+  }
+  return false;
 }
 
 /** Combine org `internalDomains` with a connected work account's own non-consumer email domain. */

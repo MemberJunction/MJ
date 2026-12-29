@@ -779,7 +779,8 @@ export const ConfigInfoSchema = z.object({
   excludeTables: excludeTableEntrySchema.array().default([
     { schema: '%', table: 'sys%' },
     { schema: '%', table: 'flyway_schema_history' },
-    { schema: '%', table: 'UserEffectivePrincipal' }
+    { schema: '%', table: 'UserEffectivePrincipal' },
+    { schema: '%', table: 'SystemEvent' }
   ]),
   /**
    * File-emit behaviour for entity subclasses and GraphQL resolvers.
@@ -1228,7 +1229,8 @@ export const DEFAULT_CODEGEN_CONFIG: Partial<ConfigInfo> = {
   excludeTables: [
     { schema: '%', table: 'sys%' },
     { schema: '%', table: 'flyway_schema_history' },
-    { schema: '%', table: 'UserEffectivePrincipal' }
+    { schema: '%', table: 'UserEffectivePrincipal' },
+    { schema: '%', table: 'SystemEvent' }
   ],
   customSQLScripts: [],
   dbSchemaJSONOutput: {

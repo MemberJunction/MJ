@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { InsertRule } from '../rules/InsertRule.js';
+import { FoldSchemaRegistrationLiterals, InsertRule } from '../rules/InsertRule.js';
 import { CreateConversionContext } from '../rules/types.js';
 
 const rule = new InsertRule();
@@ -461,6 +461,31 @@ describe('InsertRule — mixed-case Open App schema registration folding (#5567 
     const out = convert(sql);
     expect(out).toContain("'__mj_bizappscommon'");
     expect(out).toContain("'Common: '");
+  });
+
+  it('folds mixed-case schema literals in SchemaInfo.SchemaName INSERTs and WHERE/IF guards without mutating Entity.Name or unrelated tables (Opus R5 Med #14)', () => {
+    const insertSql =
+      "INSERT INTO [__mj].[SchemaInfo] ([ID], [SchemaName], [EntityNamePrefix]) VALUES ('1111', 'AppData', 'App: ');";
+    const insertOut = convert(insertSql);
+    expect(insertOut).toContain(`VALUES ('1111', 'appdata', 'App: ')`);
+
+    const guardedPg = [
+      `DO $$`,
+      `BEGIN`,
+      `  IF NOT EXISTS (SELECT 1 FROM __mj."SchemaInfo" WHERE "SchemaName" = 'AppData') THEN`,
+      `    INSERT INTO __mj."SchemaInfo" ("ID", "SchemaName") VALUES ('1111', 'AppData');`,
+      `  END IF;`,
+      `END $$;`,
+      `UPDATE __mj."Entity" SET "Description" = 'AppData' WHERE "SchemaName" = 'AppData' AND "Name" = 'AppData Records';`,
+      `SELECT 1 FROM app."CustomTable" WHERE "SchemaName" = 'AppData';`,
+    ].join('\n');
+    const folded = FoldSchemaRegistrationLiterals(guardedPg);
+    expect(folded).toContain(`FROM __mj."SchemaInfo" WHERE "SchemaName" = 'appdata'`);
+    expect(folded).toContain(`INSERT INTO __mj."SchemaInfo" ("ID", "SchemaName") VALUES ('1111', 'appdata')`);
+    expect(folded).toContain(`WHERE "SchemaName" = 'appdata' AND "Name" = 'AppData Records'`);
+    expect(folded).toContain(`SET "Description" = 'AppData'`);
+    // Unrelated table must NOT be rewritten
+    expect(folded).toContain(`FROM app."CustomTable" WHERE "SchemaName" = 'AppData'`);
   });
 
   it('preserves __mj, __mj_UDT, and Flyway placeholders untouched', () => {

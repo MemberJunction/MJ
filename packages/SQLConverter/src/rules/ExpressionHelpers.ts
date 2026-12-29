@@ -1978,32 +1978,162 @@ export function collectBooleanColumnNames(
   return CollectBooleanColumnNames(tableColumns);
 }
 
+/**
+ * Applies `transformCode` exclusively to SQL code segments, skipping single-quoted string
+ * literals (including `E'...'` backslash escapes), dollar-quoted string bodies (when
+ * `skipDollarStrings` is true), `--` line comments, and nested `/* ... *\/` block comments.
+ */
+function transformSqlCodeSegments(
+  sql: string,
+  transformCode: (codeSegment: string) => string,
+  skipDollarStrings: boolean = false,
+): string {
+  let out = '';
+  let i = 0;
+  let codeStart = 0;
+
+  const flushCode = (end: number): void => {
+    if (end > codeStart) {
+      out += transformCode(sql.slice(codeStart, end));
+    }
+  };
+
+  while (i < sql.length) {
+    const ch = sql[i];
+    const next = i + 1 < sql.length ? sql[i + 1] : '';
+
+    // Line comment
+    if (ch === '-' && next === '-') {
+      flushCode(i);
+      const start = i;
+      i += 2;
+      while (i < sql.length && sql[i] !== '\n') i++;
+      out += sql.slice(start, i);
+      codeStart = i;
+      continue;
+    }
+
+    // Block comment (nested)
+    if (ch === '/' && next === '*') {
+      flushCode(i);
+      const start = i;
+      i += 2;
+      let depth = 1;
+      while (i < sql.length && depth > 0) {
+        if (sql[i] === '/' && i + 1 < sql.length && sql[i + 1] === '*') {
+          depth++;
+          i += 2;
+        } else if (sql[i] === '*' && i + 1 < sql.length && sql[i + 1] === '/') {
+          depth--;
+          i += 2;
+        } else {
+          i++;
+        }
+      }
+      out += sql.slice(start, i);
+      codeStart = i;
+      continue;
+    }
+
+    // Single-quoted string (with optional E/e escape prefix)
+    const prev = i > 0 ? sql[i - 1] : '';
+    const isEscapePrefix = (ch === 'E' || ch === 'e') && next === "'" && !/[A-Za-z0-9_$]/.test(prev);
+    if (ch === "'" || isEscapePrefix) {
+      flushCode(i);
+      const start = i;
+      if (isEscapePrefix) i++;
+      i++;
+      while (i < sql.length) {
+        if (isEscapePrefix && sql[i] === '\\' && i + 1 < sql.length) {
+          i += 2;
+        } else if (sql[i] === "'") {
+          if (i + 1 < sql.length && sql[i + 1] === "'") {
+            i += 2;
+          } else {
+            i++;
+            break;
+          }
+        } else {
+          i++;
+        }
+      }
+      out += sql.slice(start, i);
+      codeStart = i;
+      continue;
+    }
+
+    // Optional dollar-quoted string
+    if (skipDollarStrings && ch === '$') {
+      const m = /^\$(?:[A-Za-z_][A-Za-z0-9_]*)?\$/.exec(sql.slice(i));
+      if (m) {
+        const tag = m[0];
+        const closeIdx = sql.indexOf(tag, i + tag.length);
+        if (closeIdx !== -1) {
+          flushCode(i);
+          out += sql.slice(i, closeIdx + tag.length);
+          i = closeIdx + tag.length;
+          codeStart = i;
+          continue;
+        }
+      }
+    }
+
+    i++;
+  }
+
+  flushCode(sql.length);
+  return out;
+}
+
 export function ConvertBooleanLiteralComparisons(
   sql: string,
   tableColumns: Map<string, Map<string, string>>,
+  allowedAliases?: ReadonlySet<string>,
 ): string {
   const boolNames = CollectBooleanColumnNames(tableColumns);
   if (boolNames.size === 0) return sql;
 
   const asBool = (v: string): string => (v === '1' ? 'TRUE' : 'FALSE');
+  const aliasMatches = (qual: string | undefined): boolean => {
+    if (!allowedAliases) return true;
+    if (!qual) return allowedAliases.has('');
+    return allowedAliases.has(qual.toLowerCase());
+  };
 
-  // `(?![\w.])` guards against matching inside a larger number/identifier
-  // (e.g. `= 10`, `= 1.5`).
-  const bare = sql.replace(
-    /"(\w+)"\s*(=|<>|!=)\s*([01])(?![\w.])/g,
-    (match, col: string, op: string, val: string) =>
-      boolNames.has(col.toLowerCase()) ? `"${col}" ${op} ${asBool(val)}` : match,
-  );
+  return transformSqlCodeSegments(sql, (segment) => {
+    // `(?![\w.])` guards against matching inside a larger number/identifier
+    // (e.g. `= 10`, `= 1.5`). Optional alias qualifier lets callers restrict
+    // rewrites to specific core-metadata aliases when mixed with user tables.
+    const bare = segment.replace(
+      /(?:(?:"(\w+)"|([A-Za-z_]\w*))\.)?"(\w+)"\s*(=|<>|!=)\s*([01])(?![\w.])/g,
+      (match, qAlias: string | undefined, bareAlias: string | undefined, col: string, op: string, val: string) => {
+        const qual = qAlias ?? bareAlias;
+        if (!boolNames.has(col.toLowerCase()) || !aliasMatches(qual)) return match;
+        const prefix = qAlias ? `"${qAlias}".` : bareAlias ? `${bareAlias}.` : '';
+        return `${prefix}"${col}" ${op} ${asBool(val)}`;
+      },
+    );
 
-  // SQL Server `ISNULL(f.IsPrimaryKey, 0) = 0` transpiles to `COALESCE("f"."IsPrimaryKey", 0) = 0`,
-  // which PostgreSQL rejects with `COALESCE types boolean and integer cannot be matched`. CodeGen's
-  // search-flag hygiene block writes exactly this, so both literals are rewritten when the wrapped
-  // column (optionally alias-qualified) is boolean.
-  return bare.replace(
-    /COALESCE\(\s*((?:"\w+"\.)?"(\w+)")\s*,\s*([01])\s*\)\s*(=|<>|!=)\s*([01])(?![\w.])/gi,
-    (match, ref: string, col: string, dflt: string, op: string, val: string) =>
-      boolNames.has(col.toLowerCase()) ? `COALESCE(${ref}, ${asBool(dflt)}) ${op} ${asBool(val)}` : match,
-  );
+    // SQL Server `ISNULL(f.IsPrimaryKey, 0) = 0` transpiles to `COALESCE("f"."IsPrimaryKey", 0) = 0`,
+    // which PostgreSQL rejects with `COALESCE types boolean and integer cannot be matched`.
+    return bare.replace(
+      /COALESCE\(\s*((?:(?:"(\w+)"|([A-Za-z_]\w*))\.)?"(\w+)")\s*,\s*([01])\s*\)\s*(=|<>|!=)\s*([01])(?![\w.])/gi,
+      (
+        match,
+        ref: string,
+        qAlias: string | undefined,
+        bareAlias: string | undefined,
+        col: string,
+        dflt: string,
+        op: string,
+        val: string,
+      ) => {
+        const qual = qAlias ?? bareAlias;
+        if (!boolNames.has(col.toLowerCase()) || !aliasMatches(qual)) return match;
+        return `COALESCE(${ref}, ${asBool(dflt)}) ${op} ${asBool(val)}`;
+      },
+    );
+  });
 }
 
 /** @deprecated Use {@link ConvertBooleanLiteralComparisons}. */
@@ -2278,23 +2408,128 @@ function convertNamedJsonCall(
  * this every migration registering a new entity failed on apply with
  * `column "CanRead" is of type boolean but expression is of type integer`.
  */
+/**
+ * Computes `[start, end)` half-open character spans for SQL code segments, skipping single-quoted
+ * string literals (including `E'...'` backslash escapes), `--` line comments, and nested
+ * `/* ... *\/` block comments.
+ */
+function collectSqlCodeSpans(sql: string): Array<[number, number]> {
+  const spans: Array<[number, number]> = [];
+  let i = 0;
+  let codeStart = 0;
+
+  const pushSpan = (end: number): void => {
+    if (end > codeStart) {
+      spans.push([codeStart, end]);
+    }
+  };
+
+  while (i < sql.length) {
+    const ch = sql[i];
+    const next = i + 1 < sql.length ? sql[i + 1] : '';
+
+    if (ch === '-' && next === '-') {
+      pushSpan(i);
+      i += 2;
+      while (i < sql.length && sql[i] !== '\n') i++;
+      codeStart = i;
+      continue;
+    }
+
+    if (ch === '/' && next === '*') {
+      pushSpan(i);
+      i += 2;
+      let depth = 1;
+      while (i < sql.length && depth > 0) {
+        if (sql[i] === '/' && i + 1 < sql.length && sql[i + 1] === '*') {
+          depth++;
+          i += 2;
+        } else if (sql[i] === '*' && i + 1 < sql.length && sql[i + 1] === '/') {
+          depth--;
+          i += 2;
+        } else {
+          i++;
+        }
+      }
+      codeStart = i;
+      continue;
+    }
+
+    const prev = i > 0 ? sql[i - 1] : '';
+    const isEscapePrefix = (ch === 'E' || ch === 'e') && next === "'" && !/[A-Za-z0-9_$]/.test(prev);
+    if (ch === "'" || isEscapePrefix) {
+      pushSpan(i);
+      if (isEscapePrefix) i++;
+      i++;
+      while (i < sql.length) {
+        if (isEscapePrefix && sql[i] === '\\' && i + 1 < sql.length) {
+          i += 2;
+        } else if (sql[i] === "'") {
+          if (i + 1 < sql.length && sql[i + 1] === "'") {
+            i += 2;
+          } else {
+            i++;
+            break;
+          }
+        } else {
+          i++;
+        }
+      }
+      codeStart = i;
+      continue;
+    }
+
+    i++;
+  }
+
+  pushSpan(sql.length);
+  return spans;
+}
+
+/** Returns true when `pos` falls inside one of the sorted `[start, end)` SQL code spans. */
+function isOffsetInSpans(spans: ReadonlyArray<[number, number]>, pos: number): boolean {
+  let lo = 0;
+  let hi = spans.length - 1;
+  while (lo <= hi) {
+    const mid = (lo + hi) >>> 1;
+    const [start, end] = spans[mid];
+    if (pos < start) hi = mid - 1;
+    else if (pos >= end) lo = mid + 1;
+    else return true;
+  }
+  return false;
+}
+
 export function CastBooleanInsertValues(
   sql: string,
   tableColumns: Map<string, Map<string, string>>,
+  allowedSchemas?: ReadonlySet<string>,
 ): string {
-  const re = /INSERT\s+INTO\s+(?:"?\w+"?\.)?"?(\w+)"?\s*\(([^)]*)\)\s*(VALUES|SELECT)\b/gi;
+  const re = /INSERT\s+INTO\s+(?:(?:"([^"]+)"|([\w${}:-]+))\s*\.\s*)?"?(\w+)"?\s*\(([^)]*)\)\s*(?:\(\s*)?(VALUES|SELECT)\b/gi;
+  const codeSpans = collectSqlCodeSpans(sql);
   let out = '';
   let cursor = 0;
   let m: RegExpExecArray | null;
 
   while ((m = re.exec(sql)) !== null) {
+    // Skip matches that sit inside a string literal or comment
+    if (!isOffsetInSpans(codeSpans, m.index)) continue;
+
+    const rawSchema = (m[1] ?? m[2] ?? '').trim().toLowerCase();
+    const tableName = m[3];
+    const colList = m[4];
+    const sourceKind = m[5];
+
     const headEnd = m.index + m[0].length;
     const valuesEnd = endOfStatement(sql, headEnd);
     out += sql.slice(cursor, headEnd);
 
+    const schemaPermitted =
+      !allowedSchemas ||
+      (rawSchema ? allowedSchemas.has(rawSchema) : allowedSchemas.has(''));
     const body = sql.slice(headEnd, valuesEnd);
-    const boolPos = booleanColumnPositions(m[1], m[2], tableColumns);
-    const isSelect = m[3].toUpperCase() === 'SELECT';
+    const boolPos = schemaPermitted ? booleanColumnPositions(tableName, colList, tableColumns) : new Set<number>();
+    const isSelect = sourceKind.toUpperCase() === 'SELECT';
     if (boolPos.size === 0) out += body;
     else out += isSelect ? rewriteSelectList(body, boolPos) : rewriteValuesTuples(body, boolPos);
 
@@ -2409,21 +2644,180 @@ function rewriteListItems(list: string, boolPos: Set<number>): string {
   return vals.join(',');
 }
 
-/** Rewrite the select list of an `INSERT ... SELECT`; the FROM/WHERE tail passes through untouched. */
-function rewriteSelectList(body: string, boolPos: Set<number>): string {
-  const listEnd = selectListEnd(body);
-  return rewriteListItems(body.slice(0, listEnd), boolPos) + body.slice(listEnd);
+/**
+ * Split any leading `SELECT` quantifier (`DISTINCT`, `DISTINCT ON (...)`, `ALL`) plus surrounding
+ * trivia off a select-list slice so `rewriteListItems` sees the first projection expression cleanly (M30).
+ */
+function splitLeadingSelectModifier(selectList: string): { prefix: string; rest: string } {
+  const triviaMatch = selectList.match(new RegExp(`^(${SQL_TRIVIA})`));
+  const leadEnd = triviaMatch ? triviaMatch[0].length : 0;
+  const afterLead = selectList.slice(leadEnd);
+
+  const distinctOn = /^DISTINCT\s+ON\s*\(/i.exec(afterLead);
+  if (distinctOn) {
+    const openIdx = leadEnd + distinctOn[0].length - 1;
+    let depth = 0;
+    let inStr = false;
+    let i = openIdx;
+    for (; i < selectList.length; i++) {
+      const c = selectList[i];
+      if (inStr) {
+        if (c === "'") {
+          if (selectList[i + 1] === "'") i++;
+          else inStr = false;
+        }
+        continue;
+      }
+      if (c === '/' && selectList[i + 1] === '*') {
+        const e = selectList.indexOf('*/', i + 2);
+        i = e === -1 ? selectList.length : e + 1;
+        continue;
+      }
+      if (c === '-' && selectList[i + 1] === '-') {
+        const e = selectList.indexOf('\n', i);
+        i = e === -1 ? selectList.length : e;
+        continue;
+      }
+      if (c === "'") inStr = true;
+      else if (c === '(') depth++;
+      else if (c === ')') {
+        depth--;
+        if (depth === 0) {
+          i++;
+          break;
+        }
+      }
+    }
+    if (depth === 0) {
+      const trail = selectList.slice(i).match(new RegExp(`^(${SQL_TRIVIA})`));
+      const end = i + (trail ? trail[0].length : 0);
+      return { prefix: selectList.slice(0, end), rest: selectList.slice(end) };
+    }
+  }
+
+  const simpleMod = /^(?:DISTINCT|ALL)\b/i.exec(afterLead);
+  if (simpleMod) {
+    const afterMod = leadEnd + simpleMod[0].length;
+    const trail = selectList.slice(afterMod).match(new RegExp(`^(${SQL_TRIVIA})`));
+    const end = afterMod + (trail ? trail[0].length : 0);
+    return { prefix: selectList.slice(0, end), rest: selectList.slice(end) };
+  }
+
+  return { prefix: '', rest: selectList };
+}
+
+/** Rewrite one `SELECT` projection list, preserving any leading `DISTINCT` / `DISTINCT ON (...)` / `ALL`. */
+function rewriteSingleSelectList(selectList: string, boolPos: Set<number>): string {
+  const { prefix, rest } = splitLeadingSelectModifier(selectList);
+  return prefix + rewriteListItems(rest, boolPos);
 }
 
 /**
- * Index where a select list ends: the first top-level FROM / WHERE / GROUP / ORDER / UNION /
- * LIMIT keyword, or the statement's `;`. String-, comment- and paren-aware, so a keyword inside
- * a subquery, a quoted value or a comment never ends the list early.
+ * Rewrite EVERY top-level `SELECT` branch of an `INSERT ... SELECT ... [UNION/EXCEPT/INTERSECT ...]`
+ * statement (handling `DISTINCT`, `UNION ALL`, `EXCEPT`, `INTERSECT`, and parenthesized branches)
+ * while leaving nested subqueries untouched (M30).
  */
-function selectListEnd(body: string): number {
-  const keyword = /^(FROM|WHERE|GROUP|ORDER|UNION|LIMIT)\b/i;
+function rewriteSelectList(body: string, boolPos: Set<number>): string {
+  let out = '';
+  let pos = 0;
+
+  // Rewrite the leading SELECT branch immediately following `SELECT`.
+  const firstEnd = selectListEnd(body, pos);
+  out += rewriteSingleSelectList(body.slice(pos, firstEnd), boolPos);
+  pos = firstEnd;
+
+  // Scan the remainder at paren depth 0 for top-level `UNION|EXCEPT|INTERSECT [ALL|DISTINCT] [(] SELECT`.
+  const setOpBranchRe =
+    /^(?:UNION|EXCEPT|INTERSECT)(?:\s+(?:ALL|DISTINCT))?\s*(?:\(\s*)*SELECT\b/i;
+  let depth = 0;
+  let inStr = false;
+  let i = pos;
+  while (i < body.length) {
+    const c = body[i];
+    if (inStr) {
+      if (c === "'") {
+        if (body[i + 1] === "'") i += 2;
+        else {
+          inStr = false;
+          i++;
+        }
+      } else {
+        i++;
+      }
+      continue;
+    }
+    if (c === '/' && body[i + 1] === '*') {
+      const e = body.indexOf('*/', i + 2);
+      i = e === -1 ? body.length : e + 2;
+      continue;
+    }
+    if (c === '-' && body[i + 1] === '-') {
+      const e = body.indexOf('\n', i);
+      i = e === -1 ? body.length : e + 1;
+      continue;
+    }
+    if (c === "'") {
+      inStr = true;
+      i++;
+      continue;
+    }
+    if (c === '"') {
+      i++;
+      while (i < body.length) {
+        if (body[i] === '"') {
+          if (body[i + 1] === '"') i += 2;
+          else {
+            i++;
+            break;
+          }
+        } else {
+          i++;
+        }
+      }
+      continue;
+    }
+    if (c === '(') {
+      depth++;
+      i++;
+      continue;
+    }
+    if (c === ')') {
+      if (depth > 0) depth--;
+      i++;
+      continue;
+    }
+    if (c === ';' && depth === 0) {
+      break;
+    }
+    if (depth === 0 && (i === 0 || !/[A-Za-z0-9_$]/.test(body[i - 1]))) {
+      const m = setOpBranchRe.exec(body.slice(i));
+      if (m) {
+        const branchStart = i + m[0].length;
+        out += body.slice(pos, branchStart);
+        const branchEnd = selectListEnd(body, branchStart);
+        out += rewriteSingleSelectList(body.slice(branchStart, branchEnd), boolPos);
+        pos = branchEnd;
+        i = branchEnd;
+        continue;
+      }
+    }
+    i++;
+  }
+
+  return out + body.slice(pos);
+}
+
+/**
+ * Index where a select list starting at `from` ends: the first top-level FROM / WHERE / GROUP /
+ * HAVING / WINDOW / ORDER / UNION / EXCEPT / INTERSECT / LIMIT / OFFSET / FETCH / FOR keyword,
+ * a closing `)` at depth 0 (for parenthesized set-op branches), or the statement's `;`.
+ * String-, comment- and paren-aware, so a keyword inside a subquery, quoted value, or comment
+ * never ends the list early.
+ */
+function selectListEnd(body: string, from = 0): number {
+  const keyword = /^(FROM|WHERE|GROUP|HAVING|WINDOW|ORDER|UNION|EXCEPT|INTERSECT|LIMIT|OFFSET|FETCH|FOR)\b/i;
   let depth = 0, inStr = false;
-  for (let i = 0; i < body.length; i++) {
+  for (let i = from; i < body.length; i++) {
     const c = body[i];
     if (inStr) {
       if (c === "'") { if (body[i + 1] === "'") i++; else inStr = false; }
@@ -2431,11 +2825,22 @@ function selectListEnd(body: string): number {
     }
     if (c === '/' && body[i + 1] === '*') { const e = body.indexOf('*/', i + 2); i = e === -1 ? body.length : e + 1; continue; }
     if (c === '-' && body[i + 1] === '-') { const e = body.indexOf('\n', i); i = e === -1 ? body.length : e; continue; }
+    if (c === '"') {
+      i++;
+      while (i < body.length) {
+        if (body[i] === '"') { if (body[i + 1] === '"') i += 2; else break; }
+        else i++;
+      }
+      continue;
+    }
     if (c === "'") inStr = true;
     else if (c === '(') depth++;
-    else if (c === ')') depth--;
+    else if (c === ')') {
+      if (depth === 0) return i;
+      depth--;
+    }
     else if (c === ';' && depth <= 0) return i;
-    else if (depth === 0 && /\s/.test(body[i - 1] ?? ' ') && keyword.test(body.slice(i))) return i;
+    else if (depth === 0 && (i === from || !/[A-Za-z0-9_$]/.test(body[i - 1])) && keyword.test(body.slice(i))) return i;
   }
   return body.length;
 }
