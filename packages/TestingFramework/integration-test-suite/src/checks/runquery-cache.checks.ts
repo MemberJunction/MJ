@@ -876,7 +876,7 @@ export const RunQueryCacheChecks: NamedCheck[] = [
     },
     {
         Id: 'runquery-cache.Q22',
-        Name: 'Q22: BREAK ATTEMPT (#7528) — cross-table view CacheLocal isolation, ambient user, and no-user refusal',
+        Name: 'Q22: RLS posture sharing — exempt callers share vwAPIKeyScopes slot, filtered UI callers isolate, ambient & no-user TTL close',
         Fn: async (ctx): Promise<void> => {
             const { Category } = requireFixtures(ctx);
             const md = new Metadata(); // global-provider-ok: integration test script — single-provider process by design
@@ -886,7 +886,7 @@ export const RunQueryCacheChecks: NamedCheck[] = [
             const user2Id = '22222222-2222-4222-8222-222222222222';
             const user2 = new UserInfo(ctx.Provider, {
                 ID: user2Id,
-                Name: 'Q22 Second Authorized User',
+                Name: 'Q22 Second Exempt User',
                 Email: 'q22-second@integration.test',
                 Type: user1.Type,
                 IsActive: true,
@@ -897,16 +897,39 @@ export const RunQueryCacheChecks: NamedCheck[] = [
                 })),
             });
 
+            const uiRole = md.Roles.find(r => r.Name === 'UI');
+            Assert(!!uiRole, "Q22: 'UI' role must exist in metadata");
+            const uiUserAId = '33333333-3333-4333-8333-333333333331';
+            const uiUserBId = '33333333-3333-4333-8333-333333333332';
+            const uiUserA = new UserInfo(ctx.Provider, {
+                ID: uiUserAId,
+                Name: 'Q22 UI User A',
+                Email: 'q22-ui-a@integration.test',
+                Type: 'User',
+                IsActive: true,
+                UserRoles: [{ UserID: uiUserAId, RoleID: uiRole!.ID, Role: uiRole!.Name }],
+            });
+            const uiUserB = new UserInfo(ctx.Provider, {
+                ID: uiUserBId,
+                Name: 'Q22 UI User B',
+                Email: 'q22-ui-b@integration.test',
+                Type: 'User',
+                IsActive: true,
+                UserRoles: [{ UserID: uiUserBId, RoleID: uiRole!.ID, Role: uiRole!.Name }],
+            });
+
             const gdpProvider = ctx.Provider instanceof GenericDatabaseProvider ? ctx.Provider : null;
             const prevStamping = gdpProvider ? gdpProvider.EnableRLSSessionStamping : undefined;
             if (gdpProvider) {
                 gdpProvider.EnableRLSSessionStamping = true;
+                if (!gdpProvider.GetRLSViewGraph()) {
+                    await gdpProvider.RefreshRLSViewGraph();
+                }
+                await gdpProvider.VerifyRLSEnforcementRuntimeHealth();
             }
 
             let scopesQuery: MJQueryEntity | undefined;
             try {
-                // 1. Unprotected entity base view joining an RLS-protected table (vwAPIKeyScopes -> APIKey):
-                // Query-declared entities have no RLS filters themselves, so CacheLocal MUST still split per caller.
                 scopesQuery = await md.GetEntityObject<MJQueryEntity>('MJ: Queries', user1);
                 scopesQuery.Name = `CacheTest UnprotectedJoinRLS ${Date.now()}`;
                 scopesQuery.CategoryID = Category.ID;
@@ -915,30 +938,44 @@ export const RunQueryCacheChecks: NamedCheck[] = [
                 Assert(await scopesQuery.Save(FixtureQuerySaveOptions()), `Q22 scopesQuery save failed: ${scopesQuery.LatestResult?.CompleteMessage}`);
                 await QueryEngine.Instance.Config(true, user1);
                 await ctx.Provider.Refresh();
+                if (gdpProvider) {
+                    await gdpProvider.VerifyRLSEnforcementRuntimeHealth();
+                }
 
                 const scopesParams = { QueryID: scopesQuery.ID, CacheLocal: true, Parameters: { scope: 'q22-vw-api-key-scopes' } };
                 await Sleep(DEFINITION_SETTLE_MS);
 
-                // Warm as ambient User 1 (no explicit contextUser — uses RLSSessionContext.RunWithUser).
+                // 1. Two exempt callers (both System/exempt on joined APIKey) SHARE one CacheLocal slot.
                 const warm1 = await RLSSessionContext.Instance.RunWithUser(user1, () => rq.RunQuery({ ...scopesParams }));
                 Assert(warm1.Success, `Q22 warm1 failed: ${warm1.ErrorMessage}`);
                 const hit1 = await RLSSessionContext.Instance.RunWithUser(user1, () => rq.RunQuery({ ...scopesParams }));
                 Assert(hit1.Success && hit1.CacheHit === true, 'Q22 precondition: ambient User 1 must hit its own warmed slot');
+                const sharedHit2 = await RLSSessionContext.Instance.RunWithUser(user2, () => rq.RunQuery({ ...scopesParams }));
+                Assert(sharedHit2.Success, `Q22 sharedHit2 failed: ${sharedHit2.ErrorMessage}`);
+                Assert(sharedHit2.CacheHit === true, 'Q22: two exempt callers on vwAPIKeyScopes should share a CacheLocal slot');
+                AssertEqual(sharedHit2.CacheKey, hit1.CacheKey, 'Q22: two exempt callers must produce identical posture CacheKey');
 
-                // Ambient User 2 (no explicit contextUser) MUST miss — never share a 'shared' slot across users on MJ DB.
-                const first2 = await RLSSessionContext.Instance.RunWithUser(user2, () => rq.RunQuery({ ...scopesParams }));
-                Assert(first2.Success, `Q22 first2 failed: ${first2.ErrorMessage}`);
-                Assert(first2.CacheHit !== true, 'SECURITY (#7528): ambient User 2 served User 1 cached CacheLocal slot over vwAPIKeyScopes!');
-                const hit2 = await RLSSessionContext.Instance.RunWithUser(user2, () => rq.RunQuery({ ...scopesParams }));
-                Assert(hit2.Success && hit2.CacheHit === true, 'Q22: ambient User 2 must hit its own distinct slot on repeat');
+                // 2. Two non-exempt UI callers on vwAPIKeyScopes (joined APIKey is filtered by UserID) MUST NOT share a slot.
+                const uiWarmA = await RLSSessionContext.Instance.RunWithUser(uiUserA, () => rq.RunQuery({ ...scopesParams }));
+                Assert(uiWarmA.Success, `Q22 uiWarmA failed: ${uiWarmA.ErrorMessage}`);
+                Assert(uiWarmA.CacheHit !== true, 'SECURITY: UI User A must NOT hit exempt User 1 slot on vwAPIKeyScopes!');
+                const uiHitA = await RLSSessionContext.Instance.RunWithUser(uiUserA, () => rq.RunQuery({ ...scopesParams }));
+                Assert(uiHitA.Success && uiHitA.CacheHit === true, 'Q22: UI User A must hit its own slot on repeat');
 
-                // Explicit blank-ID contextUser inside ambient User 2 must resolve to User 2's slot, not an 'unstamped' slot or User 1.
+                const uiFirstB = await RLSSessionContext.Instance.RunWithUser(uiUserB, () => rq.RunQuery({ ...scopesParams }));
+                Assert(uiFirstB.Success, `Q22 uiFirstB failed: ${uiFirstB.ErrorMessage}`);
+                Assert(uiFirstB.CacheHit !== true, 'SECURITY: UI User B must NOT share UI User A slot on vwAPIKeyScopes (joined APIKey differs by UserID)!');
+
+                const uiHitB = await RLSSessionContext.Instance.RunWithUser(uiUserB, () => rq.RunQuery({ ...scopesParams }));
+                Assert(uiHitB.Success && uiHitB.CacheHit === true, 'Q22: UI User B must hit its own distinct slot on repeat');
+                Assert(uiHitA.CacheKey !== uiHitB.CacheKey, 'Q22: UI User A and UI User B must have distinct CacheKeys on vwAPIKeyScopes');
+
+                // 3. Explicit blank-ID contextUser inside ambient UI User B must resolve to UI User B's slot.
                 const blankIdUser = new UserInfo(ctx.Provider, { ID: '', Name: '', Email: '', Type: 'User', IsActive: true, UserRoles: [] });
-                const blankIdHit = await RLSSessionContext.Instance.RunWithUser(user2, () => rq.RunQuery({ ...scopesParams }, blankIdUser));
-                Assert(blankIdHit.Success && blankIdHit.CacheHit === true, 'Q22: blank-ID contextUser inside ambient User 2 must resolve to User 2 cache identity');
+                const blankIdHit = await RLSSessionContext.Instance.RunWithUser(uiUserB, () => rq.RunQuery({ ...scopesParams }, blankIdUser));
+                Assert(blankIdHit.Success && blankIdHit.CacheHit === true, 'Q22: blank-ID contextUser inside ambient UI User B must resolve to UI User B cache identity');
 
-                // Unstamped RunWithoutUser with no contextUser must NEVER fall back to CurrentUser (user1) or hit a TTL slot without permission check.
-                // Suppress the bundle-level RLS stamping census strictly for this intentional negative RunWithoutUser probe.
+                // 4. Unstamped RunWithoutUser with no contextUser must NEVER hit a TTL slot without permission check.
                 const prevCensusCb = gdpProvider?.OnUnstampedRLSStatement;
                 if (gdpProvider) {
                     gdpProvider.OnUnstampedRLSStatement = undefined;
@@ -1017,6 +1054,154 @@ export const RunQueryCacheChecks: NamedCheck[] = [
             } finally {
                 await deleteQuietly(bridge);
                 await deleteQuietly(query);
+            }
+        }
+    },
+    {
+        Id: 'runquery-cache.Q24',
+        Name: 'Q24: RLS posture sharing — no-grant vs exempt on vwConversationArtifactVersions (both warm orders) and drift gate',
+        Fn: async (ctx): Promise<void> => {
+            const { Category } = requireFixtures(ctx);
+            const md = new Metadata(); // global-provider-ok: integration test script — single-provider process by design
+            const rq = new RunQuery();
+            const schema = ctx.Schema ?? '__mj';
+            const gdpProvider = ctx.Provider instanceof GenericDatabaseProvider ? ctx.Provider : null;
+            if (!gdpProvider) {
+                SkipCheck('Requires GenericDatabaseProvider');
+                return;
+            }
+            const devRole = md.Roles.find(r => r.Name === 'Developer');
+            Assert(!!devRole, "Q24: 'Developer' role must exist");
+            const devUser = new UserInfo(ctx.Provider, {
+                ID: '44444444-4444-4444-8444-444444444441',
+                Name: 'Q24 Developer User',
+                Email: 'q24-dev@integration.test',
+                Type: 'User',
+                IsActive: true,
+                UserRoles: [{ UserID: '44444444-4444-4444-8444-444444444441', RoleID: devRole!.ID, Role: devRole!.Name }],
+            });
+            const exemptUser2Id = '44444444-4444-4444-8444-444444444442';
+            const exemptUser2 = new UserInfo(ctx.Provider, {
+                ID: exemptUser2Id,
+                Name: 'Q24 Second Exempt User',
+                Email: 'q24-exempt2@integration.test',
+                Type: ctx.User.Type,
+                IsActive: true,
+                UserRoles: (ctx.User.UserRoles ?? []).map(r => ({ UserID: exemptUser2Id, RoleID: r.RoleID, Role: r.Role })),
+            });
+
+            const prevStamping = gdpProvider.EnableRLSSessionStamping;
+            gdpProvider.EnableRLSSessionStamping = true;
+            if (!gdpProvider.GetRLSViewGraph()) {
+                await gdpProvider.RefreshRLSViewGraph();
+            }
+            await gdpProvider.VerifyRLSEnforcementRuntimeHealth();
+
+            let q1: MJQueryEntity | undefined;
+            let q2: MJQueryEntity | undefined;
+            try {
+                q1 = await md.GetEntityObject<MJQueryEntity>('MJ: Queries', ctx.User);
+                q1.Name = `CacheTest NoGrantVsExempt1 ${Date.now()}`;
+                q1.CategoryID = Category.ID;
+                q1.SQL = `SELECT COUNT(*) AS Cnt FROM ${schema}.vwConversationArtifactVersions`;
+                q1.Status = 'Approved';
+                Assert(await q1.Save(FixtureQuerySaveOptions()), `Q24 q1 save failed: ${q1.LatestResult?.CompleteMessage}`);
+
+                q2 = await md.GetEntityObject<MJQueryEntity>('MJ: Queries', ctx.User);
+                q2.Name = `CacheTest NoGrantVsExempt2 ${Date.now()}`;
+                q2.CategoryID = Category.ID;
+                q2.SQL = `SELECT COUNT(*) AS Cnt FROM ${schema}.vwConversationArtifactVersions`;
+                q2.Status = 'Approved';
+                Assert(await q2.Save(FixtureQuerySaveOptions()), `Q24 q2 save failed: ${q2.LatestResult?.CompleteMessage}`);
+
+                await QueryEngine.Instance.Config(true, ctx.User);
+                await ctx.Provider.Refresh();
+                await gdpProvider.VerifyRLSEnforcementRuntimeHealth();
+                await Sleep(DEFINITION_SETTLE_MS);
+
+                // Order A: Exempt warms first → Developer (no grant on ConversationArtifact) MUST miss
+                const exemptWarm = await rq.RunQuery({ QueryID: q1.ID, CacheLocal: true }, ctx.User);
+                Assert(exemptWarm.Success, `Q24 exemptWarm failed: ${exemptWarm.ErrorMessage}`);
+                const devMiss = await rq.RunQuery({ QueryID: q1.ID, CacheLocal: true }, devUser);
+                Assert(devMiss.CacheHit !== true, 'SECURITY (P0-1): Developer (no read grant) hit Exempt cache slot on vwConversationArtifactVersions!');
+
+                // Order B: Developer warms first (if permitted on outer view) → Exempt MUST miss
+                const devWarm = await rq.RunQuery({ QueryID: q2.ID, CacheLocal: true }, devUser);
+                const exemptAfterDev = await rq.RunQuery({ QueryID: q2.ID, CacheLocal: true }, ctx.User);
+                Assert(exemptAfterDev.Success, `Q24 exemptAfterDev failed: ${exemptAfterDev.ErrorMessage}`);
+                Assert(exemptAfterDev.CacheHit !== true, 'SECURITY (P0-1): Exempt caller hit Developer (no-grant) cache slot on vwConversationArtifactVersions!');
+                if (devWarm.Success) {
+                    const devRepeat = await rq.RunQuery({ QueryID: q2.ID, CacheLocal: true }, devUser);
+                    const exemptRepeat = await rq.RunQuery({ QueryID: q2.ID, CacheLocal: true }, ctx.User);
+                    Assert(devRepeat.CacheHit === true && exemptRepeat.CacheHit === true, 'Q24: both callers must hit their own distinct slots on repeat');
+                    Assert(devRepeat.CacheKey !== exemptRepeat.CacheKey, 'Q24: Developer and Exempt must have distinct CacheKeys');
+                }
+
+                // Drift gate (P0-2): mark ConversationArtifact drifted → two exempt users MUST NOT share a slot
+                gdpProvider.MarkRLSEntityNeedsReconciliation('MJ: Conversation Artifacts', 'Q24 drift test');
+                try {
+                    const driftedExempt1 = await rq.RunQuery({ QueryID: q1.ID, CacheLocal: true, Parameters: { tag: 'drift' } }, ctx.User);
+                    Assert(driftedExempt1.Success, `Q24 driftedExempt1 failed: ${driftedExempt1.ErrorMessage}`);
+                    const driftedExempt2 = await rq.RunQuery({ QueryID: q1.ID, CacheLocal: true, Parameters: { tag: 'drift' } }, exemptUser2);
+                    Assert(driftedExempt2.Success, `Q24 driftedExempt2 failed: ${driftedExempt2.ErrorMessage}`);
+                    Assert(driftedExempt2.CacheHit !== true, 'SECURITY (P0-2): two exempt callers shared a slot while entity was marked drifted!');
+                } finally {
+                    gdpProvider.ClearRLSEntitiesNeedingReconciliation();
+                    await gdpProvider.VerifyRLSEnforcementRuntimeHealth();
+                }
+            } finally {
+                gdpProvider.EnableRLSSessionStamping = prevStamping;
+                await deleteQuietly(q2);
+                await deleteQuietly(q1);
+            }
+        }
+    },
+    {
+        Id: 'runquery-cache.Q25',
+        Name: 'Q25: Record Changes skips CacheLocal (even with stamping off), live view graph resolves vwTasks on both platforms',
+        Fn: async (ctx): Promise<void> => {
+            const { Category } = requireFixtures(ctx);
+            const md = new Metadata(); // global-provider-ok: integration test script — single-provider process by design
+            const rq = new RunQuery();
+            const schema = ctx.Schema ?? '__mj';
+            const gdpProvider = ctx.Provider instanceof GenericDatabaseProvider ? ctx.Provider : null;
+            if (!gdpProvider) {
+                SkipCheck('Requires GenericDatabaseProvider');
+                return;
+            }
+
+            // 1. Live view graph check (works as non-owner mj_api_svc on SQL Server and PostgreSQL)
+            const graph = gdpProvider.GetRLSViewGraph() ?? await gdpProvider.RefreshRLSViewGraph();
+            Assert(!!graph, 'Q25: live RLSViewGraph must load on runtime login');
+            const diag = gdpProvider.GetRLSViewGraphDiagnostics();
+            Assert(!!diag && diag.KnownObjectCount > 100, `Q25: expected >100 known catalog objects, got ${diag?.KnownObjectCount}`);
+            const tasksRes = graph!.ResolveReachable([`${schema}.vwTasks`]);
+            Assert(!tasksRes.HasUnresolvable, `Q25: vwTasks must resolve cleanly (unresolvable: ${tasksRes.UnresolvableNodes.join(', ')})`);
+            Assert(tasksRes.ReachableTables.has(`${schema.toLowerCase()}.project`), 'Q25: vwTasks must reach Project table');
+
+            // 2. Record Changes skips CacheLocal even when RLS session stamping is off (P0-4)
+            const prevStamping = gdpProvider.EnableRLSSessionStamping;
+            gdpProvider.EnableRLSSessionStamping = false;
+            let rcQuery: MJQueryEntity | undefined;
+            try {
+                rcQuery = await md.GetEntityObject<MJQueryEntity>('MJ: Queries', ctx.User);
+                rcQuery.Name = `CacheTest RecordChangesSkip ${Date.now()}`;
+                rcQuery.CategoryID = Category.ID;
+                rcQuery.SQL = `SELECT COUNT(*) AS Cnt FROM ${schema}.vwRecordChanges`;
+                rcQuery.Status = 'Approved';
+                Assert(await rcQuery.Save(FixtureQuerySaveOptions()), `Q25 rcQuery save failed: ${rcQuery.LatestResult?.CompleteMessage}`);
+                await QueryEngine.Instance.Config(true, ctx.User);
+                await ctx.Provider.Refresh();
+                await Sleep(DEFINITION_SETTLE_MS);
+
+                const first = await rq.RunQuery({ QueryID: rcQuery.ID, CacheLocal: true }, ctx.User);
+                Assert(first.Success, `Q25 first failed: ${first.ErrorMessage}`);
+                const second = await rq.RunQuery({ QueryID: rcQuery.ID, CacheLocal: true }, ctx.User);
+                Assert(second.Success, `Q25 second failed: ${second.ErrorMessage}`);
+                Assert(second.CacheHit !== true, 'SECURITY (P0-4): MJ: Record Changes query was served from CacheLocal!');
+            } finally {
+                gdpProvider.EnableRLSSessionStamping = prevStamping;
+                await deleteQuietly(rcQuery);
             }
         }
     }
