@@ -1,24 +1,29 @@
 import { describe, expect, it } from 'vitest';
 import {
+  ComputeRelativeLuminance,
+  DARK_MODE_TEXT_LUMINANCE_THRESHOLD,
+  DarkenBackgroundForDarkMode,
+  LiftColorForDarkMode,
+  LiftDarkModeHtmlColors,
+  ParseCssColorToRgb,
+} from '../engines/email-dark-mode.engine.js';
+import {
   AddNoReferrerToEmailImages,
   BlockExternalEmailImages,
   BuildSafeInlineImageDataUrl,
-  ComputeRelativeLuminance,
   ComputeSnoozePresetIso,
-  DARK_MODE_TEXT_LUMINANCE_THRESHOLD,
-  DarkenBackgroundForDarkMode,
   DoesSenderMatchTrustedImages,
   EvaluateEmailImagePolicy,
   ExtractCidReferences,
   IsForwardedEmailMessage,
-  LiftColorForDarkMode,
-  LiftDarkModeHtmlColors,
   NormalizeContentId,
-  ParseCssColorToRgb,
   ReplaceCidImagesWithDataUrls,
-  SplitHtmlQuotedHistory,
   ValidateAndNormalizeTrustedImageSender,
 } from '../engines/email-html.engine.js';
+import {
+  ExtractVisibleTextFromHtml,
+  SplitHtmlQuotedHistory,
+} from '../engines/email-quote.engine.js';
 
 const TINY_PNG_BASE64 =
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
@@ -348,5 +353,25 @@ describe('L0 Email HTML Engine — Embedded Quoted History Splitting & Snooze Pr
     expect(ValidateAndNormalizeTrustedImageSender('partner')).toBeNull();
     expect(ValidateAndNormalizeTrustedImageSender('@partner-dairy.test')).toBe('partner-dairy.test');
     expect(ValidateAndNormalizeTrustedImageSender('Elena@Partner-Dairy.TEST')).toBe('elena@partner-dairy.test');
+  });
+
+  it('runs strictly O(n) linear on CodeQL adversarial inputs (url(cid:!), divRplyFwdMsg tabs, rgb/hsl tabs, </script >)', () => {
+    const t0 = Date.now();
+    expect(ExtractCidReferences('url(cid:!'.repeat(10_000))).toEqual([]);
+    expect(IsForwardedEmailMessage({ BodyHTML: 'id="divrplyfwdmsg">objet:' + '\t'.repeat(25_000) })).toBe(false);
+    expect(ParseCssColorToRgb('rgb(0' + '\t'.repeat(25_000))).toBeNull();
+    expect(ParseCssColorToRgb('hsl(0\t0%' + '\t'.repeat(25_000))).toBeNull();
+    expect(Date.now() - t0).toBeLessThan(200);
+
+    // Valid CSS Color 3 & Color 4 parsing still works cleanly
+    expect(ParseCssColorToRgb('rgba(0, 75, 135, 0.5)')).toEqual({ R: 0, G: 75, B: 135, Alpha: 0.5 });
+    expect(ParseCssColorToRgb('rgb(38 38 38 / 50%)')).toEqual({ R: 38, G: 38, B: 38, Alpha: 0.5 });
+    expect(ParseCssColorToRgb('hsl(210deg 100% 25%)')).toEqual({ R: 0, G: 64, B: 128, Alpha: 1 });
+
+    // Malformed closing script/style tags with trailing whitespace are stripped completely without regex tag filters
+    const stripped = ExtractVisibleTextFromHtml(
+      '<style>.x{color:red}</style ><script>alert(1)</script ><p>ICF &amp; More Cheese<br>Notes</p>',
+    );
+    expect(stripped).toBe('ICF & More Cheese\nNotes');
   });
 });

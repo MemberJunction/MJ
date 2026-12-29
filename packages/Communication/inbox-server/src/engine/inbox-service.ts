@@ -38,6 +38,7 @@ import {
   RenderInboxMarkdownToSafeHtml,
   UNSUPPORTED_REACTION_CAPABILITIES,
   ValidateReactionAgainstCapabilities,
+  ValidateSafeHttpsUrl,
   type InboxChannelType,
   type InboxReactionCapabilities,
 } from '@memberjunction/inbox-core';
@@ -124,6 +125,7 @@ import {
   type ProviderActionDescriptor,
   type ProviderActionSemanticAlias,
   type InboxAttachmentContentResult,
+  type PersistedInboxAttachmentMetadata,
   type InboxCalendarRsvpResponse,
   type InboxChannelProviderContext,
   type InboxComposeTarget,
@@ -451,6 +453,14 @@ export interface InboxThreadSummary {
   ThreadID: string;
   SenderName: string;
   SenderAddress: string;
+  /** Direction of the latest non-draft message driving `Snippet` (`'Inbound' | 'Outbound'`). */
+  LastMessageDirection?: MJInboxMessageEntity['Direction'];
+  /** Sender display name of the latest non-draft message driving `Snippet`. */
+  LastMessageSenderName?: string;
+  /** Sender address/UPN of the latest non-draft message driving `Snippet`. */
+  LastMessageSenderAddress?: string;
+  /** Whether the latest committed message was sent by the signed-in user (aware of `Org Shared` accounts). */
+  LastMessageIsCurrentUser?: boolean;
   Participants: InboxRecipient[];
   HasSentMessage: boolean;
   MessagesPerHour: number;
@@ -1353,7 +1363,12 @@ export class InboxService {
       const resolvedPolicy = await LoadAndResolveEffectiveInboxPolicy(provider, user);
       const fetched = await driver.GetAttachmentContent(
         this.buildChannelContext(provider, user, channelType, account, resolvedPolicy.EffectivePolicy.InternalDomains),
-        { ProviderMessageID: msg.ProviderMessageID, AttachmentID: matched.AttachmentKey },
+        {
+          ProviderMessageID: msg.ProviderMessageID,
+          AttachmentID: matched.AttachmentKey,
+          Attachment: matched.Metadata,
+          MetadataJSON: msg.MetadataJSON ?? null,
+        },
       );
       if (isCidLookup && fetched.Success && !isSafeInlineCidImageMime(fetched.ContentType || matched.ContentType)) {
         return { Success: false, ErrorMessage: 'Inline cid: attachment content type is not a safe raster image.' };
@@ -1376,6 +1391,7 @@ export class InboxService {
     SizeBytes: number;
     IsInline: boolean;
     ContentID: string | null;
+    Metadata: PersistedInboxAttachmentMetadata;
   }> {
     if (!rawJson || !rawJson.trim()) return [];
     try {
@@ -1388,6 +1404,7 @@ export class InboxService {
         SizeBytes: number;
         IsInline: boolean;
         ContentID: string | null;
+        Metadata: PersistedInboxAttachmentMetadata;
       }> = [];
       for (const item of parsed) {
         if (!item || typeof item !== 'object') continue;
@@ -1409,23 +1426,56 @@ export class InboxService {
                 ? rec['name']
                 : normalizedCid ?? '';
         if (!key || !name) continue;
+        const contentType =
+          typeof rec['ContentType'] === 'string'
+            ? rec['ContentType']
+            : typeof rec['contentType'] === 'string'
+              ? rec['contentType']
+              : 'application/octet-stream';
+        const sizeBytes =
+          typeof rec['SizeBytes'] === 'number'
+            ? rec['SizeBytes']
+            : typeof rec['size'] === 'number'
+              ? rec['size']
+              : 0;
+        const rawExternalUrl =
+          typeof rec['ExternalUrl'] === 'string'
+            ? rec['ExternalUrl']
+            : typeof rec['contentUrl'] === 'string'
+              ? rec['contentUrl']
+              : undefined;
+        const safeExternalUrl = ValidateSafeHttpsUrl(rawExternalUrl);
+        const safeThumbnailUrl = ValidateSafeHttpsUrl(
+          typeof rec['ThumbnailUrl'] === 'string' ? rec['ThumbnailUrl'] : rec['thumbnailUrl'],
+        );
+        const rawKind = rec['AttachmentKind'];
+        const attachmentKind: PersistedInboxAttachmentMetadata['AttachmentKind'] =
+          rawKind === 'File' || rawKind === 'Reference' || rawKind === 'HostedImage' || rawKind === 'Card'
+            ? rawKind
+            : undefined;
+        const sourceLabel =
+          typeof rec['SourceLabel'] === 'string' && rec['SourceLabel'].trim()
+            ? rec['SourceLabel'].trim()
+            : undefined;
+        const metadata: PersistedInboxAttachmentMetadata = {
+          ID: key,
+          FileName: name,
+          ContentType: contentType,
+          SizeBytes: sizeBytes,
+          ...(typeof rec['IsInline'] === 'boolean' ? { IsInline: rec['IsInline'] } : {}),
+          ...(safeExternalUrl ? { ExternalUrl: safeExternalUrl } : {}),
+          ...(safeThumbnailUrl ? { ThumbnailUrl: safeThumbnailUrl } : {}),
+          ...(attachmentKind ? { AttachmentKind: attachmentKind } : {}),
+          ...(sourceLabel ? { SourceLabel: sourceLabel } : {}),
+        };
         out.push({
           AttachmentKey: key,
           FileName: name,
-          ContentType:
-            typeof rec['ContentType'] === 'string'
-              ? rec['ContentType']
-              : typeof rec['contentType'] === 'string'
-                ? rec['contentType']
-                : 'application/octet-stream',
-          SizeBytes:
-            typeof rec['SizeBytes'] === 'number'
-              ? rec['SizeBytes']
-              : typeof rec['size'] === 'number'
-                ? rec['size']
-                : 0,
+          ContentType: contentType,
+          SizeBytes: sizeBytes,
           IsInline: rec['IsInline'] === true || rec['isInline'] === true,
           ContentID: normalizedCid,
+          Metadata: metadata,
         });
       }
       return out;
@@ -13544,6 +13594,7 @@ export class InboxService {
       | 'SourceChannelKind'
       | 'SenderName'
       | 'SenderAddress'
+      | 'SendAuthorizedByUserID'
       | 'RecipientsJSON'
       | 'MetadataJSON'
       | 'BodyPlainText'
@@ -13561,6 +13612,7 @@ export class InboxService {
       'SourceChannelKind',
       'SenderName',
       'SenderAddress',
+      'SendAuthorizedByUserID',
       'RecipientsJSON',
       'MetadataJSON',
       ...(canReadBody ? (['BodyPlainText'] as const) : []),
@@ -13644,6 +13696,7 @@ export class InboxService {
       );
       const latestInbound = [...eligibleMsgs].reverse().find((m) => m.Direction === 'Inbound');
       const latestAny = eligibleMsgs[eligibleMsgs.length - 1] ?? nonDrafts[nonDrafts.length - 1] ?? msgs[msgs.length - 1];
+      const latestCommitted = eligibleMsgs[eligibleMsgs.length - 1] ?? latestInbound ?? latestAny;
       const primary = latestInbound ?? latestAny;
 
       const participantsMap = new Map<string, InboxRecipient>();
@@ -13710,6 +13763,29 @@ export class InboxService {
             }
           : null,
       });
+      const isOrgShared = sharedSet.Has(thread.AccountID) || provenance?.AccountScope === 'Org Shared';
+      const selfAddressesLower = new Set<string>();
+      if (!isOrgShared && provenance?.AccountAddress) {
+        selfAddressesLower.add(provenance.AccountAddress.toLowerCase());
+      }
+      if (user.Email?.trim()) selfAddressesLower.add(user.Email.trim().toLowerCase());
+      const latestSenderAddr = (latestCommitted?.SenderAddress ?? '').trim();
+      const latestSenderMatchesSelf =
+        latestSenderAddr.length > 0 && selfAddressesLower.has(latestSenderAddr.toLowerCase());
+      const latestDirection: MJInboxMessageEntity['Direction'] | undefined = latestCommitted
+        ? latestCommitted.Direction === 'Outbound' || latestSenderMatchesSelf
+          ? 'Outbound'
+          : latestCommitted.Direction
+        : undefined;
+      const latestIsCurrentUser: boolean | undefined = latestCommitted
+        ? isOrgShared
+          ? latestDirection === 'Outbound' &&
+            (Boolean(latestCommitted.SendAuthorizedByUserID && UUIDsEqual(latestCommitted.SendAuthorizedByUserID, user.ID)) ||
+              (Boolean(user.Email?.trim()) && latestSenderAddr.toLowerCase() === user.Email.trim().toLowerCase()))
+          : latestDirection === 'Outbound'
+        : undefined;
+      const latestSenderName =
+        (latestCommitted?.SenderName ?? '').trim() || latestSenderAddr || undefined;
       const reactionCapabilities = provenance
         ? this.ResolveReactionCapabilitiesForDriver(provenance.ChannelDriverClass, sourceChannelKind)
         : { ...UNSUPPORTED_REACTION_CAPABILITIES };
@@ -13717,6 +13793,10 @@ export class InboxService {
         ThreadID: thread.ID,
         SenderName: (primary?.SenderName ?? '').trim() || (primary?.SenderAddress ?? '').trim(),
         SenderAddress: (primary?.SenderAddress ?? '').trim(),
+        ...(latestDirection ? { LastMessageDirection: latestDirection } : {}),
+        ...(latestSenderName ? { LastMessageSenderName: latestSenderName } : {}),
+        ...(latestSenderAddr ? { LastMessageSenderAddress: latestSenderAddr } : {}),
+        ...(latestIsCurrentUser !== undefined ? { LastMessageIsCurrentUser: latestIsCurrentUser } : {}),
         Participants: [...participantsMap.values()],
         HasSentMessage: hasSent,
         MessagesPerHour: recentCount,
@@ -13749,6 +13829,8 @@ export class InboxService {
       ChannelDriverClass: string;
       ChannelCategory: MJInboxChannelTypeEntity['Category'];
       ChannelShape: 'Mail' | 'Conversation' | 'Ticket';
+      AccountAddress: string;
+      AccountScope: MJInboxAccountEntity['AccountScope'];
     }>
   > {
     const out = new UUIDMap<{
@@ -13757,6 +13839,8 @@ export class InboxService {
       ChannelDriverClass: string;
       ChannelCategory: MJInboxChannelTypeEntity['Category'];
       ChannelShape: 'Mail' | 'Conversation' | 'Ticket';
+      AccountAddress: string;
+      AccountScope: MJInboxAccountEntity['AccountScope'];
     }>();
     const ownAccountIds = new UUIDSet();
     const sharedAccountIds = new UUIDSet();
@@ -13769,7 +13853,10 @@ export class InboxService {
       }
     }
 
-    type AccountProvenanceRow = Pick<MJInboxAccountEntity, 'ID' | 'ChannelTypeID' | 'ChannelType'>;
+    type AccountProvenanceRow = Pick<
+      MJInboxAccountEntity,
+      'ID' | 'ChannelTypeID' | 'ChannelType' | 'AddressOrHandle' | 'AccountScope'
+    >;
     type ChannelProvenanceRow = Pick<
       MJInboxChannelTypeEntity,
       'ID' | 'Name' | 'DisplayName' | 'DriverClass' | 'Category' | 'CapabilitiesJSON'
@@ -13782,7 +13869,7 @@ export class InboxService {
       const res = await rv.RunView<AccountProvenanceRow>(
         {
           EntityName: 'MJ: Inbox Accounts',
-          Fields: ['ID', 'ChannelTypeID', 'ChannelType'],
+          Fields: ['ID', 'ChannelTypeID', 'ChannelType', 'AddressOrHandle', 'AccountScope'],
           ExtraFilter: `ID IN (${ownIds})`,
           ResultType: 'simple',
         },
@@ -13796,7 +13883,7 @@ export class InboxService {
       const res = await rv.RunView<AccountProvenanceRow>(
         {
           EntityName: 'MJ: Inbox Accounts',
-          Fields: ['ID', 'ChannelTypeID', 'ChannelType'],
+          Fields: ['ID', 'ChannelTypeID', 'ChannelType', 'AddressOrHandle', 'AccountScope'],
           ExtraFilter: `ID IN (${sharedIds})`,
           ResultType: 'simple',
         },
@@ -13841,6 +13928,8 @@ export class InboxService {
         ChannelDriverClass: (ch?.DriverClass || '').trim(),
         ChannelCategory: ch?.Category ?? 'Custom',
         ChannelShape: shape,
+        AccountAddress: (acct.AddressOrHandle ?? '').trim(),
+        AccountScope: acct.AccountScope ?? 'Personal',
       });
     }
     return out;
@@ -16778,6 +16867,8 @@ function applyDispatchFieldsToThread(
     target.Snippet = fields.Snippet;
     target.IsExternalAudience = fields.HasExternal;
     target.LastMessageAt = fields.SentAt;
+    target.IsRead = true;
+    target.UnreadCount = 0;
     return;
   }
   if (fields.HasExternal && !target.IsExternalAudience) {
@@ -16786,6 +16877,8 @@ function applyDispatchFieldsToThread(
   if (shouldAdvanceLastMessageAt(target.LastMessageAt, fields.SentAt)) {
     target.LastMessageAt = fields.SentAt;
     target.Snippet = fields.Snippet;
+    target.IsRead = true;
+    target.UnreadCount = 0;
   }
 }
 

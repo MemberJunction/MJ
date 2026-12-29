@@ -101,7 +101,7 @@ export class MJCommentEntityServer extends MJCommentEntity {
                 (this.ProviderToUse as unknown as IMetadataProvider | null) ?? Metadata.Provider;
             const contextUser = this.ContextCurrentUser ?? provider?.CurrentUser ?? null;
             const isSystemOrOwner =
-                WellKnownUserSource.Instance.IsSystemUser(contextUser) || contextUser?.Type === 'Owner';
+                WellKnownUserSource.Instance.IsSystemUser(contextUser) || Boolean(contextUser?.IsOwner);
             const isAuthor = Boolean(contextUser && this.UserID && UUIDsEqual(contextUser.ID, this.UserID));
             if (!isSystemOrOwner && this.UserID && !isAuthor) {
                 const entry = new BaseEntityResult();

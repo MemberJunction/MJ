@@ -15595,7 +15595,10 @@ describe('Cycle 19 MasterReviewer Fixes (F-1 Case-Sensitive Provider IDs & F-2 O
     expect(storedRes.Success).toBe(true);
     expect(getContentSpy).toHaveBeenCalledWith(
       expect.anything(),
-      { ProviderMessageID: 'graph-msg-stored-cid', AttachmentID: 'att-inline-1' },
+      expect.objectContaining({
+        ProviderMessageID: 'graph-msg-stored-cid',
+        AttachmentID: 'att-inline-1',
+      }),
     );
 
     // 2. Legacy message lacking persisted ContentID resolves lazily when BodyHTML references that cid:

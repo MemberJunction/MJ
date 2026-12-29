@@ -24,6 +24,7 @@ import {
   NormalizeTrustedImageSenders,
   type InboxSnoozePreset,
 } from '../engines/email-html.engine.js';
+import { ExtractVisibleTextFromHtml } from '../engines/email-quote.engine.js';
 import { ResolveInboxKeyboardCommand } from '../engines/keyboard-shortcuts.engine.js';
 import {
   ComputeViewCounts,
@@ -1092,6 +1093,7 @@ export class MJInboxWorkspaceController {
       null;
 
     // Update persistent child controllers WITHOUT destroying them
+    const currentUserAddresses = this.collectCurrentUserAddresses();
     this.threadListCtrl?.Update({
       Threads: visibleThreads,
       TotalCount: this.data.TotalThreadCount,
@@ -1103,6 +1105,7 @@ export class MJInboxWorkspaceController {
         ? FormatFriendlySidebarChannelName(activeChannel, this.data.Accounts)
         : null,
       BusyChatCollapseThreshold: this.streamState.BusyChatCollapseThreshold,
+      CurrentUserAddresses: currentUserAddresses,
       OnBeforeThreadSelect: (args) => this.callbacks.OnBeforeThreadSelect?.(args),
       OnAfterThreadSelect: (args) => {
         const previousThreadId = this.streamState.SelectedThreadID;
@@ -3935,10 +3938,30 @@ export class MJInboxWorkspaceController {
     return ok;
   }
 
+  private collectCurrentUserAddresses(): string[] {
+    const seen = new Set<string>();
+    const out: string[] = [];
+    const push = (raw: string | null | undefined): void => {
+      const cleaned = (raw ?? '').trim().toLowerCase();
+      if (!cleaned || seen.has(cleaned)) return;
+      seen.add(cleaned);
+      out.push(cleaned);
+    };
+    push(this.currentUserAddress);
+    for (const acct of this.data.Accounts) {
+      // Never treat an OrgShared mailbox address as the individual signed-in user's personal address,
+      // so teammate replies sent from a shared inbox aren't misattributed as "You: ".
+      if (acct.AccountScope === 'OrgShared') continue;
+      push(acct.AddressOrHandle);
+    }
+    return out;
+  }
+
   private handleDraftResentInPlace(
     draftMessageID: string,
     result: InboxSendResultModel,
   ): void {
+    const RESENT_SNIPPET_PREVIEW_CHARS = 160; // matches server-side thread snippet preview width
     const msgKey = draftMessageID.toLowerCase();
     const resentAtIso = new Date().toISOString();
     this.restoredUndoneMessageIds.delete(msgKey);
@@ -3955,9 +3978,21 @@ export class MJInboxWorkspaceController {
         SentOrReceivedAt: resentAtIso,
       };
       const remaining = t.Messages.filter((m) => !InboxIdsEqual(m.ID, draftMessageID));
+      const resentSnippet = (updatedTarget.BodyPlainText || '').trim().slice(0, RESENT_SNIPPET_PREVIEW_CHARS);
       return {
         ...t,
-        ...(result.OutboxState === 'Sent' ? { LastActivityAt: resentAtIso } : {}),
+        ...(result.OutboxState === 'Sent'
+          ? {
+              LastActivityAt: resentAtIso,
+              ...(resentSnippet ? { Snippet: resentSnippet } : {}),
+              IsRead: true,
+              UnreadCount: 0,
+              LastMessageDirection: 'Outbound' as const,
+              LastMessageSenderName: updatedTarget.SenderName,
+              LastMessageSenderAddress: updatedTarget.SenderAddress,
+              LastMessageIsCurrentUser: true,
+            }
+          : {}),
         Messages: [...remaining, updatedTarget],
       };
     });
@@ -4391,38 +4426,10 @@ function areStringListsEqual(
   return true;
 }
 
-function decodeCommonHtmlEntities(text: string): string {
-  if (!text.includes('&')) return text;
-  return text
-    .replace(/&nbsp;/gi, ' ')
-    .replace(/&lt;/gi, '<')
-    .replace(/&gt;/gi, '>')
-    .replace(/&quot;/gi, '"')
-    .replace(/&apos;|&#0*39;|&#x0*27;/gi, "'")
-    .replace(/&#(\d+);/g, (_m, dec: string) => {
-      const code = parseInt(dec, 10);
-      return Number.isFinite(code) && code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : '';
-    })
-    .replace(/&#x([0-9a-f]+);/gi, (_m, hex: string) => {
-      const code = parseInt(hex, 16);
-      return Number.isFinite(code) && code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : '';
-    })
-    .replace(/&amp;/gi, '&');
-}
-
 function extractPlainCopyText(message: InboxMessageModel): string {
   const plain = (message.BodyPlainText ?? '').trim();
   if (plain) return plain;
   const html = (message.BodyHTML ?? '').trim();
   if (!html) return '';
-  const stripped = html
-    .replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, '')
-    .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, '')
-    .replace(/<\s*br\s*\/?>/gi, '\n')
-    .replace(/<\/\s*(?:p|div|li|tr|h[1-6])\s*>/gi, '\n')
-    .replace(/<[^>]+>/g, ' ');
-  return decodeCommonHtmlEntities(stripped)
-    .replace(/[ \t]+/g, ' ')
-    .replace(/\n{3,}/g, '\n\n')
-    .trim();
+  return ExtractVisibleTextFromHtml(html);
 }
