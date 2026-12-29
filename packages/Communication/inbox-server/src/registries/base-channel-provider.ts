@@ -34,14 +34,21 @@ import {
   InferAttachmentMimeType,
   InferAttachmentSourceLabel,
   NormalizePlainTextBody,
+  NormalizeReactionEmoji,
+  OUTLOOK_EMAIL_ALLOWED_EMOJIS,
   RenderInboxHtmlToSlackMrkdwn,
   RenderInboxMarkdownToSafeHtml,
   RenderInboxMarkdownToSlackMrkdwn,
   SanitizeInboxChannelHtml,
   StripTeamsAttachmentPlaceholders,
   StripTeamsHostedContentImages,
+  TEAMS_ALLOWED_EMOJIS,
+  UNSUPPORTED_REACTION_CAPABILITIES,
+  ValidateReactionAgainstCapabilities,
   ValidateSafeHttpsUrl,
   type InboxAttachmentKind,
+  type InboxChannelType,
+  type InboxReactionCapabilities,
 } from '@memberjunction/inbox-core';
 import {
   BUILT_IN_CONVERSATION_TYPE_IDS,
@@ -133,6 +140,70 @@ const TEAMS_CHAT_MESSAGES_PAGE_SIZE = 25; // bounds per-chat Graph message reads
 
 /** Graph v1.0 base URL for delegated Microsoft Teams chat API calls. */
 const GRAPH_V1_BASE_URL = 'https://graph.microsoft.com/v1.0';
+
+/** Graph beta base URL used as a graceful fallback for preview Outlook mail actions when v1.0 returns 404/405/501. */
+const GRAPH_BETA_BASE_URL = 'https://graph.microsoft.com/beta';
+
+/** MAPI extended property ID storing the mailbox owner's Outlook email reaction type. */
+export const OUTLOOK_OWNER_REACTION_EXT_PROP_ID =
+  'String {41F28F13-83F4-4114-A584-EEDB5A6B0BFF} Name OwnerReactionType';
+
+/** MAPI extended property ID storing Outlook email reaction summary metadata when exposed by Exchange. */
+export const OUTLOOK_REACTIONS_SUMMARY_EXT_PROP_ID =
+  'String {41F28F13-83F4-4114-A584-EEDB5A6B0BFF} Name ReactionsSummary';
+
+/** OData `$expand` clause requesting the mailbox owner's Outlook email reaction extended property alongside messages. */
+const OUTLOOK_REACTIONS_EXPAND_CLAUSE =
+  `singleValueExtendedProperties($filter=id eq '${OUTLOOK_OWNER_REACTION_EXT_PROP_ID}')`;
+
+const OUTLOOK_EMAIL_REACTION_TYPE_BY_EMOJI: Readonly<Record<string, string>> = {
+  '👍': 'like',
+  '❤️': 'heart',
+  '❤': 'heart',
+  '🎉': 'celebrate',
+  '😂': 'laugh',
+  '😮': 'surprised',
+  '😢': 'sad',
+};
+
+const OUTLOOK_EMAIL_EMOJI_BY_REACTION_TYPE: Readonly<Record<string, string>> = {
+  like: '👍',
+  heart: '❤️',
+  love: '❤️',
+  celebrate: '🎉',
+  laugh: '😂',
+  surprised: '😮',
+  sad: '😢',
+};
+
+/** Map an Outlook Email emoji or token into its canonical Microsoft Graph reactionType name, or null if unsupported. */
+export function MapOutlookEmojiToReactionType(emojiOrToken: string): string | null {
+  const trimmed = emojiOrToken.trim();
+  if (!trimmed) return null;
+  const direct = OUTLOOK_EMAIL_REACTION_TYPE_BY_EMOJI[trimmed];
+  if (direct) return direct;
+  const normalizedEmoji = NormalizeReactionEmoji(trimmed);
+  if (normalizedEmoji && OUTLOOK_EMAIL_REACTION_TYPE_BY_EMOJI[normalizedEmoji]) {
+    return OUTLOOK_EMAIL_REACTION_TYPE_BY_EMOJI[normalizedEmoji]!;
+  }
+  const lower = trimmed.toLowerCase();
+  if (lower in OUTLOOK_EMAIL_EMOJI_BY_REACTION_TYPE) {
+    return lower === 'love' ? 'heart' : lower;
+  }
+  return null;
+}
+
+/** Map a Microsoft Graph Outlook email reactionType name (or raw emoji) to its canonical Unicode emoji. */
+export function MapOutlookReactionTypeToEmoji(reactionTypeOrEmoji: string): string | null {
+  const trimmed = reactionTypeOrEmoji.trim();
+  if (!trimmed) return null;
+  const lower = trimmed.toLowerCase();
+  if (lower in OUTLOOK_EMAIL_EMOJI_BY_REACTION_TYPE) {
+    return OUTLOOK_EMAIL_EMOJI_BY_REACTION_TYPE[lower]!;
+  }
+  const normalized = NormalizeReactionEmoji(trimmed);
+  return normalized && normalized in OUTLOOK_EMAIL_REACTION_TYPE_BY_EMOJI ? normalized : null;
+}
 
 /** Open-type extension name used when stamping MJ correlation metadata onto Microsoft Graph messages. */
 export const MJ_INBOX_GRAPH_EXTENSION_NAME = 'io.memberjunction.inbox';
@@ -431,6 +502,8 @@ export interface InboxChannelCapabilities {
   SupportsProviderSearch: boolean;
   /** Whether the channel supports message emoji reactions (read and toggle). */
   SupportsReactions?: boolean;
+  /** Provider-driven reaction capabilities (supported flag, allowed emoji set, remove support). */
+  ReactionCapabilities?: InboxReactionCapabilities;
   /** Whether the channel supports reading and writing source-side tags/categories/labels (e.g. Outlook categories). */
   SupportsSourceTags?: boolean;
   /** Whether the channel supports stamping MJ correlation metadata onto source messages (e.g. Graph openTypeExtension). */
@@ -494,7 +567,10 @@ export interface InboxSourceCorrelationResult {
 /** Single reactor descriptor inside a persisted message reaction bucket. */
 export interface InboxMessageReactionUser {
   ID?: string;
+  Email?: string;
   Name: string;
+  /** Stable self-identity flag set during personal-mailbox sync so identity mismatches still allow removal. */
+  IsSelf?: boolean;
 }
 
 /** Canonical message emoji reaction aggregate persisted in `MJ: Inbox Messages.MetadataJSON`. */
@@ -506,12 +582,23 @@ export interface InboxMessageReaction {
   ReactedByMe: boolean;
 }
 
+/** Input passed to {@link BaseInboxChannelProvider.AddMessageReaction} and {@link BaseInboxChannelProvider.RemoveMessageReaction}. */
+export interface InboxMessageReactionInput {
+  ThreadProviderID: string;
+  ProviderMessageID: string;
+  Emoji: string;
+  ReactionType?: string;
+  ChannelType?: InboxChannelType;
+  MetadataJSON?: string | null;
+}
+
 /** Input passed to {@link BaseInboxChannelProvider.ToggleReaction}. */
 export interface InboxToggleReactionInput {
   ThreadProviderID: string;
   ProviderMessageID: string;
   ReactionType: string;
   Action: 'add' | 'remove';
+  ChannelType?: InboxChannelType;
   MetadataJSON?: string | null;
 }
 
@@ -546,7 +633,7 @@ const TEAMS_REACTION_TYPE_TO_EMOJI: Readonly<Record<string, string>> = {
   laugh: '😂',
   surprised: '😮',
   sad: '😢',
-  angry: '😠',
+  angry: '😡',
   celebrate: '🎉',
 };
 
@@ -557,6 +644,7 @@ const EMOJI_TO_TEAMS_REACTION_TYPE: Readonly<Record<string, string>> = {
   '😂': 'laugh',
   '😮': 'surprised',
   '😢': 'sad',
+  '😡': 'angry',
   '😠': 'angry',
   '🎉': '🎉',
 };
@@ -815,6 +903,8 @@ export function DeriveSourceChannelKind(
   switch (channelType.DriverClass) {
     case 'TeamsDelegatedChat':
       return 'Teams';
+    case 'Slack':
+      return 'Slack';
     case 'MJCollaboration':
       return 'Collaboration';
     case 'SharedMailbox':
@@ -1226,18 +1316,75 @@ export abstract class BaseInboxChannelProvider {
   }
 
   /**
-   * Optional emoji reaction toggle hook for reaction-capable channels
-   * (e.g. Teams Graph `setReaction` / `unsetReaction` or native MJ Collaboration).
+   * Return the provider's emoji reaction capabilities for the given channel type.
+   * Defaults fail-closed (`Supported: false, AllowedEmojis: null`) so providers that do not
+   * support reactions (e.g. Gmail, IMAP, Calendar) automatically hide reaction UI controls
+   * and reject server-side reaction requests.
    */
-  public async ToggleReaction(
+  public GetReactionCapabilities(_channelType: InboxChannelType): InboxReactionCapabilities {
+    return { ...UNSUPPORTED_REACTION_CAPABILITIES };
+  }
+
+  /**
+   * Optional provider hook adding an emoji reaction to a synced message.
+   * Defaults fail-closed with an explicit unsupported error.
+   */
+  public async AddMessageReaction(
     _ctx: InboxChannelProviderContext,
-    _input: InboxToggleReactionInput,
+    _input: InboxMessageReactionInput,
   ): Promise<InboxToggleReactionResult> {
     return {
       Success: false,
       PropagatedToSource: false,
       ErrorMessage: `Channel driver '${this.DriverClass}' does not support message reactions.`,
     };
+  }
+
+  /**
+   * Optional provider hook removing an emoji reaction from a synced message.
+   * Defaults fail-closed with an explicit unsupported error.
+   */
+  public async RemoveMessageReaction(
+    _ctx: InboxChannelProviderContext,
+    _input: InboxMessageReactionInput,
+  ): Promise<InboxToggleReactionResult> {
+    return {
+      Success: false,
+      PropagatedToSource: false,
+      ErrorMessage: `Channel driver '${this.DriverClass}' does not support removing message reactions.`,
+    };
+  }
+
+  /**
+   * Optional emoji reaction toggle hook for reaction-capable channels.
+   * Validates the requested emoji/action against {@link GetReactionCapabilities} and
+   * delegates to {@link AddMessageReaction} or {@link RemoveMessageReaction}.
+   */
+  public async ToggleReaction(
+    ctx: InboxChannelProviderContext,
+    input: InboxToggleReactionInput,
+  ): Promise<InboxToggleReactionResult> {
+    const channelType = input.ChannelType ?? DeriveSourceChannelKind(ctx.ChannelType);
+    const caps = this.GetReactionCapabilities(channelType);
+    const validation = ValidateReactionAgainstCapabilities(caps, input.ReactionType, input.Action);
+    if (validation.Valid === false) {
+      return {
+        Success: false,
+        PropagatedToSource: false,
+        ErrorMessage: validation.ErrorMessage,
+      };
+    }
+    const reactionInput: InboxMessageReactionInput = {
+      ThreadProviderID: input.ThreadProviderID,
+      ProviderMessageID: input.ProviderMessageID,
+      Emoji: validation.CanonicalEmoji,
+      ReactionType: input.ReactionType,
+      ChannelType: channelType,
+      MetadataJSON: input.MetadataJSON,
+    };
+    return input.Action === 'remove'
+      ? this.RemoveMessageReaction(ctx, reactionInput)
+      : this.AddMessageReaction(ctx, reactionInput);
   }
 
   /**
@@ -1668,6 +1815,61 @@ function shouldRefreshTeamsThreadSubject(
   return isLegacyAutoGeneratedTeamsSubject(currentTrimmed) || Boolean(authoritativeSubject);
 }
 
+/**
+ * Preserve MJ-recorded user attribution on an Org Shared mailbox when a subsequent sync
+ * refetches the same mailbox-level `OwnerReactionType` (preventing sync from replacing the
+ * user's entry with the shared mailbox address and causing duplicate/stuck pills).
+ */
+export function ReconcileSharedMailboxReactionsOnSync(
+  existingMetadataJson: string | null,
+  extraMeta: Record<string, unknown>,
+  isOrgShared: boolean,
+  mailboxAddress: string | null | undefined,
+): Record<string, unknown> {
+  if (!isOrgShared || !Array.isArray(extraMeta['reactions']) || !existingMetadataJson?.trim()) {
+    return extraMeta;
+  }
+  let prevReactions: InboxMessageReaction[] = [];
+  try {
+    const parsed = JSON.parse(existingMetadataJson) as { reactions?: InboxMessageReaction[] };
+    if (Array.isArray(parsed.reactions)) {
+      prevReactions = parsed.reactions;
+    }
+  } catch {
+    return extraMeta;
+  }
+  if (prevReactions.length === 0) {
+    return extraMeta;
+  }
+  const mailboxLower = (mailboxAddress ?? '').trim().toLowerCase();
+  const synced = extraMeta['reactions'] as InboxMessageReaction[];
+  const reconciled = synced.map((item) => {
+    const onlyMailboxUser =
+      item.Users.length === 1 &&
+      mailboxLower.length > 0 &&
+      ((item.Users[0]?.Email ?? '').trim().toLowerCase() === mailboxLower ||
+        item.Users[0]?.Name.trim().toLowerCase() === mailboxLower);
+    if (!onlyMailboxUser) {
+      return item;
+    }
+    const prevMatch = prevReactions.find(
+      (p) =>
+        p.ReactionType.trim().toLowerCase() === item.ReactionType.trim().toLowerCase() &&
+        p.Users.length > 0,
+    );
+    if (!prevMatch) {
+      return item;
+    }
+    return {
+      ...item,
+      Count: prevMatch.Users.length,
+      Users: prevMatch.Users.map((u) => ({ ...u })),
+      ReactedByMe: false,
+    };
+  });
+  return { ...extraMeta, reactions: reconciled };
+}
+
 /** Shared persistence helper for upserting synced messages into `MJ: Inbox Threads` & `MJ: Inbox Messages`. */
 async function upsertSyncedMessage(
   ctx: InboxChannelProviderContext,
@@ -1808,7 +2010,9 @@ async function upsertSyncedMessage(
         (IsUuidIdentifier(prevAddr) || !prevAddr) &&
         nextAddr !== prevAddr &&
         !IsUuidIdentifier(nextAddr);
-      const nextExtraMeta = data.ExtraMetadata && Object.keys(data.ExtraMetadata).length > 0 ? data.ExtraMetadata : null;
+      const nextExtraMeta = data.ExtraMetadata && Object.keys(data.ExtraMetadata).length > 0
+        ? ReconcileSharedMailboxReactionsOnSync(existingExact.MetadataJSON ?? null, data.ExtraMetadata, isOrgShared, ctx.Account.AddressOrHandle)
+        : null;
       const mergedMetaCandidate = nextExtraMeta
         ? MergeInboxMetadataJson(existingExact.MetadataJSON ?? null, nextExtraMeta)
         : null;
@@ -2499,11 +2703,181 @@ interface ExtractedSourceItemMetadata {
   SenderName?: string | null;
   SenderAddress?: string | null;
   SourceTags?: string[];
+  Reactions?: InboxMessageReaction[];
+}
+
+/**
+ * Parse Outlook Email message reactions from a raw Microsoft Graph message object.
+ * Supports both first-class `reactions[]` arrays (when returned by Graph) and Exchange
+ * `singleValueExtendedProperties` (`OwnerReactionType` and `ReactionsSummary` JSON).
+ */
+export function ParseOutlookGraphReactions(
+  sourceItem: unknown,
+  selfContext: { Email?: string | null; DisplayName?: string | null; IsOrgShared?: boolean } = {},
+): InboxMessageReaction[] {
+  if (!sourceItem || typeof sourceItem !== 'object') {
+    return [];
+  }
+  const obj = sourceItem as {
+    reactions?: unknown;
+    singleValueExtendedProperties?: unknown;
+  };
+  const isOrgShared = Boolean(selfContext.IsOrgShared);
+  const selfEmailLower = (selfContext.Email ?? '').trim().toLowerCase();
+  const selfNameLower = (selfContext.DisplayName ?? '').trim().toLowerCase();
+  const selfDisplay = (selfContext.DisplayName ?? selfContext.Email ?? 'You').trim() || 'You';
+
+  const buckets = new Map<
+    string,
+    { Emoji: string; ReactionType: string; Users: Map<string, InboxMessageReactionUser>; ReactedByMe: boolean }
+  >();
+
+  const addReaction = (
+    rawTypeOrEmoji: string,
+    reactor: { ID?: string; Name?: string; Email?: string },
+    forceIsMe = false,
+  ): void => {
+    const reactionType = MapOutlookEmojiToReactionType(rawTypeOrEmoji);
+    const emoji = reactionType ? MapOutlookReactionTypeToEmoji(reactionType) : null;
+    if (!reactionType || !emoji) return;
+    let bucket = buckets.get(reactionType);
+    if (!bucket) {
+      bucket = { Emoji: emoji, ReactionType: reactionType, Users: new Map(), ReactedByMe: false };
+      buckets.set(reactionType, bucket);
+    }
+    const emailLower = (reactor.Email ?? '').trim().toLowerCase();
+    const displayName = (reactor.Name ?? reactor.Email ?? 'Someone').trim() || 'Someone';
+    const uid = (reactor.ID ?? '').trim();
+    const isMe =
+      !isOrgShared &&
+      (forceIsMe ||
+        (selfEmailLower.length > 0 && emailLower === selfEmailLower) ||
+        (selfNameLower.length > 0 && displayName.toLowerCase() === selfNameLower));
+    const key = (isMe && selfEmailLower ? selfEmailLower : uid || emailLower || displayName).toLowerCase();
+    if (!bucket.Users.has(key)) {
+      bucket.Users.set(key, {
+        ...(uid ? { ID: uid } : {}),
+        ...(reactor.Email?.trim() ? { Email: reactor.Email.trim() } : {}),
+        Name: displayName,
+        ...(isMe ? { IsSelf: true } : {}),
+      });
+    }
+    if (isMe) {
+      bucket.ReactedByMe = true;
+    }
+  };
+
+  if (Array.isArray(obj.reactions)) {
+    for (const raw of obj.reactions) {
+      if (!raw || typeof raw !== 'object') continue;
+      const entry = raw as {
+        reactionType?: unknown;
+        type?: unknown;
+        user?: {
+          id?: unknown;
+          displayName?: unknown;
+          emailAddress?: { name?: unknown; address?: unknown } | unknown;
+          user?: { id?: unknown; displayName?: unknown };
+        };
+      };
+      const rawType =
+        typeof entry.reactionType === 'string'
+          ? entry.reactionType
+          : typeof entry.type === 'string'
+            ? entry.type
+            : '';
+      if (!rawType.trim()) continue;
+      const nestedEmail =
+        entry.user?.emailAddress && typeof entry.user.emailAddress === 'object'
+          ? (entry.user.emailAddress as { name?: unknown; address?: unknown })
+          : null;
+      const reactorEmail = typeof nestedEmail?.address === 'string' ? nestedEmail.address : undefined;
+      const reactorName =
+        (typeof entry.user?.displayName === 'string' && entry.user.displayName.trim()) ||
+        (typeof entry.user?.user?.displayName === 'string' && entry.user.user.displayName.trim()) ||
+        (typeof nestedEmail?.name === 'string' && nestedEmail.name.trim()) ||
+        reactorEmail ||
+        'Someone';
+      const reactorId =
+        (typeof entry.user?.id === 'string' && entry.user.id.trim()) ||
+        (typeof entry.user?.user?.id === 'string' && entry.user.user.id.trim()) ||
+        undefined;
+      addReaction(rawType, { ID: reactorId, Name: reactorName, Email: reactorEmail });
+    }
+  }
+
+  if (Array.isArray(obj.singleValueExtendedProperties)) {
+    for (const prop of obj.singleValueExtendedProperties) {
+      if (!prop || typeof prop !== 'object') continue;
+      const rec = prop as { id?: unknown; value?: unknown };
+      const propId = typeof rec.id === 'string' ? rec.id.trim().toLowerCase() : '';
+      const propVal = typeof rec.value === 'string' ? rec.value.trim() : '';
+      if (!propId || !propVal) continue;
+
+      if (propId.includes('ownerreactiontype')) {
+        // On Org Shared mailboxes, attribute the mailbox owner reaction to the shared mailbox address rather than the syncing user (H2).
+        addReaction(
+          propVal,
+          {
+            Name: isOrgShared ? (selfContext.Email?.trim() || selfDisplay) : selfDisplay,
+            Email: selfContext.Email ?? undefined,
+          },
+          !isOrgShared,
+        );
+      } else if (propId.includes('reactionssummary')) {
+        let jsonText: string | null = propVal.startsWith('{') ? propVal : null;
+        if (!jsonText && propId.startsWith('binary')) {
+          try {
+            const decoded = Buffer.from(propVal, 'base64').toString('utf8').trim();
+            if (decoded.startsWith('{')) {
+              jsonText = decoded;
+            }
+          } catch {
+            jsonText = null;
+          }
+        }
+        if (jsonText) {
+          try {
+            const parsed = JSON.parse(jsonText) as {
+              ReactionsSummary?: Array<{
+                ReactionType?: unknown;
+                Reactors?: Array<{ Name?: unknown; Email?: unknown }>;
+              }>;
+            };
+            if (Array.isArray(parsed.ReactionsSummary)) {
+              for (const summaryItem of parsed.ReactionsSummary) {
+                const rType = typeof summaryItem?.ReactionType === 'string' ? summaryItem.ReactionType : '';
+                if (!rType.trim() || !Array.isArray(summaryItem.Reactors)) continue;
+                for (const reactor of summaryItem.Reactors) {
+                  addReaction(rType, {
+                    Name: typeof reactor?.Name === 'string' ? reactor.Name : undefined,
+                    Email: typeof reactor?.Email === 'string' ? reactor.Email : undefined,
+                  });
+                }
+              }
+            }
+          } catch {
+            // Ignore non-JSON or opaque Exchange extended property blobs safely.
+          }
+        }
+      }
+    }
+  }
+
+  return [...buckets.values()].map((b) => ({
+    Emoji: b.Emoji,
+    ReactionType: b.ReactionType,
+    Count: b.Users.size,
+    Users: [...b.Users.values()],
+    ReactedByMe: b.ReactedByMe,
+  }));
 }
 
 interface PagedFetchResult {
   Messages: GetMessageMessage[];
   SourceMetadataByMessageId: Map<string, ExtractedSourceItemMetadata>;
+  /** True when reaction fields were requested via `$expand` or returned directly by Graph so removals clear stale state (M3). */
+  ReactionsSynced?: boolean;
 }
 
 /**
@@ -2520,6 +2894,8 @@ async function fetchAllMessagesPaged(
   pageSize: number = SYNC_PAGE_SIZE,
   excludeFolders?: ReadonlyArray<string>,
   includeFolders?: ReadonlyArray<string>,
+  selfDisplayName?: string | null,
+  isOrgShared: boolean = false,
 ): Promise<PagedFetchResult> {
   const seen = new Set<string>();
   const collected: GetMessageMessage[] = [];
@@ -2578,6 +2954,11 @@ async function fetchAllMessagesPaged(
       const senderName = ExtractSenderNameFromSourceItem(sourceArr[i]);
       const senderAddress = extractSenderAddressFromSourceItem(sourceArr[i]);
       const sourceTags = extractSourceTagsFromSourceItem(sourceArr[i]);
+      const reactions = ParseOutlookGraphReactions(sourceArr[i], {
+        Email: mailbox,
+        DisplayName: selfDisplayName,
+        IsOrgShared: isOrgShared,
+      });
       if (
         declaredBody.ContentType !== 'unknown' ||
         internetMessageId !== null ||
@@ -2586,7 +2967,8 @@ async function fetchAllMessagesPaged(
         parentFolderId !== null ||
         senderName !== null ||
         senderAddress !== null ||
-        sourceTags.length > 0
+        sourceTags.length > 0 ||
+        reactions.length > 0
       ) {
         sourceMetadataByMessageId.set(id, {
           DeclaredBody: declaredBody,
@@ -2597,6 +2979,7 @@ async function fetchAllMessagesPaged(
           ...(senderName !== null ? { SenderName: senderName } : {}),
           ...(senderAddress !== null ? { SenderAddress: senderAddress } : {}),
           ...(sourceTags.length > 0 ? { SourceTags: sourceTags } : {}),
+          ...(reactions.length > 0 ? { Reactions: reactions } : {}),
         });
       }
     }
@@ -2907,9 +3290,42 @@ export class OutlookGraphInboxProvider extends AudienceAwareChannelProviderBase 
     DeletionSemantics: 'ProbeConfirmed',
     ExternalAudienceAware: true,
     SupportsProviderSearch: true,
+    SupportsReactions: true,
+    ReactionCapabilities: {
+      Supported: true,
+      AllowedEmojis: OUTLOOK_EMAIL_ALLOWED_EMOJIS,
+      SupportsRemove: true,
+      MaxPerMessagePerUser: 1,
+    },
     SupportsSourceTags: true,
     SupportsSourceCorrelationMetadata: true,
   };
+
+  public override GetReactionCapabilities(channelType: InboxChannelType): InboxReactionCapabilities {
+    if (channelType === 'Email' || channelType === 'Shared Mailbox') {
+      return {
+        Supported: true,
+        AllowedEmojis: [...OUTLOOK_EMAIL_ALLOWED_EMOJIS],
+        SupportsRemove: true,
+        MaxPerMessagePerUser: 1,
+      };
+    }
+    return { ...UNSUPPORTED_REACTION_CAPABILITIES };
+  }
+
+  public override async AddMessageReaction(
+    ctx: InboxChannelProviderContext,
+    input: InboxMessageReactionInput,
+  ): Promise<InboxToggleReactionResult> {
+    return graphToggleOutlookEmailReaction(ctx, this, input, 'add');
+  }
+
+  public override async RemoveMessageReaction(
+    ctx: InboxChannelProviderContext,
+    input: InboxMessageReactionInput,
+  ): Promise<InboxToggleReactionResult> {
+    return graphToggleOutlookEmailReaction(ctx, this, input, 'remove');
+  }
 
   public async SyncAccount(
     ctx: InboxChannelProviderContext,
@@ -2918,7 +3334,7 @@ export class OutlookGraphInboxProvider extends AudienceAwareChannelProviderBase 
     const { driver, credentials, mailbox } = await resolveGraphProviderAndCredentials(ctx, false);
     const receivedAfter = parseCursorReceivedAfter(ctx.Account.SyncCursorJSON, forceFullSync);
     const includedFolders = ParseAccountIncludedFolders(ctx.Account.SyncPolicyJSON);
-    const fetched = await fetchAllMessagesPaged(
+    const fetched = await fetchOutlookMessagesWithReactionExpandFallback(
       driver,
       credentials,
       mailbox,
@@ -2927,6 +3343,10 @@ export class OutlookGraphInboxProvider extends AudienceAwareChannelProviderBase 
       SYNC_PAGE_SIZE,
       GRAPH_SYNC_EXCLUDED_FOLDERS,
       includedFolders,
+      ctx.Account.AccountScope === 'Org Shared'
+        ? (ctx.Account.DisplayLabel || mailbox)
+        : ctx.Principal.ContextUser.Name,
+      ctx.Account.AccountScope === 'Org Shared',
     );
     const attachmentsByMessageId = await fetchOutlookMessageAttachmentsBatch(
       driver,
@@ -2946,6 +3366,7 @@ export class OutlookGraphInboxProvider extends AudienceAwareChannelProviderBase 
       fetched.Messages,
       fetched.SourceMetadataByMessageId,
       attachmentsByMessageId,
+      Boolean(fetched.ReactionsSynced),
       sentFolderIds,
     );
   }
@@ -3071,6 +3492,160 @@ export class OutlookGraphInboxProvider extends AudienceAwareChannelProviderBase 
     input: InboxSourceCorrelationInput,
   ): Promise<InboxSourceCorrelationResult> {
     return graphWriteSourceCorrelationMetadata(ctx, input);
+  }
+}
+
+async function fetchOutlookMessagesWithReactionExpandFallback(
+  driver: BaseCommunicationProvider,
+  credentials: ProviderCredentialsBase,
+  mailbox: string,
+  receivedAfter: Date | undefined,
+  baseContextData: Record<string, unknown>,
+  pageSize: number,
+  excludeFolders: ReadonlyArray<string>,
+  includeFolders?: ReadonlyArray<string>,
+  selfDisplayName?: string | null,
+  isOrgShared: boolean = false,
+): Promise<PagedFetchResult> {
+  try {
+    const res = await fetchAllMessagesPaged(
+      driver,
+      credentials,
+      mailbox,
+      receivedAfter,
+      { ...baseContextData, Expand: OUTLOOK_REACTIONS_EXPAND_CLAUSE },
+      pageSize,
+      excludeFolders,
+      includeFolders,
+      selfDisplayName,
+      isOrgShared,
+    );
+    return { ...res, ReactionsSynced: true };
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    // Retry cleanly without `$expand` if the tenant or mock provider does not support extended property expansion.
+    if (/expand|extendedpropert|bad\s*request|\b400\b|\b501\b/i.test(msg)) {
+      const res = await fetchAllMessagesPaged(
+        driver,
+        credentials,
+        mailbox,
+        receivedAfter,
+        baseContextData,
+        pageSize,
+        excludeFolders,
+        includeFolders,
+        selfDisplayName,
+        isOrgShared,
+      );
+      return { ...res, ReactionsSynced: false };
+    }
+    throw err;
+  }
+}
+
+async function graphToggleOutlookEmailReaction(
+  ctx: InboxChannelProviderContext,
+  provider: BaseInboxChannelProvider,
+  input: InboxMessageReactionInput,
+  action: 'add' | 'remove',
+): Promise<InboxToggleReactionResult> {
+  const channelType = input.ChannelType ?? DeriveSourceChannelKind(ctx.ChannelType);
+  const caps = provider.GetReactionCapabilities(channelType);
+  const validation = ValidateReactionAgainstCapabilities(caps, input.Emoji || input.ReactionType || '', action);
+  if (validation.Valid === false) {
+    return {
+      Success: false,
+      PropagatedToSource: false,
+      ErrorMessage: validation.ErrorMessage,
+    };
+  }
+
+  const providerMessageId = input.ProviderMessageID?.trim() ?? '';
+  if (!providerMessageId || IsPlaceholderProviderMessageId(providerMessageId)) {
+    return {
+      Success: false,
+      PropagatedToSource: false,
+      ErrorMessage: 'Cannot react to an unsent or placeholder Outlook message.',
+    };
+  }
+
+  const outlookReactionType = MapOutlookEmojiToReactionType(validation.CanonicalEmoji);
+  if (!outlookReactionType) {
+    return {
+      Success: false,
+      PropagatedToSource: false,
+      ErrorMessage: `Reaction '${validation.CanonicalEmoji}' is not supported for Microsoft 365 Outlook Email.`,
+    };
+  }
+
+  const resolved = await resolveGraphRestEndpoint(ctx);
+  if (resolved.Ok === false) {
+    return {
+      Success: false,
+      PropagatedToSource: false,
+      ErrorMessage: resolved.ErrorMessage,
+    };
+  }
+
+  const endpointAction = action === 'remove' ? 'unsetReaction' : 'setReaction';
+  const v1Url = `${resolved.Endpoint.MessagesBaseUrl}/${encodeURIComponent(providerMessageId)}/${endpointAction}`;
+  const headers: Record<string, string> = {
+    Authorization: `Bearer ${resolved.Endpoint.AccessToken}`,
+    'Content-Type': 'application/json',
+    Accept: 'application/json',
+    Prefer: 'IdType="ImmutableId"',
+  };
+  const body = JSON.stringify({ reactionType: outlookReactionType });
+
+  try {
+    let res = await fetch(v1Url, { method: 'POST', headers, body });
+    if (res.ok) {
+      return { Success: true, PropagatedToSource: true };
+    }
+    // Graph returns 400 (unknown OData action), 404, 405, or 501 when mail reactions are unsupported on v1.0.
+    if (res.status === 400 || res.status === 404 || res.status === 405 || res.status === 501) {
+      const betaUrl = v1Url.startsWith(GRAPH_V1_BASE_URL)
+        ? `${GRAPH_BETA_BASE_URL}${v1Url.slice(GRAPH_V1_BASE_URL.length)}`
+        : null;
+      if (betaUrl) {
+        res = await fetch(betaUrl, { method: 'POST', headers, body });
+        if (res.ok) {
+          return { Success: true, PropagatedToSource: true };
+        }
+      }
+      return {
+        Success: false,
+        PropagatedToSource: false,
+        ErrorMessage: `Microsoft Graph does not currently support Outlook email reactions on this tenant/mailbox (HTTP ${res.status}).`,
+      };
+    }
+    if (res.status === 401) {
+      return {
+        Success: false,
+        PropagatedToSource: false,
+        ErrorMessage: 'Microsoft 365 authorization expired. Reconnect your Microsoft 365 account to react to emails.',
+      };
+    }
+    if (res.status === 403) {
+      return {
+        Success: false,
+        PropagatedToSource: false,
+        ErrorMessage:
+          'Microsoft Graph denied Outlook email reaction (HTTP 403). Verify Mail.ReadWrite permission and tenant reaction policies.',
+      };
+    }
+    const errText = await res.text().catch(() => '');
+    return {
+      Success: false,
+      PropagatedToSource: false,
+      ErrorMessage: `Microsoft Graph Outlook reaction failed (HTTP ${res.status}): ${errText.slice(0, 200).trim() || res.statusText}`,
+    };
+  } catch (err) {
+    return {
+      Success: false,
+      PropagatedToSource: false,
+      ErrorMessage: `Microsoft Graph Outlook reaction request failed: ${err instanceof Error ? err.message : String(err)}`,
+    };
   }
 }
 
@@ -4402,13 +4977,18 @@ export function ParseTeamsGraphReactions(
       r.user?.application?.displayName?.trim() ||
       'Someone';
     const userKey = (uid || displayName).toLowerCase();
-    if (!bucket.Users.has(userKey)) {
-      bucket.Users.set(userKey, { ...(uid ? { ID: uid } : {}), Name: displayName });
-    }
     const isMe =
       (selfIdLower.length > 0 && uid.toLowerCase() === selfIdLower) ||
       (selfEmailLower.length > 0 && (member?.Address ?? '').toLowerCase() === selfEmailLower) ||
       (selfNameLower.length > 0 && displayName.toLowerCase() === selfNameLower);
+    if (!bucket.Users.has(userKey)) {
+      bucket.Users.set(userKey, {
+        ...(uid ? { ID: uid } : {}),
+        ...(member?.Address?.trim() ? { Email: member.Address.trim() } : {}),
+        Name: displayName,
+        ...(isMe ? { IsSelf: true } : {}),
+      });
+    }
     if (isMe) {
       bucket.ReactedByMe = true;
     }
@@ -5130,9 +5710,25 @@ export class TeamsDelegatedChatInboxProvider extends AudienceAwareChannelProvide
     ExternalAudienceAware: true,
     SupportsProviderSearch: true,
     SupportsReactions: true,
+    ReactionCapabilities: {
+      Supported: true,
+      AllowedEmojis: TEAMS_ALLOWED_EMOJIS,
+      SupportsRemove: true,
+    },
     SupportsSourceTags: false,
     SupportsSourceCorrelationMetadata: false,
   };
+
+  public override GetReactionCapabilities(channelType: InboxChannelType): InboxReactionCapabilities {
+    if (channelType === 'Teams') {
+      return {
+        Supported: true,
+        AllowedEmojis: [...TEAMS_ALLOWED_EMOJIS],
+        SupportsRemove: true,
+      };
+    }
+    return { ...UNSUPPORTED_REACTION_CAPABILITIES };
+  }
 
   /**
    * Preserve tenant-aware Teams chat participant external classification instead of
@@ -6048,13 +6644,41 @@ export class TeamsDelegatedChatInboxProvider extends AudienceAwareChannelProvide
     };
   }
 
-  public override async ToggleReaction(
+  public override async AddMessageReaction(
     ctx: InboxChannelProviderContext,
-    input: InboxToggleReactionInput,
+    input: InboxMessageReactionInput,
   ): Promise<InboxToggleReactionResult> {
+    return this.toggleTeamsGraphReaction(ctx, input, 'add');
+  }
+
+  public override async RemoveMessageReaction(
+    ctx: InboxChannelProviderContext,
+    input: InboxMessageReactionInput,
+  ): Promise<InboxToggleReactionResult> {
+    return this.toggleTeamsGraphReaction(ctx, input, 'remove');
+  }
+
+  private async toggleTeamsGraphReaction(
+    ctx: InboxChannelProviderContext,
+    input: InboxMessageReactionInput,
+    action: 'add' | 'remove',
+  ): Promise<InboxToggleReactionResult> {
+    const channelType = input.ChannelType ?? 'Teams';
+    const caps = this.GetReactionCapabilities(channelType);
+    const validation = ValidateReactionAgainstCapabilities(caps, input.Emoji || input.ReactionType || '', action);
+    if (validation.Valid === false) {
+      return {
+        Success: false,
+        PropagatedToSource: false,
+        ErrorMessage: validation.ErrorMessage,
+      };
+    }
+
     const { accessToken } = await resolveTeamsDelegatedToken(ctx);
     let chatId = input.ThreadProviderID.trim();
     if (chatId.startsWith('teams-')) chatId = chatId.slice('teams-'.length);
+    let teamsTeamId = '';
+    let teamsChannelId = '';
     let teamsMsgId = input.ProviderMessageID.trim();
     const msgPrefix = `teams-${chatId}-`;
     if (chatId && teamsMsgId.startsWith(msgPrefix)) {
@@ -6062,26 +6686,36 @@ export class TeamsDelegatedChatInboxProvider extends AudienceAwareChannelProvide
     }
     if (input.MetadataJSON) {
       try {
-        const meta = JSON.parse(input.MetadataJSON) as { teamsChatId?: string; teamsMessageId?: string };
+        const meta = JSON.parse(input.MetadataJSON) as {
+          teamsChatId?: string;
+          teamsTeamId?: string;
+          teamsChannelId?: string;
+          teamsMessageId?: string;
+        };
         if (meta.teamsChatId?.trim()) chatId = meta.teamsChatId.trim();
+        if (meta.teamsTeamId?.trim()) teamsTeamId = meta.teamsTeamId.trim();
+        if (meta.teamsChannelId?.trim()) teamsChannelId = meta.teamsChannelId.trim();
         if (meta.teamsMessageId?.trim()) teamsMsgId = meta.teamsMessageId.trim();
       } catch {
         // use parsed IDs
       }
     }
-    if (!chatId || !teamsMsgId) {
+
+    const isChannelMessage = Boolean(teamsTeamId && teamsChannelId);
+    if ((!isChannelMessage && !chatId) || !teamsMsgId) {
       return {
         Success: false,
         PropagatedToSource: false,
-        ErrorMessage: 'Teams message is missing Graph chat/message identifiers.',
+        ErrorMessage: 'Teams message is missing Graph chat/channel message identifiers.',
       };
     }
 
-    const endpoint = input.Action === 'remove' ? 'unsetReaction' : 'setReaction';
-    const normalizedType = NormalizeReactionTypeForTeams(input.ReactionType);
-    // Microsoft Graph v1.0 chatMessage: setReaction / unsetReaction uses root /chats/... and requires a Unicode emoji reactionType.
-    const reactionType = MapTeamsReactionTypeToEmoji(normalizedType);
-    const url = `${GRAPH_V1_BASE_URL}/chats/${encodeURIComponent(chatId)}/messages/${encodeURIComponent(teamsMsgId)}/${endpoint}`;
+    const endpoint = action === 'remove' ? 'unsetReaction' : 'setReaction';
+    // Microsoft Graph v1.0 chatMessage: setReaction / unsetReaction uses root /chats/... or /teams/.../channels/... and requires a Unicode emoji reactionType.
+    const reactionType = validation.CanonicalEmoji;
+    const url = isChannelMessage
+      ? `${GRAPH_V1_BASE_URL}/teams/${encodeURIComponent(teamsTeamId)}/channels/${encodeURIComponent(teamsChannelId)}/messages/${encodeURIComponent(teamsMsgId)}/${endpoint}`
+      : `${GRAPH_V1_BASE_URL}/chats/${encodeURIComponent(chatId)}/messages/${encodeURIComponent(teamsMsgId)}/${endpoint}`;
     const res = await fetch(url, {
       method: 'POST',
       headers: {
@@ -6218,14 +6852,55 @@ export class MJCollaborationInboxProvider extends AudienceAwareChannelProviderBa
     ExternalAudienceAware: true,
     SupportsProviderSearch: true,
     SupportsReactions: true,
+    ReactionCapabilities: {
+      Supported: true,
+      AllowedEmojis: null,
+      SupportsRemove: true,
+    },
     SupportsSourceTags: false,
     SupportsSourceCorrelationMetadata: false,
   };
 
-  public override async ToggleReaction(
+  public override GetReactionCapabilities(channelType: InboxChannelType): InboxReactionCapabilities {
+    if (channelType === 'Collaboration') {
+      return {
+        Supported: true,
+        AllowedEmojis: null,
+        SupportsRemove: true,
+      };
+    }
+    return { ...UNSUPPORTED_REACTION_CAPABILITIES };
+  }
+
+  public override async AddMessageReaction(
     _ctx: InboxChannelProviderContext,
-    _input: InboxToggleReactionInput,
+    input: InboxMessageReactionInput,
   ): Promise<InboxToggleReactionResult> {
+    const channelType = input.ChannelType ?? 'Collaboration';
+    const validation = ValidateReactionAgainstCapabilities(
+      this.GetReactionCapabilities(channelType),
+      input.Emoji || input.ReactionType || '',
+      'add',
+    );
+    if (validation.Valid === false) {
+      return { Success: false, PropagatedToSource: false, ErrorMessage: validation.ErrorMessage };
+    }
+    return { Success: true, PropagatedToSource: true };
+  }
+
+  public override async RemoveMessageReaction(
+    _ctx: InboxChannelProviderContext,
+    input: InboxMessageReactionInput,
+  ): Promise<InboxToggleReactionResult> {
+    const channelType = input.ChannelType ?? 'Collaboration';
+    const validation = ValidateReactionAgainstCapabilities(
+      this.GetReactionCapabilities(channelType),
+      input.Emoji || input.ReactionType || '',
+      'remove',
+    );
+    if (validation.Valid === false) {
+      return { Success: false, PropagatedToSource: false, ErrorMessage: validation.ErrorMessage };
+    }
     return { Success: true, PropagatedToSource: true };
   }
 
@@ -7594,9 +8269,42 @@ export class SharedMailboxInboxProvider extends AudienceAwareChannelProviderBase
     DeletionSemantics: 'ProbeConfirmed',
     ExternalAudienceAware: true,
     SupportsProviderSearch: true,
+    SupportsReactions: true,
+    ReactionCapabilities: {
+      Supported: true,
+      AllowedEmojis: OUTLOOK_EMAIL_ALLOWED_EMOJIS,
+      SupportsRemove: true,
+      MaxPerMessagePerUser: 1,
+    },
     SupportsSourceTags: true,
     SupportsSourceCorrelationMetadata: true,
   };
+
+  public override GetReactionCapabilities(channelType: InboxChannelType): InboxReactionCapabilities {
+    if (channelType === 'Email' || channelType === 'Shared Mailbox') {
+      return {
+        Supported: true,
+        AllowedEmojis: [...OUTLOOK_EMAIL_ALLOWED_EMOJIS],
+        SupportsRemove: true,
+        MaxPerMessagePerUser: 1,
+      };
+    }
+    return { ...UNSUPPORTED_REACTION_CAPABILITIES };
+  }
+
+  public override async AddMessageReaction(
+    ctx: InboxChannelProviderContext,
+    input: InboxMessageReactionInput,
+  ): Promise<InboxToggleReactionResult> {
+    return graphToggleOutlookEmailReaction(ctx, this, input, 'add');
+  }
+
+  public override async RemoveMessageReaction(
+    ctx: InboxChannelProviderContext,
+    input: InboxMessageReactionInput,
+  ): Promise<InboxToggleReactionResult> {
+    return graphToggleOutlookEmailReaction(ctx, this, input, 'remove');
+  }
 
   public async SyncAccount(
     ctx: InboxChannelProviderContext,
@@ -7604,7 +8312,7 @@ export class SharedMailboxInboxProvider extends AudienceAwareChannelProviderBase
   ): Promise<InboxChannelSyncResult> {
     const { driver, credentials, mailbox } = await resolveGraphProviderAndCredentials(ctx, false);
     const receivedAfter = parseCursorReceivedAfter(ctx.Account.SyncCursorJSON, forceFullSync);
-    const fetched = await fetchAllMessagesPaged(
+    const fetched = await fetchOutlookMessagesWithReactionExpandFallback(
       driver,
       credentials,
       mailbox,
@@ -7612,6 +8320,9 @@ export class SharedMailboxInboxProvider extends AudienceAwareChannelProviderBase
       { Email: mailbox, ReturnAsPlainText: true, UseImmutableId: true },
       SYNC_PAGE_SIZE,
       GRAPH_SYNC_EXCLUDED_FOLDERS,
+      undefined,
+      ctx.Account.DisplayLabel || mailbox,
+      true,
     );
     const sentFolderIds = await resolveSentFolderIdsForMailSync(
       driver,
@@ -7624,6 +8335,7 @@ export class SharedMailboxInboxProvider extends AudienceAwareChannelProviderBase
       fetched.Messages,
       fetched.SourceMetadataByMessageId,
       undefined,
+      Boolean(fetched.ReactionsSynced),
       sentFolderIds,
     );
   }
@@ -7768,15 +8480,71 @@ export class LocalJsonMultiSourceInboxProvider extends AudienceAwareChannelProvi
   public readonly DriverClass = 'LocalJsonMultiSource';
   public readonly Capabilities: InboxChannelCapabilities = {
     ...BuildLocalJsonSourceCapabilities('Email'),
-    SupportsReactions: true,
+    SupportsReactions: false,
+    ReactionCapabilities: { ...UNSUPPORTED_REACTION_CAPABILITIES },
     SupportsSourceTags: true,
     SupportsSourceCorrelationMetadata: true,
   };
 
-  public override async ToggleReaction(
-    _ctx: InboxChannelProviderContext,
-    _input: InboxToggleReactionInput,
+  public override GetReactionCapabilities(channelType: InboxChannelType): InboxReactionCapabilities {
+    if (channelType === 'Slack' || channelType === 'Collaboration') {
+      return {
+        Supported: true,
+        AllowedEmojis: null,
+        SupportsRemove: true,
+      };
+    }
+    if (channelType === 'Teams') {
+      return {
+        Supported: true,
+        AllowedEmojis: [...TEAMS_ALLOWED_EMOJIS],
+        SupportsRemove: true,
+      };
+    }
+    return { ...UNSUPPORTED_REACTION_CAPABILITIES };
+  }
+
+  public override async AddMessageReaction(
+    ctx: InboxChannelProviderContext,
+    input: InboxMessageReactionInput,
   ): Promise<InboxToggleReactionResult> {
+    return this.toggleLocalReaction(ctx, input, 'add');
+  }
+
+  public override async RemoveMessageReaction(
+    ctx: InboxChannelProviderContext,
+    input: InboxMessageReactionInput,
+  ): Promise<InboxToggleReactionResult> {
+    return this.toggleLocalReaction(ctx, input, 'remove');
+  }
+
+  private toggleLocalReaction(
+    ctx: InboxChannelProviderContext,
+    input: InboxMessageReactionInput,
+    action: 'add' | 'remove',
+  ): InboxToggleReactionResult {
+    const channelType =
+      input.ChannelType ??
+      DeriveSourceChannelKindFromProviderThreadId(input.ThreadProviderID) ??
+      'Email';
+    const caps = this.GetReactionCapabilities(channelType);
+    const validation = ValidateReactionAgainstCapabilities(caps, input.Emoji || input.ReactionType || '', action);
+    if (validation.Valid === false) {
+      return {
+        Success: false,
+        PropagatedToSource: false,
+        ErrorMessage: validation.ErrorMessage,
+      };
+    }
+    const metaKey = this.buildLocalMetaKey(ctx.Account.ID, input.ProviderMessageID);
+    const existing = this.localReactionsByKey.get(metaKey) ?? [];
+    const next =
+      action === 'remove'
+        ? existing.filter((r) => r !== validation.CanonicalEmoji)
+        : existing.includes(validation.CanonicalEmoji)
+          ? existing
+          : [...existing, validation.CanonicalEmoji];
+    this.localReactionsByKey.set(metaKey, next);
     return { Success: true, PropagatedToSource: true };
   }
   private readonly overlayDrivers = new Map<string, LocalJsonCommunicationProvider>();
@@ -9317,6 +10085,7 @@ async function persistFetchedMessages(
   messages: ReadonlyArray<GetMessageMessage>,
   sourceMetadataByMessageId?: Map<string, ExtractedSourceItemMetadata>,
   attachmentsByMessageId?: Map<string, PersistedInboxAttachmentMetadata[]>,
+  reactionsSynced: boolean = false,
   sentFolderIds?: ReadonlySet<string>,
 ): Promise<InboxChannelSyncResult> {
   const internalDomains = ctx.InternalDomains ?? [];
@@ -9379,6 +10148,9 @@ async function persistFetchedMessages(
       OutboundVerified: outboundVerified,
       ...(sourceMeta?.SourceTags && sourceMeta.SourceTags.length > 0
         ? { SourceTags: sourceMeta.SourceTags }
+        : {}),
+      ...(reactionsSynced || (sourceMeta?.Reactions && sourceMeta.Reactions.length > 0)
+        ? { ExtraMetadata: { reactions: sourceMeta?.Reactions ?? [] } }
         : {}),
       CursorTimestampMs: Number.isFinite(receivedMs) ? receivedMs : null,
     });

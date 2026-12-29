@@ -4,6 +4,7 @@
  */
 
 export * from './dom-helpers.js';
+export * from './chat-html-sanitizer.js';
 export * from './thread-list.controller.js';
 export * from './thread-detail.controller.js';
 export * from './composer.controller.js';
@@ -13,6 +14,7 @@ export * from './channel-registry.controller.js';
 export * from './attach-modal.controller.js';
 export * from './attachment-preview-modal.controller.js';
 export * from './message-action-popover.controller.js';
+export * from './reaction-bar.js';
 export * from './rules.controller.js';
 export * from './views-advanced-modal.controller.js';
 export * from './workspace.controller.js';

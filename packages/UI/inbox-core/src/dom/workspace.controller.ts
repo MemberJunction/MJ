@@ -11,6 +11,7 @@
  * - Dedicated load-error UI with Retry distinct from 0-accounts onboarding CTA
  */
 
+import { IsChatStreamThread } from '../engines/chat-stream.engine.js';
 import {
   CreateThreadReplyDraft,
   IsChatChannelThread,
@@ -472,6 +473,7 @@ export class MJInboxWorkspaceController {
   public UpdateCurrentUserAddress(address: string | null): void {
     this.currentUserAddress = address;
     this.composerCtrl?.Update({ CurrentUserAddress: address });
+    this.threadDetailCtrl?.Update({ CurrentUserAddress: address });
   }
 
   /** Apply persisted or updated multi-pane layout dimensions & collapsed states without firing `OnLayoutChange`. */
@@ -1096,8 +1098,14 @@ export class MJInboxWorkspaceController {
         ? this.messageActionOffers
         : [];
 
+    if (this.readerPaneEl) {
+      this.readerPaneEl.dataset['threadMode'] =
+        selectedThread && IsChatStreamThread(selectedThread) ? 'chat' : 'email';
+    }
+
     this.threadDetailCtrl?.Update({
       Thread: selectedThread,
+      CurrentUserAddress: this.currentUserAddress,
       AccountAddress: selectedAccountAddress,
       BusyChatCollapseThreshold: this.streamState.BusyChatCollapseThreshold,
       HiddenUndoneMessageIDs: [...this.restoredUndoneMessageIds],
@@ -1112,6 +1120,10 @@ export class MJInboxWorkspaceController {
       OnExecuteThreadAction: (threadID, action) => this.executeThreadAction(threadID, action),
       OnRetryHydrateThread: this.callbacks.OnRetryHydrateThread,
       OnOpenAttachModal: (thread) => this.attachModalCtrl?.Open(thread),
+      OnReplyToMessage: () => this.composerCtrl?.FocusEditor(),
+      OnQuoteMessage: (message, snippet) =>
+        this.composerCtrl?.InsertQuotedMessage(message.SenderName, snippet),
+      OnNotifyInfo: (msg) => this.pushToast(msg, 'info'),
       HtmlEmailCanvasMode: this.layoutPrefs.HtmlEmailCanvasMode ?? 'match-theme',
       OnGetAttachmentContent: this.callbacks.OnGetAttachmentContent,
       OnPreviewAttachment: (message, attachment) => {
@@ -1219,6 +1231,9 @@ export class MJInboxWorkspaceController {
       OnAfterDraftReply: this.callbacks.OnAfterDraftReply,
       OnDraftReply: this.callbacks.OnDraftReply,
     });
+
+    // Re-anchor chat stream scroll AFTER composer dock has finished sizing so final messages are never cut off.
+    this.threadDetailCtrl?.EnsureChatAnchoredAtBottom();
 
     if (this.rightRailSlotEl) {
       this.populateAgentSlot(doc, this.rightRailSlotEl, 'RightRailSlot');
