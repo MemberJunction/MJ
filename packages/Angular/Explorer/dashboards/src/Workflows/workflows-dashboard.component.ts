@@ -1,5 +1,5 @@
 import { WorkflowStudioComponent, type WorkflowStudioContext } from '@memberjunction/ng-workflow-studio';
-import type { WorkflowPublishOutput } from '@memberjunction/ai-core-plus';
+import type { WorkflowOpenDraftOutput, WorkflowPublishOutput } from '@memberjunction/ai-core-plus';
 import type { WorkflowAccountBinding } from '@memberjunction/workflow-studio-core/dom';
 import type { PendingAttachment } from '@memberjunction/ng-composer';
 import { AfterViewInit, ChangeDetectionStrategy, ChangeDetectorRef, Component, Input, OnDestroy, ViewChild, ViewContainerRef, inject } from '@angular/core';
@@ -783,6 +783,21 @@ export class WorkflowsDashboardComponent extends BaseDashboard implements AfterV
         this.NewDraft = null;
         this.UpdateQueryParams({workflow:result.AgentID,draft:null,tab:'canvas'});
         void this.loadData();
+    }
+
+    public OnDraftCloned(result: WorkflowOpenDraftOutput): void {
+        if (!result.ArtifactID) return;
+        this.resetStudio();
+        this.DraftArtifactID = result.ArtifactID;
+        this.ActiveStudioWorkflow = {
+            ...this.newItem(result.Draft.Agent.Name || 'Workflow copy'),
+            ID: '',
+            DraftArtifactID: result.ArtifactID,
+            IsUnpublishedDraft: true,
+        };
+        this.UpdateQueryParams({ draft: result.ArtifactID, workflow: null, tab: 'canvas' });
+        this.publishAgentContext();
+        this.cdr.markForCheck();
     }
 
     /** Opens a saved workflow or unpublished draft inside the In-App Studio with query-param persistence. */
