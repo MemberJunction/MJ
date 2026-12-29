@@ -74,7 +74,7 @@ import {
     ParseMediaProjectContent,
     SerializeMediaProjectFromYDoc,
     ValidateMediaYDocState,
-    WriteMediaProjectToYDoc
+    WriteMediaProjectToYDocDetailed
 } from '@memberjunction/artifacts-core';
 
 function readWorkflow(doc: Y.Doc): string | null {
@@ -89,8 +89,15 @@ function readMedia(doc: Y.Doc): string | null {
     return SerializeMediaProjectFromYDoc(doc);
 }
 
+function writeMediaDetailed(doc: Y.Doc, content: string): { Written: boolean; Reason?: string } {
+    const result = WriteMediaProjectToYDocDetailed(doc, content, { Transact: false });
+    return result.Written
+        ? { Written: true }
+        : { Written: false, Reason: result.Errors[0] ?? 'Invalid MediaProjectSpec content.' };
+}
+
 function writeMedia(doc: Y.Doc, content: string): boolean {
-    return WriteMediaProjectToYDoc(doc, content, { Transact: false });
+    return writeMediaDetailed(doc, content).Written;
 }
 
 function isLegacyVideoGenerationSpecJson(content: string): boolean {
@@ -219,6 +226,8 @@ export interface ConcurrentDocumentMergeResult {
     MergedText: string;
     HadConflict: boolean;
     RejectedAgentHunks: RejectedAgentMergeHunk[];
+    /** Present when a merged structured document (e.g., MediaProjectSpec) fails post-merge validation. */
+    ValidationError?: string;
 }
 
 /** Default TTL (seconds) for single-use WebSocket upgrade tickets. */
@@ -2522,6 +2531,7 @@ export class ArtifactCollaborationServer extends BaseSingleton<ArtifactCollabora
 
                 const tempYText = tempDoc.getText('content');
                 let mutationMergeResult: ConcurrentDocumentMergeResult | null = null;
+                let dryRunRejectionReason: string | undefined;
                 let isStructuredSlideOrSheet = false;
 
                 const preparedMutationWb = await this.preparePreparsedWorkbookIfXlsxIsolated(newContent, null);
@@ -2532,15 +2542,20 @@ export class ArtifactCollaborationServer extends BaseSingleton<ArtifactCollabora
 
                 tempDoc.transact(() => {
                     if (options?.isRestore === true) {
-                        if (tempYText.length > 0) {
-                            tempYText.delete(0, tempYText.length);
-                        }
-                        if (
-                            newContent.length > 0 &&
-                            !writeWorkflow(tempDoc, newContent) &&
-                            !(liveRoom?.IsMedia || HasStructuredMediaProject(tempDoc) ? writeMedia(tempDoc, newContent) : false)
-                        ) {
-                            tempYText.insert(0, newContent);
+                        const isMediaDryRun = liveRoom?.IsMedia === true || HasStructuredMediaProject(tempDoc);
+                        if (isMediaDryRun) {
+                            const mediaRes = writeMediaDetailed(tempDoc, newContent);
+                            if (!mediaRes.Written) {
+                                dryRunRejectionReason = mediaRes.Reason ?? 'Invalid MediaProjectSpec content.';
+                                return;
+                            }
+                        } else {
+                            if (tempYText.length > 0) {
+                                tempYText.delete(0, tempYText.length);
+                            }
+                            if (newContent.length > 0 && !writeWorkflow(tempDoc, newContent)) {
+                                tempYText.insert(0, newContent);
+                            }
                         }
                         this.syncSlideDeckStructuresIfPresent(tempDoc, newContent);
                         this.syncSpreadsheetStructuresIfPresent(tempDoc, newContent, null, {
@@ -2555,6 +2570,10 @@ export class ArtifactCollaborationServer extends BaseSingleton<ArtifactCollabora
                             previousContent ?? (liveRoom?.IsWorkflow || liveRoom?.IsMedia ? liveRoom.BaseVersionText : undefined),
                             liveRoom?.IsMedia === true
                         );
+                        if (mutationMergeResult?.ValidationError) {
+                            dryRunRejectionReason = mutationMergeResult.ValidationError;
+                            return;
+                        }
                         this.syncSlideDeckStructuresIfPresent(tempDoc, newContent, {
                             preserveConcurrentAdditions: true,
                             baselineContent: previousContent
@@ -2576,6 +2595,13 @@ export class ArtifactCollaborationServer extends BaseSingleton<ArtifactCollabora
                         }
                     }
                 }, options?.isRestore === true ? 'server-restore' : 'server-agent');
+
+                if (dryRunRejectionReason !== undefined) {
+                    return {
+                        Success: false,
+                        ErrorMessage: dryRunRejectionReason
+                    };
+                }
 
                 const mergedContent = this.extractRoomSerializedContent(tempDoc);
                 const resolvedMerge = mutationMergeResult as ConcurrentDocumentMergeResult | null;
@@ -2691,18 +2717,13 @@ export class ArtifactCollaborationServer extends BaseSingleton<ArtifactCollabora
                     mutationMergeResult = room.LastReconciledOobMergeResult;
                 }
             } else if (isRestore || !sameRoomContent(room, authoritativeExisting, newContent)) {
-                room.PreOutOfBandDocState = Y.encodeStateAsUpdate(room.Doc);
+                const preMutationState = Y.encodeStateAsUpdate(room.Doc);
                 const nextEpoch = `epoch-${isRestore ? 'restore-' : ''}${Date.now()}-${randomBytes(4).toString('hex')}`;
-                room.RoomEpoch = nextEpoch;
                 if (isRestore) {
                     const isMatchingBase = sameRoomContent(room, room.BaseVersionText, newContent);
                     const restoreVerId = options?.persistedVersionId ?? (isMatchingBase ? room.BaseVersionID : undefined);
                     const restoreVerNum = options?.persistedVersionNumber ?? (isMatchingBase ? room.BaseVersionNumber : undefined);
-                    room.Doc.transact(() => {
-                        const meta = room.Doc.getMap('meta');
-                        meta.set('roomEpoch', nextEpoch);
-                    }, 'server-restore');
-                    this.applyDeterministicRestoreTextToDoc(
+                    const restoreResult = this.applyDeterministicRestoreTextToDoc(
                         room.Doc,
                         room.ArtifactID,
                         restoreVerId,
@@ -2711,7 +2732,15 @@ export class ArtifactCollaborationServer extends BaseSingleton<ArtifactCollabora
                         'server-restore',
                         room.IsMedia === true
                     );
+                    if (!restoreResult.Applied) {
+                        rejectionReason = restoreResult.ErrorMessage ?? 'Invalid MediaProjectSpec restore content.';
+                        return;
+                    }
+                    room.PreOutOfBandDocState = preMutationState;
+                    room.RoomEpoch = nextEpoch;
                     room.Doc.transact(() => {
+                        const meta = room.Doc.getMap('meta');
+                        meta.set('roomEpoch', nextEpoch);
                         this.syncSlideDeckStructuresIfPresent(room.Doc, newContent);
                         this.syncSpreadsheetStructuresIfPresent(room.Doc, newContent, null, {
                             preparsedWorkbook: preparedLiveMutationWb.workbook,
@@ -2720,8 +2749,6 @@ export class ArtifactCollaborationServer extends BaseSingleton<ArtifactCollabora
                     }, 'server-restore');
                 } else {
                     room.Doc.transact(() => {
-                        const meta = room.Doc.getMap('meta');
-                        meta.set('roomEpoch', nextEpoch);
                         mutationMergeResult = this.applyMinimalTextDiff(
                             yText,
                             yText.toString(),
@@ -2731,6 +2758,12 @@ export class ArtifactCollaborationServer extends BaseSingleton<ArtifactCollabora
                             previousContent ?? (room.IsWorkflow || room.IsMedia ? room.BaseVersionText : undefined),
                             room.IsMedia === true
                         );
+                        if (mutationMergeResult?.ValidationError) {
+                            rejectionReason = mutationMergeResult.ValidationError;
+                            return;
+                        }
+                        const meta = room.Doc.getMap('meta');
+                        meta.set('roomEpoch', nextEpoch);
                         this.syncSlideDeckStructuresIfPresent(room.Doc, newContent, {
                             preserveConcurrentAdditions: true,
                             baselineContent: previousContent
@@ -2751,6 +2784,11 @@ export class ArtifactCollaborationServer extends BaseSingleton<ArtifactCollabora
                             this.applyMinimalTextDiff(yText, yText.toString(), mergedSerialized);
                         }
                     }, 'server-agent');
+                    if (rejectionReason !== undefined) {
+                        return;
+                    }
+                    room.PreOutOfBandDocState = preMutationState;
+                    room.RoomEpoch = nextEpoch;
                 }
                 room.LastModifiedByUser = user;
                 room.DirtyWorkingState = true;
@@ -5266,11 +5304,11 @@ export class ArtifactCollaborationServer extends BaseSingleton<ArtifactCollabora
                 return;
             }
 
-            room.PreOutOfBandDocState = Y.encodeStateAsUpdate(room.Doc);
+            const preRestoreState = Y.encodeStateAsUpdate(room.Doc);
             const preRestoreSv = Y.encodeStateVector(room.Doc);
             const preRestoreSvB64 = BytesToBase64(preRestoreSv);
 
-            this.applyDeterministicRestoreTextToDoc(
+            const restoreResult = this.applyDeterministicRestoreTextToDoc(
                 room.Doc,
                 room.ArtifactID,
                 version.ID,
@@ -5279,6 +5317,15 @@ export class ArtifactCollaborationServer extends BaseSingleton<ArtifactCollabora
                 'server-restore',
                 room.IsMedia === true
             );
+            if (!restoreResult.Applied) {
+                LogError(
+                    `ArtifactCollaborationServer.reconcileOutOfBandVersionIntoRoom rejected invalid Media restore v${version.VersionNumber} (${version.ID}): ${
+                        restoreResult.ErrorMessage ?? 'validation failed'
+                    }`
+                );
+                return;
+            }
+            room.PreOutOfBandDocState = preRestoreState;
             room.Doc.transact(() => {
                 this.syncSlideDeckStructuresIfPresent(room.Doc, targetText);
                 this.syncSpreadsheetStructuresIfPresent(room.Doc, targetText, version.Configuration ?? null, {
@@ -5380,6 +5427,7 @@ export class ArtifactCollaborationServer extends BaseSingleton<ArtifactCollabora
         }
 
         let oobMergeResult: ConcurrentDocumentMergeResult | null = null;
+        let oobValidationError: string | undefined;
         let isStructuredSlideOrSheet = false;
 
         if (alreadyContainsCompactedOps) {
@@ -5404,9 +5452,13 @@ export class ArtifactCollaborationServer extends BaseSingleton<ArtifactCollabora
             room.DirtyVersion = false;
             room.LastCompactedStateVector = Y.encodeStateVector(room.Doc);
         } else if (sameRoomContent(room, liveText, baselineText)) {
-            room.PreOutOfBandDocState = Y.encodeStateAsUpdate(room.Doc);
+            const preOobState = Y.encodeStateAsUpdate(room.Doc);
             room.Doc.transact(() => {
-                this.applyMinimalTextDiff(yText, yText.toString(), targetText, undefined, room.IsMedia === true);
+                const directResult = this.applyMinimalTextDiff(yText, yText.toString(), targetText, undefined, room.IsMedia === true);
+                if (directResult?.ValidationError) {
+                    oobValidationError = directResult.ValidationError;
+                    return;
+                }
                 this.syncSlideDeckStructuresIfPresent(room.Doc, targetText);
                 this.syncSpreadsheetStructuresIfPresent(
                     room.Doc,
@@ -5419,10 +5471,19 @@ export class ArtifactCollaborationServer extends BaseSingleton<ArtifactCollabora
                 );
                 setBaseMeta();
             }, 'server-oob-version');
+            if (oobValidationError !== undefined) {
+                LogError(
+                    `ArtifactCollaborationServer.reconcileOutOfBandVersionIntoRoom rejected invalid Media version v${version.VersionNumber}: ${oobValidationError}`
+                );
+                room.DirtyVersion = true;
+                room.LastCompactedStateVector = null;
+                return;
+            }
+            room.PreOutOfBandDocState = preOobState;
             room.DirtyVersion = false;
             room.LastCompactedStateVector = Y.encodeStateVector(room.Doc);
         } else if (!sameRoomContent(room, baselineText, targetText)) {
-            room.PreOutOfBandDocState = Y.encodeStateAsUpdate(room.Doc);
+            const preOobState = Y.encodeStateAsUpdate(room.Doc);
             room.Doc.transact(() => {
                 oobMergeResult = this.applyMinimalTextDiff(
                     yText,
@@ -5431,6 +5492,10 @@ export class ArtifactCollaborationServer extends BaseSingleton<ArtifactCollabora
                     baselineText,
                     room.IsMedia === true
                 );
+                if (oobMergeResult?.ValidationError) {
+                    oobValidationError = oobMergeResult.ValidationError;
+                    return;
+                }
                 this.syncSlideDeckStructuresIfPresent(room.Doc, targetText, {
                     preserveConcurrentAdditions: true,
                     baselineContent: baselineText
@@ -5461,6 +5526,22 @@ export class ArtifactCollaborationServer extends BaseSingleton<ArtifactCollabora
                 }
                 setBaseMeta();
             }, 'server-oob-version');
+            if (oobValidationError !== undefined) {
+                LogError(
+                    `ArtifactCollaborationServer.reconcileOutOfBandVersionIntoRoom rejected merged Media version v${version.VersionNumber}: ${oobValidationError}`
+                );
+                room.DirtyVersion = true;
+                room.LastCompactedStateVector = null;
+                this.broadcastMergeConflictFrame(room, {
+                    action: 'merge-conflict',
+                    versionId: version.ID,
+                    rejectedHunkCount: Math.max(1, (oobMergeResult as ConcurrentDocumentMergeResult | null)?.RejectedAgentHunks.length ?? 0),
+                    roomEpoch: room.RoomEpoch,
+                    actorUserId: options?.actorUserId ?? version.UserID
+                });
+                return;
+            }
+            room.PreOutOfBandDocState = preOobState;
             const mergedText = this.extractRoomSerializedContent(room.Doc);
             room.DirtyVersion = !sameRoomContent(room, mergedText, targetText);
             room.LastCompactedStateVector = room.DirtyVersion ? null : Y.encodeStateVector(room.Doc);
@@ -6081,11 +6162,7 @@ export class ArtifactCollaborationServer extends BaseSingleton<ArtifactCollabora
         targetText: string,
         origin: string = 'server-restore',
         isMedia: boolean = false
-    ): number {
-        const yText = doc.getText('content');
-        if (yText.length > 0) {
-            yText.delete(0, yText.length);
-        }
+    ): { ClientID: number; Applied: boolean; ErrorMessage?: string } {
         const candidateClientId = this.ComputeDeterministicRestoreClientId(
             doc,
             artifactId,
@@ -6093,13 +6170,27 @@ export class ArtifactCollaborationServer extends BaseSingleton<ArtifactCollabora
             versionNumber,
             targetText
         );
+        if (isMedia || HasStructuredMediaProject(doc)) {
+            const mediaRes = WriteMediaProjectToYDocDetailed(doc, targetText, {
+                Origin: origin,
+                Transact: true
+            });
+            if (!mediaRes.Written) {
+                return {
+                    ClientID: candidateClientId,
+                    Applied: false,
+                    ErrorMessage: mediaRes.Errors[0] ?? 'Invalid MediaProjectSpec restore content.'
+                };
+            }
+            return { ClientID: candidateClientId, Applied: true };
+        }
+        const yText = doc.getText('content');
+        if (yText.length > 0) {
+            yText.delete(0, yText.length);
+        }
         if (doc.getMap(WORKFLOW_DRAFT_MAP).size) {
             doc.transact(() => writeWorkflow(doc, targetText), origin);
-            return candidateClientId;
-        }
-        if (isMedia || HasStructuredMediaProject(doc)) {
-            doc.transact(() => writeMedia(doc, targetText), origin);
-            return candidateClientId;
+            return { ClientID: candidateClientId, Applied: true };
         }
         if (targetText.length > 0) {
             const restoreSeedDoc = new Y.Doc();
@@ -6111,7 +6202,7 @@ export class ArtifactCollaborationServer extends BaseSingleton<ArtifactCollabora
             restoreSeedDoc.destroy();
             Y.applyUpdate(doc, restoreInsertBytes, origin);
         }
-        return candidateClientId;
+        return { ClientID: candidateClientId, Applied: true };
     }
 
     private async createAndHydrateRoom(
@@ -6325,11 +6416,12 @@ export class ArtifactCollaborationServer extends BaseSingleton<ArtifactCollabora
             if (!HasStructuredMediaProject(probe) && ParseMediaProjectContent(text.toString())) {
                 const content = text.toString();
                 probe.clientID = this.deterministicClientIdFromSeed('media:' + seed + ':' + this.computeSha256Hex(content));
+                let wrote = false;
                 probe.transact(() => {
                     text.delete(0, text.length);
-                    writeMedia(probe, content);
+                    wrote = writeMedia(probe, content);
                 }, 'hydrate');
-                if (ValidateMediaYDocState(probe).Valid) {
+                if (wrote && ValidateMediaYDocState(probe).Valid) {
                     Y.applyUpdate(doc, Y.encodeStateAsUpdate(probe), 'hydrate');
                     return { applied: true, changed: true };
                 }
@@ -6528,8 +6620,11 @@ export class ArtifactCollaborationServer extends BaseSingleton<ArtifactCollabora
                         if (room.IsWorkflow) {
                             if (!writeWorkflow(seedDoc, versionTargetText)) throw new Error('Invalid saved Workflow draft.');
                         } else if (room.IsMedia) {
-                            if (versionTargetText && !writeMedia(seedDoc, versionTargetText)) {
-                                throw new Error('Invalid saved MediaProjectSpec.');
+                            if (versionTargetText) {
+                                const seedRes = writeMediaDetailed(seedDoc, versionTargetText);
+                                if (!seedRes.Written) {
+                                    throw new Error(`Invalid saved MediaProjectSpec (${seedRes.Reason ?? 'validation failed'}).`);
+                                }
                             }
                         } else if (versionTargetText) {
                             seedDoc.getText('content').insert(0, versionTargetText);
@@ -6659,8 +6754,8 @@ export class ArtifactCollaborationServer extends BaseSingleton<ArtifactCollabora
                 }
 
                 const nextEpoch = `epoch-${isHydrateRestore ? 'restore-' : ''}${versionRow.ID}-${versionRow.VersionNumber}`;
-                room.RoomEpoch = nextEpoch;
                 let hydrateMergeResult: ConcurrentDocumentMergeResult | null = null;
+                let hydrateValidationFailed = false;
                 let isStructuredSlideOrSheet = false;
                 const keepHydrateMetaKey = `art:${NormalizeUUID(room.ArtifactID)}:v:${versionRow.VersionNumber}`;
                 if (isHydrateRestore) {
@@ -6668,38 +6763,48 @@ export class ArtifactCollaborationServer extends BaseSingleton<ArtifactCollabora
                         versionTargetText,
                         versionRow.Configuration ?? null
                     );
-                    room.PreOutOfBandDocState = Y.encodeStateAsUpdate(room.Doc);
-                    room.Doc.transact(() => {
-                        const meta = room.Doc.getMap('meta');
-                        meta.set('roomEpoch', nextEpoch);
-                    }, 'hydrate');
-                    this.applyDeterministicRestoreTextToDoc(
+                    const preHydrateState = Y.encodeStateAsUpdate(room.Doc);
+                    const restoreRes = this.applyDeterministicRestoreTextToDoc(
                         room.Doc,
                         room.ArtifactID,
                         versionRow.ID,
                         versionRow.VersionNumber,
                         versionTargetText,
-                        'hydrate'
+                        'hydrate',
+                        room.IsMedia === true
                     );
-                    room.Doc.transact(() => {
-                        this.syncSlideDeckStructuresIfPresent(room.Doc, versionTargetText);
-                        this.syncSpreadsheetStructuresIfPresent(
-                            room.Doc,
-                            versionTargetText,
-                            versionRow.Configuration ?? null,
-                            {
-                                preparsedWorkbook: preparedHydrateRestoreWb.workbook,
-                                xlsxHandled: preparedHydrateRestoreWb.xlsxHandled
-                            }
+                    if (!restoreRes.Applied) {
+                        hydrateValidationFailed = true;
+                        LogError(
+                            `ArtifactCollaborationServer.hydrateRoomStateFromDatabase skipped invalid Media restore v${versionRow.VersionNumber}: ${
+                                restoreRes.ErrorMessage ?? 'validation failed'
+                            }`
                         );
-                        if (versionSuggestions.length > 0 || room.Doc.getMap('suggestions').size > 0) {
-                            this.syncSuggestionsIntoDoc(
+                    } else {
+                        room.PreOutOfBandDocState = preHydrateState;
+                        room.RoomEpoch = nextEpoch;
+                        room.Doc.transact(() => {
+                            const meta = room.Doc.getMap('meta');
+                            meta.set('roomEpoch', nextEpoch);
+                            this.syncSlideDeckStructuresIfPresent(room.Doc, versionTargetText);
+                            this.syncSpreadsheetStructuresIfPresent(
                                 room.Doc,
-                                this.parseSuggestionArray(versionSuggestions),
-                                { replace: true }
+                                versionTargetText,
+                                versionRow.Configuration ?? null,
+                                {
+                                    preparsedWorkbook: preparedHydrateRestoreWb.workbook,
+                                    xlsxHandled: preparedHydrateRestoreWb.xlsxHandled
+                                }
                             );
-                        }
-                    }, 'hydrate');
+                            if (versionSuggestions.length > 0 || room.Doc.getMap('suggestions').size > 0) {
+                                this.syncSuggestionsIntoDoc(
+                                    room.Doc,
+                                    this.parseSuggestionArray(versionSuggestions),
+                                    { replace: true }
+                                );
+                            }
+                        }, 'hydrate');
+                    }
                 } else {
                     const initialHydrateSerialized = this.extractRoomSerializedContent(room.Doc);
                     const needsHydrateSheetSync = !alreadyContainsVersionOps && !sameRoomContent(room, initialHydrateSerialized, versionTargetText);
@@ -6714,18 +6819,21 @@ export class ArtifactCollaborationServer extends BaseSingleton<ArtifactCollabora
                             ? await this.preparePreparsedWorkbookIfXlsxIsolated(baseVersionText, null)
                             : undefined;
                     // R9-1: Capture state snapshot and currentSerialized AFTER awaits immediately before transact.
-                    room.PreOutOfBandDocState = Y.encodeStateAsUpdate(room.Doc);
+                    const preHydrateState = Y.encodeStateAsUpdate(room.Doc);
                     const freshHydrateSerialized = this.extractRoomSerializedContent(room.Doc);
                     room.Doc.transact(() => {
-                        const meta = room.Doc.getMap('meta');
-                        meta.set('roomEpoch', nextEpoch);
                         if (!alreadyContainsVersionOps && !sameRoomContent(room, freshHydrateSerialized, versionTargetText)) {
                             hydrateMergeResult = this.applyMinimalTextDiff(
                                 yText,
                                 yText.toString(),
                                 versionTargetText,
-                                baseVersionText
+                                baseVersionText,
+                                room.IsMedia === true
                             );
+                            if (hydrateMergeResult?.ValidationError) {
+                                hydrateValidationFailed = true;
+                                return;
+                            }
                             const mergeOpts =
                                 baseVersionText !== undefined
                                     ? {
@@ -6755,6 +6863,8 @@ export class ArtifactCollaborationServer extends BaseSingleton<ArtifactCollabora
                                 this.applyMinimalTextDiff(yText, yText.toString(), mergedSerialized);
                             }
                         }
+                        const meta = room.Doc.getMap('meta');
+                        meta.set('roomEpoch', nextEpoch);
                         if (versionSuggestions.length > 0) {
                             this.syncSuggestionsIntoDoc(
                                 room.Doc,
@@ -6762,40 +6872,52 @@ export class ArtifactCollaborationServer extends BaseSingleton<ArtifactCollabora
                             );
                         }
                     }, 'hydrate');
-                }
-                room.Doc.transact(() => {
-                    const meta = room.Doc.getMap('meta');
-                    meta.set('versionNumber', versionRow.VersionNumber);
-                    meta.set('versionId', versionRow.ID);
-                    meta.set('baseVersionNumber', versionRow.VersionNumber);
-                    meta.set('baseVersionId', versionRow.ID);
-                    if (meta.has('baseContent')) {
-                        meta.delete('baseContent');
+                    if (!hydrateValidationFailed) {
+                        room.PreOutOfBandDocState = preHydrateState;
+                        room.RoomEpoch = nextEpoch;
                     }
-                    this.pruneArtifactVersionMetaKeys(
-                        meta,
-                        meta.has(keepHydrateMetaKey) ? keepHydrateMetaKey : undefined
-                    );
-                }, 'hydrate');
+                }
+                if (!hydrateValidationFailed) {
+                    room.Doc.transact(() => {
+                        const meta = room.Doc.getMap('meta');
+                        meta.set('versionNumber', versionRow.VersionNumber);
+                        meta.set('versionId', versionRow.ID);
+                        meta.set('baseVersionNumber', versionRow.VersionNumber);
+                        meta.set('baseVersionId', versionRow.ID);
+                        if (meta.has('baseContent')) {
+                            meta.delete('baseContent');
+                        }
+                        this.pruneArtifactVersionMetaKeys(
+                            meta,
+                            meta.has(keepHydrateMetaKey) ? keepHydrateMetaKey : undefined
+                        );
+                    }, 'hydrate');
+                }
                 const resolvedHydrateMerge = hydrateMergeResult as ConcurrentDocumentMergeResult | null;
-                if (!isHydrateRestore && !isStructuredSlideOrSheet && resolvedHydrateMerge?.HadConflict) {
+                if ((!isHydrateRestore && !isStructuredSlideOrSheet && resolvedHydrateMerge?.HadConflict) || hydrateValidationFailed) {
+                    const rejectedCount = Math.max(
+                        hydrateValidationFailed ? 1 : 0,
+                        resolvedHydrateMerge?.RejectedAgentHunks.length ?? 0
+                    );
                     if (room.Connections.size > 0) {
                         this.broadcastMergeConflictFrame(room, {
                             action: 'merge-conflict',
                             versionId: versionRow.ID,
-                            rejectedHunkCount: resolvedHydrateMerge.RejectedAgentHunks.length,
+                            rejectedHunkCount: rejectedCount,
                             roomEpoch: room.RoomEpoch
                         });
                     } else {
                         room.PendingHydrateConflict = {
                             VersionID: versionRow.ID,
-                            RejectedHunkCount: resolvedHydrateMerge.RejectedAgentHunks.length,
+                            RejectedHunkCount: rejectedCount,
                             RoomEpoch: room.RoomEpoch
                         };
                     }
                 }
-                room.DirtyVersion = !isHydrateRestore && !sameRoomContent(room, this.extractRoomSerializedContent(room.Doc), versionTargetText);
-                seededOrUpdatedWorkingState = true;
+                room.DirtyVersion =
+                    hydrateValidationFailed ||
+                    (!isHydrateRestore && !sameRoomContent(room, this.extractRoomSerializedContent(room.Doc), versionTargetText));
+                seededOrUpdatedWorkingState = !hydrateValidationFailed;
             } else if (versionRow) {
                 const meta = room.Doc.getMap('meta');
                 const curVerNum = meta.get('versionNumber');
@@ -9807,8 +9929,16 @@ export class ArtifactCollaborationServer extends BaseSingleton<ArtifactCollabora
             writeWorkflow(doc, resolvedTarget);
             return mergeResult;
         }
-        if (doc && (media !== null || (isMedia && ParseMediaProjectContent(resolvedTarget) !== null))) {
-            writeMedia(doc, resolvedTarget);
+        if (doc && (media !== null || isMedia)) {
+            const writeResult = writeMediaDetailed(doc, resolvedTarget);
+            if (!writeResult.Written) {
+                return {
+                    MergedText: currentText,
+                    HadConflict: true,
+                    RejectedAgentHunks: mergeResult?.RejectedAgentHunks ?? [],
+                    ValidationError: writeResult.Reason ?? 'Merged MediaProjectSpec failed validation.'
+                };
+            }
             return mergeResult;
         }
 

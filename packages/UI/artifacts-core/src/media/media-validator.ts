@@ -82,8 +82,37 @@ const VALID_IMAGE_ASPECT_RATIOS: ReadonlySet<string> = new Set([
   '21:9',
 ]);
 
+const VALID_SOURCE_KINDS: ReadonlySet<string> = new Set([
+  'artifact',
+  'file',
+  'url',
+  'brand-asset',
+  'query',
+  'view',
+  'other',
+]);
+const VALID_DATA_SOURCE_KINDS: ReadonlySet<string> = new Set([
+  'Query',
+  'View',
+  'Artifact',
+  'Inline',
+]);
+const VALID_AUDIO_TRACK_KINDS: ReadonlySet<string> = new Set([
+  'music',
+  'sfx',
+  'ambience',
+  'voice-bed',
+]);
+
 const BASE64_MEDIA_URI_PATTERN = /data:(?:image|video|audio)\//i;
-const RAW_HTML_DOCUMENT_PATTERN = /<!doctype\s+html\b|<\/?(?:html|head|body|script|style|iframe|svg)\b/i;
+const RAW_HTML_DOCTYPE_PATTERN = /<!doctype\s+html\b/i;
+const RAW_HTML_PAIRED_TAG_PATTERN =
+  /<(html|head|body|script|style|iframe|svg)\b[^>]*>[\s\S]*?<\/\1\s*>/i;
+const RAW_HTML_ATTRIBUTED_TAG_PATTERN =
+  /<(?:html|head|body|script|style|iframe|svg)\s+[a-z][a-z0-9:-]*\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)[^>]*>/i;
+const RAW_HTML_NESTED_ROOT_PATTERN =
+  /<(?:html|head|body)\b[^>]*>\s*<(?:head|body|meta|title|link|style|script|div|section|main|svg)\b/i;
+const RAW_HTML_SELF_CLOSING_EXEC_PATTERN = /<(?:script|iframe)\b[^>]*\/\s*>/i;
 const PROHIBITED_BASE64_KEYS: ReadonlySet<string> = new Set([
   'inlinebase64',
   'database64',
@@ -117,11 +146,32 @@ export function ContainsProhibitedMediaDataUri(text: string): boolean {
 }
 
 /**
- * Returns `true` when `text` contains raw HTML/SVG document source markup prohibited inside
- * collaborative `MediaProjectSpec` payloads.
+ * Returns `true` when `text` contains raw HTML/SVG document source markup (e.g., `<!doctype html>`,
+ * a paired `<script>...</script>` / `<svg>...</svg>` / `<style>...</style>` / `<html>...</html>`
+ * element, an attributed document/embed tag, or nested structural document tags), while permitting
+ * ordinary prose mentioning a bare tag token like `"The <svg> chart overflows"`.
  */
 export function ContainsProhibitedRawHtmlBlob(text: string): boolean {
-  return RAW_HTML_DOCUMENT_PATTERN.test(text);
+  return (
+    RAW_HTML_DOCTYPE_PATTERN.test(text) ||
+    RAW_HTML_PAIRED_TAG_PATTERN.test(text) ||
+    RAW_HTML_ATTRIBUTED_TAG_PATTERN.test(text) ||
+    RAW_HTML_NESTED_ROOT_PATTERN.test(text) ||
+    RAW_HTML_SELF_CLOSING_EXEC_PATTERN.test(text)
+  );
+}
+
+/**
+ * Recursively scans a decoded JSON value for prohibited inline base64 media data URIs,
+ * raw HTML/SVG markup documents, and word-timing keys.
+ */
+export function ScanValueForProhibitedMediaContent(
+  value: unknown,
+  path: string,
+): MediaValidationIssue[] {
+  const issues: MediaValidationIssue[] = [];
+  scanValueForProhibitedContent(value, path, issues, 0);
+  return issues;
 }
 
 function scanValueForProhibitedContent(
@@ -259,6 +309,164 @@ function validateImageBrief(brief: unknown, errors: MediaValidationIssue[]): voi
   }
 }
 
+function validateDeletedAtField(
+  value: unknown,
+  basePath: string,
+  errors: MediaValidationIssue[],
+): void {
+  if (value !== undefined && value !== null && typeof value !== 'string') {
+    errors.push({
+      Code: 'INVALID_FIELD',
+      Path: `${basePath}.DeletedAt`,
+      Message: 'DeletedAt must be a string, null, or undefined.',
+    });
+  }
+}
+
+function validateRecordIdMatchesKey(
+  id: unknown,
+  idField: string,
+  mapKey: string,
+  basePath: string,
+  errors: MediaValidationIssue[],
+): void {
+  if (typeof id !== 'string' || id.trim().length === 0) {
+    errors.push({
+      Code: 'INVALID_FIELD',
+      Path: `${basePath}.${idField}`,
+      Message: `${idField} must be a non-empty string.`,
+    });
+    return;
+  }
+  if (id !== mapKey) {
+    errors.push({
+      Code: 'INVALID_FIELD',
+      Path: `${basePath}.${idField}`,
+      Message: `${idField} ("${id}") must match its map key ("${mapKey}").`,
+    });
+  }
+}
+
+function validateOptionalNonNegativeInt(
+  value: unknown,
+  path: string,
+  fieldLabel: string,
+  code: MediaValidationCode,
+  errors: MediaValidationIssue[],
+): void {
+  if (value !== undefined && (typeof value !== 'number' || !Number.isInteger(value) || value < 0)) {
+    errors.push({
+      Code: code,
+      Path: path,
+      Message: `${fieldLabel} must be a non-negative integer when provided.`,
+    });
+  }
+}
+
+function validateSourcesMap(sourcesById: unknown, errors: MediaValidationIssue[]): void {
+  if (!isPlainObject(sourcesById)) {
+    errors.push({ Code: 'INVALID_FIELD', Path: 'SourcesById', Message: 'SourcesById must be an object map.' });
+    return;
+  }
+  for (const [key, item] of Object.entries(sourcesById)) {
+    const base = `SourcesById.${key}`;
+    if (!isPlainObject(item)) {
+      errors.push({ Code: 'INVALID_FIELD', Path: base, Message: 'Source entry must be an object.' });
+      continue;
+    }
+    validateRecordIdMatchesKey(item.SourceID, 'SourceID', key, base, errors);
+    validateDeletedAtField(item.DeletedAt, base, errors);
+    if (item.OrderKey !== undefined && !IsValidOrderKey(item.OrderKey as string)) {
+      errors.push({ Code: 'INVALID_ORDER_KEY', Path: `${base}.OrderKey`, Message: 'Source OrderKey is invalid.' });
+    }
+    if (typeof item.Kind !== 'string' || !VALID_SOURCE_KINDS.has(item.Kind)) {
+      errors.push({ Code: 'INVALID_FIELD', Path: `${base}.Kind`, Message: 'Source Kind is invalid.' });
+    }
+    if (typeof item.Label !== 'string') {
+      errors.push({ Code: 'INVALID_FIELD', Path: `${base}.Label`, Message: 'Source Label must be a string.' });
+    }
+  }
+}
+
+function validateDataBindingsMap(bindingsById: unknown, errors: MediaValidationIssue[]): void {
+  if (!isPlainObject(bindingsById)) {
+    errors.push({ Code: 'INVALID_FIELD', Path: 'DataBindingsById', Message: 'DataBindingsById must be an object map.' });
+    return;
+  }
+  for (const [key, item] of Object.entries(bindingsById)) {
+    const base = `DataBindingsById.${key}`;
+    if (!isPlainObject(item)) {
+      errors.push({ Code: 'INVALID_FIELD', Path: base, Message: 'DataBinding entry must be an object.' });
+      continue;
+    }
+    validateRecordIdMatchesKey(item.BindingID, 'BindingID', key, base, errors);
+    validateDeletedAtField(item.DeletedAt, base, errors);
+    if (item.OrderKey !== undefined && !IsValidOrderKey(item.OrderKey as string)) {
+      errors.push({ Code: 'INVALID_ORDER_KEY', Path: `${base}.OrderKey`, Message: 'DataBinding OrderKey is invalid.' });
+    }
+    if (typeof item.Key !== 'string' || item.Key.trim().length === 0) {
+      errors.push({ Code: 'INVALID_FIELD', Path: `${base}.Key`, Message: 'DataBinding Key must be a non-empty string.' });
+    }
+    if (typeof item.SourceKind !== 'string' || !VALID_DATA_SOURCE_KINDS.has(item.SourceKind)) {
+      errors.push({ Code: 'INVALID_FIELD', Path: `${base}.SourceKind`, Message: 'DataBinding SourceKind is invalid.' });
+    }
+  }
+}
+
+function validateRenditionsMap(renditionsById: unknown, errors: MediaValidationIssue[]): void {
+  if (renditionsById === undefined) {
+    return;
+  }
+  if (!isPlainObject(renditionsById)) {
+    errors.push({ Code: 'INVALID_FIELD', Path: 'RenditionsById', Message: 'RenditionsById must be an object map when provided.' });
+    return;
+  }
+  for (const [key, item] of Object.entries(renditionsById)) {
+    const base = `RenditionsById.${key}`;
+    if (!isPlainObject(item)) {
+      errors.push({ Code: 'INVALID_FIELD', Path: base, Message: 'Rendition entry must be an object.' });
+      continue;
+    }
+    validateRecordIdMatchesKey(item.RenditionID, 'RenditionID', key, base, errors);
+    validateDeletedAtField(item.DeletedAt, base, errors);
+    validateOptionalNonNegativeInt(item.Width, `${base}.Width`, 'Width', 'INVALID_FIELD', errors);
+    validateOptionalNonNegativeInt(item.Height, `${base}.Height`, 'Height', 'INVALID_FIELD', errors);
+    validateOptionalNonNegativeInt(item.DurationTicks, `${base}.DurationTicks`, 'DurationTicks', 'INVALID_TICKS', errors);
+    validateOptionalNonNegativeInt(item.SizeBytes, `${base}.SizeBytes`, 'SizeBytes', 'INVALID_FIELD', errors);
+  }
+}
+
+function validateSlottedModulesMap(slottedById: unknown, errors: MediaValidationIssue[]): void {
+  if (slottedById === undefined) {
+    return;
+  }
+  if (!isPlainObject(slottedById)) {
+    errors.push({ Code: 'INVALID_FIELD', Path: 'Video.SlottedModulesById', Message: 'SlottedModulesById must be an object map when provided.' });
+    return;
+  }
+  for (const [key, item] of Object.entries(slottedById)) {
+    const base = `Video.SlottedModulesById.${key}`;
+    if (!isPlainObject(item)) {
+      errors.push({ Code: 'INVALID_FIELD', Path: base, Message: 'SlottedModule entry must be an object.' });
+      continue;
+    }
+    validateRecordIdMatchesKey(item.ModuleID, 'ModuleID', key, base, errors);
+    validateDeletedAtField(item.DeletedAt, base, errors);
+    if (typeof item.BeatKey !== 'string' || item.BeatKey.trim().length === 0) {
+      errors.push({ Code: 'INVALID_FIELD', Path: `${base}.BeatKey`, Message: 'SlottedModule BeatKey must be a non-empty string.' });
+    }
+    if (typeof item.Name !== 'string' || item.Name.trim().length === 0) {
+      errors.push({ Code: 'INVALID_FIELD', Path: `${base}.Name`, Message: 'SlottedModule Name must be a non-empty string.' });
+    }
+    if (!Array.isArray(item.SlotSchema)) {
+      errors.push({ Code: 'INVALID_FIELD', Path: `${base}.SlotSchema`, Message: 'SlottedModule SlotSchema must be an array.' });
+    }
+    if (!isPlainObject(item.SlotValues)) {
+      errors.push({ Code: 'INVALID_FIELD', Path: `${base}.SlotValues`, Message: 'SlottedModule SlotValues must be an object map.' });
+    }
+  }
+}
+
 function validateImageIterations(iterations: unknown, errors: MediaValidationIssue[]): void {
   if (!isPlainObject(iterations)) {
     errors.push({ Code: 'INVALID_FIELD', Path: 'Image.IterationsById', Message: 'IterationsById must be an object map.' });
@@ -270,9 +478,8 @@ function validateImageIterations(iterations: unknown, errors: MediaValidationIss
       errors.push({ Code: 'INVALID_FIELD', Path: base, Message: 'Iteration entry must be an object.' });
       continue;
     }
-    if (typeof item.IterationID !== 'string' || item.IterationID.trim().length === 0) {
-      errors.push({ Code: 'INVALID_FIELD', Path: `${base}.IterationID`, Message: 'IterationID must be a non-empty string.' });
-    }
+    validateRecordIdMatchesKey(item.IterationID, 'IterationID', key, base, errors);
+    validateDeletedAtField(item.DeletedAt, base, errors);
     if (!IsValidOrderKey(item.OrderKey as string)) {
       errors.push({ Code: 'INVALID_ORDER_KEY', Path: `${base}.OrderKey`, Message: 'Iteration OrderKey is invalid.' });
     }
@@ -296,9 +503,8 @@ function validateImageVariants(variants: unknown, errors: MediaValidationIssue[]
       errors.push({ Code: 'INVALID_FIELD', Path: base, Message: 'Variant entry must be an object.' });
       continue;
     }
-    if (typeof item.VariantID !== 'string' || item.VariantID.trim().length === 0) {
-      errors.push({ Code: 'INVALID_FIELD', Path: `${base}.VariantID`, Message: 'VariantID must be a non-empty string.' });
-    }
+    validateRecordIdMatchesKey(item.VariantID, 'VariantID', key, base, errors);
+    validateDeletedAtField(item.DeletedAt, base, errors);
     if (typeof item.IterationID !== 'string' || item.IterationID.trim().length === 0) {
       errors.push({ Code: 'INVALID_FIELD', Path: `${base}.IterationID`, Message: 'IterationID must be a non-empty string.' });
     }
@@ -328,9 +534,8 @@ function validateImageAnnotations(annotations: unknown, errors: MediaValidationI
       errors.push({ Code: 'INVALID_FIELD', Path: base, Message: 'RegionAnnotation must be an object.' });
       continue;
     }
-    if (typeof item.AnnotationID !== 'string' || item.AnnotationID.trim().length === 0) {
-      errors.push({ Code: 'INVALID_FIELD', Path: `${base}.AnnotationID`, Message: 'AnnotationID must be a non-empty string.' });
-    }
+    validateRecordIdMatchesKey(item.AnnotationID, 'AnnotationID', key, base, errors);
+    validateDeletedAtField(item.DeletedAt, base, errors);
     if (typeof item.VariantID !== 'string' || item.VariantID.trim().length === 0) {
       errors.push({ Code: 'INVALID_FIELD', Path: `${base}.VariantID`, Message: 'VariantID must be a non-empty string.' });
     }
@@ -351,6 +556,45 @@ function validateImageAnnotations(annotations: unknown, errors: MediaValidationI
   }
 }
 
+function validateSpeakersMap(
+  prefix: 'Audio' | 'Video',
+  speakersById: unknown,
+  errors: MediaValidationIssue[],
+): void {
+  if (!isPlainObject(speakersById)) {
+    errors.push({ Code: 'INVALID_FIELD', Path: `${prefix}.SpeakersById`, Message: 'SpeakersById must be an object map.' });
+    return;
+  }
+  for (const [key, raw] of Object.entries(speakersById)) {
+    const base = `${prefix}.SpeakersById.${key}`;
+    if (!isPlainObject(raw)) {
+      errors.push({ Code: 'INVALID_FIELD', Path: base, Message: 'Speaker entry must be an object.' });
+      continue;
+    }
+    validateRecordIdMatchesKey(raw.SpeakerID, 'SpeakerID', key, base, errors);
+    validateDeletedAtField(raw.DeletedAt, base, errors);
+    if (typeof raw.Name !== 'string') {
+      errors.push({ Code: 'INVALID_FIELD', Path: `${base}.Name`, Message: 'Speaker Name must be a string.' });
+    }
+    if (typeof raw.Provider !== 'string') {
+      errors.push({ Code: 'INVALID_FIELD', Path: `${base}.Provider`, Message: 'Speaker Provider must be a string.' });
+    }
+    if (typeof raw.VoiceID !== 'string') {
+      errors.push({ Code: 'INVALID_FIELD', Path: `${base}.VoiceID`, Message: 'Speaker VoiceID must be a string.' });
+    }
+    if (
+      raw.SpeakingRate !== undefined &&
+      (typeof raw.SpeakingRate !== 'number' || !Number.isFinite(raw.SpeakingRate) || raw.SpeakingRate <= 0)
+    ) {
+      errors.push({
+        Code: 'INVALID_FIELD',
+        Path: `${base}.SpeakingRate`,
+        Message: 'Speaker SpeakingRate must be a finite positive number when provided.',
+      });
+    }
+  }
+}
+
 function validateTimelineCollections(
   prefix: 'Audio' | 'Video',
   beatsById: unknown,
@@ -364,7 +608,7 @@ function validateTimelineCollections(
     errors.push({ Code: 'INVALID_FIELD', Path: `${prefix}.BeatsById`, Message: 'BeatsById must be an object map.' });
   } else {
     for (const [key, raw] of Object.entries(beatsById)) {
-      validateBeatEntry(`${prefix}.BeatsById.${key}`, raw, errors);
+      validateBeatEntry(`${prefix}.BeatsById.${key}`, key, raw, errors);
     }
   }
 
@@ -382,53 +626,55 @@ function validateTimelineCollections(
     errors.push({ Code: 'INVALID_FIELD', Path: `${prefix}.LineMetaById`, Message: 'LineMetaById must be an object map.' });
   } else {
     for (const [key, raw] of Object.entries(lineMetaById)) {
-      validateLineMetaEntry(`${prefix}.LineMetaById.${key}`, raw, errors);
+      validateLineMetaEntry(`${prefix}.LineMetaById.${key}`, key, raw, errors);
     }
   }
 
-  if (!isPlainObject(speakersById)) {
-    errors.push({ Code: 'INVALID_FIELD', Path: `${prefix}.SpeakersById`, Message: 'SpeakersById must be an object map.' });
-  }
+  validateSpeakersMap(prefix, speakersById, errors);
+
   if (!isPlainObject(audioTracksById)) {
     errors.push({ Code: 'INVALID_FIELD', Path: `${prefix}.AudioTracksById`, Message: 'AudioTracksById must be an object map.' });
   } else {
     for (const [key, raw] of Object.entries(audioTracksById)) {
+      const base = `${prefix}.AudioTracksById.${key}`;
       if (!isPlainObject(raw)) {
-        errors.push({ Code: 'INVALID_FIELD', Path: `${prefix}.AudioTracksById.${key}`, Message: 'AudioTrack entry must be an object.' });
+        errors.push({ Code: 'INVALID_FIELD', Path: base, Message: 'AudioTrack entry must be an object.' });
         continue;
       }
+      validateRecordIdMatchesKey(raw.TrackID, 'TrackID', key, base, errors);
+      validateDeletedAtField(raw.DeletedAt, base, errors);
+      if (typeof raw.Kind !== 'string' || !VALID_AUDIO_TRACK_KINDS.has(raw.Kind)) {
+        errors.push({ Code: 'INVALID_FIELD', Path: `${base}.Kind`, Message: 'AudioTrack Kind is invalid.' });
+      }
       if (!IsValidOrderKey(raw.OrderKey as string)) {
-        errors.push({ Code: 'INVALID_ORDER_KEY', Path: `${prefix}.AudioTracksById.${key}.OrderKey`, Message: 'AudioTrack OrderKey is invalid.' });
+        errors.push({ Code: 'INVALID_ORDER_KEY', Path: `${base}.OrderKey`, Message: 'AudioTrack OrderKey is invalid.' });
       }
       if (typeof raw.StartTicks !== 'number' || !Number.isInteger(raw.StartTicks) || raw.StartTicks < 0) {
-        errors.push({ Code: 'INVALID_TICKS', Path: `${prefix}.AudioTracksById.${key}.StartTicks`, Message: 'StartTicks must be a non-negative integer.' });
+        errors.push({ Code: 'INVALID_TICKS', Path: `${base}.StartTicks`, Message: 'StartTicks must be a non-negative integer.' });
       }
-      if (
-        raw.DurationTicks !== undefined &&
-        (typeof raw.DurationTicks !== 'number' || !Number.isInteger(raw.DurationTicks) || raw.DurationTicks < 0)
-      ) {
-        errors.push({ Code: 'INVALID_TICKS', Path: `${prefix}.AudioTracksById.${key}.DurationTicks`, Message: 'DurationTicks must be a non-negative integer when provided.' });
-      }
+      validateOptionalNonNegativeInt(raw.DurationTicks, `${base}.DurationTicks`, 'DurationTicks', 'INVALID_TICKS', errors);
       if (raw.BeatGridTicks !== undefined) {
         if (
           !Array.isArray(raw.BeatGridTicks) ||
           !raw.BeatGridTicks.every((t) => typeof t === 'number' && Number.isInteger(t) && t >= 0)
         ) {
-          errors.push({ Code: 'INVALID_TICKS', Path: `${prefix}.AudioTracksById.${key}.BeatGridTicks`, Message: 'BeatGridTicks must be an array of non-negative integers.' });
+          errors.push({ Code: 'INVALID_TICKS', Path: `${base}.BeatGridTicks`, Message: 'BeatGridTicks must be an array of non-negative integers.' });
         }
       }
     }
   }
 }
 
-function validateBeatEntry(path: string, raw: unknown, errors: MediaValidationIssue[]): void {
+function validateBeatEntry(path: string, mapKey: string, raw: unknown, errors: MediaValidationIssue[]): void {
   if (!isPlainObject(raw)) {
     errors.push({ Code: 'INVALID_FIELD', Path: path, Message: 'Beat entry must be an object.' });
     return;
   }
   const beat = raw as Partial<MediaBeatSpec>;
-  if (typeof beat.BeatID !== 'string' || beat.BeatID.trim().length === 0) {
-    errors.push({ Code: 'INVALID_FIELD', Path: `${path}.BeatID`, Message: 'BeatID must be a non-empty string.' });
+  validateRecordIdMatchesKey(beat.BeatID, 'BeatID', mapKey, path, errors);
+  validateDeletedAtField(beat.DeletedAt, path, errors);
+  if (typeof beat.Label !== 'string') {
+    errors.push({ Code: 'INVALID_FIELD', Path: `${path}.Label`, Message: 'Beat Label must be a string.' });
   }
   if (!IsValidOrderKey(beat.OrderKey)) {
     errors.push({ Code: 'INVALID_ORDER_KEY', Path: `${path}.OrderKey`, Message: 'Beat OrderKey is invalid.' });
@@ -436,38 +682,38 @@ function validateBeatEntry(path: string, raw: unknown, errors: MediaValidationIs
   if (typeof beat.DurationTicks !== 'number' || !Number.isInteger(beat.DurationTicks) || beat.DurationTicks < 0) {
     errors.push({ Code: 'INVALID_TICKS', Path: `${path}.DurationTicks`, Message: 'Beat DurationTicks must be a non-negative integer.' });
   }
-  if (
-    beat.StartTicksOverride !== undefined &&
-    (typeof beat.StartTicksOverride !== 'number' || !Number.isInteger(beat.StartTicksOverride) || beat.StartTicksOverride < 0)
-  ) {
-    errors.push({ Code: 'INVALID_TICKS', Path: `${path}.StartTicksOverride`, Message: 'Beat StartTicksOverride must be a non-negative integer when provided.' });
-  }
+  validateOptionalNonNegativeInt(beat.GapBeforeTicks, `${path}.GapBeforeTicks`, 'Beat GapBeforeTicks', 'INVALID_TICKS', errors);
+  validateOptionalNonNegativeInt(
+    beat.StartTicksOverride,
+    `${path}.StartTicksOverride`,
+    'Beat StartTicksOverride',
+    'INVALID_TICKS',
+    errors,
+  );
 }
 
-function validateLineMetaEntry(path: string, raw: unknown, errors: MediaValidationIssue[]): void {
+function validateLineMetaEntry(path: string, mapKey: string, raw: unknown, errors: MediaValidationIssue[]): void {
   if (!isPlainObject(raw)) {
     errors.push({ Code: 'INVALID_FIELD', Path: path, Message: 'LineMeta entry must be an object.' });
     return;
   }
   const meta = raw as Partial<MediaNarrationLineMeta>;
-  if (typeof meta.LineID !== 'string' || meta.LineID.trim().length === 0) {
-    errors.push({ Code: 'INVALID_FIELD', Path: `${path}.LineID`, Message: 'LineID must be a non-empty string.' });
-  }
+  validateRecordIdMatchesKey(meta.LineID, 'LineID', mapKey, path, errors);
+  validateDeletedAtField(meta.DeletedAt, path, errors);
   if (typeof meta.BeatID !== 'string' || meta.BeatID.trim().length === 0) {
     errors.push({ Code: 'INVALID_FIELD', Path: `${path}.BeatID`, Message: 'BeatID must be a non-empty string.' });
   }
   if (!IsValidOrderKey(meta.OrderKey)) {
     errors.push({ Code: 'INVALID_ORDER_KEY', Path: `${path}.OrderKey`, Message: 'LineMeta OrderKey is invalid.' });
   }
-  for (const tickField of ['StartTicks', 'DurationTicks', 'PauseBeforeTicks', 'PauseAfterTicks'] as const) {
-    const v = meta[tickField];
-    if (v !== undefined && (typeof v !== 'number' || !Number.isInteger(v) || v < 0)) {
-      errors.push({
-        Code: 'INVALID_TICKS',
-        Path: `${path}.${tickField}`,
-        Message: `${tickField} must be a non-negative integer when provided.`,
-      });
-    }
+  for (const tickField of [
+    'StartTicks',
+    'OffsetInBeatTicks',
+    'DurationTicks',
+    'PauseBeforeTicks',
+    'PauseAfterTicks',
+  ] as const) {
+    validateOptionalNonNegativeInt(meta[tickField], `${path}.${tickField}`, tickField, 'INVALID_TICKS', errors);
   }
 }
 
@@ -543,13 +789,33 @@ function validateVideoSpec(video: unknown, errors: MediaValidationIssue[]): void
     typed.AudioTracksById,
     errors,
   );
+  validateSlottedModulesMap(typed.SlottedModulesById, errors);
 }
 
 /**
  * Validates any candidate `MediaProjectSpec` payload, rejecting inline base64 data URIs,
  * raw HTML source blobs, word-timing arrays, payloads exceeding 512 KiB, and structural errors.
+ * Guaranteed never to throw on malformed or adversarial inputs.
  */
 export function ValidateMediaProjectSpec(input: unknown): MediaValidationResult {
+  try {
+    return validateMediaProjectSpecInternal(input);
+  } catch (err) {
+    return {
+      Valid: false,
+      Errors: [
+        {
+          Code: 'INVALID_ROOT',
+          Path: '',
+          Message: `Unexpected validation failure: ${err instanceof Error ? err.message : String(err)}`,
+        },
+      ],
+      SerializedByteLength: 0,
+    };
+  }
+}
+
+function validateMediaProjectSpecInternal(input: unknown): MediaValidationResult {
   const errors: MediaValidationIssue[] = [];
   if (!isPlainObject(input)) {
     return {
@@ -600,12 +866,9 @@ export function ValidateMediaProjectSpec(input: unknown): MediaValidationResult 
       Message: `TimebaseTicksPerSecond must equal ${MEDIA_TICKS_PER_SECOND}.`,
     });
   }
-  if (!isPlainObject(input.SourcesById)) {
-    errors.push({ Code: 'INVALID_FIELD', Path: 'SourcesById', Message: 'SourcesById must be an object map.' });
-  }
-  if (!isPlainObject(input.DataBindingsById)) {
-    errors.push({ Code: 'INVALID_FIELD', Path: 'DataBindingsById', Message: 'DataBindingsById must be an object map.' });
-  }
+  validateSourcesMap(input.SourcesById, errors);
+  validateDataBindingsMap(input.DataBindingsById, errors);
+  validateRenditionsMap(input.RenditionsById, errors);
 
   const kind = input.MediaKind;
   if (typeof kind !== 'string' || !VALID_MEDIA_KINDS.has(kind)) {

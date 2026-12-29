@@ -1,9 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import {
   CanonicalMediaProjectJson,
+  ComputeMediaMasterTimeline,
   GenerateOrderKeyBetween,
   ParseMediaProjectContent,
+  RecomputeTimelineAnchorSeconds,
   ValidateMediaProjectSpec,
+  ValidateMediaProjectYjsRoundTrip,
   VerifyThemeWcagAA,
   type MediaBrandKitCandidate,
   type VideoMediaProjectSpec,
@@ -13,6 +16,7 @@ import {
   MediaProjectSpecToVideoGenerationSpec,
   ResolveVideoStudioBrandKitPolicy,
   ValidateSlottedBeatModule,
+  ValidateVideoGenerationSpec,
   VideoGenerationSpecToMediaProjectSpec,
   type SlottedBeatModuleSpec,
   type VideoGenerationSpec,
@@ -361,6 +365,125 @@ describe('VideoGenerationSpec 1.0 <-> MediaProjectSpec lossless bidirectional co
       ['beat-1-hook', 8, 18],
       ['beat-2-kpi', 18, 30],
     ]);
+    // Narration line start timestamps shift cleanly with their owning beats
+    expect(reorderedVideo.Audio.Narration?.Script.map((l) => [l.Key, l.StartSeconds])).toEqual([
+      ['line-3', 0.4],
+      ['line-1', 8.3],
+      ['line-2', 18.2],
+    ]);
+  });
+
+  it('keeps timeline, anchors, and export identical for gapped legacy specs, beat reorder, and narration overflow (F-3)', () => {
+    // 1. Gapped legacy spec: A 0-5, B 6-11, C 11-16
+    const gapped = createIcfVideoGenerationSpec();
+    gapped.Film.DurationSeconds = 16;
+    gapped.Beats = [
+      { ...gapped.Beats[0], Key: 'beat-a', Label: 'A', StartSeconds: 0, EndSeconds: 5, NarrationKey: 'line-a' },
+      { ...gapped.Beats[1], Key: 'beat-b', Label: 'B', StartSeconds: 6, EndSeconds: 11, NarrationKey: 'line-b' },
+      { ...gapped.Beats[2], Key: 'beat-c', Label: 'C', StartSeconds: 11, EndSeconds: 16, NarrationKey: 'line-c' },
+    ];
+    gapped.Audio.Narration!.Script = [
+      { Key: 'line-a', BeatKey: 'beat-a', Text: 'A', StartSeconds: 0.2, DurationSeconds: 4 },
+      { Key: 'line-b', BeatKey: 'beat-b', Text: 'B', StartSeconds: 6.3, DurationSeconds: 4 },
+      { Key: 'line-c', BeatKey: 'beat-c', Text: 'C', StartSeconds: 11.1, DurationSeconds: 4 },
+    ];
+
+    const mediaSpec = VideoGenerationSpecToMediaProjectSpec(gapped);
+    const timeline = ComputeMediaMasterTimeline(mediaSpec);
+    const exported = MediaProjectSpecToVideoGenerationSpec(mediaSpec);
+
+    expect(timeline.Beats.map((b) => [b.BeatID, b.StartSeconds, b.EndSeconds])).toEqual([
+      ['beat-a', 0, 5],
+      ['beat-b', 6, 11],
+      ['beat-c', 11, 16],
+    ]);
+    expect(exported.Beats.map((b) => [b.Key, b.StartSeconds, b.EndSeconds])).toEqual([
+      ['beat-a', 0, 5],
+      ['beat-b', 6, 11],
+      ['beat-c', 11, 16],
+    ]);
+    const anchorB = RecomputeTimelineAnchorSeconds(mediaSpec, {
+      AnchorType: 'TimelineRange',
+      BeatID: 'beat-b',
+      StartOffsetTicks: 500,
+      EndOffsetTicks: 1_500,
+    });
+    expect(anchorB.ComputedStartSec).toBe(6.5);
+    expect(anchorB.ComputedEndSec).toBe(7.5);
+
+    // 2. Move B first -> starts at 0s (satisfies legacy BeatsMustStartAtZero) in both timeline and export
+    mediaSpec.Video.BeatsById['beat-b'].OrderKey = GenerateOrderKeyBetween(null, mediaSpec.Video.BeatsById['beat-a'].OrderKey);
+    const reorderedTimeline = ComputeMediaMasterTimeline(mediaSpec);
+    const reorderedExport = MediaProjectSpecToVideoGenerationSpec(mediaSpec);
+    expect(reorderedTimeline.Beats.map((b) => [b.BeatID, b.StartSeconds, b.EndSeconds])).toEqual([
+      ['beat-b', 0, 5],
+      ['beat-a', 5, 10],
+      ['beat-c', 10, 15],
+    ]);
+    expect(reorderedExport.Beats.map((b) => [b.Key, b.StartSeconds, b.EndSeconds])).toEqual([
+      ['beat-b', 0, 5],
+      ['beat-a', 5, 10],
+      ['beat-c', 10, 15],
+    ]);
+    const legacyValidation = ValidateVideoGenerationSpec(reorderedExport);
+    expect(legacyValidation.Errors.some((e) => e.Code === 'BeatsMustStartAtZero')).toBe(false);
+
+    // 3. Narration overflow: 7s line inside a 5s beat expands beat-b to 7s identically in timeline, anchors, and export
+    mediaSpec.Video.LineMetaById['line-b'].OffsetInBeatTicks = 0;
+    mediaSpec.Video.LineMetaById['line-b'].DurationTicks = 7_000;
+    const overflowTimeline = ComputeMediaMasterTimeline(mediaSpec);
+    const overflowExport = MediaProjectSpecToVideoGenerationSpec(mediaSpec);
+    const anchorA = RecomputeTimelineAnchorSeconds(mediaSpec, {
+      AnchorType: 'TimelineRange',
+      BeatID: 'beat-a',
+      StartOffsetTicks: 0,
+      EndOffsetTicks: 1_000,
+    });
+    expect(overflowTimeline.Beats.map((b) => [b.BeatID, b.StartSeconds, b.EndSeconds])).toEqual([
+      ['beat-b', 0, 7],
+      ['beat-a', 7, 12],
+      ['beat-c', 12, 17],
+    ]);
+    expect(overflowExport.Beats.map((b) => [b.Key, b.StartSeconds, b.EndSeconds])).toEqual([
+      ['beat-b', 0, 7],
+      ['beat-a', 7, 12],
+      ['beat-c', 12, 17],
+    ]);
+    expect(anchorA.ComputedStartSec).toBe(7);
+    expect(anchorA.ComputedEndSec).toBe(8);
+  });
+
+  it('opens legacy VideoGenerationSpec with bare HTML/SVG tag names in Review defects cleanly through validation and Yjs (F-8)', () => {
+    const withTagProse = createIcfVideoGenerationSpec();
+    withTagProse.Review.Rounds = [
+      {
+        Round: 1,
+        Timestamp: '2026-10-01T10:05:00.000Z',
+        Summary: 'The <svg> chart overflows the <body> box.',
+        Defects: [
+          {
+            Key: 'def-1',
+            Timestamp: 12,
+            Beat: 'beat-2-kpi',
+            Format: '16:9',
+            Severity: 'Major',
+            Evidence: 'The <svg> bar chart overflows its <body> container due to <style> padding.',
+            Fix: 'Tighten <svg> viewBox height and remove extra <style> margin; keep <script> clean.',
+            Status: 'Fixed',
+          },
+        ],
+      },
+    ];
+
+    const converted = VideoGenerationSpecToMediaProjectSpec(withTagProse);
+    expect(ValidateMediaProjectSpec(converted).Valid).toBe(true);
+
+    const yjsWrite = ValidateMediaProjectYjsRoundTrip(converted);
+    expect(yjsWrite.Written).toBe(true);
+    expect(yjsWrite.Errors).toEqual([]);
+
+    const roundTripped = MediaProjectSpecToVideoGenerationSpec(converted);
+    expect(roundTripped).toEqual(withTagProse);
   });
 
   it('strips legacy prohibited collaborative blobs (WordTimings, InlineBase64, Output.Source HTML) while notifying caller', () => {

@@ -22,6 +22,7 @@ import {
   UpsertMediaNarrationLineMetaInYDoc,
   ValidateMediaYDocState,
   WriteMediaProjectToYDoc,
+  WriteMediaProjectToYDocDetailed,
   type AudioMediaProjectSpec,
   type ImageMediaProjectSpec,
 } from '../../index.js';
@@ -294,6 +295,100 @@ describe('media-yjs-codec (Pure L0 Yjs CRDT)', () => {
     hugeDoc.destroy();
 
     doc.destroy();
+  });
+
+  it('rejects Y.Text embeds, formatting attributes, JSON-escaped base64/HTML in suggestions, and binary values in meta root (F-4)', () => {
+    const audioSpec = makeAudioFixture();
+    const baseDoc = new Y.Doc();
+    expect(WriteMediaProjectToYDoc(baseDoc, audioSpec)).toBe(true);
+
+    // 1. Y.Text embed smuggling base64 image in narrationLinesById
+    const embedDoc = new Y.Doc();
+    Y.applyUpdate(embedDoc, Y.encodeStateAsUpdate(baseDoc));
+    const embedLine = embedDoc.getMap<Y.Text>(MEDIA_YJS_MAP_NAMES.NarrationLinesById).get('line-1')!;
+    embedLine.insertEmbed(0, { image: 'data:image/png;base64,' + 'A'.repeat(2048) });
+    const embedCheck = ValidateMediaYDocState(embedDoc);
+    expect(embedCheck.Valid).toBe(false);
+    expect(embedCheck.Errors.some((e) => e.includes('embeds are forbidden'))).toBe(true);
+    embedDoc.destroy();
+
+    // 2. Y.Text formatting attributes smuggling data URI in narrationLinesById
+    const attrDoc = new Y.Doc();
+    Y.applyUpdate(attrDoc, Y.encodeStateAsUpdate(baseDoc));
+    const attrLine = attrDoc.getMap<Y.Text>(MEDIA_YJS_MAP_NAMES.NarrationLinesById).get('line-1')!;
+    attrLine.format(0, 4, { background: 'data:image/png;base64,iVBORw0KGgo=' });
+    const attrCheck = ValidateMediaYDocState(attrDoc);
+    expect(attrCheck.Valid).toBe(false);
+    expect(attrCheck.Errors.some((e) => e.includes('formatting attributes'))).toBe(true);
+    attrDoc.destroy();
+
+    // 3. JSON-escaped base64 ('data:image\/png') and escaped HTML in suggestions map
+    const escapedSugDoc = new Y.Doc();
+    Y.applyUpdate(escapedSugDoc, Y.encodeStateAsUpdate(baseDoc));
+    escapedSugDoc
+      .getMap<string>(MEDIA_YJS_MAP_NAMES.Suggestions)
+      .set('s-escaped-b64', '{"ProposedValue":"data:image\\/png;base64,AAAA"}');
+    const escapedSugCheck = ValidateMediaYDocState(escapedSugDoc);
+    expect(escapedSugCheck.Valid).toBe(false);
+    expect(escapedSugCheck.Errors.some((e) => e.includes('base64'))).toBe(true);
+    escapedSugDoc.destroy();
+
+    const escapedHtmlSugDoc = new Y.Doc();
+    Y.applyUpdate(escapedHtmlSugDoc, Y.encodeStateAsUpdate(baseDoc));
+    escapedHtmlSugDoc
+      .getMap<string>(MEDIA_YJS_MAP_NAMES.Suggestions)
+      .set('s-escaped-html', '{"ProposedValue":"<script>alert(1)<\\/script>"}');
+    expect(ValidateMediaYDocState(escapedHtmlSugDoc).Valid).toBe(false);
+    escapedHtmlSugDoc.destroy();
+
+    // 4. Uint8Array binary smuggled into allowed 'meta' root fails L0 validator while scalar meta passes
+    const validMetaDoc = new Y.Doc();
+    Y.applyUpdate(validMetaDoc, Y.encodeStateAsUpdate(baseDoc));
+    validMetaDoc.getMap<unknown>('meta').set('versionNumber', 2);
+    validMetaDoc.getMap<unknown>('meta').set('roomEpoch', 'epoch-2');
+    expect(ValidateMediaYDocState(validMetaDoc).Valid).toBe(true);
+    validMetaDoc.getMap<unknown>('meta').set('smuggled', new Uint8Array([0x89, 0x50, 0x4e, 0x47]));
+    const badMetaCheck = ValidateMediaYDocState(validMetaDoc);
+    expect(badMetaCheck.Valid).toBe(false);
+    expect(badMetaCheck.Errors.some((e) => e.includes("Y.Map('meta')"))).toBe(true);
+    validMetaDoc.destroy();
+
+    baseDoc.destroy();
+  });
+
+  it('pre-validates Yjs encoded state ceiling before mutating live doc when many small records exceed 512 KiB in Yjs (F-6)', () => {
+    const liveDoc = new Y.Doc();
+    const initial = makeAudioFixture();
+    expect(WriteMediaProjectToYDoc(liveDoc, initial)).toBe(true);
+    const beforeSnapshot = ReadMediaProjectFromYDoc(liveDoc);
+
+    // Construct a valid JSON spec (<512 KiB) with 4,000 short lines whose Y.Text CRDT overhead pushes Yjs state >512 KiB
+    const denseSpec = makeAudioFixture();
+    const lineCount = 4_000;
+    const keys = GenerateOrderKeySequence(lineCount);
+    denseSpec.Audio.NarrationLinesById = {};
+    denseSpec.Audio.LineMetaById = {};
+    for (let i = 0; i < lineCount; i++) {
+      const id = `l${i}`;
+      denseSpec.Audio.NarrationLinesById[id] = 'ok';
+      denseSpec.Audio.LineMetaById[id] = {
+        LineID: id,
+        BeatID: 'beat-1',
+        OrderKey: keys[i],
+        DurationTicks: 10,
+      };
+    }
+
+    const writeRes = WriteMediaProjectToYDocDetailed(liveDoc, denseSpec);
+    expect(writeRes.Written).toBe(false);
+    expect(writeRes.SpecByteLength).toBeLessThanOrEqual(MEDIA_YJS_MAX_BYTES);
+    expect(writeRes.StateByteLength).toBeGreaterThan(MEDIA_YJS_MAX_BYTES);
+    expect(writeRes.Errors.some((e) => e.includes('512 KiB'))).toBe(true);
+
+    // Live doc remains untouched and valid
+    expect(ReadMediaProjectFromYDoc(liveDoc)).toEqual(beforeSnapshot);
+    expect(ValidateMediaYDocState(liveDoc).Valid).toBe(true);
+    liveDoc.destroy();
   });
 
   it('integrates with yjs-crdt-codec helpers (HasYDocStructuredContent, ReadEffectiveContentFromYDoc, HydrateYDocFromRoomResetPayload)', () => {

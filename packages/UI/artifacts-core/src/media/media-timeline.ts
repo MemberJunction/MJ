@@ -3,7 +3,12 @@
  * for `MediaProjectSpec` (Audio and Video productions).
  */
 
-import { CompareOrderKeys, GenerateOrderKeyBetween, SortByOrderKey } from './media-order-key.js';
+import {
+  CompareOrderKeys,
+  GenerateOrderKeyBetween,
+  SortByOrderKey,
+  type OrderKeyGenerationOptions,
+} from './media-order-key.js';
 import {
   MEDIA_TICKS_PER_SECOND,
   type MediaBeatSpec,
@@ -76,8 +81,14 @@ function extractTimelineCollections(spec: MediaProjectSpec): TimelineCollections
   return null;
 }
 
-function isRecordActive(deletedAt: string | null | undefined): boolean {
-  return deletedAt === undefined || deletedAt === null || deletedAt.trim().length === 0;
+function isRecordActive(deletedAt: unknown): boolean {
+  if (deletedAt === undefined || deletedAt === null) {
+    return true;
+  }
+  if (typeof deletedAt !== 'string') {
+    return false;
+  }
+  return deletedAt.trim().length === 0;
 }
 
 function toSafeTicks(value: number | undefined): number {
@@ -89,6 +100,20 @@ function toSafeTicks(value: number | undefined): number {
 
 function ticksToSeconds(ticks: number, ticksPerSecond: number): number {
   return ticks / ticksPerSecond;
+}
+
+function resolveBeatStartTicks(beat: MediaBeatSpec, index: number, cursorTicks: number): number {
+  if (index === 0) {
+    // First beat always starts at 0 so reordering a beat to first never violates start-at-zero rules
+    return 0;
+  }
+  if (beat.GapBeforeTicks !== undefined) {
+    return cursorTicks + toSafeTicks(beat.GapBeforeTicks);
+  }
+  if (beat.StartTicksOverride !== undefined) {
+    return Math.max(cursorTicks, toSafeTicks(beat.StartTicksOverride));
+  }
+  return cursorTicks;
 }
 
 function groupActiveLinesByBeat(
@@ -115,6 +140,22 @@ function groupActiveLinesByBeat(
   return grouped;
 }
 
+function resolveLineStartTicks(
+  beatStartTicks: number,
+  cursorTicks: number,
+  meta: MediaNarrationLineMeta,
+): number {
+  const pauseBefore = toSafeTicks(meta.PauseBeforeTicks);
+  const sequentialStart = cursorTicks + pauseBefore;
+  if (meta.OffsetInBeatTicks !== undefined) {
+    return Math.max(sequentialStart, beatStartTicks + toSafeTicks(meta.OffsetInBeatTicks));
+  }
+  if (meta.StartTicks !== undefined) {
+    return Math.max(sequentialStart, toSafeTicks(meta.StartTicks));
+  }
+  return sequentialStart;
+}
+
 function computeLinesForBeat(
   beatStartTicks: number,
   beatLines: ReadonlyArray<MediaNarrationLineMeta>,
@@ -125,10 +166,9 @@ function computeLinesForBeat(
   let cursorTicks = beatStartTicks;
 
   for (const meta of beatLines) {
-    const pauseBefore = toSafeTicks(meta.PauseBeforeTicks);
     const durationTicks = toSafeTicks(meta.DurationTicks);
     const pauseAfter = toSafeTicks(meta.PauseAfterTicks);
-    const startTicks = cursorTicks + pauseBefore;
+    const startTicks = resolveLineStartTicks(beatStartTicks, cursorTicks, meta);
     const endTicks = startTicks + durationTicks;
     cursorTicks = endTicks + pauseAfter;
 
@@ -151,11 +191,15 @@ function computeLinesForBeat(
 
 /**
  * Deterministically computes the derived master timeline (in both integer ticks and seconds)
- * for a `MediaProjectSpec`.
+ * for a `MediaProjectSpec`. Serves as the single shared calculation for the Studio timeline,
+ * `TimelineRange` comment anchor recomputation, and `VideoGenerationSpec` export.
  *
  * - Soft-deleted (`DeletedAt != null`) beats and lines are excluded.
  * - Beats are ordered by `OrderKey` (with `BeatID` tie-breaking).
- * - Narration lines are grouped by `BeatID` and ordered by `OrderKey` (with `LineID` tie-breaking).
+ * - Beat 0 always starts at `0` ticks; subsequent beats honor relative `GapBeforeTicks` or
+ *   monotonically clamped `StartTicksOverride` (`>= previousEndTicks`).
+ * - Narration lines are grouped by `BeatID`, ordered by `OrderKey` (with `LineID` tie-breaking),
+ *   and honor explicit `OffsetInBeatTicks` (beat-relative) or `StartTicks`.
  * - Each beat's effective duration is `max(beat.DurationTicks, computedLineSpanTicks)`.
  * - Reordering any beat cleanly shifts all downstream beats and line timecodes.
  */
@@ -192,7 +236,7 @@ export function ComputeMediaMasterTimeline(spec: MediaProjectSpec): MediaMasterT
   let cursorTicks = 0;
   for (let idx = 0; idx < activeBeats.length; idx++) {
     const beat = activeBeats[idx];
-    const beatStartTicks = cursorTicks;
+    const beatStartTicks = resolveBeatStartTicks(beat, idx, cursorTicks);
     const beatLines = linesByBeat.get(beat.BeatID) ?? [];
     const { Entries: computedLines, EndCursorTicks } = computeLinesForBeat(
       beatStartTicks,
@@ -242,19 +286,48 @@ export function ComputeMediaMasterTimeline(spec: MediaProjectSpec): MediaMasterT
   };
 }
 
+/** Options controlling how {@link ReorderMediaBeat} updates beat order and gap/override fields. */
+export interface ReorderMediaBeatOptions extends OrderKeyGenerationOptions {
+  /** Retain `GapBeforeTicks` after moving the beat (defaults to `false`, clearing stale inter-beat gaps). */
+  PreserveGapBefore?: boolean;
+}
+
+/**
+ * Reorders `beat` between optional neighbor `OrderKey`s, clearing any stale `StartTicksOverride`
+ * (and `GapBeforeTicks` unless `PreserveGapBefore` is `true`) so reordered timelines remain clean
+ * and start at zero.
+ */
+export function ReorderMediaBeat(
+  beat: MediaBeatSpec,
+  beforeOrderKey?: string | null,
+  afterOrderKey?: string | null,
+  options?: ReorderMediaBeatOptions,
+): MediaBeatSpec {
+  const { StartTicksOverride: _clearedOverride, GapBeforeTicks: existingGap, ...rest } = beat;
+  return {
+    ...rest,
+    ...(options?.PreserveGapBefore && existingGap !== undefined ? { GapBeforeTicks: existingGap } : {}),
+    OrderKey: GenerateOrderKeyBetween(beforeOrderKey, afterOrderKey, options),
+  };
+}
+
 /**
  * Reassigns a narration line to `targetBeatId` with a fresh `OrderKey` between optional neighbor
  * keys without modifying or copying the line's text entry in `NarrationLinesById`.
+ *
+ * When two existing neighbors share an equal `OrderKey`, resolve the target key first via
+ * {@link RebalanceOrderKeysForInsert}.
  */
 export function ReassignNarrationLineBeat(
   lineMeta: MediaNarrationLineMeta,
   targetBeatId: string,
   beforeOrderKey?: string | null,
   afterOrderKey?: string | null,
+  options?: OrderKeyGenerationOptions,
 ): MediaNarrationLineMeta {
   return {
     ...lineMeta,
     BeatID: targetBeatId,
-    OrderKey: GenerateOrderKeyBetween(beforeOrderKey, afterOrderKey),
+    OrderKey: GenerateOrderKeyBetween(beforeOrderKey, afterOrderKey, options),
   };
 }

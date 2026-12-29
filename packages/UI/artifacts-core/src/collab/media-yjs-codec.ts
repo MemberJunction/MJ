@@ -48,6 +48,7 @@ import {
 import {
   ContainsProhibitedMediaDataUri,
   ContainsProhibitedRawHtmlBlob,
+  ScanValueForProhibitedMediaContent,
   ValidateMediaProjectSpec,
 } from '../media/media-validator.js';
 
@@ -88,6 +89,14 @@ const SLOTTED_MODULE_PREFIX = 'slottedModule::';
 /** Validation report returned by {@link ValidateMediaYDocState}. */
 export interface MediaYDocValidationResult {
   Valid: boolean;
+  Errors: string[];
+  StateByteLength: number;
+  SpecByteLength: number;
+}
+
+/** Detailed outcome returned by {@link WriteMediaProjectToYDocDetailed}. */
+export interface MediaYDocWriteResult {
+  Written: boolean;
   Errors: string[];
   StateByteLength: number;
   SpecByteLength: number;
@@ -400,58 +409,141 @@ function clearAudioAndVideoMetaKeys(meta: Y.Map<string>): void {
   clearVideoMetaKeys(meta);
 }
 
+function applyMediaSpecToYDoc(doc: Y.Doc, spec: MediaProjectSpec): void {
+  const legacyText = doc.getText('content');
+  if (legacyText.length > 0) {
+    legacyText.delete(0, legacyText.length);
+  }
+
+  const meta = doc.getMap<string>(MEDIA_YJS_MAP_NAMES.MediaMeta);
+  setOrDeleteMeta(meta, 'StructuredInitialized', 'true');
+  setOrDeleteMeta(meta, 'SpecVersion', spec.SpecVersion);
+  setOrDeleteMeta(meta, 'ProjectID', spec.ProjectID);
+  setOrDeleteMeta(meta, 'Title', spec.Title);
+  setOrDeleteMeta(meta, 'MediaKind', spec.MediaKind);
+  setOrDeleteMeta(meta, 'TimebaseTicksPerSecond', String(spec.TimebaseTicksPerSecond));
+  setOrDeleteMeta(meta, 'BrandKitID', spec.BrandKitID);
+  setOrDeleteMeta(meta, 'BrandKitVersionID', spec.BrandKitVersionID);
+  setOrDeleteMeta(meta, 'CreatedAt', spec.CreatedAt);
+  setOrDeleteMeta(meta, 'UpdatedAt', spec.UpdatedAt);
+
+  syncStringJsonMap(doc.getMap<string>(MEDIA_YJS_MAP_NAMES.SourcesById), spec.SourcesById);
+  syncStringJsonMap(doc.getMap<string>(MEDIA_YJS_MAP_NAMES.DataBindingsById), spec.DataBindingsById);
+  syncPrefixedMetaRecords(meta, RENDITION_PREFIX, spec.RenditionsById);
+  writeKindSpecificPayload(doc, meta, spec);
+}
+
+/**
+ * Validates and writes a `MediaProjectSpec` (or serialized JSON string) into `doc`'s keyed Media
+ * `Y.Map`s using surgical key-level diffs and per-line `Y.Text` minimal diffs.
+ *
+ * Pre-validates the full mutation against a scratch clone of `doc` via {@link ValidateMediaYDocState}
+ * before committing so payloads that pass JSON validation but push the encoded Yjs state over
+ * `MEDIA_YJS_MAX_BYTES` (512 KiB) fail cleanly without mutating `doc`.
+ */
+export function WriteMediaProjectToYDocDetailed(
+  doc: Y.Doc,
+  specOrJson: MediaProjectSpec | string,
+  options?: WriteMediaYDocOptions,
+): MediaYDocWriteResult {
+  let candidate: unknown = specOrJson;
+  if (typeof specOrJson === 'string') {
+    if (!specOrJson.trimStart().startsWith('{')) {
+      return {
+        Written: false,
+        Errors: ['MediaProjectSpec JSON must be an object.'],
+        StateByteLength: 0,
+        SpecByteLength: 0,
+      };
+    }
+    const parsed = safeParseJson<unknown>(specOrJson);
+    if (!parsed) {
+      return {
+        Written: false,
+        Errors: ['MediaProjectSpec JSON is malformed.'],
+        StateByteLength: 0,
+        SpecByteLength: 0,
+      };
+    }
+    candidate = parsed;
+  }
+
+  const specValidation = ValidateMediaProjectSpec(candidate);
+  if (!specValidation.Valid) {
+    return {
+      Written: false,
+      Errors: specValidation.Errors.map((issue) => `${issue.Path || 'root'}: ${issue.Message}`),
+      StateByteLength: 0,
+      SpecByteLength: specValidation.SerializedByteLength,
+    };
+  }
+
+  const spec = candidate as MediaProjectSpec;
+  const scratch = new Y.Doc();
+  let stateCheck: MediaYDocValidationResult;
+  try {
+    const existingBytes = Y.encodeStateAsUpdate(doc);
+    if (existingBytes.byteLength > 0) {
+      Y.applyUpdate(scratch, existingBytes, 'scratch-clone');
+    }
+    scratch.clientID = doc.clientID;
+    scratch.transact(() => applyMediaSpecToYDoc(scratch, spec), 'scratch-validate');
+    stateCheck = ValidateMediaYDocState(scratch);
+  } finally {
+    scratch.destroy();
+  }
+
+  if (!stateCheck.Valid) {
+    return {
+      Written: false,
+      Errors: stateCheck.Errors,
+      StateByteLength: stateCheck.StateByteLength,
+      SpecByteLength: stateCheck.SpecByteLength,
+    };
+  }
+
+  if (options?.Transact === false) {
+    applyMediaSpecToYDoc(doc, spec);
+  } else {
+    doc.transact(() => applyMediaSpecToYDoc(doc, spec), options?.Origin ?? 'local');
+  }
+  return {
+    Written: true,
+    Errors: [],
+    StateByteLength: stateCheck.StateByteLength,
+    SpecByteLength: stateCheck.SpecByteLength,
+  };
+}
+
 /**
  * Writes a validated `MediaProjectSpec` (or serialized JSON string) into `doc`'s keyed Media
  * `Y.Map`s using surgical key-level diffs and per-line `Y.Text` minimal diffs.
  *
- * Returns `false` without mutating `doc` if the input fails `ValidateMediaProjectSpec`
- * (e.g., >512 KiB, inline base64 media data URI, raw HTML blob, or word-timing arrays).
+ * Returns `false` without mutating `doc` if the input fails `ValidateMediaProjectSpec` or
+ * would cause the encoded Yjs state to fail `ValidateMediaYDocState` (e.g., >512 KiB).
  */
 export function WriteMediaProjectToYDoc(
   doc: Y.Doc,
   specOrJson: MediaProjectSpec | string,
   options?: WriteMediaYDocOptions,
 ): boolean {
-  const spec =
-    typeof specOrJson === 'string'
-      ? ParseMediaProjectContent(specOrJson)
-      : ValidateMediaProjectSpec(specOrJson).Valid
-        ? specOrJson
-        : null;
-  if (!spec) {
-    return false;
+  return WriteMediaProjectToYDocDetailed(doc, specOrJson, options).Written;
+}
+
+/**
+ * Verifies that `specOrJson` can be written to a fresh `Y.Doc` and passes full
+ * {@link ValidateMediaYDocState} validation (including the 512 KiB Yjs state cap and
+ * zero-binary/HTML invariants) without requiring callers to instantiate `Y.Doc` directly.
+ */
+export function ValidateMediaProjectYjsRoundTrip(
+  specOrJson: MediaProjectSpec | string,
+): MediaYDocWriteResult {
+  const probe = new Y.Doc();
+  try {
+    return WriteMediaProjectToYDocDetailed(probe, specOrJson);
+  } finally {
+    probe.destroy();
   }
-
-  const apply = (): void => {
-    const legacyText = doc.getText('content');
-    if (legacyText.length > 0) {
-      legacyText.delete(0, legacyText.length);
-    }
-
-    const meta = doc.getMap<string>(MEDIA_YJS_MAP_NAMES.MediaMeta);
-    setOrDeleteMeta(meta, 'StructuredInitialized', 'true');
-    setOrDeleteMeta(meta, 'SpecVersion', spec.SpecVersion);
-    setOrDeleteMeta(meta, 'ProjectID', spec.ProjectID);
-    setOrDeleteMeta(meta, 'Title', spec.Title);
-    setOrDeleteMeta(meta, 'MediaKind', spec.MediaKind);
-    setOrDeleteMeta(meta, 'TimebaseTicksPerSecond', String(spec.TimebaseTicksPerSecond));
-    setOrDeleteMeta(meta, 'BrandKitID', spec.BrandKitID);
-    setOrDeleteMeta(meta, 'BrandKitVersionID', spec.BrandKitVersionID);
-    setOrDeleteMeta(meta, 'CreatedAt', spec.CreatedAt);
-    setOrDeleteMeta(meta, 'UpdatedAt', spec.UpdatedAt);
-
-    syncStringJsonMap(doc.getMap<string>(MEDIA_YJS_MAP_NAMES.SourcesById), spec.SourcesById);
-    syncStringJsonMap(doc.getMap<string>(MEDIA_YJS_MAP_NAMES.DataBindingsById), spec.DataBindingsById);
-    syncPrefixedMetaRecords(meta, RENDITION_PREFIX, spec.RenditionsById);
-    writeKindSpecificPayload(doc, meta, spec);
-  };
-
-  if (options?.Transact === false) {
-    apply();
-  } else {
-    doc.transact(apply, options?.Origin ?? 'local');
-  }
-  return true;
 }
 
 function readJsonRecordMap<T>(yMap: Y.Map<unknown>): { Records: Record<string, T>; Invalid: boolean } {
@@ -720,6 +812,20 @@ const ALLOWED_MEDIA_ROOT_SHARED_TYPES: ReadonlySet<string> = new Set<string>([
 
 type YDocSharedType = Y.Doc['share'] extends Map<string, infer T> ? T : never;
 
+interface YTextDeltaOp {
+  insert?: unknown;
+  attributes?: Record<string, unknown>;
+}
+
+function hasLiveSequenceItems(shared: YDocSharedType): boolean {
+  for (let item = shared._start; item !== null; item = item.right) {
+    if (!item.deleted) {
+      return true;
+    }
+  }
+  return false;
+}
+
 function hasLiveContentInSharedType(shared: YDocSharedType): boolean {
   if (shared instanceof Y.Map) {
     return shared.size > 0;
@@ -733,27 +839,107 @@ function hasLiveContentInSharedType(shared: YDocSharedType): boolean {
       return true;
     }
   }
-  for (let item = shared._start; item !== null; item = item.right) {
-    if (!item.deleted) {
-      return true;
+  return hasLiveSequenceItems(shared);
+}
+
+function scanDecodedJsonValue(
+  rawJson: string,
+  pathPrefix: string,
+  requireValidJson: boolean,
+  errors: string[],
+): void {
+  const trimmed = rawJson.trim();
+  const looksStructured = trimmed.startsWith('{') || trimmed.startsWith('[') || trimmed.startsWith('"');
+  if (!requireValidJson && !looksStructured) {
+    return;
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(rawJson);
+  } catch {
+    if (requireValidJson) {
+      errors.push(`${pathPrefix} must be valid UTF-8 JSON.`);
+    }
+    return;
+  }
+  const issues = ScanValueForProhibitedMediaContent(parsed, pathPrefix);
+  for (const issue of issues) {
+    errors.push(`${issue.Path || pathPrefix}: ${issue.Message}`);
+  }
+}
+
+function scanServerMetaRoot(doc: Y.Doc, errors: string[]): void {
+  if (!doc.share.has('meta')) {
+    return;
+  }
+  const metaMap = doc.getMap<unknown>('meta');
+  metaMap.forEach((value, key) => {
+    const isAllowedPrimitive =
+      typeof value === 'string' ||
+      typeof value === 'number' ||
+      typeof value === 'boolean' ||
+      value === null;
+    if (!isAllowedPrimitive) {
+      errors.push(
+        `Y.Map('meta') entry "${key}" must be a primitive scalar (binary or nested values are forbidden).`,
+      );
+      return;
+    }
+    if (typeof value === 'string') {
+      if (ContainsProhibitedMediaDataUri(value)) {
+        errors.push(`Y.Map('meta') entry "${key}" contains a prohibited inline base64 media data URI.`);
+      }
+      if (ContainsProhibitedRawHtmlBlob(value)) {
+        errors.push(`Y.Map('meta') entry "${key}" contains a prohibited raw HTML/SVG source blob.`);
+      }
+      scanDecodedJsonValue(value, `meta.${key}`, false, errors);
+    }
+  });
+}
+
+function scanNarrationYTextEntry(key: string, value: Y.Text, errors: string[]): void {
+  const delta = value.toDelta() as YTextDeltaOp[];
+  for (const op of delta) {
+    if (typeof op.insert !== 'string') {
+      errors.push(
+        `Narration line "${key}" must contain plain UTF-8 text only; Y.Text embeds are forbidden.`,
+      );
+      return;
+    }
+    if (op.attributes !== undefined && op.attributes !== null && Object.keys(op.attributes).length > 0) {
+      errors.push(`Narration line "${key}" must not contain Y.Text formatting attributes.`);
+      return;
     }
   }
-  return false;
+  const text = value.toString();
+  if (ContainsProhibitedMediaDataUri(text)) {
+    errors.push(`Narration line "${key}" contains a prohibited inline base64 media data URI.`);
+  }
+  if (ContainsProhibitedRawHtmlBlob(text)) {
+    errors.push(`Narration line "${key}" contains a prohibited raw HTML/SVG source blob.`);
+  }
 }
 
 function scanRawYMapEntries(doc: Y.Doc, errors: string[]): void {
   for (const [rootName, shared] of doc.share.entries()) {
-    if (ALLOWED_MEDIA_ROOT_SHARED_TYPES.has(rootName)) {
+    if (!ALLOWED_MEDIA_ROOT_SHARED_TYPES.has(rootName)) {
+      if (hasLiveContentInSharedType(shared)) {
+        errors.push(
+          `Unexpected root shared type "${rootName}" is not permitted in Media collaboration rooms.`,
+        );
+      }
       continue;
     }
-    if (hasLiveContentInSharedType(shared)) {
+    if (hasLiveSequenceItems(shared)) {
       errors.push(
-        `Unexpected root shared type "${rootName}" is not permitted in Media collaboration rooms.`,
+        `Root shared type "${rootName}" must be a keyed Y.Map without sequence items.`,
       );
     }
   }
 
-  for (const mapName of [...MEDIA_STRING_MAP_NAMES, MEDIA_YJS_MAP_NAMES.Suggestions]) {
+  scanServerMetaRoot(doc, errors);
+
+  for (const mapName of MEDIA_STRING_MAP_NAMES) {
     const yMap = doc.getMap<unknown>(mapName);
     yMap.forEach((value, key) => {
       if (typeof value !== 'string') {
@@ -766,8 +952,24 @@ function scanRawYMapEntries(doc: Y.Doc, errors: string[]): void {
       if (ContainsProhibitedRawHtmlBlob(value)) {
         errors.push(`Y.Map('${mapName}') entry "${key}" contains a prohibited raw HTML/SVG source blob.`);
       }
+      scanDecodedJsonValue(value, `${mapName}.${key}`, false, errors);
     });
   }
+
+  const suggestionsMap = doc.getMap<unknown>(MEDIA_YJS_MAP_NAMES.Suggestions);
+  suggestionsMap.forEach((value, key) => {
+    if (typeof value !== 'string') {
+      errors.push(`Y.Map('suggestions') entry "${key}" must be a UTF-8 string (binary or non-string values are forbidden).`);
+      return;
+    }
+    if (ContainsProhibitedMediaDataUri(value)) {
+      errors.push(`Y.Map('suggestions') entry "${key}" contains a prohibited inline base64 media data URI.`);
+    }
+    if (ContainsProhibitedRawHtmlBlob(value)) {
+      errors.push(`Y.Map('suggestions') entry "${key}" contains a prohibited raw HTML/SVG source blob.`);
+    }
+    scanDecodedJsonValue(value, `suggestions.${key}`, true, errors);
+  });
 
   const linesMap = doc.getMap<unknown>(MEDIA_YJS_MAP_NAMES.NarrationLinesById);
   linesMap.forEach((value, key) => {
@@ -775,13 +977,7 @@ function scanRawYMapEntries(doc: Y.Doc, errors: string[]): void {
       errors.push(`Y.Map('narrationLinesById') entry "${key}" must be a Y.Text instance.`);
       return;
     }
-    const text = value.toString();
-    if (ContainsProhibitedMediaDataUri(text)) {
-      errors.push(`Narration line "${key}" contains a prohibited inline base64 media data URI.`);
-    }
-    if (ContainsProhibitedRawHtmlBlob(text)) {
-      errors.push(`Narration line "${key}" contains a prohibited raw HTML/SVG source blob.`);
-    }
+    scanNarrationYTextEntry(key, value, errors);
   });
 }
 

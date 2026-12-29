@@ -1,6 +1,7 @@
 ---
 "@memberjunction/artifacts-core": patch
 "@memberjunction/video-studio-core": patch
+"@memberjunction/video-studio-render-worker": patch
 "@memberjunction/server": patch
 ---
 

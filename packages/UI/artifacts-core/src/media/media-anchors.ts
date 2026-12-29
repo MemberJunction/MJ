@@ -190,7 +190,12 @@ function validateImageAnchorAgainstSpec(
     return;
   }
   const variant = spec.Image.VariantsById[variantId];
-  if (!variant || (variant.DeletedAt !== undefined && variant.DeletedAt !== null && variant.DeletedAt.trim().length > 0)) {
+  const isDeleted =
+    variant !== undefined &&
+    variant.DeletedAt !== undefined &&
+    variant.DeletedAt !== null &&
+    (typeof variant.DeletedAt !== 'string' || variant.DeletedAt.trim().length > 0);
+  if (!variant || isDeleted) {
     errors.push(`Anchored VariantID "${variantId}" does not exist or is soft-deleted.`);
     return;
   }

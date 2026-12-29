@@ -13,7 +13,9 @@ import {
   MEDIA_TICKS_PER_SECOND,
   NEUTRAL_EDITORIAL_BRAND_THEME,
   ReassignNarrationLineBeat,
+  RebalanceOrderKeysForInsert,
   RecomputeTimelineAnchorSeconds,
+  ReorderMediaBeat,
   ResolveMediaBrandKitPolicy,
   ValidateMediaCommentAnchor,
   ValidateMediaImageRegionAnchor,
@@ -245,6 +247,49 @@ describe('Media L0 OrderKey fractional generator', () => {
     expect(() => GenerateOrderKeyBetween('a', 'a')).toThrow(/before < after/);
     expect(() => GenerateOrderKeyBetween(null, 'a0')).toThrow(/Invalid OrderKey/);
   });
+
+  it('prevents concurrent insert collisions via suffixes and rebalances equal neighbors without throwing', () => {
+    // Two clients concurrently appending after 'V' using distinct ClientTokens get distinct orderable keys
+    const keyClaire = GenerateOrderKeyBetween('V', null, { ClientToken: 'client-claire' });
+    const keyMarc = GenerateOrderKeyBetween('V', null, { ClientToken: 'client-marc' });
+    expect(IsValidOrderKey(keyClaire)).toBe(true);
+    expect(IsValidOrderKey(keyMarc)).toBe(true);
+    expect(keyClaire).not.toBe(keyMarc);
+    expect(CompareOrderKeys('V', keyClaire)).toBeLessThan(0);
+    expect(CompareOrderKeys('V', keyMarc)).toBeLessThan(0);
+
+    const [low, high] = CompareOrderKeys(keyClaire, keyMarc) < 0 ? [keyClaire, keyMarc] : [keyMarc, keyClaire];
+    const insertedBetween = GenerateOrderKeyBetween(low, high, { ClientToken: 'client-editor' });
+    expect(IsValidOrderKey(insertedBetween)).toBe(true);
+    expect(CompareOrderKeys(low, insertedBetween)).toBeLessThan(0);
+    expect(CompareOrderKeys(insertedBetween, high)).toBeLessThan(0);
+
+    // Default random jitter also separates concurrent appends without requiring explicit options
+    const randA = GenerateOrderKeyBetween('V', null);
+    const randB = GenerateOrderKeyBetween('V', null);
+    expect(randA).not.toBe(randB);
+    const [rLow, rHigh] = CompareOrderKeys(randA, randB) < 0 ? [randA, randB] : [randB, randA];
+    const rMid = GenerateOrderKeyBetween(rLow, rHigh);
+    expect(CompareOrderKeys(rLow, rMid)).toBeLessThan(0);
+    expect(CompareOrderKeys(rMid, rHigh)).toBeLessThan(0);
+
+    // Pre-existing equal deterministic neighbor keys ('k', 'k') rebalance minimally without throwing
+    const items = [
+      { BeatID: 'b1', OrderKey: 'V' },
+      { BeatID: 'b2', OrderKey: 'k' },
+      { BeatID: 'b3', OrderKey: 'k' },
+      { BeatID: 'b4', OrderKey: 'y' },
+    ];
+    const resolved = RebalanceOrderKeysForInsert(items, (b) => b.BeatID, 2);
+    expect(IsValidOrderKey(resolved.OrderKey)).toBe(true);
+    expect(Object.keys(resolved.RebalancedKeys).sort()).toEqual(['b2', 'b3']);
+    const b2Next = resolved.RebalancedKeys['b2'];
+    const b3Next = resolved.RebalancedKeys['b3'];
+    expect(CompareOrderKeys('V', b2Next)).toBeLessThan(0);
+    expect(CompareOrderKeys(b2Next, resolved.OrderKey)).toBeLessThan(0);
+    expect(CompareOrderKeys(resolved.OrderKey, b3Next)).toBeLessThan(0);
+    expect(CompareOrderKeys(b3Next, 'y')).toBeLessThan(0);
+  });
 });
 
 describe('MediaProjectSpec timeline, tombstones, and strict payload validator', () => {
@@ -371,6 +416,81 @@ describe('MediaProjectSpec timeline, tombstones, and strict payload validator', 
     expect(annRes.Valid).toBe(false);
     expect(annRes.Errors.some((e) => e.Path.endsWith('.AnnotationID'))).toBe(true);
     expect(annRes.Errors.some((e) => e.Path.endsWith('.VariantID'))).toBe(true);
+
+    // 9. F-5: Null map entries, mismatched map key vs ID, and non-string DeletedAt never throw
+    const nullSpeaker = JSON.parse(JSON.stringify(createIcfAudioBriefingSpec())) as Record<string, unknown>;
+    ((nullSpeaker['Audio'] as Record<string, unknown>)['SpeakersById'] as Record<string, unknown>)['x'] = null;
+    const nullSpeakerRes = ValidateMediaProjectSpec(nullSpeaker);
+    expect(nullSpeakerRes.Valid).toBe(false);
+    expect(nullSpeakerRes.Errors.some((e) => e.Path === 'Audio.SpeakersById.x')).toBe(true);
+
+    const mismatchedIds = createIcfAudioBriefingSpec();
+    mismatchedIds.Audio.BeatsById['beat-1'].BeatID = 'wrong-id';
+    mismatchedIds.SourcesById['src-a'] = { SourceID: 'src-other', Kind: 'file', Label: 'Mismatch' };
+    mismatchedIds.DataBindingsById['bind-a'] = { BindingID: 'bind-other', Key: 'k', SourceKind: 'Inline' };
+    mismatchedIds.RenditionsById = { 'ren-a': { RenditionID: 'ren-other' } };
+    const mismatchRes = ValidateMediaProjectSpec(mismatchedIds);
+    expect(mismatchRes.Valid).toBe(false);
+    expect(mismatchRes.Errors.filter((e) => e.Message.includes('must match its map key')).length).toBeGreaterThanOrEqual(4);
+
+    const numericDeletedAt = JSON.parse(JSON.stringify(createIcfAudioBriefingSpec())) as Record<string, unknown>;
+    (((numericDeletedAt['Audio'] as Record<string, unknown>)['BeatsById'] as Record<string, Record<string, unknown>>)['beat-1'])['DeletedAt'] = 123;
+    const delRes = ValidateMediaProjectSpec(numericDeletedAt);
+    expect(delRes.Valid).toBe(false);
+    expect(delRes.Errors.some((e) => e.Path === 'Audio.BeatsById.beat-1.DeletedAt')).toBe(true);
+
+    // 10. F-8: Prose mentioning bare HTML/SVG tag names is allowed while actual markup documents are rejected
+    const proseSpec = createIcfAudioBriefingSpec();
+    proseSpec.Audio.BeatsById['beat-1'].Notes = 'The <svg> chart overflows; inspect <body> margin and <style> spacing.';
+    proseSpec.Audio.BeatsById['beat-2'].Notes = 'Avoid inline <script> or <iframe> copy in narrator notes.';
+    expect(ValidateMediaProjectSpec(proseSpec).Valid).toBe(true);
+
+    const pairedSvgSpec = createIcfAudioBriefingSpec();
+    pairedSvgSpec.Audio.BeatsById['beat-1'].Notes = '<svg viewBox="0 0 100 100"><circle r="40"/></svg>';
+    expect(ValidateMediaProjectSpec(pairedSvgSpec).Errors.some((e) => e.Code === 'PROHIBITED_RAW_HTML')).toBe(true);
+
+    const attributedScriptSpec = createIcfAudioBriefingSpec();
+    attributedScriptSpec.Audio.BeatsById['beat-1'].Notes = '<script src="https://evil.example/a.js">';
+    expect(ValidateMediaProjectSpec(attributedScriptSpec).Errors.some((e) => e.Code === 'PROHIBITED_RAW_HTML')).toBe(true);
+  });
+
+  it('honors Beat StartTicksOverride, GapBeforeTicks, and explicit LineMeta.StartTicks while keeping Beat 0 at zero on reorder', () => {
+    const spec = createIcfAudioBriefingSpec();
+    const [kA, kB, kC] = GenerateOrderKeySequence(3);
+    spec.Audio.BeatsById = {
+      'beat-a': { BeatID: 'beat-a', OrderKey: kA, Label: 'A', DurationTicks: 5_000 },
+      'beat-b': { BeatID: 'beat-b', OrderKey: kB, Label: 'B', DurationTicks: 5_000, StartTicksOverride: 6_000 },
+      'beat-c': { BeatID: 'beat-c', OrderKey: kC, Label: 'C', DurationTicks: 5_000 },
+    };
+    spec.Audio.NarrationLinesById = { 'line-b': 'Explicit start at 6.5s' };
+    spec.Audio.LineMetaById = {
+      'line-b': { LineID: 'line-b', BeatID: 'beat-b', OrderKey: GenerateOrderKeyBetween(), StartTicks: 6_500, DurationTicks: 2_000 },
+    };
+
+    const timeline = ComputeMediaMasterTimeline(spec);
+    expect(timeline.Beats.map((b) => [b.BeatID, b.StartSeconds, b.EndSeconds])).toEqual([
+      ['beat-a', 0, 5],
+      ['beat-b', 6, 11],
+      ['beat-c', 11, 16],
+    ]);
+    expect(timeline.LinesById['line-b'].StartSeconds).toBe(6.5);
+    expect(timeline.LinesById['line-b'].EndSeconds).toBe(8.5);
+
+    const anchorOnB = RecomputeTimelineAnchorSeconds(spec, {
+      AnchorType: 'TimelineRange',
+      BeatID: 'beat-b',
+      StartOffsetTicks: 1_000,
+      EndOffsetTicks: 3_000,
+    });
+    expect(anchorOnB.ComputedStartSec).toBe(7);
+    expect(anchorOnB.ComputedEndSec).toBe(9);
+
+    // Moving B first via ReorderMediaBeat clears StartTicksOverride and starts timeline cleanly at 0
+    spec.Audio.BeatsById['beat-b'] = ReorderMediaBeat(spec.Audio.BeatsById['beat-b'], null, kA);
+    expect(spec.Audio.BeatsById['beat-b'].StartTicksOverride).toBeUndefined();
+    const reordered = ComputeMediaMasterTimeline(spec);
+    expect(reordered.Beats[0].BeatID).toBe('beat-b');
+    expect(reordered.Beats[0].StartSeconds).toBe(0);
   });
 });
 

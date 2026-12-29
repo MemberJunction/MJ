@@ -5,6 +5,7 @@ import { ArtifactMetadataEngine, ArtifactPermissionEngine } from '@memberjunctio
 import {
   CreateAudioMediaProjectSpec,
   CreateImageMediaProjectSpec,
+  GenerateOrderKeyBetween,
   GenerateOrderKeySequence,
   MEDIA_YJS_MAP_NAMES,
   MEDIA_YJS_MAX_BYTES,
@@ -347,5 +348,119 @@ describe('ArtifactCollaborationServer native Media rooms', () => {
     const { room } = await openRoom('Video Production', legacyVideoJson);
     expect(room.IsMedia).toBe(false);
     expect(await server.GetRoomContent(ARTIFACT_ID, CLAIRE)).toBe(legacyVideoJson);
+  });
+
+  it('fails closed without advancing BaseVersionText when concurrent human + agent Media edits merge over the 900s cap (F-2)', async () => {
+    const base = buildAudioBase();
+    base.Audio.BeatsById = {
+      'beat-1': { BeatID: 'beat-1', OrderKey: GenerateOrderKeySequence(1)[0], Label: 'Base 100s', DurationTicks: 100_000 },
+    };
+    base.Audio.NarrationLinesById = {};
+    base.Audio.LineMetaById = {};
+    const baseJson = JSON.stringify(base);
+
+    const { room, versions } = await openRoom('Audio Production', baseJson);
+    const originalBaseVersionId = room.BaseVersionID;
+    const originalBaseVersionText = room.BaseVersionText;
+
+    // Human adds a valid 500s beat (total 600s <= 900s)
+    const humanBeatKey = GenerateOrderKeyBetween(base.Audio.BeatsById['beat-1'].OrderKey, null, { ClientToken: 'human' });
+    const humanUpdate = buildClientDelta(room, (doc) => {
+      UpsertMediaBeatInYDoc(
+        doc,
+        { BeatID: 'beat-human', OrderKey: humanBeatKey, Label: 'Human 500s', DurationTicks: 500_000 },
+        'local',
+      );
+    });
+    expect(server.CheckIncomingUpdate(room, CLAIRE, humanUpdate).Allowed).toBe(true);
+    Y.applyUpdate(room.Doc, humanUpdate, 'human');
+
+    // Agent independently adds a valid 500s beat against base (total 600s <= 900s individually, 1100s merged > 900s!)
+    const agentSpec = structuredClone(base);
+    agentSpec.Audio.BeatsById['beat-agent'] = {
+      BeatID: 'beat-agent',
+      OrderKey: GenerateOrderKeyBetween(base.Audio.BeatsById['beat-1'].OrderKey, null, { ClientToken: 'agent' }),
+      Label: 'Agent 500s',
+      DurationTicks: 500_000,
+    };
+    const agentJson = JSON.stringify(agentSpec);
+
+    // 1. Dry-run must reject with validation reason
+    const dryRun = await server.ApplyServerContentMutation(ARTIFACT_ID, agentJson, CLAIRE, false, baseJson, { dryRun: true });
+    expect(dryRun.Success).toBe(false);
+    expect(dryRun.ErrorMessage).toContain('900');
+
+    // 2. Live mutation with persistedVersionId must reject without advancing BaseVersionID / BaseVersionText
+    const persistedAttempt = await server.ApplyServerContentMutation(ARTIFACT_ID, agentJson, CLAIRE, false, baseJson, {
+      persistedVersionId: 'v-agent-unapplied',
+      persistedVersionNumber: 2,
+      persistedContent: agentJson,
+    });
+    expect(persistedAttempt.Success).toBe(false);
+    expect(persistedAttempt.ErrorMessage).toContain('900');
+    expect(room.BaseVersionID).toBe(originalBaseVersionId);
+    expect(room.BaseVersionText).toBe(originalBaseVersionText);
+
+    // 3. Live mutation with saveVersion=true must also reject and leave human beat intact
+    const saveAttempt = await server.ApplyServerContentMutation(ARTIFACT_ID, agentJson, CLAIRE, true, baseJson);
+    expect(saveAttempt.Success).toBe(false);
+    expect(saveAttempt.ErrorMessage).toContain('900');
+    expect(versions).toHaveLength(1);
+    const liveAfter = ReadMediaProjectFromYDoc(room.Doc);
+    expect(liveAfter?.MediaKind).toBe('audio');
+    if (liveAfter?.MediaKind === 'audio') {
+      expect(Object.keys(liveAfter.Audio.BeatsById).sort()).toEqual(['beat-1', 'beat-human']);
+    }
+  });
+
+  it('blocks Y.Text embeds, formatting attributes, escaped suggestion base64, and over-Yjs-cap restores on the server (F-2/F-4/F-5/F-6)', async () => {
+    const base = buildAudioBase();
+    const { room } = await openRoom('Audio Production', JSON.stringify(base));
+
+    // F-4: Y.Text embed carrying base64 image in narrationLinesById
+    const embedDelta = buildClientDelta(room, (doc) => {
+      const yLine = doc.getMap<Y.Text>(MEDIA_YJS_MAP_NAMES.NarrationLinesById).get('line-1')!;
+      yLine.insertEmbed(0, { image: 'data:image/png;base64,' + 'B'.repeat(4096) });
+    });
+    const embedRes = server.CheckIncomingUpdate(room, CLAIRE, embedDelta);
+    expect(embedRes.Allowed).toBe(false);
+    expect(embedRes.Reason).toContain('embeds');
+
+    // F-4: Y.Text formatting attribute carrying base64 URI
+    const formatDelta = buildClientDelta(room, (doc) => {
+      const yLine = doc.getMap<Y.Text>(MEDIA_YJS_MAP_NAMES.NarrationLinesById).get('line-1')!;
+      yLine.format(0, 5, { img: 'data:image/png;base64,iVBORw0KGgo=' });
+    });
+    const formatRes = server.CheckIncomingUpdate(room, CLAIRE, formatDelta);
+    expect(formatRes.Allowed).toBe(false);
+
+    // F-4: Escaped data:image\/png inside suggestions JSON
+    const escapedSugDelta = buildClientDelta(room, (doc) => {
+      doc.getMap<string>(MEDIA_YJS_MAP_NAMES.Suggestions).set('s-1', '{"ProposedValue":"data:image\\/png;base64,AAAA"}');
+    });
+    expect(server.CheckIncomingUpdate(room, CLAIRE, escapedSugDelta).Allowed).toBe(false);
+
+    // F-5: Invalid SpeakersById null entry and numeric DeletedAt rejected without throwing
+    const badSpeaker = JSON.parse(JSON.stringify(base)) as Record<string, unknown>;
+    ((badSpeaker['Audio'] as Record<string, unknown>)['SpeakersById'] as Record<string, unknown>)['x'] = null;
+    const badSpeakerRes = await server.ApplyServerContentMutation(ARTIFACT_ID, JSON.stringify(badSpeaker), CLAIRE, false);
+    expect(badSpeakerRes.Success).toBe(false);
+
+    // F-2 + F-6: Valid <512 KiB JSON spec whose Yjs state exceeds 512 KiB fails restore without mutating room
+    const denseSpec = buildAudioBase();
+    const keys = GenerateOrderKeySequence(4_000);
+    denseSpec.Audio.NarrationLinesById = {};
+    denseSpec.Audio.LineMetaById = {};
+    for (let i = 0; i < 4_000; i++) {
+      const id = `l${i}`;
+      denseSpec.Audio.NarrationLinesById[id] = 'ok';
+      denseSpec.Audio.LineMetaById[id] = { LineID: id, BeatID: 'beat-1', OrderKey: keys[i], DurationTicks: 10 };
+    }
+    const restoreRes = await server.ApplyServerContentMutation(ARTIFACT_ID, JSON.stringify(denseSpec), CLAIRE, false, undefined, {
+      isRestore: true,
+    });
+    expect(restoreRes.Success).toBe(false);
+    expect(restoreRes.ErrorMessage).toContain('512 KiB');
+    expect(ReadMediaProjectFromYDoc(room.Doc)).toEqual(base);
   });
 });

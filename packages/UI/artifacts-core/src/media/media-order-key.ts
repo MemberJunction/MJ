@@ -15,6 +15,45 @@ export const MEDIA_ORDER_KEY_ALPHABET =
 const ORDER_KEY_RADIX = 62; // Base-62 radix matching MEDIA_ORDER_KEY_ALPHABET length
 /** Midpoint digit index in base-62 (`'V'`), used for initial and unbounded midpoint generation. */
 const ORDER_KEY_MIDPOINT_INDEX = 31; // Half of ORDER_KEY_RADIX (floor(62 / 2))
+/** Default base-62 collision-avoidance suffix length appended to concurrent `OrderKey` inserts. */
+export const DEFAULT_ORDER_KEY_JITTER_LENGTH = 4; // 62^3 * 61 (~14.5M) distinct keys per concurrent slot
+/** Maximum allowed random suffix length for `OrderKeyGenerationOptions.RandomSuffixLength`. */
+const MAX_ORDER_KEY_JITTER_LENGTH = 8; // Upper bound keeping fractional keys compact inside 512 KiB Yjs state
+
+/** Options controlling collision-avoidance suffixes when generating a single `OrderKey`. */
+export interface OrderKeyGenerationOptions {
+  /**
+   * Optional per-client or per-actor token (e.g., Yjs `doc.clientID` or user ID) hashed into
+   * a deterministic 4-character base-62 suffix so distinct clients inserting concurrently at the
+   * same boundary never generate identical `OrderKey`s.
+   */
+  ClientToken?: string | number;
+  /**
+   * Number of random base-62 characters (`1..8`) appended to prevent concurrent insert collisions
+   * when `ClientToken` is not provided (defaults to {@link DEFAULT_ORDER_KEY_JITTER_LENGTH}).
+   */
+  RandomSuffixLength?: number;
+  /**
+   * Set `true` to suppress collision-avoidance suffixes and return the bare deterministic
+   * midpoint key (used internally by {@link GenerateOrderKeySequence}).
+   */
+  Deterministic?: boolean;
+}
+
+/**
+ * Outcome returned by {@link RebalanceOrderKeysForInsert}, containing the new item's strictly
+ * ordered `OrderKey` and any minimal key updates needed when two existing neighbors shared an
+ * identical `OrderKey`.
+ */
+export interface OrderKeyInsertResolution {
+  /** Strictly ordered `OrderKey` for the newly inserted or moved item. */
+  OrderKey: string;
+  /**
+   * Minimal map of `{ [itemId]: updatedOrderKey }` rebalancing only the equal-key neighbor cluster
+   * when `before === after`; empty when neighbors were already strictly ordered.
+   */
+  RebalancedKeys: Record<string, string>;
+}
 
 const CHAR_TO_INDEX: ReadonlyMap<string, number> = new Map(
   Array.from(MEDIA_ORDER_KEY_ALPHABET).map((ch, idx) => [ch, idx]),
@@ -81,12 +120,13 @@ function generateKeyBefore(after: string): string {
 
 function generateKeyAfter(before: string): string {
   assertValidBound('before', before);
-  const lastIdx = before.length - 1;
-  const lastDigit = digitAt(before, lastIdx, 0);
-  if (lastDigit < ORDER_KEY_RADIX - 1) {
-    const nextDigit = Math.floor((lastDigit + ORDER_KEY_RADIX) / 2);
-    if (nextDigit > lastDigit) {
-      return before.slice(0, lastIdx) + MEDIA_ORDER_KEY_ALPHABET[nextDigit];
+  for (let i = 0; i < before.length; i++) {
+    const digit = digitAt(before, i, 0);
+    if (digit < ORDER_KEY_RADIX - 1) {
+      const nextDigit = Math.floor((digit + ORDER_KEY_RADIX) / 2);
+      if (nextDigit > digit) {
+        return before.slice(0, i) + MEDIA_ORDER_KEY_ALPHABET[nextDigit];
+      }
     }
   }
   return before + MEDIA_ORDER_KEY_ALPHABET[ORDER_KEY_MIDPOINT_INDEX];
@@ -127,15 +167,7 @@ function generateKeyStrictlyBetween(before: string, after: string): string {
   }
 }
 
-/**
- * Generates a fractional lexicographic `OrderKey` strictly between `before` and `after`.
- *
- * - Both omitted/null: returns the base-62 midpoint (`'V'`).
- * - Only `after` provided: returns a key strictly `< after`.
- * - Only `before` provided: returns a key strictly `> before`.
- * - Both provided: returns a key strictly satisfying `before < key < after`.
- */
-export function GenerateOrderKeyBetween(
+function generateDeterministicKeyBetween(
   before?: string | null,
   after?: string | null,
 ): string {
@@ -154,9 +186,86 @@ export function GenerateOrderKeyBetween(
   return generateKeyStrictlyBetween(before as string, after as string);
 }
 
+function fnv1aHash32(input: string, seed: number): number {
+  let hash = seed >>> 0;
+  for (let i = 0; i < input.length; i++) {
+    hash ^= input.charCodeAt(i);
+    hash = Math.imul(hash, 16777619) >>> 0;
+  }
+  return hash >>> 0;
+}
+
+function deriveClientTokenSuffix(clientToken: string | number): string {
+  const token = String(clientToken);
+  const h1 = fnv1aHash32(token, 2166136261);
+  const h2 = fnv1aHash32(`${token}::salt`, 2166136261 ^ 0x9e3779b9);
+  const c0 = MEDIA_ORDER_KEY_ALPHABET[h1 % ORDER_KEY_RADIX];
+  const c1 = MEDIA_ORDER_KEY_ALPHABET[Math.floor(h1 / ORDER_KEY_RADIX) % ORDER_KEY_RADIX];
+  const c2 = MEDIA_ORDER_KEY_ALPHABET[h2 % ORDER_KEY_RADIX];
+  // Last digit strictly in [1..61] so generated key never ends with minimum digit '0'
+  const c3 = MEDIA_ORDER_KEY_ALPHABET[1 + (Math.floor(h2 / ORDER_KEY_RADIX) % (ORDER_KEY_RADIX - 1))];
+  return `${c0}${c1}${c2}${c3}`;
+}
+
+function generateRandomJitterSuffix(length: number): string {
+  const safeLen = Math.max(1, Math.min(Math.floor(length), MAX_ORDER_KEY_JITTER_LENGTH));
+  const bytes = new Uint8Array(safeLen);
+  if (typeof globalThis.crypto?.getRandomValues === 'function') {
+    globalThis.crypto.getRandomValues(bytes);
+  } else {
+    for (let i = 0; i < safeLen; i++) {
+      bytes[i] = Math.floor(Math.random() * 256);
+    }
+  }
+  let suffix = '';
+  for (let i = 0; i < safeLen; i++) {
+    const isLast = i === safeLen - 1;
+    const idx = isLast
+      ? 1 + (bytes[i] % (ORDER_KEY_RADIX - 1))
+      : bytes[i] % ORDER_KEY_RADIX;
+    suffix += MEDIA_ORDER_KEY_ALPHABET[idx];
+  }
+  return suffix;
+}
+
+function buildCollisionAvoidanceSuffix(options?: OrderKeyGenerationOptions): string {
+  if (options?.Deterministic === true) {
+    return '';
+  }
+  if (options?.ClientToken !== undefined && options.ClientToken !== null) {
+    return deriveClientTokenSuffix(options.ClientToken);
+  }
+  const len = options?.RandomSuffixLength ?? DEFAULT_ORDER_KEY_JITTER_LENGTH;
+  return generateRandomJitterSuffix(len);
+}
+
 /**
- * Generates `count` strictly ascending `OrderKey` values evenly distributed between optional
- * `before` and `after` bounds using balanced binary subdivision to keep key lengths compact.
+ * Generates a fractional lexicographic `OrderKey` strictly between `before` and `after`.
+ *
+ * - Both omitted/null: returns a key anchored at base-62 midpoint (`'V'`).
+ * - Only `after` provided: returns a key strictly `< after`.
+ * - Only `before` provided: returns a key strictly `> before`.
+ * - Both provided: returns a key strictly satisfying `before < key < after`.
+ *
+ * By default appends a collision-avoiding base-62 suffix (derived from `options.ClientToken` or
+ * random 4-char jitter) so two CRDT clients concurrently inserting at the same position produce
+ * distinct keys that can later be inserted between without throwing. Pass `{ Deterministic: true }`
+ * when reproducible midpoint keys are needed. If two existing adjacent items already share an
+ * identical `OrderKey`, use {@link RebalanceOrderKeysForInsert} to minimally rebalance the cluster.
+ */
+export function GenerateOrderKeyBetween(
+  before?: string | null,
+  after?: string | null,
+  options?: OrderKeyGenerationOptions,
+): string {
+  const baseKey = generateDeterministicKeyBetween(before, after);
+  const suffix = buildCollisionAvoidanceSuffix(options);
+  return `${baseKey}${suffix}`;
+}
+
+/**
+ * Generates `count` strictly ascending deterministic `OrderKey` values evenly distributed between
+ * optional `before` and `after` bounds using balanced binary subdivision to keep key lengths compact.
  */
 export function GenerateOrderKeySequence(
   count: number,
@@ -185,10 +294,66 @@ function fillBalancedKeys(
     return;
   }
   const mid = Math.floor((start + end) / 2);
-  const key = GenerateOrderKeyBetween(low, high);
+  const key = generateDeterministicKeyBetween(low, high);
   out[mid] = key;
   fillBalancedKeys(out, start, mid - 1, low, key);
   fillBalancedKeys(out, mid + 1, end, key, high);
+}
+
+/**
+ * Resolves an insertion `OrderKey` at `insertIndex` inside `sortedItems` without throwing even
+ * when two adjacent items share an identical `OrderKey` (e.g., from legacy deterministic inserts).
+ *
+ * When `before < after` (or inserting at either end), generates a single fresh key with an empty
+ * `RebalancedKeys` map. When `before === after`, minimally rebalances only the equal-key neighbor
+ * run between its nearest distinct outer bounds so the new item lands strictly between them.
+ */
+export function RebalanceOrderKeysForInsert<T extends { OrderKey: string }>(
+  sortedItems: ReadonlyArray<T>,
+  idSelector: (item: T) => string,
+  insertIndex: number,
+  options?: OrderKeyGenerationOptions,
+): OrderKeyInsertResolution {
+  const idx = Math.max(0, Math.min(Math.floor(insertIndex), sortedItems.length));
+  const before = idx > 0 ? sortedItems[idx - 1].OrderKey : null;
+  const after = idx < sortedItems.length ? sortedItems[idx].OrderKey : null;
+
+  if (!before || !after || CompareOrderKeys(before, after) < 0) {
+    return {
+      OrderKey: GenerateOrderKeyBetween(before, after, options),
+      RebalancedKeys: {},
+    };
+  }
+
+  let clusterStart = idx - 1;
+  while (clusterStart > 0 && CompareOrderKeys(sortedItems[clusterStart - 1].OrderKey, before) === 0) {
+    clusterStart--;
+  }
+  let clusterEnd = idx;
+  while (
+    clusterEnd + 1 < sortedItems.length &&
+    CompareOrderKeys(sortedItems[clusterEnd + 1].OrderKey, before) === 0
+  ) {
+    clusterEnd++;
+  }
+
+  const outerBefore = clusterStart > 0 ? sortedItems[clusterStart - 1].OrderKey : null;
+  const outerAfter = clusterEnd + 1 < sortedItems.length ? sortedItems[clusterEnd + 1].OrderKey : null;
+  const clusterCount = clusterEnd - clusterStart + 1;
+  const freshKeys = GenerateOrderKeySequence(clusterCount + 1, outerBefore, outerAfter);
+  const insertSlot = idx - clusterStart;
+
+  const rebalancedKeys: Record<string, string> = {};
+  for (let offset = 0; offset < clusterCount; offset++) {
+    const item = sortedItems[clusterStart + offset];
+    const keySlot = offset < insertSlot ? offset : offset + 1;
+    rebalancedKeys[idSelector(item)] = freshKeys[keySlot];
+  }
+
+  return {
+    OrderKey: freshKeys[insertSlot],
+    RebalancedKeys: rebalancedKeys,
+  };
 }
 
 /**

@@ -271,7 +271,16 @@ export interface MediaBeatSpec extends MediaOrderedRecord {
   Label: string;
   /** Nominal duration in integer ticks (`MEDIA_TICKS_PER_SECOND = 1000`). */
   DurationTicks: number;
-  /** Optional explicit start offset in ticks when preserving non-contiguous legacy video beats. */
+  /**
+   * Optional relative silence/gap in integer ticks before this beat when it follows another beat.
+   * Ignored when the beat is first (`Index === 0`) so reordering never violates start-at-zero rules.
+   */
+  GapBeforeTicks?: number;
+  /**
+   * Optional explicit master-timeline start offset in integer ticks for legacy non-contiguous beats.
+   * Ignored at `Index === 0` and clamped to `>= previousEndTicks` so reordering never creates
+   * negative gaps or overlaps. Prefer {@link GapBeforeTicks} for new relative gaps.
+   */
   StartTicksOverride?: number;
   EntryState?: string;
   ExitState?: string;
@@ -298,6 +307,12 @@ export interface MediaNarrationLineMeta extends MediaOrderedRecord {
   AudioFileID?: string;
   StagedPath?: string;
   SpokenText?: string;
+  /**
+   * Optional explicit start offset in integer ticks relative to the owning beat's start.
+   * Preserved cleanly when beats are reordered on the master timeline.
+   */
+  OffsetInBeatTicks?: number;
+  /** Optional explicit absolute master-timeline start in integer ticks. */
   StartTicks?: number;
   DurationTicks?: number;
   PauseBeforeTicks?: number;
