@@ -1430,7 +1430,10 @@ function EnsureHostMjOverridesInternal(
   }
 
   const rootPkgPath = resolve(options.RepoRoot, 'package.json');
-  if (!existsSync(rootPkgPath)) {
+  let rootPkg: Record<string, unknown>;
+  try {
+    rootPkg = ParsePackageJson<Record<string, unknown>>(rootPkgPath);
+  } catch {
     return { Changed: false, HostVersion: null, PinnedPackages: [] };
   }
 
@@ -1451,30 +1454,25 @@ function EnsureHostMjOverridesInternal(
     return { Changed: false, HostVersion: hostVersion, PinnedPackages: [] };
   }
 
-  const rootPkg = ParsePackageJson<Record<string, unknown>>(rootPkgPath);
-
   if (pm === 'pnpm') {
     const pnpmBlock = IsPlainRecord(rootPkg.pnpm) ? rootPkg.pnpm : undefined;
     const hasPkgJsonOverrides = IsPlainRecord(pnpmBlock?.overrides);
     const wsYamlPath = resolve(options.RepoRoot, 'pnpm-workspace.yaml');
-    const wsYamlExists = existsSync(wsYamlPath);
-    let wsYamlContent = '';
-    if (wsYamlExists) {
-      try {
-        wsYamlContent = readFileSync(wsYamlPath, 'utf-8');
-      } catch {
-        wsYamlContent = '';
-      }
+    let wsYamlContent: string | null = null;
+    try {
+      wsYamlContent = readFileSync(wsYamlPath, 'utf-8');
+    } catch {
+      wsYamlContent = null;
     }
     const pnpmMajor = ParsePnpmPackageManagerMajor(rootPkg.packageManager);
     const useWorkspaceYaml =
       !hasPkgJsonOverrides &&
-      wsYamlExists &&
+      wsYamlContent !== null &&
       (/^overrides:[ \t]*(?:#.*)?$/m.test(wsYamlContent) ||
         (pnpmMajor !== null && pnpmMajor >= PNPM_WORKSPACE_ONLY_OVERRIDES_MAJOR));
 
     if (useWorkspaceYaml) {
-      const merged = MergePnpmWorkspaceYamlOverrides(wsYamlContent, packagesToPin, hostVersion, differentVersion);
+      const merged = MergePnpmWorkspaceYamlOverrides(wsYamlContent!, packagesToPin, hostVersion, differentVersion);
       if (merged.Changed) {
         if (snapshots) SnapshotPackageJson(snapshots, wsYamlPath);
         writeFileSync(wsYamlPath, merged.Content, 'utf-8');
