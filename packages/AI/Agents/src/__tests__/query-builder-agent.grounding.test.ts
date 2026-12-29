@@ -1167,6 +1167,7 @@ describe('QueryBuilderAgent execution-grounding guard', () => {
         const childRun = makeRun('b0000022-0000-4000-8000-000000000002', [childFailedStep], {});
         const subAgentStep = makeSubAgentStep('a0000022-0000-4000-8000-000000000003', childRun);
         subAgentStep.PayloadAtStart = JSON.stringify(turn1Payload);
+        subAgentStep.PayloadAtEnd = JSON.stringify(fabricatedChildPayload);
 
         const parentRun = makeRun('b0000022-0000-4000-8000-000000000001', [subAgentStep], turn1Payload);
         parentRun.FinalPayloadObject = fabricatedChildPayload;
@@ -1184,11 +1185,13 @@ describe('QueryBuilderAgent execution-grounding guard', () => {
                 FinalizeStepEntity: vi.fn(async () => undefined),
                 RaiseFeedbackRequest: vi.fn(async () => undefined),
                 FormatSubAgentResultAsMarkdown: vi.fn(() => 'Sub-agent summary'),
+                SerializePayloadAtEnd: vi.fn((p: unknown) => JSON.stringify(p)),
                 QueueStepSave: vi.fn((step, apply) => {
                     apply(step);
                     queuedUpdates.push({
                         FinalPayloadValidationResult: step.FinalPayloadValidationResult,
                         FinalPayloadValidationMessages: step.FinalPayloadValidationMessages,
+                        PayloadAtEnd: step.PayloadAtEnd,
                     });
                 }),
                 ValidateChatNextStep: (p, ns, cp, ar, cs, opt) =>
@@ -1213,8 +1216,10 @@ describe('QueryBuilderAgent execution-grounding guard', () => {
         expect(result.step).toBe('Retry');
         expect(result.newPayload).toEqual(turn1Payload);
         expect(parentRun.FinalPayloadObject).toEqual(turn1Payload);
+        expect(subAgentStep.PayloadAtEnd).toBe(JSON.stringify(turn1Payload));
         expect(queuedUpdates).toHaveLength(1);
         expect(queuedUpdates[0].FinalPayloadValidationResult).toBe('Retry');
+        expect(queuedUpdates[0].PayloadAtEnd).toBe(JSON.stringify(turn1Payload));
         expect(params.conversationMessages.length).toBeGreaterThan(0);
         const lastMsgContent = String(params.conversationMessages[params.conversationMessages.length - 1].content);
         expect(lastMsgContent).toContain('NO_SUCCEEDED_QUERY_EXECUTION');
@@ -1297,5 +1302,135 @@ describe('QueryBuilderAgent execution-grounding guard', () => {
         const blocked = await agent.RunValidateChatNextStep(makeParams(), swappedSqlStep, turn1Payload, turn2Run, turn2Chat);
         expect(blocked.step).toBe('Retry');
         expect(blocked.retryInstructions).toContain('NO_SUCCEEDED_QUERY_EXECUTION');
+    });
+
+    it('blocks fabricated computations, positive metadata.rowCount, synthetic SQL with rows: [], and empty map pipelines', async () => {
+        stubProvider('postgresql');
+        const failedStep = makeActionStep({
+            id: 'a0000024-0000-4000-8000-000000000001',
+            actionName: 'Run Ad-hoc Query',
+            success: false,
+            querySql: 'SELECT * FROM sales.mv_denied',
+        });
+        const chatStep = makeChatStep('a0000024-0000-4000-8000-000000000099');
+        const failedRun = makeRun('b0000024-0000-4000-8000-000000000001', [failedStep, chatStep], {});
+
+        // 1. Fabricated KPI computations (multi-table empty rows OR computations-only) must be rejected
+        const fakeComputations: BaseAgentNextStep<Record<string, unknown>> = {
+            step: 'Chat',
+            terminate: false,
+            payloadChangeRequest: {
+                replaceElements: {
+                    source: 'query',
+                    title: 'Fabricated KPIs',
+                    plan: '## Overview',
+                    tables: [{ name: 'Summary', columns: [], rows: [], metadata: { sql: 'SELECT COUNT(*) FROM sales.mv_denied', rowCount: 0 } }],
+                    computations: [{ label: 'Total Active Accounts', value: 42310 }],
+                },
+            },
+        };
+        const resComp = await new TestableQueryBuilderAgent().RunValidateChatNextStep(makeParams(), fakeComputations, {}, failedRun, chatStep);
+        expect(resComp.step).toBe('Retry');
+        expect(resComp.retryInstructions).toContain('NO_SUCCEEDED_QUERY_EXECUTION');
+
+        const fakeComputationsOnly: BaseAgentNextStep<Record<string, unknown>> = {
+            step: 'Chat',
+            terminate: false,
+            payloadChangeRequest: {
+                replaceElements: {
+                    source: 'query',
+                    title: 'Fabricated KPIs Only',
+                    plan: '## Overview',
+                    computations: [{ label: 'Total Active Accounts', value: 42310 }],
+                },
+            },
+        };
+        const resCompOnly = await new TestableQueryBuilderAgent().RunValidateChatNextStep(makeParams(), fakeComputationsOnly, {}, failedRun, chatStep);
+        expect(resCompOnly.step).toBe('Retry');
+        expect(resCompOnly.retryInstructions).toContain('NO_SUCCEEDED_QUERY_EXECUTION');
+
+        // 2. Positive metadata.rowCount with rows: [] must be rejected
+        const fakeRowCount: BaseAgentNextStep<Record<string, unknown>> = {
+            step: 'Chat',
+            terminate: false,
+            payloadChangeRequest: {
+                replaceElements: {
+                    source: 'query',
+                    title: 'Fabricated Count',
+                    plan: '## Overview',
+                    rows: [],
+                    metadata: { sql: 'SELECT COUNT(*) FROM sales.mv_denied', rowCount: 42 },
+                },
+            },
+        };
+        const resCount = await new TestableQueryBuilderAgent().RunValidateChatNextStep(makeParams(), fakeRowCount, {}, failedRun, chatStep);
+        expect(resCount.step).toBe('Retry');
+        expect(resCount.retryInstructions).toContain('NO_SUCCEEDED_QUERY_EXECUTION');
+
+        // 3. Synthetic VALUES SQL in metadata.sql even when rows: [] and rowCount: 0 must be rejected
+        const emptyRowsSyntheticSql: BaseAgentNextStep<Record<string, unknown>> = {
+            step: 'Chat',
+            terminate: false,
+            payloadChangeRequest: {
+                replaceElements: {
+                    source: 'query',
+                    title: 'Synthetic Empty',
+                    plan: '## Overview',
+                    rows: [],
+                    metadata: { sql: `SELECT * FROM (VALUES ('Fake', 1)) AS t(label, cnt)`, rowCount: 0 },
+                },
+            },
+        };
+        const resSynth = await new TestableQueryBuilderAgent().RunValidateChatNextStep(makeParams(), emptyRowsSyntheticSql, {}, failedRun, chatStep);
+        expect(resSynth.step).toBe('Retry');
+        expect(resSynth.retryInstructions).toContain('SYNTHETIC_SQL_IN_PAYLOAD');
+
+        // 4. Honest empty payload (rows: [], computations: [], rowCount: 0, real failed SQL) still passes!
+        const honestEmpty: BaseAgentNextStep<Record<string, unknown>> = {
+            step: 'Chat',
+            terminate: false,
+            payloadChangeRequest: {
+                replaceElements: {
+                    source: 'query',
+                    title: 'Permission Denied',
+                    plan: '## Overview',
+                    rows: [],
+                    computations: [],
+                    metadata: { sql: 'SELECT * FROM sales.mv_denied', rowCount: 0 },
+                },
+            },
+        };
+        expect((await new TestableQueryBuilderAgent().RunValidateChatNextStep(makeParams(), honestEmpty, {}, failedRun, chatStep)).step).toBe('Chat');
+
+        // 5. Zero-iteration map pipeline (preview: "[]") must NOT ground fabricated rows
+        const emptyMapPipeline = {
+            ID: 'a0000024-0000-4000-8000-000000000002',
+            StepType: 'Tool',
+            StepName: 'Pipeline: 1 step(s)',
+            Success: true,
+            InputData: JSON.stringify({
+                steps: [{
+                    map: {
+                        as: 'item',
+                        do: [{ tool: 'Run Ad-hoc Query', with: { Query: 'SELECT * FROM sales."vwOrders"' } }],
+                    },
+                }],
+            }),
+            OutputData: JSON.stringify({
+                success: true,
+                steps: [{
+                    index: 0,
+                    toolName: 'map',
+                    providerKind: 'Transform',
+                    success: true,
+                    logRef: { providerKind: 'Transform', preview: '[]' },
+                }],
+            }),
+        } as unknown as MJAIAgentRunStepEntityExtended;
+        const emptyMapRun = makeRun('b0000024-0000-4000-8000-000000000002', [emptyMapPipeline, chatStep], {});
+        const fakeRows = makeResultNextStep([{ Status: 'Fabricated', Count: 7 }], 'SELECT * FROM sales."vwOrders"');
+        const resMap = await new TestableQueryBuilderAgent().RunValidateChatNextStep(makeParams(), fakeRows, {}, emptyMapRun, chatStep);
+        expect(resMap.step).toBe('Retry');
+        expect(resMap.retryInstructions).toContain('NO_SUCCEEDED_QUERY_EXECUTION');
     });
 });

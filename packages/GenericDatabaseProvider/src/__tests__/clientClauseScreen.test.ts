@@ -732,6 +732,20 @@ describe('ClientClauseScreen.IsZeroRelationSyntheticSelect', () => {
         expect(ClientClauseScreen.IsZeroRelationSyntheticSelect(realFromCommaWithValues, PG)).toBe(false);
     });
 
+    it('blocks remaining PG set-returning functions and XMLTABLE when no real table is referenced', () => {
+        const populateRec = `SELECT * FROM json_populate_record(NULL::record, '{"a":1}')`;
+        const pathQuery = `SELECT * FROM jsonb_path_query('[{"a":1}]'::jsonb, '$[*]')`;
+        const regexpMatches = `SELECT * FROM regexp_matches('Renewed:22,New:10', '([^:,]+):(\\d+)', 'g')`;
+        const genSubscripts = `SELECT * FROM generate_subscripts(ARRAY['a','b'], 1) AS i`;
+        const xmlTable = `SELECT * FROM XMLTABLE('/rows/row' PASSING '<rows><row><k>A</k></row></rows>'::xml COLUMNS k text PATH 'k')`;
+
+        expect(ClientClauseScreen.IsZeroRelationSyntheticSelect(populateRec, PG)).toBe(true);
+        expect(ClientClauseScreen.IsZeroRelationSyntheticSelect(pathQuery, PG)).toBe(true);
+        expect(ClientClauseScreen.IsZeroRelationSyntheticSelect(regexpMatches, PG)).toBe(true);
+        expect(ClientClauseScreen.IsZeroRelationSyntheticSelect(genSubscripts, PG)).toBe(true);
+        expect(ClientClauseScreen.IsZeroRelationSyntheticSelect(xmlTable, PG)).toBe(true);
+    });
+
     it('returns false for blank or empty SQL', () => {
         expect(ClientClauseScreen.IsZeroRelationSyntheticSelect('', MSSQL)).toBe(false);
         expect(ClientClauseScreen.IsZeroRelationSyntheticSelect('   ', PG)).toBe(false);

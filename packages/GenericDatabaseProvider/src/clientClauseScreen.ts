@@ -288,8 +288,11 @@ export class ClientClauseScreen {
         'openjson',
         'string_split',
         'generate_series',
+        'generate_subscripts',
         'unnest',
         'regexp_split_to_table',
+        'regexp_split_to_array',
+        'regexp_matches',
         'string_to_table',
         'json_each',
         'jsonb_each',
@@ -299,6 +302,8 @@ export class ClientClauseScreen {
         'jsonb_to_record',
         'json_to_recordset',
         'jsonb_to_recordset',
+        'json_populate_record',
+        'jsonb_populate_record',
         'json_populate_recordset',
         'jsonb_populate_recordset',
         'json_array_elements',
@@ -307,7 +312,10 @@ export class ClientClauseScreen {
         'jsonb_array_elements_text',
         'json_object_keys',
         'jsonb_object_keys',
+        'jsonb_path_query',
+        'jsonb_path_query_array',
         'json_table',
+        'xmltable',
     ]);
 
     /** System schemas under which built-in row-generator functions may be schema-qualified (e.g. `pg_catalog.jsonb_to_recordset`). */

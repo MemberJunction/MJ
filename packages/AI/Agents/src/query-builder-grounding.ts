@@ -55,6 +55,18 @@ interface PayloadTableSlice {
     Sql: string | null;
 }
 
+interface PayloadSqlSlice {
+    Name: string;
+    Sql: string;
+}
+
+interface PayloadDataClaims {
+    Tables: PayloadTableSlice[];
+    Computations: unknown[];
+    PositiveRowCounts: Array<{ Name: string; RowCount: number }>;
+    SqlSlices: PayloadSqlSlice[];
+}
+
 interface ParsedActionInput {
     actionName?: unknown;
     actionParams?: Record<string, unknown>;
@@ -124,19 +136,23 @@ export function ValidateQueryBuilderPayloadGrounding<P>(
     dialect: QueryGroundingDialect,
     initialPayload?: unknown
 ): QueryGroundingValidationResult {
-    const effectiveTables = extractNonEmptyPayloadTables(effectivePayload);
-    if (effectiveTables.length === 0) {
-        return { Valid: true, Reasons: [], GroundedExecutions: [] };
-    }
+    const claims = extractPayloadDataClaims(effectivePayload);
 
-    const syntheticPayloadTables = findSyntheticPayloadSqlTables(effectiveTables, dialect);
+    // Block synthetic literal/VALUES SQL in metadata.sql / tables[].metadata.sql even when rows are empty.
+    const syntheticPayloadTables = findSyntheticPayloadSqlTables(claims.SqlSlices, dialect);
     if (syntheticPayloadTables.length > 0) {
         const tableList = syntheticPayloadTables.join(', ');
         const reason = `Payload SQL for ${tableList} uses synthetic literal/VALUES rows with no real database table, view, or stored query reference.`;
         return buildFailureResult('SYNTHETIC_SQL_IN_PAYLOAD', [reason], []);
     }
 
-    if (isUnchangedCarryForwardPayload(effectiveTables, currentPayload, nextStep, agentRun, currentStepId, initialPayload)) {
+    const hasDataClaims =
+        claims.Tables.length > 0 || claims.Computations.length > 0 || claims.PositiveRowCounts.length > 0;
+    if (!hasDataClaims) {
+        return { Valid: true, Reasons: [], GroundedExecutions: [] };
+    }
+
+    if (isUnchangedCarryForwardPayload(claims, currentPayload, nextStep, agentRun, currentStepId, initialPayload)) {
         return { Valid: true, Reasons: [], GroundedExecutions: [] };
     }
 
@@ -152,11 +168,12 @@ export function ValidateQueryBuilderPayloadGrounding<P>(
             executions.length > 0
                 ? ' Only synthetic literal/VALUES queries were executed, which do not ground database results.'
                 : '';
-        const reason = `Payload contains ${countTotalRows(effectiveTables)} result row(s), but no real database query action (Run Ad-hoc Query or Run Stored Query) succeeded in this turn.${syntheticAttemptNote}`;
+        const claimDesc = describePayloadDataClaims(claims);
+        const reason = `Payload contains ${claimDesc}, but no real database query action (Run Ad-hoc Query or Run Stored Query) succeeded in this turn.${syntheticAttemptNote}`;
         return buildFailureResult('NO_SUCCEEDED_QUERY_EXECUTION', [reason], groundedExecutions);
     }
 
-    const failedPayloadTables = findFailedPayloadSqlTables(effectiveTables, failedSqls);
+    const failedPayloadTables = findFailedPayloadSqlTables(claims.SqlSlices, failedSqls);
     if (failedPayloadTables.length > 0) {
         const tableList = failedPayloadTables.join(', ');
         const reason = `Payload SQL for ${tableList} matches an ad-hoc query that failed in this turn and never succeeded.`;
@@ -165,7 +182,8 @@ export function ValidateQueryBuilderPayloadGrounding<P>(
 
     const allKnownEmpty = groundedExecutions.every((e) => e.RowCount === 0);
     if (allKnownEmpty) {
-        const reason = `Payload contains ${countTotalRows(effectiveTables)} result row(s), but every succeeded query in this turn returned 0 rows.`;
+        const claimDesc = describePayloadDataClaims(claims);
+        const reason = `Payload contains ${claimDesc}, but every succeeded query in this turn returned 0 rows.`;
         return buildFailureResult('ALL_QUERIES_RETURNED_EMPTY', [reason], groundedExecutions);
     }
 
@@ -379,7 +397,11 @@ function collectPipelineQueryEvidence(
         if (stage.providerKind === 'Transform') {
             const nestedStages = stageInput?.map?.do ?? stageInput?.let?.do;
             if (Array.isArray(nestedStages) && nestedStages.length > 0) {
-                collectNestedPipelineInputQueries(nestedStages, stage.success === true, step.ID ?? null, dialect, out, failedSqlOut);
+                const isZeroIterationMap =
+                    stage.toolName === 'map' && isEmptyArrayPreview(stage.logRef?.preview);
+                if (!isZeroIterationMap) {
+                    collectNestedPipelineInputQueries(nestedStages, stage.success === true, step.ID ?? null, dialect, out, failedSqlOut);
+                }
             }
             continue;
         }
@@ -456,6 +478,14 @@ function collectNestedPipelineInputQueries(
             collectNestedPipelineInputQueries(deeper, parentSucceeded, stepId, dialect, out, failedSqlOut);
         }
     }
+}
+
+function isEmptyArrayPreview(preview: unknown): boolean {
+    if (typeof preview !== 'string') {
+        return false;
+    }
+    const parsed = SafeJSONParse<unknown>(preview);
+    return Array.isArray(parsed) && parsed.length === 0;
 }
 
 function extractRowCountFromPipelinePreview(preview: unknown): number | null {
@@ -564,19 +594,31 @@ function extractRowCountFromParams(parameters: ParsedActionParam[] | undefined):
     return resultsArrayLen;
 }
 
-function extractNonEmptyPayloadTables(payload: unknown): PayloadTableSlice[] {
+function extractPayloadDataClaims(payload: unknown): PayloadDataClaims {
+    const empty: PayloadDataClaims = { Tables: [], Computations: [], PositiveRowCounts: [], SqlSlices: [] };
     if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
-        return [];
+        return empty;
     }
     const record = payload as Record<string, unknown>;
-    const slices: PayloadTableSlice[] = [];
+    const topName = typeof record.title === 'string' && record.title.trim() ? record.title.trim() : 'result';
+    const topSql = extractMetadataSql(record.metadata);
+    const topRowCount = extractPositiveMetadataRowCount(record.metadata);
 
-    if (Array.isArray(record.rows) && record.rows.length > 0) {
-        slices.push({
-            Name: typeof record.title === 'string' && record.title.trim() ? record.title.trim() : 'result',
-            Rows: record.rows,
-            Sql: extractMetadataSql(record.metadata),
+    const topRows = Array.isArray(record.rows) ? record.rows : [];
+    if (topSql !== null) {
+        empty.SqlSlices.push({ Name: topName, Sql: topSql });
+    }
+    if (topRows.length > 0) {
+        empty.Tables.push({
+            Name: topName,
+            Rows: topRows,
+            Sql: topSql,
         });
+    } else if (topRowCount !== null) {
+        empty.PositiveRowCounts.push({ Name: topName, RowCount: topRowCount });
+    }
+    if (Array.isArray(record.computations) && record.computations.length > 0) {
+        empty.Computations = record.computations;
     }
 
     if (Array.isArray(record.tables)) {
@@ -586,19 +628,27 @@ function extractNonEmptyPayloadTables(payload: unknown): PayloadTableSlice[] {
                 continue;
             }
             const tRecord = table as Record<string, unknown>;
-            if (Array.isArray(tRecord.rows) && tRecord.rows.length > 0) {
-                const name =
-                    typeof tRecord.name === 'string' && tRecord.name.trim() ? tRecord.name.trim() : `tables[${i}]`;
-                slices.push({
+            const name =
+                typeof tRecord.name === 'string' && tRecord.name.trim() ? tRecord.name.trim() : `tables[${i}]`;
+            const tSql = extractMetadataSql(tRecord.metadata);
+            const tRowCount = extractPositiveMetadataRowCount(tRecord.metadata);
+            const tRows = Array.isArray(tRecord.rows) ? tRecord.rows : [];
+            if (tSql !== null) {
+                empty.SqlSlices.push({ Name: name, Sql: tSql });
+            }
+            if (tRows.length > 0) {
+                empty.Tables.push({
                     Name: name,
-                    Rows: tRecord.rows,
-                    Sql: extractMetadataSql(tRecord.metadata),
+                    Rows: tRows,
+                    Sql: tSql,
                 });
+            } else if (tRowCount !== null) {
+                empty.PositiveRowCounts.push({ Name: name, RowCount: tRowCount });
             }
         }
     }
 
-    return slices;
+    return empty;
 }
 
 function extractMetadataSql(metadata: unknown): string | null {
@@ -609,8 +659,16 @@ function extractMetadataSql(metadata: unknown): string | null {
     return typeof sql === 'string' && sql.trim().length > 0 ? sql : null;
 }
 
+function extractPositiveMetadataRowCount(metadata: unknown): number | null {
+    if (!metadata || typeof metadata !== 'object' || Array.isArray(metadata)) {
+        return null;
+    }
+    const rowCount = (metadata as Record<string, unknown>).rowCount;
+    return typeof rowCount === 'number' && Number.isFinite(rowCount) && rowCount > 0 ? rowCount : null;
+}
+
 function isUnchangedCarryForwardPayload<P>(
-    effectiveTables: PayloadTableSlice[],
+    effectiveClaims: PayloadDataClaims,
     currentPayload: P,
     nextStep: BaseAgentNextStep<P>,
     agentRun: MJAIAgentRunEntityExtended | null | undefined,
@@ -623,17 +681,21 @@ function isUnchangedCarryForwardPayload<P>(
 
     const startPayload = ResolveTurnStartPayload(agentRun, initialPayload, currentStepId);
     if (startPayload !== null) {
-        const startTables = extractNonEmptyPayloadTables(startPayload);
-        return startTables.length > 0 && tableRowsMatch(effectiveTables, startTables);
+        const startClaims = extractPayloadDataClaims(startPayload);
+        return hasAnyDataClaims(startClaims) && payloadDataClaimsMatch(effectiveClaims, startClaims);
     }
 
-    const stepMutatesRowFields = doesStepTouchRowFields(nextStep);
-    if (stepMutatesRowFields) {
+    const stepMutatesDataFields = doesStepTouchDataFields(nextStep);
+    if (stepMutatesDataFields) {
         return false;
     }
 
-    const currentTables = extractNonEmptyPayloadTables(currentPayload);
-    return currentTables.length > 0 && tableRowsMatch(effectiveTables, currentTables);
+    const currentClaims = extractPayloadDataClaims(currentPayload);
+    return hasAnyDataClaims(currentClaims) && payloadDataClaimsMatch(effectiveClaims, currentClaims);
+}
+
+function hasAnyDataClaims(claims: PayloadDataClaims): boolean {
+    return claims.Tables.length > 0 || claims.Computations.length > 0 || claims.PositiveRowCounts.length > 0;
 }
 
 function resolveStepPayloadAtStartRaw(
@@ -672,7 +734,7 @@ function resolveStepPayloadAtEndRaw(
     return null;
 }
 
-function doesStepTouchRowFields<P>(nextStep: BaseAgentNextStep<P>): boolean {
+function doesStepTouchDataFields<P>(nextStep: BaseAgentNextStep<P>): boolean {
     const changeReq = nextStep.payloadChangeRequest;
     if (changeReq) {
         const bags = [
@@ -681,16 +743,47 @@ function doesStepTouchRowFields<P>(nextStep: BaseAgentNextStep<P>): boolean {
             changeReq.replaceElements as Record<string, unknown> | undefined,
         ];
         for (const bag of bags) {
-            if (bag && typeof bag === 'object' && ('rows' in bag || 'tables' in bag)) {
+            if (bag && typeof bag === 'object' && ('rows' in bag || 'tables' in bag || 'computations' in bag || 'metadata' in bag)) {
                 return true;
             }
         }
     }
     if (nextStep.newPayload && typeof nextStep.newPayload === 'object' && !Array.isArray(nextStep.newPayload)) {
         const np = nextStep.newPayload as Record<string, unknown>;
-        return 'rows' in np || 'tables' in np;
+        return 'rows' in np || 'tables' in np || 'computations' in np || 'metadata' in np;
     }
     return false;
+}
+
+function payloadDataClaimsMatch(left: PayloadDataClaims, right: PayloadDataClaims): boolean {
+    if (!tableRowsMatch(left.Tables, right.Tables)) {
+        return false;
+    }
+    if (left.Computations.length !== right.Computations.length) {
+        return false;
+    }
+    if (left.Computations.length > 0 && canonicalJson(left.Computations) !== canonicalJson(right.Computations)) {
+        return false;
+    }
+    if (left.PositiveRowCounts.length !== right.PositiveRowCounts.length) {
+        return false;
+    }
+    for (let i = 0; i < left.PositiveRowCounts.length; i++) {
+        if (left.PositiveRowCounts[i].RowCount !== right.PositiveRowCounts[i].RowCount) {
+            return false;
+        }
+    }
+    if (left.SqlSlices.length !== right.SqlSlices.length) {
+        return false;
+    }
+    for (let i = 0; i < left.SqlSlices.length; i++) {
+        const leftSql = normalizeSqlForComparison(normalizeSqlWhitespace(left.SqlSlices[i].Sql));
+        const rightSql = normalizeSqlForComparison(normalizeSqlWhitespace(right.SqlSlices[i].Sql));
+        if (leftSql !== rightSql) {
+            return false;
+        }
+    }
+    return true;
 }
 
 function tableRowsMatch(left: PayloadTableSlice[], right: PayloadTableSlice[]): boolean {
@@ -724,24 +817,24 @@ function canonicalJson(value: unknown): string {
     );
 }
 
-function findSyntheticPayloadSqlTables(tables: PayloadTableSlice[], dialect: QueryGroundingDialect): string[] {
+function findSyntheticPayloadSqlTables(sqlSlices: PayloadSqlSlice[], dialect: QueryGroundingDialect): string[] {
     const flagged: string[] = [];
-    for (const table of tables) {
-        if (table.Sql && ClientClauseScreen.IsZeroRelationSyntheticSelect(table.Sql, dialect)) {
-            flagged.push(`'${table.Name}'`);
+    for (const slice of sqlSlices) {
+        if (ClientClauseScreen.IsZeroRelationSyntheticSelect(slice.Sql, dialect)) {
+            flagged.push(`'${slice.Name}'`);
         }
     }
     return flagged;
 }
 
-function findFailedPayloadSqlTables(tables: PayloadTableSlice[], failedSqls: ReadonlySet<string>): string[] {
+function findFailedPayloadSqlTables(sqlSlices: PayloadSqlSlice[], failedSqls: ReadonlySet<string>): string[] {
     if (failedSqls.size === 0) {
         return [];
     }
     const flagged: string[] = [];
-    for (const table of tables) {
-        if (table.Sql && failedSqls.has(normalizeSqlForComparison(normalizeSqlWhitespace(table.Sql)))) {
-            flagged.push(`'${table.Name}'`);
+    for (const slice of sqlSlices) {
+        if (failedSqls.has(normalizeSqlForComparison(normalizeSqlWhitespace(slice.Sql)))) {
+            flagged.push(`'${slice.Name}'`);
         }
     }
     return flagged;
@@ -827,6 +920,21 @@ function normalizeSqlForComparison(sql: string): string {
         end--;
     }
     return trimmed.slice(0, end);
+}
+
+function describePayloadDataClaims(claims: PayloadDataClaims): string {
+    const parts: string[] = [];
+    const totalRows = countTotalRows(claims.Tables);
+    if (totalRows > 0) {
+        parts.push(`${totalRows} result row(s)`);
+    }
+    if (claims.Computations.length > 0) {
+        parts.push(`${claims.Computations.length} computation(s)`);
+    }
+    if (claims.PositiveRowCounts.length > 0) {
+        parts.push(`positive metadata.rowCount (${claims.PositiveRowCounts.map((r) => r.RowCount).join(', ')})`);
+    }
+    return parts.join(', ');
 }
 
 function countTotalRows(tables: PayloadTableSlice[]): number {

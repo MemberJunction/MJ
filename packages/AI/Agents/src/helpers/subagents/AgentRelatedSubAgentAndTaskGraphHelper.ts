@@ -246,12 +246,31 @@ export class AgentRelatedSubAgentAndTaskGraphHelper {
             effectiveOption
         );
 
-        if (stepEntity?.FinalPayloadValidationResult) {
+        const rolledBackPayload =
+            (validatedStep.step === 'Retry' || validatedStep.step === 'Failed') &&
+            validatedStep.newPayload !== undefined &&
+            validatedStep.newPayload !== mergedPayload
+                ? validatedStep.newPayload
+                : undefined;
+
+        if (stepEntity && (stepEntity.FinalPayloadValidationResult || rolledBackPayload !== undefined)) {
             const valResult = stepEntity.FinalPayloadValidationResult;
             const valMessages = stepEntity.FinalPayloadValidationMessages;
+            const serializedRollbackEnd =
+                rolledBackPayload !== undefined ? ctx.Hooks.SerializePayloadAtEnd(rolledBackPayload) : undefined;
+            if (serializedRollbackEnd !== undefined) {
+                stepEntity.PayloadAtEnd = serializedRollbackEnd;
+                stepEntity.PayloadAtEndSourceStepID = null;
+            }
             ctx.Hooks.QueueStepSave(stepEntity, (s) => {
-                s.FinalPayloadValidationResult = valResult;
-                s.FinalPayloadValidationMessages = valMessages;
+                if (valResult) {
+                    s.FinalPayloadValidationResult = valResult;
+                    s.FinalPayloadValidationMessages = valMessages;
+                }
+                if (serializedRollbackEnd !== undefined) {
+                    s.PayloadAtEnd = serializedRollbackEnd;
+                    s.PayloadAtEndSourceStepID = null;
+                }
             });
         }
 
