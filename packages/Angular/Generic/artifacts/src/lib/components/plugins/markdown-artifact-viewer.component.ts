@@ -16214,15 +16214,12 @@ export class MarkdownArtifactViewerComponent
       return false;
     }
 
-    // Strip any stale FrozenSnapshot (and freeze-pinned VersionID for protected Diagram/Workflow
-    // re-freezes) so re-freezing captures fresh source changes without tripping mixed-snapshot checks.
+    // Strip any stale FrozenSnapshot (and restore an unpinned VersionID only when it was pinned
+    // by freezing rather than deliberately pinned by the author, §2.7.3) before freezing.
     const isRefreeze = block.Mode === 'Frozen' || Boolean(block.FrozenSnapshot);
-    const { FrozenSnapshot: _droppedSnap, ...withoutSnap } = block;
-    const freezeRequestSpec: DocumentBlockSpec = {
-      ...withoutSnap,
-      Mode: 'Live',
-      ...(isRefreeze && IsProtectedDiagramArtifactBlock(block) ? { VersionID: null } : {}),
-    };
+    const freezeRequestSpec: DocumentBlockSpec = isRefreeze
+      ? DocumentLiveBlockEngine.Instance.UnfreezeBlock(block)
+      : { ...block, Mode: 'Live', FrozenSnapshot: undefined };
 
     try {
       const freezeRes = await this.collabService.FreezeLiveBlockOnServer(
@@ -16495,7 +16492,7 @@ export class MarkdownArtifactViewerComponent
         if (!frozenSceneCheck.Valid || !frozenSceneCheck.Scene) {
           throw new Error(frozenSceneCheck.ErrorMessage || 'Frozen projected scene is invalid for comparison.');
         }
-        const liveSpec = PatchDocumentBlockSpec(block, { Mode: 'Live', FrozenSnapshot: undefined, VersionID: null });
+        const liveSpec = DocumentLiveBlockEngine.Instance.UnfreezeBlock(block);
         const hostArtifactId = this.artifactVersion?.ArtifactID ?? '';
         const gqlProvider = provider as IMetadataProvider & {
           ExecuteGQL?: (q: string, vars?: Record<string, unknown>) => Promise<{
@@ -16556,15 +16553,19 @@ export class MarkdownArtifactViewerComponent
         if (cmp.ModifiedNodes > 0) sampleDiffs.push({ Kind: 'modified', RowLabel: 'Nodes', Summary: `${cmp.ModifiedNodes} node(s) changed` });
         if (cmp.AddedEdges > 0) sampleDiffs.push({ Kind: 'added', RowLabel: 'Connectors', Summary: `+${cmp.AddedEdges} connector(s)` });
         if (cmp.RemovedEdges > 0) sampleDiffs.push({ Kind: 'removed', RowLabel: 'Connectors', Summary: `-${cmp.RemovedEdges} connector(s)` });
+        if (cmp.ModifiedEdges > 0) sampleDiffs.push({ Kind: 'modified', RowLabel: 'Connectors', Summary: `${cmp.ModifiedEdges} connector(s) changed` });
+        if (cmp.AddedGroups > 0) sampleDiffs.push({ Kind: 'added', RowLabel: 'Groups', Summary: `+${cmp.AddedGroups} group(s)` });
+        if (cmp.RemovedGroups > 0) sampleDiffs.push({ Kind: 'removed', RowLabel: 'Groups', Summary: `-${cmp.RemovedGroups} group(s)` });
+        if (cmp.ModifiedGroups > 0) sampleDiffs.push({ Kind: 'modified', RowLabel: 'Groups', Summary: `${cmp.ModifiedGroups} group(s) changed` });
         if (cmp.VersionChanged && sampleDiffs.length === 0) {
           sampleDiffs.push({ Kind: 'modified', RowLabel: 'Version', Summary: 'Source version updated' });
         }
         const addedCount = cmp.AddedNodes + cmp.AddedEdges + cmp.AddedGroups;
         const removedCount = cmp.RemovedNodes + cmp.RemovedEdges + cmp.RemovedGroups;
+        const structuralModified = cmp.ModifiedNodes + cmp.ModifiedEdges + cmp.ModifiedGroups + Math.abs(cmp.CardMaskDelta);
         const modifiedCount =
-          cmp.ModifiedNodes +
-          Math.abs(cmp.CardMaskDelta) +
-          (cmp.VersionChanged && addedCount === 0 && removedCount === 0 && cmp.ModifiedNodes === 0 && cmp.CardMaskDelta === 0 ? 1 : 0);
+          structuralModified +
+          (cmp.VersionChanged && addedCount === 0 && removedCount === 0 && structuralModified === 0 ? 1 : 0);
         this.frozenBlockDriftMap.set(block.BlockID, {
           ...pending,
           Loading: false,

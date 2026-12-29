@@ -1454,10 +1454,14 @@ export class DocumentLiveBlockEngine extends BaseSingleton<DocumentLiveBlockEngi
 
         const rv = RunView.FromMetadataProvider(provider);
         const safeArtifactId = EscapeSQLString(sourceId);
-        // When re-freezing an already-frozen block, drop the untrusted old FrozenSnapshot and
-        // clear the previously freeze-pinned VersionID so fresh source changes are captured.
+        // Preserve deliberate author VersionID pins across re-freezes; only clear the
+        // VersionID when it was introduced by freezing an unpinned link (§2.7.3).
         const isRefreeze = spec.Mode === 'Frozen' || Boolean(spec.FrozenSnapshot);
-        const requestedVersionId = isRefreeze ? undefined : spec.VersionID;
+        const hasVersionId = typeof spec.VersionID === 'string' && spec.VersionID.trim().length > 0;
+        const versionPinnedByFreeze = isRefreeze
+            ? spec.FrozenSnapshot?.VersionPinnedByFreeze === true || !hasVersionId
+            : !hasVersionId;
+        const requestedVersionId = versionPinnedByFreeze ? undefined : spec.VersionID?.trim();
         const versionFilter = requestedVersionId
             ? `ArtifactID='${safeArtifactId}' AND ID='${EscapeSQLString(requestedVersionId)}'`
             : `ArtifactID='${safeArtifactId}'`;
@@ -1509,7 +1513,7 @@ export class DocumentLiveBlockEngine extends BaseSingleton<DocumentLiveBlockEngi
             Spec: {
                 ...sanitizedSpec,
                 Mode: 'Live',
-                ...(isRefreeze ? { VersionID: null } : {}),
+                VersionID: versionPinnedByFreeze ? null : requestedVersionId ?? null,
             },
             AuthoritativeLeaf: authoritativeLeaf,
             RawSourceContent: versionRow.Content ?? '',
@@ -1519,6 +1523,7 @@ export class DocumentLiveBlockEngine extends BaseSingleton<DocumentLiveBlockEngi
             ActorUser: user,
             HostArtifactID: hostArtifactId,
             SigningSecret: signingSecret,
+            VersionPinnedByFreeze: versionPinnedByFreeze,
         });
     }
 

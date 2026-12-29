@@ -23,6 +23,7 @@ import {
     ResolveInlineDocumentArtifact,
     ResolveInlineDocumentArtifactIsolated,
     SpreadsheetEngine,
+    UnfreezeDocumentBlock,
     ValidateDiagramCardSpec,
     ValidateDiagramReviewSlice,
     ValidateFrozenBlockSnapshot,
@@ -624,5 +625,267 @@ describe('Inline artifact resolution, cards, traversal budgets, anchors & host a
         const cmp = CompareDiagramFrozenScenes(sceneA, sceneA);
         expect(cmp.Valid).toBe(true);
         expect(cmp.AddedNodes).toBe(0);
+        expect(cmp.ModifiedNodes).toBe(0);
+        expect(cmp.AddedEdges).toBe(0);
+        expect(cmp.RemovedEdges).toBe(0);
+        expect(cmp.ModifiedEdges).toBe(0);
+    });
+
+    it('F-1: UnfreezeDocumentBlock restores unpinned VersionID when VersionPinnedByFreeze is true and preserves author-pinned VersionID when false, with HMAC coverage', () => {
+        const scene = ProjectDiagramForFreeze(buildIcfDiagram(), {
+            SourceType: 'Diagram',
+            SourceArtifactID: SOURCE_DIAGRAM_ID,
+            SourceVersionID: SOURCE_VERSION_ID,
+            PageID: 'page-overview',
+        });
+        const baseSpec: DocumentBlockSpec = {
+            BlockID: 'blk-unfreeze-f1',
+            Kind: 'Artifact',
+            Mode: 'Frozen',
+            ArtifactID: SOURCE_DIAGRAM_ID,
+            ArtifactType: 'Diagram',
+            VersionID: SOURCE_VERSION_ID,
+            PageID: 'page-overview',
+            EmbedMode: 'Link',
+            EmbedDisplayMode: 'snapshot',
+        };
+        const binding = BuildBlockIdentityBinding(baseSpec, HOST_ARTIFACT_ID);
+
+        // 1. Freeze-pinned snapshot (original live block had VersionID: null)
+        const unpinnedSnapBase: FrozenBlockSnapshot = {
+            FrozenAt: '2026-12-29T14:00:00.000Z',
+            FrozenByUserID: 'user-claire',
+            FrozenByUserName: 'Claire Dubois',
+            Columns: [],
+            Rows: [],
+            TotalRowCount: 0,
+            ArtifactContentSnapshot: JSON.stringify(scene),
+            ArtifactTypeSnapshot: 'Diagram',
+            SecurityWarningAcknowledged: true,
+            EmbedDisplayMode: 'snapshot',
+            VersionPinnedByFreeze: true,
+            Binding: binding,
+        };
+        const unpinnedHash = ComputeFrozenSnapshotHash(unpinnedSnapBase, TEST_HMAC_SECRET);
+        const frozenUnpinned: DocumentBlockSpec = {
+            ...baseSpec,
+            FrozenSnapshot: { ...unpinnedSnapBase, SnapshotContentHash: unpinnedHash },
+        };
+        expect(VerifyProtectedDiagramFrozenBlock(frozenUnpinned, HOST_ARTIFACT_ID, TEST_HMAC_SECRET).Valid).toBe(true);
+
+        // Tampering VersionPinnedByFreeze breaks HMAC verification
+        const tamperedFlag: DocumentBlockSpec = {
+            ...frozenUnpinned,
+            FrozenSnapshot: { ...frozenUnpinned.FrozenSnapshot!, VersionPinnedByFreeze: false },
+        };
+        expect(VerifyProtectedDiagramFrozenBlock(tamperedFlag, HOST_ARTIFACT_ID, TEST_HMAC_SECRET).Valid).toBe(false);
+
+        const unfrozenUnpinned = UnfreezeDocumentBlock(frozenUnpinned);
+        expect(unfrozenUnpinned.Mode).toBe('Live');
+        expect(unfrozenUnpinned.FrozenSnapshot).toBeUndefined();
+        expect(unfrozenUnpinned.VersionID).toBeNull();
+        expect(unfrozenUnpinned.EmbedDisplayMode).toBe('live');
+
+        // 2. Author-pinned snapshot (original live block had explicit VersionID)
+        const authorPinnedSnapBase: FrozenBlockSnapshot = {
+            ...unpinnedSnapBase,
+            VersionPinnedByFreeze: false,
+        };
+        const authorPinnedHash = ComputeFrozenSnapshotHash(authorPinnedSnapBase, TEST_HMAC_SECRET);
+        const frozenAuthorPinned: DocumentBlockSpec = {
+            ...baseSpec,
+            FrozenSnapshot: { ...authorPinnedSnapBase, SnapshotContentHash: authorPinnedHash },
+        };
+        expect(VerifyProtectedDiagramFrozenBlock(frozenAuthorPinned, HOST_ARTIFACT_ID, TEST_HMAC_SECRET).Valid).toBe(true);
+
+        const unfrozenAuthorPinned = UnfreezeDocumentBlock(frozenAuthorPinned);
+        expect(unfrozenAuthorPinned.Mode).toBe('Live');
+        expect(unfrozenAuthorPinned.FrozenSnapshot).toBeUndefined();
+        expect(unfrozenAuthorPinned.VersionID).toBe(SOURCE_VERSION_ID);
+        expect(unfrozenAuthorPinned.EmbedDisplayMode).toBe('live');
+    });
+
+    it('F-3: CompareDiagramFrozenScenes matches nodes and connectors by content/geometry rather than ordinal SceneID', () => {
+        const makeBaseDoc = (): DiagramDocument => ({
+            SchemaVersion: 2,
+            ID: 'icf-diff-diagram',
+            Title: 'ICF Diff Calibration',
+            Direction: 'horizontal',
+            DefaultRouting: 'orthogonal',
+            Pages: [{ ID: 'page-main', Name: 'Main', Order: 0 }],
+            Layers: [{ ID: 'layer-1', PageID: 'page-main', Name: 'Base', Order: 0, Visible: true, Locked: false }],
+            Groups: [
+                {
+                    ID: 'grp-intake',
+                    Kind: 'group',
+                    Label: 'Intake Phase',
+                    Position: { X: 20, Y: 20 },
+                    Size: { Width: 300, Height: 220 },
+                    PageID: 'page-main',
+                    LayerID: 'layer-1',
+                    ZIndex: 0,
+                },
+            ],
+            Nodes: [
+                {
+                    ID: 'node-b',
+                    Kind: 'process',
+                    Label: 'Batch Intake',
+                    Position: { X: 60, Y: 60 },
+                    Size: { Width: 180, Height: 70 },
+                    Ports: [{ ID: 'node-b:out', Direction: 'output', Side: 'right' }],
+                    PageID: 'page-main',
+                    LayerID: 'layer-1',
+                    ZIndex: 1,
+                },
+                {
+                    ID: 'node-c',
+                    Kind: 'process',
+                    Label: 'Blind Calibration',
+                    Position: { X: 360, Y: 60 },
+                    Size: { Width: 180, Height: 70 },
+                    Ports: [{ ID: 'node-c:in', Direction: 'input', Side: 'left' }],
+                    PageID: 'page-main',
+                    LayerID: 'layer-1',
+                    ZIndex: 2,
+                },
+                {
+                    ID: 'node-d',
+                    Kind: 'decision',
+                    Label: 'Board Sign-Off',
+                    Position: { X: 360, Y: 220 },
+                    Size: { Width: 180, Height: 70 },
+                    Ports: [{ ID: 'node-d:in', Direction: 'input', Side: 'left' }],
+                    PageID: 'page-main',
+                    LayerID: 'layer-1',
+                    ZIndex: 3,
+                },
+            ],
+            Edges: [
+                {
+                    ID: 'edge-bc',
+                    SourceNodeID: 'node-b',
+                    SourcePortID: 'node-b:out',
+                    TargetNodeID: 'node-c',
+                    TargetPortID: 'node-c:in',
+                    Label: 'Initial Route',
+                    Routing: 'orthogonal',
+                    LineStyle: 'solid',
+                    EndMarker: 'arrow',
+                    PageID: 'page-main',
+                    LayerID: 'layer-1',
+                    ZIndex: 0,
+                },
+            ],
+            Annotations: [],
+        });
+
+        const v2VersionId = '33333333-3333-4333-8333-999999999999';
+        const baseScene = ProjectDiagramForFreeze(makeBaseDoc(), {
+            SourceType: 'Diagram',
+            SourceArtifactID: SOURCE_DIAGRAM_ID,
+            SourceVersionID: SOURCE_VERSION_ID,
+            PageID: 'page-main',
+        });
+
+        // 1. Insert a new node that sorts FIRST (shifts all ordinal SceneIDs n-0..n-2 -> n-1..n-3)
+        const docWithFirstInsert = makeBaseDoc();
+        docWithFirstInsert.Nodes.unshift({
+            ID: 'node-a',
+            Kind: 'start-end',
+            Label: 'Alpha Pre-Check',
+            Position: { X: 60, Y: 260 },
+            Size: { Width: 180, Height: 60 },
+            Ports: [],
+            PageID: 'page-main',
+            LayerID: 'layer-1',
+            ZIndex: 0,
+        });
+        const sceneFirstInsert = ProjectDiagramForFreeze(docWithFirstInsert, {
+            SourceType: 'Diagram',
+            SourceArtifactID: SOURCE_DIAGRAM_ID,
+            SourceVersionID: v2VersionId,
+            PageID: 'page-main',
+        });
+        const cmpFirstInsert = CompareDiagramFrozenScenes(baseScene, sceneFirstInsert);
+        expect(cmpFirstInsert.Valid).toBe(true);
+        expect(cmpFirstInsert.VersionChanged).toBe(true);
+        expect(cmpFirstInsert.AddedNodes).toBe(1);
+        expect(cmpFirstInsert.RemovedNodes).toBe(0);
+        expect(cmpFirstInsert.ModifiedNodes).toBe(0);
+        expect(cmpFirstInsert.AddedEdges).toBe(0);
+        expect(cmpFirstInsert.RemovedEdges).toBe(0);
+        expect(cmpFirstInsert.ModifiedEdges).toBe(0);
+
+        // 2. Retarget connector from node-c to node-d (same edge count, zero node changes)
+        const docRetarget = makeBaseDoc();
+        docRetarget.Edges[0] = {
+            ...docRetarget.Edges[0],
+            TargetNodeID: 'node-d',
+            TargetPortID: 'node-d:in',
+        };
+        const sceneRetarget = ProjectDiagramForFreeze(docRetarget, {
+            SourceType: 'Diagram',
+            SourceArtifactID: SOURCE_DIAGRAM_ID,
+            SourceVersionID: v2VersionId,
+            PageID: 'page-main',
+        });
+        const cmpRetarget = CompareDiagramFrozenScenes(baseScene, sceneRetarget);
+        expect(cmpRetarget.Valid).toBe(true);
+        expect(cmpRetarget.AddedNodes).toBe(0);
+        expect(cmpRetarget.RemovedNodes).toBe(0);
+        expect(cmpRetarget.ModifiedNodes).toBe(0);
+        expect(cmpRetarget.ModifiedEdges).toBe(1);
+        expect(cmpRetarget.AddedEdges).toBe(0);
+        expect(cmpRetarget.RemovedEdges).toBe(0);
+
+        // 3. Connector label change (same endpoints and routing)
+        const docLabelChange = makeBaseDoc();
+        docLabelChange.Edges[0] = { ...docLabelChange.Edges[0], Label: 'Approved Route' };
+        const sceneLabelChange = ProjectDiagramForFreeze(docLabelChange, {
+            SourceType: 'Diagram',
+            SourceArtifactID: SOURCE_DIAGRAM_ID,
+            SourceVersionID: v2VersionId,
+            PageID: 'page-main',
+        });
+        const cmpLabelChange = CompareDiagramFrozenScenes(baseScene, sceneLabelChange);
+        expect(cmpLabelChange.Valid).toBe(true);
+        expect(cmpLabelChange.AddedNodes).toBe(0);
+        expect(cmpLabelChange.ModifiedNodes).toBe(0);
+        expect(cmpLabelChange.ModifiedEdges).toBe(1);
+        expect(cmpLabelChange.AddedEdges).toBe(0);
+        expect(cmpLabelChange.RemovedEdges).toBe(0);
+
+        // 4. Connector routing/waypoint change (same endpoints and label)
+        const docReroute = makeBaseDoc();
+        docReroute.Edges[0] = {
+            ...docReroute.Edges[0],
+            Waypoints: [{ X: 300, Y: 180 }],
+        };
+        const sceneReroute = ProjectDiagramForFreeze(docReroute, {
+            SourceType: 'Diagram',
+            SourceArtifactID: SOURCE_DIAGRAM_ID,
+            SourceVersionID: v2VersionId,
+            PageID: 'page-main',
+        });
+        const cmpReroute = CompareDiagramFrozenScenes(baseScene, sceneReroute);
+        expect(cmpReroute.Valid).toBe(true);
+        expect(cmpReroute.ModifiedEdges).toBe(1);
+        expect(cmpReroute.ModifiedNodes).toBe(0);
+
+        // 5. Rename one node in place without shifting other nodes
+        const docRenamed = makeBaseDoc();
+        docRenamed.Nodes[1] = { ...docRenamed.Nodes[1], Label: 'Final Blind Calibration' };
+        const sceneRenamed = ProjectDiagramForFreeze(docRenamed, {
+            SourceType: 'Diagram',
+            SourceArtifactID: SOURCE_DIAGRAM_ID,
+            SourceVersionID: v2VersionId,
+            PageID: 'page-main',
+        });
+        const cmpRenamed = CompareDiagramFrozenScenes(baseScene, sceneRenamed);
+        expect(cmpRenamed.Valid).toBe(true);
+        expect(cmpRenamed.AddedNodes).toBe(0);
+        expect(cmpRenamed.RemovedNodes).toBe(0);
+        expect(cmpRenamed.ModifiedNodes).toBe(1);
     });
 });

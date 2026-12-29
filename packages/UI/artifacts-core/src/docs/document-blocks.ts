@@ -218,6 +218,12 @@ export interface FrozenBlockSnapshot {
     DisplayState?: string | BlockRecord;
     /** Embed presentation mode active when the snapshot was captured (`'live' | 'card' | 'snapshot'`). */
     EmbedDisplayMode?: DocumentEmbedDisplayMode;
+    /**
+     * True when freezing an unpinned Diagram/Workflow embed (`VersionID` was `null`/`undefined`)
+     * wrote the resolved `VersionID` solely to pin the frozen snapshot (§2.7.2–2.7.3).
+     * `false` when the author deliberately pinned `VersionID` before freezing.
+     */
+    VersionPinnedByFreeze?: boolean;
     /** Optional identity binding covered by `SnapshotContentHash` to stop snapshot transplants (`S3`). */
     Binding?: FrozenSnapshotIdentityBinding;
     /** Deterministic HMAC-SHA256 content hash over the snapshot payload computed at freeze time (`B7`). */
@@ -512,6 +518,7 @@ export type FrozenSnapshotHashablePayload = Pick<
     | 'ViewTypeOverride'
     | 'DisplayState'
     | 'EmbedDisplayMode'
+    | 'VersionPinnedByFreeze'
     | 'Binding'
 >;
 
@@ -630,14 +637,23 @@ export function PatchDocumentBlockSpec(original: DocumentBlockSpec, patch: Parti
 }
 
 /**
- * Converts a frozen block back to `'Live'` mode, clearing its static `FrozenSnapshot`.
+ * Converts a frozen block back to `'Live'` mode, clearing its static `FrozenSnapshot`,
+ * restoring an unpinned `VersionID` when the pin was introduced solely by freezing (§2.7.3),
+ * and reverting `EmbedDisplayMode: 'snapshot'` back to `'live'`.
  */
 export function UnfreezeDocumentBlock(spec: DocumentBlockSpec): DocumentBlockSpec {
+    const clearFreezePinnedVersion = spec.FrozenSnapshot?.VersionPinnedByFreeze === true;
     const copy: DocumentBlockSpec = {
         ...spec,
         Mode: 'Live'
     };
     delete copy.FrozenSnapshot;
+    if (clearFreezePinnedVersion) {
+        copy.VersionID = null;
+    }
+    if (copy.EmbedDisplayMode === 'snapshot') {
+        copy.EmbedDisplayMode = 'live';
+    }
     return copy;
 }
 
@@ -1210,6 +1226,7 @@ export function BuildFrozenSnapshotCanonicalPayload(snap: FrozenSnapshotHashable
         ...(snap.ViewTypeOverride !== undefined ? { ViewTypeOverride: snap.ViewTypeOverride } : {}),
         ...(snap.DisplayState !== undefined ? { DisplayState: snap.DisplayState } : {}),
         ...(snap.EmbedDisplayMode !== undefined ? { EmbedDisplayMode: snap.EmbedDisplayMode } : {}),
+        ...(snap.VersionPinnedByFreeze !== undefined ? { VersionPinnedByFreeze: snap.VersionPinnedByFreeze } : {}),
         ...(normalizedBinding ? { Binding: normalizedBinding } : {})
     });
 }

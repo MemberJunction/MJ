@@ -824,4 +824,167 @@ describe('PR1-S22 Frozen Diagram & Workflow FLS Server Boundaries (§2.7.4)', ()
         expect(frozenWfV2.FrozenSnapshot?.ArtifactContentSnapshot).toContain('Collect Updated Sponsorship Terms v2');
         expect(JSON.stringify(frozenWfV2)).not.toContain('SENTINEL_WF_');
     });
+
+    it('F-1: unfreezing and re-freezing restore unpinned latest tracking while preserving deliberate author VersionID pins', async () => {
+        const diagramV1 = createIcfDiagramFixture();
+        const diagramV2 = createIcfDiagramFixture();
+        diagramV2.Nodes[0].Label = 'Claire Dubois Live v2 After Unfreeze';
+        const ver1Id = DIAGRAM_VER_ID;
+        const ver2Id = '33333333-3333-4333-8333-777777777777';
+
+        const versions: Array<{ ID: string; ArtifactID: string; VersionNumber: number; Content: string }> = [
+            { ID: ver1Id, ArtifactID: DIAGRAM_ART_ID, VersionNumber: 1, Content: JSON.stringify(diagramV1) },
+        ];
+        const multiVersionRunView = vi.fn(async (params: { EntityName: string; ExtraFilter?: string }) => {
+            if (params.EntityName === 'MJ: Artifacts') {
+                return {
+                    Success: true,
+                    Results: [{ ID: DIAGRAM_ART_ID, Name: 'ICF Sponsorship Review Board', Type: 'Diagram', UserID: ICF_OWNER.ID }],
+                };
+            }
+            if (params.EntityName === 'MJ: Artifact Versions') {
+                const filter = params.ExtraFilter ?? '';
+                const idMatch = filter.match(/AND ID='([^']+)'/i);
+                const candidates = idMatch
+                    ? versions.filter((v) => v.ID.toLowerCase() === idMatch[1].toLowerCase())
+                    : [...versions].sort((a, b) => b.VersionNumber - a.VersionNumber);
+                return {
+                    Success: true,
+                    Results: candidates.slice(0, 1).map((v) => ({
+                        ...v,
+                        ContentMode: 'Text',
+                        Configuration: null,
+                    })),
+                };
+            }
+            return { Success: true, Results: [] };
+        });
+        const provider = {
+            Entities: [],
+            EntityByName: () => undefined,
+            RunView: multiVersionRunView,
+            RunViews: vi.fn(async (batch: Array<{ EntityName: string; ExtraFilter?: string }>) =>
+                Promise.all(batch.map((p) => multiVersionRunView(p))),
+            ),
+        } as unknown as IMetadataProvider;
+
+        // 1. Freeze both an UNPINNED link (VersionID: null) and an AUTHOR-PINNED link (VersionID: ver1Id) at v1
+        const unpinnedLiveSpec: DocumentBlockSpec = {
+            BlockID: 'blk-f1-unpinned',
+            Kind: 'Artifact',
+            Mode: 'Live',
+            ArtifactID: DIAGRAM_ART_ID,
+            ArtifactType: 'Diagram',
+            VersionID: null,
+            PageID: 'page-summary',
+            EmbedMode: 'Link',
+        };
+        const authorPinnedLiveSpec: DocumentBlockSpec = {
+            BlockID: 'blk-f1-author-pinned',
+            Kind: 'Artifact',
+            Mode: 'Live',
+            ArtifactID: DIAGRAM_ART_ID,
+            ArtifactType: 'Diagram',
+            VersionID: ver1Id,
+            PageID: 'page-summary',
+            EmbedMode: 'Link',
+        };
+
+        const unpinnedFrozenRes = await DocumentLiveBlockEngine.Instance.FreezeBlock(
+            unpinnedLiveSpec,
+            ICF_OWNER,
+            true,
+            provider,
+            SIGNING_SECRET,
+            HOST_DOC_ID,
+        );
+        const authorPinnedFrozenRes = await DocumentLiveBlockEngine.Instance.FreezeBlock(
+            authorPinnedLiveSpec,
+            ICF_OWNER,
+            true,
+            provider,
+            SIGNING_SECRET,
+            HOST_DOC_ID,
+        );
+        expect(unpinnedFrozenRes.Success).toBe(true);
+        expect(authorPinnedFrozenRes.Success).toBe(true);
+        const frozenUnpinned = unpinnedFrozenRes.UpdatedSpec!;
+        const frozenAuthorPinned = authorPinnedFrozenRes.UpdatedSpec!;
+        expect(frozenUnpinned.VersionID).toBe(ver1Id);
+        expect(frozenUnpinned.FrozenSnapshot?.VersionPinnedByFreeze).toBe(true);
+        expect(frozenAuthorPinned.VersionID).toBe(ver1Id);
+        expect(frozenAuthorPinned.FrozenSnapshot?.VersionPinnedByFreeze).toBe(false);
+
+        // 2. Save v2 on the source Diagram
+        versions.push({
+            ID: ver2Id,
+            ArtifactID: DIAGRAM_ART_ID,
+            VersionNumber: 2,
+            Content: JSON.stringify(diagramV2),
+        });
+
+        // 3. Unfreeze the UNPINNED link -> restores VersionID: null, returns v2 content and CanEditArtifact=true
+        const unfrozenUnpinned = DocumentLiveBlockEngine.Instance.UnfreezeBlock(frozenUnpinned);
+        expect(unfrozenUnpinned.Mode).toBe('Live');
+        expect(unfrozenUnpinned.FrozenSnapshot).toBeUndefined();
+        expect(unfrozenUnpinned.VersionID).toBeNull();
+        expect(unfrozenUnpinned.EmbedDisplayMode).toBe('live');
+
+        const execUnfrozenUnpinned = await DocumentLiveBlockEngine.Instance.ExecuteBlock(
+            unfrozenUnpinned,
+            ICF_OWNER,
+            provider,
+            undefined,
+            HOST_DOC_ID,
+        );
+        expect(execUnfrozenUnpinned.Success).toBe(true);
+        expect(execUnfrozenUnpinned.ArtifactContent).toContain('Claire Dubois Live v2 After Unfreeze');
+        expect(execUnfrozenUnpinned.CanEditArtifact).toBe(true);
+
+        // 4. Unfreeze the AUTHOR-PINNED link -> preserves VersionID: ver1Id, still returns v1 and CanEditArtifact=false
+        const unfrozenAuthorPinned = DocumentLiveBlockEngine.Instance.UnfreezeBlock(frozenAuthorPinned);
+        expect(unfrozenAuthorPinned.Mode).toBe('Live');
+        expect(unfrozenAuthorPinned.FrozenSnapshot).toBeUndefined();
+        expect(unfrozenAuthorPinned.VersionID).toBe(ver1Id);
+        expect(unfrozenAuthorPinned.EmbedDisplayMode).toBe('live');
+
+        const execUnfrozenAuthorPinned = await DocumentLiveBlockEngine.Instance.ExecuteBlock(
+            unfrozenAuthorPinned,
+            ICF_OWNER,
+            provider,
+            undefined,
+            HOST_DOC_ID,
+        );
+        expect(execUnfrozenAuthorPinned.Success).toBe(true);
+        expect(execUnfrozenAuthorPinned.ArtifactContent).toContain('Claire Dubois Proposal Intake');
+        expect(execUnfrozenAuthorPinned.ArtifactContent).not.toContain('Claire Dubois Live v2 After Unfreeze');
+        expect(execUnfrozenAuthorPinned.CanEditArtifact).toBe(false);
+
+        // 5. Re-freezing an AUTHOR-PINNED block preserves ver1Id, while re-freezing an UNPINNED block advances to ver2Id
+        const refreezeAuthorPinned = await DocumentLiveBlockEngine.Instance.FreezeBlock(
+            frozenAuthorPinned,
+            ICF_OWNER,
+            true,
+            provider,
+            SIGNING_SECRET,
+            HOST_DOC_ID,
+        );
+        expect(refreezeAuthorPinned.Success).toBe(true);
+        expect(refreezeAuthorPinned.UpdatedSpec?.VersionID).toBe(ver1Id);
+        expect(refreezeAuthorPinned.UpdatedSpec?.FrozenSnapshot?.VersionPinnedByFreeze).toBe(false);
+        expect(refreezeAuthorPinned.UpdatedSpec?.FrozenSnapshot?.ArtifactContentSnapshot).toContain('Claire Dubois Proposal Intake');
+
+        const refreezeUnpinned = await DocumentLiveBlockEngine.Instance.FreezeBlock(
+            frozenUnpinned,
+            ICF_OWNER,
+            true,
+            provider,
+            SIGNING_SECRET,
+            HOST_DOC_ID,
+        );
+        expect(refreezeUnpinned.Success).toBe(true);
+        expect(refreezeUnpinned.UpdatedSpec?.VersionID).toBe(ver2Id);
+        expect(refreezeUnpinned.UpdatedSpec?.FrozenSnapshot?.VersionPinnedByFreeze).toBe(true);
+        expect(refreezeUnpinned.UpdatedSpec?.FrozenSnapshot?.ArtifactContentSnapshot).toContain('Claire Dubois Live v2 After Unfreeze');
+    });
 });

@@ -284,6 +284,7 @@ function signFrozenBlockOnServer(
   sourceArtifactId: string,
   sourceVersionId: string,
   pageId: string,
+  versionPinnedByFreeze = true,
 ): DocumentBlockSpec {
   const scene = ProjectDiagramForFreeze(
     leafType === 'Diagram' ? makeMultiPageIcfDiagram() : makeIcfWorkflowDraft(),
@@ -318,6 +319,7 @@ function signFrozenBlockOnServer(
     ArtifactTypeSnapshot: leafType,
     SecurityWarningAcknowledged: true,
     EmbedDisplayMode: 'snapshot',
+    VersionPinnedByFreeze: versionPinnedByFreeze,
     Binding: BuildBlockIdentityBinding(baseSpec, hostArtifactId),
   };
   const hash = ComputeFrozenSnapshotHash(snapBase, TEST_SERVER_SECRET);
@@ -1516,5 +1518,630 @@ describe('Real Docs, Slides & Sheets viewers mounted with real ArtifactEmbedFram
     expect(slideDelegatedCalls).toHaveLength(1);
     expect(slideComp.ActiveSlide.Regions[0].BlockSpec?.ArtifactID).toBe('66666666-7777-4888-8999-aaaaaaaaaaaa');
     expect(slideComp.ActiveSlide.Regions[0].BlockSpec?.EmbedMode).toBe('Inline');
+  });
+
+  it('F-1 & F-4: Docs, Slides, and Sheets restore unpinned VersionID on unfreeze, preserve author-pinned VersionID across freeze/re-freeze/unfreeze, and keep Sheets inline copies unpinned through v2', async () => {
+    SetFrozenSnapshotSigningSecret(null);
+    vi.stubEnv('MJ_FROZEN_BLOCK_HMAC_SECRET', '');
+    vi.spyOn(UserInfoEngine.Instance, 'GetSetting').mockReturnValue(undefined);
+
+    const user = Object.assign(new UserInfo(), { ID: 'user-owner', Name: 'Claire Owner', Email: 'owner@icf.example' });
+    const DIAG_VER_1 = DIAG_VER_ID;
+    const DIAG_VER_2 = '55555555-5555-4555-8555-222222222222';
+    const CHILD_ART_ID = '77777777-7777-4777-8777-111111111111';
+    const CHILD_VER_1 = '77777777-7777-4777-8777-222222222222';
+    const CHILD_VER_2 = '77777777-7777-4777-8777-333333333333';
+
+    const diagV1 = makeMultiPageIcfDiagram();
+    const diagV2 = makeMultiPageIcfDiagram();
+    diagV2.Nodes[1].Label = 'Claire Dubois Live v2 Unfrozen Target';
+
+    const childV1 = makeMultiPageIcfDiagram();
+    childV1.Nodes[1].Label = 'Delegated Child Copy v1';
+    const childV2 = makeMultiPageIcfDiagram();
+    childV2.Nodes[1].Label = 'Delegated Child Edit v2';
+
+    const versionsByArtifact = new Map<string, Array<{ ID: string; VersionNumber: number; Content: string }>>([
+      [DIAG_ID, [{ ID: DIAG_VER_1, VersionNumber: 1, Content: JSON.stringify(diagV1) }]],
+      [CHILD_ART_ID, [{ ID: CHILD_VER_1, VersionNumber: 1, Content: JSON.stringify(childV1) }]],
+    ]);
+
+    vi.spyOn(ArtifactPermissionEngine.Instance, 'ResolvePermissions').mockImplementation(async (_p, artifactId) => ({
+      ArtifactID: artifactId,
+      CanRead: true,
+      CanEdit: true,
+      CanDelete: false,
+      CanShare: false,
+      Source: 'Owner',
+    }));
+
+    const origCreateSession = DocumentCollaborationService.prototype.CreateSession;
+    vi.spyOn(DocumentCollaborationService.prototype, 'CreateSession').mockImplementation(function (
+      this: DocumentCollaborationService,
+      artifactId: string,
+      initialContent: string,
+      collabUser: { id: string; name: string; email?: string; color?: string },
+      canEdit: boolean,
+    ) {
+      return origCreateSession.call(this, artifactId, initialContent, collabUser, canEdit, false);
+    });
+
+    const serverRunView = vi.fn(async (params: { EntityName: string; ExtraFilter?: string }) => {
+      const filter = params.ExtraFilter ?? '';
+      if (params.EntityName === 'MJ: Artifacts') {
+        const matchId = filter.toLowerCase().includes(CHILD_ART_ID.toLowerCase()) ? CHILD_ART_ID : DIAG_ID;
+        return {
+          Success: true,
+          Results: [{ ID: matchId, Name: matchId === CHILD_ART_ID ? 'Inline Child Diagram' : 'ICF Standards Architecture', Type: 'Diagram' }],
+        };
+      }
+      if (params.EntityName === 'MJ: Artifact Versions') {
+        const matchId = filter.toLowerCase().includes(CHILD_ART_ID.toLowerCase()) ? CHILD_ART_ID : DIAG_ID;
+        const list = versionsByArtifact.get(matchId) ?? [];
+        const idMatch = filter.match(/AND ID='([^']+)'/i);
+        const picked = idMatch
+          ? list.filter((v) => v.ID.toLowerCase() === idMatch[1].toLowerCase())
+          : [...list].sort((a, b) => b.VersionNumber - a.VersionNumber);
+        return {
+          Success: true,
+          Results: picked.slice(0, 1).map((v) => ({
+            ID: v.ID,
+            ArtifactID: matchId,
+            VersionNumber: v.VersionNumber,
+            ContentMode: 'Text',
+            Content: v.Content,
+            Configuration: null,
+          })),
+        };
+      }
+      return { Success: true, Results: [] };
+    });
+
+    const serverEngineProvider = {
+      CurrentUser: user,
+      Entities: [],
+      EntityByName: () => undefined,
+      RunView: serverRunView,
+      RunViews: vi.fn(async (batch: Array<{ EntityName: string; ExtraFilter?: string }>) =>
+        Promise.all(batch.map((p) => serverRunView(p))),
+      ),
+    } as unknown as IMetadataProvider & IRunViewProvider;
+
+    const executedSpecs: DocumentBlockSpec[] = [];
+    const freezeRequests: DocumentBlockSpec[] = [];
+
+    const clientProvider = {
+      CurrentUser: user,
+      Entities: [],
+      EntityByName: () => undefined,
+      RunView: serverRunView,
+      RunViews: serverEngineProvider.RunViews,
+      ExecuteGQL: vi.fn(async (query: string, vars: Record<string, unknown>) => {
+        if (query.includes('ResolveArtifactPermissions')) {
+          return {
+            ResolveArtifactPermissions: {
+              ArtifactID: String(vars['artifactId'] ?? ''),
+              CanRead: true,
+              CanEdit: true,
+              CanDelete: false,
+              CanShare: false,
+              Source: 'Owner',
+              Reason: '',
+            },
+          };
+        }
+        if (query.includes('VerifyFrozenBlockSnapshot')) {
+          return { VerifyFrozenBlockSnapshot: { Valid: true, SnapshotVerified: true } };
+        }
+        if (query.includes('FreezeDocumentLiveBlock')) {
+          const parsed = JSON.parse(String(vars['specJson'] ?? '{}')) as DocumentBlockSpec;
+          freezeRequests.push(parsed);
+          const frozenRes = await DocumentLiveBlockEngine.Instance.FreezeBlock(
+            parsed,
+            user,
+            true,
+            serverEngineProvider,
+            TEST_SERVER_SECRET,
+            String(vars['hostArtifactId'] ?? ''),
+          );
+          return {
+            FreezeDocumentLiveBlock: {
+              Success: frozenRes.Success,
+              ErrorMessage: frozenRes.ErrorMessage,
+              UpdatedSpecJSON: frozenRes.UpdatedSpec ? JSON.stringify(frozenRes.UpdatedSpec) : undefined,
+            },
+          };
+        }
+        if (query.includes('ExecuteDocumentLiveBlock')) {
+          const parsed = JSON.parse(String(vars['specJson'] ?? '{}')) as DocumentBlockSpec;
+          executedSpecs.push(parsed);
+          const execRes = await DocumentLiveBlockEngine.Instance.ExecuteBlock(
+            parsed,
+            user,
+            serverEngineProvider,
+            undefined,
+            String(vars['hostArtifactId'] ?? ''),
+          );
+          return {
+            ExecuteDocumentLiveBlock: {
+              Success: execRes.Success,
+              AccessDenied: execRes.AccessDenied ?? false,
+              ErrorMessage: execRes.ErrorMessage,
+              ResultJSON: JSON.stringify(execRes),
+            },
+          };
+        }
+        if (query.includes('CreateInlineDelegatedArtifact')) {
+          return {
+            CreateInlineDelegatedArtifact: {
+              Success: true,
+              ArtifactID: CHILD_ART_ID,
+              VersionID: CHILD_VER_1,
+            },
+          };
+        }
+        return {};
+      }),
+    } as unknown as IMetadataProvider & IRunViewProvider;
+
+    // --- 1. DOCS HOST: unpinned + author-pinned freeze -> v2 saved -> unfreeze & re-freeze ---
+    const docUnpinned: DocumentBlockSpec = {
+      BlockID: 'blk-doc-unpinned',
+      Kind: 'Artifact',
+      Mode: 'Live',
+      Title: 'Doc Unpinned Diagram',
+      ArtifactID: DIAG_ID,
+      ArtifactType: 'Diagram',
+      VersionID: null,
+      PageID: 'page-summary',
+      EmbedMode: 'Link',
+    };
+    const docPinned: DocumentBlockSpec = {
+      BlockID: 'blk-doc-pinned',
+      Kind: 'Artifact',
+      Mode: 'Live',
+      Title: 'Doc Author-Pinned Diagram',
+      ArtifactID: DIAG_ID,
+      ArtifactType: 'Diagram',
+      VersionID: DIAG_VER_1,
+      PageID: 'page-summary',
+      EmbedMode: 'Link',
+    };
+    const docMd = [
+      '# ICF Unfreeze Doc',
+      DocumentLiveBlockEngine.Instance.SerializeBlockToMarkdownDirective(docUnpinned),
+      DocumentLiveBlockEngine.Instance.SerializeBlockToMarkdownDirective(docPinned),
+    ].join('\n\n');
+
+    const docFixture = renderComponentFixture(MarkdownArtifactViewerComponent, {
+      imports: [
+        CommonModule,
+        FormsModule,
+        MJChartsModule,
+        ComposerModule,
+        MJButtonDirective,
+        CommentComposerComponent,
+        CommentMentionTextComponent,
+        StubMarkdownComponent,
+        StubEntityViewerComponent,
+        StubQueryViewerComponent,
+        StubReactComponent,
+        StubPluginViewerComponent,
+        StubUniversalEmbedPickerComponent,
+        ArtifactAgentPresenceBarComponent,
+        ArtifactCommandPaletteComponent,
+      ],
+      declarations: [MarkdownArtifactViewerComponent, ArtifactEmbedFrameComponent, MjContextMenuComponent],
+      providers: [
+        DocumentCollaborationService,
+        { provide: DocumentImportExportService, useValue: {} },
+        { provide: MJNotificationService, useValue: { CreateSimpleNotification: vi.fn() } },
+      ],
+      inputs: {
+        artifactVersion: makeArtifactVersion('doc-ver-f1', HOST_DOC_ID, 'ICF Unfreeze Doc', docMd),
+        readonly: false,
+        Provider: clientProvider,
+      },
+    });
+    const docComp = docFixture.componentInstance;
+    await flushMicrotasks();
+    docFixture.detectChanges();
+
+    expect(await docComp.FreezeLiveBlock(docUnpinned)).toBe(true);
+    expect(await docComp.FreezeLiveBlock(docPinned)).toBe(true);
+    const docFrozenBlocks = docComp.FrozenBlocksInDocument;
+    const docFrozenUnpinned = docFrozenBlocks.find((b) => b.BlockID === 'blk-doc-unpinned')!;
+    const docFrozenPinned = docFrozenBlocks.find((b) => b.BlockID === 'blk-doc-pinned')!;
+    expect(docFrozenUnpinned.VersionID).toBe(DIAG_VER_1);
+    expect(docFrozenUnpinned.FrozenSnapshot?.VersionPinnedByFreeze).toBe(true);
+    expect(docFrozenPinned.VersionID).toBe(DIAG_VER_1);
+    expect(docFrozenPinned.FrozenSnapshot?.VersionPinnedByFreeze).toBe(false);
+
+    // Save v2 on the source Diagram BEFORE unfreezing/re-freezing
+    versionsByArtifact.get(DIAG_ID)!.push({ ID: DIAG_VER_2, VersionNumber: 2, Content: JSON.stringify(diagV2) });
+
+    // Re-freeze author-pinned block: must stay on v1 (never silently unpin!)
+    expect(await docComp.FreezeLiveBlock(docFrozenPinned)).toBe(true);
+    const docRefrozenPinned = docComp.FrozenBlocksInDocument.find((b) => b.BlockID === 'blk-doc-pinned')!;
+    expect(docRefrozenPinned.VersionID).toBe(DIAG_VER_1);
+    expect(docRefrozenPinned.FrozenSnapshot?.VersionPinnedByFreeze).toBe(false);
+
+    // Unfreeze both blocks
+    docComp.UnfreezeLiveBlock(docFrozenUnpinned);
+    docComp.UnfreezeLiveBlock(docRefrozenPinned);
+    await flushMicrotasks();
+    docFixture.detectChanges();
+
+    const docAfterBlocks = DocumentLiveBlockEngine.Instance
+      .ParseMarkdownDirectives(docComp.MarkdownContent)
+      .map((s) => s.BlockSpec)
+      .filter((b): b is DocumentBlockSpec => Boolean(b));
+    const docLiveUnpinned = docAfterBlocks.find((b) => b.BlockID === 'blk-doc-unpinned')!;
+    const docLivePinned = docAfterBlocks.find((b) => b.BlockID === 'blk-doc-pinned')!;
+    expect(docLiveUnpinned.Mode).toBe('Live');
+    expect(docLiveUnpinned.VersionID).toBeNull();
+    expect(docLiveUnpinned.EmbedDisplayMode).toBe('live');
+    expect(docComp.GetEmbedSpecForBlock(docLiveUnpinned).VersionId).toBeNull();
+    expect(docComp.GetEmbedSpecForBlock(docLiveUnpinned).DisplayMode).toBe('live');
+
+    expect(docLivePinned.Mode).toBe('Live');
+    expect(docLivePinned.VersionID).toBe(DIAG_VER_1);
+    expect(docComp.GetEmbedSpecForBlock(docLivePinned).VersionId).toBe(DIAG_VER_1);
+
+    const docUnpinnedLiveRes = await DocumentLiveBlockEngine.Instance.ExecuteBlock(
+      docLiveUnpinned,
+      user,
+      serverEngineProvider,
+      undefined,
+      HOST_DOC_ID,
+    );
+    expect(docUnpinnedLiveRes.ArtifactContent).toContain('Claire Dubois Live v2 Unfrozen Target');
+    expect(docUnpinnedLiveRes.CanEditArtifact).toBe(true);
+
+    const docPinnedLiveRes = await DocumentLiveBlockEngine.Instance.ExecuteBlock(
+      docLivePinned,
+      user,
+      serverEngineProvider,
+      undefined,
+      HOST_DOC_ID,
+    );
+    expect(docPinnedLiveRes.ArtifactContent).toContain('Claire Dubois Summary Gate');
+    expect(docPinnedLiveRes.ArtifactContent).not.toContain('Claire Dubois Live v2 Unfrozen Target');
+    expect(docPinnedLiveRes.CanEditArtifact).toBe(false);
+    docFixture.destroy();
+    TestBed.resetTestingModule();
+
+    // --- 2. SLIDES HOST: unpinned + author-pinned freeze at v1 -> v2 saved -> unfreeze & re-freeze ---
+    versionsByArtifact.set(DIAG_ID, [{ ID: DIAG_VER_1, VersionNumber: 1, Content: JSON.stringify(diagV1) }]);
+    const baseSlideDeck = SlideDeckEngine.Instance.CreateDefaultDeck('ICF Unfreeze Deck', HOST_DECK_ID);
+    const slideDeck: SlideDeckSpec = {
+      ...baseSlideDeck,
+      Slides: [
+        {
+          ...baseSlideDeck.Slides[0],
+          SlideID: 'slide-1',
+          Layout: 'Comparison',
+          Title: 'Unfreeze Parity',
+          Regions: [
+            {
+              RegionID: 'r-unpinned',
+              Label: 'Unpinned Diagram',
+              Kind: 'mj-block',
+              MarkdownContent: '',
+              BlockSpec: {
+                BlockID: 'blk-slide-unpinned',
+                Kind: 'Artifact',
+                Mode: 'Live',
+                Title: 'Slide Unpinned',
+                ArtifactID: DIAG_ID,
+                ArtifactType: 'Diagram',
+                VersionID: null,
+                PageID: 'page-summary',
+                EmbedMode: 'Link',
+              },
+            },
+            {
+              RegionID: 'r-pinned',
+              Label: 'Pinned Diagram',
+              Kind: 'mj-block',
+              MarkdownContent: '',
+              BlockSpec: {
+                BlockID: 'blk-slide-pinned',
+                Kind: 'Artifact',
+                Mode: 'Live',
+                Title: 'Slide Pinned',
+                ArtifactID: DIAG_ID,
+                ArtifactType: 'Diagram',
+                VersionID: DIAG_VER_1,
+                PageID: 'page-summary',
+                EmbedMode: 'Link',
+              },
+            },
+          ],
+          Notes: '',
+        },
+      ],
+    };
+
+    const slideFixture = renderComponentFixture(SlideDeckArtifactViewerComponent, {
+      imports: [
+        CommonModule,
+        FormsModule,
+        MJChartsModule,
+        MJButtonDirective,
+        CommentComposerComponent,
+        CommentMentionTextComponent,
+        StubEntityViewerComponent,
+        StubQueryViewerComponent,
+        StubReactComponent,
+        StubPluginViewerComponent,
+        StubUniversalEmbedPickerComponent,
+        ArtifactAgentPresenceBarComponent,
+        ArtifactCommandPaletteComponent,
+        ArtifactAgentRegionIndicatorComponent,
+      ],
+      declarations: [SlideDeckArtifactViewerComponent, SlideMiniatureComponent, ArtifactEmbedFrameComponent, MjContextMenuComponent],
+      providers: [
+        DocumentCollaborationService,
+        { provide: MJNotificationService, useValue: { CreateSimpleNotification: vi.fn() } },
+      ],
+      inputs: {
+        artifactVersion: makeArtifactVersion('deck-ver-f1', HOST_DECK_ID, 'ICF Unfreeze Deck', JSON.stringify(slideDeck)),
+        readonly: false,
+        Provider: clientProvider,
+      },
+    });
+    const slideComp = slideFixture.componentInstance;
+    await flushMicrotasks();
+    slideFixture.detectChanges();
+
+    await slideComp.FreezeLiveBlock(slideComp.ActiveSlide.Regions[0], slideComp.ActiveSlide.Regions[0].BlockSpec!);
+    await slideComp.FreezeLiveBlock(slideComp.ActiveSlide.Regions[1], slideComp.ActiveSlide.Regions[1].BlockSpec!);
+    expect(slideComp.ActiveSlide.Regions[0].BlockSpec?.VersionID).toBe(DIAG_VER_1);
+    expect(slideComp.ActiveSlide.Regions[0].BlockSpec?.FrozenSnapshot?.VersionPinnedByFreeze).toBe(true);
+    expect(slideComp.ActiveSlide.Regions[1].BlockSpec?.VersionID).toBe(DIAG_VER_1);
+    expect(slideComp.ActiveSlide.Regions[1].BlockSpec?.FrozenSnapshot?.VersionPinnedByFreeze).toBe(false);
+
+    // Save v2 on source Diagram
+    versionsByArtifact.get(DIAG_ID)!.push({ ID: DIAG_VER_2, VersionNumber: 2, Content: JSON.stringify(diagV2) });
+
+    // Re-freeze author-pinned slide block keeps v1
+    await slideComp.FreezeLiveBlock(slideComp.ActiveSlide.Regions[1], slideComp.ActiveSlide.Regions[1].BlockSpec!);
+    expect(slideComp.ActiveSlide.Regions[1].BlockSpec?.VersionID).toBe(DIAG_VER_1);
+    expect(slideComp.ActiveSlide.Regions[1].BlockSpec?.FrozenSnapshot?.VersionPinnedByFreeze).toBe(false);
+
+    // Unfreeze both slide blocks
+    slideComp.UnfreezeSlideRegionBlock(slideComp.ActiveSlide.Regions[0], slideComp.ActiveSlide.Regions[0].BlockSpec!);
+    slideComp.UnfreezeSlideRegionBlock(slideComp.ActiveSlide.Regions[1], slideComp.ActiveSlide.Regions[1].BlockSpec!);
+    await flushMicrotasks();
+    slideFixture.detectChanges();
+
+    const slideLiveUnpinned = slideComp.ActiveSlide.Regions[0].BlockSpec!;
+    const slideLivePinned = slideComp.ActiveSlide.Regions[1].BlockSpec!;
+    expect(slideLiveUnpinned.Mode).toBe('Live');
+    expect(slideLiveUnpinned.VersionID).toBeNull();
+    expect(slideLiveUnpinned.EmbedDisplayMode).toBe('live');
+    expect(slideComp.GetEmbedSpecForSlideBlock(slideLiveUnpinned).VersionId).toBeNull();
+    expect(slideComp.GetEmbedSpecForSlideBlock(slideLiveUnpinned).DisplayMode).toBe('live');
+
+    expect(slideLivePinned.Mode).toBe('Live');
+    expect(slideLivePinned.VersionID).toBe(DIAG_VER_1);
+    expect(slideComp.GetEmbedSpecForSlideBlock(slideLivePinned).VersionId).toBe(DIAG_VER_1);
+
+    const slideExecUnpinned = await DocumentLiveBlockEngine.Instance.ExecuteBlock(
+      slideLiveUnpinned,
+      user,
+      serverEngineProvider,
+      undefined,
+      HOST_DECK_ID,
+    );
+    expect(slideExecUnpinned.ArtifactContent).toContain('Claire Dubois Live v2 Unfrozen Target');
+    expect(slideExecUnpinned.CanEditArtifact).toBe(true);
+    slideFixture.destroy();
+    TestBed.resetTestingModule();
+
+    // --- 3. SHEETS HOST: unpinned + author-pinned freeze/unfreeze + F-4 inline copy tracks child v2 ---
+    versionsByArtifact.set(DIAG_ID, [{ ID: DIAG_VER_1, VersionNumber: 1, Content: JSON.stringify(diagV1) }]);
+    const wb = SpreadsheetEngine.Instance.CreateEmptyWorkbook('ICF Unfreeze Sheet');
+    wb.Worksheets[0].EmbeddedArtifacts.push(
+      {
+        EmbedID: 'emb-sheet-unpinned',
+        Title: 'Sheet Unpinned Diagram',
+        ArtifactID: DIAG_ID,
+        ArtifactVersionID: null,
+        ArtifactTypeName: 'Diagram',
+        AnchorCell: 'B2',
+        WidthPx: 480,
+        HeightPx: 300,
+        AllowInlineEdit: true,
+        SourceKind: 'artifact',
+        TargetID: DIAG_ID,
+        PageID: 'page-summary',
+        EmbedMode: 'Link',
+        DisplayMode: 'live',
+      },
+      {
+        EmbedID: 'emb-sheet-pinned',
+        Title: 'Sheet Author-Pinned Diagram',
+        ArtifactID: DIAG_ID,
+        ArtifactVersionID: DIAG_VER_1,
+        VersionID: DIAG_VER_1,
+        ArtifactTypeName: 'Diagram',
+        AnchorCell: 'H2',
+        WidthPx: 480,
+        HeightPx: 300,
+        AllowInlineEdit: false,
+        SourceKind: 'artifact',
+        TargetID: DIAG_ID,
+        PageID: 'page-summary',
+        EmbedMode: 'Link',
+        DisplayMode: 'live',
+      },
+    );
+
+    const sheetFixture = renderComponentFixture(SpreadsheetArtifactViewerComponent, {
+      imports: [
+        CommonModule,
+        FormsModule,
+        MJChartsModule,
+        MJButtonDirective,
+        CommentComposerComponent,
+        CommentMentionTextComponent,
+        StubEntityViewerComponent,
+        StubQueryViewerComponent,
+        StubReactComponent,
+        StubPluginViewerComponent,
+        StubUniversalEmbedPickerComponent,
+        StubXlsxPreviewComponent,
+        ArtifactAgentPresenceBarComponent,
+        ArtifactCommandPaletteComponent,
+      ],
+      declarations: [SpreadsheetArtifactViewerComponent, ArtifactEmbedFrameComponent, MjContextMenuComponent],
+      providers: [
+        DocumentCollaborationService,
+        { provide: MJNotificationService, useValue: { CreateSimpleNotification: vi.fn() } },
+      ],
+      inputs: {
+        artifactVersion: makeArtifactVersion(
+          'sheet-ver-f1',
+          HOST_SHEET_ID,
+          'ICF Unfreeze Sheet',
+          SpreadsheetEngine.Instance.SerializeWorkbook(wb),
+        ),
+        readonly: false,
+        Provider: clientProvider,
+      },
+    });
+    const sheetComp = sheetFixture.componentInstance;
+    sheetComp.ShowObjectsPane = true;
+    sheetFixture.detectChanges();
+    await flushMicrotasks();
+    sheetFixture.detectChanges();
+
+    const sheetUnpinned = sheetComp.ActiveSheet.EmbeddedArtifacts[0];
+    const sheetPinned = sheetComp.ActiveSheet.EmbeddedArtifacts[1];
+
+    // Freeze both at v1
+    sheetComp.PromptFreezeSheetEmbed(sheetUnpinned, false);
+    sheetComp.FreezeSheetEmbedAcknowledged = true;
+    await sheetComp.ConfirmFreezeSheetEmbed();
+    sheetComp.PromptFreezeSheetEmbed(sheetPinned, false);
+    sheetComp.FreezeSheetEmbedAcknowledged = true;
+    await sheetComp.ConfirmFreezeSheetEmbed();
+
+    expect(sheetUnpinned.VersionID).toBe(DIAG_VER_1);
+    expect(sheetUnpinned.ArtifactVersionID).toBe(DIAG_VER_1);
+    expect(sheetUnpinned.FrozenSnapshot?.VersionPinnedByFreeze).toBe(true);
+    expect(sheetPinned.VersionID).toBe(DIAG_VER_1);
+    expect(sheetPinned.ArtifactVersionID).toBe(DIAG_VER_1);
+    expect(sheetPinned.FrozenSnapshot?.VersionPinnedByFreeze).toBe(false);
+
+    // Render the frozen state in the DOM before saving v2 and unfreezing
+    sheetFixture.detectChanges();
+    await flushMicrotasks();
+    sheetFixture.detectChanges();
+    expect((sheetFixture.nativeElement as HTMLElement).textContent).toContain('Frozen by Claire Owner');
+
+    // Save v2 on source Diagram
+    versionsByArtifact.get(DIAG_ID)!.push({ ID: DIAG_VER_2, VersionNumber: 2, Content: JSON.stringify(diagV2) });
+
+    // Re-freeze author-pinned sheet embed keeps v1
+    sheetComp.PromptFreezeSheetEmbed(sheetPinned, false);
+    sheetComp.FreezeSheetEmbedAcknowledged = true;
+    await sheetComp.ConfirmFreezeSheetEmbed();
+    expect(sheetPinned.VersionID).toBe(DIAG_VER_1);
+    expect(sheetPinned.FrozenSnapshot?.VersionPinnedByFreeze).toBe(false);
+
+    // Unfreeze both sheet embeds
+    executedSpecs.length = 0;
+    sheetComp.OnSheetEmbedDisplayModeChanged(sheetUnpinned, 'live');
+    sheetComp.OnSheetEmbedDisplayModeChanged(sheetPinned, 'live');
+    sheetFixture.detectChanges();
+    await flushMicrotasks();
+    sheetFixture.detectChanges();
+
+    expect(sheetUnpinned.Mode).toBe('Live');
+    expect(sheetUnpinned.FrozenSnapshot).toBeUndefined();
+    expect(sheetUnpinned.VersionID).toBeNull();
+    expect(sheetUnpinned.ArtifactVersionID).toBeNull();
+    expect(sheetComp.GetEmbedSpecForSheetEmbed(sheetUnpinned).VersionId).toBeNull();
+    expect(sheetComp.GetEmbedSpecForSheetEmbed(sheetUnpinned).DisplayMode).toBe('live');
+
+    expect(sheetPinned.Mode).toBe('Live');
+    expect(sheetPinned.FrozenSnapshot).toBeUndefined();
+    expect(sheetPinned.VersionID).toBe(DIAG_VER_1);
+    expect(sheetPinned.ArtifactVersionID).toBe(DIAG_VER_1);
+    expect(sheetComp.GetEmbedSpecForSheetEmbed(sheetPinned).VersionId).toBe(DIAG_VER_1);
+
+    const sheetEl = sheetFixture.nativeElement as HTMLElement;
+    expect(sheetEl.textContent || sheetEl.innerHTML).toContain('Claire Dubois Live v2');
+    expect(sheetEl.textContent || sheetEl.innerHTML).toContain('Claire Dubois Summary Gate');
+
+    // F-4: Sheets inline delegated diagram copy MUST NOT pin ArtifactVersionID to childVer1; saving childVer2 shows v2!
+    await sheetComp.OnSheetUniversalEmbedSelected({
+      Spec: {
+        SourceKind: 'artifact',
+        TargetId: DIAG_ID,
+        VersionId: null,
+        DisplayMode: 'live',
+        ViewTypeOverride: null,
+        TitleOverride: null,
+        RefreshPolicy: 'on_open',
+      },
+      Label: 'Sheet Inline Child Diagram',
+      ArtifactTypeName: 'Diagram',
+      EmbedMode: 'Inline',
+      PageID: 'page-summary',
+    });
+    sheetFixture.detectChanges();
+    await flushMicrotasks();
+    sheetFixture.detectChanges();
+
+    const inlineChildEmb = sheetComp.ActiveSheet.EmbeddedArtifacts.find((e) => e.Title === 'Sheet Inline Child Diagram')!;
+    expect(inlineChildEmb).toBeDefined();
+    expect(inlineChildEmb.ArtifactID).toBe(CHILD_ART_ID);
+    expect(inlineChildEmb.EmbedMode).toBe('Inline');
+    expect(inlineChildEmb.ArtifactVersionID).toBeNull();
+    expect(inlineChildEmb.VersionID).toBeUndefined();
+    expect(sheetComp.GetEmbedSpecForSheetEmbed(inlineChildEmb).VersionId).toBeNull();
+
+    // Save a second version (childV2) on the delegated child artifact and verify the Sheets embed shows v2 + CanEditArtifact=true
+    versionsByArtifact.get(CHILD_ART_ID)!.push({ ID: CHILD_VER_2, VersionNumber: 2, Content: JSON.stringify(childV2) });
+    const inlineBlockSpec = {
+      BlockID: inlineChildEmb.EmbedID,
+      Kind: 'Artifact' as const,
+      Mode: 'Live' as const,
+      Title: inlineChildEmb.Title,
+      ArtifactID: inlineChildEmb.ArtifactID,
+      ArtifactType: 'Diagram',
+      VersionID: sheetComp.GetEmbedSpecForSheetEmbed(inlineChildEmb).VersionId,
+      PageID: inlineChildEmb.PageID,
+      EmbedMode: 'Inline' as const,
+    };
+    const inlineV2Res = await DocumentLiveBlockEngine.Instance.ExecuteBlock(
+      inlineBlockSpec,
+      user,
+      serverEngineProvider,
+      undefined,
+      HOST_SHEET_ID,
+    );
+    expect(inlineV2Res.Success).toBe(true);
+    expect(inlineV2Res.ArtifactContent).toContain('Delegated Child Edit v2');
+    expect(inlineV2Res.ArtifactContent).not.toContain('Delegated Child Copy v1');
+    expect(inlineV2Res.CanEditArtifact).toBe(true);
+
+    // Also verify the live mounted <mj-artifact-embed-frame> in Sheets renders childV2 on refresh
+    const frames = sheetFixture.debugElement.queryAll(
+      (de) => de.componentInstance instanceof ArtifactEmbedFrameComponent,
+    );
+    const childFrame = frames.find(
+      (f) => (f.componentInstance as ArtifactEmbedFrameComponent).Spec?.TargetId === CHILD_ART_ID,
+    );
+    expect(childFrame).toBeDefined();
+    (childFrame!.componentInstance as ArtifactEmbedFrameComponent).OnRefreshClick();
+    await flushMicrotasks();
+    sheetFixture.detectChanges();
+    expect(sheetEl.textContent || sheetEl.innerHTML).toContain('Delegated Child Edit v2');
+    expect(freezeRequests.length).toBeGreaterThanOrEqual(4);
   });
 });

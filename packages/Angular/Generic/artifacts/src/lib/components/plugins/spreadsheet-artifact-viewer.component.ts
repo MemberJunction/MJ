@@ -11738,7 +11738,7 @@ export class SpreadsheetArtifactViewerComponent
         this.notifyError(created?.ErrorMessage || 'Failed to create inline delegated diagram copy.');
         return;
       }
-      this.commitSheetUniversalEmbedSelection(event, created.ArtifactID, created.VersionID ?? null, 'Inline');
+      this.commitSheetUniversalEmbedSelection(event, created.ArtifactID, null, 'Inline');
     } catch (err) {
       LogError(err);
       this.notifyError(err instanceof Error ? err.message : 'Failed to create inline delegated diagram copy.');
@@ -11840,11 +11840,10 @@ export class SpreadsheetArtifactViewerComponent
 
     try {
       const isRefreeze = this.isFrozenSheetEmbed(target);
-      const baseSpec = this.sheetEmbedToBlockSpec(target, 'Live');
-      const blockSpec: DocumentBlockSpec =
-        isRefreeze && IsProtectedDiagramArtifactBlock(baseSpec)
-          ? { ...baseSpec, VersionID: null, FrozenSnapshot: undefined }
-          : { ...baseSpec, FrozenSnapshot: undefined };
+      const baseSpec = this.sheetEmbedToBlockSpec(target, isRefreeze ? 'Frozen' : 'Live');
+      const blockSpec: DocumentBlockSpec = isRefreeze
+        ? DocumentLiveBlockEngine.Instance.UnfreezeBlock(baseSpec)
+        : { ...baseSpec, Mode: 'Live', FrozenSnapshot: undefined };
       const res = await this.collaborationService.FreezeLiveBlock(
         blockSpec,
         true,
@@ -11866,31 +11865,42 @@ export class SpreadsheetArtifactViewerComponent
         return;
       }
 
-      target.DisplayMode = 'snapshot';
-      target.Mode = 'Frozen';
-      target.FrozenSnapshot = res.UpdatedSpec.FrozenSnapshot;
-      if (res.UpdatedSpec.VersionID) {
-        target.ArtifactVersionID = res.UpdatedSpec.VersionID;
-        target.VersionID = res.UpdatedSpec.VersionID;
+      const liveTarget = isNew
+        ? target
+        : (targetSheet.EmbeddedArtifacts?.find((e) => e.EmbedID === target.EmbedID) ?? target);
+      const applyFrozenFields = (item: SpreadsheetEmbeddedArtifactSpec): void => {
+        item.DisplayMode = 'snapshot';
+        item.Mode = 'Frozen';
+        item.FrozenSnapshot = res.UpdatedSpec!.FrozenSnapshot;
+        if (res.UpdatedSpec!.VersionID) {
+          item.ArtifactVersionID = res.UpdatedSpec!.VersionID;
+          item.VersionID = res.UpdatedSpec!.VersionID;
+        }
+        if (res.UpdatedSpec!.PageID) {
+          item.PageID = res.UpdatedSpec!.PageID;
+        }
+        if (res.UpdatedSpec!.ArtifactType) {
+          item.ArtifactTypeName = res.UpdatedSpec!.ArtifactType;
+        }
+      };
+      applyFrozenFields(liveTarget);
+      if (liveTarget !== target) {
+        applyFrozenFields(target);
       }
-      if (res.UpdatedSpec.PageID) {
-        target.PageID = res.UpdatedSpec.PageID;
-      }
-      if (res.UpdatedSpec.ArtifactType) {
-        target.ArtifactTypeName = res.UpdatedSpec.ArtifactType;
-      }
-      this.sheetEmbedSpecCache?.delete(target.EmbedID);
-      this.liveEmbedExportResults?.delete(target.EmbedID);
+      this.sheetEmbedSpecCache?.delete(liveTarget.EmbedID);
+      this.liveEmbedExportResults?.delete(liveTarget.EmbedID);
       if (this.EmbeddedArtifactVersions) {
-        delete this.EmbeddedArtifactVersions[target.EmbedID];
+        delete this.EmbeddedArtifactVersions[liveTarget.EmbedID];
       }
       if (isNew) {
         if (!targetSheet.EmbeddedArtifacts) {
           targetSheet.EmbeddedArtifacts = [];
         }
-        targetSheet.EmbeddedArtifacts.push(target);
+        targetSheet.EmbeddedArtifacts.push(liveTarget);
       }
-      this.CollaborationSession?.UpdateWorksheetStructure(targetSheet, this.Workbook);
+      this.withLocalSessionSync(() => {
+        this.CollaborationSession?.UpdateWorksheetStructure(targetSheet, this.Workbook);
+      });
       this.SourceJsonText = SpreadsheetEngine.Instance.SerializeWorkbook(this.Workbook);
       this.cdr.markForCheck();
     } catch (err) {
@@ -11994,30 +12004,45 @@ export class SpreadsheetArtifactViewerComponent
   }
 
   public OnSheetEmbedDisplayModeChanged(emb: SpreadsheetEmbeddedArtifactSpec, mode: EmbedDisplayMode): void {
-    if (mode === 'snapshot' && !emb.FrozenSnapshot) {
-      this.PromptFreezeSheetEmbed(emb, false);
+    const liveEmb = this.ActiveSheet.EmbeddedArtifacts?.find((e) => e.EmbedID === emb.EmbedID) ?? emb;
+    if (mode === 'snapshot' && !liveEmb.FrozenSnapshot) {
+      this.PromptFreezeSheetEmbed(liveEmb, false);
       return;
     }
-    emb.DisplayMode = mode;
-    if (mode === 'snapshot') {
-      emb.Mode = 'Frozen';
-      if (this.EmbeddedArtifactVersions) {
-        delete this.EmbeddedArtifactVersions[emb.EmbedID];
+    const applyMode = (item: SpreadsheetEmbeddedArtifactSpec): void => {
+      item.DisplayMode = mode;
+      if (mode === 'snapshot') {
+        item.Mode = 'Frozen';
+      } else {
+        const clearFreezePinnedVersion = item.FrozenSnapshot?.VersionPinnedByFreeze === true;
+        delete item.FrozenSnapshot;
+        item.Mode = 'Live';
+        if (clearFreezePinnedVersion) {
+          item.VersionID = null;
+          item.ArtifactVersionID = null;
+        }
       }
-    } else {
-      delete emb.FrozenSnapshot;
-      emb.Mode = 'Live';
-      if (
-        mode === 'live' &&
-        emb.ArtifactID &&
-        !IsProtectedDiagramLeafType(emb.ArtifactTypeName) &&
-        !this.EmbeddedArtifactVersions?.[emb.EmbedID]
-      ) {
-        void this.hydrateEmbeddedArtifactVersions();
-      }
+    };
+    applyMode(liveEmb);
+    if (liveEmb !== emb) {
+      applyMode(emb);
     }
-    this.sheetEmbedSpecCache?.delete(emb.EmbedID);
-    this.CollaborationSession?.UpdateWorksheetStructure(this.ActiveSheet, this.Workbook);
+    if (mode === 'snapshot') {
+      if (this.EmbeddedArtifactVersions) {
+        delete this.EmbeddedArtifactVersions[liveEmb.EmbedID];
+      }
+    } else if (
+      mode === 'live' &&
+      liveEmb.ArtifactID &&
+      !IsProtectedDiagramLeafType(liveEmb.ArtifactTypeName) &&
+      !this.EmbeddedArtifactVersions?.[liveEmb.EmbedID]
+    ) {
+      void this.hydrateEmbeddedArtifactVersions();
+    }
+    this.sheetEmbedSpecCache?.delete(liveEmb.EmbedID);
+    this.withLocalSessionSync(() => {
+      this.CollaborationSession?.UpdateWorksheetStructure(this.ActiveSheet, this.Workbook);
+    });
     this.SourceJsonText = SpreadsheetEngine.Instance.SerializeWorkbook(this.Workbook);
     this.cdr.markForCheck();
   }

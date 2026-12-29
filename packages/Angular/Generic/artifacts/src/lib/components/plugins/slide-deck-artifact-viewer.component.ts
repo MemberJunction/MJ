@@ -8835,12 +8835,10 @@ export class SlideDeckArtifactViewerComponent
       this.PromptFreezeSlideRegionBlock(region, block);
       return;
     }
-    const updatedBlock: DocumentBlockSpec = {
-      ...block,
-      Mode: mode === 'snapshot' ? 'Frozen' : 'Live',
-      FrozenSnapshot: mode === 'snapshot' ? block.FrozenSnapshot : undefined,
-      EmbedDisplayMode: mode,
-    };
+    const updatedBlock: DocumentBlockSpec =
+      mode === 'snapshot'
+        ? { ...block, Mode: 'Frozen', EmbedDisplayMode: mode }
+        : { ...DocumentLiveBlockEngine.Instance.UnfreezeBlock(block), EmbedDisplayMode: mode };
     const { Deck: updatedDeck, UpdatedRegion } = SlideDeckEngine.Instance.UpsertSlideRegion(
       this.Deck,
       this.ActiveSlide.SlideID,
@@ -8852,6 +8850,10 @@ export class SlideDeckArtifactViewerComponent
       this.Deck = updatedDeck;
       this.session?.UpdateSlideInDeck(updatedSlide, this.Deck);
       this.syncRawDeckJson();
+      if (block.Mode === 'Frozen' && mode !== 'snapshot') {
+        this.refreshDriftSummariesForActiveSlide();
+        void this.ExecuteSlideRegionBlock(region, updatedBlock);
+      }
     }
     this.cdr.markForCheck();
   }
@@ -9645,15 +9647,12 @@ export class SlideDeckArtifactViewerComponent
       this.notifyError('Cannot freeze block: metadata provider unavailable.');
       return;
     }
-    // Strip any stale FrozenSnapshot (and freeze-pinned VersionID for protected Diagram/Workflow
-    // re-freezes) so re-freezing captures fresh source changes without tripping mixed-snapshot checks.
+    // Strip any stale FrozenSnapshot (and restore an unpinned VersionID only when it was pinned
+    // by freezing rather than deliberately pinned by the author, §2.7.3) before freezing.
     const isRefreeze = block.Mode === 'Frozen' || Boolean(block.FrozenSnapshot);
-    const { FrozenSnapshot: _droppedSnap, ...withoutSnap } = block;
-    const freezeRequestSpec: DocumentBlockSpec = {
-      ...withoutSnap,
-      Mode: 'Live',
-      ...(isRefreeze && IsProtectedDiagramArtifactBlock(block) ? { VersionID: null } : {}),
-    };
+    const freezeRequestSpec: DocumentBlockSpec = isRefreeze
+      ? DocumentLiveBlockEngine.Instance.UnfreezeBlock(block)
+      : { ...block, Mode: 'Live', FrozenSnapshot: undefined };
 
     try {
       const serverRes = await this.collabService.FreezeLiveBlockOnServer(
@@ -9686,11 +9685,7 @@ export class SlideDeckArtifactViewerComponent
       this.cdr.markForCheck();
       return;
     }
-    const liveBlock: DocumentBlockSpec = {
-      ...block,
-      Mode: 'Live',
-      FrozenSnapshot: undefined,
-    };
+    const liveBlock = DocumentLiveBlockEngine.Instance.UnfreezeBlock(block);
     this.applySingleSlideRegionPatch(this.ActiveSlide.SlideID, {
       RegionID: region.RegionID,
       Kind: 'mj-block',
@@ -11137,10 +11132,10 @@ export class SlideDeckArtifactViewerComponent
                 liveRowCount = liveSceneCheck.Scene.Nodes.length;
                 added = cmp.AddedNodes + cmp.AddedEdges + cmp.AddedGroups;
                 removed = cmp.RemovedNodes + cmp.RemovedEdges + cmp.RemovedGroups;
+                const structuralModified = cmp.ModifiedNodes + cmp.ModifiedEdges + cmp.ModifiedGroups + Math.abs(cmp.CardMaskDelta);
                 changed =
-                  cmp.ModifiedNodes +
-                  Math.abs(cmp.CardMaskDelta) +
-                  (cmp.VersionChanged && added === 0 && removed === 0 && cmp.ModifiedNodes === 0 && cmp.CardMaskDelta === 0 ? 1 : 0);
+                  structuralModified +
+                  (cmp.VersionChanged && added === 0 && removed === 0 && structuralModified === 0 ? 1 : 0);
                 hasDrift = added > 0 || removed > 0 || changed > 0 || cmp.SourceTypeChanged || cmp.PageChanged;
               }
             }
@@ -11238,12 +11233,12 @@ export class SlideDeckArtifactViewerComponent
         }
         let liveRes: DocumentBlockExecutionResult;
         const hostArtifactId = this.artifactVersion?.ArtifactID ?? '';
-        const { FrozenSnapshot: _droppedSnap, ...withoutSnap } = block;
-        const liveSpec: DocumentBlockSpec = {
-          ...withoutSnap,
-          Mode: 'Live',
-          ...(IsProtectedDiagramArtifactBlock(block) ? { VersionID: null } : {}),
-        };
+        const liveSpec: DocumentBlockSpec = IsProtectedDiagramArtifactBlock(block)
+          ? DocumentLiveBlockEngine.Instance.UnfreezeBlock(block)
+          : (() => {
+              const { FrozenSnapshot: _droppedSnap, ...withoutSnap } = block;
+              return { ...withoutSnap, Mode: 'Live' };
+            })();
         const gqlProvider = provider as IMetadataProvider & {
           ExecuteGQL?: (q: string, vars?: Record<string, unknown>) => Promise<{
             ExecuteDocumentLiveBlock?: { Success: boolean; AccessDenied?: boolean; ErrorMessage?: string; ResultJSON?: string } | null;
@@ -11301,12 +11296,7 @@ export class SlideDeckArtifactViewerComponent
     for (const { region, block } of this.frozenSlideBlocks(this.ActiveSlide)) {
       if (this.ActiveSlideID !== slideID || this.SceneScope !== scope || this.isComponentDestroyed) return;
       if (this.CanEditRegion(region)) {
-        const { FrozenSnapshot: _droppedSnap, ...withoutSnap } = block;
-        await this.FreezeLiveBlock(region, {
-          ...withoutSnap,
-          Mode: 'Live',
-          ...(IsProtectedDiagramArtifactBlock(block) ? { VersionID: null } : {}),
-        });
+        await this.FreezeLiveBlock(region, block);
       }
     }
     this.driftLiveResultsByBlockId.clear();
