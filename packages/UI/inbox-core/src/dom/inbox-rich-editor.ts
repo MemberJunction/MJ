@@ -90,7 +90,12 @@ const RICH_MARKUP_TAG_RE = /<(?:b|strong|i|em|u|s|del|strike|ul|ol|li|blockquote
 const IME_COMPOSITION_GUARD_WINDOW_MS = 50; // guards Safari WebKit bug 165004 where compositionend fires just before confirming Enter keydown
 const IME_PROCESS_KEY_CODE = 229; // VK_PROCESSKEY reported during IME composition on keydown
 const SVG_NS = 'http://www.w3.org/2000/svg';
-const RICH_FORMAT_SHORTCUT_KEYS = new Set(['b', 'i', 'u', 'k']);
+const RICH_FORMAT_SHORTCUT_KEYS = new Set(['b', 'i', 'u', 'k', '[', ']', '`', '\\']);
+const RICH_FORMAT_SHIFT_SHORTCUT_KEYS = new Set(['x', '7', '8', '9', '&', '*', '(', '>', '.']);
+const RICH_FORMAT_BEFOREINPUT_TYPES = new Set([
+  'insertOrderedList',
+  'insertUnorderedList',
+]);
 
 let nextRichEditorToolbarSeq = 0;
 
@@ -405,7 +410,8 @@ export function CreateInboxRichEditor(options: InboxRichEditorOptions): InboxRic
   // Intercept Cmd/Ctrl+Enter (and IME-safe Enter in chat mode) in CAPTURE phase on `wrapper`
   // so it runs BEFORE `@memberjunction/html-editor-core`'s own keydown handler on `surface`
   // and never splits text or inserts a stray newline before sending.
-  // Also block rich-text keyboard shortcuts (Cmd/Ctrl+B/I/U/K) when AllowRichFormatting is false.
+  // Also block ALL rich-text formatting shortcuts, beforeinput format commands, and rich HTML
+  // paste when AllowRichFormatting is false.
   listeners.Add(
     wrapper,
     'keydown',
@@ -417,12 +423,13 @@ export function CreateInboxRichEditor(options: InboxRichEditorOptions): InboxRic
       }
       const keyEvt = evt as KeyboardEvent;
       const mod = keyEvt.metaKey || keyEvt.ctrlKey;
+      const lowerKey = keyEvt.key.toLowerCase();
       if (
         !allowRichFormatting &&
         mod &&
         !keyEvt.altKey &&
-        !keyEvt.shiftKey &&
-        RICH_FORMAT_SHORTCUT_KEYS.has(keyEvt.key.toLowerCase())
+        ((!keyEvt.shiftKey && RICH_FORMAT_SHORTCUT_KEYS.has(lowerKey)) ||
+          (keyEvt.shiftKey && RICH_FORMAT_SHIFT_SHORTCUT_KEYS.has(lowerKey)))
       ) {
         keyEvt.preventDefault();
         keyEvt.stopImmediatePropagation();
@@ -463,6 +470,68 @@ export function CreateInboxRichEditor(options: InboxRichEditorOptions): InboxRic
     },
     { capture: true },
   );
+
+  if (!allowRichFormatting) {
+    listeners.Add(
+      wrapper,
+      'beforeinput',
+      (evt) => {
+        if (options.Disabled) return;
+        const target = evt.target;
+        if (!(target === surface || (target instanceof Node && surface.contains(target)))) {
+          return;
+        }
+        const inputType = (evt as InputEvent).inputType ?? '';
+        if (inputType.startsWith('format') || RICH_FORMAT_BEFOREINPUT_TYPES.has(inputType)) {
+          evt.preventDefault();
+          evt.stopImmediatePropagation();
+        }
+      },
+      { capture: true },
+    );
+
+    listeners.Add(
+      wrapper,
+      'paste',
+      (evt) => {
+        if (options.Disabled) return;
+        const target = evt.target;
+        if (!(target === surface || (target instanceof Node && surface.contains(target)))) {
+          return;
+        }
+        const clipEvt = evt as ClipboardEvent;
+        const pastedPlain = clipEvt.clipboardData?.getData('text/plain') ?? '';
+        clipEvt.preventDefault();
+        clipEvt.stopImmediatePropagation();
+        if (!pastedPlain) return;
+
+        const sel = doc.defaultView?.getSelection?.() ?? doc.getSelection?.();
+        let insertedIntoSelection = false;
+        if (sel && sel.rangeCount > 0) {
+          const range = sel.getRangeAt(0);
+          if (surface.contains(range.commonAncestorContainer)) {
+            range.deleteContents();
+            const textNode = doc.createTextNode(pastedPlain);
+            range.insertNode(textNode);
+            range.setStartAfter(textNode);
+            range.collapse(true);
+            sel.removeAllRanges();
+            sel.addRange(range);
+            insertedIntoSelection = true;
+          }
+        }
+        const nextPlain = insertedIntoSelection
+          ? FragmentToPlainText(controller.SurfaceElement).replace(/\u200B/g, '')
+          : `${currentPlainText}${pastedPlain}`;
+        currentPlainText = nextPlain;
+        currentHtml = null;
+        controller.WriteHTML(nextPlain ? PlainTextToHtml(nextPlain, DEFAULT_BLOCK_SPEC, false) : '');
+        syncEmptyPlaceholder();
+        options.OnBodyChange(currentPlainText, null);
+      },
+      { capture: true },
+    );
+  }
 
   // Stop Cmd/Ctrl+K in bubble phase AFTER `MJHtmlEditorController` handles it on `surface`
   // so its inline link popover opens without leaking up to the parent workspace search shortcut.

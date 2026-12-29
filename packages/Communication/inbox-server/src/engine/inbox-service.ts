@@ -145,9 +145,11 @@ import {
   ComputeMergedSourceTags,
   DeriveSourceChannelKind,
   EndLocalReadStatePush,
+  ExtractTeamsUnreadOverrideFromMetadata,
   InboxAudienceMismatchError,
   InboxChannelError,
   InboxChannelRegistry,
+  IsConfirmedTeamsOutboundMessage,
   IsSafeAttachmentThumbnailMime,
   IsUuidIdentifier,
   MAX_ATTACHMENT_THUMBNAIL_BYTES,
@@ -163,6 +165,7 @@ import {
   ResolveSourceChannelKind,
   TruncateToEntityFieldMaxLength,
   type InboxAccountFolderInfo,
+  type TeamsUnreadOverrideMetadata,
   type InboxChannelCapabilities,
   type ProviderActionDescriptor,
   type ProviderActionSemanticAlias,
@@ -13030,22 +13033,8 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
       const dedupeKey = name.toLowerCase();
       if (seenNormalized.has(dedupeKey)) continue;
       seenNormalized.add(dedupeKey);
-      const existingTag = await rv.RunView<MJTagEntity>(
-        { EntityName: 'MJ: Tags', ExtraFilter: `Name = '${EscapeSQLString(name)}'`, MaxRows: 1, ResultType: 'entity_object' },
-        user,
-      );
-      if (abortSignal?.aborted) break;
-      let tag = existingTag.Success && existingTag.Results.length > 0 ? existingTag.Results[0] : null;
-      if (!tag) {
-        tag = await provider.GetEntityObject<MJTagEntity>('MJ: Tags', user);
-        if (abortSignal?.aborted) break;
-        tag.Name = name;
-        tag.DisplayName = displayName;
-        if (!(await tag.Save())) {
-          throw new Error(`Failed to create native tag '${name}': ${tag.LatestResult?.CompleteMessage ?? 'unknown error'}`);
-        }
-      }
-      if (abortSignal?.aborted) break;
+      const tag = await this.resolveOrCreateNativeTagIdempotent(provider, rv, user, name, displayName, abortSignal);
+      if (!tag || abortSignal?.aborted) break;
 
       const existingLink = await rv.RunView<MJTaggedItemEntity>(
         {
@@ -13073,6 +13062,73 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
       applied.push(name);
     }
     return applied;
+  }
+
+  private readonly pendingTagCreationsByKey = new Map<string, Promise<MJTagEntity | null>>();
+
+  /**
+   * M8: Serialize per-tag creation in-process and fall back to a fresh `BypassCache` lookup on
+   * uniqueness conflicts so concurrent bulk tag operations never create duplicates or fail.
+   */
+  private async resolveOrCreateNativeTagIdempotent(
+    provider: IMetadataProvider,
+    rv: RunView,
+    user: UserInfo,
+    name: string,
+    displayName: string,
+    abortSignal?: AbortSignal,
+  ): Promise<MJTagEntity | null> {
+    const lockKey = name.toLowerCase();
+    const inFlight = this.pendingTagCreationsByKey.get(lockKey);
+    if (inFlight) {
+      return inFlight;
+    }
+
+    const work = (async (): Promise<MJTagEntity | null> => {
+      const existingTag = await rv.RunView<MJTagEntity>(
+        {
+          EntityName: 'MJ: Tags',
+          ExtraFilter: `Name = '${EscapeSQLString(name)}'`,
+          MaxRows: 1,
+          BypassCache: true,
+          ResultType: 'entity_object',
+        },
+        user,
+      );
+      if (abortSignal?.aborted) return null;
+      if (existingTag.Success && existingTag.Results.length > 0) {
+        return existingTag.Results[0] ?? null;
+      }
+      const created = await provider.GetEntityObject<MJTagEntity>('MJ: Tags', user);
+      if (abortSignal?.aborted) return null;
+      created.Name = name;
+      created.DisplayName = displayName;
+      if (await created.Save()) {
+        return created;
+      }
+      // Uniqueness-conflict recovery across workers/instances: re-query fresh before throwing.
+      const retryLookup = await rv.RunView<MJTagEntity>(
+        {
+          EntityName: 'MJ: Tags',
+          ExtraFilter: `Name = '${EscapeSQLString(name)}'`,
+          MaxRows: 1,
+          BypassCache: true,
+          ResultType: 'entity_object',
+        },
+        user,
+      );
+      if (retryLookup.Success && retryLookup.Results.length > 0) {
+        return retryLookup.Results[0] ?? null;
+      }
+      throw new Error(
+        `Failed to create native tag '${name}': ${created.LatestResult?.CompleteMessage ?? 'unknown error'}`,
+      );
+    })().finally(() => {
+      this.pendingTagCreationsByKey.delete(lockKey);
+    });
+
+    this.pendingTagCreationsByKey.set(lockKey, work);
+    return work;
   }
 
   private async removeNativeTags(
@@ -14937,48 +14993,133 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
 
       if (isRead) {
         for (const msg of eligible) {
-          if (msg.IsRead) continue;
-          msg.IsRead = true;
-          const saved = await RunInInboxServerWriteScope(
-            writeUser.ID,
-            ['MJ: Inbox Messages'],
-            () => msg.Save(),
-          );
-          if (!saved) {
-            LogError(
-              `InboxService.syncThreadMessagesReadState failed to mark message '${msg.ID}' read: ${msg.LatestResult?.CompleteMessage ?? 'unknown error'}`,
+          const hadOverride = Boolean(ExtractTeamsUnreadOverrideFromMetadata(msg.MetadataJSON));
+          if (msg.IsRead && !hadOverride) continue;
+          if (!hadOverride) {
+            msg.IsRead = true;
+            const saved = await RunInInboxServerWriteScope(
+              writeUser.ID,
+              ['MJ: Inbox Messages'],
+              () => msg.Save(),
             );
+            if (!saved) {
+              LogError(
+                `InboxService.syncThreadMessagesReadState failed to mark message '${msg.ID}' read: ${msg.LatestResult?.CompleteMessage ?? 'unknown error'}`,
+              );
+            }
+            continue;
           }
+          await withMessageMetadataLock(provider, msg.ID, () =>
+            runInOptionalMessageMetadataTx(provider, async () => {
+              const freshRes = await rv.RunView<MJInboxMessageEntity>(
+                {
+                  EntityName: 'MJ: Inbox Messages',
+                  ExtraFilter: `ID = '${EscapeSQLString(msg.ID)}'`,
+                  MaxRows: 1,
+                  BypassCache: true,
+                  ResultType: 'entity_object',
+                },
+                writeUser,
+              );
+              const freshMsg = freshRes.Success ? freshRes.Results[0] : undefined;
+              if (!freshMsg) return;
+              freshMsg.IsRead = true;
+              const freshMeta = await lockFreshMessageMetadataJson(provider, writeUser, freshMsg, false);
+              freshMsg.MetadataJSON = MergeInboxMetadataJson(freshMeta, { teamsUnreadOverride: null });
+              const saved = await RunInInboxServerWriteScope(
+                writeUser.ID,
+                ['MJ: Inbox Messages'],
+                () => freshMsg.Save(),
+              );
+              if (!saved) {
+                LogError(
+                  `InboxService.syncThreadMessagesReadState failed to mark message '${msg.ID}' read: ${freshMsg.LatestResult?.CompleteMessage ?? 'unknown error'}`,
+                );
+              }
+            }),
+          );
         }
         return;
       }
 
-      // MarkUnread: ensure at least the latest inbound (or latest non-draft) message is marked unread.
-      const hasUnread = eligible.some((m) => m.Direction !== 'Outbound' && !m.IsRead);
-      if (hasUnread) {
-        return;
+      // H3: Capture observed watermark & latest confirmed outbound message so Teams sync
+      // never silently undoes a durable manual Mark-as-Unread override (e.g. when Graph returns 403 or omits viewpoint).
+      let observedWatermarkMs: number | null = null;
+      let observedOutboundId: string | null = null;
+      let observedOutboundMs: number | null = null;
+      for (const msg of eligible) {
+        if (msg.MetadataJSON) {
+          try {
+            const parsed = JSON.parse(msg.MetadataJSON) as { teamsReadWatermark?: unknown };
+            if (typeof parsed.teamsReadWatermark === 'string') {
+              const ms = Date.parse(parsed.teamsReadWatermark);
+              if (Number.isFinite(ms) && (observedWatermarkMs === null || ms > observedWatermarkMs)) {
+                observedWatermarkMs = ms;
+              }
+            }
+          } catch {
+            // ignore malformed JSON
+          }
+        }
+        if (IsConfirmedTeamsOutboundMessage(msg)) {
+          const ts = msg.SentAt ? new Date(msg.SentAt).getTime() : msg.ReceivedAt ? new Date(msg.ReceivedAt).getTime() : Number.NaN;
+          if (Number.isFinite(ts) && (observedOutboundMs === null || ts > observedOutboundMs)) {
+            observedOutboundMs = ts;
+            observedOutboundId = msg.ProviderMessageID?.trim() || msg.ID || null;
+          }
+        }
       }
+      const manualOverride: TeamsUnreadOverrideMetadata = {
+        ObservedWatermarkMs: observedWatermarkMs,
+        ObservedOutboundId: observedOutboundId,
+        ObservedOutboundMs: observedOutboundMs,
+        Reason: 'manual',
+        MarkedAtIso: new Date().toISOString(),
+      };
+
+      // MarkUnread: ensure at least the latest inbound (or latest non-draft) message is marked unread
+      // and carries the durable manual-unread override marker.
       const sortNewestFirst = (a: MJInboxMessageEntity, b: MJInboxMessageEntity): number => {
         const ta = a.ReceivedAt ? new Date(a.ReceivedAt).getTime() : a.SentAt ? new Date(a.SentAt).getTime() : 0;
         const tb = b.ReceivedAt ? new Date(b.ReceivedAt).getTime() : b.SentAt ? new Date(b.SentAt).getTime() : 0;
         return tb - ta;
       };
       const inbound = eligible.filter((m) => m.Direction !== 'Outbound').sort(sortNewestFirst);
-      const target = inbound[0] ?? [...eligible].sort(sortNewestFirst)[0];
+      const target = inbound.find((m) => !m.IsRead) ?? inbound[0] ?? [...eligible].sort(sortNewestFirst)[0];
       if (!target) {
         return;
       }
-      target.IsRead = false;
-      const saved = await RunInInboxServerWriteScope(
-        writeUser.ID,
-        ['MJ: Inbox Messages'],
-        () => target.Save(),
+      await withMessageMetadataLock(provider, target.ID, () =>
+        runInOptionalMessageMetadataTx(provider, async () => {
+          const freshRes = await rv.RunView<MJInboxMessageEntity>(
+            {
+              EntityName: 'MJ: Inbox Messages',
+              ExtraFilter: `ID = '${EscapeSQLString(target.ID)}'`,
+              MaxRows: 1,
+              BypassCache: true,
+              ResultType: 'entity_object',
+            },
+            writeUser,
+          );
+          const freshTarget = freshRes.Success ? freshRes.Results[0] : undefined;
+          if (!freshTarget) return;
+          freshTarget.IsRead = false;
+          const freshMeta = await lockFreshMessageMetadataJson(provider, writeUser, freshTarget, false);
+          freshTarget.MetadataJSON = MergeInboxMetadataJson(freshMeta, {
+            teamsUnreadOverride: manualOverride,
+          });
+          const saved = await RunInInboxServerWriteScope(
+            writeUser.ID,
+            ['MJ: Inbox Messages'],
+            () => freshTarget.Save(),
+          );
+          if (!saved) {
+            LogError(
+              `InboxService.syncThreadMessagesReadState failed to mark message '${target.ID}' unread: ${freshTarget.LatestResult?.CompleteMessage ?? 'unknown error'}`,
+            );
+          }
+        }),
       );
-      if (!saved) {
-        LogError(
-          `InboxService.syncThreadMessagesReadState failed to mark message '${target.ID}' unread: ${target.LatestResult?.CompleteMessage ?? 'unknown error'}`,
-        );
-      }
     } catch (err) {
       LogError(
         `InboxService.syncThreadMessagesReadState warning for thread '${threadId}' (non-fatal): ${err instanceof Error ? err.message : String(err)}`,

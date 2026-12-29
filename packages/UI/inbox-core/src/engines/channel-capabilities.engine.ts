@@ -234,10 +234,28 @@ export function ResolveChannelCapabilities(
   };
 }
 
+function mergeDefinedCapabilities(
+  base: Partial<InboxChannelCapabilitiesModel> | null | undefined,
+  override: Partial<InboxChannelCapabilitiesModel> | null | undefined,
+): Partial<InboxChannelCapabilitiesModel> | null {
+  if (!base && !override) return null;
+  if (!override) return { ...base };
+  if (!base) return { ...override };
+  const merged: Partial<InboxChannelCapabilitiesModel> = { ...base };
+  const keys = Object.keys(override) as Array<keyof InboxChannelCapabilitiesModel>;
+  for (const key of keys) {
+    const val = override[key];
+    if (val !== undefined) {
+      Object.assign(merged, { [key]: val });
+    }
+  }
+  return merged;
+}
+
 /**
  * Resolve the authoritative provider capabilities for a specific thread from
- * `thread.Capabilities` (stamped by the provider/adapter) or matching `channelTypes` metadata,
- * with zero hardcoded provider/vendor name branches.
+ * `thread.Capabilities` (stamped by the provider/adapter) layered over matching
+ * `channelTypes` metadata, with zero hardcoded provider/vendor name branches.
  */
 export function ResolveThreadCapabilities(
   thread:
@@ -256,12 +274,12 @@ export function ResolveThreadCapabilities(
     return ResolveChannelCapabilities(null, 'Mail');
   }
   const matchedChannel =
-    !thread.Capabilities && channelTypes && thread.ChannelTypeID
+    channelTypes && thread.ChannelTypeID
       ? channelTypes.find(
           (c) => c.ID.trim().toLowerCase() === thread.ChannelTypeID!.trim().toLowerCase(),
         )
       : undefined;
-  const sourceCaps = thread.Capabilities ?? matchedChannel?.Capabilities ?? null;
+  const sourceCaps = mergeDefinedCapabilities(matchedChannel?.Capabilities, thread.Capabilities);
   const isExplicitChatSourceKind =
     thread.SourceChannelKind === 'Teams' ||
     thread.SourceChannelKind === 'Slack' ||

@@ -164,6 +164,7 @@ export class MJInboxThreadListController {
   private lastStreamScopeKey: string | null = null;
   private lastRenderFingerprint: string | null = null;
   private lastShellFingerprint: string | null = null;
+  private lastBulkBarFingerprint: string | null = null;
   private readonly rowFingerprintById = new Map<string, string>();
   private readonly rowElById = new Map<string, HTMLButtonElement>();
   private headerCountEl: HTMLElement | null = null;
@@ -362,6 +363,7 @@ export class MJInboxThreadListController {
     this.lastAutoLoadTriggerLength = -1;
     this.lastShellFingerprint = null;
     this.lastRenderFingerprint = null;
+    this.lastBulkBarFingerprint = null;
   }
 
   private disconnectScrollObserver(): void {
@@ -414,6 +416,37 @@ export class MJInboxThreadListController {
     ]);
   }
 
+  private computeBulkBarFingerprint(): string {
+    const selectedThreads = this.getSelectedThreads();
+    if (selectedThreads.length === 0) {
+      return 'empty';
+    }
+    const channelTypes = this.options.ChannelTypes;
+    return JSON.stringify([
+      this.bulkPopoverMode,
+      Boolean(this.options.IsBulkActionPending),
+      Boolean(this.options.CanTagThreads && this.options.OnBulkSetTag),
+      this.options.Threads.length,
+      (this.options.AvailableTags ?? []).join('|'),
+      selectedThreads.map((t) => {
+        const caps = ResolveThreadCapabilities(t, channelTypes);
+        return [
+          this.normalizeRowKey(t.ID),
+          t.IsRead ? 1 : 0,
+          t.IsStarred ? 1 : 0,
+          t.Status,
+          (t.Tags ?? []).join(','),
+          t.ChannelDisplayName ?? '',
+          t.SourceChannelKind ?? '',
+          caps.SupportsArchive ? 1 : 0,
+          caps.SupportsSnooze ? 1 : 0,
+          caps.SupportsStar ? 1 : 0,
+          caps.SupportsTags ? 1 : 0,
+        ];
+      }),
+    ]);
+  }
+
   private computeRenderFingerprint(): string {
     const threshold = this.options.BusyChatCollapseThreshold ?? DEFAULT_BUSY_CHAT_COLLAPSE_THRESHOLD;
     const showLoadMore = this.shouldShowLoadMore();
@@ -436,9 +469,7 @@ export class MJInboxThreadListController {
       selfAddresses,
       this.options.SelectedThreadID ? this.normalizeRowKey(this.options.SelectedThreadID) : '',
       multiSelectedKeys,
-      Boolean(this.options.IsBulkActionPending),
-      Boolean(this.options.CanTagThreads),
-      (this.options.AvailableTags ?? []).join('|'),
+      this.computeBulkBarFingerprint(),
       showLoadMore,
       showLoadMore ? this.options.TotalCount : null,
       Boolean(this.options.IsLoadingMoreThreads),
@@ -572,9 +603,14 @@ export class MJInboxThreadListController {
         if (existingEl.dataset['multiSelected'] !== multiAttr) {
           existingEl.dataset['multiSelected'] = multiAttr;
         }
+        if (isMulti) {
+          existingEl.setAttribute('aria-description', 'Selected for bulk actions. Press Space to toggle.');
+        } else {
+          existingEl.removeAttribute('aria-description');
+        }
         const cb = existingEl.querySelector<HTMLElement>('.mj-inbox-thread-checkbox');
-        if (cb && cb.getAttribute('aria-checked') !== multiAttr) {
-          cb.setAttribute('aria-checked', multiAttr);
+        if (cb && cb.dataset['checked'] !== multiAttr) {
+          cb.dataset['checked'] = multiAttr;
         }
         rowEl = existingEl;
       } else {
@@ -810,14 +846,39 @@ export class MJInboxThreadListController {
   private renderBulkActionBar(doc: Document): void {
     const host = this.bulkBarHostEl;
     if (!host) return;
-    this.bulkBarListeners.Clear();
-    ClearEl(host);
-
+    const nextFp = this.computeBulkBarFingerprint();
     const selectedThreads = this.getSelectedThreads();
+
     if (selectedThreads.length === 0) {
+      if (this.lastBulkBarFingerprint === 'empty' && host.style.display === 'none') {
+        return;
+      }
+      this.bulkBarListeners.Clear();
+      ClearEl(host);
       host.style.display = 'none';
+      this.lastBulkBarFingerprint = 'empty';
       return;
     }
+
+    if (this.lastBulkBarFingerprint === nextFp && host.childElementCount > 0 && host.style.display !== 'none') {
+      return;
+    }
+
+    // L2: Preserve active focus & text input caret when background updates rebuild the bulk bar.
+    const activeEl = doc.activeElement;
+    let restoreFocusTestId: string | null = null;
+    let restoreSelectionStart: number | null = null;
+    let restoreSelectionEnd: number | null = null;
+    if (activeEl instanceof HTMLElement && host.contains(activeEl)) {
+      restoreFocusTestId = activeEl.dataset['testid'] ?? null;
+      if (activeEl instanceof HTMLInputElement) {
+        restoreSelectionStart = activeEl.selectionStart;
+        restoreSelectionEnd = activeEl.selectionEnd;
+      }
+    }
+
+    this.bulkBarListeners.Clear();
+    ClearEl(host);
     host.style.display = '';
 
     const summary = SummarizeBulkThreadSelection(selectedThreads);
@@ -832,10 +893,36 @@ export class MJInboxThreadListController {
     if (this.bulkPopoverMode === 'snooze') {
       bar.appendChild(this.buildBulkSnoozePopover(doc));
     } else if (this.bulkPopoverMode === 'tags') {
-      bar.appendChild(this.buildBulkTagsPopover(doc, selectedThreads));
+      const tagEligibleThreads = EvaluateBulkActionEligibility(
+        selectedThreads,
+        'AddTag',
+        this.options.ChannelTypes,
+        { HasTagHandler: Boolean(this.options.CanTagThreads && this.options.OnBulkSetTag) },
+      ).EligibleThreads;
+      bar.appendChild(this.buildBulkTagsPopover(doc, tagEligibleThreads));
     }
 
     host.appendChild(bar);
+    this.lastBulkBarFingerprint = nextFp;
+
+    if (restoreFocusTestId) {
+      const escaped = restoreFocusTestId.replace(/["\\]/g, '\\$&');
+      const nextFocused = host.querySelector<HTMLElement>(`[data-testid="${escaped}"]`);
+      if (nextFocused) {
+        nextFocused.focus();
+        if (
+          nextFocused instanceof HTMLInputElement &&
+          restoreSelectionStart !== null &&
+          restoreSelectionEnd !== null
+        ) {
+          try {
+            nextFocused.setSelectionRange(restoreSelectionStart, restoreSelectionEnd);
+          } catch {
+            // Ignore selection range errors on unsupported input types.
+          }
+        }
+      }
+    }
   }
 
   private buildBulkBarHeaderRow(
@@ -993,7 +1080,11 @@ export class MJInboxThreadListController {
       }),
     );
 
-    const archiveAction: InboxThreadActionKind = summary.NonArchivedCount > 0 ? 'Archive' : 'Reopen';
+    const archiveCapable = EvaluateBulkActionEligibility(threads, 'Archive', channelTypes).EligibleThreads;
+    const archiveAction: InboxThreadActionKind =
+      archiveCapable.length > 0 && archiveCapable.every((t) => t.Status === 'Archived')
+        ? 'Reopen'
+        : 'Archive';
     const archiveElig = EvaluateBulkActionEligibility(threads, archiveAction, channelTypes);
     actionsRow.appendChild(
       this.buildBulkActionBtn(doc, {
@@ -1036,7 +1127,9 @@ export class MJInboxThreadListController {
       }),
     );
 
-    const starAction: InboxThreadActionKind = summary.UnstarredCount > 0 ? 'Star' : 'Unstar';
+    const starCapable = EvaluateBulkActionEligibility(threads, 'Star', channelTypes).EligibleThreads;
+    const starAction: InboxThreadActionKind =
+      starCapable.length > 0 && starCapable.every((t) => t.IsStarred) ? 'Unstar' : 'Star';
     const starElig = EvaluateBulkActionEligibility(threads, starAction, channelTypes);
     actionsRow.appendChild(
       this.buildBulkActionBtn(doc, {
@@ -1261,6 +1354,24 @@ export class MJInboxThreadListController {
       this.handleRowClick(threadId);
     });
 
+    this.listeners.Add(list, 'keydown', (evt) => {
+      if (!this.isMultiSelectEnabled()) return;
+      const keyEvt = evt as KeyboardEvent;
+      if (keyEvt.key !== ' ' && keyEvt.code !== 'Space') return;
+      const target = keyEvt.target;
+      if (!(target instanceof Element)) return;
+      const row = target.closest<HTMLButtonElement>('.mj-inbox-thread-row');
+      if (!row || !list.contains(row)) return;
+      const threadId = row.dataset['threadId'];
+      if (!threadId) return;
+      keyEvt.preventDefault();
+      if (keyEvt.shiftKey && this.options.OnShiftSelectThread) {
+        this.options.OnShiftSelectThread(threadId, keyEvt.metaKey || keyEvt.ctrlKey);
+      } else {
+        this.options.OnToggleMultiSelectThread?.(threadId);
+      }
+    });
+
     this.listeners.Add(list, 'contextmenu', (evt) => {
       if (!this.options.OnThreadContextMenu) return;
       const target = evt.target;
@@ -1305,6 +1416,9 @@ export class MJInboxThreadListController {
     const isSelected = InboxIdsEqual(this.options.SelectedThreadID, thread.ID);
     row.setAttribute('aria-selected', String(isSelected));
     row.dataset['multiSelected'] = String(isMultiSelected);
+    if (isMultiSelected) {
+      row.setAttribute('aria-description', 'Selected for bulk actions. Press Space to toggle.');
+    }
     row.dataset['unread'] = String(!thread.IsRead);
     row.dataset['threadId'] = thread.ID;
     row.dataset['testid'] = `inbox-thread-row-${thread.ID}`;
@@ -1403,10 +1517,11 @@ export class MJInboxThreadListController {
     }
     const slot = CreateEl(doc, 'span', 'mj-inbox-thread-avatar-slot');
     slot.appendChild(avatarContent);
+    // Decorative check affordance inside the `<button role="option">` row (keyboard selection
+    // is handled on the row via Space / Shift+Space to avoid nested interactive ARIA controls).
     const check = CreateEl(doc, 'span', 'mj-inbox-thread-checkbox');
-    check.setAttribute('role', 'checkbox');
-    check.setAttribute('aria-checked', String(isMultiSelected));
-    check.setAttribute('aria-label', `Select ${thread.Subject || thread.SenderName || 'conversation'}`);
+    check.setAttribute('aria-hidden', 'true');
+    check.dataset['checked'] = String(isMultiSelected);
     check.dataset['testid'] = `inbox-thread-select-checkbox-${thread.ID}`;
     const tick = CreateEl(doc, 'i', 'fa-solid fa-check');
     tick.setAttribute('aria-hidden', 'true');

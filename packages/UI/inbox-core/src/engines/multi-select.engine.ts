@@ -31,6 +31,8 @@ export interface InboxMultiSelectState {
 export interface InboxBulkActionEligibility {
   Action: InboxBulkActionKind;
   EligibleThreads: ReadonlyArray<InboxThreadModel>;
+  /** Subset of {@link EligibleThreads} that are not already in the requested target state. */
+  ActionableThreads: ReadonlyArray<InboxThreadModel>;
   UnsupportedThreads: ReadonlyArray<InboxThreadModel>;
   UnsupportedProviderNames: ReadonlyArray<string>;
   AlreadyInTargetStateCount: number;
@@ -371,6 +373,7 @@ export function EvaluateBulkActionEligibility(
     return {
       Action: action,
       EligibleThreads: [],
+      ActionableThreads: [],
       UnsupportedThreads: [...threads],
       UnsupportedProviderNames: [],
       AlreadyInTargetStateCount: 0,
@@ -381,6 +384,7 @@ export function EvaluateBulkActionEligibility(
   }
 
   const eligible: InboxThreadModel[] = [];
+  const actionable: InboxThreadModel[] = [];
   const unsupported: InboxThreadModel[] = [];
   const unsupportedProviders = new Map<string, string>();
   let alreadyCount = 0;
@@ -395,10 +399,12 @@ export function EvaluateBulkActionEligibility(
       }
       continue;
     }
+    eligible.push(thread);
     if (isThreadAlreadyInTargetState(thread, action, options?.Tag)) {
       alreadyCount++;
+    } else {
+      actionable.push(thread);
     }
-    eligible.push(thread);
   }
 
   const unsupportedProviderNames = [...unsupportedProviders.values()];
@@ -417,6 +423,7 @@ export function EvaluateBulkActionEligibility(
   return {
     Action: action,
     EligibleThreads: eligible,
+    ActionableThreads: actionable,
     UnsupportedThreads: unsupported,
     UnsupportedProviderNames: unsupportedProviderNames,
     AlreadyInTargetStateCount: alreadyCount,
@@ -508,6 +515,7 @@ export function FormatBulkActionFeedback(
     SucceededCount,
     FailedCount,
     SkippedUnsupportedCount,
+    SkippedNoOpCount,
     Tag,
     SnoozeLabel,
     Errors,
@@ -525,6 +533,15 @@ export function FormatBulkActionFeedback(
     };
   }
 
+  if (SucceededCount === 0 && SkippedNoOpCount > 0) {
+    const notes =
+      SkippedUnsupportedCount > 0 ? ` (${SkippedUnsupportedCount} unsupported)` : '';
+    return {
+      Message: `Selected ${SkippedNoOpCount === 1 ? 'thread is' : 'threads are'} already up to date${notes}.`,
+      Tone: 'info',
+    };
+  }
+
   if (SucceededCount === 0 && SkippedUnsupportedCount > 0) {
     return {
       Message: `${formatBulkActionLabel(Action)} is not supported by the selected provider${TotalRequested === 1 ? '' : 's'}.`,
@@ -534,6 +551,9 @@ export function FormatBulkActionFeedback(
 
   const base = formatPastTenseBulkVerb(Action, SucceededCount, Tag, SnoozeLabel);
   const notes: string[] = [];
+  if (SkippedNoOpCount > 0) {
+    notes.push(`${SkippedNoOpCount} unchanged`);
+  }
   if (SkippedUnsupportedCount > 0) {
     notes.push(`${SkippedUnsupportedCount} unsupported`);
   }

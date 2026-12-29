@@ -238,6 +238,7 @@ export class MJInboxComposeModalController {
 
   public Update(next: Partial<InboxComposeModalControllerOptions>): void {
     const wasOpen = this.options.IsOpen;
+    const prevCaps = wasOpen ? this.getSelectedAccountCapabilities() : null;
     this.options = {
       ...this.options,
       ...next,
@@ -264,8 +265,22 @@ export class MJInboxComposeModalController {
       };
     }
 
+    const nextCaps = this.options.IsOpen ? this.getSelectedAccountCapabilities() : null;
+    const capabilitiesChanged = Boolean(
+      prevCaps &&
+        nextCaps &&
+        (prevCaps.SupportsRichFormatting !== nextCaps.SupportsRichFormatting ||
+          prevCaps.SupportsOutboundAttachments !== nextCaps.SupportsOutboundAttachments ||
+          prevCaps.SupportsSubjectEditing !== nextCaps.SupportsSubjectEditing ||
+          prevCaps.ConversationModel !== nextCaps.ConversationModel),
+    );
+    if (capabilitiesChanged && nextCaps && !nextCaps.SupportsRichFormatting) {
+      this.showFormattingToolbar = false;
+      this.draft = { ...this.draft, BodyHTML: null };
+    }
+
     // Skip clobbering active text inputs if the modal is already open and caller only updated background data.
-    if (wasOpen && this.options.IsOpen && next.IsOpen === undefined) {
+    if (wasOpen && this.options.IsOpen && next.IsOpen === undefined && !capabilitiesChanged) {
       if (this.container) {
         this.renderGuardrailInPlace(this.container.ownerDocument);
       }
@@ -340,6 +355,9 @@ export class MJInboxComposeModalController {
     const resolvedAccountAddress =
       this.findAccountAddress(resolvedAccountId) ?? draft.AccountAddress ?? null;
     const internalDomains = this.options.Governance.EffectivePolicy.InternalDomains ?? [];
+    const resolvedAccount =
+      this.options.Accounts.find((a) => InboxIdsEqual(a.ID, resolvedAccountId)) ?? null;
+    const restoredCaps = ResolveAccountCapabilities(resolvedAccount, this.options.ChannelTypes);
     this.draft = {
       Mode: 'compose',
       AccountID: resolvedAccountId,
@@ -365,7 +383,7 @@ export class MJInboxComposeModalController {
       ),
       Subject: draft.Subject,
       BodyPlainText: draft.BodyPlainText,
-      BodyHTML: draft.BodyHTML ?? null,
+      BodyHTML: restoredCaps.SupportsRichFormatting ? (draft.BodyHTML ?? null) : null,
       Attachments: draft.Attachments.map((a) => ({ ...a })),
       ExternalAcknowledged: false,
       IsDraftingAI: false,
@@ -1814,8 +1832,10 @@ export class MJInboxComposeModalController {
         }
       }
 
+      const sendCaps = this.getSelectedAccountCapabilities();
       const capturedDraft: InboxComposerDraftState = {
         ...this.draft,
+        BodyHTML: sendCaps.SupportsRichFormatting ? (this.draft.BodyHTML ?? null) : null,
         To: this.draft.To.map((r) => ({ ...r })),
         CC: this.draft.CC.map((r) => ({ ...r })),
         BCC: this.draft.BCC.map((r) => ({ ...r })),
@@ -1823,7 +1843,7 @@ export class MJInboxComposeModalController {
         SourceDraftMessageID: supersededDraftId,
         SourceDraftAccountID: this.draft.AccountID,
       };
-      const payload = BuildComposeSubmission(this.draft, validation);
+      const payload = BuildComposeSubmission(capturedDraft, validation);
       const before = new BeforeSendMessageEventArgs(payload);
       this.options.OnBeforeSendMessage?.(before);
       if (before.Cancel) return;

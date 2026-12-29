@@ -364,6 +364,8 @@ export class MJInboxComposerController {
 
   public Update(next: Partial<InboxComposerControllerOptions>): void {
     const prevThread = this.options.Thread;
+    const prevChannelTypes = this.options.ChannelTypes;
+    const prevCaps = prevThread ? ResolveThreadCapabilities(prevThread, prevChannelTypes) : null;
     const prevGov = this.options.Governance;
     const prevExpanded = Boolean(this.options.IsExpanded);
     const prevAlwaysShow = Boolean(this.options.AlwaysShowEmailComposer);
@@ -413,6 +415,21 @@ export class MJInboxComposerController {
     // Same thread updated (e.g. Starred, Read, Hydrated, newer message arrived, Account, Governance or self address updated):
     // NEVER discard the user's typed draft, and NEVER adopt a new AudienceHash without its matching recipients!
     if (nextThread && this.draft) {
+      const nextCaps = ResolveThreadCapabilities(nextThread, this.options.ChannelTypes);
+      const capabilitiesChanged = Boolean(
+        prevCaps &&
+          (prevCaps.SupportsRichFormatting !== nextCaps.SupportsRichFormatting ||
+            prevCaps.SupportsOutboundAttachments !== nextCaps.SupportsOutboundAttachments ||
+            prevCaps.ConversationModel !== nextCaps.ConversationModel),
+      );
+      if (capabilitiesChanged && !nextCaps.SupportsRichFormatting) {
+        this.emailToolbarOpen = false;
+        this.chatToolbarOpen = false;
+        if (this.draft.BodyHTML) {
+          this.draft = { ...this.draft, BodyHTML: null };
+          this.saveActiveDraft();
+        }
+      }
       const accountChangedOnSameThread =
         Boolean(nextThread.AccountID) && !InboxIdsEqual(nextThread.AccountID, this.draft.AccountID);
       if (accountChangedOnSameThread) {
@@ -426,7 +443,9 @@ export class MJInboxComposerController {
       }
       const reconciled = this.reconcileDraftWithThread(nextThread, this.draft);
       if (reconciled.Changed) {
-        this.draft = reconciled.Draft;
+        this.draft = nextCaps.SupportsRichFormatting
+          ? reconciled.Draft
+          : { ...reconciled.Draft, BodyHTML: null };
         this.saveActiveDraft();
         this.Render();
         if (reconciled.NeedsPreview) {
@@ -446,11 +465,11 @@ export class MJInboxComposerController {
           Boolean(this.options.Governance.EffectivePolicy.RequireExternalSendConfirm) ||
         prevReqExt !== Boolean(this.options.RequireExternalConfirmation) ||
         prevUndoDelay !== (this.options.UndoSendDelaySeconds ?? 0);
-      if (isTyping && !govChanged && !expandChanged && InboxIdsEqual(prevThread?.ID, nextThread.ID)) {
+      if (isTyping && !govChanged && !expandChanged && !capabilitiesChanged && InboxIdsEqual(prevThread?.ID, nextThread.ID)) {
         this.updateSendButtonState();
         return;
       }
-      if (govChanged || expandChanged) {
+      if (govChanged || expandChanged || capabilitiesChanged) {
         this.Render();
       }
       return;
@@ -542,10 +561,11 @@ export class MJInboxComposerController {
         return false;
       }
     }
+    const caps = ResolveThreadCapabilities(this.options.Thread, this.options.ChannelTypes);
     this.draft = {
       ...this.draft,
       BodyPlainText: plainText,
-      BodyHTML: html && html.trim() ? html : null,
+      BodyHTML: caps.SupportsRichFormatting && html && html.trim() ? html : null,
     };
     this.saveActiveDraft();
     this.Render();
@@ -554,7 +574,8 @@ export class MJInboxComposerController {
 
   /**
    * Insert a quoted-reply citation into the active composer, preserving any existing rich HTML
-   * formatting, and place the editing caret AFTER the quote block so typing goes into the reply.
+   * formatting when the provider supports rich formatting, and place the editing caret AFTER
+   * the quote block so typing goes into the reply.
    */
   public InsertQuotedMessage(senderName: string, snippet: string): void {
     if (!this.draft) return;
@@ -568,18 +589,21 @@ export class MJInboxComposerController {
     const existingPlain = this.draft.BodyPlainText.trim();
     const nextPlain = existingPlain ? `${quoteLine}\n\n${existingPlain}` : `${quoteLine}\n\n`;
 
-    const existingHtml = (this.draft.BodyHTML ?? '').trim();
+    const caps = ResolveThreadCapabilities(this.options.Thread, this.options.ChannelTypes);
     let nextHtml: string | null = null;
-    if (existingHtml) {
-      const safeQuoteInner = cleanSender
-        ? `<strong>${EscapeInboxHtml(cleanSender)}</strong>: ${EscapeInboxHtml(cleanSnippet)}`
-        : EscapeInboxHtml(cleanSnippet);
-      nextHtml = `<blockquote><p>${safeQuoteInner}</p></blockquote>${existingHtml}`;
-    } else if (!existingPlain) {
-      const safeQuoteInner = cleanSender
-        ? `<strong>${EscapeInboxHtml(cleanSender)}</strong>: ${EscapeInboxHtml(cleanSnippet)}`
-        : EscapeInboxHtml(cleanSnippet);
-      nextHtml = `<blockquote><p>${safeQuoteInner}</p></blockquote><p><br></p>`;
+    if (caps.SupportsRichFormatting) {
+      const existingHtml = (this.draft.BodyHTML ?? '').trim();
+      if (existingHtml) {
+        const safeQuoteInner = cleanSender
+          ? `<strong>${EscapeInboxHtml(cleanSender)}</strong>: ${EscapeInboxHtml(cleanSnippet)}`
+          : EscapeInboxHtml(cleanSnippet);
+        nextHtml = `<blockquote><p>${safeQuoteInner}</p></blockquote>${existingHtml}`;
+      } else if (!existingPlain) {
+        const safeQuoteInner = cleanSender
+          ? `<strong>${EscapeInboxHtml(cleanSender)}</strong>: ${EscapeInboxHtml(cleanSnippet)}`
+          : EscapeInboxHtml(cleanSnippet);
+        nextHtml = `<blockquote><p>${safeQuoteInner}</p></blockquote><p><br></p>`;
+      }
     }
 
     this.SetDraftBody(nextPlain, nextHtml);
@@ -645,6 +669,12 @@ export class MJInboxComposerController {
     }
 
     const restoredDraft = cloneComposerDraft(draft);
+    if (
+      sourceThread &&
+      !ResolveThreadCapabilities(sourceThread, this.options.ChannelTypes).SupportsRichFormatting
+    ) {
+      restoredDraft.BodyHTML = null;
+    }
     const restoredIsChat = Boolean(restoredDraft.IsChatReply && restoredDraft.Mode !== 'forward');
     const internalDomains = this.options.Governance.EffectivePolicy.InternalDomains ?? [];
     const restoredAccountAddress = restoredDraft.AccountAddress ?? this.options.AccountAddress ?? null;
@@ -3598,7 +3628,11 @@ export class MJInboxComposerController {
       }
     }
 
-    const payload = BuildReplySubmission(capturedDraft, validation);
+    const sendCaps = ResolveThreadCapabilities(this.options.Thread, this.options.ChannelTypes);
+    const effectiveCapturedDraft: InboxComposerDraftState = sendCaps.SupportsRichFormatting
+      ? capturedDraft
+      : { ...capturedDraft, BodyHTML: null };
+    const payload = BuildReplySubmission(effectiveCapturedDraft, validation);
     const before = new BeforeReplySendEventArgs(payload);
     this.options.OnBeforeReplySend?.(before);
     if (before.Cancel) {
@@ -3619,7 +3653,7 @@ export class MJInboxComposerController {
     try {
       if (canUseSendDraft && sourceDraftMessageId && this.options.OnSendDraft) {
         const sendDraftPayload = BuildSendDraftSubmission(
-          { ...capturedDraft, SourceDraftMessageID: sourceDraftMessageId },
+          { ...effectiveCapturedDraft, SourceDraftMessageID: sourceDraftMessageId },
           validation,
         );
         result = await this.options.OnSendDraft(sendDraftPayload);

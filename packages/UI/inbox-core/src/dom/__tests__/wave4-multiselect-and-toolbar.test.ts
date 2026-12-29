@@ -1,9 +1,14 @@
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   CreateFailClosedGovernancePolicy,
+  ResolveThreadCapabilities,
   type InboxAccountModel,
+  type InboxBulkActionExecutionResult,
   type InboxChannelTypeModel,
   type InboxEffectiveGovernanceState,
+  type InboxReplySubmission,
   type InboxThreadActionKind,
   type InboxThreadActionOptions,
   type InboxThreadModel,
@@ -340,11 +345,10 @@ describe('Inbox Wave 4: Multi-Select, Bulk Right-Click Context Menu & Modern Col
     host.querySelector<HTMLButtonElement>('[data-testid="inbox-bulk-select-all-link"]')!.click();
     expect(ws.GetMultiSelectedThreadIDs()).toEqual(['thr-outlook', 'thr-teams', 'thr-gmail']);
 
-    // 5. Bulk Mark Read across heterogeneous providers
+    // 5. Bulk Mark Read across heterogeneous providers skips already-read thr-gmail (M7!)
     host.querySelector<HTMLButtonElement>('[data-testid="inbox-bulk-toggle-read-btn"]')!.click();
     await flushMicrotasks();
     expect(actionCalls.map((c) => `${c.id}:${c.action}`).sort()).toEqual([
-      'thr-gmail:MarkRead',
       'thr-outlook:MarkRead',
       'thr-teams:MarkRead',
     ]);
@@ -547,5 +551,265 @@ describe('Inbox Wave 4: Multi-Select, Bulk Right-Click Context Menu & Modern Col
 
     composer.Destroy();
     modal.Destroy();
+  });
+
+  it('H5 + H6 + H7: routes 1-checked keyboard shortcuts to checked row, invalidates stale bulk context menu on selection change, and halts queued bulk workers on destroy or callback change', async () => {
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    mountedHosts.push(host);
+
+    const t1 = makeThread({ ID: 'thr-open', Subject: 'Open Reader Thread', LastActivityAt: '2026-12-28T12:30:00.000Z', IsRead: false });
+    const t2 = makeThread({ ID: 'thr-checked', Subject: 'Checked Row Thread', LastActivityAt: '2026-12-28T12:20:00.000Z', IsRead: false });
+    const t3 = makeThread({ ID: 'thr-third', Subject: 'Third Thread', LastActivityAt: '2026-12-28T12:10:00.000Z', IsRead: false });
+
+    const calls: string[] = [];
+    const ws = new MJInboxWorkspaceController({
+      Data: makeWorkspaceData([t1, t2, t3]),
+      Callbacks: {
+        OnThreadAction: async (id, action) => {
+          calls.push(`${id}:${action}`);
+          return true;
+        },
+      },
+    });
+    ws.Mount(host);
+
+    // Select ONLY thr-checked via checkbox while thr-open stays open in reader
+    host.querySelector<HTMLElement>('[data-testid="inbox-thread-select-checkbox-thr-checked"]')!.click();
+    expect(ws.GetMultiSelectedThreadIDs()).toEqual(['thr-checked']);
+
+    // Press 'u' -> MUST mark thr-checked read, NOT thr-open!
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'u', bubbles: true, cancelable: true }));
+    await flushMicrotasks();
+    expect(calls).toEqual(['thr-checked:MarkRead']);
+
+    // H6: Open bulk context menu on 2 selected threads, then clear multi-selection -> menu closes immediately!
+    host.querySelector<HTMLElement>('[data-testid="inbox-thread-select-checkbox-thr-open"]')!.click();
+    host.querySelector<HTMLButtonElement>('[data-testid="inbox-thread-row-thr-open"]')!.dispatchEvent(
+      new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 100, clientY: 100 }),
+    );
+    expect(host.querySelector('[data-testid="inbox-ctx-bulk-header"]')).not.toBeNull();
+    ws.ClearMultiSelection();
+    expect(host.querySelector('[data-testid="inbox-ctx-bulk-header"]')).toBeNull();
+
+    // H7: Teardown halts queued bulk workers (concurrency 4, 6 threads -> items #5 and #6 never run after Destroy!)
+    const threads6 = Array.from({ length: 6 }, (_, i) =>
+      makeThread({
+        ID: `thr-bulk-${i + 1}`,
+        Subject: `Bulk Thread ${i + 1}`,
+        LastActivityAt: new Date(Date.parse('2026-12-28T12:00:00.000Z') - i * 60_000).toISOString(),
+        IsRead: false,
+      }),
+    );
+    const host2 = document.createElement('div');
+    document.body.appendChild(host2);
+    mountedHosts.push(host2);
+    const started: string[] = [];
+    const resolvers: Array<() => void> = [];
+    const ws2 = new MJInboxWorkspaceController({
+      Data: makeWorkspaceData(threads6),
+      Callbacks: {
+        OnThreadAction: async (id) => {
+          started.push(id);
+          await new Promise<void>((resolvePromise) => {
+            resolvers.push(resolvePromise);
+          });
+          return true;
+        },
+      },
+    });
+    ws2.Mount(host2);
+    host2.querySelector<HTMLElement>('[data-testid="inbox-thread-select-checkbox-thr-bulk-1"]')!.click();
+    host2.querySelector<HTMLButtonElement>('[data-testid="inbox-bulk-select-all-link"]')!.click();
+    host2.querySelector<HTMLButtonElement>('[data-testid="inbox-bulk-toggle-read-btn"]')!.click();
+    await flushMicrotasks();
+    expect(started.length).toBe(4);
+    ws2.Destroy();
+    while (resolvers.length > 0) resolvers.pop()!();
+    await flushMicrotasks();
+    expect(started.length).toBe(4);
+
+    ws.Destroy();
+  });
+
+  it('M4 + M5 + M6 + M9 + M13 + L2: computes capability-eligible toggle directions, layers partial capabilities, refreshes bulk bar & preserves tag focus, surfaces bulk errors, and supports Space/Shift+Space a11y selection', async () => {
+    // M5: Partial thread.Capabilities MUST inherit omitted false capabilities from channelTypes!
+    const partialSmsThread = makeThread({
+      ID: 'thr-sms-partial',
+      AccountID: 'acct-sms',
+      ChannelTypeID: 'ch-sms',
+      ChannelDisplayName: 'SMS Plain',
+      ChannelDriverClass: 'SmsGateway',
+      ChannelShape: 'Conversation',
+      SourceChannelKind: 'SMS',
+      Capabilities: { SupportsSnooze: true },
+    });
+    const resolvedSms = ResolveThreadCapabilities(partialSmsThread, CHANNEL_TYPES);
+    expect(resolvedSms.SupportsRichFormatting).toBe(false);
+    expect(resolvedSms.SupportsArchive).toBe(false);
+    expect(resolvedSms.SupportsTags).toBe(false);
+
+    // M4: Starred Outlook + unsupported-star SMS -> Bulk Bar & Context Menu MUST offer Unstar and Remove Tag for eligible Outlook thread!
+    const smsNoStarChannels: InboxChannelTypeModel[] = CHANNEL_TYPES.map((c) =>
+      c.ID === 'ch-sms'
+        ? { ...c, Capabilities: { ...c.Capabilities, SupportsStar: false, SupportsTags: false } }
+        : c,
+    );
+    const tOutlookStarred = makeThread({
+      ID: 'thr-star-outlook',
+      IsStarred: true,
+      Tags: ['VIP'],
+      LastActivityAt: '2026-12-28T12:30:00.000Z',
+    });
+    const tSmsUnstarred = makeThread({
+      ID: 'thr-sms-nostar',
+      AccountID: 'acct-sms',
+      ChannelTypeID: 'ch-sms',
+      ChannelDisplayName: 'SMS Plain',
+      ChannelDriverClass: 'SmsGateway',
+      ChannelShape: 'Conversation',
+      SourceChannelKind: 'SMS',
+      IsStarred: false,
+      Tags: [],
+      LastActivityAt: '2026-12-28T12:20:00.000Z',
+    });
+
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    mountedHosts.push(host);
+    const bulkResults: InboxBulkActionExecutionResult[] = [];
+    const ws = new MJInboxWorkspaceController({
+      Data: { ...makeWorkspaceData([tOutlookStarred, tSmsUnstarred]), ChannelTypes: smsNoStarChannels },
+      Callbacks: {
+        OnThreadAction: async () => {
+          throw new Error('Provider rate limited');
+        },
+        OnSetThreadTags: async (req) => ({ Success: true, ThreadID: req.ThreadID }),
+        OnAfterBulkThreadAction: (args) => {
+          bulkResults.push(args.Result);
+        },
+      },
+    });
+    ws.Mount(host);
+
+    // M13: No nested interactive role="checkbox" inside <button role="option">; Space & Shift+Space select rows!
+    const row1 = host.querySelector<HTMLButtonElement>('[data-testid="inbox-thread-row-thr-star-outlook"]')!;
+    const row2 = host.querySelector<HTMLButtonElement>('[data-testid="inbox-thread-row-thr-sms-nostar"]')!;
+    expect(row1.querySelector('[role="checkbox"]')).toBeNull();
+    row1.dispatchEvent(new KeyboardEvent('keydown', { key: ' ', code: 'Space', bubbles: true, cancelable: true }));
+    expect(ws.GetMultiSelectedThreadIDs()).toEqual(['thr-star-outlook']);
+    row2.dispatchEvent(new KeyboardEvent('keydown', { key: ' ', code: 'Space', shiftKey: true, bubbles: true, cancelable: true }));
+    expect(ws.GetMultiSelectedThreadIDs()).toEqual(['thr-star-outlook', 'thr-sms-nostar']);
+
+    // M4: Bulk star button MUST say "Unstar" (only eligible thread is starred!)
+    expect(host.querySelector('[data-testid="inbox-bulk-star-btn"]')?.textContent).toContain('Unstar');
+
+    // M4 + L2: Open Tags popover, focus tag input, verify VIP shows "Remove", then push background star update (M6) -> bar updates AND tag input keeps focus!
+    host.querySelector<HTMLButtonElement>('[data-testid="inbox-bulk-tags-btn"]')!.click();
+    expect(host.querySelector('[data-testid="inbox-bulk-tag-option-vip"]')?.textContent).toContain('Remove');
+    const tagInput = host.querySelector<HTMLInputElement>('[data-testid="inbox-bulk-tag-input"]')!;
+    tagInput.focus();
+    tagInput.value = 'Geneva';
+    tagInput.dispatchEvent(new Event('input'));
+    tagInput.setSelectionRange(6, 6);
+
+    ws.UpdateData({
+      ...makeWorkspaceData([{ ...tOutlookStarred, IsStarred: false }, tSmsUnstarred]),
+      ChannelTypes: smsNoStarChannels,
+    });
+    expect(host.querySelector('[data-testid="inbox-bulk-star-btn"]')?.textContent).toContain('Star');
+    const focusedAfter = document.activeElement as HTMLInputElement | null;
+    expect(focusedAfter?.dataset['testid']).toBe('inbox-bulk-tag-input');
+    expect(focusedAfter?.value).toBe('Geneva');
+
+    // M9: Clicking Star when OnThreadAction rejects populates Result.Errors with the actual failure message!
+    host.querySelector<HTMLButtonElement>('[data-testid="inbox-bulk-star-btn"]')!.click();
+    await flushMicrotasks();
+    expect(bulkResults[0]?.FailedCount).toBe(1);
+    expect(bulkResults[0]?.Errors).toEqual(['Provider rate limited']);
+
+    ws.Destroy();
+  });
+
+  it('M10 + M11 + M12: keeps compact chat Ctrl+K popover visible under shipped CSS, blocks all plain-text formatting/paste/quote HTML, and reacts to same-thread capability changes', async () => {
+    // M10: Verify shipped inbox-widgets.css does NOT hide `.mj-he-toolbar-host` in compact chat collapsed mode
+    const cssText = readFileSync(resolve(process.cwd(), 'styles/inbox-widgets.css'), 'utf8');
+    expect(cssText).not.toMatch(/data-chat-compact='true'\]\[data-toolbar-open='false'\]\s+\.mj-he-toolbar-host/);
+
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    mountedHosts.push(host);
+
+    const smsThread = makeThread({
+      ID: 'thr-sms-plain',
+      AccountID: 'acct-sms',
+      ChannelTypeID: 'ch-sms',
+      ChannelDisplayName: 'SMS Plain',
+      ChannelDriverClass: 'SmsGateway',
+      ChannelShape: 'Conversation',
+      SourceChannelKind: 'SMS',
+    });
+
+    const sentReplies: InboxReplySubmission[] = [];
+    const composer = new MJInboxComposerController({
+      Thread: smsThread,
+      ChannelTypes: CHANNEL_TYPES,
+      Governance: createGovernance(),
+      CurrentUserAddress: '+1-555-0199',
+      OnSendReply: async (payload) => {
+        sentReplies.push(payload);
+        return { Success: true, ThreadID: payload.ThreadID, MessageID: 'm-sent', OutboxState: 'Sent' };
+      },
+    });
+    composer.Mount(host);
+
+    expect(host.querySelector('[data-testid="inbox-chat-format-toggle"]')).toBeNull();
+    const surface = host.querySelector<HTMLElement>('[data-testid="inbox-composer-textarea"]')!;
+    // M11: Shift+X strikethrough shortcut is blocked on plain-text provider
+    const strikeEvt = new KeyboardEvent('keydown', { key: 'x', ctrlKey: true, shiftKey: true, bubbles: true, cancelable: true });
+    surface.dispatchEvent(strikeEvt);
+    expect(strikeEvt.defaultPrevented).toBe(true);
+
+    // M11: Pasting rich HTML inserts plain text only and keeps BodyHTML === null
+    const pasteEvt = new Event('paste', { bubbles: true, cancelable: true }) as ClipboardEvent;
+    Object.defineProperty(pasteEvt, 'clipboardData', {
+      value: {
+        getData: (type: string) =>
+          type === 'text/plain' ? 'Plain pasted note' : '<b>Bold pasted note</b>',
+      },
+    });
+    surface.dispatchEvent(pasteEvt);
+    expect(pasteEvt.defaultPrevented).toBe(true);
+    expect(composer.GetDraftSnapshot()?.BodyPlainText).toContain('Plain pasted note');
+    expect(composer.GetDraftSnapshot()?.BodyHTML).toBeNull();
+
+    // M11: InsertQuotedMessage on plain-text provider must NOT emit BodyHTML
+    composer.InsertQuotedMessage('Marco', 'Meet at Pavilion B');
+    expect(composer.GetDraftSnapshot()?.BodyHTML).toBeNull();
+
+    // M12: Same-thread capability update from rich Email -> plain-text removes Aa toggle & clears BodyHTML
+    const richEmail = makeThread({ ID: 'thr-cap-flip' });
+    const flipHost = document.createElement('div');
+    document.body.appendChild(flipHost);
+    mountedHosts.push(flipHost);
+    const flipComposer = new MJInboxComposerController({
+      Thread: richEmail,
+      ChannelTypes: CHANNEL_TYPES,
+      Governance: createGovernance(),
+      AlwaysShowEmailComposer: true,
+    });
+    flipComposer.Mount(flipHost);
+    flipComposer.SetDraftBody('Hello', '<p><strong>Hello</strong></p>');
+    expect(flipHost.querySelector('[data-testid="inbox-composer-format-toggle"]')).not.toBeNull();
+    expect(flipComposer.GetDraftSnapshot()?.BodyHTML).toContain('<strong>');
+
+    flipComposer.Update({
+      Thread: { ...richEmail, Capabilities: { SupportsRichFormatting: false } },
+    });
+    expect(flipHost.querySelector('[data-testid="inbox-composer-format-toggle"]')).toBeNull();
+    expect(flipComposer.GetDraftSnapshot()?.BodyHTML).toBeNull();
+
+    composer.Destroy();
+    flipComposer.Destroy();
   });
 });

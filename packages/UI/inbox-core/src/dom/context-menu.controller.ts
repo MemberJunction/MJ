@@ -76,6 +76,7 @@ export interface InboxContextMenuOpenRequest {
   TestId?: string;
   Items: ReadonlyArray<InboxContextMenuItem>;
   ReturnFocusEl?: HTMLElement | null;
+  OnClose?: () => void;
 }
 
 /** Reusable L1 viewport-clamped keyboard-accessible context menu controller. */
@@ -89,6 +90,7 @@ export class MJInboxContextMenuController {
   private submenuEl: HTMLElement | null = null;
   private openSubmenuId: string | null = null;
   private returnFocusEl: HTMLElement | null = null;
+  private onCloseCallback: (() => void) | null = null;
   private isOpen = false;
   private isDestroyed = false;
 
@@ -107,6 +109,7 @@ export class MJInboxContextMenuController {
 
     const doc = this.container.ownerDocument;
     this.returnFocusEl = request.ReturnFocusEl ?? null;
+    this.onCloseCallback = request.OnClose ?? null;
     this.isOpen = true;
     this.openSubmenuId = null;
 
@@ -132,6 +135,8 @@ export class MJInboxContextMenuController {
   }
 
   public Close(restoreFocus = false): void {
+    const wasOpen = this.isOpen;
+    const onClose = this.onCloseCallback;
     const focusTarget = restoreFocus ? this.returnFocusEl : null;
     this.menuListeners.Clear();
     this.docListeners.Clear();
@@ -143,6 +148,10 @@ export class MJInboxContextMenuController {
     this.isOpen = false;
     this.openSubmenuId = null;
     this.returnFocusEl = null;
+    this.onCloseCallback = null;
+    if (wasOpen && onClose) {
+      onClose();
+    }
     if (focusTarget && focusTarget.isConnected) {
       focusTarget.focus();
     }

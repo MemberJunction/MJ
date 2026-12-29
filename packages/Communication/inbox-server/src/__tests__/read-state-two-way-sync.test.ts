@@ -21,7 +21,7 @@ import {
   type InboxChannelProviderContext,
 } from '../index.js';
 import { BaseCommunicationProvider } from '@memberjunction/communication-types';
-import { MJGlobal } from '@memberjunction/global';
+import { MJGlobal, UUIDsEqual } from '@memberjunction/global';
 
 LoadInboxServer();
 
@@ -55,15 +55,119 @@ function makeUser(): UserInfo {
   } as unknown as UserInfo;
 }
 
-function matchesSimpleClause(row: MockRow, clause: string): boolean {
-  const trimmed = clause.trim().replace(/^\((.*)\)$/, '$1').trim();
-  const eqStr = /^(\w+)\s*=\s*'((?:''|[^'])*)'$/i.exec(trimmed);
-  if (eqStr) {
-    const field = eqStr[1]!;
-    const expected = eqStr[2]!.replace(/''/g, "'");
-    return String(row[field] ?? '').toLowerCase() === expected.toLowerCase();
+function stripOuterParens(expr: string): string {
+  let s = expr.trim();
+  while (s.startsWith('(') && s.endsWith(')')) {
+    let depth = 0;
+    let wrapsAll = true;
+    let inQuote = false;
+    for (let i = 0; i < s.length; i++) {
+      const ch = s[i];
+      if (ch === "'") {
+        if (inQuote && s[i + 1] === "'") {
+          i++;
+          continue;
+        }
+        inQuote = !inQuote;
+      } else if (!inQuote) {
+        if (ch === '(') depth++;
+        else if (ch === ')') {
+          depth--;
+          if (depth === 0 && i < s.length - 1) {
+            wrapsAll = false;
+            break;
+          }
+        }
+      }
+    }
+    if (!wrapsAll) break;
+    s = s.slice(1, -1).trim();
   }
-  const eqNum = /^(\w+)\s*=\s*(\d+)$/i.exec(trimmed);
+  return s;
+}
+
+function splitTopLevelBoolean(expr: string, keyword: 'AND' | 'OR'): string[] {
+  const parts: string[] = [];
+  let depth = 0;
+  let inQuote = false;
+  let start = 0;
+  const kwLen = keyword.length;
+  for (let i = 0; i < expr.length; i++) {
+    const ch = expr[i];
+    if (ch === "'") {
+      if (inQuote && expr[i + 1] === "'") {
+        i++;
+        continue;
+      }
+      inQuote = !inQuote;
+    } else if (!inQuote) {
+      if (ch === '(') depth++;
+      else if (ch === ')') depth--;
+      else if (depth === 0) {
+        const slice = expr.slice(i, i + kwLen).toUpperCase();
+        const prevChar = i > 0 ? expr[i - 1] : ' ';
+        const nextChar = i + kwLen < expr.length ? expr[i + kwLen] : ' ';
+        if (slice === keyword && /\s/.test(prevChar!) && /\s/.test(nextChar!)) {
+          parts.push(expr.slice(start, i).trim());
+          start = i + kwLen;
+          i += kwLen - 1;
+        }
+      }
+    }
+  }
+  parts.push(expr.slice(start).trim());
+  return parts.filter(Boolean);
+}
+
+function compareFieldValues(rawActual: unknown, rawExpected: string): number {
+  if (rawActual instanceof Date) {
+    const expectedMs = Date.parse(rawExpected);
+    if (Number.isFinite(expectedMs)) {
+      return rawActual.getTime() - expectedMs;
+    }
+    return rawActual.toISOString().localeCompare(rawExpected);
+  }
+  if (typeof rawActual === 'string' && /^\d{4}-\d{2}-\d{2}T/.test(rawExpected)) {
+    const actualMs = Date.parse(rawActual);
+    const expectedMs = Date.parse(rawExpected);
+    if (Number.isFinite(actualMs) && Number.isFinite(expectedMs)) {
+      return actualMs - expectedMs;
+    }
+  }
+  return String(rawActual ?? '').toLowerCase().localeCompare(rawExpected.toLowerCase());
+}
+
+function matchesFilter(row: MockRow, filter: string): boolean {
+  const s = stripOuterParens(filter);
+  if (!s) return true;
+  const orParts = splitTopLevelBoolean(s, 'OR');
+  if (orParts.length > 1) {
+    return orParts.some((p) => matchesFilter(row, p));
+  }
+  const andParts = splitTopLevelBoolean(s, 'AND');
+  if (andParts.length > 1) {
+    return andParts.every((p) => matchesFilter(row, p));
+  }
+  const isNullMatch = /^(\w+)\s+IS\s+NULL$/i.exec(s);
+  if (isNullMatch) {
+    const val = row[isNullMatch[1]!];
+    return val === null || val === undefined;
+  }
+  const eqStr = /^(\w+)\s*=\s*'((?:''|[^'])*)'$/i.exec(s);
+  if (eqStr) {
+    const expected = eqStr[2]!.replace(/''/g, "'");
+    const actual = row[eqStr[1]!];
+    if (actual === null || actual === undefined) return false;
+    return compareFieldValues(actual, expected) === 0;
+  }
+  const ltStr = /^(\w+)\s*<\s*'((?:''|[^'])*)'$/i.exec(s);
+  if (ltStr) {
+    const expected = ltStr[2]!.replace(/''/g, "'");
+    const actual = row[ltStr[1]!];
+    if (actual === null || actual === undefined) return false;
+    return compareFieldValues(actual, expected) < 0;
+  }
+  const eqNum = /^(\w+)\s*=\s*(\d+)$/i.exec(s);
   if (eqNum) {
     const field = eqNum[1]!;
     const expected = Number(eqNum[2]!);
@@ -71,30 +175,45 @@ function matchesSimpleClause(row: MockRow, clause: string): boolean {
     if (typeof val === 'boolean') return (val ? 1 : 0) === expected;
     return Number(val ?? 0) === expected;
   }
-  const stripped = trimmed.startsWith('(') && trimmed.endsWith(')')
-    ? trimmed.slice(1, -1).trim()
-    : trimmed;
-  if (/\s+OR\s+/i.test(stripped)) {
-    return stripped.split(/\s+OR\s+/i).some((part) => matchesSimpleClause(row, part));
-  }
-  const gtMatch = /^(\w+)\s*>\s*(\d+)$/i.exec(stripped);
+  const gtMatch = /^(\w+)\s*>\s*(\d+)$/i.exec(s);
   if (gtMatch) {
     const val = Number(row[gtMatch[1]!] ?? 0);
     return val > Number(gtMatch[2]!);
   }
-  const inMatch = /^(\w+)\s+IN\s*\((.+)\)$/i.exec(stripped);
+  const inMatch = /^(\w+)\s+IN\s*\((.+)\)$/i.exec(s);
   if (inMatch) {
     const field = inMatch[1]!;
-    const rawValues = inMatch[2]!.split(',').map((s) => s.trim().replace(/^'|'$/g, '').replace(/''/g, "'").toLowerCase());
+    const rawValues = inMatch[2]!.split(',').map((item) => item.trim().replace(/^'|'$/g, '').replace(/''/g, "'").toLowerCase());
     return rawValues.includes(String(row[field] ?? '').toLowerCase());
   }
   return true;
 }
 
-function matchesFilter(row: MockRow, filter: string): boolean {
-  const f = filter.trim();
-  if (!f) return true;
-  return f.split(/\s+AND\s+/i).every((clause) => matchesSimpleClause(row, clause));
+function sortRowsByOrderBy(rows: MockRow[], orderBy?: string): MockRow[] {
+  if (!orderBy || !orderBy.trim()) return rows;
+  const specs = orderBy.split(',').map((part) => {
+    const tokens = part.trim().split(/\s+/);
+    return { Field: tokens[0]!, Desc: (tokens[1] ?? 'ASC').toUpperCase() === 'DESC' };
+  });
+  return [...rows].sort((a, b) => {
+    for (const spec of specs) {
+      const va = a[spec.Field];
+      const vb = b[spec.Field];
+      if (va == null && vb == null) continue;
+      if (va == null) return spec.Desc ? 1 : -1;
+      if (vb == null) return spec.Desc ? -1 : 1;
+      let cmp = 0;
+      if (va instanceof Date && vb instanceof Date) {
+        cmp = va.getTime() - vb.getTime();
+      } else if (typeof va === 'number' && typeof vb === 'number') {
+        cmp = va - vb;
+      } else {
+        cmp = String(va).toLowerCase().localeCompare(String(vb).toLowerCase());
+      }
+      if (cmp !== 0) return spec.Desc ? -cmp : cmp;
+    }
+    return 0;
+  });
 }
 
 function createInMemoryProvider(tables: Record<string, MockRow[]>): IMetadataProvider {
@@ -106,13 +225,21 @@ function createInMemoryProvider(tables: Record<string, MockRow[]>): IMetadataPro
   const wrapEntity = (entityName: string, backing: MockRow): MockRow => {
     const obj: MockRow = { ...backing };
     obj.CheckPermissions = () => true;
+    obj.Load = async (id: string) => {
+      const table = getTable(entityName);
+      const found = table.find((r) => UUIDsEqual(r.ID, id));
+      if (!found) return false;
+      Object.assign(obj, found);
+      return true;
+    };
     obj.Save = async () => {
       const table = getTable(entityName);
       if (!obj.ID) obj.ID = randomUUID();
-      const idx = table.findIndex((r) => r.ID.toLowerCase() === obj.ID.toLowerCase());
+      const idx = table.findIndex((r) => UUIDsEqual(r.ID, obj.ID));
       const stored: MockRow = { ...obj };
       delete stored.Save;
       delete stored.Delete;
+      delete stored.Load;
       delete stored.CheckPermissions;
       if (idx >= 0) {
         table[idx] = stored;
@@ -123,7 +250,7 @@ function createInMemoryProvider(tables: Record<string, MockRow[]>): IMetadataPro
     };
     obj.Delete = async () => {
       const table = getTable(entityName);
-      const idx = table.findIndex((r) => r.ID.toLowerCase() === obj.ID.toLowerCase());
+      const idx = table.findIndex((r) => UUIDsEqual(r.ID, obj.ID));
       if (idx >= 0) table.splice(idx, 1);
       return true;
     };
@@ -142,10 +269,23 @@ function createInMemoryProvider(tables: Record<string, MockRow[]>): IMetadataPro
   return {
     Entities: [],
     EntityByName: (name: string) => makeEntityInfo(name),
-    RunView: async (params: { EntityName: string; ExtraFilter?: string; ResultType?: string }) => {
-      const rows = getTable(params.EntityName).filter((row) =>
+    RunView: async (params: {
+      EntityName: string;
+      ExtraFilter?: string;
+      OrderBy?: string;
+      MaxRows?: number;
+      ResultType?: string;
+    }) => {
+      let rows = getTable(params.EntityName).filter((row) =>
         matchesFilter(row, typeof params.ExtraFilter === 'string' ? params.ExtraFilter : ''),
       );
+      if (params.OrderBy) {
+        rows = sortRowsByOrderBy(rows, params.OrderBy);
+      }
+      const totalCount = rows.length;
+      if (typeof params.MaxRows === 'number' && params.MaxRows > 0) {
+        rows = rows.slice(0, params.MaxRows);
+      }
       const results =
         params.ResultType === 'entity_object'
           ? rows.map((r) => wrapEntity(params.EntityName, r))
@@ -154,7 +294,7 @@ function createInMemoryProvider(tables: Record<string, MockRow[]>): IMetadataPro
         Success: true,
         Results: results,
         RowCount: results.length,
-        TotalRowCount: results.length,
+        TotalRowCount: totalCount,
         ErrorMessage: '',
       };
     },
@@ -473,6 +613,7 @@ describe('Two-way read/unread sync across Teams, Outlook, and Gmail', () => {
         WatermarkIso: '2026-12-28T11:00:00.000Z',
         WatermarkMs: outboundMs,
         MovedBackward: false,
+        PromotedFromOutbound: true,
       });
 
       // Lagging viewpoint + verified outbound latest -> promoted to outbound timestamp
@@ -486,6 +627,7 @@ describe('Two-way read/unread sync across Teams, Outlook, and Gmail', () => {
         WatermarkIso: '2026-12-28T11:00:00.000Z',
         WatermarkMs: outboundMs,
         MovedBackward: false,
+        PromotedFromOutbound: true,
       });
 
       // Explicit backward watermark move (user clicked Mark as Unread in Teams) is NOT overridden
@@ -500,6 +642,7 @@ describe('Two-way read/unread sync across Teams, Outlook, and Gmail', () => {
         WatermarkIso: '2026-12-28T10:00:00Z',
         WatermarkMs: Date.parse('2026-12-28T10:00:00Z'),
         MovedBackward: true,
+        PromotedFromOutbound: false,
       });
 
       // Inbound latest message after viewpoint stays strictly at viewpoint
@@ -513,6 +656,7 @@ describe('Two-way read/unread sync across Teams, Outlook, and Gmail', () => {
         WatermarkIso: '2026-12-28T10:05:00Z',
         WatermarkMs: Date.parse('2026-12-28T10:05:00Z'),
         MovedBackward: false,
+        PromotedFromOutbound: false,
       });
     });
 
@@ -809,7 +953,7 @@ describe('Two-way read/unread sync across Teams, Outlook, and Gmail', () => {
         false,
       );
 
-      const m2 = tables['MJ: Inbox Messages']!.find((m) => m.ID === '82000000-0000-4000-8000-000000000029')!;
+      const m2 = tables['MJ: Inbox Messages']!.find((m) => UUIDsEqual(m.ID, '82000000-0000-4000-8000-000000000029'))!;
       expect(m2.IsRead).toBe(false);
       const thread = tables['MJ: Inbox Threads']![0]!;
       expect(thread.UnreadCount).toBe(1);
@@ -923,12 +1067,560 @@ describe('Two-way read/unread sync across Teams, Outlook, and Gmail', () => {
 
       expect(res.ErrorMessage).toBeUndefined();
       expect(res.ErrorHealthStatus).toBeUndefined();
-      const healthyThread = tables['MJ: Inbox Threads']!.find((t) => t.ID === healthyThreadId)!;
+      const healthyThread = tables['MJ: Inbox Threads']!.find((t) => UUIDsEqual(t.ID, healthyThreadId))!;
       expect(healthyThread.UnreadCount).toBe(0);
       expect(healthyThread.IsRead).toBe(true);
       // 404/403 chats left intact without crashing sync
-      expect(tables['MJ: Inbox Threads']!.find((t) => t.ID === deletedThreadId)!.UnreadCount).toBe(3);
-      expect(tables['MJ: Inbox Threads']!.find((t) => t.ID === forbiddenThreadId)!.UnreadCount).toBe(2);
+      expect(tables['MJ: Inbox Threads']!.find((t) => UUIDsEqual(t.ID, deletedThreadId))!.UnreadCount).toBe(3);
+      expect(tables['MJ: Inbox Threads']!.find((t) => UUIDsEqual(t.ID, forbiddenThreadId))!.UnreadCount).toBe(2);
+    });
+
+    it('H1: preserves Teams backward Mark-as-Unread watermark across full SyncAccount even when newest message is Outbound', async () => {
+      const threadId = '72000000-0000-4000-8000-000000000041';
+      const tables: Record<string, MockRow[]> = {
+        'MJ: Inbox Threads': [
+          {
+            ID: threadId,
+            AccountID: ACC_TEAMS_ID,
+            OwnerUserID: USER_CLAIRE_ID,
+            ProviderThreadID: 'teams-19:icf-backward-outbound@thread.v2',
+            Subject: 'ICF Backward Watermark Check',
+            Status: 'Open',
+            IsArchived: false,
+            IsRead: true,
+            UnreadCount: 0,
+            MessageCount: 2,
+            LastMessageAt: new Date('2026-12-28T11:00:00Z'),
+          },
+        ],
+        'MJ: Inbox Messages': [
+          {
+            ID: '82000000-0000-4000-8000-000000000041',
+            ThreadID: threadId,
+            AccountID: ACC_TEAMS_ID,
+            OwnerUserID: USER_CLAIRE_ID,
+            ProviderMessageID: 'teams-19:icf-backward-outbound@thread.v2-m1',
+            Direction: 'Inbound',
+            IsDraft: false,
+            OutboxState: 'None',
+            IsRead: true,
+            ReceivedAt: new Date('2026-12-28T10:30:00Z'),
+            MetadataJSON: JSON.stringify({
+              teamsChatId: '19:icf-backward-outbound@thread.v2',
+              teamsReadWatermark: '2026-12-28T11:05:00.000Z',
+            }),
+          },
+          {
+            ID: '82000000-0000-4000-8000-000000000042',
+            ThreadID: threadId,
+            AccountID: ACC_TEAMS_ID,
+            OwnerUserID: USER_CLAIRE_ID,
+            ProviderMessageID: 'teams-19:icf-backward-outbound@thread.v2-m2',
+            Direction: 'Outbound',
+            IsDraft: false,
+            OutboxState: 'Sent',
+            IsRead: true,
+            SentAt: new Date('2026-12-28T11:00:00Z'),
+            ReceivedAt: new Date('2026-12-28T11:00:00Z'),
+            MetadataJSON: JSON.stringify({
+              teamsChatId: '19:icf-backward-outbound@thread.v2',
+              teamsReadWatermark: '2026-12-28T11:05:00.000Z',
+            }),
+          },
+        ],
+      };
+
+      vi.spyOn(
+        DefaultUserDelegatedOAuthTokenResolver.prototype,
+        'ResolveTokenForCommunicationProvider',
+      ).mockResolvedValue({
+        AccessToken: 'fake-teams-token',
+        ConnectedAccountID: UCA_M365_ID,
+        ExternalEmail: 'claire@cheese-federation.org',
+      } as Awaited<ReturnType<DefaultUserDelegatedOAuthTokenResolver['ResolveTokenForCommunicationProvider']>>);
+
+      globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.includes('/me?$select=')) {
+          return new Response(
+            JSON.stringify({ id: 'u-claire-entra', displayName: 'Claire Dubois', mail: 'claire@cheese-federation.org' }),
+            { status: 200 },
+          );
+        }
+        if (url.includes('/me/chats?$top=')) {
+          return new Response(
+            JSON.stringify({
+              value: [
+                {
+                  id: '19:icf-backward-outbound@thread.v2',
+                  chatType: 'oneOnOne',
+                  lastUpdatedDateTime: '2026-12-28T11:00:00Z',
+                  // User explicitly marked unread in Teams -> watermark moved backward before m1
+                  viewpoint: { lastMessageReadDateTime: '2026-12-28T10:00:00Z' },
+                },
+              ],
+            }),
+            { status: 200 },
+          );
+        }
+        return new Response(JSON.stringify({ value: [] }), { status: 200 });
+      }) as typeof fetch;
+
+      const provider = createInMemoryProvider(tables);
+      const driver = new TeamsDelegatedChatInboxProvider();
+      const ctx = makeCtx(provider, 'TeamsDelegatedChat', {
+        SyncCursorJSON: JSON.stringify({ syncedAt: '2026-12-28T11:05:00Z' }),
+      });
+
+      await driver.SyncAccount(ctx, false);
+      expect(tables['MJ: Inbox Threads']![0]!.IsRead).toBe(false);
+      expect(tables['MJ: Inbox Threads']![0]!.UnreadCount).toBe(1);
+
+      // Second sync with the same backward watermark must STILL remain unread (override persists!).
+      await driver.SyncAccount(ctx, false);
+      expect(tables['MJ: Inbox Threads']![0]!.IsRead).toBe(false);
+      expect(tables['MJ: Inbox Threads']![0]!.UnreadCount).toBe(1);
+    });
+
+    it('H2: ignores unconfirmed Queued Undo / Pending Approval / Sending outbound rows when evaluating Teams read watermark', async () => {
+      const threadId = '72000000-0000-4000-8000-000000000043';
+      const tables: Record<string, MockRow[]> = {
+        'MJ: Inbox Threads': [
+          {
+            ID: threadId,
+            AccountID: ACC_TEAMS_ID,
+            OwnerUserID: USER_CLAIRE_ID,
+            ProviderThreadID: 'teams-19:icf-queued-outbox@thread.v2',
+            Subject: 'ICF Queued Undo Reply',
+            Status: 'Open',
+            IsArchived: false,
+            IsRead: false,
+            UnreadCount: 1,
+            MessageCount: 2,
+            LastMessageAt: new Date('2026-12-28T12:00:00Z'),
+          },
+        ],
+        'MJ: Inbox Messages': [
+          {
+            ID: '82000000-0000-4000-8000-000000000043',
+            ThreadID: threadId,
+            AccountID: ACC_TEAMS_ID,
+            OwnerUserID: USER_CLAIRE_ID,
+            ProviderMessageID: 'teams-19:icf-queued-outbox@thread.v2-m1',
+            Direction: 'Inbound',
+            IsDraft: false,
+            OutboxState: 'None',
+            IsRead: false,
+            ReceivedAt: new Date('2026-12-28T11:30:00Z'),
+          },
+          {
+            ID: '82000000-0000-4000-8000-000000000044',
+            ThreadID: threadId,
+            AccountID: ACC_TEAMS_ID,
+            OwnerUserID: USER_CLAIRE_ID,
+            ProviderMessageID: 'pending-outbox-44',
+            Direction: 'Outbound',
+            IsDraft: false,
+            OutboxState: 'Queued Undo',
+            IsRead: true,
+            SentAt: new Date('2026-12-28T12:00:00Z'),
+            ReceivedAt: new Date('2026-12-28T12:00:00Z'),
+          },
+        ],
+      };
+
+      vi.spyOn(
+        DefaultUserDelegatedOAuthTokenResolver.prototype,
+        'ResolveTokenForCommunicationProvider',
+      ).mockResolvedValue({
+        AccessToken: 'fake-teams-token',
+        ConnectedAccountID: UCA_M365_ID,
+        ExternalEmail: 'claire@cheese-federation.org',
+      } as Awaited<ReturnType<DefaultUserDelegatedOAuthTokenResolver['ResolveTokenForCommunicationProvider']>>);
+
+      globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.includes('/me?$select=')) {
+          return new Response(
+            JSON.stringify({ id: 'u-claire-entra', displayName: 'Claire Dubois', mail: 'claire@cheese-federation.org' }),
+            { status: 200 },
+          );
+        }
+        if (url.includes('/me/chats?$top=')) {
+          return new Response(JSON.stringify({ value: [] }), { status: 200 });
+        }
+        if (url.includes('icf-queued-outbox')) {
+          return new Response(
+            JSON.stringify({
+              id: '19:icf-queued-outbox@thread.v2',
+              chatType: 'oneOnOne',
+              lastUpdatedDateTime: '2026-12-28T11:30:00Z',
+              // Graph omits viewpoint
+            }),
+            { status: 200 },
+          );
+        }
+        return new Response(JSON.stringify({ value: [] }), { status: 200 });
+      }) as typeof fetch;
+
+      const provider = createInMemoryProvider(tables);
+      const driver = new TeamsDelegatedChatInboxProvider();
+      await driver.SyncAccount(
+        makeCtx(provider, 'TeamsDelegatedChat', {
+          SyncCursorJSON: JSON.stringify({ syncedAt: '2026-12-28T12:05:00Z' }),
+        }),
+        false,
+      );
+
+      // Inbound message MUST remain unread because the queued outbound message is NOT confirmed sent!
+      const inboundMsg = tables['MJ: Inbox Messages']!.find((m) =>
+        UUIDsEqual(m.ID, '82000000-0000-4000-8000-000000000043'),
+      )!;
+      expect(inboundMsg.IsRead).toBe(false);
+      expect(tables['MJ: Inbox Threads']![0]!.IsRead).toBe(false);
+      expect(tables['MJ: Inbox Threads']![0]!.UnreadCount).toBe(1);
+    });
+
+    it('H3: preserves local Mark-as-Unread durable override across subsequent Teams syncs when Graph returns 403 or omits viewpoint', async () => {
+      const threadId = '72000000-0000-4000-8000-000000000045';
+      const tables: Record<string, MockRow[]> = {
+        'MJ: Inbox Channel Types': [
+          {
+            ID: CH_TEAMS_ID,
+            Name: 'Teams',
+            DriverClass: 'TeamsDelegatedChat',
+            IsActive: true,
+          },
+        ],
+        'MJ: Inbox Accounts': [
+          {
+            ID: ACC_TEAMS_ID,
+            ChannelTypeID: CH_TEAMS_ID,
+            OwnerUserID: USER_CLAIRE_ID,
+            AccountScope: 'Personal',
+            DisplayLabel: 'Claire Teams',
+            AddressOrHandle: 'claire@cheese-federation.org',
+            UserConnectedAccountID: UCA_M365_ID,
+            IsActive: true,
+          },
+        ],
+        'MJ: Inbox Threads': [
+          {
+            ID: threadId,
+            AccountID: ACC_TEAMS_ID,
+            OwnerUserID: USER_CLAIRE_ID,
+            ProviderThreadID: 'teams-19:icf-manual-override@thread.v2',
+            Subject: 'ICF Manual Unread Override',
+            Status: 'Open',
+            IsArchived: false,
+            IsRead: true,
+            UnreadCount: 0,
+            MessageCount: 2,
+            LastMessageAt: new Date('2026-12-28T11:15:00Z'),
+          },
+        ],
+        'MJ: Inbox Messages': [
+          {
+            ID: '82000000-0000-4000-8000-000000000045',
+            ThreadID: threadId,
+            AccountID: ACC_TEAMS_ID,
+            OwnerUserID: USER_CLAIRE_ID,
+            ProviderMessageID: 'teams-19:icf-manual-override@thread.v2-m1',
+            Direction: 'Inbound',
+            IsDraft: false,
+            OutboxState: 'None',
+            IsRead: true,
+            ReceivedAt: new Date('2026-12-28T11:10:00Z'),
+            MetadataJSON: JSON.stringify({ teamsChatId: '19:icf-manual-override@thread.v2' }),
+          },
+          {
+            ID: '82000000-0000-4000-8000-000000000046',
+            ThreadID: threadId,
+            AccountID: ACC_TEAMS_ID,
+            OwnerUserID: USER_CLAIRE_ID,
+            ProviderMessageID: 'teams-19:icf-manual-override@thread.v2-m2',
+            Direction: 'Outbound',
+            IsDraft: false,
+            OutboxState: 'Sent',
+            IsRead: true,
+            SentAt: new Date('2026-12-28T11:15:00Z'),
+            ReceivedAt: new Date('2026-12-28T11:15:00Z'),
+            MetadataJSON: JSON.stringify({ teamsChatId: '19:icf-manual-override@thread.v2' }),
+          },
+        ],
+      };
+
+      vi.spyOn(
+        DefaultUserDelegatedOAuthTokenResolver.prototype,
+        'ResolveTokenForCommunicationProvider',
+      ).mockResolvedValue({
+        AccessToken: 'fake-teams-token',
+        ConnectedAccountID: UCA_M365_ID,
+        ExternalEmail: 'claire@cheese-federation.org',
+      } as Awaited<ReturnType<DefaultUserDelegatedOAuthTokenResolver['ResolveTokenForCommunicationProvider']>>);
+
+      globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.includes('/me?$select=')) {
+          return new Response(
+            JSON.stringify({ id: 'u-claire-entra', displayName: 'Claire Dubois', mail: 'claire@cheese-federation.org' }),
+            { status: 200 },
+          );
+        }
+        if (url.includes('markChatUnreadForUser')) {
+          // Simulate missing Chat.ReadWrite scope on Graph write-back
+          return new Response(JSON.stringify({ error: { code: 'Forbidden' } }), { status: 403 });
+        }
+        if (url.includes('/me/chats?$top=')) {
+          return new Response(JSON.stringify({ value: [] }), { status: 200 });
+        }
+        if (url.includes('icf-manual-override')) {
+          return new Response(
+            JSON.stringify({
+              id: '19:icf-manual-override@thread.v2',
+              chatType: 'oneOnOne',
+              lastUpdatedDateTime: '2026-12-28T11:15:00Z',
+              // Graph omits viewpoint while latest message is Outbound!
+            }),
+            { status: 200 },
+          );
+        }
+        return new Response(JSON.stringify({ value: [] }), { status: 200 });
+      }) as typeof fetch;
+
+      const provider = createInMemoryProvider(tables);
+      const svc = new InboxService({ HmacSecret: TEST_SECRET });
+      const user = makeUser();
+
+      // User manually marks thread unread in MJ Inbox
+      const markRes = await svc.UpdateAccessibleThread(provider, user, threadId, { IsRead: false });
+      expect(markRes.Success).toBe(true);
+      expect(tables['MJ: Inbox Threads']![0]!.IsRead).toBe(false);
+
+      // Subsequent Teams sync must respect the durable manual override and keep it unread!
+      const driver = new TeamsDelegatedChatInboxProvider();
+      await driver.SyncAccount(
+        makeCtx(provider, 'TeamsDelegatedChat', {
+          SyncCursorJSON: JSON.stringify({ syncedAt: '2026-12-28T12:00:00Z' }),
+        }),
+        false,
+      );
+      expect(tables['MJ: Inbox Threads']![0]!.IsRead).toBe(false);
+      expect(tables['MJ: Inbox Threads']![0]!.UnreadCount).toBe(1);
+    });
+
+    it('M1 + M2 + M3: rotates stale-unread cursor past #26+ without starvation, heals drifted UnreadCount, and lets newer inbound lastMessagePreview prevent false outbound promotion', async () => {
+      const threads: MockRow[] = [];
+      const messages: MockRow[] = [];
+      // Seed 30 stale unread threads where chat #1..25 stay unread and chat #26..30 are read in Teams (plus drifted thread #30 with all messages already IsRead: true!).
+      for (let i = 1; i <= 30; i++) {
+        const padded = String(i).padStart(2, '0');
+        const tid = `72000000-0000-4000-8000-0000000010${padded}`;
+        const mid = `82000000-0000-4000-8000-0000000010${padded}`;
+        const ts = new Date(Date.parse('2026-12-20T00:00:00Z') + (31 - i) * 60_000);
+        threads.push({
+          ID: tid,
+          AccountID: ACC_TEAMS_ID,
+          OwnerUserID: USER_CLAIRE_ID,
+          ProviderThreadID: `teams-19:icf-batch-${padded}@thread.v2`,
+          Subject: `ICF Batch Chat ${padded}`,
+          Status: 'Open',
+          IsArchived: false,
+          IsRead: false,
+          UnreadCount: i === 30 ? 2 : 1,
+          MessageCount: 1,
+          LastMessageAt: ts,
+        });
+        messages.push({
+          ID: mid,
+          ThreadID: tid,
+          AccountID: ACC_TEAMS_ID,
+          OwnerUserID: USER_CLAIRE_ID,
+          ProviderMessageID: `teams-19:icf-batch-${padded}@thread.v2-m1`,
+          Direction: i === 29 ? 'Outbound' : 'Inbound',
+          IsDraft: false,
+          OutboxState: i === 29 ? 'Sent' : 'None',
+          // Thread 30 has drifted UnreadCount=2 while its message is already IsRead=true!
+          IsRead: i === 30,
+          SentAt: i === 29 ? ts : null,
+          ReceivedAt: ts,
+        });
+      }
+
+      const tables: Record<string, MockRow[]> = {
+        'MJ: Inbox Threads': threads,
+        'MJ: Inbox Messages': messages,
+      };
+
+      vi.spyOn(
+        DefaultUserDelegatedOAuthTokenResolver.prototype,
+        'ResolveTokenForCommunicationProvider',
+      ).mockResolvedValue({
+        AccessToken: 'fake-teams-token',
+        ConnectedAccountID: UCA_M365_ID,
+        ExternalEmail: 'claire@cheese-federation.org',
+      } as Awaited<ReturnType<DefaultUserDelegatedOAuthTokenResolver['ResolveTokenForCommunicationProvider']>>);
+
+      globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.includes('/me?$select=')) {
+          return new Response(
+            JSON.stringify({ id: 'u-claire-entra', displayName: 'Claire Dubois', mail: 'claire@cheese-federation.org' }),
+            { status: 200 },
+          );
+        }
+        if (url.includes('/me/chats?$top=')) {
+          return new Response(JSON.stringify({ value: [] }), { status: 200 });
+        }
+        const match = /icf-batch-(\d\d)/.exec(url);
+        if (match) {
+          const num = Number(match[1]!);
+          const padded = match[1]!;
+          if (num === 29) {
+            // M3: Persisted latest is Outbound, but Graph lastMessagePreview shows a NEWER Inbound message!
+            return new Response(
+              JSON.stringify({
+                id: `19:icf-batch-${padded}@thread.v2`,
+                chatType: 'oneOnOne',
+                lastUpdatedDateTime: '2026-12-20T00:10:00Z',
+                lastMessagePreview: {
+                  id: 'm-newer-inbound',
+                  createdDateTime: '2026-12-20T00:10:00Z',
+                  from: { user: { id: 'u-henrik-entra', displayName: 'Henrik Lindqvist' } },
+                },
+              }),
+              { status: 200 },
+            );
+          }
+          if (num >= 26) {
+            return new Response(
+              JSON.stringify({
+                id: `19:icf-batch-${padded}@thread.v2`,
+                chatType: 'oneOnOne',
+                lastUpdatedDateTime: '2026-12-20T01:00:00Z',
+                viewpoint: { lastMessageReadDateTime: '2026-12-21T00:00:00Z' },
+              }),
+              { status: 200 },
+            );
+          }
+          // Chats #1..25 are genuinely still unread
+          return new Response(
+            JSON.stringify({
+              id: `19:icf-batch-${padded}@thread.v2`,
+              chatType: 'oneOnOne',
+              lastUpdatedDateTime: '2026-12-20T01:00:00Z',
+              viewpoint: { lastMessageReadDateTime: '2026-12-19T00:00:00Z' },
+            }),
+            { status: 200 },
+          );
+        }
+        return new Response(JSON.stringify({ value: [] }), { status: 200 });
+      }) as typeof fetch;
+
+      const provider = createInMemoryProvider(tables);
+      const driver = new TeamsDelegatedChatInboxProvider();
+      const ctx = makeCtx(provider, 'TeamsDelegatedChat', {
+        ID: '52000000-0000-4000-8000-000000009999',
+        SyncCursorJSON: JSON.stringify({ syncedAt: '2026-12-28T10:00:00Z' }),
+      });
+      // Re-point AccountID to our isolated test account so rotating cursor starts fresh
+      for (const row of threads) row.AccountID = ctx.Account.ID;
+      for (const row of messages) row.AccountID = ctx.Account.ID;
+
+      // Sync #1 probes chats #1..25 and saves rotating cursor; Sync #2 reaches chats #26..30!
+      await driver.SyncAccount(ctx, false);
+      await driver.SyncAccount(ctx, false);
+
+      // M1: Chat #26 & #27 reconciled to read on second cycle without starvation!
+      const t26 = tables['MJ: Inbox Threads']!.find((t) =>
+        UUIDsEqual(t.ID, '72000000-0000-4000-8000-000000001026'),
+      )!;
+      expect(t26.IsRead).toBe(true);
+      expect(t26.UnreadCount).toBe(0);
+
+      // M2: Drifted thread #30 (all messages already IsRead=true, thread had UnreadCount=2) is healed!
+      const t30 = tables['MJ: Inbox Threads']!.find((t) =>
+        UUIDsEqual(t.ID, '72000000-0000-4000-8000-000000001030'),
+      )!;
+      expect(t30.IsRead).toBe(true);
+      expect(t30.UnreadCount).toBe(0);
+
+      // M3: Chat #29 had a newer inbound lastMessagePreview so it MUST NOT be falsely marked read!
+      const t29 = tables['MJ: Inbox Threads']!.find((t) =>
+        UUIDsEqual(t.ID, '72000000-0000-4000-8000-000000001029'),
+      )!;
+      expect(t29.IsRead).toBe(false);
+    });
+
+    it('M8: serializes concurrent new-tag creation in InboxService.SetThreadTags with zero duplicate MJ: Tags rows', async () => {
+      const t1 = '72000000-0000-4000-8000-000000002001';
+      const t2 = '72000000-0000-4000-8000-000000002002';
+      const t3 = '72000000-0000-4000-8000-000000002003';
+      const tables: Record<string, MockRow[]> = {
+        'MJ: Inbox Channel Types': [
+          { ID: CH_TEAMS_ID, Name: 'Teams', DriverClass: 'TeamsDelegatedChat', IsActive: true },
+        ],
+        'MJ: Inbox Accounts': [
+          {
+            ID: ACC_TEAMS_ID,
+            ChannelTypeID: CH_TEAMS_ID,
+            OwnerUserID: USER_CLAIRE_ID,
+            AccountScope: 'Personal',
+            DisplayLabel: 'Claire Teams',
+            AddressOrHandle: 'claire@cheese-federation.org',
+            IsActive: true,
+          },
+        ],
+        'MJ: Inbox Threads': [
+          { ID: t1, AccountID: ACC_TEAMS_ID, OwnerUserID: USER_CLAIRE_ID, ProviderThreadID: 'p1', Subject: 'T1', Status: 'Open', IsRead: true, UnreadCount: 0 },
+          { ID: t2, AccountID: ACC_TEAMS_ID, OwnerUserID: USER_CLAIRE_ID, ProviderThreadID: 'p2', Subject: 'T2', Status: 'Open', IsRead: true, UnreadCount: 0 },
+          { ID: t3, AccountID: ACC_TEAMS_ID, OwnerUserID: USER_CLAIRE_ID, ProviderThreadID: 'p3', Subject: 'T3', Status: 'Open', IsRead: true, UnreadCount: 0 },
+        ],
+        'MJ: Tags': [],
+        'MJ: Tagged Items': [],
+        Entities: [{ ID: '11000000-0000-4000-8000-000000000001', Name: 'MJ: Inbox Threads' }],
+      };
+
+      const baseProvider = createInMemoryProvider(tables);
+      // Enforce unique Name constraint on MJ: Tags to prove concurrent bulk calls never race!
+      const origGetEntityObject = baseProvider.GetEntityObject.bind(baseProvider);
+      const strictProvider = {
+        ...baseProvider,
+        EntityByName: (name: string) => ({
+          ...(baseProvider.EntityByName(name) as Record<string, unknown>),
+          ID: name === 'MJ: Inbox Threads' ? '11000000-0000-4000-8000-000000000001' : '11000000-0000-4000-8000-000000000002',
+        }),
+        GetEntityObject: async (entityName: string, user: UserInfo) => {
+          const obj = (await origGetEntityObject(entityName, user)) as unknown as MockRow;
+          if (entityName === 'MJ: Tags') {
+            const origSave = obj.Save!;
+            obj.Save = async () => {
+              await new Promise((r) => setTimeout(r, 5));
+              const dup = tables['MJ: Tags']!.some(
+                (t) => String(t.Name ?? '').toLowerCase() === String(obj.Name ?? '').toLowerCase(),
+              );
+              if (dup) {
+                (obj as Record<string, unknown>).LatestResult = { CompleteMessage: 'UNIQUE KEY constraint violation' };
+                return false;
+              }
+              return origSave();
+            };
+          }
+          return obj;
+        },
+      } as unknown as IMetadataProvider;
+
+      const svc = new InboxService({ HmacSecret: TEST_SECRET });
+      const user = makeUser();
+      const results = await Promise.all([
+        svc.SetThreadTags(strictProvider, user, t1, ['GenevaVIP'], 'add'),
+        svc.SetThreadTags(strictProvider, user, t2, ['GenevaVIP'], 'add'),
+        svc.SetThreadTags(strictProvider, user, t3, ['GenevaVIP'], 'add'),
+      ]);
+
+      expect(results.every((r) => r.Success)).toBe(true);
+      expect(tables['MJ: Tags']).toHaveLength(1);
+      expect(tables['MJ: Tagged Items']).toHaveLength(3);
     });
   });
 
