@@ -45,6 +45,7 @@ export class MediaPublishModalComponent {
   public DraftDescription = '';
 
   @Input() IsPublishing = false;
+  @Input() IsLoadingGovernance = false;
   @Input() AllowAudioCutToggle = false;
   @Input() ErrorMessage: string | null = null;
 
@@ -111,6 +112,7 @@ export class MediaPublishModalComponent {
   public get CanConfirm(): boolean {
     return Boolean(
       !this.IsPublishing &&
+        !this.IsLoadingGovernance &&
         this._metadata &&
         this._metadata.SourceFileID &&
         this.DraftTitle.trim().length > 0,

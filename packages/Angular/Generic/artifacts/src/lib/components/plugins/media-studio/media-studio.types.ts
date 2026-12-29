@@ -24,7 +24,11 @@ import {
   type MediaVideoFormat,
   type VideoMediaProjectSpec,
 } from '@memberjunction/artifacts-core';
-import type { MJArtifactRenditionEntity } from '@memberjunction/core-entities';
+import type {
+  MJArtifactRenditionEntity,
+  RestrictedFieldRequirement,
+} from '@memberjunction/core-entities';
+import { UUIDsEqual } from '@memberjunction/global';
 import type { MediaTranscriptCue } from '@memberjunction/ng-media-player';
 import {
   MediaProjectSpecToVideoGenerationSpec,
@@ -67,6 +71,7 @@ export interface MediaStudioPublishMetadata {
   RestrictedDataSummary: string;
   AsOfDate: string | null;
   EstimatedCost: number | null;
+  RestrictedFields: RestrictedFieldRequirement[];
   SourceFileID: string | null;
   RenditionID: string | null;
   RecipeKey: string;
@@ -76,6 +81,15 @@ export interface MediaStudioPublishMetadata {
   Height: number | null;
   DurationSeconds: number | null;
   SizeBytes: number | null;
+  UnavailableReason?: string | null;
+}
+
+/** Rendered image pixel box inside an `object-fit: contain` host element. */
+export interface RenderedImageContentRect {
+  Left: number;
+  Top: number;
+  Width: number;
+  Height: number;
 }
 
 /** Result returned after executing 1-click Publish. */
@@ -121,6 +135,7 @@ export interface MediaStudioCommentThread {
   Resolved: boolean;
   AgentMentions: string[];
   AgentReply?: string;
+  AgentError?: string;
   IsInvokingAgent?: boolean;
   Anchor: MediaCommentAnchor;
 }
@@ -480,23 +495,241 @@ export function GetActiveImageIterations(spec: ImageMediaProjectSpec): ImageIter
   );
 }
 
-/** Extracts primary audio rendition reference for an Audio Production (or Video Production audio cut). */
+const AUDIO_RENDITION_FORMATS: ReadonlySet<string> = new Set([
+  'mp3',
+  'wav',
+  'ogg',
+  'm4a',
+  'aac',
+  'flac',
+  'opus',
+]);
+const NON_AUDIO_RENDITION_FORMATS: ReadonlySet<string> = new Set([
+  'mp4',
+  'webm',
+  'mov',
+  'mkv',
+  'png',
+  'webp',
+  'svg',
+  'jpg',
+  'jpeg',
+]);
+
+function isAudioRenditionRef(rendition: MediaRenditionRef): boolean {
+  const fmt = (rendition.Format ?? '').trim().toLowerCase();
+  if (AUDIO_RENDITION_FORMATS.has(fmt)) {
+    return true;
+  }
+  if (NON_AUDIO_RENDITION_FORMATS.has(fmt)) {
+    return false;
+  }
+  const recipe = (rendition.RecipeKey ?? '').trim().toLowerCase();
+  return recipe.includes('audio');
+}
+
+function idsMatchLoose(a: string | null | undefined, b: string | null | undefined): boolean {
+  if (!a || !b) {
+    return false;
+  }
+  return UUIDsEqual(a, b) || a.trim().toLowerCase() === b.trim().toLowerCase();
+}
+
+function recipeMatchesVideoFormat(recipeKey: string | null | undefined, format: MediaVideoFormat): boolean {
+  if (!recipeKey) {
+    return false;
+  }
+  const slug = format.replace(':', 'x').toLowerCase();
+  const pattern = new RegExp(`(^|[^0-9])${slug}([^0-9]|$)`, 'i');
+  return pattern.test(recipeKey);
+}
+
+/** Extracts primary audio rendition reference for an Audio Production (or Video Production audio cut). Returns `null` when no audio rendition exists. */
 export function FindPrimaryAudioRendition(spec: MediaProjectSpec): MediaRenditionRef | null {
   const renditions = Object.values(spec.RenditionsById ?? {}).filter(
     (r) => r && IsMediaRecordActive(r.DeletedAt),
   );
-  const audioMatch = renditions.find((r) => {
-    const fmt = (r.Format ?? '').toLowerCase();
-    const recipe = (r.RecipeKey ?? '').toLowerCase();
-    return (
-      fmt === 'mp3' ||
-      fmt === 'wav' ||
-      fmt === 'ogg' ||
-      fmt === 'm4a' ||
-      recipe.includes('audio')
-    );
-  });
-  return audioMatch ?? renditions[0] ?? null;
+  return renditions.find((r) => isAudioRenditionRef(r)) ?? null;
+}
+
+/**
+ * Matches a rendered video `MediaRenditionRef` strictly for the requested aspect ratio format
+ * (by exact `FileID` or format-specific `RecipeKey`), with zero cross-format fallbacks.
+ */
+export function FindVideoRenditionForFormat(
+  spec: VideoMediaProjectSpec,
+  format: MediaVideoFormat,
+  expectedFileId?: string | null,
+): MediaRenditionRef | null {
+  const renditions = Object.values(spec.RenditionsById ?? {}).filter(
+    (r) => r && IsMediaRecordActive(r.DeletedAt) && !isAudioRenditionRef(r),
+  );
+  if (expectedFileId) {
+    const byFileId = renditions.find((r) => idsMatchLoose(r.FileID, expectedFileId));
+    if (byFileId) {
+      return byFileId;
+    }
+  }
+  return renditions.find((r) => recipeMatchesVideoFormat(r.RecipeKey, format)) ?? null;
+}
+
+/**
+ * Extracts normalized {@link RestrictedFieldRequirement} entries from a Media spec's active
+ * `DataBindingsById` records so published renditions emit valid `RenditionDataPolicy` JSON.
+ */
+export function BuildRestrictedFieldsFromMediaSpec(
+  spec: MediaProjectSpec,
+): RestrictedFieldRequirement[] {
+  const activeBindings = Object.values(spec.DataBindingsById ?? {}).filter(
+    (b) => b && IsMediaRecordActive(b.DeletedAt),
+  );
+  const byEntityKey = new Map<
+    string,
+    { EntityName: string; WholeEntity: boolean; Fields: Map<string, string> }
+  >();
+
+  for (const binding of activeBindings) {
+    const entityName = (binding.EntityName ?? '').trim();
+    if (!entityName) {
+      continue;
+    }
+    const entityKey = entityName.toLowerCase();
+    let entry = byEntityKey.get(entityKey);
+    if (!entry) {
+      entry = { EntityName: entityName, WholeEntity: false, Fields: new Map<string, string>() };
+      byEntityKey.set(entityKey, entry);
+    }
+
+    const validFields = Array.isArray(binding.Fields)
+      ? binding.Fields.map((f) => (typeof f === 'string' ? f.trim() : '')).filter(Boolean)
+      : [];
+    if (validFields.length === 0) {
+      entry.WholeEntity = true;
+      entry.Fields.clear();
+    } else if (!entry.WholeEntity) {
+      for (const field of validFields) {
+        const fKey = field.toLowerCase();
+        if (!entry.Fields.has(fKey)) {
+          entry.Fields.set(fKey, field);
+        }
+      }
+    }
+  }
+
+  return Array.from(byEntityKey.values())
+    .sort((a, b) => a.EntityName.localeCompare(b.EntityName))
+    .map((entry) => ({
+      EntityName: entry.EntityName,
+      ...(!entry.WholeEntity && entry.Fields.size > 0
+        ? { Fields: Array.from(entry.Fields.values()) }
+        : {}),
+    }));
+}
+
+/**
+ * Computes the actual rendered image rectangle inside an `object-fit: contain` host box
+ * using the image's natural pixel dimensions so region pins and clicks map strictly to image pixels.
+ */
+export function ComputeContainedImageRect(
+  containerRect: { left: number; top: number; width: number; height: number },
+  naturalWidth: number,
+  naturalHeight: number,
+): RenderedImageContentRect {
+  if (containerRect.width <= 0 || containerRect.height <= 0) {
+    return { Left: containerRect.left, Top: containerRect.top, Width: 0, Height: 0 };
+  }
+  if (
+    !Number.isFinite(naturalWidth) ||
+    !Number.isFinite(naturalHeight) ||
+    naturalWidth <= 0 ||
+    naturalHeight <= 0
+  ) {
+    return {
+      Left: containerRect.left,
+      Top: containerRect.top,
+      Width: containerRect.width,
+      Height: containerRect.height,
+    };
+  }
+  const containerAspect = containerRect.width / containerRect.height;
+  const imageAspect = naturalWidth / naturalHeight;
+  if (imageAspect > containerAspect) {
+    const renderedWidth = containerRect.width;
+    const renderedHeight = containerRect.width / imageAspect;
+    return {
+      Left: containerRect.left,
+      Top: containerRect.top + (containerRect.height - renderedHeight) / 2,
+      Width: renderedWidth,
+      Height: renderedHeight,
+    };
+  }
+  const renderedHeight = containerRect.height;
+  const renderedWidth = containerRect.height * imageAspect;
+  return {
+    Left: containerRect.left + (containerRect.width - renderedWidth) / 2,
+    Top: containerRect.top,
+    Width: renderedWidth,
+    Height: renderedHeight,
+  };
+}
+
+/**
+ * Resolves the beat on `timeline` containing `playheadTicks` (never relying on an unrelated
+ * `SelectedBeatID`), computes the offset within that beat, and clamps `[StartOffsetTicks, EndOffsetTicks]`
+ * strictly to `[0, beat.DurationTicks]`.
+ */
+export function ResolveTimelineCommentAnchorAtPlayhead(
+  timeline: MediaMasterTimeline | null | undefined,
+  playheadTicks: number,
+  rangeTicks: number,
+  fallbackBeatId?: string | null,
+): { BeatID: string; StartOffsetTicks: number; EndOffsetTicks: number } | null {
+  if (!timeline || timeline.Beats.length === 0) {
+    return null;
+  }
+  const clampedPlayhead = Math.max(
+    0,
+    Math.round(Number.isFinite(playheadTicks) ? playheadTicks : 0),
+  );
+  let targetBeat =
+    timeline.Beats.find((b) => clampedPlayhead >= b.StartTicks && clampedPlayhead < b.EndTicks) ??
+    null;
+
+  if (!targetBeat) {
+    const lastBeat = timeline.Beats[timeline.Beats.length - 1];
+    if (clampedPlayhead >= lastBeat.EndTicks) {
+      targetBeat = lastBeat;
+    } else {
+      // Playhead falls inside a silence gap between beats: anchor to the nearest preceding beat (or first beat).
+      for (let i = timeline.Beats.length - 1; i >= 0; i--) {
+        if (timeline.Beats[i].StartTicks <= clampedPlayhead) {
+          targetBeat = timeline.Beats[i];
+          break;
+        }
+      }
+      targetBeat =
+        targetBeat ??
+        (fallbackBeatId ? timeline.BeatsById[fallbackBeatId] ?? null : null) ??
+        timeline.Beats[0];
+    }
+  }
+
+  const beatDuration = Math.max(0, targetBeat.DurationTicks);
+  const startOffsetTicks = Math.max(
+    0,
+    Math.min(beatDuration, clampedPlayhead - targetBeat.StartTicks),
+  );
+  const safeRange = Math.max(0, Math.round(Number.isFinite(rangeTicks) ? rangeTicks : 0));
+  const endOffsetTicks = Math.max(
+    startOffsetTicks,
+    Math.min(beatDuration, startOffsetTicks + safeRange),
+  );
+
+  return {
+    BeatID: targetBeat.BeatID,
+    StartOffsetTicks: startOffsetTicks,
+    EndOffsetTicks: endOffsetTicks,
+  };
 }
 
 /** Extracts sidecar file IDs (`captions.vtt`, `peaks.json`, `poster`) from a Media spec's sources or output manifest. */
@@ -557,11 +790,13 @@ export function BuildMediaPublishMetadata(
     SelectedVariantID?: string | null;
     SelectedVideoFormat?: MediaVideoFormat;
     TargetKind?: MediaStudioPublishTargetKind;
+    PersistedContainsRestrictedData?: boolean;
   } = {},
 ): MediaStudioPublishMetadata {
-  const activeSources = Object.values(spec.SourcesById ?? {})
-    .filter((s) => s && IsMediaRecordActive(s.DeletedAt))
-    .map((s) => s.Label || s.SourceID);
+  const activeSourceRefs = Object.values(spec.SourcesById ?? {}).filter(
+    (s) => s && IsMediaRecordActive(s.DeletedAt),
+  );
+  const activeSources = activeSourceRefs.map((s) => s.Label || s.SourceID);
   const activeDataBindings = Object.values(spec.DataBindingsById ?? {}).filter(
     (b) => b && IsMediaRecordActive(b.DeletedAt),
   );
@@ -572,7 +807,15 @@ export function BuildMediaPublishMetadata(
     spec.MediaKind === 'video' ? (spec.Video.DataSnapshot?.Sources ?? []) : [];
   const allSources = Array.from(new Set([...activeSources, ...dataBindingLabels, ...snapshotSources]));
 
-  const hasDataBindings = activeDataBindings.length > 0 || snapshotSources.length > 0;
+  const hasPotentiallyRestrictedSources = activeSourceRefs.some(
+    (s) => s.Kind === 'query' || s.Kind === 'view' || s.Kind === 'artifact',
+  );
+  const hasRestrictedData =
+    activeDataBindings.length > 0 ||
+    snapshotSources.length > 0 ||
+    hasPotentiallyRestrictedSources ||
+    Boolean(options.PersistedContainsRestrictedData);
+  const restrictedFields = BuildRestrictedFieldsFromMediaSpec(spec);
   const asOfDate =
     (spec.MediaKind === 'video' ? spec.Video.DataSnapshot?.AsOf : null) ??
     activeDataBindings.find((b) => Boolean(b.SnapshotAsOf))?.SnapshotAsOf ??
@@ -589,18 +832,20 @@ export function BuildMediaPublishMetadata(
     const fmt = chosen?.Format ?? imgSpec.Image.CreativeBrief.OutputFormat ?? 'png';
     const mime =
       fmt === 'svg' ? 'image/svg+xml' : fmt === 'webp' ? 'image/webp' : 'image/png';
+    const sourceFileId = chosen?.FileID ?? null;
     return {
       TargetKind: 'Image',
       DefaultTitle: chosen?.Label || spec.Title || 'Published Image',
       Audience: imgSpec.Image.CreativeBrief.Audience || 'Internal Stakeholders',
       Sources: allSources,
-      ContainsRestrictedData: hasDataBindings,
-      RestrictedDataSummary: hasDataBindings
-        ? 'This visual references governed MJ data bindings. Audience sharing on the published Image will require restricted-data entitlement verification.'
+      ContainsRestrictedData: hasRestrictedData,
+      RestrictedDataSummary: hasRestrictedData
+        ? 'This visual references governed MJ data or linked artifacts. Audience sharing on the published Image requires restricted-data entitlement verification.'
         : 'No restricted FLS/RLS data bindings detected in this production.',
       AsOfDate: asOfDate,
       EstimatedCost: chosen?.Provenance?.Cost ?? DEFAULT_COST_ESTIMATE_IMAGE_USD,
-      SourceFileID: chosen?.FileID ?? null,
+      RestrictedFields: restrictedFields,
+      SourceFileID: sourceFileId,
       RenditionID: chosen?.RenditionID ?? null,
       RecipeKey: `image-${imgSpec.Image.CreativeBrief.AspectRatio.replace(':', 'x')}-${fmt}`,
       Format: fmt,
@@ -609,6 +854,9 @@ export function BuildMediaPublishMetadata(
       Height: chosen?.Height ?? null,
       DurationSeconds: null,
       SizeBytes: null,
+      UnavailableReason: sourceFileId
+        ? null
+        : 'No rendered image file is attached to this variant yet. Select a storage-backed variant before publishing.',
     };
   }
 
@@ -623,18 +871,20 @@ export function BuildMediaPublishMetadata(
       audioRendition?.Format ??
       (spec.MediaKind === 'audio' ? (spec as AudioMediaProjectSpec).Audio.OutputFormat ?? 'mp3' : 'mp3');
     const mime = fmt === 'wav' ? 'audio/wav' : 'audio/mpeg';
+    const sourceFileId = audioRendition?.FileID ?? null;
     return {
       TargetKind: 'Audio',
       DefaultTitle: `${spec.Title || 'Audio Production'} (Audio Cut)`,
       Audience: audioBriefAudience || 'Internal Stakeholders',
       Sources: allSources,
-      ContainsRestrictedData: hasDataBindings,
-      RestrictedDataSummary: hasDataBindings
-        ? 'This audio cut incorporates governed MJ data bindings. Widening audience sharing requires entitlement to the underlying restricted data.'
+      ContainsRestrictedData: hasRestrictedData,
+      RestrictedDataSummary: hasRestrictedData
+        ? 'This audio cut incorporates governed MJ data or linked artifacts. Widening audience sharing requires entitlement to the underlying restricted data.'
         : 'No restricted FLS/RLS data bindings detected in this audio cut.',
       AsOfDate: asOfDate,
       EstimatedCost: DEFAULT_COST_ESTIMATE_AUDIO_USD,
-      SourceFileID: audioRendition?.FileID ?? null,
+      RestrictedFields: restrictedFields,
+      SourceFileID: sourceFileId,
       RenditionID: audioRendition?.RenditionID ?? null,
       RecipeKey: audioRendition?.RecipeKey || `audio-${fmt}-briefing`,
       Format: fmt,
@@ -646,38 +896,52 @@ export function BuildMediaPublishMetadata(
           ? audioRendition.DurationTicks / spec.TimebaseTicksPerSecond
           : timeline.TotalDurationSeconds || null,
       SizeBytes: audioRendition?.SizeBytes ?? null,
+      UnavailableReason: sourceFileId
+        ? null
+        : 'No audio rendition is available for this production yet. Render an audio cut before publishing.',
     };
   }
 
   const fmt = options.SelectedVideoFormat ?? spec.Video.Brief.Formats[0] ?? '16:9';
   const manifest = spec.Video.OutputManifest as Partial<VideoProductionManifest> | undefined;
-  const renderedVideo = manifest?.Videos?.[fmt] ?? Object.values(manifest?.Videos ?? {})[0] ?? null;
-  const matchingRendition = Object.values(spec.RenditionsById ?? {}).find(
-    (r) => r && IsMediaRecordActive(r.DeletedAt) && (r.RecipeKey?.includes(fmt.replace(':', 'x')) || r.Format === 'mp4'),
-  );
+  const renderedVideo = manifest?.Videos?.[fmt] ?? null;
+  const matchingRendition = FindVideoRenditionForFormat(spec, fmt, renderedVideo?.FileID ?? null);
+  const sourceFileId = renderedVideo?.FileID ?? matchingRendition?.FileID ?? null;
 
   return {
     TargetKind: 'Video',
     DefaultTitle: `${spec.Title || 'Video Production'} (${fmt})`,
     Audience: spec.Video.Brief.Audience || 'Internal Stakeholders',
     Sources: allSources,
-    ContainsRestrictedData: hasDataBindings,
-    RestrictedDataSummary: hasDataBindings
-      ? 'This video cut bakes in governed MJ data bindings. Widening audience sharing on the published Video requires entitlement to the underlying restricted data.'
+    ContainsRestrictedData: hasRestrictedData,
+    RestrictedDataSummary: hasRestrictedData
+      ? 'This video cut bakes in governed MJ data or linked artifacts. Widening audience sharing on the published Video requires entitlement to the underlying restricted data.'
       : 'No restricted FLS/RLS data bindings detected in this video cut.',
     AsOfDate: asOfDate,
     EstimatedCost: DEFAULT_COST_ESTIMATE_VIDEO_USD,
-    SourceFileID: renderedVideo?.FileID ?? matchingRendition?.FileID ?? null,
+    RestrictedFields: restrictedFields,
+    SourceFileID: sourceFileId,
     RenditionID: matchingRendition?.RenditionID ?? null,
     RecipeKey: matchingRendition?.RecipeKey || `video-${fmt.replace(':', 'x')}-final`,
-    Format: renderedVideo?.MimeType?.includes('webm') ? 'webm' : 'mp4',
-    MimeType: renderedVideo?.MimeType ?? 'video/mp4',
+    Format: renderedVideo?.MimeType?.includes('webm')
+      ? 'webm'
+      : matchingRendition?.Format || 'mp4',
+    MimeType:
+      renderedVideo?.MimeType ??
+      (matchingRendition?.Format === 'webm' ? 'video/webm' : 'video/mp4'),
     Width: renderedVideo?.Width ?? matchingRendition?.Width ?? null,
     Height: renderedVideo?.Height ?? matchingRendition?.Height ?? null,
     DurationSeconds:
       renderedVideo?.DurationSeconds ??
-      (timeline.TotalDurationSeconds > 0 ? timeline.TotalDurationSeconds : null),
+      (matchingRendition?.DurationTicks != null
+        ? matchingRendition.DurationTicks / spec.TimebaseTicksPerSecond
+        : timeline.TotalDurationSeconds > 0
+          ? timeline.TotalDurationSeconds
+          : null),
     SizeBytes: renderedVideo?.FileSizeBytes ?? matchingRendition?.SizeBytes ?? null,
+    UnavailableReason: sourceFileId
+      ? null
+      : `Format ${fmt} has not been rendered yet. Render the ${fmt} cut before publishing.`,
   };
 }
 

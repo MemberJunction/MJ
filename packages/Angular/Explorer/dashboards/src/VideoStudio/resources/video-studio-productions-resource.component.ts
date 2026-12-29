@@ -8,7 +8,7 @@ import {
   inject,
 } from '@angular/core';
 import { Subscription } from 'rxjs';
-import { CompositeKey, LogError, RunView, UserInfo } from '@memberjunction/core';
+import { CompositeKey, type IMetadataProvider, LogError, RunView, UserInfo } from '@memberjunction/core';
 import {
   BrandKitEngine,
   MJArtifactEntity,
@@ -26,6 +26,7 @@ import {
   FormatVideoTime,
   GetVideoStatusBadgeVariant,
   MEDIA_STUDIO_ARTIFACT_TYPE_IDS,
+  type MediaStudioGenerationRequestEvent,
   type MediaStudioPublishResult,
   type VideoBadgeVariant,
 } from '@memberjunction/ng-artifacts';
@@ -510,8 +511,22 @@ export class VideoStudioProductionsResourceComponent
   public SelectedVersionEntity: MJArtifactVersionEntity | null = null;
   public IsLoadingSelectedVersion = false;
   public VersionLoadError: string | null = null;
+  public StudioSaveError: string | null = null;
   public IsFullViewerMode = false;
   public ShowGridInFocusMode = false;
+
+  private isSavingStudioContent = false;
+  private studioSavePromise: Promise<void> | null = null;
+  private pendingStudioSavesByArtifact = new Map<
+    string,
+    {
+      Production: ProductionCardSnapshot;
+      Provider: IMetadataProvider;
+      CurrentUser: UserInfo;
+      Content: string;
+      Configuration: string | null;
+    }
+  >();
 
   public get IsProductionFocusMode(): boolean {
     return this.SelectedProduction !== null && !this.ShowGridInFocusMode;
@@ -759,6 +774,7 @@ export class VideoStudioProductionsResourceComponent
     this.IsFullViewerMode = false;
     this.SelectedVersionEntity = null;
     this.VersionLoadError = null;
+    this.StudioSaveError = null;
     this.IsLoadingSelectedVersion = Boolean(item?.VersionID);
     this.CanShareSelected = false;
     this.CanEditSelected = false;
@@ -1053,34 +1069,179 @@ export class VideoStudioProductionsResourceComponent
     return 'fa-solid fa-clapperboard';
   }
 
+  public get CanRunStudioGeneration(): boolean {
+    return Boolean(this.SelectedProduction && this.CanEditSelected && this.ProviderToUse?.CurrentUser);
+  }
+
   public async OnStudioContentCommitted(serializedContent: string): Promise<void> {
-    if (!this.SelectedProduction || !this.CanEditSelected || !this.ProviderToUse?.CurrentUser) {
+    const production = this.SelectedProduction;
+    const provider = this.ProviderToUse;
+    const currentUser = provider?.CurrentUser;
+    if (!production || !this.CanEditSelected || !provider || !currentUser) {
       return;
     }
+
+    const artifactKey = production.ID.trim().toLowerCase();
+    const capturedConfig = this.SelectedVersionEntity?.Configuration ?? null;
+    this.pendingStudioSavesByArtifact.set(artifactKey, {
+      Production: production,
+      Provider: provider,
+      CurrentUser: currentUser,
+      Content: serializedContent,
+      Configuration: capturedConfig,
+    });
+
+    if (this.isSavingStudioContent && this.studioSavePromise) {
+      return this.studioSavePromise;
+    }
+
+    this.isSavingStudioContent = true;
+    this.studioSavePromise = this.drainStudioSaveQueue();
+    return this.studioSavePromise;
+  }
+
+  private async drainStudioSaveQueue(): Promise<void> {
     try {
-      const nextVersion = await this.ProviderToUse.GetEntityObject<MJArtifactVersionEntity>(
+      while (this.pendingStudioSavesByArtifact.size > 0) {
+        const iterator = this.pendingStudioSavesByArtifact.entries().next();
+        if (iterator.done) {
+          break;
+        }
+        const [artifactKey, item] = iterator.value;
+        this.pendingStudioSavesByArtifact.delete(artifactKey);
+        await this.executeSerializedStudioSave(item);
+      }
+    } finally {
+      this.isSavingStudioContent = false;
+      this.studioSavePromise = null;
+    }
+  }
+
+  private async executeSerializedStudioSave(item: {
+    Production: ProductionCardSnapshot;
+    Provider: IMetadataProvider;
+    CurrentUser: UserInfo;
+    Content: string;
+    Configuration: string | null;
+  }): Promise<void> {
+    const isStillSelected = (): boolean =>
+      this.SelectedProduction !== null &&
+      UUIDsEqual(this.SelectedProduction.ID, item.Production.ID);
+
+    try {
+      const rv = RunView.FromMetadataProvider(item.Provider);
+      const maxRes = await rv.RunView<{ ID: string; VersionNumber: number }>(
+        {
+          EntityName: 'MJ: Artifact Versions',
+          ExtraFilter: `ArtifactID = '${EscapeSQLString(item.Production.ID)}'`,
+          OrderBy: 'VersionNumber DESC',
+          Fields: ['ID', 'VersionNumber'],
+          MaxRows: 1,
+          ResultType: 'simple',
+        },
+        item.CurrentUser,
+      );
+      if (!maxRes.Success) {
+        const errMsg =
+          maxRes.ErrorMessage || 'Failed to determine next artifact version number.';
+        LogError(errMsg);
+        if (isStillSelected()) {
+          this.StudioSaveError = errMsg;
+          this.cdr.markForCheck();
+        }
+        return;
+      }
+
+      const dbMaxVersion = Math.max(
+        item.Production.VersionNumber || 0,
+        maxRes.Results?.[0]?.VersionNumber ?? 0,
+      );
+      const nextVersionNumber = dbMaxVersion + 1;
+
+      const nextVersion = await item.Provider.GetEntityObject<MJArtifactVersionEntity>(
         'MJ: Artifact Versions',
-        this.ProviderToUse.CurrentUser,
+        item.CurrentUser,
       );
       nextVersion.NewRecord();
-      nextVersion.ArtifactID = this.SelectedProduction.ID;
-      nextVersion.VersionNumber = (this.SelectedProduction.VersionNumber || 0) + 1;
-      nextVersion.Name = this.SelectedProduction.Name;
-      nextVersion.UserID = this.ProviderToUse.CurrentUser.ID;
+      nextVersion.ArtifactID = item.Production.ID;
+      nextVersion.VersionNumber = nextVersionNumber;
+      nextVersion.Name = item.Production.Name;
+      nextVersion.UserID = item.CurrentUser.ID;
       nextVersion.ContentMode = 'Text';
-      nextVersion.Content = serializedContent;
+      nextVersion.Content = item.Content;
+      if (item.Configuration !== null) {
+        nextVersion.Configuration = item.Configuration;
+      }
+
       const saved = await nextVersion.Save();
       if (saved) {
-        this.SelectedProduction.VersionID = nextVersion.ID;
-        this.SelectedProduction.VersionNumber = nextVersion.VersionNumber;
-        this.SelectedVersionEntity = nextVersion;
-        this.cdr.markForCheck();
+        item.Production.VersionID = nextVersion.ID;
+        item.Production.VersionNumber = nextVersion.VersionNumber;
+        if (isStillSelected()) {
+          this.StudioSaveError = null;
+          this.SelectedVersionEntity = nextVersion;
+          this.cdr.markForCheck();
+        }
       } else {
-        LogError(nextVersion.LatestResult?.CompleteMessage || 'Failed to save Media Studio edit.');
+        const errMsg =
+          nextVersion.LatestResult?.CompleteMessage || 'Failed to save Media Studio edit.';
+        LogError(errMsg);
+        if (isStillSelected()) {
+          this.StudioSaveError = errMsg;
+          this.cdr.markForCheck();
+        }
       }
     } catch (err: unknown) {
-      LogError(err instanceof Error ? err.message : String(err));
+      const errMsg = err instanceof Error ? err.message : String(err);
+      LogError(errMsg);
+      if (isStillSelected()) {
+        this.StudioSaveError = errMsg;
+        this.cdr.markForCheck();
+      }
     }
+  }
+
+  public OnStudioGenerationRequested(event: MediaStudioGenerationRequestEvent): void {
+    const production = this.SelectedProduction;
+    if (!production || !this.CanEditSelected) {
+      return;
+    }
+
+    const promptParts = [
+      `Run ${event.EditMode} image generation for "${production.Name}" (Iteration ${event.IterationID}):`,
+      event.Prompt,
+    ];
+    if (event.NegativePrompt) {
+      promptParts.push(`Avoid: ${event.NegativePrompt}`);
+    }
+    if (event.SourceVariantID) {
+      promptParts.push(`Source Variant: ${event.SourceVariantID}`);
+    }
+    if (event.BrandKitID) {
+      promptParts.push(`Brand Kit ID: ${event.BrandKitID}`);
+    }
+    const agentPrompt = promptParts.join('\n');
+
+    this.ShowGridInFocusMode = false;
+    if (this.SelectedProductionConversationId) {
+      this.SlideInState.OpenIterate(
+        this.SelectedProductionConversationId,
+        production.ID,
+        production.VersionNumber,
+      );
+      this.suppressDuplicateSlideInArtifactPanel();
+    } else {
+      this.SlideInState.OpenNewProduction();
+      this.SlideInState.BriefTopic = event.Prompt;
+    }
+    this.syncAgentContext();
+    this.cdr.markForCheck();
+
+    const dispatch = (): void => {
+      this.StudioSlideIn?.DispatchGenerationPrompt(agentPrompt);
+    };
+    dispatch();
+    queueMicrotask(dispatch);
   }
 
   public async OnStudioPublished(result: MediaStudioPublishResult): Promise<void> {

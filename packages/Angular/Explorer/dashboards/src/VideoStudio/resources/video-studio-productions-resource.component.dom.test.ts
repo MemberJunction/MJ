@@ -20,7 +20,7 @@ import { ExpectConsoleLines } from '@memberjunction/ng-test-utils';
 /** The lines these tests log on purpose: reads against doubles with no attribute rows, no recent-access entity, no tab id and no GraphQL server (which is also why the artifact viewer's relation-graph check fails). Any other line fails its test. */
 ExpectConsoleLines({
   log: [/^AIEngineBase: entity '[^']+' not found in metadata — dataset skipped/],
-  error: [/^TypeError: (p\.GetAndCacheDatasetByName is not a function|Cannot read properties of undefined \(reading '(GetAndCacheDatasetByName|RunViews)'\))/, /^\[GraphQL\] ExecuteGQL error caught:/, /^\{"name":"TypeError","message":"GraphQL Error \(Code: unknown\)"/, /^VSCopilotPanelComponent(\.ResolveVideoStudioAgent)?: ('Video Studio' agent not found|Video Studio isn't installed or you can't run it)/, /^Attribute query timed out/, /^RecentAccessService: Error logging access/, /^VideoStudioProductionsResourceComponent\.UpdateQueryParams: no tab id/, /^Error tracking artifact usage: TypeError: usage\.Save is not a function/, /^Artifact viewer: could not check for relation graphs:/],
+  error: [/^TypeError: (p\.GetAndCacheDatasetByName is not a function|Cannot read properties of undefined \(reading '(GetAndCacheDatasetByName|RunViews)'\))/, /^\[GraphQL\] ExecuteGQL error caught:/, /^\{"name":"TypeError","message":"GraphQL Error \(Code: unknown\)"/, /^VSCopilotPanelComponent(\.ResolveVideoStudioAgent)?: ('Video Studio' agent not found|Video Studio isn't installed or you can't run it)/, /^Attribute query timed out/, /^RecentAccessService: Error logging access/, /^VideoStudioProductionsResourceComponent\.UpdateQueryParams: no tab id/, /^Error tracking artifact usage: TypeError: usage\.Save is not a function/, /^Artifact viewer: could not check for relation graphs:/, /^Simulated save rejection$/],
 });
 
 function createNavigationServiceStub(): {
@@ -1446,6 +1446,209 @@ describe('VideoStudioProductionsResourceComponent DOM', () => {
     const studioEl = query(fixture, 'mj-media-studio[data-testid="production-overview-viewer"]');
     expect(studioEl).not.toBeNull();
     expect(query(fixture, '[data-testid="media-studio-image-view"]')).not.toBeNull();
+
+    fixture.destroy();
+    vi.restoreAllMocks();
+  });
+
+  it('F-1 & F-7: serializes overlapping OnStudioContentCommitted calls with DB max VersionNumber, preserves Configuration, surfaces Save failures, and routes GenerationRequested through slide-in', async () => {
+    const navStub = createNavigationServiceStub();
+    let highestDbVersion = 3;
+    let releaseFirstSave!: () => void;
+    const firstSaveGate = new Promise<void>((resolve) => {
+      releaseFirstSave = resolve;
+    });
+    let saveCallCount = 0;
+    let failNextSave = false;
+    const savedVersions: Array<{
+      ArtifactID: string;
+      VersionNumber: number;
+      Content: string;
+      Configuration: string | null;
+    }> = [];
+
+    const initialConfig = JSON.stringify({
+      suggestions: [{ SuggestionID: 'sug-1', Status: 'Rejected' }],
+    });
+
+    const customProvider = createGraphQLProviderStub('user-1');
+    (customProvider as unknown as { GetEntityObject: ReturnType<typeof vi.fn> }).GetEntityObject = vi
+      .fn()
+      .mockImplementation(async (entityName: string) => {
+        if (entityName === 'MJ: Artifact Versions') {
+          const rec: {
+            ID: string;
+            ArtifactID: string;
+            VersionNumber: number;
+            Name: string;
+            UserID: string;
+            ContentMode: string;
+            Content: string;
+            Configuration: string | null;
+            LatestResult?: { CompleteMessage: string };
+            NewRecord: ReturnType<typeof vi.fn>;
+            Load: ReturnType<typeof vi.fn>;
+            Save: ReturnType<typeof vi.fn>;
+          } = {
+            ID: '',
+            ArtifactID: 'prod-ser-1',
+            VersionNumber: 3,
+            Name: 'Serialized Hero',
+            UserID: 'user-1',
+            ContentMode: 'Text',
+            Content: JSON.stringify({
+              SpecVersion: '1.0',
+              ProjectID: 'prod-ser-1',
+              MediaKind: 'image',
+              Title: 'Serialized Hero',
+              TimebaseTicksPerSecond: 1000,
+              SourcesById: {},
+              DataBindingsById: {},
+              RenditionsById: {},
+              Image: {
+                CreativeBrief: {
+                  Objective: 'Launch hero visual',
+                  Audience: 'Leadership',
+                  Subject: 'Atrium',
+                  StylePreset: 'editorial',
+                  AspectRatio: '16:9',
+                  OutputFormat: 'png',
+                },
+                IterationsById: {},
+                VariantsById: {},
+                RegionAnnotations: {},
+              },
+            }),
+            Configuration: initialConfig,
+            NewRecord: vi.fn(),
+            Load: vi.fn().mockImplementation(async (id: string) => {
+              rec.ID = id;
+              return true;
+            }),
+            Save: vi.fn().mockImplementation(async () => {
+              const call = ++saveCallCount;
+              if (call === 1) {
+                await firstSaveGate;
+              }
+              if (failNextSave) {
+                rec.LatestResult = { CompleteMessage: 'Simulated save rejection' };
+                return false;
+              }
+              rec.ID = `ver-saved-${call}`;
+              highestDbVersion = Math.max(highestDbVersion, rec.VersionNumber);
+              savedVersions.push({
+                ArtifactID: rec.ArtifactID,
+                VersionNumber: rec.VersionNumber,
+                Content: rec.Content,
+                Configuration: rec.Configuration,
+              });
+              return true;
+            }),
+          };
+          return rec;
+        }
+        return { Load: vi.fn().mockResolvedValue(true) };
+      });
+
+    const permStub = {
+      Provider: null,
+      GetReadableArtifactsFilter: vi.fn().mockResolvedValue("UserID = 'user-1'"),
+      GetUserPermissions: vi.fn().mockResolvedValue({
+        canRead: true,
+        canEdit: true,
+        canShare: true,
+      }),
+    };
+
+    vi.spyOn(BrandKitEngine, 'GetProviderInstance').mockReturnValue({
+      Config: vi.fn().mockResolvedValue(undefined),
+      BrandKits: [],
+    } as unknown as BrandKitEngine);
+
+    vi.spyOn(RunView, 'FromMetadataProvider').mockReturnValue({
+      RunView: vi.fn().mockImplementation(async (params: { EntityName: string; MaxRows?: number }) => {
+        if (params.EntityName === 'MJ: Artifacts') {
+          return {
+            Success: true,
+            Results: [
+              {
+                ID: 'prod-ser-1',
+                Name: 'Serialized Hero',
+                TypeID: IMAGE_PRODUCTION_ARTIFACT_TYPE_ID,
+                Type: 'Image Production',
+                __mj_UpdatedAt: new Date('2026-04-16T12:00:00Z'),
+              },
+            ],
+          };
+        }
+        if (params.EntityName === 'MJ: Artifact Versions') {
+          return {
+            Success: true,
+            Results: [{ ID: `ver-db-${highestDbVersion}`, ArtifactID: 'prod-ser-1', VersionNumber: highestDbVersion }],
+          };
+        }
+        return { Success: true, Results: [] };
+      }),
+      RunViews: vi.fn().mockResolvedValue([
+        { Success: true, Results: [] },
+        { Success: true, Results: [] },
+      ]),
+    } as unknown as RunView);
+
+    const fixture = renderComponentFixture(VideoStudioProductionsResourceComponent, {
+      inputs: { Provider: customProvider },
+      providers: [
+        { provide: NavigationService, useValue: navStub },
+        { provide: ArtifactPermissionService, useValue: permStub },
+      ],
+    });
+
+    await flushAsync();
+    fixture.detectChanges();
+
+    const instance = fixture.componentInstance;
+    await instance.SelectProduction(instance.AllProductions[0]);
+    await flushAsync();
+    fixture.detectChanges();
+
+    // Simulate three overlapping commits while the first save is in flight
+    const p1 = instance.OnStudioContentCommitted('{"step":1}');
+    const p2 = instance.OnStudioContentCommitted('{"step":2-dropped}');
+    const p3 = instance.OnStudioContentCommitted('{"step":3-latest}');
+
+    releaseFirstSave();
+    await Promise.all([p1, p2, p3]);
+
+    expect(savedVersions.map((v) => v.VersionNumber)).toEqual([4, 5]);
+    expect(savedVersions.map((v) => v.Content)).toEqual(['{"step":1}', '{"step":3-latest}']);
+    expect(savedVersions[0].Configuration).toBe(initialConfig);
+    expect(savedVersions[1].Configuration).toBe(initialConfig);
+    expect(instance.SelectedProduction?.VersionNumber).toBe(5);
+    expect(instance.StudioSaveError).toBeNull();
+
+    // Save failure is surfaced visually instead of silently logged
+    failNextSave = true;
+    await instance.OnStudioContentCommitted('{"step":4-fails}');
+    fixture.detectChanges();
+    expect(instance.StudioSaveError).toContain('Simulated save rejection');
+    expect(query(fixture, '[data-testid="production-save-error"]')?.textContent).toContain(
+      'Simulated save rejection',
+    );
+
+    // F-7: GenerationRequested routes into the Video Studio slide-in conversation path
+    const dispatchSpy = vi.spyOn(instance.StudioSlideIn!, 'DispatchGenerationPrompt');
+    instance.OnStudioGenerationRequested({
+      ArtifactID: 'prod-ser-1',
+      MediaKind: 'image',
+      EditMode: 'restyle',
+      Prompt: 'Golden hour architectural atrium',
+      BrandKitID: 'kit-1',
+      IterationID: 'iter-99',
+    });
+    await flushAsync();
+    expect(instance.SlideInState.IsOpen).toBe(true);
+    expect(instance.SlideInState.BriefTopic).toBe('Golden hour architectural atrium');
+    expect(dispatchSpy).toHaveBeenCalledWith(expect.stringContaining('Golden hour architectural atrium'));
 
     fixture.destroy();
     vi.restoreAllMocks();

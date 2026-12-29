@@ -1,6 +1,11 @@
 import { describe, expect, it, vi, afterEach } from 'vitest';
+import { TestBed } from '@angular/core/testing';
 import { RunView, type IMetadataProvider, type UserInfo } from '@memberjunction/core';
-import { BrandKitEngine, type MJArtifactVersionEntity } from '@memberjunction/core-entities';
+import {
+  BrandKitEngine,
+  ParseRenditionDataPolicy,
+  type MJArtifactVersionEntity,
+} from '@memberjunction/core-entities';
 import {
   CreateAudioMediaProjectSpec,
   CreateImageMediaProjectSpec,
@@ -22,8 +27,16 @@ import { MarkdownArtifactViewerComponent } from '../markdown-artifact-viewer.com
 import { SlideDeckArtifactViewerComponent } from '../slide-deck-artifact-viewer.component';
 import { MediaStudioComponent } from './media-studio.component';
 import { MediaStudioViewerComponent } from './media-studio-viewer-plugin.component';
+import { MediaPublishModalComponent } from './media-publish-modal.component';
 import { MediaStudioPublishService } from './media-studio-publish.service';
-import { BuildMediaPublishMetadata, MEDIA_STUDIO_ARTIFACT_TYPE_IDS } from './media-studio.types';
+import {
+  BuildMediaPublishMetadata,
+  ComputeContainedImageRect,
+  FindPrimaryAudioRendition,
+  MEDIA_STUDIO_ARTIFACT_TYPE_IDS,
+  ResolveTimelineCommentAnchorAtPlayhead,
+} from './media-studio.types';
+import { DocumentCollaborationService } from '../../../services/document-collaboration.service';
 
 const TEST_USER = { ID: 'user-media-1', Name: 'Alex Rivera', Email: 'alex@example.org' } as UserInfo;
 
@@ -95,9 +108,12 @@ function createSampleImageSpec(withBrandKitId?: string): ImageMediaProjectSpec {
     Provenance: 'Supplied',
   };
   spec.DataBindingsById['kpi-arr'] = {
+    BindingID: 'kpi-arr',
     Key: 'kpi-arr',
     Label: 'Q4 ARR Query',
     SourceKind: 'Query',
+    EntityName: 'MJ: Queries',
+    Fields: ['Name', 'SQL'],
     QueryID: '99999999-9999-4999-8999-999999999999',
     SnapshotAsOf: '2026-10-15T12:00:00.000Z',
   };
@@ -308,10 +324,21 @@ function createSampleAudioSpec(): AudioMediaProjectSpec {
 }
 
 function createProviderMock(overrides: Partial<IMetadataProvider> = {}): IMetadataProvider {
+  let seq = 0;
   return {
     CurrentUser: TEST_USER,
     EntityByName: vi.fn().mockReturnValue({ ID: 'entity-artifacts-id', Name: 'MJ: Artifacts' }),
-    GetEntityObject: vi.fn(),
+    GetEntityObject: vi.fn().mockImplementation(async (entityName: string) => {
+      const id = `${entityName.replace(/\W+/g, '-').toLowerCase()}-${++seq}`;
+      const rec: Record<string, unknown> = {
+        ID: id,
+        NewRecord: vi.fn(),
+        Load: vi.fn().mockResolvedValue(true),
+        Save: vi.fn().mockResolvedValue(true),
+        Delete: vi.fn().mockResolvedValue(true),
+      };
+      return rec;
+    }),
     ...overrides,
   } as unknown as IMetadataProvider;
 }
@@ -345,22 +372,62 @@ describe('MediaStudioViewerPlugin & VideoProductionViewerPlugin compatibility', 
     fixture.destroy();
   });
 
-  it('keeps VideoProductionViewerPlugin registered and seamlessly parses unified Video MediaProjectSpec JSON', () => {
+  it('keeps VideoProductionViewerPlugin registered, delegates unified Video MediaProjectSpec to <mj-media-studio>, and forwards outputs (F-13)', () => {
+    vi.spyOn(BrandKitEngine, 'GetProviderInstance').mockReturnValue({
+      Config: vi.fn().mockResolvedValue(undefined),
+      BrandKits: [],
+    } as unknown as BrandKitEngine);
+    vi.spyOn(RunView, 'FromMetadataProvider').mockReturnValue({
+      RunView: vi.fn().mockResolvedValue({ Success: true, Results: [] }),
+    } as unknown as RunView);
+
     const reg = MJGlobal.Instance.ClassFactory.GetRegistration(
       BaseArtifactViewerPluginComponent,
       'VideoProductionViewerPlugin',
     );
     expect(reg?.SubClass).toBe(VideoProductionViewerComponent);
 
+    const spec = createSampleVideoSpec();
     const fixture = renderComponentFixture(VideoProductionViewerComponent, {
       imports: [ArtifactsModule],
       inputs: {
-        artifactVersion: createMockVersion(JSON.stringify(createSampleVideoSpec())),
+        Provider: createProviderMock(),
+        readonly: false,
+        artifactVersion: createMockVersion(JSON.stringify(spec), {
+          ArtifactID: spec.ProjectID,
+          Name: spec.Title,
+        }),
       },
     });
+    fixture.detectChanges();
+
     expect(fixture.componentInstance.Spec).not.toBeNull();
     expect(fixture.componentInstance.Spec?.Status).toBe('Delivered');
     expect(fixture.componentInstance.BeatStripItems).toHaveLength(2);
+    expect(fixture.componentInstance.IsUnifiedMediaSpec).toBe(true);
+    expect(fixture.componentInstance.SupportsInlineEdit).toBe(true);
+    expect(query(fixture, '[data-testid="mj-media-studio"]')).not.toBeNull();
+    expect(query(fixture, '[data-testid="media-studio-video-view"]')).not.toBeNull();
+
+    const committed: string[] = [];
+    const navRequests: Array<{ appName?: string; navItemName: string; queryParams?: Record<string, string> }> = [];
+    fixture.componentInstance.ContentCommitted.subscribe((c) => committed.push(c));
+    fixture.componentInstance.navigationRequest.subscribe((r) => navRequests.push(r));
+
+    click(fixture, '[data-testid="media-studio-open-in-video-studio-btn"]');
+    expect(navRequests).toEqual([
+      {
+        appName: 'Video Studio',
+        navItemName: 'Productions',
+        queryParams: { production: spec.ProjectID },
+      },
+    ]);
+
+    click(fixture, '[data-testid="add-beat-copy-line-btn"]');
+    fixture.detectChanges();
+    expect(committed).toHaveLength(1);
+    expect(committed[0]).toContain('New headline or KPI');
+
     fixture.destroy();
   });
 });
@@ -372,7 +439,15 @@ describe('MediaStudioComponent — Image Production View', () => {
       BrandKits: [],
     } as unknown as BrandKitEngine);
     vi.spyOn(RunView, 'FromMetadataProvider').mockReturnValue({
-      RunView: vi.fn().mockResolvedValue({ Success: true, Results: [] }),
+      RunView: vi.fn().mockImplementation(async (params: { EntityName: string }) => {
+        if (params.EntityName === 'MJ: Artifact Versions') {
+          return {
+            Success: true,
+            Results: [{ ID: '44444444-4444-4444-8444-444444444499' }],
+          };
+        }
+        return { Success: true, Results: [] };
+      }),
     } as unknown as RunView);
 
     const spec = createSampleImageSpec(); // No pinned BrandKitID -> triggers D4 picker gate!
@@ -497,7 +572,15 @@ describe('MediaStudioComponent — Video & Audio Production Views + Source Picke
       BrandKits: [],
     } as unknown as BrandKitEngine);
     vi.spyOn(RunView, 'FromMetadataProvider').mockReturnValue({
-      RunView: vi.fn().mockResolvedValue({ Success: true, Results: [] }),
+      RunView: vi.fn().mockImplementation(async (params: { EntityName: string }) => {
+        if (params.EntityName === 'MJ: Artifact Versions') {
+          return {
+            Success: true,
+            Results: [{ ID: '44444444-4444-4444-8444-444444444499' }],
+          };
+        }
+        return { Success: true, Results: [] };
+      }),
     } as unknown as RunView);
 
     const spec = createSampleVideoSpec();
@@ -556,8 +639,8 @@ describe('MediaStudioComponent — Video & Audio Production Views + Source Picke
     });
     expect(instance.CommentThreads[0].AgentMentions).toEqual(['Editor']);
 
-    // Pull Source from Docs/Slides into scene
-    instance.OnSourceSelected({
+    // Pull Source from Docs/Slides into scene resolves latest ArtifactVersionID (F-10)
+    await instance.OnSourceSelected({
       Spec: {
         SourceKind: 'artifact',
         TargetId: '44444444-4444-4444-8444-444444444444',
@@ -570,7 +653,10 @@ describe('MediaStudioComponent — Video & Audio Production Views + Source Picke
       ArtifactTypeName: 'Presentation',
     });
     fixture.detectChanges();
-    expect(instance.ActiveSources.some((s) => s.Label === 'Board Slide Deck')).toBe(true);
+    const pulledDeck = instance.ActiveSources.find((s) => s.Label === 'Board Slide Deck');
+    expect(pulledDeck).toBeDefined();
+    expect(pulledDeck?.ArtifactVersionID).toBe('44444444-4444-4444-8444-444444444499');
+    expect(pulledDeck?.ArtifactVersionID).not.toBe('44444444-4444-4444-8444-444444444444');
 
     // 1-click Publish modal shows governance metadata and toggles Video/Audio Cut
     click(fixture, '[data-testid="media-studio-publish-btn"]');
@@ -598,7 +684,15 @@ describe('MediaStudioComponent — Video & Audio Production Views + Source Picke
       BrandKits: [],
     } as unknown as BrandKitEngine);
     vi.spyOn(RunView, 'FromMetadataProvider').mockReturnValue({
-      RunView: vi.fn().mockResolvedValue({ Success: true, Results: [] }),
+      RunView: vi.fn().mockImplementation(async (params: { EntityName: string }) => {
+        if (params.EntityName === 'MJ: Artifact Versions') {
+          return {
+            Success: true,
+            Results: [{ ID: '44444444-4444-4444-8444-444444444499' }],
+          };
+        }
+        return { Success: true, Results: [] };
+      }),
     } as unknown as RunView);
 
     const spec = createSampleAudioSpec();
@@ -705,6 +799,16 @@ describe('MediaStudioPublishService — 1-click Governed Publish & Versioning', 
     const rendition = savedRecords.find((r) => r.Entity === 'MJ: Artifact Renditions')!;
     expect(rendition.Fields['Status']).toBe('Published');
     expect(rendition.Fields['ContainsRestrictedData']).toBe(true);
+    // F-2: DataPolicyJSON MUST round-trip cleanly through ParseRenditionDataPolicy
+    const parsedPolicy = ParseRenditionDataPolicy(rendition.Fields['DataPolicyJSON'] as string);
+    expect(parsedPolicy).not.toBeNull();
+    expect(parsedPolicy?.RestrictedFields).toEqual([
+      { EntityName: 'MJ: Queries', Fields: ['Name', 'SQL'] },
+    ]);
+    // Governance provenance lives in EvidenceJSON
+    const parsedEvidence = JSON.parse(rendition.Fields['EvidenceJSON'] as string) as Record<string, unknown>;
+    expect(parsedEvidence['Audience']).toBe('Enterprise Buyers');
+    expect(parsedEvidence['AsOfDate']).toBe('2026-10-15T12:00:00.000Z');
     const link = savedRecords.find((r) => r.Entity === 'MJ: Record Links')!;
     expect(link.Fields['LinkType']).toBe('PublishedOutput');
 
@@ -833,7 +937,15 @@ describe('MediaProductionArtifactPreviewComponent & Docs/Slides inline Media emb
       BrandKits: [],
     } as unknown as BrandKitEngine);
     vi.spyOn(RunView, 'FromMetadataProvider').mockReturnValue({
-      RunView: vi.fn().mockResolvedValue({ Success: true, Results: [] }),
+      RunView: vi.fn().mockImplementation(async (params: { EntityName: string }) => {
+        if (params.EntityName === 'MJ: Artifact Versions') {
+          return {
+            Success: true,
+            Results: [{ ID: '44444444-4444-4444-8444-444444444499' }],
+          };
+        }
+        return { Success: true, Results: [] };
+      }),
     } as unknown as RunView);
 
     const imgFixture = renderComponentFixture(MediaStudioComponent, {
@@ -863,7 +975,15 @@ describe('MediaProductionArtifactPreviewComponent & Docs/Slides inline Media emb
       BrandKits: [],
     } as unknown as BrandKitEngine);
     vi.spyOn(RunView, 'FromMetadataProvider').mockReturnValue({
-      RunView: vi.fn().mockResolvedValue({ Success: true, Results: [] }),
+      RunView: vi.fn().mockImplementation(async (params: { EntityName: string }) => {
+        if (params.EntityName === 'MJ: Artifact Versions') {
+          return {
+            Success: true,
+            Results: [{ ID: '44444444-4444-4444-8444-444444444499' }],
+          };
+        }
+        return { Success: true, Results: [] };
+      }),
     } as unknown as RunView);
 
     const vidFixture = renderComponentFixture(MediaStudioComponent, {
@@ -885,5 +1005,805 @@ describe('MediaProductionArtifactPreviewComponent & Docs/Slides inline Media emb
     expect(vidFixture.componentInstance.SelectedBeatID).toBe('beat-2');
     expect(vidFixture.componentInstance.CurrentPlayheadMs).toBe(7_500);
     vidFixture.destroy();
+  });
+});
+
+describe('Cycle 3 Regression Suite — Findings F-1 through F-14', () => {
+  it('F-1: debounces draft text edits until blur and does not rehydrate from self-originated ArtifactVersion swaps', async () => {
+    vi.spyOn(BrandKitEngine, 'GetProviderInstance').mockReturnValue({
+      Config: vi.fn().mockResolvedValue(undefined),
+      BrandKits: [],
+    } as unknown as BrandKitEngine);
+    vi.spyOn(RunView, 'FromMetadataProvider').mockReturnValue({
+      RunView: vi.fn().mockResolvedValue({ Success: true, Results: [] }),
+    } as unknown as RunView);
+
+    const spec = createSampleVideoSpec();
+    const fixture = renderComponentFixture(MediaStudioComponent, {
+      imports: [ArtifactsModule],
+      inputs: {
+        Provider: createProviderMock(),
+        ArtifactVersion: createMockVersion(JSON.stringify(spec), {
+          ID: 'ver-rev-1',
+          ArtifactID: spec.ProjectID,
+          VersionNumber: 1,
+        }),
+        ArtifactTypeName: 'Video Production',
+      },
+    });
+    await fixture.whenStable();
+    fixture.detectChanges();
+
+    const instance = fixture.componentInstance;
+    const committed: string[] = [];
+    instance.ContentCommitted.subscribe((c) => committed.push(c));
+
+    // Typing keystrokes in draft mode does NOT emit per keystroke
+    const headlineSlot = instance.SelectedBeatSlotModule!.SlotSchema[0];
+    instance.OnSlotDraftChange(headlineSlot, 'Q3 ARR A');
+    instance.OnSlotDraftChange(headlineSlot, 'Q3 ARR AB');
+    expect(committed).toHaveLength(0);
+
+    // Blur flushes once with latest draft
+    instance.FlushPendingSpecCommit();
+    expect(committed).toHaveLength(1);
+    expect(committed[0]).toContain('Q3 ARR AB');
+
+    // User keeps typing edit 2 before save 1 resolves
+    instance.OnSlotDraftChange(headlineSlot, 'Q3 ARR ABC-unsaved');
+
+    // Host swaps ArtifactVersion to the saved version of edit 1 (self-originated)
+    const savedNextVersion = createMockVersion(committed[0], {
+      ID: 'ver-rev-2',
+      ArtifactID: spec.ProjectID,
+      VersionNumber: 2,
+    });
+    fixture.componentRef.setInput('ArtifactVersion', savedNextVersion);
+    fixture.detectChanges();
+
+    // Must preserve the newer unsaved draft instead of reloading older content mid-typing!
+    expect(instance.ArtifactVersion?.ID).toBe('ver-rev-2');
+    expect(instance.SelectedBeat?.SlotValues?.['headline']).toBe('Q3 ARR ABC-unsaved');
+    fixture.destroy();
+  });
+
+  it('F-2 & F-3: preserves existing ContainsRestrictedData=true and DataPolicyJSON, treats query/view/artifact sources as restricted, and loads persisted flag in Publish modal', async () => {
+    const existingPolicyJson = JSON.stringify({
+      EntitledRoleNames: ['Finance Analysts'],
+      PublisherPolicy: { AllowWidening: true, AllowedRoleNames: ['Executive Publishers'] },
+    });
+    const savedRenditions: Array<Record<string, unknown>> = [];
+
+    const provider = createProviderMock({
+      GetEntityObject: vi.fn().mockImplementation(async (entityName: string) => {
+        if (entityName === 'MJ: Artifact Renditions') {
+          const ren: Record<string, unknown> = {
+            ID: 'ren-flagged-1',
+            ContainsRestrictedData: true,
+            DataPolicyJSON: existingPolicyJson,
+            EvidenceJSON: JSON.stringify({ RenderEngine: 'HyperFrames' }),
+            Status: 'Ready',
+            NewRecord: vi.fn(),
+            Load: vi.fn().mockResolvedValue(true),
+            Save: vi.fn().mockImplementation(async () => {
+              savedRenditions.push({ ...ren });
+              return true;
+            }),
+            Delete: vi.fn().mockResolvedValue(true),
+          };
+          return ren;
+        }
+        const rec: Record<string, unknown> = {
+          ID: `${entityName.replace(/\W+/g, '-').toLowerCase()}-1`,
+          NewRecord: vi.fn(),
+          Load: vi.fn().mockResolvedValue(false),
+          Save: vi.fn().mockResolvedValue(true),
+          Delete: vi.fn().mockResolvedValue(true),
+        };
+        return rec;
+      }),
+    });
+
+    vi.spyOn(RunView, 'FromMetadataProvider').mockReturnValue({
+      RunView: vi.fn().mockImplementation(async (params: { EntityName: string }) => {
+        if (params.EntityName === 'MJ: Artifact Renditions') {
+          return {
+            Success: true,
+            Results: [
+              {
+                ID: 'ren-flagged-1',
+                ContainsRestrictedData: true,
+                DataPolicyJSON: existingPolicyJson,
+              },
+            ],
+          };
+        }
+        return { Success: true, Results: [] };
+      }),
+    } as unknown as RunView);
+
+    // 1. Spec with ONLY a query source in SourcesById (no DataBindingsById) -> ContainsRestrictedData MUST be true
+    const queryOnlySpec = CreateImageMediaProjectSpec('proj-q-1', 'Query Visual', {
+      Objective: 'Test',
+      Audience: 'Exec',
+      Subject: 'Chart',
+      StylePreset: 'editorial',
+      AspectRatio: '16:9',
+      OutputFormat: 'png',
+    });
+    queryOnlySpec.SourcesById['src-q'] = {
+      SourceID: 'src-q',
+      Kind: 'query',
+      Label: 'Confidential Payroll Query',
+    };
+    expect(BuildMediaPublishMetadata(queryOnlySpec).ContainsRestrictedData).toBe(true);
+
+    // 2. Spec with ZERO bindings/sources publishing over a previously flagged rendition -> NEVER downgrades flag and preserves DataPolicyJSON
+    const cleanSpec = CreateImageMediaProjectSpec('proj-clean-1', 'Clean Spec', {
+      Objective: 'Hero',
+      Audience: 'Board',
+      Subject: 'Atrium',
+      StylePreset: 'editorial',
+      AspectRatio: '16:9',
+      OutputFormat: 'png',
+    });
+    cleanSpec.Image.VariantsById['var-1'] = {
+      VariantID: 'var-1',
+      IterationID: 'iter-1',
+      RenditionID: 'ren-flagged-1',
+      FileID: '55555555-5555-4555-8555-555555555599',
+      Width: 1920,
+      Height: 1080,
+      Format: 'png',
+      IsSelected: true,
+      IsPublished: false,
+    };
+
+    const metaWithoutDbFlag = BuildMediaPublishMetadata(cleanSpec, { SelectedVariantID: 'var-1' });
+    expect(metaWithoutDbFlag.ContainsRestrictedData).toBe(false);
+
+    const svc = new MediaStudioPublishService();
+    const res = await svc.PublishMediaCut({
+      Provider: provider,
+      CurrentUser: TEST_USER,
+      SourceArtifactID: cleanSpec.ProjectID,
+      SourceArtifactVersionID: 'ver-clean-1',
+      Title: 'Published Hero',
+      Metadata: metaWithoutDbFlag,
+    });
+    expect(res.Success).toBe(true);
+    expect(savedRenditions).toHaveLength(1);
+    expect(savedRenditions[0]['ContainsRestrictedData']).toBe(true);
+    const roundTripped = ParseRenditionDataPolicy(savedRenditions[0]['DataPolicyJSON'] as string);
+    expect(roundTripped).toEqual({
+      EntitledRoleNames: ['Finance Analysts'],
+      PublisherPolicy: { AllowWidening: true, AllowedRoleNames: ['Executive Publishers'] },
+    });
+    const evidence = JSON.parse(savedRenditions[0]['EvidenceJSON'] as string) as Record<string, unknown>;
+    expect(evidence['RenderEngine']).toBe('HyperFrames');
+    expect(evidence['Audience']).toBe('Board');
+    expect(evidence['ContainsRestrictedData']).toBe(true);
+
+    // 3. Publish modal loads persisted flag from DB and shows restricted-data disclosure
+    vi.spyOn(BrandKitEngine, 'GetProviderInstance').mockReturnValue({
+      Config: vi.fn().mockResolvedValue(undefined),
+      BrandKits: [],
+    } as unknown as BrandKitEngine);
+    const fixture = renderComponentFixture(MediaStudioComponent, {
+      imports: [ArtifactsModule],
+      inputs: {
+        Provider: provider,
+        ArtifactVersion: createMockVersion(JSON.stringify(cleanSpec), {
+          ID: 'ver-clean-1',
+          ArtifactID: cleanSpec.ProjectID,
+        }),
+        ArtifactTypeName: 'Image Production',
+      },
+    });
+    await fixture.whenStable();
+    fixture.detectChanges();
+
+    click(fixture, '[data-testid="media-studio-publish-btn"]');
+    await fixture.whenStable();
+    fixture.detectChanges();
+
+    expect(fixture.componentInstance.PublishMetadata?.ContainsRestrictedData).toBe(true);
+    expect(query(fixture, '[data-testid="publish-restricted-data-disclosure"]')).not.toBeNull();
+    fixture.destroy();
+  });
+
+  it('F-4 & F-12: persists TimelineRange comments & resolution to MJ: Conversations, anchors to beat at playhead (clamped), sends persisted ConversationID to @Agent, and surfaces failures', async () => {
+    vi.spyOn(BrandKitEngine, 'GetProviderInstance').mockReturnValue({
+      Config: vi.fn().mockResolvedValue(undefined),
+      BrandKits: [],
+    } as unknown as BrandKitEngine);
+    vi.spyOn(RunView, 'FromMetadataProvider').mockReturnValue({
+      RunView: vi.fn().mockResolvedValue({ Success: true, Results: [] }),
+    } as unknown as RunView);
+
+    const savedConvs: Array<Record<string, unknown>> = [];
+    const savedDetails: Array<Record<string, unknown>> = [];
+    let resolveSaveShouldFail = false;
+    const createdConvRecord: Record<string, unknown> = {
+      ID: 'conv-real-timeline-1',
+      IsResolved: false,
+      AnchorMetadata: null,
+      NewRecord: vi.fn(),
+      Load: vi.fn().mockResolvedValue(true),
+      Save: vi.fn().mockImplementation(async () => {
+        if (resolveSaveShouldFail) {
+          createdConvRecord['LatestResult'] = { CompleteMessage: 'DB write rejected' };
+          return false;
+        }
+        savedConvs.push({ ...createdConvRecord });
+        return true;
+      }),
+      Delete: vi.fn().mockResolvedValue(true),
+    };
+
+    const provider = createProviderMock({
+      GetEntityObject: vi.fn().mockImplementation(async (entityName: string) => {
+        if (entityName === 'MJ: Conversations') {
+          return createdConvRecord;
+        }
+        if (entityName === 'MJ: Conversation Details') {
+          const detail: Record<string, unknown> = {
+            ID: 'detail-real-1',
+            NewRecord: vi.fn(),
+            Save: vi.fn().mockImplementation(async () => {
+              savedDetails.push({ ...detail });
+              return true;
+            }),
+          };
+          return detail;
+        }
+        return { NewRecord: vi.fn(), Save: vi.fn().mockResolvedValue(true) };
+      }),
+    });
+
+    const invokeSpy = vi.fn().mockResolvedValue({
+      HandledByServer: true,
+      Success: false,
+      Status: 'Error',
+      ErrorMessage: 'Agent Editor is offline',
+    });
+
+    const spec = createSampleVideoSpec(); // beat-1: 0-6s (6000 ticks), beat-2: 6-15s (9000 ticks)
+    const fixture = renderComponentFixture(MediaStudioComponent, {
+      imports: [ArtifactsModule],
+      providers: [
+        {
+          provide: DocumentCollaborationService,
+          useValue: { InvokeAgentInCommentThread: invokeSpy },
+        },
+      ],
+      inputs: {
+        Provider: provider,
+        ArtifactVersion: createMockVersion(JSON.stringify(spec), {
+          ID: 'ver-vid-1',
+          ArtifactID: spec.ProjectID,
+        }),
+        ArtifactTypeName: 'Video Production',
+      },
+    });
+    await fixture.whenStable();
+    fixture.detectChanges();
+
+    const instance = fixture.componentInstance;
+    // F-12: SelectedBeatID is beat-1 (0-6s), but playhead is at 0:10 (inside beat-2: 6-15s!)
+    instance.SelectedBeatID = 'beat-1';
+    instance.CurrentPlayheadMs = 10_000;
+    instance.DraftCommentBody = '@Editor tighten transition here';
+    await instance.SubmitAnchoredComment();
+    fixture.detectChanges();
+
+    // Must anchor to beat-2 (offset 4000..7000), NOT beat-1 (offset 10000)!
+    expect(instance.CommentThreads).toHaveLength(1);
+    expect(instance.CommentThreads[0].ConversationID).toBe('conv-real-timeline-1');
+    expect(instance.CommentThreads[0].Anchor).toMatchObject({
+      AnchorType: 'TimelineRange',
+      BeatID: 'beat-2',
+      StartOffsetTicks: 4_000,
+      EndOffsetTicks: 7_000,
+    });
+
+    // F-4: Persisted MJ: Conversations + MJ: Conversation Details
+    expect(savedConvs).toHaveLength(1);
+    expect(savedConvs[0]['AnchorType']).toBe('TimelineRange');
+    expect(savedConvs[0]['AnchorKey']).toBe('beat-2:4000-7000');
+    expect(savedConvs[0]['LinkedEntityID']).toBe('entity-artifacts-id');
+    expect(savedConvs[0]['LinkedRecordID']).toBe(spec.ProjectID);
+    expect(savedDetails).toHaveLength(1);
+    expect(savedDetails[0]['ConversationID']).toBe('conv-real-timeline-1');
+    expect(savedDetails[0]['Role']).toBe('User');
+
+    // F-4: @Agent mention sends persisted ConversationID (NOT ArtifactID) and displays failure!
+    expect(invokeSpy).toHaveBeenCalledTimes(1);
+    expect(invokeSpy.mock.calls[0][0].ConversationID).toBe('conv-real-timeline-1');
+    expect(invokeSpy.mock.calls[0][0].ConversationID).not.toBe(spec.ProjectID);
+    expect(instance.CommentError).toContain('Agent Editor is offline');
+    expect(query(fixture, '[data-testid="media-comment-agent-error"]')?.textContent).toContain(
+      'Agent Editor is offline',
+    );
+
+    // F-4: ToggleResolveComment persists IsResolved=true, and reverts + shows error on failure
+    await instance.ToggleResolveComment(instance.CommentThreads[0]);
+    expect(instance.CommentThreads[0].Resolved).toBe(true);
+    expect(createdConvRecord['IsResolved']).toBe(true);
+
+    resolveSaveShouldFail = true;
+    await instance.ToggleResolveComment(instance.CommentThreads[0]);
+    expect(instance.CommentThreads[0].Resolved).toBe(true); // Reverted!
+    expect(instance.CommentError).toContain('DB write rejected');
+
+    // F-12: Clamping near end of beat-2 (playhead at 14s of 6-15s -> 8000..9000, never past 9000)
+    const clamped = ResolveTimelineCommentAnchorAtPlayhead(
+      instance.MasterTimeline,
+      14_000,
+      3_000,
+      'beat-1',
+    );
+    expect(clamped).toEqual({
+      BeatID: 'beat-2',
+      StartOffsetTicks: 8_000,
+      EndOffsetTicks: 9_000,
+    });
+
+    fixture.destroy();
+  });
+
+  it('F-5 & F-6: never publishes MP4 as audio/mpeg, targets exact video format rendition without cross-format fallback, and blocks unrendered formats', () => {
+    const spec = createSampleVideoSpec();
+    // Replace RenditionsById with 16:9 and 9:16 MP4 renditions ONLY (no audio rendition!)
+    spec.RenditionsById = {
+      'REN-169': {
+        RenditionID: 'REN-169',
+        RecipeKey: 'video-16x9-final',
+        Format: 'mp4',
+        FileID: 'FILE-169',
+        Width: 1920,
+        Height: 1080,
+      },
+      'REN-916': {
+        RenditionID: 'REN-916',
+        RecipeKey: 'video-9x16-final',
+        Format: 'mp4',
+        FileID: 'FILE-916',
+        Width: 1080,
+        Height: 1920,
+      },
+    };
+    spec.Video.OutputManifest = {
+      Videos: {
+        '16:9': {
+          Format: '16:9',
+          FileID: 'FILE-169',
+          MimeType: 'video/mp4',
+          Width: 1920,
+          Height: 1080,
+          DurationSeconds: 15,
+        },
+        '9:16': {
+          Format: '9:16',
+          FileID: 'FILE-916',
+          MimeType: 'video/mp4',
+          Width: 1080,
+          Height: 1920,
+          DurationSeconds: 15,
+        },
+      },
+    };
+
+    // F-5: Audio Cut on MP4-only spec returns null rendition & disables publish with clear message
+    expect(FindPrimaryAudioRendition(spec)).toBeNull();
+    const audioMeta = BuildMediaPublishMetadata(spec, { TargetKind: 'Audio' });
+    expect(audioMeta.SourceFileID).toBeNull();
+    expect(audioMeta.RenditionID).toBeNull();
+    expect(audioMeta.UnavailableReason).toContain('No audio rendition');
+
+    const modalFixture = renderComponentFixture(MediaPublishModalComponent, {
+      inputs: { Visible: true, Metadata: audioMeta },
+    });
+    expect(modalFixture.componentInstance.CanConfirm).toBe(false);
+    expect(text(modalFixture, '[data-testid="publish-missing-file-warning"]')).toContain(
+      'No audio rendition',
+    );
+    modalFixture.destroy();
+
+    // F-6: Requesting 9:16 targets REN-916 / video-9x16-final (NOT REN-169 / video-16x9-final!)
+    const meta916 = BuildMediaPublishMetadata(spec, { SelectedVideoFormat: '9:16' });
+    expect(meta916.SourceFileID).toBe('FILE-916');
+    expect(meta916.RenditionID).toBe('REN-916');
+    expect(meta916.RecipeKey).toBe('video-9x16-final');
+
+    // F-6: Requesting unrendered 1:1 returns SourceFileID=null and blocks publish (no fallback to 16:9!)
+    const meta11 = BuildMediaPublishMetadata(spec, { SelectedVideoFormat: '1:1' });
+    expect(meta11.SourceFileID).toBeNull();
+    expect(meta11.RenditionID).toBeNull();
+    expect(meta11.UnavailableReason).toContain('1:1');
+  });
+
+  it('F-7: shows explicit unavailable state and does not record or announce a queued iteration when no host listens to GenerationRequested', async () => {
+    vi.spyOn(BrandKitEngine, 'GetProviderInstance').mockReturnValue({
+      Config: vi.fn().mockResolvedValue(undefined),
+      BrandKits: [],
+    } as unknown as BrandKitEngine);
+    vi.spyOn(RunView, 'FromMetadataProvider').mockReturnValue({
+      RunView: vi.fn().mockResolvedValue({ Success: true, Results: [] }),
+    } as unknown as RunView);
+
+    const spec = createSampleImageSpec('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa');
+    const fixture = renderComponentFixture(MediaStudioViewerComponent, {
+      imports: [ArtifactsModule],
+      inputs: {
+        Provider: createProviderMock(),
+        readonly: false,
+        artifactVersion: createMockVersion(JSON.stringify(spec), {
+          ArtifactID: spec.ProjectID,
+        }),
+        ArtifactTypeName: 'Image Production',
+      },
+    });
+    await fixture.whenStable();
+    fixture.detectChanges();
+
+    // No subscriber on GenerationRequested -> unavailable banner shown, button disabled
+    expect(query(fixture, '[data-testid="image-generation-unavailable-notice"]')).not.toBeNull();
+    const submitBtn = query(fixture, '[data-testid="image-prompt-submit-btn"]') as HTMLButtonElement;
+    expect(submitBtn.disabled).toBe(true);
+
+    const committed: string[] = [];
+    fixture.componentInstance.ContentCommitted.subscribe((c) => committed.push(c));
+    submitBtn.click();
+    fixture.detectChanges();
+    expect(committed).toHaveLength(0);
+    expect(queryAll(fixture, 'li[data-testid^="image-iteration-"]')).toHaveLength(1);
+    fixture.destroy();
+  });
+
+  it('F-8: normalizes ImageRegion clicks and overlay bounds to the contained image box and rejects clicks on letterboxed margins', async () => {
+    // Pure geometry check: 1000x1000 square image inside 400x200 box -> pillarboxed to left:100, width:200
+    expect(
+      ComputeContainedImageRect({ left: 0, top: 0, width: 400, height: 200 }, 1000, 1000),
+    ).toEqual({ Left: 100, Top: 0, Width: 200, Height: 200 });
+
+    vi.spyOn(BrandKitEngine, 'GetProviderInstance').mockReturnValue({
+      Config: vi.fn().mockResolvedValue(undefined),
+      BrandKits: [],
+    } as unknown as BrandKitEngine);
+    vi.spyOn(RunView, 'FromMetadataProvider').mockReturnValue({
+      RunView: vi.fn().mockResolvedValue({ Success: true, Results: [] }),
+    } as unknown as RunView);
+
+    const spec = createSampleImageSpec('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa');
+    const fixture = renderComponentFixture(MediaStudioComponent, {
+      imports: [ArtifactsModule],
+      inputs: {
+        Provider: createProviderMock(),
+        ArtifactVersion: createMockVersion(JSON.stringify(spec)),
+        ArtifactTypeName: 'Image Production',
+      },
+    });
+    await fixture.whenStable();
+    const instance = fixture.componentInstance;
+    // Inject a rendered image URL so <img> is mounted inside .ms-hero-stage
+    instance.ImageVariantCards = instance.ImageVariantCards.map((c) => ({
+      ...c,
+      ImageUrl: 'https://example.test/hero.png',
+    }));
+    instance.IsPinCommentMode = true;
+    fixture.detectChanges();
+
+    const heroCanvas = query(fixture, '[data-testid="image-hero-canvas"]')!;
+    const heroStage = query(fixture, '[data-testid="image-hero-stage"]')!;
+    const heroImg = query(fixture, 'img.ms-hero-img') as HTMLImageElement;
+    Object.defineProperty(heroImg, 'naturalWidth', { value: 1000, configurable: true });
+    Object.defineProperty(heroImg, 'naturalHeight', { value: 1000, configurable: true });
+    const mockBox = {
+      left: 0,
+      top: 0,
+      width: 400,
+      height: 200,
+      right: 400,
+      bottom: 200,
+      x: 0,
+      y: 0,
+      toJSON: () => ({}),
+    };
+    vi.spyOn(heroImg, 'getBoundingClientRect').mockReturnValue(mockBox);
+    vi.spyOn(heroStage, 'getBoundingClientRect').mockReturnValue(mockBox);
+
+    // 1. Click in empty left pillarbox margin (x=50 < contained.Left=100) MUST be rejected
+    heroCanvas.dispatchEvent(new MouseEvent('click', { clientX: 50, clientY: 100, bubbles: true }));
+    fixture.detectChanges();
+    expect(instance.PendingRegionPin).toBeNull();
+
+    // 2. Click inside contained image at (150, 50) -> (150-100)/200 = 0.25, 50/200 = 0.25
+    heroCanvas.dispatchEvent(new MouseEvent('click', { clientX: 150, clientY: 50, bubbles: true }));
+    fixture.detectChanges();
+    expect(instance.PendingRegionPin).toEqual({ X: 0.25, Y: 0.25 });
+    expect(instance.HeroOverlayBounds).toEqual({
+      OffsetLeft: 100,
+      OffsetTop: 0,
+      Width: 200,
+      Height: 200,
+    });
+
+    fixture.destroy();
+  });
+
+  it('F-9: validates prerequisites, returns error on RunView failure, and rolls back orphan child artifact + version when rendition or link save fails', async () => {
+    const svc = new MediaStudioPublishService();
+    const spec = createSampleImageSpec('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa');
+    const meta = BuildMediaPublishMetadata(spec, { SelectedVariantID: 'var-1' });
+
+    // 1. Missing MJ: Artifacts EntityInfo fails BEFORE writing anything
+    const getObjMissingEntity = vi.fn();
+    const missingEntityRes = await svc.PublishMediaCut({
+      Provider: createProviderMock({
+        EntityByName: vi.fn().mockReturnValue(undefined),
+        GetEntityObject: getObjMissingEntity,
+      }),
+      CurrentUser: TEST_USER,
+      SourceArtifactID: spec.ProjectID,
+      SourceArtifactVersionID: 'ver-src-1',
+      Title: 'Should Fail Early',
+      Metadata: meta,
+    });
+    expect(missingEntityRes.Success).toBe(false);
+    expect(getObjMissingEntity).not.toHaveBeenCalled();
+
+    // 2. Failed RunView on MJ: Record Links fails without creating duplicate child artifact
+    vi.spyOn(RunView, 'FromMetadataProvider').mockReturnValue({
+      RunView: vi.fn().mockResolvedValue({ Success: false, ErrorMessage: 'Link query timed out' }),
+    } as unknown as RunView);
+    const getObjQueryFail = vi.fn();
+    const queryFailRes = await svc.PublishMediaCut({
+      Provider: createProviderMock({ GetEntityObject: getObjQueryFail }),
+      CurrentUser: TEST_USER,
+      SourceArtifactID: spec.ProjectID,
+      SourceArtifactVersionID: 'ver-src-1',
+      Title: 'Should Fail On Link Query',
+      Metadata: meta,
+    });
+    expect(queryFailRes.Success).toBe(false);
+    expect(queryFailRes.ErrorMessage).toContain('Link query timed out');
+    expect(getObjQueryFail).not.toHaveBeenCalled();
+
+    // 3. Rendition Save() failure rolls back newly created child version AND child artifact (zero orphans)
+    vi.spyOn(RunView, 'FromMetadataProvider').mockReturnValue({
+      RunView: vi.fn().mockResolvedValue({ Success: true, Results: [] }),
+    } as unknown as RunView);
+    const deletedEntities: string[] = [];
+    const rollbackProvider = createProviderMock({
+      GetEntityObject: vi.fn().mockImplementation(async (entityName: string) => ({
+        ID: `${entityName}-new`,
+        NewRecord: vi.fn(),
+        Load: vi.fn().mockResolvedValue(false),
+        Save: vi.fn().mockResolvedValue(entityName !== 'MJ: Artifact Renditions'),
+        Delete: vi.fn().mockImplementation(async () => {
+          deletedEntities.push(entityName);
+          return true;
+        }),
+        LatestResult: { CompleteMessage: 'Rendition constraint failed' },
+      })),
+    });
+
+    const rollbackRes = await svc.PublishMediaCut({
+      Provider: rollbackProvider,
+      CurrentUser: TEST_USER,
+      SourceArtifactID: spec.ProjectID,
+      SourceArtifactVersionID: 'ver-src-1',
+      Title: 'Should Rollback',
+      Metadata: meta,
+    });
+    expect(rollbackRes.Success).toBe(false);
+    expect(deletedEntities).toEqual(['MJ: Artifact Versions', 'MJ: Artifacts']);
+  });
+
+  it('F-10: stores pulled queries and views in DataBindingsById with proper IDs (never in ArtifactVersionID) and resolves latest ArtifactVersionID for artifacts', async () => {
+    vi.spyOn(BrandKitEngine, 'GetProviderInstance').mockReturnValue({
+      Config: vi.fn().mockResolvedValue(undefined),
+      BrandKits: [],
+    } as unknown as BrandKitEngine);
+    vi.spyOn(RunView, 'FromMetadataProvider').mockReturnValue({
+      RunView: vi.fn().mockImplementation(async (params: { EntityName: string }) => {
+        if (params.EntityName === 'MJ: Artifact Versions') {
+          return { Success: true, Results: [{ ID: 'ver-resolved-latest-99' }] };
+        }
+        return { Success: true, Results: [] };
+      }),
+    } as unknown as RunView);
+
+    const spec = createSampleVideoSpec();
+    const fixture = renderComponentFixture(MediaStudioComponent, {
+      imports: [ArtifactsModule],
+      inputs: {
+        Provider: createProviderMock(),
+        ArtifactVersion: createMockVersion(JSON.stringify(spec), { ArtifactID: spec.ProjectID }),
+        ArtifactTypeName: 'Video Production',
+      },
+    });
+    await fixture.whenStable();
+    const instance = fixture.componentInstance;
+
+    await instance.OnSourceSelected({
+      Spec: {
+        SourceKind: 'saved_query',
+        TargetId: 'qry-abc-123',
+        VersionId: null,
+        DisplayMode: 'live',
+        RefreshPolicy: 'on_open',
+      },
+      Label: 'Quarterly Pipeline Query',
+      QueryName: 'QuarterlyPipeline',
+    });
+    await instance.OnSourceSelected({
+      Spec: {
+        SourceKind: 'user_view',
+        TargetId: 'view-def-456',
+        VersionId: null,
+        DisplayMode: 'live',
+        RefreshPolicy: 'on_open',
+      },
+      Label: 'Enterprise Accounts View',
+      EntityName: 'Accounts',
+      ViewName: 'Enterprise Accounts',
+      ViewTypeID: 'vt-grid',
+    });
+    await instance.OnSourceSelected({
+      Spec: {
+        SourceKind: 'artifact',
+        TargetId: 'art-ghi-789',
+        VersionId: null,
+        DisplayMode: 'live',
+        RefreshPolicy: 'on_open',
+      },
+      Label: 'Q4 Memo Doc',
+      ArtifactTypeName: 'Markdown Document',
+    });
+
+    const bindings = Object.values(instance.Spec!.DataBindingsById);
+    const queryBinding = bindings.find((b) => b.SourceKind === 'Query');
+    expect(queryBinding?.QueryID).toBe('qry-abc-123');
+    expect(queryBinding?.ArtifactVersionID).toBeUndefined();
+
+    const viewBinding = bindings.find((b) => b.SourceKind === 'View');
+    expect(viewBinding?.EntityName).toBe('Accounts');
+    expect(viewBinding?.Parameters?.['ViewID']).toBe('view-def-456');
+    expect(viewBinding?.ArtifactVersionID).toBeUndefined();
+
+    const sources = Object.values(instance.Spec!.SourcesById);
+    expect(sources.find((s) => s.Kind === 'query')?.ArtifactVersionID).toBeUndefined();
+    expect(sources.find((s) => s.Kind === 'view')?.ArtifactVersionID).toBeUndefined();
+    const artSource = sources.find((s) => s.Kind === 'artifact');
+    expect(artSource?.ArtifactVersionID).toBe('ver-resolved-latest-99');
+
+    fixture.destroy();
+  });
+
+  it('F-11: persists dismissed suggestions via host ContentCommitted with updated Configuration so they stay dismissed after reload', async () => {
+    vi.spyOn(BrandKitEngine, 'GetProviderInstance').mockReturnValue({
+      Config: vi.fn().mockResolvedValue(undefined),
+      BrandKits: [],
+    } as unknown as BrandKitEngine);
+    vi.spyOn(RunView, 'FromMetadataProvider').mockReturnValue({
+      RunView: vi.fn().mockResolvedValue({ Success: true, Results: [] }),
+    } as unknown as RunView);
+
+    const spec = createSampleImageSpec('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa');
+    const version = createMockVersion(JSON.stringify(spec), {
+      Configuration: JSON.stringify({
+        suggestions: [
+          {
+            SuggestionID: 'sug-dismiss-1',
+            Domain: 'media',
+            TargetKind: 'image-prompt',
+            IterationID: 'iter-1',
+            OriginalValue: 'Old prompt',
+            ProposedValue: 'Proposed prompt',
+            AuthorName: 'Director',
+            Status: 'Pending',
+          },
+        ],
+      }),
+    });
+
+    const fixture = renderComponentFixture(MediaStudioComponent, {
+      imports: [ArtifactsModule],
+      inputs: {
+        Provider: createProviderMock(),
+        ArtifactVersion: version,
+        ArtifactTypeName: 'Image Production',
+      },
+    });
+    await fixture.whenStable();
+    fixture.detectChanges();
+
+    const committed: string[] = [];
+    fixture.componentInstance.ContentCommitted.subscribe((c) => committed.push(c));
+
+    click(fixture, '[data-testid="reject-suggestion-sug-dismiss-1"]');
+    fixture.detectChanges();
+
+    expect(fixture.componentInstance.PendingSuggestions).toHaveLength(0);
+    expect(committed).toHaveLength(1);
+    expect(version.Configuration).toContain('"Status":"Rejected"');
+    fixture.destroy();
+    TestBed.resetTestingModule();
+
+    // Reload from persisted Configuration -> suggestion MUST remain dismissed!
+    const reloaded = renderComponentFixture(MediaStudioComponent, {
+      imports: [ArtifactsModule],
+      inputs: {
+        Provider: createProviderMock(),
+        ArtifactVersion: createMockVersion(committed[0], {
+          ID: 'ver-media-2',
+          Configuration: version.Configuration,
+        }),
+        ArtifactTypeName: 'Image Production',
+      },
+    });
+    await reloaded.whenStable();
+    expect(reloaded.componentInstance.PendingSuggestions).toHaveLength(0);
+    reloaded.destroy();
+  });
+
+  it('F-14: Readonly hides publish, blocks Brand Kit mutations, and persists comments separately without mutating the spec or emitting ContentCommitted', async () => {
+    vi.spyOn(BrandKitEngine, 'GetProviderInstance').mockReturnValue({
+      Config: vi.fn().mockResolvedValue(undefined),
+      BrandKits: [],
+    } as unknown as BrandKitEngine);
+    vi.spyOn(RunView, 'FromMetadataProvider').mockReturnValue({
+      RunView: vi.fn().mockResolvedValue({ Success: true, Results: [] }),
+    } as unknown as RunView);
+
+    const spec = createSampleImageSpec();
+    const initialAnnotationCount = Object.keys(spec.Image.RegionAnnotations).length;
+    const fixture = renderComponentFixture(MediaStudioComponent, {
+      imports: [ArtifactsModule],
+      inputs: {
+        Provider: createProviderMock(),
+        ArtifactVersion: createMockVersion(JSON.stringify(spec), { ArtifactID: spec.ProjectID }),
+        ArtifactTypeName: 'Image Production',
+        ActiveBrandKitsOverride: createSampleBrandKits(),
+        Readonly: true,
+      },
+    });
+    await fixture.whenStable();
+    fixture.detectChanges();
+
+    const instance = fixture.componentInstance;
+    const committed: string[] = [];
+    instance.ContentCommitted.subscribe((c) => committed.push(c));
+
+    // Publish hidden & guarded
+    expect(query(fixture, '[data-testid="media-studio-publish-btn"]')).toBeNull();
+    instance.OpenPublishModal();
+    expect(instance.ShowPublishModal).toBe(false);
+
+    // Brand Kit disabled & guarded
+    const brandBadge = query(fixture, '[data-testid="media-studio-brand-kit-badge"]') as HTMLButtonElement;
+    expect(brandBadge.disabled).toBe(true);
+    instance.OpenBrandKitPicker();
+    expect(instance.ShowBrandKitPickerModal).toBe(false);
+    instance.OnBrandKitSelected(createSampleBrandKits()[0]);
+    expect(instance.Spec?.BrandKitID).toBeUndefined();
+
+    // Comments persist separately in MJ: Conversations without mutating Spec.Image.RegionAnnotations or emitting ContentCommitted
+    instance.PendingRegionPin = { X: 0.4, Y: 0.6 };
+    instance.DraftCommentBody = 'Looks crisp!';
+    await instance.SubmitAnchoredComment();
+    fixture.detectChanges();
+
+    expect(committed).toHaveLength(0);
+    expect(Object.keys(instance.ImageSpec!.Image.RegionAnnotations)).toHaveLength(
+      initialAnnotationCount,
+    );
+    expect(instance.CommentThreads[0].Body).toBe('Looks crisp!');
+    expect(instance.CommentThreads[0].ConversationID).toBeTruthy();
+    expect(instance.ActiveVariantAnnotations.length).toBe(initialAnnotationCount + 1);
+
+    fixture.destroy();
   });
 });

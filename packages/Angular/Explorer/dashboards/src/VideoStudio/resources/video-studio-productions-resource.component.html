@@ -329,6 +329,11 @@
                       ></mj-empty-state>
                     </div>
                   } @else if (SelectedVersionEntity) {
+                    @if (StudioSaveError) {
+                      <mj-alert Variant="error" data-testid="production-save-error">
+                        {{ StudioSaveError }}
+                      </mj-alert>
+                    }
                     <mj-media-studio
                       data-testid="production-overview-viewer"
                       [ArtifactVersion]="SelectedVersionEntity"
@@ -338,7 +343,9 @@
                       [Readonly]="!CanEditSelected"
                       [ShowOpenInStudioButton]="false"
                       [EnvironmentID]="EnvironmentId"
+                      [CanRunGeneration]="CanRunStudioGeneration"
                       (ContentCommitted)="OnStudioContentCommitted($event)"
+                      (GenerationRequested)="OnStudioGenerationRequested($event)"
                       (Published)="OnStudioPublished($event)"
                     ></mj-media-studio>
                   }

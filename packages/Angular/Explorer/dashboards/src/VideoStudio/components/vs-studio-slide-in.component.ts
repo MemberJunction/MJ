@@ -248,6 +248,28 @@ export class VSStudioSlideInComponent
     this.NavigationRequest.emit(event);
   }
 
+  /**
+   * Hands a structured media generation prompt to the active `<vs-copilot-panel>` conversation
+   * (either queuing it as `PendingMessage` for an open conversation or seeding `ComposerDraft`).
+   */
+  public DispatchGenerationPrompt(prompt: string): boolean {
+    const trimmed = (prompt ?? '').trim();
+    if (!trimmed) {
+      return false;
+    }
+    const panel = this.CopilotPanel;
+    if (!panel) {
+      return false;
+    }
+    if (this.SlideInState.ConversationId) {
+      panel.PendingMessage = trimmed;
+    } else {
+      panel.ComposerDraft = trimmed;
+    }
+    this.cdr.markForCheck();
+    return true;
+  }
+
   private rebuildEffectiveAppContext(): void {
     this.EffectiveAppContext = this.SlideInState.BuildCombinedAppContext(
       this._pageContext ?? this._appContext,

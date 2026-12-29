@@ -91,6 +91,10 @@
         <mj-alert Variant="warning" data-testid="publish-restricted-data-disclosure">
           <strong>Restricted-Data Governance:</strong> {{ meta.RestrictedDataSummary }}
         </mj-alert>
+      } @else if (IsLoadingGovernance) {
+        <mj-alert Variant="info" data-testid="publish-governance-loading">
+          Checking rendition restricted-data governance…
+        </mj-alert>
       } @else {
         <mj-alert Variant="info" data-testid="publish-open-data-disclosure">
           {{ meta.RestrictedDataSummary }}
@@ -99,7 +103,7 @@
 
       @if (!meta.SourceFileID) {
         <mj-alert Variant="warning" data-testid="publish-missing-file-warning">
-          No rendered file is attached to this output yet. Render or select a storage-backed variant before publishing.
+          {{ meta.UnavailableReason || 'No rendered file is attached to this output yet. Render or select a storage-backed variant before publishing.' }}
         </mj-alert>
       }
 

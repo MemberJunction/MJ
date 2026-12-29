@@ -255,7 +255,10 @@
                 (tabsChanged)="onTabsChanged()"
                 (applyFormRequested)="applyFormRequested.emit($event)"
                 (ContentCommitted)="OnPluginContentCommitted($event)"
-                (SelectionChanged)="SelectionChanged.emit($event)">
+                (SelectionChanged)="SelectionChanged.emit($event)"
+                [CanRunGeneration]="GenerationRequested.observed"
+                (GenerationRequested)="GenerationRequested.emit($event)"
+                (Published)="Published.emit($event)">
               </mj-artifact-type-plugin-viewer>
             </div>
           }

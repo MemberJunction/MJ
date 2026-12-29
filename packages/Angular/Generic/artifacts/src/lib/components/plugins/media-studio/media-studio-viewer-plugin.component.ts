@@ -4,6 +4,7 @@ import {
   Component,
   EventEmitter,
   Input,
+  Output,
   Type,
   inject,
 } from '@angular/core';
@@ -31,7 +32,9 @@ import { VideoProductionStoryboardTabComponent } from '../video-production/video
 import {
   GetMediaKindLabel,
   ParseMediaStudioSpec,
+  type MediaStudioGenerationRequestEvent,
   type MediaStudioOpenInStudioEvent,
+  type MediaStudioPublishResult,
 } from './media-studio.types';
 
 /**
@@ -56,9 +59,12 @@ import {
       [ViewMode]="SyncViewMode || 'edit'"
       [NavigationAnchor]="NavigationAnchor"
       [ShowOpenInStudioButton]="ShowOpenInStudioButton"
+      [CanRunGeneration]="CanRunGeneration !== null ? CanRunGeneration : GenerationRequested.observed"
       (ContentCommitted)="ContentCommitted.emit($event)"
       (SelectionChanged)="OnStudioSelectionChanged($event)"
       (OpenInVideoStudio)="OnOpenInVideoStudio($event)"
+      (Published)="Published.emit($event)"
+      (GenerationRequested)="GenerationRequested.emit($event)"
       (OpenEntityRecord)="OpenEntityRecord?.emit($event)"
     ></mj-media-studio>
   `,
@@ -86,6 +92,10 @@ export class MediaStudioViewerComponent extends BaseArtifactViewerPluginComponen
   @Input() ArtifactTypeName: string | null = null;
   @Input() BrandKitName: string | null = null;
   @Input() ShowOpenInStudioButton = true;
+  @Input() CanRunGeneration: boolean | null = null;
+
+  @Output() Published = new EventEmitter<MediaStudioPublishResult>();
+  @Output() GenerationRequested = new EventEmitter<MediaStudioGenerationRequestEvent>();
 
   public override navigationRequest = new EventEmitter<NavigationRequest>();
 

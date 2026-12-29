@@ -40,6 +40,7 @@ class PluginViewerStub {
   @Input() PreVerifiedFrozenSnapshots: Record<string, PreVerifiedFrozenSnapshotEntry> | null = null;
   @Input('ViewMode') SyncViewMode: ArtifactViewerViewMode | null = null;
   @Input() NavigationAnchor: ArtifactNavigationAnchor | null = null;
+  @Input() CanRunGeneration: boolean | null = null;
   @Output() applyFormRequested = new EventEmitter<InteractiveFormApplyResult>();
   @Output() navigationRequest = new EventEmitter<NavigationRequest>();
   @Output() openEntityRecord = new EventEmitter<{ entityName: string; compositeKey: CompositeKey }>();
@@ -47,6 +48,8 @@ class PluginViewerStub {
   @Output() tabsChanged = new EventEmitter<ArtifactViewerTab[]>();
   @Output() ContentCommitted = new EventEmitter<string>();
   @Output() SelectionChanged = new EventEmitter<ArtifactSelectionAnchor>();
+  @Output() GenerationRequested = new EventEmitter<unknown>();
+  @Output() Published = new EventEmitter<unknown>();
 }
 @Component({ standalone: true, selector: 'mj-code-editor', template: '' })
 class CodeEditorStub { @Input() language = ''; @Input() lineWrapping = false; @Input() readonly = false; @Input() value = ''; }
@@ -851,6 +854,124 @@ describe('ArtifactViewerPanelComponent (DOM) — default read-only security (B3)
     expect(savedRecords).toHaveLength(1);
     expect(savedRecords[0].VersionNumber).toBe(6);
     expect(f.componentInstance.SelectedVersionNumber).toBe(6);
+  });
+
+  it('serializes overlapping OnPluginContentCommitted calls with latest-wins semantics and unique ascending VersionNumbers while preserving Configuration', async () => {
+    let highestDbVersion = 5;
+    let releaseFirstSave!: () => void;
+    const firstSaveGate = new Promise<void>((resolve) => {
+      releaseFirstSave = resolve;
+    });
+    const savedRecords: Array<{ VersionNumber: number; Content: string; Configuration: string | null }> = [];
+    let saveCallIndex = 0;
+
+    const mockProvider = stubEntity<IMetadataProvider & IRunViewProvider & IEntityDataProvider>({
+      CurrentUser: stubEntity<IMetadataProvider['CurrentUser']>({ ID: 'u-1' }),
+      Entities: [],
+      Roles: [],
+      EntityByName: () => undefined,
+      RunView: async <T>(params: RunViewParams): Promise<RunViewResult<T>> => {
+        if (params.EntityName === 'MJ: Artifact Versions' && params.MaxRows === 1) {
+          return stubEntity<RunViewResult<T>>({
+            Success: true,
+            Results: [
+              Object.assign(Object.create(null), {
+                ID: `ver-db-${highestDbVersion}`,
+                VersionNumber: highestDbVersion,
+              }),
+            ],
+            RowCount: 1,
+            TotalRowCount: 1,
+          });
+        }
+        return stubEntity<RunViewResult<T>>({
+          Success: true,
+          Results: [Object.assign(Object.create(null), { ID: 'v1', VersionNumber: 2 })],
+          RowCount: 1,
+          TotalRowCount: 1,
+        });
+      },
+      GetEntityObject: async () => {
+        const callNum = ++saveCallIndex;
+        const rec: {
+          ID: string;
+          ArtifactID: string;
+          UserID: string;
+          VersionNumber: number;
+          Name: string;
+          Content: string;
+          Configuration: string | null;
+          NewRecord: () => void;
+          Save: () => Promise<boolean>;
+        } = {
+          ID: `ver-saved-${callNum}`,
+          ArtifactID: '',
+          UserID: '',
+          VersionNumber: 0,
+          Name: '',
+          Content: '',
+          Configuration: null,
+          NewRecord: () => undefined,
+          Save: async () => {
+            if (callNum === 1) {
+              await firstSaveGate;
+            }
+            highestDbVersion = Math.max(highestDbVersion, rec.VersionNumber);
+            savedRecords.push({
+              VersionNumber: rec.VersionNumber,
+              Content: rec.Content,
+              Configuration: rec.Configuration,
+            });
+            return true;
+          },
+        };
+        return rec;
+      },
+    });
+
+    const notification = { CreateSimpleNotification: vi.fn() };
+    const initialConfig = JSON.stringify({
+      suggestions: [{ SuggestionID: 'sug-keep', Status: 'Rejected' }],
+    });
+    vi.spyOn(ArtifactViewerPanelComponent.prototype, 'ngOnInit').mockResolvedValue(undefined);
+    const f = renderComponentFixture(ArtifactViewerPanelComponent, {
+      imports: CHILDREN,
+      declarations: [ArtifactViewerPanelComponent],
+      providers: [
+        { provide: MJNotificationService, useValue: notification },
+        { provide: ArtifactFileService, useValue: fileServiceStub },
+      ],
+      inputs: { artifactId: 'a1', canEdit: true, Provider: mockProvider },
+      setup: (c) => {
+        c.isLoading = false;
+        c.error = null;
+        c.artifact = stubEntity<MJArtifactEntity>({ ID: 'a1', Name: 'Q3 Report' });
+        c.allVersions = [VERSION];
+        c.selectedVersionNumber = 2;
+        c.artifactVersion = stubEntity<MJArtifactVersionEntity>({
+          ID: 'v1',
+          VersionNumber: 2,
+          Name: 'Q3 Report',
+          Configuration: initialConfig,
+        });
+        c.CurrentUser = stubEntity<NonNullable<ArtifactViewerPanelComponent['CurrentUser']>>({ ID: 'u-1' });
+      },
+    });
+
+    // Trigger three overlapping commits while the first save is paused mid-flight
+    const p1 = f.componentInstance.OnPluginContentCommitted('# Edit 1');
+    const p2 = f.componentInstance.OnPluginContentCommitted('# Edit 2 (superseded)');
+    const p3 = f.componentInstance.OnPluginContentCommitted('# Edit 3 (latest)');
+
+    releaseFirstSave();
+    await Promise.all([p1, p2, p3]);
+
+    // First save writes v6 (# Edit 1), then latest-wins drains v7 (# Edit 3) — zero duplicate VersionNumbers!
+    expect(savedRecords.map((r) => r.VersionNumber)).toEqual([6, 7]);
+    expect(savedRecords.map((r) => r.Content)).toEqual(['# Edit 1', '# Edit 3 (latest)']);
+    expect(savedRecords[0].Configuration).toContain('sug-keep');
+    expect(savedRecords[1].Configuration).toContain('sug-keep');
+    expect(f.componentInstance.SelectedVersionNumber).toBe(7);
   });
 
   it('P0-19: OnPrintDisplayContent isolates DisplayMarkdown in sandbox="allow-modals allow-scripts" iframe with CSP nonce and without document.write or window.open', () => {

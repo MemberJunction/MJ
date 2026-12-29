@@ -1,4 +1,4 @@
-import { Component, Input, OnInit, Type } from '@angular/core';
+import { ChangeDetectorRef, Component, EventEmitter, Input, OnInit, Output, Type, inject } from '@angular/core';
 import { DataSnapshot, LogError } from '@memberjunction/core';
 import { BrandKitEngine, MJArtifactVersionEntity } from '@memberjunction/core-entities';
 import { RegisterClass, UUIDsEqual } from '@memberjunction/global';
@@ -12,13 +12,22 @@ import {
   type VideoGenerationSpec,
   type VideoRenderedFormatOutput,
 } from '@memberjunction/video-studio-core';
-import type { VideoMediaProjectSpec } from '@memberjunction/artifacts-core';
+import type { MediaProjectSpec, VideoMediaProjectSpec } from '@memberjunction/artifacts-core';
 import { IArtifactPreviewComponent } from '../../../interfaces/artifact-viewer-plugin.interface';
 import {
+  ArtifactNavigationAnchor,
+  ArtifactSelectionAnchor,
   ArtifactViewerTab,
+  ArtifactViewerViewMode,
   BaseArtifactViewerPluginComponent,
+  NavigationRequest,
 } from '../../base-artifact-viewer.component';
 import { VideoProductionArtifactPreviewComponent } from '../../previews/video-production-artifact-preview.component';
+import {
+  type MediaStudioGenerationRequestEvent,
+  type MediaStudioOpenInStudioEvent,
+  type MediaStudioPublishResult,
+} from '../media-studio/media-studio.types';
 import { type VideoBeatStripItem } from './video-beat-strip.component';
 import {
   BuildBriefMarkdown,
@@ -49,6 +58,8 @@ export class VideoProductionViewerComponent
   extends BaseArtifactViewerPluginComponent
   implements OnInit
 {
+  private readonly cdr = inject(ChangeDetectorRef);
+
   public static readonly PreviewComponentType: Type<IArtifactPreviewComponent> =
     VideoProductionArtifactPreviewComponent;
 
@@ -60,7 +71,16 @@ export class VideoProductionViewerComponent
    * Optional pre-resolved brand kit display name provided by a host surface.
    */
   @Input() BrandKitName: string | null = null;
+  @Input() ArtifactTypeName: string | null = 'Video Production';
+  @Input() ShowOpenInStudioButton = true;
+  @Input() CanRunGeneration: boolean | null = null;
 
+  @Output() Published = new EventEmitter<MediaStudioPublishResult>();
+  @Output() GenerationRequested = new EventEmitter<MediaStudioGenerationRequestEvent>();
+
+  public override navigationRequest = new EventEmitter<NavigationRequest>();
+
+  public IsUnifiedMediaSpec = false;
   public Spec: VideoGenerationSpec | null = null;
   public AvailableFormats: VideoFormat[] = [];
   public SelectedFormat: VideoFormat = '16:9';
@@ -69,6 +89,10 @@ export class VideoProductionViewerComponent
 
   private cachedAsOfInput: string | undefined = undefined;
   private cachedAsOfText = '';
+
+  public override get SupportsInlineEdit(): boolean {
+    return this.IsUnifiedMediaSpec;
+  }
 
   public override get hasDisplayContent(): boolean {
     return true;
@@ -85,7 +109,28 @@ export class VideoProductionViewerComponent
   ): void {
     if (!isFirstChange) {
       this.parseSpec();
+      this.cdr.markForCheck();
     }
+  }
+
+  protected override onViewerViewModeChanged(_mode: ArtifactViewerViewMode): void {
+    this.cdr.markForCheck();
+  }
+
+  protected override onNavigationAnchorChanged(_anchor: ArtifactNavigationAnchor): void {
+    this.cdr.markForCheck();
+  }
+
+  public OnStudioSelectionChanged(anchor: ArtifactSelectionAnchor): void {
+    this.SelectionChanged.emit(anchor);
+  }
+
+  public OnOpenInVideoStudio(event: MediaStudioOpenInStudioEvent): void {
+    this.navigationRequest.emit({
+      appName: 'Video Studio',
+      navItemName: 'Productions',
+      queryParams: { production: event.ArtifactID },
+    });
   }
 
   public get Title(): string {
@@ -454,6 +499,7 @@ export class VideoProductionViewerComponent
   }
 
   private parseSpec(): void {
+    this.IsUnifiedMediaSpec = false;
     this.Spec = null;
     this.AvailableFormats = [];
     this.InlineTracks = [];
@@ -465,17 +511,25 @@ export class VideoProductionViewerComponent
       return;
     }
 
-    const rawParsed = this.parseJsonContent<VideoGenerationSpec | VideoMediaProjectSpec>();
+    const rawParsed = this.parseJsonContent<VideoGenerationSpec | MediaProjectSpec>();
     if (!rawParsed || typeof rawParsed !== 'object' || Array.isArray(rawParsed)) {
       return;
     }
 
     let parsed: VideoGenerationSpec | null = null;
-    if ('MediaKind' in rawParsed && rawParsed.MediaKind === 'video' && 'Video' in rawParsed) {
-      try {
-        parsed = MediaProjectSpecToVideoGenerationSpec(rawParsed as VideoMediaProjectSpec);
-      } catch {
-        parsed = null;
+    if (
+      'MediaKind' in rawParsed &&
+      (rawParsed.MediaKind === 'video' ||
+        rawParsed.MediaKind === 'image' ||
+        rawParsed.MediaKind === 'audio')
+    ) {
+      this.IsUnifiedMediaSpec = true;
+      if (rawParsed.MediaKind === 'video' && 'Video' in rawParsed) {
+        try {
+          parsed = MediaProjectSpecToVideoGenerationSpec(rawParsed as VideoMediaProjectSpec);
+        } catch {
+          parsed = null;
+        }
       }
     } else if (
       'Film' in rawParsed &&

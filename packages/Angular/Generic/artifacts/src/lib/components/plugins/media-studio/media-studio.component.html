@@ -21,6 +21,7 @@
           type="button"
           class="ms-brand-badge"
           [class.ms-brand-badge--attention]="BrandKitPolicy?.Mode === 'selection-required'"
+          [disabled]="Readonly"
           data-testid="media-studio-brand-kit-badge"
           (click)="OpenBrandKitPicker()"
         >
@@ -65,25 +66,27 @@
           </button>
         }
 
-        <button
-          type="button"
-          mjButton
-          size="sm"
-          variant="primary"
-          data-testid="media-studio-publish-btn"
-          (click)="OpenPublishModal()"
-        >
-          <i class="fa-solid fa-cloud-arrow-up" aria-hidden="true"></i>
-          <span>
-            @if (MediaKind === 'image') {
-              Publish Image
-            } @else if (MediaKind === 'audio') {
-              Publish Audio Cut
-            } @else {
-              Publish Cut
-            }
-          </span>
-        </button>
+        @if (!Readonly) {
+          <button
+            type="button"
+            mjButton
+            size="sm"
+            variant="primary"
+            data-testid="media-studio-publish-btn"
+            (click)="OpenPublishModal()"
+          >
+            <i class="fa-solid fa-cloud-arrow-up" aria-hidden="true"></i>
+            <span>
+              @if (MediaKind === 'image') {
+                Publish Image
+              } @else if (MediaKind === 'audio') {
+                Publish Audio Cut
+              } @else {
+                Publish Cut
+              }
+            </span>
+          </button>
+        }
 
         @if (ShowOpenInStudioButton) {
           <button
@@ -108,16 +111,18 @@
           <i class="fa-solid fa-palette" aria-hidden="true"></i>
           <span>{{ selectionNotice }}</span>
         </div>
-        <button
-          type="button"
-          mjButton
-          size="sm"
-          variant="primary"
-          data-testid="brand-kit-choose-now-btn"
-          (click)="OpenBrandKitPicker()"
-        >
-          Choose Brand Kit
-        </button>
+        @if (!Readonly) {
+          <button
+            type="button"
+            mjButton
+            size="sm"
+            variant="primary"
+            data-testid="brand-kit-choose-now-btn"
+            (click)="OpenBrandKitPicker()"
+          >
+            Choose Brand Kit
+          </button>
+        }
       </div>
     } @else if (BrandKitFallbackNotice; as fallbackNotice) {
       <mj-alert Variant="info" data-testid="brand-kit-neutral-fallback-banner">
@@ -268,50 +273,67 @@
                 data-testid="image-hero-canvas"
                 (click)="OnHeroCanvasClick($event)"
               >
-                @if (hero.ImageUrl) {
-                  <img class="ms-hero-img" [src]="hero.ImageUrl" [alt]="hero.Variant.Label || imgSpec.Title" />
-                } @else {
-                  <div class="ms-hero-placeholder">
-                    <i class="fa-solid fa-wand-magic-sparkles" aria-hidden="true"></i>
-                    <span>{{ hero.Variant.Label || hero.Variant.VariantID }} · {{ hero.Variant.Width }}×{{ hero.Variant.Height }} {{ hero.Variant.Format.toUpperCase() }}</span>
-                  </div>
-                }
-
-                <!-- Normalized [0..1] ImageRegion Comment Pins -->
-                @for (ann of ActiveVariantAnnotations; track ann.AnnotationID; let i = $index) {
-                  <button
-                    type="button"
-                    class="ms-region-pin"
-                    [class.ms-region-pin--active]="SelectedAnnotationID === ann.AnnotationID"
-                    [style.left.%]="ann.X * 100"
-                    [style.top.%]="ann.Y * 100"
-                    [title]="ann.Label || ann.Note || 'Region pin'"
-                    [attr.data-testid]="'image-region-pin-' + ann.AnnotationID"
-                    (click)="$event.stopPropagation(); SelectRegionAnnotation(ann)"
-                  >
-                    {{ i + 1 }}
-                  </button>
-                  @if (ann.Width && ann.Height) {
-                    <div
-                      class="ms-region-box"
-                      [style.left.%]="ann.X * 100"
-                      [style.top.%]="ann.Y * 100"
-                      [style.width.%]="ann.Width * 100"
-                      [style.height.%]="ann.Height * 100"
-                    ></div>
+                <div class="ms-hero-stage" #heroStage data-testid="image-hero-stage">
+                  @if (hero.ImageUrl) {
+                    <img
+                      #heroImage
+                      class="ms-hero-img"
+                      [src]="hero.ImageUrl"
+                      [alt]="hero.Variant.Label || imgSpec.Title"
+                      (load)="OnHeroImageLoaded()"
+                    />
+                  } @else {
+                    <div class="ms-hero-placeholder">
+                      <i class="fa-solid fa-wand-magic-sparkles" aria-hidden="true"></i>
+                      <span>{{ hero.Variant.Label || hero.Variant.VariantID }} · {{ hero.Variant.Width }}×{{ hero.Variant.Height }} {{ hero.Variant.Format.toUpperCase() }}</span>
+                    </div>
                   }
-                }
 
-                @if (PendingRegionPin; as pending) {
-                  <span
-                    class="ms-region-pin ms-region-pin--pending"
-                    [style.left.%]="pending.X * 100"
-                    [style.top.%]="pending.Y * 100"
-                    data-testid="image-region-pin-pending"
+                  <!-- Normalized [0..1] ImageRegion Comment Pins aligned strictly to rendered image box -->
+                  <div
+                    class="ms-hero-pin-overlay"
+                    data-testid="image-hero-pin-overlay"
+                    [style.left.px]="HeroOverlayBounds ? HeroOverlayBounds.OffsetLeft : null"
+                    [style.top.px]="HeroOverlayBounds ? HeroOverlayBounds.OffsetTop : null"
+                    [style.width.px]="HeroOverlayBounds ? HeroOverlayBounds.Width : null"
+                    [style.height.px]="HeroOverlayBounds ? HeroOverlayBounds.Height : null"
                   >
-                    +
-                  </span>
-                }
+                    @for (ann of ActiveVariantAnnotations; track ann.AnnotationID; let i = $index) {
+                      <button
+                        type="button"
+                        class="ms-region-pin"
+                        [class.ms-region-pin--active]="SelectedAnnotationID === ann.AnnotationID"
+                        [style.left.%]="ann.X * 100"
+                        [style.top.%]="ann.Y * 100"
+                        [title]="ann.Label || ann.Note || 'Region pin'"
+                        [attr.data-testid]="'image-region-pin-' + ann.AnnotationID"
+                        (click)="$event.stopPropagation(); SelectRegionAnnotation(ann)"
+                      >
+                        {{ i + 1 }}
+                      </button>
+                      @if (ann.Width && ann.Height) {
+                        <div
+                          class="ms-region-box"
+                          [style.left.%]="ann.X * 100"
+                          [style.top.%]="ann.Y * 100"
+                          [style.width.%]="ann.Width * 100"
+                          [style.height.%]="ann.Height * 100"
+                        ></div>
+                      }
+                    }
+
+                    @if (PendingRegionPin; as pending) {
+                      <span
+                        class="ms-region-pin ms-region-pin--pending"
+                        [style.left.%]="pending.X * 100"
+                        [style.top.%]="pending.Y * 100"
+                        data-testid="image-region-pin-pending"
+                      >
+                        +
+                      </span>
+                    }
+                  </div>
+                </div>
               </div>
             } @else {
               <mj-empty-state
@@ -485,12 +507,18 @@
                 data-testid="image-negative-prompt-input"
               />
               @if (!Readonly) {
+                @if (!IsGenerationAvailable) {
+                  <mj-alert Variant="info" data-testid="image-generation-unavailable-notice">
+                    Image generation requires an active Media Studio agent host. Open in Video Studio or mention &#64;Agent in a pinned comment to generate new variants.
+                  </mj-alert>
+                }
                 <div class="ms-composer-actions">
                   <button
                     type="button"
                     mjButton
                     size="sm"
                     variant="primary"
+                    [disabled]="!IsGenerationAvailable"
                     data-testid="image-prompt-submit-btn"
                     (click)="SubmitImagePrompt()"
                   >
@@ -659,7 +687,8 @@
                           [attr.min]="slot.Min ?? null"
                           [attr.max]="slot.Max ?? null"
                           [attr.data-testid]="'slot-input-' + slot.Key"
-                          (ngModelChange)="UpdateBeatSlotValue(slot, $event)"
+                          (ngModelChange)="OnSlotDraftChange(slot, $event)"
+                          (blur)="FlushPendingSpecCommit()"
                         />
                       } @else {
                         <input
@@ -668,7 +697,8 @@
                           [ngModel]="GetSlotInputValue(slot)"
                           [disabled]="Readonly"
                           [attr.data-testid]="'slot-input-' + slot.Key"
-                          (ngModelChange)="UpdateBeatSlotValue(slot, $event)"
+                          (ngModelChange)="OnSlotDraftChange(slot, $event)"
+                          (blur)="FlushPendingSpecCommit()"
                         />
                       }
                     </label>
@@ -701,7 +731,8 @@
                     [ngModel]="line"
                     [disabled]="Readonly"
                     [attr.data-testid]="'beat-copy-line-' + idx"
-                    (ngModelChange)="UpdateBeatOnScreenText(idx, $event)"
+                    (ngModelChange)="OnBeatOnScreenTextDraftChange(idx, $event)"
+                    (blur)="FlushPendingSpecCommit()"
                   />
                 }
               </div>
@@ -848,7 +879,8 @@
                         [ngModel]="line.Text"
                         [disabled]="Readonly"
                         [attr.data-testid]="'audio-line-input-' + line.Meta.LineID"
-                        (ngModelChange)="UpdateAudioLineText(line.Meta.LineID, $event)"
+                        (ngModelChange)="OnAudioLineTextDraftChange(line.Meta.LineID, $event)"
+                        (blur)="FlushPendingSpecCommit()"
                       ></textarea>
                     </div>
                   }
@@ -980,7 +1012,10 @@
                   }
                 </div>
                 @if (thread.AgentReply) {
-                  <div class="ms-comment-item__reply">{{ thread.AgentReply }}</div>
+                  <div class="ms-comment-item__reply" data-testid="media-comment-agent-reply">{{ thread.AgentReply }}</div>
+                }
+                @if (thread.AgentError) {
+                  <div class="ms-comment-item__error" data-testid="media-comment-agent-error">{{ thread.AgentError }}</div>
                 }
               </article>
             }
@@ -1041,6 +1076,7 @@
       [Visible]="ShowPublishModal"
       [Metadata]="PublishMetadata"
       [IsPublishing]="IsPublishing"
+      [IsLoadingGovernance]="IsLoadingPublishGovernance"
       [AllowAudioCutToggle]="MediaKind === 'video'"
       [ErrorMessage]="PublishError"
       (TargetKindChanged)="OnPublishTargetKindChanged($event)"

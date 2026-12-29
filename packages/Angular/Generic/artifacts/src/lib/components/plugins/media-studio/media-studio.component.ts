@@ -2,7 +2,9 @@ import {
   ChangeDetectionStrategy,
   ChangeDetectorRef,
   Component,
+  ElementRef,
   EventEmitter,
+  HostListener,
   Input,
   OnDestroy,
   OnInit,
@@ -15,6 +17,7 @@ import {
   BrandKitEngine,
   MJArtifactVersionEntity,
   MJBrandKitEntity,
+  MJConversationDetailEntity,
   MJConversationEntity,
 } from '@memberjunction/core-entities';
 import {
@@ -78,6 +81,11 @@ import {
 import { type UniversalEmbedSelectionEvent } from '../../universal-embed-picker/universal-embed-picker.component';
 import { DocumentCollaborationService } from '../../../services/document-collaboration.service';
 import {
+  ApplyThreadResolvedState,
+  ParseAnchorMetadataRecord,
+  ReadThreadResolvedState,
+} from '../../../utils/artifact-comment-sync.util';
+import {
   ReadArtifactVersionConfigurationSafe,
   UpsertArtifactSuggestionInVersionConfiguration,
 } from '../../../utils/artifact-suggestion-normalizer.util';
@@ -91,6 +99,7 @@ import { MediaStudioPublishService } from './media-studio-publish.service';
 import {
   BuildMediaPublishMetadata,
   BuildTranscriptCuesFromMediaSpec,
+  ComputeContainedImageRect,
   ExtractMediaSidecarFileIds,
   FindPrimaryAudioRendition,
   FormatImageRegionAnchorLabel,
@@ -103,6 +112,7 @@ import {
   GetMediaKindLabel,
   IsMediaRecordActive,
   ParseMediaStudioSpec,
+  ResolveTimelineCommentAnchorAtPlayhead,
   SerializeMediaStudioSpec,
   type MediaImageVariantCard,
   type MediaStudioCommentThread,
@@ -115,6 +125,7 @@ import {
 
 const DEFAULT_COMMENT_RANGE_TICKS = 3_000; // Default 3-second highlight span for newly anchored TimelineRange comments
 const MAX_COMMENT_THREADS_FETCH = 100; // Upper bound on anchored comment conversations loaded for one artifact
+const DRAFT_COMMIT_DEBOUNCE_MS = 450; // 450ms debounce before committing free-text/number draft edits to the host
 
 /**
  * Unified reusable L2 `<mj-media-studio>` workspace supporting all three Media artifact modalities:
@@ -147,6 +158,11 @@ export class MediaStudioComponent extends BaseAngularComponent implements OnInit
   private initialized = false;
   private destroyed = false;
   private assetMintSeq = 0;
+  private publishGovernanceSeq = 0;
+  private draftCommitTimer: ReturnType<typeof setTimeout> | null = null;
+  private hasPendingDraftCommit = false;
+  private selfCommittedContents = new Set<string>();
+  private lastLoadedArtifactId: string | null = null;
 
   private _artifactVersion: MJArtifactVersionEntity | null = null;
   private _artifactTypeName: string | null = null;
@@ -157,9 +173,16 @@ export class MediaStudioComponent extends BaseAngularComponent implements OnInit
   private _activeBrandKitsOverride: MediaBrandKitCandidate[] | null = null;
 
   @ViewChild('storagePlayer') public StoragePlayer?: MJStorageMediaPlayerComponent;
+  @ViewChild('heroImage') public HeroImageRef?: ElementRef<HTMLImageElement>;
+  @ViewChild('heroStage') public HeroStageRef?: ElementRef<HTMLElement>;
 
   @Input() ShowOpenInStudioButton = true;
   @Input() EnvironmentID = '';
+  /**
+   * Explicitly advertises whether the enclosing host handles image generation requests
+   * (`GenerationRequested`). When `null` (default), auto-detects `GenerationRequested.observed`.
+   */
+  @Input() CanRunGeneration: boolean | null = null;
 
   @Input()
   public get ArtifactVersion(): MJArtifactVersionEntity | null {
@@ -167,6 +190,14 @@ export class MediaStudioComponent extends BaseAngularComponent implements OnInit
   }
   public set ArtifactVersion(value: MJArtifactVersionEntity | null) {
     if (value !== this._artifactVersion) {
+      if (this.isSelfOriginatedVersionUpdate(value)) {
+        if (typeof value?.Content === 'string') {
+          this.selfCommittedContents.delete(value.Content);
+        }
+        this._artifactVersion = value;
+        this.cdr.markForCheck();
+        return;
+      }
       this._artifactVersion = value;
       if (this.initialized) {
         this.loadFromArtifactVersion();
@@ -263,12 +294,19 @@ export class MediaStudioComponent extends BaseAngularComponent implements OnInit
   public BrandKitPickerReason: string | null = null;
   public ShowPublishModal = false;
   public PublishMetadata: MediaStudioPublishMetadata | null = null;
+  public IsLoadingPublishGovernance = false;
   public IsPublishing = false;
   public PublishError: string | null = null;
   public LastPublishBanner: string | null = null;
   public ShowSourcePicker = false;
   public StatusNotice: string | null = null;
   public CurrentPlayheadMs = 0;
+  public HeroOverlayBounds: {
+    OffsetLeft: number;
+    OffsetTop: number;
+    Width: number;
+    Height: number;
+  } | null = null;
 
   // Image Production state
   public ImageVariantCards: MediaImageVariantCard[] = [];
@@ -353,6 +391,23 @@ export class MediaStudioComponent extends BaseAngularComponent implements OnInit
   ngOnDestroy(): void {
     this.destroyed = true;
     this.assetMintSeq++;
+    this.publishGovernanceSeq++;
+    this.clearPendingDraftCommitTimer();
+  }
+
+  @HostListener('window:resize')
+  public OnWindowResize(): void {
+    this.recomputeHeroOverlayBounds();
+  }
+
+  public get IsGenerationAvailable(): boolean {
+    if (this._readonly) {
+      return false;
+    }
+    if (this.CanRunGeneration !== null) {
+      return this.CanRunGeneration;
+    }
+    return this.GenerationRequested.observed;
   }
 
   // ---------------------------------------------------------------------------
@@ -484,9 +539,43 @@ export class MediaStudioComponent extends BaseAngularComponent implements OnInit
     if (!imgSpec || !activeId) {
       return [];
     }
-    return Object.values(imgSpec.Image.RegionAnnotations ?? {}).filter(
+    const specAnnotations = Object.values(imgSpec.Image.RegionAnnotations ?? {}).filter(
       (a) => a && IsMediaRecordActive(a.DeletedAt) && a.VariantID === activeId,
     );
+    const merged: ImageRegionAnnotation[] = [...specAnnotations];
+    const seenConversationIds = new UUIDSet(
+      merged.map((ann) => ann.ConversationID).filter((id): id is string => Boolean(id)),
+    );
+    for (const thread of this.CommentThreads) {
+      if (thread.Anchor.AnchorType !== 'ImageRegion' || thread.Anchor.VariantID !== activeId) {
+        continue;
+      }
+      const anchor = thread.Anchor;
+      const alreadyPresent =
+        (thread.ConversationID ? seenConversationIds.Has(thread.ConversationID) : false) ||
+        merged.some(
+          (ann) => Math.abs(ann.X - anchor.X) < 0.002 && Math.abs(ann.Y - anchor.Y) < 0.002,
+        );
+      if (!alreadyPresent) {
+        if (thread.ConversationID) {
+          seenConversationIds.Add(thread.ConversationID);
+        }
+        merged.push({
+          AnnotationID: `thread-pin-${thread.ThreadID}`,
+          VariantID: anchor.VariantID,
+          RenditionID: anchor.RenditionID,
+          X: anchor.X,
+          Y: anchor.Y,
+          Width: anchor.Width,
+          Height: anchor.Height,
+          Label: anchor.Label,
+          Note: thread.Body,
+          ConversationID: thread.ConversationID,
+          CreatedAt: thread.CreatedAt,
+        });
+      }
+    }
+    return merged;
   }
 
   public get SelectedVideoFileID(): string | null {
@@ -607,6 +696,9 @@ export class MediaStudioComponent extends BaseAngularComponent implements OnInit
   }
 
   public OpenBrandKitPicker(reason?: string): void {
+    if (this._readonly) {
+      return;
+    }
     this.BrandKitPickerReason =
       reason ??
       (this.BrandKitPolicy?.Mode === 'selection-required' ? this.BrandKitPolicy.Notice : null);
@@ -617,7 +709,9 @@ export class MediaStudioComponent extends BaseAngularComponent implements OnInit
   public OnBrandKitSelected(candidate: MediaBrandKitCandidate): void {
     this.ShowBrandKitPickerModal = false;
     this.BrandKitPickerReason = null;
-    if (!this.Spec) {
+    if (!this.Spec || this._readonly) {
+      this.pendingGenerationAfterBrandKitPick = false;
+      this.cdr.markForCheck();
       return;
     }
 
@@ -649,7 +743,7 @@ export class MediaStudioComponent extends BaseAngularComponent implements OnInit
   }
 
   public OpenPublishModal(targetKind?: MediaStudioPublishTargetKind): void {
-    if (!this.Spec) {
+    if (!this.Spec || this._readonly) {
       return;
     }
     this.PublishError = null;
@@ -660,22 +754,79 @@ export class MediaStudioComponent extends BaseAngularComponent implements OnInit
     });
     this.ShowPublishModal = true;
     this.cdr.markForCheck();
+    void this.hydratePublishGovernance(targetKind);
   }
 
   public OnPublishTargetKindChanged(kind: MediaStudioPublishTargetKind): void {
-    if (!this.Spec) {
+    if (!this.Spec || this._readonly) {
       return;
     }
+    this.PublishError = null;
     this.PublishMetadata = BuildMediaPublishMetadata(this.Spec, {
       SelectedVariantID: this.SelectedVariantID,
       SelectedVideoFormat: this.SelectedVideoFormat,
       TargetKind: kind,
     });
     this.cdr.markForCheck();
+    void this.hydratePublishGovernance(kind);
+  }
+
+  private async hydratePublishGovernance(
+    targetKind?: MediaStudioPublishTargetKind,
+  ): Promise<void> {
+    if (!this.Spec || !this.PublishMetadata) {
+      return;
+    }
+    const provider = this.ProviderToUse;
+    const currentUser = provider?.CurrentUser;
+    const versionId = this._artifactVersion?.ID?.trim();
+    if (!provider || !currentUser || !versionId) {
+      this.IsLoadingPublishGovernance = false;
+      this.cdr.markForCheck();
+      return;
+    }
+
+    const seq = ++this.publishGovernanceSeq;
+    const activeTargetKind = targetKind ?? this.PublishMetadata.TargetKind;
+    this.IsLoadingPublishGovernance = true;
+    this.cdr.markForCheck();
+
+    const gov = await this.publishService.LoadPersistedRenditionGovernance({
+      Provider: provider,
+      CurrentUser: currentUser,
+      SourceArtifactVersionID: versionId,
+      RenditionID: this.PublishMetadata.RenditionID,
+      RecipeKey: this.PublishMetadata.RecipeKey,
+      SourceFileID: this.PublishMetadata.SourceFileID,
+    });
+
+    if (this.destroyed || seq !== this.publishGovernanceSeq || !this.Spec || !this.ShowPublishModal) {
+      return;
+    }
+    this.IsLoadingPublishGovernance = false;
+
+    if (!gov.Success) {
+      this.PublishError =
+        gov.ErrorMessage || 'Could not verify persisted rendition restricted-data governance.';
+      this.cdr.markForCheck();
+      return;
+    }
+
+    const refreshed = BuildMediaPublishMetadata(this.Spec, {
+      SelectedVariantID: this.SelectedVariantID,
+      SelectedVideoFormat: this.SelectedVideoFormat,
+      TargetKind: activeTargetKind,
+      PersistedContainsRestrictedData: gov.ContainsRestrictedData,
+    });
+    if (gov.RenditionID && !refreshed.RenditionID) {
+      refreshed.RenditionID = gov.RenditionID;
+    }
+    this.PublishMetadata = refreshed;
+    this.cdr.markForCheck();
   }
 
   public async OnPublishConfirmed(event: MediaPublishConfirmEvent): Promise<void> {
-    if (!this.Spec || !this.PublishMetadata) {
+    if (!this.Spec || !this.PublishMetadata || this._readonly || this.IsLoadingPublishGovernance) {
       return;
     }
     const provider = this.ProviderToUse;
@@ -750,46 +901,191 @@ export class MediaStudioComponent extends BaseAngularComponent implements OnInit
     this.cdr.markForCheck();
   }
 
-  public OnSourceSelected(event: UniversalEmbedSelectionEvent): void {
+  public async OnSourceSelected(event: UniversalEmbedSelectionEvent): Promise<void> {
     this.ShowSourcePicker = false;
     if (!this.Spec || this._readonly) {
       return;
     }
-    const sourceId = `src-${Date.now().toString(36)}`;
-    const kind: MediaSourceRef['Kind'] =
-      event.Spec.SourceKind === 'saved_query'
-        ? 'query'
-        : event.Spec.SourceKind === 'user_view' || event.Spec.SourceKind === 'entity_records'
-          ? 'view'
-          : 'artifact';
-    const existingKeys = Object.values(this.Spec.SourcesById ?? {})
+    const nowTag = Date.now().toString(36);
+    const existingSourceKeys = Object.values(this.Spec.SourcesById ?? {})
       .map((s) => s.OrderKey)
       .filter((k): k is string => Boolean(k))
       .sort(CompareOrderKeys);
-    const nextOrderKey = this.safeGenerateOrderKeyAfter(existingKeys[existingKeys.length - 1] ?? null);
+    const nextSourceOrderKey = this.safeGenerateOrderKeyAfter(
+      existingSourceKeys[existingSourceKeys.length - 1] ?? null,
+    );
 
-    this.Spec.SourcesById[sourceId] = {
-      SourceID: sourceId,
-      OrderKey: nextOrderKey,
-      Kind: kind,
-      Label: event.Label,
-      ArtifactVersionID: event.Spec.VersionId ?? event.Spec.TargetId,
-      AssetKind: event.ArtifactTypeName || event.ViewTypeName || kind,
-      Provenance: 'Supplied',
-      Usage: `Referenced from ${event.Subtitle || event.Spec.SourceKind}`,
-    };
+    const existingBindingKeys = Object.values(this.Spec.DataBindingsById ?? {})
+      .map((b) => b.OrderKey)
+      .filter((k): k is string => Boolean(k))
+      .sort(CompareOrderKeys);
+    const nextBindingOrderKey = this.safeGenerateOrderKeyAfter(
+      existingBindingKeys[existingBindingKeys.length - 1] ?? null,
+    );
 
     const activeBeat = this.SelectedBeat;
+
+    if (event.Spec.SourceKind === 'saved_query') {
+      const bindingId = `bind-qry-${nowTag}`;
+      const sourceId = `src-qry-${nowTag}`;
+      this.Spec.DataBindingsById[bindingId] = {
+        BindingID: bindingId,
+        OrderKey: nextBindingOrderKey,
+        Key: bindingId,
+        SourceKind: 'Query',
+        QueryID: event.Spec.TargetId,
+        Label: event.Label,
+      };
+      this.Spec.SourcesById[sourceId] = {
+        SourceID: sourceId,
+        OrderKey: nextSourceOrderKey,
+        Kind: 'query',
+        Label: event.Label,
+        AssetKind: event.QueryName || 'Query',
+        Provenance: 'Supplied',
+        Usage: `Query binding (${event.Spec.TargetId})`,
+      };
+      if (activeBeat) {
+        const dataRefs = Array.isArray(activeBeat.DataRefs) ? activeBeat.DataRefs : [];
+        if (!dataRefs.includes(bindingId)) {
+          activeBeat.DataRefs = [...dataRefs, bindingId];
+        }
+      }
+      this.StatusNotice = `Added query "${event.Label}" to Media production data bindings.`;
+      this.commitCurrentSpec();
+      this.cdr.markForCheck();
+      return;
+    }
+
+    if (event.Spec.SourceKind === 'user_view' || event.Spec.SourceKind === 'entity_records') {
+      const bindingId = `bind-view-${nowTag}`;
+      const sourceId = `src-view-${nowTag}`;
+      const entityName = (event.EntityName ?? '').trim() || undefined;
+      this.Spec.DataBindingsById[bindingId] = {
+        BindingID: bindingId,
+        OrderKey: nextBindingOrderKey,
+        Key: bindingId,
+        SourceKind: 'View',
+        ...(entityName ? { EntityName: entityName } : {}),
+        Parameters: {
+          ViewID: event.Spec.TargetId,
+          ...(event.ViewName ? { ViewName: event.ViewName } : {}),
+          ...(event.ViewTypeID ? { ViewTypeID: event.ViewTypeID } : {}),
+        },
+        Label: event.Label,
+      };
+      this.Spec.SourcesById[sourceId] = {
+        SourceID: sourceId,
+        OrderKey: nextSourceOrderKey,
+        Kind: 'view',
+        Label: event.Label,
+        AssetKind: event.ViewTypeName || 'View',
+        Provenance: 'Supplied',
+        Usage: `View binding (${event.Spec.TargetId})`,
+      };
+      if (activeBeat) {
+        const dataRefs = Array.isArray(activeBeat.DataRefs) ? activeBeat.DataRefs : [];
+        if (!dataRefs.includes(bindingId)) {
+          activeBeat.DataRefs = [...dataRefs, bindingId];
+        }
+      }
+      this.StatusNotice = `Added view "${event.Label}" to Media production data bindings.`;
+      this.commitCurrentSpec();
+      this.cdr.markForCheck();
+      return;
+    }
+
+    if (event.Spec.SourceKind === 'artifact') {
+      const resolvedVersionId = await this.resolveArtifactVersionIdForPull(
+        event.Spec.TargetId,
+        event.Spec.VersionId,
+      );
+      if (this.destroyed || !this.Spec) {
+        return;
+      }
+      if (!resolvedVersionId) {
+        this.StatusNotice = `Could not pull "${event.Label}": no saved Artifact Version was found.`;
+        this.cdr.markForCheck();
+        return;
+      }
+      const sourceId = `src-art-${nowTag}`;
+      this.Spec.SourcesById[sourceId] = {
+        SourceID: sourceId,
+        OrderKey: nextSourceOrderKey,
+        Kind: 'artifact',
+        Label: event.Label,
+        ArtifactVersionID: resolvedVersionId,
+        AssetKind: event.ArtifactTypeName || 'artifact',
+        Provenance: 'Supplied',
+        Usage: `Referenced from ${event.Subtitle || event.Spec.SourceKind}`,
+      };
+      if (activeBeat) {
+        const refs = Array.isArray(activeBeat.AssetRefs) ? activeBeat.AssetRefs : [];
+        if (!refs.includes(sourceId)) {
+          activeBeat.AssetRefs = [...refs, sourceId];
+        }
+      }
+      this.StatusNotice = `Added "${event.Label}" to Media production sources.`;
+      this.commitCurrentSpec();
+      this.cdr.markForCheck();
+      return;
+    }
+
+    const sourceId = `src-${nowTag}`;
+    this.Spec.SourcesById[sourceId] = {
+      SourceID: sourceId,
+      OrderKey: nextSourceOrderKey,
+      Kind: 'other',
+      Label: event.Label,
+      AssetKind: event.ComponentName || event.Spec.SourceKind,
+      Provenance: 'Supplied',
+      Usage: `Referenced from ${event.Subtitle || event.Spec.SourceKind} (${event.Spec.TargetId})`,
+    };
     if (activeBeat) {
       const refs = Array.isArray(activeBeat.AssetRefs) ? activeBeat.AssetRefs : [];
       if (!refs.includes(sourceId)) {
         activeBeat.AssetRefs = [...refs, sourceId];
       }
     }
-
     this.StatusNotice = `Added "${event.Label}" to Media production sources.`;
     this.commitCurrentSpec();
     this.cdr.markForCheck();
+  }
+
+  private async resolveArtifactVersionIdForPull(
+    artifactId: string,
+    explicitVersionId: string | null | undefined,
+  ): Promise<string | null> {
+    if (explicitVersionId?.trim()) {
+      return explicitVersionId.trim();
+    }
+    const cleanArtifactId = (artifactId ?? '').trim();
+    const provider = this.ProviderToUse;
+    if (!cleanArtifactId || !provider) {
+      return null;
+    }
+    try {
+      const rv = RunView.FromMetadataProvider(provider);
+      const res = await rv.RunView<{ ID: string }>(
+        {
+          EntityName: 'MJ: Artifact Versions',
+          ExtraFilter: `ArtifactID='${EscapeSQLString(cleanArtifactId)}'`,
+          OrderBy: 'VersionNumber DESC',
+          Fields: ['ID'],
+          MaxRows: 1,
+          ResultType: 'simple',
+        },
+        provider.CurrentUser,
+      );
+      if (!res.Success || !Array.isArray(res.Results) || res.Results.length === 0) {
+        return null;
+      }
+      const id = res.Results[0]?.ID?.trim();
+      return id || null;
+    } catch (err) {
+      LogError(err);
+      return null;
+    }
   }
 
   public RemoveSource(sourceId: string): void {
@@ -822,10 +1118,11 @@ export class MediaStudioComponent extends BaseAngularComponent implements OnInit
   }
 
   public RejectSuggestion(suggestion: NormalizedMediaSuggestion): void {
-    if (this._readonly) {
+    if (!this.Spec || this._readonly) {
       return;
     }
     this.updateSuggestionStatus(suggestion, 'Rejected');
+    this.commitCurrentSpec();
     this.StatusNotice = `Dismissed suggestion from ${suggestion.AuthorName}.`;
     this.cdr.markForCheck();
   }
@@ -906,6 +1203,7 @@ export class MediaStudioComponent extends BaseAngularComponent implements OnInit
 
   public SelectImageVariant(variantId: string): void {
     this.SelectedVariantID = variantId;
+    this.HeroOverlayBounds = null;
     const imgSpec = this.ImageSpec;
     if (imgSpec && !this._readonly) {
       for (const v of Object.values(imgSpec.Image.VariantsById)) {
@@ -945,6 +1243,10 @@ export class MediaStudioComponent extends BaseAngularComponent implements OnInit
     this.cdr.markForCheck();
   }
 
+  public OnHeroImageLoaded(): void {
+    this.recomputeHeroOverlayBounds();
+  }
+
   public OnHeroCanvasClick(event: MouseEvent): void {
     if (!this.IsPinCommentMode && !event.shiftKey) {
       return;
@@ -953,14 +1255,78 @@ export class MediaStudioComponent extends BaseAngularComponent implements OnInit
     if (!target) {
       return;
     }
-    const rect = target.getBoundingClientRect();
-    if (rect.width <= 0 || rect.height <= 0) {
+
+    const imgEl =
+      this.HeroImageRef?.nativeElement ??
+      (target.querySelector('img.ms-hero-img') as HTMLImageElement | null);
+    let bounds: { Left: number; Top: number; Width: number; Height: number };
+
+    if (imgEl) {
+      const imgRect = imgEl.getBoundingClientRect();
+      if (imgRect.width <= 0 || imgRect.height <= 0) {
+        return;
+      }
+      const natW = imgEl.naturalWidth || this.SelectedVariantCard?.Variant.Width || 0;
+      const natH = imgEl.naturalHeight || this.SelectedVariantCard?.Variant.Height || 0;
+      bounds = ComputeContainedImageRect(imgRect, natW, natH);
+      this.recomputeHeroOverlayBounds();
+    } else {
+      const rect = target.getBoundingClientRect();
+      bounds = { Left: rect.left, Top: rect.top, Width: rect.width, Height: rect.height };
+    }
+
+    if (bounds.Width <= 0 || bounds.Height <= 0) {
       return;
     }
-    const x = Math.max(0, Math.min(1, Number(((event.clientX - rect.left) / rect.width).toFixed(4))));
-    const y = Math.max(0, Math.min(1, Number(((event.clientY - rect.top) / rect.height).toFixed(4))));
+    if (
+      event.clientX < bounds.Left ||
+      event.clientX > bounds.Left + bounds.Width ||
+      event.clientY < bounds.Top ||
+      event.clientY > bounds.Top + bounds.Height
+    ) {
+      return;
+    }
+
+    const x = Math.max(
+      0,
+      Math.min(1, Number(((event.clientX - bounds.Left) / bounds.Width).toFixed(4))),
+    );
+    const y = Math.max(
+      0,
+      Math.min(1, Number(((event.clientY - bounds.Top) / bounds.Height).toFixed(4))),
+    );
     this.PendingRegionPin = { X: x, Y: y };
     this.CommentError = null;
+    this.cdr.markForCheck();
+  }
+
+  private recomputeHeroOverlayBounds(): void {
+    const imgEl = this.HeroImageRef?.nativeElement;
+    const stageEl = this.HeroStageRef?.nativeElement;
+    if (!imgEl || !stageEl) {
+      if (this.HeroOverlayBounds !== null) {
+        this.HeroOverlayBounds = null;
+        this.cdr.markForCheck();
+      }
+      return;
+    }
+    const imgRect = imgEl.getBoundingClientRect();
+    const stageRect = stageEl.getBoundingClientRect();
+    if (imgRect.width <= 0 || imgRect.height <= 0) {
+      return;
+    }
+    const natW = imgEl.naturalWidth || this.SelectedVariantCard?.Variant.Width || 0;
+    const natH = imgEl.naturalHeight || this.SelectedVariantCard?.Variant.Height || 0;
+    const contained = ComputeContainedImageRect(imgRect, natW, natH);
+    if (contained.Width <= 0 || contained.Height <= 0) {
+      return;
+    }
+    this.HeroOverlayBounds = {
+      OffsetLeft: Number((contained.Left - stageRect.left).toFixed(2)),
+      OffsetTop: Number((contained.Top - stageRect.top).toFixed(2)),
+      Width: Number(contained.Width.toFixed(2)),
+      Height: Number(contained.Height.toFixed(2)),
+    };
     this.cdr.markForCheck();
   }
 
@@ -990,6 +1356,12 @@ export class MediaStudioComponent extends BaseAngularComponent implements OnInit
     if (!this.ImageSpec || this._readonly) {
       return;
     }
+    if (!this.IsGenerationAvailable) {
+      this.StatusNotice =
+        'Image generation is unavailable in this host. Open in Video Studio or mention @Agent in a comment.';
+      this.cdr.markForCheck();
+      return;
+    }
     if (!this.DraftPrompt.trim()) {
       this.StatusNotice = 'Enter a creative prompt before generating.';
       this.cdr.markForCheck();
@@ -1015,7 +1387,7 @@ export class MediaStudioComponent extends BaseAngularComponent implements OnInit
 
   private submitImageIterationInternal(): void {
     const imgSpec = this.ImageSpec;
-    if (!imgSpec) {
+    if (!imgSpec || this._readonly || !this.IsGenerationAvailable) {
       return;
     }
     const prompt = this.DraftPrompt.trim();
@@ -1058,7 +1430,7 @@ export class MediaStudioComponent extends BaseAngularComponent implements OnInit
       IterationID: iterationId,
     });
 
-    this.StatusNotice = `Queued ${this.PromptEditMode} iteration (${iterationId}).`;
+    this.StatusNotice = `Sent ${this.PromptEditMode} request (${iterationId}) to studio agent.`;
     this.DraftPrompt = '';
     this.cdr.markForCheck();
   }
@@ -1116,7 +1488,19 @@ export class MediaStudioComponent extends BaseAngularComponent implements OnInit
     this.UpdateBeatSlotValue(slot, Boolean(input?.checked));
   }
 
+  public OnSlotDraftChange(slot: MediaBeatSlotDefinition, rawValue: unknown): void {
+    this.applyBeatSlotValue(slot, rawValue, false);
+  }
+
   public UpdateBeatSlotValue(slot: MediaBeatSlotDefinition, rawValue: unknown): void {
+    this.applyBeatSlotValue(slot, rawValue, true);
+  }
+
+  private applyBeatSlotValue(
+    slot: MediaBeatSlotDefinition,
+    rawValue: unknown,
+    commitImmediately: boolean,
+  ): void {
     if (!this.VideoSpec || this._readonly) {
       return;
     }
@@ -1153,11 +1537,27 @@ export class MediaStudioComponent extends BaseAngularComponent implements OnInit
     mod.SlotValues = candidateModule.SlotValues;
     beat.SlotValues = { ...(beat.SlotValues ?? {}), [slot.Key]: typedValue };
     this.StatusNotice = `Updated slot "${slot.Label}" deterministically (0 LLM calls).`;
-    this.commitCurrentSpec();
+    if (commitImmediately) {
+      this.commitCurrentSpec();
+    } else {
+      this.scheduleDebouncedSpecCommit();
+    }
     this.cdr.markForCheck();
   }
 
+  public OnBeatOnScreenTextDraftChange(index: number, nextValue: string): void {
+    this.applyBeatOnScreenText(index, nextValue, false);
+  }
+
   public UpdateBeatOnScreenText(index: number, nextValue: string): void {
+    this.applyBeatOnScreenText(index, nextValue, true);
+  }
+
+  private applyBeatOnScreenText(
+    index: number,
+    nextValue: string,
+    commitImmediately: boolean,
+  ): void {
     const beat = this.SelectedBeat;
     if (!beat || this._readonly) {
       return;
@@ -1165,7 +1565,11 @@ export class MediaStudioComponent extends BaseAngularComponent implements OnInit
     const next = [...(beat.OnScreenText ?? [])];
     next[index] = nextValue;
     beat.OnScreenText = next;
-    this.commitCurrentSpec();
+    if (commitImmediately) {
+      this.commitCurrentSpec();
+    } else {
+      this.scheduleDebouncedSpecCommit();
+    }
     this.cdr.markForCheck();
   }
 
@@ -1183,14 +1587,38 @@ export class MediaStudioComponent extends BaseAngularComponent implements OnInit
   // Audio Production Interactions (Chapters, Speakers & Narration Script)
   // ---------------------------------------------------------------------------
 
+  public OnAudioLineTextDraftChange(lineId: string, nextText: string): void {
+    this.applyAudioLineText(lineId, nextText, false);
+  }
+
   public UpdateAudioLineText(lineId: string, nextText: string): void {
+    this.applyAudioLineText(lineId, nextText, true);
+  }
+
+  private applyAudioLineText(
+    lineId: string,
+    nextText: string,
+    commitImmediately: boolean,
+  ): void {
     if (!this.AudioSpec || this._readonly) {
       return;
     }
     this.AudioSpec.Audio.NarrationLinesById[lineId] = nextText;
     this.rebuildTimelineAndDerivedViews();
-    this.commitCurrentSpec();
+    if (commitImmediately) {
+      this.commitCurrentSpec();
+    } else {
+      this.scheduleDebouncedSpecCommit();
+    }
     this.cdr.markForCheck();
+  }
+
+  public FlushPendingSpecCommit(): void {
+    if (!this.hasPendingDraftCommit) {
+      return;
+    }
+    this.clearPendingDraftCommitTimer();
+    this.commitCurrentSpec();
   }
 
   public UpdateAudioLineSpeaker(lineId: string, speakerId: string): void {
@@ -1271,9 +1699,8 @@ export class MediaStudioComponent extends BaseAngularComponent implements OnInit
 
     const mentions = ExtractAnchoredCommentMentions(body);
     const authorName = this.ProviderToUse?.CurrentUser?.Name || 'Reviewer';
-    const threadId = `cmt-${Date.now().toString(36)}`;
     const thread: MediaStudioCommentThread = {
-      ThreadID: threadId,
+      ThreadID: `cmt-${Date.now().toString(36)}`,
       AuthorName: authorName,
       Body: body,
       CreatedAt: new Date().toISOString(),
@@ -1282,29 +1709,42 @@ export class MediaStudioComponent extends BaseAngularComponent implements OnInit
       Anchor: anchor,
     };
 
-    if (anchor.AnchorType === 'ImageRegion' && this.ImageSpec) {
-      const annotationId = `ann-${Date.now().toString(36)}`;
-      this.ImageSpec.Image.RegionAnnotations[annotationId] = {
-        AnnotationID: annotationId,
-        VariantID: anchor.VariantID,
-        RenditionID: anchor.RenditionID,
-        X: anchor.X,
-        Y: anchor.Y,
-        Width: anchor.Width,
-        Height: anchor.Height,
-        Label: anchor.Label || body.slice(0, 40),
-        Note: body,
-        CreatedAt: thread.CreatedAt,
-      };
+    // Persist anchored comment separately from the Media spec via MJ: Conversations + MJ: Conversation Details
+    if (this._artifactVersion?.ArtifactID?.trim()) {
+      const persisted = await this.persistAnchoredMediaThread(thread);
+      if (!persisted) {
+        this.cdr.markForCheck();
+        return;
+      }
+    }
+
+    // Only mirror region pin into editable spec when NOT readonly; readonly viewers persist comments separately
+    if (anchor.AnchorType === 'ImageRegion') {
+      if (this.ImageSpec && !this._readonly) {
+        const annotationId = `ann-${Date.now().toString(36)}`;
+        this.ImageSpec.Image.RegionAnnotations[annotationId] = {
+          AnnotationID: annotationId,
+          VariantID: anchor.VariantID,
+          RenditionID: anchor.RenditionID,
+          X: anchor.X,
+          Y: anchor.Y,
+          Width: anchor.Width,
+          Height: anchor.Height,
+          Label: anchor.Label || body.slice(0, 40),
+          Note: body,
+          ...(thread.ConversationID ? { ConversationID: thread.ConversationID } : {}),
+          CreatedAt: thread.CreatedAt,
+        };
+        this.SelectedAnnotationID = annotationId;
+        this.rebuildImageViewModels();
+        this.commitCurrentSpec();
+      }
       this.PendingRegionPin = null;
       this.IsPinCommentMode = false;
-      this.SelectedAnnotationID = annotationId;
-      this.rebuildImageViewModels();
-      this.commitCurrentSpec();
     }
 
     this.CommentThreads = [thread, ...this.CommentThreads];
-    this.HighlightedThreadID = threadId;
+    this.HighlightedThreadID = thread.ThreadID;
     this.DraftCommentBody = '';
     this.DraftCommentLabel = '';
     this.CommentError = null;
@@ -1335,11 +1775,161 @@ export class MediaStudioComponent extends BaseAngularComponent implements OnInit
     this.cdr.markForCheck();
   }
 
-  public ToggleResolveComment(thread: MediaStudioCommentThread): void {
+  public async ToggleResolveComment(thread: MediaStudioCommentThread): Promise<void> {
+    const previousResolved = thread.Resolved;
+    const nextResolved = !previousResolved;
+    this.CommentError = null;
     this.CommentThreads = this.CommentThreads.map((t) =>
-      t.ThreadID === thread.ThreadID ? { ...t, Resolved: !t.Resolved } : t,
+      t.ThreadID === thread.ThreadID ? { ...t, Resolved: nextResolved } : t,
     );
     this.cdr.markForCheck();
+
+    const conversationId = thread.ConversationID?.trim();
+    if (!conversationId) {
+      return;
+    }
+    const provider = this.ProviderToUse;
+    const user = provider?.CurrentUser;
+    if (!provider || !user) {
+      this.revertThreadResolvedState(thread.ThreadID, previousResolved, 'Unable to update comment status: no active user session.');
+      return;
+    }
+
+    try {
+      const conv = await provider.GetEntityObject<MJConversationEntity>('MJ: Conversations', user);
+      const loaded = await conv.Load(conversationId);
+      if (!loaded) {
+        this.revertThreadResolvedState(
+          thread.ThreadID,
+          previousResolved,
+          'Failed to load comment thread to update resolution status.',
+        );
+        return;
+      }
+      ApplyThreadResolvedState(conv, nextResolved);
+      const saved = await conv.Save();
+      if (!saved) {
+        const errMsg =
+          conv.LatestResult?.CompleteMessage || 'Failed to save comment resolution status.';
+        LogError(errMsg);
+        this.revertThreadResolvedState(thread.ThreadID, previousResolved, errMsg);
+      }
+    } catch (err) {
+      const errMsg =
+        err instanceof Error ? err.message : 'Failed to update comment resolution status.';
+      LogError(errMsg);
+      this.revertThreadResolvedState(thread.ThreadID, previousResolved, errMsg);
+    }
+  }
+
+  private revertThreadResolvedState(
+    threadId: string,
+    previousResolved: boolean,
+    errorMessage: string,
+  ): void {
+    if (this.destroyed) {
+      return;
+    }
+    this.CommentThreads = this.CommentThreads.map((t) =>
+      t.ThreadID === threadId ? { ...t, Resolved: previousResolved } : t,
+    );
+    this.CommentError = errorMessage;
+    this.cdr.markForCheck();
+  }
+
+  private buildCanonicalAnchorKey(anchor: MediaTimelineRangeAnchor | MediaImageRegionAnchor): string {
+    return anchor.AnchorType === 'TimelineRange'
+      ? `${anchor.BeatID}:${anchor.StartOffsetTicks}-${anchor.EndOffsetTicks}`
+      : `${anchor.VariantID}:${anchor.X},${anchor.Y}`;
+  }
+
+  private async persistAnchoredMediaThread(thread: MediaStudioCommentThread): Promise<boolean> {
+    const artifactId = this._artifactVersion?.ArtifactID?.trim();
+    const provider = this.ProviderToUse;
+    const user = provider?.CurrentUser;
+    if (!artifactId || !provider || !user) {
+      this.CommentError = 'Cannot save comment: metadata provider or user context unavailable.';
+      return false;
+    }
+
+    const artifactEntityId = provider.EntityByName('MJ: Artifacts')?.ID;
+    if (!artifactEntityId) {
+      this.CommentError = 'Cannot save comment: MJ: Artifacts entity metadata unavailable.';
+      return false;
+    }
+
+    try {
+      const anchorKey = this.buildCanonicalAnchorKey(thread.Anchor);
+      const anchorLabel = this.FormatCommentAnchorBadge(thread) || thread.Anchor.AnchorType;
+      const conv = await provider.GetEntityObject<MJConversationEntity>('MJ: Conversations', user);
+      conv.NewRecord();
+      conv.UserID = user.ID;
+      conv.Name = `MediaComment: ${anchorLabel} (${anchorKey})`;
+      conv.Description = thread.Body;
+      conv.Status = 'Available';
+      conv.LinkedEntityID = artifactEntityId;
+      conv.LinkedRecordID = artifactId;
+      conv.AnchorType = thread.Anchor.AnchorType;
+      conv.AnchorKey = anchorKey;
+      conv.AnchorMetadata = JSON.stringify({
+        ...thread.Anchor,
+        status: 'Open',
+      });
+      ApplyThreadResolvedState(conv, false);
+
+      const convSaved = await conv.Save();
+      if (!convSaved || !conv.ID) {
+        const msg =
+          conv.LatestResult?.CompleteMessage || 'Failed to save anchored comment conversation.';
+        LogError(msg);
+        this.CommentError = msg;
+        return false;
+      }
+
+      try {
+        const detail = await provider.GetEntityObject<MJConversationDetailEntity>(
+          'MJ: Conversation Details',
+          user,
+        );
+        detail.NewRecord();
+        detail.ConversationID = conv.ID;
+        detail.UserID = user.ID;
+        detail.Message = thread.Body;
+        detail.Role = 'User';
+        const detailSaved = await detail.Save();
+        if (!detailSaved) {
+          const msg =
+            detail.LatestResult?.CompleteMessage || 'Failed to save anchored comment detail.';
+          LogError(msg);
+          this.CommentError = msg;
+          await this.rollbackOrphanedCommentConversation(conv);
+          return false;
+        }
+      } catch (detailErr) {
+        await this.rollbackOrphanedCommentConversation(conv);
+        throw detailErr;
+      }
+
+      thread.ConversationID = conv.ID;
+      thread.ThreadID = conv.ID;
+      return true;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Failed to save anchored comment.';
+      LogError(msg);
+      this.CommentError = msg;
+      return false;
+    }
+  }
+
+  private async rollbackOrphanedCommentConversation(conv: MJConversationEntity): Promise<void> {
+    if (typeof conv.Delete !== 'function') {
+      return;
+    }
+    try {
+      await conv.Delete();
+    } catch (rollbackErr) {
+      LogError(rollbackErr);
+    }
   }
 
   private buildDraftCommentAnchor(): MediaTimelineRangeAnchor | MediaImageRegionAnchor | null {
@@ -1371,21 +1961,21 @@ export class MediaStudioComponent extends BaseAngularComponent implements OnInit
       return anchor;
     }
 
-    const beat = this.SelectedBeat;
-    if (!beat) {
+    const resolvedAtPlayhead = ResolveTimelineCommentAnchorAtPlayhead(
+      this.MasterTimeline,
+      this.CurrentPlayheadMs,
+      DEFAULT_COMMENT_RANGE_TICKS,
+      this.SelectedBeat?.BeatID ?? null,
+    );
+    if (!resolvedAtPlayhead) {
       this.CommentError = 'Add or select a beat/chapter before adding a timeline comment.';
       return null;
     }
-    const beatEntry = this.MasterTimeline?.BeatsById[beat.BeatID];
-    const startOffsetTicks = beatEntry
-      ? Math.max(0, Math.round(this.CurrentPlayheadMs) - beatEntry.StartTicks)
-      : 0;
-    const endOffsetTicks = startOffsetTicks + DEFAULT_COMMENT_RANGE_TICKS;
     const anchor: MediaTimelineRangeAnchor = {
       AnchorType: 'TimelineRange',
-      BeatID: beat.BeatID,
-      StartOffsetTicks: startOffsetTicks,
-      EndOffsetTicks: endOffsetTicks,
+      BeatID: resolvedAtPlayhead.BeatID,
+      StartOffsetTicks: resolvedAtPlayhead.StartOffsetTicks,
+      EndOffsetTicks: resolvedAtPlayhead.EndOffsetTicks,
       ...(this.DraftCommentLabel.trim() ? { QuotedText: this.DraftCommentLabel.trim() } : {}),
     };
     const check = ValidateMediaTimelineRangeAnchor(anchor, this.Spec);
@@ -1404,16 +1994,22 @@ export class MediaStudioComponent extends BaseAngularComponent implements OnInit
     if (!this.collabService || !this._artifactVersion?.ArtifactID) {
       return;
     }
+    const conversationId = thread.ConversationID?.trim();
+    if (!conversationId) {
+      const msg = 'Cannot invoke @Agent: comment conversation has not been persisted.';
+      this.CommentError = msg;
+      thread.AgentError = msg;
+      this.cdr.markForCheck();
+      return;
+    }
     thread.IsInvokingAgent = true;
+    thread.AgentError = undefined;
     this.cdr.markForCheck();
     try {
-      const anchorKey =
-        thread.Anchor.AnchorType === 'TimelineRange'
-          ? `${thread.Anchor.BeatID}:${thread.Anchor.StartOffsetTicks}-${thread.Anchor.EndOffsetTicks}`
-          : `${thread.Anchor.VariantID}:${thread.Anchor.X},${thread.Anchor.Y}`;
+      const anchorKey = this.buildCanonicalAnchorKey(thread.Anchor);
       const res = await this.collabService.InvokeAgentInCommentThread(
         {
-          ConversationID: thread.ConversationID || this._artifactVersion.ArtifactID,
+          ConversationID: conversationId,
           CommentBody: thread.Body,
           AgentHandle: agentHandle,
           AgentMode: agentMode,
@@ -1428,11 +2024,27 @@ export class MediaStudioComponent extends BaseAngularComponent implements OnInit
         },
         this.ProviderToUse,
       );
-      if (!this.destroyed && res.Success) {
+      if (this.destroyed) {
+        return;
+      }
+      if (res.Success) {
         thread.AgentReply = `Dispatched @${res.AgentName || agentHandle} (${agentMode}).`;
+        thread.AgentError = undefined;
+      } else {
+        const errMsg =
+          res.ErrorMessage || `Failed to invoke @${agentHandle} in comment thread.`;
+        LogError(errMsg);
+        thread.AgentError = errMsg;
+        this.CommentError = errMsg;
       }
     } catch (err) {
-      LogError(err);
+      const errMsg =
+        err instanceof Error ? err.message : `Failed to invoke @${agentHandle} in comment thread.`;
+      LogError(errMsg);
+      if (!this.destroyed) {
+        thread.AgentError = errMsg;
+        this.CommentError = errMsg;
+      }
     } finally {
       if (!this.destroyed) {
         thread.IsInvokingAgent = false;
@@ -1446,11 +2058,15 @@ export class MediaStudioComponent extends BaseAngularComponent implements OnInit
   // ---------------------------------------------------------------------------
 
   private loadFromArtifactVersion(): void {
+    this.clearPendingDraftCommitTimer();
+    this.selfCommittedContents.clear();
+    this.lastLoadedArtifactId = this._artifactVersion?.ArtifactID ?? null;
     this.SlotValidationErrors = [];
     this.LastPublishBanner = null;
     this.StatusNotice = null;
     this.CommentError = null;
     this.PendingRegionPin = null;
+    this.HeroOverlayBounds = null;
 
     const parsed = ParseMediaStudioSpec(this._artifactVersion?.Content, {
       ArtifactID: this._artifactVersion?.ArtifactID ?? undefined,
@@ -1662,6 +2278,7 @@ export class MediaStudioComponent extends BaseAngularComponent implements OnInit
         if (!anchor) {
           continue;
         }
+        const meta = ParseAnchorMetadataRecord(conv.AnchorMetadata);
         loaded.push({
           ThreadID: conv.ID,
           ConversationID: conv.ID,
@@ -1671,7 +2288,7 @@ export class MediaStudioComponent extends BaseAngularComponent implements OnInit
             conv.__mj_CreatedAt instanceof Date
               ? conv.__mj_CreatedAt.toISOString()
               : new Date().toISOString(),
-          Resolved: Boolean(conv.IsResolved || conv.IsArchived),
+          Resolved: ReadThreadResolvedState(conv, meta),
           AgentMentions: ExtractAnchoredCommentMentions(conv.Description || ''),
           Anchor: anchor,
         });
@@ -1706,6 +2323,7 @@ export class MediaStudioComponent extends BaseAngularComponent implements OnInit
     if (!rawKey) {
       return null;
     }
+    const meta = ParseAnchorMetadataRecord(conv.AnchorMetadata);
     if (conv.AnchorType === 'TimelineRange') {
       const colonIdx = rawKey.indexOf(':');
       const beatId = colonIdx > 0 ? rawKey.slice(0, colonIdx) : rawKey;
@@ -1713,11 +2331,13 @@ export class MediaStudioComponent extends BaseAngularComponent implements OnInit
       const [sRaw, eRaw] = span.split('-');
       const startTicks = Number.parseInt(sRaw ?? '0', 10);
       const endTicks = Number.parseInt(eRaw ?? String(startTicks), 10);
+      const quoted = typeof meta['QuotedText'] === 'string' ? meta['QuotedText'] : undefined;
       return {
         AnchorType: 'TimelineRange',
         BeatID: beatId,
         StartOffsetTicks: Number.isFinite(startTicks) && startTicks >= 0 ? startTicks : 0,
         EndOffsetTicks: Number.isFinite(endTicks) && endTicks >= startTicks ? endTicks : Math.max(0, startTicks),
+        ...(quoted ? { QuotedText: quoted } : {}),
       };
     }
     if (conv.AnchorType === 'ImageRegion') {
@@ -1726,11 +2346,17 @@ export class MediaStudioComponent extends BaseAngularComponent implements OnInit
       const coords = colonIdx > 0 ? rawKey.slice(colonIdx + 1).split(',').map(Number) : [0.5, 0.5];
       const x = Number.isFinite(coords[0]) ? Math.max(0, Math.min(1, coords[0])) : 0.5;
       const y = Number.isFinite(coords[1]) ? Math.max(0, Math.min(1, coords[1])) : 0.5;
+      const label = typeof meta['Label'] === 'string' ? meta['Label'] : undefined;
+      const width = typeof meta['Width'] === 'number' && meta['Width'] > 0 ? meta['Width'] : undefined;
+      const height = typeof meta['Height'] === 'number' && meta['Height'] > 0 ? meta['Height'] : undefined;
       return {
         AnchorType: 'ImageRegion',
         VariantID: variantId,
         X: x,
         Y: y,
+        ...(width !== undefined ? { Width: width } : {}),
+        ...(height !== undefined ? { Height: height } : {}),
+        ...(label ? { Label: label } : {}),
       };
     }
     return null;
@@ -1901,11 +2527,47 @@ export class MediaStudioComponent extends BaseAngularComponent implements OnInit
     }
   }
 
-  private commitCurrentSpec(): void {
-    if (!this.Spec) {
+  private isSelfOriginatedVersionUpdate(nextVersion: MJArtifactVersionEntity | null): boolean {
+    if (!nextVersion || !this.Spec || !this.lastLoadedArtifactId) {
+      return false;
+    }
+    if (!nextVersion.ArtifactID || !UUIDsEqual(this.lastLoadedArtifactId, nextVersion.ArtifactID)) {
+      return false;
+    }
+    return typeof nextVersion.Content === 'string' && this.selfCommittedContents.has(nextVersion.Content);
+  }
+
+  private scheduleDebouncedSpecCommit(): void {
+    if (!this.Spec || this._readonly) {
       return;
     }
+    this.hasPendingDraftCommit = true;
+    if (this.draftCommitTimer !== null) {
+      clearTimeout(this.draftCommitTimer);
+    }
+    this.draftCommitTimer = setTimeout(() => {
+      this.draftCommitTimer = null;
+      if (!this.destroyed && this.hasPendingDraftCommit) {
+        this.commitCurrentSpec();
+      }
+    }, DRAFT_COMMIT_DEBOUNCE_MS);
+  }
+
+  private clearPendingDraftCommitTimer(): void {
+    if (this.draftCommitTimer !== null) {
+      clearTimeout(this.draftCommitTimer);
+      this.draftCommitTimer = null;
+    }
+    this.hasPendingDraftCommit = false;
+  }
+
+  private commitCurrentSpec(): void {
+    if (!this.Spec || this._readonly) {
+      return;
+    }
+    this.clearPendingDraftCommitTimer();
     const serialized = SerializeMediaStudioSpec(this.Spec, this.IsLegacyVideoFormat);
+    this.selfCommittedContents.add(serialized);
     this.ContentCommitted.emit(serialized);
   }
 }

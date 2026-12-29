@@ -11,8 +11,11 @@ import {
   MJArtifactVersionEntity,
   MJEnvironmentEntityExtended,
   MJRecordLinkEntity,
+  ParseRenditionDataPolicy,
+  type RenditionDataPolicy,
+  type RestrictedFieldRequirement,
 } from '@memberjunction/core-entities';
-import { EscapeSQLString } from '@memberjunction/global';
+import { EscapeSQLString, SafeJSONParse } from '@memberjunction/global';
 import {
   MEDIA_STUDIO_ARTIFACT_TYPE_IDS,
   type MediaStudioPublishMetadata,
@@ -32,6 +35,25 @@ export interface MediaStudioPublishRequest {
   Metadata: MediaStudioPublishMetadata;
 }
 
+/** Parameters accepted by {@link MediaStudioPublishService.LoadPersistedRenditionGovernance}. */
+export interface LoadPersistedRenditionGovernanceRequest {
+  Provider: IMetadataProvider;
+  CurrentUser: UserInfo;
+  SourceArtifactVersionID?: string | null;
+  RenditionID?: string | null;
+  RecipeKey?: string | null;
+  SourceFileID?: string | null;
+}
+
+/** Persisted restricted-data governance state loaded from `MJ: Artifact Renditions`. */
+export interface PersistedRenditionGovernanceResult {
+  Success: boolean;
+  ContainsRestrictedData: boolean;
+  DataPolicyJSON: string | null;
+  RenditionID: string | null;
+  ErrorMessage?: string;
+}
+
 interface ExistingLinkRow {
   ID: string;
   TargetRecordID: string;
@@ -45,8 +67,21 @@ interface ExistingVersionRow {
 
 interface ExistingRenditionRow {
   ID: string;
-  RecipeKey: string;
-  InputDigest: string;
+  RecipeKey?: string;
+  InputDigest?: string;
+  FileID?: string | null;
+  ContainsRestrictedData?: boolean;
+  DataPolicyJSON?: string | null;
+}
+
+interface PriorRenditionSnapshot {
+  FileID: string | null;
+  OutputArtifactVersionID: string | null;
+  Status: MJArtifactRenditionEntity['Status'];
+  ContainsRestrictedData: boolean;
+  DataPolicyJSON: string | null;
+  EvidenceJSON: string | null;
+  CompletedAt: Date | null;
 }
 
 const PUBLISH_LINK_TYPE = 'PublishedOutput';
@@ -89,13 +124,128 @@ function targetArtifactTypeIdForKind(kind: MediaStudioPublishTargetKind): string
 }
 
 function buildPublishFileName(title: string, format: string): string {
-  const safeBase = title
-    .trim()
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, '-')
-    .replace(/^-+|-+$/g, '') || 'published-media';
+  const safeBase =
+    title
+      .trim()
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-+|-+$/g, '') || 'published-media';
   const ext = (format || 'bin').trim().replace(/^\./, '').toLowerCase();
   return `${safeBase}.${ext}`;
+}
+
+function mergeRestrictedFieldRequirements(
+  existing: readonly RestrictedFieldRequirement[] | undefined,
+  incoming: readonly RestrictedFieldRequirement[] | undefined,
+): RestrictedFieldRequirement[] {
+  const byEntityKey = new Map<
+    string,
+    { EntityName: string; WholeEntity: boolean; Fields: Map<string, string> }
+  >();
+
+  const addList = (list: readonly RestrictedFieldRequirement[] | undefined): void => {
+    if (!Array.isArray(list)) {
+      return;
+    }
+    for (const item of list) {
+      const entityName = (item?.EntityName ?? '').trim();
+      if (!entityName) {
+        continue;
+      }
+      const entityKey = entityName.toLowerCase();
+      let entry = byEntityKey.get(entityKey);
+      if (!entry) {
+        entry = { EntityName: entityName, WholeEntity: false, Fields: new Map<string, string>() };
+        byEntityKey.set(entityKey, entry);
+      }
+      const validFields = Array.isArray(item.Fields)
+        ? item.Fields.map((f: string) => (typeof f === 'string' ? f.trim() : '')).filter(Boolean)
+        : [];
+      if (validFields.length === 0) {
+        entry.WholeEntity = true;
+        entry.Fields.clear();
+      } else if (!entry.WholeEntity) {
+        for (const f of validFields) {
+          const fKey = f.toLowerCase();
+          if (!entry.Fields.has(fKey)) {
+            entry.Fields.set(fKey, f);
+          }
+        }
+      }
+    }
+  };
+
+  addList(existing);
+  addList(incoming);
+
+  return Array.from(byEntityKey.values())
+    .sort((a, b) => a.EntityName.localeCompare(b.EntityName))
+    .map((entry) => ({
+      EntityName: entry.EntityName,
+      ...(!entry.WholeEntity && entry.Fields.size > 0
+        ? { Fields: Array.from(entry.Fields.values()) }
+        : {}),
+    }));
+}
+
+/**
+ * Produces a valid `RenditionDataPolicy` JSON string accepted by {@link ParseRenditionDataPolicy}.
+ * Preserves any valid existing policy on the rendition and merges newly discovered `RestrictedFields`
+ * without ever writing disallowed keys (`Audience`, `Sources`, `AsOfDate`, etc.).
+ */
+export function BuildMergedRenditionDataPolicyJSON(
+  existingRawPolicyJson: string | null | undefined,
+  incomingRestrictedFields: readonly RestrictedFieldRequirement[] | undefined,
+  containsRestrictedData: boolean,
+): string | null {
+  const existingPolicy = ParseRenditionDataPolicy(existingRawPolicyJson);
+  const mergedFields = mergeRestrictedFieldRequirements(
+    existingPolicy?.RestrictedFields,
+    incomingRestrictedFields,
+  );
+
+  if (existingPolicy !== null) {
+    const merged: RenditionDataPolicy = {
+      ...existingPolicy,
+      ...(mergedFields.length > 0 ? { RestrictedFields: mergedFields } : {}),
+    };
+    return JSON.stringify(merged);
+  }
+
+  if (!containsRestrictedData) {
+    return null;
+  }
+
+  const nextPolicy: RenditionDataPolicy =
+    mergedFields.length > 0 ? { RestrictedFields: mergedFields } : {};
+  return JSON.stringify(nextPolicy);
+}
+
+/**
+ * Merges publish governance provenance (`Audience`, `Sources`, `AsOfDate`, `ContainsRestrictedData`)
+ * into `ArtifactRendition.EvidenceJSON` while preserving any existing render/review evidence keys.
+ */
+export function BuildMergedRenditionEvidenceJSON(
+  existingRawEvidenceJson: string | null | undefined,
+  meta: MediaStudioPublishMetadata,
+  effectiveContainsRestrictedData: boolean,
+): string {
+  const parsedExisting =
+    typeof existingRawEvidenceJson === 'string' && existingRawEvidenceJson.trim().length > 0
+      ? SafeJSONParse<Record<string, unknown>>(existingRawEvidenceJson)
+      : null;
+  const base =
+    parsedExisting && typeof parsedExisting === 'object' && !Array.isArray(parsedExisting)
+      ? { ...parsedExisting }
+      : {};
+
+  return JSON.stringify({
+    ...base,
+    Audience: meta.Audience,
+    Sources: meta.Sources,
+    AsOfDate: meta.AsOfDate,
+    ContainsRestrictedData: effectiveContainsRestrictedData,
+  });
 }
 
 /**
@@ -104,13 +254,100 @@ function buildPublishFileName(title: string, format: string): string {
  * Creates (or versions when already linked via `MJ: Record Links`) a child `Image`, `Video`,
  * or `Audio` artifact with `ContentMode = 'File'` pointing to MJ Storage (`FileID`), records
  * or updates the corresponding `MJ: Artifact Renditions` row with `Status = 'Published'` and
- * restricted-data provenance (`ContainsRestrictedData`, `DataPolicyJSON`), and links the
- * production to its published output via `MJ: Record Links`.
+ * valid `RenditionDataPolicy` / `EvidenceJSON` provenance, and links the production to its
+ * published output via `MJ: Record Links` with deterministic rollback on downstream failure.
  */
 @Injectable({
   providedIn: 'root',
 })
 export class MediaStudioPublishService {
+  /**
+   * Loads any persisted `ContainsRestrictedData` flag and `DataPolicyJSON` from existing
+   * `MJ: Artifact Renditions` rows before displaying the publish governance disclosure.
+   */
+  public async LoadPersistedRenditionGovernance(
+    request: LoadPersistedRenditionGovernanceRequest,
+  ): Promise<PersistedRenditionGovernanceResult> {
+    if (!request.Provider || !request.CurrentUser) {
+      return {
+        Success: false,
+        ContainsRestrictedData: false,
+        DataPolicyJSON: null,
+        RenditionID: request.RenditionID ?? null,
+        ErrorMessage: 'Unable to verify rendition governance: no active user session.',
+      };
+    }
+
+    const clauses: string[] = [];
+    if (request.RenditionID?.trim()) {
+      clauses.push(`ID='${EscapeSQLString(request.RenditionID.trim())}'`);
+    }
+    if (request.SourceArtifactVersionID?.trim() && request.RecipeKey?.trim()) {
+      clauses.push(
+        `(SourceArtifactVersionID='${EscapeSQLString(request.SourceArtifactVersionID.trim())}' AND RecipeKey='${EscapeSQLString(request.RecipeKey.trim())}')`,
+      );
+    }
+    if (request.SourceArtifactVersionID?.trim() && request.SourceFileID?.trim()) {
+      clauses.push(
+        `(SourceArtifactVersionID='${EscapeSQLString(request.SourceArtifactVersionID.trim())}' AND FileID='${EscapeSQLString(request.SourceFileID.trim())}')`,
+      );
+    }
+    if (clauses.length === 0) {
+      return {
+        Success: true,
+        ContainsRestrictedData: false,
+        DataPolicyJSON: null,
+        RenditionID: null,
+      };
+    }
+
+    try {
+      const rv = RunView.FromMetadataProvider(request.Provider);
+      const res = await rv.RunView<ExistingRenditionRow>(
+        {
+          EntityName: 'MJ: Artifact Renditions',
+          ExtraFilter: clauses.join(' OR '),
+          Fields: ['ID', 'ContainsRestrictedData', 'DataPolicyJSON', 'FileID', 'RecipeKey'],
+          ResultType: 'simple',
+        },
+        request.CurrentUser,
+      );
+      if (!res.Success) {
+        return {
+          Success: false,
+          ContainsRestrictedData: false,
+          DataPolicyJSON: null,
+          RenditionID: request.RenditionID ?? null,
+          ErrorMessage:
+            res.ErrorMessage || 'Failed to load persisted rendition governance metadata.',
+        };
+      }
+      const rows = Array.isArray(res.Results) ? res.Results : [];
+      const anyRestricted = rows.some((r) => Boolean(r?.ContainsRestrictedData));
+      const matchedRow =
+        rows.find((r) => Boolean(r?.ContainsRestrictedData) && Boolean(r?.DataPolicyJSON)) ??
+        rows.find((r) => Boolean(r?.ContainsRestrictedData)) ??
+        rows[0] ??
+        null;
+      return {
+        Success: true,
+        ContainsRestrictedData: anyRestricted,
+        DataPolicyJSON: matchedRow?.DataPolicyJSON ?? null,
+        RenditionID: matchedRow?.ID ?? request.RenditionID ?? null,
+      };
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      LogError(`MediaStudioPublishService.LoadPersistedRenditionGovernance failed: ${msg}`);
+      return {
+        Success: false,
+        ContainsRestrictedData: false,
+        DataPolicyJSON: null,
+        RenditionID: request.RenditionID ?? null,
+        ErrorMessage: msg,
+      };
+    }
+  }
+
   /**
    * Executes governed 1-click publish for the selected Media rendition.
    */
@@ -120,48 +357,98 @@ export class MediaStudioPublishService {
     const cleanTitle = request.Title.trim() || request.Metadata.DefaultTitle;
     const targetKind = request.Metadata.TargetKind;
 
-    if (!request.Metadata.SourceFileID) {
+    const validationError = this.validatePublishRequest(request);
+    if (validationError) {
       return {
         Success: false,
-        ErrorMessage:
-          'No MJ Storage file is attached to this rendition yet. Generate or render an output before publishing.',
+        ErrorMessage: validationError,
         TargetKind: targetKind,
         Title: cleanTitle,
       };
     }
-    if (!request.SourceArtifactVersionID?.trim()) {
+
+    const provider = request.Provider;
+    const user = request.CurrentUser;
+    const artifactEntityInfo = provider.EntityByName('MJ: Artifacts');
+    if (!artifactEntityInfo?.ID) {
       return {
         Success: false,
-        ErrorMessage:
-          'Cannot publish before the Media production has a saved Artifact Version.',
+        ErrorMessage: "Cannot publish: 'MJ: Artifacts' entity metadata is unavailable.",
         TargetKind: targetKind,
         Title: cleanTitle,
       };
     }
+
+    let createdArtifactEntity: MJArtifactEntity | null = null;
+    let createdVersionEntity: MJArtifactVersionEntity | null = null;
+    let createdRenditionEntity: MJArtifactRenditionEntity | null = null;
+    let updatedExistingRendition: {
+      Entity: MJArtifactRenditionEntity;
+      Prior: PriorRenditionSnapshot;
+    } | null = null;
+
+    const rollbackCreatedRecords = async (): Promise<void> => {
+      if (createdRenditionEntity) {
+        await this.safeDeleteEntity(createdRenditionEntity);
+        createdRenditionEntity = null;
+      } else if (updatedExistingRendition) {
+        await this.restoreRenditionSnapshot(
+          updatedExistingRendition.Entity,
+          updatedExistingRendition.Prior,
+        );
+        updatedExistingRendition = null;
+      }
+      if (createdVersionEntity) {
+        await this.safeDeleteEntity(createdVersionEntity);
+        createdVersionEntity = null;
+      }
+      if (createdArtifactEntity) {
+        await this.safeDeleteEntity(createdArtifactEntity);
+        createdArtifactEntity = null;
+      }
+    };
 
     try {
-      const provider = request.Provider;
-      const user = request.CurrentUser;
       const rv = RunView.FromMetadataProvider(provider);
-      const artifactEntityInfo = provider.EntityByName('MJ: Artifacts');
 
-      const existingLink = await this.findExistingPublishedChildLink(
+      const linkLookup = await this.findExistingPublishedChildLink(
         rv,
         user,
-        artifactEntityInfo?.ID ?? null,
+        artifactEntityInfo.ID,
         request.SourceArtifactID,
         targetKind,
         request.Metadata.RecipeKey,
       );
+      if (!linkLookup.Success) {
+        return {
+          Success: false,
+          ErrorMessage:
+            linkLookup.ErrorMessage ||
+            'Failed to verify existing published artifact links before publishing.',
+          TargetKind: targetKind,
+          Title: cleanTitle,
+        };
+      }
 
+      const existingLink = linkLookup.Link;
       let childArtifactId = existingLink?.TargetRecordID ?? null;
       let nextVersionNumber = 1;
 
       if (childArtifactId) {
-        nextVersionNumber = await this.resolveNextVersionNumber(rv, user, childArtifactId);
+        const versionLookup = await this.resolveNextVersionNumber(rv, user, childArtifactId);
+        if (!versionLookup.Success || !versionLookup.VersionNumber) {
+          return {
+            Success: false,
+            ErrorMessage:
+              versionLookup.ErrorMessage || 'Failed to determine next published version number.',
+            TargetKind: targetKind,
+            Title: cleanTitle,
+          };
+        }
+        nextVersionNumber = versionLookup.VersionNumber;
       } else {
         const createdArtifact = await this.createChildArtifact(request, cleanTitle);
-        if (!createdArtifact.Success || !createdArtifact.ArtifactID) {
+        if (!createdArtifact.Success || !createdArtifact.ArtifactID || !createdArtifact.Entity) {
           return {
             Success: false,
             ErrorMessage: createdArtifact.ErrorMessage || 'Failed to create published artifact.',
@@ -170,6 +457,7 @@ export class MediaStudioPublishService {
           };
         }
         childArtifactId = createdArtifact.ArtifactID;
+        createdArtifactEntity = createdArtifact.Entity;
       }
 
       const childVersion = await this.createChildFileVersion(
@@ -178,7 +466,8 @@ export class MediaStudioPublishService {
         nextVersionNumber,
         cleanTitle,
       );
-      if (!childVersion.Success || !childVersion.VersionID) {
+      if (!childVersion.Success || !childVersion.VersionID || !childVersion.Entity) {
+        await rollbackCreatedRecords();
         return {
           Success: false,
           ErrorMessage:
@@ -187,6 +476,7 @@ export class MediaStudioPublishService {
           Title: cleanTitle,
         };
       }
+      createdVersionEntity = childVersion.Entity;
 
       const renditionResult = await this.upsertPublishedRendition(
         request,
@@ -194,6 +484,7 @@ export class MediaStudioPublishService {
         childVersion.VersionID,
       );
       if (!renditionResult.Success) {
+        await rollbackCreatedRecords();
         return {
           Success: false,
           ErrorMessage:
@@ -202,9 +493,17 @@ export class MediaStudioPublishService {
           Title: cleanTitle,
         };
       }
+      if (renditionResult.CreatedNew && renditionResult.Entity) {
+        createdRenditionEntity = renditionResult.Entity;
+      } else if (renditionResult.Entity && renditionResult.PriorSnapshot) {
+        updatedExistingRendition = {
+          Entity: renditionResult.Entity,
+          Prior: renditionResult.PriorSnapshot,
+        };
+      }
 
       let recordLinkId = existingLink?.ID;
-      if (!existingLink && artifactEntityInfo?.ID) {
+      if (!existingLink) {
         const linkRes = await this.createRecordLink(
           request,
           artifactEntityInfo.ID,
@@ -213,6 +512,7 @@ export class MediaStudioPublishService {
           renditionResult.RenditionID ?? null,
         );
         if (!linkRes.Success) {
+          await rollbackCreatedRecords();
           return {
             Success: false,
             ErrorMessage: linkRes.ErrorMessage || 'Failed to create MJ: Record Links entry.',
@@ -234,6 +534,7 @@ export class MediaStudioPublishService {
         Title: cleanTitle,
       };
     } catch (err) {
+      await rollbackCreatedRecords();
       const msg = err instanceof Error ? err.message : String(err);
       LogError(`MediaStudioPublishService.PublishMediaCut failed: ${msg}`);
       return {
@@ -245,17 +546,33 @@ export class MediaStudioPublishService {
     }
   }
 
+  private validatePublishRequest(request: MediaStudioPublishRequest): string | null {
+    if (!request.Provider || !request.CurrentUser) {
+      return 'Unable to publish: no active user session.';
+    }
+    if (!request.Metadata.SourceFileID?.trim()) {
+      return (
+        request.Metadata.UnavailableReason ||
+        'No MJ Storage file is attached to this rendition yet. Generate or render an output before publishing.'
+      );
+    }
+    if (!request.SourceArtifactID?.trim()) {
+      return 'Cannot publish without a valid source Media Artifact ID.';
+    }
+    if (!request.SourceArtifactVersionID?.trim()) {
+      return 'Cannot publish before the Media production has a saved Artifact Version.';
+    }
+    return null;
+  }
+
   private async findExistingPublishedChildLink(
     rv: RunView,
     user: UserInfo,
-    artifactEntityId: string | null,
+    artifactEntityId: string,
     sourceArtifactId: string,
     targetKind: MediaStudioPublishTargetKind,
     recipeKey: string,
-  ): Promise<ExistingLinkRow | null> {
-    if (!artifactEntityId || !sourceArtifactId) {
-      return null;
-    }
+  ): Promise<{ Success: boolean; Link: ExistingLinkRow | null; ErrorMessage?: string }> {
     const filter = [
       `SourceEntityID='${EscapeSQLString(artifactEntityId)}'`,
       `TargetEntityID='${EscapeSQLString(artifactEntityId)}'`,
@@ -272,34 +589,38 @@ export class MediaStudioPublishService {
       },
       user,
     );
-    if (!res.Success || !Array.isArray(res.Results) || res.Results.length === 0) {
-      return null;
+    if (!res.Success) {
+      return {
+        Success: false,
+        Link: null,
+        ErrorMessage: res.ErrorMessage || 'Failed to query existing MJ: Record Links.',
+      };
+    }
+    if (!Array.isArray(res.Results) || res.Results.length === 0) {
+      return { Success: true, Link: null };
     }
 
     for (const row of res.Results) {
-      if (!row?.TargetRecordID) {
-        continue;
-      }
-      if (!row.Metadata) {
+      if (!row?.TargetRecordID || !row.Metadata) {
         continue;
       }
       try {
         const meta = JSON.parse(row.Metadata) as { MediaKind?: string; RecipeKey?: string };
         if (meta.MediaKind === targetKind && (!meta.RecipeKey || meta.RecipeKey === recipeKey)) {
-          return row;
+          return { Success: true, Link: row };
         }
       } catch {
         // Ignore malformed metadata JSON
       }
     }
-    return null;
+    return { Success: true, Link: null };
   }
 
   private async resolveNextVersionNumber(
     rv: RunView,
     user: UserInfo,
     artifactId: string,
-  ): Promise<number> {
+  ): Promise<{ Success: boolean; VersionNumber?: number; ErrorMessage?: string }> {
     const res = await rv.RunView<ExistingVersionRow>(
       {
         EntityName: 'MJ: Artifact Versions',
@@ -311,19 +632,31 @@ export class MediaStudioPublishService {
       },
       user,
     );
-    if (res.Success && Array.isArray(res.Results) && res.Results.length > 0) {
+    if (!res.Success) {
+      return {
+        Success: false,
+        ErrorMessage:
+          res.ErrorMessage || 'Failed to query latest published Artifact Version number.',
+      };
+    }
+    if (Array.isArray(res.Results) && res.Results.length > 0) {
       const latest = res.Results[0]?.VersionNumber;
       if (typeof latest === 'number' && Number.isFinite(latest) && latest > 0) {
-        return latest + 1;
+        return { Success: true, VersionNumber: latest + 1 };
       }
     }
-    return 1;
+    return { Success: true, VersionNumber: 1 };
   }
 
   private async createChildArtifact(
     request: MediaStudioPublishRequest,
     cleanTitle: string,
-  ): Promise<{ Success: boolean; ArtifactID?: string; ErrorMessage?: string }> {
+  ): Promise<{
+    Success: boolean;
+    ArtifactID?: string;
+    Entity?: MJArtifactEntity;
+    ErrorMessage?: string;
+  }> {
     const entity = await request.Provider.GetEntityObject<MJArtifactEntity>(
       'MJ: Artifacts',
       request.CurrentUser,
@@ -347,7 +680,7 @@ export class MediaStudioPublishService {
           entity.LatestResult?.CompleteMessage || 'Failed to save child MJ: Artifacts record.',
       };
     }
-    return { Success: true, ArtifactID: entity.ID };
+    return { Success: true, ArtifactID: entity.ID, Entity: entity };
   }
 
   private async createChildFileVersion(
@@ -355,7 +688,12 @@ export class MediaStudioPublishService {
     childArtifactId: string,
     versionNumber: number,
     cleanTitle: string,
-  ): Promise<{ Success: boolean; VersionID?: string; ErrorMessage?: string }> {
+  ): Promise<{
+    Success: boolean;
+    VersionID?: string;
+    Entity?: MJArtifactVersionEntity;
+    ErrorMessage?: string;
+  }> {
     const version = await request.Provider.GetEntityObject<MJArtifactVersionEntity>(
       'MJ: Artifact Versions',
       request.CurrentUser,
@@ -385,14 +723,21 @@ export class MediaStudioPublishService {
           'Failed to save published MJ: Artifact Versions record.',
       };
     }
-    return { Success: true, VersionID: version.ID };
+    return { Success: true, VersionID: version.ID, Entity: version };
   }
 
   private async upsertPublishedRendition(
     request: MediaStudioPublishRequest,
     rv: RunView,
     outputArtifactVersionId: string,
-  ): Promise<{ Success: boolean; RenditionID?: string; ErrorMessage?: string }> {
+  ): Promise<{
+    Success: boolean;
+    RenditionID?: string;
+    Entity?: MJArtifactRenditionEntity;
+    CreatedNew?: boolean;
+    PriorSnapshot?: PriorRenditionSnapshot;
+    ErrorMessage?: string;
+  }> {
     const meta = request.Metadata;
     const digestInput = JSON.stringify([
       request.SourceArtifactVersionID,
@@ -404,6 +749,8 @@ export class MediaStudioPublishService {
     const inputDigest = computeDeterministicDigestHex(digestInput);
 
     let existingId = meta.RenditionID;
+    let persistedAnyRestricted = false;
+
     if (!existingId && request.SourceArtifactVersionID) {
       const checkRes = await rv.RunView<ExistingRenditionRow>(
         {
@@ -411,17 +758,24 @@ export class MediaStudioPublishService {
           ExtraFilter: [
             `SourceArtifactVersionID='${EscapeSQLString(request.SourceArtifactVersionID)}'`,
             `RecipeKey='${EscapeSQLString(meta.RecipeKey)}'`,
-            `InputDigest='${EscapeSQLString(inputDigest)}'`,
+            `(InputDigest='${EscapeSQLString(inputDigest)}' OR FileID='${EscapeSQLString(meta.SourceFileID ?? '')}')`,
           ].join(' AND '),
-          Fields: ['ID', 'RecipeKey', 'InputDigest'],
-          MaxRows: 1,
+          Fields: ['ID', 'RecipeKey', 'InputDigest', 'FileID', 'ContainsRestrictedData'],
           ResultType: 'simple',
         },
         request.CurrentUser,
       );
-      if (checkRes.Success && checkRes.Results?.length) {
-        existingId = checkRes.Results[0].ID;
+      if (!checkRes.Success) {
+        return {
+          Success: false,
+          ErrorMessage:
+            checkRes.ErrorMessage || 'Failed to query existing MJ: Artifact Renditions.',
+        };
       }
+      const rows = Array.isArray(checkRes.Results) ? checkRes.Results : [];
+      persistedAnyRestricted = rows.some((r) => Boolean(r?.ContainsRestrictedData));
+      const exactDigestRow = rows.find((r) => r.InputDigest === inputDigest);
+      existingId = exactDigestRow?.ID ?? rows[0]?.ID ?? null;
     }
 
     const rendition = await request.Provider.GetEntityObject<MJArtifactRenditionEntity>(
@@ -434,6 +788,18 @@ export class MediaStudioPublishService {
       loadedExisting = await rendition.Load(existingId);
     }
 
+    const priorSnapshot: PriorRenditionSnapshot | undefined = loadedExisting
+      ? {
+          FileID: rendition.FileID,
+          OutputArtifactVersionID: rendition.OutputArtifactVersionID,
+          Status: rendition.Status,
+          ContainsRestrictedData: Boolean(rendition.ContainsRestrictedData),
+          DataPolicyJSON: rendition.DataPolicyJSON ?? null,
+          EvidenceJSON: rendition.EvidenceJSON ?? null,
+          CompletedAt: rendition.CompletedAt ?? null,
+        }
+      : undefined;
+
     if (!loadedExisting) {
       rendition.NewRecord();
       rendition.SourceArtifactVersionID = request.SourceArtifactVersionID;
@@ -443,6 +809,11 @@ export class MediaStudioPublishService {
       rendition.MediaKind = meta.TargetKind;
       rendition.Format = meta.Format;
     }
+
+    // Never downgrade an already-flagged ContainsRestrictedData rendition back to false.
+    const existingRestricted = loadedExisting ? Boolean(rendition.ContainsRestrictedData) : false;
+    const effectiveContainsRestrictedData =
+      existingRestricted || persistedAnyRestricted || Boolean(meta.ContainsRestrictedData);
 
     rendition.FileID = meta.SourceFileID;
     rendition.OutputArtifactVersionID = outputArtifactVersionId;
@@ -462,13 +833,17 @@ export class MediaStudioPublishService {
     if (meta.EstimatedCost != null) {
       rendition.EstimatedCost = meta.EstimatedCost;
     }
-    rendition.ContainsRestrictedData = meta.ContainsRestrictedData;
-    rendition.DataPolicyJSON = JSON.stringify({
-      Audience: meta.Audience,
-      Sources: meta.Sources,
-      AsOfDate: meta.AsOfDate,
-      ContainsRestrictedData: meta.ContainsRestrictedData,
-    });
+    rendition.ContainsRestrictedData = effectiveContainsRestrictedData;
+    rendition.DataPolicyJSON = BuildMergedRenditionDataPolicyJSON(
+      loadedExisting ? rendition.DataPolicyJSON : null,
+      meta.RestrictedFields,
+      effectiveContainsRestrictedData,
+    );
+    rendition.EvidenceJSON = BuildMergedRenditionEvidenceJSON(
+      loadedExisting ? rendition.EvidenceJSON : null,
+      meta,
+      effectiveContainsRestrictedData,
+    );
     rendition.CompletedAt = new Date();
 
     const saved = await rendition.Save();
@@ -484,6 +859,9 @@ export class MediaStudioPublishService {
     return {
       Success: true,
       RenditionID: rendition.ID || existingId || undefined,
+      Entity: rendition,
+      CreatedNew: !loadedExisting,
+      PriorSnapshot: priorSnapshot,
     };
   }
 
@@ -522,5 +900,34 @@ export class MediaStudioPublishService {
       };
     }
     return { Success: true, RecordLinkID: link.ID };
+  }
+
+  private async safeDeleteEntity(entity: { Delete?: () => Promise<boolean> }): Promise<void> {
+    if (typeof entity.Delete !== 'function') {
+      return;
+    }
+    try {
+      await entity.Delete();
+    } catch (err) {
+      LogError(err);
+    }
+  }
+
+  private async restoreRenditionSnapshot(
+    rendition: MJArtifactRenditionEntity,
+    prior: PriorRenditionSnapshot,
+  ): Promise<void> {
+    try {
+      rendition.FileID = prior.FileID;
+      rendition.OutputArtifactVersionID = prior.OutputArtifactVersionID;
+      rendition.Status = prior.Status;
+      rendition.ContainsRestrictedData = prior.ContainsRestrictedData;
+      rendition.DataPolicyJSON = prior.DataPolicyJSON;
+      rendition.EvidenceJSON = prior.EvidenceJSON;
+      rendition.CompletedAt = prior.CompletedAt;
+      await rendition.Save();
+    } catch (err) {
+      LogError(err);
+    }
   }
 }
