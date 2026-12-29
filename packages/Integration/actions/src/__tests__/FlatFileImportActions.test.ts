@@ -15,6 +15,7 @@ import {
     TrackedFileAccessDeniedError,
 } from '@memberjunction/storage';
 import {
+    FLAT_FILE_DIRECT_RUN_TYPE,
     FlatFileConcurrentRunError,
     FlatFileImportCancelledError,
     FlatFileImportOrchestrator,
@@ -1272,7 +1273,7 @@ describe('Flat-File Import MJ Actions', () => {
                     'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
                     VALID_COMPANY_INTEGRATION_ID,
                     makeTestUser(),
-                    makeRetryMd('Failed', JSON.stringify({ ExternalKeySignature: 'sig-old' })),
+                    makeRetryMd('Failed', JSON.stringify({ RunType: FLAT_FILE_DIRECT_RUN_TYPE, ExternalKeySignature: 'sig-old' })),
                     'sig-new'
                 )
             ).rejects.toThrow(/ExternalKeyColumns/i);
@@ -1467,6 +1468,167 @@ describe('Flat-File Import MJ Actions', () => {
             );
             expect(dbAbort.ResultCode).toBe('UNEXPECTED_ERROR');
             expect(dbAbort.Message).not.toMatch(/was cancelled/i);
+        });
+
+        it('covers Pass 9 action fixes: mutual source exclusivity, extensionless ZIP base64 detection, strict RowExpansion/boolean/size caps, empty TransformPipelineJson "[]", strict retry RunType, case-insensitive ZIP/XLSX error classification, and Google Sheet MIME/StoragePath hardening', async () => {
+            // 1. Mutual source exclusivity & extensionless ZIP base64 detection
+            expect(
+                ParseFilesJsonParam(JSON.stringify([{ FileName: 'a.csv', ContentText: 'A\n1\n', ContentBase64: 'QQo=' }])).ErrorMessage
+            ).toMatch(/only one of/i);
+            expect(
+                ParseFilesJsonParam(JSON.stringify([{ FileName: 'a.csv', ContentText: 'A\n1\n', StoragePath: 'a.csv' }])).ErrorMessage
+            ).toMatch(/only one of/i);
+            const zipB64 = Buffer.from([0x50, 0x4b, 0x03, 0x04, 0x14, 0x00]).toString('base64');
+            const extlessZip = ParseFilesJsonParam(JSON.stringify([{ FileName: 'upload_no_ext', ContentBase64: zipB64 }]));
+            expect(extlessZip.ErrorMessage).toBeUndefined();
+            expect(extlessZip.Files?.[0].Format).toBe('xlsx');
+
+            // 2. Strict RowExpansion, SliceID/DefaultValue/TransformPipelineJson caps, empty '[]', and boolean type checks
+            expect(
+                ParseMappingSpecJsonParam(JSON.stringify({
+                    Version: '1.0',
+                    RejectOnValidationError: 'false',
+                    EntitySlices: [{ TargetEntityName: 'Customers' }],
+                })).ErrorMessage
+            ).toMatch(/RejectOnValidationError.*boolean/i);
+            expect(
+                ParseMappingSpecJsonParam(JSON.stringify({
+                    Version: '1.0',
+                    EntitySlices: [{ TargetEntityName: 'Customers', SliceID: 's'.repeat(201) }],
+                })).ErrorMessage
+            ).toMatch(/SliceID.*200/i);
+            expect(
+                ParseMappingSpecJsonParam(JSON.stringify({
+                    Version: '1.0',
+                    EntitySlices: [{
+                        TargetEntityName: 'Customers',
+                        FieldMappings: [{ SourceColumn: '', DestinationField: 'Status', TransformPipelineJson: '[]' }],
+                    }],
+                })).ErrorMessage
+            ).toMatch(/DefaultValue|TransformPipelineJson/i);
+            expect(
+                ParseMappingSpecJsonParam(JSON.stringify({
+                    Version: '1.0',
+                    EntitySlices: [{
+                        TargetEntityName: 'Customers',
+                        FieldMappings: [{
+                            SourceColumn: 'Name',
+                            DestinationField: 'Name',
+                            TransformPipelineJson: JSON.stringify(Array.from({ length: 21 }, () => ({ Type: 'trim', Config: {} }))),
+                        }],
+                    }],
+                })).ErrorMessage
+            ).toMatch(/exceeding the maximum of 20/i);
+            expect(
+                ParseMappingSpecJsonParam(JSON.stringify({
+                    Version: '1.0',
+                    EntitySlices: [{
+                        TargetEntityName: 'Customers',
+                        FieldMappings: [{ SourceColumn: 'A', DestinationField: 'B', DefaultValue: 123 }],
+                    }],
+                })).ErrorMessage
+            ).toMatch(/DefaultValue.*string/i);
+            expect(
+                ParseMappingSpecJsonParam(JSON.stringify({
+                    Version: '1.0',
+                    EntitySlices: [{
+                        TargetEntityName: 'Customers',
+                        RowExpansion: { QuantityColumn: 'Qty', SplitAmountColumns: 'Amount' },
+                    }],
+                })).ErrorMessage
+            ).toMatch(/SplitAmountColumns.*array/i);
+            expect(
+                ParseMappingSpecJsonParam(JSON.stringify({
+                    Version: '1.0',
+                    EntitySlices: [{
+                        TargetEntityName: 'Customers',
+                        RowExpansion: { QuantityColumn: 'Qty', SplitAmountColumns: ['Amount', ''] },
+                    }],
+                })).ErrorMessage
+            ).toMatch(/SplitAmountColumns.*non-empty strings/i);
+            expect(
+                ParseMappingSpecJsonParam(JSON.stringify({
+                    Version: '1.0',
+                    EntitySlices: [{
+                        TargetEntityName: 'Customers',
+                        RowExpansion: { QuantityColumn: 'Qty', SequenceFieldName: 42 },
+                    }],
+                })).ErrorMessage
+            ).toMatch(/SequenceFieldName.*string/i);
+            expect(
+                ParseMappingSpecJsonParam(JSON.stringify({
+                    Version: '1.0',
+                    EntitySlices: [{
+                        TargetEntityName: 'Customers',
+                        RowExpansion: { QuantityColumn: 'Qty', ExternalIdSuffixFormat: 42 },
+                    }],
+                })).ErrorMessage
+            ).toMatch(/ExternalIdSuffixFormat.*string/i);
+
+            // 3. AssertRetryRunBelongsToIntegration rejects null ConfigData and RunSync ConfigData without RunType
+            const makeRunMd = (configData: string | null) =>
+                ({
+                    Entities: [],
+                    GetEntityObject: vi.fn(async () => ({
+                        CompanyIntegrationID: VALID_COMPANY_INTEGRATION_ID,
+                        Status: 'Failed',
+                        ConfigData: configData,
+                        Load: vi.fn(async () => true),
+                    })),
+                }) as unknown as IMetadataProvider;
+            await expect(
+                AssertRetryRunBelongsToIntegration('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', VALID_COMPANY_INTEGRATION_ID, makeTestUser(), makeRunMd(null))
+            ).rejects.toThrow(/missing ConfigData/i);
+            await expect(
+                AssertRetryRunBelongsToIntegration('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', VALID_COMPANY_INTEGRATION_ID, makeTestUser(), makeRunMd(JSON.stringify({ triggerType: 'Manual', options: null })))
+            ).rejects.toThrow(/not a direct flat-file import run/i);
+
+            // 4. Case-insensitive ZIP/DEFLATE/SpreadsheetEngine error classification -> INVALID_PARAMETER
+            for (const msg of [
+                'Invalid ZIP archive: End of Central Directory signature not found.',
+                'Invalid or truncated ZIP archive.',
+                'ZIP CRC-32 mismatch for xl/sheet1.xml',
+                'Truncated DEFLATE stream',
+                'Spreadsheet import rejected: exceeds cell cap',
+                'File requires ContentBytes to parse XLSX format.',
+            ]) {
+                expect(
+                    ClassifyFlatFileActionError(new Error(msg), 'Test').ResultCode,
+                    `Expected INVALID_PARAMETER for: ${msg}`
+                ).toBe('INVALID_PARAMETER');
+            }
+
+            // 5. Google Sheet MIME with parameters & conflicting Format:'csv' rejected; .xlsx StoragePath sets Format:'xlsx'
+            vi.spyOn(FileStorageEngine.Instance, 'Config').mockResolvedValue(undefined);
+            vi.spyOn(FileStorageEngine.Instance, 'ResolveStorageAccount').mockReturnValue({
+                account: { ID: VALID_STORAGE_ACCOUNT_ID, Name: 'Drive', ProviderID: VALID_STORAGE_PROVIDER_ID },
+                provider: { ID: VALID_STORAGE_PROVIDER_ID, IsActive: true },
+            } as unknown as ReturnType<typeof FileStorageEngine.Instance.ResolveStorageAccount>);
+            vi.spyOn(StorageAccessEvaluator.Instance, 'AssertAccountAccess').mockResolvedValue(undefined);
+            vi.spyOn(StorageAccessEvaluator.Instance, 'AssertTrackedObjectsReadable').mockResolvedValue(undefined);
+            vi.spyOn(FileStorageEngine.Instance, 'GetDriver').mockResolvedValue({
+                SupportsStreaming: true,
+                GetObjectMetadata: vi.fn(async () => ({
+                    size: 0,
+                    isDirectory: false,
+                    contentType: 'application/vnd.google-apps.spreadsheet; charset=utf-8',
+                })),
+                GetObject: vi.fn(async () => Buffer.from([0x50, 0x4b, 0x03, 0x04, 0x14, 0x00])),
+            } as unknown as Awaited<ReturnType<typeof FileStorageEngine.Instance.GetDriver>>);
+
+            await expect(
+                ResolveStoredFlatFileInputs(
+                    [{ FileName: 'Q1 Budget', Format: 'csv', StoragePath: 'Finance/Q1 Budget', StorageAccountID: VALID_STORAGE_ACCOUNT_ID }],
+                    makeTestUser()
+                )
+            ).rejects.toThrow(/cannot be parsed with explicit Format/i);
+
+            const corruptXlsxResolved = await ResolveStoredFlatFileInputs(
+                [{ FileName: 'report_no_ext', StoragePath: 'Finance/corrupt.xlsx', StorageAccountID: VALID_STORAGE_ACCOUNT_ID }],
+                makeTestUser(),
+                async () => ({ ContentBytes: new Uint8Array([0x00, 0x01, 0x02, 0x03]) })
+            );
+            expect(corruptXlsxResolved[0].Format).toBe('xlsx');
         });
     });
 });

@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest';
-import type { BaseEntity, CompositeKey, EntityFieldInfo, EntityInfo, IMetadataProvider, UserInfo } from '@memberjunction/core';
+import { DatabaseProviderBase, type BaseEntity, type CompositeKey, type EntityFieldInfo, type EntityInfo, type IMetadataProvider, type UserInfo } from '@memberjunction/core';
 import type { MJCompanyIntegrationEntity } from '@memberjunction/core-entities';
 import { IsValidUUID } from '@memberjunction/global';
 import type {
@@ -2185,7 +2185,7 @@ describe('FlatFileImportOrchestrator', () => {
         ).rejects.toThrow(FlatFileRetryValidationError);
 
         const driftedLogger = CreateMJFlatFileRunLogger(
-            makeRunMd('Failed', JSON.stringify({ ExternalKeySignature: priorKeySig }))
+            makeRunMd('Failed', JSON.stringify({ RunType: FLAT_FILE_DIRECT_RUN_TYPE, ExternalKeySignature: priorKeySig }))
         );
         const changedSpec: FlatFileMappingSpec = {
             ...priorSpec,
@@ -2647,5 +2647,227 @@ describe('FlatFileImportOrchestrator', () => {
         expect(createOnlyRes.Success).toBe(true);
         expect(createOnlyRes.RecordsSkipped).toBe(1);
         expect(createOnlyRes.RecordsCreated).toBe(1);
+    });
+
+    it('covers Pass 9 engine fixes: PG CurrentTimestampInstant, post-StartRun error cleanup, FinishRun lease release on metrics failure, strict ValidateRetryRun, canonical ExternalID + ExistingRecordMapID, abort before layout save, and ZIP magic sniffing', async () => {
+        // 1. ValidateRetryRun rejects null ConfigData, RunSync ConfigData without RunType, and sanitizes Load() throws
+        const makeRunMd = (status: string, configData: string | null, throwOnLoad = false): IMetadataProvider => ({
+            Entities: [],
+            GetEntityObject: vi.fn(async () => ({
+                ID: 'RUN-P9-1',
+                CompanyIntegrationID: 'CI-P9',
+                Status: status,
+                ConfigData: configData,
+                Load: vi.fn(async () => {
+                    if (throwOnLoad) throw new Error('SENSITIVE_DB_PERMISSION_STACK_DETAIL');
+                    return true;
+                }),
+                Save: vi.fn(async () => true),
+            })),
+        }) as unknown as IMetadataProvider;
+
+        await expect(
+            CreateMJFlatFileRunLogger(makeRunMd('Failed', null)).ValidateRetryRun!('CI-P9', 'RUN-P9-1', 'sig', makeTestUser())
+        ).rejects.toThrow(/missing ConfigData/i);
+
+        await expect(
+            CreateMJFlatFileRunLogger(
+                makeRunMd('Failed', JSON.stringify({ triggerType: 'Manual', options: null }))
+            ).ValidateRetryRun!('CI-P9', 'RUN-P9-1', 'sig', makeTestUser())
+        ).rejects.toThrow(/not a direct flat-file import run/i);
+
+        try {
+            await CreateMJFlatFileRunLogger(makeRunMd('Failed', null, true)).ValidateRetryRun!(
+                'CI-P9',
+                'RUN-P9-1',
+                'sig',
+                makeTestUser()
+            );
+            expect.unreachable('Expected FlatFileRetryValidationError');
+        } catch (err) {
+            expect(err).toBeInstanceOf(FlatFileRetryValidationError);
+            expect((err as Error).message).not.toContain('SENSITIVE_DB_PERMISSION_STACK_DETAIL');
+        }
+
+        // 2. Post-StartRun CheckActiveRun error finalizes the claimed run inside try/catch
+        let checkCount = 0;
+        const finishSpy = vi.fn(async () => undefined);
+        const postStartFailOrch = new FlatFileImportOrchestrator({
+            RecordWriter: async () => ({ Success: true, Action: 'Create', MJRecordID: 'MJ-1' }),
+            RecordMapStore: { LoadByEntity: async () => new Map(), Upsert: async () => undefined },
+            RunLogger: {
+                CheckActiveRun: async () => {
+                    checkCount++;
+                    if (checkCount === 2) {
+                        throw new Error('Transient DB timeout during post-claim race check');
+                    }
+                    return null;
+                },
+                StartRun: async () => 'RUN-POST-START-ERR',
+                LogRecordDetail: async () => undefined,
+                FinishRun: finishSpy,
+            },
+        });
+        await expect(
+            postStartFailOrch.ExecuteImport({
+                CompanyIntegrationID: 'CI-POST-ERR',
+                Files: [{ FileName: 'c.csv', ContentText: 'FirstName,Email\nAlice,a@example.com\n' }],
+                MappingSpec: {
+                    Version: '1.0',
+                    LayoutFingerprintHash: 'fp-pe',
+                    Name: 'Post Err',
+                    RejectOnValidationError: true,
+                    EntitySlices: [{
+                        SliceID: 's-c',
+                        SourceFileName: 'c.csv',
+                        SourceSheetName: 'c',
+                        TargetEntityName: 'Customers',
+                        ExternalKeyColumns: ['Email'],
+                        FieldMappings: [
+                            { SourceColumn: 'FirstName', DestinationField: 'FirstName' },
+                            { SourceColumn: 'Email', DestinationField: 'Email' },
+                        ],
+                    }],
+                },
+                Entities: createCommerceEntities(),
+                ContextUser: makeTestUser(),
+            })
+        ).rejects.toThrow(/Transient DB timeout/i);
+        expect(finishSpy).toHaveBeenCalledTimes(1);
+        expect(finishSpy).toHaveBeenCalledWith(
+            expect.objectContaining({ RunID: 'RUN-POST-START-ERR', Status: 'Failed' }),
+            expect.anything()
+        );
+
+        // 3. CheckActiveRun uses Dialect.CurrentTimestampInstant() (e.g. NOW() on PostgreSQL)
+        //    and FinishRun still calls Release() even when metrics ExecuteSQL throws.
+        let capturedExtraFilter = '';
+        let releaseCalled = false;
+        const fakeDbProv = Object.create(DatabaseProviderBase.prototype) as DatabaseProviderBase & {
+            BuildParameterPlaceholder: (idx: number) => string;
+            ExecuteSQL: ReturnType<typeof vi.fn>;
+            RunView: ReturnType<typeof vi.fn>;
+            GetEntityObject: ReturnType<typeof vi.fn>;
+        };
+        Object.defineProperty(fakeDbProv, 'MJCoreSchemaName', { value: '__mj', configurable: true });
+        Object.defineProperty(fakeDbProv, 'Dialect', {
+            value: {
+                PlatformKey: 'postgresql',
+                QuoteIdentifier: (s: string) => `"${s}"`,
+                QuoteStringLiteral: (s: string) => `'${s}'`,
+                CurrentTimestampUTC: () => "(NOW() AT TIME ZONE 'UTC')",
+                CurrentTimestampInstant: () => 'NOW()',
+                ProcedureCallSyntax: (schema: string, name: string, params: string[]) =>
+                    `SELECT * FROM "${schema}"."${name}"(${params.join(', ')})`,
+            },
+            configurable: true,
+        });
+        fakeDbProv.BuildParameterPlaceholder = (idx: number) => `$${idx + 1}`;
+        fakeDbProv.RunView = vi.fn(async (params: { ExtraFilter?: string }) => {
+            capturedExtraFilter = params.ExtraFilter ?? '';
+            return { Success: true, Results: [], TotalRowCount: 0, RowCount: 0, ExecutionTime: 1, ErrorMessage: '', UserViewRunID: '' };
+        });
+        fakeDbProv.GetEntityObject = vi.fn(async () => ({
+            ID: 'RUN-DB-P9',
+            Save: vi.fn(async () => true),
+        }));
+        fakeDbProv.ExecuteSQL = vi.fn(async (sql: string) => {
+            if (sql.includes('spClaimCompanyIntegrationRun')) {
+                return [{ Claimed: true, FenceToken: 1, LeaseExpiresAt: new Date(Date.now() + 60_000).toISOString() }];
+            }
+            if (sql.includes('UPDATE')) {
+                throw new Error('Metrics update transient deadlock');
+            }
+            if (sql.includes('spReleaseCompanyIntegrationRun')) {
+                releaseCalled = true;
+                return [{ Released: true }];
+            }
+            return [];
+        });
+
+        const pgLogger = CreateMJFlatFileRunLogger(fakeDbProv, fakeDbProv);
+        await pgLogger.CheckActiveRun!('CI-PG-TZ', makeTestUser());
+        expect(capturedExtraFilter).toContain('>= NOW()');
+        expect(capturedExtraFilter).not.toContain('AT TIME ZONE');
+
+        const claimedRunId = await pgLogger.StartRun(
+            { CompanyIntegrationID: 'CI-PG-TZ', LayoutName: 'PG Test', TotalPlannedRecords: 1 },
+            makeTestUser()
+        );
+        await pgLogger.FinishRun(
+            { RunID: claimedRunId, Status: 'Success', TotalRecords: 1, Comments: 'done', ErrorLog: null },
+            makeTestUser()
+        );
+        expect(releaseCalled).toBe(true);
+
+        // 4. Canonical ExternalID & ExistingRecordMapID forwarded to RecordWriter, and AbortSignal right before layout save stops SaveLayout
+        const abortCtrl = new AbortController();
+        const writerInputs: FlatFileRecordWriteInput[] = [];
+        const saveLayoutSpy = vi.fn(async () => undefined);
+        const canonicalOrch = new FlatFileImportOrchestrator({
+            RecordWriter: async input => {
+                writerInputs.push(input);
+                abortCtrl.abort();
+                return { Success: true, Action: 'Update', MJRecordID: 'MJ-EXISTING-1', RecordMapPersisted: true };
+            },
+            RecordMapStore: {
+                LoadByEntity: async () =>
+                    new Map([
+                        [
+                            'alice@example.com',
+                            {
+                                EntityRecordID: 'MJ-EXISTING-1',
+                                ExternalSystemRecordID: 'ALICE@EXAMPLE.COM',
+                                RecordMapID: 'RM-EXISTING-99',
+                            },
+                        ],
+                    ]),
+                Upsert: async () => undefined,
+            },
+            LayoutStore: {
+                LoadLayouts: async () => [],
+                SaveLayout: saveLayoutSpy,
+            },
+        });
+        await expect(
+            canonicalOrch.ExecuteImport({
+                CompanyIntegrationID: 'CI-CANON-P9',
+                Files: [{ FileName: 'c.csv', ContentText: 'FirstName,Email\nAliceNew,alice@example.com\n' }],
+                MappingSpec: {
+                    Version: '1.0',
+                    LayoutFingerprintHash: 'fp-canon',
+                    Name: 'Canon',
+                    RejectOnValidationError: true,
+                    SaveLayoutForReuse: true,
+                    EntitySlices: [{
+                        SliceID: 's-c',
+                        SourceFileName: 'c.csv',
+                        SourceSheetName: 'c',
+                        TargetEntityName: 'Customers',
+                        ExternalKeyColumns: ['Email'],
+                        FieldMappings: [
+                            { SourceColumn: 'FirstName', DestinationField: 'FirstName' },
+                            { SourceColumn: 'Email', DestinationField: 'Email' },
+                        ],
+                    }],
+                },
+                Entities: createCommerceEntities(),
+                ContextUser: makeTestUser(),
+                AbortSignal: abortCtrl.signal,
+            })
+        ).rejects.toThrow(/cancelled/i);
+        expect(writerInputs[0]?.ExternalID).toBe('ALICE@EXAMPLE.COM');
+        expect(writerInputs[0]?.ExistingRecordMapID).toBe('RM-EXISTING-99');
+        expect(saveLayoutSpy).not.toHaveBeenCalled();
+
+        // 5. Extensionless ZIP magic bytes sniffed as XLSX instead of parsed as CSV
+        const zipMagicOrch = new FlatFileImportOrchestrator();
+        await expect(
+            zipMagicOrch.PreviewImport({
+                Files: [{ FileName: 'upload_no_ext', ContentBytes: new Uint8Array([0x50, 0x4b, 0x03, 0x04, 0x14, 0x00]) }],
+                Entities: createCommerceEntities(),
+                ContextUser: makeTestUser(),
+            })
+        ).rejects.toThrow(/zip|xlsx|archive|truncated/i);
     });
 });

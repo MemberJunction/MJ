@@ -404,8 +404,16 @@ function parseSavedFieldMappings(raw: unknown): FlatFileFieldMappingEntry[] {
         const transformPipelineJson =
             typeof item['TransformPipelineJson'] === 'string' ? item['TransformPipelineJson'] : null;
         const defaultValue = typeof item['DefaultValue'] === 'string' ? item['DefaultValue'] : null;
-        const hasSyntheticSource =
-            defaultValue !== null || (transformPipelineJson !== null && transformPipelineJson.trim().length > 0);
+        let hasNonEmptyTransform = false;
+        if (transformPipelineJson !== null && transformPipelineJson.trim().length > 0) {
+            try {
+                const parsedPipeline: unknown = JSON.parse(transformPipelineJson);
+                hasNonEmptyTransform = Array.isArray(parsedPipeline) && parsedPipeline.length > 0;
+            } catch {
+                hasNonEmptyTransform = false;
+            }
+        }
+        const hasSyntheticSource = defaultValue !== null || hasNonEmptyTransform;
         if (!destField || (!sourceColumn && !hasSyntheticSource)) continue;
         entries.push({
             SourceColumn: sourceColumn,

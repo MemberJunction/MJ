@@ -1444,7 +1444,7 @@ describe('Layout Fingerprints, Heuristics & AI Suggestion Validation', () => {
                 Name: 'Three Sheets',
                 RejectOnValidationError: true,
                 EntitySlices: [
-                    { SliceID: 's1', SourceFileName: 'a.csv', SourceSheetName: 'a', TargetEntityName: 'Customers', ExternalKeyColumns: ['Code'], FieldMappings: [{ SourceColumn: 'Code', DestinationField: 'CustomerCode' }, { SourceColumn: 'SyntheticCol', DestinationField: 'FullName', DefaultValue: 'Fallback' }] },
+                    { SliceID: 's1', SourceFileName: 'a.csv', SourceSheetName: 'a', TargetEntityName: 'Customers', ExternalKeyColumns: ['Code'], FieldMappings: [{ SourceColumn: 'Code', DestinationField: 'CustomerCode' }, { SourceColumn: '', DestinationField: 'FullName', DefaultValue: 'Fallback' }] },
                     { SliceID: 's2', SourceFileName: 'b.csv', SourceSheetName: 'b', TargetEntityName: 'Customers', ExternalKeyColumns: ['Code'], FieldMappings: [{ SourceColumn: 'Code', DestinationField: 'CustomerCode' }] },
                     { SliceID: 's3', SourceFileName: 'c.csv', SourceSheetName: 'c', TargetEntityName: 'Customers', ExternalKeyColumns: ['Code'], FieldMappings: [{ SourceColumn: 'Code', DestinationField: 'CustomerCode' }] },
                 ],
@@ -2102,7 +2102,7 @@ describe('Layout Fingerprints, Heuristics & AI Suggestion Validation', () => {
             }],
         };
         const sheet = ParseDelimitedText(
-            'Code,Qty,FloatAmt,MoneyAmt,SciAmt,BigDec\nL1,3,10.00,10.00,1.5e-5,10000000000\nL2,1,-0.001,-0.001,-0.001,-0.0000001\n',
+            'Code,Qty,FloatAmt,MoneyAmt,SciAmt,BigDec\nL1,3,10.00,10.00,1.5e-5,10000000000\nL2,1,-0.001,-0.001,-0.001,-0.0000001\nL3,2,0,0,0,-0.0000001\n',
             { FileName: 'ledger.csv', SheetName: 'ledger' }
         );
         const plan = SplitAndLinkRows([sheet], spec, [entity]);
@@ -2113,9 +2113,13 @@ describe('Layout Fingerprints, Heuristics & AI Suggestion Validation', () => {
         expect(l1.map(r => r.Fields['SciAmt'])).toEqual([0.000005, 0.000005, 0.000005]);
         // Exact BigInt conservation at 10_000_000_000 scale 6
         expect(l1.map(r => r.Fields['BigDec'])).toEqual([3333333333.333334, 3333333333.333333, 3333333333.333333]);
+        // Quantity=1 preserves exact 4-decimal SQL money value without silent rounding
         const l2 = rows.find(r => r.ExternalID === 'L2#1')!;
-        expect(Object.is(l2.Fields['MoneyAmt'], -0)).toBe(false);
-        expect(l2.Fields['MoneyAmt']).toBe(0);
+        expect(l2.Fields['MoneyAmt']).toBe(-0.001);
+        // Negative value splitting to zero at target scale avoids -0
+        const l3 = rows.find(r => r.ExternalID === 'L3#1')!;
+        expect(Object.is(l3.Fields['BigDec'], -0)).toBe(false);
+        expect(l3.Fields['BigDec']).toBe(0);
     });
 
     it('blocks ReDoS bypasses, masks PII in duplicate/range/transform errors, and prioritizes errors ahead of warnings under cap', () => {
@@ -2328,5 +2332,350 @@ describe('Layout Fingerprints, Heuristics & AI Suggestion Validation', () => {
         });
         expect(hybridDeferred.DryRun.IsValid).toBe(true);
         expect(hybridDeferred.DryRun.Issues.some(i => i.Code === 'DEFERRED_PARENT_REFERENCE_CHECK')).toBe(true);
+    });
+
+    it('blocks ragged-row dense matrix DoS, hardens IS-A/regex/split/synthetic-source edge cases, and checks unknown entities', () => {
+        // 1. Ragged-row CSV dense-matrix DoS cap (2,000 headers x 1,001 single-cell rows > 2M cells)
+        const wideHeader = Array.from({ length: 2000 }, (_, i) => `C${i}`).join(',');
+        const raggedBody = Array.from({ length: 1001 }, (_, i) => `v${i}`).join('\n');
+        expect(() => ParseDelimitedText(`${wideHeader}\n${raggedBody}`)).toThrow(/exceeds maximum allowed/i);
+
+        // 2. IS-A child non-inherited virtual field marked read-only, root 1:1 external FK-PK not auto-gen, plain-object DefaultValue fallback
+        const externalRootId = '20000000-0000-4000-8000-000000000001';
+        const isaParentId = '20000000-0000-4000-8000-000000000002';
+        const isaChildId = '20000000-0000-4000-8000-000000000003';
+        const isaParentEntity = {
+            ID: isaParentId,
+            Name: 'BaseProfiles',
+            Fields: [
+                {
+                    Name: 'ID',
+                    Type: 'uniqueidentifier',
+                    AllowsNull: false,
+                    IsPrimaryKey: true,
+                    AutoIncrement: false,
+                    HasDefaultValue: false,
+                    ReadOnly: false,
+                    RelatedEntityID: externalRootId,
+                    RelatedEntity: 'Users',
+                },
+            ],
+        } as unknown as EntityInfo;
+        const isaChildEntity = {
+            ID: isaChildId,
+            Name: 'MemberProfiles',
+            DisplayName: 'MemberProfiles',
+            SchemaName: 'dbo',
+            IsChildType: true,
+            ParentID: isaParentId,
+            ParentChain: [isaParentEntity],
+            Fields: [
+                {
+                    Name: 'ID',
+                    DisplayName: 'ID',
+                    Type: 'uniqueidentifier',
+                    AllowsNull: false,
+                    HasDefaultValue: false,
+                    IsPrimaryKey: true,
+                    AutoIncrement: false,
+                    ReadOnly: false,
+                    IsVirtual: false,
+                    RelatedEntityID: isaParentId,
+                    RelatedEntityFieldName: 'ID',
+                    MaxLength: 16,
+                    Status: 'Active',
+                },
+                {
+                    Name: 'ComputedBadge',
+                    DisplayName: 'ComputedBadge',
+                    Type: 'nvarchar',
+                    AllowsNull: true,
+                    HasDefaultValue: false,
+                    IsPrimaryKey: false,
+                    AutoIncrement: false,
+                    ReadOnly: false,
+                    IsVirtual: true,
+                    MaxLength: 50,
+                    Status: 'Active',
+                },
+                {
+                    Name: 'Status',
+                    DisplayName: 'Status',
+                    Type: 'nvarchar',
+                    AllowsNull: false,
+                    // Plain object omitting HasDefaultValue getter, relying on DefaultValue fallback
+                    DefaultValue: 'Active',
+                    IsPrimaryKey: false,
+                    AutoIncrement: false,
+                    ReadOnly: false,
+                    IsVirtual: false,
+                    MaxLength: 50,
+                    Status: 'Active',
+                },
+            ],
+            AllParentFields: [],
+        } as unknown as EntityInfo;
+        const isaChildDesc = BuildEntityDescriptorFromEntityInfo(isaChildEntity);
+        expect(isaChildDesc.Fields.find(f => f.Name === 'ID')?.IsReadOnly).toBe(false);
+        expect(isaChildDesc.Fields.find(f => f.Name === 'ComputedBadge')?.IsReadOnly).toBe(true);
+        expect(isaChildDesc.Fields.find(f => f.Name === 'Status')?.HasDefault).toBe(true);
+
+        // 3. Regex validator: accepts non-capturing/named/UUID/date patterns and blocks ReDoS bypasses
+        const rxSheet = ParseDelimitedText('Code,Val\nR1,abc\n', { FileName: 'rx.csv', SheetName: 'rx' });
+        const rxEntity: FlatFileEntityDescriptor = {
+            ID: '20000000-0000-4000-8000-000000000010',
+            Name: 'RxTargets',
+            Fields: [
+                { Name: 'ID', Type: 'uniqueidentifier', AllowsNull: false, HasDefault: true, IsPrimaryKey: true },
+                { Name: 'Val', Type: 'nvarchar', AllowsNull: false, HasDefault: false, IsPrimaryKey: false, MaxLength: 200 },
+            ],
+        };
+        const makeRxSpec = (pattern: string): FlatFileMappingSpec => ({
+            Version: '1.0',
+            LayoutFingerprintHash: 'fp-rx-p9',
+            Name: 'Rx P9',
+            RejectOnValidationError: true,
+            EntitySlices: [{
+                SliceID: 's-rx',
+                SourceFileName: 'rx.csv',
+                SourceSheetName: 'rx',
+                TargetEntityName: 'RxTargets',
+                ExternalKeyColumns: ['Code'],
+                FieldMappings: [{
+                    SourceColumn: 'Val',
+                    DestinationField: 'Val',
+                    TransformPipelineJson: JSON.stringify([{ Type: 'regex', Config: { Pattern: pattern, Replacement: '' } }]),
+                }],
+            }],
+        });
+        for (const safe of [
+            '(?:ab)+',
+            '(?<seg>[a-z]-)+',
+            '^[0-9a-f]{8}-([0-9a-f]{4}-){3}[0-9a-f]{12}$',
+            '^\\d+/\\d+/\\d+$',
+        ]) {
+            const p = SplitAndLinkRows([rxSheet], makeRxSpec(safe), [rxEntity]);
+            expect(
+                p.DryRun.Issues.some(i => i.Code === 'INVALID_TRANSFORM_PIPELINE'),
+                `Expected safe regex to pass: ${safe}`
+            ).toBe(false);
+        }
+        for (const unsafe of [
+            '(\\k<)|(a+)+>',
+            '(.+)(.+)(.+)(.+)(.+)',
+            '(\\w+)(\\w+)',
+            'a?'.repeat(10),
+            'a{0,2}'.repeat(9),
+            '\\10+',
+        ]) {
+            const p = SplitAndLinkRows([rxSheet], makeRxSpec(unsafe), [rxEntity]);
+            expect(
+                p.DryRun.Issues.some(i => i.Code === 'INVALID_TRANSFORM_PIPELINE'),
+                `Expected unsafe regex to be rejected: ${unsafe}`
+            ).toBe(true);
+        }
+
+        // 4. Proportional split: qty===1 preserves verbatim, int fractional split errors, money preserves 4-dec and splits 2-dec
+        const splitEntity: FlatFileEntityDescriptor = {
+            ID: '20000000-0000-4000-8000-000000000011',
+            Name: 'Allocations',
+            Fields: [
+                { Name: 'ID', Type: 'uniqueidentifier', AllowsNull: false, HasDefault: true, IsPrimaryKey: true },
+                { Name: 'Units', Type: 'int', AllowsNull: true, HasDefault: false, IsPrimaryKey: false },
+                { Name: 'Amount', Type: 'money', AllowsNull: true, HasDefault: false, IsPrimaryKey: false },
+                { Name: 'Seq', Type: 'int', AllowsNull: true, HasDefault: false, IsPrimaryKey: false },
+            ],
+        };
+        const splitSheet1 = ParseDelimitedText('Code,Qty,Units,Amount\nA1,1,10.75,10.0025\nA2,2,10.75,10.0025\nA3,3,30,100\n', {
+            FileName: 'split.csv',
+            SheetName: 'split',
+        });
+        const splitSpec: FlatFileMappingSpec = {
+            Version: '1.0',
+            LayoutFingerprintHash: 'fp-split-p9',
+            Name: 'Split P9',
+            RejectOnValidationError: true,
+            EntitySlices: [{
+                SliceID: 's-alloc',
+                SourceFileName: 'split.csv',
+                SourceSheetName: 'split',
+                TargetEntityName: 'Allocations',
+                ExternalKeyColumns: ['Code'],
+                FieldMappings: [
+                    { SourceColumn: 'Units', DestinationField: 'Units' },
+                    { SourceColumn: 'Amount', DestinationField: 'Amount' },
+                ],
+                RowExpansion: {
+                    QuantityColumn: 'Qty',
+                    SequenceFieldName: 'Seq',
+                    SplitAmountColumns: ['Units', 'Amount'],
+                    ExternalIdSuffixFormat: '#{n}',
+                },
+            }],
+        };
+        const splitPlan = SplitAndLinkRows([splitSheet1], splitSpec, [splitEntity]);
+        // Row A1 (qty=1) kept 10.75 unrounded -> flagged INVALID_FIELD_TYPE for int Units, and kept 10.0025 for money Amount
+        const a1Rec = splitPlan.PlannedByEntity.get('Allocations')?.find(r => r.ExternalID === 'A1#1');
+        expect(a1Rec?.Fields['Amount']).toBe(10.0025);
+        expect(splitPlan.DryRun.Issues.some(i => i.Code === 'INVALID_FIELD_TYPE' && i.FieldName === 'Units')).toBe(true);
+        // Row A2 (qty=2) with fractional 10.75 on int Units -> INVALID_SPLIT_AMOUNT, and money 10.0025 -> [5.0013, 5.0012]
+        expect(splitPlan.DryRun.Issues.some(i => i.Code === 'INVALID_SPLIT_AMOUNT' && i.ColumnName === 'Units')).toBe(true);
+        const a2Amounts = splitPlan.PlannedByEntity.get('Allocations')
+            ?.filter(r => r.ExternalID.startsWith('A2#'))
+            .map(r => r.Fields['Amount']);
+        expect(a2Amounts).toEqual([5.0013, 5.0012]);
+        // Row A3 (qty=3) with integer 100 on money -> 2-decimal split [33.34, 33.33, 33.33]
+        const a3Amounts = splitPlan.PlannedByEntity.get('Allocations')
+            ?.filter(r => r.ExternalID.startsWith('A3#'))
+            .map(r => r.Fields['Amount']);
+        expect(a3Amounts).toEqual([33.34, 33.33, 33.33]);
+
+        // 5. UNKNOWN_ENTITY emitted when entities are supplied and target entity doesn't exist
+        const unknownPlan = SplitAndLinkRows(
+            [rxSheet],
+            {
+                Version: '1.0',
+                LayoutFingerprintHash: 'fp-unk',
+                Name: 'Unknown',
+                RejectOnValidationError: true,
+                EntitySlices: [{
+                    SliceID: 's-u',
+                    SourceFileName: 'rx.csv',
+                    SourceSheetName: 'rx',
+                    TargetEntityName: 'DoesNotExist',
+                    ExternalKeyColumns: ['Code'],
+                    FieldMappings: [{ SourceColumn: 'Val', DestinationField: 'Val' }],
+                }],
+            },
+            [rxEntity]
+        );
+        expect(unknownPlan.DryRun.Issues.some(i => i.Code === 'UNKNOWN_ENTITY')).toBe(true);
+
+        // 6. Misspelled SourceColumn flagged even with DefaultValue; SourceColumn:'' allowed; >20 transform steps rejected; empty '[]' dropped on saved layout parse
+        const colCheckPlan = SplitAndLinkRows(
+            [rxSheet],
+            {
+                Version: '1.0',
+                LayoutFingerprintHash: 'fp-col',
+                Name: 'ColCheck',
+                RejectOnValidationError: true,
+                EntitySlices: [{
+                    SliceID: 's-c',
+                    SourceFileName: 'rx.csv',
+                    SourceSheetName: 'rx',
+                    TargetEntityName: 'RxTargets',
+                    ExternalKeyColumns: ['Code'],
+                    FieldMappings: [
+                        { SourceColumn: 'ValTypo', DestinationField: 'Val', DefaultValue: 'fallback' },
+                    ],
+                }],
+            },
+            [rxEntity]
+        );
+        expect(colCheckPlan.DryRun.Issues.some(i => i.Code === 'MISSING_SOURCE_COLUMN')).toBe(true);
+
+        const synthValidPlan = SplitAndLinkRows(
+            [rxSheet],
+            {
+                Version: '1.0',
+                LayoutFingerprintHash: 'fp-synth',
+                Name: 'SynthOk',
+                RejectOnValidationError: true,
+                EntitySlices: [{
+                    SliceID: 's-syn',
+                    SourceFileName: 'rx.csv',
+                    SourceSheetName: 'rx',
+                    TargetEntityName: 'RxTargets',
+                    ExternalKeyColumns: ['Code'],
+                    FieldMappings: [
+                        { SourceColumn: '', DestinationField: 'Val', DefaultValue: 'static-val' },
+                    ],
+                }],
+            },
+            [rxEntity]
+        );
+        expect(synthValidPlan.DryRun.Issues.some(i => i.Code === 'MISSING_SOURCE_COLUMN')).toBe(false);
+
+        const tooManySteps = Array.from({ length: 21 }, () => ({ Type: 'trim', Config: {} }));
+        const stepCapPlan = SplitAndLinkRows(
+            [rxSheet],
+            {
+                Version: '1.0',
+                LayoutFingerprintHash: 'fp-steps',
+                Name: 'Steps',
+                RejectOnValidationError: true,
+                EntitySlices: [{
+                    SliceID: 's-steps',
+                    SourceFileName: 'rx.csv',
+                    SourceSheetName: 'rx',
+                    TargetEntityName: 'RxTargets',
+                    ExternalKeyColumns: ['Code'],
+                    FieldMappings: [{
+                        SourceColumn: 'Val',
+                        DestinationField: 'Val',
+                        TransformPipelineJson: JSON.stringify(tooManySteps),
+                    }],
+                }],
+            },
+            [rxEntity]
+        );
+        expect(stepCapPlan.DryRun.Issues.some(i => i.Code === 'INVALID_TRANSFORM_PIPELINE')).toBe(true);
+
+        const parsedSaved = ParseFlatFileSavedLayout({
+            LayoutID: 'l1',
+            Name: 'L1',
+            FingerprintHash: 'fp1',
+            NormalizedHeaders: ['code'],
+            UpdatedAt: '2026-01-01T00:00:00Z',
+            UsageCount: 1,
+            MappingSpec: {
+                Version: '1.0',
+                LayoutFingerprintHash: 'fp1',
+                Name: 'L1',
+                RejectOnValidationError: true,
+                EntitySlices: [{
+                    SliceID: 's1',
+                    TargetEntityName: 'RxTargets',
+                    ExternalKeyColumns: ['Code'],
+                    FieldMappings: [
+                        { SourceColumn: '', DestinationField: 'Val', TransformPipelineJson: '[]' },
+                        { SourceColumn: '', DestinationField: 'Val', DefaultValue: 'ok' },
+                    ],
+                }],
+            },
+        });
+        expect(parsedSaved?.MappingSpec.EntitySlices[0].FieldMappings).toHaveLength(1);
+        expect(parsedSaved?.MappingSpec.EntitySlices[0].FieldMappings[0].DefaultValue).toBe('ok');
+
+        // 7. ExpandGroupedRows NaN cap guard + trailing whitespace suffix rejection
+        const nanCapRows = Array.from({ length: 10 }, (_, i) => ({ Code: `R${i}`, Qty: '50000' }));
+        const nanCapOutcome = ExpandGroupedRows(
+            nanCapRows,
+            { QuantityColumn: 'Qty', MaxExpansionPerRow: 50000, ExternalIdSuffixFormat: '#{n}' },
+            'rx.csv',
+            'rx',
+            true,
+            undefined,
+            'RxTargets',
+            undefined,
+            Number.NaN
+        );
+        expect(nanCapOutcome.Issues.some(i => i.Code === 'EXPANSION_TOTAL_LIMIT_EXCEEDED')).toBe(true);
+
+        const badSuffixPlan = SplitAndLinkRows(
+            [splitSheet1],
+            {
+                ...splitSpec,
+                EntitySlices: [{
+                    ...splitSpec.EntitySlices[0],
+                    RowExpansion: {
+                        QuantityColumn: 'Qty',
+                        ExternalIdSuffixFormat: '#{n} ',
+                    },
+                }],
+            },
+            [splitEntity]
+        );
+        expect(badSuffixPlan.DryRun.Issues.some(i => i.Code === 'INVALID_EXPANSION_SUFFIX')).toBe(true);
     });
 });

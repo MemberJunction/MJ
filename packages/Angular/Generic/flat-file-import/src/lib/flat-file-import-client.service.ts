@@ -2,12 +2,13 @@ import { Injectable } from '@angular/core';
 import type { ActionParam } from '@memberjunction/actions-base';
 import {
   Metadata,
+  ResolvePlatformKey,
   RunView,
   type IMetadataProvider,
   type IRunViewProvider,
   type RunViewParams,
 } from '@memberjunction/core';
-import { EscapeSQLString, IsValidUUID, UUIDMap } from '@memberjunction/global';
+import { EscapeSQLString, IsValidUUID, UUIDMap, UUIDSet } from '@memberjunction/global';
 import { GraphQLActionClient, GraphQLDataProvider } from '@memberjunction/graphql-dataprovider';
 import {
   BuildFailedFlatFileImportOutcome,
@@ -100,16 +101,35 @@ export class FlatFileImportClientService {
   public async LoadRecentRuns(
     limit: number,
     companyIntegrationID?: string | null,
-    provider?: IMetadataProvider | null
+    provider?: IMetadataProvider | null,
+    flatFileIntegrationIDs?: ReadonlySet<string> | readonly string[] | null
   ): Promise<FlatFileRecentRunSummary[]> {
     const trimmedCI = companyIntegrationID?.trim() || null;
     if (trimmedCI && !IsValidUUID(trimmedCI)) {
       throw new Error(`Invalid CompanyIntegrationID '${trimmedCI}' supplied to LoadRecentRuns.`);
     }
+    const flatFileIdSet = new UUIDSet();
+    if (flatFileIntegrationIDs) {
+      for (const rawId of flatFileIntegrationIDs) {
+        const trimmed = rawId.trim();
+        if (trimmed && IsValidUUID(trimmed)) {
+          flatFileIdSet.Add(trimmed);
+        }
+      }
+    }
+
     const rv = new RunView(this.asRunViewProvider(provider));
-    const filter = trimmedCI
-      ? `CompanyIntegrationID='${EscapeSQLString(trimmedCI)}'`
-      : `Integration='Flat File Import'`;
+    let filter: string;
+    if (trimmedCI) {
+      filter = `CompanyIntegrationID='${EscapeSQLString(trimmedCI)}'`;
+    } else if (flatFileIdSet.Size > 0) {
+      const inList = Array.from(flatFileIdSet)
+        .map(id => `'${EscapeSQLString(id)}'`)
+        .join(',');
+      filter = `CompanyIntegrationID IN (${inList})`;
+    } else {
+      filter = `Integration='Flat File Import'`;
+    }
     const res = await rv.RunView<SimpleCompanyIntegrationRunRow>({
       EntityName: 'MJ: Company Integration Runs',
       Fields: ['ID', 'CompanyIntegrationID', 'Integration', 'Status', 'TotalRecords', 'StartedAt', 'RunByUser'],
@@ -127,7 +147,9 @@ export class FlatFileImportClientService {
     return res.Results.map(row => {
       const status = (row.Status ?? 'Unknown').trim();
       const integrationType = (row.Integration ?? '').trim().toLowerCase();
-      const isFlatFile = integrationType === 'flat file import';
+      const isKnownFlatFileConnection =
+        Boolean(row.CompanyIntegrationID) && flatFileIdSet.Has(row.CompanyIntegrationID!);
+      const isFlatFile = isKnownFlatFileConnection || integrationType === 'flat file import';
       return {
         RunID: row.ID,
         CompanyIntegrationID: row.CompanyIntegrationID ?? undefined,
@@ -155,18 +177,33 @@ export class FlatFileImportClientService {
     referencedKeysByEntity?: ReadonlyMap<string, ReadonlySet<string>>
   ): Promise<Map<string, Set<string>>> {
     const result = new Map<string, Set<string>>();
-    if (!companyIntegrationID || entityNameByID.size === 0) {
+    const trimmedCI = companyIntegrationID?.trim() ?? '';
+    if (!trimmedCI || entityNameByID.size === 0) {
       return result;
     }
-
-    const rv = new RunView(this.asRunViewProvider(provider));
-    const escapedCI = EscapeSQLString(companyIntegrationID);
-    const nameById = new UUIDMap<string>();
-    for (const [id, name] of entityNameByID.entries()) {
-      nameById.Set(id, name);
+    if (!IsValidUUID(trimmedCI)) {
+      throw new Error(`Invalid CompanyIntegrationID '${trimmedCI}' supplied to LoadExistingParentKeys.`);
     }
 
-    const batchQueries = this.buildParentKeyQueries(escapedCI, entityNameByID, referencedKeysByEntity);
+    const effectiveProvider = provider ?? Metadata.Provider;
+    const rv = new RunView(this.asRunViewProvider(provider));
+    const escapedCI = EscapeSQLString(trimmedCI);
+    const nameById = new UUIDMap<string>();
+    for (const [id, name] of entityNameByID.entries()) {
+      const trimmedId = id.trim();
+      if (!IsValidUUID(trimmedId)) {
+        throw new Error(`Invalid EntityID '${id}' supplied to LoadExistingParentKeys.`);
+      }
+      nameById.Set(trimmedId, name);
+    }
+
+    const useNationalPrefix = ResolvePlatformKey(effectiveProvider) === 'sqlserver';
+    const batchQueries = this.buildParentKeyQueries(
+      escapedCI,
+      entityNameByID,
+      useNationalPrefix,
+      referencedKeysByEntity
+    );
     if (batchQueries.length === 0) {
       return result;
     }
@@ -197,6 +234,7 @@ export class FlatFileImportClientService {
   private buildParentKeyQueries(
     escapedCI: string,
     entityNameByID: ReadonlyMap<string, string>,
+    useNationalPrefix: boolean,
     referencedKeysByEntity?: ReadonlyMap<string, ReadonlySet<string>>
   ): RunViewParams[] {
     // Always require scoped referenced keys so the browser never performs an unbounded
@@ -204,20 +242,25 @@ export class FlatFileImportClientService {
     if (!referencedKeysByEntity || referencedKeysByEntity.size === 0) {
       return [];
     }
+    const literalPrefix = useNationalPrefix ? 'N' : '';
     const queries: RunViewParams[] = [];
     for (const [entityId, entityName] of entityNameByID.entries()) {
       const keys = referencedKeysByEntity.get(entityName);
       if (!keys || keys.size === 0) continue;
-      const uniqueLower = Array.from(keys);
-      const escapedEntityId = EscapeSQLString(entityId);
+      const uniqueLower = Array.from(
+        new Set(Array.from(keys).map(k => k.trim().toLowerCase()).filter(k => k.length > 0))
+      );
+      if (uniqueLower.length === 0) continue;
+      const escapedEntityId = EscapeSQLString(entityId.trim());
       for (let i = 0; i < uniqueLower.length; i += RECORD_MAP_KEY_CHUNK_SIZE) {
         const chunk = uniqueLower.slice(i, i + RECORD_MAP_KEY_CHUNK_SIZE);
-        const inList = chunk.map(k => `'${EscapeSQLString(k)}'`).join(',');
+        const inList = chunk.map(k => `${literalPrefix}'${EscapeSQLString(k)}'`).join(',');
         queries.push({
           EntityName: 'MJ: Company Integration Record Maps',
           Fields: ['EntityID', 'ExternalSystemRecordID'],
           ExtraFilter: `CompanyIntegrationID='${escapedCI}' AND EntityID='${escapedEntityId}' AND LOWER(ExternalSystemRecordID) IN (${inList})`,
           MaxRows: chunk.length * 2,
+          SkipTotalRowCount: true,
           ResultType: 'simple',
         });
       }

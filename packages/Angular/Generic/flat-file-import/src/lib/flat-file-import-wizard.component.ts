@@ -18,6 +18,7 @@ import {
   ComputeEntityLoadOrder,
   ComputeLayoutFingerprint,
   FormatEscapedCompositeKey,
+  HasStructuralValidationErrors,
   ParseFlatFileInput,
   ResolveSavedLayoutSheetAssignments,
   SplitAndLinkRows,
@@ -66,6 +67,7 @@ import {
   IsRetryableFlatFileRunStatus,
   MergeAiSuggestionsIntoSlices,
   ReadSavedLayoutsFromConfig,
+  SanitizeSliceDomId,
   type FlatFileEditableColumnMapping,
   type FlatFileEditableReferenceMapping,
   type FlatFileEditableSlice,
@@ -164,43 +166,15 @@ export class FlatFileImportWizardWidgetComponent extends BaseAngularComponent im
     const normalized = value && value.trim().length > 0 ? value.trim() : null;
     const changed = !UUIDsEqual(this._companyIntegrationID, normalized);
     this._companyIntegrationID = normalized;
-    if (this.hasInitialized && changed && !this.IsImporting) {
-      this.cancelInFlightAiSuggestions();
-      if (normalized === null) {
-        this.SelectedIntegrationID = null;
-        this.refreshSavedLayoutsForSelection();
-      } else {
-        this.applyInitialIntegrationSelection(normalized);
-      }
-      if (this.ActiveRetryRunID) {
-        const targetRun = this.RecentRuns.find(r => UUIDsEqual(r.RunID, this.ActiveRetryRunID));
-        if (
-          !this.SelectedIntegrationID ||
-          (targetRun?.CompanyIntegrationID && !UUIDsEqual(targetRun.CompanyIntegrationID, this.SelectedIntegrationID))
-        ) {
-          this.clearQueuedRetryState();
-        }
-      }
-      this.invalidateExistingParentKeys();
-      if (this.ParsedSheets.length > 0) {
-        if (this.hasExplicitUserEdits()) {
-          this.refreshMatchedSavedLayoutMetadataOnly();
-        } else {
-          this.recomputeSuggestionsAndSlices();
-        }
-        if (this.CurrentStep === 3) {
-          this.RunPreflightCheck();
-          void this.loadExistingParentKeysAndRevalidate();
-        } else {
-          this.invalidateDryRunState();
-        }
-      }
-      if (!this.ShowIntegrationPicker) {
-        void this.RefreshHistory();
-      }
-      this.safeDetectChanges();
-      this.emitStateChanged();
+    if (!this.hasInitialized || !changed) {
+      return;
     }
+    if (this.IsImporting) {
+      this.hasPendingCompanyIntegrationID = true;
+      this.pendingCompanyIntegrationID = normalized;
+      return;
+    }
+    this.applyCompanyIntegrationIDChange(normalized, true);
   }
   get CompanyIntegrationID(): string | null {
     return this._companyIntegrationID;
@@ -310,6 +284,8 @@ export class FlatFileImportWizardWidgetComponent extends BaseAngularComponent im
   public ActiveRetryIntegrationID: string | null = null;
 
   private _companyIntegrationID: string | null = null;
+  private hasPendingCompanyIntegrationID = false;
+  private pendingCompanyIntegrationID: string | null = null;
   private hasInitialized = false;
   private _entityDescriptorsOverride: FlatFileEntityDescriptor[] | null = null;
   private _targetEntityNames: string[] | null = null;
@@ -373,22 +349,23 @@ export class FlatFileImportWizardWidgetComponent extends BaseAngularComponent im
     this.safeDetectChanges();
 
     try {
-      const targetID = preferredIntegrationID ?? this.CompanyIntegrationID ?? null;
-      const shouldFetchRunsAfterSelection = !this.ShowIntegrationPicker && !targetID;
+      const explicitInputID = this.CompanyIntegrationID ?? null;
+      // Defer fetching runs until after integration selection when:
+      // 1) Picker is hidden and no explicit @Input() CompanyIntegrationID was given (avoid querying a stale persisted pref), OR
+      // 2) Using default clientService.LoadRecentRuns (needs loaded flat-file connection IDs so custom connector runs are included).
+      const shouldFetchRunsAfterSelection =
+        (!this.ShowIntegrationPicker && !explicitInputID) || !this.LoadRecentRunsFn;
       const [summariesRes, recentRunsRes] = await Promise.allSettled([
         this.LoadIntegrationsFn
           ? this.LoadIntegrationsFn()
           : this.clientService.LoadIntegrations(this.effectiveProvider),
         shouldFetchRunsAfterSelection
           ? Promise.resolve<FlatFileRecentRunSummary[]>([])
-          : this.LoadRecentRunsFn
-            ? this.LoadRecentRunsFn(DEFAULT_HISTORY_LIMIT, this.ShowIntegrationPicker ? null : targetID)
-            : this.clientService.LoadRecentRuns(
-                DEFAULT_HISTORY_LIMIT,
-                this.ShowIntegrationPicker ? null : targetID,
-                this.effectiveProvider
-              ),
+          : this.LoadRecentRunsFn!(DEFAULT_HISTORY_LIMIT, this.ShowIntegrationPicker ? null : explicitInputID),
       ]);
+      if (this.isDestroyed) {
+        return;
+      }
 
       const loadErrors: string[] = [];
       if (summariesRes.status === 'fulfilled') {
@@ -401,15 +378,22 @@ export class FlatFileImportWizardWidgetComponent extends BaseAngularComponent im
 
       if (shouldFetchRunsAfterSelection) {
         try {
-          const scopedId = this.SelectedIntegrationID;
+          const scopedId = this.ShowIntegrationPicker ? null : this.SelectedIntegrationID;
           this.RecentRuns = this.LoadRecentRunsFn
             ? await this.LoadRecentRunsFn(DEFAULT_HISTORY_LIMIT, scopedId)
             : await this.clientService.LoadRecentRuns(
                 DEFAULT_HISTORY_LIMIT,
                 scopedId,
-                this.effectiveProvider
+                this.effectiveProvider,
+                this.getFlatFileIntegrationIDs()
               );
+          if (this.isDestroyed) {
+            return;
+          }
         } catch (runsErr) {
+          if (this.isDestroyed) {
+            return;
+          }
           const msg = runsErr instanceof Error ? runsErr.message : String(runsErr);
           loadErrors.push(`import history (${msg})`);
         }
@@ -437,7 +421,12 @@ export class FlatFileImportWizardWidgetComponent extends BaseAngularComponent im
       const filterId = this.ShowIntegrationPicker ? null : this.SelectedIntegrationID;
       const runs = this.LoadRecentRunsFn
         ? await this.LoadRecentRunsFn(DEFAULT_HISTORY_LIMIT, filterId)
-        : await this.clientService.LoadRecentRuns(DEFAULT_HISTORY_LIMIT, filterId, this.effectiveProvider);
+        : await this.clientService.LoadRecentRuns(
+            DEFAULT_HISTORY_LIMIT,
+            filterId,
+            this.effectiveProvider,
+            this.getFlatFileIntegrationIDs()
+          );
       if (this.isDestroyed || reqGen !== this.historyGeneration) {
         return;
       }
@@ -466,11 +455,8 @@ export class FlatFileImportWizardWidgetComponent extends BaseAngularComponent im
     this.SelectedIntegrationID = nextID;
     this.cancelInFlightAiSuggestions();
     this.invalidateExistingParentKeys();
-    if (changed && this.ActiveRetryRunID) {
-      const targetRun = this.RecentRuns.find(r => UUIDsEqual(r.RunID, this.ActiveRetryRunID));
-      if (!nextID || (targetRun?.CompanyIntegrationID && !UUIDsEqual(targetRun.CompanyIntegrationID, nextID))) {
-        this.clearQueuedRetryState();
-      }
+    if (changed) {
+      this.reconcileQueuedRetryForIntegration(nextID);
     }
     this.refreshSavedLayoutsForSelection();
     this.persistPreferences();
@@ -484,6 +470,8 @@ export class FlatFileImportWizardWidgetComponent extends BaseAngularComponent im
       if (this.CurrentStep === 3) {
         this.RunPreflightCheck();
         void this.loadExistingParentKeysAndRevalidate();
+      } else {
+        this.invalidateDryRunState();
       }
     }
     if (changed && !this.ShowIntegrationPicker) {
@@ -815,6 +803,7 @@ export class FlatFileImportWizardWidgetComponent extends BaseAngularComponent im
           'No additional AI column suggestions were returned; keeping current column mappings.';
       }
 
+      this.invalidateExistingParentKeys();
       this.recomputeLoadOrder();
       this.invalidateDryRunState();
     } catch (err) {
@@ -1097,6 +1086,11 @@ export class FlatFileImportWizardWidgetComponent extends BaseAngularComponent im
     return BuildSheetKey(slice.SourceFileName, slice.SourceSheetName);
   }
 
+  /** Returns a DOM-safe identifier fragment for HTML id/aria attributes without mutating persisted SliceID. */
+  public GetSliceDomId(sliceID: string): string {
+    return SanitizeSliceDomId(sliceID);
+  }
+
   public GetSheetKey(sheet: FlatFileParsedSheet): string {
     return BuildSheetKey(sheet.FileName, sheet.SheetName);
   }
@@ -1223,7 +1217,7 @@ export class FlatFileImportWizardWidgetComponent extends BaseAngularComponent im
   // Step 3: Pre-Flight Validation (Dry Run)
   // ---------------------------------------------------------------------------
 
-  public RunPreflightCheck(): FlatFileDryRunReport | null {
+  public RunPreflightCheck(triggerDetectChanges = true): FlatFileDryRunReport | null {
     if (this.ParsedSheets.length === 0 || this.EditableSlices.length === 0) {
       this.CurrentImportPlan = null;
       this.DryRunReport = null;
@@ -1252,8 +1246,12 @@ export class FlatFileImportWizardWidgetComponent extends BaseAngularComponent im
     this.CurrentImportPlan = plan;
     this.DryRunReport = plan.DryRun;
     this.LoadOrder = plan.LoadOrder;
-    this.safeDetectChanges();
-    this.emitStateChanged();
+    if (triggerDetectChanges) {
+      this.safeDetectChanges();
+      this.emitStateChanged();
+    } else if (!this.isDestroyed) {
+      this.cdr.markForCheck();
+    }
     return plan.DryRun;
   }
 
@@ -1271,20 +1269,30 @@ export class FlatFileImportWizardWidgetComponent extends BaseAngularComponent im
     const { parentEntitiesByID, referencedKeysByEntity, signature } =
       this.collectParentLookupScope(ciId);
     if (parentEntitiesByID.size === 0) {
+      const hadDeferred = this.deferMissingExternalParentsToServer || this.DeferredParentValidationNotice !== null;
+      this.deferMissingExternalParentsToServer = false;
+      this.DeferredParentValidationNotice = null;
+      if (hadDeferred) {
+        this.RunPreflightCheck();
+      }
       return;
     }
     const totalReferencedKeys = Array.from(referencedKeysByEntity.values()).reduce(
       (sum, set) => sum + set.size,
       0
     );
-    // When every optional parent-reference column is blank across all rows, skip querying record maps
-    // instead of falling back to an unbounded full-table scan.
+    // When all parent references are blank or already satisfied in-batch, skip querying record maps
+    // instead of falling back to an unbounded full-table scan or false deferral.
     if (totalReferencedKeys === 0) {
+      const hadDeferred = this.deferMissingExternalParentsToServer || this.DeferredParentValidationNotice !== null;
       this.existingParentKeysByEntity = new Map();
       this.existingParentKeysIntegrationID = ciId;
       this.existingParentKeysSignature = signature;
       this.deferMissingExternalParentsToServer = false;
       this.DeferredParentValidationNotice = null;
+      if (hadDeferred) {
+        this.RunPreflightCheck();
+      }
       return;
     }
     // Never fall back to an unbounded full-table record-map download in the browser when referenced keys
@@ -1295,7 +1303,7 @@ export class FlatFileImportWizardWidgetComponent extends BaseAngularComponent im
       this.existingParentKeysSignature = signature;
       this.deferMissingExternalParentsToServer = true;
       this.DeferredParentValidationNotice =
-        `This upload references ${totalReferencedKeys.toLocaleString()} parent keys (above the browser preview limit of ${MAX_SCOPED_PARENT_KEYS.toLocaleString()}); the server will validate all parent references before writing.`;
+        `This upload references ${totalReferencedKeys.toLocaleString()} external parent keys (above the browser preview limit of ${MAX_SCOPED_PARENT_KEYS.toLocaleString()}); the server will validate all parent references before writing.`;
       this.RunPreflightCheck();
       return;
     }
@@ -1352,6 +1360,39 @@ export class FlatFileImportWizardWidgetComponent extends BaseAngularComponent im
       this.ParsedSheets.map(s => [BuildSheetKey(s.FileName, s.SheetName), s])
     );
 
+    // Pre-collect in-batch parent keys produced by non-expanded parent slices so large self-contained
+    // multi-file uploads (>2,000 rows) only query external DB keys and do not falsely defer validation.
+    const inBatchKeysByEntityLower = new Map<string, Set<string>>();
+    for (const slice of this.EditableSlices) {
+      const entityLower = slice.TargetEntityName.trim().toLowerCase();
+      if (!entityLower || slice.ExpansionEnabled) continue;
+      const keyCols = slice.ColumnMappings.filter(cm => cm.IsExternalKey).map(cm => cm.SourceColumn);
+      if (keyCols.length === 0) continue;
+      const sheet = sheetByKey.get(BuildSheetKey(slice.SourceFileName, slice.SourceSheetName));
+      if (!sheet) continue;
+      const produced = inBatchKeysByEntityLower.get(entityLower) ?? new Set<string>();
+      for (const row of sheet.Rows) {
+        const parts: string[] = [];
+        let complete = true;
+        for (const col of keyCols) {
+          const raw = Object.prototype.hasOwnProperty.call(row, col) ? row[col] : undefined;
+          const trimmed = raw === null || raw === undefined ? '' : String(raw).trim();
+          if (!trimmed) {
+            complete = false;
+            break;
+          }
+          parts.push(trimmed);
+        }
+        if (complete && parts.length > 0) {
+          produced.add(FormatEscapedCompositeKey(parts).toLowerCase());
+          if (parts.length === 1) {
+            produced.add(parts[0].toLowerCase());
+          }
+        }
+      }
+      inBatchKeysByEntityLower.set(entityLower, produced);
+    }
+
     for (const slice of this.EditableSlices) {
       const sheet = sheetByKey.get(BuildSheetKey(slice.SourceFileName, slice.SourceSheetName));
       for (const ref of slice.ReferenceMappings) {
@@ -1360,6 +1401,7 @@ export class FlatFileImportWizardWidgetComponent extends BaseAngularComponent im
         if (!desc?.ID) continue;
         parentEntitiesByID.set(desc.ID, desc.Name);
         if (!sheet || !ref.SourceParentKeyColumn) continue;
+        const inBatch = inBatchKeysByEntityLower.get(desc.Name.toLowerCase());
         const set = referencedKeysByEntity.get(desc.Name) ?? new Set<string>();
         for (const row of sheet.Rows) {
           if (!Object.prototype.hasOwnProperty.call(row, ref.SourceParentKeyColumn)) continue;
@@ -1368,8 +1410,11 @@ export class FlatFileImportWizardWidgetComponent extends BaseAngularComponent im
           const trimmed = String(raw).trim();
           if (!trimmed) continue;
           const escaped = FormatEscapedCompositeKey([trimmed]).toLowerCase();
-          set.add(escaped);
           const rawLower = trimmed.toLowerCase();
+          if (inBatch && (inBatch.has(escaped) || inBatch.has(rawLower))) {
+            continue;
+          }
+          set.add(escaped);
           if (rawLower !== escaped) {
             set.add(rawLower);
           }
@@ -1432,11 +1477,29 @@ export class FlatFileImportWizardWidgetComponent extends BaseAngularComponent im
     return this.GetFilteredIssues().slice(0, this.MaxDisplayedIssues);
   }
 
+  /** Number of issues matching the current filter that were omitted by the pre-flight report's retention cap. */
+  public GetOmittedFilterIssueCount(): number {
+    return Math.max(0, this.GetMatchingFilterTotalCount() - this.GetFilteredIssues().length);
+  }
+
+  /** True when the currently selected Company Integration is known to be inactive. */
+  public get IsSelectedIntegrationInactive(): boolean {
+    if (!this.SelectedIntegrationID) return false;
+    const summary = this.Summaries.find(s => UUIDsEqual(s.ID, this.SelectedIntegrationID));
+    return summary?.IsActive === false;
+  }
+
+  /** True when pre-flight errors unconditionally block execution (structural errors or strict gate). */
+  public get HasBlockingPreflightErrors(): boolean {
+    if (!this.DryRunReport) return false;
+    if (HasStructuralValidationErrors(this.DryRunReport)) return true;
+    return this.RejectOnValidationError && !this.DryRunReport.IsValid;
+  }
+
   public get CanExecuteImport(): boolean {
-    if (this.IsImporting || !this.SelectedIntegrationID) return false;
+    if (this.IsImporting || !this.SelectedIntegrationID || this.IsSelectedIntegrationInactive) return false;
     if (this.UploadedFiles.length === 0 || !this.DryRunReport) return false;
-    if (this.LoadOrder.HasCycles) return false;
-    if (this.RejectOnValidationError && !this.DryRunReport.IsValid) return false;
+    if (this.LoadOrder.HasCycles || this.HasBlockingPreflightErrors) return false;
     return this.EditableSlices.some(s => s.TargetEntityName.trim().length > 0);
   }
 
@@ -1455,6 +1518,11 @@ export class FlatFileImportWizardWidgetComponent extends BaseAngularComponent im
     }
     if (!this.SelectedIntegrationID) {
       this.ErrorMessage = 'Select a Company Integration before running an import.';
+      this.safeDetectChanges();
+      return null;
+    }
+    if (this.IsSelectedIntegrationInactive) {
+      this.ErrorMessage = 'The selected Company Integration is inactive. Choose an active connection before running an import.';
       this.safeDetectChanges();
       return null;
     }
@@ -1496,8 +1564,11 @@ export class FlatFileImportWizardWidgetComponent extends BaseAngularComponent im
         this.ErrorMessage = `Cannot run import while foreign-key cycles exist across: ${this.LoadOrder.CycleEntities.join(', ')}.`;
         return null;
       }
-      if (!dryRun || (this.RejectOnValidationError && !dryRun.IsValid)) {
-        this.ErrorMessage = 'Resolve all pre-flight validation errors before running the import.';
+      if (!dryRun || HasStructuralValidationErrors(dryRun) || (this.RejectOnValidationError && !dryRun.IsValid)) {
+        this.ErrorMessage =
+          dryRun && HasStructuralValidationErrors(dryRun) && !this.RejectOnValidationError
+            ? 'Resolve all structural pre-flight errors (missing keys, duplicates, dangling parents, or invalid schema mappings) before running the import.'
+            : 'Resolve all pre-flight validation errors before running the import.';
         return null;
       }
 
@@ -1505,8 +1576,17 @@ export class FlatFileImportWizardWidgetComponent extends BaseAngularComponent im
       return await this.executeImportRequest(request);
     } finally {
       this.IsImporting = false;
-      this.safeDetectChanges();
-      this.emitStateChanged();
+      if (this.hasPendingCompanyIntegrationID) {
+        const pendingID = this.pendingCompanyIntegrationID;
+        this.hasPendingCompanyIntegrationID = false;
+        this.pendingCompanyIntegrationID = null;
+        if (!this.isDestroyed) {
+          this.applyCompanyIntegrationIDChange(pendingID, false);
+        }
+      } else {
+        this.safeDetectChanges();
+        this.emitStateChanged();
+      }
     }
   }
 
@@ -1740,9 +1820,78 @@ export class FlatFileImportWizardWidgetComponent extends BaseAngularComponent im
     this.ParsedSheets = allSheets;
   }
 
+  private getFlatFileIntegrationIDs(): string[] {
+    return this.Summaries.filter(s => isFlatFileSummary(s, this.Summaries)).map(s => s.ID);
+  }
+
+  private applyCompanyIntegrationIDChange(normalized: string | null, fromInputSetter: boolean): void {
+    this.cancelInFlightAiSuggestions();
+    if (normalized === null) {
+      this.SelectedIntegrationID = null;
+      this.refreshSavedLayoutsForSelection();
+    } else {
+      this.applyInitialIntegrationSelection(normalized);
+    }
+    this.reconcileQueuedRetryForIntegration(this.SelectedIntegrationID);
+    this.invalidateExistingParentKeys();
+    if (this.ParsedSheets.length > 0) {
+      if (this.hasExplicitUserEdits()) {
+        this.refreshMatchedSavedLayoutMetadataOnly();
+      } else {
+        this.recomputeSuggestionsAndSlices();
+      }
+      if (this.CurrentStep === 3) {
+        this.RunPreflightCheck(!fromInputSetter);
+        void this.loadExistingParentKeysAndRevalidate();
+      } else {
+        this.invalidateDryRunState();
+      }
+    }
+    if (!this.ShowIntegrationPicker) {
+      void this.RefreshHistory();
+    }
+    if (fromInputSetter) {
+      if (!this.isDestroyed) {
+        this.cdr.markForCheck();
+      }
+      queueMicrotask(() => {
+        if (!this.isDestroyed) {
+          this.emitStateChanged();
+        }
+      });
+    } else {
+      this.safeDetectChanges();
+      this.emitStateChanged();
+    }
+  }
+
+  private reconcileQueuedRetryForIntegration(nextIntegrationID: string | null): void {
+    if (!this.ActiveRetryRunID) {
+      return;
+    }
+    const targetRun = this.RecentRuns.find(r => UUIDsEqual(r.RunID, this.ActiveRetryRunID));
+    const retryTargetCI = this.ActiveRetryIntegrationID ?? targetRun?.CompanyIntegrationID ?? null;
+    if (!nextIntegrationID || (retryTargetCI && !UUIDsEqual(retryTargetCI, nextIntegrationID))) {
+      this.clearQueuedRetryState();
+      return;
+    }
+    if (retryTargetCI && UUIDsEqual(retryTargetCI, nextIntegrationID)) {
+      const runID = this.ActiveRetryRunID;
+      if (this.UploadedFiles.length === 0 || this.EditableSlices.length === 0) {
+        this.RetryBanner = `Retry queued for run ${runID}. Upload the original source file to re-run idempotently — already-synced unchanged rows will be skipped automatically.`;
+      } else if (!this.IsStepReachable(3)) {
+        this.RetryBanner = `Retry queued for run ${runID}. Select a target entity for your uploaded file(s) below, then run pre-flight validation.`;
+      } else {
+        this.RetryBanner = `Retry queued for run ${runID}. Confirm the staged file(s) and pre-flight summary below, then click "Run Import" to re-run idempotently.`;
+      }
+    }
+  }
+
   private allocateUniqueSliceId(existingIds?: ReadonlySet<string>): string {
-    const used = new Set<string>(existingIds ?? this.EditableSlices.map(s => s.SliceID));
-    while (used.has(`slice-${this.sliceSequence}`)) {
+    const usedLower = new Set<string>(
+      Array.from(existingIds ?? this.EditableSlices.map(s => s.SliceID)).map(id => id.toLowerCase())
+    );
+    while (usedLower.has(`slice-${this.sliceSequence}`)) {
       this.sliceSequence++;
     }
     return `slice-${this.sliceSequence++}`;
@@ -1763,7 +1912,7 @@ export class FlatFileImportWizardWidgetComponent extends BaseAngularComponent im
       return { Slices: [], MatchedAnySlice: false };
     }
 
-    const usedIds = new Set(hydratedSlices.map(s => s.SliceID));
+    const usedIdsLower = new Set(hydratedSlices.map(s => s.SliceID.toLowerCase()));
     const layoutCoveredSheetKeys = new Set(
       hydratedSlices.map(s => BuildSheetKey(s.SourceFileName, s.SourceSheetName))
     );
@@ -1786,10 +1935,10 @@ export class FlatFileImportWizardWidgetComponent extends BaseAngularComponent im
           sheet.Headers.every(h => existingCols.has(h));
         if (!headersMatch) continue;
         let nextId = existing.SliceID;
-        if (usedIds.has(nextId)) {
-          nextId = this.allocateUniqueSliceId(usedIds);
+        if (usedIdsLower.has(nextId.toLowerCase())) {
+          nextId = this.allocateUniqueSliceId(usedIdsLower);
         }
-        usedIds.add(nextId);
+        usedIdsLower.add(nextId.toLowerCase());
         preservedUncovered.push({ ...existing, SliceID: nextId });
         coveredSheetKeys.add(key);
       }
@@ -1825,10 +1974,10 @@ export class FlatFileImportWizardWidgetComponent extends BaseAngularComponent im
         existingOwnedEntities
       );
       for (const slice of generated) {
-        const nextId = usedIds.has(slice.SliceID)
-          ? this.allocateUniqueSliceId(usedIds)
+        const nextId = usedIdsLower.has(slice.SliceID.toLowerCase())
+          ? this.allocateUniqueSliceId(usedIdsLower)
           : slice.SliceID;
-        usedIds.add(nextId);
+        usedIdsLower.add(nextId.toLowerCase());
         addedSlices.push({ ...slice, SliceID: nextId });
       }
     }
@@ -1878,7 +2027,7 @@ export class FlatFileImportWizardWidgetComponent extends BaseAngularComponent im
     );
     const preserved: FlatFileEditableSlice[] = [];
     const coveredSheetKeys = new Set<string>();
-    const usedIds = new Set<string>();
+    const usedIdsLower = new Set<string>();
     for (const slice of this.EditableSlices) {
       const key = BuildSheetKey(slice.SourceFileName, slice.SourceSheetName);
       const sheet = sheetByKey.get(key);
@@ -1889,7 +2038,7 @@ export class FlatFileImportWizardWidgetComponent extends BaseAngularComponent im
         sheet.Headers.every(h => existingCols.has(h));
       if (!headersMatch) continue;
       preserved.push(slice);
-      usedIds.add(slice.SliceID);
+      usedIdsLower.add(slice.SliceID.toLowerCase());
       coveredSheetKeys.add(key);
     }
 
@@ -1913,8 +2062,8 @@ export class FlatFileImportWizardWidgetComponent extends BaseAngularComponent im
         preservedOwnedEntities
       );
       for (const slice of generated) {
-        const nextId = this.allocateUniqueSliceId(usedIds);
-        usedIds.add(nextId);
+        const nextId = this.allocateUniqueSliceId(usedIdsLower);
+        usedIdsLower.add(nextId.toLowerCase());
         addedSlices.push({ ...slice, SliceID: nextId });
       }
     }

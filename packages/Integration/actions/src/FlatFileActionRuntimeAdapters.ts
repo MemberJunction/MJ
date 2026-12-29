@@ -102,6 +102,7 @@ export function ClassifyFlatFileActionError(
         };
     }
 
+    const lowerMsg = rawMessage.toLowerCase();
     if (
         error instanceof FlatFileConcurrentRunError ||
         error instanceof FlatFileRetryValidationError ||
@@ -110,7 +111,18 @@ export function ClassifyFlatFileActionError(
         rawMessage.startsWith('Invalid delimited text delimiter') ||
         rawMessage.startsWith('XLSX workbook') ||
         rawMessage.startsWith('Failed to parse XLSX') ||
-        rawMessage.includes('End of central directory') ||
+        lowerMsg.includes('end of central directory') ||
+        lowerMsg.includes('invalid or truncated zip') ||
+        lowerMsg.includes('truncated zip') ||
+        lowerMsg.includes('corrupt zip') ||
+        lowerMsg.includes('zip crc-32') ||
+        lowerMsg.includes('unsupported zip compression') ||
+        lowerMsg.includes('exceeds maximum entry limit') ||
+        lowerMsg.includes('truncated deflate') ||
+        lowerMsg.includes('invalid deflate') ||
+        lowerMsg.includes('invalid huffman') ||
+        lowerMsg.includes('spreadsheet import rejected:') ||
+        lowerMsg.includes('requires contentbytes to parse xlsx format') ||
         rawMessage.includes('exceeds the maximum allowed size') ||
         rawMessage.includes('exceeds the remaining allowed payload budget') ||
         rawMessage.includes('exceeds maximum allowed') ||
@@ -301,40 +313,44 @@ export async function AssertRetryRunBelongsToIntegration(
             `RetryOfRunID '${retryOfRunID}' has status '${run.Status}' and cannot be retried. Only Failed or Cancelled runs can be retried.`
         );
     }
-    if (run.ConfigData && run.ConfigData.trim().length > 0) {
-        let parsed: unknown;
-        try {
-            parsed = JSON.parse(run.ConfigData);
-        } catch {
-            throw new FlatFileRetryValidationError(
-                retryOfRunID,
-                `RetryOfRunID '${retryOfRunID}' has malformed ConfigData metadata and cannot be safely retried.`
-            );
-        }
-        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-            throw new FlatFileRetryValidationError(
-                retryOfRunID,
-                `RetryOfRunID '${retryOfRunID}' has invalid ConfigData metadata and cannot be safely retried.`
-            );
-        }
-        const obj = parsed as Record<string, unknown>;
-        const runType = typeof obj['RunType'] === 'string' ? obj['RunType'].trim() : '';
-        if (runType.length > 0 && runType !== FLAT_FILE_DIRECT_RUN_TYPE) {
-            throw new FlatFileRetryValidationError(
-                retryOfRunID,
-                `RetryOfRunID '${retryOfRunID}' is not a direct flat-file import run (RunType='${runType}') and cannot be retried via flat-file import.`
-            );
-        }
-        const priorSig =
-            typeof obj['ExternalKeySignature'] === 'string'
-                ? obj['ExternalKeySignature']
-                : null;
-        if (expectedExternalKeySignature && priorSig && priorSig !== expectedExternalKeySignature) {
-            throw new FlatFileRetryValidationError(
-                retryOfRunID,
-                `Retry mapping changed ExternalKeyColumns or row-expansion suffix relative to run '${retryOfRunID}'. Restore the original key columns or run a fresh import to avoid duplicate records.`
-            );
-        }
+    if (!run.ConfigData || run.ConfigData.trim().length === 0) {
+        throw new FlatFileRetryValidationError(
+            retryOfRunID,
+            `RetryOfRunID '${retryOfRunID}' is not a direct flat-file import run (missing ConfigData metadata) and cannot be retried via flat-file import.`
+        );
+    }
+    let parsed: unknown;
+    try {
+        parsed = JSON.parse(run.ConfigData);
+    } catch {
+        throw new FlatFileRetryValidationError(
+            retryOfRunID,
+            `RetryOfRunID '${retryOfRunID}' has malformed ConfigData metadata and cannot be safely retried.`
+        );
+    }
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        throw new FlatFileRetryValidationError(
+            retryOfRunID,
+            `RetryOfRunID '${retryOfRunID}' has invalid ConfigData metadata and cannot be safely retried.`
+        );
+    }
+    const obj = parsed as Record<string, unknown>;
+    const runType = typeof obj['RunType'] === 'string' ? obj['RunType'].trim() : '';
+    if (runType !== FLAT_FILE_DIRECT_RUN_TYPE) {
+        throw new FlatFileRetryValidationError(
+            retryOfRunID,
+            `RetryOfRunID '${retryOfRunID}' is not a direct flat-file import run (RunType='${runType || 'none'}') and cannot be retried via flat-file import.`
+        );
+    }
+    const priorSig =
+        typeof obj['ExternalKeySignature'] === 'string'
+            ? obj['ExternalKeySignature']
+            : null;
+    if (expectedExternalKeySignature && priorSig && priorSig !== expectedExternalKeySignature) {
+        throw new FlatFileRetryValidationError(
+            retryOfRunID,
+            `Retry mapping changed ExternalKeyColumns or row-expansion suffix relative to run '${retryOfRunID}'. Restore the original key columns or run a fresh import to avoid duplicate records.`
+        );
     }
 }
 
@@ -473,7 +489,7 @@ export function CreateMJFileStorageContentLoader(
                     metaSize = metadata.size;
                 }
                 if (typeof metadata?.contentType === 'string') {
-                    metaContentType = metadata.contentType.trim().toLowerCase();
+                    metaContentType = metadata.contentType.split(';')[0].trim().toLowerCase();
                 }
             } catch (err) {
                 if (err instanceof FlatFileInvalidInputError) {
@@ -484,6 +500,11 @@ export function CreateMJFileStorageContentLoader(
         }
 
         const isGoogleSheetExport = metaContentType === 'application/vnd.google-apps.spreadsheet';
+        if (isGoogleSheetExport && (source.Format === 'csv' || source.Format === 'tsv')) {
+            throw new FlatFileInvalidInputError(
+                `Flat file '${source.FileName}' is a Google Workspace spreadsheet (exported as XLSX) and cannot be parsed with explicit Format '${source.Format}'.`
+            );
+        }
         const effectiveMaxFileBytes =
             declaredXlsx || isGoogleSheetExport
                 ? Math.min(maxFileBytes, MAX_STORED_XLSX_BYTES)
@@ -617,9 +638,11 @@ export async function ResolveStoredFlatFileInputs(
             loaded.ContentBytes[1] === 0x4b &&
             loaded.ContentBytes[2] === 0x03 &&
             loaded.ContentBytes[3] === 0x04;
+        const inferredXlsxFromStoragePath =
+            file.Format === undefined && file.StoragePath.trim().toLowerCase().endsWith('.xlsx');
         resolved.push({
             ...file,
-            Format: inferredXlsxFromZip ? 'xlsx' : file.Format,
+            Format: inferredXlsxFromZip || inferredXlsxFromStoragePath ? 'xlsx' : file.Format,
             ContentText: loaded.ContentText,
             ContentBytes: loaded.ContentBytes,
         });
@@ -628,17 +651,18 @@ export async function ResolveStoredFlatFileInputs(
 }
 
 function estimateInlineFileBytes(file: FlatFileInputFile): number {
+    let total = 0;
     if (file.ContentBytes) {
-        return file.ContentBytes.byteLength;
+        total += file.ContentBytes.byteLength;
     }
     if (file.ContentText !== undefined) {
-        return Buffer.byteLength(file.ContentText, 'utf8');
+        total += Buffer.byteLength(file.ContentText, 'utf8');
     }
     if (file.ContentBase64 !== undefined) {
         const cleanedLen = file.ContentBase64.replace(/\s+/g, '').length;
-        return Math.ceil((cleanedLen * 3) / 4);
+        total += Math.ceil((cleanedLen * 3) / 4);
     }
-    return 0;
+    return total;
 }
 
 function resolveStorageAccountForSource(source: FlatFileSourceDescriptor) {

@@ -288,8 +288,8 @@ export function ReadSavedLayoutsFromConfig(
   return layouts;
 }
 
-/** Sanitizes a SliceID into a DOM-safe identifier fragment (alphanumeric, '-', '_'). */
-function sanitizeSliceId(rawId: string, fallback: string): string {
+/** Sanitizes a SliceID into a DOM-safe identifier fragment (alphanumeric, '-', '_') for HTML id/aria attributes. */
+export function SanitizeSliceDomId(rawId: string, fallback = 'slice'): string {
   const cleaned = rawId.trim().replace(/[^a-zA-Z0-9_-]+/g, '-').replace(/^-+|-+$/g, '');
   return cleaned.length > 0 ? cleaned : fallback;
 }
@@ -302,7 +302,7 @@ export function BuildEditableSlicesFromSavedLayout(
 ): FlatFileEditableSlice[] {
   const sheetAssignments = ResolveSavedLayoutSheetAssignments(layout, sheets);
   const slices: FlatFileEditableSlice[] = [];
-  const usedSliceIds = new Set<string>();
+  const usedSliceIdsLower = new Set<string>();
   for (let index = 0; index < layout.MappingSpec.EntitySlices.length; index++) {
     const savedSlice = layout.MappingSpec.EntitySlices[index];
     const entity = findEntityDescriptor(entities, savedSlice.TargetEntityName, savedSlice.TargetEntityID);
@@ -328,13 +328,16 @@ export function BuildEditableSlicesFromSavedLayout(
     }));
     const expansion = savedSlice.RowExpansion;
 
-    const baseId = sanitizeSliceId(savedSlice.SliceID || '', `slice-${index + 1}`);
+    // Preserve persisted SliceID verbatim (never mutating e.g. 'Bill To' -> 'Bill-To') so
+    // SyncFlatFileLayoutToEntityMaps keeps matching FlatFileSliceID on re-save; deduplicate case-insensitively.
+    const trimmedSavedId = (savedSlice.SliceID || '').trim();
+    const baseId = trimmedSavedId.length > 0 ? trimmedSavedId : `slice-${index + 1}`;
     let uniqueSliceId = baseId;
     let suffix = 2;
-    while (usedSliceIds.has(uniqueSliceId)) {
+    while (usedSliceIdsLower.has(uniqueSliceId.toLowerCase())) {
       uniqueSliceId = `${baseId}-${suffix++}`;
     }
-    usedSliceIds.add(uniqueSliceId);
+    usedSliceIdsLower.add(uniqueSliceId.toLowerCase());
 
     slices.push({
       SliceID: uniqueSliceId,
@@ -914,7 +917,7 @@ export function MergeAiSuggestionsIntoSlices(
   }
 
   const existingKeys = new Set<string>();
-  const usedSliceIds = new Set(existingSlices.map(s => s.SliceID));
+  const usedSliceIdsLower = new Set(existingSlices.map(s => s.SliceID.toLowerCase()));
   const merged: FlatFileEditableSlice[] = [];
   for (const slice of existingSlices) {
     const sheetKey = BuildFlatFileSheetKey(slice.SourceFileName, slice.SourceSheetName);
@@ -986,10 +989,10 @@ export function MergeAiSuggestionsIntoSlices(
     }
     existingKeys.add(aiKey);
     let nextId = aiSlice.SliceID;
-    while (usedSliceIds.has(nextId)) {
+    while (usedSliceIdsLower.has(nextId.toLowerCase())) {
       nextId = `slice-ai-${addedSeq++}`;
     }
-    usedSliceIds.add(nextId);
+    usedSliceIdsLower.add(nextId.toLowerCase());
     const appended = { ...aiSlice, SliceID: nextId };
     merged.push(appended);
     newlyAppended.push(appended);

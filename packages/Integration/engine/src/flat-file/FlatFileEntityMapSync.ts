@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import {
     DatabaseProviderBase,
     Metadata,
@@ -61,8 +61,8 @@ export async function SyncFlatFileLayoutToEntityMaps(
     }
 
     const md = metadataProvider ?? new Metadata();
-    const rv = new RunView(runViewProvider ?? null);
     const dbProvider = resolveDbProvider(metadataProvider, runViewProvider);
+    const rv = new RunView(runViewProvider ?? dbProvider ?? null);
     const existingEntityMaps = await loadExistingEntityMaps(rv, dbProvider, companyIntegrationID, contextUser);
 
     const entitiesById = IndexByUUID(md.Entities);
@@ -99,8 +99,10 @@ export async function SyncFlatFileLayoutToEntityMaps(
 
         const baseObjectName = resolveBaseExternalObjectName(slice, i);
         const collidesWithinLayout = (basePairCounts.get(buildEntityMapKey(baseObjectName, entityInfo.ID)) ?? 0) > 1;
-        const sliceSuffix = `::${slice.SliceID || `slice-${i + 1}`}`;
-        const layoutSuffix = `${collidesWithinLayout ? sliceSuffix : ''}::${(layout.LayoutID || `layout-${i + 1}`).slice(0, 32)}`;
+        const rawSliceSuffix = `::${slice.SliceID || `slice-${i + 1}`}`;
+        // Clamp slice suffix so layout/hash disambiguation tails are never truncated away by the 500-char limit.
+        const clampedSliceSuffix = collidesWithinLayout ? clampString(rawSliceSuffix, 200) : '';
+        const layoutSuffix = `${clampedSliceSuffix}::${(layout.LayoutID || `layout-${i + 1}`).slice(0, 32)}`;
 
         // Prefer reusing an EntityMap already owned by THIS layout (even if previously layout-disambiguated)
         // before considering the bare baseObjectName slot, preventing ID churn when another layout's map becomes Inactive.
@@ -123,7 +125,7 @@ export async function SyncFlatFileLayoutToEntityMaps(
             existingMap = existingOwnedByLayout;
         } else {
             externalObjectName = collidesWithinLayout
-                ? clampExternalObjectName(baseObjectName, sliceSuffix)
+                ? clampExternalObjectName(baseObjectName, clampedSliceSuffix)
                 : clampExternalObjectName(baseObjectName);
             entityMapKey = buildEntityMapKey(externalObjectName, entityInfo.ID);
             existingMap = existingMapsByKey.get(entityMapKey);
@@ -138,20 +140,30 @@ export async function SyncFlatFileLayoutToEntityMaps(
                 entityMapKey = buildEntityMapKey(externalObjectName, entityInfo.ID);
                 existingMap = existingMapsByKey.get(entityMapKey);
 
+                const maxDisambigAttempts = 100;
                 let attempt = 1;
                 while (
-                    activeEntityMapKeys.has(entityMapKey) ||
-                    (existingMap && isOccupiedByDifferentOwner(existingMap, layout))
+                    attempt <= maxDisambigAttempts &&
+                    (activeEntityMapKeys.has(entityMapKey) ||
+                        (existingMap && isOccupiedByDifferentOwner(existingMap, layout)))
                 ) {
                     const disambigHash = createHash('sha256')
                         .update(`${layout.LayoutID}:${slice.SliceID}:${i}:${attempt}`)
                         .digest('hex')
                         .slice(0, 12);
-                    const retrySuffix = `${collidesWithinLayout ? sliceSuffix : ''}::${disambigHash}`;
+                    const retrySuffix = `${clampedSliceSuffix}::${disambigHash}`;
                     externalObjectName = clampExternalObjectName(baseObjectName, retrySuffix);
                     entityMapKey = buildEntityMapKey(externalObjectName, entityInfo.ID);
                     existingMap = existingMapsByKey.get(entityMapKey);
                     attempt++;
+                }
+                if (
+                    activeEntityMapKeys.has(entityMapKey) ||
+                    (existingMap && isOccupiedByDifferentOwner(existingMap, layout))
+                ) {
+                    externalObjectName = clampExternalObjectName('flatfile', `::${randomUUID()}`);
+                    entityMapKey = buildEntityMapKey(externalObjectName, entityInfo.ID);
+                    existingMap = existingMapsByKey.get(entityMapKey);
                 }
             }
         }
@@ -519,7 +531,10 @@ async function syncFieldMapsForEntityMap(
         const fm = mappings[i];
         const sourceCol = clampString(fm.SourceColumn.trim(), MAX_MAP_TEXT_LENGTH);
         const destField = clampString(fm.DestinationField.trim(), MAX_MAP_TEXT_LENGTH);
-        if (!sourceCol || !destField) {
+        const trimmedTransform = typeof fm.TransformPipelineJson === 'string' ? fm.TransformPipelineJson.trim() : '';
+        const hasSyntheticSource =
+            fm.DefaultValue != null || (trimmedTransform.length > 0 && trimmedTransform !== '[]');
+        if (!destField || (!sourceCol && !hasSyntheticSource)) {
             continue;
         }
 
@@ -545,7 +560,7 @@ async function syncFieldMapsForEntityMap(
             fieldMap.Direction = 'SourceToDest';
         }
 
-        fieldMap.SourceFieldLabel = clampString(sourceCol, MAX_MAP_TEXT_LENGTH);
+        fieldMap.SourceFieldLabel = clampString(sourceCol || destField, MAX_MAP_TEXT_LENGTH);
         fieldMap.DestinationFieldLabel = clampString(entityField?.DisplayNameOrName ?? destField, MAX_MAP_TEXT_LENGTH);
         fieldMap.TransformPipeline = fm.TransformPipelineJson ?? null;
         fieldMap.IsKeyField = Boolean(fm.IsKeyField);

@@ -11,6 +11,12 @@ type ActionMappingSpec = FlatFileImportRequest['MappingSpec'];
 /** Maximum inline text/base64 payload size accepted per file and in aggregate over action JSON parameters (50 MiB). */
 const MAX_INLINE_FILE_PAYLOAD_CHARS = 50 * 1024 * 1024;
 
+/** Pre-parse raw JSON ceiling for FilesJSON (55 MiB) to prevent V8 heap spikes on malformed huge payloads. */
+const MAX_FILES_JSON_CHARS = 55 * 1024 * 1024;
+
+/** Pre-parse raw JSON ceiling for MappingSpecJSON (5 MiB). */
+const MAX_MAPPING_SPEC_JSON_CHARS = 5 * 1024 * 1024;
+
 /** Maximum number of files accepted in a single FilesJSON request. */
 const MAX_FILES_PER_REQUEST = 50;
 
@@ -31,6 +37,21 @@ const MAX_REFERENCE_MAPPINGS_PER_SLICE = 100;
 
 /** Maximum external key columns permitted per entity slice in MappingSpecJSON. */
 const MAX_EXTERNAL_KEY_COLUMNS_PER_SLICE = 20;
+
+/** Maximum length permitted for SliceID values in MappingSpecJSON. */
+const MAX_SLICE_ID_LENGTH = 200;
+
+/** Maximum length permitted for MappingSpec.Name. */
+const MAX_MAPPING_NAME_LENGTH = 500;
+
+/** Maximum length permitted for FieldMapping.DefaultValue. */
+const MAX_DEFAULT_VALUE_LENGTH = 4_000;
+
+/** Maximum transform pipeline steps permitted per field mapping. */
+const MAX_TRANSFORM_PIPELINE_STEPS = 20;
+
+/** Maximum split amount columns permitted on a single slice RowExpansion rule. */
+const MAX_SPLIT_AMOUNT_COLUMNS_PER_SLICE = 100;
 
 /**
  * Validates whether a string is a canonical 36-character UUID using `@memberjunction/global`.
@@ -129,6 +150,11 @@ export function AddActionOutputParam(
  * Parses and validates the `FilesJSON` action input parameter into {@link FlatFileInputFile} items.
  */
 export function ParseFilesJsonParam(rawJson: string): { Files?: FlatFileInputFile[]; ErrorMessage?: string } {
+    if (rawJson.length > MAX_FILES_JSON_CHARS) {
+        return {
+            ErrorMessage: `Parameter 'FilesJSON' exceeds the maximum allowed size (${MAX_FILES_JSON_CHARS} characters). Upload large files to MJ File Storage and pass StoragePath.`,
+        };
+    }
     let parsed: unknown;
     try {
         parsed = JSON.parse(rawJson);
@@ -173,6 +199,11 @@ export function ParseFilesJsonParam(rawJson: string): { Files?: FlatFileInputFil
 export function ParseMappingSpecJsonParam(
     rawJson: string
 ): { MappingSpec?: ActionMappingSpec; ErrorMessage?: string } {
+    if (rawJson.length > MAX_MAPPING_SPEC_JSON_CHARS) {
+        return {
+            ErrorMessage: `Parameter 'MappingSpecJSON' exceeds the maximum allowed size (${MAX_MAPPING_SPEC_JSON_CHARS} characters).`,
+        };
+    }
     let parsed: unknown;
     try {
         parsed = JSON.parse(rawJson);
@@ -196,6 +227,31 @@ export function ParseMappingSpecJsonParam(
     if (obj['EntitySlices'].length > MAX_ENTITY_SLICES_PER_SPEC) {
         return {
             ErrorMessage: `Parameter 'MappingSpecJSON' contains ${obj['EntitySlices'].length} entity slices, exceeding the maximum of ${MAX_ENTITY_SLICES_PER_SPEC}.`,
+        };
+    }
+    if (obj['Name'] !== undefined && obj['Name'] !== null) {
+        if (typeof obj['Name'] !== 'string' || obj['Name'].length > MAX_MAPPING_NAME_LENGTH) {
+            return {
+                ErrorMessage: `Parameter 'MappingSpecJSON.Name' must be a string of at most ${MAX_MAPPING_NAME_LENGTH} characters.`,
+            };
+        }
+    }
+    if (
+        obj['RejectOnValidationError'] !== undefined &&
+        obj['RejectOnValidationError'] !== null &&
+        typeof obj['RejectOnValidationError'] !== 'boolean'
+    ) {
+        return {
+            ErrorMessage: "Parameter 'MappingSpecJSON.RejectOnValidationError' must be a boolean.",
+        };
+    }
+    if (
+        obj['SaveLayoutForReuse'] !== undefined &&
+        obj['SaveLayoutForReuse'] !== null &&
+        typeof obj['SaveLayoutForReuse'] !== 'boolean'
+    ) {
+        return {
+            ErrorMessage: "Parameter 'MappingSpecJSON.SaveLayoutForReuse' must be a boolean.",
         };
     }
 
@@ -332,9 +388,19 @@ function parseSingleInputFile(
         delimiter = obj['Delimiter'];
     }
 
-    if (contentText === undefined && contentBase64 === undefined && storagePath === undefined) {
+    const providedSourceCount = [
+        contentText !== undefined,
+        contentBase64 !== undefined,
+        storagePath !== undefined,
+    ].filter(Boolean).length;
+    if (providedSourceCount === 0) {
         return {
             ErrorMessage: `FilesJSON[${index}] ('${fileName}') must provide 'ContentText', 'ContentBase64', or 'StoragePath'.`,
+        };
+    }
+    if (providedSourceCount > 1) {
+        return {
+            ErrorMessage: `FilesJSON[${index}] ('${fileName}') must provide only one of 'ContentText', 'ContentBase64', or 'StoragePath' (not multiple).`,
         };
     }
 
@@ -356,7 +422,7 @@ function parseSingleInputFile(
     }
 
     const isXlsx = format === 'xlsx' || fileName.toLowerCase().endsWith('.xlsx');
-    if (isXlsx && contentBase64 === undefined && storagePath === undefined) {
+    if (isXlsx && contentText !== undefined) {
         return {
             ErrorMessage: `FilesJSON[${index}] ('${fileName}') is an XLSX workbook and must supply binary 'ContentBase64' or 'StoragePath', not 'ContentText'.`,
         };
@@ -379,7 +445,13 @@ function parseSingleInputFile(
                 ErrorMessage: `FilesJSON[${index}] ('${fileName}') contains invalid base64 in 'ContentBase64'.`,
             };
         }
-        if (isXlsx) {
+        // Sniff ZIP local-file-header magic (PK\x03\x04 -> base64 prefix 'UEsDB') on extensionless base64 payloads.
+        const headBase64 = contentBase64.slice(0, 64).replace(/\s+/g, '');
+        const isZipBase64 = format === undefined && headBase64.startsWith('UEsDB');
+        if (isZipBase64) {
+            format = 'xlsx';
+        }
+        if (isXlsx || isZipBase64) {
             const decodedEstBytes = Math.ceil((contentBase64.replace(/\s+/g, '').length * 3) / 4);
             if (decodedEstBytes > MAX_XLSX_COMPRESSED_BYTES) {
                 return {
@@ -433,6 +505,20 @@ function parseSliceEntry(
         typeof s['SliceID'] === 'string' && s['SliceID'].trim().length > 0
             ? s['SliceID'].trim()
             : `slice-${index + 1}`;
+    if (sliceId.length > MAX_SLICE_ID_LENGTH) {
+        return {
+            ErrorMessage: `MappingSpecJSON.EntitySlices[${index}].SliceID exceeds the maximum length of ${MAX_SLICE_ID_LENGTH} characters.`,
+        };
+    }
+    if (
+        s['DeduplicateWithinFile'] !== undefined &&
+        s['DeduplicateWithinFile'] !== null &&
+        typeof s['DeduplicateWithinFile'] !== 'boolean'
+    ) {
+        return {
+            ErrorMessage: `MappingSpecJSON.EntitySlices[${index}].DeduplicateWithinFile must be a boolean.`,
+        };
+    }
     if (s['ExternalKeyColumns'] !== undefined && s['ExternalKeyColumns'] !== null) {
         if (
             !Array.isArray(s['ExternalKeyColumns']) ||
@@ -576,13 +662,35 @@ function parseFieldMappingsArray(
                         ErrorMessage: `MappingSpecJSON.EntitySlices[${sliceIndex}].FieldMappings[${i}].TransformPipelineJson must be a JSON array.`,
                     };
                 }
-                transformPipelineJson = trimmedPipeline;
+                if (parsedPipeline.length > MAX_TRANSFORM_PIPELINE_STEPS) {
+                    return {
+                        ErrorMessage: `MappingSpecJSON.EntitySlices[${sliceIndex}].FieldMappings[${i}].TransformPipelineJson contains ${parsedPipeline.length} steps, exceeding the maximum of ${MAX_TRANSFORM_PIPELINE_STEPS}.`,
+                    };
+                }
+                // Normalize empty '[]' pipeline to null so it does not satisfy synthetic SourceColumn='' mappings.
+                transformPipelineJson = parsedPipeline.length > 0 ? trimmedPipeline : null;
             }
         }
-        const defaultValue = typeof f['DefaultValue'] === 'string' ? f['DefaultValue'] : null;
-        if (f['SourceColumn'].trim().length === 0 && defaultValue === null && transformPipelineJson === null) {
+        if (f['DefaultValue'] !== undefined && f['DefaultValue'] !== null && typeof f['DefaultValue'] !== 'string') {
             return {
-                ErrorMessage: `MappingSpecJSON.EntitySlices[${sliceIndex}].FieldMappings[${i}] requires non-empty 'SourceColumn' unless 'DefaultValue' or 'TransformPipelineJson' is supplied.`,
+                ErrorMessage: `MappingSpecJSON.EntitySlices[${sliceIndex}].FieldMappings[${i}].DefaultValue must be a string or null.`,
+            };
+        }
+        const defaultValue = typeof f['DefaultValue'] === 'string' ? f['DefaultValue'] : null;
+        if (defaultValue !== null && defaultValue.length > MAX_DEFAULT_VALUE_LENGTH) {
+            return {
+                ErrorMessage: `MappingSpecJSON.EntitySlices[${sliceIndex}].FieldMappings[${i}].DefaultValue exceeds the maximum length of ${MAX_DEFAULT_VALUE_LENGTH} characters.`,
+            };
+        }
+        if (f['IsKeyField'] !== undefined && f['IsKeyField'] !== null && typeof f['IsKeyField'] !== 'boolean') {
+            return {
+                ErrorMessage: `MappingSpecJSON.EntitySlices[${sliceIndex}].FieldMappings[${i}].IsKeyField must be a boolean.`,
+            };
+        }
+        const normalizedSourceColumn = f['SourceColumn'].trim().length === 0 ? '' : f['SourceColumn'];
+        if (normalizedSourceColumn.length === 0 && defaultValue === null && transformPipelineJson === null) {
+            return {
+                ErrorMessage: `MappingSpecJSON.EntitySlices[${sliceIndex}].FieldMappings[${i}] requires non-empty 'SourceColumn' unless 'DefaultValue' or a non-empty 'TransformPipelineJson' is supplied.`,
             };
         }
         const rawSource = f['Source'];
@@ -594,7 +702,7 @@ function parseFieldMappingsArray(
                 ? rawSource
                 : undefined;
         out.push({
-            SourceColumn: f['SourceColumn'],
+            SourceColumn: normalizedSourceColumn,
             DestinationField: f['DestinationField'],
             TransformPipelineJson: transformPipelineJson,
             IsKeyField: typeof f['IsKeyField'] === 'boolean' ? f['IsKeyField'] : undefined,
@@ -686,9 +794,43 @@ function parseRowExpansionField(
         }
         maxExpansionPerRow = candidate;
     }
-    const splitCols = Array.isArray(obj['SplitAmountColumns'])
-        ? obj['SplitAmountColumns'].filter((c): c is string => typeof c === 'string')
-        : undefined;
+    let splitCols: string[] | undefined;
+    if (obj['SplitAmountColumns'] !== undefined && obj['SplitAmountColumns'] !== null) {
+        if (!Array.isArray(obj['SplitAmountColumns'])) {
+            return {
+                ErrorMessage: `MappingSpecJSON.EntitySlices[${sliceIndex}].RowExpansion.SplitAmountColumns must be an array of non-empty column names.`,
+            };
+        }
+        if (obj['SplitAmountColumns'].length > MAX_SPLIT_AMOUNT_COLUMNS_PER_SLICE) {
+            return {
+                ErrorMessage: `MappingSpecJSON.EntitySlices[${sliceIndex}].RowExpansion.SplitAmountColumns contains ${obj['SplitAmountColumns'].length} entries, exceeding the maximum of ${MAX_SPLIT_AMOUNT_COLUMNS_PER_SLICE}.`,
+            };
+        }
+        if (obj['SplitAmountColumns'].some(c => typeof c !== 'string' || c.trim().length === 0)) {
+            return {
+                ErrorMessage: `MappingSpecJSON.EntitySlices[${sliceIndex}].RowExpansion.SplitAmountColumns must contain only non-empty strings.`,
+            };
+        }
+        splitCols = obj['SplitAmountColumns'] as string[];
+    }
+    if (
+        obj['SequenceFieldName'] !== undefined &&
+        obj['SequenceFieldName'] !== null &&
+        typeof obj['SequenceFieldName'] !== 'string'
+    ) {
+        return {
+            ErrorMessage: `MappingSpecJSON.EntitySlices[${sliceIndex}].RowExpansion.SequenceFieldName must be a string.`,
+        };
+    }
+    if (
+        obj['ExternalIdSuffixFormat'] !== undefined &&
+        obj['ExternalIdSuffixFormat'] !== null &&
+        typeof obj['ExternalIdSuffixFormat'] !== 'string'
+    ) {
+        return {
+            ErrorMessage: `MappingSpecJSON.EntitySlices[${sliceIndex}].RowExpansion.ExternalIdSuffixFormat must be a string.`,
+        };
+    }
     return {
         Rule: {
             QuantityColumn: quantityColumn,

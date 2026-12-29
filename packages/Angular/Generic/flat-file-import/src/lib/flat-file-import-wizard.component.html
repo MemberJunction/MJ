@@ -116,7 +116,7 @@
                 type="file"
                 class="sr-only"
                 multiple
-                accept=".csv,.tsv,.tab,.xlsx"
+                accept=".csv,.tsv,.tab,.txt,.xlsx"
                 aria-label="Choose flat files to import"
                 (change)="OnFileInputChange($event)" />
               <button mjButton variant="primary" type="button" (click)="fileInput.click()">
@@ -311,10 +311,10 @@
                 <div class="rb">
                   <div class="re">
                     <div class="c4 sd">
-                      <span class="lbl" [id]="'ffi-sheet-label-' + slice.SliceID">Source Sheet</span>
+                      <span class="lbl" [id]="'ffi-sheet-label-' + GetSliceDomId(slice.SliceID)">Source Sheet</span>
                       <mj-dropdown
-                        [InputId]="'ffi-sheet-' + slice.SliceID"
-                        [AriaLabelledBy]="'ffi-sheet-label-' + slice.SliceID"
+                        [InputId]="'ffi-sheet-' + GetSliceDomId(slice.SliceID)"
+                        [AriaLabelledBy]="'ffi-sheet-label-' + GetSliceDomId(slice.SliceID)"
                         [Data]="GetSheetOptions()"
                         TextField="Label"
                         ValueField="Value"
@@ -325,10 +325,10 @@
                     </div>
 
                     <div class="c4 sd">
-                      <span class="lbl" [id]="'ffi-entity-label-' + slice.SliceID">Target Entity</span>
+                      <span class="lbl" [id]="'ffi-entity-label-' + GetSliceDomId(slice.SliceID)">Target Entity</span>
                       <mj-dropdown
-                        [InputId]="'ffi-entity-' + slice.SliceID"
-                        [AriaLabelledBy]="'ffi-entity-label-' + slice.SliceID"
+                        [InputId]="'ffi-entity-' + GetSliceDomId(slice.SliceID)"
+                        [AriaLabelledBy]="'ffi-entity-label-' + GetSliceDomId(slice.SliceID)"
                         [Data]="AvailableEntities"
                         TextField="Name"
                         ValueField="Name"
@@ -511,10 +511,10 @@
                   @if (slice.ExpansionEnabled) {
                     <div class="g2">
                       <div class="c4">
-                        <span class="lbl" [id]="'ffi-qty-label-' + slice.SliceID">Quantity Column</span>
+                        <span class="lbl" [id]="'ffi-qty-label-' + GetSliceDomId(slice.SliceID)">Quantity Column</span>
                         <mj-dropdown
-                          [InputId]="'ffi-qty-' + slice.SliceID"
-                          [AriaLabelledBy]="'ffi-qty-label-' + slice.SliceID"
+                          [InputId]="'ffi-qty-' + GetSliceDomId(slice.SliceID)"
+                          [AriaLabelledBy]="'ffi-qty-label-' + GetSliceDomId(slice.SliceID)"
                           [Data]="slice.ColumnMappings"
                           TextField="SourceColumn"
                           ValueField="SourceColumn"
@@ -527,10 +527,10 @@
                       </div>
 
                       <div class="c4">
-                        <span class="lbl" [id]="'ffi-seq-label-' + slice.SliceID">Sequence Field (optional)</span>
+                        <span class="lbl" [id]="'ffi-seq-label-' + GetSliceDomId(slice.SliceID)">Sequence Field (optional)</span>
                         <mj-dropdown
-                          [InputId]="'ffi-seq-' + slice.SliceID"
-                          [AriaLabelledBy]="'ffi-seq-label-' + slice.SliceID"
+                          [InputId]="'ffi-seq-' + GetSliceDomId(slice.SliceID)"
+                          [AriaLabelledBy]="'ffi-seq-label-' + GetSliceDomId(slice.SliceID)"
                           [Data]="GetEntityFields(slice.TargetEntityName)"
                           TextField="Name"
                           ValueField="Name"
@@ -633,6 +633,14 @@
                   Title="Preview-Only Mode"
                   Message="No Company Integration is selected. Choose a connection in the header above to execute the import.">
                 </mj-alert>
+              } @else if (IsSelectedIntegrationInactive) {
+                <div data-banner="inactive-integration">
+                  <mj-alert
+                    Variant="error"
+                    Title="Selected Connection Inactive"
+                    Message="The selected Company Integration is inactive. Activate it or choose an active flat-file connection before running this import.">
+                  </mj-alert>
+                </div>
               }
 
               @if (DeferredParentValidationNotice) {
@@ -645,12 +653,14 @@
                 </div>
               }
 
-              @if (RejectOnValidationError && !DryRunReport.IsValid) {
+              @if (HasBlockingPreflightErrors) {
                 <div data-banner="preflight-blocked">
                   <mj-alert
                     Variant="error"
                     Title="Import Blocked by Pre-Flight Validation"
-                    [Message]="DryRunReport.ErrorCount + ' error(s) must be fixed before running this import. Zero records have been written to protect data integrity.'">
+                    [Message]="RejectOnValidationError
+                      ? (DryRunReport.ErrorCount + ' error(s) must be fixed before running this import. Zero records have been written to protect data integrity.')
+                      : 'Structural validation error(s) (missing keys, duplicates, dangling parents, or invalid schema mappings) must be resolved before running this import.'">
                   </mj-alert>
                 </div>
               } @else if (DryRunReport.IsValid) {
@@ -724,17 +734,17 @@
               </div>
 
               @if (GetFilteredIssues().length === 0) {
-                @if (GetMatchingFilterTotalCount() > 0 && (DryRunReport.TruncatedIssueCount ?? 0) > 0) {
+                @if (GetOmittedFilterIssueCount() > 0) {
                   <p class="hint" data-notice="issues-truncated">
-                    {{ GetMatchingFilterTotalCount() | number }} matching issue(s) were omitted because the pre-flight report reached its maximum retained issue limit ({{ DryRunReport.TruncatedIssueCount | number }} total truncated).
+                    {{ GetOmittedFilterIssueCount() | number }} matching issue(s) were omitted because the pre-flight report reached its maximum retained issue limit.
                   </p>
                 } @else {
                   <p class="hint">No validation issues match the selected filter.</p>
                 }
               } @else {
-                @if (GetFilteredIssues().length > MaxDisplayedIssues || (DryRunReport.TruncatedIssueCount ?? 0) > 0) {
+                @if (GetVisibleIssues().length < GetMatchingFilterTotalCount()) {
                   <p class="hint" data-notice="issues-truncated">
-                    Showing {{ GetVisibleIssues().length | number }} of {{ GetMatchingFilterTotalCount() | number }} matching issue(s)@if ((DryRunReport.TruncatedIssueCount ?? 0) > 0) { ({{ DryRunReport.TruncatedIssueCount | number }} omitted due to report issue cap)}.
+                    Showing {{ GetVisibleIssues().length | number }} of {{ GetMatchingFilterTotalCount() | number }} matching issue(s)@if (GetOmittedFilterIssueCount() > 0) { ({{ GetOmittedFilterIssueCount() | number }} omitted due to report issue cap)}.
                   </p>
                 }
                 <div class="c8" data-list="validation-issues">

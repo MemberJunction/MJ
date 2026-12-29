@@ -34,6 +34,7 @@ const CUSTOMERS_ENTITY: FlatFileEntityDescriptor = {
 const DEFAULT_RUNS: ActivityFeedItem[] = [
   {
     RunID: 'RUN-HOST-1',
+    IntegrationType: 'Flat File Import',
     IntegrationName: 'CSV Flat File Connection',
     Status: 'Success',
     StatusColor: 'green',
@@ -286,6 +287,37 @@ describe('FlatFileImportWizardComponent (Explorer L3 Host DOM)', () => {
     const scopedMixed = await host.LoadRecentRunsCallback(20, 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa');
     expect(scopedMixed.find(r => r.RunID === 'RUN-BLANK-TYPE')?.CanRetry).toBe(false);
     expect(scopedMixed.find(r => r.RunID === 'RUN-IN-PROGRESS')?.StatusColor).toBe('info');
+
+    // Pass 9: custom DriverClassName='FlatFileIntegrationConnector' runs are loaded and retryable even when IntegrationType != 'Flat File Import'
+    dataService.LoadRecentRuns.mockResolvedValueOnce([
+      {
+        RunID: 'RUN-CUSTOM-FF-FAILED',
+        CompanyIntegrationID: 'CI-CUSTOM-1',
+        IntegrationType: 'Custom Label',
+        IntegrationName: 'Custom Flat File',
+        Status: 'Failed',
+        StatusColor: 'red',
+        StartedAt: '2026-12-16T10:15:00Z',
+        RelativeTime: '45m ago',
+        TotalRecords: 9,
+        RunByUser: 'Alex Rivera',
+      },
+      {
+        RunID: 'RUN-OTHER-SAAS',
+        CompanyIntegrationID: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
+        IntegrationType: 'HubSpot',
+        IntegrationName: 'HubSpot Prod',
+        Status: 'Failed',
+        StatusColor: 'red',
+        StartedAt: '2026-12-16T10:16:00Z',
+        RelativeTime: '44m ago',
+        TotalRecords: 4,
+        RunByUser: 'Alex Rivera',
+      },
+    ]);
+    const customRuns = await host.LoadRecentRunsCallback(20, null);
+    expect(customRuns.map(r => r.RunID)).toEqual(['RUN-CUSTOM-FF-FAILED']);
+    expect(customRuns[0]?.CanRetry).toBe(true);
 
     const registeredTools = navigation.SetAgentClientTools.mock.calls.at(-1)?.[1] as Array<{
       Name: string;

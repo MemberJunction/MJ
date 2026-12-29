@@ -1723,7 +1723,7 @@ describe('FlatFileImportWizardWidgetComponent (DOM)', () => {
       DeduplicatedCount: 0,
       ErrorCount: 120,
       WarningCount: 40,
-      TruncatedIssueCount: 150,
+      TruncatedIssueCount: 159,
       LoadOrder: instance.LoadOrder,
       PerEntityCounts: [{ EntityName: 'Orders', Layer: 0, RecordCount: 500, ErrorCount: 120 }],
       Issues: [
@@ -1743,7 +1743,7 @@ describe('FlatFileImportWizardWidgetComponent (DOM)', () => {
     expect(instance.TotalDryRunIssueCount).toBe(160);
     const allChipCount = Query(fixture, 'mj-filter-chip .mj-filter-chip-count')?.textContent?.trim();
     expect(allChipCount).toContain('160');
-    expect(Query(fixture, '[data-notice="issues-truncated"]')?.textContent).toContain('150 omitted');
+    expect(Query(fixture, '[data-notice="issues-truncated"]')?.textContent).toContain('159 omitted');
 
     instance.SetValidationFilter('warning');
     fixture.detectChanges();
@@ -1759,7 +1759,7 @@ describe('FlatFileImportWizardWidgetComponent (DOM)', () => {
     fixture.detectChanges();
     expect(instance.SelectedIntegrationID).toBeNull();
 
-    // 7. BuildEditableSlicesFromSavedLayout sanitizes and deduplicates SliceIDs
+    // 7. BuildEditableSlicesFromSavedLayout preserves persisted SliceIDs verbatim (case-insensitive dedup) while GetSliceDomId produces DOM-safe IDs
     const dupSlices = BuildEditableSlicesFromSavedLayout(
       {
         LayoutID: 'lay-dup',
@@ -1774,8 +1774,8 @@ describe('FlatFileImportWizardWidgetComponent (DOM)', () => {
           Name: 'Dup SliceIDs',
           RejectOnValidationError: true,
           EntitySlices: [
-            { SliceID: 'bad slice/id!', SourceFileName: 'orders.csv', SourceSheetName: 'orders', TargetEntityName: 'Orders', ExternalKeyColumns: ['OrderNumber'], FieldMappings: [] },
-            { SliceID: 'bad slice/id!', SourceFileName: 'orders.csv', SourceSheetName: 'orders', TargetEntityName: 'Orders', ExternalKeyColumns: ['OrderNumber'], FieldMappings: [] },
+            { SliceID: 'Bill To', SourceFileName: 'orders.csv', SourceSheetName: 'orders', TargetEntityName: 'Orders', ExternalKeyColumns: ['OrderNumber'], FieldMappings: [] },
+            { SliceID: 'bill to', SourceFileName: 'orders.csv', SourceSheetName: 'orders', TargetEntityName: 'Orders', ExternalKeyColumns: ['OrderNumber'], FieldMappings: [] },
           ],
         },
       },
@@ -1783,7 +1783,143 @@ describe('FlatFileImportWizardWidgetComponent (DOM)', () => {
       instance.AvailableEntities
     );
     expect(dupSlices).toHaveLength(2);
-    expect(dupSlices[0].SliceID).toBe('bad-slice-id');
-    expect(dupSlices[1].SliceID).toBe('bad-slice-id-2');
+    expect(dupSlices[0].SliceID).toBe('Bill To');
+    expect(dupSlices[1].SliceID).toBe('bill to-2');
+    expect(instance.GetSliceDomId('Bill To')).toBe('Bill-To');
+  });
+
+  it('covers Pass 9 UI fixes: per-filter truncation notices, structural/inactive Step 3 gates, in-batch parent key subtraction, queued mid-import CompanyIntegrationID, off-Step-3 dry-run invalidation, and .txt accept', async () => {
+    const CI_ACTIVE = 'AAAAAAAA-AAAA-4AAA-8AAA-AAAAAAAAAAAA';
+    const CI_INACTIVE = 'BBBBBBBB-BBBB-4BBB-8BBB-BBBBBBBBBBBB';
+    let resolveImport!: (outcome: FlatFileImportExecutionOutcome) => void;
+    const { fixture, instance } = await renderWidget({
+      integrations: [
+        { ID: CI_ACTIVE, Name: 'CSV Active', IntegrationID: FLAT_FILE_INTEGRATION_ID, IsActive: true, Configuration: null },
+        { ID: CI_INACTIVE, Name: 'CSV Inactive', IntegrationID: FLAT_FILE_INTEGRATION_ID, IsActive: false, Configuration: null },
+      ],
+      executeImportFn: () =>
+        new Promise<FlatFileImportExecutionOutcome>(res => {
+          resolveImport = res;
+        }),
+    });
+
+    // 1. File picker input accept attribute includes .txt matching ALLOWED_FLAT_FILE_EXTENSIONS
+    const fileInput = Query(fixture, 'input[type="file"]') as HTMLInputElement | null;
+    expect(fileInput?.getAttribute('accept')).toContain('.txt');
+
+    // 2. Per-filter truncation notice hides on Errors when all errors are retained, and shows exact count on Warnings
+    instance.HandleParsedFiles([
+      { FileName: 'orders.csv', ContentText: 'OrderNumber,TotalAmount\nORD-1,10.00' },
+    ]);
+    instance.GoToStep(3);
+    instance.DryRunReport = {
+      IsValid: false,
+      TotalInputRows: 200,
+      TotalPlannedRecords: 200,
+      ExpandedRecordCount: 0,
+      DeduplicatedCount: 0,
+      ErrorCount: 2,
+      WarningCount: 100,
+      TruncatedIssueCount: 100,
+      LoadOrder: instance.LoadOrder,
+      PerEntityCounts: [{ EntityName: 'Orders', Layer: 0, RecordCount: 200, ErrorCount: 2 }],
+      Issues: [
+        { Severity: 'error', Code: 'INVALID_FIELD_TYPE', Message: 'Bad num 1', FileName: 'orders.csv', SheetName: 'orders', RowNumber: 2, EntityName: 'Orders' },
+        { Severity: 'error', Code: 'INVALID_FIELD_TYPE', Message: 'Bad num 2', FileName: 'orders.csv', SheetName: 'orders', RowNumber: 3, EntityName: 'Orders' },
+      ],
+    };
+    instance.SetValidationFilter('error');
+    fixture.detectChanges();
+    expect(instance.GetOmittedFilterIssueCount()).toBe(0);
+    expect(Query(fixture, '[data-notice="issues-truncated"]')).toBeNull();
+
+    instance.SetValidationFilter('warning');
+    fixture.detectChanges();
+    expect(instance.GetOmittedFilterIssueCount()).toBe(100);
+    expect(Query(fixture, '[data-notice="issues-truncated"]')?.textContent).toContain('100 matching issue(s) were omitted');
+
+    // 3. Structural validation errors block CanExecuteImport even when RejectOnValidationError is false
+    instance.OnRejectOnErrorChange(false);
+    instance.DryRunReport = {
+      ...instance.DryRunReport,
+      Issues: [
+        { Severity: 'error', Code: 'DUPLICATE_EXTERNAL_KEY', Message: 'Dup key', FileName: 'orders.csv', SheetName: 'orders', RowNumber: 2, EntityName: 'Orders' },
+      ],
+      ErrorCount: 1,
+      WarningCount: 0,
+      TruncatedIssueCount: 0,
+    };
+    instance.SetValidationFilter('all');
+    fixture.detectChanges();
+    expect(instance.HasBlockingPreflightErrors).toBe(true);
+    expect(instance.CanExecuteImport).toBe(false);
+    expect(Query(fixture, '[data-banner="preflight-blocked"]')).not.toBeNull();
+
+    // 4. Inactive selected connection blocks CanExecuteImport and renders inactive alert
+    instance.OnRejectOnErrorChange(true);
+    instance.RunPreflightCheck();
+    instance.SelectIntegration(CI_INACTIVE);
+    fixture.detectChanges();
+    expect(instance.IsSelectedIntegrationInactive).toBe(true);
+    expect(instance.CanExecuteImport).toBe(false);
+    expect(Query(fixture, '[data-banner="inactive-integration"]')).not.toBeNull();
+
+    // 5. SelectIntegration while off Step 3 invalidates stale DryRunReport
+    instance.GoToStep(2);
+    expect(instance.DryRunReport).not.toBeNull();
+    instance.SelectIntegration(CI_ACTIVE);
+    expect(instance.DryRunReport).toBeNull();
+
+    // 6. Self-contained >2,000-row Customers + Orders upload subtracts in-batch parent keys and does not falsely defer
+    const custLines = ['CustomerCode,FullName'];
+    const ordLines = ['OrderNumber,CustomerCode,TotalAmount'];
+    for (let i = 1; i <= 2050; i++) {
+      custLines.push(`C-${i},Customer ${i}`);
+      ordLines.push(`O-${i},C-${i},10.00`);
+    }
+    instance.ClearAllFiles();
+    instance.HandleParsedFiles([
+      { FileName: 'customers.csv', ContentText: custLines.join('\n') },
+      { FileName: 'orders.csv', ContentText: ordLines.join('\n') },
+    ]);
+    const ordSlice = instance.EditableSlices.find(s => s.TargetEntityName === 'Orders')!;
+    if (ordSlice.ReferenceMappings.length === 0) {
+      ordSlice.ReferenceMappings = [
+        { DestinationField: 'CustomerID', ParentEntityName: 'Customers', SourceParentKeyColumn: 'CustomerCode', IsRequired: true },
+      ];
+    }
+    await instance.RevalidatePreflight();
+    expect(instance.DeferredParentValidationNotice).toBeNull();
+
+    // 7. CompanyIntegrationID changed while IsImporting is queued and applied after RunImport completes
+    instance.ClearAllFiles();
+    instance.HandleParsedFiles([
+      { FileName: 'customers.csv', ContentText: 'CustomerCode,FullName\nC1,Alice' },
+    ]);
+    instance.GoToStep(3);
+    const runPromise = instance.RunImport();
+    expect(instance.IsImporting).toBe(true);
+    instance.CompanyIntegrationID = CI_INACTIVE;
+    // Still active until import finishes
+    expect(instance.SelectedIntegrationID).toBe(CI_ACTIVE);
+    resolveImport({
+      Success: true,
+      Message: 'done',
+      RunID: 'RUN-P9-QUEUE',
+      RejectedByPreflight: false,
+      DryRunOnly: false,
+      RecordsProcessed: 1,
+      RecordsCreated: 1,
+      RecordsUpdated: 0,
+      RecordsSkipped: 0,
+      RecordsErrored: 0,
+      LayoutSaved: false,
+      EntityResults: [],
+      Errors: [],
+      DurationMs: 5,
+    });
+    await runPromise;
+    expect(instance.IsImporting).toBe(false);
+    expect(instance.SelectedIntegrationID).toBe(CI_INACTIVE);
   });
 });

@@ -841,4 +841,71 @@ describe('SyncFlatFileLayoutToEntityMaps', () => {
         expect(harness.createdEntityMaps[0].ExternalObjectName).not.toBe('customers.csv::customers');
         expect(harness.createdEntityMaps[0].ExternalObjectName).not.toBe('customers.csv::customers::layout-customers-v1');
     });
+
+    it('terminates without infinite-looping on 500-char colliding SliceIDs and syncs synthetic SourceColumn="" mappings', async () => {
+        const harness = createFakeMetadataAndRunView();
+        const hugeSliceId = 's'.repeat(500);
+        const layout = createSampleLayout();
+        layout.MappingSpec.EntitySlices[0].SliceID = hugeSliceId;
+        layout.MappingSpec.EntitySlices[0].FieldMappings.push(
+            { SourceColumn: '', DestinationField: 'Status', DefaultValue: 'Active' },
+            { SourceColumn: '', DestinationField: 'IgnoredEmpty', TransformPipelineJson: '[]', DefaultValue: null }
+        );
+        layout.MappingSpec.EntitySlices.push({
+            ...layout.MappingSpec.EntitySlices[0],
+            SliceID: hugeSliceId,
+        });
+
+        const collidingExisting = {
+            ID: 'EM-EXISTING-LONG',
+            CompanyIntegrationID: '11111111-1111-4111-8111-111111111111',
+            ExternalObjectName: `customers.csv::customers::${'s'.repeat(198)}`,
+            EntityID: '11111111-1111-4111-8111-111111111111',
+            Status: 'Active',
+            SyncEnabled: false,
+            Configuration: JSON.stringify({
+                FlatFileSliceID: 'other-slice',
+                LayoutID: 'other-layout',
+                LayoutFingerprintHash: 'fp-other',
+            }),
+            LatestResult: { CompleteMessage: '' },
+            Save: vi.fn(async () => true),
+        };
+        const rvProvider: IRunViewProvider = {
+            RunView: async <T = Record<string, unknown>>(params: RunViewParams): Promise<RunViewResult<T>> => ({
+                Success: true,
+                ErrorMessage: '',
+                Results: (params.EntityName === 'MJ: Company Integration Entity Maps'
+                    ? [collidingExisting]
+                    : []) as T[],
+                TotalRowCount: 1,
+                ExecutionTime: 1,
+                RowCount: 1,
+                UserViewRunID: '',
+            }),
+            RunViews: async () => [],
+        };
+
+        await SyncFlatFileLayoutToEntityMaps(
+            '11111111-1111-4111-8111-111111111111',
+            layout,
+            makeTestUser(),
+            harness.mdProvider,
+            rvProvider
+        );
+
+        expect(harness.createdEntityMaps).toHaveLength(2);
+        expect(harness.createdEntityMaps[0].ExternalObjectName.length).toBeLessThanOrEqual(500);
+        expect(harness.createdEntityMaps[1].ExternalObjectName.length).toBeLessThanOrEqual(500);
+        expect(harness.createdEntityMaps[0].ExternalObjectName).not.toBe(
+            harness.createdEntityMaps[1].ExternalObjectName
+        );
+        // Synthetic SourceColumn='' with DefaultValue WAS synced; empty '[]' with null default was skipped
+        expect(
+            harness.createdFieldMaps.some(
+                fm => fm.SourceFieldName === '' && fm.DestinationFieldName === 'Status' && fm.DefaultValue === 'Active'
+            )
+        ).toBe(true);
+        expect(harness.createdFieldMaps.some(fm => fm.DestinationFieldName === 'IgnoredEmpty')).toBe(false);
+    });
 });

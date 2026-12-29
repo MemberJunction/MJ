@@ -6,7 +6,7 @@ import {
   ViewChild,
   inject,
 } from '@angular/core';
-import { RegisterClass, UUIDsEqual } from '@memberjunction/global';
+import { RegisterClass, UUIDsEqual, UUIDSet } from '@memberjunction/global';
 import { ResourceData } from '@memberjunction/core-entities';
 import { BaseResourceComponent } from '@memberjunction/ng-shared';
 import type {
@@ -14,6 +14,8 @@ import type {
   FlatFileImportExecutionOutcome,
 } from '@memberjunction/integration-engine-base';
 import {
+  FLAT_FILE_CONNECTOR_CLASS_NAME,
+  FLAT_FILE_INTEGRATION_ID,
   FlatFileImportWizardWidgetComponent,
   IsRetryableFlatFileRunStatus,
   type FlatFileImportExecutor,
@@ -91,11 +93,30 @@ export class FlatFileImportWizardComponent
 
   private readonly dataService = inject(IntegrationDataService);
   private lastStateSnapshot: FlatFileWizardStateSnapshot | null = null;
+  private knownFlatFileIntegrationIDs = new UUIDSet();
+  private customFlatFileIntegrationIDs = new UUIDSet();
 
   public readonly LoadIntegrationsCallback = async (
     forceRefresh = false
   ): Promise<FlatFileIntegrationOption[]> => {
     const integrations = await this.dataService.LoadCompanyIntegrations(forceRefresh, this.RunViewToUse);
+    const known = new UUIDSet();
+    const custom = new UUIDSet();
+    for (const integration of integrations) {
+      const typeLower = (integration.Integration ?? '').trim().toLowerCase();
+      const classLower = (integration.DriverClassName ?? '').trim().toLowerCase();
+      const isFlatFile =
+        (Boolean(integration.IntegrationID) && UUIDsEqual(integration.IntegrationID, FLAT_FILE_INTEGRATION_ID)) ||
+        classLower === FLAT_FILE_CONNECTOR_CLASS_NAME.toLowerCase();
+      if (isFlatFile) {
+        known.Add(integration.ID);
+        if (typeLower !== 'flat file import') {
+          custom.Add(integration.ID);
+        }
+      }
+    }
+    this.knownFlatFileIntegrationIDs = known;
+    this.customFlatFileIntegrationIDs = custom;
     return integrations.map(integration => ({
       ID: integration.ID,
       Name: integration.Name,
@@ -111,31 +132,37 @@ export class FlatFileImportWizardComponent
     limit: number,
     companyIntegrationID: string | null
   ): Promise<FlatFileRecentRunSummary[]> => {
+    const hasCustomFlatFile = this.customFlatFileIntegrationIDs.Size > 0;
     const runs = companyIntegrationID
       ? await this.dataService.LoadRecentRuns(limit, this.RunViewToUse, companyIntegrationID)
-      : await this.dataService.LoadRecentRuns(limit, this.RunViewToUse, null, 'Flat File Import');
+      : hasCustomFlatFile
+        ? await this.dataService.LoadRecentRuns(limit, this.RunViewToUse, null)
+        : await this.dataService.LoadRecentRuns(limit, this.RunViewToUse, null, 'Flat File Import');
+    const isFlatFileRun = (run: (typeof runs)[number]): boolean => {
+      const typeLower = (run.IntegrationType ?? '').trim().toLowerCase();
+      if (typeLower === 'flat file import') {
+        return true;
+      }
+      return Boolean(run.CompanyIntegrationID) && this.knownFlatFileIntegrationIDs.Has(run.CompanyIntegrationID);
+    };
     const filtered = companyIntegrationID
       ? runs.filter(
           run =>
             Boolean(run.CompanyIntegrationID) &&
             UUIDsEqual(run.CompanyIntegrationID, companyIntegrationID)
         )
-      : runs.filter(run => (run.IntegrationType ?? '').trim().toLowerCase() === 'flat file import');
-    return filtered.map(run => {
-      const typeLower = (run.IntegrationType ?? '').trim().toLowerCase();
-      const isFlatFile = typeLower === 'flat file import';
-      return {
-        RunID: run.RunID,
-        CompanyIntegrationID: run.CompanyIntegrationID,
-        IntegrationName: run.IntegrationName,
-        Status: run.Status,
-        StatusColor: mapActivityColor(run.Status, run.StatusColor),
-        TotalRecords: run.TotalRecords,
-        RelativeTime: run.RelativeTime,
-        RunByUser: run.RunByUser,
-        CanRetry: isFlatFile && IsRetryableFlatFileRunStatus(run.Status),
-      };
-    });
+      : runs.filter(isFlatFileRun);
+    return filtered.map(run => ({
+      RunID: run.RunID,
+      CompanyIntegrationID: run.CompanyIntegrationID,
+      IntegrationName: run.IntegrationName,
+      Status: run.Status,
+      StatusColor: mapActivityColor(run.Status, run.StatusColor),
+      TotalRecords: run.TotalRecords,
+      RelativeTime: run.RelativeTime,
+      RunByUser: run.RunByUser,
+      CanRetry: isFlatFileRun(run) && IsRetryableFlatFileRunStatus(run.Status),
+    }));
   };
 
   public readonly PreviewImportCallback: FlatFilePreviewExecutor = async request => {
