@@ -150,6 +150,8 @@ Following MJ's `L0 -> L1 -> L2 -> L3` UI layering (`guides/UI_LAYERING_GUIDE.md`
 ## Related Guides
 
 - [Docs, Slides, Sheets, Version Compare & Library Architecture Guide](DOCS_SLIDES_SHEETS_ARCHITECTURE.md)
+- [Editable Custom ERDs & Live Data-Bound Diagrams Guide](EDITABLE_ERD_AND_LIVE_DATA_DIAGRAMS_GUIDE.md) — Cross-pillar ICF (`more-cheese`) showcase combining Media Studio, Diagrams, Editable ERDs, and Live Data-Bound Diagrams
+- [Diagram Core (`@memberjunction/diagram-core`) Guide](DIAGRAM_CORE_GUIDE.md)
 - [Video Studio Guide](VIDEO_STUDIO_GUIDE.md)
 - [UI Layering Guide](UI_LAYERING_GUIDE.md)
 - [Unified Permissions Guide](UNIFIED_PERMISSIONS_GUIDE.md)

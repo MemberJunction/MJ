@@ -295,6 +295,8 @@ export interface DocumentBlockSpec {
     ArtifactType?: string;
     /** Optional pinned `MJ: Artifact Versions` ID (`null`/`undefined` tracks latest version). */
     VersionID?: string | null;
+    /** Optional diagram page selector pinned alongside VersionID for Diagram embeds. */
+    PageID?: string | null;
     /** `'Link'` (standalone artifact) or `'Inline'` (delegated child artifact). */
     EmbedMode?: ArtifactEmbedMode;
     /** Optional height in pixels for inline canvas/viewer rendering. */
@@ -431,6 +433,7 @@ export interface DocumentBlockExecutionResult {
     ArtifactName?: string;
     /** Resolved artifact version number when `Kind === 'Artifact'`. */
     ArtifactVersionNumber?: number;
+    ArtifactVersionID?: string;
     /** Whether the current viewer may edit the embedded artifact inline (`Kind === 'Artifact'`). */
     CanEditArtifact?: boolean;
     /** Metadata about the frozen snapshot when `Mode === 'Frozen'`. */

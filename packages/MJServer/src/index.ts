@@ -3550,3 +3550,4 @@ export {
   type EgressRecordingRegistrationResult,
   type MeetingRecordingRegistrationResult,
 } from './resolvers/meetingRecordingRegistration.js';
+export * from './services/DiagramLiveDataService.js';
