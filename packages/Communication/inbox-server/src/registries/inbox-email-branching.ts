@@ -10,11 +10,46 @@ const EMAIL_BRANCH_HASH_HEX_LENGTH = 12; // 48 bits of SHA-256 gives negligible 
 /** Maximum column length of `MJ: Inbox Threads.ProviderThreadID` (`NVARCHAR(450)`). */
 const MAX_PROVIDER_THREAD_ID_LENGTH = 450; // matches SQL NVARCHAR(450) constraint on InboxThread.ProviderThreadID
 
-/** Matches leading explicit forward prefixes (`Fwd:`, `Fw:`), intentionally excluding `Re: Fwd:` replies to forwards. */
-const EXPLICIT_FORWARD_SUBJECT_RE = /^\s*(?:fwd|fw)\s*:/i;
+/** Strip leading characters in `leadingChars` and trailing characters in `trailingChars` in O(n) time. */
+function stripEdgeChars(value: string, leadingChars: string, trailingChars: string): string {
+  let start = 0;
+  let end = value.length;
+  while (start < end && leadingChars.includes(value[start])) {
+    start++;
+  }
+  while (end > start && trailingChars.includes(value[end - 1])) {
+    end--;
+  }
+  return value.slice(start, end);
+}
 
-/** Extracts an email address from an RFC 5322 `Display Name <user@domain.com>` token. */
-const ANGLE_BRACKET_EMAIL_RE = /<([^<>\s@]+@[^<>\s@]+)>/;
+/** Extract an `addr@domain` token from an RFC 5322 `Display Name <user@domain.com>` string in O(n) time. */
+function extractAngleBracketEmail(value: string): string | null {
+  let searchFrom = 0;
+  while (searchFrom < value.length) {
+    const openIdx = value.indexOf('<', searchFrom);
+    if (openIdx < 0) {
+      return null;
+    }
+    const closeIdx = value.indexOf('>', openIdx + 1);
+    if (closeIdx < 0) {
+      return null;
+    }
+    const inner = value.slice(openIdx + 1, closeIdx);
+    const atIdx = inner.indexOf('@');
+    if (
+      atIdx > 0 &&
+      atIdx < inner.length - 1 &&
+      inner.indexOf('@', atIdx + 1) === -1 &&
+      !inner.includes('<') &&
+      !/\s/.test(inner)
+    ) {
+      return inner;
+    }
+    searchFrom = openIdx + 1;
+  }
+  return null;
+}
 
 /** Existing email branch state tracked under a single provider conversation ID. */
 export interface EmailThreadBranchState {
@@ -81,7 +116,13 @@ export function IsExplicitForwardSubject(subject: string | null | undefined): bo
   if (typeof subject !== 'string') {
     return false;
   }
-  return EXPLICIT_FORWARD_SUBJECT_RE.test(subject);
+  const lower = subject.trimStart().toLowerCase();
+  const rest = lower.startsWith('fwd')
+    ? lower.slice(3)
+    : lower.startsWith('fw')
+      ? lower.slice(2)
+      : null;
+  return rest !== null && rest.trimStart().startsWith(':');
 }
 
 /**
@@ -96,11 +137,8 @@ function normalizeEmailAddress(raw: string | null | undefined): string | null {
   if (!trimmed) {
     return null;
   }
-  const bracketMatch = ANGLE_BRACKET_EMAIL_RE.exec(trimmed);
-  const candidate = (bracketMatch ? bracketMatch[1] : trimmed)
-    .replace(/^["'<]+|[>"']+$/g, '')
-    .trim()
-    .toLowerCase();
+  const extracted = extractAngleBracketEmail(trimmed) ?? trimmed;
+  const candidate = stripEdgeChars(extracted, `"'<`, `>"'`).trim().toLowerCase();
   if (!candidate || !candidate.includes('@')) {
     return null;
   }
@@ -112,7 +150,7 @@ export function NormalizeEmailMessageIdToken(raw: string | null | undefined): st
   if (typeof raw !== 'string') {
     return null;
   }
-  const cleaned = raw.trim().replace(/^<+|>+$/g, '').trim().toLowerCase();
+  const cleaned = stripEdgeChars(raw.trim(), '<', '>').trim().toLowerCase();
   return cleaned.length > 0 ? cleaned : null;
 }
 
