@@ -79,6 +79,16 @@ interface RecordDocumentVectorRow {
      * existed, and partial remote broadcasts, do not carry it.
      */
     VectorBinary?: string | null;
+    /**
+     * Rendered document text that was embedded. When explicitly empty or whitespace-only,
+     * the row represents a blank template render and must not pollute similarity rankings.
+     */
+    DocumentText?: string | null;
+}
+
+/** True when DocumentText was explicitly populated as an empty/whitespace-only string. */
+function isBlankDocumentText(documentText: string | null | undefined): boolean {
+    return typeof documentText === 'string' && documentText.trim().length === 0;
 }
 
 /** What each vector in a loaded index carries: the parent entity's record ID. */
@@ -128,7 +138,22 @@ interface PermissionClass {
 }
 
 /** The `MJ: Entity Record Documents` columns an index is built from; a denial of any of them changes what a load returns. */
-const INDEX_COLUMNS = ['id', 'entitydocumentid', 'recordid', 'vectorjson', 'vectorbinary'];
+const INDEX_COLUMNS = ['id', 'entitydocumentid', 'recordid', 'vectorjson', 'vectorbinary', 'documenttext'];
+
+/** True when `contextUser` is permitted to filter by `DocumentText` (not FLS-denied). */
+function canFilterDocumentText(contextUser: UserInfo | undefined): boolean {
+    if (!contextUser) return true;
+    const entity = new Metadata().EntityByName(ENTITY_RECORD_DOCUMENTS); // global-provider-ok: matches permissionClassOf which reads the same global provider metadata
+    if (!entity) return true;
+    const denied = entity.GetDeniedReadFields(contextUser);
+    if (!denied || denied.size === 0) return true;
+    for (const field of denied) {
+        if (field.trim().toLowerCase() === 'documenttext') {
+            return false;
+        }
+    }
+    return true;
+}
 
 /**
  * The permission class `contextUser` loads indexes under, or null (do not cache) without a user.
@@ -463,6 +488,10 @@ export class SimpleVectorIndexCache extends BaseSingleton<SimpleVectorIndexCache
      * removed and counts as applied.
      */
     private applyRowToIndex(index: LoadedIndex, row: RecordDocumentVectorRow): boolean {
+        if (isBlankDocumentText(row.DocumentText)) {
+            index.service.RemoveVector(row.ID);
+            return true;
+        }
         const vector = ReadStoredVector(row.VectorBinary, row.VectorJSON);
         if (!vector || !row.RecordID) {
             index.service.RemoveVector(row.ID);
@@ -535,6 +564,7 @@ export class SimpleVectorIndexCache extends BaseSingleton<SimpleVectorIndexCache
                 RecordID: record.RecordID,
                 VectorJSON: record.VectorJSON,
                 VectorBinary: record.VectorBinary,
+                DocumentText: record.DocumentText,
             });
         }
     }
@@ -686,6 +716,7 @@ function parseRecordData(recordData: string): RecordDocumentVectorRow | null {
             RecordID: typeof data.RecordID === 'string' ? data.RecordID : '',
             VectorJSON: typeof data.VectorJSON === 'string' ? data.VectorJSON : null,
             VectorBinary: typeof data.VectorBinary === 'string' ? data.VectorBinary : null,
+            ...(typeof data.DocumentText === 'string' || data.DocumentText === null ? { DocumentText: data.DocumentText } : {}),
         };
     } catch {
         return null;
@@ -792,9 +823,16 @@ export class SimpleVectorServiceProvider extends VectorDBBase {
     private loadIndex(entityDocumentId: string, contextUser: UserInfo | undefined): Promise<LoadedIndex | null> {
         return SimpleVectorIndexCache.Instance.GetOrLoad(entityDocumentId, contextUser, async () => {
             const rv = new RunView();
-            const r = await rv.RunView<Pick<RecordDocumentVectorRow, 'ID' | 'RecordID' | 'VectorJSON' | 'VectorBinary'>>({
+            // Exclude rows whose rendered template produced empty/whitespace-only DocumentText
+            // (e.g. a broken template referencing nonexistent columns) so empty-string embeddings
+            // cannot flood similarity search with spurious near-constant high scores. Legacy rows
+            // with DocumentText IS NULL remain eligible.
+            const nonBlankDocClause = canFilterDocumentText(contextUser)
+                ? ` AND (DocumentText IS NULL OR LTRIM(RTRIM(DocumentText)) <> '')`
+                : '';
+            const r = await rv.RunView<Pick<RecordDocumentVectorRow, 'ID' | 'RecordID' | 'VectorJSON' | 'VectorBinary' | 'DocumentText'>>({
                 EntityName: ENTITY_RECORD_DOCUMENTS,
-                ExtraFilter: `EntityDocumentID='${EscapeSQLString(entityDocumentId)}' AND (VectorBinary IS NOT NULL OR VectorJSON IS NOT NULL)`,
+                ExtraFilter: `EntityDocumentID='${EscapeSQLString(entityDocumentId)}' AND (VectorBinary IS NOT NULL OR VectorJSON IS NOT NULL)${nonBlankDocClause}`,
                 // Both vector columns: the binary one decodes with a copy instead of a JSON parse,
                 // and VectorJSON covers rows embedded before VectorBinary existed. Naming
                 // VectorBinary in Fields is what requests it — RunView omits binary columns otherwise.
@@ -825,12 +863,13 @@ export class SimpleVectorServiceProvider extends VectorDBBase {
      */
     private buildService(
         entityDocumentId: string,
-        rows: Array<Pick<RecordDocumentVectorRow, 'ID' | 'RecordID' | 'VectorJSON' | 'VectorBinary'>>
+        rows: Array<Pick<RecordDocumentVectorRow, 'ID' | 'RecordID' | 'VectorJSON' | 'VectorBinary' | 'DocumentText'>>
     ): SimpleVectorService<RecordDocumentVectorMetadata> {
         const service = new SimpleVectorService<RecordDocumentVectorMetadata>({ Precision: 'float32' });
         let mismatched = 0;
         for (const row of rows) {
             if (!row.ID || !row.RecordID) continue;
+            if (isBlankDocumentText(row.DocumentText)) continue;
             const vector = ReadStoredVector(row.VectorBinary, row.VectorJSON);
             if (!vector) continue; // no usable vector in either column — likely stale/corrupted; sync will fix
             if (service.ExpectedDimensions === null) service.ReserveCapacity(rows.length, vector.length);
