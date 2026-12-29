@@ -198,9 +198,9 @@ export interface PolymorphicExtraNestedAttachmentBranch {
     readonly DirectMatchColumns?: readonly string[];
     readonly ViaSingleJoin?: PolymorphicSingleJoin | null;
     /**
-     * Further tables that link the same outer row to the same target. The target rule is written once
-     * for all of them; a second branch would repeat it in full. Requires `ViaSingleJoin`, and cannot be
-     * combined with `DirectMatchColumns` or `ViaTwoHopJoin`.
+     * Further tables that link the same outer row to the same target. PostgreSQL writes the target rule
+     * once for all of them; SQL Server gets one branch per link (see `splitLinksForPlatform`). Requires
+     * `ViaSingleJoin`, and cannot be combined with `DirectMatchColumns` or `ViaTwoHopJoin`.
      */
     readonly AlternateSingleJoins?: readonly PolymorphicSingleJoin[] | null;
     readonly ViaTwoHopJoin?: {
@@ -1604,7 +1604,7 @@ function buildPolymorphicPredicateForPlatform(
         );
     }
 
-    for (const extraBranch of spec.ExtraAccessBranches ?? []) {
+    for (const extraBranch of (spec.ExtraAccessBranches ?? []).flatMap((b) => splitLinksForPlatform(b, platform))) {
         branches.push(
             buildExtraAccessBranch(
                 extraBranch,
@@ -1657,6 +1657,26 @@ function buildLinkSelect(join: PolymorphicSingleJoin, platform: DatabasePlatform
         `WHERE ${col(join.OuterFKColumn)} IS NOT NULL` +
         (join.FilterColumn && filterUuid ? ` AND ${col(join.FilterColumn)} = '${filterUuid}'` : '')
     );
+}
+
+/**
+ * One branch per link table on SQL Server, which plans the combined list badly: listing one user's
+ * files out of 20,000 went from 4 seconds to over 40. SQL Server also compiles a long filter into
+ * several small functions, so repeating the target rule costs it nothing. PostgreSQL compiles the
+ * whole filter into one function and plans the combined list well, so its links stay together.
+ */
+function splitLinksForPlatform(
+    branch: PolymorphicExtraAccessBranchSpec,
+    platform: DatabasePlatform
+): PolymorphicExtraAccessBranchSpec[] {
+    if (platform === 'postgresql' || branch.Kind !== 'NestedAttachmentTarget' || !branch.ViaSingleJoin || !branch.AlternateSingleJoins?.length) {
+        return [branch];
+    }
+    return [branch.ViaSingleJoin, ...branch.AlternateSingleJoins].map((join) => ({
+        ...branch,
+        ViaSingleJoin: join,
+        AlternateSingleJoins: undefined,
+    }));
 }
 
 /**

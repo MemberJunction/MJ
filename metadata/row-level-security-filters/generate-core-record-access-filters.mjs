@@ -569,7 +569,7 @@ export async function BuildSlice4CoreFilterOutputs() {
           OuterFKColumn: 'FileID',
           TargetFKColumn: 'ArtifactID',
         },
-        // One branch for both links, so the artifact rule is not repeated in full.
+        // One branch for both links, so PostgreSQL does not repeat the artifact rule in full.
         AlternateSingleJoins: [
           {
             SchemaName: '__mj',

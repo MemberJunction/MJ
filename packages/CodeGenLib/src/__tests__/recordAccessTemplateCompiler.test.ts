@@ -1481,22 +1481,32 @@ describe('recordAccessTemplateCompiler', () => {
             ],
         });
 
-        it('combines the links and writes the target rule once on both platforms', () => {
-            const combined = GeneratePolymorphicAttachmentFilter(fileSpec({}));
-            const single = GeneratePolymorphicAttachmentFilter(fileSpec({ AlternateSingleJoins: undefined }));
+        const grantReads = (sql: string): number => sql.split('RecordAccessGrant').length - 1;
 
-            expect(combined.SqlServerFilterText).toContain(
-                `FROM (SELECT COALESCE([av_f_rows].[OuterID], [ferl_f_rows].[OuterID]) AS [OuterID], COALESCE([av_f_rows].[TargetID], [ferl_f_rows].[TargetID]) AS [TargetID]` +
-                    ` FROM (SELECT [av_f].[FileID] AS [OuterID], [av_f].[ArtifactID] AS [TargetID] FROM [__mj].[ArtifactVersion] AS [av_f] WHERE [av_f].[FileID] IS NOT NULL) AS [av_f_rows]` +
-                    ` FULL JOIN (SELECT [ferl_f].[FileID] AS [OuterID], [ferl_f].[RecordUUID] AS [TargetID] FROM [__mj].[FileEntityRecordLink] AS [ferl_f]` +
-                    ` WHERE [ferl_f].[FileID] IS NOT NULL AND [ferl_f].[EntityID] = '${OTHER_ENTITY_ID.toUpperCase()}') AS [ferl_f_rows] ON 1 = 0) AS [a_f_link]` +
-                    ` INNER JOIN [__mj].[Artifact] AS [a_f] ON [a_f].[ID] = [a_f_link].[TargetID]`
+        it('writes the target rule once on PostgreSQL', () => {
+            const combined = GeneratePolymorphicAttachmentFilter(fileSpec({})).PostgresFilterText;
+            const single = GeneratePolymorphicAttachmentFilter(fileSpec({ AlternateSingleJoins: undefined })).PostgresFilterText;
+
+            expect(combined).toContain(
+                `FROM (SELECT COALESCE(av_f_rows."OuterID", ferl_f_rows."OuterID") AS "OuterID", COALESCE(av_f_rows."TargetID", ferl_f_rows."TargetID") AS "TargetID"` +
+                    ` FROM (SELECT av_f."FileID" AS "OuterID", av_f."ArtifactID" AS "TargetID" FROM "__mj"."ArtifactVersion" AS av_f WHERE av_f."FileID" IS NOT NULL) AS av_f_rows` +
+                    ` FULL JOIN (SELECT ferl_f."FileID" AS "OuterID", ferl_f."RecordUUID" AS "TargetID" FROM "__mj"."FileEntityRecordLink" AS ferl_f` +
+                    ` WHERE ferl_f."FileID" IS NOT NULL AND ferl_f."EntityID" = '${PG_OTHER_ENTITY_ID.toUpperCase()}') AS ferl_f_rows ON 1 = 0) AS a_f_link` +
+                    ` INNER JOIN "__mj"."Artifact" AS a_f ON a_f."ID" = a_f_link."TargetID"`
             );
-            expect(combined.PostgresFilterText).toContain(`ferl_f."EntityID" = '${PG_OTHER_ENTITY_ID.toUpperCase()}') AS ferl_f_rows ON 1 = 0) AS a_f_link`);
-            for (const key of ['SqlServerFilterText', 'PostgresFilterText'] as const) {
-                const grants = (sql: string): number => sql.split('RecordAccessGrant').length;
-                expect(grants(combined[key])).toBe(grants(single[key]));
-            }
+            expect(grantReads(combined)).toBe(grantReads(single));
+        });
+
+        it('writes one branch per link on SQL Server, the same as two separate branches', () => {
+            const combined = GeneratePolymorphicAttachmentFilter(fileSpec({})).SqlServerFilterText;
+            const [branch] = fileSpec({ AlternateSingleJoins: undefined }).ExtraAccessBranches as NestedBranch[];
+            const separate = GeneratePolymorphicAttachmentFilter({
+                ...fileSpec({}),
+                ExtraAccessBranches: [branch, { ...branch, ViaSingleJoin: linkJoin }],
+            }).SqlServerFilterText;
+
+            expect(combined).toBe(separate);
+            expect(combined).toContain(`[ferl_f].[EntityID] = '${OTHER_ENTITY_ID.toUpperCase()}'`);
         });
 
         it('generates filters that the save-time screen accepts', () => {
