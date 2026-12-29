@@ -141,6 +141,15 @@ export interface EmbedContractSpec {
   TitleOverride?: string | null;
   HeightPx?: number;
   RefreshPolicy?: 'manual' | 'on_open' | 'pinned';
+  /** Per-occurrence presentation. Keep compatible with artifacts-core without a runtime dependency. */
+  EmbedChrome?: 'content-only' | 'minimal' | 'full';
+  MediaPlayback?: { AutoplayMuted?: boolean; Loop?: boolean; ShowControls?: boolean };
+  SnapshotPolicy?: { Mode: 'Frozen' } | {
+    Mode: 'Scheduled';
+    Schedule: { Frequency: 'Hourly' } | { Frequency: 'Daily' } | { Frequency: 'Weekly' }
+      | { Frequency: 'Custom'; IntervalMinutes: number };
+  };
+  RenditionID?: string;
   MaxDepth?: number;
 }
 

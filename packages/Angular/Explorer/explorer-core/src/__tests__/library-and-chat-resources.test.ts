@@ -374,7 +374,7 @@ describe('Artifact navigation requests from artifact viewers', () => {
     expect(switchToApp).not.toHaveBeenCalled();
   });
 
-  it('routes LibraryResource HostNavigate navigation-request events to Video Studio (including adopting authorized uninstalled apps), same-app nav items, and standalone artifacts', async () => {
+  it('routes LibraryResource HostNavigate navigation-request events to Media Studio (including adopting authorized uninstalled apps), same-app nav items, and standalone artifacts', async () => {
     const resource = Object.create(LibraryResource.prototype) as LibraryResource;
     const openArtifact = vi.fn(() => 'tab-art-1');
     const openNavItemByName = vi.fn<() => Promise<string | null>>(async () => 'tab-lib-1');
@@ -390,19 +390,19 @@ describe('Artifact navigation requests from artifact viewers', () => {
         },
       ],
     ]);
-    const videoStudioApp = {
-      ID: 'app-video-studio',
-      Name: 'Video Studio',
+    const mediaStudioApp = {
+      ID: 'app-media-studio',
+      Name: 'Media Studio',
       GetNavItems: async () => [{ Label: 'Productions', Status: 'Active' }],
     };
     const apps$ = new BehaviorSubject([...installedApps.values()]);
     const checkAppAccess = vi.fn((key: string) => {
-      if (key === 'video-studio' || key === 'Video Studio') {
+      if (key === 'media-studio' || key === 'Media Studio') {
         return {
           status: 'not_installed' as const,
           message: 'Not installed',
-          appName: 'Video Studio',
-          appId: 'app-video-studio',
+          appName: 'Media Studio',
+          appId: 'app-media-studio',
           canInstall: true,
         };
       }
@@ -415,8 +415,8 @@ describe('Artifact navigation requests from artifact viewers', () => {
       };
     });
     const adoptSessionApplication = vi.fn((id: string) => {
-      if (id === 'app-video-studio') {
-        installedApps.set(videoStudioApp.ID, videoStudioApp);
+      if (id === 'app-media-studio') {
+        installedApps.set(mediaStudioApp.ID, mediaStudioApp);
         apps$.next([...installedApps.values()]);
         return true;
       }
@@ -444,7 +444,7 @@ describe('Artifact navigation requests from artifact viewers', () => {
           CurrentUser: { ID: 'u-1', Name: 'Tester' } as UserInfo,
           Applications: [
             { ID: 'app-library', Name: 'Library', Path: 'library' },
-            { ID: 'app-video-studio', Name: 'Video Studio', Path: 'video-studio' },
+            { ID: 'app-media-studio', Name: 'Media Studio', Path: 'media-studio' },
             { ID: 'app-admin-secret', Name: 'Admin Secret', Path: 'admin-secret' },
           ] as ApplicationInfo[],
         }),
@@ -454,15 +454,15 @@ describe('Artifact navigation requests from artifact viewers', () => {
     await resource.OnHostNavigate({
       Kind: 'navigation-request',
       NavigationRequest: {
-        appName: 'Video Studio',
+        appName: 'Media Studio',
         navItemName: 'Productions',
         queryParams: { production: 'art-vid-42', produce: '1' },
       },
     });
 
-    expect(checkAppAccess).toHaveBeenCalledWith('video-studio');
-    expect(adoptSessionApplication).toHaveBeenCalledWith('app-video-studio');
-    expect(switchToApp).toHaveBeenCalledWith('app-video-studio', 'Productions', {
+    expect(checkAppAccess).toHaveBeenCalledWith('media-studio');
+    expect(adoptSessionApplication).toHaveBeenCalledWith('app-media-studio');
+    expect(switchToApp).toHaveBeenCalledWith('app-media-studio', 'Productions', {
       production: 'art-vid-42',
       produce: '1',
     });

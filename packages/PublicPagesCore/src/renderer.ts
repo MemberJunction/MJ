@@ -1,14 +1,13 @@
 /**
- * @fileoverview Nonce-protected SSR document renderer for MJ Pages.
+ * @fileoverview Nonce- or hash-protected SSR document renderer for MJ Pages.
  *
  * Pipeline: sanitize spec → apply the visitor's split-test variant → render visible blocks
- * through the {@link BlockRegistry} → wrap in an HTML5 document whose only inline `<style>` and
- * `<script>` elements carry the per-request nonce that the {@link BuildPageCspHeader} policy allows.
+ * through the {@link BlockRegistry} → wrap in an HTML5 document and authorize the emitted inline content.
  * @module @memberjunction/public-pages-core
  */
 import { BlockRegistry, MAX_ISLAND_SLOT_TEXT_LENGTH, RenderIslandMarkup, type BlockRenderContext, type IslandKind } from './block-registry.js';
 import { CompileBrandKitCssVariables, type CompileBrandKitCssInput, type CompiledBrandKitCss } from './brand-css.js';
-import { BuildPageCspHeader, GenerateCspNonce, IsValidCspNonce, NormalizeCspOrigins } from './csp.js';
+import { BuildPageCspHeader, GenerateCspNonce, IsValidCspNonce, NormalizeCspOrigins, Sha256Base64 } from './csp.js';
 import { EscapeAttribute, EscapeHtml, SanitizeUrl, SerializeJsonForScript } from './escape.js';
 import { IsValidVariantKey, SanitizePageSpec } from './validator.js';
 import { ApplyVariantOverrides } from './variants.js';
@@ -26,6 +25,21 @@ export const PAGE_BASE_CSS = [
     'a{color:var(--mj-page-primary)}',
     'img{max-width:100%;height:auto;border-radius:var(--mj-page-radius)}',
     '.mjp-container{max-width:72rem;margin:0 auto;padding:0 1.5rem}',
+    '.mjp-artifact{max-width:100%;overflow-wrap:anywhere}',
+    '.mjp-artifact-chrome-content-only{margin:0;padding:0;border:0}',
+    '.mjp-artifact-chrome-minimal{padding-block:.5rem}',
+    '.mjp-artifact-chrome-full{padding:1rem;border:1px solid currentColor;border-radius:var(--mj-page-radius)}',
+    '.mjp-artifact-header{display:flex;align-items:center;flex-wrap:wrap;gap:.65rem;margin-bottom:.75rem}',
+    '.mjp-artifact-badge,.mjp-artifact-pill{font-size:.8em;padding:.15em .65em;border:1px solid currentColor;border-radius:1em}',
+    '.mjp-artifact-open{margin-inline-start:auto;font-size:.875em}',
+    '.mjp-artifact-warning,.mjp-artifact-unavailable{padding:.5em 1em;border-inline-start:.25em solid currentColor}',
+    '.mjp-artifact-video,.mjp-artifact-audio{display:block;width:100%;max-height:100%}',
+    '.mjp-artifact-scroll{overflow:auto;max-height:100%}',
+    '.mjp-artifact-table{border-collapse:collapse;width:100%;text-align:start}',
+    '.mjp-artifact-table :is(th,td){padding:.5em .75em;border-block-end:1px solid currentColor;text-align:start}',
+    '.mjp-artifact-slide{position:relative;overflow:hidden;container-type:inline-size;margin-block:1em}',
+    '.mjp-artifact-item{position:absolute;overflow:auto;font-size:clamp(.75rem,2cqi,2rem)}',
+    '.mjp-artifact-item img{display:block;max-height:100%;object-fit:contain}',
     '.mjp-block{padding:var(--mj-page-section-spacing) 0}',
     '.mjp-hero{background:var(--mj-page-surface)}',
     '.mjp-hero-grid,.mjp-split{display:grid;gap:2.5rem;align-items:center;grid-template-columns:repeat(auto-fit,minmax(18rem,1fr))}',
@@ -307,7 +321,9 @@ export interface PageSeoOptions {
 }
 
 /** Input to {@link RenderPageDocument}. */
-export interface RenderPageDocumentInput {
+export interface RenderPageDocumentInput extends RenderPageBodyOptions {
+    /** Static hash mode falls back to a fresh nonce for islands or a consented beacon. */
+    CspMode?: 'nonce' | 'hash';
     Spec: IPageSpec;
     /** Fallback document title (variant `Title` overrides win). */
     Title: string;
@@ -324,19 +340,27 @@ export interface RenderPageDocumentInput {
     Brand?: CompileBrandKitCssInput | CompiledBrandKitCss | null;
     Seo?: PageSeoOptions;
     Beacon?: PageBeaconOptions | null;
-    AllowedIslandOrigins?: readonly string[];
     /** `frame-ancestors` sources for the CSP (default `'none'`). */
     FrameAncestors?: readonly string[];
-    Registry?: BlockRegistry;
     /** Page identity stamped on `<body data-page-id>` for client tooling. */
     PageID?: string | null;
 }
 
-/** Output of {@link RenderPageDocument}. */
-export interface RenderedPageDocument {
+/** Capabilities used by visible public artifact blocks. */
+export interface ArtifactRenderFlags {
+    HasArtifactEmbeds: boolean;
+    HasSlideArtifactEmbeds: boolean;
+    HasMediaArtifactEmbeds: boolean;
+}
+
+export interface RenderedPageDocument extends ArtifactRenderFlags {
+    CspMode: 'nonce' | 'hash';
+    InlineStyleTexts: string[];
+    /** Executable inline scripts only. JSON-LD is inert. */
+    InlineScriptTexts: string[];
     Html: string;
     Nonce: string;
-    /** Strict CSP matching the nonce (set as the `Content-Security-Policy` header). */
+    /** Strict CSP matching the returned HTML. */
     ContentSecurityPolicy: string;
     Title: string;
     /** The variant key whose `VariantOverrides` entry was merged (null when the base layout rendered). */
@@ -349,13 +373,14 @@ export interface RenderedPageDocument {
 }
 
 /** Options for {@link RenderPageBody}. */
-export interface RenderPageBodyOptions {
+export interface RenderPageBodyOptions extends Pick<BlockRenderContext, 'ArtifactModels' | 'ExplorerBaseUrl'> {
     Registry?: BlockRegistry;
     AllowedIslandOrigins?: readonly string[];
 }
 
 /** Renders a (sanitized) block list into HTML; hidden blocks are skipped; island kinds are reported. */
-export function RenderPageBody(blocks: IPageBlock[], options: RenderPageBodyOptions = {}): { Html: string; Islands: IslandKind[] } {
+export function RenderPageBody(blocks: IPageBlock[], options: RenderPageBodyOptions = {}): ArtifactRenderFlags & { Html: string; Islands: IslandKind[] } {
+    const flags = { HasArtifactEmbeds: false, HasSlideArtifactEmbeds: false, HasMediaArtifactEmbeds: false };
     const registry = options.Registry ?? BlockRegistry.Default;
     const origins = NormalizeCspOrigins(options.AllowedIslandOrigins);
     const islands = new Set<IslandKind>();
@@ -369,6 +394,13 @@ export function RenderPageBody(blocks: IPageBlock[], options: RenderPageBodyOpti
             islands.add(definition.Island);
         }
         const context: BlockRenderContext = {
+            ArtifactModels: options.ArtifactModels,
+            ExplorerBaseUrl: options.ExplorerBaseUrl,
+            ReportArtifact: result => {
+                flags.HasArtifactEmbeds = true;
+                flags.HasSlideArtifactEmbeds ||= result.HasSlides;
+                flags.HasMediaArtifactEmbeds ||= result.HasMedia;
+            },
             Block: block,
             Props: block.Props,
             RenderChildren: () => (definition.AcceptsChildren && block.Children ? renderList(block.Children) : ''),
@@ -377,7 +409,7 @@ export function RenderPageBody(blocks: IPageBlock[], options: RenderPageBodyOpti
         };
         return definition.Render(context);
     };
-    return { Html: renderList(blocks), Islands: Array.from(islands) };
+    return { Html: renderList(blocks), Islands: Array.from(islands), ...flags };
 }
 
 /** Converts `'Index, Follow'` (MJ RobotsPolicy) or raw tokens into a safe robots directive. */
@@ -390,7 +422,8 @@ function isCompiled(brand: CompileBrandKitCssInput | CompiledBrandKitCss): brand
     return 'CssText' in brand && 'Variables' in brand;
 }
 
-function buildHead(input: RenderPageDocumentInput, title: string, description: string | null, nonce: string, brand: CompiledBrandKitCss, spec: IPageSpec): string {
+function buildHead(input: RenderPageDocumentInput, title: string, description: string | null, nonce: string, css: string, spec: IPageSpec): string {
+    const nonceAttr = nonce ? ` nonce="${EscapeAttribute(nonce)}"` : '';
     const seo = input.Seo ?? {};
     const canonical = SanitizeUrl(seo.CanonicalURL ?? null, { AllowContactSchemes: false });
     const ogImage = SanitizeUrl(seo.OGImageURL ?? null, { AllowContactSchemes: false });
@@ -410,8 +443,8 @@ function buildHead(input: RenderPageDocumentInput, title: string, description: s
         canonical ? `<meta property="og:url" content="${EscapeAttribute(canonical)}">` : '',
         ogImage ? `<meta property="og:image" content="${EscapeAttribute(ogImage)}">` : '',
         seo.SiteName ? `<meta property="og:site_name" content="${EscapeAttribute(seo.SiteName)}">` : '',
-        `<style nonce="${EscapeAttribute(nonce)}">${brand.CssText}\n${PAGE_BASE_CSS}</style>`,
-        ...(spec.StructuredData ?? []).map((item) => `<script type="application/ld+json" nonce="${EscapeAttribute(nonce)}">${SerializeJsonForScript(item)}</script>`),
+        `<style${nonceAttr}>${css}</style>`,
+        ...(spec.StructuredData ?? []).map((item) => `<script type="application/ld+json"${nonceAttr}>${SerializeJsonForScript(item)}</script>`),
     ];
     return parts.filter((p) => p.length > 0).join('\n');
 }
@@ -434,50 +467,70 @@ function buildBeacon(beacon: PageBeaconOptions | null | undefined, variantKey: s
 
 /**
  * Renders a complete HTML5 document for one visitor. The spec is sanitized, the assigned variant
- * is applied before any HTML is produced, and every inline style/script carries the nonce that the
- * returned `ContentSecurityPolicy` allows.
+ * is applied before any HTML is produced, and the returned CSP matches the exact inline assets.
  */
 export function RenderPageDocument(input: RenderPageDocumentInput): RenderedPageDocument {
-    const nonce = input.Nonce && IsValidCspNonce(input.Nonce) ? input.Nonce : GenerateCspNonce();
     const registry = input.Registry ?? BlockRegistry.Default;
     const sanitized = SanitizePageSpec(input.Spec, { Registry: registry });
     const assignedVariantKey = IsValidVariantKey(input.VariantKey) ? input.VariantKey : null;
-    const applied = ApplyVariantOverrides(sanitized, assignedVariantKey);
+    const applied = ApplyVariantOverrides(sanitized, assignedVariantKey, registry);
     const brandInput = input.Brand ?? {};
     const brand = isCompiled(brandInput)
         ? brandInput
         : CompileBrandKitCssVariables({ ...brandInput, ThemeTokenOverrides: { ...(brandInput.ThemeTokenOverrides ?? {}), ...(applied.Spec.ThemeTokenOverrides ?? {}) } });
     const title = (applied.Title ?? input.Title ?? '').trim() || 'Untitled page';
     const description = (applied.MetaDescription ?? input.MetaDescription ?? '').trim() || null;
-    const body = RenderPageBody(applied.Spec.Blocks, { Registry: registry, AllowedIslandOrigins: input.AllowedIslandOrigins });
+    const body = RenderPageBody(applied.Spec.Blocks, input);
     const beacon = buildBeacon(input.Beacon, assignedVariantKey);
     const needsBootstrap = body.Islands.length > 0 || beacon.length > 0;
+    const mode = input.CspMode === 'hash' && !needsBootstrap ? 'hash' : 'nonce';
+    const nonce = mode === 'hash' ? '' : IsValidCspNonce(input.Nonce) ? input.Nonce : GenerateCspNonce();
+    const css = `${brand.CssText}\n${PAGE_BASE_CSS}`.replace(/\r\n?/g, '\n');
+    const scripts = needsBootstrap ? [PAGE_ISLAND_BOOTSTRAP_SCRIPT] : [];
     const bootstrap = needsBootstrap ? `<script type="module" nonce="${EscapeAttribute(nonce)}" data-mj-pages-bootstrap>${PAGE_ISLAND_BOOTSTRAP_SCRIPT}</script>` : '';
-    const lang = input.Seo?.Lang && /^[a-zA-Z]{2,3}(?:-[a-zA-Z0-9]{2,8})*$/.test(input.Seo.Lang) ? input.Seo.Lang : 'en';
-    const layout = applied.Spec.Layout ?? 'single-column';
-    const bodyAttrs = [`class="mjp-page mjp-layout-${EscapeAttribute(layout)}"`];
-    if (input.PageID) bodyAttrs.push(`data-page-id="${EscapeAttribute(input.PageID)}"`);
-    if (assignedVariantKey) bodyAttrs.push(`data-variant-key="${EscapeAttribute(assignedVariantKey)}"`);
-    const html = [
-        '<!DOCTYPE html>',
-        `<html lang="${EscapeAttribute(lang)}">`,
-        `<head>\n${buildHead(input, title, description, nonce, brand, applied.Spec)}\n</head>`,
-        `<body ${bodyAttrs.join(' ')}>`,
-        '<a class="mjp-skip" href="#mjp-main">Skip to content</a>',
-        `<main id="mjp-main">${body.Html}</main>`,
-        beacon,
-        bootstrap,
-        '</body>',
-        '</html>',
-    ].filter((p) => p.length > 0).join('\n');
+    const head = buildHead(input, title, description, nonce, css, applied.Spec);
+    const html = assembleDocument(input, applied.Spec, assignedVariantKey, head, body.Html, beacon, bootstrap);
     return {
         Html: html,
         Nonce: nonce,
-        ContentSecurityPolicy: BuildPageCspHeader({ Nonce: nonce, FrameAncestors: input.FrameAncestors, AllowedIslandOrigins: input.AllowedIslandOrigins, AllowSameOriginFrames: body.Islands.length > 0 }),
+        CspMode: mode,
+        InlineStyleTexts: [css],
+        InlineScriptTexts: scripts,
+        HasArtifactEmbeds: body.HasArtifactEmbeds,
+        HasSlideArtifactEmbeds: body.HasSlideArtifactEmbeds,
+        HasMediaArtifactEmbeds: body.HasMediaArtifactEmbeds,
+        ContentSecurityPolicy: BuildPageCspHeader({
+            Nonce: nonce, CspMode: mode, FrameAncestors: input.FrameAncestors,
+            AllowedIslandOrigins: input.AllowedIslandOrigins, AllowSameOriginFrames: body.Islands.length > 0,
+            AllowMediaSelf: body.HasMediaArtifactEmbeds, AllowInlineStyleAttr: body.HasSlideArtifactEmbeds,
+            StyleHashes: mode === 'hash' ? [Sha256Base64(css)] : undefined,
+            ScriptHashes: mode === 'hash' ? scripts.map(Sha256Base64) : undefined
+        }),
         Title: title,
         AppliedVariantKey: applied.AppliedVariantKey,
         AssignedVariantKey: assignedVariantKey,
         Islands: body.Islands,
         Brand: brand,
     };
+}
+
+function assembleDocument(input: RenderPageDocumentInput, spec: IPageSpec, assignedVariantKey: string | null,
+    head: string, bodyHtml: string, beacon: string, bootstrap: string): string {
+    const lang = input.Seo?.Lang && /^[a-zA-Z]{2,3}(?:-[a-zA-Z0-9]{2,8})*$/.test(input.Seo.Lang) ? input.Seo.Lang : 'en';
+    const layout = spec.Layout ?? 'single-column';
+    const bodyAttrs = [`class="mjp-page mjp-layout-${EscapeAttribute(layout)}"`];
+    if (input.PageID) bodyAttrs.push(`data-page-id="${EscapeAttribute(input.PageID)}"`);
+    if (assignedVariantKey) bodyAttrs.push(`data-variant-key="${EscapeAttribute(assignedVariantKey)}"`);
+    return [
+        '<!DOCTYPE html>',
+        `<html lang="${EscapeAttribute(lang)}">`,
+        `<head>\n${head}\n</head>`,
+        `<body ${bodyAttrs.join(' ')}>`,
+        '<a class="mjp-skip" href="#mjp-main">Skip to content</a>',
+        `<main id="mjp-main">${bodyHtml}</main>`,
+        beacon,
+        bootstrap,
+        '</body>',
+        '</html>',
+    ].filter((p) => p.length > 0).join('\n');
 }

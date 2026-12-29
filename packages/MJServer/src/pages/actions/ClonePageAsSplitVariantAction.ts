@@ -2,6 +2,7 @@
  * @fileoverview Core Action `Pages: Clone Page As Split Variant`.
  * @module @memberjunction/server/pages
  */
+import { PageEmbeds } from '../../artifactHosting/PageEmbeds.js';
 import { BaseAction } from '@memberjunction/actions';
 import type { ActionResultSimple, RunActionParams } from '@memberjunction/actions-base';
 import type { UserInfo } from '@memberjunction/core';
@@ -166,7 +167,10 @@ export class ClonePageAsSplitVariantAction extends BasePagesAction {
         spec.VariantOverrides![variantKey] = { ...(seed ? (ClonePageJson(JSON.parse(JSON.stringify(seed))) as IPageVariantOverride) : {}), ...override };
         const validation = ValidatePageSpec(spec, { Registry: registry });
         if (!validation.Valid || !validation.Spec) return this.SpecValidationFailed(params, validation.Errors);
-        const pending = await this.persist(provider, params, target, JSON.stringify(SanitizePageSpec(validation.Spec, { Registry: registry })));
+        const sanitized = SanitizePageSpec(validation.Spec, { Registry: registry });
+        // A replacement occurrence has its own evidence key. Reject ambiguous IDs before saving the draft.
+        PageEmbeds(sanitized);
+        const pending = await this.persist(provider, params, target, JSON.stringify(sanitized));
         this.AddOutput(params, 'PageVersionID', target.Version.ID);
         this.AddOutput(params, 'VariantKey', variantKey);
         this.AddOutput(params, 'VersionNumber', target.Version.VersionNumber);

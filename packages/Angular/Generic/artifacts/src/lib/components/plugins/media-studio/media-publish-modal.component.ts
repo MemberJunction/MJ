@@ -7,6 +7,12 @@ import {
   Output,
   inject,
 } from '@angular/core';
+import type { IMetadataProvider } from '@memberjunction/core';
+import type { PublishArtifactToPageOutput } from '@memberjunction/core-entities';
+import type { PagePublishOptions } from '../../../services/artifact-page-publish.service';
+import { ArtifactPageDraft } from '../../publish-artifact-to-page/artifact-page-draft';
+import { ArtifactPageOptionsComponent } from '../../publish-artifact-to-page/artifact-page-options.component';
+import { ArtifactPageLinksComponent } from '../../publish-artifact-to-page/publish-artifact-to-page-dialog.component';
 import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import { MJAlertComponent, MJButtonDirective, MJDialogActionsComponent, MJDialogComponent } from '@memberjunction/ng-ui-components';
@@ -20,6 +26,7 @@ export interface MediaPublishConfirmEvent {
   Title: string;
   Description: string;
   TargetKind: MediaStudioPublishTargetKind;
+  Page?: PagePublishOptions;
 }
 
 /**
@@ -30,7 +37,7 @@ export interface MediaPublishConfirmEvent {
 @Component({
   standalone: true,
   selector: 'mj-media-publish-modal',
-  imports: [CommonModule, FormsModule, MJDialogComponent, MJDialogActionsComponent, MJButtonDirective, MJAlertComponent],
+  imports: [ArtifactPageOptionsComponent, ArtifactPageLinksComponent, CommonModule, FormsModule, MJDialogComponent, MJDialogActionsComponent, MJButtonDirective, MJAlertComponent],
   templateUrl: './media-publish-modal.component.html',
   styleUrls: ['./media-publish-modal.component.css'],
   changeDetection: ChangeDetectionStrategy.OnPush,
@@ -43,6 +50,15 @@ export class MediaPublishModalComponent {
 
   public DraftTitle = '';
   public DraftDescription = '';
+
+  @Input() Provider: IMetadataProvider | null = null;
+  @Input() PageRetry = false;
+  @Input() PageResult: PublishArtifactToPageOutput | null = null;
+  public PageDraft: ArtifactPageDraft | null = null;
+
+  public TogglePage(enabled: boolean): void {
+    if (!this.PageRetry && !this.IsPublishing) this.PageDraft = enabled ? new ArtifactPageDraft(this.DraftTitle) : null;
+  }
 
   @Input() IsPublishing = false;
   @Input() IsLoadingGovernance = false;
@@ -61,6 +77,7 @@ export class MediaPublishModalComponent {
       this.lastDefaultTitle = this._metadata.DefaultTitle;
       this.DraftDescription = '';
     }
+    if (!next) this.PageDraft = null;
     this._visible = next;
     this.cdr.markForCheck();
   }
@@ -101,6 +118,8 @@ export class MediaPublishModalComponent {
   }
 
   public get PrimaryActionLabel(): string {
+    if (this.PageRetry) return 'Retry Page publish';
+    if (this.PageDraft) return 'Publish cut and Page';
     const kind = this._metadata?.TargetKind ?? 'Image';
     if (kind === 'Audio') {
       return 'Publish Audio Cut';
@@ -121,6 +140,7 @@ export class MediaPublishModalComponent {
 
   public get CanConfirm(): boolean {
     return Boolean(
+      !this.PageResult && (!this.PageDraft || this.PageDraft.Valid) && (!this.PageRetry || this.PageDraft) &&
       !this.IsPublishing &&
         !this.IsLoadingGovernance &&
         this.GovernanceVerified &&
@@ -148,6 +168,7 @@ export class MediaPublishModalComponent {
       Title: this.DraftTitle.trim(),
       Description: this.DraftDescription.trim(),
       TargetKind: this._metadata.TargetKind,
+      ...(this.PageDraft && { Page: this.PageDraft.Options(this._metadata.TargetKind !== 'Image') }),
     });
   }
 

@@ -206,7 +206,8 @@ describe('CreateGuestShareLinkServerOperation restricted-data guard (F-1)', () =
         );
         expect(res.Success).toBe(false);
         expect(res.ResultCode).toBe('ACCESS_DENIED');
-        expect(res.ErrorMessage).toContain('Salary');
+        expect(res.ErrorMessage).toContain('anonymous external guest share link');
+        expect(res.ErrorMessage).not.toContain('Salary');
     });
 
     it('blocks issuing an anonymous guest share link even for an entitled publisher when RequireGranteeEntitlement is true', async () => {

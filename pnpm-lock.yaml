@@ -7184,6 +7184,9 @@ importers:
       '@memberjunction/ng-ui-components':
         specifier: 6.3.0-edge.7
         version: link:../ui-components
+      '@memberjunction/public-pages-core':
+        specifier: 6.3.0-edge.7
+        version: link:../../../PublicPagesCore
       '@memberjunction/video-studio-core':
         specifier: 6.3.0-edge.7
         version: link:../../../AI/VideoStudio/Core
@@ -16444,6 +16447,9 @@ importers:
       '@memberjunction/viewing-core':
         specifier: 6.3.0-edge.7
         version: link:../UI/viewing-core
+      '@memberjunction/whiteboard-core':
+        specifier: 6.3.0-edge.7
+        version: link:../UI/whiteboard-core
       '@memberjunction/work-queue-core':
         specifier: 6.3.0-edge.7
         version: link:../WorkQueue/core

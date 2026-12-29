@@ -120,6 +120,8 @@ export interface RenditionDataPolicy {
 export interface RestrictedDataEntitlementResult {
     /** Whether the sharing, collection, or restricted-rendition operation is permitted. */
     Allowed: boolean;
+    /** Authorization failed closed because verification could not complete. Retry without renewing prior grants. */
+    Indeterminate?: true;
     /** Human-readable denial reason when `Allowed` is `false`. */
     Reason?: string;
 }
@@ -148,6 +150,8 @@ export interface ResolvedAudienceSnapshot {
      * polymorphic `DelegateEntityID`/`DelegateRecordID`, or active external guest share link).
      */
     HasBroadOrDynamicAudience: boolean;
+    /** Existing public snapshots must be withdrawn before tightening classification. */
+    HasLivePageEmbed?: boolean;
     /** Diagnostic descriptions of broad/dynamic exposure mechanisms when `HasBroadOrDynamicAudience` is `true`. */
     BroadAudienceReasons: string[];
 }
@@ -560,6 +564,10 @@ function evaluateAudienceReadersDirectEntitlement(
     return { Allowed: true };
 }
 
+function livePageDenial(): RestrictedDataEntitlementResult {
+    return { Allowed: false, Reason: 'Withdraw the published MJ Page embed before attaching restricted data.' };
+}
+
 function checkActorPublisherAuthority(
     publisherPolicy: RenditionPublisherPolicy,
     actor: UserInfo | null | undefined
@@ -583,6 +591,31 @@ function checkActorPublisherAuthority(
         };
     }
     return { Allowed: true };
+}
+
+/** An anonymous reader cannot satisfy a grantee check. Widening never substitutes for publisher entitlement. */
+export function EvaluateRestrictedRenditionForAnonymousRelease(
+    policyJson: string | null | undefined, actor: UserInfo | null | undefined,
+    provider: IMetadataProvider, contextLabel: string
+): RestrictedDataEntitlementResult {
+    const deny = (reason: string) => ({ Allowed: false, Reason: contextLabel + ': ' + reason });
+    const policy = ParseRenditionDataPolicy(policyJson);
+    if (!policy) return deny('Missing or invalid restricted rendition policy.');
+    const publisher = policy.PublisherPolicy;
+    if (publisher?.AllowWidening !== true) return deny('Anonymous release requires explicit publisher widening permission.');
+    if (publisher.RequireGranteeEntitlement === true) return deny('An anonymous audience cannot satisfy grantee entitlement.');
+    if (actor?.IsActive !== true) return deny('An active publishing user is required.');
+    try {
+        const authority = checkActorPublisherAuthority(publisher, actor);
+        if (!authority.Allowed) return deny('The publisher is outside the authorized principal list.');
+        if (policy.RestrictedFields?.length || policy.EntitledRoleIDs || policy.EntitledRoleNames || policy.EntitledUserIDs) {
+            const entitlement = EvaluateDirectRestrictedRenditionEntitlement(policy, actor, provider);
+            if (!entitlement.Allowed) return deny('The publisher lacks required field or principal entitlement.');
+        }
+        return { Allowed: true };
+    } catch {
+        return { ...deny('Could not verify publisher entitlement.'), Indeterminate: true };
+    }
 }
 
 function evaluatePublisherPolicyForSingleGrantee(
@@ -723,6 +756,7 @@ export function EvaluateRestrictedRenditionCreationAgainstExistingAudience(
     provider: IMetadataProvider,
     existingAudience: ResolvedAudienceSnapshot
 ): RestrictedDataEntitlementResult {
+    if (existingAudience.HasLivePageEmbed) return livePageDenial();
     const hasExistingOtherAudience =
         existingAudience.HasBroadOrDynamicAudience || existingAudience.ReaderUserIDs.length > 0;
     if (!hasExistingOtherAudience) {
@@ -793,6 +827,7 @@ export function EvaluateRestrictedFileIdReuse(
     existingAudience: ResolvedAudienceSnapshot,
     contextLabel: string
 ): RestrictedDataEntitlementResult {
+    if (existingAudience.HasLivePageEmbed) return livePageDenial();
     if (!actor) {
         return {
             Allowed: false,

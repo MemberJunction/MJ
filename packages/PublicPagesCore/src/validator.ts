@@ -65,6 +65,7 @@ interface ValidationContext {
     Registry: BlockRegistry;
     Diagnostics: PageSpecDiagnostic[];
     SeenIDs: Set<string>;
+    ArtifactBlockKeys: Set<string>;
     BlockCount: number;
 }
 
@@ -79,7 +80,7 @@ function addDiagnostic(ctx: ValidationContext, severity: PageSpecDiagnostic['Sev
  * theme tokens, and malformed variant overrides or structured data.
  */
 export function ValidatePageSpec(input: PageJsonValue | IPageSpec | string | null | undefined, options: PageSpecOptions = {}): PageSpecValidationResult {
-    const ctx: ValidationContext = { Registry: options.Registry ?? BlockRegistry.Default, Diagnostics: [], SeenIDs: new Set(), BlockCount: 0 };
+    const ctx: ValidationContext = { Registry: options.Registry ?? BlockRegistry.Default, Diagnostics: [], SeenIDs: new Set(), ArtifactBlockKeys: new Set(), BlockCount: 0 };
     const root = readRoot(input, ctx);
     let spec: IPageSpec | null = null;
     if (root) {
@@ -184,6 +185,13 @@ function validateBlock(value: PageJsonValue, path: string, depth: number, ctx: V
     if (!definition) {
         addDiagnostic(ctx, 'error', 'BLOCK_TYPE_UNKNOWN', `${path}.Type`, `Block type '${type}' is not registered.`);
     } else {
+        if (definition.Type === 'artifact-embed') {
+            const key = id.toLowerCase();
+            if (ctx.ArtifactBlockKeys.has(key)) {
+                addDiagnostic(ctx, 'error', 'BLOCK_ID_DUPLICATE', `${path}.ID`, 'Artifact block IDs must be unique across all variants.');
+            }
+            ctx.ArtifactBlockKeys.add(key);
+        }
         ctx.Diagnostics.push(...ctx.Registry.ValidateProps(type, props, path));
     }
     const block: IPageBlock = { ID: id, Type: type, Props: props };
@@ -347,6 +355,11 @@ function validatePropOverrides(
     override.BlockPropOverrides = {};
     for (const [blockID, props] of Object.entries(value)) {
         const block = index.get(blockID);
+        if (ctx.Registry.ResolveType(block?.Type) === 'artifact-embed' || ctx.ArtifactBlockKeys.has(blockID.toLowerCase())) {
+            addDiagnostic(ctx, 'error', 'ARTIFACT_EMBED_OVERRIDE_FORBIDDEN', `${path}.${blockID}`,
+                'Artifact embeds require complete ReplaceBlocks entries.');
+            continue;
+        }
         if (!IsPageJsonObject(props)) {
             addDiagnostic(ctx, 'error', 'VARIANT_PROPS_INVALID', `${path}.${blockID}`, 'Prop overrides must be an object.');
             continue;
@@ -416,7 +429,8 @@ function validateStructuredData(value: PageJsonValue | undefined, ctx: Validatio
 export function SanitizePageSpec(spec: IPageSpec, options: PageSpecOptions = {}): IPageSpec {
     const registry = options.Registry ?? BlockRegistry.Default;
     const seen = new Set<string>();
-    const blocks = sanitizeBlocks(spec?.Blocks ?? [], registry, 1, seen);
+    const artifacts = new Map<string, IPageBlock>();
+    const blocks = sanitizeBlocks(spec?.Blocks ?? [], registry, 1, seen, artifacts);
     const clean: IPageSpec = { SchemaVersion: Number.isInteger(spec?.SchemaVersion) && spec.SchemaVersion > 0 ? spec.SchemaVersion : CURRENT_PAGE_SPEC_SCHEMA_VERSION, Blocks: blocks };
     if (typeof spec?.Layout === 'string' && LAYOUT_PATTERN.test(spec.Layout) && spec.Layout.length <= 64) {
         clean.Layout = spec.Layout;
@@ -429,29 +443,35 @@ export function SanitizePageSpec(spec: IPageSpec, options: PageSpecOptions = {})
     if (structured.length > 0) {
         clean.StructuredData = structured.map((item) => SanitizeJsonValue(ClonePageJson(item))).filter(IsPageJsonObject);
     }
-    const overrides = sanitizeVariantOverrides(spec?.VariantOverrides, registry, collectBlockIndex(blocks));
+    const overrides = sanitizeVariantOverrides(spec?.VariantOverrides, registry, collectBlockIndex(blocks), artifacts);
     if (overrides) {
         clean.VariantOverrides = overrides;
     }
     return clean;
 }
 
-function sanitizeBlocks(blocks: IPageBlock[], registry: BlockRegistry, depth: number, seen: Set<string>): IPageBlock[] {
+function sanitizeBlocks(blocks: IPageBlock[], registry: BlockRegistry, depth: number, seen: Set<string>,
+    artifacts: Map<string, IPageBlock>): IPageBlock[] {
     if (depth > MAX_BLOCK_NESTING_DEPTH || !Array.isArray(blocks)) {
         return [];
     }
     const out: IPageBlock[] = [];
     for (const block of blocks) {
         const type = registry.ResolveType(block?.Type);
-        if (!type || typeof block.ID !== 'string' || !BLOCK_ID_PATTERN.test(block.ID) || seen.has(block.ID) || seen.size >= MAX_BLOCKS_PER_PAGE) {
-            continue;
-        }
+        if (!type || typeof block.ID !== 'string' || !BLOCK_ID_PATTERN.test(block.ID)) continue;
+        // A model selected by occurrence ID must never be shared across variants, even on direct SSR.
+        const key = block.ID.toLowerCase();
+        const duplicate = type === 'artifact-embed' ? artifacts.get(key) : undefined;
+        if (duplicate) duplicate.Props = {};
+        if (seen.has(block.ID) || seen.size >= MAX_BLOCKS_PER_PAGE) continue;
         seen.add(block.ID);
         const clean: IPageBlock = { ID: block.ID, Type: type, Props: registry.SanitizeProps(type, IsPageJsonObject(block.Props) ? block.Props : {}) };
+        if (duplicate) clean.Props = {};
+        else if (type === 'artifact-embed') artifacts.set(key, clean);
         if (typeof block.Variant === 'string' && /^[a-z][a-z0-9-]{0,31}$/.test(block.Variant)) clean.Variant = block.Variant;
         if (block.Hidden === true) clean.Hidden = true;
         if (Array.isArray(block.Children) && block.Children.length > 0) {
-            clean.Children = sanitizeBlocks(block.Children, registry, depth + 1, seen);
+            clean.Children = sanitizeBlocks(block.Children, registry, depth + 1, seen, artifacts);
         }
         out.push(clean);
     }
@@ -462,6 +482,7 @@ function sanitizeVariantOverrides(
     overrides: Record<string, IPageVariantOverride> | undefined,
     registry: BlockRegistry,
     index: Map<string, IPageBlock>,
+    artifacts: Map<string, IPageBlock>,
 ): Record<string, IPageVariantOverride> | null {
     if (!overrides || typeof overrides !== 'object') {
         return null;
@@ -471,15 +492,16 @@ function sanitizeVariantOverrides(
         if (!VARIANT_KEY_PATTERN.test(key) || !override || typeof override !== 'object') {
             continue;
         }
-        result[key] = sanitizeVariantOverride(override, registry, index);
+        result[key] = sanitizeVariantOverride(override, registry, index, artifacts);
     }
     return Object.keys(result).length > 0 ? result : null;
 }
 
-function sanitizeVariantOverride(override: IPageVariantOverride, registry: BlockRegistry, controlIndex: Map<string, IPageBlock>): IPageVariantOverride {
+function sanitizeVariantOverride(override: IPageVariantOverride, registry: BlockRegistry, controlIndex: Map<string, IPageBlock>,
+    artifacts: Map<string, IPageBlock>): IPageVariantOverride {
     const clean: IPageVariantOverride = {};
     if (Array.isArray(override.ReplaceBlocks)) {
-        clean.ReplaceBlocks = sanitizeBlocks(override.ReplaceBlocks, registry, 1, new Set<string>());
+        clean.ReplaceBlocks = sanitizeBlocks(override.ReplaceBlocks, registry, 1, new Set<string>(), artifacts);
     }
     const index = variantTargetIndex(clean.ReplaceBlocks, controlIndex, registry);
     for (const field of ['Title', 'MetaDescription'] as const) {
@@ -495,7 +517,7 @@ function sanitizeVariantOverride(override: IPageVariantOverride, registry: Block
         clean.BlockPropOverrides = {};
         for (const [blockID, props] of Object.entries(override.BlockPropOverrides)) {
             const block = index.get(blockID);
-            if (block && IsPageJsonObject(props)) {
+            if (block && registry.ResolveType(block.Type) !== 'artifact-embed' && IsPageJsonObject(props)) {
                 clean.BlockPropOverrides[blockID] = registry.SanitizeProps(block.Type, props);
             }
         }
