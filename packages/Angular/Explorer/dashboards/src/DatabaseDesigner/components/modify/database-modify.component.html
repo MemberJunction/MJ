@@ -100,7 +100,8 @@
           <mj-database-preview-pane
             class="modify-preview"
             [TableDefinition]="CurrentTableSpec ?? {}"
-            [IsAlter]="true">
+            [IsAlter]="true"
+          (SaveAsEditableDiagramRequested)="OnSaveAsEditableDiagram($event)">
           </mj-database-preview-pane>
         </as-split-area>
 

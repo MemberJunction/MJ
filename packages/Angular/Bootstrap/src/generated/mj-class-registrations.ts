@@ -857,12 +857,13 @@ import {
     RichRecordInspectorDrawerComponent,
 } from '@memberjunction/ng-base-forms';
 
-// @memberjunction/ng-artifacts (19 classes)
+// @memberjunction/ng-artifacts (20 classes)
 import {
     AudioArtifactViewerComponent,
     CodeArtifactViewerComponent,
     ComponentArtifactViewerComponent,
     DataArtifactViewerComponent,
+    DiagramArtifactViewerComponent,
     DocxArtifactViewerComponent,
     EChartsArtifactViewerComponent,
     HtmlArtifactViewerComponent,
@@ -2067,6 +2068,7 @@ const CLASS_REGISTRATIONS_3: any[] = [
     CodeArtifactViewerComponent,
     ComponentArtifactViewerComponent,
     DataArtifactViewerComponent,
+    DiagramArtifactViewerComponent,
     DocxArtifactViewerComponent,
     EChartsArtifactViewerComponent,
     HtmlArtifactViewerComponent,
@@ -2084,11 +2086,11 @@ const CLASS_REGISTRATIONS_3: any[] = [
     XlsxArtifactViewerComponent,
     ClusterViewType,
     AgentMentionProvider,
-    ArtifactWorkspaceChannel,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_4: any[] = [
+    ArtifactWorkspaceChannel,
     ClientContextChannel,
     IdentityVerificationChannel,
     InteractiveComponentChannel,
@@ -2288,11 +2290,11 @@ const CLASS_REGISTRATIONS_4: any[] = [
     CommunicationComplianceAdminResourceComponent,
     CommunicationDashboardComponent,
     CommunicationLogsResourceComponent,
-    CommunicationMonitorResourceComponent,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_5: any[] = [
+    CommunicationMonitorResourceComponent,
     CommunicationProvidersResourceComponent,
     CommunicationRunsResourceComponent,
     CommunicationTemplatesResourceComponent,
@@ -2446,7 +2448,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 1137;
+export const CLASS_REGISTRATIONS_COUNT = 1138;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [

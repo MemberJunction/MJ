@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { Component, Input } from '@angular/core';
+import { MJButtonDirective } from '@memberjunction/ng-ui-components';
 import { renderComponentFixture, query, text, hasClass, attr, useFakeGlobalProvider } from '@memberjunction/ng-test-utils';
 import { DatabasePreviewPaneComponent } from './database-preview-pane.component';
 import type { EntityTableSpec } from '../../database-designer.types';
@@ -31,7 +32,7 @@ const spec = (over: Partial<EntityTableSpec> = {}): Partial<EntityTableSpec> =>
 
 const render = (TableDefinition: Partial<EntityTableSpec> | null) =>
   renderComponentFixture(DatabasePreviewPaneComponent, {
-    imports: [ErdStub, CodeEditorStub],
+    imports: [ErdStub, CodeEditorStub, MJButtonDirective],
     declarations: [DatabasePreviewPaneComponent],
     inputs: { TableDefinition },
   });
