@@ -28,7 +28,13 @@ import {
   MarkPublicGuestMeetingRequest,
   NormalizeGraphQLRoutePath,
 } from './auth/publicGuestMeetingGate.js';
-import { IssuerRequiresVerifiedEmail, ScreenTokenEmailClaims } from './auth/tokenEmailScreen.js';
+import {
+  HasReservedMagicLinkClaims,
+  IssuerRequiresVerifiedEmail,
+  IsVerifiedMagicLinkToken,
+  ScreenTokenEmailClaims,
+} from './auth/tokenEmailScreen.js';
+import { GetMagicLinkIssuer } from './auth/magicLink/MagicLinkRouter.js';
 import { GetAPIKeyActingContextResolver } from './auth/actingContextResolver.js';
 import {
   EvaluateExternalEmailVerification,
@@ -263,9 +269,22 @@ async function auditLoginFailure(
 // userRecord may be a SHARED cached instance (e.g. multiple recruiters on one per-company
 // link) — mutating it would leak one session's scope to another. Non-magic-link sessions,
 // and named sessions with no resource scope, are returned untouched.
-export function BuildMagicLinkSessionUser(userRecord: UserInfo, payload: jwt.JwtPayload): UserInfo {
-  if (payload['mj_magic_link'] !== true) {
+export function BuildMagicLinkSessionUser(
+  userRecord: UserInfo,
+  payload: jwt.JwtPayload,
+  providerName?: string,
+  expectedMagicLinkIssuer?: string
+): UserInfo {
+  if (!HasReservedMagicLinkClaims(payload)) {
     return userRecord;
+  }
+  // Security (SEC-25): Never trust mj_magic_link / mj_anon / mj_role / mj_scopes / mj_sid
+  // from any federated IdP. Only tokens verified by MJ's own `magic-link` auth provider
+  // whose `iss` matches the registered magic-link issuer may synthesize magic-link session state.
+  if (!IsVerifiedMagicLinkToken(payload, providerName, expectedMagicLinkIssuer)) {
+    throw new AuthenticationError(
+      'Token carries reserved mj_magic_link claims but did not originate from the verified magic-link provider'
+    );
   }
   const md = Metadata.Provider; // global-provider-ok: server-side magic-link session built under the server's single default provider
   const isAnon = payload['mj_anon'] === true;
@@ -728,6 +747,11 @@ export const GetUserPayload = async (
     // Enforce global invite-only / verified-email gate before user lookup/provisioning.
     const issuer = typeof payload.iss === 'string' ? payload.iss : undefined;
     const matchedProvider = issuer ? AuthProviderFactory.Instance.getByIssuer(issuer) : undefined;
+    const expectedMagicLinkIssuer = GetMagicLinkIssuer();
+    if (HasReservedMagicLinkClaims(payload) && !IsVerifiedMagicLinkToken(payload, matchedProvider?.name, expectedMagicLinkIssuer)) {
+      console.warn(`Token from provider '${matchedProvider?.name ?? 'unknown'}' rejected: carries reserved magic-link claims`);
+      throw new AuthenticationError('Reserved magic-link claims are not permitted on tokens from this provider');
+    }
     if (IsVerifiedEmailRequired(configInfo.userHandling)) {
       const emailVerification = EvaluateExternalEmailVerification({
         Payload: payload,
@@ -743,7 +767,13 @@ export const GetUserPayload = async (
     // Use provider to extract user information
     const userInfo = ExtractUserInfoFromPayload(payload);
     // Refuses an email the IdP marks as not verified, before the user lookup and auto-create.
-    const screened = ScreenTokenEmailClaims(payload, userInfo, IssuerRequiresVerifiedEmail(payload.iss));
+    const screened = ScreenTokenEmailClaims(
+      payload,
+      userInfo,
+      IssuerRequiresVerifiedEmail(payload.iss),
+      matchedProvider?.name,
+      expectedMagicLinkIssuer
+    );
     if (!screened.Claims) {
       console.warn(`Token refused: ${screened.Reason}`);
       throw new AuthenticationError('Email address not verified');
@@ -777,7 +807,7 @@ export const GetUserPayload = async (
     // Anonymous principal with an in-memory UserInfo carrying the claimed role(s), so
     // the session enforces exactly the link's granted scope (no DB accretion). No-op
     // for everything else.
-    const sessionUser = BuildMagicLinkSessionUser(userRecord, payload);
+    const sessionUser = BuildMagicLinkSessionUser(userRecord, payload, matchedProvider?.name, expectedMagicLinkIssuer);
 
     // Debug-only confirmation of a freshly verified token. It names the user by ID only.
     if (!cachedAuth && isDebugLogLevel()) {

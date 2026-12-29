@@ -25,6 +25,7 @@ import { IsVerboseLoggingEnabled, LogError, LogStatus } from '@memberjunction/co
 import { UUIDsEqual } from '@memberjunction/global';
 import _ from 'lodash';
 import { AgentRunner } from '../../AgentRunner.js';
+import { CreateAgentInstance } from '../../agent-instance';
 import { DelegatedPIIScope } from '../AgentPIIScope.js';
 import type { PayloadChangeResultSummary } from '../../PayloadManager';
 import type { SubAgentConsultRecord } from '../../sub-agent-consult';
@@ -245,7 +246,9 @@ export class AgentSubAgentExecutionHelper {
             );
 
             ctx.Hooks.LogStatus(`📨 Sub-agent message: "${subAgentRequest.message}"`, true, params);
-            const templateParameters = this.SubAgentTemplateParameters(ctx, params, subAgentRequest);
+            // Strip target sub-agent's AdditionalReservedRunDataKeys even when parent has TrustReservedRunData: true (SEC-06).
+            const targetReservedKeys = (await CreateAgentInstance(subAgent)).AdditionalReservedRunDataKeys;
+            const templateParameters = this.SubAgentTemplateParameters(ctx, params, subAgentRequest, targetReservedKeys);
             if (templateParameters) {
                 ctx.Hooks.LogStatus(`📎 Template parameters: ${JSON.stringify(templateParameters)}`, true, params);
             }
@@ -453,12 +456,14 @@ export class AgentSubAgentExecutionHelper {
     public SubAgentTemplateParameters(
         ctx: AgentRunContext,
         params: ExecuteAgentParams,
-        subAgentRequest: AgentSubAgentRequest
+        subAgentRequest: AgentSubAgentRequest,
+        targetAdditionalReservedKeys?: readonly string[]
     ): Record<string, unknown> | undefined {
-        if (!subAgentRequest.templateParameters) {
-            return undefined;
-        }
-        const { Data, StrippedKeys } = WithoutHostOnlyAgentRunDataKeys(subAgentRequest.templateParameters);
+        if (!subAgentRequest.templateParameters) return undefined;
+        const { Data, StrippedKeys } = WithoutHostOnlyAgentRunDataKeys(
+            subAgentRequest.templateParameters,
+            [...(ctx.AdditionalReservedRunDataKeys ?? []), ...(targetAdditionalReservedKeys ?? [])]
+        );
         if (StrippedKeys.length > 0) {
             ctx.Hooks.LogStatus(
                 `🔒 Ignored host-only key(s) ${StrippedKeys.join(', ')} in the template parameters for sub-agent '${subAgentRequest.name}': ` +

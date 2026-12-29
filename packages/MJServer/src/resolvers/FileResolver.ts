@@ -879,13 +879,19 @@ export class FileResolver extends FileResolverBase {
     const fileEntity = await md.GetEntityObject<MJFileEntity>('MJ: Files', user);
     fileEntity.CheckPermissions(EntityPermissionType.Update, true);
 
-    await fileEntity.Load(input.ID);
+    const loaded = await fileEntity.Load(input.ID);
+    if (!loaded) {
+      throw new Error(`File ${input.ID} not found or access denied`);
+    }
 
     if (fileEntity.Name !== input.Name) {
       // Renaming moves the object: Write on its account, and the tracked-file rule on the object and the new name
       await this.assertFileObjectAccess(fileEntity, 'Write', user, md, [fileEntity.Name, input.Name]);
       const providerEntity = await md.GetEntityObject<MJFileStorageProviderEntity>('MJ: File Storage Providers', user);
-      await providerEntity.Load(fileEntity.ProviderID);
+      const providerLoaded = await providerEntity.Load(fileEntity.ProviderID);
+      if (!providerLoaded) {
+        throw new Error('File storage provider not found or access denied');
+      }
 
       const userContext = this.buildUserContext(context);
       const success = await moveObject(providerEntity, fileEntity.Name, input.Name, userContext);
@@ -909,8 +915,8 @@ export class FileResolver extends FileResolverBase {
     const userInfo = this.GetUserFromPayload(context.userPayload);
 
     const fileEntity = await md.GetEntityObject<MJFileEntity>('MJ: Files', userInfo);
-    await fileEntity.Load(ID);
-    if (!fileEntity) {
+    const loaded = await fileEntity.Load(ID);
+    if (!loaded) {
       return null;
     }
     fileEntity.CheckPermissions(EntityPermissionType.Delete, true);
@@ -920,7 +926,10 @@ export class FileResolver extends FileResolverBase {
     if (fileEntity.Status === 'Uploaded') {
       await this.assertFileObjectAccess(fileEntity, 'Write', userInfo, md);
       const providerEntity = await md.GetEntityObject<MJFileStorageProviderEntity>('MJ: File Storage Providers', userInfo);
-      await providerEntity.Load(fileEntity.ProviderID);
+      const providerLoaded = await providerEntity.Load(fileEntity.ProviderID);
+      if (!providerLoaded) {
+        throw new Error('File storage provider not found or access denied');
+      }
       const userContext = this.buildUserContext(context);
       await deleteObject(providerEntity, StorageObjectKeyOf(fileEntity), userContext);
     }

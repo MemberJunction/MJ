@@ -1535,6 +1535,7 @@ export class SearchEngine extends BaseSingleton<SearchEngine> {
                 Principals: principalsJudged
                     ? this.principalsFrom(input)
                     : { AgentID: null, SkillID: null },
+                Provider: this.ProviderToUse,
             });
             dimensions = resolved.Provenance;
             diagnostics.push(...resolved.Diagnostics);
@@ -2233,6 +2234,7 @@ export class SearchEngine extends BaseSingleton<SearchEngine> {
             CallerContext: searchContext,
             ContextUser: contextUser,
             Principals: principals,
+            Provider: this.ProviderToUse,
         });
         for (const note of dimensionResult.Diagnostics) {
             LogStatus(`SearchEngine: scope "${bundle.Scope.Name}" — ${note}`);

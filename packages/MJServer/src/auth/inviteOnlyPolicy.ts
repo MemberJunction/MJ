@@ -1,5 +1,6 @@
 import type { JwtPayload } from 'jsonwebtoken';
 import type { UserHandlingInfo } from '../config.js';
+import { GetMagicLinkIssuer, MAGIC_LINK_PROVIDER_NAME } from './magicLink/MagicLinkRouter.js';
 
 /** Canonical prefix on invite-only authentication refusal messages for bundler-safe error classification. */
 export const INVITE_ONLY_AUTH_ERROR_PREFIX = 'Invite-only sign-in refused:';
@@ -141,8 +142,17 @@ export function EvaluateExternalEmailVerification(input: ExternalEmailVerificati
     return { Allowed: true };
   }
 
-  if (input.Payload['mj_magic_link'] === true) {
-    return { Allowed: true };
+  if (input.Payload['mj_magic_link'] === true && input.ProviderName === MAGIC_LINK_PROVIDER_NAME) {
+    const expectedIssuer = GetMagicLinkIssuer();
+    if (
+      typeof input.Issuer === 'string' &&
+      input.Issuer.trim().length > 0 &&
+      typeof expectedIssuer === 'string' &&
+      expectedIssuer.trim().length > 0 &&
+      normalizeProviderIdentifier(input.Issuer) === normalizeProviderIdentifier(expectedIssuer)
+    ) {
+      return { Allowed: true };
+    }
   }
 
   if (isOptionalVerifiedProvider(input.UserHandling, input.ProviderName, input.Issuer)) {

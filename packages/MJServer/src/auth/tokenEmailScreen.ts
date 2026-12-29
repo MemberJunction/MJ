@@ -11,8 +11,62 @@ import { LogError, type AuthProviderConfig } from '@memberjunction/core';
 import { AuthProviderFactory, type IAuthProvider } from '@memberjunction/auth-providers';
 import { NormalizeEmailVerifiedClaim, ReadTokenEmailVerifiedStatus } from './inviteOnlyPolicy.js';
 import { EmailsMatch, type LoginIdentityClaims } from './loginEmailResolution.js';
+import { GetMagicLinkIssuer, MAGIC_LINK_PROVIDER_NAME } from './magicLink/MagicLinkRouter.js';
 
 export { NormalizeEmailVerifiedClaim, ReadTokenEmailVerifiedStatus };
+
+/** Reserved JWT claim keys that are ONLY valid on tokens minted by MJ's own `magic-link` auth provider. */
+export const RESERVED_MAGIC_LINK_CLAIM_KEYS: readonly string[] = [
+  'mj_magic_link',
+  'mj_anon',
+  'mj_role',
+  'mj_scopes',
+  'mj_sid',
+  'mj_widget_id',
+  'mj_visitor_key',
+];
+
+function normalizeIssuerForCompare(issuer: string | undefined): string {
+  if (!issuer) return '';
+  let s = issuer.trim().toLowerCase();
+  while (s.endsWith('/')) {
+    s = s.slice(0, -1);
+  }
+  return s;
+}
+
+/** Returns true when `payload` carries any reserved MJ magic-link claim (`mj_magic_link`, `mj_anon`, `mj_role`, `mj_scopes`, etc.). */
+export function HasReservedMagicLinkClaims(payload: JwtPayload | Record<string, unknown>): boolean {
+  return RESERVED_MAGIC_LINK_CLAIM_KEYS.some((key) => payload[key] !== undefined && payload[key] !== null);
+}
+
+/**
+ * Returns true ONLY when the verified token legitimately originated from MJ's `magic-link`
+ * auth provider (`providerName === MAGIC_LINK_PROVIDER_NAME` and `payload.iss` matches the
+ * registered magic-link issuer). Prevents any federated IdP (Auth0, WorkOS, Entra, Okta, etc.)
+ * from forging `mj_magic_link`, `mj_anon`, `mj_role`, or `mj_scopes` claims.
+ */
+export function IsVerifiedMagicLinkToken(
+  payload: JwtPayload | Record<string, unknown>,
+  providerName?: string,
+  expectedIssuer?: string
+): boolean {
+  if (payload['mj_magic_link'] !== true) {
+    return false;
+  }
+  if (providerName !== MAGIC_LINK_PROVIDER_NAME) {
+    return false;
+  }
+  const tokenIssuer = typeof payload['iss'] === 'string' ? normalizeIssuerForCompare(payload['iss']) : '';
+  if (!tokenIssuer) {
+    return false;
+  }
+  const resolvedExpected = normalizeIssuerForCompare(expectedIssuer ?? GetMagicLinkIssuer());
+  if (!resolvedExpected) {
+    return false;
+  }
+  return tokenIssuer === resolvedExpected;
+}
 
 const providersRequiringVerifiedEmail = new WeakSet<IAuthProvider>();
 
@@ -64,7 +118,13 @@ export function ReadEmailVerifiedClaim(payload: JwtPayload): boolean | undefined
  * @param claims the identity the provider extracted from the payload
  * @param requireVerifiedEmail the provider's `requireVerifiedEmail` setting
  */
-export function ScreenTokenEmailClaims(payload: JwtPayload, claims: LoginIdentityClaims, requireVerifiedEmail: boolean): TokenEmailScreenResult {
+export function ScreenTokenEmailClaims(
+  payload: JwtPayload,
+  claims: LoginIdentityClaims,
+  requireVerifiedEmail: boolean,
+  providerName?: string,
+  expectedMagicLinkIssuer?: string
+): TokenEmailScreenResult {
   const emailVerified = ReadTokenEmailVerifiedStatus(payload);
   if (emailVerified === false) {
     return { Claims: null, Reason: 'the identity provider marks the email address as not verified' };
@@ -72,7 +132,8 @@ export function ScreenTokenEmailClaims(payload: JwtPayload, claims: LoginIdentit
   if (!requireVerifiedEmail) {
     return { Claims: claims };
   }
-  if (emailVerified !== true && payload['mj_magic_link'] !== true) {
+  const verifiedMagicLink = IsVerifiedMagicLinkToken(payload, providerName, expectedMagicLinkIssuer);
+  if (emailVerified !== true && !verifiedMagicLink) {
     return { Claims: null, Reason: 'the provider requires email_verified to be true (or xms_edov) and the token does not assert it' };
   }
   const emailClaim = typeof payload.email === 'string' ? payload.email : undefined;

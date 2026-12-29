@@ -1509,6 +1509,22 @@ const configInfoSchema = z.object({
     maxConcurrent: z.number().int().nonnegative().optional(),
     maxPendingBytes: z.number().int().nonnegative().optional(),
   }).optional(),
+  /**
+   * Configurable GraphQL query-limit validation rules (SEC-29) guarding against deep nesting
+   * and alias-amplification DoS attacks. Enabled by default with safe operational ceilings.
+   */
+  graphqlQueryLimits: z.object({
+    enabled: zodBooleanWithTransforms().optional().default(true),
+    maxDepth: z.coerce.number().int().nonnegative().optional().default(15), // Safe ceiling for Explorer queries while blocking recursive DoS nesting
+    maxAliases: z.coerce.number().int().nonnegative().optional().default(50), // Allows normal batched UI queries while blocking alias amplification
+    excludeIntrospection: zodBooleanWithTransforms().optional().default(true),
+  }).optional(),
+  /**
+   * Maximum lifetime (ms) of an authenticated GraphQL WebSocket (`graphql-ws`) connection before
+   * proactive close/re-authentication (SEC-56), bounding non-expiring API-key sessions.
+   * Defaults to 24 hours (86,400,000 ms).
+   */
+  webSocketMaxLifetimeMs: z.coerce.number().int().positive().optional().default(86_400_000), // 24-hour upper bound for non-expiring API-key WebSocket sessions
 });
 
 export type { ServerRole };

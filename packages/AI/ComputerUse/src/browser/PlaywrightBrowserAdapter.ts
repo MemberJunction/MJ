@@ -15,7 +15,8 @@
  * which version is installed.
  */
 
-import type { Browser, BrowserContext, CDPSession, Page, Route } from 'playwright';
+import { lookup as dnsLookup } from 'node:dns/promises';
+import type { Browser, BrowserContext, CDPSession, Page, Route, WebSocketRoute } from 'playwright';
 import { BaseBrowserAdapter } from './BaseBrowserAdapter.js';
 import {
     BrowserAction,
@@ -431,7 +432,7 @@ export class PlaywrightBrowserAdapter extends BaseBrowserAdapter {
 
     public override async Navigate(url: string): Promise<void> {
         this.requirePage();
-        this.assertNavigable(url);
+        await this.assertNavigableAsync(url);
         await this.pendingBlankNavigation;
         const response = await this.page!.goto(url, { waitUntil: 'load', timeout: this.config.NavigationTimeoutMs });
         await this.refuseBlockedLanding(response?.url());
@@ -464,8 +465,26 @@ export class PlaywrightBrowserAdapter extends BaseBrowserAdapter {
         // The route sees a request's first URL only; a redirect's landing shows up here.
         const page = this.page!;
         page.on('framenavigated', (frame) => {
-            if (frame === page.mainFrame() && this.isBlockedLanding(frame.url())) {
+            if (frame !== page.mainFrame()) {
+                return;
+            }
+            const landedUrl = frame.url();
+            if (this.isBlockedLanding(landedUrl)) {
                 this.pendingBlankNavigation = page.goto('about:blank').then(() => undefined, () => undefined);
+                return;
+            }
+            // Syntactically public hostname (e.g. a followed link to 127.0.0.1.nip.io): check DNS resolution
+            // asynchronously and navigate back to about:blank if it resolves to a private/special-use IP.
+            if (this.navigationPolicy && /^https?:/i.test(landedUrl)) {
+                const previousBlank = this.pendingBlankNavigation;
+                this.pendingBlankNavigation = (async () => {
+                    await previousBlank;
+                    if (await this.isBlockedLandingAsync(landedUrl)) {
+                        if (this.page === page && page.url() === landedUrl) {
+                            await page.goto('about:blank');
+                        }
+                    }
+                })().then(() => undefined, () => undefined);
             }
         });
     }
@@ -477,7 +496,7 @@ export class PlaywrightBrowserAdapter extends BaseBrowserAdapter {
      */
     private async refuseBlockedLanding(responseUrl: string | undefined): Promise<void> {
         const landed = responseUrl ?? this.page!.url();
-        if (this.isBlockedLanding(landed)) {
+        if (await this.isBlockedLandingAsync(landed)) {
             await this.pendingBlankNavigation;
             if (this.page!.url() !== 'about:blank') {
                 await this.page!.goto('about:blank');
@@ -487,7 +506,7 @@ export class PlaywrightBrowserAdapter extends BaseBrowserAdapter {
         }
     }
 
-    /** Whether a page landed somewhere the policy refuses: a scheme other than http(s), or a blocked host. */
+    /** Whether a page landed somewhere the policy refuses: a scheme other than http(s), or a syntactically blocked host. */
     private isBlockedLanding(url: string): boolean {
         if (!this.navigationPolicy || /^about:blank(#|$)/i.test(url)) {
             return false;
@@ -495,8 +514,19 @@ export class PlaywrightBrowserAdapter extends BaseBrowserAdapter {
         return !/^https?:/i.test(url) || this.isBlockedPrivateHost(new URL(url));
     }
 
-    /** Throws when the navigation policy refuses `url`. */
-    private assertNavigable(url: string): void {
+    /** Async version of {@link isBlockedLanding} that also enforces DNS-resolved private IP blocking. */
+    private async isBlockedLandingAsync(url: string): Promise<boolean> {
+        if (!this.navigationPolicy || /^about:blank(#|$)/i.test(url)) {
+            return false;
+        }
+        if (!/^https?:/i.test(url)) {
+            return true;
+        }
+        return this.isBlockedPrivateHostAsync(new URL(url));
+    }
+
+    /** Throws when the navigation policy refuses `url` (including DNS-resolved private IPs). */
+    private async assertNavigableAsync(url: string): Promise<void> {
         if (!this.navigationPolicy || url.trim().toLowerCase() === 'about:blank') {
             return;
         }
@@ -509,19 +539,56 @@ export class PlaywrightBrowserAdapter extends BaseBrowserAdapter {
         if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
             throw new Error(`Navigation refused: only http and https pages can be opened (got ${parsed.protocol}).`);
         }
-        if (this.isBlockedPrivateHost(parsed)) {
+        if (await this.isBlockedPrivateHostAsync(parsed)) {
             throw new Error(`Navigation refused: ${parsed.host} is on a private network.`);
         }
     }
 
-    /** Whether the policy's private-network rule blocks this http(s) URL. */
+    /** Whether `url`'s host (or `host:port`) is explicitly listed in `AllowedPrivateHosts`. */
+    private isExplicitlyAllowedPrivateHost(url: URL, allowed: readonly string[]): boolean {
+        const hostname = url.hostname.toLowerCase().replace(/\.$/, '');
+        return allowed.includes(hostname) || allowed.includes(url.port ? `${hostname}:${url.port}` : hostname);
+    }
+
+    /** Whether the policy's syntactic private-network rule blocks this http(s) URL. */
     private isBlockedPrivateHost(url: URL): boolean {
         const allowed = this.navigationPolicy?.AllowedPrivateHosts;
         if (!allowed || !NavigationGuard.IsPrivateNetworkHost(url.hostname)) {
             return false;
         }
-        const hostname = url.hostname.toLowerCase().replace(/\.$/, '');
-        return !allowed.includes(hostname) && !allowed.includes(url.port ? `${hostname}:${url.port}` : hostname);
+        return !this.isExplicitlyAllowedPrivateHost(url, allowed);
+    }
+
+    /** Whether the policy's syntactic OR DNS-resolved private-network rule blocks this http(s) URL. */
+    private async isBlockedPrivateHostAsync(url: URL): Promise<boolean> {
+        const allowed = this.navigationPolicy?.AllowedPrivateHosts;
+        if (!allowed) {
+            return false;
+        }
+        if (this.isExplicitlyAllowedPrivateHost(url, allowed)) {
+            return false;
+        }
+        if (NavigationGuard.IsPrivateNetworkHost(url.hostname)) {
+            return true;
+        }
+        const host = url.hostname.toLowerCase().replace(/^\[|\]$/g, '').replace(/\.$/, '');
+        if (!host) {
+            return true;
+        }
+        // Public IP literal (already passed IsPrivateNetworkHost above) — no DNS lookup needed.
+        if (NavigationGuard.IsIPLiteral(host)) {
+            return false;
+        }
+        try {
+            const records = await dnsLookup(host, { all: true });
+            if (!records || records.length === 0) {
+                return true;
+            }
+            return records.some((rec) => NavigationGuard.IsPrivateNetworkHost(rec.address));
+        } catch {
+            // Fail closed on DNS lookup errors so unverified/rebindable hosts cannot bypass SSRF guards.
+            return true;
+        }
     }
 
     // ─── Screenshot ────────────────────────────────────────
@@ -1194,11 +1261,32 @@ export class PlaywrightBrowserAdapter extends BaseBrowserAdapter {
         // On the context, so a popup (`window.open`, `target=_blank`), a new page that a page route never
         // sees, is covered too. A context this adapter attached to is someone else's, with pages of its own
         // to leave alone, so there it covers this page only.
-        await (this.ownsContext ? this.context! : this.page!).route('**/*', async (route: Route) => {
+        const target = this.ownsContext ? this.context! : this.page!;
+        await target.route('**/*', async (route: Route) => {
             const requestUrl = route.request().url();
-            if (this.navigationPolicy?.AllowedPrivateHosts && /^https?:/i.test(requestUrl) && this.isBlockedPrivateHost(new URL(requestUrl))) {
-                await route.abort('blockedbyclient');
-                return;
+            if (this.navigationPolicy) {
+                const isAllowedScheme =
+                    /^https?:/i.test(requestUrl) ||
+                    /^about:blank(#|$)/i.test(requestUrl) ||
+                    /^data:/i.test(requestUrl) ||
+                    /^blob:/i.test(requestUrl);
+                if (!isAllowedScheme) {
+                    await route.abort('blockedbyclient');
+                    return;
+                }
+                if (this.navigationPolicy.AllowedPrivateHosts && /^https?:/i.test(requestUrl)) {
+                    let parsed: URL;
+                    try {
+                        parsed = new URL(requestUrl);
+                    } catch {
+                        await route.abort('blockedbyclient');
+                        return;
+                    }
+                    if (await this.isBlockedPrivateHostAsync(parsed)) {
+                        await route.abort('blockedbyclient');
+                        return;
+                    }
+                }
             }
             const requestDomain = this.ExtractDomain(requestUrl);
 
@@ -1215,6 +1303,33 @@ export class PlaywrightBrowserAdapter extends BaseBrowserAdapter {
                 await route.continue();
             }
         });
+
+        // Also intercept WebSocket upgrades (`ws://` / `wss://`) when Playwright exposes `routeWebSocket`
+        // so pages cannot bypass the private-network SSRF guard via WebSocket connections (SEC-27).
+        if ('routeWebSocket' in target && target.routeWebSocket) {
+            await target.routeWebSocket('**/*', async (ws: WebSocketRoute) => {
+                const wsUrl = ws.url();
+                if (this.navigationPolicy) {
+                    let parsed: URL;
+                    try {
+                        parsed = new URL(wsUrl);
+                    } catch {
+                        await ws.close({ code: 1008, reason: 'Blocked by navigation policy' });
+                        return;
+                    }
+                    const protocol = parsed.protocol.toLowerCase();
+                    if (protocol !== 'ws:' && protocol !== 'wss:') {
+                        await ws.close({ code: 1008, reason: 'Blocked by navigation policy' });
+                        return;
+                    }
+                    if (this.navigationPolicy.AllowedPrivateHosts && await this.isBlockedPrivateHostAsync(parsed)) {
+                        await ws.close({ code: 1008, reason: 'Blocked by navigation policy' });
+                        return;
+                    }
+                }
+                ws.connectToServer();
+            });
+        }
     }
 
     /**

@@ -9,7 +9,7 @@
 
 import { Metadata, RunView, UserInfo, LogError, LogStatus, BaseEntity, CompositeKey, IMetadataProvider } from '@memberjunction/core';
 import { CredentialEngine } from '@memberjunction/credentials';
-import { DescribeTokenEndpointFailure, UserScopedCacheKey } from '@memberjunction/global';
+import { DescribeTokenEndpointFailure, EscapeSQLString, UserScopedCacheKey } from '@memberjunction/global';
 import type {
     OAuthTokenSet,
     OAuthTokenResponse,
@@ -794,8 +794,36 @@ export class TokenManager {
      * @throws Error if a stored record could not be read or deleted
      */
     public async RevokeCredentials(connectionId: string, contextUser: UserInfo, provider?: IMetadataProvider): Promise<void> {
+        if (!connectionId || !connectionId.trim()) {
+            throw new Error('Connection ID is required');
+        }
         const stateKey = this.stateKey(connectionId, provider);
-        this.beginRevocation(stateKey);
+        const ownKey = this.cacheKey(stateKey, contextUser);
+        const md = provider ?? (new Metadata() as unknown as IMetadataProvider);
+        const rv = RunView.FromMetadataProvider(md);
+
+        // First verify the caller actually has a visible OAuth token row before bumping
+        // revocation epochs or evicting caches (SEC-26). Only the caller's own cache slot is
+        // evicted so other users' cached tokens on the same connection are never disrupted.
+        const existing = await rv.RunView<{ ID: string; CredentialID: string | null }>({
+            EntityName: ENTITY_OAUTH_TOKENS,
+            ExtraFilter: `MCPServerConnectionID='${EscapeSQLString(connectionId)}'`,
+            Fields: ['ID', 'CredentialID'],
+            ResultType: 'simple'
+        }, contextUser);
+
+        if (!existing.Success) {
+            throw new Error(`Failed to read the stored OAuth token: ${existing.ErrorMessage}`);
+        }
+
+        if (!existing.Results || existing.Results.length === 0) {
+            if (ownKey) {
+                this.state.TokenCache.delete(ownKey);
+            }
+            return;
+        }
+
+        this.beginRevocation(stateKey, ownKey);
         try {
             // Wait for any in-flight refresh on this connection to abort or finish before deleting records
             let inFlightRefresh = this.state.RefreshLocks.get(stateKey);
@@ -812,31 +840,18 @@ export class TokenManager {
                 inFlightRefresh = nextRefresh;
             }
 
-            const md = provider ?? (new Metadata() as unknown as IMetadataProvider);
-            const rv = RunView.FromMetadataProvider(md);
+            const record = existing.Results[0];
 
-            const existing = await rv.RunView<{ ID: string; CredentialID: string | null }>({
-                EntityName: ENTITY_OAUTH_TOKENS,
-                ExtraFilter: `MCPServerConnectionID='${connectionId}'`,
-                Fields: ['ID', 'CredentialID'],
-                ResultType: 'simple'
-            }, contextUser);
-
-            if (!existing.Success) {
-                throw new Error(`Failed to read the stored OAuth token: ${existing.ErrorMessage}`);
-            }
-            if (existing.Results && existing.Results.length > 0) {
-                const record = existing.Results[0];
-
-                // The token record refers to the credential, so it goes first
-                await this.deleteRecord(md, ENTITY_OAUTH_TOKENS, record.ID, contextUser);
-                if (record.CredentialID) {
-                    await this.deleteRecord(md, 'MJ: Credentials', record.CredentialID, contextUser);
-                }
+            // The token record refers to the credential, so it goes first
+            await this.deleteRecord(md, ENTITY_OAUTH_TOKENS, record.ID, contextUser);
+            if (record.CredentialID) {
+                await this.deleteRecord(md, 'MJ: Credentials', record.CredentialID, contextUser);
             }
 
-            // Clear every user's cached copy
-            this.forgetConnection(stateKey);
+            // Clear only the caller's cached token slot (never wipe other users' cached tokens on this connection)
+            if (ownKey) {
+                this.state.TokenCache.delete(ownKey);
+            }
 
             LogStatus(`[OAuth] Revoked credentials for connection ${connectionId}`);
 
@@ -850,7 +865,7 @@ export class TokenManager {
             LogError(`[OAuth] Failed to revoke credentials: ${error}`);
             throw error;
         } finally {
-            this.endRevocation(stateKey);
+            this.endRevocation(stateKey, ownKey);
         }
     }
 
@@ -940,17 +955,21 @@ export class TokenManager {
         );
     }
 
-    /** Marks a connection as actively revoking and clears cached tokens and retry delays. */
-    private beginRevocation(stateKey: string): void {
+    /** Marks a connection as actively revoking and clears cached tokens (scoped to `onlyCacheKey` when supplied) and retry delays. */
+    private beginRevocation(stateKey: string, onlyCacheKey?: string): void {
         this.state.RevocationEpochs.set(stateKey, this.getRevocationEpoch(stateKey) + 1);
         this.bumpConnectionEpoch(stateKey);
         this.state.ActiveRevocations.set(stateKey, (this.state.ActiveRevocations.get(stateKey) ?? 0) + 1);
-        this.forgetConnection(stateKey);
+        if (onlyCacheKey) {
+            this.state.TokenCache.delete(onlyCacheKey);
+        } else {
+            this.forgetConnection(stateKey);
+        }
         this.wakePendingRetries(stateKey);
     }
 
-    /** Finalizes an active revocation, advancing the state epoch and clearing cached tokens. */
-    private endRevocation(stateKey: string): void {
+    /** Finalizes an active revocation, advancing the state epoch and clearing cached tokens (scoped to `onlyCacheKey` when supplied). */
+    private endRevocation(stateKey: string, onlyCacheKey?: string): void {
         const remaining = (this.state.ActiveRevocations.get(stateKey) ?? 1) - 1;
         if (remaining <= 0) {
             this.state.ActiveRevocations.delete(stateKey);
@@ -958,7 +977,11 @@ export class TokenManager {
             this.state.ActiveRevocations.set(stateKey, remaining);
         }
         this.bumpConnectionEpoch(stateKey);
-        this.forgetConnection(stateKey);
+        if (onlyCacheKey) {
+            this.state.TokenCache.delete(onlyCacheKey);
+        } else {
+            this.forgetConnection(stateKey);
+        }
     }
 
     /**

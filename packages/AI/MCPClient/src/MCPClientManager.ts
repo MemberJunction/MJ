@@ -18,8 +18,8 @@ import { WebSocketClientTransport } from '@modelcontextprotocol/sdk/client/webso
 import type { Transport } from '@modelcontextprotocol/sdk/shared/transport.js';
 import type { CallToolResult, Tool } from '@modelcontextprotocol/sdk/types.js';
 
-import { Metadata, RunView, UserInfo, LogError, LogStatus, IMetadataProvider } from '@memberjunction/core';
-import { UUIDsEqual, BaseSingleton, IsValidUUID, EscapeSQLString } from '@memberjunction/global';
+import { Metadata, RunView, UserInfo, LogError, LogStatus, IMetadataProvider, WellKnownUserSource } from '@memberjunction/core';
+import { UUIDsEqual, NormalizeUUID, BaseSingleton, IsValidUUID, EscapeSQLString } from '@memberjunction/global';
 import { CredentialEngine } from '@memberjunction/credentials';
 import {
     MJMCPServerEntity,
@@ -94,8 +94,71 @@ import type {
  * ```
  */
 export class MCPClientManager extends BaseSingleton<MCPClientManager> {
-    /** Active connections */
+    /** Active connections (keyed by connectionId, or `connectionId::user:<normalizedUserId>` for OAuth2 connections) */
     private readonly connections: Map<string, MCPActiveConnection> = new Map();
+
+    /** Normalized connection IDs known to use per-user OAuth2 authentication */
+    private readonly oauthConnectionIds: Set<string> = new Set();
+
+    /** Computes the cache key in `this.connections` (isolating OAuth2 connections per user, case-insensitive UUIDs). */
+    private resolveConnectionKey(connectionId: string, contextUser?: UserInfo, isOAuth2?: boolean): string {
+        const normalizedConnId = NormalizeUUID(connectionId);
+        const useUserScope = isOAuth2 ?? this.oauthConnectionIds.has(normalizedConnId);
+        if (useUserScope) {
+            const userId = contextUser?.ID ? NormalizeUUID(contextUser.ID) : '';
+            if (!userId) {
+                throw new Error(`OAuth2 MCP connection '${connectionId}' requires an authenticated user ID`);
+            }
+            return `${normalizedConnId}::user:${userId}`;
+        }
+        return normalizedConnId;
+    }
+
+    /** Looks up an active connection for `connectionId` and optional `contextUser` (preferring per-user OAuth2 entry). */
+    private getActiveConnection(connectionId: string, contextUser?: UserInfo): MCPActiveConnection | undefined {
+        const normalizedConnId = NormalizeUUID(connectionId);
+        if (contextUser?.ID) {
+            const userKey = `${normalizedConnId}::user:${NormalizeUUID(contextUser.ID)}`;
+            const userConn = this.connections.get(userKey);
+            if (userConn) {
+                return userConn;
+            }
+        }
+        if (this.oauthConnectionIds.has(normalizedConnId)) {
+            return undefined;
+        }
+        return this.connections.get(normalizedConnId);
+    }
+
+    /**
+     * Re-verifies that `contextUser` can read the `MJ: MCP Server Connections` row under caller RLS
+     * before reusing a cached active connection (SEC-26). Prevents cross-tenant reuse of cached
+     * non-OAuth2 connections when `MJ: MCP Server Connection Permissions` has 0 rows (open-by-default).
+     */
+    private async verifyCachedConnectionReadable(
+        connectionId: string,
+        contextUser: UserInfo,
+        provider?: IMetadataProvider
+    ): Promise<boolean> {
+        if (!IsValidUUID(connectionId)) {
+            return false;
+        }
+        try {
+            const md = provider ?? Metadata.Provider; // global-provider-ok: fallback when MCPClientOptions carries no request-scoped provider
+            const rv = md ? RunView.FromMetadataProvider(md) : new RunView();
+            const res = await rv.RunView<{ ID: string }>({
+                EntityName: MCPClientManager.ENTITY_MCP_CONNECTIONS,
+                ExtraFilter: `ID = '${EscapeSQLString(connectionId)}'`,
+                Fields: ['ID'],
+                MaxRows: 1,
+                ResultType: 'simple',
+            }, contextUser);
+            return Boolean(res.Success && Array.isArray(res.Results) && res.Results.length > 0);
+        } catch (error) {
+            LogError(`[MCPClient] Cached connection RLS check failed for ${connectionId}: ${error}`);
+            return false;
+        }
+    }
 
     /** Per-connection serialized operation queue preventing concurrent connect/replace races */
     private readonly connectionQueues: Map<string, Promise<void>> = new Map();
@@ -214,8 +277,26 @@ export class MCPClientManager extends BaseSingleton<MCPClientManager> {
      * @param connectionId - Connection ID to check
      * @returns true if connected
      */
-    public IsConnected(connectionId: string): boolean {
-        return this.connections.has(connectionId);
+    public IsConnected(connectionId: string, userId?: string): boolean {
+        const normalizedConnId = NormalizeUUID(connectionId);
+        if (userId) {
+            const userKey = `${normalizedConnId}::user:${NormalizeUUID(userId)}`;
+            if (this.connections.has(userKey)) {
+                return true;
+            }
+        }
+        if (this.oauthConnectionIds.has(normalizedConnId)) {
+            if (!userId) {
+                const prefix = `${normalizedConnId}::user:`;
+                for (const key of this.connections.keys()) {
+                    if (key.startsWith(prefix)) {
+                        return true;
+                    }
+                }
+            }
+            return false;
+        }
+        return this.connections.has(normalizedConnId);
     }
 
     /** @deprecated Use {@link IsConnected}. */
@@ -229,7 +310,11 @@ export class MCPClientManager extends BaseSingleton<MCPClientManager> {
      * @returns Array of active connection IDs
      */
     public GetActiveConnections(): string[] {
-        return Array.from(this.connections.keys());
+        const unique = new Set<string>();
+        for (const conn of this.connections.values()) {
+            unique.add(conn.connectionId);
+        }
+        return Array.from(unique);
     }
 
     /** @deprecated Use {@link GetActiveConnections}. */
@@ -283,15 +368,29 @@ export class MCPClientManager extends BaseSingleton<MCPClientManager> {
 
         const hasExplicitRuntimeTarget = options.SubstrateActorTarget !== undefined;
         const explicitRuntimeTarget = options.SubstrateActorTarget?.trim() || undefined;
-        const existingConnection = this.connections.get(connectionId);
-        const existingDefaultTarget = this.connectionDefaultTargets.get(connectionId);
+        const existingConnection = this.getActiveConnection(connectionId, contextUser);
+        const existingKey = existingConnection
+            ? this.resolveConnectionKey(connectionId, contextUser, existingConnection.serverConfig.DefaultAuthType === 'OAuth2')
+            : connectionId;
+        const existingDefaultTarget = this.connectionDefaultTargets.get(existingKey);
         const desiredTargetForExisting = hasExplicitRuntimeTarget ? explicitRuntimeTarget : existingDefaultTarget;
         const substrateTargetChanged =
             existingConnection !== undefined &&
             existingConnection.connectionConfig.SubstrateActorTarget !== desiredTargetForExisting;
 
-        // Reuse existing connection only when neither forced nor changing the effective Substrate target
+        // Reuse existing connection only when neither forced nor changing the effective Substrate target,
+        // AND after re-verifying both caller RLS visibility on MJ: MCP Server Connections and execute permission.
         if (existingConnection && !forceReconnect && !substrateTargetChanged) {
+            if (!options.skipPermissionCheck) {
+                const canReadConnection = await this.verifyCachedConnectionReadable(connectionId, contextUser, options.provider);
+                if (!canReadConnection) {
+                    throw new Error(`Permission denied for connection: ${connectionId}`);
+                }
+                const hasPermission = await this.checkPermission(connectionId, contextUser, 'execute', options.provider);
+                if (!hasPermission) {
+                    throw new Error(`Permission denied for connection: ${connectionId}`);
+                }
+            }
             return existingConnection;
         }
 
@@ -309,6 +408,11 @@ export class MCPClientManager extends BaseSingleton<MCPClientManager> {
             pendingClient = opened.client;
 
             const { serverConfig, connectionConfig, baseDefaultTarget, client, transport, capabilities } = opened;
+            const isOAuth2 = serverConfig.DefaultAuthType === 'OAuth2';
+            if (isOAuth2) {
+                this.oauthConnectionIds.add(NormalizeUUID(connectionId));
+            }
+            const connectionKey = this.resolveConnectionKey(connectionId, contextUser, isOAuth2);
 
             // Create active connection record
             const activeConnection: MCPActiveConnection = {
@@ -322,9 +426,9 @@ export class MCPClientManager extends BaseSingleton<MCPClientManager> {
                 capabilities
             };
 
-            // Store connection
-            this.connections.set(connectionId, activeConnection);
-            this.connectionDefaultTargets.set(connectionId, baseDefaultTarget);
+            // Store connection (keyed by (connectionId, userId) for OAuth2 so users never share OAuth transports)
+            this.connections.set(connectionKey, activeConnection);
+            this.connectionDefaultTargets.set(connectionKey, baseDefaultTarget);
 
             // Set up rate limiter
             this.rateLimiters.getOrCreate(connectionId, {
@@ -384,10 +488,15 @@ export class MCPClientManager extends BaseSingleton<MCPClientManager> {
         connectionId: string,
         options: MCPDisconnectOptions
     ): Promise<void> {
-        const connection = this.connections.get(connectionId);
+        const connection = this.getActiveConnection(connectionId, options.contextUser);
         if (!connection) {
             return; // Already disconnected
         }
+        const connectionKey = this.resolveConnectionKey(
+            connectionId,
+            options.contextUser,
+            connection.serverConfig.DefaultAuthType === 'OAuth2'
+        );
 
         try {
             // Close the transport
@@ -395,11 +504,14 @@ export class MCPClientManager extends BaseSingleton<MCPClientManager> {
             await transport.close();
 
             // Remove from active connections
-            this.connections.delete(connectionId);
-            this.connectionDefaultTargets.delete(connectionId);
+            this.connections.delete(connectionKey);
+            this.connectionDefaultTargets.delete(connectionKey);
 
-            // Clean up rate limiter
-            this.rateLimiters.remove(connectionId);
+            // Clean up shared rate limiter only when no other user still has an active session on this connection
+            const hasRemainingActive = Array.from(this.connections.values()).some((c) => UUIDsEqual(c.connectionId, connectionId));
+            if (!hasRemainingActive) {
+                this.rateLimiters.remove(connectionId);
+            }
 
             // Update connection status
             await this.updateConnectionStatus(connectionId, 'Inactive', options.contextUser);
@@ -416,9 +528,12 @@ export class MCPClientManager extends BaseSingleton<MCPClientManager> {
         } catch (error) {
             if (options.force) {
                 // Force remove even on error
-                this.connections.delete(connectionId);
-            this.connectionDefaultTargets.delete(connectionId);
-                this.rateLimiters.remove(connectionId);
+                this.connections.delete(connectionKey);
+                this.connectionDefaultTargets.delete(connectionKey);
+                const hasRemainingActive = Array.from(this.connections.values()).some((c) => UUIDsEqual(c.connectionId, connectionId));
+                if (!hasRemainingActive) {
+                    this.rateLimiters.remove(connectionId);
+                }
             }
             throw error;
         }
@@ -449,17 +564,22 @@ export class MCPClientManager extends BaseSingleton<MCPClientManager> {
         LogStatus(`[MCPClient] callTool started for ${toolName} on connection ${connectionId}`);
 
         // Get active connection
-        const connection = this.connections.get(connectionId);
+        const connection = this.getActiveConnection(connectionId, contextUser);
         if (!connection) {
             LogError(`[MCPClient] Not connected: ${connectionId}`);
             throw new Error(`Not connected: ${connectionId}`);
         }
         LogStatus(`[MCPClient] [${toolName}] Got connection (${Date.now() - startTime}ms)`);
 
-        // Check permissions
+        // Check caller RLS visibility on the connection row AND explicit connection permissions
         if (!options.skipPermissionCheck) {
             LogStatus(`[MCPClient] [${toolName}] Checking permissions...`);
-            const hasPermission = await this.checkPermission(connectionId, contextUser, 'execute');
+            const canReadConnection = await this.verifyCachedConnectionReadable(connectionId, contextUser, options.provider);
+            if (!canReadConnection) {
+                LogError(`[MCPClient] [${toolName}] Connection read access denied`);
+                throw new Error(`Permission denied for connection: ${connectionId}`);
+            }
+            const hasPermission = await this.checkPermission(connectionId, contextUser, 'execute', options.provider);
             if (!hasPermission) {
                 LogError(`[MCPClient] [${toolName}] Permission denied`);
                 throw new Error(`Permission denied for connection: ${connectionId}`);
@@ -615,14 +735,18 @@ export class MCPClientManager extends BaseSingleton<MCPClientManager> {
         const { contextUser } = options;
 
         // Get active connection
-        const connection = this.connections.get(connectionId);
+        const connection = this.getActiveConnection(connectionId, contextUser);
         if (!connection) {
             throw new Error(`Not connected: ${connectionId}`);
         }
 
-        // Check permissions
+        // Check caller RLS visibility on the connection row AND explicit connection permissions
         if (!options.skipPermissionCheck) {
-            const hasPermission = await this.checkPermission(connectionId, contextUser, 'execute');
+            const canReadConnection = await this.verifyCachedConnectionReadable(connectionId, contextUser, options.provider);
+            if (!canReadConnection) {
+                throw new Error(`Permission denied for connection: ${connectionId}`);
+            }
+            const hasPermission = await this.checkPermission(connectionId, contextUser, 'execute', options.provider);
             if (!hasPermission) {
                 throw new Error(`Permission denied for connection: ${connectionId}`);
             }
@@ -682,7 +806,7 @@ export class MCPClientManager extends BaseSingleton<MCPClientManager> {
         const { contextUser } = options;
 
         // Get active connection
-        const connection = this.connections.get(connectionId);
+        const connection = this.getActiveConnection(connectionId, contextUser);
         if (!connection) {
             throw new Error(`Not connected: ${connectionId}`);
         }
@@ -1477,7 +1601,7 @@ export class MCPClientManager extends BaseSingleton<MCPClientManager> {
             };
 
             if (!options.skipPermissionCheck) {
-                const hasPermission = await this.checkPermission(connectionId, contextUser, 'execute');
+                const hasPermission = await this.checkPermission(connectionId, contextUser, 'execute', options.provider);
                 if (!hasPermission) {
                     throw new Error(`Permission denied for connection: ${connectionId}`);
                 }
@@ -1553,8 +1677,18 @@ export class MCPClientManager extends BaseSingleton<MCPClientManager> {
             }
 
             return await this.enqueueConnectionOperation(connectionId, async () => {
-                const existingConnection = this.connections.get(connectionId);
+                const existingConnection = this.getActiveConnection(connectionId, options.contextUser);
                 if (existingConnection) {
+                    if (!options.skipPermissionCheck) {
+                        const canReadConnection = await this.verifyCachedConnectionReadable(connectionId, options.contextUser, options.provider);
+                        if (!canReadConnection) {
+                            throw new Error(`Permission denied for connection: ${connectionId}`);
+                        }
+                        const hasPermission = await this.checkPermission(connectionId, options.contextUser, 'execute', options.provider);
+                        if (!hasPermission) {
+                            throw new Error(`Permission denied for connection: ${connectionId}`);
+                        }
+                    }
                     const client = existingConnection.client as Client;
                     const serverInfo = client.getServerVersion();
                     return {
@@ -1659,8 +1793,8 @@ export class MCPClientManager extends BaseSingleton<MCPClientManager> {
      * @param connectionId - Connection ID
      * @returns Connection info or null if not connected
      */
-    public GetConnectionInfo(connectionId: string): { serverName: string; connectionName: string; connectedAt: Date } | null {
-        const connection = this.connections.get(connectionId);
+    public GetConnectionInfo(connectionId: string, contextUser?: UserInfo): { serverName: string; connectionName: string; connectedAt: Date } | null {
+        const connection = this.getActiveConnection(connectionId, contextUser);
         if (!connection) {
             return null;
         }
@@ -2088,8 +2222,13 @@ export class MCPClientManager extends BaseSingleton<MCPClientManager> {
         client: Client | undefined,
         transport: Transport | undefined
     ): Promise<void> {
-        if (!transport || this.connections.get(connectionId)?.transport === transport) {
+        if (!transport) {
             return;
+        }
+        for (const registered of this.connections.values()) {
+            if (registered.transport === transport) {
+                return;
+            }
         }
         try {
             // Client.close() delegates to this._transport?.close(), which is a no-op if connect()
@@ -2392,12 +2531,27 @@ export class MCPClientManager extends BaseSingleton<MCPClientManager> {
     }
 
     /**
+     * Checks whether `contextUser` holds the requested permission on `connectionId`.
+     * Reads `MJ: MCP Server Connection Permissions` via SystemUser (failing closed on query errors)
+     * so RLS or missing table read grants can never cause the check to fail open.
+     */
+    public async CheckPermission(
+        connectionId: string,
+        contextUser: UserInfo,
+        permission: 'execute' | 'modify' | 'viewCredentials',
+        provider?: IMetadataProvider
+    ): Promise<boolean> {
+        return this.checkPermission(connectionId, contextUser, permission, provider);
+    }
+
+    /**
      * Checks if user has permission for a connection.
      *
      * Permission logic:
-     * 1. If NO permission records exist for this connection, it's "open" - anyone can use it
-     * 2. If permission records exist, user must have an explicit grant (direct or via role)
-     * 3. Admins always have access
+     * 1. Admins / Owners always have access
+     * 2. Load ALL permission records for the connection as SystemUser (fail CLOSED on query error)
+     * 3. If NO permission records exist in the DB for this connection, it's "open"
+     * 4. If permission records exist, user must have an explicit grant (direct UserID or via RoleID)
      */
     private async checkPermission(
         connectionId: string,
@@ -2405,7 +2559,7 @@ export class MCPClientManager extends BaseSingleton<MCPClientManager> {
         permission: 'execute' | 'modify' | 'viewCredentials',
         provider?: IMetadataProvider
     ): Promise<boolean> {
-        if (!IsValidUUID(connectionId)) {
+        if (!IsValidUUID(connectionId) || !contextUser?.ID) {
             return false;
         }
         try {
@@ -2418,45 +2572,75 @@ export class MCPClientManager extends BaseSingleton<MCPClientManager> {
             }
 
             const rv = RunView.FromMetadataProvider(provider);
+            // Always read the permissions table under SystemUser so caller RLS or missing
+            // CanRead on MJ: MCP Server Connection Permissions cannot return empty/error and fail open.
+            const systemUser = await WellKnownUserSource.Instance.GetSystemUser(provider);
+            if (!systemUser) {
+                LogError(`[MCPClient] Permission check failed closed for connection ${connectionId}: SystemUser is unavailable`);
+                return false;
+            }
 
             // First, check if ANY permissions exist for this connection
             const allPermissions = await rv.RunView<MCPConnectionPermission>({
                 EntityName: MCPClientManager.ENTITY_MCP_PERMISSIONS,
                 ExtraFilter: `MCPServerConnectionID = '${connectionId}'`,
                 ResultType: 'simple'
-            }, contextUser);
+            }, systemUser);
 
-            // If no permissions are configured for this connection, it's open to all
-            if (!allPermissions.Success || !allPermissions.Results || allPermissions.Results.length === 0) {
-                return true;
-            }
-
-            // Permissions exist - check if user has explicit access
-            const md = provider ?? new Metadata();
-            const userRolesSchema = md.EntityByName("MJ: User Roles")?.SchemaName ?? '__mj';
-            const userPermissions = await rv.RunView<MCPConnectionPermission>({
-                EntityName: MCPClientManager.ENTITY_MCP_PERMISSIONS,
-                ExtraFilter: `MCPServerConnectionID = '${connectionId}' AND (UserID = '${contextUser.ID}' OR RoleID IN (SELECT RoleID FROM [${userRolesSchema}].vwUserRoles WHERE UserID = '${contextUser.ID}'))`,
-                ResultType: 'simple'
-            }, contextUser);
-
-            if (!userPermissions.Success || !userPermissions.Results || userPermissions.Results.length === 0) {
-                // Permissions exist but user doesn't have any
+            // Fail CLOSED on query error — never treat a failed permission lookup as "open".
+            if (!allPermissions.Success || !Array.isArray(allPermissions.Results)) {
+                LogError(`[MCPClient] Permission query failed for connection ${connectionId}: ${allPermissions.ErrorMessage ?? 'unknown error'}`);
                 return false;
             }
 
-            // Check if any permission grants the requested access
-            for (const perm of userPermissions.Results) {
+            // Confirmed by SystemUser: no permissions are configured for this connection -> open to all
+            if (allPermissions.Results.length === 0) {
+                return true;
+            }
+
+            // Permissions exist — match direct UserID or any of the caller's RoleIDs
+            const callerRoleIds = new Set<string>(
+                (contextUser.UserRoles ?? [])
+                    .map(r => r.RoleID)
+                    .filter((id): id is string => typeof id === 'string' && id.length > 0)
+                    .map(id => NormalizeUUID(id))
+            );
+
+            // If contextUser.UserRoles was not hydrated on the caller object, load them via SystemUser.
+            if (callerRoleIds.size === 0 && IsValidUUID(contextUser.ID)) {
+                const rolesRes = await rv.RunView<{ RoleID: string }>({
+                    EntityName: 'MJ: User Roles',
+                    ExtraFilter: `UserID = '${contextUser.ID}'`,
+                    Fields: ['RoleID'],
+                    ResultType: 'simple'
+                }, systemUser);
+                if (!rolesRes.Success) {
+                    LogError(`[MCPClient] Failed to load caller roles for permission check on ${connectionId}: ${rolesRes.ErrorMessage ?? 'unknown error'}`);
+                    return false;
+                }
+                for (const row of rolesRes.Results ?? []) {
+                    if (row.RoleID) {
+                        callerRoleIds.add(NormalizeUUID(row.RoleID));
+                    }
+                }
+            }
+
+            const grantsPermission = (perm: MCPConnectionPermission): boolean => {
                 switch (permission) {
                     case 'execute':
-                        if (perm.CanExecute) return true;
-                        break;
+                        return Boolean(perm.CanExecute);
                     case 'modify':
-                        if (perm.CanModify) return true;
-                        break;
+                        return Boolean(perm.CanModify);
                     case 'viewCredentials':
-                        if (perm.CanViewCredentials) return true;
-                        break;
+                        return Boolean(perm.CanViewCredentials);
+                }
+            };
+
+            for (const perm of allPermissions.Results) {
+                const matchesUser = perm.UserID ? UUIDsEqual(perm.UserID, contextUser.ID) : false;
+                const matchesRole = perm.RoleID ? callerRoleIds.has(NormalizeUUID(perm.RoleID)) : false;
+                if ((matchesUser || matchesRole) && grantsPermission(perm)) {
+                    return true;
                 }
             }
 

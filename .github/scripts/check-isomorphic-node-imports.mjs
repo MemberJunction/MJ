@@ -123,6 +123,14 @@ export const DEFAULT_PATH_ALLOWLIST = new Map([
                 'Node-only Playwright browser lifecycle engine; browser-reachable packages (@memberjunction/ng-browser-extension -> @memberjunction/browser-extension-core) only import the Playwright-free @memberjunction/computer-use/browser-probe subpath.',
         },
     ],
+    [
+        'packages/AI/ComputerUse/src/browser/PlaywrightBrowserAdapter.ts',
+        {
+            specifiers: new Set(['node:dns/promises']),
+            reason:
+                'Node-only Playwright browser adapter enforcing DNS-resolved private-network SSRF checks (SEC-27); browser-reachable packages only import the Playwright-free @memberjunction/computer-use/browser-probe subpath.',
+        },
+    ],
 ]);
 
 // Build Node built-in lookup sets once from `node:module`'s canonical `builtinModules`.

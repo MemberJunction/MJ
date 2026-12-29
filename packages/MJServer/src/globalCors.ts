@@ -7,6 +7,41 @@ import {
     IsLocalDevDesktopCorsOriginAllowed,
 } from './auth/desktopShellDevOrigin.js';
 
+/** Response headers exposed to browsers on GraphQL and global CORS responses. */
+export const GRAPHQL_CORS_EXPOSED_HEADERS: readonly string[] = [
+    'X-MJ-Cache-Seq',
+    'X-MJ-Server-ID',
+    'X-MJ-Trace-ID',
+    'X-MJ-Diagnostic-Trigger',
+    'Server-Timing',
+    'ETag',
+];
+
+/**
+ * Express middleware that merges `headers` into `Access-Control-Expose-Headers` WITHOUT
+ * altering `Access-Control-Allow-Origin` or `Access-Control-Allow-Credentials`.
+ * Used on `graphqlRootPath` instead of bare `cors({ exposedHeaders })`, which previously
+ * overwrote `ACAO` with `*` and broke credentialed CORS for allowed origins (SEC-29).
+ */
+export function CreateExposeHeadersMiddleware(headers: readonly string[]): RequestHandler {
+    return (_req, res, next) => {
+        const existing = res.getHeader('Access-Control-Expose-Headers');
+        const currentRaw = Array.isArray(existing) ? existing.join(',') : existing === undefined ? '' : String(existing);
+        const parts = currentRaw.split(',').map((p) => p.trim()).filter((p) => p.length > 0);
+        const seen = new Set(parts.map((p) => p.toLowerCase()));
+        for (const h of headers) {
+            if (!seen.has(h.toLowerCase())) {
+                parts.push(h);
+                seen.add(h.toLowerCase());
+            }
+        }
+        if (parts.length > 0) {
+            res.setHeader('Access-Control-Expose-Headers', parts.join(', '));
+        }
+        next();
+    };
+}
+
 /**
  * The `cors` section of the MJServer config that the global CORS middleware reads: `allowedOrigins`
  * (`['*']` by default — every origin, without credentials), `allowCredentials` (ignored, always
@@ -130,7 +165,7 @@ export function CreateGlobalCorsMiddleware(
         },
         credentials: corsWildcard ? false : (settings?.allowCredentials ?? true),
         maxAge: settings?.maxAge ?? 86400,
-        exposedHeaders: ['X-MJ-Trace-ID', 'X-MJ-Diagnostic-Trigger'],
+        exposedHeaders: [...GRAPHQL_CORS_EXPOSED_HEADERS],
     }) as RequestHandler;
     const skippedRoots = additionalSkippedRoots.length > 0
         ? [...extensionOwnedRoots, ...additionalSkippedRoots]

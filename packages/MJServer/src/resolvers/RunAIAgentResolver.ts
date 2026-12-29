@@ -1712,6 +1712,7 @@ export class RunAIAgentResolver extends ResolverBase {
         AssertNotImpersonationSession(userPayload, 'RespondToAgentRequest');
         const startTime = Date.now();
         try {
+            await this.CheckAPIKeyScopeAuthorization('agent:execute', '*', userPayload);
             const currentUser = this.GetUserFromPayload(userPayload);
             if (!currentUser) {
                 throw new Error('Unable to determine current user');
@@ -1792,12 +1793,31 @@ export class RunAIAgentResolver extends ResolverBase {
         AssertNotImpersonationSession(userPayload, 'ReassignAgentRequest');
         const startTime = Date.now();
         try {
+            await this.CheckAPIKeyScopeAuthorization('agent:execute', '*', userPayload);
             const currentUser = this.GetUserFromPayload(userPayload);
             if (!currentUser) {
                 throw new Error('Unable to determine current user');
             }
+            if (!IsValidUUID(newUserID)) {
+                throw new Error('Target user ID must be a valid UUID');
+            }
 
             const p = GetReadWriteProvider(providers);
+
+            // SEC-54: Verify that the caller can read the target user (respecting RLS/tenant
+            // scoping on MJ: Users) BEFORE elevating to systemUser to persist RequestForUserID
+            // and send a reassignment notification.
+            const targetUserCheck = await new RunView(p).RunView<{ ID: string }>({
+                EntityName: 'MJ: Users',
+                ExtraFilter: `ID='${EscapeSQLString(newUserID)}'`,
+                Fields: ['ID'],
+                MaxRows: 1,
+                ResultType: 'simple',
+            }, currentUser);
+            if (!targetUserCheck.Success || !targetUserCheck.Results || targetUserCheck.Results.length === 0) {
+                throw new Error('Target user not found or access denied');
+            }
+
             const request = await p.GetEntityObject<MJAIAgentRequestEntity>(
                 'MJ: AI Agent Requests',
                 currentUser

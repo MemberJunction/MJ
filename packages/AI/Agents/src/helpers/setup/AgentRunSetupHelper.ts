@@ -813,7 +813,7 @@ export class AgentRunSetupHelper extends BaseAgentRunSetupHelper {
         ctx: AgentRunContext,
         params: ExecuteAgentParams<C>
     ): ExecuteAgentParams<C> {
-        const { Params, StrippedKeys } = WithAgentRunDataTrustApplied(params);
+        const { Params, StrippedKeys } = WithAgentRunDataTrustApplied(params, ctx.AdditionalReservedRunDataKeys);
         if (StrippedKeys.length > 0) {
             ctx.Hooks.LogStatus(
                 `🔒 Ignored reserved run-data key(s) ${StrippedKeys.join(', ')} for agent '${params.agent?.Name}' ` +
