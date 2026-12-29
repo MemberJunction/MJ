@@ -1,35 +1,47 @@
-# Plan: Org Template Repos (Sanitized Prod Twin + Loom) & Full-Stack Citizen Builder
+# Plan: Org Template Repos (OpenApp Workspaces & Sanitized Prod Twins + Loom) & Full-Stack Citizen Builder
 
-- **Status**: Draft / RFC (Updated with Review Feedback)
+- **Status**: Draft / RFC (Updated with OpenApp Workspace Alignment, PII Hardening, & PG Parity)
 - **Related Work**:
-  - [Citizen Agent Builder Plan](./citizen-agent-builder.md) (`citizen-builder/`)
+  - [Citizen Agent Builder Plan](./citizen-agent-builder.md) (`mj agent init`, `packages/MJCLI/src/init-templates/citizen-builder/`, `citizen-builder/`)
   - [MJ Baseline Command Plan](../packages/MJCLI/src/commands/baseline/PLAN.md) (`packages/MJCLI/src/baseline/`)
+  - [Dev Workspace Quickstart](../guides/DEV_WORKSPACE_QUICKSTART.md) (`mj dev workspace`)
+  - [Open App Workspace Linking Specification](../guides/OPEN_APP_WORKSPACE_LINKING_SPEC.md)
   - Reference Repositories: `more-cheese` (Layered OpenApp + Loom reference), `loom` (`@memberjunction/loom-*`), `CDP` (Full-stack production MJ install reference)
 
 ---
 
 ## 1. Executive Summary & Core Framing
 
-Organizations running full-stack MemberJunction installations in production (such as BlueCypress's `CDP`) want to empower **Citizen Builders**—analysts, operations leaders, domain experts, and internal builders using AI coding agents—to build **apps, dashboards, agents, prompts, queries, custom actions, Angular UI components, and schema extensions** locally against the exact shape of their organization's production system, without ever touching production credentials or real customer PII.
+Organizations running full-stack MemberJunction installations in production want to empower **Citizen Builders**—analysts, operations leaders, domain experts, and internal builders using AI coding agents—to build **apps, dashboards, agents, prompts, queries, custom actions, Angular UI components, and schema extensions** locally against the exact shape of their organization's production system, without ever touching production credentials or real customer PII.
+
+### Two Supported Org Topologies (Shared Loom + Verification + Promotion Core)
+
+Because MemberJunction supports both modular OpenApp-native installations and long-lived monolithic installations (such as BlueCypress's `CDP`), this plan supports **two topologies** that share the exact same **Loom statistical profiling & `Metadata_Sync` pipeline, Citizen Builder harness, 5-gate verification suite, and PR promotion flow**:
+
+| Topology | Target Org Profile | How Local Dev Achieves Zero-npm-Publish | How Schema & Metadata Boot | Promotion Path |
+| :--- | :--- | :--- | :--- | :--- |
+| **Track A: OpenApp Workspace Composition (Recommended for OpenApp-first orgs)** | New or modular orgs structured as `<org>-platform` / domain OpenApp repos + `<org>-loom-world` | Sibling repo clones composed with **`mj dev workspace`** (`workspace:*` links) + **`mj app install --local-workspace --ref`** (and two-step **`--packages-only`** / **`--database-only`** for Docker builds) — zero npm publishing without cloning a monolith | Standard MJ Core + OpenApp migrations across declared semver ranges + `<org>-loom-world` `Metadata_Sync` migrations | Native PR to the relevant `<org>-*` OpenApp repo |
+| **Track B: Sanitized Prod Git Twin (Legacy Monolith Bridge, e.g., `CDP`)** | Existing full-stack monolithic MJ installs (`apps/*` + dozens of unpublished internal `packages/*` + multi-schema historical migrations) | Single sanitized downstream git twin (`<org>-template`, e.g., `CDP-template`) with `.env.prod` / secrets stripped via `.citizen/sanitize-ignore` | MJ Core + OpenApp deps + introspected multi-schema **`B<YYYYMMDDHHMM>__v<M.N>.x__Prod_Shape_Baseline.sql`** + live non-PII metadata + `Metadata_Sync` migrations | Native PR to prod monolith repo (default), or **`--as-openapp`** (`ScaffoldOpenApp`) to graduate self-contained capabilities into Track A |
 
 ### Key Architectural Decisions
 
-1. **Single Template Repo per Org (`<org>-template`, e.g., `CDP-template`)**:
-   - Rather than splitting into multiple OpenApp repos (`<org>-platform` + `<org>-sampledata`) or requiring organizations to publish internal workspace packages to npm, an **Org Template Repo is a single, sanitized git twin of the full-stack production repository**, paired with an introspected **Production DB Shape Baseline** and hydrated with **Loom synthetic data**.
-2. **Zero npm Publishing Required**:
-   - Full-stack MJ installs like `CDP` are monorepos (`workspaces: ["apps/*", "packages/*"]`) containing `apps/MJAPI`, `apps/MJExplorer`, `apps/MCPServer`, and dozens of internal packages (`packages/GeneratedEntities`, `packages/CustomActions`, `packages/ATS-UI`, `packages/LMS-UI`, `packages/Marketing-UI`, etc.) that are never published to npm.
-   - Because `<org>-template` is a downstream git twin of the production repo (with `.env.prod` / `.env.stage` and secrets stripped), every internal workspace package and installed OpenApp dependency (`mj-bizapps-*`, etc.) is already wired up and builds locally out of the box.
-3. **True Layered Stack Installation + Skyway `B<YYYYMMDDHHMM>` Baseline**:
-   - In long-lived production systems, replaying years of incremental migration folders (`v2`, `v3`, `v5`, domain subfolders) on a blank database rarely matches the live production schema, and misses AI Agents, Prompts, Dashboards, Queries, and User Views created directly in the Explorer UI.
-   - `mj template init` connects read-only to the production DB, uses MJ's schema introspector (`packages/MJCLI/src/baseline/introspector-mssql.ts`) and `ComputeAutoBaselineStamp` (`packages/MJCLI/src/baseline/util.ts:261`) to emit **`B<YYYYMMDDHHMM>__v<M.N>.x__Prod_Shape_Baseline.sql`** stamped at `latestV.timestamp + 1 minute` across all migration directories, and pulls all live non-PII configuration metadata (`Agents`, `Prompts`, `Dashboards`, `Queries`, `User Views`, `Applications`, and admin-locked reference lookup tables in `template-config.json`) with **zero customer rows**.
-   - At the same time, **we intentionally reject `.bak` binary snapshots**: `<org>-template` must genuinely install against the declared semver ranges of MJ Core and all upstream OpenApp dependencies (`mj-bizapps-*`, etc.) so that dependency upgrades and variations up and down the stack are truly installed and validated.
+1. **Zero npm Publishing in Both Topologies**:
+   - **Track A (Recommended)**: OpenApp-first orgs compose `<org>-platform`, domain OpenApps, and `<org>-loom-world` in a joined `mj dev workspace` and install unpublished branches via `mj app install --local-workspace --ref <branch|tag|sha>` (using `--packages-only` at Docker build time and `--database-only` at container start in `packages/MJCLI/src/commands/app/install.ts`). No internal package needs to be published to npm, and no monolithic repo needs to be cloned.
+   - **Track B (Legacy Monolith Bridge)**: Full-stack monolithic MJ installs like `CDP` (`workspaces: ["apps/*", "packages/*"]`) contain `apps/MJAPI`, `apps/MJExplorer`, `apps/MCPServer`, and dozens of unpublished internal packages (`packages/GeneratedEntities`, `packages/CustomActions`, `packages/ATS-UI`, `packages/LMS-UI`, `packages/Marketing-UI`, etc.). Cloning a sanitized downstream git twin (`<org>-template`) keeps every internal workspace package and installed OpenApp dependency wired up locally out of the box, with `mj citizen promote --as-openapp` (`ScaffoldOpenApp`) providing an incremental graduation path toward Track A.
+2. **True Layered Stack Installation + Skyway `B<YYYYMMDDHHMM>` Baseline (Track B)**:
+   - In long-lived monolithic production systems, replaying years of incremental migration folders (`v2`, `v3`, `v5`, domain subfolders) on a blank database rarely matches the live production schema, and misses AI Agents, Prompts, Dashboards, Queries, and User Views created directly in the Explorer UI.
+   - `mj template init` connects read-only to the production DB, uses MJ's schema introspector (`packages/MJCLI/src/baseline/introspector-mssql.ts`) and `ComputeAutoBaselineStamp` (`packages/MJCLI/src/baseline/util.ts:267`) to emit **`B<YYYYMMDDHHMM>__v<M.N>.x__Prod_Shape_Baseline.sql`** (proposed naming extending `BaselineFilename()` at `packages/MJCLI/src/baseline/util.ts:107-109`, which currently emits `__Baseline.sql`) stamped at `latestV.timestamp + 1 minute` across all migration directories, and pulls all live non-PII configuration metadata (`Agents`, `Prompts`, `Dashboards`, `Queries`, `User Views`, `Applications`, and admin-locked reference lookup tables in `template-config.json`) with **zero customer rows**.
+   - At the same time, **we intentionally reject `.bak` binary snapshots**: both Track A workspaces and Track B `<org>-template` repos must genuinely install against the declared semver ranges of MJ Core and all upstream OpenApp dependencies (`mj-bizapps-*`, etc.) so that dependency upgrades and variations up and down the stack are truly installed and validated.
+3. **Database Dialect & PostgreSQL Parity**:
+   - MemberJunction now ships dual-dialect migrations (`migrations/` for SQL Server and `migrations-pg/` for PostgreSQL) alongside a PostgreSQL schema introspector (`packages/MJCLI/src/baseline/introspector-postgres.ts`, currently used by `mj baseline compare` for PG round-trip verification).
+   - **Phased dialect delivery**: Phase 1 ships **SQL Server (MSSQL) first** to unblock `CDP` and existing SQL Server production deployments. **PostgreSQL parity** (emitting `migrations-pg/` baselines and `Metadata_Sync` migrations via `introspector-postgres.ts` + PG migration conversion rather than assuming T-SQL-only DDL/sprocs everywhere) is tracked as an explicit follow-on phase so Track A/B templates work uniformly across both supported MJ database engines.
 4. **Automated Loom World Generation & Committed `Metadata_Sync` SQL Migrations**:
    - `loom profile` runs read-only, zero-PII aggregate SQL queries against the production DB (row ratios, status/enum histograms, numeric quantiles, FK fan-out cardinalities, temporal curves) and combines them with `createDomainConfigFromMJEntities()` (`loom: packages/contracts/src/domain.ts`) + an LLM ruleset pass to generate realistic synthetic business data across all schemas.
-   - Rather than regenerating via Loom on each Citizen Builder's machine (which risks Loom version variance and cannot replay multi-cycle incremental history + server hook side-effects) or shipping a frozen `.bak`, `mj template init` and `mj template update` hydrate `loom/generated/` via `mj sync push` (`sqlLogging.formatAsMigration: true`) and commit the resulting **`V<YYYYMMDDHHMM>__v<M.N>.x__Metadata_Sync_PartNofM.sql`** migrations (auto-split at $< 90\text{ MB}$ on `GO` boundaries to stay under GitHub's 100 MB per-file limit, exactly as proven in `more-cheese/migrations`).
-   - Because `Metadata_Sync` migrations invoke **named-parameter `EXEC spCreate*` / `spUpdate*` stored procedures** (with `${mjSchema}` and `${flyway:defaultSchema}` placeholders), they execute cleanly even when upstream OpenApps add new defaulted columns within their semver ranges, while guaranteeing 100% deterministic data and server-hook side-effects across every Citizen Builder.
+   - Rather than regenerating via Loom on each Citizen Builder's machine (which risks Loom version variance and cannot replay multi-cycle incremental history + server hook side-effects) or shipping a frozen `.bak`, `mj template init` and `mj template update` hydrate `loom/generated/` via `mj sync push` (`sqlLogging.formatAsMigration: true`) and commit the resulting **`V<YYYYMMDDHHMM>__v<M.N>.x__Metadata_Sync_PartNofM.sql`** migrations (auto-split at $< 90\text{ MB}$ on `GO` boundaries to stay under GitHub's 100 MB per-file limit, exactly as proven in `more-cheese/migrations`)—into `<org>-loom-world` in Track A or `<org>-template` in Track B.
+   - Because `Metadata_Sync` migrations invoke **named-parameter `EXEC spCreate*` / `spUpdate*` stored procedures** on SQL Server (and equivalent PG functions/procedures in `migrations-pg/`, with `${mjSchema}` and `${flyway:defaultSchema}` placeholders), they execute cleanly even when upstream OpenApps add new defaulted columns within their semver ranges, while guaranteeing 100% deterministic data and server-hook side-effects across every Citizen Builder.
 5. **Full-Stack Citizen Builder & Native Git Promotion**:
-   - Because the Citizen Builder works inside a full local clone of the production repo layout, they can build across the full stack (Agents, Dashboards, Queries, Custom Actions, Angular UI panels, and schema migrations).
-   - Promoting work back to production (`mj citizen promote`) diffs strictly against the `<org>-template` base commit (preventing un-synced prod metadata drift from leaking into feature PRs), runs 5 automated verification gates (including a **Green / Yellow / Red** Tier 4 schema policy), and opens a **clean Git PR directly against the production repo**—or, in rarer cases (`--as-openapp`), extracts a self-contained module into a standalone OpenApp.
+   - In both Track A (joined OpenApp workspace) and Track B (full local clone of the production repo layout), Citizen Builders can build across the full stack (Agents, Dashboards, Queries, Custom Actions, Angular UI panels, and schema migrations) using the scaffolded harness evolved from `mj agent init` (`packages/MJCLI/src/init-templates/citizen-builder/`).
+   - Promoting work back to production (`mj citizen promote`) diffs strictly against the template/base commit (preventing un-synced prod metadata drift from leaking into feature PRs), runs 5 automated verification gates (including a **Green / Yellow / Red** Tier 4 schema policy), and opens a **clean Git PR directly against the target OpenApp or production repo**—or, for Track B monoliths (`--as-openapp`), extracts a self-contained module into a standalone Track A OpenApp.
 
 ---
 
@@ -37,39 +49,43 @@ Organizations running full-stack MemberJunction installations in production (suc
 
 ```mermaid
 flowchart TD
-    subgraph Prod["1. Production Environment (e.g., BlueCypress CDP)"]
-        ProdGit["Production Git Repo (CDP)\n• apps/{MJAPI, MJExplorer, MCPServer, SDR}\n• packages/{GeneratedEntities, CustomActions, ATS-UI, ...}\n• migrations/* & metadata/*"]
-        ProdDB[("Production SQL Server\n• Schemas: __mj, ATS, LMS, Marketing, Voice, __mj_BizApps*\n• Live Metadata: Agents, Prompts, Dashboards, Queries, Views\n• Real Customer Data (PII - NEVER EXPORTED)")]
+    subgraph TrackA["Track A (Recommended): OpenApp-First Org"]
+        OpenAppRepos["Org OpenApp Repos\n• <org>-platform & domain OpenApps (mj-app.json)\n• <org>-loom-world (Loom specs + Metadata_Sync SQL)"]
+        DevWS["mj dev workspace + mj app install\n• --local-workspace --ref (zero npm publish)\n• Docker: --packages-only (build) / --database-only (start)"]
+        OpenAppRepos --> DevWS
     end
 
-    subgraph SyncTool["2. Template Generator & Updater (mj template init / update)"]
+    subgraph TrackB["Track B (Legacy Monolith Bridge, e.g. BlueCypress CDP)"]
+        ProdGit["Production Monolith Repo (CDP)\n• apps/{MJAPI, MJExplorer, MCPServer, SDR}\n• packages/{GeneratedEntities, CustomActions, ATS-UI, ...}\n• migrations/* & metadata/*"]
+        ProdDB[("Production DB (MSSQL Phase 1; PG follow-on)\n• Schemas: __mj, ATS, LMS, Marketing, Voice, __mj_BizApps*\n• Live Metadata: Agents, Prompts, Dashboards, Queries, Views\n• Real Customer Data (PII - NEVER EXPORTED)")]
         GitSync["A. Sanitized Git Sync (Staging Branch)\ngit merge prod/main\n(Strips .env.prod / secrets via .citizen/sanitize-ignore)"]
-        ShapeExtract["B. DB Shape & Metadata Baseline\nmj baseline + mj sync pull + template-config.json\n• B<YYYYMMDDHHMM>__v<M.N>.x__Prod_Shape_Baseline.sql\n• All [__mj] metadata + Agents/Dashboards + Locked Lookups\n• ZERO customer/transactional rows"]
-        LoomPipe["C. Automated Loom World Pipeline\n1. loom profile (Zero-PII SQL stats from ProdDB)\n2. createDomainConfigFromMJEntities() + LLM Ruleset\n3. loom build / accumulate -> loom/generated/\n4. mj sync push (firing Server Hooks) -> V<ts>__Metadata_Sync*.sql"]
+        ShapeExtract["B. DB Shape & Metadata Baseline\nmj baseline + mj sync pull + template-config.json\n• B<YYYYMMDDHHMM>__v<M.N>.x__Prod_Shape_Baseline.sql\n• All [__mj] metadata + Agents/Dashboards + Locked Lookups\n• UserView PII filter fields excluded (--exclude-fields)\n• ZERO customer/transactional rows"]
+        TemplateRepo["Sanitized Org Template Repo (CDP-template)\n• apps/* & packages/* (100% intact)\n• .citizen/ (Docker Compose, CAPABILITIES.md, Skills)\n• template-config.json + Prod_Shape_Baseline + Metadata_Sync\n• loom/ (domain.json, statistical-profile.json, ruleset/, checkpoint.json)"]
+        ProdGit --> GitSync --> TemplateRepo
+        ProdDB --> ShapeExtract --> TemplateRepo
     end
 
-    subgraph TemplateRepo["3. Single Org Template Repo (CDP-template)"]
-        RepoFiles["Inherited from Prod Git:\n• apps/* & packages/* (100% intact)\nAdded by Template Tool:\n• .citizen/ (Docker Compose, CAPABILITIES.md, Claude Skills)\n• template-config.json (Locked lookup allow/deny manifest)\n• migrations/B<YYYYMMDDHHMM>__v<M.N>.x__Prod_Shape_Baseline.sql\n• migrations/V<YYYYMMDDHHMM>__v<M.N>.x__Metadata_Sync_PartNofM.sql\n• loom/ (domain.json, statistical-profile.json, ruleset/, checkpoint.json)"]
+    subgraph SharedLoom["Shared Loom World Pipeline (Track A & Track B)"]
+        LoomPipe["Automated Loom World Pipeline\n1. loom profile (Zero-PII SQL stats from ProdDB / domain schema)\n2. createDomainConfigFromMJEntities() + LLM Ruleset\n3. loom build / accumulate -> loom/generated/\n4. mj sync push (firing Server Hooks) -> V<ts>__Metadata_Sync*.sql"]
     end
 
-    subgraph CitizenLocal["4. Citizen Builder Local Machine"]
-        CB["Citizen Builder clones CDP-template\nRuns: docker compose up (or mj citizen up)\n• Installs stack across MJ + OpenApp dep ranges + Baseline + Metadata_Sync SQL\n• MJAPI (:4000) & MJExplorer (:4202) run full CDP stack\n• Citizen builds Agents, Dashboards, Actions, UI, or Schema"]
+    subgraph CitizenLocal["Shared Citizen Builder Local Machine (mj agent init / mj citizen up)"]
+        CB["Citizen Builder local stack (Track A workspace OR Track B template clone)\n• Installs MJ + OpenApp dep ranges + Baseline (Track B) + Metadata_Sync SQL\n• MJAPI (:4000) & MJExplorer (:4202) run full org stack\n• Citizen builds Agents, Dashboards, Actions, UI, or Schema"]
     end
 
-    subgraph Promotion["5. Admin Review & Promotion (mj citizen promote)"]
-        PathA["Path A (95%): Native PR to Prod Repo (CDP)\n• Diffs strictly against CDP-template base commit\n• 5 verification gates (tsc, schema, agent run, Green/Yellow/Red DDL)\n• Opens PR directly on CDP with PROMOTION_SCORECARD.md"]
-        PathB["Path B (5%): Extract as Standalone OpenApp\n• Packages self-contained schema + UI + agents into mj-app.json"]
+    subgraph Promotion["Shared Admin Review & Promotion (mj citizen promote)"]
+        PathA["Path A (Default): Native PR to Target Repo\n• Track A: PR to <org>-platform / domain OpenApp repo\n• Track B: PR to Prod Monolith Repo (CDP)\n• Diffs strictly against base commit + 5 verification gates + PROMOTION_SCORECARD.md"]
+        PathB["Path B (Track B Graduation): --as-openapp\n• Extracts self-contained schema + UI + agents via ScaffoldOpenApp into Track A OpenApp"]
     end
 
-    ProdGit --> GitSync
-    ProdDB --> ShapeExtract
     ProdDB --> LoomPipe
-    GitSync --> TemplateRepo
-    ShapeExtract --> TemplateRepo
+    LoomPipe --> OpenAppRepos
     LoomPipe --> TemplateRepo
-    TemplateRepo --> CitizenLocal
-    CitizenLocal --> PathA
-    CitizenLocal --> PathB
+    DevWS --> CB
+    TemplateRepo --> CB
+    CB --> PathA
+    CB --> PathB
+    PathA -. "Merged PR flows into Prod" .-> OpenAppRepos
     PathA -. "Merged PR flows into Prod" .-> ProdGit
 ```
 
@@ -77,9 +93,10 @@ flowchart TD
 
 ## 3. Detailed Design by Lifecycle Phase
 
-### Phase 1: Creating the Org Template Repo (`mj template init`)
+### Phase 1: Creating the Org Template Environment (`mj template init`)
 
-An admin with read access to the production git repo and read-only access to the production database (or read replica) runs:
+- **Track A (OpenApp-First Orgs)**: Clone `<org>-platform`, any internal domain OpenApps, and `<org>-loom-world` as sibling repos, join them via `mj dev workspace`, and install unpublished branches via `mj app install --local-workspace --ref <branch>` (or in Docker, run `mj app install --packages-only` during image build and `mj app install --database-only --non-interactive` at container start). Step 1.3 below populates `<org>-loom-world`'s `Metadata_Sync` migrations directly against the installed OpenApp stack—no prod git twin or `Prod_Shape_Baseline` is needed.
+- **Track B (Legacy Monolith Bridge, e.g., `CDP`)**: An admin with read access to the production git repo and read-only access to the production database (or read replica) runs:
 
 ```bash
 mj template init \
@@ -88,18 +105,18 @@ mj template init \
   --db-connection "$PROD_READONLY_CONN"
 ```
 
-#### Step 1.1: Sanitized Git Twin Setup
+#### Step 1.1: Sanitized Git Twin Setup (Track B)
 1. Clones `--prod-repo` and configures two remotes:
    - `origin` -> `<org>-template` (where Citizen Builders clone from)
    - `prod` -> `<org>-prod` (upstream production repo)
 2. Applies `.citizen/sanitize-ignore` to strip and block sensitive environment and deployment files (`.env`, `.env.prod`, `.env.stage`, `.env.keys`, cloud deployment keys, historical `.zip` or `.log` artifacts) and generates a safe local `.env.example`.
 
 #### Step 1.2: Database Shape & Live Metadata Baseline (Zero Customer Data)
-Using the MSSQL introspector in `packages/MJCLI/src/baseline/introspector-mssql.ts` and the timestamp helpers in `packages/MJCLI/src/baseline/util.ts` (extended for multi-schema and multi-folder org installs):
+Using the MSSQL introspector in `packages/MJCLI/src/baseline/introspector-mssql.ts` and the timestamp helpers in `packages/MJCLI/src/baseline/util.ts` (extended for multi-schema and multi-folder org installs; PostgreSQL parity using `packages/MJCLI/src/baseline/introspector-postgres.ts` and `migrations-pg/` is tracked as a follow-on):
 
 1. **Multi-Schema Physical DDL Extraction & Skyway `B<YYYYMMDDHHMM>` Naming**:
    - Scans **all configured migration directories** in the repo (both versioned folders like `migrations/v2`, `v3`, `v5` and domain subfolders like `migrations/ATS`, `LMS`, `Marketing`, `Voice` in `CDP`, extending `DiscoverMigrationsSourceDir` / `FindLatestVersionedMigration` in `packages/MJCLI/src/baseline/util.ts:186-254`) to find the global latest `V` migration timestamp.
-   - Uses `ComputeAutoBaselineStamp` (`packages/MJCLI/src/baseline/util.ts:267`) to stamp **`B<YYYYMMDDHHMM>__v<M.N>.x__Prod_Shape_Baseline.sql`** at `latestV.timestamp + 1 minute`.
+   - Uses `ComputeAutoBaselineStamp` (`packages/MJCLI/src/baseline/util.ts:267`) to stamp **`B<YYYYMMDDHHMM>__v<M.N>.x__Prod_Shape_Baseline.sql`** at `latestV.timestamp + 1 minute`. *(Note: `Prod_Shape_Baseline` is proposed naming; `BaselineFilename()` at `packages/MJCLI/src/baseline/util.ts:107-109` currently emits `__Baseline.sql` and will be extended with an optional suffix parameter.)*
    - `@memberjunction/skyway-core` (0.7.1+) natively recognizes the `B<YYYYMMDDHHMM>` baseline file and automatically skips all historical `V` migrations at or below that timestamp—requiring no manual `flyway_schema_history` row insertion—while running any newer `V` files added after the baseline.
    - Meanwhile, MJ Core (`__mj`) and any declared OpenApp dependencies (`mj-bizapps-*`, etc.) remain governed by their declared semver ranges so upgrades up and down the stack install and migrate through the standard pipeline.
    - Explicitly preserves hand-crafted views where `BaseViewGenerated = 0` in `[__mj].[Entity]`.
@@ -117,7 +134,7 @@ Using the MSSQL introspector in `packages/MJCLI/src/baseline/introspector-mssql.
 | Category | Detection / Lock Rule | Baseline Action |
 | :--- | :--- | :--- |
 | **`mj_system_metadata`** | Core metadata tables in `__mj` (`Entity`, `EntityField`, `EntityFieldValue`, `EntityRelationship`, `Role`, `EntityPermission`, `OpenApp`, `OpenAppDependency`, etc.) | Exported into `B<YYYYMMDDHHMM>__v<M.N>.x__Prod_Shape_Baseline.sql` so CodeGen and runtime metadata match prod identically. |
-| **`org_config_and_agents`** | Operational config tables (`Application`, `ApplicationEntity`, `AIAgent`, `AIPrompt`, `AIAgentPrompt`, `AIAgentAction`, `Action`, `ActionParam`, `Query`, `Dashboard`, `UserView`, `RecordProcess`, `ContentType`, etc.) | Pulled from live Prod DB via `mj sync pull` into `config/` (and baked into `Metadata_Sync`), with user-owned items (`Dashboard`, `UserView`) re-assigned to a single sanitized **`templateUser`** (`IsTemplate = 1`). |
+| **`org_config_and_agents`** | Operational config tables (`Application`, `ApplicationEntity`, `AIAgent`, `AIPrompt`, `AIAgentPrompt`, `AIAgentAction`, `Action`, `ActionParam`, `Query`, `Dashboard`, `UserView`, `RecordProcess`, `ContentType`, etc.) | Pulled from live Prod DB via `mj sync pull` into `config/` (and baked into `Metadata_Sync`), with user-owned items (`Dashboard`, `UserView`) re-assigned to a single sanitized **`templateUser`** (`IsTemplate = 1`). For **`UserView`** pulls, `mj template init` passes `--exclude-fields WhereClause,SmartFilterWhereClause,FilterState,SmartFilterPrompt,SmartFilterExplanation` (supported by `packages/MetadataSync/src/plugins/index.ts:466`) so hardcoded PII literals inside freeform SQL view filters can never survive ownership reassignment. |
 | **`org_reference_lookups`** | Explicit allowlist locked in **`template-config.json`** (seeded during `mj template init` from candidate tables with incoming FKs, zero `NVARCHAR(MAX)` columns, and zero User/Person FKs, then confirmed by Admin) | Seeded directly from Prod DB so queries, actions, and agents that filter on specific lookup codes/IDs work without modification. |
 | **`transactional_business_data`** | All remaining tables in custom org schemas (`ATS`, `LMS`, `Marketing`, `Voice`) and OpenApp schemas (`__mj_BizApps*`) + `__mj.Company` | **0 rows exported from Prod DB.** Populated 100% by **Loom** in Step 1.3. |
 | **`ephemeral_and_audit_logs`** | `AuditLog`, `UserRecordLog`, `RecordChange`, `ErrorLog`, `AIAgentRun*`, `AIPromptRun*`, `Conversation*`, `UserNotification` | **Excluded** (left empty or seeded with curated synthetic examples via `templateUser`). |
@@ -168,8 +185,8 @@ sequenceDiagram
      - *Size Optimization*: Emitting inline literal arguments on `EXEC spCreate*` (instead of declaring and setting 15–30 throwaway `@Col_<hash>` local variables per row) reduces `Metadata_Sync` SQL file size by ~50% while preserving identical named-parameter stored procedure execution.
 
 #### Step 1.4: Citizen Builder Harness Injection
-Adds the Citizen Builder local runtime and AI guidance files to `<org>-template`:
-- `docker-compose.yml` & `.citizen/docker-entrypoint.sh`: Starts SQL Server, runs the full migration stack (MJ Core + dependent OpenApps within their semver ranges + `B<YYYYMMDDHHMM>__v<M.N>.x__Prod_Shape_Baseline.sql` + `V<YYYYMMDDHHMM>__v<M.N>.x__Metadata_Sync*.sql`), provisions `OWNER_EMAIL` with the `Developer` role, clones `templateUser` dashboards/views, and starts `MJAPI` (`:4000`) and `MJExplorer` (`:4202`).
+Builds on the existing **`mj agent init`** scaffold (`packages/MJCLI/src/commands/agent/init.ts` and `packages/MJCLI/src/init-templates/citizen-builder/`) to inject the local runtime and AI guidance files into the Track A workspace or Track B `<org>-template` repo:
+- `docker-compose.yml` & `.citizen/docker-entrypoint.sh`: Starts the database (SQL Server in Phase 1; PostgreSQL in the PG parity follow-on), runs the full migration stack (in Track A: `mj app install --packages-only` at Docker build time + `mj app install --database-only --non-interactive` at container start + `<org>-loom-world` `Metadata_Sync` SQL; in Track B: MJ Core + dependent OpenApps within their semver ranges + `B<YYYYMMDDHHMM>__v<M.N>.x__Prod_Shape_Baseline.sql` + `V<YYYYMMDDHHMM>__v<M.N>.x__Metadata_Sync*.sql`), provisions `OWNER_EMAIL` with the `Developer` role, clones `templateUser` dashboards/views, and starts `MJAPI` (`:4000`) and `MJExplorer` (`:4202`).
 - `CAPABILITIES.md`: Auto-generated architectural map of the org's instance—every schema, entity, view, existing AI Agent, Action, and workspace UI package (`packages/ATS-UI`, `packages/Marketing-UI`, etc.).
 - `.agents/skills/` & `AGENTS.md`: Pre-configured skills for building and verifying full-stack features and packaging them for promotion.
 
@@ -204,7 +221,7 @@ mj template update --db-connection "$PROD_READONLY_CONN"
 
 ### Phase 3: The Citizen Builder Local Experience
 
-Because `<org>-template` is a full-stack clone of the production repo with Loom data snapped in via standard Skyway migrations, Citizen Builders can build **anything** in the context of their organization:
+Because both Track A (a joined `mj dev workspace` of org OpenApps + `<org>-loom-world`) and Track B (`<org>-template`, a full-stack clone of the production monolith) snap Loom data in via standard Skyway migrations, Citizen Builders can build **anything** in the context of their organization:
 
 | Capability Tier | What Citizen Builders Can Build Locally | Where It Lives in the Repo |
 | :--- | :--- | :--- |
@@ -251,7 +268,7 @@ Because Step 1.2 pulls live UI-authored `Agents`, `Prompts`, `Dashboards`, `Quer
 - **Strict Base-Commit Diffing**: `mj citizen promote` computes the Citizen Builder's patch strictly as `git diff <org>-template-base..HEAD` (capturing *only* the files and metadata records the Citizen Builder actually created or modified locally) and applies that narrow patch onto a fresh branch off `prod/main`. A single feature promotion PR will never accidentally bundle unrelated production metadata drift.
 
 #### Gate E: Three-Tier Schema Policy (Green / Yellow / Red)
-Aligned with the Publish-Then-No-Breaking-Changes policy and `@memberjunction/standards` checks (including upcoming migration existence and status checks from #5923):
+Aligned with the Publish-Then-No-Breaking-Changes policy and `@memberjunction/standards` checks (including migration existence and status checks from #5923):
 
 | Risk Tier | DDL Scope | Gate E Behavior |
 | :--- | :--- | :--- |
@@ -278,19 +295,21 @@ When a Citizen Builder builds a self-contained vertical capability (e.g., a new 
 | :--- | :--- | :--- |
 | `mj template init` | Admin | Creates `<org>-template` from a production git repo + read-only production DB connection: sanitizes git, prompts to lock `template-config.json` lookups, extracts `B<YYYYMMDDHHMM>__v<M.N>.x__Prod_Shape_Baseline.sql`, pulls live config metadata, runs `loom profile` + `loom build` + `mj sync push` to commit `V<YYYYMMDDHHMM>__v<M.N>.x__Metadata_Sync_PartNofM.sql`, and injects the `.citizen/` Docker harness. |
 | `mj template update` | Admin / CI | Incrementally updates `<org>-template` on a staging branch (`template-sync/<ts>`): merges `prod/main`, refreshes `metadata/` via `mj sync pull`, diffs Prod DB schema, and runs `loom accumulate` from `loom/checkpoint.json` to emit an incremental `V<YYYYMMDDHHMM>__v<M.N>.x__Metadata_Sync.sql` migration (opening a conflict PR if any step fails). |
-| `mj citizen up` | Citizen Builder | Boots the local Docker stack (`SQL Server` + `MJAPI` + `MJExplorer`), installing MJ Core + dependent OpenApps across their semver ranges and applying the template repo's baseline + `Metadata_Sync` migrations. |
+| `mj citizen up` | Citizen Builder | Boots the local Docker stack (SQL Server in Phase 1; PostgreSQL follow-on + `MJAPI` + `MJExplorer`), installing MJ Core + dependent OpenApps across their semver ranges (Track A: `--packages-only`/`--database-only`; Track B: baseline) and applying the `Metadata_Sync` migrations. |
 | `mj citizen verify` | Citizen Builder | Runs the 5 pre-promotion gates (including the Green/Yellow/Red DDL check) locally and previews `PROMOTION_SCORECARD.md`. |
 | `mj citizen promote` | Citizen Builder / Admin | Serializes local DB metadata edits (`mj sync pull`), diffs strictly against the `<org>-template` base commit, runs `mj citizen verify`, and opens a filtered promotion PR against the production repo (or `--as-openapp`). |
 
 ### Phased Rollout Plan
 
-1. **Phase 1: Multi-Schema `mj baseline`, `template-config.json` Lock & Prod Sanitizer (`mj template init --skip-loom`)**
-   - Extend `packages/MJCLI/src/baseline/introspector-mssql.ts` and `packages/MJCLI/src/baseline/util.ts` to scan all migration folders (`v\d+` and domain folders like `ATS/`, `LMS/`, `Marketing/`, `Voice/`), implement the "propose, then lock" `template-config.json` lookup workflow, and emit `B<YYYYMMDDHHMM>__v<M.N>.x__Prod_Shape_Baseline.sql`.
-   - Test against `CDP` to verify that a fresh SQL Server container boots the exact `CDP` schema + live Agents/Dashboards with zero customer PII.
+1. **Phase 1: Multi-Schema `mj baseline`, `template-config.json` Lock & Prod Sanitizer (`mj template init --skip-loom`, MSSQL first)**
+   - Extend `packages/MJCLI/src/baseline/introspector-mssql.ts` and `packages/MJCLI/src/baseline/util.ts` (including adding an optional suffix parameter to `BaselineFilename()` at `util.ts:107-109` for `Prod_Shape_Baseline` and scanning all migration folders `v\d+` plus domain folders like `ATS/`, `LMS/`, `Marketing/`, `Voice/`), implement the "propose, then lock" `template-config.json` lookup workflow + `UserView` `--exclude-fields` PII sanitization, and emit `B<YYYYMMDDHHMM>__v<M.N>.x__Prod_Shape_Baseline.sql`.
+   - Test Track B against `CDP` (fresh SQL Server container boots exact `CDP` schema + live Agents/Dashboards with zero customer PII) and validate Track A workspace composition with `mj dev workspace` + `mj app install --local-workspace --ref` (`--packages-only` / `--database-only` in Docker).
 2. **Phase 2: Automated Loom Statistical Profiler (`loom profile` & `loom init-from-mj`)**
    - Build the read-only SQL statistical profiler in `loom` (`statistical-profile.json`: row ratios, enum histograms, numeric quantiles, FK fan-out, temporal curves).
-   - Pair `createDomainConfigFromMJEntities()` (`loom: packages/contracts/src/domain.ts`) with an LLM Ruleset/Catalog generator so `loom build` and `loom accumulate` (`loom: packages/engine/src/build.ts`) populate all transactional tables in `CDP-template` and emit `< 90 MB` chunked `V<YYYYMMDDHHMM>__v<M.N>.x__Metadata_Sync*.sql` migrations automatically.
-3. **Phase 3: Full-Stack Citizen Builder Harness (`mj citizen up` / Skills)**
-   - Evolve `citizen-builder/` skills and `CAPABILITIES.md` generator to support full-stack repo layouts (`apps/*`, `packages/*`, `migrations/*`, `metadata/*`) across Tiers 1–4.
+   - Pair `createDomainConfigFromMJEntities()` (`loom: packages/contracts/src/domain.ts`) with an LLM Ruleset/Catalog generator so `loom build` and `loom accumulate` (`loom: packages/engine/src/build.ts`) populate all transactional tables in `<org>-loom-world` (Track A) or `CDP-template` (Track B) and emit `< 90 MB` chunked `V<YYYYMMDDHHMM>__v<M.N>.x__Metadata_Sync*.sql` migrations automatically.
+3. **Phase 3: Full-Stack Citizen Builder Harness (`mj agent init` / `mj citizen up` & Skills)**
+   - Evolve `mj agent init` (`packages/MJCLI/src/commands/agent/init.ts`, `packages/MJCLI/src/init-templates/citizen-builder/`, and `citizen-builder/`) skills and the `CAPABILITIES.md` generator to support both Track A joined OpenApp workspaces and Track B full-stack monolith layouts (`apps/*`, `packages/*`, `migrations/*`, `metadata/*`) across Tiers 1–4.
 4. **Phase 4: Automated Verification Gates & Git PR Promoter (`mj citizen promote`)**
-   - Build the 5-gate verifier (with Green/Yellow/Red DDL classification and `PROMOTION_SCORECARD.md`) and the base-commit-isolated git PR creator that lifts Citizen Builder branches from `<org>-template` into clean PRs on the production repository.
+   - Build the 5-gate verifier (with Green/Yellow/Red DDL classification and `PROMOTION_SCORECARD.md`) and the base-commit-isolated git PR creator that lifts Citizen Builder branches into clean PRs on the target OpenApp (Track A) or production monolith repository (Track B, with `--as-openapp` graduation via `ScaffoldOpenApp`).
+5. **Phase 5 (Follow-On): PostgreSQL Baseline & Loom Parity (`migrations-pg/`)**
+   - Extend `packages/MJCLI/src/baseline/introspector-postgres.ts` (currently used for `mj baseline compare` PG round-trip verification) and the baseline/Loom emitters to produce `migrations-pg/` baselines and PostgreSQL-dialect `Metadata_Sync` migrations alongside MSSQL, aligning Track A/B org templates with MJ's dual-dialect migration contract.
