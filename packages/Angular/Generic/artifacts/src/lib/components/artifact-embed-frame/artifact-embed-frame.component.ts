@@ -576,6 +576,13 @@ export class ArtifactEmbedFrameComponent extends BaseAngularComponent implements
     }
     if (kind === 'dashboard_part') return 'fa-solid fa-gauge';
     const artType = (this.ResolvedArtifactTypeName || this._artifactTypeName || '').toLowerCase();
+    if (artType === 'image production') return 'fa-solid fa-wand-magic-sparkles';
+    if (artType === 'video production') return 'fa-solid fa-clapperboard';
+    if (artType === 'audio production') return 'fa-solid fa-microphone-lines';
+    if (artType === 'media') return 'fa-solid fa-photo-film';
+    if (artType === 'image') return 'fa-solid fa-image';
+    if (artType === 'video') return 'fa-solid fa-video';
+    if (artType === 'audio') return 'fa-solid fa-volume-high';
     if (artType.includes('sheet') || artType.includes('excel')) return 'fa-solid fa-file-excel';
     if (artType.includes('slide') || artType.includes('present')) return 'fa-solid fa-display';
     if (artType.includes('whiteboard')) return 'fa-solid fa-chalkboard';

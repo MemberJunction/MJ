@@ -23,14 +23,26 @@ import {
 } from '@memberjunction/core-entities';
 import { EscapeSQLString, UUIDsEqual } from '@memberjunction/global';
 import { GraphQLDataProvider, GraphQLFileStorageClient } from '@memberjunction/graphql-dataprovider';
-import { ArtifactFileService, DocumentImportExportService, SlideDeckExportService } from '@memberjunction/ng-artifacts';
+import {
+  ArtifactFileService,
+  CreateStarterMediaProjectSpec,
+  DocumentImportExportService,
+  SlideDeckExportService,
+} from '@memberjunction/ng-artifacts';
 import { CollectionPermissionService } from './collection-permission.service';
 import { GraphQLAttachmentBlobStore } from './graphql-attachment-blob-store';
 
 /**
  * First-class blank artifact starter templates surfaced in the Library Hub & Create dialog.
  */
-export type LibraryStarterKind = 'document' | 'spreadsheet' | 'presentation' | 'query';
+export type LibraryStarterKind =
+  | 'document'
+  | 'spreadsheet'
+  | 'presentation'
+  | 'query'
+  | 'image_production'
+  | 'video_production'
+  | 'audio_production';
 
 /**
  * Export formats supported when publishing a native Library artifact version directly to an external Connected Drive.
@@ -346,6 +358,24 @@ export class LibraryCreationService {
           types.find((t) => t.Name.toLowerCase() === 'sql') ??
           types.find((t) => t.ContentType?.toLowerCase() === 'application/sql')
         );
+      case 'image_production':
+        return (
+          types.find((t) => t.Name.toLowerCase() === 'image production') ??
+          types.find((t) => t.Name.toLowerCase() === 'media') ??
+          types.find((t) => t.DriverClass === 'MediaStudioViewerPlugin')
+        );
+      case 'video_production':
+        return (
+          types.find((t) => t.Name.toLowerCase() === 'video production') ??
+          types.find((t) => t.DriverClass === 'VideoProductionViewerPlugin') ??
+          types.find((t) => t.Name.toLowerCase() === 'media')
+        );
+      case 'audio_production':
+        return (
+          types.find((t) => t.Name.toLowerCase() === 'audio production') ??
+          types.find((t) => t.Name.toLowerCase() === 'media') ??
+          types.find((t) => t.DriverClass === 'MediaStudioViewerPlugin')
+        );
       default: {
         const exhaustiveCheck: never = kind;
         return exhaustiveCheck;
@@ -395,6 +425,27 @@ export class LibraryCreationService {
           'FROM [__mj].[vwEntities]',
           'ORDER BY __mj_UpdatedAt DESC;',
         ].join('\n');
+
+      case 'image_production':
+        return JSON.stringify(
+          CreateStarterMediaProjectSpec('image', `media-img-${Date.now().toString(36)}`, cleanTitle),
+          null,
+          2,
+        );
+
+      case 'video_production':
+        return JSON.stringify(
+          CreateStarterMediaProjectSpec('video', `media-vid-${Date.now().toString(36)}`, cleanTitle),
+          null,
+          2,
+        );
+
+      case 'audio_production':
+        return JSON.stringify(
+          CreateStarterMediaProjectSpec('audio', `media-aud-${Date.now().toString(36)}`, cleanTitle),
+          null,
+          2,
+        );
 
       default: {
         const exhaustiveCheck: never = kind;
@@ -1500,6 +1551,12 @@ export class LibraryCreationService {
         return 'Untitled Presentation';
       case 'query':
         return 'Untitled Data Query';
+      case 'image_production':
+        return 'Untitled Image Production';
+      case 'video_production':
+        return 'Untitled Video Production';
+      case 'audio_production':
+        return 'Untitled Audio Production';
       default: {
         const exhaustiveCheck: never = kind;
         return exhaustiveCheck;

@@ -77,10 +77,11 @@ class MockCollectionProvider extends DatabaseProviderBase {
             });
         this._entities = [
             mkEntity('e-ca', 'MJ: Collection Artifacts', 'CollectionArtifact', 'vwCollectionArtifacts', ['CollectionID', 'ArtifactVersionID']),
-            mkEntity('e-ver', 'MJ: Artifact Versions', 'ArtifactVersion', 'vwArtifactVersions', ['ArtifactID']),
+            mkEntity('e-ver', 'MJ: Artifact Versions', 'ArtifactVersion', 'vwArtifactVersions', ['ArtifactID', 'FileID']),
             mkEntity('e-col', 'MJ: Collections', 'Collection', 'vwCollections', ['OwnerID', 'ParentID']),
             mkEntity('e-cperm', 'MJ: Collection Permissions', 'CollectionPermission', 'vwCollectionPermissions', ['CollectionID', 'CanRead', 'CanEdit', 'CanDelete', 'CanShare']),
-            mkEntity('e-glink', 'MJ: Artifact Guest Share Links', 'ArtifactGuestShareLink', 'vwArtifactGuestShareLinks', ['ArtifactID', 'TokenHash'])
+            mkEntity('e-glink', 'MJ: Artifact Guest Share Links', 'ArtifactGuestShareLink', 'vwArtifactGuestShareLinks', ['ArtifactID', 'TokenHash']),
+            mkEntity('e-rend', 'MJ: Artifact Renditions', 'ArtifactRendition', 'vwArtifactRenditions', ['SourceArtifactVersionID', 'OutputArtifactVersionID', 'FileID', 'ContainsRestrictedData', 'DataPolicyJSON'])
         ];
     }
 

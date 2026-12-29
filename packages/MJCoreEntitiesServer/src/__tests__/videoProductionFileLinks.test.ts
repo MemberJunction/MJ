@@ -2008,4 +2008,208 @@ describe('videoProductionFileLinks — MJ: File Entity Record Links, provenance,
         expect(repairRes.LinkedFileIDs).toEqual([MP4_16_9]);
         expect(savedRepairLinks).toEqual([MP4_16_9]);
     });
+
+    it('extracts MediaProjectSpec Video Production FileIDs and PosterFileID, keeps BrandKit and tombstone exclusions, and rejects unreadable files (F-2)', async () => {
+        const TRACK_FILE_ID = '10101010-1010-4010-8010-101010101010';
+        const RENDITION_FILE_ID = '20202020-2020-4020-8020-202020202020';
+        const BINDING_SNAPSHOT_ID = '30303030-3030-4030-8030-303030303030';
+        const TOMBSTONED_SOURCE_ID = '40404040-4040-4040-8040-404040404040';
+        const TOMBSTONED_TRACK_ID = '50505050-5050-4050-8050-505050505050';
+
+        const makeMediaSpecJson = (extraTrackFileId?: string): string =>
+            JSON.stringify({
+                SpecVersion: '1.0',
+                ProjectID: 'icf-q3-video-media',
+                Title: 'ICF Q3 Civic Transit Film',
+                MediaKind: 'video',
+                TimebaseTicksPerSecond: 1000,
+                SourcesById: {
+                    'gen-bg': {
+                        SourceID: 'gen-bg',
+                        Kind: 'file',
+                        Label: 'Generated plaza backdrop',
+                        FileID: GEN_ASSET_ID,
+                        Provenance: 'Generated',
+                    },
+                    'brand-logo': {
+                        SourceID: 'brand-logo',
+                        Kind: 'brand-asset',
+                        Label: 'ICF Logo',
+                        FileID: BRAND_ASSET_ID,
+                        Provenance: 'BrandKit',
+                    },
+                    'deleted-src': {
+                        SourceID: 'deleted-src',
+                        Kind: 'file',
+                        Label: 'Removed backdrop',
+                        FileID: TOMBSTONED_SOURCE_ID,
+                        Provenance: 'Supplied',
+                        DeletedAt: '2026-10-01T12:00:00.000Z',
+                    },
+                },
+                DataBindingsById: {
+                    'bind-kpi': {
+                        BindingID: 'bind-kpi',
+                        Key: 'kpi.ridership',
+                        SourceKind: 'Query',
+                        SnapshotFileID: BINDING_SNAPSHOT_ID,
+                    },
+                },
+                RenditionsById: {
+                    'ren-16x9': {
+                        RenditionID: 'ren-16x9',
+                        FileID: RENDITION_FILE_ID,
+                        Format: 'mp4',
+                    },
+                },
+                Video: {
+                    Status: 'Delivered',
+                    Brief: {
+                        OneSentence: 'ICF Q3 corridor briefing',
+                        Audience: 'ICF Directors',
+                        Purpose: 'Funding approval',
+                        TargetDurationTicks: 20_000,
+                        Formats: ['16:9', '9:16'],
+                    },
+                    SpeakersById: {},
+                    BeatsById: {},
+                    NarrationLinesById: { 'line-1': 'Hello from Claire Dubois.' },
+                    LineMetaById: {
+                        'line-1': {
+                            LineID: 'line-1',
+                            BeatID: 'beat-1',
+                            OrderKey: 'V',
+                            AudioFileID: STEM_ID,
+                        },
+                        'line-inline': {
+                            LineID: 'line-inline',
+                            BeatID: 'beat-1',
+                            OrderKey: 'W',
+                            AudioFileID: 'inline:11111111-1111-4111-8111-111111111111',
+                        },
+                    },
+                    AudioTracksById: {
+                        'track-sfx': {
+                            TrackID: 'track-sfx',
+                            OrderKey: 'V',
+                            Kind: 'sfx',
+                            StartTicks: 1000,
+                            FileID: extraTrackFileId ?? TRACK_FILE_ID,
+                        },
+                        'track-deleted': {
+                            TrackID: 'track-deleted',
+                            OrderKey: 'W',
+                            Kind: 'music',
+                            StartTicks: 0,
+                            FileID: TOMBSTONED_TRACK_ID,
+                            DeletedAt: '2026-10-01T12:00:00.000Z',
+                        },
+                    },
+                    CaptionsMode: 'Sidecar',
+                    DataSnapshot: {
+                        FileID: SNAPSHOT_ID,
+                        AsOf: '2026-10-01T00:00:00.000Z',
+                        Sources: ['ICF Audit'],
+                    },
+                    Review: {
+                        Gates: [],
+                        Rounds: [
+                            {
+                                RoundNumber: 1,
+                                ContactSheetFileIDs: { '16:9': [REVIEW_ROUND_SHEET_ID] },
+                            },
+                        ],
+                    },
+                    OutputManifest: {
+                        Videos: {
+                            '16:9': { Format: '16:9', FileID: MP4_16_9 },
+                            '9:16': { Format: '9:16', FileID: MP4_9_16 },
+                        },
+                        PosterFileID: POSTER_ID,
+                        CaptionsFileID: CAPTIONS_ID,
+                        ContactSheetFileIDs: {
+                            '16:9': [SHEET_ID, 'inline:22222222-2222-4222-8222-222222222222'],
+                        },
+                    },
+                },
+            });
+
+        const mediaJson = makeMediaSpecJson();
+        const extractedIds = ExtractVideoProductionFileIDsFromJson(mediaJson);
+        const expectedIds = [
+            GEN_ASSET_ID,
+            RENDITION_FILE_ID,
+            BINDING_SNAPSHOT_ID,
+            MP4_16_9,
+            MP4_9_16,
+            POSTER_ID,
+            CAPTIONS_ID,
+            SHEET_ID,
+            REVIEW_ROUND_SHEET_ID,
+            SNAPSHOT_ID,
+            STEM_ID,
+            TRACK_FILE_ID,
+        ];
+        expect(extractedIds).toEqual(expect.arrayContaining(expectedIds));
+        expect(extractedIds).toHaveLength(expectedIds.length);
+        expect(extractedIds).not.toContain(BRAND_ASSET_ID);
+        expect(extractedIds).not.toContain(TOMBSTONED_SOURCE_ID);
+        expect(extractedIds).not.toContain(TOMBSTONED_TRACK_ID);
+        expect(ExtractVideoProductionPosterFileIDFromJson(mediaJson)).toBe(POSTER_ID);
+
+        // PrepareVideoProductionVersionSaveConfig stamps posterFileId + managedVideoFileIds and Reconcile creates links
+        const { provider, createdLinks } = createProviderMock();
+        mockRunView
+            .mockResolvedValueOnce({ Success: true, Results: [] }) // existing links
+            .mockResolvedValueOnce({ Success: true, Results: expectedIds.map((ID) => ({ ID })) }); // caller readable
+        const prep = await PrepareVideoProductionVersionSaveConfig({
+            ArtifactID: ARTIFACT_ID,
+            RawConfiguration: null,
+            Content: mediaJson,
+            Provider: provider,
+            Actor: UI_AUTHOR,
+            IsSystemActor: false,
+        });
+        expect(prep.Success).toBe(true);
+        expect(prep.DesiredFileIDs).toEqual(expect.arrayContaining(expectedIds));
+        const parsedCfg = JSON.parse(prep.Configuration ?? '{}') as {
+            posterFileId?: string;
+            managedVideoFileIds?: string[];
+        };
+        expect(parsedCfg.posterFileId).toBe(POSTER_ID);
+        expect(parsedCfg.managedVideoFileIds).toEqual(expect.arrayContaining(expectedIds));
+
+        mockRunView.mockResolvedValueOnce({ Success: true, Results: [] }); // existing links
+        const rec = await ReconcileVideoProductionArtifactFileLinks({
+            ArtifactID: ARTIFACT_ID,
+            CurrentContent: mediaJson,
+            PreviousContent: null,
+            CurrentConfiguration: prep.Configuration,
+            Provider: provider,
+            Actor: UI_AUTHOR,
+            IsSystemActor: false,
+            PreVerifiedAuthorizedFileIDs: prep.DesiredFileIDs,
+        });
+        expect(rec.Success).toBe(true);
+        expect(createdLinks.map((l) => l.FileID)).toEqual(expect.arrayContaining(expectedIds));
+
+        // Unreadable FileID inside MediaProjectSpec AudioTracksById fails closed before save
+        const badMediaJson = makeMediaSpecJson(VICTIM_SECRET_FILE_ID);
+        mockRunView
+            .mockResolvedValueOnce({ Success: true, Results: [] })
+            .mockResolvedValueOnce({
+                Success: true,
+                Results: expectedIds.filter((id) => id !== TRACK_FILE_ID).map((ID) => ({ ID })),
+            });
+        const badPrep = await PrepareVideoProductionVersionSaveConfig({
+            ArtifactID: ARTIFACT_ID,
+            RawConfiguration: null,
+            Content: badMediaJson,
+            Provider: provider,
+            Actor: UI_AUTHOR,
+            IsSystemActor: false,
+        });
+        expect(badPrep.Success).toBe(false);
+        expect(badPrep.RejectedFileIDs).toEqual([VICTIM_SECRET_FILE_ID]);
+    });
 });
