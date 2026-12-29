@@ -247,14 +247,25 @@ export class OmnibarSearchProvider extends OmnibarProvider {
         const isFile = item.ResultType === 'storage-file';
         const nav: OmnibarNavPayload = isFile
             ? { kind: 'file', fileName: item.Title, rawMetadata: item.RawMetadata }
-            : { kind: 'record', entityName: item.EntityName, recordId: item.RecordID };
+            : { kind: 'record', entityName: item.EntityName, recordId: item.RecordID, rawMetadata: item.RawMetadata };
+        const rawSentinel = `${item.EntityName} Record`;
+        const friendlyFallback = `${item.EntityDisplayName || item.EntityName} Record`;
+        const displayTitle = (item.Title && item.Title !== rawSentinel)
+            ? item.Title
+            : ((item.RecordName && item.RecordName !== rawSentinel) ? item.RecordName : friendlyFallback);
+        const snippet = item.Snippet?.replace(/\s+/g, ' ').trim() ?? '';
+        const hasUsefulSnippet = snippet.length > 0
+            && !snippet.startsWith('Matched from index ')
+            && !snippet.startsWith('Matched in ');
+        const entityLabel = item.EntityDisplayName || item.EntityName;
+        const description = hasUsefulSnippet ? `${entityLabel} · ${snippet}` : entityLabel;
         return {
             type: groupForResult(item).toLowerCase(),
             id: `${item.EntityName}:${item.RecordID}`,
-            name: item.Title,
-            displayName: item.Title,
-            description: item.Snippet || item.EntityName,
-            icon: iconForResult(item),
+            name: displayTitle,
+            displayName: displayTitle,
+            description,
+            icon: item.EntityIcon || iconForResult(item),
             data: {
                 [OMNIBAR_NAV_KEY]: nav,
                 group: groupForResult(item),

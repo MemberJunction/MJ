@@ -427,6 +427,7 @@ export class EntityVectorSyncer extends VectorBase {
     TemplateEngineServer.Instance.SetupNunjucks();
     const validEntries: { text: string; record: Record<string, unknown> }[] = [];
 
+    let blankOutputCount = 0;
     for (const entityData of batch) {
       // No pre-validation — entity records commonly have null fields (e.g. Bio, State)
       // and the Nunjucks templates handle missing data gracefully via {% if Field %} conditionals.
@@ -435,12 +436,22 @@ export class EntityVectorSyncer extends VectorBase {
         template, templateContent, entityData, true, true, { ContextUser: contextUser }
       );
       if (result.Success) {
-        validEntries.push({ text: result.Output, record: entityData });
+        if (result.Output && result.Output.trim().length > 0) {
+          validEntries.push({ text: result.Output, record: entityData });
+        } else {
+          blankOutputCount++;
+        }
       } else {
         const recordID = String(entityData.__mj_recordID ?? entityData.ID ?? 'unknown');
         LogError(`Error rendering template for record ${recordID}`, undefined, result.Message);
         renderErrors.push({ RecordID: recordID, Message: result.Message });
       }
+    }
+
+    if (blankOutputCount > 0) {
+      LogStatus(
+        `EntityVectorSyncer: skipped ${blankOutputCount} record(s) whose rendered template "${template.Name}" produced empty text.`
+      );
     }
 
     if (validEntries.length === 0) {
