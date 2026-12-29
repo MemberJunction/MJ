@@ -66,14 +66,14 @@ describe('MediaProductionArtifactPreviewComponent (DOM)', () => {
     });
     imgSpec.Image.VariantsById['var-1'] = {
       VariantID: 'var-1',
-      OrderKey: 'V',
+      IterationID: 'iter-1',
       Label: 'Editorial Take 1',
       FileID: '44444444-4444-4444-8444-444444444444',
       Format: 'png',
       Width: 1600,
       Height: 900,
       IsSelected: true,
-      Status: 'Ready',
+      IsPublished: false,
     };
 
     const version = {
@@ -96,6 +96,6 @@ describe('MediaProductionArtifactPreviewComponent (DOM)', () => {
     expect(fixture.componentInstance.MediaKind).toBe('image');
     expect(fixture.componentInstance.VariantCount).toBe(1);
     expect(fixture.componentInstance.PrimaryImageUrl).toContain('44444444-4444-4444-8444-444444444444');
-    expect(query<HTMLImageElement>(fixture, 'img')?.getAttribute('src')).toContain('44444444-4444-4444-8444-444444444444');
+    expect((query(fixture, 'img') as HTMLImageElement | null)?.getAttribute('src')).toContain('44444444-4444-4444-8444-444444444444');
   });
 });

@@ -49,19 +49,19 @@ describe('MediaBrandKitPickerModalComponent (DOM)', () => {
     expect(text(fixture, '[data-testid="brand-kit-prompt-reason"]')).toContain('Select a Brand Kit');
     expect(queryAll(fixture, '.mbk-card').length).toBe(2);
 
-    const kitBBtn = query<HTMLButtonElement>(fixture, `[data-testid="brand-kit-option-${kitB.BrandKit.ID}"]`);
+    const kitBBtn = query(fixture, `[data-testid="brand-kit-option-${kitB.BrandKit.ID}"]`) as HTMLButtonElement | null;
     expect(kitBBtn).not.toBeNull();
     kitBBtn!.click();
     fixture.detectChanges();
     expect(kitBBtn!.getAttribute('aria-checked')).toBe('true');
 
-    const confirmBtn = query<HTMLButtonElement>(fixture, '[data-testid="brand-kit-picker-confirm"]');
+    const confirmBtn = query(fixture, '[data-testid="brand-kit-picker-confirm"]') as HTMLButtonElement | null;
     expect(confirmBtn).not.toBeNull();
     confirmBtn!.click();
     expect(selectedSpy).toHaveBeenCalledTimes(1);
     expect(selectedSpy.mock.calls[0][0].BrandKit.ID).toBe(kitB.BrandKit.ID);
 
-    const cancelBtn = query<HTMLButtonElement>(fixture, '[data-testid="brand-kit-picker-cancel"]');
+    const cancelBtn = query(fixture, '[data-testid="brand-kit-picker-cancel"]') as HTMLButtonElement | null;
     cancelBtn!.click();
     expect(cancelSpy).toHaveBeenCalledTimes(1);
   });

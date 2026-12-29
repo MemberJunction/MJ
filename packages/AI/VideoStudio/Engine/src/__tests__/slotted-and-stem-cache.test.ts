@@ -261,7 +261,8 @@ describe('Video Studio slotted zero-LLM re-render, gate preservation, and speech
     it('RunNarrationPipeline reuses cached stems by content digest so unchanged lines incur 0 redundant TTS calls', async () => {
         mockRunTextToSpeech.mockReset();
         const makeSpeechResult = (durationSec: number): SpeechResult => {
-            const res = new SpeechResult(true, new Date(), new Date());
+            const res = new SpeechResult();
+            res.success = true;
             res.data = Buffer.from('FAKE-MP3-STEM-BYTES');
             res.usage = { unitKind: 'Seconds', inputUnits: 0, outputUnits: durationSec } as SpeechResult['usage'];
             const align: SpeechAlignment = {

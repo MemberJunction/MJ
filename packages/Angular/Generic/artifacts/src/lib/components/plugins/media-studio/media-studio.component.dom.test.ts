@@ -137,7 +137,8 @@ function createSampleImageSpec(withBrandKitId?: string): ImageMediaProjectSpec {
     Format: 'png',
     Label: 'Twilight Glass A',
     IsSelected: true,
-    Provenance: { Provider: 'Google', Model: 'imagen-4', Cost: 0.04 },
+    IsPublished: false,
+    Provenance: { ModelID: 'imagen-4', Cost: 0.04 },
   };
   spec.Image.VariantsById['var-2'] = {
     VariantID: 'var-2',
@@ -148,7 +149,8 @@ function createSampleImageSpec(withBrandKitId?: string): ImageMediaProjectSpec {
     Format: 'webp',
     Label: 'Morning Minimal B',
     IsSelected: false,
-    Provenance: { Provider: 'OpenAI', Model: 'gpt-image-1', Cost: 0.05 },
+    IsPublished: false,
+    Provenance: { ModelID: 'gpt-image-1', Cost: 0.05 },
   };
   spec.Image.RegionAnnotations['ann-1'] = {
     AnnotationID: 'ann-1',
@@ -1868,6 +1870,7 @@ describe('Cycle 4 Regression Suite — Findings F-1, F-3, F-4, and F-6', () => {
       Height: 1080,
       Format: 'png',
       IsSelected: true,
+      IsPublished: false,
     };
     spec.DataBindingsById['bind-view-a'] = {
       BindingID: 'bind-view-a',
@@ -1998,6 +2001,7 @@ describe('Cycle 4 Regression Suite — Findings F-1, F-3, F-4, and F-6', () => {
       Height: 1080,
       Format: 'png',
       IsSelected: true,
+      IsPublished: false,
     };
     spec.DataBindingsById['bind-q'] = {
       BindingID: 'bind-q',
@@ -2293,6 +2297,7 @@ describe('Cycle 4 Regression Suite — Findings F-1, F-3, F-4, and F-6', () => {
       Height: 1080,
       Format: 'png',
       IsSelected: true,
+      IsPublished: false,
     };
 
     const fixture = renderComponentFixture(MediaStudioComponent, {

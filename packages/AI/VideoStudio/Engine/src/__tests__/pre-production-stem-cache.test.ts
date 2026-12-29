@@ -114,7 +114,8 @@ vi.mock('../storage.js', () => ({
 import { VideoStudioPreProductionAgent } from '../agents/pre-production-agent.js';
 
 function makeSpeechResult(text: string, durationSec: number): SpeechResult {
-    const res = new SpeechResult(true, new Date(), new Date());
+    const res = new SpeechResult();
+    res.success = true;
     res.data = Buffer.from(`MP3:${text}`);
     res.usage = { unitKind: 'Seconds', inputUnits: 0, outputUnits: durationSec } as SpeechResult['usage'];
     const chars = text.split('');
@@ -245,7 +246,7 @@ describe('VideoStudioPreProductionAgent durable user-scoped narration stem cache
         // Simulate MJ: Files RLS: each caller only sees Uploaded files they are authorized to read.
         vi.spyOn(RunView.prototype, 'RunView').mockImplementation(async (params, contextUser) => {
             if (params.EntityName === 'MJ: Files') {
-                const filter = params.ExtraFilter ?? '';
+                const filter = typeof params.ExtraFilter === 'string' ? params.ExtraFilter : '';
                 const nameMatch = /Name\s*=\s*'([^']+)'/.exec(filter);
                 const targetName = nameMatch?.[1];
                 const callerId = contextUser?.ID;

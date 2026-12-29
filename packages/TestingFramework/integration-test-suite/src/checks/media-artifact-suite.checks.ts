@@ -1,5 +1,4 @@
 import 'reflect-metadata';
-import { ArtifactFileResolver } from '@memberjunction/server';
 import { UserCache } from '@memberjunction/generic-database-provider';
 /** IT260 exercises the MJ Media Artifact Suite (Image, Video, Audio, Renditions, Brand Kit, CRDT, Tools, Synthesis & Security) in memory with fictional ICF fixtures. */
 import { MediaToolLibrary } from '@memberjunction/ai-agents';
@@ -435,7 +434,30 @@ async function checkSynthesisAndRestrictedRenditionGuard(): Promise<void> {
 
 
 async function checkPublishMediaRenditionResolver(): Promise<void> {
-    const resolver = new ArtifactFileResolver();
+    // Load @memberjunction/server lazily inside MAS5 so importing this module in DB-free unit tests
+    // never triggers server config validation at module load time.
+    const envKeys = ['DB_DATABASE', 'DB_USERNAME', 'DB_PASSWORD'] as const;
+    const savedEnv = new Map<string, string | undefined>();
+    for (const k of envKeys) {
+        if (!process.env[k]) {
+            savedEnv.set(k, process.env[k]);
+            process.env[k] = 'it260-placeholder';
+        }
+    }
+    let ArtifactFileResolverCtor: (typeof import('@memberjunction/server'))['ArtifactFileResolver'];
+    try {
+        const mod = await import('@memberjunction/server');
+        ArtifactFileResolverCtor = mod.ArtifactFileResolver;
+    } finally {
+        for (const [k, prev] of savedEnv.entries()) {
+            if (prev === undefined) {
+                delete process.env[k];
+            } else {
+                process.env[k] = prev;
+            }
+        }
+    }
+    const resolver = new ArtifactFileResolverCtor();
     const srcArtifactId = '11111111-1111-4111-8111-1111111111a1';
     const srcVersionId = '22222222-2222-4222-8222-2222222222a1';
     const srcFileId = '33333333-3333-4333-8333-3333333333a1';
@@ -452,31 +474,31 @@ async function checkPublishMediaRenditionResolver(): Promise<void> {
         Title: 'ICF Summit Hero Poster',
     };
 
-    // Auth-negative 1: unauthenticated caller must be refused
-    let unauthThrew = false;
+    // Auth-negative 1: unauthenticated caller must be refused with Unauthorized
+    let unauthErr = '';
     try {
         await resolver.PublishMediaRendition(baseInput, {
             userPayload: {},
             providers: [],
         } as never);
-    } catch {
-        unauthThrew = true;
+    } catch (err) {
+        unauthErr = err instanceof Error ? err.message : String(err);
     }
-    Assert(unauthThrew, 'PublishMediaRendition must reject unauthenticated callers');
+    Assert(/unauthorized/i.test(unauthErr), `PublishMediaRendition must reject unauthenticated callers with Unauthorized (got: ${unauthErr})`);
 
-    // Auth-negative 2: impersonation session must be refused
-    let impThrew = false;
+    // Auth-negative 2: impersonation session must be refused with impersonation error
+    let impErr = '';
     try {
         await resolver.PublishMediaRendition(baseInput, {
             userPayload: { userRecord: icfProducer(), impersonationSession: { apiKeyId: 'imp-it260', actorUserId: icfProducer().ID, targetUserId: icfProducer().ID, mode: 'RW' } },
             providers: [],
         } as never);
-    } catch {
-        impThrew = true;
+    } catch (err) {
+        impErr = err instanceof Error ? err.message : String(err);
     }
-    Assert(impThrew, 'PublishMediaRendition must reject impersonation sessions');
+    Assert(/impersonat/i.test(impErr), `PublishMediaRendition must reject impersonation sessions (got: ${impErr})`);
 
-    // Auth-negative 3: magic-link anonymous user must be refused
+    // Auth-negative 3: magic-link anonymous user must be refused with access-denied error
     const magicUser = new UserInfo(undefined, {
         ID: '66666666-6666-4666-8666-666666666666',
         Name: 'Magic Link Guest',
@@ -488,18 +510,18 @@ async function checkPublishMediaRenditionResolver(): Promise<void> {
     const origGetUser = (resolver as unknown as { GetUserFromPayload: (p: unknown) => UserInfo | null }).GetUserFromPayload;
     const origCheckApiScope = (resolver as unknown as { CheckAPIKeyScopeAuthorization: (...args: unknown[]) => Promise<void> }).CheckAPIKeyScopeAuthorization;
     (resolver as unknown as { GetUserFromPayload: (p: unknown) => UserInfo | null }).GetUserFromPayload = () => magicUser;
-    let magicThrew = false;
+    let magicErr = '';
     try {
         await resolver.PublishMediaRendition(baseInput, {
             userPayload: { email: magicUser.Email },
             providers: [],
         } as never);
-    } catch {
-        magicThrew = true;
+    } catch (err) {
+        magicErr = err instanceof Error ? err.message : String(err);
     } finally {
         (resolver as unknown as { GetUserFromPayload: (p: unknown) => UserInfo | null }).GetUserFromPayload = origGetUser;
     }
-    Assert(magicThrew, 'PublishMediaRendition must reject magic-link anonymous callers');
+    Assert(/access denied|not permitted|permission/i.test(magicErr), `PublishMediaRendition must reject magic-link anonymous callers (got: ${magicErr})`);
 
     // Happy-path: authorized ICF producer invokes PublishMediaRendition via resolver
     const producer = icfProducer();

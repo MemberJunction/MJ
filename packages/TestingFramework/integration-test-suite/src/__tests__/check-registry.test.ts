@@ -446,7 +446,7 @@ describe('migrated bundles (coverage-loss guard)', () => {
         ['eval-architect', EvalArchitectChecks, 6], // EA1-EA6 .mjdiag adapter & PII scrubbing, held-out split enforcement, atomic BoundApprovalRequest claim, EvalArchitectOrchestrator, synthesizer quarantine, and entity metadata round-trip (IT248)
         ['harbor-substrate-driver', HarborSubstrateDriverChecks, 6], // HSD1-HSD6 HarborTaskDriver strictly over SubstrateSandboxProvider, fail-closed isolation invariants, separate clean verifier sandbox, zero local fallback, secret stripping, guaranteed Finalize cleanup, and actor-collision rejection (IT249)
         ['workflow-artifact-studio', WorkflowArtifactStudioChecks, 3], // WAS1-WAS3 draft tools, preview isolation and publication guards (IT250)
-        ['media-artifact-suite', MediaArtifactSuiteChecks, 4], // MAS1-MAS4 Media tools, CRDT/BrandKit/anchors, Video compat/scene compiler/stem cache, synthesis & restricted rendition guard (IT260)
+        ['media-artifact-suite', MediaArtifactSuiteChecks, 5], // MAS1-MAS5 Media tools, CRDT/BrandKit/anchors, Video compat/scene compiler/stem cache, synthesis & restricted rendition guard (IT260)
         ['graphql-resolver-pen-it', GraphQLResolverPenItChecks, 4], // GR1-GR4 GraphQL Resolver Auth & IDOR Matrix (IT-MJ-0351)
         ['graphql-wire-auth-ws-pen-it', GraphQLWireAuthWsPenItChecks, 4], // WA1-WA4 Live-Wire HTTP/WS JWT & Subscription Isolation Pen-IT (IT-MJ-0352)
         ['graphql-fls-sqli-xss-pen-it', GraphQLFlsSqliXssPenItChecks, 5], // FS1-FS5 FLS Exfiltration, SQLi Escape & Stored-XSS Pen-IT (IT-MJ-0353)
@@ -874,7 +874,7 @@ describe('ALL-bundle coverage-loss guard (auto-derived from the registry)', () =
         'widget-guest-isolation': 6,
         'work-bus-core': 10,
         'work-queue-runtime': 24,
-        'media-artifact-suite': 4,
+        'media-artifact-suite': 5,
         'workflow-artifact-studio': 3,
         'workflow-demo-agents': 5,
     };

@@ -142,7 +142,7 @@ Following MJ's `L0 -> L1 -> L2 -> L3` UI layering (`guides/UI_LAYERING_GUIDE.md`
 | **Video/Audio/Image Engines** | `cd packages/AI/VideoStudio/Core && pnpm test` · `Engine` · `RenderWorker` | `VideoGenerationSpec` 1.0 round-trip, `CompileScene`, `ClearStaleEvidence`, `ComputeNarrationStemDigest`, `AudioBriefingRenderer` (FFmpeg), `ImageProductionEngine` |
 | **Agent Tools & Server Security** | `packages/AI/Agents`, `MJCoreEntities`, `MJCoreEntitiesServer`, `MJServer` | `MediaToolLibrary`, `ArtifactSynthesisEngine`, `RestrictedRenditionAudienceGuard`, `MediaCollaboration`, `MediaStreamHandler`, `ArtifactWorkspaceChannelServer` |
 | **Angular UI (L1/L2/L3)** | `ng-media-player`, `ng-artifacts`, `ng-conversations`, `ng-dashboards`, `ng-explorer-core` | `<mj-media-studio>` DOM tests, save-conflict & double-submit guards, Docs/Slides embeds, `ArtifactNavigationAnchor` |
-| **Integration Suite (`IT260`)** | `pnpm mj test run "IT260 - Media Artifact Suite (Image, Video, Audio, Renditions & Tools)"` | End-to-end deterministic contract verification (`MAS1`–`MAS4`) registered in `Integration Tests — Deterministic` |
+| **Integration Suite (`IT260`)** | `pnpm mj test run "IT260 - MJ Media Artifact Suite (Image, Video, Audio, Renditions, Brand Kit and CRDT)"` | End-to-end deterministic contract verification (`MAS1`–`MAS5`) registered in `Integration Tests — Deterministic` |
 | **Clean-Room Migrations** | SQL Server + PostgreSQL (`migrations/v6` & `migrations-pg/v6`) | `MJ: Artifact Renditions` DDL, `Conversation.AnchorType` constraint, RLS triggers & policies |
 
 ---

@@ -189,7 +189,7 @@ function buildMockProvider(renditions: MockRenditionRow[]): IMetadataProvider {
     return {
         RunView: vi.fn(async (params: RunViewParams) => {
             if (params.EntityName === 'MJ: Artifact Renditions') {
-                const filter = params.ExtraFilter ?? '';
+                const filter = typeof params.ExtraFilter === 'string' ? params.ExtraFilter : '';
                 const matched = renditions.filter(
                     (r) =>
                         filter.includes(r.SourceArtifactVersionID) &&

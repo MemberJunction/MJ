@@ -1827,7 +1827,9 @@ export class ServerMediaToolRuntimeHost implements IMediaToolRuntimeHost {
                     }
                     throw vidRendErr;
                 }
-                persistedRenditionCount += 1;
+                if (!upserted.PreservedPublished) {
+                    persistedRenditionCount += 1;
+                }
                 renditionId = upserted.RenditionID;
                 finalFileId = upserted.FileID;
                 finalStatus = upserted.Status;

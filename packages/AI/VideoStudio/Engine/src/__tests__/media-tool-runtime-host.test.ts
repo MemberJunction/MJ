@@ -128,16 +128,17 @@ function buildMockProvider(
     return {
         RunView: vi.fn(async (params: RunViewParams) => {
             if (params.EntityName === 'MJ: Artifact Versions') {
-                const artIdMatch = /ArtifactID\s*(?:=|IN)\s*\(?\s*'([^']+)'/i.exec(params.ExtraFilter ?? '');
+                const filterStr = typeof params.ExtraFilter === 'string' ? params.ExtraFilter : '';
+                const artIdMatch = /ArtifactID\s*(?:=|IN)\s*\(?\s*'([^']+)'/i.exec(filterStr);
                 return { Success: true, Results: [{ ID: VERSION_ID, ArtifactID: artIdMatch?.[1] ?? ARTIFACT_ID }] };
             }
             if (params.EntityName === 'MJ: Artifact Renditions') {
-                const hit = findExistingRow(params.ExtraFilter ?? '');
+                const hit = findExistingRow(typeof params.ExtraFilter === 'string' ? params.ExtraFilter : '');
                 return { Success: true, Results: hit ? [hit] : [] };
             }
             if (params.EntityName === 'MJ: Files') {
-                const nameMatch = /Name\s*=\s*'([^']+)'/.exec(params.ExtraFilter ?? '');
-                const idMatch = /ID\s*=\s*'([^']+)'/.exec(params.ExtraFilter ?? '');
+                const nameMatch = /Name\s*=\s*'([^']+)'/.exec((typeof params.ExtraFilter === 'string' ? params.ExtraFilter : ''));
+                const idMatch = /ID\s*=\s*'([^']+)'/.exec((typeof params.ExtraFilter === 'string' ? params.ExtraFilter : ''));
                 const filtered = storedFiles.filter((f) => {
                     if (nameMatch && f.Name !== nameMatch[1]) return false;
                     if (idMatch && f.ID !== idMatch[1]) return false;
@@ -199,7 +200,8 @@ function buildMockProvider(
 }
 
 function makeTtsSpeechResult(bytesLabel: string, durationSec: number): SpeechResult {
-    const res = new SpeechResult(true, new Date(), new Date());
+    const res = new SpeechResult();
+    res.success = true;
     res.data = Buffer.from(bytesLabel, 'utf8');
     res.usage = { unitKind: 'Seconds', inputUnits: 0, outputUnits: durationSec } as SpeechResult['usage'];
     const align: SpeechAlignment = {
@@ -691,7 +693,7 @@ describe('ServerMediaToolRuntimeHost production registration & request_rendition
                         },
                     },
                     RenderMetadata: {
-                        Renderer: 'HyperFrames',
+                        Renderer: 'HyperFrames' as const,
                         RendererVersion: '0.8.134',
                         Seed: 1,
                         Fps: 30,
@@ -720,7 +722,7 @@ describe('ServerMediaToolRuntimeHost production registration & request_rendition
                         },
                     },
                     RenderMetadata: {
-                        Renderer: 'HyperFrames',
+                        Renderer: 'HyperFrames' as const,
                         RendererVersion: '0.8.134',
                         Seed: 1,
                         Fps: 30,
@@ -745,7 +747,7 @@ describe('ServerMediaToolRuntimeHost production registration & request_rendition
         const synthVerRow = { ID: '34343434-3434-4343-8343-343434343434', ArtifactID: '12121212-1212-4121-8121-121212121212', VersionNumber: 1, Configuration: null };
         if (origRunView) {
             (provider as unknown as { RunView: (p: { EntityName: string; ExtraFilter?: string }) => Promise<{ Success: boolean; Results: unknown[] }> }).RunView = async (params) => {
-                if (params.EntityName === 'MJ: Artifact Versions' && (params.ExtraFilter ?? '').includes('12121212-1212-4121-8121-121212121212')) {
+                if (params.EntityName === 'MJ: Artifact Versions' && ((typeof params.ExtraFilter === 'string' ? params.ExtraFilter : '')).includes('12121212-1212-4121-8121-121212121212')) {
                     return { Success: true, Results: [synthVerRow] };
                 }
                 return origRunView(params);
@@ -755,7 +757,7 @@ describe('ServerMediaToolRuntimeHost production registration & request_rendition
             (provider as unknown as { RunViews: (ps: Array<{ EntityName: string; ExtraFilter?: string }>) => Promise<Array<{ Success: boolean; Results: unknown[] }>> }).RunViews = async (paramsList) => {
                 const results = await origRunViews(paramsList);
                 return paramsList.map((params, idx) =>
-                    params.EntityName === 'MJ: Artifact Versions' && (params.ExtraFilter ?? '').includes('12121212-1212-4121-8121-121212121212')
+                    params.EntityName === 'MJ: Artifact Versions' && ((typeof params.ExtraFilter === 'string' ? params.ExtraFilter : '')).includes('12121212-1212-4121-8121-121212121212')
                         ? { Success: true, Results: [synthVerRow] }
                         : results[idx]
                 );
@@ -1371,7 +1373,7 @@ describe('ServerMediaToolRuntimeHost production registration & request_rendition
                             },
                             PosterFileID: PRIOR_POSTER_FILE_ID,
                             RenderMetadata: {
-                                Renderer: 'HyperFrames',
+                                Renderer: 'HyperFrames' as const,
                                 RendererVersion: '0.8.134',
                                 Seed: 1,
                                 Fps: 30,
@@ -1416,7 +1418,7 @@ describe('ServerMediaToolRuntimeHost production registration & request_rendition
                         ContactSheetFileIDs: { '16:9': [PRIOR_CONTACT_FILE_ID] },
                         CaptionsFileID: PRIOR_CAPTIONS_FILE_ID,
                         RenderMetadata: {
-                            Renderer: 'HyperFrames',
+                            Renderer: 'HyperFrames' as const,
                             RendererVersion: '0.8.134',
                             Seed: 1,
                             Fps: 30,
@@ -2112,7 +2114,7 @@ describe('ServerMediaToolRuntimeHost production registration & request_rendition
                                 },
                             },
                             RenderMetadata: {
-                                Renderer: 'HyperFrames',
+                                Renderer: 'HyperFrames' as const,
                                 RendererVersion: '0.8.134',
                                 Seed: 1,
                                 Fps: 30,
@@ -2167,7 +2169,7 @@ describe('ServerMediaToolRuntimeHost production registration & request_rendition
                 return undefined;
             }),
             RunView: vi.fn(async (params: RunViewParams) => {
-                const filter = params.ExtraFilter ?? '';
+                const filter = typeof params.ExtraFilter === 'string' ? params.ExtraFilter : '';
                 if (params.EntityName === 'MJ: Artifact Versions' && filter.includes(SOURCE_ART_ID)) {
                     return { Success: true, Results: [{ ID: SOURCE_VER_ID, ArtifactID: SOURCE_ART_ID, FileID: null }] };
                 }
@@ -2180,7 +2182,7 @@ describe('ServerMediaToolRuntimeHost production registration & request_rendition
                     }
                     return { Success: true, Results: [] };
                 }
-                return originalRunView(params);
+                return (originalRunView as unknown as (p: RunViewParams) => Promise<{ Success: boolean; Results: unknown[] }>)(params);
             }),
         } as unknown as IMetadataProvider;
 
@@ -2304,7 +2306,7 @@ describe('ServerMediaToolRuntimeHost production registration & request_rendition
                         },
                     },
                     RenderMetadata: {
-                        Renderer: 'HyperFrames',
+                        Renderer: 'HyperFrames' as const,
                         RendererVersion: '0.8.134',
                         Seed: 1,
                         Fps: 30,
@@ -2368,10 +2370,11 @@ describe('ServerMediaToolRuntimeHost production registration & request_rendition
                     Status: 'Delivered' as const,
                     Output: {
                         Videos: {
-                            '16:9': { Format: '16:9', FileID: VID_16_9_FILE_ID, MimeType: 'video/mp4', Width: 1920, Height: 1080, DurationSeconds: 5, FileSizeBytes: 2048 },
-                            '9:16': { Format: '9:16', FileID: VID_9_16_FILE_ID, MimeType: 'video/mp4', Width: 1080, Height: 1920, DurationSeconds: 5, FileSizeBytes: 2048 },
+                            '16:9': { Format: '16:9' as const, FileID: VID_16_9_FILE_ID, MimeType: 'video/mp4', Width: 1920, Height: 1080, DurationSeconds: 5, FileSizeBytes: 2048 },
+                            '9:16': { Format: '9:16' as const, FileID: VID_9_16_FILE_ID, MimeType: 'video/mp4', Width: 1080, Height: 1920, DurationSeconds: 5, FileSizeBytes: 2048 },
                         },
-                        Source: { 'index.html': '<html><body>ICF Scene</body></html>' },
+                        Source: { '16:9': { Html: '<html><body>ICF Scene</body></html>', Files: { 'index.html': '<html><body>ICF Scene</body></html>' } } as unknown as NonNullable<NonNullable<VideoGenerationSpec['Output']>['Source']>['16:9'] },
+                        RenderMetadata: { Renderer: 'HyperFrames' as const, RendererVersion: '0.8.134', Seed: 1, Fps: 30, DurationByFormat: { '16:9': 5, '9:16': 5 }, RenderedAt: new Date().toISOString() },
                     },
                 },
             }));
@@ -2381,7 +2384,8 @@ describe('ServerMediaToolRuntimeHost production registration & request_rendition
             const deletedFileIds: string[] = [];
             const savedRenditions: Array<Record<string, unknown>> = [];
             const base = buildMockProvider(savedRenditions);
-            const provider: IMetadataProvider = {
+            const baseRunView = (base as unknown as { RunView: (p: RunViewParams, u?: UserInfo) => Promise<unknown> }).RunView;
+            const provider = {
                 ...base,
                 RunView: vi.fn(async (params: RunViewParams) => {
                     if (params.EntityName === 'MJ: Artifact Versions') {
@@ -2389,8 +2393,8 @@ describe('ServerMediaToolRuntimeHost production registration & request_rendition
                             ? { Success: true, Results: [] }
                             : { Success: true, Results: [{ ID: VERSION_ID }] };
                     }
-                    return base.RunView(params, contextUser);
-                }) as unknown as IMetadataProvider['RunView'],
+                    return baseRunView(params, contextUser);
+                }),
                 GetEntityObject: vi.fn(async (entityName: string, user: UserInfo) => {
                     if (entityName === 'MJ: Files') {
                         let loadedId = '';
@@ -2427,8 +2431,8 @@ describe('ServerMediaToolRuntimeHost production registration & request_rendition
                         }) as unknown as BaseEntity;
                     }
                     return base.GetEntityObject(entityName, user);
-                }) as unknown as IMetadataProvider['GetEntityObject'],
-            };
+                }),
+            } as unknown as IMetadataProvider;
             return { provider, deletedFileIds, savedRenditions };
         };
 

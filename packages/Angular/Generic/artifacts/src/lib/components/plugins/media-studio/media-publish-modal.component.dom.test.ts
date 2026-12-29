@@ -16,6 +16,14 @@ function makeMeta(overrides: Partial<MediaStudioPublishMetadata> = {}): MediaStu
     EstimatedCost: 0.42,
     ContainsRestrictedData: false,
     RestrictedDataSummary: 'No restricted entity fields detected.',
+    RestrictedFields: [],
+    HasUnmappedRestrictedSources: false,
+    Width: 1920,
+    Height: 1080,
+    DurationSeconds: 120,
+    SizeBytes: 4096000,
+    RecipeKey: 'video-16x9-final',
+    RenditionID: '44444444-4444-4444-8444-444444444444',
     ...overrides,
   };
 }
@@ -40,12 +48,12 @@ describe('MediaPublishModalComponent (DOM)', () => {
     expect(text(fixture, '[data-testid="publish-audience"]')).toContain('ICF Executive Council');
     expect(text(fixture, '[data-testid="publish-estimated-cost"]')).toContain('$0.42 USD');
 
-    const audioBtn = query<HTMLButtonElement>(fixture, '[data-testid="publish-target-audio"]');
+    const audioBtn = query(fixture, '[data-testid="publish-target-audio"]') as HTMLButtonElement | null;
     expect(audioBtn).not.toBeNull();
     audioBtn!.click();
     expect(kindSpy).toHaveBeenCalledWith('Audio');
 
-    const confirmBtn = query<HTMLButtonElement>(fixture, '[data-testid="publish-confirm-btn"]');
+    const confirmBtn = query(fixture, '[data-testid="publish-confirm-btn"]') as HTMLButtonElement | null;
     expect(confirmBtn).not.toBeNull();
     expect(confirmBtn!.disabled).toBe(false);
     confirmBtn!.click();
@@ -74,10 +82,10 @@ describe('MediaPublishModalComponent (DOM)', () => {
 
     expect(query(fixture, '[data-testid="publish-restricted-data-disclosure"]')).not.toBeNull();
     expect(query(fixture, '[data-testid="publish-governance-unverified"]')).not.toBeNull();
-    const confirmBtn = query<HTMLButtonElement>(fixture, '[data-testid="publish-confirm-btn"]');
+    const confirmBtn = query(fixture, '[data-testid="publish-confirm-btn"]') as HTMLButtonElement | null;
     expect(confirmBtn!.disabled).toBe(true);
 
-    const retryBtn = query<HTMLButtonElement>(fixture, '[data-testid="publish-retry-governance-btn"]');
+    const retryBtn = query(fixture, '[data-testid="publish-retry-governance-btn"]') as HTMLButtonElement | null;
     retryBtn!.click();
     expect(retrySpy).toHaveBeenCalledTimes(1);
   });

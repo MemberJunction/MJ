@@ -1028,7 +1028,7 @@ describe('ArtifactViewerPanelComponent (DOM) — default read-only security (B3)
       setup: (c) => {
         c.isLoading = false;
         c.error = null;
-        c.artifact = stubEntity<MJArtifactEntity>({ ID: 'a1', Name: 'Media Spec' });
+        c.artifact = stubEntity<MJArtifactEntity>({ ID: 'a1', Name: 'Media Spec', Type: 'Video Production' });
         c.allVersions = [VERSION];
         c.selectedVersionNumber = 2;
         c.artifactVersion = stubEntity<MJArtifactVersionEntity>({

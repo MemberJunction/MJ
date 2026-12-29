@@ -1,7 +1,7 @@
 {
   "fields": {
     "TypeID": "@lookup:MJ: Test Types.Name=Integration Test",
-    "Name": "IT260 - MJ Media Artifact Suite (Image, Video, Audio, Renditions, Brand Kit & CRDT)",
+    "Name": "IT260 - MJ Media Artifact Suite (Image, Video, Audio, Renditions, Brand Kit and CRDT)",
     "Description": "Exercises the MJ Media Artifact Suite end-to-end in memory with fictional ICF fixtures: MediaToolLibrary (Image/Video/Audio), Yjs CRDT round-trip & 900s audio cap, TimelineRange/ImageRegion anchors, Brand Kit 0/1/N/pinned policy, VideoGenerationSpec 1.0 compat, CompileScene fast-path, narration stem cache digest, ArtifactSynthesisEngine Media targets, and RestrictedRenditionPolicy.",
     "InputDefinition": {},
     "ExpectedOutcomes": {

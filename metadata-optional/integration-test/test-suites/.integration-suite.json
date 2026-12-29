@@ -3250,8 +3250,8 @@
         {
           "fields": {
             "SuiteID": "@parent:ID",
-            "TestID": "@lookup:MJ: Tests.Name=IT260 - MJ Media Artifact Suite (Image, Video, Audio, Renditions, Brand Kit & CRDT)",
-            "Sequence": 50,
+            "TestID": "@lookup:MJ: Tests.Name=IT260 - MJ Media Artifact Suite (Image, Video, Audio, Renditions, Brand Kit and CRDT)",
+            "Sequence": 49,
             "Status": "Active"
           },
           "primaryKey": {
