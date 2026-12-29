@@ -5,6 +5,8 @@ import { InboxService } from './inbox-service.js';
 
 /** Default polling interval for the background Server Undo Outbox & approval dispatcher. */
 const DEFAULT_DISPATCH_INTERVAL_MS = 2_000; // 2s cadence keeps 10s Undo Outbox dispatch responsive
+/** Maximum wait time for an in-flight outbox sweep during graceful shutdown so rolling deploys don't strand Sending rows. */
+const DEFAULT_SHUTDOWN_DRAIN_TIMEOUT_MS = 10_000; // bounded wait matching typical pod graceful termination window
 
 /**
  * Result returned by a single sweep of {@link InboxOutboxDispatcher.RunOnce}.
@@ -31,6 +33,7 @@ export interface InboxOutboxSweepResult {
 export class InboxOutboxDispatcher extends BaseSingleton<InboxOutboxDispatcher> {
   private timer: ReturnType<typeof setInterval> | undefined;
   private running = false;
+  private inFlightSweep: Promise<void> | null = null;
 
   protected constructor() {
     super();
@@ -38,6 +41,11 @@ export class InboxOutboxDispatcher extends BaseSingleton<InboxOutboxDispatcher> 
 
   public static get Instance(): InboxOutboxDispatcher {
     return super.getInstance<InboxOutboxDispatcher>();
+  }
+
+  /** Whether the background outbox dispatcher timer is currently active. */
+  public get IsRunning(): boolean {
+    return this.timer !== undefined;
   }
 
   /**
@@ -55,24 +63,52 @@ export class InboxOutboxDispatcher extends BaseSingleton<InboxOutboxDispatcher> 
     this.timer = setInterval(() => {
       if (this.running) return;
       this.running = true;
-      this.RunOnce(provider, discoveryUser, serviceFactory())
+      const sweep = this.RunOnce(provider, discoveryUser, serviceFactory())
+        .then(() => undefined)
         .catch((err) => {
           LogError(`InboxOutboxDispatcher sweep failed: ${err instanceof Error ? err.message : String(err)}`);
         })
         .finally(() => {
           this.running = false;
+          if (this.inFlightSweep === sweep) {
+            this.inFlightSweep = null;
+          }
         });
+      this.inFlightSweep = sweep;
     }, intervalMs);
     if (typeof this.timer.unref === 'function') {
       this.timer.unref();
     }
   }
 
-  /** Stop the background sweep timer cleanly. */
-  public Stop(): void {
+  /**
+   * Stop the background sweep timer cleanly and await any in-flight outbox sweep (bounded by
+   * `drainTimeoutMs`) so rolling deploys do not terminate mid-send and strand `Sending` rows.
+   */
+  public async Stop(drainTimeoutMs: number = DEFAULT_SHUTDOWN_DRAIN_TIMEOUT_MS): Promise<void> {
     if (this.timer) {
       clearInterval(this.timer);
       this.timer = undefined;
+    }
+    const active = this.inFlightSweep;
+    if (!active) {
+      return;
+    }
+    let timeoutHandle: ReturnType<typeof setTimeout> | undefined;
+    try {
+      await Promise.race([
+        active,
+        new Promise<void>((resolve) => {
+          timeoutHandle = setTimeout(resolve, Math.max(0, drainTimeoutMs));
+          if (typeof timeoutHandle.unref === 'function') {
+            timeoutHandle.unref();
+          }
+        }),
+      ]);
+    } finally {
+      if (timeoutHandle !== undefined) {
+        clearTimeout(timeoutHandle);
+      }
     }
   }
 
