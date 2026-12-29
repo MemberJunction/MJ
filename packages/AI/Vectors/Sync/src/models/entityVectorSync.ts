@@ -648,7 +648,7 @@ export class EntityVectorSyncer extends VectorBase {
 
   private buildConfirmKeyFilter(entity: EntityInfo, keys: ReadonlyArray<CompositeKey>): string {
     if (entity.PrimaryKeys.length === 1) {
-      const pkName = entity.PrimaryKeys[0].Name;
+      const pkName = entity.FirstPrimaryKey.Name; // first-pk-ok: only reached when the entity has one key column
       const values = keys.map(k => `'${String(k.KeyValuePairs[0].Value).replace(/'/g, "''")}'`).join(',');
       return `${pkName} IN (${values})`;
     }
