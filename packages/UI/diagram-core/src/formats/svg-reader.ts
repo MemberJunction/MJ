@@ -123,7 +123,7 @@ export function ImportSvgDiagram(input: string | Uint8Array, options: DiagramImp
     }
 
     const rawDoc: DiagramDocument = {
-        SchemaVersion: DIAGRAM_SCHEMA_VERSION, ID: `svg-${SanitizeExportFileStem(title, 'diagram')}`, Title: title,
+        SchemaVersion: DIAGRAM_SCHEMA_VERSION, ID: `svg-${SanitizeExportFileStem(title, 'diagram', false)}`, Title: title,
         Direction: 'horizontal', DefaultRouting: 'orthogonal', Pages: [{ ID: pageId, Name: 'Page 1', Order: 0 }],
         Layers: [{ ID: layerId, PageID: pageId, Name: 'Layer 1', Order: 0, Visible: true, Locked: false }],
         Nodes: ctx.Nodes, Edges: ctx.Edges, Groups: ctx.Groups, ...(ctx.Annotations.length ? { Annotations: ctx.Annotations } : {}),

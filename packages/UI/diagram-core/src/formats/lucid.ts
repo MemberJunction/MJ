@@ -11,12 +11,12 @@ import { ToDiagramArchiveLimits } from './archive-port.js';
 import {
     AssertFormatNotAborted, BumpImportedElements, CollectUnemittedAnnotationFieldLosses,
     CollectUnemittedDocumentAndPageFieldLosses, CollectUnemittedEdgeFieldLosses,
-    CollectUnemittedGroupFieldLosses, CollectUnemittedNodeFieldLosses,
+    CollectUnemittedGroupFieldLosses, CollectUnemittedNodeFieldLosses, CollectUnemittedPortFieldLosses,
     DecodeDiagramUtf8, EncodeDiagramUtf8, EnforceStrictExport, FailFormat, FormatIdAllocator,
     IsZipSignature, NormalizeImportedDocument, ParseBoundedJson, ResolveConcreteColorOrFallback,
-    ResolveConcreteExportTheme, RoundFormatPx, SanitizeExportFileStem, SanitizeFormatId, SanitizeImportedColor,
-    StripHtmlToPlainText, type DiagramAbortSignalLike, type DiagramExportOptions, type DiagramExportResult,
-    type DiagramFormatDiagnostic, type DiagramImportOptions, type DiagramImportResult,
+    ResolveConcreteExportTheme, ResolveExportFileStem, RoundFormatPx, SanitizeExportFileStem, SanitizeFormatId,
+    SanitizeImportedColor, StripHtmlToPlainText, type DiagramAbortSignalLike, type DiagramExportOptions,
+    type DiagramExportResult, type DiagramFormatDiagnostic, type DiagramImportOptions, type DiagramImportResult,
 } from './contract.js';
 import { DEFAULT_DIAGRAM_FORMAT_LIMITS, ResolveDiagramFormatLimits, type DiagramFormatLimits } from './limits.js';
 import {
@@ -33,6 +33,7 @@ const SI_CENTER_OFFSET_EPSILON = 0.001; // Tolerance treating near-0.5 perimeter
 const DEFAULT_SWIMLANE_HEADER_HEIGHT = 36; // Standard swimlane title-bar height (px) when HeaderHeight is omitted
 const MIN_PREDEFINED_SIDE_WIDTH = 8; // Minimum side-rail width (px) required on Standard Import predefinedProcess shapes
 const MAX_PREDEFINED_SIDE_WIDTH = 20; // Maximum side-rail width (px) emitted on Standard Import predefinedProcess shapes
+const GROUP_BOUNDS_EPSILON = 0.01; // Sub-pixel tolerance (px) comparing authored vs member-derived Standard Import group bounds
 type PlainRecord = Record<string, unknown>;
 function asRecord(val: unknown): PlainRecord | undefined {
     return typeof val === 'object' && val !== null && !Array.isArray(val) ? (val as PlainRecord) : undefined;
@@ -624,11 +625,9 @@ function extractBoundingBox(sObj: PlainRecord, pageId: string, rawId: string): {
     return { X: RoundFormatPx(x), Y: RoundFormatPx(y), Width: RoundFormatPx(w), Height: RoundFormatPx(h), Rotation: typeof bb.rotation === 'number' && Number.isFinite(bb.rotation) ? bb.rotation : 0 };
 }
 
-function computeGroupBox(gObj: PlainRecord, members: readonly { Position: DiagramPoint; Size: { Width: number; Height: number } }[]): { X: number; Y: number; Width: number; Height: number } {
-    const bb = asRecord(gObj.boundingBox);
-    if (bb && typeof bb.x === 'number' && typeof bb.y === 'number' && typeof bb.w === 'number' && typeof bb.h === 'number' && bb.w > 0 && bb.h > 0) {
-        return { X: RoundFormatPx(bb.x), Y: RoundFormatPx(bb.y), Width: RoundFormatPx(bb.w), Height: RoundFormatPx(bb.h) };
-    }
+function computeMemberDerivedGroupBox(
+    members: readonly { Position: DiagramPoint; Size: { Width: number; Height: number } }[],
+): { X: number; Y: number; Width: number; Height: number } {
     if (members.length === 0) return { X: 0, Y: 0, Width: 240, Height: 140 };
     let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
     for (const m of members) {
@@ -636,6 +635,14 @@ function computeGroupBox(gObj: PlainRecord, members: readonly { Position: Diagra
         maxX = Math.max(maxX, m.Position.X + m.Size.Width); maxY = Math.max(maxY, m.Position.Y + m.Size.Height);
     }
     return { X: RoundFormatPx(minX - 24), Y: RoundFormatPx(minY - 48), Width: Math.max(80, RoundFormatPx(maxX - minX + 48)), Height: Math.max(80, RoundFormatPx(maxY - minY + 72)) };
+}
+
+function computeGroupBox(gObj: PlainRecord, members: readonly { Position: DiagramPoint; Size: { Width: number; Height: number } }[]): { X: number; Y: number; Width: number; Height: number } {
+    const bb = asRecord(gObj.boundingBox);
+    if (bb && typeof bb.x === 'number' && typeof bb.y === 'number' && typeof bb.w === 'number' && typeof bb.h === 'number' && bb.w > 0 && bb.h > 0) {
+        return { X: RoundFormatPx(bb.x), Y: RoundFormatPx(bb.y), Width: RoundFormatPx(bb.w), Height: RoundFormatPx(bb.h) };
+    }
+    return computeMemberDerivedGroupBox(members);
 }
 
 function extractStandardExplicitText(raw: unknown): { Text: string; Present: boolean } {
@@ -854,12 +861,13 @@ export function ExportLucidDiagram(doc: DiagramDocument, options: DiagramExportO
         ];
         orderedShapeEntries.sort(paintCompare);
 
+        const attachedPortsByNode = collectAttachedPortsByNode(pageEdges, nodeById);
         const shapes = orderedShapeEntries.map((entry) => {
             if (entry.Kind === 'swimlane') {
                 return serializeLucidSwimlaneShape(entry.item, idMap.Map(entry.item.ID, 'g'), page.ID, pageNodes, pageGroups, theme, losses);
             }
             if (entry.Kind === 'node') {
-                return serializeLucidNodeShape(entry.item, idMap, page.ID, theme, losses);
+                return serializeLucidNodeShape(entry.item, idMap, page.ID, theme, attachedPortsByNode.Get(entry.item.ID), losses);
             }
             const a = entry.item;
             losses.push({
@@ -878,6 +886,7 @@ export function ExportLucidDiagram(doc: DiagramDocument, options: DiagramExportO
                 style: { fill: { type: 'color', color: theme.Surface }, stroke: { color: theme.BorderStrong, width: 1 } },
             };
         });
+        const rebuiltPlainGroupBoxes = computeRebuiltPlainGroupBoxes(plainGroups, pageNodes);
         const groups = plainGroups.map((g) => {
             CollectUnemittedGroupFieldLosses(g, page.ID, 'LUCID', losses, { IncludeAccentColor: true });
             const items = [
@@ -891,6 +900,25 @@ export function ExportLucidDiagram(doc: DiagramDocument, options: DiagramExportO
                     PageID: page.ID,
                     ElementID: g.ID,
                 });
+            } else {
+                const rebuilt = rebuiltPlainGroupBoxes.Get(g.ID)!;
+                const ax = RoundFormatPx(g.Position.X);
+                const ay = RoundFormatPx(g.Position.Y);
+                const aw = RoundFormatPx(g.Size.Width);
+                const ah = RoundFormatPx(g.Size.Height);
+                if (
+                    Math.abs(ax - rebuilt.X) > GROUP_BOUNDS_EPSILON ||
+                    Math.abs(ay - rebuilt.Y) > GROUP_BOUNDS_EPSILON ||
+                    Math.abs(aw - rebuilt.Width) > GROUP_BOUNDS_EPSILON ||
+                    Math.abs(ah - rebuilt.Height) > GROUP_BOUNDS_EPSILON
+                ) {
+                    losses.push({
+                        Code: 'LUCID_GROUP_BOUNDS_LOST',
+                        Message: `Group '${g.ID}' authored bounds (${ax},${ay} ${aw}x${ah}) differ from Standard Import member-derived bounds (${rebuilt.X},${rebuilt.Y} ${rebuilt.Width}x${rebuilt.Height}).`,
+                        PageID: page.ID,
+                        ElementID: g.ID,
+                    });
+                }
             }
             return {
                 id: idMap.Map(g.ID, 'g'),
@@ -968,11 +996,93 @@ export function ExportLucidDiagram(doc: DiagramDocument, options: DiagramExportO
             { File: 'document.json' },
         );
     }
-    const stem = SanitizeExportFileStem(options.FileName ?? normalized.Title, 'diagram');
+    const stem = ResolveExportFileStem(options.FileName, normalized.Title, 'diagram');
     const result: DiagramExportResult = options.Archive
         ? { Format: 'lucid', MimeType: 'application/zip', FileName: `${stem}.lucid`, Bytes: options.Archive.WriteZip([{ Name: 'document.json', Data: jsonBytes }]), Warnings: [], Losses: losses }
         : { Format: 'lucid', MimeType: 'application/json', FileName: `${stem}.lucid.json`, Bytes: jsonBytes, Warnings: [], Losses: losses };
     return EnforceStrictExport(result, options);
+}
+
+function collectAttachedPortsByNode(
+    pageEdges: readonly DiagramEdge[],
+    nodeById: DiagramIdMap<DiagramNode>,
+): DiagramIdMap<DiagramIdSet> {
+    const out = new DiagramIdMap<DiagramIdSet>();
+    const mark = (nodeId: string, portId: string | undefined): void => {
+        if (!portId) return;
+        let set = out.Get(nodeId);
+        if (!set) {
+            set = new DiagramIdSet();
+            out.Set(nodeId, set);
+        }
+        set.Add(portId);
+    };
+    for (const e of pageEdges) {
+        if (!nodeById.Has(e.SourceNodeID) || !nodeById.Has(e.TargetNodeID)) continue;
+        mark(e.SourceNodeID, e.SourcePortID);
+        mark(e.TargetNodeID, e.TargetPortID);
+    }
+    return out;
+}
+
+function computeRebuiltPlainGroupBoxes(
+    plainGroups: readonly DiagramGroup[],
+    pageNodes: readonly DiagramNode[],
+): DiagramIdMap<{ X: number; Y: number; Width: number; Height: number }> {
+    const groupById = new DiagramIdMap<DiagramGroup>();
+    const childPlainGroupsById = new DiagramIdMap<DiagramGroup[]>();
+    const memberNodesById = new DiagramIdMap<DiagramNode[]>();
+    for (const g of plainGroups) {
+        groupById.Set(g.ID, g);
+        childPlainGroupsById.Set(g.ID, []);
+        memberNodesById.Set(g.ID, []);
+    }
+    for (const g of plainGroups) {
+        if (g.ParentGroupID && groupById.Has(g.ParentGroupID)) {
+            childPlainGroupsById.Get(g.ParentGroupID)!.push(g);
+        }
+    }
+    for (const n of pageNodes) {
+        if (n.GroupID && groupById.Has(n.GroupID)) {
+            memberNodesById.Get(n.GroupID)!.push(n);
+        }
+    }
+    const rebuilt = new DiagramIdMap<{ X: number; Y: number; Width: number; Height: number }>();
+    for (const root of plainGroups) {
+        if (rebuilt.Has(root.ID)) continue;
+        const stack: Array<{ Group: DiagramGroup; Expanded: boolean }> = [{ Group: root, Expanded: false }];
+        const active = new DiagramIdSet();
+        while (stack.length > 0) {
+            const top = stack.pop()!;
+            if (rebuilt.Has(top.Group.ID)) continue;
+            const childGroups = childPlainGroupsById.Get(top.Group.ID) ?? [];
+            if (!top.Expanded) {
+                active.Add(top.Group.ID);
+                stack.push({ Group: top.Group, Expanded: true });
+                for (const cg of childGroups) {
+                    if (!rebuilt.Has(cg.ID) && !active.Has(cg.ID)) {
+                        stack.push({ Group: cg, Expanded: false });
+                    }
+                }
+            } else {
+                const members: Array<{ Position: DiagramPoint; Size: { Width: number; Height: number } }> = [];
+                for (const n of memberNodesById.Get(top.Group.ID) ?? []) {
+                    members.push({
+                        Position: { X: RoundFormatPx(n.Position.X), Y: RoundFormatPx(n.Position.Y) },
+                        Size: { Width: RoundFormatPx(n.Size.Width), Height: RoundFormatPx(n.Size.Height) },
+                    });
+                }
+                for (const cg of childGroups) {
+                    const cb = rebuilt.Get(cg.ID);
+                    if (cb) {
+                        members.push({ Position: { X: cb.X, Y: cb.Y }, Size: { Width: cb.Width, Height: cb.Height } });
+                    }
+                }
+                rebuilt.Set(top.Group.ID, computeMemberDerivedGroupBox(members));
+            }
+        }
+    }
+    return rebuilt;
 }
 
 function serializeLucidNodeShape(
@@ -980,6 +1090,7 @@ function serializeLucidNodeShape(
     idMap: LucidIdMapper,
     pageId: string,
     theme: ReturnType<typeof ResolveConcreteExportTheme>,
+    attachedPorts: DiagramIdSet | undefined,
     losses: DiagramFormatDiagnostic[],
 ): Record<string, unknown> {
     if (n.Card) {
@@ -988,6 +1099,18 @@ function serializeLucidNodeShape(
         losses.push({ Code: 'LUCID_NODE_KIND_LOST', Message: `Node '${n.ID}' kind '${n.Kind}' is not in the documented Standard Import libraries and exported as 'process'.`, PageID: pageId, ElementID: n.ID });
     }
     CollectUnemittedNodeFieldLosses(n, pageId, 'LUCID', losses);
+    for (const p of n.Ports) {
+        if (!attachedPorts?.Has(p.ID)) {
+            losses.push({
+                Code: 'LUCID_UNATTACHED_PORT_LOST',
+                Message: `Unattached port '${p.ID}' on node '${n.ID}' cannot be represented in Standard Import export without a connected line.`,
+                PageID: pageId,
+                ElementID: n.ID,
+            });
+        } else {
+            CollectUnemittedPortFieldLosses(n.ID, p, pageId, 'LUCID', losses, { SupportsLabel: false });
+        }
+    }
     const shapeType = n.Kind === 'page-reference' && !n.TargetPageID ? 'process' : MapKindToStandardShapeType(n.Kind);
     const mappedTargetPageId = n.TargetPageID ? idMap.Lookup(n.TargetPageID) ?? idMap.Map(n.TargetPageID, 'p') : undefined;
     const out: Record<string, unknown> = {

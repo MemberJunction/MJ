@@ -780,4 +780,130 @@ describe('PR1-S14: ReDoS-safe Mermaid lexer, flowchart, and state dialects', () 
         expect(ExportMermaidStateDiagram(dupStartDoc, { Format: 'mermaid' }).Losses.some((l) => l.Code === 'MERMAID_PSEUDOSTATE_MERGED')).toBe(true);
         expect(() => ExportMermaidStateDiagram(dupStartDoc, { Format: 'mermaid', Strict: true })).toThrow(/STRICT_EXPORT_LOSS/);
     });
+
+    it('Cycle 8 F-3, F-4 & F-8: round-trips blank state labels, diagnoses RL/BT directions, and scans variable-length flowchart links', async () => {
+        const mermaid = await loadRealMermaidParser();
+
+        // F-3 exact repro: blank state labels cannot be emitted in valid Mermaid stateDiagram syntax; emit valid bare state, push MERMAID_EMPTY_LABEL_LOST, and refuse Strict:true
+        const blankStateDoc: DiagramDocument = {
+            SchemaVersion: DIAGRAM_SCHEMA_VERSION,
+            ID: 'icf-state-blank',
+            Pages: [{ ID: 'p1', Name: 'P1', Order: 0 }],
+            Layers: [{ ID: 'l1', PageID: 'p1', Name: 'L1', Order: 0, Visible: true, Locked: false }],
+            Groups: [],
+            Nodes: [
+                { ID: 'a', PageID: 'p1', LayerID: 'l1', Kind: 'process', Label: '', Position: { X: 0, Y: 0 }, Size: { Width: 180, Height: 60 }, Ports: [] },
+                { ID: 'comp', PageID: 'p1', LayerID: 'l1', Kind: 'process', Label: '', Position: { X: 0, Y: 100 }, Size: { Width: 200, Height: 120 }, Ports: [] },
+                { ID: 'inner', PageID: 'p1', LayerID: 'l1', Kind: 'process', Label: 'Inner', Position: { X: 20, Y: 140 }, Size: { Width: 160, Height: 60 }, Ports: [] },
+            ],
+            Edges: [{ ID: 't1', PageID: 'p1', LayerID: 'l1', SourceNodeID: 'a', TargetNodeID: 'comp', EndMarker: 'arrow' }],
+            SemanticModel: {
+                Kind: 'state',
+                States: { a: { Kind: 'state' }, comp: { Kind: 'composite' }, inner: { Kind: 'state', ParentID: 'comp' } },
+                Transitions: ['t1'],
+            },
+        };
+        const blankOut = ExportMermaidStateDiagram(blankStateDoc, { Format: 'mermaid' });
+        const blankText = DecodeDiagramUtf8(blankOut.Bytes);
+        expect(blankOut.Losses.some((l) => l.Code === 'MERMAID_EMPTY_LABEL_LOST' && l.ElementID === 'a')).toBe(true);
+        expect(blankOut.Losses.some((l) => l.Code === 'MERMAID_EMPTY_LABEL_LOST' && l.ElementID === 'comp')).toBe(true);
+        await expect(mermaid.parse(blankText)).resolves.toBeTruthy();
+        expect(() => ExportMermaidStateDiagram(blankStateDoc, { Format: 'mermaid', Strict: true })).toThrow(/STRICT_EXPORT_LOSS/);
+
+        // Choice state with blank label cannot be represented and reports MERMAID_EMPTY_LABEL_LOST under Strict:true
+        const blankChoiceDoc: DiagramDocument = {
+            ...blankStateDoc,
+            Nodes: [{ ID: 'chk', PageID: 'p1', LayerID: 'l1', Kind: 'decision', Label: '', Position: { X: 0, Y: 0 }, Size: { Width: 44, Height: 44 }, Ports: [] }],
+            Edges: [],
+            SemanticModel: { Kind: 'state', States: { chk: { Kind: 'choice' } }, Transitions: [] },
+        };
+        expect(ExportMermaidStateDiagram(blankChoiceDoc, { Format: 'mermaid' }).Losses.some((l) => l.Code === 'MERMAID_EMPTY_LABEL_LOST')).toBe(true);
+        expect(() => ExportMermaidStateDiagram(blankChoiceDoc, { Format: 'mermaid', Strict: true })).toThrow(/STRICT_EXPORT_LOSS/);
+
+        // F-4 exact repro: flowchart RL, flowchart BT, subgraph direction RL/BT, and state direction RL/BT emit located diagnostics
+        const flowRl = ImportMermaidFlowchart('flowchart RL\n    A --> B', { FileName: 'rl.mmd' });
+        expect(flowRl.Document.Direction).toBe('horizontal');
+        expect(flowRl.Losses.some((l) => l.Code === 'MERMAID_DIRECTION_FLATTENED' && l.Location?.Line === 1)).toBe(true);
+
+        const flowBt = ImportMermaidFlowchart('flowchart BT\n    A --> B', { FileName: 'bt.mmd' });
+        expect(flowBt.Document.Direction).toBe('vertical');
+        expect(flowBt.Losses.some((l) => l.Code === 'MERMAID_DIRECTION_FLATTENED' && l.Location?.Line === 1)).toBe(true);
+
+        const subDirRes = ImportMermaidFlowchart(`flowchart TD
+    subgraph laneA["Lane A"]
+        direction RL
+        A --> B
+    end
+    subgraph laneB["Lane B"]
+        direction BT
+        C --> D
+    end`, { FileName: 'sub-dir.mmd' });
+        expect(subDirRes.Losses.filter((l) => l.Code === 'MERMAID_DIRECTION_FLATTENED')).toHaveLength(2);
+        expect(subDirRes.Losses[0]?.Location?.Line).toBe(3);
+        expect(subDirRes.Losses[1]?.Location?.Line).toBe(7);
+        if (subDirRes.Document.SemanticModel?.Kind === 'flowchart') {
+            expect(subDirRes.Document.SemanticModel.Directions['laneA']).toBe('LR');
+            expect(subDirRes.Document.SemanticModel.Directions['laneB']).toBe('TB');
+        }
+
+        const stateRl = ImportMermaidStateDiagram('stateDiagram\n    direction RL\n    A --> B', { FileName: 'state-rl.mmd' });
+        expect(stateRl.Document.Direction).toBe('horizontal');
+        expect(stateRl.Losses.some((l) => l.Code === 'MERMAID_DIRECTION_FLATTENED' && l.Location?.Line === 2)).toBe(true);
+
+        const stateBt = ImportMermaidStateDiagram('stateDiagram\n    direction BT\n    A --> B', { FileName: 'state-bt.mmd' });
+        expect(stateBt.Document.Direction).toBe('vertical');
+        expect(stateBt.Losses.some((l) => l.Code === 'MERMAID_DIRECTION_FLATTENED' && l.Location?.Line === 2)).toBe(true);
+
+        // F-8 exact repro: longer solid, thick, dashed, bidirectional, and inline-label links
+        const longLinksMmd = `flowchart LR
+    A ----> B
+    B ---->|yes| C
+    C ---- D
+    D ----|plain| E
+    E ====> F
+    F ====>|thick| G
+    G ==== H
+    H ====|heavy| I
+    I -..-> J
+    J -..->|retry| K
+    K -..- L
+    L -..-|wait| M
+    M <----> N
+    N <-..-> O
+    O ---o|pin| P
+    P ---x|stop| Q
+    Q -- inline ----> R
+    R -. dashed ..-> S
+    S == bold ====> T
+    T -- open ---- U`;
+        const longRes = ImportMermaidFlowchart(longLinksMmd);
+        expect(longRes.Document.Edges).toHaveLength(20);
+        const bySrc = new Map(longRes.Document.Edges.map((e) => [e.SourceNodeID, e]));
+        expect(bySrc.get('A')).toMatchObject({ TargetNodeID: 'B', LineStyle: 'solid', EndMarker: 'arrow' });
+        expect(bySrc.get('B')).toMatchObject({ TargetNodeID: 'C', LineStyle: 'solid', EndMarker: 'arrow', Label: 'yes' });
+        expect(bySrc.get('C')).toMatchObject({ TargetNodeID: 'D', LineStyle: 'solid', EndMarker: 'none' });
+        expect(bySrc.get('D')).toMatchObject({ TargetNodeID: 'E', LineStyle: 'solid', EndMarker: 'none', Label: 'plain' });
+        expect(bySrc.get('E')).toMatchObject({ TargetNodeID: 'F', LineStyle: 'solid', EndMarker: 'arrow' });
+        expect(bySrc.get('F')).toMatchObject({ TargetNodeID: 'G', LineStyle: 'solid', EndMarker: 'arrow', Label: 'thick' });
+        expect(bySrc.get('G')).toMatchObject({ TargetNodeID: 'H', LineStyle: 'solid', EndMarker: 'none' });
+        expect(bySrc.get('H')).toMatchObject({ TargetNodeID: 'I', LineStyle: 'solid', EndMarker: 'none', Label: 'heavy' });
+        expect(bySrc.get('I')).toMatchObject({ TargetNodeID: 'J', LineStyle: 'dashed', EndMarker: 'arrow' });
+        expect(bySrc.get('J')).toMatchObject({ TargetNodeID: 'K', LineStyle: 'dashed', EndMarker: 'arrow', Label: 'retry' });
+        expect(bySrc.get('K')).toMatchObject({ TargetNodeID: 'L', LineStyle: 'dashed', EndMarker: 'none' });
+        expect(bySrc.get('L')).toMatchObject({ TargetNodeID: 'M', LineStyle: 'dashed', EndMarker: 'none', Label: 'wait' });
+        expect(bySrc.get('M')).toMatchObject({ TargetNodeID: 'N', LineStyle: 'solid', StartMarker: 'arrow', EndMarker: 'arrow' });
+        expect(bySrc.get('N')).toMatchObject({ TargetNodeID: 'O', LineStyle: 'dashed', StartMarker: 'arrow', EndMarker: 'arrow' });
+        expect(bySrc.get('O')).toMatchObject({ TargetNodeID: 'P', LineStyle: 'solid', EndMarker: 'circle', Label: 'pin' });
+        expect(bySrc.get('P')).toMatchObject({ TargetNodeID: 'Q', LineStyle: 'solid', EndMarker: 'open-arrow', Label: 'stop' });
+        expect(bySrc.get('Q')).toMatchObject({ TargetNodeID: 'R', LineStyle: 'solid', EndMarker: 'arrow', Label: 'inline' });
+        expect(bySrc.get('R')).toMatchObject({ TargetNodeID: 'S', LineStyle: 'dashed', EndMarker: 'arrow', Label: 'dashed' });
+        expect(bySrc.get('S')).toMatchObject({ TargetNodeID: 'T', LineStyle: 'solid', EndMarker: 'arrow', Label: 'bold' });
+        expect(bySrc.get('T')).toMatchObject({ TargetNodeID: 'U', LineStyle: 'solid', EndMarker: 'none', Label: 'open' });
+
+        // Adversarial 50,000-dash link stays strictly linear
+        const tLong = performance.now();
+        const hugeLinkRes = ImportMermaidFlowchart(`flowchart LR\n    A ${'-'.repeat(50_000)}> B`);
+        expect(performance.now() - tLong).toBeLessThan(300);
+        expect(hugeLinkRes.Document.Edges).toHaveLength(1);
+    });
 });

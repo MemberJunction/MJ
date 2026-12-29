@@ -393,12 +393,12 @@ describe('PR1-S13: Standard Import (.lucid) codec and budgets', () => {
             Title: 'Published SI Export',
             Pages: [{ ID: 'p1', Name: 'P1', Order: 0 }],
             Layers: [{ ID: 'l1', PageID: 'p1', Name: 'Flow Layer', Order: 0, Visible: true, Locked: false }],
-            Groups: [{ ID: 'g1', PageID: 'p1', LayerID: 'l1', Kind: 'group', Label: 'Phase 1', Position: { X: 10, Y: 10 }, Size: { Width: 400, Height: 200 } }],
+            Groups: [{ ID: 'g1', PageID: 'p1', LayerID: 'l1', Kind: 'group', Label: 'Phase 1', Position: { X: -4, Y: -8 }, Size: { Width: 408, Height: 132 } }],
             Nodes: [
                 {
                     ID: 'n1', PageID: 'p1', LayerID: 'l1', GroupID: 'g1', Kind: 'process', Label: 'A',
                     Position: { X: 20, Y: 40 }, Size: { Width: 140, Height: 60 },
-                    Ports: [{ ID: 'n1-p', Direction: 'output', Side: 'right', OffsetRatio: 0.25 }],
+                    Ports: [{ ID: 'n1-p', Direction: 'both', Side: 'right', OffsetRatio: 0.25 }],
                 },
                 {
                     ID: 'n2', PageID: 'p1', LayerID: 'l1', GroupID: 'g1', Kind: 'process', Label: 'B',
@@ -770,8 +770,8 @@ describe('PR1-S13: Standard Import (.lucid) codec and budgets', () => {
             Layers: [{ ID: 'l1', PageID: 'p1', Name: 'L1', Order: 0, Visible: true, Locked: false }],
             Groups: [],
             Nodes: [
-                { ID: 'n1', PageID: 'p1', LayerID: 'l1', ZIndex: 5, Kind: 'process', Label: 'First', Position: { X: 40, Y: 40 }, Size: { Width: 120, Height: 60 }, Ports: [{ ID: 'p-out', Direction: 'output', Side: 'right', OffsetRatio: 0.2 }] },
-                { ID: 'n2', PageID: 'p1', LayerID: 'l1', ZIndex: 6, Kind: 'process', Label: 'Second', Position: { X: 260, Y: 40 }, Size: { Width: 120, Height: 60 }, Ports: [{ ID: 'p-in', Direction: 'input', Side: 'left', OffsetRatio: 0.8 }] },
+                { ID: 'n1', PageID: 'p1', LayerID: 'l1', ZIndex: 5, Kind: 'process', Label: 'First', Position: { X: 40, Y: 40 }, Size: { Width: 120, Height: 60 }, Ports: [{ ID: 'p-out', Direction: 'both', Side: 'right', OffsetRatio: 0.2 }] },
+                { ID: 'n2', PageID: 'p1', LayerID: 'l1', ZIndex: 6, Kind: 'process', Label: 'Second', Position: { X: 260, Y: 40 }, Size: { Width: 120, Height: 60 }, Ports: [{ ID: 'p-in', Direction: 'both', Side: 'left', OffsetRatio: 0.8 }] },
                 { ID: 'n3', PageID: 'p1', LayerID: 'l1', ZIndex: 7, Kind: 'process', Label: 'Third', Position: { X: 480, Y: 40 }, Size: { Width: 120, Height: 60 }, Ports: [] },
             ],
             Edges: [
@@ -1031,5 +1031,115 @@ describe('PR1-S13: Standard Import (.lucid) codec and budgets', () => {
         }));
         expect(performance.now() - tDot).toBeLessThan(500);
         expect(dotRes.Document.Nodes).toHaveLength(1);
+    });
+
+    it('Cycle 8 F-1 & F-2: reports unattached/rich ports and custom flat/nested plain group bounds under Strict', () => {
+        // F-1 exact repro: attached port with output/Label/Multiple and unattached port fail Strict:true
+        const richPortDoc: DiagramDocument = {
+            SchemaVersion: DIAGRAM_SCHEMA_VERSION,
+            ID: 'icf-lucid-ports-f1',
+            Title: 'ICF Lucid Ports',
+            Pages: [{ ID: 'p1', Name: 'P1', Order: 0 }],
+            Layers: [{ ID: 'l1', PageID: 'p1', Name: 'L1', Order: 0, Visible: true, Locked: false }],
+            Groups: [],
+            Nodes: [
+                {
+                    ID: 'a', PageID: 'p1', LayerID: 'l1', Kind: 'decision', Label: 'Gate',
+                    Position: { X: 40, Y: 40 }, Size: { Width: 140, Height: 80 },
+                    Ports: [
+                        { ID: 'yes', Direction: 'output', Side: 'right', OffsetRatio: 0.25, Label: 'Approved', Multiple: true },
+                        { ID: 'no', Direction: 'output', Side: 'bottom', Label: 'Denied' },
+                    ],
+                },
+                {
+                    ID: 'b', PageID: 'p1', LayerID: 'l1', Kind: 'process', Label: 'Next',
+                    Position: { X: 280, Y: 40 }, Size: { Width: 140, Height: 60 },
+                    Ports: [],
+                },
+            ],
+            Edges: [{ ID: 'e1', PageID: 'p1', LayerID: 'l1', SourceNodeID: 'a', SourcePortID: 'yes', TargetNodeID: 'b' }],
+        };
+        const portOut = ExportLucidDiagram(richPortDoc, { Format: 'lucid' });
+        expect(portOut.Losses.some((l) => l.Code === 'LUCID_UNATTACHED_PORT_LOST' && l.Message.includes("'no'"))).toBe(true);
+        expect(
+            portOut.Losses.some(
+                (l) => l.Code === 'LUCID_PORT_METADATA_LOST' && l.Message.includes('Direction') && l.Message.includes('Label') && l.Message.includes('Multiple'),
+            ),
+        ).toBe(true);
+        expect(() => ExportLucidDiagram(richPortDoc, { Format: 'lucid', Strict: true })).toThrow(/STRICT_EXPORT_LOSS/);
+
+        const disCatDoc: DiagramDocument = {
+            ...richPortDoc,
+            Nodes: [
+                { ...richPortDoc.Nodes[0]!, Ports: [{ ID: 'yes', Direction: 'both', Side: 'right', OffsetRatio: 0.25, Disabled: true, Category: 'flow' }] },
+                richPortDoc.Nodes[1]!,
+            ],
+        };
+        const disOut = ExportLucidDiagram(disCatDoc, { Format: 'lucid' });
+        expect(disOut.Losses.some((l) => l.Code === 'LUCID_PORT_METADATA_LOST' && l.Message.includes('Disabled') && l.Message.includes('Category'))).toBe(true);
+        expect(() => ExportLucidDiagram(disCatDoc, { Format: 'lucid', Strict: true })).toThrow(/STRICT_EXPORT_LOSS/);
+
+        // F-2 exact repro 1: flat non-empty plain group with custom bounds (0,0 800x600) vs rebuilt (126,102 208x132)
+        const flatGroupDoc: DiagramDocument = {
+            SchemaVersion: DIAGRAM_SCHEMA_VERSION,
+            ID: 'icf-lucid-flat-group',
+            Title: 'ICF Flat Group Bounds',
+            Pages: [{ ID: 'p1', Name: 'P1', Order: 0 }],
+            Layers: [{ ID: 'l1', PageID: 'p1', Name: 'L1', Order: 0, Visible: true, Locked: false }],
+            Groups: [{ ID: 'g1', PageID: 'p1', LayerID: 'l1', Kind: 'group', Label: 'Outer', Position: { X: 0, Y: 0 }, Size: { Width: 800, Height: 600 } }],
+            Nodes: [{ ID: 'n1', PageID: 'p1', LayerID: 'l1', GroupID: 'g1', Kind: 'process', Label: 'Step', Position: { X: 150, Y: 150 }, Size: { Width: 160, Height: 60 }, Ports: [] }],
+            Edges: [],
+        };
+        const flatOut = ExportLucidDiagram(flatGroupDoc, { Format: 'lucid' });
+        expect(flatOut.Losses.some((l) => l.Code === 'LUCID_GROUP_BOUNDS_LOST' && l.ElementID === 'g1')).toBe(true);
+        expect(() => ExportLucidDiagram(flatGroupDoc, { Format: 'lucid', Strict: true })).toThrow(/STRICT_EXPORT_LOSS/);
+
+        // Matching member-derived bounds (126,102 208x132) pass Strict:true and round-trip identically
+        const exactFlatDoc: DiagramDocument = {
+            ...flatGroupDoc,
+            Groups: [{ ...flatGroupDoc.Groups[0]!, Position: { X: 126, Y: 102 }, Size: { Width: 208, Height: 132 } }],
+        };
+        const exactFlatOut = ExportLucidDiagram(exactFlatDoc, { Format: 'lucid', Strict: true });
+        expect(exactFlatOut.Losses).toHaveLength(0);
+        const exactFlatRe = ImportLucidDiagram(exactFlatOut.Bytes);
+        expect(exactFlatRe.Document.Groups[0]?.Position).toEqual({ X: 126, Y: 102 });
+        expect(exactFlatRe.Document.Groups[0]?.Size).toEqual({ Width: 208, Height: 132 });
+
+        // F-2 exact repro 2: nested plain groups with custom bounds (outer 400x300 shrinks to 256x204)
+        const nestedGroupDoc: DiagramDocument = {
+            SchemaVersion: DIAGRAM_SCHEMA_VERSION,
+            ID: 'icf-lucid-nested-group',
+            Title: 'ICF Nested Group Bounds',
+            Pages: [{ ID: 'p1', Name: 'P1', Order: 0 }],
+            Layers: [{ ID: 'l1', PageID: 'p1', Name: 'L1', Order: 0, Visible: true, Locked: false }],
+            Groups: [
+                { ID: 'g-outer', PageID: 'p1', LayerID: 'l1', Kind: 'group', Label: 'Outer', Position: { X: 0, Y: 0 }, Size: { Width: 400, Height: 300 } },
+                { ID: 'g-inner', PageID: 'p1', LayerID: 'l1', Kind: 'group', ParentGroupID: 'g-outer', Label: 'Inner', Position: { X: 50, Y: 50 }, Size: { Width: 300, Height: 200 } },
+            ],
+            Nodes: [{ ID: 'n1', PageID: 'p1', LayerID: 'l1', GroupID: 'g-inner', Kind: 'process', Label: 'Step', Position: { X: 150, Y: 150 }, Size: { Width: 160, Height: 60 }, Ports: [] }],
+            Edges: [],
+        };
+        const nestedOut = ExportLucidDiagram(nestedGroupDoc, { Format: 'lucid' });
+        expect(nestedOut.Losses.some((l) => l.Code === 'LUCID_GROUP_BOUNDS_LOST' && l.ElementID === 'g-inner')).toBe(true);
+        expect(nestedOut.Losses.some((l) => l.Code === 'LUCID_GROUP_BOUNDS_LOST' && l.ElementID === 'g-outer')).toBe(true);
+        expect(() => ExportLucidDiagram(nestedGroupDoc, { Format: 'lucid', Strict: true })).toThrow(/STRICT_EXPORT_LOSS/);
+
+        // Exact member-derived nested bounds pass Strict:true and round-trip identically
+        const exactNestedDoc: DiagramDocument = {
+            ...nestedGroupDoc,
+            Groups: [
+                { ...nestedGroupDoc.Groups[0]!, Position: { X: 102, Y: 54 }, Size: { Width: 256, Height: 204 } },
+                { ...nestedGroupDoc.Groups[1]!, Position: { X: 126, Y: 102 }, Size: { Width: 208, Height: 132 } },
+            ],
+        };
+        const exactNestedOut = ExportLucidDiagram(exactNestedDoc, { Format: 'lucid', Strict: true });
+        expect(exactNestedOut.Losses).toHaveLength(0);
+        const exactNestedRe = ImportLucidDiagram(exactNestedOut.Bytes);
+        const reOuter = exactNestedRe.Document.Groups.find((g) => g.Label === 'Outer')!;
+        const reInner = exactNestedRe.Document.Groups.find((g) => g.Label === 'Inner')!;
+        expect(reOuter.Position).toEqual({ X: 102, Y: 54 });
+        expect(reOuter.Size).toEqual({ Width: 256, Height: 204 });
+        expect(reInner.Position).toEqual({ X: 126, Y: 102 });
+        expect(reInner.Size).toEqual({ Width: 208, Height: 132 });
     });
 });

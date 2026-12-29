@@ -343,6 +343,42 @@ describe('PR1-S09: Strict duplicate rejection, ZIP hardening & ArtifactsDiagramA
         ]);
         expect(() => adapter.ReadZip(payloadDir)).toThrow(/zero uncompressed size/i);
     });
+
+    it('Cycle 8 F-7: keeps default non-strict Office ZIP extraction unchanged while rejecting encrypted flags and metadata truncation in strict mode', () => {
+        const adapter = CreateDiagramArchiveAdapter();
+
+        // Readable archive from BuildSafeZipArchive with only central-header encrypted flag bit 0 set
+        const baseZip = BuildSafeZipArchive([{ Name: 'word/document.xml', Data: EncodeUtf8('<w:document/>') }]);
+        const cdFlagZip = baseZip.slice();
+        const cdView = new DataView(cdFlagZip.buffer, cdFlagZip.byteOffset, cdFlagZip.byteLength);
+        const eocdOffset = cdFlagZip.byteLength - 22;
+        const cdOffset = cdView.getUint32(eocdOffset + 16, true);
+        cdView.setUint16(cdOffset + 8, cdView.getUint16(cdOffset + 8, true) | 0x0001, true);
+
+        // Default (non-strict) Office extraction succeeds unchanged
+        const defaultOut = ExtractSafeZipArchive(cdFlagZip);
+        expect(DecodeUtf8(defaultOut.get('word/document.xml')!)).toBe('<w:document/>');
+
+        // Strict mode rejects central encrypted flag
+        expect(() => ExtractSafeZipArchive(cdFlagZip, { StrictHeaderValidation: true })).toThrow(/Encrypted ZIP archives are not supported/i);
+        expect(() => adapter.ReadZip(cdFlagZip)).toThrow(/Encrypted/i);
+
+        // Same control for local-header flag bit 0 set without central flag
+        const lfhFlagZip = baseZip.slice();
+        const lfhView = new DataView(lfhFlagZip.buffer, lfhFlagZip.byteOffset, lfhFlagZip.byteLength);
+        lfhView.setUint16(6, lfhView.getUint16(6, true) | 0x0001, true);
+        const defaultLfhOut = ExtractSafeZipArchive(lfhFlagZip);
+        expect(DecodeUtf8(defaultLfhOut.get('word/document.xml')!)).toBe('<w:document/>');
+        expect(() => ExtractSafeZipArchive(lfhFlagZip, { StrictHeaderValidation: true })).toThrow(/Encrypted/i);
+
+        // Central-directory commentLen extending past EOF is tolerated for a single entry in default mode (base behavior) but rejected in strict mode
+        const overCommentZip = baseZip.slice();
+        const ocView = new DataView(overCommentZip.buffer, overCommentZip.byteOffset, overCommentZip.byteLength);
+        ocView.setUint16(cdOffset + 32, 64, true);
+        const defaultOcOut = ExtractSafeZipArchive(overCommentZip);
+        expect(DecodeUtf8(defaultOcOut.get('word/document.xml')!)).toBe('<w:document/>');
+        expect(() => ExtractSafeZipArchive(overCommentZip, { StrictHeaderValidation: true })).toThrow(/Truncated ZIP entry filename or metadata/i);
+    });
 });
 
 /** Produces a buffer of length `len` (>= 4) whose IEEE CRC-32 equals `targetCrc` by patching the final 4 bytes. */

@@ -10,16 +10,16 @@ import {
 } from '../types.js';
 import {
     AssertFormatNotAborted, AssertSafeFormatIdentifier, BumpImportedElements, EncodeDiagramUtf8,
-    EnforceStrictExport, FailFormat, FormatIdAllocator, NormalizeImportedDocument, SanitizeExportFileStem,
-    SanitizeFormatId, type DiagramAbortSignalLike, type DiagramExportOptions, type DiagramExportResult,
-    type DiagramFormatDiagnostic, type DiagramFormatLocation, type DiagramImportOptions,
+    EnforceStrictExport, FailFormat, FormatIdAllocator, NormalizeImportedDocument, ResolveExportFileStem,
+    SanitizeExportFileStem, SanitizeFormatId, type DiagramAbortSignalLike, type DiagramExportOptions,
+    type DiagramExportResult, type DiagramFormatDiagnostic, type DiagramFormatLocation, type DiagramImportOptions,
     type DiagramImportResult,
 } from './contract.js';
 import type { DiagramFormatLimits } from './limits.js';
 import {
     ApplyBoundedMermaidLayout, AssertGeneratedMermaidSafe, CollectMermaidExportScope, EscapeMermaidLabel,
-    GuardMermaidProgress, MERMAID_STATEMENT_BUDGET_MULTIPLIER, MermaidSymbolTable, ScanMermaidLines,
-    SplitMermaidStatements, UnescapeMermaidLabel, type MermaidSourceLine,
+    GuardMermaidProgress, MERMAID_STATEMENT_BUDGET_MULTIPLIER, MermaidSymbolTable, ResolveMermaidDirectionToken,
+    ScanMermaidLines, SplitMermaidStatements, UnescapeMermaidLabel, type MermaidSourceLine,
 } from './mermaid-lexer.js';
 
 const DEFAULT_NODE_W = 200; // Default width (px) for imported Mermaid flowchart nodes
@@ -36,15 +36,6 @@ const SHAPE_DELIMS: ReadonlyArray<{ Open: string; Close: string; Kind: DiagramSh
     { Open: '{{', Close: '}}', Kind: 'decision' }, { Open: '[', Close: ']', Kind: 'process' },
     { Open: '{', Close: '}', Kind: 'decision' }, { Open: '(', Close: ')', Kind: 'start-end' },
     { Open: '>', Close: ']', Kind: 'note' },
-];
-
-const FLOW_CONNECTORS: ReadonlyArray<{ Token: string; LineStyle: DiagramEdgeLineStyle; Start: DiagramMarkerKind; End: DiagramMarkerKind }> = [
-    { Token: '<-->', LineStyle: 'solid', Start: 'arrow', End: 'arrow' }, { Token: '<-.->', LineStyle: 'dashed', Start: 'arrow', End: 'arrow' },
-    { Token: '-.->', LineStyle: 'dashed', Start: 'none', End: 'arrow' }, { Token: '-.-', LineStyle: 'dashed', Start: 'none', End: 'none' },
-    { Token: '===>', LineStyle: 'solid', Start: 'none', End: 'arrow' }, { Token: '==>', LineStyle: 'solid', Start: 'none', End: 'arrow' },
-    { Token: '===', LineStyle: 'solid', Start: 'none', End: 'none' }, { Token: '--->', LineStyle: 'solid', Start: 'none', End: 'arrow' },
-    { Token: '-->', LineStyle: 'solid', Start: 'none', End: 'arrow' }, { Token: '--o', LineStyle: 'solid', Start: 'none', End: 'circle' },
-    { Token: '--x', LineStyle: 'solid', Start: 'none', End: 'open-arrow' }, { Token: '---', LineStyle: 'solid', Start: 'none', End: 'none' },
 ];
 
 export function ImportMermaidFlowchart(input: string | Uint8Array, options: DiagramImportOptions = {}): DiagramImportResult {
@@ -67,8 +58,6 @@ export function ParseMermaidFlowchartLines(
     if (headerParts[0] !== 'flowchart' && headerParts[0] !== 'graph') {
         FailFormat('MERMAID_INVALID_HEADER', `Expected 'flowchart' or 'graph' header, got '${headerParts[0] ?? ''}'.`, 'mermaid', { File: fileName, Line: lines[0]!.Line, Column: lines[0]!.Column });
     }
-    const rawDir = (headerParts[1] ?? 'TD').toUpperCase();
-    const docDirection: DiagramLayoutDirection = rawDir === 'LR' || rawDir === 'RL' ? 'horizontal' : 'vertical';
     const idAlloc = new FormatIdAllocator();
     const nodes = new DiagramIdMap<DiagramNode>(), nodeOrder: DiagramNode[] = [], groups: DiagramGroup[] = [];
     const pendingEdges: Array<{ SourceNodeID: string; TargetNodeID: string; Conn: ParsedConnector }> = [];
@@ -76,6 +65,8 @@ export function ParseMermaidFlowchartLines(
     const groupStack: string[] = [], warnings: DiagramFormatDiagnostic[] = [], losses: DiagramFormatDiagnostic[] = [];
     const seenSubgraphEdgeLosses = new Set<string>();
     const counter = { Count: 0 };
+    const headerLoc: DiagramFormatLocation = { File: fileName, Line: firstLineStmts[0]!.Line, Column: firstLineStmts[0]!.Column };
+    const docDirection: DiagramLayoutDirection = ResolveMermaidDirectionToken(headerParts[1] ?? 'TD', 'Flowchart', headerLoc, losses, 'vertical');
 
     const allStatements: MermaidSourceLine[] = [];
     for (let s = 1; s < firstLineStmts.length; s++) allStatements.push(firstLineStmts[s]!);
@@ -160,8 +151,33 @@ export function ParseMermaidFlowchartLines(
         }
         if (lower.startsWith('direction ') || lower.startsWith('direction\t')) {
             const dirVal = text.slice('direction'.length).trim().toUpperCase();
-            if (groupStack.length > 0 && (dirVal === 'TB' || dirVal === 'TD' || dirVal === 'LR')) {
-                subgraphDirections[CanonicalDiagramKey(groupStack[groupStack.length - 1]!)] = dirVal;
+            if (groupStack.length > 0) {
+                const curGroupId = groupStack[groupStack.length - 1]!;
+                if (dirVal === 'TB' || dirVal === 'TD' || dirVal === 'LR') {
+                    subgraphDirections[CanonicalDiagramKey(curGroupId)] = dirVal;
+                } else if (dirVal === 'RL' || dirVal === 'BT') {
+                    const flattened: 'LR' | 'TB' = dirVal === 'RL' ? 'LR' : 'TB';
+                    subgraphDirections[CanonicalDiagramKey(curGroupId)] = flattened;
+                    losses.push({
+                        Code: 'MERMAID_DIRECTION_FLATTENED',
+                        Message: `Subgraph direction '${dirVal}' on '${curGroupId}' was flattened to '${flattened}' during import.`,
+                        ElementID: curGroupId,
+                        Location: loc,
+                    });
+                } else {
+                    losses.push({
+                        Code: 'MERMAID_DIRECTION_FLATTENED',
+                        Message: `Unsupported subgraph direction '${dirVal}' on '${curGroupId}' was ignored during import.`,
+                        ElementID: curGroupId,
+                        Location: loc,
+                    });
+                }
+            } else {
+                losses.push({
+                    Code: 'MERMAID_DIRECTION_FLATTENED',
+                    Message: `Top-level direction statement '${dirVal}' outside a subgraph was ignored during flowchart import.`,
+                    Location: loc,
+                });
             }
             continue;
         }
@@ -190,6 +206,7 @@ export function ParseMermaidFlowchartLines(
 
     const pageId = idAlloc.Allocate('page-1', 'page');
     const layerId = idAlloc.Allocate('layer-1', 'layer');
+    for (const loss of losses) if (!loss.PageID) loss.PageID = pageId;
     for (const node of nodeOrder) { node.PageID = pageId; node.LayerID = layerId; }
     for (const group of groups) { group.PageID = pageId; group.LayerID = layerId; }
     const edges: DiagramEdge[] = pendingEdges.map((pe, i) => ({
@@ -346,39 +363,33 @@ function readFlowConnector(text: string, start: number, stmt: MermaidSourceLine,
     const i = skipSpaces(text, start);
     if (i >= text.length) return null;
 
-    // 1. Check standard exact connector tokens first (guarding --o / --x so `--ok-->` stays inline text)
-    for (const pat of FLOW_CONNECTORS) {
-        if (!text.startsWith(pat.Token, i)) continue;
-        if (pat.Token === '--o' || pat.Token === '--x') {
-            const after = text[i + pat.Token.length];
-            if (after !== undefined && !' \t|'.includes(after)) continue;
-        }
-        let nextIdx = skipSpaces(text, i + pat.Token.length), label: string | undefined;
-        if (text[nextIdx] === '|') {
-            let close = -1, inQ = false;
-            for (let p = nextIdx + 1; p < text.length; p++) {
-                if (text[p] === '"') inQ = !inQ;
-                else if (text[p] === '|' && !inQ) { close = p; break; }
-            }
-            if (close < 0) FailFormat('MERMAID_UNCLOSED_LABEL', 'Unclosed |label| on flowchart connector.', 'mermaid', { File: fileName, Line: stmt.Line, Column: stmt.Column + nextIdx });
-            label = UnescapeMermaidLabel(stripQuotes(text.slice(nextIdx + 1, close).trim()));
-            nextIdx = close + 1;
-        }
-        return { LineStyle: pat.LineStyle, StartMarker: pat.Start, EndMarker: pat.End, Label: label, NextIndex: nextIdx };
+    // 1. Scan variable-length direct connector runs (solid `-`, dashed `-.`, thick `=`) in a single linear pass.
+    const direct = scanDirectFlowConnector(text, i);
+    if (direct) {
+        const pipeLabel = readConnectorPipeLabel(text, direct.NextIndex, stmt, fileName);
+        return {
+            LineStyle: direct.LineStyle,
+            StartMarker: direct.StartMarker,
+            EndMarker: direct.EndMarker,
+            ...(pipeLabel.Label !== undefined ? { Label: pipeLabel.Label } : {}),
+            NextIndex: pipeLabel.NextIndex,
+        };
     }
 
-    // 2. Inline-label connectors: `--text-->`, `-- text -->`, `-.text.->`, `==text==>` (and undirected variants)
-    const inlineDefs: ReadonlyArray<{ Start: string; ArrowEnd: string; PlainEnd: string; LineStyle: DiagramEdgeLineStyle }> = [
-        { Start: '--', ArrowEnd: '-->', PlainEnd: '---', LineStyle: 'solid' },
-        { Start: '-.', ArrowEnd: '.->', PlainEnd: '.-', LineStyle: 'dashed' },
-        { Start: '==', ArrowEnd: '==>', PlainEnd: '===', LineStyle: 'solid' },
+    // 2. Inline-label connectors: `--text-->`, `-.text.->`, `==text==>` (including variable-length closing runs).
+    const inlineDefs: ReadonlyArray<{ Start: string; Kind: 'solid' | 'dashed' | 'thick'; LineStyle: DiagramEdgeLineStyle }> = [
+        { Start: '--', Kind: 'solid', LineStyle: 'solid' },
+        { Start: '-.', Kind: 'dashed', LineStyle: 'dashed' },
+        { Start: '==', Kind: 'thick', LineStyle: 'solid' },
     ];
     for (const def of inlineDefs) {
         if (!text.startsWith(def.Start, i)) continue;
-        const match = findInlineConnectorClose(text, i + def.Start.length, def.ArrowEnd, def.PlainEnd);
+        const match = findInlineConnectorClose(text, i + def.Start.length, def.Kind);
         if (match) {
             return {
-                LineStyle: def.LineStyle, StartMarker: 'none', EndMarker: match.Arrow ? 'arrow' : 'none',
+                LineStyle: def.LineStyle,
+                StartMarker: 'none',
+                EndMarker: match.EndMarker,
                 Label: UnescapeMermaidLabel(stripQuotes(text.slice(i + def.Start.length, match.Index).trim())),
                 NextIndex: match.Index + match.TokenLen,
             };
@@ -387,13 +398,115 @@ function readFlowConnector(text: string, start: number, stmt: MermaidSourceLine,
     return null;
 }
 
-function findInlineConnectorClose(text: string, from: number, arrowEnd: string, plainEnd: string): { Index: number; TokenLen: number; Arrow: boolean } | null {
+function scanDirectFlowConnector(text: string, start: number): Omit<ParsedConnector, 'Label'> | null {
+    let p = start;
+    let startMarker: DiagramMarkerKind = 'none';
+    const first = text[p];
+    if (first === '<') {
+        startMarker = 'arrow';
+        p++;
+    } else if ((first === 'o' || first === 'x') && (text.startsWith('--', p + 1) || text.startsWith('-.', p + 1) || text.startsWith('==', p + 1))) {
+        startMarker = first === 'o' ? 'circle' : 'open-arrow';
+        p++;
+    }
+    const bodyCh = text[p];
+    let lineStyle: DiagramEdgeLineStyle;
+    let plainAllowed: boolean;
+    if (bodyCh === '-' && text[p + 1] === '.') {
+        p++;
+        let dots = 0;
+        while (p < text.length && text[p] === '.') { dots++; p++; }
+        let tailDashes = 0;
+        while (p < text.length && text[p] === '-') { tailDashes++; p++; }
+        if (dots < 1 || tailDashes < 1) return null;
+        lineStyle = 'dashed';
+        plainAllowed = true;
+    } else if (bodyCh === '-' && text[p + 1] === '-') {
+        let dashes = 0;
+        while (p < text.length && text[p] === '-') { dashes++; p++; }
+        lineStyle = 'solid';
+        plainAllowed = dashes >= 3 || startMarker !== 'none';
+    } else if (bodyCh === '=' && text[p + 1] === '=') {
+        let eqs = 0;
+        while (p < text.length && text[p] === '=') { eqs++; p++; }
+        lineStyle = 'solid';
+        plainAllowed = eqs >= 3 || startMarker !== 'none';
+    } else {
+        return null;
+    }
+    let endMarker: DiagramMarkerKind = 'none';
+    const tip = text[p];
+    if (tip === '>') {
+        endMarker = 'arrow';
+        p++;
+    } else if (tip === 'o' || tip === 'x') {
+        const after = text[p + 1];
+        if (after === undefined || after === ' ' || after === '\t' || after === '|') {
+            endMarker = tip === 'o' ? 'circle' : 'open-arrow';
+            p++;
+        } else if (!plainAllowed) {
+            return null;
+        }
+    }
+    if (endMarker === 'none' && !plainAllowed) return null;
+    return { LineStyle: lineStyle, StartMarker: startMarker, EndMarker: endMarker, NextIndex: p };
+}
+
+function readConnectorPipeLabel(
+    text: string,
+    afterToken: number,
+    stmt: MermaidSourceLine,
+    fileName?: string,
+): { Label?: string; NextIndex: number } {
+    const nextIdx = skipSpaces(text, afterToken);
+    if (text[nextIdx] !== '|') return { NextIndex: nextIdx };
+    let close = -1, inQ = false;
+    for (let p = nextIdx + 1; p < text.length; p++) {
+        if (text[p] === '"') inQ = !inQ;
+        else if (text[p] === '|' && !inQ) { close = p; break; }
+    }
+    if (close < 0) FailFormat('MERMAID_UNCLOSED_LABEL', 'Unclosed |label| on flowchart connector.', 'mermaid', { File: fileName, Line: stmt.Line, Column: stmt.Column + nextIdx });
+    return { Label: UnescapeMermaidLabel(stripQuotes(text.slice(nextIdx + 1, close).trim())), NextIndex: close + 1 };
+}
+
+function isInlineTipBoundary(ch: string | undefined): boolean {
+    return ch === undefined || ch === ' ' || ch === '\t';
+}
+
+function findInlineConnectorClose(
+    text: string,
+    from: number,
+    kind: 'solid' | 'dashed' | 'thick',
+): { Index: number; TokenLen: number; EndMarker: DiagramMarkerKind } | null {
     let inQ = false;
     for (let p = from; p < text.length; p++) {
-        if (text[p] === '"') { inQ = !inQ; continue; }
-        if (inQ) continue;
-        if (text.startsWith(arrowEnd, p) && p > from) return { Index: p, TokenLen: arrowEnd.length, Arrow: true };
-        if (text.startsWith(plainEnd, p) && p > from) return { Index: p, TokenLen: plainEnd.length, Arrow: false };
+        const ch = text[p]!;
+        if (ch === '"') { inQ = !inQ; continue; }
+        if (inQ || p === from) continue;
+        if ((kind === 'solid' && ch === '-' && text[p + 1] === '-') || (kind === 'thick' && ch === '=' && text[p + 1] === '=')) {
+            let q = p;
+            while (q < text.length && text[q] === ch) q++;
+            const len = q - p;
+            if (text[q] === '>') return { Index: p, TokenLen: len + 1, EndMarker: 'arrow' };
+            if ((text[q] === 'o' || text[q] === 'x') && isInlineTipBoundary(text[q + 1])) {
+                return { Index: p, TokenLen: len + 1, EndMarker: text[q] === 'o' ? 'circle' : 'open-arrow' };
+            }
+            if (len >= 3) return { Index: p, TokenLen: len, EndMarker: 'none' };
+            p = q - 1;
+        } else if (kind === 'dashed' && ch === '.') {
+            let q = p;
+            while (q < text.length && text[q] === '.') q++;
+            let d = q;
+            while (d < text.length && text[d] === '-') d++;
+            if (d > q) {
+                if (text[d] === '>') return { Index: p, TokenLen: d - p + 1, EndMarker: 'arrow' };
+                if ((text[d] === 'o' || text[d] === 'x') && isInlineTipBoundary(text[d + 1])) {
+                    return { Index: p, TokenLen: d - p + 1, EndMarker: text[d] === 'o' ? 'circle' : 'open-arrow' };
+                }
+                return { Index: p, TokenLen: d - p, EndMarker: 'none' };
+            }
+            p = q - 1;
+        }
     }
     return null;
 }
@@ -440,7 +553,7 @@ export function ExportMermaidFlowchart(doc: DiagramDocument, options: DiagramExp
         const toId = resolved.Reversed ? src : tgt;
         lines.push(e.Label?.trim() ? `    ${fromId} ${resolved.Connector}|"${EscapeMermaidLabel(e.Label.trim())}"| ${toId}` : `    ${fromId} ${resolved.Connector} ${toId}`);
     }
-    const fileName = `${SanitizeExportFileStem(options.FileName ?? normalized.Title, 'diagram')}.mmd`;
+    const fileName = `${ResolveExportFileStem(options.FileName, normalized.Title, 'diagram')}.mmd`;
     AssertGeneratedMermaidSafe(lines, fileName);
     return EnforceStrictExport(
         {

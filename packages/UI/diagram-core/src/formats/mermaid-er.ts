@@ -3,17 +3,17 @@
  */
 import { CanonicalDiagramKey, DiagramIdMap } from '../ids.js';
 import { NormalizeDiagramDocument } from '../model-validation.js';
-import { DIAGRAM_SCHEMA_VERSION, type DiagramCardinality, type DiagramDocument, type DiagramEdge, type DiagramNode } from '../types.js';
+import { DIAGRAM_SCHEMA_VERSION, type DiagramCardinality, type DiagramDocument, type DiagramEdge, type DiagramLayoutDirection, type DiagramNode } from '../types.js';
 import {
     AssertFormatNotAborted, AssertSafeFormatIdentifier, BumpImportedElements, EncodeDiagramUtf8,
-    EnforceStrictExport, FailFormat, FormatIdAllocator, NormalizeImportedDocument, SanitizeExportFileStem,
-    TrimEdgeChar, type DiagramAbortSignalLike, type DiagramExportOptions, type DiagramExportResult,
-    type DiagramFormatDiagnostic, type DiagramImportOptions, type DiagramImportResult,
+    EnforceStrictExport, FailFormat, FormatIdAllocator, NormalizeImportedDocument, ResolveExportFileStem,
+    SanitizeExportFileStem, TrimEdgeChar, type DiagramAbortSignalLike, type DiagramExportOptions,
+    type DiagramExportResult, type DiagramFormatDiagnostic, type DiagramImportOptions, type DiagramImportResult,
 } from './contract.js';
 import type { DiagramFormatLimits } from './limits.js';
 import {
     ApplyBoundedMermaidLayout, AssertGeneratedMermaidSafe, CollectMermaidExportScope, EscapeMermaidLabel,
-    MermaidSymbolTable, ScanMermaidLines, UnescapeMermaidLabel, type MermaidSourceLine,
+    MermaidSymbolTable, ResolveMermaidDirectionToken, ScanMermaidLines, UnescapeMermaidLabel, type MermaidSourceLine,
 } from './mermaid-lexer.js';
 
 interface ErAttribute { Name: string; Type: string; PK?: boolean; FK?: boolean; }
@@ -47,6 +47,7 @@ export function ParseMermaidErLines(
     const entities: Record<string, ErAttribute[]> = {};
     const warnings: DiagramFormatDiagnostic[] = [], losses: DiagramFormatDiagnostic[] = [];
     const counter = { Count: 0 };
+    let direction: DiagramLayoutDirection = 'horizontal';
     let currentEntityId: string | null = null;
 
     const ensureEntity = (rawName: string, label: string | undefined, line: MermaidSourceLine): DiagramNode => {
@@ -77,7 +78,10 @@ export function ParseMermaidErLines(
             entities[currentEntityId]!.push(parseErAttributeLine(text, loc, currentEntityId, losses));
             continue;
         }
-        if (text.toLowerCase().startsWith('direction ')) continue;
+        if (text.toLowerCase().startsWith('direction ') || text.toLowerCase().startsWith('direction\t')) {
+            direction = ResolveMermaidDirectionToken(text.slice('direction'.length), 'ER diagram', loc, losses, 'horizontal');
+            continue;
+        }
         if (text.endsWith('{')) {
             const parsed = parseErEntityHeader(text.slice(0, -1).trim());
             if (!parsed) FailFormat('MERMAID_ER_INVALID_ENTITY', `Invalid entity block declaration '${text}'.`, 'mermaid', loc);
@@ -117,11 +121,11 @@ export function ParseMermaidErLines(
         edge.PageID = pageId;
         edge.LayerID = layerId;
     }
-    ApplyBoundedMermaidLayout(nodes, edges, 'horizontal', limits, warnings, signal);
+    ApplyBoundedMermaidLayout(nodes, edges, direction, limits, warnings, signal);
 
     const rawDoc: DiagramDocument = {
         SchemaVersion: DIAGRAM_SCHEMA_VERSION, ID: `mermaid-er-${SanitizeExportFileStem(fileName, 'er')}`,
-        Title: SanitizeExportFileStem(fileName, 'Mermaid ER Diagram'), Direction: 'horizontal', DefaultRouting: 'orthogonal',
+        Title: SanitizeExportFileStem(fileName, 'Mermaid ER Diagram'), Direction: direction, DefaultRouting: 'orthogonal',
         Pages: [{ ID: pageId, Name: 'Page 1', Order: 0 }], Layers: [{ ID: layerId, PageID: pageId, Name: 'Layer 1', Order: 0, Visible: true, Locked: false }],
         Nodes: nodes, Edges: edges, Groups: [], SemanticModel: { Kind: 'er', Entities: entities },
     };
@@ -207,9 +211,19 @@ export function ExportMermaidErDiagram(doc: DiagramDocument, options: DiagramExp
     pageNodes.forEach((n, i) => symbols.Allocate(n.ID, 'E', i));
 
     const lines: string[] = ['erDiagram'];
+    if (normalized.Direction === 'vertical') lines.push('    direction TB');
     for (const n of pageNodes) {
         const sid = symbols.Lookup(n.ID)!;
-        const alias = n.Label && n.Label !== sid ? `["${EscapeMermaidLabel(n.Label)}"]` : '';
+        const hasLabel = n.Label.trim().length > 0;
+        if (!hasLabel) {
+            losses.push({
+                Code: 'MERMAID_EMPTY_LABEL_LOST',
+                Message: `Blank label on ER entity '${n.ID}' cannot be represented in Mermaid erDiagram and falls back to '${sid}'.`,
+                PageID: scope.PageID,
+                ElementID: n.ID,
+            });
+        }
+        const alias = hasLabel && n.Label !== sid ? `["${EscapeMermaidLabel(n.Label)}"]` : '';
         const attrs = sem?.Entities[CanonicalDiagramKey(n.ID)] ?? [];
         if (attrs.length === 0) {
             lines.push(`    ${sid}${alias}`);
@@ -257,7 +271,7 @@ export function ExportMermaidErDiagram(doc: DiagramDocument, options: DiagramExp
         const mid = e.LineStyle === 'dashed' || e.LineStyle === 'dotted' ? '..' : '--';
         lines.push(`    ${src} ${left}${mid}${right} ${tgt} : "${e.Label?.trim() ? EscapeMermaidLabel(e.Label.trim()) : 'relates'}"`);
     }
-    const fileName = `${SanitizeExportFileStem(options.FileName ?? normalized.Title, 'er')}.mmd`;
+    const fileName = `${ResolveExportFileStem(options.FileName, normalized.Title, 'er')}.mmd`;
     AssertGeneratedMermaidSafe(lines, fileName);
     return EnforceStrictExport(
         {

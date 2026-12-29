@@ -10,8 +10,8 @@ import type {
 import {
     CollectUnemittedAnnotationFieldLosses, CollectUnemittedDocumentAndPageFieldLosses,
     CollectUnemittedEdgeFieldLosses, CollectUnemittedGroupFieldLosses, CollectUnemittedNodeFieldLosses,
-    EnforceStrictExport, EscapeFormatXml, EscapeFormatXmlAttribute, FailFormat, ResolveConcreteColorOrFallback,
-    ResolveConcreteExportTheme, SanitizeExportFileStem,
+    CollectUnemittedPortFieldLosses, EnforceStrictExport, EscapeFormatXml, EscapeFormatXmlAttribute,
+    FailFormat, ResolveConcreteColorOrFallback, ResolveConcreteExportTheme, ResolveExportFileStem,
     type DiagramExportOptions, type DiagramExportResult, type DiagramFormatDiagnostic,
 } from './contract.js';
 import { DEFAULT_DIAGRAM_FORMAT_LIMITS, ResolveDiagramFormatLimits } from './limits.js';
@@ -101,7 +101,7 @@ export function ExportVsdxDiagram(doc: DiagramDocument, options: DiagramExportOp
     const bytes = pkg.Build(options.Archive, limits);
     return EnforceStrictExport(
         {
-            Format: 'vsdx', MimeType: VSDX_MIME_TYPE, FileName: `${SanitizeExportFileStem(options.FileName ?? normalized.Title, 'diagram')}.vsdx`,
+            Format: 'vsdx', MimeType: VSDX_MIME_TYPE, FileName: `${ResolveExportFileStem(options.FileName, normalized.Title, 'diagram')}.vsdx`,
             Bytes: bytes, Warnings: [], Losses: losses,
         },
         options,
@@ -188,6 +188,7 @@ function renderPageXml(
                 if (p.Side === 'auto') {
                     losses.push({ Code: 'VSDX_PORT_ATTACHMENT_LOST', Message: `Auto-sided port '${p.ID}' on node '${n.ID}' cannot preserve dynamic placement in .vsdx export.`, PageID: page.ID, ElementID: n.ID });
                 }
+                CollectUnemittedPortFieldLosses(n.ID, p, page.ID, 'VSDX', losses, { SupportsLabel: true });
             }
             CollectUnemittedNodeFieldLosses(n, page.ID, 'VSDX', losses, { IncludeTargetPage: true });
         }

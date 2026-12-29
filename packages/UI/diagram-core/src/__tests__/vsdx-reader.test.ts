@@ -1027,4 +1027,57 @@ describe('PR1-S10: OPC .vsdx drawing reader', () => {
         expect(res.Warnings.some((w) => w.Code === 'VSDX_MISSING_SHAPE_LABEL' && w.ElementID === missingText.ID)).toBe(true);
         expect(res.Warnings.some((w) => w.Code === 'VSDX_MISSING_SHAPE_LABEL' && w.ElementID === explicitEmpty.ID)).toBe(false);
     });
+
+    it('Cycle 8 F-6: prefers the first visible member layer and reports VSDX_MULTI_LAYER_MEMBERSHIP_LOST for multi-layer shapes and connectors', () => {
+        const archive = createTestArchivePort();
+        const NS = 'http://schemas.microsoft.com/office/visio/2012/main';
+        const R = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
+        const CT = 'http://schemas.openxmlformats.org/package/2006/content-types';
+        const RELS = 'http://schemas.openxmlformats.org/package/2006/relationships';
+
+        const zip = archive.WriteZip([
+            { Name: '[Content_Types].xml', Data: EncodeDiagramUtf8(`<Types xmlns="${CT}"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/></Types>`) },
+            { Name: '_rels/.rels', Data: EncodeDiagramUtf8(`<Relationships xmlns="${RELS}"><Relationship Id="rId1" Type="http://schemas.microsoft.com/visio/2010/relationships/document" Target="visio/document.xml"/></Relationships>`) },
+            { Name: 'visio/document.xml', Data: EncodeDiagramUtf8(`<VisioDocument xmlns="${NS}"/>`) },
+            { Name: 'visio/_rels/document.xml.rels', Data: EncodeDiagramUtf8(`<Relationships xmlns="${RELS}"><Relationship Id="rId1" Type="http://schemas.microsoft.com/visio/2010/relationships/pages" Target="pages/pages.xml"/></Relationships>`) },
+            {
+                Name: 'visio/pages/pages.xml',
+                Data: EncodeDiagramUtf8(`<Pages xmlns="${NS}" xmlns:r="${R}"><Page ID="0" Name="MultiLayer"><PageSheet>
+                    <Cell N="PageWidth" V="10"/><Cell N="PageHeight" V="8"/>
+                    <Section N="Layer">
+                        <Row IX="0"><Cell N="Name" V="VisibleLayer"/><Cell N="Visible" V="1"/><Cell N="Lock" V="0"/></Row>
+                        <Row IX="1"><Cell N="Name" V="HiddenA"/><Cell N="Visible" V="0"/><Cell N="Lock" V="0"/></Row>
+                        <Row IX="2"><Cell N="Name" V="HiddenB"/><Cell N="Visible" V="0"/><Cell N="Lock" V="0"/></Row>
+                    </Section>
+                </PageSheet><Rel r:id="rId1"/></Page></Pages>`),
+            },
+            { Name: 'visio/pages/_rels/pages.xml.rels', Data: EncodeDiagramUtf8(`<Relationships xmlns="${RELS}"><Relationship Id="rId1" Type="http://schemas.microsoft.com/visio/2010/relationships/page" Target="page1.xml"/></Relationships>`) },
+            {
+                Name: 'visio/pages/page1.xml',
+                Data: EncodeDiagramUtf8(`<PageContents xmlns="${NS}"><Shapes>
+                    <Shape ID="1" NameU="Process" Type="Shape"><Cell N="PinX" V="2"/><Cell N="PinY" V="6"/><Cell N="Width" V="2"/><Cell N="Height" V="1"/><Cell N="LayerMember" V="1;0"/><Text>MixedVisible</Text></Shape>
+                    <Shape ID="2" NameU="Process" Type="Shape"><Cell N="PinX" V="6"/><Cell N="PinY" V="6"/><Cell N="Width" V="2"/><Cell N="Height" V="1"/><Cell N="LayerMember" V="1;2"/><Text>AllHidden</Text></Shape>
+                    <Shape ID="3" NameU="Dynamic Connector" Type="Shape"><Cell N="ObjType" V="2"/><Cell N="BeginX" V="3"/><Cell N="BeginY" V="6"/><Cell N="EndX" V="5"/><Cell N="EndY" V="6"/><Cell N="LayerMember" V="1;0"/><Text>Flow</Text></Shape>
+                </Shapes><Connects>
+                    <Connect FromSheet="3" FromCell="BeginX" ToSheet="1" ToCell="PinX"/>
+                    <Connect FromSheet="3" FromCell="EndX" ToSheet="2" ToCell="PinX"/>
+                </Connects></PageContents>`),
+            },
+        ]);
+
+        const res = ImportVsdxDiagram(zip, { Archive: archive });
+        const visibleLayer = res.Document.Layers!.find((l) => l.Name === 'VisibleLayer')!;
+        const hiddenA = res.Document.Layers!.find((l) => l.Name === 'HiddenA')!;
+        const mixedNode = res.Document.Nodes.find((n) => n.Label === 'MixedVisible')!;
+        const allHiddenNode = res.Document.Nodes.find((n) => n.Label === 'AllHidden')!;
+        const connEdge = res.Document.Edges[0]!;
+
+        expect(mixedNode.LayerID).toBe(visibleLayer.ID);
+        expect(allHiddenNode.LayerID).toBe(hiddenA.ID);
+        expect(connEdge.LayerID).toBe(visibleLayer.ID);
+
+        expect(res.Losses.some((l) => l.Code === 'VSDX_MULTI_LAYER_MEMBERSHIP_LOST' && l.ElementID === mixedNode.ID)).toBe(true);
+        expect(res.Losses.some((l) => l.Code === 'VSDX_MULTI_LAYER_MEMBERSHIP_LOST' && l.ElementID === allHiddenNode.ID)).toBe(true);
+        expect(res.Losses.some((l) => l.Code === 'VSDX_MULTI_LAYER_MEMBERSHIP_LOST' && l.ElementID === connEdge.ID)).toBe(true);
+    });
 });

@@ -11,7 +11,7 @@ import {
     AssertFormatNotAborted, CollectUnemittedAnnotationFieldLosses, CollectUnemittedDocumentAndPageFieldLosses,
     CollectUnemittedEdgeFieldLosses, CollectUnemittedGroupFieldLosses, CollectUnemittedNodeFieldLosses,
     DecodeDiagramUtf8, DetectUnsupportedBinaryFormat, EncodeDiagramUtf8, EnforceStrictExport,
-    EnsureDiagramFormatError, FailFormat, IsZipSignature, ResolveConcreteExportTheme, SanitizeExportFileStem,
+    EnsureDiagramFormatError, FailFormat, IsZipSignature, ResolveConcreteExportTheme, ResolveExportFileStem,
     SliceUtf8Prefix, type DiagramExportOptions, type DiagramExportResult, type DiagramFormatCapability,
     type DiagramFormatDiagnostic, type DiagramFormatId, type DiagramImportOptions,
     type DiagramImportResult, type DiagramMermaidDialect,
@@ -229,14 +229,14 @@ export function ExportDiagram(doc: DiagramDocument, options: DiagramExportOption
         }
         if (/\bvar\s*\(|\bcurrentcolor\b/i.test(svg)) FailFormat('UNRESOLVED_SVG_STYLE', 'Standalone SVG export contains unresolved CSS variables or currentColor.', 'svg');
         return EnforceStrictExport(
-            { Format: 'svg', MimeType: DIAGRAM_FORMAT_CAPABILITIES.svg.MimeType, FileName: `${SanitizeExportFileStem(options.FileName ?? normalized.Title, 'diagram')}.svg`, Bytes: EncodeDiagramUtf8(svg), Warnings: [], Losses: losses },
+            { Format: 'svg', MimeType: DIAGRAM_FORMAT_CAPABILITIES.svg.MimeType, FileName: `${ResolveExportFileStem(options.FileName, normalized.Title, 'diagram')}.svg`, Bytes: EncodeDiagramUtf8(svg), Warnings: [], Losses: losses },
             options,
         );
     }
     const limits = ResolveDiagramFormatLimits(options.Limits, DEFAULT_DIAGRAM_FORMAT_LIMITS);
     const json = ExportDiagramToJson(doc, options.PrettyJson ?? true, undefined, limits.JsonMaxTokens);
     return EnforceStrictExport(
-        { Format: 'json', MimeType: DIAGRAM_FORMAT_CAPABILITIES.json.MimeType, FileName: `${SanitizeExportFileStem(options.FileName ?? doc.Title, 'diagram')}.json`, Bytes: EncodeDiagramUtf8(json), Warnings: [], Losses: [] },
+        { Format: 'json', MimeType: DIAGRAM_FORMAT_CAPABILITIES.json.MimeType, FileName: `${ResolveExportFileStem(options.FileName, doc.Title, 'diagram')}.json`, Bytes: EncodeDiagramUtf8(json), Warnings: [], Losses: [] },
         options,
     );
 }

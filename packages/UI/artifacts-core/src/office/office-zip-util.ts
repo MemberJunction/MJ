@@ -753,11 +753,15 @@ export function ExtractSafeZipArchive(
         const extraLen = view.getUint16(cdOffset + 30, true);
         const commentLen = view.getUint16(cdOffset + 32, true);
         const localHeaderOffset = view.getUint32(cdOffset + 42, true);
-        if (cdOffset + 46 + nameLen + extraLen + commentLen > bytes.byteLength) {
-            throw new Error('Truncated ZIP entry filename or metadata.');
-        }
-        if ((cdFlags & 0x0001) !== 0) {
-            throw new Error('Encrypted ZIP archives are not supported.');
+        if (strict) {
+            if (cdOffset + 46 + nameLen + extraLen + commentLen > bytes.byteLength) {
+                throw new Error('Truncated ZIP entry filename or metadata.');
+            }
+            if ((cdFlags & 0x0001) !== 0) {
+                throw new Error('Encrypted ZIP archives are not supported.');
+            }
+        } else if (cdOffset + 46 + nameLen > bytes.byteLength) {
+            throw new Error('Truncated ZIP entry filename.');
         }
         if (uncompSize > cfg.MaxSingleEntryBytes) {
             throw new Error(
@@ -825,16 +829,12 @@ export function ExtractSafeZipArchive(
             if (localHeaderOffset + 30 > bytes.byteLength || view.getUint32(localHeaderOffset, true) !== ZIP_LFH_SIG) {
                 throw new Error(`Invalid or truncated local ZIP header for '${safeName}'.`);
             }
-            const lfhFlags = view.getUint16(localHeaderOffset + 6, true);
             const localNameLen = view.getUint16(localHeaderOffset + 26, true);
             const localExtraLen = view.getUint16(localHeaderOffset + 28, true);
             dataStart = localHeaderOffset + 30 + localNameLen + localExtraLen;
             dataEnd = dataStart + compSize;
             if (dataEnd > bytes.byteLength) {
                 throw new Error(`Truncated compressed payload for ZIP entry '${safeName}'.`);
-            }
-            if ((lfhFlags & 0x0001) !== 0) {
-                throw new Error(`Encrypted local ZIP entry rejected: '${safeName}'.`);
             }
         }
 

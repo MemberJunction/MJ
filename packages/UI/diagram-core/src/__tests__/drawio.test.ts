@@ -304,14 +304,13 @@ describe('PR1-S12: Compressed and plain mxGraph (.drawio) codec', () => {
                     ID: 'n1', PageID: 'p1', LayerID: 'l1', Kind: 'decision', Label: 'Amount < 500 EUR',
                     Position: { X: 40, Y: 40 }, Size: { Width: 160, Height: 80 },
                     Ports: [
-                        { ID: 'n1-r', Direction: 'output', Side: 'right', OffsetRatio: 0.25 },
-                        { ID: 'n1-auto', Direction: 'output', Side: 'auto' },
+                        { ID: 'n1-r', Direction: 'both', Side: 'right', OffsetRatio: 0.25 },
                     ],
                 },
                 {
                     ID: 'n2', PageID: 'p1', LayerID: 'l1', Kind: 'process', Label: 'Rate <10% or >20%',
                     Position: { X: 300, Y: 40 }, Size: { Width: 160, Height: 80 },
-                    Ports: [{ ID: 'n2-l', Direction: 'input', Side: 'left', OffsetRatio: 0.75 }],
+                    Ports: [{ ID: 'n2-l', Direction: 'both', Side: 'left', OffsetRatio: 0.75 }],
                 },
             ],
             Edges: [
@@ -335,6 +334,10 @@ describe('PR1-S12: Compressed and plain mxGraph (.drawio) codec', () => {
         // Unresolvable 'auto' port records loss and fails Strict:true
         const autoPortDoc: DiagramDocument = {
             ...doc,
+            Nodes: [
+                { ...doc.Nodes[0]!, Ports: [{ ID: 'n1-auto', Direction: 'both', Side: 'auto' }] },
+                doc.Nodes[1]!,
+            ],
             Edges: [{ ID: 'e-auto', PageID: 'p1', LayerID: 'l1', SourceNodeID: 'n1', SourcePortID: 'n1-auto', TargetNodeID: 'n2' }],
         };
         const autoExport = ExportDrawioDiagram(autoPortDoc, { Format: 'drawio' });
@@ -634,12 +637,12 @@ describe('PR1-S12: Compressed and plain mxGraph (.drawio) codec', () => {
                 {
                     ID: 'n1', PageID: 'p1', LayerID: 'l1', Kind: 'sticky', Label: 'Sticky Card',
                     Position: { X: 40, Y: 40 }, Size: { Width: 140, Height: 70 },
-                    Ports: [{ ID: 'p-right', Direction: 'output', Side: 'right', OffsetRatio: 0.2 }],
+                    Ports: [{ ID: 'p-right', Direction: 'both', Side: 'right', OffsetRatio: 0.2 }],
                 },
                 {
                     ID: 'n2', PageID: 'p1', LayerID: 'l1', Kind: 'note', Label: 'Folded Note',
                     Position: { X: 280, Y: 40 }, Size: { Width: 140, Height: 70 },
-                    Ports: [{ ID: 'p-left', Direction: 'input', Side: 'left', OffsetRatio: 0.8 }],
+                    Ports: [{ ID: 'p-left', Direction: 'both', Side: 'left', OffsetRatio: 0.8 }],
                 },
             ],
             Edges: [
@@ -783,5 +786,131 @@ describe('PR1-S12: Compressed and plain mxGraph (.drawio) codec', () => {
         const out = ExportDrawioDiagram(straightDoc, { Format: 'drawio', Strict: true });
         const re = ImportDrawioDiagram(out.Bytes);
         expect(re.Document.Edges[0]?.Routing).toBe('straight');
+    });
+
+    it('Cycle 8 F-1 & F-9: reports unattached/rich port losses under Strict and preserves full dotted/punctuated document titles in mxfile', () => {
+        const archive = createDeflatePort();
+
+        // F-1 exact repro: attached port with output/Label/Multiple and unattached port fail Strict:true
+        const richPortDoc: DiagramDocument = {
+            SchemaVersion: DIAGRAM_SCHEMA_VERSION,
+            ID: 'icf-drawio-ports-f1',
+            Title: 'ICF Port Fidelity',
+            Pages: [{ ID: 'p1', Name: 'P1', Order: 0 }],
+            Layers: [{ ID: 'l1', PageID: 'p1', Name: 'L1', Order: 0, Visible: true, Locked: false }],
+            Groups: [],
+            Nodes: [
+                {
+                    ID: 'a', PageID: 'p1', LayerID: 'l1', Kind: 'decision', Label: 'Gate',
+                    Position: { X: 40, Y: 40 }, Size: { Width: 140, Height: 80 },
+                    Ports: [
+                        { ID: 'yes', Direction: 'output', Side: 'right', OffsetRatio: 0.25, Label: 'Approved', Multiple: true },
+                        { ID: 'no', Direction: 'output', Side: 'bottom', Label: 'Denied' },
+                    ],
+                },
+                {
+                    ID: 'b', PageID: 'p1', LayerID: 'l1', Kind: 'process', Label: 'Next',
+                    Position: { X: 280, Y: 40 }, Size: { Width: 140, Height: 60 },
+                    Ports: [],
+                },
+            ],
+            Edges: [{ ID: 'e1', PageID: 'p1', LayerID: 'l1', SourceNodeID: 'a', SourcePortID: 'yes', TargetNodeID: 'b' }],
+        };
+        const richOut = ExportDrawioDiagram(richPortDoc, { Format: 'drawio' });
+        expect(richOut.Losses.some((l) => l.Code === 'DRAWIO_UNATTACHED_PORT_LOST' && l.Message.includes("'no'"))).toBe(true);
+        expect(
+            richOut.Losses.some(
+                (l) => l.Code === 'DRAWIO_PORT_METADATA_LOST' && l.Message.includes('Direction') && l.Message.includes('Label') && l.Message.includes('Multiple'),
+            ),
+        ).toBe(true);
+        expect(() => ExportDrawioDiagram(richPortDoc, { Format: 'drawio', Strict: true })).toThrow(/STRICT_EXPORT_LOSS/);
+
+        // Disabled & Category on an attached 'both' port also trigger DRAWIO_PORT_METADATA_LOST under Strict:true
+        const disabledPortDoc: DiagramDocument = {
+            ...richPortDoc,
+            Nodes: [
+                {
+                    ...richPortDoc.Nodes[0]!,
+                    Ports: [{ ID: 'yes', Direction: 'both', Side: 'right', OffsetRatio: 0.25, Disabled: true, Category: 'control' }],
+                },
+                richPortDoc.Nodes[1]!,
+            ],
+        };
+        const disOut = ExportDrawioDiagram(disabledPortDoc, { Format: 'drawio' });
+        expect(disOut.Losses.some((l) => l.Code === 'DRAWIO_PORT_METADATA_LOST' && l.Message.includes('Disabled') && l.Message.includes('Category'))).toBe(true);
+        expect(() => ExportDrawioDiagram(disabledPortDoc, { Format: 'drawio', Strict: true })).toThrow(/STRICT_EXPORT_LOSS/);
+
+        // F-9 exact repro: dotted and punctuated titles keep full FileName and full Document.Title on plain and compressed round trips
+        for (const title of ['Acme Inc. Claims flow', 'Approval v2.1 Draft', 'No. 5', 'Claims: Q1/Q2 — Acme Inc.']) {
+            const titleDoc: DiagramDocument = {
+                SchemaVersion: DIAGRAM_SCHEMA_VERSION,
+                ID: 'icf-title-check',
+                Title: title,
+                Pages: [{ ID: 'p1', Name: 'P1', Order: 0 }],
+                Layers: [{ ID: 'l1', PageID: 'p1', Name: 'L1', Order: 0, Visible: true, Locked: false }],
+                Groups: [],
+                Nodes: [{ ID: 'n1', PageID: 'p1', LayerID: 'l1', Kind: 'process', Label: 'Step', Position: { X: 20, Y: 20 }, Size: { Width: 120, Height: 60 }, Ports: [] }],
+                Edges: [],
+            };
+            const plain = ExportDrawioDiagram(titleDoc, { Format: 'drawio', Strict: true });
+            const rePlain = ImportDrawioDiagram(plain.Bytes, { FileName: plain.FileName });
+            expect(rePlain.Document.Title).toBe(title);
+            const comp = ExportDrawioDiagram(titleDoc, { Format: 'drawio', CompressDrawio: true, Archive: archive, Strict: true });
+            const reComp = ImportDrawioDiagram(comp.Bytes, { FileName: comp.FileName, Archive: archive });
+            expect(reComp.Document.Title).toBe(title);
+        }
+    });
+
+    it('Cycle 8 F-10: imports edgeLabel vertices with non-edge parents as label annotations while preserving edge-parented labels', () => {
+        const xml = `<?xml version="1.0" encoding="UTF-8"?>
+<mxfile host="MemberJunction" name="ICF Edge Label Placement">
+  <diagram id="p1" name="Page 1">
+    <mxGraphModel>
+      <root>
+        <mxCell id="0"/>
+        <mxCell id="1" parent="0"/>
+        <mxCell id="g1" value="Review Lane" style="swimlane;" vertex="1" parent="1">
+          <mxGeometry x="20" y="20" width="420" height="220" as="geometry"/>
+        </mxCell>
+        <mxCell id="n1" value="Intake" style="rounded=1;" vertex="1" parent="g1">
+          <mxGeometry x="20" y="60" width="120" height="60" as="geometry"/>
+        </mxCell>
+        <mxCell id="n2" value="Approve" style="rounded=1;" vertex="1" parent="g1">
+          <mxGeometry x="260" y="60" width="120" height="60" as="geometry"/>
+        </mxCell>
+        <mxCell id="e1" value="" style="edgeStyle=orthogonalEdgeStyle;" edge="1" parent="1" source="n1" target="n2">
+          <mxGeometry relative="1" as="geometry"/>
+        </mxCell>
+        <mxCell id="el-on-edge" value="Approved path" style="edgeLabel;html=1;" vertex="1" connectable="0" parent="e1">
+          <mxGeometry relative="1" as="geometry"/>
+        </mxCell>
+        <mxCell id="el-on-layer" value="Free text" style="edgeLabel;html=1;" vertex="1" parent="1">
+          <mxGeometry x="500" y="80" width="110" height="30" as="geometry"/>
+        </mxCell>
+        <mxCell id="el-on-group" value="&lt;b&gt;Lane&lt;/b&gt; note" style="edgeLabel;html=1;" vertex="1" parent="g1">
+          <mxGeometry x="160" y="150" width="100" height="28" as="geometry"/>
+        </mxCell>
+      </root>
+    </mxGraphModel>
+  </diagram>
+</mxfile>`;
+        const res = ImportDrawioDiagram(xml);
+        expect(res.Document.Nodes).toHaveLength(2);
+        expect(res.Document.Edges).toHaveLength(1);
+        expect(res.Document.Edges[0]?.Label).toBe('Approved path');
+
+        const annotations = res.Document.Annotations ?? [];
+        expect(annotations).toHaveLength(2);
+        const freeText = annotations.find((a) => a.Text === 'Free text');
+        expect(freeText).toBeDefined();
+        expect(freeText?.Kind).toBe('label');
+        expect(freeText?.Position).toEqual({ X: 500, Y: 80 });
+        expect(freeText?.Anchor).toBeUndefined();
+
+        const laneNote = annotations.find((a) => a.Text === 'Lane note');
+        expect(laneNote).toBeDefined();
+        expect(laneNote?.Kind).toBe('label');
+        expect(laneNote?.Anchor?.Kind).toBe('group');
+        expect(res.Warnings.some((w) => w.Code === 'DRAWIO_GROUP_TEXT_ANCHORED' && w.ElementID === laneNote?.ID)).toBe(true);
     });
 });

@@ -280,22 +280,22 @@ describe('PR1-S11: OPC .vsdx writer and independent glue verification', () => {
                     ID: 'n1', PageID: 'p1', LayerID: 'l1', Kind: 'process', Label: 'Review member data',
                     Position: { X: 40, Y: 100 }, Size: { Width: 180, Height: 70 },
                     Ports: [
-                        { ID: 'n1-left', Direction: 'input', Side: 'left', OffsetRatio: 0.5 },
-                        { ID: 'n1-right', Direction: 'output', Side: 'right', OffsetRatio: 0.5 },
+                        { ID: 'n1-left', Direction: 'both', Side: 'left', OffsetRatio: 0.5 },
+                        { ID: 'n1-right', Direction: 'both', Side: 'right', OffsetRatio: 0.5 },
                     ],
                 },
                 {
                     ID: 'n2', PageID: 'p1', LayerID: 'l1', Kind: 'process', Label: 'Start intake',
                     Position: { X: 300, Y: 100 }, Size: { Width: 180, Height: 70 },
                     Ports: [
-                        { ID: 'n2-left', Direction: 'input', Side: 'left', OffsetRatio: 0.5 },
-                        { ID: 'n2-right', Direction: 'output', Side: 'right', OffsetRatio: 0.5 },
+                        { ID: 'n2-left', Direction: 'both', Side: 'left', OffsetRatio: 0.5 },
+                        { ID: 'n2-right', Direction: 'both', Side: 'right', OffsetRatio: 0.5 },
                     ],
                 },
                 {
                     ID: 'n3', PageID: 'p1', LayerID: 'l1', Kind: 'process', Label: 'User approval',
                     Position: { X: 560, Y: 100 }, Size: { Width: 180, Height: 70 },
-                    Ports: [{ ID: 'n3-left', Direction: 'input', Side: 'left', OffsetRatio: 0.5 }],
+                    Ports: [{ ID: 'n3-left', Direction: 'both', Side: 'left', OffsetRatio: 0.5 }],
                 },
             ],
             Edges: [
@@ -766,5 +766,67 @@ describe('PR1-S11: OPC .vsdx writer and independent glue verification', () => {
         const unlRe = ImportVsdxDiagram(unlOut.Bytes, { Archive: archive });
         expect(unlRe.Document.Nodes.map((n) => n.Label)).toEqual(['', '']);
         expect(unlRe.Warnings.filter((w) => w.Code === 'VSDX_MISSING_SHAPE_LABEL')).toHaveLength(0);
+    });
+
+    it('Cycle 8 F-1: preserves attached/unattached VSDX port labels under Strict while reporting dropped Direction, Multiple, Disabled, and Category', () => {
+        const archive = createLocalZipPort();
+
+        // Attached and unattached ports with Direction:'both' + Label survive VSDX round trip under Strict:true
+        const cleanPortDoc: DiagramDocument = {
+            SchemaVersion: DIAGRAM_SCHEMA_VERSION,
+            ID: 'icf-vsdx-ports-clean',
+            Title: 'ICF VSDX Ports',
+            Pages: [{ ID: 'p1', Name: 'P1', Order: 0, Size: { Width: 800, Height: 600 } }],
+            Layers: [{ ID: 'l1', PageID: 'p1', Name: 'L1', Order: 0, Visible: true, Locked: false }],
+            Groups: [],
+            Nodes: [
+                {
+                    ID: 'a', PageID: 'p1', LayerID: 'l1', Kind: 'decision', Label: 'Gate',
+                    Position: { X: 40, Y: 100 }, Size: { Width: 140, Height: 80 },
+                    Ports: [
+                        { ID: 'yes', Direction: 'both', Side: 'right', OffsetRatio: 0.25, Label: 'Approved' },
+                        { ID: 'no', Direction: 'both', Side: 'bottom', OffsetRatio: 0.5, Label: 'Denied' },
+                    ],
+                },
+                {
+                    ID: 'b', PageID: 'p1', LayerID: 'l1', Kind: 'process', Label: 'Next',
+                    Position: { X: 300, Y: 100 }, Size: { Width: 140, Height: 60 },
+                    Ports: [],
+                },
+            ],
+            Edges: [{ ID: 'e1', PageID: 'p1', LayerID: 'l1', SourceNodeID: 'a', SourcePortID: 'yes', TargetNodeID: 'b' }],
+        };
+        const cleanOut = ExportVsdxDiagram(cleanPortDoc, { Format: 'vsdx', Archive: archive, Strict: true });
+        expect(cleanOut.Losses).toHaveLength(0);
+        const cleanRe = ImportVsdxDiagram(cleanOut.Bytes, { Archive: archive });
+        const reGate = cleanRe.Document.Nodes.find((n) => n.Label === 'Gate')!;
+        expect(reGate.Ports.map((p) => p.Label)).toEqual(['Approved', 'Denied']);
+
+        // Direction:'output', Multiple, Disabled, and Category report VSDX_PORT_METADATA_LOST and fail Strict:true
+        const lossyPortDoc: DiagramDocument = {
+            ...cleanPortDoc,
+            Nodes: [
+                {
+                    ...cleanPortDoc.Nodes[0]!,
+                    Ports: [
+                        { ID: 'yes', Direction: 'output', Side: 'right', OffsetRatio: 0.25, Label: 'Approved', Multiple: true },
+                        { ID: 'no', Direction: 'both', Side: 'bottom', OffsetRatio: 0.5, Label: 'Denied', Disabled: true, Category: 'exception' },
+                    ],
+                },
+                cleanPortDoc.Nodes[1]!,
+            ],
+        };
+        const lossyOut = ExportVsdxDiagram(lossyPortDoc, { Format: 'vsdx', Archive: archive });
+        expect(
+            lossyOut.Losses.some(
+                (l) => l.Code === 'VSDX_PORT_METADATA_LOST' && l.Message.includes("'yes'") && l.Message.includes('Direction') && l.Message.includes('Multiple') && !l.Message.includes('Label'),
+            ),
+        ).toBe(true);
+        expect(
+            lossyOut.Losses.some(
+                (l) => l.Code === 'VSDX_PORT_METADATA_LOST' && l.Message.includes("'no'") && l.Message.includes('Disabled') && l.Message.includes('Category'),
+            ),
+        ).toBe(true);
+        expect(() => ExportVsdxDiagram(lossyPortDoc, { Format: 'vsdx', Archive: archive, Strict: true })).toThrow(/STRICT_EXPORT_LOSS/);
     });
 });

@@ -42,6 +42,34 @@ const MERMAID_FALLBACK_ORIGIN_PX = 40; // Outer canvas margin (px) for linear fa
 const MERMAID_ABORT_CHECK_STEP = 4096; // Check abort signal every 4,096 graph steps during fallback layout
 export const MERMAID_STATEMENT_BUDGET_MULTIPLIER = 4; // Allow up to 4x MaxImportedElements Mermaid statements to bound statement-flooding DoS
 
+/** Maps a Mermaid direction token (LR/TB/TD/RL/BT) to layout direction, reporting a located loss when RL/BT or an unknown direction is flattened. */
+export function ResolveMermaidDirectionToken(
+    rawDir: string,
+    dialectLabel: string,
+    location: DiagramFormatLocation,
+    losses: DiagramFormatDiagnostic[],
+    defaultDirection: DiagramLayoutDirection,
+): DiagramLayoutDirection {
+    const d = rawDir.trim().toUpperCase();
+    if (d === 'LR') return 'horizontal';
+    if (d === 'TB' || d === 'TD') return 'vertical';
+    if (d === 'RL' || d === 'BT') {
+        const mapped: DiagramLayoutDirection = d === 'RL' ? 'horizontal' : 'vertical';
+        losses.push({
+            Code: 'MERMAID_DIRECTION_FLATTENED',
+            Message: `${dialectLabel} direction '${d}' was flattened to '${mapped}' (${d === 'RL' ? 'LR' : 'TB'}) during import.`,
+            Location: location,
+        });
+        return mapped;
+    }
+    losses.push({
+        Code: 'MERMAID_DIRECTION_FLATTENED',
+        Message: `Unsupported ${dialectLabel} direction '${rawDir.trim()}' fell back to '${defaultDirection}' during import.`,
+        Location: location,
+    });
+    return defaultDirection;
+}
+
 export function GuardMermaidProgress(previousIndex: number, nextIndex: number, location?: DiagramFormatLocation): void {
     if (nextIndex <= previousIndex) FailFormat('MERMAID_NON_ADVANCING_TOKEN', 'Mermaid parser encountered a non-advancing token.', 'mermaid', location);
 }
@@ -416,7 +444,9 @@ export function CollectMermaidExportScope(
         FailFormat('MERMAID_UNKNOWN_PAGE', `Requested page '${pageId}' does not exist in diagram.`, 'mermaid');
     }
     const losses: DiagramFormatDiagnostic[] = [];
-    CollectUnemittedDocumentAndPageFieldLosses(normalized, [selectedPage], 'MERMAID', losses);
+    CollectUnemittedDocumentAndPageFieldLosses(normalized, [selectedPage], 'MERMAID', losses, {
+        SupportsDirection: dialect !== 'sequence',
+    });
     for (const p of pages) {
         if (!DiagramIdsEqual(p.ID, pageId)) {
             losses.push({ Code: 'MERMAID_PAGE_OMITTED', Message: `Page '${p.Name}' was omitted because Mermaid exports a single page.`, PageID: p.ID });

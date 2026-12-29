@@ -5,7 +5,7 @@
 import type { DiagramSvgExportTheme } from '../export.js';
 import { CanonicalDiagramKey, DiagramIdSet, DiagramModelError } from '../ids.js';
 import { CheckDiagramColor, NormalizeDiagramDocument } from '../model-validation.js';
-import type { DiagramAnnotation, DiagramDocument, DiagramEdge, DiagramGroup, DiagramNode, DiagramPage } from '../types.js';
+import type { DiagramAnnotation, DiagramDocument, DiagramEdge, DiagramGroup, DiagramNode, DiagramPage, DiagramPort } from '../types.js';
 import type { DiagramArchivePort } from './archive-port.js';
 import type { DiagramFormatLimits } from './limits.js';
 
@@ -588,12 +588,15 @@ export function CollectUnemittedDocumentAndPageFieldLosses(
     pages: readonly DiagramPage[],
     codePrefix: string,
     losses: DiagramFormatDiagnostic[],
-    options: { SupportsDescription?: boolean; SupportsPageSize?: boolean; SupportsPageBackground?: boolean } = {},
+    options: { SupportsDescription?: boolean; SupportsDirection?: boolean; SupportsPageSize?: boolean; SupportsPageBackground?: boolean } = {},
 ): void {
-    if (!options.SupportsDescription && doc.Description?.trim()) {
+    const droppedDoc: string[] = [];
+    if (!options.SupportsDescription && doc.Description?.trim()) droppedDoc.push('Description');
+    if (!options.SupportsDirection && doc.Direction === 'vertical') droppedDoc.push('Direction');
+    if (droppedDoc.length > 0) {
         losses.push({
             Code: `${codePrefix}_DOCUMENT_METADATA_LOST`,
-            Message: `Document field (Description) cannot be represented in ${codePrefix} export.`,
+            Message: `Document field(s) (${droppedDoc.join(', ')}) cannot be represented in ${codePrefix} export.`,
         });
     }
     for (const page of pages) {
@@ -607,6 +610,35 @@ export function CollectUnemittedDocumentAndPageFieldLosses(
                 PageID: page.ID,
             });
         }
+    }
+}
+
+/** Records honest loss diagnostics for DiagramPort metadata fields that a foreign exporter cannot preserve. */
+export function CollectUnemittedPortFieldLosses(
+    nodeId: string,
+    port: DiagramPort,
+    pageId: string,
+    codePrefix: string,
+    losses: DiagramFormatDiagnostic[],
+    options: { SupportsLabel?: boolean } = {},
+): void {
+    const dropped: string[] = [];
+    if (port.Direction !== 'both') dropped.push('Direction');
+    if (!options.SupportsLabel) {
+        if (port.Label !== undefined && port.Label.length > 0) dropped.push('Label');
+    } else if (port.Label !== undefined && port.Label.length > 0 && port.Label.trim() !== port.Label) {
+        dropped.push('Label');
+    }
+    if (port.Multiple !== undefined) dropped.push('Multiple');
+    if (port.Disabled !== undefined) dropped.push('Disabled');
+    if (port.Category !== undefined && port.Category.length > 0) dropped.push('Category');
+    if (dropped.length > 0) {
+        losses.push({
+            Code: `${codePrefix}_PORT_METADATA_LOST`,
+            Message: `Port '${port.ID}' on node '${nodeId}' field(s) (${dropped.join(', ')}) cannot be represented in ${codePrefix} export.`,
+            PageID: pageId,
+            ElementID: nodeId,
+        });
     }
 }
 
@@ -814,18 +846,39 @@ function isStemTrimCode(code: number): boolean {
     return code === 46 || code === 45 || code === 32 || code === 9 || code === 10 || code === 13 || code === 12 || code === 11 || code === 0xa0;
 }
 
-export function SanitizeExportFileStem(rawName: string | undefined, fallback = 'diagram'): string {
+const KNOWN_DIAGRAM_EXTENSIONS: readonly string[] = [
+    '.drawio.xml', '.lucid.json', '.vsdx', '.drawio', '.lucid', '.mmd', '.mermaid', '.svg', '.json', '.xml',
+];
+
+function stripKnownDiagramExtension(name: string): string {
+    const lower = name.toLowerCase();
+    for (const ext of KNOWN_DIAGRAM_EXTENSIONS) {
+        if (lower.endsWith(ext)) {
+            return name.slice(0, name.length - ext.length);
+        }
+    }
+    return name;
+}
+
+export function SanitizeExportFileStem(rawName: string | undefined, fallback = 'diagram', stripKnownExtension = true): string {
     let cleaned = String(rawName ?? '')
         .replace(/[\u0000-\u001f\u007f]/g, '')
-        .replace(/[<>:"/\\|?*]+/g, '-');
-    const lastDot = cleaned.lastIndexOf('.');
-    if (lastDot >= 0 && lastDot < cleaned.length - 1) {
-        cleaned = cleaned.slice(0, lastDot);
+        .replace(/[<>:"/\\|?*]+/g, '-')
+        .trim();
+    if (stripKnownExtension) {
+        cleaned = stripKnownDiagramExtension(cleaned);
     }
-    cleaned = cleaned.trim();
     let start = 0;
     let end = cleaned.length;
     while (start < end && isStemTrimCode(cleaned.charCodeAt(start))) start++;
     while (end > start && isStemTrimCode(cleaned.charCodeAt(end - 1))) end--;
     return end > start ? cleaned.slice(start, Math.min(end, start + 120)) : fallback;
+}
+
+/** Resolves an export filename stem, stripping known diagram extensions only from explicit FileName input and never from document Title. */
+export function ResolveExportFileStem(fileName: string | undefined, title: string | undefined, fallback = 'diagram'): string {
+    if (fileName !== undefined && fileName.trim().length > 0) {
+        return SanitizeExportFileStem(fileName, fallback, true);
+    }
+    return SanitizeExportFileStem(title, fallback, false);
 }

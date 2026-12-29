@@ -1053,4 +1053,88 @@ describe('PR1-S15: Mermaid sequence, class, and ER dialects', () => {
         expect(noParenOut.Losses.some((l) => l.Code === 'MERMAID_CLASS_MEMBER_ROUNDTRIP_LOST')).toBe(true);
         expect(() => ExportMermaidClassDiagram(noParenMethodDoc, { Format: 'mermaid', Strict: true })).toThrow(/STRICT_EXPORT_LOSS/);
     });
+
+    it('Cycle 8 F-3 & F-4: handles blank labels in class/ER/sequence and honors LR/TB directions while diagnosing RL/BT', async () => {
+        const mermaid = await loadRealMermaidParser();
+
+        // F-3 exact repro 1: class with blank label emits valid bare class, reports MERMAID_EMPTY_LABEL_LOST, and refuses Strict:true
+        const blankClassDoc: DiagramDocument = {
+            SchemaVersion: DIAGRAM_SCHEMA_VERSION,
+            ID: 'icf-class-blank',
+            Direction: 'vertical',
+            Pages: [{ ID: 'p1', Name: 'P1', Order: 0 }],
+            Layers: [{ ID: 'l1', PageID: 'p1', Name: 'L1', Order: 0, Visible: true, Locked: false }],
+            Groups: [],
+            Nodes: [{ ID: 'a', PageID: 'p1', LayerID: 'l1', Kind: 'table', Label: '', Position: { X: 0, Y: 0 }, Size: { Width: 200, Height: 80 }, Ports: [] }],
+            Edges: [],
+            SemanticModel: { Kind: 'class', Classes: { a: [] }, Relationships: {} },
+        };
+        const clsBlankOut = ExportMermaidClassDiagram(blankClassDoc, { Format: 'mermaid' });
+        const clsBlankText = DecodeDiagramUtf8(clsBlankOut.Bytes);
+        expect(clsBlankOut.Losses.some((l) => l.Code === 'MERMAID_EMPTY_LABEL_LOST' && l.ElementID === 'a')).toBe(true);
+        await expect(mermaid.parse(clsBlankText)).resolves.toBeTruthy();
+        expect(() => ExportMermaidClassDiagram(blankClassDoc, { Format: 'mermaid', Strict: true })).toThrow(/STRICT_EXPORT_LOSS/);
+
+        // F-3 exact repro 2: ER table with blank label emits valid bare entity, reports MERMAID_EMPTY_LABEL_LOST, and refuses Strict:true
+        const blankErDoc: DiagramDocument = {
+            SchemaVersion: DIAGRAM_SCHEMA_VERSION,
+            ID: 'icf-er-blank',
+            Direction: 'horizontal',
+            Pages: [{ ID: 'p1', Name: 'P1', Order: 0 }],
+            Layers: [{ ID: 'l1', PageID: 'p1', Name: 'L1', Order: 0, Visible: true, Locked: false }],
+            Groups: [],
+            Nodes: [{ ID: 'b', PageID: 'p1', LayerID: 'l1', Kind: 'table', Label: '', Position: { X: 0, Y: 0 }, Size: { Width: 200, Height: 80 }, Ports: [] }],
+            Edges: [],
+            SemanticModel: { Kind: 'er', Entities: { b: [] } },
+        };
+        const erBlankOut = ExportMermaidErDiagram(blankErDoc, { Format: 'mermaid' });
+        const erBlankText = DecodeDiagramUtf8(erBlankOut.Bytes);
+        expect(erBlankOut.Losses.some((l) => l.Code === 'MERMAID_EMPTY_LABEL_LOST' && l.ElementID === 'b')).toBe(true);
+        await expect(mermaid.parse(erBlankText)).resolves.toBeTruthy();
+        expect(() => ExportMermaidErDiagram(blankErDoc, { Format: 'mermaid', Strict: true })).toThrow(/STRICT_EXPORT_LOSS/);
+
+        // F-3 exact repro 3: sequence participant with blank label reports MERMAID_EMPTY_LABEL_LOST and fails Strict:true
+        const blankSeqDoc: DiagramDocument = {
+            SchemaVersion: DIAGRAM_SCHEMA_VERSION,
+            ID: 'icf-seq-blank',
+            Pages: [{ ID: 'p1', Name: 'P1', Order: 0 }],
+            Layers: [{ ID: 'l1', PageID: 'p1', Name: 'L1', Order: 0, Visible: true, Locked: false }],
+            Groups: [],
+            Nodes: [{ ID: 'part-1', PageID: 'p1', LayerID: 'l1', Kind: 'lifeline', Label: '', Position: { X: 0, Y: 0 }, Size: { Width: 140, Height: 200 }, Ports: [] }],
+            Edges: [],
+            SemanticModel: { Kind: 'sequence', Participants: ['part-1'], Events: [] },
+        };
+        const seqBlankOut = ExportMermaidSequenceDiagram(blankSeqDoc, { Format: 'mermaid' });
+        expect(seqBlankOut.Losses.some((l) => l.Code === 'MERMAID_EMPTY_LABEL_LOST' && l.ElementID === 'part-1')).toBe(true);
+        await expect(mermaid.parse(DecodeDiagramUtf8(seqBlankOut.Bytes))).resolves.toBeTruthy();
+        expect(() => ExportMermaidSequenceDiagram(blankSeqDoc, { Format: 'mermaid', Strict: true })).toThrow(/STRICT_EXPORT_LOSS/);
+
+        // F-4 exact repro: classDiagram honors direction LR/TB (and round-trips), diagnoses RL/BT with location
+        const classLr = ImportMermaidClassDiagram('classDiagram\n    direction LR\n    class Alpha\n    class Beta\n    Alpha --> Beta', { FileName: 'cls-lr.mmd' });
+        expect(classLr.Document.Direction).toBe('horizontal');
+        expect(classLr.Losses).toHaveLength(0);
+        const classLrExport = ExportMermaidClassDiagram(classLr.Document, { Format: 'mermaid', Strict: true });
+        const classLrText = DecodeDiagramUtf8(classLrExport.Bytes);
+        expect(classLrText).toContain('direction LR');
+        await expect(mermaid.parse(classLrText)).resolves.toBeTruthy();
+        expect(ImportMermaidClassDiagram(classLrText).Document.Direction).toBe('horizontal');
+
+        const classRl = ImportMermaidClassDiagram('classDiagram\n    direction RL\n    class Alpha', { FileName: 'cls-rl.mmd' });
+        expect(classRl.Document.Direction).toBe('horizontal');
+        expect(classRl.Losses.some((l) => l.Code === 'MERMAID_DIRECTION_FLATTENED' && l.Location?.Line === 2)).toBe(true);
+
+        // F-4 exact repro: erDiagram honors direction TB/LR (and round-trips), diagnoses RL/BT with location
+        const erTb = ImportMermaidErDiagram('erDiagram\n    direction TB\n    MEMBER ||--o{ ENTRY : submits', { FileName: 'er-tb.mmd' });
+        expect(erTb.Document.Direction).toBe('vertical');
+        expect(erTb.Losses).toHaveLength(0);
+        const erTbExport = ExportMermaidErDiagram(erTb.Document, { Format: 'mermaid', Strict: true });
+        const erTbText = DecodeDiagramUtf8(erTbExport.Bytes);
+        expect(erTbText).toContain('direction TB');
+        await expect(mermaid.parse(erTbText)).resolves.toBeTruthy();
+        expect(ImportMermaidErDiagram(erTbText).Document.Direction).toBe('vertical');
+
+        const erBt = ImportMermaidErDiagram('erDiagram\n    direction BT\n    MEMBER ||--o{ ENTRY : submits', { FileName: 'er-bt.mmd' });
+        expect(erBt.Document.Direction).toBe('vertical');
+        expect(erBt.Losses.some((l) => l.Code === 'MERMAID_DIRECTION_FLATTENED' && l.Location?.Line === 2)).toBe(true);
+    });
 });

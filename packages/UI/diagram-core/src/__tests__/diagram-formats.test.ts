@@ -761,4 +761,75 @@ describe('PR1-S16: Formats registry, safe SVG reconstruction, and Node vs browse
         };
         expect(pkgJson.mjUILayerExports?.['./formats']).toBe('L0');
     });
+
+    it('Cycle 8 F-5 & F-9: reports vertical Direction loss across drawio/lucid/vsdx/svg/sequence and preserves dotted titles in exported filenames across all six formats', () => {
+        const archive = createSpyZipPort().Port;
+
+        // F-5 exact repro: Direction:'vertical' fails Strict:true in drawio, lucid, vsdx, svg, and mermaid sequence
+        const verticalDoc: DiagramDocument = {
+            SchemaVersion: DIAGRAM_SCHEMA_VERSION,
+            ID: 'icf-vertical-flow',
+            Title: 'ICF Vertical Flow',
+            Direction: 'vertical',
+            Pages: [{ ID: 'p1', Name: 'P1', Order: 0 }],
+            Layers: [{ ID: 'l1', PageID: 'p1', Name: 'L1', Order: 0, Visible: true, Locked: false }],
+            Groups: [],
+            Nodes: [{ ID: 'n1', PageID: 'p1', LayerID: 'l1', Kind: 'process', Label: 'Step', Position: { X: 40, Y: 40 }, Size: { Width: 140, Height: 60 }, Ports: [] }],
+            Edges: [],
+        };
+        for (const fmt of ['drawio', 'lucid', 'vsdx', 'svg'] as const) {
+            const out = ExportDiagram(verticalDoc, { Format: fmt, Archive: archive });
+            expect(out.Losses.some((l) => l.Code.endsWith('_DOCUMENT_METADATA_LOST') && l.Message.includes('Direction'))).toBe(true);
+            expect(() => ExportDiagram(verticalDoc, { Format: fmt, Archive: archive, Strict: true })).toThrow(/STRICT_EXPORT_LOSS/);
+        }
+        const seqVertDoc: DiagramDocument = {
+            ...verticalDoc,
+            Nodes: [{ ID: 'actor-1', PageID: 'p1', LayerID: 'l1', Kind: 'lifeline', Label: 'Claire', Position: { X: 40, Y: 40 }, Size: { Width: 140, Height: 200 }, Ports: [] }],
+            SemanticModel: { Kind: 'sequence', Participants: ['actor-1'], Events: [] },
+        };
+        expect(ExportDiagram(seqVertDoc, { Format: 'mermaid', MermaidDialect: 'sequence' }).Losses.some((l) => l.Code === 'MERMAID_DOCUMENT_METADATA_LOST' && l.Message.includes('Direction'))).toBe(true);
+        expect(() => ExportDiagram(seqVertDoc, { Format: 'mermaid', MermaidDialect: 'sequence', Strict: true })).toThrow(/STRICT_EXPORT_LOSS/);
+
+        // Flowchart, state, class, and ER preserve Direction:'vertical' under Strict:true
+        const flowVert = ExportDiagram(verticalDoc, { Format: 'mermaid', MermaidDialect: 'flowchart', Strict: true });
+        expect(ImportDiagram(flowVert.Bytes, { Format: 'mermaid' }).Document.Direction).toBe('vertical');
+        const stateVert = ExportDiagram(verticalDoc, { Format: 'mermaid', MermaidDialect: 'state', Strict: true });
+        expect(ImportDiagram(stateVert.Bytes, { Format: 'mermaid' }).Document.Direction).toBe('vertical');
+        const tableVertDoc: DiagramDocument = {
+            ...verticalDoc,
+            Nodes: [{ ID: 't1', PageID: 'p1', LayerID: 'l1', Kind: 'table', Label: 'Entry', Position: { X: 40, Y: 40 }, Size: { Width: 180, Height: 80 }, Ports: [] }],
+        };
+        const classVert = ExportDiagram(tableVertDoc, { Format: 'mermaid', MermaidDialect: 'class', Strict: true });
+        expect(ImportDiagram(classVert.Bytes, { Format: 'mermaid' }).Document.Direction).toBe('vertical');
+        const erVert = ExportDiagram(tableVertDoc, { Format: 'mermaid', MermaidDialect: 'er', Strict: true });
+        expect(ImportDiagram(erVert.Bytes, { Format: 'mermaid' }).Document.Direction).toBe('vertical');
+
+        // F-9 exact repro: dotted titles are never cut at the last dot across all six formats
+        const formatExts: ReadonlyArray<{ Format: 'vsdx' | 'drawio' | 'lucid' | 'mermaid' | 'svg' | 'json'; Ext: string }> = [
+            { Format: 'vsdx', Ext: '.vsdx' },
+            { Format: 'drawio', Ext: '.drawio' },
+            { Format: 'lucid', Ext: '.lucid' },
+            { Format: 'mermaid', Ext: '.mmd' },
+            { Format: 'svg', Ext: '.svg' },
+            { Format: 'json', Ext: '.json' },
+        ];
+        for (const title of ['Acme Inc. Claims flow', 'Approval v2.1 Draft', 'No. 5', 'Budget.json']) {
+            const titleDoc: DiagramDocument = { ...verticalDoc, Direction: 'horizontal', Title: title };
+            for (const { Format, Ext } of formatExts) {
+                const exp = ExportDiagram(titleDoc, { Format, Archive: archive });
+                expect(exp.FileName).toBe(`${title}${Ext}`);
+            }
+        }
+        // Distinct dotted titles never collide on one exported filename
+        const v21 = ExportDiagram({ ...verticalDoc, Direction: 'horizontal', Title: 'Approval v2.1 Draft' }, { Format: 'drawio' });
+        const v22 = ExportDiagram({ ...verticalDoc, Direction: 'horizontal', Title: 'Approval v2.2 Draft' }, { Format: 'drawio' });
+        expect(v21.FileName).not.toBe(v22.FileName);
+
+        // Explicit FileName strips only known diagram extensions and keeps internal/unknown dots intact
+        expect(SanitizeExportFileStem('Acme Inc. Claims flow.drawio', 'diagram')).toBe('Acme Inc. Claims flow');
+        expect(SanitizeExportFileStem('Approval v2.1 Draft.lucid.json', 'diagram')).toBe('Approval v2.1 Draft');
+        expect(SanitizeExportFileStem('No. 5.vsdx', 'diagram')).toBe('No. 5');
+        expect(SanitizeExportFileStem('Report v2.1.txt', 'diagram')).toBe('Report v2.1.txt');
+        expect(SanitizeExportFileStem('Budget.json', 'diagram', false)).toBe('Budget.json');
+    });
 });

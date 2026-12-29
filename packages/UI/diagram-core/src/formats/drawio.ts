@@ -1,7 +1,7 @@
 /**
  * Compressed and plain mxGraph (`.drawio`) reader and writer (§3.1–3.2, PR1-S12).
  */
-import { DiagramIdMap, DiagramIdsEqual } from '../ids.js';
+import { DiagramIdMap, DiagramIdSet, DiagramIdsEqual } from '../ids.js';
 import { DiagramPaintComparator, NormalizeDiagramDocument } from '../model-validation.js';
 import {
     DIAGRAM_SCHEMA_VERSION, type DiagramAnnotation, type DiagramDocument, type DiagramEdge,
@@ -10,11 +10,12 @@ import {
 import {
     AssertFormatNotAborted, BumpImportedElements, CollectUnemittedAnnotationFieldLosses,
     CollectUnemittedDocumentAndPageFieldLosses, CollectUnemittedEdgeFieldLosses,
-    CollectUnemittedGroupFieldLosses, CollectUnemittedNodeFieldLosses,
+    CollectUnemittedGroupFieldLosses, CollectUnemittedNodeFieldLosses, CollectUnemittedPortFieldLosses,
     DecodeDiagramBase64Strict, DecodeDiagramUtf8, EncodeDiagramBase64, EncodeDiagramUtf8,
     EnforceStrictExport, EscapeFormatXmlAttribute, FailFormat, FormatIdAllocator, MeasureUtf8ByteLength,
-    NormalizeImportedDocument, ResolveConcreteColorOrFallback, ResolveConcreteExportTheme, RoundFormatPx,
-    SanitizeExportFileStem, SanitizeFormatId, SanitizeLoneSurrogates, StripHtmlToPlainText,
+    NormalizeImportedDocument, ResolveConcreteColorOrFallback, ResolveConcreteExportTheme,
+    ResolveExportFileStem, RoundFormatPx, SanitizeExportFileStem, SanitizeFormatId, SanitizeLoneSurrogates,
+    StripHtmlToPlainText,
     type DiagramAbortSignalLike, type DiagramExportOptions, type DiagramExportResult,
     type DiagramFormatDiagnostic, type DiagramFormatLocation, type DiagramImportOptions, type DiagramImportResult,
 } from './contract.js';
@@ -80,7 +81,8 @@ export function ImportDrawioDiagram(input: string | Uint8Array, options: Diagram
         FailFormat('DRAWIO_INVALID_ROOT', `Expected <mxfile> or <mxGraphModel> root element, got <${root.LocalName}>.`, 'drawio', root.Location);
     }
 
-    const title = SanitizeExportFileStem(options.FileName, pages[0]?.Name ?? 'Imported mxGraph');
+    const mxTitle = root.LocalName === 'mxfile' ? GetXmlAttribute(root, 'name')?.trim() : undefined;
+    const title = mxTitle || SanitizeExportFileStem(options.FileName, pages[0]?.Name ?? 'Imported mxGraph', true);
     const rawDoc: DiagramDocument = {
         SchemaVersion: DIAGRAM_SCHEMA_VERSION, ID: `drawio-${SanitizeFormatId(title, 1)}`, Title: title,
         Direction: 'horizontal', DefaultRouting: 'orthogonal', Pages: pages, Layers: layers,
@@ -140,9 +142,9 @@ function extractMxGraphModel(
     for (const c of cells) {
         if (!c.Parent || c.Edge) continue;
         const parentCell = cellById.get(c.Parent);
-        if (parentCell?.Edge || c.Style.EdgeLabel) {
+        if (parentCell?.Edge) {
             edgeLabelCellIds.add(c.ID);
-            if (parentCell?.Edge && c.Value.trim()) {
+            if (c.Value.trim()) {
                 const list = edgeLabelsByEdgeId.get(parentCell.ID) ?? [];
                 list.push(c.Value.trim());
                 edgeLabelsByEdgeId.set(parentCell.ID, list);
@@ -262,7 +264,7 @@ function extractMxGraphModel(
         if (!c.Vertex || groupIdByCell.has(c.ID) || edgeLabelCellIds.has(c.ID)) continue;
         const abs = resolveAbs(c), layerId = resolveLayer(c);
         const parentGid = c.Parent ? groupIdByCell.get(c.Parent) : undefined;
-        if (c.Style.TextOnly) {
+        if (c.Style.TextOnly || c.Style.EdgeLabel) {
             const aid = idAlloc.Allocate(`${pageId}-a-${SanitizeFormatId(c.RawID, notesOut.length + 1)}`, `${pageId}-a`);
             if (!c.Visible) {
                 losses.push({ Code: 'DRAWIO_CELL_VISIBILITY_LOST', Message: `Hidden mxGraph text cell '${c.RawID || c.ID}' imported as visible because visibility is per-layer.`, PageID: pageId, ElementID: aid, Location: c.Location });
@@ -559,10 +561,11 @@ export function ExportDrawioDiagram(doc: DiagramDocument, options: DiagramExport
         return `  <diagram id="${EscapeFormatXmlAttribute(page.ID)}" name="${EscapeFormatXmlAttribute(page.Name)}">\n${modelXml}\n  </diagram>`;
     });
 
-    const xml = `<?xml version="1.0" encoding="UTF-8"?>\n<mxfile host="MemberJunction">\n${chunks.join('\n')}\n</mxfile>`;
+    const titleAttr = normalized.Title?.trim() ? ` name="${EscapeFormatXmlAttribute(normalized.Title)}"` : '';
+    const xml = `<?xml version="1.0" encoding="UTF-8"?>\n<mxfile host="MemberJunction"${titleAttr}>\n${chunks.join('\n')}\n</mxfile>`;
     return EnforceStrictExport(
         {
-            Format: 'drawio', MimeType: DRAWIO_MIME_TYPE, FileName: `${SanitizeExportFileStem(options.FileName ?? normalized.Title, 'diagram')}.drawio`,
+            Format: 'drawio', MimeType: DRAWIO_MIME_TYPE, FileName: `${ResolveExportFileStem(options.FileName, normalized.Title, 'diagram')}.drawio`,
             Bytes: EncodeDiagramUtf8(xml), Warnings: [], Losses: losses,
         },
         options,
@@ -588,6 +591,22 @@ function renderMxGraphModelXml(
     for (const g of groups) { groupById.Set(g.ID, g); groupCell.Set(g.ID, `g_${seq++}`); }
     for (const n of nodes) { nodeById.Set(n.ID, n); nodeCell.Set(n.ID, `n_${seq++}`); }
 
+    const attachedPortsByNode = new DiagramIdMap<DiagramIdSet>();
+    const markAttachedPort = (nodeId: string, portId: string | undefined): void => {
+        if (!portId) return;
+        let set = attachedPortsByNode.Get(nodeId);
+        if (!set) {
+            set = new DiagramIdSet();
+            attachedPortsByNode.Set(nodeId, set);
+        }
+        set.Add(portId);
+    };
+    for (const e of edges) {
+        if (!nodeCell.Has(e.SourceNodeID) || !nodeCell.Has(e.TargetNodeID)) continue;
+        markAttachedPort(e.SourceNodeID, e.SourcePortID);
+        markAttachedPort(e.TargetNodeID, e.TargetPortID);
+    }
+
     const rendered: Array<{ item: { ID: string; LayerID?: string; ZIndex?: number }; rank: number; xml: string }> = [];
     for (const g of groups) {
         CollectUnemittedGroupFieldLosses(g, page.ID, 'DRAWIO', losses);
@@ -610,6 +629,19 @@ function renderMxGraphModelXml(
             losses.push({ Code: 'DRAWIO_NODE_KIND_LOST', Message: `Node '${n.ID}' kind '${n.Kind}' cannot be preserved cleanly in mxGraph export.`, PageID: page.ID, ElementID: n.ID });
         }
         CollectUnemittedNodeFieldLosses(n, page.ID, 'DRAWIO', losses, { IncludeTargetPage: true });
+        const attachedPorts = attachedPortsByNode.Get(n.ID);
+        for (const p of n.Ports) {
+            if (!attachedPorts?.Has(p.ID)) {
+                losses.push({
+                    Code: 'DRAWIO_UNATTACHED_PORT_LOST',
+                    Message: `Unattached port '${p.ID}' on node '${n.ID}' cannot be represented in mxGraph export without a connected edge.`,
+                    PageID: page.ID,
+                    ElementID: n.ID,
+                });
+            } else {
+                CollectUnemittedPortFieldLosses(n.ID, p, page.ID, 'DRAWIO', losses, { SupportsLabel: false });
+            }
+        }
         const pg = n.GroupID ? groupById.Get(n.GroupID) : undefined;
         const parent = pg ? groupCell.Get(pg.ID)! : layerCell.Get(n.LayerID) ?? '1';
         const rx = pg ? RoundFormatPx(n.Position.X - pg.Position.X) : RoundFormatPx(n.Position.X);

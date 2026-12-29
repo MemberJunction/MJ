@@ -5,18 +5,18 @@ import { CanonicalDiagramKey, DiagramIdMap } from '../ids.js';
 import { NormalizeDiagramDocument } from '../model-validation.js';
 import {
     DIAGRAM_SCHEMA_VERSION, type DiagramCardinality, type DiagramClassMember, type DiagramDocument,
-    type DiagramEdge, type DiagramMarkerKind, type DiagramNode,
+    type DiagramEdge, type DiagramLayoutDirection, type DiagramMarkerKind, type DiagramNode,
 } from '../types.js';
 import {
     AssertFormatNotAborted, AssertSafeFormatIdentifier, BumpImportedElements, EncodeDiagramUtf8,
-    EnforceStrictExport, FailFormat, FormatIdAllocator, NormalizeImportedDocument, SanitizeExportFileStem,
-    type DiagramAbortSignalLike, type DiagramExportOptions, type DiagramExportResult,
+    EnforceStrictExport, FailFormat, FormatIdAllocator, NormalizeImportedDocument, ResolveExportFileStem,
+    SanitizeExportFileStem, type DiagramAbortSignalLike, type DiagramExportOptions, type DiagramExportResult,
     type DiagramFormatDiagnostic, type DiagramFormatLocation, type DiagramImportOptions, type DiagramImportResult,
 } from './contract.js';
 import type { DiagramFormatLimits } from './limits.js';
 import {
     ApplyBoundedMermaidLayout, AssertGeneratedMermaidSafe, CollectMermaidExportScope, EscapeMermaidLabel,
-    MermaidSymbolTable, ScanMermaidLines, UnescapeMermaidLabel, type MermaidSourceLine,
+    MermaidSymbolTable, ResolveMermaidDirectionToken, ScanMermaidLines, UnescapeMermaidLabel, type MermaidSourceLine,
 } from './mermaid-lexer.js';
 
 type ClassRelationKind = 'association' | 'inheritance' | 'composition';
@@ -83,13 +83,14 @@ export function ParseMermaidClassLines(
     const classes: Record<string, DiagramClassMember[]> = {}, relationships: Record<string, ClassRelationKind> = {};
     const warnings: DiagramFormatDiagnostic[] = [], losses: DiagramFormatDiagnostic[] = [];
     const counter = { Count: 0 };
+    let direction: DiagramLayoutDirection = 'vertical';
     let currentClassId: string | null = null;
 
     const ensureClass = (rawId: string, label: string | undefined, line: MermaidSourceLine): DiagramNode => {
         AssertSafeFormatIdentifier(rawId, 'mermaid', { File: fileName, Line: line.Line, Column: line.Column }, 'MERMAID_FORBIDDEN_IDENTIFIER');
         const canonical = CanonicalDiagramKey(rawId);
         const existing = nodeById.Get(canonical);
-        if (existing) { if (label) existing.Label = label; return existing; }
+        if (existing) { if (label !== undefined) existing.Label = label; return existing; }
         BumpImportedElements(counter, limits, 'mermaid', { File: fileName, Line: line.Line, Column: line.Column });
         const node: DiagramNode = {
             ID: canonical, PageID: '', LayerID: '', Kind: 'table', Label: label ?? rawId,
@@ -110,7 +111,10 @@ export function ParseMermaidClassLines(
             applyClassBodyItem(currentClassId, text, loc, classes, losses);
             continue;
         }
-        if (text.toLowerCase().startsWith('direction ')) continue;
+        if (text.toLowerCase().startsWith('direction ') || text.toLowerCase().startsWith('direction\t')) {
+            direction = ResolveMermaidDirectionToken(text.slice('direction'.length), 'Class diagram', loc, losses, 'vertical');
+            continue;
+        }
         if (text.startsWith('<<')) {
             const close = text.indexOf('>>');
             if (close > 2) {
@@ -218,11 +222,11 @@ export function ParseMermaidClassLines(
         }
         return pe.Edge;
     });
-    ApplyBoundedMermaidLayout(nodes, edges, 'vertical', limits, warnings, signal);
+    ApplyBoundedMermaidLayout(nodes, edges, direction, limits, warnings, signal);
 
     const rawDoc: DiagramDocument = {
         SchemaVersion: DIAGRAM_SCHEMA_VERSION, ID: `mermaid-class-${SanitizeExportFileStem(fileName, 'class')}`,
-        Title: SanitizeExportFileStem(fileName, 'Mermaid Class Diagram'), Direction: 'vertical', DefaultRouting: 'orthogonal',
+        Title: SanitizeExportFileStem(fileName, 'Mermaid Class Diagram'), Direction: direction, DefaultRouting: 'orthogonal',
         Pages: [{ ID: pageId, Name: 'Page 1', Order: 0 }], Layers: [{ ID: layerId, PageID: pageId, Name: 'Layer 1', Order: 0, Visible: true, Locked: false }],
         Nodes: nodes, Edges: edges, Groups: [], SemanticModel: { Kind: 'class', Classes: classes, Relationships: relationships },
     };
@@ -512,9 +516,19 @@ export function ExportMermaidClassDiagram(doc: DiagramDocument, options: Diagram
     pageNodes.forEach((n, i) => symbols.Allocate(n.ID, 'C', i));
 
     const lines: string[] = ['classDiagram'];
+    if (normalized.Direction === 'horizontal') lines.push('    direction LR');
     for (const n of pageNodes) {
         const cid = symbols.Lookup(n.ID)!, members = sem?.Classes[CanonicalDiagramKey(n.ID)] ?? [];
-        const labelSuffix = n.Label && n.Label !== cid ? `["${EscapeMermaidLabel(n.Label)}"]` : '';
+        const hasLabel = n.Label.trim().length > 0;
+        if (!hasLabel) {
+            losses.push({
+                Code: 'MERMAID_EMPTY_LABEL_LOST',
+                Message: `Blank label on class '${n.ID}' cannot be represented in Mermaid classDiagram and falls back to '${cid}'.`,
+                PageID: scope.PageID,
+                ElementID: n.ID,
+            });
+        }
+        const labelSuffix = hasLabel && n.Label !== cid ? `["${EscapeMermaidLabel(n.Label)}"]` : '';
         if (members.length === 0) { lines.push(`    class ${cid}${labelSuffix}`); continue; }
         lines.push(`    class ${cid}${labelSuffix} {`);
         for (const m of members) {
@@ -605,7 +619,7 @@ export function ExportMermaidClassDiagram(doc: DiagramDocument, options: Diagram
         const tgtMult = e.TargetCardinality ? ` "${CARDINALITY_TO_CLASS_MULT[e.TargetCardinality]}"` : '';
         lines.push(`    ${src}${srcMult} ${op}${tgtMult} ${tgt}${e.Label?.trim() ? ` : ${EscapeMermaidLabel(e.Label.trim()).replace(/:/g, '#58;')}` : ''}`);
     }
-    const fileName = `${SanitizeExportFileStem(options.FileName ?? normalized.Title, 'class')}.mmd`;
+    const fileName = `${ResolveExportFileStem(options.FileName, normalized.Title, 'class')}.mmd`;
     AssertGeneratedMermaidSafe(lines, fileName);
     return EnforceStrictExport(
         {

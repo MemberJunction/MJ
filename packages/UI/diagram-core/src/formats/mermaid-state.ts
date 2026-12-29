@@ -6,14 +6,14 @@ import { NormalizeDiagramDocument } from '../model-validation.js';
 import { DIAGRAM_SCHEMA_VERSION, type DiagramDocument, type DiagramEdge, type DiagramLayoutDirection, type DiagramNode } from '../types.js';
 import {
     AssertFormatNotAborted, AssertSafeFormatIdentifier, BumpImportedElements, EncodeDiagramUtf8,
-    EnforceStrictExport, FailFormat, FormatIdAllocator, NormalizeImportedDocument, SanitizeExportFileStem,
-    type DiagramAbortSignalLike, type DiagramExportOptions, type DiagramExportResult,
+    EnforceStrictExport, FailFormat, FormatIdAllocator, NormalizeImportedDocument, ResolveExportFileStem,
+    SanitizeExportFileStem, type DiagramAbortSignalLike, type DiagramExportOptions, type DiagramExportResult,
     type DiagramFormatDiagnostic, type DiagramFormatLocation, type DiagramImportOptions, type DiagramImportResult,
 } from './contract.js';
 import type { DiagramFormatLimits } from './limits.js';
 import {
     ApplyBoundedMermaidLayout, AssertGeneratedMermaidSafe, CollectMermaidExportScope, EscapeMermaidLabel,
-    MermaidSymbolTable, ScanMermaidLines, UnescapeMermaidLabel, type MermaidSourceLine,
+    MermaidSymbolTable, ResolveMermaidDirectionToken, ScanMermaidLines, UnescapeMermaidLabel, type MermaidSourceLine,
 } from './mermaid-lexer.js';
 
 type StateKind = 'state' | 'start' | 'end' | 'choice' | 'composite';
@@ -102,9 +102,18 @@ export function ParseMermaidStateLines(
             compositeStack.pop();
             continue;
         }
-        if (lower.startsWith('direction ')) {
-            const d = text.slice(10).trim().toUpperCase();
-            direction = d === 'LR' || d === 'RL' ? 'horizontal' : 'vertical';
+        if (lower.startsWith('direction ') || lower.startsWith('direction\t')) {
+            const rawDir = text.slice('direction'.length).trim();
+            if (compositeStack.length > 0) {
+                losses.push({
+                    Code: 'MERMAID_DIRECTION_FLATTENED',
+                    Message: `Composite state direction '${rawDir}' inside '${compositeStack[compositeStack.length - 1]!.ID}' cannot be scoped separately and was flattened.`,
+                    ElementID: compositeStack[compositeStack.length - 1]!.ID,
+                    Location: loc,
+                });
+            } else {
+                direction = ResolveMermaidDirectionToken(rawDir, 'State diagram', loc, losses, 'vertical');
+            }
             continue;
         }
         if (lower.startsWith('note ')) {
@@ -344,7 +353,14 @@ export function ExportMermaidStateDiagram(doc: DiagramDocument, options: Diagram
                 }
                 const lbl = node.Label.trim();
                 const defaultLbl = k === 'start' ? 'Start' : 'End';
-                if (lbl && lbl !== defaultLbl && lbl !== '[*]') {
+                if (!lbl) {
+                    losses.push({
+                        Code: 'MERMAID_EMPTY_LABEL_LOST',
+                        Message: `Blank label on ${k} pseudostate '${node.ID}' becomes '${defaultLbl}' in Mermaid stateDiagram.`,
+                        PageID: scope.PageID,
+                        ElementID: node.ID,
+                    });
+                } else if (lbl !== defaultLbl && lbl !== '[*]') {
                     losses.push({
                         Code: 'MERMAID_PSEUDOSTATE_LABEL_OMITTED',
                         Message: `Label '${node.Label}' on ${k} pseudostate '${node.ID}' becomes '[*]' in Mermaid stateDiagram.`,
@@ -355,14 +371,22 @@ export function ExportMermaidStateDiagram(doc: DiagramDocument, options: Diagram
             }
         } else if (k === 'choice') {
             const sid = symbols.Lookup(node.ID)!;
-            if (node.Label && node.Label !== sid) {
+            if (node.Label !== sid) {
                 losses.push({
-                    Code: 'MERMAID_STATE_LABEL_OMITTED',
+                    Code: !node.Label.trim() ? 'MERMAID_EMPTY_LABEL_LOST' : 'MERMAID_STATE_LABEL_OMITTED',
                     Message: `Label '${node.Label}' on choice state '${node.ID}' cannot be represented on 'state ${sid} <<choice>>'.`,
                     PageID: scope.PageID,
                     ElementID: node.ID,
                 });
             }
+        } else if (!node.Label.trim()) {
+            const sid = symbols.Lookup(node.ID)!;
+            losses.push({
+                Code: 'MERMAID_EMPTY_LABEL_LOST',
+                Message: `Blank label on state '${node.ID}' cannot be represented in Mermaid stateDiagram and falls back to '${sid}'.`,
+                PageID: scope.PageID,
+                ElementID: node.ID,
+            });
         }
     }
 
@@ -378,13 +402,14 @@ export function ExportMermaidStateDiagram(doc: DiagramDocument, options: Diagram
             const k = kindById.Get(node.ID);
             if (k === 'start' || k === 'end') continue;
             const sid = symbols.Lookup(node.ID)!;
+            const hasLabel = node.Label.trim().length > 0;
             if (k === 'composite') {
-                lines.push(node.Label && node.Label !== sid ? `${indent}state "${EscapeMermaidLabel(node.Label)}" as ${sid} {` : `${indent}state ${sid} {`);
+                lines.push(hasLabel && node.Label !== sid ? `${indent}state "${EscapeMermaidLabel(node.Label)}" as ${sid} {` : `${indent}state ${sid} {`);
                 emitScope(node.ID, `${indent}    `);
                 lines.push(`${indent}}`);
             } else if (k === 'choice') {
                 lines.push(`${indent}state ${sid} <<choice>>`);
-            } else if (node.Label && node.Label !== sid) {
+            } else if (hasLabel && node.Label !== sid) {
                 lines.push(`${indent}state "${EscapeMermaidLabel(node.Label)}" as ${sid}`);
             } else {
                 lines.push(`${indent}state ${sid}`);
@@ -404,7 +429,7 @@ export function ExportMermaidStateDiagram(doc: DiagramDocument, options: Diagram
     for (const e of pageEdges) {
         if (!emittedEdges.has(e.ID)) lines.push(`    ${ref(e.SourceNodeID)} --> ${ref(e.TargetNodeID)}${e.Label?.trim() ? ` : ${EscapeMermaidLabel(e.Label.trim()).replace(/:/g, '#58;')}` : ''}`);
     }
-    const fileName = `${SanitizeExportFileStem(options.FileName ?? normalized.Title, 'state')}.mmd`;
+    const fileName = `${ResolveExportFileStem(options.FileName, normalized.Title, 'state')}.mmd`;
     AssertGeneratedMermaidSafe(lines, fileName);
     return EnforceStrictExport(
         {

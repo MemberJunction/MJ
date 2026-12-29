@@ -7,7 +7,7 @@ import { DIAGRAM_SCHEMA_VERSION, type DiagramAnnotation, type DiagramDocument, t
 import {
     AssertFormatNotAborted, AssertSafeFormatIdentifier, BumpImportedElements,
     CollectUnemittedAnnotationFieldLosses, EncodeDiagramUtf8, EnforceStrictExport, FailFormat,
-    FormatIdAllocator, NormalizeImportedDocument, SanitizeExportFileStem,
+    FormatIdAllocator, NormalizeImportedDocument, ResolveExportFileStem, SanitizeExportFileStem,
     type DiagramAbortSignalLike, type DiagramExportOptions, type DiagramExportResult,
     type DiagramFormatDiagnostic, type DiagramFormatLocation, type DiagramImportOptions,
     type DiagramImportResult,
@@ -67,7 +67,7 @@ export function ParseMermaidSequenceLines(
         const validId = assertValidSequenceParticipantId(rawId, loc);
         const canonical = CanonicalDiagramKey(validId);
         const existing = nodeById.Get(canonical);
-        if (existing) { if (label) existing.Label = label; if (isActor) existing.Kind = 'actor'; return existing; }
+        if (existing) { if (label !== undefined) existing.Label = label; if (isActor) existing.Kind = 'actor'; return existing; }
         BumpImportedElements(counter, limits, 'mermaid', loc);
         const node: DiagramNode = {
             ID: canonical, PageID: '', LayerID: '', Kind: isActor ? 'actor' : 'lifeline', Label: label ?? validId,
@@ -449,7 +449,17 @@ export function ExportMermaidSequenceDiagram(doc: DiagramDocument, options: Diag
         const n = nodeById.Get(id);
         if (!n) continue;
         const sid = symbols.Lookup(id)!, role = n.Kind === 'actor' ? 'actor' : 'participant';
-        lines.push(n.Label && n.Label !== sid ? `    ${role} ${sid} as ${EscapeMermaidLabel(n.Label)}` : `    ${role} ${sid}`);
+        if (!n.Label.trim()) {
+            losses.push({
+                Code: 'MERMAID_EMPTY_LABEL_LOST',
+                Message: `Blank label on sequence participant '${n.ID}' cannot be represented in Mermaid sequenceDiagram and falls back to '${sid}'.`,
+                PageID: scope.PageID,
+                ElementID: n.ID,
+            });
+            lines.push(`    ${role} ${sid}`);
+        } else {
+            lines.push(n.Label !== sid ? `    ${role} ${sid} as ${EscapeMermaidLabel(n.Label)}` : `    ${role} ${sid}`);
+        }
     }
     let indentLevel = 1;
     const indent = (): string => '    '.repeat(indentLevel);
@@ -557,7 +567,7 @@ export function ExportMermaidSequenceDiagram(doc: DiagramDocument, options: Diag
             losses.push({ Code: 'MERMAID_ANNOTATION_OMITTED', Message: `Annotation '${a.ID}' was omitted in Mermaid sequence export.`, PageID: scope.PageID, ElementID: a.ID });
         }
     }
-    const fileName = `${SanitizeExportFileStem(options.FileName ?? normalized.Title, 'sequence')}.mmd`;
+    const fileName = `${ResolveExportFileStem(options.FileName, normalized.Title, 'sequence')}.mmd`;
     AssertGeneratedMermaidSafe(lines, fileName);
     return EnforceStrictExport(
         {
