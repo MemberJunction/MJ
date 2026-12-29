@@ -1,4 +1,4 @@
-import { IMetadataProvider, UserInfo, LogError, LogStatus, RunView } from '@memberjunction/core';
+import { IMetadataProvider, UserInfo, LogError, LogStatus, LogWarning, RunView } from '@memberjunction/core';
 import { MJLruCache, NormalizeUUID } from '@memberjunction/global';
 import {
     MJAIAgentSessionEntity,
@@ -8,6 +8,7 @@ import {
 import { RunWithTrustedSessionConfigWrites } from '@memberjunction/core-entities-server';
 import { AIAgentPermissionHelper } from '@memberjunction/ai-engine-base';
 import { RealtimeClientSessionService, RealtimeChannelServerHost, RealtimeMintSnapshotRegistry } from '@memberjunction/ai-agents';
+import type { RealtimeContextNoteOptions } from '@memberjunction/ai';
 import type { BridgeDisconnectReason } from '@memberjunction/ai-bridge-base';
 import { ParseSessionDeadlineMs, VerifyTimeLimitClaim } from './sessionDeadline.js';
 import { GetHostInstanceID } from './HostInstance.js';
@@ -42,6 +43,18 @@ export interface CreateSessionInput {
     lastSessionID?: string;
     /** Free-form, low-traffic session state. Serialized verbatim into `AIAgentSession.Config`. */
     config?: string;
+    /**
+     * Set `true` when the caller will consume initial channel startup notes collected during
+     * `RealtimeChannelServerHost.OnSessionStarted` (via
+     * `RealtimeChannelServerHost.Instance.ConsumeInitialContextNotes(session.ID)`) and deliver
+     * them to the live realtime model (e.g. `RealtimeClientSessionResolver.StartRealtimeClientSession`).
+     *
+     * When omitted / `false` (bridged, meeting, telephony, and generic record sessions), no
+     * `SendContextNote` sink is attached on the channel context so plugins never mistake a dead
+     * collector for a live sink and plugins such as `MediaChannelServer` emit their own missing-sink
+     * diagnostic warning rather than silently discarding notes.
+     */
+    CollectInitialContextNotes?: boolean;
 }
 
 /**
@@ -92,6 +105,9 @@ export class SessionAuthorizationError extends Error {
  * this window are coalesced in-memory and dropped. Mirrors the `SetSettingDebounced` philosophy.
  */
 const HEARTBEAT_MIN_WRITE_INTERVAL_MS = 3_000;
+
+/** Maximum preview characters included in a warning when a post-startup context note is dropped. */
+const DROPPED_NOTE_PREVIEW_CHARS = 80;
 
 /**
  * Normalized session ID → the close running for it in this process. Two closes of one session can overlap: the
@@ -201,7 +217,12 @@ export class SessionManager {
             ?? await this.createConversation(input, contextUser, provider);
 
         const session = await this.persistNewSession(input, conversationID, contextUser, provider);
-        await this.notifyChannelPluginsSessionStarted(session, contextUser, provider);
+        await this.notifyChannelPluginsSessionStarted(
+            session,
+            contextUser,
+            provider,
+            input.CollectInitialContextNotes === true,
+        );
         return session;
     }
 
@@ -395,7 +416,31 @@ export class SessionManager {
         session: MJAIAgentSessionEntity,
         contextUser: UserInfo,
         provider: IMetadataProvider,
+        collectInitialContextNotes: boolean,
     ): Promise<void> {
+        // When the caller opted in to collecting startup notes (client-direct mint), wire a
+        // startup-window-only sink so RealtimeChannelServerHost captures per-channel notes during
+        // OnSessionStarted. Once startup finishes, any post-startup call warns loudly rather than
+        // silently accepting notes that no live model connection is listening to. When the caller
+        // did NOT opt in (bridged/telephony/meeting/generic sessions), omit SendContextNote so
+        // plugins never mistake a dead collector for a live sink and plugins like MediaChannelServer
+        // emit their own missing-sink diagnostic warning.
+        let startupWindowOpen = collectInitialContextNotes;
+        const startupSink = collectInitialContextNotes
+            ? (text: string, _options?: RealtimeContextNoteOptions): void => {
+                  if (startupWindowOpen) {
+                      return;
+                  }
+                  const trimmed = text?.trim() ?? '';
+                  const preview = trimmed.slice(0, DROPPED_NOTE_PREVIEW_CHARS);
+                  LogWarning(
+                      `[SessionManager] Server channel emitted a context note for session ${session.ID} ` +
+                          `(agent ${session.AgentID}) after startup collection ended — no live SendContextNote sink ` +
+                          `is wired for post-startup delivery (note dropped${preview ? `: "${preview}"` : ''}).`,
+                      'Realtime',
+                  );
+              }
+            : undefined;
         try {
             await RealtimeChannelServerHost.Instance.OnSessionStarted(
                 {
@@ -406,12 +451,15 @@ export class SessionManager {
                     // Hand the verbatim per-session config blob to data-aware channels (e.g. the Media
                     // channel reads a per-session mediaCollectionID override from it). Opaque here.
                     AgentSessionConfig: session.Config_ ?? null,
+                    ...(startupSink ? { SendContextNote: startupSink } : {}),
                 },
                 contextUser,
                 provider,
             );
         } catch (e) {
             LogError(`SessionManager.notifyChannelPluginsSessionStarted failed: ${e instanceof Error ? e.message : String(e)}`);
+        } finally {
+            startupWindowOpen = false;
         }
     }
 

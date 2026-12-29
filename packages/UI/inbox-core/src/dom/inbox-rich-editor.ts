@@ -46,6 +46,10 @@ export interface InboxRichEditorOptions {
   MinHeight?: string;
   MaxHeight?: string | null;
   Disabled?: boolean;
+  /** Initial formatting toolbar visibility (defaults to `true`). */
+  InitialShowToolbar?: boolean;
+  /** When true (chat channels), pressing Enter submits and Shift+Enter inserts a newline (IME-safe). */
+  EnterToSubmit?: boolean;
   OnBodyChange: (plainText: string, html: string | null) => void;
   OnSendShortcut?: () => void;
 }
@@ -59,18 +63,36 @@ export interface InboxRichEditorHandle {
   GetHtml: () => string | null;
   HasFocus: () => boolean;
   Focus: () => void;
+  /** Focus the editing surface and place a collapsed caret at the very end of the content. */
+  FocusAtEnd: () => void;
+  SetToolbarVisible: (visible: boolean) => void;
   SetContent: (plainText: string, html?: string | null) => void;
   Destroy: () => void;
 }
 
 const RICH_MARKUP_TAG_RE = /<(?:b|strong|i|em|u|s|del|strike|ul|ol|li|blockquote|code|pre|a|h[1-6]|img|table|hr)\b/i;
+const IME_COMPOSITION_GUARD_WINDOW_MS = 50; // guards Safari WebKit bug 165004 where compositionend fires just before confirming Enter keydown
+const IME_PROCESS_KEY_CODE = 229; // VK_PROCESSKEY reported during IME composition on keydown
 
-function resolveInitialEditorHtml(plainText: string, html?: string | null): string {
+function isSelectionInsideListItem(doc: Document, surface: HTMLElement): boolean {
+  const sel = doc.defaultView?.getSelection?.() ?? doc.getSelection?.();
+  if (!sel || sel.rangeCount === 0) return false;
+  let node: Node | null = sel.anchorNode;
+  while (node && node !== surface) {
+    if (node.nodeType === 1 && (node as Element).tagName.toUpperCase() === 'LI') {
+      return true;
+    }
+    node = node.parentNode;
+  }
+  return false;
+}
+
+function resolveInitialEditorHtml(plainText: string, html?: string | null): string | undefined {
   if (html && html.trim()) {
     return html;
   }
   if (!plainText) {
-    return '';
+    return undefined;
   }
   return PlainTextToHtml(plainText, DEFAULT_BLOCK_SPEC, false);
 }
@@ -89,6 +111,11 @@ export function CreateInboxRichEditor(options: InboxRichEditorOptions): InboxRic
     options.InitialHtml && options.InitialHtml.trim() ? options.InitialHtml : null;
   let programmaticPlainPending = false;
 
+  const syncEmptyPlaceholder = (): void => {
+    const isEmpty = !currentPlainText.trim() && !(currentHtml && currentHtml.trim());
+    surface.classList.toggle('mj-he-surface--empty', isEmpty);
+  };
+
   const controller = new MJHtmlEditorController(wrapper, {
     Config: {
       SanitizeProfile: 'email',
@@ -101,7 +128,7 @@ export function CreateInboxRichEditor(options: InboxRichEditorOptions): InboxRic
     Placeholder: options.Placeholder,
     AriaLabel: options.AriaLabel,
     MinHeight: options.MinHeight ?? '5.5rem',
-    MaxHeight: options.MaxHeight ?? '18rem',
+    MaxHeight: options.MaxHeight === undefined ? '18rem' : (options.MaxHeight ?? undefined),
     Disabled: Boolean(options.Disabled),
     OnContentChange: (event) => {
       if (!event.IsUserChange) {
@@ -111,12 +138,30 @@ export function CreateInboxRichEditor(options: InboxRichEditorOptions): InboxRic
       const surfaceText = FragmentToPlainText(controller.SurfaceElement);
       currentPlainText = surfaceText;
       currentHtml = event.Html && event.Html.trim() ? event.Html : null;
+      syncEmptyPlaceholder();
       options.OnBodyChange(currentPlainText, currentHtml);
     },
   });
 
   const surface = controller.SurfaceElement;
   surface.dataset['testid'] = options.TestId;
+  syncEmptyPlaceholder();
+
+  const setToolbarVisible = (visible: boolean): void => {
+    const toolbarHost = wrapper.querySelector<HTMLElement>('.mj-he-toolbar-host');
+    const toolbar = wrapper.querySelector<HTMLElement>('.mj-he-toolbar');
+    if (toolbarHost) {
+      toolbarHost.hidden = !visible;
+      toolbarHost.style.display = visible ? '' : 'none';
+    }
+    if (toolbar) {
+      toolbar.hidden = !visible;
+      toolbar.style.display = visible ? '' : 'none';
+    }
+  };
+  if (options.InitialShowToolbar === false) {
+    setToolbarVisible(false);
+  }
 
   // Expose a clean `.value` accessor on the editing surface so programmatic scripts & DOM
   // tests can read/write plain text seamlessly alongside rich WYSIWYG editing.
@@ -133,6 +178,7 @@ export function CreateInboxRichEditor(options: InboxRichEditorOptions): InboxRic
       // otherwise leave null so server Markdown-to-HTML renders bullets/formatting cleanly.
       currentHtml = serialized && RICH_MARKUP_TAG_RE.test(serialized) ? serialized : null;
       programmaticPlainPending = true;
+      syncEmptyPlaceholder();
     },
   });
 
@@ -145,17 +191,70 @@ export function CreateInboxRichEditor(options: InboxRichEditorOptions): InboxRic
     options.OnBodyChange(currentPlainText, currentHtml);
   });
 
-  // Wire Cmd/Ctrl+Enter to Send and stop Cmd/Ctrl+K bubbling into workspace search.
+  // Track compositionend timestamp so IME Enter confirmation never submits incomplete chat text.
+  let lastCompositionEndAt: number | null = null;
+  if (options.EnterToSubmit) {
+    listeners.Add(surface, 'compositionend', (evt) => {
+      lastCompositionEndAt = evt.timeStamp;
+    });
+  }
+
+  // Intercept Cmd/Ctrl+Enter (and IME-safe Enter in chat mode) in CAPTURE phase on `wrapper`
+  // so it runs BEFORE `@memberjunction/html-editor-core`'s own keydown handler on `surface`
+  // and never splits text or inserts a stray newline before sending.
+  listeners.Add(
+    wrapper,
+    'keydown',
+    (evt) => {
+      if (options.Disabled) return;
+      const target = evt.target;
+      if (!(target === surface || (target instanceof Node && surface.contains(target)))) {
+        return;
+      }
+      const keyEvt = evt as KeyboardEvent;
+      const mod = keyEvt.metaKey || keyEvt.ctrlKey;
+      if (mod && !keyEvt.altKey && keyEvt.key === 'Enter' && options.OnSendShortcut) {
+        keyEvt.preventDefault();
+        keyEvt.stopImmediatePropagation();
+        options.OnSendShortcut();
+        return;
+      }
+      if (
+        options.EnterToSubmit &&
+        options.OnSendShortcut &&
+        keyEvt.key === 'Enter' &&
+        !keyEvt.shiftKey &&
+        !mod &&
+        !keyEvt.altKey &&
+        !isSelectionInsideListItem(doc, surface)
+      ) {
+        if (keyEvt.isComposing) {
+          return;
+        }
+        const isImeConfirm =
+          keyEvt.keyCode === IME_PROCESS_KEY_CODE ||
+          (lastCompositionEndAt !== null &&
+            Math.abs(keyEvt.timeStamp - lastCompositionEndAt) < IME_COMPOSITION_GUARD_WINDOW_MS);
+        if (isImeConfirm) {
+          keyEvt.preventDefault();
+          keyEvt.stopImmediatePropagation();
+          return;
+        }
+        keyEvt.preventDefault();
+        keyEvt.stopImmediatePropagation();
+        options.OnSendShortcut();
+        return;
+      }
+    },
+    { capture: true },
+  );
+
+  // Stop Cmd/Ctrl+K in bubble phase AFTER `MJHtmlEditorController` handles it on `surface`
+  // so its inline link popover opens without leaking up to the parent workspace search shortcut.
   listeners.Add(surface, 'keydown', (evt) => {
     if (options.Disabled) return;
     const keyEvt = evt as KeyboardEvent;
     const mod = keyEvt.metaKey || keyEvt.ctrlKey;
-    if (mod && !keyEvt.altKey && keyEvt.key === 'Enter' && options.OnSendShortcut) {
-      keyEvt.preventDefault();
-      keyEvt.stopPropagation();
-      options.OnSendShortcut();
-      return;
-    }
     if (mod && !keyEvt.altKey && !keyEvt.shiftKey && keyEvt.key.toLowerCase() === 'k') {
       keyEvt.stopPropagation();
     }
@@ -169,11 +268,25 @@ export function CreateInboxRichEditor(options: InboxRichEditorOptions): InboxRic
     GetHtml: () => currentHtml,
     HasFocus: () => controller.HasFocus || doc.activeElement === surface || surface.contains(doc.activeElement),
     Focus: () => controller.Focus(),
+    FocusAtEnd: () => {
+      controller.Focus();
+      const sel = doc.defaultView?.getSelection?.() ?? doc.getSelection?.();
+      if (sel && typeof doc.createRange === 'function') {
+        const range = doc.createRange();
+        range.selectNodeContents(surface);
+        range.collapse(false);
+        sel.removeAllRanges();
+        sel.addRange(range);
+      }
+      surface.scrollTop = surface.scrollHeight;
+    },
+    SetToolbarVisible: setToolbarVisible,
     SetContent: (plainText: string, html?: string | null) => {
       currentPlainText = plainText;
       currentHtml = html && html.trim() ? html : null;
       programmaticPlainPending = false;
-      controller.WriteHTML(resolveInitialEditorHtml(plainText, html));
+      controller.WriteHTML(resolveInitialEditorHtml(plainText, html) ?? '');
+      syncEmptyPlaceholder();
     },
     Destroy: () => {
       controller.Destroy();

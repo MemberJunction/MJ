@@ -34,7 +34,7 @@ import {
   ContentUploadIngestor,
   GraphEvidenceRetractor,
 } from '@memberjunction/content-pipeline';
-import { LogError, RunView,
+import { LogError, LogStatus, RunView,
   WellKnownUserSource, type IMetadataProvider, type UserInfo } from '@memberjunction/core';
 import { GraphEngine } from '@memberjunction/core-entities';
 import { EscapeSQLString, GetGlobalObjectStore, MJGlobal, UUIDsEqual } from '@memberjunction/global';
@@ -1118,15 +1118,48 @@ async function withSharedOutboxRowLock<T>(
   }
 }
 
+/** TTL (ms) for memoizing negative auto-config results when only read-only/incompatible vector DBs exist. */
+const NEGATIVE_AUTO_CONFIG_TTL_MS = 60_000; // avoids repeated metadata queries on every sync cycle
+
+/**
+ * Checks whether a `VectorDBBase` instance can back Unified Inbox pre-filtered semantic search.
+ * Returns `null` when compatible, or a human-readable incompatibility reason when it must be skipped
+ * (e.g. read-only `SimpleVectorServiceProvider`, EntityDocumentID-keyed drivers, or unwired colocated DBs).
+ */
+export function DescribeInboxVectorDbIncompatibility(
+  db: VectorDBBase,
+  host?: IMetadataProvider | null,
+): string | null {
+  if (db.IsReadOnly) {
+    return 'read-only vector provider (does not support CreateRecords/DeleteRecords)';
+  }
+  if (db.QueryKeyIsEntityDocumentID) {
+    return 'EntityDocumentID-keyed provider cannot honor mandatory OwnerUserID/AccountID pre-filters';
+  }
+  if (db.SupportsColocatedQuery && (!host || !db.TryWireColocatedHost(host))) {
+    return 'colocated database host unavailable';
+  }
+  return null;
+}
+
+function isVectorDbReadableAndWritableForInbox(db: VectorDBBase | null | undefined): db is VectorDBBase {
+  return Boolean(db && !db.IsReadOnly && !db.QueryKeyIsEntityDocumentID);
+}
+
 export class InboxSemanticVectorService {
   private vectorDb: VectorDBBase | null = null;
   private vectorDatabaseId: string | null = null;
   private vectorDatabaseClassKey: string | null = null;
+  private vectorDbIsColocated = false;
   private embedder: InboxEmbeddingRunner | null = null;
   private indexName: string = 'mj-inbox-messages';
   private contentSourceId: string | null = null;
   private inFlightAutoConfig: Promise<boolean> | null = null;
   private inFlightVectorDbInit: Promise<boolean> | null = null;
+  private negativeAutoConfigUntilMs = 0;
+  private negativeAutoConfigProvider: IMetadataProvider | null = null;
+  private lastVectorDbDiscoveryFoundOnlyIncompatible = false;
+  private loggedIncompatibleSkipSignature: string | null = null;
   private readonly vectorIdsByThread = new Map<string, Set<string>>();
   private readonly vectorIdsByMessage = new Map<string, Set<string>>();
   private readonly contentItemIdsByMessage = new Map<string, Set<string>>();
@@ -1163,6 +1196,10 @@ export class InboxSemanticVectorService {
   }): void {
     const driverChanged = this.vectorDb !== options.VectorDB;
     this.vectorDb = options.VectorDB;
+    this.vectorDbIsColocated = Boolean(options.VectorDB?.SupportsColocatedQuery);
+    this.negativeAutoConfigUntilMs = 0;
+    this.negativeAutoConfigProvider = null;
+    this.lastVectorDbDiscoveryFoundOnlyIncompatible = false;
     this.embedder = options.Embedder;
     if (options.IndexName && options.IndexName.trim()) {
       this.indexName = options.IndexName.trim();
@@ -1194,10 +1231,15 @@ export class InboxSemanticVectorService {
     this.vectorDb = null;
     this.vectorDatabaseId = null;
     this.vectorDatabaseClassKey = null;
+    this.vectorDbIsColocated = false;
     this.embedder = null;
     this.contentSourceId = null;
     this.inFlightAutoConfig = null;
     this.inFlightVectorDbInit = null;
+    this.negativeAutoConfigUntilMs = 0;
+    this.negativeAutoConfigProvider = null;
+    this.lastVectorDbDiscoveryFoundOnlyIncompatible = false;
+    this.loggedIncompatibleSkipSignature = null;
     this.vectorIdsByThread.clear();
     this.vectorIdsByMessage.clear();
     this.contentItemIdsByMessage.clear();
@@ -1266,8 +1308,7 @@ export class InboxSemanticVectorService {
         if (prefIdLower && idL === prefIdLower) return 0;
         if (prefClassLower && ck === prefClassLower) return 1;
         if (getApiKeyForRow(r.ClassKey).length > 0) return 2;
-        if (ck.includes('simplevector')) return 3;
-        return 4;
+        return 3;
       };
       const diff = score(a) - score(b);
       if (diff !== 0) return diff;
@@ -1279,29 +1320,95 @@ export class InboxSemanticVectorService {
       ? ordered.filter((r) => ComputeVectorStoreFingerprint(r.ID, r.ClassKey, expectedIndexName) === cleanExpectedFp)
       : ordered;
 
+    const skippedIncompatibleReasons: string[] = [];
+    let attemptedCount = 0;
+    let incompatibleCount = 0;
     for (const vdbRow of candidates) {
       const vdbKey = getApiKeyForRow(vdbRow.ClassKey);
       if (vdbRow.ClassKey.toLowerCase().includes('pinecone') && !vdbKey) {
         continue;
       }
+      attemptedCount++;
       try {
         const vdbInstance = MJGlobal.Instance.ClassFactory.CreateInstance<VectorDBBase>(
           VectorDBBase,
           vdbRow.ClassKey,
           vdbKey,
         );
-        if (vdbInstance) {
-          return {
-            VectorDB: vdbInstance,
-            VectorDatabaseID: (vdbRow.ID ?? '').trim(),
-            ClassKey: vdbRow.ClassKey.trim(),
-          };
+        if (!vdbInstance) {
+          continue;
         }
+        if (vdbInstance.RequiresAPIKey === true && !vdbKey) {
+          continue;
+        }
+        const incompatibility = DescribeInboxVectorDbIncompatibility(vdbInstance, provider);
+        if (incompatibility) {
+          incompatibleCount++;
+          skippedIncompatibleReasons.push(`${vdbRow.ClassKey} (${incompatibility})`);
+          continue;
+        }
+        this.lastVectorDbDiscoveryFoundOnlyIncompatible = false;
+        return {
+          VectorDB: vdbInstance,
+          VectorDatabaseID: (vdbRow.ID ?? '').trim(),
+          ClassKey: vdbRow.ClassKey.trim(),
+        };
       } catch {
         // Try next deterministic row
       }
     }
+
+    if (!cleanExpectedFp && attemptedCount > 0 && incompatibleCount === attemptedCount) {
+      this.lastVectorDbDiscoveryFoundOnlyIncompatible = true;
+      const signature = skippedIncompatibleReasons.join('; ');
+      if (this.loggedIncompatibleSkipSignature !== signature) {
+        this.loggedIncompatibleSkipSignature = signature;
+        LogStatus(
+          `[InboxSemanticVectorService] Skipping Inbox semantic vector indexing (SQL keyword search remains active): ` +
+            `no writable pre-filtering Vector Database is available. Skipped: ${signature}. ` +
+            `Configure a writable vector provider (e.g., Pinecone, Qdrant, PgVectorColocated, or SQLServerVectorDatabase) to enable Inbox semantic search.`,
+        );
+      }
+    }
     return null;
+  }
+
+  /**
+   * Returns a safe `VectorDBBase` instance for a single operation.
+   * For colocated providers (`SupportsColocatedQuery === true`), instantiates and wires a fresh
+   * per-operation driver against the caller's `provider` so request-scoped connections are never
+   * pinned on the process singleton.
+   */
+  private prepareVectorDbForOperation(
+    snapVectorDb: VectorDBBase | null,
+    snapClassKey: string | null,
+    provider: IMetadataProvider | null | undefined,
+  ): VectorDBBase | null {
+    if (!isVectorDbReadableAndWritableForInbox(snapVectorDb)) {
+      return null;
+    }
+    if (!snapVectorDb.SupportsColocatedQuery) {
+      return snapVectorDb;
+    }
+    if (!provider) {
+      return null;
+    }
+    if (snapClassKey) {
+      try {
+        const directKey = process.env[`VECTOR_DB_API_KEY__${snapClassKey.toUpperCase()}`]?.trim() ?? '';
+        const fresh = MJGlobal.Instance.ClassFactory.CreateInstance<VectorDBBase>(
+          VectorDBBase,
+          snapClassKey,
+          directKey,
+        );
+        if (fresh && fresh.TryWireColocatedHost(provider)) {
+          return fresh;
+        }
+      } catch {
+        // Fall through to check injected instance wiring
+      }
+    }
+    return snapVectorDb.TryWireColocatedHost(provider) ? snapVectorDb : null;
   }
 
   public async EnsureVectorDbConfigured(
@@ -1662,7 +1769,7 @@ export class InboxSemanticVectorService {
                 sysUser = null;
               }
               // R3-C1: Require an authoritative system principal (not user-scoped RLS) to verify committed hard deletion!
-              const hardDeleteCheckUser = sysUser ?? (user.Type === 'Owner' ? user : null);
+              const hardDeleteCheckUser = sysUser ?? (user.IsOwner ? user : null);
               if (hardDeleteCheckUser) {
                 const missIn = missingMsgIds.map((id) => `'${EscapeSQLString(id)}'`).join(', ');
                 const sysMsgRes = await rv.RunView<{
@@ -2665,13 +2772,14 @@ export class InboxSemanticVectorService {
   }
 
   public get IsConfigured(): boolean {
-    return Boolean(this.vectorDb && this.embedder);
+    return Boolean(isVectorDbReadableAndWritableForInbox(this.vectorDb) && this.embedder);
   }
 
   /**
    * Lazily initializes a concrete production `VectorDBBase` + `BaseEmbeddings` runner from active
    * `MJ: Vector Databases` and `MJ: AI Models` metadata when not explicitly configured (R1-H14, R2-H4).
-   * Retryable on transient failures and coalesces concurrent initialization calls.
+   * Retryable on transient failures, coalesces concurrent calls, and memoizes incompatible-only
+   * discovery briefly to avoid repeated metadata queries on every sync.
    */
   public async EnsureAutoConfigured(
     provider: IMetadataProvider | null | undefined,
@@ -2683,14 +2791,29 @@ export class InboxSemanticVectorService {
     if (!provider || !user) {
       return false;
     }
+    if (
+      this.lastVectorDbDiscoveryFoundOnlyIncompatible &&
+      this.negativeAutoConfigProvider === provider &&
+      Date.now() < this.negativeAutoConfigUntilMs
+    ) {
+      return false;
+    }
     if (this.inFlightAutoConfig) {
       return this.inFlightAutoConfig;
     }
-    const run = this.performAutoConfigure(provider, user).finally(() => {
-      if (this.inFlightAutoConfig === run) {
-        this.inFlightAutoConfig = null;
-      }
-    });
+    const run = this.performAutoConfigure(provider, user)
+      .then((ok) => {
+        if (!ok && this.lastVectorDbDiscoveryFoundOnlyIncompatible) {
+          this.negativeAutoConfigProvider = provider;
+          this.negativeAutoConfigUntilMs = Date.now() + NEGATIVE_AUTO_CONFIG_TTL_MS;
+        }
+        return ok;
+      })
+      .finally(() => {
+        if (this.inFlightAutoConfig === run) {
+          this.inFlightAutoConfig = null;
+        }
+      });
     this.inFlightAutoConfig = run;
     return run;
   }
@@ -2837,7 +2960,8 @@ export class InboxSemanticVectorService {
     if (!prepared.ScrubbedText) {
       return { Indexed: false, RedactionModeID: policy.RedactionModeID, RedactionCount: prepared.RedactionCount };
     }
-    if (!snapVectorDb || !snapEmbedder) {
+    const opVectorDb = this.prepareVectorDbForOperation(snapVectorDb, snapVdbClassKey, provider);
+    if (!opVectorDb || !snapEmbedder) {
       return { Indexed: false, RedactionModeID: policy.RedactionModeID, RedactionCount: prepared.RedactionCount };
     }
 
@@ -2864,7 +2988,7 @@ export class InboxSemanticVectorService {
       metadata,
     };
 
-    const upsertRes: BaseResponse = await snapVectorDb.CreateRecords([record], snapIndexName);
+    const upsertRes: BaseResponse = await opVectorDb.CreateRecords([record], snapIndexName);
     if (!upsertRes.success) {
       throw new Error(`Failed indexing Inbox message vector '${vectorId}': ${upsertRes.message || 'upsert failed'}`);
     }
@@ -3064,21 +3188,10 @@ export class InboxSemanticVectorService {
     this.contentItemIdsByMessage.set(msgKey, itemSet);
     input.OnContentItemCreated?.(contentItemId);
 
-    if (!this.vectorDb || !this.embedder) {
+    const opVectorDb = this.prepareVectorDbForOperation(snapVectorDb, snapVdbClassKey, provider);
+    if (!opVectorDb || !snapEmbedder || !isVectorDbReadableAndWritableForInbox(this.vectorDb) || !this.embedder) {
       return {
         Indexed: Boolean(contentItemId),
-        RedactionModeID: policy.RedactionModeID,
-        RedactionCount: prepared.RedactionCount,
-        SegmentCount: segments.length,
-        VectorIDs: [],
-        ContentItemID: contentItemId,
-        PipelineConfig: pipelineConfig,
-      };
-    }
-
-    if (!snapVectorDb || !snapEmbedder) {
-      return {
-        Indexed: false,
         RedactionModeID: policy.RedactionModeID,
         RedactionCount: prepared.RedactionCount,
         SegmentCount: segments.length,
@@ -3110,7 +3223,7 @@ export class InboxSemanticVectorService {
       vectorIds.push(vectorId);
     }
 
-    const upsertRes = await snapVectorDb.CreateRecords(records, snapIndexName);
+    const upsertRes = await opVectorDb.CreateRecords(records, snapIndexName);
     if (!upsertRes.success) {
       throw new Error(
         `Failed indexing Inbox attachment '${input.AttachmentID}' (${records.length} segment(s)): ${upsertRes.message || 'upsert failed'}`,
@@ -3167,7 +3280,12 @@ export class InboxSemanticVectorService {
     },
   ): Promise<InboxSemanticSearchHit[]> {
     const trimmed = queryText?.trim() ?? '';
-    if (!trimmed || !this.vectorDb || !this.embedder) {
+    const opVectorDb = this.prepareVectorDbForOperation(
+      this.vectorDb,
+      this.vectorDatabaseClassKey,
+      options.Provider,
+    );
+    if (!trimmed || !opVectorDb || !this.embedder) {
       return [];
     }
 
@@ -3192,7 +3310,7 @@ export class InboxSemanticVectorService {
       filter: nativeFilter,
     };
 
-    const res = await this.vectorDb.QueryIndex(queryOpts);
+    const res = await opVectorDb.QueryIndex(queryOpts);
     if (!res.success || !res.data) {
       return [];
     }
@@ -3361,6 +3479,24 @@ export class InboxSemanticVectorService {
       if (matchesCurrent) {
         targetDb = this.vectorDb;
       } else if (hasPinnedStore) {
+        // M2: Legacy delete-queue entries pinned to a read-only or EntityDocumentID-keyed driver
+        // (e.g. SimpleVectorServiceProvider prior to the capability gate) could never have accepted
+        // Inbox vector upserts — recognize and drain them immediately instead of retrying forever.
+        if (group.ClassKey) {
+          try {
+            const probeInstance = MJGlobal.Instance.ClassFactory.CreateInstance<VectorDBBase>(
+              VectorDBBase,
+              group.ClassKey,
+              '',
+            );
+            if (probeInstance && !isVectorDbReadableAndWritableForInbox(probeInstance)) {
+              deletedCount += group.Entries.length;
+              continue;
+            }
+          } catch {
+            // Driver requires an API key or isn't registered; continue with metadata resolution
+          }
+        }
         if (provider && user) {
           const resolved = await this.resolveVectorDatabaseFromMetadata(
             provider,
@@ -3396,8 +3532,25 @@ export class InboxSemanticVectorService {
         failedEntries.push(...group.Entries);
         continue;
       }
-      const outcome = await this.deleteRecordsSingleAttempt(
+      // Read-only or EntityDocumentID-keyed drivers (e.g. SimpleVectorServiceProvider) could never
+      // accept Inbox vector upserts; treat deletion as an immediate no-op so permanent poison rows
+      // are never queued into MJ: User Settings.
+      if (!isVectorDbReadableAndWritableForInbox(targetDb)) {
+        deletedCount += group.Entries.length;
+        continue;
+      }
+      const opTargetDb = this.prepareVectorDbForOperation(
         targetDb,
+        group.ClassKey ?? this.vectorDatabaseClassKey,
+        provider,
+      );
+      if (!opTargetDb) {
+        errors.push('Colocated Vector DB host unavailable; vector deletion queued for durable retry (R2-H7).');
+        failedEntries.push(...group.Entries);
+        continue;
+      }
+      const outcome = await this.deleteRecordsSingleAttempt(
+        opTargetDb,
         group.Entries.map((e) => e.VectorID),
         effectiveGroupIdx,
       );
@@ -3431,6 +3584,11 @@ export class InboxSemanticVectorService {
       return { Deleted: false, Success: true };
     }
     const cleanIdLower = cleanId.toLowerCase();
+    // L3: Capture tracked-vector presence BEFORE the block below removes entries from vectorIdsByMessage!
+    const hadExplicitOrTrackedVectors =
+      extraVectorOrAttachmentIds.length > 0 ||
+      Boolean(this.vectorIdsByMessage.get(cleanIdLower)?.size) ||
+      Boolean(options?.VectorDatabaseByVectorId && Object.keys(options.VectorDatabaseByVectorId).length > 0);
     const allowedMessageIdsLower = new Set<string>([cleanIdLower]);
     const idSet = new Set<string>(options?.StrictCapturedVectorIDsOnly ? [] : [FormatInboxMessageVectorID(cleanId)]);
     if (!options?.StrictCapturedVectorIDsOnly) {
@@ -3483,6 +3641,19 @@ export class InboxSemanticVectorService {
       this.contentItemIdsByMessage.delete(msgKey);
     }
     const contentItemIds = Array.from(contentItemIdSet);
+
+    // When the deployment only has read-only / incompatible Vector DBs (e.g. SimpleVectorServiceProvider)
+    // and no persisted/tracked vector IDs exist for this message, Inbox could never have indexed it.
+    // Skip queueing a synthetic unversioned delete entry so MJ: User Settings never accumulates poison rows.
+    if (
+      !this.vectorDb &&
+      this.lastVectorDbDiscoveryFoundOnlyIncompatible &&
+      !hadExplicitOrTrackedVectors &&
+      contentItemIds.length === 0
+    ) {
+      this.invalidateDownstreamCaches(ownerUserId);
+      return { Deleted: false, Success: true };
+    }
     const effectiveOwner = options?.User?.ID?.trim() || ownerUserId?.trim() || '';
     const filteredIdsToDelete = idsToDelete.filter((vid) => {
       const vLow = vid.toLowerCase();

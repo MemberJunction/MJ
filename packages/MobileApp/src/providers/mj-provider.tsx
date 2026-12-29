@@ -63,6 +63,7 @@ import {
 } from '@/auth/msal';
 import { ResetMentionCaches } from '@/data/mention-display';
 import { Clear as clearOfflineQueue } from '@/data/offline-queue';
+import { CancelReplay } from '@/data/offline-sync';
 import { ClearPendingChatHandoff } from '@/data/pending-chat-handoff';
 import {
     ClearUserScopedPreferences,
@@ -124,6 +125,47 @@ class MobileGraphQLDataProvider extends GraphQLDataProvider {
     public override get LocalStorageProvider(): ILocalStorageProvider {
         return GetMobileLocalStorageProvider();
     }
+
+    /** Saves the metadata snapshot, except from sign-out until the next sign-in completes (see {@link stopMetadataSaves}). */
+    public override async SaveLocalMetadataToStorage(): Promise<void> {
+        if (!metadataSavesAllowed) {
+            return;
+        }
+        const save = super.SaveLocalMetadataToStorage();
+        metadataSavesInProgress.add(save);
+        try {
+            await save;
+        } finally {
+            metadataSavesInProgress.delete(save);
+        }
+    }
+}
+
+/**
+ * False from sign-out until the next sign-in completes. Until then the metadata in memory can still be the
+ * signed-out session's. This is not per provider because there is only one: `new MobileGraphQLDataProvider()`
+ * returns the existing `GraphQLDataProvider` singleton.
+ */
+let metadataSavesAllowed = true;
+const metadataSavesInProgress = new Set<Promise<void>>();
+
+/**
+ * Stops the signed-out session from writing its metadata back to storage after sign-out wipes it. That covers a
+ * save waiting on its timer, one already running, and one an abandoned sign-in makes when it finishes late.
+ */
+async function stopMetadataSaves(provider: MobileGraphQLDataProvider | null): Promise<void> {
+    metadataSavesAllowed = false;
+    provider?.CancelPendingMetadataStorageSave();
+    await Promise.allSettled(metadataSavesInProgress);
+}
+
+/** Lets a completed sign-in save its metadata again, and saves what was held back while it was signing in. */
+function resumeMetadataSaves(provider: MobileGraphQLDataProvider): void {
+    if (metadataSavesAllowed) {
+        return;
+    }
+    metadataSavesAllowed = true;
+    provider.ScheduleSaveLocalMetadataToStorage();
 }
 
 let mobileGraphQLProviderSingleton: MobileGraphQLDataProvider | null = null;
@@ -153,6 +195,7 @@ export function ResetLastCompletedBootIdentityForTesting(): void {
     lastCompletedBootIdentity = null;
     lastAttemptedBootIdentity = null;
     processStateDirty = false;
+    metadataSavesAllowed = true;
     mobileGraphQLProviderSingleton = null;
 }
 
@@ -418,6 +461,7 @@ function getMobileGraphQLProvider(): MobileGraphQLDataProvider {
  * (on explicit sign-out or when a different user authenticates after token expiry).
  */
 async function clearUserSessionState(teardownProvider: boolean): Promise<void> {
+    CancelReplay();
     clearOfflineQueue();
     ClearPendingChatHandoff();
     ClearUserScopedPreferences();
@@ -429,6 +473,9 @@ async function clearUserSessionState(teardownProvider: boolean): Promise<void> {
         ConversationsRuntime.Instance.Dispose();
     } catch {
         // Ignore teardown errors when runtime was never initialized.
+    }
+    if (teardownProvider) {
+        await stopMetadataSaves(mobileGraphQLProviderSingleton);
     }
     if (LocalCacheManager.Instance.IsInitialized) {
         await LocalCacheManager.Instance.ClearAll().catch(() => undefined);
@@ -892,6 +939,7 @@ export function MJProviderRoot({ children }: { children: ReactNode }) {
             lastAttemptedBootIdentity = lastCompletedBootIdentity;
             processStateDirty = false;
             sessionEstablished = true;
+            resumeMetadataSaves(mobileProvider);
 
             const activeAuthTokenGetter = async (): Promise<string | null> => {
                 if (!canSessionRefresh()) {

@@ -4,6 +4,7 @@ import { Component, Input } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { TestBed, type ComponentFixture } from '@angular/core/testing';
 import { MJComboboxComponent } from './combobox.component';
+import { MJDialogComponent } from '../dialog/dialog.component';
 
 /**
  * DOM coverage for <mj-combobox> — the editable/filtering select (used ~10×). Like mj-dropdown its
@@ -385,5 +386,155 @@ describe('MJComboboxComponent — accessible name (#4116)', () => {
     const highlighted = overlayQueryAll('.mj-dropdown-option')[0];
     expect(highlighted.getAttribute('id')).toBeTruthy();
     expect(input(f).getAttribute('aria-activedescendant')).toBe(highlighted.getAttribute('id'));
+  });
+});
+
+// ─────────────────────────────────────────────────────────────────────────────
+
+/** A dialog that closes on Escape (mj-dialog listens on document), counting its closes. */
+@Component({
+  standalone: true,
+  imports: [MJDialogComponent, MJComboboxComponent],
+  template: `
+    <mj-dialog [Visible]="true" [AutoFocus]="false" Title="Form" (Close)="DialogCloses = DialogCloses + 1">
+      <mj-combobox [Data]="Data" TextField="text" ValueField="value" [ValuePrimitive]="true" AriaLabel="Fruit"></mj-combobox>
+    </mj-dialog>
+  `,
+})
+class ComboboxInClosingDialogHostComponent {
+  Data = DATA;
+  DialogCloses = 0;
+}
+
+/** A combobox in a host that listens for Escape on a wrapper element; specs also listen on document. */
+@Component({
+  standalone: true,
+  imports: [MJComboboxComponent],
+  template: `
+    <div class="escape-host" (keydown)="OnHostKeyDown($event)">
+      <mj-combobox [Data]="Data" TextField="text" ValueField="value" [ValuePrimitive]="true" AriaLabel="Fruit"></mj-combobox>
+    </div>
+  `,
+})
+class ComboboxEscapeHostComponent {
+  Data = DATA;
+  HostKeys: string[] = [];
+  OnHostKeyDown(event: KeyboardEvent): void {
+    this.HostKeys.push(event.key);
+  }
+}
+
+/**
+ * #5415: Escape with the combobox panel open closes only the panel, returns focus to the input,
+ * and stops propagation so a surrounding dialog or popover stays open. With the panel closed,
+ * Escape propagates normally to the host.
+ */
+describe('MJComboboxComponent — Escape (DOM)', () => {
+  let pageKeys: string[] = [];
+  const onPageKeyDown = (event: KeyboardEvent): void => {
+    pageKeys.push(event.key);
+  };
+  beforeEach(() => {
+    pageKeys = [];
+    document.addEventListener('keydown', onPageKeyDown);
+  });
+  afterEach(() => {
+    document.removeEventListener('keydown', onPageKeyDown);
+    clearOverlayContainers();
+  });
+
+  const pressEscape = (target: EventTarget): KeyboardEvent => {
+    const event = new KeyboardEvent('keydown', { key: 'Escape', keyCode: 27, bubbles: true, cancelable: true });
+    target.dispatchEvent(event);
+    return event;
+  };
+
+  it('Escape with the list open closes only the list and leaves mj-dialog open; the next Escape closes the dialog', () => {
+    const f = renderComponentFixture(ComboboxInClosingDialogHostComponent, {
+      imports: [ComboboxInClosingDialogHostComponent],
+    });
+    const field = query(f, '.mj-combobox-input') as HTMLInputElement;
+    field.focus();
+    f.detectChanges();
+    expect(overlayQuery('.mj-dropdown-panel')).not.toBeNull();
+
+    const firstEscape = pressEscape(field);
+    f.detectChanges();
+
+    expect(firstEscape.defaultPrevented).toBe(true);
+    expect(overlayQuery('.mj-dropdown-panel')).toBeNull();
+    expect(field.getAttribute('aria-expanded')).toBe('false');
+    expect(document.activeElement).toBe(field);
+    expect(f.componentInstance.DialogCloses).toBe(0);
+
+    pressEscape(field);
+    f.detectChanges();
+
+    expect(f.componentInstance.DialogCloses).toBe(1);
+  });
+
+  it('Escape in the input while open reverts uncommitted text and neither host nor document sees it', () => {
+    const f = renderComponentFixture(ComboboxEscapeHostComponent, {
+      imports: [ComboboxEscapeHostComponent],
+    });
+    const field = query(f, '.mj-combobox-input') as HTMLInputElement;
+    field.focus();
+    f.detectChanges();
+    field.value = 'Ban';
+    field.dispatchEvent(new Event('input'));
+    f.detectChanges();
+    expect(overlayQuery('.mj-dropdown-panel')).not.toBeNull();
+
+    const escape = pressEscape(field);
+    f.detectChanges();
+
+    expect(escape.defaultPrevented).toBe(true);
+    expect(overlayQuery('.mj-dropdown-panel')).toBeNull();
+    expect(field.value).toBe('');
+    expect(f.componentInstance.HostKeys).toEqual([]);
+    expect(pageKeys).toEqual([]);
+    expect(document.activeElement).toBe(field);
+  });
+
+  it('Escape after focus left the input for the page closes only the list, restores focus without reopening, and leaves mj-dialog open', () => {
+    const f = renderComponentFixture(ComboboxInClosingDialogHostComponent, {
+      imports: [ComboboxInClosingDialogHostComponent],
+    });
+    const field = query(f, '.mj-combobox-input') as HTMLInputElement;
+    field.focus();
+    f.detectChanges();
+    expect(overlayQuery('.mj-dropdown-panel')).not.toBeNull();
+
+    field.blur();
+    expect(document.activeElement).toBe(document.body);
+
+    const escape = pressEscape(document.body);
+    f.detectChanges();
+
+    expect(escape.defaultPrevented).toBe(true);
+    expect(overlayQuery('.mj-dropdown-panel')).toBeNull();
+    expect(field.getAttribute('aria-expanded')).toBe('false');
+    expect(f.componentInstance.DialogCloses).toBe(0);
+    expect(pageKeys).toEqual([]);
+    expect(document.activeElement).toBe(field);
+
+    pressEscape(field);
+    f.detectChanges();
+    expect(f.componentInstance.DialogCloses).toBe(1);
+  });
+
+  it('Escape with the list closed still reaches the host and the document', () => {
+    const f = renderComponentFixture(ComboboxEscapeHostComponent, {
+      imports: [ComboboxEscapeHostComponent],
+    });
+    const field = query(f, '.mj-combobox-input') as HTMLInputElement;
+    expect(overlayQuery('.mj-dropdown-panel')).toBeNull();
+
+    const escape = pressEscape(field);
+    f.detectChanges();
+
+    expect(escape.defaultPrevented).toBe(false);
+    expect(f.componentInstance.HostKeys).toEqual(['Escape']);
+    expect(pageKeys).toEqual(['Escape']);
   });
 });

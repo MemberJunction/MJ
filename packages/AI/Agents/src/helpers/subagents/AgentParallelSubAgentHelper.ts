@@ -18,6 +18,8 @@ import type {
 } from '@memberjunction/ai-core-plus';
 import type { ChatMessage } from '@memberjunction/ai';
 import { AIEngine } from '@memberjunction/aiengine';
+import { GetProviderScopedAIEngine, IsEngineBoundToProvider } from '../../learning/CanonProviderCatalogCache';
+import { ResolveProviderScopedAgentInheritanceChain } from '../../learning/CanonProviderAgentCascade';
 import { IsVerboseLoggingEnabled, LogError } from '@memberjunction/core';
 import type { MJAIAgentRelationshipEntity } from '@memberjunction/core-entities';
 import { GroupByUUID, IndexByUUID, UUIDSet, UUIDsEqual } from '@memberjunction/global';
@@ -145,12 +147,16 @@ export class AgentParallelSubAgentHelper {
         allowAnyActiveAgent: boolean = false
     ): { subAgentEntity: MJAIAgentEntityExtended; relationship?: MJAIAgentRelationshipEntity } | undefined {
         const normalized = name.trim().toLowerCase();
-        const chainIDs =
-            typeof AIEngine.Instance.GetAgentInheritanceChain === 'function'
-                ? AIEngine.Instance.GetAgentInheritanceChain(params.agent.ID).map((a) => a.ID).reverse()
-                : [params.agent.ID];
+        const effectiveProvider = params.provider ?? ctx.ProviderToUse ?? ctx.ActiveProvider;
+        const catalog = GetProviderScopedAIEngine(effectiveProvider, params.contextUser);
+        const isSecondary = Boolean(effectiveProvider && !IsEngineBoundToProvider(AIEngine.Instance, effectiveProvider));
+        const chainIDs = isSecondary
+            ? ResolveProviderScopedAgentInheritanceChain(params.agent.ID, catalog.Agents ?? []).map((a) => a.ID).reverse()
+            : typeof catalog.GetAgentInheritanceChain === 'function'
+              ? catalog.GetAgentInheritanceChain(params.agent.ID).map((a) => a.ID).reverse()
+              : [params.agent.ID];
         const chainIdSet = new UUIDSet(chainIDs);
-        const activeAgents = AIEngine.Instance.Agents.filter((a) => a.Status === 'Active');
+        const activeAgents = (catalog.Agents ?? []).filter((a) => a.Status === 'Active');
         const activeChildAgents = activeAgents.filter((a) => a.ParentID != null && chainIdSet.Has(a.ParentID));
         const childAgent =
             activeChildAgents.find((a) => a.Name.trim().toLowerCase() === normalized) ??
@@ -161,7 +167,7 @@ export class AgentParallelSubAgentHelper {
 
         // Walk leaf-first across BaseAgentID inheritance chain using O(1) UUID indexes
         const activeRelationshipsByAgent = GroupByUUID(
-            AIEngine.Instance.AgentRelationships.filter((ar) => ar.Status === 'Active'),
+            (catalog.AgentRelationships ?? []).filter((ar) => ar.Status === 'Active'),
             (ar) => ar.AgentID
         );
         const activeAgentsById = IndexByUUID(activeAgents, (a) => a.ID);
@@ -305,7 +311,8 @@ export class AgentParallelSubAgentHelper {
                 ctx,
                 parentPayload as Record<string, unknown>,
                 contextPaths,
-                params
+                params,
+                subAgentEntity.ID
             );
             return { initialPayload, contextMessage, upstreamPaths: [] };
         }

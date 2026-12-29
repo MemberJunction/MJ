@@ -470,4 +470,73 @@ describe('AgentTreeBudgetTracker', () => {
             });
         });
     });
+
+    describe('UpdateTreeBudgetFromExtendedBudgets', () => {
+        it('never erases defined tree/workflow caps or widens tighter duration caps to fallback defaults on resume without a grant', () => {
+            const budget: AgentTreeBudget = {
+                maxTreeCost: 2.0,
+                workflowMaxCostUsd: 2.0,
+                maxTreeDurationMs: 60_000,
+                workflowMaxDurationMs: 60_000,
+                maxTreeTokens: 25_000,
+                totalCost: 1.0,
+                totalTokens: 10_000,
+                startTime: Date.now() - 10_000,
+                breachedReason: 'Manually paused',
+                abortController: new AbortController(),
+            };
+            budget.abortController!.abort('pause');
+
+            // CODE_FALLBACK_LIMITS shape: MaxCostUsd=null, MaxTokens=null, MaxWallClockMs=7_200_000 (2 hours)
+            const fallbackExtendedBudgets = {
+                PerRun: { MaxCostUsd: null, MaxWallClockMs: 7_200_000, MaxTokens: null },
+                PerRoutine: { MaxCostUsd: null, MaxWallClockMs: null },
+                PerUserPerDay: { MaxCostUsd: null, MaxWallClockMs: null, DayBoundaryTimezone: 'UTC' },
+                CountPausedTimeTowardsWallClock: false,
+                AllowedInFlightOvershootUsd: 0.25,
+                AllowedInFlightOvershootMs: 30_000,
+            };
+
+            tracker.UpdateTreeBudgetFromExtendedBudgets(budget, fallbackExtendedBudgets);
+
+            expect(budget.breachedReason).toBeUndefined();
+            expect(budget.abortController?.signal.aborted).toBe(false);
+            expect(budget.maxTreeCost).toBe(2.0);
+            expect(budget.workflowMaxCostUsd).toBe(2.0);
+            expect(budget.maxTreeTokens).toBe(25_000);
+            expect(budget.maxTreeDurationMs).toBe(60_000);
+            expect(budget.workflowMaxDurationMs).toBe(60_000);
+        });
+
+        it('raises only the dimension explicitly extended by a budget extension grant without altering unrelated caps', () => {
+            const budget: AgentTreeBudget = {
+                maxTreeCost: 2.0,
+                workflowMaxCostUsd: 2.0,
+                maxTreeDurationMs: 60_000,
+                workflowMaxDurationMs: 60_000,
+                maxTreeTokens: 25_000,
+                totalCost: 2.0,
+                totalTokens: 10_000,
+                startTime: Date.now() - 10_000,
+                breachedReason: 'Cost cap reached',
+            };
+
+            const extendedBudgets = {
+                PerRun: { MaxCostUsd: 5.0, MaxWallClockMs: 7_200_000, MaxTokens: null },
+                PerRoutine: { MaxCostUsd: null, MaxWallClockMs: null },
+                PerUserPerDay: { MaxCostUsd: null, MaxWallClockMs: null, DayBoundaryTimezone: 'UTC' },
+                CountPausedTimeTowardsWallClock: false,
+                AllowedInFlightOvershootUsd: 0.25,
+                AllowedInFlightOvershootMs: 30_000,
+            };
+
+            tracker.UpdateTreeBudgetFromExtendedBudgets(budget, extendedBudgets, { NewPerRunMaxCostUsd: 5.0 });
+
+            expect(budget.maxTreeCost).toBe(5.0);
+            expect(budget.workflowMaxCostUsd).toBe(5.0);
+            expect(budget.maxTreeTokens).toBe(25_000);
+            expect(budget.maxTreeDurationMs).toBe(60_000);
+            expect(budget.workflowMaxDurationMs).toBe(60_000);
+        });
+    });
 });

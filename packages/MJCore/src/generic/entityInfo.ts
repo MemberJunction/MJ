@@ -5919,6 +5919,44 @@ export class EntityInfo extends BaseInfo {
     }
 
     /**
+     * Evaluates role-level entity permissions (`Allow` / `Deny` with Deny-wins semantics) WITHOUT
+     * folding the entity-level `AllowCreateAPI`/`AllowUpdateAPI`/`AllowDeleteAPI` flags.
+     *
+     * Used strictly by server-side `BaseEntity.CheckPermissions` when `AllowServerInternalCreate`
+     * or `AllowServerInternalUpdate` is opted in on a `ProviderType.Database` provider.
+     */
+    public GetUserRolePermissions(user: UserInfo): EntityUserPermissionInfo {
+        const _ = user.UserRoles; // preserve throw-on-null behavior
+        const userRoleIds = getUserRoleIdSet(user);
+        const perms = this.Permissions;
+        const allow = { CanCreate: false, CanRead: false, CanUpdate: false, CanDelete: false };
+        const deny = { CanCreate: false, CanRead: false, CanUpdate: false, CanDelete: false };
+
+        if (userRoleIds.size > 0) {
+            for (let j: number = 0; j < perms.length; j++) {
+                const ep: EntityPermissionInfo = perms[j];
+                const normRoleId = ep.NormalizedRoleID;
+                if (normRoleId && userRoleIds.has(normRoleId)) {
+                    const bucket = ep.IsDeny ? deny : allow;
+                    bucket.CanCreate = bucket.CanCreate || !!ep.CanCreate;
+                    bucket.CanRead   = bucket.CanRead   || !!ep.CanRead;
+                    bucket.CanUpdate = bucket.CanUpdate || !!ep.CanUpdate;
+                    bucket.CanDelete = bucket.CanDelete || !!ep.CanDelete;
+                }
+            }
+        }
+
+        const userPermission: EntityUserPermissionInfo = new EntityUserPermissionInfo();
+        userPermission.CanCreate = Boolean(allow.CanCreate && !deny.CanCreate);
+        userPermission.CanRead   = Boolean(allow.CanRead && !deny.CanRead);
+        userPermission.CanUpdate = Boolean(allow.CanUpdate && !deny.CanUpdate);
+        userPermission.CanDelete = Boolean(allow.CanDelete && !deny.CanDelete);
+        userPermission.Entity = this;
+        userPermission.User = user;
+        return userPermission;
+    }
+
+    /**
      * Checks whether the specified user has the requested permission (`Read`, `Create`, `Update`, or `Delete`)
      * on this entity. When `this.Permissions` is empty/uninitialized (e.g., in lightweight unit-test fixtures),
      * returns `true` so unconfigured fixtures are not blocked.

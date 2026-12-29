@@ -231,6 +231,17 @@ export class QueryViewerComponent extends BaseAngularComponent implements OnInit
     /** Whether to show the `<mj-data-viewer>` toolbar. */
     @Input() ShowToolbar: boolean = true;
 
+    /**
+     * Whether to show the query header bar (title, category, info, parameters, timing).
+     * Standalone viewers default to true; embedded dashboard parts default to false because the panel tab shows the title.
+     */
+    @Input() ShowHeader: boolean = true;
+
+    /**
+     * Whether to show execution timing metadata in the query header bar.
+     */
+    @Input() ShowExecutionMetadata: boolean = true;
+
     /** Whether to show the 13-modality view-type switcher inside `<mj-data-viewer>`. */
     @Input() ShowViewSwitcher: boolean = true;
 
@@ -567,6 +578,26 @@ export class QueryViewerComponent extends BaseAngularComponent implements OnInit
         return engine;
     }
 
+    /** The reload that runs now for each engine, so viewers that miss a query at the same time share it. */
+    private static readonly engineReloads = new WeakMap<QueryEngine, Promise<void>>();
+
+    /** Reloads the engine and looks the query up again: a query can be created after the engine loaded. */
+    private async findQueryAfterReload(engine: QueryEngine, queryId: string): Promise<MJQueryEntityExtended | null> {
+        let reload = QueryViewerComponent.engineReloads.get(engine);
+        if (!reload) {
+            const provider = this.Provider ?? undefined;
+            reload = engine.Config(true, provider?.CurrentUser, provider)
+                .finally(() => QueryViewerComponent.engineReloads.delete(engine));
+            QueryViewerComponent.engineReloads.set(engine, reload);
+        }
+        try {
+            await reload;
+        } catch (error) {
+            LogError(`Query viewer: could not reload the queries: ${error instanceof Error ? error.message : String(error)}`);
+        }
+        return engine.Queries.find(q => UUIDsEqual(q.ID, queryId)) ?? null;
+    }
+
     private async onQueryIdChanged(): Promise<void> {
         this.clearPersistDebounce();
         this.lastPersistedDisplayJson = null;
@@ -598,17 +629,22 @@ export class QueryViewerComponent extends BaseAngularComponent implements OnInit
         }
 
         const queryId = this._queryId;
-        const awaitedProviderEngine = Boolean(this.Provider);
+        let awaitedEngine = Boolean(this.Provider);
         const sequence = this.runSeq;
         const isCurrent = (): boolean => !this.destroyed && sequence === this.runSeq && UUIDsEqual(queryId, this._queryId);
         try {
             const engine = this.Provider ? await this.loadProviderQueryEngine(this.Provider) : QueryEngine.Instance;
             if (!isCurrent()) return;
-            const foundQuery = engine.Queries.find(q => UUIDsEqual(q.ID, queryId));
+            let foundQuery = engine.Queries.find(q => UUIDsEqual(q.ID, queryId)) || null;
+            if (!foundQuery) {
+                awaitedEngine = true;
+                foundQuery = await this.findQueryAfterReload(engine, queryId);
+                if (!isCurrent()) return;
+            }
             if (!foundQuery) {
                 throw new Error(`Query with ID ${queryId} not found`);
             }
-            if (awaitedProviderEngine) {
+            if (awaitedEngine) {
                 this.runInZoneAndMarkForCheck(() => { this.QueryInfo = foundQuery; });
             } else {
                 this.QueryInfo = foundQuery;

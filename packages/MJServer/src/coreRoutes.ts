@@ -59,6 +59,7 @@ type RouteLog = Pick<StartupLogger, 'LogIf'>;
 export interface CoreAuthenticatedRouters {
     OAuth?: Router;
     OAuthCors?: RequestHandler;
+    OAuthAllowedOrigins?: string[];
     MagicLink?: Router;
     MagicLinkService?: MagicLinkService;
     Widget?: Router;
@@ -112,6 +113,7 @@ export function MountPublicCoreRoutes(app: Application, publicUrl: string, log: 
     const routers: CoreAuthenticatedRouters = {
         OAuth: oAuthMount?.AuthenticatedRouter,
         OAuthCors: oAuthMount?.CorsMiddleware,
+        OAuthAllowedOrigins: oAuthMount?.AllowedOrigins,
     };
 
     app.use(ApiRoute('/esignature'), cors<cors.CorsRequest>(), CreateSignatureWebhookHandler());
@@ -260,8 +262,11 @@ function mountOAuthCallback(
     app: Application,
     publicUrl: string,
     log: RouteLog
-): { AuthenticatedRouter: Router; CorsMiddleware: RequestHandler } | undefined {
+): { AuthenticatedRouter: Router; CorsMiddleware: RequestHandler; AllowedOrigins: string[] } | undefined {
     if (!publicUrl) {
+        LogError(
+            '[OAuth] Skipping OAuth callback & Connected Accounts route registration because MJAPI publicUrl is empty. Set MJAPI_PUBLIC_URL to enable Microsoft 365 / Google / Slack Connected Accounts.'
+        );
         return undefined;
     }
     const allowedOrigins = configInfo.cors?.allowedOrigins ?? ['*'];
@@ -308,6 +313,7 @@ function mountOAuthCallback(
     return {
         AuthenticatedRouter: combinedAuthenticatedRouter,
         CorsMiddleware: oAuthCors,
+        AllowedOrigins: originPolicy.AllowedOrigins,
     };
 }
 

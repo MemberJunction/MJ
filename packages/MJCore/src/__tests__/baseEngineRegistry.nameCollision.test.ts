@@ -63,13 +63,15 @@ describe('BaseEngineRegistry with colliding class names', () => {
         expect(registry.GetAllEngines()).toEqual([users]);
     });
 
-    it('a new instance of the same class replaces the old one in its slot', () => {
+    it('keeps distinct instances of the same class registered in separate slots', () => {
         const first = makeEngine('MJ: Users');
         const second = new (first.constructor as new () => FakeEngine)();
 
         registry.RegisterEngine(first);
         registry.RegisterEngine(second);
 
+        expect(registry.GetAllEngines()).toEqual([first, second]);
+        registry.UnregisterEngine(first);
         expect(registry.GetAllEngines()).toEqual([second]);
     });
 });

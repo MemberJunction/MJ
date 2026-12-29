@@ -38,10 +38,10 @@ import {
 } from '@memberjunction/ai';
 import { AIEngine } from '@memberjunction/aiengine';
 import { AIVideoRunner } from '@memberjunction/ai-prompts';
-import { BaseEntity } from '@memberjunction/core';
+import { BaseEntity, RunView } from '@memberjunction/core';
 import { MJFileStorageProviderEntity } from '@memberjunction/core-entities';
 import { CredentialEngine } from '@memberjunction/credentials';
-import { EscapeSQLString, FilterByUUIDs, MJGlobal, UUIDsEqual } from '@memberjunction/global';
+import { EscapeSQLString, FilterByUUIDs, MJGlobal, UUIDSet, UUIDsEqual } from '@memberjunction/global';
 import {
     CreatePreAuthUploadUrlPayload,
     FileSearchOptions,
@@ -973,9 +973,11 @@ export async function UseMemoryStorage(
 }
 
 /**
- * Deletes any `MJ: Files` rows tracked by explicit ID (`fileIds`) and, when a `UseMemoryStorage`
- * handle is present, any leftover rows uploaded to its driver scoped strictly to that fixture
- * provider's `ProviderID` so cleanup never removes rows belonging to another provider.
+ * Deletes any `MJ: File Entity Record Links` referencing the fixture's files and then deletes the
+ * `MJ: Files` rows tracked by explicit ID (`fileIds`) and, when a `UseMemoryStorage` handle is
+ * present, any leftover rows scoped strictly to that fixture provider's `ProviderID` so cleanup
+ * never removes rows belonging to another provider and never leaves orphaned links or files behind
+ * under `FK_FileEntityRecordLink_File` / `FK_File_FileStorageProvider`.
  */
 export async function DeleteTrackedFixtureFiles(
     ctx: IntegrationCheckContext,
@@ -983,19 +985,62 @@ export async function DeleteTrackedFixtureFiles(
     storage?: Pick<MemoryStorageHandle, 'Driver' | 'Provider'>,
 ): Promise<void> {
     const fileFilters: string[] = [];
-    const uniqueFiles = [...new Set(fileIds)];
-    if (uniqueFiles.length > 0) {
-        const quotedFiles = uniqueFiles.map((id) => `'${EscapeSQLString(id)}'`).join(',');
+    const trackedIds = new UUIDSet();
+    for (const id of fileIds) {
+        const trimmed = id?.trim();
+        if (trimmed) {
+            trackedIds.Add(trimmed);
+        }
+    }
+    if (trackedIds.Size > 0) {
+        const quotedFiles = [...trackedIds].map((id) => `'${EscapeSQLString(id)}'`).join(',');
         fileFilters.push(`ID IN (${quotedFiles})`);
     }
-    const storageKeys = storage?.Driver.Keys ?? [];
-    if (storageKeys.length > 0 && storage?.Provider?.ID) {
-        const quotedKeys = storageKeys.map((k) => `'${EscapeSQLString(k)}'`).join(',');
-        fileFilters.push(
-            `(ProviderID='${EscapeSQLString(storage.Provider.ID)}' AND ProviderKey IN (${quotedKeys}))`,
+    const providerId = storage?.Provider?.ID?.trim();
+    if (providerId) {
+        // Every UseMemoryStorage handle creates a unique per-fixture MJITMemoryStorage-<marker> provider,
+        // so scoping by ProviderID cleans up both active Driver.Keys and any keys overwritten/removed
+        // in memory before teardown, preventing FK_File_FileStorageProvider failures on provider restore.
+        fileFilters.push(`ProviderID='${EscapeSQLString(providerId)}'`);
+    }
+    if (fileFilters.length === 0) {
+        return;
+    }
+
+    const combinedFilter = fileFilters.join(' OR ');
+
+    // Resolve all matching FileIDs so dependent MJ: File Entity Record Links rows are removed first
+    // (satisfying FK_FileEntityRecordLink_File before deleting MJ: Files).
+    const allFileIds = new UUIDSet(trackedIds);
+    try {
+        const matchedFiles = await RunView.FromMetadataProvider(ctx.Provider).RunView<{ ID: string }>({
+            EntityName: 'MJ: Files',
+            ExtraFilter: combinedFilter,
+            Fields: ['ID'],
+            ResultType: 'simple',
+            BypassCache: true,
+        }, ctx.User);
+        if (matchedFiles.Success) {
+            for (const row of matchedFiles.Results ?? []) {
+                const matchedId = row.ID?.trim();
+                if (matchedId) {
+                    allFileIds.Add(matchedId);
+                }
+            }
+        }
+    } catch (e) {
+        console.error('[video-studio-fakes] failed to resolve fixture MJ: Files IDs for link cleanup:', e);
+    }
+
+    if (allFileIds.Size > 0) {
+        const quotedAllFiles = [...allFileIds].map((id) => `'${EscapeSQLString(id)}'`).join(',');
+        await DeleteMatching(
+            ctx.Provider,
+            ctx.User,
+            'MJ: File Entity Record Links',
+            `FileID IN (${quotedAllFiles})`,
         );
     }
-    if (fileFilters.length > 0) {
-        await DeleteMatching(ctx.Provider, ctx.User, 'MJ: Files', fileFilters.join(' OR '));
-    }
+
+    await DeleteMatching(ctx.Provider, ctx.User, 'MJ: Files', combinedFilter);
 }

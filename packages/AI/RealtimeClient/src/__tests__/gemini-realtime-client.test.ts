@@ -270,6 +270,34 @@ describe('GeminiRealtimeClient', () => {
                 { audio: { data: 'UENNMTY=', mimeType: 'audio/pcm;rate=16000' } },
             ]);
         });
+
+        it('stops mic capture and does not resurrect closed client when Disconnect runs during createMicCapture', async () => {
+            let resolveMic!: (capture: IGeminiMicCapture) => void;
+            const deferredMic = new Promise<IGeminiMicCapture>((resolve) => {
+                resolveMic = resolve;
+            });
+            const lateCapture = new FakeMicCapture();
+            class DeferredMicGeminiClient extends TestGeminiClient {
+                protected override createMicCapture(): Promise<IGeminiMicCapture> {
+                    return deferredMic;
+                }
+            }
+            const deferredClient = new DeferredMicGeminiClient();
+            const { states } = collect(deferredClient);
+
+            const connectPromise = deferredClient.Connect(makeConfig(), new FakeMediaStream([new FakeTrack()]));
+            await new Promise((resolve) => setTimeout(resolve, 0));
+
+            await deferredClient.Disconnect();
+            expect(states.at(-1)).toBe('closed');
+
+            resolveMic(lateCapture);
+            await connectPromise;
+
+            expect(lateCapture.Stopped).toBe(true);
+            expect(states.at(-1)).toBe('closed');
+            expect(states).not.toContain('listening');
+        });
     });
 
     describe('transcript translation', () => {

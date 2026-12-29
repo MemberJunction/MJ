@@ -1,6 +1,6 @@
-# MJServer dependency patches
+# Dependency patches
 
-The root `package.json` registers the TypeGraphQL patch under `pnpm.patchedDependencies`.
+The root `package.json` registers each patch under `pnpm.patchedDependencies`.
 Run `pnpm install` from the workspace root after changing it. Commit the patch and the
 updated hash in `pnpm-lock.yaml` together. A frozen install verifies the hash.
 
@@ -74,10 +74,32 @@ On a dependency upgrade, evaluate each change separately. Retire only the hunks
 whose behavior the target release covers, and check the input paths as well as
 schema-build time.
 
+## `@analogjs__vite-plugin-angular@2.6.1.patch`
+
+### What it fixes
+This plugin compiles Angular components for the DOM tests (`vitest.dom.shared.ts`). It compiles
+the whole package once at startup, then keeps the TypeScript program and every parsed source file
+until Vitest exits, in case a file changes. `vitest run` never recompiles, so that memory is wasted.
+For `ng-dashboards` it is about 2 GB, which left the main Vitest process close to Node's 4 GB heap
+limit on CI and sometimes over it ("JavaScript heap out of memory", exit 134).
+
+The patch releases the program and its caches after that one compile. The compiled output stays.
+Watch mode (`vitest` without `run`) is unchanged, because it does recompile.
+
+### On upgrade
+pnpm refuses to install while a patch names a version that is no longer used, so an upgrade has to
+deal with this entry. Drop it if the new version releases the program after a one-off test
+compile. In 3.2.1, `releaseCompilation()` in `ngtsc-compile-plugin.js` clears the same state, but
+`buildEnd` only calls it outside watch mode, so check that it runs under `vitest run`.
+
+To check, run the whole `ng-dashboards` suite with `NODE_OPTIONS=--max-old-space-size=3000`. Without
+the patch it runs out of memory partway through, even at 3500. Much below 3000, the compile itself
+runs out, with or without the patch.
+
 ## `@hyperframes/engine` — Decision D15 status (`plans/video-studio.md` §7.3)
 
 `plans/video-studio.md` §7.3 (Decision D15) specifies offering `@hyperframes/engine` an additive request-interception / `onPageCreated` hook upstream with a `pnpm.patchedDependencies` fallback if needed, while explicitly requiring that security never depend on the hook.
 
-- **Current status:** No patch is applied to `@hyperframes/engine@0.8.134` (`pnpm.patchedDependencies` in the root `package.json` contains only `type-graphql`).
+- **Current status:** No patch is applied to `@hyperframes/engine@0.8.134` (`pnpm.patchedDependencies` in the root `package.json` has no entry for it).
 - **Why security does not depend on a patch:** Network isolation for untrusted, model-written compositions is enforced by `DockerRenderDriver` (`--network=none`, `--read-only`, `--cap-drop=ALL`, `--security-opt=no-new-privileges`), which is the only driver that reports `Driver.IsNetworkIsolated = true`. In `LocalWorker` and `Remote` modes (`Driver.IsNetworkIsolated = false`), defense-in-depth comes from the static URL / media check (`Check()`), the injected Content-Security-Policy (`COMPOSITION_CSP` with `connect-src 'none'`), and unprivileged per-render temporary directories.
 

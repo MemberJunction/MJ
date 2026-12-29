@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import {
   HandoffOfferRegistry,
   HANDOFF_OFFER_RETENTION_MS,
@@ -8,10 +8,108 @@ import {
   ToOfferView,
   type CreateOfferInput,
 } from '../room-handoff/handoff-offer-registry';
-import type { IMetadataProvider, UserInfo } from '@memberjunction/core';
+import { EntityInfo, type BaseEntity, type DatabaseProviderBase, type IMetadataProvider, type RunViewResult, type UserInfo } from '@memberjunction/core';
+import type { MJInteractionOfferEntity } from '@memberjunction/core-entities';
+import { DatabaseProviderStub } from '@memberjunction/unit-testing';
 
 const USER_A = '11111111-1111-1111-1111-111111111111';
 const USER_B = '22222222-2222-2222-2222-222222222222';
+
+type OfferRow = Pick<
+  MJInteractionOfferEntity,
+  'ID' | 'InteractionID' | 'TargetUserID' | 'Status' | 'ExpiresAt' | 'OfferedAt' | 'RespondedAt' | 'RoomName' | 'Mode'
+>;
+
+/** An offer entity with the members the registry uses: `Load` copies the stored row in, `Save` hands the changed row to `save`. */
+function offerEntity(rows: OfferRow[], save: (changed: OfferRow) => Promise<boolean>): MJInteractionOfferEntity {
+  const values = { ...rows[0], ID: '' };
+  const entity = Object.assign({ ...values }, {
+    LatestResult: { CompleteMessage: 'the database refused the save' },
+    Load: async (id: string): Promise<boolean> => {
+      const row = rows.find((r) => r.ID === id);
+      Object.assign(entity, row);
+      return row !== undefined;
+    },
+    Save: (): Promise<boolean> => save(entity),
+  });
+  return entity as unknown as MJInteractionOfferEntity;
+}
+
+/** One stored offer, and the lock on its row that every connection to the database shares. */
+class OfferTable {
+  /** Every save that reached the row, in order. */
+  public readonly Saves: Array<{ Status: OfferRow['Status']; SavedBy: string | undefined; HeldRowLock: boolean }> = [];
+  private locked = false;
+  private readonly waiting: Array<() => void> = [];
+
+  constructor(public readonly Row: OfferRow) {}
+
+  /** Takes the row's lock, after the connection that holds it has released it. */
+  public async Lock(): Promise<void> {
+    while (this.locked) {
+      await new Promise<void>((resolve) => this.waiting.push(resolve));
+    }
+    this.locked = true;
+  }
+
+  public Unlock(): void {
+    this.locked = false;
+    this.waiting.shift()?.();
+  }
+}
+
+/** One database connection to an {@link OfferTable}. The only SQL it accepts is the statement that locks the offer's row. */
+class OfferConnection extends DatabaseProviderStub {
+  /** Runs right after a view returned its rows. */
+  public AfterRunView?: () => void;
+  private holdsRowLock = false;
+
+  constructor(private readonly table: OfferTable) {
+    super();
+  }
+
+  public override async CreateIndependentInstance(): Promise<DatabaseProviderBase> { return new OfferConnection(this.table); }
+  public override async CommitTransaction(): Promise<void> { await super.CommitTransaction(); this.releaseRowLock(); }
+  public override async RollbackTransaction(): Promise<void> { await super.RollbackTransaction(); this.releaseRowLock(); }
+  public override EntityByName(name: string): EntityInfo | undefined {
+    return name === 'MJ: Interaction Offers'
+      ? new EntityInfo({ ID: 'ENT-IO', Name: name, SchemaName: '__mj', BaseTable: 'InteractionOffer', Fields: [] })
+      : undefined;
+  }
+
+  public override async GetEntityObject<T extends BaseEntity>(_entityName: string, user?: object): Promise<T> {
+    const entity = offerEntity([this.table.Row], async (changed) => {
+      // Lets another connection run while the save is under way
+      await new Promise<void>((resolve) => setTimeout(resolve, 0));
+      this.table.Saves.push({ Status: changed.Status, SavedBy: (user as UserInfo | undefined)?.ID, HeldRowLock: this.holdsRowLock });
+      Object.assign(this.table.Row, { Status: changed.Status, RespondedAt: changed.RespondedAt });
+      return true;
+    });
+    return entity as unknown as T;
+  }
+
+  public override async RunView<T>(): Promise<RunViewResult<T>> {
+    const listed = this.table.Row.Status === 'Pending' ? [Object.assign(offerEntity([this.table.Row], async () => false), this.table.Row)] : [];
+    this.AfterRunView?.();
+    return { Success: true, Results: listed as unknown as T[], RowCount: listed.length, TotalRowCount: listed.length, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' };
+  }
+
+  public override async ExecuteSQL<T>(query: string): Promise<Array<T>> {
+    if (!/^SELECT \[ID\] FROM \[__mj\]\.\[InteractionOffer\] WITH \(UPDLOCK, ROWLOCK\)/.test(query) || this.Depth === 0) {
+      throw new Error(`Unexpected SQL: ${query}`);
+    }
+    await this.table.Lock();
+    this.holdsRowLock = true;
+    return [];
+  }
+
+  private releaseRowLock(): void {
+    if (this.holdsRowLock) {
+      this.holdsRowLock = false;
+      this.table.Unlock();
+    }
+  }
+}
 
 function input(overrides: Partial<CreateOfferInput> = {}): CreateOfferInput {
   return { RoomName: 'call-1', TargetUserID: USER_A, Mode: 'warm', Summary: 'Wants a refund', CallerLabel: 'Phone caller ****1234', AgentName: 'Sage', ...overrides };
@@ -219,6 +317,168 @@ describe('HandoffOfferRegistry', () => {
 
     expect(failures).toHaveLength(1);
     expect(failures[0].Reason).toBe(OFFER_UNAVAILABLE);
+  });
+
+  it('prevents concurrent Close from overwriting an Accepted offer on a shared provider', async () => {
+    interface DbRow {
+      ID: string;
+      InteractionID: string;
+      TargetUserID: string;
+      Status: 'Pending' | 'Accepted' | 'Declined' | 'Expired' | 'Cancelled';
+      ExpiresAt: Date;
+      OfferedAt: Date;
+      RoomName: string;
+      Mode: 'Warm' | 'Blind';
+      RespondedAt?: Date;
+    }
+
+    const row: DbRow = {
+      ID: 'offer-close-race-1',
+      InteractionID: 'interaction-close-1',
+      TargetUserID: USER_A,
+      Status: 'Pending',
+      ExpiresAt: new Date(now + 60_000),
+      OfferedAt: new Date(now),
+      RoomName: 'call-close-race',
+      Mode: 'Warm',
+    };
+
+    let loadsSeen = 0;
+    let releaseLoads!: () => void;
+    const bothLoaded = new Promise<void>((r) => {
+      releaseLoads = r;
+    });
+
+    class MockOfferEntity {
+      public ID = '';
+      public InteractionID = '';
+      public TargetUserID = '';
+      public Status: DbRow['Status'] = 'Pending';
+      public ExpiresAt: Date = new Date();
+      public OfferedAt: Date = new Date();
+      public RoomName = '';
+      public Mode: 'Warm' | 'Blind' = 'Warm';
+      public OfferedByAgentID: string | null = null;
+      public OfferedByAgent = 'Agent';
+      public Summary = '';
+      public CallerLabel = '';
+      public RespondedAt?: Date;
+
+      async Load(id: string): Promise<boolean> {
+        if (id !== row.ID) return false;
+        this.ID = row.ID;
+        this.InteractionID = row.InteractionID;
+        this.TargetUserID = row.TargetUserID;
+        this.Status = row.Status;
+        this.ExpiresAt = row.ExpiresAt;
+        this.OfferedAt = row.OfferedAt;
+        this.RoomName = row.RoomName;
+        this.Mode = row.Mode;
+        this.RespondedAt = row.RespondedAt;
+        loadsSeen++;
+        // On a serialized shared provider, only 1 Load runs before its Save completes;
+        // on an unserialized provider, both Loads arrive concurrently and wait on each other.
+        if (loadsSeen === 1) {
+          await Promise.race([bothLoaded, new Promise<void>((r) => setTimeout(r, 25))]);
+        } else {
+          releaseLoads();
+        }
+        return true;
+      }
+
+      async Save(): Promise<boolean> {
+        // Yield slightly when saving Cancelled so Accepted commits first (reproducing TLA trace)
+        if (this.Status === 'Cancelled') {
+          await new Promise<void>((r) => setTimeout(r, 10));
+        }
+        row.Status = this.Status;
+        row.RespondedAt = this.RespondedAt;
+        return true;
+      }
+    }
+
+    const sharedProvider = {
+      GetEntityObject: async <T>(): Promise<T> => new MockOfferEntity() as T,
+    } as IMetadataProvider;
+    const testUser = { ID: USER_A, Name: 'User A', Email: 'usera@example.com' } as UserInfo;
+
+    const [resolveRes, closeRes] = await Promise.all([
+      registry.ResolveForUser(row.ID, USER_A, 'Accepted', testUser, sharedProvider),
+      registry.Close(row.ID, 'Cancelled', testUser, sharedProvider),
+    ]);
+
+    expect(resolveRes.Ok).toBe(true);
+    expect(closeRes).toBeUndefined();
+    expect(row.Status).toBe('Accepted');
+  });
+
+  describe('an offer in the database', () => {
+    const SERVER = { ID: '33333333-3333-3333-3333-333333333333', Name: 'System', Email: 'system@example.com' } as UserInfo;
+    const CALLER = { ID: USER_A, Name: 'User A', Email: 'usera@example.com' } as UserInfo;
+    const pendingRow = (overrides: Partial<OfferRow> = {}): OfferRow => ({
+      ID: 'offer-1',
+      InteractionID: 'interaction-1',
+      TargetUserID: USER_A,
+      Status: 'Pending',
+      ExpiresAt: new Date(now + 60_000),
+      OfferedAt: new Date(now),
+      RespondedAt: null,
+      RoomName: 'call-1',
+      Mode: 'Warm',
+      ...overrides,
+    });
+
+    beforeEach(() => registry.Configure({ ContextUser: SERVER }));
+    afterEach(() => {
+      registry.Configure({ ContextUser: undefined });
+      vi.restoreAllMocks();
+    });
+
+    it('is accepted for its target by the server identity, under the lock on its row', async () => {
+      const table = new OfferTable(pendingRow());
+      const accepted = await registry.ResolveForUser('offer-1', USER_A, 'Accepted', CALLER, new OfferConnection(table));
+      expect(table.Saves).toEqual([{ Status: 'Accepted', SavedBy: SERVER.ID, HeldRowLock: true }]);
+      expect(accepted.Ok).toBe(true);
+    });
+
+    it('stays Accepted when another connection cancels it at the same time', async () => {
+      const table = new OfferTable(pendingRow());
+      const [accepted, cancelled] = await Promise.all([
+        registry.ResolveForUser('offer-1', USER_A, 'Accepted', CALLER, new OfferConnection(table)),
+        registry.Close('offer-1', 'Cancelled', CALLER, new OfferConnection(table)),
+      ]);
+      expect(accepted.Ok).toBe(true);
+      expect(cancelled).toBeUndefined();
+      expect(table.Row.Status).toBe('Accepted');
+    });
+
+    it('stays Accepted when a sweep listed it as overdue just before', async () => {
+      const table = new OfferTable(pendingRow({ ExpiresAt: new Date(now - 1) }));
+      const connection = new OfferConnection(table);
+      connection.AfterRunView = () => { table.Row.Status = 'Accepted'; };
+      expect(await registry.Sweep(CALLER, connection)).toBe(0);
+      expect(table.Row.Status).toBe('Accepted');
+    });
+
+    it('is expired by a sweep even when the save of another overdue offer fails', async () => {
+      const logged = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+      const rows = ['offer-1', 'offer-2'].map((ID) => pendingRow({ ID, ExpiresAt: new Date(now - 1) }));
+      const save = async (changed: OfferRow): Promise<boolean> => {
+        if (changed.ID === 'offer-1') {
+          return false;
+        }
+        rows[1].Status = changed.Status;
+        return true;
+      };
+      const provider = {
+        GetEntityObject: async () => offerEntity(rows, save),
+        RunView: async () => ({ Success: true, Results: rows.map((row) => Object.assign(offerEntity(rows, save), row)) }),
+      } as unknown as IMetadataProvider;
+
+      expect(await registry.Sweep(CALLER, provider)).toBe(1);
+      expect(rows.map((row) => row.Status)).toEqual(['Pending', 'Expired']);
+      expect(logged.mock.calls.flat().join(' ')).toContain('the database refused the save');
+    });
   });
 });
 

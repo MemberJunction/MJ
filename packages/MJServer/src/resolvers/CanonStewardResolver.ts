@@ -193,7 +193,11 @@ function projectQueueItemForClient(item: CanonReviewQueueItem): Record<string, u
         AIReviewerModelID: item.IsBlindSample ? null : (item.AIReviewerModelID ?? null),
         AIReviewState: item.AIReviewState ?? null,
         AIReviewAttemptCount: item.AIReviewAttemptCount ?? 0,
-        AIReviewLastError: item.AIReviewLastError ?? null,
+        // Opus R7-L3: Hide internal durable lease markers (`__claim:<token>:<expiry>`) from the Steward UI banner.
+        AIReviewLastError:
+            typeof item.AIReviewLastError === 'string' && item.AIReviewLastError.trim().startsWith('__claim:')
+                ? null
+                : (item.AIReviewLastError ?? null),
         OverruleRequiredForDecisions: item.IsBlindSample ? [] : (item.OverruleRequiredForDecisions ?? []),
         CanApprove: item.CanApprove ?? false,
         ProvisionalExtensionsUsed: item.ProvisionalExtensionsUsed ?? null,

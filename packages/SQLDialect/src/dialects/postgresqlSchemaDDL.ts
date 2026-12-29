@@ -215,9 +215,478 @@ export class PostgreSQLSchemaDDL extends BaseSchemaDDL {
      * silently truncates `NVARCHAR(N) + NVARCHAR(M)` past 4,000 chars).
      * PostgreSQL string literals don't take an `N` prefix either; everything
      * is already Unicode.
+     *
+     * Lexical handling ensures:
+     * - Single-quoted strings (`'...'` and `E'...'`) split `${` with `||`.
+     * - Scalar dollar-quoted strings (`$q$${abc}$q$`) are converted into a
+     *   parenthesized single-quoted concatenation so the evaluated string
+     *   remains identical (`${abc}`) instead of embedding literal `||` text.
+     * - Routine/DO dollar-quoted bodies (`DO $$ ... $$`, `AS $fn$ ... $fn$`)
+     *   recursively escape literals inside the body while keeping the outer
+     *   dollar-quoted string literal intact.
+     * - Comments, quoted identifiers, and non-literal SQL code are untouched.
      */
     EscapeFlywayStringInterpolation(sql: string): string {
-        return sql.replaceAll(/\$\{/g, "$$'||'{");
+        if (!sql.includes('${')) {
+            return sql;
+        }
+        return this.escapePostgresFlywaySQL(sql);
+    }
+
+    private escapePostgresFlywaySQL(sql: string): string {
+        let out = '';
+        let i = 0;
+        const recentCodeTokens: string[] = [];
+
+        const pushCodeWord = (word: string): void => {
+            recentCodeTokens.push(word.toUpperCase());
+            if (recentCodeTokens.length > 4) {
+                recentCodeTokens.shift();
+            }
+        };
+
+        const isDollarBodyContext = (): boolean => {
+            if (recentCodeTokens.length === 0) return false;
+            const last = recentCodeTokens[recentCodeTokens.length - 1];
+            if (last === 'DO' || last === 'AS') return true;
+            // `DO LANGUAGE plpgsql $$...$$` or `DO LANGUAGE 'plpgsql' $$...$$`
+            if (recentCodeTokens.length >= 3) {
+                const prev2 = recentCodeTokens[recentCodeTokens.length - 3];
+                const prev1 = recentCodeTokens[recentCodeTokens.length - 2];
+                if (prev2 === 'DO' && prev1 === 'LANGUAGE') return true;
+            }
+            return false;
+        };
+
+        const isDoLanguageNamePosition = (): boolean => {
+            return (
+                recentCodeTokens.length >= 2 &&
+                recentCodeTokens[recentCodeTokens.length - 2] === 'DO' &&
+                recentCodeTokens[recentCodeTokens.length - 1] === 'LANGUAGE'
+            );
+        };
+
+        while (i < sql.length) {
+            const ch = sql[i];
+            const next = i + 1 < sql.length ? sql[i + 1] : '';
+
+            // Line comment: -- ... \n
+            if (ch === '-' && next === '-') {
+                const start = i;
+                i += 2;
+                while (i < sql.length && sql[i] !== '\n') i++;
+                out += sql.slice(start, i);
+                continue;
+            }
+
+            // Block comment (PostgreSQL supports nested /* /* ... */ */)
+            if (ch === '/' && next === '*') {
+                const start = i;
+                i = this.skipPgBlockComment(sql, i);
+                out += sql.slice(start, i);
+                continue;
+            }
+
+            // Double-quoted identifier: "..."
+            if (ch === '"') {
+                const start = i;
+                i = this.skipDoubleQuotedIdent(sql, i);
+                out += sql.slice(start, i);
+                if (isDoLanguageNamePosition()) {
+                    pushCodeWord('__LANG__');
+                } else {
+                    recentCodeTokens.length = 0;
+                }
+                continue;
+            }
+
+            const prevChar = i > 0 ? sql[i - 1] : '';
+            const prevIsIdentChar = /[A-Za-z0-9_$\x80-\uFFFF]/.test(prevChar);
+
+            // PostgreSQL Unicode escape string literal: U&'...' [newline '...' ...] [UESCAPE 'c']
+            if ((ch === 'U' || ch === 'u') && next === '&' && i + 2 < sql.length && sql[i + 2] === "'" && !prevIsIdentChar) {
+                const prefix = sql.slice(i, i + 2);
+                const chain = this.scanPgStringLiteralChain(sql, i, prefix, false);
+                const uescape = this.scanOptionalUescapeClause(sql, chain.endIdx);
+                const fullEnd = uescape ? uescape.endIdx : chain.endIdx;
+                if (chain.fragments.some(f => f.includes('${'))) {
+                    const combined = chain.fragments.join('');
+                    const escapeChar = uescape ? uescape.escapeChar : '\\';
+                    const escapedBody = this.escapeUnicodeStringBody(combined, escapeChar);
+                    const suffix = uescape ? uescape.suffixText : '';
+                    const commentsSuffix = chain.lineComments.length > 0 ? ` ${chain.lineComments.join('\n')}\n` : '';
+                    out += `${prefix}'${escapedBody}'${suffix}${commentsSuffix}`;
+                } else {
+                    out += sql.slice(i, fullEnd);
+                }
+                i = fullEnd;
+                if (isDoLanguageNamePosition()) {
+                    pushCodeWord('__LANG__');
+                } else {
+                    recentCodeTokens.length = 0;
+                }
+                continue;
+            }
+
+            // Single-quoted string (with optional E/N/B/X prefix not part of an identifier),
+            // including SQL-standard newline-continued fragments (`'foo'\n'bar'`).
+            const isPrefixedSingleQuote =
+                (ch === 'E' || ch === 'e' || ch === 'N' || ch === 'n' || ch === 'B' || ch === 'b' || ch === 'X' || ch === 'x') &&
+                next === "'" &&
+                !prevIsIdentChar;
+
+            if (ch === "'" || isPrefixedSingleQuote) {
+                const prefix = isPrefixedSingleQuote ? ch : '';
+                const isEscapeString = isPrefixedSingleQuote && (ch === 'E' || ch === 'e');
+                const chain = this.scanPgStringLiteralChain(sql, i, prefix, isEscapeString);
+                if (chain.fragments.some(f => f.includes('${'))) {
+                    const combined = isEscapeString
+                        ? this.combineEscapeStringFragments(chain.fragments)
+                        : chain.fragments.join('');
+                    const space = this.needsLeadingSpaceBeforePrefix(out) ? ' ' : '';
+                    const commentsSuffix = chain.lineComments.length > 0 ? ` ${chain.lineComments.join('\n')}\n` : '';
+                    out += `${space}${this.toPgEscapeLiteral(combined, isEscapeString)}${commentsSuffix}`;
+                } else {
+                    out += sql.slice(i, chain.endIdx);
+                }
+                i = chain.endIdx;
+                if (isDoLanguageNamePosition()) {
+                    pushCodeWord('__LANG__');
+                } else {
+                    recentCodeTokens.length = 0;
+                }
+                continue;
+            }
+
+            // PostgreSQL dollar-quoted string: $tag$...$tag$
+            if (ch === '$') {
+                const tagMatch = /^\$(?:[A-Za-z_\x80-\uFFFF][A-Za-z0-9_\x80-\uFFFF]*)?\$/.exec(sql.slice(i));
+                if (tagMatch) {
+                    const tag = tagMatch[0];
+                    const bodyStart = i + tag.length;
+                    const closeIdx = sql.indexOf(tag, bodyStart);
+                    if (closeIdx !== -1) {
+                        const body = sql.slice(bodyStart, closeIdx);
+                        if (!body.includes('${')) {
+                            out += sql.slice(i, closeIdx + tag.length);
+                        } else if (isDollarBodyContext()) {
+                            out += `${tag}${this.escapePostgresFlywaySQL(body)}${tag}`;
+                        } else {
+                            // Scalar dollar-quoted string: convert to a single PG escape-string
+                            // literal (`E'...\x24{...'`) while preserving preceding token boundaries.
+                            const space = this.needsLeadingSpaceBeforePrefix(out) ? ' ' : '';
+                            out += `${space}${this.toPgEscapeLiteral(body.replace(/'/g, "''"), false)}`;
+                        }
+                        i = closeIdx + tag.length;
+                        recentCodeTokens.length = 0;
+                        continue;
+                    }
+                }
+            }
+
+            // Track identifier/keyword tokens in code so we know whether a dollar-quoted literal
+            // follows DO / AS (routine body) vs a scalar expression context.
+            if (/[A-Za-z_\x80-\uFFFF]/.test(ch)) {
+                const start = i;
+                i++;
+                while (i < sql.length && /[A-Za-z0-9_$\x80-\uFFFF]/.test(sql[i])) i++;
+                const word = sql.slice(start, i);
+                pushCodeWord(word);
+                out += word;
+                continue;
+            }
+
+            if (!/\s/.test(ch)) {
+                recentCodeTokens.length = 0;
+            }
+            out += ch;
+            i++;
+        }
+
+        return out;
+    }
+
+    /**
+     * Converts a PostgreSQL string body containing `${` into a single PG escape-string literal
+     * (`E'...\x24{...'`). Stays a single Sconst token of type `unknown` so grammar contexts
+     * (`DO '...'`, `RAISE`, `COMMENT ON ... IS`) and implicit casts (`::jsonb`, `::uuid`) stay valid.
+     */
+    private toPgEscapeLiteral(rawInner: string, alreadyEscape: boolean): string {
+        if (!alreadyEscape) {
+            const doubledBackslashes = rawInner.replace(/\\/g, '\\\\');
+            return `E'${doubledBackslashes.replaceAll(/\$\{/g, () => '\\x24{')}'`;
+        }
+        let escaped = '';
+        let k = 0;
+        while (k < rawInner.length) {
+            if (rawInner[k] === '\\' && k + 1 < rawInner.length) {
+                if (rawInner[k + 1] === '$' && k + 2 < rawInner.length && rawInner[k + 2] === '{') {
+                    escaped += '\\x24{';
+                    k += 3;
+                } else {
+                    escaped += rawInner[k] + rawInner[k + 1];
+                    k += 2;
+                }
+            } else if (rawInner[k] === '$' && k + 1 < rawInner.length && rawInner[k + 1] === '{') {
+                escaped += '\\x24{';
+                k += 2;
+            } else {
+                escaped += rawInner[k];
+                k += 1;
+            }
+        }
+        return `E'${escaped}'`;
+    }
+
+    /** Returns true when emitting an `E'` prefix directly after `out` would fuse with a preceding word/number token. */
+    private needsLeadingSpaceBeforePrefix(out: string): boolean {
+        return out.length > 0 && /[A-Za-z0-9_$\x80-\uFFFF]/.test(out[out.length - 1]);
+    }
+
+    /** Advances past a PostgreSQL nested block comment starting at `/*`. */
+    private skipPgBlockComment(sql: string, start: number): number {
+        let i = start + 2;
+        let depth = 1;
+        while (i < sql.length && depth > 0) {
+            if (sql[i] === '/' && i + 1 < sql.length && sql[i + 1] === '*') {
+                depth++;
+                i += 2;
+            } else if (sql[i] === '*' && i + 1 < sql.length && sql[i + 1] === '/') {
+                depth--;
+                i += 2;
+            } else {
+                i++;
+            }
+        }
+        return i;
+    }
+
+    /** Advances past a double-quoted identifier starting at `"`. */
+    private skipDoubleQuotedIdent(sql: string, start: number): number {
+        let i = start + 1;
+        while (i < sql.length) {
+            if (sql[i] === '"') {
+                if (i + 1 < sql.length && sql[i + 1] === '"') {
+                    i += 2;
+                } else {
+                    return i + 1;
+                }
+            } else {
+                i++;
+            }
+        }
+        return i;
+    }
+
+    /** Scans one single-quoted fragment starting at `openQuoteIdx` and returns its inner body and end offset. */
+    private scanSingleQuotedFragment(
+        sql: string,
+        openQuoteIdx: number,
+        isEscapeString: boolean,
+    ): { rawInner: string; endIdx: number } {
+        let i = openQuoteIdx + 1;
+        while (i < sql.length) {
+            if (isEscapeString && sql[i] === '\\' && i + 1 < sql.length) {
+                i += 2;
+            } else if (sql[i] === "'") {
+                if (i + 1 < sql.length && sql[i + 1] === "'") {
+                    i += 2;
+                } else {
+                    return { rawInner: sql.slice(openQuoteIdx + 1, i), endIdx: i + 1 };
+                }
+            } else {
+                i++;
+            }
+        }
+        return { rawInner: sql.slice(openQuoteIdx + 1, i), endIdx: i };
+    }
+
+    /**
+     * Matches PostgreSQL's `quotecontinue` separator (`{whitespace_with_newline}'`) between
+     * newline-continued string fragments. Returns null if no newline precedes the next `'`.
+     */
+    private scanContinuationGap(sql: string, pos: number): { nextQuoteIdx: number; lineComments: string[] } | null {
+        let k = pos;
+        let sawNewline = false;
+        const lineComments: string[] = [];
+        while (k < sql.length) {
+            const c = sql[k];
+            if (c === ' ' || c === '\t' || c === '\f') {
+                k++;
+            } else if (c === '\n' || c === '\r') {
+                sawNewline = true;
+                k++;
+            } else if (c === '-' && k + 1 < sql.length && sql[k + 1] === '-') {
+                const cStart = k;
+                k += 2;
+                while (k < sql.length && sql[k] !== '\n' && sql[k] !== '\r') k++;
+                lineComments.push(sql.slice(cStart, k));
+            } else {
+                break;
+            }
+        }
+        if (sawNewline && k < sql.length && sql[k] === "'") {
+            return { nextQuoteIdx: k, lineComments };
+        }
+        return null;
+    }
+
+    /** Scans a string literal and all immediately following PostgreSQL newline-continued fragments. */
+    private scanPgStringLiteralChain(
+        sql: string,
+        start: number,
+        prefix: string,
+        isEscapeString: boolean,
+    ): { fragments: string[]; endIdx: number; lineComments: string[] } {
+        const first = this.scanSingleQuotedFragment(sql, start + prefix.length, isEscapeString);
+        const fragments: string[] = [first.rawInner];
+        const lineComments: string[] = [];
+        let curEnd = first.endIdx;
+        while (curEnd < sql.length) {
+            const gap = this.scanContinuationGap(sql, curEnd);
+            if (!gap) break;
+            lineComments.push(...gap.lineComments);
+            const nextFrag = this.scanSingleQuotedFragment(sql, gap.nextQuoteIdx, isEscapeString);
+            fragments.push(nextFrag.rawInner);
+            curEnd = nextFrag.endIdx;
+        }
+        return { fragments, endIdx: curEnd, lineComments };
+    }
+
+    /**
+     * Scans an optional `UESCAPE '<char>'` clause following a `U&'...'` literal chain, skipping
+     * intervening whitespace and comments.
+     */
+    private scanOptionalUescapeClause(
+        sql: string,
+        pos: number,
+    ): { escapeChar: string; suffixText: string; endIdx: number } | null {
+        let k = this.skipPgWhitespaceAndComments(sql, pos);
+        if (sql.slice(k, k + 7).toUpperCase() !== 'UESCAPE') return null;
+        if (k + 7 < sql.length && /[A-Za-z0-9_$\x80-\uFFFF]/.test(sql[k + 7])) return null;
+        k = this.skipPgWhitespaceAndComments(sql, k + 7);
+        if (k + 2 < sql.length && sql[k] === "'" && sql[k + 1] !== "'" && sql[k + 2] === "'") {
+            return { escapeChar: sql[k + 1], suffixText: sql.slice(pos, k + 3), endIdx: k + 3 };
+        }
+        return null;
+    }
+
+    /** Skips PostgreSQL whitespace, `--` line comments, and nested `/* ... *\/` block comments. */
+    private skipPgWhitespaceAndComments(sql: string, pos: number): number {
+        let k = pos;
+        while (k < sql.length) {
+            if (/\s/.test(sql[k])) {
+                k++;
+            } else if (sql[k] === '-' && k + 1 < sql.length && sql[k + 1] === '-') {
+                k += 2;
+                while (k < sql.length && sql[k] !== '\n') k++;
+            } else if (sql[k] === '/' && k + 1 < sql.length && sql[k + 1] === '*') {
+                k = this.skipPgBlockComment(sql, k);
+            } else {
+                break;
+            }
+        }
+        return k;
+    }
+
+    /**
+     * Joins newline-continued `E'...'` fragments without letting a short trailing octal (`\1`)
+     * or 1-digit hex (`\x4`) escape absorb a leading digit/hex-digit from the next fragment.
+     */
+    private combineEscapeStringFragments(fragments: string[]): string {
+        if (fragments.length === 1) return fragments[0];
+        let combined = '';
+        for (let idx = 0; idx < fragments.length; idx++) {
+            const frag = fragments[idx];
+            if (idx < fragments.length - 1 && fragments[idx + 1].length > 0) {
+                combined += this.padTrailingShortEscape(frag);
+            } else {
+                combined += frag;
+            }
+        }
+        return combined;
+    }
+
+    /** Pads a trailing short octal (`\o`, `\oo`) or 1-digit hex (`\xh`) escape to its fixed width. */
+    private padTrailingShortEscape(frag: string): string {
+        let k = 0;
+        let out = '';
+        while (k < frag.length) {
+            if (frag[k] === '\\' && k + 1 < frag.length) {
+                const next = frag[k + 1];
+                if (next === 'x') {
+                    const hex = /^[0-9a-fA-F]{1,2}/.exec(frag.slice(k + 2))?.[0] ?? '';
+                    const consumed = 2 + hex.length;
+                    if (hex.length === 1 && k + consumed === frag.length) {
+                        out += `\\x0${hex}`;
+                    } else {
+                        out += frag.slice(k, k + consumed);
+                    }
+                    k += consumed;
+                } else if (/[0-7]/.test(next)) {
+                    const oct = /^[0-7]{1,3}/.exec(frag.slice(k + 1))?.[0] ?? '';
+                    const consumed = 1 + oct.length;
+                    if (oct.length < 3 && k + consumed === frag.length) {
+                        out += `\\${oct.padStart(3, '0')}`;
+                    } else {
+                        out += frag.slice(k, k + consumed);
+                    }
+                    k += consumed;
+                } else {
+                    out += frag[k] + next;
+                    k += 2;
+                }
+            } else {
+                out += frag[k];
+                k += 1;
+            }
+        }
+        return out;
+    }
+
+    /**
+     * Escapes `${` inside a PostgreSQL `U&'...'` string body by encoding `$` as `<escapeChar>0024`
+     * while preserving existing Unicode escapes (`\xxxx`, `\+xxxxxx`, doubled escape chars) and
+     * honoring custom `UESCAPE` characters (including `$` and `{`).
+     */
+    private escapeUnicodeStringBody(rawInner: string, escapeChar: string): string {
+        let out = '';
+        let k = 0;
+        while (k < rawInner.length) {
+            if (rawInner[k] === escapeChar) {
+                if (k + 1 < rawInner.length && rawInner[k + 1] === escapeChar) {
+                    if (escapeChar === '$' && k + 2 < rawInner.length && rawInner[k + 2] === '{') {
+                        out += `${escapeChar}0024`;
+                    } else {
+                        out += escapeChar + escapeChar;
+                    }
+                    k += 2;
+                } else if (
+                    k + 7 < rawInner.length &&
+                    rawInner[k + 1] === '+' &&
+                    /^[0-9a-fA-F]{6}$/.test(rawInner.slice(k + 2, k + 8))
+                ) {
+                    out += rawInner.slice(k, k + 8);
+                    k += 8;
+                } else if (
+                    k + 4 < rawInner.length &&
+                    /^[0-9a-fA-F]{4}$/.test(rawInner.slice(k + 1, k + 5))
+                ) {
+                    out += rawInner.slice(k, k + 5);
+                    k += 5;
+                } else {
+                    out += rawInner[k];
+                    k += 1;
+                }
+            } else if (rawInner[k] === '$' && k + 1 < rawInner.length && rawInner[k + 1] === '{') {
+                out += `${escapeChar}0024`;
+                k += 1;
+            } else {
+                out += rawInner[k];
+                k += 1;
+            }
+        }
+        return out;
     }
 
     CastToUUID(expr: string): string {
@@ -343,7 +812,34 @@ export class PostgreSQLSchemaDDL extends BaseSchemaDDL {
 
     ProcedureCallSyntax(schema: string, name: string, params: string[]): string {
         const paramList = params.join(', ');
-        return `SELECT * FROM ${schema}."${name}"(${paramList})`;
+        const formattedSchema = this.formatSchemaRef(schema);
+        return `SELECT * FROM ${formattedSchema}.${this.Writer.QuoteIdentifier(name)}(${paramList})`;
+    }
+
+    /**
+     * Quotes PostgreSQL schema references when the schema name contains characters
+     * that require quoting (uppercase, hyphens, spaces, quotes) or is a reserved
+     * SQL keyword, while keeping simple unquoted lowercase schemas (like `__mj`
+     * or `public`) in their conventional unquoted form.
+     */
+    private formatSchemaRef(schema: string): string {
+        const SIMPLE_PG_IDENT = /^[a-z_][a-z0-9_]*$/;
+        const PG_RESERVED_SCHEMAS = new Set([
+            'all', 'analyse', 'analyze', 'and', 'any', 'array', 'as', 'asc', 'asymmetric',
+            'both', 'case', 'cast', 'check', 'collate', 'column', 'constraint', 'create',
+            'current_catalog', 'current_date', 'current_role', 'current_time', 'current_timestamp',
+            'current_user', 'default', 'deferrable', 'desc', 'distinct', 'do', 'else', 'end',
+            'except', 'false', 'fetch', 'for', 'foreign', 'from', 'grant', 'group', 'having',
+            'in', 'initially', 'intersect', 'into', 'lateral', 'leading', 'limit', 'localtime',
+            'localtimestamp', 'not', 'null', 'offset', 'on', 'only', 'or', 'order', 'placing',
+            'primary', 'references', 'returning', 'select', 'session_user', 'some', 'symmetric',
+            'system_user', 'table', 'then', 'to', 'trailing', 'true', 'union', 'unique', 'user',
+            'using', 'variadic', 'when', 'where', 'window', 'with',
+        ]);
+        if (SIMPLE_PG_IDENT.test(schema) && !PG_RESERVED_SCHEMAS.has(schema)) {
+            return schema;
+        }
+        return this.Writer.QuoteIdentifier(schema);
     }
 
     CreateSchemaDDL(schemaName: string): string {

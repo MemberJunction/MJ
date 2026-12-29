@@ -158,10 +158,31 @@ export class InboxListChannelsServerOperation extends InboxListChannelsOperation
     provider: IMetadataProvider,
     user: UserInfo,
   ): Promise<InboxListChannelsOutput> {
-    const data = await getSharedInboxService().ListChannels(provider, user, Boolean(input.IncludeInactive));
-    return {
+    const service = getSharedInboxService();
+    const data = await service.ListChannels(provider, user, Boolean(input.IncludeInactive));
+    const enrichedChannelTypes = data.ChannelTypes.map((c) => {
       // fls-guard: loaded as the caller; width follows its user
-      ChannelTypesJSON: JSON.stringify(data.ChannelTypes.map((c) => c.GetAll())),
+      const row = { ...c.GetAll() };
+      const liveReactionCaps = service.ResolveChannelTypeReactionCapabilities(c);
+      let parsedCaps: Record<string, unknown> = {};
+      if (typeof row['CapabilitiesJSON'] === 'string' && row['CapabilitiesJSON'].trim()) {
+        try {
+          const parsed: unknown = JSON.parse(row['CapabilitiesJSON']);
+          if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+            parsedCaps = { ...(parsed as Record<string, unknown>) };
+          }
+        } catch {
+          parsedCaps = {};
+        }
+      }
+      parsedCaps['SupportsReactions'] = liveReactionCaps.Default.Supported;
+      parsedCaps['ReactionCapabilities'] = liveReactionCaps.Default;
+      parsedCaps['ReactionCapabilitiesByChannel'] = liveReactionCaps.ByChannel;
+      row['CapabilitiesJSON'] = JSON.stringify(parsedCaps);
+      return row;
+    });
+    return {
+      ChannelTypesJSON: JSON.stringify(enrichedChannelTypes),
       // fls-guard: loaded as the caller; width follows its user
       AccountsJSON: JSON.stringify(data.Accounts.map((a) => a.GetAll())),
       // fls-guard: loaded as the caller; width follows its user
@@ -202,13 +223,38 @@ export class InboxListThreadsServerOperation extends InboxListThreadsOperation {
   }
 }
 
+/** Typed extension of {@link InboxGetThreadOutput} carrying optional deterministic Front Door context and authoritative caller-visible audience recipients (R5-L2). */
+export interface InboxGetThreadOutputWithAudience extends InboxGetThreadOutput {
+  FrontDoorContextJSON?: string;
+  AudienceRecipientsJSON?: string;
+  ReactionCapabilitiesJSON?: string;
+}
+
+/** Typed extension of {@link InboxPreviewAudienceInput} carrying an optional caller-owned draft ID (R5-L2). */
+export interface InboxPreviewAudienceInputWithDraft extends InboxPreviewAudienceInput {
+  DraftMessageID?: string | null;
+}
+
+function validateRemoteBooleanParam(
+  raw: unknown,
+  fieldName: string,
+): { Ok: true; Value?: boolean } | { Ok: false; Error: string } {
+  if (raw === undefined) {
+    return { Ok: true, Value: undefined };
+  }
+  if (typeof raw === 'boolean') {
+    return { Ok: true, Value: raw };
+  }
+  return { Ok: false, Error: `${fieldName} must be a boolean value.` };
+}
+
 @RegisterClass(BaseRemotableOperation, 'Inbox.GetThread')
 export class InboxGetThreadServerOperation extends InboxGetThreadOperation {
   protected async InternalExecute(
     input: InboxGetThreadInput,
     provider: IMetadataProvider,
     user: UserInfo,
-  ): Promise<InboxGetThreadOutput & { FrontDoorContextJSON?: string }> {
+  ): Promise<InboxGetThreadOutputWithAudience> {
     // Return deterministic FrontDoorContext alongside the primary thread payload in one roundtrip (R2-L1).
     const res = await getSharedInboxService().GetThread(provider, user, input.ThreadID, undefined, { IncludeFrontDoorContext: true });
     if (!res.Thread) return { Found: false };
@@ -235,6 +281,12 @@ export class InboxGetThreadServerOperation extends InboxGetThreadOperation {
       ReanchoredLinksJSON: JSON.stringify(res.ReanchoredLinks),
       TagsJSON: JSON.stringify(res.Tags),
       AudienceHash: res.AudienceHash ?? undefined,
+      ...(res.ReactionCapabilities
+        ? { ReactionCapabilitiesJSON: JSON.stringify(res.ReactionCapabilities) }
+        : {}),
+      ...(res.AudienceRecipients && res.AudienceRecipients.length > 0
+        ? { AudienceRecipientsJSON: JSON.stringify(res.AudienceRecipients) }
+        : {}),
       ...(res.FrontDoorContext ? { FrontDoorContextJSON: JSON.stringify(res.FrontDoorContext) } : {}),
     };
   }
@@ -263,7 +315,7 @@ export class InboxSearchServerOperation extends InboxSearchOperation {
 @RegisterClass(BaseRemotableOperation, 'Inbox.PreviewAudience')
 export class InboxPreviewAudienceServerOperation extends InboxPreviewAudienceOperation {
   protected async InternalExecute(
-    input: InboxPreviewAudienceInput,
+    input: InboxPreviewAudienceInputWithDraft,
     provider: IMetadataProvider,
     user: UserInfo,
   ): Promise<InboxPreviewAudienceOutput> {
@@ -284,6 +336,7 @@ export class InboxPreviewAudienceServerOperation extends InboxPreviewAudienceOpe
     const res = await getSharedInboxService().PreviewAudience(provider, user, {
       AccountID: input.AccountID,
       ThreadID: input.ThreadID,
+      DraftMessageID: input.DraftMessageID,
       MessageKind: kind,
       Recipients: parsedRecipients,
       ComposeTarget: composeTargetRes.Target,
@@ -327,6 +380,17 @@ export class InboxSendMessageServerOperation extends InboxSendMessageOperation {
     } catch {
       return { Success: false, OutboxState: 'None', ErrorMessage: 'AttachmentsJSON is not valid JSON.' };
     }
+    const ackRes = validateRemoteBooleanParam(input.ExternalAcknowledged, 'ExternalAcknowledged');
+    if (ackRes.Ok === false) {
+      return { Success: false, OutboxState: 'None', ErrorMessage: ackRes.Error };
+    }
+    if (
+      input.ExpectedAudienceHash !== undefined &&
+      input.ExpectedAudienceHash !== null &&
+      typeof input.ExpectedAudienceHash !== 'string'
+    ) {
+      return { Success: false, OutboxState: 'None', ErrorMessage: 'ExpectedAudienceHash must be a string.' };
+    }
     return await getSharedInboxService().SendOrReply(provider, user, {
       AccountID: input.AccountID,
       MessageKind: 'Original',
@@ -336,7 +400,7 @@ export class InboxSendMessageServerOperation extends InboxSendMessageOperation {
       BodyHTML: input.BodyHTML,
       Attachments: parsedAttachments,
       ExpectedAudienceHash: input.ExpectedAudienceHash,
-      ExternalAcknowledged: input.ExternalAcknowledged,
+      ExternalAcknowledged: ackRes.Value,
       ComposeTarget: composeTargetRes.Target,
     });
   }
@@ -371,6 +435,17 @@ export class InboxReplyToThreadServerOperation extends InboxReplyToThreadOperati
     } catch {
       return { Success: false, OutboxState: 'None', ErrorMessage: 'AttachmentsJSON is not valid JSON.' };
     }
+    const ackRes = validateRemoteBooleanParam(input.ExternalAcknowledged, 'ExternalAcknowledged');
+    if (ackRes.Ok === false) {
+      return { Success: false, OutboxState: 'None', ErrorMessage: ackRes.Error };
+    }
+    if (
+      input.ExpectedAudienceHash !== undefined &&
+      input.ExpectedAudienceHash !== null &&
+      typeof input.ExpectedAudienceHash !== 'string'
+    ) {
+      return { Success: false, OutboxState: 'None', ErrorMessage: 'ExpectedAudienceHash must be a string.' };
+    }
     const kind = normalizeMessageKind(input.MessageKind);
     return await getSharedInboxService().SendOrReply(provider, user, {
       ThreadID: input.ThreadID,
@@ -381,7 +456,7 @@ export class InboxReplyToThreadServerOperation extends InboxReplyToThreadOperati
       BodyHTML: input.BodyHTML,
       Attachments: parsedAttachments,
       ExpectedAudienceHash: input.ExpectedAudienceHash,
-      ExternalAcknowledged: input.ExternalAcknowledged,
+      ExternalAcknowledged: ackRes.Value,
       CalendarResponse: calendarRes.Response,
     });
   }
@@ -434,6 +509,17 @@ export class InboxSendDraftServerOperation extends InboxSendDraftOperation {
       }
       messageKind = input.MessageKind;
     }
+    const ackRes = validateRemoteBooleanParam(input.ExternalAcknowledged, 'ExternalAcknowledged');
+    if (ackRes.Ok === false) {
+      return { Success: false, OutboxState: 'None', ErrorMessage: ackRes.Error };
+    }
+    if (
+      input.ExpectedAudienceHash !== undefined &&
+      input.ExpectedAudienceHash !== null &&
+      typeof input.ExpectedAudienceHash !== 'string'
+    ) {
+      return { Success: false, OutboxState: 'None', ErrorMessage: 'ExpectedAudienceHash must be a string.' };
+    }
     return await getSharedInboxService().SendDraft(provider, user, input.MessageID, {
       Subject: input.Subject,
       BodyPlainText: input.BodyPlainText,
@@ -442,7 +528,7 @@ export class InboxSendDraftServerOperation extends InboxSendDraftOperation {
       Attachments: parsedAttachments,
       MessageKind: messageKind,
       ExpectedAudienceHash: input.ExpectedAudienceHash,
-      ExternalAcknowledged: input.ExternalAcknowledged,
+      ExternalAcknowledged: ackRes.Value,
       CalendarResponse: calendarRes.Response ?? undefined,
     });
   }
@@ -851,6 +937,7 @@ export interface InboxGetAttachmentContentOutput {
   ContentType?: string;
   Base64Content?: string;
   SizeBytes?: number;
+  ExternalUrl?: string;
   ErrorMessage?: string;
 }
 
@@ -1174,6 +1261,61 @@ export class InboxToggleMessageReactionServerOperation extends BaseRemotableOper
       Success: res.Success,
       MessageID: res.MessageID,
       ReactionsJSON: JSON.stringify(res.Reactions ?? []),
+      ErrorMessage: res.ErrorMessage,
+    };
+  }
+}
+
+export interface InboxRespondToMeetingInviteInput {
+  MessageID: string;
+  Response: InboxCalendarRsvpResponse;
+  Comment?: string;
+}
+
+export interface InboxRespondToMeetingInviteOutput {
+  Success: boolean;
+  MessageID: string;
+  MeetingInviteJSON?: string;
+  PropagatedToSource?: boolean;
+  Warning?: string;
+  ErrorMessage?: string;
+}
+
+@RegisterClass(BaseRemotableOperation, 'Inbox.RespondToMeetingInvite')
+export class InboxRespondToMeetingInviteServerOperation extends BaseRemotableOperation<
+  InboxRespondToMeetingInviteInput,
+  InboxRespondToMeetingInviteOutput
+> {
+  public readonly OperationKey = 'Inbox.RespondToMeetingInvite';
+
+  protected override async InternalExecute(
+    input: InboxRespondToMeetingInviteInput,
+    provider: IMetadataProvider,
+    user: UserInfo,
+  ): Promise<InboxRespondToMeetingInviteOutput> {
+    const calendarRes = normalizeCalendarResponseInput(input.Response);
+    if (calendarRes.Ok === false || !calendarRes.Response) {
+      return {
+        Success: false,
+        MessageID: input.MessageID ?? '',
+        PropagatedToSource: false,
+        ErrorMessage:
+          calendarRes.Ok === false
+            ? calendarRes.Error
+            : "Response is required ('Accept', 'TentativelyAccept', or 'Decline').",
+      };
+    }
+    const res = await getSharedInboxService().RespondToMeetingInvite(provider, user, {
+      MessageID: input.MessageID,
+      Response: calendarRes.Response,
+      Comment: input.Comment,
+    });
+    return {
+      Success: res.Success,
+      MessageID: res.MessageID,
+      MeetingInviteJSON: res.MeetingInvite ? JSON.stringify(res.MeetingInvite) : undefined,
+      PropagatedToSource: res.PropagatedToSource,
+      ...(res.Warning ? { Warning: res.Warning } : {}),
       ErrorMessage: res.ErrorMessage,
     };
   }

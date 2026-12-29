@@ -592,5 +592,79 @@ describe('HarnessAccountPoolService', () => {
             expect(third).not.toBe(first);
             expect(third.Available).toBe(false);
         });
+
+        it('preserves concurrent MarkSlotCooldown, AddSlot, and UpdateSlot commits made while AcquireSlotLease is probing', () => {
+            const service = HarnessAccountPoolService.Instance;
+            const baseOpts = opts({ nowMs: Date.parse('2026-11-24T12:00:00.000Z') });
+            service.SetIncludeOsDefaultLogin(false, baseOpts);
+
+            const s1 = service.AddSlot({ vendor: 'claude', slotId: 'claude-s1', label: 'Slot 1', priority: 10 }, baseOpts);
+            const s2 = service.AddSlot({ vendor: 'claude', slotId: 'claude-s2', label: 'Slot 2', priority: 20 }, baseOpts);
+            fs.writeFileSync(path.join(s1.slotDir, '.credentials.json'), '{}', 'utf8');
+            fs.writeFileSync(path.join(s2.slotDir, '.credentials.json'), '{}', 'utf8');
+
+            // Simulate another worker concurrently updating pool.json while AcquireSlotLease is running its slow probe
+            let simulatedConcurrentWrite = false;
+            const acquireOpts = opts({
+                nowMs: Date.parse('2026-11-24T12:00:00.000Z'),
+                VerifyBinaryExecutable: true,
+                BinaryProbe: (_vendor, binary) => {
+                    if (!simulatedConcurrentWrite) {
+                        simulatedConcurrentWrite = true;
+                        service.MarkSlotCooldown(
+                            'claude-s1',
+                            'HTTP 429 Too Many Requests',
+                            '2026-11-24T13:00:00.000Z',
+                            baseOpts,
+                        );
+                        service.UpdateSlot('claude-s2', { label: 'Slot 2 Updated' }, baseOpts);
+                        service.AddSlot({ vendor: 'claude', slotId: 'claude-s3', label: 'Slot 3' }, baseOpts);
+                    }
+                    return { Available: true, Binary: binary, Version: '1.0.0' };
+                },
+            });
+
+            const lease = service.AcquireSlotLease(
+                { vendor: 'claude', strategy: 'priority-failover' },
+                acquireOpts,
+            );
+
+            // Must NOT lease cooled-down claude-s1; should select still-healthy claude-s2
+            expect(lease?.slotId).toBe('claude-s2');
+
+            // Concurrent pool.json writes must NOT have been clobbered by AcquireSlotLease's SavePool
+            const after = service.LoadPool(baseOpts);
+            const persistedS1 = after.slots.find((s) => s.slotId === 'claude-s1');
+            const persistedS2 = after.slots.find((s) => s.slotId === 'claude-s2');
+            const persistedS3 = after.slots.find((s) => s.slotId === 'claude-s3');
+
+            expect(persistedS1?.cooldownUntilIso).toBe('2026-11-24T13:00:00.000Z');
+            expect(persistedS1?.totalRateLimitHits).toBe(1);
+            expect(persistedS2?.label).toBe('Slot 2 Updated');
+            expect(persistedS2?.totalTurnsExecuted).toBe(1);
+            expect(persistedS3).toBeDefined();
+
+            if (lease) {
+                service.ReleaseSlotLease(lease.leaseId, baseOpts);
+            }
+        });
+
+        it('recovers automatically from a stale pool.json.lock left by a dead PID', () => {
+            const service = HarnessAccountPoolService.Instance;
+            const baseOpts = opts({
+                isPidAlive: (pid) => pid === process.pid,
+            });
+            fs.mkdirSync(poolDir, { recursive: true });
+            const lockPath = path.join(poolDir, 'pool.json.lock');
+            fs.writeFileSync(
+                lockPath,
+                JSON.stringify({ pid: 999999, acquiredAtMs: Date.now() }),
+                'utf8',
+            );
+
+            const added = service.AddSlot({ vendor: 'claude', slotId: 'claude-stale-lock' }, baseOpts);
+            expect(added.slotId).toBe('claude-stale-lock');
+            expect(fs.existsSync(lockPath)).toBe(false);
+        });
     });
 });

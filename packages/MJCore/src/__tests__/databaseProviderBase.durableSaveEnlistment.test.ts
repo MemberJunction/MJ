@@ -311,8 +311,8 @@ describe('DatabaseProviderBase durable after-save transactional enlistment', () 
             'begin:1',
             'group-sql:tx=1',
             'durable-after-save:tx=1',
-            'inline-after-save:tx=1',
             'commit:1',
+            'inline-after-save:tx=0',
         ]);
         expect(tg.Status).toBe('Complete');
     });

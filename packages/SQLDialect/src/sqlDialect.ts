@@ -250,6 +250,16 @@ export abstract class SQLDialect extends QueryDialect implements SQLParserDialec
     }
 
     /**
+     * Returns the current instant expression suitable for comparing against timezone-aware
+     * (`TIMESTAMPTZ` / `DATETIMEOFFSET`) or UTC columns without session-timezone drift.
+     * Defaults to {@link CurrentTimestampUTC}; PostgreSQL overrides to `NOW()` because
+     * `(NOW() AT TIME ZONE 'UTC')` yields `TIMESTAMP WITHOUT TIME ZONE`.
+     */
+    CurrentTimestampInstant(): string {
+        return this.CurrentTimestampUTC();
+    }
+
+    /**
      * Wraps a single DML statement so the number of rows it affected comes back as a one-row,
      * one-column result set — the portable way to read an affected-row count without relying on a
      * driver-specific `rowsAffected` field.

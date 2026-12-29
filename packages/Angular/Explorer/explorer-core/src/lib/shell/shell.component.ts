@@ -1,5 +1,6 @@
 import { Component, OnInit, OnDestroy, AfterViewInit, ChangeDetectorRef, ViewContainerRef, ViewChild, ElementRef, HostListener, Output, EventEmitter, Type, inject, isDevMode } from '@angular/core';
 import { AngularAdapterService } from '@memberjunction/ng-react';
+import { Location } from '@angular/common';
 import { ActivatedRoute, Router, NavigationEnd, NavigationError, NavigationCancel } from '@angular/router';
 import { Subscription, combineLatest, Subject, BehaviorSubject } from 'rxjs';
 import { filter, map, skip, takeUntil } from 'rxjs/operators';
@@ -548,6 +549,7 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
   private urlBasedNavigation = false; // Track if we're loading from a URL
   /** Newest workspace configuration emission — see the staleness guard in the Configuration subscription */
   private latestSyncedConfig: WorkspaceConfiguration | null = null;
+  private urlSyncGeneration = 0;
   private initialNavigationComplete = false; // Track if initial navigation has completed
 
   /** Emitted synchronously when the header logo button is clicked; set `Cancel = true` to suppress default home navigation. */
@@ -1521,6 +1523,8 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
     this.AppAccessDialog = value;
   }
   private pendingAppPath: string | null = null; // Store the app path we tried to access
+  /** The whole link behind {@link pendingAppPath}, reopened once the user has added or enabled the app. */
+  private pendingAppUrl: string | null = null;
 
   /**
    * Nav Bar apps positioned to the left of the app switcher.
@@ -1569,6 +1573,7 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
       .filter(app => !(app.HideNavBarIconWhenActive && UUIDsEqual(app.ID, this.ActiveApp?.ID)));
   }
 
+  private readonly browserLocation = inject(Location);
   /** Warms the React runtime (CDN scripts) after login; see InitializeShell(). Field-injected so the constructor signature is unchanged. */
   private reactAdapter = inject(AngularAdapterService);
   private diagnosticsService = inject(MJDiagnosticsService, { optional: true });
@@ -2442,6 +2447,10 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
       return;
     }
 
+    if (this.latestSyncedConfig != null && this.latestSyncedConfig !== config) {
+      return;
+    }
+
     if (!config.activeTabId) {
       return;
     }
@@ -2452,8 +2461,20 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
       return;
     }
 
+    const syncedConfigAtStart = this.latestSyncedConfig;
+    const syncGeneration = (this.urlSyncGeneration ?? 0) + 1;
+    this.urlSyncGeneration = syncGeneration;
+
     // Build resource URL from tab configuration
     const resourceUrl = await this.buildResourceUrl(activeTab);
+    if (
+      this.urlBasedNavigation ||
+      syncGeneration !== this.urlSyncGeneration ||
+      this.latestSyncedConfig !== syncedConfigAtStart ||
+      (this.latestSyncedConfig != null && this.latestSyncedConfig !== config)
+    ) {
+      return;
+    }
     if (resourceUrl) {
       // Compare full URLs including query params to detect changes
       const currentUrl = this.router.url;
@@ -6204,6 +6225,7 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
 
     const accessResult = this.appManager.CheckAppAccess(appPath);
     this.pendingAppPath = appPath;
+    this.pendingAppUrl = this.router.url;
 
     LogStatus(`App access check for "${appPath}": ${accessResult.status} - ${accessResult.message}`);
 
@@ -6420,11 +6442,17 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
   private async installAndNavigateToApp(appId: string): Promise<void> {
     // Clear pendingAppPath to allow fresh handling after installation
     this.pendingAppPath = null;
+    const link = this.takePendingDeepLink();
 
     try {
       const userApp = await this.appManager.InstallAppForUser(appId);
 
       if (userApp) {
+        if (link) {
+          this.reopenPage(link);
+          return;
+        }
+
         // Force refresh the app list to ensure the new app is in the observable
         await this.appManager.ReloadUserApplications();
 
@@ -6448,10 +6476,17 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
    * Enable a disabled app for the user and navigate to it
    */
   private async enableAndNavigateToApp(appId: string): Promise<void> {
+    const link = this.takePendingDeepLink();
+
     try {
       const success = await this.appManager.EnableAppForUser(appId);
 
       if (success) {
+        if (link) {
+          this.reopenPage(link);
+          return;
+        }
+
         // App enabled successfully - wait for observable to sync then navigate
         await this.waitForAppAndNavigate(appId);
       } else {
@@ -6463,6 +6498,25 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
       this.AppAccessDialog?.completeProcessing();
       this.redirectToFallbackApp(this.appManager.GetAllApps());
     }
+  }
+
+  /**
+   * Takes the link that led to the app-access dialog, or null when it named only the app (`/app/x`), whose
+   * default tab is then the right place to land. Taking clears it, so it is used once.
+   */
+  private takePendingDeepLink(): string | null {
+    const url = this.pendingAppUrl;
+    this.pendingAppUrl = null;
+    return url && !/^\/app\/[^/?#]+\/?$/.test(url) ? url : null;
+  }
+
+  /**
+   * Loads the page again on `url`, so the link takes the same path as for a user who already had the app.
+   * Setting `location.href` would not reload when the address is already `url` and has a fragment.
+   */
+  private reopenPage(url: string): void {
+    this.browserLocation.replaceState(url);
+    location.reload();
   }
 
   /**
@@ -6569,9 +6623,11 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
 
   /**
    * Redirect to a working app (fallback used by the app-access dialogs): declared-default
-   * app first, then the rest of the user's apps in order.
+   * app first, then the rest of the user's apps in order. Gives up on the link that led here, so that
+   * adding another app later does not reopen it.
    */
   private async redirectToFallbackApp(apps: BaseApplication[]): Promise<void> {
+    this.pendingAppUrl = null;
     for (const app of this.landingCandidates(apps)) {
       try {
         await this.navigateToApp(app);

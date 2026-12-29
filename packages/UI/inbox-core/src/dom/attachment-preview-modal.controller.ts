@@ -18,6 +18,8 @@ import {
   DecodeAttachmentText,
   DecodeBase64ToBytes,
   ExtractDocxParagraphs,
+  InferAttachmentSourceLabel,
+  ValidateSafeHttpsUrl,
   type InboxAttachmentPreviewDescriptor,
   type InboxAttachmentPreviewKind,
   type InboxDecodedTextPreview,
@@ -25,6 +27,7 @@ import {
 } from '../engines/attachment-preview.engine.js';
 import type {
   InboxAttachmentContentResult,
+  InboxAttachmentKind,
   InboxAttachmentModel,
   InboxMessageModel,
 } from '../types/inbox-models.js';
@@ -57,6 +60,9 @@ export interface InboxAttachmentPreviewItem {
   ContentType: string;
   SizeBytes: number;
   ContentBase64?: string | null;
+  ExternalUrl?: string | null;
+  SourceLabel?: string | null;
+  AttachmentKind?: InboxAttachmentKind | null;
 }
 
 /** Structured payload emitted to optional custom print hook / hidden-iframe printer. */
@@ -99,6 +105,7 @@ export class MJInboxAttachmentPreviewModalController {
   private docxPreview: InboxDocxPreviewResult | null = null;
   private pdfBlobUrl: string | null = null;
   private imageDataUrl: string | null = null;
+  private externalReferenceUrl: string | null = null;
   private imageZoomMode: 'fit' | 'actual' = 'fit';
   private isLoading = false;
   private errorMessage: string | null = null;
@@ -144,6 +151,9 @@ export class MJInboxAttachmentPreviewModalController {
         ContentType: attachment.ContentType || 'application/octet-stream',
         SizeBytes: attachment.SizeBytes,
         ContentBase64: attachment.ContentBase64 ?? null,
+        ExternalUrl: ValidateSafeHttpsUrl(attachment.ExternalUrl) ?? null,
+        SourceLabel: attachment.SourceLabel ?? null,
+        AttachmentKind: attachment.AttachmentKind ?? null,
       },
       fetcher,
     );
@@ -161,6 +171,7 @@ export class MJInboxAttachmentPreviewModalController {
     this.item = { ...item };
     this.fetcher = fetcher;
     this.descriptor = ClassifyAttachmentForPreview(item.FileName, item.ContentType);
+    this.externalReferenceUrl = ValidateSafeHttpsUrl(item.ExternalUrl) ?? null;
     this.imageZoomMode = 'fit';
     this.errorMessage = null;
     this.options.IsOpen = true;
@@ -177,6 +188,13 @@ export class MJInboxAttachmentPreviewModalController {
       this.openDialogElement();
       this.Render();
       void this.loadFromFetcher(seq, item.MessageID, item.AttachmentID, fetcher);
+      return;
+    }
+
+    if (this.externalReferenceUrl) {
+      this.isLoading = false;
+      this.openDialogElement();
+      this.Render();
       return;
     }
 
@@ -363,11 +381,26 @@ export class MJInboxAttachmentPreviewModalController {
     try {
       const res = await fetcher(messageID, attachmentID);
       if (this.isDestroyed || seq !== this.openSeq || !this.item) return;
+      const safeReturnedUrl = ValidateSafeHttpsUrl(res.ExternalUrl) ?? this.externalReferenceUrl;
+      if (res.Success && !res.Base64Content && safeReturnedUrl) {
+        this.externalReferenceUrl = safeReturnedUrl;
+        const nextName = res.Name?.trim() || this.item.FileName;
+        const nextType = res.ContentType?.trim() || this.item.ContentType;
+        this.item = { ...this.item, FileName: nextName, ContentType: nextType, ExternalUrl: safeReturnedUrl };
+        this.descriptor = ClassifyAttachmentForPreview(nextName, nextType);
+        this.isLoading = false;
+        this.errorMessage = null;
+        this.Render();
+        return;
+      }
       if (!res.Success || !res.Base64Content) {
         this.isLoading = false;
         this.errorMessage = res.ErrorMessage || 'Failed to load attachment content.';
         this.Render();
         return;
+      }
+      if (safeReturnedUrl) {
+        this.externalReferenceUrl = safeReturnedUrl;
       }
       const nextName = res.Name?.trim() || this.item.FileName;
       const nextType = res.ContentType?.trim() || this.item.ContentType;
@@ -461,6 +494,7 @@ export class MJInboxAttachmentPreviewModalController {
     this.docxPreview = null;
     this.pdfBlobUrl = null;
     this.imageDataUrl = null;
+    this.externalReferenceUrl = null;
     if (typeof URL !== 'undefined' && typeof URL.revokeObjectURL === 'function') {
       for (const url of this.activeBlobUrls) {
         URL.revokeObjectURL(url);
@@ -488,16 +522,58 @@ export class MJInboxAttachmentPreviewModalController {
     heading.title = item.FileName;
 
     const badges = CreateEl(doc, 'div', 'mj-inbox-att-preview-badges');
-    const sizeBadge = CreateEl(doc, 'span', 'mj-inbox-pill', FormatAttachmentSize(item.SizeBytes));
-    sizeBadge.dataset['testid'] = 'inbox-att-preview-size';
+    if (item.SizeBytes > 0) {
+      const sizeBadge = CreateEl(doc, 'span', 'mj-inbox-pill', FormatAttachmentSize(item.SizeBytes));
+      sizeBadge.dataset['testid'] = 'inbox-att-preview-size';
+      badges.appendChild(sizeBadge);
+    } else if (this.externalReferenceUrl) {
+      const sourceLabel = item.SourceLabel || InferAttachmentSourceLabel(this.externalReferenceUrl) || 'External link';
+      const sourceBadge = CreateEl(doc, 'span', 'mj-inbox-pill', sourceLabel);
+      sourceBadge.dataset['testid'] = 'inbox-att-preview-source';
+      badges.appendChild(sourceBadge);
+    }
     const typeBadge = CreateEl(doc, 'span', 'mj-inbox-chip', descriptor.KindLabel);
     typeBadge.dataset['testid'] = 'inbox-att-preview-kind';
-    badges.append(sizeBadge, typeBadge);
+    badges.appendChild(typeBadge);
     metaWrap.append(heading, badges);
     titleGroup.append(iconBadge, metaWrap);
 
     const actions = CreateEl(doc, 'div', 'mj-inbox-att-preview-actions');
     const ready = !this.isLoading && !this.errorMessage && this.rawBytes !== null;
+
+    // MJ Convention: Primary action button sits leftmost before secondary actions and Close.
+    if (ready || !this.externalReferenceUrl) {
+      const downloadBtn = CreateBtn(doc, 'mj-inbox-btn-primary', '', 'inbox-att-preview-download');
+      const dlIcon = CreateEl(doc, 'i', 'fa-solid fa-download');
+      dlIcon.setAttribute('aria-hidden', 'true');
+      downloadBtn.append(dlIcon, doc.createTextNode('Download'));
+      downloadBtn.disabled = !ready;
+      this.contentListeners.Add(downloadBtn, 'click', () => this.triggerDownload(doc));
+      actions.appendChild(downloadBtn);
+    }
+
+    if (this.externalReferenceUrl) {
+      const openExt = doc.createElement('a');
+      openExt.className = ready ? 'mj-inbox-btn-secondary' : 'mj-inbox-btn-primary';
+      openExt.href = this.externalReferenceUrl;
+      openExt.target = '_blank';
+      openExt.rel = 'noopener noreferrer';
+      openExt.dataset['testid'] = 'inbox-att-preview-open-external';
+      const extIcon = CreateEl(doc, 'i', 'fa-solid fa-arrow-up-right-from-square');
+      extIcon.setAttribute('aria-hidden', 'true');
+      const sourceName = item.SourceLabel || InferAttachmentSourceLabel(this.externalReferenceUrl);
+      openExt.append(extIcon, doc.createTextNode(sourceName ? `Open in ${sourceName}` : 'Open link'));
+      actions.appendChild(openExt);
+    }
+
+    if (this.canPrintCurrentPreview(descriptor, ready)) {
+      const printBtn = CreateBtn(doc, 'mj-inbox-btn-secondary', '', 'inbox-att-preview-print');
+      const printIcon = CreateEl(doc, 'i', 'fa-solid fa-print');
+      printIcon.setAttribute('aria-hidden', 'true');
+      printBtn.append(printIcon, doc.createTextNode('Print'));
+      this.contentListeners.Add(printBtn, 'click', () => this.triggerPrint(doc));
+      actions.appendChild(printBtn);
+    }
 
     if (ready && descriptor.Kind === 'image' && this.imageDataUrl) {
       const zoomBtn = CreateBtn(
@@ -513,23 +589,6 @@ export class MJInboxAttachmentPreviewModalController {
         this.Render();
       });
       actions.appendChild(zoomBtn);
-    }
-
-    const downloadBtn = CreateBtn(doc, 'mj-inbox-btn-primary', '', 'inbox-att-preview-download');
-    const dlIcon = CreateEl(doc, 'i', 'fa-solid fa-download');
-    dlIcon.setAttribute('aria-hidden', 'true');
-    downloadBtn.append(dlIcon, doc.createTextNode('Download'));
-    downloadBtn.disabled = !ready;
-    this.contentListeners.Add(downloadBtn, 'click', () => this.triggerDownload(doc));
-    actions.appendChild(downloadBtn);
-
-    if (this.canPrintCurrentPreview(descriptor, ready)) {
-      const printBtn = CreateBtn(doc, 'mj-inbox-btn-secondary', '', 'inbox-att-preview-print');
-      const printIcon = CreateEl(doc, 'i', 'fa-solid fa-print');
-      printIcon.setAttribute('aria-hidden', 'true');
-      printBtn.append(printIcon, doc.createTextNode('Print'));
-      this.contentListeners.Add(printBtn, 'click', () => this.triggerPrint(doc));
-      actions.appendChild(printBtn);
     }
 
     const closeBtn = CreateInboxIconButton(
@@ -577,6 +636,11 @@ export class MJInboxAttachmentPreviewModalController {
 
     if (this.errorMessage) {
       body.appendChild(this.buildErrorState(doc, item));
+      return body;
+    }
+
+    if (!this.rawBytes && this.externalReferenceUrl) {
+      body.appendChild(this.buildExternalReferenceCard(doc, item, descriptor, this.externalReferenceUrl));
       return body;
     }
 
@@ -753,6 +817,37 @@ export class MJInboxAttachmentPreviewModalController {
       );
     }
     return paper;
+  }
+
+  private buildExternalReferenceCard(
+    doc: Document,
+    item: InboxAttachmentPreviewItem,
+    descriptor: InboxAttachmentPreviewDescriptor,
+    safeExternalUrl: string,
+  ): HTMLElement {
+    const card = CreateEl(doc, 'div', 'mj-inbox-att-preview-state');
+    card.dataset['testid'] = 'inbox-att-preview-external-card';
+    const sourceLabel = item.SourceLabel || InferAttachmentSourceLabel(safeExternalUrl) || 'cloud storage';
+    const icon = CreateEl(doc, 'i', `${descriptor.IconClass} mj-inbox-att-preview-state-icon`);
+    icon.setAttribute('aria-hidden', 'true');
+    const title = CreateEl(doc, 'p', 'mj-inbox-att-preview-state-title', item.FileName);
+    const details = CreateEl(
+      doc,
+      'p',
+      'mj-inbox-att-preview-state-sub',
+      `${descriptor.KindLabel} hosted in ${sourceLabel}. Open the file directly in a new tab to view or download it.`,
+    );
+    const openLink = doc.createElement('a');
+    openLink.className = 'mj-inbox-btn-primary';
+    openLink.href = safeExternalUrl;
+    openLink.target = '_blank';
+    openLink.rel = 'noopener noreferrer';
+    openLink.dataset['testid'] = 'inbox-att-preview-card-open-external';
+    const openIcon = CreateEl(doc, 'i', 'fa-solid fa-arrow-up-right-from-square');
+    openIcon.setAttribute('aria-hidden', 'true');
+    openLink.append(openIcon, doc.createTextNode(`Open in ${sourceLabel}`));
+    card.append(icon, title, details, openLink);
+    return card;
   }
 
   private buildUnsupportedCard(

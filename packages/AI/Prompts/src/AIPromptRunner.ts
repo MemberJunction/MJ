@@ -18,7 +18,7 @@ import { CleanJSON, RepairJSONEscaping, MJGlobal, JSONValidator, ValidationResul
 import { MJAIConfigurationEntity, MJAIVendorEntity, MJTemplateEntityExtended, type MJTemplateContentEntity } from '@memberjunction/core-entities';
 import { MJAIModelEntityExtended, MJAIPromptEntityExtended, MJAIPromptRunEntityExtended } from "@memberjunction/ai-core-plus";
 import { TemplateEngineServer, type ReferencedVariablesResult } from '@memberjunction/templates';
-import { TemplateRenderResult, type TemplateRenderOptions } from '@memberjunction/templates-base-types';
+import { TemplateEngineBase, TemplateRenderResult, type TemplateRenderOptions } from '@memberjunction/templates-base-types';
 import { ExecutionPlanner } from './ExecutionPlanner';
 import { AIPromptTimeoutError } from './AIPromptTimeoutError';
 import { BuildNoModelFoundMessage, NOT_EVALUATED_REASON } from './no-model-found-message';
@@ -59,6 +59,14 @@ import {
 // local JSON-repair tier and forcing every malformed payload onto the AI-repair path.
 import JSON5 from 'json5';
 import { ExtractLeadingJSONValue } from './jsonRecovery';
+import {
+  ApplySecondaryTemplateParamDefaults,
+  BuildSecondaryTemplatePolicyEntity,
+  EnsureSecondaryTemplateNunjucksReady,
+  IsSecondaryProviderRelativeToEngine,
+  LoadAndExpandSecondaryProviderTemplate,
+  type ExpandedSecondaryProviderTemplate,
+} from './SecondaryProviderTemplateHelper';
 
 const BASE64_BYTES_PER_GROUP = 3; // 3 raw bytes decoded from every 4 base64 characters
 const BASE64_CHARS_PER_GROUP = 4; // 4 base64 characters encode every 3 raw bytes
@@ -388,9 +396,9 @@ export class AIPromptRunner extends BaseModelRunner {
           `picked up by the class-registration manifest).`,
         );
       }
-      instance.Provider = this.Provider;
       this._parallelCoordinator = instance;
     }
+    this._parallelCoordinator.Provider = this._provider;
     return this._parallelCoordinator;
   }
 
@@ -738,7 +746,10 @@ export class AIPromptRunner extends BaseModelRunner {
   }
 
   private async executePromptCore<T = unknown>(params: AIPromptParams, startTime: Date): Promise<AIPromptRunResult<T>> {
-    const promptRun: MJAIPromptRunEntityExtended | null = null;
+    let promptRun: MJAIPromptRunEntityExtended | null = null;
+    const trackPromptRun = (run: MJAIPromptRunEntityExtended): void => {
+      promptRun = run;
+    };
     let telemetryEventId: string | null = null;
 
     try {
@@ -803,8 +814,8 @@ export class AIPromptRunner extends BaseModelRunner {
           : null;
         await this.finalizeTemplateData(params, nativeDecision);
 
-        // Check if we have a system prompt override
-        if (params.systemPromptOverride) {
+        // Check if we have a system prompt override (check != null so an explicit empty string override never falls back to global templates, Astra R12-H7)
+        if (params.systemPromptOverride != null) {
           // Use the override instead of rendering child templates and parent template
           renderedPromptText = params.systemPromptOverride;
           this.logStatus(`   Using system prompt override for prompt "${prompt.Name}" (bypassing hierarchical template rendering)`, true, params);
@@ -828,12 +839,39 @@ export class AIPromptRunner extends BaseModelRunner {
 
         // Create parent prompt run for the final composed prompt execution
         parentPromptRun = await this.createPromptRun(prompt, selection.model, params, renderedPromptText, startTime, params.override?.vendorId, selection.selectionInfo);
+        trackPromptRun(parentPromptRun);
       } else if (prompt.TemplateID && (!params.conversationMessages || params.templateMessageRole !== 'none')) {
-        // Check if we have a system prompt override
-        if (params.systemPromptOverride) {
+        // Check if we have a system prompt override (check != null so explicit empty string override never falls back to global templates, Astra R12-H7)
+        if (params.systemPromptOverride != null) {
           // Use the override instead of rendering the template
           renderedPromptText = params.systemPromptOverride;
           this.logStatus(`   Using system prompt override for prompt "${prompt.Name}" (bypassing template rendering)`, true, params);
+        } else if (this.isSecondaryTemplateProvider(this.resolveEffectiveProvider(params))) {
+          const effectiveProvider = this.resolveEffectiveProvider(params)!;
+          // Astra R12-H6/H7 / R13-H3 / Opus R12-H3: Load and render templates strictly from the executing
+          // secondary provider while preserving system placeholders, autoescape, and native rerenders.
+          const loaded = await LoadAndExpandSecondaryProviderTemplate(
+            effectiveProvider,
+            params.contextUser,
+            prompt.TemplateID,
+            prompt.Name,
+          );
+          const renderedPrompt = await this.renderSecondaryExpandedTemplate(loaded, prompt.Name, params);
+          if (!renderedPrompt.Success) {
+            throw new Error(`Failed to render template for prompt ${prompt.Name}: ${renderedPrompt.Message}`);
+          }
+          renderedPromptText = renderedPrompt.Output;
+          this.registerNativeRerender(params, async (data) => {
+            const rerendered = await this.renderSecondaryExpandedTemplate(
+              loaded,
+              prompt.Name,
+              this.withPromptData(params, data),
+            );
+            if (!rerendered.Success) {
+              throw new Error(`Failed to re-render template for prompt ${prompt.Name}: ${rerendered.Message}`);
+            }
+            return rerendered.Output;
+          });
         } else {
           // Regular template rendering mode
           // Initialize template engine
@@ -887,10 +925,10 @@ export class AIPromptRunner extends BaseModelRunner {
       let result: AIPromptRunResult<T>;
       if (shouldUseParallelExecution) {
         // Use parallel execution path — pass full selection through
-        result = await this.executePromptInParallel<T>(prompt, renderedPromptText, params, startTime, parentPromptRun, selection);
+        result = await this.executePromptInParallel<T>(prompt, renderedPromptText, params, startTime, parentPromptRun, selection, trackPromptRun);
       } else {
         // Use traditional single execution path — pass full selection through
-        result = await this.executeSinglePrompt<T>(prompt, renderedPromptText, params, startTime, parentPromptRun, selection);
+        result = await this.executeSinglePrompt<T>(prompt, renderedPromptText, params, startTime, parentPromptRun, selection, trackPromptRun);
       }
 
       // Note: With template composition, we only execute once so no rollup calculations needed
@@ -933,36 +971,24 @@ export class AIPromptRunner extends BaseModelRunner {
 
       const endTime = new Date();
       const executionTimeMS = endTime.getTime() - startTime.getTime();
+      const errorMessage = error instanceof Error ? error.message : String(error);
+      const isCancelled = this.isCancellation(error, params);
 
-      // Update prompt run with error if it was created
+      // Finalize the prompt run on the save queue if one was created before the failure
       if (promptRun) {
         const isRedactedLog = AIPromptRunner._redactedRunLogs.has(promptRun);
-        promptRun.CompletedAt = endTime;
-        promptRun.ExecutionTimeMS = executionTimeMS;
-        promptRun.Success = false;
-        promptRun.Result = isRedactedLog ? AIPromptRunner.REDACTED_BLIND_LOG_MARKER : `ERROR: ${error.message}`;
-        
-        // Set Status and Cancelled based on error type
-        if (error.message.includes('cancelled')) {
-          promptRun.Status = 'Cancelled';
-          promptRun.Cancelled = true;
-          promptRun.CancellationReason = 'user_requested';
-        } else {
-          promptRun.Status = 'Failed';
-          promptRun.ErrorDetails = isRedactedLog ? AIPromptRunner.REDACTED_BLIND_LOG_MARKER : error.message;
-        }
-        
-        const saveResult = await promptRun.Save({ SaveReturnMode: 'datestamps_only' });
-        if (!saveResult) {
-          this.logError(`Failed to save error to AIPromptRun: ${promptRun.LatestResult?.CompleteMessage || 'Unknown error'}`, {
-            category: 'PromptRunSave',
-            metadata: {
-              promptRunId: promptRun.ID,
-              errorMessage: promptRun.LatestResult?.CompleteMessage
-            },
-            maxErrorLength: params.maxErrorLength
-          });
-        }
+        await this.FinalizeRunRecord(promptRun, false, endTime, executionTimeMS, (run) => {
+          run.Result = isRedactedLog ? AIPromptRunner.REDACTED_BLIND_LOG_MARKER : `ERROR: ${errorMessage}`;
+          if (isCancelled) {
+            run.Status = 'Cancelled';
+            run.Cancelled = true;
+            run.CancellationReason = 'user_requested';
+          } else {
+            run.Status = 'Failed';
+            run.ErrorMessage = isRedactedLog ? AIPromptRunner.REDACTED_BLIND_LOG_MARKER : errorMessage;
+            run.ErrorDetails = isRedactedLog ? AIPromptRunner.REDACTED_BLIND_LOG_MARKER : errorMessage;
+          }
+        });
       }
 
       // Classify the error so downstream consumers (e.g., isFatalPromptError) can
@@ -971,13 +997,14 @@ export class AIPromptRunner extends BaseModelRunner {
 
       const errorResult: AIPromptRunResult<T> = {
         success: false,
-        errorMessage: error.message,
+        ...(isCancelled ? { status: 'Cancelled' as const, cancelled: true, cancellationReason: 'user_requested' as const } : {}),
+        errorMessage,
         promptRun,
         executionTimeMS,
         // Preserve the original exception on the ChatResult so typed failures (e.g.
         // AIPromptTimeoutError from an exceeded AIPrompt.TimeoutMS) survive to the caller
         // instead of being flattened into a string.
-        chatResult: { success: false, errorMessage: error.message, errorInfo, exception: error } as ChatResult,
+        chatResult: { success: false, errorMessage, errorInfo, exception: error } as ChatResult,
         tokensUsed: 0,
         combinedTokensUsed: 0
       };
@@ -1000,7 +1027,8 @@ export class AIPromptRunner extends BaseModelRunner {
     params: AIPromptParams,
     startTime: Date,
     existingPromptRun?: MJAIPromptRunEntityExtended,
-    existingSelection?: ModelSelectionResult
+    existingSelection?: ModelSelectionResult,
+    onPromptRunTracked?: (run: MJAIPromptRunEntityExtended) => void
   ): Promise<AIPromptRunResult<T>> {
     // Check for cancellation before model selection
     if (params.cancellationToken?.aborted) {
@@ -1050,6 +1078,7 @@ export class AIPromptRunner extends BaseModelRunner {
 
     // Use existing prompt run if provided (hierarchical case) or create new one
     const promptRun = existingPromptRun || await this.createPromptRun(prompt, selectedModel, params, renderedPromptText, startTime, params.override?.vendorId, modelSelectionInfo, params.RunType);
+    onPromptRunTracked?.(promptRun);
 
     // Check for cancellation before model execution
     if (params.cancellationToken?.aborted) {
@@ -1147,7 +1176,8 @@ export class AIPromptRunner extends BaseModelRunner {
     params: AIPromptParams,
     startTime: Date,
     existingPromptRun?: MJAIPromptRunEntityExtended,
-    existingSelection?: ModelSelectionResult
+    existingSelection?: ModelSelectionResult,
+    onPromptRunTracked?: (run: MJAIPromptRunEntityExtended) => void
   ): Promise<AIPromptRunResult<T>> {
     // Check for cancellation before starting parallel execution
     if (params.cancellationToken?.aborted) {
@@ -1170,6 +1200,7 @@ export class AIPromptRunner extends BaseModelRunner {
         model: existingSelection.model,
         executionGroup: 0,
         priority: 1,
+        vendorId: existingSelection.selectionInfo?.vendorSelected?.ID ?? params.override?.vendorId,
         vendorDriverClass: existingSelection.vendorDriverClass,
         vendorApiName: existingSelection.vendorApiName,
         conversationMessages: params.conversationMessages || [],
@@ -1246,15 +1277,20 @@ export class AIPromptRunner extends BaseModelRunner {
       existingSelection?.selectionInfo,
       'ParallelParent',
     );
+    onPromptRunTracked?.(consolidatedPromptRun);
     consolidatedPromptRun.RunType = 'ParallelParent';
     consolidatedPromptRun.WasSelectedResult = false;
 
-    // Execute tasks in parallel - pass consolidatedPromptRun.ID as parentPromptRunId
+    // Await parent INSERT settlement so child runs never violate FK_AIPromptRun_ParentID
+    await this._promptRunQueue.Settled(consolidatedPromptRun);
+    const parentPromptRunIdForChildren = consolidatedPromptRun.IsSaved === false ? undefined : consolidatedPromptRun.ID;
+
+    // Execute tasks in parallel - pass settled parentPromptRunId when persisted
     const parallelResult = await this.ParallelCoordinator.executeTasksInParallel(
       params,
       executionTasks,
       undefined,
-      consolidatedPromptRun.ID,
+      parentPromptRunIdForChildren,
       params.cancellationToken,
     );
 
@@ -1270,7 +1306,7 @@ export class AIPromptRunner extends BaseModelRunner {
 
     let selectedResult = successfulResults[0]; // Default to first
 
-    // Use result selector if configured - pass consolidatedPromptRun.ID and contextUser
+    // Use result selector if configured - pass settled parentPromptRunId and contextUser
     if (successfulResults.length > 1 && prompt.ResultSelectorPromptID) {
       const selectionConfig: ResultSelectionConfig = {
         method: 'PromptSelector',
@@ -1280,7 +1316,7 @@ export class AIPromptRunner extends BaseModelRunner {
       const aiSelectedResult = await this.ParallelCoordinator.selectBestResult(
         successfulResults,
         selectionConfig,
-        consolidatedPromptRun.ID,
+        parentPromptRunIdForChildren,
         params.cancellationToken,
         params.contextUser,
         this.nestedPromptScope(params),
@@ -1606,6 +1642,11 @@ export class AIPromptRunner extends BaseModelRunner {
 
     //this.logStatus(`🔄 Rendering ${childPrompts.length} child prompt templates in parallel`, true, params);
 
+    // Astra R14-H4: Resolve parent's effective execution provider ONCE so omitting childPrompt.provider
+    // inherits the parent's explicit secondary provider instead of falling back to runner.Provider.
+    const parentEffectiveProvider = this.resolveEffectiveProvider(params);
+    const parentIsSecondary = this.isSecondaryTemplateProvider(parentEffectiveProvider);
+
     // Render all child prompt templates in parallel at this level
     const childRenderingPromises = childPrompts.map(async (childParam) => {
       try {
@@ -1614,12 +1655,33 @@ export class AIPromptRunner extends BaseModelRunner {
           throw new Error('Child prompt template rendering was cancelled');
         }
 
+        const explicitChildProvider = childParam.childPrompt.provider;
+        if (parentIsSecondary && explicitChildProvider && parentEffectiveProvider) {
+          const sameProvider =
+            explicitChildProvider === parentEffectiveProvider ||
+            Boolean(
+              explicitChildProvider.InstanceConnectionString?.trim() &&
+              parentEffectiveProvider.InstanceConnectionString?.trim() &&
+              explicitChildProvider.InstanceConnectionString.trim() === parentEffectiveProvider.InstanceConnectionString.trim(),
+            );
+          if (!sameProvider) {
+            throw new Error(
+              `Conflicting explicit provider on child prompt "${childParam.childPrompt.prompt?.Name ?? childParam.parentPlaceholder}" refused under secondary-provider isolation.`,
+            );
+          }
+        }
+        const effectiveChildProvider = explicitChildProvider ?? parentEffectiveProvider;
+        const childPropagatedParams: AIPromptParams =
+          effectiveChildProvider && params.provider !== effectiveChildProvider
+            ? Object.assign(Object.create(Object.getPrototypeOf(params) as object), params, { provider: effectiveChildProvider })
+            : params;
+
         // First, recursively render any grandchild prompt templates
         let childData = { ...childParam.childPrompt.data };
         if (childParam.childPrompt.childPrompts && childParam.childPrompt.childPrompts.length > 0) {
           const grandchildResults = await this.renderChildPromptTemplates(
             childParam.childPrompt.childPrompts,
-            params,
+            childPropagatedParams,
             cancellationToken
           );
           
@@ -1634,15 +1696,6 @@ export class AIPromptRunner extends BaseModelRunner {
         let renderedChildTemplate = '';
         
         if (childPrompt.TemplateID) {
-          // Initialize template engine if not already done
-          await this._templateEngine.Config(false, params.contextUser);
-          
-          // Load the template for the child prompt
-          const template = await this.loadTemplate(childPrompt.TemplateID, params.contextUser);
-          if (!template) {
-            throw new Error(`Template with ID ${childPrompt.TemplateID} not found for child prompt ${childPrompt.Name}`);
-          }
-
           // Merge child data with original params context
           const mergedChildData = {
             ...params.data,           // Original context
@@ -1650,44 +1703,84 @@ export class AIPromptRunner extends BaseModelRunner {
             ...childParam.childPrompt.templateData  // Child template data
           };
 
-          // Render the child template
-          const childRenderResult = await this.renderPromptTemplate(template, {
-            ...params, // spread original params
-            prompt: childPrompt, // THEN, override the prompt for child so we get child related OUTPUT_EXAMPLE and anything else along those lines
-            data: mergedChildData,
-            templateData: childParam.childPrompt.templateData
-          });
-          
-          if (!childRenderResult.Success) {
-            // Surface as much diagnostic detail as we have. The nunjucks
-            // error string usually carries `[Line X, Column Y]` already;
-            // we add the template name, content ID, and the surrounding
-            // line of template source so the server log doubles as a
-            // "what line in which template" pointer instead of just
-            // "render failed".
-            const tplContent = template.GetHighestPriorityContent();
-            const sourceExcerpt = this.extractTemplateSourceExcerpt(
-                tplContent?.TemplateText,
-                childRenderResult.Message,
+          if (this.isSecondaryTemplateProvider(effectiveChildProvider)) {
+            const loadedChild = await LoadAndExpandSecondaryProviderTemplate(
+              effectiveChildProvider!,
+              params.contextUser,
+              childPrompt.TemplateID,
+              childPrompt.Name,
             );
-            const dataKeys = Object.keys(mergedChildData).join(', ');
-            const detail =
-                `child="${childPrompt.Name}" ` +
-                `placeholder="${childParam.parentPlaceholder}" ` +
-                `templateId=${childPrompt.TemplateID} ` +
-                `contentId=${tplContent?.ID ?? 'n/a'} ` +
-                `dataKeys=[${dataKeys}]` +
-                (sourceExcerpt ? `\n  near: ${sourceExcerpt}` : '');
-            console.error(`[ChildTemplateRender] FAILED — ${childRenderResult.Message}`);
-            console.error(`[ChildTemplateRender] Context: ${detail}`);
-            throw new Error(
+            const childRenderResult = await this.renderSecondaryExpandedTemplate(
+              loadedChild,
+              childPrompt.Name,
+              {
+                ...childPropagatedParams,
+                prompt: childPrompt,
+                data: mergedChildData,
+                templateData: childParam.childPrompt.templateData,
+              },
+            );
+            if (!childRenderResult.Success) {
+              const sourceExcerpt = this.extractTemplateSourceExcerpt(
+                loadedChild.ExpandedText,
+                childRenderResult.Message,
+              );
+              throw new Error(
                 `Failed to render child template for prompt "${childPrompt.Name}" ` +
                 `(placeholder="${childParam.parentPlaceholder}"): ${childRenderResult.Message}` +
                 (sourceExcerpt ? `\n  near: ${sourceExcerpt}` : ''),
-            );
-          }
+              );
+            }
+            renderedChildTemplate = childRenderResult.Output;
+          } else {
+            // Initialize template engine if not already done
+            await this._templateEngine.Config(false, params.contextUser);
 
-          renderedChildTemplate = childRenderResult.Output;
+            // Load the template for the child prompt
+            const template = await this.loadTemplate(childPrompt.TemplateID, params.contextUser);
+            if (!template) {
+              throw new Error(`Template with ID ${childPrompt.TemplateID} not found for child prompt ${childPrompt.Name}`);
+            }
+
+            // Render the child template
+            const childRenderResult = await this.renderPromptTemplate(template, {
+              ...params, // spread original params
+              prompt: childPrompt, // THEN, override the prompt for child so we get child related OUTPUT_EXAMPLE and anything else along those lines
+              data: mergedChildData,
+              templateData: childParam.childPrompt.templateData
+            });
+
+            if (!childRenderResult.Success) {
+              // Surface as much diagnostic detail as we have. The nunjucks
+              // error string usually carries `[Line X, Column Y]` already;
+              // we add the template name, content ID, and the surrounding
+              // line of template source so the server log doubles as a
+              // "what line in which template" pointer instead of just
+              // "render failed".
+              const tplContent = template.GetHighestPriorityContent();
+              const sourceExcerpt = this.extractTemplateSourceExcerpt(
+                  tplContent?.TemplateText,
+                  childRenderResult.Message,
+              );
+              const dataKeys = Object.keys(mergedChildData).join(', ');
+              const detail =
+                  `child="${childPrompt.Name}" ` +
+                  `placeholder="${childParam.parentPlaceholder}" ` +
+                  `templateId=${childPrompt.TemplateID} ` +
+                  `contentId=${tplContent?.ID ?? 'n/a'} ` +
+                  `dataKeys=[${dataKeys}]` +
+                  (sourceExcerpt ? `\n  near: ${sourceExcerpt}` : '');
+              console.error(`[ChildTemplateRender] FAILED — ${childRenderResult.Message}`);
+              console.error(`[ChildTemplateRender] Context: ${detail}`);
+              throw new Error(
+                  `Failed to render child template for prompt "${childPrompt.Name}" ` +
+                  `(placeholder="${childParam.parentPlaceholder}"): ${childRenderResult.Message}` +
+                  (sourceExcerpt ? `\n  near: ${sourceExcerpt}` : ''),
+              );
+            }
+
+            renderedChildTemplate = childRenderResult.Output;
+          }
         } else {
           // If no template, use empty string (child might be using conversation messages)
           renderedChildTemplate = '';
@@ -1797,6 +1890,27 @@ export class AIPromptRunner extends BaseModelRunner {
     }
 
     try {
+      const effectiveProvider = this.resolveEffectiveProvider(params);
+      if (this.isSecondaryTemplateProvider(effectiveProvider)) {
+        const loaded = await LoadAndExpandSecondaryProviderTemplate(
+          effectiveProvider!,
+          params.contextUser,
+          prompt.TemplateID,
+          prompt.Name,
+        );
+        this.logStatus(`   🔧 ${prompt.Name} [Rendering Secondary-Provider Prompt Template]`, true, params);
+        const renderedPrompt = await this.renderSecondaryExpandedTemplate(
+          loaded,
+          prompt.Name,
+          params,
+          childTemplates,
+        );
+        if (!renderedPrompt.Success) {
+          throw new Error(`Failed to render template for prompt ${prompt.Name}: ${renderedPrompt.Message}`);
+        }
+        return renderedPrompt.Output;
+      }
+
       // Initialize template engine
       await this._templateEngine.Config(false, params.contextUser);
 
@@ -2189,6 +2303,61 @@ export class AIPromptRunner extends BaseModelRunner {
     if (!content) throw new Error(`No content found for template ${template.Name}`);
     if (!this.CanRenderTemplate(template, content)) throw new AIPromptTemplateBlockedError('Template blocked by the prompt runner.');
     return content;
+  }
+
+  private isSecondaryTemplateProvider(provider?: IMetadataProvider | null): boolean {
+    const effectiveProvider = provider ?? this._provider;
+    if (!effectiveProvider) {
+      return false;
+    }
+    // Opus R13-H1: compare against TemplateEngineBase.Instance (which owns ProviderToUse), not TemplateEngineServer.
+    return (
+      IsSecondaryProviderRelativeToEngine(TemplateEngineBase.Instance, effectiveProvider) ||
+      IsSecondaryProviderRelativeToEngine(AIEngine.Instance, effectiveProvider)
+    );
+  }
+
+  private async renderSecondaryExpandedTemplate(
+    loaded: ExpandedSecondaryProviderTemplate,
+    promptName: string,
+    params: AIPromptParams,
+    childTemplates?: Record<string, string>,
+  ): Promise<TemplateRenderResult> {
+    // Astra R14-M2 / R15-M5: Enforce the exact same CanRenderTemplate authorization hook as primary rendering,
+    // supplying a complete template policy object carrying Content + Params arrays.
+    if (
+      !this.CanRenderTemplate(
+        BuildSecondaryTemplatePolicyEntity(loaded),
+        loaded.ContentRecord as unknown as MJTemplateContentEntity,
+      )
+    ) {
+      throw new AIPromptTemplateBlockedError('Template blocked by the prompt runner.');
+    }
+    const systemPlaceholders = await SystemPlaceholderManager.resolveAllPlaceholders(params);
+    const rawData: Record<string, unknown> = {
+      ...systemPlaceholders,
+      ...(params.data as Record<string, unknown> | undefined),
+      ...(childTemplates ?? {}),
+      ...(params.templateData as Record<string, unknown> | undefined),
+    };
+    const mergedData = ApplySecondaryTemplateParamDefaults(loaded.Params, loaded.ContentRecord.ID, rawData);
+    EnsureSecondaryTemplateNunjucksReady(this._templateEngine);
+    const renderResult = await this._templateEngine.RenderTemplateSimple(
+      loaded.ExpandedText,
+      mergedData,
+      AIPromptRunner.RenderOptions(params),
+    );
+    if (!renderResult.Success) {
+      return renderResult;
+    }
+    if (typeof renderResult.Output !== 'string') {
+      return {
+        Success: false,
+        Output: '',
+        Message: `Secondary-provider template rendering for prompt '${promptName}' produced non-string output.`,
+      };
+    }
+    return renderResult;
   }
 
   /**
@@ -2718,8 +2887,10 @@ export class AIPromptRunner extends BaseModelRunner {
 
   private nestedPromptScope(params: AIPromptParams) {
     const scope = PickPromptExecutionScope(params);
+    const effectiveProvider = this.resolveEffectiveProvider(params);
+    const scoped = effectiveProvider && !scope.provider ? { ...scope, provider: effectiveProvider } : scope;
     const policy = ConfiguredPIIPolicy(params);
-    return policy ? { ...scope, piiPolicy: policy } : scope;
+    return policy ? { ...scoped, piiPolicy: policy } : scoped;
   }
 
   /** Include a native assistant prefill in the same detection batch as the message history. */
@@ -4865,6 +5036,15 @@ export class AIPromptRunner extends BaseModelRunner {
       }
 
       // Step 3: Use AI to repair the JSON
+      // Opus R12-H2 / Astra R12-H5 / R13-H3: Refuse nested global-engine AI JSON repair on secondary
+      // database providers so tenant JSON cannot be dispatched to a primary-DB model/vendor.
+      const effectiveProvider = this.resolveEffectiveProvider(params);
+      if (IsSecondaryProviderRelativeToEngine(AIEngine.Instance, effectiveProvider)) {
+        throw new Error(
+          `AI-based JSON repair is disabled on secondary database providers to prevent unisolated global model/vendor dispatch. Original error: ${trueError}`,
+        );
+      }
+
       this.logStatus('   🤖 JSON5 and lexical repair failed, attempting AI-based JSON repair...', true, params);
 
       try {

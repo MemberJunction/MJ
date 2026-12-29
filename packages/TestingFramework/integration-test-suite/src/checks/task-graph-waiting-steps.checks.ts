@@ -1,5 +1,5 @@
 /**
- * @fileoverview IT180 — waiting steps (External, Wait, provider-Human) executed by the real dispatcher
+ * @fileoverview IT180 — waiting steps (External, Enqueue, Wait, provider-Human) executed by the real dispatcher
  * against a live database.
  *
  * Each check submits a graph, starts a dispatcher with a stub agent runner (no model calls), and
@@ -21,6 +21,7 @@ import {
     type TaskGraphSpecNode,
 } from '@memberjunction/ai-core-plus';
 import {
+    TaskGraphQueueRegistry,
     TaskGraphWaitingSteps,
     WAITING_STEP_MARKER,
     type TaskAgentRunner,
@@ -326,6 +327,48 @@ export const TaskGraphWaitingStepChecks: NamedCheck[] = [
             AssertEqual(taintSeenBy((await childNamed(ctx, parentID, 'WS7 After')).ID), false,
                 'a release with no payload brings nothing in from outside, so the step after it runs clean');
             console.log('      → released by task ID; downstream ran clean');
+        },
+    },
+
+    {
+        Id: 'task-graph-waiting-steps.WS8',
+        Name: 'WS8: an Enqueue step sends one message and completes on its worker\'s report, and a cancel ends a waiting graph',
+        RequiresMutation: true,
+        Fn: async (ctx: IntegrationCheckContext) => {
+            const sent: string[] = [];
+            const hostPublisher = TaskGraphQueueRegistry.Instance.Publisher;
+            TaskGraphQueueRegistry.Instance.RegisterPublisher({
+                Publish: async (requests) => {
+                    sent.push(...requests.map((request) => request.CorrelationId));
+                    return requests.map((request) => ({ WorkItemId: request.IdempotencyKey, Status: 'Accepted' }));
+                },
+            });
+            try {
+                const parentID = await submit(ctx, {
+                    workflowName: 'mj-it-enqueue (safe to delete)',
+                    tasks: [{ tempId: 'q', name: 'WS8 Enqueue', description: 'q', kind: 'Enqueue', configuration: { topic: 'mj.it' }, dependsOn: [] }],
+                });
+                const parent = await withDispatcher(ctx, 'it-ws8', async () => {
+                    await waitFor(async () => sent.length, (n) => n > 0, 'the Enqueue step sent no message');
+                    const result = await TaskGraphWaitingSteps.CompleteWaitingStep({ CorrelationKey: sent[0], Payload: { handled: true } }, ctx.Provider, ctx.User);
+                    Assert(result.Success, `the worker's report failed: ${result.ErrorMessage}`);
+                    return waitForParent(ctx, parentID);
+                });
+                AssertEqual(sent.length, 1, 'the step sends its message once');
+                AssertEqual(parent.Status, 'Complete', 'the graph completes after the report');
+                AssertEqual(parse((await childNamed(ctx, parentID, 'WS8 Enqueue')).OutputPayload)['handled'], true, 'the report becomes the step output');
+            } finally {
+                TaskGraphQueueRegistry.Instance.RegisterPublisher(hostPublisher);
+            }
+
+            const waitingID = await submit(ctx, {
+                workflowName: 'mj-it-cancel-waiting (safe to delete)',
+                tasks: [{ tempId: 'x', name: 'WS8 Await', description: 'await', kind: 'External', configuration: { domain: 'it', correlationKey: `it-ws8-${RUN_TAG}` }, dependsOn: [] }],
+            });
+            const cancelled = await FIXTURE.Cancel(ctx, waitingID);
+            Assert(cancelled.Success, `cancel failed: ${cancelled.ErrorMessage}`);
+            AssertEqual((await childNamed(ctx, waitingID, 'WS8 Await')).Status, 'Cancelled', 'the waiting step is cancelled');
+            console.log('      → one message, completed on the report; a waiting graph was cancelled');
         },
     },
 ];
