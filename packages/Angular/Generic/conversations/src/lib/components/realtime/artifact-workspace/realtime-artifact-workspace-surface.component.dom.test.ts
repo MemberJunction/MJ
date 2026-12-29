@@ -9,10 +9,11 @@ import { renderComponentFixture, query, queryAll, text, click } from '@memberjun
 import { RealtimeArtifactWorkspaceSurfaceComponent } from './realtime-artifact-workspace-surface.component';
 import { ArtifactWorkspaceChannel } from './artifact-workspace-channel';
 import { ArtifactWorkspaceEngine } from './artifact-workspace-engine';
-import type {
-  ArtifactSelectionAnchor,
-  ArtifactViewerNavigationAnchor,
-  ArtifactWorkspaceViewMode,
+import {
+  IsCollaborativeArtifactDescriptor,
+  type ArtifactSelectionAnchor,
+  type ArtifactViewerNavigationAnchor,
+  type ArtifactWorkspaceViewMode,
 } from './artifact-workspace-types';
 import { MakeContext, type ChannelLog } from '../../../../__tests__/helpers/interactive-component-fixtures';
 
@@ -258,5 +259,94 @@ describe('RealtimeArtifactWorkspaceSurfaceComponent (DOM)', () => {
       sub.unsubscribe();
       channel.Dispose();
     }
+  });
+
+  it('recognizes Media, Image Production, Video Production, and Audio Production artifacts and forwards TimelineRange / ImageRegion anchors', async () => {
+    expect(IsCollaborativeArtifactDescriptor('Media')).toBe(true);
+    expect(IsCollaborativeArtifactDescriptor('Image Production')).toBe(true);
+    expect(IsCollaborativeArtifactDescriptor('Video Production')).toBe(true);
+    expect(IsCollaborativeArtifactDescriptor('Audio Production')).toBe(true);
+    expect(IsCollaborativeArtifactDescriptor(undefined, 'MediaStudioViewerPlugin')).toBe(true);
+    expect(IsCollaborativeArtifactDescriptor(undefined, 'VideoProductionViewerPlugin')).toBe(true);
+
+    const channel = new ArtifactWorkspaceChannel();
+    const log: ChannelLog = { Notes: [] };
+    await channel.Initialize(MakeContext(log));
+
+    expect(
+      channel.AcceptsDelegationArtifacts(
+        [
+          {
+            ArtifactID: '33333333-3333-4333-8333-333333333333',
+            ArtifactVersionID: '44444444-4444-4444-8444-444444444444',
+            Name: 'Q3 Hero Image',
+            ArtifactTypeName: 'Image Production',
+            DriverClass: 'MediaStudioViewerPlugin',
+          },
+        ],
+        {},
+      ),
+    ).toBe(true);
+
+    const mediaRec = channel.Engine.AddOrFocus({
+      ArtifactID: '33333333-3333-4333-8333-333333333333',
+      ArtifactVersionID: '44444444-4444-4444-8444-444444444444',
+      VersionNumber: 1,
+      Name: 'Q3 Executive Briefing',
+      ArtifactTypeName: 'Audio Production',
+      DriverClass: 'MediaStudioViewerPlugin',
+      CanEdit: true,
+    });
+
+    const f = renderComponentFixture(RealtimeArtifactWorkspaceSurfaceComponent, {
+      providers: [],
+      setup: (instance) => {
+        channel.BindSurface(instance);
+        instance.CurrentUser = TEST_USER;
+      },
+    });
+
+    expect(f.componentInstance.IconForType(mediaRec)).toBe('fa-solid fa-microphone-lines');
+    expect(
+      f.componentInstance.IconForType({ ...mediaRec, ArtifactTypeName: 'Image Production' }),
+    ).toBe('fa-solid fa-wand-magic-sparkles');
+    expect(
+      f.componentInstance.IconForType({ ...mediaRec, ArtifactTypeName: 'Video Production' }),
+    ).toBe('fa-solid fa-clapperboard');
+
+    const viewerDebug = f.debugElement.query((d) => d.componentInstance instanceof StubArtifactViewerPanelComponent);
+    const viewer = viewerDebug.componentInstance as StubArtifactViewerPanelComponent;
+
+    const tlRes = await channel.ApplyVerb(
+      'navigate_to_anchor',
+      { beatId: 'beat-2', startOffsetTicks: 1000, endOffsetTicks: 4000 },
+      'agent',
+      mediaRec.InstanceID,
+    );
+    expect(tlRes.Success).toBe(true);
+    f.detectChanges();
+    expect(viewer.navigationAnchor).toMatchObject({
+      AnchorType: 'TimelineRange',
+      BeatID: 'beat-2',
+      StartOffsetTicks: 1000,
+      EndOffsetTicks: 4000,
+    });
+
+    const imgRes = await channel.ApplyVerb(
+      'navigate_to_anchor',
+      { variantId: 'var-1', regionX: 0.35, regionY: 0.65 },
+      'agent',
+      mediaRec.InstanceID,
+    );
+    expect(imgRes.Success).toBe(true);
+    f.detectChanges();
+    expect(viewer.navigationAnchor).toMatchObject({
+      AnchorType: 'ImageRegion',
+      VariantID: 'var-1',
+      RegionX: 0.35,
+      RegionY: 0.65,
+    });
+
+    channel.Dispose();
   });
 });

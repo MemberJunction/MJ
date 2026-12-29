@@ -1,4 +1,5 @@
 import { CompositeKey } from '@memberjunction/core';
+import type { NavigationRequest } from '@memberjunction/ng-artifacts';
 import {
   ArtifactPreviewSnapshot,
   type ArtifactTypeThumbnailMode,
@@ -195,13 +196,14 @@ export interface LibraryWorkspaceState {
  * Host navigation event emitted by `<mj-library-workspace>` for L3 surface routing (`NavigationService`).
  */
 export interface LibraryHostNavigationEvent {
-  Kind: 'entity-record' | 'conversation' | 'collection';
+  Kind: 'entity-record' | 'conversation' | 'collection' | 'navigation-request';
   EntityName?: string;
   CompositeKey?: CompositeKey;
   ConversationId?: string;
   CollectionId?: string;
   ArtifactId?: string;
   VersionNumber?: number;
+  NavigationRequest?: NavigationRequest;
 }
 
 /**

@@ -119,6 +119,7 @@ import type {
   MJArchiveRunEntityType,
   MJArtifactGuestShareLinkEntityType,
   MJArtifactPermissionEntityType,
+  MJArtifactRenditionEntityType,
   MJArtifactTypeEntityType,
   MJArtifactUseEntityType,
   MJArtifactVersionAttributeEntityType,
@@ -24181,6 +24182,11 @@ export interface MJAIModelTypeEntity_RealtimeTurnDetectionSettings {
      */
     SilenceDurationMs?: number;
     /**
+     * After the assistant finishes speaking, how long (ms) the user may stay silent before the provider
+     * re-engages on its own; re-arms after every response. Server-VAD only; ignored without a mapping.
+     */
+    IdleTimeoutMs?: number;
+    /**
      * What a turn's input may include. Declaring it keeps Gemini 3.8 Live's every-frame default (billed,
      * and consuming context) a decision rather than an inherited cost. Ignored without a mapping.
      */
@@ -25055,6 +25061,11 @@ export interface MJAIModelVendorEntity_RealtimeTurnDetectionSettings {
      * eagerness knob (xAI).
      */
     SilenceDurationMs?: number;
+    /**
+     * After the assistant finishes speaking, how long (ms) the user may stay silent before the provider
+     * re-engages on its own; re-arms after every response. Server-VAD only; ignored without a mapping.
+     */
+    IdleTimeoutMs?: number;
     /**
      * What a turn's input may include. Declaring it keeps Gemini 3.8 Live's every-frame default (billed,
      * and consuming context) a decision rather than an inherited cost. Ignored without a mapping.
@@ -26122,6 +26133,11 @@ export interface MJAIModelEntity_RealtimeTurnDetectionSettings {
      * eagerness knob (xAI).
      */
     SilenceDurationMs?: number;
+    /**
+     * After the assistant finishes speaking, how long (ms) the user may stay silent before the provider
+     * re-engages on its own; re-arms after every response. Server-VAD only; ignored without a mapping.
+     */
+    IdleTimeoutMs?: number;
     /**
      * What a turn's input may include. Declaring it keeps Gemini 3.8 Live's every-frame default (billed,
      * and consuming context) a decision rather than an inherited cost. Ignored without a mapping.
@@ -27915,6 +27931,11 @@ export interface MJAIPromptModelEntity_RealtimeTurnDetectionSettings {
      * eagerness knob (xAI).
      */
     SilenceDurationMs?: number;
+    /**
+     * After the assistant finishes speaking, how long (ms) the user may stay silent before the provider
+     * re-engages on its own; re-arms after every response. Server-VAD only; ignored without a mapping.
+     */
+    IdleTimeoutMs?: number;
     /**
      * What a turn's input may include. Declaring it keeps Gemini 3.8 Live's every-frame default (billed,
      * and consuming context) a decision rather than an inherited cost. Ignored without a mapping.
@@ -30955,6 +30976,11 @@ export interface MJAIPromptEntity_RealtimeTurnDetectionSettings {
      * eagerness knob (xAI).
      */
     SilenceDurationMs?: number;
+    /**
+     * After the assistant finishes speaking, how long (ms) the user may stay silent before the provider
+     * re-engages on its own; re-arms after every response. Server-VAD only; ignored without a mapping.
+     */
+    IdleTimeoutMs?: number;
     /**
      * What a turn's input may include. Declaring it keeps Gemini 3.8 Live's every-frame default (billed,
      * and consuming context) a decision rather than an inherited cost. Ignored without a mapping.
@@ -34678,6 +34704,11 @@ export interface MJAIVendorEntity_RealtimeTurnDetectionSettings {
      * eagerness knob (xAI).
      */
     SilenceDurationMs?: number;
+    /**
+     * After the assistant finishes speaking, how long (ms) the user may stay silent before the provider
+     * re-engages on its own; re-arms after every response. Server-VAD only; ignored without a mapping.
+     */
+    IdleTimeoutMs?: number;
     /**
      * What a turn's input may include. Declaring it keeps Gemini 3.8 Live's every-frame default (billed,
      * and consuming context) a decision rather than an inherited cost. Ignored without a mapping.
@@ -42743,6 +42774,405 @@ export class MJArtifactPermissionEntity extends BaseEntity<MJArtifactPermissionE
     */
     get SharedByUser(): string | null {
         return this.Get('SharedByUser');
+    }
+}
+
+
+/**
+ * MJ: Artifact Renditions - strongly typed entity sub-class
+ * * Schema: __mj
+ * * Base Table: ArtifactRendition
+ * * Base View: vwArtifactRenditions
+ * * @description Tracks rendered or exported binary renditions derived from an ArtifactVersion (images, videos, audio briefings, documents, or other outputs). Stores direct MJ Storage file pointers via FileID (never inline base64 blobs) and optional published child ArtifactVersion links, keyed idempotently by (SourceArtifactVersionID, RecipeKey, InputDigest).
+ * * Primary Key: ID
+ * @extends {BaseEntity}
+ * @class
+ * @public
+ */
+@RegisterClass(BaseEntity, 'MJ: Artifact Renditions')
+export class MJArtifactRenditionEntity extends BaseEntity<MJArtifactRenditionEntityType> {
+    /**
+    * Loads the MJ: Artifact Renditions record from the database
+    * @param ID: string - primary key value to load the MJ: Artifact Renditions record.
+    * @param EntityRelationshipsToLoad - (optional) the relationships to load
+    * @returns {Promise<boolean>} - true if successful, false otherwise
+    * @public
+    * @async
+    * @memberof MJArtifactRenditionEntity
+    * @method
+    * @override
+    */
+    public async Load(ID: string, EntityRelationshipsToLoad?: string[]) : Promise<boolean> {
+        const compositeKey: CompositeKey = new CompositeKey();
+        compositeKey.KeyValuePairs.push({ FieldName: 'ID', Value: ID });
+        return await super.InnerLoad(compositeKey, EntityRelationshipsToLoad);
+    }
+
+    /**
+    * * Field Name: ID
+    * * Display Name: ID
+    * * SQL Data Type: uniqueidentifier
+    * * Default Value: newsequentialid()
+    */
+    get ID(): string {
+        return this.Get('ID');
+    }
+    set ID(value: string) {
+        this.Set('ID', value);
+    }
+
+    /**
+    * * Field Name: SourceArtifactVersionID
+    * * Display Name: Source Artifact Version ID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: Artifact Versions (vwArtifactVersions.ID)
+    * * Description: Foreign key to the source ArtifactVersion from which this rendition was produced.
+    */
+    get SourceArtifactVersionID(): string {
+        return this.Get('SourceArtifactVersionID');
+    }
+    set SourceArtifactVersionID(value: string) {
+        this.Set('SourceArtifactVersionID', value);
+    }
+
+    /**
+    * * Field Name: RecipeKey
+    * * Display Name: Recipe Key
+    * * SQL Data Type: nvarchar(128)
+    * * Description: Stable rendition recipe identifier describing the output preset or target (for example image-16x9-png, video-16x9-final, or audio-mp3-briefing).
+    */
+    get RecipeKey(): string {
+        return this.Get('RecipeKey');
+    }
+    set RecipeKey(value: string) {
+        this.Set('RecipeKey', value);
+    }
+
+    /**
+    * * Field Name: InputDigest
+    * * Display Name: Input Digest
+    * * SQL Data Type: nvarchar(64)
+    * * Description: SHA-256 hex digest of the resolved rendition inputs (spec, brand kit version, frozen data snapshot digest, speech stems, and renderer or model version) used for idempotent caching and deduplication.
+    */
+    get InputDigest(): string {
+        return this.Get('InputDigest');
+    }
+    set InputDigest(value: string) {
+        this.Set('InputDigest', value);
+    }
+
+    /**
+    * * Field Name: FileID
+    * * Display Name: File ID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: Files (vwFiles.ID)
+    * * Description: Optional foreign key to MJ: Files pointing directly to the rendered binary asset stored in MJ Storage. Sidecar files (poster PNG, captions VTT, waveform peaks JSON, masks) attach via MJ: File Entity Record Links.
+    */
+    get FileID(): string | null {
+        return this.Get('FileID');
+    }
+    set FileID(value: string | null) {
+        this.Set('FileID', value);
+    }
+
+    /**
+    * * Field Name: OutputArtifactVersionID
+    * * Display Name: Output Artifact Version ID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: Artifact Versions (vwArtifactVersions.ID)
+    * * Description: Optional foreign key to the published child ArtifactVersion (ContentMode = File) created when this rendition is promoted to a first-class Image, Video, Audio, or Document artifact.
+    */
+    get OutputArtifactVersionID(): string | null {
+        return this.Get('OutputArtifactVersionID');
+    }
+    set OutputArtifactVersionID(value: string | null) {
+        this.Set('OutputArtifactVersionID', value);
+    }
+
+    /**
+    * * Field Name: Status
+    * * Display Name: Status
+    * * SQL Data Type: nvarchar(32)
+    * * Default Value: Queued
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Cancelled
+    *   * Failed
+    *   * Preparing
+    *   * Published
+    *   * Queued
+    *   * Ready
+    *   * Rendering
+    *   * Reviewing
+    *   * Superseded
+    * * Description: Lifecycle status of the rendition job: Queued, Preparing, Rendering, Reviewing, Ready, Published, Failed, Cancelled, or Superseded.
+    */
+    get Status(): 'Cancelled' | 'Failed' | 'Preparing' | 'Published' | 'Queued' | 'Ready' | 'Rendering' | 'Reviewing' | 'Superseded' {
+        return this.Get('Status');
+    }
+    set Status(value: 'Cancelled' | 'Failed' | 'Preparing' | 'Published' | 'Queued' | 'Ready' | 'Rendering' | 'Reviewing' | 'Superseded') {
+        this.Set('Status', value);
+    }
+
+    /**
+    * * Field Name: MediaKind
+    * * Display Name: Media Kind
+    * * SQL Data Type: nvarchar(20)
+    * * Default Value: Other
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Audio
+    *   * Document
+    *   * Image
+    *   * Other
+    *   * Video
+    * * Description: High-level media category of the rendered output: Image, Video, Audio, Document, or Other.
+    */
+    get MediaKind(): 'Audio' | 'Document' | 'Image' | 'Other' | 'Video' {
+        return this.Get('MediaKind');
+    }
+    set MediaKind(value: 'Audio' | 'Document' | 'Image' | 'Other' | 'Video') {
+        this.Set('MediaKind', value);
+    }
+
+    /**
+    * * Field Name: Format
+    * * Display Name: Format
+    * * SQL Data Type: nvarchar(32)
+    * * Description: File format or container extension of the rendered output (for example png, webp, svg, mp4, webm, mp3, or wav).
+    */
+    get Format(): string | null {
+        return this.Get('Format');
+    }
+    set Format(value: string | null) {
+        this.Set('Format', value);
+    }
+
+    /**
+    * * Field Name: Width
+    * * Display Name: Width
+    * * SQL Data Type: int
+    * * Description: Output frame or image width in pixels, when applicable.
+    */
+    get Width(): number | null {
+        return this.Get('Width');
+    }
+    set Width(value: number | null) {
+        this.Set('Width', value);
+    }
+
+    /**
+    * * Field Name: Height
+    * * Display Name: Height
+    * * SQL Data Type: int
+    * * Description: Output frame or image height in pixels, when applicable.
+    */
+    get Height(): number | null {
+        return this.Get('Height');
+    }
+    set Height(value: number | null) {
+        this.Set('Height', value);
+    }
+
+    /**
+    * * Field Name: DurationSeconds
+    * * Display Name: Duration Seconds
+    * * SQL Data Type: decimal(10, 3)
+    * * Description: Playback duration in seconds (millisecond precision) for video or audio renditions.
+    */
+    get DurationSeconds(): number | null {
+        return this.Get('DurationSeconds');
+    }
+    set DurationSeconds(value: number | null) {
+        this.Set('DurationSeconds', value);
+    }
+
+    /**
+    * * Field Name: SizeBytes
+    * * Display Name: Size Bytes
+    * * SQL Data Type: bigint
+    * * Description: Rendered binary file size in bytes.
+    */
+    get SizeBytes(): number | null {
+        return this.Get('SizeBytes');
+    }
+    set SizeBytes(value: number | null) {
+        this.Set('SizeBytes', value);
+    }
+
+    /**
+    * * Field Name: RequestedByUserID
+    * * Display Name: Requested By User ID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: Users (vwUsers.ID)
+    * * Description: Foreign key to MJ: Users identifying the user who requested this rendition.
+    */
+    get RequestedByUserID(): string {
+        return this.Get('RequestedByUserID');
+    }
+    set RequestedByUserID(value: string) {
+        this.Set('RequestedByUserID', value);
+    }
+
+    /**
+    * * Field Name: EstimatedCost
+    * * Display Name: Estimated Cost
+    * * SQL Data Type: decimal(18, 6)
+    * * Description: Estimated monetary cost in USD calculated prior to rendering or generation.
+    */
+    get EstimatedCost(): number | null {
+        return this.Get('EstimatedCost');
+    }
+    set EstimatedCost(value: number | null) {
+        this.Set('EstimatedCost', value);
+    }
+
+    /**
+    * * Field Name: ActualCost
+    * * Display Name: Actual Cost
+    * * SQL Data Type: decimal(18, 6)
+    * * Description: Actual accrued monetary cost in USD recorded upon completion of rendering or generation.
+    */
+    get ActualCost(): number | null {
+        return this.Get('ActualCost');
+    }
+    set ActualCost(value: number | null) {
+        this.Set('ActualCost', value);
+    }
+
+    /**
+    * * Field Name: ContainsRestrictedData
+    * * Display Name: Contains Restricted Data
+    * * SQL Data Type: bit
+    * * Default Value: 0
+    * * Description: Indicates whether the rendered output incorporates restricted FLS or RLS protected data. When 1, widening sharing grants on the owning or published artifact requires entitlement verification under DataPolicyJSON.
+    */
+    get ContainsRestrictedData(): boolean {
+        return this.Get('ContainsRestrictedData');
+    }
+    set ContainsRestrictedData(value: boolean) {
+        this.Set('ContainsRestrictedData', value);
+    }
+
+    /**
+    * * Field Name: DataPolicyJSON
+    * * Display Name: Data Policy JSON
+    * * SQL Data Type: nvarchar(MAX)
+    * * Description: Optional JSON payload capturing restricted-data entitlement metadata, source entities/fields, allowed publisher or role policies, and audience governance rules for this rendition.
+    */
+    get DataPolicyJSON(): string | null {
+        return this.Get('DataPolicyJSON');
+    }
+    set DataPolicyJSON(value: string | null) {
+        this.Set('DataPolicyJSON', value);
+    }
+
+    /**
+    * * Field Name: EvidenceJSON
+    * * Display Name: Evidence JSON
+    * * SQL Data Type: nvarchar(MAX)
+    * * Description: Optional JSON payload storing render provenance, prompt run IDs, model/codec metadata, quality review scores, and sidecar manifests.
+    */
+    get EvidenceJSON(): string | null {
+        return this.Get('EvidenceJSON');
+    }
+    set EvidenceJSON(value: string | null) {
+        this.Set('EvidenceJSON', value);
+    }
+
+    /**
+    * * Field Name: ErrorMessage
+    * * Display Name: Error Message
+    * * SQL Data Type: nvarchar(MAX)
+    * * Description: Diagnostic error message recorded when the rendition fails or is aborted.
+    */
+    get ErrorMessage(): string | null {
+        return this.Get('ErrorMessage');
+    }
+    set ErrorMessage(value: string | null) {
+        this.Set('ErrorMessage', value);
+    }
+
+    /**
+    * * Field Name: StartedAt
+    * * Display Name: Started At
+    * * SQL Data Type: datetimeoffset
+    * * Description: UTC timestamp when rendition execution began.
+    */
+    get StartedAt(): Date | null {
+        return this.Get('StartedAt');
+    }
+    set StartedAt(value: Date | null) {
+        this.Set('StartedAt', value);
+    }
+
+    /**
+    * * Field Name: CompletedAt
+    * * Display Name: Completed At
+    * * SQL Data Type: datetimeoffset
+    * * Description: UTC timestamp when rendition execution reached a terminal state (Ready, Published, Failed, Cancelled, or Superseded).
+    */
+    get CompletedAt(): Date | null {
+        return this.Get('CompletedAt');
+    }
+    set CompletedAt(value: Date | null) {
+        this.Set('CompletedAt', value);
+    }
+
+    /**
+    * * Field Name: __mj_CreatedAt
+    * * Display Name: Created At
+    * * SQL Data Type: datetimeoffset
+    * * Default Value: getutcdate()
+    */
+    get __mj_CreatedAt(): Date {
+        return this.Get('__mj_CreatedAt');
+    }
+
+    /**
+    * * Field Name: __mj_UpdatedAt
+    * * Display Name: Updated At
+    * * SQL Data Type: datetimeoffset
+    * * Default Value: getutcdate()
+    */
+    get __mj_UpdatedAt(): Date {
+        return this.Get('__mj_UpdatedAt');
+    }
+
+    /**
+    * * Field Name: SourceArtifactVersion
+    * * Display Name: Source Artifact Version
+    * * SQL Data Type: nvarchar(255)
+    */
+    get SourceArtifactVersion(): string | null {
+        return this.Get('SourceArtifactVersion');
+    }
+
+    /**
+    * * Field Name: File
+    * * Display Name: File
+    * * SQL Data Type: nvarchar(500)
+    */
+    get File(): string | null {
+        return this.Get('File');
+    }
+
+    /**
+    * * Field Name: OutputArtifactVersion
+    * * Display Name: Output Artifact Version
+    * * SQL Data Type: nvarchar(255)
+    */
+    get OutputArtifactVersion(): string | null {
+        return this.Get('OutputArtifactVersion');
+    }
+
+    /**
+    * * Field Name: RequestedByUser
+    * * Display Name: Requested By User
+    * * SQL Data Type: nvarchar(100)
+    */
+    get RequestedByUser(): string | null {
+        return this.Get('RequestedByUser');
     }
 }
 
@@ -68468,16 +68898,18 @@ export class MJConversationEntity extends BaseEntity<MJConversationEntityType> {
     *   * DocBlock
     *   * Field
     *   * Group
+    *   * ImageRegion
     *   * Record
     *   * Section
     *   * SheetRange
     *   * SlideRegion
-    * * Description: Fine-grained anchor discriminator when this conversation acts as an inline comment thread on a linked record or artifact. NULL for standard chat conversations. Allowed values: Record (whole-record comment), Field (anchored to an EntityField), Section (anchored to a CollapsiblePanel section), Group (anchored to a left-nav rail group/tab), Contribution (anchored to a related-entity grid or form contribution), DocBlock (anchored to a document block in MJ Docs), SlideRegion (anchored to a slide or element in MJ Slides), SheetRange (anchored to a cell range in MJ Sheets). Requires LinkedEntityID and LinkedRecordID when non-null.
+    *   * TimelineRange
+    * * Description: Fine-grained anchor discriminator when this conversation acts as an inline comment thread on a linked record or artifact. NULL for standard chat conversations. Allowed values: Record (whole-record comment), Field (anchored to an EntityField), Section (anchored to a CollapsiblePanel section), Group (anchored to a left-nav rail group/tab), Contribution (anchored to a related-entity grid or form contribution), DocBlock (anchored to a document block in MJ Docs), SlideRegion (anchored to a slide or element in MJ Slides), SheetRange (anchored to a cell range in MJ Sheets), ImageRegion (anchored to a normalized region or pin on an Image Production variant), TimelineRange (anchored to a timecode interval on a Video or Audio Production). Requires LinkedEntityID and LinkedRecordID when non-null.
     */
-    get AnchorType(): 'Contribution' | 'DocBlock' | 'Field' | 'Group' | 'Record' | 'Section' | 'SheetRange' | 'SlideRegion' | null {
+    get AnchorType(): 'Contribution' | 'DocBlock' | 'Field' | 'Group' | 'ImageRegion' | 'Record' | 'Section' | 'SheetRange' | 'SlideRegion' | 'TimelineRange' | null {
         return this.Get('AnchorType');
     }
-    set AnchorType(value: 'Contribution' | 'DocBlock' | 'Field' | 'Group' | 'Record' | 'Section' | 'SheetRange' | 'SlideRegion' | null) {
+    set AnchorType(value: 'Contribution' | 'DocBlock' | 'Field' | 'Group' | 'ImageRegion' | 'Record' | 'Section' | 'SheetRange' | 'SlideRegion' | 'TimelineRange' | null) {
         this.Set('AnchorType', value);
     }
 
@@ -68485,7 +68917,7 @@ export class MJConversationEntity extends BaseEntity<MJConversationEntityType> {
     * * Field Name: AnchorKey
     * * Display Name: Anchor Key
     * * SQL Data Type: nvarchar(255)
-    * * Description: Identifier of the specific element within the linked record to which this conversation is anchored. For AnchorType = 'Field', stores EntityField.Name (for example 'AnnualRevenue'). For 'Section', stores the CollapsiblePanel SectionKey. For 'Group', stores the form nav GroupKey. For 'Contribution', stores the contribution or related-grid key. For 'DocBlock', 'SlideRegion', or 'SheetRange', stores the block ID, slide/region key, or A1 cell range. NULL when AnchorType is NULL or 'Record'.
+    * * Description: Identifier of the specific element within the linked record to which this conversation is anchored. For AnchorType = 'Field', stores EntityField.Name (for example 'AnnualRevenue'). For 'Section', stores the CollapsiblePanel SectionKey. For 'Group', stores the form nav GroupKey. For 'Contribution', stores the contribution or related-grid key. For 'DocBlock', 'SlideRegion', 'SheetRange', 'ImageRegion', or 'TimelineRange', stores the block ID, slide/region key, A1 cell range, normalized image region key, or timeline range key. NULL when AnchorType is NULL or 'Record'.
     */
     get AnchorKey(): string | null {
         return this.Get('AnchorKey');

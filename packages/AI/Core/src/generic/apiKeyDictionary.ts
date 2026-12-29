@@ -190,3 +190,44 @@ export type AIAPIKeyResolver = (driverClass: string) => string | undefined;
 export function MakeAIAPIKeyResolver(apiKeys?: AIAPIKey[], verbose?: boolean, scope: AICredentialScope = 'Any'): AIAPIKeyResolver {
     return (driverClass: string): string | undefined => GetAIAPIKey(driverClass, apiKeys, verbose, scope) || undefined;
 }
+
+/**
+ * Formats decrypted `MJ: Credentials` field values into the string passed to an AI model driver
+ * constructor (`BaseModel(apiKey)`).
+ *
+ * - Single-field `API Key` credentials (`{ apiKey: "..." }`, or objects whose only non-empty field
+ *   is `apiKey`) unwrap to the trimmed raw key string so standard SDK drivers (`GeminiLLM`,
+ *   `GeminiEmbedding`, `GeminiRealtime`, `OpenAILLM`, `AnthropicLLM`, etc.) receive the exact same
+ *   bare key they receive from `AI_VENDOR_API_KEY__*`. If the trimmed value itself starts with `'{'`,
+ *   the JSON envelope is preserved so JSON-aware parsers (`ParseSystemOneCredential`,
+ *   `ParseOpenAICompatibleCredential`, `GeminiSpeechToText`) unwrap the outer object without
+ *   misinterpreting the key text as a credential envelope.
+ * - Multi-field credentials (e.g., Vertex AI `Google Cloud Platform`, `AWS IAM`, `Azure Service
+ *   Principal`, or `API Key with Endpoint` with a non-empty `endpoint`) stay JSON-encoded so
+ *   multi-field drivers can parse every field.
+ * - Non-object/array inputs and empty objects (or objects whose fields are all null/empty/whitespace)
+ *   return `''` rather than a truthy `'{}'` or `'{"apiKey":""}'` sentinel that would bypass fallback
+ *   checks.
+ *
+ * @param values The decrypted credential field map returned by `CredentialEngine.getCredential()`.
+ * @returns The bare API key for single-field `apiKey` credentials, JSON for multi-field
+ *          credentials, or `''` when no non-empty values are present.
+ */
+export function FormatCredentialValuesForAIDriver(values: Record<string, string>): string {
+    if (!values || typeof values !== 'object' || Array.isArray(values)) {
+        return '';
+    }
+    const nonEmptyEntries = Object.entries(values).filter(
+        ([, value]) => value != null && (typeof value !== 'string' || value.trim().length > 0)
+    );
+    if (nonEmptyEntries.length === 0) {
+        return '';
+    }
+    if (nonEmptyEntries.length === 1 && nonEmptyEntries[0][0] === 'apiKey' && typeof nonEmptyEntries[0][1] === 'string') {
+        const trimmed = nonEmptyEntries[0][1].trim();
+        if (!trimmed.startsWith('{')) {
+            return trimmed;
+        }
+    }
+    return JSON.stringify(values);
+}

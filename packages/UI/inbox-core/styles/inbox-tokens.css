@@ -83,7 +83,7 @@
     --mj-inbox-radius-md: var(--mj-radius-md);
     --mj-inbox-radius-lg: var(--mj-radius-lg);
     --mj-inbox-transition-ms: 140ms;
-    --mj-inbox-font-sans: var(--mj-font-family);
+    --mj-inbox-font-sans: -apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, 'Helvetica Neue', Arial, sans-serif;
     --mj-inbox-font-mono: var(--mj-font-family-mono);
   }
 

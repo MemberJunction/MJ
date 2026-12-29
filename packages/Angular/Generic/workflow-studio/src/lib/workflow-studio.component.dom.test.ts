@@ -3,7 +3,8 @@ import { Subject } from 'rxjs';
 import { TestBed } from '@angular/core/testing';
 import { UserInfoEngine } from '@memberjunction/core-entities';
 import { CreateFakeProvider } from '@memberjunction/ng-test-utils';
-import { CreateWorkflowDraft } from '@memberjunction/workflow-studio-core';
+import { WorkflowDraftToAgentSpec } from '@memberjunction/ai-core-plus';
+import { CreateWorkflowDraft, type WorkflowDraftDocument } from '@memberjunction/workflow-studio-core';
 import { WorkflowStudioComponent } from './workflow-studio.component';
 import { WorkflowStudioModule } from './workflow-studio.module';
 import { WorkflowStudioSessionService } from './workflow-studio-session.service';
@@ -282,5 +283,119 @@ describe('Workflow Studio', () => {
         await component.OpenInWorkflows();
         expect(session.Save).toHaveBeenCalledOnce();
         expect(nav).toHaveBeenCalledOnce();
+    });
+
+    it('opens read-only live workflow for non-admin viewers with Safe Preview and Clone to Edit', async () => {
+        const stepBriefId = '11111111-1111-4111-8111-111111111111';
+        const stepReviewId = '22222222-2222-4222-8222-222222222222';
+        const pathId = '33333333-3333-4333-8333-333333333333';
+        const triggerId = '44444444-4444-4444-8444-444444444444';
+        const flowTypeId = '55555555-5555-4555-8555-555555555555';
+        const baseTemplateId = '66666666-6666-4666-8666-666666666666';
+        const liveDraft = CreateWorkflowDraft({ Name: 'Quarterly Brief', TypeID: flowTypeId, Status: 'Active' });
+        liveDraft.StepsByID = {
+            [stepBriefId]: { StepType: 'Prompt', Name: 'Brief', StartingStep: true, OwnedPromptID: '77777777-7777-4777-8777-777777777777', PromptText: 'Draft summary.' },
+            [stepReviewId]: { StepType: 'Human', Name: 'Approve', StartingStep: false },
+        };
+        liveDraft.PathsByID = {
+            [pathId]: { OriginStepID: stepBriefId, DestinationStepID: stepReviewId, Sequence: 0, Priority: 0, ExclusiveGroup: stepBriefId },
+        };
+        liveDraft.TriggersByID = { [triggerId]: { Type: 'OnDemand' } };
+        const emptyClone = CreateWorkflowDraft({ Name: 'Quarterly Brief (Copy)', TypeID: flowTypeId, BaseAgentID: baseTemplateId, Status: 'Disabled' });
+        const cloneVersion = { VersionID: 'v-clone-1', Number: 1, Draft: emptyClone, Published: false, AgentID: null };
+        const room = {
+            Connect: vi.fn().mockResolvedValue(undefined), SetContent: vi.fn(), SetActiveBlock: vi.fn(), Destroy: vi.fn(),
+            AdoptOutOfBandCommittedContent: vi.fn(), CollaboratorsChanged$: new Subject(), RemoteContent$: new Subject(),
+            VersionSaved$: new Subject(), MergeConflict$: new Subject(),
+        };
+        const session = {
+            OpenDraft: vi.fn()
+                .mockResolvedValueOnce({
+                    ArtifactID: '', ArtifactVersionID: '', ContentHash: 'live-hash', Draft: liveDraft,
+                    ReadOnly: true, CanEdit: false, CanPreview: true, CanClone: true,
+                })
+                .mockResolvedValueOnce({
+                    ArtifactID: 'cloned-art', ArtifactVersionID: 'v-clone-1', ContentHash: 'clone-hash', Draft: emptyClone,
+                    ReadOnly: false, CanEdit: true, CanPreview: true, CanClone: true,
+                }),
+            Latest: vi.fn().mockResolvedValue(cloneVersion),
+            Save: vi.fn().mockImplementation(async (_id, doc) => ({
+                VersionID: 'v-clone-2', Number: 2, Draft: doc, Published: false, AgentID: null,
+            })),
+            Preview: vi.fn().mockResolvedValue({
+                Status: 'NeedsAIConsent', UnpinnedAIStepIDs: [stepBriefId], Trace: [], EstimatedCostUSD: 0.02, ActualCostUSD: 0,
+            }),
+            Room: vi.fn().mockReturnValue(room),
+            Prompts: vi.fn().mockResolvedValue([]),
+            RebaseDraft: vi.fn(),
+            PreparePublish: vi.fn(),
+            Publish: vi.fn(),
+        };
+        TestBed.configureTestingModule({ imports: [WorkflowStudioModule] });
+        TestBed.overrideComponent(WorkflowStudioComponent, { set: { providers: [{ provide: WorkflowStudioSessionService, useValue: session }] } });
+        const fixture = TestBed.createComponent(WorkflowStudioComponent);
+        fixture.componentRef.setInput('Provider', CreateFakeProvider());
+        fixture.componentRef.setInput('AgentID', 'agent-ro');
+        const component = fixture.componentInstance;
+        const root: HTMLElement = fixture.nativeElement;
+        fixture.detectChanges();
+        await vi.waitFor(() => expect(component.Busy).toBe(''));
+        fixture.changeDetectorRef.markForCheck();
+        fixture.detectChanges();
+
+        expect(component.ReadOnly).toBe(true);
+        expect(component.CanWrite).toBe(false);
+        expect(component.CanPreview).toBe(true);
+        expect(component.CanCloneReadOnly).toBe(true);
+        expect(component.Error).toBe('');
+        expect(session.Latest).not.toHaveBeenCalled();
+        expect(session.Room).not.toHaveBeenCalled();
+        expect(root.textContent).toContain('Read-only');
+        expect(root.textContent).toContain('Clone to Edit');
+        expect(root.textContent).not.toContain('Publish');
+
+        // Safe Preview works by AgentID in read-only mode without saving or offering paid AI budget
+        await component.Preview();
+        fixture.changeDetectorRef.markForCheck();
+        fixture.detectChanges();
+        expect(session.Preview).toHaveBeenCalledWith(expect.objectContaining({
+            AgentID: 'agent-ro',
+            AllowAIExecution: false,
+            MaxBudgetUSD: 0,
+        }));
+        expect(session.Save).not.toHaveBeenCalled();
+        expect(root.textContent).toContain('Use Sample Fixtures');
+        expect(root.textContent).not.toContain('Run with AI Budget');
+
+        // Clone to Edit remaps persisted UUID keys to new_*, strips OwnedPromptID, and produces a publishable new draft
+        const clonedEvents: unknown[] = [];
+        component.DraftCloned.subscribe((e) => clonedEvents.push(e));
+        await component.CloneToEdit();
+        fixture.changeDetectorRef.markForCheck();
+        fixture.detectChanges();
+        expect(session.OpenDraft).toHaveBeenLastCalledWith({ Name: 'Quarterly Brief (Copy)' });
+        expect(session.Save).toHaveBeenCalledOnce();
+        const savedDoc = session.Save.mock.calls[0][1] as WorkflowDraftDocument;
+        expect(savedDoc.Agent.Name).toBe('Quarterly Brief (Copy)');
+        expect(savedDoc.Agent.Status).toBe('Disabled');
+        const clonedStepKeys = Object.keys(savedDoc.StepsByID);
+        expect(clonedStepKeys).toHaveLength(2);
+        expect(clonedStepKeys.every((k) => k.startsWith('new_'))).toBe(true);
+        const clonedBrief = Object.values(savedDoc.StepsByID).find((s) => s.Name === 'Brief');
+        expect(clonedBrief).toBeDefined();
+        expect(clonedBrief?.OwnedPromptID).toBeUndefined();
+        expect(clonedBrief?.PromptText).toBe('Draft summary.');
+        const clonedPath = Object.values(savedDoc.PathsByID)[0];
+        expect(clonedPath.OriginStepID).toMatch(/^new_/);
+        expect(clonedPath.DestinationStepID).toMatch(/^new_/);
+        expect(clonedPath.ExclusiveGroup).toBe(clonedPath.OriginStepID);
+        // Real publish-conversion proof: must succeed under StrictForPublish with ServerBaseline: null
+        const materialized = WorkflowDraftToAgentSpec(savedDoc, { StrictForPublish: true, ServerBaseline: null });
+        expect(materialized.Spec.Steps).toHaveLength(2);
+        expect(materialized.Spec.Paths).toHaveLength(1);
+        expect(component.ReadOnly).toBe(false);
+        expect(component.CanWrite).toBe(true);
+        expect(component.ArtifactID).toBe('cloned-art');
+        expect(clonedEvents).toHaveLength(1);
     });
 });

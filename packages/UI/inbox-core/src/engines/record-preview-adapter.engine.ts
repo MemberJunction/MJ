@@ -22,6 +22,7 @@ import type {
   InboxHovercardModel,
 } from '../types/inbox-models.js';
 
+import { ResolveInboxMentionDecoration } from './semantic-mention-decoration.engine.js';
 import { NormalizeInboxRecordKey } from './inbox-ids.js';
 
 const MJ_PREFIX_PATTERN = /^MJ:\s+/i;
@@ -160,11 +161,15 @@ export function BuildResolvedInboxRecordPreview(
     };
   }
 
+  const presentation = mentionPresentation(link, resolved);
   if (resolved.Preview) {
     return {
       Allowed: true,
       Summary: {
         ...resolved.Preview,
+        ...presentation,
+        Fields: resolved.Preview.Fields.filter(field => field.FieldName !== 'Mention'),
+        CanEditRecord: presentation.BadgeTone === 'document' ? false : resolved.Preview.CanEditRecord,
         EntityDisplayName: FormatFriendlyInboxEntityDisplayName(
           resolved.Preview.EntityDisplayName || entityName,
         ),
@@ -177,6 +182,7 @@ export function BuildResolvedInboxRecordPreview(
   let statusValue: string | null = null;
   const rawItems: RecordPreviewFieldItemCore[] = [];
   for (const [key, rawVal] of Object.entries(resolved.Fields)) {
+    if (key === 'Mention') continue;
     const trimmedVal = String(rawVal ?? '').trim();
     if (!trimmedVal) continue;
     const isStatus = IsPreviewStatusField(key);
@@ -185,7 +191,7 @@ export function BuildResolvedInboxRecordPreview(
     }
     rawItems.push({
       FieldName: key,
-      Label: key,
+      Label: key === 'Size' && presentation.BadgeTone === 'document' ? 'Size (bytes)' : key,
       Value: trimmedVal,
       RawValue: rawVal,
       IsStatusField: isStatus,
@@ -201,12 +207,45 @@ export function BuildResolvedInboxRecordPreview(
       EntityDisplayName: friendlyEntity,
       EntityIcon: 'fa-solid fa-table',
       RecordID: recordID,
+      ...presentation,
       Title: FormatPreviewTitle(titleSource, recordID, friendlyEntity),
       StatusValue: statusValue,
       Fields: BalancePreviewFieldGrid(rawItems),
       CanEditRecord: false,
     },
     ErrorMessage: null,
+  };
+}
+
+/** Hovercards are resolved by target. Never borrow another occurrence's relation or rationale. */
+function mentionPresentation(link: InboxEntityLinkModel, resolved: InboxHovercardModel): Partial<RecordPreviewData> {
+  const sameOccurrence = !resolved.LinkID || InboxEntityKeysEqual(link.ID, resolved.LinkID);
+  const mention = sameOccurrence ? resolved : undefined;
+  const merged = {
+    ...link,
+    SourceOrigin: link.SourceOrigin ?? mention?.SourceOrigin,
+    VisualCategory: link.VisualCategory ?? mention?.VisualCategory,
+    TargetKind: link.TargetKind ?? mention?.TargetKind,
+    RelationType: link.RelationType ?? mention?.RelationType,
+    IsAIMatched: link.IsAIMatched ?? mention?.IsAIMatched,
+    TargetTypeLabel: mention?.TargetTypeLabel ?? link.TargetTypeLabel,
+    TargetIcon: link.TargetIcon ?? mention?.TargetIcon,
+    StoragePath: mention?.StoragePath ?? link.StoragePath,
+  };
+  // Keep the compact universal preview for older hosts without a mention contract.
+  if (!merged.SourceOrigin && !merged.VisualCategory && !merged.TargetKind && !merged.IsAIMatched) return {};
+  const decoration = ResolveInboxMentionDecoration(merged);
+  const ai = merged.IsAIMatched || merged.SourceOrigin === 'SemanticSpan';
+  return {
+    EntityIcon: decoration.IconClass,
+    BadgeLabel: decoration.TargetTypeLabel,
+    BadgeTone: decoration.BadgeTone,
+    VerificationLabel: decoration.VerificationLabel,
+    VerificationState: link.State === 'Confirmed' ? 'confirmed' : decoration.Verification,
+    RationaleText: link.Rationale ?? mention?.Rationale,
+    // The wire contract does not guarantee which Decision model handled this occurrence.
+    RationaleSourceLabel: ai ? 'AI Match' : 'Verified T0',
+    SubtitlePath: merged.StoragePath,
   };
 }
 

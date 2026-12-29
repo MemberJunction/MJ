@@ -1,6 +1,11 @@
+import { createHash } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 import {
+    BuildPageCspHeader,
     DecodeHtmlEntities,
+    type IPageSpec,
+    RenderArtifactModel,
+    Sha256Base64,
     EscapeHtml,
     IsSafeCssValue,
     IsSafeCssVariableName,
@@ -135,7 +140,7 @@ describe('JSON-LD script safety', () => {
 });
 
 describe('Spec-level XSS defense', () => {
-    const hostile = {
+    const hostile: IPageSpec = {
         SchemaVersion: 1,
         Blocks: [
             { ID: 'hero', Type: 'hero', Props: { Headline: '<img src=x onerror=alert(1)>Welcome', CtaLabel: 'Go', CtaHref: 'javascript:alert(document.cookie)', ImageURL: 'data:image/svg+xml;base64,PHN2Zz4=', onmouseover: 'x' } },
@@ -173,5 +178,34 @@ describe('Spec-level XSS defense', () => {
 
     it('EscapeHtml escapes all HTML-significant characters', () => {
         expect(EscapeHtml(`<a href="x" onclick='y'>&\``)).toBe('&lt;a href=&quot;x&quot; onclick=&#39;y&#39;&gt;&amp;&#96;');
+    });
+});
+
+describe('static CSP and artifact media', () => {
+    it.each(['', 'abc', '☃ 🎬', 'z'.repeat(55), 'z'.repeat(56), 'z'.repeat(64), 'abcdef'.repeat(2048)])(
+        'matches Node SHA-256 for UTF-8 and padding boundaries %#', text => {
+            expect(Sha256Base64(text)).toBe(createHash('sha256').update(text, 'utf8').digest('base64'));
+        }
+    );
+
+    it('validates every hash and scopes style attributes and media independently', () => {
+        const digest = Sha256Base64('safe');
+        const header = BuildPageCspHeader({ CspMode: 'hash', StyleHashes: [digest], ScriptHashes: [digest] });
+        expect(header).toContain("style-src 'sha256-" + digest + "'");
+        expect(header).toContain("script-src 'sha256-" + digest + "'");
+        expect(header).not.toMatch(/unsafe-inline|nonce-|media-src/);
+        expect(BuildPageCspHeader({ CspMode: 'hash', StyleHashes: ["'sha256-" + digest + "'"] })).toContain("style-src 'sha256-" + digest + "'");
+        expect(() => BuildPageCspHeader({ CspMode: 'hash', ScriptHashes: ["'unsafe-inline'"] })).toThrow();
+        expect(() => BuildPageCspHeader({ CspMode: 'hash', StyleHashes: [digest + '; script-src *'] })).toThrow();
+        expect(BuildPageCspHeader({ CspMode: 'hash' })).toContain("script-src 'none'; style-src 'none'");
+    });
+
+    it.each(['https://evil.test/pages/_media/a', '//evil.test/pages/_media/a', '/pages/_media/../private',
+        '/pages/_media/%2e%2e/secret', '/pages/_media/a%2fb', '/pages/_media/a?token=sensitive',
+        '/pages/_media/a?asset=ok&other=secret', '/pages/_media/a" onerror="alert(1)', 'data:image/svg+xml,bad'
+    ])('refuses an unauthorized media path %s', Url => {
+        const output = RenderArtifactModel({ Audience: 'Public', Verified: true, Kind: 'Image',
+            Media: { Kind: 'Image', Url, ContentType: 'image/jpeg' } });
+        expect(output).toEqual(RenderArtifactModel(null));
     });
 });

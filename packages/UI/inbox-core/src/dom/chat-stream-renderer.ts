@@ -53,9 +53,14 @@ export interface ChatStreamRenderContext {
   RawViewMessageIds: ReadonlySet<string>;
   ExpandedQuoteMessageIds: ReadonlySet<string>;
   OpenMessageActionsMenuId: string | null;
+  OpenOverflowMenuMsgId?: string | null;
+  OnToggleOverflowMenu?: (messageID: string) => void;
   MessageActionOffers: ReadonlyArray<InboxMessageActionOfferModel>;
   CanShowMessageActions: (message: InboxMessageModel) => boolean;
   BuildMessageActionsDropdown: (message: InboxMessageModel) => HTMLElement;
+  /** Render contextual action items directly inside the `⋯` overflow menu when actions exist. */
+  AppendOverflowMessageActions?: (menu: HTMLElement, message: InboxMessageModel) => void;
+  SupportsQuoteReply?: boolean;
   IsReactionCapable: boolean;
   ReactionCapabilities: InboxReactionCapabilities;
   OpenMoreReactionsMsgId: string | null;
@@ -80,6 +85,11 @@ export interface ChatStreamRenderContext {
   OnQuoteMessage?: (message: InboxMessageModel, quoteSnippet: string) => void;
   OnCopyMessage: (message: InboxMessageModel, plainText: string) => void;
   OnOpenAttachModal?: (thread: InboxThreadModel) => void;
+  OnMessageContextMenu?: (
+    thread: InboxThreadModel,
+    message: InboxMessageModel,
+    event: MouseEvent,
+  ) => void;
 }
 
 /** Result returned by {@link RenderChatStreamList}. */
@@ -155,6 +165,7 @@ function buildChatRow(ctx: ChatStreamRenderContext, item: InboxChatStreamItemMod
   const { Document: doc, Thread: thread } = ctx;
   const message = item.Message;
   const isActionMenuOpen = InboxIdsEqual(ctx.OpenMessageActionsMenuId, message.ID);
+  const isOverflowMenuOpen = InboxIdsEqual(ctx.OpenOverflowMenuMsgId, message.ID);
 
   const row = CreateEl(doc, 'article', 'mj-inbox-chat-row');
   row.dataset['messageId'] = message.ID;
@@ -162,7 +173,7 @@ function buildChatRow(ctx: ChatStreamRenderContext, item: InboxChatStreamItemMod
   row.dataset['self'] = String(item.IsSelf);
   row.dataset['grouped'] = String(item.IsGroupedWithPrevious);
   const isMoreReactionsOpen = InboxIdsEqual(ctx.OpenMoreReactionsMsgId, message.ID);
-  if (isActionMenuOpen || isMoreReactionsOpen) {
+  if (isActionMenuOpen || isMoreReactionsOpen || isOverflowMenuOpen) {
     row.dataset['actionsOpen'] = 'true';
   }
   if (message.OutboxState && message.OutboxState !== 'None') {
@@ -170,6 +181,17 @@ function buildChatRow(ctx: ChatStreamRenderContext, item: InboxChatStreamItemMod
   }
   if (message.IsDraft) {
     row.dataset['draft'] = 'true';
+  }
+  if (ctx.OnMessageContextMenu) {
+    ctx.Listeners.Add(row, 'contextmenu', (evt) => {
+      if (evt.target instanceof Element && evt.target.closest('a[href], input, textarea, [contenteditable="true"]')) {
+        return;
+      }
+      const selectedText = doc.getSelection?.()?.toString().trim() ?? '';
+      if (selectedText.length > 0) return;
+      evt.preventDefault();
+      ctx.OnMessageContextMenu?.(thread, message, evt as MouseEvent);
+    });
   }
 
   if (!item.IsSelf) {
@@ -342,9 +364,9 @@ function buildChatBubble(
         (l) =>
           l.State !== 'Dismissed' &&
           l.State !== 'Retracted' &&
-          (!l.MessageID || InboxIdsEqual(l.MessageID, message.ID)),
+          ((!l.MessageID && l.SourceOrigin !== 'SemanticSpan') || InboxIdsEqual(l.MessageID, message.ID)),
       );
-      OverlayInlineEntityLinksOnDom(doc, bodyEl, activeLinks, ctx.BindEntityTrigger);
+      OverlayInlineEntityLinksOnDom(doc, bodyEl, activeLinks, ctx.BindEntityTrigger, message.BodyPlainText ?? undefined);
     }
     if (hasStrippedMedia) {
       const placeholder = CreateEl(doc, 'span', 'mj-inbox-chat-media-placeholder');
@@ -461,6 +483,15 @@ function buildHoverActionPill(
     pill.appendChild(CreateEl(doc, 'span', 'mj-inbox-chat-hover-sep'));
   }
 
+  const supportsQuote = ctx.SupportsQuoteReply !== false;
+  if (supportsQuote && ctx.OnQuoteMessage) {
+    pill.appendChild(
+      makeHoverIconBtn(doc, ctx.Listeners, 'fa-solid fa-quote-left', 'Quote reply', `inbox-chat-action-quote-${message.ID}`, () => {
+        ctx.OnQuoteMessage?.(message, plainFallback);
+      }),
+    );
+  }
+
   if (ctx.OnReplyToMessage) {
     pill.appendChild(
       makeHoverIconBtn(doc, ctx.Listeners, 'fa-solid fa-reply', 'Reply', `inbox-chat-action-reply-${message.ID}`, () => {
@@ -469,46 +500,89 @@ function buildHoverActionPill(
     );
   }
 
-  if (ctx.OnQuoteMessage) {
-    pill.appendChild(
-      makeHoverIconBtn(doc, ctx.Listeners, 'fa-solid fa-quote-left', 'Quote reply', `inbox-chat-action-quote-${message.ID}`, () => {
-        ctx.OnQuoteMessage?.(message, plainFallback);
-      }),
-    );
-  }
+  // Sleek Teams-style `⋯` overflow menu (Copy, Link Record, View Raw/Formatted Source, plus Actions ONLY if any apply)
+  const overflowWrap = CreateEl(doc, 'div', 'mj-inbox-chat-overflow-wrap');
+  const isOverflowOpen = InboxIdsEqual(ctx.OpenOverflowMenuMsgId, message.ID);
+  const moreBtn = CreateBtn(doc, 'mj-inbox-chat-hover-btn', '', `inbox-chat-action-more-${message.ID}`);
+  moreBtn.title = 'More actions';
+  moreBtn.setAttribute('aria-label', 'More actions');
+  moreBtn.setAttribute('aria-haspopup', 'menu');
+  moreBtn.setAttribute('aria-expanded', String(isOverflowOpen));
+  const moreIcon = CreateEl(doc, 'i', 'fa-solid fa-ellipsis');
+  moreIcon.setAttribute('aria-hidden', 'true');
+  moreBtn.appendChild(moreIcon);
+  ctx.Listeners.Add(moreBtn, 'click', (evt) => {
+    evt.stopPropagation();
+    ctx.OnToggleOverflowMenu?.(message.ID);
+  });
+  overflowWrap.appendChild(moreBtn);
 
-  pill.appendChild(
-    makeHoverIconBtn(doc, ctx.Listeners, 'fa-regular fa-copy', 'Copy message', `inbox-chat-action-copy-${message.ID}`, () => {
+  if (isOverflowOpen) {
+    const menu = CreateEl(doc, 'div', 'mj-inbox-chat-overflow-menu');
+    menu.setAttribute('role', 'menu');
+    menu.dataset['testid'] = `inbox-chat-overflow-menu-${message.ID}`;
+
+    const addOverflowItem = (
+      iconClass: string,
+      label: string,
+      testId: string,
+      onClick: () => void,
+    ): void => {
+      const btn = CreateBtn(doc, 'mj-inbox-msg-actions-item', '', testId);
+      btn.setAttribute('role', 'menuitem');
+      const ic = CreateEl(doc, 'i', iconClass);
+      ic.setAttribute('aria-hidden', 'true');
+      const txt = CreateEl(doc, 'span', 'mj-inbox-msg-actions-item-label', label);
+      btn.append(ic, txt);
+      ctx.Listeners.Add(btn, 'click', (evt) => {
+        evt.stopPropagation();
+        ctx.OnToggleOverflowMenu?.(message.ID);
+        onClick();
+      });
+      menu.appendChild(btn);
+    };
+
+    addOverflowItem('fa-regular fa-copy', 'Copy message', `inbox-chat-action-copy-${message.ID}`, () => {
       ctx.OnCopyMessage(message, plainFallback);
-    }),
-  );
+    });
 
-  if (ctx.OnOpenAttachModal && GetLatestRealInboxMessage(thread)) {
-    pill.appendChild(
-      makeHoverIconBtn(doc, ctx.Listeners, 'fa-solid fa-link', 'Link Record', `inbox-chat-action-link-${message.ID}`, () => {
+    if (ctx.OnOpenAttachModal && GetLatestRealInboxMessage(thread)) {
+      addOverflowItem('fa-solid fa-link', 'Link record', `inbox-chat-action-link-${message.ID}`, () => {
         ctx.OnOpenAttachModal?.(thread);
-      }),
-    );
+      });
+    }
+
+    const hasRawSource = Boolean((message.BodyHTML && message.BodyHTML.trim()) || plainFallback);
+    if (hasRawSource) {
+      const isRaw = ctx.RawViewMessageIds.has(message.ID.toLowerCase());
+      addOverflowItem(
+        'fa-solid fa-code',
+        isRaw ? 'View formatted message' : 'View raw source',
+        `inbox-chat-action-raw-${message.ID}`,
+        () => ctx.OnToggleRawView(message.ID),
+      );
+    }
+
+    if (ctx.CanShowMessageActions(message) && ctx.AppendOverflowMessageActions) {
+      menu.appendChild(CreateEl(doc, 'div', 'mj-inbox-chat-overflow-divider'));
+      ctx.AppendOverflowMessageActions(menu, message);
+    }
+
+    overflowWrap.appendChild(menu);
+    ctx.Listeners.Add(doc, 'click', (evt) => {
+      const target = evt.target as Node | null;
+      if (target && !overflowWrap.contains(target)) {
+        ctx.OnToggleOverflowMenu?.(message.ID);
+      }
+    });
+    ctx.Listeners.Add(doc, 'keydown', (evt) => {
+      if ((evt as KeyboardEvent).key === 'Escape') {
+        ctx.OnToggleOverflowMenu?.(message.ID);
+      }
+    });
   }
 
-  const hasRawSource = Boolean((message.BodyHTML && message.BodyHTML.trim()) || plainFallback);
-  if (hasRawSource) {
-    const isRaw = ctx.RawViewMessageIds.has(message.ID.toLowerCase());
-    const rawBtn = makeHoverIconBtn(
-      doc,
-      ctx.Listeners,
-      'fa-solid fa-code',
-      isRaw ? 'View formatted message' : 'View raw source',
-      `inbox-chat-action-raw-${message.ID}`,
-      () => ctx.OnToggleRawView(message.ID),
-    );
-    rawBtn.setAttribute('aria-pressed', String(isRaw));
-    pill.appendChild(rawBtn);
-  }
-
-  if (ctx.CanShowMessageActions(message)) {
-    pill.appendChild(ctx.BuildMessageActionsDropdown(message));
-  }
+  pill.appendChild(overflowWrap);
 
   return pill;
 }

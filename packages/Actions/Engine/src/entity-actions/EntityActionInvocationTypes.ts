@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { EscapeSQLString, IsValidUUID, MJGlobal, MJLruCache, RegisterClass, SafeJSONParse, UUIDsEqual } from "@memberjunction/global";
 import { MJActionFilterEntity, MJActionParamEntity, MJEntityActionParamEntity } from "@memberjunction/core-entities";
-import { BaseEntity, DatabaseProviderBase, LogError, Metadata, RunView } from "@memberjunction/core";
+import { BaseEntity, DatabaseProviderBase, LogError, LogErrorEx, Metadata, RunView } from "@memberjunction/core";
 import {
     ActionInvocationProvenance,
     ActionParam,
@@ -391,6 +391,17 @@ export class EntityActionInvocationSingleRecord extends EntityActionInvocationBa
 
             // prepare the variables for the action
             const action = ActionEngineServer.Instance.Actions.find(a => UUIDsEqual(a.ID, params.EntityAction.ActionID));
+            // Opus R12-M7 / Astra R13-M14: Require strict Status === 'Active' (refusing missing,
+            // null, empty, Pending, or Disabled status values); skip with a warning so Pending
+            // Validate hooks do not block entity saves.
+            if (!action || action.Status !== 'Active') {
+                LogErrorEx({
+                    message: `Entity Action ${params.EntityAction.ID}: skipping bound action '${action?.Name ?? params.EntityAction.ActionID}' (${action?.ID ?? params.EntityAction.ActionID}) because its Status is '${action?.Status ?? 'missing'}' (must be 'Active').`,
+                    severity: 'warning',
+                    category: 'EntityAction',
+                });
+                return null;
+            }
             // Named from the live definitions, the same list the durable payload and the log are redacted
             // against: redaction matches definitions BY NAME, so a name from the stale cached collection
             // (after an in-place rename) matched nothing and applied no rule at all.
@@ -462,6 +473,17 @@ export class EntityActionInvocationMultipleRecords extends EntityActionInvocatio
 
             // prepare the variables for the action
             const action = ActionEngineServer.Instance.Actions.find(a => UUIDsEqual(a.ID, params.EntityAction.ActionID));
+            // Opus R12-M7 / Astra R13-M14: Require strict Status === 'Active' (refusing missing,
+            // null, empty, Pending, or Disabled status values); skip with a warning so Pending
+            // Validate hooks do not block entity saves.
+            if (!action || action.Status !== 'Active') {
+                LogErrorEx({
+                    message: `Entity Action ${params.EntityAction.ID}: skipping bound action '${action?.Name ?? params.EntityAction.ActionID}' (${action?.ID ?? params.EntityAction.ActionID}) because its Status is '${action?.Status ?? 'missing'}' (must be 'Active').`,
+                    severity: 'warning',
+                    category: 'EntityAction',
+                });
+                return null;
+            }
 
             // get the priority sub-class for the SingleRecord invocation type that we need now
             const invocationInstance = MJGlobal.Instance.ClassFactory.CreateInstance<EntityActionInvocationBase>(EntityActionInvocationBase, 'SingleRecord'); // get the single record class

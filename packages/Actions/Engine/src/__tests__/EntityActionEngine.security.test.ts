@@ -125,7 +125,7 @@ describe('SEC-09: EntityActionEngineServer & EntityActionInvocationTypes securit
         Metadata.Provider = fakeProvider as unknown as IMetadataProvider;
         vi.spyOn(ActionEngineServer.Instance, 'Config').mockResolvedValue(undefined);
         vi.spyOn(ActionEngineServer.Instance, 'Actions', 'get').mockReturnValue([
-            { ID: ACTION_ID, Name: 'Test Action', Type: 'Custom', DriverClass: null } as unknown as MJActionEntityExtended,
+            { ID: ACTION_ID, Name: 'Test Action', Type: 'Custom', Status: 'Active', DriverClass: null } as unknown as MJActionEntityExtended,
         ]);
 
         try {
@@ -145,7 +145,7 @@ describe('SEC-09: EntityActionEngineServer & EntityActionInvocationTypes securit
     });
 
     it('enforces EvaluateActionRunAuthorization in EntityActionEngineServer.RunEntityAction while respecting system and Owner callers', async () => {
-        const fakeAction = { ID: ACTION_ID, Name: 'Protected Action', Type: 'Custom', DriverClass: null } as unknown as MJActionEntityExtended;
+        const fakeAction = { ID: ACTION_ID, Name: 'Protected Action', Type: 'Custom', Status: 'Active', DriverClass: null } as unknown as MJActionEntityExtended;
         const fakeEntityAction = {
             ID: 'ea-auth-1',
             ActionID: ACTION_ID,

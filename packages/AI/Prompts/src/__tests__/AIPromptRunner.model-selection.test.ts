@@ -971,6 +971,7 @@ describe('BaseModelRunner.PreviewModelSelection (VS-UX-3)', () => {
         ModelName: rawCandidates[0].model.Name,
         VendorName: rawCandidates[0].vendorName,
         DriverClass: 'AnthropicLLM',
+        APIName: 'claude-opus-4-5-20251101',
         HasCredentials: false,
       },
       {
@@ -978,6 +979,7 @@ describe('BaseModelRunner.PreviewModelSelection (VS-UX-3)', () => {
         ModelName: rawCandidates[1].model.Name,
         VendorName: rawCandidates[1].vendorName,
         DriverClass: 'GeminiLLM',
+        APIName: 'gemini-3-flash-preview',
         HasCredentials: true,
       },
       {
@@ -985,6 +987,7 @@ describe('BaseModelRunner.PreviewModelSelection (VS-UX-3)', () => {
         ModelName: rawCandidates[2].model.Name,
         VendorName: rawCandidates[2].vendorName,
         DriverClass: 'OpenAILLM',
+        APIName: 'gpt-5',
         HasCredentials: false,
       },
     ]);

@@ -38,6 +38,7 @@ import {
     ArtifactPermissionEngine,
     MJArtifactVersionEntity,
     MJFileEntityRecordLinkEntity,
+    SetFileEntityRecordLinkActingUser,
     ParseArtifactVersionConfiguration,
     type ArtifactVersionConfiguration,
 } from '@memberjunction/core-entities';
@@ -163,6 +164,39 @@ interface VideoSpecReviewRoundEntry {
     ContactSheetFileIDs?: unknown;
 }
 
+interface ParsedVideoOutputManifest {
+    Videos?: unknown;
+    PosterFileID?: unknown;
+    CaptionsFileID?: unknown;
+    ContactSheetFileIDs?: unknown;
+}
+
+interface MediaSourceRefEntry {
+    FileID?: unknown;
+    Provenance?: unknown;
+    DeletedAt?: unknown;
+}
+
+interface MediaRenditionRefEntry {
+    FileID?: unknown;
+    DeletedAt?: unknown;
+}
+
+interface MediaDataBindingRefEntry {
+    SnapshotFileID?: unknown;
+    DeletedAt?: unknown;
+}
+
+interface MediaLineMetaEntry {
+    AudioFileID?: unknown;
+    DeletedAt?: unknown;
+}
+
+interface MediaAudioTrackEntry {
+    FileID?: unknown;
+    DeletedAt?: unknown;
+}
+
 interface ParsedVideoProductionSpec {
     Assets?: {
         Approved?: unknown;
@@ -178,11 +212,23 @@ interface ParsedVideoProductionSpec {
     Review?: {
         Rounds?: unknown;
     };
-    Output?: {
-        Videos?: unknown;
-        PosterFileID?: unknown;
-        CaptionsFileID?: unknown;
-        ContactSheetFileIDs?: unknown;
+    Output?: ParsedVideoOutputManifest;
+    MediaExtensions?: {
+        RenditionsById?: unknown;
+    };
+    SourcesById?: unknown;
+    RenditionsById?: unknown;
+    DataBindingsById?: unknown;
+    Video?: {
+        DataSnapshot?: {
+            FileID?: unknown;
+        };
+        LineMetaById?: unknown;
+        AudioTracksById?: unknown;
+        Review?: {
+            Rounds?: unknown;
+        };
+        OutputManifest?: ParsedVideoOutputManifest;
     };
 }
 
@@ -201,6 +247,7 @@ export interface PendingVersionTxRecord {
 interface GroupArtifactTxState {
     ArtifactID: string;
     ArtifactsEntityID: string | null;
+    ActingUser?: UserInfo;
     HadTrackedVersionOperations: boolean;
     PendingCreatedFileIDs: UUIDSet;
     PendingCreatedEntities: Map<string, MJFileEntityRecordLinkEntity>;
@@ -810,10 +857,11 @@ function collectContactSheetMap(rawMap: unknown, out: string[], seen: UUIDSet): 
 }
 
 /**
- * Extracts every persistent (non-ephemeral UUID) `MJ: Files` ID owned/referenced by a
- * `VideoGenerationSpec` JSON payload: rendered videos, poster, captions, current and
- * historical review-round contact sheets, narration audio stems, file-backed data snapshot,
- * and non-BrandKit approved assets.
+ * Extracts every persistent (non-ephemeral UUID) `MJ: Files` ID owned/referenced by either a
+ * legacy `VideoGenerationSpec` 1.0 payload or an upgraded `MediaProjectSpec` (`MediaKind: 'video'`)
+ * JSON payload: rendered videos, poster, captions, current and historical review-round contact
+ * sheets, narration audio stems, audio track files, renditions, file-backed data snapshots, and
+ * non-BrandKit approved assets / sources (excluding soft-deleted tombstones).
  */
 export function ExtractVideoProductionFileIDsFromJson(
     content: string | null | undefined,
@@ -831,12 +879,116 @@ export function ExtractVideoProductionFileIDsFromJson(
     collectNarrationFileIDs(spec.Audio?.Narration?.Script, out, seen);
     collectValidFileId(spec.DataSnapshot?.FileID, out, seen);
     collectApprovedAssetFileIDs(spec.Assets?.Approved, out, seen);
+    collectMediaRenditionsFileIDs(spec.MediaExtensions?.RenditionsById, out, seen);
+    collectMediaVideoProductionFileIDs(spec, out, seen);
 
     return out;
 }
 
+function isActiveMediaRecord(deletedAt: unknown): boolean {
+    if (deletedAt === undefined || deletedAt === null) {
+        return true;
+    }
+    if (typeof deletedAt !== 'string') {
+        return false;
+    }
+    return deletedAt.trim().length === 0;
+}
+
+function collectMediaSourcesFileIDs(sourcesById: unknown, out: string[], seen: UUIDSet): void {
+    if (!sourcesById || typeof sourcesById !== 'object' || Array.isArray(sourcesById)) {
+        return;
+    }
+    for (const entry of Object.values(sourcesById as Record<string, MediaSourceRefEntry>)) {
+        if (!entry || typeof entry !== 'object' || !isActiveMediaRecord(entry.DeletedAt)) {
+            continue;
+        }
+        // Global BrandKit assets have their own BrandKitAsset read branch in UI: Accessible Files.
+        if (typeof entry.Provenance === 'string' && entry.Provenance.trim().toLowerCase() === 'brandkit') {
+            continue;
+        }
+        collectValidFileId(entry.FileID, out, seen);
+    }
+}
+
+function collectMediaRenditionsFileIDs(renditionsById: unknown, out: string[], seen: UUIDSet): void {
+    if (!renditionsById || typeof renditionsById !== 'object' || Array.isArray(renditionsById)) {
+        return;
+    }
+    for (const entry of Object.values(renditionsById as Record<string, MediaRenditionRefEntry>)) {
+        if (!entry || typeof entry !== 'object' || !isActiveMediaRecord(entry.DeletedAt)) {
+            continue;
+        }
+        collectValidFileId(entry.FileID, out, seen);
+    }
+}
+
+function collectMediaDataBindingsFileIDs(bindingsById: unknown, out: string[], seen: UUIDSet): void {
+    if (!bindingsById || typeof bindingsById !== 'object' || Array.isArray(bindingsById)) {
+        return;
+    }
+    for (const entry of Object.values(bindingsById as Record<string, MediaDataBindingRefEntry>)) {
+        if (!entry || typeof entry !== 'object' || !isActiveMediaRecord(entry.DeletedAt)) {
+            continue;
+        }
+        collectValidFileId(entry.SnapshotFileID, out, seen);
+    }
+}
+
+function collectMediaLineMetaFileIDs(lineMetaById: unknown, out: string[], seen: UUIDSet): void {
+    if (!lineMetaById || typeof lineMetaById !== 'object' || Array.isArray(lineMetaById)) {
+        return;
+    }
+    for (const entry of Object.values(lineMetaById as Record<string, MediaLineMetaEntry>)) {
+        if (!entry || typeof entry !== 'object' || !isActiveMediaRecord(entry.DeletedAt)) {
+            continue;
+        }
+        collectValidFileId(entry.AudioFileID, out, seen);
+    }
+}
+
+function collectMediaAudioTracksFileIDs(tracksById: unknown, out: string[], seen: UUIDSet): void {
+    if (!tracksById || typeof tracksById !== 'object' || Array.isArray(tracksById)) {
+        return;
+    }
+    for (const entry of Object.values(tracksById as Record<string, MediaAudioTrackEntry>)) {
+        if (!entry || typeof entry !== 'object' || !isActiveMediaRecord(entry.DeletedAt)) {
+            continue;
+        }
+        collectValidFileId(entry.FileID, out, seen);
+    }
+}
+
+function collectMediaVideoProductionFileIDs(
+    spec: ParsedVideoProductionSpec,
+    out: string[],
+    seen: UUIDSet,
+): void {
+    collectMediaSourcesFileIDs(spec.SourcesById, out, seen);
+    collectMediaRenditionsFileIDs(spec.RenditionsById, out, seen);
+    collectMediaDataBindingsFileIDs(spec.DataBindingsById, out, seen);
+
+    const video = spec.Video;
+    if (!video || typeof video !== 'object' || Array.isArray(video)) {
+        return;
+    }
+    collectOutputFileIDs(video.OutputManifest, out, seen);
+    collectReviewRoundFileIDs(video.Review?.Rounds, out, seen);
+    collectValidFileId(video.DataSnapshot?.FileID, out, seen);
+    collectMediaLineMetaFileIDs(video.LineMetaById, out, seen);
+    collectMediaAudioTracksFileIDs(video.AudioTracksById, out, seen);
+}
+
+function extractValidUuid(raw: unknown): string | null {
+    if (typeof raw !== 'string') {
+        return null;
+    }
+    const trimmed = raw.trim();
+    return IsValidUUID(trimmed) ? trimmed : null;
+}
+
 function collectOutputFileIDs(
-    output: ParsedVideoProductionSpec['Output'],
+    output: ParsedVideoOutputManifest | undefined,
     out: string[],
     seen: UUIDSet,
 ): void {
@@ -894,18 +1046,20 @@ function collectApprovedAssetFileIDs(approved: unknown, out: string[], seen: UUI
 }
 
 /**
- * Extracts `Output.PosterFileID` from a `VideoGenerationSpec` JSON string when it is a valid UUID.
+ * Extracts `Output.PosterFileID` (legacy `VideoGenerationSpec` 1.0) or `Video.OutputManifest.PosterFileID`
+ * (`MediaProjectSpec`) from a Video Production JSON string when it is a valid UUID.
  */
 export function ExtractVideoProductionPosterFileIDFromJson(
     content: string | null | undefined,
 ): string | null {
     const spec = parseVideoSpecObject(content);
-    const raw = spec?.Output?.PosterFileID;
-    if (typeof raw !== 'string') {
+    if (!spec) {
         return null;
     }
-    const trimmed = raw.trim();
-    return IsValidUUID(trimmed) ? trimmed : null;
+    return (
+        extractValidUuid(spec.Output?.PosterFileID) ??
+        extractValidUuid(spec.Video?.OutputManifest?.PosterFileID)
+    );
 }
 
 /**
@@ -1683,6 +1837,7 @@ export async function RepairVideoProductionArtifactFileLinks(
                         params.ArtifactID,
                         systemUser,
                         null,
+                        params.IsSystemActor ? null : params.Actor,
                     );
                     if (!created.Success) {
                         await rollbackOrCompensateRepair();
@@ -1917,6 +2072,7 @@ async function saveLinkIdempotently(
     artifactId: string,
     systemUser: UserInfo,
     transactionGroup: TransactionGroupBase | null,
+    actingUser?: UserInfo | null,
 ): Promise<SaveLinkOutcome> {
     const link = await provider.GetEntityObject<MJFileEntityRecordLinkEntity>(
         'MJ: File Entity Record Links',
@@ -1928,6 +2084,9 @@ async function saveLinkIdempotently(
     link.RecordID = NormalizeUUID(artifactId);
     if (transactionGroup) {
         link.TransactionGroup = transactionGroup;
+    }
+    if (actingUser && !UUIDsEqual(actingUser.ID, systemUser.ID)) {
+        SetFileEntityRecordLinkActingUser(link, actingUser);
     }
 
     let saved = false;
@@ -2068,6 +2227,9 @@ async function createMissingAuthorizedLinks(
         };
     }
 
+    if (groupState && actor && !isSystemActor) {
+        groupState.ActingUser = actor;
+    }
     const createdEntries: Array<{ fileId: string; entity: MJFileEntityRecordLinkEntity }> = [];
     for (const fileId of missing) {
         const saved = await saveLinkIdempotently(
@@ -2077,6 +2239,7 @@ async function createMissingAuthorizedLinks(
             artifactId,
             systemUser,
             transactionGroup,
+            isSystemActor ? null : actor,
         );
         if (!saved.Success) {
             // Verify compensation Delete() return values before removing from LinkedFileIDs (M3).
@@ -2495,6 +2658,7 @@ function ensureGroupSubmitCoordinationRegistered(
                 artifactId,
                 systemUser,
                 group,
+                groupState.ActingUser ?? null,
             );
             if (!recreated.Success) {
                 throw new Error(

@@ -18,3 +18,10 @@ export * from './providers/teams/index.js';
 export * from './providers/google-meet/index.js';
 export * from './providers/attached-file/index.js';
 export * from './providers/mj-meet/index.js';
+
+// Generalized Graph Engine contributor & derived edge provider for Notetaker
+export * from './graph/notetaker-edge-provider.js';
+export * from './graph/notetaker-graph-contributor.js';
+
+import { RegisterNotetakerGraphContributor } from './graph/notetaker-graph-contributor.js';
+RegisterNotetakerGraphContributor();

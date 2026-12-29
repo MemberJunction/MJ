@@ -5,7 +5,10 @@
 // Module
 export * from './lib/artifacts.module';
 
+export * from './lib/components/publish-artifact-to-page/publish-artifact-to-page-dialog.component';
+
 // Services
+export * from './lib/services/artifact-page-publish.service';
 export * from './lib/services/artifact-icon.service';
 export * from './lib/services/artifact-file.service';
 export * from './lib/services/analyze-artifact.service';
@@ -104,6 +107,13 @@ export * from './lib/components/plugins/image-artifact-viewer.component';
 export * from './lib/components/plugins/video-artifact-viewer.component';
 export * from './lib/components/plugins/audio-artifact-viewer.component';
 export * from './lib/components/previews/video-production-artifact-preview.component';
+export * from './lib/components/previews/media-production-artifact-preview.component';
+export * from './lib/components/plugins/media-studio/media-studio.types';
+export * from './lib/components/plugins/media-studio/media-studio-publish.service';
+export * from './lib/components/plugins/media-studio/media-brand-kit-picker-modal.component';
+export * from './lib/components/plugins/media-studio/media-publish-modal.component';
+export * from './lib/components/plugins/media-studio/media-studio.component';
+export * from './lib/components/plugins/media-studio/media-studio-viewer-plugin.component';
 export * from './lib/components/plugins/video-production/video-production-markdown';
 export * from './lib/components/plugins/video-production/video-time-format';
 export * from './lib/components/plugins/video-production/video-status-badge';
@@ -126,3 +136,5 @@ export {
 
 
 export * from './lib/components/slides/slide-miniature.component';
+export * from './lib/components/plugins/diagram-artifact-viewer.component';
+export * from './lib/utils/editable-diagram-library.util';

@@ -5,7 +5,7 @@
     "packages/MJServer/src/generic"
   ],
   "resolverFileCount": 85,
-  "operationCount": 386,
+  "operationCount": 390,
   "debtBaseline": {
     "description": "Transitional shrink-only baseline for legacy uncovered GraphQL operations. All new operations MUST ship with happy-path and auth-negative coverage; do not add operations or raise ceilings.",
     "maxMissingHappyPath": 375,
@@ -2336,6 +2336,19 @@
       "authNegativeCovered": false,
       "authNegativeTestIds": []
     },
+    "MintGuestMediaAccessToken": {
+      "resolverFile": "PublicGuestShareResolver.ts",
+      "sourceDir": "resolvers",
+      "kind": "Mutation",
+      "happyPathCovered": true,
+      "happyPathTestIds": [
+        "IT171"
+      ],
+      "authNegativeCovered": true,
+      "authNegativeTestIds": [
+        "IT171"
+      ]
+    },
     "MintLiveKitClientToken": {
       "resolverFile": "RealtimeBridgeResolver.ts",
       "sourceDir": "resolvers",
@@ -2511,6 +2524,19 @@
       "happyPathTestIds": [],
       "authNegativeCovered": false,
       "authNegativeTestIds": []
+    },
+    "PublishMediaRendition": {
+      "resolverFile": "ArtifactFileResolver.ts",
+      "sourceDir": "resolvers",
+      "kind": "Mutation",
+      "happyPathCovered": true,
+      "happyPathTestIds": [
+        "IT260"
+      ],
+      "authNegativeCovered": true,
+      "authNegativeTestIds": [
+        "IT260"
+      ]
     },
     "PublishPipelineProgress": {
       "resolverFile": "PipelineProgressResolver.ts",
@@ -2804,6 +2830,32 @@
       "authNegativeCovered": false,
       "authNegativeTestIds": [],
       "uncoveredReason": "CreateUnifiedAuthMiddleware returns HTTP 401 before GeoResolver runs; resolver-level authNegative coverage is not yet implemented."
+    },
+    "ResolveDiagramErdMetadata": {
+      "resolverFile": "DocumentCollaborationResolver.ts",
+      "sourceDir": "resolvers",
+      "kind": "Query",
+      "happyPathCovered": true,
+      "happyPathTestIds": [
+        "IT261"
+      ],
+      "authNegativeCovered": true,
+      "authNegativeTestIds": [
+        "IT261"
+      ]
+    },
+    "ResolveDiagramLiveBinding": {
+      "resolverFile": "DocumentCollaborationResolver.ts",
+      "sourceDir": "resolvers",
+      "kind": "Query",
+      "happyPathCovered": true,
+      "happyPathTestIds": [
+        "IT261"
+      ],
+      "authNegativeCovered": true,
+      "authNegativeTestIds": [
+        "IT261"
+      ]
     },
     "ResolveGuestArtifactSnapshot": {
       "resolverFile": "PublicGuestShareResolver.ts",

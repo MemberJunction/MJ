@@ -26,5 +26,25 @@
       "lastModified": "2026-12-25T01:21:27.621Z",
       "checksum": "6cfb31d4a207b9aaaca85dc42ba7b27babfbb79da596ff0bf289470e19899f14"
     }
+  },
+  {
+    "fields": {
+      "Name": "SemanticSpan",
+      "Description": "Principal-scoped mention resolution via Universal Search, Decision verification and keyed TextQuoteAnchors.",
+      "DriverClass": "SemanticSpan",
+      "Priority": 200,
+      "IsEnabled": true,
+      "ConfigurationJSON": {
+        "ExtractionMode": "DecisionSelection",
+        "MaxPhrasesPerMessage": 6,
+        "MaxCandidatesPerPhrase": 3,
+        "RequireLiveReadAccess": true,
+        "IncludeStorage": true,
+        "IncludeGovernedConcepts": true
+      }
+    },
+    "primaryKey": {
+      "ID": "F47A5166-58E5-4C70-9510-3BF4D9F9EB26"
+    }
   }
 ]

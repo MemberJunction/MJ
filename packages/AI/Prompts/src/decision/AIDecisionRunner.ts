@@ -2,6 +2,7 @@ import { MJGlobal, UUIDsEqual, NormalizeUUID } from '@memberjunction/global';
 import { LogStatus } from '@memberjunction/core';
 import { AIEngine } from '@memberjunction/aiengine';
 import { TemplateEngineServer } from '@memberjunction/templates';
+import { TemplateEngineBase } from '@memberjunction/templates-base-types';
 import {
   AIErrorType,
   BaseDecision,
@@ -32,6 +33,14 @@ import {
   AIDecisionRunResult,
 } from './decision-runner.types';
 import { LLMDecision } from './LLMDecision';
+import {
+  ApplySecondaryTemplateParamDefaults,
+  BuildSecondaryTemplatePolicyEntity,
+  EnsureSecondaryTemplateNunjucksReady,
+  IsSecondaryProviderRelativeToEngine,
+  LoadAndExpandSecondaryProviderTemplate,
+} from '../SecondaryProviderTemplateHelper';
+import type { MJTemplateContentEntity, MJTemplateEntityExtended } from '@memberjunction/core-entities';
 import {
   CheckDecisionLimits,
   DEFAULT_DECISION_TIMEOUT_MS,
@@ -194,7 +203,9 @@ export class AIDecisionRunner extends BaseModelRunner {
       const state = resolved.State;
       const selectionInfo = this.buildSelectionInfo(prompt, candidates, selection);
       promptRun = await this.CreateRunRecord(prompt, selected.model, params, startTime, selected.vendorId, selectionInfo, run => {
-        run.Messages = JSON.stringify({ State: state, Questions: params.Questions, ...DescribeDecisionMediaForRun(params.Media) });
+        run.Messages = params.OmitResultAndMessagesInRunLog
+          ? '{}'
+          : JSON.stringify({ State: state, Questions: params.Questions, ...DescribeDecisionMediaForRun(params.Media) });
       });
       const run = await this.runDecision(prompt, params, candidates, selection, state, promptRun);
       const endTime = new Date();
@@ -204,7 +215,7 @@ export class AIDecisionRunner extends BaseModelRunner {
     } catch (err: unknown) {
       const message = err instanceof Error ? err.message : String(err);
       if (promptRun) {
-        await this.finalizeFailedRun(promptRun, message, startTime);
+        await this.finalizeFailedRun(promptRun, params.OmitResultAndMessagesInRunLog ? '[redacted]' : message, startTime);
       }
       return this.failedRunResult(message, startTime, promptRun, selected, params);
     }
@@ -460,6 +471,13 @@ export class AIDecisionRunner extends BaseModelRunner {
   private createDriver(candidate: ModelVendorCandidate, apiKey: string, params: AIDecisionParams): BaseDecision | string {
     let driver: BaseDecision | null;
     if (candidate.driverClass === 'LLMDecision') {
+      // Astra R12-H5 / R13-H3 / Opus R12-H2: Refuse nested global-engine LLMDecision fallback on secondary
+      // database providers (whether passed via params.provider or runner.Provider) because its inner
+      // chat prompt resolves from global AIEngine.Instance.
+      const effectiveProvider = this.resolveEffectiveProvider(params);
+      if (IsSecondaryProviderRelativeToEngine(AIEngine.Instance, effectiveProvider)) {
+        return `LLMDecision fallback is not supported on secondary database providers because its nested chat prompt cannot guarantee provider-scoped model/vendor isolation`;
+      }
       const target = candidate.apiName?.trim().toLowerCase();
       const chatPrompt = target ? AIEngine.Instance.Prompts.find(p => p.Name?.trim().toLowerCase() === target) : undefined;
       if (!chatPrompt) {
@@ -469,7 +487,8 @@ export class AIDecisionRunner extends BaseModelRunner {
       // LLMDecision answers by running a chat prompt of its own, which must spend the decision's
       // credentials, not resolve its own from the platform.
       if (driver instanceof LLMDecision) {
-        driver.ExecutionScope = PickPromptExecutionScope(params);
+        const scope = PickPromptExecutionScope(params);
+        driver.ExecutionScope = effectiveProvider && !scope.provider ? { ...scope, provider: effectiveProvider } : scope;
       }
     } else {
       driver = MJGlobal.Instance.ClassFactory.CreateInstance<BaseDecision>(BaseDecision, candidate.driverClass, apiKey);
@@ -556,13 +575,13 @@ export class AIDecisionRunner extends BaseModelRunner {
       !decisionResult.success &&
       (params.cancellationToken?.aborted === true || this.IsCallerCancellation(decisionResult.errorInfo));
     await this.FinalizeRunRecord(promptRun, decisionResult.success, endTime, executionTimeMS, run => {
-      run.Result = JSON.stringify(decisionResult.Answers ?? {});
+      run.Result = params.OmitResultAndMessagesInRunLog ? '{}' : JSON.stringify(decisionResult.Answers ?? {});
       if (decisionResult.ResolvedModel) {
         run.ModelSpecificResponseDetails = JSON.stringify({ ResolvedModel: decisionResult.ResolvedModel });
       }
       this.applyUsage(run, decisionRun);
       if (!decisionResult.success && decisionResult.errorMessage) {
-        run.ErrorMessage = decisionResult.errorMessage;
+        run.ErrorMessage = params.OmitResultAndMessagesInRunLog ? '[redacted]' : decisionResult.errorMessage;
       }
       if (isCallerCancelled) {
         run.Status = 'Cancelled';
@@ -692,6 +711,14 @@ export class AIDecisionRunner extends BaseModelRunner {
   }
 
   /**
+   * Authorization seam matching `AIPromptRunner.CanRenderTemplate` so subclasses (e.g. preview runners)
+   * can enforce identical template safety policies on both primary and secondary decision renders (Astra R15-M5).
+   */
+  protected CanRenderTemplate(_template: MJTemplateEntityExtended, _content: MJTemplateContentEntity): boolean {
+    return true;
+  }
+
+  /**
    * Renders the prompt's template into the state, with the same data layering as the chat runner:
    * system placeholders, then `params.data`, then `params.templateData`.
    */
@@ -703,6 +730,51 @@ export class AIDecisionRunner extends BaseModelRunner {
       if (!prompt.TemplateID) {
         return { success: false, errorMessage: `Prompt '${prompt.Name}' has no template, and no State was provided` };
       }
+      const effectiveProvider = this.resolveEffectiveProvider(params);
+      if (
+        effectiveProvider &&
+        (IsSecondaryProviderRelativeToEngine(TemplateEngineBase.Instance, effectiveProvider) ||
+          IsSecondaryProviderRelativeToEngine(AIEngine.Instance, effectiveProvider))
+      ) {
+        // Astra R13-H3 / R15-M5: Render omitted decision State strictly from the executing secondary provider
+        // and enforce the same CanRenderTemplate policy hook.
+        const loaded = await LoadAndExpandSecondaryProviderTemplate(
+          effectiveProvider,
+          params.contextUser,
+          prompt.TemplateID,
+          prompt.Name,
+        );
+        if (
+          !this.CanRenderTemplate(
+            BuildSecondaryTemplatePolicyEntity(loaded),
+            loaded.ContentRecord as unknown as MJTemplateContentEntity,
+          )
+        ) {
+          return {
+            success: false,
+            errorMessage: `Template blocked by the decision runner for prompt '${prompt.Name}'.`,
+          };
+        }
+        const systemPlaceholders = await SystemPlaceholderManager.resolveAllPlaceholders(params);
+        const mergedData = ApplySecondaryTemplateParamDefaults(loaded.Params, loaded.ContentRecord.ID, {
+          ...systemPlaceholders,
+          ...(params.data as Record<string, unknown> | undefined),
+          ...(params.templateData as Record<string, unknown> | undefined),
+        });
+        EnsureSecondaryTemplateNunjucksReady(TemplateEngineServer.Instance);
+        const rendered = await TemplateEngineServer.Instance.RenderTemplateSimple(
+          loaded.ExpandedText,
+          mergedData,
+          AIPromptRunner.RenderOptions(params),
+        );
+        if (!rendered?.Success) {
+          return {
+            success: false,
+            errorMessage: `Failed to render the secondary-provider template for prompt '${prompt.Name}': ${rendered?.Message ?? 'unknown error'}`,
+          };
+        }
+        return { success: true, state: rendered.Output };
+      }
       await TemplateEngineServer.Instance.Config(false, params.contextUser);
       const template = TemplateEngineServer.Instance.Templates?.find(t => UUIDsEqual(t.ID, prompt.TemplateID));
       if (!template) {
@@ -711,6 +783,12 @@ export class AIDecisionRunner extends BaseModelRunner {
       const content = template.GetHighestPriorityContent();
       if (!content) {
         return { success: false, errorMessage: `Template '${template.Name}' for prompt '${prompt.Name}' has no content` };
+      }
+      if (!this.CanRenderTemplate(template, content)) {
+        return {
+          success: false,
+          errorMessage: `Template blocked by the decision runner for prompt '${prompt.Name}'.`,
+        };
       }
       const systemPlaceholders = await SystemPlaceholderManager.resolveAllPlaceholders(params);
       const mergedData = { ...systemPlaceholders, ...params.data, ...params.templateData };

@@ -38,6 +38,7 @@ import { MJEnvironmentEntityExtended, type MJAIAgentRelationshipEntity } from '@
 import { AgentAudienceReaderIDs } from '../../agent-audience';
 import { IsUntrustedExternalSenderRun } from '../actions/AgentActionPolicyHelper';
 import { FindChatHandlingRelationship } from '../../agent-relationship-lookup';
+import { GetProviderScopedAIEngine } from '../../learning/CanonProviderCatalogCache';
 import { SanitizeToolName } from '../../native-tools/action-tool-builder';
 import { AnswerNativeStepToolCall } from '../actions/NativeStepToolAnswer';
 import { SUB_AGENT_TOOL_PREFIX } from '../../native-tools/control-tools';
@@ -130,14 +131,16 @@ export class AgentRelatedSubAgentAndTaskGraphHelper {
     ): Promise<BaseAgentNextStep<SR, SC>> {
         // The row that dispatched a related sub-agent; otherwise the active row for the pair, if any,
         // so the option matches what the prompt advertised for this sub-agent.
-        const chatRelationship = relationship ?? FindChatHandlingRelationship(params.agent, subAgentEntity);
+        const effectiveProvider = params.provider ?? ctx.ProviderToUse ?? ctx.ActiveProvider;
+        const catalog = GetProviderScopedAIEngine(effectiveProvider, params.contextUser);
+        const chatRelationship = relationship ?? FindChatHandlingRelationship(params.agent, subAgentEntity, catalog);
         const resolvedOption = ctx.Hooks.ResolveSubAgentChatHandlingOption(params.agent, chatRelationship);
 
         if (subAgentHelper.IsSubAgentConsultActive(ctx, resolvedOption, params)) {
             const round = (ctx.SubAgentConsultRounds.get(subAgentEntity.ID) ?? 0) + 1;
             ctx.SubAgentConsultRounds.set(subAgentEntity.ID, round);
             const maxRounds =
-                SafeResolveEffectiveAgentProperties(params.agent)?.MaxSubAgentConsultRounds ??
+                SafeResolveEffectiveAgentProperties(params.agent, false, effectiveProvider, params.contextUser)?.MaxSubAgentConsultRounds ??
                 params.agent.MaxSubAgentConsultRounds ??
                 GetMaxSubAgentConsultRounds();
 

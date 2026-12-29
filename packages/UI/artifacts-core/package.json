@@ -46,6 +46,7 @@
     "url": "https://github.com/MemberJunction/MJ"
   },
   "dependencies": {
+    "@memberjunction/diagram-core": "6.3.0-edge.7",
     "@memberjunction/financial-math": "6.3.0-edge.7",
     "@memberjunction/markdown-core": "6.3.0-edge.7",
     "dompurify": "^3.3.0",

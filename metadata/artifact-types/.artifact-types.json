@@ -548,6 +548,28 @@
   },
   {
     "fields": {
+      "Name": "Diagram",
+      "Description": "Collaborative diagrams, editable custom ERDs, and live data-bound entity/org-chart diagrams.",
+      "ParentID": "@lookup:MJ: Artifact Types.Name=JSON",
+      "ContentType": "application/vnd.mj.diagram+json",
+      "ContentCategory": "Text",
+      "DriverClass": "DiagramArtifactViewerPlugin",
+      "IsEnabled": true,
+      "Icon": "fa-solid fa-shapes",
+      "Configuration": {
+        "Thumbnail": {
+          "Enabled": true,
+          "Mode": "Rendered",
+          "MaskLiveDataBlocks": true
+        }
+      }
+    },
+    "primaryKey": {
+      "ID": "681F7BE2-4684-481D-A638-6767B66D33D1"
+    }
+  },
+  {
+    "fields": {
       "Name": "Workflow",
       "Description": "Collaborative Flow workflow draft with steps, paths, triggers and sample references.",
       "ParentID": null,

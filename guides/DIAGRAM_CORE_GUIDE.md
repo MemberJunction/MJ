@@ -142,3 +142,9 @@ All four screenshots below are captured live from `@memberjunction/diagram-core/
 ### Angular Integration — `<mj-flow-editor>` Inside Workflow Studio
 
 ![Angular mj-flow-editor inside Workflow Studio powered by diagram-core obstacle-avoiding orthogonal routing](images/diagram-core/04-angular-flow-editor-integration.png)
+
+---
+
+## 7. Editable Custom ERDs & Live Data-Bound Diagrams (v2)
+
+For Feature A (**Editable Custom ERDs** with `+ Add from Schema / Entities`, crow's-foot FKs, `ComputeIncrementalErdLayout`, and non-blocking `DiffErdSchemaDrift` / `ApplyErdSchemaRefresh`), Feature B (**Live Data-Bound Entity & Org-Chart Diagrams** with viewer-scoped RLS+FLS, `ReconcileLiveDataBinding`, and signed frozen snapshots), **React 19** (`@memberjunction/diagram-react`) parity, and live **International Cheese Federation (`more-cheese`)** showcases, see the dedicated **[Editable Custom ERDs & Live Data-Bound Diagrams Guide](EDITABLE_ERD_AND_LIVE_DATA_DIAGRAMS_GUIDE.md)**.

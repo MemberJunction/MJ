@@ -33,6 +33,8 @@ import type {
     StopContinuationMode,
 } from '@memberjunction/ai-core-plus';
 import { AIEngine } from '@memberjunction/aiengine';
+import { DEFAULT_ABSOLUTE_MAX_PAYLOAD_BYTES } from './payload-size-guard';
+import { AssertSameDatabaseForAgentExecution } from './learning/CanonProviderCatalogCache';
 import {
     AgentExecutionContext,
     CODE_FALLBACK_LIMITS,
@@ -176,6 +178,12 @@ export class BaseAgent extends BaseAgentContextBase {
         return LimitsConfigResolver.Resolve().Limits.AgentAbsoluteIterations;
     }
 
+    /**
+     * System-wide safety ceiling on agent payload size (16 MiB), overridable
+     * per run via `ExecuteAgentParams.maxPayloadBytes`.
+     */
+    protected static readonly DEFAULT_ABSOLUTE_MAX_PAYLOAD_BYTES = DEFAULT_ABSOLUTE_MAX_PAYLOAD_BYTES;
+
     /** Registers (or clears with `null`) the continuation dispatcher invoked when a paused run resumes. */
     public static RegisterResumeContinuationDispatcher(dispatcher: ResumeContinuationDispatcher | null): void {
         ActiveRunGovernanceRegistry.Instance.RegisterContinuationDispatcher(dispatcher);
@@ -277,9 +285,15 @@ export class BaseAgent extends BaseAgentContextBase {
         // ResetForRun on a reused BaseAgent instance never returns a stale previous agentRun.
         this._agentRun = null;
         try {
+            AssertSameDatabaseForAgentExecution(params.provider ?? this.ProviderToUse, 'BaseAgent');
             // Reset per-run helper bindings BEFORE resolving any helper seam so per-agent
-            // helperPlugins apply on Run 1 and never leak across runs on a reused instance.
-            const plugins = ResolveAgentHelperPluginsForRun(params.agent, params.helperPlugins);
+            // helperPlugins apply on Run 1 and never leak across runs on a reused instance (Astra R11-M2).
+            const plugins = ResolveAgentHelperPluginsForRun(
+                params.agent,
+                params.helperPlugins,
+                params.provider ?? this.ProviderToUse,
+                params.contextUser,
+            );
             this.helperCache.ResetForRun(plugins.length > 0 ? plugins : undefined);
             const runBody = (): Promise<ExecuteAgentResult<R>> =>
                 ServerOperationScopeManager.Instance.RunAsServerWork(() => this.executeRun<C, R>(params));
@@ -358,7 +372,13 @@ export class BaseAgent extends BaseAgentContextBase {
 
     /** Opens a raw bridged {@link IRealtimeSession} for voice/video transports. */
     public StartBridgeRealtimeSession(params: ExecuteAgentParams): Promise<IRealtimeSession> {
-        const plugins = ResolveAgentHelperPluginsForRun(params.agent, params.helperPlugins);
+        AssertSameDatabaseForAgentExecution(params.provider ?? this.ProviderToUse, 'BaseAgent.StartBridgeRealtimeSession');
+        const plugins = ResolveAgentHelperPluginsForRun(
+            params.agent,
+            params.helperPlugins,
+            params.provider ?? this.ProviderToUse,
+            params.contextUser,
+        );
         this.helperCache.ResetForRun(plugins.length > 0 ? plugins : undefined);
         const start = (): Promise<IRealtimeSession> =>
             this.getRealtimeHelper().StartBridgeRealtimeSession(this.getRunContext(), params);
@@ -568,9 +588,15 @@ export class BaseAgent extends BaseAgentContextBase {
     /** Checks whether run or tree-level execution guardrails have been exceeded. */
     protected override hasExceededAgentRunGuardrails(
         params: ExecuteAgentParams,
-        agentRun: MJAIAgentRunEntityExtended
+        agentRun: MJAIAgentRunEntityExtended,
+        currentPayload?: unknown
     ): Promise<GuardrailVerdict> {
-        return this.getLimitsHelper().HasExceededAgentRunGuardrails(this.getRunContext(), params, agentRun);
+        return this.getLimitsHelper().HasExceededAgentRunGuardrails(
+            this.getRunContext(),
+            params,
+            agentRun,
+            currentPayload
+        );
     }
 
     /** Bumps the per-item execution counter checked against min/max guardrails. */

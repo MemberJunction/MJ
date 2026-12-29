@@ -6,7 +6,7 @@ import type { DocumentCollaborationSession } from '@memberjunction/ng-artifacts'
 import { FlowAgentEditorComponent, type FlowRoutingStyle } from '@memberjunction/ng-flow-editor';
 import { Subscription } from 'rxjs';
 import type {
-    WorkflowRebaseDraftInput, WorkflowPublishOutput, WorkflowPreparePublishOutput, WorkflowPreviewOutput, WorkflowPreviewOptions, WorkflowPreviewTrace
+    WorkflowOpenDraftOutput, WorkflowRebaseDraftInput, WorkflowPublishOutput, WorkflowPreparePublishOutput, WorkflowPreviewOutput, WorkflowPreviewOptions, WorkflowPreviewTrace
 } from '@memberjunction/ai-core-plus';
 import {
     ApplyWorkflowDraftOperation, CanonicalWorkflowJSON, ComputeWorkflowDraftDiff, MergeWorkflowDrafts, ValidateWorkflowDraftStructure,
@@ -65,6 +65,7 @@ export class WorkflowStudioComponent extends BaseAngularComponent implements OnI
     @Output() public RecordOpenRequested = new EventEmitter<{EntityName:string; RecordID:string}>();
     @Output() public OpenInWorkflowsRequested = new EventEmitter<WorkflowOpenInAppEvent>();
     @Output() public DraftPublished = new EventEmitter<WorkflowPublishOutput>();
+    @Output() public DraftCloned = new EventEmitter<WorkflowOpenDraftOutput>();
     @Output() public DraftChanged = new EventEmitter<WorkflowDraftDocument>();
     @Output() public DraftSaved = new EventEmitter<WorkflowDraftDocument>();
     @Output() public ContextChanged = new EventEmitter<WorkflowStudioContext>();
@@ -101,6 +102,9 @@ export class WorkflowStudioComponent extends BaseAngularComponent implements OnI
     public Budget = 0;
     public Payload = '{}';
     public DiscardPrompt = false;
+    public ReadOnlyReason = '';
+    public CanPreviewReadOnly = false;
+    public CanCloneReadOnly = false;
 
     private readonly session = inject(WorkflowStudioSessionService);
     private readonly cdr = inject(ChangeDetectorRef);
@@ -158,11 +162,19 @@ export class WorkflowStudioComponent extends BaseAngularComponent implements OnI
     public get SelectedTraceNotReached(): boolean {
         return !!this.PreviewResult && !!this.SelectedTraceStepID && !this.SelectedTrace;
     }
-    public get CanRun(): boolean { return !!this.Version?.AgentID && this.RunLiveRequested.observed; }
+    public get RunTargetAgentID(): string | null {
+        return this.Version?.AgentID ?? (this.ReadOnly && this.CanPreviewReadOnly ? this.AgentID : null);
+    }
+    public get CanRun(): boolean { return !!this.RunTargetAgentID && this.RunLiveRequested.observed; }
     public get Context(): WorkflowStudioContext {
         return { ArtifactID:this.ArtifactID ?? '', AgentID:this.Version?.AgentID ?? this.AgentID, Mode:this.Mode, VersionID:this.Version?.VersionID ?? '' };
     }
     public get CanWrite(): boolean { return !this.ReadOnly && !this.Busy && !this.Approval && !this.Conflict; }
+    public get CanPreview(): boolean {
+        if (this.Busy || this.Approval || this.Conflict || !this.Document) return false;
+        if (!this.ReadOnly) return !!this.ArtifactID && !!this.Version;
+        return this.CanPreviewReadOnly && (!!this.ArtifactID || !!this.AgentID);
+    }
 
     public ngOnInit(): void {
         this.loadedPrefs = LoadWorkflowStudioPrefs();
@@ -284,6 +296,10 @@ export class WorkflowStudioComponent extends BaseAngularComponent implements OnI
             if (!this.ArtifactID) {
                 if (this.ReadOnly) throw new Error('A saved version is required for read-only viewing.');
                 const result = await this.session.OpenDraft({ AgentID:this.AgentID ?? undefined, Name:this.InitialName || undefined });
+                if (result.ReadOnly || !result.ArtifactID) {
+                    this.adoptReadOnlyLive(result);
+                    return;
+                }
                 this.ArtifactID = result.ArtifactID;
             }
             const version = await this.session.Latest(this.ArtifactID);
@@ -305,8 +321,110 @@ export class WorkflowStudioComponent extends BaseAngularComponent implements OnI
                 await this.flush();
             }
         });
-        if (this.StartPreview && this.Version && !this.Error) await this.Preview();
+        if (this.StartPreview && (this.Version || this.CanPreview) && !this.Error) await this.Preview();
         else if (this.EmbeddedArtifact && this.Document && !this.Error) this.scheduleAutoFit(180);
+    }
+
+    private adoptReadOnlyLive(result: WorkflowOpenDraftOutput): void {
+        this.ReadOnly = true;
+        this.ReadOnlyReason = 'View-only access · Clone to make your own editable copy.';
+        this.CanPreviewReadOnly = result.CanPreview === true;
+        this.CanCloneReadOnly = result.CanClone === true;
+        this.Version = null;
+        this.Document = this.saved = this.remoteBase = this.initial = result.Draft;
+        this.Dirty = false;
+        this.Conflict = null;
+        this.ContextChanged.emit(this.Context);
+    }
+
+    public async CloneToEdit(): Promise<void> {
+        if (!this.ReadOnly || !this.CanCloneReadOnly || !this.Document || this.Busy) return;
+        const source = structuredClone(this.Document);
+        const baseName = source.Agent.Name?.trim() || 'Workflow';
+        const cloneName = baseName.endsWith(' (Copy)') ? baseName : `${baseName} (Copy)`;
+        await this.work('Cloning workflow', async () => {
+            const opened = await this.session.OpenDraft({ Name: cloneName });
+            if (opened.ReadOnly || !opened.ArtifactID) {
+                throw new Error('Unable to create an editable draft copy.');
+            }
+            const version = await this.session.Latest(opened.ArtifactID);
+            if (this.destroyed) return;
+            const cloned = this.buildClonedDraft(source, version.Draft, cloneName);
+            const saved = await this.session.Save(opened.ArtifactID, cloned, version.VersionID);
+            if (this.destroyed) return;
+            this.ReadOnly = false;
+            this.ReadOnlyReason = '';
+            this.CanPreviewReadOnly = false;
+            this.CanCloneReadOnly = false;
+            this.AgentID = null;
+            this.ArtifactID = opened.ArtifactID;
+            this.PreviewResult = null;
+            this.PreviewOpen = false;
+            this.Badges = {};
+            this.adopt(saved);
+            this.initial = saved.Draft;
+            this.join();
+            this.mount();
+            this.DraftSaved.emit(saved.Draft);
+            this.DraftCloned.emit({
+                ...opened,
+                ArtifactVersionID: saved.VersionID,
+                VersionNumber: saved.Number,
+                Draft: saved.Draft,
+            });
+        });
+    }
+
+    private buildClonedDraft(
+        source: WorkflowDraftDocument,
+        targetBase: WorkflowDraftDocument,
+        cloneName: string
+    ): WorkflowDraftDocument {
+        const stepKeys = new Map(Object.keys(source.StepsByID).map(id => [id, 'new_' + crypto.randomUUID()]));
+        const remapStep = (id: string) => stepKeys.get(id) ?? id;
+        const stepsByID: WorkflowDraftDocument['StepsByID'] = {};
+        for (const [id, step] of Object.entries(source.StepsByID)) {
+            const copy = structuredClone(step);
+            delete copy.OwnedPromptID;
+            stepsByID[remapStep(id)] = copy;
+        }
+        const pathsByID: WorkflowDraftDocument['PathsByID'] = Object.fromEntries(
+            Object.values(source.PathsByID).map(path => [
+                'new_' + crypto.randomUUID(),
+                {
+                    ...structuredClone(path),
+                    OriginStepID: remapStep(path.OriginStepID),
+                    DestinationStepID: remapStep(path.DestinationStepID),
+                    ExclusiveGroup: path.ExclusiveGroup ? remapStep(path.ExclusiveGroup) : path.ExclusiveGroup,
+                },
+            ])
+        );
+        const triggersByID: WorkflowDraftDocument['TriggersByID'] = Object.fromEntries(
+            Object.values(source.TriggersByID).map(trigger => ['trigger_' + crypto.randomUUID(), structuredClone(trigger)])
+        );
+        const actionsByID: WorkflowDraftDocument['ActionsByID'] = Object.fromEntries(
+            Object.values(source.ActionsByID ?? {}).map(action => ['new_' + crypto.randomUUID(), structuredClone(action)])
+        );
+        return {
+            ...targetBase,
+            Revision: targetBase.Revision + 1,
+            Agent: {
+                ...structuredClone(source.Agent),
+                Name: cloneName,
+                Status: 'Disabled',
+                TypeID: targetBase.Agent.TypeID,
+                BaseAgentID: targetBase.Agent.BaseAgentID,
+                CategoryID: source.Agent.CategoryID ?? targetBase.Agent.CategoryID,
+                ParentID: undefined,
+                DriverClass: undefined,
+            },
+            StepsByID: stepsByID,
+            PathsByID: pathsByID,
+            ActionsByID: actionsByID,
+            TriggersByID: triggersByID,
+            Notifications: source.Notifications ? structuredClone(source.Notifications) : null,
+            FixtureRefsByStepID: {},
+        };
     }
 
     private join(): void {
@@ -545,7 +663,7 @@ export class WorkflowStudioComponent extends BaseAngularComponent implements OnI
     }
 
     public Pin(id:string, output:WorkflowObject|null, refreshInspector = true): void {
-        if (!this.CanWrite) return;
+        if (!this.CanWrite && !this.CanPreview) return;
         if (output) { this.fixtures[id] = output; this.Badges = {...this.Badges,[id]:'pinned'}; }
         else { delete this.fixtures[id]; this.Badges = {...this.Badges}; delete this.Badges[id]; }
         if (refreshInspector && this.StepID === id) this.inspector?.SetFixture(output);
@@ -563,7 +681,8 @@ export class WorkflowStudioComponent extends BaseAngularComponent implements OnI
     }
 
     public async Preview(options:WorkflowPreviewOptions = {}, consent = false): Promise<void> {
-        if (!this.CanWrite) return;
+        if (!this.CanPreview) return;
+        if (this.ReadOnly && consent) return;
         const wasOpen = this.PreviewOpen;
         this.PreviewOpen = true;
         this.Panel = 'Test Run';
@@ -579,12 +698,25 @@ export class WorkflowStudioComponent extends BaseAngularComponent implements OnI
         await this.work('Running preview', async () => {
             const Payload: WorkflowObject = JSON.parse(this.Payload);
             if (!Payload || typeof Payload !== 'object' || Array.isArray(Payload)) throw new Error('Preview input must be a JSON object.');
-            await this.flush();
-            const version = this.Version!;
-            const result = await this.session.Preview({ ...options, ArtifactID:this.ArtifactID!, ArtifactVersionID:version.VersionID,
-                Fixtures:this.fixtures, SimulatedHumanAnswers:this.answers, Payload, AllowAIExecution:consent,
-                MaxBudgetUSD: consent ? this.Budget : 0 });
-            if (this.destroyed || this.Dirty || this.Version !== version) throw new Error('Draft changed. Preview the updated version.');
+            const allowPaidAI = !this.ReadOnly && consent;
+            const version = this.Version;
+            if (!this.ReadOnly) await this.flush();
+            const activeVersion = this.Version;
+            const target = this.ArtifactID && activeVersion
+                ? { ArtifactID: this.ArtifactID, ArtifactVersionID: activeVersion.VersionID }
+                : { AgentID: this.AgentID! };
+            const result = await this.session.Preview({
+                ...options,
+                ...target,
+                Fixtures: this.fixtures,
+                SimulatedHumanAnswers: this.answers,
+                Payload,
+                AllowAIExecution: allowPaidAI,
+                MaxBudgetUSD: allowPaidAI ? this.Budget : 0,
+            });
+            if (this.destroyed || this.Dirty || (!this.ReadOnly && this.Version !== activeVersion) || (this.ReadOnly && version !== this.Version)) {
+                throw new Error('Draft changed. Preview the updated version.');
+            }
             this.PreviewResult = result;
             const rounded = Math.ceil((result.EstimatedCostUSD ?? 0) * 100) / 100;
             this.Budget = Math.min(rounded, result.BudgetCeilingUSD ?? rounded);

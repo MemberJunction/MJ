@@ -41,7 +41,18 @@ export interface RecordPreviewFieldItemCore {
     PossibleValues?: string[];
 }
 
-export interface RecordPreviewData {
+/** Optional source and verification details shared by floating and docked previews. */
+export interface RecordPreviewPresentation {
+    BadgeLabel?: string | null;
+    BadgeTone?: 'entity' | 'document' | 'warning' | 'neutral';
+    VerificationLabel?: string | null;
+    VerificationState?: 'verified' | 'confirmed' | 'suggested';
+    RationaleText?: string | null;
+    RationaleSourceLabel?: string | null;
+    SubtitlePath?: string | null;
+}
+
+export interface RecordPreviewData extends RecordPreviewPresentation {
     EntityName: string;
     EntityDisplayName: string;
     EntityIcon: string;
