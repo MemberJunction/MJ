@@ -9,6 +9,7 @@ import {
   GetInboxViewSortDirectionLabels,
   INBOX_VIEW_FILTER_FIELDS,
   INBOX_VIEW_SMART_STARTERS,
+  IsServerAllowedInboxViewOperator,
   ParseInboxSmartFilterPreview,
   ParseInboxViewBooleanValue,
   ResolveCanonicalInboxViewField,
@@ -61,10 +62,15 @@ describe('user-view-smart-filter.engine', () => {
         'lt',
       ]);
       expect(GetAllowedInboxViewOperators('LastMessageAt').map((o) => o.Value)).toEqual([
-        'eq',
-        'neq',
         'gt',
         'lt',
+      ]);
+      // Legacy saved date `eq`/`neq` remain accepted by server loader and surfaced when present
+      expect(IsServerAllowedInboxViewOperator('LastMessageAt', 'eq')).toBe(true);
+      expect(GetAllowedInboxViewOperators('LastMessageAt', 'eq').map((o) => o.Value)).toEqual([
+        'gt',
+        'lt',
+        'eq',
       ]);
     });
 
@@ -106,7 +112,7 @@ describe('user-view-smart-filter.engine', () => {
       expect(CoerceInboxViewRuleValue('LastMessageAt', true, 'NeedsReply', '2026-12-29')).toBe('2026-12-29');
     });
 
-    it('returns context-aware sort direction labels for dates, text, and rank/numbers', () => {
+    it('returns context-aware sort direction labels for dates, text, priority, numbers, and fallback fields', () => {
       expect(GetInboxViewSortDirectionLabels('LastMessageAt')).toEqual({
         DescLabel: 'Newest first',
         AscLabel: 'Oldest first',
@@ -116,8 +122,16 @@ describe('user-view-smart-filter.engine', () => {
         AscLabel: 'A → Z',
       });
       expect(GetInboxViewSortDirectionLabels('TriagePriority')).toEqual({
+        DescLabel: 'Z → A',
+        AscLabel: 'A → Z',
+      });
+      expect(GetInboxViewSortDirectionLabels('UnreadCount')).toEqual({
         DescLabel: 'High → Low',
         AscLabel: 'Low → High',
+      });
+      expect(GetInboxViewSortDirectionLabels('IsStarred')).toEqual({
+        DescLabel: 'Yes first',
+        AscLabel: 'No first',
       });
     });
   });
@@ -164,25 +178,25 @@ describe('user-view-smart-filter.engine', () => {
   });
 
   describe('Curated Smart Starter Templates', () => {
-    it('builds valid drafts for every declared starter template', () => {
+    it('builds valid dynamic drafts (zero frozen calendar dates) for every declared starter template', () => {
       expect(INBOX_VIEW_SMART_STARTERS.length).toBeGreaterThanOrEqual(4);
       for (const starter of INBOX_VIEW_SMART_STARTERS) {
-        const draft = BuildInboxViewStarterDraft(starter.ID, '2026-12-29');
+        const draft = BuildInboxViewStarterDraft(starter.ID);
         expect(draft).not.toBeNull();
         expect(draft!.Name.trim().length).toBeGreaterThan(0);
-        if (draft!.SmartFilterPrompt) {
-          const preview = ParseInboxSmartFilterPreview(draft!.SmartFilterPrompt);
-          expect(preview.IsValid).toBe(true);
-          expect(preview.Tokens.length).toBeGreaterThan(0);
-        }
+        expect(draft!.Rules).toEqual([]);
+        expect(draft!.SmartFilterPrompt.trim().length).toBeGreaterThan(0);
+        const preview = ParseInboxSmartFilterPreview(draft!.SmartFilterPrompt);
+        expect(preview.IsValid).toBe(true);
+        expect(preview.Tokens.length).toBeGreaterThan(0);
       }
     });
 
-    it('populates Unread from today with both Smart Filter and today LastMessageAt date rule', () => {
-      const draft = BuildInboxViewStarterDraft('unread-today', '2026-12-29')!;
-      expect(draft.FilterMode).toBe('both');
-      expect(draft.SmartFilterPrompt).toBe('unread open threads');
-      expect(draft.Rules).toEqual([{ Field: 'LastMessageAt', Operator: 'gt', Value: '2026-12-29' }]);
+    it('populates Unread High Priority with dynamic compound Smart Filter syntax', () => {
+      const draft = BuildInboxViewStarterDraft('unread-priority')!;
+      expect(draft.FilterMode).toBe('smart');
+      expect(draft.SmartFilterPrompt).toBe('unread open and (urgent or high)');
+      expect(draft.Rules).toEqual([]);
     });
   });
 

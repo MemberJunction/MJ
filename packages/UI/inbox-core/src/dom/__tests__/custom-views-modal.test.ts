@@ -154,20 +154,22 @@ describe('Redesigned Custom Views Modal (Master-Detail, Smart Filter, Type-Aware
     expect(preview.textContent).toContain('External Audience is Yes');
     expect(preview.textContent).toContain('Needs Reply is Yes');
 
-    // Click "Teams & Slack mentions" starter chip -> populates Name + Smart Filter prompt
-    host.querySelector<HTMLButtonElement>('[data-testid="inbox-custom-view-starter-teams-slack-mentions"]')!.click();
+    // Click "Subject keyword watch" starter chip -> populates Name + Smart Filter prompt
+    host.querySelector<HTMLButtonElement>('[data-testid="inbox-custom-view-starter-subject-keywords"]')!.click();
     expect(host.querySelector<HTMLInputElement>('[data-testid="inbox-custom-view-name"]')!.value).toBe(
-      'Teams & Slack Mentions',
+      'Subject Keyword Watch',
     );
     expect(host.querySelector<HTMLTextAreaElement>('[data-testid="inbox-custom-view-smart-prompt"]')!.value).toContain(
-      'Teams',
+      'renewal',
     );
 
     // Save and verify SmartFilterEnabled + SmartFilterPrompt are sent
     host.querySelector<HTMLButtonElement>('[data-testid="inbox-custom-view-save"]')!.click();
     await vi.waitFor(() => expect(saved).toHaveLength(1));
     expect(saved[0]!.SmartFilterEnabled).toBe(true);
-    expect(saved[0]!.SmartFilterPrompt).toBe('unread and (subject contains "Teams" or subject contains "Slack")');
+    expect(saved[0]!.SmartFilterPrompt).toBe(
+      'unread and (subject contains "renewal" or subject contains "contract")',
+    );
 
     modal.Destroy();
     host.remove();
@@ -210,11 +212,14 @@ describe('Redesigned Custom Views Modal (Master-Detail, Smart Filter, Type-Aware
     enumSelect.value = 'High';
     enumSelect.dispatchEvent(new Event('change'));
 
-    // Add rule 2 -> switch to LastMessageAt (date) -> renders <input type="date">
+    // Add rule 2 -> switch to LastMessageAt (date) -> defaults to `gt` ("on or after") and renders <input type="date">
     host.querySelector<HTMLButtonElement>('[data-testid="inbox-custom-view-add-rule"]')!.click();
     const field2 = host.querySelector<HTMLSelectElement>('[data-testid="inbox-custom-view-rule-field-2"]')!;
     field2.value = 'LastMessageAt';
     field2.dispatchEvent(new Event('change'));
+    const op2 = host.querySelector<HTMLSelectElement>('[data-testid="inbox-custom-view-rule-op-2"]')!;
+    expect(op2.value).toBe('gt');
+    expect(Array.from(op2.options).map((o) => o.value)).toEqual(['gt', 'lt']);
     const dateInput = host.querySelector<HTMLInputElement>('[data-testid="inbox-custom-view-rule-val-2"]')!;
     expect(dateInput.type).toBe('date');
     dateInput.value = '2026-12-28';
@@ -236,7 +241,7 @@ describe('Redesigned Custom Views Modal (Master-Detail, Smart Filter, Type-Aware
       Filters: [
         { Field: 'NeedsReply', Operator: 'eq', Value: false },
         { Field: 'TriagePriority', Operator: 'eq', Value: 'High' },
-        { Field: 'LastMessageAt', Operator: 'eq', Value: '2026-12-28' },
+        { Field: 'LastMessageAt', Operator: 'gt', Value: '2026-12-28' },
       ],
     });
     expect(saved[0]!.SortItems).toEqual([{ Field: 'LastMessageAt', Direction: 'asc' }]);
@@ -277,15 +282,102 @@ describe('Redesigned Custom Views Modal (Master-Detail, Smart Filter, Type-Aware
     expect(saved[0]!.ID).toBeUndefined();
     expect(saved[0]!.Name).toBe('Board Escalations (Copy)');
 
-    // Reopen editing existing view -> footer displays Delete View button on far right
+    // Reopen editing existing view -> footer Delete requires 2-step confirmation (Confirm LEFT, Cancel RIGHT)
     modal.Open(existing);
     const footerDel = host.querySelector<HTMLButtonElement>('[data-testid="inbox-custom-view-footer-delete"]');
     expect(footerDel).not.toBeNull();
     footerDel!.click();
+    expect(deleted).toEqual([]);
+    const confirmDel = host.querySelector<HTMLButtonElement>('[data-testid="inbox-custom-view-confirm-delete"]');
+    const cancelDel = host.querySelector<HTMLButtonElement>('[data-testid="inbox-custom-view-cancel-delete"]');
+    assertPrimaryBeforeSecondary(confirmDel, cancelDel, 'Custom Views Inline Delete Confirmation');
+    // Escape cancels delete confirmation without closing modal
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    expect(modal.GetIsOpen()).toBe(true);
+    expect(host.querySelector('[data-testid="inbox-custom-view-confirm-delete"]')).toBeNull();
+    // Click delete again and confirm -> actually deletes
+    host.querySelector<HTMLButtonElement>('[data-testid="inbox-custom-view-footer-delete"]')!.click();
+    host.querySelector<HTMLButtonElement>('[data-testid="inbox-custom-view-confirm-delete"]')!.click();
     await vi.waitFor(() => expect(deleted).toEqual(['view-orig']));
 
     modal.Destroy();
     host.remove();
+  });
+
+  it('hardens R2-M5 duplicate safety, backdrop drag guard, focus/scroll preservation, IME-safe Escape, custom sort field display, and empty-filter save block', async () => {
+    const triggerBtn = document.createElement('button');
+    const host = document.createElement('div');
+    document.body.append(triggerBtn, host);
+    triggerBtn.focus();
+
+    const saveCalls: InboxSaveUserViewRequest[] = [];
+    const legacyView = makeSavedView({
+      ID: 'view-legacy-guard',
+      Name: 'Legacy SQL View',
+      SmartFilterEnabled: false,
+      SmartFilterPrompt: null,
+      FilterStateJSON: null,
+      WhereClause: 'IsStarred = 1',
+      HasUnstructuredWhereClause: true,
+      SortStateJSON: JSON.stringify([{ field: 'Status', direction: 'asc' }]),
+    });
+
+    const modal = new MJInboxUserViewsModalController({
+      Views: [legacyView],
+      OnSaveUserView: async (req) => {
+        saveCalls.push(req);
+        return { Success: true };
+      },
+    });
+    modal.Mount(host);
+    modal.Open();
+
+    // H3: Duplicate button is disabled on legacy/unrepresentable views
+    const dupBtn = host.querySelector<HTMLButtonElement>('[data-testid="inbox-custom-view-duplicate-view-legacy-guard"]')!;
+    expect(dupBtn.disabled).toBe(true);
+
+    // L1: Selecting a view sorted by `Status` (outside default 6) injects visible option instead of showing Last Activity
+    host.querySelector<HTMLButtonElement>('[data-testid="inbox-custom-view-edit-view-legacy-guard"]')!.click();
+    const sortSel = host.querySelector<HTMLSelectElement>('[data-testid="inbox-custom-view-sort-field"]')!;
+    expect(sortSel.value).toBe('Status');
+
+    // Switch back to New View and verify M1 drag guard: pointerdown inside input + click on backdrop must NOT close
+    host.querySelector<HTMLButtonElement>('[data-testid="inbox-custom-view-new"]')!.click();
+    const nameInput = host.querySelector<HTMLInputElement>('[data-testid="inbox-custom-view-name"]')!;
+    const backdrop = host.querySelector<HTMLElement>('[data-testid="inbox-views-advanced-modal"]')!;
+    nameInput.dispatchEvent(new Event('pointerdown', { bubbles: true }));
+    backdrop.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    expect(modal.GetIsOpen()).toBe(true);
+
+    // L4: IME-composing Escape must NOT close modal
+    const composingEsc = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true });
+    Object.defineProperty(composingEsc, 'isComposing', { value: true });
+    document.dispatchEvent(composingEsc);
+    expect(modal.GetIsOpen()).toBe(true);
+
+    // M2: Focus is preserved across toggle re-renders
+    const noBtn = host.querySelector<HTMLButtonElement>('[data-testid="inbox-custom-view-rule-val-0-false"]')!;
+    noBtn.focus();
+    noBtn.click();
+    expect(document.activeElement?.getAttribute('data-testid')).toBe('inbox-custom-view-rule-val-0-false');
+
+    // L6: Removing all rules with empty Smart Filter blocks saving an empty "match all" view
+    const liveNameInput = host.querySelector<HTMLInputElement>('[data-testid="inbox-custom-view-name"]')!;
+    liveNameInput.value = 'Empty View';
+    liveNameInput.dispatchEvent(new Event('input'));
+    host.querySelector<HTMLButtonElement>('[data-testid="inbox-custom-view-rule-remove-0"]')!.click();
+    host.querySelector<HTMLButtonElement>('[data-testid="inbox-custom-view-save"]')!.click();
+    await Promise.resolve();
+    expect(saveCalls).toHaveLength(0);
+    expect(host.querySelector('[data-testid="inbox-custom-view-error"]')?.textContent).toMatch(/Add at least one filter/i);
+
+    // M2: Closing returns focus to triggering element
+    modal.Close();
+    expect(document.activeElement).toBe(triggerBtn);
+
+    modal.Destroy();
+    host.remove();
+    triggerBtn.remove();
   });
 });
 

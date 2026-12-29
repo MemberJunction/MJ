@@ -5333,7 +5333,7 @@
 }
 
 .mj-inbox-views-new-btn:hover {
-  background: color-mix(in srgb, var(--mj-brand-primary) 16%, var(--mj-bg-surface));
+  background: color-mix(in srgb, var(--mj-inbox-accent) 16%, var(--mj-inbox-bg-surface));
   border-color: var(--mj-inbox-accent);
 }
 
@@ -5554,12 +5554,17 @@
   font-size: 11px;
 }
 
-.mj-inbox-views-quick-btn:hover {
+.mj-inbox-views-quick-btn:hover:not(:disabled) {
   background: var(--mj-inbox-bg-hover);
   color: var(--mj-inbox-text-primary);
 }
 
-.mj-inbox-views-quick-btn-danger:hover {
+.mj-inbox-views-quick-btn:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+.mj-inbox-views-quick-btn-danger:hover:not(:disabled) {
   background: var(--mj-inbox-danger-soft);
   color: var(--mj-inbox-danger);
 }
@@ -5831,7 +5836,7 @@
 
 /* First-Class Smart Filter Card */
 .mj-inbox-views-smart-card {
-  background: color-mix(in srgb, var(--mj-agent-accent-violet) 5%, var(--mj-inbox-bg-rail));
+  background: color-mix(in srgb, var(--mj-inbox-agent-fill) 6%, var(--mj-inbox-bg-rail));
   border-color: var(--mj-inbox-agent-border);
 }
 
@@ -6031,7 +6036,7 @@
 
 .mj-inbox-views-filter-row {
   display: grid;
-  grid-template-columns: minmax(136px, 1.25fr) minmax(104px, 0.85fr) minmax(126px, 1.15fr) 32px;
+  grid-template-columns: minmax(110px, 1.2fr) minmax(88px, 0.85fr) minmax(110px, 1.15fr) 32px;
   gap: 8px;
   align-items: center;
 }
@@ -6140,8 +6145,8 @@
   min-width: 140px;
 }
 
-/* Error Banner & Danger Button */
-.mj-inbox-error-banner {
+/* Scoped Error Banner, Danger Actions & Delete Confirmation */
+.mj-inbox-views-modal .mj-inbox-error-banner {
   padding: 10px 12px;
   border-radius: var(--mj-inbox-radius-md);
   background: var(--mj-inbox-danger-soft);
@@ -6152,15 +6157,30 @@
   line-height: 1.4;
 }
 
-.mj-inbox-btn-danger {
+.mj-inbox-views-modal .mj-inbox-btn-danger {
   color: var(--mj-inbox-danger);
   border-color: var(--mj-inbox-danger-border);
   background: var(--mj-inbox-bg-surface);
 }
 
-.mj-inbox-btn-danger:hover:not(:disabled) {
+.mj-inbox-views-modal .mj-inbox-btn-danger:hover:not(:disabled) {
   background: var(--mj-inbox-danger-soft);
   border-color: var(--mj-inbox-danger);
+  color: var(--mj-inbox-danger);
+}
+
+.mj-inbox-views-modal .mj-inbox-btn-danger-solid {
+  background: var(--mj-inbox-danger-fill);
+  color: var(--mj-inbox-danger-on);
+}
+
+.mj-inbox-views-modal .mj-inbox-btn-danger-solid:hover:not(:disabled) {
+  background: var(--mj-status-error-hover);
+}
+
+.mj-inbox-views-delete-prompt {
+  font-size: 12.5px;
+  font-weight: 500;
   color: var(--mj-inbox-danger);
 }
 
@@ -6177,7 +6197,7 @@
   gap: 8px;
 }
 
-@container inbox-views-modal (max-width: 720px) {
+@container inbox-views-modal (max-width: 780px) {
   .mj-inbox-views-split {
     grid-template-columns: 1fr;
     grid-template-rows: minmax(140px, 210px) minmax(0, 1fr);

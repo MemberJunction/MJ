@@ -205,14 +205,14 @@ export const INBOX_VIEW_FILTER_FIELDS: ReadonlyArray<InboxViewFilterFieldDescrip
 /** Canonical sortable fields matching server `INBOX_USER_VIEW_ALLOWED_FIELDS`. */
 export const INBOX_VIEW_SORT_FIELDS: ReadonlyArray<InboxViewSortFieldDescriptor> = [
   { Value: 'LastMessageAt', Label: 'Last Activity', Kind: 'date' },
-  { Value: 'TriagePriority', Label: 'Priority', Kind: 'rank' },
+  { Value: 'TriagePriority', Label: 'Priority', Kind: 'text' },
   { Value: 'Subject', Label: 'Subject', Kind: 'text' },
   { Value: '__mj_CreatedAt', Label: 'Created Date', Kind: 'date' },
   { Value: 'UnreadCount', Label: 'Unread Count', Kind: 'number' },
   { Value: 'MessageCount', Label: 'Message Count', Kind: 'number' },
 ];
 
-/** Curated 1-click Smart Starter templates (100% server-valid). */
+/** Curated 1-click Smart Starter templates (100% dynamic, honest, and server-valid). */
 export const INBOX_VIEW_SMART_STARTERS: ReadonlyArray<InboxViewSmartStarterTemplate> = [
   {
     ID: 'needs-my-reply',
@@ -227,16 +227,16 @@ export const INBOX_VIEW_SMART_STARTERS: ReadonlyArray<InboxViewSmartStarterTempl
     Description: 'Urgent conversations with external participants',
   },
   {
-    ID: 'unread-today',
-    ChipLabel: 'Unread from today',
+    ID: 'unread-priority',
+    ChipLabel: 'Unread high priority',
     IconClass: 'fa-solid fa-envelope-open-text',
-    Description: 'Unread open threads active since today',
+    Description: 'Unread urgent or high-priority open threads',
   },
   {
-    ID: 'teams-slack-mentions',
-    ChipLabel: 'Teams & Slack mentions',
-    IconClass: 'fa-solid fa-comments',
-    Description: 'Unread Teams & Slack discussions',
+    ID: 'subject-keywords',
+    ChipLabel: 'Subject keyword watch',
+    IconClass: 'fa-solid fa-magnifying-glass',
+    Description: 'Unread threads mentioning renewal or contract',
   },
 ];
 
@@ -267,12 +267,15 @@ const OPERATORS_BY_FIELD_KIND: Readonly<Record<InboxViewFilterFieldKind, Readonl
     { Value: 'lt', Label: 'less than' },
   ],
   date: [
-    { Value: 'eq', Label: 'on' },
-    { Value: 'neq', Label: 'not on' },
-    { Value: 'gt', Label: 'after' },
+    { Value: 'gt', Label: 'on or after' },
     { Value: 'lt', Label: 'before' },
   ],
 };
+
+const LEGACY_DATE_OPERATORS: ReadonlyArray<{ Value: InboxUserViewFilterOperator; Label: string }> = [
+  { Value: 'eq', Label: 'equals (exact timestamp)' },
+  { Value: 'neq', Label: 'does not equal (exact timestamp)' },
+];
 
 /** Look up field metadata by canonical or alias field name (case-insensitive). */
 export function GetInboxViewFilterFieldMeta(rawField: string): InboxViewFilterFieldDescriptor | null {
@@ -291,27 +294,63 @@ export function ResolveCanonicalInboxViewField(rawField: string): string | null 
   return found ? found.Value : null;
 }
 
-/** Return the exact server-allowlisted operators for a filter field. */
+/**
+ * Return the UI operators offered for a filter field.
+ * Date fields expose `gt` ("on or after") and `lt` ("before") by default so calendar-date inputs
+ * never compile to midnight-only exact timestamp equality; when editing an already-saved rule
+ * carrying `eq` or `neq` on a date field, pass `currentOperator` to preserve it without data loss.
+ */
 export function GetAllowedInboxViewOperators(
   fieldName: string,
+  currentOperator?: InboxUserViewFilterOperator,
 ): ReadonlyArray<{ Value: InboxUserViewFilterOperator; Label: string }> {
   const meta = GetInboxViewFilterFieldMeta(fieldName);
-  return OPERATORS_BY_FIELD_KIND[meta?.Kind ?? 'string'];
+  const kind = meta?.Kind ?? 'string';
+  const base = OPERATORS_BY_FIELD_KIND[kind];
+  if (kind === 'date' && currentOperator && (currentOperator === 'eq' || currentOperator === 'neq')) {
+    const legacy = LEGACY_DATE_OPERATORS.find((op) => op.Value === currentOperator);
+    return legacy ? [...base, legacy] : base;
+  }
+  return base;
+}
+
+/** Check whether an operator is accepted by the server compiler for a given field (for loading saved views). */
+export function IsServerAllowedInboxViewOperator(
+  fieldName: string,
+  operator: InboxUserViewFilterOperator,
+): boolean {
+  const meta = GetInboxViewFilterFieldMeta(fieldName);
+  const kind = meta?.Kind ?? 'string';
+  if (OPERATORS_BY_FIELD_KIND[kind].some((op) => op.Value === operator)) {
+    return true;
+  }
+  return kind === 'date' && (operator === 'eq' || operator === 'neq');
 }
 
 /** Return context-appropriate labels for the sort direction segmented toggle. */
 export function GetInboxViewSortDirectionLabels(sortField: string): InboxViewSortDirectionLabels {
-  const meta = INBOX_VIEW_SORT_FIELDS.find((f) => f.Value === sortField);
-  switch (meta?.Kind) {
+  const sortMeta = INBOX_VIEW_SORT_FIELDS.find((f) => f.Value.toLowerCase() === sortField.toLowerCase());
+  if (sortMeta) {
+    switch (sortMeta.Kind) {
+      case 'date':
+        return { DescLabel: 'Newest first', AscLabel: 'Oldest first' };
+      case 'text':
+        return { DescLabel: 'Z → A', AscLabel: 'A → Z' };
+      case 'rank':
+      case 'number':
+        return { DescLabel: 'High → Low', AscLabel: 'Low → High' };
+    }
+  }
+  const filterMeta = GetInboxViewFilterFieldMeta(sortField);
+  switch (filterMeta?.Kind) {
     case 'date':
       return { DescLabel: 'Newest first', AscLabel: 'Oldest first' };
-    case 'text':
-      return { DescLabel: 'Z → A', AscLabel: 'A → Z' };
-    case 'rank':
     case 'number':
       return { DescLabel: 'High → Low', AscLabel: 'Low → High' };
+    case 'boolean':
+      return { DescLabel: 'Yes first', AscLabel: 'No first' };
     default:
-      return { DescLabel: 'Newest first', AscLabel: 'Oldest first' };
+      return { DescLabel: 'Z → A', AscLabel: 'A → Z' };
   }
 }
 
@@ -360,12 +399,8 @@ export function CoerceInboxViewRuleValue(
   return sameKind ? String(currentValue ?? '') : '';
 }
 
-/** Build a complete, server-valid draft from one of the curated Smart Starter templates. */
-export function BuildInboxViewStarterDraft(
-  starterID: string,
-  todayIso?: string,
-): InboxViewStarterDraft | null {
-  const dateStr = todayIso ?? formatLocalIsoDate(new Date());
+/** Build a complete, dynamic, server-valid draft from one of the curated Smart Starter templates. */
+export function BuildInboxViewStarterDraft(starterID: string): InboxViewStarterDraft | null {
   switch (starterID) {
     case 'needs-my-reply':
       return {
@@ -389,23 +424,23 @@ export function BuildInboxViewStarterDraft(
         SortField: 'LastMessageAt',
         SortDir: 'desc',
       };
-    case 'unread-today':
+    case 'unread-priority':
       return {
-        Name: 'Unread from Today',
-        Description: 'Unread open threads active since today',
-        FilterMode: 'both',
-        SmartFilterPrompt: 'unread open threads',
+        Name: 'Unread High Priority',
+        Description: 'Unread urgent or high-priority open threads',
+        FilterMode: 'smart',
+        SmartFilterPrompt: 'unread open and (urgent or high)',
         Logic: 'and',
-        Rules: [{ Field: 'LastMessageAt', Operator: 'gt', Value: dateStr }],
+        Rules: [],
         SortField: 'LastMessageAt',
         SortDir: 'desc',
       };
-    case 'teams-slack-mentions':
+    case 'subject-keywords':
       return {
-        Name: 'Teams & Slack Mentions',
-        Description: 'Unread Teams & Slack discussions',
+        Name: 'Subject Keyword Watch',
+        Description: 'Unread threads mentioning renewal or contract',
         FilterMode: 'smart',
-        SmartFilterPrompt: 'unread and (subject contains "Teams" or subject contains "Slack")',
+        SmartFilterPrompt: 'unread and (subject contains "renewal" or subject contains "contract")',
         Logic: 'and',
         Rules: [],
         SortField: 'LastMessageAt',

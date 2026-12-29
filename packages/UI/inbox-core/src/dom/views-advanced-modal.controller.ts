@@ -15,6 +15,7 @@ import {
   INBOX_VIEW_FILTER_FIELDS,
   INBOX_VIEW_SMART_STARTERS,
   INBOX_VIEW_SORT_FIELDS,
+  IsServerAllowedInboxViewOperator,
   ParseInboxSmartFilterPreview,
   ParseInboxViewBooleanValue,
   ResolveCanonicalInboxViewField,
@@ -49,6 +50,8 @@ export interface InboxUserViewsModalOptions {
 }
 
 const ISO_DATE_ONLY_RE = /^\d{4}-\d{2}-\d{2}$/;
+const FOCUSABLE_SELECTOR =
+  'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
 let viewsModalInstanceSeq = 0;
 
 /** L1 Vanilla DOM modal managing custom Inbox views with Smart Filter and structured rules. */
@@ -61,7 +64,10 @@ export class MJInboxUserViewsModalController {
   private isOpen = false;
   private isSaving = false;
   private errorMessage: string | null = null;
-  private focusNameAfterRender = false;
+  private focusTargetTestIdAfterRender: string | null = null;
+  private resetEditorScrollAfterRender = false;
+  private previouslyFocusedEl: HTMLElement | null = null;
+  private pendingDeleteView: { ID: string; Name: string } | null = null;
 
   private editingViewId: string | null = null;
   private editingViewCanEdit = true;
@@ -99,10 +105,16 @@ export class MJInboxUserViewsModalController {
   }
 
   public Open(viewToEdit?: InboxUserViewModel | null): void {
+    const doc = this.container?.ownerDocument;
+    if (!this.isOpen && doc?.activeElement instanceof HTMLElement) {
+      this.previouslyFocusedEl = doc.activeElement;
+    }
     this.isOpen = true;
     this.errorMessage = null;
+    this.pendingDeleteView = null;
     this.loadDraftFromView(viewToEdit ?? null);
-    this.focusNameAfterRender = true;
+    this.focusTargetTestIdAfterRender = 'inbox-custom-view-name';
+    this.resetEditorScrollAfterRender = true;
     this.Render();
   }
 
@@ -110,12 +122,20 @@ export class MJInboxUserViewsModalController {
     if (!this.isOpen) return;
     this.isOpen = false;
     this.errorMessage = null;
-    this.focusNameAfterRender = false;
+    this.pendingDeleteView = null;
+    this.focusTargetTestIdAfterRender = null;
     this.Render();
+    const opener = this.previouslyFocusedEl;
+    this.previouslyFocusedEl = null;
+    if (opener && opener.isConnected) {
+      opener.focus();
+    }
   }
 
   public Destroy(): void {
     this.listeners.Clear();
+    this.previouslyFocusedEl = null;
+    this.pendingDeleteView = null;
     if (this.container) {
       ClearEl(this.container);
     }
@@ -124,11 +144,19 @@ export class MJInboxUserViewsModalController {
 
   public Render(): void {
     if (!this.container) return;
+    const doc = this.container.ownerDocument;
+    const prevFocusedTestId = this.captureFocusedTestId(doc);
+    const prevSidebarScroll =
+      this.container.querySelector<HTMLElement>('.mj-inbox-views-sidebar-scroll')?.scrollTop ?? 0;
+    const prevEditorScroll = this.resetEditorScrollAfterRender
+      ? 0
+      : (this.container.querySelector<HTMLElement>('.mj-inbox-views-editor-pane')?.scrollTop ?? 0);
+    this.resetEditorScrollAfterRender = false;
+
     this.listeners.Clear();
     ClearEl(this.container);
     if (!this.isOpen) return;
 
-    const doc = this.container.ownerDocument;
     const backdrop = CreateEl(doc, 'div', 'mj-inbox-modal-backdrop');
     backdrop.dataset['open'] = 'true';
     backdrop.dataset['testid'] = 'inbox-views-advanced-modal';
@@ -147,40 +175,92 @@ export class MJInboxUserViewsModalController {
       this.buildFooter(doc),
     );
     backdrop.appendChild(dialog);
-    this.bindDismissListeners(doc, backdrop);
+    this.bindDismissAndFocusListeners(doc, backdrop, dialog);
     this.container.appendChild(backdrop);
 
-    if (this.focusNameAfterRender) {
-      this.focusNameAfterRender = false;
-      const nameInput = dialog.querySelector<HTMLInputElement>('[data-testid="inbox-custom-view-name"]');
-      nameInput?.focus();
+    const nextSidebarScroll = dialog.querySelector<HTMLElement>('.mj-inbox-views-sidebar-scroll');
+    if (nextSidebarScroll && prevSidebarScroll > 0) {
+      nextSidebarScroll.scrollTop = prevSidebarScroll;
+    }
+    const nextEditorScroll = dialog.querySelector<HTMLElement>('.mj-inbox-views-editor-pane');
+    if (nextEditorScroll && prevEditorScroll > 0) {
+      nextEditorScroll.scrollTop = prevEditorScroll;
+    }
+
+    const focusTestId = this.focusTargetTestIdAfterRender ?? prevFocusedTestId;
+    this.focusTargetTestIdAfterRender = null;
+    if (focusTestId) {
+      const target = dialog.querySelector<HTMLElement>(`[data-testid="${focusTestId}"]`);
+      target?.focus();
     }
   }
 
-  private bindDismissListeners(doc: Document, backdrop: HTMLElement): void {
-    let pressedBackdrop = false;
+  private captureFocusedTestId(doc: Document): string | null {
+    if (!this.container) return null;
+    const active = doc.activeElement;
+    if (!(active instanceof HTMLElement) || !this.container.contains(active)) {
+      return null;
+    }
+    return active.dataset['testid'] ?? null;
+  }
+
+  private bindDismissAndFocusListeners(
+    doc: Document,
+    backdrop: HTMLElement,
+    dialog: HTMLElement,
+  ): void {
+    let pointerDownTarget: EventTarget | null = null;
     this.listeners.Add(backdrop, 'pointerdown', (ev) => {
-      pressedBackdrop = ev.target === backdrop;
-    });
-    this.listeners.Add(backdrop, 'pointerup', (ev) => {
-      if (pressedBackdrop && ev.target === backdrop) {
-        this.Close();
-      }
-      pressedBackdrop = false;
+      pointerDownTarget = ev.target;
     });
     this.listeners.Add(backdrop, 'click', (ev) => {
-      // Fallback for synthetic MouseEvent clicks in automated tests without pointerdown/pointerup.
-      if (ev.target === backdrop && !pressedBackdrop) {
+      const startedOnBackdropOrSynthetic =
+        pointerDownTarget === null || pointerDownTarget === backdrop;
+      pointerDownTarget = null;
+      if (ev.target === backdrop && startedOnBackdropOrSynthetic) {
         this.Close();
       }
     });
-    this.listeners.Add(doc, 'keydown', (ev) => {
-      if ((ev as KeyboardEvent).key === 'Escape' && this.isOpen) {
-        ev.preventDefault();
-        ev.stopPropagation();
-        this.Close();
+    this.listeners.Add(
+      doc,
+      'keydown',
+      (ev) => {
+        const ke = ev as KeyboardEvent;
+        if (!this.isOpen || ke.isComposing) return;
+        if (ke.key === 'Escape') {
+          ke.preventDefault();
+          ke.stopPropagation();
+          if (this.pendingDeleteView) {
+            this.pendingDeleteView = null;
+            this.Render();
+          } else {
+            this.Close();
+          }
+          return;
+        }
+        if (ke.key === 'Tab') {
+          this.trapFocusInDialog(ke, dialog, doc);
+        }
+      },
+      { capture: true },
+    );
+  }
+
+  private trapFocusInDialog(ke: KeyboardEvent, dialog: HTMLElement, doc: Document): void {
+    const focusables = Array.from(dialog.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR));
+    if (focusables.length === 0) return;
+    const first = focusables[0]!;
+    const last = focusables[focusables.length - 1]!;
+    const active = doc.activeElement;
+    if (ke.shiftKey) {
+      if (active === first || !dialog.contains(active)) {
+        ke.preventDefault();
+        last.focus();
       }
-    });
+    } else if (active === last || !dialog.contains(active)) {
+      ke.preventDefault();
+      first.focus();
+    }
   }
 
   private buildHeader(doc: Document, titleId: string): HTMLElement {
@@ -248,8 +328,10 @@ export class MJInboxUserViewsModalController {
     newBtn.append(plusIcon, doc.createTextNode('New View'));
     this.listeners.Add(newBtn, 'click', () => {
       this.errorMessage = null;
+      this.pendingDeleteView = null;
       this.loadDraftFromView(null);
-      this.focusNameAfterRender = true;
+      this.focusTargetTestIdAfterRender = 'inbox-custom-view-name';
+      this.resetEditorScrollAfterRender = true;
       this.Render();
     });
 
@@ -355,8 +437,10 @@ export class MJInboxUserViewsModalController {
     if (isActiveInInbox) {
       const dot = CreateEl(doc, 'span', 'mj-inbox-views-active-dot');
       dot.title = 'Active in Inbox';
+      dot.setAttribute('aria-hidden', 'true');
       dot.dataset['testid'] = `inbox-custom-view-active-dot-${view.ID}`;
-      titleRow.appendChild(dot);
+      const srStatus = CreateEl(doc, 'span', 'mj-inbox-sr-only', ' (Active in Inbox)');
+      titleRow.append(dot, srStatus);
     }
 
     const metaRow = CreateEl(doc, 'span', 'mj-inbox-views-saved-meta-row');
@@ -377,7 +461,9 @@ export class MJInboxUserViewsModalController {
     selectBtn.append(iconBadge, info);
     this.listeners.Add(selectBtn, 'click', () => {
       this.errorMessage = null;
+      this.pendingDeleteView = null;
       this.loadDraftFromView(view);
+      this.resetEditorScrollAfterRender = true;
       this.Render();
     });
 
@@ -394,13 +480,17 @@ export class MJInboxUserViewsModalController {
       this.Close();
     });
 
+    const isUnrepresentable = this.isViewUnrepresentable(view);
     const dupBtn = CreateInboxIconButton(
       doc,
       'fa-regular fa-copy',
-      `Duplicate ${view.Name}`,
+      isUnrepresentable
+        ? `Cannot duplicate ${view.Name}: uses a legacy custom SQL filter`
+        : `Duplicate ${view.Name}`,
       `inbox-custom-view-duplicate-${view.ID}`,
     );
     dupBtn.classList.add('mj-inbox-views-quick-btn');
+    dupBtn.disabled = isUnrepresentable;
     this.listeners.Add(dupBtn, 'click', () => {
       this.duplicateViewIntoDraft(view, allCustomViews);
     });
@@ -416,7 +506,7 @@ export class MJInboxUserViewsModalController {
       );
       delBtn.classList.add('mj-inbox-views-quick-btn', 'mj-inbox-views-quick-btn-danger');
       this.listeners.Add(delBtn, 'click', () => {
-        void this.handleDelete(view.ID);
+        this.requestDeleteConfirmation(view.ID, view.Name);
       });
       quickActions.appendChild(delBtn);
     }
@@ -488,7 +578,7 @@ export class MJInboxUserViewsModalController {
 
     const right = CreateEl(doc, 'div', 'mj-inbox-views-editor-bar-actions');
     if (editingView) {
-      if (!editingView.CanEdit) {
+      if (!editingView.CanEdit && !this.isViewUnrepresentable(editingView)) {
         const dupBtn = CreateBtn(doc, 'mj-inbox-btn-subtle', 'Duplicate as Mine', 'inbox-custom-view-editor-duplicate');
         this.listeners.Add(dupBtn, 'click', () => {
           this.duplicateViewIntoDraft(editingView, allCustomViews);
@@ -685,6 +775,8 @@ export class MJInboxUserViewsModalController {
     promptInput.value = this.draftSmartFilterPrompt;
 
     const previewHost = CreateEl(doc, 'div', 'mj-inbox-views-smart-preview');
+    previewHost.setAttribute('aria-live', 'polite');
+    previewHost.setAttribute('aria-atomic', 'true');
     previewHost.dataset['testid'] = 'inbox-custom-view-smart-preview';
     this.populateSmartPreviewEl(doc, previewHost, preview);
 
@@ -928,7 +1020,7 @@ export class MJInboxUserViewsModalController {
       fieldSel.appendChild(o);
     }
 
-    const allowedOps = GetAllowedInboxViewOperators(rule.Field);
+    const allowedOps = GetAllowedInboxViewOperators(rule.Field, rule.Operator);
     const effectiveOp = allowedOps.some((op) => op.Value === rule.Operator)
       ? rule.Operator
       : (allowedOps[0]?.Value ?? 'eq');
@@ -1146,11 +1238,22 @@ export class MJInboxUserViewsModalController {
     sortFieldSel.className = 'mj-inbox-select mj-inbox-views-sort-select';
     sortFieldSel.disabled = readOnly;
     sortFieldSel.dataset['testid'] = 'inbox-custom-view-sort-field';
+    const hasKnownSortField = INBOX_VIEW_SORT_FIELDS.some(
+      (s) => s.Value.toLowerCase() === this.draftSortField.toLowerCase(),
+    );
+    if (this.draftSortField && !hasKnownSortField) {
+      const customSortOpt = doc.createElement('option');
+      customSortOpt.value = this.draftSortField;
+      customSortOpt.textContent =
+        GetInboxViewFilterFieldMeta(this.draftSortField)?.Label ?? this.draftSortField;
+      customSortOpt.selected = true;
+      sortFieldSel.appendChild(customSortOpt);
+    }
     for (const s of INBOX_VIEW_SORT_FIELDS) {
       const o = doc.createElement('option');
       o.value = s.Value;
       o.textContent = s.Label;
-      o.selected = this.draftSortField === s.Value;
+      o.selected = this.draftSortField.toLowerCase() === s.Value.toLowerCase();
       sortFieldSel.appendChild(o);
     }
     this.listeners.Add(sortFieldSel, 'change', () => {
@@ -1201,8 +1304,12 @@ export class MJInboxUserViewsModalController {
 
   private buildFooter(doc: Document): HTMLElement {
     const footer = CreateEl(doc, 'footer', 'mj-inbox-modal-footer mj-inbox-views-footer');
-    const primaryActions = CreateEl(doc, 'div', 'mj-inbox-modal-actions');
 
+    if (this.pendingDeleteView) {
+      return this.buildDeleteConfirmFooter(doc, footer, this.pendingDeleteView);
+    }
+
+    const primaryActions = CreateEl(doc, 'div', 'mj-inbox-modal-actions');
     const readOnly = Boolean(this.editingViewId && !this.editingViewCanEdit);
     // MJ Convention: Primary action MUST ALWAYS be leftmost, followed by Cancel.
     const saveBtn = CreateBtn(
@@ -1238,14 +1345,82 @@ export class MJInboxUserViewsModalController {
       trashIcon.setAttribute('aria-hidden', 'true');
       deleteBtn.append(trashIcon, doc.createTextNode('Delete View'));
       const deleteId = this.editingViewId;
+      const deleteName = this.draftName.trim() || 'this view';
       this.listeners.Add(deleteBtn, 'click', () => {
-        void this.handleDelete(deleteId);
+        this.requestDeleteConfirmation(deleteId, deleteName);
       });
       rightGroup.appendChild(deleteBtn);
       footer.appendChild(rightGroup);
     }
 
     return footer;
+  }
+
+  private buildDeleteConfirmFooter(
+    doc: Document,
+    footer: HTMLElement,
+    target: { ID: string; Name: string },
+  ): HTMLElement {
+    footer.dataset['testid'] = 'inbox-custom-view-delete-confirm';
+    const actions = CreateEl(doc, 'div', 'mj-inbox-modal-actions');
+
+    // MJ Convention: Confirm/Destructive action LEFT, Cancel RIGHT.
+    const confirmBtn = CreateBtn(
+      doc,
+      'mj-inbox-btn-primary mj-inbox-btn-danger-solid',
+      this.isSaving ? 'Deleting...' : 'Delete View',
+      'inbox-custom-view-confirm-delete',
+    );
+    confirmBtn.disabled = this.isSaving;
+    this.listeners.Add(confirmBtn, 'click', () => {
+      void this.handleDelete(target.ID);
+    });
+
+    const cancelBtn = CreateBtn(
+      doc,
+      'mj-inbox-btn-secondary',
+      'Cancel',
+      'inbox-custom-view-cancel-delete',
+    );
+    cancelBtn.disabled = this.isSaving;
+    this.listeners.Add(cancelBtn, 'click', () => {
+      this.pendingDeleteView = null;
+      this.Render();
+    });
+
+    actions.append(confirmBtn, cancelBtn);
+    const prompt = CreateEl(
+      doc,
+      'span',
+      'mj-inbox-views-delete-prompt',
+      `Delete "${target.Name}"? This cannot be undone.`,
+    );
+    prompt.setAttribute('role', 'alert');
+    footer.append(actions, prompt);
+    return footer;
+  }
+
+  private requestDeleteConfirmation(viewId: string, viewName: string): void {
+    if (!this.options.OnDeleteUserView || this.isSaving) return;
+    this.pendingDeleteView = { ID: viewId, Name: viewName };
+    this.focusTargetTestIdAfterRender = 'inbox-custom-view-cancel-delete';
+    this.Render();
+  }
+
+  private isViewUnrepresentable(view: InboxUserViewModel): boolean {
+    const parsed = this.parseFilterStateFromView(view);
+    if (parsed.HasUnrepresentableRule) return true;
+    if (view.HasUnstructuredWhereClause !== undefined) {
+      return Boolean(view.HasUnstructuredWhereClause);
+    }
+    const rawWhere = (view.WhereClause ?? '').trim();
+    const meaningfulRules = parsed.Rules.filter((r) => r.Field.trim().toLowerCase() !== 'deletionstate');
+    return (
+      meaningfulRules.length === 0 &&
+      !view.SmartFilterEnabled &&
+      rawWhere.length > 0 &&
+      !/^DeletionState\s*=\s*'Active'$/i.test(rawWhere)
+    );
   }
 
   private clearErrorBannerInPlace(): void {
@@ -1257,7 +1432,14 @@ export class MJInboxUserViewsModalController {
     view: InboxUserViewModel,
     allCustomViews: ReadonlyArray<InboxUserViewModel>,
   ): void {
+    if (this.isViewUnrepresentable(view)) {
+      this.errorMessage =
+        'Views with a legacy custom SQL filter cannot be duplicated in the visual builder.';
+      this.Render();
+      return;
+    }
     this.errorMessage = null;
+    this.pendingDeleteView = null;
     this.loadDraftFromView(view);
     this.editingViewId = null;
     this.editingViewCanEdit = true;
@@ -1267,11 +1449,8 @@ export class MJInboxUserViewsModalController {
       view.Name,
       allCustomViews.map((v) => v.Name),
     );
-    if (this.draftRules.length === 0 && !this.draftSmartFilterEnabled) {
-      this.draftFilterMode = 'both';
-      this.draftRules = [{ Field: 'NeedsReply', Operator: 'eq', Value: true }];
-    }
-    this.focusNameAfterRender = true;
+    this.focusTargetTestIdAfterRender = 'inbox-custom-view-name';
+    this.resetEditorScrollAfterRender = true;
     this.Render();
   }
 
@@ -1386,8 +1565,7 @@ export class MJInboxUserViewsModalController {
           hasUnrepresentableRule = true;
           continue;
         }
-        const allowedOps = GetAllowedInboxViewOperators(canonicalField);
-        if (!allowedOps.some((o) => o.Value === opLower)) {
+        if (!IsServerAllowedInboxViewOperator(canonicalField, opLower)) {
           hasUnrepresentableRule = true;
           continue;
         }
@@ -1471,6 +1649,12 @@ export class MJInboxUserViewsModalController {
       }
     }
 
+    if (!this.editingHasUnstructuredWhere && !useSmart && (!useRules || this.draftRules.length === 0)) {
+      this.errorMessage = 'Add at least one filter rule or describe a Smart Filter.';
+      this.Render();
+      return;
+    }
+
     if (this.editingHasUnstructuredWhere && !this.replaceUnstructuredFilter) {
       this.errorMessage =
         'This view has an existing legacy SQL filter. Check "Replace existing legacy SQL filter" and define replacement rules or a Smart Filter before saving.';
@@ -1529,8 +1713,11 @@ export class MJInboxUserViewsModalController {
       const res = await this.options.OnDeleteUserView(userViewId);
       if (!res.Success) {
         this.errorMessage = res.ErrorMessage ?? 'Unable to delete custom view.';
-      } else if (InboxIdsEqual(this.editingViewId, userViewId)) {
-        this.loadDraftFromView(null);
+      } else {
+        this.pendingDeleteView = null;
+        if (InboxIdsEqual(this.editingViewId, userViewId)) {
+          this.loadDraftFromView(null);
+        }
       }
     } catch (err) {
       this.errorMessage = err instanceof Error ? err.message : String(err);
