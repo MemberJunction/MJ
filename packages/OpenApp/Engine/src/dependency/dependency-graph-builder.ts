@@ -268,7 +268,7 @@ async function ProcessEdge(
         return;
     }
 
-    const resolvedRepo = installed?.Repository ?? repository ?? '';
+    const resolvedRepo = installed?.Repository || repository || '';
     const node: GraphNode = {
         AppName: depName,
         Repository: resolvedRepo,

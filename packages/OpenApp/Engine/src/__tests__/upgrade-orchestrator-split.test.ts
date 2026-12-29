@@ -5,7 +5,10 @@
  *
  * Every external collaborator is stubbed; the manifest schema and dependency resolver are real.
  */
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 
 const angularLoad = vi.hoisted(() => vi.fn(() => true));
 const snapshotRestore = vi.hoisted(() => vi.fn(() => ({ Restored: ['/tmp/test-repo/packages/MJAPI/package.json'], Failed: [] })));
@@ -116,7 +119,7 @@ function manifestJSON(
     name: string,
     version: string,
     deps: Record<string, { version: string; repository: string }> = {},
-    options: { withMigrations?: boolean } = {},
+    options: { withMigrations?: boolean; postUpgrade?: string } = {},
 ): string {
     return JSON.stringify({
         manifestVersion: 1,
@@ -129,6 +132,7 @@ function manifestJSON(
         mjVersionRange: '>=5.0.0 <6.0.0',
         schema: { name: `test_${name.replace(/-/g, '_')}` },
         ...(options.withMigrations ? { migrations: { directory: 'migrations', engine: 'skyway' } } : {}),
+        ...(options.postUpgrade ? { hooks: { postUpgrade: options.postUpgrade } } : {}),
         packages: {
             server: [{ name: `@test/${name}-server`, role: 'bootstrap', startupExport: 'LoadApp' }],
             client: [{ name: `@test/${name}-ng`, role: 'module' }],
@@ -138,7 +142,64 @@ function manifestJSON(
 }
 
 const ROOT = 'https://github.com/test/app-root';
+const COMMON_DEP = 'https://github.com/test/app-common';
 const EXTRA_DEP = 'https://github.com/test/app-extra';
+
+const tempDirs: string[] = [];
+
+function createHostRepo(options: {
+    mjConfig: string;
+    serverPackagePath?: string;
+    clientPackagePath?: string;
+    serverDeps?: Record<string, string>;
+    clientDeps?: Record<string, string>;
+    pnpmWorkspaceYaml?: string;
+}): string {
+    const dir = mkdtempSync(join(tmpdir(), 'mj-upgrade-split-'));
+    tempDirs.push(dir);
+    writeFileSync(join(dir, 'mj.config.cjs'), options.mjConfig, 'utf-8');
+    const serverPath = options.serverPackagePath ?? 'packages/MJAPI';
+    const clientPath = options.clientPackagePath ?? 'packages/MJExplorer';
+    mkdirSync(join(dir, serverPath), { recursive: true });
+    mkdirSync(join(dir, clientPath), { recursive: true });
+    writeFileSync(
+        join(dir, 'package.json'),
+        JSON.stringify({ name: 'test-host', private: true, workspaces: ['packages/*', 'apps/*'] }, null, 2),
+        'utf-8',
+    );
+    writeFileSync(
+        join(dir, serverPath, 'package.json'),
+        JSON.stringify({ name: 'mj-api', dependencies: options.serverDeps ?? {} }, null, 2),
+        'utf-8',
+    );
+    writeFileSync(
+        join(dir, clientPath, 'package.json'),
+        JSON.stringify({ name: 'mj-explorer', dependencies: options.clientDeps ?? {} }, null, 2),
+        'utf-8',
+    );
+    if (options.pnpmWorkspaceYaml) {
+        writeFileSync(join(dir, 'pnpm-workspace.yaml'), options.pnpmWorkspaceYaml, 'utf-8');
+    }
+    return dir;
+}
+
+function trackInstalledRow(initial: InstalledAppInfo): InstalledAppInfo {
+    const row: InstalledAppInfo = { ...initial };
+    vi.mocked(FindInstalledApp).mockImplementation(async (_u, name) => (name === row.Name ? { ...row } : undefined));
+    vi.mocked(SetAppStatus).mockImplementation(async (_u, id, status) => {
+        if (id === row.ID) row.Status = status;
+    });
+    vi.mocked(SetAppStep).mockImplementation(async (_u, id, step, _provider, targetVersion) => {
+        if (id === row.ID) {
+            row.LastCompletedStep = step;
+            row.LastCompletedStepTargetVersion = step === null ? null : (targetVersion ?? null);
+        }
+    });
+    vi.mocked(UpdateAppRecord).mockImplementation(async (_u, id, updates) => {
+        if (id === row.ID) Object.assign(row, updates);
+    });
+    return row;
+}
 
 function makeInstalledApp(overrides: Partial<InstalledAppInfo> = {}): InstalledAppInfo {
     return {
@@ -192,6 +253,13 @@ const fullContext = {
     },
     DatabaseConfig: {},
 } as unknown as OrchestratorContext;
+
+afterEach(() => {
+    while (tempDirs.length > 0) {
+        const dir = tempDirs.pop()!;
+        rmSync(dir, { recursive: true, force: true });
+    }
+});
 
 beforeEach(() => {
     vi.clearAllMocks();
@@ -324,6 +392,132 @@ describe('UpgradeAppPackages (package step, no database)', () => {
         expect(result.ErrorPhase).toBe('Packages');
         expect(vi.mocked(FetchManifestFromGitHub)).not.toHaveBeenCalled();
     });
+
+    it('leaves an already-installed dependency untouched when its host version satisfies the required range and installs only new dependencies', async () => {
+        const repoRoot = createHostRepo({
+            mjConfig: `module.exports = {
+  dynamicPackages: {
+    server: [
+      { PackageName: "@test/app-root-server", StartupExport: "LoadApp", AppName: "app-root", Enabled: true },
+      { PackageName: "@test/app-common-server", StartupExport: "LoadApp", AppName: "app-common", Enabled: true },
+    ],
+    client: [
+      { PackageName: "@test/app-root-ng", AppName: "app-root", Enabled: true },
+      { PackageName: "@test/app-common-ng", AppName: "app-common", Enabled: true },
+    ],
+  },
+};`,
+            serverDeps: {
+                '@test/app-root-server': '1.0.0',
+                '@test/app-common-server': '^1.0.0',
+            },
+            clientDeps: {
+                '@test/app-root-ng': '1.0.0',
+                '@test/app-common-ng': '^1.0.0',
+            },
+        });
+
+        // app-common 1.1.0 is published, but host has 1.0.0 which already satisfies ^1.0.0.
+        vi.mocked(ListGitHubTags).mockImplementation(async (url: string) => {
+            if (url === COMMON_DEP) return ['1.0.0', '1.1.0'];
+            if (url === EXTRA_DEP) return ['1.0.0'];
+            return ['1.0.0', '2.0.0'];
+        });
+        vi.mocked(FetchManifestFromGitHub).mockImplementation(async (url: string, version?: string) => {
+            if (url === ROOT) {
+                return {
+                    Success: true,
+                    ManifestJSON: manifestJSON('app-root', '2.0.0', {
+                        'app-common': { version: '^1.0.0', repository: COMMON_DEP },
+                        'app-extra': { version: '^1.0.0', repository: EXTRA_DEP },
+                    }),
+                };
+            }
+            if (url === COMMON_DEP) {
+                const v = version ?? '1.1.0';
+                return { Success: true, ManifestJSON: manifestJSON('app-common', v) };
+            }
+            if (url === EXTRA_DEP) {
+                return { Success: true, ManifestJSON: manifestJSON('app-extra', '1.0.0') };
+            }
+            return { Success: false, ErrorMessage: `no manifest for ${url}` };
+        });
+
+        const result = await UpgradeAppPackages(
+            { AppName: 'app-root', Source: ROOT, Version: '2.0.0' },
+            { ...packageContext, RepoRoot: repoRoot },
+        );
+
+        expect(result.Success).toBe(true);
+        // Only the missing dependency (app-extra) and the upgraded app (app-root) are touched;
+        // already-installed app-common stays untouched at 1.0.0 instead of jumping to 1.1.0.
+        expect(addedServerPackages()).toEqual(['@test/app-extra-server', '@test/app-root-server']);
+        expect(vi.mocked(RunPackageInstallAsync)).toHaveBeenCalledTimes(2);
+        expect(vi.mocked(FindInstalledApp)).not.toHaveBeenCalled();
+        expect(vi.mocked(ListInstalledApps)).not.toHaveBeenCalled();
+    });
+
+    it('fails fast during --packages-only when an already-installed dependency does not satisfy the new required range', async () => {
+        const repoRoot = createHostRepo({
+            mjConfig: `module.exports = {
+  dynamicPackages: {
+    server: [
+      { PackageName: "@test/app-root-server", StartupExport: "LoadApp", AppName: "app-root", Enabled: true },
+      { PackageName: "@test/app-common-server", StartupExport: "LoadApp", AppName: "app-common", Enabled: true },
+    ],
+  },
+};`,
+            serverDeps: {
+                '@test/app-root-server': '1.0.0',
+                '@test/app-common-server': '1.0.0',
+            },
+        });
+
+        vi.mocked(ListGitHubTags).mockImplementation(async (url: string) => {
+            if (url === COMMON_DEP) return ['1.0.0', '2.0.0'];
+            return ['1.0.0', '2.0.0'];
+        });
+        vi.mocked(FetchManifestFromGitHub).mockImplementation(async (url: string, version?: string) => {
+            if (url === ROOT) {
+                return {
+                    Success: true,
+                    ManifestJSON: manifestJSON('app-root', '2.0.0', {
+                        'app-common': { version: '^2.0.0', repository: COMMON_DEP },
+                        'app-extra': { version: '^1.0.0', repository: EXTRA_DEP },
+                    }),
+                };
+            }
+            if (url === COMMON_DEP) {
+                return { Success: true, ManifestJSON: manifestJSON('app-common', version ?? '2.0.0') };
+            }
+            if (url === EXTRA_DEP) {
+                return { Success: true, ManifestJSON: manifestJSON('app-extra', '1.0.0') };
+            }
+            return { Success: false, ErrorMessage: `no manifest for ${url}` };
+        });
+
+        const result = await UpgradeAppPackages(
+            { AppName: 'app-root', Source: ROOT, Version: '2.0.0' },
+            { ...packageContext, RepoRoot: repoRoot },
+        );
+
+        expect(result.Success).toBe(false);
+        expect(result.ErrorPhase).toBe('Packages');
+        expect(result.ErrorMessage).toContain('app-common');
+        expect(result.ErrorMessage).toContain('1.0.0');
+        expect(result.ErrorMessage).toContain('^2.0.0');
+        // Failed before touching any package.json or config files
+        expect(vi.mocked(AddAppPackages)).not.toHaveBeenCalled();
+        expect(vi.mocked(RunPackageInstallAsync)).not.toHaveBeenCalled();
+        expect(vi.mocked(AddServerDynamicPackages)).not.toHaveBeenCalled();
+    });
+
+    it('includes --version <resolvedVersion> in the follow-up --database-only command even when Version was omitted', async () => {
+        const result = await UpgradeAppPackages({ AppName: ROOT }, packageContext);
+
+        expect(result.Success).toBe(true);
+        expect(result.Summary).toContain('mj app upgrade app-root --version 2.0.0 --database-only');
+    });
 });
 
 describe('UpgradeApp split modes', () => {
@@ -448,5 +642,125 @@ describe('UpgradeApp split modes', () => {
             'app-root-id',
             expect.objectContaining({ Version: '2.0.0', Status: 'Active' }),
         );
+    });
+
+    it('does not write post-file checkpoints during DatabaseOnly, so a full upgrade after a failed DatabaseOnly hook still runs package and config steps', async () => {
+        const repoRoot = createHostRepo({ mjConfig: 'module.exports = {};' });
+        const row = trackInstalledRow(makeInstalledApp());
+
+        // Attempt 1: --database-only where postUpgrade fails after migrations and RecordUpdated.
+        vi.mocked(FetchManifestFromGitHub).mockResolvedValueOnce({
+            Success: true,
+            ManifestJSON: manifestJSON('app-root', '2.0.0', {}, {
+                withMigrations: true,
+                postUpgrade: 'node -e "process.exit(1)"',
+            }),
+        });
+
+        const attempt1 = await UpgradeApp(
+            { AppName: 'app-root', Version: '2.0.0', DatabaseOnly: true },
+            { ...fullContext, RepoRoot: repoRoot },
+        );
+
+        expect(attempt1.Success).toBe(false);
+        expect(attempt1.ErrorPhase).toBe('Hooks');
+        expect(row.Status).toBe('Error');
+        // DatabaseOnly wrote MigrationsApplied, NOT RecordUpdated/HooksRun/DependenciesReplaced.
+        expect(row.LastCompletedStep).toBe('MigrationsApplied');
+        expect(row.LastCompletedStepTargetVersion).toBe('2.0.0');
+        expect(vi.mocked(RunAppMigrations)).toHaveBeenCalledTimes(1);
+        expect(vi.mocked(AddAppPackages)).not.toHaveBeenCalled();
+
+        // Attempt 2: hook is fixed and operator runs a full upgrade (no DatabaseOnly).
+        vi.mocked(FetchManifestFromGitHub).mockResolvedValueOnce({
+            Success: true,
+            ManifestJSON: manifestJSON('app-root', '2.0.0', {}, {
+                withMigrations: true,
+                postUpgrade: 'node -e "process.exit(0)"',
+            }),
+        });
+
+        const attempt2 = await UpgradeApp(
+            { AppName: 'app-root', Version: '2.0.0' },
+            { ...fullContext, RepoRoot: repoRoot },
+        );
+
+        expect(attempt2.Success).toBe(true);
+        expect(row.Status).toBe('Active');
+        expect(row.Version).toBe('2.0.0');
+        expect(row.LastCompletedStep).toBeNull();
+        // Migrations were already done (skipped); file/package/config/angular steps ALL ran.
+        expect(vi.mocked(RunAppMigrations)).toHaveBeenCalledTimes(1);
+        expect(vi.mocked(AddAppPackages)).toHaveBeenCalledTimes(1);
+        expect(vi.mocked(RunPackageInstallAsync)).toHaveBeenCalledTimes(1);
+        expect(vi.mocked(AddServerDynamicPackages)).toHaveBeenCalledTimes(1);
+        expect(vi.mocked(AddClientDynamicPackages)).toHaveBeenCalledTimes(1);
+        expect(vi.mocked(PruneDynamicPackagesNotInManifest)).toHaveBeenCalledTimes(1);
+        expect(angularLoad).toHaveBeenCalledTimes(1);
+    });
+
+    it('never writes RecordUpdated, HooksRun, or DependenciesReplaced checkpoints during a successful DatabaseOnly upgrade', async () => {
+        const repoRoot = createHostRepo({ mjConfig: 'module.exports = {};' });
+        vi.mocked(FetchManifestFromGitHub).mockResolvedValueOnce({
+            Success: true,
+            ManifestJSON: manifestJSON('app-root', '2.0.0', {}, {
+                withMigrations: true,
+                postUpgrade: 'node -e "process.exit(0)"',
+            }),
+        });
+
+        const result = await UpgradeApp(
+            { AppName: 'app-root', Version: '2.0.0', DatabaseOnly: true },
+            { ...fullContext, RepoRoot: repoRoot },
+        );
+
+        expect(result.Success).toBe(true);
+        const writtenSteps = vi.mocked(SetAppStep).mock.calls.map((c) => c[2]);
+        expect(writtenSteps).toContain('MigrationsApplied');
+        expect(writtenSteps).not.toContain('RecordUpdated');
+        expect(writtenSteps).not.toContain('HooksRun');
+        expect(writtenSteps).not.toContain('DependenciesReplaced');
+    });
+
+    it('retries a failed DatabaseOnly hook cleanly with DatabaseOnly, skipping already-applied migrations and touching no files', async () => {
+        const repoRoot = createHostRepo({ mjConfig: 'module.exports = {};' });
+        const row = trackInstalledRow(makeInstalledApp());
+
+        vi.mocked(FetchManifestFromGitHub).mockResolvedValueOnce({
+            Success: true,
+            ManifestJSON: manifestJSON('app-root', '2.0.0', {}, {
+                withMigrations: true,
+                postUpgrade: 'node -e "process.exit(1)"',
+            }),
+        });
+
+        const attempt1 = await UpgradeApp(
+            { AppName: 'app-root', Version: '2.0.0', DatabaseOnly: true },
+            { ...fullContext, RepoRoot: repoRoot },
+        );
+        expect(attempt1.Success).toBe(false);
+        expect(row.Status).toBe('Error');
+        expect(row.LastCompletedStep).toBe('MigrationsApplied');
+
+        vi.mocked(FetchManifestFromGitHub).mockResolvedValueOnce({
+            Success: true,
+            ManifestJSON: manifestJSON('app-root', '2.0.0', {}, {
+                withMigrations: true,
+                postUpgrade: 'node -e "process.exit(0)"',
+            }),
+        });
+
+        const attempt2 = await UpgradeApp(
+            { AppName: 'app-root', Version: '2.0.0', DatabaseOnly: true },
+            { ...fullContext, RepoRoot: repoRoot },
+        );
+        expect(attempt2.Success).toBe(true);
+        expect(row.Status).toBe('Active');
+        expect(row.Version).toBe('2.0.0');
+        expect(row.LastCompletedStep).toBeNull();
+        expect(vi.mocked(RunAppMigrations)).toHaveBeenCalledTimes(1);
+        expect(vi.mocked(AddAppPackages)).not.toHaveBeenCalled();
+        expect(vi.mocked(RunPackageInstallAsync)).not.toHaveBeenCalled();
+        expect(vi.mocked(AddServerDynamicPackages)).not.toHaveBeenCalled();
     });
 });

@@ -28,6 +28,7 @@ import { RunAppMigrations, type SkywayDatabaseConfig } from './migration-runner.
 import { AddAppPackages, RemoveAppPackages, RunPackageInstallAsync, BumpPrefixedDependencies, PreflightAppPackages, ListPackageStepFiles, type AppPackageGroups, type PackageManagerOptions, type PackageManagerType, type VersionStrategy, type WorkspaceTarget } from './package-manager.js';
 import { RestoreFileSnapshot, SnapshotFiles } from './file-snapshot.js';
 import { ResolveClientPackagePath } from './workspace-paths.js';
+import { DiscoverHostInstalledApps } from './host-installed-apps.js';
 import { CheckWorkspacePackages, DetectDevWorkspaceParent, DiscoverWorkspacePackages } from './workspace-packages.js';
 import { BuildHookResolutionBases, ResolveHookModule } from './hook-module-resolver.js';
 import { AddServerDynamicPackages, AddClientDynamicPackages, AddPublicPages, CheckPublicPageSlugConflicts, RemoveServerDynamicPackages, PruneDynamicPackagesNotInManifest, ToggleServerDynamicPackages, AddEntityPackageMapping, RemoveEntityPackageMapping, AddExcludeSchema, RemoveExcludeSchema } from './config-manager.js';
@@ -1574,8 +1575,8 @@ export async function UpgradeApp(options: UpgradeOptions, context: OrchestratorC
     }
 
     // ── PHASE 2: File operations (after migrations succeed) ────
-    // The database step changes no files and writes none of their checkpoints, so a later
-    // resume or full upgrade still runs them.
+    // DatabaseOnly skips file mutations and post-file checkpoints so a later resume or full
+    // upgrade still runs the file steps.
     let npmInstallWarning: string | undefined;
     if (!options.DatabaseOnly) {
       // Steps 5-6: Update packages
@@ -1642,6 +1643,19 @@ export async function UpgradeApp(options: UpgradeOptions, context: OrchestratorC
         // the server loader then tries to import a package that may no longer be built or present.
         // The prune is what makes the config match THIS manifest exactly.
         //
+        // The two steps converge on the same config in either order — the keep-set IS the new
+        // manifest, so a prune running after the adds keeps precisely what was just written, and a
+        // renamed startupExport is retargeted either way (prune-first rewrites the value and the add
+        // is then a no-op; add-first is the no-op and the prune rewrites it).
+        //
+        // The order is chosen for the FAILURE case, which is NOT symmetric. These are two separate
+        // writes to the same files with no rollback between them, so a failure in the second one is
+        // observable. Adding first leaves that window at (old ∪ new): every entry the running server
+        // needs is still present and it keeps booting — exactly the pre-prune behavior. Pruning
+        // first would leave a SUBSET of both versions, with the old version's dropped entries
+        // already gone and the new version's never written, so a server that restarts before the
+        // operator retries loses the app's registrations entirely.
+        //
         // The schema exclusion is written only when the schema was renamed: re-adding it on every
         // upgrade undid an operator's deliberate removal (#5859).
         const configResult = HandleServerConfig(manifest, context, { ExcludeSchema: IsSchemaNewOrRenamed(existingApp, manifest) });
@@ -1695,7 +1709,7 @@ export async function UpgradeApp(options: UpgradeOptions, context: OrchestratorC
         await PersistCanonicalSchemaName(manifest, context);
       }
 
-      if (!npmInstallWarning) {
+      if (!npmInstallWarning && !options.DatabaseOnly) {
         await SetAppStep(context.ContextUser, existingApp.ID, 'RecordUpdated', undefined, manifest.version);
       }
     }
@@ -1720,7 +1734,7 @@ export async function UpgradeApp(options: UpgradeOptions, context: OrchestratorC
       if (manifest.hooks?.postUpgrade || manifest.hooks?.postUpgradeModule) {
         await ExecutePostMigrationTasksSafe(context, 'open-app-upgrade', manifest.name, manifest.schema?.name, options.Verbose, upgradeMutatedEntities);
       }
-      if (!npmInstallWarning) {
+      if (!npmInstallWarning && !options.DatabaseOnly) {
         await SetAppStep(context.ContextUser, existingApp.ID, 'HooksRun', undefined, manifest.version);
       }
     }
@@ -1731,7 +1745,7 @@ export async function UpgradeApp(options: UpgradeOptions, context: OrchestratorC
       if (!depsReplaced) {
         Callbacks?.OnWarn?.('Record', 'App upgraded, but its dependency records could not be updated. Run ' +
           `'mj app upgrade ${options.AppName}${explicitUpgradeVersion ? ` --version ${explicitUpgradeVersion}` : ''} --reapply' to write them.`);
-      } else if (!npmInstallWarning) {
+      } else if (!npmInstallWarning && !options.DatabaseOnly) {
         await SetAppStep(context.ContextUser, existingApp.ID, 'DependenciesReplaced', undefined, manifest.version);
       }
     }
@@ -1797,14 +1811,15 @@ export async function UpgradeApp(options: UpgradeOptions, context: OrchestratorC
 }
 
 /**
- * Runs only the package step of an upgrade, for the app and any dependencies declared by the
- * target manifest: update workspace `package.json` files, run the package install, update and
- * prune `mj.config.cjs`, and update `angular.json`.
+ * Runs only the package step of an upgrade, for the app and any new dependencies declared by
+ * the target manifest: update workspace `package.json` files, run the package install, update
+ * and prune `mj.config.cjs`, and update `angular.json`.
  *
- * Opens no database connection: there is no installed-app lookup, no dependent-app range check,
- * no migrations, no Open App record update, and no post-upgrade hooks. Requires `options.Source`
- * (or a repository URL / local folder in `options.AppName`). Finish the upgrade later with
- * {@link UpgradeApp} and `DatabaseOnly`.
+ * Opens no database connection: already-installed dependencies are discovered from host files
+ * (`mj.config.cjs` and workspace `package.json` pins) so in-range dependencies stay untouched,
+ * out-of-range dependencies fail fast, and only missing dependencies are installed. Requires
+ * `options.Source` (or a repository URL / local folder in `options.AppName`). Finish the
+ * upgrade later with {@link UpgradeApp} and `DatabaseOnly`.
  */
 export async function UpgradeAppPackages(options: UpgradeOptions, context: PackageStepContext): Promise<AppOperationResult> {
   const startTime = Date.now();
@@ -1907,7 +1922,31 @@ export async function UpgradeAppPackages(options: UpgradeOptions, context: Packa
       return BuildFailureResult('Upgrade', manifest.name, targetVersion, 'Config', startTime, slugCheck.ErrorMessage ?? 'Public page slug conflict');
     }
 
-    const depResult = await ResolveDependencyChain(manifest, context, appSource, async () => [], options.DependenciesFromHead);
+    const depResult = await ResolveDependencyChain(
+      manifest,
+      context,
+      appSource,
+      async () => DiscoverHostInstalledApps({
+        RepoRoot: context.RepoRoot,
+        ServerPackagePath: context.ServerPackagePath,
+        ClientPackagePath: context.ClientPackagePath,
+        AdditionalTargets: context.AdditionalTargets,
+      }).map((app) => {
+        if (!app.Version && app.Name !== manifest.name && manifest.dependencies?.[app.Name]) {
+          Callbacks?.OnWarn?.(
+            'Dependencies',
+            `Installed dependency '${app.Name}' is listed in mj.config.cjs, but its version could not be read from host package.json files; leaving it untouched.`,
+          );
+        }
+        return {
+          Name: app.Name,
+          Version: app.Version,
+          Status: app.Status,
+          RepositoryURL: '',
+        };
+      }),
+      options.DependenciesFromHead,
+    );
     if (!depResult.Success) {
       return BuildFailureResult('Upgrade', manifest.name, targetVersion, 'Packages', startTime, depResult.ErrorMessage ?? 'Dependency check failed for upgrade');
     }
@@ -1970,7 +2009,7 @@ export async function UpgradeAppPackages(options: UpgradeOptions, context: Packa
       AppName: manifest.name,
       Version: manifest.version,
       DurationSeconds: GetDurationSeconds(startTime),
-      Summary: `Packages upgraded to v${manifest.version}. The database step has not run: run 'mj app upgrade ${manifest.name}${explicitUpgradeVersion ? ` --version ${explicitUpgradeVersion}` : ''} --database-only' when the database is available to finish the upgrade.`,
+      Summary: `Packages upgraded to v${manifest.version}. The database step has not run: run 'mj app upgrade ${manifest.name} --version ${manifest.version} --database-only' when the database is available to finish the upgrade.`,
     };
   } catch (error: unknown) {
     const message = error instanceof Error ? error.message : String(error);
@@ -2478,11 +2517,22 @@ interface InternalResult {
  * before the first dependency installs. The installed apps in `fromHead` are read from their
  * default branches (a local app: its folder) first.
  */
+/** Minimal installed-app record read by {@link ResolveDependencyChain}. */
+interface DependencyInstalledApp {
+  Name: string;
+  Version: string;
+  Status: AppStatus;
+  RepositoryURL: string;
+  Subpath?: string | null;
+  /** Recorded manifest JSON from the database; omitted when discovered from host files. */
+  ManifestJSON?: string;
+}
+
 async function ResolveDependencyChain(
   manifest: MJAppManifest,
   context: PackageStepContext,
   appSource: OpenAppSource,
-  listInstalledApps: () => Promise<InstalledAppInfo[]>,
+  listInstalledApps: () => Promise<DependencyInstalledApp[]>,
   fromHead: DependenciesFromHead = [],
   depRef?: string,
 ): Promise<InternalResult> {
@@ -2519,7 +2569,7 @@ async function ResolveDependencyChain(
       Version: app.Version,
       Repository: app.RepositoryURL,
       Subpath: app.Subpath,
-      Dependencies: ReadInstalledDependencies(app, context, appFromHead),
+      Dependencies: app.ManifestJSON !== undefined ? ReadInstalledDependencies(app as InstalledAppInfo, context, appFromHead) : undefined,
       FromHead: appFromHead,
     };
   }
