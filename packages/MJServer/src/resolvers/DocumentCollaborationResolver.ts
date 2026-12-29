@@ -4,6 +4,7 @@ import { ActionEngineServer } from '@memberjunction/actions';
 import type { ChatMessage } from '@memberjunction/ai';
 import {
     AgentRunner,
+    DocumentToolLibrary,
     GovernedArtifactService,
     ResolvePresenceDomain
 } from '@memberjunction/ai-agents';
@@ -180,6 +181,12 @@ export class CommitArtifactInlineEditResultOutput {
     @Field(() => String, { nullable: true })
     ErrorMessage?: string;
 
+    @Field(() => Boolean, { nullable: true })
+    VersionSaved?: boolean;
+
+    @Field(() => String, { nullable: true })
+    VersionSaveError?: string;
+
     @Field(() => String, { nullable: true })
     VersionID?: string;
 
@@ -215,6 +222,12 @@ export class ReviewArtifactSuggestionOutput {
 
     @Field(() => String, { nullable: true })
     ErrorMessage?: string;
+
+    @Field(() => Boolean, { nullable: true })
+    VersionSaved?: boolean;
+
+    @Field(() => String, { nullable: true })
+    VersionSaveError?: string;
 
     @Field(() => String, { nullable: true })
     VersionID?: string;
@@ -2259,6 +2272,27 @@ export class DocumentCollaborationResolver extends ResolverBase {
         return 'document';
     }
 
+    private resolveCanonicalDocumentBlockId(
+        currentContent: string | undefined,
+        rawBlockId: string | undefined,
+        anchorQuote: string
+    ): string | undefined {
+        if (!currentContent) {
+            return rawBlockId;
+        }
+        const blocks = new DocumentToolLibrary().ParseLogicalBlocks(currentContent);
+        if (rawBlockId && blocks.some((b) => b.blockId === rawBlockId)) {
+            return rawBlockId;
+        }
+        if (anchorQuote) {
+            const matchingBlocks = blocks.filter((b) => b.rawMarkdown.includes(anchorQuote));
+            if (matchingBlocks.length === 1) {
+                return matchingBlocks[0]!.blockId;
+            }
+        }
+        return rawBlockId;
+    }
+
     private buildStructuredSuggestionRecord(
         domain: 'document' | 'spreadsheet' | 'slides' | 'diagram' | 'workflow',
         user: UserInfo,
@@ -2308,6 +2342,10 @@ export class DocumentCollaborationResolver extends ResolverBase {
         }
         const parsedAnchor = this.parseSuggestionAnchorFields(params.rawAnchorMetadata);
         const blockId = parsedAnchor.BlockID;
+        const canonicalBlockId =
+            domain === 'document'
+                ? this.resolveCanonicalDocumentBlockId(params.currentContent, blockId, params.anchorQuote)
+                : blockId;
         const sheetId = parsedAnchor.SheetID;
         const range = parsedAnchor.Range;
         const slideId = parsedAnchor.SlideID;
@@ -2317,8 +2355,8 @@ export class DocumentCollaborationResolver extends ResolverBase {
             domain,
             quote: params.anchorQuote
         };
-        if (blockId) {
-            anchor['blockId'] = blockId;
+        if (canonicalBlockId) {
+            anchor['blockId'] = canonicalBlockId;
         }
         if (sheetId) {
             anchor['sheetId'] = sheetId;
@@ -2438,6 +2476,8 @@ export class DocumentCollaborationResolver extends ResolverBase {
             Status: result.Status,
             ErrorCode: result.ErrorCode,
             ErrorMessage: result.ErrorMessage,
+            VersionSaved: result.VersionSaved,
+            VersionSaveError: result.VersionSaveError,
             VersionID: result.VersionID,
             VersionNumber: result.VersionNumber,
             ReviewedAt: result.ReviewedAt

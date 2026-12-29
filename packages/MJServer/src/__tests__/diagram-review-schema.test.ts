@@ -281,6 +281,8 @@ describe('GraphQL schema-level tests for ReviewArtifactSuggestion (F-3), Workflo
                     Status
                     ErrorCode
                     ErrorMessage
+                    VersionSaved
+                    VersionSaveError
                     VersionID
                     VersionNumber
                     ReviewedAt
@@ -312,11 +314,15 @@ describe('GraphQL schema-level tests for ReviewArtifactSuggestion (F-3), Workflo
         const acceptPayload = acceptRes.data?.['ReviewArtifactSuggestion'] as {
             Success: boolean;
             Status?: string;
+            VersionSaved?: boolean;
+            VersionSaveError?: string | null;
             VersionNumber?: number;
             ReviewedAt?: string;
         };
         expect(acceptPayload.Success).toBe(true);
         expect(acceptPayload.Status).toBe('Accepted');
+        expect(acceptPayload.VersionSaved).toBe(true);
+        expect(acceptPayload.VersionSaveError).toBeNull();
         expect(acceptPayload.VersionNumber).toBe(2);
         expect(typeof acceptPayload.ReviewedAt).toBe('string');
         const latestContent = db.versionsByArtifact.get(DIAGRAM_ID)!.slice(-1)[0]!.Content;
@@ -977,5 +983,74 @@ describe('GraphQL schema-level tests for ReviewArtifactSuggestion (F-3), Workflo
         const badOpPayload = badOpRes.data?.['ExecuteAnchoredCommentAgentMention'] as { Success: boolean; ErrorMessage?: string };
         expect(badOpPayload.Success).toBe(false);
         expect(badOpPayload.ErrorMessage).toMatch(/upsert-node/i);
+    });
+
+    it('exposes VersionSaved=false and VersionSaveError through GraphQL ReviewArtifactSuggestion when version compaction fails after review apply (Cycle 3 Repair F-3)', async () => {
+        const baseJson = ExportDiagramToJson(makeDiagram(), false);
+        const targetHash = ComputeSuggestionTargetHash('diagram', baseJson, {
+            Anchor: { Domain: 'diagram', PageID: 'page-1', Kind: 'node', ElementID: 'n-panel' },
+            OriginalSlice: 'Panel Review',
+            ProposedReplacement: 'ICF Panel Approval',
+        });
+        const failDb = buildInMemoryProvider({
+            artifacts: {
+                [DIAGRAM_ID]: {
+                    Type: 'Diagram',
+                    Content: baseJson,
+                    Configuration: JSON.stringify({
+                        suggestions: [
+                            {
+                                SuggestionID: 'sugg-schema-save-fail',
+                                Domain: 'diagram',
+                                ArtifactID: DIAGRAM_ID,
+                                Anchor: { domain: 'diagram', pageId: 'page-1', kind: 'node', elementId: 'n-panel' },
+                                OriginalSlice: 'Panel Review',
+                                ProposedReplacement: 'ICF Panel Approval',
+                                ExpectedRevisionHash: targetHash,
+                                Status: 'Pending',
+                            },
+                        ],
+                    }),
+                },
+            },
+            failVersionSave: true,
+        });
+        ArtifactCollaborationServer.Instance.SetMetadataProviderOverride(failDb.provider);
+
+        const res = await graphql({
+            schema,
+            source: `
+                mutation ReviewFailSave($artifactId: String!, $suggestionId: String!, $decision: String!) {
+                    ReviewArtifactSuggestion(artifactId: $artifactId, suggestionId: $suggestionId, decision: $decision) {
+                        Success
+                        Status
+                        VersionSaved
+                        VersionSaveError
+                        VersionID
+                        VersionNumber
+                        ErrorMessage
+                    }
+                }
+            `,
+            variableValues: { artifactId: DIAGRAM_ID, suggestionId: 'sugg-schema-save-fail', decision: 'accept' },
+            contextValue: makeContext(claireOwner, failDb.provider),
+        });
+        expect(res.errors).toBeUndefined();
+        const payload = res.data?.['ReviewArtifactSuggestion'] as {
+            Success: boolean;
+            Status?: string;
+            VersionSaved?: boolean;
+            VersionSaveError?: string | null;
+            VersionID?: string | null;
+            VersionNumber?: number | null;
+            ErrorMessage?: string | null;
+        };
+        expect(payload.Success).toBe(true);
+        expect(payload.Status).toBe('Accepted');
+        expect(payload.VersionSaved).toBe(false);
+        expect(payload.VersionID).toBeNull();
+        expect(payload.VersionNumber).toBeNull();
+        expect(payload.VersionSaveError).toMatch(/Simulated version save failure/i);
+        expect(payload.ErrorMessage).toMatch(/Simulated version save failure/i);
     });
 });

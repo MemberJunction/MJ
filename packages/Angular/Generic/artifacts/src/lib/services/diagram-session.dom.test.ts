@@ -91,6 +91,8 @@ describe('PR1-S27: Diagram browser session, ticket negotiation, selective undo, 
                     ReviewArtifactSuggestion: {
                         Success: true,
                         Status: 'Accepted',
+                        VersionSaved: true,
+                        VersionSaveError: null,
                         VersionID: 'ver-icf-2',
                         VersionNumber: 2,
                         ReviewedAt: '2026-12-28T12:00:00.000Z',
@@ -109,10 +111,36 @@ describe('PR1-S27: Diagram browser session, ticket negotiation, selective undo, 
             Status: 'Accepted',
             ErrorCode: undefined,
             ErrorMessage: undefined,
+            VersionSaved: true,
+            VersionSaveError: undefined,
             VersionID: 'ver-icf-2',
             VersionNumber: 2,
             ReviewedAt: '2026-12-28T12:00:00.000Z',
         });
+
+        // Surfaces VersionSaved=false and VersionSaveError when review applies but version save fails (Cycle 3 Repair F-3)
+        const failSaveProvider = Object.assign(Object.create(null) as IMetadataProvider, {
+            ExecuteGQL: async () => ({
+                ReviewArtifactSuggestion: {
+                    Success: true,
+                    Status: 'Accepted',
+                    VersionSaved: false,
+                    VersionSaveError: 'Compaction lease is currently held by another server instance.',
+                    VersionID: null,
+                    VersionNumber: null,
+                    ErrorMessage: 'Compaction lease is currently held by another server instance.',
+                    ReviewedAt: '2026-12-28T12:05:00.000Z',
+                },
+            }),
+        });
+        const failSaveRes = await service.ReviewArtifactSuggestion('art-icf-diag-1', 'sugg-icf-2', 'accept', {
+            ProviderOverride: failSaveProvider,
+        });
+        expect(failSaveRes.Success).toBe(true);
+        expect(failSaveRes.Status).toBe('Accepted');
+        expect(failSaveRes.VersionSaved).toBe(false);
+        expect(failSaveRes.VersionSaveError).toMatch(/compaction lease/i);
+        expect(failSaveRes.VersionID).toBeUndefined();
         expect(calls).toHaveLength(1);
         expect(calls[0]!.query).toBe(REVIEW_ARTIFACT_SUGGESTION_MUTATION);
         expect(calls[0]!.variables).toMatchObject({
@@ -485,5 +513,116 @@ describe('PR1-S27: Diagram browser session, ticket negotiation, selective undo, 
 
         peerMerged.destroy();
         sessionMerged.Destroy();
+    });
+
+    it('never writes deck, workbook, or workflow roots in a trusted text session even when SetContent, seedDocument, or ApplyRoomReset receives structured JSON (Cycle 3 Repair F-4)', () => {
+        const deckShapedJson = JSON.stringify({
+            Title: 'ICF Cheese Judging Deck',
+            AspectRatio: '16:9',
+            Slides: [{ SlideID: 'slide-1', SlideNumber: 1, Layout: 'title', Title: 'ICF Overview', Regions: [] }],
+        });
+        const workbookShapedJson = JSON.stringify({
+            Title: 'ICF Scoring Workbook',
+            Worksheets: [{ SheetID: 'sheet-1', Name: 'Scores', Columns: [{ ColumnID: 'c1', Header: 'Judge' }], Rows: [] }],
+        });
+        const workflowShapedJson = JSON.stringify({
+            SchemaVersion: 1,
+            Kind: 'Flow',
+            Revision: 1,
+            Agent: { Name: 'ICF Tasting Workflow' },
+            Base: {},
+            StepsByID: { s1: { Name: 'Intake', StepType: 'Human', StartingStep: true } },
+            PathsByID: {},
+            TriggersByID: {},
+            ActionsByID: {},
+            PromptsByID: {},
+            SubAgentsByID: {},
+            Notifications: null,
+            FixtureRefsByStepID: {},
+        });
+
+        const foreignStructuredRoots = [
+            'deckMeta',
+            'slidesById',
+            'slideOrder',
+            'workbookMeta',
+            'worksheetsById',
+            'sheetOrder',
+            'sheetCellsByCoord',
+            WORKFLOW_DRAFT_MAP,
+            ...DIAGRAM_CONTENT_ROOT_NAMES,
+        ];
+
+        const assertNoForeignRoots = (doc: Y.Doc): void => {
+            for (const root of foreignStructuredRoots) {
+                const shared = doc.share.get(root);
+                if (!shared) continue;
+                const populated =
+                    shared instanceof Y.Map
+                        ? shared.size > 0
+                        : shared instanceof Y.Array || shared instanceof Y.Text
+                          ? shared.length > 0
+                          : false;
+                expect(populated, `Foreign root '${root}' must never be populated in a text room`).toBe(false);
+            }
+        };
+
+        // 1. Session starts without explicit roomKind, then receives server-negotiated roomKind='text' via ApplyNegotiatedCapabilities
+        const negotiatedSession = service.CreateSession(
+            'art-icf-text-negotiated',
+            '# Initial Markdown',
+            { id: 'u-claire', name: 'Claire Dubois' },
+            true,
+            false,
+        );
+        negotiatedSession.ApplyNegotiatedCapabilities('text', {
+            RoomKind: 'text',
+            ProtocolVersion: 2,
+            StructuredRoots: false,
+            ServerOwnedReview: false,
+            WorkflowVisualsWritable: false,
+        });
+
+        negotiatedSession.SetContent(deckShapedJson);
+        expect(negotiatedSession.RoomKind).toBe('text');
+        expect(negotiatedSession.GetContent()).toBe(deckShapedJson);
+        assertNoForeignRoots(negotiatedSession.YDoc);
+
+        negotiatedSession.SetContent(workbookShapedJson);
+        expect(negotiatedSession.RoomKind).toBe('text');
+        expect(negotiatedSession.GetContent()).toBe(workbookShapedJson);
+        assertNoForeignRoots(negotiatedSession.YDoc);
+
+        negotiatedSession.SetContent(workflowShapedJson);
+        expect(negotiatedSession.RoomKind).toBe('text');
+        expect(negotiatedSession.GetContent()).toBe(workflowShapedJson);
+        assertNoForeignRoots(negotiatedSession.YDoc);
+
+        // Room reset with deck-shaped and workflow-shaped JSON also stays strictly in Y.Text('content')
+        negotiatedSession.ApplyRoomReset(deckShapedJson);
+        expect(negotiatedSession.RoomKind).toBe('text');
+        expect(negotiatedSession.GetContent()).toBe(deckShapedJson);
+        assertNoForeignRoots(negotiatedSession.YDoc);
+
+        negotiatedSession.ApplyRoomReset(workflowShapedJson);
+        expect(negotiatedSession.RoomKind).toBe('text');
+        expect(negotiatedSession.GetContent()).toBe(workflowShapedJson);
+        assertNoForeignRoots(negotiatedSession.YDoc);
+
+        // 2. Session seeded directly with deck-shaped JSON when explicit roomKind='text'
+        const seededTextSession = service.CreateSession(
+            'art-icf-text-seeded',
+            deckShapedJson,
+            { id: 'u-claire', name: 'Claire Dubois' },
+            true,
+            false,
+            'text',
+        );
+        expect(seededTextSession.RoomKind).toBe('text');
+        expect(seededTextSession.GetContent()).toBe(deckShapedJson);
+        assertNoForeignRoots(seededTextSession.YDoc);
+
+        negotiatedSession.Destroy();
+        seededTextSession.Destroy();
     });
 });

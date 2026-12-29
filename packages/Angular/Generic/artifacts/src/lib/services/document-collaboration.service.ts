@@ -167,6 +167,8 @@ export const REVIEW_ARTIFACT_SUGGESTION_MUTATION = `
       Status
       ErrorCode
       ErrorMessage
+      VersionSaved
+      VersionSaveError
       VersionID
       VersionNumber
       ReviewedAt
@@ -767,6 +769,8 @@ export interface ServerReviewArtifactSuggestionPayload {
   Status?: string | null;
   ErrorCode?: string | null;
   ErrorMessage?: string | null;
+  VersionSaved?: boolean | null;
+  VersionSaveError?: string | null;
   VersionID?: string | null;
   VersionNumber?: number | null;
   ReviewedAt?: string | null;
@@ -785,6 +789,8 @@ export interface ReviewArtifactSuggestionResult {
   Status?: 'Accepted' | 'Rejected';
   ErrorCode?: string;
   ErrorMessage?: string;
+  VersionSaved?: boolean;
+  VersionSaveError?: string;
   VersionID?: string;
   VersionNumber?: number;
   ReviewedAt?: string;
@@ -1032,6 +1038,9 @@ export class DocumentCollaborationSession {
   public Doc: Y.Doc;
   /** Slide JSON is derived locally. Only plain documents and sheets use the shared text directly. */
   public get ContentText(): Y.Text {
+    if (this.trustedRoomKind === 'text') {
+      return this.Doc.getText('content');
+    }
     return SyncContentTextFromSlideCrdt(this.Doc);
   }
   public Awareness: awarenessProtocol.Awareness;
@@ -1044,6 +1053,8 @@ export class DocumentCollaborationSession {
   private readonly initialSeedContent: string;
   /** Persists across Y.Doc swaps, including a deferred seed while reconnecting after an HTTP save. */
   private roomKind: BrowserCollaborationRoomKind;
+  /** Non-null once roomKind was explicitly passed or negotiated from the server ticket. */
+  private trustedRoomKind: BrowserCollaborationRoomKind | null = null;
   private capabilities: BrowserCollaborationCapabilities | null = null;
   private overrideSeedContent: string | null = null;
   private seededInDoc = false;
@@ -1233,15 +1244,16 @@ export class DocumentCollaborationSession {
       return;
     }
     const previousKind = this.roomKind;
-    if (roomKind) {
-      this.roomKind = roomKind;
-    } else if (capabilities?.RoomKind) {
-      this.roomKind = capabilities.RoomKind;
+    const previousTrusted = this.trustedRoomKind;
+    const negotiatedKind = roomKind ?? capabilities?.RoomKind;
+    if (negotiatedKind) {
+      this.roomKind = negotiatedKind;
+      this.trustedRoomKind = negotiatedKind;
     }
     if (capabilities !== undefined) {
       this.capabilities = capabilities;
     }
-    if (this.roomKind !== previousKind) {
+    if (this.roomKind !== previousKind || this.trustedRoomKind !== previousTrusted) {
       this.initUndoManager(this.Doc);
     }
     if (
@@ -1393,6 +1405,13 @@ export class DocumentCollaborationSession {
    * (or the reconstructed JSON when the room hosts a workflow, deck or workbook).
    */
   public GetContent(): string {
+    if (this.trustedRoomKind === 'text') {
+      const yText = this.Doc.getText('content').toString();
+      if (yText.length === 0 && !this.seededInDoc) {
+        return this.overrideSeedContent ?? this.initialSeedContent;
+      }
+      return yText;
+    }
     if (HasDiagramCrdtContent(this.Doc)) {
       const reconstructedDiagram = ReconstructDiagramJsonFromCrdt(this.Doc);
       if (reconstructedDiagram !== null) {
@@ -1437,7 +1456,11 @@ export class DocumentCollaborationSession {
     this.canEdit = canEdit;
     this.transport = deferInitialSeedForRemoteSync ? 'websocket' : 'local-only';
     this.hasCompletedInitialSync = this.transport === 'local-only';
-    this.initialSeedContent = SanitizeSpreadsheetContent(initialContent ?? '');
+    this.trustedRoomKind = explicitRoomKind ?? null;
+    this.initialSeedContent =
+      this.trustedRoomKind !== null && this.trustedRoomKind !== 'workbook'
+        ? (initialContent ?? '')
+        : SanitizeSpreadsheetContent(initialContent ?? '');
     this.roomKind = explicitRoomKind ?? this.inferInitialLocalRoomKind(this.initialSeedContent);
     this.lastSyncedRemoteContent = this.initialSeedContent;
     this.endpointResolver = endpointResolver;
@@ -1536,12 +1559,14 @@ export class DocumentCollaborationSession {
       if (origin === 'remote') {
         const hasDiagram = HasDiagramCrdtContent(doc);
         if (hasDiagram || HasYDocStructuredContent(doc)) {
-          if (hasDiagram && this.roomKind !== 'diagram') {
-            this.roomKind = 'diagram';
-            this.initUndoManager(doc);
-          } else if (doc.getMap(WORKFLOW_DRAFT_MAP).size > 0 && this.roomKind !== 'workflow') {
-            this.roomKind = 'workflow';
-            this.initUndoManager(doc);
+          if (this.trustedRoomKind === null) {
+            if (hasDiagram && this.roomKind !== 'diagram') {
+              this.roomKind = 'diagram';
+              this.initUndoManager(doc);
+            } else if (doc.getMap(WORKFLOW_DRAFT_MAP).size > 0 && this.roomKind !== 'workflow') {
+              this.roomKind = 'workflow';
+              this.initUndoManager(doc);
+            }
           }
           this.seededInDoc = true;
           this.hasCompletedInitialSync = true;
@@ -1632,6 +1657,9 @@ export class DocumentCollaborationSession {
           doc.getText('content'),
         ];
       default:
+        if (this.trustedRoomKind === 'text') {
+          return [doc.getText('content')];
+        }
         return [
           doc.getText('content'),
           doc.getMap<string>('slidesById'),
@@ -1728,20 +1756,28 @@ export class DocumentCollaborationSession {
         return;
       }
     } else {
-      const workflow = nextDoc.getMap<WorkflowMapValue>(WORKFLOW_DRAFT_MAP);
+      const allowWorkflowRoot = this.trustedRoomKind === null || this.trustedRoomKind === 'workflow';
+      const workflow = allowWorkflowRoot ? nextDoc.getMap<WorkflowMapValue>(WORKFLOW_DRAFT_MAP) : null;
       const binaryApplied = this.tryApplyBinaryUpdateToDoc(nextDoc, payload);
-      if (binaryApplied && HasDiagramCrdtContent(nextDoc)) {
+      if (binaryApplied && this.trustedRoomKind === null && HasDiagramCrdtContent(nextDoc)) {
         this.roomKind = 'diagram';
         seeded = true;
-      } else if (binaryApplied && (HasYDocStructuredContent(nextDoc) || workflow.size > 0)) {
+      } else if (binaryApplied && (HasYDocStructuredContent(nextDoc) || (workflow?.size ?? 0) > 0)) {
         seeded = true;
       } else {
+        const hydrateKind =
+          this.trustedRoomKind ?? (this.roomKind === 'text' ? undefined : this.roomKind);
         seeded =
-          WriteWorkflowDraftMap(workflow, payload, () => new Y.Map<WorkflowMapValue>()) ||
-          HydrateYDocFromRoomResetPayload(nextDoc, payload, this.roomKind);
+          (workflow !== null &&
+            WriteWorkflowDraftMap(workflow, payload, () => new Y.Map<WorkflowMapValue>())) ||
+          HydrateYDocFromRoomResetPayload(nextDoc, payload, hydrateKind);
       }
-      if (this.roomKind === 'workflow' || workflow.size > 0) {
-        if (nextDoc.getText('content').length || !ParseWorkflowDraftContent(ReadWorkflowDraftMap(workflow) ?? '')) {
+      if (this.roomKind === 'workflow' || (workflow?.size ?? 0) > 0) {
+        if (
+          !workflow ||
+          nextDoc.getText('content').length ||
+          !ParseWorkflowDraftContent(ReadWorkflowDraftMap(workflow) ?? '')
+        ) {
           nextDoc.destroy();
           this.setLiveSyncUnavailable(true, 'Invalid Workflow room reset. Reconnect to resync the draft.');
           return;
@@ -2064,6 +2100,9 @@ export class DocumentCollaborationSession {
   }
 
   private writeWorkflow(content: string): boolean {
+    if (this.trustedRoomKind !== null && this.trustedRoomKind !== 'workflow') {
+      return false;
+    }
     const written = WriteWorkflowDraftMap(
       this.Doc.getMap<WorkflowMapValue>(WORKFLOW_DRAFT_MAP), content, () => new Y.Map<WorkflowMapValue>(),
     );
@@ -2076,7 +2115,33 @@ export class DocumentCollaborationSession {
   }
 
   private seedDocument(content: string): void {
-    const safeContent = SanitizeSpreadsheetContent(content);
+    const safeContent =
+      this.trustedRoomKind !== null && this.trustedRoomKind !== 'workbook'
+        ? content
+        : SanitizeSpreadsheetContent(content);
+    if (this.trustedRoomKind !== null) {
+      switch (this.trustedRoomKind) {
+        case 'diagram':
+          if (!PopulateDiagramCrdt(this.Doc, safeContent)) {
+            throw new Error('Invalid Diagram document content.');
+          }
+          return;
+        case 'workflow':
+          this.writeWorkflow(safeContent);
+          return;
+        case 'text':
+          this.Doc.getText('content').insert(0, safeContent);
+          return;
+        case 'deck':
+          PopulateSlideDeckCrdt(this.Doc, safeContent);
+          this.Doc.getText('content').insert(0, safeContent);
+          return;
+        case 'workbook':
+          this.Doc.getText('content').insert(0, safeContent);
+          PopulateSpreadsheetCrdt(this.Doc, safeContent);
+          return;
+      }
+    }
     if (this.roomKind === 'diagram') {
       if (!PopulateDiagramCrdt(this.Doc, safeContent)) {
         throw new Error('Invalid Diagram document content.');
@@ -2097,6 +2162,9 @@ export class DocumentCollaborationSession {
    */
   public CommitDiagramDocument(nextDoc: DiagramDocument, baselineDoc?: DiagramDocument | null): boolean {
     if (!this.CanMutateDocument || this.applyingRemote) {
+      return false;
+    }
+    if (this.trustedRoomKind !== null && this.trustedRoomKind !== 'diagram') {
       return false;
     }
     let validatedJson: string;
@@ -2121,12 +2189,34 @@ export class DocumentCollaborationSession {
     });
   }
 
+  private writeStructuredSetContentForTrustedKind(newMarkdown: string): void {
+    switch (this.trustedRoomKind) {
+      case 'workflow':
+        this.writeWorkflow(newMarkdown);
+        return;
+      case 'text':
+        ApplyMinimalTextDiffToYText(this.Doc.getText('content'), newMarkdown);
+        return;
+      case 'deck':
+        PopulateSlideDeckCrdt(this.Doc, newMarkdown);
+        if (HasStructuredSlideDeck(this.Doc)) return;
+        ApplyMinimalTextDiffToYText(this.Doc.getText('content'), newMarkdown);
+        return;
+      case 'workbook':
+        ApplyMinimalTextDiffToYText(this.Doc.getText('content'), newMarkdown);
+        PopulateSpreadsheetCrdt(this.Doc, newMarkdown);
+        return;
+    }
+  }
+
   /** Workflow & Diagram fields live in shared maps, so two edits never splice overlapping serialized JSON. */
   public SetContent(newMarkdown: string): void {
     if (!this.CanMutateDocument || this.applyingRemote) {
       return;
     }
-    newMarkdown = SanitizeSpreadsheetContent(newMarkdown);
+    if (this.trustedRoomKind === null || this.trustedRoomKind === 'workbook') {
+      newMarkdown = SanitizeSpreadsheetContent(newMarkdown);
+    }
     if (this.roomKind === 'diagram') {
       this.seededInDoc = true;
       const currentBaseline = ReadDiagramFromCrdt(this.Doc)?.Document ?? null;
@@ -2146,6 +2236,10 @@ export class DocumentCollaborationSession {
     this.seededInDoc = true;
 
     this.Doc.transact(() => {
+      if (this.trustedRoomKind !== null) {
+        this.writeStructuredSetContentForTrustedKind(newMarkdown);
+        return;
+      }
       if (this.writeWorkflow(newMarkdown)) return;
       PopulateSlideDeckCrdt(this.Doc, newMarkdown);
       if (HasStructuredSlideDeck(this.Doc)) return;
@@ -3584,6 +3678,8 @@ export class DocumentCollaborationService implements OnDestroy {
         Status: status,
         ErrorCode: payload.ErrorCode ?? undefined,
         ErrorMessage: payload.ErrorMessage ?? undefined,
+        VersionSaved: typeof payload.VersionSaved === 'boolean' ? payload.VersionSaved : undefined,
+        VersionSaveError: payload.VersionSaveError ?? undefined,
         VersionID: payload.VersionID ?? undefined,
         VersionNumber: typeof payload.VersionNumber === 'number' ? payload.VersionNumber : undefined,
         ReviewedAt: payload.ReviewedAt ?? undefined,

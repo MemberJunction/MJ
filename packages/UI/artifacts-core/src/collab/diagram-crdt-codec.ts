@@ -930,7 +930,11 @@ export function ApplyDiagramOperationsToCrdt(
         const validated = ImportDiagramFromJson(ExportDiagramToJson(candidate, false));
         const changes = ComputeDiagramContentChanges(current.Document, validated);
         if (!changes.HasChanges) return { Applied: true, ChangedIDs: [], RemovedIDs: [] };
-        PopulateDiagramCrdt(doc, validated, { Origin: origin });
+        PopulateDiagramCrdt(doc, validated, {
+            Origin: origin,
+            BaselineDocument: current.Document,
+            PreserveConcurrentAdditions: true,
+        });
         return { Applied: true, ChangedIDs: changes.ChangedIDs, RemovedIDs: changes.RemovedIDs };
     } catch (err) {
         return { Applied: false, ErrorMessage: err instanceof Error ? err.message : String(err), ChangedIDs: [], RemovedIDs: [] };

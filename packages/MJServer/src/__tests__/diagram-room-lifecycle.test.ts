@@ -8,7 +8,7 @@ import * as encoding from 'lib0/encoding';
 import * as decoding from 'lib0/decoding';
 import { UserInfo, type IMetadataProvider, type IRunViewProvider, type RunViewParams } from '@memberjunction/core';
 import { ArtifactMetadataEngine, ArtifactPermissionEngine, SlideDeckEngine } from '@memberjunction/core-entities';
-import { GetArtifactLiveMutationHook } from '@memberjunction/ai-agents';
+import { DocumentToolLibrary, GetArtifactLiveMutationHook } from '@memberjunction/ai-agents';
 import { WORKFLOW_DRAFT_MAP, type WorkflowMapValue } from '@memberjunction/ai-core-plus';
 import { ExportDiagramToJson, ImportDiagramFromJson, type DiagramDocument } from '@memberjunction/diagram-core';
 import { BytesToBase64 } from '@memberjunction/global';
@@ -20,6 +20,7 @@ import {
     YJS_MESSAGE_SYNC,
     type CollaborationControlFrame,
 } from '../collaboration/ArtifactCollaborationServer.js';
+import { InMemoryYjsRoomRelay } from '../collaboration/YjsRoomRelay.js';
 import {
     BuildRoomCapabilities,
     COLLAB_SUGGESTIONS_ROOT,
@@ -32,12 +33,16 @@ import {
     DeriveStoredWorkflowCandidate,
     ExecuteServerReviewTransactionOnDoc,
     SERVER_REPAIR_ORIGIN,
+    ValidateAndStampSuggestionForRoom,
 } from '../collaboration/diagram-room-compaction.js';
 import {
+    AttachDiagramUndoRowGuard,
+    DIAGRAM_CONTENT_ROOT_NAMES,
     DIAGRAM_EDGES_MAP,
     DIAGRAM_GROUPS_MAP,
     DIAGRAM_NODES_MAP,
     PopulateDiagramCrdt,
+    ReadDiagramFromCrdt,
     ReconstructDiagramJsonFromCrdt,
 } from '@memberjunction/artifacts-core';
 
@@ -1859,5 +1864,471 @@ describe('PR1-S26: Diagram room lifecycle, ticket capabilities, cold mutation, c
         expect(staleAfterHook.Success).toBe(false);
         expect(staleAfterHook.ErrorCode).toBe('STALE_REVISION');
         expect(ImportDiagramFromJson(ReconstructDiagramJsonFromCrdt(hookRoom!.Doc)!).Nodes.some((n) => n.ID === 'n-later')).toBe(true);
+    });
+
+    it('enforces block-anchored text suggestions from real DocumentToolLibrary (empty slice, duplicate slice, unanchored denial, and block-level target hash) (Cycle 3 Repair F-1)', async () => {
+        const docLib = new DocumentToolLibrary();
+        const sevenBlockDoc = [
+            '# ICF Flight Sheet Charter',
+            '',
+            'Overview of Claire Dubois tasting governance.',
+            '',
+            'Judges must sign before release.',
+            '',
+            '## Archival Controls',
+            '',
+            'Stewards must sign before archive.',
+            '',
+            '## Closing Note',
+            '',
+            'Draft archive note.',
+        ].join('\n');
+
+        const parsedBlocks = docLib.ParseLogicalBlocks(sevenBlockDoc);
+        expect(parsedBlocks).toHaveLength(7);
+        expect(parsedBlocks[2]!.blockId).toBe('blk-3');
+        expect(parsedBlocks[4]!.blockId).toBe('blk-5');
+        expect(parsedBlocks[6]!.blockId).toBe('blk-7');
+
+        // (a) Real DocumentToolLibrary propose_suggestion with blk-7 and empty originalSlice ""
+        const emptySliceProposal = await docLib.InvokeTool(
+            'propose_suggestion',
+            {
+                anchor: { blockId: 'blk-7' },
+                originalSlice: '',
+                proposedReplacement: 'Flight sheets are archived.',
+                rationale: 'Finalize archival confirmation in blk-7.',
+            },
+            sevenBlockDoc,
+            { artifactId: 'bb410000-0000-4000-8000-000000000041', contextUser: ownerUser }
+        );
+        expect(emptySliceProposal.success).toBe(true);
+        const emptySliceRecord = (emptySliceProposal.data as { suggestion: Record<string, string | object> }).suggestion;
+
+        // ValidateAndStampSuggestionForRoom accepts it AND stamps a 64-hex block-level hash
+        const stampDocA = new Y.Doc();
+        stampDocA.getText('content').insert(0, sevenBlockDoc);
+        const stampedEmpty = ValidateAndStampSuggestionForRoom({
+            RoomKind: 'text',
+            Doc: stampDocA,
+            LiveContent: sevenBlockDoc,
+            SuggestionRecord: emptySliceRecord as Record<string, never>,
+        });
+        expect(stampedEmpty.Ok).toBe(true);
+        expect(typeof stampedEmpty.Record?.['ExpectedRevisionHash']).toBe('string');
+        expect((stampedEmpty.Record?.['ExpectedRevisionHash'] as string).length).toBe(64);
+        stampDocA.destroy();
+
+        // Accepting the RAW tool record (even without stamped hash) replaces ONLY blk-7, preserving blocks 1..6!
+        const docEmpty = new Y.Doc();
+        docEmpty.transact(() => {
+            docEmpty.getText('content').insert(0, sevenBlockDoc);
+            docEmpty.getMap<string>(COLLAB_SUGGESTIONS_ROOT).set(
+                String(emptySliceRecord['SuggestionID']),
+                JSON.stringify(emptySliceRecord)
+            );
+        }, 'seed');
+        const emptyAccept = ExecuteServerReviewTransactionOnDoc(docEmpty, {
+            RoomKind: 'text',
+            SuggestionID: String(emptySliceRecord['SuggestionID']),
+            Decision: 'accept',
+            ReviewerUserID: ownerUser.ID,
+            IsOwner: true,
+            CurrentContent: sevenBlockDoc,
+        });
+        expect(emptyAccept.Success).toBe(true);
+        const afterEmptyText = docEmpty.getText('content').toString();
+        expect(afterEmptyText).toContain('# ICF Flight Sheet Charter');
+        expect(afterEmptyText).toContain('Judges must sign before release.');
+        expect(afterEmptyText).toContain('Stewards must sign before archive.');
+        expect(afterEmptyText).toContain('Flight sheets are archived.');
+        expect(afterEmptyText).not.toContain('Draft archive note.');
+        expect(docLib.ParseLogicalBlocks(afterEmptyText)).toHaveLength(7);
+        docEmpty.destroy();
+
+        // Editing blk-7 concurrently invalidates the stamped block-level hash (STALE_REVISION), while editing blk-2 keeps it valid!
+        const docHashCheck = new Y.Doc();
+        const editedBlk2 = sevenBlockDoc.replace('Overview of Claire Dubois tasting governance.', 'Updated overview for Claire Dubois.');
+        docHashCheck.transact(() => {
+            docHashCheck.getText('content').insert(0, editedBlk2);
+            docHashCheck.getMap<string>(COLLAB_SUGGESTIONS_ROOT).set(
+                String(stampedEmpty.SuggestionID),
+                JSON.stringify(stampedEmpty.Record)
+            );
+        }, 'seed');
+        const okAfterUnrelatedBlk2Edit = ExecuteServerReviewTransactionOnDoc(docHashCheck, {
+            RoomKind: 'text',
+            SuggestionID: String(stampedEmpty.SuggestionID),
+            Decision: 'accept',
+            ReviewerUserID: ownerUser.ID,
+            IsOwner: true,
+            CurrentContent: editedBlk2,
+        });
+        expect(okAfterUnrelatedBlk2Edit.Success).toBe(true);
+        expect(docHashCheck.getText('content').toString()).toContain('Updated overview for Claire Dubois.');
+        expect(docHashCheck.getText('content').toString()).toContain('Flight sheets are archived.');
+        docHashCheck.destroy();
+
+        const docStaleBlk7 = new Y.Doc();
+        const editedBlk7 = sevenBlockDoc.replace('Draft archive note.', 'Peer edited blk-7 directly.');
+        docStaleBlk7.transact(() => {
+            docStaleBlk7.getText('content').insert(0, editedBlk7);
+            docStaleBlk7.getMap<string>(COLLAB_SUGGESTIONS_ROOT).set(
+                String(stampedEmpty.SuggestionID),
+                JSON.stringify(stampedEmpty.Record)
+            );
+        }, 'seed');
+        const staleBlk7Res = ExecuteServerReviewTransactionOnDoc(docStaleBlk7, {
+            RoomKind: 'text',
+            SuggestionID: String(stampedEmpty.SuggestionID),
+            Decision: 'accept',
+            ReviewerUserID: ownerUser.ID,
+            IsOwner: true,
+            CurrentContent: editedBlk7,
+        });
+        expect(staleBlk7Res.Success).toBe(false);
+        expect(staleBlk7Res.ErrorCode).toBe('STALE_REVISION');
+        docStaleBlk7.destroy();
+
+        // (b) Real DocumentToolLibrary propose_suggestion with duplicated "must sign" anchored specifically to blk-5
+        const dupSliceProposal = await docLib.InvokeTool(
+            'propose_suggestion',
+            {
+                anchor: { blockId: 'blk-5' },
+                originalSlice: 'must sign',
+                proposedReplacement: 'must countersign',
+                rationale: 'Stewards require dual countersignature.',
+            },
+            sevenBlockDoc,
+            { artifactId: 'bb420000-0000-4000-8000-000000000042', contextUser: ownerUser }
+        );
+        expect(dupSliceProposal.success).toBe(true);
+        const dupSliceRecord = (dupSliceProposal.data as { suggestion: Record<string, string | object> }).suggestion;
+
+        const docDup = new Y.Doc();
+        docDup.transact(() => {
+            docDup.getText('content').insert(0, sevenBlockDoc);
+            docDup.getMap<string>(COLLAB_SUGGESTIONS_ROOT).set(
+                String(dupSliceRecord['SuggestionID']),
+                JSON.stringify(dupSliceRecord)
+            );
+        }, 'seed');
+        const dupAccept = ExecuteServerReviewTransactionOnDoc(docDup, {
+            RoomKind: 'text',
+            SuggestionID: String(dupSliceRecord['SuggestionID']),
+            Decision: 'accept',
+            ReviewerUserID: ownerUser.ID,
+            IsOwner: true,
+            CurrentContent: sevenBlockDoc,
+        });
+        expect(dupAccept.Success).toBe(true);
+        const afterDupText = docDup.getText('content').toString();
+        expect(afterDupText).toContain('Judges must sign before release.'); // blk-3 UNTOUCHED!
+        expect(afterDupText).toContain('Stewards must countersign before archive.'); // blk-5 UPDATED!
+        docDup.destroy();
+
+        // If "must sign" is removed from blk-5 (even while still in blk-3), accept MUST return STALE_REVISION!
+        const docMissingInBlk5 = new Y.Doc();
+        const blk5Changed = sevenBlockDoc.replace('Stewards must sign before archive.', 'Stewards archive electronically.');
+        docMissingInBlk5.transact(() => {
+            docMissingInBlk5.getText('content').insert(0, blk5Changed);
+            docMissingInBlk5.getMap<string>(COLLAB_SUGGESTIONS_ROOT).set(
+                String(dupSliceRecord['SuggestionID']),
+                JSON.stringify(dupSliceRecord)
+            );
+        }, 'seed');
+        const staleInBlk5 = ExecuteServerReviewTransactionOnDoc(docMissingInBlk5, {
+            RoomKind: 'text',
+            SuggestionID: String(dupSliceRecord['SuggestionID']),
+            Decision: 'accept',
+            ReviewerUserID: ownerUser.ID,
+            IsOwner: true,
+            CurrentContent: blk5Changed,
+        });
+        expect(staleInBlk5.Success).toBe(false);
+        expect(staleInBlk5.ErrorCode).toBe('STALE_REVISION');
+        docMissingInBlk5.destroy();
+
+        // (c) Unanchored empty slice AND unanchored duplicate slice are rejected at BOTH proposal time AND accept time!
+        const docUnanchored = new Y.Doc();
+        docUnanchored.transact(() => {
+            docUnanchored.getText('content').insert(0, sevenBlockDoc);
+            docUnanchored.getMap<string>(COLLAB_SUGGESTIONS_ROOT).set(
+                'sugg-unanchored-empty',
+                JSON.stringify({
+                    SuggestionID: 'sugg-unanchored-empty',
+                    Status: 'Pending',
+                    OriginalSlice: '',
+                    ProposedReplacement: 'Wipe whole document.',
+                })
+            );
+            docUnanchored.getMap<string>(COLLAB_SUGGESTIONS_ROOT).set(
+                'sugg-unanchored-dup',
+                JSON.stringify({
+                    SuggestionID: 'sugg-unanchored-dup',
+                    Status: 'Pending',
+                    OriginalSlice: 'must sign',
+                    ProposedReplacement: 'must countersign',
+                })
+            );
+        }, 'seed');
+
+        expect(
+            ValidateAndStampSuggestionForRoom({
+                RoomKind: 'text',
+                Doc: docUnanchored,
+                LiveContent: sevenBlockDoc,
+                SuggestionRecord: {
+                    SuggestionID: 'sugg-unanchored-empty',
+                    Status: 'Pending',
+                    OriginalSlice: '',
+                    ProposedReplacement: 'Wipe whole document.',
+                },
+            }).Ok
+        ).toBe(false);
+        expect(
+            ValidateAndStampSuggestionForRoom({
+                RoomKind: 'text',
+                Doc: docUnanchored,
+                LiveContent: sevenBlockDoc,
+                SuggestionRecord: {
+                    SuggestionID: 'sugg-unanchored-dup',
+                    Status: 'Pending',
+                    OriginalSlice: 'must sign',
+                    ProposedReplacement: 'must countersign',
+                },
+            }).Ok
+        ).toBe(false);
+
+        const acceptEmptyUnanchored = ExecuteServerReviewTransactionOnDoc(docUnanchored, {
+            RoomKind: 'text',
+            SuggestionID: 'sugg-unanchored-empty',
+            Decision: 'accept',
+            ReviewerUserID: ownerUser.ID,
+            IsOwner: true,
+            CurrentContent: sevenBlockDoc,
+        });
+        expect(acceptEmptyUnanchored.Success).toBe(false);
+        expect(acceptEmptyUnanchored.ErrorCode).toBe('INVALID_CONTENT');
+        expect(docUnanchored.getText('content').toString()).toBe(sevenBlockDoc);
+
+        const acceptDupUnanchored = ExecuteServerReviewTransactionOnDoc(docUnanchored, {
+            RoomKind: 'text',
+            SuggestionID: 'sugg-unanchored-dup',
+            Decision: 'accept',
+            ReviewerUserID: ownerUser.ID,
+            IsOwner: true,
+            CurrentContent: sevenBlockDoc,
+        });
+        expect(acceptDupUnanchored.Success).toBe(false);
+        expect(acceptDupUnanchored.ErrorCode).toBe('INVALID_CONTENT');
+        expect(docUnanchored.getText('content').toString()).toBe(sevenBlockDoc);
+        docUnanchored.destroy();
+    });
+
+    it('retains orphan Diagram edges across suggestion accept + default version save so peer undo restores the deleted node and peer edge, then cleans up after undo window (Cycle 3 Repair F-2)', async () => {
+        const artId = 'bb430000-0000-4000-8000-000000000043';
+        const baseDoc = makeBaseDiagram();
+        const baseJson = ExportDiagramToJson(baseDoc, false);
+        const db = createInMemoryStorage(baseJson, undefined, null, { artifactId: artId, artifactType: 'Diagram' });
+        server.SetMetadataProviderOverride(db.provider);
+        const room = await server.GetOrCreateRoom(artId, ownerUser, db.provider);
+
+        // Two peers sync from the live server room
+        const peerA = new Y.Doc();
+        const peerB = new Y.Doc();
+        Y.applyUpdate(peerA, Y.encodeStateAsUpdate(room!.Doc));
+        Y.applyUpdate(peerB, Y.encodeStateAsUpdate(room!.Doc));
+        const undoA = new Y.UndoManager(
+            DIAGRAM_CONTENT_ROOT_NAMES.map((r) => peerA.getMap<unknown>(r)),
+            { trackedOrigins: new Set(['local']), captureTimeout: 0 }
+        );
+        const disposeGuardA = AttachDiagramUndoRowGuard(peerA, undoA);
+
+        // Peer B adds edge e-peer-2 to n-evidence while Peer A deletes n-evidence concurrently
+        peerB.transact(() => {
+            const e2 = new Y.Map<unknown>();
+            e2.set('ID', 'e-peer-2');
+            e2.set('SourceNodeID', 'n-committee');
+            e2.set('TargetNodeID', 'n-evidence');
+            e2.set('Label', 'Audit Escalation');
+            e2.set('PageID', 'page-1');
+            e2.set('LayerID', 'layer-1');
+            peerB.getMap<Y.Map<unknown>>(DIAGRAM_EDGES_MAP).set('e-peer-2', e2);
+        }, 'local');
+        peerA.transact(() => {
+            peerA.getMap(DIAGRAM_NODES_MAP).delete('n-evidence');
+        }, 'local');
+
+        Y.applyUpdate(room!.Doc, Y.encodeStateAsUpdate(peerB, Y.encodeStateVector(room!.Doc)), 'remote');
+        Y.applyUpdate(room!.Doc, Y.encodeStateAsUpdate(peerA, Y.encodeStateVector(room!.Doc)), 'remote');
+        expect(room!.Doc.getMap(DIAGRAM_EDGES_MAP).has('e-peer-2')).toBe(true);
+        expect(ReadDiagramFromCrdt(room!.Doc)!.Document.Edges).toHaveLength(0);
+
+        // Propose and accept an unrelated label suggestion on n-committee with default SaveVersion: true
+        const liveBeforePropose = ReconstructDiagramJsonFromCrdt(room!.Doc)!;
+        const propRes = await server.ApplyServerSuggestionProposal({
+            ArtifactID: artId,
+            User: readOnlyUser,
+            Provider: db.provider,
+            SuggestionRecord: {
+                SuggestionID: 'sugg-f2-label',
+                Domain: 'diagram',
+                ArtifactID: artId,
+                Anchor: { domain: 'diagram', pageId: 'page-1', kind: 'node', elementId: 'n-committee' },
+                OriginalSlice: 'Committee Review',
+                ProposedReplacement: 'ICF Jury Sign-Off',
+                Status: 'Pending',
+                ExpectedRevisionHash: ComputeSuggestionTargetHash('diagram', liveBeforePropose, {
+                    Anchor: { Domain: 'diagram', PageID: 'page-1', Kind: 'node', ElementID: 'n-committee' },
+                    OriginalSlice: 'Committee Review',
+                    ProposedReplacement: 'ICF Jury Sign-Off',
+                }),
+            },
+        });
+        expect(propRes.Success).toBe(true);
+
+        const acceptRes = await server.ApplyServerReviewTransaction({
+            ArtifactID: artId,
+            SuggestionID: 'sugg-f2-label',
+            Decision: 'accept',
+            User: ownerUser,
+            Provider: db.provider,
+        });
+        expect(acceptRes.Success).toBe(true);
+        expect(acceptRes.VersionSaved).toBe(true);
+        expect(acceptRes.VersionID).toBeTruthy();
+
+        // Saved version is clean materialized JSON (0 dangling edges), yet raw e-peer-2 is STILL retained for peer undo!
+        const savedVersionDoc = ImportDiagramFromJson(db.versions[db.versions.length - 1]!.Content);
+        expect(savedVersionDoc.Nodes.find((n) => n.ID === 'n-committee')?.Label).toBe('ICF Jury Sign-Off');
+        expect(savedVersionDoc.Edges).toHaveLength(0);
+        expect(room!.Doc.getMap(DIAGRAM_EDGES_MAP).has('e-peer-2')).toBe(true);
+
+        // Sync server updates to Peer A, Peer A undoes deleting n-evidence, syncs back -> BOTH n-evidence AND e-peer-2 return!
+        Y.applyUpdate(peerA, Y.encodeStateAsUpdate(room!.Doc, Y.encodeStateVector(peerA)), 'remote');
+        expect(undoA.undo()).not.toBeNull();
+        Y.applyUpdate(room!.Doc, Y.encodeStateAsUpdate(peerA, Y.encodeStateVector(room!.Doc)), 'remote');
+
+        const afterUndoDoc = ReadDiagramFromCrdt(room!.Doc)!.Document;
+        expect(afterUndoDoc.Nodes.find((n) => n.ID === 'n-evidence')).toBeDefined();
+        expect(afterUndoDoc.Nodes.find((n) => n.ID === 'n-committee')?.Label).toBe('ICF Jury Sign-Off');
+        expect(afterUndoDoc.Edges.find((e) => e.ID === 'e-peer-2')?.Label).toBe('Audit Escalation');
+
+        // Active connected room also defers cleanup during undo window and cleans up once window elapses
+        peerA.transact(() => { peerA.getMap(DIAGRAM_NODES_MAP).delete('n-evidence'); }, 'local');
+        Y.applyUpdate(room!.Doc, Y.encodeStateAsUpdate(peerA, Y.encodeStateVector(room!.Doc)), 'remote');
+        const fakeConn = {
+            User: ownerUser,
+            Socket: { readyState: WsClient.CLOSED, send: () => undefined },
+        } as unknown as Parameters<typeof room.Connections.add>[0];
+        room!.Connections.add(fakeConn);
+        try {
+            const withinWindow = await server.CompactRoomToArtifactVersion(artId, ownerUser, { Provider: db.provider });
+            expect(withinWindow.Saved).toBe(true);
+            expect(room!.Doc.getMap(DIAGRAM_EDGES_MAP).has('e-peer-2')).toBe(true);
+
+            // Advance past undo window -> compaction now runs SERVER_REPAIR_ORIGIN cleanup!
+            room!.DiagramRepairEligibleAtMs = Date.now() - 1;
+            const origins: unknown[] = [];
+            room!.Doc.on('update', (_u, o) => origins.push(o));
+            const afterWindow = await server.CompactRoomToArtifactVersion(artId, ownerUser, { Provider: db.provider });
+            expect(afterWindow.Saved).toBe(true);
+            expect(origins).toContain(SERVER_REPAIR_ORIGIN);
+            expect(room!.Doc.getMap(DIAGRAM_EDGES_MAP).has('e-peer-2')).toBe(false);
+        } finally {
+            room!.Connections.delete(fakeConn);
+        }
+
+        disposeGuardA();
+        undoA.destroy();
+        peerA.destroy();
+        peerB.destroy();
+    });
+
+    it('reports VersionSaved=false and VersionSaveError explicitly when version compaction fails after applying a review (Cycle 3 Repair F-3)', async () => {
+        const makeReviewRoom = async (artId: string, failVersionSave: boolean) => {
+            const baseJson = ExportDiagramToJson(makeBaseDiagram(), false);
+            const anchor = { domain: 'diagram', pageId: 'page-1', kind: 'node', elementId: 'n-committee' };
+            const hash = ComputeSuggestionTargetHash('diagram', baseJson, {
+                Anchor: { Domain: 'diagram', PageID: 'page-1', Kind: 'node', ElementID: 'n-committee' },
+                OriginalSlice: 'Committee Review',
+                ProposedReplacement: 'ICF Final Panel',
+            });
+            const cfg = JSON.stringify({
+                suggestions: [
+                    {
+                        SuggestionID: 'sugg-f3-save-fail',
+                        Domain: 'diagram',
+                        ArtifactID: artId,
+                        Anchor: anchor,
+                        Status: 'Pending',
+                        ExpectedRevisionHash: hash,
+                        OriginalSlice: 'Committee Review',
+                        ProposedReplacement: 'ICF Final Panel',
+                    },
+                ],
+            });
+            const db = createInMemoryStorage(baseJson, undefined, cfg, { artifactId: artId, artifactType: 'Diagram' });
+            if (failVersionSave) {
+                const origGet = db.provider.GetEntityObject.bind(db.provider);
+                db.provider.GetEntityObject = (async (entityName: string, user?: UserInfo) => {
+                    const obj = await origGet(entityName, user);
+                    if (entityName === 'MJ: Artifact Versions') {
+                        (obj as { Save: () => Promise<boolean>; LatestResult: { CompleteMessage: string } }).Save = async () => {
+                            (obj as { LatestResult: { CompleteMessage: string } }).LatestResult = {
+                                CompleteMessage: 'DB deadlock while persisting version row',
+                            };
+                            return false;
+                        };
+                    }
+                    return obj;
+                }) as IMetadataProvider['GetEntityObject'];
+            }
+            return db;
+        };
+
+        // Case 1: Compaction lease held by another server instance
+        const leaseArtId = 'bb440000-0000-4000-8000-000000000044';
+        const dbLease = await makeReviewRoom(leaseArtId, false);
+        server.SetMetadataProviderOverride(dbLease.provider);
+        const busyRelay = Object.assign(new InMemoryYjsRoomRelay(), {
+            TryAcquireCompactionLease: async () => false,
+            ReleaseCompactionLease: async () => undefined,
+        });
+        server.SetRoomRelay(busyRelay);
+        const leaseRes = await server.ApplyServerReviewTransaction({
+            ArtifactID: leaseArtId,
+            SuggestionID: 'sugg-f3-save-fail',
+            Decision: 'accept',
+            User: ownerUser,
+            Provider: dbLease.provider,
+        });
+        expect(leaseRes.Success).toBe(true);
+        expect(leaseRes.Status).toBe('Accepted');
+        expect(leaseRes.VersionSaved).toBe(false);
+        expect(leaseRes.VersionID).toBeUndefined();
+        expect(leaseRes.VersionNumber).toBeUndefined();
+        expect(leaseRes.VersionSaveError).toMatch(/compaction lease/i);
+        expect(leaseRes.ErrorMessage).toMatch(/compaction lease/i);
+
+        // Case 2: Version entity Save() fails with a database error
+        await server.Shutdown();
+        server = new TestDiagramCollaborationServer();
+        const dbFailArtId = 'bb450000-0000-4000-8000-000000000045';
+        const dbFail = await makeReviewRoom(dbFailArtId, true);
+        server.SetMetadataProviderOverride(dbFail.provider);
+        const dbFailRes = await server.ApplyServerReviewTransaction({
+            ArtifactID: dbFailArtId,
+            SuggestionID: 'sugg-f3-save-fail',
+            Decision: 'accept',
+            User: ownerUser,
+            Provider: dbFail.provider,
+        });
+        expect(dbFailRes.Success).toBe(true);
+        expect(dbFailRes.Status).toBe('Accepted');
+        expect(dbFailRes.VersionSaved).toBe(false);
+        expect(dbFailRes.VersionID).toBeUndefined();
+        expect(dbFailRes.VersionSaveError).toMatch(/DB deadlock while persisting version row/i);
     });
 });

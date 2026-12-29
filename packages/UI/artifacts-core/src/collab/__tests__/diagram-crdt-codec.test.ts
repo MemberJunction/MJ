@@ -347,4 +347,60 @@ describe('diagram-crdt-codec (shared L0 single source of truth in @memberjunctio
         resetJsonDoc.destroy();
         textRoomDoc.destroy();
     });
+
+    it('preserves retained orphan edges during ApplyDiagramOperationsToCrdt so a peer undo still restores the edge (Repair F-2)', () => {
+        const docA = new Y.Doc();
+        const base = createIcfSampleDiagram();
+        PopulateDiagramCrdt(docA, base, { Origin: 'seed' });
+        const docB = new Y.Doc();
+        Y.applyUpdate(docB, Y.encodeStateAsUpdate(docA));
+
+        const undoA = new Y.UndoManager(
+            DIAGRAM_CONTENT_ROOT_NAMES.map((r) => docA.getMap<unknown>(r)),
+            { trackedOrigins: new Set(['local']), captureTimeout: 0 },
+        );
+        const disposeGuard = AttachDiagramUndoRowGuard(docA, undoA);
+
+        // Peer B adds edge e-2 incident to n-intake while A deletes n-intake concurrently
+        docB.transact(() => {
+            const e2 = new Y.Map<unknown>();
+            e2.set('ID', 'e-2');
+            e2.set('SourceNodeID', 'n-panel');
+            e2.set('TargetNodeID', 'n-intake');
+            e2.set('Label', 'Re-Evaluate');
+            e2.set('PageID', 'page-1');
+            e2.set('LayerID', 'layer-open');
+            docB.getMap<Y.Map<unknown>>(DIAGRAM_EDGES_MAP).set('e-2', e2);
+        }, 'local');
+        docA.transact(() => {
+            docA.getMap(DIAGRAM_NODES_MAP).delete('n-intake');
+        }, 'local');
+        Y.applyUpdate(docA, Y.encodeStateAsUpdate(docB, Y.encodeStateVector(docA)), 'remote');
+        Y.applyUpdate(docB, Y.encodeStateAsUpdate(docA, Y.encodeStateVector(docB)), 'remote');
+
+        // Raw e-2 is retained in edges map though suppressed in materialized view
+        expect(docA.getMap(DIAGRAM_EDGES_MAP).has('e-2')).toBe(true);
+        expect(ReadDiagramFromCrdt(docA)!.Document.Edges).toHaveLength(0);
+
+        // Apply an unrelated node label update via ApplyDiagramOperationsToCrdt
+        const updatedPanel = {
+            ...ReadDiagramFromCrdt(docA)!.Document.Nodes.find((n) => n.ID === 'n-panel')!,
+            Label: 'ICF Jury Panel — Updated',
+        };
+        const opRes = ApplyDiagramOperationsToCrdt(docA, [{ Kind: 'upsert-node', Node: updatedPanel }], 'server-review');
+        expect(opRes.Applied).toBe(true);
+        expect(docA.getMap(DIAGRAM_EDGES_MAP).has('e-2')).toBe(true);
+
+        // Peer A undoes deleting n-intake -> both n-intake AND e-2 are restored alongside updated n-panel!
+        undoA.undo();
+        const afterUndo = ReadDiagramFromCrdt(docA)!.Document;
+        expect(afterUndo.Nodes.find((n) => n.ID === 'n-intake')).toBeDefined();
+        expect(afterUndo.Nodes.find((n) => n.ID === 'n-panel')?.Label).toBe('ICF Jury Panel — Updated');
+        expect(afterUndo.Edges.find((e) => e.ID === 'e-2')?.Label).toBe('Re-Evaluate');
+
+        disposeGuard();
+        undoA.destroy();
+        docA.destroy();
+        docB.destroy();
+    });
 });

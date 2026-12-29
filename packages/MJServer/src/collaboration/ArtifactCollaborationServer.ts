@@ -85,6 +85,7 @@ import {
     DiagramHasActiveLocks,
     HasDiagramCrdtContent,
     PopulateDiagramCrdt,
+    ReadDiagramFromCrdt,
     ReconstructDiagramJsonFromCrdt,
     ValidateDiagramMutationAgainstLocks,
     type DiagramCrdtOperation,
@@ -94,6 +95,7 @@ import {
     ExecuteServerReviewTransactionOnDoc,
     HydrateDiagramWorkingState,
     SeedDiagramDoc,
+    SERVER_REPAIR_ORIGIN,
     SERVER_REVIEW_ORIGIN,
     ValidateAndStampSuggestionForRoom,
     WriteServerCommentInvalidation,
@@ -211,7 +213,10 @@ export const DEFAULT_COLLABORATION_TICKET_TTL_SECONDS = 60;
 export const MAX_COLLABORATION_TICKET_TTL_SECONDS = 300;
 
 /** Default idle room retention window (ms) after the last client disconnects. */
-export const DEFAULT_IDLE_ROOM_TTL_MS = 30_000;
+export const DEFAULT_IDLE_ROOM_TTL_MS = 30_000; // 30s default idle room retention before teardown
+
+/** Default undo retention window (ms) before Diagram compaction cleanup purges suppressed raw orphan rows (§2.4.2). */
+export const DEFAULT_DIAGRAM_CLEANUP_UNDO_WINDOW_MS = 60_000; // 60s retention window so connected peers can undo deletes before orphan cleanup
 
 /** Default ping/pong heartbeat & periodic permission sweep interval (ms). */
 export const DEFAULT_COLLABORATION_HEARTBEAT_MS = 30_000;
@@ -460,6 +465,8 @@ export interface CollaborationRoom {
     DirtyVersion: boolean;
     /** Cached flag indicating whether any document, slide, or spreadsheet lock is currently present (`O(1)` fast path). */
     HasActiveLocks: boolean;
+    /** Earliest epoch timestamp (ms) when deferred Diagram orphan-row cleanup may run after undo window (§2.4.2). */
+    DiagramRepairEligibleAtMs?: number | null;
     /** Consecutive failed flush/compaction attempts during idle room disposal (capped at `MAX_IDLE_FLUSH_RETRIES`). */
     CompactionRetryCount: number;
     /** Timestamp when an idle dirty room first entered failed-compaction retention (bounded TTL eviction). */
@@ -805,6 +812,7 @@ export class ArtifactCollaborationServer extends BaseSingleton<ArtifactCollabora
     private _agentPresenceExitGraceMs: number = DEFAULT_AGENT_PRESENCE_EXIT_GRACE_MS;
     private _heartbeatTimer: ReturnType<typeof setInterval> | null = null;
     private _idleRoomTtlMs: number = DEFAULT_IDLE_ROOM_TTL_MS;
+    private _diagramCleanupUndoWindowMs: number = DEFAULT_DIAGRAM_CLEANUP_UNDO_WINDOW_MS;
     private _heartbeatIntervalMs: number = DEFAULT_COLLABORATION_HEARTBEAT_MS;
     private _shutdownRegistered = false;
     private _shuttingDown = false;
@@ -931,6 +939,14 @@ export class ArtifactCollaborationServer extends BaseSingleton<ArtifactCollabora
      */
     public SetIdleRoomTtlMs(ttlMs: number): void {
         this._idleRoomTtlMs = Math.max(10, ttlMs);
+    }
+
+    /**
+     * Configures the undo retention window (milliseconds) before Diagram compaction cleanup purges
+     * suppressed raw orphan rows while peers remain active (§2.4.2).
+     */
+    public SetDiagramCleanupUndoWindowMs(windowMs: number): void {
+        this._diagramCleanupUndoWindowMs = Math.max(0, windowMs);
     }
 
     /**
@@ -2025,12 +2041,20 @@ export class ArtifactCollaborationServer extends BaseSingleton<ArtifactCollabora
     public async CompactRoomToArtifactVersion(
         artifactId: string,
         contextUser: UserInfo,
-        options?: { CapturedThumbnailDataUrl?: string | null; Provider?: IMetadataProvider | null }
+        options?: {
+            CapturedThumbnailDataUrl?: string | null;
+            Provider?: IMetadataProvider | null;
+            DeferDiagramCleanup?: boolean;
+            ForceDiagramCleanup?: boolean;
+        }
     ): Promise<{ Saved: boolean; VersionID?: string; VersionNumber?: number; ErrorMessage?: string }> {
         this.ensureShutdownRegistered();
         const resolvedProvider = options?.Provider ?? this.activeProvider();
         if (!resolvedProvider || !contextUser) {
-            return { Saved: false };
+            return {
+                Saved: false,
+                ErrorMessage: 'Metadata provider and authenticated user are required to save a version.'
+            };
         }
         const perms = await ArtifactPermissionEngine.Instance.ResolvePermissions(
             resolvedProvider,
@@ -2038,12 +2062,15 @@ export class ArtifactCollaborationServer extends BaseSingleton<ArtifactCollabora
             contextUser
         );
         if (!perms.CanEdit) {
-            return { Saved: false };
+            return {
+                Saved: false,
+                ErrorMessage: perms.Reason || 'Permission denied: CanEdit permission is required to save a version.'
+            };
         }
 
         const room = await this.GetOrCreateRoom(artifactId, contextUser, resolvedProvider);
         if (!room) {
-            return { Saved: false };
+            return { Saved: false, ErrorMessage: 'Unable to open collaboration room to save version.' };
         }
 
         const runCompaction = async (): Promise<{
@@ -2071,7 +2098,10 @@ export class ArtifactCollaborationServer extends BaseSingleton<ArtifactCollabora
                 leaseHeld = true;
             }
             if (!leaseHeld) {
-                return { Saved: false };
+                return {
+                    Saved: false,
+                    ErrorMessage: 'Compaction lease is currently held by another server instance; version save was deferred.'
+                };
             }
 
             try {
@@ -2149,15 +2179,25 @@ export class ArtifactCollaborationServer extends BaseSingleton<ArtifactCollabora
             }
 
             // Only the compaction lease holder reconciles the legacy presentation mirror and
-            // applies canonical Diagram CRDT repair cleanup after verifying unchanged state vector (§2.4.2).
+            // applies canonical Diagram CRDT repair cleanup after the undo window has passed and
+            // after verifying an unchanged state vector (§2.4.2).
             if (room.RoomKind === 'diagram') {
-                const preRepairSv = Y.encodeStateVector(room.Doc);
-                const cleanup = ApplyDiagramCompactionCleanup(room.Doc, preRepairSv);
-                if (cleanup.StateVectorChanged) {
-                    continue;
-                }
-                if (cleanup.Cleaned) {
-                    room.DirtyWorkingState = true;
+                const shouldDeferCleanup =
+                    Boolean(options?.DeferDiagramCleanup) ||
+                    (!options?.ForceDiagramCleanup &&
+                        room.Connections.size > 0 &&
+                        room.DiagramRepairEligibleAtMs != null &&
+                        Date.now() < room.DiagramRepairEligibleAtMs);
+                if (!shouldDeferCleanup) {
+                    const preRepairSv = Y.encodeStateVector(room.Doc);
+                    const cleanup = ApplyDiagramCompactionCleanup(room.Doc, preRepairSv);
+                    if (cleanup.StateVectorChanged) {
+                        continue;
+                    }
+                    if (cleanup.Cleaned) {
+                        room.DirtyWorkingState = true;
+                        room.DiagramRepairEligibleAtMs = null;
+                    }
                 }
             }
             const slidesPresent = room.RoomKind === 'deck' && SlideDeckEngine.Instance.HasStructuredDeck(room.Doc);
@@ -2424,10 +2464,11 @@ export class ArtifactCollaborationServer extends BaseSingleton<ArtifactCollabora
             this.scheduleIdleRoomDisposal(room);
         }
 
+        const failedMessage = `Failed to save artifact version after ${MAX_VERSION_SAVE_ATTEMPTS} attempts: ${lastSaveError}`;
         LogError(
             `ArtifactCollaborationServer.CompactRoomToArtifactVersion failed after ${MAX_VERSION_SAVE_ATTEMPTS} attempts for '${artifactId}': ${lastSaveError}`
         );
-        return { Saved: false };
+        return { Saved: false, ErrorMessage: failedMessage };
             } finally {
                 if (leaseHeld && this._relay.ReleaseCompactionLease) {
                     try {
@@ -3049,7 +3090,14 @@ export class ArtifactCollaborationServer extends BaseSingleton<ArtifactCollabora
         DiagramOperations?: readonly DiagramCrdtOperation[];
         SaveVersion?: boolean;
         Provider?: IMetadataProvider | null;
-    }): Promise<ServerReviewTransactionResult & { VersionID?: string; VersionNumber?: number }> {
+    }): Promise<
+        ServerReviewTransactionResult & {
+            VersionSaved?: boolean;
+            VersionSaveError?: string;
+            VersionID?: string;
+            VersionNumber?: number;
+        }
+    > {
         this.ensureShutdownRegistered();
         const provider = params.Provider ?? this._providerOverride ?? this.activeProvider();
         if (!provider || !params.User) {
@@ -3132,15 +3180,31 @@ export class ArtifactCollaborationServer extends BaseSingleton<ArtifactCollabora
         await this.FlushWorkingState(params.ArtifactID, params.User, { provider: room.Provider });
         if (params.SaveVersion !== false) {
             const compacted = await this.CompactRoomToArtifactVersion(params.ArtifactID, params.User, {
-                Provider: room.Provider
+                Provider: room.Provider,
+                DeferDiagramCleanup: room.RoomKind === 'diagram'
             });
+            if (!compacted.Saved) {
+                const saveError =
+                    compacted.ErrorMessage ||
+                    'Review was applied to the live collaboration room, but saving the artifact version failed.';
+                return {
+                    ...reviewResult,
+                    VersionSaved: false,
+                    VersionSaveError: saveError,
+                    ErrorMessage: reviewResult.ErrorMessage ?? saveError
+                };
+            }
             return {
                 ...reviewResult,
+                VersionSaved: true,
                 VersionID: compacted.VersionID,
                 VersionNumber: compacted.VersionNumber
             };
         }
-        return reviewResult;
+        return {
+            ...reviewResult,
+            VersionSaved: false
+        };
     }
 
     /**
@@ -3607,6 +3671,7 @@ export class ArtifactCollaborationServer extends BaseSingleton<ArtifactCollabora
     public async Shutdown(): Promise<void> {
         this._shuttingDown = true;
         this._idleRoomTtlMs = DEFAULT_IDLE_ROOM_TTL_MS;
+        this._diagramCleanupUndoWindowMs = DEFAULT_DIAGRAM_CLEANUP_UNDO_WINDOW_MS;
 
         if (this._heartbeatTimer) {
             clearInterval(this._heartbeatTimer);
@@ -8161,6 +8226,16 @@ export class ArtifactCollaborationServer extends BaseSingleton<ArtifactCollabora
             return;
         }
         room.HasActiveLocks = this.computeContentHasActiveLocks(this.extractRoomSerializedContent(room.Doc));
+        if (room.RoomKind === 'diagram' && origin !== SERVER_REPAIR_ORIGIN && origin !== 'version-meta') {
+            const materialized = ReadDiagramFromCrdt(room.Doc);
+            if (materialized?.NeedsCompactionCleanup) {
+                if (room.DiagramRepairEligibleAtMs == null || origin !== SERVER_REVIEW_ORIGIN) {
+                    room.DiagramRepairEligibleAtMs = Date.now() + this._diagramCleanupUndoWindowMs;
+                }
+            } else {
+                room.DiagramRepairEligibleAtMs = null;
+            }
+        }
         if (room.RoomKind === 'workflow') {
             this.enforceWorkflowVisualGateOnRoomConnections(room);
         }
@@ -8519,8 +8594,13 @@ export class ArtifactCollaborationServer extends BaseSingleton<ArtifactCollabora
     private handleRoomBecameEmpty(room: CollaborationRoom, fallbackUser: UserInfo): void {
         if (room.DirtyWorkingState || room.DirtyVersion) {
             const actor = room.LastModifiedByUser ?? fallbackUser;
+            const deferDiagramCleanup =
+                room.RoomKind === 'diagram' &&
+                room.DiagramRepairEligibleAtMs != null &&
+                Date.now() < room.DiagramRepairEligibleAtMs;
             void this.CompactRoomToArtifactVersion(room.ArtifactID, actor, {
-                Provider: room.Provider
+                Provider: room.Provider,
+                DeferDiagramCleanup: deferDiagramCleanup
             }).finally(() => {
                 if (room.Connections.size === 0 && !this._shuttingDown) {
                     this.scheduleIdleRoomDisposal(room);
@@ -8572,11 +8652,23 @@ export class ArtifactCollaborationServer extends BaseSingleton<ArtifactCollabora
             return;
         }
 
+        if (room.RoomKind === 'diagram' && !room.DirtyVersion) {
+            const preRepairSv = Y.encodeStateVector(room.Doc);
+            const cleanup = ApplyDiagramCompactionCleanup(room.Doc, preRepairSv);
+            if (cleanup.Cleaned) {
+                room.DirtyWorkingState = true;
+                room.DiagramRepairEligibleAtMs = null;
+            }
+        }
+
         if (room.DirtyWorkingState || room.DirtyVersion) {
             const actor = room.LastModifiedByUser ?? UserCache.Instance.GetSystemUser();
             if (actor) {
                 if (room.DirtyVersion) {
-                    await this.CompactRoomToArtifactVersion(room.ArtifactID, actor, { Provider: room.Provider });
+                    await this.CompactRoomToArtifactVersion(room.ArtifactID, actor, {
+                        Provider: room.Provider,
+                        ForceDiagramCleanup: true
+                    });
                 } else {
                     await this.FlushWorkingState(room.ArtifactID, actor, { provider: room.Provider });
                 }

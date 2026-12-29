@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import * as Y from 'yjs';
+import { DocumentToolLibrary, type ParsedMarkdownLogicalBlock } from '@memberjunction/ai-agents';
 import { ValidateArtifactContentMutationAgainstLocks } from '@memberjunction/core-entities';
 import {
     CanonicalDiagramKey,
@@ -46,6 +47,8 @@ export const SERVER_REPAIR_ORIGIN = 'server-repair';
 export const SERVER_REVIEW_ORIGIN = 'server-review';
 export const SERVER_COMMENT_SIGNAL_ORIGIN = 'server-comment-signal';
 
+const documentBlockParser = new DocumentToolLibrary();
+
 const DIAGRAM_OP_KINDS = new Set<string>([
     'set-meta', 'upsert-page', 'delete-page', 'upsert-layer', 'delete-layer',
     'upsert-node', 'delete-node', 'upsert-edge', 'delete-edge',
@@ -81,6 +84,7 @@ export interface DiagramCompactionCleanupResult {
 
 export interface SuggestionTargetAnchor {
     Domain?: string;
+    BlockID?: string;
     PageID?: string;
     Kind?: 'node' | 'edge' | 'group' | 'annotation' | 'canvas';
     ElementID?: string;
@@ -192,8 +196,10 @@ export function ExtractSuggestionTargetAnchor(rawAnchor: unknown): SuggestionTar
         ptRaw && typeof ptRaw === 'object' && typeof ptRaw.X === 'number' && typeof ptRaw.Y === 'number'
             ? { X: ptRaw.X, Y: ptRaw.Y }
             : undefined;
+    const blockId = pickStr('BlockID', 'BlockId') ?? pickStr('blockId', 'blockID');
     const anchor: SuggestionTargetAnchor = {
         ...(pickStr('Domain', 'domain') ? { Domain: pickStr('Domain', 'domain') } : {}),
+        ...(blockId ? { BlockID: blockId } : {}),
         ...(pickStr('PageID', 'pageId') ? { PageID: pickStr('PageID', 'pageId') } : {}),
         ...(kind ? { Kind: kind } : {}),
         ...(pickStr('ElementID', 'elementId') ? { ElementID: pickStr('ElementID', 'elementId') } : {}),
@@ -656,6 +662,27 @@ export function ComputeSuggestionTargetHash(
             }));
         }
         return ComputeCanonicalRevisionHash('workflow', content);
+    }
+
+    if (roomKind === 'text') {
+        if (anchor?.BlockID) {
+            const blocks = documentBlockParser.ParseLogicalBlocks(content);
+            const block = blocks.find((b) => b.blockId === anchor.BlockID);
+            return sha256Hex(CanonicalDiagramJsonStringify({
+                Scope: 'text-block',
+                BlockID: anchor.BlockID,
+                BlockMarkdown: block ? block.rawMarkdown : null,
+            }));
+        }
+        const slice = typeof options?.OriginalSlice === 'string' ? options.OriginalSlice : '';
+        if (slice) {
+            const occ = countOccurrencesInText(content, slice);
+            return sha256Hex(CanonicalDiagramJsonStringify({
+                Scope: 'text-slice',
+                OriginalSlice: slice,
+                MatchCount: occ.Count,
+            }));
+        }
     }
 
     return ComputeCanonicalRevisionHash(roomKind, content);
@@ -1447,6 +1474,42 @@ export function ValidateAndStampSuggestionForRoom(params: {
         }
     }
 
+    if (params.RoomKind === 'text') {
+        const textCandidate = deriveStoredTextCandidate(params.LiveContent, recordToStore);
+        if (textCandidate.Content === undefined) {
+            return { Ok: false, ErrorMessage: textCandidate.Error || 'Invalid text suggestion replacement.' };
+        }
+        const hasExpectedRev =
+            typeof recordToStore['ExpectedRevisionHash'] === 'string' &&
+            recordToStore['ExpectedRevisionHash'].trim().length > 0;
+        const hasExpectedTarget =
+            typeof recordToStore['ExpectedTargetHash'] === 'string' &&
+            recordToStore['ExpectedTargetHash'].trim().length > 0;
+        if (!hasExpectedRev && !hasExpectedTarget) {
+            const blockId = extractTextSuggestionBlockId(recordToStore);
+            const parsedTextAnchor = ExtractSuggestionTargetAnchor(recordToStore['Anchor']);
+            const effectiveTextAnchor: SuggestionTargetAnchor | null = blockId
+                ? { ...(parsedTextAnchor ?? {}), BlockID: blockId }
+                : parsedTextAnchor;
+            const originalSlice =
+                typeof recordToStore['OriginalSlice'] === 'string'
+                    ? recordToStore['OriginalSlice']
+                    : typeof recordToStore['OriginalMarkdown'] === 'string'
+                      ? recordToStore['OriginalMarkdown']
+                      : null;
+            recordToStore['ExpectedRevisionHash'] = ComputeSuggestionTargetHash('text', params.LiveContent, {
+                Anchor: effectiveTextAnchor,
+                OriginalSlice: originalSlice,
+                ProposedReplacement:
+                    typeof recordToStore['ProposedReplacement'] === 'string'
+                        ? recordToStore['ProposedReplacement']
+                        : typeof recordToStore['ProposedMarkdown'] === 'string'
+                          ? recordToStore['ProposedMarkdown']
+                          : null,
+            });
+        }
+    }
+
     if (params.RoomKind === 'diagram' || params.RoomKind === 'workflow') {
         const hasExpectedRev =
             typeof recordToStore['ExpectedRevisionHash'] === 'string' &&
@@ -1547,6 +1610,153 @@ function applyMinimalHunkDiffToYText(yText: Y.Text, nextContent: string): void {
     }
 }
 
+interface TextLineSpan {
+    Start: number;
+    End: number;
+}
+
+interface TextSliceMatch {
+    Index: number;
+    Length: number;
+}
+
+function extractTextSuggestionBlockId(target: Record<string, ArtifactJsonValue>): string | undefined {
+    const fromAnchor = ExtractSuggestionTargetAnchor(target['Anchor'])?.BlockID;
+    if (fromAnchor) return fromAnchor;
+    for (const key of ['BlockID', 'BlockId', 'blockId', 'blockID'] as const) {
+        const val = target[key];
+        if (typeof val === 'string' && val.trim().length > 0) return val.trim();
+    }
+    return undefined;
+}
+
+function hasExplicitFullDocumentIntent(target: Record<string, ArtifactJsonValue>): boolean {
+    if (target['FullDocumentReplacement'] === true) return true;
+    const rawScope = target['ReplacementScope'];
+    if (typeof rawScope === 'string') {
+        const norm = rawScope.trim().toLowerCase();
+        if (norm === 'full-document' || norm === 'document') return true;
+    }
+    const anchor = target['Anchor'];
+    if (anchor && typeof anchor === 'object' && !Array.isArray(anchor)) {
+        const rec = anchor as Record<string, unknown>;
+        const aScope = String(rec['scope'] ?? rec['Scope'] ?? '').trim().toLowerCase();
+        if (aScope === 'full-document') return true;
+    }
+    return false;
+}
+
+function computeTextLineSpans(content: string): TextLineSpan[] {
+    const spans: TextLineSpan[] = [];
+    let start = 0;
+    const eolRe = /\r?\n/g;
+    let m: RegExpExecArray | null;
+    while ((m = eolRe.exec(content)) !== null) {
+        spans.push({ Start: start, End: m.index });
+        start = m.index + m[0].length;
+    }
+    spans.push({ Start: start, End: content.length });
+    return spans;
+}
+
+function findBlockCharSpan(
+    content: string,
+    block: ParsedMarkdownLogicalBlock
+): { Start: number; End: number; Slice: string } | null {
+    const spans = computeTextLineSpans(content);
+    const startSpan = spans[block.startLine - 1];
+    const endSpan = spans[block.endLine - 1];
+    if (!startSpan || !endSpan || endSpan.End < startSpan.Start) return null;
+    return {
+        Start: startSpan.Start,
+        End: endSpan.End,
+        Slice: content.slice(startSpan.Start, endSpan.End),
+    };
+}
+
+function normalizeCrlfWithMap(text: string): { Normalized: string; MapToOriginal: number[] } {
+    const mapToOriginal: number[] = [];
+    let normalized = '';
+    for (let i = 0; i < text.length; i++) {
+        if (text[i] === '\r' && text[i + 1] === '\n') {
+            mapToOriginal.push(i);
+            normalized += '\n';
+            i++;
+        } else {
+            mapToOriginal.push(i);
+            normalized += text[i]!;
+        }
+    }
+    mapToOriginal.push(text.length);
+    return { Normalized: normalized, MapToOriginal: mapToOriginal };
+}
+
+function findSliceInText(haystack: string, needle: string, fromIndex = 0): TextSliceMatch | null {
+    const directIdx = haystack.indexOf(needle, fromIndex);
+    if (directIdx >= 0) return { Index: directIdx, Length: needle.length };
+    if (!haystack.includes('\r\n') && !needle.includes('\r\n')) return null;
+    const normNeedle = needle.replace(/\r\n/g, '\n');
+    const sub = haystack.slice(fromIndex);
+    const { Normalized, MapToOriginal } = normalizeCrlfWithMap(sub);
+    const normIdx = Normalized.indexOf(normNeedle);
+    if (normIdx < 0) return null;
+    const origStart = MapToOriginal[normIdx]!;
+    const origEnd = MapToOriginal[normIdx + normNeedle.length]!;
+    return { Index: fromIndex + origStart, Length: origEnd - origStart };
+}
+
+function countOccurrencesInText(haystack: string, needle: string): { Count: number; FirstMatch: TextSliceMatch | null } {
+    const first = findSliceInText(haystack, needle, 0);
+    if (!first) return { Count: 0, FirstMatch: null };
+    const second = findSliceInText(haystack, needle, first.Index + 1);
+    if (!second) return { Count: 1, FirstMatch: first };
+    let count = 2;
+    let cursor = second.Index + 1;
+    while (cursor < haystack.length) {
+        const next = findSliceInText(haystack, needle, cursor);
+        if (!next) break;
+        count++;
+        cursor = next.Index + 1;
+    }
+    return { Count: count, FirstMatch: first };
+}
+
+function deriveAnchoredBlockTextCandidate(
+    liveContent: string,
+    blockId: string,
+    originalSlice: string,
+    replacement: string
+): { Content?: string; Splice?: TextMinimalSplice; ErrorCode?: 'STALE_REVISION' | 'INVALID_CONTENT'; Error?: string } {
+    const blocks = documentBlockParser.ParseLogicalBlocks(liveContent);
+    const block = blocks.find((b) => b.blockId === blockId);
+    if (!block) {
+        return { ErrorCode: 'STALE_REVISION', Error: `Target block '${blockId}' was not found in the document.` };
+    }
+    const span = findBlockCharSpan(liveContent, block);
+    if (!span) {
+        return { ErrorCode: 'STALE_REVISION', Error: `Target block '${blockId}' could not be located in the document.` };
+    }
+    if (!originalSlice) {
+        return {
+            Content: liveContent.slice(0, span.Start) + replacement + liveContent.slice(span.End),
+            Splice: refineCharSpliceRange(span.Start, span.Slice, replacement),
+        };
+    }
+    const match = findSliceInText(span.Slice, originalSlice);
+    if (!match) {
+        return {
+            ErrorCode: 'STALE_REVISION',
+            Error: `Stored suggestion OriginalSlice was not found inside block '${blockId}'.`,
+        };
+    }
+    const absStart = span.Start + match.Index;
+    const matchedRaw = liveContent.slice(absStart, absStart + match.Length);
+    return {
+        Content: liveContent.slice(0, absStart) + replacement + liveContent.slice(absStart + match.Length),
+        Splice: refineCharSpliceRange(absStart, matchedRaw, replacement),
+    };
+}
+
 function deriveStoredTextCandidate(
     liveContent: string,
     target: Record<string, ArtifactJsonValue>
@@ -1566,15 +1776,35 @@ function deriveStoredTextCandidate(
             : typeof target['OriginalMarkdown'] === 'string'
               ? target['OriginalMarkdown']
               : '';
-    if (originalSlice) {
-        const idx = liveContent.indexOf(originalSlice);
-        if (idx < 0) return { ErrorCode: 'STALE_REVISION', Error: 'Stored suggestion OriginalSlice is no longer present in the document.' };
+    const blockId = extractTextSuggestionBlockId(target);
+    if (blockId) {
+        return deriveAnchoredBlockTextCandidate(liveContent, blockId, originalSlice, replacement);
+    }
+    if (!originalSlice) {
+        if (!hasExplicitFullDocumentIntent(target)) {
+            return {
+                ErrorCode: 'INVALID_CONTENT',
+                Error: 'Stored text suggestion without a block anchor requires a non-empty OriginalSlice.',
+            };
+        }
+        return { Content: replacement };
+    }
+    const occ = countOccurrencesInText(liveContent, originalSlice);
+    if (occ.Count === 0 || !occ.FirstMatch) {
+        return { ErrorCode: 'STALE_REVISION', Error: 'Stored suggestion OriginalSlice is no longer present in the document.' };
+    }
+    if (occ.Count > 1) {
         return {
-            Content: liveContent.slice(0, idx) + replacement + liveContent.slice(idx + originalSlice.length),
-            Splice: refineCharSpliceRange(idx, originalSlice, replacement),
+            ErrorCode: 'INVALID_CONTENT',
+            Error: 'Stored suggestion OriginalSlice matches multiple locations in the document and requires a block anchor.',
         };
     }
-    return { Content: replacement };
+    const absStart = occ.FirstMatch.Index;
+    const matchedRaw = liveContent.slice(absStart, absStart + occ.FirstMatch.Length);
+    return {
+        Content: liveContent.slice(0, absStart) + replacement + liveContent.slice(absStart + occ.FirstMatch.Length),
+        Splice: refineCharSpliceRange(absStart, matchedRaw, replacement),
+    };
 }
 
 /**
@@ -1627,32 +1857,54 @@ export function ExecuteServerReviewTransactionOnDoc(
     }
 
     const parsedAnchor = ExtractSuggestionTargetAnchor(target['Anchor']);
+    const textBlockId = request.RoomKind === 'text' ? extractTextSuggestionBlockId(target) : undefined;
+    const effectiveAnchor: SuggestionTargetAnchor | null =
+        request.RoomKind === 'text' && textBlockId
+            ? { ...(parsedAnchor ?? {}), BlockID: textBlockId }
+            : parsedAnchor;
     const inspectedOps = request.RoomKind === 'diagram' ? InspectStoredDiagramOperations(target) : { Operations: null };
     if (inspectedOps.Error) {
         return { Success: false, ErrorCode: 'INVALID_CONTENT', ErrorMessage: inspectedOps.Error };
     }
     const storedOps = inspectedOps.Operations;
-    const storedReplacement = typeof target['ProposedReplacement'] === 'string' ? target['ProposedReplacement'] : null;
-    const storedOriginalSlice = typeof target['OriginalSlice'] === 'string' ? target['OriginalSlice'] : null;
+    const storedReplacement =
+        typeof target['ProposedReplacement'] === 'string'
+            ? target['ProposedReplacement']
+            : typeof target['ProposedMarkdown'] === 'string'
+              ? target['ProposedMarkdown']
+              : null;
+    const storedOriginalSlice =
+        typeof target['OriginalSlice'] === 'string'
+            ? target['OriginalSlice']
+            : typeof target['OriginalMarkdown'] === 'string'
+              ? target['OriginalMarkdown']
+              : null;
     const liveTargetHash = ComputeSuggestionTargetHash(request.RoomKind, liveContent, {
-        Anchor: parsedAnchor,
+        Anchor: effectiveAnchor,
         Operations: storedOps,
         ProposedReplacement: storedReplacement,
         OriginalSlice: storedOriginalSlice,
     });
     const liveFullHash = ComputeCanonicalRevisionHash(request.RoomKind, liveContent);
     const rawLiveHash = sha256Hex(liveContent);
-    const isUntargeted = !parsedAnchor && (!storedOps || storedOps.length === 0);
+    const isUntargeted =
+        request.RoomKind === 'text'
+            ? !effectiveAnchor?.BlockID && !storedOriginalSlice
+            : !effectiveAnchor && (!storedOps || storedOps.length === 0);
 
-    // F-4(1) & F-3: ALWAYS require and enforce the stored target hash on accept for Diagram/Workflow rooms;
-    // unhashed suggestions (e.g. legacy FallbackSuggestions) cannot bypass staleness checks and clobber newer work.
+    // F-4(1) & F-3: ALWAYS require and enforce the stored target hash on accept for Diagram/Workflow rooms
+    // (and explicit full-document text replacements); unhashed suggestions cannot bypass staleness checks.
     const storedExpectedHash =
         typeof target['ExpectedRevisionHash'] === 'string' && target['ExpectedRevisionHash'].trim()
             ? target['ExpectedRevisionHash'].trim()
             : typeof target['ExpectedTargetHash'] === 'string' && target['ExpectedTargetHash'].trim()
               ? target['ExpectedTargetHash'].trim()
               : '';
-    if ((request.RoomKind === 'diagram' || request.RoomKind === 'workflow') && !storedExpectedHash) {
+    const requiresStoredHash =
+        request.RoomKind === 'diagram' ||
+        request.RoomKind === 'workflow' ||
+        (request.RoomKind === 'text' && !effectiveAnchor?.BlockID && !storedOriginalSlice && hasExplicitFullDocumentIntent(target));
+    if (requiresStoredHash && !storedExpectedHash) {
         return {
             Success: false,
             ErrorCode: 'STALE_REVISION',
@@ -1689,8 +1941,14 @@ export function ExecuteServerReviewTransactionOnDoc(
         const nextSerialized = ExportDiagramToJson(candidate.Doc, false);
         const lockCheck = ValidateDiagramMutationAgainstLocks(liveContent, nextSerialized, request.ReviewerUserID, request.IsOwner);
         if (!lockCheck.Allowed) return { Success: false, ErrorCode: 'LOCK_VIOLATION', ErrorMessage: lockCheck.Reason ?? 'Suggested edit touches a locked diagram element or layer.' };
+        const liveBaseline = ReadDiagramFromCrdt(doc)?.Document ?? parseCanonicalDiagram(liveContent);
         doc.transact(() => {
-            if (!AreDiagramDocumentsCanonicallyEqual(liveContent, candidate.Doc)) PopulateDiagramCrdt(doc, candidate.Doc!);
+            if (!AreDiagramDocumentsCanonicallyEqual(liveContent, candidate.Doc)) {
+                PopulateDiagramCrdt(doc, candidate.Doc!, {
+                    BaselineDocument: liveBaseline,
+                    PreserveConcurrentAdditions: liveBaseline !== null,
+                });
+            }
             writeReviewedSuggestionToMap(doc, suggestions, request.SuggestionID, updatedTarget);
         }, SERVER_REVIEW_ORIGIN);
         return { Success: true, Status: 'Accepted', UpdatedContent: ReconstructDiagramJsonFromCrdt(doc) ?? nextSerialized, UpdatedSuggestions: updatedSuggestions, ReviewedAt: reviewedAt };
