@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { describe, expect, it, vi } from 'vitest';
 import type { RelatedContextPanelItem } from '@memberjunction/record-preview-core';
-import { InboxRelatedContextBridge, type InboxRelatedContextLoadResult } from '../dom/inbox-related-context.bridge.js';
+import { InboxRelatedContextBridge, type InboxRelatedContextLoadResult } from '../inbox-related-context.bridge.js';
 
 function makeIcfRelatedItems(): RelatedContextPanelItem[] {
     return [
