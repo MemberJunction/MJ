@@ -233,12 +233,39 @@ describe('media-yjs-codec (Pure L0 Yjs CRDT)', () => {
     expect(binCheck.Errors.some((e) => e.includes('binary or non-string'))).toBe(true);
     binDoc.destroy();
 
-    // 3. Rejects base64 smuggled into suggestions map
+    // 3. Rejects base64 and raw HTML smuggled into suggestions map
     const sugDoc = new Y.Doc();
     Y.applyUpdate(sugDoc, Y.encodeStateAsUpdate(doc));
     sugDoc.getMap<string>(MEDIA_YJS_MAP_NAMES.Suggestions).set('s-1', '{"ProposedValue":"data:image/png;base64,AAAA"}');
     expect(ValidateMediaYDocState(sugDoc).Valid).toBe(false);
     sugDoc.destroy();
+
+    const sugHtmlDoc = new Y.Doc();
+    Y.applyUpdate(sugHtmlDoc, Y.encodeStateAsUpdate(doc));
+    sugHtmlDoc.getMap<string>(MEDIA_YJS_MAP_NAMES.Suggestions).set('s-2', '{"ProposedValue":"<script>alert(1)</script>"}');
+    expect(ValidateMediaYDocState(sugHtmlDoc).Valid).toBe(false);
+    sugHtmlDoc.destroy();
+
+    // 3b. Rejects rogue unlisted root shared types (untyped Y.AbstractType arriving via remote update)
+    const rogueClientDoc = new Y.Doc();
+    Y.applyUpdate(rogueClientDoc, Y.encodeStateAsUpdate(doc));
+    rogueClientDoc.getMap<unknown>('rogueBin').set('blob', new Uint8Array([0x89, 0x50, 0x4e, 0x47]));
+    const serverProbeDoc = new Y.Doc();
+    Y.applyUpdate(serverProbeDoc, Y.encodeStateAsUpdate(rogueClientDoc));
+    const rogueCheck = ValidateMediaYDocState(serverProbeDoc);
+    expect(rogueCheck.Valid).toBe(false);
+    expect(rogueCheck.Errors.some((e) => e.includes('Unexpected root shared type "rogueBin"'))).toBe(true);
+    rogueClientDoc.destroy();
+    serverProbeDoc.destroy();
+
+    const rogueSeqClient = new Y.Doc();
+    Y.applyUpdate(rogueSeqClient, Y.encodeStateAsUpdate(doc));
+    rogueSeqClient.getArray<string>('rogueList').insert(0, ['smuggled']);
+    const serverSeqProbe = new Y.Doc();
+    Y.applyUpdate(serverSeqProbe, Y.encodeStateAsUpdate(rogueSeqClient));
+    expect(ValidateMediaYDocState(serverSeqProbe).Valid).toBe(false);
+    rogueSeqClient.destroy();
+    serverSeqProbe.destroy();
 
     // 4. Rejects legacy Y.Text('content')
     const legacyTextDoc = new Y.Doc();

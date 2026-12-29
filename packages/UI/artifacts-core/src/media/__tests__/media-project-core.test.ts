@@ -353,6 +353,24 @@ describe('MediaProjectSpec timeline, tombstones, and strict payload validator', 
     const durRes = ValidateMediaProjectSpec(overDuration);
     expect(durRes.Valid).toBe(false);
     expect(durRes.Errors.some((e) => e.Code === 'DURATION_EXCEEDS_CAP')).toBe(true);
+
+    // 7. Invalid fractional/negative ticks on track DurationTicks, BeatGridTicks, and StartTicksOverride
+    const badTicks = createIcfAudioBriefingSpec();
+    badTicks.Audio.AudioTracksById['track-bed'].DurationTicks = -100;
+    badTicks.Audio.AudioTracksById['track-bed'].BeatGridTicks = [0, 12.5];
+    badTicks.Audio.BeatsById['beat-1'].StartTicksOverride = -1;
+    const tickRes = ValidateMediaProjectSpec(badTicks);
+    expect(tickRes.Valid).toBe(false);
+    expect(tickRes.Errors.filter((e) => e.Code === 'INVALID_TICKS').length).toBeGreaterThanOrEqual(3);
+
+    // 8. Missing AnnotationID / VariantID on RegionAnnotations
+    const badAnnotation = createIcfImageSpec();
+    badAnnotation.Image.RegionAnnotations['ann-1'].AnnotationID = '';
+    badAnnotation.Image.RegionAnnotations['ann-1'].VariantID = '   ';
+    const annRes = ValidateMediaProjectSpec(badAnnotation);
+    expect(annRes.Valid).toBe(false);
+    expect(annRes.Errors.some((e) => e.Path.endsWith('.AnnotationID'))).toBe(true);
+    expect(annRes.Errors.some((e) => e.Path.endsWith('.VariantID'))).toBe(true);
   });
 });
 

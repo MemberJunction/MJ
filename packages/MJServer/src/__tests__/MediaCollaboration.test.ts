@@ -247,6 +247,14 @@ describe('ArtifactCollaborationServer native Media rooms', () => {
     });
     expect(server.CheckIncomingUpdate(room, CLAIRE, binUpdate).Allowed).toBe(false);
 
+    // 2b. Unlisted rogue root Y.Map smuggling binary payload into a Media room
+    const rogueRootUpdate = buildClientDelta(room, (doc) => {
+      doc.getMap<unknown>('rogueBinaryMap').set('blob', new Uint8Array([0x89, 0x50, 0x4e, 0x47]));
+    });
+    const rogueRootCheck = server.CheckIncomingUpdate(room, CLAIRE, rogueRootUpdate);
+    expect(rogueRootCheck.Allowed).toBe(false);
+    expect(rogueRootCheck.Reason).toContain('rogueBinaryMap');
+
     // 3. Legacy Y.Text('content') injection on a Media room
     const legacyTextUpdate = buildClientDelta(room, (doc) => {
       doc.getText('content').insert(0, '{"hacked":true}');

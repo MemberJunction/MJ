@@ -7300,6 +7300,13 @@ export class ArtifactCollaborationServer extends BaseSingleton<ArtifactCollabora
                                 action: 'readonly-rejected',
                                 message: `Write rejected: Media collaboration update exceeds ${MEDIA_YJS_MAX_BYTES}-byte (512 KiB) limit.`
                             });
+                            this.sendControlFrame(conn.Socket, {
+                                action: 'room-reset',
+                                payload: BytesToBase64(Y.encodeStateAsUpdate(room.Doc)),
+                                roomEpoch: room.RoomEpoch,
+                                versionId: room.BaseVersionID ?? undefined,
+                                versionNumber: room.BaseVersionNumber || undefined
+                            });
                             return;
                         }
                         if (currentDocBytes + incomingUpdateBytes.byteLength > MAX_ROOM_DOC_BYTES) {

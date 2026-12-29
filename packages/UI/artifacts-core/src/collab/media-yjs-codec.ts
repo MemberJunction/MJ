@@ -713,7 +713,46 @@ export function SerializeMediaProjectFromYDoc(doc: Y.Doc): string | null {
   return spec ? CanonicalMediaProjectJson(spec) : null;
 }
 
+const ALLOWED_MEDIA_ROOT_SHARED_TYPES: ReadonlySet<string> = new Set<string>([
+  ...Object.values(MEDIA_YJS_MAP_NAMES),
+  'meta',
+]);
+
+type YDocSharedType = Y.Doc['share'] extends Map<string, infer T> ? T : never;
+
+function hasLiveContentInSharedType(shared: YDocSharedType): boolean {
+  if (shared instanceof Y.Map) {
+    return shared.size > 0;
+  }
+  if (shared instanceof Y.Array || shared instanceof Y.Text) {
+    return shared.length > 0;
+  }
+  // Untyped Y.AbstractType created by applying a remote update for a root key this Y.Doc never opened
+  for (const item of shared._map.values()) {
+    if (!item.deleted) {
+      return true;
+    }
+  }
+  for (let item = shared._start; item !== null; item = item.right) {
+    if (!item.deleted) {
+      return true;
+    }
+  }
+  return false;
+}
+
 function scanRawYMapEntries(doc: Y.Doc, errors: string[]): void {
+  for (const [rootName, shared] of doc.share.entries()) {
+    if (ALLOWED_MEDIA_ROOT_SHARED_TYPES.has(rootName)) {
+      continue;
+    }
+    if (hasLiveContentInSharedType(shared)) {
+      errors.push(
+        `Unexpected root shared type "${rootName}" is not permitted in Media collaboration rooms.`,
+      );
+    }
+  }
+
   for (const mapName of [...MEDIA_STRING_MAP_NAMES, MEDIA_YJS_MAP_NAMES.Suggestions]) {
     const yMap = doc.getMap<unknown>(mapName);
     yMap.forEach((value, key) => {
@@ -724,7 +763,7 @@ function scanRawYMapEntries(doc: Y.Doc, errors: string[]): void {
       if (ContainsProhibitedMediaDataUri(value)) {
         errors.push(`Y.Map('${mapName}') entry "${key}" contains a prohibited inline base64 media data URI.`);
       }
-      if (mapName !== MEDIA_YJS_MAP_NAMES.Suggestions && ContainsProhibitedRawHtmlBlob(value)) {
+      if (ContainsProhibitedRawHtmlBlob(value)) {
         errors.push(`Y.Map('${mapName}') entry "${key}" contains a prohibited raw HTML/SVG source blob.`);
       }
     });

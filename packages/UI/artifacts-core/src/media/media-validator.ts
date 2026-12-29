@@ -328,6 +328,12 @@ function validateImageAnnotations(annotations: unknown, errors: MediaValidationI
       errors.push({ Code: 'INVALID_FIELD', Path: base, Message: 'RegionAnnotation must be an object.' });
       continue;
     }
+    if (typeof item.AnnotationID !== 'string' || item.AnnotationID.trim().length === 0) {
+      errors.push({ Code: 'INVALID_FIELD', Path: `${base}.AnnotationID`, Message: 'AnnotationID must be a non-empty string.' });
+    }
+    if (typeof item.VariantID !== 'string' || item.VariantID.trim().length === 0) {
+      errors.push({ Code: 'INVALID_FIELD', Path: `${base}.VariantID`, Message: 'VariantID must be a non-empty string.' });
+    }
     const x = validateNormalizedUnitCoord(item.X, `${base}.X`, errors);
     const y = validateNormalizedUnitCoord(item.Y, `${base}.Y`, errors);
     if (item.Width !== undefined) {
@@ -397,6 +403,20 @@ function validateTimelineCollections(
       if (typeof raw.StartTicks !== 'number' || !Number.isInteger(raw.StartTicks) || raw.StartTicks < 0) {
         errors.push({ Code: 'INVALID_TICKS', Path: `${prefix}.AudioTracksById.${key}.StartTicks`, Message: 'StartTicks must be a non-negative integer.' });
       }
+      if (
+        raw.DurationTicks !== undefined &&
+        (typeof raw.DurationTicks !== 'number' || !Number.isInteger(raw.DurationTicks) || raw.DurationTicks < 0)
+      ) {
+        errors.push({ Code: 'INVALID_TICKS', Path: `${prefix}.AudioTracksById.${key}.DurationTicks`, Message: 'DurationTicks must be a non-negative integer when provided.' });
+      }
+      if (raw.BeatGridTicks !== undefined) {
+        if (
+          !Array.isArray(raw.BeatGridTicks) ||
+          !raw.BeatGridTicks.every((t) => typeof t === 'number' && Number.isInteger(t) && t >= 0)
+        ) {
+          errors.push({ Code: 'INVALID_TICKS', Path: `${prefix}.AudioTracksById.${key}.BeatGridTicks`, Message: 'BeatGridTicks must be an array of non-negative integers.' });
+        }
+      }
     }
   }
 }
@@ -415,6 +435,12 @@ function validateBeatEntry(path: string, raw: unknown, errors: MediaValidationIs
   }
   if (typeof beat.DurationTicks !== 'number' || !Number.isInteger(beat.DurationTicks) || beat.DurationTicks < 0) {
     errors.push({ Code: 'INVALID_TICKS', Path: `${path}.DurationTicks`, Message: 'Beat DurationTicks must be a non-negative integer.' });
+  }
+  if (
+    beat.StartTicksOverride !== undefined &&
+    (typeof beat.StartTicksOverride !== 'number' || !Number.isInteger(beat.StartTicksOverride) || beat.StartTicksOverride < 0)
+  ) {
+    errors.push({ Code: 'INVALID_TICKS', Path: `${path}.StartTicksOverride`, Message: 'Beat StartTicksOverride must be a non-negative integer when provided.' });
   }
 }
 
