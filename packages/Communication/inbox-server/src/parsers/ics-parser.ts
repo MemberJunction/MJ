@@ -27,42 +27,148 @@ export const MAX_ICS_INPUT_BYTES = 512 * 1024; // bounds memory and CPU when par
 const DEFAULT_TIMED_DURATION_MS = 30 * 60 * 1000; // 30-minute RFC fallback when DTEND and DURATION are absent
 const MS_PER_DAY = 24 * 60 * 60 * 1000; // milliseconds in one calendar day for all-day DTEND fallback
 
-/** Common Microsoft Exchange / Windows timezone names mapped to canonical IANA identifiers. */
+/** Comprehensive CLDR Windows timezone names mapped to canonical IANA identifiers. */
 const WINDOWS_TO_IANA_TIMEZONE: Readonly<Record<string, string>> = {
   utc: 'UTC',
   'coordinated universal time': 'UTC',
-  'greenwich standard time': 'Atlantic/Reykjavik',
-  'gmt standard time': 'Europe/London',
-  'eastern standard time': 'America/New_York',
-  'us eastern standard time': 'America/Indiana/Indianapolis',
-  'central standard time': 'America/Chicago',
-  'mountain standard time': 'America/Denver',
-  'us mountain standard time': 'America/Phoenix',
-  'pacific standard time': 'America/Los_Angeles',
-  'alaskan standard time': 'America/Anchorage',
+  'dateline standard time': 'Etc/GMT+12',
+  'utc-11': 'Etc/GMT+11',
+  'aleutian standard time': 'America/Adak',
   'hawaiian standard time': 'Pacific/Honolulu',
+  'marquesas standard time': 'Pacific/Marquesas',
+  'alaskan standard time': 'America/Anchorage',
+  'utc-09': 'Etc/GMT+9',
+  'pacific standard time (mexico)': 'America/Tijuana',
+  'utc-08': 'Etc/GMT+8',
+  'pacific standard time': 'America/Los_Angeles',
+  'us mountain standard time': 'America/Phoenix',
+  'mountain standard time (mexico)': 'America/Mazatlan',
+  'mountain standard time': 'America/Denver',
+  'yukon standard time': 'America/Whitehorse',
+  'central america standard time': 'America/Guatemala',
+  'central standard time': 'America/Chicago',
+  'easter island standard time': 'Pacific/Easter',
+  'central standard time (mexico)': 'America/Mexico_City',
+  'canada central standard time': 'America/Regina',
+  'sa pacific standard time': 'America/Bogota',
+  'eastern standard time (mexico)': 'America/Cancun',
+  'eastern standard time': 'America/New_York',
+  'haiti standard time': 'America/Port-au-Prince',
+  'cuba standard time': 'America/Havana',
+  'us eastern standard time': 'America/Indiana/Indianapolis',
+  'turks and caicos standard time': 'America/Grand_Turk',
+  'paraguay standard time': 'America/Asuncion',
   'atlantic standard time': 'America/Halifax',
+  'venezuela standard time': 'America/Caracas',
+  'central brazilian standard time': 'America/Cuiaba',
+  'sa western standard time': 'America/La_Paz',
+  'pacific sa standard time': 'America/Santiago',
   'newfoundland standard time': 'America/St_Johns',
+  'tocantins standard time': 'America/Araguaina',
+  'e. south america standard time': 'America/Sao_Paulo',
+  'sa eastern standard time': 'America/Cayenne',
+  'argentina standard time': 'America/Buenos_Aires',
+  'greenland standard time': 'America/Godthab',
+  'montevideo standard time': 'America/Montevideo',
+  'magallanes standard time': 'America/Punta_Arenas',
+  'saint pierre standard time': 'America/Miquelon',
+  'bahia standard time': 'America/Bahia',
+  'utc-02': 'Etc/GMT+2',
+  'azores standard time': 'Atlantic/Azores',
+  'cape verde standard time': 'Atlantic/Cape_Verde',
+  'gmt standard time': 'Europe/London',
+  'greenwich standard time': 'Atlantic/Reykjavik',
+  'sao tome standard time': 'Africa/Sao_Tome',
+  'morocco standard time': 'Africa/Casablanca',
   'w. europe standard time': 'Europe/Berlin',
+  'central europe standard time': 'Europe/Budapest',
   'romance standard time': 'Europe/Paris',
   'central european standard time': 'Europe/Warsaw',
-  'central europe standard time': 'Europe/Budapest',
-  'e. europe standard time': 'Europe/Chisinau',
-  'fle standard time': 'Europe/Kiev',
+  'w. central africa standard time': 'Africa/Lagos',
+  'jordan standard time': 'Asia/Amman',
   'gtb standard time': 'Europe/Bucharest',
+  'middle east standard time': 'Asia/Beirut',
+  'egypt standard time': 'Africa/Cairo',
+  'e. europe standard time': 'Europe/Chisinau',
+  'syria standard time': 'Asia/Damascus',
+  'west bank standard time': 'Asia/Hebron',
+  'south africa standard time': 'Africa/Johannesburg',
+  'fle standard time': 'Europe/Kiev',
   'israel standard time': 'Asia/Jerusalem',
+  'south sudan standard time': 'Africa/Juba',
+  'kaliningrad standard time': 'Europe/Kaliningrad',
+  'sudan standard time': 'Africa/Khartoum',
+  'libya standard time': 'Africa/Tripoli',
+  'namibia standard time': 'Africa/Windhoek',
+  'arabic standard time': 'Asia/Baghdad',
+  'turkey standard time': 'Europe/Istanbul',
+  'arab standard time': 'Asia/Riyadh',
+  'belarus standard time': 'Europe/Minsk',
+  'russian standard time': 'Europe/Moscow',
+  'e. africa standard time': 'Africa/Nairobi',
+  'volgograd standard time': 'Europe/Volgograd',
+  'iran standard time': 'Asia/Tehran',
   'arabian standard time': 'Asia/Dubai',
+  'astrakhan standard time': 'Europe/Astrakhan',
+  'azerbaijan standard time': 'Asia/Baku',
+  'russia time zone 3': 'Europe/Samara',
+  'mauritius standard time': 'Indian/Mauritius',
+  'saratov standard time': 'Europe/Saratov',
+  'georgian standard time': 'Asia/Tbilisi',
+  'caucasus standard time': 'Asia/Yerevan',
+  'afghanistan standard time': 'Asia/Kabul',
+  'west asia standard time': 'Asia/Tashkent',
+  'ekaterinburg standard time': 'Asia/Yekaterinburg',
+  'pakistan standard time': 'Asia/Karachi',
+  'qyzylorda standard time': 'Asia/Qyzylorda',
   'india standard time': 'Asia/Kolkata',
-  'singapore standard time': 'Asia/Singapore',
+  'sri lanka standard time': 'Asia/Colombo',
+  'nepal standard time': 'Asia/Katmandu',
+  'central asia standard time': 'Asia/Almaty',
+  'bangladesh standard time': 'Asia/Dhaka',
+  'omsk standard time': 'Asia/Omsk',
+  'myanmar standard time': 'Asia/Rangoon',
+  'se asia standard time': 'Asia/Bangkok',
+  'altai standard time': 'Asia/Barnaul',
+  'w. mongolia standard time': 'Asia/Hovd',
+  'north asia standard time': 'Asia/Krasnoyarsk',
+  'n. central asia standard time': 'Asia/Novosibirsk',
+  'tomsk standard time': 'Asia/Tomsk',
   'china standard time': 'Asia/Shanghai',
+  'north asia east standard time': 'Asia/Irkutsk',
+  'singapore standard time': 'Asia/Singapore',
+  'w. australia standard time': 'Australia/Perth',
+  'taipei standard time': 'Asia/Taipei',
+  'ulaanbaatar standard time': 'Asia/Ulaanbaatar',
+  'aus central w. standard time': 'Australia/Eucla',
+  'transbaikal standard time': 'Asia/Chita',
   'tokyo standard time': 'Asia/Tokyo',
+  'north korea standard time': 'Asia/Pyongyang',
   'korea standard time': 'Asia/Seoul',
-  'aus eastern standard time': 'Australia/Sydney',
+  'yakutsk standard time': 'Asia/Yakutsk',
+  'cen. australia standard time': 'Australia/Adelaide',
+  'aus central standard time': 'Australia/Darwin',
   'e. australia standard time': 'Australia/Brisbane',
+  'aus eastern standard time': 'Australia/Sydney',
+  'west pacific standard time': 'Pacific/Port_Moresby',
+  'tasmania standard time': 'Australia/Hobart',
+  'vladivostok standard time': 'Asia/Vladivostok',
+  'lord howe standard time': 'Australia/Lord_Howe',
+  'bougainville standard time': 'Pacific/Bougainville',
+  'russia time zone 10': 'Asia/Srednekolymsk',
+  'magadan standard time': 'Asia/Magadan',
+  'norfolk standard time': 'Pacific/Norfolk',
+  'sakhalin standard time': 'Asia/Sakhalin',
+  'central pacific standard time': 'Pacific/Guadalcanal',
+  'russia time zone 11': 'Asia/Kamchatka',
   'new zealand standard time': 'Pacific/Auckland',
-  'e. south america standard time': 'America/Sao_Paulo',
-  'sa pacific standard time': 'America/Bogota',
-  'central standard time (mexico)': 'America/Mexico_City',
+  'utc+12': 'Etc/GMT-12',
+  'fiji standard time': 'Pacific/Fiji',
+  'chatham islands standard time': 'Pacific/Chatham',
+  'utc+13': 'Etc/GMT-13',
+  'tonga standard time': 'Pacific/Tongatapu',
+  'samoa standard time': 'Pacific/Apia',
+  'line islands standard time': 'Pacific/Kiritimati',
 };
 
 const ICS_DAY_LABELS: Readonly<Record<string, string>> = {
@@ -95,6 +201,12 @@ interface ParsedIcsDateTime {
   ISO: string;
   IsAllDay: boolean;
   TimeZone?: string;
+  IsFloating?: boolean;
+}
+
+interface VTimeZoneOffsetEntry {
+  StandardOffsetMs?: number;
+  DaylightOffsetMs?: number;
 }
 
 /**
@@ -264,9 +376,92 @@ function isDigits(value: string): boolean {
   return true;
 }
 
-function parseIcsDateTime(value: string, params: Record<string, string>): ParsedIcsDateTime | null {
+function parseIcsUtcOffsetMs(rawOffset: string | undefined): number | null {
+  if (!rawOffset) return null;
+  const s = rawOffset.trim();
+  if (s.length !== 5 && s.length !== 7) return null;
+  const signChar = s[0];
+  if (signChar !== '+' && signChar !== '-') return null;
+  const digits = s.slice(1);
+  if (!isDigits(digits)) return null;
+  const hours = Number.parseInt(digits.slice(0, 2), 10);
+  const minutes = Number.parseInt(digits.slice(2, 4), 10);
+  const seconds = digits.length === 6 ? Number.parseInt(digits.slice(4, 6), 10) : 0;
+  if (hours > 23 || minutes > 59 || seconds > 59) return null;
+  const sign = signChar === '-' ? -1 : 1;
+  return sign * (hours * 3_600_000 + minutes * 60_000 + seconds * 1000);
+}
+
+function normalizeTzidKey(rawTzid: string | undefined): string {
+  if (!rawTzid) return '';
+  return rawTzid.trim().replace(/^["']|["']$/g, '').trim().toLowerCase();
+}
+
+function collectVTimeZoneOffsets(lines: ReadonlyArray<string>): Map<string, VTimeZoneOffsetEntry> {
+  const offsets = new Map<string, VTimeZoneOffsetEntry>();
+  let inVTimeZone = false;
+  let subBlock: 'NONE' | 'STANDARD' | 'DAYLIGHT' = 'NONE';
+  let currentTzid = '';
+  let currentEntry: VTimeZoneOffsetEntry = {};
+
+  for (const line of lines) {
+    const upper = line.trim().toUpperCase();
+    if (upper === 'BEGIN:VTIMEZONE') {
+      inVTimeZone = true;
+      subBlock = 'NONE';
+      currentTzid = '';
+      currentEntry = {};
+      continue;
+    }
+    if (upper === 'END:VTIMEZONE') {
+      if (inVTimeZone && currentTzid) {
+        offsets.set(currentTzid, currentEntry);
+      }
+      inVTimeZone = false;
+      subBlock = 'NONE';
+      continue;
+    }
+    if (!inVTimeZone) continue;
+
+    if (upper === 'BEGIN:STANDARD') {
+      subBlock = 'STANDARD';
+      continue;
+    }
+    if (upper === 'BEGIN:DAYLIGHT') {
+      subBlock = 'DAYLIGHT';
+      continue;
+    }
+    if (upper === 'END:STANDARD' || upper === 'END:DAYLIGHT') {
+      subBlock = 'NONE';
+      continue;
+    }
+
+    const prop = parseIcsPropertyLine(line);
+    if (!prop) continue;
+    if (subBlock === 'NONE' && prop.Name === 'TZID') {
+      currentTzid = normalizeTzidKey(prop.Value);
+    } else if (prop.Name === 'TZOFFSETTO') {
+      const offsetMs = parseIcsUtcOffsetMs(prop.Value);
+      if (offsetMs !== null) {
+        if (subBlock === 'STANDARD' && currentEntry.StandardOffsetMs === undefined) {
+          currentEntry.StandardOffsetMs = offsetMs;
+        } else if (subBlock === 'DAYLIGHT' && currentEntry.DaylightOffsetMs === undefined) {
+          currentEntry.DaylightOffsetMs = offsetMs;
+        }
+      }
+    }
+  }
+  return offsets;
+}
+
+function parseIcsDateTime(
+  value: string,
+  params: Record<string, string>,
+  vtzOffsets: ReadonlyMap<string, VTimeZoneOffsetEntry>,
+): ParsedIcsDateTime | null {
   const trimmed = value.trim();
-  const tzParam = ResolveWindowsOrIanaTimeZone(params['TZID']);
+  const rawTzid = params['TZID'];
+  const tzParam = ResolveWindowsOrIanaTimeZone(rawTzid);
   const isDateParam = (params['VALUE'] ?? '').toUpperCase() === 'DATE';
 
   if (trimmed.length === 8 && isDigits(trimmed)) {
@@ -310,10 +505,23 @@ function parseIcsDateTime(value: string, params: Record<string, string>): Parsed
         TimeZone: tzParam,
       };
     }
+    const vtzKey = normalizeTzidKey(rawTzid);
+    if (vtzKey) {
+      const vtzEntry = vtzOffsets.get(vtzKey);
+      const fallbackOffsetMs = vtzEntry?.StandardOffsetMs ?? vtzEntry?.DaylightOffsetMs;
+      if (fallbackOffsetMs !== undefined) {
+        const wallAsUtc = Date.UTC(year, month - 1, day, hour, minute, second);
+        return {
+          ISO: new Date(wallAsUtc - fallbackOffsetMs).toISOString(),
+          IsAllDay: false,
+        };
+      }
+    }
     // Floating local timestamp (RFC 5545 §3.3.5) — emit ISO local format without 'Z'.
     return {
       ISO: `${datePart.slice(0, 4)}-${datePart.slice(4, 6)}-${datePart.slice(6, 8)}T${timePart.slice(0, 2)}:${timePart.slice(2, 4)}:${timePart.slice(4, 6)}`,
       IsAllDay: false,
+      IsFloating: true,
     };
   }
 
@@ -470,6 +678,14 @@ function computeFallbackEndIso(start: ParsedIcsDateTime, durationRaw: string | n
     }
     return start.ISO;
   }
+  if (start.IsFloating) {
+    // Keep floating wall-clock arithmetic independent of the server's local timezone.
+    const wallUtcMs = Date.parse(`${start.ISO}Z`);
+    if (Number.isFinite(wallUtcMs)) {
+      return new Date(wallUtcMs + (durationMs ?? DEFAULT_TIMED_DURATION_MS)).toISOString().slice(0, 19);
+    }
+    return start.ISO;
+  }
   const startMs = Date.parse(start.ISO);
   if (Number.isFinite(startMs)) {
     return new Date(startMs + (durationMs ?? DEFAULT_TIMED_DURATION_MS)).toISOString();
@@ -515,7 +731,10 @@ interface RawVEventFields {
   Attendees: InboxMeetingAttendeeModel[];
 }
 
-function scanFirstVEvent(lines: ReadonlyArray<string>): RawVEventFields | null {
+function scanFirstVEvent(
+  lines: ReadonlyArray<string>,
+  vtzOffsets: ReadonlyMap<string, VTimeZoneOffsetEntry>,
+): RawVEventFields | null {
   const fields: RawVEventFields = {
     Method: '',
     Status: '',
@@ -573,7 +792,7 @@ function scanFirstVEvent(lines: ReadonlyArray<string>): RawVEventFields | null {
     }
     if (nestedDepth > 0) continue;
 
-    applyVEventProperty(fields, line, seenAttendees);
+    applyVEventProperty(fields, line, seenAttendees, vtzOffsets);
   }
 
   return foundVEvent ? fields : null;
@@ -583,6 +802,7 @@ function applyVEventProperty(
   fields: RawVEventFields,
   line: string,
   seenAttendees: Set<string>,
+  vtzOffsets: ReadonlyMap<string, VTimeZoneOffsetEntry>,
 ): void {
   const prop = parseIcsPropertyLine(line);
   if (!prop) return;
@@ -595,10 +815,10 @@ function applyVEventProperty(
       fields.Summary = unescapeIcsText(prop.Value).trim() || undefined;
       break;
     case 'DTSTART':
-      fields.DtStart = parseIcsDateTime(prop.Value, prop.Params) ?? undefined;
+      fields.DtStart = parseIcsDateTime(prop.Value, prop.Params, vtzOffsets) ?? undefined;
       break;
     case 'DTEND':
-      fields.DtEnd = parseIcsDateTime(prop.Value, prop.Params) ?? undefined;
+      fields.DtEnd = parseIcsDateTime(prop.Value, prop.Params, vtzOffsets) ?? undefined;
       break;
     case 'DURATION':
       fields.Duration = prop.Value.trim() || undefined;
@@ -667,7 +887,8 @@ export function ParseIcsCalendarInvite(
     return null;
   }
   const lines = unfoldIcsLines(rawIcs);
-  const fields = scanFirstVEvent(lines);
+  const vtzOffsets = collectVTimeZoneOffsets(lines);
+  const fields = scanFirstVEvent(lines, vtzOffsets);
   if (!fields || !fields.DtStart) {
     return null;
   }

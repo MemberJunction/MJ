@@ -1277,6 +1277,7 @@ export interface InboxRespondToMeetingInviteOutput {
   MessageID: string;
   MeetingInviteJSON?: string;
   PropagatedToSource?: boolean;
+  Warning?: string;
   ErrorMessage?: string;
 }
 
@@ -1314,6 +1315,7 @@ export class InboxRespondToMeetingInviteServerOperation extends BaseRemotableOpe
       MessageID: res.MessageID,
       MeetingInviteJSON: res.MeetingInvite ? JSON.stringify(res.MeetingInvite) : undefined,
       PropagatedToSource: res.PropagatedToSource,
+      ...(res.Warning ? { Warning: res.Warning } : {}),
       ErrorMessage: res.ErrorMessage,
     };
   }

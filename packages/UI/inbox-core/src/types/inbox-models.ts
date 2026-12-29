@@ -992,6 +992,7 @@ export interface InboxRespondToMeetingInviteResult {
   MessageID: string;
   MeetingInvite?: InboxMeetingInviteModel | null;
   PropagatedToSource?: boolean;
+  Warning?: string | null;
   ErrorMessage?: string | null;
 }
 

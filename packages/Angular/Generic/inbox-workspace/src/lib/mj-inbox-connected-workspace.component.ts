@@ -2052,31 +2052,26 @@ export class MJInboxConnectedWorkspaceComponent
           request.Response,
           request.Comment,
         );
-        if (res.Success && res.MeetingInvite) {
+        if ((res.Success || res.PropagatedToSource) && res.MeetingInvite) {
           const targetMsgIds = new UUIDSet([request.MessageID]);
           const updatedInvite = res.MeetingInvite;
           this.WorkspaceData = {
             ...this.WorkspaceData,
-            Threads: this.WorkspaceData.Threads.map((t) =>
-              t.Messages.some((m) => targetMsgIds.Has(m.ID))
-                ? {
-                    ...t,
-                    MeetingInvite: updatedInvite,
-                    Messages: t.Messages.map((m) =>
-                      targetMsgIds.Has(m.ID)
-                        ? { ...m, MeetingInvite: updatedInvite }
-                        : m,
-                    ),
-                  }
-                : t,
-            ),
+            Threads: this.WorkspaceData.Threads.map((t) => {
+              if (!t.Messages.some((m) => targetMsgIds.Has(m.ID))) return t;
+              const nextMessages = t.Messages.map((m) =>
+                targetMsgIds.Has(m.ID) ? { ...m, MeetingInvite: updatedInvite } : m,
+              );
+              const latestInvite =
+                [...nextMessages].reverse().find((m) => m.MeetingInvite)?.MeetingInvite ?? null;
+              return {
+                ...t,
+                MeetingInvite: latestInvite,
+                Messages: nextMessages,
+              };
+            }),
           };
           this.cdr.markForCheck();
-        } else if (!res.Success) {
-          this.Notification.emit({
-            Message: res.ErrorMessage || 'Unable to send meeting response.',
-            Style: 'error',
-          });
         }
         return res;
       },

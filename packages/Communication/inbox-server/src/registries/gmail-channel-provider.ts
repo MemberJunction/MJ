@@ -561,14 +561,18 @@ export function ExtractGmailMimeContent(payload: GmailMessagePart | undefined): 
           SizeBytes: sizeBytes,
         });
       }
-      attachments.push({
-        ID: part.body.attachmentId,
-        FileName: resolvedName,
-        ContentType: mimeType || 'application/octet-stream',
-        SizeBytes: sizeBytes,
-        IsInline: isPureInline,
-        ...(normalizedCid ? { ContentID: normalizedCid } : {}),
-      });
+      // Unnamed `text/calendar` alternative parts are parsed for invite metadata only — avoid
+      // duplicating Gmail's separate named `invite.ics` (`application/ics`) in visible attachments.
+      if (filename || isPureInline || !isCalendarMime) {
+        attachments.push({
+          ID: part.body.attachmentId,
+          FileName: resolvedName,
+          ContentType: mimeType || 'application/octet-stream',
+          SizeBytes: sizeBytes,
+          IsInline: isPureInline,
+          ...(normalizedCid ? { ContentID: normalizedCid } : {}),
+        });
+      }
     } else if (isCalendarMime && part.body?.data) {
       inlineCalendarParts.push(DecodeGmailBase64UrlToUtf8(part.body.data));
     } else if (!filename && !isAttachmentDisposition && part.body?.data) {

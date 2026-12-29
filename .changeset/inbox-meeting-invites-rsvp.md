@@ -5,4 +5,4 @@
 "@memberjunction/server-bootstrap": patch
 ---
 
-Add generic Outlook-caliber Meeting Invite Scheduling Cards and live RSVP (`Inbox.RespondToMeetingInvite`) across Unified Inbox providers (Outlook Graph `eventMessage` OData subtype cast + `/accept`/`/tentativelyAccept`/`/decline`, linear RFC 5545 `.ics` / `text/calendar` parsing for Gmail and external invites, and `LocalJsonMultiSource` calendar fixtures), persisted in `MJ: Inbox Messages.MetadataJSON.meetingInvite` with zero schema changes.
+Add generic Outlook-caliber Meeting Invite Scheduling Cards across Unified Inbox email providers (Microsoft Graph `eventMessageRequest` / `eventMessage` OData subtype casts, linear RFC 5545 `.ics` / `text/calendar` parsing with CLDR Windows timezone + `VTIMEZONE` fallback for Gmail and external invites, and `LocalJsonMultiSource` fixtures) with live 1-click RSVP (`Inbox.RespondToMeetingInvite`) on calendar-backed providers (Outlook Graph, Shared Mailboxes, and `LocalJsonMultiSource`), persisted in `MJ: Inbox Messages.MetadataJSON.meetingInvite` with zero schema changes.

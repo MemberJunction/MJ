@@ -1244,6 +1244,7 @@ class InboxRespondToMeetingInviteClientOperation extends BaseRemotableOperation<
     MessageID: string;
     MeetingInviteJSON?: string;
     PropagatedToSource?: boolean;
+    Warning?: string;
     ErrorMessage?: string;
   }
 > {
@@ -2011,6 +2012,7 @@ export class InboxRemoteDataAdapter {
         MessageID: res.Output.MessageID || messageID,
         MeetingInvite: parsedInvite,
         PropagatedToSource: Boolean(res.Output.PropagatedToSource),
+        Warning: res.Output.Warning ?? null,
         ErrorMessage: res.Output.ErrorMessage ?? null,
       };
     } catch (err) {

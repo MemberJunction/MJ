@@ -24,7 +24,10 @@ import {
   IsChatMessageFromSelf,
   IsChatStreamThread,
 } from '../engines/chat-stream.engine.js';
-import { ComputeInboxThreadDetailFingerprint } from '../engines/fingerprint.engine.js';
+import {
+  ComputeInboxMessageFingerprint,
+  ComputeInboxThreadDetailFingerprint,
+} from '../engines/fingerprint.engine.js';
 import { IsChatChannelThread, IsUuidIdentifier } from '../engines/compose-reply.engine.js';
 import {
   BuildSafeInlineImageDataUrl,
@@ -304,7 +307,10 @@ export class MJInboxThreadDetailController {
   /** Message ID whose unrestricted "+ more reactions" popover is currently open. */
   private openMoreReactionsMsgId: string | null = null;
   /** Optimistic local overrides for meeting invite RSVP state keyed by lowercase message ID. */
-  private readonly optimisticMeetingInviteByMsgId = new Map<string, InboxMeetingInviteModel>();
+  private readonly optimisticMeetingInviteByMsgId = new Map<
+    string,
+    { Invite: InboxMeetingInviteModel; BaseFingerprint: string }
+  >();
   /** Active in-flight RSVP action keyed by lowercase message ID. */
   private readonly pendingMeetingRsvpByMsgId = new Map<string, InboxMeetingRsvpAction>();
   /** Inline RSVP rollback error notices keyed by lowercase message ID. */
@@ -3405,8 +3411,16 @@ export class MJInboxThreadDetailController {
   }
 
   private getEffectiveMeetingInvite(message: InboxMessageModel): InboxMeetingInviteModel | null {
-    const override = this.optimisticMeetingInviteByMsgId.get(message.ID.toLowerCase());
-    if (override) return override;
+    const key = message.ID.toLowerCase();
+    const override = this.optimisticMeetingInviteByMsgId.get(key);
+    if (override) {
+      const currentFp = ComputeInboxMessageFingerprint(message);
+      if (override.BaseFingerprint !== currentFp) {
+        this.optimisticMeetingInviteByMsgId.delete(key);
+      } else {
+        return override.Invite;
+      }
+    }
     return message.MeetingInvite ?? null;
   }
 
@@ -3458,8 +3472,13 @@ export class MJInboxThreadDetailController {
     }
 
     const selfEmail = this.options.AccountAddress || this.options.CurrentUserAddress || null;
+    const baseFingerprint = ComputeInboxMessageFingerprint(message);
+    const prevOverride = this.optimisticMeetingInviteByMsgId.get(msgKey);
     const optimistic = ApplyOptimisticMeetingRsvp(prevInvite, action, selfEmail);
-    this.optimisticMeetingInviteByMsgId.set(msgKey, optimistic);
+    this.optimisticMeetingInviteByMsgId.set(msgKey, {
+      Invite: optimistic,
+      BaseFingerprint: baseFingerprint,
+    });
     this.pendingMeetingRsvpByMsgId.set(msgKey, action);
     this.meetingRsvpErrorByMsgId.delete(msgKey);
     this.Render();
@@ -3480,24 +3499,35 @@ export class MJInboxThreadDetailController {
         Response: action,
       });
       if (this.isDestroyed) return;
-      if (res.Success) {
+      if (res.Success || res.PropagatedToSource) {
         const resolved = res.MeetingInvite ?? optimistic;
-        this.optimisticMeetingInviteByMsgId.set(msgKey, resolved);
+        this.optimisticMeetingInviteByMsgId.set(msgKey, {
+          Invite: resolved,
+          BaseFingerprint: baseFingerprint,
+        });
         this.meetingRsvpErrorByMsgId.delete(msgKey);
         this.meetingRsvpAnnouncementByMsgId.set(
           msgKey,
-          `Meeting response updated to ${resolved.MyResponseStatus}.`,
+          res.Warning || `Meeting response updated to ${resolved.MyResponseStatus}.`,
         );
       } else {
         const errMessage = res.ErrorMessage || 'Unable to send meeting response.';
-        this.optimisticMeetingInviteByMsgId.set(msgKey, prevInvite);
+        if (prevOverride) {
+          this.optimisticMeetingInviteByMsgId.set(msgKey, prevOverride);
+        } else {
+          this.optimisticMeetingInviteByMsgId.delete(msgKey);
+        }
         this.meetingRsvpErrorByMsgId.set(msgKey, errMessage);
         this.options.OnNotifyError?.(errMessage);
       }
     } catch (err) {
       if (!this.isDestroyed) {
         const errMessage = err instanceof Error ? err.message : String(err);
-        this.optimisticMeetingInviteByMsgId.set(msgKey, prevInvite);
+        if (prevOverride) {
+          this.optimisticMeetingInviteByMsgId.set(msgKey, prevOverride);
+        } else {
+          this.optimisticMeetingInviteByMsgId.delete(msgKey);
+        }
         this.meetingRsvpErrorByMsgId.set(msgKey, errMessage);
         this.options.OnNotifyError?.(errMessage);
       }

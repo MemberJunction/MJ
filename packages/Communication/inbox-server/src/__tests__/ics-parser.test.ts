@@ -182,4 +182,72 @@ describe('RFC 5545 Generic ICS Calendar Parser (ics-parser.ts)', () => {
     const parsed = ParseIcsCalendarInvite(extracted.InlineCalendarParts[0]);
     expect(parsed?.Title).toBe('Parma Supplier Sync');
   });
+
+  it('resolves CLDR Windows TZIDs, custom VTIMEZONE TZOFFSETTO fallbacks, and floating-time duration without server TZ drift', () => {
+    expect(ResolveWindowsOrIanaTimeZone('South Africa Standard Time')).toBe('Africa/Johannesburg');
+    expect(ResolveWindowsOrIanaTimeZone('SE Asia Standard Time')).toBe('Asia/Bangkok');
+    expect(ResolveWindowsOrIanaTimeZone('Cen. Australia Standard Time')).toBe('Australia/Adelaide');
+    expect(ResolveWindowsOrIanaTimeZone('Turkey Standard Time')).toBe('Europe/Istanbul');
+
+    const customVtzIcs = [
+      'BEGIN:VCALENDAR',
+      'METHOD:REQUEST',
+      'BEGIN:VTIMEZONE',
+      'TZID:Customized Time Zone',
+      'BEGIN:STANDARD',
+      'DTSTART:16010101T000000',
+      'TZOFFSETFROM:+0200',
+      'TZOFFSETTO:+0200',
+      'END:STANDARD',
+      'END:VTIMEZONE',
+      'BEGIN:VEVENT',
+      'UID:icf-custom-vtz-1',
+      'SUMMARY:Cape Town Cheese Export Sync',
+      'DTSTART;TZID="Customized Time Zone":20261229T090000',
+      'DTEND;TZID="Customized Time Zone":20261229T100000',
+      'END:VEVENT',
+      'END:VCALENDAR',
+    ].join('\r\n');
+
+    const customParsed = ParseIcsCalendarInvite(customVtzIcs);
+    expect(customParsed).not.toBeNull();
+    expect(customParsed?.StartISO).toBe('2026-12-29T07:00:00.000Z');
+    expect(customParsed?.EndISO).toBe('2026-12-29T08:00:00.000Z');
+
+    const floatingIcs = [
+      'BEGIN:VCALENDAR',
+      'BEGIN:VEVENT',
+      'UID:icf-floating-1',
+      'SUMMARY:Local Cellar Inspection',
+      'DTSTART:20261229T090000',
+      'DURATION:PT45M',
+      'END:VEVENT',
+      'END:VCALENDAR',
+    ].join('\n');
+
+    const floatingParsed = ParseIcsCalendarInvite(floatingIcs);
+    expect(floatingParsed?.StartISO).toBe('2026-12-29T09:00:00');
+    expect(floatingParsed?.EndISO).toBe('2026-12-29T09:45:00');
+  });
+
+  it('does not duplicate unnamed text/calendar attachmentId parts in Gmail visible Attachments', () => {
+    const extracted = ExtractGmailMimeContent({
+      mimeType: 'multipart/mixed',
+      parts: [
+        {
+          mimeType: 'text/calendar',
+          body: { attachmentId: 'att-unnamed-cal', size: 420 },
+        },
+        {
+          mimeType: 'application/ics',
+          filename: 'invite.ics',
+          body: { attachmentId: 'att-named-ics', size: 430 },
+        },
+      ],
+    });
+
+    expect(extracted.CalendarAttachments).toHaveLength(2);
+    expect(extracted.Attachments).toHaveLength(1);
+    expect(extracted.Attachments[0]?.ID).toBe('att-named-ics');
+  });
 });

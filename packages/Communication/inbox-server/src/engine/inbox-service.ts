@@ -2333,6 +2333,7 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
     MessageID: string;
     MeetingInvite?: InboxMeetingInviteModel | null;
     PropagatedToSource: boolean;
+    Warning?: string;
     ErrorMessage?: string;
   }> {
     const messageId = input.MessageID?.trim() ?? '';
@@ -2382,6 +2383,7 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
     MessageID: string;
     MeetingInvite?: InboxMeetingInviteModel | null;
     PropagatedToSource: boolean;
+    Warning?: string;
     ErrorMessage?: string;
   }> {
     const msg = await this.loadMessageForReactionMutation(provider, user, messageId);
@@ -2447,6 +2449,16 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
         ErrorMessage: 'Inbox account not found or inactive.',
       };
     }
+    const isSharedNonOwner = isSharedNonOwnerThread(access.Thread, user.ID, access.IsSharedGrant);
+    if (isSharedNonOwner && account.AccountScope !== 'Org Shared') {
+      return {
+        Success: false,
+        MessageID: msg.ID,
+        MeetingInvite: { ...currentInvite, CanRespond: false },
+        PropagatedToSource: false,
+        ErrorMessage: 'Only the mailbox owner can respond to this meeting invitation.',
+      };
+    }
     const channelType = await this.loadChannelType(provider, user, account.ChannelTypeID);
     if (!channelType || !channelType.IsActive) {
       return {
@@ -2488,7 +2500,6 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
     const selfEmail = account.AddressOrHandle?.trim() || user.Email?.trim() || null;
     const freshMsg = (await this.loadMessageForReactionMutation(provider, user, msg.ID)) ?? msg;
     let updatedInvite = ApplyOptimisticMeetingRsvp(currentInvite, response, selfEmail);
-    const isSharedNonOwner = isSharedNonOwnerThread(access.Thread, user.ID, access.IsSharedGrant);
     const saved = await this.persistMessageMetadataJsonTransform(
       provider,
       user,
@@ -2507,12 +2518,16 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
       isSharedNonOwner,
     );
     if (!saved) {
+      LogError(
+        `InboxService.RespondToMeetingInvite: calendar provider accepted RSVP for message '${freshMsg.ID}', ` +
+          `but local MetadataJSON persistence failed: ${freshMsg.LatestResult?.CompleteMessage || 'unknown error'}`,
+      );
       return {
-        Success: false,
+        Success: true,
         MessageID: freshMsg.ID,
-        MeetingInvite: currentInvite,
+        MeetingInvite: updatedInvite,
         PropagatedToSource: true,
-        ErrorMessage: freshMsg.LatestResult?.CompleteMessage || 'Failed to persist updated meeting RSVP state.',
+        Warning: 'Response sent to organizer, but local cache sync failed and will refresh shortly.',
       };
     }
 
@@ -8581,6 +8596,17 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
         );
         nextMeta['reactions'] = projected;
         msg.MetadataJSON = JSON.stringify(nextMeta);
+      }
+      // Shared non-owners viewing a personal mailbox thread cannot RSVP on the owner's calendar.
+      const isPersonalSharedNonOwner =
+        account?.AccountScope !== 'Org Shared' &&
+        isSharedNonOwnerThread(rawThread, user.ID, IsSharedGrant);
+      if (isPersonalSharedNonOwner && nextMeta['meetingInvite']) {
+        const parsedInvite = parseMeetingInviteFromMetadataJson(msg.MetadataJSON);
+        if (parsedInvite && parsedInvite.CanRespond) {
+          nextMeta['meetingInvite'] = { ...parsedInvite, CanRespond: false };
+          msg.MetadataJSON = JSON.stringify(nextMeta);
+        }
       }
     }
 
@@ -17661,10 +17687,16 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
         ? this.ResolveReactionCapabilitiesForDriver(provenance.ChannelDriverClass, sourceChannelKind)
         : { ...UNSUPPORTED_REACTION_CAPABILITIES };
       let latestMeetingInvite: InboxMeetingInviteModel | null = null;
+      const isPersonalSharedSummaryViewer =
+        provenance?.AccountScope !== 'Org Shared' &&
+        isSharedNonOwnerThread(thread, user.ID, sharedSet.Has(thread.AccountID));
       for (let i = nonDrafts.length - 1; i >= 0; i--) {
         const parsedInvite = parseMeetingInviteFromMetadataJson(nonDrafts[i]?.MetadataJSON);
         if (parsedInvite) {
-          latestMeetingInvite = parsedInvite;
+          latestMeetingInvite =
+            isPersonalSharedSummaryViewer && parsedInvite.CanRespond
+              ? { ...parsedInvite, CanRespond: false }
+              : parsedInvite;
           break;
         }
       }

@@ -337,5 +337,154 @@ describe('Outlook Graph Meeting Invite Parser & RSVP Pipeline', () => {
       expect(result.Success).toBe(false);
       expect(result.ErrorMessage).toContain('Invalid CalendarResponse');
     });
+
+    it('blocks visibility-only shared non-owners from RSVPing on a personal mailbox', async () => {
+      const nonOwnerUser = makeUser('11111111-1111-4111-8111-111111111999', 'Henrik Lindqvist', 'henrik@cheese-federation.org');
+      const initialInvite: InboxMeetingInviteModel = {
+        EventID: 'AAMk-evt-icf-personal-02',
+        Title: 'Claire 1:1 Tasting Calibration',
+        StartISO: '2026-12-29T20:00:00.000Z',
+        EndISO: '2026-12-29T20:30:00.000Z',
+        Attendees: [],
+        MyResponseStatus: 'NotResponded',
+        MeetingMessageType: 'Request',
+        CanRespond: true,
+      };
+      const msgEntity = createEntityStub({
+        ID: MSG_INVITE_ID,
+        ThreadID: THR_INVITE_ID,
+        AccountID: ACCT_OUTLOOK_ID,
+        ProviderMessageID: 'graph-msg-2',
+        IsDraft: false,
+        MetadataJSON: JSON.stringify({ meetingInvite: initialInvite }),
+      });
+      const thrEntity = createEntityStub({
+        ID: THR_INVITE_ID,
+        AccountID: ACCT_OUTLOOK_ID,
+        OwnerUserID: USER_CLAIRE_ID,
+        ProviderThreadID: 'conv-icf-2',
+      });
+      const acctEntity = createEntityStub({
+        ID: ACCT_OUTLOOK_ID,
+        ChannelTypeID: CT_OUTLOOK_ID,
+        OwnerUserID: USER_CLAIRE_ID,
+        DisplayLabel: 'Claire Personal Outlook',
+        AddressOrHandle: 'claire@cheese-federation.org',
+        AccountScope: 'Personal',
+        IsActive: true,
+      });
+      const mockProvider = {
+        CurrentUser: nonOwnerUser,
+        EntityByName: () => undefined,
+        RunView: vi.fn(async (params: { EntityName: string }) => {
+          if (params.EntityName === 'MJ: Inbox Messages') return { Success: true, Results: [msgEntity] };
+          if (params.EntityName === 'MJ: Inbox Accounts') return { Success: true, Results: [acctEntity] };
+          return { Success: true, Results: [] };
+        }),
+      } as unknown as IMetadataProvider;
+
+      const service = new InboxService({ HmacSecret: TEST_HMAC_SECRET });
+      const respondSpy = vi.fn();
+      vi.spyOn(service.ChannelRegistry, 'ResolveDriver').mockReturnValue({
+        DriverClass: 'OutlookGraph',
+        RespondToCalendarEvent: respondSpy,
+      } as unknown as ReturnType<InboxService['ChannelRegistry']['ResolveDriver']>);
+      vi.spyOn(service, 'LoadAccessibleThread').mockResolvedValue({
+        Thread: thrEntity as unknown as BaseEntity as never,
+        IsSharedGrant: true,
+      });
+
+      const res = await service.RespondToMeetingInvite(mockProvider, nonOwnerUser, {
+        MessageID: MSG_INVITE_ID,
+        Response: 'Accept',
+      });
+
+      expect(res.Success).toBe(false);
+      expect(res.PropagatedToSource).toBe(false);
+      expect(res.MeetingInvite?.CanRespond).toBe(false);
+      expect(res.ErrorMessage).toContain('Only the mailbox owner');
+      expect(respondSpy).not.toHaveBeenCalled();
+    });
+
+    it('returns Success with Warning (not failure rollback) when provider RSVP succeeds but local Save fails', async () => {
+      const user = makeUser(USER_CLAIRE_ID, 'Claire Dubois', 'claire@cheese-federation.org');
+      const initialInvite: InboxMeetingInviteModel = {
+        EventID: 'AAMk-evt-icf-savefail-03',
+        Title: 'ICF Packaging Board',
+        StartISO: '2026-12-29T20:00:00.000Z',
+        EndISO: '2026-12-29T20:30:00.000Z',
+        Attendees: [
+          { Name: 'Claire Dubois', Email: 'claire@cheese-federation.org', Type: 'Required', ResponseStatus: 'NotResponded' },
+        ],
+        MyResponseStatus: 'NotResponded',
+        MeetingMessageType: 'Request',
+        CanRespond: true,
+      };
+      const msgEntity = createEntityStub({
+        ID: MSG_INVITE_ID,
+        ThreadID: THR_INVITE_ID,
+        AccountID: ACCT_OUTLOOK_ID,
+        ProviderMessageID: 'graph-msg-3',
+        IsDraft: false,
+        MetadataJSON: JSON.stringify({ meetingInvite: initialInvite }),
+      });
+      msgEntity.Save = vi.fn(async () => false);
+      msgEntity.LatestResult = { CompleteMessage: 'Transient DB deadlock' };
+      const thrEntity = createEntityStub({
+        ID: THR_INVITE_ID,
+        AccountID: ACCT_OUTLOOK_ID,
+        OwnerUserID: USER_CLAIRE_ID,
+        ProviderThreadID: 'conv-icf-3',
+      });
+      const acctEntity = createEntityStub({
+        ID: ACCT_OUTLOOK_ID,
+        ChannelTypeID: CT_OUTLOOK_ID,
+        OwnerUserID: USER_CLAIRE_ID,
+        DisplayLabel: 'Claire Outlook',
+        AddressOrHandle: 'claire@cheese-federation.org',
+        AccountScope: 'Personal',
+        IsActive: true,
+      });
+      const ctEntity = createEntityStub({
+        ID: CT_OUTLOOK_ID,
+        Name: 'OutlookGraph',
+        DriverClass: 'OutlookGraph',
+        IsActive: true,
+      });
+      const mockProvider = {
+        CurrentUser: user,
+        EntityByName: () => undefined,
+        RunView: vi.fn(async (params: { EntityName: string }) => {
+          if (params.EntityName === 'MJ: Inbox Messages') return { Success: true, Results: [msgEntity] };
+          if (params.EntityName === 'MJ: Inbox Accounts') return { Success: true, Results: [acctEntity] };
+          if (params.EntityName === 'MJ: Inbox Channel Types') return { Success: true, Results: [ctEntity] };
+          return { Success: true, Results: [] };
+        }),
+      } as unknown as IMetadataProvider;
+
+      const service = new InboxService({ HmacSecret: TEST_HMAC_SECRET });
+      vi.spyOn(service.ChannelRegistry, 'ResolveDriver').mockReturnValue({
+        DriverClass: 'OutlookGraph',
+        RespondToCalendarEvent: vi.fn(async () => ({
+          Success: true,
+          EventID: 'AAMk-evt-icf-savefail-03',
+          Response: 'Accept' as const,
+        })),
+      } as unknown as ReturnType<InboxService['ChannelRegistry']['ResolveDriver']>);
+      vi.spyOn(service, 'LoadAccessibleThread').mockResolvedValue({
+        Thread: thrEntity as unknown as BaseEntity as never,
+        IsSharedGrant: false,
+      });
+
+      const res = await service.RespondToMeetingInvite(mockProvider, user, {
+        MessageID: MSG_INVITE_ID,
+        Response: 'Accept',
+      });
+
+      expect(res.Success).toBe(true);
+      expect(res.PropagatedToSource).toBe(true);
+      expect(res.MeetingInvite?.MyResponseStatus).toBe('Accepted');
+      expect(res.Warning).toContain('local cache sync failed');
+    });
   });
 });

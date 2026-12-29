@@ -306,4 +306,40 @@ describe('Meeting Invite Scheduling Card & Thread Preview DOM behavior', () => {
       host.remove();
     }
   });
+
+  it('supersedes an optimistic RSVP override when newer synced data arrives on the same message', async () => {
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const onRespond = vi.fn(async () => ({
+      Success: true,
+      MessageID: 'msg-icf-invite-1',
+      PropagatedToSource: true,
+      MeetingInvite: makeInvite({ MyResponseStatus: 'Accepted' }),
+    }));
+
+    const ctrl = new MJInboxThreadDetailController({
+      Thread: makeInviteThread(makeInvite({ MyResponseStatus: 'NotResponded' })),
+      AccountAddress: 'claire@cheese-federation.org',
+      OnRespondToMeetingInvite: onRespond,
+    });
+    ctrl.Mount(host);
+
+    try {
+      const acceptBtn = host.querySelector<HTMLButtonElement>(
+        '[data-testid="inbox-meeting-rsvp-accept-msg-icf-invite-1"]',
+      );
+      acceptBtn!.click();
+      await new Promise((r) => setTimeout(r, 0));
+      expect(host.querySelector('[data-testid="inbox-meeting-status-msg-icf-invite-1"]')?.textContent).toBe('Accepted');
+
+      // Later sync updates the message (e.g., user declined directly in Outlook)
+      ctrl.Update({
+        Thread: makeInviteThread(makeInvite({ MyResponseStatus: 'Declined' })),
+      });
+      expect(host.querySelector('[data-testid="inbox-meeting-status-msg-icf-invite-1"]')?.textContent).toBe('Declined');
+    } finally {
+      ctrl.Destroy();
+      host.remove();
+    }
+  });
 });

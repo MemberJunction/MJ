@@ -2048,26 +2048,32 @@ export class MJInboxWorkspaceController {
       };
     }
     const res = await this.callbacks.OnRespondToMeetingInvite(request);
-    if (res.Success && res.MeetingInvite) {
+    if ((res.Success || res.PropagatedToSource) && res.MeetingInvite) {
       const updatedInvite = res.MeetingInvite;
       let changed = false;
       const nextThreads = this.data.Threads.map((t) => {
         const hasMsg = t.Messages.some((m) => InboxIdsEqual(m.ID, request.MessageID));
         if (!hasMsg) return t;
         changed = true;
+        const nextMessages = t.Messages.map((m) =>
+          InboxIdsEqual(m.ID, request.MessageID) ? { ...m, MeetingInvite: updatedInvite } : m,
+        );
+        const latestInvite = [...nextMessages].reverse().find((m) => m.MeetingInvite)?.MeetingInvite ?? null;
         return {
           ...t,
-          MeetingInvite: updatedInvite,
-          Messages: t.Messages.map((m) =>
-            InboxIdsEqual(m.ID, request.MessageID) ? { ...m, MeetingInvite: updatedInvite } : m,
-          ),
+          MeetingInvite: latestInvite,
+          Messages: nextMessages,
         };
       });
       if (changed) {
         this.data = { ...this.data, Threads: nextThreads };
         this.syncView(false);
       }
-      this.pushToast(`Meeting ${updatedInvite.MyResponseStatus.toLowerCase()}.`, 'success');
+      if (res.Warning) {
+        this.pushToast(res.Warning, 'warning');
+      } else {
+        this.pushToast(`Meeting ${updatedInvite.MyResponseStatus.toLowerCase()}.`, 'success');
+      }
     }
     return res;
   }

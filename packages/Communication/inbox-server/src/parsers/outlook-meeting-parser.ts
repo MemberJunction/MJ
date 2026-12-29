@@ -86,7 +86,6 @@ export interface ParseOutlookGraphEventOptions {
   SelfEmail?: string | null;
   FallbackSubject?: string | null;
   FallbackBodyText?: string | null;
-  IsOrgShared?: boolean;
 }
 
 /**

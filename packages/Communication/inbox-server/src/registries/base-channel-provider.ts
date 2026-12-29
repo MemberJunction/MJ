@@ -3760,7 +3760,6 @@ export class OutlookGraphInboxProvider extends AudienceAwareChannelProviderBase 
       fetched.Messages,
       fetched.SourceMetadataByMessageId,
       attachmentsByMessageId,
-      ctx.Account.AccountScope === 'Org Shared',
     );
     const sentFolderIds = await resolveSentFolderIdsForMailSync(
       driver,
@@ -4950,9 +4949,23 @@ function buildGraphEventsBaseUrl(messagesBaseUrl: string): string {
   return `${GRAPH_V1_BASE_URL}/me/events`;
 }
 
+const OUTLOOK_MEETING_INVITE_FETCH_CONCURRENCY = 4; // bounds parallel Graph eventMessage lookups to avoid 429 throttling during backfills
+
+const GRAPH_EXPANDED_EVENT_SELECT =
+  'id,iCalUId,subject,start,end,isAllDay,isCancelled,location,onlineMeeting,attendees,organizer,responseStatus,recurrence';
+
+function isGraphEventMessageRequestSource(raw: unknown): boolean {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return false;
+  const rawType = (raw as Record<string, unknown>)['@odata.type'];
+  if (typeof rawType !== 'string') return false;
+  const lower = rawType.trim().toLowerCase();
+  return lower === '#microsoft.graph.eventmessagerequest' || lower.endsWith('.eventmessagerequest');
+}
+
 async function fetchGraphEventMessageWithFallback(
   endpoint: GraphRestEndpointInfo,
   providerMessageId: string,
+  rawEventMessage?: unknown,
 ): Promise<unknown | null> {
   const headers: Record<string, string> = {
     Authorization: `Bearer ${endpoint.AccessToken}`,
@@ -4960,17 +4973,32 @@ async function fetchGraphEventMessageWithFallback(
     Prefer: 'IdType="ImmutableId"',
   };
   const encodedId = encodeURIComponent(providerMessageId);
+
+  if (isGraphEventMessageRequestSource(rawEventMessage)) {
+    const requestCastBase = `${endpoint.MessagesBaseUrl}/${encodedId}/microsoft.graph.eventMessageRequest`;
+    const requestExpandedUrl =
+      `${requestCastBase}?$select=meetingMessageType,meetingRequestType,isAllDay,startDateTime,endDateTime,location,recurrence` +
+      `&$expand=event($select=${GRAPH_EXPANDED_EVENT_SELECT})`;
+    const requestExpandedRes = await fetch(requestExpandedUrl, { method: 'GET', headers });
+    if (requestExpandedRes.ok) {
+      return (await requestExpandedRes.json()) as unknown;
+    }
+    if (requestExpandedRes.status !== 400 && requestExpandedRes.status !== 404) {
+      return null;
+    }
+  }
+
   const castBase = `${endpoint.MessagesBaseUrl}/${encodedId}/microsoft.graph.eventMessage`;
   const expandedUrl =
-    `${castBase}?$select=meetingMessageType,startDateTime,endDateTime,location` +
-    `&$expand=event($select=id,subject,start,end,isAllDay,location,onlineMeeting,attendees,organizer,responseStatus,recurrence)`;
+    `${castBase}?$select=meetingMessageType,isAllDay,startDateTime,endDateTime,location,recurrence` +
+    `&$expand=event($select=${GRAPH_EXPANDED_EVENT_SELECT})`;
 
   const expandedRes = await fetch(expandedUrl, { method: 'GET', headers });
   if (expandedRes.ok) {
     return (await expandedRes.json()) as unknown;
   }
   if (expandedRes.status === 400 || expandedRes.status === 404) {
-    const simpleUrl = `${castBase}?$select=meetingMessageType,startDateTime,endDateTime,location`;
+    const simpleUrl = `${castBase}?$select=meetingMessageType,isAllDay,startDateTime,endDateTime,location`;
     const simpleRes = await fetch(simpleUrl, { method: 'GET', headers });
     if (simpleRes.ok) {
       return (await simpleRes.json()) as unknown;
@@ -5023,11 +5051,14 @@ async function fetchOutlookMeetingInvitesBatch(
   messages: ReadonlyArray<GetMessageMessage>,
   sourceMetadataByMessageId: Map<string, ExtractedSourceItemMetadata>,
   attachmentsByMessageId: Map<string, PersistedInboxAttachmentMetadata[]> | undefined,
-  isOrgShared: boolean,
 ): Promise<Map<string, InboxMeetingInviteModel>> {
   const result = new Map<string, InboxMeetingInviteModel>();
-  const endpointRes = await resolveGraphRestEndpoint(ctx);
-  const endpoint = endpointRes.Ok ? endpointRes.Endpoint : null;
+  const candidates: Array<{
+    MessageID: string;
+    Raw: GetMessageMessage;
+    SourceMeta: ExtractedSourceItemMetadata | undefined;
+    IcsAttachment: PersistedInboxAttachmentMetadata | undefined;
+  }> = [];
 
   for (const raw of messages) {
     const id = raw.ExternalSystemRecordID?.trim();
@@ -5035,35 +5066,53 @@ async function fetchOutlookMeetingInvitesBatch(
     const sourceMeta = sourceMetadataByMessageId.get(id);
     const icsAttachment = (attachmentsByMessageId?.get(id) ?? []).find(isIcsAttachmentCandidate);
     if (!sourceMeta?.IsEventMessage && !icsAttachment) continue;
-
-    try {
-      let invite: InboxMeetingInviteModel | null = null;
-      if (sourceMeta?.IsEventMessage) {
-        const fetchedEventMsg = endpoint
-          ? await fetchGraphEventMessageWithFallback(endpoint, id)
-          : null;
-        invite = ParseOutlookGraphEventMessage(fetchedEventMsg ?? sourceMeta.RawEventMessage, {
-          SelfEmail: mailbox,
-          FallbackSubject: raw.Subject,
-          FallbackBodyText: raw.Body,
-          IsOrgShared: isOrgShared,
-        });
-      }
-      if (!invite && icsAttachment) {
-        const icsText = await downloadOutlookIcsText(driver, credentials, mailbox, id, icsAttachment, endpoint);
-        if (icsText) {
-          invite = ParseIcsCalendarInvite(icsText, { SelfEmail: mailbox });
-        }
-      }
-      if (invite) {
-        result.set(id, invite);
-      }
-    } catch (err) {
-      LogError(
-        `Inbox OutlookGraph meeting invite parse warning for '${id}' (non-fatal): ${err instanceof Error ? err.message : String(err)}`,
-      );
-    }
+    candidates.push({ MessageID: id, Raw: raw, SourceMeta: sourceMeta, IcsAttachment: icsAttachment });
   }
+
+  if (candidates.length === 0) {
+    return result;
+  }
+
+  const endpointRes = await resolveGraphRestEndpoint(ctx);
+  const endpoint = endpointRes.Ok ? endpointRes.Endpoint : null;
+
+  let cursor = 0;
+  const workerCount = Math.min(OUTLOOK_MEETING_INVITE_FETCH_CONCURRENCY, candidates.length);
+  const workers = Array.from({ length: workerCount }, async () => {
+    while (cursor < candidates.length) {
+      const idx = cursor++;
+      const candidate = candidates[idx];
+      if (!candidate) break;
+      const { MessageID: id, Raw: raw, SourceMeta: sourceMeta, IcsAttachment: icsAttachment } = candidate;
+      try {
+        let invite: InboxMeetingInviteModel | null = null;
+        if (sourceMeta?.IsEventMessage) {
+          const fetchedEventMsg = endpoint
+            ? await fetchGraphEventMessageWithFallback(endpoint, id, sourceMeta.RawEventMessage)
+            : null;
+          invite = ParseOutlookGraphEventMessage(fetchedEventMsg ?? sourceMeta.RawEventMessage, {
+            SelfEmail: mailbox,
+            FallbackSubject: raw.Subject,
+            FallbackBodyText: raw.Body,
+          });
+        }
+        if (!invite && icsAttachment) {
+          const icsText = await downloadOutlookIcsText(driver, credentials, mailbox, id, icsAttachment, endpoint);
+          if (icsText) {
+            invite = ParseIcsCalendarInvite(icsText, { SelfEmail: mailbox });
+          }
+        }
+        if (invite) {
+          result.set(id, invite);
+        }
+      } catch (err) {
+        LogError(
+          `Inbox OutlookGraph meeting invite parse warning for '${id}' (non-fatal): ${err instanceof Error ? err.message : String(err)}`,
+        );
+      }
+    }
+  });
+  await Promise.all(workers);
   return result;
 }
 
@@ -9555,7 +9604,6 @@ export class SharedMailboxInboxProvider extends AudienceAwareChannelProviderBase
       fetched.Messages,
       fetched.SourceMetadataByMessageId,
       attachmentsByMessageId,
-      true,
     );
     const sentFolderIds = await resolveSentFolderIdsForMailSync(
       driver,
