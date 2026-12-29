@@ -717,6 +717,8 @@ describe('Restricted-Data Entitlement Guard across Renditions, Collections, and 
                         return okResult(matched);
                     }
                     if (params.EntityName === 'MJ: Artifact Renditions') {
+                        // None of these media renditions has a page-embed recipe.
+                        if (filter.includes("RecipeKey LIKE 'page-embed:%'")) return emptyResult();
                         if (!stored) {
                             return emptyResult();
                         }
@@ -961,6 +963,8 @@ describe('Restricted-Data Entitlement Guard across Renditions, Collections, and 
                         return okResult(artifacts.filter((a) => filter.includes(a.ID)));
                     }
                     if (params.EntityName === 'MJ: Artifact Renditions') {
+                        // None of these media renditions has a page-embed recipe.
+                        if (filter.includes("RecipeKey LIKE 'page-embed:%'")) return emptyResult();
                         const allRows = unflaggedRow ? [stored, unflaggedRow] : [stored];
                         const matched = allRows.filter((row) => {
                             if (filter.includes(`ID <> '${row.ID}'`)) {
@@ -1759,6 +1763,8 @@ describe('Restricted-Data Entitlement Guard across Renditions, Collections, and 
                         );
                     }
                     if (params.EntityName === 'MJ: Artifact Renditions') {
+                        // None of these media renditions has a page-embed recipe.
+                        if (filter.includes("RecipeKey LIKE 'page-embed:%'")) return emptyResult();
                         const filtered = rows.filter((r) => {
                             if (filter.includes(`ID <> '${r.ID}'`)) {
                                 return false;

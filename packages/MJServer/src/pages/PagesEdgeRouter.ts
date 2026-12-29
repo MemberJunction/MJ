@@ -10,18 +10,21 @@
  * 6. runs `PublicEdgeGuard` (the page's `MJ: Public Endpoints` policy, or a default page policy);
  * 7. assigns the split-test variant BEFORE any HTML exists (no flash of original content);
  * 8. resolves the pinned BrandKit version and compiles `--mj-page-*` tokens;
- * 9. renders with a fresh nonce and a strict CSP;
+ * 9. renders with a hash CSP for static artifacts or a fresh nonce for dynamic content;
  * 10. records a consent-aware `Page View` engagement event after the response is sent.
  *
  * `HEAD` requests are strictly read-only: no visitor creation, no split-test assignment or
  * exposure, no session minting, no `Set-Cookie`, and no engagement event.
  * @module @memberjunction/server/pages
  */
+import { SnapshotDigest } from '../artifactHosting/ArtifactSnapshotSigner.js';
+import { ServeBoundMedia } from '../rest/BoundMediaStream.js';
+import { CompiledPageCache, IsPublishedPair, MatchesPageETag, StaticPageCacheControl, VerifiedPageModels, type RenderedPage } from './pageArtifactDelivery.js';
 import { randomBytes } from 'node:crypto';
 import express, { type Request, type Response, type Router } from 'express';
 import { LogError, type UserInfo } from '@memberjunction/core';
 import type { MJPageDomainEntity, MJPageEntity, MJPageVersionEntity } from '@memberjunction/core-entities';
-import { UUIDsEqual } from '@memberjunction/global';
+import { IsValidUUID, TrimTrailingSlashes, UUIDsEqual } from '@memberjunction/global';
 import {
     BlockRegistry,
     BuildPageCspHeader,
@@ -32,6 +35,7 @@ import {
     NormalizeCspOrigin,
     ParseAndSanitizePageSpec,
     RenderPageDocument,
+    type ArtifactRenderModel,
     type IPageConfiguration,
     type IPageSpec,
 } from '@memberjunction/public-pages-core';
@@ -125,6 +129,12 @@ export interface PagesEdgeRouterOptions {
     TrustForwardedHost?: boolean;
     /** Absolute or site-relative beacon URL (default `/pages/_beacon`). */
     BeaconURL?: string;
+    /** MJAPI base path prefix without trailing slash (e.g. `''` or `'/api'`). Injected from `ApiRootPath()` at mount time. */
+    ApiBasePath?: string;
+    /** Absolute public URL of the mounted `/pages` root (injected from `ApiRoute(PAGES_MOUNT_PATH, { absolute: true })`). */
+    PublicPagesBaseURL?: string;
+    /** Trusted MJ Explorer base URL used for Authenticated/Both `Open in MemberJunction` links. */
+    ExplorerBaseUrl?: string;
     /** Island module origins allowed for every page (merged with each version's `AllowedIslandOrigins`). */
     AllowedIslandOrigins?: readonly string[];
     /** Nonce generator (default `crypto.randomBytes(16).toString('base64')`). */
@@ -162,6 +172,7 @@ class PageHttpError extends Error {
 
 /** Server-side renderer for published MJ Pages. */
 export class PagesEdgeRouter {
+    private readonly compiled = new CompiledPageCache();
     private readonly guard: PublicEdgeGuard;
     private readonly assigner: IPagesSplitTestAssigner;
     private readonly brandResolver: IPagesBrandResolver;
@@ -169,6 +180,9 @@ export class PagesEdgeRouter {
     private readonly enrichers: readonly IPageViewEnricher[];
     private readonly registry: BlockRegistry;
     private readonly widgetTypesCacheTtlMs: number;
+    private readonly apiBasePath: string;
+    private readonly publicPagesBaseURL: string | null;
+    private readonly explorerBaseUrl: string | undefined;
     private readonly beaconURL: string;
     private readonly pendingWrites = new Set<Promise<void>>();
 
@@ -180,12 +194,21 @@ export class PagesEdgeRouter {
         this.enrichers = options.PageViewEnrichers ?? [];
         this.registry = options.Registry ?? BlockRegistry.Default;
         this.widgetTypesCacheTtlMs = options.WidgetTypesCacheTtlMs ?? PagesDataAccess.DEFAULT_WIDGET_TYPES_CACHE_TTL_MS;
-        this.beaconURL = options.BeaconURL ?? `${PAGES_MOUNT_PATH}${PAGES_BEACON_PATH}`;
+        this.apiBasePath = TrimTrailingSlashes((options.ApiBasePath ?? process.env['MJAPI_BASE_PATH'] ?? '').trim());
+        const envPublic = process.env['MJAPI_PUBLIC_URL']?.trim();
+        this.publicPagesBaseURL = options.PublicPagesBaseURL
+            ? TrimTrailingSlashes(options.PublicPagesBaseURL.trim())
+            : envPublic
+                ? `${TrimTrailingSlashes(envPublic)}${PAGES_MOUNT_PATH}`
+                : null;
+        this.explorerBaseUrl = options.ExplorerBaseUrl ?? process.env['MJ_MAGIC_LINK_EXPLORER_URL']?.trim();
+        this.beaconURL = options.BeaconURL ?? `${this.apiBasePath}${PAGES_MOUNT_PATH}${PAGES_BEACON_PATH}`;
     }
 
     /** Express router: beacon, explicit-domain routes, verified-domain root, and slug paths. */
     public CreateRouter(): Router {
         const router = express.Router();
+        router.get('/_media/:pageVersionID/:blockID', (req, res) => this.HandleMedia(req, res));
         router.post(PAGES_BEACON_PATH, express.text({ type: ['text/plain', 'application/json'], limit: BEACON_BODY_LIMIT }), (req, res) => this.track(this.HandleBeacon(req, res)));
         router.get('/domain/:hostname', (req, res) => this.HandlePage(req, res, { ExplicitHost: readHostParam(req), Segments: [] }));
         router.get('/domain/:hostname/*path', (req, res) => this.HandlePage(req, res, { ExplicitHost: readHostParam(req), Segments: readWildcard(req) }));
@@ -219,6 +242,55 @@ export class PagesEdgeRouter {
         }
     }
 
+    public async HandleMedia(req: Request, res: Response): Promise<void> {
+        res.setHeader('Cache-Control', 'no-store');
+        res.setHeader('X-Content-Type-Options', 'nosniff');
+        try {
+            const { pageVersionID, blockID } = req.params;
+            const occurrence = req.query.asset ?? 'root';
+            if (typeof pageVersionID !== 'string' || !IsValidUUID(pageVersionID) || typeof blockID !== 'string' ||
+                typeof occurrence !== 'string' || !/^(?:root|asset-\d+)$/.test(occurrence)) throw new Error('Invalid media request.');
+            const context = await this.createRequestContext();
+            if (!context) throw new Error('Missing context.');
+            const data = new PagesDataAccess(context.Provider, context.ContextUser);
+            const version = await data.LoadVersion(pageVersionID);
+            const page = version && await data.LoadPage(version.PageID);
+            if (!version || !page || !IsPublishedPair(page, version)) throw new Error('Unavailable.');
+            const endpointRow = await data.FindPublicEndpoint(page.ID, page.PageDomainID);
+            const endpoint = endpointRow ? ParsePublicEndpointRecord(endpointRow) : BuildDefaultPageEndpoint(page);
+            const guard = await this.guard.EvaluateRequest(req, { Endpoint: endpoint, SkipWriteBotChecks: true, AllowedMethods: ['GET', 'HEAD'], Provider: context.Provider });
+            if (!guard.Allowed || guard.PreflightHandled) { this.sendGuardDecision(res, guard); return; }
+            for (const [key, value] of Object.entries(guard.Headers)) res.setHeader(key, value);
+            res.setHeader('Cache-Control', 'no-store');
+            const registry = await this.resolveRegistry(data);
+            const read = async (current: MJPageVersionEntity, owner: MJPageEntity) => {
+                if (!IsPublishedPair(owner, current) || !UUIDsEqual(current.ID, pageVersionID)) return undefined;
+                const resolved = this.toResolvedPage(null, owner, current, registry);
+                return (await VerifiedPageModels(data, resolved, this.now())).Evidence.get(blockID);
+            };
+            const payload = await read(version, page);
+            if (!payload || payload.Approval.Audience === 'Authenticated') throw new Error('Unavailable.');
+            if (Object.hasOwn(payload.SvgAssets, occurrence)) {
+                const svg = payload.SvgAssets[occurrence];
+                res.setHeader('Content-Type', 'image/svg+xml');
+                res.setHeader('Content-Security-Policy', "default-src 'none'; style-src 'unsafe-inline'; sandbox");
+                // fls-guard: only the signed isolated static SVG for this occurrence
+                res.status(200).end(req.method === 'HEAD' ? undefined : svg);
+                return;
+            }
+            const asset = payload.Media.find(item => item.OccurrenceKey === occurrence);
+            if (!asset) throw new Error('Unavailable.');
+            await ServeBoundMedia(req, res, context.Provider, asset, async () => {
+                const [current, owner] = await Promise.all([data.LoadVersion(pageVersionID), data.LoadPage(page.ID)]);
+                const fresh = current && owner && await read(current, owner);
+                return !!fresh && fresh.Media.some(item => item.OccurrenceKey === occurrence && SnapshotDigest(item) === SnapshotDigest(asset));
+            });
+        } catch {
+            if (res.headersSent) res.destroy();
+            else res.status(404).end();
+        }
+    }
+
     private async renderPage(req: Request, res: Response, target: PageRouteTarget, context: PagesRequestContext): Promise<void> {
         const data = new PagesDataAccess(context.Provider, context.ContextUser);
         const hostname = target.ExplicitHost ?? ResolveRequestHostname(req, this.options.TrustForwardedHost === true);
@@ -234,7 +306,7 @@ export class PagesEdgeRouter {
             this.sendGuardDecision(res, guard);
             return;
         }
-        await this.renderAllowed(req, res, { Data: data, Context: context, Resolved: resolved, Endpoint: endpoint, Guard: guard, Hostname: hostname, Registry: registry });
+        await this.renderAllowed(req, res, { Data: data, Context: context, Resolved: resolved, Endpoint: endpoint, Guard: guard, Hostname: hostname, Registry: registry, Path: target.Segments.join('/') });
     }
 
     private async renderAllowed(req: Request, res: Response, state: RenderState): Promise<void> {
@@ -253,9 +325,9 @@ export class PagesEdgeRouter {
         const assigned = await this.assignVariant(req, state.Context, state.Data, resolved.Page, { VisitorID: visitorID, IsMachine: isMachine, Mutates: mutates }, consent, cookies, setCookies);
         const assignment = await this.resolveAssignedVariantID(state.Data, assigned);
         const sessionID = mutates ? this.resolveSession(req, consent, isMachine, cookies, setCookies) : null;
-        const brand = await this.resolveBrand(state.Context, resolved);
-        const nonce = this.options.GenerateNonce?.() ?? randomBytes(NONCE_BYTES).toString('base64');
-        const html = this.renderDocument(req, state, { Consent: consent, IsMachine: isMachine, Assignment: assignment, SessionID: sessionID, Brand: brand, Nonce: nonce });
+        const [brand, delivery] = await Promise.all([
+            this.resolveBrand(state.Context, resolved), VerifiedPageModels(state.Data, resolved, this.now())
+        ]);
         const personalized = IsPersonalizedPageResponse({
             Page: resolved.Page,
             Cookies: cookies,
@@ -264,8 +336,35 @@ export class PagesEdgeRouter {
             VisitorID: visitorID,
             HasAttribution: HasAttributionParams(ExtractPageAttribution(req)),
         });
+        const staticCandidate = delivery.HasEmbeds && delivery.Complete && !personalized &&
+            resolved.Page.ConfigurationObject?.EnableBeacon !== true && !ReadRequestHeader(req, 'authorization');
+        const inputs: RenderInputs = { Consent: consent, IsMachine: isMachine, Assignment: assignment, SessionID: sessionID, Brand: brand,
+            ArtifactModels: delivery.Models, Static: staticCandidate };
+        const render = () => this.renderDocument(state, inputs);
+        const canonical = this.canonicalURL(state);
+        const html = staticCandidate ? this.compiled.Render(resolved.Version.ID + ':' + (assignment?.VariantKey ?? ''), {
+            Spec: resolved.Spec, Models: delivery.Models, Canonical: canonical, Brand: brand, Frames: state.Endpoint.AllowedFrameDomains,
+            Title: resolved.Version.Title ?? resolved.Page.Name, Description: resolved.Version.MetaDescription, Robots: resolved.Page.RobotsPolicy,
+            Icon: resolved.Domain?.ConfigurationObject?.FaviconURL, Origins: resolved.Version.ConfigurationObject?.AllowedIslandOrigins,
+            Explorer: this.explorerBaseUrl, BasePath: this.apiBasePath
+        }, this.now().getTime(), render) : render();
         this.writeResponseHeaders(res, state, html.Csp, personalized, setCookies);
-        res.status(200).type('html').send(html.Html);
+        if (delivery.HasEmbeds) {
+            res.setHeader('Cache-Control', html.ETag ? StaticPageCacheControl(resolved.Version.ConfigurationObject?.CacheTTLSeconds) : 'private, no-store');
+            res.setHeader('Vary', html.ETag ? 'Authorization, Cookie, Origin, Accept-Encoding' : 'Authorization, Cookie, Origin');
+            if (html.ETag) {
+                res.setHeader('ETag', html.ETag);
+                if (MatchesPageETag(req.headers['if-none-match'], html.ETag)) { res.status(304).end(); return; }
+            }
+            // Avoid Express generating its own validator or overriding the authorization decision.
+            res.status(200).type('html');
+            res.setHeader('Content-Length', String(Buffer.byteLength(html.Html)));
+            // fls-guard: sanitized page HTML contains only verified public projection DTOs
+            res.end(req.method === 'HEAD' ? undefined : html.Html);
+        } else {
+            // fls-guard: public page content sanitized by RenderPageDocument
+            res.status(200).type('html').send(html.Html);
+        }
         if (mutates) {
             this.track(this.recordPageView(req, state, { Consent: consent, IsMachine: isMachine, Assignment: assignment, SessionID: sessionID, VisitorID: visitorID }));
         }
@@ -333,7 +432,7 @@ export class PagesEdgeRouter {
                 throw new PageHttpError(404, 'Page not found.');
             }
             const version = await data.LoadVersion(page.CurrentPublishedVersionID);
-            if (version && version.Status === 'Published' && UUIDsEqual(version.PageID, page.ID)) {
+            if (version && IsPublishedPair(page, version)) {
                 return this.toResolvedPage(domain, page, version, registry);
             }
             // The page and its version are separate reads: a publish that commits between them
@@ -520,19 +619,31 @@ export class PagesEdgeRouter {
         }
     }
 
-    private renderDocument(req: Request, state: RenderState, render: RenderInputs): { Html: string; Csp: string } {
+    private canonicalURL(state: RenderState): string {
+        const { Page, Domain } = state.Resolved;
+        const configured = Page.ConfigurationObject?.CanonicalURL?.trim();
+        if (configured) return configured;
+        if (Domain) return 'https://' + Domain.Hostname + '/' + state.Path;
+        if (this.publicPagesBaseURL) return this.publicPagesBaseURL + '/' + state.Path;
+        return this.apiBasePath + PAGES_MOUNT_PATH + '/' + state.Path;
+    }
+
+    private renderDocument(state: RenderState, render: RenderInputs): RenderedPage {
         const { Page: page, Version: version, Domain: domain, Spec: spec } = state.Resolved;
         const islandOrigins = [...(this.options.AllowedIslandOrigins ?? []), ...(version.ConfigurationObject?.AllowedIslandOrigins ?? [])];
-        const pageURL = BuildPageURL(req.protocol, state.Hostname, req.originalUrl ?? req.url);
+        const pageURL = this.canonicalURL(state);
         const doc = RenderPageDocument({
             Spec: spec,
             Title: version.Title ?? page.Name,
             MetaDescription: version.MetaDescription,
             VariantKey: render.Assignment?.VariantKey ?? null,
-            Nonce: render.Nonce,
+            Nonce: render.Static ? undefined : this.options.GenerateNonce?.() ?? randomBytes(NONCE_BYTES).toString('base64'),
+            CspMode: render.Static ? 'hash' : 'nonce',
+            ArtifactModels: render.ArtifactModels,
+            ExplorerBaseUrl: this.explorerBaseUrl,
             Brand: { Style: render.Brand?.Style ?? null, WebTokens: render.Brand?.WebTokens ?? null },
             Seo: {
-                CanonicalURL: page.ConfigurationObject?.CanonicalURL ?? pageURL,
+                CanonicalURL: pageURL,
                 RobotsPolicy: page.RobotsPolicy,
                 FaviconURL: domain?.ConfigurationObject?.FaviconURL ?? null,
             },
@@ -550,6 +661,11 @@ export class PagesEdgeRouter {
             Registry: state.Registry,
             PageID: page.ID,
         });
+        const base = this.apiBasePath;
+        const html = base && doc.HasMediaArtifactEmbeds ? doc.Html.replaceAll('src="' + PAGES_MOUNT_PATH + '/_media/',
+            'src="' + base + PAGES_MOUNT_PATH + '/_media/') : doc.Html;
+        // The same document can be compressed differently in transit.
+        if (doc.CspMode === 'hash') return { Html: html, Csp: doc.ContentSecurityPolicy, ETag: 'W/"mjpage-' + SnapshotDigest(html) + '"' };
         const beaconOrigin = NormalizeCspOrigin(this.beaconURL);
         const csp = BuildPageCspHeader({
             Nonce: doc.Nonce,
@@ -557,8 +673,10 @@ export class PagesEdgeRouter {
             AllowedIslandOrigins: islandOrigins,
             ConnectOrigins: beaconOrigin ? [beaconOrigin] : [],
             AllowSameOriginFrames: doc.Islands.length > 0,
+            AllowMediaSelf: doc.HasMediaArtifactEmbeds,
+            AllowInlineStyleAttr: doc.HasSlideArtifactEmbeds,
         });
-        return { Html: doc.Html, Csp: csp };
+        return { Html: html, Csp: csp };
     }
 
     private writeResponseHeaders(res: Response, state: RenderState, csp: string, personalized: boolean, setCookies: string[]): void {
@@ -732,6 +850,7 @@ export class PagesEdgeRouter {
 
 /** State shared across the render steps of one request. */
 interface RenderState {
+    Path: string;
     Data: PagesDataAccess;
     Context: PagesRequestContext;
     Resolved: ResolvedPage;
@@ -747,7 +866,8 @@ interface RenderInputs {
     Assignment: PageVariantAssignment | null;
     SessionID: string | null;
     Brand: PageBrandResolution | null;
-    Nonce: string;
+    Static: boolean;
+    ArtifactModels: Record<string, ArtifactRenderModel>;
 }
 
 interface PageViewInputs {

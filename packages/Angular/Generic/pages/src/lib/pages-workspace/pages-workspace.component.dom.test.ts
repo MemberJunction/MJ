@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, Mock, vi } from 'vitest';
 import { ComponentFixture } from '@angular/core/testing';
 import { IMetadataProvider, IRunViewProvider, RunViewParams, RunViewResult, UserInfo } from '@memberjunction/core';
-import { MJPageEntity, MJPageVersionEntity, UserInfoEngine } from '@memberjunction/core-entities';
+import { type CapturePageArtifactSnapshotsInput, MJPageEntity, MJPageVersionEntity, UserInfoEngine } from '@memberjunction/core-entities';
 import { Attr, Capture, Click, CreateFakeProvider, Query, QueryAll, RenderComponentFixture, Text } from '@memberjunction/ng-test-utils';
 import { IPageSpec, MAX_PAGE_SLUG_LENGTH } from '@memberjunction/public-pages-core';
 import {
@@ -201,6 +201,46 @@ describe('PagesWorkspaceComponent (DOM)', () => {
         expect(published).toHaveLength(1);
         expect(published[0]).toMatchObject({ PageID: PAGE_ID, PageVersionID: DRAFT_ID, VersionNumber: 2 });
         expect(Query(fixture, '[data-testid="pw-publish-drawer"]')).toBeNull();
+    });
+
+    it.each([[0, 0], [31, 37], [300, 360], [1000, 360]])('reports the shared-cache window for a %i second TTL', async (ttl, expected) => {
+        const versions = makeVersions(true);
+        Object.assign(versions[0], { ConfigurationObject: { CacheTTLSeconds: ttl } });
+        const { fixture } = await render(versions);
+        fixture.componentInstance.OpenPublishDrawer();
+        fixture.detectChanges();
+        const drawer = Text(fixture, '[data-testid="pw-publish-drawer"]');
+        if (expected) expect(drawer).toContain(`up to ${expected} seconds after withdrawal`);
+        else expect(drawer).not.toContain('Shared caches');
+    });
+
+    it('honors cancellation before capture and emits only after complete capture of the reviewed draft', async () => {
+        const spec: IPageSpec = { SchemaVersion: 1, Blocks: [{ ID: 'brief', Type: 'artifact-embed', Props: {
+            ArtifactID: '76120bbc-33a2-4e46-b472-8dc35cf2ee06', VersionID: '525a31f7-4577-4c41-be3a-b5ce29568bff', Audience: 'Both',
+        } }] };
+        const { fixture, provider } = await render(makeVersions(true, spec));
+        const ws = fixture.componentInstance;
+        const published = Capture(ws.PagePublished);
+        let denied = true;
+        const route = vi.fn(async (_key: string, input: CapturePageArtifactSnapshotsInput) => ({
+            Success: !denied, Output: { Success: !denied, ...input, SpecDigest: input.ExpectedSpecDigest, CapturedBlockIDs: ['brief'] },
+        }));
+        Object.assign(provider, { RouteOperation: route });
+        const veto = ws.BeforePagePublish.subscribe(event => event.Cancel = true);
+        ws.OpenPublishDrawer();
+        await ws.ConfirmPublish();
+        expect(route).not.toHaveBeenCalled();
+        veto.unsubscribe();
+        await ws.ConfirmPublish();
+        expect(route).toHaveBeenCalledOnce();
+        expect(published).toHaveLength(0);
+        expect(ws.PublishMessage).toContain('capture failed');
+        expect(ws.IsPublishPending).toBe(false);
+        denied = false;
+        await ws.ConfirmPublish();
+        expect(published).toHaveLength(1);
+        expect(published[0].ArtifactCapture?.ExpectedSpecDigest).toMatch(/^[a-f0-9]{64}$/);
+        expect(ws.PublishCandidate).toBeNull();
     });
 
     it('blocks publishing a spec with validation errors (javascript: URL)', async () => {

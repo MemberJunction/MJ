@@ -1,9 +1,10 @@
-import { Arg, Ctx, Field, Int, ObjectType, Query, Resolver } from 'type-graphql';
+import { Arg, Ctx, Field, Int, Mutation, ObjectType, Query, Resolver } from 'type-graphql';
 import { type GuestFrozenProvenanceItem } from '@memberjunction/core-entities';
 import { AppContext } from '../types.js';
 import { GetReadOnlyProvider } from '../util.js';
 import {
     ListArtifactGuestShareLinksForOwner,
+    MintGuestMediaForSession,
     ResolveGuestArtifactSnapshotForSession,
     ResolveGuestShareProviderFallback,
 } from '../operations/ArtifactGuestShareServerOperations.js';
@@ -84,6 +85,15 @@ export class PublicArtifactGuestShareResult {
     @Field(() => String, { nullable: true })
     Content?: string;
 
+    @Field(() => Boolean, { nullable: true })
+    HasGuestMedia?: boolean;
+
+    @Field(() => String, { nullable: true })
+    MediaKind?: string;
+
+    @Field(() => String, { nullable: true })
+    MimeType?: string;
+
     @Field(() => String, { nullable: true })
     Configuration?: string;
 
@@ -151,8 +161,32 @@ export class ListArtifactGuestShareLinksResult {
     Links!: ArtifactGuestShareLinkSummaryGQL[];
 }
 
+@ObjectType()
+export class GuestMediaTokenResult {
+    @Field(() => Boolean)
+    Success!: boolean;
+
+    @Field(() => String, { nullable: true })
+    Url?: string;
+
+    @Field(() => Date, { nullable: true })
+    ExpiresAt?: Date;
+
+    @Field(() => String, { nullable: true })
+    MimeType?: string;
+
+    @Field(() => String, { nullable: true })
+    ErrorMessage?: string;
+}
+
 @Resolver()
 export class PublicGuestShareResolver extends ResolverBase {
+    @Mutation(() => GuestMediaTokenResult)
+    public async MintGuestMediaAccessToken(@Ctx() context: AppContext): Promise<GuestMediaTokenResult> {
+        const provider = GetReadOnlyProvider(context.providers, { allowFallbackToReadWrite: true });
+        return MintGuestMediaForSession(context.userPayload, provider, context.ClientIp);
+    }
+
     @Query(() => PublicArtifactGuestShareResult)
     async ResolveGuestArtifactSnapshot(
         @Ctx() context: AppContext,

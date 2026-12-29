@@ -12,8 +12,10 @@ import {
   ViewChild,
   inject,
 } from '@angular/core';
-import { CompositeKey, LogError, RunView } from '@memberjunction/core';
+import { ArtifactPagePublishService, type PagePublishOptions } from '../../../services/artifact-page-publish.service';
+import { CompositeKey, LogError, RunView, type IMetadataProvider, type UserInfo } from '@memberjunction/core';
 import {
+  type PublishArtifactToPageOutput,
   BrandKitEngine,
   MJArtifactVersionEntity,
   MJBrandKitEntity,
@@ -152,6 +154,7 @@ const DRAFT_COMMIT_DEBOUNCE_MS = 450; // 450ms debounce before committing free-t
 })
 export class MediaStudioComponent extends BaseAngularComponent implements OnInit, OnDestroy {
   private readonly cdr = inject(ChangeDetectorRef);
+  private readonly pageService = inject(ArtifactPagePublishService);
   private readonly publishService = inject(MediaStudioPublishService);
   private readonly collabService = inject(DocumentCollaborationService, { optional: true });
 
@@ -294,6 +297,8 @@ export class MediaStudioComponent extends BaseAngularComponent implements OnInit
   public ShowBrandKitPickerModal = false;
   public BrandKitPickerReason: string | null = null;
   public ShowPublishModal = false;
+  public CompletedCut: MediaStudioPublishResult | null = null;
+  public PageResult: PublishArtifactToPageOutput | null = null;
   public PublishMetadata: MediaStudioPublishMetadata | null = null;
   public IsLoadingPublishGovernance = false;
   public IsPublishGovernanceVerified = false;
@@ -745,7 +750,7 @@ export class MediaStudioComponent extends BaseAngularComponent implements OnInit
   }
 
   public OpenPublishModal(targetKind?: MediaStudioPublishTargetKind): void {
-    if (!this.Spec || this._readonly) {
+    if (!this.Spec || this._readonly || this.IsPublishing || this.CompletedCut) {
       return;
     }
     this.PublishError = null;
@@ -761,7 +766,7 @@ export class MediaStudioComponent extends BaseAngularComponent implements OnInit
   }
 
   public OnPublishTargetKindChanged(kind: MediaStudioPublishTargetKind): void {
-    if (!this.Spec || this._readonly) {
+    if (!this.Spec || this._readonly || this.IsPublishing || this.CompletedCut) {
       return;
     }
     this.PublishError = null;
@@ -776,7 +781,7 @@ export class MediaStudioComponent extends BaseAngularComponent implements OnInit
   }
 
   public OnRetryPublishGovernance(): void {
-    if (!this.Spec || !this.PublishMetadata || this._readonly || this.IsLoadingPublishGovernance) {
+    if (!this.Spec || !this.PublishMetadata || this._readonly || this.IsLoadingPublishGovernance || this.IsPublishing || this.PageResult) {
       return;
     }
     this.PublishError = null;
@@ -847,7 +852,7 @@ export class MediaStudioComponent extends BaseAngularComponent implements OnInit
   }
 
   public async OnPublishConfirmed(event: MediaPublishConfirmEvent): Promise<void> {
-    if (!this.Spec || !this.PublishMetadata || this._readonly || this.IsLoadingPublishGovernance) {
+    if (!this.Spec || !this.PublishMetadata || this._readonly || this.IsLoadingPublishGovernance || this.IsPublishing || this.PageResult) {
       return;
     }
     if (!this.IsPublishGovernanceVerified) {
@@ -869,29 +874,36 @@ export class MediaStudioComponent extends BaseAngularComponent implements OnInit
     this.PublishError = null;
     this.cdr.markForCheck();
 
-    const result = await this.publishService.PublishMediaCut({
-      Provider: provider,
-      CurrentUser: currentUser,
-      SourceArtifactID: this._artifactVersion?.ArtifactID || this.Spec.ProjectID,
-      SourceArtifactVersionID: this._artifactVersion?.ID || '',
-      EnvironmentID: this.EnvironmentID || undefined,
-      Title: event.Title,
-      Description: event.Description,
-      Metadata: this.PublishMetadata,
-    });
-
-    if (this.destroyed) {
-      return;
+    const seq = this.publishGovernanceSeq;
+    try {
+      const result = this.CompletedCut ?? await this.publishService.PublishMediaCut({
+        Provider: provider, CurrentUser: currentUser,
+        SourceArtifactID: this._artifactVersion?.ArtifactID || this.Spec.ProjectID,
+        SourceArtifactVersionID: this._artifactVersion?.ID || '',
+        EnvironmentID: this.EnvironmentID || undefined,
+        Title: event.Title, Description: event.Description, Metadata: this.PublishMetadata,
+      });
+      if (this.destroyed || seq !== this.publishGovernanceSeq || this._readonly) return;
+      if (!result.Success) throw new Error(result.ErrorMessage || 'Publish failed.');
+      if (!this.CompletedCut) this.recordCut(result);
+      if (event.Page) await this.publishCutToPage(provider, currentUser, result, event.Page, seq);
+      else this.OnPublishCancelled();
+    } catch (error) {
+      if (!this.destroyed && seq === this.publishGovernanceSeq) {
+        const message = error instanceof Error ? error.message : 'Publish failed.';
+        this.PublishError = this.CompletedCut ? 'Media published. Retry only the Page step. ' + message : message;
+      }
+    } finally {
+      if (!this.destroyed && seq === this.publishGovernanceSeq) {
+        this.IsPublishing = false;
+        this.cdr.markForCheck();
+      }
     }
-    this.IsPublishing = false;
+  }
 
-    if (!result.Success) {
-      this.PublishError = result.ErrorMessage || 'Publish failed.';
-      this.cdr.markForCheck();
-      return;
-    }
-
-    if (this.Spec.MediaKind === 'image' && this.SelectedVariantID) {
+  private recordCut(result: MediaStudioPublishResult): void {
+    this.CompletedCut = result;
+    if (this.Spec?.MediaKind === 'image' && this.SelectedVariantID) {
       const variant = this.Spec.Image.VariantsById[this.SelectedVariantID];
       if (variant) {
         variant.IsPublished = true;
@@ -899,15 +911,25 @@ export class MediaStudioComponent extends BaseAngularComponent implements OnInit
         this.commitCurrentSpec();
       }
     }
-
-    this.ShowPublishModal = false;
     this.LastPublishBanner = `Published "${result.Title}" as a linked ${result.TargetKind} artifact (v${result.ChildVersionNumber ?? 1}).`;
     this.Published.emit(result);
-    this.cdr.markForCheck();
+  }
+
+  private async publishCutToPage(provider: IMetadataProvider, user: UserInfo, result: MediaStudioPublishResult,
+    options: PagePublishOptions, seq: number): Promise<void> {
+    const { ChildArtifactID, ChildArtifactVersionID, RenditionID } = result;
+    if (!ChildArtifactID || !ChildArtifactVersionID || !RenditionID) throw new Error('The published media identifiers are incomplete.');
+    if (this.destroyed || this._readonly || seq !== this.publishGovernanceSeq || provider !== this.ProviderToUse) return;
+    const page = await this.pageService.PublishArtifactToPage(provider, user, {
+      ...options, ArtifactID: ChildArtifactID, VersionID: ChildArtifactVersionID, RenditionID,
+    });
+    if (!this.destroyed && seq === this.publishGovernanceSeq) this.PageResult = page;
   }
 
   public OnPublishCancelled(): void {
     this.ShowPublishModal = false;
+    this.CompletedCut = null;
+    this.PageResult = null;
     this.IsPublishGovernanceVerified = false;
     this.PublishError = null;
     this.cdr.markForCheck();
@@ -2104,6 +2126,9 @@ export class MediaStudioComponent extends BaseAngularComponent implements OnInit
     this.commentLoadSeq++;
     this.lastLoadedArtifactId = this._artifactVersion?.ArtifactID ?? null;
     this.SlotValidationErrors = [];
+    this.publishGovernanceSeq++;
+    this.IsPublishing = false;
+    this.OnPublishCancelled();
     this.LastPublishBanner = null;
     this.IsPublishGovernanceVerified = false;
     this.StatusNotice = null;

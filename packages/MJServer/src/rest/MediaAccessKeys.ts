@@ -73,6 +73,7 @@ export interface MediaAccessImpersonationClaim {
  * permission re-checks and isolates permission-cache entries across sessions sharing one user ID.
  */
 export interface MediaAccessSessionContext {
+  GuestShare?: { InviteID: string; LinkID: string; ArtifactVersionID: string };
   /** True when the token was minted by an anonymous magic-link or public widget guest session. */
   IsMagicLinkAnonymous?: boolean;
   /** Per-session opaque anonymous visitor id (`mj_sid`). */
@@ -97,6 +98,7 @@ export interface MediaAccessSessionContext {
 export interface MediaAccessTokenClaims {
   /** The `MJ: Files` id this token grants streaming access to. */
   fileId: string;
+  ExpiresAtMs?: number;
   /** The id of the user the token was minted for. */
   userId: string;
   /** Discriminator — always {@link MEDIA_ACCESS_TOKEN_TYPE}. */
@@ -106,6 +108,7 @@ export interface MediaAccessTokenClaims {
 }
 
 const ALLOWED_SESSION_CONTEXT_KEYS = new Set<string>([
+  'GuestShare',
   'IsMagicLinkAnonymous',
   'AnonymousVisitorID',
   'SynthesizedRoles',
@@ -295,6 +298,10 @@ export function ComputeMediaSessionContextKey(sessionContext?: MediaAccessSessio
     return '';
   }
   const segments: string[] = [];
+  if (sessionContext.GuestShare) {
+    const guest = sessionContext.GuestShare;
+    segments.push('guest:' + [guest.InviteID, guest.LinkID, guest.ArtifactVersionID].map(normalizeIdOrLower).join(':'));
+  }
   if (sessionContext.IsMagicLinkAnonymous) {
     const roles = (sessionContext.SynthesizedRoles ?? [])
       .map((r) => normalizeIdOrLower(r.RoleID))
@@ -556,6 +563,16 @@ function validateMediaSessionContext(raw: unknown): { Valid: boolean; Value?: Me
     }
     out.Impersonation = imp;
   }
+  if ('GuestShare' in raw) {
+    const guest = raw.GuestShare;
+    if (!IsPlainObject(guest) || !hasOnlyKeys(guest, new Set(['InviteID', 'LinkID', 'ArtifactVersionID'])) ||
+        out.IsMagicLinkAnonymous !== true || out.MagicLinkScope?.ResourceType !== 'Artifacts' ||
+        !IsValidUUID(out.MagicLinkScope.ResourceID ?? '') || out.WidgetID || out.Impersonation || out.APIKeyActingContext || out.APIKeyRowFilters ||
+        typeof guest.InviteID !== 'string' || !IsValidUUID(guest.InviteID) ||
+        typeof guest.LinkID !== 'string' || !IsValidUUID(guest.LinkID) ||
+        typeof guest.ArtifactVersionID !== 'string' || !IsValidUUID(guest.ArtifactVersionID)) return { Valid: false };
+    out.GuestShare = { InviteID: guest.InviteID, LinkID: guest.LinkID, ArtifactVersionID: guest.ArtifactVersionID };
+  }
   return { Valid: true, Value: out };
 }
 
@@ -627,6 +644,7 @@ export class MediaAccessKeyManager extends BaseSingleton<MediaAccessKeyManager> 
     userId: string,
     ttlHours: number = MEDIA_ACCESS_DEFAULT_TTL_HOURS,
     sessionContext?: MediaAccessSessionContext,
+    absoluteExpiryMs?: number,
   ): { Token: string; ExpiresAt: Date } {
     this.ensureSecret();
     const claims: MediaAccessTokenClaims = {
@@ -635,6 +653,11 @@ export class MediaAccessKeyManager extends BaseSingleton<MediaAccessKeyManager> 
       typ: MEDIA_ACCESS_TOKEN_TYPE,
       ...(sessionContext && Object.keys(sessionContext).length > 0 ? { SessionContext: sessionContext } : {}),
     };
+    if (absoluteExpiryMs !== undefined) {
+      const exp = Math.floor(absoluteExpiryMs / 1000);
+      if (!Number.isSafeInteger(exp) || exp * 1000 <= Date.now()) throw new Error('Invalid grant expiry.');
+      return { Token: jwt.sign({ ...claims, exp }, this.secret, { algorithm: 'HS256' }), ExpiresAt: new Date(exp * 1000) };
+    }
     const expiresInSeconds = Math.floor(ttlHours * 3600);
     const token = jwt.sign(claims, this.secret, { algorithm: 'HS256', expiresIn: expiresInSeconds });
     const expiresAt = new Date(Date.now() + expiresInSeconds * 1000);
@@ -723,6 +746,7 @@ export class MediaAccessKeyManager extends BaseSingleton<MediaAccessKeyManager> 
           Valid: true,
           Claims: {
             fileId: d.fileId,
+            ...(validatedCtx.Value?.GuestShare && decoded.exp ? { ExpiresAtMs: decoded.exp * 1000 } : {}),
             userId: d.userId,
             typ: MEDIA_ACCESS_TOKEN_TYPE,
             ...(validatedCtx.Value ? { SessionContext: validatedCtx.Value } : {}),

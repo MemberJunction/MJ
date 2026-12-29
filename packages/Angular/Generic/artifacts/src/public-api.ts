@@ -5,7 +5,10 @@
 // Module
 export * from './lib/artifacts.module';
 
+export * from './lib/components/publish-artifact-to-page/publish-artifact-to-page-dialog.component';
+
 // Services
+export * from './lib/services/artifact-page-publish.service';
 export * from './lib/services/artifact-icon.service';
 export * from './lib/services/artifact-file.service';
 export * from './lib/services/analyze-artifact.service';

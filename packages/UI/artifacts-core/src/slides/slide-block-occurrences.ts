@@ -1,3 +1,5 @@
+import { ReadEmbeddingInstanceOptions } from '../common/embed-policy.js';
+import { BuildPreparedMediaOccurrenceKey } from '../media/prepared-media-playback.js';
 import { ParseDocumentBlocks, SerializeDocumentBlock, type DocumentBlockExecutionResult, type DocumentBlockSpec } from '../docs/document-blocks.js';
 import type { SlideDeckSpec, SlideRegionSpec, SlideSpec } from './slide-deck-engine.js';
 
@@ -28,17 +30,28 @@ export function GetSlideRegionBlocks(region: SlideRegionSpec): DocumentBlockSpec
         if (mirror < 0) blocks.unshift(region.BlockSpec);
         else blocks[mirror] = region.BlockSpec;
     }
-    return blocks;
+    return blocks.map(block => ResolveSlideBlockOptions(region, block));
+}
+
+/** Display-time inheritance only. Authored blocks stay sparse when the region is saved or copied. */
+export function ResolveSlideBlockOptions(region: SlideRegionSpec, block: DocumentBlockSpec): DocumentBlockSpec {
+    const defaults = ReadEmbeddingInstanceOptions(region);
+    if (!Object.keys(defaults).length) return block;
+    return {
+        ...defaults, ...block,
+        ...(defaults.MediaPlayback ? { MediaPlayback: { ...defaults.MediaPlayback, ...block.MediaPlayback } } : {})
+    };
 }
 
 /** Guest decisions always identify a particular occurrence, even for inline blocks. */
 export function SlideBlockOccurrenceKey(slide: SlideSpec, region: SlideRegionSpec, block: DocumentBlockSpec): string {
-    return `${GetOutputPageSource(slide).SlideID}:${region.RegionID}:${block.BlockID}`;
+    return BuildPreparedMediaOccurrenceKey(GetOutputPageSource(slide).SlideID, region.RegionID, block.BlockID);
 }
 
 /** Visit the structured block once and replace only its own serialized copy. */
 export function MapSlideRegionBlocks(region: SlideRegionSpec, map: (block: DocumentBlockSpec) => DocumentBlockSpec | string): SlideRegionSpec {
     const source = region.MarkdownContent ?? '';
+    // Keep region defaults separate. A security projection may deliberately drop every source field.
     const structured = region.BlockSpec && map(region.BlockSpec);
     let matched = false;
     const segments = ParseDocumentBlocks(source);

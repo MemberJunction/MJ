@@ -86,7 +86,7 @@ class MockCollectionProvider extends DatabaseProviderBase {
     }
 
     public override get PlatformKey(): 'sqlserver' | 'postgresql' {
-        return this._dialect;
+        return 'postgresql';
     }
     public override get ProviderType(): 'Database' {
         return 'Database';
@@ -118,8 +118,12 @@ class MockCollectionProvider extends DatabaseProviderBase {
     public override async ExecuteSQL<T>(): Promise<T[]> {
         return [];
     }
-    public override async InternalRunView(params: RunViewParams, contextUser?: UserInfo): Promise<RunViewResult> {
+    protected override async InternalRunView<T>(params: RunViewParams, contextUser?: UserInfo): Promise<RunViewResult<T>> {
         return this._runViewHandler(params, contextUser);
+    }
+
+    protected override async InternalRunViews<T>(params: RunViewParams[], contextUser?: UserInfo): Promise<RunViewResult<T>[]> {
+        return Promise.all(params.map(view => this.InternalRunView<T>(view, contextUser)));
     }
 }
 
